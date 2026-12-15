@@ -10,7 +10,7 @@
 import type * as DreamCycleSql from '../../engine-sql/dream-cycle.ts';
 import { privatePagesFilterFragment, withoutCallerAccess } from '../../search/private-visibility.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
-import { pagePolicyFlags, type StorePrivacyPolicy } from './private-provenance.ts';
+import { pagePolicyFlags, refuseUnmodelledLineage, type StorePrivacyPolicy } from './private-provenance.ts';
 
 /** The no-caller page policy of `privatePagesFilterFragment`, which decides whether an atom page is private; a caller's record refuses. */
 function atomPolicy(): StorePrivacyPolicy {
@@ -21,8 +21,12 @@ function atomPolicy(): StorePrivacyPolicy {
   return pagePolicyFlags('listDreamAtomPages', text);
 }
 
-export const listDreamAtomPages: StoreMember<[sourceId: string], DreamCycleSql.DreamAtomPage[]> = (brain, sourceId) =>
-  storeCall({ member: 'listDreamAtomPages' }, () => brain.listDreamAtomPages(sourceId, atomPolicy()));
+/** The atom policy judges folder rules and owner-only lineage, which a seeded copy or a closed mark cannot: those refuse by name. */
+export const listDreamAtomPages: StoreMember<[sourceId: string], DreamCycleSql.DreamAtomPage[]> = async (brain, sourceId) => {
+  const policy = atomPolicy();
+  await refuseUnmodelledLineage(brain, 'listDreamAtomPages', policy);
+  return storeCall({ member: 'listDreamAtomPages' }, () => brain.listDreamAtomPages(sourceId, policy));
+};
 
 export const listSynthesisPageBodies: StoreMember<
   [sourceId: string, slugs: string[]],

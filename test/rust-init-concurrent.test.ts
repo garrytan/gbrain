@@ -10,6 +10,12 @@
  *    nothing covers a store that appears between the check and the open.
  * 4. Seam: the engineFactory test seam of initRust holds the first init after its existence check; both inits run on
  *    the real Rust engine in their own process and configuration home.
+ *
+ * The second case overlaps the two inits: both pass the existence check, then both connect before either calls
+ * initSchema. The one that opens the store owns it; the other connects through the owner socket, where the freshness
+ * read answers the owner's handle (created, schema not yet initialised). That init did not create the store, so it
+ * refuses with rust_store_exists before it writes anything, and the store keeps the owner's embedding identity. It
+ * fails when an init through an owner client takes the owner's freshness and records its own embedding identity.
  */
 import { test, expect } from 'bun:test';
 import { mkdtempSync, existsSync, rmSync, writeFileSync } from 'node:fs';
@@ -66,5 +72,46 @@ test.skipIf(!HAVE_ADDON)('an init that finds the store another init created afte
       identity: `RESULT ${JSON.stringify({ embedding_model: MODEL, embedding_dimensions: '1536' })}`,
     });
     expect(firstDone.out).toContain('rust_store_exists');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 180_000);
+
+/** Waits until `file` exists or the child has exited (an init that refuses never reaches its second pause). */
+async function reached(file: string, done: { exited: boolean }): Promise<void> {
+  const deadline = Date.now() + 60_000;
+  while (!existsSync(file) && !done.exited) {
+    if (Date.now() > deadline) throw new Error(`the init never reached ${file}`);
+    await Bun.sleep(25);
+  }
+}
+
+test.skipIf(!HAVE_ADDON)('two inits that both pass the existence check and connect before either initialises the schema: one creates the store, the other refuses', async () => {
+  const root = mkdtempSync('/var/tmp/gbrain-init-rust-overlap-');
+  try {
+    const store = join(root, 'shared.rust');
+    const [homeA, homeB, pauseA, pauseB] = ['a', 'b', 'pause-a', 'pause-b'].map((name) => { const d = join(root, name); Bun.spawnSync(['mkdir', '-p', d]); return d; });
+    const doneA = { exited: false }, doneB = { exited: false };
+    const a = spawnChild(homeA, ['init', store, MODEL, '512', pauseA, 'schema']).then((r) => { doneA.exited = true; return r; });
+    const b = spawnChild(homeB, ['init', store, MODEL, '1536', pauseB, 'schema']).then((r) => { doneB.exited = true; return r; });
+    // Both stop after the existence check, before either opens the store.
+    await reached(join(pauseA, 'paused'), doneA);
+    await reached(join(pauseB, 'paused'), doneB);
+    expect({ store: existsSync(store), aExited: doneA.exited, bExited: doneB.exited }).toEqual({ store: false, aExited: false, bExited: false });
+    writeFileSync(join(pauseA, 'go'), '');
+    writeFileSync(join(pauseB, 'go'), '');
+    // Both connect; each stops as initSchema starts, or ends before it.
+    await reached(join(pauseA, 'schema-paused'), doneA);
+    await reached(join(pauseB, 'schema-paused'), doneB);
+    writeFileSync(join(pauseA, 'schema-go'), '');
+    writeFileSync(join(pauseB, 'schema-go'), '');
+    const [ra, rb] = await Promise.all([a, b]);
+    const outcome = (r: { code: number; out: string }, home: string) =>
+      ({ code: r.code, error: errorOf(r.out), result: resultOf(r.out), refused: r.out.includes('rust_store_exists'), configSaved: existsSync(join(home, '.gbrain/config.json')) });
+    const won = { code: 0, error: null, result: 'RESULT initialised', refused: false, configSaved: true };
+    const lost = { code: 1, error: 'config_error', result: null, refused: true, configSaved: false };
+    const outcomes = { a: outcome(ra, homeA), b: outcome(rb, homeB) };
+    const winner = outcomes.a.code === 0 ? 'a' : 'b';
+    expect(outcomes).toEqual(winner === 'a' ? { a: won, b: lost } : { a: lost, b: won });
+    const read = await spawnChild(winner === 'a' ? homeA : homeB, ['read', store]);
+    expect(resultOf(read.out)).toBe(`RESULT ${JSON.stringify({ embedding_model: MODEL, embedding_dimensions: winner === 'a' ? '512' : '1536' })}`);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 180_000);

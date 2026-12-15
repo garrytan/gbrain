@@ -10,12 +10,13 @@
  * This module is the single source of truth for that read path. Adding a
  * column means updating exactly one projection.
  *
- * Engine-agnostic: both reads go through the typed `listSourceRecords` member, so PGLite, Postgres and the Rust
- * engine answer them.
+ * Engine-agnostic: on PGLite and Postgres `loadAllSources` sends master's SQL through `executeRaw`; the Rust
+ * engine, which has no SQL, answers through the typed `listSourceRecords` member.
  */
 import { existsSync } from 'fs';
 import { isAbsolute } from 'path';
 import type { BrainEngine } from './engine.ts';
+import { lacksRawSql } from './engine-capabilities.ts';
 
 export interface SourceRow {
   id: string;
@@ -239,9 +240,32 @@ export async function loadAllSources(
   engine: BrainEngine,
   opts: LoadAllSourcesOpts = {},
 ): Promise<SourceRow[]> {
-  // Pre-v0.26.5 brains lack `archived` and pre-v109 brains lack `newest_content_at`: the member reads them with the
+  // Pre-v0.26.5 brains lack `archived` and pre-v109 brains lack `newest_content_at`: both reads fall back to the
   // historical minimal columns (archived reads false, newest_content_at undefined → wall-clock).
-  const rows: SourceRow[] = await engine.listSourceRecords();
+  // The Rust engine has no SQL and answers through the typed member; PGLite and Postgres (and any engine that reports
+  // no capability set) send master's exact statements through executeRaw.
+  let rows: SourceRow[];
+  if (lacksRawSql(engine)) {
+    rows = await engine.listSourceRecords();
+  } else {
+    try {
+      rows = await engine.executeRaw<SourceRow>(
+        `SELECT id, name, local_path, last_commit, last_sync_at, config, created_at, archived, newest_content_at
+           FROM sources
+         ORDER BY (id = 'default') DESC, id`,
+      );
+    } catch (err) {
+      if (isUndefinedColumnError(err)) {
+        rows = await engine.executeRaw<SourceRow>(
+          `SELECT id, name, local_path, last_commit, last_sync_at, config, created_at
+             FROM sources
+           ORDER BY (id = 'default') DESC, id`,
+        );
+      } else {
+        throw err;
+      }
+    }
+  }
 
   let filtered = rows;
   if (!opts.includeArchived) {
@@ -262,4 +286,12 @@ export async function fetchSource(
   id: string,
 ): Promise<SourceRow | null> {
   return (await engine.listSourceRecords()).find(row => row.id === id) ?? null;
+}
+
+/** Driver-tolerant 42703 detector. Mirrors src/core/utils.ts pattern. */
+function isUndefinedColumnError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: string; message?: string };
+  if (e.code === '42703') return true;
+  return typeof e.message === 'string' && /column .* does not exist/i.test(e.message);
 }

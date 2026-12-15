@@ -121,7 +121,7 @@ describe('the confirming read for each forwarded write', () => {
     }
   });
 
-  // Astra 6.3 P8-G3-1: both writes add to a stored count, so a rerun after an unseen commit counts twice. The read the
+  // Audit P8-G3-1: both writes add to a stored count, so a rerun after an unseen commit counts twice. The read the
   // advice used to name cannot tell whether this call's increment landed (the 7-day sum, the epoch value), and on Rust
   // readSourcePurgeEpoch is refused, so "rerun it only if it did not" had no way to be followed.
   test('additive writes whose named read cannot show the call\'s own increment never promise a safe rerun', () => {

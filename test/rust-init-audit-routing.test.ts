@@ -26,7 +26,7 @@ function advertisedInitCommands(stderr: string): string[][] {
   return [...stderr.matchAll(/`(gbrain init [^`]*)`/g)].map(m => m[1].replace('<id>', 'openai:text-embedding-3-small').split(/\s+/).slice(1));
 }
 
-// INIT-ROUTING (Astra 6.3 p9): keyless guidance is shared with PGLite and tells a Rust brain to run `--force --pglite`.
+// INIT-ROUTING (audit p9): keyless guidance is shared with PGLite and tells a Rust brain to run `--force --pglite`.
 test('TS reference: keyless PGLite init advertises an upgrade that keeps the PGLite engine', async () => {
   const home = mkdtempSync('/var/tmp/gbrain-init-audit-routing-pg-');
   try {

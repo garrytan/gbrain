@@ -180,6 +180,9 @@ impl<'a> IndexingWriter<'a> {
             dropped = dropped.or(d);
         }
         super::pending::resume_cursor_before(self.inner, dropped)?;
+        if crate::write_scope::grant::keyword_upkeep_held() {
+            return Ok(());
+        }
         match upkeep {
             Upkeep::Prefold { hint, ticket } => {
                 super::prefold::step(self.inner, hint, ticket)?;

@@ -50,6 +50,7 @@ import { entityLinkable } from './attribution.ts';
 import { inferConversationSubject, inferSubjectFromHints } from './conversation-subject-infer.ts';
 import { conversationEntityHints } from './conversation-entity-hints.ts';
 import { unbackedEntitySql } from './withdrawal-schema.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { resolveStrictEntityReference } from '../entities/resolve.ts';
 import { dropRekeyDuplicates } from './ontology-rekey.ts';
 import { isOwnerSubject, sourceOwner, SPEAKER_UNKNOWN_NOTE } from './conversation-owner-guard.ts';
@@ -85,9 +86,19 @@ export interface ConversationRelinkReport {
   reextract_slugs: string[];
 }
 
+/**
+ * Whether the relink memo table exists. PGLite and Postgres (and a handle of either) send master's statement through
+ * executeRaw; only an engine without `raw_sql` (the Rust engine) uses the typed member.
+ */
+async function hasAttemptsTable(engine: BrainEngine): Promise<boolean> {
+  if (lacksRawSql(engine)) return engine.factRelinkAttemptsTableExists();
+  const [row] = await engine.executeRaw<{ t: string | null }>(`SELECT to_regclass('fact_relink_attempts')::text AS t`);
+  return !!row?.t;
+}
+
 /** The pages with the most unlinked derived rows not yet tried by this relink, up to `limit`. */
 export async function conversationRelinkPages(engine: BrainEngine, sourceId: string, limit = CONVERSATION_RELINK_PAGES, unbacked = false): Promise<string[]> {
-  return engine.listConversationRelinkPages(sourceId, { limit, unbacked, skipTried: !unbacked && await engine.factRelinkAttemptsTableExists() });
+  return engine.listConversationRelinkPages(sourceId, { limit, unbacked, skipTried: !unbacked && await hasAttemptsTable(engine) });
 }
 
 /** GBRA-574 C1: each page's rows on an unbacked name key, linked when the key now resolves to exactly one readable page. */
@@ -145,7 +156,7 @@ async function planPages(engine: BrainEngine, sourceId: string, slugs: string[])
 /** Under the page's lock: link the planned rows still exactly as planned, recording each link. */
 async function linkRows(tx: BrainEngine, sourceId: string, slug: string, rows: ConversationRelinkRow[]): Promise<number[]> {
   const linked: number[] = [];
-  const attempts = await tx.factRelinkAttemptsTableExists();
+  const attempts = await hasAttemptsTable(tx);
   for (const row of rows) {
     // A re-keyed row's slot gives way to one its target already holds on the page (facts/ontology-rekey.ts), so the move never collides.
     if (row.from) await dropRekeyDuplicates(tx, sourceId, { where: `f.id = $2::bigint AND ${UNBACKED}`, entity: '$3::text', sms: 'f.source_markdown_slug',
@@ -155,7 +166,13 @@ async function linkRows(tx: BrainEngine, sourceId: string, slug: string, rows: C
     if (!done) continue;
     linked.push(row.id);
     const tier = row.from ? 'unbacked' : 'mention';
-    if (attempts) await tx.upsertFactRelinkAttempt(sourceId, { factId: row.id, outcome: 'linked', reason: null, tier, model: null, targetSlug: row.entity_slug, runId: null });
+    if (!attempts) continue;
+    if (lacksRawSql(tx)) await tx.upsertFactRelinkAttempt(sourceId, { factId: row.id, outcome: 'linked', reason: null, tier, model: null, targetSlug: row.entity_slug, runId: null });
+    else await tx.executeRaw(
+      `INSERT INTO fact_relink_attempts (source_id, fact_id, outcome, reason, tier, model, target_slug, run_id, attempted_at)
+       VALUES ($1, $2, 'linked', NULL, $4, NULL, $3, NULL, now())
+       ON CONFLICT (source_id, fact_id) DO UPDATE SET outcome = 'linked', reason = NULL, tier = EXCLUDED.tier, model = NULL,
+         target_slug = EXCLUDED.target_slug, run_id = NULL, attempted_at = EXCLUDED.attempted_at`, [sourceId, row.id, row.entity_slug, tier]);
   }
   return linked;
 }
@@ -190,15 +207,22 @@ export async function runConversationRelink(engine: BrainEngine, config: GBrainC
   const report: ConversationRelinkReport = { source_id: opts.sourceId, dry_run: !!opts.dryRun, ...(opts.unbacked ? { unbacked: true } : {}),
     pages: [], linked: 0, unresolved: 0, not_user_attributed: 0, changed: 0, reextract_slugs: [] };
   const authority = opts.dryRun ? null : await maintenancePreflight(engine, opts.sourceId);
-  const memo = !opts.dryRun && !opts.unbacked && await engine.factRelinkAttemptsTableExists();
+  const memo = !opts.dryRun && !opts.unbacked && await hasAttemptsTable(engine);
   for (const page of plans) {
     let linked = page.link.length;
     if (!opts.dryRun && page.link.length) {
       linked = (authority ? await publishManaged(engine, config, authority, opts.sourceId, page)
         : await writeDerivedFacts(engine, opts.sourceId, page.slug, db => linkRows(db, opts.sourceId, page.slug, page.link))).length;
     }
-    if (memo) for (const miss of page.misses) await engine.upsertFactRelinkAttempt(opts.sourceId,
-      { factId: miss.id, outcome: CONVERSATION_UNRESOLVED, reason: miss.reason, tier: 'mention', model: null, targetSlug: null, runId: null });
+    if (memo) for (const miss of page.misses) {
+      if (lacksRawSql(engine)) await engine.upsertFactRelinkAttempt(opts.sourceId,
+        { factId: miss.id, outcome: CONVERSATION_UNRESOLVED, reason: miss.reason, tier: 'mention', model: null, targetSlug: null, runId: null });
+      else await engine.executeRaw(
+        `INSERT INTO fact_relink_attempts (source_id, fact_id, outcome, reason, tier, model, target_slug, run_id, attempted_at)
+       VALUES ($1, $2, $3, $4, 'mention', NULL, NULL, NULL, now())
+       ON CONFLICT (source_id, fact_id) DO UPDATE SET outcome = EXCLUDED.outcome, reason = EXCLUDED.reason, tier = 'mention',
+         model = NULL, target_slug = NULL, run_id = NULL, attempted_at = EXCLUDED.attempted_at`, [opts.sourceId, miss.id, CONVERSATION_UNRESOLVED, miss.reason]);
+    }
     const changed = page.link.length - linked;
     report.pages.push({ slug: page.slug, linked, unresolved: page.misses.length, changed, not_user_attributed: page.notUserAttributed });
     report.linked += linked;

@@ -16,7 +16,7 @@ use super::{
 use crate::cli_reads::pg_text::pg_lower;
 use crate::journal::request_held_staging_ids;
 use crate::kv::{KvRead, prefix_end};
-use crate::links::no_nul;
+use crate::pg_input::{no_nul_pg, reject_nul};
 use crate::{Result, Store, StoreError, get_json};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
@@ -214,10 +214,7 @@ impl Store {
         slug: &str,
         page_id: i64,
     ) -> Result<Vec<String>> {
-        no_nul(
-            "listPageSegmentShas",
-            &[("sourceId", source_id), ("slug", slug)],
-        )?;
+        no_nul_pg(&[source_id, slug])?;
         let read = self.read()?;
         let mut shas = BTreeSet::new();
         if let Some(page) = page_u64(page_id) {
@@ -248,10 +245,7 @@ impl Store {
     /// `deletePageStagings`: deletes the source's stagings under the slug or the page with their client keys, recorded texts and
     /// page index entries; how many.
     pub fn delete_page_stagings(&self, source_id: &str, slug: &str, page_id: i64) -> Result<u64> {
-        no_nul(
-            "deletePageStagings",
-            &[("sourceId", source_id), ("slug", slug)],
-        )?;
+        no_nul_pg(&[source_id, slug])?;
         self.write(|tx| {
             let doomed = page_stagings(&*tx, source_id, slug, page_id)?;
             for staging in &doomed {
@@ -264,7 +258,8 @@ impl Store {
     /// `deletePageSegmentTexts`: deletes the source's texts among `shas` (hex) that no manifest row names and no live staging
     /// recorded; how many.
     pub fn delete_page_segment_texts(&self, source_id: &str, shas: &[String]) -> Result<u64> {
-        no_nul("deletePageSegmentTexts", &[("sourceId", source_id)])?;
+        no_nul_pg(&[source_id])?;
+        reject_nul(shas.iter().map(String::as_str))?;
         let mut wanted = BTreeSet::new();
         for sha in shas {
             wanted.insert(from_hex(sha, "deletePageSegmentTexts sha256")?);
@@ -297,11 +292,8 @@ impl Store {
         forms: &[String],
         chunk_bytes: i64,
     ) -> Result<Value> {
-        let op = "sweepPageTextsForClaims";
-        no_nul(op, &[("sourceId", source_id)])?;
-        for form in forms {
-            no_nul(op, &[("forms", form)])?;
-        }
+        no_nul_pg(&[source_id, cursor])?;
+        reject_nul(forms.iter().map(String::as_str))?;
         let after = from_hex(cursor, "sweepPageTextsForClaims cursor")?;
         self.write(|tx| {
             let mut refs = TextRefs::new();

@@ -20,13 +20,15 @@ import { bunSpawnSync } from '../core/spawn.ts';
 import { VERSION } from '../version.ts';
 import { hostRewriteTargets } from './migrations/v0_11_0.ts';
 import { FINISH_SETUP_COMMAND as FINISH, setupMigrationsArgv } from './migrations/fresh-install.ts';
+import { RUST_DEFERRED_MIGRATION as RUST_DEFERRED, RUST_DEFERRED_NOTICE, rustFreshStepHeldHere } from './migrations/rust-fresh-skip.ts';
 const HOST_MIGRATION = '0.11.0';
 const CHILD_TIMEOUT_MS = 60_000;
 
 /** The init stderr line setup rewrites when it finishes what init left pending. */
 export const INIT_MIGRATIONS_LINE = /^\[init\] Migrations: .*$/m;
 
-export interface SetupMigrationsOutcome { pending: string[]; applied: string[]; failed: string | null; left: string[]; hostFiles: string[] }
+/** `deferred` holds the migrations left pending on purpose because the Rust store cannot run them yet (rust-fresh-skip.ts). */
+export interface SetupMigrationsOutcome { pending: string[]; applied: string[]; failed: string | null; left: string[]; hostFiles: string[]; deferred: string[] }
 
 /**
  * The child and its own children run on the brain the saved config names. The
@@ -52,14 +54,16 @@ export function applyFreshSetupMigrations(cli: readonly string[]): SetupMigratio
   const pending = migrationLedgerSummary(VERSION).pending_fresh_install;
   if (pending.length === 0) return null;
   const hostFiles = pending.includes(HOST_MIGRATION) ? hostRewriteTargets() : [];
+  const deferred = rustFreshStepHeldHere('0.53.0:inventory') ? [RUST_DEFERRED] : [];
+  const held = new Set([...(hostFiles.length ? [HOST_MIGRATION] : []), ...deferred]);
   const applied: string[] = [];
   let failed: string | null = null;
-  for (const version of hostFiles.length ? pending.filter(v => v !== HOST_MIGRATION) : [undefined]) {
+  for (const version of held.size ? pending.filter(v => !held.has(v)) : [undefined]) {
     const r = runApply(cli, version);
     applied.push(...r.applied);
     if (r.failed) { failed = r.failed; break; }
   }
-  return { pending, applied, failed, left: migrationLedgerSummary(VERSION).pending_fresh_install, hostFiles };
+  return { pending, applied, failed, left: migrationLedgerSummary(VERSION).pending_fresh_install, hostFiles, deferred };
 }
 
 /** The one `[<who>] Migrations:` line: `stamped` counts the migrations recorded as not needed (null when unknown), `o` is null when nothing ran. */
@@ -68,11 +72,14 @@ export function setupMigrationsLine(who: 'init' | 'setup', stamped: number | nul
   const list = (versions: string[]) => `(${versions.join(', ')})`;
   if (!o) return head + (pending.length ? `${pending.length} setup migration(s) pending ${list(pending)}. Finish setup: ${FINISH}` : 'none pending.');
   if (o.failed) return head + `${who} ran the ${o.pending.length} setup migration(s) ${list(o.pending)} and one failed (${o.failed}); ${o.left.length} still pending ${list(o.left)}. Finish setup: ${FINISH}`;
+  const deferred = o.deferred.filter(v => o.left.includes(v));
+  const left = o.left.filter(v => !deferred.includes(v));
   return head + `${o.applied.length} setup migration(s) applied by ${who} without installing services ${list(o.applied)}; `
-    + (o.left.length === 0 ? 'none pending.'
-      : o.hostFiles.length && o.left.includes(HOST_MIGRATION)
+    + (left.length === 0 ? (deferred.length ? '' : 'none pending.')
+      : o.hostFiles.length && left.includes(HOST_MIGRATION)
         ? `${HOST_MIGRATION} left pending because it edits ${o.hostFiles.join(', ')}, which ${who} does not own. Finish it: ${FINISH}`
-        : `${o.left.length} still pending ${list(o.left)}. Finish setup: ${FINISH}`);
+        : `${left.length} still pending ${list(left)}. Finish setup: ${FINISH}`)
+    + (deferred.length ? `${left.length ? ' ' : ''}${RUST_DEFERRED_NOTICE}` : '');
 }
 
 /**

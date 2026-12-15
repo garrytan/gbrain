@@ -543,10 +543,11 @@ describe('engine parity: write journal', () => {
     const read = await engine.readTopologyChange(WRITER, REQUEST);
     const otherWriter = await engine.readTopologyChange(OTHER_WRITER, REQUEST);
     const otherRequest = await engine.readTopologyChange(WRITER, OTHER_TOKEN);
-    const duplicate = await engine.insertTopologyChange(lifecycleRow(source!.incarnation)).then(() => 'stored', () => 'refused');
+    const duplicate = await engine.insertTopologyChange(lifecycleRow(source!.incarnation)).then(() => 'stored', (error: { code?: unknown; constraint?: unknown; constraint_name?: unknown }) =>
+      ({ code: error.code, constraint: error.constraint_name ?? error.constraint }));
     const answers = { before, inserted: topologyView(inserted, source!.incarnation), read: topologyView(read, source!.incarnation),
       sameRow: read?.id === inserted.id, otherWriter, otherRequest, duplicate };
-    expect(answers).toMatchObject({ before: null, sameRow: true, otherWriter: null, otherRequest: null, duplicate: 'refused' });
+    expect(answers).toMatchObject({ before: null, sameRow: true, otherWriter: null, otherRequest: null, duplicate: { code: '23505', constraint: 'persistence_topology_changes_principal_id_request_id_key' } });
     expect(answers.read).toEqual(answers.inserted);
     expect(answers.inserted).toMatchObject({ idIsUuid: true, incarnation: true, state: 'recovering', recoveryBytes: 12, intentBytes: 34, terminalBytes: 4096 });
     return answers;

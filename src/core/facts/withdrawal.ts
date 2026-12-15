@@ -81,7 +81,7 @@ export async function planFactWithdrawal(engine: BrainEngine, id: number, source
 
 export async function recordFactWithdrawal(
   engine: BrainEngine, id: number, sourceId: string, worldOnly = false,
-  opts: { requestId?: string; publicationId?: string; semanticReview?: boolean; excludePrivate?: boolean; beliefReport?: { appended: number }; commitMeta?: { subject?: string; visibility?: string; expiredIds?: number[] }; memberPage?: string;
+  opts: { requestId?: string; publicationId?: string; semanticReview?: boolean; excludePrivate?: boolean; beliefReport?: { appended: number }; commitMeta?: { found?: boolean; subject?: string; visibility?: string; expiredIds?: number[] }; memberPage?: string;
     /**
      * GBRA-190 G4: the withdrawal is the database half of a coordinated publication (forget-prepare.ts) whose page
      * files the coordinator already published and committed, under page keys and a belief batch the publication holds.
@@ -96,7 +96,10 @@ export async function recordFactWithdrawal(
     // counters and request rows. Repeating an already-held lock is safe.
     if (!opts.publication) await tx.lockSourceRow(sourceId);
     const plan = await planFactWithdrawal(tx, id, sourceId, worldOnly, opts.excludePrivate, opts.memberPage);
-    if (!plan) { if (opts.commitMeta) opts.commitMeta.expiredIds = []; return { withdrawn: false, pages: [] }; }
+    if (!plan) {
+      if (opts.commitMeta) { opts.commitMeta.found = false; opts.commitMeta.expiredIds = []; }
+      return { withdrawn: false, pages: [] };
+    }
     const { affected, slugs } = plan;
     if (opts.publication) {
       if (JSON.stringify(slugs) !== JSON.stringify([...opts.publication.expectedSlugs].sort())) {
@@ -106,7 +109,11 @@ export async function recordFactWithdrawal(
     } else await tx.lockPageKeys(slugs.map(slug => ({ sourceId, slug })));
     // The fact row, locked: its claim cannot change before the withdrawal commits.
     const row = await tx.readFactWithdrawalClaim({ id, sourceId, worldOnly, memberPage: opts.memberPage ?? null, remoteFloor: opts.excludePrivate === true, lock: true });
-    if (!row) { if (opts.commitMeta) opts.commitMeta.expiredIds = []; return { withdrawn: false, pages: [] }; }
+    if (!row) {
+      if (opts.commitMeta) { opts.commitMeta.found = false; opts.commitMeta.expiredIds = []; }
+      return { withdrawn: false, pages: [] };
+    }
+    if (opts.commitMeta) opts.commitMeta.found = true;
     const ledger = affected.length ? await readLedgerSource(tx, sourceId) : null;
     // W1 (docs/designs/BELIEF_LEDGER.md section 10): the pre-withdrawal body stays readable at its revision.
     if (ledger && coverageActive(ledger.coverage)) {

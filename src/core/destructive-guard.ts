@@ -16,6 +16,9 @@ import { managedPersistenceEnabled } from './persistence/ownership.ts';
  */
 
 import type { BrainEngine } from './engine.ts';
+import { lacksRawSql } from './engine-capabilities.ts';
+import { readSourceDeleteImpact as readSourceDeleteImpactSql } from './engine-sql/part7b-7375-p.ts';
+import type { EngineRawRead } from './engine-sql/cli-reads-ops.ts';
 import { rmSync, lstatSync, realpathSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 import { isPathContained } from './path-confine.ts';
@@ -153,7 +156,11 @@ export async function assessDestructiveImpact(
   // Source name and the counts: pages (soft-deleted included), chunks, chunks with a vector, storage files (0 where the
   // brain has no `files` table, as on PGLite) and hot-memory facts (cathedral-6: a revoked agent's workspace can hold
   // facts with zero pages; 0 on a brain from before the facts table).
-  const counts = await engine.readSourceDeleteImpact(sourceId);
+  // PGLite and Postgres send master's statements through executeRaw (the same shared SQL the member runs); the Rust
+  // engine, which has no SQL, answers through its member.
+  const counts = lacksRawSql(engine)
+    ? await engine.readSourceDeleteImpact(sourceId)
+    : await readSourceDeleteImpactSql(engine.executeRaw.bind(engine) as EngineRawRead, sourceId);
   if (!counts) return null;
   const src = { name: counts.name };
   const { pages: pageCount, chunks: chunkCount, embeddings: embeddingCount, files: fileCount, facts: factCount } = counts;

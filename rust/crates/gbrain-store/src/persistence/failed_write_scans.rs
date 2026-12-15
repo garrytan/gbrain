@@ -16,6 +16,9 @@ use crate::repair_failed_writes::{drift_refusal, guard_refusal, text_of};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The intent field that names the batch a failed write belonged to.
+const BATCH_FIELD: &str = "batchKey";
+
 /// The supersession rule's constants (`supersessionSql`): the connector write kinds, the page removals and the lineage depth.
 fn rules() -> TerminalRules {
     TerminalRules {
@@ -86,7 +89,7 @@ impl Store {
                         "state": r.state,
                         "error_code": r.error_code,
                         "error_message": r.error_message,
-                        "batch_key": text_of(Some(&r.intent), "batchKey"),
+                        "batch_key": text_of(Some(&r.intent), BATCH_FIELD),
                     })
                 })
                 .collect(),

@@ -36,7 +36,7 @@ test/autopilot-tick-health-7236.test.ts	#7236 autopilot tick health read (${kind
 test/backup-cli.serial.test.ts	runBackupCli — PGLite lock fallback	3	readFileSync,source-surface-helper
 test/backup-invalidation.serial.test.ts	bootstrap repo — recordRepoInReceipt contract (source-text pin)	2	readFileSync
 test/backup-private-path-text-5312.test.ts	(file-level)	3	readFileSync
-test/backup-restore-sql-steps.test.ts	every SQL write of the PGLite restore has a Rust disposition	3	readFileSync
+test/backup-restore-sql-steps.test.ts	every SQL write of the PGLite restore has a Rust disposition	4	readFileSync
 test/behavior-change-notice-6712-block.test.ts	#6712 PR 4b BEHAVIOR_CHANGES block	4	readFileSync
 test/book-mirror.test.ts	gbrain book-mirror — source file invariants	3	readFileSync
 test/bootstrap-codex-door.test.ts	Codex door — rendered AGENTS.md pull protocol (Gate 3)	2	readFileSync
@@ -329,7 +329,8 @@ test/postgres-engine.test.ts	postgres-engine / search path timeout isolation	7	s
 test/postgres15-sql-compat-7112.test.ts	#7112: shipped SQL parses on every supported Postgres (15+)	2	readFileSync
 test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: Rust store lines the secrets check reads as keys, private-key headers and phone numbers	4	readFileSync
 test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: the persistence journal claim statement (for the RP2 landing, rust-engine/land-rp2)	2	readFileSync
-test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: three later Rust engine lines that only look like credentials (part 8 and C1 carry)	1	readFileSync
+test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: the shared-skill membership census line (Part 8)	2	readFileSync
+test/pregate-allowlist-cache-keys.test.ts	pregate allowlist: two later Rust engine lines that only look like credentials (C1 journal)	1	readFileSync
 test/private-visibility.test.ts	shared private predicate lives once (#4352 remediation)	1	readFileSync
 test/purge-root-metafile-7613.test.ts	(file-level)	3	readFileSync
 test/q2-typing-package.test.ts	(file-level)	3	readFileSync
@@ -417,10 +418,11 @@ test/scripts/e2e-wiring.test.ts	(file-level)	14	readFileSync
 test/scripts/engine-pregate-issue.test.ts	engine pre-gate issue routing	15	readFileSync
 test/scripts/engine-raw-sql-ratchet.test.ts	check-engine-raw-sql-ratchet.ts: shrink-only baseline	11	readFileSync
 test/scripts/fix-wave-gate.test.ts	fix-wave gate workflow	3	readFileSync
-test/scripts/full-ci-workflow.test.ts	full CI on pull requests	9	readFileSync
+test/scripts/full-ci-workflow.test.ts	full CI on pull requests	10	readFileSync
 test/scripts/full-ci-workflow.test.ts	full-ci label lifetime	7	readFileSync
 test/scripts/full-ci-workflow.test.ts	master-push reuse of a passed full-suite run	2	readFileSync
 test/scripts/gh-issue-agent-filed.test.ts	agent-filed label	2	readFileSync
+test/scripts/harness-check-workflow.test.ts	harness-check workflow public base-image cache safety invariants	4	readFileSync
 test/scripts/heavy-door-workflow.test.ts	heavy door supply chain and coverage gates	8	readFileSync
 test/scripts/macos-runner-events.test.ts	scripts/ci-macos-scope.sh	6	readFileSync
 test/scripts/macos-runner-events.test.ts	the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (GST-4399)	5	readFileSync
@@ -458,7 +460,7 @@ test/scripts/silent-read-catches.test.ts	what counts	10	readFileSync
 test/scripts/sql-move-check.test.ts	sql-move-check: the real engine-sql copies	3	readFileSync
 test/scripts/stable-daily.test.ts	stable-daily.yml	2	readFileSync
 test/scripts/stress-gate.test.ts	docs anchors	1	readFileSync
-test/scripts/stress-gate.test.ts	gate plan	8	readFileSync
+test/scripts/stress-gate.test.ts	gate plan	9	readFileSync
 test/scripts/stress-plan.test.ts	execution profiles	3	readFileSync
 test/scripts/test-env-opt-ins-guard.test.ts	check-test-env-opt-ins	5	readFileSync
 test/scripts/test-shard.slow.test.ts	test-shard.sh — LPT balance contract	5	readFileSync
@@ -493,7 +495,7 @@ test/shadow-replay.test.ts	the per-brain hash key (review of 3e7a623341)	3	readF
 test/shadow-write-order-switch.test.ts	the in-transaction sampling switch is for tests only	1	readFileSync
 test/shared-skills-adoption-keeps-files.test.ts	re-adoption after a reviewed SKILL.md edit (${name})	12	readFileSync
 test/shared-skills-case-collisions.test.ts	two skills cannot publish paths that collide by letter case (${name})	7	readFileSync
-test/shared-skills-catalog.test.ts	(file-level)	22	readFileSync
+test/shared-skills-catalog.test.ts	(file-level)	24	readFileSync
 test/shared-skills-export.serial.test.ts	(file-level)	15	readFileSync
 test/shared-skills-import-closure.test.ts	(file-level)	28	readFileSync
 test/shared-skills-init.serial.test.ts	real combined brain initialization	6	readFileSync

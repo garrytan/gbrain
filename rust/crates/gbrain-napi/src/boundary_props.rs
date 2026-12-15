@@ -32,7 +32,7 @@ use proptest::prelude::*;
 use proptest::test_runner::{Config, TestCaseError, TestRunner};
 use serde_json::{Map, Number, Value, json};
 
-use crate::store_binding::{arg, required};
+use crate::store_binding::{arg, required, required_object};
 
 /// How many hostile calls each family gets. About 3 to 5 seconds per family in a debug build.
 /// Set `GBRAIN_BOUNDARY_CASES` to hunt harder on a developer machine; CI uses this default.
@@ -662,7 +662,7 @@ fn sources_methods() -> Vec<Method> {
             call: |s, a| {
                 to_value(s.update_source_config(
                     &text(&a, 0),
-                    &required(a[1].clone(), "updateSourceConfig patch")?,
+                    &required_object(a[1].clone(), "updateSourceConfig patch")?,
                 ))
             },
         },

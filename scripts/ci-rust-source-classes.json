@@ -150,11 +150,6 @@
     "reason": "Declares test child modules; the child source files hold the test definitions."
   },
   {
-    "file": "rust/crates/gbrain-store/src/write_scope.rs",
-    "kind": "parent",
-    "reason": "Declares test child modules; the child source files hold the test definitions."
-  },
-  {
     "file": "rust/crates/gbrain-store/tests/common/mod.rs",
     "kind": "helper",
     "reason": "Shared test support or test-only probe; this file defines no test case."

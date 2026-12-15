@@ -8,6 +8,7 @@ import { RELINK_REASONS } from '../../facts/relink-reasons.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
 import { withDates } from '../store-codec.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { refuseSeededFolderRules } from './private-provenance.ts';
 
 type Member<K extends keyof Part7b71aMembers> = Part7b71aMembers[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 const guarded = <T>(fn: () => Promise<T>): Promise<T> => { throwIfRequestAborted(); return fn(); };
@@ -41,8 +42,15 @@ export const countConversationPagesToExtract: Member<'countConversationPagesToEx
   guarded(() => storeCall({ member: 'countConversationPagesToExtract', sourceId }, () => brain.countConversationPagesToExtract({ sourceId, pageTypes, force, excludeCron, allowJobs: [...allowJobs] })));
 export const listMergedEntityAliases: Member<'listMergedEntityAliases'> = (brain, sourceId, slugs) =>
   guarded(() => storeCall({ member: 'listMergedEntityAliases', sourceId }, () => brain.listMergedEntityAliases({ sourceId, slugs })));
+/**
+ * `folder_restricted` judges folder rules, which a seeded copy does not hold: it refuses, as isFolderRestricted does.
+ * An empty slug list names no page, so SQL answers [] and no row can leave: that one input is served on a copy too.
+ */
 export const listEntityHintPages: Member<'listEntityHintPages'> = (brain, sourceId, slugs) =>
-  guarded(() => storeCall({ member: 'listEntityHintPages', sourceId }, () => brain.listEntityHintPages({ sourceId, slugs })));
+  guarded(async () => {
+    if (slugs.length > 0) await refuseSeededFolderRules(brain, 'listEntityHintPages');
+    return storeCall({ member: 'listEntityHintPages', sourceId }, () => brain.listEntityHintPages({ sourceId, slugs }));
+  });
 export const readRelinkSource: Member<'readRelinkSource'> = (brain, sourceId) =>
   guarded(() => storeCall({ member: 'readRelinkSource', sourceId }, () => brain.readRelinkSource({ sourceId })));
 export const readConversationSlotValueHash: Member<'readConversationSlotValueHash'> = (brain, sourceId, entitySlug, dimension, validFrom) =>
@@ -50,7 +58,8 @@ export const readConversationSlotValueHash: Member<'readConversationSlotValueHas
     brain.readConversationSlotValueHash({ sourceId, entitySlug, dimension, validFrom: new Date(validFrom).toISOString() })));
 export const listPurgeTombstoneMatches: Member<'listPurgeTombstoneMatches'> = (brain, sourceId, claims) =>
   guarded(() => storeCall({ member: 'listPurgeTombstoneMatches', sourceId }, () => brain.listPurgeTombstoneMatches({
-    sourceId, claims: { facts: [...claims.facts], visibilities: [...claims.visibilities], entitySlugs: [...claims.entitySlugs], sources: [...claims.sources] } })));
+    sourceId, claims: { facts: [...claims.facts], visibilities: [...claims.visibilities], entitySlugs: [...claims.entitySlugs], sources: [...claims.sources],
+      ...(claims.page ? { page: { slug: claims.page.slug, validFroms: [...claims.page.validFroms] } } : {}) } })));
 export const findSameClaimFenceRow: Member<'findSameClaimFenceRow'> = (brain, sourceId, slug, fact, source) =>
   guarded(() => storeCall({ member: 'findSameClaimFenceRow', sourceId }, () => brain.findSameClaimFenceRow({ sourceId, slug, fact, source })));
 export const findOntologyTwin: Member<'findOntologyTwin'> = (brain, sourceId, slug, factId) => {

@@ -597,7 +597,7 @@ fn quarantine_source(
         for (before, next) in moved {
             let mut after = before.clone();
             after.source_path = Some(next);
-            put_json(tx, &keys::page(&after.source_id, &after.slug), &after)?;
+            crate::pages::put_page_record(tx, &after)?;
             // The origin index (`o`) holds live pages only, in step with `source_path`.
             if let Some(old) = claimed_origin(&before) {
                 tx.delete(&keys::page_origin(&before.source_id, &old, before.id))?;
@@ -674,6 +674,9 @@ impl Store {
         // `set_config('gbrain.topology_change','on',true)` in the PGLite restore transaction
         // (backup/snapshot.ts): the source rebase is writer administration (`write_scope.rs`).
         let _topology = crate::write_scope::grant::topology_change();
+        // Only the records named above change: the keyword pre-fold, which any write that touches a
+        // page record runs, would also move another page's pending postings (`keyword/index_writer.rs`).
+        let _upkeep = crate::write_scope::grant::keyword_upkeep_hold();
         let report = self.write(|tx| {
             if tx.get(&config_key)?.is_some() {
                 return Err(StoreError::new(INVALID_STATE, format!("restore {} was already applied", plan.restore_id)));

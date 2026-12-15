@@ -4,7 +4,7 @@
  * 1. Protects: on every engine arm, delta's facts arm reads the facts under the eligibility policy it passes to
  *    listFactsKeyset and delivers them (no `degraded_reason`), and delta reports each delivered fact's
  *    stored source as `provenance` (ops/facts.ts withProvenance), never null for a stored source.
- * 2. Fails on: the Rust engine, today (Astra audit part9-395): store-members/facts.ts LIST_OPTIONS refuses the
+ * 2. Fails on: the Rust engine, today (audit part9-395): store-members/facts.ts LIST_OPTIONS refuses the
  *    `eligibility` option turn-context.ts passes (delta's facts arm ends `failed`, degraded_reason `facts`), and
  *    withProvenance reads through `executeRaw`, which Rust refuses, so its fail-soft catch turns every provenance
  *    into null. The SQL arms are green.
@@ -33,7 +33,7 @@ const seed = (engine: BrainEngine, fact: string, source: string, entity: string 
 
 describe('engine parity: the eligibility policy of delta\'s facts read', () => {
   // Value: protects=listFactsKeyset takes the eligibility option delta passes (turn-context.ts, `{ floor }`) and lists the
-  // same facts as the SQL engines; fails_when=an arm refuses the option or lists other rows; why_new=Astra audit
+  // same facts as the SQL engines; fails_when=an arm refuses the option or lists other rows; why_new=audit
   // part9-395, the Rust list options have no `eligibility`; seam=none; no_claim=a floor that hides a trust tier
   parityTest('listFactsKeyset with the eligibility option delta passes lists the same facts', {
     methods: ['insertFact', 'listFactsKeyset'],
@@ -49,7 +49,7 @@ describe('engine parity: the eligibility policy of delta\'s facts read', () => {
 
 describe('engine parity: the provenance of the facts delta delivers', () => {
   // Value: protects=delta delivers its facts, each with the stored source as provenance, with no arm degraded; fails_when=the
-  // facts arm fails, or provenance is null where a source is stored; why_new=Astra audit part9-395, the provenance read of
+  // facts arm fails, or provenance is null where a source is stored; why_new=audit part9-395, the provenance read of
   // withProvenance runs through executeRaw and its fail-soft catch hides the refusal; seam=none; no_claim=remote redaction
   parityTest('delta delivers each fact with its stored provenance and no degraded arm', {
     methods: ['insertFact', 'listFactsKeyset'],
@@ -67,7 +67,7 @@ describe('engine parity: the provenance of the facts delta delivers', () => {
 
   // Value: protects=the provenance member lists each fact of the source once, by id, with its stored source, on every arm
   // (ops/facts.ts withProvenance reads provenance through it, not through executeRaw); fails_when=the member is held or
-  // refused, or lists another source's fact or a missing id; why_new=Astra audit part9-395, listFactProvenance is held on
+  // refused, or lists another source's fact or a missing id; why_new=audit part9-395, listFactProvenance is held on
   // Rust (members/facts.ts); seam=none; no_claim=redaction of the source text
   parityTest('listFactProvenance lists the stored source of each fact of the source, by id', {
     methods: ['insertFact', 'listFactProvenance'],

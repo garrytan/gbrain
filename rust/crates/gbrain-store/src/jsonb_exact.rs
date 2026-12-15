@@ -19,10 +19,8 @@
 
 use crate::cli_reads::pg_jsonb::{self, Jsonb};
 use crate::cli_reads::pg_text::{jsonb_text, number_text};
-use serde::de::{DeserializeOwned, Error as _};
-use serde::ser::Error as _;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::value::RawValue;
 use serde_json::{Map, Number, Value};
 use std::ops::{Deref, DerefMut};
 
@@ -34,6 +32,9 @@ pub(crate) trait JsonbColumn: Sized + Serialize + DeserializeOwned {
     fn render(&self) -> String;
     /// The value as jsonb, with `kept`'s digits for each number the value still holds.
     fn overlay(&self, kept: &Jsonb) -> Jsonb;
+    /// The value of a JSON text read with the plain reader (`jsonb::plain`), where every object
+    /// key is data; None for text that is not JSON of this type.
+    fn from_plain_text(text: &str) -> Option<Self>;
 }
 
 impl JsonbColumn for Value {
@@ -48,6 +49,10 @@ impl JsonbColumn for Value {
     fn overlay(&self, kept: &Jsonb) -> Jsonb {
         overlay(Some(kept), self)
     }
+
+    fn from_plain_text(text: &str) -> Option<Self> {
+        crate::jsonb::plain::from_slice(text.as_bytes()).ok()
+    }
 }
 
 impl JsonbColumn for Map<String, Value> {
@@ -61,6 +66,13 @@ impl JsonbColumn for Map<String, Value> {
 
     fn overlay(&self, kept: &Jsonb) -> Jsonb {
         overlay_map(Some(kept), self)
+    }
+
+    fn from_plain_text(text: &str) -> Option<Self> {
+        match crate::jsonb::plain::from_slice(text.as_bytes()).ok()? {
+            Value::Object(map) => Some(map),
+            _ => None,
+        }
     }
 }
 
@@ -127,10 +139,13 @@ fn same_number(text: &str, n: &Number) -> bool {
 /// How `value` prints after the store writes it with serde_json and reads it back. Without the
 /// `float_roundtrip` feature serde_json can read its own text of an f64 one bit off, so a value
 /// that prints Postgres's digits now (`29149138723805094000`) can print others after a reopen.
+/// The text is read back with the plain reader: serde_json's generic Value visitor would take a
+/// user key `$serde_json::private::RawValue` as its raw-value transport and change the value, so
+/// the compare in `with_text` would keep text for a value that lost no digits.
 fn reread<T: JsonbColumn>(value: &T) -> String {
     serde_json::to_string(value)
         .ok()
-        .and_then(|text| serde_json::from_str::<T>(&text).ok())
+        .and_then(|text| T::from_plain_text(&text))
         .map_or_else(|| value.render(), |back| back.ordered().render())
 }
 
@@ -205,7 +220,7 @@ impl<T: JsonbColumn> Exact<T> {
     /// The value of a column's Postgres text (`column::text`), keeping the text when the parsed
     /// value would print other digits. None for text that is not JSON of this type.
     pub(crate) fn from_pg_text(text: &str) -> Option<Self> {
-        let value = serde_json::from_str::<T>(text).ok()?.ordered();
+        let value = T::from_plain_text(text)?.ordered();
         Some(Self::with_text(value, text))
     }
 
@@ -214,7 +229,7 @@ impl<T: JsonbColumn> Exact<T> {
     /// not kept: a stored record written without kept text holds serde's spelling, which is not
     /// Postgres's. So a Postgres number spelled the way serde spells an f64 (`1.0`) prints as the
     /// value does, as it did before this module.
-    fn with_text(value: T, raw: &str) -> Self {
+    pub(crate) fn with_text(value: T, raw: &str) -> Self {
         let text = if may_lose_digits(raw) {
             pg_jsonb::parse(raw)
                 .map(without_serde_numbers)
@@ -227,7 +242,7 @@ impl<T: JsonbColumn> Exact<T> {
     }
 
     /// The value as jsonb with the kept digits laid over it; None when no text is kept.
-    fn kept(&self) -> Option<Jsonb> {
+    pub(crate) fn kept(&self) -> Option<Jsonb> {
         let kept = pg_jsonb::parse(self.text.as_deref()?)?;
         Some(self.value.overlay(&kept))
     }
@@ -403,24 +418,17 @@ fn same_jsonb<T: JsonbColumn>(
 }
 
 impl<T: JsonbColumn> Serialize for Exact<T> {
-    /// The value, or, while it holds a kept number, its jsonb text with the kept digits.
+    /// The value, or, while it holds a kept number, its jsonb text with the kept digits
+    /// (`jsonb::plain::ser_exact`).
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        match self.kept() {
-            Some(kept) => RawValue::from_string(kept.text())
-                .map_err(S::Error::custom)?
-                .serialize(s),
-            None => self.value.serialize(s),
-        }
+        crate::jsonb::plain::ser_exact(self, s)
     }
 }
 
 impl<'de, T: JsonbColumn> Deserialize<'de> for Exact<T> {
+    /// Every object key is data, `$serde_json::private::RawValue` included (`jsonb::plain::de_exact`).
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let raw = Box::<RawValue>::deserialize(d)?;
-        let value = serde_json::from_str::<T>(raw.get())
-            .map_err(D::Error::custom)?
-            .ordered();
-        Ok(Self::with_text(value, raw.get()))
+        crate::jsonb::plain::de_exact(d)
     }
 }
 

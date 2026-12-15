@@ -57,8 +57,9 @@ test('readForecastPredictions retains its master statement and bind vector', asy
   await journal.readForecastPredictions(exec, { sourceIds: ['a'], holders: ['h'], about: 'people/', since: '2024-01-01', until: '2025-01-01' });
   expect(calls).toEqual([{ text: `SELECT t.id, p.source_id, p.slug AS page_slug, t.row_num, t.claim, t.kind, t.holder, t.weight, t.since_date,
             t.resolved_quality, t.resolved_at, t.resolved_by, t.resolved_source
-       FROM takes t JOIN pages p ON p.id = t.page_id
-      WHERE p.deleted_at IS NULL AND t.active AND t.kind <> 'fact'
+       FROM takes t JOIN pages p ON p.id = t.page_id JOIN sources s ON s.id = p.source_id
+      WHERE NOT s.archived AND p.deleted_at IS NULL AND t.active AND t.kind <> 'fact'
+        
         AND ($1::text[] IS NULL OR p.source_id = ANY($1::text[]))
         AND ($2::text[] IS NULL OR t.holder = ANY($2::text[]))
         AND ($3::text IS NULL OR left(p.slug, length($3)) = $3)

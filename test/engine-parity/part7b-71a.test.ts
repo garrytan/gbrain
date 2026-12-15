@@ -101,6 +101,14 @@ parityTest('countConversationPagesToExtract keeps SQL three-valued cron logic: a
   return out;
 }));
 
+parityTest('countConversationPagesToExtract reads a page whose frontmatter holds serde_json\'s reserved raw-value key as plain JSON', { methods: ['countConversationPagesToExtract'] }, async (e, b) => strict(b, ['countConversationPagesToExtract'], async () => {
+  await page(e, 'conversations/p71a-reserved-key', { aux: { '$serde_json::private::RawValue': { inner: 1 } } });
+  await page(e, 'conversations/p71a-reserved-control');
+  const out = { force: await e.countConversationPagesToExtract('default', ['conversation'], true), open: await e.countConversationPagesToExtract('default', ['conversation'], false, true, []) };
+  expect(out).toEqual({ force: 2, open: 2 });
+  return out;
+}));
+
 parityTest('countEmbeddedFactsAmong counts only the named facts that carry an embedding', { methods: ['countEmbeddedFactsAmong'] }, async (e, b) => strict(b, ['countEmbeddedFactsAmong'], async () => {
   await e.setConfig('embedding_model', 'p71a-model'); await e.setConfig('embedding_dimensions', '1536');
   const source = await e.readSourceIncarnation('default'); expect(source).not.toBeNull();

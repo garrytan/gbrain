@@ -594,7 +594,7 @@ fn text_columns(
         }
         return (out, None);
     }
-    let (mut out, record) = match serde_json::from_slice::<Value>(value) {
+    let (mut out, record) = match crate::jsonb::plain::from_record_slice(value) {
         Ok(Value::Object(map)) => {
             let mut out = Vec::new();
             // The record as jsonb, read from its JSON text only when a number field needs it.
@@ -951,6 +951,37 @@ fn scan(read: &dyn KvRead, f: &mut dyn FnMut(&[u8], &[u8])) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reserved_frontmatter_key_keeps_the_page_slug_and_deletion_filter() {
+        let store = crate::test_support::store();
+        let input = crate::pages::PageInput {
+            page_type: "note".into(),
+            title: "scan-marker".into(),
+            compiled_truth: "body".into(),
+            frontmatter: json!({"$serde_json::private::RawValue": {"inner": 1}})
+                .as_object()
+                .cloned(),
+            ..Default::default()
+        };
+        store
+            .put_page("notes/scan", &input, &Default::default())
+            .unwrap();
+        let mut query = TextScanQuery {
+            pattern: "scan-marker".into(),
+            tables: Some(vec!["pages".into()]),
+            active_only: true,
+            limit: None,
+        };
+        let hits = store.scan_text_columns(&query).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["column"], "title");
+        assert_eq!(hits[0]["slug"], "notes/scan");
+        store.soft_delete_page("notes/scan", None).unwrap();
+        assert!(store.scan_text_columns(&query).unwrap().is_empty());
+        query.active_only = false;
+        assert_eq!(store.scan_text_columns(&query).unwrap(), hits);
+    }
 
     /// A rename leaves the old slug in a `slug_aliases` key and a `slug_rename_history` key only: the text scan finds it
     /// there, so a deletion check for that slug never reports a clean brain while the rows stay.

@@ -1,20 +1,25 @@
 name: Rust addon required
 
 # A required check for the optional Rust engine: every pull request and every push to master builds the Linux x64
-# addon (or reuses one built from the same rust/ tree), then runs, each in its own Bun process, the test files that
-# load it:
-#   - the files that load the addon and that no other workflow runs (listed in the test step), with the PostgreSQL
-#     files run against the service container below;
+# addon once in rust-addon-prepare (or reuses one built from the same rust/ tree), distributes the compiled .node
+# binary via a run-scoped artifact with SHA-256 verification to K=4 parallel LPT-balanced shards on
+# ubicloud-standard-4-ubuntu-2404, and verifies 100% lane completeness in the required rust-addon-required aggregator
+# (ubicloud-standard-2-ubuntu-2404, co-located with Ubicloud's cache backend so rust-addon-prepare hits own/weights caches):
+#   - the files that load the addon and that no other workflow runs (listed in the shard test step), with the
+#     PostgreSQL files run against each shard's service container;
 #   - every test/engine-parity/*.test.ts file with the Rust arm added (GBRAIN_TEST_RUST_ARM=1).
-# A missing addon fails the job instead of skipping: GBRAIN_TEST_RUST_ADDON_REQUIRED and
-# GBRAIN_TEST_REQUIRE_RUST_ADDON are set, and a step checks the .node file before any test runs. A file passes only
-# when its own run exits 0 and leaves a complete JUnit report whose counts match its tests, with no failure, at least
-# one test run, and proof that its addon or Rust-arm tests ran (scripts/ci-rust-addon-lane-verdict.ts).
+# A missing or mismatched addon fails before any test runs: GBRAIN_TEST_RUST_ADDON_REQUIRED and
+# GBRAIN_TEST_REQUIRE_RUST_ADDON are set; prepare checks non-empty presence and emits the .node SHA-256, and every
+# shard plus the aggregator's pre-cache step verify the downloaded binary against that digest.
+# A file passes only when its own run exits 0 and leaves a complete JUnit report whose counts match its tests, with no
+# failure, at least one test run, and proof that its addon or Rust-arm tests ran (scripts/ci-rust-addon-lane-verdict.ts).
+# The rust-addon-required aggregator mathematically verifies that all 4 shards saw the identical canonical lane order
+# (order_sha256), had zero failures, and passed a pairwise-disjoint 100% union of every defined lane, saving the own
+# addon cache only after all shards pass and saving updated shard weights only on master pushes.
 #
 # Event parity (docs/ci-event-parity.md): named exception. This workflow has no path filter, unlike
-# rust-engine.yml, so it runs on every pull request and every push to master (about 4 to 5 minutes on an addon cache hit,
-# about 12 to 15 on a cold build). The merge queue and the schedules do not run it; every push to master does, with the
-# same file list.
+# rust-engine.yml, so it runs on every pull request and every push to master. The merge queue and the schedules do not
+# run it; every push to master does, with the same file list.
 # The parity files repeat on rust-engine.yml's addon job, which runs them on pull requests and pushes that touch its
 # path filter.
 
@@ -37,10 +42,120 @@ env:
   CARGO_INCREMENTAL: '0'
 
 jobs:
-  rust-addon-required:
-    name: rust-addon-required
+  rust-addon-prepare:
+    name: rust-addon-prepare
     runs-on: ubicloud-standard-4-ubuntu-2404
     timeout-minutes: 40
+    outputs:
+      own: ${{ steps.addon.outputs.own }}
+      engine-hit: ${{ steps.addon.outputs.engine-hit }}
+      own-hit: ${{ steps.addon.outputs.own-hit }}
+      addon-sha256: ${{ steps.verify-addon.outputs.sha256 }}
+      weights-sha256: ${{ steps.freeze-weights.outputs.sha256 }}
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          # A pull_request run's default ref is the synthetic merge of the PR into master. Test the PR's own head, and
+          # on a push to master the pushed commit.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Confirm the checkout is the commit under review
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          # Choose the expected commit by event, so a pull request event with no head commit fails here instead of
+          # falling back to the merge commit.
+          if [ "$EVENT_NAME" = pull_request ]; then expected="$PR_HEAD_SHA"; else expected="$PUSH_SHA"; fi
+          actual="$(git rev-parse HEAD)"
+          if [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
+            echo "::error::The checkout is $actual but this run must test ${expected:-<none>}, so no result here describes the commit under review."
+            exit 1
+          fi
+          echo "Testing $actual"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
+      - name: Reuse or build the Rust addon
+        id: addon
+        timeout-minutes: 35
+        uses: ./.github/actions/cached-rust-addon
+      - name: Fail when the addon is missing and hash the binary
+        id: verify-addon
+        shell: bash
+        run: |
+          set -euo pipefail
+          addon=rust/target/addon/gbrain_engine.linux-x64-glibc.node
+          if [ ! -s "$addon" ]; then
+            echo "::error::$addon is missing after the build, so no addon test could run."
+            exit 1
+          fi
+          sha="$(sha256sum "$addon" | cut -d' ' -f1)"
+          ls -l "$addon"
+          echo "addon sha256: $sha"
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+      - name: Upload built addon for this run's shards
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: rust-addon-binary-${{ github.run_id }}
+          path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
+          retention-days: 3
+          if-no-files-found: error
+          overwrite: true
+      - name: Restore shard timing weights (best effort; deterministic cold fallback when absent)
+        continue-on-error: true
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: .context/shard-weights/rust-addon-weights.json
+          key: ${{ format('shard-weights-v1-rust-addon-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-rust-addon-
+      - name: Freeze shard timing weights for all shards
+        id: freeze-weights
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .context/shard-weights
+          w=.context/shard-weights/rust-addon-weights.json
+          if [ ! -s "$w" ]; then
+            echo '{}' > "$w"
+          fi
+          sha="$(sha256sum "$w" | cut -d' ' -f1)"
+          echo "weights sha256: $sha"
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+      - name: Upload frozen shard timing weights
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: rust-addon-weights-${{ github.run_id }}
+          path: .context/shard-weights/rust-addon-weights.json
+          retention-days: 3
+          if-no-files-found: error
+          overwrite: true
+
+  rust-addon-shard:
+    name: rust-addon-shard (${{ matrix.shard }}/4)
+    needs: rust-addon-prepare
+    runs-on: ubicloud-standard-4-ubuntu-2404
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     services:
       postgres:
         image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
@@ -62,62 +177,88 @@ jobs:
         timeout-minutes: 3
         continue-on-error: true
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Confirm the checkout is the commit under review
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = pull_request ]; then expected="$PR_HEAD_SHA"; else expected="$PUSH_SHA"; fi
+          actual="$(git rev-parse HEAD)"
+          if [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
+            echo "::error::The checkout is $actual but this run must test ${expected:-<none>}, so no result here describes the commit under review."
+            exit 1
+          fi
+          echo "Testing $actual"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
-      # Two names for the same addon. The first is the key rust-engine.yml's addon job saves after its smoke test
-      # passes (the rust/ tree, the rust:build scripts in package.json and that workflow file), so a head whose rust/
-      # tree matches a recent master push reuses that build. The second is this workflow's own key, saved below after
-      # every test here passes, for a rust/ tree rust-engine.yml has not built.
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
-      - name: Reuse or build the Rust addon
-        id: addon
-        timeout-minutes: 35
-        uses: ./.github/actions/cached-rust-addon
-      - name: Fail when the addon is missing
+      - name: Download built Rust addon from prepare
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: rust-addon-binary-${{ github.run_id }}
+          path: rust/target/addon
+      - name: Download frozen shard timing weights
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: rust-addon-weights-${{ github.run_id }}
+          path: .context/shard-weights
+      - name: Fail when the addon or frozen weights are missing or tampered
         shell: bash
+        env:
+          EXPECTED_ADDON_SHA256: ${{ needs.rust-addon-prepare.outputs.addon-sha256 }}
+          EXPECTED_WEIGHTS_SHA256: ${{ needs.rust-addon-prepare.outputs.weights-sha256 }}
         run: |
           set -euo pipefail
           addon=rust/target/addon/gbrain_engine.linux-x64-glibc.node
           if [ ! -s "$addon" ]; then
-            echo "::error::$addon is missing after the build, so no addon test could run."
+            echo "::error::$addon is missing after artifact download, so no addon test could run."
+            exit 1
+          fi
+          actual_addon="$(sha256sum "$addon" | cut -d' ' -f1)"
+          if [ -z "$EXPECTED_ADDON_SHA256" ] || [ "$actual_addon" != "$EXPECTED_ADDON_SHA256" ]; then
+            echo "::error::$addon sha256 mismatch: got $actual_addon, expected ${EXPECTED_ADDON_SHA256:-<none>}."
+            exit 1
+          fi
+          weights=.context/shard-weights/rust-addon-weights.json
+          actual_weights="$(sha256sum "$weights" | cut -d' ' -f1)"
+          if [ -z "$EXPECTED_WEIGHTS_SHA256" ] || [ "$actual_weights" != "$EXPECTED_WEIGHTS_SHA256" ]; then
+            echo "::error::$weights sha256 mismatch: got $actual_weights, expected ${EXPECTED_WEIGHTS_SHA256:-<none>}."
             exit 1
           fi
           ls -l "$addon"
-      # One Bun process per file, as many at once as the runner has CPUs, longest files first. Each process writes a JUnit
-      # report, and scripts/ci-rust-addon-lane-verdict.ts passes a file only when its process exits 0 and its own report
-      # shows the file finished with no failure and at least one test run, and the lane's proof that its addon tests or
-      # its Rust arm ran holds.
-      # Every file's log is printed in its own group after the pool ends.
-      - name: Addon tests (files no other workflow runs, parity suite Rust arm)
-        timeout-minutes: 25
+      # One Bun process per file, as many at once as the runner has CPUs, longest files first within this shard.
+      # Each process writes a JUnit report, and scripts/ci-rust-addon-lane-verdict.ts passes a file only when its
+      # process exits 0 and its own report shows the file finished with no failure and at least one test run, and the
+      # lane's proof that its addon tests or its Rust arm ran holds.
+      - name: Addon tests shard ${{ matrix.shard }}/4 (files no other workflow runs, parity suite Rust arm)
+        timeout-minutes: 20
         shell: bash
         env:
           GBRAIN_TEST_RUST_ADDON_REQUIRED: '1'
           GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
           PG_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARD_TOTAL: '4'
         run: |
           # Any setup or bookkeeping error stops the step. Only a lane's own exit code is collected instead.
           set -euo pipefail
           pool="$RUNNER_TEMP/test-pool"
           mkdir -p "$pool"
           : > "$pool/order.txt"
-          # lane <name> <Rust proof> <test file> <command before the file>. A lane is a numbered set of files (<id>.name,
-          # .file, .proof, .cmd); only the digit ids pass through xargs. The proof (scripts/ci-rust-addon-lane-verdict.ts)
-          # is all:<n> (no test skipped and at least <n>, the file's test count, ran; lower <n> in the commit that
-          # removes a test), test:<n>:<name> (every run of an addon test, at least <n>, in a file that skips other
-          # tests by engine kind; clauses join with " && "), suite:<a describe block that runs only on the Rust arm,
-          # with a test run>, harness (the parity harness's "[rust arm] <file>:" line counts at least one case) or none
-          # (coverage.test.ts only).
           lanes=0
           lane() {
             lanes=$((lanes + 1)); id="$(printf '%03d' "$lanes")"
@@ -186,6 +327,8 @@ jobs:
           lane migration-v0-14-engines all:5 test/migrations-v0_14_0-engines.serial.test.ts "$pg $r"
           lane migration-v0-28-engines all:6 test/migrations-v0_28_0-engines.serial.test.ts "$pg $r"
           lane extract-takes-fs-refused-write all:3 test/extract-takes-fs-refused-write.test.ts "$pg $r"
+          lane rust-embedding-install-column all:7 test/rust-embedding-install-column.test.ts "$r"
+          lane rust-link-refresh-context all:4 test/rust-link-refresh-context.test.ts "$r"
           # Every parity file with the Rust arm. The lifecycle file checks that initSchema on an existing brain keeps
           # its data, so it runs without the PGLite snapshot. coverage.test.ts checks the suite's wiring and opens no
           # engine, so it is the one file with no Rust proof. A discovery that finds no parity file fails the step.
@@ -196,11 +339,26 @@ jobs:
             [ "$(basename "$file")" = lifecycle.test.ts ] && cold='GBRAIN_NO_SNAPSHOT=1'
             [ "$(basename "$file")" = coverage.test.ts ] && proof=none
             lane "parity-$(basename "$file" .test.ts)" "$proof" "$file" "env $cold GBRAIN_TEST_RUST_ARM=1 timeout 900 bun test --timeout=60000"
-          done < <(ls -S test/engine-parity/*.test.ts)
+          done < <(LC_ALL=C ls -S test/engine-parity/*.test.ts)
           if [ "$parity" -eq 0 ]; then
             echo "::error::No test/engine-parity/*.test.ts file was found, so the parity suite's Rust arm would not run."
             exit 1
           fi
+          # GitHub runs this file from the merge of the pull request into master, but the checkout is the pull request's own
+          # head. A branch cut before master added a lane's test file lacks that file, so say so here.
+          missing=()
+          while read -r id; do
+            [ -f "$(cat "$pool/$id.file")" ] || missing+=("$(cat "$pool/$id.file")")
+          done < "$pool/order.txt"
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::The checked-out commit has no ${missing[*]}, which this workflow's lane list names. If the branch was cut before master added them, merge master into it and push again; if a file was renamed or removed, update the lane list in this workflow."
+            exit 1
+          fi
+          bun scripts/ci-rust-addon-shard.ts select \
+            --pool "$pool" \
+            --shard "$SHARD_INDEX" \
+            --total "$SHARD_TOTAL" \
+            --weights .context/shard-weights/rust-addon-weights.json > "$pool/shard.txt"
           # One lane: run its command, keep its log, record "<exit> <seconds>". Always exits 0 so xargs runs every lane.
           cat > "$pool/run-lane.sh" << 'LANE'
           id="$1"; pool="$2"; started=$(date +%s)
@@ -213,53 +371,190 @@ jobs:
           LANE
           cpus="$(getconf _NPROCESSORS_ONLN)"
           total="$(wc -l < "$pool/order.txt" | tr -d ' ')"
-          echo "pool: $total files ($parity parity), $cpus at once"
+          shard_total="$(wc -l < "$pool/shard.txt" | tr -d ' ')"
+          echo "pool shard $SHARD_INDEX/$SHARD_TOTAL: $shard_total of $total files ($parity parity), $cpus at once"
           started=$(date +%s)
-          xargs -P "$cpus" -I '{}' bash "$pool/run-lane.sh" '{}' "$pool" < "$pool/order.txt"
-          echo "pool wall time: $(( $(date +%s) - started ))s"
+          xargs -P "$cpus" -I '{}' bash "$pool/run-lane.sh" '{}' "$pool" < "$pool/shard.txt"
+          wall_s=$(( $(date +%s) - started ))
+          echo "pool wall time (shard $SHARD_INDEX/$SHARD_TOTAL): ${wall_s}s"
           ran=0
           failed=()
+          : > "$pool/passed.txt"
+          : > "$pool/failed.txt"
           while read -r id; do
             name="$(cat "$pool/$id.name")"
             if [ ! -f "$pool/$id.rc" ]; then
-              echo "::error::$name did not finish"; failed+=("$name"); continue
+              echo "::error::$name did not finish"; failed+=("$name"); echo "$id" >> "$pool/failed.txt"; continue
             fi
             ran=$((ran + 1))
             read -r rc secs < "$pool/$id.rc"
             if verdict="$(bun scripts/ci-rust-addon-lane-verdict.ts "$(cat "$pool/$id.file")" "$rc" "$pool/$id.xml" \
                 "$pool/$id.log" "$(cat "$pool/$id.proof")" 2>&1)"; then
               echo "::group::$name (${secs}s, $verdict)"; cat "$pool/$id.log"; echo "::endgroup::"
+              echo "$id" >> "$pool/passed.txt"
             else
               echo "::error::$name failed (${secs}s): $verdict: $(cat "$pool/$id.cmd")"
               cat "$pool/$id.log"
               failed+=("$name")
+              echo "$id" >> "$pool/failed.txt"
             fi
-          done < "$pool/order.txt"
-          echo "ran $ran of $total files; ${#failed[@]} failed"
+          done < "$pool/shard.txt"
+          bun scripts/ci-rust-addon-shard.ts write-manifest \
+            --pool "$pool" \
+            --shard "$SHARD_INDEX" \
+            --total "$SHARD_TOTAL" \
+            --assigned "$pool/shard.txt" \
+            --passed "$pool/passed.txt" \
+            --failed "$pool/failed.txt" \
+            --wall-s "$wall_s" \
+            --out "$RUNNER_TEMP/rust-addon-shard-${SHARD_INDEX}.json"
+          echo "shard $SHARD_INDEX/$SHARD_TOTAL: ran $ran of $shard_total assigned ($total total); ${#failed[@]} failed"
           if [ "${#failed[@]}" -gt 0 ]; then
             printf 'failed: %s\n' "${failed[@]}"
             exit 1
           fi
-          # A lane list that lost entries would report no failure, so the counts must agree.
-          if [ "$lanes" -eq 0 ] || [ "$total" -ne "$lanes" ] || [ "$ran" -ne "$lanes" ]; then
-            echo "::error::$lanes lanes were defined, $total were scheduled and $ran finished."
+          if [ "$lanes" -eq 0 ] || [ "$total" -ne "$lanes" ] || [ "$shard_total" -eq 0 ] || [ "$ran" -ne "$shard_total" ]; then
+            echo "::error::shard $SHARD_INDEX/$SHARD_TOTAL: $lanes total lanes defined, $shard_total assigned, $ran finished."
             exit 1
           fi
+      - name: Upload shard verification manifest
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: rust-addon-shard-manifest-${{ github.run_id }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/rust-addon-shard-${{ matrix.shard }}.json
+          if-no-files-found: ignore
+          retention-days: 3
+          overwrite: true
       # A lane that hangs until the step's or the job's timeout never reaches the printout above, so keep every
       # lane's log (<id>.name names the lane of <id>.log). A job timeout cancels the job, hence cancelled().
-      - name: Keep the test logs when the pool fails or times out
+      - name: Keep the test logs when the shard fails or times out
         if: failure() || cancelled()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
-          name: rust-addon-required-logs
+          name: rust-addon-required-logs-shard-${{ matrix.shard }}
           path: ${{ runner.temp }}/test-pool/
           if-no-files-found: ignore
           retention-days: 14
+          overwrite: true
+
+  rust-addon-required:
+    name: rust-addon-required
+    needs: [rust-addon-prepare, rust-addon-shard]
+    if: always()
+    # Must stay on a Ubicloud runner: Ubicloud uses its own transparent Actions cache backend, so caches saved on
+    # ubuntu-latest are invisible to Ubicloud rust-addon-prepare runs.
+    runs-on: ubicloud-standard-2-ubuntu-2404
+    timeout-minutes: 10
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/ci-rust-addon-shard.ts
+          sparse-checkout-cone-mode: false
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/ci-rust-addon-shard.ts
+          sparse-checkout-cone-mode: false
+      - name: Confirm the checkout is the commit under review
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = pull_request ]; then expected="$PR_HEAD_SHA"; else expected="$PUSH_SHA"; fi
+          actual="$(git rev-parse HEAD)"
+          if [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
+            echo "::error::The checkout is $actual but this run must test ${expected:-<none>}, so no result here describes the commit under review."
+            exit 1
+          fi
+          echo "Testing $actual"
+      - name: Require prepare and all shards to succeed
+        env:
+          PREPARE_RESULT: ${{ needs.rust-addon-prepare.result }}
+          SHARD_RESULT: ${{ needs.rust-addon-shard.result }}
+        run: |
+          set -euo pipefail
+          if [ "$PREPARE_RESULT" != "success" ] || [ "$SHARD_RESULT" != "success" ]; then
+            echo "::error::rust-addon-required failed: prepare=$PREPARE_RESULT, shards=$SHARD_RESULT"
+            exit 1
+          fi
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Download shard manifests
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          pattern: rust-addon-shard-manifest-${{ github.run_id }}-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/manifests
+      - name: Download frozen shard timing weights
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: rust-addon-weights-${{ github.run_id }}
+          path: .context/shard-weights
+      - name: Verify frozen shard timing weights sha256
+        env:
+          EXPECTED_WEIGHTS_SHA256: ${{ needs.rust-addon-prepare.outputs.weights-sha256 }}
+        run: |
+          set -euo pipefail
+          weights=.context/shard-weights/rust-addon-weights.json
+          actual="$(sha256sum "$weights" | cut -d' ' -f1)"
+          if [ -z "$EXPECTED_WEIGHTS_SHA256" ] || [ "$actual" != "$EXPECTED_WEIGHTS_SHA256" ]; then
+            echo "::error::$weights sha256 mismatch: got $actual, expected ${EXPECTED_WEIGHTS_SHA256:-<none>}."
+            exit 1
+          fi
+      - name: Verify complete 4-shard disjoint lane coverage
+        id: verify
+        run: |
+          set -euo pipefail
+          bun scripts/ci-rust-addon-shard.ts verify-manifests \
+            --dir "$RUNNER_TEMP/manifests" \
+            --total 4 \
+            --existing-weights .context/shard-weights/rust-addon-weights.json \
+            --weights-out .context/shard-weights/rust-addon-weights.json
+      - name: Download built Rust addon for cache save
+        if: steps.verify.outcome == 'success' && needs.rust-addon-prepare.outputs.engine-hit != 'true' && needs.rust-addon-prepare.outputs.own-hit != 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: rust-addon-binary-${{ github.run_id }}
+          path: rust/target/addon
+      - name: Verify addon sha256 before caching
+        if: steps.verify.outcome == 'success' && needs.rust-addon-prepare.outputs.engine-hit != 'true' && needs.rust-addon-prepare.outputs.own-hit != 'true'
+        env:
+          EXPECTED_ADDON_SHA256: ${{ needs.rust-addon-prepare.outputs.addon-sha256 }}
+        run: |
+          set -euo pipefail
+          addon=rust/target/addon/gbrain_engine.linux-x64-glibc.node
+          actual="$(sha256sum "$addon" | cut -d' ' -f1)"
+          if [ -z "$EXPECTED_ADDON_SHA256" ] || [ "$actual" != "$EXPECTED_ADDON_SHA256" ]; then
+            echo "::error::refusing to cache addon: sha256 mismatch ($actual != ${EXPECTED_ADDON_SHA256:-<none>})"
+            exit 1
+          fi
       - name: Keep the addon for runs with the same rust/ tree
-        if: steps.addon.outputs.engine-hit != 'true' && steps.addon.outputs.own-hit != 'true'
+        if: steps.verify.outcome == 'success' && needs.rust-addon-prepare.outputs.engine-hit != 'true' && needs.rust-addon-prepare.outputs.own-hit != 'true'
         timeout-minutes: 3
         continue-on-error: true
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
           path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
-          key: ${{ steps.addon.outputs.own }}
+          key: ${{ needs.rust-addon-prepare.outputs.own }}
+      # Event parity (docs/ci-event-parity.md#classification): PRs restore weights read-only; master pushes save updates.
+      - name: Save updated shard timing weights (master pushes only)
+        if: steps.verify.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/master'
+        timeout-minutes: 2
+        continue-on-error: true
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: .context/shard-weights/rust-addon-weights.json
+          key: ${{ format('shard-weights-v1-rust-addon-{0}-{1}-{2}', github.sha, github.run_id, github.run_attempt) }}

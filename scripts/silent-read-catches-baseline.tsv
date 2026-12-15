@@ -8,7 +8,6 @@
 # Counts only fall; a raise edits the row in the same PR with a note saying why. --prune lowers stale rows.
 src/cli/commands/doctor.ts#runLocalDoctor	catch_empty	1
 src/cli/commands/notability-eval.ts#run	catch_empty	1
-src/cli/db-plane-config.ts#mergeDbPlaneConfig	catch_empty	1
 src/cli/enforced-member.ts#enforcedAccess	capability_refusal_swallowed	1
 src/cli/enforced-member.ts#enforcedAccess	catch_empty	1
 src/cli/enforced-member.ts#ownEnforcedReceipt	catch_empty	1
@@ -925,7 +924,6 @@ src/core/eligibility/stamp.ts#stampRowTrust	catch_empty	1
 src/core/embed-backfill-submit.ts#keylessEmbedBackfill	promise_catch_empty	1
 src/core/embed-concurrency.ts#resolveStaleEmbedConcurrency	catch_empty	1
 src/core/embed-consent.ts#embeddingProviderIsFree	catch_empty	1
-src/core/embed-consent.ts#estimateEmbedBackfillUsd	catch_empty	1
 src/core/embed-stale-images.ts#embedStaleImages	promise_catch_empty	1
 src/core/embedding-ann-build.ts#buildDeferredAnnIndexes<anon@2>	capability_refusal_swallowed	1
 src/core/embedding-ann-build.ts#buildDeferredAnnIndexes<anon@2>	promise_catch_empty	1
@@ -998,7 +996,6 @@ src/core/facts/question-recall.ts#admissionRule	promise_catch_empty	1
 src/core/facts/recall-config.ts#readRecallSwitches	promise_catch_empty	2
 src/core/facts/supersession-threshold.ts#readSupersessionThreshold	promise_catch_empty	1
 src/core/facts/writeback-audience.ts#classifyBrainAudience	capability_refusal_swallowed	2
-src/core/facts/writeback-audience.ts#classifyBrainAudience	catch_empty	1
 src/core/facts/writeback-audience.ts#classifyBrainAudience	promise_catch_empty	1
 src/core/feedback/record.ts#recordAnswer	catch_empty	1
 src/core/feedback/settings.ts#loadFeedbackSettings>read	catch_empty	1
@@ -1136,9 +1133,9 @@ src/core/minions/detached-stderr.ts#openDetachedStderrSink	catch_empty	1
 src/core/minions/global-maintenance-stall.ts#readGlobalMaintenanceVerdict	catch_empty	1
 src/core/minions/handlers/autopilot-global-maintenance.ts#readGlobalMaintenanceProgress	catch_empty	1
 src/core/minions/handlers/embed-backfill.ts#currentBackfillEmbeddingModel	catch_empty	1
-src/core/minions/handlers/embed-backfill.ts#makeEmbedBackfillHandler>embedBackfillHandler	capability_refusal_swallowed	2
-src/core/minions/handlers/embed-backfill.ts#makeEmbedBackfillHandler>embedBackfillHandler	catch_empty	1
-src/core/minions/handlers/embed-backfill.ts#makeEmbedBackfillHandler>embedBackfillHandler	promise_catch_empty	1	fixed on rust-engine/doctor-checks-2 e6a66e9306, not on master
+src/core/minions/handlers/embed-backfill.ts#makeEmbedBackfillHandler>embedBackfillHandler>drain	capability_refusal_swallowed	2
+src/core/minions/handlers/embed-backfill.ts#makeEmbedBackfillHandler>embedBackfillHandler>drain	catch_empty	1
+src/core/minions/handlers/embed-backfill.ts#makeEmbedBackfillHandler>embedBackfillHandler>drain	promise_catch_empty	1	fixed on rust-engine/doctor-checks-2 e6a66e9306, not on master
 src/core/minions/handlers/subagent-oneshot.ts#runSubagentOneshot	capability_refusal_swallowed	1
 src/core/minions/handlers/subagent-persistence.ts#finalizeWriteAccounting	capability_refusal_swallowed	1
 src/core/minions/handlers/subagent.ts#makeSubagentHandler>subagentHandlerInner	promise_catch_empty	3
@@ -1170,8 +1167,6 @@ src/core/minions/spend-authorization.ts#pressureRenewals	catch_empty	1
 src/core/minions/spend-authorization.ts#recordRefusal	capability_refusal_swallowed	1
 src/core/minions/spend-authorization.ts#recordRefusal	promise_catch_empty	1
 src/core/minions/supervisor-pid.ts#readSupervisorBuild	catch_empty	1
-src/core/minions/supervisor.ts#MinionSupervisor.start<anon@1>	catch_empty	1
-src/core/minions/supervisor.ts#MinionSupervisor.tryAtomicCreate	catch_empty	1
 src/core/minions/sync-queue-wake.ts#startSyncQueueWake	capability_refusal_swallowed	1
 src/core/minions/terminal-hook.ts#terminalHookNotifier>onJobSettled	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/minions/watchdog-attribution.ts#markWatchdogSuspect	capability_refusal_swallowed	1
@@ -1588,7 +1583,6 @@ src/core/search/decide-stage.ts#calibrationState	promise_catch_empty	1
 src/core/search/dedup.ts#segmentRegions	catch_empty	1
 src/core/search/embedding-column.ts#getEmbeddingColumnRegistry	catch_empty	1
 src/core/search/embedding-column.ts#isCacheSafe	catch_empty	1
-src/core/search/embedding-column.ts#resolveActiveEmbeddingColumnFromEngine	catch_empty	1
 src/core/search/entity-anchor.ts#applyEntityAnchoring	capability_refusal_swallowed	1
 src/core/search/entity-anchor.ts#entityAnchoringEnabled	catch_empty	1
 src/core/search/entity-facts.ts#entitySavedFacts	catch_empty	1
@@ -1607,7 +1601,6 @@ src/core/search/exact-lookup.ts#structuralExactLookup	catch_empty	2
 src/core/search/exact-scan.ts#runExactScan	capability_refusal_swallowed	1
 src/core/search/fact-relevance.ts#wordStems	catch_empty	1
 src/core/search/facts-arm.ts#factSourcePagesEnabled	catch_empty	1
-src/core/search/facts-arm.ts#observedDates	promise_catch_empty	1
 src/core/search/facts-arm.ts#queryFactsArmEnabled	catch_empty	1
 src/core/search/facts-arm.ts#queryFactsBlockEnabled	catch_empty	1
 src/core/search/facts-arm.ts#temporalFactReserveEnabled	catch_empty	1
@@ -1764,6 +1757,7 @@ src/core/source-resolver.ts#requestSourceRows<anon@1>	promise_catch_empty	1
 src/core/source-resolver.ts#resolveSourceIdChain	promise_catch_empty	1
 src/core/source-resolver.ts#resolveSourceWithTierChain	promise_catch_empty	1
 src/core/source-resolver.ts#refusedSourceTarget	promise_catch_empty	1	fail-closed, not an empty answer: a failed listAllSources returns null, which refusedSourceTarget turns into true (refuse the command), so a read failure never falls back to the cross-source view (Rust engine CLI connect, #9946)
+src/core/sources-load.ts#loadAllSources	capability_refusal_swallowed	1
 src/core/sources-not-readable.ts#assertUnscopedReadReachesPages	catch_empty	1
 src/core/sources-ops.ts#addSource	capability_refusal_swallowed	1
 src/core/sources-ops.ts#addSource	promise_catch_empty	1

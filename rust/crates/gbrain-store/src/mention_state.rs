@@ -26,6 +26,7 @@ use crate::error::{CONSTRAINT_VIOLATION, INVALID_ARGUMENT, Result, StoreError};
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::links::{LinkRecord, delete_link};
 use crate::pages::{PageRecord, all_pages, read_page, read_page_by_id};
+use crate::pg_input::{no_nul_pg, reject_nul};
 use crate::sources::{all_sources, read_source};
 use crate::{Store, get_json, keys, put_json};
 
@@ -60,16 +61,6 @@ fn prefix(parts: &[&str]) -> Vec<u8> {
     let mut key = keys::text(keys::META, parts);
     key.push(0);
     key
-}
-
-fn refuse_nul(member: &str, parts: &[&str]) -> Result<()> {
-    if parts.iter().any(|p| p.contains('\0')) {
-        return Err(StoreError::new(
-            INVALID_ARGUMENT,
-            format!("{member}: invalid byte sequence for encoding \"UTF8\": 0x00"),
-        ));
-    }
-    Ok(())
 }
 
 fn fk_violation(table: &str, constraint: &str) -> StoreError {
@@ -475,6 +466,12 @@ fn ids_of(ids: &[i64]) -> HashSet<u64> {
     ids.iter().filter_map(|i| u64::try_from(*i).ok()).collect()
 }
 
+/// The source and the revisions of a page-state upsert, bound in statement order: a NUL byte in either is refused first.
+fn bind_page_states(source_id: &str, pages: &[PageRevisionInput]) -> Result<()> {
+    no_nul_pg(&[source_id])?;
+    reject_nul(pages.iter().map(|p| p.revision.as_str()))
+}
+
 /// The `$n::text` of a bigint generation; refuses text Postgres's `::bigint` refuses.
 fn parse_generation(text: &str) -> Result<i64> {
     text.trim().parse::<i64>().map_err(|_| {
@@ -488,10 +485,8 @@ fn parse_generation(text: &str) -> Result<i64> {
 impl Store {
     /// `scrubPurgedGazetteerEntries(sourceId, slugs)`: deletes saved mention names targeting purged slugs and returns the count.
     pub fn scrub_purged_gazetteer_entries(&self, source_id: &str, slugs: &[String]) -> Result<u64> {
-        refuse_nul("scrubPurgedGazetteerEntries", &[source_id])?;
-        for slug in slugs {
-            refuse_nul("scrubPurgedGazetteerEntries", &[slug])?;
-        }
+        no_nul_pg(&[source_id])?;
+        reject_nul(slugs.iter().map(String::as_str))?;
         self.write(|tx| scrub_purged_entries(tx, source_id, slugs))
     }
 
@@ -512,16 +507,12 @@ impl Store {
         source_id: &str,
         patch: &MentionStatusPatch,
     ) -> Result<()> {
-        const MEMBER: &str = "writeMentionIndexStatus";
-        refuse_nul(
-            MEMBER,
-            &[
-                source_id,
-                &patch.state,
-                patch.fingerprint.as_deref().unwrap_or(""),
-                patch.error.as_deref().unwrap_or(""),
-            ],
-        )?;
+        no_nul_pg(&[
+            source_id,
+            &patch.state,
+            patch.fingerprint.as_deref().unwrap_or(""),
+            patch.error.as_deref().unwrap_or(""),
+        ])?;
         if !STATES.contains(&patch.state.as_str()) {
             return Err(StoreError::new(
                 CONSTRAINT_VIOLATION,
@@ -817,6 +808,11 @@ impl Store {
         version: i64,
         generation: &str,
     ) -> Result<()> {
+        // The statement binds the source, the page ids, the revisions, the version and then the generation (`$5::bigint`),
+        // and casts each revision as a uuid only when it runs: a NUL anywhere before the generation, then the
+        // generation's own text, then a malformed revision.
+        bind_page_states(source_id, pages)?;
+        no_nul_pg(&[generation])?;
         let generation = parse_generation(generation)?;
         let now = crate::env::transaction_clock::transaction_now()
             .unwrap_or_else(|| self.env.now_micros());
@@ -834,7 +830,7 @@ impl Store {
         pages: &[PageRevisionInput],
         set: impl Fn(&mut PageState, String),
     ) -> Result<()> {
-        refuse_nul("upsertPageMentionState", &[source_id])?;
+        bind_page_states(source_id, pages)?;
         for p in pages {
             if uuid_text(&p.revision).is_none() {
                 return Err(StoreError::new(
@@ -985,10 +981,9 @@ impl Store {
         removed: &[EntryKeyRow],
         added: &[EntryKeyRow],
     ) -> Result<()> {
-        const MEMBER: &str = "applyGazetteerEntryChanges";
-        refuse_nul(MEMBER, &[source_id])?;
+        no_nul_pg(&[source_id])?;
         for k in removed.iter().chain(added) {
-            refuse_nul(MEMBER, &[&k.name_norm, &k.target_slug])?;
+            no_nul_pg(&[&k.name_norm, &k.target_slug])?;
         }
         self.write(|tx| {
             for k in removed {

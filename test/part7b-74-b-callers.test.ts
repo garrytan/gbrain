@@ -15,6 +15,8 @@ import { withRequestSignal } from '../src/core/request-signal.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 
 const SEGMENT = 'cli:extract-conversation-facts';
+/** The terminal audit row's session for a page: `<audit source>:<slug>:page-old`. */
+const auditSessionOf = (slug: string): string => `${TERMINAL_AUDIT_SOURCE}:${slug}:page-old`;
 const PROSE = 'meetings/prose-notes';
 const TX_MEMBERS = ['lockFactRows', 'expireFactWithNote', 'expirePageFactsBySource', 'readMaxFactRowNum'] as const;
 
@@ -50,7 +52,7 @@ test('conversation-labels apply locks, expires and numbers the outcome row on th
     { fact: 'Date said the review is on Monday', kind: 'fact', entity_slug: null, visibility: 'private', notability: 'medium', confidence: 1, source: SEGMENT, source_session: `${SEGMENT}:${PROSE}`,
       context: `from ${PROSE} ${EPOCH_SEGMENT_MARKER}T00:00:00Z..1970-01-01T00:00:00Z`, row_num: 1, source_markdown_slug: PROSE },
     { fact: 'EXTRACTION_COMPLETE', kind: 'fact', entity_slug: null, visibility: 'private', notability: 'low', confidence: 1, source: TERMINAL_AUDIT_SOURCE,
-      source_session: `${TERMINAL_AUDIT_SOURCE}:${PROSE}:page-old`, row_num: 2, source_markdown_slug: PROSE },
+      source_session: auditSessionOf(PROSE), row_num: 2, source_markdown_slug: PROSE },
   ] as never, { source_id: 'default' });
   const log: string[] = [];
   const watched = spied(engine, log, 'root');
@@ -96,7 +98,7 @@ for (const [name, args] of Object.entries(INVOCATIONS) as Array<[keyof typeof ad
   });
 }
 
-test('the adapters hand the store the payload shapes it reads, and lockFactRows makes only the write-path round trip', async () => {
+test('the adapters hand the store the payload shapes it reads, and lockFactRows makes one write-path round trip', async () => {
   const calls: unknown[][] = [];
   const brain = recording(calls);
   expect(await adapters.countLabelFacts(brain, ['src'], 2, { ...SOURCES, contextLike: '%segment 1970-01-01%', labelLine: LABEL_LINE })).toEqual({ count: 2, capped: true });
@@ -110,7 +112,6 @@ test('the adapters hand the store the payload shapes it reads, and lockFactRows 
     ['listLabelFactCandidates', [{ sourceIds: ['src'], slug: 'notes/a', segmentSource: SEGMENT, labels: ['date', 'time'], terminalSource: 'terminal', nonExtractableSource: 'outcome' }]],
     ['listSegmentedLabelPages', [{ sourceIds: ['src'], segmentSource: SEGMENT, terminalSource: 'terminal', nonExtractableSource: 'outcome' }]],
     ['hasActiveAuditMarker', [{ sourceId: 'src', slug: 'notes/a', sources: ['one', 'two'] }]],
-    // lockFactRows reads and locks no row (the store's write transaction holds them); its one call is the write-path round trip that refuses a closed store or a read-only transaction as SELECT FOR UPDATE does.
     ['pingStoreWith', [['src'], true]],
     ['expirePageFactsBySource', [{ sourceId: 'src', slug: 'notes/a', sources: ['one'] }]],
   ]);

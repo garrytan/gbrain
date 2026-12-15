@@ -25,11 +25,10 @@ use std::collections::BTreeMap;
 
 use crate::config::read_config;
 use crate::env::Env;
-use crate::error::Result;
+use crate::error::{INVALID_ROW_COUNT_IN_LIMIT_CLAUSE, Result, StoreError};
 use crate::keys;
 use crate::kv::{KvRead, KvWrite};
 use crate::pages::{PruneByIdSpec, VersionRecord, read_page_by_id, versions_of, write_page};
-use crate::put_json;
 
 /// `PAGE_INLINE_MAX_BYTES` (`src/core/page-size-policy.ts`): a page whose inline body is over this
 /// many bytes is large.
@@ -126,7 +125,8 @@ pub(crate) fn prune_holding(tx: &mut dyn KvWrite, env: &dyn Env, page_id: u64) -
 /// `pruneInlineVersionsById`: deletes exactly the named inline (not segmented) versions of the page, marks the history it
 /// cut and answers how many it deleted. The page must still be live (`deleted_at IS NULL`), at the named source and slug,
 /// of the named type when one is named, and not an `agent_policy` page; otherwise it deletes nothing. `keep` spares the
-/// page's newest `keep` versions (`id NOT IN (... ORDER BY id DESC LIMIT keep)`).
+/// page's newest `keep` versions (`id NOT IN (... ORDER BY id DESC LIMIT keep)`); a negative `keep` on a page that passes
+/// those fences refuses with 2201W and deletes nothing, as `LIMIT -1` does.
 pub(crate) fn prune_inline_by_id(
     tx: &mut dyn KvWrite,
     env: &dyn Env,
@@ -152,13 +152,24 @@ pub(crate) fn prune_inline_by_id(
     {
         return Ok(0);
     }
+    // SQL: a negative `keep` is `LIMIT -1` in the spared-versions subquery, which raises 2201W once a live page passes
+    // the fences, before any row is deleted. Refuse the same way here, ahead of every delete.
+    let keep = match spec.keep {
+        None => None,
+        Some(keep) => Some(usize::try_from(keep).map_err(|_| {
+            StoreError::new(
+                INVALID_ROW_COUNT_IN_LIMIT_CLAUSE,
+                "LIMIT must not be negative",
+            )
+        })?),
+    };
     let all = versions_of(&*tx, page_id)?;
-    let spared: Vec<u64> = match spec.keep {
+    let spared: Vec<u64> = match keep {
         None => Vec::new(),
         Some(keep) => {
             let mut ids: Vec<u64> = all.iter().map(|v| v.id).collect();
             ids.sort_unstable_by(|a, b| b.cmp(a));
-            ids.truncate(usize::try_from(keep.max(0)).unwrap_or(usize::MAX));
+            ids.truncate(keep);
             ids
         }
     };
@@ -270,7 +281,7 @@ fn mark_pruned_history(
     marked.dedup();
     for mut row in retained.into_iter().filter(|r| marked.contains(&r.id)) {
         row.successor_pruned = true;
-        put_json(tx, &keys::version(page_id, row.id), &row)?;
+        crate::pages::put_version_record(tx, &row)?;
     }
     record_history_gap(tx, env, page_id)
 }

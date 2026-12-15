@@ -7,7 +7,7 @@ import type { BrainEngine, SourceRecordRow } from '../../engine.ts';
 import { writeReasonPurgeTombstones } from './track2-repair.ts';
 import { withDates } from '../store-codec.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
-import { storeNativeCached, storePagePolicy, storePageTextPolicy } from './private-provenance.ts';
+import { refuseUnmodelledLineage, storeNativeCached, storePagePolicy, storePageTextPolicy } from './private-provenance.ts';
 import type { StoreBrain } from '../store.ts';
 import type { GitGapBatch, GitGapLiveCount, GitGapLiveCountOptions, GitGapPageRow, GitGapSourceRow, GitGapSourceRows } from '../../engine-sql/git-gap-census.ts';
 import { privacyAliasSql, privacyPartSql, privatePagesFilterFragment, remoteReadFloorSql } from '../../search/private-visibility.ts';
@@ -58,7 +58,9 @@ function text(member: string, name: string, value: string): string {
 
 /** The store policy of a readable read, null when it hides nothing. */
 async function policy(brain: StoreBrain, member: string, excludePrivate: boolean): Promise<unknown> {
-  return (await storePagePolicy(brain, member, excludePrivate, { callerReaders: true })) ?? null;
+  const readers = await storePagePolicy(brain, member, excludePrivate, { callerReaders: true });
+  await refuseUnmodelledLineage(brain, member, readers);
+  return readers ?? null;
 }
 
 export const hasFileWithHash: Member<'hasFileWithHash'> = (brain, contentHash, storagePath) =>
@@ -269,6 +271,7 @@ export const readSourcesNotReadable: StoreMember<[readable: readonly string[], o
       { callerReaders: true, callerRecord: true, nativeStore: await storeNativeCached(brain) }, () => privatePagesFilterFragment('p'))
     : undefined;
   const policy = matched && { ...matched, identity: [], privateReadableSources: [], satisfiedRuleIds: undefined, audience: undefined };
+  await refuseUnmodelledLineage(brain, 'readSourcesNotReadable', policy);
   return Boolean(await storeCall({ member: 'readSourcesNotReadable' }, () =>
     brain.readSourcesNotReadable([...readable], opts.facts, policy ?? null)));
 };

@@ -1,5 +1,5 @@
 /**
- * Astra 6.3 P8-G1-6: `gbrain takes horizon set|clear` resolves "the live page at this slug, and its take at this row"
+ * Audit P8-G1-6: `gbrain takes horizon set|clear` resolves "the live page at this slug, and its take at this row"
  * in one statement (master's JOIN), not as a live-page read followed by a take read. Two reads let a rename of the page
  * and a take added at the row, landing between them, select a take that never matched slug, liveness and row together.
  *

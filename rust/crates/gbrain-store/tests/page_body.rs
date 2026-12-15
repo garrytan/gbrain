@@ -724,9 +724,8 @@ fn refresh_page_body_rewrites_live_inline_pages_only() {
     assert_eq!(
         store
             .refresh_page_body("notes/r", "default", "a\0b", "", "h")
-            .unwrap_err()
-            .code,
-        INVALID_ARGUMENT
+            .unwrap_err(),
+        nul()
     );
     store.soft_delete_page("notes/r", None).unwrap();
     store
@@ -1039,4 +1038,338 @@ fn the_purge_rewrite_deletes_touched_reached_and_unbacked_derivations() {
         .map(|r| format!("{}:{}", r["kind"].as_str().unwrap(), r["occurrenceId"]))
         .collect();
     assert_eq!(left, vec!["synopsis:9", "timeline:1", "timeline:3"]);
+}
+
+/// The error Postgres raises for a NUL byte in a text parameter: SQLSTATE 22021 (`invalid_byte_sequence`) and its own
+/// message, with no member name in front.
+fn nul() -> StoreError {
+    StoreError::new(
+        "invalid_byte_sequence",
+        "invalid byte sequence for encoding \"UTF8\": 0x00",
+    )
+}
+
+fn staging_with(over: Value) -> BodyStagingInput {
+    let mut base = json!({
+        "id": STAGING, "kind": "put", "principalKind": "local", "principalId": "cli",
+        "clientRequestId": STAGING_2, "sourceId": "default",
+        "sourceIncarnation": "33333333-3333-4333-8333-333333333333", "slug": "notes/a",
+        "pageId": null, "mode": "replace", "baseRevision": null, "baseGeneration": 0,
+        "declaredBytes": 10, "declaredSha256": null, "reservedBytes": 10,
+        "idleExpiresAt": "2099-01-01T00:00:00.000Z", "hardExpiresAt": "2099-01-02T00:00:00.000Z",
+    });
+    base.as_object_mut()
+        .unwrap()
+        .extend(over.as_object().unwrap().clone());
+    serde_json::from_value(base).unwrap()
+}
+
+/// A NUL byte in a bound text parameter is refused as Postgres refuses it, whatever the member: the code, the message and
+/// the order (each parameter is read, a NUL refused or a uuid cast, before the next) are Postgres's.
+#[test]
+fn a_nul_byte_in_a_body_text_parameter_is_refused_as_postgres_refuses_it() {
+    let dir = TempDir::new("body-nul");
+    let store = open(&dir);
+    // The uuid cast Postgres runs on a uuid parameter: 22P02 with the text in the message.
+    let bad_uuid = |e: StoreError, text: &str| {
+        assert_eq!(
+            e,
+            StoreError::new(
+                INVALID_TEXT_REPRESENTATION,
+                format!("invalid input syntax for type uuid: \"{text}\"")
+            )
+        );
+    };
+
+    // refreshPageBody: every text, also for a page that is not there.
+    for (slug, source, truth, timeline, hash) in [
+        ("n/a\0", "default", "a", "b", "c"),
+        ("n/a", "def\0ault", "a", "b", "c"),
+        ("n/a", "default", "a\0", "b", "c"),
+        ("n/a", "default", "a", "b\0", "c"),
+        ("n/a", "default", "a", "b", "c\0"),
+    ] {
+        assert_eq!(
+            store
+                .refresh_page_body(slug, source, truth, timeline, hash)
+                .unwrap_err(),
+            nul()
+        );
+    }
+
+    // stageSegmentTexts binds the staging id, then the source; an empty list binds nothing.
+    let one = [text("one\n")];
+    let opts = |id: &str| -> StageTextsOptions {
+        serde_json::from_value(json!({"stagingId": id})).unwrap()
+    };
+    let none = StageTextsOptions::default();
+    assert_eq!(
+        store.stage_segment_texts("def\0ault", &[], &none).unwrap(),
+        json!({"inserted": 0})
+    );
+    assert_eq!(
+        store
+            .stage_segment_texts("default", &[], &opts(&format!("{STAGING}\0")))
+            .unwrap(),
+        json!({"inserted": 0})
+    );
+    assert_eq!(
+        store
+            .stage_segment_texts("def\0ault", &one, &none)
+            .unwrap_err(),
+        nul()
+    );
+    assert_eq!(
+        store
+            .stage_segment_texts("default", &one, &opts(&format!("{STAGING}\0")))
+            .unwrap_err(),
+        nul()
+    );
+    assert_eq!(
+        store
+            .stage_segment_texts("def\0ault", &one, &opts(&format!("{STAGING}\0")))
+            .unwrap_err(),
+        nul()
+    );
+    bad_uuid(
+        store
+            .stage_segment_texts("def\0ault", &one, &opts("nope"))
+            .unwrap_err(),
+        "nope",
+    );
+
+    // readSegmentTexts: an empty digest list binds nothing.
+    assert_eq!(store.read_segment_texts("def\0ault", &[]).unwrap(), vec![]);
+    assert_eq!(
+        store
+            .read_segment_texts("def\0ault", &[sha("one\n")])
+            .unwrap_err(),
+        nul()
+    );
+
+    // stageManifestRows: the rows reach Postgres as one JSON text read as jsonb, which refuses a NUL in any string of any
+    // row (22P05, not 22021) before it reads a row's integers; an empty list is no statement.
+    let json_nul = StoreError::new(
+        "unsupported_unicode_escape",
+        "unsupported Unicode escape sequence",
+    );
+    store.stage_manifest_rows(&[]).unwrap();
+    let with = |key: &str, value: Value| -> ManifestRow {
+        let mut v = json!({
+            "pageId": 1, "occurrenceId": 1, "genFrom": 1, "seq": 0, "region": "truth",
+            "sourceId": "default", "sha256": sha("one\n"), "byteStart": 0, "byteLen": 4,
+            "lineStart": 0, "lineCount": 1, "cutKind": "heading", "entryState": {"depth": 0},
+            "protectedRegions": [], "factsSlots": [], "staticProjBytes": 4,
+            "staticProjLines": 1, "outline": [], "dateMin": "2026-01-02", "dateMax": "2026-01-03",
+            "hashState": sha("state"), "stagingId": null,
+        });
+        v[key] = value;
+        serde_json::from_value(v).unwrap()
+    };
+    for rows in [
+        vec![with("sourceId", json!("def\0ault"))],
+        vec![with("cutKind", json!("heading\0"))],
+        vec![with("region", json!("truth\0"))],
+        vec![with("entryState", json!({"heading": ["In\0"]}))],
+        vec![
+            with("sourceId", json!("def\0ault")),
+            with("seq", json!(2_147_483_648_i64)),
+        ],
+        vec![
+            with("seq", json!(2_147_483_648_i64)),
+            with("sourceId", json!("def\0ault")),
+        ],
+    ] {
+        assert_eq!(store.stage_manifest_rows(&rows).unwrap_err(), json_nul);
+    }
+
+    // The statement carries at most 500 rows and 4 MiB of its own JSON, and a NUL is read per statement: one in the same
+    // batch comes before an earlier row's integer, one in a later batch after an earlier batch's.
+    let over_seq = |row: ManifestRow| ManifestRow {
+        seq: 2_147_483_648,
+        ..row
+    };
+    let seq_error = StoreError::new(
+        VALUE_OUT_OF_RANGE,
+        "value \"2147483648\" is out of range for type integer",
+    );
+    let plain = |count: usize| -> Vec<ManifestRow> {
+        (0..count).map(|i| with("seq", json!(i as i64))).collect()
+    };
+    let nul_row = || with("sourceId", json!("def\0ault"));
+    let mut same = plain(500);
+    same[0] = over_seq(same[0].clone());
+    same[499] = nul_row();
+    assert_eq!(store.stage_manifest_rows(&same).unwrap_err(), json_nul);
+    let mut later = plain(501);
+    later[0] = over_seq(later[0].clone());
+    later[500] = nul_row();
+    assert_eq!(store.stage_manifest_rows(&later).unwrap_err(), seq_error);
+    let mut alone = plain(501);
+    alone[500] = nul_row();
+    // The first batch is valid JSON and reaches the tables (no page 1 here), so its refusal comes before the later NUL.
+    assert_eq!(
+        store.stage_manifest_rows(&alone).unwrap_err().code,
+        "constraint_violation"
+    );
+    let big = |row: ManifestRow| ManifestRow {
+        outline: json!("x".repeat(1_450_000)),
+        ..row
+    };
+    let mut same_bytes = plain(2);
+    same_bytes[0] = big(over_seq(same_bytes[0].clone()));
+    same_bytes[1] = big(nul_row());
+    assert_eq!(
+        store.stage_manifest_rows(&same_bytes).unwrap_err(),
+        json_nul
+    );
+    let mut later_bytes = plain(3);
+    later_bytes[0] = big(over_seq(later_bytes[0].clone()));
+    later_bytes[1] = big(later_bytes[1].clone());
+    later_bytes[2] = big(nul_row());
+    assert_eq!(
+        store.stage_manifest_rows(&later_bytes).unwrap_err(),
+        seq_error
+    );
+
+    // openBodyStaging binds its parameters in this order: id, kind, principalKind, principalId, clientRequestId, sourceId,
+    // sourceIncarnation, slug, pageId, mode, baseRevision.
+    let uuid_nul = format!("{STAGING}\0");
+    for over in [
+        json!({"kind": "put\0"}),
+        json!({"principalKind": "l\0"}),
+        json!({"principalId": "l\0"}),
+        json!({"sourceId": "d\0"}),
+        json!({"slug": "s\0"}),
+        json!({"mode": "create\0"}),
+        json!({"id": uuid_nul}),
+        json!({"clientRequestId": uuid_nul}),
+        json!({"sourceIncarnation": uuid_nul}),
+        json!({"baseRevision": uuid_nul}),
+        json!({"slug": "s\0", "baseRevision": "zz"}),
+        json!({"id": uuid_nul, "clientRequestId": "zz"}),
+    ] {
+        assert_eq!(
+            store
+                .open_body_staging(&staging_with(over.clone()))
+                .unwrap_err(),
+            nul(),
+            "{over}"
+        );
+    }
+    for over in [
+        json!({"id": "zz", "sourceId": "d\0"}),
+        json!({"clientRequestId": "zz", "sourceId": "d\0"}),
+        json!({"sourceIncarnation": "zz", "slug": "s\0"}),
+        json!({"principalId": "a\0", "id": "zz"}),
+    ] {
+        bad_uuid(
+            store.open_body_staging(&staging_with(over)).unwrap_err(),
+            "zz",
+        );
+    }
+
+    // A uuid parameter is read as Postgres reads it: braces, no hyphens, a hyphen after any four digits, either case. The
+    // text read as a uuid is a uuid, so the next parameter's NUL is the answer; a malformed one is the 22P02 cast.
+    for spelling in [
+        format!("{{{STAGING}}}"),
+        STAGING.replace('-', "").to_uppercase(),
+        "1111-1111-1111-4111-8111-1111-1111-1111".to_owned(),
+    ] {
+        for over in [
+            json!({"id": spelling, "sourceId": "d\0"}),
+            json!({"clientRequestId": spelling, "slug": "s\0"}),
+            json!({"sourceIncarnation": spelling, "mode": "create\0"}),
+            json!({"baseRevision": spelling, "slug": "s\0"}),
+        ] {
+            assert_eq!(
+                store
+                    .open_body_staging(&staging_with(over.clone()))
+                    .unwrap_err(),
+                nul(),
+                "{over}"
+            );
+        }
+    }
+    bad_uuid(
+        store
+            .open_body_staging(&staging_with(
+                json!({"id": format!("{{{STAGING}}}"), "clientRequestId": "zz"}),
+            ))
+            .unwrap_err(),
+        "zz",
+    );
+
+    // pageId is bound as an integer before the mode: 2^31 is 22003 whatever the mode says, and a NUL in the slug (bound
+    // before it) is read first.
+    let over_int = |value: i64| {
+        StoreError::new(
+            VALUE_OUT_OF_RANGE,
+            format!("value \"{value}\" is out of range for type integer"),
+        )
+    };
+    for value in [2_147_483_648_i64, -2_147_483_649, 1_099_511_627_776] {
+        for mode in ["replace", "create\0", "nonsense"] {
+            assert_eq!(
+                store
+                    .open_body_staging(&staging_with(json!({"pageId": value, "mode": mode})))
+                    .unwrap_err(),
+                over_int(value),
+                "{value} {mode:?}"
+            );
+        }
+    }
+    assert_eq!(
+        store
+            .open_body_staging(&staging_with(
+                json!({"pageId": 2_147_483_648_i64, "slug": "s\0"})
+            ))
+            .unwrap_err(),
+        nul()
+    );
+    assert_eq!(
+        store
+            .open_body_staging(&staging_with(json!({"pageId": 1, "mode": "create\0"})))
+            .unwrap_err(),
+        nul()
+    );
+
+    // listSegmentedVersionsForPurge (the Rust engine arm holds it: members/facts.ts maps it to 'pages', "no Rust store
+    // member yet") binds the source and the needle.
+    let versions = |source: &str, needle: &str| -> SegmentedVersionsQuery {
+        serde_json::from_value(
+            json!({"sourceId": source, "needle": needle, "pageIds": [], "after": 0}),
+        )
+        .unwrap()
+    };
+    for (source, needle) in [("def\0ault", "x"), ("default", "x\0")] {
+        assert_eq!(
+            store
+                .list_segmented_versions_for_purge(&versions(source, needle))
+                .unwrap_err(),
+            nul()
+        );
+    }
+
+    // deleteUnreferencedPurgedTexts (held on the Rust engine arm the same way) binds the source, the replaced digests, the
+    // claim and the fence form; it reads a digest as hex only when the statement runs.
+    let unreferenced =
+        |source: &str, replaced: &[&str], claim: &str, fenced: &str| -> UnreferencedTextsArgs {
+            serde_json::from_value(
+                json!({"sourceId": source, "replaced": replaced, "claim": claim, "fenced": fenced}),
+            )
+            .unwrap()
+        };
+    for args in [
+        unreferenced("def\0ault", &[], "c", "f"),
+        unreferenced("default", &["ab\0"], "c", "f"),
+        unreferenced("default", &["not hex", "ab\0"], "c", "f"),
+        unreferenced("default", &[], "c\0", "f"),
+        unreferenced("default", &[], "c", "f\0"),
+    ] {
+        assert_eq!(
+            store.delete_unreferenced_purged_texts(&args).unwrap_err(),
+            nul()
+        );
+    }
 }

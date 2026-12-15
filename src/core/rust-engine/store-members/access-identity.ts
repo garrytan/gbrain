@@ -25,18 +25,12 @@ import type { LinkedMemberRow } from '../../engine-sql/access-members.ts';
 import type { StoreBrain } from '../store.ts';
 import { withDates } from '../store-codec.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
-import { storeNativeCached } from './private-provenance.ts';
-
-/** A seeded copy holds no folder rules or stamps (the swap seed copies neither), so its answers would show a caller a page the primary hides. */
-const refuseSeededFolderRules = async (member: string, brain: StoreBrain): Promise<void> => {
-  if (await storeNativeCached(brain)) return;
-  refuseMember(member, 'the folder rules of a seeded copy: the seed copies no rules or stamps', 'folder_rules_unseeded');
-};
+import { refuseSeededFolderRules, storeNativeCached } from './private-provenance.ts';
 
 /** Whether a page sits under a folder rule or a pending prefix; `timeoutMs` is not read (the store has no statement deadline). */
 export const isFolderRestricted: StoreMember<[sourceId: string, slug: string, opts?: { timeoutMs?: number }], boolean> = async (brain, sourceId, slug, opts) => {
   takeOptions('isFolderRestricted', opts, [], ['timeoutMs']);
-  await refuseSeededFolderRules('isFolderRestricted', brain);
+  await refuseSeededFolderRules(brain, 'isFolderRestricted');
   return await storeCall({ member: 'isFolderRestricted', sourceId }, () => brain.isFolderRestricted(sourceId, slug)) === true;
 };
 
@@ -46,7 +40,7 @@ export const readLiveMember: StoreMember<[via: MemberBindingVia, key: string], L
 
 /** The applied folder rules any of `readers` meets, and every prefix that reads as nobody. */
 export const readFolderAccess: StoreMember<[readers: readonly string[]], FolderAccessRows> = async (brain, readers) => {
-  await refuseSeededFolderRules('readFolderAccess', brain);
+  await refuseSeededFolderRules(brain, 'readFolderAccess');
   return await storeCall({ member: 'readFolderAccess' }, () => brain.readFolderAccess([...readers])) as FolderAccessRows;
 };
 

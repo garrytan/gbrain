@@ -6,7 +6,7 @@ import type { PageVersion, GetVersionsOpts, PageVersionRows } from '../../page-s
 import { toCreatedVersion, toVersion } from '../store-codec.ts';
 import { isAbortedTransaction, storeErrorCode } from '../store-errors.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
-import { PAGE_ROWS_CALLER, callerTiers, storeVersionPolicy } from './private-provenance.ts';
+import { PAGE_ROWS_CALLER, callerTiers, refuseUnmodelledLineage, storeVersionPolicy } from './private-provenance.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
 
 /**
@@ -25,7 +25,9 @@ export const createVersion: StoreMember<[slug: string, opts?: { sourceId?: strin
 export const getVersions: StoreMember<[slug: string, opts?: GetVersionsOpts<boolean>], PageVersionRows<boolean>> = async (brain, slug, opts) => {
   // `readPolicyOpts` carries these policy keys to every page read, but get_versions' SQL never reads either one.
   const scope = takeOptions('getVersions', opts, ['sourceId', 'sourceIds', 'limit', 'includeBody', 'excludePrivate'], ['requireSafeChunks', 'takesHoldersAllowList']);
-  scope.excludePrivate = await storeVersionPolicy(brain, 'getVersions', opts?.excludePrivate, await callerTiers(brain, opts?.excludePrivate, PAGE_ROWS_CALLER)) ?? null;
+  const policy = await storeVersionPolicy(brain, 'getVersions', opts?.excludePrivate, await callerTiers(brain, opts?.excludePrivate, PAGE_ROWS_CALLER));
+  await refuseUnmodelledLineage(brain, 'getVersions', policy, { slug });
+  scope.excludePrivate = policy ?? null;
   const rows: PageVersion[] = await storeCall({ member: 'getVersions', slug }, () => brain.getVersions(slug, scope));
   return rows.map((row) => toVersion(row)) as PageVersionRows<boolean>;
 };

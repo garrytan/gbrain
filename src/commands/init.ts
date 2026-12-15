@@ -13,12 +13,13 @@ import { runInitEmbedCheck } from '../core/init-embed-check.ts';
 import { PgliteBusyError } from '../core/pglite-lock.ts';
 import { inspectRemoteInitState, preserveConversionConfig, readInitConfigState, printInAgentReady } from '../core/agent-install/init-state.ts';
 import { isNewContentDatabase, setupSharedBrainContent, type SharedContentOptions } from '../core/shared-skills/setup.ts';
+import { ensureSoloDeclaredAudience } from '../core/facts/writeback-audience.ts';
 import { resolveSourceId } from '../core/source-resolver.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { readPrimaryEmbeddingStores, readStoredEmbeddingIdentity } from '../core/stored-embedding-identity.ts';
 import { deferInitJsonError, flushInitJsonResult, initJsonError, setInitJsonResult, writeDeferredInitJsonError } from './init-json.ts';
 import { deferredEmbeddingHint, firstRunBundle, firstRunJson } from './init-first-run.ts';
-import { convertedLocalConfig, keptEngineConfig, reportKeptRustBrain, requestsEmbeddingUpgrade } from './init-existing-engine.ts';
+import { convertedLocalConfig, keptEngineConfig, reportKeptRustBrain } from './init-existing-engine.ts';
 import { printKeylessContinueNotice, printNoEmbeddingProviderHint, type KeylessEngine } from './init-keyless-notice.ts';
 import { keptEmbeddingIdentity, keptEmbeddingNotice, recordInitEmbedding } from './init-embedding-plane.ts';
 import { RUST_ENGINE_FLAG, refuseRustInitCombination } from './init-engine-flag.ts';
@@ -89,7 +90,7 @@ async function runInitBranches(args: string[]) {
     : (fileState.kind === 'present' ? fileState.config.schema_pack : undefined) ?? 'gbrain-base-v2';
   if (isRust) refuseRustInitCombination(message => failInitFlag(message, jsonOutput), { otherMode: isPGLite || isSupabase || isMcpOnly || isMigrateOnly || !!manualUrl || args.includes('--prefer-postgres'), contentRoot: contentRootIndex !== -1 || args.includes('--git') });
   if (isRust && fileState.kind === 'present' && !isForce) {
-    if (fileState.config.engine === 'rust') return reportKeptRustBrain(fileState.config, jsonOutput, args);
+    if (fileState.config.engine === 'rust') return reportKeptRustBrain(fileState.config, jsonOutput);
     failInitFlag(`${RUST_ENGINE_FLAG} requires a fresh brain or --force.`, jsonOutput);
   }
   // Multi-topology v1: thin-client init. Skips local engine entirely; writes
@@ -121,7 +122,7 @@ async function runInitBranches(args: string[]) {
   // An existing rust/pglite config is the engine when no engine flag says otherwise: a Rust brain is reported
   // and left unchanged (the store is never opened here); --non-interactive routing for a kept local config is split out.
   const kept = keptEngineConfig(fileState, isPGLite || isRust || isSupabase || !!manualUrl || args.includes('--prefer-postgres'));
-  if (kept?.engine === 'rust') return reportKeptRustBrain(kept, jsonOutput, args);
+  if (kept?.engine === 'rust') return reportKeptRustBrain(kept, jsonOutput);
   // v0.14: AI provider selection.
   // --embedding-model PROVIDER:MODEL (verbose) or --model PROVIDER (shorthand, picks recipe default)
   const embModelIdx = args.indexOf('--embedding-model');
@@ -145,7 +146,7 @@ async function runInitBranches(args: string[]) {
     nonInteractive: isNonInteractive,
     ...(isRust ? { engine: 'rust' as const } : {}),
   });
-  if (isRust) return (await import('./init-rust.ts')).initRust({ jsonOutput, customPath, aiOpts, apiKey, schemaPack, skipEmbedCheck, searchMode: searchModeChoice, surface: registrationSurface, embeddingRequested: requestsEmbeddingUpgrade(args), content });
+  if (isRust) return (await import('./init-rust.ts')).initRust({ jsonOutput, customPath, aiOpts, apiKey, schemaPack, skipEmbedCheck, searchMode: searchModeChoice, surface: registrationSurface, content });
   // db-availability loop (5a): Postgres-first ladder for agent-harness
   // installs. Explicit opt-in flag — the zero-config `gbrain init` default
   // stays PGLite (owner decision; the preference lives in the plugin lane).
@@ -1222,6 +1223,7 @@ export async function initPGLite(opts: {
     // MEMORY_VERBS v1 [D6C]: TTHW stamp — `gbrain protocol stats` derives
     // install→first-verb-call from this. Idempotent on re-init.
     config.protocol_installed_at = config.protocol_installed_at ?? new Date().toISOString();
+    await ensureSoloDeclaredAudience(engine, config, { fresh: freshContentDatabase, skip: process.env.GBRAIN_SETUP_SKIP_AUDIENCE === '1' });
     preserveConversionConfig(false);
     saveConfig(config);
     if (freshContentDatabase) (await import('./migrations/fresh-install.ts')).recordFreshInstallMigrations();
@@ -1531,6 +1533,7 @@ export async function initPostgresCore(opts: {
     config.self_upgrade = { mode: 'notify', mode_prompted: true, ...(freshContentDatabase && !existingFile.engine ? { channel: 'stable' as const } : {}), ...(config.self_upgrade ?? {}) };
     // MEMORY_VERBS v1 [D6C]: TTHW stamp (see the PGLite path).
     config.protocol_installed_at = config.protocol_installed_at ?? new Date().toISOString();
+    await ensureSoloDeclaredAudience(engine, config, { fresh: freshContentDatabase, skip: process.env.GBRAIN_SETUP_SKIP_AUDIENCE === '1' });
     preserveConversionConfig(false);
     saveConfig(config);
     if (freshContentDatabase) (await import('./migrations/fresh-install.ts')).recordFreshInstallMigrations();

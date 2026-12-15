@@ -144,6 +144,8 @@ const NOT_READ_BEHAVIOR = new Set([
   'GBRAIN_CAPACITY_SHARED_TTL_MS',
   // Bounded PGLite lock retry window for post-session transcripts archive run against an exiting stdio serve (GST-6295); never alters a socket read.
   'GBRAIN_SERVE_TEARDOWN_WAIT_MS',
+  // Opt-in external OIDC resource-server configuration for HTTP /mcp (GST-6451); never alters a local CLI socket read.
+  'GBRAIN_OIDC_CONFIG',
 ]);
 
 describe('identity', () => {

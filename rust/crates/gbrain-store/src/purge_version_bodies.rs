@@ -21,6 +21,7 @@
 use crate::cli_reads::pg_text::pg_lower;
 use crate::kv::scan_prefix;
 use crate::pages::VersionRecord;
+use crate::pg_input::no_nul_pg;
 use crate::{Result, Store, StoreError, keys};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -60,9 +61,13 @@ impl Store {
     /// `{ id, slug, compiled_truth, timeline, metadata }`. Pages and versions are read one record at a
     /// time, and only the batch's lowest version ids are kept (a heap of at most 5000 rows).
     pub fn list_purge_version_bodies(&self, query: &PurgeVersionBodyQuery) -> Result<Vec<Value>> {
-        if query.source_id.contains('\0') {
-            return Ok(Vec::new());
-        }
+        // The statement binds the source (`$1`), the needle (`$4`) and the escaped claim (`$5`) before it reads a row, and
+        // Postgres refuses a NUL byte in any of them (22021), also for a source no page belongs to.
+        no_nul_pg(&[
+            query.source_id.as_str(),
+            query.needle.as_str(),
+            query.escaped.as_str(),
+        ])?;
         let pages_wanted: HashSet<i64> = query.page_ids.iter().copied().collect();
         let read = self.read()?;
         let prefix = keys::text(keys::PAGE, &[query.source_id.as_str(), ""]);

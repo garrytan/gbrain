@@ -41,7 +41,6 @@ import { getEmbeddingModel } from '../ai/gateway.ts';
 import { privateProvenanceFilterUnderPolicy } from './private-visibility.ts';
 import { factVisibilitySql, withdrawalCoversFactSql } from '../access/member-facts.ts';
 import { notWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
-import { quarantinedProvenanceFilterFragment } from '../quarantine.ts';
 import { fallbackSlugify } from '../entities/resolve.ts';
 import { namedEntity } from './entity-anchor.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
@@ -231,7 +230,6 @@ function poolPredicate(scope: FactPoolScope, filters: FactPoolFilters | undefine
   const clauses = [
     filters?.includeExpired ? 'f.source_id = ANY($1::text[])' : 'f.source_id = ANY($1::text[]) AND f.expired_at IS NULL AND f.superseded_by IS NULL',
     filters?.includeExpired ? 'f.source != ALL($2::text[])' : '(f.valid_until IS NULL OR f.valid_until > now()) AND f.source != ALL($2::text[])',
-    quarantinedProvenanceFilterFragment('f'),
     ...(scope.worldOnly ? [factVisibilitySql('f', ['world'])] : []),
     ...(scope.excludePrivate ? [privateProvenanceFilterUnderPolicy('f')] : []),
     projectionEligibleSql('facts', 'f', { floor: scope.minTrust, suppressFlagged: scope.suppressFlagged }),
@@ -256,10 +254,10 @@ const comparable = (model: string, dims: string | null) =>
  * Only the cosine count below still reads through it; the keyword arm's typed
  * read (`listFactsForRelevance`) sets the same plan mode inside the engine.
  */
-function customPlan<T>(engine: BrainEngine, sql: string, params: unknown[]): Promise<T[]> {
+function customPlan<T>(engine: BrainEngine, sql: string, params: unknown[], jitOff = false): Promise<T[]> {
   return engine.transaction(async tx => {
     await tx.executeRaw('SET LOCAL plan_cache_mode = force_custom_plan');
-    return tx.executeRaw<T>(sql, params);
+    return tx.executeRaw<T>(sql, params, jitOff ? { jitOff: true } : undefined);
   });
 }
 
@@ -322,12 +320,12 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
     const sql = `SELECT ${COLS}, ${simSql} FROM facts f WHERE ${where} AND f.embedding IS NOT NULL AND f.embedding_model = $${n + 2}${column!.dims > 0 ? '' : ` AND vector_dims(f.embedding) = $${n + 3}`}
        ORDER BY f.embedding <=> $${n + 1}${vec.cast} LIMIT $${p.length + 1}`;
     const bound = [...p, opts.depth.cosine];
-    if (!opts.hnswIterativeScan) return engine.executeRaw<Row>(sql, bound);
+    if (!opts.hnswIterativeScan) return engine.executeRaw<Row>(sql, bound, { jitOff: true });
     return engine.transaction(async tx => {
       const iterative = opts.hnswIterativeScan !== 'off'
         && supportsHnswIterativeScan((await tx.executeRaw<{ extversion: string }>(VECTOR_EXTENSION_VERSION_SQL))[0]?.extversion);
       return withVectorSettings((s, v) => tx.executeRaw(s, v), iterative, opts.depth.cosine, 20_000,
-        () => tx.executeRaw<Row>(sql, bound), undefined, opts.hnswIterativeScan);
+        () => tx.executeRaw<Row>(sql, bound, { jitOff: true }), undefined, opts.hnswIterativeScan);
     });
   };
   const entityFacts = async (): Promise<Row[]> => {
@@ -391,7 +389,7 @@ export async function countUncomparableFacts(engine: BrainEngine, scope: FactPoo
   const rows = await customPlan<{ source_id: string; n: number | string }>(engine,
     `WITH u AS MATERIALIZED (${uncomparable})
      SELECT f.source_id, count(*) AS n FROM facts f WHERE f.id IN (SELECT id FROM u) AND ${where}
-     GROUP BY f.source_id ORDER BY count(*) DESC, f.source_id`, [...params, getEmbeddingModel(), ...(declared ? [] : [dims])]);
+     GROUP BY f.source_id ORDER BY count(*) DESC, f.source_id`, [...params, getEmbeddingModel(), ...(declared ? [] : [dims])], Boolean(scope.excludePrivate || filters?.includeExpired));
   return rows.map(r => ({ source_id: r.source_id, n: Number(r.n) }));
 }
 
@@ -524,8 +522,8 @@ export async function readMentionedEntityDatedFacts(
   };
   const a = build(active, '', true);
   const e = build(ended, ` AND ${ENDED_FACT_SQL} AND NOT (f.dimension IS NOT NULL AND ${CONVERSATION_SLOT_SQL} AND (f.expired_at IS NOT NULL OR f.superseded_by IS NOT NULL))`, false);
-  const runBranch = (q: { sql: string; params: unknown[] }) => engine.executeRaw<FactCandidate>(q.sql, q.params);
-  const [activeRows, endedRows] = await Promise.all([runBranch(a), runBranch(e)]);
+  const runBranch = (q: { sql: string; params: unknown[] }, jitOff: boolean) => engine.executeRaw<FactCandidate>(q.sql, q.params, jitOff ? { jitOff: true } : undefined);
+  const [activeRows, endedRows] = await Promise.all([runBranch(a, Boolean(scope.excludePrivate)), runBranch(e, true)]);
   const byId = new Map<number, FactCandidate>();
   for (const r of activeRows) {
     const id = Number(r.id);
@@ -615,8 +613,8 @@ export async function readEntityDatedFacts(
   };
   const a = build(active, '');
   const e = build(ended, ` AND ${ENDED_FACT_SQL} AND NOT (f.dimension IS NOT NULL AND ${CONVERSATION_SLOT_SQL} AND (f.expired_at IS NOT NULL OR f.superseded_by IS NOT NULL))`);
-  const runBranch = (q: { sql: string; params: unknown[] }) => engine.executeRaw<FactCandidate>(q.sql, q.params);
-  const [activeRows, endedRows] = await Promise.all([runBranch(a), runBranch(e)]);
+  const runBranch = (q: { sql: string; params: unknown[] }, jitOff: boolean) => engine.executeRaw<FactCandidate>(q.sql, q.params, jitOff ? { jitOff: true } : undefined);
+  const [activeRows, endedRows] = await Promise.all([runBranch(a, Boolean(scope.excludePrivate)), runBranch(e, true)]);
   const byId = new Map<number, FactCandidate>();
   for (const r of activeRows) {
     const id = Number(r.id);
@@ -703,7 +701,7 @@ export async function laterRetractions(engine: BrainEngine, scope: FactPoolScope
      SELECT ${COLS} FROM (SELECT f.*, row_number() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC) AS call_off_rank
        FROM cand f WHERE ${where}) f
      WHERE f.call_off_rank <= $${n + 6}`,
-    [...params, CALL_OFF_SQL, pairs.map(f => f.source_id), pairs.map(f => f.entity_slug), uniqSources, uniqSlugs, CALL_OFF_DEPTH]);
+    [...params, CALL_OFF_SQL, pairs.map(f => f.source_id), pairs.map(f => f.entity_slug), uniqSources, uniqSlugs, CALL_OFF_DEPTH], scope.excludePrivate ? { jitOff: true } : undefined);
   const time = (v: Date | string | null) => (v == null ? Number.NaN : new Date(v).getTime());
   const calledOff = (text: string) => [...text.matchAll(CALL_OFF_WORDS)].some(m => !NEGATED.test(text.slice(0, m.index)));
   const terms = (slug: string, text: string) => {
@@ -730,7 +728,7 @@ export async function laterRetractions(engine: BrainEngine, scope: FactPoolScope
 export async function poolEntityPairs(engine: BrainEngine, scope: FactPoolScope, filters: FactPoolFilters): Promise<Array<{ source_id: string; entity_slug: string }>> {
   const { where, params } = poolPredicate(scope, filters);
   return engine.executeRaw<{ source_id: string; entity_slug: string }>(
-    `SELECT DISTINCT f.source_id, f.entity_slug FROM facts f WHERE ${where} AND f.entity_slug IS NOT NULL ORDER BY f.source_id, f.entity_slug`, params);
+    `SELECT DISTINCT f.source_id, f.entity_slug FROM facts f WHERE ${where} AND f.entity_slug IS NOT NULL ORDER BY f.source_id, f.entity_slug`, params, { jitOff: true });
 }
 
 export interface ScoredFact {

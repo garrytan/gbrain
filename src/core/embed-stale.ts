@@ -28,7 +28,7 @@ import { wrapChunkTextsForStoredMode } from './embedding-context.ts';
 import { healOversizedPageChunks, healedChunksToStaleRows } from './embed-oversize-heal.ts';
 import { healAndReportOverLength } from './embed-overlength-heal.ts';
 import { hasSignatureDrift, invalidateStaleSignatureEmbeddingsGuarded, splitEmbeddingSignature } from './embedding-invalidation.ts';
-import { resolveActiveEmbeddingColumnFromEngine } from './search/embedding-column.ts';
+import { resolveWriteEmbeddingColumnFromEngine } from './search/embedding-column.ts';
 import { type DbPacer, createNoopPacer, observed } from './db-pacer.ts';
 import { embeddingSendBlocked, embeddingsDisabled } from './embedding-disabled.ts';
 import { resolveStaleEmbedConcurrency } from './embed-concurrency.ts';
@@ -172,7 +172,7 @@ export async function resolveProvenanceStamp(
   signature: string | undefined,
 ): Promise<ProvenanceStamp | undefined> {
   if (!signature) return undefined;
-  const column = (await resolveActiveEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true })).name;
+  const column = (await resolveWriteEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true })).name;
   return { signature, column };
 }
 
@@ -339,7 +339,7 @@ export async function embedStalePages(
   // registry-routed brain, which would re-embed every chunk on every phase
   // end. Resolved once per call; fallback keeps the per-page log+skip
   // contract (a broken registry surfaces at the upsert, loudly).
-  const staleColumn = (await resolveActiveEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true })).name;
+  const staleColumn = (await resolveWriteEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true })).name;
   for (const slug of slugs) {
     if (opts.signal?.aborted) {
       result.aborted = true;

@@ -1986,7 +1986,7 @@ fn run_write(tx: &mut dyn KvWrite, env: &dyn Env, name: &str, p: &[Value]) -> Re
                 && page.database_only_reason.as_deref() == Some("unbound_source")
             {
                 page.database_only_reason = None;
-                put_json(tx, &keys::page(&source, &slug), &page)?;
+                crate::pages::put_page_record(tx, &page)?;
             }
             rows(vec![])
         }

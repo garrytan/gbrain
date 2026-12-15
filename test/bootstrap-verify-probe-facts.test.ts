@@ -1,5 +1,5 @@
 /**
- * Astra 6.3 P8-G1-5: verify's probe-fact cleanup (removeProbeFacts), in process on a repo-less brain
+ * Audit P8-G1-5: verify's probe-fact cleanup (removeProbeFacts), in process on a repo-less brain
  * (in-memory PGLite; Postgres too when DATABASE_URL is set).
  *
  * 1. Protects: the cleanup deletes exactly the facts that sit on the probe page at DELETE time. Master ran one

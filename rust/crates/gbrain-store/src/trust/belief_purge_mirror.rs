@@ -213,7 +213,7 @@ impl Store {
             let e = load_event(&*read, OP, source_id, &incarnation, id)?;
             if e.subject_kind == "fact" {
                 return Ok(json!({
-                    "subject_key": e.subject_key,
+                    "subject_key": e.subject_key.clone(),
                     "slug": e.slug,
                     "page_lifetime": e.page_lifetime,
                 }));

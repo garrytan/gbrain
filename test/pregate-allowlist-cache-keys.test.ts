@@ -481,21 +481,49 @@ describe('pregate allowlist: the persistence journal claim statement (for the RP
 
 });
 
-describe('pregate allowlist: three later Rust engine lines that only look like credentials (part 8 and C1 carry)', () => {
-  // Three entries, appended after the continuation ones, each for one exact file:
+describe('pregate allowlist: the shared-skill membership census line (Part 8)', () => {
+  // The SQL census in test/fixtures/goldens/sql-text/_classification.json names, for `expireAllOauthCredentials`, the
+  // engine-sql family that holds its SQL. The secrets check reads the secret-named key and its prose value as a
+  // credential. Like the part5 access-credentials and access-tokens entries, this one pins that exact value text.
+  const FILE = 'test/fixtures/goldens/sql-text/_classification.json';
+  const VALUE = 'out-of-scope:part8-87 ../engine-sql/shared-skill-members (typed engine member family of the 8.7 shared-skill membership cut)",';
+  const secret = ['sk-live-', '0123456789abcdef', '0123456789abcdef'].join('');
+  const entry = policy.allowlist[ORIGINAL + 29 + 1 + 9 + 8]!;
+
+  test('one env.kv entry for that exact file, after the continuation entries, anchored at both ends, with no character class or repetition', () => {
+    expect(entry).toBeDefined();
+    expect(entry.finding).toBe('env.kv');
+    expect(entry.paths).toEqual([FILE]);
+    expect(entry.pattern!.startsWith('^out-of-scope:part8-87 ') && entry.pattern!.endsWith('$')).toBe(true);
+    expect(entry.pattern!.length).toBeLessThan(256);
+    expect(entry.pattern!).not.toMatch(/(?<!\\)[[*+?{|]/);
+    expect(entry.reason.startsWith('1 occurrence')).toBe(true);
+  });
+
+  test('covers the census value and nothing a credential could ride on', () => {
+    expect(anchored(entry.pattern, VALUE)).toBe(true);
+    for (const value of [
+      `x${VALUE}`, `${VALUE} x`, `${VALUE}${secret}`, `"${secret}", ${VALUE}`, `"${secret}",`, secret,
+      VALUE.slice(0, -1),
+      VALUE.replace('part8-87', 'part8-88'),
+      VALUE.replace('shared-skill-members (', `${secret} (`),
+      VALUE.replace('8.7', '8x7'),
+      VALUE.replace('cut)', `cut ${secret})`),
+    ]) expect({ value, covered: anchored(entry.pattern, value) }).toEqual({ value, covered: false });
+  });
+});
+
+describe('pregate allowlist: two later Rust engine lines that only look like credentials (C1 journal)', () => {
+  // Two entries, appended after the shared-skill membership census entry, each for one exact file:
   // 1. env.kv in the keyword-visibility parity test: the scanner reads the fixed `notes/private:` slug prefix as a key
   //    and the assertion call after it as the value.
-  // 2. env.kv in the SQL census: prose about the expireAllOauthCredentials member family. The value is longer than the
-  //    policy's 256-character pattern limit, so the pattern keeps an exact prefix and tail and a fixed-length middle of
-  //    lower-case letters, spaces, dots, dashes and parentheses (no digits, capitals, quotes or token characters).
-  // 3. db.url_with_password in the embeddings identity test: one fixed example URL with a placeholder password and a
+  // 2. db.url_with_password in the embeddings identity test: one fixed example URL with a placeholder password and a
   //    reserved .example host, passed to the redactor. Built from parts here so this file holds no such URL.
-  const FIRST = ORIGINAL + 29 + 1 + 9 + 8;
+  const FIRST = ORIGINAL + 29 + 1 + 9 + 8 + 1;
   const secret = ['sk-live-', '0123456789abcdef', '0123456789abcdef'].join('');
   const at = String.fromCharCode(64);
   const url = (password: string, host: string) => ['postgres://user:', password, at, host, ':5432/brain'].join('');
   const placeholder = ['sec', 'ret'].join('');
-  const CENSUS = 'out-of-scope:part8-87 (typed engine member family of the 8.7 shared-skill membership cut; the SQL lives in engine-sql/shared-skill-members.ts, access-grants.ts and access-credentials.ts and is pinned by test/engine-parity/shared-skill-members.test.ts and shared-skill-member-grants-direct.test.ts)",';
   const PINS = [
     {
       path: 'test/engine-parity/keyword-visibility.test.ts',
@@ -503,21 +531,6 @@ describe('pregate allowlist: three later Rust engine lines that only look like c
       values: [')).toBe(true);'],
       // A secret-named assignment with a real-looking token in the same file must still be reported.
       rejects: [secret, `"${secret}";`, `'${secret}');`, `${secret})).toBe(true);`, `)).toBe(true); // ${secret}`, `)).toBe(true);${secret}`, ')).toBe(false);'],
-    },
-    {
-      path: 'test/fixtures/goldens/sql-text/_classification.json',
-      finding: 'env.kv',
-      values: [CENSUS],
-      rejects: [
-        // The same prefix and tail with a quote, a token or a capital letter in the fixed-length middle (its last 69
-        // characters before the closing `",`).
-        CENSUS.slice(0, -40) + '"' + CENSUS.slice(-39),
-        CENSUS.slice(0, -60) + secret.slice(0, 24) + CENSUS.slice(-36),
-        CENSUS.slice(0, -30) + 'X' + CENSUS.slice(-29),
-        // The same text with another tail, or extended either way.
-        CENSUS.slice(0, -2) + `, "${secret}",`, CENSUS.slice(0, -1), `${CENSUS} x`, `x${CENSUS}`, `${CENSUS}${secret}`,
-        secret, `"${secret}",`,
-      ],
     },
     {
       path: 'test/migrate-embeddings-status-identity.test.ts',
@@ -536,7 +549,7 @@ describe('pregate allowlist: three later Rust engine lines that only look like c
     policy.allowlist.filter(e => e.finding === finding && (e.paths ?? []).some(p => p === path || new Bun.Glob(p).match(path)));
   const allowlisted = (path: string, finding: string, value: string) => applying(path, finding).some(e => anchored(e.pattern, value));
 
-  test('the allowlist has exactly these three entries at the end, one exact path each, anchored at both ends', () => {
+  test('the allowlist has exactly these two entries at the end, one exact path each, anchored at both ends', () => {
     expect(policy.allowlist).toHaveLength(FIRST + PINS.length);
     for (const [index, pin] of PINS.entries()) {
       const entry = policy.allowlist[FIRST + index]!;

@@ -86,8 +86,8 @@ graph TD
 ## 4. Today's cross-domain imports
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
-allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **682 module pairs** with
-**8,941 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **680 module pairs** with
+**8,975 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
@@ -96,7 +96,7 @@ import-site totals differ from the old lexical count without a runtime dependenc
 | core | **21** | **9** | **2** | **10** | **1** | **2** | **5** |
 | pages | · | **33** | **21** | **20** | **30** | **2** | **20** |
 | access | 35 | · | **7** | **3** | **22** | **2** | **16** |
-| links | 27 | 1 | · | **5** | **13** | **1** | **6** |
+| links | 25 | 1 | · | **5** | **13** | **1** | **6** |
 | search | 29 | 6 | **3** | · | **10** | **1** | **1** |
 | facts | 46 | 33 | 16 | 9 | · | **1** | **20** |
 | sync | 23 | 14 | 6 | 8 | 8 | · | **11** |
@@ -104,12 +104,12 @@ import-site totals differ from the old lexical count without a runtime dependenc
 
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
-| Allowed direction | 384 | 6,458 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
-| Against the order, the importer is in `core` | 50 | 326 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
+| Allowed direction | 382 | 6,476 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+| Against the order, the importer is in `core` | 50 | 327 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
-| Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 111 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
-| Against the order, other functions imported | 189 | 1,879 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
-| Against the order, tests only | 15 | 64 | The facade crate's tests, which see every domain. |
+| Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 113 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
+| Against the order, other functions imported | 189 | 1,889 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
+| Against the order, tests only | 15 | 67 | The facade crate's tests, which see every domain. |
 
 Appendix A lists every pair with the crate it lands in.
 
@@ -300,7 +300,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `(root)` | `sources` | 1 | `sources::seed_default_source` | facade (wiring) |
 | `journal` | `pages` | 15 | `pages::PageInput`, `pages::PutPageOptions`, `pages::put_page_in` | facade (wiring) |
 | `journal` | `sources` | 5 | `sources::DEFAULT_SOURCE`, `sources::require_source` | facade (wiring) |
-| `jsonb` | `pages` | 6 (test) | `pages::PageInput`, `pages::PutPageOptions`, `pages::ReadScope` | facade tests |
+| `jsonb` | `pages` | 7 (test) | `pages::PageInput`, `pages::PutPageOptions`, `pages::ReadScope` | facade tests |
 | `keyed_index` | `alias_fanout_reads` | 3 (test) | `alias_fanout_reads::TitleQuery` | facade tests |
 | `keyed_index` | `page_body` | 10 | `page_body::MANIFEST`, `page_body::STAGING_TEXT`, `page_body::from_hex` | facade (wiring) |
 | `keyed_index` | `page_ops` | 3 (test) | `page_ops::DuplicateQuery` | facade tests |
@@ -405,7 +405,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `pages` | `trust` | 45 |  | facade (call moves up) |
 | `pages` | `write_receipt` | 14 |  | facade (call moves up) |
 | `pages` | `write_scope` | 1 | `write_scope::grant::page_upsert` | facade (call moves up) |
-| `pages` | `write_trust` | 4 | `write_trust::stamp_context::current` | facade (call moves up) |
+| `pages` | `write_trust` | 16 | `write_trust::stamp_context::current` | facade (call moves up) |
 | `salience` | `trust` | 6 | `trust::TrustPolicy`, `trust::TrustTier` | core (type moves down) |
 | `sources` | `guest_sources` | 1 | `guest_sources::refuse_local_path_on_guest` | facade (call moves up) |
 | `sources` | `owner_only` | 8 | `owner_only::owner_only_config` | facade (call moves up) |
@@ -429,9 +429,9 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `generations` | `links` | 72 | `links::no_nul` | facade (call moves up) |
 | `label_door` | `links` | 6 | `links::in_links`, `links::no_nul` | facade (call moves up) |
 | `list_reads` | `link_queries` | 4 | `link_queries::all_links` | facade (call moves up) |
-| `meeting_pages` | `links` | 4 | `links::no_nul` | facade (call moves up) |
+| `meeting_pages` | `links` | 5 | `links::no_nul` | facade (call moves up) |
 | `moved_page_reads` | `links` | 6 | `links::no_nul` | facade (call moves up) |
-| `page_body` | `links` | 18 | `links::no_nul` | facade (call moves up) |
+| `page_body` | `links` | 8 | `links::no_nul` | facade (call moves up) |
 | `page_ops` | `links` | 10 | `links::in_links`, `links::no_nul` | facade (call moves up) |
 | `page_ops` | `mention_state` | 1 | `mention_state::scrub_purged_entries` | facade (call moves up) |
 | `pages` | `links` | 5 | `links::no_nul`, `links::remove_page_links` | facade (call moves up) |
@@ -481,15 +481,15 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `generations` | `timeline` | 1 | `timeline::TimelineRecord` | core (type moves down) |
 | `label_door` | `facts` | 8 | `facts::chronicle_depth`, `facts::declared_slugs`, `facts::privacy_allows` | facade (call moves up) |
 | `label_door` | `timeline_queries` | 2 | `timeline_queries::jsonb_field_text` | core (helper moves down) |
-| `list_reads` | `facts` | 14 | `facts::PrivacyPolicy`, `facts::page_hidden`, `facts::privacy::page_access_allowed`, `facts::privacy::page_folder_rules_allowed` | facade (call moves up) |
-| `list_reads` | `takes` | 5 | `takes::all_takes`, `takes::real_out` | facade (call moves up) |
+| `list_reads` | `facts` | 15 | `facts::PrivacyPolicy`, `facts::page_hidden`, `facts::privacy::page_access_allowed`, `facts::privacy::page_folder_rules_allowed` | facade (call moves up) |
+| `list_reads` | `takes` | 6 | `takes::all_takes`, `takes::real_out` | facade (call moves up) |
 | `page_body` | `facts` | 71 |  | facade (call moves up) |
 | `page_mutation_reads` | `facts` | 11 | `facts::PrivacyPolicy`, `facts::page_hidden`, `facts::page_hidden_with` | facade (call moves up) |
 | `page_ops` | `facts` | 18 | `facts::OwnerOnlyCache`, `facts::PrivacyPolicy` | facade (call moves up) |
 | `page_ops` | `takes` | 1 | `takes::proposals::remove_for_slugs` | facade (call moves up) |
 | `page_withdrawals` | `facts` | 7 | `facts::purge_ledger::FactPurgeInsert`, `facts::purge_ledger::purges_under_subject` | facade (call moves up) |
 | `page_withdrawals` | `timeline_queries` | 1 | `timeline_queries::timestamptz_text` | core (helper moves down) |
-| `pages` | `facts` | 23 | `facts::PrivacyPolicy`, `facts::PrivacyPolicy::default`, `facts::caller_version_hidden`, `facts::live_labelled` | facade (call moves up) |
+| `pages` | `facts` | 27 | `facts::PrivacyPolicy`, `facts::PrivacyPolicy::default`, `facts::caller_version_hidden`, `facts::live_labelled` | facade (call moves up) |
 | `pages` | `timeline` | 1 | `timeline::remove_page_timeline` | facade (call moves up) |
 | `pages` | `timeline_queries` | 1 | `timeline_queries::remove_event_projections` | facade (call moves up) |
 | `raw_files` | `facts` | 29 |  | facade (call moves up) |
@@ -505,7 +505,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `generations` | `seed` | 1 | `seed::raise_counter` | facade (call moves up) |
+| `generations` | `seed` | 2 | `seed::raise_counter` | facade (call moves up) |
 | `list_reads` | `import_members` | 2 (test) | `import_members::PageOriginRefresh` | facade tests |
 
 ### pages → ops (20 module pairs, against the target order)
@@ -518,7 +518,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `generations` | `cli_reads` | 26 | `cli_reads::doctor_facts_trust::timeline_entries`, `cli_reads::pg_jsonb`, `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower`, +1 | facade (call moves up) |
 | `generations` | `telemetry` | 1 | `telemetry::pg_timestamptz_text` | facade (call moves up) |
 | `list_reads` | `cli_reads` | 16 | `cli_reads::pg_text::btrim`, `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_value`, `cli_reads::pg_text::pg_lower` | facade (call moves up) |
-| `meeting_pages` | `cli_reads` | 13 | `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::is_pg_space`, `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower` | core (helper moves down) |
+| `meeting_pages` | `cli_reads` | 14 | `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::is_pg_space`, `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower` | core (helper moves down) |
 | `page_body` | `cli_reads` | 11 | `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower` | core (helper moves down) |
 | `page_body` | `persistence` | 1 (test) | `persistence::WriteRequestInsert` | facade tests |
 | `page_ops` | `cli_reads` | 6 | `cli_reads::pg_text::pg_lower`, `cli_reads::reads::retired` | facade (call moves up) |
@@ -570,7 +570,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `write_attribution` | `pages` | 13 | `pages::PageInput`, `pages::PutPageOptions` | dep access → pages |
 | `write_attribution` | `sources` | 3 (test) | `sources::SourceInput` | dev-dep access → pages |
 | `write_scope` | `page_body` | 2 | `page_body::BODY` | dep access → pages |
-| `write_scope` | `pages` | 15 |  | dep access → pages |
+| `write_scope` | `pages` | 16 |  | dep access → pages |
 | `write_scope` | `sources` | 12 | `sources::SourceInput`, `sources::read_source` | dep access → pages |
 
 ### access → links (7 module pairs, against the target order)
@@ -644,11 +644,11 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `trust` | `eval_capture` | 2 | `eval_capture::decide_proposals::ReviewQueueOp` | core (type moves down) |
 | `trust` | `persistence` | 3 | `persistence::all_requests`, `persistence::parse_timestamptz` | facade (call moves up) |
 | `write_attribution` | `persistence` | 3 | `persistence::uuid_param` | facade (call moves up) |
-| `write_scope` | `cli_reads` | 3 | `cli_reads::pg_text::jsonb_text` | core (helper moves down) |
+| `write_scope` | `cli_reads` | 4 | `cli_reads::pg_text::jsonb_text` | core (helper moves down) |
 | `write_scope` | `jobs` | 7 | `jobs::LockAcquire`, `jobs::LockHolder`, `jobs::live_lock_token`, `jobs::lock_key` | facade (call moves up) |
 | `write_scope` | `persistence` | 3 | `persistence::brain_managed_in`, `persistence::is_brain_mode_key` | facade (call moves up) |
 
-### links → pages (27 module pairs, allowed direction)
+### links → pages (25 module pairs, allowed direction)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
@@ -656,10 +656,8 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `code_edges` | `sources` | 5 | `sources::SourceInput`, `sources::read_source` | dep links → pages |
 | `edge_proposals` | `extraction` | 1 | `extraction::links_extracted_at_us` | dep links → pages |
 | `edge_proposals` | `pages` | 16 | `pages::PageRecord`, `pages::next_id`, `pages::read_page_by_id` | dep links → pages |
-| `entity_identities` | `alias_fanout_reads` | 7 | `alias_fanout_reads::reject_nul` | dep links → pages |
 | `entity_identities` | `pages` | 10 | `pages::PageRecord`, `pages::read_page`, `pages::read_page_by_id` | dep links → pages |
 | `identity_auto` | `pages` | 10 | `pages::PageRecord`, `pages::read_page_by_id` | dep links → pages |
-| `identity_reviews` | `alias_fanout_reads` | 9 | `alias_fanout_reads::reject_nul` | dep links → pages |
 | `identity_reviews` | `pages` | 16 | `pages::PageRecord`, `pages::all_pages` | dep links → pages |
 | `identity_reviews` | `sources` | 3 | `sources::read_source` | dep links → pages |
 | `link_queries` | `generations` | 21 | `generations::atom_reads::held_atom_inputs`, `generations::needs_rederive::page_marked` | dep links → pages |
@@ -772,7 +770,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `chunk_queries` | `trust` | 6 | `trust::TrustPolicy`, `trust::TrustTier`, `trust::fingerprint::WithdrawalMatcher::load` | dep search → access |
 | `keyword` | `owner_only` | 5 | `owner_only::OwnerOnlyForm::Closed` | dev-dep search → access |
 | `keyword` | `trust` | 8 | `trust::TrustTier` | dep search → access |
-| `keyword` | `write_scope` | 2 (test) | `write_scope::WriteScope::default` | dev-dep search → access |
+| `keyword` | `write_scope` | 3 | `write_scope::WriteScope::default`, `write_scope::grant::keyword_upkeep_held` | dep search → access |
 | `vectors` | `trust` | 9 | `trust::TrustPolicy::parse`, `trust::TrustTier` | dep search → access |
 
 ### search → links (3 module pairs, against the target order)
@@ -835,7 +833,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `facts` | `generations` | 51 |  | dep facts → pages |
 | `facts` | `page_body` | 32 | `page_body::body_storage_columns`, `page_body::derivation_sweep::note_scope_entry`, `page_body::live_facts_slot_rows` | dep facts → pages |
 | `facts` | `page_ops` | 2 | `page_ops::PurgeOptions::default`, `page_ops::write_changed` | dep facts → pages |
-| `facts` | `pages` | 446 |  | dep facts → pages |
+| `facts` | `pages` | 448 |  | dep facts → pages |
 | `facts` | `raw_files` | 5 | `raw_files::FileRecord`, `raw_files::probe_files`, `raw_files::purge::count_detached_named`, `raw_files::raw_records_of` | dep facts → pages |
 | `facts` | `sources` | 106 |  | dep facts → pages |
 | `handover_reads` | `pages` | 10 | `pages::PageRecord`, `pages::all_pages` | dep facts → pages |
@@ -850,8 +848,8 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `takes` | `cascade` | 2 (test) | `cascade::remove_source_rows` | dev-dep facts → pages |
 | `takes` | `extraction` | 3 | `extraction::guest_sources` | dep facts → pages |
 | `takes` | `generations` | 6 | `generations::GenerationKey`, `generations::held_for`, `generations::take_hidden_by_rederive` | dep facts → pages |
-| `takes` | `pages` | 63 |  | dep facts → pages |
-| `takes` | `sources` | 8 | `sources::SourceInput`, `sources::read_source` | dep facts → pages |
+| `takes` | `pages` | 64 |  | dep facts → pages |
+| `takes` | `sources` | 19 | `sources::SourceInput`, `sources::read_source` | dep facts → pages |
 | `timeline_queries` | `generations` | 1 | `generations::timeline_hidden_by_rederive` | dep facts → pages |
 | `timeline_queries` | `pages` | 49 | `pages::PageInput` | dep facts → pages |
 | `timeline_queries` | `sources` | 6 | `sources::DEFAULT_SOURCE`, `sources::all_sources` | dep facts → pages |
@@ -876,7 +874,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `facts` | `owner_only` | 64 |  | dep facts → access |
 | `facts` | `owner_only_marks` | 1 | `owner_only_marks::mark_row_before_delete` | dep facts → access |
 | `facts` | `secret_store` | 2 | `secret_store::page_occurrence_ids`, `secret_store::purge` | dep facts → access |
-| `facts` | `trust` | 249 |  | dep facts → access |
+| `facts` | `trust` | 250 |  | dep facts → access |
 | `facts` | `write_receipt` | 12 | `write_receipt::WriteReceipt` | dep facts → access |
 | `memory_mutation_reads` | `owner_only` | 5 | `owner_only::OwnerOnlyForm`, `owner_only::fact_owner_only` | dep facts → access |
 | `memory_mutation_reads` | `trust` | 6 | `trust::TrustPolicy`, `trust::fingerprint::WithdrawalMatcher` | dep facts → access |
@@ -973,14 +971,14 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `import_members` | `aliases` | 1 | `aliases::contextual_retrieval_mode` | dep sync → pages |
 | `import_members` | `pages` | 22 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions` | dep sync → pages |
 | `import_members` | `sources` | 6 | `sources::read_source`, `sources::source_key` | dep sync → pages |
-| `restore` | `pages` | 16 | `pages::PageInput` | dep sync → pages |
+| `restore` | `pages` | 18 | `pages::PageInput` | dep sync → pages |
 | `restore` | `sources` | 12 | `sources::SourceInput` | dep sync → pages |
 | `seed` | `aliases` | 12 | `aliases::DerivedAliasValue`, `aliases::SlugAliasRecord`, `aliases::read_slug_alias`, `aliases::remove_page_alias`, +2 | dep sync → pages |
 | `seed` | `extraction` | 3 | `extraction::ExtractionRecord`, `extraction::seed_record` | dep sync → pages |
 | `seed` | `generations` | 17 | `generations::ID_COUNTER`, `generations::SeedGeneration`, `generations::remove_generation`, `generations::remove_item`, +1 | dep sync → pages |
 | `seed` | `page_body` | 2 | `page_body::purge_record::repair_done_key`, `page_body::seed_body_state` | dep sync → pages |
 | `seed` | `page_ops` | 6 (test) | `page_ops::DuplicateQuery`, `page_ops::SourceOption` | dev-dep sync → pages |
-| `seed` | `pages` | 109 |  | dep sync → pages |
+| `seed` | `pages` | 117 |  | dep sync → pages |
 | `seed` | `purge_version_bodies` | 5 (test) | `purge_version_bodies::PurgeVersionBodyQuery` | dev-dep sync → pages |
 | `seed` | `raw_files` | 14 | `raw_files::FileRecord`, `raw_files::FileSpec`, `raw_files::NEXT_FILE_ID` | dep sync → pages |
 | `seed` | `salience` | 1 | `salience::seed_record` | dep sync → pages |
@@ -996,7 +994,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `engine_migration` | `trust` | 2 | `trust::withdrawals::WITHDRAWAL` | dep sync → access |
 | `restore` | `guest_marks` | 1 (test) | `guest_marks::GuestMarkInsert` | dev-dep sync → access |
 | `restore` | `shared_skill_publication` | 1 | `shared_skill_publication::publication_activated` | dep sync → access |
-| `restore` | `write_scope` | 1 | `write_scope::grant::topology_change` | dep sync → access |
+| `restore` | `write_scope` | 2 | `write_scope::grant::keyword_upkeep_hold`, `write_scope::grant::topology_change` | dep sync → access |
 | `seed` | `access_flag` | 1 | `access_flag::SCAN_DONE` | dep sync → access |
 | `seed` | `guest_marks` | 3 | `guest_marks::MarkRecord`, `guest_marks::remove_mark`, `guest_marks::seed_mark` | dep sync → access |
 | `seed` | `guest_promotions` | 46 | `guest_promotions::Holder` | dep sync → access |
@@ -1054,7 +1052,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `git_gap_census` | `persistence` | 2 | `persistence::all_effects`, `persistence::list_op_checkpoint_records_in` | facade (call moves up) |
 | `restore` | `jobs` | 3 | `jobs::live_client_ids`, `jobs::live_job_count`, `jobs::quarantine_jobs` | facade (call moves up) |
 | `restore` | `persistence` | 8 (test) | `persistence::ClaimStamp`, `persistence::PublicationEffectsSpec`, `persistence::TopologyChangeInsert` | facade tests |
-| `seed` | `cli_reads` | 9 (test) | `cli_reads::export::ExportPageKeyQuery`, `cli_reads::pg_jsonb` | facade tests |
+| `seed` | `cli_reads` | 12 (test) | `cli_reads::export::ExportPageKeyQuery`, `cli_reads::pg_jsonb` | facade tests |
 | `seed` | `eval_capture` | 71 |  | facade (call moves up) |
 | `seed` | `eval_harness_catalog` | 3 (test) | `eval_harness_catalog::TextScanQuery` | facade tests |
 | `seed` | `jobs` | 46 |  | facade (call moves up) |
@@ -1079,7 +1077,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `eval_capture` | `pages` | 31 | `pages::PageInput`, `pages::PutPageOptions` | dep ops → pages |
 | `eval_capture` | `sources` | 7 | `sources::SourceInput`, `sources::require_source` | dep ops → pages |
 | `eval_harness_catalog` | `aliases` | 2 | `aliases::DerivedAliasValue` | dep ops → pages |
-| `eval_harness_catalog` | `pages` | 5 | `pages::PageInput`, `pages::PutPageOptions`, `pages::SEARCH_TIMELINE` | dep ops → pages |
+| `eval_harness_catalog` | `pages` | 6 | `pages::PageInput`, `pages::PutPageOptions`, `pages::SEARCH_TIMELINE` | dep ops → pages |
 | `jobs` | `pages` | 3 | `pages::read_page` | dep ops → pages |
 | `jobs` | `sources` | 13 | `sources::all_sources`, `sources::read_source`, `sources::source_key` | dep ops → pages |
 | `persistence` | `aliases` | 6 | `aliases::contextual_retrieval_mode`, `aliases::corpus_generation`, `aliases::page_alias_rows` | dep ops → pages |
@@ -1088,10 +1086,10 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `persistence` | `label_door` | 5 | `label_door::is_origin` | dep ops → pages |
 | `persistence` | `page_body` | 3 | `page_body::body_key`, `page_body::read_body_state`, `page_body::truth_lead` | dep ops → pages |
 | `persistence` | `page_ops` | 4 | `page_ops::PurgeHolds` | dep ops → pages |
-| `persistence` | `pages` | 204 |  | dep ops → pages |
+| `persistence` | `pages` | 205 |  | dep ops → pages |
 | `persistence` | `raw_files` | 2 | `raw_files::jsonb_order` | dep ops → pages |
 | `persistence` | `sources` | 156 |  | dep ops → pages |
-| `repair_attribution` | `pages` | 8 | `pages::PageRecord`, `pages::all_pages`, `pages::proven_revision_actor`, `pages::read_page_by_id` | dep ops → pages |
+| `repair_attribution` | `pages` | 10 | `pages::PageRecord`, `pages::all_pages`, `pages::proven_revision_actor`, `pages::read_page_by_id` | dep ops → pages |
 | `repair_fence_scans` | `page_body` | 2 | `page_body::manifest_rows` | dep ops → pages |
 | `repair_fence_scans` | `pages` | 15 | `pages::PageRecord`, `pages::all_pages` | dep ops → pages |
 | `repair_plan_scans` | `page_body` | 9 | `page_body::in_generation`, `page_body::manifest_rows`, `page_body::read_body_state`, `page_body::tiling` | dep ops → pages |
@@ -1106,7 +1104,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `repair_twin_merge` | `aliases` | 1 | `aliases::move_twin_page_aliases` | dep ops → pages |
 | `repair_twin_merge` | `pages` | 18 | `pages::TAG_ADDED`, `pages::TAG_FRONTMATTER`, `pages::read_page_by_id`, `pages::tag_change` | dep ops → pages |
 | `repair_twin_merge` | `raw_files` | 6 | `raw_files::first_page_child_table`, `raw_files::move_files`, `raw_files::move_raw_data` | dep ops → pages |
-| `repair_versions` | `pages` | 19 | `pages::PageRecord`, `pages::VersionRecord`, `pages::all_pages` | dep ops → pages |
+| `repair_versions` | `pages` | 21 | `pages::PageRecord`, `pages::VersionRecord`, `pages::all_pages` | dep ops → pages |
 | `stats` | `generations` | 4 | `generations::needs_rederive::page_marked` | dep ops → pages |
 | `stats` | `pages` | 42 |  | dep ops → pages |
 | `stats` | `salience` | 1 | `salience::emotional_weight` | dep ops → pages |
@@ -1141,7 +1139,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
 | `chat_usage` | `links` | 3 | `links::no_nul` | dep ops → links |
-| `cli_reads` | `link_queries` | 6 | `link_queries::ranks`, `link_queries::retrieval_coverage::served` | dep ops → links |
+| `cli_reads` | `link_queries` | 7 | `link_queries::ranks`, `link_queries::retrieval_coverage::served` | dep ops → links |
 | `cli_reads` | `links` | 30 | `links::LinkRecord`, `links::in_links`, `links::no_nul`, `links::out_links` | dep ops → links |
 | `cli_reads` | `mention_state` | 17 | `mention_state::MENTION_COUNT_MARGIN_US`, `mention_state::alias_due`, `mention_state::all_statuses`, `mention_state::mention_due`, +1 | dep ops → links |
 | `cli_reads` | `wanted_links` | 2 | `wanted_links::stale_origin_page_ids` | dep ops → links |

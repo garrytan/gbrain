@@ -28,10 +28,12 @@ export const listUnembeddedChunkIndexes: Member<'listUnembeddedChunkIndexes'> = 
 };
 
 export const sumEmbedBackfillChars: Member<'sumEmbedBackfillChars'> = async (brain, sourceId, all) => {
-  const row = await storeCall({ member: 'sumEmbedBackfillChars' }, () => brain.sumEmbedBackfillChars(sourceId ?? undefined, all)) as { chunk_chars: number | string; chunkless_chars: number | string; wrapper_pages: Array<{ title: string | null; mode: CRMode; wrappable: number | string }> };
+  const row = await storeCall({ member: 'sumEmbedBackfillChars' }, () => brain.sumEmbedBackfillChars(sourceId ?? undefined, all)) as { chunk_chars: number | string; chunks: number | string; chunkless_chars: number | string; chunkless_pages: number | string; wrapper_pages: Array<{ title: string | null; mode: CRMode; wrappable: number | string }> };
   return {
     chunk_chars: Number(row.chunk_chars),
+    chunks: Number(row.chunks),
     chunkless_chars: Number(row.chunkless_chars),
+    chunkless_pages: Number(row.chunkless_pages),
     wrapper_pages: row.wrapper_pages.map((r) => ({ title: r.title, mode: r.mode, wrappable: Number(r.wrappable) })),
   };
 };

@@ -71,6 +71,9 @@ import type {
 import type { GBrainConfig } from '../config.ts';
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_EMBEDDING_DIMENSIONS } from '../ai/defaults.ts';
 import { readConfigRows } from '../config-values.ts';
+import { withoutReadDeadline } from '../read-deadline.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
+import { deadlineEnded } from '../statement-deadline.ts';
 
 // ---- Constants ---------------------------------------------------------
 
@@ -698,15 +701,52 @@ export async function resolveActiveEmbeddingColumnFromEngine(
   engine: RawQueryEngine,
   opts?: { fallbackToLegacy?: boolean },
 ): Promise<ResolvedColumn> {
+  return resolveFromEngine(engine, opts, false);
+}
+
+/**
+ * The active column for a path that writes, deletes or selects rows to write by it (invalidation, restamp, drift
+ * sweep, stale embedding, projection preparation). Unlike the read form above, its config read ignores the read
+ * deadline of the work it runs for (config-values.ts `outsideReadDeadline`), as the executeRaw read it replaced did, and
+ * a read a deadline ends throws instead of naming the legacy column: a write keyed on the wrong column re-embeds or
+ * clears the wrong rows. An unreadable config table still names the legacy column.
+ */
+export async function resolveWriteEmbeddingColumnFromEngine(
+  engine: RawQueryEngine,
+  opts?: { fallbackToLegacy?: boolean },
+): Promise<ResolvedColumn> {
+  return resolveFromEngine(engine, opts, true);
+}
+
+/** Master's statement for the active-column config read; PGLite and Postgres send it byte for byte (test/fold-hook-noop-6712.test.ts pins it). */
+const ACTIVE_COLUMN_CONFIG_SQL = `SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')`;
+
+/**
+ * The two config rows the active column resolves from. An engine that serves raw SQL (PGLite, Postgres, and a view of
+ * either) runs master's statement through executeRaw; only an engine without `raw_sql` (the Rust engine) uses the typed
+ * keyed read. A write's read ignores the read deadline of the work it runs for (config-values.ts `outsideReadDeadline`).
+ */
+function readActiveColumnConfig(engine: RawQueryEngine, write: boolean): Promise<Array<{ key: string; value: string }>> {
+  if (lacksRawSql(engine)) {
+    return readConfigRows(engine, ['embedding_columns', 'search_embedding_column'], { outsideReadDeadline: write });
+  }
+  const read = () => engine.executeRaw<{ key: string; value: string }>(ACTIVE_COLUMN_CONFIG_SQL);
+  return write ? withoutReadDeadline(read) : read();
+}
+
+async function resolveFromEngine(engine: RawQueryEngine, opts: { fallbackToLegacy?: boolean } | undefined,
+  write: boolean): Promise<ResolvedColumn> {
   let searchEmbeddingColumn: string | null = null;
   let embeddingColumnsJson: string | null = null;
   try {
-    const rows = await readConfigRows(engine, ['embedding_columns', 'search_embedding_column']);
+    const rows = await readActiveColumnConfig(engine, write);
     for (const r of rows) {
       if (r.key === 'search_embedding_column') searchEmbeddingColumn = r.value;
       else if (r.key === 'embedding_columns') embeddingColumnsJson = r.value;
     }
-  } catch {
+  } catch (err) {
+    // A deadline ended the read: the config is unknown, not absent, so a write must not guess the legacy column.
+    if (write && deadlineEnded(err)) throw err;
     // config table unreadable — legacy column via the resolver default.
   }
   try {

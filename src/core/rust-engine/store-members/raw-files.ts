@@ -12,7 +12,7 @@ import type { FileRow, FileSpec, ListFilesOptions } from '../../engine.ts';
 import type { PageReadScope, RawData } from '../../types.ts';
 import { withDates } from '../store-codec.ts';
 import { storeCall, takeOptions, type StoreMember } from './common.ts';
-import { storePagePolicy } from './private-provenance.ts';
+import { refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
 
 /** `JSON.stringify(value)`, or null where it gives `undefined` (PGLite then binds SQL NULL). */
 function jsonText(value: unknown): string | null {
@@ -42,7 +42,9 @@ export const getRawData: StoreMember<[slug: string, source?: string, opts?: Page
     // the takes-holder allow-list included) changes nothing there.
     const scope = takeOptions('getRawData', opts, ['sourceId', 'sourceIds', 'includeDeleted', 'excludePrivate'],
       ['requireSafeChunks', 'minTrust', 'suppressFlagged', 'takesHoldersAllowList']);
-    const excludePrivate = (await storePagePolicy(brain, 'getRawData', scope.excludePrivate, { callerReaders: true })) ?? null;
+    const policy = await storePagePolicy(brain, 'getRawData', scope.excludePrivate, { callerReaders: true });
+    await refuseUnmodelledLineage(brain, 'getRawData', policy, { slug });
+    const excludePrivate = policy ?? null;
     const rows: RawData[] = await storeCall({ member: 'getRawData', slug }, () => brain.getRawData(slug, source || null, { ...scope, excludePrivate }));
     return rows.map((row) => withDates(row, ['fetched_at']));
   };

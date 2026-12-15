@@ -53,11 +53,12 @@ interface WrittenState {
   proposals: unknown[] | null;
   generations: Array<{ slug: string; live: boolean }>;
   holds: unknown[];
+  holdRows: unknown[];
 }
 
 /** The state of a case before its extract runs, and what a stop must leave: nothing written for any of the pages. */
 const nothingWritten = (backend: string, slugs: string[]): WrittenState => ({
-  takes: slugs.map(slug => ({ slug, takes: [] })), proposals: backend === 'rust' ? null : [], generations: slugs.map(slug => ({ slug, live: false })), holds: [],
+  takes: slugs.map(slug => ({ slug, takes: [] })), proposals: backend === 'rust' ? null : [], generations: slugs.map(slug => ({ slug, live: false })), holds: [], holdRows: [],
 });
 
 /**
@@ -72,6 +73,8 @@ async function writtenState(engine: BrainEngine, backend: string, pages: Array<{
     generations: await Promise.all(pages.map(async p => ({ slug: p.slug,
       live: (await engine.readLiveGenerationRow({ kind: TAKE_FENCE_KIND, sourceId: 'default', ownerKey: fenceOwnerKey(p.slug) })) != null }))),
     holds: await listFenceHolds(engine, ['default']),
+    // The typed held-row read itself, on every arm (listFenceHolds sends master's SQL on PGLite and Postgres).
+    holdRows: await engine.listFenceHoldRows(['default'], [TAKE_FENCE_KIND]),
   };
 }
 

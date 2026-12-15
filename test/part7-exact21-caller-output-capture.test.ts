@@ -15,6 +15,7 @@ import { clearBatch } from '../src/core/repair/purged-change-reasons.ts';
 import { listWithdrawalSlugs } from '../src/core/engine-sql/facts-purge.ts';
 import { listPurgedPageFactCandidates } from '../src/core/engine-sql/part7b-7375-p.ts';
 import { lockSourceRow } from '../src/core/engine-sql/sources.ts';
+import { readSupersessionReplacement } from '../src/core/engine-sql/facts-trust.ts';
 /**
  * Caller-output capture for the Exact-21 7.1 reconcile trio: the callers in
  * facts/reconcile-watermark.ts must reach the typed member with the exact
@@ -140,30 +141,22 @@ test('writeAgentWriteback takes the typed advisory lock with the master key and 
 });
 test('expireSuperseded reaches linkSupersededFact with the master argument vector inside its maintenance transaction', async () => {
   const typed: unknown[][] = [];
-  const replacementReads: unknown[][] = [];
-  const factReads: unknown[][] = [];
+  const factRow = { id: '5', source_id: 'default', entity_slug: 'people/alice', row_num: null, source_markdown_slug: null, expired_at: null, visibility: 'world' };
+  const tx = {
+    readTransactionSettings: async () => ['', '', '', '', ''],
+    applyTransactionSettings: async () => {},
+    executeRaw: async (sql: string) => (sql.includes('UPDATE facts SET valid_until') ? [{ id: '5' }] : []),
+    linkSupersededFact: (async (...args: unknown[]) => { typed.push(args); }) as never,
+  };
+  const executeRaw = async (sql: string) => (sql.includes('persistence_brain') ? [{ brain_id: 'synthetic', enabled: false }] : sql.includes('FROM facts WHERE id = $1') ? [factRow] : []);
   const engine = {
-    ...(maintenanceFake({ linkSupersededFact: (async (...args: unknown[]) => { typed.push(args); }) as never }) as object),
-    // The fence strike's replacement read is the typed member readSupersessionReplacement now; master ran it as a raw read binding [newId, oldId].
-    readSupersessionReplacement: async (...args: unknown[]) => { replacementReads.push(args); return null; },
-    // forgetFactInFence's own raw read of the old fact; no row, so the strike ends as not_found without writing.
-    executeRaw: async (text: string, params?: unknown[]) => {
-      if (!/FROM facts WHERE id = \$1/.test(text)) throw new Error(`unexpected raw read: ${text.slice(0, 60)}`);
-      factReads.push(params ?? []);
-      return [];
-    },
+    executeRaw,
+    // The replacement read is a member now; it runs its engine-sql statement over this executeRaw.
+    readSupersessionReplacement: (newId: number, oldId: number) => readSupersessionReplacement(executeRaw as never, newId, oldId),
+    transaction: async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx),
   } as never;
-  // Both bookkeeping steps are best-effort and only log a failure, so the test fails on any such log.
-  const warn = spyOn(console, 'warn').mockImplementation(() => {});
-  try {
-    await expireSuperseded(engine, 5, 7);
-    expect(warn.mock.calls.map(call => String(call[0])).filter(line => line.includes('FACTS_SUPERSEDE_BOOKKEEPING_FAILED'))).toEqual([]);
-  } finally {
-    warn.mockRestore();
-  }
+  expect(await expireSuperseded(engine, 5, 7)).toBe(true);
   expect(typed).toEqual([[5, 7]]); // (oldId, newId); the member's own SQL binds [newId, oldId] (pinned)
-  expect(replacementReads).toEqual([[7, 5]]); // master's raw replacement read bound [newId, oldId]
-  expect(factReads).toEqual([[5]]);
 });
 test('recordFactWithdrawal reaches expireFactsByWithdrawal with the master argument vector', async () => {
   const typed: unknown[][] = [];

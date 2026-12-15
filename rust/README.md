@@ -273,6 +273,7 @@ can reach.
 ## Named limits
 
 - Semantic query cache: not stored on Rust; `cache_stats` refuses. Result caching stays disabled on every engine.
+- On a Rust brain, whoami's and doctor's embeddings fix names `gbrain init --force --embedding-model`, which leaves the brain unchanged on Rust (exit 0, config unchanged) until the Rust embedding upgrade lands. The honest refusal waits on branch vorflux/rust-embedding-refusal-held.
 
 Places where a Rust brain prints other bytes than a SQL brain with the same rows. Each is named, not fixed.
 

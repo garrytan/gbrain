@@ -34,6 +34,7 @@ import { withDecideContested, type ContestedLookup } from '../facts/contested-cl
 import type { Contested } from '../eligibility/labels.ts';
 import { filterExcludedRows, matchesNegativeFilter, type ParsedQueryOperators } from './query-operators.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { deadlineEnded } from '../statement-deadline.ts';
 
 export { queryTerms } from './fact-relevance.ts';
 
@@ -241,13 +242,15 @@ export async function matchQueryFacts(engine: BrainEngine, query: string, scope:
 
 /**
  * When each fact was said (evidence-date.ts `factObservationDates`, under the caller's page read policy), or null
- * when the read failed: its rows then carry `observed_unavailable` and the response is marked degraded.
+ * when the read failed: its rows then carry `observed_unavailable` and the response is marked degraded. A failed
+ * time zone read gives no time zone. `stop` sees each error first and may rethrow it.
  */
-async function observedDates(engine: BrainEngine, facts: FactCandidate[], readScope: PageReadScope | undefined): Promise<{ dates: Map<number, string> | null; timeZone: string | null }> {
-  const timeZone = (await engine.getConfig('brain.timezone').catch(() => null))?.trim() || null;
+async function observedDates(engine: BrainEngine, facts: FactCandidate[], readScope: PageReadScope | undefined, stop: (err: unknown) => void = () => {}): Promise<{ dates: Map<number, string> | null; timeZone: string | null }> {
+  const timeZone = (await engine.getConfig('brain.timezone').catch(err => { stop(err); return null; }))?.trim() || null;
   try {
     return { dates: await factObservationDates(engine, facts, timeZone, readScope), timeZone };
-  } catch {
+  } catch (err) {
+    stop(err);
     return { dates: null, timeZone };
   }
 }
@@ -317,23 +320,36 @@ export interface FactsArmOpts extends FactsArmScope {
 }
 
 /**
+ * What every fail-open catch of the facts arm lets through: a refused engine capability (the search would look healthy
+ * without its facts) and the end of the caller's deadline (the work is over; answering after it would hide that).
+ */
+function rethrowRefusalOrDeadline(err: unknown): void {
+  rethrowCapabilityRefusal(err);
+  if (deadlineEnded(err)) throw err;
+}
+
+/**
  * The facts arm: matched facts appended as rows in spare capacity only (free
  * slots under the caller's row count, and what the pages leave of the token
  * budget), so no page row is ever displaced; superseded page claims stamped.
- * No match, no spare capacity or any error: the results unchanged.
+ * No match, no spare capacity or any other error: the results unchanged. A
+ * refused capability or an ended deadline rejects (rethrowRefusalOrDeadline).
  */
 export async function applyFactsArm(engine: BrainEngine, query: string, results: SearchResult[], opts: FactsArmOpts): Promise<SearchResult[]> {
   try {
     const facts = await matchQueryFacts(engine, query, opts, opts.queryEmbedding);
     if (!facts.length) return results;
-    const free = ((await opts.rowCap?.().catch(() => 0)) ?? 0) - results.length;
+    // Any other row-count failure: no spare capacity, so the page rows come back unchanged.
+    const free = ((await opts.rowCap?.().catch(err => { rethrowRefusalOrDeadline(err); return 0; })) ?? 0) - results.length;
     if (free <= 0) return results;
     const pages = results.map(r => ({ ...r }));
     const floor = pages.reduce((m, r) => (Number.isFinite(r.score) && r.score < m ? r.score : m), pages[0]?.score ?? 1);
     const shown = facts.slice(0, free);
-    const pageSlugs = await readableEntityPages(engine, shown, opts.readScope).catch(() => new Set<string>());
+    // Any other entity-page read failure: the fact rows name no page (a page is named only when the caller may read it).
+    const pageSlugs = await readableEntityPages(engine, shown, opts.readScope).catch(err => { rethrowRefusalOrDeadline(err); return new Set<string>(); });
     const fromQuoted = await factsFromQuotedPages(engine, shown.map(f => Number(f.id)));
-    const { dates } = await observedDates(engine, shown, opts.readScope);
+    // Any other observation-date failure: the fact rows carry observed_unavailable (observedDates).
+    const { dates } = await observedDates(engine, shown, opts.readScope, rethrowRefusalOrDeadline);
     let rows = shown.map((f, i) => factRow(f, floor - (i + 1) * 1e-6, f.entity_slug && pageSlugs.has(`${f.source_id}\u0000${f.entity_slug}`) ? f.entity_slug : undefined, fromQuoted.has(Number(f.id)), dates));
     if (opts.tokenBudget) {
       let left = opts.tokenBudget - enforceTokenBudget(pages, opts.tokenBudget).meta.used;
@@ -341,9 +357,12 @@ export async function applyFactsArm(engine: BrainEngine, query: string, results:
     }
     if (!rows.length) return results;
     const merged = [...pages, ...rows];
-    await stampSupersededClaims(engine, merged, facts).catch(() => undefined);
+    // Any other superseded-claim lookup failure: the rows come back with no page stamped.
+    await stampSupersededClaims(engine, merged, facts).catch(rethrowRefusalOrDeadline);
     return merged;
-  } catch {
+  } catch (err) {
+    rethrowRefusalOrDeadline(err);
+    // Any other failure: the arm only adds rows, so the page rows come back unchanged.
     return results;
   }
 }
@@ -438,7 +457,8 @@ async function applyFactReserve(engine: BrainEngine, query: string, results: Sea
     // GBRA-574 B2/G4 and F: a slot value's window ends at read time, from the rows the caller may read under every key of its entity (slot-history.ts).
     const ends = await slotWindows(engine, scope, readScope, shown, history?.keys ?? null)
       .catch(err => { rethrowCapabilityRefusal(err); historyUnavailable ||= history !== null; return new Map<number, Date>(); });
-    const pageSlugs = await readableEntityPages(engine, shown, opts.readScope).catch(() => new Set<string>());
+    const pageSlugs = await readableEntityPages(engine, shown, opts.readScope)
+      .catch(err => { rethrowCapabilityRefusal(err); return new Set<string>(); });
     const fromQuoted = await factsFromQuotedPages(engine, [...shown, ...retracting].map(c => Number(c.id)));
     const asked = policy.dated ? questionDate(query) : null;
     const lookup: ContestedLookup = {};

@@ -8,7 +8,7 @@
 import type { BrainEngine } from '../../engine.ts';
 import { uuidText, withDates } from '../store-codec.ts';
 import { FACT_DATES, withVector } from './fact-codec.ts';
-import { checkPgIntegers } from './pg-integer.ts';
+import { checkPgIntegerList } from './pg-integer.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -26,7 +26,7 @@ export const readReindexSpendInputs: Member<'readReindexSpendInputs'> = async (b
 };
 
 export const listFactRowsByIds: Member<'listFactRowsByIds'> = async (brain, sourceIds, ids) => {
-  checkPgIntegers('int8', ...ids); // `facts.id` is a bigint: the whole error the cast gives, past 2^53 too
+  checkPgIntegerList('int8', ids); // `facts.id` is a bigint: the whole error the cast gives, past 2^53 too
   const rows: Record<string, unknown>[] = await storeCall({ member: 'listFactRowsByIds' }, () => brain.listFactRowsByIds({ sourceIds: [...sourceIds], ids: [...ids] }));
   return rows.map(row => withDates(withVector(row), FACT_DATES)) as never;
 };
