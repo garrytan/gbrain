@@ -1,0 +1,32 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/zz-k5-probe.test.ts:
+  Setting up brain schema (v350)...
+PROBE pglite relaxed=false access={"hidePrivate":true,"restricted":false} excl=true ownerOnlyPresent=false raw=false
+PROBE err forget_requires_owner: fact #1 is operator_curated; an agent cannot forget it. Proposal tp1 asks the owner.
+    at verbError (/code/garrytan/gbrain/src/core/ops/contract.ts:256:17)
+    at forgetRequiresOwner (/code/garrytan/gbrain/src/core/trust/supersede-handlers.ts:128:17)
+    at async guardRemoteForget (/code/garrytan/gbrain/src/core/trust/supersede-handlers.ts:143:15)
+    at async submitForgetMutation (/code/garrytan/gbrain/src/core/persistence/memory-mutations.ts:520:21)
+PROBE pglite relaxed=true access={"hidePrivate":false,"restricted":false} excl=false ownerOnlyPresent=false raw=false
+PROBE ok
+PROBE rust relaxed=false access={"hidePrivate":true,"restricted":false} excl=true ownerOnlyPresent=false raw=false
+PROBE err This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+    at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:206:17)
+    at refuse (/code/garrytan/gbrain/src/core/rust-engine.ts:913:29)
+    at beliefStreamSlugs (/code/garrytan/gbrain/src/core/belief/writers.ts:29:25)
+    at forgetRequiresOwner (/code/garrytan/gbrain/src/core/trust/supersede-handlers.ts:121:91)
+    at guardRemoteForget (/code/garrytan/gbrain/src/core/trust/supersede-handlers.ts:143:15)
+    at async submitForgetMutation (/code/garrytan/gbrain/src/core/persistence/memory-mutations.ts:520:21)
+PROBE rust relaxed=true access={"hidePrivate":false,"restricted":false} excl=false ownerOnlyPresent=false raw=false
+PROBE err Page not found.
+    at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:206:17)
+    at authorizePageVisibility (/code/garrytan/gbrain/src/core/persistence/page-visibility.ts:77:11)
+    at async submissionAuthority (/code/garrytan/gbrain/src/core/persistence/authority.ts:97:37)
+(pass) probe stacks [733.85ms]
+[pglite arm] test/engine-parity/zz-k5-probe.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/zz-k5-probe.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 0 fail
+Ran 1 test across 1 file. [2.96s]

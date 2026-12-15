@@ -1,0 +1,19 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/zz-k5-probe.test.ts:
+PROBE member=false This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+    at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:206:17)
+    at refuse (/code/garrytan/gbrain/src/core/rust-engine.ts:913:29)
+    at guardRemoteForget (/code/garrytan/gbrain/src/core/trust/supersede-handlers.ts:142:31)
+    at submitForgetMutation (/code/garrytan/gbrain/src/core/persistence/memory-mutations.ts:520:21)
+PROBE member=true This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+    at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:206:17)
+    at refuse (/code/garrytan/gbrain/src/core/rust-engine.ts:913:29)
+    at ownMemberFactIds (/code/garrytan/gbrain/src/core/access/member-facts.ts:173:29)
+    at submitForgetMutation (/code/garrytan/gbrain/src/core/persistence/memory-mutations.ts:483:42)
+(pass) probe stacks [91.10ms]
+[rust arm] test/engine-parity/zz-k5-probe.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 0 fail
+Ran 1 test across 1 file. [602.00ms]

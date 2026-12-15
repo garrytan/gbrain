@@ -1,0 +1,8 @@
+head fb4774098c7e8cbab7cb1e5d844c71178853c5d6 tree 4d0784fd133f5e6cf39c1e013012b9f16b4848ed status=[] addon=/var/tmp/addons/gbrain_engine.d8a31de4.node
+full rc=1
+targeted rc=1
+related rc=0
+jsonb-pattern rc=0
+jsonb-params rc=0
+end head fb4774098c7e8cbab7cb1e5d844c71178853c5d6 tree 4d0784fd133f5e6cf39c1e013012b9f16b4848ed
+targeted-fails diff rc=0

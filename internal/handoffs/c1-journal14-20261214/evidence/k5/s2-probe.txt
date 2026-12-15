@@ -1,0 +1,26 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/zz-s2-probe.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+S2 pglite budget=40 dropped_count=10 budget_used=0 pages=0 facts=0 has_more=true degraded=null threads=0
+S2 pglite budget=80 dropped_count=10 budget_used=0 pages=0 facts=0 has_more=true degraded=null threads=0
+S2 pglite budget=120 dropped_count=8 budget_used=88 pages=2 facts=0 has_more=true degraded=null threads=0
+S2 pglite budget=200 dropped_count=6 budget_used=150 pages=4 facts=0 has_more=true degraded=null threads=0
+S2 postgres budget=40 dropped_count=10 budget_used=0 pages=0 facts=0 has_more=true degraded=null threads=0
+S2 postgres budget=80 dropped_count=10 budget_used=0 pages=0 facts=0 has_more=true degraded=null threads=0
+S2 postgres budget=120 dropped_count=8 budget_used=88 pages=2 facts=0 has_more=true degraded=null threads=0
+S2 postgres budget=200 dropped_count=6 budget_used=150 pages=4 facts=0 has_more=true degraded=null threads=0
+S2 rust budget=40 dropped_count=10 budget_used=0 pages=0 facts=0 has_more=true degraded=null threads=0
+S2 rust budget=80 dropped_count=10 budget_used=0 pages=0 facts=0 has_more=true degraded=null threads=0
+S2 rust budget=120 dropped_count=8 budget_used=90 pages=2 facts=0 has_more=true degraded=null threads=0
+S2 rust budget=200 dropped_count=6 budget_used=154 pages=4 facts=0 has_more=true degraded=null threads=0
+(pass) S2 probe: delta dropped_count per arm [509.02ms]
+[pglite arm] test/engine-parity/zz-s2-probe.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/zz-s2-probe.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/zz-s2-probe.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 0 fail
+Ran 1 test across 1 file. [7.59s]

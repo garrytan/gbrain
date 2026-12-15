@@ -1,0 +1,13 @@
+bun test v1.4.4 (38afee6c8)
+
+test/memory-mutation-reads-sql-pin.test.ts:
+(pass) the source reads send the old remember and forget statements [1.94ms]
+(pass) readRemoteForgetTier sends the old remote forget guard read, with and without the remote floor [1.07ms]
+(pass) readForgetTarget sends the forget target read, under the floor, on a member page and locked [0.75ms]
+(pass) the forget reach reads send the old refuseForgetReachingOtherCopies statements [0.66ms]
+(pass) ownerReachesFact sends the old owner reach statement, with and without a member identity [0.97ms]
+
+ 5 pass
+ 0 fail
+ 13 expect() calls
+Ran 5 tests across 1 file. [224.00ms]

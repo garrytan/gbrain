@@ -1,0 +1,26 @@
+$ bash scripts/run-verify-parallel.sh
+[verify-parallel] PGLite snapshot active: test/fixtures/pglite-snapshot.tar
+[verify-parallel] running 112 checks: 111 in the pool, then 1 solo (pool=8, timeout=120s, logs=/tmp/gbrain-verify-QceTGw)
+[verify-parallel] slowest checks (wall seconds, see outcomes.tsv): typecheck 45s, check:search-path 44s, check:newlines 27s, check:module-size 25s, check:test-placeholders 16s
+[verify-parallel] 1 check(s) self-skipped (recorded as skip, not pass):
+  check:moved-skills: skills/moved-skills.json names no destination yet
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+❌ verify failed: 1/112 checks did not pass
+Failed: check:postgres-lanes
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+--- check:postgres-lanes (rc=1) ---
+$ bun scripts/check-postgres-lane-coverage.ts
+FAIL [postgres_arm_unlaned]: test/engine-parity/c1-forget-k5.test.ts:56 gates a PostgreSQL arm on DATABASE_URL (testBackends()) and no Postgres lane runs it
+  Why: the unit, serial and slow lanes unset DATABASE_URL, so this arm skips in every CI lane.
+  Fix: add test/engine-parity/c1-forget-k5.test.ts to test/postgres-unit-arms.txt (one line, in sorted order), or load it from a test/e2e/*-postgres.test.ts wrapper with registerPostgresTests
+  Docs: docs/TESTING.md#coverage-responsibilities-before-consolidation
+
+1 Postgres-arm lane problem(s).
+error: script "check:postgres-lanes" exited with code 1
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Generated artifact, golden or manifest drift? Run: bun run regen:all (offline, keyless; prints what changed).
+[verify-parallel] elapsed=59s | pass=110 fail=1 skip=1
+[verify-parallel] per-check logs kept in /tmp/gbrain-verify-QceTGw (outcomes.tsv lists every check)
+error: script "verify" exited with code 1

@@ -1,0 +1,244 @@
+{
+ "head": "2fee37ea1866ed9584423d6bd5077217ac416795",
+ "src_sha": {
+  "src/core/rust-engine/store-members/remote-floor.ts": "e45dc8e4c9f70a40",
+  "src/core/rust-engine/store-members/memory-mutation-reads.ts": "c9070786fa3c1031",
+  "src/core/trust/supersede-handlers.ts": "356d0bb57875ea03"
+ },
+ "oracle_sha": {
+  "test/engine-parity/c1-forget-k5.test.ts": "0749d0d4075cfaf9",
+  "test/engine-parity/memory-mutation-reads.test.ts": "d836d349ca52bed3",
+  "test/engine-parity/c1-forget-target.test.ts": "4a03d905b7afb80a",
+  "test/engine-parity/withdrawal-claim-direct.test.ts": "58d0c2d60f865d3b",
+  "test/engine-parity/c1-forget-k4.test.ts": "1410000b4c0e9040"
+ },
+ "mutants": {
+  "K5a-honorAliases-false": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "engine parity: memory mutation reads > readRemoteForgetTier reads the tier of a world fact a remote forget targets, under the remote floor [465.32ms]",
+    "floor reads rust: a page private by an alias (access: private) hides the fact (none) [50.04ms]",
+    "floor reads rust: a page private by an alias (access: private) hides the fact (v350) [49.08ms]"
+   ]
+  },
+  "K5b-honorAliases-true": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "floor reads rust: with visibility.honor_aliases false the aliased page shows the fact (none) [50.60ms]",
+    "floor reads rust: with visibility.honor_aliases false the aliased page shows the fact (v350) [51.15ms]"
+   ]
+  },
+  "K5c-unscoped-restricted-false": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "floor reads rust: a world atom whose origin names readers hides the fact with no caller record (none) [47.77ms]"
+   ]
+  },
+  "K5d-fresh-restricted-true": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "floor reads rust: a world atom whose origin names readers shows the fact to an unrestricted record (v350) [46.90ms]"
+   ]
+  },
+  "K5e-fresh-restricted-negated": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "floor reads rust: a world atom whose origin names readers hides the fact from a restricted record (v350-restricted) [49.95ms]",
+    "floor reads rust: a world atom whose origin names readers shows the fact to an unrestricted record (v350) [49.10ms]"
+   ]
+  },
+  "K5f-ownerOnly-off": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "floor reads rust: a fact in an owner-only source is hidden (v350) [48.08ms]",
+    "floor reads rust: an open fact beside an owner-only source is hidden by the closed test (v300) [41.95ms]"
+   ]
+  },
+  "K5g-ownerOnly-closed": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "floor reads rust: an open fact beside an owner-only source is shown by the exact lineage (v350) [45.39ms]"
+   ]
+  },
+  "K5h-ownerOnly-fn": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "floor reads rust: an open fact beside an owner-only source is hidden by the closed test (v300) [42.27ms]"
+   ]
+  },
+  "K5i-fresh-skipped": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "floor reads rust: a fact in an owner-only source is hidden (v350) [43.68ms]",
+    "floor reads rust: a page private by an alias (access: private) hides the fact (v350) [52.95ms]",
+    "floor reads rust: a world atom whose origin names readers hides the fact from a restricted record (v350-restricted) [47.46ms]",
+    "floor reads rust: a world atom whose origin names readers shows the fact to an unrestricted record (v350) [50.11ms]",
+    "floor reads rust: an open fact beside an owner-only source is hidden by the closed test (v300) [40.10ms]",
+    "floor reads rust: an open fact beside an owner-only source is shown by the exact lineage (v350) [46.94ms]",
+    "floor reads rust: with visibility.honor_aliases false the aliased page shows the fact (v350) [51.75ms]",
+    "forget rust: a claim also active on a private page refuses claim_linked and writes nothing [54.64ms]",
+    "forget rust: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [48.09ms]",
+    "forget rust: a guarded tier stops before the proposal is filed [45.87ms]",
+    "forget rust: a remote forget of a world agent_written fact commits [50.25ms]"
+   ]
+  },
+  "K5j-refusal-to-unscoped": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "forget rust: a labelled-only caller refuses by name in the remote floor and writes nothing (PRIVACY named limit) [82.87ms]"
+   ]
+  },
+  "K5k-supersede-floor-false": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite",
+    "postgres",
+    "rust"
+   ],
+   "failed": [
+    "forget pglite: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [80.93ms]",
+    "forget pglite: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [71.04ms]",
+    "forget postgres: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [60.80ms]",
+    "forget postgres: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [46.68ms]",
+    "forget rust: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [48.73ms]",
+    "forget rust: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [45.66ms]",
+    "forget rust: a labelled-only caller refuses by name in the remote floor and writes nothing (PRIVACY named limit) [49.30ms]"
+   ]
+  },
+  "K5l-supersede-floor-true": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite",
+    "postgres",
+    "rust"
+   ],
+   "failed": [
+    "forget pglite: with remote private pages visible, a guarded fact on the private page refuses forget_requires_owner with one proposal [71.95ms]",
+    "forget postgres: with remote private pages visible, a guarded fact on the private page refuses forget_requires_owner with one proposal [60.52ms]",
+    "forget rust: with remote private pages visible, a guarded fact on the private page stops before the proposal is filed [53.68ms]"
+   ]
+  },
+  "K5m-tier-member-floor-null": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "engine parity: memory mutation reads > readRemoteForgetTier reads the tier of a world fact a remote forget targets, under the remote floor [440.21ms]",
+    "floor reads rust: a fact in an owner-only source is hidden (v350) [42.61ms]",
+    "floor reads rust: a page private by an alias (access: private) hides the fact (none) [49.38ms]",
+    "floor reads rust: a page private by an alias (access: private) hides the fact (v350) [48.95ms]",
+    "floor reads rust: a world atom whose origin names readers hides the fact from a restricted record (v350-restricted) [49.26ms]",
+    "floor reads rust: a world atom whose origin names readers hides the fact with no caller record (none) [46.17ms]",
+    "floor reads rust: an open fact beside an owner-only source is hidden by the closed test (v300) [43.74ms]",
+    "forget rust: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [50.05ms]",
+    "forget rust: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [47.65ms]",
+    "forget rust: a labelled-only caller refuses by name in the remote floor and writes nothing (PRIVACY named limit) [51.52ms]"
+   ]
+  },
+  "K5n-target-member-floor-null": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "engine parity: memory mutation reads > readForgetTarget reads the fact a forget names, under the caller visibility, the remote floor or a member page [364.95ms]",
+    "floor reads rust: a fact in an owner-only source is hidden (v350) [39.74ms]",
+    "floor reads rust: a page private by an alias (access: private) hides the fact (none) [50.50ms]",
+    "floor reads rust: a page private by an alias (access: private) hides the fact (v350) [45.37ms]",
+    "floor reads rust: a world atom whose origin names readers hides the fact from a restricted record (v350-restricted) [50.68ms]",
+    "floor reads rust: a world atom whose origin names readers hides the fact with no caller record (none) [48.14ms]",
+    "floor reads rust: an open fact beside an owner-only source is hidden by the closed test (v300) [43.40ms]",
+    "forget rust: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [45.44ms]",
+    "forget rust: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [49.97ms]"
+   ]
+  },
+  "K5o-linked-member-floor-null": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "floor reads rust: a page private by an alias (access: private) hides the fact (none) [49.26ms]",
+    "floor reads rust: a page private by an alias (access: private) hides the fact (v350) [49.64ms]",
+    "floor reads rust: a world atom whose origin names readers hides the fact from a restricted record (v350-restricted) [51.56ms]",
+    "floor reads rust: a world atom whose origin names readers hides the fact with no caller record (none) [50.11ms]"
+   ]
+  },
+  "K5p-hidden-member-false": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "floor reads rust: a page private by an alias (access: private) hides the fact (none) [49.74ms]",
+    "floor reads rust: a page private by an alias (access: private) hides the fact (v350) [47.83ms]",
+    "floor reads rust: a world atom whose origin names readers hides the fact from a restricted record (v350-restricted) [48.43ms]",
+    "floor reads rust: a world atom whose origin names readers hides the fact with no caller record (none) [46.66ms]",
+    "forget rust: a claim also active on a private page refuses claim_linked and writes nothing [91.66ms]"
+   ]
+  },
+  "K5q-claim-member-floor-null": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "floor reads rust: a fact in an owner-only source is hidden (v350) [42.30ms]",
+    "floor reads rust: a page private by an alias (access: private) hides the fact (none) [51.13ms]",
+    "floor reads rust: a page private by an alias (access: private) hides the fact (v350) [51.78ms]",
+    "floor reads rust: a world atom whose origin names readers hides the fact from a restricted record (v350-restricted) [50.10ms]",
+    "floor reads rust: a world atom whose origin names readers hides the fact with no caller record (none) [47.79ms]",
+    "floor reads rust: an open fact beside an owner-only source is hidden by the closed test (v300) [42.62ms]"
+   ]
+  }
+ },
+ "restored": true
+}

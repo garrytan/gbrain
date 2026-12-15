@@ -1,0 +1,63 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-forget-k4.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 journal k4: the forget members > hasLiveFileBackedPage finds a live page with a source file among the slugs [276.91ms]
+(pass) C1 journal k4: the forget members > appendFactForgetReason notes the reason after the context, or as it, only in the fact's source [187.00ms]
+(pass) C1 journal k4: the forget members > listSimilarActiveFacts ranks the same-model active neighbours of the fact's entity and visibility, nearest first [198.40ms]
+(pass) forget pglite: a reason notes each expired copy and the reply carries similar_active [287.98ms]
+(pass) withdrawal pglite: a claim on an inline page commits the page at a new revision [91.17ms]
+(pass) forget pglite: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [388.55ms]
+(pass) forget pglite: a remote forget of an unregistered client refuses and writes nothing [86.08ms]
+(pass) forget postgres: a reason notes each expired copy and the reply carries similar_active [151.34ms]
+(pass) withdrawal postgres: a claim on an inline page commits the page at a new revision [70.27ms]
+(pass) forget postgres: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [139.48ms]
+(pass) forget postgres: a remote forget of an unregistered client refuses and writes nothing [71.68ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) forget rust: a reason notes each expired copy and the reply carries similar_active [96.18ms]
+(pass) withdrawal rust: a claim on an inline page commits the page at a new revision [43.40ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) forget rust: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [84.98ms]
+259 |     // Every engine reads the tier and the target under the remote floor. The SQL engines go on and refuse the client this
+260 |     // case never registered; Rust stops at the grant read (named limit).
+261 |     const refusal = backend === 'rust'
+262 |       ? { code: 'engine_capability_missing', message: "This brain's engine does not support readOAuthClientWriteGrant yet (it needs the persistence_journal capability), so nothing ran." }
+263 |       : { code: 'permission_denied', message: 'The owning OAuth client is revoked or its source changed.' };
+264 |     expect(out).toEqual({ reply: { error: refusal }, facts: [{ fact: FACT, active: true, context: null }], withdrawn: false });
+                      ^
+error: expect(received).toEqual(expected)
+
+  {
+    "facts": [
+      {
+        "active": true,
+        "context": null,
+        "fact": "Alice-example drinks green tea every morning",
+      },
+    ],
+    "reply": {
+      "error": {
+        "code": "engine_capability_missing",
+-       "message": "This brain's engine does not support readOAuthClientWriteGrant yet (it needs the persistence_journal capability), so nothing ran.",
++       "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+      },
+    },
+    "withdrawn": false,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/j14/wt-k5probe/test/engine-parity/c1-forget-k4.test.ts:264:17)
+(fail) forget rust: a remote forget passes the remote floor and stops at the OAuth client grant read and writes nothing [38.46ms]
+(pass) appendFactForgetReason rust: a fact id that is not an integer refuses by name and writes nothing [34.01ms]
+[pglite arm] test/engine-parity/c1-forget-k4.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-forget-k4.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-forget-k4.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 15 pass
+ 1 fail
+ 44 expect() calls
+Ran 16 tests across 1 file. [6.64s]

@@ -1,0 +1,4 @@
+rc=0
+(pass) complete fact SQL table preserves all 18 pre-fix statements and ordered parameter arrays [0.85ms]
+ 1 pass
+ 0 fail

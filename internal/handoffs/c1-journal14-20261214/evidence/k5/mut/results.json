@@ -1,0 +1,163 @@
+{
+ "head": "2fee37ea1866ed9584423d6bd5077217ac416795",
+ "src_sha": {
+  "src/core/rust-engine/store-members/remote-floor.ts": "e45dc8e4c9f70a40",
+  "src/core/rust-engine/store-members/memory-mutation-reads.ts": "c9070786fa3c1031",
+  "src/core/trust/supersede-handlers.ts": "356d0bb57875ea03"
+ },
+ "oracle_sha": {
+  "test/engine-parity/c1-forget-k5.test.ts": "9aba4c0c015497fb",
+  "test/engine-parity/memory-mutation-reads.test.ts": "d836d349ca52bed3",
+  "test/engine-parity/c1-forget-target.test.ts": "4a03d905b7afb80a",
+  "test/engine-parity/withdrawal-claim-direct.test.ts": "58d0c2d60f865d3b",
+  "test/engine-parity/c1-forget-k4.test.ts": "1410000b4c0e9040"
+ },
+ "mutants": {
+  "K5a-honorAliases-false": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "engine parity: memory mutation reads > readRemoteForgetTier reads the tier of a world fact a remote forget targets, under the remote floor [447.20ms]"
+   ]
+  },
+  "K5b-honorAliases-true": {
+   "rc": 0,
+   "verdict": "SURVIVED",
+   "arms": [],
+   "failed": []
+  },
+  "K5c-unscoped-restricted-false": {
+   "rc": 0,
+   "verdict": "SURVIVED",
+   "arms": [],
+   "failed": []
+  },
+  "K5d-fresh-restricted-true": {
+   "rc": 0,
+   "verdict": "SURVIVED",
+   "arms": [],
+   "failed": []
+  },
+  "K5e-fresh-restricted-negated": {
+   "rc": 0,
+   "verdict": "SURVIVED",
+   "arms": [],
+   "failed": []
+  },
+  "K5f-ownerOnly-off": {
+   "rc": 0,
+   "verdict": "SURVIVED",
+   "arms": [],
+   "failed": []
+  },
+  "K5g-ownerOnly-closed": {
+   "rc": 0,
+   "verdict": "SURVIVED",
+   "arms": [],
+   "failed": []
+  },
+  "K5h-ownerOnly-fn": {
+   "rc": 0,
+   "verdict": "SURVIVED",
+   "arms": [],
+   "failed": []
+  },
+  "K5i-fresh-skipped": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "forget rust: a claim also active on a private page refuses claim_linked and writes nothing [54.58ms]",
+    "forget rust: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [48.13ms]",
+    "forget rust: a guarded tier stops before the proposal is filed [51.56ms]",
+    "forget rust: a remote forget of a world agent_written fact commits [51.80ms]"
+   ]
+  },
+  "K5j-refusal-to-unscoped": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "forget rust: a labelled-only caller refuses by name in the remote floor and writes nothing (PRIVACY named limit) [90.04ms]"
+   ]
+  },
+  "K5k-supersede-floor-false": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite",
+    "postgres",
+    "rust"
+   ],
+   "failed": [
+    "forget pglite: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [79.92ms]",
+    "forget pglite: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [70.45ms]",
+    "forget postgres: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [64.57ms]",
+    "forget postgres: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [46.83ms]",
+    "forget postgres: a guarded tier refuses forget_requires_owner with one proposal [46.46ms]",
+    "forget rust: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [49.79ms]",
+    "forget rust: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [47.28ms]",
+    "forget rust: a labelled-only caller refuses by name in the remote floor and writes nothing (PRIVACY named limit) [46.85ms]"
+   ]
+  },
+  "K5l-supersede-floor-true": {
+   "rc": 0,
+   "verdict": "SURVIVED",
+   "arms": [],
+   "failed": []
+  },
+  "K5m-tier-member-floor-null": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "engine parity: memory mutation reads > readRemoteForgetTier reads the tier of a world fact a remote forget targets, under the remote floor [450.55ms]",
+    "forget rust: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [51.11ms]",
+    "forget rust: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [50.60ms]",
+    "forget rust: a labelled-only caller refuses by name in the remote floor and writes nothing (PRIVACY named limit) [50.81ms]"
+   ]
+  },
+  "K5n-target-member-floor-null": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "engine parity: memory mutation reads > readForgetTarget reads the fact a forget names, under the caller visibility, the remote floor or a member page [388.85ms]",
+    "forget rust: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [50.92ms]",
+    "forget rust: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [49.84ms]"
+   ]
+  },
+  "K5o-linked-member-floor-null": {
+   "rc": 0,
+   "verdict": "SURVIVED",
+   "arms": [],
+   "failed": []
+  },
+  "K5p-hidden-member-false": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "forget rust: a claim also active on a private page refuses claim_linked and writes nothing [91.51ms]"
+   ]
+  },
+  "K5q-claim-member-floor-null": {
+   "rc": 0,
+   "verdict": "SURVIVED",
+   "arms": [],
+   "failed": []
+  }
+ },
+ "restored": true
+}

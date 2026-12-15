@@ -1,0 +1,9 @@
+rc=0
+(pass) forget pglite: the withdrawal reads and writes through the typed members [558.81ms]
+(pass) forget postgres: the withdrawal reads and writes through the typed members [332.64ms]
+(pass) forget rust: the withdrawal reads and writes through the typed members [156.63ms]
+[pglite arm] test/engine-parity/c1-forget-withdrawal.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-forget-withdrawal.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-forget-withdrawal.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+ 3 pass
+ 0 fail

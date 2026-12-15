@@ -1,0 +1,62 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/zz-k5-floor-probe.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+FP alias-on stdio                   pglite   {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FP alias-on stdio                   postgres {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FP alias-on stdio                   rust     {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FP alias-off stdio                  pglite   {"tier":"agent_written","target":true,"claim":true,"linked":1,"hidden":false}
+FP alias-off stdio                  postgres {"tier":"agent_written","target":true,"claim":true,"linked":1,"hidden":false}
+FP alias-off stdio                  rust     {"tier":"agent_written","target":true,"claim":true,"linked":1,"hidden":false}
+FP alias-on none                    pglite   {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FP alias-on none                    postgres {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FP alias-on none                    rust     {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FP alias-off none                   pglite   {"tier":"agent_written","target":true,"claim":true,"linked":1,"hidden":false}
+FP alias-off none                   postgres {"tier":"agent_written","target":true,"claim":true,"linked":1,"hidden":false}
+FP alias-off none                   rust     {"tier":"agent_written","target":true,"claim":true,"linked":1,"hidden":false}
+FP derived stdio                    pglite   {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FP derived stdio                    postgres {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FP derived stdio                    rust     {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FP derived-world stdio              pglite   {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FP derived-world stdio              postgres {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FP derived-world stdio              rust     {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FP derived none                     pglite   {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FP derived none                     postgres {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FP derived none                     rust     {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FP derived-world none               pglite   {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FP derived-world none               postgres {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FP derived-world none               rust     {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FP derived restricted               pglite   {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FP derived restricted               postgres {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FP derived restricted               rust     {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FP derived-world restricted         pglite   {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FP derived-world restricted         postgres {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FP derived-world restricted         rust     {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FP vault-fact stdio                 pglite   {"tier":null,"target":false,"claim":false}
+FP vault-fact stdio                 postgres {"tier":null,"target":false,"claim":false}
+FP vault-fact stdio                 rust     {"tier":null,"target":false,"claim":false}
+FP default-fact-with-vault stdio    pglite   {"tier":null,"target":false,"claim":false}
+FP default-fact-with-vault stdio    postgres {"tier":null,"target":false,"claim":false}
+FP default-fact-with-vault stdio    rust     {"tier":"agent_written","target":true,"claim":true}
+FP vault-fact none                  pglite   {"tier":null,"target":false,"claim":false}
+FP vault-fact none                  postgres {"tier":null,"target":false,"claim":false}
+FP vault-fact none                  rust     {"tier":null,"target":false,"claim":false}
+FP default-fact-with-vault none     pglite   {"tier":null,"target":false,"claim":false}
+FP default-fact-with-vault none     postgres {"tier":null,"target":false,"claim":false}
+FP default-fact-with-vault none     rust     {"tier":null,"target":false,"claim":false}
+FP vault-fact v300                  pglite   {"tier":null,"target":false,"claim":false}
+FP vault-fact v300                  postgres {"tier":null,"target":false,"claim":false}
+FP vault-fact v300                  rust     {"tier":null,"target":false,"claim":false}
+FP default-fact-with-vault v300     pglite   {"tier":null,"target":false,"claim":false}
+FP default-fact-with-vault v300     postgres {"tier":null,"target":false,"claim":false}
+FP default-fact-with-vault v300     rust     {"tier":null,"target":false,"claim":false}
+(pass) floor probe [3455.82ms]
+[pglite arm] test/engine-parity/zz-k5-floor-probe.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/zz-k5-floor-probe.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/zz-k5-floor-probe.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 0 fail
+Ran 1 test across 1 file. [7.66s]

@@ -1,4 +1,13 @@
-# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record and steps 10a to 10g', 10c, 10e, 10h/10i, 10j, 10l; 10k k1-k4, -77 a-c and -78 A pushed)
+# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record and steps 10a to 10g', 10c, 10e, 10h/10i, 10j, 10l; 10k k1-k4, -77 a-c, -78 A and k5 pushed)
+
+k5 update (rulings -77 d/e, -78 B, -79): `vorflux/c1-journal` is now at `eb618840dd` (tree e3d4336dc4), two FF commits on
+2fee37ea18, one push, no force. -78 A ACCEPTED (-79). fb4774098c (k5): a remote forget on Rust now commits for a world
+agent_written fact. guardRemoteForget reads `engine.readRemoteForgetTier({ factId, sourceId, remoteFloor:
+input.excludePrivate === true })` (supersede-handlers.ts = trunk 31dafce26a blob 01688d63d7), and the new
+store-members/remote-floor.ts storeRemoteFloor serves the floor to readRemoteForgetTier, readForgetTarget,
+readLinkedFactCopies, hasHiddenFactCopy and readFactWithdrawalClaim. Zero rust/; addon not rebuilt. eb618840dd adds the
+new test to test/postgres-unit-arms.txt (gate run 1 was red on that; see "Losses"). Red 39 / 16 (all 16 Rust), green
+55 / 0, mutants 17 / 17 KILLED. Gate gk5 on eb618840dd clean (run 1 on fb4774098c red on the Postgres lane list, fixed). See "Step k5".
 
 -78 update (ruling -78 A + addendum): `vorflux/c1-journal` is now at `2fee37ea18` (tree 2caf6f7688), one FF commit on
 d8a31de481, no force. -77 a-c ACCEPTED (-78). 2fee37ea18 moves `#[cfg(test)] mod single_snapshot_tests;` from facts.rs:115-116
@@ -195,7 +204,9 @@ resolutions below at combine time, and build the held-read pair only if the lead
 | dc8a18d041 | -77 a (Variant A): NUL check into core (pg_input.rs), journal-limits reader into pages (page_body.rs); doc counts regenerated with --edges | accepted -78 |
 | 3df156da5f | -77 b: formatting only, `cargo fmt -p gbrain-store` on 3 journal-only files | accepted -78 |
 | d8a31de481 | -77 c: persistence-reconcile test pauses readWriteRequest, byte-equal to trunk 31dafce26a, test only | accepted -78 |
-| 2fee37ea18 | -78 A: facts.rs single_snapshot_tests declared with the end-of-file test mods (blob equal to part 8 722d4446f3), key_registry passes | reported (CHECKPOINT -78 A) |
+| 2fee37ea18 | -78 A: facts.rs single_snapshot_tests declared with the end-of-file test mods (blob equal to part 8 722d4446f3), key_registry passes | accepted -79 |
+| fb4774098c | k5: remote forget reads under the remote provenance floor through typed members (remote-floor.ts, 5 members, the :142 swap); ratchet row 11 -> 10; adapter digests | reported (CHECKPOINT k5) |
+| eb618840dd | k5: c1-forget-k5 added to the Postgres lane list (test list only) | reported (CHECKPOINT k5) |
 
 ## Gate
 
@@ -278,6 +289,13 @@ jsonb-pattern and jsonb-params rc 0 (`evidence/g10k-4/`). The full runner's file
 the related list and the per-commit checks, not in "full". The as-run related list also held 10 non-test paths
 (fixtures and helpers from the caller scan); each exits 1 with 0 tests (`g10k-4/related-k4-as-run.txt`); the committed
 `related-k4.txt` drops them.
+k5 gate gk5 on eb618840dd (tree e3d4336dc4, addon d8a31de4, status clean; `evidence/gk5/`): full 219 files 3125 pass /
+0 fail / 10 skip / 1 todo, NONZERO [], guards 624 / 0, every check rc 0 (verify included), overall rc=0, "receipt:
+clean", tree start = end = commit tree; targeted 93 files 1653 pass / 5 fail, the same 5 (`gk5/targeted-fails-diff.txt`
+empty); related (`related-k5.txt`, 151 files: related-sb plus c1-forget-k5; k4 and target were already listed) 3607 pass
+/ 0 fail; jsonb-pattern and jsonb-params rc 0; head and tree equal at end. Run 1 on fb4774098c (`evidence/gk5-run1-red/`):
+gate 3124 / 1 and guards 623 / 1 (test/engine-parity/coverage.test.ts: c1-forget-k5 not laned) and verify rc 1
+(check:postgres-lanes); fixed in eb618840dd.
 -78 gate gkr on 2fee37ea18 (tree 2caf6f7688, addon d8a31de4, status clean; `evidence/gkr/`): full 219 files 3125 pass /
 0 fail / 10 skip / 1 todo, NONZERO [], guards 624 / 0, every check rc 0, overall rc=0, "receipt: clean", tree start =
 end = commit tree; targeted 93 files 1653 pass / 5 fail, the same 5 (`gkr/targeted-fails-diff.txt` empty); related
@@ -368,8 +386,15 @@ All moves sit inside the single evidence-epoch reset of -24.
   local-only reads; remote callers refused); listSimilarActiveFacts filters by the caller's readers
   (storePrivacyPolicy callerReaders), the same rows as SQL; appendFactForgetReason writes only the expired fact's own
   source and is confirmed by isFactWithdrawn".
-- Current: generated = runtime = a3009a885e501c0e2b976d2d7e433ba113b3147b93e3100162d4d3ebe7ea8741, version
-  -a3009a885e501c0e.rules-7cf5ff9c.
+- k5: readRemoteForgetTier, readForgetTarget, readLinkedFactCopies, hasHiddenFactCopy and readFactWithdrawalClaim READ
+  under the remote provenance floor, a3009a88 -> 6f04ee44 (store-members/memory-mutation-reads.ts and the new
+  store-members/remote-floor.ts digests). Line: "PRIVACY FLAG (k5): on Rust a remote forget reads its tier, target, linked
+  copies, hidden copy and withdrawal claim under the remote provenance floor the store models (the no-caller rendering or
+  a fresh record of the caller's restricted/owner/schema version); a fact the floor hides gives not_found with the same
+  message on every engine, so its tier is never disclosed and nothing is written. A labelled-only caller or a caller
+  record with pending folder prefixes refuses by name (engine_capability_missing) before any read; nothing is written".
+- Current: generated = runtime = 6f04ee44998aeba73236851e71658c01a9993efcf125e35fac85dae55b0db1ca, version
+  -6f04ee44998aeba7.rules-7cf5ff9c (`evidence/k5/digest.txt`).
 
 ## PR body items (from changelog.d/vorflux-c1-journal.md)
 
@@ -398,6 +423,9 @@ All moves sit inside the single evidence-epoch reset of -24.
 - Step 10c: on Rust, a metadata-only rewrite of an eligible page queues facts extraction as PGLite and Postgres do,
   instead of refusing at the backstop's raw extraction reads. The SQL text is unchanged.
 - The PRIVACY FLAG (10c) line above, verbatim.
+- k5: on Rust, a forget from a remote caller (an MCP client) commits for a world fact an agent wrote; a fact on a private
+  page answers not_found with the same message on every engine.
+- The PRIVACY FLAG (k5) line above, verbatim, and the k5 named limits (Named limits item 21), verbatim.
 - Named limit (-76 b), verbatim: "on Rust, forget of a fact carried by a segmented page (body over 1 MiB) stops at page-body/segment-rewrite.ts:174 (trunk readSegmentedRewritePage); nothing is written."
 - Named limit (-73, carry ruling EMBER-c1-148), verbatim: "After the bake-off: Rust put/edit/append/capture of an
   existing page refuses at trust/page-write.ts:315 (raw `SELECT trust_tier`, recordAgentPageLowering from
@@ -467,9 +495,28 @@ Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/
     rust-engine/main 31dafce26a. Not a C1 verb; fails closed." Do not start it before the bake-off.
 19. Step 10k is CLOSED (-76 a). Old text: CLI `gbrain forget` on Rust refused (unavailable, raw_sql) at
     facts/withdrawal.ts:78. Now CLI forget and a direct withdrawal commit on Rust for database-only and inline pages.
-    A remote forget still stops at trust/supersede-handlers.ts:142 (k5 DECISION pending). `forget --purge` stays a named
+    A remote forget no longer stops at trust/supersede-handlers.ts:142 (k5, item 21). `forget --purge` stays a named
     limit out of C1 (-76 a).
 20. Ruling -76 b, verbatim: "on Rust, forget of a fact carried by a segmented page (body over 1 MiB) stops at page-body/segment-rewrite.ts:174 (trunk readSegmentedRewritePage); nothing is written."
+
+21. k5 named limits (Rust; each refuses by name and writes nothing):
+    - PRIVACY: a caller whose remote provenance floor carries terms the store does not model (a labelled-only caller, or
+      a caller record that holds pending folder prefixes) refuses in storeRemoteFloor: "This brain's engine does not
+      support readRemoteForgetTier (a remote provenance floor the store does not model (a labelled-only caller or a
+      caller record with pending folder prefixes)) yet (it needs the facts capability), so nothing ran." Trunk's
+      remote-floor.ts (47193e6a01, matchFloorRecord) models them.
+    - A guarded tier (operator_curated) stops before the proposal is filed: forgetRequiresOwner
+      (supersede-handlers.ts:121, from guardRemoteForget :143, from memory-mutations.ts:520) reads beliefStreamSlugs as
+      raw SQL (belief/writers.ts:29); insertTrustProposal has no store member yet. Reply engine_capability_missing
+      (executeRaw, raw_sql). The same stop with remote private pages visible.
+    - With remote private pages visible (excludePrivate false), a non-guarded fact refuses page_not_found "Page not
+      found." (fail closed): authorizePageVisibility (page-visibility.ts:77) -> sourceIsOwnerOnly ->
+      readOwnerOnlySourceConfig, which Rust refuses (pages capability); the refusal counts as owner-only.
+    - A member caller (member-bound credential or attested person) stops at ownMemberFactIds
+      (memory-mutations.ts:483 -> member-facts.ts:173, raw SQL) before any floor read. The :500 readsUnder line is not
+      reached and not replaced.
+    - c1-forget-k4's last case: past the tier read, the Rust write stops at the OAuth client grant read
+      (persistence/authority.ts:193, readOAuthClientWriteGrant, persistence_journal capability).
 
 ## Named gaps
 
@@ -569,6 +616,28 @@ Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/
   equivalent on all 3 production engines (-55). Ma and Mc killed by c1-owner-host-stale.test.ts.
 
 ## Merge rules
+
+### k5 and -79 merge notes
+
+- k5 vs part 8 base 3014436d18 (`git merge-tree --write-tree --name-only eb618840dd 3014436d18`, `evidence/k5/`): 25
+  conflicts, the same list as 2fee37ea18 x 3014436d18 (diff empty). supersede-handlers.ts (base b0a556bb37, last part 8
+  commit 925d97f200, already in journal), memory-mutation-reads.ts (base a1e6578f26, last part 8 commit 2b51a0f2dc,
+  already in journal) and remote-floor.ts merge clean and take journal's blobs (01688d63d7, 02f7272454, bf64266934).
+  adapter-digests.generated.ts and engine-raw-sql-baseline.tsv were already in the list: regenerate the digests from the
+  merged tree; the supersede-handlers.ts ratchet row is 10 (trunk 10; base, part 8 and carry 11).
+- Trunk 31dafce26a: remote-floor.ts is add/add with trunk 47193e6a01; take trunk's file (superset with matchFloorRecord).
+  supersede-handlers.ts is already trunk's blob. memory-mutation-reads.ts conflicts (trunk 653afedb88): take trunk's
+  file; it holds every journal member (with hasLiveFileBackedPage, readSourceLocalPath) plus readFactEntitySlug and
+  factReadableUnder.
+- Carry f20b460244 x journal eb618840dd: 31 conflicts, the same list as carry x 2fee37ea18 (diff empty); k5 adds none.
+- (-79, carry handler EMBER-c1-160/-161) Carry f20b460244 merged with journal a0b3f66058 gives 28 conflicted files, not 27.
+  The new file is test/fixtures/goldens/rls-scope-inventory.json. It is generated: regenerate it from the merged tree and
+  never merge it by hand.
+- (-79) Carry f20b460244 merged with journal 2fee37ea18 gives 31 conflicts. The 3 extra files:
+  docs/designs/RUST_STORE_CRATE_BOUNDARIES.md (regenerate with --edges); src/core/engine-sql/trust-withdrawals.ts and
+  src/core/rust-engine/store-members/trust-withdrawals.ts (hand merge, keep both sides' members, k4
+  appendFactForgetReason). Recheck the conflict count against the current carry in the merged-tree run (rechecked at
+  eb618840dd: 31).
 
 - Keep both rethrowInterruptedLinkRead and rethrowEngineRefusal in link-extraction.ts.
 - Part 8 init race d3fe63bece applies clean; journal does not edit the 3 init-race files. Part 8 fixes 92ae9966ba (Rust
@@ -1459,7 +1528,59 @@ file). Carry 34ff9e20dd (FF on bbd84298c9) has it at facts.rs:116-117, part 8 he
 it in 722d4446f3 (in base 3014436d18); journal A matches that placement; carry keeps the mid-file line until it merges the
 base.
 
+## Step k5 (remote forget under the provenance floor)
+
+| Commit | Red (HEAD src, new test) | Green | Mutants | src +/- |
+|---|---|---|---|---|
+| k5 fb4774098c + eb618840dd | c1-forget-k5 39 / 16 on 3 arms, all 16 Rust (`k5/red2.txt`); c1-forget-k4 15 / 1; c1-forget-target 1 / 1 | 55 / 0; k4 16 / 0; target 2 / 0 | 17 / 17 KILLED (`k5/mut2/results.json`) | +58 / -19 |
+
+Total diff 10 files +392 / -38. Sites: supersede-handlers.ts guardRemoteForget (:142 swap, trunk blob); five members in
+store-members/memory-mutation-reads.ts; store-members/remote-floor.ts (41 lines). Not discriminating on Rust (same
+raw_sql reply on HEAD): the guarded tier, the relaxed guarded tier and the member caller cases. The SQL arms pass at HEAD
+by design (pins).
+
+World-only MCP ctx (-77 e, `k5/mcp-stdio-ctx.txt`): real `bun src/cli.ts serve` on PGLite, the forget committed; ctx
+remote true, transport stdio, takesHoldersAllowList ['world'], excludePrivate true, callerMember null; access restricted
+false, remotePolicy schemaVersion 350 (the fresh-record path).
+
+Case 2: a fact on a private page answers `{ code: 'not_found', message: 'No fact with id "N".' }` on all 3 arms, in the
+stdio record and outside a record; the fact stays active; 0 proposals on SQL. The id in the message differs only by
+the row id. Case 6 (labelled-only, Rust): the fact rows before and after are equal (1 row, active) and isFactWithdrawn
+false before and after.
+
+Floor-read cases (direct, 3 arms): alias page hides (none, v350); honor_aliases false shows (none, v350); a world atom
+whose origin names readers shows for v350, hides for v350-restricted and none; an owner-only source fact is hidden (v350);
+an open fact beside an owner-only source is shown at v350 and hidden at v300. The cases set the record's schema version:
+in a test process the SQL arms' remoteCallerAccess remotePolicy has no schemaVersion (closed owner-only test), the Rust
+arm's has 350, so an open fact beside an owner-only source differs between arms in the plain stdio record. That is a
+caller-record difference in the test process, not a floor bug; real MCP on PGLite had 350.
+
+Mutants (`k5/mut2/`, runner mut-k5.py, baseline 78 / 0): the first run killed 7 / 17; the floor-read cases, the relaxed
+guarded case and the linked/claim reads were added; the rerun kills 17 / 17 (each floor field, the :142 swap both ways,
+each member's floor pass). Files restored, diff checked.
+
+S2 dropped_count delta (own 3-arm probe, `k5/s2-probe*.txt`): equal at budgets 40, 80, 120, 200 and 400. At 300,
+PGLite/Postgres drop 2 (budget_used 284, 4 facts), Rust drops 3 (budget_used 257, 3 facts). Cause: pageActivationVerdicts
+(eligibility/activation.ts:150) reads readPageTrustRows, which Rust refuses; the fail-soft catch (turn-context.ts:1012)
+labels each page origin 'unrecorded' instead of 'legacy', one more token per page line. readPageTrustRows is outside
+this lane: owner follow-up.
+
+C1 privacy-list line (k5): "After a local forget, each expired copy is inactive on PGLite, Postgres and Rust (tested);
+similar_active lists only active facts of the same entity, visibility and embedding model, filtered by the caller's
+readers, and on Rust it is served to the local owner only. A world-only remote caller forgets on Rust under the remote
+provenance floor: a fact it cannot read is not_found with the same message on every engine, so no tier is disclosed and
+nothing is written (tested). A labelled-only caller or a caller record with pending folder prefixes refuses by name on
+Rust before any read. A member-page remote caller still stops on Rust at its own-page read (memory-mutations.ts:483) and
+reveals and changes nothing."
+
 ## Losses
+
+- k5 gate run 1 (gk5-run1-red, fb4774098c): RED on one item. The new parity test selects arms with testBackends() but was
+  not in test/postgres-unit-arms.txt: test/engine-parity/coverage.test.ts (gate 3124 / 1, guards 623 / 1) and verify
+  check:postgres-lanes failed. Fixed in eb618840dd (test list only) and the whole gate repeated. Lesson: add every new
+  test/engine-parity file to test/postgres-unit-arms.txt in the same commit.
+- -79 lesson: before a red run in a shared CARGO_TARGET_DIR, run `cargo clean -p <package>`, so the test binary is built
+  from the head under test.
 
 - -78 A: the first red run read a stale test binary. The shared CARGO_TARGET_DIR held a key_registry build from the
   removed wt-c3 worktree (its CARGO_MANIFEST_DIR baked in), and cargo treated it as fresh. Fixed with `cargo clean -p

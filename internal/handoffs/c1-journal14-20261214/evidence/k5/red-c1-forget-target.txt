@@ -1,0 +1,49 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-forget-target.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) the forget wrappers send the statements master sent, with the same results and refusals, in every form [11.48ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+210 |   const answered = { first: 'inserted', second: { status: 'superseded', replaced: true }, asks, inTx: { ok: { found: true, entity: 'people/alice-example', expired: true } },
+211 |     reach: { ok: true }, floor: { ok: true }, hidden: { ok: null }, memberOwner: { ok: true }, forgetRaw: [] };
+212 |   // Rust: remember with replaces lands and the floor reads answer; a member-bound owner stops with a named refusal (named limit).
+213 |   const rust = { ...answered,
+214 |     memberOwner: refused('ownerReachesFact', 'an owner bound to a member (follow-up owner-reach-policy)') };
+215 |   expect(outcomes).toEqual(ran.map(backend => ({ backend, outcome: backend === 'rust' ? rust : answered })));
+                         ^
+error: expect(received).toEqual(expected)
+
+@@ -92,15 +92,15 @@
+            "worldOnly": false,
+          },
+        ],
+        "first": "inserted",
+        "floor": {
+-         "ok": true,
++         "error": "engine_capability_missing: This brain's engine does not support readForgetTarget (a remote provenance floor (follow-up remote-floor)) yet (it needs the facts capability), so nothing ran.",
+        },
+        "forgetRaw": [],
+        "hidden": {
+-         "ok": null,
++         "error": "engine_capability_missing: This brain's engine does not support hasHiddenFactCopy (a remote provenance floor (follow-up remote-floor)) yet (it needs the facts capability), so nothing ran.",
+        },
+        "inTx": {
+          "ok": {
+            "entity": "people/alice-example",
+            "expired": true,
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/j14/wt-k5probe/test/engine-parity/c1-forget-target.test.ts:215:20)
+(fail) remember with replaces, and the forget reads in a transaction, answer on every engine [720.06ms]
+[pglite arm] test/engine-parity/c1-forget-target.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-forget-target.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-forget-target.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 1 fail
+ 120 expect() calls
+Ran 2 tests across 1 file. [5.21s]

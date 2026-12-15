@@ -1,0 +1,28 @@
+rc=0
+(pass) forget pglite: a remote forget of a world agent_written fact commits [573.06ms]
+(pass) forget pglite: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [89.64ms]
+(pass) forget pglite: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [77.77ms]
+(pass) forget pglite: a guarded tier refuses forget_requires_owner with one proposal [78.57ms]
+(pass) forget pglite: with remote private pages visible, the fact on the private page commits [266.37ms]
+(pass) forget pglite: a claim also active on a private page refuses claim_linked and writes nothing [91.16ms]
+(pass) forget pglite: a member caller withdraws a shared fact about itself [334.39ms]
+(pass) forget postgres: a remote forget of a world agent_written fact commits [279.15ms]
+(pass) forget postgres: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [47.40ms]
+(pass) forget postgres: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [44.98ms]
+(pass) forget postgres: a guarded tier refuses forget_requires_owner with one proposal [70.36ms]
+(pass) forget postgres: with remote private pages visible, the fact on the private page commits [142.63ms]
+(pass) forget postgres: a claim also active on a private page refuses claim_linked and writes nothing [85.16ms]
+(pass) forget postgres: a member caller withdraws a shared fact about itself [188.74ms]
+(pass) forget rust: a remote forget of a world agent_written fact commits [99.23ms]
+(pass) forget rust: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [49.28ms]
+(pass) forget rust: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [47.53ms]
+(pass) forget rust: a guarded tier stops before the proposal is filed [50.53ms]
+(pass) forget rust: with remote private pages visible, the fact on the private page refuses page_not_found (fail closed) [50.31ms]
+(pass) forget rust: a claim also active on a private page refuses claim_linked and writes nothing [58.12ms]
+(pass) forget rust: a member caller stops at its own-page read [48.68ms]
+(pass) forget rust: a labelled-only caller refuses by name in the remote floor and writes nothing (PRIVACY named limit) [51.39ms]
+[pglite arm] test/engine-parity/c1-forget-k5.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-forget-k5.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-forget-k5.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+ 22 pass
+ 0 fail

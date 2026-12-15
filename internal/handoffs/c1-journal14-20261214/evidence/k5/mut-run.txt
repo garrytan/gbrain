@@ -1,0 +1,17 @@
+K5a-honorAliases-false KILLED [] 1
+K5b-honorAliases-true SURVIVED [] 0
+K5c-unscoped-restricted-false SURVIVED [] 0
+K5d-fresh-restricted-true SURVIVED [] 0
+K5e-fresh-restricted-negated SURVIVED [] 0
+K5f-ownerOnly-off SURVIVED [] 0
+K5g-ownerOnly-closed SURVIVED [] 0
+K5h-ownerOnly-fn SURVIVED [] 0
+K5i-fresh-skipped KILLED ['rust'] 4
+K5j-refusal-to-unscoped KILLED ['rust'] 1
+K5k-supersede-floor-false KILLED ['pglite', 'postgres', 'rust'] 8
+K5l-supersede-floor-true SURVIVED [] 0
+K5m-tier-member-floor-null KILLED ['rust'] 4
+K5n-target-member-floor-null KILLED ['rust'] 3
+K5o-linked-member-floor-null SURVIVED [] 0
+K5p-hidden-member-false KILLED ['rust'] 1
+K5q-claim-member-floor-null SURVIVED [] 0

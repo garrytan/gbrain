@@ -1,0 +1,4 @@
+rc=0
+(pass) Rule409 reachable SQL behavior smoke > real exported SQL caller paths execute on a fresh PGLite brain [105.54ms]
+ 1 pass
+ 0 fail

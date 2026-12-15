@@ -1,0 +1,9 @@
+bun test v1.4.4 (38afee6c8)
+
+test/guard-fix-fact-sql-variants.test.ts:
+(pass) complete fact SQL table preserves all 18 pre-fix statements and ordered parameter arrays [0.85ms]
+
+ 1 pass
+ 0 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [142.00ms]

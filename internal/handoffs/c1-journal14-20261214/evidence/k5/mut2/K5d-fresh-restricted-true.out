@@ -1,0 +1,157 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-forget-k4.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 journal k4: the forget members > hasLiveFileBackedPage finds a live page with a source file among the slugs [279.31ms]
+(pass) C1 journal k4: the forget members > appendFactForgetReason notes the reason after the context, or as it, only in the fact's source [176.52ms]
+(pass) C1 journal k4: the forget members > listSimilarActiveFacts ranks the same-model active neighbours of the fact's entity and visibility, nearest first [215.15ms]
+(pass) forget pglite: a reason notes each expired copy and the reply carries similar_active [266.77ms]
+(pass) withdrawal pglite: a claim on an inline page commits the page at a new revision [96.91ms]
+(pass) forget pglite: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [414.39ms]
+(pass) forget pglite: a remote forget of an unregistered client refuses and writes nothing [87.15ms]
+(pass) forget postgres: a reason notes each expired copy and the reply carries similar_active [146.93ms]
+(pass) withdrawal postgres: a claim on an inline page commits the page at a new revision [71.39ms]
+(pass) forget postgres: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [158.46ms]
+(pass) forget postgres: a remote forget of an unregistered client refuses and writes nothing [44.82ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) forget rust: a reason notes each expired copy and the reply carries similar_active [107.81ms]
+(pass) withdrawal rust: a claim on an inline page commits the page at a new revision [42.96ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) forget rust: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [95.47ms]
+(pass) forget rust: a remote forget passes the remote floor and stops at the OAuth client grant read and writes nothing [37.10ms]
+(pass) appendFactForgetReason rust: a fact id that is not an integer refuses by name and writes nothing [36.73ms]
+[pglite arm] test/engine-parity/c1-forget-k4.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-forget-k4.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-forget-k4.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/memory-mutation-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: memory mutation reads > readSourceWriteRow and readSourceLocalPath read the source row a memory write admits against [191.55ms]
+(pass) engine parity: memory mutation reads > readRemoteForgetTier reads the tier of a world fact a remote forget targets, under the remote floor [448.01ms]
+(pass) engine parity: memory mutation reads > readForgetTarget reads the fact a forget names, under the caller visibility, the remote floor or a member page [378.10ms]
+[pglite arm] test/engine-parity/memory-mutation-reads.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/memory-mutation-reads.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/memory-mutation-reads.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/c1-forget-target.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) the forget wrappers send the statements master sent, with the same results and refusals, in every form [10.68ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) remember with replaces, and the forget reads in a transaction, answer on every engine [679.69ms]
+[pglite arm] test/engine-parity/c1-forget-target.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-forget-target.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-forget-target.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/c1-forget-k5.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) forget pglite: a remote forget of a world agent_written fact commits [467.67ms]
+(pass) forget pglite: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [84.64ms]
+(pass) forget pglite: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [76.10ms]
+(pass) forget pglite: a guarded tier refuses forget_requires_owner with one proposal [75.64ms]
+(pass) forget pglite: with remote private pages visible, the fact on the private page commits [237.14ms]
+(pass) forget pglite: with remote private pages visible, a guarded fact on the private page refuses forget_requires_owner with one proposal [70.84ms]
+(pass) forget pglite: a claim also active on a private page refuses claim_linked and writes nothing [87.20ms]
+(pass) forget pglite: a member caller withdraws a shared fact about itself [343.93ms]
+(pass) forget postgres: a remote forget of a world agent_written fact commits [269.53ms]
+(pass) forget postgres: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [56.41ms]
+(pass) forget postgres: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [45.17ms]
+(pass) forget postgres: a guarded tier refuses forget_requires_owner with one proposal [46.05ms]
+(pass) forget postgres: with remote private pages visible, the fact on the private page commits [134.94ms]
+(pass) forget postgres: with remote private pages visible, a guarded fact on the private page refuses forget_requires_owner with one proposal [58.31ms]
+(pass) forget postgres: a claim also active on a private page refuses claim_linked and writes nothing [55.53ms]
+(pass) forget postgres: a member caller withdraws a shared fact about itself [179.61ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) forget rust: a remote forget of a world agent_written fact commits [84.29ms]
+(pass) forget rust: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [49.23ms]
+(pass) forget rust: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [46.85ms]
+(pass) forget rust: a guarded tier stops before the proposal is filed [47.49ms]
+(pass) forget rust: with remote private pages visible, the fact on the private page refuses page_not_found (fail closed) [52.65ms]
+(pass) forget rust: with remote private pages visible, a guarded fact on the private page stops before the proposal is filed [52.73ms]
+(pass) forget rust: a claim also active on a private page refuses claim_linked and writes nothing [60.39ms]
+(pass) forget rust: a member caller stops at its own-page read [48.76ms]
+(pass) forget rust: a labelled-only caller refuses by name in the remote floor and writes nothing (PRIVACY named limit) [49.95ms]
+(pass) floor reads pglite: a page private by an alias (access: private) hides the fact (none) [101.09ms]
+(pass) floor reads pglite: with visibility.honor_aliases false the aliased page shows the fact (none) [93.61ms]
+(pass) floor reads pglite: a page private by an alias (access: private) hides the fact (v350) [81.66ms]
+(pass) floor reads pglite: with visibility.honor_aliases false the aliased page shows the fact (v350) [79.96ms]
+(pass) floor reads pglite: a world atom whose origin names readers shows the fact to an unrestricted record (v350) [89.28ms]
+(pass) floor reads pglite: a world atom whose origin names readers hides the fact from a restricted record (v350-restricted) [91.16ms]
+(pass) floor reads pglite: a world atom whose origin names readers hides the fact with no caller record (none) [100.72ms]
+(pass) floor reads pglite: a fact in an owner-only source is hidden (v350) [75.49ms]
+(pass) floor reads pglite: an open fact beside an owner-only source is shown by the exact lineage (v350) [90.52ms]
+(pass) floor reads pglite: an open fact beside an owner-only source is hidden by the closed test (v300) [72.11ms]
+(pass) floor reads postgres: a page private by an alias (access: private) hides the fact (none) [73.39ms]
+(pass) floor reads postgres: with visibility.honor_aliases false the aliased page shows the fact (none) [63.75ms]
+(pass) floor reads postgres: a page private by an alias (access: private) hides the fact (v350) [48.01ms]
+(pass) floor reads postgres: with visibility.honor_aliases false the aliased page shows the fact (v350) [58.66ms]
+(pass) floor reads postgres: a world atom whose origin names readers shows the fact to an unrestricted record (v350) [49.27ms]
+(pass) floor reads postgres: a world atom whose origin names readers hides the fact from a restricted record (v350-restricted) [62.66ms]
+(pass) floor reads postgres: a world atom whose origin names readers hides the fact with no caller record (none) [58.34ms]
+(pass) floor reads postgres: a fact in an owner-only source is hidden (v350) [40.23ms]
+(pass) floor reads postgres: an open fact beside an owner-only source is shown by the exact lineage (v350) [49.06ms]
+(pass) floor reads postgres: an open fact beside an owner-only source is hidden by the closed test (v300) [39.90ms]
+(pass) floor reads rust: a page private by an alias (access: private) hides the fact (none) [50.92ms]
+(pass) floor reads rust: with visibility.honor_aliases false the aliased page shows the fact (none) [50.86ms]
+(pass) floor reads rust: a page private by an alias (access: private) hides the fact (v350) [47.03ms]
+(pass) floor reads rust: with visibility.honor_aliases false the aliased page shows the fact (v350) [53.51ms]
+303 |       const access = await remoteCallerAccess(engine, undefined, undefined, 'stdio');
+304 |       const restricted = c.record === 'v350-restricted';
+305 |       return withCallerAccess({ ...access, restricted, remotePolicy: { ...access.remotePolicy!, restricted, schemaVersion: c.record === 'v300' ? 300 : 350 } },
+306 |         () => floorReads(engine, ids.t, ids.s, ids.sourceId));
+307 |     }, false, async (engine) => { ids = await c.setup(engine, backend); });
+308 |     expect(out).toEqual(c.expected);
+                      ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "claim": true,
+-   "hidden": false,
+-   "linked": 1,
+-   "target": true,
+-   "tier": "agent_written",
++   "claim": false,
++   "hidden": true,
++   "linked": 0,
++   "target": false,
++   "tier": null,
+  }
+
+- Expected  - 5
++ Received  + 5
+
+      at <anonymous> (/var/tmp/j14/wt-k5probe/test/engine-parity/c1-forget-k5.test.ts:308:17)
+(fail) floor reads rust: a world atom whose origin names readers shows the fact to an unrestricted record (v350) [46.90ms]
+(pass) floor reads rust: a world atom whose origin names readers hides the fact from a restricted record (v350-restricted) [46.96ms]
+(pass) floor reads rust: a world atom whose origin names readers hides the fact with no caller record (none) [47.90ms]
+(pass) floor reads rust: a fact in an owner-only source is hidden (v350) [42.70ms]
+(pass) floor reads rust: an open fact beside an owner-only source is shown by the exact lineage (v350) [43.08ms]
+(pass) floor reads rust: an open fact beside an owner-only source is hidden by the closed test (v300) [42.45ms]
+[pglite arm] test/engine-parity/c1-forget-k5.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-forget-k5.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-forget-k5.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/withdrawal-claim-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) withdrawal claim reads retain claim fields and source fences [193.94ms]
+(pass) withdrawal claim reads reject private facts in world-only mode and missing IDs [103.04ms]
+[pglite arm] test/engine-parity/withdrawal-claim-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/withdrawal-claim-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/withdrawal-claim-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+1 tests failed:
+(fail) floor reads rust: a world atom whose origin names readers shows the fact to an unrestricted record (v350) [46.90ms]
+
+ 77 pass
+ 1 fail
+ 409 expect() calls
+Ran 78 tests across 5 files. [27.76s]

@@ -1,0 +1,4 @@
+rc=0
+(pass) store origin tracking preserves frozen error identity, prototype, every own descriptor and message [0.47ms]
+ 1 pass
+ 0 fail

@@ -1,0 +1,17 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-forget-target.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) the forget wrappers send the statements master sent, with the same results and refusals, in every form [14.41ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) remember with replaces, and the forget reads in a transaction, answer on every engine [733.49ms]
+[pglite arm] test/engine-parity/c1-forget-target.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-forget-target.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-forget-target.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 0 fail
+ 120 expect() calls
+Ran 2 tests across 1 file. [5.00s]

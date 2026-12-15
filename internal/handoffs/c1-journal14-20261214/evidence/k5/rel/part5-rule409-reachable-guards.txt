@@ -1,0 +1,15 @@
+bun test v1.4.4 (38afee6c8)
+
+test/part5-rule409-reachable-guards.test.ts:
+  Setting up brain schema (v350)...
+(pass) Rule409 reachable SQL behavior smoke > real exported SQL caller paths execute on a fresh PGLite brain [105.54ms]
+(skip) Rule409 reachable historical boundaries > (unnamed)
+(skip) Rule409 reachable historical boundaries > real SQL caller paths preserve their empty-database master behavior
+(skip) Rule409 reachable historical boundaries > real Rust caller paths name each first historical boundary before SQL or a swallowing catch
+(skip) Rule409 reachable historical boundaries > (unnamed)
+
+ 1 pass
+ 4 skip
+ 0 fail
+ 7 expect() calls
+Ran 5 tests across 1 file. [2.40s]

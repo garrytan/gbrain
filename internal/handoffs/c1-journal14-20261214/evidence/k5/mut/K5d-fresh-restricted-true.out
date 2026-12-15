@@ -1,0 +1,95 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-forget-k4.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 journal k4: the forget members > hasLiveFileBackedPage finds a live page with a source file among the slugs [282.78ms]
+(pass) C1 journal k4: the forget members > appendFactForgetReason notes the reason after the context, or as it, only in the fact's source [207.39ms]
+(pass) C1 journal k4: the forget members > listSimilarActiveFacts ranks the same-model active neighbours of the fact's entity and visibility, nearest first [236.74ms]
+(pass) forget pglite: a reason notes each expired copy and the reply carries similar_active [286.80ms]
+(pass) withdrawal pglite: a claim on an inline page commits the page at a new revision [100.19ms]
+(pass) forget pglite: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [414.46ms]
+(pass) forget pglite: a remote forget of an unregistered client refuses and writes nothing [93.80ms]
+(pass) forget postgres: a reason notes each expired copy and the reply carries similar_active [162.13ms]
+(pass) withdrawal postgres: a claim on an inline page commits the page at a new revision [57.05ms]
+(pass) forget postgres: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [192.58ms]
+(pass) forget postgres: a remote forget of an unregistered client refuses and writes nothing [68.07ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) forget rust: a reason notes each expired copy and the reply carries similar_active [95.84ms]
+(pass) withdrawal rust: a claim on an inline page commits the page at a new revision [45.10ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) forget rust: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [89.45ms]
+(pass) forget rust: a remote forget passes the remote floor and stops at the OAuth client grant read and writes nothing [40.20ms]
+(pass) appendFactForgetReason rust: a fact id that is not an integer refuses by name and writes nothing [35.22ms]
+[pglite arm] test/engine-parity/c1-forget-k4.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-forget-k4.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-forget-k4.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/memory-mutation-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: memory mutation reads > readSourceWriteRow and readSourceLocalPath read the source row a memory write admits against [189.29ms]
+(pass) engine parity: memory mutation reads > readRemoteForgetTier reads the tier of a world fact a remote forget targets, under the remote floor [458.12ms]
+(pass) engine parity: memory mutation reads > readForgetTarget reads the fact a forget names, under the caller visibility, the remote floor or a member page [375.08ms]
+[pglite arm] test/engine-parity/memory-mutation-reads.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/memory-mutation-reads.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/memory-mutation-reads.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/c1-forget-target.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) the forget wrappers send the statements master sent, with the same results and refusals, in every form [9.28ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) remember with replaces, and the forget reads in a transaction, answer on every engine [634.68ms]
+[pglite arm] test/engine-parity/c1-forget-target.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-forget-target.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-forget-target.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/c1-forget-k5.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) forget pglite: a remote forget of a world agent_written fact commits [503.07ms]
+(pass) forget pglite: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [91.78ms]
+(pass) forget pglite: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [81.33ms]
+(pass) forget pglite: a guarded tier refuses forget_requires_owner with one proposal [79.53ms]
+(pass) forget pglite: with remote private pages visible, the fact on the private page commits [251.75ms]
+(pass) forget pglite: a claim also active on a private page refuses claim_linked and writes nothing [92.40ms]
+(pass) forget pglite: a member caller withdraws a shared fact about itself [354.36ms]
+(pass) forget postgres: a remote forget of a world agent_written fact commits [274.34ms]
+(pass) forget postgres: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [68.15ms]
+(pass) forget postgres: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [54.04ms]
+(pass) forget postgres: a guarded tier refuses forget_requires_owner with one proposal [54.73ms]
+(pass) forget postgres: with remote private pages visible, the fact on the private page commits [137.08ms]
+(pass) forget postgres: a claim also active on a private page refuses claim_linked and writes nothing [81.63ms]
+(pass) forget postgres: a member caller withdraws a shared fact about itself [195.55ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) forget rust: a remote forget of a world agent_written fact commits [99.81ms]
+(pass) forget rust: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [50.74ms]
+(pass) forget rust: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [49.01ms]
+(pass) forget rust: a guarded tier stops before the proposal is filed [49.99ms]
+(pass) forget rust: with remote private pages visible, the fact on the private page refuses page_not_found (fail closed) [52.89ms]
+(pass) forget rust: a claim also active on a private page refuses claim_linked and writes nothing [57.89ms]
+(pass) forget rust: a member caller stops at its own-page read [49.57ms]
+(pass) forget rust: a labelled-only caller refuses by name in the remote floor and writes nothing (PRIVACY named limit) [46.46ms]
+[pglite arm] test/engine-parity/c1-forget-k5.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-forget-k5.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-forget-k5.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/withdrawal-claim-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) withdrawal claim reads retain claim fields and source fences [191.06ms]
+(pass) withdrawal claim reads reject private facts in world-only mode and missing IDs [99.60ms]
+[pglite arm] test/engine-parity/withdrawal-claim-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/withdrawal-claim-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/withdrawal-claim-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 45 pass
+ 0 fail
+ 376 expect() calls
+Ran 45 tests across 5 files. [26.26s]

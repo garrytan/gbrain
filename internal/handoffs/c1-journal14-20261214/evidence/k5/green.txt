@@ -1,0 +1,219 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-forget-k5.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) forget pglite: a remote forget of a world agent_written fact commits [631.11ms]
+(pass) forget pglite: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [91.84ms]
+(pass) forget pglite: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [85.51ms]
+(pass) forget pglite: a guarded tier refuses forget_requires_owner with one proposal [81.65ms]
+(pass) forget pglite: with remote private pages visible, the fact on the private page commits [274.12ms]
+(pass) forget pglite: with remote private pages visible, a guarded fact on the private page refuses forget_requires_owner with one proposal [90.82ms]
+(pass) forget pglite: a claim also active on a private page refuses claim_linked and writes nothing [93.13ms]
+(pass) forget pglite: a member caller withdraws a shared fact about itself [340.32ms]
+(pass) forget postgres: a remote forget of a world agent_written fact commits [291.74ms]
+(pass) forget postgres: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [92.74ms]
+(pass) forget postgres: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [57.11ms]
+(pass) forget postgres: a guarded tier refuses forget_requires_owner with one proposal [60.55ms]
+(pass) forget postgres: with remote private pages visible, the fact on the private page commits [168.78ms]
+179 |     }, true, engine => engine.setConfig(REMOTE_PRIVATE_PAGES_KEY, 'visible'));
+180 |     const reply: { error: Record<string, string> } = backend === 'rust'
+181 |       ? { error: { code: 'page_not_found', message: 'Page not found.' } }
+182 |       : { error: { code: 'scope_denied', canonical: 'forget_requires_owner',
+183 |         message: 'forget_requires_owner: fact #N is operator_curated; an agent cannot forget it. Proposal tp1 asks the owner.' } };
+184 |     expect(out).toEqual({ reply, facts: [{ fact: FACT, page: 'notes/private', active: true }], proposals: backend === 'rust' ? 'n/a' : 1 });
+                      ^
+error: expect(received).toEqual(expected)
+
+  {
+    "facts": [
+      {
+        "active": true,
+        "fact": "Alice-example drinks green tea every morning",
+        "page": "notes/private",
+      },
+    ],
+    "proposals": 1,
+    "reply": {
+      "error": {
+        "canonical": "forget_requires_owner",
+        "code": "scope_denied",
+-       "message": "forget_requires_owner: fact #N is operator_curated; an agent cannot forget it. Proposal tp1 asks the owner.",
++       "message": "forget_requires_owner: fact #N is operator_curated; an agent cannot forget it. Proposal tp2 asks the owner.",
+      },
+    },
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-forget-k5.test.ts:184:17)
+(fail) forget postgres: with remote private pages visible, a guarded fact on the private page refuses forget_requires_owner with one proposal [44.91ms]
+(pass) forget postgres: a claim also active on a private page refuses claim_linked and writes nothing [57.99ms]
+(pass) forget postgres: a member caller withdraws a shared fact about itself [210.76ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) forget rust: a remote forget of a world agent_written fact commits [103.77ms]
+(pass) forget rust: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [50.11ms]
+(pass) forget rust: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [45.56ms]
+(pass) forget rust: a guarded tier stops before the proposal is filed [46.24ms]
+(pass) forget rust: with remote private pages visible, the fact on the private page refuses page_not_found (fail closed) [48.49ms]
+179 |     }, true, engine => engine.setConfig(REMOTE_PRIVATE_PAGES_KEY, 'visible'));
+180 |     const reply: { error: Record<string, string> } = backend === 'rust'
+181 |       ? { error: { code: 'page_not_found', message: 'Page not found.' } }
+182 |       : { error: { code: 'scope_denied', canonical: 'forget_requires_owner',
+183 |         message: 'forget_requires_owner: fact #N is operator_curated; an agent cannot forget it. Proposal tp1 asks the owner.' } };
+184 |     expect(out).toEqual({ reply, facts: [{ fact: FACT, page: 'notes/private', active: true }], proposals: backend === 'rust' ? 'n/a' : 1 });
+                      ^
+error: expect(received).toEqual(expected)
+
+  {
+    "facts": [
+      {
+        "active": true,
+        "fact": "Alice-example drinks green tea every morning",
+        "page": "notes/private",
+      },
+    ],
+    "proposals": "n/a",
+    "reply": {
+      "error": {
+-       "code": "page_not_found",
+-       "message": "Page not found.",
++       "code": "engine_capability_missing",
++       "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+      },
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-forget-k5.test.ts:184:17)
+(fail) forget rust: with remote private pages visible, a guarded fact on the private page refuses page_not_found (fail closed) [60.96ms]
+(pass) forget rust: a claim also active on a private page refuses claim_linked and writes nothing [58.24ms]
+(pass) forget rust: a member caller stops at its own-page read [50.50ms]
+(pass) forget rust: a labelled-only caller refuses by name in the remote floor and writes nothing (PRIVACY named limit) [45.80ms]
+(pass) floor reads pglite: a page private by an alias (access: private) hides the fact (none) [105.55ms]
+290 |       const access = await remoteCallerAccess(engine, undefined, undefined, 'stdio');
+291 |       const restricted = c.record === 'v350-restricted';
+292 |       return withCallerAccess({ ...access, restricted, remotePolicy: { ...access.remotePolicy!, restricted, schemaVersion: c.record === 'v300' ? 300 : 350 } },
+293 |         () => floorReads(engine, ids.t, ids.s, ids.sourceId));
+294 |     }, false, async (engine) => { ids = await c.setup(engine, backend); });
+295 |     expect(out).toEqual(c.expected);
+                      ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "claim": true,
+-   "hidden": false,
+-   "linked": 1,
+-   "target": true,
+-   "tier": "agent_written",
++   "claim": false,
++   "hidden": true,
++   "linked": 0,
++   "target": false,
++   "tier": null,
+  }
+
+- Expected  - 5
++ Received  + 5
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-forget-k5.test.ts:295:17)
+(fail) floor reads pglite: with visibility.honor_aliases false the aliased page shows the fact (none) [101.12ms]
+(pass) floor reads pglite: a page private by an alias (access: private) hides the fact (v350) [90.10ms]
+(pass) floor reads pglite: with visibility.honor_aliases false the aliased page shows the fact (v350) [90.10ms]
+(pass) floor reads pglite: a world atom whose origin names readers shows the fact to an unrestricted record (v350) [114.14ms]
+(pass) floor reads pglite: a world atom whose origin names readers hides the fact from a restricted record (v350-restricted) [117.18ms]
+(pass) floor reads pglite: a world atom whose origin names readers hides the fact with no caller record (none) [127.19ms]
+(pass) floor reads pglite: a fact in an owner-only source is hidden (v350) [100.50ms]
+(pass) floor reads pglite: an open fact beside an owner-only source is shown by the exact lineage (v350) [125.36ms]
+(pass) floor reads pglite: an open fact beside an owner-only source is hidden by the closed test (v300) [84.09ms]
+(pass) floor reads postgres: a page private by an alias (access: private) hides the fact (none) [73.08ms]
+290 |       const access = await remoteCallerAccess(engine, undefined, undefined, 'stdio');
+291 |       const restricted = c.record === 'v350-restricted';
+292 |       return withCallerAccess({ ...access, restricted, remotePolicy: { ...access.remotePolicy!, restricted, schemaVersion: c.record === 'v300' ? 300 : 350 } },
+293 |         () => floorReads(engine, ids.t, ids.s, ids.sourceId));
+294 |     }, false, async (engine) => { ids = await c.setup(engine, backend); });
+295 |     expect(out).toEqual(c.expected);
+                      ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "claim": true,
+-   "hidden": false,
+-   "linked": 1,
+-   "target": true,
+-   "tier": "agent_written",
++   "claim": false,
++   "hidden": true,
++   "linked": 0,
++   "target": false,
++   "tier": null,
+  }
+
+- Expected  - 5
++ Received  + 5
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-forget-k5.test.ts:295:17)
+(fail) floor reads postgres: with visibility.honor_aliases false the aliased page shows the fact (none) [68.16ms]
+(pass) floor reads postgres: a page private by an alias (access: private) hides the fact (v350) [56.18ms]
+(pass) floor reads postgres: with visibility.honor_aliases false the aliased page shows the fact (v350) [62.56ms]
+(pass) floor reads postgres: a world atom whose origin names readers shows the fact to an unrestricted record (v350) [54.10ms]
+(pass) floor reads postgres: a world atom whose origin names readers hides the fact from a restricted record (v350-restricted) [64.28ms]
+(pass) floor reads postgres: a world atom whose origin names readers hides the fact with no caller record (none) [61.70ms]
+(pass) floor reads postgres: a fact in an owner-only source is hidden (v350) [43.97ms]
+(pass) floor reads postgres: an open fact beside an owner-only source is shown by the exact lineage (v350) [55.04ms]
+(pass) floor reads postgres: an open fact beside an owner-only source is hidden by the closed test (v300) [43.62ms]
+(pass) floor reads rust: a page private by an alias (access: private) hides the fact (none) [48.67ms]
+290 |       const access = await remoteCallerAccess(engine, undefined, undefined, 'stdio');
+291 |       const restricted = c.record === 'v350-restricted';
+292 |       return withCallerAccess({ ...access, restricted, remotePolicy: { ...access.remotePolicy!, restricted, schemaVersion: c.record === 'v300' ? 300 : 350 } },
+293 |         () => floorReads(engine, ids.t, ids.s, ids.sourceId));
+294 |     }, false, async (engine) => { ids = await c.setup(engine, backend); });
+295 |     expect(out).toEqual(c.expected);
+                      ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "claim": true,
+-   "hidden": false,
+-   "linked": 1,
+-   "target": true,
+-   "tier": "agent_written",
++   "claim": false,
++   "hidden": true,
++   "linked": 0,
++   "target": false,
++   "tier": null,
+  }
+
+- Expected  - 5
++ Received  + 5
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-forget-k5.test.ts:295:17)
+(fail) floor reads rust: with visibility.honor_aliases false the aliased page shows the fact (none) [50.76ms]
+(pass) floor reads rust: a page private by an alias (access: private) hides the fact (v350) [47.72ms]
+(pass) floor reads rust: with visibility.honor_aliases false the aliased page shows the fact (v350) [51.73ms]
+(pass) floor reads rust: a world atom whose origin names readers shows the fact to an unrestricted record (v350) [45.53ms]
+(pass) floor reads rust: a world atom whose origin names readers hides the fact from a restricted record (v350-restricted) [46.33ms]
+(pass) floor reads rust: a world atom whose origin names readers hides the fact with no caller record (none) [47.79ms]
+(pass) floor reads rust: a fact in an owner-only source is hidden (v350) [40.55ms]
+(pass) floor reads rust: an open fact beside an owner-only source is shown by the exact lineage (v350) [43.74ms]
+(pass) floor reads rust: an open fact beside an owner-only source is hidden by the closed test (v300) [43.21ms]
+[pglite arm] test/engine-parity/c1-forget-k5.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-forget-k5.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-forget-k5.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+5 tests failed:
+(fail) forget postgres: with remote private pages visible, a guarded fact on the private page refuses forget_requires_owner with one proposal [44.91ms]
+(fail) forget rust: with remote private pages visible, a guarded fact on the private page refuses page_not_found (fail closed) [60.96ms]
+(fail) floor reads pglite: with visibility.honor_aliases false the aliased page shows the fact (none) [101.12ms]
+(fail) floor reads postgres: with visibility.honor_aliases false the aliased page shows the fact (none) [68.16ms]
+(fail) floor reads rust: with visibility.honor_aliases false the aliased page shows the fact (none) [50.76ms]
+
+ 50 pass
+ 5 fail
+ 57 expect() calls
+Ran 55 tests across 1 file. [9.85s]

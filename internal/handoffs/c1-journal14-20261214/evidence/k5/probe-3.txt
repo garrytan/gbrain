@@ -1,0 +1,16 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/zz-k5-probe.test.ts:
+  Setting up brain schema (v350)...
+PROBE rust relaxed=true access={"hidePrivate":false,"restricted":false} excl=false ownerOnlyPresent=false raw="ERR This brain's engine does not support readOwnerOnlySourceConfig yet (it needs the pages capability), so nothing ran."
+PROBE err Page not found.
+    at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:206:17)
+    at authorizePageVisibility (/code/garrytan/gbrain/src/core/persistence/page-visibility.ts:77:11)
+    at async submissionAuthority (/code/garrytan/gbrain/src/core/persistence/authority.ts:97:37)
+(pass) probe stacks [65.43ms]
+[pglite arm] test/engine-parity/zz-k5-probe.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/zz-k5-probe.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 0 fail
+Ran 1 test across 1 file. [2.30s]

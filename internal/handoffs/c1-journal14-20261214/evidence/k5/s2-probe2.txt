@@ -1,0 +1,32 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/zz-s2-probe.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+S2 pglite budget=120 dropped_count=8 budget_used=88 pages=2 facts=0 has_more=true degraded=null threads=0
+S2 pglite budget=200 dropped_count=6 budget_used=150 pages=4 facts=0 has_more=true degraded=null threads=0
+S2 pglite budget=300 dropped_count=2 budget_used=284 pages=4 facts=4 has_more=true degraded=null threads=0
+S2 pglite budget=400 dropped_count=0 budget_used=346 pages=4 facts=6 has_more=false degraded=null threads=0
+S2ROW pglite page={"slug":"notes/page-1","source_id":"default","title":"Page 1 about the weekly planning meeting","updated_at":"2026-12-15T12:01:54.440000Z","trust_tier":"unknown","origin":"legacy"} fact={"id":1,"fact":"Alice-example fact number 1 about green tea and morning walks","kind":"fact","entity_slug":"people/alice-example","valid_from":null,"context":null,"confidence":1,"fact_id":"1","provenance":"cli:import","trust_tier":"unknown","origin":"legacy"}
+S2 pglite budget=600 dropped_count=0 budget_used=346 pages=4 facts=6 has_more=false degraded=null threads=0
+S2 postgres budget=120 dropped_count=8 budget_used=88 pages=2 facts=0 has_more=true degraded=null threads=0
+S2 postgres budget=200 dropped_count=6 budget_used=150 pages=4 facts=0 has_more=true degraded=null threads=0
+S2 postgres budget=300 dropped_count=2 budget_used=284 pages=4 facts=4 has_more=true degraded=null threads=0
+S2 postgres budget=400 dropped_count=0 budget_used=346 pages=4 facts=6 has_more=false degraded=null threads=0
+S2ROW postgres page={"slug":"notes/page-1","source_id":"default","title":"Page 1 about the weekly planning meeting","updated_at":"2026-12-15T12:01:54.688227Z","trust_tier":"unknown","origin":"legacy"} fact={"id":1,"fact":"Alice-example fact number 1 about green tea and morning walks","kind":"fact","entity_slug":"people/alice-example","valid_from":null,"context":null,"confidence":1,"fact_id":"1","provenance":"cli:import","trust_tier":"unknown","origin":"legacy"}
+S2 postgres budget=600 dropped_count=0 budget_used=346 pages=4 facts=6 has_more=false degraded=null threads=0
+S2 rust budget=120 dropped_count=8 budget_used=90 pages=2 facts=0 has_more=true degraded=null threads=0
+S2 rust budget=200 dropped_count=6 budget_used=154 pages=4 facts=0 has_more=true degraded=null threads=0
+S2 rust budget=300 dropped_count=3 budget_used=257 pages=4 facts=3 has_more=true degraded=null threads=0
+S2 rust budget=400 dropped_count=0 budget_used=350 pages=4 facts=6 has_more=false degraded=null threads=0
+S2ROW rust page={"slug":"notes/page-1","source_id":"default","title":"Page 1 about the weekly planning meeting","updated_at":"2026-12-15T12:01:54.838891Z","trust_tier":"unknown","origin":"unrecorded"} fact={"id":1,"fact":"Alice-example fact number 1 about green tea and morning walks","kind":"fact","entity_slug":"people/alice-example","valid_from":null,"context":null,"confidence":1,"fact_id":"1","provenance":"cli:import","trust_tier":"unknown","origin":"legacy"}
+S2 rust budget=600 dropped_count=0 budget_used=350 pages=4 facts=6 has_more=false degraded=null threads=0
+(pass) S2 probe: delta dropped_count per arm [544.74ms]
+[pglite arm] test/engine-parity/zz-s2-probe.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/zz-s2-probe.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/zz-s2-probe.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 0 fail
+Ran 1 test across 1 file. [5.33s]

@@ -1,0 +1,95 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/zz-k5-floor-probe.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+FPSV pglite {"privacyRelaxed":false,"restricted":true,"ownerMember":null,"ownerReadsRestricted":false,"membersReadLineage":false,"serves":{"several":false,"from":"members","since":null,"enforce":true}}
+FPSTORE {"honorAliases":true,"restricted":true,"ownerOnly":"closed"}
+FP atom-origin none                 pglite   {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FPSV postgres {"privacyRelaxed":false,"restricted":true,"ownerMember":null,"ownerReadsRestricted":false,"membersReadLineage":false,"serves":{"several":false,"from":"members","since":null,"enforce":true}}
+FPSTORE {"honorAliases":true,"restricted":true,"ownerOnly":"closed"}
+FP atom-origin none                 postgres {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FPSV rust {"privacyRelaxed":false,"restricted":true,"ownerMember":null,"ownerReadsRestricted":false,"membersReadLineage":false,"serves":{"several":false,"from":"members","since":null,"enforce":true},"schemaVersion":350}
+FPSTORE {"honorAliases":true,"restricted":true,"ownerOnly":"fn"}
+FP atom-origin none                 rust     {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FPSV pglite {"privacyRelaxed":false,"restricted":true,"ownerMember":null,"ownerReadsRestricted":false,"membersReadLineage":false,"serves":{"several":false,"from":"members","since":null,"enforce":true}}
+FPSTORE {"honorAliases":true,"restricted":true,"ownerOnly":"closed"}
+FPSTORE pglite {"honorAliases":true,"restricted":false,"ownerOnly":"fn"}
+FP atom-origin v350                 pglite   {"tier":"agent_written","target":true,"claim":true,"linked":1,"hidden":false}
+FPSV postgres {"privacyRelaxed":false,"restricted":true,"ownerMember":null,"ownerReadsRestricted":false,"membersReadLineage":false,"serves":{"several":false,"from":"members","since":null,"enforce":true}}
+FPSTORE {"honorAliases":true,"restricted":true,"ownerOnly":"closed"}
+FPSTORE postgres {"honorAliases":true,"restricted":false,"ownerOnly":"fn"}
+FP atom-origin v350                 postgres {"tier":"agent_written","target":true,"claim":true,"linked":1,"hidden":false}
+FPSV rust {"privacyRelaxed":false,"restricted":true,"ownerMember":null,"ownerReadsRestricted":false,"membersReadLineage":false,"serves":{"several":false,"from":"members","since":null,"enforce":true},"schemaVersion":350}
+FPSTORE {"honorAliases":true,"restricted":true,"ownerOnly":"fn"}
+FPSTORE rust {"honorAliases":true,"restricted":false,"ownerOnly":"fn"}
+FP atom-origin v350                 rust     {"tier":"agent_written","target":true,"claim":true,"linked":1,"hidden":false}
+FPSV pglite {"privacyRelaxed":false,"restricted":true,"ownerMember":null,"ownerReadsRestricted":false,"membersReadLineage":false,"serves":{"several":false,"from":"members","since":null,"enforce":true}}
+FPSTORE {"honorAliases":true,"restricted":true,"ownerOnly":"closed"}
+FPSTORE pglite {"honorAliases":true,"restricted":true,"ownerOnly":"fn"}
+FP atom-origin v350r                pglite   {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FPSV postgres {"privacyRelaxed":false,"restricted":true,"ownerMember":null,"ownerReadsRestricted":false,"membersReadLineage":false,"serves":{"several":false,"from":"members","since":null,"enforce":true}}
+FPSTORE {"honorAliases":true,"restricted":true,"ownerOnly":"closed"}
+FPSTORE postgres {"honorAliases":true,"restricted":true,"ownerOnly":"fn"}
+FP atom-origin v350r                postgres {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FPSV rust {"privacyRelaxed":false,"restricted":true,"ownerMember":null,"ownerReadsRestricted":false,"membersReadLineage":false,"serves":{"several":false,"from":"members","since":null,"enforce":true},"schemaVersion":350}
+FPSTORE {"honorAliases":true,"restricted":true,"ownerOnly":"fn"}
+FPSTORE rust {"honorAliases":true,"restricted":true,"ownerOnly":"fn"}
+FP atom-origin v350r                rust     {"tier":null,"target":false,"claim":false,"linked":0,"hidden":true}
+FPSV pglite {"privacyRelaxed":false,"restricted":false,"ownerMember":null,"ownerReadsRestricted":false,"membersReadLineage":false,"serves":{"several":false,"from":"members","since":null,"enforce":true}}
+FPSTORE {"honorAliases":true,"restricted":false,"ownerOnly":"closed"}
+FPSTORE pglite {"honorAliases":true,"restricted":false,"ownerOnly":"fn"}
+FP vault-fact v350                  pglite   {"tier":null,"target":false,"claim":false}
+FPSV postgres {"privacyRelaxed":false,"restricted":false,"ownerMember":null,"ownerReadsRestricted":false,"membersReadLineage":false,"serves":{"several":false,"from":"members","since":null,"enforce":true}}
+FPSTORE {"honorAliases":true,"restricted":false,"ownerOnly":"closed"}
+FPSTORE postgres {"honorAliases":true,"restricted":false,"ownerOnly":"fn"}
+FP vault-fact v350                  postgres {"tier":null,"target":false,"claim":false}
+FPSV rust {"privacyRelaxed":false,"restricted":false,"ownerMember":null,"ownerReadsRestricted":false,"membersReadLineage":false,"serves":{"several":false,"from":"members","since":null,"enforce":true},"schemaVersion":350}
+FPSTORE {"honorAliases":true,"restricted":false,"ownerOnly":"fn"}
+FPSTORE rust {"honorAliases":true,"restricted":false,"ownerOnly":"fn"}
+FP vault-fact v350                  rust     {"tier":null,"target":false,"claim":false}
+FPSV pglite {"privacyRelaxed":false,"restricted":false,"ownerMember":null,"ownerReadsRestricted":false,"membersReadLineage":false,"serves":{"several":false,"from":"members","since":null,"enforce":true}}
+FPSTORE {"honorAliases":true,"restricted":false,"ownerOnly":"closed"}
+FPSTORE pglite {"honorAliases":true,"restricted":false,"ownerOnly":"fn"}
+FP default-fact-with-vault v350     pglite   {"tier":"agent_written","target":true,"claim":true}
+FPSV postgres {"privacyRelaxed":false,"restricted":false,"ownerMember":null,"ownerReadsRestricted":false,"membersReadLineage":false,"serves":{"several":false,"from":"members","since":null,"enforce":true}}
+FPSTORE {"honorAliases":true,"restricted":false,"ownerOnly":"closed"}
+FPSTORE postgres {"honorAliases":true,"restricted":false,"ownerOnly":"fn"}
+FP default-fact-with-vault v350     postgres {"tier":"agent_written","target":true,"claim":true}
+FPSV rust {"privacyRelaxed":false,"restricted":false,"ownerMember":null,"ownerReadsRestricted":false,"membersReadLineage":false,"serves":{"several":false,"from":"members","since":null,"enforce":true},"schemaVersion":350}
+FPSTORE {"honorAliases":true,"restricted":false,"ownerOnly":"fn"}
+FPSTORE rust {"honorAliases":true,"restricted":false,"ownerOnly":"fn"}
+FP default-fact-with-vault v350     rust     {"tier":"agent_written","target":true,"claim":true}
+FPSV pglite {"privacyRelaxed":false,"restricted":false,"ownerMember":null,"ownerReadsRestricted":false,"membersReadLineage":false,"serves":{"several":false,"from":"members","since":null,"enforce":true}}
+FPSTORE {"honorAliases":true,"restricted":false,"ownerOnly":"closed"}
+FPSTORE pglite {"honorAliases":true,"restricted":false,"ownerOnly":"closed"}
+FP vault-fact v300                  pglite   {"tier":null,"target":false,"claim":false}
+FPSV postgres {"privacyRelaxed":false,"restricted":false,"ownerMember":null,"ownerReadsRestricted":false,"membersReadLineage":false,"serves":{"several":false,"from":"members","since":null,"enforce":true}}
+FPSTORE {"honorAliases":true,"restricted":false,"ownerOnly":"closed"}
+FPSTORE postgres {"honorAliases":true,"restricted":false,"ownerOnly":"closed"}
+FP vault-fact v300                  postgres {"tier":null,"target":false,"claim":false}
+FPSV rust {"privacyRelaxed":false,"restricted":false,"ownerMember":null,"ownerReadsRestricted":false,"membersReadLineage":false,"serves":{"several":false,"from":"members","since":null,"enforce":true},"schemaVersion":350}
+FPSTORE {"honorAliases":true,"restricted":false,"ownerOnly":"fn"}
+FPSTORE rust {"honorAliases":true,"restricted":false,"ownerOnly":"closed"}
+FP vault-fact v300                  rust     {"tier":null,"target":false,"claim":false}
+FPSV pglite {"privacyRelaxed":false,"restricted":false,"ownerMember":null,"ownerReadsRestricted":false,"membersReadLineage":false,"serves":{"several":false,"from":"members","since":null,"enforce":true}}
+FPSTORE {"honorAliases":true,"restricted":false,"ownerOnly":"closed"}
+FPSTORE pglite {"honorAliases":true,"restricted":false,"ownerOnly":"closed"}
+FP default-fact-with-vault v300     pglite   {"tier":null,"target":false,"claim":false}
+FPSV postgres {"privacyRelaxed":false,"restricted":false,"ownerMember":null,"ownerReadsRestricted":false,"membersReadLineage":false,"serves":{"several":false,"from":"members","since":null,"enforce":true}}
+FPSTORE {"honorAliases":true,"restricted":false,"ownerOnly":"closed"}
+FPSTORE postgres {"honorAliases":true,"restricted":false,"ownerOnly":"closed"}
+FP default-fact-with-vault v300     postgres {"tier":null,"target":false,"claim":false}
+FPSV rust {"privacyRelaxed":false,"restricted":false,"ownerMember":null,"ownerReadsRestricted":false,"membersReadLineage":false,"serves":{"several":false,"from":"members","since":null,"enforce":true},"schemaVersion":350}
+FPSTORE {"honorAliases":true,"restricted":false,"ownerOnly":"fn"}
+FPSTORE rust {"honorAliases":true,"restricted":false,"ownerOnly":"closed"}
+FP default-fact-with-vault v300     rust     {"tier":null,"target":false,"claim":false}
+(pass) floor probe [1579.48ms]
+[pglite arm] test/engine-parity/zz-k5-floor-probe.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/zz-k5-floor-probe.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/zz-k5-floor-probe.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 0 fail
+Ran 1 test across 1 file. [5.91s]

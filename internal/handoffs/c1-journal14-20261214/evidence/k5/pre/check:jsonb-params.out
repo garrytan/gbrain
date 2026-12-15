@@ -1,0 +1,2 @@
+$ node scripts/check-jsonb-params.mjs
+check-jsonb-params: clean (no positional $N::jsonb + JSON.stringify double-encodes)

@@ -1,0 +1,8 @@
+rc=0
+(pass) withdrawal claim reads retain claim fields and source fences [226.93ms]
+(pass) withdrawal claim reads reject private facts in world-only mode and missing IDs [111.53ms]
+[pglite arm] test/engine-parity/withdrawal-claim-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/withdrawal-claim-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/withdrawal-claim-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+ 2 pass
+ 0 fail

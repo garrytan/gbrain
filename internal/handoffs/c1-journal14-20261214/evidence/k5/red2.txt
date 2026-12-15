@@ -1,0 +1,610 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-forget-k5.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) forget pglite: a remote forget of a world agent_written fact commits [601.14ms]
+(pass) forget pglite: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [168.60ms]
+(pass) forget pglite: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [112.24ms]
+(pass) forget pglite: a guarded tier refuses forget_requires_owner with one proposal [130.53ms]
+(pass) forget pglite: with remote private pages visible, the fact on the private page commits [305.50ms]
+(pass) forget pglite: with remote private pages visible, a guarded fact on the private page refuses forget_requires_owner with one proposal [105.72ms]
+(pass) forget pglite: a claim also active on a private page refuses claim_linked and writes nothing [91.47ms]
+(pass) forget pglite: a member caller withdraws a shared fact about itself [321.14ms]
+(pass) forget postgres: a remote forget of a world agent_written fact commits [297.08ms]
+(pass) forget postgres: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [90.12ms]
+(pass) forget postgres: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [54.49ms]
+(pass) forget postgres: a guarded tier refuses forget_requires_owner with one proposal [55.35ms]
+(pass) forget postgres: with remote private pages visible, the fact on the private page commits [140.59ms]
+(pass) forget postgres: with remote private pages visible, a guarded fact on the private page refuses forget_requires_owner with one proposal [61.40ms]
+(pass) forget postgres: a claim also active on a private page refuses claim_linked and writes nothing [57.89ms]
+(pass) forget postgres: a member caller withdraws a shared fact about itself [184.29ms]
+135 |   test(`forget ${backend}: a remote forget of a world agent_written fact commits`, async () => {
+136 |     const out = await onArm(backend, async (ctx, engine) => {
+137 |       const id = await insert(engine, { fact: FACT, page: 'notes/open', tier: 'agent_written' }, 1);
+138 |       return { reply: await forget(ctx, id), facts: await factsOf(engine) };
+139 |     });
+140 |     expect(out).toEqual({ reply: { expired: true }, facts: [{ fact: FACT, page: 'notes/open', active: false }] });
+                      ^
+error: expect(received).toEqual(expected)
+
+  {
+    "facts": [
+      {
+-       "active": false,
++       "active": true,
+        "fact": "Alice-example drinks green tea every morning",
+        "page": "notes/open",
+      },
+    ],
+    "reply": {
+-     "expired": true,
++     "error": {
++       "code": "engine_capability_missing",
++       "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
++     },
+    },
+  }
+
+- Expected  - 2
++ Received  + 5
+
+      at <anonymous> (/var/tmp/j14/wt-k5red/test/engine-parity/c1-forget-k5.test.ts:140:17)
+(fail) forget rust: a remote forget of a world agent_written fact commits [65.32ms]
+144 |     const out = await onArm(backend, async (ctx, engine) => {
+145 |       // operator_curated: were the floor not applied, the tier pre-check would disclose it as forget_requires_owner.
+146 |       const id = await insert(engine, { fact: FACT, page: 'notes/private', tier: 'operator_curated' }, 1);
+147 |       return { reply: await forget(ctx, id), facts: await factsOf(engine), proposals: await proposals(engine, backend) };
+148 |     }, record);
+149 |     expect(out).toEqual({
+                      ^
+error: expect(received).toEqual(expected)
+
+  {
+    "facts": [
+      {
+        "active": true,
+        "fact": "Alice-example drinks green tea every morning",
+        "page": "notes/private",
+      },
+    ],
+    "proposals": "n/a",
+    "reply": {
+      "error": {
+-       "code": "not_found",
+-       "message": "No fact with id "N".",
++       "code": "engine_capability_missing",
++       "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+      },
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/j14/wt-k5red/test/engine-parity/c1-forget-k5.test.ts:149:17)
+(fail) forget rust: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [57.31ms]
+144 |     const out = await onArm(backend, async (ctx, engine) => {
+145 |       // operator_curated: were the floor not applied, the tier pre-check would disclose it as forget_requires_owner.
+146 |       const id = await insert(engine, { fact: FACT, page: 'notes/private', tier: 'operator_curated' }, 1);
+147 |       return { reply: await forget(ctx, id), facts: await factsOf(engine), proposals: await proposals(engine, backend) };
+148 |     }, record);
+149 |     expect(out).toEqual({
+                      ^
+error: expect(received).toEqual(expected)
+
+  {
+    "facts": [
+      {
+        "active": true,
+        "fact": "Alice-example drinks green tea every morning",
+        "page": "notes/private",
+      },
+    ],
+    "proposals": "n/a",
+    "reply": {
+      "error": {
+-       "code": "not_found",
+-       "message": "No fact with id "N".",
++       "code": "engine_capability_missing",
++       "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+      },
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/j14/wt-k5red/test/engine-parity/c1-forget-k5.test.ts:149:17)
+(fail) forget rust: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [59.16ms]
+(pass) forget rust: a guarded tier stops before the proposal is filed [60.39ms]
+172 |   test(`forget ${backend}: with remote private pages visible, the fact on the private page ${backend === 'rust' ? 'refuses page_not_found (fail closed)' : 'commits'}`, async () => {
+173 |     const out = await onArm(backend, async (ctx, engine) => {
+174 |       const id = await insert(engine, { fact: FACT, page: 'notes/private', tier: 'agent_written' }, 1);
+175 |       return { reply: await forget(ctx, id), facts: await factsOf(engine) };
+176 |     }, true, engine => engine.setConfig(REMOTE_PRIVATE_PAGES_KEY, 'visible'));
+177 |     expect(out).toEqual(backend === 'rust'
+                      ^
+error: expect(received).toEqual(expected)
+
+  {
+    "facts": [
+      {
+        "active": true,
+        "fact": "Alice-example drinks green tea every morning",
+        "page": "notes/private",
+      },
+    ],
+    "reply": {
+      "error": {
+-       "code": "page_not_found",
+-       "message": "Page not found.",
++       "code": "engine_capability_missing",
++       "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+      },
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/j14/wt-k5red/test/engine-parity/c1-forget-k5.test.ts:177:17)
+(fail) forget rust: with remote private pages visible, the fact on the private page refuses page_not_found (fail closed) [62.30ms]
+(pass) forget rust: with remote private pages visible, a guarded fact on the private page stops before the proposal is filed [72.23ms]
+197 |     const out = await onArm(backend, async (ctx, engine) => {
+198 |       const id = await insert(engine, { fact: FACT, page: 'notes/open', tier: 'agent_written' }, 1);
+199 |       await insert(engine, { fact: FACT, page: 'notes/private', tier: 'agent_written' }, 2);
+200 |       return { reply: await forget(ctx, id), facts: await factsOf(engine) };
+201 |     });
+202 |     expect(out).toEqual({
+                      ^
+error: expect(received).toEqual(expected)
+
+  {
+    "facts": [
+      {
+        "active": true,
+        "fact": "Alice-example drinks green tea every morning",
+        "page": "notes/open",
+      },
+      {
+        "active": true,
+        "fact": "Alice-example drinks green tea every morning",
+        "page": "notes/private",
+      },
+    ],
+    "reply": {
+      "error": {
+-       "code": "invalid_params",
+-       "message": "claim_linked: the same claim as fact #N is active elsewhere in this brain. Forgetting #N would withdraw it there too, so nothing was forgotten.",
++       "code": "engine_capability_missing",
++       "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+      },
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/j14/wt-k5red/test/engine-parity/c1-forget-k5.test.ts:202:17)
+(fail) forget rust: a claim also active on a private page refuses claim_linked and writes nothing [66.92ms]
+(pass) forget rust: a member caller stops at its own-page read [64.80ms]
+229 |       const reply = await withCallerAccess({ labelledOnly: true, audienceIdentities: [['member:alice-example'], ['member:bob-example']] },
+230 |         () => forget(ctx, id));
+231 |       const after = { facts: await factsOf(engine), withdrawn: await engine.isFactWithdrawn('default', 'world', FACT, ENTITY, null) };
+232 |       return { reply, before, after };
+233 |     });
+234 |     expect(out.reply).toEqual(refusedOn('readRemoteForgetTier', 'a remote provenance floor the store does not model (a labelled-only caller or a caller record with pending folder prefixes)'));
+                            ^
+error: expect(received).toEqual(expected)
+
+  {
+    "error": {
+      "code": "engine_capability_missing",
+-     "message": "This brain's engine does not support readRemoteForgetTier (a remote provenance floor the store does not model (a labelled-only caller or a caller record with pending folder prefixes)) yet (it needs the facts capability), so nothing ran.",
++     "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+    },
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/j14/wt-k5red/test/engine-parity/c1-forget-k5.test.ts:234:23)
+(fail) forget rust: a labelled-only caller refuses by name in the remote floor and writes nothing (PRIVACY named limit) [57.91ms]
+(pass) floor reads pglite: a page private by an alias (access: private) hides the fact (none) [110.00ms]
+(pass) floor reads pglite: with visibility.honor_aliases false the aliased page shows the fact (none) [101.18ms]
+(pass) floor reads pglite: a page private by an alias (access: private) hides the fact (v350) [86.79ms]
+(pass) floor reads pglite: with visibility.honor_aliases false the aliased page shows the fact (v350) [84.02ms]
+(pass) floor reads pglite: a world atom whose origin names readers shows the fact to an unrestricted record (v350) [95.76ms]
+(pass) floor reads pglite: a world atom whose origin names readers hides the fact from a restricted record (v350-restricted) [99.89ms]
+(pass) floor reads pglite: a world atom whose origin names readers hides the fact with no caller record (none) [104.13ms]
+(pass) floor reads pglite: a fact in an owner-only source is hidden (v350) [81.60ms]
+(pass) floor reads pglite: an open fact beside an owner-only source is shown by the exact lineage (v350) [91.17ms]
+(pass) floor reads pglite: an open fact beside an owner-only source is hidden by the closed test (v300) [75.12ms]
+(pass) floor reads postgres: a page private by an alias (access: private) hides the fact (none) [101.55ms]
+(pass) floor reads postgres: with visibility.honor_aliases false the aliased page shows the fact (none) [66.37ms]
+(pass) floor reads postgres: a page private by an alias (access: private) hides the fact (v350) [65.30ms]
+(pass) floor reads postgres: with visibility.honor_aliases false the aliased page shows the fact (v350) [55.06ms]
+(pass) floor reads postgres: a world atom whose origin names readers shows the fact to an unrestricted record (v350) [63.37ms]
+(pass) floor reads postgres: a world atom whose origin names readers hides the fact from a restricted record (v350-restricted) [56.12ms]
+(pass) floor reads postgres: a world atom whose origin names readers hides the fact with no caller record (none) [57.46ms]
+(pass) floor reads postgres: a fact in an owner-only source is hidden (v350) [40.53ms]
+(pass) floor reads postgres: an open fact beside an owner-only source is shown by the exact lineage (v350) [52.55ms]
+(pass) floor reads postgres: an open fact beside an owner-only source is hidden by the closed test (v300) [54.02ms]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support readRemoteForgetTier (a remote provenance floor (follow-up remote-floor)) yet (it needs the facts capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=readRemoteForgetTier (a remote provenance floor (follow-up remote-floor)) capability=facts outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "facts",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/var/tmp/j14/wt-k5red/src/core/ops/contract.ts:206:13)
+      at refuseMember (/var/tmp/j14/wt-k5red/src/core/rust-engine/store-members/common.ts:43:17)
+      at readRemoteForgetTier (/var/tmp/j14/wt-k5red/src/core/rust-engine/store-members/memory-mutation-reads.ts:23:25)
+      at _runAdmitted (/var/tmp/j14/wt-k5red/src/core/rust-engine.ts:540:27)
+(fail) floor reads rust: a page private by an alias (access: private) hides the fact (none) [48.57ms]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support readRemoteForgetTier (a remote provenance floor (follow-up remote-floor)) yet (it needs the facts capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=readRemoteForgetTier (a remote provenance floor (follow-up remote-floor)) capability=facts outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "facts",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/var/tmp/j14/wt-k5red/src/core/ops/contract.ts:206:13)
+      at refuseMember (/var/tmp/j14/wt-k5red/src/core/rust-engine/store-members/common.ts:43:17)
+      at readRemoteForgetTier (/var/tmp/j14/wt-k5red/src/core/rust-engine/store-members/memory-mutation-reads.ts:23:25)
+      at _runAdmitted (/var/tmp/j14/wt-k5red/src/core/rust-engine.ts:540:27)
+(fail) floor reads rust: with visibility.honor_aliases false the aliased page shows the fact (none) [50.57ms]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support readRemoteForgetTier (a remote provenance floor (follow-up remote-floor)) yet (it needs the facts capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=readRemoteForgetTier (a remote provenance floor (follow-up remote-floor)) capability=facts outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "facts",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/var/tmp/j14/wt-k5red/src/core/ops/contract.ts:206:13)
+      at refuseMember (/var/tmp/j14/wt-k5red/src/core/rust-engine/store-members/common.ts:43:17)
+      at readRemoteForgetTier (/var/tmp/j14/wt-k5red/src/core/rust-engine/store-members/memory-mutation-reads.ts:23:25)
+      at _runAdmitted (/var/tmp/j14/wt-k5red/src/core/rust-engine.ts:540:27)
+(fail) floor reads rust: a page private by an alias (access: private) hides the fact (v350) [48.48ms]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support readRemoteForgetTier (a remote provenance floor (follow-up remote-floor)) yet (it needs the facts capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=readRemoteForgetTier (a remote provenance floor (follow-up remote-floor)) capability=facts outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "facts",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/var/tmp/j14/wt-k5red/src/core/ops/contract.ts:206:13)
+      at refuseMember (/var/tmp/j14/wt-k5red/src/core/rust-engine/store-members/common.ts:43:17)
+      at readRemoteForgetTier (/var/tmp/j14/wt-k5red/src/core/rust-engine/store-members/memory-mutation-reads.ts:23:25)
+      at _runAdmitted (/var/tmp/j14/wt-k5red/src/core/rust-engine.ts:540:27)
+(fail) floor reads rust: with visibility.honor_aliases false the aliased page shows the fact (v350) [55.10ms]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support readRemoteForgetTier (a remote provenance floor (follow-up remote-floor)) yet (it needs the facts capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=readRemoteForgetTier (a remote provenance floor (follow-up remote-floor)) capability=facts outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "facts",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/var/tmp/j14/wt-k5red/src/core/ops/contract.ts:206:13)
+      at refuseMember (/var/tmp/j14/wt-k5red/src/core/rust-engine/store-members/common.ts:43:17)
+      at readRemoteForgetTier (/var/tmp/j14/wt-k5red/src/core/rust-engine/store-members/memory-mutation-reads.ts:23:25)
+      at _runAdmitted (/var/tmp/j14/wt-k5red/src/core/rust-engine.ts:540:27)
+(fail) floor reads rust: a world atom whose origin names readers shows the fact to an unrestricted record (v350) [52.44ms]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support readRemoteForgetTier (a remote provenance floor (follow-up remote-floor)) yet (it needs the facts capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=readRemoteForgetTier (a remote provenance floor (follow-up remote-floor)) capability=facts outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "facts",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/var/tmp/j14/wt-k5red/src/core/ops/contract.ts:206:13)
+      at refuseMember (/var/tmp/j14/wt-k5red/src/core/rust-engine/store-members/common.ts:43:17)
+      at readRemoteForgetTier (/var/tmp/j14/wt-k5red/src/core/rust-engine/store-members/memory-mutation-reads.ts:23:25)
+      at _runAdmitted (/var/tmp/j14/wt-k5red/src/core/rust-engine.ts:540:27)
+(fail) floor reads rust: a world atom whose origin names readers hides the fact from a restricted record (v350-restricted) [49.05ms]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support readRemoteForgetTier (a remote provenance floor (follow-up remote-floor)) yet (it needs the facts capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=readRemoteForgetTier (a remote provenance floor (follow-up remote-floor)) capability=facts outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "facts",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/var/tmp/j14/wt-k5red/src/core/ops/contract.ts:206:13)
+      at refuseMember (/var/tmp/j14/wt-k5red/src/core/rust-engine/store-members/common.ts:43:17)
+      at readRemoteForgetTier (/var/tmp/j14/wt-k5red/src/core/rust-engine/store-members/memory-mutation-reads.ts:23:25)
+      at _runAdmitted (/var/tmp/j14/wt-k5red/src/core/rust-engine.ts:540:27)
+(fail) floor reads rust: a world atom whose origin names readers hides the fact with no caller record (none) [51.98ms]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support readRemoteForgetTier (a remote provenance floor (follow-up remote-floor)) yet (it needs the facts capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=readRemoteForgetTier (a remote provenance floor (follow-up remote-floor)) capability=facts outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "facts",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/var/tmp/j14/wt-k5red/src/core/ops/contract.ts:206:13)
+      at refuseMember (/var/tmp/j14/wt-k5red/src/core/rust-engine/store-members/common.ts:43:17)
+      at readRemoteForgetTier (/var/tmp/j14/wt-k5red/src/core/rust-engine/store-members/memory-mutation-reads.ts:23:25)
+      at _runAdmitted (/var/tmp/j14/wt-k5red/src/core/rust-engine.ts:540:27)
+(fail) floor reads rust: a fact in an owner-only source is hidden (v350) [46.53ms]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support readRemoteForgetTier (a remote provenance floor (follow-up remote-floor)) yet (it needs the facts capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=readRemoteForgetTier (a remote provenance floor (follow-up remote-floor)) capability=facts outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "facts",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/var/tmp/j14/wt-k5red/src/core/ops/contract.ts:206:13)
+      at refuseMember (/var/tmp/j14/wt-k5red/src/core/rust-engine/store-members/common.ts:43:17)
+      at readRemoteForgetTier (/var/tmp/j14/wt-k5red/src/core/rust-engine/store-members/memory-mutation-reads.ts:23:25)
+      at _runAdmitted (/var/tmp/j14/wt-k5red/src/core/rust-engine.ts:540:27)
+(fail) floor reads rust: an open fact beside an owner-only source is shown by the exact lineage (v350) [42.30ms]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support readRemoteForgetTier (a remote provenance floor (follow-up remote-floor)) yet (it needs the facts capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=readRemoteForgetTier (a remote provenance floor (follow-up remote-floor)) capability=facts outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "facts",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/var/tmp/j14/wt-k5red/src/core/ops/contract.ts:206:13)
+      at refuseMember (/var/tmp/j14/wt-k5red/src/core/rust-engine/store-members/common.ts:43:17)
+      at readRemoteForgetTier (/var/tmp/j14/wt-k5red/src/core/rust-engine/store-members/memory-mutation-reads.ts:23:25)
+      at _runAdmitted (/var/tmp/j14/wt-k5red/src/core/rust-engine.ts:540:27)
+(fail) floor reads rust: an open fact beside an owner-only source is hidden by the closed test (v300) [40.35ms]
+[pglite arm] test/engine-parity/c1-forget-k5.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-forget-k5.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-forget-k5.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+16 tests failed:
+(fail) forget rust: a remote forget of a world agent_written fact commits [65.32ms]
+(fail) forget rust: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [57.31ms]
+(fail) forget rust: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [59.16ms]
+(fail) forget rust: with remote private pages visible, the fact on the private page refuses page_not_found (fail closed) [62.30ms]
+(fail) forget rust: a claim also active on a private page refuses claim_linked and writes nothing [66.92ms]
+(fail) forget rust: a labelled-only caller refuses by name in the remote floor and writes nothing (PRIVACY named limit) [57.91ms]
+(fail) floor reads rust: a page private by an alias (access: private) hides the fact (none) [48.57ms]
+(fail) floor reads rust: with visibility.honor_aliases false the aliased page shows the fact (none) [50.57ms]
+(fail) floor reads rust: a page private by an alias (access: private) hides the fact (v350) [48.48ms]
+(fail) floor reads rust: with visibility.honor_aliases false the aliased page shows the fact (v350) [55.10ms]
+(fail) floor reads rust: a world atom whose origin names readers shows the fact to an unrestricted record (v350) [52.44ms]
+(fail) floor reads rust: a world atom whose origin names readers hides the fact from a restricted record (v350-restricted) [49.05ms]
+(fail) floor reads rust: a world atom whose origin names readers hides the fact with no caller record (none) [51.98ms]
+(fail) floor reads rust: a fact in an owner-only source is hidden (v350) [46.53ms]
+(fail) floor reads rust: an open fact beside an owner-only source is shown by the exact lineage (v350) [42.30ms]
+(fail) floor reads rust: an open fact beside an owner-only source is hidden by the closed test (v300) [40.35ms]
+
+ 39 pass
+ 16 fail
+ 45 expect() calls
+Ran 55 tests across 1 file. [11.76s]

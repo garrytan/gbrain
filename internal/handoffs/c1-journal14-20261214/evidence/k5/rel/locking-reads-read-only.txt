@@ -1,0 +1,16 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/locking-reads-read-only.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) a locking read inside a read-only transaction refuses with 25006 as SELECT FOR SHARE or FOR UPDATE does, for a present and a missing row [193.03ms]
+(pass) without the lock the same reads answer in a read-only transaction, and with it they answer in a read-write one [113.61ms]
+[pglite arm] test/engine-parity/locking-reads-read-only.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/locking-reads-read-only.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/locking-reads-read-only.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 0 fail
+ 20 expect() calls
+Ran 2 tests across 1 file. [4.57s]

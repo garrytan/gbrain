@@ -1,0 +1,190 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-forget-k4.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 journal k4: the forget members > hasLiveFileBackedPage finds a live page with a source file among the slugs [298.00ms]
+(pass) C1 journal k4: the forget members > appendFactForgetReason notes the reason after the context, or as it, only in the fact's source [184.88ms]
+(pass) C1 journal k4: the forget members > listSimilarActiveFacts ranks the same-model active neighbours of the fact's entity and visibility, nearest first [189.55ms]
+(pass) forget pglite: a reason notes each expired copy and the reply carries similar_active [247.62ms]
+(pass) withdrawal pglite: a claim on an inline page commits the page at a new revision [94.42ms]
+(pass) forget pglite: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [411.57ms]
+(pass) forget pglite: a remote forget of an unregistered client refuses and writes nothing [84.53ms]
+(pass) forget postgres: a reason notes each expired copy and the reply carries similar_active [140.01ms]
+(pass) withdrawal postgres: a claim on an inline page commits the page at a new revision [52.61ms]
+(pass) forget postgres: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [149.38ms]
+(pass) forget postgres: a remote forget of an unregistered client refuses and writes nothing [44.77ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) forget rust: a reason notes each expired copy and the reply carries similar_active [93.72ms]
+(pass) withdrawal rust: a claim on an inline page commits the page at a new revision [48.34ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) forget rust: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [89.43ms]
+(pass) forget rust: a remote forget passes the remote floor and stops at the OAuth client grant read and writes nothing [39.26ms]
+(pass) appendFactForgetReason rust: a fact id that is not an integer refuses by name and writes nothing [35.45ms]
+[pglite arm] test/engine-parity/c1-forget-k4.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-forget-k4.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-forget-k4.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/memory-mutation-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: memory mutation reads > readSourceWriteRow and readSourceLocalPath read the source row a memory write admits against [193.65ms]
+(pass) engine parity: memory mutation reads > readRemoteForgetTier reads the tier of a world fact a remote forget targets, under the remote floor [447.84ms]
+188 |       expect(out.plain['no page']).toEqual({ sameId: true, entity_slug: null, source_markdown_slug: null, row_num: 5, expired_at: null, trust_tier: 'agent_written' });
+189 |       expect(out.plain['expired world']).toEqual({ sameId: true, entity_slug: 'people/e-example', source_markdown_slug: 'notes/open', row_num: 10, expired_at: '2026-09-01T00:00:00.000Z', trust_tier: 'operator_curated' });
+190 |       expect(seen(out.plain)).toEqual(rows.map(r => r.fact));
+191 |       expect(out.locked).toEqual(out.plain);
+192 |       expect(out.worldOnly).toEqual(['open world', 'on private page', 'on readers page', 'no page', 'alice world', 'expired world']);
+193 |       expect(out.floor).toEqual(['open world', 'no page', 'expired world']);
+                              ^
+error: [rust] expect(received).toEqual(expected)
+
+  [
+    "open world",
++   "on private page",
++   "on readers page",
+    "no page",
++   "alice world",
+    "expired world",
+  ]
+
+- Expected  - 0
++ Received  + 3
+
+      at <anonymous> (/var/tmp/j14/wt-k5probe/test/engine-parity/memory-mutation-reads.test.ts:193:25)
+      at async checkRustArm (/var/tmp/j14/wt-k5probe/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/j14/wt-k5probe/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: memory mutation reads > readForgetTarget reads the fact a forget names, under the caller visibility, the remote floor or a member page [388.85ms]
+[pglite arm] test/engine-parity/memory-mutation-reads.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/memory-mutation-reads.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/memory-mutation-reads.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/c1-forget-target.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) the forget wrappers send the statements master sent, with the same results and refusals, in every form [8.64ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) remember with replaces, and the forget reads in a transaction, answer on every engine [621.59ms]
+[pglite arm] test/engine-parity/c1-forget-target.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-forget-target.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-forget-target.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/c1-forget-k5.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) forget pglite: a remote forget of a world agent_written fact commits [471.63ms]
+(pass) forget pglite: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [89.34ms]
+(pass) forget pglite: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [79.93ms]
+(pass) forget pglite: a guarded tier refuses forget_requires_owner with one proposal [80.28ms]
+(pass) forget pglite: with remote private pages visible, the fact on the private page commits [263.52ms]
+(pass) forget pglite: a claim also active on a private page refuses claim_linked and writes nothing [93.72ms]
+(pass) forget pglite: a member caller withdraws a shared fact about itself [351.93ms]
+(pass) forget postgres: a remote forget of a world agent_written fact commits [268.42ms]
+(pass) forget postgres: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [71.22ms]
+(pass) forget postgres: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [54.32ms]
+(pass) forget postgres: a guarded tier refuses forget_requires_owner with one proposal [51.16ms]
+(pass) forget postgres: with remote private pages visible, the fact on the private page commits [156.98ms]
+(pass) forget postgres: a claim also active on a private page refuses claim_linked and writes nothing [68.87ms]
+(pass) forget postgres: a member caller withdraws a shared fact about itself [192.84ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) forget rust: a remote forget of a world agent_written fact commits [86.80ms]
+136 |     const out = await onArm(backend, async (ctx, engine) => {
+137 |       // operator_curated: were the floor not applied, the tier pre-check would disclose it as forget_requires_owner.
+138 |       const id = await insert(engine, { fact: FACT, page: 'notes/private', tier: 'operator_curated' }, 1);
+139 |       return { reply: await forget(ctx, id), facts: await factsOf(engine), proposals: await proposals(engine, backend) };
+140 |     }, record);
+141 |     expect(out).toEqual({
+                      ^
+error: expect(received).toEqual(expected)
+
+  {
+    "facts": [
+      {
+        "active": true,
+        "fact": "Alice-example drinks green tea every morning",
+        "page": "notes/private",
+      },
+    ],
+    "proposals": "n/a",
+    "reply": {
+      "error": {
+-       "code": "not_found",
+-       "message": "No fact with id "N".",
++       "canonical": "forget_requires_owner",
++       "code": "scope_denied",
++       "message": "forget_requires_owner: fact #N became more trusted while this forget was prepared; nothing was forgotten.",
+      },
+    },
+  }
+
+- Expected  - 2
++ Received  + 3
+
+      at <anonymous> (/var/tmp/j14/wt-k5probe/test/engine-parity/c1-forget-k5.test.ts:141:17)
+(fail) forget rust: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [50.92ms]
+136 |     const out = await onArm(backend, async (ctx, engine) => {
+137 |       // operator_curated: were the floor not applied, the tier pre-check would disclose it as forget_requires_owner.
+138 |       const id = await insert(engine, { fact: FACT, page: 'notes/private', tier: 'operator_curated' }, 1);
+139 |       return { reply: await forget(ctx, id), facts: await factsOf(engine), proposals: await proposals(engine, backend) };
+140 |     }, record);
+141 |     expect(out).toEqual({
+                      ^
+error: expect(received).toEqual(expected)
+
+  {
+    "facts": [
+      {
+        "active": true,
+        "fact": "Alice-example drinks green tea every morning",
+        "page": "notes/private",
+      },
+    ],
+    "proposals": "n/a",
+    "reply": {
+      "error": {
+-       "code": "not_found",
+-       "message": "No fact with id "N".",
++       "canonical": "forget_requires_owner",
++       "code": "scope_denied",
++       "message": "forget_requires_owner: fact #N became more trusted while this forget was prepared; nothing was forgotten.",
+      },
+    },
+  }
+
+- Expected  - 2
++ Received  + 3
+
+      at <anonymous> (/var/tmp/j14/wt-k5probe/test/engine-parity/c1-forget-k5.test.ts:141:17)
+(fail) forget rust: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [49.84ms]
+(pass) forget rust: a guarded tier stops before the proposal is filed [49.57ms]
+(pass) forget rust: with remote private pages visible, the fact on the private page refuses page_not_found (fail closed) [51.44ms]
+(pass) forget rust: a claim also active on a private page refuses claim_linked and writes nothing [55.62ms]
+(pass) forget rust: a member caller stops at its own-page read [49.60ms]
+(pass) forget rust: a labelled-only caller refuses by name in the remote floor and writes nothing (PRIVACY named limit) [49.95ms]
+[pglite arm] test/engine-parity/c1-forget-k5.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-forget-k5.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-forget-k5.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/withdrawal-claim-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) withdrawal claim reads retain claim fields and source fences [204.25ms]
+(pass) withdrawal claim reads reject private facts in world-only mode and missing IDs [106.03ms]
+[pglite arm] test/engine-parity/withdrawal-claim-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/withdrawal-claim-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/withdrawal-claim-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+3 tests failed:
+(fail) engine parity: memory mutation reads > readForgetTarget reads the fact a forget names, under the caller visibility, the remote floor or a member page [388.85ms]
+(fail) forget rust: a fact on a private page is not_found in the stdio caller record, with no tier disclosed and nothing written [50.92ms]
+(fail) forget rust: a fact on a private page is not_found outside a caller record, with no tier disclosed and nothing written [49.84ms]
+
+ 42 pass
+ 3 fail
+ 366 expect() calls
+Ran 45 tests across 5 files. [25.38s]

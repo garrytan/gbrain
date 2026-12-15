@@ -1,0 +1,7 @@
+$ bun scripts/check-engine-raw-sql-ratchet.ts
+FAIL: scripts/engine-raw-sql-baseline.tsv:1060 stale row: src/core/trust/supersede-handlers.ts execute_raw: baseline 11, actual 10
+      Fix:  lower the row to 10; counts only fall (or: bun scripts/check-engine-raw-sql-ratchet.ts --prune)
+Why:  raw SQL outside the engines falls, and a raise needs a written reason; it moves behind typed engine methods (D6, docs/designs/RUST_ENGINE.md "Track 2 rules").
+See:  docs/ci-guards.md#engine-raw-sql-ratchet
+check-engine-raw-sql-ratchet: 1 violation(s)
+error: script "check:engine-raw-sql-ratchet" exited with code 1
