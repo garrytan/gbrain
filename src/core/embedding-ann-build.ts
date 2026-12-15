@@ -47,6 +47,25 @@ export function canonicalChunkAnnIndex(): DeferredAnnIndex {
   return { name: 'idx_chunks_embedding', def: chunkEmbeddingIndexSql(1).replace(/;\s*$/, '') };
 }
 
+/**
+ * #11762: record a valid ANN index under `markerKey` and drop it in one transaction, so a later
+ * `buildDeferredAnnIndexes` over that marker rebuilds it with the same definition (opclass and WITH
+ * parameters) even if the process stops in between. Returns null, dropping nothing, when the index is
+ * absent, invalid, or not an HNSW index over `embedding` that `parseDeferredAnnIndexes` accepts.
+ */
+export async function deferAnnIndex(engine: BrainEngine, markerKey: string, name: string): Promise<DeferredAnnIndex | null> {
+  return engine.transaction(async tx => {
+    const rows = await tx.executeRaw<{ def: string }>(
+      `SELECT pg_get_indexdef(c.oid) AS def FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
+        WHERE c.relname = $1 AND c.relkind = 'i' AND i.indisvalid`, [name]);
+    const [entry] = parseDeferredAnnIndexes(rows.map(row => ({ name, def: row.def })));
+    if (!entry) return null;
+    await tx.setConfig(markerKey, JSON.stringify([entry]));
+    await tx.executeRaw(`DROP INDEX IF EXISTS ${entry.name}`);
+    return entry;
+  });
+}
+
 export function mergeDeferredAnnIndexes(a: DeferredAnnIndex[], b: DeferredAnnIndex[]): DeferredAnnIndex[] {
   const byName = new Map<string, DeferredAnnIndex>();
   for (const entry of [...a, ...b]) byName.set(entry.name, entry);
