@@ -1,0 +1,13 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.02s
+     Running unittests src/lib.rs (/var/tmp/j14/sb-target/debug/build/gbrain-store/a0b9d3dc90d7fbdc/out/gbrain_store-a0b9d3dc90d7fbdc)
+
+running 6 tests
+test pg_input::tests::a_nel_is_not_white_space_and_a_nul_is_refused ... ok
+test pg_input::tests::a_bad_date_gets_postgres_own_error ... ok
+test pg_input::tests::the_forms_callers_send_are_read ... ok
+test pg_input::tests::the_named_nul_check_names_the_operation_and_the_argument ... ok
+test pg_input::tests::a_form_not_modeled_is_refused_by_name ... ok
+test pg_input::tests::answers_what_postgres_answers_or_stops_on_an_unmodeled_form ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 1792 filtered out; finished in 0.01s
+

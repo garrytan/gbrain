@@ -1,4 +1,14 @@
-# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record and steps 10a to 10g', 10c, 10e, 10h/10i, 10j, 10l; 10k k1-k4 pushed)
+# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record and steps 10a to 10g', 10c, 10e, 10h/10i, 10j, 10l; 10k k1-k4 and -77 a-c pushed)
+
+-77 update (ruling -77 a, b, c): `vorflux/c1-journal` is now at `d8a31de481` (tree 8d9f70a263), three FF commits on
+c3ea888b54, one push, no force. dc8a18d041 (a, Variant A) fixes the store-boundaries JOURNAL FINDING: the NUL check moves
+into core (pg_input.rs) and the journal-limits reader moves into pages (page_body.rs); config.rs, links.rs and
+write_misc.rs call them there; RUST_STORE_CRATE_BOUNDARIES.md counts regenerated with --edges (8,938 -> 8,941). Red on
+c3ea888b54 278 / 3, green 281 / 0, checker "ok: 556 files, 8941 cross-domain imports, all on the allowlist".
+3df156da5f (b) is formatting only (`cargo fmt -p gbrain-store`, 3 files). d8a31de481 (c) is test only:
+test/persistence-reconcile.test.ts byte-equal to trunk 31dafce26a (cmp), 51 / 0. Addon rebuilt from d8a31de481:
+/var/tmp/addons/gbrain_engine.d8a31de4.node. Gate gsb on d8a31de481 is clean (see "Gate"). k5 starts only after the
+CHECKPOINT is acknowledged (-77 d). See "Step -77 a-c".
 
 10k CLOSED (ruling -76 a): k1-k4 accepted at `c3ea888b54`. Next, in order: the store-boundaries DECISION, then the k5
 DECISION (both sent; no code before the lead rules). Ruling -76 b: the segmented-page stop is Named limit 20.
@@ -175,6 +185,9 @@ resolutions below at combine time, and build the held-read pair only if the lead
 | e623b892d6 | 10k k3: page block through listSegmentedPages, invalidateWithdrawnPages, new deleteChunksForPages, readWithdrawalDiscovery target_pages | accepted -75 |
 | a0b3f66058 | 10k k3 guard fix: listWithdrawalChunks local-only read, deleteChunksForPages confirming read, rule409 list | accepted -75 |
 | c3ea888b54 | 10k k4: forget through hasLiveFileBackedPage, appendFactForgetReason, listSimilarActiveFacts; purge label skip on Rust | accepted -76 |
+| dc8a18d041 | -77 a (Variant A): NUL check into core (pg_input.rs), journal-limits reader into pages (page_body.rs); doc counts regenerated with --edges | reported (CHECKPOINT after -77) |
+| 3df156da5f | -77 b: formatting only, `cargo fmt -p gbrain-store` on 3 journal-only files | reported (CHECKPOINT after -77) |
+| d8a31de481 | -77 c: persistence-reconcile test pauses readWriteRequest, byte-equal to trunk 31dafce26a, test only | reported (CHECKPOINT after -77) |
 
 ## Gate
 
@@ -257,12 +270,18 @@ jsonb-pattern and jsonb-params rc 0 (`evidence/g10k-4/`). The full runner's file
 the related list and the per-commit checks, not in "full". The as-run related list also held 10 non-test paths
 (fixtures and helpers from the caller scan); each exits 1 with 0 tests (`g10k-4/related-k4-as-run.txt`); the committed
 `related-k4.txt` drops them.
-JOURNAL FINDING (was "pre-existing"), outside every gate list: test/persistence-reconcile.test.ts "concurrent same-ID
+-77 gate gsb on d8a31de481 (tree 8d9f70a263, addon d8a31de4, status clean; `evidence/gsb/`): full 219 files 3125 pass /
+0 fail / 10 skip / 1 todo, NONZERO [], guards 624 / 0, every check rc 0, overall rc=0, "receipt: clean", tree start =
+end = commit tree; targeted 93 files 1653 pass / 5 fail, the same 5 (`gsb/targeted-fails.txt`, equal to
+`runners/targeted-fails-preexisting.txt` after dropping timings); related (`related-sb.txt`, 150 files: related-k4 plus
+test/persistence-reconcile.test.ts and test/rust-engine-store-boundaries.test.ts) 3552 pass / 0 fail; jsonb-pattern and
+jsonb-params rc 0; head and tree equal at end.
+JOURNAL FINDING (FIXED by d8a31de481, -77 c; was "pre-existing"), outside every gate list: test/persistence-reconcile.test.ts "concurrent same-ID
 callers replay a winner committed between lookup and live CAS" times out at 120000 ms (50 pass / 1 fail) on c3ea888b54,
 a0b3f66058 and 4b279d122f (`evidence/s10k-k4/reconcile-*.txt`). It passes on master b843c22206 (51/0). Cause: journal
 commit a098c34694 routes getWriteRequest (journal.ts:243) through engine.readWriteRequest, but the test still wraps
 engine.executeRaw to pause the lookup, so the pause never fires. Trunk 31dafce26a's test wraps readWriteRequest (+7/-6);
-with it the journal tree gives 51/0. Port proposed in the store-boundaries DECISION (ask c). Also a JOURNAL FINDING:
+with it the journal tree gives 51/0. Port proposed in the store-boundaries DECISION (ask c). Also a JOURNAL FINDING (FIXED by 3df156da5f, -77 b):
 `cargo fmt --check` fails in 3 journal-only rust files (page_mutation_reads.rs:76, persistence/effects.rs:583/:590,
 persistence/worktree_claim_tests.rs:564); CI runs it (rust-engine.yml:350). Fix proposed (ask b).
 Known flake, not one of the 5 known failures: test/managed-sync-drain.test.ts "a
@@ -1319,7 +1338,7 @@ Files outside the -74 list (named in CHECKPOINT k2): engine-members/read-stateme
 and the registries and baselines (coverage, status.md, raw-SQL, chunk-visibility and page-body-readers baselines,
 goldens, postgres lanes).
 
-JOURNAL FINDING (-75; blocks any C1 PR; not fixed in 10k): rust-engine-store-boundaries has 3 failures on 4b279d122f
+JOURNAL FINDING (-75; FIXED by dc8a18d041, -77 a; not fixed in 10k): rust-engine-store-boundaries has 3 failures on 4b279d122f
 and every later journal head: config.rs:239 calls crate::page_body::max_segmented_body_bytes (core -> pages), and
 write_misc.rs:15 and :121 call crate::links::no_nul (pages -> links). Blame: e22559f382 and 1ee430f7c5, journal-only
 commits of Dec 12 (`s10k-k2/head-store-boundaries.txt`). A DECISION with the smallest fix (move the shared contract into
@@ -1366,6 +1385,43 @@ read or write, so it reveals and changes nothing (tested). Remote forget under t
 Rust stops after k4: CLI forget and a direct withdrawal commit for database-only and inline pages; a segmented page
 stops at page-body/segment-rewrite.ts:174 (trunk readSegmentedRewritePage); a remote forget stops at
 trust/supersede-handlers.ts:142 (k5).
+
+## Step -77 a-c (store boundaries, format, reconcile test)
+
+| Commit | Red | Green | rust/ +/- | Evidence |
+|---|---|---|---|---|
+| a dc8a18d041 | rust-engine-store-boundaries on c3ea888b54: 278 / 3 (`sbfix/red.txt`) | 281 / 0, checker ok (`sbfix/green.txt`, `checker.txt`) | 5 rust files +69 / -34; doc +7 / -7 | `sbfix/`, `sb/` |
+| b 3df156da5f | `cargo fmt -p gbrain-store --check` rc 1 (`sbfix/fmt-pre.txt`) | rc 0 (`fmt-post.txt`) | 3 files +25 / -7 | `sbfix/fmt-proof.txt`, `fmtproof/` |
+| c d8a31de481 | reconcile 50 / 1 (`s10k-k4/reconcile-*.txt`) | 51 / 0 (`sbfix/reconcile-green.txt`) | none (test +7 / -6) | cmp with trunk equal |
+
+a: config.rs +9 / -21, links.rs +2 / -10, page_body.rs +25 / -1, pg_input.rs +32 / -1, write_misc.rs +1 / -1. Doc
+counts regenerated with --edges (`sbfix/edges.txt`, "pairs 682 sites 8941"): total 8,938 -> 8,941; kind rows 6,457 ->
+6,458, 325 -> 326, 1,878 -> 1,879; config/access_flag 3 -> 4; write_misc/guest_sources 1 -> 2 plus
+`guest_sources::read_guest_row`; persistence/timeline_queries 4 -> 5. No allowlist growth.
+
+b proof: rustfmt --edition 2024 of each old blob equals the new blob for all 3 files. Honest caveat: `git diff -w` is NOT
+empty (71 lines, `sbfix/fmt-diff-w.txt`), because rustfmt moves line breaks. With all whitespace stripped,
+persistence/effects.rs and persistence/worktree_claim_tests.rs are equal; page_mutation_reads.rs differs by one trailing
+comma that rustfmt adds to the wrapped parameter list of read_valid_time_advisory_row (equal after dropping `,)`).
+
+Step gate (-77 a, addon from d8a31de481, `sbfix/addon.txt`, sha256 03273af535fa6676552281b057982b08bb94c00bee61941ee6c1ff0828aa96f7):
+`cargo fmt -p gbrain-store --check` rc 0. Rust arm: c1-journal-remember 27 / 0 (21 equal to PGLite, 0 typed refusals),
+persistence 38 / 0 (32 equal, 6 stopped on a typed refusal, the same as the old addon in `step/persistence-oldaddon.txt`),
+c1-journal-put-pages 11 / 0 (10 equal) (`sbfix/step/`). `cargo test -p gbrain-store --no-fail-fast` rc 101: 3596 pass / 1
+fail / 24 ignored, 279 binaries (`sbfix/step-cargo-test-nff.txt`); the one failure is the pre-existing key_registry
+JOURNAL FINDING below, which fails the same on c3ea888b54 (`sbfix/key-registry-c3ea888b54.txt`).
+
+JOURNAL FINDING (key_registry; pre-existing, not caused by -77 a-c; fix asked in the -77 CHECKPOINT): `cargo test -p
+gbrain-store --test key_registry` fails `the_scan_sees_the_kinds_it_exists_to_tell_apart` at tests/key_registry.rs:200
+("the scan found no declaration of keys::FACT 0x12"). registry() scans only the text before the first
+`#[cfg(test)]\nmod `. Journal commit cb7f780e47 (Dec 12) added `#[cfg(test)] mod single_snapshot_tests;` at
+facts.rs:115-116, which cuts the scan before `const WRITE_TOKEN: u8 = 0x12;` (:187) and `vec![keys::FACT, WRITE_TOKEN]`
+(:504). Part 8 head (facts.rs:115) and carry bbd84298c9 (:116) carry the same line; trunk 31dafce26a declares its test
+mods at the end of facts.rs (:2720); 3014436d18 and master do not have the line. Proposed fix: move the declaration to
+the end of facts.rs (a rust/ edit; needs a ruling).
+
+Different-family review list (-77 a; Gemini carbon + neon + Astra): rust/crates/gbrain-store/src/config.rs, links.rs,
+page_body.rs, pg_input.rs and write_misc.rs (dc8a18d041), plus docs/designs/RUST_STORE_CRATE_BOUNDARIES.md.
 
 ## Losses
 
@@ -1450,17 +1506,26 @@ trust/supersede-handlers.ts:142 (k5).
 
 ## Master and part 8 notes (-72 INFO, no action)
 
+- -77 MERGE NOTES:
+  - dc8a18d041 doc lines (RUST_STORE_CRATE_BOUNDARIES.md): doc lines conflict with carry/part 8/trunk/master; regenerate from the merged tree with --edges, never hand-merge.
+  - d8a31de481: master journal.ts:250 still uses executeRaw, so at the master merge the test keeps the journal/trunk form
+    (test/persistence-reconcile.test.ts wraps readWriteRequest).
+  - key_registry (if the fix is ruled): carry and part 8 keep the base facts.rs:115/116 line, so moving it to the end of
+    facts.rs should merge clean; check the scan in the merged-tree run.
+
 - -75 MERGE NOTES:
   - confirming-reads.ts holds the listWithdrawalChunks, deleteChunksForPages, hasLiveFileBackedPage and
     listSimilarActiveFacts local-only reads and the appendFactForgetReason confirming read. When a master or trunk
     merge brings owner-ipc/typed-member-classes.ts, move these entries there and drop them from confirming-reads.ts.
-  - Carry 5b5c5174be also edits confirming-reads.ts: hand-merge it in the merged-tree run and keep both sides.
-  - k1 dead imports: carry 5b5c5174be + journal auto-merge facts/withdrawal.ts; typecheck it in the merged-tree run.
+  - CORRECTION (-77): carry = vorflux/c1-carry bbd84298c9. "5b5c5174be" was a typo for 5b5c5174bc, an ancestor of
+    bbd84298c9; use bbd84298c9 in every merge note.
+  - Carry bbd84298c9 also edits confirming-reads.ts: hand-merge it in the merged-tree run and keep both sides.
+  - k1 dead imports: carry bbd84298c9 + journal auto-merge facts/withdrawal.ts; typecheck it in the merged-tree run.
   - master's recordFactWithdrawal sets opts.commitMeta.found (master :119, :133, :137); the merge must keep it.
   - master is 9646263d7e. #11493 (fd183a15de) rewrote the ambiguousFenceMatchesWithdrawal and withdrawalDates SQL
     (about :205-250, carry's region; unpivoted fact_hash keys, `subject = ANY(ARRAY['*',$3])`). master and journal now
     conflict in withdrawal.ts; at the merge the typed members must carry the #11493 SQL.
-  - Carry 5b5c5174be serves getChunkWindows excludePrivate.
+  - Carry bbd84298c9 serves getChunkWindows excludePrivate.
   - INIT reference for the merged-tree proof: `init --pglite --db-only`.
 
 - master is 9f0d0dcdc8. #11807 adds migration v351 (table conversation_publication_clock) and new raw SQL:
@@ -1478,6 +1543,14 @@ trust/supersede-handlers.ts:142 (k5).
 ## Machine notes
 
 - Postgres docker at 127.0.0.1:55432 (trust auth): gbrain_test, gbrain_test_g0..g3, gbrain_test_mut.
-- Addons: journal /var/tmp/addons/gbrain_engine.d938fc48.node; carry /var/tmp/addons/gbrain_engine.carry77f3.node
+- Addons: journal /var/tmp/addons/gbrain_engine.d8a31de4.node (from d8a31de481, `bun run rust:build`; was d938fc48); carry /var/tmp/addons/gbrain_engine.carry77f3.node
   (`bun rust/scripts/build.ts` at 77f3f54510).
-- Lane 14 compaction count at handoff: 31. No subagents used.
+- Disk (-77): /code was full (98G, 0 free; `evidence/sbfix/df-before.txt`), which made the addon links fail with "ld
+  terminated with signal 7 [Bus error]". rust/target was 80G. Removed: `cargo clean --profile dev` in rust/ (78.9GiB,
+  twice; the first cargo test refilled it) and `git worktree prune`. After: /code 15G used / 79G free
+  (`df-after-clean.txt`). The store tests (279 binaries) need about 92G, so cargo test runs with
+  `CARGO_TARGET_DIR=/var/tmp/j14/cargo-target` on the root fs (delete it when no longer needed). No cited evidence and
+  no runner was deleted; the bun cache was kept.
+- Runners (-77): gate.sh and run1a.sh take `ADDON=` (default d938fc48), run1a.sh takes `TMO=`; related-sb.txt is the
+  gsb related list.
+- Lane 14 compaction count at handoff: 32. No subagents used.

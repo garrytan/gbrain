@@ -1,0 +1,9 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/j14/wt-sb/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 43.31s
+     Running unittests src/lib.rs (/var/tmp/j14/sb-target/debug/build/gbrain-store/a0b9d3dc90d7fbdc/out/gbrain_store-a0b9d3dc90d7fbdc)
+
+running 1 test
+test pg_input::tests::the_named_nul_check_names_the_operation_and_the_argument ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1797 filtered out; finished in 0.00s
+

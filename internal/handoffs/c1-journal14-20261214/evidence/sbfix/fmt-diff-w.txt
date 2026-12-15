@@ -1,0 +1,71 @@
+diff --git a/rust/crates/gbrain-store/src/page_mutation_reads.rs b/rust/crates/gbrain-store/src/page_mutation_reads.rs
+index 291f7e9a6a..340d879977 100644
+--- a/rust/crates/gbrain-store/src/page_mutation_reads.rs
++++ b/rust/crates/gbrain-store/src/page_mutation_reads.rs
+@@ -76,10 +76,18 @@ impl Store {
+     }
+ 
+     /// The five live stored columns used by the publication transaction's valid-time advisory, without overlays.
+-    pub fn read_valid_time_advisory_row(&self, source_id: &str, slug: &str) -> Result<Option<Value>> {
++    pub fn read_valid_time_advisory_row(
++        &self,
++        source_id: &str,
++        slug: &str,
++    ) -> Result<Option<Value>> {
+         let read = self.read()?;
+-        let Some(record) = read_page(&*read, source_id, slug)? else { return Ok(None); };
+-        if record.deleted_at_us.is_some() { return Ok(None); }
++        let Some(record) = read_page(&*read, source_id, slug)? else {
++            return Ok(None);
++        };
++        if record.deleted_at_us.is_some() {
++            return Ok(None);
++        }
+         let (body_storage, _) = crate::page_body::body_storage_columns(&*read, record.id)?;
+         Ok(Some(json!({
+             "frontmatter": crate::jsonb::order_map((*record.frontmatter).clone()),
+diff --git a/rust/crates/gbrain-store/src/persistence/effects.rs b/rust/crates/gbrain-store/src/persistence/effects.rs
+index caef879beb..723f9c9b9c 100644
+--- a/rust/crates/gbrain-store/src/persistence/effects.rs
++++ b/rust/crates/gbrain-store/src/persistence/effects.rs
+@@ -583,14 +583,20 @@ impl crate::Store {
+ 
+     /// Stored link effect states and outcomes for a UUID set in this read view.
+     pub fn read_link_effect_states(&self, request_ids: &[String]) -> Result<Vec<Value>> {
+-        for id in request_ids { uuid_cast(id)?; }
++        for id in request_ids {
++            uuid_cast(id)?;
++        }
+         let read = self.read()?;
+         let mut rows = Vec::new();
+         let mut seen = std::collections::BTreeSet::new();
+         for id in request_ids {
+-            if !seen.insert(id.to_lowercase()) { continue; }
++            if !seen.insert(id.to_lowercase()) {
++                continue;
++            }
+             for effect in request_effects(&*read, id)? {
+-                if effect.kind == "links" { rows.push(json!({ "state": effect.state, "outcome": effect.outcome.map(crate::jsonb::order) })); }
++                if effect.kind == "links" {
++                    rows.push(json!({ "state": effect.state, "outcome": effect.outcome.map(crate::jsonb::order) }));
++                }
+             }
+         }
+         Ok(rows)
+diff --git a/rust/crates/gbrain-store/src/persistence/worktree_claim_tests.rs b/rust/crates/gbrain-store/src/persistence/worktree_claim_tests.rs
+index 8b765086ca..5890c94770 100644
+--- a/rust/crates/gbrain-store/src/persistence/worktree_claim_tests.rs
++++ b/rust/crates/gbrain-store/src/persistence/worktree_claim_tests.rs
+@@ -564,7 +564,11 @@ fn the_recovery_scan_lists_due_recoveries_on_owned_worktrees_in_id_order() {
+         listed(&HOST.to_uppercase(), None, 10.0),
+         vec![a.clone(), b.clone()]
+     );
+-    assert_eq!(listed(HOST, Some(&a), 10.0), vec![b.clone()], "after a cursor");
++    assert_eq!(
++        listed(HOST, Some(&a), 10.0),
++        vec![b.clone()],
++        "after a cursor"
++    );
+     assert_eq!(
+         listed(HOST, Some(&format!(" +{a} ")), 10.0),
+         vec![b.clone()],

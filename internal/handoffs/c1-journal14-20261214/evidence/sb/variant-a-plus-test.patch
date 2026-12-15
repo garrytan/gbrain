@@ -1,0 +1,278 @@
+diff --git a/docs/designs/RUST_STORE_CRATE_BOUNDARIES.md b/docs/designs/RUST_STORE_CRATE_BOUNDARIES.md
+index adfdd2777c..ae06feeec2 100644
+--- a/docs/designs/RUST_STORE_CRATE_BOUNDARIES.md
++++ b/docs/designs/RUST_STORE_CRATE_BOUNDARIES.md
+@@ -87,7 +87,7 @@ graph TD
+ 
+ Today the store is one dense graph: every pair of domains imports in both directions. The
+ allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **682 module pairs** with
+-**8,938 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
++**8,941 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+ means against the target order). Resolution now counts use-site references and glob bindings, so
+ import-site totals differ from the old lexical count without a runtime dependency change:
+ 
+@@ -104,11 +104,11 @@ import-site totals differ from the old lexical count without a runtime dependenc
+ 
+ | Kind | Module pairs | Import sites | Lands in |
+ |---|---:|---:|---|
+-| Allowed direction | 384 | 6,457 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+-| Against the order, the importer is in `core` | 50 | 325 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
++| Allowed direction | 384 | 6,458 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
++| Against the order, the importer is in `core` | 50 | 326 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
+ | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
+ | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 111 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
+-| Against the order, other functions imported | 189 | 1,878 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
++| Against the order, other functions imported | 189 | 1,879 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
+ | Against the order, tests only | 15 | 64 | The facade crate's tests, which see every domain. |
+ 
+ Appendix A lists every pair with the crate it lands in.
+@@ -329,7 +329,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
+ | `(root)` | `trust` | 3 | `trust::WriteTrust` | facade (wiring) |
+ | `(root)` | `write_scope` | 2 | `write_scope::ScopeGuardWriter::new`, `write_scope::WriteScope` | facade (wiring) |
+ | `(root)` | `write_trust` | 6 | `write_trust::WriteContextSlot`, `write_trust::WriteContextSlot::default`, `write_trust::stamp_context::open` | facade (wiring) |
+-| `config` | `access_flag` | 3 | `access_flag::RESTRICTIONS_PRESENT_KEY`, `access_flag::assumed_config` | facade (wiring) |
++| `config` | `access_flag` | 4 | `access_flag::RESTRICTIONS_PRESENT_KEY`, `access_flag::assumed_config` | facade (wiring) |
+ | `page_columns` | `trust` | 1 | `trust::page_columns` | facade (wiring) |
+ 
+ ### core → links (2 module pairs, against the target order)
+@@ -411,7 +411,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
+ | `sources` | `owner_only` | 8 | `owner_only::owner_only_config` | facade (call moves up) |
+ | `sources` | `owner_only_marks` | 9 | `owner_only_marks::held`, `owner_only_marks::hold` | facade (call moves up) |
+ | `sources` | `trust` | 2 | `trust::write_gate::remove_source_holds` | facade (call moves up) |
+-| `write_misc` | `guest_sources` | 1 | `guest_sources::refuse_local_path_on_guest` | facade (call moves up) |
++| `write_misc` | `guest_sources` | 2 | `guest_sources::read_guest_row`, `guest_sources::refuse_local_path_on_guest` | facade (call moves up) |
+ | `write_misc` | `owner_only` | 1 | `owner_only::owner_only_config` | facade (call moves up) |
+ | `write_misc` | `owner_only_marks` | 1 | `owner_only_marks::hold` | facade (call moves up) |
+ 
+@@ -1192,7 +1192,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
+ | `jobs` | `timeline_queries` | 94 | `timeline_queries::jsonb_field_text`, `timeline_queries::jsonb_text`, `timeline_queries::timestamptz_text` | dep ops → facts |
+ | `persistence` | `facts` | 29 |  | dep ops → facts |
+ | `persistence` | `timeline` | 3 | `timeline::TimelineRecord` | dep ops → facts |
+-| `persistence` | `timeline_queries` | 4 | `timeline_queries::jsonb_field_text`, `timeline_queries::jsonb_text` | dep ops → facts |
++| `persistence` | `timeline_queries` | 5 | `timeline_queries::jsonb_field_text`, `timeline_queries::jsonb_text` | dep ops → facts |
+ | `repair_attribution` | `facts` | 7 | `facts::read_fact`, `facts::source_rows`, `facts::store_fact_attribution` | dep ops → facts |
+ | `repair_scans` | `facts` | 12 | `facts::PrivacyPolicy`, `facts::md5_hex`, `facts::privacy::page_guarded`, `facts::privacy::page_hidden_with`, +1 | dep ops → facts |
+ | `repair_scans` | `timeline` | 3 | `timeline::TimelineRecord` | dep ops → facts |
+diff --git a/rust/crates/gbrain-store/src/config.rs b/rust/crates/gbrain-store/src/config.rs
+index bec3b5d50f..76fa06cabc 100644
+--- a/rust/crates/gbrain-store/src/config.rs
++++ b/rust/crates/gbrain-store/src/config.rs
+@@ -221,34 +221,22 @@ impl Store {
+         Ok(out)
+     }
+ 
+-    /// `readJournalLimitRows()`: the `persistence.limits.*` and page body limit config rows by key,
+-    /// then one row with key `None` whose value is the largest segmented page's `body_bytes` as text
+-    /// (`None` when no segmented page has one). Mirrors `JOURNAL_LIMITS_SQL`; the store has no
+-    /// size index that can be invalid, so its value is never `'unindexed'`.
+-    pub fn read_journal_limit_rows(&self) -> Result<Vec<JournalLimitRow>> {
+-        let read = self.read()?;
+-        let mut rows = self.scan_config(&*read, JOURNAL_LIMITS_PREFIX, None)?;
++    /// The config rows of `readJournalLimitRows()` (page_body.rs): the `persistence.limits.*` and
++    /// page body limit config rows from `read`, sorted by key.
++    pub(crate) fn journal_limit_config_rows(
++        &self,
++        read: &dyn KvRead,
++    ) -> Result<Vec<(String, String)>> {
++        let mut rows = self.scan_config(read, JOURNAL_LIMITS_PREFIX, None)?;
+         for key in JOURNAL_PAGE_KEYS {
+-            let stored = read_config(&*read, key)?;
++            let stored = read_config(read, key)?;
+             if let Some(value) = crate::access_flag::assumed_config(self.flag_assumed, key, stored)
+             {
+                 rows.push((key.to_string(), value));
+             }
+         }
+         rows.sort();
+-        let largest = crate::page_body::max_segmented_body_bytes(&*read)?;
+-        let mut out: Vec<JournalLimitRow> = rows
+-            .into_iter()
+-            .map(|(key, value)| JournalLimitRow {
+-                key: Some(key),
+-                value: Some(value),
+-            })
+-            .collect();
+-        out.push(JournalLimitRow {
+-            key: None,
+-            value: largest.map(|bytes| bytes.to_string()),
+-        });
+-        Ok(out)
++        Ok(rows)
+     }
+ 
+     /// `scan_config` with the member-access flag read as `'1'` when the open-time scan could not
+diff --git a/rust/crates/gbrain-store/src/links.rs b/rust/crates/gbrain-store/src/links.rs
+index 336db24266..5c70c8f3f2 100644
+--- a/rust/crates/gbrain-store/src/links.rs
++++ b/rust/crates/gbrain-store/src/links.rs
+@@ -193,17 +193,9 @@ pub struct PathOptions {
+     pub page: Option<Value>,
+ }
+ 
+-/// Postgres refuses text that holds a NUL byte (`22021`).
++/// Postgres refuses text that holds a NUL byte (`22021`). The check lives in core (`pg_input::no_nul`).
+ pub(crate) fn no_nul(op: &str, parts: &[(&str, &str)]) -> Result<()> {
+-    for (name, text) in parts {
+-        if text.contains('\0') {
+-            return Err(StoreError::new(
+-                INVALID_ARGUMENT,
+-                format!("{op}: {name} must not contain a NUL byte"),
+-            ));
+-        }
+-    }
+-    Ok(())
++    crate::pg_input::no_nul(op, parts)
+ }
+ 
+ /// The keyset page of the path walks, which this engine does not serve.
+diff --git a/rust/crates/gbrain-store/src/page_body.rs b/rust/crates/gbrain-store/src/page_body.rs
+index d8f3b6651e..f6f75f910b 100644
+--- a/rust/crates/gbrain-store/src/page_body.rs
++++ b/rust/crates/gbrain-store/src/page_body.rs
+@@ -759,7 +759,7 @@ pub(crate) fn truth_lead(read: &dyn KvRead, page_id: u64) -> Result<Option<Strin
+ /// The largest `body_bytes` of any segmented page (soft-deleted ones included, as PGLite's
+ /// `max(body_bytes) FROM pages WHERE body_storage = 'segmented'` counts them), or `None` when no
+ /// segmented page holds a non-NULL size. The journal limits read takes it for the page recovery room.
+-pub(crate) fn max_segmented_body_bytes(read: &dyn KvRead) -> Result<Option<i64>> {
++fn max_segmented_body_bytes(read: &dyn KvRead) -> Result<Option<i64>> {
+     Ok(collect::<BodyState>(read, &kind_key(BODY))?
+         .into_iter()
+         .filter(|(_, state)| state.body_storage == "segmented")
+@@ -767,6 +767,30 @@ pub(crate) fn max_segmented_body_bytes(read: &dyn KvRead) -> Result<Option<i64>>
+         .max())
+ }
+ 
++impl Store {
++    /// `readJournalLimitRows()`: the `persistence.limits.*` and page body limit config rows by key,
++    /// then one row with key `None` whose value is the largest segmented page's `body_bytes` as text
++    /// (`None` when no segmented page has one), both from one snapshot. Mirrors `JOURNAL_LIMITS_SQL`;
++    /// the store has no size index that can be invalid, so its value is never `'unindexed'`.
++    pub fn read_journal_limit_rows(&self) -> Result<Vec<crate::config::JournalLimitRow>> {
++        let read = self.read()?;
++        let rows = self.journal_limit_config_rows(&*read)?;
++        let largest = max_segmented_body_bytes(&*read)?;
++        let mut out: Vec<crate::config::JournalLimitRow> = rows
++            .into_iter()
++            .map(|(key, value)| crate::config::JournalLimitRow {
++                key: Some(key),
++                value: Some(value),
++            })
++            .collect();
++        out.push(crate::config::JournalLimitRow {
++            key: None,
++            value: largest.map(|bytes| bytes.to_string()),
++        });
++        Ok(out)
++    }
++}
++
+ /// The `body_bytes` of segmented page `page_id`: the size a flip published, `Some(0)` for a shell no flip has
+ /// published, `None` for an inline page, a missing page or a segmented page whose column is NULL (PGLite's NULL
+ /// column). The chunk_queries family reads it for its `body_storage = 'segmented' AND body_bytes > 0` test.
+diff --git a/rust/crates/gbrain-store/src/pg_input.rs b/rust/crates/gbrain-store/src/pg_input.rs
+index 12a3d1e1d0..65f989a225 100644
+--- a/rust/crates/gbrain-store/src/pg_input.rs
++++ b/rust/crates/gbrain-store/src/pg_input.rs
+@@ -10,7 +10,7 @@
+ use crate::Result;
+ use crate::env::{days_from_civil, days_in_month};
+ use crate::error::{
+-    DATETIME_FIELD_OVERFLOW, INVALID_BYTE_SEQUENCE, INVALID_DATETIME_FORMAT,
++    DATETIME_FIELD_OVERFLOW, INVALID_ARGUMENT, INVALID_BYTE_SEQUENCE, INVALID_DATETIME_FORMAT,
+     INVALID_TIME_ZONE_DISPLACEMENT, StoreError, UNMODELED_INPUT,
+ };
+ 
+@@ -19,6 +19,20 @@ const MIN_US: i128 = -210_866_803_200_000_000;
+ /// The first instant past the range Postgres stores (294277-01-01 00:00:00), in microseconds since 1970-01-01.
+ const END_US: i128 = 9_224_318_016_000_000_000;
+ 
++/// Postgres refuses text that holds a NUL byte (`22021`): the named check the typed members run on each text argument,
++/// as `{op}: {name} must not contain a NUL byte`.
++pub(crate) fn no_nul(op: &str, parts: &[(&str, &str)]) -> Result<()> {
++    for (name, text) in parts {
++        if text.contains('\0') {
++            return Err(StoreError::new(
++                INVALID_ARGUMENT,
++                format!("{op}: {name} must not contain a NUL byte"),
++            ));
++        }
++    }
++    Ok(())
++}
++
+ /// Postgres refuses text that holds a NUL byte (SQLSTATE 22021) when it reads a text parameter.
+ pub(crate) fn no_nul_pg(parts: &[&str]) -> Result<()> {
+     if parts.iter().any(|text| text.contains('\0')) {
+@@ -433,4 +447,21 @@ mod tests {
+             );
+         }
+     }
++
++    #[test]
++    fn the_named_nul_check_names_the_operation_and_the_argument() {
++        assert!(no_nul("readAdmissionSource", &[("sourceId", "default")]).is_ok());
++        let e = no_nul(
++            "readAdmissionSource",
++            &[("sourceId", "ok"), ("slug", "a\0b")],
++        )
++        .unwrap_err();
++        assert_eq!(
++            (e.code, e.message.as_str()),
++            (
++                INVALID_ARGUMENT,
++                "readAdmissionSource: slug must not contain a NUL byte"
++            )
++        );
++    }
+ }
+diff --git a/rust/crates/gbrain-store/src/write_misc.rs b/rust/crates/gbrain-store/src/write_misc.rs
+index 6aa89e1ed9..e956024f65 100644
+--- a/rust/crates/gbrain-store/src/write_misc.rs
++++ b/rust/crates/gbrain-store/src/write_misc.rs
+@@ -12,8 +12,8 @@
+ 
+ use crate::error::{CONSTRAINT_VIOLATION, Result, StoreError};
+ use crate::facts::privacy::access_readers;
+-use crate::links::no_nul;
+ use crate::pages::all_pages;
++use crate::pg_input::no_nul;
+ use crate::sources::{all_sources, read_source, source_key};
+ use crate::{Store, put_json};
+ use serde::Serialize;
+diff --git a/test/persistence-reconcile.test.ts b/test/persistence-reconcile.test.ts
+index 9b9a769cd2..748fdea713 100644
+--- a/test/persistence-reconcile.test.ts
++++ b/test/persistence-reconcile.test.ts
+@@ -330,17 +330,18 @@ test('concurrent same-ID callers replay a winner committed between lookup and li
+     await local(engine, f.registration, async () => {
+       const { preview } = await runReconcilePreview(engine, { source_id: f.id, slug: f.slug });
+       const params = { source_id: f.id, slug: f.slug, preview, request_id: randomUUID() };
+-      const executeRaw = engine.executeRaw;
++      // The receipt lookup is the typed readWriteRequest member.
++      const readWriteRequest = engine.readWriteRequest;
+       let release!: () => void, paused!: () => void, reads = 0;
+       const held = new Promise<void>(resolve => { release = resolve; });
+       const reached = new Promise<void>(resolve => { paused = resolve; });
+-      engine.executeRaw = async function(this: BrainEngine, sql: string, values?: unknown[]) {
+-        const result = await executeRaw.call(this, sql, values);
+-        if (sql.includes('SELECT * FROM persistence_requests WHERE principal_kind=') && values?.[2] === params.request_id && ++reads === pauseLookup) {
++      engine.readWriteRequest = async function(this: BrainEngine, principalKind: string, principalId: string, requestId: string) {
++        const result = await readWriteRequest.call(this, principalKind, principalId, requestId);
++        if (requestId === params.request_id && ++reads === pauseLookup) {
+           paused(); await held;
+         }
+         return result;
+-      } as BrainEngine['executeRaw'];
++      } as BrainEngine['readWriteRequest'];
+       try {
+         const delayed = runReconcileApply(engine, params);
+         await reached;
+@@ -350,7 +351,7 @@ test('concurrent same-ID callers replay a winner committed between lookup and li
+         expect(await delayed).toMatchObject({ state: 'committed', request_id: params.request_id, revision: winner.revision });
+         expect(await engine.executeRaw('SELECT id FROM persistence_requests WHERE source_id=$1', [f.id])).toHaveLength(1);
+         await expect(runReconcileApply(engine, { ...params, request_id: randomUUID() })).rejects.toMatchObject({ code: 'source_changed' });
+-      } finally { release(); engine.executeRaw = executeRaw; }
++      } finally { release(); engine.readWriteRequest = readWriteRequest; }
+     });
+   }
+ }), 120_000);

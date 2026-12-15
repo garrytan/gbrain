@@ -1,0 +1,60 @@
+Diff in /var/tmp/j14/wt-sb/rust/crates/gbrain-store/src/page_mutation_reads.rs:76:
+     }
+ 
+     /// The five live stored columns used by the publication transaction's valid-time advisory, without overlays.
+-    pub fn read_valid_time_advisory_row(&self, source_id: &str, slug: &str) -> Result<Option<Value>> {
++    pub fn read_valid_time_advisory_row(
++        &self,
++        source_id: &str,
++        slug: &str,
++    ) -> Result<Option<Value>> {
+         let read = self.read()?;
+-        let Some(record) = read_page(&*read, source_id, slug)? else { return Ok(None); };
+-        if record.deleted_at_us.is_some() { return Ok(None); }
++        let Some(record) = read_page(&*read, source_id, slug)? else {
++            return Ok(None);
++        };
++        if record.deleted_at_us.is_some() {
++            return Ok(None);
++        }
+         let (body_storage, _) = crate::page_body::body_storage_columns(&*read, record.id)?;
+         Ok(Some(json!({
+             "frontmatter": crate::jsonb::order_map((*record.frontmatter).clone()),
+Diff in /var/tmp/j14/wt-sb/rust/crates/gbrain-store/src/persistence/effects.rs:583:
+ 
+     /// Stored link effect states and outcomes for a UUID set in this read view.
+     pub fn read_link_effect_states(&self, request_ids: &[String]) -> Result<Vec<Value>> {
+-        for id in request_ids { uuid_cast(id)?; }
++        for id in request_ids {
++            uuid_cast(id)?;
++        }
+         let read = self.read()?;
+         let mut rows = Vec::new();
+         let mut seen = std::collections::BTreeSet::new();
+Diff in /var/tmp/j14/wt-sb/rust/crates/gbrain-store/src/persistence/effects.rs:590:
+         for id in request_ids {
+-            if !seen.insert(id.to_lowercase()) { continue; }
++            if !seen.insert(id.to_lowercase()) {
++                continue;
++            }
+             for effect in request_effects(&*read, id)? {
+-                if effect.kind == "links" { rows.push(json!({ "state": effect.state, "outcome": effect.outcome.map(crate::jsonb::order) })); }
++                if effect.kind == "links" {
++                    rows.push(json!({ "state": effect.state, "outcome": effect.outcome.map(crate::jsonb::order) }));
++                }
+             }
+         }
+         Ok(rows)
+Diff in /var/tmp/j14/wt-sb/rust/crates/gbrain-store/src/persistence/worktree_claim_tests.rs:564:
+         listed(&HOST.to_uppercase(), None, 10.0),
+         vec![a.clone(), b.clone()]
+     );
+-    assert_eq!(listed(HOST, Some(&a), 10.0), vec![b.clone()], "after a cursor");
++    assert_eq!(
++        listed(HOST, Some(&a), 10.0),
++        vec![b.clone()],
++        "after a cursor"
++    );
+     assert_eq!(
+         listed(HOST, Some(&format!(" +{a} ")), 10.0),
+         vec![b.clone()],

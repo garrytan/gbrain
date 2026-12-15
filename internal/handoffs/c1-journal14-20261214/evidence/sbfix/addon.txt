@@ -1,0 +1,13 @@
+build-from d8a31de481573b309a528e186c2e15a494ff4b0d tree 8d9f70a263f77de553b6a61183c759650ffb10cd status=[]
+build rc=0
+03273af535fa6676552281b057982b08bb94c00bee61941ee6c1ff0828aa96f7  /var/tmp/addons/gbrain_engine.d8a31de4.node
+fmt rc=0
+cargo-test rc=101
+cargo-test(-j2) rc=101
+cargo pass  fail  ignored  binaries 0
+cargo-test(after clean, -j4) rc=101
+cargo pass  fail  ignored  binaries 0
+cargo-test(target on /var/tmp, -j4) rc=101
+cargo pass 2688 fail 1 ignored 8 binaries 144
+cargo-test --no-fail-fast rc=101
+cargo pass 3596 fail 1 ignored 24 binaries 279

@@ -1,0 +1,8 @@
+rust/crates/gbrain-store/src/page_mutation_reads.rs rustfmt(old)==new: yes
+rust/crates/gbrain-store/src/persistence/effects.rs rustfmt(old)==new: yes
+rust/crates/gbrain-store/src/persistence/worktree_claim_tests.rs rustfmt(old)==new: yes
+rust/crates/gbrain-store/src/page_mutation_reads.rs all-whitespace-stripped old=8484a6c879528789 new=d05f51c2405d37fa DIFFER
+rust/crates/gbrain-store/src/persistence/effects.rs all-whitespace-stripped old=3b0e31cc50c212e4 new=3b0e31cc50c212e4 equal
+rust/crates/gbrain-store/src/persistence/worktree_claim_tests.rs all-whitespace-stripped old=c3bcb853845dd463 new=c3bcb853845dd463 equal
+fmt-post rc=0
+rust/crates/gbrain-store/src/page_mutation_reads.rs equal after dropping trailing commas before ')': the only token change is one trailing comma rustfmt adds to the wrapped parameter list

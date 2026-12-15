@@ -1,0 +1,15 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/j14/wt-sb/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 40.08s
+     Running tests/cli_capabilities.rs (/var/tmp/j14/sb-target/debug/build/gbrain-store/b8fdc0620a74f018/out/cli_capabilities-b8fdc0620a74f018)
+
+running 7 tests
+test get_source_returns_the_row_with_the_columns_the_store_does_not_keep_as_defaults ... ok
+test config_values_are_the_stored_keys_once_each_in_key_order ... ok
+test strictness_is_true_only_for_a_git_canonical_source ... ok
+test local_paths_skip_empty_and_missing_paths_and_keep_archived_sources ... ok
+test journal_limit_rows_are_the_limit_keys_then_the_largest_segmented_size ... ok
+test add_page_tags_by_id_claims_each_distinct_tag_once ... ok
+test tag_claims_follow_pglite_and_prune_removes_only_import_owned_tags ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
