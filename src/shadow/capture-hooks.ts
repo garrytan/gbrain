@@ -24,12 +24,13 @@
  * moved check needs (a page's source and slug, a link's page ids); `old` the whole old row as jsonb (pages without search_vector, which
  * the comparison never reads); `n` the few new-row fields that prove which transaction wrote a page.
  */
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
-
 import { CAPTURE_COMMENT, CAPTURE_GAPS, CAPTURE_IMAGES } from '../core/persistence/capture-scrub.ts';
+import { takeLifecycleLock } from './lifecycle-lock.ts';
 
 export { CAPTURE_GAPS, CAPTURE_IMAGES, scrubCapturedPages } from '../core/persistence/capture-scrub.ts';
 export const CAPTURE_STATE = 'engine_shadow_capture_state';
@@ -62,6 +63,37 @@ const RELATIONS: Record<string, RelationSpec> = {
   fact_purges: { key: 'A.source_id::text', alt: 'ARRAY[A.subject::text]', old: 'NULL::jsonb', n: 'NULL::jsonb', join: 'x.source_id = o.source_id AND x.visibility = o.visibility AND x.subject = o.subject AND x.fact_hash = o.fact_hash' },
 };
 export const CAPTURED_RELATIONS: readonly string[] = Object.keys(RELATIONS);
+
+/** Lock order aligned with persistence consumer probes (page_projection_jobs -> sources -> pages) and FK hierarchy (sources -> pages -> links). */
+const RELATION_LOCK_ORDER: readonly string[] = ['page_projection_jobs', 'sources', 'pages', 'links', 'fact_withdrawals', 'fact_purges'];
+const CAPTURE_DEADLOCK_ATTEMPTS = 4;
+const MANIFEST_LOCK_TIMEOUT_MS = 5_000;
+
+function relationLockRank(rel: string): number {
+  const idx = RELATION_LOCK_ORDER.indexOf(rel);
+  return idx === -1 ? RELATION_LOCK_ORDER.length : idx;
+}
+
+function sortByRelationLockOrder<T>(items: readonly T[], relOf: (item: T) => string, secondaryOf?: (item: T) => string): T[] {
+  return [...items].sort((a, b) =>
+    relationLockRank(relOf(a)) - relationLockRank(relOf(b))
+    || relOf(a).localeCompare(relOf(b))
+    || (secondaryOf ? secondaryOf(a).localeCompare(secondaryOf(b)) : 0));
+}
+
+async function retryCaptureOnDeadlock<T>(run: () => Promise<T>, attempt = 1): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if ((error as { code?: unknown })?.code !== '40P01' || attempt >= CAPTURE_DEADLOCK_ATTEMPTS) throw error;
+    await new Promise((r) => setTimeout(r, 25 * attempt + Math.floor(Math.random() * 25)));
+    return retryCaptureOnDeadlock(run, attempt + 1);
+  }
+}
+
+function pauseSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
 
 const as = (expr: string, alias: string): string => expr.replace(/\bA\./g, `${alias}.`).replace(/\(A\)/g, `(${alias})`);
 const firstKey = (spec: RelationSpec): string => spec.join.split(' AND ')[0]!.split(' = ')[1]!; // o.<first key column>: NULL only on a FULL JOIN miss
@@ -192,6 +224,10 @@ const schemaOf = async (engine: Pick<BrainEngine, 'executeRaw'>): Promise<string
   if (!row?.s) throw new CaptureUnavailable('no current schema');
   return row.s;
 };
+const serverVersionNum = async (engine: Pick<BrainEngine, 'executeRaw'>): Promise<number> => {
+  const [row] = await engine.executeRaw<{ v?: string }>(`SELECT current_setting('server_version_num') AS v`);
+  return Number(row?.v);
+};
 /** The capture tables in the brain's schema (current_schema(), never another schema on the search path) that are not the capture's own (no CAPTURE_COMMENT). */
 const foreignTables = async (engine: Pick<BrainEngine, 'executeRaw'>): Promise<string[]> =>
   (await engine.executeRaw<{ t: string }>(`SELECT t FROM unnest($1::text[]) t WHERE to_regclass(format('%I.%I', current_schema(), t)) IS NOT NULL
@@ -201,14 +237,17 @@ function quoted(name: string): string {
   return `"${name}"`;
 }
 
-const createTriggers = (rel: string): string[] => [
-  `CREATE TRIGGER ${CAPTURE_TRIGGERS.ins} AFTER INSERT ON ${quoted(rel)} REFERENCING NEW TABLE AS gbrain_new FOR EACH STATEMENT EXECUTE FUNCTION ${CAPTURE_FUNCTION}()`,
-  `CREATE TRIGGER ${CAPTURE_TRIGGERS.upd} AFTER UPDATE ON ${quoted(rel)} REFERENCING OLD TABLE AS gbrain_old NEW TABLE AS gbrain_new FOR EACH STATEMENT EXECUTE FUNCTION ${CAPTURE_FUNCTION}()`,
-  `CREATE TRIGGER ${CAPTURE_TRIGGERS.del} AFTER DELETE ON ${quoted(rel)} REFERENCING OLD TABLE AS gbrain_old FOR EACH STATEMENT EXECUTE FUNCTION ${CAPTURE_FUNCTION}()`,
-  `CREATE TRIGGER ${CAPTURE_TRIGGERS.trunc} AFTER TRUNCATE ON ${quoted(rel)} FOR EACH STATEMENT EXECUTE FUNCTION ${CAPTURE_FUNCTION}()`,
-  // ALWAYS: a session in replica mode (session_replication_role) is captured too.
-  ...Object.values(CAPTURE_TRIGGERS).map((t) => `ALTER TABLE ${quoted(rel)} ENABLE ALWAYS TRIGGER ${t}`),
-];
+const createTriggers = (rel: string, replace = false): string[] => {
+  const verb = replace ? 'CREATE OR REPLACE TRIGGER' : 'CREATE TRIGGER';
+  return [
+    `${verb} ${CAPTURE_TRIGGERS.ins} AFTER INSERT ON ${quoted(rel)} REFERENCING NEW TABLE AS gbrain_new FOR EACH STATEMENT EXECUTE FUNCTION ${CAPTURE_FUNCTION}()`,
+    `${verb} ${CAPTURE_TRIGGERS.upd} AFTER UPDATE ON ${quoted(rel)} REFERENCING OLD TABLE AS gbrain_old NEW TABLE AS gbrain_new FOR EACH STATEMENT EXECUTE FUNCTION ${CAPTURE_FUNCTION}()`,
+    `${verb} ${CAPTURE_TRIGGERS.del} AFTER DELETE ON ${quoted(rel)} REFERENCING OLD TABLE AS gbrain_old FOR EACH STATEMENT EXECUTE FUNCTION ${CAPTURE_FUNCTION}()`,
+    `${verb} ${CAPTURE_TRIGGERS.trunc} AFTER TRUNCATE ON ${quoted(rel)} FOR EACH STATEMENT EXECUTE FUNCTION ${CAPTURE_FUNCTION}()`,
+    // ALWAYS: a session in replica mode (session_replication_role) is captured too.
+    ...Object.values(CAPTURE_TRIGGERS).map((t) => `ALTER TABLE ${quoted(rel)} ENABLE ALWAYS TRIGGER ${t}`),
+  ];
+};
 const dropTriggers = (rel: string): string[] => Object.values(CAPTURE_TRIGGERS).map((t) => `DROP TRIGGER IF EXISTS ${t} ON ${quoted(rel)}`);
 
 /** The capture's own function in the brain's schema: its name, no arguments, and the capture's body (only it counts captures in gbrain.shadow_capture_n). */
@@ -233,17 +272,66 @@ const WORKING_SQL = `SELECT c.relname::text AS name, count(*)::int AS n FROM pg_
   GROUP BY 1`;
 
 export function captureManifestPath(dir: string): string { return join(dir, 'capture-hooks.json'); }
-export interface CaptureManifest { version: 1; state: 'installing' | 'installed' | 'removing'; at: string; relations: string[] }
+export interface CaptureManifest { version: 1; state: 'installing' | 'installed' | 'removing'; at: string; relations: string[]; attempt?: string }
 export function readCaptureManifest(dir: string): CaptureManifest | null {
   // silent-read-ok: a missing or torn manifest only means no install was recorded; removal reads the catalog itself.
   try { const m = JSON.parse(readFileSync(captureManifestPath(dir), 'utf8')) as CaptureManifest; return m?.version === 1 ? m : null; } catch { return null; }
 }
-function writeManifest(dir: string, m: CaptureManifest): void {
+function writeManifestUnlocked(dir: string, m: CaptureManifest): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = captureManifestPath(dir);
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(m) + '\n', { mode: 0o600 });
-  renameSync(tmp, path);
+  const tmp = `${path}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify(m) + '\n', { mode: 0o600 });
+    renameSync(tmp, path);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
+}
+function tryTakeManifestLock(target: string, createDir: boolean): ReturnType<typeof takeLifecycleLock> | 'missing' {
+  try {
+    return takeLifecycleLock(target, 'capture-manifest');
+  } catch (err) {
+    if (!createDir && (err as NodeJS.ErrnoException)?.code === 'ENOENT') return 'missing';
+    throw err;
+  }
+}
+function withManifestLock<T>(dir: string, fn: () => T, opts: { createDir: true }): T;
+function withManifestLock<T>(dir: string, fn: () => T, opts?: { createDir?: false }): T | undefined;
+function withManifestLock<T>(dir: string, fn: () => T, opts: { createDir?: boolean } = {}): T | undefined {
+  if (opts.createDir) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  else if (!existsSync(dir)) return undefined;
+  const target = captureManifestPath(dir);
+  const deadline = Date.now() + MANIFEST_LOCK_TIMEOUT_MS;
+  while (true) {
+    const lock = tryTakeManifestLock(target, opts.createDir === true);
+    if (lock === 'missing') return undefined;
+    if (lock.ok) {
+      try {
+        if (!opts.createDir && !existsSync(dir)) return undefined;
+        return fn();
+      } finally {
+        lock.release();
+      }
+    }
+    if (Date.now() >= deadline) throw new CaptureUnavailable('capture manifest lock busy');
+    pauseSync(10 + Math.floor(Math.random() * 20));
+  }
+}
+function assertManifestOwnership(dir: string, expectedState: CaptureManifest['state'], attempt: string, message: string): void {
+  const cur = readCaptureManifest(dir);
+  if (cur?.state !== expectedState || cur.attempt !== attempt) throw new CaptureUnavailable(message);
+}
+function updateManifestIfOwned(dir: string, expectedState: CaptureManifest['state'], attempt: string, update: () => void): boolean {
+  const pre = readCaptureManifest(dir);
+  if (pre?.state !== expectedState || pre.attempt !== attempt) return false;
+  return withManifestLock(dir, () => {
+    const cur = readCaptureManifest(dir);
+    if (cur?.state !== expectedState || cur.attempt !== attempt) return false;
+    update();
+    return true;
+  }) === true;
 }
 
 async function presentRelations(engine: BrainEngine): Promise<string[]> {
@@ -326,51 +414,94 @@ async function closeCaptureTables(tx: BrainEngine): Promise<void> {
  * (a role that may not create a trigger or a table, a busy table, an old server) rolls everything back and throws: nothing is left.
  */
 export async function installCaptureHooks(engine: BrainEngine, dir: string, o: { now?: () => Date } = {}): Promise<string[]> {
-  const [{ v }] = await engine.executeRaw<{ v: string }>(`SELECT current_setting('server_version_num') AS v`) as [{ v: string }];
-  if (Number(v) < CAPTURE_MIN_SERVER) throw new CaptureUnavailable(`server ${v} is older than PostgreSQL 13`);
-  const relations = await presentRelations(engine);
+  const serverVersion = await serverVersionNum(engine);
+  if (!(serverVersion >= CAPTURE_MIN_SERVER)) throw new CaptureUnavailable(`server ${Number.isFinite(serverVersion) ? serverVersion : 'unknown'} is older than PostgreSQL 13`);
+  const relations = sortByRelationLockOrder(await presentRelations(engine), (r) => r);
   if (!relations.includes('pages')) throw new CaptureUnavailable('no pages table');
-  const prior = readCaptureManifest(dir);
-  writeManifest(dir, { version: 1, state: 'installing', at: (o.now?.() ?? new Date()).toISOString(), relations });
+  const attempt = randomUUID();
+  const prior = withManifestLock(dir, () => {
+    const existing = readCaptureManifest(dir);
+    writeManifestUnlocked(dir, { version: 1, state: 'installing', at: (o.now?.() ?? new Date()).toISOString(), relations, attempt });
+    return existing;
+  }, { createDir: true });
   let committed = false;
   try {
-    await engine.transaction(async (tx) => {
+    const replaceOk = serverVersion >= 140000;
+    await retryCaptureOnDeadlock(() => engine.transaction(async (tx) => {
       await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
       await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
+      assertManifestOwnership(dir, 'installing', attempt, 'capture install superseded');
       const foreign = await foreignTables(tx);
       if (foreign.length) throw new CaptureUnavailable(`a table named ${foreign.join(', ')} is here and is not the capture's own`);
       if (await foreignNamed(tx)) throw new CaptureUnavailable(`a trigger or function named like the capture's is here and is not the capture's own`);
       if (!(await tablesPresent(tx))) await tx.executeRaw(CAPTURE_TABLES_SQL); // present tables are left alone: CREATE INDEX and ENABLE ROW LEVEL SECURITY lock them against every writer
       await closeCaptureTables(tx); // also on present tables: a REVOKE takes no lock on the table
       await tx.executeRaw(captureFunctionSql(await schemaOf(tx)));
-      for (const rel of relations) for (const sql of [...dropTriggers(rel), ...createTriggers(rel)]) await tx.executeRaw(sql);
+      for (const rel of relations) {
+        const stmts = replaceOk ? createTriggers(rel, true) : [...dropTriggers(rel), ...createTriggers(rel, false)];
+        for (const sql of stmts) await tx.executeRaw(sql);
+      }
       for (const sql of NEW_GENERATION) await tx.executeRaw(sql);
-    });
+      assertManifestOwnership(dir, 'installing', attempt, 'capture install superseded');
+    }));
     committed = true;
   } finally {
-    if (!committed) { if (prior) writeManifest(dir, prior); else rmSync(captureManifestPath(dir), { force: true }); }
+    if (!committed) {
+      updateManifestIfOwned(dir, 'installing', attempt, () => {
+        if (prior) writeManifestUnlocked(dir, prior);
+        else rmSync(captureManifestPath(dir), { force: true });
+      });
+    }
   }
-  writeManifest(dir, { version: 1, state: 'installed', at: (o.now?.() ?? new Date()).toISOString(), relations });
+  const finalized = updateManifestIfOwned(dir, 'installing', attempt, () => {
+    writeManifestUnlocked(dir, { version: 1, state: 'installed', at: (o.now?.() ?? new Date()).toISOString(), relations, attempt });
+  });
+  if (!finalized) throw new CaptureUnavailable('capture install superseded');
   return relations;
 }
 
 /** Drops the capture's own triggers (whatever the manifest says) and function, and the three tables and the sequence (only those that carry the capture's own comment), all in the brain's schema, then the manifest. Idempotent. */
 export async function removeCaptureHooks(engine: BrainEngine, dir: string): Promise<number> {
-  const prior = readCaptureManifest(dir);
-  if (existsSync(captureManifestPath(dir))) writeManifest(dir, { version: 1, state: 'removing', at: new Date().toISOString(), relations: prior?.relations ?? [] });
-  const removed = await engine.transaction(async (tx) => {
-    await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
-    await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
-    // Only the brain schema's own capture objects, schema-qualified: another schema on the search path, and an application's trigger or function of the same name, stay.
-    const schema = quotedSchema(await schemaOf(tx));
-    const ours = await tx.executeRaw<{ rel: string; name: string }>(OUR_TRIGGERS_SQL, [Object.values(CAPTURE_TRIGGERS)]);
-    for (const t of ours) await tx.executeRaw(`DROP TRIGGER ${quoted(t.name)} ON ${schema}.${quoted(t.rel)}`);
-    if ((await tx.executeRaw(OUR_FUNCTION_SQL)).length) await tx.executeRaw(`DROP FUNCTION ${schema}.${CAPTURE_FUNCTION}()`);
-    const foreign = new Set(await foreignTables(tx)); // a table of the same name that is not the capture's own stays
-    for (const t of CAPTURE_OBJECTS) if (!foreign.has(t)) await tx.executeRaw(`DROP ${t === CAPTURE_LOST ? 'SEQUENCE' : 'TABLE'} IF EXISTS ${schema}.${quoted(t)}`);
-    return ours.length;
+  const attempt = randomUUID();
+  const hadManifest = withManifestLock(dir, () => {
+    const exists = existsSync(captureManifestPath(dir));
+    const existing = readCaptureManifest(dir);
+    writeManifestUnlocked(dir, { version: 1, state: 'removing', at: new Date().toISOString(), relations: existing?.relations ?? [], attempt });
+    return exists;
+  }, { createDir: true });
+  let committed = false;
+  let removed = 0;
+  try {
+    removed = await retryCaptureOnDeadlock(() => engine.transaction(async (tx) => {
+      await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
+      await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
+      assertManifestOwnership(dir, 'removing', attempt, 'capture removal superseded');
+      // Only the brain schema's own capture objects, schema-qualified: another schema on the search path, and an application's trigger or function of the same name, stay.
+      const schema = quotedSchema(await schemaOf(tx));
+      const ours = sortByRelationLockOrder(
+        await tx.executeRaw<{ rel: string; name: string }>(OUR_TRIGGERS_SQL, [Object.values(CAPTURE_TRIGGERS)]),
+        (t) => t.rel,
+        (t) => t.name,
+      );
+      for (const t of ours) await tx.executeRaw(`DROP TRIGGER ${quoted(t.name)} ON ${schema}.${quoted(t.rel)}`);
+      if ((await tx.executeRaw(OUR_FUNCTION_SQL)).length) await tx.executeRaw(`DROP FUNCTION ${schema}.${CAPTURE_FUNCTION}()`);
+      const foreign = new Set(await foreignTables(tx)); // a table of the same name that is not the capture's own stays
+      for (const t of CAPTURE_OBJECTS) if (!foreign.has(t)) await tx.executeRaw(`DROP ${t === CAPTURE_LOST ? 'SEQUENCE' : 'TABLE'} IF EXISTS ${schema}.${quoted(t)}`);
+      assertManifestOwnership(dir, 'removing', attempt, 'capture removal superseded');
+      return ours.length;
+    }));
+    committed = true;
+  } finally {
+    if (!committed && !hadManifest) {
+      updateManifestIfOwned(dir, 'removing', attempt, () => {
+        rmSync(captureManifestPath(dir), { force: true });
+      });
+    }
+  }
+  const cleared = updateManifestIfOwned(dir, 'removing', attempt, () => {
+    rmSync(captureManifestPath(dir), { force: true });
   });
-  rmSync(captureManifestPath(dir), { force: true });
+  if (!cleared) throw new CaptureUnavailable('capture removal superseded');
   return removed;
 }
 
@@ -393,20 +524,38 @@ export async function renewCaptureMarker(engine: BrainEngine): Promise<boolean> 
  * that also starts a new generation, so no sample whose window crossed the repair is compared. A lost marker alone (crash recovery) only
  * starts a new generation (renewCaptureMarker). Side tables that exist are not touched (their locks would stall every writer). Acts only while the manifest says `installed`.
  */
+class EnsureSuperseded extends Error {}
+
 export async function ensureCaptureHooks(engine: BrainEngine, dir: string): Promise<boolean> {
-  if (readCaptureManifest(dir)?.state !== 'installed') return false;
+  const expected = readCaptureManifest(dir);
+  if (expected?.state !== 'installed') return false;
   if (await triggersIntact(engine)) return (await marked(engine)) ? false : renewCaptureMarker(engine);
-  return engine.transaction(async (tx) => {
-    await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
-    await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
-    if (readCaptureManifest(dir)?.state !== 'installed') return false;
-    const relations = (await tx.executeRaw<{ name: string }>(PRESENT_SQL, [[...CAPTURED_RELATIONS]])).map((r) => r.name);
-    if ((await foreignTables(tx)).length || (await foreignNamed(tx))) return false;
-    if (!(await tablesPresent(tx))) await tx.executeRaw(CAPTURE_TABLES_SQL);
-    await closeCaptureTables(tx);
-    await tx.executeRaw(captureFunctionSql(await schemaOf(tx)));
-    for (const rel of relations) for (const sql of [...dropTriggers(rel), ...createTriggers(rel)]) await tx.executeRaw(sql);
-    for (const sql of NEW_GENERATION) await tx.executeRaw(sql);
-    return true;
-  });
+  try {
+    return await retryCaptureOnDeadlock(() => engine.transaction(async (tx) => {
+      await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
+      await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
+      const cur = readCaptureManifest(dir);
+      if (cur?.state !== 'installed' || cur.attempt !== expected.attempt) return false;
+      const relations = sortByRelationLockOrder(
+        (await tx.executeRaw<{ name: string }>(PRESENT_SQL, [[...CAPTURED_RELATIONS]])).map((r) => r.name),
+        (r) => r,
+      );
+      if ((await foreignTables(tx)).length || (await foreignNamed(tx))) return false;
+      if (!(await tablesPresent(tx))) await tx.executeRaw(CAPTURE_TABLES_SQL);
+      await closeCaptureTables(tx);
+      await tx.executeRaw(captureFunctionSql(await schemaOf(tx)));
+      const replaceOk = (await serverVersionNum(tx)) >= 140000;
+      for (const rel of relations) {
+        const stmts = replaceOk ? createTriggers(rel, true) : [...dropTriggers(rel), ...createTriggers(rel, false)];
+        for (const sql of stmts) await tx.executeRaw(sql);
+      }
+      for (const sql of NEW_GENERATION) await tx.executeRaw(sql);
+      const after = readCaptureManifest(dir);
+      if (after?.state !== 'installed' || after.attempt !== expected.attempt) throw new EnsureSuperseded();
+      return true;
+    }));
+  } catch (err) {
+    if (err instanceof EnsureSuperseded) return false;
+    throw err;
+  }
 }

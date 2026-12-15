@@ -521,4 +521,145 @@ const TRIGGER_NAMES = Object.values(CAPTURE_TRIGGERS);
       await e.executeRaw(`DROP ROLE IF EXISTS ${role}`).catch(() => undefined);
     }
   }, 120_000);
+
+  test('#11827: removeCaptureHooks locks sources before pages and installCaptureHooks uses ShareRowExclusiveLock so concurrent sources->pages readers never deadlock', async () => {
+    const e = clone!.engine;
+    await closeCaptureReaders();
+    const d = dir();
+    await e.executeRaw(`INSERT INTO pages (source_id, slug, type, title, compiled_truth) VALUES ('default', 'notes/capture-lock-order', 'note', 'lock', 'lock') ON CONFLICT (source_id, slug) DO NOTHING`);
+    await installCaptureHooks(e, d);
+    const other = postgres(urlOf(e), { max: 1, onnotice: () => undefined });
+    const finishRead = Promise.withResolvers<void>();
+    const proceedPages = Promise.withResolvers<void>();
+    let installReader: Promise<number> | undefined;
+    let reader: Promise<number> | undefined;
+    try {
+      // Part 1: reinstall while a concurrent reader holds AccessShareLock on sources -> PG14+ CREATE OR REPLACE TRIGGER takes ShareRowExclusiveLock (no reader block).
+      const gotRead = Promise.withResolvers<void>();
+      installReader = other.begin(async (t) => {
+        await t.unsafe('SELECT id FROM sources LIMIT 1');
+        gotRead.resolve();
+        await finishRead.promise;
+        return (await t.unsafe('SELECT id FROM pages LIMIT 1')).length;
+      });
+      await gotRead.promise;
+      await installCaptureHooks(e, d);
+      finishRead.resolve();
+      expect(await installReader).toBe(1);
+
+      // Part 2: removeCaptureHooks against a concurrent page_projection_jobs -> sources -> pages reader queues on page_projection_jobs first, and against a sources -> pages reader queues on sources first (zero 40P01 deadlock).
+      const gotProj = Promise.withResolvers<void>();
+      const proceedFromProj = Promise.withResolvers<void>();
+      const projReader = other.begin(async (t) => {
+        await t.unsafe('SELECT slug FROM page_projection_jobs LIMIT 1');
+        gotProj.resolve();
+        await proceedFromProj.promise;
+        await t.unsafe('SELECT id FROM sources LIMIT 1');
+        return (await t.unsafe('SELECT id FROM pages LIMIT 1')).length;
+      });
+      try {
+        await gotProj.promise;
+        const removingProj = removeCaptureHooks(e, d);
+        let queuedOnProj = false;
+        const projDeadline = Date.now() + 5_000;
+        while (Date.now() < projDeadline) {
+          const waits = await e.executeRaw<{ n: number }>(
+            `SELECT 1 AS n FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+             WHERE l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+               AND c.relname = 'page_projection_jobs' AND l.mode = 'AccessExclusiveLock' AND NOT l.granted LIMIT 1`,
+          );
+          if (waits.length > 0) { queuedOnProj = true; break; }
+          await sleep(10);
+        }
+        proceedFromProj.resolve();
+        const [removedProj, projRows] = await Promise.all([removingProj, projReader]);
+        expect(queuedOnProj).toBe(true);
+        expect(removedProj).toBeGreaterThan(0);
+        expect(projRows).toBe(1);
+        expect(await triggerCount(e)).toBe(0);
+      } finally {
+        proceedFromProj.resolve();
+        await projReader.catch(() => undefined);
+      }
+      await installCaptureHooks(e, d);
+
+      // Part 3: removeCaptureHooks against a concurrent sources -> pages reader queues AccessExclusiveLock on sources first (no 40P01 deadlock).
+      const gotSources = Promise.withResolvers<void>();
+      reader = other.begin(async (t) => {
+        await t.unsafe('SELECT id FROM sources LIMIT 1');
+        gotSources.resolve();
+        await proceedPages.promise;
+        const rows = await t.unsafe('SELECT id FROM pages LIMIT 1 FOR KEY SHARE');
+        return rows.length;
+      });
+      await gotSources.promise;
+      const removing = removeCaptureHooks(e, d);
+      let queuedOnSources = false;
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        const waits = await e.executeRaw<{ n: number }>(
+          `SELECT 1 AS n FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+           WHERE l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+             AND c.relname = 'sources' AND l.mode = 'AccessExclusiveLock' AND NOT l.granted LIMIT 1`,
+        );
+        if (waits.length > 0) { queuedOnSources = true; break; }
+        await sleep(10);
+      }
+      proceedPages.resolve();
+      const [removed, readRows] = await Promise.all([removing, reader]);
+      expect(queuedOnSources).toBe(true);
+      expect(removed).toBeGreaterThan(0);
+      expect(readRows).toBe(1);
+      expect(await triggerCount(e)).toBe(0);
+    } finally {
+      finishRead.resolve();
+      proceedPages.resolve();
+      await installReader?.catch(() => undefined);
+      await reader?.catch(() => undefined);
+      await other.end({ timeout: 5 });
+      await removeCaptureHooks(e, d).catch(() => undefined);
+      await e.executeRaw(`DELETE FROM pages WHERE source_id = 'default' AND slug = 'notes/capture-lock-order'`).catch(() => undefined);
+    }
+  }, 120_000);
+
+  test('#11827: 20-iteration live Postgres concurrency stress keeps capture triggers and manifest consistent without 40P01 escapes', async () => {
+    const e = clone!.engine;
+    await closeCaptureReaders();
+    const d = dir();
+    await e.executeRaw(`INSERT INTO pages (source_id, slug, type, title, compiled_truth) VALUES ('default', 'notes/capture-stress', 'note', 'stress', 'stress') ON CONFLICT (source_id, slug) DO NOTHING`);
+    const other = postgres(urlOf(e), { max: 2, onnotice: () => undefined });
+    try {
+      const { readdirSync } = await import('node:fs');
+      const { readCaptureManifest, ensureCaptureHooks } = await import('../../src/shadow/capture-hooks.ts');
+      for (let iter = 0; iter < 20; iter++) {
+        const reader = other.begin(async (t) => {
+          await t.unsafe('SELECT id FROM sources LIMIT 1');
+          await t.unsafe('SELECT id FROM pages LIMIT 1');
+        });
+        const settled = await Promise.allSettled([
+          installCaptureHooks(e, d),
+          removeCaptureHooks(e, d),
+          ensureCaptureHooks(e, d),
+          reader,
+        ]);
+        for (const r of settled) {
+          if (r.status === 'rejected') {
+            expect((r.reason as { code?: string })?.code).toBe('capture_unavailable');
+          }
+        }
+        const triggers = await triggerCount(e);
+        const manifest = readCaptureManifest(d);
+        if (triggers > 0) {
+          expect(manifest?.state).toBe('installed');
+        } else {
+          expect(manifest).toBeNull();
+        }
+        expect(readdirSync(d).filter((f) => f !== 'capture-hooks.json')).toEqual([]);
+      }
+    } finally {
+      await other.end({ timeout: 5 });
+      await removeCaptureHooks(e, d).catch(() => undefined);
+      await e.executeRaw(`DELETE FROM pages WHERE source_id = 'default' AND slug = 'notes/capture-stress'`).catch(() => undefined);
+    }
+  }, 180_000);
 });
