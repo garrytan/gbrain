@@ -10,13 +10,16 @@ import {
   computeQuantile,
   formatPredictedWeight,
   imbalanceRatio,
+  isLargePageMemoryUnitFile,
   loadWeights,
   MEMORY_HEAVY_UNIT_FILES,
   partition,
   predictedWeight,
+  UNIT_SHARD_BUDGET_MS,
   UNIT_SHARDS,
   UNIT_SHARDS_PER_JOB,
   unitShards,
+  unitSpreadOpts,
   WeightsLoadError,
   type WeightMap,
 } from "../../scripts/sharding.ts";
@@ -285,6 +288,66 @@ describe("partition — spread", () => {
       const pairFiles = shards.slice(r * UNIT_SHARDS_PER_JOB, (r + 1) * UNIT_SHARDS_PER_JOB).flat();
       const heavyInRunner = pairFiles.filter((f) => heavySet.has(f));
       expect(heavyInRunner.length).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it("spreads both MEMORY_HEAVY_UNIT_FILES and all test/large-pages/* files across runner pairs under +1/+5 file perturbations without exceeding shard budget", () => {
+    const heavySet = new Set(MEMORY_HEAVY_UNIT_FILES);
+    for (const required of [
+      "test/concept-rebuild-holds-managed-9653.test.ts",
+      "test/concept-rebuild-holds-unmanaged-9653.test.ts",
+      "test/concept-rebuild-purge-9653.test.ts",
+      "test/concept-rebuild-races-9653.test.ts",
+      "test/folder-holding-page-gst2492.test.ts",
+      "test/large-pages-ingress-matrix.slow.test.ts",
+      "test/large-pages/segmented-retained-blocks.test.ts",
+      "test/large-pages/segmented-withdrawn-fence-delete.test.ts",
+    ]) {
+      expect(heavySet.has(required)).toBe(true);
+    }
+    const runners = Math.ceil(UNIT_SHARDS / UNIT_SHARDS_PER_JOB);
+    expect(heavySet.size).toBeLessThanOrEqual(runners);
+
+    const syntheticLargePages = Array.from({ length: 180 }, (_, i) => "test/large-pages/suite-" + String(i).padStart(3, "0") + ".test.ts");
+    const baseCorpus = Array.from(new Set([
+      "test/openclaw-skill-plugin.test.ts",
+      ...MEMORY_HEAVY_UNIT_FILES,
+      ...syntheticLargePages,
+      ...Array.from({ length: 400 }, (_, i) => "test/unit-" + String(i).padStart(3, "0") + ".test.ts"),
+    ]));
+    const realisticWeights: WeightMap = new Map([
+      ["test/openclaw-skill-plugin.test.ts", 525_000],
+      ["test/export-surface-normalization.test.ts", 160_000],
+      ["test/folder-holding-page-gst2492.test.ts", 86_000],
+      ["test/concept-rebuild-holds-managed-9653.test.ts", 45_000],
+      ["test/concept-rebuild-holds-unmanaged-9653.test.ts", 44_000],
+      ["test/concept-rebuild-races-9653.test.ts", 35_000],
+      ["test/concept-rebuild-purge-9653.test.ts", 18_000],
+      ...syntheticLargePages.map((f, i): [string, number] => [f, 3_000 + ((i * 7919) % 45_000)]),
+      ...Array.from({ length: 400 }, (_, i): [string, number] => ["test/unit-" + String(i).padStart(3, "0") + ".test.ts", 15_000 + ((i * 3571) % 30_000)]),
+    ]);
+
+    for (const extra of [
+      [],
+      ["test/source-resolver-default-tombstone-11856.test.ts"],
+      ["test/large-pages/added-1.test.ts", "test/large-pages/added-2.test.ts", "test/large-pages/added-3.test.ts", "test/large-pages/added-4.test.ts", "test/large-pages/added-5.test.ts"],
+    ]) {
+      const corpus = [...baseCorpus, ...extra].sort();
+      const shards = partition(corpus, realisticWeights, UNIT_SHARDS, { spread: unitSpreadOpts(corpus) });
+      const flat = shards.flat();
+      expect(flat.length).toBe(corpus.length);
+      expect(new Set(flat).size).toBe(corpus.length);
+      expect([...flat].sort()).toEqual(corpus);
+
+      const totalLargePages = corpus.filter(isLargePageMemoryUnitFile).length;
+      const lpShare = Math.ceil(totalLargePages / runners);
+      for (let r = 0; r < runners; r++) {
+        const pair = shards.slice(r * UNIT_SHARDS_PER_JOB, (r + 1) * UNIT_SHARDS_PER_JOB).flat();
+        expect(pair.filter((f) => heavySet.has(f)).length).toBeLessThanOrEqual(1);
+        expect(pair.filter(isLargePageMemoryUnitFile).length).toBeLessThanOrEqual(lpShare);
+      }
+      const maxMs = Math.max(...shards.map((s) => predictedWeight(s, realisticWeights).totalMs));
+      expect(maxMs).toBeLessThanOrEqual(UNIT_SHARD_BUDGET_MS);
     }
   });
 });

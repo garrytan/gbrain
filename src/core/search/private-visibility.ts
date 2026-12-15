@@ -22,6 +22,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
+import { engineKey } from '../engine-key.ts';
 import { embeddedKey, embeddedKeyInScope, engineScopeStore, unscopedWithOpenEmbeddedEngines } from '../engine-scope-store.ts';
 import { noteSchemaVersion, schemaVersionSeen } from '../migrate-pending.ts';
 import { requestConfigRows } from '../config-snapshot.ts';
@@ -879,8 +880,41 @@ export function privacyAliasSql(alias: string): string {
  * private: the aliases are honored unless a brain turned them off and no brain in
  * the process keeps them on. Unset means on.
  */
-const honorAliasEngines = new Set<BrainEngine>();
-const aliasOptOutEngines = new Set<BrainEngine>();
+const honorAliasEngines = new Set<object>();
+const aliasOptOutEngines = new Set<object>();
+
+interface EnginePolicyCacheEntry { at?: number; expose?: boolean; unregister?: () => void; disconnectEpoch?: number }
+
+const policyCacheEntry = (key: object): EnginePolicyCacheEntry => {
+  let entry = cache.get(key);
+  if (!entry) cache.set(key, entry = {});
+  return entry;
+};
+
+function evictPolicyEngine(key: object): void {
+  honorAliasEngines.delete(key); aliasOptOutEngines.delete(key); exposeEngines.delete(key); strictEngines.delete(key);
+  const entry = cache.get(key);
+  if (!entry) return;
+  entry.at = undefined; entry.expose = undefined;
+  const unregister = entry.unregister; entry.unregister = undefined;
+  unregister?.();
+}
+
+function watchPolicyEngine(key: object): number {
+  const entry = policyCacheEntry(key);
+  const epoch = entry.disconnectEpoch ?? 0;
+  if (entry.unregister) return epoch;
+  const lifecycle = key as { registerBeforeDisconnect?: (stop: () => Promise<void>) => () => void };
+  let unregister: (() => void) | undefined;
+  unregister = lifecycle.registerBeforeDisconnect?.(async () => {
+    const current = policyCacheEntry(key);
+    current.disconnectEpoch = (current.disconnectEpoch ?? 0) + 1;
+    evictPolicyEngine(key);
+    unregister?.();
+  });
+  if (unregister) entry.unregister = unregister;
+  return epoch;
+}
 /**
  * An engine opened from settings keeps its own policy here instead (keyed by engineKey, so it goes with the engine and a
  * per-call engine is never retained): inside its scope its own setting decides, and it never sways the process sets.
@@ -908,28 +942,31 @@ export async function readHonorAliases(
   engine: BrainEngine,
   opts?: { onError?: 'throw' | 'fail_closed'; timeoutMs?: number },
 ): Promise<boolean> {
+  const embedded = embeddedKey(engine);
+  const key = embedded ? null : engineKey(engine);
+  const epoch = key ? watchPolicyEngine(key) : 0;
   try {
     const raw = opts?.timeoutMs !== undefined
       ? await engine.getConfig(HONOR_ALIASES_KEY, { timeoutMs: opts.timeoutMs })
       : await engine.getConfig(HONOR_ALIASES_KEY);
     const optOut = ALIAS_OPT_OUT_VALUES.includes(raw?.trim().toLowerCase() ?? '');
-    const embedded = embeddedKey(engine);
     if (embedded) {
       embeddedPolicyOf(embedded).honorAliases = !optOut;
       return !optOut;
     }
-    (optOut ? aliasOptOutEngines : honorAliasEngines).add(engine);
-    (optOut ? honorAliasEngines : aliasOptOutEngines).delete(engine);
+    if ((cache.get(key!)?.disconnectEpoch ?? 0) !== epoch) return !optOut;
+    (optOut ? aliasOptOutEngines : honorAliasEngines).add(key!);
+    (optOut ? honorAliasEngines : aliasOptOutEngines).delete(key!);
     return !optOut;
   } catch (error) {
     if (opts?.onError !== 'fail_closed') throw error;
-    const embedded = embeddedKey(engine);
     if (embedded) {
       embeddedPolicyOf(embedded).honorAliases = true;
       return true;
     }
-    aliasOptOutEngines.delete(engine);
-    honorAliasEngines.add(engine);
+    if ((cache.get(key!)?.disconnectEpoch ?? 0) !== epoch) return true;
+    aliasOptOutEngines.delete(key!);
+    honorAliasEngines.add(key!);
     return true;
   }
 }
@@ -1251,9 +1288,9 @@ export async function findPrivateOnlySlugs(
 }
 
 const CACHE_TTL_MS = 30_000;
-let cache = new WeakMap<BrainEngine, { at: number; expose: boolean }>();
-const exposeEngines = new Set<BrainEngine>();
-const strictEngines = new Set<BrainEngine>();
+let cache = new WeakMap<object, EnginePolicyCacheEntry>();
+const exposeEngines = new Set<object>();
+const strictEngines = new Set<object>();
 
 /** GBRA-218: set once a page names readers or a member exists (sticky; a trigger and `gbrain access` write it). */
 export const ACCESS_RESTRICTIONS_KEY = 'access.restrictions_present';
@@ -1280,6 +1317,9 @@ export function __aliasPolicyEngineCountForTests(): number {
 
 /** Test helper: drop the per-engine config cache. */
 export function __resetPrivateVisibilityCacheForTests(): void {
+  for (const key of new Set([...honorAliasEngines, ...aliasOptOutEngines, ...exposeEngines, ...strictEngines])) {
+    cache.get(key)?.unregister?.();
+  }
   cache = new WeakMap();
   embeddedPolicy = new WeakMap();
   honorAliasEngines.clear();
@@ -1310,8 +1350,11 @@ function processPrivacyRelaxed(): boolean {
  */
 export async function remotePrivacyRelaxed(engine: BrainEngine): Promise<boolean> {
   if (process.env.GBRAIN_REMOTE_PRIVATE_PAGES === '1') return true; // incident escape hatch
-  const hit = cache.get(engine);
-  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.expose;
+  const key = engineKey(engine);
+  const hit = cache.get(key);
+  if (hit?.at !== undefined && hit.expose !== undefined && Date.now() - hit.at < CACHE_TTL_MS) return hit.expose;
+  const embedded = embeddedKey(engine);
+  const epoch = embedded ? 0 : watchPolicyEngine(key);
   let expose: boolean;
   try {
     const v = await engine.getConfig(REMOTE_PRIVATE_PAGES_KEY);
@@ -1319,15 +1362,21 @@ export async function remotePrivacyRelaxed(engine: BrainEngine): Promise<boolean
   } catch {
     expose = false; // config unreadable → enforce (fail-closed)
   }
+  if (!embedded && (cache.get(key)?.disconnectEpoch ?? 0) !== epoch) return expose;
   await readHonorAliases(engine, { onError: 'fail_closed' });
-  cache.set(engine, { at: Date.now(), expose });
-  const embedded = embeddedKey(engine);
   if (embedded) {
+    const entry = policyCacheEntry(key);
+    entry.at = Date.now();
+    entry.expose = expose;
     embeddedPolicyOf(embedded).expose = expose;
     return expose;
   }
-  (expose ? exposeEngines : strictEngines).add(engine);
-  (expose ? strictEngines : exposeEngines).delete(engine);
+  if ((cache.get(key)?.disconnectEpoch ?? 0) !== epoch) return expose;
+  const entry = policyCacheEntry(key);
+  entry.at = Date.now();
+  entry.expose = expose;
+  (expose ? exposeEngines : strictEngines).add(key);
+  (expose ? strictEngines : exposeEngines).delete(key);
   return expose;
 }
 

@@ -8,8 +8,9 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import postgres from '#postgres';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { __setGenerateTextTransportForTests, chat, resetGateway } from '../../src/core/ai/gateway.ts';
+import { createEngine } from '../../src/core/engine-factory.ts';
 import { openEngine, withEngineScope, type EngineSettings } from '../../src/core/engine-open.ts';
-import { __aliasPolicyEngineCountForTests, readHonorAliases, remotePrivacyRelaxed } from '../../src/core/search/private-visibility.ts';
+import { __aliasPolicyEngineCountForTests, readHonorAliases, remotePrivacyRelaxed, resolveExcludePrivatePages } from '../../src/core/search/private-visibility.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { waitFor } from '../helpers/wait-for.ts';
 
@@ -76,4 +77,23 @@ describeE2E('embedded engine on Postgres (B3a)', () => {
     }
     expect(__aliasPolicyEngineCountForTests()).toBe(before);
   }, 600_000);
+
+  test('non-embedded PostgresEngine transactions share one policy entry and disconnect evicts it', async () => {
+    const before = __aliasPolicyEngineCountForTests();
+    const engine = await createEngine({ engine: 'postgres', database_url: url });
+    await engine.connect({ engine: 'postgres', database_url: url });
+    try {
+      await engine.transaction(async tx => {
+        await readHonorAliases(tx);
+      });
+      await engine.transaction(async tx => {
+        await readHonorAliases(tx);
+      });
+      expect(await resolveExcludePrivatePages(engine, true)).toBe(true);
+      expect(__aliasPolicyEngineCountForTests()).toBe(before + 2);
+    } finally {
+      await engine.disconnect();
+    }
+    expect(__aliasPolicyEngineCountForTests()).toBe(before);
+  }, 60_000);
 });
