@@ -6,6 +6,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { load as parseYaml } from 'js-yaml';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { GitHubClient } from '../../scripts/lib/gh-issue.ts';
@@ -109,6 +110,16 @@ describe('gate plan', () => {
     expect(plan).toMatchObject({ run: true, diagnostic: true });
     const workflow = readFileSync(join(REPO, '.github/workflows/stress.yml'), 'utf8');
     expect(workflow).not.toMatch(/run:[^\n]*\$\{\{\s*inputs\./);
+  });
+
+  test('Stress plan uses treeless partial clone with fetch-depth 0 on primary and retry checkouts', () => {
+    type Wf = { jobs: { plan: { steps: Array<{ uses?: string; with?: Record<string, unknown> }> } } };
+    const parsed = parseYaml(readFileSync(join(REPO, '.github/workflows/stress.yml'), 'utf8')) as Wf;
+    const checkouts = parsed.jobs.plan.steps.filter(s => s.uses?.startsWith('actions/checkout@'));
+    expect(checkouts.length).toBe(2);
+    for (const s of checkouts) {
+      expect(s.with).toEqual({ 'fetch-depth': 0, filter: 'tree:0' });
+    }
   });
 });
 
