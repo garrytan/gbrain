@@ -98,7 +98,9 @@ const INTERFACE_METHODS: readonly string[] = [
   'readTakeClaim', 'listTakeHorizons', 'listHorizonScanRows', 'readForecastPredictions', 'readPredictionLedgerEvents', 'readLatestTakeGrades', 'readDreamDeferralReceipt', 'listLaterPersistenceRequests', 'listCommittedOutputRequests', 'upsertTakeHorizon', 'deleteTakeHorizon',
   'countPageChunks', 'countEmbeddingHeldPages', 'countPendingProjectionPages', 'probeTargetRows', 'projectionRebuildProgress', 'readProjectionReadiness', 'readProjectionReadinessGeneration', 'readRetirementHop', 'findExactBasenameCandidates', 'readLiveSlugs', 'readPrefixCandidates', 'readPrefixDirs', 'readPrefixTitleMatches', 'findFuzzyEntityCandidates', 'readStoredSlugSpellings', 'readWindowChunk', 'resolveFrozenHits',
   // C1 retrieval-state members, pinned by engine-parity/c1-carry-retrieval-state.test.ts.
-  'readMentionIndexStatus', 'recountMentionIndexStatus', 'countMentionDueSince', 'countIndexDuePagesTyped', 'insertAccessReadLogRows', 'pruneAccessReadLogRows',
+  'insertAccessReadLogRows', 'pruneAccessReadLogRows',
+  // C1 carry row 2c-4: engine-parity/c1-carry-mention-coverage.test.ts and c1-carry-retrieval-state.test.ts.
+  'readMentionIndexStatus', 'countLivePagesInSource', 'countMentionDueSince', 'recountMentionIndexStatus', 'countPagesDueForMentions', 'countPagesDueForMentionsAt', 'writeMentionIndexStatus',
   // Real C1 reads: engine-parity/c1-count-bindings.test.ts and c1-privacy-bindings.test.ts.
   'countBrainLivePages', 'readLabelGuardTiers', 'readLiveAccessTokenScope',
   // C1 carry row 1: engine-parity/c1-carry-fence-row-trust.test.ts.

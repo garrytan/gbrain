@@ -169,6 +169,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   c1_carry_entity_card_rows: ['readEntityCardRows'],
   c1_carry_entity_card_reads: ['countInboundLinks', 'readEntityInboundEdges', 'countWorldFacts'],
   c1_carry_name_variants: ['listNameVariantCandidates', 'listVisibleNameVariantCandidates', 'listNameVariantCardCandidates', 'readVisibleVariantPages'],
+  c1_carry_mention_coverage: ['readMentionIndexStatus', 'countLivePagesInSource', 'countMentionDueSince', 'recountMentionIndexStatus', 'countPagesDueForMentions', 'countPagesDueForMentionsAt', 'writeMentionIndexStatus'],
   // sweep_reads: the maintenance sweep's page reads and its links pass's page refs (engine-sql/sweep-reads.ts)
   sweep_reads: ['listFactsFencePages', 'listSweepStalePages', 'listSweepDeferredPages', 'listPageRefsForSlugs'],
   client_lifetime_direct: ['oauthClientLive', 'setOauthClientTokenTtl', 'readTokenLifetimeClampedClients'],
@@ -232,7 +233,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   entity_anchor_reads: ['listPagesTitledIn'],
   access_diagnostics_direct: ['isAccessStateUnreadable','listAccessMemberRows','readFeedbackStatus'],
   search_telemetry_direct: ['recordSearchTelemetry','readSearchStats'],
-  retrieval_state: ['readMentionIndexStatus','recountMentionIndexStatus','countMentionDueSince','countIndexDuePagesTyped','insertAccessReadLogRows','pruneAccessReadLogRows'],
+  retrieval_state: ['insertAccessReadLogRows','pruneAccessReadLogRows'],
   retrieval_feedback_direct: ['insertRetrievalEvents','readRetrievalEvent','applyRetrievalRatings'],
   oauth_token_count_direct: ['countOauthAccessTokens'],
   withdrawal_claim_direct: ['readFactWithdrawalClaim'],

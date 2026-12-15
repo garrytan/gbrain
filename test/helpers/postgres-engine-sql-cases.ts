@@ -246,10 +246,6 @@ const OOS = {
 } as const;
 
 export const DOMAIN_OF: Record<string, string> = {
-  'readMentionIndexStatus': OOS.retrievalState,
-  'recountMentionIndexStatus': OOS.retrievalState,
-  'countMentionDueSince': OOS.retrievalState,
-  'countIndexDuePagesTyped': OOS.retrievalState,
   'insertAccessReadLogRows': OOS.retrievalState,
   'pruneAccessReadLogRows': OOS.retrievalState,
 
@@ -587,6 +583,13 @@ export const DOMAIN_OF: Record<string, string> = {
   listVisibleNameVariantCandidates: 'out-of-scope:c1-name-variants (engine-sql/c1-name-variants.ts; parity: test/engine-parity/c1-carry-name-variants.test.ts)',
   listNameVariantCardCandidates: 'out-of-scope:c1-name-variants (engine-sql/c1-name-variants.ts; parity: test/engine-parity/c1-carry-name-variants.test.ts)',
   readVisibleVariantPages: 'out-of-scope:c1-name-variants (engine-sql/c1-name-variants.ts; parity: test/engine-parity/c1-carry-name-variants.test.ts)',
+  readMentionIndexStatus: 'out-of-scope:c1-mention-coverage (engine-sql/c1-mention-coverage.ts and mention-pass.ts; parity: test/engine-parity/c1-carry-mention-coverage.test.ts)',
+  countLivePagesInSource: 'out-of-scope:c1-mention-coverage (engine-sql/c1-mention-coverage.ts and mention-pass.ts; parity: test/engine-parity/c1-carry-mention-coverage.test.ts)',
+  countMentionDueSince: 'out-of-scope:c1-mention-coverage (engine-sql/c1-mention-coverage.ts and mention-pass.ts; parity: test/engine-parity/c1-carry-mention-coverage.test.ts)',
+  recountMentionIndexStatus: 'out-of-scope:c1-mention-coverage (engine-sql/c1-mention-coverage.ts and mention-pass.ts; parity: test/engine-parity/c1-carry-mention-coverage.test.ts)',
+  countPagesDueForMentions: 'out-of-scope:c1-mention-coverage (engine-sql/c1-mention-coverage.ts and mention-pass.ts; parity: test/engine-parity/c1-carry-mention-coverage.test.ts)',
+  countPagesDueForMentionsAt: 'out-of-scope:c1-mention-coverage (engine-sql/c1-mention-coverage.ts and mention-pass.ts; parity: test/engine-parity/c1-carry-mention-coverage.test.ts)',
+  writeMentionIndexStatus: 'out-of-scope:c1-mention-coverage (engine-sql/c1-mention-coverage.ts and mention-pass.ts; parity: test/engine-parity/c1-carry-mention-coverage.test.ts)',
   readLabelGuardTiers: 'out-of-scope:c1-privacy (engine-sql/c1-privacy.ts; parity: test/engine-parity/c1-privacy-bindings.test.ts)',
   readLiveAccessTokenScope: 'out-of-scope:c1-privacy (engine-sql/c1-privacy.ts; parity: test/engine-parity/c1-privacy-bindings.test.ts)',
   // Part5 facade extraction exposes these already-implemented public members on the prototype.

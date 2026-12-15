@@ -1114,7 +1114,6 @@ src/core/mcp-client.ts#listRemoteToolDefs>list	catch_empty	1
 src/core/mcp-request-log-retention.ts#readLastMcpLogPrune	catch_empty	1
 src/core/mcp-request-log-retention.ts#readMcpLogRetentionDays	catch_empty	1
 src/core/meetings/meetings-source.ts#runMeetingsSyncInner	promise_catch_empty	1
-src/core/mentions/coverage.ts#readMentionCoverage	capability_refusal_swallowed	1
 src/core/mentions/coverage.ts#readMentionCoverage	promise_catch_empty	1
 src/core/mentions/newer-mentions.ts#readNewerMentions	capability_refusal_swallowed	1
 src/core/mentions/newer-mentions.ts#readNewerMentions	catch_empty	1
