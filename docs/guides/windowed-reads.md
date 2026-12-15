@@ -211,6 +211,12 @@ connection's cap, so it was replaced by this error; nothing was cut. Ask for les
 in one call: a window, a page of rows, or metadata only. The error's `detail`
 names the measured size, the cap and the config key that sets it.
 
+Any session notices already claimed during the call (such as one-time safety
+notices) still ride the refusal envelope's `notices` array when they fit within
+the connection's frame cap (`room_*` notices are dropped because no data was
+returned; if all notices together exceed the cap, only `safety` notices are kept,
+falling back to the bare refusal if even those do not fit).
+
 ## revision_changed
 
 The page changed after the cursor or chunk id was issued, so that position no

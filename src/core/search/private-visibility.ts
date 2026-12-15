@@ -369,6 +369,8 @@ export interface CallerAccess {
   owner: boolean;
   /** GST-3058: set only by dispatch, for a direct remote call from an owner-bound credential with no room declared: the owner's widenings apply (ownerWidened). */
   ownerReads?: boolean;
+  /** Scoped capability grants (GST-6802): force private exclusion even under host-level privacy relaxation hatches. */
+  strictScopedPrivacy?: boolean;
   /**
    * GST-2490 / GBRA-108 design 3: a lineage read, one member speaking for itself in a non-mutating operation: the owner
    * always, any other member only under access.members_read_lineage. Derived pages and facts pass when that member reads
@@ -442,6 +444,7 @@ export function withCallerAccess<T>(access: Partial<CallerAccess>, fn: () => T):
     restricted: access.restricted ?? base.restricted,
     remotePolicy: access.remotePolicy ?? base.remotePolicy,
     ownerReads: access.ownerReads ?? (fresh ? false : base.ownerReads === true),
+    strictScopedPrivacy: access.strictScopedPrivacy ?? (fresh ? false : base.strictScopedPrivacy === true),
   }), fn);
 }
 
@@ -785,6 +788,11 @@ export const CONCEPT_INPUTS_PRIVATE_SINCE = 311;
 function readSchemaVersion(): number | undefined {
   const { remotePolicy } = currentCallerAccess();
   return remotePolicy ? remotePolicy.schemaVersion : scopedSchemaVersion();
+}
+
+/** The owner-only SQL form active for the current caller and engine scope; folded into caches keyed on world-visible facts. */
+export function currentOwnerOnlyForm(): OwnerOnlyForm {
+  return ownerOnlyForm(readSchemaVersion());
 }
 
 /** The schema version a read with no remote policy renders by: its engine scope's, else undefined (the `closed` owner-only form). */
@@ -1424,8 +1432,12 @@ export async function resolveExcludePrivatePages(
   remote: boolean | undefined,
 ): Promise<boolean> {
   if (remote === false) return currentCallerAccess().applyRemoteReadPolicy;
-  if (!await remotePrivacyRelaxed(engine)) return true;
   const access = currentCallerAccess();
+  if (access.hidePrivate && access.strictScopedPrivacy === true) {
+    await readHonorAliases(engine, { onError: 'fail_closed' });
+    return true;
+  }
+  if (!await remotePrivacyRelaxed(engine)) return true;
   if (access.audience?.length && access.hidePrivate) return true;
   return await accessRestrictionsPresent(engine) || (!access.owner && await ownerOnlySourcesPresent(engine));
 }
