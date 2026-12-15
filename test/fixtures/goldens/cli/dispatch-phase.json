@@ -868,6 +868,25 @@
         "thinClient": "refuse",
         "thinClientRoutedSubcommands": []
       },
+      "experience": {
+        "hasSwitchCase": false,
+        "phase": "pre-connect",
+        "preConnectRules": [
+          {
+            "condition": "command === 'experience'",
+            "connectsEngine": false,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": true,
+            "thinClientCheck": false,
+            "unconditionalFor": [
+              "experience"
+            ]
+          }
+        ],
+        "thinClient": "refuse",
+        "thinClientRoutedSubcommands": []
+      },
       "export": {
         "hasSwitchCase": true,
         "phase": "post-connect",

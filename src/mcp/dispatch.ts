@@ -40,7 +40,7 @@ import { logVerbUsage, recordsFiring, type RecordsFiring } from '../core/verbs/u
 import { searchCountLine } from '../core/search/keyword-paging.ts';
 import { pageCapLine } from '../core/search/remote-page-cap.ts';
 import { dateLabelLine } from '../core/search/date-labels.ts';
-import { emptyRead, hiddenTakesNotice, localTranscriptsNotice, recallInteropNotices, wantsTranscriptHint } from '../core/interop-notices.ts';
+import { emptyRead, hiddenTakesNotice, localTranscriptsNotice, maybeLocalExperienceNotice, recallInteropNotices, wantsTranscriptHint } from '../core/interop-notices.ts';
 import { degradedStampFor, degradedStampLine, emptyRetrievalStages, KEYWORD_ONLY_BY_CHOICE_EMPTY, type DegradedStamp } from '../core/degraded-stamp.ts';
 import { assertUnscopedReadReachesPages } from '../core/sources-not-readable.ts';
 import { accessPolicyNotices } from '../core/access/policy-notice.ts';
@@ -1259,6 +1259,7 @@ async function dispatchResolvedCall(
   if (op.localOnly && opts.transport !== 'stdio') {
     return unknownToolEnvelope(name, opts, undefined, await grantBlockedNotices(engine, opts, true));
   }
+  if (op.localOnly && opts.roomDeclaration && opts.remote !== false) return errorResult(opError('experience_local_only', name + ' is local owner-only and refuses requests targeting a declared shared room.', 'Remove room attribution and run on the owner local stdio session or CLI.', { reason: 'remote_caller' }), opts, { op: name });
   // F5: an owner-only op is never listed on MCP; a call gets the exact CLI command.
   if (op.cliOnly && opts.remote !== false) return errorResult(cliOnlyRefusal(op), opts, { op: name });
 
@@ -1463,6 +1464,7 @@ async function dispatchResolvedCall(
         if (hint) notices.push(hint);
       } catch { /* a pointer, never a failure */ }
     }
+    await maybeLocalExperienceNotice(notices, name, safeParams, result, ctx, dispatchRenderContext(opts).isCallable('experience_find'), opts.transport);
     maybeBackupNotice(notices, opts);
     // GST-1387: a remember batch with a failed item is an MCP error; its body keeps every item's receipt.
     const batchError = name === 'remember' && typeof result === 'object' && result !== null && (result as { status?: unknown }).status === 'error' && Array.isArray((result as { items?: unknown }).items);

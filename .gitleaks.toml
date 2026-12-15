@@ -183,3 +183,11 @@ condition = "AND"
 paths = ['''^src/relay-session/drivers/acp-stdio\.ts$''']
 regexTarget = "secret"
 regexes = ['''^GBRAIN_RELAY_V2_(ANTIGRAVITY|HERMES)_BIN$''']
+
+[[allowlists]]
+description = "Nonfunctional synthetic recovery key fixture used in experience redaction test"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^test/experience-redaction-and-adapters\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^AbCdEfGhIjKlMnOpQrStUvW[x]==$''']

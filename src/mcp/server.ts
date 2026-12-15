@@ -407,6 +407,15 @@ function installStandaloneStdioShutdown(
   process.on('SIGHUP', () => shutdown('SIGHUP'));
 }
 
+function toExperiencePresenceScope(scope: { sourceId: string; localFederatedSourceIds?: string[] }): { sourceId?: string; allowedSources?: string[] } {
+  if (scope.localFederatedSourceIds?.length) {
+    return { allowedSources: [...new Set([...(scope.sourceId !== '__all__' ? [scope.sourceId] : []), ...scope.localFederatedSourceIds])] };
+  }
+  return scope.sourceId && scope.sourceId !== '__all__'
+    ? { sourceId: scope.sourceId, allowedSources: [scope.sourceId] }
+    : {};
+}
+
 export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpSurface; surfaceSource?: SurfaceSource; invalidSurfaceEnv?: string; sourceGuard?: boolean; onBootPhase?: (phase: string) => void; access?: McpAccess; advertise?: McpSurface; stdioMember?: string; lifecycle?: StdioMcpLifecycle } = {}) {
   const config = loadConfig();
   const bootPhase = (phase: string) => { try { opts.onBootPhase?.(phase); } catch { /* diagnostic only */ } };
@@ -466,7 +475,11 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
     const visibleOps = await stdioVisibleTools(engine, session.surfacedOps), listedOps = await listing.listed(visibleOps), listed = new Set(listedOps.map(op => op.name));
     return resolveMcpInstructions(config, process.env, {
       writeback: writebackOpts, ...await readInstructionContent(engine),
-      tools: { callable: n => listed.has(n), readiness: await instructionReadiness(engine, config, 'stdio'), hiddenCallable: visibleOps.length - listedOps.length },
+      tools: {
+        callable: n => listed.has(n),
+        readiness: await instructionReadiness(engine, config, 'stdio', undefined, { stdioMember: opts.stdioMember, scope: toExperiencePresenceScope(await resolveMcpStdioSourceScope(engine)) }),
+        hiddenCallable: visibleOps.length - listedOps.length,
+      },
     });
   }, gate.initializeAnswered);
 
@@ -487,7 +500,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
       administration: mcpAdministrationGuidance(),
       shared_skills: { protocol_version: 2, catalog: available.includes('list_skills') && available.includes('get_skill'),
         can_join: available.includes('join_brain'), can_edit: available.includes('put_skill') && available.includes('delete_skill'), native_activation: 'unverified' },
-      ...await stdioCapabilityReadiness(engine, config),
+      ...await stdioCapabilityReadiness(engine, config, { stdioMember: opts.stdioMember, scope: toExperiencePresenceScope(scope) }),
       note: 'This local MCP pipe has no OAuth profile; agent-facing operation restrictions still apply.' };
   }, bootGatedReads(createSkillResources(engine, async () => {
     const scope = await resolveMcpStdioSourceScope(engine);

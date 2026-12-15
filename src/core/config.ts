@@ -79,6 +79,16 @@ export interface GBrainConfig {
   integrations?: { memorable?: { enabled?: boolean } };
   /** Monthly backup-coverage check. File-plane for engine-free hook children. */
   backup?: { check_enabled?: boolean | string; check_interval_days?: number | string };
+  /** Opt-in local observable experience vault (default OFF: enabled !== true). File-plane for engine-free hook children. */
+  experience?: {
+    capture?: {
+      enabled?: boolean;
+      sources?: string[];
+      harnesses?: string[];
+      retention_days?: number;
+      capture_prompt_summary?: boolean;
+    };
+  };
   /** #5232: CLI write wait in ms (file plane; persistence/write-wait.ts). */
   persistence?: { write_wait_ms?: number | string };
   migrate?: { graduation?: boolean }; // `migrate.graduation false`: legacy copier instead of graduation (file plane, read pre-connect)

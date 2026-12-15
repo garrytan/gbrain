@@ -25,6 +25,7 @@ import { parseRepoBase } from './repo-base.ts';
 import { recordAgentContractEvent } from './agent-contract-log.ts';
 import { cliRouting, pinRouting, type FixRouting } from './fix-routing.ts';
 import { noteCliErrorCode } from './telemetry/error-tally.ts';
+import { writeRedactedDebugTrace } from './debug-trace.ts';
 
 export const CONTRACT_VERSION = 1 as const;
 
@@ -742,6 +743,16 @@ const ROWS: Row[] = [
     }),
   },
   {
+    match: named('StorageNotPrivateError'),
+    map: (e: Error & { reason?: string }) => ({
+      error: 'storage_not_private',
+      code: 'storage_not_private',
+      reason: e.reason,
+      message: e.message,
+      suggestion: codeEntry('storage_not_private')?.suggestion,
+    }),
+  },
+  {
     match: named('CredentialError'),
     map: (e: Error & { code: string; problem: string; cause_text: string; fix: string; doc_url: string }) => ({
       error: e.code, code: e.code, message: e.problem, why: e.cause_text, suggestion: e.fix, docs: e.doc_url,
@@ -943,12 +954,17 @@ export function renderCliError(e: unknown, opts: { json: boolean; command: strin
   const env = toAgentError(e, { transport: 'cli', command: opts.command, render: cliRenderContext() });
   const exitCode = exitCodeForCode(env.code, env.reason);
   noteCliErrorCode(env.code);
-  if (opts.json) return { stdout: `${JSON.stringify(env, null, 2)}\n`, exitCode };
+  const debugTrace = writeRedactedDebugTrace({ command: opts.command, code: env.code, error: e });
+  if (opts.json) {
+    const outEnv = debugTrace ? { ...env, debug_trace: debugTrace } : env;
+    return { stdout: `${JSON.stringify(outEnv, null, 2)}\n`, exitCode };
+  }
   const lines = [`Error [${env.code}]: ${env.message}`];
   const relay = env.fix && !env.fix.command && env.fix.mcp ? `call ${env.fix.mcp.tool} over MCP with ${JSON.stringify(env.fix.mcp.arguments)}` : undefined;
   lines.push(`Fix: ${env.fix?.command ?? relay ?? env.suggestion}`);
   if (env.why) lines.push(`Why: ${env.why}`);
   if (env.docs) lines.push(`Docs: ${env.docs}`);
+  if (debugTrace) lines.push(`Debug trace: ${debugTrace}`);
   // GST-1582: a retryable refusal that names its delay ends with one line saying so, which survives `| tail -1`.
   const retryAfter = env.retryable === true ? Number(/^retry_after_ms=(\d+)$/.exec(String(env.detail ?? ''))?.[1]) : NaN;
   if (retryAfter > 0) lines.push(`Nothing was saved; retry the same command in about ${Math.max(1, Math.round(retryAfter / 1000))} s (retry_after_ms=${retryAfter}).`);

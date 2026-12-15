@@ -33,14 +33,8 @@ import {
 // #8920: plurals (apiKeys, tokens), acronyms (APIKey, apikey) and credential, authorization and passphrase match too,
 // except after a count word (max_tokens, max_output_tokens, budget_tokens, max_pending_per_credential), which names
 // a limit rather than a secret.
-const SECRET_WORD = /^(key|secret|token|password|pwd|passwd|auth)$/;
-const SECRET_WORD_8920 = /^(keys|secrets|tokens|passwords|credentials?|authorization|passphrases?|apikeys?)$/;
-const COUNT_WORDS = new Set(['max', 'min', 'budget', 'limit', 'avg', 'total', 'count', 'num', 'input', 'output', 'prompt', 'context', 'completion', 'reasoning', 'per']);
-export function isSensitiveConfigKey(key: string): boolean {
-  const words = key.replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2').replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[._-]+/);
-  // Whole-word matches: foo_key, foo.key, key_foo, key, api_key, secretAccessKey, ...
-  return words.some((word, i) => SECRET_WORD.test(word) || (SECRET_WORD_8920.test(word) && !words.slice(0, i).some(w => COUNT_WORDS.has(w))));
-}
+import { isSensitiveConfigKey } from '../core/sensitive-keys.ts';
+export { isSensitiveConfigKey };
 
 /**
  * Vendor credential keys that `buildGatewayConfig` folds into the gateway env.

@@ -28,9 +28,11 @@
  * ~/.claude/projects, `.jsonl` extension, lstat-rejected symlinks, byte cap.
  */
 
-import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { canonicalizeExperienceTimestamp, isHiddenReasoningBlock, isInternalPromptEntry, type RawObservableRecord } from '../experience/schema.ts';
 import { isPathContained } from '../path-confine.ts';
+import { StorageNotPrivateError } from '../storage.ts';
 import { detectWslMountRoot, translateWindowsPath } from '../wsl-paths.ts';
 import { stripPastedContent } from './pasted-content.ts';
 import { claudeProjectsDir, type HostSpecTarget } from '../bootstrap/host-specs.ts';
@@ -782,4 +784,374 @@ export function parseClaudeSessionFile(
 export function toCorpusText(turns: WindowTurn[]): string {
   if (!turns.length) return '';
   return turns.map((t) => `[${t.role}]\n${t.text}`).join('\n\n') + '\n';
+}
+
+// ── Observable experience mode (single-source extension, GST-5807) ─────────
+
+export interface ParsedClaudeObservableSession {
+  sessionId: string;
+  parentSessionId?: string;
+  subagent: boolean;
+  cwd?: string;
+  records: RawObservableRecord[];
+  droppedHiddenReasoning: number;
+  droppedInternalPrompts: number;
+  skippedLines: number;
+}
+
+function isClaudeSubagentPath(path: string | undefined): { isSubagent: boolean; agentId?: string } {
+  if (!path) return { isSubagent: false };
+  const segs = path.split(/[/\\]/);
+  const base = segs[segs.length - 1] ?? '';
+  const m = /^(agent-[^/\\]+)\.jsonl$/.exec(base);
+  if (m?.[1] && segs.slice(0, -1).includes('subagents')) {
+    return { isSubagent: true, agentId: m[1] };
+  }
+  return { isSubagent: false };
+}
+
+function extractClaudeToolResultContent(content: unknown): { stdout?: string; stderr?: string; exitStatus: number | null } {
+  let stdout: string | undefined;
+  let stderr: string | undefined;
+  let exitStatus: number | null = null;
+  if (typeof content === 'string') {
+    stdout = content;
+  } else if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (const part of content) {
+      if (typeof part === 'string') parts.push(part);
+      else if (part && typeof part === 'object' && typeof (part as Record<string, unknown>).text === 'string') {
+        parts.push((part as Record<string, unknown>).text as string);
+      }
+    }
+    stdout = parts.join('\n');
+  } else if (content && typeof content === 'object') {
+    const rec = content as Record<string, unknown>;
+    if (typeof rec.stdout === 'string') stdout = rec.stdout;
+    if (typeof rec.stderr === 'string') stderr = rec.stderr;
+    if (typeof rec.exit_code === 'number') exitStatus = rec.exit_code;
+    else if (typeof rec.exitCode === 'number') exitStatus = rec.exitCode;
+  }
+  if (exitStatus === null && stdout) {
+    const m = /(?:^|\n)Exit code:\s*(-?\d+)/i.exec(stdout);
+    if (m?.[1]) exitStatus = Number(m[1]);
+  }
+  return { ...(stdout !== undefined ? { stdout } : {}), ...(stderr !== undefined ? { stderr } : {}), exitStatus };
+}
+
+/**
+ * Parse a Claude Code session (or isSidechain:true subagent file under
+ * <parent_uuid>/subagents/agent-<id>.jsonl) into pre-redaction observable records.
+ * Reuses this module's single-source format rules while preserving parent/child
+ * session linkage (agent-<id> -> raw_session_id, entry.sessionId -> raw_parent_session_id)
+ * and unconditionally dropping hidden reasoning (thinking/redacted_thinking) and
+ * internal prompts (isMeta/hook_additional_context/hook_success).
+ */
+export function parseClaudeObservableLines(
+  raw: string,
+  opts: { filePath?: string; repo?: string } = {},
+): ParsedClaudeObservableSession {
+  const sub = isClaudeSubagentPath(opts.filePath);
+  const records: RawObservableRecord[] = [];
+  let entrySessionId = '';
+  let entryParentSessionId = '';
+  let cwd: string | undefined;
+  let droppedHiddenReasoning = 0;
+  let droppedInternalPrompts = 0;
+  let skippedLines = 0;
+  let lineIndex = 0;
+  const streamName = sub.isSubagent && sub.agentId ? 'sub-' + sub.agentId : 'main';
+
+  for (const line of raw.split('\n')) {
+    lineIndex++;
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      skippedLines++;
+      continue;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+    const e = parsed as Record<string, unknown>;
+    if (!entrySessionId && typeof e.sessionId === 'string' && e.sessionId) entrySessionId = e.sessionId;
+    if (!entryParentSessionId && typeof e.parentSessionId === 'string' && e.parentSessionId) entryParentSessionId = e.parentSessionId;
+    if (!cwd && typeof e.cwd === 'string' && e.cwd) cwd = e.cwd;
+    const ts = canonicalizeExperienceTimestamp(e.timestamp);
+    const isSidechain = e.isSidechain === true;
+    const ownSessionId = sub.isSubagent
+      ? sub.agentId!
+      : isSidechain && typeof e.agentId === 'string' && e.agentId
+        ? e.agentId
+        : entrySessionId || (opts.filePath ? basename(opts.filePath, '.jsonl') : 'unknown');
+    const explicitParent = typeof e.parentSessionId === 'string' && e.parentSessionId ? e.parentSessionId : undefined;
+    const parentSessionId = sub.isSubagent || (isSidechain && ownSessionId !== entrySessionId)
+      ? (explicitParent ?? (entrySessionId || undefined))
+      : undefined;
+    const subagentPath = sub.isSubagent ? sub.agentId : (isSidechain ? ownSessionId : undefined);
+    const repo = opts.repo ?? cwd;
+    const lineAnchor = typeof e.uuid === 'string' && e.uuid.trim() ? e.uuid.trim() : 'l' + lineIndex;
+
+    if (isCompactBoundary(e)) {
+      records.push({
+        kind: 'gap_marker',
+        timestamp: ts,
+        raw_session_id: ownSessionId,
+        stream: streamName,
+        anchor: lineAnchor + '-gap',
+        ...(parentSessionId ? { raw_parent_session_id: parentSessionId } : {}),
+        ...(subagentPath ? { subagent_path: subagentPath } : {}),
+        gap_reason: 'rotation',
+        missing_markers: ['compact_boundary'],
+        ...(repo ? { repo } : {}),
+      });
+      continue;
+    }
+
+    if (isInternalPromptEntry(e)) {
+      droppedInternalPrompts++;
+      continue;
+    }
+    if (e.type !== 'user' && e.type !== 'assistant') continue;
+    if (isSidechain && !sub.isSubagent && !e.agentId) {
+      // Sidechain entries inside a parent session file without a distinct subagent file/id
+      // are skipped in parent parse; subagent files parse them with distinct agent-<id>.
+      continue;
+    }
+
+    const msg = e.message;
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg)) continue;
+    const m = msg as Record<string, unknown>;
+    const role = m.role === 'user' || m.role === 'assistant' ? m.role : e.type;
+    const model = typeof m.model === 'string' ? m.model : undefined;
+    const content = m.content;
+    const textParts: string[] = [];
+    let lineHidden = 0;
+    let lineInternal = 0;
+    const lineToolRecords: RawObservableRecord[] = [];
+
+    if (typeof content === 'string') {
+      if (isInternalPromptEntry(m, content)) lineInternal++;
+      else if (content.trim()) textParts.push(content.trim());
+    } else if (Array.isArray(content)) {
+      for (const block of content) {
+        if (!block || typeof block !== 'object' || Array.isArray(block)) continue;
+        const b = block as Record<string, unknown>;
+        if (isHiddenReasoningBlock(b)) {
+          lineHidden++;
+          continue;
+        }
+        if (isInternalPromptEntry(b, typeof b.text === 'string' ? b.text : undefined)) {
+          lineInternal++;
+          continue;
+        }
+        if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) {
+          textParts.push(b.text.trim());
+        } else if (b.type === 'tool_use' && typeof b.name === 'string' && b.name) {
+          const callIdx = lineToolRecords.length;
+          lineToolRecords.push({
+            kind: 'tool_call',
+            timestamp: ts,
+            raw_session_id: ownSessionId,
+            stream: streamName,
+            anchor: typeof b.id === 'string' && b.id ? 'call-' + b.id : lineAnchor + '-t' + callIdx,
+            ...(parentSessionId ? { raw_parent_session_id: parentSessionId } : {}),
+            ...(subagentPath ? { subagent_path: subagentPath } : {}),
+            tool_call_id: typeof b.id === 'string' ? b.id : undefined,
+            tool_name: b.name,
+            raw_input: b.input ?? null,
+            ...(model ? { model } : {}),
+            ...(repo ? { repo } : {}),
+          });
+        } else if (b.type === 'tool_result' && typeof b.tool_use_id === 'string') {
+          const out = extractClaudeToolResultContent(b.content);
+          const isError = b.is_error === true;
+          lineToolRecords.push({
+            kind: 'tool_result',
+            timestamp: ts,
+            raw_session_id: ownSessionId,
+            stream: streamName,
+            anchor: b.tool_use_id ? 'res-' + b.tool_use_id : lineAnchor + '-r' + lineToolRecords.length,
+            ...(parentSessionId ? { raw_parent_session_id: parentSessionId } : {}),
+            ...(subagentPath ? { subagent_path: subagentPath } : {}),
+            tool_call_id: b.tool_use_id,
+            ...(out.stdout !== undefined ? { raw_stdout: out.stdout } : {}),
+            ...(out.stderr !== undefined ? { raw_stderr: out.stderr } : {}),
+            exit_status: out.exitStatus,
+            ok: !isError,
+            ...(out.exitStatus === null ? { missing_markers: ['exit_status_omitted_by_harness'] } : {}),
+            ...(repo ? { repo } : {}),
+          });
+        }
+      }
+    }
+
+    droppedHiddenReasoning += lineHidden;
+    droppedInternalPrompts += lineInternal;
+    const text = textParts.join('\n').trim();
+    if (text) {
+      records.push({
+        kind: role === 'user' ? 'user_message' : 'assistant_message',
+        timestamp: ts,
+        raw_session_id: ownSessionId,
+        stream: streamName,
+        anchor: lineAnchor + '-msg',
+        ...(parentSessionId ? { raw_parent_session_id: parentSessionId } : {}),
+        ...(subagentPath ? { subagent_path: subagentPath } : {}),
+        text,
+        ...(model ? { model } : {}),
+        ...(lineHidden > 0 || lineInternal > 0
+          ? { dropped_excluded_blocks: { hidden_reasoning: lineHidden, internal_prompts: lineInternal } }
+          : {}),
+        ...(repo ? { repo } : {}),
+      });
+    } else if (lineToolRecords.length > 0 && (lineHidden > 0 || lineInternal > 0)) {
+      lineToolRecords[0]!.dropped_excluded_blocks = {
+        hidden_reasoning: lineHidden,
+        internal_prompts: lineInternal,
+      };
+    }
+    records.push(...lineToolRecords);
+  }
+
+  const finalSessionId = sub.isSubagent
+    ? sub.agentId!
+    : entrySessionId || (opts.filePath ? basename(opts.filePath, '.jsonl') : 'unknown');
+  const resolvedParentSessionId = entryParentSessionId || entrySessionId;
+  return {
+    sessionId: finalSessionId,
+    ...(sub.isSubagent && resolvedParentSessionId ? { parentSessionId: resolvedParentSessionId } : {}),
+    subagent: sub.isSubagent,
+    cwd,
+    records,
+    droppedHiddenReasoning,
+    droppedInternalPrompts,
+    skippedLines,
+  };
+}
+
+function readConfinedFileNoFollow(filePath: string, cap: number): string | null {
+  const flags = fsConstants.O_RDONLY
+    | (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0)
+    | (typeof fsConstants.O_NONBLOCK === 'number' ? fsConstants.O_NONBLOCK : 0);
+  const fd = openSync(filePath, flags);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > cap) return null;
+    const buf = Buffer.alloc(st.size);
+    let offset = 0;
+    while (offset < st.size) {
+      const n = readSync(fd, buf, offset, st.size - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    return buf.subarray(0, offset).toString('utf8');
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function readMainClaudeFileNoFollow(filePath: string, cap: number): { text: string; size: number } {
+  const pre = lstatSync(filePath);
+  if (pre.isSymbolicLink() || !pre.isFile()) {
+    throw new StorageNotPrivateError(filePath, 'refusing symlinked or non-regular Claude transcript input', 'symlink');
+  }
+  const flags = fsConstants.O_RDONLY
+    | (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0)
+    | (typeof fsConstants.O_NONBLOCK === 'number' ? fsConstants.O_NONBLOCK : 0);
+  let fd: number;
+  try {
+    fd = openSync(filePath, flags);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ELOOP') {
+      throw new StorageNotPrivateError(filePath, 'refusing symlinked Claude transcript input (ELOOP)', 'symlink');
+    }
+    throw err;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new StorageNotPrivateError(filePath, 'refusing non-regular Claude transcript input', 'symlink');
+    }
+    if (st.size > cap) {
+      throw new Error('transcript too large for observable capture: ' + st.size + ' bytes (cap ' + cap + ')');
+    }
+    const buf = Buffer.alloc(st.size);
+    let offset = 0;
+    while (offset < st.size) {
+      const n = readSync(fd, buf, offset, st.size - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    return { text: buf.subarray(0, offset).toString('utf8'), size: offset };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function parseClaudeObservableSessionFile(
+  path: string,
+  opts: { maxBytes?: number; repo?: string; includeSubagents?: boolean; transcriptRoot?: string } = {},
+): ParsedClaudeObservableSession {
+  const cap = Math.max(1, Math.floor(opts.maxBytes ?? TRANSCRIPT_HARD_CAP_BYTES));
+  const { text: mainText, size } = readMainClaudeFileNoFollow(path, cap);
+  const main = parseClaudeObservableLines(mainText, { filePath: path, repo: opts.repo });
+  if (opts.includeSubagents && !main.subagent) {
+    const realMain = realpathSync(path);
+    const realParent = dirname(realMain);
+    const realRoot = opts.transcriptRoot && existsSync(opts.transcriptRoot) ? realpathSync(opts.transcriptRoot) : realParent;
+    if (!isPathContained(realMain, realRoot)) return main;
+    const stem = basename(realMain, '.jsonl');
+    const candidateDirs: Array<{ dir: string; shared: boolean }> = [
+      { dir: join(realParent, stem, 'subagents'), shared: false },
+      { dir: join(realParent, 'subagents'), shared: true },
+    ];
+    const seen = new Set<string>();
+    let remainingBudget = Math.max(0, cap - size);
+    for (const { dir: subDir, shared } of candidateDirs) {
+      if (remainingBudget <= 0) break;
+      if (!existsSync(subDir)) continue;
+      // Reject symlinked stem or subagents directory and verify realpath containment inside realRoot.
+      const stemDir = dirname(subDir);
+      if (stemDir !== realParent) {
+        try {
+          const stemStat = lstatSync(stemDir);
+          if (stemStat.isSymbolicLink() || !stemStat.isDirectory() || !isPathContained(realpathSync(stemDir), realRoot)) continue;
+        } catch { continue; }
+      }
+      let realSubDir: string;
+      try {
+        const subStat = lstatSync(subDir);
+        if (subStat.isSymbolicLink() || !subStat.isDirectory()) continue;
+        realSubDir = realpathSync(subDir);
+        if (!isPathContained(realSubDir, realRoot)) continue;
+      } catch { continue; }
+      let entries: string[];
+      try { entries = readdirSync(realSubDir); } catch { continue; }
+      for (const name of entries.sort()) {
+        if (!/^agent-[^/\\]+\.jsonl$/.test(name)) continue;
+        const full = join(realSubDir, name);
+        if (seen.has(full)) continue;
+        seen.add(full);
+        if (remainingBudget <= 0) break;
+        try {
+          const conf = confineTranscriptPath(full, { root: realRoot, maxBytes: remainingBudget });
+          if (!conf.ok || conf.absent) continue;
+          const childRaw = readConfinedFileNoFollow(conf.path, remainingBudget);
+          if (childRaw === null) continue;
+          remainingBudget = Math.max(0, remainingBudget - Buffer.byteLength(childRaw, 'utf8'));
+          const child = parseClaudeObservableLines(childRaw, { filePath: conf.path, repo: opts.repo ?? main.cwd });
+          // In the shared <project>/subagents/ directory, merge ONLY subagents whose parentSessionId matches this main session.
+          if (shared && child.parentSessionId !== main.sessionId) continue;
+          main.records.push(...child.records);
+          main.droppedHiddenReasoning += child.droppedHiddenReasoning;
+          main.droppedInternalPrompts += child.droppedInternalPrompts;
+          main.skippedLines += child.skippedLines;
+        } catch { // silent-read-ok: optional sibling subagent JSONL files are skipped best-effort if unreadable or racing cleanup
+        }
+      }
+    }
+  }
+  return main;
 }
