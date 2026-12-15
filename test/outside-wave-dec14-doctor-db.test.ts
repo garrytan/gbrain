@@ -19,11 +19,15 @@ import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { buildChecks, type Check } from '../src/commands/doctor.ts';
+import { REQUIRE_PARSEABLE_FLAG_CONFIG_KEY } from '../src/core/facts/conversation-types.ts';
 import { computeConversationFormatCoverageCheck } from '../src/commands/doctor/checks/conversation-coverage.ts';
 import { checkEmbeddingEnvOverride } from '../src/commands/doctor/checks/search-eval.ts';
 import { frontmatterEntry } from '../src/commands/doctor/checks/content-quality.ts';
 import { checkCalibrationFreshness } from '../src/commands/doctor/checks/calibration.ts';
 import { gitHeldFilesCheck } from '../src/commands/doctor/checks/git-holds.ts';
+import { projectionResidentEntry } from '../src/commands/doctor/checks/projection-readiness.ts';
+import { pgvectorEntry } from '../src/commands/doctor/checks/schema-health.ts';
+import { runDoctorRegistry } from '../src/commands/doctor/registry.ts';
 import { runRemediationPlan } from '../src/commands/doctor/remediate.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -85,14 +89,14 @@ for (const backend of backends) {
       await closeEngine();
     });
 
-    test('#11666 conversation_format_coverage reports unknown when 50 excluded meetings hide an older eligible meeting', async () => {
+    test('#11666 conversation_format_coverage reports unknown when 50 excluded or strict-mode unflagged meetings hide an older eligible meeting', async () => {
       await engine.executeRaw("DELETE FROM pages WHERE type = 'meeting'");
-      await engine.setConfig('conversation_facts.require_parseable', 'true');
+      await engine.setConfig(REQUIRE_PARSEABLE_FLAG_CONFIG_KEY, 'true');
       try {
         await engine.executeRaw(
           `INSERT INTO pages (slug, type, title, compiled_truth, frontmatter, updated_at)
-           SELECT 'meetings/excluded-' || i, 'meeting', 'Excluded ' || i, 'Summary only.',
-                  '{"conversation_parseable": false}'::jsonb,
+           SELECT 'meetings/unflagged-' || i, 'meeting', 'Unflagged ' || i, 'Summary only.',
+                  '{}'::jsonb,
                   now() - ((50 - i) || ' seconds')::interval
            FROM generate_series(1, 49) i`,
         );
@@ -102,7 +106,7 @@ for (const backend of backends) {
         await engine.executeRaw(
           `INSERT INTO pages (slug, type, title, compiled_truth, frontmatter, updated_at)
            VALUES
-             ('meetings/excluded-50', 'meeting', 'Excluded 50', 'Summary only.', '{"conversation_parseable": false}'::jsonb, now() + interval '1 second'),
+             ('meetings/unflagged-50', 'meeting', 'Unflagged 50', 'Summary only.', '{}'::jsonb, now() + interval '1 second'),
              ('meetings/older-eligible', 'meeting', 'Older Eligible', 'Alice: hello\nBob: hi', '{"conversation_parseable": true}'::jsonb, now() - interval '1 day')`,
         );
         const capped = await computeConversationFormatCoverageCheck(engine);
@@ -113,7 +117,7 @@ for (const backend of backends) {
         });
       } finally {
         await engine.executeRaw("DELETE FROM pages WHERE type = 'meeting'");
-        await engine.unsetConfig('conversation_facts.require_parseable');
+        await engine.unsetConfig(REQUIRE_PARSEABLE_FLAG_CONFIG_KEY);
       }
     });
 
@@ -277,6 +281,38 @@ for (const backend of backends) {
         }
       });
     }, 180_000);
+
+    test('#11673 quick tier after standard skips inapplicable projectionResidentEntry without doctor_last_known warning or duplicate last-known', async () => {
+      const ctxFor = (tier: 'standard' | 'quick'): DoctorContext => ({
+        engine,
+        args: ['--tier', tier, '--json'],
+        jsonOutput: true,
+        fastMode: false,
+        doFix: false,
+        dryRun: false,
+        scope: 'brain',
+        orphanRatioSourceId: undefined,
+        progress: noProgress,
+        skillsDirResolution: { dir: null, source: 'none' },
+        skillsDir: null,
+        autoFixReport: null,
+        schemaVersion: 0,
+        connectionFailed: false,
+        only: null,
+        tier,
+        lastKnown: 'cli',
+      } as unknown as DoctorContext);
+
+      await engine.executeRaw('DELETE FROM op_checkpoints');
+      try {
+        await runDoctorRegistry(ctxFor('standard'), [projectionResidentEntry, pgvectorEntry]);
+        const quick = await runDoctorRegistry(ctxFor('quick'), [projectionResidentEntry, pgvectorEntry]);
+        expect(quick.find(c => c.name === 'doctor_last_known')).toBeUndefined();
+        expect(quick.filter(c => c.name === 'text_projection_readiness')).toHaveLength(1);
+      } finally {
+        await engine.executeRaw('DELETE FROM op_checkpoints');
+      }
+    }, 60_000);
 
   });
 

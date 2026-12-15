@@ -566,11 +566,11 @@ export function runDoctorRegistry(ctx: DoctorContext, entries: readonly DoctorEn
     let entryBudgetMs: number | null = null;
     for (const entry of entries) {
       if (!selected(entry, ctx.only) || (!CONNECTION_LANE.has(entry) && !entryRunsAtPriority(entry, ctx.priority ?? 'all'))) continue;
+      if (entry.appliesTo?.(ctx) === false) continue;
       if (!CONNECTION_LANE.has(entry) && !entryRunsAt(entry.tier, tier)) {
         if (lastKnown && entryRunsAt(entry.tier, 'standard')) outcomes.push({ entry, state: 'not_run', checks: [], elapsed_ms: 0 });
         continue;
       }
-      if (entry.appliesTo?.(ctx) === false) continue;
       const started = Date.now();
       const emitted = entry.emits.filter((n) => !ctx.only || ctx.only.has(n));
       if (tier === 'ops' && entry.opsPglite === 'not_applicable' && ctx.engine?.kind === 'pglite') {

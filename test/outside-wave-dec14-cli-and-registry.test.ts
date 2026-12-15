@@ -21,6 +21,7 @@ import { WAVE_CHECKS, waveRepairKind, type WaveFinding } from '../src/commands/d
 import { bannerFindingLine } from '../src/commands/doctor/upgrade-banner.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const ROOT = resolve(import.meta.dir, '..');
 const scratchDirs: string[] = [];
@@ -35,25 +36,44 @@ afterAll(() => {
 });
 
 describe('#11532 skill_resolver unreadable config in an empty home', () => {
+  const isolatedHarnessEnv = (dir: string) => ({
+    HOME: dir,
+    CLAUDE_CONFIG_DIR: join(dir, '.claude'),
+    CODEX_HOME: join(dir, '.codex'),
+    HERMES_HOME: join(dir, '.hermes'),
+    OPENCLAW_HOME: join(dir, '.openclaw'),
+    OPENCLAW_STATE_DIR: undefined,
+    OPENCLAW_CONFIG_PATH: undefined,
+    OPENCLAW_WORKSPACE_DIR: undefined,
+    OPENCLAW_PROFILE: undefined,
+    PI_CODING_AGENT_DIR: join(dir, '.pi'),
+  });
+
   test('invalid JSON config.json warns skill_resolver_config_unreadable', async () => {
     const home = mkScratch('gbrain-11532-badjson-');
     writeFileSync(join(home, 'config.json'), '{');
-    const check = skillResolverCheck(await skillResolverView(home));
-    expect(check?.status).toBe('warn');
-    expect((check?.details as { code?: string } | undefined)?.code).toBe('skill_resolver_config_unreadable');
+    await withEnv(isolatedHarnessEnv(home), async () => {
+      const check = skillResolverCheck(await skillResolverView(home));
+      expect(check?.status).toBe('warn');
+      expect((check?.details as { code?: string } | undefined)?.code).toBe('skill_resolver_config_unreadable');
+    });
   });
 
   test('non-object JSON config.json warns skill_resolver_config_unreadable', async () => {
     const home = mkScratch('gbrain-11532-array-');
     writeFileSync(join(home, 'config.json'), '[]');
-    const check = skillResolverCheck(await skillResolverView(home));
-    expect(check?.status).toBe('warn');
-    expect((check?.details as { code?: string } | undefined)?.code).toBe('skill_resolver_config_unreadable');
+    await withEnv(isolatedHarnessEnv(home), async () => {
+      const check = skillResolverCheck(await skillResolverView(home));
+      expect(check?.status).toBe('warn');
+      expect((check?.details as { code?: string } | undefined)?.code).toBe('skill_resolver_config_unreadable');
+    });
   });
 
   test('empty home without config.json still returns null', async () => {
     const home = mkScratch('gbrain-11532-empty-');
-    expect(skillResolverCheck(await skillResolverView(home))).toBeNull();
+    await withEnv(isolatedHarnessEnv(home), async () => {
+      expect(skillResolverCheck(await skillResolverView(home))).toBeNull();
+    });
   });
 });
 
@@ -109,19 +129,19 @@ describe('#11671 skills share refuses mutually exclusive proposal actions', () =
     return { code: proc.exitCode, stdout: proc.stdout.toString(), stderr: proc.stderr.toString() };
   }
 
-  for (const args of [
-    ['--list', '--reject', 'prop-1'],
-    ['--reject', 'prop-1', '--list'],
-    ['--approve', 'prop-1', '--reject', 'prop-1', '--yes'],
-    ['--show', 'prop-1', '--approve', 'prop-1'],
+  for (const { args, got } of [
+    { args: ['--list', '--reject', 'prop-1'], got: '(got --list and --reject)' },
+    { args: ['--reject', 'prop-1', '--list'], got: '(got --list and --reject)' },
+    { args: ['--approve', 'prop-1', '--reject', 'prop-1', '--yes'], got: '(got --approve and --reject)' },
+    { args: ['--show', 'prop-1', '--approve', 'prop-1'], got: '(got --show and --approve)' },
+    { args: ['--approve', 'prop-1', '--approve', 'prop-2'], got: '(got --approve and --approve)' },
   ]) {
     test(`${args.join(' ')} exits 2 with invalid_params`, () => {
       const res = runShare(args);
       expect(res.code).toBe(2);
       const body = JSON.parse(res.stdout) as { code?: string; message?: string };
       expect(body.code).toBe('invalid_params');
-      expect(body.message).toContain('--list');
-      expect(body.message).toContain('--reject');
+      expect(body.message).toContain(got);
     });
   }
 
