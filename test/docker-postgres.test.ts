@@ -54,7 +54,7 @@ describe('constants pinned (the DRY seam between the init rung and the repair ar
   });
 });
 
-describe('the pgvector image names its Debian release (#ISSUE)', () => {
+describe('the pgvector image names its Debian release (#11866)', () => {
   // The bare `pgvector/pgvector:pg16` tag moved to Debian 13 (glibc 2.41), whose en_US.utf8 lowercases 27 code points
   // the shadow seed's en-us-v1 fold leaves alone, so `gbrain engine shadow seed` refused every brain the init rung made
   // there and the shadow E2E files failed on a local test database while CI's pinned image passed.
