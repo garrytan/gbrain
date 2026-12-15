@@ -694,7 +694,6 @@ src/core/persistence/diagnostics.ts	execute_raw	1	GST-5715: exact uncapped fast_
 src/core/persistence/dirty-horizon.ts	execute_raw	2	GST-5715: durable per-path dirty-file horizon upsert/delete in op_checkpoints (guarded by !lacksRawSql; zero DB migrations / zero Rust edits)
 src/core/persistence/drift-classify.ts	execute_raw	6	GST-5715: three-way (DB, HEAD, disk) fence and precedence-ordered drift classifier SQL (guarded by !lacksRawSql; zero DB migrations / zero Rust edits)
 src/core/persistence/drift-conflicts.ts	execute_raw	9
-src/core/persistence/effect-facts.ts	execute_raw	3	the facts-backstop dispatch's writer fence, synchronous commit, request read and effect lock moved behind readWriterSlugFence, requireSynchronousCommit, readWriteRequestById and lockEffectRow, and the job-page request read behind readWriteRequestById; the OAuth prefix read and the two extraction reads stay raw
 src/core/persistence/effect-journal.ts	execute_raw	5	GST-5715: findOldestUnresolvedGitEffectPin reads pre-publication head_pin on open Git effects (guarded by !lacksRawSql)
 src/core/persistence/effect-recovery.ts	execute_raw	16
 src/core/persistence/effect-retry.ts	execute_raw	10

@@ -292,6 +292,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listVectorlessChunkIndexes',
   'readAccessTokenMemberGrant',
   'readOAuthClientReceiptGrant',
+  'hasPendingFactsExtraction',
+  'hasCompletedFactsExtraction',
   'countPendingWakeForgets',
   'listWakeWatches',
   'readOauthRefreshTokenForUpdate',

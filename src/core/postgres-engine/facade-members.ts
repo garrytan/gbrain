@@ -23,6 +23,7 @@ import * as fenceProjectionImpl from '../engine-sql/fence-projection.ts';
 import * as pageSpendImpl from '../engine-sql/page-spend.ts';
 import * as pagesImpl from '../engine-sql/pages.ts';
 import * as accessGrantsImpl from '../engine-sql/access-grants.ts';
+import * as factsBackstopImpl from '../engine-sql/facts-backstop.ts';
 import * as jobsWake from '../engine-sql/jobs-wake.ts';
 import * as jobsAdmission from '../engine-sql/jobs.ts';
 import * as timelineRepairImpl from '../engine-sql/timeline-repair-reads.ts';
@@ -559,6 +560,8 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     forgetWakeCredential(kind: jobsWake.WakeCredentialKind, id: string) { return this._pageTransaction ? jobsWake.forgetWakeCredential(this, kind, id) : this.transaction(tx => tx.forgetWakeCredential(kind, id)); }
     countPendingWakeForgets() { return jobsWake.countPendingWakeForgets(this); }
     readOAuthClientReceiptGrant(clientId: string, opts?: { lock?: boolean }) { return this.preparationRead(exec => accessGrantsImpl.readOAuthClientReceiptGrant(unscopedExecutor(exec, 'access grants: a receipt client grant read ran unscoped through executeRaw'), clientId, opts), opts?.lock); }
+    hasPendingFactsExtraction(pageId: number | string, jobStates: readonly string[]) { return this.preparationRead(exec => factsBackstopImpl.hasPendingFactsExtraction(unscopedExecutor(exec, 'facts backstop: the pending extraction read ran unscoped through executeRaw'), pageId, jobStates)); }
+    hasCompletedFactsExtraction(pageId: number | string) { return this.preparationRead(exec => factsBackstopImpl.hasCompletedFactsExtraction(unscopedExecutor(exec, 'facts backstop: the completed extraction read ran unscoped through executeRaw'), pageId)); }
     readAccessTokenMemberGrant(tokenId: string, opts?: { lock?: boolean }) { return this.preparationRead(exec => accessGrantsImpl.readAccessTokenMemberGrant(unscopedExecutor(exec, 'access grants: a member token grant read ran unscoped through executeRaw'), tokenId, opts), opts?.lock !== false); }
     bumpPageRetrievals(pageIds: number[]) { return pagesImpl.bumpPageRetrievals(this.autocommitSql, pageIds); }
     listVectorlessChunkIndexes(pageId: number, column: string) { return pageSpendImpl.listVectorlessChunkIndexes(this, pageId, column); }

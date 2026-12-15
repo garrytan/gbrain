@@ -31,7 +31,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/part8.ts", "1ae44eb191504d0d614fbfe460249fdd4c0e01b28cfd0cabceddf95ca9b144ea"],
 
-  ["members/persistence.ts", "695fd43240576d32cedfa3fbb7b13766b603f7866d23a85d04ea6b89d9db7a6e"],
+  ["members/persistence.ts", "5b55dde65a0a878a501c437885c3092c96f4c80616b14541bcbc6b036728ca43"],
 
   ["relationship-refresh.ts", "fc4957e233ca08c55eac9b838cdaec9ea341d5119076d3381de67fcb0bf15012"],
 
@@ -175,6 +175,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/fact-pool.ts", "cff7c3385dc52ff86518ea7781d79685645b5773c200f5ecca7bbb5fc2592299"],
 
+  ["store-members/facts-backstop.ts", "5ac84daa0f0b85203d81f4d6555fb2ee9376014ef02ec2bef8fb5e684f870e68"],
+
   ["store-members/facts-cycle.ts", "18955dd38667a5233d96589c7e98358b51c9a139a2b86de7a0e692f01998962a"],
 
   ["store-members/facts-purge.ts", "2f410c7e7373b83cce31e987f799b3168ccb2ff7eff9e2e9cbdc12e84a43c122"],
@@ -217,7 +219,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/import-members.ts", "0c05dbcc19481b26fa90c677f9d27b766a11f7e5a2a26d58ad5b67897002d270"],
 
-  ["store-members/index.ts", "616fff9f685288fce13bf2fe0b3a2dffd142357ff6833897e94e0bf41bb0ab55"],
+  ["store-members/index.ts", "b19249f9e9bb1ee848c4a3b8b9f4327a141291dfacf3d8f654d6d53fd16eeb50"],
 
   ["store-members/jobs-access-tokens.ts", "ab8bbbbc9818a0d1206caaea809a992fffac7ad3f72e20a2e2dceaec6c488ceb"],
 

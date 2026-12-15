@@ -27,6 +27,7 @@ import * as fenceProjectionImpl from '../engine-sql/fence-projection.ts';
 import * as pageSpendImpl from '../engine-sql/page-spend.ts';
 import * as pagesImpl from '../engine-sql/pages.ts';
 import * as accessGrantsImpl from '../engine-sql/access-grants.ts';
+import * as factsBackstopImpl from '../engine-sql/facts-backstop.ts';
 import * as jobsWake from '../engine-sql/jobs-wake.ts';
 import * as timelineRepairImpl from '../engine-sql/timeline-repair-reads.ts';
 import * as oauthRevocation from '../engine-sql/oauth-revocation.ts';
@@ -791,6 +792,8 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     forgetWakeCredential(kind: jobsWake.WakeCredentialKind, id: string) { return this._pageTransaction ? jobsWake.forgetWakeCredential(this, kind, id) : this.transaction(tx => tx.forgetWakeCredential(kind, id)); }
     countPendingWakeForgets() { return jobsWake.countPendingWakeForgets(this); }
     readOAuthClientReceiptGrant(clientId: string, opts?: { lock?: boolean }) { return accessGrantsImpl.readOAuthClientReceiptGrant(unscopedExecutor(this.engineSql, 'access grants: a receipt client grant read ran unscoped through executeRaw'), clientId, opts); }
+    hasPendingFactsExtraction(pageId: number | string, jobStates: readonly string[]) { return factsBackstopImpl.hasPendingFactsExtraction(unscopedExecutor(this.engineSql, 'facts backstop: the pending extraction read ran unscoped through executeRaw'), pageId, jobStates); }
+    hasCompletedFactsExtraction(pageId: number | string) { return factsBackstopImpl.hasCompletedFactsExtraction(unscopedExecutor(this.engineSql, 'facts backstop: the completed extraction read ran unscoped through executeRaw'), pageId); }
     readAccessTokenMemberGrant(tokenId: string, opts?: { lock?: boolean }) { return accessGrantsImpl.readAccessTokenMemberGrant(unscopedExecutor(this.engineSql, 'access grants: a member token grant read ran unscoped through executeRaw'), tokenId, opts); }
     bumpPageRetrievals(pageIds: number[]) { return pagesImpl.bumpPageRetrievals(this.engineSql, pageIds); }
     listVectorlessChunkIndexes(pageId: number, column: string) { return pageSpendImpl.listVectorlessChunkIndexes(this, pageId, column); }

@@ -210,6 +210,8 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'listVectorlessChunkIndexes',
   'readAccessTokenMemberGrant',
   'readOAuthClientReceiptGrant',
+  'hasPendingFactsExtraction',
+  'hasCompletedFactsExtraction',
   'countPendingWakeForgets',
   'listWakeWatches',
   'readOauthRefreshTokenForUpdate',

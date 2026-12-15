@@ -32,7 +32,7 @@ export async function authorizeFactsBackstop(engine: BrainEngine, row: WriteRequ
   await authorizeWrite(engine, row.authority, 'extract_facts', row.slug, lock);
   // A grant may have become confined while the page itself remains in scope.
   if (row.principal_kind === 'oauth_client') {
-    const [current] = await engine.executeRaw<{ bound_slug_prefixes: unknown }>('SELECT bound_slug_prefixes FROM oauth_clients WHERE client_id=$1', [row.principal_id]);
+    const current = await engine.readOAuthClientReceiptGrant(row.principal_id);
     if (current?.bound_slug_prefixes != null) throw opError('permission_denied', 'The current writer grant is confined.',
       `OAuth client ${row.principal_id} is now bound to slug prefixes, so facts from ${row.slug} are not extracted; the page itself is written. Widening the grant is the brain host operator's decision.`,
       { fix: readFix('Lists the OAuth clients with their bound slug prefixes, read-only.', { argv: ['gbrain', 'auth', 'clients', '--json'] }) });
@@ -52,23 +52,13 @@ const STARTABLE_JOB_STATES: readonly MinionJobStatus[] = ['waiting', 'delayed', 
  * still start. Both carry the page id and revision, so the next revision ends
  * them as `superseded`.
  */
-async function extractionPendingForPage(engine: BrainEngine, pageId: number): Promise<boolean> {
-  const [row] = await engine.executeRaw<{ pending: boolean }>(
-    `SELECT EXISTS (SELECT 1 FROM persistence_effects
-                     WHERE kind = 'facts-backstop' AND state IN ('queued', 'running') AND data->>'page_id' = $1)
-         OR EXISTS (SELECT 1 FROM minion_jobs
-                     WHERE name = 'facts-absorb' AND status = ANY($2::text[]) AND data->>'page_id' = $1) AS pending`,
-    [String(pageId), [...STARTABLE_JOB_STATES]]);
-  return row?.pending === true;
+function extractionPendingForPage(engine: BrainEngine, pageId: number): Promise<boolean> {
+  return engine.hasPendingFactsExtraction(pageId, STARTABLE_JOB_STATES);
 }
 
-async function extractionCompletedForPage(engine: BrainEngine, pageId: number): Promise<boolean> {
-  const [row] = await engine.executeRaw<{ done: boolean }>(
-    `SELECT EXISTS (SELECT 1 FROM minion_jobs
-                     WHERE name = 'facts-absorb' AND status = 'completed' AND data->>'page_id' = $1
-                       AND result->>'skipped' IS NULL) AS done`,
-    [String(pageId)]);
-  return row?.done === true;
+/** Whether a facts-absorb job for this page row completed without `result.skipped` (engine-sql/facts-backstop.ts). */
+function extractionCompletedForPage(engine: BrainEngine, pageId: number): Promise<boolean> {
+  return engine.hasCompletedFactsExtraction(pageId);
 }
 
 /**

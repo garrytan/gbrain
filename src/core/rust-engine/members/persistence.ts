@@ -13,6 +13,8 @@ export const PERSISTENCE_MEMBERS = {
   readSharedSkillServingEpoch: 'persistence_journal',
   readAccessTokenMemberGrant: 'persistence_journal',
   readOAuthClientReceiptGrant: 'persistence_journal',
+  hasPendingFactsExtraction: 'persistence_journal',
+  hasCompletedFactsExtraction: 'persistence_journal',
   readAccessTokenReceiptGrant: 'persistence_journal',
   readGraduationGateRow: 'persistence_journal',
   probeIdleWork: 'persistence_journal',
