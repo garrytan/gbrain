@@ -12,6 +12,9 @@
  *  - Why existing coverage misses it: test/brain-writer*.test.ts run the audit on PGLite only; no test drove it
  *    through a Rust arm.
  *  - Seam: none. Real engines, typed members, real files in a temp directory shared by every arm.
+ *  - Named equivalence: a new Rust brain is database-only, like `gbrain init --pglite --db-only` (the owner ruled that
+ *    `--rust` makes a brain without managed storage), so its default source has no path and the v0.22.4 audit records
+ *    `skipped` / `no_sources_registered` on every arm. The pathless-default case pins that answer.
  *
  * Strict: a typed `engine_capability_missing` anywhere in a case is a failure, and the completion check below proves
  * every selected arm reached every member.
@@ -26,6 +29,7 @@ import { testBackends } from '../helpers/test-backends.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { scanBrainSources, type AuditReport } from '../../src/core/brain-writer.ts';
 import { readDoctorSources } from '../../src/core/engine-sql/doctor-sources.ts';
+import { __setTestEngineOverride, __testing as v0_22_4 } from '../../src/commands/migrations/v0_22_4.ts';
 
 const { parityTest, selected, arms, resetArm } = parityArms(testBackends());
 const reached = new Set<string>();
@@ -86,6 +90,25 @@ describe('C1 carry: migration reads', () => {
     expect(answers.unknownId).toEqual({ total: 0, sources: [] });
     return answers;
   });
+
+  parityTest('v0.22.4 audit on a database-only brain: the default source has no path, so the audit skips', {
+    methods: ['readDoctorSources', 'getConfig'],
+  }, async (raw, backend) => {
+    const e = strict(raw, backend);
+    const sources = await e.readDoctorSources('local_path_state');
+    expect(sources).toEqual([{ id: 'default', local_path: null, archived: false }]);
+    const report = await scanBrainSources(e);
+    expect(report.per_source).toEqual([]);
+    __setTestEngineOverride(e);
+    let audit: Awaited<ReturnType<typeof v0_22_4.phaseBAudit>>;
+    try {
+      audit = await v0_22_4.phaseBAudit({ yes: true, dryRun: false, noAutopilotInstall: true });
+    } finally {
+      __setTestEngineOverride(null);
+    }
+    expect(audit.phase).toEqual({ name: 'audit', status: 'skipped', detail: 'no_sources_registered' });
+    return { sources, report: shape(report), phase: audit.phase };
+  });
 });
 
 /**
@@ -127,5 +150,5 @@ test('[postgres] the v0.22.4 audit keeps the old source order, live and pre-v34 
 test('the Rust arm compares every case of this file, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-migrations.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 1, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 0, diverged: 0 });
 });
