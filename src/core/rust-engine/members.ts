@@ -322,6 +322,7 @@ export const RUST_ENGINE_MEMBERS = {
   // health
   countOnboardSignal: 'health',
   countBrainLivePages: 'health',
+  listFenceRowTrust: 'facts',
   readBrainMaturity: 'health',
   // session_state (rust/docs/store/session_state.md)
   upsertSessionState: 'session_state',

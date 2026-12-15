@@ -152,7 +152,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readTakeRowTrust',
   'readVolunteerUsage',
   'staleLinkRelationshipKeys',
-  'countBrainLivePages', 'listFactsFencePages', 'listSweepStalePages', 'listSweepDeferredPages', 'listPageRefsForSlugs', 'readLabelGuardTiers', 'readLiveAccessTokenScope',
+  'countBrainLivePages', 'listFenceRowTrust', 'listFactsFencePages', 'listSweepStalePages', 'listSweepDeferredPages', 'listPageRefsForSlugs', 'readLabelGuardTiers', 'readLiveAccessTokenScope',
   'readBrainMaturity', 'readSessionCursor', 'readDeltaSessionRow', 'readCheckpointManifestRow',
   // The large-page guard's reads (store-members/large-page.ts).
   'readStoredBodyBytes', 'readPageBodySizes',

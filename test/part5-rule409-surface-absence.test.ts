@@ -134,6 +134,7 @@ const PART8_ALLOWED = [
 // through executeRaw, on all three engines; checked by test/engine-parity/c1-carry-applied-access.test.ts.
 const C1_CARRY_ALLOWED = [
   'listAppliedPolicyRevisions',
+  'listFenceRowTrust',
 ];
 const C1A_ALLOWED = [
   'admitJob',

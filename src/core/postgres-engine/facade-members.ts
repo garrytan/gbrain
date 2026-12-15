@@ -181,6 +181,7 @@ import * as accessCredentials from '../engine-sql/access-credentials.ts';
 import * as accessTokens from '../engine-sql/access-tokens.ts';
 import * as c1Privacy from '../engine-sql/c1-privacy.ts';
 import * as c1Count from '../engine-sql/c1-count.ts';
+import * as c1FenceRowTrust from '../engine-sql/c1-fence-row-trust.ts';
 import * as sweepReadsImpl from '../engine-sql/sweep-reads.ts';
 import * as healthImpl from '../engine-sql/health.ts';
 import * as sessionStateImpl from '../engine-sql/session-state.ts';
@@ -473,6 +474,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     readLiveAccessTokenScope(id: string) { return c1Privacy.readLiveAccessTokenScope(this, id); }
     readLabelGuardTiers(pageId: number) { return c1Privacy.readLabelGuardTiers(this, pageId); }
     countBrainLivePages() { return c1Count.countBrainLivePages(this); }
+    listFenceRowTrust(keys: readonly c1FenceRowTrust.FenceRowKey[]) { return c1FenceRowTrust.listFenceRowTrust(this.executeRaw.bind(this), keys); }
     listFactsFencePages(q: sweepReadsImpl.FactsFencePagesQuery) { return sweepReadsImpl.listFactsFencePages(this, q); }
     listSweepStalePages(q: sweepReadsImpl.SweepStalePagesQuery) { return sweepReadsImpl.listSweepStalePages(this, q); }
     listSweepDeferredPages(q: sweepReadsImpl.SweepDeferredPagesQuery) { return sweepReadsImpl.listSweepDeferredPages(this, q); }
