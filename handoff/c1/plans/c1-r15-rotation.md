@@ -124,3 +124,21 @@ Worktrees /var/tmp/c1/hwt, wt-trial, wt-gates, wt-p8, /code/c1-scratch (a3ff2539
 - (b) Carry + journal a0b3f66058 conflict in 25 files, including owner-ipc/confirming-reads.ts. These need hand merges for the merged-tree census run.
   - Checked at carry bbd84298c9 with `git merge-tree --write-tree --name-only HEAD a0b3f66058`: 27 files (25 at 5b5c5174bc). Row1b 689c14564d adds store-members/link-queries.ts and store-members/page-ops.ts.
   - Resolve both by taking journal's side. Journal already serves getAdjacencyBoosts with CALLER_RECORD (`{ callerReaders: true, callerRecord: true }`) and page-ops readScope with `{ callerReaders: true }`, a superset of row1b. Local scratch S5 5a1ec6bc5d resolves them this way.
+
+## Row 2 merge note (readEntityCardRows; EMBER-c1-155 a; pushed 8efa93f051, tree 436cd8df12)
+- Commits: red dd1064b710 (0/6 on 4 arms), fix 6c7bf38eac, fail-closed fix e1872499e4, m2 case 86af909b41, allowance 896da3eb51, fact-id mask f9615f48b5, registries 5292fd53bc, baselines 8efa93f051. m2/m8 cases 1841f15968.
+- New carry-owned files, byte copies of main 31dafce26a:
+  - src/core/engine-sql/c1-entity-card-rows.ts:11-50 = main engine-sql/entity-reads.ts:290-329 (diff rc=0).
+  - src/core/rust-engine/store-members/c1-entity-card-rows.ts = main store-members/cli-entities.ts:139-146, plus the async carry storePagePolicy(brain, ...) and `await refuseUnmodelledLineage(brain, 'readEntityCardRows', ...)` (the accepted row 4 difference).
+  - src/core/engine-members/c1-entity-card-rows.ts (C1EntityCardRowsMembers).
+  - At the part 8 / main merge, delete these three files and take main's homes (entity-reads.ts, cli-entities.ts). Keep the carry lineage refusal.
+- entity-card.ts: name and hydrate arms call engine.readEntityCardRows; main's failOpen + rethrowCapabilityMissing ported (11 .catch sites, 2 catch blocks; extracted catch handlers diff main rc=0). Auto-merges clean with part 8 3014436d18.
+- Wiring: engine.ts, pglite/postgres facade-members, member-access.ts, members.ts 'pages', owner-ipc/routes.ts, store-members/index.ts (S6 conflict: keep both spreads).
+- Baselines: silent-read-catches entity-card rows lowered (assembleCard capability_refusal_swallowed 1, promise_catch_empty 1); page-body row moved to engine-sql/c1-entity-card-rows.ts ENTITY_CARD_COLUMNS_SQL (main's row text). Not on any Rule409 list (it is not a historical name).
+- Allowances left (c1-carry-entity-card-rows.test.ts RUST_RAW_SQL_REFUSAL_ALLOWED): all four verb cases (entity cli/mcp, context_pack cli/mcp), Rust arm only, engine_capability_missing raw_sql/executeRaw only. Each 2c row removes the cases it turns green; none after 2c-2.
+- m2 (EMBER-c1-155): equivalent mutant accepted; the case now pins idx_facts_fence_key itself: placeRelinkedFact onto a held row (live row 1, expired row 4) fails 23505 (SQL) / constraint_violation (Rust), message names the index. Drop-index mutant killed (pglite 8/1). m8 killed 8/1.
+- Merge-tree: part 8 3014436d18 adds no conflict (name-only output +1 line: "Auto-merging src/core/verbs/entity-card.ts"); journal a0b3f66058 same 27 files.
+- Scratch S6 = local vorflux/c1-r6-scratch a8385535f5 (tree 8076608a2b) = S5 5a1ec6bc5d + carry 8efa93f051. Not pushed.
+- Known unrelated: test/rust-cli-parity.serial.test.ts whoami 8 fails (embedding fix argv on Rust) also fail at bbd84298c9.
+
+## Next rows (EMBER-c1-155 b): 2c-1 card reads (~163), 2c-3 name variants (~188), 2c-4 coverage (~75), 2c-2 referrers (~375), then 2b.
