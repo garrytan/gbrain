@@ -612,6 +612,7 @@ test/hidden-citation-segmented-read.test.ts
 test/hidden-citation-soft-deleted-quarantine.test.ts
 test/hidden-citation-soft-deleted.test.ts
 test/hidden-citation-streamed-replace.test.ts
+test/hidden-citation-think.test.ts
 test/hidden-citation-timeline.test.ts
 test/hold-action-chain-6712.test.ts
 test/hold-page-id-bind-in-insert.test.ts

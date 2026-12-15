@@ -39,6 +39,7 @@ import { resolveThinkWindow, trajectoryPointsInWindow } from './temporal-window.
 import { resolveThinkTemporalContext } from './temporal-context.ts';
 import { ownerWidened, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { deliverEvidence, effectivePlan, resolveEvidencePlan, EVIDENCE_BLOCK_CHAR_CAP, THINK_RETURN_UNIT_CONFIG_KEY, type DeliveryMeta } from '../search/evidence-delivery.ts';
+import type { HiddenCitationRedactor } from '../search/evidence-redaction.ts';
 import { evidenceTitlesEnabled } from '../search/evidence-date.ts';
 import { startThinkDecide, thinkAbstainResult, type ThinkAbstention } from './decide.ts';
 import { classifyIntent } from './intent.ts';
@@ -168,8 +169,17 @@ export interface RunThinkOpts {
    * question date. Invalid or future values throw ReferenceDateError.
    */
   referenceDate?: string;
+  /** A remote reader's view of hidden citations (remoteThinkView): gathered pages and delivered evidence are cut to
+   *  what the reader may read before the prompt, the extractive answer or the evidence budget see them. */
+  hiddenCitations?: ThinkHiddenCitations;
 }
 
+/** The hidden-citation filter and the evidence-delivery redactor of one remote reader. */
+export interface ThinkHiddenCitations {
+  filter: (rows: SearchResult[]) => Promise<SearchResult[]>;
+  redactor?: HiddenCitationRedactor;
+  filterDelivered: (results: SearchResult[], delivery: DeliveryMeta | undefined) => Promise<{ results: SearchResult[]; delivery: DeliveryMeta | undefined }>;
+}
 
 /** Structured response from the LLM (matches the schema declared in prompt.ts). */
 export interface ThinkResponse {
@@ -602,7 +612,8 @@ async function renderThinkPages(engine: BrainEngine, opts: RunThinkOpts, pages: 
     ...(opts.allowedSources !== undefined && opts.allowedSources.length > 0 ? { sourceIds: opts.allowedSources } : opts.sourceId !== undefined ? { sourceId: opts.sourceId } : {}),
     excludePrivate: opts.excludePrivate ?? await resolveExcludePrivatePages(engine, opts.remote),
     requireSafeChunks: opts.remote !== false,
-  });
+  }, opts.hiddenCitations?.redactor ? { redactor: opts.hiddenCitations.redactor } : {});
+  if (opts.hiddenCitations) Object.assign(delivered, await opts.hiddenCitations.filterDelivered(delivered.results, delivered.delivery));
   // GST-2900: delivery re-reads page text from the database, so the held fence rows are dropped again (GST-2891).
   const results = worldOnlyFacts(opts.remote) ? await dropHeldFenceRows(engine, delivered.results) : delivered.results;
   const rendered = applied.unit === 'auto'
@@ -738,7 +749,7 @@ export async function runThink(
   for (const w of gather.warnings) warnings.push(w);
   if (gather.diagnostics.window?.dropped) warnings.push(`WINDOW_EXCLUDED_${gather.diagnostics.window.dropped}_PAGES`);
   // #5575 A6: every page and take reaches the prompt with its trust tier; GST-2900 drops held fence rows for world-only callers.
-  gather.pages = await stampPageTrust(engine, gather.pages, undefined, undefined, worldOnlyFacts(opts.remote));
+  gather.pages = await stampPageTrust(engine, opts.hiddenCitations ? await opts.hiddenCitations.filter(gather.pages) : gather.pages, undefined, undefined, worldOnlyFacts(opts.remote));
   gather.takes = await stampRowTrust(engine, 'takes', gather.takes, t => ('take_id' in t ? t.take_id : (t as { id: number }).id));
 
   // Render evidence blocks for the prompt. #4510: the per-page excerpt is

@@ -11,6 +11,7 @@ import { resultTokens } from '../search/token-budget.ts';
 import type { AssembleEvidenceInput, AssembleEvidenceOutput, DeliveryMeta } from '../search/evidence-delivery.ts';
 import type { ConfirmedSegmentCites } from '../search/segmented-evidence.ts';
 import { readsAsRemote } from '../access/read-audience.ts';
+import type { ThinkHiddenCitations } from '../think/index.ts';
 
 export async function visibleRecallKeywordRows(ctx: OperationContext, queryText: string, rows: SearchResult[],
   opts: SearchOpts, operators?: ParsedQueryOperators): Promise<SearchResult[]> {
@@ -86,4 +87,19 @@ export async function filterRemoteEvidence(ctx: OperationContext, out: AssembleE
   const delivered = out.results;
   out.results = await withoutHiddenCitationHits(ctx, undefined, out.results, confirmedCites);
   out.delivery = recountDeliveryAfterSafetyFilter(out.delivery ?? undefined, delivered, out.results) ?? out.delivery;
+}
+
+/** think's remote view: gathered pages and delivered evidence are cut to what the reader may read, and the delivery
+ *  counts follow the rows kept. Undefined for a trusted local caller. */
+export function remoteThinkView(ctx: OperationContext): ThinkHiddenCitations | undefined {
+  if (!readsAsRemote(ctx)) return undefined;
+  const filter = (rows: SearchResult[]) => withoutHiddenCitationHits(ctx, undefined, rows);
+  return {
+    filter,
+    redactor: hiddenCitationRedactor(ctx),
+    filterDelivered: async (before, delivery) => {
+      const results = await filter(before);
+      return { results, delivery: recountDeliveryAfterSafetyFilter(delivery, before, results) ?? delivery };
+    },
+  };
 }
