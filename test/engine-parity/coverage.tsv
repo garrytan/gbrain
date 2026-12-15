@@ -1029,7 +1029,7 @@ hasSharedSkillPack	pack_presence_direct	yes	2	no	yes	yes	serves
 resolveChainAnchorRows	chain_anchors_direct	yes	2	no	yes	yes	serves
 readRequestIndexStates	request_index_direct	yes	3	no	yes	yes	refuses:persistence_journal
 hasCoveringFactWithdrawal	withdrawal_coverage_direct	yes	2	no	yes	yes	serves
-readSourceWriteRow	source_write_row_direct	yes	4	no	yes	yes	serves
+readSourceWriteRow	source_write_row_direct	yes	5	no	yes	yes	serves
 listUnattributedFacts	unattributed_facts_direct	yes	3	no	yes	yes	serves
 listFenceRetireCandidates	fence_retire_direct	yes	2	no	yes	yes	serves
 listDerivationClaimForms	derivation_claim_forms_direct	yes	2	no	yes	yes	serves
