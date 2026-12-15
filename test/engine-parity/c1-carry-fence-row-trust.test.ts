@@ -93,9 +93,6 @@ async function seed(engine: BrainEngine, backend: ParityBackend) {
   if (brain) await brain.insertTrustProposal({ ...proposal, after: {} }); else await engine.insertTrustProposal(proposal);
 }
 
-/** The members every case calls on every arm (the Rust arm seeds the receipt and the proposal through the store). */
-const METHODS = ['putPage', 'deleteFactsForPage', 'insertFacts', 'expireFact', 'listFenceRowTrust'] as const;
-
 const remote: DispatchOpts = { remote: true, takesHoldersAllowList: ['world'], sourceId: 'default' };
 type Surface = 'mcp' | 'cli';
 const SURFACES: readonly Surface[] = ['mcp', 'cli'];
@@ -125,7 +122,7 @@ function labels(results: unknown): Array<Record<string, unknown>> {
 describe('C1 carry: the fence-row trust of recall and synthesize', () => {
   for (const surface of SURFACES) {
   parityTest(`${surface}: recall with a query labels a fence chunk by its rows' newest live facts: lowest tier, a flag and a pending supersede proposal`, {
-    methods: METHODS,
+    methods: ['putPage', 'deleteFactsForPage', 'insertFacts', 'expireFact', 'listFenceRowTrust'],
   }, async (engine, backend) => {
     await seed(engine, backend);
     const { isError, body } = await call(engine, 'recall', { query: 'harbor ledger tide table moorings dawn' }, surface);
@@ -138,7 +135,7 @@ describe('C1 carry: the fence-row trust of recall and synthesize', () => {
   });
 
   parityTest(`${surface}: keyless synthesize over a page with fence rows answers the protocol error unavailable with a suggestion`, {
-    methods: METHODS,
+    methods: ['putPage', 'deleteFactsForPage', 'insertFacts', 'expireFact', 'listFenceRowTrust'],
   }, async (engine, backend) => {
     // The gather runs before the key check (verbs.ts synthesize): a page with fence rows reaches listFenceRowTrust first.
     await seed(engine, backend);
@@ -153,7 +150,7 @@ describe('C1 carry: the fence-row trust of recall and synthesize', () => {
   });
 
   parityTest(`${surface}: synthesize sends the fence chunk to the model under its rows' current trust labels`, {
-    methods: METHODS,
+    methods: ['putPage', 'deleteFactsForPage', 'insertFacts', 'expireFact', 'listFenceRowTrust'],
   }, async (engine, backend) => {
     await seed(engine, backend);
     const prompts: string[] = [];
@@ -176,7 +173,7 @@ describe('C1 carry: the fence-row trust of recall and synthesize', () => {
   }
 
   parityTest('listFenceRowTrust reads the newest live fact at each fence row: its tier, its activation flag and its pending supersede proposal', {
-    methods: METHODS,
+    methods: ['putPage', 'deleteFactsForPage', 'insertFacts', 'expireFact', 'listFenceRowTrust'],
   }, async (engine, backend) => {
     await seed(engine, backend);
     const key = (row_num: number, slug = SLUG, source_id = 'default') => ({ source_id, slug, row_num });

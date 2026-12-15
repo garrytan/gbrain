@@ -4523,6 +4523,7 @@
         "listFenceFactRows": "none",
         "listFenceHoldRows": "none",
         "listFenceRetireCandidates": "none",
+        "listFenceRowTrust": "none",
         "listFileClaimCandidates": "none",
         "listFiles": "none",
         "listFilesForPage": "none",

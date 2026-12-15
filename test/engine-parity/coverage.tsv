@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1544/1717
+# covered: 1545/1718
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -106,6 +106,7 @@
 # token_live_grants_direct: 3/3
 # c1_privacy_bindings: 2/2
 # c1_count_bindings: 1/1
+# c1_carry_fence_row_trust: 1/1
 # sweep_reads: 4/4
 # client_lifetime_direct: 3/3
 # access_policy_mutations_direct: 4/4
@@ -866,6 +867,7 @@ accessTokenLive	token_live_grants_direct	yes	3	no	yes	yes	serves
 readLiveAccessTokenScope	c1_privacy_bindings	yes	1	no	yes	yes	serves
 readLabelGuardTiers	c1_privacy_bindings	yes	1	no	yes	yes	serves
 countBrainLivePages	c1_count_bindings	yes	1	no	yes	yes	serves
+listFenceRowTrust	c1_carry_fence_row_trust	yes	4	no	yes	yes	serves
 listFactsFencePages	sweep_reads	yes	3	no	yes	yes	serves
 listSweepStalePages	sweep_reads	yes	2	no	yes	yes	serves
 listSweepDeferredPages	sweep_reads	yes	1	no	yes	yes	serves
@@ -1446,7 +1448,7 @@ getPage	pages	yes	149	yes	yes	yes	serves
 readPageSnapshot	pages	yes	43	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	617	yes	yes	yes	serves
+putPage	pages	yes	621	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	26	yes	yes	yes	serves
@@ -1689,9 +1691,9 @@ sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	yes	1	no	yes	yes	serves
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
 insertFact	facts	yes	86	yes	yes	yes	serves
-insertFacts	facts	yes	101	no	yes	yes	serves
-deleteFactsForPage	facts	yes	2	no	yes	yes	serves
-expireFact	facts	yes	33	no	yes	yes	serves
+insertFacts	facts	yes	105	no	yes	yes	serves
+deleteFactsForPage	facts	yes	6	no	yes	yes	serves
+expireFact	facts	yes	37	no	yes	yes	serves
 listFactsByEntity	facts	yes	37	yes	yes	yes	serves
 listFactsSince	facts	yes	8	yes	yes	yes	serves
 listFactsKeyset	facts	yes	5	no	yes	yes	serves
