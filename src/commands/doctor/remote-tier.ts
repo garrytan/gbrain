@@ -30,6 +30,9 @@ export async function runRemoteDoctorTier(ctx: OperationContext, p: Record<strin
   if (hostOnly.length) {
     throw invalidParam(ctx, 'run_doctor', 'only', `run_doctor: ${hostOnly.join(', ')} runs only on the brain host, because it reads every member's keys. Ask the brain host's operator to run ${hostOnly.map((n) => `gbrain doctor --only ${n}`).join(' and ')}.`, { example: ['persistence_capacity'] });
   }
+  if ((only ?? []).includes('subagent_runner_migration')) {
+    throw invalidParam(ctx, 'run_doctor', 'only', "run_doctor: subagent_runner_migration runs only on the brain host, because it inspects brain-wide queues, OAuth clients, and host GBRAIN_PLUGIN_PATH. Ask the brain host's operator to run gbrain doctor --only subagent_runner_migration --json.", { example: ['persistence_capacity'] });
+  }
 
   const scope = sourceScopeOpts(ctx);
   const sourceIds = scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : undefined);

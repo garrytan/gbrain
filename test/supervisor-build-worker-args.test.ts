@@ -4,7 +4,8 @@
  */
 
 import { describe, test, expect } from 'bun:test';
-import { buildWorkerArgs } from '../src/core/minions/supervisor.ts';
+import { buildSupervisorChildArgs, buildWorkerArgs } from '../src/core/minions/supervisor.ts';
+import { getCliOptions, setCliOptions } from '../src/core/cli-options.ts';
 
 describe('buildWorkerArgs', () => {
   test('base args without nice or rss', () => {
@@ -72,5 +73,22 @@ describe('buildWorkerArgs — --allow-shell-jobs pass-through', () => {
   test('composes after --nice / --job-isolation in a stable order', () => {
     expect(buildWorkerArgs({ concurrency: 2, queue: 'default', maxRssMb: 0, nice_requested: 5, jobIsolation: 'process', allowShellJobs: true }))
       .toEqual(['jobs', 'work', '--concurrency', '2', '--queue', 'default', '--nice', '5', '--job-isolation', 'process', '--allow-shell-jobs']);
+  });
+});
+
+describe('buildSupervisorChildArgs — --quiet forwarding', () => {
+  test('forwards --quiet ahead of workerArgs when global --quiet is set and omits it when false', () => {
+    const workerArgs = buildWorkerArgs({ concurrency: 2, queue: 'default', maxRssMb: 0 });
+    const prev = getCliOptions();
+    try {
+      setCliOptions({ ...prev, quiet: true });
+      expect(buildSupervisorChildArgs({ cliArgsPrefix: ['src/cli.ts'] }, workerArgs))
+        .toEqual(['src/cli.ts', '--quiet', ...workerArgs]);
+      setCliOptions({ ...prev, quiet: false });
+      expect(buildSupervisorChildArgs({ cliArgsPrefix: ['src/cli.ts'] }, workerArgs))
+        .toEqual(['src/cli.ts', ...workerArgs]);
+    } finally {
+      setCliOptions(prev);
+    }
   });
 });

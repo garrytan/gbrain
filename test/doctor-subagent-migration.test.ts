@@ -18,6 +18,7 @@ import { MinionQueue } from '../src/core/minions/queue.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { checkSubagentRunnerMigration } from '../src/commands/doctor/checks/subagent-migration.ts';
+import { runRemoteDoctorTier } from '../src/commands/doctor/remote-tier.ts';
 import { readSubagentMigrationSnapshot } from '../src/core/engine-sql/doctor-subagent-migration.ts';
 import { SUBAGENT_RUNNER_DEPRECATED_CODE, resetSubagentDeprecationNoticeForTests } from '../src/core/minions/subagent-deprecation.ts';
 import { categorizeCheck } from '../src/core/doctor-categories.ts';
@@ -111,7 +112,7 @@ describe('doctor subagent_runner_migration (GST-6681 Stage 1)', () => {
     const check = await checkSubagentRunnerMigration(engine, { envPluginPath: '' });
     expect(check.status).toBe('warn');
     expect(check.message).toContain('5 nonterminal public subagent job(s)');
-    expect(check.message).toContain('gbrain jobs list --name subagent --limit 500 --json');
+    expect(check.message).toContain('gbrain jobs list --name subagent --status waiting --queue custom-q --limit 500 --json');
     expect(check.message).toContain('gbrain agent logs <id>');
     expect(check.message).not.toContain('gbrain agent logs <id> --json');
     expect(check.details).toMatchObject({
@@ -207,5 +208,29 @@ describe('doctor subagent_runner_migration (GST-6681 Stage 1)', () => {
         throw new Error('connection reset by peer');
       }),
     ).rejects.toThrow('connection reset by peer');
+  });
+
+  test('remote run_doctor rejects subagent_runner_migration as host-only instead of returning empty healthy', async () => {
+    const ctx = { engine, remote: true, transport: 'http', sourceId: 'default' } as never;
+    await expect(runRemoteDoctorTier(ctx, { only: ['subagent_runner_migration'] })).rejects.toMatchObject({
+      code: 'invalid_params',
+      message: expect.stringContaining('subagent_runner_migration runs only on the brain host'),
+    });
+  });
+
+  test('delegated subagent jobs carrying __owner_client_id are never excluded even on dream-inline-* queues', async () => {
+    await engine.executeRaw(
+      `INSERT INTO minion_jobs (name, queue, status, idempotency_key, data, submission_authority) VALUES
+         ('subagent', 'dream-inline-spoof', 'waiting', 'dream:spoof', '{"__owner_client_id":"gbrain_cl_remote_1"}'::jsonb, '{}'::jsonb)`,
+    );
+    const check = await checkSubagentRunnerMigration(engine, { envPluginPath: '' });
+    expect(check.status).toBe('warn');
+    expect(check.details).toMatchObject({
+      nonterminal_jobs: {
+        total: 1,
+        by_status: { waiting: 1 },
+        queues: ['dream-inline-spoof'],
+      },
+    });
   });
 });

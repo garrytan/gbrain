@@ -651,4 +651,71 @@ describe('GST-6681 Stage 1: live CLI, plugin-loader, MCP, verify, and migration-
       expect(regHelp.stdout).toContain('agent register');
     });
   });
+
+  test('delegated job with __owner_client_id is never treated as internal even on dream-inline-* queue', () => {
+    expect(isInternalSubagentJob({ queue: 'dream-inline-spoof', idempotency_key: 'dream:spoof', data: { __owner_client_id: 'gbrain_cl_remote_1' } })).toBe(false);
+    expect(shouldWarnOnWorkerClaim({ name: 'subagent', queue: 'dream-inline-spoof', data: { __owner_client_id: 'gbrain_cl_remote_1' } })).toBe(true);
+  });
+
+});
+
+describe('GST-6681 Stage 1: CLI auth register-client & rescope subprocess contracts', () => {
+  let authRoot = '';
+  let cliEnv: Record<string, string> = {};
+  const cliPath = join(import.meta.dir, '..', 'src', 'cli.ts');
+
+  beforeAll(async () => {
+    authRoot = mkdtempSync(join(tmpdir(), 'gbrain-stage1-auth-cli-'));
+    const authHome = join(authRoot, 'home');
+    const authGbrainDir = join(authHome, '.gbrain');
+    const authDb = join(authRoot, 'pglite');
+    mkdirSync(authGbrainDir, { recursive: true });
+    writeFileSync(
+      join(authGbrainDir, 'config.json'),
+      JSON.stringify({ engine: 'pglite', database_path: authDb }),
+    );
+    const authEngine = new PGLiteEngine();
+    await authEngine.connect({ engine: 'pglite', database_path: authDb });
+    try {
+      await authEngine.initSchema();
+    } finally {
+      await authEngine.disconnect();
+    }
+    cliEnv = {};
+    for (const [k, v] of Object.entries(process.env)) if (v !== undefined) cliEnv[k] = v;
+    for (const k of ['DATABASE_URL', 'GBRAIN_DATABASE_URL', 'GBRAIN_BRAIN_ID', 'GBRAIN_SOURCE', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'VOYAGE_API_KEY']) delete cliEnv[k];
+    Object.assign(cliEnv, { HOME: authHome, GBRAIN_HOME: authHome, GBRAIN_SELF_UPGRADE_MODE: 'off', GBRAIN_SKIP_STARTUP_HOOKS: '1', GBRAIN_SWEEP: '0' });
+  });
+
+  afterAll(() => {
+    if (authRoot) rmSync(authRoot, { recursive: true, force: true });
+  });
+
+  test('CLI auth register-client and auth rescope --json emit auth-grant notice on stderr for agent/delegating-agent and keep stdout pure JSON', () => {
+    const runCli = (args: string[]) => Bun.spawnSync(['bun', 'run', cliPath, ...args], { env: cliEnv, stdout: 'pipe', stderr: 'pipe' });
+
+    // 1. register-client with agent scope -> warns on stderr
+    const reg = runCli(['auth', 'register-client', 'legacy-auth-cli', '--scopes', 'read agent', '--source', 'default', '--bound-source', 'default', '--bound-tools', 'search']);
+    expect(reg.exitCode, reg.stderr.toString()).toBe(0);
+    const regOut = reg.stdout.toString();
+    const regErr = reg.stderr.toString();
+    expect(regErr).toContain(SUBAGENT_RUNNER_DEPRECATED_CODE);
+    const clientIdMatch = regOut.match(/gbrain_cl_[a-zA-Z0-9_-]+/);
+    expect(clientIdMatch).not.toBeNull();
+    const clientId = clientIdMatch![0];
+
+    // 2. auth rescope --profile delegating-agent --dry-run --json -> pure JSON stdout + stderr warning
+    const resDel = runCli(['auth', 'rescope', '--client', clientId, '--profile', 'delegating-agent', '--bound-tools', 'search', '--dry-run', '--json']);
+    expect(resDel.exitCode, resDel.stderr.toString()).toBe(0);
+    const parsedDel = JSON.parse(resDel.stdout.toString()) as { principal_grant: { scopes: string[] } };
+    expect(parsedDel.principal_grant.scopes).toContain('agent');
+    expect(resDel.stderr.toString()).toContain(SUBAGENT_RUNNER_DEPRECATED_CODE);
+
+    // 3. auth rescope --profile coding-agent --bound-slug-prefixes my-workspace/ --dry-run --json -> pure JSON stdout + silent stderr
+    const resCod = runCli(['auth', 'rescope', '--client', clientId, '--profile', 'coding-agent', '--bound-slug-prefixes', 'my-workspace/', '--dry-run', '--json']);
+    expect(resCod.exitCode, resCod.stderr.toString()).toBe(0);
+    const parsedCod = JSON.parse(resCod.stdout.toString()) as { principal_grant: { scopes: string[] } };
+    expect(parsedCod.principal_grant.scopes).not.toContain('agent');
+    expect(resCod.stderr.toString()).not.toContain(SUBAGENT_RUNNER_DEPRECATED_CODE);
+  });
 });

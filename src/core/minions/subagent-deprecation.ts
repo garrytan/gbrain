@@ -71,6 +71,8 @@ export function isInternalSubagentJob(job: {
   idempotency_key?: string | null;
   data?: Record<string, unknown> | null;
 }): boolean {
+  const ownerClientId = job.data?.__owner_client_id;
+  if (typeof ownerClientId === 'string' && ownerClientId.trim().length > 0) return false;
   if (typeof job.queue === 'string' && job.queue.startsWith('dream-inline-')) return true;
   if (matchesInternalKeyPrefix(job.idempotency_key)) return true;
   if (matchesInternalKeyPrefix(job.data?.__released_idempotency_key)) return true;

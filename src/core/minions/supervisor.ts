@@ -240,6 +240,14 @@ export function buildWorkerArgs(
   return args;
 }
 
+export function buildSupervisorChildArgs(
+  opts: Pick<SupervisorOpts, 'cliArgsPrefix'>,
+  workerArgs: readonly string[],
+  quiet = getCliOptions().quiet,
+): string[] {
+  return [...(opts.cliArgsPrefix ?? []), ...(quiet ? ['--quiet'] : []), ...workerArgs];
+}
+
 /** Grace before SIGKILL when restarting a wedged child — reuses the 35s
  *  shutdown() drain window (issue #1801, D3). */
 const WEDGE_RESTART_GRACE_MS = 35_000;
@@ -1096,7 +1104,7 @@ export class MinionSupervisor {
         });
       },
       cliPath: this.opts.cliPath,
-      args: [...(this.opts.cliArgsPrefix ?? []), ...(getCliOptions().quiet ? ['--quiet'] : []), ...workerArgs],
+      args: buildSupervisorChildArgs(this.opts, workerArgs),
       env,
       maxCrashes: this.opts.maxCrashes,
       // issue #1994: hard permanent-give-up ceiling (the runaway backstop).

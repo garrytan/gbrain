@@ -30,31 +30,39 @@ const NONTERMINAL_STATUSES: readonly NonterminalJobStatus[] = [
   'waiting-children',
 ];
 
-const SUBAGENT_MIGRATION_JOBS_SQL = `
+const PUBLIC_SUBAGENT_FILTER_SQL = `
+  name IN ('subagent', 'subagent_aggregator')
+  AND (
+    NULLIF(TRIM(COALESCE(data->>'__owner_client_id', '')), '') IS NOT NULL
+    OR (
+      queue NOT LIKE 'dream-inline-%'
+      AND COALESCE(idempotency_key, '') NOT LIKE 'dream:%'
+      AND COALESCE(idempotency_key, '') NOT LIKE 'book-mirror:%'
+      AND COALESCE(data->>'__released_idempotency_key', '') NOT LIKE 'dream:%'
+      AND COALESCE(data->>'__released_idempotency_key', '') NOT LIKE 'book-mirror:%'
+    )
+  )
+`;
+
+const NONTERMINAL_SUBAGENT_JOBS_SQL = `
   SELECT
     status,
     queue,
-    COUNT(*)::int AS n,
-    COUNT(*) FILTER (
-      WHERE status = 'completed'
-        AND COALESCE(finished_at, updated_at, created_at) >= now() - interval '30 days'
-    )::int AS completed_30d
+    COUNT(*)::int AS n
   FROM minion_jobs
-  WHERE name IN ('subagent', 'subagent_aggregator')
-    AND queue NOT LIKE 'dream-inline-%'
-    AND COALESCE(idempotency_key, '') NOT LIKE 'dream:%'
-    AND COALESCE(idempotency_key, '') NOT LIKE 'book-mirror:%'
-    AND COALESCE(data->>'__released_idempotency_key', '') NOT LIKE 'dream:%'
-    AND COALESCE(data->>'__released_idempotency_key', '') NOT LIKE 'book-mirror:%'
-    AND (
-      status IN ('waiting', 'active', 'delayed', 'paused', 'waiting-children')
-      OR (
-        status = 'completed'
-        AND COALESCE(finished_at, updated_at, created_at) >= now() - interval '30 days'
-      )
-    )
+  WHERE status IN ('waiting', 'active', 'delayed', 'paused', 'waiting-children')
+    AND ${PUBLIC_SUBAGENT_FILTER_SQL}
   GROUP BY status, queue
   ORDER BY queue ASC, status ASC
+`;
+
+const COMPLETED_30D_SUBAGENT_JOBS_SQL = `
+  SELECT COUNT(*)::int AS completed_30d
+  FROM minion_jobs
+  WHERE status = 'completed'
+    AND updated_at >= now() - interval '30 days'
+    AND COALESCE(finished_at, updated_at, created_at) >= now() - interval '30 days'
+    AND ${PUBLIC_SUBAGENT_FILTER_SQL}
 `;
 
 const LIVE_OAUTH_CLIENTS_SQL = `
@@ -92,19 +100,21 @@ export async function readSubagentMigrationSnapshot(source: EngineRawRead | RawR
   const queueSet = new Set<string>();
 
   try {
-    const rows = await raw<{ status: string; queue: string; n: number | string; completed_30d: number | string }>(
-      SUBAGENT_MIGRATION_JOBS_SQL,
+    const rows = await raw<{ status: string; queue: string; n: number | string }>(
+      NONTERMINAL_SUBAGENT_JOBS_SQL,
     );
     for (const row of rows) {
       const count = Number(row.n ?? 0);
-      const completed = Number(row.completed_30d ?? 0);
-      if (completed > 0) completed30d += completed;
       if (isNonterminalStatus(row.status) && count > 0) {
         nonterminalByStatus[row.status] += count;
         nonterminalTotal += count;
         if (typeof row.queue === 'string' && row.queue.length > 0) queueSet.add(row.queue);
       }
     }
+    const completedRows = await raw<{ completed_30d: number | string }>(
+      COMPLETED_30D_SUBAGENT_JOBS_SQL,
+    );
+    completed30d = Number(completedRows[0]?.completed_30d ?? 0);
   } catch (err) {
     if (isMissingSchemaObject(err, 'table', 'minion_jobs')) {
       minionJobsTablePresent = false;

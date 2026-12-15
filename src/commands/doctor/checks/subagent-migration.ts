@@ -103,8 +103,10 @@ export async function checkSubagentRunnerMigration(
 
     const actions: string[] = [];
     if (snapshot.nonterminalTotal > 0) {
+      const firstStatus = STATUS_ORDER.find(s => snapshot.nonterminalByStatus[s] > 0) ?? 'waiting';
+      const queueFlag = snapshot.nonterminalQueues[0] ? ` --queue ${snapshot.nonterminalQueues[0]}` : '';
       actions.push(
-        'inspect with `gbrain jobs list --name subagent --limit 500 --json` / `gbrain jobs list --name subagent_aggregator --limit 500 --json`, ' +
+        `inspect with \`gbrain jobs list --name subagent --status ${firstStatus}${queueFlag} --limit 500 --json\` (repeat per active status/queue and for subagent_aggregator), ` +
         'export transcripts with `gbrain agent logs <id>`, or cancel with `gbrain jobs cancel <id>`',
       );
     }

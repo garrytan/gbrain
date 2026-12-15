@@ -47,7 +47,7 @@ Historical transcripts stay readable via `gbrain agent logs <id>`, and all non-r
 
 ## Step 1: Inventory active usage (read-only)
 
-Run the read-only migration doctor check to inspect all queues (all five nonterminal states: `waiting`, `active`, `delayed`, `paused`, `waiting-children`), `GBRAIN_PLUGIN_PATH` markdown subagents, and live `agent`-scoped OAuth clients:
+Run the read-only migration doctor check **on the brain host** (not from a remote thin client — remote `run_doctor` refuses `subagent_runner_migration` as host-only because it inspects brain-wide queues, OAuth clients, and host `GBRAIN_PLUGIN_PATH`) to inspect all queues (all five nonterminal states: `waiting`, `active`, `delayed`, `paused`, `waiting-children`), `GBRAIN_PLUGIN_PATH` markdown subagents, and live `agent`-scoped OAuth clients:
 
 ```bash
 gbrain doctor --only subagent_runner_migration --json
