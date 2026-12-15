@@ -1154,6 +1154,7 @@ test/secret-store-purge.test.ts
 test/secret-store.test.ts
 test/section-edit-hidden-heading.test.ts
 test/segmented-owner-only.test.ts
+test/segmented-replace-refusal-oracle.test.ts
 test/segmented-untiled-hold-gst1209.test.ts
 test/serve-head-watcher-managed.serial.test.ts
 test/serve-http-access.test.ts

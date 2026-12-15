@@ -109,9 +109,6 @@ async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest
  * on its manifest's citation sources, falling back to a bounded stream scan: the body is never held as one string.
  */
 async function assertStreamedReplaceSeesHidden(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot): Promise<void> {
-  // A page stored in segments is changed only by the brain owner, so a non-owner's replace is refused the same way for
-  // every such page; the scan below (accepted or refused by what the page cites) never answers a non-owner.
-  if (isSegmentedPage(snapshot.page) && await storedWriterReadsAsNonOwner(engine, row.authority, row.intent)) throw segmentedOwnerOnlyError(row.slug, row.source_id);
   const hidden = await withCallerAccess(await storedWriterCallerAccess(engine, row.authority), async () => {
     if (!isSegmentedPage(snapshot.page)) return (await hiddenEditSources(engine, row.source_id, snapshot.page)).size > 0;
     const body = await openSegmentedBody(engine, { pageId: Number(snapshot.page.id), generation: snapshot.bodyGeneration });
@@ -131,7 +128,13 @@ export async function prepareStreamedUpload(engine: BrainEngine, row: WriteReque
   assertPageRevision(snapshot, { expectedRevision: text(p.expected_revision) });
   if ((snapshot?.page.id ?? null) !== row.page_id) throw pageIdentityError(!!snapshot, 'The accepted page was deleted or recreated.');
   const remote = row.authority.remote === true;
-  if (remote && snapshot && !snapshot.page.deleted_at) { await assertNothingHiddenDropped(engine, row, snapshot, p); await assertStreamedReplaceSeesHidden(engine, row, snapshot); }
+  if (remote && snapshot && !snapshot.page.deleted_at) {
+    // A page stored in segments is changed only by the brain owner, so a non-owner's replace is refused the same way for
+    // every such page, before any check that reads the page (its hidden rows, what it cites) can answer differently.
+    if (isSegmentedPage(snapshot.page) && await storedWriterReadsAsNonOwner(engine, row.authority, row.intent)) throw segmentedOwnerOnlyError(row.slug, row.source_id);
+    await assertNothingHiddenDropped(engine, row, snapshot, p);
+    await assertStreamedReplaceSeesHidden(engine, row, snapshot);
+  }
   const storedTier = remote && snapshot ? await storedPageTier(engine, row.source_id, row.slug) : null;
   const defaultSourceWriter = await defaultSourceMemberWriter(engine, row.authority);
   const defaultSourceOwner = await defaultSourceWriterIsOwner(engine, defaultSourceWriter) || await defaultSourceWriterFolderShared(engine, row.authority, row.source_id, row.slug, defaultSourceWriter);
