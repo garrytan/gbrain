@@ -312,7 +312,8 @@ export const getAdjacencyBoosts: StoreMember<[pageIds: number[], opts?: PageRead
   async (brain, pageIds, opts) => {
     if (!pageIds.length) return new Map();
     int32Ids('getAdjacencyBoosts', pageIds, 'readAdjacencyBoosts');
-    const scope = await rankingScope(brain, 'getAdjacencyBoosts', opts);
+    // Caller readers, as main's scopeOf (CALLER_READERS): a member caller's adjacency counts only pages it may read.
+    const scope = await rankingScope(brain, 'getAdjacencyBoosts', opts, { callerReaders: true });
     const rows: Array<{ to_page_id: number; hits: number; cross_source_hits: number }> = await storeCall({ member: 'getAdjacencyBoosts' },
       () => brain.getAdjacencyBoosts(pageIds, scope));
     return new Map(rows.map(row => [Number(row.to_page_id), { hits: Number(row.hits), cross_source_hits: Number(row.cross_source_hits) }]));
