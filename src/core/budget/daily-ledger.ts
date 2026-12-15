@@ -26,6 +26,8 @@ import { CANONICAL_PRICING, type ModelPricing } from '../model-pricing.ts';
 import type { CapSource } from '../consent.ts';
 import { priceFor, type PricingOverrides, type PricingSource } from './reservation-cost.ts';
 import { noPricingGuidance, type NoPricingGuidance } from './no-pricing.ts';
+import { chatRates, priceChatUsage, uncachedTokens } from './chat-pricing.ts';
+import { cacheBuckets, hasCacheBuckets, knownChatUsage, measuredInputTokens, reportedOutputTokens, validCacheBuckets, type CacheBuckets, type ChatCallUsage } from './chat-usage.ts';
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
 
@@ -230,9 +232,13 @@ export interface ChatCostQuote {
 }
 
 /** USD for a chat call's token counts: operator overrides, then the shipped tables, else the ceiling rate. */
-export function chatCallUsd(model: string, tokens: { inputTokens: number; outputTokens: number }, overrides?: PricingOverrides): ChatCostQuote {
+export function chatCallUsd(model: string, tokens: { inputTokens: number; outputTokens: number } & CacheBuckets, overrides?: PricingOverrides): ChatCostQuote {
   const priced = priceFor(model, 'chat', overrides);
-  const rate = priced?.pricing ?? unpricedChatCeiling();
+  if (priced && hasCacheBuckets(tokens)) {
+    const usd = priceChatUsage({ ...tokens, modelId: model, uncachedInputTokens: uncachedTokens(tokens.inputTokens, tokens), overrides })!;
+    return { usd, estimated: false, source: priced.source };
+  }
+  const rate = priced ? chatRates(model, tokens.inputTokens, overrides)! : unpricedChatCeiling();
   const usd = (tokens.inputTokens / 1_000_000) * rate.input + (tokens.outputTokens / 1_000_000) * rate.output;
   return { usd, estimated: !priced, source: priced?.source ?? 'ceiling' };
 }
@@ -248,4 +254,25 @@ export function estimateChatCallUsd(input: { model: string; inputTokens: number;
   const quote = chatCallUsd(input.model, { inputTokens: input.inputTokens, outputTokens: input.maxOutputTokens }, input.overrides);
   if (quote.estimated && input.capSource === 'user') return { ok: false, reason: 'no_pricing', guidance: noPricingGuidance(input.model, 'chat') };
   return { ok: true, quote };
+}
+
+export function settleChatCallUsd(
+  model: string, usage: ChatCallUsage | null | undefined, fallbackUsd: number,
+  overrides?: PricingOverrides, reserved?: { inputTokens?: number; maxOutputTokens?: number },
+) {
+  if (!knownChatUsage(usage)) {
+    let partial = 0;
+    if (usage) {
+      const floorInput = Math.max(reserved?.inputTokens ?? 0, measuredInputTokens(usage));
+      const floorOutput = Math.max(reserved?.maxOutputTokens ?? 0, reportedOutputTokens(usage));
+      const ceiling = chatCallUsd(model, { inputTokens: floorInput, outputTokens: floorOutput }, overrides).usd;
+      const buckets = cacheBuckets(usage);
+      const withCache = validCacheBuckets(buckets) && hasCacheBuckets(buckets)
+        ? chatCallUsd(model, { inputTokens: floorInput, outputTokens: floorOutput, ...buckets }, overrides).usd
+        : 0;
+      partial = Math.max(ceiling, withCache);
+    }
+    return { usd: Math.max(fallbackUsd, partial), estimated: true, source: 'fallback' as const };
+  }
+  return chatCallUsd(model, { inputTokens: usage.input_tokens, outputTokens: usage.output_tokens, ...cacheBuckets(usage) }, overrides);
 }

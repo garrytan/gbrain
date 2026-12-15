@@ -37,7 +37,7 @@ import { thinkingOffControl, thinkingOffMaxOutputTokens } from '../ai/thinking-o
 import { mergedProviderEnv } from '../ai/provider-env.ts';
 import { loadConfig, type GBrainConfig } from '../config.ts';
 import { providerKeyReady, resolveModel, TIER_DEFAULTS } from '../model-config.ts';
-import { chatCallUsd, dailyLedger, estimateChatCallUsd, FENCE_REPAIR_LEDGER, type DailyLedger } from '../budget/daily-ledger.ts';
+import { dailyLedger, estimateChatCallUsd, FENCE_REPAIR_LEDGER, settleChatCallUsd, type DailyLedger } from '../budget/daily-ledger.ts';
 import type { PricingOverrides } from '../budget/reservation-cost.ts';
 import type { NoPricingGuidance } from '../budget/no-pricing.ts';
 import type { CapSource } from '../consent.ts';
@@ -207,7 +207,7 @@ export async function callJudgment(engine: BrainEngine, model: string, input: Ju
     return transient('ledger_unavailable', 'The spend ledger refused to dispatch the reservation, so no model call was made.');
   }
   const answer = await askJudgment(input, { model, timeoutMs: opts.timeoutMs });
-  const actual = answer.result ? chatCallUsd(model, { inputTokens: answer.result.usage.input_tokens, outputTokens: answer.result.usage.output_tokens }, opts.overrides).usd : estimate;
+  const actual = settleChatCallUsd(model, answer.result?.usage, estimate, opts.overrides, budget).usd;
   const settle = await ledger.settle(reserved.reservation.id, actual);
   const spent = settle.settled ? settle.actualUsd : actual;
   const done = await store.settled(claim);
