@@ -1700,7 +1700,7 @@ insertFact	facts	yes	87	yes	yes	yes	serves
 insertFacts	facts	yes	108	no	yes	yes	serves
 deleteFactsForPage	facts	yes	7	no	yes	yes	serves
 expireFact	facts	yes	38	no	yes	yes	serves
-listFactsByEntity	facts	yes	37	yes	yes	yes	serves
+listFactsByEntity	facts	yes	38	yes	yes	yes	serves
 listFactsSince	facts	yes	8	yes	yes	yes	serves
 listFactsKeyset	facts	yes	5	no	yes	yes	serves
 listFactsBySession	facts	yes	3	yes	yes	yes	serves
