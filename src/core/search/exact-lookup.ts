@@ -232,7 +232,8 @@ export async function structuralExactLookup(
       for (const r of rows) {
         if (!r.keyword_relaxed && textContainsIdentifier(r.chunk_text, ident)) push({ ...r, keyword_hit: true, exact_lookup: 'identifier' });
       }
-    } catch {
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
       // fail-open: identifier probe error → no tier hit
     }
   }

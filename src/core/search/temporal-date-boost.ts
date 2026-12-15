@@ -605,7 +605,7 @@ function intersectWithCallerBounds(
     const tzLess = isTimezoneLessIso(callerBounds.beforeDate);
     if (us <= beforeUs || (tzLess && us - MAX_TZ_OFFSET_US <= beforeUs)) {
       beforeDate = callerBounds.beforeDate;
-      beforeDateInclusive = us < beforeUs ? callerInc : (beforeDateInclusive && callerInc);
+      beforeDateInclusive = (us < beforeUs || tzLess) ? callerInc : (beforeDateInclusive && callerInc);
       beforeUs = us;
       beforeTzUncertain = tzLess;
     }

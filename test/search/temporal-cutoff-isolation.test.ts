@@ -46,7 +46,9 @@ import { _resetFeedbackSettingsCacheForTests } from '../../src/core/feedback/set
 import { collapseResults } from '../../src/core/search/collapse.ts';
 import { structuralExactLookup } from '../../src/core/search/exact-lookup.ts';
 import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
-import { resolveSearchDateBounds, toEpochMicros } from '../../src/core/search/date-bounds.ts';
+import { cutoffAsOfDay, cutoffTimestampMs, resolveDateBoundary, resolveSearchDateBounds, toEpochMicros } from '../../src/core/search/date-bounds.ts';
+import { buildRelationshipState, statusAt, temporalRelationshipFilterSql } from '../../src/core/link-validity.ts';
+import { fetchTemporalDateRescue, parseQueryCalendarDate } from '../../src/core/search/temporal-date-boost.ts';
 import { applySlotEnds } from '../../src/core/search/slot-ends.ts';
 import { __resetProjectionReadinessCacheForTests } from '../../src/core/search/projection-readiness.ts';
 import { STORE_MEMBERS } from '../../src/core/rust-engine/store-members/index.ts';
@@ -64,6 +66,8 @@ const FANOUT_ENTITY_ALIAS = 'OrchidCodeName';
 
 const queryOp = operations.find(o => o.name === 'query')!;
 const searchOp = operations.find(o => o.name === 'search')!;
+const rememberOp = operations.find(o => o.name === 'remember')!;
+const forgetOp = operations.find(o => o.name === 'forget')!;
 
 function mcpOpts(surface: McpSurface) {
   return {
@@ -1165,14 +1169,302 @@ for (const kind of testBackends()) {
         await closeTz?.();
       }
     });
+
+    test('Pass 1 red-team #1: withdrawn (forget) and deleted/purged-page facts are never resurrected via --until (local & remote MCP)', async () => {
+      const localCtx = searchCtx(engine, false);
+      const remoteCtx = searchCtx(engine, true);
+      // 1) Forgotten fact via remember + backdate + forget
+      const rem = await rememberOp.handler(localCtx, {
+        fact: 'Alice Example holds cobaltpassphrasevault token',
+        entity: 'people/alice-example',
+        content_origin: 'user_said',
+        provenance: 'test-redteam1',
+      }) as { id?: number | string; fact_id?: number | string };
+      const forgottenId = Number(rem.id ?? rem.fact_id);
+      expect(Number.isFinite(forgottenId) && forgottenId > 0).toBe(true);
+      await engine.executeRaw(
+        `UPDATE facts SET valid_from = '2025-02-01T00:00:00Z', created_at = '2025-02-01T00:00:00Z', visibility = 'world' WHERE id = $1`,
+        [forgottenId],
+      );
+      await forgetOp.handler(localCtx, { id: forgottenId, reason: 'retracted' });
+
+      // 2) Fact on a deleted/purged page expired via expireFactsOfGonePages
+      await seedDated({
+        slug: 'notes/purged-nebula-briefing',
+        title: 'Purged Nebula Briefing',
+        type: 'note',
+        body: 'Alice Example attended secret nebulabriefingvault session.',
+        effectiveDate: '2025-02-01T00:00:00Z',
+      });
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, valid_from, created_at, source, source_markdown_slug, visibility, confidence, trust_tier)
+         VALUES ('default', 'people/alice-example', 'Alice Example attended secret nebulabriefingvault session', 'fact',
+           '2025-02-01T00:00:00Z', '2025-02-01T00:00:00Z', 'extract_facts', 'notes/purged-nebula-briefing', 'world', 0.95, 'trusted')`,
+      );
+      await engine.deletePage('notes/purged-nebula-briefing', { sourceId: 'default' });
+      await engine.expireFactsOfGonePages(['default'], ['notes/purged-nebula-briefing']);
+
+      // Neither local nor remote query/search with --until may resurrect either fact.
+      for (const isRemote of [false, true]) {
+        for (const op of [queryOp, searchOp]) {
+          for (const q of ['Alice Example cobaltpassphrasevault', 'Alice Example nebulabriefingvault']) {
+            const ctx = searchCtx(engine, isRemote);
+            await op.handler(ctx, { query: q, until: '2025-06-01' });
+            const retrieval = (ctx.captured.retrieval ?? {}) as { saved_facts?: Array<{ fact: string }> };
+            const saved = (retrieval.saved_facts ?? []).map(f => f.fact).join(' ');
+            expect(saved).not.toContain('cobaltpassphrasevault');
+            expect(saved).not.toContain('nebulabriefingvault');
+          }
+        }
+      }
+      // Also verify entitySavedFacts directly does not resurrect them.
+      const alice = await resolveQueryEntities(engine, 'Alice Example', { sourceId: 'default', excludePrivate: true, beforeDate: '2025-06-02T00:00:00.000Z', beforeDateInclusive: false });
+      if (alice.length > 0) {
+        const ef = await entitySavedFacts(engine, alice[0]!, { remote: true, excludePrivate: true, beforeDate: '2025-06-02T00:00:00.000Z', beforeDateInclusive: false });
+        const joined = ef.map(f => f.fact).join(' ');
+        expect(joined).not.toContain('cobaltpassphrasevault');
+        expect(joined).not.toContain('nebulabriefingvault');
+      }
+    });
+
+    test('Pass 1 red-team #2: query --until does not escalate to crag.think when search.crag_think=true', async () => {
+      await engine.setConfig('search.crag_think', 'true');
+      try {
+        // Seed an undated post-cutoff page so weak confidence would otherwise trigger crag.think.
+        await engine.executeRaw(
+          `INSERT INTO pages (slug, source_id, title, type, compiled_truth, timeline, frontmatter, content_hash, effective_date, created_at, updated_at)
+           VALUES ('notes/undated-crag-leak', 'default', 'Undated Crag Leak', 'note', 'quantumzephyrleaktoken secret', '', '{}'::jsonb, 'hash-crag-leak', NULL, '2026-06-01T00:00:00Z', '2026-06-01T00:00:00Z')`,
+        );
+        const cragCtx = searchCtx(engine, false);
+        const rows = await queryOp.handler(cragCtx, {
+          query: 'quantumzephyrleaktoken',
+          until: '2025-06-01',
+        }) as Array<{ slug: string }>;
+        expect(rows.map(r => r.slug)).not.toContain('notes/undated-crag-leak');
+        const crag = ((cragCtx.captured.retrieval ?? {}) as { crag?: { think?: unknown } }).crag;
+        expect(crag?.think).toBeUndefined();
+      } finally {
+        await engine.setConfig('search.crag_think', 'false');
+      }
+    });
+
+    test('Pass 1 red-team #3: post-cutoff namesake pages cannot shadow or collide with pre-cutoff relational seeds', async () => {
+      const aliceId = await seedDated({ slug: 'people/alice-r3', title: 'Alice R3', type: 'person', body: 'Alice R3 attended Q1 RoadmapR3.', effectiveDate: '2025-01-01T00:00:00Z' });
+      const mtgId = await seedDated({ slug: 'meetings/2025-q1-roadmap-r3', title: 'Q1 RoadmapR3', type: 'meeting', body: 'Q1 RoadmapR3 meeting notes.', effectiveDate: '2025-02-01T00:00:00Z' });
+      await engine.executeRaw(
+        `INSERT INTO links (from_page_id, to_page_id, link_type, link_source, origin_page_id, assertion_tense, created_at)
+         VALUES ($1, $2, 'attended', 'explicit', $2, 'present', '2025-02-01T00:00:00Z')`,
+        [aliceId, mtgId],
+      );
+      const atlasId = await seedDated({ slug: 'people/atlas-r3', title: 'Atlas R3', type: 'person', body: 'Atlas R3 works at AcmeR3.', effectiveDate: '2025-01-01T00:00:00Z' });
+      const coId = await seedDated({ slug: 'companies/acme-r3', title: 'AcmeR3', type: 'company', body: 'AcmeR3 company.', effectiveDate: '2025-01-01T00:00:00Z' });
+      await engine.executeRaw(
+        `INSERT INTO links (from_page_id, to_page_id, link_type, link_source, origin_page_id, assertion_tense, created_at)
+         VALUES ($1, $2, 'works_at', 'explicit', $1, 'present', '2025-01-01T00:00:00Z')`,
+        [atlasId, coId],
+      );
+      await refreshRelationships(engine, [
+        { from_page_id: aliceId, to_page_id: mtgId, link_type: 'attended' },
+        { from_page_id: atlasId, to_page_id: coId, link_type: 'works_at' },
+      ]);
+      // Now add post-cutoff namesake pages that would shadow/collide in unfiltered resolveEntitySlugWithSource.
+      await seedDated({ slug: 'projects/q1-roadmap-r3', title: 'Q1 RoadmapR3 Project', type: 'project', body: 'Post-cutoff project.', effectiveDate: '2026-06-01T00:00:00Z' });
+      await seedDated({ slug: 'projects/acme-r3', title: 'AcmeR3 Project', type: 'project', body: 'Post-cutoff project.', effectiveDate: '2026-06-01T00:00:00Z' });
+
+      const cutoff = { beforeDate: '2025-06-02T00:00:00.000Z', beforeDateInclusive: false };
+      const att = await buildRelationalArm(engine, 'Who attended Q1 RoadmapR3?', cutoff);
+      expect(att.map(r => r.slug)).toContain('people/alice-r3');
+      const emp = await buildRelationalArm(engine, 'Who works at AcmeR3?', cutoff);
+      expect(emp.map(r => r.slug)).toContain('people/atlas-r3');
+    });
+
+    test('Pass 1 red-team #4: timezone-less inclusive until under Asia/Tokyo keeps exact-boundary temporal rescue hits', async () => {
+      let tzEngine: BrainEngine = engine;
+      let closeTz: (() => Promise<void>) | undefined;
+      if (kind === 'postgres') {
+        const tzPg = new PostgresEngine();
+        await tzPg.connect({ database_url: pgDatabaseUrl!, poolSize: 1 });
+        tzEngine = tzPg;
+        closeTz = () => tzPg.disconnect();
+      }
+      await tzEngine.executeRaw(`SET TIME ZONE 'Asia/Tokyo'`);
+      try {
+        await seedDated({
+          slug: 'notes/tokyo-boundary-r4',
+          title: 'Tokyo Boundary R4 Event',
+          type: 'note',
+          body: 'Tokyo boundaryr4token March 2025 event.',
+          effectiveDate: '2025-03-31T15:00:00.000Z',
+        });
+        const parsed = parseQueryCalendarDate('March 2025 boundaryr4token');
+        expect(parsed).not.toBeNull();
+        const rescued = await fetchTemporalDateRescue({
+          engine: tzEngine,
+          searchOpts: { beforeDate: '2025-04-01T00:00:00', beforeDateInclusive: true, limit: 10 },
+          operators: { hasExclusions: false, cleanQuery: 'March 2025 boundaryr4token', mustInclude: [], mustExclude: [], phrases: [], rawQuery: 'March 2025 boundaryr4token' },
+          limit: 10,
+        } as never, parsed);
+        expect(rescued.map(r => r.slug)).toContain('notes/tokyo-boundary-r4');
+      } finally {
+        await tzEngine.executeRaw(`SET TIME ZONE 'UTC'`);
+        await closeTz?.();
+      }
+    });
+
+    test('Pass 1 red-team #5: future --until cutoff preserves currently-valid facts via LEAST(now(), cutoff)', async () => {
+      await seedDated({ slug: 'people/atlas-r5', title: 'Atlas R5', type: 'person', body: 'Atlas R5 profile.', effectiveDate: '2025-01-01T00:00:00Z' });
+      const futureExpiry = new Date(Date.now() + 5 * 86400000).toISOString();
+      const laterUntil = new Date(Date.now() + 30 * 86400000).toISOString();
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, valid_from, valid_until, created_at, source, visibility, confidence, trust_tier)
+         VALUES ('default', 'people/atlas-r5', 'Atlas R5 holds temporary futurebadge5token', 'fact',
+           '2025-01-01T00:00:00Z', $1::timestamptz, '2025-01-01T00:00:00Z', 'remember', 'world', 0.95, 'trusted')`,
+        [futureExpiry],
+      );
+      const entities = await resolveQueryEntities(engine, 'Atlas R5', { sourceId: 'default', excludePrivate: false, beforeDate: laterUntil, beforeDateInclusive: true });
+      expect(entities.length).toBeGreaterThan(0);
+      const ef = await entitySavedFacts(engine, entities[0]!, { remote: false, excludePrivate: false, beforeDate: laterUntil, beforeDateInclusive: true });
+      expect(ef.map(f => f.fact).join(' ')).toContain('futurebadge5token');
+      const mf = await matchingSavedFacts(searchCtx(engine, false), { sourceId: 'default', beforeDate: laterUntil, beforeDateInclusive: true }, 'Atlas R5 futurebadge5token');
+      expect(mf.facts.map(f => f.fact).join(' ')).toContain('futurebadge5token');
+    });
+
+    test('Pass 1 red-team #7: aliasCanonicalRefs excludes post-cutoff slug_aliases rows under --until', async () => {
+      await seedDated({ slug: 'people/alice-r7', title: 'Alice R7', type: 'person', body: 'Alice R7 pre-cutoff page.', effectiveDate: '2025-01-10T00:00:00Z' });
+      await engine.executeRaw(
+        `INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, created_at)
+         VALUES ('default', 'people/alice-r7-old', 'people/alice-r7', '2026-06-01T00:00:00Z')`,
+      );
+      const pre = await engine.aliasCanonicalRefs([{ source_id: 'default', slug: 'people/alice-r7' }], {
+        sourceId: 'default',
+        beforeDate: '2025-06-02T00:00:00.000Z',
+        beforeDateInclusive: false,
+      });
+      expect(pre).toEqual([]);
+      const post = await engine.aliasCanonicalRefs([{ source_id: 'default', slug: 'people/alice-r7' }], {
+        sourceId: 'default',
+        beforeDate: '2026-07-01T00:00:00.000Z',
+        beforeDateInclusive: false,
+      });
+      expect(post.map(r => r.canonical_slug)).toEqual(['people/alice-r7']);
+    });
+
+    test('Pass 1 specialist #3: temporalRelationshipFilterSql parity for ended, event future, dream-override, during, excludePrivate, and readChainHop', async () => {
+      // (a) past assertion + pre-cutoff future start + post-cutoff evidence -> statusAt is not_started, NOT ended
+      const a1 = await seedDated({ slug: 'people/s3-a1', title: 'S3 A1', type: 'person', body: 'S3 A1.', effectiveDate: '2025-01-01T00:00:00Z' });
+      const c1 = await seedDated({ slug: 'companies/s3-c1', title: 'S3 C1', type: 'company', body: 'S3 C1.', effectiveDate: '2025-01-01T00:00:00Z' });
+      const postOrig = await seedDated({ slug: 'notes/s3-post', title: 'S3 Post', type: 'note', body: 'Post evidence.', effectiveDate: '2026-06-01T00:00:00Z' });
+      await engine.executeRaw(
+        `INSERT INTO links (from_page_id, to_page_id, link_type, link_source, origin_page_id, assertion_tense, created_at)
+         VALUES ($1, $2, 'works_at', 'explicit', $1, 'past', '2025-01-01T00:00:00Z'),
+                ($1, $2, 'works_at', 'explicit', $3, 'present', '2026-06-01T00:00:00Z')`,
+        [a1, c1, postOrig],
+      );
+      await engine.executeRaw(
+        `INSERT INTO link_transitions (source_id, from_page_id, to_page_id, link_type, kind, occurred_on, producer, origin_page_id, created_at)
+         VALUES ('default', $1, $2, 'works_at', 'start', '2026-03-01', 'explicit', $1, '2025-02-01T00:00:00Z')`,
+        [a1, c1],
+      );
+      const p1: unknown[] = [a1, c1];
+      const endedSql = temporalRelationshipFilterSql('l', { status: 'ended', asOf: '2026-01-01', beforeDate: '2026-01-02T00:00:00Z', beforeDateInclusive: false }, p1);
+      const endedRows = await engine.executeRaw<{ id: number }>(
+        `SELECT l.id FROM links l WHERE l.from_page_id = $1 AND l.to_page_id = $2 AND l.link_type = 'works_at' AND ${endedSql}`, p1,
+      );
+      const st1 = buildRelationshipState('state', [{ tense: 'past', originPageId: a1 }], [{ kind: 'start', occurredOn: '2026-03-01', producer: 'explicit', originPageId: a1 }]);
+      expect(statusAt(st1, '2026-01-01')).toBe('not_started');
+      expect(endedRows.length).toBe(0);
+
+      // (b) event relation ('founded') with pre-cutoff future transition -> not_started, NOT live
+      const a2 = await seedDated({ slug: 'people/s3-a2', title: 'S3 A2', type: 'person', body: 'S3 A2.', effectiveDate: '2025-01-01T00:00:00Z' });
+      const c2 = await seedDated({ slug: 'companies/s3-c2', title: 'S3 C2', type: 'company', body: 'S3 C2.', effectiveDate: '2025-01-01T00:00:00Z' });
+      await engine.executeRaw(
+        `INSERT INTO links (from_page_id, to_page_id, link_type, link_source, origin_page_id, assertion_tense, created_at)
+         VALUES ($1, $2, 'founded', 'explicit', $1, 'present', '2025-01-01T00:00:00Z'),
+                ($1, $2, 'founded', 'explicit', $3, 'present', '2026-06-01T00:00:00Z')`,
+        [a2, c2, postOrig],
+      );
+      await engine.executeRaw(
+        `INSERT INTO link_transitions (source_id, from_page_id, to_page_id, link_type, kind, occurred_on, producer, origin_page_id, created_at)
+         VALUES ('default', $1, $2, 'founded', 'start', '2026-03-01', 'explicit', $1, '2025-02-01T00:00:00Z')`,
+        [a2, c2],
+      );
+      const p2: unknown[] = [a2, c2];
+      const liveEventSql = temporalRelationshipFilterSql('l', { status: 'live', asOf: '2026-01-01', beforeDate: '2026-01-02T00:00:00Z', beforeDateInclusive: false }, p2);
+      const liveEventRows = await engine.executeRaw<{ id: number }>(
+        `SELECT l.id FROM links l WHERE l.from_page_id = $1 AND l.to_page_id = $2 AND l.link_type = 'founded' AND ${liveEventSql}`, p2,
+      );
+      expect(liveEventRows.length).toBe(0);
+
+      // (c) dream-inferred end 2025-05-01 overridden by pre-cutoff explicit end 2025-07-01 -> live at 2025-06-01
+      const a3 = await seedDated({ slug: 'people/s3-a3', title: 'S3 A3', type: 'person', body: 'S3 A3.', effectiveDate: '2025-01-01T00:00:00Z' });
+      const c3 = await seedDated({ slug: 'companies/s3-c3', title: 'S3 C3', type: 'company', body: 'S3 C3.', effectiveDate: '2025-01-01T00:00:00Z' });
+      await engine.executeRaw(
+        `INSERT INTO links (from_page_id, to_page_id, link_type, link_source, origin_page_id, assertion_tense, created_at)
+         VALUES ($1, $2, 'works_at', 'explicit', $1, 'present', '2025-01-01T00:00:00Z'),
+                ($1, $2, 'works_at', 'explicit', $3, 'present', '2026-06-01T00:00:00Z')`,
+        [a3, c3, postOrig],
+      );
+      await engine.executeRaw(
+        `INSERT INTO link_transitions (source_id, from_page_id, to_page_id, link_type, kind, occurred_on, producer, origin_page_id, created_at)
+         VALUES ('default', $1, $2, 'works_at', 'end', '2025-05-01', 'dream', $1, '2025-05-02T00:00:00Z'),
+                ('default', $1, $2, 'works_at', 'end', '2025-07-01', 'explicit', $1, '2025-07-02T00:00:00Z')`,
+        [a3, c3],
+      );
+      const p3: unknown[] = [a3, c3];
+      const dreamOverrideSql = temporalRelationshipFilterSql('l', { status: 'live', asOf: '2025-06-01', beforeDate: '2025-08-01T00:00:00Z', beforeDateInclusive: false }, p3);
+      const dreamOverrideRows = await engine.executeRaw<{ id: number }>(
+        `SELECT l.id FROM links l WHERE l.from_page_id = $1 AND l.to_page_id = $2 AND l.link_type = 'works_at' AND ${dreamOverrideSql}`, p3,
+      );
+      expect(dreamOverrideRows.length).toBeGreaterThan(0);
+
+      // (d) during + beforeDate respects pre-cutoff transitions instead of leaking post-cutoff link_relationships
+      const p4: unknown[] = [a3, c3];
+      const duringSql = temporalRelationshipFilterSql('l', { during: { from: '2025-06-01', until: '2025-06-30' }, beforeDate: '2025-08-01T00:00:00Z', beforeDateInclusive: false }, p4);
+      const duringRows = await engine.executeRaw<{ id: number }>(
+        `SELECT l.id FROM links l WHERE l.from_page_id = $1 AND l.to_page_id = $2 AND l.link_type = 'works_at' AND ${duringSql}`, p4,
+      );
+      expect(duringRows.length).toBeGreaterThan(0);
+
+      // (e) relationalChainHop respects beforeDate cutoff
+      const hopRows = await engine.relationalChainHop([a3], {
+        linkTypes: ['works_at'],
+        toward: 'object',
+        subjectTypes: ['person'],
+        objectTypes: ['company'],
+        degreeLinkTypes: ['works_at'],
+        neighborCap: 10,
+        beforeDate: '2025-06-01T00:00:00Z',
+        beforeDateInclusive: true,
+        temporal: { status: 'live', asOf: '2025-06-01' },
+      });
+      expect(hopRows.some(r => r.to_slug === 'companies/s3-c3')).toBe(true);
+    });
+
+    test('Pass 1 specialist #1 & #4: extreme relative durations reject with invalid_params and whitespace until preserves query parity', async () => {
+      await expect(searchOp.handler(searchCtx(engine, false), { query: TOKEN, match: 'keyword', until: '3000y' })).rejects.toMatchObject({ code: 'invalid_params' });
+      const plain = await queryOp.handler(searchCtx(engine, false), { query: TOKEN }) as Array<{ slug: string }>;
+      const ws = await queryOp.handler(searchCtx(engine, false), { query: TOKEN, until: '   ', since: '   ' }) as Array<{ slug: string }>;
+      expect(ws.map(r => r.slug)).toEqual(plain.map(r => r.slug));
+    });
   });
 }
 
 describe('date-bounds & Rust store-member temporal fail-closed contracts', () => {
-  test('toEpochMicros parses 2-digit Postgres timezone offsets and preserves microsecond precision', () => {
+  test('toEpochMicros, resolveDateBoundary, cutoffTimestampMs, and cutoffAsOfDay handle sub-ms exclusive, pre-1970, and 4-digit year bounds', () => {
     expect(toEpochMicros('2026-04-01 00:00:00+00')).toBe(toEpochMicros('2026-04-01T00:00:00Z'));
     expect(toEpochMicros('2026-04-01 00:00:00-05')).toBe(toEpochMicros('2026-04-01T05:00:00Z'));
     expect(toEpochMicros('2026-04-01 00:00:00.000500+00')).toBe(toEpochMicros('2026-04-01T00:00:00Z')! + 500n);
+    // Specialist #1: relative durations resolving outside Postgres 4-digit years 0001..9999 reject with invalid_params.
+    expect(() => resolveDateBoundary('3000y', 'until')).toThrow(/out of range/);
+    expect(() => resolveDateBoundary('2028y', 'since')).toThrow(/out of range/);
+    // Specialist #2: sub-ms exclusive cutoff stays on same ms/day instead of shifting back a full ms, and pre-1970 floor-divides.
+    expect(cutoffAsOfDay({ beforeDate: '2026-01-01T00:00:00.000500Z', beforeDateInclusive: false })).toBe('2026-01-01');
+    expect(cutoffAsOfDay({ beforeDate: '2026-01-01T00:00:00.000000Z', beforeDateInclusive: false })).toBe('2025-12-31');
+    expect(cutoffTimestampMs({ beforeDate: '1969-12-31T23:59:59.999500Z', beforeDateInclusive: false })).toBe(-1);
+    expect(cutoffTimestampMs({ beforeDate: '1970-01-01T00:00:00.000000Z', beforeDateInclusive: false })).toBe(-1);
+    // Out-of-range UTC-shifted years return undefined so SQL derives day safely without throwing in dateLiteral.
+    expect(cutoffAsOfDay({ beforeDate: '9999-12-31T23:59:59-15:59', beforeDateInclusive: true })).toBeUndefined();
+    expect(cutoffAsOfDay({ beforeDate: '0001-01-01T00:00:00+15:59', beforeDateInclusive: true })).toBeUndefined();
   });
 
   test('applySlotEnds fails closed on unparseable beforeDate', async () => {

@@ -28,6 +28,7 @@ import type { FactAttribution } from '../engine.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { applySlotEnds } from './slot-ends.ts';
+import { cutoffFactLifecycleSql } from './fact-relevance.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { matchesNegativeFilter, type ParsedQueryOperators } from './query-operators.ts';
@@ -54,26 +55,19 @@ export function stripCollapseColumns<T extends CollapseColumns & { collapsed_ids
 async function newestFacts(engine: BrainEngine, sourceId: string, slugs: string[], opts: { remote: boolean; excludePrivate: boolean; minTrust?: TrustTier; operators?: ParsedQueryOperators; beforeDate?: string; beforeDateInclusive?: boolean }, limit: number): Promise<Array<EntityFact & CollapseColumns>> {
   const visibility = opts.remote ? `${worldOnlyFacts(opts.remote) ? `AND (f.visibility = 'world' OR ${grantedPrivateFactSql('f')})` : ''} AND ${privateFactFilterForReader('f')}` : '';
   const params: unknown[] = [sourceId, slugs, [...AUDIT_ROW_SOURCES]];
-  let cutoffSql = '';
-  let expiredSql = 'f.expired_at IS NULL';
-  let validUntilSql = '(f.valid_until IS NULL OR f.valid_until > now())';
+  let lifecycleSql = 'f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())';
   let orderRefSql = 'now()';
   if (opts.beforeDate) {
     params.push(opts.beforeDate);
     const p = `$${params.length}::text::timestamptz`;
-    const op = opts.beforeDateInclusive ? '<=' : '<';
-    const validUntilOp = opts.beforeDateInclusive ? '>' : '>=';
-    cutoffSql = `AND COALESCE(f.valid_from, f.created_at) ${op} ${p}`;
-    expiredSql = `(f.expired_at IS NULL OR f.expired_at ${validUntilOp} ${p}) AND (f.superseded_by IS NULL OR NOT EXISTS (SELECT 1 FROM facts sup WHERE sup.id = f.superseded_by AND COALESCE(sup.valid_from, sup.created_at) ${op} ${p}))`;
-    validUntilSql = `(f.valid_until IS NULL OR f.valid_until ${validUntilOp} ${p})`;
+    lifecycleSql = cutoffFactLifecycleSql(p, { inclusive: opts.beforeDateInclusive, includeValidUntil: true });
     orderRefSql = `LEAST(now(), ${p})`;
   }
   const rows = await engine.executeRaw<EntityFact & CollapseColumns>(
     `SELECT f.id, f.fact, f.entity_slug, f.kind, f.valid_from::text AS valid_from, f.source, ${SAVED_FACT_COLLAPSE_COLUMNS}
        FROM facts f
       WHERE f.source_id = $1 AND f.entity_slug = ANY($2::text[])
-        AND ${expiredSql} AND ${validUntilSql}
-        ${cutoffSql}
+        AND ${lifecycleSql}
         AND f.source != ALL($3::text[])
         ${visibility}
         AND ${projectionEligibleSql('facts', 'f', { floor: opts.minTrust })}

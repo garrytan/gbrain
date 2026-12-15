@@ -33,7 +33,8 @@ import { createAuditWriter } from '../audit/audit-writer.ts';
 import { listSources } from '../sources-ops.ts';
 import { truncateUtf8 } from '../text-safe.ts';
 import { ALL_SOURCES } from '../source-id.ts';
-import { resolveEntitySlugWithSource, retiredPageSql } from '../entities/resolve.ts';
+import { fallbackSlugify, resolveEntitySlugWithSource, retiredPageSql } from '../entities/resolve.ts';
+import { normalizeAlias } from './alias-normalize.ts';
 import { buildHardExcludeClause, buildVisibilityClause } from './sql-ranking.ts';
 import { isHardExcludedSlug, resolveHardExcludes } from './source-boost.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
@@ -150,6 +151,60 @@ function titleSeedTypes(parsed: RelationalQuery): string[] {
  *  When the entity resolver only slugifies, a live page of one of
  *  `titleTypes` whose title is exactly the phrase (case-insensitive, unique in
  *  the source) is the seed. */
+async function resolveCutoffSeedInSource(
+  engine: BrainEngine,
+  sid: string,
+  phrase: string,
+  policy: PageReadPolicy,
+  titleTypes: string[],
+): Promise<string | null> {
+  const trimmed = phrase.trim();
+  if (!trimmed) return null;
+  const singleSourcePolicy: PageReadPolicy = { ...policy, sourceId: undefined, sourceIds: undefined };
+  const slugified = fallbackSlugify(trimmed);
+  if (trimmed.includes('/')) {
+    const p: unknown[] = [sid, trimmed.toLowerCase()];
+    const f = pageReadFilter('p', singleSourcePolicy, p, true);
+    const exact = await engine.executeRaw<{ slug: string }>(
+      `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND ${f} AND lower(p.slug) = $2 AND NOT ${retiredPageSql('p')} LIMIT 2`, p);
+    if (exact.length === 1) return exact[0].slug;
+  }
+  if (slugified) {
+    const p: unknown[] = [sid, slugified];
+    const f = pageReadFilter('p', singleSourcePolicy, p, true);
+    const byBase = await engine.executeRaw<{ slug: string }>(
+      `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND ${f}
+         AND lower(CASE WHEN position('/' IN p.slug) > 0 THEN split_part(p.slug, '/', array_length(string_to_array(p.slug, '/'), 1)) ELSE p.slug END) = $2
+         AND NOT ${retiredPageSql('p')} LIMIT 2`, p);
+    if (byBase.length === 1) return byBase[0].slug;
+  }
+  const aliasNorm = normalizeAlias(trimmed);
+  if (aliasNorm) {
+    const p: unknown[] = [sid, aliasNorm];
+    const f = pageReadFilter('p', singleSourcePolicy, p, true);
+    const aliased = await engine.executeRaw<{ slug: string }>(
+      `SELECT DISTINCT p.slug FROM page_aliases pa JOIN pages p ON p.source_id = pa.source_id AND p.slug = pa.slug
+         WHERE pa.source_id = $1 AND pa.alias_norm = $2 AND ${f} AND NOT ${retiredPageSql('p')} LIMIT 2`, p);
+    if (aliased.length === 1) return aliased[0].slug;
+  }
+  if (titleTypes.length) {
+    const attendanceMetaClause = titleTypes.includes('meeting')
+      ? " OR (p.type = 'source' AND (lower(COALESCE(p.frontmatter->>'subtype','')) IN ('meeting','transcript','call') OR lower(COALESCE(p.frontmatter->>'legacy_type','')) IN ('meeting','transcript','call') OR lower(p.slug) LIKE 'meetings/%' OR lower(p.slug) LIKE 'meeting/%' OR lower(p.slug) LIKE 'transcripts/%' OR lower(p.slug) LIKE 'transcript/%' OR lower(p.slug) LIKE 'calls/%')) OR (p.type = 'note' AND lower(COALESCE(p.frontmatter->>'legacy_type','')) IN ('meeting','transcript','call'))"
+      : '';
+    const p: unknown[] = [sid, titleTypes, trimmed];
+    const f = pageReadFilter('p', singleSourcePolicy, p, true);
+    const titled = await engine.executeRaw<{ slug: string }>(
+      `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND ${f} AND (p.type = ANY($2::text[])${attendanceMetaClause})
+         AND lower(p.title) = lower($3) AND NOT ${retiredPageSql('p')} LIMIT 2`, p);
+    if (titled.length === 1) return titled[0].slug;
+  }
+  const tp: unknown[] = [sid, trimmed];
+  const tf = pageReadFilter('p', singleSourcePolicy, tp, true);
+  const exactTitle = await engine.executeRaw<{ slug: string }>(
+    `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND ${tf} AND lower(p.title) = lower($2) AND NOT ${retiredPageSql('p')} LIMIT 2`, tp);
+  return exactTitle.length === 1 ? exactTitle[0].slug : null;
+}
+
 async function resolveSeedScoped(
   engine: BrainEngine,
   sources: string[],
@@ -159,14 +214,25 @@ async function resolveSeedScoped(
 ): Promise<Array<{ source_id: string; slug: string }>> {
   const out: Array<{ source_id: string; slug: string }> = [];
   const seen = new Set<string>();
+  const singleSourcePolicy: PageReadPolicy = { ...policy, sourceId: undefined, sourceIds: undefined };
   for (const sid of sources) {
     let r = await resolveEntitySlugWithSource(engine, sid, phrase);
-    if (r?.source === 'fallback_slugify' && titleTypes.length) {
+    if (policy.beforeDate && r && r.source !== 'fallback_slugify') {
+      const checkParams: unknown[] = [sid, r.slug];
+      const checkFilter = pageReadFilter('p', singleSourcePolicy, checkParams, true);
+      const visible = await engine.executeRaw<{ slug: string }>(
+        `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND ${checkFilter} LIMIT 1`, checkParams);
+      if (visible.length === 0) r = { slug: r.slug, source: 'fallback_slugify' };
+    }
+    if (policy.beforeDate && (!r || r.source === 'fallback_slugify')) {
+      const resolved = await resolveCutoffSeedInSource(engine, sid, phrase, policy, titleTypes);
+      if (resolved) r = { slug: resolved, source: 'exact_page' };
+    } else if (r?.source === 'fallback_slugify' && titleTypes.length) {
       const attendanceMetaClause = titleTypes.includes('meeting')
         ? " OR (p.type = 'source' AND (lower(COALESCE(p.frontmatter->>'subtype','')) IN ('meeting','transcript','call') OR lower(COALESCE(p.frontmatter->>'legacy_type','')) IN ('meeting','transcript','call') OR lower(p.slug) LIKE 'meetings/%' OR lower(p.slug) LIKE 'meeting/%' OR lower(p.slug) LIKE 'transcripts/%' OR lower(p.slug) LIKE 'transcript/%' OR lower(p.slug) LIKE 'calls/%')) OR (p.type = 'note' AND lower(COALESCE(p.frontmatter->>'legacy_type','')) IN ('meeting','transcript','call'))"
         : '';
       const titledParams: unknown[] = [sid, titleTypes, phrase.trim()];
-      const titledFilter = pageReadFilter('p', { ...policy, sourceId: undefined, sourceIds: undefined }, titledParams, true);
+      const titledFilter = pageReadFilter('p', singleSourcePolicy, titledParams, true);
       const titled = await engine.executeRaw<{ slug: string }>(
         `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND ${titledFilter} AND (p.type = ANY($2::text[])${attendanceMetaClause})
            AND lower(p.title) = lower($3) AND NOT ${retiredPageSql('p')} LIMIT 2`, titledParams);

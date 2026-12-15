@@ -100,11 +100,14 @@ export async function aliasCanonicalRefs(
   exec: LegacyUnscopedRead, refs: Array<{ slug: string; source_id: string }>, policy?: PageReadPolicy,
 ): Promise<Array<{ source_id: string; canonical_slug: string }>> {
   if (refs.length === 0) return [];
+  const aliasCutoff = policy?.beforeDate
+    ? sqlFragment` AND a.created_at ${trustedSql(policy.beforeDateInclusive ? '<=' : '<')} ${policy.beforeDate}::text::timestamptz`
+    : sqlFragment``;
   return rows(exec, sqlFragment`SELECT DISTINCT a.source_id, a.canonical_slug
        FROM slug_aliases a JOIN pages p ON p.source_id = a.source_id AND p.slug = a.canonical_slug
        WHERE (a.source_id, a.canonical_slug) IN (
          SELECT * FROM unnest(${refs.map(r => r.source_id)}::text[], ${refs.map(r => r.slug)}::text[])
-       ) AND ${policy ? readFilter('p', policy, true) : trustedSql(rederiveHiddenSql('pages', 'p'))}`);
+       ) AND ${policy ? readFilter('p', policy, true) : trustedSql(rederiveHiddenSql('pages', 'p'))}${aliasCutoff}`);
 }
 
 const STATUS_REDIRECT = `lower(COALESCE(frontmatter->>'status', '')) ~ '(^|[^a-z])(alias|redirect|redirected)([^a-z]|$)'`;

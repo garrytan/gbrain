@@ -3,6 +3,7 @@
  * Each stage reads the resolved request (HybridRequest, request.ts) and
  * writes its per-request accumulators only as `req.<field>`.
  */
+import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 import { type HybridRequest, applyIdentityBoosts, emitHybridMeta } from './request.ts';
 import type { LexicalArms } from './arms.ts';
 import { applyFeedbackStage } from '../feedback-boost.ts';
@@ -218,6 +219,7 @@ async function anyWordFill(req: HybridRequest, lexical: LexicalArms, postFusionO
     candidates = anyWord.filter(r => r.keyword_fill === true && !armPages.has(r.page_id)).slice(0, clampSearchLimit(searchOpts.limit, 20, searchLimitCap()) - keywordResults.length)
       .map(r => ({ ...r, score: floor * 0.5 * (top > 0 ? r.score / top : 1) })).filter(r => !heldPages.has(pagesOf(r)[0]!));
   } catch (err) {
+    rethrowCapabilityRefusal(err);
     pushDegraded(degraded, 'keyword_candidates_incomplete', isTimeoutError(err) || isKeywordSkippedAfterTimeout(err) ? 'timeout' : 'provider_error');
     return [];
   }
@@ -234,7 +236,8 @@ async function anyWordFill(req: HybridRequest, lexical: LexicalArms, postFusionO
       return { ...r, keyword_fill: true as const, score: ceiling };
     });
     judged = await gateFillRows(req.decide, query, marked, pool.length);
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
     judged = null;
   }
   if (judged === null) {

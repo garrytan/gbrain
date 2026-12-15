@@ -6,7 +6,8 @@ import type { SearchOpts } from '../types.ts';
 const RELATIVE_DURATION_RE = /^(\d+)\s*([dwmy])$/i;
 const ISO_TS_RE = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2})?)(?:\.(\d{1,9}))?(Z|[+-]\d{2}(?::?\d{2})?)?)?$/i;
 const EXPLICIT_TZ_RE = /(?:Z|[+-]\d{2}(?::?\d{2})?)$/i;
-const MAX_JS_DATE_MS = 8.64e15;
+const MIN_POSTGRES_ISO_MS = Date.parse('0001-01-01T00:00:00.000Z');
+const MAX_POSTGRES_ISO_MS = Date.parse('9999-12-31T23:59:59.999Z');
 
 function normalizeTzOffset(tz?: string): string {
   if (!tz || tz.toUpperCase() === 'Z') return 'Z';
@@ -52,7 +53,7 @@ export function resolveDateBoundary(raw: string | undefined, boundary: 'since' |
     const unit = rel[2].toLowerCase();
     const days = unit === 'd' ? n : unit === 'w' ? n * 7 : unit === 'm' ? n * 30 : n * 365;
     const ts = Date.now() - days * 86400000;
-    if (!Number.isFinite(ts) || Math.abs(ts) > MAX_JS_DATE_MS) {
+    if (!Number.isFinite(ts) || ts < MIN_POSTGRES_ISO_MS || ts > MAX_POSTGRES_ISO_MS) {
       throw opError(
         'invalid_params',
         `Invalid ${boundary} value "${s}" — relative duration is out of range.`,
@@ -170,29 +171,6 @@ export function toEpochMicros(value: Date | string): bigint | null {
   return Number.isFinite(ms) ? BigInt(Math.trunc(ms)) * 1000n : null;
 }
 
-/** Whether a page's effective timestamp (effective_date ?? updated_at ?? created_at) satisfies the caller's date bounds. */
-export function pageSatisfiesDateBounds(
-  page: { effective_date?: Date | string | null; updated_at?: Date | string | null; created_at?: Date | string | null },
-  bounds?: DateBounds,
-): boolean {
-  if (!bounds?.afterDate && !bounds?.beforeDate) return true;
-  const raw = page.effective_date ?? page.updated_at ?? page.created_at;
-  if (raw == null) return false;
-  const pageUs = toEpochMicros(raw);
-  if (pageUs === null) return false;
-  if (bounds.afterDate) {
-    const afterUs = toEpochMicros(bounds.afterDate);
-    if (afterUs === null) return false;
-    if (bounds.afterDateInclusive ? pageUs < afterUs : pageUs <= afterUs) return false;
-  }
-  if (bounds.beforeDate) {
-    const beforeUs = toEpochMicros(bounds.beforeDate);
-    if (beforeUs === null) return false;
-    if (bounds.beforeDateInclusive ? pageUs > beforeUs : pageUs >= beforeUs) return false;
-  }
-  return true;
-}
-
 /**
  * Exact SQL microsecond-parity date bound check for hydrated pages (whose JS Date fields truncate microseconds).
  * Uses JS microsecond fast-path outside the +/-1 ms ambiguity window and queries engine.getEffectiveDates inside it.
@@ -264,21 +242,23 @@ export async function pageSatisfiesDateBoundsExact(
   return true;
 }
 
-/** Effective reference timestamp (ms) for temporal cutoff computations; subtracts 1 ms for exclusive boundaries. */
+/** Effective reference timestamp (ms) for temporal cutoff computations; floor-divides (us - 1) for exclusive boundaries. */
 export function cutoffTimestampMs(bounds?: Pick<DateBounds, 'beforeDate' | 'beforeDateInclusive'>): number | undefined {
   if (!bounds?.beforeDate) return undefined;
   const us = toEpochMicros(bounds.beforeDate);
   if (us === null) return undefined;
-  const ms = Number(us / 1000n);
-  if (!Number.isFinite(ms)) return undefined;
-  return bounds.beforeDateInclusive ? ms : ms - 1;
+  const adjustedUs = bounds.beforeDateInclusive ? us : us - 1n;
+  const msBig = adjustedUs >= 0n ? adjustedUs / 1000n : -((-adjustedUs + 999n) / 1000n);
+  const ms = Number(msBig);
+  return Number.isFinite(ms) ? ms : undefined;
 }
 
-/** UTC YYYY-MM-DD calendar day corresponding to a temporal cutoff (for EdgeTemporalOpts.asOf); undefined for timezone-less ISO so SQL uses session TZ. */
+/** UTC YYYY-MM-DD calendar day corresponding to a temporal cutoff (for EdgeTemporalOpts.asOf); undefined for timezone-less or out-of-range ISO so SQL uses session TZ. */
 export function cutoffAsOfDay(bounds?: Pick<DateBounds, 'beforeDate' | 'beforeDateInclusive'>): string | undefined {
   if (!bounds?.beforeDate || isTimezoneLessIso(bounds.beforeDate)) return undefined;
   const ms = cutoffTimestampMs(bounds);
-  return ms === undefined ? undefined : new Date(ms).toISOString().slice(0, 10);
+  if (ms === undefined || ms < MIN_POSTGRES_ISO_MS || ms > MAX_POSTGRES_ISO_MS) return undefined;
+  return new Date(ms).toISOString().slice(0, 10);
 }
 
 /** Extract and validate `since`/`until` op params into resolved SQL bounds and optional cutoff policy. */

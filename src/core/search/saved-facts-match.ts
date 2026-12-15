@@ -16,6 +16,7 @@ import { hasCJK } from '../cjk.ts';
 import { privateFactFilterForReader, resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility.ts';
 import { grantedPrivateFactSql } from '../access/member-facts.ts';
 import { SAVED_FACT_COLLAPSE_COLUMNS, type CollapseColumns } from './entity-facts.ts';
+import { cutoffFactLifecycleSql } from './fact-relevance.ts';
 import { RETRACTION } from './retraction-cues.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -125,21 +126,14 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
   const [excludePrivate, supersede] = await Promise.all([resolveExcludePrivatePages(ctx.engine, ctx.remote), savedFactsSupersedeEnabled(ctx.engine)]);
   const pats = terms.map(t => hasCJK(t) ? `%${t.replace(/[\\%_]/g, m => `\\${m}`)}%` : null);
   const queryParams: unknown[] = [sources, [...AUDIT_ROW_SOURCES], terms, pats, CORRECTION_CUE, supersede];
-  let cutoffClause = '';
-  let expiredClause = 'f.expired_at IS NULL';
-  let validUntilClause = '(f.valid_until IS NULL OR f.valid_until > now())';
+  let lifecycleClause = 'f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())';
   if (scope.beforeDate) {
     queryParams.push(scope.beforeDate);
     const p = `$${queryParams.length}::text::timestamptz`;
-    const op = scope.beforeDateInclusive ? '<=' : '<';
-    const validUntilOp = scope.beforeDateInclusive ? '>' : '>=';
-    cutoffClause = `AND COALESCE(f.valid_from, f.created_at) ${op} ${p}`;
-    expiredClause = `(f.expired_at IS NULL OR f.expired_at ${validUntilOp} ${p}) AND (f.superseded_by IS NULL OR NOT EXISTS (SELECT 1 FROM facts sup WHERE sup.id = f.superseded_by AND COALESCE(sup.valid_from, sup.created_at) ${op} ${p}))`;
-    validUntilClause = `(f.valid_until IS NULL OR f.valid_until ${validUntilOp} ${p})`;
+    lifecycleClause = cutoffFactLifecycleSql(p, { inclusive: scope.beforeDateInclusive, includeValidUntil: true });
   }
   const active = `f.source_id = ANY($1::text[])
-         AND ${expiredClause} AND ${validUntilClause}
-         ${cutoffClause}
+         AND ${lifecycleClause}
          AND f.source != ALL($2::text[])
          ${worldOnlyFacts(ctx.remote) ? `AND (f.visibility = 'world' OR ${grantedPrivateFactSql('f')})` : ''}`;
   const eligible = `${excludePrivate ? `AND ${privateFactFilterForReader('f', true)}` : ''}

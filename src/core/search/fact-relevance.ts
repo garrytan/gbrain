@@ -208,6 +208,32 @@ export const ENDED_FACT_SQL = `(f.superseded_by IS NOT NULL OR (f.expired_at IS 
   AND (f.source_markdown_slug IS NOT NULL OR f.source NOT IN (${PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ')})
     OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = ${contextHeadSql('f')}))`;
 
+/**
+ * Point-in-time active-fact predicate under `--until` / `beforeDate`:
+ * admits a fact that existed at cutoff and was either still unexpired or expired strictly by a post-cutoff
+ * supersession (never by withdrawal, gone-page purge, fence deletion, or repair expiry where superseded_by IS NULL),
+ * enforces the withdrawal ledger and live source-page existence, and compares valid_until against LEAST(now(), cutoff).
+ */
+export function cutoffFactLifecycleSql(
+  cutoffParam: string,
+  opts: { inclusive?: boolean; includeValidUntil?: boolean } = {},
+): string {
+  const op = opts.inclusive ? '<=' : '<';
+  const gtOp = opts.inclusive ? '>' : '>=';
+  const liveSourceSql = `(f.source_markdown_slug IS NULL OR (f.dimension IS NOT NULL AND NOT ${CONVERSATION_SLOT_SQL})
+    OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug AND hp.deleted_at IS NULL))
+  AND (f.source_markdown_slug IS NOT NULL OR f.source NOT IN (${PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ')})
+    OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = ${contextHeadSql('f')} AND hp.deleted_at IS NULL))`;
+  const validUntilSql = opts.includeValidUntil
+    ? ` AND (f.valid_until IS NULL OR f.valid_until ${gtOp} LEAST(now(), ${cutoffParam}))`
+    : '';
+  return `COALESCE(f.valid_from, f.created_at) ${op} ${cutoffParam}
+  AND (f.expired_at IS NULL OR (f.superseded_by IS NOT NULL AND f.expired_at ${gtOp} ${cutoffParam}))
+  AND (f.superseded_by IS NULL OR NOT EXISTS (SELECT 1 FROM facts sup WHERE sup.id = f.superseded_by AND COALESCE(sup.valid_from, sup.created_at) ${op} ${cutoffParam}))
+  AND ${notWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), keyMatch: 'equal' })}
+  AND ${liveSourceSql}${validUntilSql}`;
+}
+
 const COLS = 'f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_period, f.source_markdown_slug, f.visibility, f.attributed_to, f.dimension, f.value, f.value_hash';
 
 /** The facts embedding column's type and declared dimensions, or null when there is none. */
@@ -442,11 +468,7 @@ export async function readSlotRows(
   if (opts?.beforeDate) {
     args.push(opts.beforeDate);
     const p = `$${args.length}::text::timestamptz`;
-    const op = opts.beforeDateInclusive ? '<=' : '<';
-    const validUntilOp = opts.beforeDateInclusive ? '>' : '>=';
-    lifecycleSql = `AND COALESCE(f.valid_from, f.created_at) ${op} ${p}
-         AND (f.expired_at IS NULL OR f.expired_at ${validUntilOp} ${p})
-         AND (f.superseded_by IS NULL OR NOT EXISTS (SELECT 1 FROM facts sup WHERE sup.id = f.superseded_by AND COALESCE(sup.valid_from, sup.created_at) ${op} ${p}))`;
+    lifecycleSql = `AND ${cutoffFactLifecycleSql(p, { inclusive: opts.beforeDateInclusive })}`;
     cutoffSelectSql = `, (EXTRACT(EPOCH FROM ${p}) * 1000)::double precision AS cutoff_ms`;
   }
   const rows = await engine.executeRaw<SlotRow & Omit<FactCandidate, 'entity'> & { cutoff_ms?: number | string | null }>(
@@ -504,12 +526,7 @@ export async function readUnslottedTransitionRows(
   if (opts.beforeDate) {
     sqlParams.push(opts.beforeDate);
     const p = `$${sqlParams.length}::text::timestamptz`;
-    const op = opts.beforeDateInclusive ? '<=' : '<';
-    const validUntilOp = opts.beforeDateInclusive ? '>' : '>=';
-    lifecycleSql = `AND COALESCE(f.valid_from, f.created_at) ${op} ${p}
-         AND (f.expired_at IS NULL OR f.expired_at ${validUntilOp} ${p})
-         AND (f.valid_until IS NULL OR f.valid_until ${validUntilOp} ${p})
-         AND (f.superseded_by IS NULL OR NOT EXISTS (SELECT 1 FROM facts sup WHERE sup.id = f.superseded_by AND COALESCE(sup.valid_from, sup.created_at) ${op} ${p}))`;
+    lifecycleSql = `AND ${cutoffFactLifecycleSql(p, { inclusive: opts.beforeDateInclusive, includeValidUntil: true })}`;
   }
   const limit = Math.max(1, Math.min(opts.limit ?? MAX_UNSLOTTED_TRANSITION_ROWS, 500));
   sqlParams.push(limit);

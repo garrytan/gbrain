@@ -105,7 +105,7 @@ export async function searchFilterHint(ctx: { engine: BrainEngine; sourceId?: st
       op: call.op, query, rows,
       packTypes: await packTypeNames(ctx.engine, scope.sourceId ?? scope.sourceIds?.[0] ?? ctx.sourceId),
       hasPages: type => callerHasType(ctx.engine, type, { ...scope, excludePrivate }),
-      filtered: { types: (types?.length ?? 0) > 0, dates: typeof call.p.since === 'string' || typeof call.p.until === 'string' },
+      filtered: { types: (types?.length ?? 0) > 0, dates: (typeof call.p.since === 'string' && call.p.since.trim() !== '') || (typeof call.p.until === 'string' && call.p.until.trim() !== '') },
     });
   } catch {
     return null;

@@ -18,6 +18,7 @@
  * Pure module except the SQL fragment builders; no engine imports.
  */
 import type { PageReadScope } from './types.ts';
+import { privatePagesFilterForCaller } from './search/private-visibility.ts';
 
 export type RelationSemantics = 'state' | 'event' | 'reference';
 export type TransitionKind = 'start' | 'end';
@@ -468,7 +469,7 @@ export function temporalRelationshipFilterSql(
 ): string {
   const status = opts.status ?? 'live';
   if (opts.disabled || (status === 'all' && !opts.during)) return 'TRUE';
-  if (!opts.beforeDate || opts.during) return relationshipFilterSql(linkAlias, opts);
+  if (!opts.beforeDate) return relationshipFilterSql(linkAlias, opts);
   params.push(opts.beforeDate);
   const cutoffParam = `$${params.length}::text::timestamptz`;
   const op = opts.beforeDateInclusive ? '<=' : '<';
@@ -477,17 +478,19 @@ export function temporalRelationshipFilterSql(
     : `((${cutoffParam}${opts.beforeDateInclusive ? '' : " - interval '1 microsecond'"}) AT TIME ZONE 'UTC')::date`;
   const scope = opts.excludePrivate ? 'world' : 'all';
   const probe = `lr.from_page_id = ${linkAlias}.from_page_id AND lr.to_page_id = ${linkAlias}.to_page_id AND lr.link_type = ${linkAlias}.link_type AND lr.scope = '${scope}'`;
-  const fastSql = opts.asOf
+  const fastSql = (opts.asOf || opts.during)
     ? relationshipFilterSql(linkAlias, opts)
     : status === 'ended'
       ? `EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND lr.semantics = 'state' AND NOT (lr.valid_ranges @> ${day}) AND (lr.first_start IS NULL OR lr.first_start <= ${day}))`
       : `NOT EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND ${livenessExemptSql} AND (NOT (lr.valid_ranges @> ${day}) OR lr.disputed))`;
-  const priv = (a: string) => opts.excludePrivate && opts.originPublicFilter ? ` AND ${opts.originPublicFilter(a)}` : '';
+  const originPublic = opts.originPublicFilter ?? privatePagesFilterForCaller;
+  const priv = (a: string) => opts.excludePrivate ? ` AND ${originPublic(a)}` : '';
   const relMatch = (t: string) => `${t}.from_page_id = ${linkAlias}.from_page_id AND ${t}.to_page_id = ${linkAlias}.to_page_id AND ${t}.link_type = ${linkAlias}.link_type`;
   const preOriginTime = (a: string) => `COALESCE(${a}.effective_date, ${a}.updated_at, ${a}.created_at) ${op} ${cutoffParam}`;
   const postOriginTime = (a: string) => `NOT (${preOriginTime(a)})`;
   const exemptTypes = `ARRAY[${LIVENESS_EXEMPT_LINK_TYPES.map(t => `'${t}'`).join(', ')}]::text[]`;
   const stateTypes = `ARRAY[${temporalLinkTypes().filter(t => relationSemantics(t) === 'state').map(t => `'${t}'`).join(', ')}]::text[]`;
+  const eventTypes = `ARRAY[${temporalLinkTypes().filter(t => relationSemantics(t) === 'event').map(t => `'${t}'`).join(', ')}]::text[]`;
 
   // Any post-cutoff assertion or transition makes the global link_relationships row unsafe to consult.
   const hasPostCutoffEvidence = `(
@@ -508,10 +511,37 @@ export function temporalRelationshipFilterSql(
     )
   )`;
 
-  const preTransWhere = (t: string, f: string, o: string) => `${relMatch(t)}
-    AND ${t}.occurred_on <= ${day}
-    AND ((${t}.origin_page_id IS NULL AND ${t}.created_at ${op} ${cutoffParam})
+  const preTransOrigin = (t: string, f: string, o: string) => `((${t}.origin_page_id IS NULL AND ${t}.created_at ${op} ${cutoffParam})
       OR (${t}.origin_page_id IS NOT NULL AND ${o}.deleted_at IS NULL AND ${o}.source_id = ${f}.source_id${priv(o)} AND ${preOriginTime(o)}))`;
+
+  // Drop inferred dream ends when a pre-cutoff explicit end closes the same stint (parity with withoutOverriddenInferredEnds).
+  const notOverriddenDreamEnd = (t: string) => `NOT (
+    ${linkAlias}.link_type = ANY(${stateTypes})
+    AND ${t}.kind = 'end' AND ${t}.producer = 'dream'
+    AND EXISTS (
+      SELECT 1 FROM link_transitions ex
+      JOIN pages exf ON exf.id = ex.from_page_id AND exf.deleted_at IS NULL
+      LEFT JOIN pages exo ON exo.id = ex.origin_page_id
+      WHERE ${relMatch('ex')}
+        AND ex.kind = 'end' AND COALESCE(ex.producer, '') <> 'dream'
+        AND ${preTransOrigin('ex', 'exf', 'exo')}
+        AND NOT EXISTS (
+          SELECT 1 FROM link_transitions st
+          JOIN pages stf ON stf.id = st.from_page_id AND stf.deleted_at IS NULL
+          LEFT JOIN pages sto ON sto.id = st.origin_page_id
+          WHERE ${relMatch('st')}
+            AND st.kind = 'start'
+            AND ${preTransOrigin('st', 'stf', 'sto')}
+            AND ((ex.occurred_on > ${t}.occurred_on AND st.occurred_on >= ${t}.occurred_on AND st.occurred_on < ex.occurred_on)
+              OR (ex.occurred_on < ${t}.occurred_on AND st.occurred_on >= ex.occurred_on AND st.occurred_on < ${t}.occurred_on))
+        )
+    )
+  )`;
+
+  const preTransAt = (d: string) => (t: string, f: string, o: string) => `${relMatch(t)}
+    AND ${t}.occurred_on <= ${d}
+    AND ${preTransOrigin(t, f, o)}
+    AND ${notOverriddenDreamEnd(t)}`;
 
   const preAssertWhere = (a: string, f: string, o: string) => `${relMatch(a)}
     AND ${o}.deleted_at IS NULL AND ${o}.source_id = ${f}.source_id${priv(o)} AND ${preOriginTime(o)}`;
@@ -534,22 +564,6 @@ export function temporalRelationshipFilterSql(
     )
   )` : 'FALSE';
 
-  const hasPreTransition = `EXISTS (
-    SELECT 1 FROM link_transitions ct
-    JOIN pages ctf ON ctf.id = ct.from_page_id AND ctf.deleted_at IS NULL
-    LEFT JOIN pages cto ON cto.id = ct.origin_page_id
-    WHERE ${preTransWhere('ct', 'ctf', 'cto')}
-  )`;
-
-  const latestPreTransitionKind = `(
-    SELECT ct.kind FROM link_transitions ct
-    JOIN pages ctf ON ctf.id = ct.from_page_id AND ctf.deleted_at IS NULL
-    LEFT JOIN pages cto ON cto.id = ct.origin_page_id
-    WHERE ${preTransWhere('ct', 'ctf', 'cto')}
-    ORDER BY ct.occurred_on DESC, CASE WHEN ct.kind = 'start' THEN 1 ELSE 0 END DESC
-    LIMIT 1
-  )`;
-
   const hasPreAssertion = `EXISTS (
     SELECT 1 FROM links ca
     JOIN pages caf ON caf.id = ca.from_page_id AND caf.deleted_at IS NULL
@@ -564,30 +578,114 @@ export function temporalRelationshipFilterSql(
     WHERE ${preAssertWhere('ca', 'caf', 'cao')} AND COALESCE(ca.assertion_tense, 'present') = 'present'
   )`;
 
-  if (status === 'ended') {
-    const preEnded = `(${linkAlias}.link_type = ANY(${stateTypes}) AND ${linkAlias}.link_type <> ALL(${exemptTypes}) AND (
-      (${hasPreTransition} AND ${latestPreTransitionKind} = 'end')
-      OR (NOT ${hasPreTransition} AND ${hasPreAssertion} AND NOT ${hasPrePresentAssertion})
-    ))`;
-    return `CASE WHEN ${hasPostCutoffEvidence} THEN ${preEnded} ELSE (${fastSql}) END`;
-  }
+  const hasPreTransAt = (d: string) => `EXISTS (
+    SELECT 1 FROM link_transitions ct
+    JOIN pages ctf ON ctf.id = ct.from_page_id AND ctf.deleted_at IS NULL
+    LEFT JOIN pages cto ON cto.id = ct.origin_page_id
+    WHERE ${preTransAt(d)('ct', 'ctf', 'cto')}
+  )`;
 
-  const hasPreFutureStart = `EXISTS (
+  const latestPreKindAt = (d: string) => `(
+    SELECT ct.kind FROM link_transitions ct
+    JOIN pages ctf ON ctf.id = ct.from_page_id AND ctf.deleted_at IS NULL
+    LEFT JOIN pages cto ON cto.id = ct.origin_page_id
+    WHERE ${preTransAt(d)('ct', 'ctf', 'cto')}
+    ORDER BY ct.occurred_on DESC, CASE WHEN ct.kind = 'start' THEN 1 ELSE 0 END DESC
+    LIMIT 1
+  )`;
+
+  const hasPreFutureStartAt = (d: string) => `EXISTS (
     SELECT 1 FROM link_transitions ft
     JOIN pages ftf ON ftf.id = ft.from_page_id AND ftf.deleted_at IS NULL
     LEFT JOIN pages fto ON fto.id = ft.origin_page_id
     WHERE ${relMatch('ft')}
-      AND ft.kind = 'start' AND ft.occurred_on > ${day}
-      AND ((ft.origin_page_id IS NULL AND ft.created_at ${op} ${cutoffParam})
-        OR (ft.origin_page_id IS NOT NULL AND fto.deleted_at IS NULL AND fto.source_id = ftf.source_id${priv('fto')} AND ${preOriginTime('fto')}))
+      AND ft.kind = 'start' AND ft.occurred_on > ${d}
+      AND ${preTransOrigin('ft', 'ftf', 'fto')}
   )`;
 
-  const preLive = `(${linkAlias}.link_type = ANY(${exemptTypes}) OR ${linkAlias}.link_type <> ALL(${stateTypes}) OR (
-    CASE WHEN ${hasPreTransition}
-      THEN (${latestPreTransitionKind} = 'start' AND NOT (${hasPrePresentAssertion} AND ${preDisputed}))
-      ELSE (NOT ${hasPreFutureStart} AND (NOT ${hasPreAssertion} OR (${hasPrePresentAssertion} AND NOT ${preDisputed})))
-    END
-  ))`;
+  const hasPreFutureImplicitEndAt = (d: string) => `EXISTS (
+    SELECT 1 FROM link_transitions fe
+    JOIN pages fef ON fef.id = fe.from_page_id AND fef.deleted_at IS NULL
+    LEFT JOIN pages feo ON feo.id = fe.origin_page_id
+    WHERE ${relMatch('fe')}
+      AND fe.kind = 'end' AND fe.occurred_on > ${d}
+      AND ${preTransOrigin('fe', 'fef', 'feo')}
+      AND ${notOverriddenDreamEnd('fe')}
+      AND NOT EXISTS (
+        SELECT 1 FROM link_transitions fs
+        JOIN pages fsf ON fsf.id = fs.from_page_id AND fsf.deleted_at IS NULL
+        LEFT JOIN pages fso ON fso.id = fs.origin_page_id
+        WHERE ${relMatch('fs')}
+          AND fs.kind = 'start' AND fs.occurred_on < fe.occurred_on
+          AND ${preTransOrigin('fs', 'fsf', 'fso')}
+      )
+  )`;
+
+  const hasPreFutureAnyAt = (d: string) => `EXISTS (
+    SELECT 1 FROM link_transitions ft
+    JOIN pages ftf ON ftf.id = ft.from_page_id AND ftf.deleted_at IS NULL
+    LEFT JOIN pages fto ON fto.id = ft.origin_page_id
+    WHERE ${relMatch('ft')}
+      AND ft.occurred_on > ${d}
+      AND ${preTransOrigin('ft', 'ftf', 'fto')}
+  )`;
+
+  if (opts.during) {
+    const fromDay = dateLiteral(opts.during.from);
+    const untilDay = dateLiteral(opts.during.until);
+    const stateCoversFrom = `(CASE WHEN ${hasPreTransAt(fromDay)}
+      THEN ${latestPreKindAt(fromDay)} = 'start'
+      ELSE (${hasPreFutureImplicitEndAt(fromDay)} OR (NOT ${hasPreFutureStartAt(fromDay)} AND (NOT ${hasPreAssertion} OR ${hasPrePresentAssertion})))
+    END)`;
+    const stateStartsInWindow = `EXISTS (
+      SELECT 1 FROM link_transitions sw
+      JOIN pages swf ON swf.id = sw.from_page_id AND swf.deleted_at IS NULL
+      LEFT JOIN pages swo ON swo.id = sw.origin_page_id
+      WHERE ${relMatch('sw')}
+        AND sw.kind = 'start' AND sw.occurred_on >= ${fromDay} AND sw.occurred_on < ${untilDay}
+        AND ${preTransOrigin('sw', 'swf', 'swo')}
+    )`;
+    const eventOverlapsWindow = `(NOT EXISTS (
+      SELECT 1 FROM link_transitions ev
+      JOIN pages evf ON evf.id = ev.from_page_id AND evf.deleted_at IS NULL
+      LEFT JOIN pages evo ON evo.id = ev.origin_page_id
+      WHERE ${relMatch('ev')} AND ${preTransOrigin('ev', 'evf', 'evo')}
+    ) OR EXISTS (
+      SELECT 1 FROM link_transitions ev
+      JOIN pages evf ON evf.id = ev.from_page_id AND evf.deleted_at IS NULL
+      LEFT JOIN pages evo ON evo.id = ev.origin_page_id
+      WHERE ${relMatch('ev')} AND ev.occurred_on < ${untilDay} AND ${preTransOrigin('ev', 'evf', 'evo')}
+    ))`;
+    const preDuring = `(${linkAlias}.link_type = ANY(${exemptTypes})
+      OR (${linkAlias}.link_type <> ALL(${stateTypes}) AND ${linkAlias}.link_type <> ALL(${eventTypes}))
+      OR (${linkAlias}.link_type = ANY(${eventTypes}) AND ${eventOverlapsWindow})
+      OR (${linkAlias}.link_type = ANY(${stateTypes}) AND (${stateCoversFrom} OR ${stateStartsInWindow})))`;
+    return `CASE WHEN ${hasPostCutoffEvidence} THEN ${preDuring} ELSE (${fastSql}) END`;
+  }
+
+  const hasPreTransition = hasPreTransAt(day);
+  const latestPreTransitionKind = latestPreKindAt(day);
+  const hasPreFutureStart = hasPreFutureStartAt(day);
+  const hasPreFutureImplicitEnd = hasPreFutureImplicitEndAt(day);
+  const hasPreFutureAny = hasPreFutureAnyAt(day);
+
+  if (status === 'ended') {
+    const preEnded = `(${linkAlias}.link_type = ANY(${stateTypes}) AND ${linkAlias}.link_type <> ALL(${exemptTypes}) AND (
+      (${hasPreTransition} AND ${latestPreTransitionKind} = 'end')
+      OR (NOT ${hasPreTransition} AND NOT ${hasPreFutureStart} AND NOT ${hasPreFutureImplicitEnd} AND ${hasPreAssertion} AND NOT ${hasPrePresentAssertion})
+    ))`;
+    return `CASE WHEN ${hasPostCutoffEvidence} THEN ${preEnded} ELSE (${fastSql}) END`;
+  }
+
+  const preLive = `(${linkAlias}.link_type = ANY(${exemptTypes})
+    OR (${linkAlias}.link_type <> ALL(${stateTypes}) AND ${linkAlias}.link_type <> ALL(${eventTypes}))
+    OR (${linkAlias}.link_type = ANY(${eventTypes}) AND (${hasPreTransition} OR NOT ${hasPreFutureAny}))
+    OR (${linkAlias}.link_type = ANY(${stateTypes}) AND (
+      CASE WHEN ${hasPreTransition}
+        THEN (${latestPreTransitionKind} = 'start' AND NOT (${hasPrePresentAssertion} AND ${preDisputed}))
+        ELSE (${hasPreFutureImplicitEnd} OR (NOT ${hasPreFutureStart} AND (NOT ${hasPreAssertion} OR (${hasPrePresentAssertion} AND NOT ${preDisputed}))))
+      END
+    )))`;
   return `CASE WHEN ${hasPostCutoffEvidence} THEN ${preLive} ELSE (${fastSql}) END`;
 }
 

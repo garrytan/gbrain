@@ -1189,8 +1189,7 @@ const query: Operation = {
             nearSymbol: (p.near_symbol as string) || undefined,
             walkDepth: typeof p.walk_depth === 'number' ? (p.walk_depth as number) : undefined,
             ...querySourceScope,
-            since: typeof p.since === 'string' ? p.since : undefined,
-            until: typeof p.until === 'string' ? p.until : undefined,
+            ...dateBounds,
             crossModal: p.cross_modal as 'text' | 'image' | 'both' | 'auto' | undefined,
             embeddingColumn: embeddingColumnParam,
             onMeta: (m) => { escalatedMeta = m; }, _timings: timings,
@@ -1214,7 +1213,7 @@ const query: Operation = {
         // only when the operator opted in AND the caller is trusted-local
         // (spend + privacy: think synthesizes with the configured LLM).
         crag.escalate_to_think = true;
-        if (thinkCfg === 'true' && ctx.remote === false && !ops.hasOperators) {
+        if (thinkCfg === 'true' && ctx.remote === false && !ops.hasOperators && !dateBounds.beforeDate) {
           try {
             const { runThink } = await import('../think/index.ts');
             const { embedQueryWithPrefix } = await import('../search/query-prefix.ts');
