@@ -143,7 +143,7 @@ Worktrees /var/tmp/c1/hwt, wt-trial, wt-gates, wt-p8, /code/c1-scratch (a3ff2539
 
 ## Next rows (EMBER-c1-155 b): 2c-1 card reads (~163), 2c-3 name variants (~188), 2c-4 coverage (~75), 2c-2 referrers (~375), then 2b.
 
-## Row 2c-1 merge note (card reads; EMBER-c1-156/157; local carry 7035e0d451, tree bccef56fde; push held: strict net +174 is past ~163)
+## Row 2c-1 merge note (card reads; EMBER-c1-156/157/159; carry 7035e0d451, tree bccef56fde; pushed FF from 34ff9e20dd, accepted EMBER-c1-159)
 - Commits on 34ff9e20dd: red a8093b820a (pglite 1/8, each `engine.<member> is not a function`), fix bb0b4fecf9, registries 74d891a58b, test 7035e0d451 (fact-id pairing check; coverage.tsv listFactsByEntity 37 -> 38).
 - New carry-owned files (byte copies of main 31dafce26a; delete at the part 8 / main merge and take main's homes):
   - src/core/engine-sql/c1-entity-card-reads.ts:15-66 = main engine-sql/link-reads.ts:217-268 (countInboundLinks, EntityInboundEdgeRow, readEntityInboundEdges); :68-93 = main facts-cycle.ts:310-335 (EntityFactCountOpts, countWorldFacts). diff: 0 changed lines.
@@ -164,6 +164,14 @@ Worktrees /var/tmp/c1/hwt, wt-trial, wt-gates, wt-p8, /code/c1-scratch (a3ff2539
 - factEntitySlugs title: main passes `title: row.title` (d740c16108) to skip one page read. Carry's siblings.ts factEntitySlugs reads the title with engine.getPage when it is absent, which gives the same live title. Left out because it is not a raw-SQL site; no 2c row adds it; it arrives with the main merge. Output: the same on pglite, pg17 and pg16 with and without it (memory-sibling-facts 6/0, card rows 7/0, card reads 9/0 each way; diff /var/tmp/c1/r2e/title.diff). It can differ only if getPage throws: then carry's catch drops the sibling slugs from the facts read.
 - Named fail-closed limits on owner IPC (beside listFenceRowTrust): readEntityAliasRows stays local-only (owner-ipc/confirming-reads.ts:333), so an owner-IPC remote card can still refuse on aliases.
 - Journal addon: the "64 rustc errors" were my build setup. The target dir was shared with the p8 build, so cargo reused p8's gbrain-store; the stale addon was byte-identical to p8's. Rebuilt with its own target dir: `cargo build --release -p gbrain-napi --target x86_64-unknown-linux-gnu --target-dir /var/tmp/c1/target-who-journal` in wt-who-journal/rust at c3ea888b54, rustc 1.100.0 (0ef1bc386 2026-11-09), cargo 1.100.0 (3acc79c0c 2026-11-05): rc=0, compiled gbrain-store and gbrain-napi (addon-who-journal2.node). Journal code is clean.
+
+### Merge must-do: key_registry (EMBER-c1-159)
+- `cargo test -p gbrain-store --test key_registry` on carry 7035e0d451 (own target dir): rc=101, 1 passed / 1 failed. `the_scan_sees_the_kinds_it_exists_to_tell_apart` FAILED at crates/gbrain-store/tests/key_registry.rs:200:13, "the scan found no declaration of keys::FACT 0x12". Log /var/tmp/c1/r2e/key-registry-703.log.
+- Cause: `mod single_snapshot_tests;` at facts.rs:117, added by cb7f780e47 (part 8, 2026-12-12) only; carry did not add it. Not fixed on carry. At the merge, key_registry must be green on the merged-tree census.
+
+### Row 2c-3 (name variants; local 0400a98621 red, 4078bf16e0 fix, c22d4951bf registries, f20b460244 test; push held for the cap DECISION)
+- Byte copies of main 31dafce26a (delete at the merge, take main's homes): engine-sql/c1-name-variants.ts = main entity-reads.ts:371-466 minus the card block; listNameVariantCardCandidates (main :427-447) lives in engine-sql/c1-entity-card-rows.ts beside ENTITY_CARD_COLUMNS_SQL (check:engine-sql-dynamic refuses an imported constant). verbs/entity-variants.ts = main's, import split.
+- Allowances left (c1-carry-name-variants.test.ts, Rust arm only): VARIANT_CASE and RETIRED_CASE (reach mentions/referrers.ts readTargetReferences:466, row 2c-2), RANK_CASE (reaches mentions/stale.ts previewMentionPass:25 and mentions/pass.ts countIndexDuePages:139, mention-pass reads outside every 2c row). Each refusal is checked as engine_capability_missing / raw_sql / executeRaw. card-rows: all four remain.
 
 ## whoami (rust-cli-parity.serial, 8 cases) - not carry's
 - Cause: src/core/readiness.ts:205 RUST_EMBEDDING_UPGRADE_UNAVAILABLE / rustEnablement() from 04a27c56ab (shared base of carry, part 8 and journal; not on master). Rust gives consent [] and requires_exclusive false; PGLite gives the init --force argv.
