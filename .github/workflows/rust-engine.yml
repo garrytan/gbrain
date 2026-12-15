@@ -226,7 +226,6 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           REPO: ${{ github.repository }}
@@ -271,19 +270,12 @@ jobs:
               fi
             fi
           fi
-          linux_runner='ubuntu-latest'
-          if [ "$REPO" = 'garrytan/gbrain' ] && {
-            [ "$EVENT" = push ] || [ "$EVENT" = workflow_dispatch ] \
-            || { [ "$EVENT" = pull_request ] && [ "${HEAD_REPO:-}" = 'garrytan/gbrain' ]; }
-          }; then
-            linux_runner='ubicloud-standard-8-ubuntu-2404'
-          fi
-          linux="{\"target\":\"linux-x64-glibc\",\"runner\":\"$linux_runner\"}"
+          linux='{"target":"linux-x64-glibc"}'
           # Unverified before the first CI run: the dylib name (libgbrain_napi.dylib) and Bun
           # loading an unsigned .node with process.dlopen.
-          darwin='{"target":"darwin-arm64","runner":"macos-26"}'
+          darwin='{"target":"darwin-arm64"}'
           if [ "$macos" = true ]; then targets="[$linux,$darwin]"; else targets="[$linux]"; fi
-          echo "scope: event=$EVENT rust=$rust macos=$macos checks=$checks linux_runner=$linux_runner"
+          echo "scope: event=$EVENT rust=$rust macos=$macos checks=$checks"
           { echo "rust=$rust"; echo "checks=$checks"; echo "targets=$targets"; } >> "$GITHUB_OUTPUT"
 
   checks:
@@ -421,11 +413,12 @@ jobs:
   linux-addon:
     name: Build the Linux addon once
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    # Pinned to Ubuntu 24.04 (free GitHub-hosted) so the dynamically linked .node cdylib matches the
+    # glibc 2.39 floor of ubicloud-standard-8-ubuntu-2404 while remaining forward-compatible with newer ubuntu-latest forks.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
       key: ${{ steps.addonkey.outputs.value }}
-      reused: ${{ steps.addoncache.outputs.cache-hit }}
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -685,9 +678,9 @@ jobs:
         with:
           name: gbrain-engine-addon-build-linux-x64-glibc
           path: rust/target/addon
-      # A job re-run after the seven-day handoff artifact expired takes the same addon from the cache instead: first
-      # the copy linux-addon saved under this run's id, then the entry the addon job's Linux cell saved under
-      # linux-addon's key once its smoke test passed. When both are gone, re-run every job of the workflow.
+      # A job re-run after the seven-day handoff artifact expired takes the same addon from the cache instead: on
+      # GitHub-hosted fork runs first linux-addon's run-id handoff key, and on trusted Ubicloud runs (separate cache
+      # backend) the reuse key the addon job's Linux cell saved after its smoke test passed. Otherwise re-run the workflow.
       - name: Take the same addon from the cache when the handoff artifact is gone
         if: matrix.target == 'linux-x64-glibc' && steps.handoff.outcome == 'failure'
         timeout-minutes: 5
@@ -902,10 +895,21 @@ jobs:
           export GBRAIN_RUST_ENGINE_ADDON="$PWD/rust/target/addon/gbrain_engine.${{ matrix.target }}.node"
           test -f "$GBRAIN_RUST_ENGINE_ADDON"
           bun rust/smoke/run.ts
-      # Saved only after the smoke test passes, so a later run never reuses an addon that does not load. The Linux
-      # cell saves under the key linux-addon read, when linux-addon built the addon.
+      # Check this runner's own cache backend (Ubicloud on trusted runs, GitHub on forks) before saving:
+      # backfills Ubicloud if a prior run was cancelled after linux-addon saved to GitHub, and skips duplicate saves on forks.
+      - name: Check whether this cache backend already holds the Linux addon
+        id: linuxcachecheck
+        if: matrix.target == 'linux-x64-glibc'
+        timeout-minutes: 2
+        continue-on-error: true
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
+          key: ${{ needs.linux-addon.outputs.key }}
+          lookup-only: true
+      # Saved only after the smoke test passes, so a later run never reuses an addon that does not load.
       - name: Keep the addon for runs with the same rust/ tree
-        if: (matrix.target == 'linux-x64-glibc' && needs.linux-addon.outputs.reused != 'true') || (matrix.target != 'linux-x64-glibc' && steps.addoncache.outputs.cache-hit != 'true')
+        if: (matrix.target == 'linux-x64-glibc' && steps.linuxcachecheck.outputs.cache-hit != 'true') || (matrix.target != 'linux-x64-glibc' && steps.addoncache.outputs.cache-hit != 'true')
         timeout-minutes: 3
         continue-on-error: true
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
@@ -1073,9 +1077,9 @@ jobs:
         with:
           name: gbrain-engine-addon-build-linux-x64-glibc
           path: rust/target/addon
-      # A job re-run after the seven-day handoff artifact expired takes the same addon from the cache instead: first
-      # the copy linux-addon saved under this run's id, then the entry the addon job's Linux cell saved under
-      # linux-addon's key once its smoke test passed. When both are gone, re-run every job of the workflow.
+      # A job re-run after the seven-day handoff artifact expired takes the same addon from the cache instead: on
+      # GitHub-hosted fork runs first linux-addon's run-id handoff key, and on trusted Ubicloud runs (separate cache
+      # backend) the reuse key the addon job's Linux cell saved after its smoke test passed. Otherwise re-run the workflow.
       - name: Take the same addon from the cache when the handoff artifact is gone
         if: steps.handoff.outcome == 'failure'
         timeout-minutes: 5
@@ -1184,9 +1188,9 @@ jobs:
         with:
           name: gbrain-engine-addon-build-linux-x64-glibc
           path: rust/target/addon
-      # A job re-run after the seven-day handoff artifact expired takes the same addon from the cache instead: first
-      # the copy linux-addon saved under this run's id, then the entry the addon job's Linux cell saved under
-      # linux-addon's key once its smoke test passed. When both are gone, re-run every job of the workflow.
+      # A job re-run after the seven-day handoff artifact expired takes the same addon from the cache instead: on
+      # GitHub-hosted fork runs first linux-addon's run-id handoff key, and on trusted Ubicloud runs (separate cache
+      # backend) the reuse key the addon job's Linux cell saved after its smoke test passed. Otherwise re-run the workflow.
       - name: Take the same addon from the cache when the handoff artifact is gone
         if: steps.handoff.outcome == 'failure'
         timeout-minutes: 5

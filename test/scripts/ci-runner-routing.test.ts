@@ -13,7 +13,7 @@ type Step = {
   uses?: string;
   'continue-on-error'?: boolean;
   env?: Record<string, string>;
-  with?: Record<string, string>;
+  with?: Record<string, string | boolean>;
   run?: string;
 };
 type Job = {
@@ -76,17 +76,23 @@ describe('CI runner routing', () => {
     expect(load('scale-tier.yml').jobs.scale!['runs-on']).toBe(pooled);
     expect(load('production-soak.yml').jobs.plan!['runs-on']).toBe('ubuntu-latest');
     expect(load('production-soak.yml').jobs.soak!['runs-on']).toBe(normal);
-    // rust-engine.yml keeps the short/planning/build Linux jobs on free ubuntu-latest; only the 3 long Linux jobs
-    // (addon linux-x64-glibc, shadow-follow, shadow-follow-pg) use fork-guarded Ubicloud 8-core expressions.
+    // rust-engine.yml keeps the short/planning Linux jobs on free ubuntu-latest and pins linux-addon to free
+    // ubuntu-24.04 so its dynamically linked .node cdylib matches the Ubuntu 24.04 / glibc 2.39 Ubicloud consumers.
+    // Only the 3 long Linux jobs (addon linux-x64-glibc, shadow-follow, shadow-follow-pg) use fork-guarded Ubicloud 8-core expressions.
     const rustJobs = load('rust-engine.yml').jobs;
-    const staticRustJobs: string[] = [];
+    const staticRustJobs: Record<string, string> = {};
     for (const [name, job] of Object.entries(rustJobs)) {
       const runner = job['runs-on'];
       if (!runner || runner.startsWith('${{')) continue;
-      staticRustJobs.push(name);
-      expect(runner, `rust-engine.yml:${name}`).toBe('ubuntu-latest');
+      staticRustJobs[name] = runner;
     }
-    expect(staticRustJobs.sort()).toEqual(['checks', 'keyword-goldens', 'linux-addon', 'scope', 'without-rust']);
+    expect(staticRustJobs).toEqual({
+      checks: 'ubuntu-latest',
+      'keyword-goldens': 'ubuntu-latest',
+      'linux-addon': 'ubuntu-24.04',
+      scope: 'ubuntu-latest',
+      'without-rust': 'ubuntu-latest',
+    });
     // Push-triggered workflows with cancel-in-progress: true key push runs by github.sha so master pushes never cancel each other.
     for (const file of ['tla-spec.yml', 'rust-engine.yml', 'actionlint.yml']) {
       expect(load(file).concurrency).toEqual({
@@ -251,86 +257,62 @@ describe('CI runner routing', () => {
     expect(addonExpr.startsWith('${{'), 'addon').toBe(true);
     for (const tc of trustedContexts) {
       expect(
-        ghaNullSafe(addonExpr, { github: tc.github, matrix: { target: 'linux-x64-glibc', runner: pooled } }),
+        ghaNullSafe(addonExpr, { github: tc.github, matrix: { target: 'linux-x64-glibc' } }),
         `addon linux: ${tc.label}`,
       ).toBe(pooled);
       expect(
-        ghaNullSafe(addonExpr, { github: tc.github, matrix: { target: 'darwin-arm64', runner: 'macos-26' } }),
+        ghaNullSafe(addonExpr, { github: tc.github, matrix: { target: 'darwin-arm64' } }),
         `addon darwin: ${tc.label}`,
       ).toBe('macos-26');
     }
     for (const tc of untrustedContexts) {
-      // Even if a tampered matrix.runner tried to request a paid runner, addon's Linux cell fails closed to ubuntu-latest.
       expect(
-        ghaNullSafe(addonExpr, { github: tc.github, matrix: { target: 'linux-x64-glibc', runner: heavy } }),
+        ghaNullSafe(addonExpr, { github: tc.github, matrix: { target: 'linux-x64-glibc' } }),
         `addon linux untrusted: ${tc.label}`,
       ).toBe('ubuntu-latest');
       expect(
-        ghaNullSafe(addonExpr, { github: tc.github, matrix: { target: 'darwin-arm64', runner: 'macos-26' } }),
+        ghaNullSafe(addonExpr, { github: tc.github, matrix: { target: 'darwin-arm64' } }),
         `addon darwin: ${tc.label}`,
       ).toBe('macos-26');
     }
 
-    // Exercise the actual scope job bash step end-to-end to verify matrix.runner matches the same fork-safety contract.
+    // scope emits only target identities (no dead runner field); addon's inline runs-on is the single source of truth.
     const scopeStep = rustJobs.scope!.steps!.find(s => s.id === 'scope')!;
-    expect(scopeStep.env?.HEAD_REPO).toBe('${{ github.event.pull_request.head.repo.full_name }}');
+    expect(scopeStep.env?.HEAD_REPO).toBeUndefined();
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-rust-scope-'));
     try {
       writeFileSync(join(dir, 'gh'), '#!/usr/bin/env bash\nexit 1\n');
       chmodSync(join(dir, 'gh'), 0o755);
-      const runScope = (env: Record<string, string>) => {
-        const output = join(dir, 'out');
-        writeFileSync(output, '');
-        const res = spawnSync('bash', ['-c', scopeStep.run!], {
-          cwd: root,
-          encoding: 'utf8',
-          env: {
-            PATH: `${dir}:${process.env.PATH}`,
-            PR: '1',
-            HEAD_SHA: 'a'.repeat(40),
-            BASE_SHA: 'b'.repeat(40),
-            BASE_REF: 'master',
-            CHANGED_FILES: '1',
-            GITHUB_OUTPUT: output,
-            ...env,
-          },
-        });
-        expect(res.status, res.stderr).toBe(0);
-        const lines = readFileSync(output, 'utf8').trim().split('\n');
-        const targetsLine = lines.find(l => l.startsWith('targets='))!;
-        return JSON.parse(targetsLine.slice('targets='.length)) as Array<{ target: string; runner: string }>;
-      };
-
-      expect(runScope({ EVENT: 'push', REPO: 'garrytan/gbrain', HEAD_REPO: '' })).toEqual([
-        { target: 'linux-x64-glibc', runner: pooled },
-        { target: 'darwin-arm64', runner: 'macos-26' },
+      const output = join(dir, 'out');
+      writeFileSync(output, '');
+      const res = spawnSync('bash', ['-c', scopeStep.run!], {
+        cwd: root,
+        encoding: 'utf8',
+        env: {
+          PATH: `${dir}:${process.env.PATH}`,
+          EVENT: 'push',
+          REPO: 'garrytan/gbrain',
+          PR: '1',
+          HEAD_SHA: 'a'.repeat(40),
+          BASE_SHA: 'b'.repeat(40),
+          BASE_REF: 'master',
+          CHANGED_FILES: '1',
+          GITHUB_OUTPUT: output,
+        },
+      });
+      expect(res.status, res.stderr).toBe(0);
+      const targetsLine = readFileSync(output, 'utf8').trim().split('\n').find(l => l.startsWith('targets='))!;
+      expect(JSON.parse(targetsLine.slice('targets='.length))).toEqual([
+        { target: 'linux-x64-glibc' },
+        { target: 'darwin-arm64' },
       ]);
-      expect(runScope({ EVENT: 'workflow_dispatch', REPO: 'garrytan/gbrain', HEAD_REPO: '' })).toEqual([
-        { target: 'linux-x64-glibc', runner: pooled },
-        { target: 'darwin-arm64', runner: 'macos-26' },
-      ]);
-      expect(runScope({ EVENT: 'pull_request', REPO: 'garrytan/gbrain', HEAD_REPO: 'garrytan/gbrain' })).toEqual([
-        { target: 'linux-x64-glibc', runner: pooled },
-        { target: 'darwin-arm64', runner: 'macos-26' },
-      ]);
-      for (const untrusted of [
-        { EVENT: 'pull_request', REPO: 'garrytan/gbrain', HEAD_REPO: 'contributor/gbrain' },
-        { EVENT: 'pull_request', REPO: 'garrytan/gbrain', HEAD_REPO: '' },
-        { EVENT: 'push', REPO: 'contributor/gbrain', HEAD_REPO: '' },
-        { EVENT: 'pull_request', REPO: 'contributor/gbrain', HEAD_REPO: 'contributor/gbrain' },
-        { EVENT: 'schedule', REPO: 'garrytan/gbrain', HEAD_REPO: '' },
-      ]) {
-        expect(runScope(untrusted), JSON.stringify(untrusted)).toEqual([
-          { target: 'linux-x64-glibc', runner: 'ubuntu-latest' },
-          { target: 'darwin-arm64', runner: 'macos-26' },
-        ]);
-      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
 
-    // linux-addon stays on ubuntu-latest (GitHub Actions cache backend) while addon / linux-x64-glibc runs on Ubicloud
-    // (Ubicloud's separate cache backend): verify linux-addon smoke-tests and saves the reuse key co-located on ubuntu-latest.
+    // linux-addon stays on pinned ubuntu-24.04 (GitHub Actions cache backend) while trusted addon / linux-x64-glibc
+    // runs on Ubicloud (separate cache backend): linux-addon smoke-tests and saves to GitHub's cache, and addon checks
+    // its own backend with lookup-only before saving so Ubicloud backfills on miss and forks avoid duplicate saves.
     const linuxAddonSteps = rustJobs['linux-addon']!.steps!;
     const smokeStep = linuxAddonSteps.find(s => s.id === 'smokecheck');
     expect(smokeStep?.['continue-on-error']).toBe(true);
@@ -340,6 +322,17 @@ describe('CI runner routing', () => {
     expect(saveStep?.if).toContain("steps.addoncache.outputs.cache-hit != 'true'");
     expect(saveStep?.if).toContain("steps.smokecheck.outcome == 'success'");
     expect(saveStep?.with?.path).toBe('rust/target/addon/gbrain_engine.linux-x64-glibc.node');
+
+    const addonSteps = rustJobs.addon!.steps!;
+    const lookupStep = addonSteps.find(s => s.id === 'linuxcachecheck');
+    expect(lookupStep?.uses?.startsWith('actions/cache/restore@')).toBe(true);
+    expect(lookupStep?.if).toBe("matrix.target == 'linux-x64-glibc'");
+    expect(lookupStep?.['continue-on-error']).toBe(true);
+    expect(lookupStep?.with?.key).toBe('${{ needs.linux-addon.outputs.key }}');
+    expect(lookupStep?.with?.['lookup-only']).toBe(true);
+    const addonSaveStep = addonSteps.find(s => s.uses?.startsWith('actions/cache/save@') && s.with?.path === 'rust/target/addon/gbrain_engine.${{ matrix.target }}.node');
+    expect(addonSaveStep?.if).toContain("steps.linuxcachecheck.outputs.cache-hit != 'true'");
+    expect(addonSaveStep?.if).not.toContain('needs.linux-addon.outputs.reused');
   });
 
   test('actionlint recognizes every configured custom label and watches its configuration', () => {
