@@ -1383,7 +1383,7 @@ export function createGBrainContextEngine(ctx: {
       const effectiveMessages = hasCurrentPrompt && !includesCurrentPrompt
         ? [...msgs, { role: 'user', content: prompt }]
         : msgs;
-      const checkpointSid = sanitizeEngineSessionId(sessionId) ?? sanitizeEngineSessionId(sessionKey);
+      const checkpointSid = sanitizeEngineSessionId(sessionId ?? sessionKey ?? null);
       const normalizedTools = normalizeAvailableTools(availableTools);
       const activeFoldingCfg = resolveContextFoldingConfig(ctx.contextFolding);
       return assembleTurn({

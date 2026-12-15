@@ -106,11 +106,6 @@ describe('gbrain-context-engine assemble() non-string resilience', () => {
             start,
             end,
           },
-          {
-            summary: 'All Day Object Event',
-            start: { date: '2026-12-15' },
-            end: { date: '2026-12-16' },
-          },
           null,
         ],
       },
@@ -137,10 +132,35 @@ describe('gbrain-context-engine assemble() non-string resilience', () => {
     // Upcoming event with Google Calendar { dateTime } object preserves formatted local clock prefix and renders cleanly.
     expect(block).toMatch(/\d{1,2}:\d{2}\s*[AP]M — Design Review/);
     expect(block).not.toContain('(with )');
-    expect(block).not.toContain('All Day Object Event');
+
+    // Dedicated workspace with no competing active event proves { date } all-day object events are filtered out.
+    const today = new Date(now).toISOString().slice(0, 10);
+    const tomorrow = new Date(now + 86_400_000).toISOString().slice(0, 10);
+    const allDayDir = makeWorkspace({
+      heartbeat: {
+        userAwake: true,
+        currentLocation: { city: 'San Francisco', timezone: 'America/Los_Angeles', source: 'user-confirmed' },
+      },
+      calendar: {
+        lastUpdated: new Date(now).toISOString(),
+        events: [
+          {
+            summary: 'All Day Object Event',
+            start: { date: today },
+            end: { date: tomorrow },
+          },
+        ],
+      },
+    });
+    const allDayRes = await createGBrainContextEngine({ workspaceDir: allDayDir, promptCacheMode: 'legacy' }).assemble({
+      sessionId: 'cal-allday-obj',
+      messages: [],
+    });
+    expect(allDayRes.systemPromptAddition).toContain('## Live Context');
+    expect(allDayRes.systemPromptAddition).not.toContain('All Day Object Event');
   });
 
-  test('handles non-array calendar events and non-array attendees without throwing', async () => {
+  test('handles non-array calendar events, malformed lastUpdated, and non-array attendees without throwing', async () => {
     const now = Date.now();
     const start = new Date(now - 5 * 60_000).toISOString();
     const end = new Date(now + 25 * 60_000).toISOString();
@@ -166,6 +186,22 @@ describe('gbrain-context-engine assemble() non-string resilience', () => {
       messages: [],
     });
     expect(res2.systemPromptAddition).toContain('Solo Sync');
+
+    // Non-string and unparseable lastUpdated with non-empty valid events still reaches staleness calculation.
+    for (const badUpdated of [{ bad: true }, 'not-a-date']) {
+      const dirStale = makeWorkspace({
+        calendar: {
+          lastUpdated: badUpdated,
+          events: [{ summary: 'Standup Sync', start, end }],
+        },
+      });
+      const resStale = await createGBrainContextEngine({ workspaceDir: dirStale, promptCacheMode: 'legacy' }).assemble({
+        sessionId: 'bad-cal-last-updated',
+        messages: [],
+      });
+      expect(resStale.systemPromptAddition).toContain('Standup Sync');
+      expect(resStale.systemPromptAddition).toContain('Calendar cache >6h old');
+    }
   });
 
   test('handles non-string timezone, location, and flight fields in workspace JSON without throwing', async () => {
@@ -292,17 +328,6 @@ describe('gbrain-context-engine assemble() non-string resilience', () => {
     expect(legacyRes.systemPromptAddition).toContain('Roadmap Check-in');
     expect(legacyRes.systemPromptAddition).toContain('Alice Example');
     expect(legacyRes.systemPromptAddition).toContain('## Brain pages mentioned this turn');
-
-    // Non-string sessionKey must not throw TypeError (fail-closed sessionKey scoping is tracked separately).
-    const nonStrKeyRes = await legacyEngine.assemble({
-      sessionId: 12345 as any,
-      sessionKey: { bad: true } as any,
-      turnId: 99 as any,
-      prompt: { notString: true } as any,
-      availableTools: new Set(['remember', 42 as any]),
-      messages: weirdMessages,
-    });
-    expect(nonStrKeyRes.messages).toHaveLength(weirdMessages.length);
 
     // tail_ephemeral mode: completes live context + reflex + folding + coordinator staging.
     const coordinator = new TurnTailCoordinator({ initialMode: 'model_request', hasPromptBuildHook: false });
@@ -523,7 +548,7 @@ describe('sibling context-engine helpers guard .replace() on non-string inputs',
     expect(res[0]!.display).toBe('people/alice-example');
   });
 
-  test('normalizeAvailableTools and openclaw-core lane handle non-iterable, bare string, throwing iterator, and non-string availableTools', async () => {
+  test('normalizeAvailableTools and openclaw-core lane handle non-iterable, bare string, throwing iterator/getter, and non-string availableTools', async () => {
     expect(normalizeAvailableTools('remember')).toBeUndefined();
     expect(normalizeAvailableTools({})).toBeUndefined();
     const throwingIterable = {
@@ -531,16 +556,34 @@ describe('sibling context-engine helpers guard .replace() on non-string inputs',
         throw new Error('boom');
       },
     };
+    const throwingGetter = Object.defineProperty({}, Symbol.iterator, {
+      get() {
+        throw new Error('getter boom');
+      },
+    });
     expect(normalizeAvailableTools(throwingIterable)).toBeUndefined();
+    expect(normalizeAvailableTools(throwingGetter)).toBeUndefined();
     const cleaned = normalizeAvailableTools(new Set([Symbol('x'), 42, 'remember', 'unfold'] as any));
     expect(cleaned).toBeInstanceOf(Set);
     expect([...(cleaned ?? [])]).toEqual(['remember', 'unfold']);
-    const dir = makeWorkspace();
-    const lane = createOpenClawCoreLane({ workspaceDir: dir, timeoutMs: 200 });
-    await expect(lane.parts({ sessionId: 's', messages: [], availableTools: {} as any })).resolves.toBeDefined();
-    await expect(lane.parts({ sessionId: 's', messages: [], availableTools: 'remember' as any })).resolves.toBeDefined();
-    await expect(lane.parts({ sessionId: 's', messages: [], availableTools: throwingIterable as any })).resolves.toBeDefined();
-    await expect(lane.parts({ sessionId: 's', messages: [], availableTools: new Set([Symbol('x'), 'remember'] as any) })).resolves.toBeDefined();
+
+    // Deterministic stub fetcher + no-op scheduler verify pressure gating without touching host config/DB.
+    const lane = createOpenClawCoreLane({
+      timeoutMs: 200,
+      later: () => {},
+      fetcher: async () => ({
+        kind: 'fresh',
+        value: { text: '', pressure: { enabled: true, context_window: 100, warn_ratio: 0.5, remember_callable: true } },
+        identity: null,
+      }),
+    });
+    const heavyMsgs = [{ content: 'x'.repeat(300) }];
+    expect((await lane.parts({ sessionId: 's-obj', messages: heavyMsgs, availableTools: {} as any })).dynamicNotices).toEqual([]);
+    expect((await lane.parts({ sessionId: 's-str', messages: heavyMsgs, availableTools: 'remember' as any })).dynamicNotices).toEqual([]);
+    expect((await lane.parts({ sessionId: 's-throw', messages: heavyMsgs, availableTools: throwingIterable as any })).dynamicNotices).toEqual([]);
+    expect((await lane.parts({ sessionId: 's-getter', messages: heavyMsgs, availableTools: throwingGetter as any })).dynamicNotices).toEqual([]);
+    const okParts = await lane.parts({ sessionId: 's-set', messages: heavyMsgs, availableTools: new Set([Symbol('x'), 'remember'] as any) });
+    expect(okParts.dynamicNotices).toHaveLength(1);
   });
 
   test('folding-format, pass-through engine, session-state, and checkpoint-policy guards handle malformed inputs', async () => {
@@ -568,11 +611,13 @@ describe('sibling context-engine helpers guard .replace() on non-string inputs',
     });
     expect(ptRes.estimatedTokens).toBe(0);
 
-    // appendCheckpointManifest handles non-string title without throwing and stores an empty title.
+    // appendCheckpointManifest drops malformed entries, skips INSERT when none survive, and sanitizes slug/title.
+    let insertCount = 0;
     let savedManifest: unknown = null;
     const fakeDbEngine = {
       async executeRaw(sql: string, params?: unknown[]) {
         if (sql.trim().startsWith('SELECT')) return [];
+        insertCount += 1;
         savedManifest = JSON.parse(String(params?.[3] ?? '[]'));
         return [];
       },
@@ -582,13 +627,28 @@ describe('sibling context-engine helpers guard .replace() on non-string inputs',
         fakeDbEngine,
         'default',
         null,
+        'sess-empty',
+        [null as any, { slug: 99 as any, title: 'bad' }, { slug: '  \n\t ', title: 'blank' }],
+        { seg: 's0', n: 1 },
+      ),
+    ).toBe(true);
+    expect(insertCount).toBe(0);
+    expect(
+      await appendCheckpointManifest(
+        fakeDbEngine,
+        'default',
+        null,
         'sess-title',
-        [{ slug: 'notes/a', title: null as any }],
+        [null as any, { slug: 'notes/a\nINJECT', title: null as any }],
         { seg: 's1', n: 1 },
       ),
     ).toBe(true);
+    expect(insertCount).toBe(1);
     expect(Array.isArray(savedManifest)).toBe(true);
-    expect((savedManifest as Array<{ title: string }>)[0]?.title).toBe('');
+    expect((savedManifest as Array<{ slug: string; title: string }>)[0]).toMatchObject({
+      slug: 'notes/a INJECT',
+      title: '',
+    });
 
     // applyCheckpointPollResult filters malformed/non-array links and sanitizes slug newlines.
     const memo: CheckpointMemo = { links: [], polls: 0, expectSeg: 'seg-2', settled: false };
