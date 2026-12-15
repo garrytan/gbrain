@@ -342,7 +342,7 @@ export async function appendCheckpointManifest(
       // Collapse whitespace: titles render as single lines in the pack /
       // assemble block — an embedded newline from ingested content must not
       // inject extra lines into model context.
-      title: l.title.replace(/\s+/g, ' ').trim().slice(0, 300),
+      title: (typeof l.title === 'string' ? l.title : '').replace(/\s+/g, ' ').trim().slice(0, 300),
       at,
       n: meta.n,
       seg: meta.seg.slice(0, ID_MAX_LEN),

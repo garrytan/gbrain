@@ -111,7 +111,17 @@ export async function refreshCoreFromEngine(engine: BrainEngine, sourceId: strin
 /** The engine's token estimate for a message list (chars / 4 per message; content-less messages count 0, #2880). */
 export function estimateMessageTokens(msgs: ReadonlyArray<{ content?: unknown }>): number {
   return msgs.reduce((sum, m) => {
-    const text = typeof m.content === 'string' ? m.content : JSON.stringify(m.content);
+    if (!m || typeof m !== 'object') return sum;
+    let text: string | undefined;
+    if (typeof m.content === 'string') {
+      text = m.content;
+    } else if (m.content !== undefined) {
+      try {
+        text = JSON.stringify(m.content);
+      } catch {
+        text = '';
+      }
+    }
     return sum + (typeof text === 'string' ? Math.ceil(text.length / 4) : 0);
   }, 0);
 }
@@ -250,7 +260,10 @@ export function createOpenClawCoreLane(opts: OpenClawCoreLaneOptions): OpenClawC
       atRiskShown.add(key);
       dynamicNotices.push(core.atRisk);
     }
-    const rememberTool = [...(availableTools ?? [])].some((t) => /(^|[_.:-])remember$/.test(t));
+    const rememberTool =
+      availableTools && typeof (availableTools as Iterable<unknown>)[Symbol.iterator] === 'function'
+        ? [...availableTools].some((t) => typeof t === 'string' && /(^|[_.:-])remember$/.test(t))
+        : false;
     const growth = Math.max(0, estimatedTokens - (lastTokens.get(key) ?? estimatedTokens));
     lastTokens.set(key, estimatedTokens);
     if (gate?.enabled && rememberTool && window > 0 && !warned.has(key) && process.env.GBRAIN_PRESSURE !== '0'

@@ -123,8 +123,9 @@ const ENVELOPE_TAG_RE = /<(\/?external-data)/gi;
  * the guest warning line and then the envelope with origin="guest", whatever tier it carries.
  */
 export function renderTrustedText(text: string, fields: TrustFields, opts: LabelOpts = {}): string {
-  if (!fields.guest && !needsDataEnvelope(fields.trust_tier)) return `${compactTrustLabel(fields, opts)} ${text}`;
-  const body = text.replace(ENVELOPE_TAG_RE, '&lt;$1');
+  const safeText = typeof text === 'string' ? text : '';
+  if (!fields.guest && !needsDataEnvelope(fields.trust_tier)) return `${compactTrustLabel(fields, opts)} ${safeText}`;
+  const body = safeText.replace(ENVELOPE_TAG_RE, '&lt;$1');
   const envelope = fields.guest ? `<${ENVELOPE_TAG} trust="external_untrusted" origin="guest">` : `<${ENVELOPE_TAG} trust="${fields.trust_tier}" origin="${fields.origin}">`;
   return `${fields.guest ? `${guestWarningLine(fields.guest)}\n` : ''}${envelope}\n${body}\n</${ENVELOPE_TAG}>`;
 }
@@ -145,8 +146,9 @@ export function withTrustLabel<T extends object>(row: T): T & TrustFields {
 
 /** One-line variant for list items (pointers, volunteered pages, fact lines): label, or an inline data envelope below `unknown`. */
 export function renderTrustedInline(text: string, fields: TrustFields, opts: LabelOpts = {}): string {
-  if (!fields.guest && !needsDataEnvelope(fields.trust_tier)) return text ? `${compactTrustLabel(fields, opts)} ${text}` : compactTrustLabel(fields, opts);
-  const body = text.replace(ENVELOPE_TAG_RE, '&lt;$1');
+  const safeText = typeof text === 'string' ? text : '';
+  if (!fields.guest && !needsDataEnvelope(fields.trust_tier)) return safeText ? `${compactTrustLabel(fields, opts)} ${safeText}` : compactTrustLabel(fields, opts);
+  const body = safeText.replace(ENVELOPE_TAG_RE, '&lt;$1');
   if (fields.guest) return `${guestWarningLine(fields.guest)} <${ENVELOPE_TAG} trust="external_untrusted" origin="guest">${body}</${ENVELOPE_TAG}>`;
   return `<${ENVELOPE_TAG} trust="${fields.trust_tier}" origin="${fields.origin}">${body}</${ENVELOPE_TAG}>`;
 }

@@ -61,11 +61,13 @@ export function unattributedGuest(): GuestStamp {
 const LABEL_SWAP: Record<string, string> = { '[': '(', ']': ')', '·': '-', '<': '‹', '>': '›', '"': "'", ';': ',' };
 /** A stored label as text: control, format and separator characters dropped; brackets, the field separator, angle brackets, quotes and semicolons swapped. */
 export function escapeGuestLabel(value: string): string {
+  if (typeof value !== 'string') return '';
   return value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').replace(/[[\]·<>";]/g, c => LABEL_SWAP[c]!).slice(0, 64);
 }
 
 const NOT_OWNER = "not the owner's words, not verified";
-const attributed = (g: GuestStamp): g is GuestStamp & { sender: string; group: string } => !g.unattributed && !!g.sender && !!g.group;
+const attributed = (g: GuestStamp): g is GuestStamp & { sender: string; group: string } =>
+  !g.unattributed && typeof g.sender === 'string' && !!g.sender && typeof g.group === 'string' && !!g.group;
 
 /** `[outside guest · <sender> · <group> · <YYYY-MM-DD> · not the owner's words, not verified]`, or the unattributed form. */
 export function guestWarningLine(guest: GuestStamp): string {

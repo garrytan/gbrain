@@ -156,7 +156,11 @@ function buildPreBuildPartition(
   partition: TurnMemoryPartition;
   partitionKey: string;
 } {
-  const sessionPartitionId = params.checkpointSid ?? (params.sessionKey?.trim() || params.sessionId || 'default');
+  const sessionPartitionId =
+    params.checkpointSid ??
+    ((typeof params.sessionKey === 'string' && params.sessionKey.trim()) ||
+      (typeof params.sessionId === 'string' && params.sessionId.trim()) ||
+      'default');
   const withdrawalVersion = currentWithdrawalVersion();
   const knownCoreId = params.lastCoreIdentityBySession.get(sessionPartitionId) ?? null;
   const fileConfig = loadConfigFileOnly();
@@ -388,7 +392,8 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
   });
   if (
     scope.ownerBrainAllowed &&
-    params.defaultSessionKey &&
+    typeof params.defaultSessionKey === 'string' &&
+    params.defaultSessionKey.trim() &&
     effectiveSessionKey &&
     params.defaultSessionKey.trim().toLowerCase() !== effectiveSessionKey.toLowerCase()
   ) {

@@ -225,8 +225,13 @@ function loadJsonFile<T = unknown>(filePath: string): T | null {
  * forge LLM directives, and clamp length so a runaway title can't dominate the
  * context block.
  */
-function sanitizeForPrompt(s: string, maxLen: number = 100): string {
-  return s.replace(/[\n\r\t\x00-\x1F\x7F]/g, ' ').slice(0, maxLen).trim();
+function sanitizeForPrompt(s: unknown, maxLen: number = 100): string {
+  const text = typeof s === 'string'
+    ? s
+    : (typeof s === 'number' || typeof s === 'boolean' || typeof s === 'bigint')
+      ? String(s)
+      : '';
+  return text ? text.replace(/[\n\r\t\x00-\x1F\x7F]/g, ' ').slice(0, maxLen).trim() : '';
 }
 
 /** Text of the current turn = the LAST user-role message. '' if none. */
@@ -320,13 +325,15 @@ interface FlightData {
   }>;
 }
 
+type CalendarAttendee = string | { displayName?: unknown; name?: unknown; email?: unknown };
+
 interface CalendarEvent {
   id?: string;
   summary?: string;
-  start?: string;
-  end?: string;
+  start?: string | { dateTime?: string; date?: string };
+  end?: string | { dateTime?: string; date?: string };
   description?: string;
-  attendees?: string[];
+  attendees?: CalendarAttendee[];
 }
 
 interface CalendarCache {
@@ -408,8 +415,19 @@ function getTimeInTz(tz: string): { iso: string; dayOfWeek: string; hour: number
   return { iso, dayOfWeek, hour: localH };
 }
 
-function locationName(location: LocationState, fallback: string): string {
-  return location.city ?? location.state ?? location.province ?? location.country ?? fallback;
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return Boolean(v && typeof v === 'object' && !Array.isArray(v));
+}
+
+function locationName(location: LocationState | null | undefined, fallback: string): string {
+  if (!isPlainObject(location)) return fallback;
+  for (const v of [location.city, location.state, location.province, location.country]) {
+    if (typeof v === 'string') {
+      const clean = sanitizeForPrompt(v, 100);
+      if (clean) return clean;
+    }
+  }
+  return fallback;
 }
 
 /**
@@ -427,11 +445,11 @@ function isValidTimezone(tz: string): boolean {
 }
 
 function resolveHomeLocation(hb: HeartbeatState | null): { city: string; tz: string } | null {
-  if (!hb?.homeLocation?.timezone) return null;
-  const tz = hb.homeLocation.timezone;
+  if (!isPlainObject(hb) || !isPlainObject(hb.homeLocation) || !hb.homeLocation.timezone) return null;
+  const tz = typeof hb.homeLocation.timezone === 'string' ? hb.homeLocation.timezone : '';
   return {
     city: locationName(hb.homeLocation, 'Home'),
-    tz: isValidTimezone(tz) ? tz : UNKNOWN_TZ,
+    tz: tz && isValidTimezone(tz) ? tz : UNKNOWN_TZ,
   };
 }
 
@@ -439,44 +457,34 @@ function resolveLocation(
   hb: HeartbeatState | null,
   flights: FlightData | null,
 ): { city: string; tz: string; source: string } {
-  if (hb?.currentLocation?.timezone) {
+  if (isPlainObject(hb) && isPlainObject(hb.currentLocation) && hb.currentLocation.timezone) {
     const tz = hb.currentLocation.timezone;
-    const source = hb.currentLocation.source ?? 'heartbeat';
-    if (!isValidTimezone(tz)) {
-      // Configured-but-invalid is NOT unconfigured: never fall through to
-      // flights/home (a wrong-but-confident time is the bug class this
-      // engine prevents). Name the bad zone so the warning is actionable.
+    const source = (typeof hb.currentLocation.source === 'string' && sanitizeForPrompt(hb.currentLocation.source, 50)) || 'heartbeat';
+    if (typeof tz !== 'string' || !isValidTimezone(tz)) {
       return {
         city: locationName(hb.currentLocation, 'Current location'),
         tz: UNKNOWN_TZ,
-        source: `${source}:tz-invalid:${sanitizeForPrompt(tz, 50)}`,
+        source: `${source}:tz-invalid:${sanitizeForPrompt(tz, 50) || 'non-string'}`,
       };
     }
-    return {
-      city: locationName(hb.currentLocation, 'Current location'),
-      tz,
-      source,
-    };
+    return { city: locationName(hb.currentLocation, 'Current location'), tz, source };
   }
 
-  // Heartbeat has no tz. Check flights.
-  const active = flights?.flights?.find(f => f.status === 'active');
-  if (active?.destination) {
-    const destUpper = active.destination.toUpperCase();
+  const flightList = isPlainObject(flights) && Array.isArray(flights.flights) ? flights.flights : [];
+  const active = flightList.find(f => isPlainObject(f) && f.status === 'active');
+  if (typeof active?.destination === 'string' && active.destination.trim()) {
+    const dest = sanitizeForPrompt(active.destination, 50);
+    const destUpper = dest.toUpperCase();
+    const flightNum = sanitizeForPrompt(active.flightNumber, 50) || 'unknown';
     const knownTz = AIRPORT_TZ[destUpper];
     if (knownTz) {
-      return { city: active.destination, tz: knownTz, source: `flight:${active.flightNumber}` };
+      return { city: dest, tz: knownTz, source: `flight:${flightNum}` };
     }
-    // Unknown airport. Don't silently warp to US/Pacific — that's the exact
-    // failure class this engine exists to prevent. Return UNKNOWN_TZ so
-    // generateLiveContext skips time computation and formatContextBlock
-    // renders an explicit "timezone unavailable" warning. Pre-v0.32.5 this
-    // path returned a concrete fallback timezone with a "tz-unknown" sticker in source,
-    // which was cosmetic — the engine still injected a wrong concrete time.
+    const curCity = isPlainObject(hb?.currentLocation) && typeof hb.currentLocation.city === 'string' ? sanitizeForPrompt(hb.currentLocation.city, 100) : '';
     return {
-      city: hb?.currentLocation?.city ?? active.destination,
+      city: curCity || dest,
       tz: UNKNOWN_TZ,
-      source: `flight:${active.flightNumber}:tz-unknown:${destUpper}`,
+      source: `flight:${flightNum}:tz-unknown:${destUpper}`,
     };
   }
 
@@ -511,8 +519,18 @@ function sameTimezone(a: string, b: string): boolean {
   }
 }
 
-/** Parse a calendar event time string into a Date. Handles ISO and date-only formats. */
-function parseEventTime(timeStr: string | undefined): Date | null {
+function extractEventTimeString(raw: unknown): string | undefined {
+  if (typeof raw === 'string') return raw;
+  if (isPlainObject(raw)) {
+    if (typeof raw.dateTime === 'string') return raw.dateTime;
+    if (typeof raw.date === 'string') return raw.date;
+  }
+  return undefined;
+}
+
+/** Parse a calendar event time string (or Google Calendar { dateTime, date } object) into a Date. */
+function parseEventTime(raw: unknown): Date | null {
+  const timeStr = extractEventTimeString(raw);
   if (!timeStr) return null;
   const d = new Date(timeStr);
   return isNaN(d.getTime()) ? null : d;
@@ -523,12 +541,14 @@ function resolveActivity(
   cache: CalendarCache | null,
   nowMs: number,
 ): { currentEvent: CalendarEvent | null; nextEvents: CalendarEvent[]; calendarStale: boolean } {
-  if (!cache?.events?.length) {
+  if (!isPlainObject(cache) || !Array.isArray(cache.events) || !cache.events.length) {
     return { currentEvent: null, nextEvents: [], calendarStale: true };
   }
 
-  // Check staleness: if cache is >6 hours old, flag it
-  const lastUpdated = cache.lastUpdated ? new Date(cache.lastUpdated).getTime() : 0;
+  const parsedUpdated = typeof cache.lastUpdated === 'string' || typeof cache.lastUpdated === 'number'
+    ? new Date(cache.lastUpdated).getTime()
+    : 0;
+  const lastUpdated = Number.isFinite(parsedUpdated) ? parsedUpdated : 0;
   const calendarStale = (nowMs - lastUpdated) > 6 * 60 * 60 * 1000;
 
   const LOOKAHEAD_MS = 4 * 60 * 60 * 1000; // next 4 hours
@@ -536,10 +556,10 @@ function resolveActivity(
   const nextEvents: CalendarEvent[] = [];
 
   for (const evt of cache.events) {
-    // Skip all-day events (date-only, no 'T' in start)
-    if (evt.start && !evt.start.includes('T')) continue;
-    // Skip events with no summary or generic "Home"/"OOO" markers
-    if (!evt.summary) continue;
+    if (!isPlainObject(evt)) continue;
+    const startStr = extractEventTimeString(evt.start);
+    if (startStr && !startStr.includes('T')) continue;
+    if (typeof evt.summary !== 'string' || !evt.summary.trim()) continue;
     const lower = evt.summary.toLowerCase();
     if (lower === 'home' || lower === 'ooo' || lower.startsWith('out of office')) continue;
 
@@ -612,9 +632,12 @@ function generateLiveContext(workspaceDir: string): LiveContext {
   // Batch-load every workspace file once per assemble() so we don't pay 4+
   // sync disk reads on the hot path. Each path can independently miss; null
   // values flow through cleanly.
-  const hb = loadJsonFile<HeartbeatState>(join(workspaceDir, 'memory', 'heartbeat-state.json'));
-  const flights = loadJsonFile<FlightData>(join(workspaceDir, 'memory', 'upcoming-flights.json'));
-  const calendarCache = loadJsonFile<CalendarCache>(join(workspaceDir, 'memory', 'calendar-cache.json'));
+  const rawHb = loadJsonFile<HeartbeatState>(join(workspaceDir, 'memory', 'heartbeat-state.json'));
+  const rawFlights = loadJsonFile<FlightData>(join(workspaceDir, 'memory', 'upcoming-flights.json'));
+  const rawCalendar = loadJsonFile<CalendarCache>(join(workspaceDir, 'memory', 'calendar-cache.json'));
+  const hb = isPlainObject(rawHb) ? rawHb as HeartbeatState : null;
+  const flights = isPlainObject(rawFlights) ? rawFlights as FlightData : null;
+  const calendarCache = isPlainObject(rawCalendar) ? rawCalendar as CalendarCache : null;
 
   const location = resolveLocation(hb, flights);
   const homeLocation = resolveHomeLocation(hb);
@@ -644,9 +667,10 @@ function generateLiveContext(workspaceDir: string): LiveContext {
     : null;
 
   // Active travel
-  const activeFlight = flights?.flights?.find(f => f.status === 'active');
+  const flightList = Array.isArray(flights?.flights) ? flights.flights : [];
+  const activeFlight = flightList.find(f => isPlainObject(f) && f.status === 'active');
   const activeTravel = activeFlight
-    ? `${activeFlight.flightNumber}: ${activeFlight.origin}→${activeFlight.destination}`
+    ? `${sanitizeForPrompt(activeFlight.flightNumber, 50) || 'Flight'}: ${sanitizeForPrompt(activeFlight.origin, 50) || '?'}→${sanitizeForPrompt(activeFlight.destination, 50) || '?'}`
     : null;
 
   // Calendar activity
@@ -673,20 +697,35 @@ function generateLiveContext(workspaceDir: string): LiveContext {
   };
 }
 
-function formatEventShort(evt: CalendarEvent, tz: string): string {
-  // Calendar events are external (Google Calendar, ICS feeds). Sanitize before
-  // injection: strip newlines/control chars (block prompt-injection forging
-  // LLM directives) and clamp length (block runaway titles).
-  const name = sanitizeForPrompt(evt.summary ?? 'Untitled');
-  let time = '';
-  if (evt.start?.includes('T')) {
-    try {
-      const d = new Date(evt.start);
-      time = d.toLocaleTimeString('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit', hour12: true });
-    } catch { /* fall through */ }
+function formatAttendeeLabel(attendee: unknown): string {
+  if (typeof attendee === 'string') return sanitizeForPrompt(attendee, 50);
+  if (isPlainObject(attendee)) {
+    for (const candidate of [attendee.displayName, attendee.name, attendee.email]) {
+      if (typeof candidate === 'string') {
+        const clean = sanitizeForPrompt(candidate, 50);
+        if (clean) return clean;
+      }
+    }
   }
-  const attendeeStr = evt.attendees?.length
-    ? ` (with ${evt.attendees.slice(0, 3).map(a => sanitizeForPrompt(a, 50)).join(', ')}${evt.attendees.length > 3 ? ` +${evt.attendees.length - 3}` : ''})`
+  return '';
+}
+
+function formatEventShort(evt: CalendarEvent, tz: string): string {
+  const name = sanitizeForPrompt(evt.summary, 100) || 'Untitled';
+  let time = '';
+  const startStr = extractEventTimeString(evt.start);
+  if (tz !== UNKNOWN_TZ && startStr?.includes('T')) {
+    try {
+      const d = new Date(startStr);
+      if (!isNaN(d.getTime())) {
+        time = d.toLocaleTimeString('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit', hour12: true });
+      }
+    } catch { // silent-read-ok: Intl rejects invalid timezone; render event without clock prefix
+    }
+  }
+  const attendees = Array.isArray(evt.attendees) ? evt.attendees.map(formatAttendeeLabel).filter(Boolean) : [];
+  const attendeeStr = attendees.length > 0
+    ? ` (with ${attendees.slice(0, 3).join(', ')}${attendees.length > 3 ? ` +${attendees.length - 3}` : ''})`
     : '';
   return time ? `${time} — ${name}${attendeeStr}` : `${name}${attendeeStr}`;
 }
@@ -785,10 +824,9 @@ const COMPACT_BANK_WINDOW_TURNS = 20;
  * Exported for the byte-shape pins in test/context-engine.test.ts. */
 export function formatCheckpointBlock(links: CheckpointLinkLite[], envelope: string): string {
   const lines = [envelope, '', '## Compaction checkpoints'];
-  for (const l of links.slice(0, 10)) {
-    // Title whitespace collapsed (adversarial review): a multiline title from
-    // untrusted ingested content must not break the block's line structure.
-    const title = l.title.replace(/\s+/g, ' ').trim();
+  for (const l of (Array.isArray(links) ? links : []).slice(0, 10)) {
+    if (!isPlainObject(l) || typeof l.slug !== 'string' || !l.slug.trim()) continue;
+    const title = (typeof l.title === 'string' ? l.title : '').replace(/\s+/g, ' ').trim();
     lines.push(`- brain://${l.slug} — ${title}`);
   }
   lines.push(
