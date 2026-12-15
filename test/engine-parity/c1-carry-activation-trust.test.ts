@@ -60,7 +60,7 @@ const names = (s: Seeded) => new Map<number | string, string>([[`facts:${s.tea}`
 
 describe('engine parity: activation control reads row trust through typed members', () => {
   parityTest('activationVerdicts gives each named fact and page its verdict, with the fence row and its page on a fenced fact', {
-    methods: ['putPage', 'insertFacts', 'insertFact', 'getPage'],
+    methods: ['putPage', 'insertFacts', 'insertFact', 'getPage', 'readRowTrustRows', 'readPageTrustRows'],
   }, async (engine) => {
     const s = await seed(engine);
     const verdicts = await activationVerdicts(engine, [{ table: 'facts', id: s.tea }, { table: 'facts', id: s.boat }, { table: 'facts', id: s.bike },
@@ -78,7 +78,7 @@ describe('engine parity: activation control reads row trust through typed member
   });
 
   parityTest('partitionForActivation keeps the named fact and page ids, in order, and withholds none', {
-    methods: ['putPage', 'insertFacts', 'insertFact', 'getPage'],
+    methods: ['putPage', 'insertFacts', 'insertFact', 'getPage', 'readRowTrustRows', 'readPageTrustRows'],
   }, async (engine) => {
     const s = await seed(engine);
     const facts = await partitionForActivation(engine, [s.bike, s.tea, s.boat], id => ({ table: 'facts', id }), {});
@@ -95,7 +95,7 @@ describe('engine parity: activation control reads row trust through typed member
   });
 
   parityTest('the hot memory a tool call carries shows the same saved fact ids on every engine', {
-    methods: ['putPage', 'insertFacts', 'insertFact', 'getPage', 'setConfig', 'listFactsSince'],
+    methods: ['putPage', 'insertFacts', 'insertFact', 'getPage', 'setConfig', 'listFactsSince', 'readRowTrustRows'],
   }, async (engine) => {
     const s = await seed(engine);
     // A fresh brain has a trust policy generation; the reset brain gets one from the default activation setting.
