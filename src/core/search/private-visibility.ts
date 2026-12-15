@@ -923,8 +923,9 @@ function watchDegradedRecovery(key: object): void {
     if (!degraded) return;
     cache.delete(degraded);
     const liveRoot = engineKey(degraded);
+    if (liveRoot === degraded) return;
     const movedHonor = honorAliasEngines.delete(degraded), movedStrict = strictEngines.delete(degraded);
-    if (liveRoot === degraded || embeddedKey(liveRoot)) return;
+    if (embeddedKey(liveRoot)) return;
     if (movedHonor) { aliasOptOutEngines.delete(liveRoot); honorAliasEngines.add(liveRoot); }
     if (movedStrict) { exposeEngines.delete(liveRoot); strictEngines.add(liveRoot); cache.delete(liveRoot); }
   });

@@ -9,10 +9,13 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { withRequestConfigSnapshot } from '../src/core/config-snapshot.ts';
 import { openEngine, withEngineScope, withLocalScope, type EngineSettings } from '../src/core/engine-open.ts';
 import { createDegradedEngine } from '../src/core/degraded-engine.ts';
 import { createEngine } from '../src/core/engine-factory.ts';
+import { ENGINE_ROOT } from '../src/core/engine-root.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import type { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { openRustEngine } from '../src/core/rust-engine.ts';
 import { deadlineBoundEngine, withStatementDeadline } from '../src/core/statement-deadline.ts';
@@ -104,7 +107,7 @@ describe('per-engine alias and privacy policy', () => {
     const engineRefs: WeakRef<object>[] = [];
     const txRefs: WeakRef<object>[] = [];
     // Run each cycle in its own async frame so JSC's outer generator frame cannot pin the last engine register.
-    const runCycle = async () => {
+    const runCycle = async (cycleIndex: number) => {
       const engine = await createEngine({ engine: 'pglite' });
       await engine.connect({ engine: 'pglite' } as never);
       await engine.initSchema();
@@ -116,11 +119,12 @@ describe('per-engine alias and privacy policy', () => {
       }
       expect(await resolveExcludePrivatePages(engine, true)).toBe(true);
       // One canonical root entry in honorAliasEngines + one in strictEngines (never duplicated per tx).
-      expect(__aliasPolicyEngineCountForTests()).toBeGreaterThanOrEqual(2);
+      if (cycleIndex === 0) expect(__aliasPolicyEngineCountForTests()).toBe(2);
+      expect(__aliasPolicyEngineCountForTests()).toBeLessThanOrEqual(2 * (cycleIndex + 1));
       engineRefs.push(new WeakRef(engine));
       await engine.disconnect();
     };
-    for (let i = 0; i < 4; i++) await runCycle();
+    for (let i = 0; i < 4; i++) await runCycle(i);
     await waitFor(
       () => {
         Bun.gc(true);
@@ -131,13 +135,15 @@ describe('per-engine alias and privacy policy', () => {
     expect(__aliasPolicyEngineCountForTests()).toBe(0);
   }, 120_000);
 
-  test('closed PGLiteEngine transaction handle releases the underlying PGlite transaction handle after settling', async () => {
+  test('closed PGLiteEngine transaction handle releases the underlying PGlite DB/transaction handle after settling', async () => {
     const retainedHandles: object[] = [];
     const engineRefs: WeakRef<object>[] = [];
-    for (let i = 0; i < 3; i++) {
+    const dbRefs: WeakRef<object>[] = [];
+    const runCycle = async () => {
       const engine = await createEngine({ engine: 'pglite' }) as PGLiteEngine;
       await engine.connect({ engine: 'pglite' } as never);
       await engine.initSchema();
+      dbRefs.push(new WeakRef(engine.db as unknown as object));
       let capturedTxDb: PGLiteEngine['db'] | null = null;
       await engine.transaction(async tx => {
         capturedTxDb = (tx as PGLiteEngine).db;
@@ -148,10 +154,14 @@ describe('per-engine alias and privacy policy', () => {
       expect((capturedTxDb as unknown as { closed?: boolean }).closed).toBe(true);
       engineRefs.push(new WeakRef(engine));
       await engine.disconnect();
-    }
+    };
+    for (let i = 0; i < 3; i++) await runCycle();
     await waitFor(
-      () => { Bun.gc(true); return engineRefs.some(ref => ref.deref() === undefined); },
-      { timeoutMs: 10_000, intervalMs: 50, label: 'closed engine collected even when closed tx handle is retained' },
+      () => {
+        Bun.gc(true);
+        return engineRefs.every(ref => ref.deref() === undefined) && dbRefs.every(ref => ref.deref() === undefined);
+      },
+      { timeoutMs: 15_000, intervalMs: 50, label: 'closed PGLiteEngine and underlying PGlite DB collected while closed tx proxies remain retained' },
     );
     expect(retainedHandles).toHaveLength(3);
   }, 120_000);
@@ -263,18 +273,29 @@ describe('per-engine alias and privacy policy', () => {
       expect(withLocalScope(() => currentCallerAccess().hidePrivate)).toBe(true);
       expect(withLocalScope(() => privatePagesFilterFragment('p'))).toContain('confidentiality');
 
-      // 2. Strict RustEngine transparent reconnect() beside live relaxed sibling.
+      // 2. Strict RustEngine[ENGINE_ROOT] parity & transparent reconnect() beside live relaxed sibling.
       __resetPrivateVisibilityCacheForTests();
       expect(await remotePrivacyRelaxed(relaxed)).toBe(true);
       await strictRust.connect({ engine: 'rust', database_path: rustPath } as never);
-      const strictRustView = new Proxy(strictRust, {
-        get(target, prop, receiver) {
-          if (prop === 'getConfig') return async () => null;
-          const v = Reflect.get(target, prop, receiver);
-          return typeof v === 'function' ? v.bind(target) : v;
-        },
-      }) as BrainEngine;
-      expect(await remotePrivacyRelaxed(strictRustView)).toBe(false);
+      // Register through a short-lived forwarding proxy, verify engineKey canonicalization to strictRust,
+      // then let the proxy GC while strictRust stays live so removing RustEngine[ENGINE_ROOT] fails immediately.
+      const registerViaRustProxy = async (): Promise<WeakRef<object>> => {
+        const strictRustView = new Proxy(strictRust, {
+          get(target, prop, receiver) {
+            if (prop === 'getConfig') return async () => null;
+            const v = Reflect.get(target, prop, receiver);
+            return typeof v === 'function' ? v.bind(target) : v;
+          },
+        }) as BrainEngine;
+        expect((strictRustView as unknown as { [ENGINE_ROOT]?: object })[ENGINE_ROOT]).toBe(strictRust);
+        expect(await remotePrivacyRelaxed(strictRustView)).toBe(false);
+        return new WeakRef(strictRustView);
+      };
+      const rustViewRef = await registerViaRustProxy();
+      await waitFor(
+        () => { Bun.gc(true); return rustViewRef.deref() === undefined; },
+        { timeoutMs: 10_000, intervalMs: 50, label: 'forwarding RustEngine proxy collected while root stays live' },
+      );
       expect(withLocalScope(() => isPrivacyPrivatePage(aliased))).toBe(true);
       expect(withLocalScope(() => currentCallerAccess().hidePrivate)).toBe(true);
 
@@ -382,6 +403,53 @@ describe('per-engine alias and privacy policy', () => {
         reconnect: async () => liveRecovered,
       });
       await expect(readHonorAliases(healing2, { onError: 'fail_closed' })).rejects.toThrow(/RECOVERED/i);
+
+      // Recovery to a custom strict BrainEngine lacking [ENGINE_ROOT] (engineKey(degraded) === degraded)
+      // MUST keep degraded in the fail-closed sets until the retry updates it (Pass-1 CRITICAL #1).
+      __resetPrivateVisibilityCacheForTests();
+      expect(await remotePrivacyRelaxed(relaxedSibling)).toBe(true);
+      let allowCustomConnect = false;
+      const customStrict = {
+        async getConfig() { return null; },
+      } as unknown as BrainEngine;
+      const healingCustom = createDegradedEngine({
+        initialError: new Error('db down'),
+        minIntervalMs: 0,
+        reconnect: async () => {
+          if (!allowCustomConnect) throw new Error('still down');
+          return customStrict;
+        },
+      });
+      expect(await remotePrivacyRelaxed(healingCustom)).toBe(false);
+      expect(withLocalScope(() => isPrivacyPrivatePage(aliased))).toBe(true);
+      expect(withLocalScope(() => currentCallerAccess().hidePrivate)).toBe(true);
+      allowCustomConnect = true;
+      await expect(remotePrivacyRelaxed(healingCustom)).rejects.toThrow(/RECOVERED/i);
+      // Immediately after recovery (before retry): MUST stay fail-closed beside relaxedSibling.
+      expect(withLocalScope(() => isPrivacyPrivatePage(aliased))).toBe(true);
+      expect(withLocalScope(() => currentCallerAccess().hidePrivate)).toBe(true);
+      expect(withLocalScope(() => privatePagesFilterFragment('p'))).toContain('confidentiality');
+      // After retry: still fail-closed because customStrict has default strict config.
+      expect(await remotePrivacyRelaxed(healingCustom)).toBe(false);
+      expect(withLocalScope(() => isPrivacyPrivatePage(aliased))).toBe(true);
+      expect(withLocalScope(() => currentCallerAccess().hidePrivate)).toBe(true);
+
+      // MCP dispatchToolCall on remote=true (stdio/HTTP) MUST return a structured isError ToolResult
+      // instead of throwing uncaught DegradedRecoveredRetryError when DegradedEngine recovers (Pass-1 CRITICAL #2).
+      const healingMcp = createDegradedEngine({
+        initialError: new Error('db down'),
+        minIntervalMs: 0,
+        reconnect: async () => liveRecovered,
+      });
+      const recoveryRes = await withRequestConfigSnapshot(healingMcp, () =>
+        dispatchToolCall(healingMcp, 'list_pages', {}, { remote: true, transport: 'stdio', sourceId: 'default' }),
+      );
+      expect(recoveryRes.isError).toBe(true);
+      expect(recoveryRes.content[0]?.text).toContain('RECOVERED — retry this call');
+      const retryRes = await withRequestConfigSnapshot(healingMcp, () =>
+        dispatchToolCall(healingMcp, 'list_pages', {}, { remote: true, transport: 'stdio', sourceId: 'default' }),
+      );
+      expect(retryRes.isError).not.toBe(true);
     } finally {
       await Promise.all([relaxedSibling.disconnect().catch(() => {}), liveRecovered.disconnect().catch(() => {})]);
     }
