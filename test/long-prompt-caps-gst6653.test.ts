@@ -241,7 +241,9 @@ test('judge per-attempt cap stops billed timeout retries and preserves known cha
     },
   };
   const first = await judgeRow({ ...row, hypothesis: 'short' }, ctx);
-  expect(first.judge_cost_usd).toBeNull();
+  expect(first.judge_cost_usd).toBeCloseTo(4.8, 10);
+  expect(first.judge_unknown_attempts).toBe(1);
+  expect(first.judge_unknown_hold_usd).toBeGreaterThan(0);
   expect(first.judge_attempts).toBe(2);
   expect(ledger.actualUsd).toBeCloseTo(4.8, 10);
   expect(ledger.unknownHoldUsd).toBeGreaterThan(0);

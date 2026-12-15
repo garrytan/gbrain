@@ -72,7 +72,8 @@ function expectFactsSwap(calls: string[], lang: string): void {
     'ALTER INDEX idx_facts_fts_next RENAME TO idx_facts_fts',
     'DROP INDEX IF EXISTS idx_facts_fts_old',
   ]);
-  expect(calls[4]).toContain(`USING gin (to_tsvector('${lang}'::regconfig`);
+  expect(calls[4]).toContain(`USING gin ((to_tsvector('${lang}'::regconfig`);
+  expect(calls[4]).toContain(`ts_delete(to_tsvector('${lang}'::regconfig`);
 }
 
 const MARKER = 'fts.reindex_in_progress';
