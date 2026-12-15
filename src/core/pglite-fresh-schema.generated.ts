@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 350;
+export const PGLITE_FRESH_SCHEMA_VERSION = 351;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -2557,6 +2557,13 @@ CREATE TABLE public."conversation_parser_llm_cache" (
   value_json jsonb NOT NULL,
   created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+
+CREATE TABLE public."conversation_publication_clock" (
+  page_id integer NOT NULL,
+  seq bigint NOT NULL
+);
+
+ALTER TABLE public."conversation_publication_clock" ENABLE ROW LEVEL SECURITY;
 
 CREATE TABLE public."core_edit_notices" (
   id bigint DEFAULT nextval('core_edit_notices_id_seq'::regclass) NOT NULL,
@@ -5357,7 +5364,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '350');
+INSERT INTO public.config (key, value) VALUES ('version', '351');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -5488,6 +5495,10 @@ ALTER TABLE public.context_volunteer_events ADD CONSTRAINT context_volunteer_eve
 ALTER TABLE public.conversation_parser_llm_cache ADD CONSTRAINT conversation_parser_llm_cache_call_shape_check CHECK ((call_shape = ANY (ARRAY['polish'::text, 'fallback'::text])));
 
 ALTER TABLE public.conversation_parser_llm_cache ADD CONSTRAINT conversation_parser_llm_cache_pkey PRIMARY KEY (content_sha256, model_id, call_shape);
+
+ALTER TABLE public.conversation_publication_clock ADD CONSTRAINT conversation_publication_clock_pkey PRIMARY KEY (page_id);
+
+ALTER TABLE public.conversation_publication_clock ADD CONSTRAINT conversation_publication_clock_seq_check CHECK ((seq > 0));
 
 ALTER TABLE public.core_edit_notices ADD CONSTRAINT core_edit_notices_pkey PRIMARY KEY (id);
 
@@ -7076,6 +7087,8 @@ ALTER TABLE public.code_edges_symbol ADD CONSTRAINT code_edges_symbol_from_chunk
 ALTER TABLE public.code_edges_symbol ADD CONSTRAINT code_edges_symbol_source_id_fkey FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE;
 
 ALTER TABLE public.content_chunks ADD CONSTRAINT content_chunks_page_id_fkey FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE;
+
+ALTER TABLE public.conversation_publication_clock ADD CONSTRAINT conversation_publication_clock_page_id_fkey FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE;
 
 ALTER TABLE public.derivation_inputs ADD CONSTRAINT derivation_inputs_source_id_fkey FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE;
 
