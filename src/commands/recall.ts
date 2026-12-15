@@ -71,8 +71,6 @@ export interface ParsedFlags {
   sessionId: string | null;
   grep: string | null;
   today: boolean;
-  /** --today: the local date as a day-only valid_from stores it (UTC midnight). */
-  todayDate: Date | null;
   supersessions: boolean;
   includeExpired: boolean;
   asContext: boolean;
@@ -109,7 +107,6 @@ export function parseFlags(args: string[]): ParsedFlags {
     sessionId: null,
     grep: null,
     today: false,
-    todayDate: null,
     supersessions: false,
     includeExpired: false,
     asContext: false,
@@ -237,7 +234,6 @@ export function parseFlags(args: string[]): ParsedFlags {
     const start = new Date();
     start.setHours(0, 0, 0, 0);
     out.since = start;
-    out.todayDate = new Date(Date.UTC(start.getFullYear(), start.getMonth(), start.getDate()));
   }
   return out;
 }
@@ -768,9 +764,8 @@ async function runRecallOnce(
     ? (cursorOverride !== undefined ? cursorOverride : readRecallCursor(sourceId, cursorVariant)) ?? wallClockCursor(defaultCursorStart())
     : null;
   const resolvedSince: Date | null = cursor ? cursor.since : flags.since;
-  // --today: a day-only date is stored as UTC midnight, which west of UTC is before local midnight. Read from there,
-  // then keep only facts dated today or timed after local midnight (below).
-  const todayDate = !cursor && !flags.supersessions && flags.todayDate && resolvedSince && flags.todayDate < resolvedSince ? flags.todayDate : null;
+  const day = flags.today && !cursor && !flags.supersessions && resolvedSince ? new Date(Date.UTC(resolvedSince.getFullYear(), resolvedSince.getMonth(), resolvedSince.getDate())) : null; // --today: a day-only date is stored as UTC midnight, before local midnight west of UTC: read from there, keep facts dated today or timed after local midnight (below)
+  const todayDate = day && day < resolvedSince! ? day : null;
   const readSince = todayDate ?? resolvedSince;
   // #6945: only the local cursor read can page (oldest first, by keyset);
   // thin-client and --supersessions keep the newest-N window.
