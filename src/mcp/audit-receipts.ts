@@ -5,9 +5,9 @@
  * rejection/drop counters, and LF-normalized SHA-256 excerpt hashing.
  */
 import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { appendFile, chmod, mkdir } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { Database } from 'bun:sqlite';
 import { safeHexEqual } from '../core/timing-safe.ts';
 
@@ -81,6 +81,7 @@ export interface RelayAuditWriter {
   writeBatch(records: readonly RelayAuditRecord[]): Promise<void | AuditWriteBatchResult> | void | AuditWriteBatchResult;
   close?(): Promise<void> | void;
   lastChainTipForStream?(streamKey: string): AuditChainTip | null;
+  existingEventIds?(eventIds: readonly string[]): Set<string>;
 }
 
 export interface RelayAuditSinkStats {
@@ -303,6 +304,7 @@ export function createNdjsonAuditWriter(filePath: string): RelayAuditWriter {
   let initialized = false;
   let tipsLoaded = false;
   let tipsEvicted = false;
+  let evictedTipBloom: Uint32Array | null = null;
   const persistedTips = new Map<string, AuditChainTip>();
 
   const setBoundedTip = (key: string, tip: AuditChainTip): void => {
@@ -315,6 +317,8 @@ export function createNdjsonAuditWriter(filePath: string): RelayAuditWriter {
       if (oldest !== undefined) {
         persistedTips.delete(oldest);
         tipsEvicted = true;
+        if (!evictedTipBloom) evictedTipBloom = new Uint32Array(OVERFLOW_BLOOM_WORDS);
+        markOverflowBloom(evictedTipBloom, oldest);
       }
     }
     persistedTips.set(key, tip);
@@ -392,7 +396,7 @@ export function createNdjsonAuditWriter(filePath: string): RelayAuditWriter {
         persistedTips.set(streamKey, cached);
         return cached;
       }
-      if (tipsEvicted) {
+      if (tipsEvicted && evictedTipBloom && testOverflowBloom(evictedTipBloom, streamKey)) {
         return scanFileForTips(streamKey);
       }
       return null;
@@ -466,17 +470,56 @@ export function readSqliteAuditRecords(
   }
 }
 
+const RESERVED_AUDIT_DB_BASENAMES = new Set(['relay.sqlite', 'relay-v2.sqlite']);
+
+function lstatAuditPathOrNull(path: string) {
+  try {
+    return lstatSync(path);
+  } catch (err: unknown) {
+    if (err && typeof err === 'object' && 'code' in err && (err as { code?: string }).code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
 export function createSqliteAuditWriter(dbPath: string): RelayAuditWriter {
-  mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
+  if (dbPath !== ':memory:') {
+    const absPath = resolve(dbPath);
+    if (RESERVED_AUDIT_DB_BASENAMES.has(basename(absPath).toLowerCase())) {
+      throw new RangeError(`Refusing to alias reserved relay database name: ${basename(absPath)}`);
+    }
+    const parentDir = dirname(absPath);
+    if (lstatAuditPathOrNull(parentDir) === null) {
+      mkdirSync(parentDir, { recursive: true, mode: 0o700 });
+      if (process.platform !== 'win32') chmodSync(parentDir, 0o700);
+    }
+    const canonicalDbPath = join(realpathSync(parentDir), basename(absPath));
+    for (const candidate of [absPath, `${absPath}-wal`, `${absPath}-shm`, canonicalDbPath, `${canonicalDbPath}-wal`, `${canonicalDbPath}-shm`]) {
+      if (lstatAuditPathOrNull(candidate)?.isSymbolicLink()) {
+        throw new RangeError('Refusing symlinked relay audit database or WAL sidecar.');
+      }
+    }
+  }
   const db = new Database(dbPath, { create: true });
   const tightenPerms = () => {
-    if (process.platform === 'win32') return;
+    if (dbPath === ':memory:' || process.platform === 'win32') return;
     for (const p of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
-      try { chmodSync(p, 0o600); } catch { /* silent-read-ok: sidecar wal/shm may not exist yet */ }
+      try {
+        if (lstatAuditPathOrNull(p)?.isSymbolicLink()) continue;
+        chmodSync(p, 0o600);
+      } catch { /* silent-read-ok: sidecar wal/shm may not exist yet */ }
     }
   };
   try {
     tightenPerms();
+    const preExisting = db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`).get(RELAY_AUDIT_TABLE) as { name?: string } | null;
+    if (preExisting) {
+      const preCols = new Set(
+        (db.query(`PRAGMA table_info(${RELAY_AUDIT_TABLE})`).all() as Array<{ name: string }>).map(c => c.name),
+      );
+      if (!preCols.has('event_id') || !preCols.has('namespace_id')) {
+        throw new RangeError(`Refusing to mutate incompatible pre-existing '${RELAY_AUDIT_TABLE}' table lacking event_id/namespace_id.`);
+      }
+    }
     for (const stmt of [
       'PRAGMA journal_mode = WAL',
       'PRAGMA synchronous = NORMAL',
@@ -589,6 +632,23 @@ export function createSqliteAuditWriter(dbPath: string): RelayAuditWriter {
         tightenPerms();
         return ignored.length > 0 ? { ignored } : undefined;
       },
+      existingEventIds(eventIds: readonly string[]): Set<string> {
+        const found = new Set<string>();
+        if (closed || eventIds.length === 0) return found;
+        const unique = [...new Set(eventIds)];
+        const CHUNK = 400;
+        for (let i = 0; i < unique.length; i += CHUNK) {
+          const slice = unique.slice(i, i + CHUNK);
+          const placeholders = slice.map(() => '?').join(', ');
+          const rows = db.prepare(
+            `SELECT event_id FROM ${RELAY_AUDIT_TABLE} WHERE event_id IN (${placeholders})`,
+          ).all(...slice) as Array<{ event_id?: string }>;
+          for (const row of rows) {
+            if (typeof row.event_id === 'string') found.add(row.event_id);
+          }
+        }
+        return found;
+      },
       lastChainTipForStream(streamKey: string): AuditChainTip | null {
         if (closed) return null;
         const row = (streamKey === GLOBAL_STREAM_KEY
@@ -667,7 +727,6 @@ export function createRelayAuditSink(opts: RelayAuditSinkOptions): RelayAuditSin
   const hmacSecret = opts.hmacSecret;
   const canRecoverTips = typeof opts.writer.lastChainTipForStream === 'function';
   const queue: RelayAuditRecord[] = [];
-  let inFlightBatch: readonly RelayAuditRecord[] = [];
   let timer: ReturnType<typeof setTimeout> | null = null;
   let draining: Promise<void> | null = null;
   let closingPromise: Promise<void> | null = null;
@@ -694,57 +753,28 @@ export function createRelayAuditSink(opts: RelayAuditSinkOptions): RelayAuditSin
     if (entry.code === 'SELF_PEER_FORBIDDEN') selfPeerRejected++;
   };
 
-  const touchStreamTip = (stream: string, tip: AuditChainTip): void => {
+  const commitStreamTip = (stream: string, tip: AuditChainTip): void => {
     if (chainTipByStream.has(stream)) {
       chainTipByStream.delete(stream);
     } else if (canRecoverTips && chainTipByStream.size >= MAX_TRACKED_STREAMS) {
-      // Never evict streams present in either the pending queue or the in-flight batch
-      const activeStreams = new Set<string>();
-      for (const qRec of queue) activeStreams.add(streamKeyForRecord(qRec));
-      for (const fRec of inFlightBatch) activeStreams.add(streamKeyForRecord(fRec));
-      for (const candidate of chainTipByStream.keys()) {
-        if (chainTipByStream.size < MAX_TRACKED_STREAMS) break;
-        if (!activeStreams.has(candidate)) {
-          chainTipByStream.delete(candidate);
-        }
-      }
+      const oldest = chainTipByStream.keys().next().value;
+      if (oldest !== undefined) chainTipByStream.delete(oldest);
     }
     chainTipByStream.set(stream, tip);
   };
 
-  const latestTipFromRecords = (records: readonly RelayAuditRecord[], stream: string): AuditChainTip | null => {
-    for (let i = records.length - 1; i >= 0; i--) {
-      const rec = records[i]!;
-      if (streamKeyForRecord(rec) === stream && typeof rec.seq === 'number' && typeof rec.receipt_sha256 === 'string') {
-        return { seq: rec.seq, receipt_sha256: rec.receipt_sha256.toLowerCase() };
-      }
-    }
-    return null;
-  };
-
-  const resolveStreamTip = (stream: string): AuditChainTip => {
+  const readPersistedStreamTip = (stream: string): AuditChainTip => {
     const cached = chainTipByStream.get(stream);
-    if (cached) {
-      chainTipByStream.delete(stream);
-      chainTipByStream.set(stream, cached);
-      return cached;
-    }
-    const qTip = latestTipFromRecords(queue, stream) ?? latestTipFromRecords(inFlightBatch, stream);
-    if (qTip) {
-      touchStreamTip(stream, qTip);
-      return qTip;
-    }
-    let tip: AuditChainTip = { seq: 0, receipt_sha256: GENESIS_AUDIT_CHAIN_HASH };
+    if (cached) return cached;
     if (opts.writer.lastChainTipForStream) {
       try {
         const persisted = opts.writer.lastChainTipForStream(stream);
         if (persisted && Number.isSafeInteger(persisted.seq) && persisted.seq >= 1 && SHA256_HEX_RE.test(persisted.receipt_sha256)) {
-          tip = { seq: persisted.seq, receipt_sha256: persisted.receipt_sha256.toLowerCase() };
+          return { seq: persisted.seq, receipt_sha256: persisted.receipt_sha256.toLowerCase() };
         }
       } catch { /* silent-read-ok: fallback to genesis tip if reader unavailable */ }
     }
-    touchStreamTip(stream, tip);
-    return tip;
+    return { seq: 0, receipt_sha256: GENESIS_AUDIT_CHAIN_HASH };
   };
 
   const trackDrop = (entry: RelayAuditInput | RelayAuditRecord, reason: RelayAuditDropReason) => {
@@ -769,28 +799,94 @@ export function createRelayAuditSink(opts: RelayAuditSinkOptions): RelayAuditSin
   const drainLoop = async (): Promise<void> => {
     while (queue.length > 0) {
       clearTimer();
-      const batch = queue.splice(0, maxBatchSize);
-      inFlightBatch = batch;
+      const rawBatch = queue.splice(0, maxBatchSize);
+      let persistedDups: Set<string> | null = null;
+      if (opts.writer.existingEventIds) {
+        try {
+          persistedDups = opts.writer.existingEventIds(rawBatch.map(r => r.event_id));
+        } catch {
+          persistedDups = null;
+        }
+      }
+      const batchSeen = new Set<string>();
+      const toChain: RelayAuditRecord[] = [];
+      for (const rec of rawBatch) {
+        if (batchSeen.has(rec.event_id) || persistedDups?.has(rec.event_id)) {
+          trackDrop(rec, 'duplicate');
+          continue;
+        }
+        batchSeen.add(rec.event_id);
+        toChain.push(rec);
+      }
+      if (toChain.length === 0) continue;
+
+      const stagedTips = new Map<string, AuditChainTip>();
+      const chainedBatch: RelayAuditRecord[] = [];
+      for (const raw of toChain) {
+        const stream = streamKeyForRecord(raw);
+        const prev = stagedTips.get(stream) ?? readPersistedStreamTip(stream);
+        const rec: RelayAuditRecord = {
+          ...raw,
+          seq: prev.seq + 1,
+          prev_receipt_sha256: prev.receipt_sha256,
+        };
+        rec.receipt_sha256 = computeAuditReceiptSha256(rec);
+        if (hmacSecret !== undefined) {
+          rec.receipt_hmac_sha256 = computeAuditReceiptHmac(rec.receipt_sha256, hmacSecret);
+        }
+        stagedTips.set(stream, { seq: rec.seq!, receipt_sha256: rec.receipt_sha256 });
+        chainedBatch.push(rec);
+      }
+
       try {
-        const writeRes = await opts.writer.writeBatch(batch);
+        const writeRes = await opts.writer.writeBatch(chainedBatch);
         const ignored = writeRes && Array.isArray(writeRes.ignored) ? writeRes.ignored : [];
         if (ignored.length > 0) {
-          written += Math.max(0, batch.length - ignored.length);
+          const ignoredIds = new Set(ignored.map(r => r.event_id));
+          const ignoredStreams = new Set(ignored.map(r => streamKeyForRecord(r)));
+          for (const [stream, tip] of stagedTips) {
+            if (!ignoredStreams.has(stream)) {
+              commitStreamTip(stream, tip);
+            } else if (canRecoverTips) {
+              chainTipByStream.delete(stream);
+            } else {
+              let lastGood: AuditChainTip | null = null;
+              for (const rec of chainedBatch) {
+                if (streamKeyForRecord(rec) !== stream) continue;
+                if (ignoredIds.has(rec.event_id)) break;
+                lastGood = { seq: rec.seq!, receipt_sha256: rec.receipt_sha256! };
+              }
+              if (lastGood) commitStreamTip(stream, lastGood);
+            }
+          }
+          for (let i = chainedBatch.length - 1; i >= 0; i--) {
+            const rec = chainedBatch[i]!;
+            if (!ignoredIds.has(rec.event_id)) {
+              lastSeq = rec.seq!;
+              lastReceiptSha256 = rec.receipt_sha256!;
+              break;
+            }
+          }
+          written += Math.max(0, chainedBatch.length - ignored.length);
           for (const rec of ignored) trackDrop(rec, 'duplicate');
         } else {
-          written += batch.length;
+          for (const [stream, tip] of stagedTips) {
+            commitStreamTip(stream, tip);
+          }
+          const lastRec = chainedBatch[chainedBatch.length - 1]!;
+          lastSeq = lastRec.seq!;
+          lastReceiptSha256 = lastRec.receipt_sha256!;
+          written += chainedBatch.length;
         }
         batches++;
       } catch (err) {
         errors++;
-        for (const rec of batch) trackDrop(rec, 'write_error');
+        for (const rec of chainedBatch) trackDrop(rec, 'write_error');
         if (opts.onError) {
           try { opts.onError(err); } catch { /* silent-read-ok: user error callback must not break sink */ }
         } else {
-          process.stderr.write(`[gbrain relay_audit] writeBatch failed (${batch.length} records dropped): ${err instanceof Error ? err.message : String(err)}\n`);
+          process.stderr.write(`[gbrain relay_audit] writeBatch failed (${chainedBatch.length} records dropped): ${err instanceof Error ? err.message : String(err)}\n`);
         }
-      } finally {
-        inFlightBatch = [];
       }
     }
   };
@@ -821,20 +917,7 @@ export function createRelayAuditSink(opts: RelayAuditSinkOptions): RelayAuditSin
         trackDrop(entry, closed ? 'closed' : 'queue_full');
         return false;
       }
-      const rec = sanitizeAuditRecord(entry);
-      const stream = streamKeyForRecord(rec);
-      const prev = resolveStreamTip(stream);
-      rec.seq = prev.seq + 1;
-      rec.prev_receipt_sha256 = prev.receipt_sha256;
-      rec.receipt_sha256 = computeAuditReceiptSha256(rec);
-      if (hmacSecret !== undefined) {
-        rec.receipt_hmac_sha256 = computeAuditReceiptHmac(rec.receipt_sha256, hmacSecret);
-      }
-      touchStreamTip(stream, { seq: rec.seq, receipt_sha256: rec.receipt_sha256 });
-      lastSeq = rec.seq;
-      lastReceiptSha256 = rec.receipt_sha256;
-
-      queue.push(rec);
+      queue.push(sanitizeAuditRecord(entry));
       if (queue.length >= maxBatchSize) void startDrain();
       else scheduleTimer();
       return true;

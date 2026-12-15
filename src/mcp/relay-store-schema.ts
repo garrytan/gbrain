@@ -33,7 +33,8 @@ export type RelayStoreErrorCode =
   | 'IDEMPOTENCY_CONFLICT'
   | 'PAYLOAD_TOO_LARGE'
   | 'UNSUPPORTED_MEDIA_TYPE'
-  | 'RELAY_UNAVAILABLE';
+  | 'RELAY_UNAVAILABLE'
+  | 'TIMEOUT';
 
 const RELAY_ERROR_HTTP_STATUS: Readonly<Record<RelayStoreErrorCode, number>> = Object.freeze({
   INVALID_INPUT: 400,
@@ -47,6 +48,7 @@ const RELAY_ERROR_HTTP_STATUS: Readonly<Record<RelayStoreErrorCode, number>> = O
   PAYLOAD_TOO_LARGE: 413,
   UNSUPPORTED_MEDIA_TYPE: 415,
   RELAY_UNAVAILABLE: 503,
+  TIMEOUT: 504,
 });
 
 export class RelayStoreError extends Error {
@@ -82,6 +84,7 @@ export interface NormalizedPeerId {
 const PEER_ID_RE = /^[A-Za-z0-9._:@/-]{1,128}$/;
 const INVISIBLE_OR_CTRL_RE = /[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/;
 const SAFE_ID_RE = /^[A-Za-z0-9._:@/-]{1,128}$/;
+const URL_SEGMENT_ID_RE = /^[A-Za-z0-9._:@-]{1,128}$/;
 
 export function normalizePeerAgentId(raw: unknown, field = 'agent_id'): NormalizedPeerId {
   if (typeof raw !== 'string') {
@@ -108,6 +111,24 @@ export function validateSafeIdentifier(raw: unknown, field: string, maxLen = 128
 export function validateOptionalSafeIdentifier(raw: unknown, field: string, maxLen = 128): string | undefined {
   if (raw === undefined || raw === null) return undefined;
   return validateSafeIdentifier(raw, field, maxLen);
+}
+
+export function validateUrlSegmentIdentifier(raw: unknown, field: string, maxLen = 128): string {
+  if (typeof raw !== 'string') {
+    throw new RelayStoreError('INVALID_INPUT', `${field} must be a non-empty string.`);
+  }
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > maxLen ||
+    trimmed === '.' ||
+    trimmed === '..' ||
+    INVISIBLE_OR_CTRL_RE.test(trimmed) ||
+    !URL_SEGMENT_ID_RE.test(trimmed)
+  ) {
+    throw new RelayStoreError('INVALID_INPUT', `${field} is invalid.`);
+  }
+  return trimmed;
 }
 
 function sortKeysDeep(value: unknown): unknown {

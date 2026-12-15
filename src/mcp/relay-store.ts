@@ -28,6 +28,7 @@ import {
   tightenRelayDbPerms,
   validateOptionalSafeIdentifier,
   validateSafeIdentifier,
+  validateUrlSegmentIdentifier,
 } from './relay-store-schema.ts';
 import {
   cloneScopedGrant,
@@ -437,7 +438,7 @@ export class RelayStore {
       throw new RelayStoreError('DENIED', 'At least one explicit allowed source ID is required.');
     }
 
-    const requestedGrantId = input.grant_id !== undefined ? validateSafeIdentifier(input.grant_id, 'grant_id') : undefined;
+    const requestedGrantId = input.grant_id !== undefined ? validateUrlSegmentIdentifier(input.grant_id, 'grant_id') : undefined;
     const ttlMs = validatePositiveIntInRange(input.ttl_ms, 'ttl_ms', RELAY_L1_MIN_TTL_MS, RELAY_L1_MAX_GRANT_TTL_MS, RELAY_L1_DEFAULT_TTL_MS);
     const maxReads = validatePositiveIntInRange(input.max_reads, 'max_reads', 1, SCOPED_MAX_MCP_READS_PER_ATTEMPT, SCOPED_MAX_MCP_READS_PER_ATTEMPT);
     const readTimeoutMs = validatePositiveIntInRange(input.read_timeout_ms, 'read_timeout_ms', 100, SCOPED_READ_TIMEOUT_MS, SCOPED_READ_TIMEOUT_MS);
@@ -477,6 +478,7 @@ export class RelayStore {
 
     const requestHash = computeCanonicalHash({
       namespace_id: namespaceId,
+      grant_id: requestedGrantId ?? null,
       agent_canonical: peer.canonical,
       worker_canonical: workerPeer.canonical,
       run_id: runId ?? null,
@@ -485,6 +487,7 @@ export class RelayStore {
       allowed_tools: [...uniqueTools].sort(),
       allowed_source_ids: [...uniqueSources].sort(),
       allowed_participants: allowedParticipants ? [...allowedParticipants].sort() : null,
+      ttl_ms: ttlMs,
       max_reads: maxReads,
       read_timeout_ms: readTimeoutMs,
       max_result_bytes: maxResultBytes,
@@ -587,8 +590,15 @@ export class RelayStore {
 
   putGrant(grant: ScopedCapabilityGrant): ScopedCapabilityGrant {
     const copy = cloneScopedGrant(grant);
-    const grantId = validateSafeIdentifier(copy.grant_id, 'grant_id');
+    const grantId = validateUrlSegmentIdentifier(copy.grant_id, 'grant_id');
     const namespaceId = validateSafeIdentifier(copy.namespace_id, 'namespace_id');
+    if (typeof copy.expires_at_ms !== 'number' || !Number.isSafeInteger(copy.expires_at_ms) || copy.expires_at_ms <= 0) {
+      throw new RelayStoreError('INVALID_INPUT', 'expires_at_ms must be a positive safe integer.');
+    }
+    const maxReads = validatePositiveIntInRange(copy.max_reads, 'max_reads', 1, SCOPED_MAX_MCP_READS_PER_ATTEMPT, SCOPED_MAX_MCP_READS_PER_ATTEMPT);
+    const readTimeoutMs = validatePositiveIntInRange(copy.read_timeout_ms, 'read_timeout_ms', 100, SCOPED_READ_TIMEOUT_MS, SCOPED_READ_TIMEOUT_MS);
+    const maxResultBytes = validatePositiveIntInRange(copy.max_result_bytes, 'max_result_bytes', 256, SCOPED_MAX_RESULT_BYTES, SCOPED_MAX_RESULT_BYTES);
+    const maxBodyBytes = validatePositiveIntInRange(copy.max_body_bytes, 'max_body_bytes', 256, SCOPED_MAX_HTTP_BODY_BYTES, SCOPED_MAX_HTTP_BODY_BYTES);
     const runId = validateOptionalSafeIdentifier(copy.run_id, 'run_id');
     const assignmentId = validateOptionalSafeIdentifier(copy.assignment_id, 'assignment_id');
     const questionId = validateOptionalSafeIdentifier(copy.question_id, 'question_id');
@@ -710,10 +720,10 @@ export class RelayStore {
         runId ?? null, assignmentId ?? null, questionId ?? null,
         JSON.stringify([...copy.allowed_tools]), JSON.stringify(sources),
         copy.allowed_participants ? JSON.stringify([...copy.allowed_participants]) : null,
-        copy.max_reads ?? SCOPED_MAX_MCP_READS_PER_ATTEMPT,
-        copy.read_timeout_ms ?? SCOPED_READ_TIMEOUT_MS,
-        copy.max_result_bytes ?? SCOPED_MAX_RESULT_BYTES,
-        copy.max_body_bytes ?? SCOPED_MAX_HTTP_BODY_BYTES,
+        maxReads,
+        readTimeoutMs,
+        maxResultBytes,
+        maxBodyBytes,
         nowMs, copy.expires_at_ms, effectiveRevoked,
       );
 
@@ -729,7 +739,7 @@ export class RelayStore {
   }
 
   getGrant(grantId: string): RelayGrantView | null {
-    const cleanId = validateSafeIdentifier(grantId, 'grant_id');
+    const cleanId = validateUrlSegmentIdentifier(grantId, 'grant_id');
     const row = this.prepare('SELECT * FROM relay_l1_grants WHERE grant_id = ? LIMIT 1')
       .get(cleanId) as Record<string, unknown> | null;
     if (!row) return null;
@@ -841,7 +851,7 @@ export class RelayStore {
   revokeGrant(grantIdOrTokenSha256: string, opts?: { revokedAtMs?: number; reason?: string }): RevokeRelayGrantResult {
     const startedMs = Date.now();
     const nowMs = this.nowFn();
-    const clean = validateSafeIdentifier(grantIdOrTokenSha256, 'grant_id');
+    const clean = validateUrlSegmentIdentifier(grantIdOrTokenSha256, 'grant_id');
     let cleanReason: string | undefined;
     if (opts?.reason !== undefined) {
       if (typeof opts.reason !== 'string') {

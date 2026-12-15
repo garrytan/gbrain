@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
@@ -523,5 +523,167 @@ describe('Tamper-evident audit receipt hash chaining, restart recovery, and evic
     expect(closedSink.stats().dropped_by_run.__overflow__).toBe(4);
     expect(closedSink.droppedForRun('dropped-run-4099')).toBeGreaterThan(0);
     expect(closedSink.droppedForRun('unrelated-clean-run-xyz')).toBe(0);
+  });
+
+  test('duplicate event_id (across flushes and within batch) never breaks hash chain for subsequent records', async () => {
+    const dir = makeTmpDir();
+    const dbPath = join(dir, 'dup-chain.sqlite');
+    const dropReasons: string[] = [];
+    const sink = createRelayAuditSink({
+      writer: createSqliteAuditWriter(dbPath),
+      maxBatchSize: 4,
+      flushIntervalMs: 10,
+      onDrop: (_e, reason) => { dropReasons.push(reason); },
+    });
+    const base = {
+      namespace_id: 'ns1',
+      agent_id: 'w1',
+      grant_id: 'g1',
+      token_sha256: '4'.repeat(64),
+      tool: 'search',
+      outcome: 'allow' as const,
+      code: 'OK',
+      latency_ms: 1,
+      run_id: 'run-dup-chain',
+    };
+    // First record persists as seq 1
+    sink.record({ ...base, event_id: 'e'.repeat(32) });
+    await sink.flush();
+    // Duplicate across flushes + intra-batch duplicate + new valid record
+    sink.record({ ...base, event_id: 'e'.repeat(32) });
+    sink.record({ ...base, event_id: 'f'.repeat(32) });
+    sink.record({ ...base, event_id: 'f'.repeat(32) });
+    sink.record({ ...base, event_id: 'd'.repeat(32) });
+    await sink.close();
+
+    const rows = readSqliteAuditRecords(dbPath, { runId: 'run-dup-chain' });
+    expect(rows.map(r => r.seq)).toEqual([1, 2, 3]);
+    expect(verifyAuditReceiptChain(rows).ok).toBe(true);
+    expect(dropReasons).toEqual(['duplicate', 'duplicate']);
+  });
+
+  test('transient writeBatch failure does not break hash chain for subsequent persisted records', async () => {
+    const persisted: RelayAuditRecord[] = [];
+    let attempt = 0;
+    const sink = createRelayAuditSink({
+      writer: {
+        async writeBatch(batch) {
+          attempt++;
+          if (attempt === 2) throw new Error('simulated SQLITE_BUSY');
+          persisted.push(...batch);
+        },
+        lastChainTipForStream(stream) {
+          const runId = stream.startsWith('run:') ? stream.slice(4) : undefined;
+          const matching = persisted.filter(r => r.run_id === runId);
+          const last = matching[matching.length - 1];
+          return last ? { seq: last.seq!, receipt_sha256: last.receipt_sha256! } : null;
+        },
+      },
+      maxBatchSize: 1,
+      flushIntervalMs: 10,
+      onError: () => {},
+    });
+    const base = {
+      namespace_id: 'ns1',
+      agent_id: 'w1',
+      grant_id: 'g1',
+      token_sha256: '6'.repeat(64),
+      tool: 'search',
+      outcome: 'allow' as const,
+      code: 'OK',
+      latency_ms: 1,
+      run_id: 'run-transient-err',
+    };
+    sink.record({ ...base, event_id: '1'.repeat(32) });
+    await sink.flush();
+    sink.record({ ...base, event_id: '2'.repeat(32) });
+    await sink.flush();
+    sink.record({ ...base, event_id: '3'.repeat(32) });
+    await sink.close();
+
+    expect(persisted.map(r => r.event_id)).toEqual(['1'.repeat(32), '3'.repeat(32)]);
+    expect(persisted.map(r => r.seq)).toEqual([1, 2]);
+    expect(verifyAuditReceiptChain(persisted).ok).toBe(true);
+    expect(sink.stats().errors).toBe(1);
+    expect(sink.stats().dropped).toBe(1);
+  });
+
+  test('burst of 5000 distinct run_ids performs zero synchronous tip lookups in record() and NDJSON Bloom skips unseen rescans', async () => {
+    const dir = makeTmpDir();
+    const ndFile = join(dir, 'bloom-ndjson.ndjson');
+    const ndWriter = createNdjsonAuditWriter(ndFile);
+    let tipLookups = 0;
+    const trackedWriter: RelayAuditWriter = {
+      writeBatch: (b) => ndWriter.writeBatch(b),
+      lastChainTipForStream: (s) => {
+        tipLookups++;
+        return ndWriter.lastChainTipForStream?.(s) ?? null;
+      },
+    };
+    const sink = createRelayAuditSink({
+      writer: trackedWriter,
+      maxBatchSize: 64,
+      maxQueueSize: 10_000,
+      flushIntervalMs: 60_000,
+    });
+    // Record 4200 distinct run_ids synchronously; only the first batch (<=64) may start draining while the remaining 4136+ record() calls do O(1) push with zero tip lookups
+    for (let i = 0; i < 4200; i++) {
+      expect(sink.record({
+        namespace_id: 'ns1',
+        agent_id: 'w1',
+        grant_id: 'g1',
+        token_sha256: '7'.repeat(64),
+        tool: 'search',
+        outcome: 'allow',
+        code: 'OK',
+        latency_ms: 1,
+        run_id: `burst-run-${i}`,
+      })).toBe(true);
+    }
+    expect(tipLookups).toBeLessThanOrEqual(64);
+    await sink.close();
+    expect(sink.stats().written).toBe(4200);
+
+    // Evicted stream burst-run-0 IS recovered from NDJSON via evictedTipBloom
+    const recovered = ndWriter.lastChainTipForStream?.('run:burst-run-0');
+    expect(recovered?.seq).toBe(1);
+
+    // Append an un-evicted external sentinel line on disk; Bloom filter skips full-file rescan for unseen stream
+    const sentinelRec = {
+      run_id: 'never-evicted-sentinel-stream',
+      seq: 99,
+      receipt_sha256: 'a'.repeat(64),
+    };
+    appendFileSync(ndFile, JSON.stringify(sentinelRec) + '\n', 'utf8');
+    expect(ndWriter.lastChainTipForStream?.('run:never-evicted-sentinel-stream')).toBeNull();
+  });
+
+  test('createSqliteAuditWriter rejects reserved basenames, symlinks, and foreign relay_audit schemas without mutating them', () => {
+    const dir = makeTmpDir();
+    expect(() => createSqliteAuditWriter(join(dir, 'relay.sqlite'))).toThrow(RangeError);
+    expect(() => createSqliteAuditWriter(join(dir, 'relay-v2.sqlite'))).toThrow(RangeError);
+
+    // Symlink dbPath and -wal sidecar rejected
+    const target = join(dir, 'real-target.sqlite');
+    writeFileSync(target, '');
+    const symDb = join(dir, 'sym-audit.sqlite');
+    symlinkSync(target, symDb);
+    expect(() => createSqliteAuditWriter(symDb)).toThrow(RangeError);
+
+    const walBase = join(dir, 'wal-sym.sqlite');
+    symlinkSync(target, `${walBase}-wal`);
+    expect(() => createSqliteAuditWriter(walBase)).toThrow(RangeError);
+
+    // Pre-existing Relay v1 incompatible relay_audit table is rejected WITHOUT mutating its columns
+    const foreignDb = join(dir, 'foreign-v1.sqlite');
+    const setup = new Database(foreignDb, { create: true });
+    setup.run('CREATE TABLE relay_audit (id INTEGER PRIMARY KEY, action TEXT, detail TEXT)');
+    setup.close();
+
+    expect(() => createSqliteAuditWriter(foreignDb)).toThrow(RangeError);
+    const check = new Database(foreignDb, { readonly: true });
+    const cols = (check.query('PRAGMA table_info(relay_audit)').all() as Array<{ name: string }>).map(c => c.name);
+    check.close();
+    expect(cols).toEqual(['id', 'action', 'detail']);
   });
 });

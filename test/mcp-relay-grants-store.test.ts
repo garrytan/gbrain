@@ -326,4 +326,145 @@ describe('Fail-closed L1 secret scanning (B1a) and sanitized SECRET_BLOCKED audi
     expect(records[1]!.code).toBe('SECRET_BLOCKED');
     expect(records[1]!.grant_id).toBe('redacted');
   });
+
+  test('issueGrant idempotency_key rejects mismatched grant_id or ttl_ms with IDEMPOTENCY_CONFLICT', () => {
+    const store = trackStore(createRelayStore({ dbPath: ':memory:' }));
+    const ns = generateOpaqueId128();
+    const first = store.issueGrant({
+      namespace_id: ns,
+      agent_id: 'worker-idem',
+      allowed_source_ids: ['src-a'],
+      grant_id: 'grant-idem-1',
+      ttl_ms: 60_000,
+      idempotency_key: 'idem-grant-ttl',
+    });
+    expect(first.idempotent_replay).toBe(false);
+
+    // Exact replay succeeds
+    const replay = store.issueGrant({
+      namespace_id: ns,
+      agent_id: 'worker-idem',
+      allowed_source_ids: ['src-a'],
+      grant_id: 'grant-idem-1',
+      ttl_ms: 60_000,
+      idempotency_key: 'idem-grant-ttl',
+    });
+    expect(replay.idempotent_replay).toBe(true);
+    expect(replay.token).toBeNull();
+
+    // Mismatched grant_id -> 409 IDEMPOTENCY_CONFLICT
+    let code1 = '';
+    try {
+      store.issueGrant({
+        namespace_id: ns,
+        agent_id: 'worker-idem',
+        allowed_source_ids: ['src-a'],
+        grant_id: 'grant-idem-2',
+        ttl_ms: 60_000,
+        idempotency_key: 'idem-grant-ttl',
+      });
+    } catch (e) {
+      if (e instanceof RelayStoreError) code1 = e.code;
+    }
+    expect(code1).toBe('IDEMPOTENCY_CONFLICT');
+
+    // Mismatched ttl_ms -> 409 IDEMPOTENCY_CONFLICT
+    let code2 = '';
+    try {
+      store.issueGrant({
+        namespace_id: ns,
+        agent_id: 'worker-idem',
+        allowed_source_ids: ['src-a'],
+        grant_id: 'grant-idem-1',
+        ttl_ms: 120_000,
+        idempotency_key: 'idem-grant-ttl',
+      });
+    } catch (e) {
+      if (e instanceof RelayStoreError) code2 = e.code;
+    }
+    expect(code2).toBe('IDEMPOTENCY_CONFLICT');
+  });
+
+  test('grant_id rejects dot-segments and slashes across issueGrant, putGrant, getGrant, and revokeGrant', () => {
+    const store = trackStore(createRelayStore({ dbPath: ':memory:' }));
+    const ns = generateOpaqueId128();
+    for (const badId of ['.', '..', 'team/grant-1', 'a/b']) {
+      expect(() => store.issueGrant({
+        namespace_id: ns,
+        agent_id: 'w1',
+        allowed_source_ids: ['src-a'],
+        grant_id: badId,
+      })).toThrow(RelayStoreError);
+      expect(() => store.getGrant(badId)).toThrow(RelayStoreError);
+      expect(() => store.revokeGrant(badId)).toThrow(RelayStoreError);
+      expect(() => store.putGrant({
+        grant_id: badId,
+        token_sha256: 'a'.repeat(64),
+        namespace_id: ns,
+        agent_id: 'w1',
+        worker_id: 'w1',
+        allowed_tools: ['search'],
+        allowed_source_ids: ['src-a'],
+        read_only: true,
+        allow_owner_only: false,
+        expires_at_ms: Date.now() + 60_000,
+        revoked_at_ms: null,
+      })).toThrow(RelayStoreError);
+    }
+  });
+
+  test('putGrant validates expires_at_ms/caps, enforces token rotation floor across restart, and listGrantsPage filters work', async () => {
+    const dir = makeTmpDir();
+    const dbPath = join(dir, 'rotate-filter.sqlite');
+    let nowMs = 1_700_000_000_000;
+    const store1 = createRelayStore({ dbPath, now: () => nowMs });
+    const ns = generateOpaqueId128();
+
+    const issued = store1.issueGrant({
+      namespace_id: ns,
+      agent_id: 'Worker-Alpha',
+      allowed_source_ids: ['src-a'],
+      ttl_ms: 60_000,
+    });
+    const oldSha = hashBearerToken(issued.token!);
+    const original = (await store1.grantStore.lookupByTokenSha256(oldSha))!;
+
+    // Invalid expires_at_ms & out-of-range caps rejected with RelayStoreError INVALID_INPUT
+    expect(() => store1.putGrant({ ...original, expires_at_ms: Number.NaN })).toThrow(RelayStoreError);
+    expect(() => store1.putGrant({ ...original, expires_at_ms: 0 })).toThrow(RelayStoreError);
+    expect(() => store1.putGrant({ ...original, max_reads: 999_999 })).toThrow(RelayStoreError);
+    expect(() => store1.putGrant({ ...original, read_timeout_ms: 1 })).toThrow(RelayStoreError);
+
+    // Token rotation: old token enters relay_l1_revoked_tokens, new token stays active across restart
+    const newSha = 'c'.repeat(64);
+    store1.putGrant({ ...original, token_sha256: newSha });
+    const oldAfterRotate = await store1.grantStore.lookupByTokenSha256(oldSha);
+    expect(oldAfterRotate?.revoked_at_ms).not.toBeNull();
+    expect((await store1.grantStore.lookupByTokenSha256(newSha))?.revoked_at_ms).toBeNull();
+
+    // Additional grants for filter coverage: one revoked, one short-lived expired
+    const rev = store1.issueGrant({ namespace_id: ns, agent_id: 'Worker-Alpha', allowed_source_ids: ['src-a'], ttl_ms: 60_000 });
+    store1.revokeGrant(rev.grant.grant_id);
+    const shortLived = store1.issueGrant({ namespace_id: ns, agent_id: 'Worker-Beta', allowed_source_ids: ['src-a'], ttl_ms: 5_000 });
+    nowMs += 10_000;
+
+    // Close & reopen to verify durability of rotated floor + filters
+    store1.close();
+    const store2 = trackStore(createRelayStore({ dbPath, now: () => nowMs }));
+    expect((await store2.grantStore.lookupByTokenSha256(oldSha))?.revoked_at_ms).not.toBeNull();
+    expect((await store2.grantStore.lookupByTokenSha256(newSha))?.revoked_at_ms).toBeNull();
+
+    // Case-folded agent_id filter
+    const alphaAll = store2.listGrantsPage({ namespace_id: ns, agent_id: 'worker-alpha' });
+    expect(alphaAll.grants.map(g => g.grant_id).sort()).toEqual([issued.grant.grant_id, rev.grant.grant_id].sort());
+
+    // include_revoked=false excludes revoked grant
+    const alphaActive = store2.listGrantsPage({ namespace_id: ns, agent_id: 'worker-alpha', include_revoked: false });
+    expect(alphaActive.grants.map(g => g.grant_id)).toEqual([issued.grant.grant_id]);
+
+    // include_expired=false excludes expired short-lived grant
+    const nonExpired = store2.listGrantsPage({ namespace_id: ns, include_expired: false, include_revoked: false });
+    expect(nonExpired.grants.map(g => g.grant_id)).toEqual([issued.grant.grant_id]);
+    expect(nonExpired.grants.some(g => g.grant_id === shortLived.grant.grant_id)).toBe(false);
+  });
 });

@@ -108,6 +108,9 @@ async function startServer(opts: {
   relayAdminToken?: string;
   hmacSecret?: string;
   publicUrl?: string;
+  trustProxy?: boolean | number;
+  engineOverride?: PGLiteEngine;
+  onRequest?: (req: express.Request, res: express.Response) => void;
 } = {}) {
   const dir = makeTmpDir();
   const auditDbPath = join(dir, 'audit.sqlite');
@@ -132,6 +135,8 @@ async function startServer(opts: {
   if (relayStore) stores.push(relayStore);
 
   const app = express();
+  if (opts.trustProxy !== undefined) app.set('trust proxy', opts.trustProxy);
+  if (opts.onRequest) app.use((req, res, next) => { opts.onRequest!(req, res); next(); });
   const server: Server = await new Promise(resolve => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
@@ -139,7 +144,7 @@ async function startServer(opts: {
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('expected TCP port');
   const base = `http://127.0.0.1:${address.port}`;
-  const built = await buildServeHttpApp(app, engine, {
+  const built = await buildServeHttpApp(app, opts.engineOverride ?? engine, {
     port: address.port,
     tokenTtl: 3600,
     enableDcr: false,
@@ -565,5 +570,199 @@ describe('/admin/grants authentication, scoped MCP enforcement, and fail-closed 
 
     await closeRelayResources(fakeStore, sinkA);
     expect(events).toEqual(['store-throw', 'sinkA', 'sinkB']);
+  });
+
+  test('trusted reverse proxy HTTPS cookie CSRF allows https Origin and rejects plaintext http Origin', async () => {
+    const srv = await startServer({ trustProxy: 1 });
+    const loginRes = await fetch(`${srv.base}/admin/login`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Forwarded-Proto': 'https',
+        Host: 'brain.tail.ts.net',
+      },
+      body: JSON.stringify({ token: srv.bootstrap }),
+    });
+    expect(loginRes.status).toBe(200);
+    const cookie = loginRes.headers.get('set-cookie')!.split(';')[0]!;
+    const ns = generateOpaqueId128();
+    const payload = JSON.stringify({
+      namespace_id: ns,
+      agent_id: 'proxy-worker',
+      allowed_source_ids: ['synth-botany'],
+    });
+
+    // Plaintext http:// origin must be rejected when req.secure is true behind trusted proxy
+    const httpRejected = await fetch(`${srv.base}/admin/grants`, {
+      method: 'POST',
+      headers: {
+        Cookie: cookie,
+        'Content-Type': 'application/json',
+        'X-Forwarded-Proto': 'https',
+        Host: 'brain.tail.ts.net',
+        Origin: 'http://brain.tail.ts.net',
+        'Sec-Fetch-Site': 'same-origin',
+      },
+      body: payload,
+    });
+    expect(httpRejected.status).toBe(403);
+
+    // Matching https:// origin succeeds
+    const httpsAllowed = await fetch(`${srv.base}/admin/grants`, {
+      method: 'POST',
+      headers: {
+        Cookie: cookie,
+        'Content-Type': 'application/json',
+        'X-Forwarded-Proto': 'https',
+        Host: 'brain.tail.ts.net',
+        Origin: 'https://brain.tail.ts.net',
+        'Sec-Fetch-Site': 'same-origin',
+      },
+      body: payload,
+    });
+    expect(httpsAllowed.status).toBe(201);
+  });
+
+  test('GET /admin/grants rejects duplicate query keys and invalid booleans while accepting uppercase booleans, and POST rejects unsafe grant_id', async () => {
+    const srv = await startServer();
+    const authHeaders = {
+      Authorization: `Bearer ${srv.relayAdminToken}`,
+      'Content-Type': 'application/json',
+    };
+    const ns = generateOpaqueId128();
+
+    // Duplicate query keys -> 400 INVALID_INPUT
+    const dupNs = await fetch(`${srv.base}/admin/grants?namespace_id=${ns}&namespace_id=${ns}`, {
+      headers: { Authorization: `Bearer ${srv.relayAdminToken}` },
+    });
+    expect(dupNs.status).toBe(400);
+
+    const dupLimit = await fetch(`${srv.base}/admin/grants?limit=5&limit=10`, {
+      headers: { Authorization: `Bearer ${srv.relayAdminToken}` },
+    });
+    expect(dupLimit.status).toBe(400);
+
+    // Invalid boolean -> 400 INVALID_INPUT
+    const badBool = await fetch(`${srv.base}/admin/grants?include_revoked=maybe`, {
+      headers: { Authorization: `Bearer ${srv.relayAdminToken}` },
+    });
+    expect(badBool.status).toBe(400);
+
+    // Case-insensitive boolean -> 200 OK
+    const upperBool = await fetch(`${srv.base}/admin/grants?include_revoked=FALSE`, {
+      headers: { Authorization: `Bearer ${srv.relayAdminToken}` },
+    });
+    expect(upperBool.status).toBe(200);
+
+    // Dot-segments and slashes in grant_id rejected 400
+    for (const grant_id of ['.', '..', 'team/grant-1']) {
+      const badGrant = await fetch(`${srv.base}/admin/grants`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ namespace_id: ns, agent_id: 'w1', allowed_source_ids: ['synth-botany'], grant_id }),
+      });
+      expect(badGrant.status).toBe(400);
+    }
+  });
+
+  test('rate-limits >10 failed auth attempts on /admin/grants with 429 while exempting valid authenticated calls', async () => {
+    const srv = await startServer();
+    for (let i = 0; i < 12; i++) {
+      const ok = await fetch(`${srv.base}/admin/grants`, {
+        headers: { Authorization: `Bearer ${srv.relayAdminToken}` },
+      });
+      expect(ok.status).toBe(200);
+    }
+    for (let i = 0; i < 10; i++) {
+      const denied = await fetch(`${srv.base}/admin/grants`);
+      expect(denied.status).toBe(401);
+    }
+    const limited = await fetch(`${srv.base}/admin/grants`);
+    expect(limited.status).toBe(429);
+  });
+
+  test('POST /admin/grants aborts without minting grant or burning idempotency_key when client disconnects during eligibility check', async () => {
+    let releaseConfig!: () => void;
+    let enteredConfig!: () => void;
+    const enteredPromise = new Promise<void>(r => { enteredConfig = r; });
+    const configGate = new Promise<void>(r => { releaseConfig = r; });
+
+    const slowEngine = Object.create(engine) as PGLiteEngine;
+    let gatedOnce = false;
+    slowEngine.getConfig = async (key: string, opts?: { timeoutMs?: number }) => {
+      if (key === 'visibility.honor_aliases' && !gatedOnce) {
+        gatedOnce = true;
+        enteredConfig();
+        await configGate;
+      }
+      return engine.getConfig(key, opts);
+    };
+
+    let resolveServerClosed!: () => void;
+    const serverClosed = new Promise<void>(r => { resolveServerClosed = r; });
+    let resolveEligibilityReturned!: () => void;
+    const eligibilityReturned = new Promise<void>(r => { resolveEligibilityReturned = r; });
+    const origListActive = engine.listActiveSourceConfigs.bind(engine);
+    slowEngine.listActiveSourceConfigs = async (...args) => {
+      try {
+        return await origListActive(...args);
+      } finally {
+        resolveEligibilityReturned();
+      }
+    };
+
+    let sawFirst = false;
+    const srv = await startServer({
+      engineOverride: slowEngine,
+      onRequest: (_req, res) => {
+        if (!sawFirst) {
+          sawFirst = true;
+          res.once('close', () => resolveServerClosed());
+        }
+      },
+    });
+    const ns = generateOpaqueId128();
+    const idemKey = 'idem-dc-1';
+    const ac = new AbortController();
+    const reqPromise = fetch(`${srv.base}/admin/grants`, {
+      method: 'POST',
+      signal: ac.signal,
+      headers: {
+        Authorization: `Bearer ${srv.relayAdminToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        namespace_id: ns,
+        agent_id: 'disconnect-worker',
+        allowed_source_ids: ['synth-botany'],
+        idempotency_key: idemKey,
+      }),
+    }).catch(() => null);
+
+    await enteredPromise;
+    ac.abort();
+    await Promise.all([reqPromise, serverClosed]);
+    releaseConfig();
+    await eligibilityReturned;
+
+    // Zero grants minted and idempotency_key NOT consumed, so a fresh retry gets 201 with live token
+    expect(srv.relayStore!.listGrants({ namespace_id: ns })).toHaveLength(0);
+    const retryRes = await fetch(`${srv.base}/admin/grants`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${srv.relayAdminToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        namespace_id: ns,
+        agent_id: 'disconnect-worker',
+        allowed_source_ids: ['synth-botany'],
+        idempotency_key: idemKey,
+      }),
+    });
+    expect(retryRes.status).toBe(201);
+    const retryBody = await retryRes.json() as { token: string | null; idempotent_replay: boolean };
+    expect(retryBody.idempotent_replay).toBe(false);
+    expect(retryBody.token).toMatch(/^gbrain_l1_/);
   });
 });

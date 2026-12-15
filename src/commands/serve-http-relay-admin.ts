@@ -21,6 +21,7 @@ import { readHonorAliases } from '../core/search/private-visibility.ts';
 import {
   extractHeaderBearerToken,
   filterScopedEngineSources,
+  runScopedWithTimeout,
   sanitizedScopeError,
   SCOPED_MAX_HTTP_BODY_BYTES,
   SCOPED_READ_TIMEOUT_MS,
@@ -171,8 +172,8 @@ function resolveRequestExpectedOrigins(req: Request, issuerUrl?: URL | string): 
   if (typeof rawHost === 'string') {
     const host = rawHost.trim();
     if (host.length > 0 && !/[\s/@?#\\]/.test(host)) {
-      const socketEncrypted = Boolean((req.socket as { encrypted?: boolean } | undefined)?.encrypted);
-      let scheme: 'http:' | 'https:' = socketEncrypted ? 'https:' : 'http:';
+      const isSecure = Boolean(req.secure || (req.socket as { encrypted?: boolean } | undefined)?.encrypted);
+      let scheme: 'http:' | 'https:' = isSecure ? 'https:' : 'http:';
       if (issuerParsed && issuerParsed.protocol === 'https:') {
         try {
           const probe = new URL(`https://${host}`);
@@ -424,7 +425,10 @@ function requireConfiguredRelayStore(ctx: ServeHttpContext, res: Response): Rela
 
 function queryStringParam(req: Request, name: string): string | undefined {
   const v = req.query?.[name];
-  if (typeof v !== 'string') return undefined;
+  if (v === undefined) return undefined;
+  if (typeof v !== 'string') {
+    throw new RelayStoreError('INVALID_INPUT', `Query parameter '${name}' must be a single string.`);
+  }
   const t = v.trim();
   return t.length > 0 ? t : undefined;
 }
@@ -432,9 +436,10 @@ function queryStringParam(req: Request, name: string): string | undefined {
 function queryBoolParam(req: Request, name: string): boolean | undefined {
   const v = queryStringParam(req, name);
   if (v === undefined) return undefined;
-  if (v === 'true' || v === '1') return true;
-  if (v === 'false' || v === '0') return false;
-  return undefined;
+  const lowered = v.toLowerCase();
+  if (lowered === 'true' || lowered === '1') return true;
+  if (lowered === 'false' || lowered === '0') return false;
+  throw new RelayStoreError('INVALID_INPUT', `Query parameter '${name}' must be true, false, 1, or 0.`);
 }
 
 function declaredSourcesFromBody(body: Record<string, unknown>): string[] {
@@ -480,21 +485,38 @@ export function mountRelayAdmin(app: Express, ctx: ServeHttpContext): void {
   app.post('/admin/grants', adminLimits.failures, requireRelayAdmin, async (req: Request, res: Response) => {
     const store = requireConfiguredRelayStore(ctx, res);
     if (!store) return;
+    let clientDisconnected = false;
+    const onPrematureClose = () => {
+      if (!res.writableEnded) clientDisconnected = true;
+    };
+    res.once('close', onPrematureClose);
     const body = await readBoundedJsonObject(req, res);
-    if (!body) return;
+    if (!body) {
+      res.off('close', onPrematureClose);
+      return;
+    }
     try {
       const declared = declaredSourcesFromBody(body);
       if (declared.length === 0 || declared.includes('__all__')) {
         throw new RelayStoreError('DENIED', 'At least one explicit non-__all__ allowed source ID is required.');
       }
-      await readHonorAliases(ctx.engine, { onError: 'fail_closed' });
-      const liveSources = await filterScopedEngineSources(ctx.engine, new Set(declared), false);
-      const liveSet = new Set(liveSources);
+      const eligibility = await runScopedWithTimeout(async () => {
+        await readHonorAliases(ctx.engine, { onError: 'fail_closed', timeoutMs: SCOPED_READ_TIMEOUT_MS });
+        return filterScopedEngineSources(ctx.engine, new Set(declared), false);
+      }, SCOPED_READ_TIMEOUT_MS);
+      if (eligibility.status === 'timeout') {
+        throw new RelayStoreError('TIMEOUT', 'Source eligibility check timed out.');
+      }
+      if (eligibility.status === 'error') {
+        throw eligibility.error;
+      }
+      const liveSet = new Set(eligibility.value);
       for (const s of declared) {
         if (!liveSet.has(s)) {
           throw new RelayStoreError('DENIED', 'Requested source is unavailable or restricted under strictScopedPrivacy.');
         }
       }
+      if (clientDisconnected || res.destroyed || res.writableEnded || res.closed || req.socket?.destroyed) return;
       const result = store.issueGrant(body as unknown as IssueRelayGrantInput);
       sendRelayJson(res, result.idempotent_replay ? 200 : 201, {
         grant: result.grant,
@@ -502,7 +524,11 @@ export function mountRelayAdmin(app: Express, ctx: ServeHttpContext): void {
         idempotent_replay: result.idempotent_replay,
       });
     } catch (err) {
-      sendRelayError(res, err);
+      if (!clientDisconnected && !res.destroyed && !res.writableEnded && !res.closed) {
+        sendRelayError(res, err);
+      }
+    } finally {
+      res.off('close', onPrematureClose);
     }
   });
 
@@ -510,7 +536,7 @@ export function mountRelayAdmin(app: Express, ctx: ServeHttpContext): void {
     const store = requireConfiguredRelayStore(ctx, res);
     if (!store) return;
     try {
-      const limit = clampListLimit(req.query?.limit);
+      const limit = clampListLimit(queryStringParam(req, 'limit'));
       const page = store.listGrantsPage({
         namespace_id: queryStringParam(req, 'namespace_id'),
         run_id: queryStringParam(req, 'run_id'),
