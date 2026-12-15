@@ -44,6 +44,7 @@ import type { BrainEngine } from '../engine.ts';
 import { hasReadPolicy } from './read-policy-sql.ts';
 import { createAuditWriter } from '../audit/audit-writer.ts';
 import { truncateUtf8 } from '../text-safe.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 // ===========================================================================
 // Constants (D14=B halved magnitudes; the score-distribution probe feeds the
@@ -347,6 +348,8 @@ export async function applyGraphSignals(
       ? await opts.adjacencyFn(uniquePageIds)
       : await engine.getAdjacencyBoosts(uniquePageIds, hasReadPolicy(opts) ? opts : undefined);
   } catch (err) {
+    // A named refusal (a caller the store cannot serve) ends the search instead of silently dropping the boost.
+    rethrowCapabilityRefusal(err);
     const msg = err instanceof Error ? err.message : String(err);
     failureWriter.log({
       error_summary: truncateErrorSummary(msg),
