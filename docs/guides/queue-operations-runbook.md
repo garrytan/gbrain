@@ -1,5 +1,7 @@
 # Queue operations runbook
 
+> **Migration note:** Public `subagent` and `subagent_aggregator` jobs are deprecated (removal no earlier than 30 calendar days after Stage 1 reaches `stable`). Inventory and drain active public subagent jobs with `gbrain doctor --only subagent_runner_migration --json` and follow [subagent-migration.md](subagent-migration.md). Housekeeping and `shell` jobs are unaffected.
+
 "My queue looks wedged — what do I run?" The commands below are in the order
 you probably want them.
 

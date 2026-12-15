@@ -23,6 +23,7 @@ import { resolveSourceId, isResolverUserError, ALL_SOURCES } from '../core/sourc
 import { fetchSource } from '../core/sources-load.ts';
 import { runAgentLogs } from './agent-logs.ts';
 import { TIMEOUT_EXIT_CODE } from '../core/exit-codes.ts';
+import { noteSubagentRunnerDeprecated } from '../core/minions/subagent-deprecation.ts';
 
 // ── arg parsing helpers ────────────────────────────────────
 
@@ -81,12 +82,19 @@ export async function runAgent(engine: BrainEngine | null, args: string[]): Prom
 }
 
 function printHelp(): void {
-  console.log(`gbrain agent — durable LLM agent runs (v0.15)
+  console.log(`gbrain agent — agent registration, transcript logs, and deprecated LLM runs
+
+DEPRECATION NOTICE
+  \`gbrain agent run\` (the built-in public AI subagent runner) is deprecated and
+  will be removed no earlier than 30 calendar days after Stage 1 reaches stable.
+  Migrate to AgentRun or an external coding harness over GBrain MCP:
+    docs/guides/subagent-migration.md#subagent_runner_deprecated
+  \`gbrain agent register\` and read-only \`gbrain agent logs\` remain supported.
 
 USAGE
-  gbrain agent run [flags] <prompt>
-  gbrain agent logs <job_id> [--follow] [--since <spec>]
-  gbrain agent register <name> --harness <h> [flags]   (see: gbrain agent register --help)
+  gbrain agent run [flags] <prompt>                    (DEPRECATED)
+  gbrain agent logs <job_id> [--follow] [--since <spec>] (read-only; stays supported)
+  gbrain agent register <name> --harness <h> [flags]   (stays supported; see --help)
 
 SUBMITTING
   gbrain agent run <prompt>
@@ -301,6 +309,7 @@ async function resolveAgentSource(engine: BrainEngine, explicit: string | undefi
 
 export async function runAgentRun(engine: BrainEngine, args: string[]): Promise<void> {
   const { flags, rest } = parseRunFlags(args);
+  noteSubagentRunnerDeprecated('agent-run');
   const queue = new MinionQueue(engine);
 
   // #2922: resolve once at submit time; both the single-job and fan-out

@@ -164,7 +164,7 @@ USAGE
                             [--backoff-jitter 0..1] [--timeout-ms Nms]
                             [--lock-duration-ms Nms]
                             [--idempotency-key K] [--queue Q] [--dry-run]
-                            [--yes] [--max-usd USD|off]  (enrich, subagent: paid)
+                            [--yes] [--max-usd USD|off]  (enrich: paid; subagent: paid, deprecated)
                             [--redact-secrets]   (shell only; scrubs inherit
                                                   values from stdout/stderr)
   gbrain jobs list [--status S] [--queue Q] [--limit N] [--json]
@@ -277,7 +277,7 @@ OPTIONS
                        process — a stuck handler is group-SIGKILLed instead
                        of abandoned, and a crash takes one job, not all N.
                        Env fallback: GBRAIN_JOB_ISOLATION. Recommended for
-                       long-running LLM-bound handlers (subagent). Note:
+                       long-running LLM-bound handlers (subagent: deprecated). Note:
                        --max-rss then covers the worker only, and each child
                        adds ~4 pooler client connections.
   --concurrency N      Max jobs in flight. Resolution: flag, then
@@ -353,7 +353,8 @@ USAGE
 
 OPTIONS
   --params JSON        Job payload (handler-specific; see HANDLER TYPES in
-                       'gbrain jobs --help')
+                       'gbrain jobs --help'; subagent & subagent_aggregator
+                       are deprecated: docs/guides/subagent-migration.md)
   --follow             Run inline and stream progress (works on both engines;
                        required on PGLite, which has no background worker)
   --queue-only         PGLite: queue without running (\`gbrain jobs work\` drains)
@@ -680,13 +681,9 @@ export async function registerBuiltinHandlers(
     const { BRAIN_TOOL_ALLOWLIST } = await import('../core/minions/tools/brain-allowlist.ts');
     const validNames = new Set<string>();
     for (const n of BRAIN_TOOL_ALLOWLIST) validNames.add(`brain_${n}`);
-    const loaded = loadPluginsFromEnv({ validAgentToolNames: validNames });
+    const loaded = loadPluginsFromEnv({ validAgentToolNames: validNames, emitDeprecationNotice: !quiet });
     for (const w of loaded.warnings) process.stderr.write(w + '\n');
-    for (const p of loaded.plugins) {
-      process.stderr.write(
-        `[plugin-loader] loaded '${p.manifest.name}' v${p.manifest.version} (${p.subagents.length} subagents)\n`,
-      );
-    }
+    for (const p of loaded.plugins) process.stderr.write(`[plugin-loader] loaded '${p.manifest.name}' v${p.manifest.version} (${p.subagents.length} subagents)\n`);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     process.stderr.write(`[plugin-loader] discovery failed: ${msg}\n`);

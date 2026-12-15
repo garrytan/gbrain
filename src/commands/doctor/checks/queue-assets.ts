@@ -10,6 +10,7 @@
 import { startHeartbeat } from '../../../core/progress.ts';
 import { computeQueueHealthCheck } from './queue-jobs.ts';
 import { checkSubagentCapability } from './search-eval.ts';
+import { checkSubagentRunnerMigration } from './subagent-migration.ts';
 import type { Check } from '../../doctor.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 
@@ -17,13 +18,16 @@ async function runQueueHealth(ctx: DoctorContext): Promise<Check[]> {
   const { progress } = ctx;
   const engine = connectedEngine(ctx);
   const checks: Check[] = [];
+  const want = (name: string) => !ctx.only || ctx.only.has(name);
 
-  progress.heartbeat('queue_health');
-  const queueHealthHb = startHeartbeat(progress, 'scanning queue health…');
-  try {
-    checks.push(await computeQueueHealthCheck(engine));
-  } finally {
-    queueHealthHb();
+  if (want('queue_health')) {
+    progress.heartbeat('queue_health');
+    const queueHealthHb = startHeartbeat(progress, 'scanning queue health…');
+    try {
+      checks.push(await computeQueueHealthCheck(engine));
+    } finally {
+      queueHealthHb();
+    }
   }
 
   // 11.4 subagent_capability (v0.38 — D7; was subagent_provider in v0.31.12). Surfaces a
@@ -31,62 +35,74 @@ async function runQueueHealth(ctx: DoctorContext): Promise<Check[]> {
   // provider. Layers 1 (queue.ts submit-time) and 2 (handler runtime) also
   // enforce; this is the surfacing layer so users see the config drift before
   // a job is submitted.
-  progress.heartbeat('subagent_capability');
-  checks.push(await checkSubagentCapability(engine));
+  if (want('subagent_capability')) {
+    progress.heartbeat('subagent_capability');
+    checks.push(await checkSubagentCapability(engine));
+  }
+
+  // 11.4b subagent_runner_migration (GST-6681 Stage 1). Read-only inventory of
+  // nonterminal public subagent jobs, markdown subagent plugins, and live
+  // agent-scoped OAuth clients before public AI runner retirement.
+  if (want('subagent_runner_migration')) {
+    progress.heartbeat('subagent_runner_migration');
+    checks.push(await checkSubagentRunnerMigration(engine));
+  }
 
   // 11.5 facts_health (v0.31 hot memory). Surfaces per-source counters so
   // operators can see the extraction pipeline's pulse without raw SQL.
   // Lightweight: one COUNT-with-filters query + a top-5 aggregate. Only
   // runs when the facts table exists (post-v40 brains); pre-v40 the
   // probe is a no-op.
-  progress.heartbeat('facts_health');
-  try {
-    const factsExists = await engine.executeRaw<{ exists: boolean }>(
-      `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'facts') AS exists`,
-    );
-    if (factsExists[0]?.exists) {
-      const health = await engine.getFactsHealth('default');
-      const status: 'ok' | 'warn' = health.total_active >= 0 ? 'ok' : 'warn';
-      const top = health.top_entities
-        .slice(0, 3)
-        .map(t => `${t.entity_slug}:${t.count}`)
-        .join(', ') || '—';
-      // #5831: atom pages are no longer a fact source; name what earlier extraction left behind.
-      // Fenced rows name their page in source_markdown_slug; DB-only rows lead their context with it.
-      const [atoms] = await engine.executeRaw<{ n: number }>(
-        `SELECT count(*)::int AS n FROM facts
-          WHERE expired_at IS NULL AND (source_markdown_slug LIKE 'atoms/%' OR context LIKE 'atoms/%')`);
-      const atomFacts = Number(atoms?.n ?? 0);
+  if (want('facts_health')) {
+    progress.heartbeat('facts_health');
+    try {
+      const factsExists = await engine.executeRaw<{ exists: boolean }>(
+        `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'facts') AS exists`,
+      );
+      if (factsExists[0]?.exists) {
+        const health = await engine.getFactsHealth('default');
+        const status: 'ok' | 'warn' = health.total_active >= 0 ? 'ok' : 'warn';
+        const top = health.top_entities
+          .slice(0, 3)
+          .map(t => `${t.entity_slug}:${t.count}`)
+          .join(', ') || '—';
+        // #5831: atom pages are no longer a fact source; name what earlier extraction left behind.
+        // Fenced rows name their page in source_markdown_slug; DB-only rows lead their context with it.
+        const [atoms] = await engine.executeRaw<{ n: number }>(
+          `SELECT count(*)::int AS n FROM facts
+            WHERE expired_at IS NULL AND (source_markdown_slug LIKE 'atoms/%' OR context LIKE 'atoms/%')`);
+        const atomFacts = Number(atoms?.n ?? 0);
+        checks.push({
+          name: 'facts_health',
+          status,
+          message:
+            `facts_health(default): ${health.total_active} active, ` +
+            `${health.total_today} today, ${health.total_week} this week, ` +
+            `${health.total_consolidated} consolidated, ` +
+            `top entities ${top}` +
+            (atomFacts > 0 ? `; ${atomFacts} active fact(s) came from atom pages, which are no longer extracted (they stay searchable; ones without an entity are not counted as pending consolidation)` : ''),
+        });
+      } else {
+        checks.push({
+          name: 'facts_health',
+          status: 'ok',
+          message: 'facts table not present (pre-v0.31 brain or migration pending)',
+        });
+      }
+    } catch (e) {
       checks.push({
         name: 'facts_health',
-        status,
-        message:
-          `facts_health(default): ${health.total_active} active, ` +
-          `${health.total_today} today, ${health.total_week} this week, ` +
-          `${health.total_consolidated} consolidated, ` +
-          `top entities ${top}` +
-          (atomFacts > 0 ? `; ${atomFacts} active fact(s) came from atom pages, which are no longer extracted (they stay searchable; ones without an entity are not counted as pending consolidation)` : ''),
-      });
-    } else {
-      checks.push({
-        name: 'facts_health',
-        status: 'ok',
-        message: 'facts table not present (pre-v0.31 brain or migration pending)',
+        status: 'warn',
+        message: `facts_health probe failed: ${e instanceof Error ? e.message : String(e)}`,
       });
     }
-  } catch (e) {
-    checks.push({
-      name: 'facts_health',
-      status: 'warn',
-      message: `facts_health probe failed: ${e instanceof Error ? e.message : String(e)}`,
-    });
   }
   return checks;
 }
 
 export const queueHealthEntry: DoctorEntry = {
   name: 'queue_health',
-  emits: ['queue_health', 'subagent_capability', 'facts_health'],
+  emits: ['queue_health', 'subagent_capability', 'subagent_runner_migration', 'facts_health'],
   tier: 'quick',
   run: runQueueHealth,
 };

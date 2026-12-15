@@ -417,7 +417,7 @@ gbrain search "widget launch plan"
 
 The personal-brain install runs the dream cycle (overnight enrichment) once per night for one user. A company brain needs per-person crons because each teammate has their own context: Alice wants a 7am customer-pipeline digest, Bob wants a 9am ops-status report, Carol wants a contract-compliance check every Monday.
 
-Each cron is just a scheduled `gbrain agent run` call scoped to the teammate's client credentials. The schedule lives in the workspace repo (the one AlphaClaw deployed in the personal-brain tutorial), in a `crons/` directory. A typical layout:
+Each cron runs a scoped external runner (such as AgentRun or a coding harness connected with the teammate's MCP credentials — see [subagent-migration.md](../guides/subagent-migration.md); the older `gbrain agent run` built-in runner is deprecated and will be removed no earlier than 30 calendar days after Stage 1 reaches `stable`). The schedule lives in the workspace repo (the one AlphaClaw deployed in the personal-brain tutorial), in a `crons/` directory. A typical layout:
 
 ```
 your-org/myagent/

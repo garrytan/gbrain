@@ -7,6 +7,7 @@ import { MinionWorker } from '../../core/minions/worker.ts';
 import { reportInlineWorkerConfiguration } from '../jobs-readiness.ts';
 import { intFlagValue, numberFlagValue } from '../../cli/flag-values.ts';
 import { spendSubmitSummary, type SpendAuthorization } from '../../core/minions/spend-authorization.ts';
+import { isDeprecatedSubagentJobName, isInternalSubagentJob, noteSubagentRunnerDeprecated } from '../../core/minions/subagent-deprecation.ts';
 
 export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext): Promise<void> {
   // Lazy: jobs.ts imports this module statically, so a static import back would be a cycle.
@@ -69,6 +70,10 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
   };
   try { assertEmbedBackfillQueueAdmission(engine, name, data, trusted); }
   catch (e) { console.error(e instanceof Error ? e.message : String(e)); process.exit(1); }
+
+  if (isDeprecatedSubagentJobName(name) && !isInternalSubagentJob({ queue: queueName, idempotency_key: idempotencyKey, data })) {
+    noteSubagentRunnerDeprecated('jobs-submit');
+  }
 
   if (dryRun) {
     console.log(`[DRY RUN] Would submit job:`);

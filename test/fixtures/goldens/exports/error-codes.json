@@ -872,6 +872,8 @@
     "storage_source_managed",
     "store_unavailable",
     "strict_requires_managed",
+    "subagent_runner_deprecated",
+    "subagent_runner_retired",
     "svg_active_content",
     "sync_admission_restricted",
     "sync_anchor_relative",

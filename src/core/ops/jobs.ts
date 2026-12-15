@@ -63,6 +63,7 @@ import type { Action } from '../agent-output.ts';
 import { hostFix, invalidParam, readFix, scopeDeniedError } from './op-fix.ts';
 import { hasScope } from '../scope.ts';
 import { emitReportBackNotice } from '../report-back-notice.ts';
+import { subagentRunnerDeprecatedNotice } from '../minions/subagent-deprecation.ts';
 import { LIST_JOBS_DEFAULT_LIMIT, LIST_JOBS_REMOTE_MAX_LIMIT, pagingLimit, reportJobPage } from './read-paging.ts';
 import { SOURCE_ID_RE } from '../source-id.ts';
 import {
@@ -391,7 +392,7 @@ const submit_agent: Operation = {
   name: 'submit_agent',
   idempotent: false,
   outputRedaction: { exempt: 'admin-scoped job introspection: job params and results are operator data, not retrieved brain text' },
-  description: 'Submit an agent job (agent scope; client-bound tools and budget). Poll get_agent_job.',
+  description: 'DEPRECATED (removal >=30d after Stage 1 stable; see docs/guides/subagent-migration.md): submit an agent job (agent scope; client-bound tools and budget). Poll get_agent_job.',
   params: {
     prompt: { type: 'string', description: 'Task prompt.', required: true },
     model: { type: 'string', description: 'provider:model (default: subagent tier).', fullSurfaceOnly: true },
@@ -477,6 +478,7 @@ const submit_agent: Operation = {
     };
     const authority = await prepareRemoteAgent(ctx, jobData);
     if (ctx.dryRun) {
+      ctx.emitNotice?.(subagentRunnerDeprecatedNotice());
       return {
         dry_run: true, action: 'submit_agent', client_id: clientId,
         bound_tools: requestedTools, bound_source: boundSource,
@@ -523,6 +525,7 @@ const submit_agent: Operation = {
       });
     } catch { /* never block submission */ }
 
+    ctx.emitNotice?.(subagentRunnerDeprecatedNotice());
     emitReportBackNotice(ctx, job.id);
     // Amendments 24/25: the returned job id means nothing if the lane is
     // dead — attach a time-bounded, fail-open queue-state probe.

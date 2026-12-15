@@ -15,7 +15,7 @@ import type { GBrainConfig } from '../core/config.ts';
 export const WAKESHIFT_WATCH_HELP = `gbrain wakeshift watch — have gbrain wake this conversation when something finishes
 
 Usage:
-  gbrain wakeshift watch job <id>              a job (submit_job, submit_agent, gbrain jobs submit)
+  gbrain wakeshift watch job <id>              a job (submit_job, deprecated submit_agent, gbrain jobs submit)
   gbrain wakeshift watch write <request_id>    a pending write (exit 10, write_pending)
   gbrain wakeshift watch cron <name>           a scheduled run registered with gbrain wakeshift cron add
   gbrain wakeshift accept-terms <terms_version>

@@ -557,6 +557,7 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'bun_runtime',
   'stale_locks',
   'subagent_capability',
+  'subagent_runner_migration',
   'subagent_health',
   'supervisor',
   'supervisor_niceness',

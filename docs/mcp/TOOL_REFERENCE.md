@@ -245,7 +245,7 @@ MEMORY VERB (v1): expire a remembered fact by id — the protocol delete verb. `
 
 **Surfaces:** `starter`, `full` · **Scope:** `agent` · **Area:** `jobs` · **Hints:** read-only
 
-Poll an agent job submitted via submit_agent. Returns a trimmed status view (id, status, timestamps, error_text, result) plus queue_position (waiting jobs ahead in claim order; 0 = next) while the job is still waiting. Requires the `agent` OAuth scope; only jobs owned by the calling client are visible.
+Poll an agent job submitted via deprecated submit_agent. Returns a trimmed status view (id, status, timestamps, error_text, result) plus queue_position (waiting jobs ahead in claim order; 0 = next) while the job is still waiting. Remains readable during the deprecation window while existing jobs drain. Requires the `agent` OAuth scope; only jobs owned by the calling client are visible.
 
 | Parameter | Type | Availability | Guidance |
 | --- | --- | --- | --- |
@@ -593,7 +593,7 @@ On a large Postgres brain a broad keyword statement can hit the keyword time lim
 
 **Surfaces:** `starter`, `full` · **Scope:** `agent` · **Area:** `jobs` · **Hints:** mutating
 
-Submit an LLM agent job that the worker dispatches via the gateway-native tool loop. Requires the `agent` OAuth scope. Tools, source, slug prefixes, max concurrency, and daily budget are bound at OAuth client registration time.
+DEPRECATED (removal no earlier than 30 calendar days after Stage 1 reaches stable; see docs/guides/subagent-migration.md#subagent_runner_deprecated): submit an LLM agent job that the worker dispatches via the gateway-native tool loop. Existing calls continue unchanged while emitting the `subagent_runner_deprecated` coaching notice once per session. Requires the `agent` OAuth scope. Tools, source, slug prefixes, max concurrency, and daily budget are bound at OAuth client registration time.
 
 | Parameter | Type | Availability | Guidance |
 | --- | --- | --- | --- |

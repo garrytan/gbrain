@@ -914,6 +914,10 @@
         "name": "subagent_capability"
       },
       {
+        "category": "ops",
+        "name": "subagent_runner_migration"
+      },
+      {
         "category": "brain",
         "name": "facts_health"
       },

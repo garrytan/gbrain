@@ -1,5 +1,7 @@
 # Sub-Agent Model Routing
 
+> **Deprecation notice:** `gbrain agent run` and the built-in public AI subagent runner are deprecated (removal no earlier than 30 calendar days after Stage 1 reaches `stable`; see [subagent-migration.md](subagent-migration.md)). `models.tier.subagent` remains active for internal Dream, SkillOpt, and book-mirror calls.
+
 ## Goal
 
 Route sub-agents to the cheapest model that can do the job, saving large

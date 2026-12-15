@@ -138,7 +138,7 @@ Every non-localOnly operation on the MCP surface: 199 tools across 32 areas. **S
 | `resume_job` | Resume a paused background job (back to waiting). | admin |  |  |
 | `retry_job` | Re-queue a failed or dead background job. | admin |  |  |
 | `send_job_message` | Send a sidechannel message to a running job's inbox (for jobs that read steering messages). | admin |  |  |
-| `submit_agent` | Submit an agent job (agent scope; client-bound tools and budget). | agent | yes |  |
+| `submit_agent` | DEPRECATED (removal >=30d after Stage 1 stable; see docs/guides/subagent-migration.md): submit an agent job (agent scope; client-bound tools and budget). | agent | yes |  |
 | `submit_job` | Submit a background job. | admin |  |  |
 | `unwatch` | Stop watching: ends this connection's open Wakeshift watches on one job, write request or cron (or one watch by its id), so no wake comes for it. | write |  | `mcp.publish_wakeshift` |
 | `wait_job` | Wait until a job is completed, failed, dead or cancelled (at most 55 s per call), then return it like get_job plus terminal. | admin |  |  |

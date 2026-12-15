@@ -51,6 +51,7 @@ import {
 } from './db-probe.ts';
 import { buildJobContext } from './job-context.ts';
 import { runWithJobSpend } from './spend-authorization.ts';
+import { noteSubagentRunnerDeprecated, shouldWarnOnWorkerClaim } from './subagent-deprecation.ts';
 import {
   runJobInChild,
   ChildSpawnInfraError,
@@ -1437,6 +1438,7 @@ export class MinionWorker extends EventEmitter {
       }, delayMs);
     }
 
+    if (shouldWarnOnWorkerClaim(job)) noteSubagentRunnerDeprecated('worker-claim');
     const promise = this.executeJob(job, lockToken, abort, lockTimer)
       .catch(error => {
         if (isLocalConfigurationError(error)) this.blockForConfiguration(error);

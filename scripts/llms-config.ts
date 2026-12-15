@@ -555,6 +555,13 @@ export const SECTIONS: DocSection[] = [
         includeInFull: false,
       },
       {
+        title: "docs/guides/subagent-migration.md",
+        description:
+          "Deprecation notice, doctor inventory, drain runbook, and verified MCP migration commands for moving off the built-in public AI subagent runner.",
+        path: "docs/guides/subagent-migration.md",
+        includeInFull: false,
+      },
+      {
         title: "skills/migrations/",
         description:
           "Per-version agent-executable migration instructions and post-upgrade verification.",

@@ -206,7 +206,7 @@ const watch_job: Operation = {
     + 'or keep working. The wake names the job and says to call get_job for the result; it carries no page text. '
     + 'Remote callers watch only the jobs they submitted, unless bound to the brain owner. If no wake arrives, call wait_job.',
   params: {
-    id: { type: 'number', required: true, description: 'Job ID (from submit_job, submit_agent or list_jobs).' },
+    id: { type: 'number', required: true, description: 'Job ID (from submit_job, deprecated submit_agent, or list_jobs).' },
     ...CALLER_PARAMS,
   },
   scope: 'admin',

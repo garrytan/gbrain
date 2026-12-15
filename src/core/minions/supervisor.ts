@@ -26,6 +26,7 @@
  *   3 PID file unwritable (permission / path error)
  */
 
+import { getCliOptions } from '../cli-options.ts';
 import { detectTini } from './spawn-helpers.ts';
 import { OwnerProcessingState, type OwnerProcessingStatus } from './processing-state.ts';
 import { resolveDefaultMaxRssMb } from './rss-default.ts';
@@ -237,6 +238,14 @@ export function buildWorkerArgs(
     args.push('--allow-shell-jobs');
   }
   return args;
+}
+
+export function buildSupervisorChildArgs(
+  opts: Pick<SupervisorOpts, 'cliArgsPrefix'>,
+  workerArgs: readonly string[],
+  quiet = getCliOptions().quiet,
+): string[] {
+  return [...(opts.cliArgsPrefix ?? []), ...(quiet ? ['--quiet'] : []), ...workerArgs];
 }
 
 /** Grace before SIGKILL when restarting a wedged child — reuses the 35s
@@ -1095,7 +1104,7 @@ export class MinionSupervisor {
         });
       },
       cliPath: this.opts.cliPath,
-      args: [...(this.opts.cliArgsPrefix ?? []), ...workerArgs],
+      args: buildSupervisorChildArgs(this.opts, workerArgs),
       env,
       maxCrashes: this.opts.maxCrashes,
       // issue #1994: hard permanent-give-up ceiling (the runaway backstop).
