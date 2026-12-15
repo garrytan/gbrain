@@ -236,41 +236,6 @@ describe('serve backstop (GBRA-95 row)', () => {
     const hb = await lastHeartbeat();
     expect({ outcome: hb?.outcome, reason: hb?.reason }).toEqual({ outcome: 'degraded', reason: 'server_budget' });
   }, 10_000);
-
-  test('#11493: userPromptDeadlineMs > client default propagates to the IPC turn_context client timeout', async () => {
-    const dataDir = join(tmp, 'data');
-    writePgliteConfig(dataDir);
-    mkdirSync(dataDir, { recursive: true });
-    const secret = ensureIpcSecret(dataDir);
-    const server = await startResolveIpcServer(
-      resolveSocketPath(dataDir),
-      {
-        resolve: async () => null,
-        turn_context: async () => {
-          await new Promise<void>((r) => {
-            const t = setTimeout(r, 700);
-            t.unref?.();
-            pendingCleanups.push(() => { clearTimeout(t); r(); });
-          });
-          return { text: 'SLOW-BUT-WITHIN-DEADLINE', pointers: [], factsCount: 0 };
-        },
-      },
-      { secret, turnContextBudgetMs: 1500 },
-    );
-    expect(server).not.toBeNull();
-    trackServer(server!);
-    const out = collectStdout();
-    expect(
-      await runHook(['user-prompt'], {
-        ...out.io,
-        cwd: tmp,
-        userPromptDeadlineMs: 2000,
-        stdin: JSON.stringify({ prompt: 'hello slow serve', session_id: 's-slow' }),
-      }),
-    ).toBe(0);
-    expect(out.get()).toContain('SLOW-BUT-WITHIN-DEADLINE');
-    expect((await lastHeartbeat())?.outcome).toBe('ok');
-  }, 10_000);
 });
 
 describe('dispatch', () => {

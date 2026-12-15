@@ -99,4 +99,24 @@ describe('scripts/guard-self-test.sh', () => {
     });
     expect(good.status, good.stdout + good.stderr).toBe(0);
   });
+
+  test('a guard that reads stdin does not drain other queued cases in the same worker', () => {
+    const dir = repo({
+      'check-reads-stdin.sh': { script: '#!/usr/bin/env bash\ncat >/dev/null\n[ ! -e "$GBRAIN_GUARD_ROOT/BAD" ]\n', trees: { bad: true, good: false } },
+      'check-after.sh': { script: FLAGS_BAD, trees: { bad: true, good: false } },
+    });
+    const result = spawnSync('bash', ['scripts/guard-self-test.sh'], { cwd: dir, encoding: 'utf8', env: { ...process.env, GUARD_SELF_TEST_JOBS: '1' } });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain('2 guard(s) self-tested');
+  });
+
+  test('leading-zero GUARD_SELF_TEST_JOBS values fall back to default safely', () => {
+    const dir = repo({
+      'check-alpha.sh': { script: FLAGS_BAD, trees: { bad: true, good: false } },
+    });
+    for (const jobs of ['00', '08']) {
+      const result = spawnSync('bash', ['scripts/guard-self-test.sh'], { cwd: dir, encoding: 'utf8', env: { ...process.env, GUARD_SELF_TEST_JOBS: jobs } });
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+    }
+  });
 });

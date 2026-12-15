@@ -8,6 +8,7 @@
  * never a config key).
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { resetPgliteState } from '../helpers/reset-pglite.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
@@ -126,6 +127,23 @@ describe('egress gate', () => {
     await engine.executeRaw(`DELETE FROM sources WHERE id = 'owner-only-src'`);
     const afterDelete = await checkEgress(engine, cfg, 'typesafe:jev-1.13.0', STATE, [q('w', cand('notes/world')), q('p', cand('notes/private'))]);
     expect(afterDelete.refused).toEqual({ p: 'egress_private_denied' });
+  });
+
+  test('#11799: checkEgress hydrates an uncached engine schemaVersion and fails closed when config.version is unreadable', async () => {
+    await engine.setConfig('version', '351');
+    await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('oo-uncached', 'OO Uncached', jsonb_build_object('owner_only', true)) ON CONFLICT (id) DO UPDATE SET config = jsonb_build_object('owner_only', true)`);
+    const cfg = readDecideConfig(CONSENT);
+    const questions = [q('w', cand('notes/world')), q('p', cand('notes/private'))];
+    const uncachedValid = {
+      executeRaw: engine.executeRaw.bind(engine),
+      getConfig: engine.getConfig.bind(engine),
+    } as unknown as BrainEngine;
+    expect((await checkEgress(uncachedValid, cfg, 'typesafe:jev-1.13.0', STATE, questions)).refused).toEqual({ p: 'egress_private_denied' });
+    const uncachedBroken = {
+      executeRaw: engine.executeRaw.bind(engine),
+      getConfig: async () => { throw new Error('config unreadable'); },
+    } as unknown as BrainEngine;
+    expect((await checkEgress(uncachedBroken, cfg, 'typesafe:jev-1.13.0', STATE, questions)).refused).toEqual({ w: 'egress_private_denied', p: 'egress_private_denied' });
   });
 });
 

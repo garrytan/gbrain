@@ -908,10 +908,12 @@ function roundTrip(
       try { sock.destroy(); } catch { /* noop */ }
       resolve(v);
     };
+    const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 1;
     const sock = new net.Socket();
-    sock.setTimeout(timeoutMs);
+    sock.setTimeout(ms);
     sock.once('connect', () => {
-      sock.write(requestLine + '\n');
+      if (settled) return;
+      try { sock.write(requestLine + '\n'); } catch { finish(IPC_UNAVAILABLE); }
     });
     sock.on('data', (chunk) => {
       buf += chunk.toString('utf8');

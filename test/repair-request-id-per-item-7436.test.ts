@@ -55,11 +55,10 @@ async function markOnePage(count: number) {
               content: page(`${snapshot.page.compiled_truth.trim()} M{${it.cursor.id}}.`), request_id } });
             return true;
           } catch (err) {
-            if (it.cursor.id === 0) {
-              if ((err as { code?: unknown })?.code === 'write_pending') pendingObserved++;
-              releaseFirst.resolve();
-            }
+            if (it.cursor.id === 0 && (err as { code?: unknown })?.code === 'write_pending') pendingObserved++;
             throw err;
+          } finally {
+            if (it.cursor.id === 0) releaseFirst.resolve();
           }
         } };
       let held = true;

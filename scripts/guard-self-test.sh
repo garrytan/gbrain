@@ -38,13 +38,14 @@ if [ ! -f "$MANIFEST" ]; then
   exit 1
 fi
 
-run_guard() {
+spawn_guard() {
   local guard="$1" fixture_root="$2"
   case "$guard" in
-    *.mjs) GBRAIN_GUARD_ROOT="$fixture_root" node "scripts/$guard" "$fixture_root" >/dev/null 2>&1 ;;
-    *.ts)  GBRAIN_GUARD_ROOT="$fixture_root" bun "scripts/$guard" >/dev/null 2>&1 ;;
-    *)     GBRAIN_GUARD_ROOT="$fixture_root" bash "scripts/$guard" >/dev/null 2>&1 ;;
+    *.mjs) GBRAIN_GUARD_ROOT="$fixture_root" node "scripts/$guard" "$fixture_root" </dev/null >/dev/null 2>&1 & ;;
+    *.ts)  GBRAIN_GUARD_ROOT="$fixture_root" bun "scripts/$guard" </dev/null >/dev/null 2>&1 & ;;
+    *)     GBRAIN_GUARD_ROOT="$fixture_root" bash "scripts/$guard" </dev/null >/dev/null 2>&1 & ;;
   esac
+  cur_pid=$!
 }
 
 # Every (guard, fixture tree) pair is an independent job (each reads only its
@@ -54,9 +55,26 @@ run_guard() {
 # ~250 fork+exec calls on macOS while keeping bash 3.2 portability). Each pair
 # records its exit code; verdicts print in manifest order below.
 JOBS="${GUARD_SELF_TEST_JOBS:-4}"
-case "$JOBS" in ''|*[!0-9]*|0) JOBS=4 ;; esac
+case "$JOBS" in ''|*[!0-9]*|0*) JOBS=4 ;; esac
 OUT_DIR="$(mktemp -d)"
-trap 'rm -rf "$OUT_DIR"' EXIT
+worker_pids=()
+cleanup() {
+  local sig="${1:-}"
+  for pid in ${worker_pids[@]+"${worker_pids[@]}"}; do
+    kill "$pid" 2>/dev/null || true
+  done
+  for pid in ${worker_pids[@]+"${worker_pids[@]}"}; do
+    wait "$pid" 2>/dev/null || true
+  done
+  rm -rf "$OUT_DIR"
+  case "$sig" in
+    INT)  exit 130 ;;
+    TERM) exit 143 ;;
+  esac
+}
+trap 'cleanup' EXIT
+trap 'cleanup INT' INT
+trap 'cleanup TERM' TERM
 export OUT_DIR
 guards=()
 case_idx=0
@@ -72,15 +90,18 @@ while IFS=$'\t' read -r guard klass selftest _notes; do
     fi
   done
 done < "$MANIFEST"
-worker_pids=()
 slot=0
 while [ "$slot" -lt "$JOBS" ]; do
   qfile="$OUT_DIR/q.$slot"
   if [ -s "$qfile" ]; then
     (
+      cur_pid=""
+      trap '[ -n "$cur_pid" ] && kill "$cur_pid" 2>/dev/null || true; [ -n "$cur_pid" ] && wait "$cur_pid" 2>/dev/null || true; exit 143' INT TERM
       while IFS= read -r -d '' g && IFS= read -r -d '' t; do
         rc=0
-        run_guard "$g" "$t" || rc=$?
+        spawn_guard "$g" "$t"
+        wait "$cur_pid" || rc=$?
+        cur_pid=""
         echo "$rc" > "$OUT_DIR/$g.${t##*/}.rc"
       done < "$qfile"
     ) &
@@ -94,6 +115,7 @@ for pid in ${worker_pids[@]+"${worker_pids[@]}"}; do
     failures=$((failures + 1))
   fi
 done
+worker_pids=()
 
 # One guard's verdict from its recorded exit codes; prints its result line and returns its failure count.
 self_test_guard() {

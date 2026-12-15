@@ -245,7 +245,7 @@ setInterval(()=>{},1000);`);
       expect(alive(workerPid)).toBe(false);
     } finally {
       killProcessGroup(owner.pid!, 'SIGKILL');
-      if (workerPid) {
+      if (workerPid && alive(workerPid)) {
         killProcessGroup(workerPid, 'SIGKILL');
         try { process.kill(workerPid, 'SIGKILL'); } catch {}
       }
@@ -388,7 +388,7 @@ setInterval(()=>{},1000);`);
       const pidFile = join(root, 'supervisor.pid');
       const key = kind === 'supervisor' ? pidFile : 'default';
       writeFileSync(worker, `#!${process.execPath}
-import {existsSync,appendFileSync,renameSync,writeFileSync} from 'node:fs';
+import {existsSync,appendFileSync} from 'node:fs';
 import {writeWorkerProcessingStatus} from ${JSON.stringify(statusModule)};
 appendFileSync(${JSON.stringify(join(root, 'spawns'))}, 'spawn\\n');
 if (!existsSync(${JSON.stringify(join(root, 'repaired'))})) {
@@ -396,8 +396,7 @@ if (!existsSync(${JSON.stringify(join(root, 'repaired'))})) {
  process.exit(16);
 }
 writeWorkerProcessingStatus({state:'ready',worker_identity:{executable:'/fixture/gbrain',version:'1.0.0'}});
-writeFileSync(${JSON.stringify(join(root, 'handlers.tmp'))}, 'completed\\n');
-renameSync(${JSON.stringify(join(root, 'handlers.tmp'))}, ${JSON.stringify(join(root, 'handlers'))});
+appendFileSync(${JSON.stringify(join(root, 'handlers'))}, 'completed\\n');
 setInterval(()=>{}, 1000);
 process.on('SIGTERM',()=>process.exit(0));
 `, { mode: 0o755 });
@@ -453,7 +452,7 @@ ${kind === 'supervisor'
         await stop();
         launch();
         await until(() => readOwnerProcessingStatus(kind, key)?.processing_ready === true);
-        await until(() => existsSync(join(root, 'handlers')));
+        await until(() => existsSync(join(root, 'handlers')) && readFileSync(join(root, 'handlers'), 'utf8').includes('\n'));
         expect(readFileSync(join(root, 'handlers'), 'utf8').trim()).toBe('completed');
         await stop();
         expect(owner!.exitCode).toBe(0);

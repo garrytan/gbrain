@@ -84,7 +84,7 @@ async function retryCaptureOnDeadlock<T>(run: () => Promise<T>, attempt = 1): Pr
     return await run();
   } catch (error) {
     if ((error as { code?: unknown })?.code !== '40P01' || attempt >= CAPTURE_DEADLOCK_ATTEMPTS) throw error;
-    await new Promise((r) => setTimeout(r, 25 * attempt));
+    await new Promise((r) => setTimeout(r, 25 * attempt + Math.floor(Math.random() * 25)));
     return retryCaptureOnDeadlock(run, attempt + 1);
   }
 }
@@ -363,6 +363,7 @@ export async function installCaptureHooks(engine: BrainEngine, dir: string, o: {
     await retryCaptureOnDeadlock(() => engine.transaction(async (tx) => {
       await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
       await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
+      if (readCaptureManifest(dir)?.state !== 'installing') throw new CaptureUnavailable('capture install superseded');
       const foreign = await foreignTables(tx);
       if (foreign.length) throw new CaptureUnavailable(`a table named ${foreign.join(', ')} is here and is not the capture's own`);
       if (await foreignNamed(tx)) throw new CaptureUnavailable(`a trigger or function named like the capture's is here and is not the capture's own`);

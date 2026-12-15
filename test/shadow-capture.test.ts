@@ -23,6 +23,7 @@ import {
 } from '../src/shadow/capture.ts';
 import { captureDir, captureOffMarker, writePrivateJson } from '../src/shadow/capture-state.ts';
 import { acquireReplayLock } from '../src/shadow/capture-lock.ts';
+import { removeCaptureHooks } from '../src/shadow/capture-hooks.ts';
 import { decodeValue, encodeArgs } from '../src/shadow/codec.ts';
 import { configDir } from '../src/core/config.ts';
 
@@ -651,6 +652,53 @@ describe('purge and delete paths (guard)', () => {
     expect(named(/deleteReplayState\(/)).toEqual(['runShadowCaptureCommand', 'stop']);
     expect(named(/acquireReplayLock\(/)).toEqual(['deleteReplayState']);
     expect(fns.filter(f => f.file.startsWith('commands/') && /rmSync\([^)]*(brain\.dir|join\(cap)/.test(f.body)).map(f => f.name)).toEqual([]);
+  });
+});
+
+describe('#11827 capture-hooks deadlock retry', () => {
+  test('removeCaptureHooks retries 40P01 up to 4 attempts, sorts DROP TRIGGER sources-before-pages, and rethrows 55P03 immediately', async () => {
+    const dir = tmp();
+    const dropped: string[] = [];
+    let attempts = 0;
+    const makeTx = () => ({
+      executeRaw: async (sql: string) => {
+        if (sql.includes('pg_trigger')) return [{ rel: 'pages', name: 't_p' }, { rel: 'sources', name: 't_s' }];
+        if (sql.includes('current_schema() AS s')) return [{ s: 'public' }];
+        if (sql.startsWith('DROP TRIGGER')) { dropped.push(sql); return []; }
+        return [];
+      },
+    });
+    const recovering = {
+      transaction: async (fn: (tx: unknown) => Promise<unknown>) => {
+        attempts++;
+        if (attempts < 2) throw Object.assign(new Error('deadlock detected'), { code: '40P01' });
+        return fn(makeTx());
+      },
+    } as unknown as BrainEngine;
+    expect(await removeCaptureHooks(recovering, dir)).toBe(2);
+    expect(attempts).toBe(2);
+    expect(dropped[0]).toContain('"sources"');
+    expect(dropped[1]).toContain('"pages"');
+
+    let exhaustedAttempts = 0;
+    const alwaysDeadlock = {
+      transaction: async () => {
+        exhaustedAttempts++;
+        throw Object.assign(new Error('deadlock detected'), { code: '40P01' });
+      },
+    } as unknown as BrainEngine;
+    await expect(removeCaptureHooks(alwaysDeadlock, dir)).rejects.toThrow('deadlock detected');
+    expect(exhaustedAttempts).toBe(4);
+
+    let lockTimeoutAttempts = 0;
+    const lockTimeout = {
+      transaction: async () => {
+        lockTimeoutAttempts++;
+        throw Object.assign(new Error('lock timeout'), { code: '55P03' });
+      },
+    } as unknown as BrainEngine;
+    await expect(removeCaptureHooks(lockTimeout, dir)).rejects.toThrow('lock timeout');
+    expect(lockTimeoutAttempts).toBe(1);
   });
 });
 

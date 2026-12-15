@@ -118,6 +118,7 @@ d('decide store (live Postgres)', () => {
     } finally {
       await engine.executeRaw(`DELETE FROM pages WHERE source_id = 'decide-oo' OR slug IN ('decide/world-oo', 'decide/private-oo')`);
       await engine.executeRaw(`DELETE FROM sources WHERE id = 'decide-oo'`);
+      await engine.executeRaw(`DO $reset_oo$ BEGIN IF pg_catalog.to_regclass('public.owner_only_marks') IS NOT NULL THEN TRUNCATE public.owner_only_marks; COMMENT ON TABLE public.owner_only_marks IS NULL; END IF; END $reset_oo$`);
     }
   });
 
