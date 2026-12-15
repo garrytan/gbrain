@@ -268,6 +268,75 @@ describe('shards', () => {
       expect(its).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     }
   });
+
+  test('mixed addon and non-addon slow files preserve addon isolation and forward chunk-splitting options', () => {
+    const shards = planShards(
+      [
+        { file: 'test/addon-slow.test.ts', perIterationMs: 60_000, addon: true },
+        { file: 'test/regular-slow.test.ts', perIterationMs: 60_000, addon: false },
+      ],
+      10,
+      12 * 60_000,
+      1,
+      { maxIterationsPerChunk: 3, minSplitFileMs: 3 * 60_000 },
+    );
+    expect(shards).toHaveLength(8);
+    for (const shard of shards) {
+      const filesOnShard = new Set(shard.items.map(i => i.file));
+      expect(filesOnShard.size).toBe(1);
+      expect(shard.items.every(i => i.count <= 3)).toBe(true);
+    }
+    for (const file of ['test/addon-slow.test.ts', 'test/regular-slow.test.ts']) {
+      const its = shards.flatMap(s => s.items).filter(i => i.file === file).flatMap(i => Array.from({ length: i.count }, (_, k) => i.first + k)).sort((a, b) => a - b);
+      expect(its).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    }
+  });
+
+  test('PlanShardsOptions sanitizes invalid/fractional caps and respects exact minSplitFileMs boundary including setupMs', () => {
+    for (const invalidCap of [0, -2, Number.NaN, Number.POSITIVE_INFINITY, 0.5]) {
+      const shards = planShards([{ file: 'test/slow.test.ts', perIterationMs: 50_000 }], 10, 12 * 60_000, 1, {
+        maxIterationsPerChunk: invalidCap,
+        minSplitFileMs: 3 * 60_000,
+      });
+      expect(shards).toHaveLength(1);
+      expect(shards[0]!.items[0]!.count).toBe(10);
+    }
+
+    const floored = planShards([{ file: 'test/slow.test.ts', perIterationMs: 50_000 }], 10, 12 * 60_000, 1, {
+      maxIterationsPerChunk: 2.9,
+      minSplitFileMs: 3 * 60_000,
+    });
+    expect(floored).toHaveLength(5);
+    expect(floored.every(s => s.items[0]!.count === 2)).toBe(true);
+
+    // fullEstimateMs = setupMs (100_000) + 10 * (5_000 + 3_000) = 180_000; one ms less stays unsplit.
+    const below = planShards([{ file: 'test/border.test.ts', perIterationMs: 4_999, setupMs: 100_000 }], 10, 12 * 60_000, 1, {
+      maxIterationsPerChunk: 3,
+      minSplitFileMs: 180_000,
+    });
+    expect(below).toHaveLength(1);
+    const atBoundary = planShards([{ file: 'test/border.test.ts', perIterationMs: 5_000, setupMs: 100_000 }], 10, 12 * 60_000, 1, {
+      maxIterationsPerChunk: 3,
+      minSplitFileMs: 180_000,
+    });
+    expect(atBoundary).toHaveLength(4);
+    expect(atBoundary.every(s => s.items[0]!.count <= 3)).toBe(true);
+  });
+
+  test('an irreducible single-item over-budget shard does not force other split slow files onto individual shards', () => {
+    const files = [
+      { file: 'test/giant.slow.test.ts', perIterationMs: 13 * 60_000 },
+      ...Array.from({ length: 50 }, (_, i) => ({ file: `test/slow-${i}.test.ts`, perIterationMs: 30_000 })),
+    ];
+    const shards = planShards(files, 10, 12 * 60_000, 1, {
+      maxIterationsPerChunk: 3,
+      minSplitFileMs: 3 * 60_000,
+    });
+    // Without the single-item guard, 10 giant items + 50*4 slow chunks would explode to 210 shards.
+    expect(shards.length).toBeLessThanOrEqual(45);
+    expect(shards.every(s => s.estimateMs <= 12 * 60_000 || s.items.length === 1)).toBe(true);
+    expect(shards.flatMap(s => s.items).reduce((n, i) => n + i.count, 0)).toBe(510);
+  });
 });
 
 

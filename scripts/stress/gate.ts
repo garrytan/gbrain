@@ -125,6 +125,7 @@ export function planGate(root: string, input: GatePlanInput, weights = loadWeigh
   }
   files = withWrappers(root, files);
   const { stress, notStressed } = classify(root, files, weights, GATE_UNMEASURED_QUANTILE);
+  let budgetMs = GATE_SHARD_BUDGET_MS;
   let shards = planShards(stress, DEFAULT_ITERATIONS, GATE_SHARD_BUDGET_MS);
   if (shards.length <= GATE_MAX_SHARDS) {
     const split = planShards(stress, DEFAULT_ITERATIONS, GATE_SHARD_BUDGET_MS, 1, {
@@ -133,13 +134,14 @@ export function planGate(root: string, input: GatePlanInput, weights = loadWeigh
     });
     if (split.length <= GATE_MAX_SHARDS) shards = split;
   } else {
+    budgetMs = GATE_FALLBACK_SHARD_BUDGET_MS;
     shards = planShards(stress, DEFAULT_ITERATIONS, GATE_FALLBACK_SHARD_BUDGET_MS);
   }
   if (shards.length > GATE_MAX_SHARDS) return { error: `the plan needs ${shards.length} shards of up to ${GATE_FALLBACK_SHARD_BUDGET_MS / 60_000} minutes, past GitHub's ${GATE_MAX_SHARDS}-job matrix limit. Next: split the PR so each part plans ${GATE_MAX_SHARDS} shards or fewer; this head's stress check stays red until then`,
     why: `GitHub refuses a matrix over ${GATE_MAX_SHARDS} jobs, and stressing only part of the changed files would let the rest land untested` };
   return {
     ...emptyPlan('gate', stress.length ? `${stress.length} file(s) × ${DEFAULT_ITERATIONS} iterations` : 'no changed test files to stress'),
-    run: stress.length > 0, diagnostic, base, head, helpers, notStressed, shards,
+    run: stress.length > 0, diagnostic, base, head, helpers, notStressed, shards, budgetMs,
     files: stress.map(({ file, profile }) => ({ file, profile, iterations: DEFAULT_ITERATIONS, estimateMs: estimateOf(shards, file) })),
     estimateMs: shards.reduce((s, x) => s + x.estimateMs, 0),
   };

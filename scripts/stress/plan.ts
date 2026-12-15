@@ -336,7 +336,7 @@ export function planShards(
       shards[targetIdx]!.estimateMs += item.estimateMs;
       if (checkFile) shardFiles[targetIdx]!.add(item.file);
     }
-    if (shards.every(s => s.estimateMs <= budgetMs) || n >= items.length) {
+    if (shards.every(s => s.estimateMs <= budgetMs || s.items.length === 1) || n >= items.length) {
       return shards.filter(s => s.items.length).map((s, index) => ({ ...s, index: index + 1 }));
     }
   }

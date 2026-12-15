@@ -551,6 +551,21 @@ describe('gate parallel chunk splitting', () => {
     expect(maxEst - minEst).toBeLessThan(3 * 60_000);
     expect(plan.shards.flatMap(s => s.items).reduce((n, i) => n + i.count, 0)).toBe(200);
   });
+
+  test('falls back from split 12m to unsplit 12m when splitting crosses GATE_MAX_SHARDS but unsplit 12m fits', () => {
+    const { root, base } = repo({ 'test/base.test.ts': "test('b', () => {});\n" });
+    const files = Array.from({ length: 86 }, (_, i) => `test/f${String(i).padStart(3, '0')}.test.ts`);
+    const head = commit(root, Object.fromEntries(files.map(f => [f, "test('f', () => {});\n"])));
+    // 86 files × 130_000 ms/iter: split 12m needs 258 shards (> 256), while unsplit 12m fits in 172 shards <= 256.
+    const unit = new Map(files.map(f => [f, 130_000] as [string, number]));
+    const plan = isPlan(planGate(root, { event: 'pull_request', baseSha: base, headSha: head }, { ...weights(), unit }));
+    expect(plan.budgetMs).toBe(12 * 60_000);
+    expect(plan.shards.length).toBeLessThanOrEqual(GATE_MAX_SHARDS);
+    // gstack-timing-ok: a planned estimate from the weights map, not elapsed time
+    expect(plan.shards.every(s => s.estimateMs <= 12 * 60_000)).toBe(true);
+    expect(plan.shards.flatMap(s => s.items).reduce((n, i) => n + i.count, 0)).toBe(860);
+  });
+
 });
 
 describe('docs anchors', () => {
