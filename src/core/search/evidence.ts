@@ -47,6 +47,7 @@ import { withReadableCandidates, type ReadableCandidate } from './keyword-rescor
 import type { SearchResult } from '../types.ts';
 import { applySnippetCap } from './snippet-cap.ts';
 import type { DeliveredEvidence, DeliveryMeta } from './evidence-delivery.ts';
+import type { HiddenCitationRedactor } from './evidence-redaction.ts';
 import { readsAsRemote } from '../access/read-audience.ts';
 
 export type Evidence =
@@ -316,6 +317,20 @@ export function stampEvidence(results: SearchResult[], opts: EvidenceOpts = {}):
     r.evidence = e;
     r.create_safety = createSafetyFor(opts.keywordMode ? classifyEvidence(r, { ...opts, keywordMode: false }) : e);
   }
+}
+
+/**
+ * The view evidence delivery cuts each page to before it plans or pays for a block (DeliverOptions.redactor): the
+ * page's canonical visible body and each chunk's text against it, as withoutHiddenCitationHits judges a delivered row.
+ * Undefined for a trusted local caller, who reads every citation.
+ */
+export function hiddenCitationRedactor(ctx: OperationContext): HiddenCitationRedactor | undefined {
+  if (!readsAsRemote(ctx)) return undefined;
+  const quote = import('../ops/timeline-quote.ts');
+  return {
+    canon: async (sourceId, truth, timeline) => (await quote).visibleCanon(ctx, sourceId, truth, timeline),
+    chunk: async (sourceId, text, canon) => (await quote).visibleChunkTextFor(ctx, sourceId, text, canon),
+  };
 }
 
 export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record<string, unknown> | undefined, rows: SearchResult[], confirmedCites?: ConfirmedSegmentCites): Promise<SearchResult[]> {

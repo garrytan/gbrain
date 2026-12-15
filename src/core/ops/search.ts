@@ -27,10 +27,11 @@ import { compileAliasOrWebsearchQuery, filterExcludedRows, type ParsedQueryOpera
 import { emitQueryOperatorNotices, parseAndValidateQueryOperators, refuseCjkKeywordExclusions, safeOperatorsMeta } from '../search/operator-errors.ts';
 import { expandQuery } from '../search/expansion.ts';
 import { dedupResults } from '../search/dedup.ts';
-import { capWeakKeywordDeliveredSnippets, dropWeakKeywordTailRows, isWeakKeywordLowScore, markKeywordHits, trimWeakKeywordNoise, WEAK_KEYWORD_SNIPPET_CHARS, withoutHiddenCitationHits } from '../search/evidence.ts';
+import { capWeakKeywordDeliveredSnippets, dropWeakKeywordTailRows, isWeakKeywordLowScore, markKeywordHits, trimWeakKeywordNoise, WEAK_KEYWORD_SNIPPET_CHARS, withoutHiddenCitationHits, hiddenCitationRedactor } from '../search/evidence.ts';
 import { captureEvalCandidate, isEvalCaptureEnabled, isEvalScrubEnabled } from '../eval-capture.ts';
 import type { DegradedStageEntry, HybridSearchMeta, SearchResult } from '../types.ts';
 import { visibleOpHits, carryDeliveredRetrieval, withoutKeywordCandidateMarker, visibleKeywordFor, type ConfirmedSegmentCites } from './search-citation.ts';
+import { filterRemoteEvidence, recountDeliveryAfterSafetyFilter, remoteEvidenceInput } from './recall-citation.ts';
 import { bumpLastRetrievedAt } from '../last-retrieved.ts';
 import { applySnippetCap, DEFAULT_AGENT_SNIPPET_CHARS, resultChunkCap } from '../search/snippet-cap.ts';
 import { fenceTranscriptRows, loadOperatorMeetings, neutralizeTranscriptRows, quoteFacts, quoteLabel, type OperatorMeetingSet } from '../search/transcript-quote.ts';
@@ -229,7 +230,7 @@ async function withEvidence(ctx: OperationContext, p: Record<string, unknown>, r
   const { plan: applied, longPages } = await selectLongPages(ctx.engine, plan, results, deliveryScope);
   if (!applied) return { rows: results };
   const q = operators ? operators.cleanQuery : (typeof p.query === 'string' ? p.query : undefined);
-  const d = await deliverEvidence(ctx.engine, results, applied, deliveryScope, { liveHits: meta?.cache?.status !== 'hit', ...(longPages ? { longPages } : {}), ...(q ? { query: q } : {}) });
+  const d = await deliverEvidence(ctx.engine, results, applied, deliveryScope, { liveHits: meta?.cache?.status !== 'hit', ...(longPages ? { longPages } : {}), ...(q ? { query: q } : {}), redactor: hiddenCitationRedactor(ctx) });
   // When keepEnumerated is true (match:"keyword"), dropping an excluded expanded row here causes
   // keepEnumeratedRows() to preserve the enumerated hit with chunk_text='' and evidence_omitted:true.
   const rows = operators?.hasExclusions ? filterExcludedRows(d.results, operators) : d.results; carryDeliveredRetrieval(rows, results);
@@ -246,12 +247,12 @@ async function evidenceOutput(ctx: OperationContext, p: Record<string, unknown>,
     const hits = await visibleOpHits(ctx, citationParams, results, scope, meta, operators);
     const ev = delivered ?? await timings.part('response', 'evidence', () => withEvidence(ctx, p, hits, plan, scope, meta, operators, citationParams));
     const trusted = await timings.part('response', 'trust', () => stampPageTrust(ctx.engine, keepEnumerated ? keepEnumeratedRows(hits, ev.rows) : ev.rows, scope.minTrust, pageTrust, worldOnlyFacts(ctx.remote)));
-    // Hidden rows leave before the weak-keyword tail cap counts rows, so a hidden hit never pushes a visible one out.
+    // Hidden rows leave before the weak-keyword tail cap counts rows, so a hidden hit never pushes a visible one out; the delivery counts follow the rows kept.
     const visible = await visibleOpHits(ctx, citationParams, trusted, scope, meta, operators);
-    const evDelivery = ev.evidence?.delivery;
+    const evDelivery = recountDeliveryAfterSafetyFilter(ev.evidence?.delivery, trusted, visible);
     const rows = dropWeakKeywordTailRows(visible, { explicitKeywordMatch: p.match === 'keyword', offset: typeof p.offset === 'number' ? p.offset : 0, delivery: evDelivery, countTokens: evDelivery ? (t => countEvidenceTokens(t, evDelivery.tokenizer)) : undefined });
     const responseMeta = await timings.part('response', 'meta', async () => buildMeta(rows, await own));
-    return searchOutput(ctx, p, rows, responseMeta, snippetCap, timings, ev.evidence, await own);
+    return searchOutput(ctx, p, rows, responseMeta, snippetCap, timings, ev.evidence && evDelivery ? { ...ev.evidence, delivery: evDelivery } : ev.evidence, await own);
   });
 }
 
@@ -1355,9 +1356,9 @@ const assemble_evidence: Operation = {
       detail: p.detail as 'low' | 'medium' | 'high' | undefined,
       caller: { remote: ctx.remote !== false, ...scope, excludePrivate },
       confirmedCites,
+      ...remoteEvidenceInput(ctx),
     });
-    // Every delivered window answers through the same hidden-citation filter as the search rows.
-    if (readsAsRemote(ctx)) out.results = await withoutHiddenCitationHits(ctx, undefined, out.results, confirmedCites);
+    await filterRemoteEvidence(ctx, out, confirmedCites);
     return ctx.remote !== false ? out : { ...out, results: await stampPageTrust(ctx.engine, out.results, scope.minTrust) };
   },
 };

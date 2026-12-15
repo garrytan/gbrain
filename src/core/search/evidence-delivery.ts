@@ -24,6 +24,7 @@ import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { PageReadScope, SearchResult } from '../types.ts';
 import type { ChunkWindowPage, ChunkWindowRequest } from './chunk-windows.ts';
+import { redactPageText, type HiddenCitationRedactor } from './evidence-redaction.ts';
 import { estimateTokens as cl100kTokens, cl100kAvailable } from '../chunkers/token-estimate.ts';
 import { estimateTokens as heuristicTokens } from './token-budget.ts';
 import { atomicRedactionSplit, redactRetrievalOutput } from './output-redaction.ts';
@@ -1186,6 +1187,12 @@ export interface DeliverOptions {
   query?: string;
   /** Filled with each confirmed segmented window read's citation sources, for the request's hidden-citation filter. */
   confirmedCites?: ConfirmedSegmentCites;
+  /**
+   * A remote reader's view of page text (search/evidence.ts hiddenCitationRedactor). Each fetched page that is not
+   * segmented is cut to that view before any block is planned or paid for, so neither the delivered text nor the budget
+   * spent on it, nor the delivery's token counts, depend on citation text the reader cannot read.
+   */
+  redactor?: HiddenCitationRedactor;
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
@@ -1246,6 +1253,7 @@ export async function deliverEvidence(
   // section fallback to window) needs just the hit chunks themselves. Long
   // pages (F2) are read in their own bounded call under the long-page
   // deadline, so they can neither slow nor fail the conversation fetch.
+  const redactedPages = new Set<number>();
   const fetchPages = async (want: Group[], timeoutMs: number): Promise<Map<number, ChunkWindowPage> | string> => {
     const requests: ChunkWindowRequest[] = [];
     want.forEach((g, rank) => {
@@ -1266,7 +1274,11 @@ export async function deliverEvidence(
           chunkSources: scope.detail === 'low' ? ['compiled_truth'] : ['compiled_truth', 'timeline'],
           maxRows: Math.min(MAX_ROWS, requests.reduce((n, r) => n + (r.to_index - r.from_index + 1), 0)),
         });
-        for (const p of rows) if (!p.segmented) p.fenceOverlay = await loadFenceChunkOverlay(engine, { sourceId: p.source_id, slug: p.slug, compiled_truth: p.compiled_truth, timeline: p.timeline }, { hideHeld: worldOnlyFacts(scope.requireSafeChunks) });
+        for (const p of rows) {
+          if (p.segmented) continue;
+          if (opts.redactor && await redactPageText(p, opts.redactor)) redactedPages.add(p.page_id);
+          p.fenceOverlay = await loadFenceChunkOverlay(engine, { sourceId: p.source_id, slug: p.slug, compiled_truth: p.compiled_truth, timeline: p.timeline }, { hideHeld: worldOnlyFacts(scope.requireSafeChunks) });
+        }
         return rows;
       };
       const rows = await withTimeout(read(), timeoutMs);
@@ -1377,6 +1389,11 @@ export async function deliverEvidence(
       ...(b.fallbackReason && (b.unit === 'chunk' || b.fallbackReason === PAGE_OVER_INLINE_BYTES) ? { fallback_reason: b.fallbackReason } : {}),
       ...(b.reason ? { reason: b.reason } : {}),
     };
+    // A redacted page's lines no longer match the stored page: none of its line ranges travel.
+    if (redactedPages.has(b.hit.page_id)) {
+      const { line_start: _ls, line_end: _le, ...hit } = b.hit;
+      return { ...hit, title: b.title, chunk_text: text, delivered };
+    }
     return { ...b.hit, title: b.title, chunk_text: text, ...(out.lines ? attachDeliveredLineMeta(delivered, out.lines) : {}), delivered };
   });
 
@@ -1641,6 +1658,10 @@ export interface AssembleEvidenceInput {
   query?: string;
   /** Library only: filled with the citation sources each confirmed segmented window read recorded (DeliverOptions). */
   confirmedCites?: ConfirmedSegmentCites;
+  /** Library only: a remote reader's view of page text, applied before packing (DeliverOptions.redactor). */
+  redactor?: HiddenCitationRedactor;
+  /** Library only: the resolved hits cut to a remote reader's view before delivery reads or pays for their text. */
+  redactHits?: (rows: SearchResult[]) => Promise<SearchResult[]>;
 }
 
 export interface AssembleEvidenceOutput {
@@ -1724,14 +1745,15 @@ export async function assembleEvidenceForHits(engine: BrainEngine, input: Assemb
     op: 'assemble_evidence',
     autoPacking: input.auto_packing,
   });
-  const { rows, unresolved } = await resolveFrozenHits(engine, input.hits, scope), own = await loadOperatorMeetings(engine, rows); // GST-4961
+  const resolved = await resolveFrozenHits(engine, input.hits, scope), unresolved = resolved.unresolved;
+  const rows = input.redactHits ? await input.redactHits(resolved.rows) : resolved.rows, own = await loadOperatorMeetings(engine, rows); // GST-4961
   // GST-687: a remote reader's rows carry their page trust before the fence and the budget read it (quoteLabel's tier arm).
   const trusted = <R extends SearchResult>(results: R[]) => (remote ? stampPageTrust(engine, results, input.caller?.minTrust, undefined, worldOnlyFacts(remote)) : Promise.resolve(results));
   if (!plan) {
     const out = redactRetrievalOutput(neutralizeTranscriptRows(await trusted(rows), false, own), {});
     return { results: fenceTranscriptRows(out.results, undefined, remote, own), delivery: null, unresolved };
   }
-  const d = await deliverEvidence(engine, rows, plan, scope, { liveHits: true, ...(input.query ? { query: input.query } : {}), ...(input.confirmedCites ? { confirmedCites: input.confirmedCites } : {}) });
+  const d = await deliverEvidence(engine, rows, plan, scope, { liveHits: true, ...(input.query ? { query: input.query } : {}), ...(input.confirmedCites ? { confirmedCites: input.confirmedCites } : {}), ...(input.redactor ? { redactor: input.redactor } : {}) });
   const out = redactRetrievalOutput(neutralizeTranscriptRows(await trusted(d.results), d.delivery.date_header === true, own), d.delivery);
   return { results: fenceTranscriptRows(capEvidenceToBudget(out.results, out.meta, true, remote, own), { count: text => countEvidenceTokens(text, out.meta.tokenizer), delivery: out.meta }, remote, own), delivery: out.meta, unresolved };
 }

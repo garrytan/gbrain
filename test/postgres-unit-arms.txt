@@ -579,6 +579,7 @@ test/hidden-citation-chunk-paging.test.ts
 test/hidden-citation-cite-existence.test.ts
 test/hidden-citation-cjk-timeout.test.ts
 test/hidden-citation-crlf-fence.test.ts
+test/hidden-citation-delivery-budget.test.ts
 test/hidden-citation-delivery-decorations.test.ts
 test/hidden-citation-entity-timeline.test.ts
 test/hidden-citation-evidence-wrapper.serial.test.ts
