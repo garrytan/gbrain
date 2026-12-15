@@ -875,7 +875,10 @@ fn search_reads_supersede_probe_and_slugs() {
         )
         .unwrap();
     assert_eq!(strings(&edges_open, "by_slug"), vec!["canon-a", "canon-z"]);
-    assert_eq!(strings(&edges_open, "link_source"), vec!["manual", "manual"]);
+    assert_eq!(
+        strings(&edges_open, "link_source"),
+        vec!["manual", "manual"]
+    );
 
     let before_epoch_scope: GraphScope = serde_json::from_value(json!({
         "scoped": true,

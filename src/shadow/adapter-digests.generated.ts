@@ -319,7 +319,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/takes-reads.ts", "33c9b173712883099834cfc94c1537efa191cb3a6a4a0d7333408a1227ea10b7"],
 
-  ["store-members/takes.ts", "908635c55a4703c783f9323ade2e1c5213c04933fbfbf90ed90e11dc12f5dc2a"],
+  ["store-members/takes.ts", "cf700110df5814967cff3f77025d3dcde8457e959ba3dc6148f254caa7474b41"],
 
   ["store-members/telemetry.ts", "dd65c8a64cb2c5a00bf380dfb9a8998eaa3fdd23da701d9fcfd08e6cc31fbb29"],
 
@@ -347,7 +347,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/twin-merge.ts", "f2d02c159e5bd9262af86bdc7e0394c8c7caba5dab264928effb7b3274c3b211"],
 
-  ["store-members/vectors.ts", "f764b8eb9e8cff5847b185b993333be696ccfbab81e50092ce9da1c93e78b960"],
+  ["store-members/vectors.ts", "f7586f8d534b5ffcc4c50c7213a5eeafdb8bff02c2058e56210747ec4fc8f8e5"],
 
   ["store-members/versions.ts", "d82caa8b72d175a155aecdec3553246d0b77ce9ef96c1440cd19b8bbece81eeb"],
 

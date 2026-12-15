@@ -43,7 +43,6 @@ use crate::error::{
 use crate::facts::{OwnerOnlyCache, PrivacyPolicy, page_hidden};
 use crate::generations::needs_rederive::page_marked;
 use crate::keys;
-use crate::keyword::{DateBound, DateWindow};
 use crate::kv::{KvRead, KvWrite, collect_prefix, scan_prefix};
 use crate::links::{LinkBatchInput, LinkRecord, delete_link, in_links, out_links, put_link};
 use crate::pages::{
@@ -119,6 +118,32 @@ pub(crate) fn remove_source_rows(tx: &mut dyn KvWrite, source_id: &str) -> Resul
 // Options
 // ---------------------------------------------------------------------------------------------
 
+/// UTC microsecond upper bound for `beforeDate` / `beforeDateInclusive` on graph reads.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GraphDateBound {
+    /// UTC microseconds, as decimal text (N-API passes large numbers as doubles).
+    pub micros: String,
+    #[serde(default)]
+    pub inclusive: bool,
+}
+
+impl GraphDateBound {
+    fn admits(&self, dated_us: i64) -> Result<bool> {
+        let micros = self.micros.trim().parse::<i64>().map_err(|_| {
+            StoreError::invalid(format!(
+                "beforeDate: not a microsecond count: {:?}",
+                self.micros
+            ))
+        })?;
+        Ok(if self.inclusive {
+            dated_us <= micros
+        } else {
+            dated_us < micros
+        })
+    }
+}
+
 /// A `{ sourceId?, sourceIds? }` scope plus whether a read policy applies at all. `scoped` is
 /// `hasReadPolicy(opts)` for relationalFanout and `opts !== undefined` for getBacklinkCounts and
 /// getAdjacencyBoosts; relationalChainHop always applies the policy.
@@ -135,7 +160,7 @@ pub struct GraphScope {
     /// `suppressFlagged`: drop a page `activationSuppressedSql('pages')` flags.
     pub suppress_flagged: bool,
     /// `beforeDate` / `beforeDateInclusive`: hide pages dated past the cutoff.
-    pub before_date: Option<DateBound>,
+    pub before_date: Option<GraphDateBound>,
     /// `requiresSafeChunks`: require superseding pages to sit at or above the safe-chunk fence.
     pub require_safe_chunks: bool,
 }
@@ -371,8 +396,8 @@ impl<'a> Pages<'a> {
         if !scope.trust()?.admits(self.read, "pages", page.id, tier)? {
             return Ok(false);
         }
-        if scope.before_date.is_some()
-            && !DateWindow::parse(None, scope.before_date.as_ref())?.admits(page)
+        if let Some(bound) = scope.before_date.as_ref()
+            && !bound.admits(page.effective_date_us.unwrap_or(page.updated_at_us))?
         {
             return Ok(false);
         }
@@ -1458,21 +1483,22 @@ impl Store {
                 if scope.require_safe_chunks && !sealed_safe(&from) {
                     continue;
                 }
-                rows.entry((to.id, from.slug.clone(), from.id)).or_insert_with(|| {
-                    json!({
-                        "to_page_id": to.id,
-                        "from_page_id": from.id,
-                        "by_slug": from.slug,
-                        "source_id": from.source_id,
-                        "link_source": link.link_source,
-                        "origin_page_id": link.origin_page_id,
-                        "effective_date": from.effective_date_us.map(iso),
-                        "updated_at": iso(from.updated_at_us),
-                        "created_at": iso(from.created_at_us),
-                        "from_trust_tier": from.trust_tier,
-                        "to_trust_tier": to.trust_tier,
-                    })
-                });
+                rows.entry((to.id, from.slug.clone(), from.id))
+                    .or_insert_with(|| {
+                        json!({
+                            "to_page_id": to.id,
+                            "from_page_id": from.id,
+                            "by_slug": from.slug,
+                            "source_id": from.source_id,
+                            "link_source": link.link_source,
+                            "origin_page_id": link.origin_page_id,
+                            "effective_date": from.effective_date_us.map(iso),
+                            "updated_at": iso(from.updated_at_us),
+                            "created_at": iso(from.created_at_us),
+                            "from_trust_tier": from.trust_tier,
+                            "to_trust_tier": to.trust_tier,
+                        })
+                    });
             }
         }
         Ok(rows.into_values().collect())

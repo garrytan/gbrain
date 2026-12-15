@@ -986,7 +986,7 @@ mod tests {
         let store = store();
         let ids = code(&store, "dated", &[("x", "function", "x")], true);
         let hit = FrozenHit {
-            source_id: DEFAULT_SOURCE.into(),
+            source_id: "default".into(),
             slug: "dated".into(),
             chunk_id: ids[0] as i64,
             ord: 0,
