@@ -4,6 +4,8 @@ import { asciiLower, edgeTrimSql } from '../edge-whitespace.ts';
 import { frontmatterBodyOffset, parseMarkdownHead } from '../markdown.ts';
 import { hasReaders, NOBODY, normalizeReaders } from '../access/principals.ts';
 import { PRIVACY_ALIASES, privacyAliasSql, type Visibility } from '../search/private-visibility.ts';
+import { labelGuardTier } from '../trust/page-write.ts';
+import { storedTrustTier, type WriteTrust } from '../trust/tier.ts';
 import { DERIVED_RETIRED_BY } from './derived-retirement-hold.ts';
 
 /**
@@ -42,7 +44,7 @@ function hasPrivateAliasValue(fm: Record<string, unknown>): boolean {
 }
 
 function hasPinnedQuestion(fm: Record<string, unknown>): boolean {
-  return hasOwn(fm, 'pinned_question');
+  return fm.pinned_question != null;
 }
 
 function hasDerivedFrom(fm: Record<string, unknown>): boolean {
@@ -109,7 +111,7 @@ export function hasExtractorAtomMarker(frontmatter: unknown): boolean {
 }
 
 /** True when an atom carries restricted ACL, declared lineage, or editorial/locator metadata typical of owner-curated atoms. */
-export function hasCuratedAtomMarkers(frontmatter: unknown): boolean {
+function hasCuratedAtomMarkers(frontmatter: unknown): boolean {
   const fm = asRecord(frontmatter);
   return hasReaders(fm)
     || hasPinnedQuestion(fm)
@@ -135,7 +137,7 @@ function curatedMarkersAbsentSql(alias: string): string {
     .map(key => `NULLIF(${edgeTrimSql(`COALESCE(${alias}.frontmatter->>'${key}', '')`)}, '') IS NULL`)
     .join(' AND ');
   return `NOT (${alias}.frontmatter ? 'readable_by')
-    AND NOT (${alias}.frontmatter ? 'pinned_question')
+    AND (${alias}.frontmatter->'pinned_question' IS NULL OR jsonb_typeof(${alias}.frontmatter->'pinned_question') = 'null')
     AND NOT (${alias}.frontmatter ? 'derived_from')
     AND ${editorialAbsent}
     AND NOT ${privacyAliasSql(alias)}`;
@@ -170,11 +172,39 @@ export function isPreservableExistingAtom(
  * editorial/locator metadata (`speaker`, `source_anchor`, `source_sha256`) from `existing`.
  * Returns true when at least one field was tightened or restored.
  */
-export function preserveAtomFrontmatter(incoming: Record<string, unknown>, existing: unknown): boolean {
+const DERIVED_ATOM_TRUST: WriteTrust = { tier: 'agent_written', origin: null };
+
+/**
+ * True when an existing private atom carries a database-backed privacy label guard (e.g. from
+ * `gbrain repair visibility`, an owner-curated `trust_tier`, or a prior `lower_page` proposal)
+ * above the derived extractor tier (`agent_written`). Fast-paths without DB reads unless the
+ * atom is labelled `visibility: private` and lacks frontmatter-only privacy markers.
+ */
+export async function isOwnerPrivacyGuardedAtom(
+  engine: BrainEngine,
+  sourceId: string,
+  page: { id: number; slug: string; frontmatter?: Record<string, unknown> | null } | null | undefined,
+): Promise<boolean> {
+  if (!page) return false;
+  const fm = asRecord(page.frontmatter);
+  const vis = typeof fm.visibility === 'string' ? asciiLower(fm.visibility.trim()) : '';
+  if (vis !== 'private' || hasExplicitAtomPrivacyRestriction(fm)) return false;
+  const rawStored = await engine.readStoredPageTier(sourceId, page.slug);
+  if (!rawStored) return false;
+  const tier = await labelGuardTier(engine, DERIVED_ATOM_TRUST, page, storedTrustTier(rawStored));
+  return tier !== null;
+}
+
+export function preserveAtomFrontmatter(
+  incoming: Record<string, unknown>,
+  existing: unknown,
+  opts: { guardedPrivate?: boolean } = {},
+): boolean {
   const prev = asRecord(existing);
   let changed = false;
+  const prevVis = typeof prev.visibility === 'string' ? asciiLower(prev.visibility.trim()) : '';
 
-  if (hasExplicitAtomPrivacyRestriction(prev) && incoming.visibility !== 'private') {
+  if ((hasExplicitAtomPrivacyRestriction(prev) || (opts.guardedPrivate === true && prevVis === 'private')) && incoming.visibility !== 'private') {
     incoming.visibility = 'private';
     changed = true;
   }
@@ -226,10 +256,14 @@ export function preserveAtomFrontmatter(incoming: Record<string, unknown>, exist
  * Preserves restricted ACLs and editorial/locator metadata in serialized atom markdown against `existingFrontmatter`.
  * Returns `content` unchanged when no field needs tightening or restoration.
  */
-export function preserveAtomMarkdownMetadata(content: string, existingFrontmatter: unknown): string {
+export function preserveAtomMarkdownMetadata(
+  content: string,
+  existingFrontmatter: unknown,
+  opts: { guardedPrivate?: boolean } = {},
+): string {
   const head = parseMarkdownHead(content);
   const merged: Record<string, unknown> = { ...head.frontmatter };
-  if (!preserveAtomFrontmatter(merged, existingFrontmatter)) return content;
+  if (!preserveAtomFrontmatter(merged, existingFrontmatter, opts)) return content;
   const offset = frontmatterBodyOffset(content);
   return dataFrontmatter.stringify('', merged) + (offset > 0 ? content.slice(offset) : `\n${content}`);
 }
@@ -277,6 +311,9 @@ export async function buildExtractedAtomFrontmatter(
     dream_generated: true,
   };
   const existing = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
-  if (isPreservableExistingAtom(existing)) preserveAtomFrontmatter(frontmatter, existing!.page.frontmatter);
+  if (isPreservableExistingAtom(existing)) {
+    const guardedPrivate = await isOwnerPrivacyGuardedAtom(engine, sourceId, existing!.page);
+    preserveAtomFrontmatter(frontmatter, existing!.page.frontmatter, { guardedPrivate });
+  }
   return frontmatter;
 }

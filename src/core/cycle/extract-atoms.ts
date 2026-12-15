@@ -1572,7 +1572,11 @@ async function resolvePageAtomSlug(
         || (legacy.frontmatter.source_slug == null && legacy.frontmatter.source_path == null && isExtractorOwnedAtom(legacySlug, legacy.frontmatter)))) {
         return legacySlug;
       }
-    } else if (!legacy.deleted_at && legacy.type === 'atom' && isCompatibleAtomBinding(legacy.frontmatter, sourcePageSlug) && isExtractorOwnedAtom(legacySlug, legacy.frontmatter)) {
+    } else if (
+      legacy.type === 'atom'
+      && (legacy.deleted_at ? legacy.frontmatter.source_slug === sourcePageSlug : isCompatibleAtomBinding(legacy.frontmatter, sourcePageSlug))
+      && isExtractorOwnedAtom(legacySlug, legacy.frontmatter)
+    ) {
       return legacySlug;
     }
   }

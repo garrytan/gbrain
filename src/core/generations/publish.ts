@@ -9,6 +9,7 @@
  * their coordinator path until PR 1b.
  */
 import type { BrainEngine } from '../engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
@@ -290,7 +291,8 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
         try {
           preparedProposal = await adapter.prepareItems(tx, key, request.items, request.context);
         } catch (err) {
-          if (staleExpected) {
+          rethrowCapabilityRefusal(err);
+          if (staleExpected && err instanceof OperationError && err.code === 'page_identity_changed') {
             throw generationFenced('stale_generation', key, `the live generation is ${live?.generation ?? 0}, the producer planned against ${request.expectedGeneration}`);
           }
           throw err;

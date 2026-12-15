@@ -17,7 +17,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import type { BrainEngine, LinkBatchInput } from '../../engine.ts';
 import { sha256 } from '../../persistence/digest.ts';
 import { ATOM_RETIRED_BY_EXTRACT, retireDerivedPagesInTransaction } from '../../persistence/derived-retirement-hold.ts';
-import { extractorOwnedAtomSql, isExtractorOwnedAtom, isPreservableExistingAtom, isUserDeletedTombstone, preserveAtomMarkdownMetadata } from '../../persistence/atom-preservation.ts';
+import { opError } from '../../ops/contract.ts';
+import { extractorOwnedAtomSql, isExtractorOwnedAtom, isOwnerPrivacyGuardedAtom, isPreservableExistingAtom, isUserDeletedTombstone, preserveAtomMarkdownMetadata } from '../../persistence/atom-preservation.ts';
 import { deriveTrust, lowerDerivedPageIn } from '../../trust/taint.ts';
 import { derivedGateInput } from '../../trust/derived-gate.ts';
 import type { GenerationAdapter, GenerationKey, InputState, ProposedItem } from '../contract.ts';
@@ -75,17 +76,21 @@ function assertAtomTargetWritable(
   origin: Origin,
 ): void {
   if (isUserDeletedTombstone(page)) {
-    throw new Error(`atom identity conflict for ${slug}: existing page was deleted by the user; refusing to revive it`);
+    throw opError('page_identity_changed', `atom identity conflict for ${slug}: existing page was deleted by the user; refusing to revive it`,
+      `Page ${slug} was deleted by the user; atom extraction will not revive it.`);
   }
   if (page.type !== 'atom' || !isExtractorOwnedAtom(slug, page.frontmatter)) {
-    throw new Error(`atom identity conflict for ${slug}: existing atom is not owned by atom extraction; refusing to overwrite it`);
+    throw opError('page_identity_changed', `atom identity conflict for ${slug}: existing atom is not owned by atom extraction; refusing to overwrite it`,
+      `Page ${slug} is not owned by atom extraction; nothing was overwritten.`);
   }
   if (origin.field === 'source_slug') {
     if ((page.frontmatter.source_slug != null && page.frontmatter.source_slug !== origin.value) || page.frontmatter.source_path != null) {
-      throw new Error(`atom identity conflict for ${slug}: existing page is bound to a different source; refusing to overwrite it`);
+      throw opError('page_identity_changed', `atom identity conflict for ${slug}: existing page is bound to a different source; refusing to overwrite it`,
+        `Page ${slug} is bound to a different source; nothing was overwritten.`);
     }
-  } else if (page.frontmatter.source_slug != null) {
-    throw new Error(`atom identity conflict for ${slug}: existing page is bound to a different source; refusing to overwrite it`);
+  } else if (page.frontmatter.source_slug != null || (origin.value !== null && page.frontmatter.source_path != null && page.frontmatter.source_path !== origin.value)) {
+    throw opError('page_identity_changed', `atom identity conflict for ${slug}: existing page is bound to a different source; refusing to overwrite it`,
+      `Page ${slug} is bound to a different source; nothing was overwritten.`);
   }
 }
 
@@ -121,7 +126,8 @@ export const atomGenerationAdapter: GenerationAdapter<AtomGenerationContext> = {
       const existing = await db.readPageSnapshot(item.key, { sourceId: key.sourceId, includeDeleted: true });
       if (existing) {
         assertAtomTargetWritable(item.key, existing.page, origin);
-        const content = preserveAtomMarkdownMetadata(item.content, existing.page.frontmatter);
+        const guardedPrivate = await isOwnerPrivacyGuardedAtom(db, key.sourceId, existing.page);
+        const content = preserveAtomMarkdownMetadata(item.content, existing.page.frontmatter, { guardedPrivate });
         if (content !== item.content) {
           changed = true;
           out.push({ ...markdownItem(item.key, content), ...(item.order !== undefined ? { order: item.order } : {}) });
@@ -143,7 +149,7 @@ export const atomGenerationAdapter: GenerationAdapter<AtomGenerationContext> = {
       const existing = await tx.readPageSnapshot(item.key, { sourceId: key.sourceId, includeDeleted: true });
       if (existing) assertAtomTargetWritable(item.key, existing.page, origin);
       const content = isPreservableExistingAtom(existing)
-        ? preserveAtomMarkdownMetadata(item.content, existing!.page.frontmatter)
+        ? preserveAtomMarkdownMetadata(item.content, existing!.page.frontmatter, { guardedPrivate: await isOwnerPrivacyGuardedAtom(tx, key.sourceId, existing!.page) })
         : item.content;
       await importPageItem(tx, key.sourceId, item.key, content, { writeGate: derivedGateInput(taint.trust),
         ...(context?.embed ? { noEmbed: false, onPostCommitEmbedding: complete => { context.postCommit?.push(complete); } } : {}) });

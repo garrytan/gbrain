@@ -32,7 +32,7 @@ import { assertMemberPending, GENERATION_ACTIVATE_SLUG, listPendingMembers, memb
   recordActivation, settleMember, type ActivationIntent } from '../generations/managed.ts';
 import { lockGeneration } from '../generations/publish.ts';
 import { PageSourceMissingError } from '../page-state/guards.ts';
-import { isExtractorOwnedAtom, isPreservableExistingAtom, isUserDeletedTombstone, preserveAtomMarkdownMetadata } from './atom-preservation.ts';
+import { isExtractorOwnedAtom, isOwnerPrivacyGuardedAtom, isPreservableExistingAtom, isUserDeletedTombstone, preserveAtomMarkdownMetadata } from './atom-preservation.ts';
 
 export interface AtomOrigin {
   kind: 'page' | 'transcript';
@@ -373,7 +373,7 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
         { fix: pageFix(session.sourceId, atom.slug) });
     }
     preparedAtoms.push(isPreservableExistingAtom(snapshot)
-      ? { ...atom, content: preserveAtomMarkdownMetadata(atom.content, snapshot!.page.frontmatter) }
+      ? { ...atom, content: preserveAtomMarkdownMetadata(atom.content, snapshot!.page.frontmatter, { guardedPrivate: await isOwnerPrivacyGuardedAtom(engine, session.sourceId, snapshot!.page) }) }
       : atom);
   }
   const context: AtomGenerationContext = { ...generation.context, ...(origin.kind === 'transcript' ? { locator: origin.locator, verifyFile: true } : {}) };
@@ -695,7 +695,7 @@ export async function publishManagedAtoms(engine: BrainEngine, session: ManagedA
         { fix: pageFix(session.sourceId, atom.slug) });
     }
     const content = isPreservableExistingAtom(snapshot)
-      ? preserveAtomMarkdownMetadata(atom.content, snapshot!.page.frontmatter)
+      ? preserveAtomMarkdownMetadata(atom.content, snapshot!.page.frontmatter, { guardedPrivate: await isOwnerPrivacyGuardedAtom(engine, session.sourceId, snapshot!.page) })
       : atom.content;
     inputs.push({ slug: atom.slug, pageId: target.pageId, intent: { kind: 'managed_atom_page', runKey: key, origin,
       ...advance,
@@ -938,14 +938,19 @@ export async function prepareManagedAtomMutation(engine: BrainEngine, row: Write
     } };
   }
   await authorizeWrite(engine, row.authority, 'put_page', row.slug);
+  const originMismatch = (fm: Record<string, unknown>) =>
+    p.origin.kind === 'page' ? fm.source_slug !== p.origin.locator : fm.source_path !== p.origin.locator;
   const existingSnapshot = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
-  if (existingSnapshot && (isUserDeletedTombstone(existingSnapshot.page) || existingSnapshot.page.type !== 'atom' || !isExtractorOwnedAtom(row.slug, existingSnapshot.page.frontmatter))) {
+  if (existingSnapshot && (isUserDeletedTombstone(existingSnapshot.page) || existingSnapshot.page.type !== 'atom' || !isExtractorOwnedAtom(row.slug, existingSnapshot.page.frontmatter) || originMismatch(existingSnapshot.page.frontmatter))) {
     throw opError('page_identity_changed', 'The atom target is not owned by atom extraction.',
       `Atom slug ${row.slug} in source ${row.source_id} is held by a page atom extraction does not own; nothing was written.`,
       { fix: pageFix(row.source_id, row.slug) });
   }
+  const guardedBefore = isPreservableExistingAtom(existingSnapshot)
+    ? await isOwnerPrivacyGuardedAtom(engine, row.source_id, existingSnapshot!.page)
+    : false;
   const preservedContent = typeof p.content === 'string' && isPreservableExistingAtom(existingSnapshot)
-    ? preserveAtomMarkdownMetadata(p.content, existingSnapshot!.page.frontmatter)
+    ? preserveAtomMarkdownMetadata(p.content, existingSnapshot!.page.frontmatter, { guardedPrivate: guardedBefore })
     : p.content;
   // #5575 I2: the extractor read only the origin (a page, or a transcript file of the user's own sessions); the page write carries the declaration.
   const derivation = await deriveTrust(engine, p.origin.kind === 'page' && p.origin.pageId !== null ? [{ table: 'pages', id: p.origin.pageId }] : [],
@@ -956,12 +961,15 @@ export async function prepareManagedAtomMutation(engine: BrainEngine, row: Write
     await validate(tx);
     await authorizeWrite(tx, row.authority, 'put_page', row.slug);
     const liveNow = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
-    if (liveNow && (isUserDeletedTombstone(liveNow.page) || liveNow.page.type !== 'atom' || !isExtractorOwnedAtom(row.slug, liveNow.page.frontmatter))) {
+    if (liveNow && (isUserDeletedTombstone(liveNow.page) || liveNow.page.type !== 'atom' || !isExtractorOwnedAtom(row.slug, liveNow.page.frontmatter) || originMismatch(liveNow.page.frontmatter))) {
       throw opError('page_identity_changed', 'The atom target is not owned by atom extraction.',
         `Atom slug ${row.slug} in source ${row.source_id} changed to a page atom extraction does not own; nothing was written.`,
         { fix: pageFix(row.source_id, row.slug) });
     }
-    if ((liveNow?.page.id ?? null) !== (existingSnapshot?.page.id ?? null) || (liveNow?.revision ?? null) !== (existingSnapshot?.revision ?? null)) {
+    const guardedNow = isPreservableExistingAtom(liveNow)
+      ? await isOwnerPrivacyGuardedAtom(tx, row.source_id, liveNow!.page)
+      : false;
+    if ((liveNow?.page.id ?? null) !== (existingSnapshot?.page.id ?? null) || (liveNow?.revision ?? null) !== (existingSnapshot?.revision ?? null) || guardedNow !== guardedBefore) {
       throw opError('revision_conflict', 'The atom target changed during publication preparation.',
         `Atom slug ${row.slug} in source ${row.source_id} changed before publication; retrying against its current metadata.`,
         { fix: pageFix(row.source_id, row.slug) });
