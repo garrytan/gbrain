@@ -15,6 +15,7 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
+import type { GBrainConfig } from '../config.ts';
 import { git } from '../git/git-run.ts';
 import { classifyBrainAudience } from '../facts/writeback-audience.ts';
 import { brainServes } from '../access/serves.ts';
@@ -101,9 +102,11 @@ export async function defaultCheckout(engine: Pick<BrainEngine, 'executeRaw'> & 
 }
 
 /** A personal brain: the conversation archive's test (audience personal and proven, under two enabled members, not serving several). */
-export async function brainIsPersonal(engine: BrainEngine): Promise<{ personal: boolean; detail: string }> {
-  const [audience, serves] = await Promise.all([classifyBrainAudience(engine).catch(() => null), brainServes(engine).catch(() => null)]);
-  if (!audience || audience.audience !== 'personal' || audience.unproven) return { personal: false, detail: `the brain is not personal (${audience?.audience ?? 'unknown'})` };
+export async function brainIsPersonal(engine: BrainEngine, fileCfg?: GBrainConfig | null): Promise<{ personal: boolean; detail: string }> {
+  const [audience, serves] = await Promise.all([classifyBrainAudience(engine, fileCfg).catch(() => null), brainServes(engine).catch(() => null)]);
+  if (!audience || audience.audience !== 'personal' || audience.unproven) {
+    return { personal: false, detail: `the brain is not personal (${audience?.unproven ? 'unproven' : audience?.audience ?? 'unknown'})` };
+  }
   if (!serves) return { personal: false, detail: 'who the brain serves could not be read' };
   if (serves.serves === 'several' || serves.enabled_members.length >= 2) return { personal: false, detail: 'the brain serves several people' };
   return { personal: true, detail: 'personal' };

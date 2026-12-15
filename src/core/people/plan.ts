@@ -19,6 +19,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import type { GBrainConfig } from '../config.ts';
 import { opError } from '../ops/contract.ts';
 import { normalizeSlug } from '../utils.ts';
 import { slugify } from '../entities/resolve.ts';
@@ -26,11 +27,16 @@ import { normalizeAlias } from '../search/alias-normalize.ts';
 import { resolvePersonTypes } from '../schema-pack/entity-types.ts';
 import { appendContextNote } from '../facts/subject-infer.ts';
 import { PROMOTE_NOTE } from '../facts/conversation-relink-carry.ts';
-import { derivationPrivateSql } from '../search/private-visibility.ts';
+import { derivationPrivateLineageSql, withoutCallerAccess, withSchemaVersion } from '../search/private-visibility.ts';
+import { brainIsPersonal } from '../owned-folder/destination.ts';
+import { ownerOnlyFactSql, ownerOnlyForm, ownerOnlyPageSql, sourceIsOwnerOnly } from '../access/owner-only.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
+import { guestSourceVerdict } from '../guests/note.ts';
 import { findCandidate, type CandidateFact, type DiscoveryPath, type PeopleCandidate } from './candidates.ts';
 import { PEOPLE_DOCS } from './access.ts';
 
-export type MoveIneligible = 'world_to_private' | 'not_user_attributed' | 'holding_row' | 'not_selected';
+export type PromoteVisibility = 'private' | 'world';
+export type MoveIneligible = 'world_to_private' | 'private_to_world' | 'not_user_attributed' | 'holding_row' | 'not_selected';
 export interface PlannedMove {
   id: number;
   path: DiscoveryPath;
@@ -48,6 +54,10 @@ export interface PromoteOptions {
   name?: string;
   aliases?: string[];
   facts?: number[];
+  /** Target visibility in create mode (default 'private'); 'world' is opt-in on personal brains when all selected facts are already world. */
+  visibility?: PromoteVisibility;
+  /** Host config mirror for brain-audience classification when no DB brain.audience row is set. */
+  config?: GBrainConfig | null;
   /** The candidate already read (the list plans each listed candidate); else it is looked up by `candidate`. */
   found?: PeopleCandidate;
 }
@@ -80,9 +90,10 @@ export interface PromotePlan {
 
 export { PROMOTE_NOTE };
 
-/** SQL: page `p` is the tombstone an undo of candidate $3 left at its target: soft-deleted, still empty, with an undone receipt for it. */
+/** SQL: page `p` is the tombstone an undo of candidate $3 left at its target with the same visibility ($4 = target_private): soft-deleted, still empty, with an undone receipt for it. */
 export const UNDONE_TOMBSTONE_SQL = `p.deleted_at IS NOT NULL AND COALESCE(btrim(p.compiled_truth), '') = '' AND COALESCE(btrim(p.timeline), '') = ''
   AND COALESCE(p.body_bytes, 0) = 0 AND COALESCE(p.frontmatter->>'promoted_from_candidate', '') = $3
+  AND COALESCE(lower(p.frontmatter->>'visibility') = 'private', false) = $4
   AND EXISTS (SELECT 1 FROM people_promotion_receipts u WHERE u.source_id = p.source_id AND u.candidate_id = $3 AND u.target_slug = p.slug AND u.state = 'undone')`;
 
 /** A uuid-shaped request id from a digest of its parts (the conversation relink's shape), stable across a resume. */
@@ -105,19 +116,155 @@ async function personType(engine: BrainEngine, sourceId: string): Promise<{ type
   return { type: types.includes('person') || !types.length ? 'person' : types[0]!, types: types.length ? types : ['person'] };
 }
 
+export interface PrivateEvidence {
+  /** Pages that are derivation-private, lineage-private, origin-restricted, folder/pending-restricted, or owner-only. */
+  privatePages: Set<string>;
+  /** Page slugs with no row in `pages`, so their frontmatter and lineage cannot be verified. */
+  missingPages: Set<string>;
+  /** Page slugs whose `pages` row is soft-deleted. */
+  deletedPages: Set<string>;
+  /** Fact ids carrying owner-only source or lineage (`derivation_inputs` / `owner_only_marks`). */
+  ownerOnlyFactIds: number[];
+  /** Raw `facts` rows in `factIds` whose visibility is not 'world' (including expired/withdrawn/deleted-conversation rows). */
+  nonWorldFactIds: number[];
+  /** Ids in `factIds` that have no row in `facts`. */
+  missingFactIds: number[];
+}
+
 /**
- * Whether the page would be readable by someone who cannot read every contributing fact: a private fact, or any fact
- * from a conversation page fact reads treat as private (derivationPrivateSql, deleted rows included), on a page that is not private; a credential that reads private pages in this source (a private-facts grant never reads chat facts:
- * grantedPrivateFactSql leaves out transcript-lane rows, so no credential but the owner reads the evidence); a contributing conversation
- * page with its own readers (readable_by) or a folder rule the target page is not under.
+ * Canonical privacy, lineage, missing-page, and raw fact-visibility evidence shared uniformly by `create:world`
+ * and `readersWiden` (`--into` world pages). Reuses `derivationPrivateLineageSql`, `ownerOnlyPageSql`,
+ * `ownerOnlyFactSql`, and `gbrain_access_*` folder/pending/unreadable checks in one query; fails closed when
+ * the schema version is unknown.
  */
-export async function readersWiden(engine: BrainEngine, sourceId: string, target: string, targetPrivate: boolean, facts: ReadonlyArray<Pick<CandidateFact, 'visibility' | 'page'>>): Promise<string | null> {
+export async function worldPrivateEvidence(
+  engine: BrainEngine,
+  sourceId: string,
+  pages: readonly string[],
+  factIds: readonly number[] = [],
+): Promise<PrivateEvidence> {
+  const empty = (): PrivateEvidence => ({
+    privatePages: new Set(),
+    missingPages: new Set(),
+    deletedPages: new Set(),
+    ownerOnlyFactIds: [],
+    nonWorldFactIds: [],
+    missingFactIds: [],
+  });
+  if (!pages.length && !factIds.length) return empty();
+  const version = schemaVersionSeen(engine) ?? await recordSchemaVersionIfKnown(engine);
+  const form = ownerOnlyForm(version);
+  const pagePredicate = withoutCallerAccess(() =>
+    version !== undefined ? withSchemaVersion(version, () => derivationPrivateLineageSql('p')) : derivationPrivateLineageSql('p'),
+  );
+  const rows = await engine.executeRaw<{ kind: 'page' | 'missing_page' | 'deleted_page' | 'owner_only_fact' | 'non_world_fact' | 'missing_fact'; ref: string }>(`WITH target_pages(slug) AS (
+      SELECT s.slug FROM unnest($2::text[]) AS s(slug)
+      UNION
+      SELECT f.source_markdown_slug FROM facts f
+        WHERE f.source_id = $1 AND f.id = ANY($3::bigint[]) AND f.source_markdown_slug IS NOT NULL
+    )
+    SELECT DISTINCT 'page'::text AS kind, tp.slug AS ref
+      FROM target_pages tp
+      LEFT JOIN pages p ON p.source_id = $1 AND p.slug = tp.slug
+      WHERE gbrain_access_folder_rules($1, tp.slug) IS NOT NULL
+        OR gbrain_access_pending_covers($1, tp.slug)
+        OR (SELECT gbrain_access_state_unreadable())
+        OR (p.id IS NOT NULL AND (${pagePredicate} OR ${ownerOnlyPageSql('p', form)}))
+    UNION ALL
+    SELECT DISTINCT 'missing_page'::text AS kind, tp.slug AS ref
+      FROM target_pages tp
+      WHERE NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = $1 AND p.slug = tp.slug)
+    UNION ALL
+    SELECT DISTINCT 'deleted_page'::text AS kind, tp.slug AS ref
+      FROM target_pages tp
+      JOIN pages p ON p.source_id = $1 AND p.slug = tp.slug
+      WHERE p.deleted_at IS NOT NULL
+    UNION ALL
+    SELECT 'owner_only_fact'::text AS kind, f.id::text AS ref
+      FROM facts f WHERE f.source_id = $1 AND f.id = ANY($3::bigint[])
+        AND ${ownerOnlyFactSql('f', form)}
+    UNION ALL
+    SELECT 'non_world_fact'::text AS kind, f.id::text AS ref
+      FROM facts f WHERE f.source_id = $1 AND f.id = ANY($3::bigint[])
+        AND f.visibility <> 'world'
+    UNION ALL
+    SELECT 'missing_fact'::text AS kind, x.id::text AS ref
+      FROM unnest($3::bigint[]) AS x(id)
+      WHERE NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id = $1 AND f.id = x.id)`, [sourceId, [...pages], [...factIds]]);
+  const out = empty();
+  for (const r of rows) {
+    if (r.kind === 'page') out.privatePages.add(r.ref);
+    else if (r.kind === 'missing_page') out.missingPages.add(r.ref);
+    else if (r.kind === 'deleted_page') out.deletedPages.add(r.ref);
+    else if (r.kind === 'owner_only_fact') out.ownerOnlyFactIds.push(Number(r.ref));
+    else if (r.kind === 'non_world_fact') out.nonWorldFactIds.push(Number(r.ref));
+    else out.missingFactIds.push(Number(r.ref));
+  }
+  out.ownerOnlyFactIds.sort((a, b) => a - b);
+  out.nonWorldFactIds.sort((a, b) => a - b);
+  out.missingFactIds.sort((a, b) => a - b);
+  return out;
+}
+
+/**
+ * Whether `--visibility world` in create mode is refused by brain or source posture: reuses canonical
+ * `brainIsPersonal` (proven personal audience, `access.serves !== 'several'`, fewer than 2 enabled members)
+ * and requires an active, non-owner-only, non-guest source. Every check fails closed when unreadable.
+ */
+export async function worldCreateEligibilityBlock(
+  engine: BrainEngine,
+  sourceId: string,
+  fileCfg?: GBrainConfig | null,
+  hasPrivateRows = false,
+): Promise<PromotePlan['blocked']> {
+  const retryHint = hasPrivateRows
+    ? 'Omit --visibility world to create a private page.'
+    : 'This selection cannot be promoted to a private page either because world facts never move to a private page; leave this candidate, or merge into an existing compatible page with --into.';
+  const personal = await brainIsPersonal(engine, fileCfg);
+  if (!personal.personal) {
+    return refuse('world_requires_personal_brain', `Promote with --visibility world is allowed only on a personal brain (${personal.detail}), so nothing was written.`,
+      `Use a single-owner personal brain with access.serves one and brain.audience personal, or ${retryHint.charAt(0).toLowerCase()}${retryHint.slice(1)}`);
+  }
+  let srcRow: { id: string; archived: boolean } | null = null;
+  try {
+    srcRow = await engine.readSourceRow(sourceId);
+  } catch (err) {
+    return refuse('world_requires_personal_brain', `Promote with --visibility world refused: could not verify source ${sourceId} (${err instanceof Error ? err.message : String(err)}).`,
+      retryHint);
+  }
+  if (!srcRow || srcRow.archived) {
+    return refuse('world_requires_personal_brain', `Promote with --visibility world refused: source ${sourceId} is missing or archived.`,
+      `Use an active non-restricted source. ${retryHint}`);
+  }
+  if (await sourceIsOwnerOnly(engine, sourceId)) {
+    return refuse('world_requires_personal_brain', `Promote with --visibility world is not allowed on owner-only source ${sourceId}, so nothing was written.`,
+      hasPrivateRows ? 'Omit --visibility world to keep pages from owner-only sources private and database-only.' : retryHint);
+  }
+  const guest = await guestSourceVerdict(engine, sourceId);
+  if (guest.guest) {
+    return refuse('world_requires_personal_brain', `Promote with --visibility world is not allowed on guest source ${sourceId}${guest.lookupError ? ` (${guest.lookupError})` : ''}, so nothing was written.`,
+      retryHint);
+  }
+  return null;
+}
+
+/**
+ * Whether the page would be readable by someone who cannot read every contributing fact: a private fact, owner-only
+ * fact/page lineage, or any fact from a conversation page fact reads treat as private/restricted (full canonical
+ * derivationPrivateLineageSql + owner-only + missing-page rules, deleted rows included), on a page that is not private;
+ * a credential that reads private pages in this source; or a contributing conversation page with narrower readers or
+ * folder/pending rules than the target page.
+ */
+export async function readersWiden(engine: BrainEngine, sourceId: string, target: string, targetPrivate: boolean, facts: ReadonlyArray<Pick<CandidateFact, 'id' | 'visibility' | 'page'>>): Promise<string | null> {
   if (!facts.length) return null;
   const pages = [...new Set(facts.map(f => f.page))];
-  const privatePages = new Set((await engine.executeRaw<{ slug: string }>(`SELECT DISTINCT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[])
-      AND ${derivationPrivateSql('p')}`, [sourceId, pages])).map(r => r.slug));
-  const anyPrivate = facts.some(f => f.visibility === 'private' || privatePages.has(f.page));
-  if (anyPrivate && !targetPrivate) return `${target} is not private, so readers who cannot read private facts or private conversations would read names taken from them`;
+  const factIds = [...new Set(facts.map(f => f.id))];
+  const { privatePages, missingPages, ownerOnlyFactIds } = await worldPrivateEvidence(engine, sourceId, pages, factIds);
+  if (!targetPrivate && missingPages.size) {
+    return `conversation page(s) ${[...missingPages].sort().join(', ')} are missing, so their privacy cannot be verified for non-private target ${target}`;
+  }
+  const anyPrivate = facts.some(f => f.visibility === 'private' || privatePages.has(f.page)) || ownerOnlyFactIds.length > 0;
+  if (anyPrivate && !targetPrivate) return `${target} is not private, so readers who cannot read private facts, restricted conversations, or owner-only lineage would read names taken from them`;
   if (anyPrivate) {
     const [cred] = await engine.executeRaw<{ label: string }>(`SELECT 'token ' || name AS label FROM access_tokens WHERE revoked_at IS NULL
         AND private_pages = 'granted_sources'
@@ -128,9 +275,14 @@ export async function readersWiden(engine: BrainEngine, sourceId: string, target
       LIMIT 1`, [sourceId]);
     if (cred) return `${cred.label} reads private pages in source ${sourceId} but no credential reads chat facts, so it would read names taken from private facts`;
   }
-  const [narrow] = await engine.executeRaw<{ slug: string }>(`SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[])
-      AND (p.page_readers IS NOT NULL OR NOT COALESCE(gbrain_access_folder_rules(p.source_id, p.slug), '{}') <@ COALESCE(gbrain_access_folder_rules($1, $3), '{}'))
-    ORDER BY p.slug LIMIT 1`, [sourceId, pages, target]);
+  const [narrow] = await engine.executeRaw<{ slug: string }>(`SELECT s.slug
+      FROM unnest($2::text[]) AS s(slug)
+      LEFT JOIN pages p ON p.source_id = $1 AND p.slug = s.slug
+      WHERE (p.id IS NOT NULL AND (p.page_readers IS NOT NULL OR (p.frontmatter ? 'readable_by')))
+        OR NOT COALESCE(gbrain_access_folder_rules($1, s.slug), '{}') <@ COALESCE(gbrain_access_folder_rules($1, $3), '{}')
+        OR gbrain_access_pending_covers($1, s.slug)
+        OR (SELECT gbrain_access_state_unreadable())
+      ORDER BY s.slug LIMIT 1`, [sourceId, pages, target]);
   return narrow ? `conversation ${narrow.slug} has narrower readers (readable_by or a folder rule) than ${target}` : null;
 }
 
@@ -154,9 +306,13 @@ export async function planPromote(engine: BrainEngine, opts: PromoteOptions): Pr
   let target = normalizeSlug((opts.into ?? opts.slug ?? (c.kind === 'full_name' ? `people/${c.key}` : '')).trim());
   let title = opts.name?.trim() || (c.kind === 'full_name' ? c.name : '');
   let targetRevision: string | null = null;
-  let targetPrivate = true;
+  let targetPrivate = mode === 'create' ? opts.visibility !== 'world' : true;
   let existingAliases: string[] = [];
   if (mode === 'into') {
+    if (opts.visibility !== undefined) {
+      block(refuse('visibility_with_into', '--into merges into an existing page and keeps its visibility; omit --visibility.',
+        'Remove --visibility when using --into, or omit --into to create a new page.'));
+    }
     const [page] = await engine.executeRaw<{ type: string; title: string | null; private: boolean; aliases: unknown }>(`SELECT p.type, p.title,
         COALESCE(lower(p.frontmatter->>'visibility') = 'private', false) AS private, p.frontmatter->'aliases' AS aliases
       FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL`, [opts.sourceId, target]);
@@ -172,7 +328,7 @@ export async function planPromote(engine: BrainEngine, opts: PromoteOptions): Pr
     if (!target || !title) block(refuse('needs_slug_and_name', `${c.name} is a ${c.kind === 'relationship' ? 'relationship' : 'first name'} only, so gbrain will not name a page from it.`,
       'Pass --slug people/<name> and --name "<Full Name>" for the person it is, or --into an existing page.'));
     else if (!target.includes('/') || target.startsWith('.') || target.includes('..')) block(refuse('needs_slug_and_name', `${target} is not a page slug under a folder.`, 'Pass --slug people/<name>.'));
-    else if ((await engine.executeRaw(`SELECT 1 FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND NOT (${UNDONE_TOMBSTONE_SQL})`, [opts.sourceId, target, c.candidate_id])).length) {
+    else if ((await engine.executeRaw(`SELECT 1 FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND NOT (${UNDONE_TOMBSTONE_SQL})`, [opts.sourceId, target, c.candidate_id, targetPrivate])).length) {
       block(refuse('target_exists', `A page ${target} already exists in source ${opts.sourceId} (live or deleted).`, `Merge into it with --into ${target}, or pass another --slug.`));
     }
     if (!opts.slug && (c.duplicate.status === 'merge_suggestion' || c.duplicate.status === 'ambiguous')) {
@@ -196,11 +352,41 @@ export async function planPromote(engine: BrainEngine, opts: PromoteOptions): Pr
   const unknown = (opts.facts ?? []).filter(id => !ids.has(id));
   if (unknown.length) block(refuse('facts_not_in_candidate', `Fact row(s) ${unknown.join(', ')} are not live rows of this candidate.`, 'Pass ids from gbrain people candidates --json.'));
   const selected = opts.facts?.length ? new Set(opts.facts) : ids;
+  if (mode === 'create' && !targetPrivate) {
+    const selectedFacts = c.facts.filter(f => selected.has(f.id));
+    const hasMovablePrivate = selectedFacts.some(f => f.visibility === 'private' && f.user_attributed && f.path !== 'holding');
+    const worldBlock = await worldCreateEligibilityBlock(engine, opts.sourceId, opts.config, hasMovablePrivate);
+    if (worldBlock) block(worldBlock);
+    const nonWorld = selectedFacts.filter(f => f.visibility !== 'world').map(f => f.id);
+    if (nonWorld.length) {
+      block(refuse('world_requires_world_facts', `Promote with --visibility world requires every selected fact to already be world; fact(s) ${nonWorld.join(', ')} are not world.`,
+        hasMovablePrivate ? 'Omit --visibility world to create a private page, or pass --facts naming only the world facts.'
+          : 'Pass --facts naming only the world facts, or leave this candidate.'));
+    } else if (selectedFacts.length) {
+      const ev = await worldPrivateEvidence(
+        engine,
+        opts.sourceId,
+        [...new Set(selectedFacts.map(f => f.page))],
+        selectedFacts.map(f => f.id),
+      );
+      if (ev.privatePages.size) {
+        block(refuse('world_requires_world_facts', `Promote with --visibility world requires non-private conversations; ${[...ev.privatePages].sort().join(', ')} are private, restricted, or owner-only.`,
+          'Pass --facts excluding rows from private, restricted, or owner-only conversations, or leave this candidate.'));
+      } else if (ev.missingPages.size) {
+        block(refuse('world_requires_world_facts', `Promote with --visibility world requires live conversation pages to verify privacy; ${[...ev.missingPages].sort().join(', ')} are missing.`,
+          'Pass --facts excluding rows whose conversation pages are missing, or leave this candidate.'));
+      } else if (ev.ownerOnlyFactIds.length) {
+        block(refuse('world_requires_world_facts', `Promote with --visibility world refuses facts with owner-only lineage; fact(s) ${ev.ownerOnlyFactIds.join(', ')} derive from an owner-only source.`,
+          'Pass --facts excluding rows with owner-only lineage, or leave this candidate.'));
+      }
+    }
+  }
   const moves: PlannedMove[] = [];
   const ineligible: PromotePlan['ineligible'] = [];
   for (const f of c.facts) {
     const reason: MoveIneligible | null = !selected.has(f.id) ? 'not_selected' : f.path === 'holding' ? 'holding_row' : !f.user_attributed ? 'not_user_attributed'
-      : f.visibility === 'world' && targetPrivate ? 'world_to_private' : null;
+      : f.visibility === 'world' && targetPrivate ? 'world_to_private'
+      : mode === 'create' && !targetPrivate && f.visibility !== 'world' ? 'private_to_world' : null;
     if (reason) { if (reason !== 'not_selected') ineligible.push({ id: f.id, reason }); continue; }
     moves.push({ id: f.id, path: f.path, page: f.page, revision: f.revision, from_entity: f.entity_slug, from_context: null, to_context: '' });
   }
@@ -215,8 +401,10 @@ export async function planPromote(engine: BrainEngine, opts: PromoteOptions): Pr
       [opts.sourceId, moves.map(m => m.id)])).map(r => [Number(r.id), r.context]));
     for (const m of moves) { m.from_context = ctx.get(m.id) ?? null; m.to_context = appendContextNote(m.from_context, `${PROMOTE_NOTE} ${c.candidate_id}`); }
   } else {
+    const worldHint = mode === 'create' && targetPrivate && ineligible.some(i => i.reason === 'world_to_private')
+      ? ' On a personal brain where every selected fact is already world, pass --visibility world to create a world page.' : '';
     block(refuse('no_movable_rows', `None of the selected rows of ${c.name} can move to ${target || 'a page'}${ineligible.length ? ` (${[...new Set(ineligible.map(i => i.reason))].join(', ')})` : ''}, so no page is written.`,
-      'World facts never move to a private page, and rows the assistant said or a holding page holds stay where they are.'));
+      `World facts never move to a private page, and rows the assistant said or a holding page holds stay where they are.${worldHint}`));
   }
   if (target && moves.length) {
     const widen = await readersWiden(engine, opts.sourceId, target, targetPrivate, c.facts.filter(f => moves.some(m => m.id === f.id)));

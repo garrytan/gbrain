@@ -951,6 +951,18 @@ export function derivationPrivateSql(alias: string): string {
 }
 
 /**
+ * Canonical derivation-privacy and full lineage predicate over a `pages` row alias:
+ * true when the page itself is derivation-private (visibility, derived-type default,
+ * pinned_question, privacy aliases, `readable_by`, folder rules, pending coverage, or
+ * unreadable access state), or when privacy lineage (`NOT privacyPartSql`:
+ * `derivedOriginPrivateSql` / `declaredLineagePrivateSql`) or restricted-origin lineage
+ * (`NOT originAllowedSql`: `gbrain_access_origin_restricted`) hides it.
+ */
+export function derivationPrivateLineageSql(alias: string): string {
+  return `(${derivationPrivateSql(alias)} OR NOT ${privacyPartSql(alias)} OR NOT ${originAllowedSql(alias)})`;
+}
+
+/**
  * GBRA-218 (A2): the page row sits under an applied folder rule (its stamp) or a pending or invalid folder prefix, or
  * this database role cannot read the folder access tables.
  */
