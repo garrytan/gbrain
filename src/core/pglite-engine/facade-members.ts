@@ -192,6 +192,7 @@ import * as c1Count from '../engine-sql/c1-count.ts';
 import * as c1FenceRowTrust from '../engine-sql/c1-fence-row-trust.ts';
 import * as c1EntityCardRows from '../engine-sql/c1-entity-card-rows.ts';
 import * as c1EntityCardReads from '../engine-sql/c1-entity-card-reads.ts';
+import * as c1NameVariants from '../engine-sql/c1-name-variants.ts';
 import * as sweepReadsImpl from '../engine-sql/sweep-reads.ts';
 import * as healthImpl from '../engine-sql/health.ts';
 import * as sessionStateImpl from '../engine-sql/session-state.ts';
@@ -711,6 +712,10 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     countInboundLinks(slug: string, sourceId: string, opts: { excludePrivate: boolean; originSameSource: boolean }) { return c1EntityCardReads.countInboundLinks(unscopedExecutor(this.engineSql, 'link reads: master engine.executeRaw, unscoped'), slug, sourceId, opts); }
     readEntityInboundEdges(slug: string, sourceId: string, opts: { excludePrivate: boolean; originSameSource: boolean }) { return c1EntityCardReads.readEntityInboundEdges(unscopedExecutor(this.engineSql, 'link reads: master engine.executeRaw, unscoped'), slug, sourceId, opts); }
     countWorldFacts(opts: c1EntityCardReads.EntityFactCountOpts) { return c1EntityCardReads.countWorldFacts(this.rawRead, opts); }
+    listNameVariantCandidates(sourceId: string, q: c1NameVariants.NameVariantCandidateQuery) { return c1NameVariants.listNameVariantCandidates(unscopedExecutor(this.engineSql, 'entities: name variant candidates ran unscoped through executeRaw'), sourceId, q); }
+    listVisibleNameVariantCandidates(sourceId: string, q: c1NameVariants.NameVariantCandidateQuery, opts?: { excludePrivate?: boolean }) { return c1NameVariants.listVisibleNameVariantCandidates(unscopedExecutor(this.engineSql, 'entities: visible name variant candidates ran unscoped through executeRaw'), sourceId, q, opts); }
+    readVisibleVariantPages(sourceId: string, slugs: readonly string[], opts?: { excludePrivate?: boolean }) { return c1NameVariants.readVisibleVariantPages(unscopedExecutor(this.engineSql, 'entities: visible variant pages ran unscoped through executeRaw'), sourceId, slugs, opts); }
+    listNameVariantCardCandidates(sourceId: string, q: c1NameVariants.NameVariantCandidateQuery, opts?: { excludePrivate?: boolean }) { return c1EntityCardRows.listNameVariantCardCandidates(unscopedExecutor(this.engineSql, 'entities: name variant card candidates ran unscoped through executeRaw'), sourceId, q, opts); }
     listFactsFencePages(q: sweepReadsImpl.FactsFencePagesQuery) { return sweepReadsImpl.listFactsFencePages(this, q); }
     listSweepStalePages(q: sweepReadsImpl.SweepStalePagesQuery) { return sweepReadsImpl.listSweepStalePages(this, q); }
     listSweepDeferredPages(q: sweepReadsImpl.SweepDeferredPagesQuery) { return sweepReadsImpl.listSweepDeferredPages(this, q); }

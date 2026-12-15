@@ -155,16 +155,21 @@ function stable(value: unknown): unknown {
 describe('C1 carry: the entity card candidates and the verbs that read them', () => {
   for (const surface of SURFACES) {
     parityTest(ENTITY_CASE(surface), {
-      methods: ['putPage', 'addLink', 'setPageAliases', 'insertFacts', 'readEntityCardRows'],
+      methods: ['putPage', 'addLink', 'setPageAliases', 'insertFacts', 'readEntityCardRows', 'listFactsByEntity'],
     }, async (engine, backend) => {
       await cardSeed(engine);
       const allow = { backend, caseName: ENTITY_CASE(surface) };
-      const out = stable({
+      const raw = {
         byName: await call(engine, 'entity', { name: 'Alice Example' }, surface, allow),
         bySlug: await call(engine, 'entity', { name: 'people/alice-example' }, surface, allow),
         unknown: await call(engine, 'entity', { name: 'zzz-no-such-entity' }, surface, allow),
         private: await call(engine, 'entity', { name: 'Hidden Example' }, surface, allow),
-      }) as Record<string, { isError: boolean; body: Record<string, unknown> }>;
+      };
+      // Each card fact id names its own fact row. The compare against PGLite cannot see a swap every engine makes alike.
+      const factById = new Map((await engine.listFactsByEntity('default', 'people/alice-example')).map(f => [String(f.id), f.fact]));
+      const recent = (raw.byName.body.card as { recent_facts?: Array<{ id: string; fact: string }> }).recent_facts ?? [];
+      expect({ n: recent.length, facts: recent.map(f => factById.get(f.id)) }).toEqual({ n: 2, facts: recent.map(f => f.fact) });
+      const out = stable(raw) as Record<string, { isError: boolean; body: Record<string, unknown> }>;
       expect(Object.values(out).map(r => r.isError)).toEqual([false, false, false, false]);
       const card = out.byName.body.card as Record<string, unknown>;
       expect({ found: out.byName.body.found, slug: (card.entity as { slug: string }).slug, aka: card.aka, backlinks: card.backlink_count,

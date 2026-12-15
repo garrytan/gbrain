@@ -109,6 +109,8 @@ const INTERFACE_METHODS: readonly string[] = [
   'readEntityCardRows',
   // C1 carry row 2c-1: engine-parity/c1-carry-entity-card-reads.test.ts.
   'countInboundLinks', 'readEntityInboundEdges', 'countWorldFacts',
+  // C1 carry row 2c-3: engine-parity/c1-carry-name-variants.test.ts.
+  'listNameVariantCandidates', 'listVisibleNameVariantCandidates', 'listNameVariantCardCandidates', 'readVisibleVariantPages',
   // The maintenance sweep's page reads (engine-sql/sweep-reads.ts; pinned by test/c1-carry-sweep-reads-sql-pin.test.ts and
   // engine-parity/c1-carry-sweep-reads.test.ts).
   'listFactsFencePages', 'listSweepStalePages', 'listSweepDeferredPages', 'listPageRefsForSlugs',

@@ -96,6 +96,7 @@ export const OWNER_IPC_REMOTE_READS: ReadonlySet<string> = new Set([
   'findPagesByTitles', 'listWantedPages', 'scanExactBatch', 'readExactSnippetChunks', 'listExactRescanChunks',
   'listExactIdentityCandidates', 'rankEntities', 'readRankCoverage',
   'readPrivateOnlySlugs', 'readRetirementHop', 'readIdentitySiblingCandidates', 'readSiblingGroupRows', 'readEntityCardRows', 'countInboundLinks', 'readEntityInboundEdges', 'countWorldFacts', 'resolveFrozenHits',
+  'listNameVariantCandidates', 'listVisibleNameVariantCandidates', 'listNameVariantCardCandidates', 'readVisibleVariantPages',
   'searchKeyword', 'searchKeywordChunks', 'searchKeywordPages', 'searchTakes', 'searchTakesVector', 'searchTitles',
   'searchVector', 'slugsEndingIn', 'sumStaleChunkChars', 'supersedingPageSlugs', 'traverseGraph', 'traversePaths',
   'traversePathsDetailed',
