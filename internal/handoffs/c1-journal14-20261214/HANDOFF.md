@@ -1268,8 +1268,9 @@ site, a fresh gate on the exact head. Zero rust/ edits: every native piece alrea
 Mutants cover each swapped call site, each SQL statement, each Rust store member, the members.ts class flips, the
 store index spread, both facades and the member-access and write-map registries.
 
-Trunk 31dafce26a quotes: the PGLite and Postgres facade delegates for each new member and the store members are trunk
-copies; listWithdrawalChunks keeps journal positional binds where trunk builds the statement with sqlFragment
+Trunk 31dafce26a quotes (PGLite / Postgres facade): listWithdrawalChunks pglite-engine.ts:3910 / postgres-engine.ts:3799,
+deleteChunksForPages :3911 / :3800; k4 members: listSimilarActiveFacts :2060 / :1784, hasLiveFileBackedPage :5791 /
+:6030, appendFactForgetReason :5965 / :6200. The facade delegates and the store members are trunk copies; listWithdrawalChunks keeps journal positional binds where trunk builds the statement with sqlFragment
 (engine-sql/chunk-reads.ts:326-345); the effect and the rows are the same.
 
 NAMED DIFFERENCE B (kept per -74 B; trunk gbrain_fact_fingerprint_v2 and COLLATE "C" arrive with the master merge):
