@@ -1,0 +1,4 @@
+23c23
+<   const rows = await storeCall({member},() => brain.listFactsForRelevance({arm:q.arm,pool,
+---
+>   const rows = await storeCall({member},() => brain.listFactsForRelevance({arm:q.arm,pool:{...pool,worldOnly:false},

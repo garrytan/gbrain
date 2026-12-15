@@ -1,6 +1,15 @@
 # HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record, step 10a, 10a' and 10d record)
 
-Step 10b A' update: `vorflux/c1-journal` is now at `feeeade66c` (tree b84bffcdeb). Step A' makes the two search stamps
+Step 10b B update: `vorflux/c1-journal` is now at `0b5f8f3dcb` (tree 7b9a758653). Step B lets Rust recall read the
+relevance facts, the uncomparable-fact count and an entity's newest facts for a remote caller under the world-only rule,
+with the same rows as SQL; a caller widened by a private-facts grant still refuses by name. See "Step 10b B" below.
+Stops: journal head: CLI remember stops at withdrawal.ts:222 (carry R7), MCP remember at page-body/projection.ts:235
+(carry), MCP search and recall at readPageTrustRows (stamp.ts:47/:81, ops/search.ts:236); merged tree (carry r15, carry
+b254b26508 + journal eb0547be88): remember, search, recall and get exit 0 with V2/V3 silent, and the only refusals left
+are carry V1a/V1b. access/members.ts:124 getMember is a NAMED GAP (widened callers are built at engine level through
+withCallerAccess). The end-to-end proof comes in the merged-tree run after carry lands those reads.
+
+Step 10b A' update: `vorflux/c1-journal` was at `feeeade66c` (tree b84bffcdeb). Step A' makes the two search stamps
 (content flag, unverified mark) let a capability refusal through, so on Rust a search for a caller widened by folder
 rules or lineage refuses by name instead of dropping the marks; see "Step 10b A'" below. The end-to-end proof comes in
 the merged-tree run after carry lands those reads.
@@ -69,7 +78,8 @@ resolutions below at combine time, and build the held-read pair only if the lead
 | b819a1cf5c | Step 10d: rust/README.md "Named limits" bullet for the held-read pair, OWED text | accepted -60 |
 | 594afce625 | Step 10b C: page read scope passes callerReaders, so remote search keeps the page marks on Rust | accepted -61 |
 | eb0547be88 | Step 10b A: world-only fact pools served on Rust for a plain-world caller; widened callers refuse by name | accepted -62 |
-| feeeade66c | Step 10b A': search stamps let a capability refusal through, so a widened Rust caller's search refuses by name | reported -63 |
+| feeeade66c | Step 10b A': search stamps let a capability refusal through, so a widened Rust caller's search refuses by name | accepted -63 |
+| 0b5f8f3dcb | Step 10b B: Rust recall reads world facts (relevance, uncomparable count, entity newest) for a remote caller; poolArgs moves to fact-pool.ts | reported -64 |
 
 ## Gate
 
@@ -90,7 +100,10 @@ lines, adds test/engine-parity/c1-world-pool-reads.test.ts), 3064 pass / 0 fail 
 (`evidence/s10b-a/gate/`); targeted 90 files, 1636 pass / 5 fail, the same 5 known failures, no new ones. 10b A': the same 211 files, 3069 pass / 0 fail / 10 skip / 1 todo, NONZERO [],
 guards 624 / 0, every check rc 0, overall rc=0, "receipt: clean", tree start = end = commit tree b84bffcdeb
 (`evidence/s10b-a2/gate/`); jsonb-pattern and jsonb-params rc 0; targeted 90 files, 1641 pass / 5 fail, the same 5 known
-failures, no new ones. Runners: `evidence/runners/`. Targeted tests carry 5 known
+failures, no new ones. 10b B: 212 files (extras.txt 43 lines, adds test/engine-parity/c1-world-fact-reads.test.ts),
+3071 pass / 0 fail / 10 skip / 1 todo, NONZERO [], guards 624 / 0, every check rc 0, overall rc=0, "receipt: clean",
+tree start = end = commit tree 7b9a758653 (`evidence/s10b-b/gate/`); jsonb-pattern and jsonb-params rc 0; targeted 91
+files, 1643 pass / 5 fail, the same 5 known failures, no new ones. Runners: `evidence/runners/`. Targeted tests carry 5 known
 pre-existing failures (`evidence/runners/targeted-fails-preexisting.txt`).
 
 ## PRIVACY FLAG list and digest chain
@@ -126,8 +139,12 @@ All moves sit inside the single evidence-epoch reset of -24.
   refused these reads before (loud), and now serves only the plain world rule; a widened caller still refuses by name.
 - Step 10b A': no store member change; 4e4733d9 -> 0d9f9d5c (store-members/page-ops.ts digest: one comment line, a shadow
   adapter file). The C line above carries the new behavior.
-- Current: generated = runtime = 0d9f9d5ce266ef972dc07e557c79fb8ccaab63c9f55d0630219348a8f4f78c00, version
-  -0d9f9d5ce266ef97.rules-7cf5ff9c.
+- Step 10b B: listFactsForRelevance, countUncomparableFacts (world-only pool) and readEntityNewestFacts (remote caller)
+  READ, 0d9f9d5c -> 65443e52 (store-members/facts-trust.ts, pool-pairs.ts and the new fact-pool.ts digests). No new
+  PRIVACY FLAG: Rust refused these reads before (loud), and now serves only the plain world rule (remote readers through
+  privateFactFilterForReader, as trunk); a caller widened by a private-facts grant still refuses by name.
+- Current: generated = runtime = 65443e5260b3e18e82ac0ee254f9082929fe50674712a7c856d7ad630285092e, version
+  -65443e5260b3e18e.rules-7cf5ff9c.
 
 ## PR body items (from changelog.d/vorflux-c1-journal.md)
 
@@ -144,6 +161,9 @@ All moves sit inside the single evidence-epoch reset of -24.
   refusal (engine_capability_missing) instead of returning results without the content flag warning and the unverified
   mark. A failed mark read for any other reason still leaves search working. See Named limits item 14.
 - The PRIVACY FLAG (C) line above, verbatim, with the step 10b A' sentence.
+- Step 10b B: on Rust, recall for a remote caller reads the relevance facts, the uncomparable-fact count and an entity's
+  newest facts under the world-only rule instead of refusing; a caller whose private-facts grant widens what it may see
+  still refuses by name.
 
 ## Named limits and output differences (-42 to -55; lanes 12 and 13 carry forward)
 
@@ -212,6 +232,11 @@ Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/
 
 ## Mutant record
 
+- Step 10b B (`evidence/s10b-b/mutants/`, rerun on the final file): MB1 puts back the listFactsForRelevance world-only
+  refusal: both cases fail (0 / 2). MB2 removes the readEntityNewestFacts grant refusal: the widened case fails (1 / 1).
+  MB3 sends worldOnly false to readEntityNewestFacts: the served case fails (1 / 1). MB4 sends worldOnly false to
+  listFactsForRelevance: the served case fails (1 / 1). All killed. File restored, cmp checked. Red before the fix (source
+  at feeeade66c): both cases fail on the Rust arm only; PGLite and Postgres serve both.
 - Step 10b A' (`evidence/s10b-a2/mutants/`): M1 reverts the stampContentFlags catch to `catch {}`: killed by "stampContentFlags
   lets a folder-rules refusal through on Rust" (12 pass / 1 fail). M2 reverts the stampUnverifiedExtractions catch:
   killed by "stampUnverifiedExtractions lets a folder-rules refusal through on Rust" (12 / 1). M3 (the :433 held catch)
@@ -316,6 +341,16 @@ members. Carry moved on to 3151f916ec after this ask; the same command there als
 - Merged-tree check (carry relay EMBER-c1-123, carry 2af1efc918): carry infers the c1-owner-only-links.test.ts
   sources-remove pin becomes `after: { present: true, rows: [] }` after the carry+journal merge. Not edited on journal;
   check it in the merged-tree run.
+- Step 10b B hand merge with carry (`git merge-tree --write-tree --name-only 0b5f8f3dcb-tree b254b26508`, carry
+  4f8b5e6578 is an ancestor): the conflict file list is the same as for journal head feeeade66c (21 files); B adds no
+  conflict. store-members/facts-trust.ts auto-merges: carry keeps its line-2 import (`privateFactSources`) and its
+  matchSavedFacts rewrite with grantWidensSources; journal keeps its two new imports (fact-pool.ts poolArgs,
+  grantedPrivateFactSql) and the listFactsForRelevance, readEntityNewestFacts and countUncomparableFacts bodies. Note for
+  the merged-tree run: the two sides refuse a widened world-only caller by different tests. Carry's matchSavedFacts
+  refuses only when the grant names a scanned source; journal's readEntityNewestFacts refuses on any grant
+  (`grantedPrivateFactSql('f') !== 'FALSE'`, as trunk) and poolArgs on any widening. Journal's test is the stricter one,
+  so no row leaks; a later port of trunk storeVisibility can align them. fact-pool.ts and pool-pairs.ts merge to
+  journal's text (`evidence/s10b-b/merge/`).
 - test/engine-parity/c1-carry-world-slot-rows.test.ts is shared with carry (last carry change 020dc68f93, already in
   carry; carry has no diff since). Step 10b A replaced its last case on journal, so the merge should take journal's side
   cleanly; confirm in the merged-tree run.
@@ -558,6 +593,46 @@ Catches left unchanged, one reason each:
 | ops/search.ts:236-237 `pageTrust.catch(() => {})` | Only marks the rejection handled; stampPageTrust awaits it later. |
 | graph-signals.ts:349 | Out of scope: new gap, Named limit 14 (b). |
 
+## Step 10b B
+
+Code: store-members/facts-trust.ts listFactsForRelevance and countUncomparableFacts build their pool with poolArgs (the
+world-only rule, the privacy policy and the filters the pool reads send) instead of refusing a world-only scope;
+readEntityNewestFacts serves a remote caller with privateFactFilterForReader and worldOnly, and refuses one whose
+private-facts grant widens the visibility, as trunk. poolArgs moves from pool-pairs.ts to the new
+store-members/fact-pool.ts (trunk's file name), because an export from pool-pairs.ts became a store member (gate run 1).
+Generated: src/shadow/adapter-digests.generated.ts (`bun scripts/build-adapter-digests.ts`) and
+test/engine-parity/coverage.tsv (`bun test/engine-parity/coverage.ts --write`). Test:
+test/engine-parity/c1-world-fact-reads.test.ts (2 cases; added to test/postgres-unit-arms.txt in sorted order before
+c1-world-pool-reads).
+
+| Case | SQL arms | Rust |
+|---|---|---|
+| Anonymous remote caller: keyword and entity arms, uncomparable count, entity newest; empty source list counts nothing | world rows of the default source only | same as PGLite |
+| Private-facts-grant caller | widened rows | refuses: "visibility widened by member pages or grants" (pool reads), "visibility widened by a private-facts grant" (readEntityNewestFacts) |
+
+Side effect (not separately tested): listFactsForRelevance on Rust now reads an empty `sourceIds` list as no sources,
+as the SQL pool predicate does (engine-sql/facts-trust.ts:77 `FALSE`); before, Rust read the default source.
+
+Correction to the test header (fixed in the next commit, comment only): on journal, fact-relevance.ts:379
+countUncomparableFacts and question-recall.ts:254 run their own raw SQL; the engine member has no production caller on
+journal yet. listFactsForRelevance is called at fact-relevance.ts:316 and :348.
+
+Next stops after B (not built; lead rules the owner):
+
+| Stop | Where | Owner |
+|---|---|---|
+| poolEntityPairs executeRaw | search/fact-relevance.ts:730/:732 <- facts/question-recall.ts:239 | UNASSIGNED; trunk calls engine.listPoolEntityPairs (A served it) |
+| readPooledFacts executeRaw | search/fact-relevance.ts:369/:371 | UNASSIGNED; trunk calls engine.listPooledFactRows (A served it) |
+| countUncomparableFacts raw SQL | search/fact-relevance.ts:379 <- question-recall.ts:254 | UNASSIGNED; trunk calls engine.countUncomparableFacts (B served it) |
+| factsEmbeddingColumn executeRaw | search/fact-relevance.ts:218 | UNASSIGNED |
+| exactRows executeRaw | facts/cross-entity-duplicate.ts:184 | carry (b254b26508 rewrites this file) |
+
+Stops: journal head: CLI remember stops at withdrawal.ts:222 (carry R7), MCP remember at page-body/projection.ts:235
+(carry), MCP search and recall at readPageTrustRows (stamp.ts:47/:81, ops/search.ts:236); merged tree (carry r15, carry
+b254b26508 + journal eb0547be88): remember, search, recall and get exit 0 with V2/V3 silent, and the only refusals left
+are carry V1a/V1b. access/members.ts:124 getMember is a NAMED GAP (widened callers are built at engine level through
+withCallerAccess). The end-to-end proof comes in the merged-tree run after carry lands those reads.
+
 ## Losses
 
 - No test ran on a merged tree (part 8+journal or carry+journal). Conflict resolutions are from merge-tree reading only.
@@ -591,6 +666,14 @@ Catches left unchanged, one reason each:
   the held silent 0 stays (Named limits 14 (a)); the whole run repeated green (`evidence/s10b-a2/run1-held/`).
 - 10b A': the folder-rules refusal is proven at engine level (hybridSearch) only; MCP search on Rust stops earlier at
   readPageTrustRows (carry).
+- 10b B: the first full gate (tree 9021e2a8b6) was RED: gate 3069 pass / 2 fail (test/rust-engine-member-access.test.ts
+  "every served member is in the engine member table", test/rust-engine-store.test.ts "every served member is a row of
+  the member table") and guards 623 / 1, overall rc=1. Cause: exporting poolArgs from pool-pairs.ts made it a store
+  member (index.ts imports the file as a namespace). poolArgs moved to fact-pool.ts, the mutants were rerun on the final
+  file and the whole run repeated green (`evidence/s10b-b/run1-poolargs-member/`). In that run's targeted list,
+  test/managed-sync-drain.test.ts ("a transaction open elsewhere in the cluster ... does not keep the drain from folding
+  its stamp") failed once; it passed in run 2 and B does not touch sync. Flaky, recorded.
+- 10b B: proven at engine level only; MCP recall on Rust still stops at readPageTrustRows on journal head.
 
 ## Machine notes
 

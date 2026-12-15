@@ -1,0 +1,52 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-world-fact-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+80 |     entity: facts(await strict(() => relevance(engine, 'entity'))),
+81 |     uncomparable: await strict(() => uncomparable(engine)),
+82 |     newest: facts(await strict(() => newest(engine))),
+83 |   }));
+84 |   // Asserted on every arm: Rust shows exactly the SQL world rows, never one more.
+85 |   expect(seen).toEqual(WORLD_VIEW);
+                    ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "entity": [
+      "Alice Example joined Widget Co as head of research.",
+    ],
+    "keyword": [
+      "Acme Example moved its office; the launch was cancelled.",
+    ],
+    "newest": [
+      "Acme Example moved its office; the launch was cancelled.",
+      "Alice Example joined Widget Co as head of research.",
++     "Alice Example moved to a private role; the meeting was cancelled.",
++     "Bob Example joined Fund A; the deal was called off.",
+    ],
+    "uncomparable": [
+      {
+        "n": 2,
+        "source_id": "default",
+      },
+    ],
+  }
+
+- Expected  - 0
++ Received  + 2
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-world-fact-reads.test.ts:85:16)
+      at async checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:426:19)
+(fail) world fact reads serve an anonymous remote caller and keep private and other-source facts hidden [442.24ms]
+(pass) world fact reads keep a named refusal on Rust for a caller widened by a private-facts grant [266.66ms]
+[pglite arm] test/engine-parity/c1-world-fact-reads.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-world-fact-reads.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-world-fact-reads.test.ts: 0 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 1 fail
+ 28 expect() calls
+Ran 2 tests across 1 file. [5.03s]

@@ -1,0 +1,2 @@
+19a20
+>   if (q.scope.worldOnly) refuseMember(member,'the caller-dependent world-only widening not yet ported to this slice');

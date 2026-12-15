@@ -1,0 +1,95 @@
+f9d45634f34f196241b8b633f096c5bad44873b2
+internal/docs/designs/rust-engine/status.md
+plugins/gbrain-context-engine/index.js
+rust/docs/store/journal.md
+scripts/engine-raw-sql-baseline.tsv
+src/core/engine-members/persistence.ts
+src/core/ops/persistence.ts
+src/core/persistence/administration.ts
+src/core/pglite-engine/facade-members.ts
+src/core/postgres-engine/facade-members.ts
+src/core/rust-engine/member-access.ts
+src/core/rust-engine/owner-ipc/confirming-reads.ts
+src/core/rust-engine/store-members/housekeeping.ts
+src/core/rust-engine/store-members/index.ts
+src/shadow/adapter-digests.generated.ts
+src/shadow/write-map.ts
+test/engine-parity/coverage.ts
+test/engine-parity/coverage.tsv
+test/engine-surface-coverage.test.ts
+test/fixtures/goldens/sql-text/_classification.json
+test/postgres-unit-arms.txt
+test/rust-owner-ipc-confirming-reads.test.ts
+
+Auto-merging internal/docs/designs/rust-engine/status.md
+CONFLICT (content): Merge conflict in internal/docs/designs/rust-engine/status.md
+warning: Cannot merge binary files: plugins/gbrain-context-engine/index.js (dd248fce6efec03514a74abbedb57244854e854d vs. b254b26508)
+Auto-merging plugins/gbrain-context-engine/index.js
+CONFLICT (content): Merge conflict in plugins/gbrain-context-engine/index.js
+Auto-merging rust/README.md
+Auto-merging rust/crates/gbrain-napi/src/families/journal.rs
+Auto-merging rust/docs/store/journal.md
+CONFLICT (content): Merge conflict in rust/docs/store/journal.md
+Auto-merging scripts/check-engine-sql-dynamic.ts
+Auto-merging scripts/engine-raw-sql-baseline.tsv
+CONFLICT (content): Merge conflict in scripts/engine-raw-sql-baseline.tsv
+Auto-merging scripts/page-body-readers-baseline.tsv
+Auto-merging scripts/silent-read-catches-baseline.tsv
+Auto-merging scripts/structural-suites.tsv
+Auto-merging src/core/engine-members/facts-statements.ts
+Auto-merging src/core/engine-members/persistence.ts
+CONFLICT (content): Merge conflict in src/core/engine-members/persistence.ts
+Auto-merging src/core/engine-sql/persistence-state.ts
+Auto-merging src/core/facts/withdrawal.ts
+Auto-merging src/core/ops/persistence.ts
+CONFLICT (content): Merge conflict in src/core/ops/persistence.ts
+Auto-merging src/core/persistence/administration.ts
+CONFLICT (content): Merge conflict in src/core/persistence/administration.ts
+Auto-merging src/core/persistence/page-mutations.ts
+Auto-merging src/core/pglite-engine/facade-members.ts
+CONFLICT (content): Merge conflict in src/core/pglite-engine/facade-members.ts
+Auto-merging src/core/postgres-engine/facade-members.ts
+CONFLICT (content): Merge conflict in src/core/postgres-engine/facade-members.ts
+Auto-merging src/core/rust-engine/errors.ts
+Auto-merging src/core/rust-engine/member-access.ts
+CONFLICT (content): Merge conflict in src/core/rust-engine/member-access.ts
+Auto-merging src/core/rust-engine/members.ts
+Auto-merging src/core/rust-engine/members/content.ts
+Auto-merging src/core/rust-engine/members/facts.ts
+Auto-merging src/core/rust-engine/members/pages.ts
+Auto-merging src/core/rust-engine/members/persistence.ts
+Auto-merging src/core/rust-engine/owner-ipc/confirming-reads.ts
+CONFLICT (content): Merge conflict in src/core/rust-engine/owner-ipc/confirming-reads.ts
+Auto-merging src/core/rust-engine/store-codec.ts
+Auto-merging src/core/rust-engine/store-members/common.ts
+Auto-merging src/core/rust-engine/store-members/facts-trust.ts
+Auto-merging src/core/rust-engine/store-members/housekeeping.ts
+CONFLICT (content): Merge conflict in src/core/rust-engine/store-members/housekeeping.ts
+Auto-merging src/core/rust-engine/store-members/index.ts
+CONFLICT (content): Merge conflict in src/core/rust-engine/store-members/index.ts
+Auto-merging src/core/rust-engine/store-members/persistence.ts
+Auto-merging src/core/rust-engine/store-members/sync-hold-store.ts
+Auto-merging src/core/statement-deadline.ts
+Auto-merging src/shadow/adapter-digests.generated.ts
+CONFLICT (content): Merge conflict in src/shadow/adapter-digests.generated.ts
+Auto-merging src/shadow/write-map.ts
+CONFLICT (content): Merge conflict in src/shadow/write-map.ts
+Auto-merging test/engine-parity/c1-carry-retrieval-state.test.ts
+Auto-merging test/engine-parity/coverage.ts
+CONFLICT (content): Merge conflict in test/engine-parity/coverage.ts
+Auto-merging test/engine-parity/coverage.tsv
+CONFLICT (content): Merge conflict in test/engine-parity/coverage.tsv
+Auto-merging test/engine-surface-coverage.test.ts
+CONFLICT (content): Merge conflict in test/engine-surface-coverage.test.ts
+Auto-merging test/fixtures/goldens/exports/runtime.json
+Auto-merging test/fixtures/goldens/exports/types.json
+Auto-merging test/fixtures/goldens/rls-scope-inventory.json
+Auto-merging test/fixtures/goldens/sql-text/_classification.json
+CONFLICT (content): Merge conflict in test/fixtures/goldens/sql-text/_classification.json
+Auto-merging test/helpers/postgres-engine-sql-cases.ts
+Auto-merging test/part5-rule409-surface-absence.test.ts
+Auto-merging test/postgres-unit-arms.txt
+CONFLICT (content): Merge conflict in test/postgres-unit-arms.txt
+Auto-merging test/rust-engine-private-reads.test.ts
+Auto-merging test/rust-owner-ipc-confirming-reads.test.ts
+CONFLICT (content): Merge conflict in test/rust-owner-ipc-confirming-reads.test.ts

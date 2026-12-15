@@ -1,0 +1,2 @@
+35d34
+<   if(q.remote&&q.worldOnly&&grantedPrivateFactSql('f')!=='FALSE')refuseMember(member,'visibility widened by a private-facts grant');

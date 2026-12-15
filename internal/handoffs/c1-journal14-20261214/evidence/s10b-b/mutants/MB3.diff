@@ -1,0 +1,4 @@
+38c38
+<   const rows=await storeCall({member,sourceId:q.sourceId},()=>brain.readEntityNewestFacts({sourceId:q.sourceId,slugs:q.slugs,excludePrivate,worldOnly:q.remote&&q.worldOnly,minTrust:q.minTrust||null})) as Array<Record<string,unknown>>;
+---
+>   const rows=await storeCall({member,sourceId:q.sourceId},()=>brain.readEntityNewestFacts({sourceId:q.sourceId,slugs:q.slugs,excludePrivate,worldOnly:false,minTrust:q.minTrust||null})) as Array<Record<string,unknown>>;
