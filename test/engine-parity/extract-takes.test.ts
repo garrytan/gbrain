@@ -51,11 +51,12 @@ interface WrittenState {
   proposals: unknown[] | null;
   generations: Array<{ slug: string; live: boolean }>;
   holds: unknown[];
+  holdRows: unknown[];
 }
 
 /** The state of a case before its extract runs, and what a stop must leave: nothing written for any of the pages. */
 const nothingWritten = (backend: string, slugs: string[]): WrittenState => ({
-  takes: slugs.map(slug => ({ slug, takes: [] })), proposals: backend === 'rust' ? null : [], generations: slugs.map(slug => ({ slug, live: false })), holds: [],
+  takes: slugs.map(slug => ({ slug, takes: [] })), proposals: backend === 'rust' ? null : [], generations: slugs.map(slug => ({ slug, live: false })), holds: [], holdRows: [],
 });
 
 /**
@@ -70,6 +71,8 @@ async function writtenState(engine: BrainEngine, backend: string, pages: Array<{
     generations: await Promise.all(pages.map(async p => ({ slug: p.slug,
       live: (await engine.readLiveGenerationRow({ kind: TAKE_FENCE_KIND, sourceId: 'default', ownerKey: fenceOwnerKey(p.slug) })) != null }))),
     holds: await listFenceHolds(engine, ['default']),
+    // The typed held-row read itself, on every arm (listFenceHolds sends master's SQL on PGLite and Postgres).
+    holdRows: await engine.listFenceHoldRows(['default'], [TAKE_FENCE_KIND]),
   };
 }
 
@@ -174,7 +177,7 @@ const summary = (r: Awaited<ReturnType<typeof extractTakesFromDb>>) => ({ scanne
 
 describe('engine parity: the takes re-extract write', () => {
   parityTest('extractTakesFromDb projects a page fence, prunes and replaces the rows that left it, and keeps a more trusted take with a contest', {
-    methods: ['putPage', 'listAllPageRefs', 'getPage', 'addTakesBatch', 'listActiveTakesForPages', 'readRowTrustRows', 'listTrustProposals', 'readLiveGenerationRow'],
+    methods: ['putPage', 'listAllPageRefs', 'getPage', 'addTakesBatch', 'listActiveTakesForPages', 'readRowTrustRows', 'listTrustProposals', 'readLiveGenerationRow', 'listFenceHoldRows'],
   }, async (engine, backend) => {
     const page = await engine.putPage(SLUG, { type: 'person', title: 'Takes Example', compiled_truth: FIRST, timeline: '' });
     // Rust: the first extract stops on the covered-sources read, with the page stored and nothing written for it.
@@ -214,7 +217,7 @@ describe('engine parity: the takes re-extract write', () => {
   });
 
   parityTest('extractTakesFromFs projects the checkout\'s fences onto their pages, skips a page not in the brain and a quarantined page', {
-    methods: ['putPage', 'listActiveTakesForPages', 'readRowTrustRows', 'listTrustProposals', 'readLiveGenerationRow'],
+    methods: ['putPage', 'listActiveTakesForPages', 'readRowTrustRows', 'listTrustProposals', 'readLiveGenerationRow', 'listFenceHoldRows'],
   }, async (engine, backend) => {
     const repo = mkdtempSync(join(tmpdir(), 'gbrain-parity-extract-takes-'));
     try {
