@@ -583,6 +583,10 @@ export const DOMAIN_OF: Record<string, string> = {
   countInboundLinks: 'out-of-scope:c1-entity-card-reads (engine-sql/c1-entity-card-reads.ts; parity: test/engine-parity/c1-carry-entity-card-reads.test.ts)',
   readEntityInboundEdges: 'out-of-scope:c1-entity-card-reads (engine-sql/c1-entity-card-reads.ts; parity: test/engine-parity/c1-carry-entity-card-reads.test.ts)',
   countWorldFacts: 'out-of-scope:c1-entity-card-reads (engine-sql/c1-entity-card-reads.ts; parity: test/engine-parity/c1-carry-entity-card-reads.test.ts)',
+  listNameVariantCandidates: 'out-of-scope:c1-name-variants (engine-sql/c1-name-variants.ts; parity: test/engine-parity/c1-carry-name-variants.test.ts)',
+  listVisibleNameVariantCandidates: 'out-of-scope:c1-name-variants (engine-sql/c1-name-variants.ts; parity: test/engine-parity/c1-carry-name-variants.test.ts)',
+  listNameVariantCardCandidates: 'out-of-scope:c1-name-variants (engine-sql/c1-name-variants.ts; parity: test/engine-parity/c1-carry-name-variants.test.ts)',
+  readVisibleVariantPages: 'out-of-scope:c1-name-variants (engine-sql/c1-name-variants.ts; parity: test/engine-parity/c1-carry-name-variants.test.ts)',
   readLabelGuardTiers: 'out-of-scope:c1-privacy (engine-sql/c1-privacy.ts; parity: test/engine-parity/c1-privacy-bindings.test.ts)',
   readLiveAccessTokenScope: 'out-of-scope:c1-privacy (engine-sql/c1-privacy.ts; parity: test/engine-parity/c1-privacy-bindings.test.ts)',
   // Part5 facade extraction exposes these already-implemented public members on the prototype.

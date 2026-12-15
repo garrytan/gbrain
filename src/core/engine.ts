@@ -480,6 +480,7 @@ import type { C1CountMembers } from './engine-members/c1-count.ts';
 import type { C1FenceRowTrustMembers } from './engine-members/c1-fence-row-trust.ts';
 import type { C1EntityCardRowsMembers } from './engine-members/c1-entity-card-rows.ts';
 import type { C1EntityCardReadsMembers } from './engine-members/c1-entity-card-reads.ts';
+import type { C1NameVariantsMembers } from './engine-members/c1-name-variants.ts';
 import type { ReadStatementMembers } from './engine-members/read-statements.ts';
 import type { FactsRepairMembers } from './engine-members/facts-repair-composition.ts';
 import type { PersistenceMembers } from './engine-members/persistence.ts';
@@ -1016,7 +1017,7 @@ export interface SourceRecordRow {
   created_at: Date; archived?: boolean; newest_content_at?: Date | null;
 }
 
-export interface BrainEngine extends RetrievalStateMembers, Part6aProducers, Part6aMembers, Part5FacadeMembers, C1PrivacyMembers, C1CountMembers, C1FenceRowTrustMembers, C1EntityCardRowsMembers, C1EntityCardReadsMembers, ListReadMembers, SetupIdentityMembers, ReadStatementMembers, FactsRepairMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers, DecideStoreMembers {
+export interface BrainEngine extends RetrievalStateMembers, Part6aProducers, Part6aMembers, Part5FacadeMembers, C1PrivacyMembers, C1CountMembers, C1FenceRowTrustMembers, C1EntityCardRowsMembers, C1EntityCardReadsMembers, C1NameVariantsMembers, ListReadMembers, SetupIdentityMembers, ReadStatementMembers, FactsRepairMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers, DecideStoreMembers {
   /** Discriminator: lets migrations and other consumers branch on engine kind without instanceof + dynamic imports. */
   readonly kind: 'postgres' | 'pglite' | 'rust';
   readonly capabilities: EngineCapabilities; // what this engine can do, by name (engine-capabilities.ts); ask it instead of branching on kind

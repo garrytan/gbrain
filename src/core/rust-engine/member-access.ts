@@ -321,6 +321,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listRekeyLosers',
   'readSiblingGroupRows',
   'readEntityCardRows', 'countInboundLinks', 'readEntityInboundEdges', 'countWorldFacts', 'readEntityAliasRows',
+  'listNameVariantCandidates', 'listVisibleNameVariantCandidates', 'listNameVariantCardCandidates', 'readVisibleVariantPages',
   'readIdentitySiblingCandidates',
   'findExactSlug',
   'readRetirementHop',
