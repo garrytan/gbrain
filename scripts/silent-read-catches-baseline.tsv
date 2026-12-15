@@ -1796,6 +1796,7 @@ src/core/source-resolver.ts#requestSourceRows<anon@1>	promise_catch_empty	1
 src/core/source-resolver.ts#resolveSourceIdChain	promise_catch_empty	1
 src/core/source-resolver.ts#resolveSourceWithTierChain	promise_catch_empty	1
 src/core/source-resolver.ts#refusedSourceTarget	promise_catch_empty	1	fail-closed, not an empty answer: a failed listAllSources returns null, which refusedSourceTarget turns into true (refuse the command), so a read failure never falls back to the cross-source view (Rust engine CLI connect, #9946)
+src/core/sources-load.ts#loadAllSources	capability_refusal_swallowed	1
 src/core/sources-not-readable.ts#assertUnscopedReadReachesPages	catch_empty	1
 src/core/sources-ops.ts#addSource	capability_refusal_swallowed	1
 src/core/sources-ops.ts#addSource	promise_catch_empty	1

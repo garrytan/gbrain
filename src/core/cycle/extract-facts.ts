@@ -87,6 +87,8 @@ import { classifyRunStop, upsertExtractRollup } from '../extract/rollup-writer.t
 import { factsFenceView } from '../facts-fence.ts';
 import { clearFenceHold, fenceOwnerKey, fenceReadOf, listFenceHolds, publishFenceGeneration, readFenceBlocks, FACT_FENCE_KIND, type FenceRead } from '../generations/fence.ts';
 import { factsFenceHeld, moveKeptRows } from '../generations/fence-evidence.ts';
+import type { BodyStorage } from '../page-body/types.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { factFenceItems, factPreimages, factRetireItem } from '../generations/adapters/fact-rows.ts';
 import { incrementalFactsFence, segmentedBodyMatchesFile } from '../page-body/segment-facts.ts';
 import {
@@ -686,9 +688,16 @@ export async function prepareDeletedPageFactsExpiry(engine: BrainEngine, row: Wr
  * nothing. Each expired row's before-state is recorded on the ledger. Returns the expired ids.
  */
 async function expireDeletedPageFacts(tx: BrainEngine, sourceId: string, slug: string, pageId: number | null): Promise<number[]> {
-  const ids = (await tx.listExpirableFactIdsOfDeletedPage(sourceId, slug, pageId)).map(r => Number(r.id));
+  // PGLite and Postgres (and a handle of either) send master's two statements; only an engine without `raw_sql` uses the typed reads.
+  const raw = !lacksRawSql(tx);
+  const ids = (raw ? await tx.executeRaw<{ id: number }>(
+    `SELECT f.id FROM facts f WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.row_num IS NOT NULL AND f.expired_at IS NULL
+        AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND ($3::integer IS NULL OR p.id = $3::integer) AND p.deleted_at IS NOT NULL)`,
+    [sourceId, slug, pageId]) : await tx.listExpirableFactIdsOfDeletedPage(sourceId, slug, pageId)).map(r => Number(r.id));
   if (!ids.length) return [];
-  const stored = await tx.readDeletedPageBody(sourceId, slug);
+  const stored = raw ? (await tx.executeRaw<{ compiled_truth: string | null; timeline: string | null; body_storage: BodyStorage | null }>(
+    'SELECT compiled_truth, timeline, body_storage FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NOT NULL ORDER BY id DESC LIMIT 1', [sourceId, slug]))[0]
+    : await tx.readDeletedPageBody(sourceId, slug);
   const generation = await publishFenceGeneration(tx, { kind: FACT_FENCE_KIND, sourceId, slug, read: stored ? readFenceBlocks(stored, 'facts') : { state: 'absent' }, items: [], originGone: true,
     retire: (await factPreimages(tx, sourceId, ids)).map(factRetireItem), writer: 'deleted_page' });
   if (generation.state !== 'published') return [];

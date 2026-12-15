@@ -98,7 +98,7 @@ for (const [name, args] of Object.entries(INVOCATIONS) as Array<[keyof typeof ad
   });
 }
 
-test('the adapters hand the store the payload shapes it reads, and lockFactRows makes no store call', async () => {
+test('the adapters hand the store the payload shapes it reads, and lockFactRows makes one write-path round trip', async () => {
   const calls: unknown[][] = [];
   const brain = recording(calls);
   expect(await adapters.countLabelFacts(brain, ['src'], 2, { ...SOURCES, contextLike: '%segment 1970-01-01%', labelLine: LABEL_LINE })).toEqual({ count: 2, capped: true });
@@ -112,6 +112,7 @@ test('the adapters hand the store the payload shapes it reads, and lockFactRows 
     ['listLabelFactCandidates', [{ sourceIds: ['src'], slug: 'notes/a', segmentSource: SEGMENT, labels: ['date', 'time'], terminalSource: 'terminal', nonExtractableSource: 'outcome' }]],
     ['listSegmentedLabelPages', [{ sourceIds: ['src'], segmentSource: SEGMENT, terminalSource: 'terminal', nonExtractableSource: 'outcome' }]],
     ['hasActiveAuditMarker', [{ sourceId: 'src', slug: 'notes/a', sources: ['one', 'two'] }]],
+    ['pingStoreWith', [['src'], true]],
     ['expirePageFactsBySource', [{ sourceId: 'src', slug: 'notes/a', sources: ['one'] }]],
   ]);
 });

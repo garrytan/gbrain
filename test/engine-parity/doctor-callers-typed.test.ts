@@ -217,7 +217,11 @@ describe('doctor and command callers read through typed members', () => {
       expect(chosen).toEqual(['Default source set to "docs".']);
       expect(missing).toEqual(['stderr: Source "nowhere" not found.', 'exit 4']);
       expect(await engine.getConfig('sources.default')).toBe('docs');
-      return { tracked, chosen, missing };
+      // PGLite and Postgres answer the command with master's SQL; the member is the Rust engine's read, asserted on every engine.
+      const row = await engine.getSource('docs');
+      const absent = await engine.getSource('nowhere');
+      expect({ id: row?.id, local_path: row?.local_path, absent }).toEqual({ id: 'docs', local_path: REPO, absent: null });
+      return { tracked, chosen, missing, row: { id: row?.id, local_path: row?.local_path }, absent };
     },
   );
   parityTest(
@@ -236,7 +240,10 @@ describe('doctor and command callers read through typed members', () => {
       const docs = await loadSource(engine, 'docs');
       const missing = await loadSource(engine, 'nowhere');
       expect({ all, docs: docs?.local_path, missing }).toEqual({ all: ['default', 'docs'], docs: REPO, missing: null });
-      return { json, table, all, docs: { id: docs?.id, local_path: docs?.local_path, config: docs?.config }, missing };
+      // PGLite and Postgres count with master's SQL; the member is the Rust engine's count, asserted on every engine.
+      const counts = { live: await engine.countSourcePages('docs'), withDeleted: await engine.countSourcePages('docs', { includeDeleted: true }) };
+      expect(counts).toEqual({ live: 2, withDeleted: 3 });
+      return { json, table, all, counts, docs: { id: docs?.id, local_path: docs?.local_path, config: docs?.config }, missing };
     },
   );
 
@@ -259,7 +266,10 @@ describe('doctor and command callers read through typed members', () => {
         gmail: { id: 'mail', overlap: 'gmail' }, primaryCalendar: { id: 'mail', overlap: 'calendar' }, teamCalendar: { id: 'team-cal', overlap: 'calendar' },
         contactsOnly: null, bobAll: { id: 'other', overlap: 'gmail, calendar, contacts' }, nobody: null,
       });
-      return found;
+      // PGLite and Postgres scan with master's SQL; the member is the Rust engine's read, asserted on every engine.
+      const listed = (await engine.listAllSources()).map(s => s.id).filter(id => id !== 'default').sort();
+      expect(listed).toEqual(['mail', 'other', 'team-cal']);
+      return { found, listed };
     },
   );
 

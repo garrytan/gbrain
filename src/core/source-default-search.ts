@@ -5,6 +5,7 @@
  * and the add says so (`source_not_in_default_search`). Existing sources are never changed here.
  */
 import type { BrainEngine } from './engine.ts';
+import { lacksRawSql } from './engine-capabilities.ts';
 import type { AddSourceOpts } from './sources-ops.ts';
 
 export async function newSourceJoinsDefaultSearch(engine: BrainEngine): Promise<boolean> {
@@ -22,7 +23,10 @@ export async function newSourceJoinsDefaultSearch(engine: BrainEngine): Promise<
 /** The choice an earlier attempt with this request id was accepted with, so an identical retry replays it instead of re-reading the row it wrote. */
 async function acceptedChoice(engine: BrainEngine, opts: AddSourceOpts): Promise<AddSourceOpts | null> {
   if (!opts.requestId) return null;
-  const prior = await engine.readTopologyChangeDigest(opts.requestId, opts.id);
+  // PGLite and Postgres send master's statement; the Rust engine, which has no SQL, reads the digest through its member.
+  const prior = lacksRawSql(engine)
+    ? await engine.readTopologyChangeDigest(opts.requestId, opts.id)
+    : (await engine.executeRaw<{ digest: string }>('SELECT digest FROM persistence_topology_changes WHERE request_id = $1::uuid AND source_id = $2', [opts.requestId, opts.id]))[0]?.digest ?? null;
   if (prior === null) return null;
   const { managedSourceAddInput } = await import('./persistence/managed-sources.ts');
   const { topologyIntent } = await import('./persistence/source-lifecycle.ts');
@@ -36,6 +40,12 @@ export async function withDefaultSearchChoice(engine: BrainEngine, opts: AddSour
   const accepted = await acceptedChoice(engine, opts);
   if (accepted) return accepted;
   const joins = await newSourceJoinsDefaultSearch(engine);
-  if (opts.localPath && (await engine.getSource(opts.id))?.local_path === null) return opts;
+  if (opts.localPath && await registeredWithoutPath(engine, opts.id)) return opts;
   return joins ? { ...opts, federated: true } : opts;
+}
+
+/** Whether source `id` exists with no local path: master's statement on PGLite and Postgres, getSource on the Rust engine. */
+async function registeredWithoutPath(engine: BrainEngine, id: string): Promise<boolean> {
+  if (lacksRawSql(engine)) return (await engine.getSource(id))?.local_path === null;
+  return (await engine.executeRaw('SELECT 1 FROM sources WHERE id = $1 AND local_path IS NULL', [id])).length > 0;
 }

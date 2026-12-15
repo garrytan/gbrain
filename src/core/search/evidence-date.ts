@@ -35,6 +35,10 @@
 import { computeEffectiveDate, formatBrainDay } from '../effective-date.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { PageReadScope } from '../types.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
+
+/** A caller's engine: PGLite and Postgres (and a handle of either) send master's page-date-header statement through executeRaw; only an engine without `raw_sql` uses the typed read. */
+type RawRead = { executeRaw<R>(sql: string, params?: unknown[]): Promise<R[]> };
 
 export const EVIDENCE_DATE_HEADER_KEY = 'search.evidence_date_header';
 /** GBRA-205: with the date header on, a page block's header line also carries its title (default off). */
@@ -100,14 +104,16 @@ export function factDateHeader(
  * `brain.timezone`. Ids missing from the result render `unknown`.
  */
 export async function loadPageDateHeaders(
-  engine: Pick<BrainEngine, 'listPageDateFields'> & { getConfig(key: string): Promise<string | null> },
+  engine: Pick<BrainEngine, 'listPageDateFields'> & RawRead & { getConfig(key: string): Promise<string | null> },
   pageIds: number[],
 ): Promise<Map<number, string>> {
   const out = new Map<number, string>();
   const ids = [...new Set(pageIds.filter(id => Number.isInteger(id) && id > 0))];
   if (ids.length === 0) return out;
   const timeZone = (await engine.getConfig('brain.timezone').catch(() => null))?.trim() || null;
-  const rows = await engine.listPageDateFields(ids);
+  const rows = lacksRawSql(engine) ? await engine.listPageDateFields(ids)
+    : await engine.executeRaw<{ id: number; slug: string; frontmatter: unknown; import_filename: string | null }>(
+      'SELECT id, slug, frontmatter, import_filename FROM pages WHERE id = ANY($1::int[])', [ids]);
   for (const r of rows) {
     const fm = typeof r.frontmatter === 'string' ? JSON.parse(r.frontmatter) : r.frontmatter;
     const observed = pageObservationDate({ slug: String(r.slug), frontmatter: fm && typeof fm === 'object' ? fm as Record<string, unknown> : null, filename: r.import_filename, timeZone });
@@ -121,7 +127,7 @@ export async function loadPageDateHeaders(
  * the caller's page read policy for the observation dates; a failed read renders `unknown` and calls `onUnavailable`.
  */
 export async function withFactDateHeaders<T extends { id: number; valid_from: string | null; valid_until: string | null; created_at?: string | null; entity_slug?: string | null; source_id?: string }>(
-  engine: Pick<BrainEngine, 'listFactHoldingRefs' | 'listPageDateFields' | 'listAdmittedPageDateFields'> & { getConfig(key: string): Promise<string | null> },
+  engine: Pick<BrainEngine, 'listFactHoldingRefs' | 'listPageDateFields' | 'listAdmittedPageDateFields'> & RawRead & { getConfig(key: string): Promise<string | null> },
   facts: T[],
   scope: PageReadScope | undefined,
   onUnavailable: () => void,
