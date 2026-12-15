@@ -119,14 +119,16 @@ shards.
   file's lane run, and a new file has no history. At p75, a new Postgres-arm
   file planned at 41 s an iteration ran 145 s and took its shard past the
   35-minute job timeout (Test run 44139096116).
-  GitHub refuses a job matrix over 256 entries, so a plan past 256 shards is
-  re-planned at the old 25-minute budget, and a plan still past 256 fails the
-  plan job with a named error; `max-parallel: 12` keeps a large PR from
-  starving other jobs. Shard jobs record results and exit 0 on test
-  failures; the result job decides, so a planned iteration without a receipt
-  fails the check as incomplete.
-- **Failure.** The result names the file, the failing iteration and the
-  reproduce line, and says a flaky touched file must be root-caused in this PR.
+  GitHub refuses a job matrix over 256 entries, so if the split 12-minute plan
+  passes 256 shards the planner first drops the 3-iteration cap at the
+  12-minute budget, then re-plans at the old 25-minute budget if still past
+  256, and fails the plan job with a named error if even that exceeds 256;
+  `max-parallel: 12` keeps a large PR from starving other jobs. Shard jobs
+  record results and exit 0 on test failures; the result job decides, so a
+  planned iteration without a receipt fails the check as incomplete.
+- **Failure.** The result names the file, the earliest failing iteration
+  (sorted across shards) and the reproduce line, and says a flaky touched file
+  must be root-caused in this PR.
 - **Exemptions.** A failure passes only when its file, test name, backend and
   failure signature match an unexpired record in an open `master-red`, `flake`
   or `nightly-red` issue that predates the PR and was opened or labeled by the
