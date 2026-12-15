@@ -11,9 +11,10 @@
  *  - Why existing coverage misses it: the activation tests run on PGLite and Postgres only, where raw SQL serves.
  *  - Seam: the three exports alone, then getBrainHotMemoryMeta as a tool call reaches it.
  *
- * Named limit (Rust, journal-owned): a local `remember` stops before it writes, on the raw SQL of the write-request
- * identity check (persistence/journal.ts assertPageRequestIdentity), so the remember-then-forget case ends on that typed
- * refusal on Rust until the journal lane's tree merges; there it must match PGLite.
+ * Merged tree (carry + journal): carry alone, a local `remember` on Rust stopped before it wrote, on the raw SQL of the
+ * write-request identity check (persistence/journal.ts assertPageRequestIdentity). The journal types that check, so on
+ * the merged tree Rust remember writes and forget expires it as on PGLite. The case stays a rustKnownGap only for the
+ * two raw projection-queue reads of the persistence consumer after the commit (named at the case).
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -109,8 +110,15 @@ describe('engine parity: activation control reads row trust through typed member
     return facts.map(id => names(s).get(`facts:${id}`));
   });
 
-  parityTest('a local remember, then forget of the saved fact: the SQL engines expire it; Rust stops on the journal write-request read', {
-    methods: ['putPage', 'executeRaw'],
+  parityTest('a local remember, then forget of the saved fact: every engine expires it', {
+    methods: ['putPage', 'listFactsSince'],
+    // Merged tree, Rust: remember inserts, forget expires and no fact stays active, as on PGLite. After the commit the
+    // persistence consumer's page projection rebuild still reads raw SQL, which Rust refuses and the consumer swallows
+    // ("[persistence] phase=execution reason=storage_error ... unfinished work"): selectWindowJobs' probe read
+    // (page-state/projections.ts:603) and rebuildPendingPageProjections' pending-reason read (projections.ts:746). When
+    // both are typed, this marker comes off and the pin below becomes 4 compared.
+    rustKnownGap: { reason: 'page-state/projections.ts:603 and :746 read the projection queue through executeRaw',
+      error: /selectWindowJobs:jsonb_to_recordset[\s\S]*rebuildPendingPageProjections:page_projection_jobs/ },
   }, async (engine, backend) => {
     configureGateway({ ...LEGACY_EMBEDDING_CONFIG, env: {} });
     await registerLocalWriter(engine, 'cli');
@@ -133,27 +141,21 @@ describe('engine parity: activation control reads row trust through typed member
     const call = (name: string, params: Record<string, unknown>) =>
       operationsByName[name]!.handler(ctx, { request_id: randomUUID(), ...params }) as Promise<Record<string, unknown>>;
     try {
-      const saved = await call('remember', { fact: TEA, entity: ALICE, provenance: 'parity fixture' }).catch((error: unknown) => {
-        if (backend !== 'rust') throw error;
-        // The verb answers `unavailable`; the refusal under it names the journal read it stopped on.
-        expect({ code: (error as { code?: string }).code, names: /executeRaw/.test(String((error as Error).message)),
-          refused: rawRefusals.map(r => ({ code: (r.error as { code?: string }).code, caller: r.caller, table: r.table })) })
-          .toEqual({ code: 'unavailable', names: true,
-            refused: [{ code: 'engine_capability_missing', caller: 'assertPageRequestIdentity', table: 'persistence_topology_changes' }] });
-        throw rawRefusals[0]!.error;
-      });
-      if (backend === 'rust') throw new Error('Rust remember now writes: replace this limit with the PGLite answer');
+      // Merged tree: the journal's typed assertPageRequestIdentity / getWriteRequest serve, so Rust remember writes and
+      // no raw SQL read is refused on any engine.
+      const saved = await call('remember', { fact: TEA, entity: ALICE, provenance: 'parity fixture' });
       const id = String(saved.fact_id ?? saved.id);
       const forgot = await call('forget', { fact_id: id });
       const after = await engine.listFactsSince('default', new Date(0), { activeOnly: true, limit: 10 });
-      expect({ status: saved.status, forgot: forgot.expired ?? forgot.status, active: after.map(f => f.fact) }).toEqual({ status: 'inserted', forgot: true, active: [] });
+      expect({ status: saved.status, forgot: forgot.expired ?? forgot.status, active: after.map(f => f.fact),
+        refused: rawRefusals.map(r => `${r.caller}:${r.table}`) }).toEqual({ status: 'inserted', forgot: true, active: [], refused: [] });
       return { status: saved.status, active: after.length };
     } finally { await disposePersistenceConsumer(engine).catch(() => {}); }
   });
 });
 
-test('the Rust arm compares every activation case with PGLite and refuses only the journal-owned remember', () => {
+test('the Rust arm compares the activation cases with PGLite and refuses none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-activation-trust.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 1, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 0, diverged: 0 });
 });

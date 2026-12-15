@@ -16,9 +16,9 @@
  * Only per-arm write facts are masked in the compared text: page id, created_at, updated_at, revision and
  * knowledge_revision. Every other byte of the tool's text is compared as returned.
  *
- * Rust stop, pinned: on the Rust arm every get_page still ends in a typed `engine_capability_missing` on
- * readPageTrustRows (the `pages` capability; the addon does not serve it yet). The Rust text is checked to be exactly
- * that refusal, so this pin goes red the day the addon serves the read, and the Rust text must then join the compare.
+ * Rust, compared (merged tree): the addon serves readPageTrustRows, so the Rust get_page text joins the byte compare.
+ * Carry's pin (every Rust get_page ended in engine_capability_missing on readPageTrustRows) went red on the merged tree
+ * as it said it would, and the Rust text now joins the compare.
  *
  * Rust case, compared: the typed reads under get_page that the Rust store serves (the stored page with its frontmatter
  * scalars, its tags, and the carry's hidden-page check `pageAwaitsRederive`) answer the same on every arm, with no
@@ -57,7 +57,7 @@ async function seed(engine: BrainEngine): Promise<void> {
 }
 
 describe('C1 carry: get on a quoted page', () => {
-  test('MCP and local get_page text is byte-identical on PGLite and Postgres; Rust stops at readPageTrustRows', async () => {
+  test('MCP and local get_page text is byte-identical on PGLite, Postgres and Rust', async () => {
     const home = mkdtempSync(join(tmpdir(), 'gbrain-c1-get-quoted-'));
     try {
       await withEnv({ GBRAIN_BACKUP_CHECK: 'off', GBRAIN_NO_ONBOARD_NUDGE: '1', GBRAIN_HOME: home }, async () => {
@@ -72,16 +72,6 @@ describe('C1 carry: get on a quoted page', () => {
           };
           const text = [await read('chats/standup-example', true), await read('chats/standup-example', false), await read('notes/control-example', false)].join('\n');
           texts.set(arm.backend, text);
-        }
-        const rust = texts.get('rust');
-        if (rust !== undefined) {
-          texts.delete('rust');
-          for (const line of rust.split('\n')) {
-            const body = JSON.parse(JSON.parse(line).content[0].text);
-            expect({ code: body.code, read: /readPageTrustRows/.test(body.message), capability: /pages capability/.test(body.message) })
-              .toEqual({ code: 'engine_capability_missing', read: true, capability: true });
-          }
-          console.log('[get-quoted] rust arm: stopped on readPageTrustRows (pages capability) for all 3 reads');
         }
         const [first, ...rest] = [...texts.entries()];
         console.log(`[get-quoted] arms=${[...texts.keys()].join(',')} bytes=${first![1].length}`);

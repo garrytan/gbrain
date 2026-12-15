@@ -174,7 +174,9 @@ test('put_pages commits both pages with equal full first and terminal receipts a
         expect({state:row.state,code:row.error_code}).toEqual({state:'committed',code:null});
         expect((await engine.readRequestEffects(row.id)).find(e=>e.kind==='links')).toEqual({kind:'links',state:'queued',error_code:null,outcome:null,recovering:false});
       }
-      if(arm.backend==='rust') expect(sites[0]).toBe('at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts)');
+      // Merged tree: carry's first Rust raw site (projection.ts rebuildPendingSegmentedProjections) is no longer reached;
+      // with the journal's typed consumer members, put_pages on Rust sends no raw statement through this engine at all.
+      if(arm.backend==='rust') expect(sites).toEqual([]);
       results.push({backend:arm.backend,first:f,terminal:t});
       });
       const finalRows=await engine.listWriteRequestsByRequestIds(childIds);

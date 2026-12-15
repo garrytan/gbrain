@@ -321,6 +321,12 @@ describe('C1 carry V1b: the near-duplicate stage of the cross-entity lookup', ()
   // through `executeRaw`, which a Rust brain refuses, and the stage's catch turned the refusal into "no near match".
   parityTest('names a near-identical fact of another entity from the stored embeddings, with no refusal', {
     methods: ['insertFact', 'expireFact', 'findCrossEntityExactCandidates', 'readFactEmbeddingForDuplicate', 'findCrossEntitySemanticCandidates'],
+    // Merged tree: the SQL candidate read carries master's GST-6699 coarse distance ceiling
+    // (engine-sql/cross-entity-duplicate.ts COARSE_DISTANCE_CEILING), so 'far' is not a candidate there. The Rust member
+    // has no ceiling yet and still returns 'far' (carry finding). The lookup's 0.92 floor drops 'far' on every arm, so
+    // the notice is the same; only the candidate read differs. When the Rust member gets the ceiling, this marker comes
+    // off and the pin below becomes 5 compared.
+    rustKnownGap: { reason: 'carry: the Rust findCrossEntitySemanticCandidates has no GST-6699 coarse distance ceiling', error: /"far"/ },
   }, async (raw) => {
     const refusals: string[] = [];
     const engine = strict(raw, refusals);
@@ -377,7 +383,7 @@ describe('C1 carry V1b: the near-duplicate stage of the cross-entity lookup', ()
       refusals,
     };
     expect(out.refusals).toEqual([]);
-    expect(out.candidates).toEqual(['exact', 'far', 'near', 'near-2', 'near-no-entity', 'negated']);
+    expect(out.candidates).toEqual(['exact', 'near', 'near-2', 'near-no-entity', 'negated']);
     expect(out.stored).toEqual({ saved: { model: MODEL, dims: 1536 }, bare: { model: null, dims: null }, otherSource: null, expired: null });
     expect(out.remote).toEqual(out.withEmbedding);
     // The saved row with an embedding: the two exact copies, then the near-identical ones nearest first. A negated
@@ -395,5 +401,5 @@ describe('C1 carry V1b: the near-duplicate stage of the cross-entity lookup', ()
 test('the Rust arm compares the served cases and refuses each named limit', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-cross-entity-duplicate.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 5, refused: 5, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 5, diverged: 0 });
 });

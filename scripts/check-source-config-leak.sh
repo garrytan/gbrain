@@ -72,6 +72,7 @@ FOUND=0
 #   - src/commands/sources.ts runFederate/runWebhook* (mutators write raw)
 #   - src/core/migrate.ts (DDL data references not serialization)
 #   - src/core/sources-ops.ts (CLI feedback prints structured fields, not raw config)
+#   - src/core/engine-sql/source-add.ts (sources add writes the new row's config as $4::text::jsonb; nothing is printed)
 #   - test/ (tests are allowed to introspect raw config)
 
 # Grep for `r.config\|src.config\|source.config` near JSON.stringify/console.log/res.json
@@ -117,6 +118,7 @@ FILTERED=$(echo "$CANDIDATES" | \
   grep -v 'src/commands/sources.ts' | \
   grep -v 'src/core/migrate.ts' | \
   grep -v 'src/core/sources-ops.ts' | \
+  grep -v 'src/core/engine-sql/source-add.ts' | \
   grep -v 'src/commands/init.ts' | \
   grep -v 'src/core/config.ts' || true)
 

@@ -289,11 +289,11 @@ const refusal = async (run: () => Promise<unknown>): Promise<Refusal> => {
   return { code: error?.code, message: error?.message };
 };
 
-/** The members that refuse `excludePrivate`, each as the call that carries it. */
+/** The members that refuse `excludePrivate`, each as the call that carries it. Merged tree: getChunkWindows serves
+ * excludePrivate and requireSafeChunks (carry 5b5c5174bc, store-members/chunk-queries.ts), so it is in no refusal list. */
 const EXCLUDE_PRIVATE_CALLS: Array<[string, (e: BrainEngine) => Promise<unknown>]> = [
   ['searchKeywordChunks', (e) => e.searchKeywordChunks(Q, { excludePrivate: true })],
   ['getChunkPage', (e) => e.getChunkPage('notes/open', { fromIndex: 0, limit: 5, excludePrivate: true })],
-  ['getChunkWindows', (e) => e.getChunkWindows([{ page_id: 1, from_index: 0, to_index: 1, priority: 0 }], { chunkSources: ['compiled_truth'], maxRows: 10, excludePrivate: true } as never)],
   ['countChunklessPagesWithContent', (e) => e.countChunklessPagesWithContent({ excludePrivate: true } as never)],
   ['listChunklessPagesWithContent', (e) => e.listChunklessPagesWithContent({ excludePrivate: true } as never)],
 ];
@@ -338,7 +338,6 @@ describe('the Rust arm answers or refuses each private-page case the way this fi
       ['searchKeywordPages', () => engine.searchKeywordPages(Q, { notAnOption: true } as never, WINDOW), 'notAnOption'],
       ['searchTitles', () => engine.searchTitles(Q, { notAnOption: true } as never), 'notAnOption'],
       ['getChunkPage', () => engine.getChunkPage('notes/open', { fromIndex: 0, limit: 5, requireSafeChunks: true }), 'requireSafeChunks'],
-      ['getChunkWindows', () => engine.getChunkWindows([{ page_id: 1, from_index: 0, to_index: 1, priority: 0 }], { chunkSources: ['compiled_truth'], maxRows: 10, requireSafeChunks: true } as never), 'requireSafeChunks'],
       ['countChunklessPagesWithContent', () => engine.countChunklessPagesWithContent({ notAnOption: true } as never), 'notAnOption'],
       ['listChunklessPagesWithContent', () => engine.listChunklessPagesWithContent({ notAnOption: true } as never), 'notAnOption'],
     ];
@@ -377,8 +376,6 @@ describe('a member refuses an option it does not handle before it reads the stor
     ['searchTitles', [Q, { notAnOption: true }], 'notAnOption'],
     ['getChunkPage', ['notes/open', { fromIndex: 0, limit: 5, excludePrivate: true }], 'excludePrivate'],
     ['getChunkPage', ['notes/open', { fromIndex: 0, limit: 5, requireSafeChunks: true }], 'requireSafeChunks'],
-    ['getChunkWindows', [[{ page_id: 1, from_index: 0, to_index: 1, priority: 0 }], { chunkSources: ['compiled_truth'], maxRows: 10, excludePrivate: true }], 'excludePrivate'],
-    ['getChunkWindows', [[{ page_id: 1, from_index: 0, to_index: 1, priority: 0 }], { chunkSources: ['compiled_truth'], maxRows: 10, requireSafeChunks: true }], 'requireSafeChunks'],
     ['countChunklessPagesWithContent', [{ excludePrivate: true }], 'excludePrivate'],
     ['listChunklessPagesWithContent', [{ excludePrivate: true }], 'excludePrivate'],
   ];

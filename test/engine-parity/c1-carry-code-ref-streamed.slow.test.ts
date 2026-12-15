@@ -8,9 +8,10 @@
  *    does. When the code-edge statement refuses inside that savepoint (after one typed write there), the savepoint
  *    rolls back alone: the page commits, no code edge and no savepoint write stays, and the import reports success.
  *    With no injection the SQL arms write both edges.
- *  - Named limit: on Rust the streamed import refuses earlier, in segmented staging (page-body/ingest.ts
- *    sourceIncarnation reads through raw SQL), with nothing stored. The test pins that refusal whole, so a Rust
- *    streamed import that starts to work makes it fail and must then match the SQL arms.
+ *  - Named limit: on Rust the streamed import refuses earlier, at segmented staging, with nothing stored. Merged tree:
+ *    the raw sourceIncarnation read carry pinned is gone, so the refusal is the Rust engine's named page-body limit
+ *    (rust-engine/errors.ts segmentedBodyRefusal, openBodyStaging, page_body). The test pins that refusal whole, so a
+ *    Rust streamed import that starts to work makes it fail and must then match the SQL arms.
  *  - Seam: the proxy of c1-carry-code-ref-fixture.ts. Real engines, the real streamed import.
  *  - Slow: each arm imports a file of about 25 MiB twice.
  */
@@ -36,8 +37,9 @@ function refusalOf(e: { code?: unknown; message?: string; reason?: unknown; deta
 const STAGING_REFUSED = {
   status: 'thrown',
   error: {
-    code: 'engine_capability_missing', reason: 'raw_sql', detail: 'member=executeRaw capability=raw_sql outcome=none written=nothing',
-    message: "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+    code: 'engine_capability_missing', reason: 'page_body',
+    detail: 'member=openBodyStaging (a page body over 1 MiB: guides/amberline-huge is 26214519 bytes, the limit is 1048576) capability=page_body outcome=none written=nothing',
+    message: "This brain's engine does not support openBodyStaging (a page body over 1 MiB: guides/amberline-huge is 26214519 bytes, the limit is 1048576) yet (it needs the page_body capability), so nothing ran.",
   },
   stored: false,
   edges: [],
@@ -85,8 +87,8 @@ test('the streamed import (a page over the single-string ceiling) ends the same 
     expect({ backend, got }).toEqual({
       backend,
       got: backend === 'rust'
-        // Named limit (a page over the single-string ceiling on Rust): segmented staging reads the source through raw
-        // SQL (page-body/ingest.ts sourceIncarnation), so the import refuses before the savepoint, with nothing stored.
+        // Named limit (a page over the single-string ceiling on Rust): segmented staging refuses a body over 1 MiB
+        // (openBodyStaging, page_body), so the import refuses before the savepoint, with nothing stored.
         ? { injected: { ...STAGING_REFUSED, fired: 0 }, plain: { ...STAGING_REFUSED, fired: 0 } }
         : {
           injected: { status: 'imported', error: null, stored: true, edges: [], fired: 1 },

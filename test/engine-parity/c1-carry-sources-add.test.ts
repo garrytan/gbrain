@@ -311,13 +311,14 @@ describe('c1 carry: sources add on a brain without managed storage', () => {
   });
 });
 
-// Carry alone: the default-search case fails (brainServes, access/serves.ts:30, journal lane), and the sync passes the
+// Carry alone: the default-search case fails (brainServes, access/serves.ts:30, journal lane). Merged tree (journal in):
+// the default-search case is compared too, so all eight are. The sync passes the
 // anchor, hold, folder-rule store and size-state reads, imports the page, stamps its anchors, records its upstream
 // observation and runs dedupe's step with no swallowed typed refusal, so it is compared. The partway-attach case, the
 // anchor helpers case and the anchor path write case are compared, so the attach and the sync anchor members are served.
 // A served case that starts refusing changes this pin.
-test('the Rust arm compares seven cases of this file, the sync included', () => {
+test('the Rust arm compares all eight cases of this file, the sync and the default-search case included', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-sources-add.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 7, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 8, refused: 0, diverged: 0 });
 });

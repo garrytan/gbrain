@@ -131,6 +131,11 @@ const PAGES: Record<string, string> = {
 describe('c1 carry: embed --stale reads on a fresh brain', () => {
   parityTest('embed --stale after an import with no embedding embeds every imported chunk', {
     methods: ['countEmbedPendingProjections', 'countArchivedEmbeddingWork', 'upsertChunks', 'getChunks'],
+    // Merged tree: the per-page lease is served now, so the embed gets further. The next Rust stop is the content-drift
+    // sweep after the embed: lockState (content-drift-sweep.ts:106) locks its config cursor row through `executeRaw`
+    // inside a transaction, which the Rust engine refuses; the embed prints a warning and swallows it. The chunks are
+    // embedded on every arm. When the sweep's cursor lock is typed, this marker comes off and the pin below becomes 2.
+    rustKnownGap: { reason: 'content-drift-sweep.ts:106 lockState reads its cursor row through executeRaw', error: /executeRaw[\s\S]*transaction/ },
   }, async (raw) => {
     const refused: string[] = [];
     const engine = strict(raw, refused);
@@ -219,7 +224,8 @@ describe('c1 carry: embed --stale reads on a fresh brain', () => {
 
 // The reads case is served by the Rust store. A readiness read that starts refusing would end that case on a typed
 // refusal, which the harness counts as a stop, not a failure; this pin fails instead. Carry alone, the embed case fails
-// on the Rust arm at the per-page lease (page-embedding-lease.ts:87, minion_queue), which the embed swallows.
+// on the Rust arm at the per-page lease (page-embedding-lease.ts:87, minion_queue), which the embed swallows; on the
+// merged tree it is a rustKnownGap at the content-drift sweep's cursor lock (content-drift-sweep.ts:106).
 test('the Rust arm compares the reads case of this file and stops nothing on a typed refusal', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-embed-stale-reads.test.ts');

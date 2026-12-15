@@ -133,7 +133,7 @@ for (const backend of BACKENDS) {
       // The withdrawal on its own (as facts/forget.ts runs it), with a request id: it locks the source and queues the effects.
       const b = await remember(DIRECT, 'b');
       const [request] = await engine.listWriteRequestsByRequestIds([b.requestId]).catch(() => []);
-      const commitMeta: { subject?: string; visibility?: string; expiredIds?: number[] } = {};
+      const commitMeta: { found?: boolean; subject?: string; visibility?: string; expiredIds?: number[] } = {};
       const direct = await settle(() => maintenanceTransaction(engine, tx => recordFactWithdrawal(tx, b.id, 'default', false, { requestId: request?.id ?? randomUUID(), commitMeta })));
       return { remembered: [a.status, b.status], first, again, direct, commitMeta: { ...commitMeta, expiredIds: commitMeta.expiredIds?.map(id => ids[id] ?? id) },
         withdrawn: [await engine.isFactWithdrawn('default', 'world', FACT, ENTITY, null), await engine.isFactWithdrawn('default', 'world', DIRECT, ENTITY, null)] };
@@ -147,7 +147,7 @@ for (const backend of BACKENDS) {
     expect(result).toEqual({ sent: [], value: {
       remembered: ['inserted', 'inserted'],
       first: { ok: { expired: true, state: 'committed' } }, again: { ok: { expired: false, state: 'committed' } },
-      direct: { ok: { withdrawn: true, pages: [] } }, commitMeta: { subject: ENTITY, visibility: 'world', expiredIds: ['b'] }, withdrawn: [true, true] },
+      direct: { ok: { withdrawn: true, pages: [] } }, commitMeta: { found: true, subject: ENTITY, visibility: 'world', expiredIds: ['b'] }, withdrawn: [true, true] },
     calls: {
       // The CLI forget reads the claim in its submission, its preparation and its writer (locked); the direct one in its plan and writer.
       readFactWithdrawalClaim: { count: 10, distinct: [claim('a'), claim('a', true), claim('b'), claim('b', true)] },

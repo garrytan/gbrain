@@ -29,9 +29,8 @@
  *    caught a refusal; the setting goes when carry 0d10 types the coalesce read. Fixture SQL only creates or opens a source, as harness.ts
  *    does. A Postgres reopen is a new pool on the same database. The member's fail-closed answers use a fake store handle.
  *
- * Named limit (Rust): `gbrain sources remove` (sources-ops.ts:1000 removeSource) reads the source row through raw SQL
- * (sources-ops.ts:310 fetchSourceRow) before it reaches source-delete.ts deleteSourceRow; the Rust engine refuses that read,
- * so on Rust the source stays and the answer stays yes. The pin stays until carry 0d9b (SOURCES-REMOVE) lands.
+ * Merged tree: carry 2af1efc918 (SOURCES-REMOVE) is in, so `gbrain sources remove` (sources-ops.ts removeSource) serves on Rust
+ * and every case, the removal included, equals PGLite. The journal's named limit (the raw fetchSourceRow read) is gone.
  */
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -312,12 +311,8 @@ describe('engine parity: the owner-only answer survives a reopen', () => {
     });
     if ('postgres' in seen) expect(seen.postgres).toEqual(pglite);
     if (rustArmRequested()) {
-      const rust = seen.rust!;
-      const { 'sources remove': rustRemove, ...rest } = rust;
-      const { 'sources remove': _sqlRemove, ...sqlRest } = pglite;
-      expect(rest).toEqual(sqlRest);
-      // Named limit: removeSource deletes through raw SQL, which Rust refuses; the source stays and the answer stays yes.
-      expect(rustRemove).toMatchObject({ outcome: { code: 'engine_capability_missing' }, before: { present: true, rows: ['vault'] }, after: { present: true, rows: ['vault'] } });
+      // Merged tree: the removal serves on Rust too, so the whole Rust answer equals PGLite's.
+      expect(seen.rust).toEqual(pglite);
     }
   }, 240_000);
 });

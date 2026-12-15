@@ -170,12 +170,11 @@ parityTest('an embedded import stores the same chunks, vectors, model labels and
 
 /**
  * The query and search operations end to end (CLI JSON, CLI text with printed scores, MCP envelope) after the same
- * embedded import: the SQL arms answer the same bytes. The Rust arm imports and searches (the parity case above), and
- * its operations stop on the next named refusals, which this case pins without chasing them:
- *  - the CLI operations and the remote MCP query read page trust (`readPageTrustRows`, pages capability) to stamp the
- *    results (src/core/eligibility/stamp.ts loadPageTrust), a store member the Rust engine does not serve yet;
- *  - the remote MCP search now serves alias canonicals for the stdio caller's record and reaches the same
- *    readPageTrustRows refusal. Its whole envelope is pinned below.
+ * embedded import: the SQL arms answer the same bytes. The Rust arm imports and searches (the parity case above).
+ * Merged tree: the addon serves readPageTrustRows (carry's pinned stop), so the Rust search operations (MCP envelope
+ * and CLI) join the byte compare, and the Rust query operations stop on the next named refusal, pinned without chasing
+ * it: the facts arm reads the facts embedding column's type through raw SQL (src/core/search/fact-relevance.ts
+ * factsEmbeddingColumn, `executeRaw`, raw_sql capability).
  * The remote MCP query's vector read and the remote MCP search's backlink counts (for the stdio caller's record) are
  * served, as test/engine-parity/c1-carry-caller-vector-search.test.ts and c1-carry-caller-backlink-counts.test.ts pin.
  */
@@ -203,38 +202,22 @@ test('query and search operations: the same envelopes on the SQL arms; the Rust 
   if (rust !== undefined) {
     texts.delete('rust');
     // Lines alternate: the MCP envelope (its text is the error body), then the CLI result or what it threw.
-    const stops = rust.split('\n').map((line, i) => {
+    const stops = rust.split('\n').slice(0, 2).map((line, i) => {
       const parsed = JSON.parse(line);
       const t = (i % 2 === 0 ? JSON.parse(parsed.content?.[0]?.text ?? '{}') : parsed.thrown) as { code?: unknown; message?: string } | undefined;
       return { code: t?.code, member: /does not support (\w+)/.exec(t?.message ?? '')?.[1] ?? t?.message, capability: /needs the (\w+) capability/.exec(t?.message ?? '')?.[1] ?? null };
     });
-    const trust = { code: 'engine_capability_missing', member: 'readPageTrustRows', capability: 'pages' };
-    expect(stops).toEqual([
-      trust, trust,
-      trust, trust,
-    ]);
-    // The remote MCP search's refusal, byte for byte.
-    const what = 'readPageTrustRows';
-    expect(JSON.parse(rust.split('\n')[2]!)).toEqual({
-      isError: true,
-      content: [{ type: 'text', text: JSON.stringify({
-        error: 'engine_capability_missing',
-        code: 'engine_capability_missing',
-        message: `This brain's engine does not support ${what} yet (it needs the pages capability), so nothing ran.`,
-        suggestion: 'Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.',
-        docs: 'https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell',
-        detail: `member=${what} capability=pages outcome=none written=nothing`,
-        reason: 'pages',
-        docs_cmd: ['gbrain', 'errors', 'engine_capability_missing'],
-        class: 'caller',
-        retryable: false,
-        contract_version: 1,
-      }, null, 2) }],
-    });
+    const raw = { code: 'engine_capability_missing', member: 'executeRaw', capability: 'raw_sql' };
+    expect(stops).toEqual([raw, raw]);
+    // The search lines join the SQL arms' compare below.
+    texts.set('rust:search', rust.split('\n').slice(2).join('\n'));
   }
   const [first, ...rest] = [...texts.entries()];
   expect(first).toBeDefined();
-  for (const [backend, text] of rest) expect({ backend, text }).toEqual({ backend, text: first![1] });
+  for (const [backend, text] of rest) {
+    const want = backend === 'rust:search' ? first![1].split('\n').slice(2).join('\n') : first![1];
+    expect({ backend, text }).toEqual({ backend, text: want });
+  }
   // The SQL envelopes carry results, not refusals.
   expect(first![1]).not.toContain('engine_capability_missing');
   expect(first![1]).not.toContain('"thrown"');

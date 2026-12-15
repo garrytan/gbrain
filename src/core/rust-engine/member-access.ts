@@ -32,8 +32,9 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readPageExtractionWatermark', 'readPageExtractionReceipt', 'readExtractReceiptSlot', 'readExtractReceiptSeal',
   'readExtractionLagCounts', 'readOntologyRival', 'filterPagesAtRevision', 'listAttendanceMatches',
   'listExtractionPendingPages', 'readExtractKindRollup7d', 'countAtomExtractionBacklog',
-  // Import's link-resolution page read and timeline projection's page tier and live-page reads (store-members/link-timeline-reads.ts).
-  'readReflexPages', 'listPageTrustTiersByKey', 'lockLivePagesByKey',
+  // Import's link-resolution page read and timeline projection's page tier read (store-members/link-timeline-reads.ts).
+  // Its live-page lock, lockLivePagesByKey, is a row-lock member and waits for an open writer (listed below with them).
+  'readReflexPages', 'listPageTrustTiersByKey',
   // part7b-71a
   'countActiveConversationFacts', 'countConversationFactsOutsideWindows', 'countConversationPagesToExtract',
   'countConversationWindowFacts', 'countEmbeddedFactsAmong', 'countPageConversationFacts', 'findOntologyTwin', 'findSameClaimFenceRow',

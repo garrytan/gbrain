@@ -30,9 +30,10 @@
  * Rust arm pins with its exact message. A negative control proves the `sent` filter still sees a raw read whose
  * direct caller is a persistence module.
  *
- * Named stop (Rust, journal): the keep edit and the claim edit version the prior page with createVersion's preimage
- * option, which journal's Rust member does not take; carry's store-members/versions.ts does, so both are rechecked on
- * the merged tree. On Rust the grade clear is reached by the create only; its clearing is proven at member level.
+ * Named stop (Rust, merged tree): the keep edit and the claim edit pass createVersion's preimage option (carry's
+ * store-members/versions.ts serves it) and stop at the next raw read, trust/page-write.ts recordAgentPageLowering's
+ * `SELECT trust_tier FROM pages`, left raw until after the bake-off. On Rust the grade clear is reached by the create
+ * only; its clearing is proven at member level.
  *
  * Named gaps (Rust, journal): the newest-timeline-entry read a flagged entry makes (semantic-pages.ts, gate verdict
  * 'flag' only), forget's file-backed page check (behind facts/withdrawal.ts planFactWithdrawal, which still refuses),
@@ -112,7 +113,7 @@ const put = (ctx: OperationContext, sourceId: string, slug: string, content: str
   operation: 'put_page', params: { slug, content, source_id: sourceId, request_id: randomUUID(), force: true }, waitMs: 30_000 });
 const status = (reply: unknown) => ({ status: (reply as { status?: unknown }).status ?? null, reason: (reply as { reason?: unknown }).reason ?? null });
 
-const KEEP_STOP = "This brain's engine does not support createVersion (option preimage) yet (it needs the page_versions capability), so nothing ran.";
+const KEEP_STOP = "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.";
 /** The negative control's statement: a raw read sent directly from a persistence module (sync-page-fault.ts liveRevision). */
 const LIVE_REVISION = 'SELECT knowledge_revision::text AS revision FROM pages WHERE source_id=$1 AND slug=$2';
 for (const backend of testBackends()) {
@@ -169,8 +170,8 @@ for (const backend of BACKENDS) {
       collide: { error: { code: 'take_row_collision', message: COLLISION,
         suggestion: `The content itself was refused, so resubmitting it unchanged refuses again. ${COLLISION_WHY} Then submit the corrected content with a new request_id.` } },
       afterCollide: { takes: stored, body: 'Draft.' },
-      // Named stop (Rust): the keep edit versions the prior page with createVersion's preimage option, which journal's
-      // Rust member does not take (carry's store-members/versions.ts does); nothing is written.
+      // Named stop (Rust): the keep edit passes createVersion's preimage option and stops at trust/page-write.ts
+      // recordAgentPageLowering's raw tier read; the publication rolls back, so nothing is written.
       ...backend === 'rust' ? { keep: { stop: KEEP_STOP }, afterKeep: { takes: stored, body: 'Draft.' } }
         : { keep: { ok: { status: 'created_or_updated', reason: null } }, afterKeep: { takes: stored, body: 'Kept.' } } });
     expect(out.sent).toEqual([]);
@@ -196,7 +197,7 @@ for (const backend of BACKENDS) {
     const second = { row_num: 2, claim: 'A second graded take', ...graded };
     expect(out).toEqual({ sent: [], unparsedPrior: 0, value: {
       create: { ok: { status: 'created_or_updated', reason: null } },
-      // Named stop (Rust, journal): the edit versions the prior page with createVersion's preimage option, as the keep
+      // Named stop (Rust): the edit stops at trust/page-write.ts recordAgentPageLowering's raw tier read, as the keep
       // edit above does; nothing is written, so both grades stay.
       ...backend === 'rust' ? { edit: { stop: KEEP_STOP }, takes: [{ row_num: 1, claim: 'The first graded take', ...graded }, second] }
         : { edit: { ok: { status: 'created_or_updated', reason: null } },

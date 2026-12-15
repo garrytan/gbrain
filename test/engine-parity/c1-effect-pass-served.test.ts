@@ -18,10 +18,9 @@
  *    touched a request threw the true-up's executeRaw refusal and never gave back the reservation.
  *  - Why existing coverage misses it: the pass refused at its entry on Rust, so no case reached the worker there.
  *  - Seam: SQL-arm proofs inject a typed capability refusal with a one-member spy on the arm's own engine.
- * Named limits (Rust only): the embedding effect refuses at `readSegmentedEmbedPage` and stays queued on its retry path
- * (`queued`, `engine_capability_missing`, attempts 1 after one pass),
- * so its request stays unfinished and keeps its reservation until that effect settles; an OAuth client put_page refuses
- * at submission (`readOAuthClientWriteGrant`, OAUTH-PUT-1).
+ * Named limits (Rust only): an OAuth client put_page refuses at submission (`readOAuthClientWriteGrant`, OAUTH-PUT-1).
+ * Merged tree: the addon serves `readSegmentedEmbedPage`, so the embedding effect settles on Rust as on the SQL arms
+ * (committed, skipped with embedding_disabled); the journal's named limit there no longer holds.
  */
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -172,10 +171,9 @@ describe('engine parity: a served effect pass', () => {
       // Same links effect, same links. The wanted rows are read back through executeRaw, which Rust refuses.
       expect({ before: rust.before.links, after: rust.after.links, links: rust.links })
         .toEqual({ before: sql.before.links, after: sql.after.links, links: sql.links });
-      // The pass runs both effects and refuses nothing (the true-up's members are served). Named divergence: the
-      // embedding effect refuses at readSegmentedEmbedPage and waits on its retry backoff, so the second pass claims
-      // nothing and the request stays unfinished (the true-up leaves its reservation as it is).
-      expect(rust.after.embedding).toEqual({ state: 'queued', error_code: 'engine_capability_missing', outcome: null });
+      // The pass runs both effects and refuses nothing (the true-up's members are served). Merged tree: the embedding
+      // effect reads its page through the served readSegmentedEmbedPage and settles as on the SQL arms.
+      expect(rust.after.embedding).toEqual(embeddingSkipped);
       expect({ first: rust.first, second: rust.second }).toEqual({ first: sql.first, second: sql.second });
       expect(rust.wanted).toEqual(EXECUTE_RAW_REFUSAL);
     }
@@ -235,8 +233,8 @@ describe('engine parity: a served effect pass', () => {
     if (rustArmRequested()) {
       const rust = seen.rust!;
       expect({ kept: rust.kept!.links, moved: rust.moved }).toEqual({ kept: sql.kept!.links, moved: sql.moved });
-      // Named divergence: the kept page's embedding refuses at readSegmentedEmbedPage and waits on its retry backoff.
-      expect(rust.kept!.embedding).toBe(row('queued', 'engine_capability_missing', 'notes/byte-kept', null));
+      // Merged tree: the kept page's embedding settles as on the SQL arms (readSegmentedEmbedPage is served).
+      expect(rust.kept!.embedding).toBe(sql.kept!.embedding);
     }
   }, 120_000);
 
