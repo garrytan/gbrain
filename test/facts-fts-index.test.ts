@@ -14,7 +14,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { factsFtsDocument, factsFtsIndexSql, getFtsLanguage } from '../src/core/fts-language.ts';
 import { ensureFactsFtsIndex, type FactsFtsSwapStep } from '../src/core/facts/fts-index.ts';
 import { v237 } from '../src/core/schema-migrations/v237-facts-question-recall-indexes.ts';
-import { v351 } from '../src/core/schema-migrations/v351-facts-keyword-leaf.ts';
+import { v352 } from '../src/core/schema-migrations/v352-facts-keyword-leaf.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -88,12 +88,12 @@ for (const kind of testBackends()) {
         `SELECT oid FROM pg_class WHERE relname = ANY($1::text[])`, [NAMES])).map(r => r.oid);
       const old = await oids();
       expect(old).toHaveLength(2);
-      await v351.handler!(engine);
+      await v352.handler!(engine);
       const fresh = await oids();
       expect(fresh).toHaveLength(1);
       expect(old).not.toContain(fresh[0]);
       expect((await states()).idx_facts_fts).toBe(`valid:${LANG}`);
-      await v351.handler!(engine);
+      await v352.handler!(engine);
       expect(await ensure()).toBe('present');
       expect(await oids()).toEqual(fresh);
     });
