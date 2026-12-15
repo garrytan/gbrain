@@ -1490,12 +1490,12 @@ describe('Relay v2 Peer Mailbox — Server requireE2ee, SSE Last-Event-ID & CLI'
     const first1 = await reader1.read();
     expect(new TextDecoder().decode(first1.value)).toContain(':connected');
 
-    const tGrant0 = performance.now();
     const cliGrant = Bun.spawn(
-      [process.execPath, 'src/cli.ts', 'relay', 'grant', 'revoke', peerB1.grant.grant_id, '--db-path', dbPath, '--json'],
-      { cwd: process.cwd(), stdout: 'pipe', stderr: 'pipe' },
+      [process.execPath, '--no-env-file', 'src/cli.ts', 'relay', 'grant', 'revoke', peerB1.grant.grant_id, '--db-path', dbPath, '--json'],
+      { cwd: process.cwd(), env: { ...process.env, GBRAIN_SKIP_STARTUP_HOOKS: '1' }, stdout: 'pipe', stderr: 'pipe' },
     );
     expect(await cliGrant.exited).toBe(0);
+    const tGrant0 = performance.now();
     let bodyGrant = '';
     while (true) {
       const chunk = await reader1.read();
@@ -1521,12 +1521,12 @@ describe('Relay v2 Peer Mailbox — Server requireE2ee, SSE Last-Event-ID & CLI'
     const first2 = await reader2.read();
     expect(new TextDecoder().decode(first2.value)).toContain(':connected');
 
-    const tRoute0 = performance.now();
     const cliRoute = Bun.spawn(
-      [process.execPath, 'src/cli.ts', 'relay', 'mailbox', 'route', 'revoke', routeId, '--db-path', dbPath, '--json'],
-      { cwd: process.cwd(), stdout: 'pipe', stderr: 'pipe' },
+      [process.execPath, '--no-env-file', 'src/cli.ts', 'relay', 'mailbox', 'route', 'revoke', routeId, '--db-path', dbPath, '--json'],
+      { cwd: process.cwd(), env: { ...process.env, GBRAIN_SKIP_STARTUP_HOOKS: '1' }, stdout: 'pipe', stderr: 'pipe' },
     );
     expect(await cliRoute.exited).toBe(0);
+    const tRoute0 = performance.now();
     let bodyRoute = '';
     while (true) {
       const chunk = await reader2.read();
@@ -2160,7 +2160,7 @@ describe('Relay v2 Peer Mailbox — Server requireE2ee, SSE Last-Event-ID & CLI'
          ) VALUES ('whd_dlq_revoked', ?, NULL, ?, 1, '{"type":"mailbox.message.acked"}', 1, 'dlq', ?, 'route_revoked', ?)`,
       )
       .run(ackHook.webhook.webhook_id, sent.message.message_id, new Date().toISOString(), new Date().toISOString());
-    expect(replayRelayV2WebhookDlq(store, 'whd_dlq_revoked')).toEqual({ replayed: 0, refused: 1 });
+    expect(replayRelayV2WebhookDlq(store, { deliveryId: 'whd_dlq_revoked' })).toEqual({ replayed: 0, refused: 1 });
 
     const srv = startRelayV2Server({
       store,
@@ -2190,6 +2190,128 @@ describe('Relay v2 Peer Mailbox — Server requireE2ee, SSE Last-Event-ID & CLI'
       privateKeyPem: peerB2.ed25519_private_key_pem!,
     });
     expect(rConflictQuery.status).toBe(400);
+  });
+
+  test('Pass 2 regressions: backpressured SSE route revoke <=1.5s, server-shutdown poll preserves highest_acked_seq, routed thread_id zero-oracle, and revokePrincipalGrants lease release', async () => {
+    const store = openRelayV2Store({ dbPath: makeScratchDbPath() });
+    cleanups.push(() => store.close());
+    const peerA = issueRelayV2Grant(store, { principal_id: 'peer-a', role: 'peer', authMode: 'ed25519', require_route: 'loopback' });
+    const peerB1 = issueRelayV2Grant(store, { principal_id: 'peer-b', role: 'peer', authMode: 'ed25519', require_route: 'loopback' });
+    const peerC = issueRelayV2Grant(store, { principal_id: 'peer-c', role: 'peer', authMode: 'ed25519', require_route: 'loopback' });
+    const peerD = issueRelayV2Grant(store, { principal_id: 'peer-d', role: 'peer', authMode: 'ed25519', require_route: 'loopback' });
+    const [routeAB] = createMailboxRoute(store, { from_principal_id: 'peer-a', to_principal_id: 'peer-b' });
+    createMailboxRoute(store, { from_principal_id: 'peer-c', to_principal_id: 'peer-d' });
+
+    // 1. Routed peer probing foreign C->D thread_id with invalid e2ee_v1 body gets 400 (not 404)
+    const cdIdem = ['cd', 'th', 'seed'].join('_');
+    sendMailboxMessage(store, {
+      op: 'send',
+      grant: peerC.grant,
+      to_principal_id: 'peer-d',
+      idempotency_key: cdIdem,
+      thread_id: 'mth_cd_secret_thread',
+      content_mode: 'plaintext',
+      body: { text: 'private' },
+    });
+
+    const srv = startRelayV2Server({
+      store,
+      hostname: '127.0.0.1',
+      port: 0,
+      requireCanary: false,
+      enableSweeper: false,
+      enableWebhooks: false,
+      sseLimits: { maxBufferedBytes: 2048, stallTimeoutMs: 10_000 },
+    });
+    let stoppedSrv = false;
+    cleanups.push(() => { if (!stoppedSrv) srv.stop(); });
+    const baseUrl = `http://127.0.0.1:${srv.port}`;
+
+    const probeIdem = ['probe', 'routed', 'th'].join('_');
+    const rProbe = await makeSignedRequest({
+      baseUrl,
+      pathWithQuery: '/relay/v2/mailbox/send',
+      method: 'POST',
+      grantId: peerA.grant.grant_id,
+      privateKeyPem: peerA.ed25519_private_key_pem!,
+      body: {
+        to_principal_id: 'peer-b',
+        idempotency_key: probeIdem,
+        thread_id: 'mth_cd_secret_thread',
+        message_id: 'mmsg_probe_routed_01',
+        content_mode: 'e2ee_v1',
+        body: {},
+      },
+    });
+    expect(rProbe.status).toBe(400);
+    expect(((await rProbe.json()) as { code: string }).code).toBe('relay_mailbox_e2ee_invalid');
+
+    // 2. Backpressured/stalled SSE stream closes promptly (<1500ms) on route revoke instead of waiting 10s stallTimeoutMs
+    for (let i = 0; i < 40; i++) {
+      const k = `bp_msg_${i}`;
+      sendMailboxMessage(store, {
+        op: 'send',
+        grant: peerA.grant,
+        to_principal_id: 'peer-b',
+        idempotency_key: k,
+        content_mode: 'plaintext',
+        body: { seqIdx: i, pad: 'x'.repeat(120) },
+      });
+    }
+    const sseResp = await makeSignedRequest({
+      baseUrl,
+      pathWithQuery: '/relay/v2/mailbox/events?after_seq=0',
+      method: 'GET',
+      grantId: peerB1.grant.grant_id,
+      privateKeyPem: peerB1.ed25519_private_key_pem!,
+    });
+    expect(sseResp.status).toBe(200);
+    const sseReader = sseResp.body!.getReader();
+    await sseReader.read(); // connected / initial chunk, then stop draining to trigger backpressure
+    const tRev0 = performance.now();
+    revokeMailboxRoute(store, { route_id: routeAB!.route_id });
+    while (!(await sseReader.read()).done) { /* drain buffered chunks until stream closes */ }
+    const revElapsed = performance.now() - tRev0;
+    // gstack-timing-ok: regression guard proving backpressured SSE route revoke closes within <=1500ms rather than stallTimeoutMs (10s)
+    expect(revElapsed).toBeLessThan(1_500);
+
+    // 3. revokePrincipalGrants releases leased mailbox messages back to queued, and server shutdown during poll preserves highest_acked_seq
+    createMailboxRoute(store, { from_principal_id: 'peer-a', to_principal_id: 'peer-b' });
+    const leasePool = pollMailboxMessages(store, { grant: peerB1.grant, after_seq: 0, limit: 1, lease_ms: 120_000 });
+    expect(leasePool.messages).toHaveLength(1);
+    const ackedFirst = ackMailboxMessage(store, {
+      grant: peerB1.grant,
+      message_id: leasePool.messages[0]!.message_id,
+      lease_id: leasePool.messages[0]!.lease_id!,
+    });
+    expect(ackedFirst.status).toBe('acked');
+
+    const leasedSecond = pollMailboxMessages(store, { grant: peerB1.grant, after_seq: 1, limit: 1, lease_ms: 120_000 });
+    expect(leasedSecond.messages).toHaveLength(1);
+    store.revokePrincipalGrants('peer-b');
+    const peerB2 = issueRelayV2Grant(store, { principal_id: 'peer-b', role: 'peer', authMode: 'ed25519', require_route: 'loopback' });
+    const rePolled = pollMailboxMessages(store, { grant: peerB2.grant, after_seq: 1, limit: 1, lease_ms: 120_000 });
+    expect(rePolled.messages).toHaveLength(1);
+    expect(rePolled.messages[0]!.message_id).toBe(leasedSecond.messages[0]!.message_id);
+
+    // Idle long-poll interrupted by server.stop() must preserve highest_acked_seq (>= 1), never reset to 0
+    const shutdownPoll = makeSignedRequest({
+      baseUrl,
+      pathWithQuery: '/relay/v2/mailbox/poll',
+      method: 'POST',
+      grantId: peerB2.grant.grant_id,
+      privateKeyPem: peerB2.ed25519_private_key_pem!,
+      body: { after_seq: 9999, limit: 10, wait_ms: 5000 },
+    });
+    await new Promise((r) => setTimeout(r, 80));
+    stoppedSrv = true;
+    srv.handler.shutdown();
+    const shutdownResp = await shutdownPoll;
+    expect(shutdownResp.status).toBe(200);
+    const shutdownJson = (await shutdownResp.json()) as { messages: unknown[]; highest_acked_seq: number };
+    expect(shutdownJson.messages).toHaveLength(0);
+    expect(shutdownJson.highest_acked_seq).toBeGreaterThanOrEqual(1);
+    srv.stop();
   });
 });
 

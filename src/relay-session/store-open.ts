@@ -735,23 +735,29 @@ const ORDERED_MIGRATIONS: ReadonlyArray<{ version: number; run: (db: Database) =
  *  6. CAS UPDATE schema_version WHERE CAST(value AS INTEGER) < CURRENT_VERSION.
  *  7. Re-read and assert exact target schema_version.
  */
+const EXPECTED_V2_SCHEMA_OBJECTS: ReadonlyArray<string> = (() => {
+  const out: string[] = [];
+  for (const stmt of RELAY_V2_SCHEMA_STATEMENTS) {
+    const m = /^CREATE\s+(?:UNIQUE\s+)?(TABLE|INDEX)\s+IF\s+NOT\s+EXISTS\s+([A-Za-z0-9_]+)/i.exec(stmt.trim());
+    if (m) out.push(`${m[1]!.toLowerCase()}:${m[2]!}`);
+  }
+  return out;
+})();
+
 function isRelayV2SchemaCurrentReadOnly(db: Database): boolean {
-  const hasMeta = withStmt(
+  assertEmptyOrRelayV2Db(db);
+  const existingRows = withStmt(
     db,
-    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'relay_v2_meta' LIMIT 1",
-    (s) => s.get(),
-  );
-  if (!hasMeta) return false;
+    "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'index')",
+    (s) => s.all(),
+  ) as Array<{ type?: string; name?: string }>;
+  const existing = new Set(existingRows.map((r) => `${String(r.type ?? '').toLowerCase()}:${String(r.name ?? '')}`));
+  if (!existing.has('table:relay_v2_meta')) return false;
   const row = withStmt(db, 'SELECT value FROM relay_v2_meta WHERE key = ?', (s) =>
     s.get('schema_version'),
   ) as { value?: string } | null;
   if (row?.value !== String(RELAY_V2_SQLITE_SCHEMA_VERSION)) return false;
-  const coreTables = withStmt(
-    db,
-    "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name IN ('relay_v2_grants', 'relay_v2_mailbox_messages', 'relay_v2_webhook_deliveries')",
-    (s) => s.get(),
-  ) as { cnt?: number } | null;
-  return Number(coreTables?.cnt ?? 0) === 3;
+  return EXPECTED_V2_SCHEMA_OBJECTS.every((obj) => existing.has(obj));
 }
 
 export function applyRelayV2Schema(db: Database): void {

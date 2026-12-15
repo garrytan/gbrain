@@ -33,7 +33,7 @@ gbrain relay mailbox route create --from peer-a --to peer-b --bidirectional --js
 gbrain relay serve --v2 --host 127.0.0.1 --port 8720 --json
 ```
 
-When running behind a TLS reverse proxy, pass `--behind-serve --expected-audience https://<public-host> --allowed-host <public-host>` and certify the listener first with `gbrain relay canary --v2`.
+When running behind a TLS reverse proxy, pass `--behind-serve --expected-audience https://<public-host> --allowed-host <public-host>` and certify the listener first with `gbrain relay canary --v2 --behind-serve` (matching `--host` and `--port` when non-default).
 
 ## HTTP & SSE Endpoints (`/relay/v2/mailbox/*`)
 
@@ -42,7 +42,7 @@ All endpoints authenticate with Relay v2 `gbrain-relay-ed25519-v1` signed reques
 | Endpoint | Scope | Purpose |
 |---|---|---|
 | `POST /relay/v2/mailbox/send` | `mailbox:send` | Create a new thread or send a message with required `idempotency_key` |
-| `POST /relay/v2/mailbox/reply` | `mailbox:reply` | Reply in an existing thread (`thread_id` + `in_reply_to`, or `reply_to_message_id`) |
+| `POST /relay/v2/mailbox/reply` | `mailbox:reply` | Reply in an existing thread (`thread_id` + `in_reply_to` or `reply_to_message_id`) |
 | `POST /relay/v2/mailbox/poll` | `mailbox:poll` | Atomically lease queued or lease-expired inbound messages (`after_seq`, `limit`, `lease_ms`, `wait_ms`) |
 | `POST /relay/v2/mailbox/ack` | `mailbox:ack` | Idempotently acknowledge a leased message using `message_id` + `lease_id` |
 | `GET /relay/v2/mailbox/status` | `mailbox:status` | Inspect own message status (`?message_id=`), thread timeline (`?thread_id=`), or mailbox summary |
@@ -57,7 +57,7 @@ All endpoints authenticate with Relay v2 `gbrain-relay-ed25519-v1` signed reques
 ## Content Modes & End-to-End Encryption (`e2ee_v1`)
 
 - **`plaintext`:** Server-sanitized JSON payload verified through `relayV2Sanitize()` (secrets and forbidden host paths in body, metadata, or caller-supplied identifiers are rejected with `422 relay_secret_blocked` before any SQLite write).
-- **`e2ee_v1`:** Opaque end-to-end encrypted envelope using X25519 ECDH + HKDF-SHA256 + AES-256-GCM with Ed25519-signed ephemeral public keys and authenticated associated data binding `(thread_id, message_id, from_principal_id, to_principal_id, sender_ed25519_pubkey, recipient_x25519_pubkey, eph_x25519_pubkey)`. Relay Core verifies structural framing and the sender's Ed25519 ephemeral signature against the registered grant public key and stores only opaque ciphertext—never plaintext.
+- **`e2ee_v1`:** Opaque end-to-end encrypted envelope using X25519 ECDH + HKDF-SHA256 + AES-256-GCM with Ed25519-signed ephemeral public keys and authenticated associated data binding `(thread_id, message_id, from_principal_id, to_principal_id, sender_ed25519_pubkey, recipient_x25519_pubkey, ephemeral_x25519_pubkey)`. Relay Core verifies structural framing, the AAD hash, and the sender's Ed25519 ephemeral signature (pinned to the grant's Ed25519 public key when the grant carries one) and stores only opaque ciphertext—never plaintext.
 - **Fail-closed enforcement:** Set `--require-e2ee` on `gbrain relay mailbox route create` or globally on `gbrain relay serve --v2 --require-e2ee` to reject `plaintext` sends with `403 relay_mailbox_e2ee_required` and zero SQLite rows written.
 
 ## Standard Webhooks & Instant Revocation
@@ -69,13 +69,13 @@ Register outbound wake webhooks for a peer grant with `gbrain relay webhook crea
 
 ## Retention & Manual Purge
 
-Messages carry a bounded `expires_at` (default 7 days; configurable via `--mailbox-retention-hours` between `1` and `720` on `serve` or `--retention-seconds` up to 30 days per route). The background sweeper scrubs expired payloads automatically (`status = 'purged'` with `body_json` and `metadata_json` cleared to `NULL`, retaining lightweight tombstones for idempotency), and operators can scrub or hard-delete rows on demand:
+Messages carry a bounded `expires_at` (default 7 days; configurable via `--mailbox-retention-hours` between `1` and `720` on `serve` or `--retention-seconds` between `60` and 30 days per route). The background sweeper scrubs expired payloads automatically (`status = 'purged'` with `body_json` and `metadata_json` cleared to `NULL`, retaining lightweight tombstones for idempotency), and operators can scrub or hard-delete rows on demand:
 
 ```bash
 # Scrub expired messages
 gbrain relay mailbox purge --expired --yes --json
 
-# Hard-delete scrubbed or expired rows to reclaim SQLite storage
+# Hard-delete expired rows to reclaim SQLite storage
 gbrain relay mailbox purge --expired --hard-delete --yes --json
 
 # Scrub a specific thread or messages before an ISO timestamp (requires --yes)

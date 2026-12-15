@@ -31,10 +31,12 @@ import {
   MailboxUnauthorizedError,
   ackMailboxMessage,
   formatMailboxMessageStatus,
+  getMailboxHighestAckedSeq,
   getMailboxMessageStatus,
   getMailboxSummary,
   getMailboxThreadStatus,
   listActiveInboundRouteIds,
+  peekMailboxPollState,
   pollMailboxMessages,
   readMailboxEventsForSse,
   sendMailboxMessage,
@@ -364,60 +366,83 @@ export class RelayV2MailboxServer {
     try {
       while (true) {
         const nowMs = this.now();
+        const nowDate = new Date(nowMs);
         if (combinedSignal.aborted) {
           return jsonResp(200, {
             ok: true,
-            server_time: new Date(nowMs).toISOString(),
+            server_time: nowDate.toISOString(),
             messages: [],
             next_after_seq: afterSeq,
-            highest_acked_seq: 0,
+            highest_acked_seq: getMailboxHighestAckedSeq(this.opts.store, auth.grant.principal_id, nowDate),
             has_more: false,
           });
         }
         if (!isGrantActive(this.opts.store, auth.grant.grant_id, nowMs)) {
           return jsonResp(401, { error: 'unauthorized', code: 'unauthorized' });
         }
-        const pollRes = pollMailboxMessages(this.opts.store, {
+
+        // Read-only pre-check avoids BEGIN IMMEDIATE write-lock churn on idle long-poll ticks.
+        const peek = peekMailboxPollState(this.opts.store, {
           grant: auth.grant,
           after_seq: afterSeq,
-          limit,
-          lease_ms: leaseMs,
           thread_id: threadId,
           from_principal_id: fromPrincipalId,
-          now: new Date(nowMs),
+          now: nowDate,
         });
-        if (pollRes.messages.length > 0 || waitMs === 0 || nowMs >= deadlineMs || combinedSignal.aborted) {
+        let earliestLeaseExpiresMs = peek.earliest_lease_expires_ms;
+        if (peek.has_claimable) {
+          const pollRes = pollMailboxMessages(this.opts.store, {
+            grant: auth.grant,
+            after_seq: afterSeq,
+            limit,
+            lease_ms: leaseMs,
+            thread_id: threadId,
+            from_principal_id: fromPrincipalId,
+            now: nowDate,
+          });
+          if (pollRes.messages.length > 0 || waitMs === 0 || nowMs >= deadlineMs || combinedSignal.aborted) {
+            return jsonResp(200, {
+              ok: true,
+              server_time: nowDate.toISOString(),
+              messages: pollRes.messages.map((m) => ({
+                message_id: m.message_id,
+                seq: m.seq,
+                thread_id: m.thread_id,
+                in_reply_to: m.in_reply_to,
+                from_principal_id: m.from_principal_id,
+                to_principal_id: m.to_principal_id,
+                from_grant_id: m.from_grant_id,
+                content_mode: m.content_mode,
+                body: m.body,
+                ...(m.metadata ? { metadata: m.metadata } : {}),
+                status: m.status,
+                lease_id: m.lease_id,
+                lease_expires_at: m.lease_expires_at,
+                delivery_count: m.delivery_count,
+                created_at: m.created_at,
+                expires_at: m.expires_at,
+              })),
+              next_after_seq: pollRes.next_after_seq,
+              highest_acked_seq: pollRes.highest_acked_seq,
+              has_more: pollRes.has_more,
+            });
+          }
+          earliestLeaseExpiresMs = pollRes.earliest_lease_expires_ms;
+        } else if (waitMs === 0 || nowMs >= deadlineMs || combinedSignal.aborted) {
           return jsonResp(200, {
             ok: true,
-            server_time: new Date(nowMs).toISOString(),
-            messages: pollRes.messages.map((m) => ({
-              message_id: m.message_id,
-              seq: m.seq,
-              thread_id: m.thread_id,
-              in_reply_to: m.in_reply_to,
-              from_principal_id: m.from_principal_id,
-              to_principal_id: m.to_principal_id,
-              from_grant_id: m.from_grant_id,
-              content_mode: m.content_mode,
-              body: m.body,
-              ...(m.metadata ? { metadata: m.metadata } : {}),
-              status: m.status,
-              lease_id: m.lease_id,
-              lease_expires_at: m.lease_expires_at,
-              delivery_count: m.delivery_count,
-              created_at: m.created_at,
-              expires_at: m.expires_at,
-            })),
-            next_after_seq: pollRes.next_after_seq,
-            highest_acked_seq: pollRes.highest_acked_seq,
-            has_more: pollRes.has_more,
+            server_time: nowDate.toISOString(),
+            messages: [],
+            next_after_seq: afterSeq,
+            highest_acked_seq: peek.highest_acked_seq,
+            has_more: false,
           });
         }
 
         const remaining = Math.max(10, deadlineMs - nowMs);
         let sleepMs = Math.min(remaining, dataVersionPollMs);
-        if (pollRes.earliest_lease_expires_ms !== null) {
-          const untilLease = Math.max(10, pollRes.earliest_lease_expires_ms - nowMs + 10);
+        if (earliestLeaseExpiresMs !== null) {
+          const untilLease = Math.max(10, earliestLeaseExpiresMs - nowMs + 10);
           sleepMs = Math.min(sleepMs, untilLease);
         }
         await this.waitForMailboxSignal(auth.grant.principal_id, auth.grant.grant_id, sleepMs, combinedSignal);
@@ -659,8 +684,48 @@ export class RelayV2MailboxServer {
             try { controller.close(); } catch { /* silent-read-ok */ }
           };
 
+          const findRevokedInitialRoute = (): { route_id: string; from_principal_id: string } | null => {
+            const currentRoutes = listActiveInboundRouteIds(store, grant.principal_id, fromPrincipalFilter);
+            const currentSet = new Set(currentRoutes.map((r) => r.route_id));
+            for (const [origRouteId, origFrom] of initialRouteMap.entries()) {
+              if (!currentSet.has(origRouteId)) {
+                return { route_id: origRouteId, from_principal_id: origFrom };
+              }
+            }
+            return null;
+          };
+
+          const closeWithRevokedFrame = (data: Record<string, unknown>): void => {
+            if (!closed) {
+              const bytes = encoder.encode(formatSseFrame({ event: 'revoked', data }));
+              const desired = controller.desiredSize;
+              if (desired !== null && desired >= bytes.byteLength) {
+                try { controller.enqueue(bytes); } catch { /* silent-read-ok: consumer disconnected */ }
+              }
+            }
+            closeClean();
+          };
+
+          const checkRevocation = (nowTick: number): boolean => {
+            if (!isGrantActive(store, grant.grant_id, nowTick)) {
+              closeWithRevokedFrame({ reason: 'grant_revoked' });
+              return true;
+            }
+            const revokedRoute = findRevokedInitialRoute();
+            if (revokedRoute) {
+              closeWithRevokedFrame({
+                reason: 'route_revoked',
+                route_id: revokedRoute.route_id,
+                from_principal_id: revokedRoute.from_principal_id,
+              });
+              return true;
+            }
+            return false;
+          };
+
           const waitForRoom = async (neededBytes: number): Promise<boolean> => {
             while (!closed && !combinedSignal.aborted) {
+              if (checkRevocation(nowFn())) return false;
               const desired = controller.desiredSize;
               if (desired === null) return false;
               const bufferedBytes = Math.max(0, limits.maxBufferedBytes - desired);
@@ -682,11 +747,7 @@ export class RelayV2MailboxServer {
                 closeClean();
                 return false;
               }
-              await sleepOrWake(Math.max(10, Math.min(250, limits.stallTimeoutMs - stalledFor)));
-              if (!isGrantActive(store, grant.grant_id, nowFn())) {
-                closeClean();
-                return false;
-              }
+              await sleepOrWake(Math.max(10, Math.min(mailboxPollMs, limits.stallTimeoutMs - stalledFor)));
             }
             return false;
           };
@@ -718,27 +779,7 @@ export class RelayV2MailboxServer {
               let sentInitialFlush = false;
               while (!closed && !combinedSignal.aborted) {
                 const nowTick = nowFn();
-                if (!isGrantActive(store, grant.grant_id, nowTick)) {
-                  await enqueueFrame(formatSseFrame({ event: 'revoked', data: { reason: 'grant_revoked' } }));
-                  closeClean();
-                  return;
-                }
-
-                // Instant route-revocation check: if any route active at connect was revoked, emit event: revoked & close <=2s.
-                const currentRoutes = listActiveInboundRouteIds(store, grant.principal_id, fromPrincipalFilter);
-                const currentSet = new Set(currentRoutes.map((r) => r.route_id));
-                for (const [origRouteId, origFrom] of initialRouteMap.entries()) {
-                  if (!currentSet.has(origRouteId)) {
-                    await enqueueFrame(
-                      formatSseFrame({
-                        event: 'revoked',
-                        data: { reason: 'route_revoked', route_id: origRouteId, from_principal_id: origFrom },
-                      }),
-                    );
-                    closeClean();
-                    return;
-                  }
-                }
+                if (checkRevocation(nowTick)) return;
 
                 if (!sentInitialFlush) {
                   sentInitialFlush = true;
@@ -754,6 +795,7 @@ export class RelayV2MailboxServer {
                   now: new Date(nowTick),
                 });
                 for (const m of items) {
+                  if (checkRevocation(nowFn())) return;
                   const frameData = {
                     ...formatMailboxMessageStatus(m),
                   };

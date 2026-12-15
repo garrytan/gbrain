@@ -388,12 +388,17 @@ export class MailboxUnauthorizedError extends Error {
 
 function verifyActivePeerGrantInTx(
   store: RelayV2Store,
-  grantId: string,
+  grant: RelayV2GrantRecord,
   scopes: readonly RelayV2MailboxScope[],
   nowMs: number,
 ): RelayV2GrantRecord {
-  const fresh = store.getGrantById(grantId);
-  if (!fresh || fresh.revoked_at !== null || !(Date.parse(fresh.expires_at) > nowMs)) {
+  const fresh = store.getGrantById(grant.grant_id);
+  if (
+    !fresh ||
+    fresh.principal_id !== grant.principal_id ||
+    fresh.revoked_at !== null ||
+    !(Date.parse(fresh.expires_at) > nowMs)
+  ) {
     throw new MailboxUnauthorizedError();
   }
   for (const scope of scopes) {
@@ -544,15 +549,17 @@ export function sendMailboxMessage(
         : ['mailbox:send'];
 
   return store.runInImmediateTx(() => {
-    const activeGrant = verifyActivePeerGrantInTx(store, input.grant.grant_id, requiredScopes, nowMs);
+    const activeGrant = verifyActivePeerGrantInTx(store, input.grant, requiredScopes, nowMs);
+    const senderPrincipal = activeGrant.principal_id;
 
-    // 1. Validate caller-supplied target principal and enforce directed route ACL
-    //    BEFORE querying cross-principal thread/message tables (zero-oracle isolation).
+    // 1. Validate caller-supplied target principal and enforce directed route ACL upfront
+    //    when to_principal_id is supplied (for derived-target replies, participant checks run
+    //    before deriving target and route ACL runs immediately after).
     let resolvedThreadId = input.thread_id ?? null;
     let resolvedToPrincipal = input.to_principal_id ? validatePrincipalId(input.to_principal_id, 'to_principal_id') : null;
     let route: RelayV2MailboxRouteRecord | null = null;
     if (resolvedToPrincipal) {
-      route = getActiveMailboxRoute(store, fromPrincipal, resolvedToPrincipal);
+      route = getActiveMailboxRoute(store, senderPrincipal, resolvedToPrincipal);
       if (!route) {
         throw relayMailboxRouteForbiddenError('route_not_allowed');
       }
@@ -562,7 +569,7 @@ export function sendMailboxMessage(
       const parentRow = store
         .prepareStatement('SELECT thread_id, from_principal_id, to_principal_id FROM relay_v2_mailbox_messages WHERE message_id = ?')
         .get(input.in_reply_to) as { thread_id: string; from_principal_id: string; to_principal_id: string } | null;
-      if (!parentRow || (parentRow.from_principal_id !== fromPrincipal && parentRow.to_principal_id !== fromPrincipal)) {
+      if (!parentRow || (parentRow.from_principal_id !== senderPrincipal && parentRow.to_principal_id !== senderPrincipal)) {
         throw new MailboxNotFoundError();
       }
       if (resolvedThreadId && resolvedThreadId !== parentRow.thread_id) {
@@ -570,7 +577,7 @@ export function sendMailboxMessage(
       }
       resolvedThreadId = parentRow.thread_id;
       const otherParticipant =
-        parentRow.from_principal_id === fromPrincipal ? parentRow.to_principal_id : parentRow.from_principal_id;
+        parentRow.from_principal_id === senderPrincipal ? parentRow.to_principal_id : parentRow.from_principal_id;
       if (!resolvedToPrincipal) {
         resolvedToPrincipal = otherParticipant;
       } else if (resolvedToPrincipal !== otherParticipant) {
@@ -578,18 +585,19 @@ export function sendMailboxMessage(
       }
     }
 
+    const deferThreadLookup = input.op === 'send' && !input.in_reply_to && resolvedToPrincipal !== null;
     let existingThread: RelayV2MailboxThreadRecord | null = null;
-    if (resolvedThreadId) {
+    if (resolvedThreadId && !deferThreadLookup) {
       const tRow = store
         .prepareStatement('SELECT * FROM relay_v2_mailbox_threads WHERE thread_id = ?')
         .get(resolvedThreadId) as Record<string, unknown> | null;
       if (tRow) {
         existingThread = mapThreadRow(tRow);
-        if (existingThread.participant_a !== fromPrincipal && existingThread.participant_b !== fromPrincipal) {
+        if (existingThread.participant_a !== senderPrincipal && existingThread.participant_b !== senderPrincipal) {
           throw new MailboxNotFoundError();
         }
         const other =
-          existingThread.participant_a === fromPrincipal ? existingThread.participant_b : existingThread.participant_a;
+          existingThread.participant_a === senderPrincipal ? existingThread.participant_b : existingThread.participant_a;
         if (!resolvedToPrincipal) {
           resolvedToPrincipal = other;
         } else if (resolvedToPrincipal !== other) {
@@ -606,7 +614,7 @@ export function sendMailboxMessage(
 
     // 2. Enforce active directed peer route ACL if target principal was derived from thread/reply
     if (!route) {
-      route = getActiveMailboxRoute(store, fromPrincipal, resolvedToPrincipal);
+      route = getActiveMailboxRoute(store, senderPrincipal, resolvedToPrincipal);
       if (!route) {
         throw relayMailboxRouteForbiddenError('route_not_allowed');
       }
@@ -625,7 +633,7 @@ export function sendMailboxMessage(
     });
     const existingByIdem = store
       .prepareStatement('SELECT * FROM relay_v2_mailbox_messages WHERE from_principal_id = ? AND idempotency_key = ?')
-      .get(fromPrincipal, idemKey) as Record<string, unknown> | null;
+      .get(senderPrincipal, idemKey) as Record<string, unknown> | null;
     if (existingByIdem) {
       if (String(existingByIdem.request_hash) !== requestHash) {
         throw relayIdempotencyConflictError(idemKey, 'payload_mismatch');
@@ -640,11 +648,11 @@ export function sendMailboxMessage(
 
     const finalMessageId = input.message_id ?? 'mmsg_' + randomUUID().replace(/-/g, '');
 
-    // 4. Enforce E2EE policy & sanitize or verify ciphertext BEFORE global message_id collision
-    //    lookup so invalid-body probes cannot act as a zero-write message_id existence oracle.
+    // 4. Enforce E2EE policy & sanitize or verify ciphertext BEFORE global thread_id / message_id
+    //    lookups so invalid-body or disallowed-prefix probes cannot act as zero-write existence oracles.
     const effectiveRequireE2ee = Boolean(input.serverRequireE2ee) || route.require_e2ee;
     if (effectiveRequireE2ee && input.content_mode !== 'e2ee_v1') {
-      throw relayMailboxE2eeRequiredError(fromPrincipal, resolvedToPrincipal);
+      throw relayMailboxE2eeRequiredError(senderPrincipal, resolvedToPrincipal);
     }
 
     let finalBodyJson: string;
@@ -653,7 +661,7 @@ export function sendMailboxMessage(
         envelope: input.body,
         threadId: finalThreadId,
         messageId: finalMessageId,
-        fromPrincipalId: fromPrincipal,
+        fromPrincipalId: senderPrincipal,
         toPrincipalId: resolvedToPrincipal,
         expectedSenderEd25519PubkeyB64Url: activeGrant.ed25519_pubkey_b64url,
       });
@@ -669,6 +677,23 @@ export function sendMailboxMessage(
       const san = relayV2Sanitize(input.body, sanOpts);
       if (!san.ok) throw relaySecretBlockedError('secret_in_mailbox_body');
       finalBodyJson = JSON.stringify(san.value);
+    }
+
+    if (deferThreadLookup && resolvedThreadId) {
+      const tRow = store
+        .prepareStatement('SELECT * FROM relay_v2_mailbox_threads WHERE thread_id = ?')
+        .get(resolvedThreadId) as Record<string, unknown> | null;
+      if (tRow) {
+        existingThread = mapThreadRow(tRow);
+        if (existingThread.participant_a !== senderPrincipal && existingThread.participant_b !== senderPrincipal) {
+          throw new MailboxNotFoundError();
+        }
+        const other =
+          existingThread.participant_a === senderPrincipal ? existingThread.participant_b : existingThread.participant_a;
+        if (resolvedToPrincipal !== other) {
+          throw new MailboxNotFoundError();
+        }
+      }
     }
 
     const msgIdCollision = store
@@ -774,6 +799,82 @@ export interface PollMailboxResult {
   earliest_lease_expires_ms: number | null;
 }
 
+export function getMailboxHighestAckedSeq(
+  store: RelayV2Store,
+  recipientPrincipalId: string,
+  now: Date = new Date(),
+): number {
+  return computeHighestAckedSeqInTx(store, recipientPrincipalId, now.toISOString());
+}
+
+export interface PeekMailboxPollResult {
+  has_claimable: boolean;
+  highest_acked_seq: number;
+  earliest_lease_expires_ms: number | null;
+}
+
+/**
+ * Read-only pre-check before pollMailboxMessages() so idle long-poll loops
+ * never acquire BEGIN IMMEDIATE SQLite write locks when no messages are claimable.
+ */
+export function peekMailboxPollState(
+  store: RelayV2Store,
+  opts: {
+    grant: RelayV2GrantRecord;
+    after_seq: number;
+    thread_id?: string;
+    from_principal_id?: string;
+    now?: Date;
+  },
+): PeekMailboxPollResult {
+  const now = opts.now ?? new Date();
+  const nowMs = now.getTime();
+  const nowIso = now.toISOString();
+  const activeGrant = verifyActivePeerGrantInTx(store, opts.grant, ['mailbox:poll'], nowMs);
+  const recipient = activeGrant.principal_id;
+  const activeInbound = listActiveInboundRouteIds(store, recipient, opts.from_principal_id);
+  if (activeInbound.length === 0) {
+    throw relayMailboxRouteForbiddenError('no_active_inbound_route');
+  }
+
+  const clauses = [
+    'm.to_principal_id = ?',
+    'm.seq > ?',
+    'm.expires_at > ?',
+    "(m.status = 'queued' OR (m.status = 'leased' AND m.lease_expires_at <= ?))",
+    'EXISTS (SELECT 1 FROM relay_v2_mailbox_routes r WHERE r.from_principal_id = m.from_principal_id AND r.to_principal_id = m.to_principal_id AND r.revoked_at IS NULL)',
+  ];
+  const params: Array<string | number> = [recipient, opts.after_seq, nowIso, nowIso];
+  if (opts.thread_id) { clauses.push('m.thread_id = ?'); params.push(opts.thread_id); }
+  if (opts.from_principal_id) { clauses.push('m.from_principal_id = ?'); params.push(opts.from_principal_id); }
+
+  const candidate = store
+    .prepareStatement(`SELECT 1 FROM relay_v2_mailbox_messages m WHERE ${clauses.join(' AND ')} LIMIT 1`)
+    .get(...params);
+  if (candidate) {
+    return { has_claimable: true, highest_acked_seq: 0, earliest_lease_expires_ms: null };
+  }
+
+  let earliestLeaseMs: number | null = null;
+  const nextLeaseRow = store
+    .prepareStatement(
+      `SELECT MIN(m.lease_expires_at) AS next_exp
+       FROM relay_v2_mailbox_messages m
+       WHERE m.to_principal_id = ? AND m.seq > ? AND m.status = 'leased' AND m.lease_expires_at > ? AND m.expires_at > ?
+         AND EXISTS (SELECT 1 FROM relay_v2_mailbox_routes r WHERE r.from_principal_id = m.from_principal_id AND r.to_principal_id = m.to_principal_id AND r.revoked_at IS NULL)`,
+    )
+    .get(recipient, opts.after_seq, nowIso, nowIso) as { next_exp: string | null } | null;
+  if (nextLeaseRow?.next_exp) {
+    const parsed = Date.parse(nextLeaseRow.next_exp);
+    if (Number.isFinite(parsed)) earliestLeaseMs = parsed;
+  }
+  return {
+    has_claimable: false,
+    highest_acked_seq: computeHighestAckedSeqInTx(store, recipient, nowIso),
+    earliest_lease_expires_ms: earliestLeaseMs,
+  };
+}
+
 export function pollMailboxMessages(
   store: RelayV2Store,
   opts: {
@@ -790,10 +891,10 @@ export function pollMailboxMessages(
   const nowMs = now.getTime();
   const nowIso = now.toISOString();
   const leaseUntilIso = new Date(nowMs + opts.lease_ms).toISOString();
-  const recipient = opts.grant.principal_id;
 
   return store.runInImmediateTx(() => {
-    verifyActivePeerGrantInTx(store, opts.grant.grant_id, ['mailbox:poll'], nowMs);
+    const activeGrant = verifyActivePeerGrantInTx(store, opts.grant, ['mailbox:poll'], nowMs);
+    const recipient = activeGrant.principal_id;
     const activeInbound = listActiveInboundRouteIds(store, recipient, opts.from_principal_id);
     if (activeInbound.length === 0) {
       throw relayMailboxRouteForbiddenError('no_active_inbound_route');
@@ -889,11 +990,11 @@ export function ackMailboxMessage(
   const nowIso = now.toISOString();
 
   return store.runInImmediateTx(() => {
-    verifyActivePeerGrantInTx(store, opts.grant.grant_id, ['mailbox:ack'], nowMs);
+    const activeGrant = verifyActivePeerGrantInTx(store, opts.grant, ['mailbox:ack'], nowMs);
     const row = store
       .prepareStatement('SELECT * FROM relay_v2_mailbox_messages WHERE message_id = ?')
       .get(opts.message_id) as Record<string, unknown> | null;
-    if (!row || String(row.to_principal_id) !== opts.grant.principal_id) {
+    if (!row || String(row.to_principal_id) !== activeGrant.principal_id) {
       throw new MailboxNotFoundError();
     }
     const msg = mapMessageRow(row);
