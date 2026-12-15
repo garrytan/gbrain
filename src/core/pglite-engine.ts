@@ -177,6 +177,7 @@ import { searchIndexWalk, searchVectorPool, readVectorPool, type VectorPoolAttem
 import { beforePlannerRead, plannerRead } from './planner-stats.ts';
 import { buildVectorSearchStatement, PAGE_SOURCE_STATS_SQL, SCOPE_CHUNKS_SQL, SCOPE_CHUNKS_TOTAL_SQL, VECTOR_EXTENSION_VERSION_SQL, vectorScopeLoader, type PageSourceStats, type ScopeChunkCount } from './search/vector-statement.ts';
 import { withVectorSettings } from './search/vector-settings.ts';
+import { runPgliteHnswScan } from './pglite-engine/hnsw-scan.ts';
 import { PGLITE_SCHEMA_SQL, getPGLiteSchema } from './pglite-schema.ts';
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_EMBEDDING_DIMENSIONS } from './ai/defaults.ts';
 import { readStoredEmbeddingIdentity } from './stored-embedding-identity.ts';
@@ -3226,22 +3227,17 @@ export class PGLiteEngine implements BrainEngine {
   async executeRaw<T = Record<string, unknown>>(
     sql: string,
     params?: unknown[],
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; hnswScan?: { limit: number; mode?: 'strict_order' | 'relaxed_order'; maxScanTuples?: number } },
   ): Promise<T[]> {
-    // v0.41.18.0 (A20, codex #7): PGLite is in-process WASM with no
-    // kernel-level cancellation. Best-effort: pre-check the signal so
-    // an already-aborted call returns immediately, and race against
-    // a settle promise so a late-arriving abort throws AbortError
-    // (the query keeps running in WASM until it returns; the result
-    // is discarded). Documented gap in src/core/engine.ts.
-    if (opts?.signal?.aborted) {
-      throw new DOMException('aborted', 'AbortError');
-    }
+    // v0.41.18.0 (A20): in-process WASM has no kernel cancel; pre-check and race AbortSignal (see engine.ts).
+    if (opts?.signal?.aborted) throw new DOMException('aborted', 'AbortError');
     // #5449: an autocommit write is its own outermost transaction, so it takes the WAL checkpoint guard.
-    const queryPromise = !this._pageTransaction && this._dbWork !== null && writesWal(sql)
-      ? (this._checkpointGuard ??= new PgliteCheckpointGuard())
-        .runStatement(q => this.db.query(q), () => this.db.query(sql, params)).then((r) => r.rows as T[])
-      : withStatementSignal(opts?.signal, () => this.db.query(sql, params)).then((r) => r.rows as T[]); // held for a nested transaction: not sent once aborted
+    const queryPromise = opts?.hnswScan
+      ? withStatementSignal(opts.signal, () => runPgliteHnswScan<T>((this[ENGINE_ROOT] as PGLiteEngine).db, this.db, this._pageTransaction, sql, params, opts.hnswScan!))
+      : !this._pageTransaction && this._dbWork !== null && writesWal(sql)
+        ? (this._checkpointGuard ??= new PgliteCheckpointGuard())
+          .runStatement(q => this.db.query(q), () => this.db.query(sql, params)).then((r) => r.rows as T[])
+        : withStatementSignal(opts?.signal, () => this.db.query(sql, params)).then((r) => r.rows as T[]); // held for a nested transaction: not sent once aborted
     if (!opts?.signal) return queryPromise;
     const abortPromise = new Promise<T[]>((_resolve, reject) => {
       opts.signal!.addEventListener('abort', () => {

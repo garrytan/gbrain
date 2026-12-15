@@ -21,6 +21,7 @@ import type { IntentRedactionTarget } from '../persistence/intent-redaction.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import { carriesClaimSql } from '../facts/claim-match-sql.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
+import { runHnswFactLookup } from './hnsw-fact-scan.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 
@@ -186,18 +187,57 @@ export async function listSimilarActiveFacts(raw: EngineRawRead, opts: { sourceI
   const [anchor] = await raw<{ has_embedding: boolean; entity_slug: string | null }>(
     `SELECT embedding IS NOT NULL AS has_embedding, entity_slug FROM facts WHERE id=$1 AND source_id=$2`, [opts.factId, opts.sourceId]);
   if (!anchor?.has_embedding) return { anchor: anchor ?? null, rows: [] };
-  const provenance = trustedSql(opts.excludePrivate ? ` AND ${privateProvenanceFilterUnderPolicy('c')}` : '');
-  const { text, params } = renderFragment(sqlFragment`SELECT c.id, (1 - (c.embedding <=> n.embedding))::float8 AS similarity
-       FROM facts n JOIN facts c
+  const provenance = trustedSql(opts.excludePrivate ? ` AND CASE WHEN ${privateProvenanceFilterUnderPolicy('c', true)} THEN true ELSE false END` : '');
+  const provenanceExact = trustedSql(opts.excludePrivate ? ` AND ${privateProvenanceFilterUnderPolicy('c', true)}` : '');
+  const indexed = renderFragment(sqlFragment`SELECT nearest.id, (1 - nearest.distance)::float8 AS similarity,
+              ((1 - nearest.distance) >= ${opts.minCosine}) AS meets_min
+       FROM facts n
+       CROSS JOIN LATERAL (
+         SELECT c.id, (c.embedding <=> n.embedding) AS distance
+           FROM facts c
+          WHERE c.source_id = n.source_id AND c.entity_slug IS NOT DISTINCT FROM n.entity_slug AND c.visibility = n.visibility AND c.id <> n.id
+            AND c.expired_at IS NULL AND (c.valid_until IS NULL OR c.valid_until > now())
+            AND c.embedding IS NOT NULL AND c.embedding_model = n.embedding_model
+            AND (${opts.remote}::boolean = false OR c.visibility = 'world')${provenance}
+          ORDER BY c.embedding <=> n.embedding
+          FETCH FIRST ${opts.limit} ROWS WITH TIES
+       ) nearest
+      WHERE n.id = ${opts.factId} AND n.source_id = ${opts.sourceId} AND n.embedding IS NOT NULL
+      ORDER BY nearest.distance, nearest.id
+      LIMIT ${opts.limit}`);
+  const exact = renderFragment(sqlFragment`SELECT c.id, (1 - (c.embedding <=> n.embedding))::float8 AS similarity,
+              ((1 - (c.embedding <=> n.embedding)) >= ${opts.minCosine}) AS meets_min
+       FROM facts n
+       JOIN facts c
          ON c.source_id = n.source_id AND c.entity_slug IS NOT DISTINCT FROM n.entity_slug AND c.visibility = n.visibility AND c.id <> n.id
-      WHERE n.id = ${opts.factId} AND n.source_id = ${opts.sourceId}
         AND c.expired_at IS NULL AND (c.valid_until IS NULL OR c.valid_until > now())
         AND c.embedding IS NOT NULL AND c.embedding_model = n.embedding_model
-        AND (${opts.remote}::boolean = false OR c.visibility = 'world')${provenance}
-        AND (1 - (c.embedding <=> n.embedding)) >= ${opts.minCosine}
-      ORDER BY c.embedding <=> n.embedding, c.id
+        AND (${opts.remote}::boolean = false OR c.visibility = 'world')${provenanceExact}
+      WHERE n.id = ${opts.factId} AND n.source_id = ${opts.sourceId} AND n.embedding IS NOT NULL
+      ORDER BY (c.embedding <=> n.embedding) + 0, c.id
       LIMIT ${opts.limit}`);
-  return { anchor, rows: await raw<{ id: number | string; similarity: number | string }>(text, params) };
+  const candidates = await runHnswFactLookup<{ id: number | string; similarity: number | string; meets_min: boolean }>(raw, {
+    indexedSql: indexed.text,
+    exactSql: exact.text,
+    params: indexed.params,
+    exactParams: exact.params,
+    limit: opts.limit,
+    hasMore: found => {
+      const seenIds = found.map(r => Number(r.id));
+      const { text, params } = renderFragment(sqlFragment`SELECT 1
+       FROM facts n
+       JOIN facts c
+         ON c.source_id = n.source_id AND c.entity_slug IS NOT DISTINCT FROM n.entity_slug AND c.visibility = n.visibility AND c.id <> n.id
+        AND c.expired_at IS NULL AND (c.valid_until IS NULL OR c.valid_until > now())
+        AND c.embedding IS NOT NULL AND c.embedding_model = n.embedding_model
+        AND (${opts.remote}::boolean = false OR c.visibility = 'world')${provenanceExact}
+      WHERE n.id = ${opts.factId} AND n.source_id = ${opts.sourceId} AND n.embedding IS NOT NULL
+        AND c.id <> ALL(${seenIds}::bigint[])
+      LIMIT 1`);
+      return { sql: text, params };
+    },
+  });
+  return { anchor, rows: candidates.filter(r => r.meets_min).map(({ id, similarity }) => ({ id, similarity })) };
 }
 
 /** A `SELECT *` row of `facts`, as the single-fact decision reads it. */

@@ -2376,11 +2376,20 @@ export interface HybridSearchMeta {
   embedding_column?: string;
 }
 
+export type BundledPgMemoryProfile = 'auto' | 'small' | 'medium' | 'large' | 'xlarge';
+
+export interface BundledPgConfig {
+  /** Override host-RAM auto-tuning profile for opt-in bundled PostgreSQL 16. */
+  memory_profile?: BundledPgMemoryProfile;
+}
+
 // Config
 export interface EngineConfig {
   database_url?: string;
   database_path?: string;
-  engine?: 'postgres' | 'pglite' | 'rust';
+  engine?: 'postgres' | 'pglite' | 'rust' | 'bundled-pg';
+  /** Opt-in bundled PostgreSQL 16 settings (file-plane; unused unless engine === 'bundled-pg'). */
+  bundled_pg?: BundledPgConfig;
   /** #6495 file-plane `search.keyword_statement_timeout_ms`, read by the Postgres engine at connect (postgres-engine/keyword-statement-timeout.ts). */
   keyword_statement_timeout_ms?: number;
   /** PGLite `shared_buffers` for this open (e.g. '32MB'); unset keeps the data directory's setting. */

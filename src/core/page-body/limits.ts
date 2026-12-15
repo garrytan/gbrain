@@ -12,6 +12,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { PAGE_INLINE_MAX_BYTES, PAGE_MAX_BYTES } from '../page-size-policy.ts';
 import type { SegmentedGateWriter } from '../persistence/writer-versions.ts';
+import type { SqlEngineKind } from '../engine-capabilities.ts';
 import { sqlEngineKind, type EngineKind } from '../sql-engine-kind.ts';
 
 export { PAGE_INLINE_MAX_BYTES };
@@ -63,8 +64,9 @@ export const SEGMENTED_PAGE_CEILING_BYTES: Readonly<Record<'postgres' | 'pglite'
  * (driver hex text, protocol buffers, decoded texts, chunk strings): at 16 MiB a 100 MiB Postgres import peaked
  * ~400 MB above one at 4 MiB (scripts/bench-large-pages.ts), for 3% more ingest time.
  */
-export const STAGE_BATCH_BYTES: Readonly<Record<'postgres' | 'pglite', number>> = {
+export const STAGE_BATCH_BYTES: Readonly<Record<SqlEngineKind, number>> = {
   postgres: 4 * 1024 ** 2,
+  'bundled-pg': 4 * 1024 ** 2,
   pglite: 4 * 1024 ** 2,
 };
 

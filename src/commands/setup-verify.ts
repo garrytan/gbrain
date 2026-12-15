@@ -85,6 +85,7 @@ function pgliteLockFor(cfg: Pick<GBrainConfig, 'engine' | 'database_url' | 'data
   switch (kind) {
     case 'pglite': return peekLock(cfg.database_path ?? gbrainPath('brain.pglite'));
     case 'postgres':
+    case 'bundled-pg':
     case 'rust':
       return null;
     default: { const unreachable: never = kind; return unreachable; }

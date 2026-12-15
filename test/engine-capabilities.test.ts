@@ -54,6 +54,15 @@ describe('engine capabilities', () => {
     expect(engine.capabilities.size).toBe(shared.length + 1);
   });
 
+  test('bundled-pg reports every shared capability, raw_sql and postgres_admin, and is not single-owner', () => {
+    const caps = capabilitiesForEngineKind('bundled-pg');
+    for (const c of shared) expect(caps.has(c)).toBe(true);
+    expect(caps.has('raw_sql')).toBe(true);
+    expect(caps.has('postgres_admin')).toBe(true);
+    expect(caps.has('single_owner')).toBe(false);
+    expect(caps.size).toBe(shared.length + 1);
+  });
+
   test('a transaction clone reports the same set as its engine', () => {
     const clone = Object.create(pglite) as PGLiteEngine;
     expect(clone.capabilities).toBe(pglite.capabilities);
