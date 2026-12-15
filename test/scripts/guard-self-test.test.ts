@@ -83,4 +83,20 @@ describe('scripts/guard-self-test.sh', () => {
     expect(result.stdout).toContain('FAIL  check-noop.sh: did NOT flag the known-bad fixture bad');
     expect(result.stdout).toContain('FAIL  check-loud.sh: flagged the known-good fixture');
   });
+
+  test('scripts/check-skill-brain-first.sh flags its bad fixture and passes its good fixture', () => {
+    const script = join(root, 'scripts/check-skill-brain-first.sh');
+    const bad = spawnSync('bash', [script], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, GBRAIN_GUARD_ROOT: join(root, 'test/fixtures/guards/check-skill-brain-first.sh/bad') },
+    });
+    expect(bad.status, bad.stdout + bad.stderr).not.toBe(0);
+    const good = spawnSync('bash', [script], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...process.env, GBRAIN_GUARD_ROOT: join(root, 'test/fixtures/guards/check-skill-brain-first.sh/good') },
+    });
+    expect(good.status, good.stdout + good.stderr).toBe(0);
+  });
 });

@@ -541,9 +541,20 @@ const TRIGGER_NAMES = Object.values(CAPTURE_TRIGGERS);
       });
       await gotSources.promise;
       const removing = removeCaptureHooks(e, d);
-      await sleep(100);
+      let queuedOnSources = false;
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        const waits = await e.executeRaw<{ n: number }>(
+          `SELECT 1 AS n FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+           WHERE l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+             AND c.relname = 'sources' AND l.mode = 'AccessExclusiveLock' AND NOT l.granted LIMIT 1`,
+        );
+        if (waits.length > 0) { queuedOnSources = true; break; }
+        await sleep(10);
+      }
       proceedPages.resolve();
       const [removed, readRows] = await Promise.all([removing, reader]);
+      expect(queuedOnSources).toBe(true);
       expect(removed).toBeGreaterThan(0);
       expect(readRows).toBe(1);
       expect(await triggerCount(e)).toBe(0);
