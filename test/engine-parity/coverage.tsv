@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1545/1718
+# covered: 1546/1719
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -107,6 +107,7 @@
 # c1_privacy_bindings: 2/2
 # c1_count_bindings: 1/1
 # c1_carry_fence_row_trust: 1/1
+# c1_carry_entity_card_rows: 1/1
 # sweep_reads: 4/4
 # client_lifetime_direct: 3/3
 # access_policy_mutations_direct: 4/4
@@ -867,7 +868,8 @@ accessTokenLive	token_live_grants_direct	yes	3	no	yes	yes	serves
 readLiveAccessTokenScope	c1_privacy_bindings	yes	1	no	yes	yes	serves
 readLabelGuardTiers	c1_privacy_bindings	yes	1	no	yes	yes	serves
 countBrainLivePages	c1_count_bindings	yes	1	no	yes	yes	serves
-listFenceRowTrust	c1_carry_fence_row_trust	yes	4	no	yes	yes	serves
+listFenceRowTrust	c1_carry_fence_row_trust	yes	6	no	yes	yes	serves
+readEntityCardRows	c1_carry_entity_card_rows	yes	4	no	yes	yes	serves
 listFactsFencePages	sweep_reads	yes	3	no	yes	yes	serves
 listSweepStalePages	sweep_reads	yes	2	no	yes	yes	serves
 listSweepDeferredPages	sweep_reads	yes	1	no	yes	yes	serves
@@ -1444,11 +1446,11 @@ transaction	lifecycle	yes	123	no	yes	yes	serves
 transactionDirect	lifecycle	yes	3	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	149	yes	yes	yes	serves
+getPage	pages	yes	150	yes	yes	yes	serves
 readPageSnapshot	pages	yes	43	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	621	yes	yes	yes	serves
+putPage	pages	yes	625	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	26	yes	yes	yes	serves
@@ -1487,7 +1489,7 @@ readOwnerOnlySourceConfig	pages	no	0	no	-	-	-
 lockSourceRow	pages	yes	1	no	yes	yes	serves
 listPrefixSampledPages	pages	yes	2	no	yes	yes	serves
 listCorpusSample	pages	yes	3	no	yes	yes	serves
-bumpPageRetrievals	pages	yes	2	no	yes	yes	serves
+bumpPageRetrievals	pages	yes	3	no	yes	yes	serves
 listAttendanceMatches	pages	yes	2	no	yes	yes	serves
 getPageSealState	pages	yes	4	no	yes	yes	serves
 refreshPageOrigin	pages	yes	2	no	yes	yes	serves
@@ -1558,7 +1560,7 @@ writePageExtractionReceipt	extraction	yes	3	no	yes	yes	serves
 readExtractReceiptSlot	extraction	yes	1	no	yes	yes	serves
 readExtractReceiptSeal	extraction	yes	2	no	yes	yes	serves
 upsertExtractRollupDay	extraction	yes	2	no	yes	yes	serves
-addLink	links	yes	55	yes	yes	yes	serves
+addLink	links	yes	57	yes	yes	yes	serves
 addLinksBatch	links	yes	9	yes	yes	yes	serves
 replaceDerivedLinks	links	yes	17	no	yes	yes	serves
 replaceDerivedLinksBatch	links	yes	10	no	yes	yes	serves
@@ -1690,10 +1692,10 @@ putContradictionCacheEntry	contradictions	yes	1	no	yes	yes	serves
 sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	yes	1	no	yes	yes	serves
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
-insertFact	facts	yes	86	yes	yes	yes	serves
-insertFacts	facts	yes	105	no	yes	yes	serves
-deleteFactsForPage	facts	yes	6	no	yes	yes	serves
-expireFact	facts	yes	37	no	yes	yes	serves
+insertFact	facts	yes	87	yes	yes	yes	serves
+insertFacts	facts	yes	108	no	yes	yes	serves
+deleteFactsForPage	facts	yes	7	no	yes	yes	serves
+expireFact	facts	yes	38	no	yes	yes	serves
 listFactsByEntity	facts	yes	37	yes	yes	yes	serves
 listFactsSince	facts	yes	8	yes	yes	yes	serves
 listFactsKeyset	facts	yes	5	no	yes	yes	serves
@@ -1735,7 +1737,7 @@ rewriteLinks	sync_aliases	yes	1	no	yes	yes	serves
 resolveSlugWithAlias	sync_aliases	yes	1	yes	yes	yes	serves
 resolveSlugWithAliasDetailed	sync_aliases	yes	1	yes	yes	yes	serves
 resolveAliases	sync_aliases	yes	17	no	yes	yes	serves
-setPageAliases	sync_aliases	yes	22	no	yes	yes	serves
+setPageAliases	sync_aliases	yes	24	no	yes	yes	serves
 replaceDerivedAliases	sync_aliases	yes	11	no	yes	yes	serves
 refreshPageBody	sync_aliases	yes	3	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	3	no	yes	yes	serves
@@ -1999,7 +2001,7 @@ lockPageById	part7_facts_exact21	yes	1	no	yes	yes	serves
 maxConversationRowNum	part7_facts_exact21	yes	2	no	yes	yes	serves
 moveConversationSourceWindows	part7_facts_exact21	yes	1	no	yes	yes	serves
 narrowConversationExpiredCopies	part7_facts_exact21	yes	1	no	yes	yes	serves
-placeRelinkedFact	part7_facts_exact21	yes	2	no	yes	yes	serves
+placeRelinkedFact	part7_facts_exact21	yes	3	no	yes	yes	serves
 scanUnfencedFactRows	part7_facts_exact21	yes	3	no	yes	yes	serves
 setFactSupersededBy	part7_facts_exact21	yes	1	no	yes	yes	serves
 stampConversationSourceWindows	part7_facts_exact21	yes	1	no	yes	yes	serves
