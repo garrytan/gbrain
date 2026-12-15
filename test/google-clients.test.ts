@@ -808,6 +808,44 @@ describe('GmailClient', () => {
     expect(third.labelIds).toEqual(['SENT']);
   });
 
+  test('getThread drops unsent drafts so a draft never reads as the owner\'s sent reply', async () => {
+    const msg = (id: string, labelIds: string[], iso: string, from: string, to: string, body: string) => ({
+      id,
+      threadId: '17aa2222cccc3333',
+      labelIds,
+      internalDate: String(Date.parse(iso)),
+      payload: {
+        mimeType: 'text/plain',
+        headers: [
+          { name: 'From', value: from },
+          { name: 'To', value: to },
+          { name: 'Subject', value: 'Re: Widget pilot' },
+        ],
+        body: { data: b64url(body) },
+      },
+    });
+    const rawThread = {
+      id: '17aa2222cccc3333',
+      messages: [
+        msg('18c2f4a9b3d22e01', ['INBOX'], '2026-08-10T09:00:00Z', 'Charlie Example <charlie@example.com>', 'a@example.com', 'Any questions?'),
+        msg('18c2f4a9b3d22e02', ['SENT'], '2026-08-11T09:00:00Z', 'A Example <a@example.com>', 'charlie@example.com', 'Thanks, will reply soon.'),
+        // Saved in Drafts, never sent: the newest message from the owner.
+        msg('18c2f4a9b3d22e03', ['DRAFT'], '2026-08-12T09:00:00Z', 'A Example <a@example.com>', 'charlie@example.com', 'Unsent draft text'),
+      ],
+    };
+    const h = makeHarness(() => json(rawThread));
+    const gmail = new GmailClient(h.tokens, h.fetchImpl, () => {}, CLIENT_ID);
+
+    const thread = await gmail.getThread('17aa2222cccc3333', 'a@example.com');
+    expect(thread.messages.map((m) => m.id)).toEqual(['18c2f4a9b3d22e01', '18c2f4a9b3d22e02']);
+    expect(thread.messages.at(-1)?.labelIds).toEqual(['SENT']);
+    expect(thread.messages.some((m) => m.bodyText.includes('Unsent draft text'))).toBe(false);
+
+    // The metadata-only attachment path still sees every message id.
+    const meta = await gmail.getThread('17aa2222cccc3333', 'a@example.com', { metadataOnly: true });
+    expect(meta.messages.map((m) => m.id)).toEqual(['18c2f4a9b3d22e01', '18c2f4a9b3d22e02', '18c2f4a9b3d22e03']);
+  });
+
   test('#5586: getThread stamps RFC 3834 Auto-Submitted: any keyword but "no", case-insensitive, parameters and comments ignored', async () => {
     const cases: Array<[string | null, boolean]> = [
       ['auto-generated', true], ['Auto-Replied', true], [' AUTO-NOTIFIED ; owner-email="x@example.com"', true],

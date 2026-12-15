@@ -586,7 +586,13 @@ export class GmailClient extends GoogleApiClient {
     }
     const normalizedThreadId = typeof raw.id === 'string' && raw.id ? raw.id : threadId;
     let receiptBudget: number = GMAIL_MIME_LIMITS.receiptBytes;
-    const messages: GmailMessageMeta[] = (raw.messages ?? []).map((m, index) => {
+    // An unsent draft is not mail. threads.get returns draft messages (label DRAFT, no SENT); keeping them
+    // lets a draft read as the owner's sent reply in open-loop detection, the page date and extraction.
+    // The metadata-only attachment path keeps every message, as before.
+    const rawMessages = opts.metadataOnly
+      ? (raw.messages ?? [])
+      : (raw.messages ?? []).filter((m) => !(m?.labelIds ?? []).includes('DRAFT') || (m?.labelIds ?? []).includes('SENT'));
+    const messages: GmailMessageMeta[] = rawMessages.map((m, index) => {
       const messageId = typeof m.id === 'string' && m.id ? m.id : `missing:${threadId}:${index}`;
       const fromRaw = header(m, 'From');
       const { text: rawText, isHtml } = opts.metadataOnly ? { text: '', isHtml: false } : extractBody(m.payload);
