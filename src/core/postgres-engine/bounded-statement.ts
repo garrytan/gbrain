@@ -35,10 +35,10 @@ export type RunStatement = <T>(conn: Sql, sql: string, params: unknown[] | undef
 
 // engine-sql-ok: transaction control around a caller's statement (BEGIN / SET LOCAL statement_timeout / SET LOCAL jit / COMMIT), no storage-domain SQL
 export async function runBoundedStatement<T>(conn: Sql, sql: string, params: unknown[] | undefined,
-  opts: { timeoutMs?: number; deadlineAt?: number; signal?: AbortSignal; jitOff?: boolean; prepare?: boolean }, onReserved: () => void, run?: RunStatement): Promise<T[]> {
+  opts: { timeoutMs?: number; deadlineAt?: number; signal?: AbortSignal; jitOff?: boolean; prepare?: boolean; extraSettings?: readonly string[] }, onReserved: () => void, run?: RunStatement): Promise<T[]> {
   const reserved = opts.signal ? await reserveWithCancellation(reserve => conn.reserve(reserve), opts.signal) : await conn.reserve();
   onReserved();
-  const settings = opts.jitOff ? ['SET LOCAL jit = off'] : [];
+  const settings = [...(opts.jitOff ? ['SET LOCAL jit = off'] : []), ...(opts.extraSettings ?? [])];
   if (opts.timeoutMs !== undefined) {
     // #6696 B1: an absolute deadline is re-read after the pool wait, so time spent waiting for a connection is not granted again.
     const ms = Math.max(1, Math.ceil(opts.deadlineAt !== undefined ? Math.min(opts.timeoutMs, opts.deadlineAt - Date.now()) : opts.timeoutMs));

@@ -3351,7 +3351,7 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   executeRaw<T = Record<string, unknown>>(
     sql: string,
     params?: unknown[],
-    opts?: { signal?: AbortSignal; timeoutMs?: number; deadlineAt?: number; jitOff?: boolean; prepare?: boolean },
+    opts?: { signal?: AbortSignal; timeoutMs?: number; deadlineAt?: number; jitOff?: boolean; prepare?: boolean; hnswScan?: { limit: number; mode?: 'strict_order' | 'relaxed_order'; maxScanTuples?: number } },
   ): Promise<T[]>;
 
   /**

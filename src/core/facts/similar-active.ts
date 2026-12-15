@@ -12,6 +12,7 @@ import { hasTypesafeKey } from '../ai/decide/index.ts';
 import { CONFLICT_MIN_COSINE } from '../ai/decide/conflict.ts';
 import { REVIEW_WITHDRAW_KEY, reviewWithdrawOn } from './withdrawal.ts';
 import { privateProvenanceFilterUnderPolicy } from '../search/private-visibility.ts';
+import { runHnswFactLookup } from '../engine-sql/hnsw-fact-scan.ts';
 
 export const SIMILAR_ACTIVE_LIMIT = 5;
 
@@ -54,23 +55,56 @@ export async function similarActiveAfterForget(engine: BrainEngine, opts: {
   if (!anchor?.has_embedding) {
     return finish('not_checked_no_embedding', [], 'The withdrawn fact has no embedding, so close rewordings could not be checked; recall the entity and ask the user if any remaining fact restates it.');
   }
-  const rows = await engine.executeRaw<{ id: number | string; similarity: number | string }>(
-    `SELECT nearest.id, (1 - nearest.distance)::float8 AS similarity
-       FROM facts n
-       CROSS JOIN LATERAL (
-         SELECT c.id, (c.embedding <=> n.embedding) AS distance
-           FROM facts c
-          WHERE c.source_id = n.source_id AND c.entity_slug IS NOT DISTINCT FROM n.entity_slug AND c.visibility = n.visibility AND c.id <> n.id
+  const provenance = opts.excludePrivate ? ` AND CASE WHEN ${privateProvenanceFilterUnderPolicy('c', true)} THEN true ELSE false END` : '';
+  const provenanceExact = opts.excludePrivate ? ` AND ${privateProvenanceFilterUnderPolicy('c', true)}` : '';
+  const found = await runHnswFactLookup<{ id: number | string; similarity: number | string; meets_min: boolean }>(
+    (sql, params, execOpts) => engine.executeRaw(sql, params, execOpts),
+    {
+      indexedSql: `SELECT nearest.id, (1 - nearest.distance)::float8 AS similarity,
+              ((1 - nearest.distance) >= $4) AS meets_min
+         FROM facts n
+         CROSS JOIN LATERAL (
+           SELECT c.id, (c.embedding <=> n.embedding) AS distance
+             FROM facts c
+            WHERE c.source_id = n.source_id AND c.entity_slug IS NOT DISTINCT FROM n.entity_slug AND c.visibility = n.visibility AND c.id <> n.id
+              AND c.expired_at IS NULL AND (c.valid_until IS NULL OR c.valid_until > now())
+              AND c.embedding IS NOT NULL AND c.embedding_model = n.embedding_model
+              AND ($3::boolean = false OR c.visibility = 'world')${provenance}
+            ORDER BY c.embedding <=> n.embedding
+            FETCH FIRST $5 ROWS WITH TIES
+         ) nearest
+        WHERE n.id = $1 AND n.source_id = $2 AND n.embedding IS NOT NULL
+        ORDER BY nearest.distance, nearest.id
+        LIMIT $5`,
+      exactSql: `SELECT c.id, (1 - (c.embedding <=> n.embedding))::float8 AS similarity,
+              ((1 - (c.embedding <=> n.embedding)) >= $4) AS meets_min
+         FROM facts n
+         JOIN facts c
+           ON c.source_id = n.source_id AND c.entity_slug IS NOT DISTINCT FROM n.entity_slug AND c.visibility = n.visibility AND c.id <> n.id
+          AND c.expired_at IS NULL AND (c.valid_until IS NULL OR c.valid_until > now())
+          AND c.embedding IS NOT NULL AND c.embedding_model = n.embedding_model
+          AND ($3::boolean = false OR c.visibility = 'world')${provenanceExact}
+        WHERE n.id = $1 AND n.source_id = $2 AND n.embedding IS NOT NULL
+        ORDER BY (c.embedding <=> n.embedding) + 0, c.id
+        LIMIT $5`,
+      params: [opts.factId, opts.sourceId, opts.remote, CONFLICT_MIN_COSINE, SIMILAR_ACTIVE_LIMIT],
+      limit: SIMILAR_ACTIVE_LIMIT,
+      hasMore: {
+        sql: `SELECT 1
+           FROM facts n
+           JOIN facts c
+             ON c.source_id = n.source_id AND c.entity_slug IS NOT DISTINCT FROM n.entity_slug AND c.visibility = n.visibility AND c.id <> n.id
             AND c.expired_at IS NULL AND (c.valid_until IS NULL OR c.valid_until > now())
             AND c.embedding IS NOT NULL AND c.embedding_model = n.embedding_model
-            AND ($3::boolean = false OR c.visibility = 'world')${opts.excludePrivate ? ` AND CASE WHEN ${privateProvenanceFilterUnderPolicy('c', true)} THEN true ELSE false END` : ''}
-          ORDER BY c.embedding <=> n.embedding
-          LIMIT $5
-       ) nearest
-      WHERE n.id = $1 AND n.source_id = $2 AND n.embedding IS NOT NULL
-        AND (1 - nearest.distance) >= $4
-      ORDER BY nearest.distance, nearest.id`,
-    [opts.factId, opts.sourceId, opts.remote, CONFLICT_MIN_COSINE, SIMILAR_ACTIVE_LIMIT]);
+            AND ($3::boolean = false OR c.visibility = 'world')${provenanceExact}
+          WHERE n.id = $1 AND n.source_id = $2 AND n.embedding IS NOT NULL
+            AND c.id <> ALL($4::bigint[])
+          LIMIT 1`,
+        params: rows => [opts.factId, opts.sourceId, opts.remote, rows.map(r => Number(r.id))],
+      },
+    },
+  );
+  const rows = found.filter(r => r.meets_min);
   const candidates = rows.map(r => ({ fact_id: String(r.id), similarity: Math.round(Number(r.similarity) * 1000) / 1000 }));
   if (!candidates.length) return finish('checked', [], 'No close matches found among the remaining active facts (this does not prove every rewording is gone).');
   const entity = anchor.entity_slug ? ` (recall entity: ${anchor.entity_slug})` : '';

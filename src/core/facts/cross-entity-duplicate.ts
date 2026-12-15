@@ -41,6 +41,7 @@ import { cosineSimilarity } from './classify.ts';
 import { readDedupVetoMode } from './idf-veto.ts';
 import { readSupersessionThreshold } from './supersession-threshold.ts';
 import { factFingerprintsLateralSql, notWithdrawnFactSql } from './withdrawal-join-sql.ts';
+import { runHnswFactLookup } from '../engine-sql/hnsw-fact-scan.ts';
 
 export interface CrossEntityDuplicateMatch {
   id: number;
@@ -292,19 +293,16 @@ export async function findCrossEntityDuplicates(
       ...visSemantic.params,
     ];
 
-    const semanticRows = await engine.executeRaw<CandidateRow>(
-      `SELECT nearest.id, nearest.entity_slug, nearest.source_markdown_slug, nearest.fact, nearest.dimension, nearest.valid_until, nearest.embedding,
-              (gbrain_fact_fingerprint(nearest.fact) = gbrain_fact_fingerprint($7) AND ((${factWithdrawalSubjectSql('nearest')} = '*') OR EXISTS (
-                SELECT 1 FROM facts sf
-                WHERE sf.id = $2 AND sf.source_id = $1
-                  AND (${factWithdrawalSubjectSql('sf')} = '*' OR ${factWithdrawalSubjectSql('sf')} = ${factWithdrawalSubjectSql('nearest')})
-              ))) AS withdrawal_covers_survivor
-       FROM (
-         SELECT f.id, f.entity_slug, f.source_markdown_slug, f.fact, f.dimension, f.valid_until, f.embedding, f.source_id,
-                (f.embedded_text_hash = md5(f.fact)) AS hash_current,
-                (f.embedding <=> $6${vectorCast}) AS distance
-         FROM facts f
-         WHERE f.source_id = $1
+    const visHasMore = buildVisibilityClause({
+      remote: opts.remote,
+      visibility: opts.visibility,
+      memberPageSlug,
+      excludePrivate,
+      slugPrefixes: opts.slugPrefixes,
+      eligibility: opts.eligibility,
+      nextParam: declaredDims ? 6 : 7,
+    });
+    const baseWhere = (dimsClause: string, vis: typeof visSemantic) => `WHERE f.source_id = $1
            AND f.id != $2
            AND ${SAVED_ROW_ACTIVE_SQL}
            AND f.entity_slug IS DISTINCT FROM $3
@@ -313,19 +311,64 @@ export async function findCrossEntityDuplicates(
            AND (f.valid_until IS NULL OR f.valid_until > now())
            AND f.embedding IS NOT NULL
            AND f.embedding_model = $4
-           ${declaredDims ? '' : 'AND vector_dims(f.embedding) = $8'}
+           ${dimsClause}
            AND f.source != ALL($5::text[])
-           ${visSemantic.scalarSql}
-           AND CASE WHEN (${visSemantic.correlatedSql} AND ${NOT_WITHDRAWN_SEMANTIC_SQL}) THEN true ELSE false END
-         ORDER BY f.embedding <=> $6${vectorCast}
-         LIMIT ${SEMANTIC_CANDIDATE_LIMIT}
-       ) nearest
-       WHERE nearest.hash_current
-         AND nearest.distance <= ${COARSE_DISTANCE_CEILING}
-       ORDER BY nearest.distance ASC, nearest.id DESC`,
-      semanticParams,
-      { jitOff: true },
+           ${vis.scalarSql}
+           AND CASE WHEN (f.embedded_text_hash = md5(f.fact) AND ${vis.correlatedSql} AND ${NOT_WITHDRAWN_SEMANTIC_SQL}) THEN true ELSE false END`;
+    const semanticWhere = baseWhere(declaredDims ? '' : 'AND vector_dims(f.embedding) = $8', visSemantic);
+    const hasMoreWhere = baseWhere(declaredDims ? '' : 'AND vector_dims(f.embedding) = $6', visHasMore);
+    const hasMoreBaseParams: unknown[] = [
+      opts.sourceId,
+      opts.savedId,
+      opts.entitySlug,
+      embeddingModel,
+      [...AUDIT_ROW_SOURCES],
+      ...(declaredDims ? [] : [savedEmbedding.length]),
+      ...visHasMore.params,
+    ];
+    const hasMoreSeenParam = hasMoreBaseParams.length + 1;
+
+    const semanticCandidates = await runHnswFactLookup<CandidateRow & { within_ceiling: boolean }>(
+      (sql, params, execOpts) => engine.executeRaw(sql, params, execOpts),
+      {
+        indexedSql: `SELECT nearest.id, nearest.entity_slug, nearest.source_markdown_slug, nearest.fact, nearest.dimension, nearest.valid_until, nearest.embedding,
+                (nearest.distance <= ${COARSE_DISTANCE_CEILING}) AS within_ceiling,
+                (gbrain_fact_fingerprint(nearest.fact) = gbrain_fact_fingerprint($7) AND ((${factWithdrawalSubjectSql('nearest')} = '*') OR EXISTS (
+                  SELECT 1 FROM facts sf
+                  WHERE sf.id = $2 AND sf.source_id = $1
+                    AND (${factWithdrawalSubjectSql('sf')} = '*' OR ${factWithdrawalSubjectSql('sf')} = ${factWithdrawalSubjectSql('nearest')})
+                ))) AS withdrawal_covers_survivor
+         FROM (
+           SELECT f.id, f.entity_slug, f.source_markdown_slug, f.fact, f.dimension, f.valid_until, f.embedding, f.source_id,
+                  (f.embedding <=> $6${vectorCast}) AS distance
+           FROM facts f
+           ${semanticWhere}
+           ORDER BY f.embedding <=> $6${vectorCast}
+           FETCH FIRST ${SEMANTIC_CANDIDATE_LIMIT} ROWS WITH TIES
+         ) nearest
+         ORDER BY nearest.distance ASC, nearest.id DESC
+         LIMIT ${SEMANTIC_CANDIDATE_LIMIT}`,
+        exactSql: `SELECT f.id, f.entity_slug, f.source_markdown_slug, f.fact, f.dimension, f.valid_until, f.embedding,
+                ((f.embedding <=> $6${vectorCast}) <= ${COARSE_DISTANCE_CEILING}) AS within_ceiling,
+                (gbrain_fact_fingerprint(f.fact) = gbrain_fact_fingerprint($7) AND ((${factWithdrawalSubjectSql('f')} = '*') OR EXISTS (
+                  SELECT 1 FROM facts sf
+                  WHERE sf.id = $2 AND sf.source_id = $1
+                    AND (${factWithdrawalSubjectSql('sf')} = '*' OR ${factWithdrawalSubjectSql('sf')} = ${factWithdrawalSubjectSql('f')})
+                ))) AS withdrawal_covers_survivor
+         FROM facts f
+         ${semanticWhere}
+         ORDER BY (f.embedding <=> $6${vectorCast}) + 0 ASC, f.id DESC
+         LIMIT ${SEMANTIC_CANDIDATE_LIMIT}`,
+        params: semanticParams,
+        limit: SEMANTIC_CANDIDATE_LIMIT,
+        hasMore: {
+          sql: `SELECT 1 FROM facts f ${hasMoreWhere} AND f.id <> ALL($${hasMoreSeenParam}::bigint[]) LIMIT 1`,
+          params: found => [...hasMoreBaseParams, found.map(r => Number(r.id))],
+        },
+        jitOff: true,
+      },
     );
+    const semanticRows = semanticCandidates.filter(r => r.within_ceiling);
 
     if (semanticRows.length === 0) return matches;
     const semanticVetoMode = vetoMode ?? await readDedupVetoMode(engine);

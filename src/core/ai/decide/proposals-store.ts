@@ -7,6 +7,7 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import { AUDIT_ROW_SOURCES, CONVERSATION_FACTS_SOURCE_PREFIX } from '../../facts/audit-sources.ts';
+import { runHnswFactLookup } from '../../engine-sql/hnsw-fact-scan.ts';
 import { CONFLICT_NEIGHBOURS, DEFAULT_S9_CONFLICT_BAND, type S9ConflictBand } from './conflict.ts';
 import { PROPOSAL_STATUSES } from '../../engine-sql/decide-proposals.ts';
 import type { NewProposal, ProposalListing, ProposalRow, ProposalStatus } from '../../engine-sql/decide-proposals.ts';
@@ -107,19 +108,8 @@ export async function conflictNeighbours(
   sourceId: string,
   band: S9ConflictBand = DEFAULT_S9_CONFLICT_BAND,
 ): Promise<ConflictCandidateRow[]> {
-  const rows = await engine.executeRaw<ConflictCandidateRow>(
-    `SELECT nearest.id, nearest.source_id, nearest.entity_slug, nearest.fact, nearest.visibility,
-            nearest.expired_at, nearest.valid_until, nearest.source_markdown_slug,
-            nearest.source, nearest.valid_from, nearest.created_at,
-            (1 - nearest.distance)::float8 AS similarity
-       FROM facts n
-       CROSS JOIN LATERAL (
-         SELECT c.id, c.source_id, c.entity_slug, c.fact, c.visibility,
-                c.expired_at, c.valid_until, c.source_markdown_slug,
-                c.source, c.valid_from, c.created_at,
-                (c.embedding <=> n.embedding) AS distance
-           FROM facts c
-          WHERE c.source_id = n.source_id
+  const auditSources = [...AUDIT_ROW_SOURCES];
+  const commonPred = (maxParam: string) => `c.source_id = n.source_id
             AND c.entity_slug = n.entity_slug
             AND c.visibility = n.visibility
             AND c.id <> n.id
@@ -127,16 +117,55 @@ export async function conflictNeighbours(
             AND c.embedding IS NOT NULL AND c.embedding_model = n.embedding_model AND c.embedded_text_hash = md5(c.fact)
             AND (c.source_markdown_slug IS NULL OR c.source_markdown_slug = n.entity_slug OR c.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%')
             AND c.source <> ALL($2::text[])
-            AND ($6::float8 IS NULL OR (1 - (c.embedding <=> n.embedding))::float8 < $6::float8)
-          ORDER BY c.embedding <=> n.embedding
-          LIMIT $4
-       ) nearest
-      WHERE n.id = $1 AND n.source_id = $3 AND n.embedding IS NOT NULL
-        AND (1 - nearest.distance)::float8 >= $5::float8
-      ORDER BY nearest.distance, nearest.id`,
-    [factId, [...AUDIT_ROW_SOURCES], sourceId, CONFLICT_NEIGHBOURS, band.min, band.max],
+            AND (${maxParam}::float8 IS NULL OR (1 - (c.embedding <=> n.embedding))::float8 < ${maxParam}::float8)`;
+  const candidates = await runHnswFactLookup<ConflictCandidateRow & { meets_min: boolean }>(
+    (sql, params, opts) => engine.executeRaw(sql, params, opts),
+    {
+      indexedSql: `SELECT nearest.id, nearest.source_id, nearest.entity_slug, nearest.fact, nearest.visibility,
+              nearest.expired_at, nearest.valid_until, nearest.source_markdown_slug,
+              nearest.source, nearest.valid_from, nearest.created_at,
+              (1 - nearest.distance)::float8 AS similarity,
+              ((1 - nearest.distance)::float8 >= $5::float8) AS meets_min
+         FROM facts n
+         CROSS JOIN LATERAL (
+           SELECT c.id, c.source_id, c.entity_slug, c.fact, c.visibility,
+                  c.expired_at, c.valid_until, c.source_markdown_slug,
+                  c.source, c.valid_from, c.created_at,
+                  (c.embedding <=> n.embedding) AS distance
+             FROM facts c
+            WHERE ${commonPred('$6')}
+            ORDER BY c.embedding <=> n.embedding
+            FETCH FIRST $4 ROWS WITH TIES
+         ) nearest
+        WHERE n.id = $1 AND n.source_id = $3 AND n.embedding IS NOT NULL
+        ORDER BY nearest.distance, nearest.id
+        LIMIT $4`,
+      exactSql: `SELECT c.id, c.source_id, c.entity_slug, c.fact, c.visibility,
+              c.expired_at, c.valid_until, c.source_markdown_slug,
+              c.source, c.valid_from, c.created_at,
+              (1 - (c.embedding <=> n.embedding))::float8 AS similarity,
+              ((1 - (c.embedding <=> n.embedding))::float8 >= $5::float8) AS meets_min
+         FROM facts n
+         JOIN facts c ON ${commonPred('$6')}
+        WHERE n.id = $1 AND n.source_id = $3 AND n.embedding IS NOT NULL
+        ORDER BY (c.embedding <=> n.embedding) + 0, c.id
+        LIMIT $4`,
+      params: [factId, auditSources, sourceId, CONFLICT_NEIGHBOURS, band.min, band.max],
+      limit: CONFLICT_NEIGHBOURS,
+      hasMore: {
+        sql: `SELECT 1
+           FROM facts n
+           JOIN facts c ON ${commonPred('$4')}
+          WHERE n.id = $1 AND n.source_id = $3 AND n.embedding IS NOT NULL
+            AND c.id <> ALL($5::bigint[])
+          LIMIT 1`,
+        params: found => [factId, auditSources, sourceId, band.max, found.map(r => Number(r.id))],
+      },
+    },
   );
-  return rows.map((r) => ({ ...r, id: Number(r.id), similarity: Number(r.similarity) }));
+  return candidates
+    .filter(r => r.meets_min)
+    .map(({ meets_min: _m, ...r }) => ({ ...r, id: Number(r.id), similarity: Number(r.similarity) }));
 }
 
 // ---------------------------------------------------------------------------

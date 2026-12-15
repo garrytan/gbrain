@@ -24,6 +24,7 @@ import { factFingerprintsLateralSql, isWithdrawnFactSql, notWithdrawnFactSql } f
 import { withdrawalCoversFactSql } from '../../src/core/access/member-facts.ts';
 import { AUDIT_ROW_SOURCES } from '../../src/core/facts/audit-sources.ts';
 import { CONFLICT_MIN_COSINE } from '../../src/core/ai/decide/conflict.ts';
+import { runHnswFactLookup } from '../../src/core/engine-sql/hnsw-fact-scan.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const SOURCE_PARITY = 'hnsw-parity-example';
@@ -65,7 +66,7 @@ function makeClusteredGenerator(dims: number, clusters: number) {
   return { centers, vecStr, sample };
 }
 
-interface CapturedSql { sql: string; params: unknown[] }
+interface CapturedSql { sql: string; params: unknown[]; opts?: Parameters<BrainEngine['executeRaw']>[2] }
 
 async function captureExecuteRaw<T>(
   engine: BrainEngine,
@@ -75,7 +76,7 @@ async function captureExecuteRaw<T>(
   const captured: CapturedSql[] = [];
   const orig = engine.executeRaw;
   engine.executeRaw = async function<R>(this: BrainEngine, sql: string, params?: unknown[], opts?: Parameters<BrainEngine['executeRaw']>[2]) {
-    if (match(sql)) captured.push({ sql, params: params ? [...params] : [] });
+    if (match(sql)) captured.push({ sql, params: params ? [...params] : [], opts });
     return orig.call(this, sql, params, opts) as Promise<R[]>;
   };
   try {
@@ -118,10 +119,11 @@ for (const backend of testBackends()) describe(`[${backend}] HNSW ORDER BY plan 
     __setDecideTransportForTests(null);
     resetGateway();
     if (!engine) return;
-    await engine.executeRaw('DELETE FROM decide_review_queue WHERE source_id = ANY($1::text[])', [[SOURCE_PARITY, SOURCE_PLAN]]);
-    await engine.executeRaw('DELETE FROM fact_withdrawals WHERE source_id = ANY($1::text[])', [[SOURCE_PARITY, SOURCE_PLAN]]);
-    await engine.executeRaw('DELETE FROM facts WHERE source_id = ANY($1::text[])', [[SOURCE_PARITY, SOURCE_PLAN]]);
-    await engine.executeRaw('DELETE FROM pages WHERE source_id = ANY($1::text[])', [[SOURCE_PARITY, SOURCE_PLAN]]);
+    const allSources = [SOURCE_PARITY, SOURCE_PLAN, `${SOURCE_PARITY}-ties`];
+    await engine.executeRaw('DELETE FROM decide_review_queue WHERE source_id = ANY($1::text[])', [allSources]);
+    await engine.executeRaw('DELETE FROM fact_withdrawals WHERE source_id = ANY($1::text[])', [allSources]);
+    await engine.executeRaw('DELETE FROM facts WHERE source_id = ANY($1::text[])', [allSources]);
+    await engine.executeRaw('DELETE FROM pages WHERE source_id = ANY($1::text[])', [allSources]);
     if (backend === 'postgres') {
       const { teardownDB } = await import('../e2e/helpers.ts');
       await teardownDB();
@@ -129,6 +131,23 @@ for (const backend of testBackends()) describe(`[${backend}] HNSW ORDER BY plan 
       await engine.disconnect();
     }
   });
+
+  const insertTestFact = async (opts: {
+    sourceId: string;
+    entitySlug: string | null;
+    fact: string;
+    embedding: string;
+    embeddedTextHash?: string;
+    expiredAt?: string;
+  }): Promise<number> => {
+    const [row] = await engine.executeRaw<{ id: number | string }>(
+      `INSERT INTO facts (source_id, entity_slug, fact, visibility, source, embedding, embedding_model, embedded_text_hash, expired_at)
+       VALUES ($1, $2, $3, 'world', 'cli:remember', $4${embCast}, $5, COALESCE($6, md5($3)), $7::timestamptz)
+       RETURNING id`,
+      [opts.sourceId, opts.entitySlug, opts.fact, opts.embedding, MODEL, opts.embeddedTextHash ?? null, opts.expiredAt ?? null],
+    );
+    return Number(row!.id);
+  };
 
   test('Sites 1-5: recall, filters, band bounds, and ASC id tie-break parity on live production callers', async () => {
     await engine.executeRaw('DELETE FROM decide_review_queue WHERE source_id = $1', [SOURCE_PARITY]);
@@ -367,6 +386,10 @@ for (const backend of testBackends()) describe(`[${backend}] HNSW ORDER BY plan 
       await engine.executeRaw('DELETE FROM facts WHERE source_id = $1', [SOURCE_PLAN]);
 
       const gen = makeClusteredGenerator(dims, 25);
+      // Scale Gaussian perturbation by 1/sqrt(dims) so 1536-dim vectors form genuine semantic clusters
+      // (tight duplicates cos ~ 0.976, cluster members cos ~ 0.88-0.92) rather than isotropic noise.
+      const tightSigma = 0.16 / Math.sqrt(dims);
+      const clusterSigma = 0.45 / Math.sqrt(dims);
       // Seed 1,500 clustered active facts on SOURCE_PLAN (1,000 on 'people/mega-example', 500 across other entities)
       // plus 10 expired withdrawn facts on 'people/mega-example' for Site 1.
       const BATCH = 250;
@@ -376,7 +399,7 @@ for (const backend of testBackends()) describe(`[${backend}] HNSW ORDER BY plan 
         let p = 1;
         for (let i = start; i < start + BATCH; i++) {
           const cluster = i % 25;
-          const sigma = (i < 50 || (i >= 1000 && i < 1050)) ? 0.004 : 0.08;
+          const sigma = (i < 50 || (i >= 1000 && i < 1050)) ? tightSigma : clusterSigma;
           const entity = i < 1000 ? 'people/mega-example' : `projects/entity-${i % 40}`;
           const factText = `Clustered probe fact ${i} topic ${cluster}.`;
           const emb = gen.sample(cluster, sigma);
@@ -395,9 +418,10 @@ for (const backend of testBackends()) describe(`[${backend}] HNSW ORDER BY plan 
         await engine.executeRaw(
           `INSERT INTO facts (source_id, entity_slug, fact, visibility, source, trust_tier, embedding, embedding_model, embedded_text_hash, expired_at)
            VALUES ($1, 'people/mega-example', $2, 'world', 'remember', 'user_confirmed', $3${embCast}, $4, md5($2), now())`,
-          [SOURCE_PLAN, txt, gen.sample(0, 0.005), MODEL],
+          [SOURCE_PLAN, txt, gen.sample(0, tightSigma), MODEL],
         );
       }
+      await engine.executeRaw('REINDEX INDEX idx_facts_embedding_hnsw');
       await engine.executeRaw('ANALYZE facts');
 
       // Seed matching withdrawals + 150 UNANALYZED noise withdrawals (guards #11350 regression)
@@ -445,16 +469,17 @@ for (const backend of testBackends()) describe(`[${backend}] HNSW ORDER BY plan 
       };
 
       // Capture live SQL from all 6 production functions directly (never hand-copied)
-      const cap1 = await captureExecuteRaw(engine, s => s.includes('c.expired_at IS NOT NULL'), () =>
+      const cap1 = await captureExecuteRaw(engine, s => s.includes('c.expired_at IS NOT NULL') && s.includes('FETCH FIRST'), () =>
         requeueWithdrawnAnchorsNear(engine, SOURCE_PLAN, anchorId));
       expect(cap1.captured.length).toBe(1);
+      expect(cap1.captured[0]!.opts?.hnswScan).toBeDefined();
 
       await engine.executeRaw('DELETE FROM decide_review_queue WHERE source_id = $1', [SOURCE_PLAN]);
       await engine.executeRaw(
         `INSERT INTO decide_review_queue (kind, source_id, a_ref, b_ref, next_attempt_at) VALUES ('withdraw', $1, $2, '', now() - interval '1 minute')`,
         [SOURCE_PLAN, String(withdrawnAnchorId)],
       );
-      const cap2 = await captureExecuteRaw(engine, s => s.includes('gbrain_fact_fingerprint(c.fact) <> gbrain_fact_fingerprint(n.fact)'), async () => {
+      const cap2 = await captureExecuteRaw(engine, s => s.includes('gbrain_fact_fingerprint(c.fact) <> gbrain_fact_fingerprint(n.fact)') && s.includes('FETCH FIRST'), async () => {
         await engine.setConfig('decide.provider', 'typesafe:jev-1.13.0');
         await engine.setConfig('decide.slots.conflict.mode', 'shadow');
         await engine.setConfig('decide.slots.conflict.review_withdraw', 'true');
@@ -466,38 +491,44 @@ for (const backend of testBackends()) describe(`[${backend}] HNSW ORDER BY plan 
         });
       });
       expect(cap2.captured.length).toBeGreaterThanOrEqual(1);
+      expect(cap2.captured[0]!.opts?.hnswScan).toBeDefined();
 
-      const cap3 = await captureExecuteRaw(engine, s => s.includes('c.embedded_text_hash = md5(c.fact)'), () =>
+      const cap3 = await captureExecuteRaw(engine, s => s.includes('c.embedded_text_hash = md5(c.fact)') && s.includes('FETCH FIRST'), () =>
         conflictNeighbours(engine, anchorId, SOURCE_PLAN, { min: 0.80, max: null }));
       expect(cap3.captured.length).toBe(1);
+      expect(cap3.captured[0]!.opts?.hnswScan).toBeDefined();
 
       const cap4Calls: CapturedSql[] = [];
-      const rawCap4 = async <T>(sql: string, params?: unknown[]) => {
-        if (sql.includes('<=>')) cap4Calls.push({ sql, params: params ? [...params] : [] });
-        return engine.executeRaw<T>(sql, params);
+      const rawCap4 = async <T>(sql: string, params?: unknown[], opts?: Parameters<BrainEngine['executeRaw']>[2]) => {
+        if (sql.includes('<=>') && sql.includes('FETCH FIRST')) cap4Calls.push({ sql, params: params ? [...params] : [], opts });
+        return engine.executeRaw<T>(sql, params, opts);
       };
       await listSimilarActiveFacts(rawCap4, {
         sourceId: SOURCE_PLAN, factId: anchorId, remote: false, excludePrivate: false, minCosine: CONFLICT_MIN_COSINE, limit: 5,
       });
       expect(cap4Calls.length).toBe(1);
+      expect(cap4Calls[0]!.opts?.hnswScan).toBeDefined();
 
-      const cap5 = await captureExecuteRaw(engine, s => s.includes('<=>'), () =>
+      const cap5 = await captureExecuteRaw(engine, s => s.includes('<=>') && s.includes('FETCH FIRST'), () =>
         similarActiveAfterForget(engine, { sourceId: SOURCE_PLAN, factId: anchorId, remote: false, committed: true, semanticReview: false }));
       expect(cap5.captured.length).toBe(1);
+      expect(cap5.captured[0]!.opts?.hnswScan).toBeDefined();
 
-      const cap6Local = await captureExecuteRaw(engine, s => s.includes('f.embedding <=>') && s.includes('withdrawal_covers_survivor'), () =>
+      const cap6Local = await captureExecuteRaw(engine, s => s.includes('f.embedding <=>') && s.includes('withdrawal_covers_survivor') && s.includes('FETCH FIRST'), () =>
         findCrossEntityDuplicates(engine, {
           sourceId: SOURCE_PLAN, savedId: anchorId, fact: anchorRow!.fact,
           entitySlug: 'people/mega-example', visibility: 'world', remote: false,
         }));
       expect(cap6Local.captured.length).toBe(1);
+      expect(cap6Local.captured[0]!.opts?.hnswScan).toBeDefined();
 
-      const cap6Remote = await captureExecuteRaw(engine, s => s.includes('f.embedding <=>') && s.includes('withdrawal_covers_survivor'), () =>
+      const cap6Remote = await captureExecuteRaw(engine, s => s.includes('f.embedding <=>') && s.includes('withdrawal_covers_survivor') && s.includes('FETCH FIRST'), () =>
         findCrossEntityDuplicates(engine, {
           sourceId: SOURCE_PLAN, savedId: anchorId, fact: anchorRow!.fact,
           entitySlug: 'people/mega-example', visibility: 'world', remote: true,
         }));
       expect(cap6Remote.captured.length).toBe(1);
+      expect(cap6Remote.captured[0]!.opts?.hnswScan).toBeDefined();
 
       // --- RED-FIRST PROOF: pre-fix HNSW-defeating SQL CANNOT use HNSW even under enable_sort = off ---
       const preFixSite2 = `SELECT c.id, c.fact, c.visibility, md5(c.fact) AS text_hash
@@ -612,7 +643,7 @@ for (const backend of testBackends()) describe(`[${backend}] HNSW ORDER BY plan 
           await tx.executeRaw('SAVEPOINT recall_sp');
           try {
             await tx.executeRaw('SET LOCAL enable_sort = off');
-            const hRows = await tx.executeRaw<{ id: number | string }>(cap.sql, cap.params);
+            const hRows = await tx.executeRaw<{ id: number | string }>(cap.sql, cap.params, cap.opts);
             hnswIds = hRows.map(r => Number(r.id));
             await tx.executeRaw('ROLLBACK TO SAVEPOINT recall_sp');
             await tx.executeRaw('SAVEPOINT recall_sp2');
@@ -627,6 +658,266 @@ for (const backend of testBackends()) describe(`[${backend}] HNSW ORDER BY plan 
         expect(exactIds.length, `${label} fixture must have close neighbours`).toBeGreaterThan(0);
         expect(hnswIds, `${label} HNSW results must match exact scan`).toEqual(exactIds);
       }
+
+      // --- FINDING 1 REGRESSION: selective pool surrounded by >60 closer excluded neighbours ---
+      // Place 65 closer facts in another entity (plus 65 closer above-band.max facts in target entity)
+      // right next to a fresh selective anchor, with target matches farther out than ef_search=40.
+      const selAnchorVec = unitVecAtAngle(dims, 1.0, 2, 3);
+      const selAnchorId = await insertTestFact({
+        sourceId: SOURCE_PLAN,
+        entitySlug: 'people/selective-example',
+        fact: 'Selective entity anchor claim for iterative HNSW proof',
+        embedding: selAnchorVec,
+      });
+      for (let i = 1; i <= 65; i++) {
+        await insertTestFact({
+          sourceId: SOURCE_PLAN,
+          entitySlug: 'people/excluded-crowd-example',
+          fact: `Excluded neighbour crowd fact ${i}`,
+          embedding: unitVecAtAngle(dims, 0.9999 - i * 0.0001, 2, 3),
+        });
+      }
+      const selTargetId = await insertTestFact({
+        sourceId: SOURCE_PLAN,
+        entitySlug: 'people/selective-example',
+        fact: 'Selective entity matching neighbour beyond rank 40',
+        embedding: unitVecAtAngle(dims, 0.92, 2, 3),
+      });
+      await engine.executeRaw('ANALYZE facts');
+
+      // Red proof: raw HNSW scan with default iterative_scan=off & ef_search=40 drops selTargetId
+      let offCount = -1;
+      await engine.transaction(async tx => {
+        await tx.executeRaw('SAVEPOINT sel_off_sp');
+        try {
+          await tx.executeRaw('SET LOCAL enable_sort = off');
+          await tx.executeRaw("SET LOCAL hnsw.iterative_scan = 'off'");
+          await tx.executeRaw('SET LOCAL hnsw.ef_search = 40');
+          const offRows = await tx.executeRaw<{ id: number | string }>(
+            `SELECT nearest.id FROM facts n CROSS JOIN LATERAL (
+               SELECT c.id, (c.embedding <=> n.embedding) AS distance FROM facts c
+               WHERE c.source_id = n.source_id AND c.entity_slug = n.entity_slug AND c.visibility = n.visibility
+                 AND c.id <> n.id AND c.expired_at IS NULL AND c.embedding IS NOT NULL AND c.embedding_model = n.embedding_model
+               ORDER BY c.embedding <=> n.embedding LIMIT 5
+             ) nearest WHERE n.id = $1 AND n.source_id = $2`,
+            [selAnchorId, SOURCE_PLAN],
+          );
+          offCount = offRows.length;
+        } finally {
+          await tx.executeRaw('ROLLBACK TO SAVEPOINT sel_off_sp');
+        }
+      });
+      expect(offCount, 'red proof: non-iterative HNSW (ef_search=40) drops selective match behind 65 excluded rows').toBe(0);
+
+      // Green proof: live production callers recover selTargetId via iterative scan + exact underfill fallback
+      const selConflicts = await conflictNeighbours(engine, selAnchorId, SOURCE_PLAN, { min: 0.80, max: null });
+      expect(selConflicts.map(r => r.id)).toContain(selTargetId);
+
+      const selPurge = await listSimilarActiveFacts(
+        (sql, params, opts) => engine.executeRaw(sql, params, opts),
+        { sourceId: SOURCE_PLAN, factId: selAnchorId, remote: false, excludePrivate: false, minCosine: 0.80, limit: 5 },
+      );
+      expect(selPurge.rows.map(r => Number(r.id))).toContain(selTargetId);
+
+      const selAfterForget = await similarActiveAfterForget(engine, {
+        sourceId: SOURCE_PLAN, factId: selAnchorId, remote: false, committed: true, semanticReview: false,
+      });
+      expect(selAfterForget.candidates.map(c => Number(c.fact_id))).toContain(selTargetId);
+
+      // Same-entity crowd (>65 closer rows) + cross-entity match for Site 6
+      const crossAnchorVec = unitVecAtAngle(dims, 1.0, 4, 5);
+      const crossAnchorId = await insertTestFact({
+        sourceId: SOURCE_PLAN,
+        entitySlug: 'people/crowded-self-example',
+        fact: 'Deploy service on Monday mornings',
+        embedding: crossAnchorVec,
+      });
+      for (let i = 1; i <= 65; i++) {
+        await insertTestFact({
+          sourceId: SOURCE_PLAN,
+          entitySlug: 'people/crowded-self-example',
+          fact: `Same-entity crowding fact number ${i}`,
+          embedding: unitVecAtAngle(dims, 0.9999 - i * 0.00005, 4, 5),
+        });
+      }
+      const crossMatchId = await insertTestFact({
+        sourceId: SOURCE_PLAN,
+        entitySlug: 'projects/other-crowd-example',
+        fact: 'Deploy service on Monday mornings across teams',
+        embedding: unitVecAtAngle(dims, 0.96, 4, 5),
+      });
+      const crossFound = await findCrossEntityDuplicates(engine, {
+        sourceId: SOURCE_PLAN,
+        savedId: crossAnchorId,
+        fact: 'Deploy service on Monday mornings',
+        entitySlug: 'people/crowded-self-example',
+        visibility: 'world',
+        remote: false,
+      });
+      expect(crossFound.map(m => m.id)).toContain(crossMatchId);
     }, 120_000);
   }
+
+  test('Finding 2 & 3 regressions: 25 closer stale-hash rows never starve Site 6, and boundary ties break deterministically past LIMIT', async () => {
+    const src = `${SOURCE_PARITY}-ties`;
+    await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [src]);
+
+    // 1. Stale-hash starvation (Finding 2): 25 closer stale rows + 1 fresh match
+    const savedStaleTestId = await insertTestFact({
+      sourceId: src,
+      entitySlug: 'people/stale-anchor-example',
+      fact: 'Prefer weekly engineering syncs on Tuesdays',
+      embedding: unitVecAtAngle(dims, 1.0, 0, 1),
+    });
+    for (let i = 1; i <= 25; i++) {
+      await insertTestFact({
+        sourceId: src,
+        entitySlug: `projects/stale-${i}-example`,
+        fact: `Prefer weekly engineering syncs on Tuesdays variant ${i}`,
+        embedding: unitVecAtAngle(dims, 0.999 - i * 0.0002, 0, 1),
+        embeddedTextHash: 'stale-hash-value',
+      });
+    }
+    const freshCrossId = await insertTestFact({
+      sourceId: src,
+      entitySlug: 'projects/fresh-target-example',
+      fact: 'Prefer weekly engineering syncs on Tuesdays consistently',
+      embedding: unitVecAtAngle(dims, 0.96, 0, 1),
+    });
+    const staleResult = await findCrossEntityDuplicates(engine, {
+      sourceId: src,
+      savedId: savedStaleTestId,
+      fact: 'Prefer weekly engineering syncs on Tuesdays',
+      entitySlug: 'people/stale-anchor-example',
+      visibility: 'world',
+      remote: false,
+    });
+    expect(staleResult.map(m => m.id)).toEqual([freshCrossId]);
+
+    // 2. Boundary tie-breaking past LIMIT (Finding 3):
+    // 2a. Site 1 (requeueWithdrawnAnchorsNear, LIMIT 2) with 4 withdrawn anchors at IDENTICAL distance -> lowest 2 IDs
+    const wAnchorId = await insertTestFact({
+      sourceId: src,
+      entitySlug: 'people/tie-boundary-example',
+      fact: 'Active tie boundary anchor',
+      embedding: unitVecAtAngle(dims, 1.0, 6, 7),
+    });
+    const tiedWithdrawnIds: number[] = [];
+    for (let i = 1; i <= 4; i++) {
+      const fText = `Withdrawn tied claim ${i}`;
+      const id = await insertTestFact({
+        sourceId: src,
+        entitySlug: 'people/tie-boundary-example',
+        fact: fText,
+        embedding: unitVecAtAngle(dims, 0.91, 6, 7),
+        expiredAt: '2026-01-01T00:00:00Z',
+      });
+      tiedWithdrawnIds.push(id);
+      await engine.executeRaw(
+        `INSERT INTO fact_withdrawals (source_id, subject, visibility, fact_hash) VALUES ($1, $2, 'world', gbrain_fact_fingerprint($3))`,
+        [src, 'people/tie-boundary-example', fText],
+      );
+    }
+    await engine.executeRaw('DELETE FROM decide_review_queue WHERE source_id = $1', [src]);
+    expect(await requeueWithdrawnAnchorsNear(engine, src, wAnchorId)).toBe(2);
+    const queuedW = await engine.executeRaw<{ a_ref: string }>(
+      `SELECT a_ref FROM decide_review_queue WHERE source_id = $1 AND kind = 'withdraw' ORDER BY a_ref::bigint ASC`,
+      [src],
+    );
+    expect(queuedW.map(r => Number(r.a_ref))).toEqual(tiedWithdrawnIds.slice(0, 2));
+
+    // 2b. Sites 3, 4, 5 (LIMIT 5) with 7 active neighbours at IDENTICAL distance -> lowest 5 IDs
+    const tiedActiveIds: number[] = [];
+    for (let i = 1; i <= 7; i++) {
+      tiedActiveIds.push(await insertTestFact({
+        sourceId: src,
+        entitySlug: 'people/tie-boundary-example',
+        fact: `Active tied neighbour ${i}`,
+        embedding: unitVecAtAngle(dims, 0.90, 6, 7),
+      }));
+    }
+    const cRows = await conflictNeighbours(engine, wAnchorId, src, { min: 0.80, max: null });
+    expect(cRows.map(r => r.id)).toEqual(tiedActiveIds.slice(0, 5));
+
+    const pRows = await listSimilarActiveFacts(
+      (sql, params, opts) => engine.executeRaw(sql, params, opts),
+      { sourceId: src, factId: wAnchorId, remote: false, excludePrivate: false, minCosine: 0.80, limit: 5 },
+    );
+    expect(pRows.rows.map(r => Number(r.id))).toEqual(tiedActiveIds.slice(0, 5));
+
+    const sRows = await similarActiveAfterForget(engine, {
+      sourceId: src, factId: wAnchorId, remote: false, committed: true, semanticReview: false,
+    });
+    expect(sRows.candidates.map(c => Number(c.fact_id))).toEqual(tiedActiveIds.slice(0, 5));
+
+    // 2c. Site 6 (inner LIMIT 20, MAX_MATCHES=5 DESC id) with 22 tied cross-entity matches -> highest 5 IDs
+    const tieCrossAnchor = await insertTestFact({
+      sourceId: src,
+      entitySlug: 'people/cross-tie-anchor-example',
+      fact: 'Use strict schema validation in pipelines',
+      embedding: unitVecAtAngle(dims, 1.0, 8, 9),
+    });
+    const tiedCrossIds: number[] = [];
+    const adverbs = [
+      'always', 'consistently', 'reliably', 'regularly', 'routinely', 'uniformly',
+      'strictly', 'carefully', 'thoroughly', 'steadily', 'continuously', 'actively',
+      'broadly', 'widely', 'cleanly', 'safely', 'firmly', 'clearly',
+      'properly', 'directly', 'fully', 'tightly',
+    ];
+    for (let i = 0; i < 22; i++) {
+      tiedCrossIds.push(await insertTestFact({
+        sourceId: src,
+        entitySlug: `projects/cross-tie-${i + 1}-example`,
+        fact: `Use strict schema validation in pipelines ${adverbs[i]}`,
+        embedding: unitVecAtAngle(dims, 0.96, 8, 9),
+      }));
+    }
+    const crossTies = await findCrossEntityDuplicates(engine, {
+      sourceId: src,
+      savedId: tieCrossAnchor,
+      fact: 'Use strict schema validation in pipelines',
+      entitySlug: 'people/cross-tie-anchor-example',
+      visibility: 'world',
+      remote: false,
+    });
+    expect(crossTies.map(m => m.id)).toEqual(tiedCrossIds.slice(-5).reverse());
+  }, 60_000);
+
+  test('Finding 1 unit check: runHnswFactLookup skips fallback when full or no unseen rows, and runs exact fallback on underfill', async () => {
+    const calls: string[] = [];
+    const mkRaw = (indexed: Array<{ id: number }>, hasMore: Array<{ x: number }>, exact: Array<{ id: number }>) =>
+      async <R>(sql: string) => {
+        calls.push(sql);
+        if (sql === 'INDEXED') return indexed as unknown as R[];
+        if (sql === 'HAS_MORE') return hasMore as unknown as R[];
+        return exact as unknown as R[];
+      };
+
+    // Case 1: full -> no hasMore, no exact
+    calls.length = 0;
+    const rFull = await runHnswFactLookup(mkRaw([{ id: 1 }, { id: 2 }], [{ x: 1 }], [{ id: 9 }]), {
+      indexedSql: 'INDEXED', exactSql: 'EXACT', params: [], limit: 2,
+      hasMore: { sql: 'HAS_MORE', params: () => [] },
+    });
+    expect(rFull).toEqual([{ id: 1 }, { id: 2 }]);
+    expect(calls).toEqual(['INDEXED']);
+
+    // Case 2: underfill, hasMore empty -> no exact fallback
+    calls.length = 0;
+    const rShortComplete = await runHnswFactLookup(mkRaw([{ id: 1 }], [], [{ id: 9 }]), {
+      indexedSql: 'INDEXED', exactSql: 'EXACT', params: [], limit: 2,
+      hasMore: { sql: 'HAS_MORE', params: () => [] },
+    });
+    expect(rShortComplete).toEqual([{ id: 1 }]);
+    expect(calls).toEqual(['INDEXED', 'HAS_MORE']);
+
+    // Case 3: underfill, hasMore non-empty -> runs exact fallback
+    calls.length = 0;
+    const rUnderfill = await runHnswFactLookup(mkRaw([], [{ x: 1 }], [{ id: 7 }, { id: 8 }]), {
+      indexedSql: 'INDEXED', exactSql: 'EXACT', params: [], limit: 2,
+      hasMore: { sql: 'HAS_MORE', params: () => [] },
+    });
+    expect(rUnderfill).toEqual([{ id: 7 }, { id: 8 }]);
+    expect(calls).toEqual(['INDEXED', 'HAS_MORE', 'EXACT']);
+  });
 });

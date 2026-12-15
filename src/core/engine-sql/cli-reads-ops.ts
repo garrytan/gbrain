@@ -13,7 +13,7 @@ import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { renderFragment, sourceScopeFragment, sqlFragment, trustedSql } from './fragment.ts';
 
 /** The engine's `executeRaw` (bound), with the two bounds these reads use. */
-export type EngineRawRead = <R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { timeoutMs?: number; jitOff?: boolean; prepare?: boolean }) => Promise<R[]>;
+export type EngineRawRead = <R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { timeoutMs?: number; jitOff?: boolean; prepare?: boolean; hnswScan?: { limit: number; mode?: 'strict_order' | 'relaxed_order'; maxScanTuples?: number } }) => Promise<R[]>;
 
 /** One facts-fence cell of a page's text: its row number (-1 for a fragment), its claim, and whether a chunk boundary cut it. */
 export interface HeldFenceCellKey { sourceId: string; slug: string; rowNum: number; claim: string; partial: boolean }
