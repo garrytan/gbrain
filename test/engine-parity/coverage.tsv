@@ -595,7 +595,7 @@ listPageTypePairs	doctor_search_p8_83	yes	1	no	yes	yes	serves
 readCanonicalTwin	entity_identities_p8_83	yes	1	no	yes	yes	serves
 readImageSealProbe	entity_reads_p8_83	yes	1	no	yes	yes	serves
 readTextMentionPages	entity_reads_p8_83	yes	1	no	yes	yes	serves
-listFactsForPage	facts_cycle_p8_83	yes	1	no	yes	yes	serves
+listFactsForPage	facts_cycle_p8_83	yes	2	no	yes	yes	serves
 insertReasonPurgeTombstones	facts_purge_p8_83	yes	3	no	yes	yes	serves
 listOpenTwinRows	facts_repair_p8_83	yes	1	no	yes	yes	serves
 countDatedMeetingPages	link_reads_p8_83	yes	1	no	yes	yes	serves
@@ -866,7 +866,7 @@ accessTokenLive	token_live_grants_direct	yes	3	no	yes	yes	serves
 readLiveAccessTokenScope	c1_privacy_bindings	yes	1	no	yes	yes	serves
 readLabelGuardTiers	c1_privacy_bindings	yes	1	no	yes	yes	serves
 countBrainLivePages	c1_count_bindings	yes	1	no	yes	yes	serves
-listFactsFencePages	sweep_reads	yes	2	no	yes	yes	serves
+listFactsFencePages	sweep_reads	yes	3	no	yes	yes	serves
 listSweepStalePages	sweep_reads	yes	2	no	yes	yes	serves
 listSweepDeferredPages	sweep_reads	yes	1	no	yes	yes	serves
 listPageRefsForSlugs	sweep_reads	yes	2	no	yes	yes	serves
@@ -1446,7 +1446,7 @@ getPage	pages	yes	144	yes	yes	yes	serves
 readPageSnapshot	pages	yes	43	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	604	yes	yes	yes	serves
+putPage	pages	yes	605	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	26	yes	yes	yes	serves
