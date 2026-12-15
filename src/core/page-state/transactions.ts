@@ -25,6 +25,7 @@ class Scope {
   readonly root: Scope;
   private readonly held: Held[] = [];
   private readonly quietWaiters: Array<() => void> = [];
+  private readonly onClose: Array<() => void> = [];
   /** `caller`: the scope whose callback this one was opened from, possibly on another connection (the async chain). */
   constructor(readonly parent: Scope | null, readonly caller: Scope | undefined) { this.root = parent?.root ?? this; }
 
@@ -81,6 +82,12 @@ class Scope {
     this.notifyIfQuiet();
   }
 
+  /** Registers cleanup that runs once when this scope closes (e.g., releasing the driver handle). */
+  registerClose(fn: () => void): void {
+    if (this.ended) fn();
+    else this.onClose.push(fn);
+  }
+
   /** This scope's work is over (before its RELEASE, ROLLBACK or COMMIT): it and its open descendants send nothing more. */
   close(): void {
     if (this.ended) return;
@@ -88,6 +95,7 @@ class Scope {
     for (const entry of this.held.splice(0)) { clearTimeout(entry.slow); entry.reject(endedError()); }
     this.openChild?.close();
     this.notifyIfQuiet();
+    for (const fn of this.onClose.splice(0)) fn();
   }
 
   private notifyIfQuiet(): void {
@@ -392,22 +400,37 @@ const PGLITE_STATEMENTS = new Set<PropertyKey>(['query', 'exec', 'sql', 'listen'
 export function composablePgliteTransaction(handle: Transaction, prepare?: (handle: Transaction) => Transaction): PGlite {
   if (isComposable(handle)) return handle as unknown as PGlite;
   if (scopeOf(handle)) throw wrappedHandleError();
-  return scopedPglite(prepare ? prepare(handle) : handle, new Scope(null, undefined));
+  const root = new Scope(null, undefined);
+  const box: { handle: Transaction | null } = { handle: prepare ? prepare(handle) : handle };
+  root.registerClose(() => { box.handle = null; });
+  return scopedPglite(box, root);
 }
 
-function scopedPglite(handle: Transaction, scope: Scope): PGlite {
-  const own = ownFunctions<typeof handle>();
-  const proxy = new Proxy(handle, {
-    ...own.traps,
-    get(target, key) {
+function scopedPglite(box: { handle: Transaction | null }, scope: Scope): PGlite {
+  const own = new Map<PropertyKey, unknown>();
+  const proxy = new Proxy({} as Transaction, {
+    set(target, key, value) {
+      if (typeof value === 'function') { own.set(key, value); return true; }
+      own.delete(key);
+      return box.handle ? Reflect.set(box.handle, key, value) : Reflect.set(target, key, value);
+    },
+    deleteProperty(target, key) {
+      return own.delete(key) || (box.handle ? Reflect.deleteProperty(box.handle, key) : Reflect.deleteProperty(target, key));
+    },
+    has(target, key) {
+      return own.has(key) || (box.handle ? Reflect.has(box.handle, key) : Reflect.has(target, key));
+    },
+    get(_target, key) {
       if (key === SCOPE) return scope;
       if (key === SELF) return proxy;
-      if (own.values.has(key)) return own.values.get(key);
+      if (own.has(key)) return own.get(key);
       if (key === 'transaction') return (fn: (child: PGlite) => Promise<unknown>) => openNested(scope, async child => {
+        const target = box.handle;
+        if (!target) throw endedError();
         const name = `gbrain_nested_${++scope.root.names}`;
         await target.exec(`SAVEPOINT ${name}`);
         try {
-          const result = await runAs(child, () => fn(scopedPglite(target, child)));
+          const result = await runAs(child, () => fn(scopedPglite(box, child)));
           await target.exec(`RELEASE SAVEPOINT ${name}`);
           return result;
         } catch (error) {
@@ -420,20 +443,34 @@ function scopedPglite(handle: Transaction, scope: Scope): PGlite {
       // Once the rollback starts the transaction has ended: a statement made after it is refused, not sent after the ROLLBACK and committed.
       if (key === 'rollback') return () => {
         if (scope.parent || !scope.quiet) return Promise.reject(scope.parent ? nestedRollbackError() : rollbackWithOpenWorkError());
+        const target = box.handle;
+        if (scope.ended || !target) return Promise.reject(endedError());
         scope.close();
         return target.rollback();
       };
+      if (PGLITE_STATEMENTS.has(key)) {
+        return (...args: unknown[]) => {
+          let route: { owner: Scope; via: Scope | undefined };
+          try { route = routeOf(scope); } catch (error) { return Promise.reject(error); }
+          const target = box.handle;
+          if (!target) return Promise.reject(endedError());
+          const value = Reflect.get(target, key, target);
+          if (typeof value !== 'function') return Promise.reject(endedError());
+          const { owner, via } = route;
+          if (owner.idle) return value.apply(target, args);
+          const signal = statementSignal;
+          return new Promise((resolve, reject) => owner.submit({ via, signal, reject, start: () => {
+            const live = box.handle;
+            if (!live) { reject(endedError()); return; }
+            const fn = Reflect.get(live, key, live);
+            try { resolve((fn as (...a: unknown[]) => unknown).apply(live, args)); } catch (error) { reject(error); }
+          } }));
+        };
+      }
+      const target = box.handle;
+      if (!target) return key === 'closed' ? true : undefined;
       const value = Reflect.get(target, key, target);
-      if (typeof value !== 'function') return value;
-      if (!PGLITE_STATEMENTS.has(key)) return value.bind(target);
-      return (...args: unknown[]) => {
-        let route: { owner: Scope; via: Scope | undefined };
-        try { route = routeOf(scope); } catch (error) { return Promise.reject(error); }
-        const { owner, via } = route;
-        if (owner.idle) return value.apply(target, args);
-        const signal = statementSignal;
-        return new Promise((resolve, reject) => owner.submit({ via, signal, reject, start: () => { try { resolve(value.apply(target, args)); } catch (error) { reject(error); } } }));
-      };
+      return typeof value === 'function' ? value.bind(target) : value;
     },
   }) as unknown as PGlite;
   return proxy;
