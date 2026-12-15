@@ -3044,6 +3044,7 @@ export interface ChatResult {
     cache_creation_tokens: number;
     /** A1: the reasoning subset of output_tokens, when the provider reported one. */
     reasoning_tokens?: number;
+    unknown_usage?: boolean; cache_write_5m_tokens?: number; cache_write_1h_tokens?: number; cache_write_ttl?: '5m' | '1h';
   };
   /** "provider:modelId" string of the model that actually answered. */
   model: string;
@@ -3435,11 +3436,7 @@ function applyConfiguredChatProviderOptions(
  * intentionally sees ONLY the user/query/tool-input text — never system
  * prompts, assistant/tool messages, full history, tool output, or LLM output.
  */
-async function classifyGatewayGuardrail(input: {
-  hook: GuardrailHook;
-  content: string;
-  metadata?: Record<string, unknown>;
-}): Promise<void> {
+async function classifyGatewayGuardrail(input: { hook: GuardrailHook; content: string; metadata?: Record<string, unknown> }): Promise<void> {
   const content = hasGuardrails() ? input.content.trim() : '';
   if (!content) return;
   await runAIInvocationPreflight({ operation: 'guardrail.classify', kind: 'chat', model: typeof input.metadata?.model === 'string' ? input.metadata.model : 'guardrail' });
@@ -3797,6 +3794,7 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
       cache_read_tokens: normalized.cacheReadTokens,
       cache_creation_tokens: normalized.cacheWriteTokens,
       ...(typeof reasoningTokens === 'number' && Number.isFinite(reasoningTokens) ? { reasoning_tokens: reasoningTokens } : {}),
+      ...(normalized.unknownUsage ? { unknown_usage: true } : {}), ...(normalized.hasExplicitCacheWriteSplit ? { cache_write_5m_tokens: normalized.cacheWrite5mTokens, cache_write_1h_tokens: normalized.cacheWrite1hTokens } : {}), ...(cacheWriteTtl && normalized.cacheWriteTokens > 0 ? { cache_write_ttl: cacheWriteTtl } : {}),
     };
     // #4218 success boundary: durable usage ledger (fire-and-forget, fail-open).
     // A batch-lane answer is paid and recorded once, at its batch's settlement.

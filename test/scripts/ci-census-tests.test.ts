@@ -47,4 +47,22 @@ describe('ci-census-tests.sh', () => {
   test('refuses arguments it does not know', () => {
     for (const args of [['--list'], ['--run', '1'], ['--run', '1', '2', '3']]) expect(run(...args).status, args.join(' ')).toBe(2);
   });
+
+  test('6-way sharding partitions the exact census file list with zero drops or duplicates', () => {
+    const shards: string[][] = [];
+    for (let k = 1; k <= 6; k++) {
+      const r = spawnSync('bun', ['run', 'scripts/sharding.ts', String(k), '6'], {
+        cwd: root,
+        input: files.join('\n') + '\n',
+        encoding: 'utf8',
+      });
+      expect(r.status, r.stderr).toBe(0);
+      const part = r.stdout.split('\n').filter(Boolean);
+      expect(part.length).toBeGreaterThan(0);
+      shards.push(part);
+    }
+    const combined = shards.flat();
+    expect(combined.length).toBe(files.length);
+    expect([...combined].sort()).toEqual(files);
+  });
 });

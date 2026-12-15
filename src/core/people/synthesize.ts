@@ -24,7 +24,7 @@ import { thinkingOffMaxOutputTokens } from '../ai/thinking-off.ts';
 import { resolveModelDetailed } from '../model-config.ts';
 import { normalizeModelId, splitProviderModelId } from '../model-id.ts';
 import { stripReasoningBlocks } from '../llm-json.ts';
-import { chatCallUsd, dailyLedger, estimateChatCallUsd, meteredCall, type LedgerKey } from '../budget/daily-ledger.ts';
+import { dailyLedger, estimateChatCallUsd, meteredCall, settleChatCallUsd, type LedgerKey } from '../budget/daily-ledger.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
 import type { PricingOverrides } from '../budget/reservation-cost.ts';
 import { isFactsExtractionEnabled } from '../facts/extract.ts';
@@ -185,7 +185,9 @@ type LabelOutcome = { kind: 'label'; label: string; aliases: string[]; spent: nu
 async function labelOne(engine: BrainEngine, sourceRef: { sourceId: string; expectedIncarnation?: string }, ledger: ReturnType<typeof dailyLedger>, c: PeopleCandidate, model: string, cap: number, overrides?: PricingOverrides): Promise<LabelOutcome> {
   const notes = c.facts.slice(-MAX_FACTS).map(f => `- ${f.fact}`).join('\n');
   const prompt = `Name: ${c.name || c.key}\nNotes:\n${notes}`;
-  const quote = estimateChatCallUsd({ model, inputTokens: Math.ceil((SYSTEM.length + prompt.length) / 3), maxOutputTokens: thinkingOffMaxOutputTokens(model, MAX_OUTPUT_TOKENS, isThinkingModel(model), THINKING_MODEL_MAX_OUTPUT_TOKENS), capSource: 'user', overrides });
+  const inputTokens = Math.ceil((SYSTEM.length + prompt.length) / 3);
+  const maxOutputTokens = thinkingOffMaxOutputTokens(model, MAX_OUTPUT_TOKENS, isThinkingModel(model), THINKING_MODEL_MAX_OUTPUT_TOKENS);
+  const quote = estimateChatCallUsd({ model, inputTokens, maxOutputTokens, capSource: 'user', overrides });
   if (!quote.ok) return { kind: 'stop', reason: 'no_pricing' };
   let metered: Awaited<ReturnType<typeof meteredCall<Awaited<ReturnType<typeof chat>>>>>;
   try {
@@ -194,7 +196,7 @@ async function labelOne(engine: BrainEngine, sourceRef: { sourceId: string; expe
         model, system: SYSTEM, messages: [{ role: 'user', content: prompt }], maxTokens: MAX_OUTPUT_TOKENS, allowFallback: false,
         thinking: 'off', purpose: 'people_labels',
       }));
-      return { value: result, actualUsd: chatCallUsd(model, { inputTokens: result.usage.input_tokens, outputTokens: result.usage.output_tokens }, overrides).usd };
+      return { value: result, actualUsd: settleChatCallUsd(model, result.usage, quote.quote.usd, overrides, { inputTokens, maxOutputTokens }).usd };
     });
   } catch (err) {
     if (err instanceof BackgroundChatRefusedError) return { kind: 'withheld' };
