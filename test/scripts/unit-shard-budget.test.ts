@@ -10,6 +10,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { load } from 'js-yaml';
 import {
+  isLargePageMemoryUnitFile,
   MEMORY_HEAVY_UNIT_FILES,
   UNIT_JOB_TIMEOUT_MS,
   UNIT_SETUP_ALLOWANCE_MS,
@@ -52,5 +53,13 @@ describe('unit shard budget', () => {
       .filter(r => r.heavy.length > share);
     expect(over).toEqual([]);
     expect(plan.flatMap(s => s.files).filter(f => heavy.has(f)).length).toBe(heavy.size);
+
+    const allFiles = plan.flatMap(s => s.files);
+    const allLargePages = allFiles.filter(isLargePageMemoryUnitFile);
+    const lpShare = Math.ceil(allLargePages.length / runners);
+    const lpOver = Array.from({ length: runners }, (_, r) => plan.slice(r * UNIT_SHARDS_PER_JOB, (r + 1) * UNIT_SHARDS_PER_JOB))
+      .map(shards => ({ shards: shards.map(s => s.shard).join(','), count: shards.flatMap(s => s.files).filter(isLargePageMemoryUnitFile).length }))
+      .filter(r => r.count > lpShare);
+    expect(lpOver).toEqual([]);
   }, UNIT_SHARDS * 1_000);
 });
