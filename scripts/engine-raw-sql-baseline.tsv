@@ -243,7 +243,8 @@ src/commands/sources-strategy.ts	execute_raw	3
 src/commands/sources-sync-enabled.ts	execute_raw	1
 src/commands/sources-trust.ts	execute_raw	2
 src/commands/sources-writers.ts	execute_raw	1
-src/commands/sources.ts	execute_raw	14	master's source row, live page count and Google duplicate scan stay byte for byte on PGLite and Postgres (callers with stub engines run them); the Rust engine uses the typed reads
+src/commands/sources.ts	execute_raw	11	the source row, live page count and Google duplicate scan moved to sources-reads.ts
+src/commands/sources-reads.ts	execute_raw	3	master's source row, live page count and Google duplicate scan (moved from sources.ts) stay byte for byte on PGLite and Postgres; the Rust engine uses the typed reads
 src/commands/status.ts	execute_raw	7
 src/commands/storage.ts	execute_raw	1
 src/commands/sweep.ts	execute_raw	2
