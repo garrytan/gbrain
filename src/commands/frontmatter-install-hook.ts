@@ -173,7 +173,7 @@ export function installedHookScopes(root: string): string[] {
   try {
     const hookPath = hookPaths(root).hookPath;
     return existsSync(hookPath) ? parseScopes(readFileSync(hookPath, 'utf8')) : [];
-  } catch {
+  } catch { // silent-read-ok: unreadable hook means no scope; whole-repo classification is the safe default
     return [];
   }
 }
