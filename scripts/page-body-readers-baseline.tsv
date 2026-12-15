@@ -835,7 +835,6 @@ src/core/verbs/conformance.ts	seedMatchesRun	field	INLINE	synthetic conformance 
 src/core/verbs/entity-card-identity.ts	excerptSource	field	LEAD	inline pages only; a segmented page reads truthLead (EXCERPT_LEAD_BYTES)
 src/core/engine-sql/c1-entity-card-rows.ts	ENTITY_CARD_COLUMNS_SQL	sql	LEAD	boundedBodyPrefixSql AS compiled_truth
 src/core/verbs/entity-names.ts	lookupOne	field	LEAD	bounded prefix rows
-src/core/verbs/entity-names.ts	lookupOne	sql	LEAD	boundedBodyPrefixSql AS compiled_truth
 src/core/write-gate-scan.ts	SPECS	field	STREAM	
 src/core/write-gate-scan.ts	SPECS	sql	STREAM	
 src/core/write-gate.ts	assessPageForGate	field	STREAM	

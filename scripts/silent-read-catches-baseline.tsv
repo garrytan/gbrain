@@ -1847,15 +1847,12 @@ src/core/verbs/entity-card.ts#assembleCard	catch_empty	1
 src/core/verbs/entity-card.ts#assembleCard	promise_catch_empty	1	audit contract-02, memory-13: card edges, facts, timeline and backlink count read as empty when the read fails; contract-10: trust lookup
 src/core/verbs/entity-card.ts#nearMissSuggestions	catch_empty	1
 src/core/verbs/entity-names.ts#attachReferences	promise_catch_empty	1
-src/core/verbs/entity-names.ts#lookupOne	capability_refusal_swallowed	1
 src/core/verbs/entity-names.ts#lookupOne	promise_catch_empty	1
 src/core/verbs/entity-references.ts#readRowReferences	promise_catch_empty	1
 src/core/verbs/entity-text-mentions.ts#probe	capability_refusal_swallowed	1
 src/core/verbs/entity-text-mentions.ts#probe	promise_catch_empty	1
 src/core/verbs/entity-variants.ts#nameVariantsEnabled	promise_catch_empty	1
-src/core/verbs/entity-variants.ts#readPossibleDuplicates	capability_refusal_swallowed	1
 src/core/verbs/entity-variants.ts#readPossibleDuplicates	catch_empty	1
-src/core/verbs/entity-variants.ts#resolveNameVariant	capability_refusal_swallowed	2
 src/core/verbs/usage-log.ts#readVerbUsage	catch_empty	1
 src/core/wanted-links.ts#isRemoteWantedPagesEnabled	promise_catch_empty	1
 src/core/wanted-links.ts#isWantedPagesEnabled	promise_catch_empty	1

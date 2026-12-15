@@ -5,7 +5,7 @@
 export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["chunk-input.ts", "7faf5c358291715fd190f275ce34c6665622dd8161bbb2f857129d8d012ce909"],
 
-  ["members.ts", "80f457f72021e59c9fba65f22bc310d6cf8eb2fd404ee85496dcf6ef6d91cbaf"],
+  ["members.ts", "dabe4882a82c7335c95d8d267b54e91070cd9d8b89abda3b2f3c4af3496ae126"],
 
   ["members/access.ts", "03ac845514eff8ef4c4cd8f08b2afbf04d4672e3dbc6fba2bf107533d3f36811"],
 
@@ -88,6 +88,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["store-members/c1-entity-card-rows.ts", "8351a8d2656c09ccd7155bdf2fabd6cd9182ed78b3ffc7412892dd26cd501834"],
 
   ["store-members/c1-fence-row-trust.ts", "cfa8a340e15063c1bb5a69e53edb85684ab8e34f612bf049da249bf59f6379dd"],
+
+  ["store-members/c1-name-variants.ts", "70b0770403b2dde2fbb4515f071632d7a325780a1aa6f886d881dff58b47b93f"],
 
   ["store-members/c1-privacy.ts", "5944082c1209b2a495a5e57f0894f1b16e2b3c83ac4bad6524f9f8e4e4b66480"],
 
@@ -223,7 +225,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/import-members.ts", "0c05dbcc19481b26fa90c677f9d27b766a11f7e5a2a26d58ad5b67897002d270"],
 
-  ["store-members/index.ts", "0ea92e10f3204b129660c0e8cec8d73b5b0e14991cb9ebaa59fa47867e4bd3c6"],
+  ["store-members/index.ts", "e588ea4ef19b15232481de3b1b3391eed66382dea6e966f1931f14f269f25ff7"],
 
   ["store-members/jobs-access-tokens.ts", "ab8bbbbc9818a0d1206caaea809a992fffac7ad3f72e20a2e2dceaec6c488ceb"],
 
