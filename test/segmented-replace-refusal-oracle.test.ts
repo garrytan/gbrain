@@ -6,7 +6,9 @@
  *    comes before any check that reads the page (its hidden takes, facts or timeline rows, or what it cites).
  * 2. Fails when: a page that holds a timeline row answers the non-owner with `upload_protected_content` while a page
  *    without one answers `segmented_page_owner_only`: the refusal then tells the caller whether the page has rows it
- *    cannot read.
+ *    cannot read. Fails too when a non-owner's put_page, or a put_pages entry, over a segmented page answers
+ *    `page_shrink_refused` with the stored body's byte count (the size of text only the owner reads), or any refusal
+ *    other than the owner-only one.
  * 3. PGLite always, PostgreSQL when DATABASE_URL is set. The Rust engine answers only the trusted local caller: with
  *    GBRAIN_TEST_RUST_ARM=1 the last case shows a remote begin_page_upload is refused there before any work, in the same
  *    words for both pages, so it has no page-dependent refusal to give.
@@ -118,6 +120,33 @@ for (const kind of testBackends()) {
       [PLAIN]: { code: 'segmented_page_owner_only', reason: null, unchanged: true },
       [TIMELINE]: { code: 'segmented_page_owner_only', reason: null, unchanged: true },
     });
+  }, 900_000);
+
+  test(`a non-owner's put_page over a segmented page is refused the same way for every page, with no stored size (${kind})`, async () => {
+    const result: Record<string, unknown> = {};
+    for (const slug of [PLAIN, TIMELINE]) {
+      for (const shrink of [false, true]) {
+        const before = await revisionOf(slug);
+        const refused = await refusalOf(() => call(writer, 'put_page', { slug, content: '# Small\n\npublic alpha replaced', expected_revision: before, wait_ms: 30_000, ...(shrink ? { allow_shrink: true } : {}) }));
+        result[`${slug} ${shrink}`] = { code: refused?.code ?? null, digits: /\d{4,}/.test(refused?.message ?? ''), unchanged: (await revisionOf(slug)) === before };
+      }
+    }
+    const refusal = { code: 'segmented_page_owner_only', digits: false, unchanged: true };
+    expect(result).toEqual({ [`${PLAIN} false`]: refusal, [`${PLAIN} true`]: refusal, [`${TIMELINE} false`]: refusal, [`${TIMELINE} true`]: refusal });
+  }, 900_000);
+
+  test(`a non-owner's put_pages entry over a segmented page answers the same way for every page, with no stored size (${kind})`, async () => {
+    const result: Record<string, unknown> = {};
+    for (const slug of [PLAIN, TIMELINE]) {
+      for (const shrink of [false, true]) {
+        const before = await revisionOf(slug);
+        const answer = await call(writer, 'put_pages', { request_id: randomUUID(), wait_ms: 30_000, pages: [{ slug, content: '# Small\n\npublic alpha replaced', expected_revision: before, ...(shrink ? { allow_shrink: true } : {}) }] }) as { pages: Array<{ state: string; error?: { code?: string; message?: string } }> };
+        const [entry] = answer.pages;
+        result[`${slug} ${shrink}`] = { state: entry.state, code: entry.error?.code ?? null, digits: /\d{4,}/.test(entry.error?.message ?? ''), unchanged: (await revisionOf(slug)) === before };
+      }
+    }
+    const refusal = { state: 'refused', code: 'segmented_page_owner_only', digits: false, unchanged: true };
+    expect(result).toEqual({ [`${PLAIN} false`]: refusal, [`${PLAIN} true`]: refusal, [`${TIMELINE} false`]: refusal, [`${TIMELINE} true`]: refusal });
   }, 900_000);
 }
 

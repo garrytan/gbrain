@@ -43,7 +43,8 @@ import { admitPolicyFrontmatter } from '../policy/admission.ts';
 import { admitRuleFrontmatter } from '../rules/admission.ts';
 import { isTeamRuleSlug } from '../rules/record.ts';
 import { admitActionFrontmatter } from '../ledger/admission.ts';
-import { remoteLabelsChecked, defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders, ownerRewriteOf, storedWriterReadsHeld } from './page-visibility.ts';
+import { remoteLabelsChecked, defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders, ownerRewriteOf, storedWriterReadsAsNonOwner, storedWriterReadsHeld } from './page-visibility.ts';
+import { segmentedOwnerOnlyError } from '../access/segmented-owner-only.ts';
 import { absentCanonicalPath, findAbsentOverlongClaimants, findLiveFileClaimants, type FileClaimant, type FileClaimTarget } from './file-claims.ts';
 import { digest, sha256 } from './digest.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
@@ -1135,6 +1136,15 @@ async function assertRebuildMembersUnchanged(tx: BrainEngine, row: WriteRequest,
     `A member of concept ${row.slug} in source ${row.source_id} moved after synthesis read it.`, pageFix(row.source_id, row.slug));
 }
 
+/**
+ * A page stored in segments is replaced only by the brain owner, refused before the shrink check (its stored size) or
+ * the citation check (its text) can answer a non-owner. Admission refuses the same; this repeats it on the locked snapshot.
+ */
+async function assertOwnerReplacesSegmented(engine: BrainEngine, row: WriteRequest, stored: PageSnapshot | null): Promise<void> {
+  if (row.operation === 'put_page' && stored && !stored.page.deleted_at && isSegmentedPage(stored.page)
+    && await storedWriterReadsAsNonOwner(engine, row.authority, row.intent)) throw segmentedOwnerOnlyError(row.slug, row.source_id);
+}
+
 async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: WriteRequest, _config: Parameters<typeof preparePageMutation>[2],
   preparedIntent: Parameters<typeof preparePageMutation>[3], signal: AbortSignal | undefined,
   options: NonNullable<Parameters<typeof preparePageMutation>[5]>, guest: GuestWrite): Promise<PreparedMutation> {
@@ -1157,6 +1167,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   const segmented = row.operation === 'edit_page' && stored && !stored.page.deleted_at && isSegmentedPage(stored.page) && stored.page.id === row.page_id
     ? await prepareSegmentedEditMutation(engine, row, stored) : null;
   if (segmented) return segmented;
+  await assertOwnerReplacesSegmented(engine, row, stored);
   // Wave B: a segmented page within the single-string ceiling is compared and merged as strings.
   const snapshot = await materializedSnapshot(unbounded, stored);
   signal?.throwIfAborted();

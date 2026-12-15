@@ -251,7 +251,10 @@ for (const kind of testBackends()) {
         const before = await engine.readPageSnapshot(slug, { sourceId: 'default' });
         const id = await staged(conversation(25 * MiB, `protected-${reason}`), slug, { mode: 'replace', expected_revision: before!.revision });
         const refused = await commitRefusal({ upload_id: id });
-        expect({ reason, code: refused.code, names: refused.message.includes(({ takes: 'takes fence', facts: 'facts rows', timeline: 'timeline rows' })[reason]) }).toEqual({ reason, code: 'upload_protected_content', names: true });
+        // A page stored in segments is changed only by the brain owner: this non-owner caller gets the owner-only refusal,
+        // which names none of the page's rows (test/segmented-replace-refusal-oracle.test.ts).
+        const expected = slug === 'notes/segmented-with-facts' ? { reason, code: 'segmented_page_owner_only', names: false } : { reason, code: 'upload_protected_content', names: true };
+        expect({ reason, code: refused.code, names: refused.message.includes(({ takes: 'takes fence', facts: 'facts rows', timeline: 'timeline rows' })[reason]) }).toEqual(expected);
         expect((await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision).toBe(before!.revision);
         if (reason === 'facts' && slug !== 'notes/repeated-world-facts') expect(await privateFactRows(slug)).toEqual(['Private launch budget is forty thousand.']);
         const after = await counters();
