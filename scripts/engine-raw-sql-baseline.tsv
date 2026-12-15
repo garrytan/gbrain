@@ -376,6 +376,7 @@ src/core/cycle/extract-atoms-input.ts	execute_raw	6
 src/core/cycle/extract-atoms-page-state.ts	execute_raw	15	GST-4020: latest-scan read, atom inventory, reused-atom hash move, the locked origin re-read, the discovery read clock and renamed-origin read sit with the module's scan-state SQL until extract_atoms state moves behind engine methods; GST-4061 adds the withdrawn-quote atom read and the withdrawal-since-read check; #10922 adds withdrawn/purged fallback reads against fact_withdrawals/fact_purges, facts and prior page_versions when a withdrawn row was removed before empty rescan
 src/core/cycle/extract-atoms-stamp.ts	execute_raw	1
 src/core/cycle/extract-atoms.ts	execute_raw	5
+src/core/cycle/extract-facts.ts	execute_raw	2	master's held-page and deleted-page expiry reads stays byte for byte on PGLite and Postgres (callers with stub engines answer master's statements); the Rust engine uses the typed reads
 src/core/cycle/extract-takes.ts	execute_raw	8
 src/core/cycle/inline-drain.ts	execute_raw	3
 src/core/cycle/pattern-claim-sources.ts	execute_raw	1
@@ -430,6 +431,8 @@ src/core/extract-timeline-from-meetings.ts	execute_raw	4
 src/core/extract/rollup-writer.ts	execute_raw	1
 src/core/extraction-lag.ts	execute_raw	1
 src/core/facts/absorb-log.ts	execute_raw	1
+src/core/facts/bulk-days.ts	execute_raw	1	master's same-day bulk fact read stays byte for byte on PGLite and Postgres (callers with stub engines answer master's statements); the Rust engine uses the typed reads
+src/core/facts/conversation-relink.ts	execute_raw	3	master's relink-attempt table probe and bookkeeping stays byte for byte on PGLite and Postgres (callers with stub engines answer master's statements); the Rust engine uses the typed reads
 src/core/facts/cross-entity-duplicate.ts	execute_raw	3	GST-6237 (#11411): non-blocking cross-entity duplicate lookup for remember (exact fingerprint, stored embedding read, cosine candidates); converts behind typed facts engine methods with single-prepare.ts
 src/core/facts/dead-absorb-retry.ts	execute_raw	2
 src/core/facts/derivation-inputs.ts	execute_raw	7	#9653: releaseHiddenMoment, a delete of an already-hidden page ends the automatic purge hold
@@ -471,6 +474,7 @@ src/core/generations/adapters/single-page.ts	execute_raw	1
 src/core/generations/adapters/synthesis.ts	execute_raw	1
 src/core/generations/fence-restore.ts	execute_raw	3
 src/core/generations/fence.ts	execute_raw	1	master's held-fence read stays on executeRaw on PGLite and Postgres (the #3683 and #5495 stub engines answer it); the Rust engine uses the typed member
+src/core/generations/publish.ts	execute_raw	7	master's live-generation read and activation statements stays byte for byte on PGLite and Postgres (callers with stub engines answer master's statements); the Rust engine uses the typed reads
 src/core/ghost-pages.ts	execute_raw	4
 src/core/git/redact-finish.ts	execute_raw	5	GST-2988 PR 2 publish redaction finish: reads sources.local_path and persistence_host_bindings to find the checkout that owns a pushed root, reads and compare-and-sets sources.last_commit to the rebuilt sha, and lists persistence_effects worktree ids to remap parked effects; branched before the #9641 ratchet; no typed engine method for these source and effect reads exists yet
 src/core/git/untrack-admission.ts	execute_raw	3	came from master #9627 (held private facts, database-only untrack), which landed after this ratchet was cut
@@ -993,6 +997,7 @@ src/core/search-vector-backfill.ts	execute_raw	3
 src/core/search/embedding-column.ts	execute_raw	1	master's active-column config read stays byte for byte on PGLite and Postgres (the #6712 fold-hook pin); the Rust engine uses the typed read
 src/core/search/entity-anchor.ts	execute_raw	5
 src/core/search/entity-facts.ts	execute_raw	1
+src/core/search/evidence-date.ts	execute_raw	1	master's page date-field read stays byte for byte on PGLite and Postgres (callers with stub engines answer master's statements); the Rust engine uses the typed reads
 src/core/search/exact-scan.ts	execute_raw	2
 src/core/search/fact-relevance.ts	execute_raw	16	came from master #9627 (held private facts, database-only untrack), which landed after this ratchet was cut; GBRA-574 F #9674 (opened before this ratchet): +1 poolUnbackedKeys, the name-tag lookup for the slot-history arm; GST-4039: +1 readPooledFacts, ranked recall's second read moved here from question-recall.ts (which drops to 0) so it reuses the pool's read-policy predicate; GST-4534: +1 readEntityDatedFacts, general temporal-history arm read reusing poolPredicate/ENDED_FACT_SQL until fact-relevance.ts converts as one unit; GST-5166: +1 readUnslottedTransitionRows and +1 readMentionedEntityDatedFacts, slot-transition and cross-entity mention reads reusing poolPredicate/ENDED_FACT_SQL until fact-relevance.ts converts as one unit
 src/core/search/feedback-boost.ts	execute_raw	1
