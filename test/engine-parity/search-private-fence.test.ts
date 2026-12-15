@@ -73,8 +73,8 @@ describe('protected fence text and the search members', () => {
     },
   );
 
-  // The Rust store does not serve `searchKeywordChunks` or `getChunkWindows` under `excludePrivate` yet: those cases
-  // stop on the typed refusal there (so no secret can come out), and on both SQL engines the secret stays out.
+  // The Rust store does not serve `searchKeywordChunks` under `excludePrivate` yet: that case stops on the typed refusal
+  // there (so no secret can come out). `getChunkWindows` is served on every arm, and on every arm the secret stays out.
   const noLeak = async (engine: BrainEngine, backend: ParityBackend, read: (q: string) => Promise<unknown[]>) => {
     await defaultPut(engine, backend);
     const leaked = await served(backend, async () => leaks([...await read('heron'), ...await read(FENCED_WORD)]));
@@ -131,11 +131,27 @@ describe('protected fence text and the search members', () => {
     },
   );
 
+  // The Rust store serves getChunkWindows under `excludePrivate` (the caller page policy and the safe-chunk fence), so
+  // this case ends on an answer there and not on a refusal. Like the searchKeyword case it seeds a sealed control page
+  // through the typed put, which is also what puts `putPage` among the calls the Rust arm records.
   parityTest(
     'getChunkWindows under excludePrivate never returns the fenced secret of a default-put page',
     { methods: ['putPage', 'getChunkWindows'] },
-    (engine, backend) => noLeak(engine, backend, async () => engine.getChunkWindows(
-      [{ page_id: (await engine.getPage(WORLD))!.id, from_index: 0, to_index: 20, priority: 0 }],
-      { chunkSources: ['compiled_truth', 'timeline'], maxRows: 50, excludePrivate: true })),
+    async (engine, backend) => {
+      await seedPage(engine, {
+        slug: CLEAN,
+        input: { type: 'note', title: 'Heron Field Notes', compiled_truth: 'heron field notes', timeline: '' },
+        chunks: [chunk(0, 'heron field notes')],
+      });
+      await defaultPut(engine, backend);
+      const ids = [(await engine.getPage(CLEAN))!.id, (await engine.getPage(WORLD))!.id];
+      const windows = await served(backend, () => engine.getChunkWindows(
+        ids.map((page_id, priority) => ({ page_id, from_index: 0, to_index: 20, priority })),
+        { chunkSources: ['compiled_truth', 'timeline'], maxRows: 50, excludePrivate: true }));
+      const texts = windows.flatMap((w) => w.chunks.map((c) => c.chunk_text));
+      expect(leaks(windows)).toBe(false);
+      expect(texts).toEqual(['heron field notes']);
+      return { leaked: false, texts };
+    },
   );
 });
