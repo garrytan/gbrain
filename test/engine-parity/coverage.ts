@@ -165,6 +165,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   token_live_grants_direct: ['accessTokenLive', 'readActiveAccessTokenGrant', 'setAccessTokenReadSharedRevision'],
   c1_privacy_bindings: ['readLiveAccessTokenScope', 'readLabelGuardTiers'],
   c1_count_bindings: ['countBrainLivePages'],
+  c1_carry_fence_row_trust: ['listFenceRowTrust'],
   // sweep_reads: the maintenance sweep's page reads and its links pass's page refs (engine-sql/sweep-reads.ts)
   sweep_reads: ['listFactsFencePages', 'listSweepStalePages', 'listSweepDeferredPages', 'listPageRefsForSlugs'],
   client_lifetime_direct: ['oauthClientLive', 'setOauthClientTokenTtl', 'readTokenLifetimeClampedClients'],

@@ -318,6 +318,7 @@ export const RUST_ENGINE_MEMBERS = {
   // health
   countOnboardSignal: 'health',
   countBrainLivePages: 'health',
+  listFenceRowTrust: 'facts',
   getStats: 'health',
   getHealth: 'health',
   listEnrichCandidates: 'health',
