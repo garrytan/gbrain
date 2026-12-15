@@ -10,6 +10,7 @@ const validator = new Ajv2020({ strict: true });
 validator.addSchema(schema, 'gnosis');
 export const maxBytes = 256 * 1024;
 export const profile = 'local-v1';
+export class Hold extends Error {}
 
 export function shape(definition: string, value: unknown) {
   const valid = validator.getSchema(`gnosis#/$defs/${definition}`);
@@ -71,19 +72,36 @@ function span(bytes: Buffer, start: number, end: number) {
   return bytes.subarray(start, end);
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 export function verifyAttestation(attested: Attestation, body: string) {
+  if (!isRecord(attested) || typeof attested.revision !== 'string' ||
+      !isRecord(attested.metadata) || !Array.isArray(attested.turns)) throw Error('invalid_record');
+  if (Object.keys(attested).some(k => k !== 'revision' && k !== 'metadata' && k !== 'turns')) throw Error('invalid_record');
+  if (Object.hasOwn(attested.metadata, 'speaker') || Object.hasOwn(attested.metadata, 'role_at_event')) {
+    throw Error('invalid_record');
+  }
   const bytes = Buffer.from(body);
   if (sha256(bytes) !== attested.revision || jsonBytes(attested) > maxBytes) throw Error('stale_attestation');
   const unknown = { status: 'unknown', value: null };
   shape('attribution', { ...attested.metadata, speaker: unknown, role_at_event: unknown });
   for (const facet of Object.values(attested.metadata)) {
+    if (!isRecord(facet)) throw Error('invalid_record');
     if (facet.status !== 'verified') continue;
     if (facet.revision_sha256 !== attested.revision || facet.subject_ref !== facet.value ||
         !['reviewer', 'trusted_citation'].includes(facet.authority)) throw Error('invalid_citation');
     span(bytes, facet.start_byte, facet.end_byte);
   }
   let last = 0;
-  for (const { speaker, role, from, until } of attested.turns) {
+  for (const entry of attested.turns) {
+    if (!isRecord(entry) || !isRecord(entry.speaker) || !isRecord(entry.role)) throw Error('invalid_record');
+    if (Object.keys(entry).some(k => !['speaker', 'role', 'from', 'until'].includes(k))) throw Error('invalid_record');
+    const { speaker, role, from, until } = entry;
+    if ((from !== undefined && typeof from !== 'string') || (until !== undefined && typeof until !== 'string')) {
+      throw Error('invalid_role');
+    }
     shape('attribution', { ...attested.metadata, speaker, role_at_event: role });
     if (speaker.status !== 'verified' || speaker.revision_sha256 !== attested.revision ||
         speaker.subject_ref !== speaker.value || speaker.start_byte < last ||
@@ -158,8 +176,8 @@ export function validateIdea(idea: Idea, origin: RecordOrigin, body: string) {
 
 export function boundedSet(previous: Idea[], edits: Idea[], restore = false) {
   const ids = new Set(edits.map(idea => idea.idea_id));
-  if (!edits.length || ids.size !== edits.length) throw Error('invalid_assignment');
+  if (!edits.length || ids.size !== edits.length) throw new Hold('invalid_assignment');
   const next = [...edits, ...(restore ? [] : previous.filter(idea => !ids.has(idea.idea_id)))];
-  if (next.length > 16 || jsonBytes(next) > maxBytes || jsonBytes({ previous, next }) > 2 * maxBytes) throw Error('generation_overflow');
+  if (next.length > 16 || jsonBytes(next) > maxBytes || jsonBytes({ previous, next }) > 2 * maxBytes) throw new Hold('generation_overflow');
   return next;
 }

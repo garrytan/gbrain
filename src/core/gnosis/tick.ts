@@ -236,7 +236,7 @@ export async function runSyntheticTick(engine: BrainEngine, runtime: SyntheticTi
         await reconcile(runtime, signal, input_ref, input_hash, 'sent');
         await settle(engine, slot, stage, target);
       }
-      throw new Hold('stale_grant');
+      throw new Hold(result.discardReason ?? 'stale_grant');
     }
     status = await produce(engine, runtime, result, signal);
   };
@@ -262,8 +262,17 @@ export async function runSyntheticTick(engine: BrainEngine, runtime: SyntheticTi
       status = 'cancelled';
       if (slot) {
         const [parked] = await engine.executeRaw(`UPDATE gnosis_work SET state='pending',lease_token=NULL,lease_until=NULL
-          WHERE id=$1 AND lease_token=$2 AND state='leased' RETURNING 1`, [slot.id, slot.token]);
-        if (!parked) status = await hold(engine, slot, 'send_unknown');
+          WHERE id=$1 AND lease_token=$2 AND (state='leased' OR (state='sent' AND NOT EXISTS (
+            SELECT 1 FROM gnosis_attempts a WHERE a.work_id=gnosis_work.id AND a.state='sent'
+          ))) RETURNING 1`, [slot.id, slot.token]);
+        if (!parked) {
+          const [current] = await engine.executeRaw<{ state: string }>(`SELECT state FROM gnosis_work WHERE id=$1`, [slot.id]);
+          if (current && (current.state === 'proposed' || current.state === 'complete_zero')) {
+            status = current.state;
+          } else {
+            status = await hold(engine, slot, 'send_unknown');
+          }
+        }
       }
     } else if (e instanceof Interrupted) status = 'interrupted';
     else {

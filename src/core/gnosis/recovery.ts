@@ -153,10 +153,65 @@ async function uncertain(tx: BrainEngine, snapshot: PageSnapshot, origin: Origin
   return { packet, work, grant, day, pin: digest([reference, grant, work, origin.reviewer, origin.head.generation, day, source, phase]) };
 }
 
+async function uncertainForAbandon(tx: BrainEngine, snapshot: PageSnapshot, origin: Origin, reference: string) {
+  const [work] = await tx.executeRaw<{
+    id: string; target: string | null; base_digest: string | null; retry_of: string | null;
+    available: number; input_hash: string; stage: Stage; candidate: string;
+    epoch: string | bigint; revision: string; grant_pin: string; expected_head: number;
+  }>(
+    `SELECT w.id,w.target,w.base_digest,w.retry_of,g.budget-g.reserved-g.spent AS available,a.input_hash,a.stage,a.target AS candidate,
+            w.epoch,w.revision,w.grant_pin,w.expected_head
+      FROM gnosis_work w JOIN gnosis_attempts a ON a.work_id=w.id JOIN gnosis_grants g ON g.page_id=w.page_id
+      WHERE w.page_id=$1 AND w.state='held' AND w.reason='send_unknown'
+        AND a.input_ref=$2 AND a.state='unknown'
+        AND (w.target IS NULL OR a.stage='rate')
+        AND g.reserved>0 FOR UPDATE OF a,w`,
+    [snapshot.page.id, reference]);
+  if (!work) throw new Hold('stale_attempt');
+  const day = await dailyBudget(tx);
+  const source = await sourceBudget(tx, origin.incarnation);
+  const phase = await phaseBudget(tx);
+  const available = Math.max(0, Math.min(work.available, source.remaining, phase.remaining));
+  return {
+    work: { ...work, available },
+    day,
+    pin: digest(['abandon', reference, work.id, work.grant_pin, String(work.epoch), work.revision, work.expected_head,
+      origin.reviewer, origin.head.generation, day, source, phase]),
+  };
+}
+
+async function canReconcileReply(tx: BrainEngine, snapshot: PageSnapshot, origin: Origin, reference: string, reply: Reply) {
+  const [active] = await tx.executeRaw<{ enabled: boolean; process_allowed: boolean }>(
+    `SELECT f.enabled,h.process_allowed FROM gnosis_generation_heads h JOIN gnosis_profiles f ON f.incarnation=h.incarnation WHERE h.page_id=$1`,
+    [snapshot.page.id]);
+  if (!active?.enabled || !active.process_allowed) return false;
+  try {
+    const { packet } = await uncertain(tx, snapshot, origin, reference);
+    const response = parseReply(reply);
+    checkOutput(packet, response, origin.head);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 type Recovery = 'abandon' | 'reconcile' | 'allow_one_duplicate';
 
 export async function recoveryPreview(engine: BrainEngine, scope: ReviewScope, reference: string,
   lookup: (reference: string) => Promise<Reply | null>, choice: Recovery) {
+  if (choice === 'abandon') {
+    const { work, pin, day } = await withPrivateOrigin(engine, scope.source, scope.slug,
+      (tx, snapshot, origin) => uncertainForAbandon(tx, snapshot, origin, reference), undefined, true);
+    const reply = await lookup(reference);
+    if (reply) {
+      const reconcilable = await withPrivateOrigin(engine, scope.source, scope.slug,
+        (tx, snapshot, origin) => canReconcileReply(tx, snapshot, origin, reference, reply), undefined, true);
+      if (reconcilable) throw new Hold('reconcile_first');
+    }
+    return { reference, choice, charge: reply ? 'returned' : 'unknown', ceiling: 0,
+      remaining: Math.min(work.available, Math.max(0, day.limit - day.used)), reset_at: day.reset_at, effects: 'none',
+      expect: digest([choice, pin, reply]) };
+  }
   const { work, pin, day } = await withPrivateOrigin(engine, scope.source, scope.slug,
     (tx, snapshot, origin) => uncertain(tx, snapshot, origin, reference));
   const reply = await lookup(reference);
@@ -170,6 +225,7 @@ export async function recoveryPreview(engine: BrainEngine, scope: ReviewScope, r
 
 export async function resolveAttempt(engine: BrainEngine, scope: ReviewScope, reference: string,
   lookup: (reference: string) => Promise<Reply | null>, choice: Recovery, expect: string, requestId: string) {
+  const allowInactive = choice === 'abandon';
   const prior = await withPrivateOrigin(engine, scope.source, scope.slug, async (tx, snapshot, origin) => {
     const [action] = await tx.executeRaw<{ work_id: string; kind: string; pin: string }>(`SELECT work_id,kind,pin FROM gnosis_actions
       WHERE actor=$1 AND request_id=$2 AND page_id=$3`, [origin.reviewer, requestId, snapshot.page.id]);
@@ -177,12 +233,20 @@ export async function resolveAttempt(engine: BrainEngine, scope: ReviewScope, re
       if (action.kind !== choice || action.pin !== digest([reference, expect])) throw new Hold('stale_attempt');
       return action.work_id;
     }
-    await uncertain(tx, snapshot, origin, reference);
+    if (choice === 'abandon') await uncertainForAbandon(tx, snapshot, origin, reference);
+    else await uncertain(tx, snapshot, origin, reference);
     return null;
-  });
+  }, undefined, allowInactive);
   if (prior) return prior;
   const reply = await lookup(reference);
   return reviewAction(engine, scope, requestId, choice, digest([reference, expect]), async (tx, snapshot, origin) => {
+    if (choice === 'abandon') {
+      const { work, pin } = await uncertainForAbandon(tx, snapshot, origin, reference);
+      if (expect !== digest([choice, pin, reply])) throw new Hold('stale_attempt');
+      if (reply && await canReconcileReply(tx, snapshot, origin, reference, reply)) throw new Hold('reconcile_first');
+      await tx.executeRaw(`UPDATE gnosis_work SET reason='abandoned' WHERE id=$1`, [work.id]);
+      return work.id;
+    }
     const { work, packet, pin, grant, day } = await uncertain(tx, snapshot, origin, reference);
     if (expect !== digest([choice, pin, reply])) throw new Hold('stale_attempt');
     if (reply) {
@@ -196,10 +260,6 @@ export async function resolveAttempt(engine: BrainEngine, scope: ReviewScope, re
       await tx.executeRaw(`UPDATE gnosis_work SET state='pending',reason=NULL WHERE id=$1`, [work.id]);
       return work.id;
     }
-    if (choice === 'abandon') {
-      await tx.executeRaw(`UPDATE gnosis_work SET reason='abandoned' WHERE id=$1`, [work.id]);
-      return work.id;
-    }
     if (choice !== 'allow_one_duplicate' || work.retry_of || !work.target || work.available < 1 || day.exhausted) throw new Hold('retry_unavailable');
     await requireRoom(tx, origin);
     await tx.executeRaw(`UPDATE gnosis_work SET reason='duplicate_authorized' WHERE id=$1`, [work.id]);
@@ -209,5 +269,5 @@ export async function resolveAttempt(engine: BrainEngine, scope: ReviewScope, re
       [snapshot.page.id, expect, origin.head.epoch, snapshot.revision, sha256(snapshot.page.compiled_truth), grant,
         origin.head.generation, work.target, work.base_digest, work.id]);
     return copy.id;
-  });
+  }, allowInactive);
 }

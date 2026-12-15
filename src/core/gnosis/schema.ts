@@ -4,13 +4,9 @@ export const privateTables = [
   'gnosis_actions', 'gnosis_annotations', 'gnosis_profiles',
 ] as const;
 
-const RLS_ENABLE_STATEMENTS = privateTables
-  .map((table) => `    ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY;`)
-  .join('\n');
+const RLS_TABLE_ARRAY = privateTables.map((table) => `'${table}'`).join(', ');
 
 export const GNOSIS_PRIVATE_SCHEMA_SQL = `
-ALTER TABLE pages ADD COLUMN IF NOT EXISTS body_change_epoch BIGINT NOT NULL DEFAULT 1;
-
 CREATE TABLE IF NOT EXISTS gnosis_profiles (
   incarnation UUID PRIMARY KEY REFERENCES sources(incarnation) ON DELETE CASCADE,
   actor TEXT NOT NULL, binding_hash TEXT NOT NULL, enabled BOOLEAN NOT NULL,
@@ -24,15 +20,21 @@ BEGIN
   IF pg_catalog.row_security_active('public.gnosis_profiles') THEN
     RAISE EXCEPTION 'Private profile state is not visible to this writer';
   END IF;
-  IF EXISTS (SELECT 1 FROM gnosis_profiles WHERE incarnation = OLD.incarnation) THEN
-    RAISE EXCEPTION 'Resume classic extraction explicitly';
+  IF OLD.config->>'gnosis_profile' IS NOT NULL THEN
+    IF EXISTS (SELECT 1 FROM gnosis_profiles WHERE incarnation = OLD.incarnation) THEN
+      RAISE EXCEPTION 'Resume classic extraction explicitly';
+    END IF;
+  END IF;
+  IF NEW.config->>'gnosis_profile' IS NOT NULL THEN
+    IF NOT EXISTS (SELECT 1 FROM gnosis_profiles WHERE incarnation = NEW.incarnation) THEN
+      RAISE EXCEPTION 'Enable private extraction explicitly';
+    END IF;
   END IF;
   RETURN NEW;
 END $$;
 DROP TRIGGER IF EXISTS gnosis_fence_classic ON sources;
 CREATE TRIGGER gnosis_fence_classic BEFORE UPDATE OF config ON sources
-  FOR EACH ROW WHEN (OLD.config->>'gnosis_profile' IS NOT NULL
-    AND OLD.config->>'gnosis_profile' IS DISTINCT FROM NEW.config->>'gnosis_profile')
+  FOR EACH ROW WHEN (OLD.config->>'gnosis_profile' IS DISTINCT FROM NEW.config->>'gnosis_profile')
   EXECUTE FUNCTION gnosis_fence_classic();
 
 CREATE TABLE IF NOT EXISTS gnosis_generation_heads (
@@ -53,18 +55,21 @@ CREATE TABLE IF NOT EXISTS gnosis_generation_heads (
   idea_allowed BOOLEAN NOT NULL DEFAULT false,
   policy_version BIGINT NOT NULL DEFAULT 1
 );
+CREATE INDEX IF NOT EXISTS gnosis_generation_heads_incarnation ON gnosis_generation_heads(incarnation);
 
 CREATE TABLE IF NOT EXISTS gnosis_idea_policies (
   page_id BIGINT NOT NULL REFERENCES gnosis_generation_heads(page_id) ON DELETE CASCADE,
   idea_id UUID PRIMARY KEY DEFAULT gen_random_uuid(), policy_ref UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
   readers TEXT[] NOT NULL DEFAULT '{}', permitted BOOLEAN NOT NULL DEFAULT false, policy_version BIGINT NOT NULL DEFAULT 1
 );
+CREATE INDEX IF NOT EXISTS gnosis_idea_policies_page ON gnosis_idea_policies(page_id);
 
 CREATE TABLE IF NOT EXISTS gnosis_annotations (
   page_id BIGINT NOT NULL REFERENCES gnosis_generation_heads(page_id) ON DELETE CASCADE,
   actor TEXT NOT NULL, request_id UUID NOT NULL, pin TEXT NOT NULL UNIQUE, epoch BIGINT NOT NULL, revision UUID NOT NULL,
   attestation JSONB NOT NULL, recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(actor, request_id)
 );
+CREATE INDEX IF NOT EXISTS gnosis_annotations_page ON gnosis_annotations(page_id);
 
 CREATE TABLE IF NOT EXISTS gnosis_source_readers (
   incarnation UUID PRIMARY KEY REFERENCES sources(incarnation) ON DELETE CASCADE,
@@ -92,6 +97,7 @@ CREATE TABLE IF NOT EXISTS gnosis_scans (
   profile TEXT PRIMARY KEY, incarnation UUID REFERENCES sources(incarnation) ON DELETE CASCADE,
   cursor_id BIGINT NOT NULL DEFAULT 0, high_water BIGINT NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS gnosis_scans_incarnation ON gnosis_scans(incarnation);
 
 CREATE TABLE IF NOT EXISTS gnosis_work (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -108,6 +114,7 @@ CREATE TABLE IF NOT EXISTS gnosis_work (
 
 CREATE INDEX IF NOT EXISTS gnosis_work_page ON gnosis_work(page_id, epoch);
 CREATE INDEX IF NOT EXISTS gnosis_work_active ON gnosis_work(page_id, created_at) WHERE state IN ('pending', 'sent', 'leased', 'proposed');
+CREATE INDEX IF NOT EXISTS gnosis_work_target ON gnosis_work(target);
 
 CREATE TABLE IF NOT EXISTS gnosis_actions (
   page_id BIGINT NOT NULL REFERENCES gnosis_generation_heads(page_id) ON DELETE CASCADE,
@@ -115,6 +122,8 @@ CREATE TABLE IF NOT EXISTS gnosis_actions (
   work_id UUID NOT NULL REFERENCES gnosis_work(id) ON DELETE CASCADE, recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY(actor, request_id)
 );
+CREATE INDEX IF NOT EXISTS gnosis_actions_page ON gnosis_actions(page_id);
+CREATE INDEX IF NOT EXISTS gnosis_actions_work ON gnosis_actions(work_id);
 
 CREATE TABLE IF NOT EXISTS gnosis_attempts (
   work_id UUID NOT NULL REFERENCES gnosis_work(id) ON DELETE CASCADE,
@@ -132,6 +141,7 @@ CREATE TABLE IF NOT EXISTS gnosis_previews (
   grant_pin TEXT NOT NULL,
   UNIQUE(page_id, pin)
 );
+CREATE INDEX IF NOT EXISTS gnosis_previews_work ON gnosis_previews(work_id);
 
 CREATE TABLE IF NOT EXISTS gnosis_history (
   page_id BIGINT NOT NULL, generation INTEGER NOT NULL, pin TEXT NOT NULL, epoch BIGINT NOT NULL,
@@ -139,24 +149,6 @@ CREATE TABLE IF NOT EXISTS gnosis_history (
   PRIMARY KEY(page_id, generation), UNIQUE(actor, request_id), UNIQUE(pin),
   FOREIGN KEY(page_id, pin) REFERENCES gnosis_previews(page_id, pin) ON DELETE CASCADE
 );
-
-CREATE OR REPLACE FUNCTION gnosis_track_origin() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
-BEGIN
-  IF NEW.body_change_epoch IS DISTINCT FROM OLD.body_change_epoch THEN
-    RAISE EXCEPTION 'Page body epoch is maintained by the database';
-  END IF;
-  NEW.body_change_epoch := OLD.body_change_epoch + 1;
-  RETURN NEW;
-END $$;
-DROP TRIGGER IF EXISTS gnosis_track_origin ON pages;
-CREATE TRIGGER gnosis_track_origin BEFORE UPDATE ON pages
-  FOR EACH ROW WHEN (
-    NEW.body_change_epoch IS DISTINCT FROM OLD.body_change_epoch
-    OR NEW.body_generation IS DISTINCT FROM OLD.body_generation
-    OR NEW.deleted_at IS DISTINCT FROM OLD.deleted_at
-    OR NEW.source_id IS DISTINCT FROM OLD.source_id
-    OR NEW.compiled_truth IS DISTINCT FROM OLD.compiled_truth
-  ) EXECUTE FUNCTION gnosis_track_origin();
 
 CREATE OR REPLACE FUNCTION gnosis_track_policy() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 BEGIN
@@ -245,19 +237,47 @@ CREATE TRIGGER gnosis_immutable_proposal BEFORE UPDATE ON gnosis_work
 REVOKE ALL ON ${privateTables.join(', ')} FROM PUBLIC;
 
 DO $rls$
+DECLARE
+  target TEXT;
 BEGIN
   IF EXISTS (
     SELECT 1 FROM pg_roles pr
     WHERE pg_has_role(current_user, pr.oid, 'USAGE') AND (pr.rolbypassrls OR pr.rolsuper)
   ) THEN
-${RLS_ENABLE_STATEMENTS}
+    FOREACH target IN ARRAY ARRAY[${RLS_TABLE_ARRAY}] LOOP
+      IF NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                     WHERE n.nspname = current_schema() AND c.relname = target AND c.relrowsecurity) THEN
+        EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', target);
+      END IF;
+    END LOOP;
   END IF;
 END $rls$;
+
+ALTER TABLE pages ADD COLUMN IF NOT EXISTS body_change_epoch BIGINT NOT NULL DEFAULT 1;
+
+CREATE OR REPLACE FUNCTION gnosis_track_origin() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+  IF NEW.body_change_epoch IS DISTINCT FROM OLD.body_change_epoch THEN
+    RAISE EXCEPTION 'Page body epoch is maintained by the database';
+  END IF;
+  NEW.body_change_epoch := OLD.body_change_epoch + 1;
+  RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS gnosis_track_origin ON pages;
+CREATE TRIGGER gnosis_track_origin BEFORE UPDATE ON pages
+  FOR EACH ROW WHEN (
+    NEW.body_change_epoch IS DISTINCT FROM OLD.body_change_epoch
+    OR NEW.body_generation IS DISTINCT FROM OLD.body_generation
+    OR NEW.deleted_at IS DISTINCT FROM OLD.deleted_at
+    OR NEW.source_id IS DISTINCT FROM OLD.source_id
+    OR NEW.compiled_truth IS DISTINCT FROM OLD.compiled_truth
+  ) EXECUTE FUNCTION gnosis_track_origin();
 `;
 
 export const GNOSIS_PRIVATE_ROLLBACK_SQL = `
 DROP TRIGGER IF EXISTS gnosis_track_origin ON pages;
 DROP TRIGGER IF EXISTS gnosis_fence_classic ON sources;
+UPDATE sources SET config = config - 'gnosis_profile' WHERE config ? 'gnosis_profile';
 DROP TABLE IF EXISTS
   gnosis_history,
   gnosis_previews,

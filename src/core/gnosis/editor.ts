@@ -1,6 +1,6 @@
 import { visit } from 'jsonc-parser';
 import { digest } from '../persistence/digest.ts';
-import { ground, maxBytes, profile, shape, type Idea, type Proposal, type Receipt, type RecordOrigin, type Route, type Score, type Stage } from './records.ts';
+import { ground, Hold, maxBytes, profile, shape, type Idea, type Proposal, type Receipt, type RecordOrigin, type Route, type Score, type Stage } from './records.ts';
 
 export const requested = { provider: 'fixture', model: 'local-editor', version: '1' };
 export const routes: Record<Stage, Route> = {
@@ -14,7 +14,7 @@ export interface Recipe { rewrite: boolean; rate: boolean }
 export const recipePin = (recipe: Recipe) => digest({ profile, prompt: '1', rubric: '1', recipe });
 export type Request = ReturnType<typeof request>;
 export interface Reply { actual: Route; raw: string }
-export class Hold extends Error {}
+export { Hold };
 
 export function ratingInput(original: Idea): Proposal {
   const { title, claim, idea_type } = original;

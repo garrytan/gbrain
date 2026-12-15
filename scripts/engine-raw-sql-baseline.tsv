@@ -550,12 +550,12 @@ src/core/git/untrack-admission.ts	execute_raw	3	came from master #9627 (held pri
 src/core/github-source.ts	execute_raw	3
 src/core/gnosis/authority.ts	execute_raw	1	GST-5810 synthetic-only Gnosis private store stays isolated off core BrainEngine methods during draft review
 src/core/gnosis/decision.ts	execute_raw	14	GST-5810 synthetic-only Gnosis private store stays isolated off core BrainEngine methods during draft review
-src/core/gnosis/provision.ts	execute_raw	16	GST-5810 synthetic-only Gnosis private store stays isolated off core BrainEngine methods during draft review
-src/core/gnosis/recovery.ts	execute_raw	15	GST-5810 synthetic-only Gnosis private store stays isolated off core BrainEngine methods during draft review
-src/core/gnosis/review.ts	execute_raw	18	GST-5810 synthetic-only Gnosis private store stays isolated off core BrainEngine methods during draft review
-src/core/gnosis/status.ts	execute_raw	5	GST-5810 synthetic-only Gnosis private store stays isolated off core BrainEngine methods during draft review
-src/core/gnosis/tick.ts	execute_raw	23	GST-5810 synthetic-only Gnosis private store stays isolated off core BrainEngine methods during draft review
-src/core/gnosis/work.ts	execute_raw	22	GST-5810 synthetic-only Gnosis private store stays isolated off core BrainEngine methods during draft review
+src/core/gnosis/provision.ts	execute_raw	17	GST-5810 synthetic-only Gnosis private store stays isolated off core BrainEngine methods during draft review (+1 unresolved-attempt guard in grant renewal)
+src/core/gnosis/recovery.ts	execute_raw	17	GST-5810 synthetic-only Gnosis private store stays isolated off core BrainEngine methods during draft review (+2 abandon recovery & active-reconcile check)
+src/core/gnosis/review.ts	execute_raw	20	GST-5810 synthetic-only Gnosis private store stays isolated off core BrainEngine methods during draft review (+2 rebind active check & rejected-candidate policy reset)
+src/core/gnosis/status.ts	execute_raw	6	GST-5810 synthetic-only Gnosis private store stays isolated off core BrainEngine methods during draft review (+1 active grant-pin lookup in workCoverage)
+src/core/gnosis/tick.ts	execute_raw	24	GST-5810 synthetic-only Gnosis private store stays isolated off core BrainEngine methods during draft review (+1 committed proposed/complete_zero check on cancel)
+src/core/gnosis/work.ts	execute_raw	28	GST-5810 synthetic-only Gnosis private store stays isolated off core BrainEngine methods during draft review (+6 stale-upgrade retirement & sent-attempt discard)
 src/core/google/attachment-backfill.ts	execute_raw	2
 src/core/google/counterparty.ts	execute_raw	2
 src/core/google/file-modes.ts	execute_raw	2

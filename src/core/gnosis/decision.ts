@@ -15,7 +15,7 @@ import { boundedSet, type Idea, type RecordOrigin, validateIdea, pins, profile }
 import { routePin } from './editor.ts';
 
 async function authorizedOrigin(tx: BrainEngine, reviewer: string, source: string, incarnation: string, slug: string,
-  worktree: string | null, processing = false) {
+  worktree: string | null, processing = false, allowInactive = false) {
   const [head] = await tx.executeRaw<RecordOrigin & {
     idea_id: string; generation: number; epoch: string | bigint; policy_version: string | bigint;
     local_path: string | null; source_path: string | null; kind: string | null; revision: string; page_id: number;
@@ -27,13 +27,13 @@ async function authorizedOrigin(tx: BrainEngine, reviewer: string, source: strin
          EXISTS(SELECT 1 FROM gnosis_annotations n WHERE n.page_id=p.id AND n.epoch=p.body_change_epoch AND n.revision=p.knowledge_revision
            AND n.pin=h.annotation_pin AND n.attestation=h.attestation AND n.actor=h.reviewer) AS annotation_current
       FROM gnosis_generation_heads h JOIN pages p ON p.id=h.page_id JOIN sources s ON s.id=p.source_id
-      JOIN gnosis_profiles f ON f.incarnation=h.incarnation AND f.enabled AND f.actor=$4
+      JOIN gnosis_profiles f ON f.incarnation=h.incarnation AND (f.enabled OR $7::boolean) AND f.actor=$4
       WHERE p.slug=$1 AND s.id=$2 AND h.incarnation=s.incarnation AND s.incarnation=$3
         AND ${primaryPage} AND NOT s.archived AND s.config->>'gnosis_profile'=$6 AND s.config->>'kind' IS NULL
         AND COALESCE(s.config->>'extract_atoms','true')<>'false'
-        AND h.process_allowed AND CASE WHEN $5::boolean THEN h.processing_actor=$4 ELSE h.reviewer=$4 AND h.idea_allowed END
+        AND (h.process_allowed OR $7::boolean) AND CASE WHEN $5::boolean THEN h.processing_actor=$4 ELSE h.reviewer=$4 AND h.idea_allowed END
       FOR UPDATE OF h FOR SHARE OF p,s,f`,
-    [slug, source, incarnation, reviewer, processing, profile]);
+    [slug, source, incarnation, reviewer, processing, profile, allowInactive]);
   if (!head) refuse();
   const binding = await getWorktreeBinding(tx, source);
   if (bindingPin(binding) !== head.binding_hash) refuse();
@@ -146,7 +146,7 @@ export async function readPin(tx: BrainEngine, snapshot: PageSnapshot, origin: O
 
 export async function withPrivateOrigin<T>(engine: BrainEngine, source: string, slug: string,
   run: (tx: BrainEngine, snapshot: PageSnapshot, origin: Origin) => Promise<T>,
-  beforeProcessing?: (tx: BrainEngine, origin: Origin) => Promise<void>) {
+  beforeProcessing?: (tx: BrainEngine, origin: Origin) => Promise<void>, allowInactive = false) {
   const authority = await owner(engine, source);
   await checkSource(engine, source);
   return engine.transaction(async tx => {
@@ -154,7 +154,7 @@ export async function withPrivateOrigin<T>(engine: BrainEngine, source: string, 
     await tx.lockPageKeys([{ sourceId: source, slug }]);
     await authorizePageVisibility(tx, authority.writer, slug);
     const origin = await authorizedOrigin(tx, authority.writer.principal.id, source, authority.writer.sourceIncarnation,
-      slug, authority.binding?.worktree_id ?? null, !!beforeProcessing);
+      slug, authority.binding?.worktree_id ?? null, !!beforeProcessing, allowInactive);
     await beforeProcessing?.(tx, origin);
     const snapshot = await tx.readPageSnapshot(slug, { sourceId: source });
     if (!snapshot) refuse();

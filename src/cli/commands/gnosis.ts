@@ -1,4 +1,5 @@
 import { parseArgs } from 'node:util';
+import { setCliExitVerdict } from '../../core/cli-force-exit.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { opError } from '../../core/ops/contract.ts';
 import { acceptPreview, annotate, decisionStatus, inspectProposal, permitPrivate, previewPrivatePolicy, previewProposal, previewRestore, previewUpgrade, rebind,
@@ -165,7 +166,8 @@ export async function run(engine: BrainEngine, args: string[]) {
       process.stderr.write(`${message}\n`);
       if (args.includes('--json')) console.log(JSON.stringify({ contract_version: 1, ...result, ...problem, message, fix }));
       process.stderr.write(`Verify: ${verify.join(' ')}\n`);
-      process.exit(1);
+      setCliExitVerdict(1);
+      return;
     }
     if (result !== undefined) console.log(JSON.stringify(result));
   } catch (error) {
@@ -184,6 +186,7 @@ export async function run(engine: BrainEngine, args: string[]) {
     if (args.includes('--json')) console.log(JSON.stringify({ contract_version: 1, ...problem, message, ...recovery,
       ...(trace ? { reference, trace } : {}) }));
     process.stderr.write(`Verify: ${recovery.fix.verify.argv.join(' ')}\n`);
-    process.exit(1);
+    setCliExitVerdict(1);
+    return;
   }
 }

@@ -9,7 +9,10 @@ import { maxBytes, pins, profile, validateIdea, type Idea, type Stage } from './
 
 export interface Candidate { id: number; source_id: string; slug: string }
 export interface Lease { candidate: Candidate; id: string; token: string }
-type Discard = Lease & { discard: { input_ref: string; input_hash: string; stage: Stage; target: string } | undefined };
+type Discard = Lease & {
+  discard: { input_ref: string; input_hash: string; stage: Stage; target: string } | undefined;
+  discardReason?: 'stale_grant' | 'stale_target';
+};
 export interface Slot extends Lease {
   pin: string; revision: string;
   epoch: string; head: number; bodyHash: string; recipe: Recipe;
@@ -115,6 +118,31 @@ export async function underGrant<T>(engine: BrainEngine, candidate: Candidate, r
   });
 }
 
+async function retireUpgrade(tx: BrainEngine, pageId: number, workId: string, reason: 'stale_grant' | 'stale_target') {
+  const [released] = await tx.executeRaw<{ units: number }>(`WITH released AS (
+    UPDATE gnosis_attempts SET state='failed',updated_at=now() WHERE work_id=$1 AND state='reserved' RETURNING 1
+  ) SELECT count(*)::int AS units FROM released`, [workId]);
+  if (released?.units) {
+    await tx.executeRaw('UPDATE gnosis_grants SET reserved=reserved-$2 WHERE page_id=$1', [pageId, released.units]);
+  }
+  await tx.executeRaw(`UPDATE gnosis_attempts SET state='failed',updated_at=now() WHERE work_id=$1 AND state='replied'`, [workId]);
+  await tx.executeRaw(`UPDATE gnosis_work SET state='held',reason=$2,lease_token=NULL,lease_until=NULL WHERE id=$1`, [workId, reason]);
+}
+
+export async function retireStaleUpgrades(tx: BrainEngine, pageId: number) {
+  await tx.executeRaw(`WITH closed AS (
+    UPDATE gnosis_work w SET state='held',reason='stale_grant',lease_token=NULL,lease_until=NULL
+    WHERE w.page_id=$1 AND w.target IS NOT NULL AND w.state IN ('pending','leased')
+      AND (w.lease_until IS NULL OR w.lease_until <= clock_timestamp())
+      AND NOT EXISTS (SELECT 1 FROM gnosis_attempts a WHERE a.work_id=w.id AND a.state IN ('sent','replied'))
+    RETURNING w.id
+  ), released AS (
+    UPDATE gnosis_attempts a SET state='failed',updated_at=now() FROM closed c
+    WHERE a.work_id=c.id AND a.state='reserved' RETURNING 1
+  ) UPDATE gnosis_grants SET reserved=reserved-(SELECT count(*)::int FROM released)
+    WHERE page_id=$1 AND EXISTS (SELECT 1 FROM released)`, [pageId]);
+}
+
 export async function requireRoom(tx: BrainEngine, origin: Origin) {
   await tx.executeRaw('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [`gnosis:capacity:${origin.incarnation}`]);
   const [queue] = await tx.executeRaw<{ total: number }>(`SELECT count(*)::int AS total FROM gnosis_work w
@@ -131,18 +159,30 @@ export async function claim(engine: BrainEngine, candidate: Candidate, recipe: R
     const head = origin.head.generation;
     const key = digest([origin.incarnation, candidate.id, profile, epoch, bodyHash, recipePin(recipe), intent]);
     const token = crypto.randomUUID();
-    const [upgrade] = await tx.executeRaw<{ id: string; target: string; base_digest: string; busy: boolean }>(
-      `SELECT w.id,w.target,w.base_digest,w.lease_until>$5::timestamptz AS busy FROM gnosis_work w
-       JOIN gnosis_idea_policies i ON (i.page_id,i.idea_id)=(w.page_id,w.target) AND i.permitted
-       WHERE w.page_id=$1 AND w.epoch=$2 AND w.revision=$3 AND w.grant_pin=$4
+    const [upgrade] = await tx.executeRaw<{
+      id: string; target: string; base_digest: string; grant_pin: string; permitted: boolean | null; busy: boolean;
+    }>(
+      `SELECT w.id,w.target,w.base_digest,w.grant_pin,i.permitted,w.lease_until>$4::timestamptz AS busy FROM gnosis_work w
+       LEFT JOIN gnosis_idea_policies i ON (i.page_id,i.idea_id)=(w.page_id,w.target)
+       WHERE w.page_id=$1 AND w.target IS NOT NULL AND w.epoch=$2 AND w.revision=$3
          AND w.state IN ('pending','sent','leased') ORDER BY w.created_at,w.id LIMIT 1 FOR UPDATE OF w`,
-      [candidate.id, epoch, revision, pin, new Date(now).toISOString()]);
+      [candidate.id, epoch, revision, new Date(now).toISOString()]);
     if (upgrade) {
       if (upgrade.busy) return 'busy';
+      const stalePin = upgrade.grant_pin !== pin;
       const target = (await latest(tx, origin.head))?.find(idea => idea.idea_id === upgrade.target);
-      if (!target || digest(target) !== upgrade.base_digest) {
-        await tx.executeRaw(`UPDATE gnosis_work SET state='held',reason='stale_target' WHERE id=$1`, [upgrade.id]);
-        return 'stale_target';
+      const staleTarget = !upgrade.permitted || !target || digest(target) !== upgrade.base_digest;
+      if (stalePin || staleTarget) {
+        const reason = stalePin ? 'stale_grant' : 'stale_target';
+        const [discard] = await tx.executeRaw<NonNullable<Discard['discard']>>(
+          `SELECT input_ref,input_hash,stage,target FROM gnosis_attempts WHERE work_id=$1 AND state='sent'`, [upgrade.id]);
+        if (discard) {
+          await tx.executeRaw(`UPDATE gnosis_work SET state='leased',lease_token=$2,lease_until=$3::timestamptz WHERE id=$1`,
+            [upgrade.id, token, new Date(now + 30_000).toISOString()]);
+          return { candidate, id: upgrade.id, token, discard, discardReason: reason };
+        }
+        await retireUpgrade(tx, candidate.id, upgrade.id, reason);
+        return reason;
       }
       validateIdea(target, origin.head, text);
       await tx.executeRaw(`UPDATE gnosis_work SET state='leased',lease_token=$2,lease_until=$3::timestamptz WHERE id=$1`,
@@ -156,11 +196,11 @@ export async function claim(engine: BrainEngine, candidate: Candidate, recipe: R
       expected_head: number; busy: boolean; reason: string | null }>(
       `SELECT id,state,grant_pin,revision,expected_head,reason,lease_until>$2::timestamptz AS busy
         FROM gnosis_work WHERE work_key=$1 FOR UPDATE`, [key, new Date(now).toISOString()]);
-    if (work.state === 'accepted' || work.state === 'rejected') return 'replay';
-    const stale = work.grant_pin !== pin || work.expected_head !== head;
-    if (stale && (work.busy || !['leased','sent'].includes(work.state))) return 'stale_grant';
+    if (work.state === 'accepted' || work.state === 'rejected' || work.state === 'complete_zero') return 'replay';
     if (work.state === 'held') return work.reason ?? 'held';
-    if (['proposed','complete_zero'].includes(work.state)) return 'replay';
+    const stale = work.grant_pin !== pin || work.expected_head !== head;
+    if (stale && (work.busy || !['pending', 'leased', 'sent'].includes(work.state))) return 'stale_grant';
+    if (work.state === 'proposed') return 'replay';
     if (work.busy) return 'busy';
     if (!stale && work.revision !== revision) return 'stale_input';
     await tx.executeRaw(`UPDATE gnosis_work SET state='leased',lease_token=$2,lease_until=$3::timestamptz WHERE id=$1`,
@@ -168,7 +208,7 @@ export async function claim(engine: BrainEngine, candidate: Candidate, recipe: R
     if (stale) {
       const [discard] = await tx.executeRaw<NonNullable<Discard['discard']>>(
         `SELECT input_ref,input_hash,stage,target FROM gnosis_attempts WHERE work_id=$1 AND state='sent'`, [work.id]);
-      return { candidate, id: work.id, token, discard };
+      return { candidate, id: work.id, token, discard, discardReason: 'stale_grant' };
     }
     return { candidate, id: work.id, token, pin, revision, epoch, head, bodyHash, recipe };
   });

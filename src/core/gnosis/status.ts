@@ -2,6 +2,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { configDir } from '../config.ts';
 import type { BrainEngine } from '../engine.ts';
+import { digest } from '../persistence/digest.ts';
+import { getWorktreeBinding } from '../persistence/ownership.ts';
 
 const reasons = {
   ready: 'The next maintenance pass can inspect this page.',
@@ -57,11 +59,35 @@ export function outcome(status: string) {
 }
 
 export async function workCoverage(engine: BrainEngine, page: number) {
+  const [state] = await engine.executeRaw<{
+    source_id: string; incarnation: string | null; processing_actor: string | null;
+    policy_version: string | bigint | null; grant_id: string | null; grant_enabled: boolean | null;
+  }>(
+    `SELECT p.source_id,h.incarnation,h.processing_actor,h.policy_version,g.grant_id,g.enabled AS grant_enabled
+       FROM pages p LEFT JOIN gnosis_generation_heads h ON h.page_id=p.id LEFT JOIN gnosis_grants g ON g.page_id=p.id
+       WHERE p.id=$1`, [page]);
+  let activePin: string | null = null;
+  if (state?.grant_enabled && state.grant_id && state.processing_actor && state.incarnation) {
+    const binding = await getWorktreeBinding(engine, state.source_id);
+    activePin = digest([state.grant_id, state.processing_actor, state.incarnation, binding?.worktree_id ?? null,
+      binding?.owner_epoch, binding?.topology_generation, state.policy_version]);
+  }
   const [row] = await engine.executeRaw<{ total: number; pending: number; blocked: number; zero: number; oldest_seconds: number | null }>(
-    `SELECT COUNT(*)::int AS total, COUNT(*) FILTER(WHERE state IN ('leased','sent','pending','proposed'))::int AS pending,
-       COUNT(*) FILTER(WHERE state='held')::int AS blocked, COUNT(*) FILTER(WHERE state='complete_zero')::int AS zero,
-       EXTRACT(epoch FROM (now()-MIN(created_at) FILTER(WHERE state IN ('leased','sent','pending','proposed'))))::int AS oldest_seconds
-       FROM gnosis_work WHERE page_id=$1`, [page]);
+    `SELECT COUNT(*)::int AS total,
+       COUNT(*) FILTER(WHERE w.state IN ('leased','sent','pending','proposed')
+         AND ((w.epoch=p.body_change_epoch AND w.revision=p.knowledge_revision AND ($2::text IS NULL OR w.grant_pin=$2))
+           OR EXISTS (SELECT 1 FROM gnosis_attempts a WHERE a.work_id=w.id AND a.state IN ('reserved','sent'))))::int AS pending,
+       COUNT(*) FILTER(WHERE w.state='held' AND (
+         EXISTS (SELECT 1 FROM gnosis_attempts a WHERE a.work_id=w.id
+           AND (a.state IN ('reserved','sent') OR (a.state='unknown' AND w.reason='send_unknown')))
+         OR ($2::text IS NOT NULL AND w.epoch=p.body_change_epoch AND w.revision=p.knowledge_revision
+           AND w.grant_pin=$2 AND COALESCE(w.reason,'') NOT IN ('grant_revoked','stale_grant','stale_target','abandoned','duplicate_authorized'))
+       ))::int AS blocked,
+       COUNT(*) FILTER(WHERE w.state='complete_zero')::int AS zero,
+       EXTRACT(epoch FROM (now()-MIN(w.created_at) FILTER(WHERE w.state IN ('leased','sent','pending','proposed')
+         AND ((w.epoch=p.body_change_epoch AND w.revision=p.knowledge_revision AND ($2::text IS NULL OR w.grant_pin=$2))
+           OR EXISTS (SELECT 1 FROM gnosis_attempts a WHERE a.work_id=w.id AND a.state IN ('reserved','sent'))))))::int AS oldest_seconds
+       FROM gnosis_work w JOIN pages p ON p.id=w.page_id WHERE w.page_id=$1`, [page, activePin]);
   return row;
 }
 

@@ -59,7 +59,9 @@ export async function provision(engine: BrainEngine, source: string, change: Cha
       [page.id, incarnation]);
     if (action === 'grant' && prior) {
       if (change.budget < prior.spent + prior.reserved) throw new Hold('budget');
-      if (prior.reserved) throw new Hold('send_unknown');
+      if (prior.reserved && (await tx.executeRaw(`SELECT 1 FROM gnosis_attempts a JOIN gnosis_work w ON w.id=a.work_id
+        WHERE w.page_id=$1 AND (a.state IN ('reserved','sent') OR (a.state='unknown' AND COALESCE(w.reason,'') NOT IN ('abandoned','duplicate_authorized'))) LIMIT 1`,
+        [page!.id])).length) throw new Hold('send_unknown');
       if (prior.enabled && (await tx.executeRaw(`SELECT 1 FROM gnosis_work
         WHERE page_id=$1 AND state IN ('pending','leased','sent','proposed') AND revision=$2 LIMIT 1`,
       [page!.id, page!.revision])).length) throw new Hold('mode_switch_blocked');

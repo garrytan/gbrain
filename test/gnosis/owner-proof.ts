@@ -142,6 +142,7 @@ export async function ownerProof(ctx: OperationContext, tick: (() => Promise<str
     console.log('CHECK', source, 'classic baseline, separate mode and page authorization, no annotation no send');
     const page = await engine.getPage(slug, { sourceId: source });
     assert(page);
+    const pageId: number = page.id;
     await engine.executeRaw(`UPDATE gnosis_grants SET schema_hash='mismatch' WHERE page_id=$1`, [page.id]);
     const mismatch = await runCli(['verify','--slug',slug], false, false, 'gnosis_schema_mismatch');
     assert.equal(mismatch.expected.schema, pins.schema);
@@ -355,7 +356,18 @@ export async function ownerProof(ctx: OperationContext, tick: (() => Promise<str
     assert.equal((await operatorStatus(engine, scope)).generation, 5);
     console.log('CHECK', source, 'renewed labels without a send; edited page fences old approval before ordinary reprocessing');
 
+    const [proposedBeforeRevoke] = await engine.executeRaw<{ id: string }>(
+      `SELECT id FROM gnosis_work WHERE page_id=$1 AND state='proposed' ORDER BY created_at DESC LIMIT 1`, [page.id]);
+    assert(proposedBeforeRevoke);
     await changeMode(engine, source, { action: 'revoke', slug });
+    const [revokedWork] = await engine.executeRaw<{ state: string; reason: string | null; lease_token: string | null; lease_until: string | null }>(
+      `SELECT state,reason,lease_token,lease_until FROM gnosis_work WHERE id=$1`, [proposedBeforeRevoke.id]);
+    assert.deepEqual(revokedWork, { state: 'held', reason: 'grant_revoked', lease_token: null, lease_until: null });
+    const [revokedGrant] = await engine.executeRaw<{ enabled: boolean }>(`SELECT enabled FROM gnosis_grants WHERE page_id=$1`, [page.id]);
+    assert.equal(revokedGrant.enabled, false);
+    const [revokedHead] = await engine.executeRaw<{ process_allowed: boolean; annotation_pin: string | null }>(
+      `SELECT process_allowed,annotation_pin FROM gnosis_generation_heads WHERE page_id=$1`, [page.id]);
+    assert.deepEqual(revokedHead, { process_allowed: false, annotation_pin: null });
     const closed = sent.length;
     assert.equal(await tick(), 'idle');
     await assert.rejects(current());
@@ -380,7 +392,7 @@ export async function ownerProof(ctx: OperationContext, tick: (() => Promise<str
     await label(engine, source, slug);
     assert.equal(await current(), null);
     const calls = sent.length;
-    for (const stage of ['rewrite','rate'] as const) {
+    for (const stage of ['extract','rewrite','rate'] as const) {
       let lost: Reply | undefined;
       runtime.send = async (packet, signal) => {
         const response = await transport(packet, signal);
@@ -393,9 +405,28 @@ export async function ownerProof(ctx: OperationContext, tick: (() => Promise<str
       assert.equal(await tick(), 'send_unknown');
       const ref = sent.at(-1)!.input_ref;
       assert(lost);
+      const beforeRows: Array<{ reserved: number; spent: number }> = await engine.executeRaw<{ reserved: number; spent: number }>(
+        `SELECT reserved,spent FROM gnosis_grants WHERE page_id=$1`, [pageId]);
+      const beforeRec = beforeRows[0]!;
       const lookup = async (key: string) => key === ref ? lost! : null;
       const plan = await recoveryPreview(engine, scope, ref, lookup, 'reconcile');
-      await resolveAttempt(engine, scope, ref, lookup, 'reconcile', plan.expect, crypto.randomUUID());
+      const recReqId = crypto.randomUUID();
+      const recWorkId = await resolveAttempt(engine, scope, ref, lookup, 'reconcile', plan.expect, recReqId);
+      const attRows: Array<{ state: string; receipt: unknown; response: unknown }> = await engine.executeRaw<{ state: string; receipt: unknown; response: unknown }>(
+        `SELECT state,receipt,response FROM gnosis_attempts WHERE input_ref=$1`, [ref]);
+      const attAfter = attRows[0]!;
+      assert.equal(attAfter.state, 'completed');
+      assert(attAfter.receipt && attAfter.response);
+      const grantRows: Array<{ reserved: number; spent: number }> = await engine.executeRaw<{ reserved: number; spent: number }>(
+        `SELECT reserved,spent FROM gnosis_grants WHERE page_id=$1`, [pageId]);
+      const grantAfter = grantRows[0]!;
+      assert.deepEqual(grantAfter, { reserved: beforeRec.reserved - 1, spent: beforeRec.spent + 1 });
+      const [workAfter] = await engine.executeRaw<{ state: string; reason: string | null }>(
+        `SELECT state,reason FROM gnosis_work WHERE id=$1`, [recWorkId]);
+      assert.deepEqual(workAfter, { state: 'pending', reason: null });
+      const [actAfter] = await engine.executeRaw<{ kind: string; work_id: string }>(
+        `SELECT kind,work_id FROM gnosis_actions WHERE request_id=$1`, [recReqId]);
+      assert.deepEqual(actAfter, { kind: 'reconcile', work_id: recWorkId });
     }
     runtime.send = transport;
     assert.equal(await tick(), 'proposed');

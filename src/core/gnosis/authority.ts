@@ -65,8 +65,10 @@ export const primaryPage = `p.deleted_at IS NULL AND p.page_kind='markdown' AND 
   AND NOT EXISTS (SELECT 1 FROM write_gate_receipts r WHERE r.target_table='pages' AND r.verdict='quarantine'
     AND r.source_id=p.source_id AND r.target_id IN (p.slug,p.id::text) AND r.content_hash=p.content_hash)`;
 
-export const classicBusy = `EXISTS (SELECT 1 FROM minion_jobs j WHERE j.name IN ('extract-atoms-drain','cycle')
-    AND COALESCE(j.data->>'sourceId','default')=s.id AND j.status IN ('waiting','active','delayed','paused','waiting-children'))
+export const classicBusy = `EXISTS (SELECT 1 FROM minion_jobs j WHERE j.status IN ('waiting','active','delayed','paused','waiting-children')
+    AND COALESCE(j.data->>'sourceId',j.data->>'source_id','default')=s.id
+    AND (j.name='extract-atoms-drain' OR (j.name IN ('autopilot-cycle','cycle')
+      AND (j.data->'phases' IS NULL OR jsonb_typeof(j.data->'phases')<>'array' OR j.data->'phases' ? 'extract_atoms'))))
   OR EXISTS (SELECT 1 FROM model_batch_items b WHERE b.phase='extract_atoms' AND b.source_id=s.id
     AND b.state NOT IN ('applied','failed','cancelled','expired','discarded','superseded'))
   OR EXISTS (SELECT 1 FROM persistence_requests r WHERE r.source_incarnation=s.incarnation

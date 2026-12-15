@@ -150,11 +150,25 @@ async function verifyMigrationAndRollback(engine: BrainEngine, expectedInstalled
   await engine.runMigration(v352.version, GNOSIS_PRIVATE_SCHEMA_SQL);
   assertSnapshotEquivalent(await captureRawCatalog(engine), afterForward, `${engine.kind}-idempotent-rerun`, true);
 
-  // 5. Second downgrade + re-apply cycle confirms full reversibility.
+  // 5. Second downgrade + re-apply cycle with an enabled gnosis_profile confirms sources.config cleanup & full reversibility.
+  await engine.executeRaw(`INSERT INTO sources(id,name) VALUES('gnosis-rb-probe','gnosis-rb-probe') ON CONFLICT (id) DO NOTHING`);
+  const [rbSrc] = await engine.executeRaw<{ incarnation: string }>(`SELECT incarnation FROM sources WHERE id='gnosis-rb-probe'`);
+  await engine.executeRaw(
+    `INSERT INTO gnosis_profiles(incarnation,actor,binding_hash,enabled,capacity,budget) VALUES($1,'probe-cli',$2,true,5,50)`,
+    [rbSrc.incarnation, digest(['database_only'])],
+  );
+  await engine.executeRaw(
+    `UPDATE sources SET config=jsonb_set(COALESCE(config,'{}'::jsonb),'{gnosis_profile}','"local-v1"'::jsonb) WHERE id='gnosis-rb-probe'`,
+  );
   await engine.transaction(async tx => {
     await tx.runMigration(v352.version, GNOSIS_PRIVATE_ROLLBACK_SQL);
     await tx.executeRaw(`UPDATE config SET value=$1 WHERE key='version'`, [PRE_GNOSIS_VERSION]);
   });
+  const [afterRbSrc] = await engine.executeRaw<{ marker: string | null }>(
+    `SELECT config->>'gnosis_profile' AS marker FROM sources WHERE id='gnosis-rb-probe'`,
+  );
+  assert.equal(afterRbSrc?.marker ?? null, null, `${engine.kind}: rollback must clear sources.config->>'gnosis_profile'`);
+  await engine.executeRaw(`DELETE FROM sources WHERE id='gnosis-rb-probe'`);
   assertSnapshotEquivalent(await captureRawCatalog(engine), baselineBefore, `${engine.kind}-second-rollback`, true);
   await runMigrations(engine);
   assertSnapshotEquivalent(await captureRawCatalog(engine), expectedInstalled, `${engine.kind}-reapply`, false);

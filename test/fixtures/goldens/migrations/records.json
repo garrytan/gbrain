@@ -5801,8 +5801,8 @@
         "idempotent": true,
         "name": "gnosis_private_store",
         "sql": {
-          "length": 13755,
-          "sha256": "b128b63af1544e6c38d2c8c7a009be11e200383ceab8cacd5fbd710aa31d79c5"
+          "length": 14497,
+          "sha256": "182921a7a2cecdf5a4ce29662f34684be457ef38833e5239500e3af50898462f"
         },
         "sqlFor": "absent",
         "transaction": "absent",

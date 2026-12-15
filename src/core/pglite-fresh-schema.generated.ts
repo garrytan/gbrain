@@ -1925,8 +1925,15 @@ BEGIN
   IF pg_catalog.row_security_active('public.gnosis_profiles') THEN
     RAISE EXCEPTION 'Private profile state is not visible to this writer';
   END IF;
-  IF EXISTS (SELECT 1 FROM gnosis_profiles WHERE incarnation = OLD.incarnation) THEN
-    RAISE EXCEPTION 'Resume classic extraction explicitly';
+  IF OLD.config->>'gnosis_profile' IS NOT NULL THEN
+    IF EXISTS (SELECT 1 FROM gnosis_profiles WHERE incarnation = OLD.incarnation) THEN
+      RAISE EXCEPTION 'Resume classic extraction explicitly';
+    END IF;
+  END IF;
+  IF NEW.config->>'gnosis_profile' IS NOT NULL THEN
+    IF NOT EXISTS (SELECT 1 FROM gnosis_profiles WHERE incarnation = NEW.incarnation) THEN
+      RAISE EXCEPTION 'Enable private extraction explicitly';
+    END IF;
   END IF;
   RETURN NEW;
 END \$function\$;
@@ -6830,9 +6837,25 @@ CREATE INDEX fact_relink_attempts_outcome_idx ON public.fact_relink_attempts USI
 
 CREATE INDEX facts_typed_claim_idx ON public.facts USING btree (entity_slug, claim_metric, valid_from) WHERE (claim_metric IS NOT NULL);
 
+CREATE INDEX gnosis_actions_page ON public.gnosis_actions USING btree (page_id);
+
+CREATE INDEX gnosis_actions_work ON public.gnosis_actions USING btree (work_id);
+
+CREATE INDEX gnosis_annotations_page ON public.gnosis_annotations USING btree (page_id);
+
+CREATE INDEX gnosis_generation_heads_incarnation ON public.gnosis_generation_heads USING btree (incarnation);
+
+CREATE INDEX gnosis_idea_policies_page ON public.gnosis_idea_policies USING btree (page_id);
+
+CREATE INDEX gnosis_previews_work ON public.gnosis_previews USING btree (work_id);
+
+CREATE INDEX gnosis_scans_incarnation ON public.gnosis_scans USING btree (incarnation);
+
 CREATE INDEX gnosis_work_active ON public.gnosis_work USING btree (page_id, created_at) WHERE (state = ANY (ARRAY['pending'::text, 'sent'::text, 'leased'::text, 'proposed'::text]));
 
 CREATE INDEX gnosis_work_page ON public.gnosis_work USING btree (page_id, epoch);
+
+CREATE INDEX gnosis_work_target ON public.gnosis_work USING btree (target);
 
 CREATE INDEX guest_marks_audience_saved_idx ON public.guest_marks USING btree (audience_member, saved_at);
 
@@ -7937,7 +7960,7 @@ CREATE TRIGGER git_canonical_sources_count_insert AFTER INSERT ON public.sources
 
 CREATE TRIGGER git_canonical_sources_count_update AFTER UPDATE ON public.sources FOR EACH ROW WHEN (((old.config ->> 'canonical'::text) IS DISTINCT FROM (new.config ->> 'canonical'::text))) EXECUTE FUNCTION gbrain_count_git_canonical_sources();
 
-CREATE TRIGGER gnosis_fence_classic BEFORE UPDATE OF config ON public.sources FOR EACH ROW WHEN ((((old.config ->> 'gnosis_profile'::text) IS NOT NULL) AND ((old.config ->> 'gnosis_profile'::text) IS DISTINCT FROM (new.config ->> 'gnosis_profile'::text)))) EXECUTE FUNCTION gnosis_fence_classic();
+CREATE TRIGGER gnosis_fence_classic BEFORE UPDATE OF config ON public.sources FOR EACH ROW WHEN (((old.config ->> 'gnosis_profile'::text) IS DISTINCT FROM (new.config ->> 'gnosis_profile'::text))) EXECUTE FUNCTION gnosis_fence_classic();
 
 CREATE TRIGGER guest_source_database_only BEFORE UPDATE OF local_path ON public.sources FOR EACH ROW EXECUTE FUNCTION gbrain_guard_guest_records();
 
