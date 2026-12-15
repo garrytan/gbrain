@@ -22,6 +22,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { Action, Notice } from '../agent-output.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { ALL_SOURCES } from '../source-id.ts';
 import { outOfAttemptsHold, GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP, contentRepairArgv, fenceAutoRepairFor, gitHoldDocs, gitHoldFix, holdRepairSteps, type GitHoldCode, type GitHoldReason, type GitHoldRecord, type HoldRepairRoute } from './sync-holds.ts';
 import { fenceHoldLocation, fenceHoldRelay, type FenceAutoRepair, type FenceHoldLocation } from '../fence-repair/hold-fix.ts';
@@ -201,6 +202,9 @@ const HOLD_PAGE_JOIN = `FROM op_checkpoints h
  */
 export async function stampHeldHits(engine: Exec, hits: Array<{ page_id?: number; stale?: boolean | StaleHit }>, scope: { sourceId?: string; sourceIds?: string[] },
   relevance: CoverageRelevance, request?: object): Promise<{ coverage: HeldCoverage[]; couldAffect: number | null }> {
+  if (lacksRawSql(engine) && !((engine as { capabilities?: ReadonlySet<string> }).capabilities?.has('managed_persistence'))) {
+    return { coverage: [], couldAffect: 0 };
+  }
   const coverage = await readHeldCoverage(engine, scope, request);
   if (!coverage.length || relevance.all || !hits.length) return { coverage, couldAffect: coverage.reduce((sum, source) => sum + source.missing + source.stale, 0) };
   const ids = [...new Set(hits.flatMap(hit => typeof hit.page_id === 'number' ? [String(hit.page_id)] : []))];
@@ -230,25 +234,29 @@ export async function stampHeldHits(engine: Exec, hits: Array<{ page_id?: number
   return { coverage, couldAffect: Number.isFinite(couldAffect) ? couldAffect : null };
 }
 
+const HELD_UNAVAILABLE_WHY = 'GBrain could not check for held files. Results may be missing or out of date. Retry this search before concluding a note is absent.';
+
 /**
- * The `held_files` notice for a read whose scope has held files or (#7165) pages held
- * from embedding; null when it has neither. `couldAffect` (a search or query) names
- * how many held files could match the query, `embedding` how many embedding-held
- * pages are in scope and how many could; either makes the notice escalating: the
- * same sources, kinds and counts show once per session.
+ * The `held_files` notice for a read whose scope has held files, (#7165) pages held
+ * from embedding, or an unavailable held-file summary check; null when none applies.
+ * `couldAffect` (a search or query) names how many held files could match the query,
+ * `embedding` how many embedding-held pages are in scope and how many could; either
+ * makes the notice escalating unless `unavailable` is true, so the same sources, kinds
+ * and counts show once per session while an unavailable check always surfaces.
  */
-export function heldFilesNotice(coverage: HeldCoverage[], remote: boolean, couldAffect?: number, embedding?: { total: number; could_affect: number }): Notice | null {
-  if (!coverage.length && !embedding) return null;
+export function heldFilesNotice(coverage: HeldCoverage[], remote: boolean, couldAffect?: number, embedding?: { total: number; could_affect: number }, unavailable = false): Notice | null {
+  if (!coverage.length && !embedding && !unavailable) return null;
   const embeddingWhy = embedding ? `${embedding.total} page(s) in this scope are held from embedding (their embedding budget is held or capped), so they have no vectors and semantic search cannot find them; `
     + `${embedding.could_affect} of them could match this query. Keyword search still finds them where they have chunks. ` : '';
   const missing = coverage.reduce((sum, source) => sum + source.missing, 0), stale = coverage.reduce((sum, source) => sum + source.stale, 0);
   const kinds = (source: HeldCoverage) => (['missing', 'stale', 'fences', 'concurrent', 'stalled', 'dirty', 'drift'] as const).filter(kind => (source[kind] ?? 0) > 0).join('+');
-  const escalation = couldAffect === undefined && !embedding ? {} : { escalation: {
+  const escalation = unavailable || (couldAffect === undefined && !embedding) ? {} : { escalation: {
     key: [...coverage.map(source => `${source.source_id}:${kinds(source)}`), ...(embedding ? ['embedding'] : [])].sort().join(','),
     level: missing + stale + (embedding?.total ?? 0) } };
   const absent = 'Treat a missing or outdated answer as "held", never as "the brain has nothing on this".';
   if (!coverage.length) {
-    const why = `Coverage is partial: ${embeddingWhy}${absent}`;
+    if (!embedding) return { code: 'held_files', kind: 'degraded', why: HELD_UNAVAILABLE_WHY };
+    const why = `${unavailable ? `${HELD_UNAVAILABLE_WHY} ` : ''}Coverage is partial: ${embeddingWhy}${absent}`;
     const preview = ['gbrain', 'embed', '--held', '--dry-run'];
     const fix: Action = remote
       ? { argv: preview, consent: [], actor: 'host_admin', requires_exclusive: false, why: 'Lists the held and capped large pages with the cost to finish embedding them; read-only.',

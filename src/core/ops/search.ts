@@ -495,12 +495,8 @@ async function buildRetrievalResponseMeta(
     ...(topHitExact ? { top_hit_exact: true as const } : {}),
     ...(pending && rebuild ? { rebuild } : {}),
   } : undefined;
-  if (!held) ctx.emitNotice?.({
-    code: 'held_files', kind: 'degraded',
-    why: 'GBrain could not check for held files. Results may be missing or out of date. Retry this search before concluding a note is absent.',
-  });
   const heldNotice = heldFilesNotice(held?.couldAffect === 0 ? [] : heldFiles, ctx.remote !== false, held?.couldAffect ?? undefined,
-    embedding?.could_affect ? embedding : undefined);
+    embedding?.could_affect ? embedding : undefined, !held);
   if (heldNotice) ctx.emitNotice?.(heldNotice);
   const degraded = [...(m?.degraded ?? [])];
   if (safeIndexPending) degraded.push({ stage: 'safe_index_pending' });

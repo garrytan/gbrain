@@ -22,7 +22,7 @@ import { performSync } from '../src/commands/sync.ts';
 import { NOTICE_CODES } from '../src/core/error-registry.ts';
 import { PER_CALL_NOTICE_CODES } from '../src/core/notice-ledger.ts';
 import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
-import { readHeldCoverage, readHeldPages } from '../src/core/persistence/held-reads.ts';
+import { heldFilesNotice, readHeldCoverage, readHeldPages, stampHeldHits } from '../src/core/persistence/held-reads.ts';
 import { makeGitFixture } from './helpers/git-fixture.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -230,6 +230,7 @@ test('search and query distinguish an unavailable hold summary from a clean sour
         const reasons = degradedStampFor(op.name, results, c.meta, c.notices)?.reasons ?? [];
         expect(reasons.includes('held_files')).toBe(failed);
         if (failed) {
+          expect(c.notices.filter(n => n.code === 'held_files')).toHaveLength(1);
           expect(notice?.why).toContain('could not check');
           expect(JSON.stringify([results, c.meta, c.notices])).not.toContain('synthetic summary timeout');
         } else expect(notice).toBeUndefined();
@@ -239,6 +240,38 @@ test('search and query distinguish an unavailable hold summary from a clean sour
     await engine.unsetConfig('sync.on_commit');
   }
 }), 120_000);
+
+test('stampHeldHits skips raw SQL on non-managed non-SQL engines while failing loud when managed_persistence is advertised', async () => {
+  const err = new Error('raw_sql unsupported');
+  let rawCalls = 0;
+  const fake = (capabilities?: ReadonlySet<string>) => ({
+    ...(capabilities ? { capabilities } : {}),
+    executeRaw: async () => { rawCalls++; throw err; },
+  }) as unknown as BrainEngine;
+  const rel = { all: true, types: [], patterns: [], pageIds: [], exactTopPageId: null, imageArm: false };
+  expect(await stampHeldHits(fake(new Set(['keyword_search', 'vector_search'])), [], { sourceId: 'default' }, rel)).toEqual({ coverage: [], couldAffect: 0 });
+  expect(rawCalls).toBe(0);
+  await expect(stampHeldHits(fake(new Set(['keyword_search', 'managed_persistence'])), [], { sourceId: 'default' }, rel)).rejects.toThrow('raw_sql unsupported');
+  expect(rawCalls).toBe(1);
+  await expect(stampHeldHits(fake(new Set(['raw_sql'])), [], { sourceId: 'default' }, rel)).rejects.toThrow('raw_sql unsupported');
+  expect(rawCalls).toBe(2);
+  await expect(stampHeldHits(fake(), [], { sourceId: 'default' }, rel)).rejects.toThrow('raw_sql unsupported');
+  expect(rawCalls).toBe(3);
+});
+
+test('heldFilesNotice combines an unavailable hold check with embedding-held counts into one non-escalating notice', () => {
+  const onlyUnavailable = heldFilesNotice([], false, undefined, undefined, true);
+  expect(onlyUnavailable).toMatchObject({ code: 'held_files', kind: 'degraded' });
+  expect(onlyUnavailable?.why).toContain('could not check for held files');
+  expect(onlyUnavailable?.escalation).toBeUndefined();
+
+  const combined = heldFilesNotice([], true, undefined, { total: 3, could_affect: 2 }, true);
+  expect(combined).toMatchObject({ code: 'held_files', kind: 'degraded', fix: { actor: 'host_admin', argv: ['gbrain', 'embed', '--held', '--dry-run'] } });
+  expect(combined?.why).toContain('could not check for held files');
+  expect(combined?.why).toContain('3 page(s) in this scope are held from embedding');
+  expect(combined?.why).toContain('2 of them could match this query');
+  expect(combined?.escalation).toBeUndefined();
+});
 
 test('reads cost one indexed hold lookup and one summary read per request, never one per hit', () => eachEngine(async () => {
   const s = await heldSource();
