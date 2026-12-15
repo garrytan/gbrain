@@ -4873,6 +4873,7 @@
         "readEmbeddingIdentity": "none",
         "readEmbeddingStateCounts": "direct",
         "readEntityAliasRows": "none",
+        "readEntityCardRows": "none",
         "readEntityNewestFacts": "none",
         "readEntityOpenLoops": "none",
         "readExactSnippetChunks": "none",

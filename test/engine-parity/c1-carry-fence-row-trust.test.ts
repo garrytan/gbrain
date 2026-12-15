@@ -187,4 +187,67 @@ describe('C1 carry: the fence-row trust of recall and synthesize', () => {
     ], none: [] });
     return out;
   });
+
+  parityTest('listFenceRowTrust: a fence row holds one fact, live or expired, so its "highest id wins" order never has two candidates', {
+    methods: ['putPage', 'deleteFactsForPage', 'insertFacts', 'insertFact', 'expireFact', 'placeRelinkedFact', 'listFenceRowTrust'],
+  }, async (engine, backend) => {
+    // idx_facts_fence_key (schema migration v051; the Rust store's unique fence key, rust/docs/store/facts.md) is unique on
+    // (source_id, source_markdown_slug, row_num) for every fact with a row number. A second fact at row 1 (live) or row 4
+    // (expired) is not stored, and the row still reads as its one fact. If that index ever goes, the newest-id order of
+    // listFenceRowTrust starts to matter and this case fails first.
+    await seed(engine, backend);
+    const again = (row: number, tier: TrustTier) => maintenanceTransaction(engine, tx => tx.insertFacts([{ fact: `The harbor ledger row ${row} again`,
+      entity_slug: SLUG, source_markdown_slug: SLUG, row_num: row, kind: 'fact', visibility: 'world', source: 'fence' }] as never, { source_id: 'default' }), trustAt(tier));
+    const second = { live: await again(1, 'agent_written'), expired: await again(4, 'operator_curated') };
+    // The index itself, not only the insert's skip: placing a loose fact onto the held row 1 (live) or row 4 (expired)
+    // must fail on the unique key on every engine (SQL 23505; the Rust store's constraint_violation), naming the index.
+    const loose = await maintenanceTransaction(engine, tx => tx.insertFact({ fact: 'A loose harbor fact', entity_slug: null,
+      kind: 'fact', visibility: 'world', source: 'fence' } as never, { source_id: 'default' }), trustAt('operator_curated'));
+    expect(Number.isSafeInteger(Number(loose.id))).toBe(true);
+    const place = async (rowNum: number) => {
+      try {
+        await engine.placeRelinkedFact('default', { action: 'link', factId: Number(loose.id), slug: SLUG, rowNum, context: 'placed' });
+        return { refused: false };
+      } catch (error) {
+        const e = error as { code?: string; message?: string };
+        expect({ code: e.code, index: /idx_facts_fence_key/.test(String(e.message)) })
+          .toEqual({ code: backend === 'rust' ? 'constraint_violation' : '23505', index: true });
+        return { refused: true, index: 'idx_facts_fence_key' };
+      }
+    };
+    const placed = { live: await place(1), expired: await place(4) };
+    const rows = await engine.listFenceRowTrust([1, 4].map(row_num => ({ source_id: 'default', slug: SLUG, row_num })));
+    const out = { stored: { live: second.live.ids.length, expired: second.expired.ids.length }, placed, rows };
+    expect(out).toEqual({ stored: { live: 0, expired: 0 }, placed: {
+      live: { refused: true, index: 'idx_facts_fence_key' }, expired: { refused: true, index: 'idx_facts_fence_key' },
+    }, rows: [
+      { source_id: 'default', slug: SLUG, row_num: 1, trust_tier: 'operator_curated', flagged: false, contested: null },
+    ] });
+    return out;
+  });
+
+  parityTest('listFenceRowTrust: a row number that is not an integer fails on every engine (the SQL int[] bind rejects it; the store refuses by name)', {
+    methods: ['listFenceRowTrust'],
+  }, async (engine, backend) => {
+    const keys = [{ source_id: 'default', slug: SLUG, row_num: 1 }, { source_id: 'default', slug: SLUG, row_num: 1.5 }];
+    let failure: unknown = null;
+    try {
+      await engine.listFenceRowTrust(keys);
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).not.toBeNull();
+    if (backend === 'rust') {
+      // The store refuses before the call: a typed refusal naming the member and the input it declines. The case ends on it.
+      const e = failure as { code?: string; message?: string };
+      expect({ code: e.code, names: /listFenceRowTrust \(a row number that is not an integer\)/.test(String(e.message)) })
+        .toEqual({ code: 'engine_capability_missing', names: true });
+      throw failure;
+    }
+    // Postgres and PGLite: the int[] cast of the bound key array rejects 1.5 (invalid_text_representation).
+    const e = failure as { code?: string; message?: string };
+    const out = { failed: true, sqlstate: e.code ?? null, invalidInteger: /invalid input syntax for type integer/.test(String(e.message)) };
+    expect(out).toEqual({ failed: true, sqlstate: '22P02', invalidInteger: true });
+    return out;
+  });
 });

@@ -429,6 +429,7 @@ export const RUST_ENGINE_MEMBERS = {
   getWorktreeBinding: 'persistence_journal',
   readIgnoredPrivacyLabelPages: 'pages',
   readLivePageFrontmatter: 'pages',
+  readEntityCardRows: 'pages',
   hasExtractedEvents: 'pages',
   insertDecideCalibration: 'eval_capture',
   insertDecideProposal: 'eval_capture',

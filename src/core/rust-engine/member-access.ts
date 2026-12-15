@@ -329,6 +329,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readAccessStoreConfig',
   'listRekeyLosers',
   'readSiblingGroupRows',
+  'readEntityCardRows',
   'readIdentitySiblingCandidates',
   'findExactSlug',
   'readRetirementHop',

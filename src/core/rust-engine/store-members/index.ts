@@ -55,6 +55,7 @@ import * as jobsAccessTokens from './jobs-access-tokens.ts';
 import * as c1Privacy from './c1-privacy.ts';
 import * as c1Count from './c1-count.ts';
 import * as c1FenceRowTrust from './c1-fence-row-trust.ts';
+import * as c1EntityCardRows from './c1-entity-card-rows.ts';
 import * as sweepReads from './sweep-reads.ts';
 import * as largePage from './large-page.ts';
 import * as oauthCodes from './oauth-codes.ts';
@@ -223,7 +224,7 @@ const BASE_STORE_MEMBERS = {
   softDeletePage: pages.softDeletePage, restorePage: pages.restorePage, listPages: pages.listPages, resolveSlugs: pages.resolveSlugs,
   // Planned families: a member is served once its family file exports it.
   ...pageOps, ...extraction, ...pageExtractionState, ...doctorDerived, ...doctorSearch, ...aliases, ...aliasFanoutReads, ...pageBody, ...facts, ...ontology, ...takes, ...contradictions, ...dream,
-  ...evalCapture, ...codeEdges, ...salience, ...stats, ...c1Count, ...c1FenceRowTrust, ...sweepReads, ...largePage, ...rawFiles, ...linkQueries, ...timelineQueries, ...keyword,
+  ...evalCapture, ...codeEdges, ...salience, ...stats, ...c1Count, ...c1FenceRowTrust, ...c1EntityCardRows, ...sweepReads, ...largePage, ...rawFiles, ...linkQueries, ...timelineQueries, ...keyword,
   ...wantedLinks,
   ...chunkQueries, ...vectors, ...embeddings, ...embeddingCatalog, ...embedStaleWork, ...embeddingInstall, ...evalHarnessReads, ...contentSetup, ...transactions, ...relations,
   // The field usage sample read of schema detect --fields (rust/docs/store/field-usage.md).
