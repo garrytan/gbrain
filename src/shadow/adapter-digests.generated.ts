@@ -319,7 +319,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/part7b-71b.ts", "46c11d3687d5ac5f7596449af49fdcdb4dbeb864e0f5b0c71653d3e21c7eb4b3"],
 
-  ["store-members/part7b-72.ts", "8570e5c9e4c07a008b2bde66e929e2e86b1fd8f11cbfda00e2bbb85836a10359"],
+  ["store-members/part7b-72.ts", "d07cb4f545fafee1f42a75b25c9bf3c774ff08551315147d48dde70dd7503507"],
 
   ["store-members/part7b-7375-f.ts", "46a69696c61ac389345eb99c3b56686b9dac435109e001c2d6f7b7657025f75b"],
 
@@ -375,7 +375,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/private-provenance.ts", "e3a0a7cbb83ae34b6d03bf6326b2cfe19dc9efe4a6fd2516c79ba4b247b4b7d6"],
 
-  ["store-members/projection-rebuild.ts", "8499ac7bd184a69cb5bd3bb92b7cf7b00293217cdff54c45d5c25ca1b1344004"],
+  ["store-members/projection-rebuild.ts", "4ebd2ca8668b435507bcccf6454f8d005a038ba1a46259d2b9382a7224cd7323"],
 
   ["store-members/purge-absent-stores.ts", "ea55c73bbaa74be44d9ede47e2e123fd4588d620b6520aeba90cf5bfbdec6ba8"],
 

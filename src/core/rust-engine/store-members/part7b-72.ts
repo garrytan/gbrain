@@ -122,6 +122,10 @@ export const readPageKind: Member<'readPageKind'> = async (brain, pageId) => {
   const state = await call('readPageKind', () => brain.readPageIndexingState(pageId)) as { page_kind: PageKind } | null;
   return state?.page_kind ?? null;
 };
+export const readPageIndexingState: Member<'readPageIndexingState'> = (brain, pageId) => {
+  checkPgIntegers('int4', pageId);
+  return call('readPageIndexingState', () => brain.readPageIndexingState(pageId)) as ReturnType<Member<'readPageIndexingState'>>;
+};
 export const readFactEntitySlugById: Member<'readFactEntitySlugById'> = (brain, id) => { checkPgIntegers('int8', id); return call('readFactEntitySlugById', () => brain.readFactEntitySlugById({ id })); };
 /** The store answers `{ withdrawals, latest_withdrawn_at, access_rules }`; the caller reads master's `{ n, at, rules }`. */
 export const readFactCacheWatermark: Member<'readFactCacheWatermark'> = async (brain, sourceId) => {

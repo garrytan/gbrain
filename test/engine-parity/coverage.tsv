@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1537/1717
+# covered: 1543/1717
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -250,7 +250,7 @@
 # mention_pass: 0/1
 # belief_purge: 2/2
 # connect_gate: 0/2
-# projection_rebuild: 2/16
+# projection_rebuild: 6/16
 # facts_cycle_sites: 0/1
 # cli_reads_ops: 6/6
 # link_reads: 2/2
@@ -258,7 +258,7 @@
 # trust: 7/11
 # minion_queue: 0/2
 # belief_ledger: 0/6
-# persistence_journal: 33/45
+# persistence_journal: 34/45
 # facts_recall: 2/2
 # facts_trust: 3/7
 # purge_plan: 1/3
@@ -267,7 +267,7 @@
 # trust_proposals: 2/3
 # remote_links: 0/5
 # page_visibility: 1/2
-# write_guards: 1/3
+# write_guards: 2/3
 # access_members: 1/1
 # cli_reads_import: 11/11
 # lifecycle: 9/9
@@ -698,7 +698,7 @@ readDreamJobStatus	dream_config_direct	yes	2	no	yes	yes	serves
 ensureDreamMapConfigRow	dream_config_direct	yes	1	no	yes	yes	serves
 lockDreamMapConfigRow	dream_config_direct	yes	1	no	yes	yes	serves
 writeDreamMapConfigRow	dream_config_direct	yes	1	no	yes	yes	serves
-readChunkInputHashes	chunk_input_hashes	yes	1	no	yes	yes	serves
+readChunkInputHashes	chunk_input_hashes	yes	2	no	yes	yes	serves
 clearChunkEmbeddingsByIds	chunk_input_hashes	yes	1	no	yes	yes	serves
 writeChunkInputHashes	chunk_input_hashes	yes	1	no	yes	yes	serves
 listDreamAtomPages	dream_cycle_reads	yes	1	no	yes	yes	serves
@@ -1260,17 +1260,17 @@ bumpSourcePurgeEpoch	belief_purge	yes	1	no	yes	yes	refuses:pages
 hasBeliefEvents	belief_purge	yes	1	no	yes	yes	serves
 hasPersistenceTable	connect_gate	no	0	no	-	-	-
 listManagedRootBindings	connect_gate	no	0	no	-	-	-
-readChunkKeepState	projection_rebuild	no	0	no	-	-	-
-clearUnkeptChunkVectors	projection_rebuild	no	0	no	-	-	-
-setProjectionChunkerVersion	projection_rebuild	no	0	no	-	-	-
+readChunkKeepState	projection_rebuild	yes	3	no	yes	yes	serves
+clearUnkeptChunkVectors	projection_rebuild	yes	4	no	yes	yes	serves
+setProjectionChunkerVersion	projection_rebuild	yes	4	no	yes	yes	serves
 hasDrainableProjectionJob	projection_rebuild	no	0	no	-	-	-
 listPendingSegmentedProjections	projection_rebuild	yes	1	no	yes	yes	serves
-selectProjectionWindowJobs	projection_rebuild	yes	1	no	yes	yes	serves
+selectProjectionWindowJobs	projection_rebuild	yes	2	no	yes	yes	serves
 readChunkRowsFingerprint	projection_rebuild	no	0	no	-	-	-
 deleteUnkeptChunks	projection_rebuild	no	0	no	-	-	-
 listStaleChunkVectors	projection_rebuild	no	0	no	-	-	-
 clearChunkVectors	projection_rebuild	no	0	no	-	-	-
-countPendingTextChunks	projection_rebuild	no	0	no	-	-	-
+countPendingTextChunks	projection_rebuild	yes	2	no	yes	yes	serves
 readProjectionHead	projection_rebuild	no	0	no	-	-	-
 isDeferredReplacementHeld	projection_rebuild	no	0	no	-	-	-
 renewDeferredReplacementClaim	projection_rebuild	no	0	no	-	-	-
@@ -1345,7 +1345,7 @@ findTopologyChanges	persistence_journal	yes	3	no	yes	yes	serves
 renewWriteClaim	persistence_journal	yes	1	no	yes	yes	serves
 releaseUnpublishedClaim	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
 readCapacityForecastInputs	persistence_journal	yes	2	no	yes	yes	serves
-deleteProjectionJob	persistence_journal	no	0	no	-	-	-
+deleteProjectionJob	persistence_journal	yes	2	no	yes	yes	serves
 readRequestEffects	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
 renewEffectClaim	persistence_journal	no	0	no	-	-	-
 completeEffectRow	persistence_journal	yes	1	no	yes	yes	serves
@@ -1420,7 +1420,7 @@ readWriteVisibilityProbe	page_visibility	yes	1	no	yes	yes	serves
 readWriterSlugFence	page_visibility	no	0	no	-	-	-
 readPageOrigin	write_guards	no	0	no	-	-	-
 sealImportedPage	write_guards	yes	1	no	yes	yes	serves
-readPageIndexingState	write_guards	no	0	no	-	-	-
+readPageIndexingState	write_guards	yes	4	no	yes	yes	serves
 readLinkedMember	access_members	yes	1	no	yes	yes	serves
 listSourceRecords	cli_reads_import	yes	9	no	yes	yes	serves
 readGuestSourceRow	cli_reads_import	yes	1	no	yes	yes	serves
@@ -1442,21 +1442,21 @@ transaction	lifecycle	yes	123	no	yes	yes	serves
 transactionDirect	lifecycle	yes	3	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	144	yes	yes	yes	serves
+getPage	pages	yes	147	yes	yes	yes	serves
 readPageSnapshot	pages	yes	43	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	605	yes	yes	yes	serves
+putPage	pages	yes	612	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	26	yes	yes	yes	serves
 deletePages	pages	yes	4	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	157	yes	yes	yes	serves
+softDeletePage	pages	yes	158	yes	yes	yes	serves
 softDeletePages	pages	yes	8	yes	yes	yes	serves
 restorePage	pages	yes	12	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	7	no	yes	yes	serves
-listPages	pages	yes	19	yes	yes	yes	serves
+listPages	pages	yes	20	yes	yes	yes	serves
 findPages	pages	yes	2	no	yes	yes	serves
 listKnownNames	pages	yes	1	no	yes	yes	refuses:raw_sql
 countPagesBy	pages	yes	2	no	yes	yes	serves
@@ -1509,8 +1509,8 @@ generatedPagesIn	search_reads	yes	2	no	yes	yes	serves
 livePageIdsAt	search_reads	yes	2	no	yes	yes	serves
 pagesLinkingTo	search_reads	yes	2	no	yes	yes	serves
 upsertChunks	chunks	yes	36	yes	yes	yes	serves
-sealChunks	chunks	yes	73	no	yes	yes	serves
-getChunks	chunks	yes	49	yes	yes	yes	serves
+sealChunks	chunks	yes	76	no	yes	yes	serves
+getChunks	chunks	yes	53	yes	yes	yes	serves
 getChunkPage	chunks	yes	10	no	yes	yes	serves
 getChunkWindows	chunks	yes	10	no	yes	yes	serves
 countStaleChunks	chunks	yes	7	no	yes	yes	serves
@@ -1554,7 +1554,7 @@ readPageExtractionReceipt	extraction	yes	4	no	yes	yes	serves
 clearPageExtractionState	extraction	yes	2	no	yes	yes	serves
 writePageExtractionReceipt	extraction	yes	3	no	yes	yes	serves
 readExtractReceiptSlot	extraction	yes	1	no	yes	yes	serves
-readExtractReceiptSeal	extraction	yes	1	no	yes	yes	serves
+readExtractReceiptSeal	extraction	yes	2	no	yes	yes	serves
 upsertExtractRollupDay	extraction	yes	2	no	yes	yes	serves
 addLink	links	yes	55	yes	yes	yes	serves
 addLinksBatch	links	yes	9	yes	yes	yes	serves
