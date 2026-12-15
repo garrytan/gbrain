@@ -1288,7 +1288,7 @@ readLinkContextOriginPages	link_reads	yes	1	no	yes	yes	serves
 getLatestCalibrationProfile	calibration_profiles	yes	3	no	yes	yes	refuses:pages
 insertCalibrationProfile	calibration_profiles	yes	3	no	yes	yes	refuses:pages
 purgeCalibrationProfilesByWave	calibration_profiles	yes	1	no	yes	yes	refuses:pages
-insertFactWithdrawal	trust	yes	14	no	yes	yes	serves
+insertFactWithdrawal	trust	yes	16	no	yes	yes	serves
 isFactPurged	trust	yes	1	no	yes	yes	serves
 readSourcePurgeFlags	trust	yes	2	no	yes	yes	serves
 listPurgedTakeRows	trust	no	0	no	-	-	-
@@ -1747,8 +1747,8 @@ getConfigValues	config	yes	3	no	yes	yes	serves
 readStoredConfigValue	config	no	0	no	-	-	-
 listSegmentedPages	withdrawal_pages	no	0	no	-	-	-
 invalidateWithdrawnPages	withdrawal_pages	no	0	no	-	-	-
-hasWithdrawnFenceClaim	withdrawal_fence	yes	1	no	yes	yes	serves
-listFactWithdrawalDates	withdrawal_fence	yes	1	no	yes	yes	serves
+hasWithdrawnFenceClaim	withdrawal_fence	yes	2	no	yes	yes	serves
+listFactWithdrawalDates	withdrawal_fence	yes	2	no	yes	yes	serves
 readPageTrustForFenceAppend	fence_append_trust	yes	2	no	yes	yes	serves
 restorePageTrust	fence_append_trust	yes	2	no	yes	yes	serves
 readSourceIdAndPath	source_add	yes	26	no	yes	yes	serves
