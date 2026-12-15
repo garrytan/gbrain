@@ -1,0 +1,1 @@
+    const resolveTakes = () => fenceResolved.length ? tx.writeFenceTakeResolutions(id, resolutions) : Promise.resolve();

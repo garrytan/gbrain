@@ -1,4 +1,12 @@
-# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record and steps 10a to 10g', 10c, 10e, 10h/10i, 10j; 10k research)
+# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record and steps 10a to 10g', 10c, 10e, 10h/10i, 10j, 10l; 10k in progress)
+
+10l update (ruling -74 H): `vorflux/c1-journal` is now at `4b279d122f` (tree d70f1ab9d6), one FF commit on 882832852e,
+no force. canonical-projections.ts:791 now calls `tx.writeFenceTakeResolutions`, byte-equal to trunk 31dafce26a:756, so
+on Rust a page whose takes fence carries resolution cells stores each row's grade through the typed write. Raw baseline
+for that file 8 -> 7. New case in test/engine-parity/c1-timeline-forget-source-reads.test.ts: red 14 pass / 3 fail
+(all 3 arms), green 17 / 0; mutants m791a (`Promise.resolve()`) and m791b (`writeFenceTakeResolutions(id, '[]')`) KILLED
+on 3 arms (`evidence/s10l/`). Gate in "Gate" (10l). 10k (k1-k4, -74 A) is next; k1 is committed locally, not pushed.
+Stops: unchanged.
 
 -74 update (research only, no journal code): -73 ACCEPTED 882832852e. Steps renumbered: 10k = CLI forget (DECISION -74
 first), 10l = canonical-projections.ts:794 resolveTakes -> tx.writeFenceTakeResolutions (trunk :756). Today CLI
@@ -134,6 +142,7 @@ resolutions below at combine time, and build the held-read pair only if the lead
 | 7cda7f327f | -72: A + :694 typed reads (readSourceWriteRow x2, hasFenceAbsentHold, matchTakeRows); Rust keep-edit stop pinned | accepted -72 |
 | 9fa17d0198 | -72: take-match pin expects the collision pre-check through matchTakeRows, test only | accepted -72 |
 | 882832852e | 10j: canonical-projections.ts:785 grade clear through clearChangedTakeResolutions (trunk :750); graded take claim-edit test | accepted -73 |
+| 4b279d122f | 10l: canonical-projections.ts:791 fence grades through tx.writeFenceTakeResolutions (trunk :756); resolved fence create test | reported (CHECKPOINT 10l) |
 
 ## Gate
 
@@ -191,6 +200,11 @@ guards 624 / 0, every check rc 0, overall rc=0, "receipt: clean", tree start = e
 known failures (diff against g72 empty); related list (20 files: related-s72 plus take-resolution-survives-publish and
 engine-parity/take-resolution-writes-direct, `evidence/runners/related-s73.txt`) 315 pass / 0 fail; adapter digest
 0bb0a13aa548 unchanged.
+10l (one gate on the head 4b279d122f): the same 217 files, 3116 pass / 0 fail / 10 skip / 1 todo, NONZERO [], guards
+624 / 0, every check rc 0, verify 111 pass / 0 fail / 1 skip (self-skip), overall rc=0, "receipt: clean", tree start =
+end = d70f1ab9d6 = commit tree of 4b279d122f (`evidence/g10l/`); jsonb-pattern and jsonb-params rc 0; targeted 93
+files, 1653 pass / 5 fail, the same 5 known failures (diff against g72 empty); related list (28 files,
+`evidence/runners/related-s10l.txt`) 936 pass / 0 fail; adapter digest 0bb0a13aa548 unchanged (no member file touched).
 Known flake, not one of the 5 known failures: test/managed-sync-drain.test.ts "a
 transaction open elsewhere in the cluster, holding back the cluster xmin, does not keep the drain from folding its stamp
 into the last import". Cause guess: the cluster xmin depends on timing when other connections run at the same time in the
