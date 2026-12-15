@@ -21,9 +21,7 @@
  * report shows what the probe takes.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
 import type { ConfigReader } from '../config-snapshot.ts';
-import { configPath } from '../config.ts';
 import { parsePricingOverrides } from '../budget/budget-tracker.ts';
 import { isAllowedPricingOverrideKey, type PricingOverrides } from '../budget/reservation-cost.ts';
 import {
@@ -111,7 +109,7 @@ export async function readCrossModalSlotConfigFrom(
 
 export type CrossModalPricingOverridesResult =
   | { status: 'loaded'; overrides: PricingOverrides }
-  | { status: 'absent' }
+  | { status: 'absent'; noBrain?: true }
   | { status: 'unreadable'; reason: string };
 
 function isFiniteNonNegRate(n: unknown): n is number {
@@ -121,16 +119,6 @@ function isFiniteNonNegRate(n: unknown): n is number {
 function summarizePricingReadError(err: unknown): string {
   const msg = (err instanceof Error ? err.message : String(err)).replace(/:\/\/[^/\s@]+@/g, '://***@');
   return msg.replace(/\s+/g, ' ').trim().slice(0, 180) || 'unknown read error';
-}
-
-function isConfigFileUnreadable(cfgPath: string): boolean {
-  if (!existsSync(cfgPath)) return false;
-  try {
-    const parsed = JSON.parse(readFileSync(cfgPath, 'utf-8'));
-    return typeof parsed !== 'object' || parsed === null || Array.isArray(parsed);
-  } catch {
-    return true;
-  }
 }
 
 export function parseCrossModalPricingOverridesStrict(raw: string | null | undefined): CrossModalPricingOverridesResult {
@@ -179,7 +167,7 @@ export async function readCrossModalPricingOverrides(engine: ConfigReader): Prom
 
 export async function readCrossModalPricingOverridesFrom(
   connect: () => Promise<ConfigReader & { disconnect(): Promise<void> }>,
-  cfgPath: string = configPath(),
+  isConfigUnreadable?: () => boolean,
 ): Promise<CrossModalPricingOverridesResult> {
   let engine: ConfigReader & { disconnect(): Promise<void> };
   try {
@@ -190,9 +178,9 @@ export async function readCrossModalPricingOverridesFrom(
       : undefined;
     if (code === 'requires_local_engine') return { status: 'absent' };
     if (code === 'no_brain') {
-      return isConfigFileUnreadable(cfgPath)
+      return isConfigUnreadable?.()
         ? { status: 'unreadable', reason: 'brain config file could not be read or parsed' }
-        : { status: 'absent' };
+        : { status: 'absent', noBrain: true };
     }
     return { status: 'unreadable', reason: summarizePricingReadError(err) };
   }

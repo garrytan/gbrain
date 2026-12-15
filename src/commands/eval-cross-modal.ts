@@ -21,7 +21,7 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import { createHash } from 'crypto';
 
-import { gbrainPath, loadConfig } from '../core/config.ts';
+import { configPath, gbrainPath, loadConfig } from '../core/config.ts';
 import { configureGateway, discoverBeforeOpenAICall, getChatFallbackChain, getChatModel, isAvailable } from '../core/ai/gateway.ts';
 import { getGatewayModelSource } from '../core/ai/gateway-model-sources.ts';
 import { latestOpenAIFrontierAstra } from '../core/ai/openai-latest.ts';
@@ -460,6 +460,7 @@ export interface RunCrossModalOpts {
   runEval?: typeof runEval;
   pricingOverrides?: PricingOverrides;
   pricingOverridesLoader?: () => Promise<PricingOverrides | CrossModalPricingOverridesResult | undefined>;
+  configPath?: string;
   /**
    * #5872: the caller already configured the gateway from its brain (the
    * nightly probe inside the autopilot daemon). Skip configureGatewayForCli(),
@@ -497,13 +498,29 @@ function isOverridesResult(value: unknown): value is CrossModalPricingOverridesR
   return s === 'loaded' || s === 'absent' || s === 'unreadable';
 }
 
+function isConfigFileUnreadable(cfgPath: string): boolean {
+  if (!existsSync(cfgPath)) return false;
+  try {
+    const parsed = JSON.parse(readFileSync(cfgPath, 'utf-8'));
+    return typeof parsed !== 'object' || parsed === null || Array.isArray(parsed);
+  } catch {
+    return true;
+  }
+}
+
 async function resolvePricingOverrides(opts: RunCrossModalOpts): Promise<CrossModalPricingOverridesResult> {
   if (opts.pricingOverrides !== undefined) return { status: 'loaded', overrides: opts.pricingOverrides };
   if (!opts.pricingOverridesLoader) return { status: 'absent' };
   try {
     const res = await opts.pricingOverridesLoader();
     if (res === undefined) return { status: 'absent' };
-    return isOverridesResult(res) ? res : { status: 'loaded', overrides: res };
+    if (isOverridesResult(res)) {
+      if (res.status === 'absent' && res.noBrain && isConfigFileUnreadable(opts.configPath ?? configPath())) {
+        return { status: 'unreadable', reason: 'brain config file could not be read or parsed' };
+      }
+      return res;
+    }
+    return { status: 'loaded', overrides: res };
   } catch (err) {
     const msg = (err instanceof Error ? err.message : String(err)).replace(/:\/\/[^/\s@]+@/g, '://***@');
     return { status: 'unreadable', reason: msg.replace(/\s+/g, ' ').trim().slice(0, 180) || 'unknown read error' };

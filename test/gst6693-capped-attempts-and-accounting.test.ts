@@ -802,6 +802,7 @@ describe('GST-6693 Surface A1 — cross-modal pricing.overrides absence vs unrea
         maxUsd: string,
         loader: () => Promise<any>,
         extraFlags: string[] = [],
+        cfgPath: string = missingCfgPath,
       ) => {
         setFakeFetch([
           openaiCompatOk(VALID_CM_JSON, 100, 50, 'llama3'),
@@ -820,7 +821,7 @@ describe('GST-6693 Surface A1 — cross-modal pricing.overrides absence vs unrea
             '--dimensions', 'CORRECTNESS,DIRECTNESS',
             '--slot-a-model', slots[0], '--slot-b-model', slots[1], '--slot-c-model', slots[2],
             ...extraFlags,
-          ], { useConfiguredGateway: true, pricingOverridesLoader: loader });
+          ], { useConfiguredGateway: true, pricingOverridesLoader: loader, configPath: cfgPath });
           return { exit, dispatches: fetchLog.length, stderr };
         } finally {
           (process.stderr as any).write = origErr;
@@ -834,7 +835,7 @@ describe('GST-6693 Surface A1 — cross-modal pricing.overrides absence vs unrea
       const lockedLocal = await runWithLoader('locked-local', localSlots, '0', () =>
         (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => {
           throw new Error('PGLite database locked by live serve');
-        }, missingCfgPath),
+        }),
       );
       expect(lockedLocal.exit).toBe(1);
       expect(lockedLocal.dispatches).toBe(0);
@@ -845,7 +846,7 @@ describe('GST-6693 Surface A1 — cross-modal pricing.overrides absence vs unrea
         (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => ({
           async getConfig() { throw new Error('connection terminated unexpectedly'); },
           async disconnect() {},
-        }), missingCfgPath),
+        })),
       );
       expect(dbReadFail.exit).toBe(1);
       expect(dbReadFail.dispatches).toBe(0);
@@ -855,7 +856,7 @@ describe('GST-6693 Surface A1 — cross-modal pricing.overrides absence vs unrea
         (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => ({
           async getConfig() { return '{corrupt-json'; },
           async disconnect() {},
-        }), missingCfgPath),
+        })),
       );
       expect(corruptJson.exit).toBe(1);
       expect(corruptJson.dispatches).toBe(0);
@@ -864,7 +865,7 @@ describe('GST-6693 Surface A1 — cross-modal pricing.overrides absence vs unrea
         (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => ({
           async getConfig() { return JSON.stringify({ 'anthropic:claude-haiku-5-5': { input: '500', output: 500 } }); },
           async disconnect() {},
-        }), missingCfgPath),
+        })),
       );
       expect(badEntry.exit).toBe(1);
       expect(badEntry.dispatches).toBe(0);
@@ -873,30 +874,32 @@ describe('GST-6693 Surface A1 — cross-modal pricing.overrides absence vs unrea
       const corruptCfg = await runWithLoader('corrupt-cfg', localSlots, '0', () =>
         (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => {
           throw Object.assign(new Error('No brain configured'), { name: 'OperationError', code: 'no_brain' });
-        }, corruptCfgPath),
+        }),
+        [],
+        corruptCfgPath,
       );
       expect(corruptCfg.exit).toBe(1);
       expect(corruptCfg.dispatches).toBe(0);
 
       // 4. CONTROLS: confirmed absence (no_brain with missing or skills-only config, requires_local_engine thin client, null/empty/{} DB key) preserves local $0 & canonical pricing
-      for (const [label, loader] of [
+      for (const [label, loader, cfg] of [
         ['no-brain-missing', () => (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => {
           throw Object.assign(new Error('No brain configured'), { name: 'OperationError', code: 'no_brain' });
-        }, missingCfgPath)],
+        }), missingCfgPath],
         ['no-brain-skills-only', () => (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => {
           throw Object.assign(new Error('No brain configured'), { name: 'OperationError', code: 'no_brain' });
-        }, validNonBrainCfgPath)],
+        }), validNonBrainCfgPath],
         ['thin-client', () => (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => {
           throw Object.assign(new Error('thin client'), { name: 'OperationError', code: 'requires_local_engine' });
-        }, missingCfgPath)],
+        }), missingCfgPath],
         ['db-null', () => (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => ({
           async getConfig() { return null; }, async disconnect() {},
-        }), missingCfgPath)],
+        })), missingCfgPath],
         ['db-empty-obj', () => (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => ({
           async getConfig() { return '{}'; }, async disconnect() {},
-        }), missingCfgPath)],
+        })), missingCfgPath],
       ] as const) {
-        const res = await runWithLoader(label, localSlots, '0', loader);
+        const res = await runWithLoader(label, localSlots, '0', loader, [], cfg);
         expect(res.exit, label).toBe(0);
         expect(res.dispatches, label).toBe(3);
       }
@@ -906,7 +909,7 @@ describe('GST-6693 Surface A1 — cross-modal pricing.overrides absence vs unrea
         (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => ({
           async getConfig() { return JSON.stringify({ 'ollama:llama3': { input: 2, output: 6, source: 'https://example.invalid' } }); },
           async disconnect() {},
-        }), missingCfgPath),
+        })),
       );
       expect(highLocal.exit).toBe(1);
       expect(highLocal.dispatches).toBe(0);
@@ -916,7 +919,7 @@ describe('GST-6693 Surface A1 — cross-modal pricing.overrides absence vs unrea
         (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => ({
           async getConfig() { return JSON.stringify({ 'anthropic:claude-haiku-5-5': { input: 500, output: 500 } }); },
           async disconnect() {},
-        }), missingCfgPath),
+        })),
       );
       expect(highHaiku.exit).toBe(1);
       expect(highHaiku.dispatches).toBe(0);
@@ -926,7 +929,7 @@ describe('GST-6693 Surface A1 — cross-modal pricing.overrides absence vs unrea
       const yesUnreadable = await runWithLoader('yes-unreadable', localSlots, '0', () =>
         (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => {
           throw new Error('PGLite database locked by live serve');
-        }, missingCfgPath),
+        }),
         ['--yes'],
       );
       expect(yesUnreadable.exit).toBe(0);
@@ -937,7 +940,7 @@ describe('GST-6693 Surface A1 — cross-modal pricing.overrides absence vs unrea
       const noBrainUnpriced = await runWithLoader('no-brain-unpriced', ['openai:gpt-unpriced-2099', 'ollama:llama3', 'ollama:llama3'], '10', () =>
         (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => {
           throw Object.assign(new Error('No brain configured'), { name: 'OperationError', code: 'no_brain' });
-        }, missingCfgPath),
+        }),
       );
       expect(noBrainUnpriced.exit).toBe(1);
       expect(noBrainUnpriced.dispatches).toBe(0);
@@ -963,9 +966,10 @@ describe('GST-6693 Surface A1 — cross-modal pricing.overrides absence vs unrea
           '--slot-a-model', 'ollama:llama3', '--slot-b-model', 'ollama:llama3', '--slot-c-model', 'ollama:llama3',
         ], {
           useConfiguredGateway: true,
+          configPath: missingCfgPath,
           pricingOverridesLoader: () => (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => {
             throw new Error('PGLite database locked by live serve');
-          }, missingCfgPath),
+          }),
         });
       } finally {
         (process.stderr as any).write = origErr2;
