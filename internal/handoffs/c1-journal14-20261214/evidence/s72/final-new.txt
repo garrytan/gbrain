@@ -1,0 +1,31 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-timeline-forget-source-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) negative control pglite: a raw read whose direct caller is a persistence module shows in sent [90.27ms]
+(pass) negative control postgres: a raw read whose direct caller is a persistence module shows in sent [63.62ms]
+(pass) timeline entry pglite: a connector-kind source stores the materialized marker and a plain source does not [681.61ms]
+[persistence] phase=preparation reason=take_row_collision message="Fence stored_row_collision: in the takes fence (body), row 2. Row number(s) 2 of the takes fence are already used by a different stored take that is not in the fence. Renumber the new row, or add the stored take back to the fence." request_id=7f5aab6b-41aa-4b14-bc5a-1e6fb241423c operation=put_page source=default slug=projects/example principal=local_cli elapsed_ms=77; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) takes fence edit pglite: a fence row colliding with a stored take refuses and an edit without one passes [338.59ms]
+(pass) forget pglite: an unknown id is not_found and an archived source is refused as inactive [98.84ms]
+(pass) timeline entry postgres: a connector-kind source stores the materialized marker and a plain source does not [428.42ms]
+[persistence] phase=preparation reason=take_row_collision message="Fence stored_row_collision: in the takes fence (body), row 2. Row number(s) 2 of the takes fence are already used by a different stored take that is not in the fence. Renumber the new row, or add the stored take back to the fence." request_id=3b6a01af-915e-453b-a6c5-6933b3891441 operation=put_page source=default slug=projects/example principal=local_cli elapsed_ms=24; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) takes fence edit postgres: a fence row colliding with a stored take refuses and an edit without one passes [182.70ms]
+(pass) forget postgres: an unknown id is not_found and an archived source is refused as inactive [66.44ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) timeline entry rust: a connector-kind source stores the materialized marker and a plain source does not [225.10ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=take_row_collision message="Fence stored_row_collision: in the takes fence (body), row 2. Row number(s) 2 of the takes fence are already used by a different stored take that is not in the fence. Renumber the new row, or add the stored take back to the fence." request_id=671299ef-5d85-4a1c-80b3-b6f2eea75e21 operation=put_page source=default slug=projects/example principal=local_cli elapsed_ms=21; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support createVersion (option preimage) yet (it needs the page_versions capability), so nothing ran." request_id=f68fa348-d0e4-4310-9f79-172f10a53b41 operation=put_page source=default slug=projects/example principal=local_cli elapsed_ms=13; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) takes fence edit rust: a fence row colliding with a stored take refuses and an edit without one stops at its named stop [105.59ms]
+(pass) forget rust: an unknown id is not_found and an archived source is refused as inactive [73.32ms]
+[pglite arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 11 pass
+ 0 fail
+ 17 expect() calls
+Ran 11 tests across 1 file. [6.75s]

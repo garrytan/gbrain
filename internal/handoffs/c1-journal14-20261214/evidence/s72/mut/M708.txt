@@ -1,0 +1,247 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-timeline-forget-source-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) negative control pglite: a raw read whose direct caller is a persistence module shows in sent [92.36ms]
+(pass) negative control postgres: a raw read whose direct caller is a persistence module shows in sent [63.43ms]
+128 |         timeline[sourceId] = { first, again, stored: stored?.replace(/v1 [0-9a-f]+ -->/, 'v1 HASH -->') ?? null };
+129 |       }
+130 |       return timeline;
+131 |     });
+132 |     const bullet = '- **2026-01-02** | manual — Signed the widget-co renewal';
+133 |     expect(out).toEqual({ sent: [], unparsedPrior: 0, value: {
+                      ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "sent": [],
++   "sent": [
++     
++ "SELECT k.row_num FROM takes k
++     JOIN jsonb_to_recordset($2::text::jsonb) AS n(row_num integer,claim text,kind text,holder text) ON n.row_num=k.row_num
++     WHERE k.page_id=$1 AND (k.claim,k.kind,k.holder) IS DISTINCT FROM (n.claim,n.kind,n.holder) ORDER BY k.row_num LIMIT $3"
++ ,
++     
++ "SELECT k.row_num FROM takes k
++     JOIN jsonb_to_recordset($2::text::jsonb) AS n(row_num integer,claim text,kind text,holder text) ON n.row_num=k.row_num
++     WHERE k.page_id=$1 AND (k.claim,k.kind,k.holder) IS DISTINCT FROM (n.claim,n.kind,n.holder) ORDER BY k.row_num LIMIT $3"
++ ,
++   ],
+    "unparsedPrior": 0,
+    "value": {
+      "conn-src": {
+        "again": {
+          "ok": {
+            "reason": "duplicate",
+            "status": "skipped",
+          },
+        },
+        "first": {
+          "ok": {
+            "reason": null,
+            "status": "ok",
+          },
+        },
+        "stored": 
+  "## Timeline
+  
+  <!-- gbrain:materialized v1 HASH -->
+  - **2026-01-02** | manual — Signed the widget-co renewal"
+  ,
+      },
+      "plain-src": {
+        "again": {
+          "ok": {
+            "reason": "duplicate",
+            "status": "skipped",
+          },
+        },
+        "first": {
+          "ok": {
+            "reason": null,
+            "status": "ok",
+          },
+        },
+        "stored": 
+  "## Timeline
+  
+  - **2026-01-02** | manual — Signed the widget-co renewal"
+  ,
+      },
+    },
+  }
+
+- Expected  - 1
++ Received  + 12
+
+      at <anonymous> (/var/tmp/j14/wt-mut/test/engine-parity/c1-timeline-forget-source-reads.test.ts:133:17)
+(fail) timeline entry pglite: a connector-kind source stores the materialized marker and a plain source does not [712.17ms]
+[persistence] phase=preparation reason=take_row_collision message="Fence stored_row_collision: in the takes fence (body), row 2. Row number(s) 2 of the takes fence are already used by a different stored take that is not in the fence. Renumber the new row, or add the stored take back to the fence." request_id=709ba73c-eaed-49b7-8d4a-78330ba88b2f operation=put_page source=default slug=projects/example principal=local_cli elapsed_ms=73; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+161 |       afterCollide: { takes: stored, body: 'Draft.' },
+162 |       // Named stop (Rust): the keep edit versions the prior page with createVersion's preimage option, which journal's
+163 |       // Rust member does not take (carry's store-members/versions.ts does); nothing is written.
+164 |       ...backend === 'rust' ? { keep: { stop: KEEP_STOP }, afterKeep: { takes: stored, body: 'Draft.' } }
+165 |         : { keep: { ok: { status: 'created_or_updated', reason: null } }, afterKeep: { takes: stored, body: 'Kept.' } } });
+166 |     expect(out.sent).toEqual([]);
+                           ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   
++ "SELECT k.row_num FROM takes k
++     JOIN jsonb_to_recordset($2::text::jsonb) AS n(row_num integer,claim text,kind text,holder text) ON n.row_num=k.row_num
++     WHERE k.page_id=$1 AND (k.claim,k.kind,k.holder) IS DISTINCT FROM (n.claim,n.kind,n.holder) ORDER BY k.row_num LIMIT $3"
++ ,
++   
++ "SELECT k.row_num FROM takes k
++     JOIN jsonb_to_recordset($2::text::jsonb) AS n(row_num integer,claim text,kind text,holder text) ON n.row_num=k.row_num
++     WHERE k.page_id=$1 AND (k.claim,k.kind,k.holder) IS DISTINCT FROM (n.claim,n.kind,n.holder) ORDER BY k.row_num LIMIT $3"
++ ,
++ ]
+
+- Expected  - 1
++ Received  + 12
+
+      at <anonymous> (/var/tmp/j14/wt-mut/test/engine-parity/c1-timeline-forget-source-reads.test.ts:166:22)
+(fail) takes fence edit pglite: a fence row colliding with a stored take refuses and an edit without one passes [324.65ms]
+(pass) forget pglite: an unknown id is not_found and an archived source is refused as inactive [99.44ms]
+128 |         timeline[sourceId] = { first, again, stored: stored?.replace(/v1 [0-9a-f]+ -->/, 'v1 HASH -->') ?? null };
+129 |       }
+130 |       return timeline;
+131 |     });
+132 |     const bullet = '- **2026-01-02** | manual — Signed the widget-co renewal';
+133 |     expect(out).toEqual({ sent: [], unparsedPrior: 0, value: {
+                      ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "sent": [],
++   "sent": [
++     
++ "SELECT k.row_num FROM takes k
++     JOIN jsonb_to_recordset($2::text::jsonb) AS n(row_num integer,claim text,kind text,holder text) ON n.row_num=k.row_num
++     WHERE k.page_id=$1 AND (k.claim,k.kind,k.holder) IS DISTINCT FROM (n.claim,n.kind,n.holder) ORDER BY k.row_num LIMIT $3"
++ ,
++     
++ "SELECT k.row_num FROM takes k
++     JOIN jsonb_to_recordset($2::text::jsonb) AS n(row_num integer,claim text,kind text,holder text) ON n.row_num=k.row_num
++     WHERE k.page_id=$1 AND (k.claim,k.kind,k.holder) IS DISTINCT FROM (n.claim,n.kind,n.holder) ORDER BY k.row_num LIMIT $3"
++ ,
++   ],
+    "unparsedPrior": 0,
+    "value": {
+      "conn-src": {
+        "again": {
+          "ok": {
+            "reason": "duplicate",
+            "status": "skipped",
+          },
+        },
+        "first": {
+          "ok": {
+            "reason": null,
+            "status": "ok",
+          },
+        },
+        "stored": 
+  "## Timeline
+  
+  <!-- gbrain:materialized v1 HASH -->
+  - **2026-01-02** | manual — Signed the widget-co renewal"
+  ,
+      },
+      "plain-src": {
+        "again": {
+          "ok": {
+            "reason": "duplicate",
+            "status": "skipped",
+          },
+        },
+        "first": {
+          "ok": {
+            "reason": null,
+            "status": "ok",
+          },
+        },
+        "stored": 
+  "## Timeline
+  
+  - **2026-01-02** | manual — Signed the widget-co renewal"
+  ,
+      },
+    },
+  }
+
+- Expected  - 1
++ Received  + 12
+
+      at <anonymous> (/var/tmp/j14/wt-mut/test/engine-parity/c1-timeline-forget-source-reads.test.ts:133:17)
+(fail) timeline entry postgres: a connector-kind source stores the materialized marker and a plain source does not [454.77ms]
+[persistence] phase=preparation reason=take_row_collision message="Fence stored_row_collision: in the takes fence (body), row 2. Row number(s) 2 of the takes fence are already used by a different stored take that is not in the fence. Renumber the new row, or add the stored take back to the fence." request_id=641d0d18-0fd5-44d8-91fb-aa9821783f62 operation=put_page source=default slug=projects/example principal=local_cli elapsed_ms=40; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+161 |       afterCollide: { takes: stored, body: 'Draft.' },
+162 |       // Named stop (Rust): the keep edit versions the prior page with createVersion's preimage option, which journal's
+163 |       // Rust member does not take (carry's store-members/versions.ts does); nothing is written.
+164 |       ...backend === 'rust' ? { keep: { stop: KEEP_STOP }, afterKeep: { takes: stored, body: 'Draft.' } }
+165 |         : { keep: { ok: { status: 'created_or_updated', reason: null } }, afterKeep: { takes: stored, body: 'Kept.' } } });
+166 |     expect(out.sent).toEqual([]);
+                           ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   
++ "SELECT k.row_num FROM takes k
++     JOIN jsonb_to_recordset($2::text::jsonb) AS n(row_num integer,claim text,kind text,holder text) ON n.row_num=k.row_num
++     WHERE k.page_id=$1 AND (k.claim,k.kind,k.holder) IS DISTINCT FROM (n.claim,n.kind,n.holder) ORDER BY k.row_num LIMIT $3"
++ ,
++   
++ "SELECT k.row_num FROM takes k
++     JOIN jsonb_to_recordset($2::text::jsonb) AS n(row_num integer,claim text,kind text,holder text) ON n.row_num=k.row_num
++     WHERE k.page_id=$1 AND (k.claim,k.kind,k.holder) IS DISTINCT FROM (n.claim,n.kind,n.holder) ORDER BY k.row_num LIMIT $3"
++ ,
++ ]
+
+- Expected  - 1
++ Received  + 12
+
+      at <anonymous> (/var/tmp/j14/wt-mut/test/engine-parity/c1-timeline-forget-source-reads.test.ts:166:22)
+(fail) takes fence edit postgres: a fence row colliding with a stored take refuses and an edit without one passes [215.08ms]
+(pass) forget postgres: an unknown id is not_found and an archived source is refused as inactive [48.64ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=engine_capability_missing message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran." request_id=f6b16044-36a7-42ed-af7b-bb9444cc8e35 operation=add_timeline_entry source=conn-src slug=notes/plan principal=local_cli elapsed_ms=21; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+61 | const UNPARSED_PRIOR = 'SELECT row_num FROM takes WHERE page_id=$1';
+62 | 
+63 | /** The error a call ends with: its code, message and suggestion; a typed refusal is a parity failure. */
+64 | function failure(caught: unknown) {
+65 |   const e = caught as { code?: string; message?: string; suggestion?: string } | null;
+66 |   if (e?.code === 'engine_capability_missing') throw new Error(`typed refusal is a parity failure: ${e.message}`);
+                                                              ^
+error: typed refusal is a parity failure: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+      at failure (/var/tmp/j14/wt-mut/test/engine-parity/c1-timeline-forget-source-reads.test.ts:66:58)
+      at <anonymous> (/var/tmp/j14/wt-mut/test/engine-parity/c1-timeline-forget-source-reads.test.ts:69:93)
+(fail) timeline entry rust: a connector-kind source stores the materialized marker and a plain source does not [104.77ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=engine_capability_missing message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran." request_id=dfd44928-7838-439e-88f6-c09176899565 operation=put_page source=default slug=projects/example principal=local_cli elapsed_ms=22; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+61 | const UNPARSED_PRIOR = 'SELECT row_num FROM takes WHERE page_id=$1';
+62 | 
+63 | /** The error a call ends with: its code, message and suggestion; a typed refusal is a parity failure. */
+64 | function failure(caught: unknown) {
+65 |   const e = caught as { code?: string; message?: string; suggestion?: string } | null;
+66 |   if (e?.code === 'engine_capability_missing') throw new Error(`typed refusal is a parity failure: ${e.message}`);
+                                                              ^
+error: typed refusal is a parity failure: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+      at failure (/var/tmp/j14/wt-mut/test/engine-parity/c1-timeline-forget-source-reads.test.ts:66:58)
+      at <anonymous> (/var/tmp/j14/wt-mut/test/engine-parity/c1-timeline-forget-source-reads.test.ts:69:93)
+(fail) takes fence edit rust: a fence row colliding with a stored take refuses and an edit without one stops at its named stop [97.36ms]
+(pass) forget rust: an unknown id is not_found and an archived source is refused as inactive [74.23ms]
+[pglite arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 6 fail
+ 11 expect() calls
+Ran 11 tests across 1 file. [6.69s]

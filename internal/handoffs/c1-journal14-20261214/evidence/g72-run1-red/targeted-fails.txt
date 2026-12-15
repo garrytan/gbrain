@@ -1,0 +1,7 @@
+(fail) a file committed between admission and publication (raw_file_changed) is passed over and imported in a later round as HEAD has it; #6712: a file that keeps changing stops the pass not_converged after PASS_MAX_ROUNDS requests, unheld, and the next sync imports it
+(fail) a group admission whose cursor another run moved rolls back: no request is admitted that the cursor does not hold
+(fail) belief ledger purge review (pglite) > #26: a retention removal does not take the source exclusively; an owner purge does
+(fail) belief ledger purge review (pglite) > #26: a retention removal does not take the source exclusively; an owner purge does
+(fail) belief ledger purge review (postgres) > #26: a retention removal does not take the source exclusively; an owner purge does
+(fail) belief ledger purge review (postgres) > #26: a retention removal does not take the source exclusively; an owner purge does
+(fail) every open-state list of write requests either names deferred or is a recorded decision

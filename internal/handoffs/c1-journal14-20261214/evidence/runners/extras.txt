@@ -44,3 +44,5 @@ test/engine-parity/c1-world-pool-reads.test.ts
 test/engine-parity/c1-world-fact-reads.test.ts
 test/engine-parity/c1-caller-adjacency-boosts.test.ts
 test/rust-owner-ipc-held-coverage.test.ts
+test/engine-parity/c1-timeline-forget-source-reads.test.ts
+test/engine-parity/source-write-row-direct.test.ts

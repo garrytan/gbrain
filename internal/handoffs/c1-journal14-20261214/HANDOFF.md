@@ -1,4 +1,11 @@
-# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record and steps 10a to 10g', 10c, 10e)
+# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record and steps 10a to 10g', 10c, 10e, 10h/10i)
+
+-72 update: `vorflux/c1-journal` is now at `9fa17d0198` (tree 288811fb3b), two FF commits on 98bb1091ce. 7cda7f327f moves
+four raw reads behind existing typed engine reads (semantic-pages.ts:84 and memory-mutations.ts:521 to readSourceWriteRow,
+canonical-projections.ts:694 to hasFenceAbsentHold, :708 to matchTakeRows), so on Rust a timeline entry and a forget run
+as on SQL, and a takes collision refuses with the same take_row_collision as PGLite. 9fa17d0198 (test only) updates a
+stale source pin. The Rust takes keep edit still stops, now at createVersion (option preimage), which carry serves. See
+"Steps 10h / 10i" below. Stops: unchanged (see the 10b B update); one new observation is recorded there.
 
 -70 update: `vorflux/c1-journal` is now at `98bb1091ce` (tree e911c7dfbf), one FF commit on 0da47c6fd2, test only: the
 facts backstop refuses an OAuth client later bound to an empty slug prefix list (-69 condition 1). Step 10e (-70 A) adds
@@ -109,7 +116,9 @@ resolutions below at combine time, and build the held-read pair only if the lead
 | cfb351690d | Step 10g' B: readHeldCoverageRows served to remote owner-IPC callers; readHeldHitRows stays owner-local | reported (CHECKPOINT -67) |
 | f04005574e | Step 10c commit 1 (-68 A1+A2 order): links test header names the coalesce fallback and the fetchSourceRow stop, test only | reported (CHECKPOINT -69) |
 | 0da47c6fd2 | Step 10c: facts backstop reads hasPendingFactsExtraction / hasCompletedFactsExtraction / readOAuthClientReceiptGrant | accepted -69 (2 conditions) |
-| 98bb1091ce | -69 condition 1: a client later bound to an empty prefix list gets permission_denied from authorizeFactsBackstop, test only | reported (DECISION -71) |
+| 98bb1091ce | -69 condition 1: a client later bound to an empty prefix list gets permission_denied from authorizeFactsBackstop, test only | accepted -71 |
+| 7cda7f327f | -72: A + :694 typed reads (readSourceWriteRow x2, hasFenceAbsentHold, matchTakeRows); Rust keep-edit stop pinned | reported (CHECKPOINT -72) |
+| 9fa17d0198 | -72: take-match pin expects the collision pre-check through matchTakeRows, test only | reported (CHECKPOINT -72) |
 
 ## Gate
 
@@ -155,7 +164,13 @@ gated alone. 98bb1091ce (test only, -69 said no separate gate): its file alone o
 tally 3 compared / 0 refused (`evidence/s70/arms2.txt`); typecheck, check:test-names, check:test-fragment-reads,
 check:test-isolation, check:test-placeholders, check:silent-read-catches, check-jsonb-pattern.sh and
 check-jsonb-params.mjs rc 0; both generators (`bun scripts/build-adapter-digests.ts`, `bun test/engine-parity/coverage.ts
---write`) left the tree unchanged. Known flake, not one of the 5 known failures: test/managed-sync-drain.test.ts "a
+--write`) left the tree unchanged. -72 (one gate on the final tree 9fa17d0198): 217 files (extras.txt 48 lines, adds
+test/engine-parity/c1-timeline-forget-source-reads.test.ts and test/engine-parity/source-write-row-direct.test.ts), 3110
+pass / 0 fail / 10 skip / 1 todo, NONZERO [], guards 624 / 0, every check rc 0, overall rc=0, "receipt: clean", tree
+start = end = 288811fb3b = commit tree of 9fa17d0198 (`evidence/g72/`); jsonb-pattern and jsonb-params rc 0; targeted 93
+files, 1653 pass / 5 fail, the same 5 known failures, no new ones; related list (18 takes, fence, timeline, forget and
+source-write files, `evidence/runners/related-s72.txt`) 305 pass / 0 fail. Run 1 on 7cda7f327f was red (see Losses).
+Known flake, not one of the 5 known failures: test/managed-sync-drain.test.ts "a
 transaction open elsewhere in the cluster, holding back the cluster xmin, does not keep the drain from folding its stamp
 into the last import". Cause guess: the cluster xmin depends on timing when other connections run at the same time in the
 parallel targeted run. Runners: `evidence/runners/`. Targeted tests carry 5 known
@@ -930,7 +945,85 @@ Follow-ups for trunk (lead holds; not journal, not an owner ask now):
   search" for every no-choice apple-contacts add, even on a several-person brain, because the connector stores
   federated: true.
 
+## Steps 10h / 10i (-71 A, -72a b + d)
+
+-71 ruling: A yes (one commit: semantic-pages.ts:84 and memory-mutations.ts:521 to readSourceWriteRow,
+canonical-projections.ts:708 collisions to matchTakeRows), C yes, D yes, B later. -72a ruling: (b) yes (add
+canonical-projections.ts:694 heldTakeFence to hasFenceAbsentHold, trunk 31dafce26a:687 byte for byte), (d) yes (the Rust
+arm pins the keep-edit stop), (c) later.
+
+Commits (FF on 98bb1091ce):
+- 7cda7f327f (tree 36d04ec9a3): the four swaps, test/engine-parity/c1-timeline-forget-source-reads.test.ts (new),
+  three kind-shape cases in source-write-row-direct.test.ts, raw-sql baseline prune, coverage.tsv, postgres-unit-arms row.
+  Hand-written src: 4 insertions, 8 deletions in 3 files.
+- 9fa17d0198 (tree 288811fb3b): test only. c1-take-match.test.ts's source pin said the pre-transaction collision read
+  "stays raw"; it now pins `db.matchTakeRows(pageId, JSON.parse(newTakes), FENCE_ROWS_MAX)` and no
+  `(TAKE_COLLISIONS_SQL, [` call. Found by the first full gate on 7cda7f327f (see Losses).
+
+Generated files and their generators: scripts/engine-raw-sql-baseline.tsv (`bun scripts/check-engine-raw-sql-ratchet.ts
+--prune`: canonical-projections.ts 11 -> 9, memory-mutations.ts 4 -> 3, semantic-pages.ts 2 -> 1),
+test/engine-parity/coverage.tsv (`bun test/engine-parity/coverage.ts --write`: readSourceWriteRow cases 4 -> 5).
+`bun scripts/build-adapter-digests.ts` and `bun scripts/regen-all.ts --check` changed nothing. test/postgres-unit-arms.txt
+gets one hand-placed row (LC_ALL=C order). No rust/, .sql or write-map change; no new member; no new raw-SQL path.
+
+Test (`evidence/s72/`), 11 cases: a negative control per SQL arm plus timeline entry, takes fence edit and forget on
+pglite, postgres and rust.
+- `sent` counts a raw statement only when its direct caller (the first frame with a file after the spy) is under
+  src/core/persistence/. The SQL engines' typed members send the same text from engine-sql/, which is not counted.
+- RED FIRST, before any swap: 0 / 9 (`red-first.txt`, without the control); 2 / 9 with the control
+  (`mut/red-first2.txt`). Rust refused at :84, :521 and :694 (`refusals-red3.txt`).
+- Negative control: liveRevision (persistence/sync-page-fault.ts) sends its raw read directly. Green on the real filter;
+  RED (pglite and postgres control fail, 9 / 2) when the filter looks for a path no file has (`mut/ctl-red.txt`).
+- After A only: 8 / 1, Rust takes refused at :694 (`g1.txt`). After A + :694: the Rust collision refuses with
+  take_row_collision, message and suggestion byte-equal to PGLite (`b1.txt`). Final: 11 / 0 (`final-new.txt`).
+- Mutants (scratch worktree, each swap reverted alone, final filter, `mut/round2.txt`): M84 8 / 3 (timeline, all arms),
+  M521 8 / 3 (forget, all arms), M708 5 / 6 (timeline and takes, all arms), M694 8 / 3 (takes, all arms). All killed.
+- source-write-row-direct.test.ts: JSON-null kind null, number kind '1', object kind '{"a": 1}'; rust "3 equal to
+  PGLite" (`swr.txt`).
+- :704 answer: not reached on any tested path (unparsedPrior 0 on every arm); :697 not reached either.
+- write_through: NAMED DIFFERENCE, not a pass or a fail (a no-repo Rust brain is db_only by design, init-rust.ts:23).
+
+createVersion preimage (the keep edit on Rust): NOT a journal named stop. Served by carry versions.ts createVersion
+preimage; recheck the keep edit in the merged-tree run. Exact caller (`cv-caller-final.txt`, a same-line stack probe in a
+scratch worktree, tagged with tx.kind): import-file.ts:762 (`kind=rust preimage=true`), inside pipelined at
+import-file.ts:760, from persistence/page-prepare.ts:1394 through valid-time-advisory.ts:23. The two timeline edits on
+every arm call import-file.ts:742 with no preimage, which Rust serves. Journal's store-members/versions.ts takes only
+`sourceId`; carry 82e2368237 versions.ts:24-26 takes `preimage` (storePreimage :39).
+
+C (named gaps, not built):
+- :500 PRIVACY FLAG: "remote forget authorization read (factReadableUnder) still raw on Rust; remote forget refuses
+  earlier at REMOTE_FLOOR, so no remote member can forget on Rust today".
+- :510: remote-only; a TS-only port is possible; blocked behind :500.
+- :102 readNewestTimelineEntryId (runs only on gate verdict 'flag'; the addon serves it; TS-only port) and :547 (the
+  file-backed check, behind carry withdrawal.ts:78, not reachable end to end yet): B, -72 or later.
+- :684 priorFenceKeys (hasPositionedPageFacts) and :697 / :704 (listPageTakeRowNums): unreached on tested paths, B later
+  with :102 and :547.
+
+D MERGE NOTE: canonical-projections.ts:708 (matchTakeRows) is journal's. Carry's raw read near its :710 stays with carry.
+
+:788 clearChangedResolutions (raw UPDATE takes in publication, pipelined at :842): every Rust write that projects takes
+fence rows stops there. In this file's lane; not built (the lead rules it as its own step). Journal's
+clearChangedTakeResolutions is served natively on Rust (WRITE_MEMBERS member-access.ts:622, ledger 'takes', napi
+fence_projection.rs:110, store fence_projection.rs:141). Its SQL (engine-sql/fence-projection.ts:68-71) is byte-identical
+to :785-788 (361 characters) with the same params [pageId, claims]. write-map.ts:477 already lists it, so no write-map
+entry is needed. Size: the 4-line raw call becomes 1 line (trunk 31dafce26a:750). Record for the merged-tree run.
+
+STOPS FIX new observation (recorded, no wording change yet): the first CLI remember on a fresh no-repo Rust brain exited 0
+with degraded_dedup true, because findCrossEntityDuplicates refused. Carry V1b adds findCrossEntitySemanticCandidates.
+Change the withdrawal.ts:222 wording only after a re-probe on the merged tree.
+
 ## Losses
+
+- -72: the first full gate on 7cda7f327f (tree 36d04ec9a3) was RED: gate 3109 pass / 1 fail,
+  test/engine-parity/c1-take-match.test.ts "canonical take SQL re-export stays identical and pre-transaction read stays
+  raw", a source pin on the old raw collision call. Guards 624 / 0, every check rc 0; receipt-check named the failure.
+  Fixed in a new FF commit 9fa17d0198 (test only) and the whole run repeated green (`evidence/g72-run1-red/`).
+- -72: the first version of the new test's `sent` filter matched SQL text only. The SQL engines' typed members send
+  the same text from engine-sql/, so after the swaps the SQL arms still counted the reads as raw. Found after the first
+  swap run, before any commit. The filter now counts a statement only when its direct caller frame is under
+  src/core/persistence/, with a negative control shown red and green, and the four mutants were rerun under it.
+- -72: the Rust takes keep edit is proven only to its named stop (createVersion preimage); the keep result on Rust waits
+  for the merged-tree run.
 
 - -70: the new empty-prefix case first expected "The current writer grant is confined." and failed on PGLite and
   Postgres (`evidence/s70/arms-first.txt`): authorizeWrite refuses an empty list first, with "The current operation or slug

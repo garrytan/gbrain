@@ -1,0 +1,184 @@
+1
+rc=1
+error: expect(received).toEqual(expected)
+(fail) negative control pglite: a raw read whose direct caller is a persistence module shows in sent [92.39ms]
+error: expect(received).toEqual(expected)
+(fail) negative control postgres: a raw read whose direct caller is a persistence module shows in sent [62.46ms]
+(pass) timeline entry pglite: a connector-kind source stores the materialized marker and a plain source does not [698.43ms]
+(pass) takes fence edit pglite: a fence row colliding with a stored take refuses and an edit without one passes [348.07ms]
+(pass) forget pglite: an unknown id is not_found and an archived source is refused as inactive [104.72ms]
+(pass) timeline entry postgres: a connector-kind source stores the materialized marker and a plain source does not [459.62ms]
+(pass) takes fence edit postgres: a fence row colliding with a stored take refuses and an edit without one passes [183.26ms]
+(pass) forget postgres: an unknown id is not_found and an archived source is refused as inactive [45.37ms]
+(pass) timeline entry rust: a connector-kind source stores the materialized marker and a plain source does not [213.36ms]
+(pass) takes fence edit rust: a fence row colliding with a stored take refuses and an edit without one stops at its named stop [106.25ms]
+(pass) forget rust: an unknown id is not_found and an archived source is refused as inactive [88.83ms]
+[pglite arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+ 9 pass
+ 2 fail
+== ctl-red
+(fail) negative control pglite: a raw read whose direct caller is a persistence module shows in sent [92.39ms]
+(fail) negative control postgres: a raw read whose direct caller is a persistence module shows in sent [62.46ms]
+(pass) timeline entry pglite: a connector-kind source stores the materialized marker and a plain source does not [698.43ms]
+(pass) takes fence edit pglite: a fence row colliding with a stored take refuses and an edit without one passes [348.07ms]
+(pass) forget pglite: an unknown id is not_found and an archived source is refused as inactive [104.72ms]
+(pass) timeline entry postgres: a connector-kind source stores the materialized marker and a plain source does not [459.62ms]
+(pass) takes fence edit postgres: a fence row colliding with a stored take refuses and an edit without one passes [183.26ms]
+(pass) forget postgres: an unknown id is not_found and an archived source is refused as inactive [45.37ms]
+(pass) timeline entry rust: a connector-kind source stores the materialized marker and a plain source does not [213.36ms]
+(pass) takes fence edit rust: a fence row colliding with a stored take refuses and an edit without one stops at its named stop [106.25ms]
+(pass) forget rust: an unknown id is not_found and an archived source is refused as inactive [88.83ms]
+ 9 pass
+ 2 fail
+rc=1
+(pass) negative control pglite: a raw read whose direct caller is a persistence module shows in sent [90.91ms]
+(pass) negative control postgres: a raw read whose direct caller is a persistence module shows in sent [65.15ms]
+error: expect(received).toEqual(expected)
+(fail) timeline entry pglite: a connector-kind source stores the materialized marker and a plain source does not [686.66ms]
+(pass) takes fence edit pglite: a fence row colliding with a stored take refuses and an edit without one passes [352.46ms]
+(pass) forget pglite: an unknown id is not_found and an archived source is refused as inactive [99.36ms]
+error: expect(received).toEqual(expected)
+(fail) timeline entry postgres: a connector-kind source stores the materialized marker and a plain source does not [414.24ms]
+(pass) takes fence edit postgres: a fence row colliding with a stored take refuses and an edit without one passes [195.65ms]
+(pass) forget postgres: an unknown id is not_found and an archived source is refused as inactive [65.09ms]
+error: typed refusal is a parity failure: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+(fail) timeline entry rust: a connector-kind source stores the materialized marker and a plain source does not [119.18ms]
+(pass) takes fence edit rust: a fence row colliding with a stored take refuses and an edit without one stops at its named stop [137.59ms]
+(pass) forget rust: an unknown id is not_found and an archived source is refused as inactive [67.67ms]
+[pglite arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+ 8 pass
+ 3 fail
+rc=1
+(pass) negative control pglite: a raw read whose direct caller is a persistence module shows in sent [91.43ms]
+(pass) negative control postgres: a raw read whose direct caller is a persistence module shows in sent [62.65ms]
+(pass) timeline entry pglite: a connector-kind source stores the materialized marker and a plain source does not [707.94ms]
+(pass) takes fence edit pglite: a fence row colliding with a stored take refuses and an edit without one passes [316.29ms]
+error: expect(received).toEqual(expected)
+(fail) forget pglite: an unknown id is not_found and an archived source is refused as inactive [106.19ms]
+(pass) timeline entry postgres: a connector-kind source stores the materialized marker and a plain source does not [448.93ms]
+(pass) takes fence edit postgres: a fence row colliding with a stored take refuses and an edit without one passes [194.14ms]
+error: expect(received).toEqual(expected)
+(fail) forget postgres: an unknown id is not_found and an archived source is refused as inactive [62.40ms]
+(pass) timeline entry rust: a connector-kind source stores the materialized marker and a plain source does not [207.80ms]
+(pass) takes fence edit rust: a fence row colliding with a stored take refuses and an edit without one stops at its named stop [112.59ms]
+error: typed refusal is a parity failure: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+(fail) forget rust: an unknown id is not_found and an archived source is refused as inactive [31.64ms]
+[pglite arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+ 8 pass
+ 3 fail
+rc=1
+(pass) negative control pglite: a raw read whose direct caller is a persistence module shows in sent [92.36ms]
+(pass) negative control postgres: a raw read whose direct caller is a persistence module shows in sent [63.43ms]
+error: expect(received).toEqual(expected)
+(fail) timeline entry pglite: a connector-kind source stores the materialized marker and a plain source does not [712.17ms]
+error: expect(received).toEqual(expected)
+(fail) takes fence edit pglite: a fence row colliding with a stored take refuses and an edit without one passes [324.65ms]
+(pass) forget pglite: an unknown id is not_found and an archived source is refused as inactive [99.44ms]
+error: expect(received).toEqual(expected)
+(fail) timeline entry postgres: a connector-kind source stores the materialized marker and a plain source does not [454.77ms]
+error: expect(received).toEqual(expected)
+(fail) takes fence edit postgres: a fence row colliding with a stored take refuses and an edit without one passes [215.08ms]
+(pass) forget postgres: an unknown id is not_found and an archived source is refused as inactive [48.64ms]
+error: typed refusal is a parity failure: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+(fail) timeline entry rust: a connector-kind source stores the materialized marker and a plain source does not [104.77ms]
+error: typed refusal is a parity failure: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+(fail) takes fence edit rust: a fence row colliding with a stored take refuses and an edit without one stops at its named stop [97.36ms]
+(pass) forget rust: an unknown id is not_found and an archived source is refused as inactive [74.23ms]
+[pglite arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+ 5 pass
+ 6 fail
+rc=1
+(pass) negative control pglite: a raw read whose direct caller is a persistence module shows in sent [93.30ms]
+(pass) negative control postgres: a raw read whose direct caller is a persistence module shows in sent [63.19ms]
+(pass) timeline entry pglite: a connector-kind source stores the materialized marker and a plain source does not [733.22ms]
+error: expect(received).toEqual(expected)
+(fail) takes fence edit pglite: a fence row colliding with a stored take refuses and an edit without one passes [341.45ms]
+(pass) forget pglite: an unknown id is not_found and an archived source is refused as inactive [100.14ms]
+(pass) timeline entry postgres: a connector-kind source stores the materialized marker and a plain source does not [427.75ms]
+error: expect(received).toEqual(expected)
+(fail) takes fence edit postgres: a fence row colliding with a stored take refuses and an edit without one passes [180.67ms]
+(pass) forget postgres: an unknown id is not_found and an archived source is refused as inactive [55.29ms]
+(pass) timeline entry rust: a connector-kind source stores the materialized marker and a plain source does not [223.26ms]
+error: typed refusal is a parity failure: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+(fail) takes fence edit rust: a fence row colliding with a stored take refuses and an edit without one stops at its named stop [93.60ms]
+(pass) forget rust: an unknown id is not_found and an archived source is refused as inactive [71.03ms]
+[pglite arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+ 8 pass
+ 3 fail
+M84 (fail) timeline entry pglite: a connector-kind source stores the materialized marker and a plain source does not [686.66ms]
+(fail) timeline entry postgres: a connector-kind source stores the materialized marker and a plain source does not [414.24ms]
+(fail) timeline entry rust: a connector-kind source stores the materialized marker and a plain source does not [119.18ms]
+ 8 pass
+ 3 fail
+
+M521 (fail) forget pglite: an unknown id is not_found and an archived source is refused as inactive [106.19ms]
+(fail) forget postgres: an unknown id is not_found and an archived source is refused as inactive [62.40ms]
+(fail) forget rust: an unknown id is not_found and an archived source is refused as inactive [31.64ms]
+ 8 pass
+ 3 fail
+
+M708 (fail) timeline entry pglite: a connector-kind source stores the materialized marker and a plain source does not [712.17ms]
+(fail) takes fence edit pglite: a fence row colliding with a stored take refuses and an edit without one passes [324.65ms]
+(fail) timeline entry postgres: a connector-kind source stores the materialized marker and a plain source does not [454.77ms]
+(fail) takes fence edit postgres: a fence row colliding with a stored take refuses and an edit without one passes [215.08ms]
+(fail) timeline entry rust: a connector-kind source stores the materialized marker and a plain source does not [104.77ms]
+(fail) takes fence edit rust: a fence row colliding with a stored take refuses and an edit without one stops at its named stop [97.36ms]
+ 5 pass
+ 6 fail
+
+M694 (fail) takes fence edit pglite: a fence row colliding with a stored take refuses and an edit without one passes [341.45ms]
+(fail) takes fence edit postgres: a fence row colliding with a stored take refuses and an edit without one passes [180.67ms]
+(fail) takes fence edit rust: a fence row colliding with a stored take refuses and an edit without one stops at its named stop [93.60ms]
+ 8 pass
+ 3 fail
+
+rc=1
+(pass) negative control pglite: a raw read whose direct caller is a persistence module shows in sent [94.69ms]
+(pass) negative control postgres: a raw read whose direct caller is a persistence module shows in sent [60.02ms]
+error: expect(received).toEqual(expected)
+(fail) timeline entry pglite: a connector-kind source stores the materialized marker and a plain source does not [708.61ms]
+error: expect(received).toEqual(expected)
+(fail) takes fence edit pglite: a fence row colliding with a stored take refuses and an edit without one passes [324.53ms]
+error: expect(received).toEqual(expected)
+(fail) forget pglite: an unknown id is not_found and an archived source is refused as inactive [103.76ms]
+error: expect(received).toEqual(expected)
+(fail) timeline entry postgres: a connector-kind source stores the materialized marker and a plain source does not [404.14ms]
+error: expect(received).toEqual(expected)
+(fail) takes fence edit postgres: a fence row colliding with a stored take refuses and an edit without one passes [183.01ms]
+error: expect(received).toEqual(expected)
+(fail) forget postgres: an unknown id is not_found and an archived source is refused as inactive [64.09ms]
+error: typed refusal is a parity failure: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+(fail) timeline entry rust: a connector-kind source stores the materialized marker and a plain source does not [101.91ms]
+error: typed refusal is a parity failure: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+(fail) takes fence edit rust: a fence row colliding with a stored take refuses and an edit without one stops at its named stop [87.96ms]
+error: typed refusal is a parity failure: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+(fail) forget rust: an unknown id is not_found and an archived source is refused as inactive [33.92ms]
+[pglite arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+ 2 pass
+ 9 fail
+== red-first
+(pass) negative control pglite: a raw read whose direct caller is a persistence module shows in sent [94.69ms]
+(pass) negative control postgres: a raw read whose direct caller is a persistence module shows in sent [60.02ms]
+(fail) timeline entry pglite: a connector-kind source stores the materialized marker and a plain source does not [708.61ms]
+(fail) takes fence edit pglite: a fence row colliding with a stored take refuses and an edit without one passes [324.53ms]
+(fail) forget pglite: an unknown id is not_found and an archived source is refused as inactive [103.76ms]
+(fail) timeline entry postgres: a connector-kind source stores the materialized marker and a plain source does not [404.14ms]
+(fail) takes fence edit postgres: a fence row colliding with a stored take refuses and an edit without one passes [183.01ms]
+(fail) forget postgres: an unknown id is not_found and an archived source is refused as inactive [64.09ms]
+(fail) timeline entry rust: a connector-kind source stores the materialized marker and a plain source does not [101.91ms]
+(fail) takes fence edit rust: a fence row colliding with a stored take refuses and an edit without one stops at its named stop [87.96ms]
+(fail) forget rust: an unknown id is not_found and an archived source is refused as inactive [33.92ms]
+ 2 pass
+ 9 fail

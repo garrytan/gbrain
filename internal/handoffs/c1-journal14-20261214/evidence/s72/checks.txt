@@ -1,0 +1,27 @@
+digests rc=0
+coverage-write rc=0
+regen-all rc=0
+typecheck rc=0
+test-names rc=0
+test-fragment-reads rc=0
+test-isolation rc=0
+test-placeholders rc=0
+silent-read-catches rc=0
+raw-sql rc=0
+module-size rc=0
+function-size rc=0
+engine-sql-ratchet rc=0
+postgres-lanes rc=0
+jsonb-pattern rc=0
+jsonb-params rc=0
+getpage-scoped rc=0
+engine-dyn rc=0
+verify rc=0
+ M scripts/engine-raw-sql-baseline.tsv
+ M src/core/persistence/canonical-projections.ts
+ M src/core/persistence/memory-mutations.ts
+ M src/core/persistence/semantic-pages.ts
+ M test/engine-parity/coverage.tsv
+ M test/engine-parity/source-write-row-direct.test.ts
+ M test/postgres-unit-arms.txt
+?? test/engine-parity/c1-timeline-forget-source-reads.test.ts
