@@ -2,7 +2,7 @@
 //! citation witness (search/evidence.ts), as `buildKeywordWitnessStatement` and
 //! `buildKeywordTextMatchStatement` (search/keyword-witness-statement.ts) write them.
 //!
-//! - `witness` with arm `text`: `{ chunk_id, chunk_text }` for each chunk of one page that the
+//! - `witness` with arm `text`: `{ chunk_id, chunk_index, chunk_source, chunk_text }` for each chunk of one page that the
 //!   strict keyword statement admits and whose search vector matches `websearch_to_tsquery(query)`,
 //!   under the read's filters and the visible-chunk rule, ascending by chunk id.
 //! - `witness` with arm `handle`: at most one `{ chunk_id }` when a slug handle of the query names
@@ -99,7 +99,14 @@ impl Store {
             Ok(chunks
                 .into_iter()
                 .filter(|c| readable_chunk_vector(c).is_some_and(|v| ts_matches(&v, &tsq)))
-                .map(|c| json!({ "chunk_id": c.id, "chunk_text": c.chunk_text }))
+                .map(|c| {
+                    json!({
+                        "chunk_id": c.id,
+                        "chunk_index": c.chunk_index,
+                        "chunk_source": c.chunk_source,
+                        "chunk_text": c.chunk_text
+                    })
+                })
                 .collect())
         })
     }
@@ -174,6 +181,9 @@ mod tests {
         .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["chunk_text"], "red apple");
+        // The chunk's place in its page travels with it, so a row shown by this chunk names it.
+        assert_eq!(rows[0]["chunk_index"], 0);
+        assert_eq!(rows[0]["chunk_source"], "compiled_truth");
         assert!(
             witness(
                 &store,

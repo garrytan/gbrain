@@ -286,7 +286,7 @@ async function readableScores(brain: StoreBrain, query: string, opts: SearchOpts
 }
 
 /**
- * `buildKeywordWitnessStatement`: one page's chunks under the strict statement's text arm (`{ chunk_id, chunk_text }`)
+ * `buildKeywordWitnessStatement`: one page's chunks under the strict statement's text arm (`{ chunk_id, chunk_index, chunk_source, chunk_text }`)
  * or handle arm (at most one `{ chunk_id }`), under every filter `opts` carries.
  */
 async function witnessRows(brain: StoreBrain, query: string, opts: SearchOpts | undefined,
@@ -304,7 +304,8 @@ async function witnessRows(brain: StoreBrain, query: string, opts: SearchOpts | 
   options.handles = arm === 'handle' ? slugHandles(query, true) ?? [] : [];
   options.witness = { pageId, arm };
   const rows: Record<string, unknown>[] = await storeCall({ member: 'searchKeywordPages' }, () => brain.searchKeywordPages(query, options));
-  return rows.map(row => ({ chunk_id: Number(row.chunk_id), ...(arm === 'text' ? { chunk_text: String(row.chunk_text ?? '') } : {}) }) as SearchResult);
+  return rows.map(row => ({ chunk_id: Number(row.chunk_id),
+    ...(arm === 'text' ? { chunk_index: Number(row.chunk_index), chunk_source: String(row.chunk_source), chunk_text: String(row.chunk_text ?? '') } : {}) }) as SearchResult);
 }
 
 /** `buildKeywordTextMatchStatement`: one `{ score }` per text, 1 when it satisfies `query`. It reads no option. */

@@ -141,7 +141,7 @@ filter, so it reads only `keywordPhrase`, `source_boosts`, `detail` and the hand
 rule have no effect on it. Pinned by `tests/keyword_readable_handles.rs`.
 `searchKeywordPages` with `page.witness` (`buildKeywordWitnessStatement`, the hidden citation witness of
 search/evidence.ts) reads one page under every filter the options carry, `excludePrivate` included (with the count's
-caller opt-in): the `text` arm returns `{ chunk_id, chunk_text }` for each admitted text chunk whose vector matches
+caller opt-in): the `text` arm returns `{ chunk_id, chunk_index, chunk_source, chunk_text }` for each admitted text chunk whose vector matches
 `websearch_to_tsquery(query)`, ascending by chunk id, and the `handle` arm returns at most one `{ chunk_id }` when a
 slug handle of the query names the page and one of its text chunks is admitted. `page.matchTexts`
 (`buildKeywordTextMatchStatement`) returns one `{ score }` per text, 1 when

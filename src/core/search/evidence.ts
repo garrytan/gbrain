@@ -11,6 +11,7 @@ import type { ConfirmedSegmentCites } from './segmented-evidence.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/separator.ts';
 import { pageSnapshotKey } from '../page-snapshot-batch.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
+import { withReadableCandidates, type ReadableCandidate } from './keyword-rescore.ts';
 /**
  * T4 — evidence + create_safety contract (retrieval-maxpool incident).
  *
@@ -369,7 +370,7 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
       // checks every eligible chunk against the original query; the selected
       // positive row may be a different chunk from the final strict witness.
       if (!needsOriginalWitness || await visibleKeywordWitness(ctx, id, sourceId, [], query,
-        p?.__keywordOpts as SearchOpts | undefined, candidateSuperset, visibleChunkTextFor)) out.push(row);
+        p?.__keywordOpts as SearchOpts | undefined, candidateSuperset, visibleChunkTextFor) !== null) out.push(row);
       continue;
     }
     // The delivered text may carry the producer's transcript quote fence. Its
@@ -381,8 +382,12 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
     // Deliver exactly the filtered text: unwrapped rows get `visible`; a quoted row keeps its fence, re-wrapped.
     const shownText = !visible ? '' : wrapped ? `${wrapped.prefix}${visible}${wrapped.suffix}` : visible;
     const shown = visible === inner ? row : invalidateDeliveredMeta(row, shownText);
-    if (!keyword) { out.push(shown); continue; }
-    if (!query || await visibleKeywordWitness(ctx, id, sourceId, state.canon, query, p?.__keywordOpts as SearchOpts | undefined, candidateSuperset, visibleChunkTextFor)) out.push(shown);
+    if (!keyword || !query) { out.push(shown); continue; }
+    const candidates = await visibleKeywordWitness(ctx, id, sourceId, state.canon, query, p?.__keywordOpts as SearchOpts | undefined, candidateSuperset, visibleChunkTextFor);
+    if (candidates === null) continue;
+    // A redacted row was its page's best chunk by rank over the hidden text too: hand keyword-rescore.ts every chunk whose
+    // readable text still matches, so the page is shown by its best readable chunk. A quoted row keeps its own chunk.
+    out.push(shown !== row && !wrapped && candidates.length > 0 ? withReadableCandidates(shown, candidates) : shown);
   }
   return out;
 }
@@ -529,10 +534,14 @@ function invalidateDeliveredMeta(row: SearchResult, finalText: string): SearchRe
  * chunk must still match after citation redaction. The shared builder retains
  * language, symbol, detail, source and visibility constraints; a slug-handle
  * page may instead pass its builder's direct handle arm.
+ *
+ * Null when the page does not match for the caller. Otherwise the eligible
+ * chunks whose readable text matches `query` (their readable text), which is
+ * empty when only the handle arm matched.
  */
 async function visibleKeywordWitness(ctx: OperationContext, pageId: number, sourceId: string, canon: string[], query: string, opts: SearchOpts | undefined,
   candidateSuperset = false,
-  chunkTextFor: (ctx: OperationContext, sourceId: string, text: string, canon: string[]) => Promise<string>): Promise<boolean> {
+  chunkTextFor: (ctx: OperationContext, sourceId: string, text: string, canon: string[]) => Promise<string>): Promise<ReadableCandidate[] | null> {
   // The original pass must retain the engine's exact query and score. Only a
   // supplementary candidate pass drops exclusions before filtering its public
   // chunks with the complete original query.
@@ -541,24 +550,29 @@ async function visibleKeywordWitness(ctx: OperationContext, pageId: number, sour
   const positiveQuery = candidateSuperset
     ? parseQueryOperators(positiveRaw).compiledWebsearchQuery || positiveRaw
     : query;
-  if (!positiveQuery.trim()) return false;
+  if (!positiveQuery.trim()) return null;
   // Both arms and the match read through the typed keyword member, so every engine (the Rust store included) serves
   // them (search/keyword-witness-statement.ts).
   const chunks = await ctx.engine.searchKeywordPages(positiveQuery, opts, { limit: 0, witness: { pageId, arm: 'text' } });
-  const visibleTexts: string[] = [];
+  const visible: ReadableCandidate[] = [];
   for (const chunk of chunks) {
     // A clean segmented page carries no canonical redaction text because no
     // source citation is hidden. Its stored chunk is already public byte for
     // byte; using it directly still enforces the original query per chunk.
-    const visible = canon.length
+    const text = canon.length
       ? await chunkTextFor(ctx, sourceId, String(chunk.chunk_text ?? ''), canon)
       : String(chunk.chunk_text ?? '');
-    if (visible) visibleTexts.push(visible);
+    if (text) {
+      visible.push({ chunk_id: Number(chunk.chunk_id), chunk_text: text,
+        ...(typeof chunk.chunk_index === 'number' ? { chunk_index: chunk.chunk_index } : {}),
+        ...(typeof chunk.chunk_source === 'string' ? { chunk_source: chunk.chunk_source } : {}) });
+    }
   }
-  if (visibleTexts.length > 0) {
-    const scores = await ctx.engine.searchKeywordPages(query, undefined, { limit: 0, matchTexts: visibleTexts });
-    if (scores.some(row => Number(row.score) === 1)) return true;
+  if (visible.length > 0) {
+    const scores = await ctx.engine.searchKeywordPages(query, undefined, { limit: 0, matchTexts: visible.map(c => c.chunk_text) });
+    const matched = visible.filter((_, i) => Number(scores[i]?.score) === 1);
+    if (matched.length > 0) return matched;
   }
   const handle = await ctx.engine.searchKeywordPages(query, opts, { limit: 0, witness: { pageId, arm: 'handle' } });
-  return handle.length > 0;
+  return handle.length > 0 ? [] : null;
 }

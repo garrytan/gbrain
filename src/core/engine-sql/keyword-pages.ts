@@ -48,8 +48,9 @@ export async function searchKeywordPages(
 ): Promise<SearchResult[]> {
   if (page.witness) {
     const statement = buildKeywordWitnessStatement(query, opts, page.witness);
-    return statement ? (await scoped(async exec => (await exec.unsafe<{ chunk_id: unknown; chunk_text?: unknown }>(statement.sql, statement.params)).rows))
-      .map(r => ({ chunk_id: Number(r.chunk_id), ...(page.witness!.arm === 'text' ? { chunk_text: String(r.chunk_text ?? '') } : {}) }) as SearchResult) : [];
+    return statement ? (await scoped(async exec => (await exec.unsafe<{ chunk_id: unknown; chunk_index?: unknown; chunk_source?: unknown; chunk_text?: unknown }>(statement.sql, statement.params)).rows))
+      .map(r => ({ chunk_id: Number(r.chunk_id), ...(page.witness!.arm === 'text'
+        ? { chunk_index: Number(r.chunk_index), chunk_source: String(r.chunk_source), chunk_text: String(r.chunk_text ?? '') } : {}) }) as SearchResult) : [];
   }
   if (page.matchTexts) {
     if (page.matchTexts.length === 0) return [];

@@ -573,6 +573,7 @@ test/hermes-clarify-transcripts-7396.test.ts
 test/hidden-citation-alias-vector.serial.test.ts
 test/hidden-citation-alias-written.test.ts
 test/hidden-citation-allowed-writer.test.ts
+test/hidden-citation-best-chunk-rank.test.ts
 test/hidden-citation-chronicle-lineage.test.ts
 test/hidden-citation-chunk-paging.test.ts
 test/hidden-citation-cite-existence.test.ts

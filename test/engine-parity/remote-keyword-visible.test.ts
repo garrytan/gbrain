@@ -138,6 +138,24 @@ describe('engine parity: remote keyword reads with the visible-keyword hook', ()
       expect(value.strict.map(r => r.slug).sort()).toEqual(['code/helper', 'notes/other', 'people/parent']);
       return value;
     }));
+
+  // people/best-p's first chunk matches `kiwifruit OR mangosecret` only on a word inside its citation of the private page;
+  // its second chunk holds the readable word twice. The page is shown by its best readable chunk with that chunk's score,
+  // exactly as for a query whose extra word nothing holds, so the answer does not tell the caller the hidden word exists.
+  parityTest('searchKeyword shows a page by its best readable chunk, never one a hidden word chose: every arm equals PGLite',
+    { methods: ['searchKeyword'], timeout: 120_000 }, served(async (engine, backend) => {
+      const a = `# Best\n\nplain intro text\n\n- **2026-12-01** | notes/hidden — ${Array(15).fill('mangosecret').join(' ')}`;
+      const b = '## Notes\n\nThe kiwifruit plan and the kiwifruit review.';
+      const q = '# Other\n\nA kiwifruit mention among other words here.';
+      await seedPage(engine, { slug: 'people/best-p', input: { type: 'person', title: 'Best', compiled_truth: `${a}\n\n${b}`, timeline: '' }, chunks: [chunk(0, a), chunk(1, b)] });
+      await seedPage(engine, { slug: 'people/best-q', input: { type: 'person', title: 'Other', compiled_truth: q, timeline: '' }, chunks: [chunk(0, q)] });
+      const opts = await remoteOpts(engine, backend);
+      const read = async (query: string) => rows(await engine.searchKeyword(query, opts)).filter(r => r.slug.startsWith('people/best-'));
+      const value = { hidden: await read('kiwifruit OR mangosecret'), absent: await read('kiwifruit OR plumabsent') };
+      expect(value.hidden).toEqual(value.absent);
+      expect(value.hidden.map(r => [r.slug, r.text])).toEqual([['people/best-p', b], ['people/best-q', q]]);
+      return value;
+    }));
 });
 
 describe('engine parity: remote keyword reads of segmented pages', () => {

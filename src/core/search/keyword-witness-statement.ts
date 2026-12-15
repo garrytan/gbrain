@@ -3,7 +3,7 @@
  * serves it as a typed member instead of raw SQL (the Rust store refuses `executeRaw`).
  *
  * - `witness` (KeywordPageWindow.witness): one page's chunks the strict keyword statement admits. The `text` arm
- *   returns `{ chunk_id, chunk_text }` for each chunk of the page that matches the statement as written, under its
+ *   returns `{ chunk_id, chunk_index, chunk_source, chunk_text }` for each chunk of the page that matches the statement as written, under its
  *   filters, visibility and the served-chunk rule (ORDER BY chunk id). The `handle` arm returns at most one
  *   `{ chunk_id }` when the query's slug handles name the page and one of its chunks passes the same filters.
  * - `matchTexts` (KeywordPageWindow.matchTexts): whether each given text satisfies the query, one `{ score }` row per
@@ -30,7 +30,7 @@ export function buildKeywordWitnessStatement(query: string, opts: SearchOpts | u
     const params = match.params.slice(0, match.whereParamCount);
     const page = `$${params.push(witness.pageId)}`;
     return {
-      sql: `SELECT cc.id AS chunk_id, cc.chunk_text FROM ${FROM}
+      sql: `SELECT cc.id AS chunk_id, cc.chunk_index, cc.chunk_source, cc.chunk_text FROM ${FROM}
       WHERE cc.page_id = ${page} AND ${match.where} AND ${chunkVisibleFilter('p', 'cc')} ORDER BY cc.id`,
       params,
     };
