@@ -1,0 +1,126 @@
+{
+ "head": "a0b3f660586297d568a60b487963f86a6fb64d34",
+ "src_sha": {
+  "src/core/persistence/memory-mutations.ts": "2870339540d8e449",
+  "src/core/persistence/forget-prepare.ts": "0092adcd7fb7f5d4",
+  "src/core/people/purge.ts": "23782db5c53f9fb7",
+  "src/core/facts/similar-active.ts": "212a1dc76326fb92",
+  "src/core/engine-sql/memory-mutation-reads.ts": "851d0a3e6fd16b31",
+  "src/core/engine-sql/trust-withdrawals.ts": "aa97a96cb1411927",
+  "src/core/rust-engine/store-members/memory-mutation-reads.ts": "5b76da640e31df12",
+  "src/core/rust-engine/store-members/facts-purge.ts": "2fac7bcea0f09e90",
+  "src/core/rust-engine/store-members/trust-withdrawals.ts": "b8bff7d0cd8e6d8e",
+  "src/core/rust-engine/members.ts": "eac3b23eb28d9098",
+  "src/core/rust-engine/member-access.ts": "a17e18d7b8c34942",
+  "src/shadow/write-map.ts": "05e3b026e860d3b1",
+  "src/core/pglite-engine/facade-members.ts": "c9727e04a8edbddc",
+  "src/core/postgres-engine/facade-members.ts": "8668981c0ea2dff0",
+  "src/core/rust-engine/owner-ipc/confirming-reads.ts": "579559f7107997e0"
+ },
+ "oracle_sha": "7271642e4dbfa163",
+ "mutants": {
+  "K4a-site-D-struck-empty": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite",
+    "postgres",
+    "rust"
+   ],
+   "failed": [
+    "forget pglite: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [526.49ms]",
+    "forget postgres: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [217.78ms]",
+    "forget rust: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [119.87ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K4b-site-D-negated": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite",
+    "postgres",
+    "rust"
+   ],
+   "failed": [
+    "forget pglite: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [394.55ms]",
+    "forget postgres: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [179.18ms]",
+    "forget rust: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [85.30ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K4g-site-G-min-cosine-zero": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite",
+    "postgres",
+    "rust"
+   ],
+   "failed": [
+    "forget pglite: a reason notes each expired copy and the reply carries similar_active [256.49ms]",
+    "forget postgres: a reason notes each expired copy and the reply carries similar_active [156.44ms]",
+    "forget rust: a reason notes each expired copy and the reply carries similar_active [95.44ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K4r-rust-reason-integer-check-dropped": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "appendFactForgetReason rust: a fact id that is not an integer refuses by name and writes nothing [37.49ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K4h-sql-filebacked-path-dropped": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite",
+    "postgres"
+   ],
+   "failed": [
+    "C1 journal k4: the forget members > hasLiveFileBackedPage finds a live page with a source file among the slugs [138.14ms]",
+    "forget pglite: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [98.31ms]",
+    "forget postgres: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [56.00ms]"
+   ],
+   "errors": [
+    "error: [pglite] expect(received).toEqual(expected)",
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K4p-rust-filebacked-slugs-empty": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "C1 journal k4: the forget members > hasLiveFileBackedPage finds a live page with a source file among the slugs [287.33ms]",
+    "forget rust: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [119.30ms]"
+   ],
+   "errors": [
+    "error: [rust] expect(received).toEqual(expected)",
+    "error: expect(received).toEqual(expected)"
+   ]
+  }
+ },
+ "restored": true
+}

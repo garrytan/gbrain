@@ -1,0 +1,65 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-forget-k4.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+75 |       await engine.putPage('notes/filed', note('Filed', {}, 'notes/filed.md'));
+76 |       await engine.putPage('notes/unfiled', note('Unfiled'));
+77 |       await engine.putPage('notes/gone', note('Gone', {}, 'notes/gone.md'));
+78 |       await engine.softDeletePage('notes/gone');
+79 |       await engine.putPage('notes/elsewhere', note('Elsewhere', {}, 'notes/elsewhere.md'), { sourceId: 'other' });
+80 |       const has = (slugs: string[], source = 'default') => engine.hasLiveFileBackedPage(source, slugs);
+                                                                       ^
+TypeError: [postgres] engine.hasLiveFileBackedPage is not a function. (In 'engine.hasLiveFileBackedPage(source, slugs)', 'engine.hasLiveFileBackedPage' is undefined)
+      at has (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-k4.test.ts:80:67)
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-k4.test.ts:82:22)
+      at async <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/harness.ts:443:25)
+(fail) C1 journal k4: the forget members > hasLiveFileBackedPage finds a live page with a source file among the slugs [85.52ms]
+ 96 |       await createSource(engine, backend, 'other-source-example');
+ 97 |       await engine.putPage('people/e-example', note('E'));
+ 98 |       await engine.putPage('notes/open', note('Open'));
+ 99 |       const plain = await insert(engine, { fact: 'Erin rows boats', entity: 'people/e-example', page: 'notes/open' }, 1);
+100 |       const noted = await insert(engine, { fact: 'Erin sails', entity: 'people/e-example', page: 'notes/open', context: 'from a call' }, 2);
+101 |       await engine.appendFactForgetReason(plain, 'default', 'forgotten: wrong');
+                         ^
+TypeError: [postgres] engine.appendFactForgetReason is not a function. (In 'engine.appendFactForgetReason(plain, "default", "forgotten: wrong")', 'engine.appendFactForgetReason' is undefined)
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-k4.test.ts:101:20)
+      at async <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/harness.ts:443:25)
+(fail) C1 journal k4: the forget members > appendFactForgetReason notes the reason after the context, or as it, only in the fact's source [37.10ms]
+128 |       await one('entity', [1, 0], 'm1', 'people/b');
+129 |       await one('world', [1, 0], 'm1', 'people/a', 'world');
+130 |       await engine.expireFact(await one('gone', [1, 0], 'm1', 'people/a'));
+131 |       const plain = await one('plain', null, 'm1', 'people/a');
+132 |       const q = async (factId: number, over: Partial<Parameters<BrainEngine['listSimilarActiveFacts']>[0]> = {}) => {
+133 |         const out = await engine.listSimilarActiveFacts({ sourceId: 'default', factId, remote: false, excludePrivate: false, minCosine: 0.9, limit: 10, ...over });
+                                       ^
+TypeError: [postgres] engine.listSimilarActiveFacts is not a function. (In 'engine.listSimilarActiveFacts({ sourceId: "default", factId, remote: !1, excludePrivate: !1, minCosine: 0.9, limit: 10, ...over })', 'engine.listSimilarActiveFacts' is undefined)
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-k4.test.ts:133:34)
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-k4.test.ts:137:23)
+      at async <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/harness.ts:443:25)
+(fail) C1 journal k4: the forget members > listSimilarActiveFacts ranks the same-model active neighbours of the fact's entity and visibility, nearest first [46.32ms]
+(pass) forget postgres: a reason notes each expired copy and the reply carries similar_active [191.78ms]
+(pass) withdrawal postgres: a claim on an inline page commits the page at a new revision [72.35ms]
+(pass) forget postgres: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [167.26ms]
+(pass) forget postgres: a remote forget of an unregistered client refuses and writes nothing [45.18ms]
+[postgres arm] test/engine-parity/c1-forget-k4.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+
+test/engine-parity/c1-withdrawal-pages.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 journal: a withdrawal's page members > listSegmentedPages answers the segmented pages among the slugs in the source [85.95ms]
+(pass) C1 journal: a withdrawal's page members > invalidateWithdrawnPages gives the inline pages among the slugs a new revision and answers id, slug and that revision [60.66ms]
+(pass) C1 journal: a withdrawal's page members > deleteChunksForPages deletes every chunk of the named pages and no other [71.14ms]
+(pass) withdrawal postgres: the page block runs through the typed members [117.70ms]
+[postgres arm] test/engine-parity/c1-withdrawal-pages.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+
+test/engine-parity/c1-forget-withdrawal.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) forget postgres: the withdrawal reads and writes through the typed members [344.55ms]
+[postgres arm] test/engine-parity/c1-forget-withdrawal.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+
+ 9 pass
+ 3 fail
+ 18 expect() calls
+Ran 12 tests across 3 files. [8.10s]

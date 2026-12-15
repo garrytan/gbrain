@@ -1,0 +1,9 @@
+A head-src sha: 
+red-A-3arms rc=1  14 pass  7 fail  arms=[[pglite arm] [postgres arm] [rust arm] [pglite arm] [postgres arm] [rust arm] [pglite arm] [postgres arm] [rust arm] ]
+red-A-pglite rc=1  8 pass  3 fail  arms=[[pglite arm] [pglite arm] [pglite arm] ]
+red-A-postgres rc=1  8 pass  3 fail  arms=[[postgres arm] [postgres arm] [postgres arm] ]
+red-B-rust-only-head rc=1  16 pass  5 fail  arms=[[pglite arm] [postgres arm] [rust arm] [pglite arm] [postgres arm] [rust arm] [pglite arm] [postgres arm] [rust arm] ]
+restored-identical
+green-3arms rc=0  21 pass  0 fail  arms=[[pglite arm] [postgres arm] [rust arm] [pglite arm] [postgres arm] [rust arm] [pglite arm] [postgres arm] [rust arm] ]
+green-pglite rc=0  11 pass  0 fail  arms=[[pglite arm] [pglite arm] [pglite arm] ]
+green-postgres rc=0  11 pass  0 fail  arms=[[postgres arm] [postgres arm] [postgres arm] ]

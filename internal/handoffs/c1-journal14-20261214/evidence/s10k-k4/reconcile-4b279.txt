@@ -1,0 +1,73 @@
+bun test v1.4.4 (38afee6c8)
+
+test/persistence-reconcile.test.ts:
+  Setting up brain schema (v350)...
+(pass) repairs claimed enabled and disabled sources without topology changes and retains both preimages [657.13ms]
+(pass) same-ID replay precedes raw CAS, survives compaction and never allocates another backup [259.62ms]
+(pass) raw-byte, policy, withdrawal and owner epoch changes refuse new admission [131.52ms]
+(pass) file-only drift publishes instead of a global no-op and preserves the DB revision [87.99ms]
+(pass) original and current grants are enforced before reading either preimage [44.69ms]
+(pass) conflicting bodies require reviewed decisions and modified artifacts cannot apply [122.91ms]
+[gbrain] content-sanity quarantine: notes/example — cloudflare_checking_browser, captcha_required (hidden from search, reviewable via 'gbrain quarantine list')
+[gbrain] content-sanity quarantine: notes/example — cloudflare_checking_browser, captcha_required (hidden from search, reviewable via 'gbrain quarantine list')
+[gbrain] content-sanity quarantine: notes/example — cloudflare_checking_browser, captcha_required (hidden from search, reviewable via 'gbrain quarantine list')
+[gbrain] content-sanity quarantine: notes/example — cloudflare_checking_browser, captcha_required (hidden from search, reviewable via 'gbrain quarantine list')
+[gbrain] content-sanity quarantine: notes/example — cloudflare_checking_browser, captcha_required (hidden from search, reviewable via 'gbrain quarantine list')
+[gbrain] content-sanity quarantine: notes/example — cloudflare_checking_browser, captcha_required (hidden from search, reviewable via 'gbrain quarantine list')
+[gbrain] content-sanity quarantine: notes/example — cloudflare_checking_browser, captcha_required (hidden from search, reviewable via 'gbrain quarantine list')
+[gbrain] content-sanity quarantine: notes/example — cloudflare_checking_browser, captcha_required (hidden from search, reviewable via 'gbrain quarantine list')
+(pass) unchanged safety assessments reuse canonical stamps without fresh revision churn [324.62ms]
+(pass) private and withdrawn timeline facts survive file choices without resurrection [159.84ms]
+(pass) matching legacy scan state migrates only during canonical publication [320.00ms]
+(pass) capacity refusal is bounded, preserves originals, and admits no request [72.57ms]
+(pass) queued intent resumes with a fresh consumer and retains its accepted request identity [348.58ms]
+(pass) publication rechecks grants after preparation without touching the canonical file [77.00ms]
+(fail) concurrent same-ID callers replay a winner committed between lookup and live CAS [120007.26ms]
+  ^ this test timed out after 120000ms.
+(pass) valid empty metadata is ordinary input while malformed metadata and missing files are refused [72.85ms]
+(pass) a repaired page supports normal capture, put, delete and restore with revision-bound readback [883.56ms]
+(pass) source substitution, changed canonical revisions and recreated pages never consume an old preview [202.36ms]
+(pass) derived page telemetry does not stale canonical preimages and CRLF-only differences are explicit [211.25ms]
+(pass) GST-3450: line_endings describes the canonical file, so an LF file against a CRLF database copy reports lf [67.38ms]
+(pass) unadmitted private backups cannot be removed through receipt administration [45.89ms]
+(pass) public warn-mode put_page rejects reserved reconciliation fields for local and remote callers before admission [38.58ms]
+(pass) a real ownership transfer to a matching successor invalidates an unadmitted preview without changing canonical content [321.73ms]
+(pass) a publication holding the native root excludes real transfer until commit and preserves replay after transfer [10293.99ms]
+(pass) file and database edits after reconciliation preparation abort publication without overwriting the competing state [296.30ms]
+(pass) historical basename origins in separate slug directories remain distinct canonical files [359.56ms]
+(pass) shared provenance URI does not override distinct explicit canonical paths [284.37ms]
+(pass) genuine shared-file origins through explicit paths or URI fallback still refuse reconciliation [239.06ms]
+(pass) same-name pages in other directories and a shared provenance URI no longer refuse reconciliation [252.24ms]
+(pass) a real second claimant behind 200 same-name pages still refuses, in preview and on a stale-preview apply (path) [183.99ms]
+(pass) a real second claimant behind 200 same-name pages still refuses, in preview and on a stale-preview apply (uri) [112.54ms]
+(pass) a fresh PGLite schema builds the v219 name indexes inline [0.51ms]
+(pass) the file-claim census is served by the v219 name indexes on Postgres [0.24ms]
+(pass) the win32 file-claim census runs with its own binds and finds same-name pages [25.36ms]
+(pass) the linux file-claim census runs with its own binds and finds same-name pages [23.81ms]
+(pass) reconciliation preserves extension-bearing identity notes/example.md [161.12ms]
+(pass) reconciliation preserves extension-bearing identity notes/example.md.md [150.27ms]
+(pass) a fact withdrawn between reconciliation preparation and publication leaves the canonical file and page unchanged [156.29ms]
+(pass) a subject-'*' purge recorded after the preview makes it stale; an artifact without the purge marker is stale [90.36ms]
+(pass) #6137 reconcile private facts: publishes a frontmatter-only edit with an active private twin [155.91ms]
+(pass) #6137 reconcile private facts: publishes a frontmatter-only edit with a forgotten private twin [168.08ms]
+(pass) #6137 reconcile private facts: publishes a take_file body edit with an active private twin [161.59ms]
+(pass) #6137 reconcile private facts: publishes a take_file body edit with a forgotten private twin [155.69ms]
+(pass) #6137 reconcile private facts: publishes an edit of the world twin [163.05ms]
+(pass) #6137 reconcile private facts: publishes a new unrelated world row [190.57ms]
+(pass) #6137 reconcile private facts: publishes a new world row sharing a short context and the source [172.03ms]
+(pass) #6137 reconcile private facts: publishes an existing world row whose context equals the private context [161.70ms]
+(pass) #6137 reconcile private facts: refuses editing the private twin [41.26ms]
+(pass) #6137 reconcile private facts: refuses making a private fact world [28.91ms]
+(pass) #6137 reconcile private facts: refuses copying a private claim into a new world row [27.77ms]
+(pass) #6137 reconcile private facts: refuses writing a private claim over an existing world row [28.51ms]
+(pass) #6137 reconcile private facts: refuses copying a private context into an existing world row [34.03ms]
+(pass) #6137 reconcile private facts: refuses copying a private context into a new world row [32.39ms]
+
+1 tests failed:
+(fail) concurrent same-ID callers replay a winner committed between lookup and live CAS [120007.26ms]
+  ^ this test timed out after 120000ms.
+
+ 50 pass
+ 1 fail
+ 473 expect() calls
+Ran 51 tests across 1 file. [140.91s]

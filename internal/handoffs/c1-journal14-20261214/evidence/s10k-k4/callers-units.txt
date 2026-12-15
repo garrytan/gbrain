@@ -1,0 +1,961 @@
+bun test v1.4.4 (38afee6c8)
+
+test/fence-absent-append-keeps-rows.test.ts:
+  Setting up brain schema (v350)...
+(pass) a section re-created by gbrain's own append keeps the rows a fenceless rewrite left held (pglite, repo-less) > fact: remember, fenceless put, remember, then tag: the first fact stays live [3562.47ms]
+  Setting up brain schema (v350)...
+(pass) a section re-created by gbrain's own append keeps the rows a fenceless rewrite left held (pglite, repo-less) > fact: remember, fenceless put, remember, then timeline entry: the first fact stays live [2846.07ms]
+  Setting up brain schema (v350)...
+(pass) a section re-created by gbrain's own append keeps the rows a fenceless rewrite left held (pglite, repo-less) > fact: remember, fenceless put, remember, then append: the first fact stays live [3053.98ms]
+  Setting up brain schema (v350)...
+(pass) a section re-created by gbrain's own append keeps the rows a fenceless rewrite left held (pglite, repo-less) > fact: remember, fenceless put, remember, then get/edit/put round trip: the first fact stays live [2648.92ms]
+  Setting up brain schema (v350)...
+(pass) a section re-created by gbrain's own append keeps the rows a fenceless rewrite left held (pglite, repo-less) > fact: the managed entity-fact writer (extraction, Google loops) keeps the held fact when it re-creates the section [2977.66ms]
+  Setting up brain schema (v350)...
+(pass) a section re-created by gbrain's own append keeps the rows a fenceless rewrite left held (pglite, repo-less) > fact: facts relink keeps the held fact when it re-creates the section [2914.46ms]
+  Setting up brain schema (v350)...
+(pass) a section re-created by gbrain's own append keeps the rows a fenceless rewrite left held (pglite, repo-less) > fact: a phantom redirect into the page keeps the held fact when it re-creates the section [3055.62ms]
+  Setting up brain schema (v350)...
+(pass) a section re-created by gbrain's own append keeps the rows a fenceless rewrite left held (pglite, repo-less) > take: takes_add, fenceless put, takes_add, then a tag: the first take is not deleted [2473.80ms]
+  Setting up brain schema (v350)...
+(pass) a section re-created by gbrain's own append keeps the rows a fenceless rewrite left held (pglite, repo-less) > a forgotten fact stays forgotten: it is not rendered back into the re-created section [2972.83ms]
+  Setting up brain schema (v350)...
+(pass) a section re-created by gbrain's own append keeps the rows a fenceless rewrite left held (pglite, repo-less) > facts retired by an explicit empty section stay retired after a later fenceless put and remember [2687.60ms]
+  Setting up brain schema (v350)...
+(pass) a section re-created by gbrain's own append keeps the rows a fenceless rewrite left held (pglite, repo-less) > a removed take stays removed: it is not rendered back into the re-created section [2699.43ms]
+  Setting up brain schema (v350)...
+(pass) a section re-created by gbrain's own append keeps the rows a fenceless rewrite left held (pglite, git) > fact: remember, fenceless put, remember, then tag: the first fact stays live [2790.73ms]
+  Setting up brain schema (v350)...
+(pass) a section re-created by gbrain's own append keeps the rows a fenceless rewrite left held (pglite, git) > fact: remember, fenceless put, remember, then timeline entry: the first fact stays live [2790.64ms]
+  Setting up brain schema (v350)...
+(pass) a section re-created by gbrain's own append keeps the rows a fenceless rewrite left held (pglite, git) > fact: remember, fenceless put, remember, then append: the first fact stays live [2816.04ms]
+  Setting up brain schema (v350)...
+(pass) a section re-created by gbrain's own append keeps the rows a fenceless rewrite left held (pglite, git) > fact: remember, fenceless put, remember, then get/edit/put round trip: the first fact stays live [2774.03ms]
+  Setting up brain schema (v350)...
+(pass) a section re-created by gbrain's own append keeps the rows a fenceless rewrite left held (pglite, git) > fact: the managed entity-fact writer (extraction, Google loops) keeps the held fact when it re-creates the section [2847.61ms]
+  Setting up brain schema (v350)...
+(pass) a section re-created by gbrain's own append keeps the rows a fenceless rewrite left held (pglite, git) > fact: facts relink keeps the held fact when it re-creates the section [2736.01ms]
+  Setting up brain schema (v350)...
+(pass) a section re-created by gbrain's own append keeps the rows a fenceless rewrite left held (pglite, git) > fact: a phantom redirect into the page keeps the held fact when it re-creates the section [2924.85ms]
+  Setting up brain schema (v350)...
+(pass) a section re-created by gbrain's own append keeps the rows a fenceless rewrite left held (pglite, git) > take: takes_add, fenceless put, takes_add, then a tag: the first take is not deleted [2994.51ms]
+  Setting up brain schema (v350)...
+(pass) a section re-created by gbrain's own append keeps the rows a fenceless rewrite left held (pglite, git) > a forgotten fact stays forgotten: it is not rendered back into the re-created section [3056.38ms]
+  Setting up brain schema (v350)...
+(pass) a section re-created by gbrain's own append keeps the rows a fenceless rewrite left held (pglite, git) > facts retired by an explicit empty section stay retired after a later fenceless put and remember [2710.66ms]
+  Setting up brain schema (v350)...
+(pass) a section re-created by gbrain's own append keeps the rows a fenceless rewrite left held (pglite, git) > a removed take stays removed: it is not rendered back into the re-created section [2477.91ms]
+  Setting up brain schema (v350)...
+(pass) malformed-fence and retirement hold clearing (pglite) > remember repairs a malformed paired facts table and clears an outstanding fact_fence hold [2892.66ms]
+  Setting up brain schema (v350)...
+(pass) malformed-fence and retirement hold clearing (pglite) > linking an unattributed fact retires its holding-page row via prepareFenceRowRetirement and clears an outstanding fact_fence hold [2960.54ms]
+  Setting up brain schema (v350)...
+(pass) malformed-fence and retirement hold clearing (pglite) > takes_add normalizing a partial unclosed takes fence keeps the take_fence hold while rows are unreconciled [2847.37ms]
+
+test/extract-from-fence.test.ts:
+(pass) extractFactsFromFenceText — happy path mapping > maps all NewFact fields from a canonical row [0.31ms]
+(pass) extractFactsFromFenceText — happy path mapping > source_id is supplied via the sourceId arg, not the fence [0.08ms]
+(pass) extractFactsFromFenceText — happy path mapping > preserves row_num exactly from the fence [0.07ms]
+(pass) extractFactsFromFenceText — happy path mapping > context maps through (including undefined → null contract) [0.07ms]
+(pass) extractFactsFromFenceText — happy path mapping > all six FactKind values pass through [0.17ms]
+(pass) extractFactsFromFenceText — happy path mapping > both visibility values pass through [0.08ms]
+(pass) extractFactsFromFenceText — date derivation contract > explicit validUntil is honored as-is [0.10ms]
+(pass) extractFactsFromFenceText — date derivation contract > active row with no validUntil → valid_until = null [0.11ms]
+(pass) extractFactsFromFenceText — date derivation contract > forgotten row → valid_until = today (UTC midnight) + expired_at set, no supersession [14.12ms]
+(pass) extractFactsFromFenceText — date derivation contract > forgotten row with explicit validUntil → explicit value wins [0.17ms]
+(pass) extractFactsFromFenceText — date derivation contract > supersededBy row without explicit validUntil → valid_until null, expired_at today, superseded_by_row carried [0.06ms]
+(pass) extractFactsFromFenceText — date derivation contract > supersededBy row with explicit validUntil → explicit value wins for both valid_until and expired_at [0.05ms]
+(pass) extractFactsFromFenceText — date derivation contract > inactive-unrecognized row (strikethrough but no forgotten/superseded flag) → today [0.04ms]
+(pass) extractFactsFromFenceText — date derivation contract > active row → expired_at null, no supersession reference [0.03ms]
+(pass) resolveSupersededByRow — reference resolution (#3014) > valid reference → resolves to the target fact id, no warning [0.13ms]
+(pass) resolveSupersededByRow — reference resolution (#3014) > self-reference → NULL + warning [0.03ms]
+(pass) resolveSupersededByRow — reference resolution (#3014) > dangling reference (target absent from fence) → NULL + warning [0.03ms]
+(pass) resolveSupersededByRow — reference resolution (#3014) > struck target (chain or forgotten) → NULL + warning [0.04ms]
+(pass) resolveSupersededByRow — supersession chains (B-13) > a struck target that is itself superseded resolves [0.04ms]
+(pass) resolveSupersededByRow — supersession chains (B-13) > a chain that cycles back to the row is rejected [0.04ms]
+(pass) isInt4RowRef — supersession-target overflow guard (#3014) > accepts a normal positive row reference [0.05ms]
+(pass) isInt4RowRef — supersession-target overflow guard (#3014) > accepts the int4 maximum, rejects one past it [0.03ms]
+(pass) isInt4RowRef — supersession-target overflow guard (#3014) > rejects an 11-digit reference (the reported overflow shape) [0.02ms]
+(pass) isInt4RowRef — supersession-target overflow guard (#3014) > rejects zero, negatives, and non-integers [0.03ms]
+(pass) extractFactsFromFenceText — source defaulting > uses fence source when present [0.04ms]
+(pass) extractFactsFromFenceText — source defaulting > falls back to FENCE_SOURCE_DEFAULT when fence has no source [0.03ms]
+(pass) extractFactsFromFenceText — date parse tolerance > YYYY-MM-DD shape parses [0.03ms]
+(pass) extractFactsFromFenceText — date parse tolerance > empty validFrom → null (event date unknown) [0.02ms]
+(pass) extractFactsFromFenceText — date parse tolerance > completely invalid validFrom string → null (lenient, event date unknown) [0.03ms]
+(pass) extractFactsFromFenceText — bulk + edge cases > empty input array → empty output array [0.04ms]
+(pass) extractFactsFromFenceText — bulk + edge cases > 30-row fence maps without dropping rows [0.15ms]
+(pass) extractFactsFromFenceText — bulk + edge cases > every output row carries source_markdown_slug equal to the input slug [0.05ms]
+
+test/gbrain-telemetry-backend.test.ts:
+(pass) gbrain telemetry backend: one set of fixed lists > the ingest carries an exact copy of enums.json between its markers [0.12ms]
+(pass) gbrain telemetry backend: one set of fixed lists > every SQL CHECK list equals its enums.json list [0.25ms]
+(pass) gbrain telemetry backend: one set of fixed lists > every column the ingest writes is a column of gbrain_telemetry_events [0.19ms]
+(pass) gbrain telemetry backend: locked down and separate from gstack > every object is gbrain_-prefixed [0.05ms]
+(pass) gbrain telemetry backend: locked down and separate from gstack > nothing reads or grants on a table outside gbrain_ [0.20ms]
+(pass) gbrain telemetry backend: locked down and separate from gstack > RLS is on for every table and no policy exists [0.07ms]
+(pass) gbrain telemetry backend: locked down and separate from gstack > every table, the view and every function is revoked from PUBLIC, anon and authenticated [0.09ms]
+(pass) gbrain telemetry backend: locked down and separate from gstack > verify.sh probes every object G001 creates [0.04ms]
+(pass) gbrain telemetry backend: locked down and separate from gstack > verify.sh calls each function with its SQL parameter names [6.38ms]
+(pass) gbrain telemetry backend: locked down and separate from gstack > verify.sh sends a test event the ingest accepts [2.53ms]
+(pass) gbrain telemetry backend: locked down and separate from gstack > verify.sh sends its keys from files, checks fresh pulse and forgotten-id refusal, and fails on stale or incomplete runs [1877.72ms]
+(pass) gbrain telemetry backend: locked down and separate from gstack > only a live event records an installation, so verify.sh and test probes never do [0.23ms]
+(pass) gbrain telemetry backend: locked down and separate from gstack > the ingest writes with the service-role key and never the caller's [0.11ms]
+(pass) gbrain telemetry backend: locked down and separate from gstack > forget never touches the daily ceiling, so load can never block withdrawal [0.06ms]
+(pass) gbrain telemetry ingest: field checks (validate.ts) > a valid event keeps its fields and lands on the hour [0.19ms]
+(pass) gbrain telemetry ingest: field checks (validate.ts) > keys the ingest does not know never reach the row [0.12ms]
+(pass) gbrain telemetry ingest: field checks (validate.ts) > off-list and off-shape values become null, unknown or other, never free text [0.15ms]
+(pass) gbrain telemetry ingest: field checks (validate.ts) > an installation id survives only at the community tier [0.07ms]
+(pass) gbrain telemetry ingest: field checks (validate.ts) > a wrong schema version, a missing required field or a time far off is refused whole [0.13ms]
+(pass) gbrain telemetry ingest: days and counts > a rollup day must be a real calendar day from the last month [0.18ms]
+(pass) gbrain telemetry ingest: days and counts > a count above 10,000 for one key is capped at 10,000 [0.08ms]
+(pass) gbrain telemetry backend: streaming cap (P1 #8) and edge handler behavior (P1 #2, #9) > ingest never reads req.text() and enforces a 50,000-byte streaming cap on chunked bodies (413) [2.07ms]
+(pass) gbrain telemetry backend: streaming cap (P1 #8) and edge handler behavior (P1 #2, #9) > pulse returns 503 when cold or stale with preserved refreshed_at when release lookup fails (P1 #9) [1.73ms]
+(pass) gbrain telemetry backend: streaming cap (P1 #8) and edge handler behavior (P1 #2, #9) > forget returns 429 daily_ceiling when unknown-UUID withdrawal cap is hit, and SQL caps unknown forgets while honoring known installs [1.00ms]
+
+test/mentions-identity-siblings.test.ts:
+  Setting up brain schema (v350)...
+(pass) identity siblings on the card > sheet + CRM record: siblings listed with their own aliases; aka stays the card page's own [191.44ms]
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=serve)
+(pass) identity siblings on the card > a soft-deleted sibling contributes no excerpt line [357.87ms]
+(pass) identity siblings on the card > a name both siblings claim links to every candidate; a document naming only the subject reaches referenced_by [91.51ms]
+(pass) identity siblings on the card > an unknown label carrying the nickname shows in the excerpt below 600+ characters of ordinary fields [64.43ms]
+(pass) identity siblings on the card > verbs surface: guidance names the starter surface; an entity with nothing to say gets no guidance [100.41ms]
+(pass) the sibling rule > verdicts [4.48ms]
+(pass) the sibling rule > people with the same name stay separate (same or different prefixes), in the card and the gazetteer [42.04ms]
+(pass) the sibling rule > a four-page group shows nothing, is capped and emits the explain notice [42.06ms]
+(pass) the sibling rule > identity: separate, mentions.exclude_slugs and mentions.sibling_merge=false keep pages apart [73.72ms]
+(pass) excerpt privacy and size > remote caller: a private sibling, private fence text and forgotten facts never show [222.20ms]
+(pass) excerpt privacy and size > caps: 600 characters per page, 1,200 per card; omitted pages are listed [42.24ms]
+
+test/people-candidates-9906.test.ts:
+(pass) a relationship groups across the extractor phrasings and its relationship-shaped name keys [1.31ms]
+  Setting up brain schema (v350)...
+(pass) pglite > discovery lists the recurring name, the relationship and the first name; a one-off name is below the thresholds [483.06ms]
+(pass) pglite > promote creates a private, database-only page with exactly the previewed rows; undo moves them back and deletes it [789.32ms]
+(pass) pglite > a stale or missing --expect refuses and writes nothing [440.44ms]
+(pass) pglite > world facts never move to a private page: listed ineligible, and nothing movable writes nothing [352.16ms]
+(pass) pglite > a relationship needs --slug and --name, then promotes its no-person rows [606.95ms]
+(pass) pglite > merge into an existing private page adds only the approved alias, and undo removes it [471.00ms]
+(pass) pglite > merge into an operator_curated owner page and undo keep its tier, body, structured timeline and tag sources, and file no lowering [516.63ms]
+(pass) pglite > hold: a shared name moves only by --facts, never to a page that answers for it; reject hides with a name-free database decision [823.78ms]
+(pass) pglite > a purge of a moved fact invalidates the receipt and clears its plan; undo then refuses [550.00ms]
+(pass) pglite > a purge of a fact a merge moved invalidates the receipt and leaves the existing page alone [375.95ms]
+(pass) pglite > undo releases a pending create receipt, and the candidate promotes again to its default slug [797.58ms]
+(pass) pglite > undo keeps a created page edited after the promote, and refuses while another command holds the receipt [499.31ms]
+(pass) pglite > a deleted page at the target blocks the dry run unless it is the empty tombstone an undo of this candidate left [329.95ms]
+(pass) pglite > a page the owner edited after an undo kept it, then deleted, is never overwritten by a new promote [520.05ms]
+(pass) pglite > a resume after the owner edited the created page records no revision, so undo keeps the edit [511.57ms]
+(pass) pglite > an alias must appear in a fact the promote moves, not only in a row left out by --facts [531.31ms]
+(pass) pglite > a credential that reads private pages in the source refuses the promote, even with a private-facts grant [383.38ms]
+(pass) pglite > a world fact from a private conversation never puts a name on a page that is not private [357.68ms]
+(pass) pglite > facts from a deleted conversation are neither counted nor listed [335.08ms]
+(pass) pglite > undo keeps a created page that a later merge moved other facts onto [546.57ms]
+(pass) pglite > a re-extracted conversation keeps the rows a promote linked [610.41ms]
+(pass) pglite > a second promote of a candidate with an unsettled receipt is busy [430.71ms]
+(pass) pglite > a non-owner database role reads no row of either people table, even with a grant [66.25ms]
+(pass) pglite > only the trusted local owner runs it [60.76ms]
+  Setting up brain schema (v350)...
+(pass) managed brain with a repository > promote publishes the page database-only and moves rows through one receipted request; reject and undo commit nothing to git [3023.56ms]
+  Setting up brain schema (v350)...
+(pass) managed brain with a repository > merge into an operator_curated owner page and undo publish through the maintenance door: tier, body, timeline and tags kept, nothing in git [2790.72ms]
+  Setting up brain schema (v350)...
+(pass) brain without managed persistence whose owner page has a file in a checkout > merge and undo rewrite the page file with the aliases and keep the tier, body and tag sources [2372.38ms]
+  Setting up brain schema (v350)...
+(pass) brain without managed persistence whose owner page has a file in a checkout > undo of a page made private since the promote removes the alias in the database only and leaves the file alone [2167.98ms]
+  Setting up brain schema (v350)...
+(pass) brain without managed persistence whose owner page has a file in a checkout > a page file edited by hand after the preview refuses preview_changed, and neither the file nor the page changes [2129.16ms]
+
+test/facts-multi-fence-safety-11003.test.ts:
+(pass) fenceTooLargeError and blockTooLargeError advise moving rows onto a separate page, never splitting on the same page [0.56ms]
+(pass) readFenceBlocks returns unread when a section repeats a facts or takes marker outside code [0.35ms]
+(pass) factsFenceEditor, upsertFactRow, and strikeFactRowInPage refuse repeated markers in one section [0.36ms]
+(pass) chunkJsonRows splits by row count and exact UTF-8 JSON bytes and refuses oversized single rows [3.02ms]
+  Setting up brain schema (v350)...
+[persistence] phase=preparation reason=invalid_params message="Fence repeated_marker: in the facts fence (body), at line 12. The body repeats a facts fence marker (line 12); a section holds at most one facts fence and one takes fence. gbrain merges the fences itself when each has a begin and an end marker, the same canonical header and nothing but table lines inside (`merge_fences`: later rows appended, exact duplicates dropped, colliding numbers renumbered). Otherwise, give the fence at line 12 both markers, the same header as the first fence, and move any other text out of it, or delete the extra marker." request_id=2cabd296-c62e-4d7f-9b58-33f28586b6b6 operation=put_page source=default slug=people/inline-two-fence-example principal=local_cli elapsed_ms=88; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > inline 2-fence page: extract_facts warns and preserves Fence #2 rows, and normalize=true recovers cleanly [442.22ms]
+[gbrain] content-sanity warn: people/segmented-two-fence-example (1203934 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: people/segmented-two-fence-example (1504247 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > segmented 2-fence page (separate runs, cold and warm derivations): extract_facts preserves Fence #2 rows [1626.72ms]
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > body + non-standalone-line timeline fence split holds under FACTS_FENCE_BELOW_SENTINEL without expiring timeline rows [117.25ms]
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > remote put_page over a legacy stored 2-fence page preserves private rows in Fence #2 even on colliding row numbers [151.38ms]
+[gbrain] content-sanity flag (markup_heavy): people/large-split-fence-example (ratio 1.00) — stays searchable, agent warned
+[gbrain] content-sanity flag (markup_heavy): people/large-malformed-split-fence-example (ratio 1.00) — stays searchable, agent warned
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > withdrawal discovery chunks >16,384-row split facts fence cleanly, finds late-batch private claim, and still refuses late-batch malformed fence [9838.32ms]
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > publishFenceGeneration holds fence_absent on unread read with empty retire unless originGone [13.96ms]
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > unmanaged writeFactsToFence and planFence refuse legacy multi-fence pages cleanly without uncaught FenceRewriteRefusal [85.43ms]
+[persistence] phase=preparation reason=invalid_params message="Fence target_fence_malformed: in the facts fence (body). The page this write appends to has a facts fence that does not parse (body, line ?). Preview its repair with `gbrain repair fences` (read-only; it names the exact edit when gbrain will not repair it), or fix the fence and write the page again." request_id=dab310dc-de41-4975-8831-ab135cab911f operation=put_page source=default slug=people/legacy-malformed-fence2-example principal=local_stdio elapsed_ms=39; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=invalid_params message="Fence target_fence_malformed: in the facts fence (body). The page this write appends to has a facts fence that does not parse (body, line ?). Preview its repair with `gbrain repair fences` (read-only; it names the exact edit when gbrain will not repair it), or fix the fence and write the page again." request_id=93d79875-16d6-4260-b010-2f378053287e operation=put_page source=default slug=people/legacy-cross-col-renumber-example principal=local_stdio elapsed_ms=18; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > remote put_page refuses malformed repeated stored Fence #2, blocks same-claim downgrade, and avoids cross-section row collisions [111.74ms]
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > prepareReconcileResult preserves Fence #2 private rows and refuses visibility downgrade on legacy 2-fence pages [26.12ms]
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > unbalanced inline timeline begin marker followed by table rows still holds under FACTS_FENCE_BELOW_SENTINEL [80.15ms]
+[gbrain] content-sanity warn: people/mat-seg-fence-evidence-example (1602630 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > fenceRowKeys reads fence rows from a materialized segmented page [939.38ms]
+[persistence] phase=preparation reason=invalid_params message="Fence target_fence_malformed: in the facts fence (body). The page this write appends to has a facts fence that does not parse (body, line ?). Preview its repair with `gbrain repair fences` (read-only; it names the exact edit when gbrain will not repair it), or fix the fence and write the page again." request_id=f119b147-556a-432d-a706-77dd966b2fbd operation=put_page source=default slug=people/int4-overflow-hidden-row-example principal=local_stdio elapsed_ms=18; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > prepareReconcileResult blocks private downgrade/tamper, repeated incoming fence, INT4 overflow, and consolidates cleanly [97.28ms]
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > duplicate-facts repair classifies repeated-fence pages as repeated_fence instead of throwing or misreporting changed_since_preview [88.32ms]
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > timelineHasGenuineFactsFenceMarker rejects unrelated tables/blockquotes and detects unclosed inline fences past comments/headings [0.14ms]
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > planFence refuses malformed timeline fences and avoids rowNum collision with timeline fence rows on split pages [12.65ms]
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > unmanaged writeFactsToFence appends to a memory/unattributed fence that carries an entity column [227.31ms]
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > a quoted mention of both facts markers in the timeline does not hold body fence edits under FACTS_FENCE_BELOW_SENTINEL [150.94ms]
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > remote put_page over a legacy 2-fence page honors a strike of a private row without restoring the old active copy [177.18ms]
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > remote put_page that consolidates two private rows stored under one number keeps one row per claim [158.23ms]
+[persistence] phase=preparation reason=invalid_params message="Fence target_fence_malformed: in the facts fence (body). The page this write appends to has a facts fence that does not parse (body, line ?). Preview its repair with `gbrain repair fences` (read-only; it names the exact edit when gbrain will not repair it), or fix the fence and write the page again." request_id=d2497f06-92d9-4d3d-ae45-927db2bdd10e operation=put_page source=default slug=people/legacy-remote-superseded-example principal=local_stdio elapsed_ms=66; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > remote put_page refuses to renumber a colliding private row that a superseded cell points at [118.26ms]
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > prepareReconcileResult refuses a world row that copies a private claim or context from the other section [21.08ms]
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > prepareReconcileResult keeps both copies of a private claim stored under #2 and #7 when the file carries only #2 [19.15ms]
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > prepareReconcileResult refuses to renumber a colliding private row that a superseded cell points at, and takes a file that numbers the rows itself [19.70ms]
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > remote put_page matches exact moved private rows before claim-only edits on same-claim collisions [68.67ms]
+[persistence] phase=preparation reason=invalid_params message="Fence target_fence_malformed: in the facts fence (timeline). The page this write appends to has a facts fence that does not parse (timeline, line ?). Preview its repair with `gbrain repair fences` (read-only; it names the exact edit when gbrain will not repair it), or fix the fence and write the page again." request_id=ab3337e8-30f2-4ae2-bbb1-0a5d91d46635 operation=put_page source=default slug=people/legacy-nonrepeating-timeline-downgrade-example principal=local_stdio elapsed_ms=35; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > remote put_page refuses same-claim world downgrade in the non-repeating section of a legacy 2-fence page [68.81ms]
+[persistence] phase=preparation reason=invalid_params message="Fence target_fence_malformed: in the facts fence (body). The page this write appends to has a facts fence that does not parse (body, line ?). Preview its repair with `gbrain repair fences` (read-only; it names the exact edit when gbrain will not repair it), or fix the fence and write the page again." request_id=3a0a8855-6709-4595-a504-f5f49dc90e51 operation=put_page source=default slug=people/legacy-cross-section-superseded-example principal=local_stdio elapsed_ms=21; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=invalid_params message="Fence target_fence_malformed: in the facts fence (body). The page this write appends to has a facts fence that does not parse (body, line ?). Preview its repair with `gbrain repair fences` (read-only; it names the exact edit when gbrain will not repair it), or fix the fence and write the page again." request_id=ac1c2130-431b-4389-9fef-1c479fe1f887 operation=put_page source=default slug=people/legacy-cross-section-superseded-example principal=local_stdio elapsed_ms=21; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=invalid_params message="Fence target_fence_malformed: in the facts fence (body). The page this write appends to has a facts fence that does not parse (body, line ?). Preview its repair with `gbrain repair fences` (read-only; it names the exact edit when gbrain will not repair it), or fix the fence and write the page again." request_id=e737c43d-d3ec-4989-9865-111bd167eeea operation=put_page source=default slug=people/legacy-cross-section-superseded-example principal=local_stdio elapsed_ms=12; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=invalid_params message="Fence target_fence_malformed: in the facts fence (body). The page this write appends to has a facts fence that does not parse (body, line ?). Preview its repair with `gbrain repair fences` (read-only; it names the exact edit when gbrain will not repair it), or fix the fence and write the page again." request_id=a69c98b1-b3dd-4f59-9952-8b18cb7a4aae operation=put_page source=default slug=people/legacy-mixed-world-private-superseded-example principal=local_stdio elapsed_ms=16; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > remote put_page and reconcile refuse renumbering a colliding body row referenced by supersededBy in timeline [123.97ms]
+[persistence] phase=preparation reason=invalid_params message="Fence target_fence_malformed: in the facts fence (timeline). The page this write appends to has a facts fence that does not parse (timeline, line ?). Preview its repair with `gbrain repair fences` (read-only; it names the exact edit when gbrain will not repair it), or fix the fence and write the page again." request_id=48d08863-258b-4221-a412-896675498fb5 operation=put_page source=default slug=people/legacy-malformed-sibling-section-example principal=local_stdio elapsed_ms=11; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) multi-fence safety and chunked withdrawal discovery (#11003, pglite) > remote put_page refuses a legacy 2-fence page whose non-repeating sibling section has parse warnings alongside private rows [31.04ms]
+
+test/fence-repair-normalize.test.ts:
+(pass) issue #6188 failure classes > FACTS_FENCE_UNBALANCED: a missing end marker with only blank lines after the table is closed [0.76ms]
+(pass) issue #6188 failure classes > TAKES_FENCE_UNBALANCED: a takes fence at the end of the section is closed [0.84ms]
+(pass) issue #6188 failure classes > TABLE_MALFORMED short rows from a non-canonical takes table are realigned under the canonical header [1.41ms]
+(pass) issue #6188 failure classes > TABLE_MALFORMED short row with a middle gap stays residual and the row is untouched [0.54ms]
+(pass) issue #6188 failure classes > FACTS unknown kind partnership maps to fact and keeps the word in context [1.00ms]
+(pass) issue #6188 failure classes > FACTS unknown kind signal maps to fact and keeps the word in context [0.42ms]
+(pass) issue #6188 failure classes > FACTS unknown kind funding maps to fact and keeps the word in context [0.30ms]
+(pass) issue #6188 failure classes > FACTS unknown kind investment maps to fact and keeps the word in context [0.43ms]
+(pass) issue #6188 failure classes > FACTS unknown kind role maps to fact and keeps the word in context [0.43ms]
+(pass) issue #6188 failure classes > FACTS unknown kind claim maps to fact and keeps the word in context [0.40ms]
+(pass) issue #6188 failure classes > FACTS unknown kind observation maps to fact and keeps the word in context [0.31ms]
+(pass) issue #6188 failure classes > FACTS unknown kind [kind] maps to fact and keeps the word in context [0.28ms]
+(pass) issue #6188 failure classes > FACTS unknown kind insight maps to belief and keeps the word in context [0.33ms]
+(pass) issue #6188 failure classes > FACTS unknown kind frame maps to belief and keeps the word in context [0.29ms]
+(pass) issue #6188 failure classes > FACTS unknown kind proposal maps to idea and keeps the word in context [0.27ms]
+(pass) issue #6188 failure classes > FACTS unknown kind promise maps to commitment and keeps the word in context [0.34ms]
+(pass) issue #6188 failure classes > FACTS unknown kind milestone maps to event and keeps the word in context [0.37ms]
+(pass) issue #6188 failure classes > TAKES unknown kind assessment maps to take through the explicit synonym table [0.68ms]
+(pass) issue #6188 failure classes > TAKES unknown kind strategic position maps to take through the explicit synonym table [0.46ms]
+(pass) issue #6188 failure classes > TAKES unknown kind recommendation maps to take through the explicit synonym table [0.34ms]
+(pass) issue #6188 failure classes > TAKES unknown kind forecast maps to bet through the explicit synonym table [0.37ms]
+(pass) issue #6188 failure classes > TAKES unknown kind intuition maps to hunch through the explicit synonym table [0.37ms]
+(pass) issue #6188 failure classes > unknown notability critical / very_high maps to high [0.62ms]
+(pass) issue #6188 failure classes > unknown visibility: public and internal tighten to private on a private page; public is world only on a world page [1.05ms]
+(pass) issue #6188 failure classes > invalid row_num 0 and TAKES_ROW_NUM_COLLISION are renumbered above every used number [0.94ms]
+(pass) issue #6188 failure classes > TAKES_HOLDER_INVALID: an assistant-style holder maps to brain; a display name waits for Tier 2 [0.50ms]
+(pass) Tier 2 verified holders > a holder the resolver verified is written; anything else stays residual [0.49ms]
+(pass) close_fence and the protection boundary > two row blocks separated by a blank line are residual split_rows and nothing changes [0.27ms]
+(pass) close_fence and the protection boundary > prose after the table on a world page keeps the fence open (tail_exposure_approval) so the boundary never shows it unasked (#6377) [0.31ms]
+(pass) close_fence and the protection boundary > prose after the table closes the fence on a private page, or on a world page under the user's approval (close_fence_trailing, #6377) [0.86ms]
+(pass) close_fence and the protection boundary > a trailing line with a pipe waits for the tail classifier; a marker mention is manual (#6377) [0.59ms]
+(pass) close_fence and the protection boundary > an end marker with no begin is never guessed [0.13ms]
+(pass) close_fence and the protection boundary > a repeated marker that merge_fences cannot merge (text inside the repeat) is manual and nothing changes [0.33ms]
+(pass) marker_form > two-dash takes markers above a table become the canonical form [0.64ms]
+(pass) marker_form > a page that mentions the two-dash form in prose is not rewritten [0.10ms]
+(pass) marker_form > a two-dash facts fence with a table parses clean today and stays byte-identical [0.06ms]
+(pass) renumber (prior-aware) > the stored second occurrence keeps its number; the first is renumbered [0.58ms]
+(pass) renumber (prior-aware) > a freed highest number (stored, gone from the fence) is never reused [0.27ms]
+(pass) renumber (prior-aware) > struck rows in the other section count as used numbers [0.45ms]
+(pass) renumber (prior-aware) > a duplicate across body and timeline is renumbered once, in the fence that was already malformed [0.79ms]
+(pass) renumber (prior-aware) > a duplicate across two clean sections renumbers the later occurrence [0.67ms]
+(pass) renumber (prior-aware) > superseded by #N naming a duplicated N is residual (facts context) [0.47ms]
+(pass) renumber (prior-aware) > superseded by #N naming a duplicated N is residual (takes source) [0.44ms]
+(pass) renumber (prior-aware) > hidden rows are never renumbered and their numbers are never handed out [0.54ms]
+(pass) renumber (prior-aware) > a header without a # column mints numbers the same way [0.67ms]
+(pass) header rules > header_alias moves raw cells into canonical order and keeps their exact text [0.66ms]
+(pass) header rules > #6385: a reordered, respelled 15-column header with attributed_to is rewritten to the attributed header, every cell kept [1.07ms]
+(pass) header rules > #6385: an `event_type` column is never mapped to attributed_to; it stays header_unmapped [0.30ms]
+(pass) header rules > column_default fills required facts columns absent from the whole header [0.55ms]
+(pass) header rules > an unmappable column is residual header_unmapped (Tier 3) [0.20ms]
+(pass) header rules > a takes table inside a facts fence is manual [0.17ms]
+(pass) header rules > takes with no weight column, or no holder column, are manual [0.28ms]
+(pass) header rules > a fence with rows and no header is Tier 3 [0.30ms]
+(pass) cell rules > confidence_format: percent and stray inner whitespace; out of range is manual [0.67ms]
+(pass) cell rules > unmapped enum words and invalid claim values are manual and name the allowed vocabulary [0.57ms]
+(pass) cell rules > takes kinds outside the synonym table and pack-declared kinds are never coerced [0.45ms]
+(pass) cell rules > an empty takes weight is weight_missing; a word is out of range [0.35ms]
+(pass) cell rules > a 9-cell facts row gains a context cell only when kind_map needs one [0.48ms]
+(pass) Invariant 0 > a page that compiles is returned unchanged (same object), including 9-cell facts and 6-cell takes rows [0.20ms]
+(pass) Invariant 0 > a marker-free page does no work [0.06ms]
+(pass) Invariant 0 > a clean section stays byte-identical when the other section is repaired [0.93ms]
+(pass) Invariant 0 > markers quoted in code are examples: never closed, renumbered or rewritten [0.83ms]
+(pass) Invariant 0 > normalize is idempotent and its output is a fixed point [0.50ms]
+(pass) location-only privacy > unique claim, holder, kind and context strings never appear in fixes, residual or messages [0.84ms]
+(pass) location-only privacy > every manual-only residual names the exact place to edit [0.37ms]
+(pass) containment and the allocator > safeNormalizeFences turns a throw into residual normalizer_failed and returns the page unchanged [0.22ms]
+(pass) containment and the allocator > safeNormalizeFences returns what normalizeFences returns when nothing throws [0.48ms]
+(pass) containment and the allocator > nextFreeRowNum never returns a number used on the page or in stored rows [0.38ms]
+(pass) containment and the allocator > FENCE_RULES_VERSION is a positive integer [0.06ms]
+(pass) stray empty cells and split claims (#6188 T4) > one empty cell inserted after the claim is removed; every other byte of the row stays [1.26ms]
+(pass) stray empty cells and split claims (#6188 T4) > two empty cells, a typed wide row and a takes row with an empty cell after the holder line up the same way [2.14ms]
+(pass) stray empty cells and split claims (#6188 T4) > extra cells no empty-cell deletion can line up are manual extra_cells and the row is untouched [0.64ms]
+(pass) stray empty cells and split claims (#6188 T4) > kind_map reads only a kind word: a claim tail in the kind column is manual claim_split, never a kind note [1.36ms]
+(pass) fences with no header: rows read by their row number (#6188 T4) > a claim an unescaped pipe cut in two is held manual, never sent to the model; the row is untouched [0.71ms]
+(pass) fences with no header: rows read by their row number (#6188 T4) > a stray empty cell is still removed; aligned rows, and rows with no row number to anchor them, stay plain no_header [0.57ms]
+
+test/search-operator-meeting-quote.test.ts:
+  Setting up brain schema (v350)...
+[gbrain] embeddings are off on this brain by choice (embedding_disabled), so search is keyword-only and no query text is sent to an embedding provider. If the user wants semantic search, `gbrain doctor --json` names the enable command; turning it on needs their consent.
+(pass) operator-authored meeting notes vs untrusted/transcript meetings (pglite) > local CLI search and query: operator meeting notes have no [quoted transcript] label; transcript/connector/call meetings keep it [244.54ms]
+(pass) operator-authored meeting notes vs untrusted/transcript meetings (pglite) > remote MCP search and query: operator meeting notes are not fenced; untrusted/agent-written/transcript/connector meetings stay fenced [588.39ms]
+(pass) operator-authored meeting notes vs untrusted/transcript meetings (pglite) > remote MCP get_page, fetch, get_chunks, get_timeline, get_tags, search_exact: operator meeting note is unquoted; transcript and connector meetings stay quoted [134.18ms]
+(pass) operator-authored meeting notes vs untrusted/transcript meetings (pglite) > remote MCP recall & assemble_evidence: operator meeting results and derived facts are unquoted; transcript/connector derived facts stay quoted [111.22ms]
+(pass) operator-authored meeting notes vs untrusted/transcript meetings (pglite) > think prompt: operator meeting is unquoted; transcript meeting stays quoted and neutralized [274.17ms]
+(pass) operator-authored meeting notes vs untrusted/transcript meetings (pglite) > guest source, inline untrusted fence block, and pre-upgrade fenced put_page round-trip stay safe [220.27ms]
+(pass) operator-authored meeting notes vs untrusted/transcript meetings (pglite) > red-team#1: remote get_page include_content -> put_page preserves literal quote formatting in operator meeting notes byte-for-byte [406.04ms]
+(pass) operator-authored meeting notes vs untrusted/transcript meetings (pglite) > red-team#2: owner-tier meeting with a lower-tier world fact in its Facts fence stays quoted on get_page and fetch; owner-tier Facts fence stays unquoted [88.24ms]
+(pass) operator-authored meeting notes vs untrusted/transcript meetings (pglite) > red-team#3: owner confirmation (owner:confirm / trust_release) of an agent-written meeting is not treated as operator file authorship [319.92ms]
+(pass) operator-authored meeting notes vs untrusted/transcript meetings (pglite) > red-team#4 & specialist#2: retained fact stays quoted after transcript-to-notes edit, and mixed-provenance fact stays quoted on recall [183.56ms]
+(pass) operator-authored meeting notes vs untrusted/transcript meetings (pglite) > specialist#1: fail-closed negative paths in cleanOrigin, trustedRow, loadOperatorMeetings, and isOperatorAuthoredMeetingEdition [39.10ms]
+(pass) operator-authored meeting notes vs untrusted/transcript meetings (pglite) > specialist#3: remote chronicle_day leaves operator meeting event kind unquoted and quotes transcript meeting event kind [26.03ms]
+(pass) operator-authored meeting notes vs untrusted/transcript meetings (pglite) > p3/red-team#1 & #3: add_timeline_entry, gbrain:links fence, and trust_claim/trust_backfill channels fail closed (stay quoted) [680.67ms]
+[warn] [page_type_undeclared] put_page: page type 'transcript' is not declared in active schema pack 'gbrain-base'. The page was stored with this type as-is. Use a declared page type (agent_action, agent_policy, analysis, architecture, atom, calendar-event, civic, code, company, concept, conversation, deal, … (34 total)), or add this type to the active schema pack before writing. To declare it: gbrain schema add-type transcript (with its primitive and prefix)
+(pass) operator-authored meeting notes vs untrusted/transcript meetings (pglite) > Step 11 outside-voice#1, #3, #4, #5: pruned-version quarantine, stale chunk_id, unindexed facts fence, and meeting->transcript retype [158.32ms]
+(pass) isOperatorAuthoredMeetingContent unit gates > accepts company-brain sample meeting shapes and calendar-metadata notes [2.82ms]
+(pass) isOperatorAuthoredMeetingContent unit gates > rejects every import/connector/calendar stamp, segmented storage, transcript shape, subtitle cue, and lowered trust fence [16.31ms]
+  Setting up brain schema (v350)...
+(pass) recorded and valid-time reads of operator meetings (pglite) > remote get_page known_as_of, get_versions include_body/diff, and get_page as_of leave imported operator meetings unquoted and quote transcript meetings [2964.43ms]
+
+test/withdrawal-overlay-concurrency.test.ts:
+  Setting up brain schema (v350)...
+(pass) withdrawal covers prior context, inactive history and every legacy fence by fingerprint [281.06ms]
+
+test/withdrawal-keeps-trust-9739.test.ts:
+  Setting up brain schema (v350)...
+(pass) #9739 withdrawal writes keep the trust tier (pglite) > materializing a withdrawal strike keeps the page tier [233.75ms]
+(pass) #9739 withdrawal writes keep the trust tier (pglite) > a local forget_fact with a reason keeps the fact tier [484.43ms]
+
+test/privacy-strip-and-forget.test.ts:
+  Setting up brain schema (v350)...
+(pass) Layer A — chunker strips private fact rows (Codex R2-#1) > chunkText drops private fact text from output [6.59ms]
+(pass) Layer A — chunker strips private fact rows (Codex R2-#1) > private-only fence still produces chunks (the prose around it survives) [1.28ms]
+(pass) Layer A — chunker strips private fact rows (Codex R2-#1) > no fence at all → chunker behavior unchanged [0.67ms]
+(pass) Layer A — chunker strips private fact rows (Codex R2-#1) > private takes fence ALSO stripped (regression — v0.28 behavior preserved) [0.75ms]
+(pass) Layer B — get_page strip trigger (Codex R2-#5) > stripFactsFence({keepVisibility:["world"]}) drops private rows in body [0.96ms]
+(pass) Layer B — get_page strip trigger (Codex R2-#5) > #3625 Critical: get_page/fetch_page must ALSO strip the timeline column > get_page: remote caller sees the world row but never the private row, in timeline OR content [260.31ms]
+(pass) Layer B — get_page strip trigger (Codex R2-#5) > #3625 Critical: get_page/fetch_page must ALSO strip the timeline column > fetch_page: remote caller's serialized text never contains the private timeline row [192.83ms]
+(pass) #4548 row-level visibility-aware fence merge (remote write-back) > P1 (#4548): mixed world+private fence — the hidden private row is RESTORED on a remote prose-edit round-trip [338.50ms]
+(pass) #4548 row-level visibility-aware fence merge (remote write-back) > mixed adds+edits+deletes: world-row edit + world-row delete honored, hidden row restored, caller add kept [317.11ms]
+[gbrain] #2044 merge on people/collision-renumber: 1 incoming fact row(s) reused row number(s) belonging to privacy-hidden row(s) and were renumbered (#2->#3); the hidden row(s) keep their original numbers.
+(pass) #4548 row-level visibility-aware fence merge (remote write-back) > caller add colliding with a hidden rowNum: hidden row keeps its stable number, the add is renumbered [284.38ms]
+(pass) #4548 row-level visibility-aware fence merge (remote write-back) > pure-private fence round-trip: full restoration still works (the original #2044 path), silently [209.92ms]
+(pass) #4548 row-level visibility-aware fence merge (remote write-back) > idempotence: a remote write that already carries the hidden rows (same rowNum + claim) does not duplicate them [150.09ms]
+[persistence] phase=preparation reason=invalid_params message="Fence enum_unmapped: in the facts fence (body), row 1, column visibility, at line 11. Column(s) `visibility` of row(s) 1 in the facts fence (body, line 11) hold a value gbrain cannot map. Use one of `private`, `world`." request_id=cb15ca0f-41c6-4fc2-84dc-f5a93f037714 operation=put_page source=default slug=people/malformed-residual principal=local_stdio elapsed_ms=20; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #4548 row-level visibility-aware fence merge (remote write-back) > malformed incoming fence is rejected without losing hidden rows [120.09ms]
+(pass) #4548 row-level visibility-aware fence merge (remote write-back) > no merge, no warning: a normal local (non-remote) edit sees the full fence and its deletions are honored [117.77ms]
+(pass) #4554 world-only fence deletion honored (no resurrection, no misfiring warn) > deleting a world-only fence over remote round-trip: deletion sticks, no restoration warn fires [163.80ms]
+(pass) #4554 world-only fence deletion honored (no resurrection, no misfiring warn) > deleting only the WORLD rows of a mixed fence: world deletion sticks while hidden rows are restored [213.18ms]
+(pass) #4554 world-only fence deletion honored (no resurrection, no misfiring warn) > partial deletion of a world-only fence: exactly the kept rows remain, deleted ones stay deleted [178.16ms]
+(pass) #4554 world-only fence deletion honored (no resurrection, no misfiring warn) > restoration preserves forget history: an inactive (struck, forgotten) private row round-trips intact [151.21ms]
+(pass) #4546 timeline-embedded fence survives a remote round-trip > remote prose-edit round-trip restores the hidden private row into the timeline column [184.45ms]
+(pass) #4546 timeline-embedded fence survives a remote round-trip > deleting the visible world row of the timeline fence sticks; the hidden row is still restored [187.93ms]
+(pass) #4546 timeline-embedded fence survives a remote round-trip > local trusted round-trip of a timeline fence is untouched by the merge [187.68ms]
+(pass) forgetFactInFence — fence path (happy) > rewrites the fence row with strikethrough + valid_until + forgotten context [63.43ms]
+(pass) forgetFactInFence — fence path (happy) > re-parsing the rewritten fence sees forgotten=true + active=false [26.24ms]
+(pass) forgetFactInFence — fence path (happy) > default reason is "forgotten" when caller omits it [30.44ms]
+(pass) forgetFactInFence — fence path (happy) > preserves existing context cell (appends rather than overwriting) [30.76ms]
+(pass) forgetFactInFence — fallback paths > legacy NULL-row_num fact falls back to DB-only expire [18.77ms]
+(pass) forgetFactInFence — fallback paths > missing local_path on source falls back to DB-only [20.04ms]
+(pass) forgetFactInFence — fallback paths > missing entity page file falls back to DB-only (file deleted out from under us) [25.71ms]
+(pass) forgetFactInFence — fallback paths > row_num drift (DB has v51 cols but fence missing the row) falls back to DB-only [18.93ms]
+(pass) forgetFactInFence — fallback paths > unknown id returns ok:false path:not_found [1.11ms]
+(pass) forgetFactInFence — fallback paths > already-expired id returns ok:false path:already_expired [6.38ms]
+
+test/migrations-v0_32_2.test.ts:
+  Setting up brain schema (v350)...
+(pass) phaseASchema > passes when schema is at v51 [11.69ms]
+(pass) phaseASchema > skipped under dry-run [1.71ms]
+(pass) phaseASchema > skipped when no engine is available [0.90ms]
+(pass) phaseBFenceFacts — dry-run reporting > reports counts without writing FS or updating DB [43.61ms]
+fatal: not a git repository (or any of the parent directories): .git
+(pass) phaseBFenceFacts — happy path backfill > fences legacy DB rows into entity pages + updates row_num [76.95ms]
+fatal: not a git repository (or any of the parent directories): .git
+(pass) phaseBFenceFacts — happy path backfill > groups by entity page — multi-entity batch touches multiple files [86.31ms]
+fatal: not a git repository (or any of the parent directories): .git
+(pass) phaseBFenceFacts — happy path backfill > appends to existing entity page without overwriting body [29.85ms]
+fatal: not a git repository (or any of the parent directories): .git
+fatal: not a git repository (or any of the parent directories): .git
+(pass) phaseBFenceFacts — happy path backfill > idempotent: re-running after partial completion does NOT duplicate rows [42.54ms]
+fatal: not a git repository (or any of the parent directories): .git
+(pass) phaseBFenceFacts — happy path backfill > skips facts with NULL entity_slug (unfenceable) [21.36ms]
+(pass) phaseBFenceFacts — happy path backfill > skips when source has no local_path [6.46ms]
+fatal: not a git repository (or any of the parent directories): .git
+(pass) phaseBFenceFacts — missing pages and occupied fence rows > skips unresolved root slugs and missing page files without creating stubs or deleting facts [36.16ms]
+(pass) phaseBFenceFacts — missing pages and occupied fence rows > requires a live entity page in the fact source even when an orphan file exists [10.56ms]
+(pass) phaseBFenceFacts — missing pages and occupied fence rows > dry-run reports missing pages and a dirty source containing only unfenceable facts is a no-op [8.88ms]
+fatal: not a git repository (or any of the parent directories): .git
+(pass) phaseBFenceFacts — missing pages and occupied fence rows > writes and verifies the recorded page path instead of creating a slug-named twin [27.43ms]
+fatal: not a git repository (or any of the parent directories): .git
+(pass) phaseBFenceFacts — missing pages and occupied fence rows > allocates above DB-owned numbers after a markdown fence disappeared [22.80ms]
+fatal: not a git repository (or any of the parent directories): .git
+(pass) phaseBFenceFacts — missing pages and occupied fence rows > moves a stranded colliding row without dropping an earlier appended fact [24.68ms]
+fatal: not a git repository (or any of the parent directories): .git
+(pass) phaseBFenceFacts — missing pages and occupied fence rows > never lets two legacy rows claim the same stranded fence row [23.02ms]
+fatal: not a git repository (or any of the parent directories): .git
+(pass) phaseBFenceFacts — missing pages and occupied fence rows > preserves a legitimate DB-owned matching fence row and appends the separate legacy fact [20.57ms]
+fatal: not a git repository (or any of the parent directories): .git
+(pass) phaseBFenceFacts — missing pages and occupied fence rows > does not re-fence soft-expired facts or rewrite a malformed existing fence [19.87ms]
+(pass) subdirectory source dirty check > ignores sibling changes but refuses changes inside the source [6.54ms]
+(pass) phaseBFenceFacts — dirty-tree refusal scoping (#927) > no legacy facts at all → complete, dirty unrelated source ignored [23.09ms]
+fatal: not a git repository (or any of the parent directories): .git
+(pass) phaseBFenceFacts — dirty-tree refusal scoping (#927) > facts scoped to a clean source fence despite dirty unrelated source [38.59ms]
+(pass) phaseBFenceFacts — dirty-tree refusal scoping (#927) > still refuses when the TARGETED source is dirty [16.21ms]
+fatal: not a git repository (or any of the parent directories): .git
+(pass) phaseCVerify > returns complete when fence + DB row counts match [21.69ms]
+fatal: not a git repository (or any of the parent directories): .git
+(pass) phaseCVerify > returns failed when fence row count drifts from DB [21.34ms]
+fatal: not a git repository (or any of the parent directories): .git
+(pass) phaseCVerify > ignores conversation-miner facts that have no markdown fence [20.65ms]
+fatal: not a git repository (or any of the parent directories): .git
+(pass) phaseCVerify > skips a deleted page whose fenced rows are all expired (#6685) [19.56ms]
+(pass) phaseCVerify > still reports a deleted page that keeps a live fenced row (#6685) [3.38ms]
+(pass) phaseCVerify > a duplicate active row that extract_facts indexes once is in sync (#5814) [57.33ms]
+(pass) phaseCVerify > reports drift on a page with a duplicate active row when a non-duplicate fence row is not indexed (#5814) [6.65ms]
+(pass) phaseCVerify > reports drift on a page with a duplicate active row when an indexed row number is not in the fence (#5814) [6.79ms]
+(pass) phaseCVerify > reports drift on a page with a duplicate active row when each side holds a row number the other lacks (#5814) [7.77ms]
+(pass) phaseCVerify > reports drift on a page with a duplicate active row when more row numbers are missing than the detail lists (#5814) [13.98ms]
+(pass) phaseCVerify > mixed ordinary and live cli:-origin fenced rows verify in sync (#10995) [9.61ms]
+(pass) phaseCVerify > mixed ordinary and cli: page still fails when a fenced row is absent from DB (#10995) [7.81ms]
+(pass) phaseCVerify > fence-less cli: conversation-miner rows (live or expired) do not trigger drift on a fenced page (#10995) [8.85ms]
+(pass) phaseCVerify > mixed ordinary and struck/expired cli: fenced row verifies in sync (#10995) [5.74ms]
+(pass) phaseCVerify > cli:-only fenced page passes when indexed and fails when a row is missing (#10995) [8.13ms]
+(pass) phaseCVerify > cli:-only fenced page respects duplicate active row semantics (#10995, #5814) [8.26ms]
+(pass) phaseCVerify > deleted page with expired ordinary rows and a live cli: row still skips as all_expired (#10995, #6685) [4.15ms]
+(pass) phaseCVerify > deleted page with only cli: rows does not report missing-file drift (#10995) [2.81ms]
+(pass) phaseCVerify > unrelated cli: miner row sharing a fenced row_num with a different claim or visibility reports drift (#10995) [8.51ms]
+(pass) phaseCVerify > cli:-only page with an unbalanced facts fence reports drift instead of skipping (#10995) [8.62ms]
+(pass) phaseCVerify > cli:-only fence with one valid row and one malformed row fails verify without leaking private row text (#10995) [3.76ms]
+(pass) phaseCVerify > live non-miner cli:remember row whose fence or page disappeared reports drift (#10995) [7.36ms]
+(pass) phaseCVerify > conversation-miner cli: row expiry state must match fence active state (#10995) [7.35ms]
+(pass) phaseCVerify > conversation-miner cli: row matches fence claim across CRLF/whitespace normalization (#10995) [6.46ms]
+
+=== v0.32.2 — facts join the system-of-record invariant ===
+
+fatal: not a git repository (or any of the parent directories): .git
+(pass) orchestrator end-to-end > clean run returns status:complete with 3 phases [27.20ms]
+
+=== v0.32.2 — facts join the system-of-record invariant ===
+  (dry-run; no side effects)
+
+(pass) orchestrator end-to-end > dry-run returns 3 phases all skipped (no FS or DB changes) [2.95ms]
+
+test/forget-expired-live-copy-8638.test.ts:
+  Setting up brain schema (v350)...
+(pass) forget expired live-copy & retry stability (pglite, #8638) > forget_fact on an expired target withdraws live same-claim copy and reports committed success (not fact_already_expired) [211.90ms]
+(pass) forget expired live-copy & retry stability (pglite, #8638) > forget verb on an expired target with a live copy returns expired: true (matches forget_fact) [161.50ms]
+[persistence] phase=publication reason=fact_already_expired message="Fact id 5 already expired." request_id=644908c3-35c5-4c13-b677-0f3c1eb8ccc1 operation=forget_fact source=default slug=people/alice-example principal=local_stdio elapsed_ms=99; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=fact_already_expired message="Fact id 5 already expired." request_id=e228cddc-9dab-45f8-afe3-7823cb0798b8 operation=forget_fact source=default slug=people/alice-example principal=local_stdio elapsed_ms=69; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) forget expired live-copy & retry stability (pglite, #8638) > repeated forget_fact and forget with reason on an expired-only target do not grow facts.context [280.53ms]
+
+test/facts-fence.test.ts:
+(pass) parseFactsFence — canonical happy path > returns empty + empty warnings when no fence is present [0.09ms]
+(pass) parseFactsFence — canonical happy path > parses a clean single-row fence [0.13ms]
+(pass) parseFactsFence — canonical happy path > parses multi-row fence preserving row order [0.11ms]
+(pass) parseFactsFence — canonical happy path > all six kinds parse [0.10ms]
+(pass) parseFactsFence — canonical happy path > both visibility values parse [0.07ms]
+(pass) parseFactsFence — canonical happy path > all three notability values parse [0.07ms]
+(pass) parseFactsFence — strikethrough semantics (Codex R2-#3 contract) > strikethrough + "superseded by #N" context → supersededBy populated [0.07ms]
+(pass) parseFactsFence — strikethrough semantics (Codex R2-#3 contract) > struck multiline rows stay inactive after a render/parse round trip [0.16ms]
+(pass) parseFactsFence — strikethrough semantics (Codex R2-#3 contract) > strikethrough + "forgotten: <reason>" context → forgotten=true [0.05ms]
+(pass) parseFactsFence — strikethrough semantics (Codex R2-#3 contract) > strikethrough with unrecognized context → inactive but no superseded/forgotten flag [0.07ms]
+(pass) parseFactsFence — strikethrough semantics (Codex R2-#3 contract) > NO strikethrough but context contains "superseded by #N" → active stays true, supersededBy NOT populated [0.05ms]
+(pass) parseFactsFence — strikethrough semantics (Codex R2-#3 contract) > #9069: an unstruck row whose context cell says "superseded by #N" stays live with no supersededBy [0.08ms]
+(pass) parseFactsFence — strikethrough semantics (Codex R2-#3 contract) > case-insensitive "Superseded By #N" still parses [0.06ms]
+(pass) parseFactsFence — lenient hand-edits > decodes hand-written br variants inside cells [0.08ms]
+(pass) parseFactsFence — lenient hand-edits > skips separator row (just dashes) [0.05ms]
+(pass) parseFactsFence — lenient hand-edits > tolerates extra whitespace inside cells [0.05ms]
+(pass) parseFactsFence — lenient hand-edits > missing trailing context cell (9 cells instead of 10) still parses [0.05ms]
+(pass) parseFactsFence — malformed rows surface warnings > unknown kind → warning, row skipped [0.07ms]
+(pass) parseFactsFence — malformed rows surface warnings > unknown visibility → warning, row skipped [0.06ms]
+(pass) parseFactsFence — malformed rows surface warnings > unknown notability → warning, row skipped [0.06ms]
+(pass) parseFactsFence — malformed rows surface warnings > non-numeric confidence → warning, row skipped [0.06ms]
+(pass) parseFactsFence — malformed rows surface warnings > duplicate row_num → warning, second occurrence skipped [0.07ms]
+(pass) parseFactsFence — malformed rows surface warnings > invalid row_num (zero) → warning, row skipped [0.06ms]
+(pass) parseFactsFence — malformed rows surface warnings > unbalanced fence (begin without end) → warning, empty facts [0.05ms]
+(pass) renderFactsTable > keeps multiline claim, source, and context in one physical row [0.14ms]
+(pass) renderFactsTable > produces a canonical-shape fence with header + separator + rows [0.08ms]
+(pass) renderFactsTable > inactive rows render with strikethrough on claim [0.06ms]
+(pass) renderFactsTable > escapes literal pipes in claim/source/context cells [0.04ms]
+(pass) renderFactsTable > confidence formatting: integer .0, fractional trim trailing zeros [0.05ms]
+(pass) renderFactsTable > emits a blank line between the begin marker and the header — GFM/Obsidian need it to render a table (#4615) [0.15ms]
+(pass) round-trip: render then parse returns equivalent rows > round-trips markdown lists, blank lines, and CRLF in claims [0.13ms]
+(pass) round-trip: render then parse returns equivalent rows > preserves escaped pipes, backslashes, empty cells, and adjacent ordinary rows [0.20ms]
+(pass) round-trip: render then parse returns equivalent rows > canonical row survives render+parse with all fields intact [0.11ms]
+(pass) round-trip: render then parse returns equivalent rows > strikethrough-superseded row round-trips with supersededBy preserved [0.10ms]
+(pass) round-trip: render then parse returns equivalent rows > strikethrough-forgotten row round-trips with forgotten flag [0.08ms]
+(pass) upsertFactRow > a multiline fact leaves the fence writable for a second upsert [0.24ms]
+(pass) upsertFactRow > appends to empty body by creating ## Facts section + fence [0.12ms]
+(pass) upsertFactRow > appends to existing fence with row_num = max + 1 [0.13ms]
+(pass) upsertFactRow > round-trip-preservation: hand-edited strikethrough row survives an unrelated append [0.11ms]
+(pass) upsertFactRow > first-fence placement vs the timeline sentinel (#4756) > inserts the first fence ABOVE the <!-- timeline --> sentinel [0.16ms]
+(pass) upsertFactRow > first-fence placement vs the timeline sentinel (#4756) > recognizes the compact <!--timeline--> form [0.08ms]
+(pass) upsertFactRow > first-fence placement vs the timeline sentinel (#4756) > recognizes the decorated --- timeline --- form [0.09ms]
+(pass) upsertFactRow > first-fence placement vs the timeline sentinel (#4756) > no sentinel: still appends at EOF (previous behavior preserved) [0.04ms]
+(pass) upsertFactRow > first-fence placement vs the timeline sentinel (#4756) > existing fence above the sentinel: replaced in place, not duplicated [0.08ms]
+(pass) upsertFactRow > first-fence placement vs the timeline sentinel (#4756) > sentinel inside frontmatter-free body starting at line 0 still works [0.05ms]
+(pass) upsertFactRow > first-fence placement vs the timeline sentinel (#4756) > YAML frontmatter --- delimiters are never mistaken for the timeline sentinel [0.06ms]
+(pass) upsertFactRow > first-fence placement vs the timeline sentinel (#4756) > frontmatter + a real sentinel: the fence lands between the prose and the sentinel, below the frontmatter [0.05ms]
+(pass) upsertFactRow > first-fence placement vs the timeline sentinel (#4756) > the legacy bare --- + ## Timeline form IS a sentinel: the fence lands above it [0.17ms]
+(pass) upsertFactRow > first-fence placement vs the timeline sentinel (#4756) > frontmatter + bare --- + ## Timeline: the frontmatter delimiters are skipped, the body --- is the sentinel [0.12ms]
+(pass) upsertFactRow > first-fence placement vs the timeline sentinel (#4756) > frontmatter immediately followed by ## Timeline: the fence lands after the frontmatter, never inside the YAML [0.04ms]
+(pass) upsertFactRow > first-fence placement vs the timeline sentinel (#4756) > empty frontmatter (bare --- / ---) immediately followed by ## History: fence after the block, never between the delimiters [0.03ms]
+(pass) upsertFactRow > first-fence placement vs the timeline sentinel (#4756) > a bare --- horizontal rule with no ## Timeline after it is NOT a sentinel [0.04ms]
+(pass) upsertFactRow > first-fence placement vs the timeline sentinel (#4756) > CRLF body: the sentinel line is recognized and the fence lands above it, tail preserved [0.11ms]
+(pass) upsertFactRow > first-fence placement vs the timeline sentinel (#4756) > 'Prose.\n<!-- timeline -->' (no blank line before the sentinel) gets exactly one blank line on each side of the section [0.05ms]
+(pass) stripFactsFence > no-fence body returns unchanged [0.04ms]
+(pass) stripFactsFence > default (no opts) drops the entire fence block — used by the chunker [0.06ms]
+(pass) stripFactsFence > keepVisibility:["world"] keeps world rows, drops private rows [0.11ms]
+(pass) stripFactsFence > keepVisibility with NO world rows produces an empty-but-well-formed fence [0.08ms]
+(pass) stripFactsFence > keepVisibility:[] (empty array) is treated as whole-fence strip — defensive at the boundary [0.05ms]
+(pass) strikeFenceRow quoted begin marker (#8059) > a row strike on a page that quotes the begin marker in code above the fence keeps the prose [0.36ms]
+
+test/persistence-reconcile.test.ts:
+  Setting up brain schema (v350)...
+(pass) repairs claimed enabled and disabled sources without topology changes and retains both preimages [541.33ms]
+(pass) same-ID replay precedes raw CAS, survives compaction and never allocates another backup [252.32ms]
+(pass) raw-byte, policy, withdrawal and owner epoch changes refuse new admission [136.69ms]
+(pass) file-only drift publishes instead of a global no-op and preserves the DB revision [108.39ms]
+(pass) original and current grants are enforced before reading either preimage [38.92ms]
+(pass) conflicting bodies require reviewed decisions and modified artifacts cannot apply [171.59ms]
+[gbrain] content-sanity quarantine: notes/example — cloudflare_checking_browser, captcha_required (hidden from search, reviewable via 'gbrain quarantine list')
+[gbrain] content-sanity quarantine: notes/example — cloudflare_checking_browser, captcha_required (hidden from search, reviewable via 'gbrain quarantine list')
+[gbrain] content-sanity quarantine: notes/example — cloudflare_checking_browser, captcha_required (hidden from search, reviewable via 'gbrain quarantine list')
+[gbrain] content-sanity quarantine: notes/example — cloudflare_checking_browser, captcha_required (hidden from search, reviewable via 'gbrain quarantine list')
+[gbrain] content-sanity quarantine: notes/example — cloudflare_checking_browser, captcha_required (hidden from search, reviewable via 'gbrain quarantine list')
+[gbrain] content-sanity quarantine: notes/example — cloudflare_checking_browser, captcha_required (hidden from search, reviewable via 'gbrain quarantine list')
+[gbrain] content-sanity quarantine: notes/example — cloudflare_checking_browser, captcha_required (hidden from search, reviewable via 'gbrain quarantine list')
+[gbrain] content-sanity quarantine: notes/example — cloudflare_checking_browser, captcha_required (hidden from search, reviewable via 'gbrain quarantine list')
+(pass) unchanged safety assessments reuse canonical stamps without fresh revision churn [423.69ms]
+(pass) private and withdrawn timeline facts survive file choices without resurrection [181.46ms]
+(pass) matching legacy scan state migrates only during canonical publication [397.62ms]
+(pass) capacity refusal is bounded, preserves originals, and admits no request [94.74ms]
+(pass) queued intent resumes with a fresh consumer and retains its accepted request identity [441.30ms]
+(pass) publication rechecks grants after preparation without touching the canonical file [95.86ms]
+(fail) concurrent same-ID callers replay a winner committed between lookup and live CAS [120000.06ms]
+  ^ this test timed out after 120000ms.
+(pass) valid empty metadata is ordinary input while malformed metadata and missing files are refused [43.58ms]
+(pass) a repaired page supports normal capture, put, delete and restore with revision-bound readback [716.86ms]
+(pass) source substitution, changed canonical revisions and recreated pages never consume an old preview [199.34ms]
+(pass) derived page telemetry does not stale canonical preimages and CRLF-only differences are explicit [196.90ms]
+(pass) GST-3450: line_endings describes the canonical file, so an LF file against a CRLF database copy reports lf [45.03ms]
+(pass) unadmitted private backups cannot be removed through receipt administration [43.06ms]
+(pass) public warn-mode put_page rejects reserved reconciliation fields for local and remote callers before admission [31.71ms]
+(pass) a real ownership transfer to a matching successor invalidates an unadmitted preview without changing canonical content [316.94ms]
+(pass) a publication holding the native root excludes real transfer until commit and preserves replay after transfer [10310.29ms]
+(pass) file and database edits after reconciliation preparation abort publication without overwriting the competing state [317.07ms]
+(pass) historical basename origins in separate slug directories remain distinct canonical files [331.44ms]
+(pass) shared provenance URI does not override distinct explicit canonical paths [355.93ms]
+(pass) genuine shared-file origins through explicit paths or URI fallback still refuse reconciliation [272.46ms]
+(pass) same-name pages in other directories and a shared provenance URI no longer refuse reconciliation [268.25ms]
+(pass) a real second claimant behind 200 same-name pages still refuses, in preview and on a stale-preview apply (path) [175.29ms]
+(pass) a real second claimant behind 200 same-name pages still refuses, in preview and on a stale-preview apply (uri) [160.12ms]
+(pass) a fresh PGLite schema builds the v219 name indexes inline [0.48ms]
+(pass) the file-claim census is served by the v219 name indexes on Postgres [0.20ms]
+(pass) the win32 file-claim census runs with its own binds and finds same-name pages [42.48ms]
+(pass) the linux file-claim census runs with its own binds and finds same-name pages [29.34ms]
+(pass) reconciliation preserves extension-bearing identity notes/example.md [177.43ms]
+(pass) reconciliation preserves extension-bearing identity notes/example.md.md [171.28ms]
+(pass) a fact withdrawn between reconciliation preparation and publication leaves the canonical file and page unchanged [211.24ms]
+(pass) a subject-'*' purge recorded after the preview makes it stale; an artifact without the purge marker is stale [107.40ms]
+(pass) #6137 reconcile private facts: publishes a frontmatter-only edit with an active private twin [180.37ms]
+(pass) #6137 reconcile private facts: publishes a frontmatter-only edit with a forgotten private twin [231.29ms]
+(pass) #6137 reconcile private facts: publishes a take_file body edit with an active private twin [196.89ms]
+(pass) #6137 reconcile private facts: publishes a take_file body edit with a forgotten private twin [186.01ms]
+(pass) #6137 reconcile private facts: publishes an edit of the world twin [186.11ms]
+(pass) #6137 reconcile private facts: publishes a new unrelated world row [208.32ms]
+(pass) #6137 reconcile private facts: publishes a new world row sharing a short context and the source [200.71ms]
+(pass) #6137 reconcile private facts: publishes an existing world row whose context equals the private context [191.35ms]
+(pass) #6137 reconcile private facts: refuses editing the private twin [54.81ms]
+(pass) #6137 reconcile private facts: refuses making a private fact world [34.16ms]
+(pass) #6137 reconcile private facts: refuses copying a private claim into a new world row [34.04ms]
+(pass) #6137 reconcile private facts: refuses writing a private claim over an existing world row [35.60ms]
+(pass) #6137 reconcile private facts: refuses copying a private context into an existing world row [38.65ms]
+(pass) #6137 reconcile private facts: refuses copying a private context into a new world row [43.29ms]
+
+test/purge-missing-cache-6911.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) #6911 missing query_cache > the coordinated page purge commits and its receipt names the absent cache [424.87ms]
+(pass) #6911 missing query_cache > a fact purge commits and verifies with the cache absent [475.39ms]
+(pass) #6911 missing query_cache > doctor reports the missing cache; the repair previews, then recreates it in the head shape [40.03ms]
+(pass) #6911 missing query_cache > an apply leaves a table that reappeared after the preview alone [16.78ms]
+(pass) #6911 missing query_cache > a recreated query_cache takes the live facts vector shape, not the config default [22.76ms]
+(pass) #6911 missing query_cache > a role that may not create the table gets schema_owner_required and nothing changes [20.16ms]
+(pass) #6911 missing query_cache > a failed PGLite VACUUM is reported as failed, never as ran [307.87ms]
+[persistence] phase=publication reason=storage_error message="Publication failed: the database has no relation core_edit_notices (42P01), which this gbrain build needs, so the brain schema is missing a migration or a table. Nothing was committed." request_id=5a91343b-686e-4c5e-8701-fd9904934b30 operation=delete_page source=default slug=people/loud-example principal=local_cli elapsed_ms=163; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) #6911 missing query_cache > the repair is explicit-only and a missing user-data table still fails the purge loudly [291.25ms]
+(pass) #6911 missing query_cache > doctor fails only a missing user-data table, warns for the rest, and says the base-schema replay hides a lost user-data table [358.86ms]
+
+test/import-hidden-rows-gst3170.test.ts:
+(pass) mergeHiddenFactRows counts only active private rows (GST-3170) > one active and one forgotten private row left out: both kept, only the active one counted [1.28ms]
+[gbrain] #2044 merge on notes/merge-example: 1 incoming fact row(s) reused row number(s) belonging to privacy-hidden row(s) and were renumbered (#2->#3); the hidden row(s) keep their original numbers.
+(pass) mergeHiddenFactRows counts only active private rows (GST-3170) > a reworded forgotten row is kept but not counted as renumbered [0.38ms]
+
+test/gbrain-telemetry-client.test.ts:
+(pass) gbrain telemetry client: off by default > with no answer, recording and counting write no file at all [0.77ms]
+(pass) gbrain telemetry client: off by default > with no telemetry address, nothing is held, queued, counted or noted, even after a yes [1.95ms]
+(pass) gbrain telemetry client: off by default > GBRAIN_TELEMETRY=off forces off over a community answer [1.16ms]
+(pass) gbrain telemetry client: off by default > off deletes the queue and the counts [0.84ms]
+(pass) gbrain telemetry client: what is kept > a yes records one consent event; files are 0600 under GBRAIN_HOME [0.42ms]
+(pass) gbrain telemetry client: what is kept > sanitize keeps only allowlisted fields with allowed values [0.20ms]
+(pass) gbrain telemetry client: what is kept > anonymous sends no install id; community sends it [1.31ms]
+(pass) gbrain telemetry client: what is kept > counts fold into one daily_rollup per transport for finished days only [1.19ms]
+(pass) gbrain telemetry client: what is kept > a batch holds at most 100 events and 45,000 bytes [120.85ms]
+(pass) gbrain telemetry client: what is kept > the first run of a new version records an upgrade event [6.00ms]
+(pass) gbrain telemetry client: what is kept > doctor records at most once a day, with bands instead of numbers [1.01ms]
+(pass) gbrain telemetry client: what is kept > deployment: repo-less PGLite, Postgres, and thin clients [0.20ms]
+(pass) gbrain telemetry client: sending > in tests there is no live endpoint, and no path makes a network call [1.92ms]
+(pass) gbrain telemetry client: sending > a 2xx clears what was sent and records it; the next try waits 6 hours [10.22ms]
+(pass) gbrain telemetry client: sending > a 5xx, a 429 and no connection keep the batch; a 4xx three times drops it [18.32ms]
+(pass) gbrain telemetry client: sending > forget deletes the local id only after the server confirms, and works while forced off [8.12ms]
+(pass) gbrain telemetry client: sending > pulse: rejects empty, missing-aggregate, stale, old or failed answers (P1 #10) [26.95ms]
+(pass) gbrain telemetry client: queue bounds and locks > recording drops events older than 30 days and keeps at most 500 [2.49ms]
+(pass) gbrain telemetry client: queue bounds and locks > a stale queue lock is broken; a fresh one skips the write without throwing [101.91ms]
+(pass) gbrain telemetry client: queue bounds and locks > community without an install id mints one at sync and sends it [12.22ms]
+(pass) gbrain telemetry client: queue bounds and locks > the CLI seam records a failed upgrade and ignores unknown commands [1.33ms]
+(pass) gbrain telemetry client: review fixes > an older build running after a newer one records no upgrade and keeps the newer version [0.42ms]
+(pass) gbrain telemetry client: review fixes > a queue holding only expired data is cleared and stops asking for a send [5.34ms]
+(pass) gbrain telemetry client: review fixes > forget refuses while a send is in flight, and afterwards drops what was queued under the old id [7.75ms]
+(pass) gbrain telemetry client: an opt-out is never undone > a telemetry off written between the version check and the version write survives [0.92ms]
+(pass) gbrain telemetry client: an opt-out is never undone > a held queue lock makes the version note wait for the next run, and a telemetry off still lands [1976.38ms]
+(pass) gbrain telemetry client: an opt-out is never undone > a telemetry off written while a send mints the community install id survives, and nothing is sent [8.22ms]
+(pass) gbrain telemetry client: before the person answers > setup and upgrade events wait in the pending file; counts, doctor and the queue stay empty [1.38ms]
+(pass) gbrain telemetry client: before the person answers > with no gbrain home yet, nothing is held and no directory is created [0.17ms]
+(pass) gbrain telemetry client: before the person answers > at most 50 events and 7 days are held [40.97ms]
+(pass) gbrain telemetry client: before the person answers > a yes moves the held events into the queue; they are then sent with the tier [0.65ms]
+(pass) gbrain telemetry client: before the person answers > off deletes the held events, and nothing is held after an answer of off [0.43ms]
+(pass) gbrain telemetry client: before the person answers > a pending file left behind after an answer is never listed as waiting [0.28ms]
+(pass) gbrain telemetry client: before the person answers > GBRAIN_TELEMETRY=off holds nothing [0.19ms]
+(pass) gbrain telemetry client: before the person answers > the CLI seam holds a failed upgrade and counts nothing else while unanswered [0.43ms]
+(pass) gbrain telemetry client: before the person answers > partial and read-only setup modes never write pending.jsonl or emit setup events [2.04ms]
+(pass) gbrain telemetry client: a consent change is final for what came before it > telemetry off during an in-flight send leaves no queue and no record of the send behind [10.72ms]
+(pass) gbrain telemetry client: a consent change is final for what came before it > switching from anonymous to community sends nothing recorded under anonymous [2.09ms]
+(pass) gbrain telemetry client: a consent change is final for what came before it > forget deletes the record of past sends and drops counts taken before it [6.66ms]
+(pass) gbrain telemetry client: a consent change is final for what came before it > a daily rollup carries the build and traffic source that counted it, not the sender [0.67ms]
+(pass) gbrain telemetry client: a consent change is final for what came before it > a send waits for the queue lock, so it never reads a queue a tier switch is rewriting [991.49ms]
+(pass) gbrain telemetry client: a consent change is final for what came before it > telemetry off is saved even when deleting the queue fails [1.21ms]
+(pass) gbrain telemetry client: a consent change is final for what came before it > an answer under a busy lock still releases held events with its consent event, and a switch drops a stray held file [988.09ms]
+(pass) gbrain telemetry client: a consent change is final for what came before it > a cwd .env can never set the telemetry kill switch or traffic source [0.10ms]
+(pass) gbrain telemetry client: a consent change is final for what came before it > the CLI seam reads the command after global flags and the setup harness after its value flags [1.36ms]
+(pass) gbrain telemetry client: a consent change is final for what came before it > recordCliExitOnce records at most once per process even when invoked repeatedly (P1 #3) [0.72ms]
+(pass) gbrain telemetry client: a consent change is final for what came before it > consent_epoch isolates leftovers when delete fails during opt-out, so a later yes never sends them (P1 #4) [11.84ms]
+(pass) gbrain telemetry client: a consent change is final for what came before it > rechecks consent_epoch under queue.lock immediately before fetch so a racing opt-out leaks nothing (P1 #5) [6.01ms]
+(pass) gbrain telemetry client: a consent change is final for what came before it > records last_attempt_at and prunes unsendable rows (empty count file, unsanitizable event, oversized rollup) so sync stops respawning (P1 #7) [9.00ms]
+(pass) gbrain telemetry client: a consent change is final for what came before it > armCliTelemetryExitHook skips daemon command serve while recording one-shot process.exit calls [2.94ms]
+(pass) gbrain telemetry client: a consent change is final for what came before it > opt-out landing while sync writes state.json aborts before fetch and posts nothing [5.42ms]
+(pass) gbrain telemetry client: a consent change is final for what came before it > losing or corrupting settings.json never adopts pre-existing anonymous queue or counts into community [3.07ms]
+(pass) gbrain telemetry client: a consent change is final for what came before it > reconciles a 200 refused_forgotten response by retiring the local id, clearing the queue, and not recording last_sent_at [5.35ms]
+(pass) gbrain telemetry client: a consent change is final for what came before it > preserves valid unsent count files when a transient read error occurs, while still pruning corrupt or empty files [5.12ms]
+(pass) gbrain telemetry client: a consent change is final for what came before it > handles malformed JSONL lines (null, numbers, arrays) without crashing and prunes them on settle [4.50ms]
+(pass) gbrain telemetry client: a consent change is final for what came before it > recovery bumps epoch past live small epochs, refused_forgotten retires id even after mid-flight switch, and flushCounts keeps counts on transient read error [11.91ms]
+(pass) gbrain telemetry endpoint: live default and test isolation (GST-5723) > returns the live shared Supabase default when test guards and overrides are unset [0.24ms]
+(pass) gbrain telemetry endpoint: live default and test isolation (GST-5723) > stays blocked whenever GBRAIN_TEST_BLOCK_LIVE_TELEMETRY=1 or NODE_ENV=test, including explicit production origin overrides [0.36ms]
+(pass) gbrain telemetry endpoint: live default and test isolation (GST-5723) > explicit empty or whitespace GBRAIN_TELEMETRY_URL disables the endpoint even outside tests [0.14ms]
+(pass) gbrain telemetry endpoint: live default and test isolation (GST-5723) > explicit GBRAIN_TELEMETRY_URL overrides default, trims trailing slashes, and never leaks DEFAULT_TELEMETRY_KEY [0.13ms]
+(pass) gbrain telemetry endpoint: live default and test isolation (GST-5723) > with live default active, status shows the host while usage telemetry remains off by default [0.13ms]
+(pass) gbrain telemetry endpoint: live default and test isolation (GST-5723) > quarantining GBRAIN_TELEMETRY_URL or GBRAIN_TEST_BLOCK_LIVE_TELEMETRY fails closed rather than falling back to production [0.43ms]
+(pass) gbrain telemetry endpoint: live default and test isolation (GST-5723) > implicit default refuses to sync or forget an install bound to a custom server or legacy pre-default settings [19.32ms]
+(pass) gbrain telemetry endpoint: live default and test isolation (GST-5723) > refuses HTTP redirects on ingest, forget, and pulse requests (redirect: error) [7.89ms]
+
+test/remote-fact-write-private-provenance.test.ts:
+  Setting up brain schema (v350)...
+(pass) remote fact writes skip private-provenance facts (pglite) > remote forget of a private-provenance world fact is not_found and writes nothing; a visible fact still forgets [467.30ms]
+(pass) remote fact writes skip private-provenance facts (pglite) > remote forget of a confirmed private-provenance fact files no owner proposal [17.96ms]
+(pass) remote fact writes skip private-provenance facts (pglite) > local forget of a private-provenance world fact is unchanged [176.32ms]
+(pass) remote fact writes skip private-provenance facts (pglite) > remote remember.replaces cannot name a private-provenance fact [36.43ms]
+(pass) remote fact writes skip private-provenance facts (pglite) > remote remember of a private-provenance claim never reports it as already known; local still does [428.34ms]
+(pass) remote fact writes skip private-provenance facts (pglite) > a remote near-duplicate check never matches a fact on a private page; local still does [74.96ms]
+(pass) remote fact writes skip private-provenance facts (pglite) > similar_active after a remote forget never lists a private-provenance fact; local still does [417.21ms]
+
+test/memory-verbs-conformance.test.ts:
+  Setting up brain schema (v350)...
+(pass) recall — G1B superset + budget packing > legacy-param recall keeps every legacy field shape and adds only the v1 fields [375.13ms]
+(pass) recall — G1B superset + budget packing > budget packing reports consistent meta and drops everything under a 1-token budget [644.47ms]
+(pass) recall — G1B superset + budget packing > query arm degrades to keyword-only without an embedding provider — never an error [275.75ms]
+(pass) remember — contract behavior > kind enum is frozen at the 5 protocol kinds — 'idea' is extractor/DB-only [66.82ms]
+(pass) remember — contract behavior > recall's RESPONSE kind enum admits 'idea' — the reader must not be told a lie [44.38ms]
+(pass) remember — contract behavior > rejects empty provenance with provenance_required + a populated suggestion [48.82ms]
+(pass) remember — contract behavior > an argument-less remember (a tool call cut off at the output limit) stays invalid_params and says so [48.21ms]
+(pass) remember — contract behavior > rejects ISO-8601 duration ttl (P30D) with a self-correcting suggestion [55.65ms]
+(pass) remember — contract behavior > treats a null-like entity STRING ("null") as absent — never entity_slug='null' (#4755) [219.55ms]
+(pass) remember — contract behavior > accepts duration ttl and returns a future ISO valid_until; echoes null entity_slug [218.68ms]
+(pass) remember — contract behavior > remote remember→recall round-trip holds (world default [F2]); private facts stay hidden [450.95ms]
+(pass) entity — card, arms, zero LLM > prefers an entity page when a newer conversation has the same exact title [520.90ms]
+(pass) entity — card, arms, zero LLM > keeps an explicit namespaced slug above an entity-shaped exact-title collision [516.96ms]
+(pass) entity — card, arms, zero LLM > keeps an explicit alias above entity-type preference [532.90ms]
+(pass) entity — card, arms, zero LLM > retains a non-entity exact-title page as the fallback when no entity page exists [438.57ms]
+(pass) entity — card, arms, zero LLM > resolves an exact namespaced slug to a schema-valid card with the chat gateway rigged to throw [451.34ms]
+(pass) entity — card, arms, zero LLM > resolves by exact title and by slug suffix (arms 2) [647.36ms]
+(pass) entity — card, arms, zero LLM > miss returns found:false + suggestions, never an error [212.41ms]
+(pass) entity — card, arms, zero LLM > [ship P1.2] entity card backlinks are source-isolated on BOTH sides (no foreign from_slug leak) [407.35ms]
+(pass) entity — card, arms, zero LLM > [B6] missing required name is invalid_params with protocol_version 1 + a populated suggestion [63.32ms]
+(pass) entity — card, arms, zero LLM > remote card never carries private commitment facts (fence test) [621.79ms]
+(pass) entity — card, arms, zero LLM > active_fact_count is exact beyond the fetch cap, source-scoped, and visibility-scoped [575.65ms]
+(pass) entity — card, arms, zero LLM > timeline dates honor the string|null card contract in-process (PGLite returns Date objects) [203.05ms]
+(pass) synthesize — marked expensive + unavailable conversion [c10] > description starts with [EXPENSIVE and the tool def carries annotations [67.29ms]
+[think] question embed failed: OpenAI embedding requires OPENAI_API_KEY.
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) synthesize — marked expensive + unavailable conversion [c10] > delegates to runThink and returns the frozen envelope with a priced cost block (chat seam — no real LLM) [160.93ms]
+[think] question embed failed: OpenAI embedding requires OPENAI_API_KEY.
+(pass) synthesize — marked expensive + unavailable conversion [c10] > [B6/c10] keyless synthesize is a clean unavailable error with protocol_version 1 + a populated suggestion [130.12ms]
+(pass) context_pack — error-path envelope [B6] > malformed since is invalid_params with protocol_version 1 + an ISO 8601 fix in the suggestion [50.37ms]
+(pass) forget — idempotency + not_found > expires once, reports expired:false on re-forget, not_found on unknown id [516.28ms]
+(pass) forget — idempotency + not_found > [ship P1.1] a remote caller in source A cannot forget a fact in source B (returns not_found, not expired) [82.59ms]
+(pass) forget — idempotency + not_found > [ship P1.1] a remote caller cannot forget a private fact (world-only) [281.48ms]
+(pass) writeSingleFact — supersession rule [X1] + degraded dedup > near-duplicate with changed text and same kind SUPERSEDES; identical text is a duplicate [208.01ms]
+(pass) writeSingleFact — supersession rule [X1] + degraded dedup > reports degraded_dedup when no embedding provider is configured [90.95ms]
+(pass) conformance runner — negative self-test [F3] > a certifier that cannot fail certifies nothing: missing fields, bad enums, wrong id types all flag [6799.36ms]
+(pass) conformance runner — negative self-test [F3] > removes what it seeded: forgets its world fact and soft-deletes the synthetic conformance page [2622.37ms]
+(pass) conformance runner — negative self-test [F3] > cleanup preserves OCC: refuses to delete if another writer edited the seeded page mid-run [2556.12ms]
+(pass) conformance runner — negative self-test [F3] > cleanup preserves a concurrent edit appended immediately before cleanup starts (before cleanup forget) [2851.18ms]
+(pass) conformance runner — negative self-test [F3] > cleanup reports pending when delete_page or forget is deferred behind a refresh [2310.33ms]
+(pass) conformance runner — negative self-test [F3] > cleanup preserves a concurrent edit written after seeding and before fixture remember calls [2689.78ms]
+(pass) conformance runner — negative self-test [F3] > cleanup reports pending with request id when the initial seed put_page is deferred [1388.37ms]
+(pass) conformance runner — negative self-test [F3] > cleanup never forgets an existing pre-run fact when remember returns status: duplicate [2245.37ms]
+[think] question embed failed: OpenAI embedding requires OPENAI_API_KEY.
+[think] question embed failed: OpenAI embedding requires OPENAI_API_KEY.
+(pass) conformance runner — negative self-test [F3] > [B6] keyless self-cert with --synthesize passes via the unavailable error arm (cases run, never skip) [2705.10ms]
+(pass) fixture mirror + surface invariants > test/fixtures/memory-verbs/cases.json matches the embedded fixture module (BrainBench seed drift guard) [55.96ms]
+(pass) fixture mirror + surface invariants > every VERB_NAMES entry (7 as of v0.45.7) carries verb: true and nothing else does [52.27ms]
+(pass) fixture mirror + surface invariants > a pre-v0.45.7 five-verb endpoint still certifies (additive verbs skip, never fail) [2514.79ms]
+
+test/profile-core.test.ts:
+(pass) facet labels are validated in one place > the facet list, size items, and the fence and extractor labels [0.41ms]
+(pass) facet labels are validated in one place > profile_facet_unknown is registered with a docs anchor in the profile guide [0.06ms]
+(pass) facet labels are validated in one place > profile_metric_reserved is registered with a docs anchor in the profile guide [0.02ms]
+(pass) facet labels are validated in one place > profile_entity_not_self is registered with a docs anchor in the profile guide [0.02ms]
+(pass) a facts-fence row carries a profile metric only on its profile home > kept on the page itself and on the holding page remember uses [0.13ms]
+(pass) a facts-fence row carries a profile metric only on its profile home > dropped from a holding page in another folder that names the owner [0.04ms]
+(pass) a facts-fence row carries a profile metric only on its profile home > dropped from a holding page for an entity that is no profile home [0.04ms]
+(pass) reservation and engine guards > a remote claim_metric that unquotes to profile.* is refused like a plain one [0.39ms]
+(pass) reservation and engine guards > the profile refuses a Rust brain up front instead of failing on raw SQL [0.33ms]
+(pass) reservation and engine guards > Rust trajectory: newer profile rows never crowd older points out of the page [0.97ms]
+(pass) reservation and engine guards > Rust trajectory: a profile.* metric that names no facet stays a point [0.19ms]
+(pass) reservation and engine guards > Rust trajectory: pages the native read past more profile rows than one native read returns [2.41ms]
+(pass) gbrain profile output > parses flags and refuses a bad budget or an unknown argument [0.14ms]
+(pass) gbrain profile output > a partial profile says so in the packed text, and the price covers the block separator [0.58ms]
+(pass) gbrain profile output > renders no-profile, empty, filled, withheld and partial blocks [0.15ms]
+  Setting up brain schema (v350)...
+(pass) profile core on a single-user keyless brain (local CLI) > facet with no entity saves on memory/owner with the profile metric; allergy is private by default [363.37ms]
+(pass) profile core on a single-user keyless brain (local CLI) > a remember with no facet and no entity is not rerouted to the profile [78.77ms]
+(pass) profile core on a single-user keyless brain (local CLI) > an unknown facet, a hand-written profile metric and facet with claim_metric are refused and save nothing [1.13ms]
+(pass) profile core on a single-user keyless brain (local CLI) > find_trajectory skips profile rows [63.32ms]
+(pass) profile core on a single-user keyless brain (local CLI) > find_trajectory keeps a hand-written profile.* metric that names no facet [5.59ms]
+(pass) profile core on a single-user keyless brain (local CLI) > context_pack {profile: true} applies the pack trust floor to profile rows [42.19ms]
+(pass) profile core on a single-user keyless brain (local CLI) > context_pack {profile: true} returns the owner block, user_said first, constraints apart, as labelled data [14.87ms]
+(pass) profile core on a single-user keyless brain (local CLI) > the profile packs into budget_tokens and counts what it left out [24.25ms]
+  Setting up brain schema (v350)...
+(pass) profile core on a member-less brain (unbound remote credential, repo-less) > a remote allergy write stays private, and the remote read counts it and says so instead of dropping it silently [409.88ms]
+  Setting up brain schema (v350)...
+(pass) profile core with the owner found by a person page in another source (repo-less) > a local facet write from another source lands on the owner page's source and reads back [424.56ms]
+(pass) profile core with the owner found by a person page in another source (repo-less) > a remote credential that cannot write the owner page's source is refused, and nothing is saved elsewhere [10.23ms]
+(pass) profile core with the owner found by a person page in another source (repo-less) > an unfaceted preference joins the profile only from the profile page itself, not from a sibling slug [186.04ms]
+(pass) profile core with the owner found by a person page in another source (repo-less) > a remote owner credential whose grant excludes the owner page's source is not told that page's slug [57.20ms]
+  Setting up brain schema (v350)...
+(pass) a bound owner's private profile fact survives a facts rebuild from its member page fence (repo-less) > the allergy is in the local and remote profile after its row is rebuilt from the member page fence [650.30ms]
+  Setting up brain schema (v350)...
+(pass) the owner profile survives an owner identity change, and a null visibility keeps allergies private (repo-less) > visibility null on a single or batched allergy is still private [203.84ms]
+(pass) the owner profile survives an owner identity change, and a null visibility keeps allergies private (repo-less) > a batched remember routes each faceted item to the profile with its own metric, allergy private by default [251.87ms]
+(pass) the owner profile survives an owner identity change, and a null visibility keeps allergies private (repo-less) > an allergy saved on memory/owner is still in the profile after the owner is named [137.72ms]
+  Setting up brain schema (v350)...
+(pass) profile core with members (remote callers, repo-less) > a member facet write lands on its own member page, private; naming the owner refuses [198.92ms]
+(pass) profile core with members (remote callers, repo-less) > a member reads only its own profile and never a count of the owner's facts [313.82ms]
+(pass) profile core with members (remote callers, repo-less) > the owner's remote credential reads exactly the profile the local CLI reads [51.66ms]
+(pass) profile core with members (remote callers, repo-less) > a credential that is neither the owner nor a member has no profile on a brain with members [6.50ms]
+
+test/g4-forget-fence-edit.test.ts:
+  Setting up brain schema (v350)...
+[access-read-log] write failed; reads are unaffected (best-effort): PGLite not connected. Call connect() first.
+(pass) [pglite] G4: forget is a fence edit > a withdrawal that strikes two pages lands in one door commit, before its ledger row; no mirror is queued [2803.39ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] G4: forget is a fence edit > interrupted before its commit, recovery restores both files of its version 3 record and the replay commits once [3140.59ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] G4: forget is a fence edit > interrupted after its commit, the committed files are kept and the replay completes against that one commit [3281.68ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] G4: forget is a fence edit > remember linking a fact saved without an entity strikes its memory/unattributed row in the same commit [2403.62ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) [pglite] G4: forget is a fence edit > a brain rebuilt from Git records no withdrawal: the markers stay in the files and no ledger row is derived [5259.23ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] G4: forget is a fence edit > a source whose owner is unavailable refuses forgetting a claim its canonical file carries, and withdraws nothing [2331.67ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] G4: forget is a fence edit > #10067: on a read-only mirror with no owner, forget still refuses a claim a page file carries, and says it is a mirror [2334.32ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] G4: forget is a fence edit > with sync.write_through off, forget refuses a claim a canonical file carries and still withdraws a database-only one [2433.36ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] G4: forget is a fence edit > three parallel first remembers without an entity all commit to memory/unattributed (repository) [2168.75ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] G4: forget is a fence edit > three parallel first remembers without an entity all commit to memory/unattributed (repo-less) [2100.54ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] G4: forget is a fence edit > a sandboxed subagent forget refuses a claim a canonical file carries and withdraws nothing [2038.67ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] G4: forget is a fence edit > an unbound connector source still withdraws a claim its page file carries, database-only [2206.51ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] G4: forget is a fence edit > a source whose owner is unavailable still withdraws a claim only a database-only page carries [2183.33ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) [pglite] G4: forget is a fence edit > a remote page write of a struck forgotten: row records nothing, blocks no remember, and stays inert after a rebuild from Git [4050.89ms]
+
+test/decide/s9-conflict-band.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) S9-only cosine band seam & classify.ts dead-code cleanup (I1 / GST-5434) > CONFLICT_MIN_COSINE stays 0.8, uncalibrated fallback stays { min: 0.80, max: null }, and calibrated defaults ship for voyage-4@1024 and text-embedding-3-large@1536 [246.81ms]
+(pass) S9-only cosine band seam & classify.ts dead-code cleanup (I1 / GST-5434) > unknown/uncalibrated models, mismatched dims, foreign provider prefixes, and invalid inputs fall back to DEFAULT_S9_CONFLICT_BAND [162.13ms]
+(pass) S9-only cosine band seam & classify.ts dead-code cleanup (I1 / GST-5434) > resolveS9ConflictBand gives custom overrides precedence over calibrated defaults and validates half-open [min, max) [155.09ms]
+(pass) S9-only cosine band seam & classify.ts dead-code cleanup (I1 / GST-5434) > SQL applies calibrated unbounded bands for voyage-4@1024 (0.70) and text-embedding-3-large@1536 (0.65) while keeping bounded overrides before LIMIT 5 and leaving similar-active.ts untouched [210.10ms]
+(pass) S9-only cosine band seam & classify.ts dead-code cleanup (I1 / GST-5434) > classify.ts removes dead classifyAgainstCandidates while preserving cosineSimilarity [156.17ms]
+
+test/large-pages/edit-segmented.test.ts:
+  Setting up brain schema (v350)...
+[gbrain] content-sanity warn: notes/edit-segmented (2100525 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] content-sanity warn: notes/edit-fenced (1200475 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[persistence] phase=preparation reason=edit_ambiguous_match message="Edit 0's old_text matches more than one place." request_id=9942143d-3e1d-4175-b73e-aaf1599facb9 operation=edit_page source=default slug=notes/edit-segmented principal=local_cli elapsed_ms=76; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[gbrain] content-sanity warn: notes/edit-twin-1 (2100522 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[import] WARNING: notes/edit-twin-1 shares content_hash with notes/edit-segmented (d52342a4) but not its frontmatter.id. Indexing both.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+(pass) segmented edit_page (pglite) > within from a window read picks one of two identical lines, reading only that range [1779.53ms]
+[persistence] phase=preparation reason=edit_no_match message="Edit 0's old_text was not found in the page range." request_id=0c6507e6-5b66-46a4-a8ff-3e0e4d60d2a1 operation=edit_page source=default slug=notes/edit-segmented principal=local_cli elapsed_ms=46; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] content-sanity warn: notes/edit-twin-2 (2100469 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[import] WARNING: notes/edit-twin-2 shares content_hash with notes/edit-segmented (1a51fe6d) but not its frontmatter.id. Indexing both.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+(pass) segmented edit_page (pglite) > an old_text across a segment cut matches; a stale or missing range refuses [2287.47ms]
+[persistence] phase=preparation reason=edit_protected_span message="Edit 0's old_text touches a protected takes or facts section." request_id=a352fe80-3ddb-45bc-81d9-279f36f9cb70 operation=edit_page source=default slug=notes/edit-fenced principal=local_cli elapsed_ms=31; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_no_match message="Edit 0's old_text was not found in the page." request_id=0ea38708-ec1c-4206-b85a-9c1725f6850c operation=edit_page source=default slug=notes/edit-fenced principal=local_stdio elapsed_ms=53; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) segmented edit_page (pglite) > fences stay protected, and a remote reader past hidden text gets no edit_target [220.46ms]
+[gbrain] content-sanity warn: notes/edit-hidden-a (1204220 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/edit-hidden-b (1204220 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[import] WARNING: notes/edit-hidden-b shares content_hash with notes/edit-hidden-a (acd9fc8f) but not its frontmatter.id. Indexing both.
+(pass) segmented edit_page (pglite) > a remote edit after hidden text: the diff never shows it, and its line numbers are the remote view's [2512.00ms]
+[gbrain] content-sanity warn: notes/edit-withdrawn-a (1200621 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] content-sanity warn: notes/edit-withdrawn-b (1200621 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[import] WARNING: notes/edit-withdrawn-b shares content_hash with notes/edit-withdrawn-a (4eca32df) but not its frontmatter.id. Indexing both.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[persistence] phase=preparation reason=edit_no_match message="Edit 0's old_text was not found in the page." request_id=248ef053-f84b-429e-be33-7fa1cd1d25ca operation=edit_page source=default slug=notes/edit-withdrawn-a principal=local_stdio elapsed_ms=252; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_protected_span message="Edit 0's old_text touches a protected takes or facts section." request_id=2d671530-5864-4781-bb17-d8f9d7c45a52 operation=edit_page source=default slug=notes/edit-withdrawn-b principal=local_cli elapsed_ms=57; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) segmented edit_page (pglite) > a withdrawn fact row stays out of a segmented edit's diff and receipt, local and remote, and is never matched [3270.12ms]
+[gbrain] content-sanity warn: notes/edit-boundary (1202337 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+(pass) segmented edit_page (pglite) > a remote edit whose diff context would start on a fence's first byte never shows its private rows [1255.14ms]
+[gbrain] content-sanity warn: notes/edit-within-seg (1200579 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) segmented edit_page (pglite) > a remote within past hidden text refuses alike for every range and edit; a range get_page returns as edit_target still edits [1571.33ms]
+[gbrain] content-sanity warn: notes/edit-malformed (1200415 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+(pass) segmented edit_page (pglite) > a stored fence that does not compile refuses the edit as the whole-body path does [627.13ms]
+[persistence] phase=preparation reason=edit_ambiguous_match message="Edit 0's old_text matches more than one place." request_id=96cd43fd-c22b-45dc-a148-789a9480d823 operation=edit_page source=default slug=notes/edit-segmented principal=local_cli elapsed_ms=212; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) segmented edit_page (pglite) > a one-character old_text on a large page refuses edit_ambiguous_match after its second match [245.54ms]
+[gbrain] content-sanity warn: notes/edit-gated (1200252 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+(pass) segmented edit_page (pglite) > a remote agent segmented edit is flagged by the write gate exactly as put_page flags the same text [2097.08ms]
+(pass) segmented edit_page (pglite) > within on an inline page and from a remote writer [163.74ms]
+[gbrain] content-sanity warn: notes/edit-seg-section (1200240 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[persistence] phase=preparation reason=edit_ambiguous_match message="Heading 'Notes' matches 2 sections on page notes/edit-seg-section." request_id=3b48d541-0bd0-4e54-a560-3de64e8c9330 operation=edit_page source=default slug=notes/edit-seg-section principal=local_stdio elapsed_ms=27; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) segmented edit_page (pglite) > section replace, append, prepend, duplicate occurrence, create_if_missing, and OCC on a segmented page with timeline [3939.94ms]
+[gbrain] content-sanity warn: notes/edit-seg-pfence (1200855 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[persistence] phase=preparation reason=protected_fence_in_section message="Section 'Protected Section' contains a protected takes or facts fence, so section editing was refused and nothing was written." request_id=0bc96e07-b2ec-4d49-bb30-6138f818d81c operation=edit_page source=default slug=notes/edit-seg-pfence principal=local_cli elapsed_ms=25; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=protected_fence_in_section message="Section 'Protected Section' contains a protected takes or facts fence, so section editing was refused and nothing was written." request_id=e1e60b70-c305-47a8-b4b0-61fee085fe20 operation=edit_page source=default slug=notes/edit-seg-pfence principal=local_stdio elapsed_ms=30; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) segmented edit_page (pglite) > section edit on segmented page refuses protected_fence_in_section while allowing clean sibling sections [1480.12ms]
+[gbrain] content-sanity warn: notes/edit-seg-em (1200606 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+[persistence] phase=preparation reason=edit_ambiguous_match message="Edit 0's old_text matched at least 3 places, expected 2." request_id=1bc6a5df-78a1-4897-a1ef-7fb27ae9f5a6 operation=edit_page source=default slug=notes/edit-seg-em principal=local_cli elapsed_ms=22; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=edit_ambiguous_match message="Edit 0's old_text matched 3 places, expected 4." request_id=1471b4ef-4d48-4a48-a93e-491ecedf6ff6 operation=edit_page source=default slug=notes/edit-seg-em principal=local_cli elapsed_ms=19; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) segmented edit_page (pglite) > expect_matches on a segmented page bounds scan to expected + 1, handles cross-cut and fused prior replacements, and enforces work/growth ceilings [1470.38ms]
+[gbrain] content-sanity warn: notes/edit-seg-del-span (1200468 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[persistence] phase=preparation reason=edit_ambiguous_match message="Edit 0's old_text matches more than one place." request_id=c6a9f341-1eda-46dd-a924-5a08ca4224e3 operation=edit_page source=default slug=notes/edit-seg-del-span principal=local_cli elapsed_ms=40; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) segmented edit_page (pglite) > deletion edit followed by spanning edit absorbs zero-length replacement without duplicating bytes, and explicit expect_matches: 1 counts non-overlapping [1633.30ms]
+  Setting up brain schema (v350)...
+[gbrain] content-sanity warn: notes/git-seg-section (1200270 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/git-seg-empty-sentinel (1274419 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] markdown fence cap hit (100 fences/page); skipping additional fences. Override via GBRAIN_MAX_FENCES_PER_PAGE env var.
+(pass) segmented edit_page (pglite) > Git-backed segmented section append and create_if_missing stream through splicedPageFile without whole-body fallback and reject timeline delimiters [6512.72ms]
+[gbrain] content-sanity warn: notes/seg-hidden-section-target (1256577 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/seg-big-insert-diff (1050403 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) segmented edit_page (pglite) > segmented get_page section omits edit_target across interior or trailing zero-byte hidden rows, and oversized insertion sets diff_truncated [1384.47ms]
+
+test/large-pages/forget-reason-segmented.test.ts:
+  Setting up brain schema (v350)...
+[gbrain] content-sanity warn: notes/forget-reason-segmented (1778377 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) forget reason on a segmented page > the fence path stores the caller's reason in the segmented row, as in the inline row [1558.57ms]
+
+test/large-pages/forget-scope.test.ts:
+  Setting up brain schema (v350)...
+[gbrain] content-sanity warn: notes/seating (1403449 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/seating-copy (1403454 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) forget on segmented pages > strikes the row in its segment and replaces only that occurrence's chunks, on every page stating the claim [1969.25ms]
+[gbrain] content-sanity warn: notes/commute (1403449 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) forget on segmented pages > a superseded row is struck in its segment (DB-only forget path), not skipped as an inline-only body [836.16ms]
+[gbrain] content-sanity warn: notes/spare-key (1403471 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) forget on segmented pages > discovery finds a private fence row that only the segment holds (chunks never carry private rows) [591.80ms]
+[gbrain] content-sanity warn: notes/ledger (2189758 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) forget on segmented pages > discovery joins a facts fence a forced cut split, finding a private row after the cut, and the withdrawal strikes it [2416.95ms]
+[gbrain] content-sanity warn: notes/twins-0-segmented (1404247 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/twins-1-segmented (1404247 bytes) — exceeds warn threshold; stored and searchable, no action needed
+[gbrain] content-sanity warn: notes/twins-2-segmented (1403722 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) forget on segmented pages > with two facts fences carrying the same row number, the segmented strike matches the inline one exactly [2064.54ms]
+
+test/facts/idf-veto-integration.test.ts:
+  Setting up brain schema (v350)...
+[facts] sources.local_path unset for source_id=default — falling through to DB-only inserts. Attach a working tree via `gbrain sources add default --path <dir>` to enable system-of-record fence writes.
+(pass) pglite: sb2-02 Step 1 unmanaged extraction, capture heartbeat, and untouched boundaries > unmanaged backstop preserves diverging identifiers, versions, signed numbers, operators, and proper nouns at cosine 0.96 while still deduplicating genuine paraphrases [196.08ms]
+(pass) pglite: sb2-02 Step 1 unmanaged extraction, capture heartbeat, and untouched boundaries > descending candidate walk: veto on top-1 (0.99) still matches genuine lower-ranked duplicate (0.98) in both decideSingleFact and backstop [33.01ms]
+(pass) pglite: sb2-02 Step 1 unmanaged extraction, capture heartbeat, and untouched boundaries > unmanaged backstop defensive visibility filter: private candidate never drops a world fact [15.84ms]
+(pass) pglite: sb2-02 Step 1 unmanaged extraction, capture heartbeat, and untouched boundaries > capture-lane writeback_dedup heartbeat emits dedup_vetoed on veto-only batches and honors shadow/off modes + excludeMemberPages [24.64ms]
+(pass) pglite: sb2-02 Step 1 unmanaged extraction, capture heartbeat, and untouched boundaries > untouched boundaries (B1/D1): manual remember same-kind supersedes; different-kind silent drop is guarded; entity dedupe and post-forget recall stay untouched [61.70ms]
+  Setting up brain schema (v350)...
+(pass) sb2-02 Step 1 managed extraction (facts-prepare + OCC validate) > managed extract_facts preserves acme-plugin beside acme-api at cosine 0.96 and still deduplicates genuine paraphrases [1047.25ms]
+
+test/engine-parity/part7b-72-b.test.ts:
+  Setting up brain schema (v350)...
+(pass) countRelinkCandidates counts the entity-less active facts a fence row owns, in the asked source only [94.34ms]
+(pass) listRelinkCandidateRows lists the loose active facts after an id, from a time, at most the limit [60.06ms]
+(pass) listRelinkCandidateRows from a time keeps only the facts saved since it [184.35ms]
+(pass) countUnfencedFactGroups counts the unfenced rows per source, entity and live page, for one source or all [86.22ms]
+(pass) listUnfencedFactRows lists the fenceable rows of the named sources in source, entity, id order [84.77ms]
+(pass) listUnfencedFactRows lists in byte order of source and entity, whatever the server locale [66.05ms]
+(pass) listUnfencedFactRows flags a row a write-gate flag receipt suppresses, at or below the agent tier only [65.48ms]
+(pass) listHeldFenceFactRows lists a page's live fence rows by position, a conversation extractor's rows and expired rows apart [56.37ms]
+(pass) listHeldHomeRows lists the rows a holding page holds about another entity, with whether the entity page is live [83.61ms]
+(pass) listHeldHomeRows casts the day count as the SQL casts it: fractions count, and a bad count fails only once a row is held [68.16ms]
+(pass) listOrphanedFenceRows lists the live fence rows whose page is gone or deleted, in id order, for one source [66.06ms]
+(pass) listLiveEntityPages lists the live, non-retired pages of any type named, and marks a private page as not world-readable [93.79ms]
+(pass) listLiveEntityPages marks a page under a restricted folder as not world-readable [66.19ms]
+(pass) listLivePersonTitles lists the live, non-retired person pages named, with their titles [67.48ms]
+(pass) listPageAliasNames lists the alias rows of the named pages of the source, and nothing for no pages [62.81ms]
+(pass) listCaptureDuplicateCandidates lists the live facts of the source with the same fingerprint, newest first, at most the scan limit [84.46ms]
+(pass) listCaptureDuplicateCandidates leaves out a replaced page's own conversation rows and the facts of a member's page [47.51ms]
+(pass) listFactsFromQuotedPages finds facts from a quoted page by slug or backstop session in their own source, deleted pages included [68.51ms]
+(pass) listFactsFromQuotedPages follows a derivation input edge to a quoted page [73.75ms]
+(pass) readReviewAcceptedMark finds an expired fact whose context carries the mark, in the asked source [57.94ms]
+(pass) readSupersessionReplacement reads the replacement's fence row, whether both facts share a page, and both validity starts and the old end [47.67ms]
+(pass) readWithdrawalAnchor says whether the withdrawal ledger covers one fact of the source, or null when the fact is not there [59.71ms]
+(pass) listOrphanedFenceHoldRows lists held fence rows whose page is gone and which keep no live fact, and narrows by owner, run, id and time [71.40ms]
+(pass) readPageVersion reads the whole version row of a page by version id and page id, and nothing for another page or an unknown id [66.75ms]
+(pass) readProposalTargetRevision reads the revision of the page a proposal targets, and nothing for another table, a missing page or an unknown proposal [59.77ms]
+[pglite arm] test/engine-parity/part7b-72-b.test.ts: 25 served, 0 typed refusals, 0 capability exclusions
+
+1 tests failed:
+(fail) concurrent same-ID callers replay a winner committed between lookup and live CAS [120000.06ms]
+  ^ this test timed out after 120000ms.
+
+ 676 pass
+ 1 fail
+ 3973 expect() calls
+Ran 677 tests across 28 files. [450.58s]

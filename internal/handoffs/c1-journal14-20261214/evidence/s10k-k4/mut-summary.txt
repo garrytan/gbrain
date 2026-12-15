@@ -1,0 +1,29 @@
+K4a-site-D-struck-empty SURVIVED [] 0
+K4b-site-D-negated SURVIVED [] 0
+K4c-site-E-note-on-id-only KILLED ['pglite', 'postgres', 'rust'] 3
+K4d-site-E-first-copy-only KILLED ['pglite', 'postgres', 'rust'] 3
+K4e-site-F-skip-dropped KILLED ['rust'] 2
+K4f-site-G-limit-zero KILLED ['pglite', 'postgres', 'rust'] 3
+K4g-site-G-min-cosine-zero SURVIVED [] 0
+K4h-sql-filebacked-path-dropped KILLED [] 1
+K4i-sql-reason-source-dropped KILLED [] 1
+K4j-pglite-facade-similar-limit KILLED [] 1
+K4k-postgres-facade-similar-limit KILLED [] 1
+K4l-pglite-facade-reason-noop KILLED ['pglite'] 2
+K4m-postgres-facade-reason-noop KILLED ['postgres'] 2
+K4n-pglite-facade-filebacked-false KILLED [] 1
+K4o-postgres-facade-filebacked-false KILLED [] 1
+K4p-rust-filebacked-slugs-empty KILLED [] 1
+K4q-rust-reason-note-blank KILLED ['rust'] 2
+K4r-rust-reason-integer-check-dropped SURVIVED [] 0
+K4s-rust-similar-min-cosine-zero KILLED [] 1
+K4t-rust-similar-remote-false KILLED [] 1
+K4u-members-filebacked-raw-sql KILLED [] 1
+K4v-members-similar-raw-sql KILLED [] 1
+K4w-members-reason-raw-sql KILLED [] 1
+K4x-read-members-dropped KILLED [] 1
+K4y-write-member-dropped KILLED [] 1
+K4z-write-map-unmapped-dropped KILLED [] 1
+K4za-confirming-read-dropped KILLED [] 1
+K4zb-local-only-reads-dropped KILLED [] 1
+restored True

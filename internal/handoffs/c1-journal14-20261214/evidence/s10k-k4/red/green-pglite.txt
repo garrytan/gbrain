@@ -1,0 +1,30 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-forget-k4.test.ts:
+  Setting up brain schema (v350)...
+(pass) C1 journal k4: the forget members > hasLiveFileBackedPage finds a live page with a source file among the slugs [127.84ms]
+(pass) C1 journal k4: the forget members > appendFactForgetReason notes the reason after the context, or as it, only in the fact's source [75.92ms]
+(pass) C1 journal k4: the forget members > listSimilarActiveFacts ranks the same-model active neighbours of the fact's entity and visibility, nearest first [75.98ms]
+(pass) forget pglite: a reason notes each expired copy and the reply carries similar_active [263.67ms]
+(pass) withdrawal pglite: a claim on an inline page commits the page at a new revision [92.34ms]
+(pass) forget pglite: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [398.12ms]
+(pass) forget pglite: a remote forget of an unregistered client refuses and writes nothing [88.99ms]
+[pglite arm] test/engine-parity/c1-forget-k4.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+
+test/engine-parity/c1-withdrawal-pages.test.ts:
+  Setting up brain schema (v350)...
+(pass) C1 journal: a withdrawal's page members > listSegmentedPages answers the segmented pages among the slugs in the source [125.47ms]
+(pass) C1 journal: a withdrawal's page members > invalidateWithdrawnPages gives the inline pages among the slugs a new revision and answers id, slug and that revision [97.97ms]
+(pass) C1 journal: a withdrawal's page members > deleteChunksForPages deletes every chunk of the named pages and no other [89.12ms]
+(pass) withdrawal pglite: the page block runs through the typed members [147.00ms]
+[pglite arm] test/engine-parity/c1-withdrawal-pages.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+
+test/engine-parity/c1-forget-withdrawal.test.ts:
+  Setting up brain schema (v350)...
+(pass) forget pglite: the withdrawal reads and writes through the typed members [455.16ms]
+[pglite arm] test/engine-parity/c1-forget-withdrawal.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+
+ 12 pass
+ 0 fail
+ 24 expect() calls
+Ran 12 tests across 3 files. [7.15s]

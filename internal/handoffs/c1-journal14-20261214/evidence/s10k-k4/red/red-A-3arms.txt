@@ -1,0 +1,451 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-forget-k4.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+75 |       await engine.putPage('notes/filed', note('Filed', {}, 'notes/filed.md'));
+76 |       await engine.putPage('notes/unfiled', note('Unfiled'));
+77 |       await engine.putPage('notes/gone', note('Gone', {}, 'notes/gone.md'));
+78 |       await engine.softDeletePage('notes/gone');
+79 |       await engine.putPage('notes/elsewhere', note('Elsewhere', {}, 'notes/elsewhere.md'), { sourceId: 'other' });
+80 |       const has = (slugs: string[], source = 'default') => engine.hasLiveFileBackedPage(source, slugs);
+                                                                       ^
+TypeError: [pglite] engine.hasLiveFileBackedPage is not a function. (In 'engine.hasLiveFileBackedPage(source, slugs)', 'engine.hasLiveFileBackedPage' is undefined)
+      at has (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-k4.test.ts:80:67)
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-k4.test.ts:82:22)
+      at async <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/harness.ts:443:25)
+(fail) C1 journal k4: the forget members > hasLiveFileBackedPage finds a live page with a source file among the slugs [134.53ms]
+ 96 |       await createSource(engine, backend, 'other-source-example');
+ 97 |       await engine.putPage('people/e-example', note('E'));
+ 98 |       await engine.putPage('notes/open', note('Open'));
+ 99 |       const plain = await insert(engine, { fact: 'Erin rows boats', entity: 'people/e-example', page: 'notes/open' }, 1);
+100 |       const noted = await insert(engine, { fact: 'Erin sails', entity: 'people/e-example', page: 'notes/open', context: 'from a call' }, 2);
+101 |       await engine.appendFactForgetReason(plain, 'default', 'forgotten: wrong');
+                         ^
+TypeError: [pglite] engine.appendFactForgetReason is not a function. (In 'engine.appendFactForgetReason(plain, "default", "forgotten: wrong")', 'engine.appendFactForgetReason' is undefined)
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-k4.test.ts:101:20)
+      at async <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/harness.ts:443:25)
+(fail) C1 journal k4: the forget members > appendFactForgetReason notes the reason after the context, or as it, only in the fact's source [72.73ms]
+128 |       await one('entity', [1, 0], 'm1', 'people/b');
+129 |       await one('world', [1, 0], 'm1', 'people/a', 'world');
+130 |       await engine.expireFact(await one('gone', [1, 0], 'm1', 'people/a'));
+131 |       const plain = await one('plain', null, 'm1', 'people/a');
+132 |       const q = async (factId: number, over: Partial<Parameters<BrainEngine['listSimilarActiveFacts']>[0]> = {}) => {
+133 |         const out = await engine.listSimilarActiveFacts({ sourceId: 'default', factId, remote: false, excludePrivate: false, minCosine: 0.9, limit: 10, ...over });
+                                       ^
+TypeError: [pglite] engine.listSimilarActiveFacts is not a function. (In 'engine.listSimilarActiveFacts({ sourceId: "default", factId, remote: !1, excludePrivate: !1, minCosine: 0.9, limit: 10, ...over })', 'engine.listSimilarActiveFacts' is undefined)
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-k4.test.ts:133:34)
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-k4.test.ts:137:23)
+      at async <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/harness.ts:443:25)
+(fail) C1 journal k4: the forget members > listSimilarActiveFacts ranks the same-model active neighbours of the fact's entity and visibility, nearest first [69.28ms]
+(pass) forget pglite: a reason notes each expired copy and the reply carries similar_active [247.63ms]
+(pass) withdrawal pglite: a claim on an inline page commits the page at a new revision [93.24ms]
+(pass) forget pglite: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [412.35ms]
+(pass) forget pglite: a remote forget of an unregistered client refuses and writes nothing [85.69ms]
+(pass) forget postgres: a reason notes each expired copy and the reply carries similar_active [189.38ms]
+(pass) withdrawal postgres: a claim on an inline page commits the page at a new revision [77.91ms]
+(pass) forget postgres: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [156.69ms]
+(pass) forget postgres: a remote forget of an unregistered client refuses and writes nothing [54.79ms]
+195 |         reply: ok ? { expired: ok.expired, reason: ok.reason, state: (ok.write_request as { state?: unknown } | undefined)?.state ?? null } : r,
+196 |         similar: similar ? { state: similar.state, candidates: similar.candidates.map(c => ({ fact: c.fact_id === String(near.id) ? 'near' : c.fact_id, similarity: c.similarity })) } : null,
+197 |         facts: await factsOf(engine),
+198 |       };
+199 |     });
+200 |     expect(out).toEqual({
+                      ^
+error: expect(received).toEqual(expected)
+
+  {
+    "facts": [
+      {
+        "active": true,
+        "context": null,
+        "fact": "Alice-example avoids coffee",
+      },
+      {
+-       "active": false,
+-       "context": "forgotten: outdated",
++       "active": true,
++       "context": "from a call",
+        "fact": "Alice-example drinks green tea every morning",
+      },
+      {
+-       "active": false,
+-       "context": "from a call | forgotten: outdated",
++       "active": true,
++       "context": null,
+        "fact": "Alice-example drinks green tea every morning",
+      },
+      {
+        "active": true,
+        "context": null,
+        "fact": "Alice-example drinks green tea most mornings",
+      },
+    ],
+    "reply": {
+-     "expired": true,
+-     "reason": "outdated",
+-     "state": "committed",
+-   },
+-   "similar": {
+-     "candidates": [
+-       {
+-         "fact": "near",
+-         "similarity": 1,
+-       },
+-     ],
+-     "state": "checked",
++     "error": {
++       "code": "engine_capability_missing",
++       "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
++     },
+    },
++   "similar": null,
+  }
+
+- Expected  - 16
++ Received  + 9
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-k4.test.ts:200:17)
+(fail) forget rust: a reason notes each expired copy and the reply carries similar_active [60.30ms]
+219 |       const after = String((await engine.getPage('notes/inline') as unknown as { knowledge_revision?: string }).knowledge_revision ?? '');
+220 |       const ok = (r as { ok?: { withdrawn: boolean; pages: Array<{ slug: string; revision: string }> } }).ok;
+221 |       return { outcome: ok ? { withdrawn: ok.withdrawn, pages: ok.pages.map(p => ({ slug: p.slug, current: p.revision === after })) } : r,
+222 |         changed: before !== after, chunks: (await engine.getChunks('notes/inline')).length };
+223 |     });
+224 |     expect(out).toEqual({ outcome: { withdrawn: true, pages: [{ slug: 'notes/inline', current: true }] }, changed: true, chunks: 0 });
+                      ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "changed": true,
++   "changed": false,
+    "chunks": 0,
+    "outcome": {
+-     "pages": [
+-       {
+-         "current": true,
+-         "slug": "notes/inline",
+-       },
+-     ],
+-     "withdrawn": true,
++     "error": {
++       "code": "engine_capability_missing",
++       "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
++     },
+    },
+  }
+
+- Expected  - 8
++ Received  + 5
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-k4.test.ts:224:17)
+(fail) withdrawal rust: a claim on an inline page commits the page at a new revision [43.53ms]
+238 |       };
+239 |       const facts = async () => (await engine.listFactsForPage('default', 'notes/filed')).concat(await engine.listFactsForPage('default', 'notes/unfiled'))
+240 |         .map(f => ({ fact: f.fact, active: f.expired_at == null })).sort((a, b) => a.fact.localeCompare(b.fact));
+241 |       return { filed: await forget(filed), unfiled: await forget(unfiled), facts: await facts() };
+242 |     });
+243 |     expect(out).toEqual({
+                      ^
+error: expect(received).toEqual(expected)
+
+  {
+    "facts": [
+      {
+        "active": true,
+        "fact": "Alice-example drinks green tea every morning",
+      },
+      {
+-       "active": false,
++       "active": true,
+        "fact": "Alice-example walks to work",
+      },
+    ],
+    "filed": {
+      "error": {
+-       "code": "unavailable",
+-       "message": "This brain has sync.write_through off, so forget cannot strike the claim in the page files that carry it.",
++       "code": "engine_capability_missing",
++       "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+      },
+    },
+    "unfiled": {
+-     "expired": true,
++     "error": {
++       "code": "engine_capability_missing",
++       "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
++     },
+    },
+  }
+
+- Expected  - 4
++ Received  + 7
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-k4.test.ts:243:17)
+(fail) forget rust: with write-through off, a claim on a page with a source file refuses and one on a database-only page commits [53.89ms]
+(pass) forget rust: a remote forget stops at the tier read before the remote floor and writes nothing [35.50ms]
+267 | 
+268 | if (BACKENDS.includes('rust')) {
+269 |   test('appendFactForgetReason rust: a fact id that is not an integer refuses by name and writes nothing', async () => {
+270 |     const out = await onArm('rust', async (_ctx, engine) => {
+271 |       const id = await insert(engine, { fact: FACT, entity: ENTITY, page: null }, 1);
+272 |       const r = await settle(() => engine.appendFactForgetReason(id + 0.5, 'default', 'forgotten: odd'));
+                                                ^
+TypeError: engine.appendFactForgetReason is not a function. (In 'engine.appendFactForgetReason(id + 0.5, "default", "forgotten: odd")', 'engine.appendFactForgetReason' is undefined)
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-k4.test.ts:272:43)
+      at settle (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-k4.test.ts:152:46)
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-k4.test.ts:272:23)
+      at async onArm (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-k4.test.ts:167:22)
+      at async <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-k4.test.ts:270:23)
+(fail) appendFactForgetReason rust: a fact id that is not an integer refuses by name and writes nothing [34.45ms]
+[pglite arm] test/engine-parity/c1-forget-k4.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-forget-k4.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-forget-k4.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/c1-withdrawal-pages.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 journal: a withdrawal's page members > listSegmentedPages answers the segmented pages among the slugs in the source [256.32ms]
+(pass) C1 journal: a withdrawal's page members > invalidateWithdrawnPages gives the inline pages among the slugs a new revision and answers id, slug and that revision [218.20ms]
+(pass) C1 journal: a withdrawal's page members > deleteChunksForPages deletes every chunk of the named pages and no other [230.26ms]
+(pass) withdrawal pglite: the page block runs through the typed members [139.88ms]
+(pass) withdrawal postgres: the page block runs through the typed members [120.23ms]
+207 |           ['readWithdrawalDiscovery', [{ kind: 'target_pages', sourceId: 'default', ids: ['notes/seg'] }]],
+208 |         ],
+209 |       });
+210 |       return;
+211 |     }
+212 |     expect(result).toEqual({
+                         ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "calls": [
+-     [
+-       "listSegmentedPages",
+-       [
+-         "default",
+-         [
+-           "notes/inline",
+-           "notes/seg",
+-         ],
+-       ],
+-     ],
+-   ],
++   "calls": [],
+    "changed": [],
+    "chunks": {
+      "notes/bystander": 1,
+      "notes/inline": 2,
+    },
+    "outcome": {
+      "error": {
+        "code": "engine_capability_missing",
+        "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+      },
+    },
+    "sent": [],
+  }
+
+- Expected  - 12
++ Received  + 1
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-pages.test.ts:212:20)
+(fail) withdrawal rust: the page block runs through the typed members, up to the named stop [70.42ms]
+[pglite arm] test/engine-parity/c1-withdrawal-pages.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-withdrawal-pages.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-withdrawal-pages.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/c1-forget-withdrawal.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) forget pglite: the withdrawal reads and writes through the typed members [446.26ms]
+(pass) forget postgres: the withdrawal reads and writes through the typed members [303.91ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+142 |     const claim = (id: string, lock?: true) => [{ id, sourceId: 'default', worldOnly: false, memberPage: null, remoteFloor: false, ...lock ? { lock } : {} }];
+143 |     const covering = (hash: string, fact: string) => ['default', 'world', hash, fact, ENTITY];
+144 |     const HASH_A = '46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963';
+145 |     const HASH_B = 'a97acdd0c4f10cbdff8569217b7caa8ef01198a19153c8d4c6cd6b55ffe1d854';
+146 |     const queued = (ref: string) => [{ op: 'enqueue', kind: 'withdraw', source_id: 'default', a_ref: ref, b_ref: '*' }];
+147 |     expect(result).toEqual({ sent: [], value: {
+                         ^
+error: expect(received).toEqual(expected)
+
+@@ -1,32 +1,9 @@
+  {
+    "calls": {
+-     "applyDecideReviewQueue": {
+-       "count": 2,
+-       "distinct": [
+-         [
+-           {
+-             "a_ref": "String(a)",
+-             "b_ref": "*",
+-             "kind": "withdraw",
+-             "op": "enqueue",
+-             "source_id": "default",
+-           },
+-         ],
+-         [
+-           {
+-             "a_ref": "String(b)",
+-             "b_ref": "*",
+-             "kind": "withdraw",
+-             "op": "enqueue",
+-             "source_id": "default",
+-           },
+-         ],
+-       ],
+-     },
+      "hasCoveringFactWithdrawal": {
+-       "count": 7,
++       "count": 3,
+        "distinct": [
+          [
+            "default",
+            "world",
+            "46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963",
+@@ -41,50 +18,31 @@
+            "people/alice-example",
+          ],
+        ],
+      },
+      "insertFactWithdrawal": {
+-       "count": 3,
++       "count": 1,
+        "distinct": [
+-         [
+-           "default",
+-           "world",
+-           "Alice-example drinks green tea every morning",
+-           "people/alice-example",
+-           "time",
+-         ],
+          [
+            "default",
+            "world",
+            "Alice-example walks to work on Fridays",
+            "people/alice-example",
+            null,
+          ],
+        ],
+      },
+-     "insertWithdrawalEffects": {
+-       "count": 1,
+-       "distinct": [
+-         [
+-           {
+-             "requestId": "uuid",
+-             "sourceId": "default",
+-             "targets": [],
+-           },
+-         ],
+-       ],
+-     },
+      "lockSourceRow": {
+        "count": 1,
+        "distinct": [
+          [
+            "default",
+          ],
+        ],
+      },
+      "readFactWithdrawalClaim": {
+-       "count": 10,
++       "count": 4,
+        "distinct": [
+          [
+            {
+              "id": "a",
+              "memberPage": null,
+@@ -93,20 +51,10 @@
+              "worldOnly": false,
+            },
+          ],
+          [
+            {
+-             "id": "a",
+-             "lock": true,
+-             "memberPage": null,
+-             "remoteFloor": false,
+-             "sourceId": "default",
+-             "worldOnly": false,
+-           },
+-         ],
+-         [
+-           {
+              "id": "b",
+              "memberPage": null,
+              "remoteFloor": false,
+              "sourceId": "default",
+              "worldOnly": false,
+@@ -126,39 +74,35 @@
+      },
+    },
+    "sent": [],
+    "value": {
+      "again": {
+-       "ok": {
+-         "expired": false,
+-         "state": "committed",
++       "error": {
++         "code": "engine_capability_missing",
++         "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+        },
+      },
+      "commitMeta": {
+-       "expiredIds": [
+-         "b",
+-       ],
+-       "subject": "people/alice-example",
+-       "visibility": "world",
++       "expiredIds": undefined,
+      },
+      "direct": {
+-       "ok": {
+-         "pages": [],
+-         "withdrawn": true,
++       "error": {
++         "code": "engine_capability_missing",
++         "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+        },
+      },
+      "first": {
+-       "ok": {
+-         "expired": true,
+-         "state": "committed",
++       "error": {
++         "code": "engine_capability_missing",
++         "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+        },
+      },
+      "remembered": [
+        "inserted",
+        "inserted",
+      ],
+      "withdrawn": [
+-       true,
+-       true,
++       false,
++       false,
+      ],
+    },
+  }
+
+- Expected  - 71
++ Received  + 15
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-withdrawal.test.ts:147:20)
+(fail) forget rust: the withdrawal reads and writes through the typed members [95.10ms]
+[pglite arm] test/engine-parity/c1-forget-withdrawal.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-forget-withdrawal.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-forget-withdrawal.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 16 pass
+ 9 fail
+ 51 expect() calls
+Ran 25 tests across 3 files. [15.12s]

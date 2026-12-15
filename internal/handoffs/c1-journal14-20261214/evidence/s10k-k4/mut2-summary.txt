@@ -1,0 +1,7 @@
+K4a-site-D-struck-empty KILLED ['pglite', 'postgres', 'rust'] 3
+K4b-site-D-negated KILLED ['pglite', 'postgres', 'rust'] 3
+K4g-site-G-min-cosine-zero KILLED ['pglite', 'postgres', 'rust'] 3
+K4r-rust-reason-integer-check-dropped KILLED ['rust'] 1
+K4h-sql-filebacked-path-dropped KILLED ['pglite', 'postgres'] 3
+K4p-rust-filebacked-slugs-empty KILLED ['rust'] 2
+restored True

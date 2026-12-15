@@ -1,0 +1,377 @@
+{
+ "head": "a0b3f660586297d568a60b487963f86a6fb64d34",
+ "src_sha": {
+  "src/core/persistence/memory-mutations.ts": "2870339540d8e449",
+  "src/core/persistence/forget-prepare.ts": "0092adcd7fb7f5d4",
+  "src/core/people/purge.ts": "23782db5c53f9fb7",
+  "src/core/facts/similar-active.ts": "212a1dc76326fb92",
+  "src/core/engine-sql/memory-mutation-reads.ts": "851d0a3e6fd16b31",
+  "src/core/engine-sql/trust-withdrawals.ts": "aa97a96cb1411927",
+  "src/core/rust-engine/store-members/memory-mutation-reads.ts": "5b76da640e31df12",
+  "src/core/rust-engine/store-members/facts-purge.ts": "2fac7bcea0f09e90",
+  "src/core/rust-engine/store-members/trust-withdrawals.ts": "b8bff7d0cd8e6d8e",
+  "src/core/rust-engine/members.ts": "eac3b23eb28d9098",
+  "src/core/rust-engine/member-access.ts": "a17e18d7b8c34942",
+  "src/shadow/write-map.ts": "05e3b026e860d3b1",
+  "src/core/pglite-engine/facade-members.ts": "c9727e04a8edbddc",
+  "src/core/postgres-engine/facade-members.ts": "8668981c0ea2dff0",
+  "src/core/rust-engine/owner-ipc/confirming-reads.ts": "579559f7107997e0"
+ },
+ "oracle_sha": "ce2ef60389f57611",
+ "mutants": {
+  "K4a-site-D-struck-empty": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 0,
+   "verdict": "SURVIVED",
+   "arms": [],
+   "failed": [],
+   "errors": []
+  },
+  "K4b-site-D-negated": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 0,
+   "verdict": "SURVIVED",
+   "arms": [],
+   "failed": [],
+   "errors": []
+  },
+  "K4c-site-E-note-on-id-only": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite",
+    "postgres",
+    "rust"
+   ],
+   "failed": [
+    "forget pglite: a reason notes each expired copy and the reply carries similar_active [268.83ms]",
+    "forget postgres: a reason notes each expired copy and the reply carries similar_active [145.90ms]",
+    "forget rust: a reason notes each expired copy and the reply carries similar_active [87.18ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K4d-site-E-first-copy-only": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite",
+    "postgres",
+    "rust"
+   ],
+   "failed": [
+    "forget pglite: a reason notes each expired copy and the reply carries similar_active [241.94ms]",
+    "forget postgres: a reason notes each expired copy and the reply carries similar_active [151.73ms]",
+    "forget rust: a reason notes each expired copy and the reply carries similar_active [94.59ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K4e-site-F-skip-dropped": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "forget rust: a reason notes each expired copy and the reply carries similar_active [90.67ms]",
+    "withdrawal rust: a claim on an inline page commits the page at a new revision [42.96ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K4f-site-G-limit-zero": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite",
+    "postgres",
+    "rust"
+   ],
+   "failed": [
+    "forget pglite: a reason notes each expired copy and the reply carries similar_active [280.10ms]",
+    "forget postgres: a reason notes each expired copy and the reply carries similar_active [172.66ms]",
+    "forget rust: a reason notes each expired copy and the reply carries similar_active [88.57ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K4g-site-G-min-cosine-zero": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 0,
+   "verdict": "SURVIVED",
+   "arms": [],
+   "failed": [],
+   "errors": []
+  },
+  "K4h-sql-filebacked-path-dropped": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "C1 journal k4: the forget members > hasLiveFileBackedPage finds a live page with a source file among the slugs [140.53ms]"
+   ],
+   "errors": [
+    "error: [pglite] expect(received).toEqual(expected)"
+   ]
+  },
+  "K4i-sql-reason-source-dropped": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "C1 journal k4: the forget members > appendFactForgetReason notes the reason after the context, or as it, only in the fact's source [76.07ms]"
+   ],
+   "errors": [
+    "error: [pglite] expect(received).toEqual(expected)"
+   ]
+  },
+  "K4j-pglite-facade-similar-limit": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "C1 journal k4: the forget members > listSimilarActiveFacts ranks the same-model active neighbours of the fact's entity and visibility, nearest first [80."
+   ],
+   "errors": [
+    "error: [pglite] expect(received).toEqual(expected)"
+   ]
+  },
+  "K4k-postgres-facade-similar-limit": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "C1 journal k4: the forget members > listSimilarActiveFacts ranks the same-model active neighbours of the fact's entity and visibility, nearest first [135"
+   ],
+   "errors": [
+    "error: [postgres] expect(received).toEqual(expected)"
+   ]
+  },
+  "K4l-pglite-facade-reason-noop": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite"
+   ],
+   "failed": [
+    "C1 journal k4: the forget members > appendFactForgetReason notes the reason after the context, or as it, only in the fact's source [74.79ms]",
+    "forget pglite: a reason notes each expired copy and the reply carries similar_active [260.27ms]"
+   ],
+   "errors": [
+    "error: [pglite] expect(received).toEqual(expected)",
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K4m-postgres-facade-reason-noop": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "postgres"
+   ],
+   "failed": [
+    "C1 journal k4: the forget members > appendFactForgetReason notes the reason after the context, or as it, only in the fact's source [120.34ms]",
+    "forget postgres: a reason notes each expired copy and the reply carries similar_active [173.99ms]"
+   ],
+   "errors": [
+    "error: [postgres] expect(received).toEqual(expected)",
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K4n-pglite-facade-filebacked-false": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "C1 journal k4: the forget members > hasLiveFileBackedPage finds a live page with a source file among the slugs [147.81ms]"
+   ],
+   "errors": [
+    "error: [pglite] expect(received).toEqual(expected)"
+   ]
+  },
+  "K4o-postgres-facade-filebacked-false": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "C1 journal k4: the forget members > hasLiveFileBackedPage finds a live page with a source file among the slugs [233.41ms]"
+   ],
+   "errors": [
+    "error: [postgres] expect(received).toEqual(expected)"
+   ]
+  },
+  "K4p-rust-filebacked-slugs-empty": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "C1 journal k4: the forget members > hasLiveFileBackedPage finds a live page with a source file among the slugs [313.72ms]"
+   ],
+   "errors": [
+    "error: [rust] expect(received).toEqual(expected)"
+   ]
+  },
+  "K4q-rust-reason-note-blank": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "C1 journal k4: the forget members > appendFactForgetReason notes the reason after the context, or as it, only in the fact's source [184.65ms]",
+    "forget rust: a reason notes each expired copy and the reply carries similar_active [86.52ms]"
+   ],
+   "errors": [
+    "error: [rust] expect(received).toEqual(expected)",
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K4r-rust-reason-integer-check-dropped": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 0,
+   "verdict": "SURVIVED",
+   "arms": [],
+   "failed": [],
+   "errors": []
+  },
+  "K4s-rust-similar-min-cosine-zero": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "C1 journal k4: the forget members > listSimilarActiveFacts ranks the same-model active neighbours of the fact's entity and visibility, nearest first [211"
+   ],
+   "errors": [
+    "error: [rust] expect(received).toEqual(expected)"
+   ]
+  },
+  "K4t-rust-similar-remote-false": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "C1 journal k4: the forget members > listSimilarActiveFacts ranks the same-model active neighbours of the fact's entity and visibility, nearest first [200"
+   ],
+   "errors": [
+    "error: [rust] expect(received).toEqual(expected)"
+   ]
+  },
+  "K4u-members-filebacked-raw-sql": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "C1 journal k4: the forget members > hasLiveFileBackedPage finds a live page with a source file among the slugs [278.54ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K4v-members-similar-raw-sql": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "C1 journal k4: the forget members > listSimilarActiveFacts ranks the same-model active neighbours of the fact's entity and visibility, nearest first [197"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K4w-members-reason-raw-sql": {
+   "test": "test/engine-parity/c1-forget-k4.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "C1 journal k4: the forget members > appendFactForgetReason notes the reason after the context, or as it, only in the fact's source [188.09ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K4x-read-members-dropped": {
+   "test": "test/rust-engine-member-access.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "Rust engine member access > every served member is a read, a write or a transaction member, and exactly one of them [0.98ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K4y-write-member-dropped": {
+   "test": "test/rust-engine-member-access.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "Rust engine member access > every served member is a read, a write or a transaction member, and exactly one of them [1.16ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K4z-write-map-unmapped-dropped": {
+   "test": "test/shadow-follow-producer.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "write map coverage > every PGLite engine member is a mirrored read, a transaction, raw, ignored, read-named or mapped [41.50ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K4za-confirming-read-dropped": {
+   "test": "test/rust-owner-ipc-confirming-reads.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "the confirming read for each forwarded write > every forwarded write has an entry, and no read or unknown member has one [0.59ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K4zb-local-only-reads-dropped": {
+   "test": "test/rust-owner-ipc-confirming-reads.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "the confirming read for each forwarded write > every forwarded write has an entry, and no read or unknown member has one [0.59ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  }
+ },
+ "restored": true
+}

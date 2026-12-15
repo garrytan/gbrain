@@ -1,0 +1,1 @@
+check-getpage-scoped-write: clean (no unscoped getPage in write-path files)

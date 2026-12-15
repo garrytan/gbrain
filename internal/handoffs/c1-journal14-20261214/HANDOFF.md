@@ -1,4 +1,12 @@
-# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record and steps 10a to 10g', 10c, 10e, 10h/10i, 10j, 10l; 10k k1-k3 pushed, k4 in progress)
+# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record and steps 10a to 10g', 10c, 10e, 10h/10i, 10j, 10l; 10k k1-k4 pushed)
+
+10k update (k4, ruling -75 b): `vorflux/c1-journal` is now at `c3ea888b54` (tree be8ba2455e), one FF commit on
+a0b3f66058, no force. k4 moves the last three statements a local forget sent itself to typed members:
+hasLiveFileBackedPage (memory-mutations.ts:546), appendFactForgetReason (forget-prepare.ts:196) and
+listSimilarActiveFacts (facts/similar-active.ts, byte-identical to trunk); people/purge.ts skips the label sweep on Rust,
+byte-equal to trunk. Gate gk4 on c3ea888b54 is clean. On Rust, CLI forget and a direct withdrawal now commit for
+database-only and inline pages; a segmented page stops at page-body/segment-rewrite.ts:174; a remote forget stops at
+trust/supersede-handlers.ts:142 (guardRemoteForget tier read), before the remote floor. See "Step 10k (k4)".
 
 10k update (ruling -74 A, k1-k3 + guard fix): `vorflux/c1-journal` is now at `a0b3f66058` (tree bd123d9849), five FF
 commits on 4b279d122f, no force. k1 801bdd6f19 moves the fact-withdrawal plan and writer to the typed members (claim
@@ -157,12 +165,13 @@ resolutions below at combine time, and build the held-read pair only if the lead
 | 7cda7f327f | -72: A + :694 typed reads (readSourceWriteRow x2, hasFenceAbsentHold, matchTakeRows); Rust keep-edit stop pinned | accepted -72 |
 | 9fa17d0198 | -72: take-match pin expects the collision pre-check through matchTakeRows, test only | accepted -72 |
 | 882832852e | 10j: canonical-projections.ts:785 grade clear through clearChangedTakeResolutions (trunk :750); graded take claim-edit test | accepted -73 |
-| 4b279d122f | 10l: canonical-projections.ts:791 fence grades through tx.writeFenceTakeResolutions (trunk :756); resolved fence create test | reported (CHECKPOINT 10l) |
-| 801bdd6f19 | 10k k1: withdrawal plan + writer through readFactWithdrawalClaim, hasCoveringFactWithdrawal, lockSourceRow, insertFactWithdrawal, applyDecideReviewQueue, insertWithdrawalEffects | reported (CHECKPOINT k2) |
-| 8de0fda592 | 10k k2: discovery through readWithdrawalDiscovery (provenance_pages, inline_fence_pages, segment_fence_rows) + new listWithdrawalChunks | reported (CHECKPOINT k2) |
-| 45aad7a8ab | 10k: withdrawal unit stub answers the typed members (gk1 part7-exact21 fix), test only | reported (CHECKPOINT k2) |
-| e623b892d6 | 10k k3: page block through listSegmentedPages, invalidateWithdrawnPages, new deleteChunksForPages, readWithdrawalDiscovery target_pages | reported (CHECKPOINT k2) |
-| a0b3f66058 | 10k k3 guard fix: listWithdrawalChunks local-only read, deleteChunksForPages confirming read, rule409 list | reported (CHECKPOINT k2) |
+| 4b279d122f | 10l: canonical-projections.ts:791 fence grades through tx.writeFenceTakeResolutions (trunk :756); resolved fence create test | accepted -75 |
+| 801bdd6f19 | 10k k1: withdrawal plan + writer through readFactWithdrawalClaim, hasCoveringFactWithdrawal, lockSourceRow, insertFactWithdrawal, applyDecideReviewQueue, insertWithdrawalEffects | accepted -75 |
+| 8de0fda592 | 10k k2: discovery through readWithdrawalDiscovery (provenance_pages, inline_fence_pages, segment_fence_rows) + new listWithdrawalChunks | accepted -75 |
+| 45aad7a8ab | 10k: withdrawal unit stub answers the typed members (gk1 part7-exact21 fix), test only | accepted -75 |
+| e623b892d6 | 10k k3: page block through listSegmentedPages, invalidateWithdrawnPages, new deleteChunksForPages, readWithdrawalDiscovery target_pages | accepted -75 |
+| a0b3f66058 | 10k k3 guard fix: listWithdrawalChunks local-only read, deleteChunksForPages confirming read, rule409 list | accepted -75 |
+| c3ea888b54 | 10k k4: forget through hasLiveFileBackedPage, appendFactForgetReason, listSimilarActiveFacts; purge label skip on Rust | reported (final 10k CHECKPOINT) |
 
 ## Gate
 
@@ -237,7 +246,17 @@ related (119 files) 2523 / 0; jsonb rc 0 (`evidence/g10k-2/`). Fixed by a0b3f660
 post 19 / 0). gk3 on a0b3f66058 (tree bd123d9849): full 219 files 3125 pass / 0 fail / 10 skip / 1 todo, NONZERO [],
 guards 624 / 0, every check rc 0, overall rc=0, "receipt: clean", tree start = end = commit tree; targeted 93 files 1653
 pass / 5 fail, the same 5 known failures (diff against g72 empty); related (122 files, `related-k3.txt`) 2549 pass / 0
-fail; jsonb-pattern and jsonb-params rc 0 (`evidence/g10k-3/`).
+fail; jsonb-pattern and jsonb-params rc 0 (`evidence/g10k-3/`). gk4 on c3ea888b54 (tree be8ba2455e): full 219 files
+3125 pass / 0 fail / 10 skip / 1 todo, NONZERO [], guards 624 / 0, every check rc 0, overall rc=0, "receipt: clean",
+tree start = end = commit tree; targeted 93 files 1653 pass / 5 fail, the same 5 (diff against g72 empty); related
+(`related-k4.txt`, 148 test files: related-k3 plus c1-forget-k4 and the forget caller tests) 3220 pass / 0 fail;
+jsonb-pattern and jsonb-params rc 0 (`evidence/g10k-4/`). The full runner's file list is fixed, so c1-forget-k4 runs in
+the related list and the per-commit checks, not in "full". The as-run related list also held 10 non-test paths
+(fixtures and helpers from the caller scan); each exits 1 with 0 tests (`g10k-4/related-k4-as-run.txt`); the committed
+`related-k4.txt` drops them.
+Pre-existing, outside every gate list: test/persistence-reconcile.test.ts "concurrent same-ID callers replay a winner
+committed between lookup and live CAS" times out at 120000 ms (50 pass / 1 fail) on c3ea888b54's parent a0b3f66058 and
+on 4b279d122f, the same way (`evidence/s10k-k4/reconcile-*.txt`). k4 does not cause it.
 Known flake, not one of the 5 known failures: test/managed-sync-drain.test.ts "a
 transaction open elsewhere in the cluster, holding back the cluster xmin, does not keep the drain from folding its stamp
 into the last import". Cause guess: the cluster xmin depends on timing when other connections run at the same time in the
@@ -304,8 +323,14 @@ All moves sit inside the single evidence-epoch reset of -24.
   80e90d2a (members.ts, chunk-queries.ts, index.ts and the new store-members/withdrawal-pages.ts digests). Line:
   "PRIVACY FLAG (k3): no new reader; the page block writes only pages and chunks the withdrawal found in its own
   source". a0b3f66058 changes only confirming-reads.ts (not a digest file).
-- Current: generated = runtime = 80e90d2a6f7107f0a7d4f263ec726bda9463767f065fe8954afcd395506dac9e, version
-  -80e90d2a6f7107f0.rules-7cf5ff9c.
+- 10k k4: hasLiveFileBackedPage and listSimilarActiveFacts READ, appendFactForgetReason WRITE, 80e90d2a -> a3009a88
+  (members.ts, store-members/memory-mutation-reads.ts, facts-purge.ts and trust-withdrawals.ts digests). Line: "PRIVACY
+  FLAG (k4): hasLiveFileBackedPage and listSimilarActiveFacts are served on Rust to the local owner only (owner-socket
+  local-only reads; remote callers refused); listSimilarActiveFacts filters by the caller's readers
+  (storePrivacyPolicy callerReaders), the same rows as SQL; appendFactForgetReason writes only the expired fact's own
+  source and is confirmed by isFactWithdrawn".
+- Current: generated = runtime = a3009a885e501c0e2b976d2d7e433ba113b3147b93e3100162d4d3ebe7ea8741, version
+  -a3009a885e501c0e.rules-7cf5ff9c.
 
 ## PR body items (from changelog.d/vorflux-c1-journal.md)
 
@@ -1282,13 +1307,58 @@ Files outside the -74 list (named in CHECKPOINT k2): engine-members/read-stateme
 and the registries and baselines (coverage, status.md, raw-SQL, chunk-visibility and page-body-readers baselines,
 goldens, postgres lanes).
 
-Pre-existing, not ours: rust-engine-store-boundaries has 3 failures on the journal head before k1; they come from rust/
-crate content (`s10k-k2/head-store-boundaries.txt`).
+JOURNAL FINDING (-75; blocks any C1 PR; not fixed in 10k): rust-engine-store-boundaries has 3 failures on 4b279d122f
+and every later journal head: config.rs:239 calls crate::page_body::max_segmented_body_bytes (core -> pages), and
+write_misc.rs:15 and :121 call crate::links::no_nul (pages -> links). Blame: e22559f382 and 1ee430f7c5, journal-only
+commits of Dec 12 (`s10k-k2/head-store-boundaries.txt`). A DECISION with the smallest fix (move the shared contract into
+core or the owning domain per docs/designs/RUST_STORE_CRATE_BOUNDARIES.md; no allowlist growth; red first with the
+boundary test; rust/ lines counted) follows the final 10k CHECKPOINT.
 
 Rust stops after k3 (CLI forget, fresh brain): past the claim read, discovery and the page block; stops at
 memory-mutations.ts:546 (fileBacked raw read) or people/purge.ts:39 (label table probe). Nothing is written.
 
+## Step 10k (k4)
+
+| Commit | Red (HEAD src, new tests) | Green | Mutants | src +/- |
+|---|---|---|---|---|
+| k4 c3ea888b54 | 16 / 9 (3 arms), pglite 9 / 3, postgres 9 / 3, rust-only head 18 / 7 (`s10k-k4/red/`) | 25 / 0 | 28 / 28 KILLED (`s10k-k4/mut-summary.txt`, `mut2-summary.txt`) | +71 / -28 |
+
+Total diff 33 files +424 / -87 (the rest is the new test, the two updated c1 tests, registries, goldens and baselines).
+Per-commit unit list (now with confirming-reads and rule409): 196 / 0 (`s10k-k4/units4.txt`); checks.sh 19 / 19 rc 0;
+forget caller tests (45 files, PGLite) 676 / 1, the one fail being the pre-existing persistence-reconcile timeout.
+Honest note on red: on PGLite and Postgres the forget behaviour does not change by design, so red there comes only from
+the three member parity tests. The remote-forget case is a pin and passes at the parent.
+
+Sites (trunk 31dafce26a): D memory-mutations.ts:546 `struck.length > 0 && await ctx.engine.hasLiveFileBackedPage(...)`;
+E forget-prepare.ts:196 one appendFactForgetReason per expired copy inside withTrustKeep; F people/purge.ts
+isRustEngineKind skip (byte-equal to trunk); G facts/similar-active.ts byte-identical to trunk. Members: engine-sql
+memory-mutation-reads.ts (hasLiveFileBackedPage), trust-withdrawals.ts (appendFactForgetReason); listSimilarActiveFacts
+already existed (engine-sql/facts-purge.ts:186). Guard registries: both reads local-only in confirming-reads.ts,
+`appendFactForgetReason: 'isFactWithdrawn for that fact'` in CONFIRMING_READS; write-map UNMAPPED.
+
+Mutants: the first run (`mut/results.json`) killed 24 / 28. Four survived: K4a (site D struck empty), K4b (site D
+negated), K4g (site G min cosine 0) and K4r (Rust reason integer check dropped). Three cases were added: a far active
+fact in the similar_active case, a write-through-off case (file-backed page refuses with `unavailable`, database-only
+page commits), and a Rust case for a fact id that is not an integer. The rerun (`mut2/results.json`) kills all four, and
+K4h and K4p again. Files restored, diff checked.
+
+F named limit: on Rust the withdrawn labels are not dropped, but Rust has no people_candidate_labels rows, so nothing
+differs in practice. sweepPeopleStores (`forget --purge`) stays a named limit.
+
+C1 privacy-list line (fact visibility after forget): "After a local forget, each expired copy is inactive on PGLite,
+Postgres and Rust (tested); similar_active lists only active facts of the same entity, visibility and embedding model,
+filtered by the caller's readers, and on Rust it is served to the local owner only. World-only and member-page remote
+callers cannot forget on Rust yet: a remote forget stops at its tier read (trust/supersede-handlers.ts:142) before any
+read or write, so it reveals and changes nothing (tested). Remote forget under the provenance floor is k5."
+
+Rust stops after k4: CLI forget and a direct withdrawal commit for database-only and inline pages; a segmented page
+stops at page-body/segment-rewrite.ts:174 (trunk readSegmentedRewritePage); a remote forget stops at
+trust/supersede-handlers.ts:142 (k5).
+
 ## Losses
+
+- 10k k4: four k4 mutants survived the first run (see "Step 10k (k4)"); three cases were added and the rerun kills them.
+  The first gk4 related list carried 10 non-test paths from the caller scan; they ran no tests and are dropped.
 
 - 10k gk2: the k2/k3 checks ran the confirming-reads and rule409 tests only through the full gate, so gk2 failed on
   them. Trunk classes the two new members in owner-ipc/typed-member-classes.ts (banned here); a0b3f66058 adds them to
@@ -1367,6 +1437,19 @@ memory-mutations.ts:546 (fileBacked raw read) or people/purge.ts:39 (label table
 - 10b B: proven at engine level only; MCP recall on Rust still stops at readPageTrustRows on journal head.
 
 ## Master and part 8 notes (-72 INFO, no action)
+
+- -75 MERGE NOTES:
+  - confirming-reads.ts holds the listWithdrawalChunks, deleteChunksForPages, hasLiveFileBackedPage and
+    listSimilarActiveFacts local-only reads and the appendFactForgetReason confirming read. When a master or trunk
+    merge brings owner-ipc/typed-member-classes.ts, move these entries there and drop them from confirming-reads.ts.
+  - Carry 5b5c5174be also edits confirming-reads.ts: hand-merge it in the merged-tree run and keep both sides.
+  - k1 dead imports: carry 5b5c5174be + journal auto-merge facts/withdrawal.ts; typecheck it in the merged-tree run.
+  - master's recordFactWithdrawal sets opts.commitMeta.found (master :119, :133, :137); the merge must keep it.
+  - master is 9646263d7e. #11493 (fd183a15de) rewrote the ambiguousFenceMatchesWithdrawal and withdrawalDates SQL
+    (about :205-250, carry's region; unpivoted fact_hash keys, `subject = ANY(ARRAY['*',$3])`). master and journal now
+    conflict in withdrawal.ts; at the merge the typed members must carry the #11493 SQL.
+  - Carry 5b5c5174be serves getChunkWindows excludePrivate.
+  - INIT reference for the merged-tree proof: `init --pglite --db-only`.
 
 - master is 9f0d0dcdc8. #11807 adds migration v351 (table conversation_publication_clock) and new raw SQL:
   facts/conversation-publication.ts raw baseline 15 -> 17; facts/forget.ts 2 -> 3 (executeRaw at :127, :199, :225).
