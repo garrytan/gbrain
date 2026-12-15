@@ -106,7 +106,12 @@ export async function withoutGuestSources<T>(engine: Pick<BrainEngine, 'listGues
   return items.filter(item => !guests.has(sourceOf(item)));
 }
 
-/** A SQL predicate keeping rows of `alias` (a pages alias or table name) outside guest sources; it errors (the read refuses) without the guest tables. */
+/**
+ * A SQL predicate keeping rows of `alias` (a pages alias or table name) outside guest sources; it errors (the read refuses) without the guest tables.
+ * NOT IN, not NOT EXISTS: Postgres plans NOT EXISTS as an anti join it estimates keeps about one row, so a keyset listing
+ * (`id > $n ORDER BY id LIMIT $m`) became a sequential scan and sort of every page per batch. NOT IN over the source ids
+ * is a hashed subplan filter that keeps the primary-key walk; sources.id and pages.source_id are never NULL, so the two agree.
+ */
 export function guestSourceExclusionSql(producer: GuestSkipProducer, alias: string): string {
-  return skips(producer) ? `NOT EXISTS (SELECT 1 FROM sources guest_src WHERE guest_src.id = ${alias}.source_id AND ${guestSourceSql('guest_src.config', 'guest_src.id')})` : 'TRUE';
+  return skips(producer) ? `${alias}.source_id NOT IN (SELECT guest_src.id FROM sources guest_src WHERE ${guestSourceSql('guest_src.config', 'guest_src.id')})` : 'TRUE';
 }
