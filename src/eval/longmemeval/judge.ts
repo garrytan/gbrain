@@ -285,6 +285,8 @@ export interface JudgeRowFields {
   /** First 200 chars of the completion. */
   judge_raw: string;
   judge_cost_usd: number | null;
+  judge_unknown_attempts?: number;
+  judge_unknown_hold_usd?: number;
   judge_attempts: number;
   judge_prompt_kind: JudgePromptKind;
   judge_prompt_version: string;
@@ -305,6 +307,8 @@ export interface JudgeErrorTelemetry {
   response_model: string | null;
   raw: string;
   cost_usd: number | null;
+  judge_unknown_attempts?: number;
+  judge_unknown_hold_usd?: number;
   attempts: number;
 }
 
@@ -337,6 +341,8 @@ export function errorJudgeFields(
     judge_model_snapshot: telemetry?.response_model ?? null,
     judge_raw: telemetry ? telemetry.raw.slice(0, JUDGE_RAW_MAX_CHARS) : '',
     judge_cost_usd: telemetry?.cost_usd ?? null,
+    ...(telemetry?.judge_unknown_attempts ? { judge_unknown_attempts: telemetry.judge_unknown_attempts } : {}),
+    ...(telemetry?.judge_unknown_hold_usd ? { judge_unknown_hold_usd: telemetry.judge_unknown_hold_usd } : {}),
     judge_attempts: telemetry?.attempts ?? 1,
     judge_prompt_kind: kind,
     judge_prompt_version: JUDGE_PROMPT_VERSION,
@@ -386,6 +392,7 @@ export async function judgeRow(
       prompt,
       estimatedInputTokens: promptTokens,
       maxTokens: JUDGE_MAX_TOKENS,
+      ...(ctx.ledger.maxUsd !== null ? { maxRetries: 0 } : {}),
       temperature: JUDGE_TEMPERATURE,
       parse: classifyJudgeResponse,
       retries: ctx.retries,
@@ -407,7 +414,7 @@ export async function judgeRow(
         const unknownFloor = s.unbilled ? 0
           : s.unknownHoldUsd > 0 ? Math.max(s.knownCostUsd === null ? (holdUsd ?? 0) : 0, s.unknownHoldUsd)
           : (s.knownCostUsd === null ? (holdUsd ?? 0) : 0);
-        ctx.ledger.settleAttempt(holdUsd ?? 0, s.knownCostUsd, unknownFloor);
+        ctx.ledger.settleAttempt(holdUsd ?? 0, s.knownCostUsd, unknownFloor, s.unknownAttempts);
       },
     });
   } finally {
@@ -417,13 +424,18 @@ export async function judgeRow(
     }
     if (settledAny || outcome) ctx.ledger.recordRow(outcome?.cost_usd ?? null);
   }
-  if (outcome.kind === 'error') return errorJudgeFields(ctx, kind, configHash, outcome, outcome);
+  const unknown = {
+    ...(outcome.unknown_attempts ? { judge_unknown_attempts: outcome.unknown_attempts } : {}),
+    ...(outcome.unknown_hold_usd ? { judge_unknown_hold_usd: outcome.unknown_hold_usd } : {}),
+  };
+  if (outcome.kind === 'error') return errorJudgeFields(ctx, kind, configHash, outcome, { ...outcome, ...unknown });
   return {
     judge_correct: outcome.verdict === 'correct',
     judge_model_snapshot: outcome.response_model,
     judge_raw: outcome.raw.slice(0, JUDGE_RAW_MAX_CHARS),
     judge_cost_usd: outcome.cost_usd,
     judge_attempts: outcome.attempts,
+    ...unknown,
     ...common,
   };
 }
