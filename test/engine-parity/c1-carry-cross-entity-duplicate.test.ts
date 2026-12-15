@@ -303,6 +303,72 @@ describe('C1 carry V1a: the remote lookup of stdio MCP remember hides what SQL h
   }
 });
 
+/** A unit vector in the first two axes of a 1536-wide embedding (the facts column width). */
+function plane(x: number, y: number): Float32Array {
+  const v = new Float32Array(1536);
+  const n = Math.hypot(x, y);
+  v[0] = x / n;
+  v[1] = y / n;
+  return v;
+}
+
+const MODEL = 'openai:text-embedding-3-small';
+
+describe('C1 carry V1b: the near-duplicate stage of the cross-entity lookup', () => {
+  // Fewer than 3 exact matches, so the lookup runs its semantic stage: it reads the saved row's stored embedding and
+  // ranks the other entities' facts by cosine distance (cross-entity-duplicate.ts, the semantic `try`). Both reads went
+  // through `executeRaw`, which a Rust brain refuses, and the stage's catch turned the refusal into "no near match".
+  parityTest('names a near-identical fact of another entity from the stored embeddings, with no refusal', {
+    methods: ['insertFact', 'expireFact', 'findCrossEntityExactCandidates'],
+  }, async (raw) => {
+    const refusals: string[] = [];
+    const engine = strict(raw, refusals);
+    const names = new Map<number, string>();
+    const save = async (label: string, fact: string, entity_slug: string | null, embedding: Float32Array | null,
+      extra: Record<string, unknown> = {}) => {
+      const id = (await engine.insertFact({ fact, entity_slug, source: 'mcp:remember', visibility: 'world', embedding,
+        embedding_model: embedding ? MODEL : null, ...extra } as never, { source_id: SRC })).id as number;
+      names.set(id, label);
+      return id;
+    };
+    const SAVED = 'Always respond with brief bullet summaries.';
+    await save('near', 'Always reply using short bullet summaries.', 'people/alice-example', plane(1, 0.12));
+    await save('near-2', 'Always answer in brief bullet summaries.', 'projects/gamma-example', plane(1, 0.35));
+    await save('negated', 'Never reply using short bullet summaries.', 'projects/beta-example', plane(1, 0.1));
+    await save('far', 'Keeps a paper notebook for meetings.', 'people/carol-example', plane(0, 1));
+    await save('other-model', 'Always reply in short bullet summaries.', 'people/dan-example', plane(1, 0.1),
+      { embedding_model: 'other:model' });
+    await save('no-embedding', 'Always reply with short bullet summaries.', 'people/erin-example', null);
+    await save('same-entity', 'Always reply using short bullet summaries!', 'projects/alpha-example', plane(1, 0.1));
+    await save('private', 'Always reply using brief bullet summaries.', 'people/gina-example', plane(1, 0.1), { visibility: 'private' });
+    await save('audit', 'Always reply using brief bullet points.', 'people/hal-example', plane(1, 0.1),
+      { source: 'cli:extract-conversation-facts:terminal:v2' });
+    const gone = await save('expired', 'Always reply using brief bullet lists.', 'people/ivy-example', plane(1, 0.1));
+    await engine.expireFact(gone);
+    await save('exact', SAVED, 'people/jo-example', plane(1, 0.1));
+    const saved = await save('saved', SAVED, 'projects/alpha-example', plane(1, 0.1));
+    const bare = await save('saved-bare', SAVED, 'projects/delta-example', null);
+    const lookup = (savedId: number, entitySlug: string) => findCrossEntityDuplicates(engine, {
+      sourceId: SRC, savedId, fact: SAVED, entitySlug, visibility: 'world', remote: false,
+    });
+    const label = (ms: Awaited<ReturnType<typeof findCrossEntityDuplicates>>) => ms.map(m => ({ ...m, id: names.get(m.id) ?? 'unknown' }));
+    const out = {
+      withEmbedding: label(await lookup(saved, 'projects/alpha-example')),
+      withoutEmbedding: label(await lookup(bare, 'projects/delta-example')),
+      refusals,
+    };
+    expect(out.refusals).toEqual([]);
+    // The saved row with an embedding: the two exact copies, then the near-identical ones nearest first. A negated
+    // claim, a far vector, another model, no vector, the same entity, a private, audit or expired row never match.
+    expect(out.withEmbedding.map(m => [m.id, m.match])).toEqual([
+      ['saved-bare', 'exact'], ['exact', 'exact'], ['near', 'near_duplicate'], ['near-2', 'near_duplicate'],
+    ]);
+    // A saved row with no stored embedding stops after the exact stage.
+    expect(out.withoutEmbedding.map(m => [m.id, m.match])).toEqual([['saved', 'exact'], ['exact', 'exact']]);
+    return out;
+  });
+});
+
 test('the Rust arm compares the served cases and refuses each named limit', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-cross-entity-duplicate.test.ts');
