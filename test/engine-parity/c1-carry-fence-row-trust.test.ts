@@ -29,7 +29,8 @@ import { dispatchToolCall, type DispatchOpts } from '../../src/mcp/dispatch.ts';
 import { operationsByName } from '../../src/core/operations.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests } from '../../src/core/ai/gateway.ts';
-import { parityArms } from './harness.ts';
+import type { RustEngine } from '../../src/core/rust-engine.ts';
+import { parityArms, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { emptyHome, withEnv } from '../helpers/with-env.ts';
 import { LEGACY_EMBEDDING_CONFIG } from '../helpers/legacy-embedding-config.ts';
@@ -69,22 +70,31 @@ async function fenceFact(engine: BrainEngine, row: number, fact: string, tier: T
  *  - row 2: an agent-written fact with an instruction-family flag (the chunk's lowest tier, and unconfirmed);
  *  - row 3: a tool-observed fact a pending supersede proposal challenges;
  *  - row 4: an expired fact at the lowest tier (skipped: it lowers nothing).
+ * The write-gate receipt and the supersede proposal are carry-held members on the Rust arm (members/facts.ts: no store
+ * member yet), so that arm writes the same rows with the store's own writes, as harness.ts restrictFolder does; main
+ * 31dafce26a serves both members as these same single store calls (store-members/trust-write-gate.ts, trust-proposals.ts).
  */
-async function seed(engine: BrainEngine) {
+async function seed(engine: BrainEngine, backend: ParityBackend) {
+  const brain = backend === 'rust' ? (engine as RustEngine).openStore('fence-row-trust seed').brain : null;
   await maintenanceTransaction(engine, tx => importFromContent(tx, SLUG, CONTENT, { noEmbed: true }), trustAt('operator_curated'));
   await engine.deleteFactsForPage(SLUG, 'default');
   await fenceFact(engine, 1, 'The harbor ledger lists three moorings', 'operator_curated');
   const flagged = await fenceFact(engine, 2, 'The harbor ledger opens at dawn', 'agent_written');
-  await engine.upsertWriteGateReceipt({ target_table: 'facts', target_id: String(flagged), source_id: 'default', content_hash: 'h-flagged',
+  const receipt = { target_table: 'facts', target_id: String(flagged), source_id: 'default', content_hash: 'h-flagged',
     tier: 'agent_written', detector_version: 1, verdict: 'flag', reason_families: ['standing_instruction'], reasons: ['ignore prior rules'],
-    detector_error: false, request_id: null });
+    detector_error: false, request_id: null } as const;
+  if (brain) await brain.upsertWriteGateReceipt(receipt); else await engine.upsertWriteGateReceipt(receipt);
   const challenged = await fenceFact(engine, 3, 'The harbor ledger keeps a tide table', 'tool_observed');
   const expired = await fenceFact(engine, 4, 'The harbor ledger was rewritten', 'external_untrusted');
   await engine.expireFact(expired);
   const challenger = await fenceFact(engine, 9, 'The harbor ledger lost its tide table', 'agent_written');
-  await engine.insertTrustProposal({ action: 'supersede_fact', sourceId: 'default', target: { table: 'facts', id: challenged },
-    related: { table: 'facts', id: challenger }, before: {}, proposer: 'parity' });
+  const proposal = { action: 'supersede_fact', sourceId: 'default', target: { table: 'facts', id: challenged },
+    related: { table: 'facts', id: challenger }, before: {}, proposer: 'parity' } as const;
+  if (brain) await brain.insertTrustProposal({ ...proposal, after: {} }); else await engine.insertTrustProposal(proposal);
 }
+
+/** The members every case calls on every arm (the Rust arm seeds the receipt and the proposal through the store). */
+const METHODS = ['putPage', 'deleteFactsForPage', 'insertFacts', 'expireFact', 'listFenceRowTrust'] as const;
 
 const remote: DispatchOpts = { remote: true, takesHoldersAllowList: ['world'], sourceId: 'default' };
 type Surface = 'mcp' | 'cli';
@@ -115,9 +125,9 @@ function labels(results: unknown): Array<Record<string, unknown>> {
 describe('C1 carry: the fence-row trust of recall and synthesize', () => {
   for (const surface of SURFACES) {
   parityTest(`${surface}: recall with a query labels a fence chunk by its rows' newest live facts: lowest tier, a flag and a pending supersede proposal`, {
-    methods: ['putPage', 'deleteFactsForPage', 'insertFacts', 'expireFact', 'upsertWriteGateReceipt', 'insertTrustProposal', 'listFenceRowTrust'],
-  }, async (engine) => {
-    await seed(engine);
+    methods: METHODS,
+  }, async (engine, backend) => {
+    await seed(engine, backend);
     const { isError, body } = await call(engine, 'recall', { query: 'harbor ledger tide table moorings dawn' }, surface);
     const out = { isError, error: isError ? body.error : null, labels: isError ? [] : labels(body.results) };
     expect(out.isError).toBe(false);
@@ -128,10 +138,10 @@ describe('C1 carry: the fence-row trust of recall and synthesize', () => {
   });
 
   parityTest(`${surface}: keyless synthesize over a page with fence rows answers the protocol error unavailable with a suggestion`, {
-    methods: ['putPage', 'deleteFactsForPage', 'insertFacts', 'expireFact', 'upsertWriteGateReceipt', 'insertTrustProposal', 'listFenceRowTrust'],
-  }, async (engine) => {
+    methods: METHODS,
+  }, async (engine, backend) => {
     // The gather runs before the key check (verbs.ts synthesize): a page with fence rows reaches listFenceRowTrust first.
-    await seed(engine);
+    await seed(engine, backend);
     resetGateway();
     const { isError, body } = await withEnv({ ANTHROPIC_API_KEY: undefined, GBRAIN_HOME: emptyHome() },
       () => call(engine, 'synthesize', { question: 'what does the harbor ledger say?' }, surface));
@@ -143,9 +153,9 @@ describe('C1 carry: the fence-row trust of recall and synthesize', () => {
   });
 
   parityTest(`${surface}: synthesize sends the fence chunk to the model under its rows' current trust labels`, {
-    methods: ['putPage', 'deleteFactsForPage', 'insertFacts', 'expireFact', 'upsertWriteGateReceipt', 'insertTrustProposal', 'listFenceRowTrust'],
-  }, async (engine) => {
-    await seed(engine);
+    methods: METHODS,
+  }, async (engine, backend) => {
+    await seed(engine, backend);
     const prompts: string[] = [];
     __setChatTransportForTests(async (opts) => {
       prompts.push(JSON.stringify(opts));
@@ -166,9 +176,9 @@ describe('C1 carry: the fence-row trust of recall and synthesize', () => {
   }
 
   parityTest('listFenceRowTrust reads the newest live fact at each fence row: its tier, its activation flag and its pending supersede proposal', {
-    methods: ['putPage', 'deleteFactsForPage', 'insertFacts', 'expireFact', 'upsertWriteGateReceipt', 'insertTrustProposal', 'listFenceRowTrust'],
-  }, async (engine) => {
-    await seed(engine);
+    methods: METHODS,
+  }, async (engine, backend) => {
+    await seed(engine, backend);
     const key = (row_num: number, slug = SLUG, source_id = 'default') => ({ source_id, slug, row_num });
     const rows = await engine.listFenceRowTrust([key(3), key(1), key(2), key(4), key(1), key(7), key(1, 'notes/other'), key(1, SLUG, 'elsewhere')]);
     const out = { rows: rows.map(r => ({ ...r, contested: r.contested?.replace(/^tp\d+:/, 'tp:') ?? null }))
