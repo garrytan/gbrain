@@ -25,6 +25,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { SearchOpts, SearchResult } from '../types.ts';
 import { normalizeAlias } from './alias-normalize.ts';
@@ -129,7 +130,9 @@ export async function resolveQueryEntities(engine: BrainEngine, query: string, s
   const [aliasHits, titleRows, caseRows] = await Promise.all([
     engine.resolveAliases(norms, scope).catch((err) => { rethrowCapabilityRefusal(err); return new Map<string, Array<{ slug: string; source_id: string }>>(); }),
     titleRead,
-    engine.resolveCaseSensitiveAliases(norms, sources).catch((err) => { rethrowCapabilityRefusal(err); return []; }),
+    !scope.beforeDate && lacksRawSql(engine)
+      ? Promise.resolve([])
+      : engine.resolveCaseSensitiveAliases(norms, sources).catch((err) => { rethrowCapabilityRefusal(err); return []; }),
   ]);
   const allRefs = scope.beforeDate
     ? [...titleRows.map(r => ({ slug: r.slug, source_id: r.source_id })), ...[...aliasHits.values()].flat()]
@@ -181,7 +184,9 @@ async function namesOf(engine: BrainEngine, pages: Array<{ slug: string; source_
     if (allowed) refs = refs.filter(r => allowed.has(`${r.source_id}\0${r.slug}`));
   }
   if (refs.length === 0) return [];
-  const rows = await engine.readPageAliasRows([...new Set(refs.map(r => r.source_id))], refs.map(r => r.slug)).catch((err) => { rethrowCapabilityRefusal(err); return []; });
+  const rows = !scope.beforeDate && lacksRawSql(engine)
+    ? []
+    : await engine.readPageAliasRows([...new Set(refs.map(r => r.source_id))], refs.map(r => r.slug)).catch((err) => { rethrowCapabilityRefusal(err); return []; });
   const names = new Map<string, { alias: string; page: string; origin: string; rank: number }>();
   const add = (alias: string, page: string, origin: string) => {
     const norm = normalizeAlias(alias);

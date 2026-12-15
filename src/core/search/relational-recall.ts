@@ -24,7 +24,9 @@
  * Tested in test/relational-recall.test.ts.
  */
 
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { capabilityMissing } from '../rust-engine/errors.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { SearchResult, PageType, RelationalFanoutRow, PageReadPolicy } from '../types.ts';
 import { createAuditWriter } from '../audit/audit-writer.ts';
@@ -412,6 +414,8 @@ export async function buildRelationalArm(
     return list;
   };
 
+  if (!opts.beforeDate && !opts.afterDate && lacksRawSql(engine)) return finish([]);
+
   if (opts.planner) {
     const planned = await planChain(engine, query, opts, meta);
     if (planned === 'unsupported') return finish([]);
@@ -421,6 +425,9 @@ export async function buildRelationalArm(
   const parsed = parseRelationalQuery(query, opts.vocab);
   if (!parsed) return finish([]);
   meta.kind = parsed.kind;
+  if ((opts.beforeDate || opts.afterDate) && lacksRawSql(engine)) {
+    throw capabilityMissing('raw_sql', 'buildRelationalArm');
+  }
 
   try {
     const sources = await scopeSources(engine, opts);
@@ -523,6 +530,9 @@ async function planChain(
     return 'unsupported';
   }
   const { plan } = result;
+  if ((opts.beforeDate || opts.afterDate) && lacksRawSql(engine)) {
+    throw capabilityMissing('raw_sql', 'buildRelationalArm');
+  }
   try {
     const sources = await scopeSources(engine, opts);
     const refs = await resolveSeedScoped(engine, sources, plan.anchor, opts);

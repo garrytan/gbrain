@@ -1157,6 +1157,64 @@ describe('date-bounds & Rust store-member temporal fail-closed contracts', () =>
       executeRaw: capErr,
     } as unknown as BrainEngine, false), { sourceId: 'default', ...cutoff }, false, ['playbook'])).rejects.toMatchObject({ code: 'engine_capability_missing' });
   });
+
+  test('Rust-shaped engine (lacks raw_sql): unfiltered calls preserve parity while cutoff-bearing calls fail closed', async () => {
+    const capErr = () => Promise.reject(capabilityMissing('raw_sql', 'test'));
+    const rustCaps = new Set(['pages', 'keyword_search', 'vector_search', 'links', 'graph', 'facts', 'salience']);
+    const rustEngine = {
+      capabilities: rustCaps,
+      listAllSources: async () => [{ id: 'default' }],
+      getConfig: async () => null,
+      getAllConfig: async () => ({}),
+      resolveAliases: async (_norms: string[], scope?: { beforeDate?: string }) => {
+        if (scope?.beforeDate) throw capabilityMissing('pages', 'resolveAliases (option beforeDate)');
+        return new Map([['zorbit', [{ slug: 'entities/zorbit', source_id: 'default' }]]]);
+      },
+      findPagesByTitles: async () => [],
+      getPage: async (slug: string, opts?: { beforeDate?: string }) => {
+        if (opts?.beforeDate) throw capabilityMissing('pages', 'getPage (option beforeDate)');
+        return slug === 'entities/zorbit' ? { id: 1, slug: 'entities/zorbit', title: 'Zorbit', type: 'company', source_id: 'default', compiled_truth: 'Zorbit', timeline: '', frontmatter: {} } : null;
+      },
+      resolveSlugWithAlias: async (slug: string) => slug,
+      readRetirementHop: async () => null,
+      findByTitleFuzzy: async () => null,
+      resolveCaseSensitiveAliases: capErr,
+      readPageAliasRows: capErr,
+      readPageTitle: capErr,
+      executeRaw: capErr,
+      relationalFanout: async (_slugs: string[], opts?: { beforeDate?: string }) => {
+        if (opts?.beforeDate) throw capabilityMissing('graph', 'relationalFanout (option beforeDate)');
+        return [];
+      },
+      slugsEndingIn: async (_sourceId: string, _word: string, policy?: { beforeDate?: string; excludePrivate?: boolean }) => {
+        if (policy?.beforeDate || policy?.excludePrivate) throw capabilityMissing('pages', 'slugsEndingIn (option policy)');
+        return ['companies/orbitco'];
+      },
+    } as unknown as BrainEngine;
+    const stubRow = {
+      page_id: 1, slug: 'notes/a', title: 'A', type: 'note', source_id: 'default',
+      chunk_text: 'x', chunk_source: 'compiled_truth', chunk_id: 1, chunk_index: 0, score: 1, stale: false,
+    } as import('../../src/core/types.ts').SearchResult;
+    const cutoff = { beforeDate: '2026-01-02T00:00:00.000Z', beforeDateInclusive: false };
+
+    // Unfiltered calls on Rust-shaped engine succeed without triggering raw_sql refusals.
+    const entities = await resolveQueryEntities(rustEngine, 'Zorbit', { sourceId: 'default', excludePrivate: true });
+    expect(entities.length).toBe(1);
+    const fanout = await withAliasFanOut(rustEngine, [stubRow], 'Zorbit', { sourceId: 'default', excludePrivate: true }, {}, () => []);
+    expect(fanout.results.length).toBe(1);
+    expect(await reconcileTypeFilter(searchCtx(rustEngine, false), { sourceId: 'default' }, true, ['playbook'])).toEqual({ types: ['playbook'] });
+    expect((await matchingSavedFacts(searchCtx(rustEngine, false), { sourceId: 'default' }, 'Zorbit headquarters Seattle')).facts).toEqual([]);
+    expect(await entitySavedFacts(rustEngine, entities[0]!, { remote: false, excludePrivate: true })).toEqual([]);
+    expect(await buildRelationalArm(rustEngine, 'who works at Zorbit', { sourceId: 'default', excludePrivate: true })).toEqual([]);
+
+    // Same calls WITH beforeDate cutoff fail closed with engine_capability_missing.
+    await expect(resolveQueryEntities(rustEngine, 'Zorbit', { sourceId: 'default', excludePrivate: true, ...cutoff })).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(withAliasFanOut(rustEngine, [stubRow], 'Zorbit', { sourceId: 'default', excludePrivate: true, ...cutoff }, cutoff, () => [])).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(reconcileTypeFilter(searchCtx(rustEngine, false), { sourceId: 'default', ...cutoff }, true, ['playbook'])).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(matchingSavedFacts(searchCtx(rustEngine, false), { sourceId: 'default', ...cutoff }, 'Zorbit headquarters Seattle')).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(entitySavedFacts(rustEngine, entities[0]!, { remote: false, excludePrivate: true, ...cutoff })).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(buildRelationalArm(rustEngine, 'who works at Zorbit', { sourceId: 'default', excludePrivate: true, ...cutoff })).rejects.toMatchObject({ code: 'engine_capability_missing' });
+  });
 });
 
 for (const kind of testBackends()) {

@@ -26,7 +26,7 @@ export async function applySlotEnds<T extends { id: number; source_id: string; e
   if (hasCutoff && (beforeUs === null || cutoffMs === undefined)) {
     throw new Error(`Invalid beforeDate cutoff "${opts.beforeDate}"`);
   }
-  if (lacksRawSql(engine)) return rows;
+  if (!hasCutoff && lacksRawSql(engine)) return rows;
   const key = (source: string, slug: string) => source + '\u0000' + slug;
   const keyed = new Map<string, { source_id: string; entity_slug: string }>();
   const dimsByKey = new Map<string, Set<string>>();

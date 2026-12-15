@@ -14,6 +14,7 @@ import type { KeywordArmConfidenceDecision } from '../arm-confidence.ts';
 import { type MetadataBoostGateDecision, decideMetadataBoosts, lexicalArmsVoted } from '../metadata-boost-gate.ts';
 import { cosineSimilarity, startCosineReScore } from '../cosine-rescore.ts';
 import { type PostFusionOpts, RRF_K, applySupersedeDownrank, resolveWalkDedupCap, rrfFusionWeighted, runPostFusionStages, stampContentFlags, stampUnverifiedExtractions, textVectorArmNonEmpty } from '../hybrid.ts';
+import { lacksRawSql } from '../../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 import { hasReadPolicy } from '../read-policy-sql.ts';
 import { type RelationalEvidenceSlotDecision, ensureRelationalEvidenceSlot } from '../relational-recall.ts';
@@ -290,6 +291,9 @@ export async function expandStructuralNeighbors(req: HybridRequest, fused: Searc
       beforeDate: req.searchOpts.beforeDate,
       beforeDateInclusive: req.searchOpts.beforeDateInclusive,
     };
+    if (!twoPassPolicy.beforeDate && !twoPassPolicy.afterDate && lacksRawSql(engine)) {
+      return { fused, dedupOpts };
+    }
     try {
       const expanded = await expandAnchors(engine, anchorSet, {
         walkDepth,

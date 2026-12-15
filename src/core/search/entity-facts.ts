@@ -28,6 +28,7 @@ import type { FactAttribution } from '../engine.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { applySlotEnds } from './slot-ends.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { matchesNegativeFilter, type ParsedQueryOperators } from './query-operators.ts';
 
@@ -88,6 +89,7 @@ async function newestFacts(engine: BrainEngine, sourceId: string, slugs: string[
 
 /** The named entity's newest facts, then those of entities its facts name, with the collapse columns. Fail-soft: errors return []. */
 export async function entitySavedFacts(engine: BrainEngine, entity: ResolvedEntity, opts: { remote: boolean; excludePrivate: boolean; minTrust?: TrustTier; operators?: ParsedQueryOperators; beforeDate?: string; beforeDateInclusive?: boolean }): Promise<Array<EntityFact & CollapseColumns>> {
+  if (!opts.beforeDate && lacksRawSql(engine)) return [];
   try {
     const sourceId = entity.pages[0]!.source_id;
     const slugOpts = { excludePrivate: opts.excludePrivate, ...(opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : {}) };

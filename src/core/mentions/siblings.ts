@@ -18,6 +18,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
 import { pageSatisfiesDateBoundsExact } from '../search/date-bounds.ts';
@@ -67,6 +68,7 @@ export interface IdentitySiblings {
  */
 export async function readIdentitySiblings(engine: BrainEngine, sourceId: string, page: { slug: string; title: string | null },
   opts: { excludePrivate: boolean; excludeQuarantined?: boolean; policy?: MentionPolicy; pack?: PackTypes | null; beforeDate?: string; beforeDateInclusive?: boolean }): Promise<IdentitySiblings> {
+  if (!opts.beforeDate && lacksRawSql(engine)) return { pages: [], capped: false };
   const subject = normalizeAlias(titleName(page.title ?? ''));
   if (!subject) return { pages: [], capped: false, verdict: 'subject_mismatch' };
   try {
@@ -143,11 +145,13 @@ export async function factEntitySlugs(engine: BrainEngine, sourceId: string, slu
   const cutoffSql = opts.beforeDate
     ? (pageParams.push(opts.beforeDate), ` AND COALESCE(effective_date, updated_at, created_at) ${opts.beforeDateInclusive ? '<=' : '<'} $${pageParams.length}::text::timestamptz`)
     : '';
-  const [page] = await engine.executeRaw<{ title: string | null }>(
-    `SELECT title FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL${cutoffSql}`, pageParams).catch((err) => { // silent-read-ok: fallback to slug-only facts if title probe fails
-    rethrowCapabilityRefusal(err);
-    return [] as Array<{ title: string | null }>;
-  });
+  const [page] = !opts.beforeDate && lacksRawSql(engine)
+    ? []
+    : await engine.executeRaw<{ title: string | null }>(
+      `SELECT title FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL${cutoffSql}`, pageParams).catch((err) => { // silent-read-ok: fallback to slug-only facts if title probe fails
+      rethrowCapabilityRefusal(err);
+      return [] as Array<{ title: string | null }>;
+    });
   const cutoff = opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : undefined;
   const folded = await unheldFoldedSlug(engine, sourceId, slug, cutoff);
   if (!page) return folded ? [slug, folded] : [slug];
@@ -188,6 +192,7 @@ async function unclaimedBasename(engine: BrainEngine, sourceId: string, slug: st
   if (!basename) return null;
   const { NAME_KEY_PAGE_DIRS } = await import('../entities/basename-dirs.ts');
   if (!(NAME_KEY_PAGE_DIRS as readonly string[]).includes(dir)) return null;
+  if (!cutoff?.beforeDate && lacksRawSql(engine)) return null;
   const claimants = [basename, ...NAME_KEY_PAGE_DIRS.map(d => `${d}/${basename}`)].filter(s => s !== slug);
   const params: unknown[] = [sourceId, claimants];
   const cutoffSql = cutoff?.beforeDate

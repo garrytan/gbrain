@@ -17,6 +17,7 @@
  * each missing type, where the custom plan reads the type index. `OFFSET 0`
  * keeps each probe evaluated once.
  */
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { expandEngineTypeFilters } from '../schema-pack/query-types.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
@@ -28,6 +29,7 @@ type SourceScope = { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTi
 export async function reconcileTypeFilter(ctx: OperationContext, scope: SourceScope, excludePrivate: boolean,
   types: string[] | undefined): Promise<{ types: string[] | undefined; notice?: string }> {
   if (!types || scope.sourceIds?.length === 0) return { types };
+  if (!scope.beforeDate && lacksRawSql(ctx.engine)) return { types };
   // A schema-pack lookup failure propagates: typed reads fail closed rather than fall back to literal types.
   const expanded = await Promise.all(types.map(async type => (await expandEngineTypeFilters(ctx.engine, { types: [type], ...scope })).types ?? [type]));
   const params: unknown[] = [];
