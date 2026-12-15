@@ -881,14 +881,14 @@ readTokenLifetimeClampedClients	client_lifetime_direct	yes	1	no	yes	yes	refuses:
 setOauthClientTokenTtl	client_lifetime_direct	yes	2	no	yes	yes	serves
 oauthClientLive	client_lifetime_direct	yes	2	no	yes	yes	serves
 replaceAccessInvalidCoverage	access_policy_mutations_direct	yes	2	no	yes	yes	serves
-finishAccessRestamp	access_policy_mutations_direct	yes	10	no	yes	yes	serves
+finishAccessRestamp	access_policy_mutations_direct	yes	12	no	yes	yes	serves
 restampAccessWindow	access_policy_mutations_direct	yes	1	no	yes	yes	serves
-applyAccessRuleChanges	access_policy_mutations_direct	yes	15	no	yes	yes	serves
+applyAccessRuleChanges	access_policy_mutations_direct	yes	17	no	yes	yes	serves
 approveAccessPolicyRevision	access_policy_revisions_direct	yes	1	no	yes	yes	serves
 markAccessRevisionsApplied	access_policy_revisions_direct	yes	1	no	yes	yes	serves
 insertAccessPolicyRevision	access_policy_revisions_direct	yes	2	no	yes	yes	serves
 lockAccessPolicy	access_policy_state_direct	yes	1	no	yes	yes	serves
-ensureAccessPolicyState	access_policy_state_direct	yes	15	no	yes	yes	serves
+ensureAccessPolicyState	access_policy_state_direct	yes	17	no	yes	yes	serves
 writeAccessStoreConfig	access_policy_state_direct	yes	4	no	yes	yes	serves
 readAccessPolicyMarks	access_policy_reads_direct	yes	1	no	yes	yes	serves
 hasAccessPolicyState	access_policy_reads_direct	yes	2	no	yes	yes	serves
@@ -1480,7 +1480,7 @@ readValidTimeAdvisoryRow	pages	yes	3	no	yes	yes	serves
 readPageSnapshot	pages	yes	44	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	610	yes	yes	yes	serves
+putPage	pages	yes	612	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	26	yes	yes	yes	serves
@@ -1727,8 +1727,8 @@ putContradictionCacheEntry	contradictions	yes	1	no	yes	yes	serves
 sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	yes	1	no	yes	yes	serves
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
-insertFact	facts	yes	83	yes	yes	yes	serves
-insertFacts	facts	yes	106	no	yes	yes	serves
+insertFact	facts	yes	86	yes	yes	yes	serves
+insertFacts	facts	yes	108	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
 expireFact	facts	yes	33	no	yes	yes	serves
 listFactsByEntity	facts	yes	37	yes	yes	yes	serves
@@ -1805,7 +1805,7 @@ countEmbedPendingProjections	embed_stale_reads	yes	2	no	yes	yes	serves
 listEmbedPendingProjections	embed_stale_reads	yes	1	no	yes	yes	serves
 listEmbedProjectionRepairPages	embed_stale_reads	yes	1	no	yes	yes	serves
 readPageIsSegmented	embed_stale_reads	yes	1	no	yes	yes	serves
-findCrossEntityExactCandidates	cross_entity_duplicate	yes	2	no	yes	yes	serves
+findCrossEntityExactCandidates	cross_entity_duplicate	yes	5	no	yes	yes	serves
 ownsSchemaTables	import_guards	no	0	no	-	-	-
 readManagedModeRows	import_guards	yes	2	no	yes	yes	serves
 getSourceStrictness	import_guards	yes	1	no	yes	yes	serves

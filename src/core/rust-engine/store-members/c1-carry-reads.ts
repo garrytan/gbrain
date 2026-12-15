@@ -19,7 +19,8 @@ import { TrustFloorError } from '../../engine-errors.ts';
 import { normalizeSlugPrefix } from '../../ops/context.ts';
 import { isTrustTier } from '../../trust/tier.ts';
 import { withDates } from '../store-codec.ts';
-import { refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
+import { privateFactFilterForReader, privateProvenanceFilterFragment, remoteProvenanceFloorSql } from '../../search/private-visibility.ts';
+import { refuseUnmodelledLineage, storePagePolicy, storePrivacyPolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 import { heldCaller } from './c1-carry-common.ts';
 
@@ -103,20 +104,39 @@ export const listHeldFenceCells: StoreMember<[keys: readonly HeldFenceCellKey[]]
 /**
  * The exact candidates of `remember`'s cross-entity duplicate notice (engine-sql/cross-entity-duplicate.ts), from the
  * store's facts (rust/crates/gbrain-store/src/facts/cross_entity.rs `list_cross_entity_exact_candidates`), newest id
- * first, at most 50. The store serves a local caller's shapes: world or private visibility, a member page, slug
- * prefixes and the read eligibility. A remote caller's shape (member admission, private-entity filter, remote floor)
- * refuses here by name: no C1 path reaches it (owner-ipc/client.ts refuses a remote write before it is sent).
+ * first, at most 50. The store serves a local caller's shapes (world or private visibility, a member page, slug
+ * prefixes, the read eligibility) and a remote caller with no member page (stdio MCP `remember`): buildVisibilityClause's
+ * remote arm is world facts only under privateFactFilterForReader (`excludePrivate`, the caller's fact policy, as
+ * matchSavedFacts judges it). Its remote provenance floor adds no row: for a caller the store models, the reader
+ * filter is `(<the floor's provenance part> AND <entity part><the floor's labelled-only part>)`, which
+ * floorImpliedByReader checks on the rendered text first. A remote member-page save (member admission and the
+ * private-entity filter), a floor the reader filter does not imply (the brain owner's read) and a caller policy the
+ * store does not model (storePrivacyPolicy) refuse by name.
  */
 export const findCrossEntityExactCandidates: StoreMember<[q: CrossEntityExactQuery], CrossEntityCandidateRow[]> = async (brain, q) => {
-  if (q.remote) refuseMember('findCrossEntityExactCandidates', 'a remote caller');
+  const member = 'findCrossEntityExactCandidates';
+  if (q.remote && q.memberPageSlug) refuseMember(member, 'a remote member-page save (member admission, private-entity filter)');
   const floor = q.eligibility?.floor;
   if (floor && !isTrustTier(floor)) throw new TrustFloorError(floor);
   const prefixes = q.slugPrefixes ? q.slugPrefixes.map(normalizeSlugPrefix).filter(p => p !== '') : null;
+  if (q.remote && q.excludePrivate && !floorImpliedByReader()) refuseMember(member, 'a remote provenance floor the caller\'s fact policy does not imply');
+  const excludePrivate = q.remote ? await storePrivacyPolicy(brain, member, true, () => privateFactFilterForReader('facts'), { callerReaders: true }) : undefined;
+  if (excludePrivate) await refuseUnmodelledLineage(brain, member, excludePrivate);
   const rows: Array<CrossEntityCandidateRow & { id: number; valid_until: string | null }> = await storeCall(
-    { member: 'findCrossEntityExactCandidates' }, () => brain.listCrossEntityExactCandidates({
-      sourceId: q.sourceId, savedId: q.savedId, entitySlug: q.entitySlug, fact: q.fact, visibility: q.visibility,
+    { member }, () => brain.listCrossEntityExactCandidates({
+      sourceId: q.sourceId, savedId: q.savedId, entitySlug: q.entitySlug, fact: q.fact,
+      visibility: q.remote ? 'world' : q.visibility,
       memberPageSlug: q.memberPageSlug || null, slugPrefixes: prefixes, minTrust: floor ?? null,
-      suppressFlagged: q.eligibility?.suppressFlagged === true,
+      suppressFlagged: q.eligibility?.suppressFlagged === true, ...(excludePrivate ? { excludePrivate } : {}),
     }));
   return rows.map(r => ({ ...r, id: Number(r.id), valid_until: r.valid_until === null ? null : new Date(r.valid_until) }));
 };
+
+/** Whether the caller's reader filter conjoins both parts of remoteProvenanceFloorSql, so the floor hides no further row. */
+function floorImpliedByReader(): boolean {
+  const reader = privateFactFilterForReader('facts');
+  const plain = privateProvenanceFilterFragment('facts');
+  const floorSql = remoteProvenanceFloorSql('facts');
+  const labelled = floorSql === plain ? '' : floorSql.slice(plain.length + 1, -1);
+  return (floorSql === plain || floorSql === `(${plain}${labelled})`) && reader.startsWith(`(${plain} AND `) && reader.endsWith(`${labelled})`);
+}
