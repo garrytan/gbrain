@@ -189,6 +189,7 @@ beforeEach(() => { installOfflineGateway(); });
 afterEach(() => {
   gw.__setChatTransportForTests(null);
   gw.__setGenerateTextTransportForTests(null);
+  gw.resetGateway();
   globalThis.fetch = ORIG_FETCH;
 });
 
