@@ -88,15 +88,20 @@ const PART7B_CARRIED_ALLOWED = [
 // each is served on all three engines and checked by test/engine-parity/session-state.test.ts, session-state-cap.test.ts
 // and c1-session-state.test.ts. The backup maturity read (readBrainMaturity) ran through executeRaw in
 // backup/coverage.ts; it is served on all three engines and checked by test/engine-parity/c1-brain-maturity.test.ts.
+// A fact withdrawal's chunk scan (listWithdrawalChunks) and chunk delete (deleteChunksForPages) ran through executeRaw in
+// facts/withdrawal-discovery.ts and facts/withdrawal.ts; each is served on all three engines and checked by
+// test/engine-parity/c1-withdrawal-discovery.test.ts and c1-withdrawal-pages.test.ts.
 const C1_JOURNAL_ALLOWED = [
   'ageOutSessionState',
   'capSessionStatePerClient',
   'claimNotifierLease',
+  'deleteChunksForPages',
   'hasRearmableTargets',
   'listActiveWorktreeRefreshRows',
   'listBlockingEffectRows',
   'listNotifierHostSourceRows',
   'listOnboardingSources',
+  'listWithdrawalChunks',
   'listWriterVersions',
   'readBrainMaturity',
   'readCheckpointManifestRow',

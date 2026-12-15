@@ -337,7 +337,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'listAccessPolicySourceIds', 'listExportPageKeys', 'listExportWithdrawals', 'listForcedCutSeqs', 'normalizeFenceLines',
   'readBodyManifestMeta', 'readBodyManifestOutline', 'readBodyManifestRows', 'readExportPageRows', 'readExportWithdrawalLedgerBytes',
   'readSegmentedPageHead', 'readSegmentedVersionBodyBytes', 'listPageTypesByIds', 'listVersionReasonWriters', 'listVersionTrustTiers',
-  'readWithdrawalDiscovery', 'listCoveredSources', 'countSearchVectorRows',
+  'readWithdrawalDiscovery', 'listWithdrawalChunks', 'listCoveredSources', 'countSearchVectorRows',
   'readQueueHealthSignals', 'listPrivateQueueHealth', 'listQueueWedgeCounts', 'listStuckActiveJobsByName', 'listWaitingByQueue',
   'readOldestWaitingAge', 'readQueueDivergence', 'readWedgeSignals',
   // The core-edit notice read (engine-sql/trust-tier-reads.ts): a SELECT only, closed to remote callers like the other trust-tier reads.
@@ -833,7 +833,7 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   pruneFrontmatterTags: 'getTags for that slug', addPageTagsById: 'getTags for that page', addTag: 'getTags for that slug',
   removeTag: 'getTags for that slug', deleteChunksExcept: chunks, setChunkerVersion: chunks,
   writeTextProjectionSeal: 'getPageSealState for that page', moveChunkIndexes: chunks, upsertChunks: chunks,
-  sealChunks: chunks, deleteChunks: chunks, setPageEmbeddingSignature: page,
+  sealChunks: chunks, deleteChunks: chunks, deleteChunksForPages: chunks, setPageEmbeddingSignature: page,
   invalidateStaleSignatureEmbeddings: 'countStaleChunks for that source', invalidateContentDriftEmbeddings: 'countStaleChunks for that source',
   addLink: links, addLinksBatch: links, replaceDerivedLinks: 'getLinks for the origin page',
   replaceDerivedLinksBatch: 'getLinks for each origin page', replaceWantedLinkRows: 'getLinks for the origin page',
