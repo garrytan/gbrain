@@ -229,20 +229,21 @@ export async function exhaustedHold(db: BrainEngine, request: PublishRequest<unk
 
 /** Reads the input, the items and the valve and plans the result (plan.ts); under the key lock for a publication, unlocked for a managed preview. */
 export async function planPublication<C>(db: BrainEngine, adapter: GenerationAdapter<C>, request: PublishRequest<C>, config: GenerationsConfig,
-  live: LiveGeneration | null, extraKeys: readonly string[] = []): Promise<{ input: InputState | null; rows: Map<string, ItemRow>; plan: Plan }> {
+  live: LiveGeneration | null, extraKeys: readonly string[] = []): Promise<{ input: InputState | null; rows: Map<string, ItemRow>; plan: Plan; proposal: readonly ProposedItem[] }> {
   const { key } = request;
   const itemKeys = [...new Set([...request.items.map(item => item.key), ...(request.approved?.retire ?? []), ...(live?.items.keys() ?? []), ...extraKeys])];
   const named = new Set([...request.items.map(item => item.key), ...(request.approved?.retire ?? [])]);
   const input = await adapter.readInput(db, key, request.context);
+  const proposal = adapter.prepareItems ? await adapter.prepareItems(db, key, request.items, request.context) : request.items;
   const rows = await adapter.readItems(db, key, itemKeys, request.context);
   const unrecorded = [...rows.values()].filter(row => row.owned && row.live && !live?.items.has(row.key) && !named.has(row.key));
   const evidence = unrecorded.length ? await adapter.legacyEvidence(db, key, unrecorded) : new Set<string>();
   const valve = await readValve(db, key, request.runId);
   const proven = request.proof?.kind === 'originIneligible' ? await adapter.proofHolds?.(db, key, request.proof) === true
     : request.proof ? proofHolds(request.proof, input, live?.inputPin) : false;
-  const plan = planGeneration({ live, rows, proposal: request.items, input, config, modelProduced: adapter.modelProduced, inPlace: adapter.publishesInPlace, strictOrder: adapter.strictOrder, additive: request.partial === true,
+  const plan = planGeneration({ live, rows, proposal, input, config, modelProduced: adapter.modelProduced, inPlace: adapter.publishesInPlace, strictOrder: adapter.strictOrder, additive: request.partial === true,
     proofHolds: proven, evidence, valve, release: request.release?.reason, approvedRetire: request.approved?.retire, approvedExpect: request.approved?.expect });
-  return { input, rows, plan };
+  return { input, rows, plan, proposal };
 }
 
 /** The ledger rows of a publish plan; `pending` marks the items a managed member request still overwrites or retires. */
@@ -261,26 +262,46 @@ export function ledgerItems(plan: Extract<Plan, { kind: 'publish' }>, rows: Read
   ];
 }
 
+async function readLiveReplay(tx: BrainEngine, operationId: string): Promise<PublishOutcome | null> {
+  const [replay] = await tx.executeRaw<{ generation: number }>(`SELECT generation FROM derived_generations WHERE operation_id=$1 AND state = 'live'`, [operationId]);
+  return replay ? { state: 'unchanged', generation: Number(replay.generation), retired: [], protected: [] } : null;
+}
+
 export async function publishGeneration<C>(engine: BrainEngine, adapter: GenerationAdapter<C>, request: PublishRequest<C>): Promise<PublishOutcome> {
   const { key } = request;
   const config = await readGenerationsConfig(engine);
-  const setHash = requestSetHash(request);
-  const operationId = publishOperationId(request as PublishRequest<unknown>, setHash);
+  const initialSetHash = requestSetHash(request);
+  const initialOpId = publishOperationId(request as PublishRequest<unknown>, initialSetHash);
+  let activeRequest: PublishRequest<unknown> = request as PublishRequest<unknown>;
+  let activeSetHash = initialSetHash;
+  let activeOpId = initialOpId;
   const itemKeys = [...request.items.map(item => item.key), ...(request.approved?.retire ?? [])];
-  const stopped = await exhaustedHold(engine, request as PublishRequest<unknown>, config, setHash);
+  const stopped = await exhaustedHold(engine, activeRequest, config, activeSetHash);
   if (stopped) return stopped;
   try {
     const outcome = await maintenanceTransaction(engine, async tx => {
       await lockGeneration(tx, adapter as GenerationAdapter<unknown>, key, itemKeys);
-      const [replay] = await tx.executeRaw<{ generation: number }>(`SELECT generation FROM derived_generations WHERE operation_id=$1 AND state = 'live'`, [operationId]);
-      if (replay) return { state: 'unchanged', generation: Number(replay.generation), retired: [], protected: [] } satisfies PublishOutcome;
+      const replay = await readLiveReplay(tx, initialOpId);
+      if (replay) return replay;
       const live = await readLiveGeneration(tx, key);
       if (request.expectedGeneration !== undefined && (live?.generation ?? 0) !== request.expectedGeneration) {
         throw generationFenced('stale_generation', key, `the live generation is ${live?.generation ?? 0}, the producer planned against ${request.expectedGeneration}`);
       }
-      const { input, rows, plan } = await planPublication(tx, adapter, request, config, live);
+      const { input, rows, plan, proposal } = await planPublication(tx, adapter, request, config, live);
+      const effectiveRequest = proposal === request.items ? request : { ...request, items: proposal };
+      const effectiveSetHash = proposal === request.items ? initialSetHash : requestSetHash(effectiveRequest);
+      const effectiveOpId = proposal === request.items ? initialOpId : publishOperationId(effectiveRequest as PublishRequest<unknown>, effectiveSetHash);
+      activeRequest = effectiveRequest as PublishRequest<unknown>;
+      activeSetHash = effectiveSetHash;
+      activeOpId = effectiveOpId;
+      if (effectiveOpId !== initialOpId) {
+        const preparedReplay = await readLiveReplay(tx, effectiveOpId);
+        if (preparedReplay) return preparedReplay;
+        const preparedStopped = await exhaustedHold(tx, activeRequest, config, effectiveSetHash);
+        if (preparedStopped) return preparedStopped;
+      }
       if (request.input && input?.pin !== request.input.pin) throw generationFenced('pin_moved', key, 'its input changed after the producer read it');
-      if (plan.kind === 'held') return recordHeld(tx, key, config, request, setHash, plan.reason, plan.context);
+      if (plan.kind === 'held') return recordHeld(tx, key, config, effectiveRequest, effectiveSetHash, plan.reason, plan.context);
       if (plan.kind === 'unchanged') {
         if (!request.partial) await adapter.completeItems?.(tx, key, itemKeys, request.context);
         return { state: 'unchanged', generation: live?.generation ?? null, retired: [], protected: plan.protectedKeys } satisfies PublishOutcome;
@@ -293,7 +314,7 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
       await adapter.retireItems(tx, key, plan.retires, request.approved?.retiredBy ?? adapter.retiredBy);
       if (plan.retires.length) await request.onRetired?.(tx, plan.retires);
       await faultPoint('generation:retired', { sourceId: key.sourceId, operation: key.kind });
-      const activated = await activateGeneration(tx, key, live, { operationId, runId: request.runId, input, setHash, locator: request.locator,
+      const activated = await activateGeneration(tx, key, live, { operationId: effectiveOpId, runId: request.runId, input, setHash: effectiveSetHash, locator: request.locator,
         completeness: { complete: !request.partial, proof: request.proof?.kind ?? null, released: request.release?.reason ?? null,
           ...(request.approved ? { approved: request.approved.retiredBy } : {}), ...request.note } }, ledgerItems(plan, rows, live));
       if (plan.retires.length) await bumpValve(tx, key, request.runId, plan.retires.length);
@@ -304,11 +325,11 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
     return outcome;
   } catch (error) {
     const mode = await managedPersistenceEnabled(engine).then(managed => managed ? 'managed' : 'unmanaged', () => 'unknown');
-    logFailure(key, operationId, 'publish', mode, error);
+    logFailure(key, activeOpId, 'publish', mode, error);
     const code = failureCode(error);
     if (code !== 'generation_fenced') {
-      await recordAttempt(engine, key, config, request as PublishRequest<unknown>, setHash, code)
-        .catch(counted => logFailure(key, operationId, 'attempt count', mode, counted));
+      await recordAttempt(engine, key, config, activeRequest, activeSetHash, code)
+        .catch(counted => logFailure(key, activeOpId, 'attempt count', mode, counted));
     }
     throw error;
   }

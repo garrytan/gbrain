@@ -32,6 +32,7 @@ import { assertMemberPending, GENERATION_ACTIVATE_SLUG, listPendingMembers, memb
   recordActivation, settleMember, type ActivationIntent } from '../generations/managed.ts';
 import { lockGeneration } from '../generations/publish.ts';
 import { PageSourceMissingError } from '../page-state/guards.ts';
+import { isExtractorOwnedAtom, isPreservableExistingAtom, isUserDeletedTombstone, preserveAtomMarkdownMetadata } from './atom-preservation.ts';
 
 export interface AtomOrigin {
   kind: 'page' | 'transcript';
@@ -361,19 +362,33 @@ export type ManagedAtomPublication =
  */
 export async function publishManagedAtomGeneration(engine: BrainEngine, session: ManagedAtomSession, origin: AtomOrigin,
   atoms: Array<{ slug: string; content: string; links: LinkBatchInput[] }>, generation: ManagedAtomGeneration): Promise<ManagedAtomPublication> {
+  const preparedAtoms: Array<{ slug: string; content: string; links: LinkBatchInput[] }> = [];
+  for (const atom of atoms) {
+    const snapshot = await engine.readPageSnapshot(atom.slug, { sourceId: session.sourceId, includeDeleted: true });
+    if (snapshot && (isUserDeletedTombstone(snapshot.page) || snapshot.page.type !== 'atom' ||
+      !isExtractorOwnedAtom(atom.slug, snapshot.page.frontmatter) ||
+      (origin.kind === 'page' ? snapshot.page.frontmatter.source_slug !== origin.locator : snapshot.page.frontmatter.source_path !== origin.locator))) {
+      throw opError('page_identity_changed', 'The atom target belongs to another origin or was removed.',
+        `Atom slug ${atom.slug} in source ${session.sourceId} is held by a page this extraction does not own (another origin, a non-atom page, a non-extractor atom or a deleted page); nothing was admitted. Read that page; whether to move or remove it is the user's decision.`,
+        { fix: pageFix(session.sourceId, atom.slug) });
+    }
+    preparedAtoms.push(isPreservableExistingAtom(snapshot)
+      ? { ...atom, content: preserveAtomMarkdownMetadata(atom.content, snapshot!.page.frontmatter) }
+      : atom);
+  }
   const context: AtomGenerationContext = { ...generation.context, ...(origin.kind === 'transcript' ? { locator: origin.locator, verifyFile: true } : {}) };
   const claim = atomClaim(session, origin);
-  const plan = await planManagedGeneration(engine, atomGenerationAdapter, { key: generation.key, items: atoms.map(atom => markdownItem(atom.slug, atom.content)),
+  const plan = await planManagedGeneration(engine, atomGenerationAdapter, { key: generation.key, items: preparedAtoms.map(atom => markdownItem(atom.slug, atom.content)),
     input: generation.approved ? undefined : originInput(origin, generation.content), partial: Boolean(origin.partialInputChars), context, runId: generation.runId,
     approved: generation.approved, release: generation.release, expectedGeneration: generation.expectedGeneration }, { retiredBy: ATOM_RETIRED_BY_REEXTRACT, scope: generation.approved ? null : claim.runKey, locator: generation.locator ?? (origin.kind === 'transcript' ? origin.locator : null) });
   if (plan.kind === 'held') return { state: 'held', reason: plan.outcome.reason, holdId: plan.outcome.holdId, receipts: [] };
-  if (plan.kind === 'unchanged') return { state: 'unchanged', receipts: generation.approved ? [] : await publishManagedAtoms(engine, session, origin, [], undefined, undefined, undefined, atoms.length > 0 ? generation.key : undefined) };
+  if (plan.kind === 'unchanged') return { state: 'unchanged', receipts: generation.approved ? [] : await publishManagedAtoms(engine, session, origin, [], undefined, undefined, undefined, preparedAtoms.length > 0 ? generation.key : undefined) };
   // #9079: a release is its own run; under the drain's key its completion collides with the drain's for this input.
   const runKey = generation.approved ? digest(['managed-atoms-approved', plan.intent.activationId])
     : generation.release ? digest(['managed-atoms-release', plan.intent.activationId]) : claim.runKey;
   const advance = !generation.approved && claim.checkpointKey ? { checkpointKey: claim.checkpointKey, expectedCheckpoint: claim.expectedCheckpoint ?? null } : {};
   const { activationId } = plan.intent;
-  const bySlug = new Map(atoms.map(atom => [atom.slug, atom]));
+  const bySlug = new Map(preparedAtoms.map(atom => [atom.slug, atom]));
   type Admission = { slug: string; pageId: number | null; requestId: string; intent: Record<string, unknown>; child: boolean };
   const inputs: Admission[] = [];
   const later: Admission[] = [];
@@ -393,14 +408,15 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
       continue;
     }
     const atom = bySlug.get(member.slug)!;
-    if (snapshot && ((snapshot.page.deleted_at && !snapshot.page.frontmatter.retired_by) || snapshot.page.type !== 'atom' ||
+    if (snapshot && (isUserDeletedTombstone(snapshot.page) || snapshot.page.type !== 'atom' ||
+      !isExtractorOwnedAtom(member.slug, snapshot.page.frontmatter) ||
       (origin.kind === 'page' ? snapshot.page.frontmatter.source_slug !== origin.locator : snapshot.page.frontmatter.source_path !== origin.locator))) {
       throw opError('page_identity_changed', 'The atom target belongs to another origin or was removed.',
-        `Atom slug ${member.slug} in source ${session.sourceId} is held by a page this extraction does not own (another origin, a non-atom page or a deleted page); nothing was admitted. Read that page; whether to move or remove it is the user's decision.`,
+        `Atom slug ${member.slug} in source ${session.sourceId} is held by a page this extraction does not own (another origin, a non-atom page, a non-extractor atom or a deleted page); nothing was admitted. Read that page; whether to move or remove it is the user's decision.`,
         { fix: pageFix(session.sourceId, member.slug) });
     }
     const entry: Admission = { slug: member.slug, pageId: snapshot?.page.id ?? null, requestId, child: true, intent: { kind: 'managed_atom_page', ...shared, phase: member.action,
-      ...(snapshot ? { expected_revision: snapshot.revision } : {}), content: atom.content, links: atom.links } };
+      ...(snapshot ? { expected_revision: snapshot.revision } : {}), content: member.item?.content ?? atom.content, links: atom.links } };
     (member.action === 'create' ? inputs : later).push(entry);
   }
   const activation: ActivationIntent = { ...plan.intent, runKey };
@@ -665,10 +681,11 @@ export async function publishManagedAtoms(engine: BrainEngine, session: ManagedA
   for (const atom of atoms) {
     await authorizeWrite(engine, session.authority, 'put_page', atom.slug);
     const snapshot = await engine.readPageSnapshot(atom.slug, { sourceId: session.sourceId, includeDeleted: true });
-    if (snapshot && ((snapshot.page.deleted_at && !snapshot.page.frontmatter.retired_by) || snapshot.page.type !== 'atom' ||
+    if (snapshot && (isUserDeletedTombstone(snapshot.page) || snapshot.page.type !== 'atom' ||
+      !isExtractorOwnedAtom(atom.slug, snapshot.page.frontmatter) ||
       (origin.kind === 'page' ? snapshot.page.frontmatter.source_slug !== origin.locator : snapshot.page.frontmatter.source_path !== origin.locator))) {
       throw opError('page_identity_changed', 'The atom target belongs to another origin or was removed.',
-        `Atom slug ${atom.slug} in source ${session.sourceId} is held by a page this extraction does not own (another origin, a non-atom page or a deleted page); nothing was admitted. Read that page; whether to move or remove it is the user's decision.`,
+        `Atom slug ${atom.slug} in source ${session.sourceId} is held by a page this extraction does not own (another origin, a non-atom page, a non-extractor atom or a deleted page); nothing was admitted. Read that page; whether to move or remove it is the user's decision.`,
         { fix: pageFix(session.sourceId, atom.slug) });
     }
     const target = atom.expectedTarget ?? { pageId: snapshot?.page.id ?? null, revision: snapshot?.revision ?? null };
@@ -677,9 +694,12 @@ export async function publishManagedAtoms(engine: BrainEngine, session: ManagedA
         `Atom page ${atom.slug} in source ${session.sourceId} changed after the retry was reviewed; nothing was admitted. Read its current revision; the regular drain extracts against it as a new run.`,
         { fix: pageFix(session.sourceId, atom.slug) });
     }
+    const content = isPreservableExistingAtom(snapshot)
+      ? preserveAtomMarkdownMetadata(atom.content, snapshot!.page.frontmatter)
+      : atom.content;
     inputs.push({ slug: atom.slug, pageId: target.pageId, intent: { kind: 'managed_atom_page', runKey: key, origin,
       ...advance,
-      ...(target.revision ? { expected_revision: target.revision } : {}), content: atom.content, links: atom.links } as AtomIntent });
+      ...(target.revision ? { expected_revision: target.revision } : {}), content, links: atom.links } as AtomIntent });
   }
   const originKey = origin.kind === 'page' ? 'source_slug' : 'source_path';
   // #6503: a partial extraction read only the head, so it retires nothing an earlier extraction produced.
@@ -918,12 +938,36 @@ export async function prepareManagedAtomMutation(engine: BrainEngine, row: Write
     } };
   }
   await authorizeWrite(engine, row.authority, 'put_page', row.slug);
+  const existingSnapshot = await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
+  if (existingSnapshot && (isUserDeletedTombstone(existingSnapshot.page) || existingSnapshot.page.type !== 'atom' || !isExtractorOwnedAtom(row.slug, existingSnapshot.page.frontmatter))) {
+    throw opError('page_identity_changed', 'The atom target is not owned by atom extraction.',
+      `Atom slug ${row.slug} in source ${row.source_id} is held by a page atom extraction does not own; nothing was written.`,
+      { fix: pageFix(row.source_id, row.slug) });
+  }
+  const preservedContent = typeof p.content === 'string' && isPreservableExistingAtom(existingSnapshot)
+    ? preserveAtomMarkdownMetadata(p.content, existingSnapshot!.page.frontmatter)
+    : p.content;
   // #5575 I2: the extractor read only the origin (a page, or a transcript file of the user's own sessions); the page write carries the declaration.
   const derivation = await deriveTrust(engine, p.origin.kind === 'page' && p.origin.pageId !== null ? [{ table: 'pages', id: p.origin.pageId }] : [],
     { channel: 'derive:atoms', requestId: row.id });
-  const prepared = await preparePageMutation(engine, { ...row, operation: 'put_page', intent: { ...p, derivation: declareDerivation(derivation.trust, derivation.inputs) } },
+  const prepared = await preparePageMutation(engine, { ...row, operation: 'put_page', intent: { ...p, ...(preservedContent !== undefined ? { content: preservedContent } : {}), derivation: declareDerivation(derivation.trust, derivation.inputs) } },
     config, undefined, undefined, { allowMissingFile: true });
-  return { ...prepared, trust: derivation.trust, additionalPageKeys, validate: async tx => { await validate(tx); await authorizeWrite(tx, row.authority, 'put_page', row.slug); await prepared.validate?.(tx); }, apply: async tx => {
+  return { ...prepared, trust: derivation.trust, additionalPageKeys, validate: async tx => {
+    await validate(tx);
+    await authorizeWrite(tx, row.authority, 'put_page', row.slug);
+    const liveNow = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
+    if (liveNow && (isUserDeletedTombstone(liveNow.page) || liveNow.page.type !== 'atom' || !isExtractorOwnedAtom(row.slug, liveNow.page.frontmatter))) {
+      throw opError('page_identity_changed', 'The atom target is not owned by atom extraction.',
+        `Atom slug ${row.slug} in source ${row.source_id} changed to a page atom extraction does not own; nothing was written.`,
+        { fix: pageFix(row.source_id, row.slug) });
+    }
+    if ((liveNow?.page.id ?? null) !== (existingSnapshot?.page.id ?? null) || (liveNow?.revision ?? null) !== (existingSnapshot?.revision ?? null)) {
+      throw opError('revision_conflict', 'The atom target changed during publication preparation.',
+        `Atom slug ${row.slug} in source ${row.source_id} changed before publication; retrying against its current metadata.`,
+        { fix: pageFix(row.source_id, row.slug) });
+    }
+    await prepared.validate?.(tx);
+  }, apply: async tx => {
     const result = await prepared.apply(tx);
     if (gated) await settleMember(tx, p.activationId!, row.slug);
     if (p.links?.length) await tx.addLinksBatch(p.links, { auditSite: 'cycle.extract_atoms.provenance' });
