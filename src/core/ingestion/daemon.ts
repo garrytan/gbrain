@@ -34,7 +34,7 @@
  *   - Source.start() throws → SourceSupervisor catches, increments crash
  *     counter, applies exponential backoff, restarts up to maxCrashes.
  *   - Source emits invalid event → daemon logs and drops; source keeps
- *     running. Bug surfaces in `IngestionDaemon.health()` (no `ingestion_health`
+ *     running. Bug surfaces in `IngestionDaemon.healthCheck()` (no `ingestion_health`
  *     check is wired in `gbrain doctor` yet).
  *   - Dispatcher throws → daemon logs but does NOT crash the source. The
  *     queue write failed (DB blip, etc.); subsequent emits will retry.

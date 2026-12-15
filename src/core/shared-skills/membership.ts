@@ -143,14 +143,21 @@ function renewPins(bound: BoundPolicy, current: BoundPolicy, sourceIds: string[]
  * GBrain operation registry such as `tool:shell` / `tool:exec` / `tool:read`, or local-only
  * CLI operations such as `tool:sync_brain` / `tool:file_upload`).
  */
-export function isSurfaceUnservableRequirement(req: string, opsByName: Readonly<Record<string, { localOnly?: boolean }>>): boolean {
+export function isSurfaceUnservableRequirement(
+  req: string,
+  opsByName: Readonly<Record<string, { localOnly?: boolean; cliOnly?: unknown }>>,
+): boolean {
   if (!req.startsWith('tool:')) return true;
   const name = req.slice(5);
   const op = Object.hasOwn(opsByName, name) ? opsByName[name] : undefined;
-  return !op || op.localOnly === true;
+  return !op || op.localOnly === true || Boolean(op.cliOnly);
 }
 
-function filtered(member: Member, skills: SkillDeliveryEntry[], opsByName: Readonly<Record<string, { localOnly?: boolean }>>) {
+function filtered(
+  member: Member,
+  skills: SkillDeliveryEntry[],
+  opsByName: Readonly<Record<string, { localOnly?: boolean; cliOnly?: unknown }>>,
+) {
   const accepted: SkillDeliveryEntry[] = [];
   const blocked: SkillDeliveryEntry[] = [];
   for (const skill of skills) {

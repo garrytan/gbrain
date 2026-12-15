@@ -5,6 +5,7 @@
 import { describe, expect, test } from 'bun:test';
 import { nativeLockOsError, NativeLockUnavailableError } from '../src/core/persistence/native-lock.ts';
 import * as nativeLock from '../src/core/persistence/native-lock.ts';
+import { redactForTransport } from '../src/core/agent-output.ts';
 
 describe('#10967 Pt 1 native lock error clarity', () => {
   test('nativeLockOsError extracts Node/Bun ERR_* codes like ERR_DLOPEN_FAILED while keeping errno codes', () => {
@@ -54,14 +55,39 @@ describe('#10967 Pt 1 native lock error clarity', () => {
     expect(msg).toMatch(/reinstall this GBrain version/i);
   });
 
-  test('does not misclassify bare 4551 in paths as Application Control and redacts user home directories', () => {
+  test('does not misclassify bare 4551 in paths as Application Control and redacts user home directories cleanly for HTTP transport', () => {
     const cause = Object.assign(
-      new Error('Failed to load C:\\Users\\alice\\build-4551\\gbrain-lock.node: missing VCRUNTIME140.dll'),
+      new Error('Failed to load C:\\Users\\alice-example\\build-4551\\gbrain-lock.node: missing VCRUNTIME140.dll'),
       { code: 'ERR_DLOPEN_FAILED' },
     );
     const msg = nativeLock.formatNativeLockLoadError(cause, 'win32-x64-msvc', 'win32');
     expect(msg).not.toContain('reinstalling will not fix it');
-    expect(msg).not.toContain('C:\\Users\\alice');
-    expect(msg).toContain('<home>');
+    expect(msg).not.toContain('alice-example');
+    expect(msg).toContain('~/build-4551/gbrain-lock.node');
+    const httpRedacted = redactForTransport({ message: msg }, 'http');
+    expect(httpRedacted.message).not.toContain('build-4551');
+    expect(httpRedacted.message).not.toContain('gbrain-lock.node');
+    expect(httpRedacted.message).toContain('<path>');
+  });
+
+  test('detects Smart App Control past 220-char paths, redacts lowercase/spaced/UNC/forward-slash Windows homes, and deduplicates osError', () => {
+    const longMsg = `LoadLibraryExW failed on \\\\?\\c:\\users\\Jane Sample\\${'deep-segment\\'.repeat(18)}win32-x64.node: An Application Control policy has blocked this file.`;
+    const cause = Object.assign(new Error(longMsg), { code: 'ERR_DLOPEN_FAILED' });
+    const msg = nativeLock.formatNativeLockLoadError(cause, 'win32-x64', 'win32');
+    expect(msg).toContain('Smart App Control');
+    expect(msg).toContain('An Application Control policy has blocked this file.');
+    expect(msg).not.toContain('reinstall this GBrain version');
+    expect(msg).not.toMatch(/Jane|Sample|c:\\users|\\\\\?\\/i);
+    const httpRedacted = redactForTransport({ message: msg }, 'http');
+    expect(httpRedacted.message).not.toContain('deep-segment');
+    expect(httpRedacted.message).not.toContain('win32-x64.node');
+
+    const fwdCause = Object.assign(new Error('Failed to load C:/Users/Jane Sample/.bun/win32-x64.node'), { code: 'ERR_DLOPEN_FAILED' });
+    const fwdMsg = nativeLock.formatNativeLockLoadError(fwdCause, 'win32-x64', 'win32');
+    expect(fwdMsg).not.toMatch(/Jane|Sample|C:\/Users/i);
+    expect(fwdMsg).toContain('~/.bun/win32-x64.node');
+
+    const dedupErr = new NativeLockUnavailableError('Addon failed (ERR_DLOPEN_FAILED)', cause);
+    expect(dedupErr.message).toBe('Addon failed (ERR_DLOPEN_FAILED)');
   });
 });

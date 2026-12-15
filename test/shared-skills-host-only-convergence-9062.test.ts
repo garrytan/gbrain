@@ -4,7 +4,7 @@
  * while still refusing admission of blocked skills and still blocking on policy drift or missing MCP grants.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
@@ -14,7 +14,7 @@ import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { SHARED_SKILLS_SCHEMA_STATEMENTS } from '../src/core/shared-skills/schema.ts';
 import { SHARED_SKILLS_MEMBERSHIP_SCHEMA_STATEMENTS } from '../src/core/shared-skills/membership-schema.ts';
-import { joinBrain, syncBrain } from '../src/core/shared-skills/membership.ts';
+import { isSurfaceUnservableRequirement, joinBrain } from '../src/core/shared-skills/membership.ts';
 import { createSharedSkillsAdapter, type SharedSkillsToolCaller } from '../src/core/shared-skills/adapter.ts';
 import { sharedSkillKey } from '../src/core/shared-skills/membership-types.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
@@ -24,6 +24,10 @@ import { applyHarness, parseHarnessArgs, type HarnessDeps } from '../src/core/bo
 import { refreshHarnessSkills } from '../src/core/bootstrap/harness-skills.ts';
 import { installSharedSkillsConnection } from '../src/core/harness/shared-skills.ts';
 import { readHarnessReceiptState } from '../src/core/bootstrap/format.ts';
+import { withEnv } from './helpers/with-env.ts';
+import { guardInheritedInstructionLedger } from './helpers/inherited-ledger-guard.ts';
+
+guardInheritedInstructionLedger();
 
 const roots: string[] = [];
 let sharedEngine: PGLiteEngine;
@@ -41,7 +45,7 @@ afterAll(async () => { await sharedEngine.disconnect(); });
 const OPS = ['join_brain', 'sync_brain_skills', 'leave_brain', 'list_skills', 'get_skill', 'get_skill_asset', 'recall'];
 const UNSERVABLE_REQS = [
   'tool:shell', 'tool:exec', 'tool:read', 'tool:write', 'tool:edit', 'tool:web_search', 'tool:web_fetch',
-  'tool:sync_brain', 'tool:file_upload', 'source', 'dir:conversations/',
+  'tool:sync_brain', 'tool:file_upload', 'tool:purge_fact', 'source', 'dir:conversations/',
 ];
 
 async function setupMembershipBrain() {
@@ -123,26 +127,39 @@ describe('#9062 Pt 2 host-only shared-skills convergence', () => {
       await publishSkill('usable-recall', ['tool:recall']);
       await publishSkill('host-tools-only', ['tool:shell', 'tool:exec', 'tool:read', 'tool:write', 'tool:edit', 'tool:web_search', 'tool:web_fetch']);
       await publishSkill('local-ops-only', ['tool:sync_brain', 'tool:file_upload']);
+      await publishSkill('cli-only-purge', ['tool:purge_fact']);
       await publishSkill('precondition-only', ['source', 'dir:conversations/']);
+
+      expect(isSurfaceUnservableRequirement('tool:constructor', operationsByName)).toBe(true);
+      expect(isSurfaceUnservableRequirement('tool:purge_fact', operationsByName)).toBe(true);
+      expect(isSurfaceUnservableRequirement('tool:recall', operationsByName)).toBe(false);
 
       const ctx = await makeClientCtx();
       const snapshot = await joinBrain(ctx, { adapter: 'codex', follow_policy: { approved: true } });
       expect(snapshot.skills.map(s => s.name)).toEqual(['usable-recall']);
-      expect(snapshot.blocked_skills.map(s => s.name).sort()).toEqual(['host-tools-only', 'local-ops-only', 'precondition-only']);
+      expect(snapshot.blocked_skills.map(s => s.name).sort()).toEqual([
+        'cli-only-purge', 'host-tools-only', 'local-ops-only', 'precondition-only',
+      ]);
       // All blocked skills are surface-unservable only, so catalog converges cleanly
       expect(snapshot.status).toBe('catalog_visible');
       for (const blocked of snapshot.blocked_skills) {
         expect(blocked.block_reason).toBe('surface_unservable');
       }
 
-      // Adapter reports restart_required (ready!), keeps blocked_skills visible, and still refuses admission
+      // Adapter reports restart_required (ready!), keeps blocked_skills out of active.json, and refuses admission
       const call: SharedSkillsToolCaller = async <T>(name: string, params: Record<string, unknown>) =>
         operationsByName[name].handler(ctx, params) as Promise<T>;
-      const adapter = createSharedSkillsAdapter({ root: join(root, 'cache'), adapter: 'codex', call });
+      const cacheRoot = join(root, 'cache');
+      const adapter = createSharedSkillsAdapter({ root: cacheRoot, adapter: 'codex', call });
       const receipt = await adapter.join({ approved: true });
       expect(receipt.status).toBe('restart_required');
-      expect(receipt.blocked_skills?.length).toBe(3);
+      expect(receipt.blocked_skills?.length).toBe(4);
       for (const b of receipt.blocked_skills ?? []) expect(b.reason).toBe('surface_unservable');
+      const active = JSON.parse(readFileSync(join(cacheRoot, 'active.json'), 'utf8')) as { skills: Record<string, unknown> };
+      expect(Object.keys(active.skills)).toEqual([sharedSkillKey(snapshot.skills[0]!)]);
+      for (const blocked of snapshot.blocked_skills) {
+        expect(active.skills[sharedSkillKey(blocked)]).toBeUndefined();
+      }
       await expect(adapter.admit(sharedSkillKey(snapshot.blocked_skills[0]!))).rejects.toMatchObject({ code: 'requirements_changed' });
     } finally {
       // sharedEngine disconnected in afterAll
@@ -152,18 +169,30 @@ describe('#9062 Pt 2 host-only shared-skills convergence', () => {
   test('negative controls: missing MCP tool grant or unapproved policy requirement still returns requirements_changed', async () => {
     const { engine, setPolicy, publishSkill, makeClientCtx } = await setupMembershipBrain();
     try {
-      // Case A: MCP-servable tool (remember) approved in policy, NOT granted to token -> requirements_changed
+      // Case A: MCP-servable tool (remember) approved in policy, NOT granted to token (alone and mixed with tool:shell) -> requirements_changed
       await setPolicy(['tool:recall', 'tool:remember', 'tool:shell']);
       await publishSkill('needs-remember', ['tool:remember']);
+      await publishSkill('mixed-host-and-remember', ['tool:shell', 'tool:remember']);
       await publishSkill('host-only', ['tool:shell']);
 
       const ctxA = await makeClientCtx();
       const snapA = await joinBrain(ctxA, { adapter: 'codex', follow_policy: { approved: true } });
       expect(snapA.status).toBe('requirements_changed');
       const rem = snapA.blocked_skills.find(s => s.name === 'needs-remember')!;
+      const mixed = snapA.blocked_skills.find(s => s.name === 'mixed-host-and-remember')!;
       const host = snapA.blocked_skills.find(s => s.name === 'host-only')!;
       expect(rem.block_reason).toBe('requirements_changed');
+      expect(mixed.block_reason).toBe('requirements_changed');
       expect(host.block_reason).toBe('surface_unservable');
+
+      // Adapter negative control: missing MCP grant keeps receipt.status at requirements_changed
+      const negRoot = mkdtempSync(join(tmpdir(), 'gbrain-9062-neg-'));
+      roots.push(negRoot);
+      const negCall: SharedSkillsToolCaller = async <T>(name: string, params: Record<string, unknown>) =>
+        operationsByName[name].handler(ctxA, params) as Promise<T>;
+      const negAdapter = createSharedSkillsAdapter({ root: join(negRoot, 'cache'), adapter: 'codex', call: negCall });
+      const negReceipt = await negAdapter.join({ approved: true });
+      expect(negReceipt.status).toBe('requirements_changed');
 
       // Case B: host-only requirement NOT approved in owner policy -> requirements_changed (fail-closed)
       await setPolicy(['tool:recall'], randomUUID());
@@ -229,20 +258,22 @@ describe('#9062 Pt 2 host-only shared-skills convergence', () => {
       };
 
       const flags = parseHarnessArgs(['--yes', '--no-hooks', '--harness', 'codex', '--skills', 'follow']);
-      expect(await applyHarness(flags, deps)).toBe(0);
-      const firstTokenId = [...tokens.keys()][0]!;
-      // Rotate: second applyHarness must leave prior enrollment and revoke prior token (exit 0, not 14)
-      expect(await applyHarness(flags, deps)).toBe(0);
-      expect(revokedIds).toContain(firstTokenId);
-      const receiptState = readHarnessReceiptState(home);
-      expect(receiptState.state).toBe('ok');
-      if (receiptState.state === 'ok') {
-        expect(receiptState.receipt.token.previous_ids ?? []).toEqual([]);
-        expect((receiptState.receipt.shared_skills ?? []).length).toBe(1);
-        expect(receiptState.receipt.shared_skills![0]!.status).toBe('restart_required');
-      }
-      // --refresh-skills also succeeds with exit 0
-      expect(await refreshHarnessSkills(deps)).toBe(0);
+      await withEnv({ GBRAIN_HOME: home }, async () => {
+        expect(await applyHarness(flags, deps)).toBe(0);
+        const firstTokenId = [...tokens.keys()][0]!;
+        // Rotate: second applyHarness must leave prior enrollment and revoke prior token (exit 0, not 14)
+        expect(await applyHarness(flags, deps)).toBe(0);
+        expect(revokedIds).toContain(firstTokenId);
+        const receiptState = readHarnessReceiptState(home);
+        expect(receiptState.state).toBe('ok');
+        if (receiptState.state === 'ok') {
+          expect(receiptState.receipt.token.previous_ids ?? []).toEqual([]);
+          expect((receiptState.receipt.shared_skills ?? []).length).toBe(1);
+          expect(receiptState.receipt.shared_skills![0]!.status).toBe('restart_required');
+        }
+        // --refresh-skills also succeeds with exit 0
+        expect(await refreshHarnessSkills(deps)).toBe(0);
+      });
     } finally {
       // sharedEngine disconnected in afterAll
     }

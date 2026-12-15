@@ -66,14 +66,22 @@ const APP_CONTROL_RE = /application control policy|smart app control|code integr
 
 function sanitizeHomePaths(text: string): string {
   return text
-    .replace(/[A-Za-z]:\\Users\\[^\\\s'"]+/g, '<home>')
-    .replace(/\/(?:Users|home)\/[^/\s'"]+/g, '<home>');
+    .replace(
+      /(?:\\\\\?\\|\/\/\?\/)?[A-Za-z]:[\\/]Users[\\/][^\\/:*?"<>|\r\n,;.()\s]+(?: [^\\/:*?"<>|\r\n,;.()\s]+){0,2}([\\/][^\s'"`)]*)/gi,
+      (_match, rest: string) => `~${rest.replace(/\\/g, '/')}`,
+    )
+    .replace(/(?:\\\\\?\\|\/\/\?\/)?[A-Za-z]:[\\/]Users[\\/][^\\/\s'"`)]+/gi, '~')
+    .replace(/\/(?:Users|home)\/[^/\s'"`)]+(?=\/|$|[\s'"`.,:;)])/g, '~');
 }
 
-function summarizeAddonLoadCause(cause: unknown): string {
+function normalizeAddonLoadCause(cause: unknown): string {
   const raw = cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : '';
-  const singleLine = sanitizeHomePaths(raw.replace(/\s+/g, ' ').trim());
-  return singleLine.length > 220 ? `${singleLine.slice(0, 217)}...` : singleLine;
+  return sanitizeHomePaths(raw.replace(/\s+/g, ' ').trim());
+}
+
+function summarizeAddonLoadCause(fullDetail: string): string {
+  if (fullDetail.length <= 220) return fullDetail;
+  return `${fullDetail.slice(0, 80)}...${fullDetail.slice(-137)}`;
 }
 
 /**
@@ -83,9 +91,10 @@ function summarizeAddonLoadCause(cause: unknown): string {
  */
 export function formatNativeLockLoadError(cause: unknown, target: string, platform: string = process.platform): string {
   const code = (cause as { code?: unknown } | null)?.code;
-  const detail = summarizeAddonLoadCause(cause);
+  const fullDetail = normalizeAddonLoadCause(cause);
+  const detail = summarizeAddonLoadCause(fullDetail);
   const label = target ? ` (${target})` : '';
-  if (platform === 'win32' && (APP_CONTROL_RE.test(detail) || (code === 'ERR_DLOPEN_FAILED' && /blocked this file|policy/i.test(detail)))) {
+  if (platform === 'win32' && (APP_CONTROL_RE.test(fullDetail) || (code === 'ERR_DLOPEN_FAILED' && /blocked this file|policy/i.test(fullDetail)))) {
     const why = detail ? ` (${detail})` : '';
     return `Cannot load the native writer lock addon${label}: blocked by Windows Application Control / Smart App Control policy${why}. This is an OS code-integrity block, not a corrupt install — reinstalling will not fix it; see docs/ENGINES.md#windows-native-lock-addon`;
   }
