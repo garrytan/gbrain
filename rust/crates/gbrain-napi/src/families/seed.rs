@@ -92,7 +92,10 @@ impl Brain {
     /// `replaceRelationRows(seedId, relation, generation, keys, rows, digests)`: resolves
     /// `{ upserted, deleted, skipped_older, displaced, dropped, unmapped_columns, losses }`.
     #[napi]
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one parameter per argument of the JavaScript member it binds"
+    )]
     pub fn replace_relation_rows<'env>(
         &self,
         env: &'env Env,
@@ -115,7 +118,10 @@ impl Brain {
     /// `replaceInterval(seedId, relation, generation, lo, hi, rows, digests)`: resolves the same
     /// shape. `lo` (inclusive) and `hi` (exclusive) are hex sort keys; `null` is unbounded.
     #[napi]
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one parameter per argument of the JavaScript member it binds"
+    )]
     pub fn replace_interval<'env>(
         &self,
         env: &'env Env,

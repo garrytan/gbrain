@@ -28,3 +28,6 @@ sha2 = "0.10"
 [build-dependencies]
 napi-build = "2"
 sha2 = "0.10"
+
+[lints]
+workspace = true

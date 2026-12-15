@@ -16,6 +16,12 @@ import type { BrainEngine } from '../engine.ts';
 import type { MinionQueue } from './queue.ts';
 import type { MinionJob, MinionJobContext, TokenUpdate } from './types.ts';
 
+const LOCK_TOKEN_SYMBOL = Symbol.for('gbrain.minionJob.lockToken');
+export function lockTokenForJob(job: MinionJobContext): string | undefined {
+  const token = (job as unknown as Record<symbol, unknown>)[LOCK_TOKEN_SYMBOL];
+  return typeof token === 'string' ? token : undefined;
+}
+
 export function buildJobContext(
   engine: BrainEngine,
   queue: MinionQueue,
@@ -24,7 +30,7 @@ export function buildJobContext(
   signal: AbortSignal,
   shutdownSignal: AbortSignal,
 ): MinionJobContext {
-  return {
+  const ctx: MinionJobContext = {
     id: job.id,
     name: job.name,
     data: job.data,
@@ -60,4 +66,6 @@ export function buildJobContext(
       return queue.readInbox(job.id, lockToken);
     },
   };
+  Object.defineProperty(ctx, LOCK_TOKEN_SYMBOL, { value: lockToken, enumerable: true });
+  return ctx;
 }

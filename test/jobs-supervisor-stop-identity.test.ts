@@ -18,11 +18,13 @@
  * written by the test into a temp GBRAIN_AUDIT_DIR.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir, uptime } from 'node:os';
 import { join } from 'node:path';
 import { runCli } from './helpers/cli-spawn.ts';
 import { computeSupervisorAuditFilename } from '../src/core/minions/handlers/supervisor-audit.ts';
+import { supervisorPidLockPath } from '../src/core/minions/supervisor-pid.ts';
+import { acquireNativeLockSync } from '../src/core/persistence/native-lock.ts';
 import { processStartTime } from '../src/core/pglite-lock.ts';
 
 const linuxOnly = process.platform === 'linux' ? describe : describe.skip;
@@ -51,7 +53,12 @@ const WEEK_MS = 7 * 86_400_000;
 let caseNo = 0;
 
 /** Writes `weeks[i]` (oldest first, the last entry is this week) to the audit dir and runs stop. */
-async function runStop(supervisorPid: number, weeks: Array<Array<Record<string, unknown>>>, pidFileBody = String(supervisorPid)) {
+async function runStop(
+  supervisorPid: number,
+  weeks: Array<Array<Record<string, unknown>>>,
+  pidFileBody = String(supervisorPid),
+  prepare?: (path: string) => void,
+) {
   const auditDir = join(home, `audit-${++caseNo}`);
   mkdirSync(auditDir, { recursive: true });
   const now = Date.now();
@@ -63,6 +70,7 @@ async function runStop(supervisorPid: number, weeks: Array<Array<Record<string, 
   });
   const pidFile = join(home, `sup-${caseNo}.pid`);
   writeFileSync(pidFile, pidFileBody);
+  prepare?.(pidFile);
   const result = await runCli(['jobs', 'supervisor', 'stop', '--json', '--pid-file', pidFile],
     { home, timeoutMs: 60_000, env: { GBRAIN_AUDIT_DIR: auditDir } });
   const line = result.stdout.split('\n').find(l => l.startsWith('{'));
@@ -70,6 +78,55 @@ async function runStop(supervisorPid: number, weeks: Array<Array<Record<string, 
 }
 
 const tail = [{ event: 'shutting_down' }, { event: 'stopped', drained: true }];
+
+describe('jobs supervisor stop refuses stale PID files without Linux start ticks', () => {
+  for (const kind of ['previous boot', 'unlocked marker', 'older than process'] as const) {
+    test(`does not signal a live unrelated process: ${kind}`, async () => {
+      const unrelated = sleeper();
+      const body = kind === 'unlocked marker' ? `${unrelated}\n\nhost-a\n1.2.3\n\nkernel-lock-v1:abandoned\n` : String(unrelated);
+      const out = await runStop(unrelated, [], body, path => {
+        if (kind === 'unlocked marker') {
+          writeFileSync(supervisorPidLockPath(path), '');
+          writeFileSync(supervisorPidLockPath(path, 'abandoned'), '');
+        } else {
+          const date = new Date(Date.now() - (kind === 'previous boot' ? uptime() + 60 : 90) * 1000);
+          utimesSync(path, date, date);
+        }
+      });
+      expect(out.payload, out.stderr).toMatchObject({ reason: 'stale_pid_file', supervisor_pid: unrelated, stopped: false });
+      expect(out.exitCode).toBe(0);
+      expect(alive(unrelated)).toBe(true);
+    }, 90_000);
+  }
+
+  test('does not signal a live unrelated process while a restarting supervisor holds the sibling restart lock', async () => {
+    const unrelated = sleeper();
+    const token = 'abandoned-takeover';
+    const body = `${unrelated}\n\nhost-a\n1.2.3\n\nkernel-lock-v1:${token}\n`;
+    const heldLocks: Array<NonNullable<ReturnType<typeof acquireNativeLockSync>>> = [];
+    try {
+      const out = await runStop(unrelated, [], body, path => {
+        writeFileSync(supervisorPidLockPath(path, token), '');
+        const lock = acquireNativeLockSync(supervisorPidLockPath(path));
+        expect(lock).not.toBeNull();
+        if (lock) heldLocks.push(lock);
+      });
+      expect(out.payload, out.stderr).toMatchObject({ reason: 'stale_pid_file', supervisor_pid: unrelated, stopped: false });
+      expect(out.exitCode).toBe(0);
+      expect(alive(unrelated)).toBe(true);
+    } finally {
+      for (const lock of heldLocks) lock.release();
+    }
+  }, 90_000);
+
+  test('a process that already exited is gone, not stale', async () => {
+    const child = Bun.spawn(['sleep', '0']);
+    await child.exited;
+    const out = await runStop(child.pid, []);
+    expect(out.payload, out.stderr).toMatchObject({ reason: 'process_gone', supervisor_pid: child.pid, stopped: false });
+    expect(out.exitCode).toBe(0);
+  }, 90_000);
+});
 
 linuxOnly('jobs supervisor stop identity and run scope (W9F item 7)', () => {
   test('a recycled worker pid (different start time) does not count as a live worker', async () => {

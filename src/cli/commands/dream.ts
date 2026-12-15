@@ -6,6 +6,7 @@
 import { finishCliTeardown } from '../../core/cli-force-exit.ts';
 import { loadConfig } from '../../core/config.ts';
 import type { BrainEngine } from '../../core/engine.ts';
+import { withEngineScope } from '../../core/engine-scope.ts';
 import type { CliDispatchContext } from '../command-table.ts';
 
 export async function run(args: string[], ctx: CliDispatchContext): Promise<void> {
@@ -29,7 +30,12 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
     );
   }
   try {
-    await runDream(eng, args, { databaseUnreachable });
+    const connected = eng;
+    if (connected) {
+      await withEngineScope(connected, () => runDream(connected, args, { databaseUnreachable }));
+    } else {
+      await runDream(eng, args, { databaseUnreachable });
+    }
   } finally {
     // #1471 invariant tripwire (the dream-cycle owner): `eng` created the
     // module singleton (first module connector) and is torn down LAST,

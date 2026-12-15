@@ -9,9 +9,8 @@ import { refuseMember, storeCall, takeOptions, type StoreMember } from './common
 import { throwIfRequestAborted } from '../../request-signal.ts';
 
 /**
- * A segmented page is refused (the store answers `invalid_state` before it writes): PGLite versions it as a reference
- * to its live body generation, which the Rust store does not keep. A transaction left rollback-only rejects with its
- * own `invalid_state`, which passes through.
+ * Like the SQL engines, the store versions a segmented page by reference to its live body generation.
+ * A rollback-only transaction's `invalid_state` passes through unchanged.
  */
 export const createVersion: StoreMember<[slug: string, opts?: { sourceId?: string }], PageVersion> = async (brain, slug, opts) => {
   const scope = takeOptions('createVersion', opts, ['sourceId']);
