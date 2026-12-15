@@ -103,6 +103,8 @@ const INTERFACE_METHODS: readonly string[] = [
   'countBrainLivePages', 'readLabelGuardTiers', 'readLiveAccessTokenScope',
   // C1 carry row 1: engine-parity/c1-carry-fence-row-trust.test.ts.
   'listFenceRowTrust',
+  // C1 carry row 2: engine-parity/c1-carry-entity-card-rows.test.ts.
+  'readEntityCardRows',
   // The maintenance sweep's page reads (engine-sql/sweep-reads.ts; pinned by test/c1-carry-sweep-reads-sql-pin.test.ts and
   // engine-parity/c1-carry-sweep-reads.test.ts).
   'listFactsFencePages', 'listSweepStalePages', 'listSweepDeferredPages', 'listPageRefsForSlugs',

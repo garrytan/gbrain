@@ -579,6 +579,7 @@ export const DOMAIN_OF: Record<string, string> = {
 
   countBrainLivePages: 'out-of-scope:c1-count (engine-sql/c1-count.ts; parity: test/engine-parity/c1-count-bindings.test.ts)',
   listFenceRowTrust: 'out-of-scope:c1-fence-row-trust (engine-sql/c1-fence-row-trust.ts; parity: test/engine-parity/c1-carry-fence-row-trust.test.ts)',
+  readEntityCardRows: 'out-of-scope:c1-entity-card-rows (engine-sql/c1-entity-card-rows.ts; parity: test/engine-parity/c1-carry-entity-card-rows.test.ts)',
   readLabelGuardTiers: 'out-of-scope:c1-privacy (engine-sql/c1-privacy.ts; parity: test/engine-parity/c1-privacy-bindings.test.ts)',
   readLiveAccessTokenScope: 'out-of-scope:c1-privacy (engine-sql/c1-privacy.ts; parity: test/engine-parity/c1-privacy-bindings.test.ts)',
   // Part5 facade extraction exposes these already-implemented public members on the prototype.
