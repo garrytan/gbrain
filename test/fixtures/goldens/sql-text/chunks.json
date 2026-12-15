@@ -26,11 +26,9 @@
         "default": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "lane": "pool",
@@ -42,11 +40,9 @@
         "signature+includeNullSignature": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "lane": "pool",
@@ -60,11 +56,9 @@
         "signature+sourceId": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "lane": "pool",
@@ -94,11 +88,9 @@
         "default": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "lane": "pool",
@@ -130,11 +122,9 @@
         "sourceIds+excludePrivate": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "lane": "pool",
@@ -217,11 +207,9 @@
         "default": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "lane": "pool",
@@ -242,11 +230,9 @@
         "excludePrivate": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "lane": "pool",
@@ -267,11 +253,9 @@
         "includeEmbedding": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "lane": "pool",
@@ -292,11 +276,9 @@
         "includeUnsealed": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "lane": "pool",
@@ -317,11 +299,9 @@
         "requireSafeChunks": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "lane": "pool",
@@ -342,11 +322,9 @@
         "sourceIds": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "lane": "pool",
@@ -414,11 +392,9 @@
         "default": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "event": "begin",
@@ -449,11 +425,9 @@
         "sourceId": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "event": "begin",
@@ -487,11 +461,9 @@
         "default": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "event": "begin",
@@ -525,11 +497,9 @@
         "sourceId+includeNullSignature": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "event": "begin",
@@ -590,11 +560,9 @@
         "default": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "lane": "pool",
@@ -610,11 +578,9 @@
         "sourceIds": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "lane": "pool",
@@ -634,11 +600,9 @@
         "default": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "lane": "pool",
@@ -654,11 +618,9 @@
         "sourceId": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "lane": "pool",
@@ -675,11 +637,9 @@
         "updated_desc": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "lane": "pool",
@@ -693,11 +653,9 @@
         "updated_desc+cursor": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "lane": "pool",
@@ -717,11 +675,9 @@
         "updated_desc+sourceId": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "lane": "pool",
@@ -736,11 +692,9 @@
         "updated_desc+sourceId+cursor": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "lane": "pool",
@@ -763,11 +717,9 @@
         "full": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "lane": "pool",
@@ -793,11 +745,9 @@
         "full+sourceIds": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "lane": "pool",
@@ -828,11 +778,9 @@
         "ops": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "lane": "pool",
@@ -1071,11 +1019,9 @@
         "default": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "lane": "pool",
@@ -1087,11 +1033,9 @@
         "signature": [
           {
             "lane": "pool",
-            "params": [
-              "array<string>"
-            ],
-            "sql": "SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE \"C\"",
-            "textSha256": "769515d449bec39db673162dca548d0e70ad07f725759d310db258d735b83f99"
+            "params": [],
+            "sql": "SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')",
+            "textSha256": "0c97097b286eb3415cffbfa812bc301187d88bc7a5266678332b0f4c8c571371"
           },
           {
             "lane": "pool",

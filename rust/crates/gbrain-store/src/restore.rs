@@ -674,6 +674,9 @@ impl Store {
         // `set_config('gbrain.topology_change','on',true)` in the PGLite restore transaction
         // (backup/snapshot.ts): the source rebase is writer administration (`write_scope.rs`).
         let _topology = crate::write_scope::grant::topology_change();
+        // Only the records named above change: the keyword pre-fold, which any write that touches a
+        // page record runs, would also move another page's pending postings (`keyword/index_writer.rs`).
+        let _upkeep = crate::write_scope::grant::keyword_upkeep_hold();
         let report = self.write(|tx| {
             if tx.get(&config_key)?.is_some() {
                 return Err(StoreError::new(INVALID_STATE, format!("restore {} was already applied", plan.restore_id)));

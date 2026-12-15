@@ -195,6 +195,9 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/core/rust-engine/store-members/config.ts', expr: 'key', why: P },
   // Caller-supplied sync-admission config key, paired with its checkpoint operation and fingerprint.
   { file: 'src/core/rust-engine/store-members/doctor-checkpoints.ts', expr: 'key', why: P },
+  // readConfigForUpdate's one src caller (src/core/repair/content-receipt-root.ts) passes the receipt key
+  // readContentReceiptBinding builds, shared_skills.content.v1.<source>.<incarnation> (internal state above).
+  { file: 'src/core/rust-engine/store-members/part7b-7375-t.ts', expr: 'key', why: P },
   { file: 'src/core/rust-engine/store-members/stats.ts', expr: 'brain', why: P },
   { file: 'src/core/rust-engine/store-members/stats.ts', expr: 'brain', why: P },
   { file: 'src/core/search/evidence-delivery.ts', expr: 'key', why: P },

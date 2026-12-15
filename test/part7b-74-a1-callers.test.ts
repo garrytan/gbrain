@@ -7,6 +7,8 @@ test('facts-rehome apply reads the rehome state through the transaction engine',
   const reads: string[] = [];
   const tx = {
     readEntityRehomeState: async (...args: unknown[]) => { reads.push(`tx:${args.join('|')}`); return { from_live: false, to_live: true, ids: [4, 9] }; },
+    // The duplicate drop's loser read is its typed member (facts/ontology-rekey.ts); no loser means none of the three rekey writes runs.
+    listRekeyLosers: async () => [],
     rehomeEntityFacts: async () => undefined,
     executeRaw: async (sql: string) => (sql.includes('persistence_brain') ? [{ enabled: false }] : []),
     readLocalWriterRow: async () => null,

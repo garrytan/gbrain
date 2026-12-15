@@ -677,6 +677,7 @@ pub(crate) mod grant {
 
     thread_local! {
         static TOPOLOGY: Cell<bool> = const { Cell::new(false) };
+        static UPKEEP_HELD: Cell<bool> = const { Cell::new(false) };
         static UPSERT: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
     }
 
@@ -701,6 +702,19 @@ pub(crate) mod grant {
 
     pub(super) fn topology() -> bool {
         TOPOLOGY.with(Cell::get)
+    }
+
+    /// Holds the keyword pre-fold (`keyword/index_writer.rs`) for the writes until the scope drops.
+    /// A write that must change only the records it names (a restore's one transaction,
+    /// `restore.rs`) takes it: its flush still stages every touched document, so the index stays
+    /// in step with the records, but runs no upkeep step, so no pending record of another document
+    /// is moved into its postings. Results never change either way (`keyword/prefold.rs`).
+    pub(crate) fn keyword_upkeep_hold() -> Scope {
+        enter(&UPKEEP_HELD)
+    }
+
+    pub(crate) fn keyword_upkeep_held() -> bool {
+        UPKEEP_HELD.with(Cell::get)
     }
 
     /// Restores the enclosing page upsert when dropped.
