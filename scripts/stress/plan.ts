@@ -270,38 +270,75 @@ const ADDON_ITERATION_FLOORS: Record<string, number> = {
 
 export interface WorkItem { file: string; first: number; count: number; estimateMs: number }
 export interface Shard { index: number; items: WorkItem[]; estimateMs: number }
+export interface PlanShardsOptions {
+  /** Optional upper bound on iterations of one file placed in a single chunk (and therefore on one shard). */
+  maxIterationsPerChunk?: number;
+  /** Minimum full-file estimate (ms) before `maxIterationsPerChunk` splits a file. */
+  minSplitFileMs?: number;
+}
 
 /**
- * Split files into work items (a file's iterations are chunked when ten of
- * them exceed the budget) and pack them into the fewest shards whose
- * estimates stay within `budgetMs`. No shard-count cap: runners queue.
+ * Split files into work items (a file's iterations are chunked when they exceed
+ * the budget, `f.maxIterations`, or `opts.maxIterationsPerChunk`) and pack them
+ * into the fewest shards whose estimates stay within `budgetMs` while never
+ * placing two chunks of the same file on the same shard. No shard-count cap:
+ * runners queue.
  */
-export function planShards(files: Array<{ file: string; perIterationMs: number; setupMs?: number; addon?: boolean; maxIterations?: number }>, iterations: number, budgetMs: number, firstIteration = 1): Shard[] {
+export function planShards(
+  files: Array<{ file: string; perIterationMs: number; setupMs?: number; addon?: boolean; maxIterations?: number }>,
+  iterations: number,
+  budgetMs: number,
+  firstIteration = 1,
+  opts?: PlanShardsOptions,
+): Shard[] {
   // Different addon availability means different coverage and timings. Never mix the two profiles.
   if (files.some(f => f.addon) && files.some(f => !f.addon)) {
-    return [false, true].flatMap(addon => planShards(files.filter(f => !!f.addon === addon), iterations, budgetMs, firstIteration))
+    return [false, true].flatMap(addon => planShards(files.filter(f => !!f.addon === addon), iterations, budgetMs, firstIteration, opts))
       .map((shard, index) => ({ ...shard, index: index + 1 }));
   }
+  const chunkCap = typeof opts?.maxIterationsPerChunk === 'number' && Number.isFinite(opts.maxIterationsPerChunk) && opts.maxIterationsPerChunk >= 1
+    ? Math.floor(opts.maxIterationsPerChunk)
+    : undefined;
+  const minSplitFileMs = typeof opts?.minSplitFileMs === 'number' && Number.isFinite(opts.minSplitFileMs) && opts.minSplitFileMs > 0
+    ? opts.minSplitFileMs
+    : 0;
   const items: WorkItem[] = [];
   for (const f of files) {
     const per = f.perIterationMs + ITERATION_OVERHEAD_MS;
-    const chunk = Math.max(1, Math.min(iterations, f.maxIterations ?? iterations, Math.floor((budgetMs - (f.setupMs ?? 0)) / per)));
+    const setupMs = f.setupMs ?? 0;
+    const fullEstimateMs = setupMs + per * iterations;
+    const optCap = chunkCap !== undefined && fullEstimateMs >= minSplitFileMs ? chunkCap : iterations;
+    const chunk = Math.max(1, Math.min(iterations, f.maxIterations ?? iterations, optCap, Math.floor((budgetMs - setupMs) / per)));
     for (let first = 0; first < iterations; first += chunk) {
       const count = Math.min(chunk, iterations - first);
-      items.push({ file: f.file, first: firstIteration + first, count, estimateMs: (f.setupMs ?? 0) + per * count });
+      items.push({ file: f.file, first: firstIteration + first, count, estimateMs: setupMs + per * count });
     }
   }
   if (!items.length) return [];
   items.sort((a, b) => b.estimateMs - a.estimateMs || (a.file < b.file ? -1 : a.file > b.file ? 1 : a.first - b.first));
+  const chunksByFile = new Map<string, number>();
+  for (const item of items) chunksByFile.set(item.file, (chunksByFile.get(item.file) ?? 0) + 1);
+  const maxChunksPerFile = Math.max(...chunksByFile.values());
+  const splitFiles = new Set([...chunksByFile].filter(([, c]) => c > 1).map(([f]) => f));
   const total = items.reduce((s, i) => s + i.estimateMs, 0);
-  for (let n = Math.max(1, Math.ceil(total / budgetMs)); ; n++) {
+  const startShards = Math.min(items.length, Math.max(1, Math.ceil(total / budgetMs), maxChunksPerFile));
+  for (let n = startShards; ; n++) {
     const shards: Shard[] = Array.from({ length: n }, (_, i) => ({ index: i + 1, items: [], estimateMs: 0 }));
+    const shardFiles = splitFiles.size ? Array.from({ length: n }, () => new Set<string>()) : undefined;
     for (const item of items) {
-      const target = shards.reduce((min, s) => (s.estimateMs < min.estimateMs ? s : min));
-      target.items.push(item);
-      target.estimateMs += item.estimateMs;
+      const checkFile = shardFiles !== undefined && splitFiles.has(item.file);
+      let targetIdx = -1;
+      for (let idx = 0; idx < shards.length; idx++) {
+        if (checkFile && shardFiles[idx]!.has(item.file)) continue;
+        if (targetIdx === -1 || shards[idx]!.estimateMs < shards[targetIdx]!.estimateMs) targetIdx = idx;
+      }
+      shards[targetIdx]!.items.push(item);
+      shards[targetIdx]!.estimateMs += item.estimateMs;
+      if (checkFile) shardFiles[targetIdx]!.add(item.file);
     }
-    if (shards.every(s => s.estimateMs <= budgetMs) || n >= items.length) return shards.filter(s => s.items.length);
+    if (shards.every(s => s.estimateMs <= budgetMs || s.items.length === 1) || n >= items.length) {
+      return shards.filter(s => s.items.length).map((s, index) => ({ ...s, index: index + 1 }));
+    }
   }
 }
 
