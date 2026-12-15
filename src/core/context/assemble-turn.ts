@@ -156,7 +156,11 @@ function buildPreBuildPartition(
   partition: TurnMemoryPartition;
   partitionKey: string;
 } {
-  const sessionPartitionId = params.checkpointSid ?? (params.sessionKey?.trim() || params.sessionId || 'default');
+  const sessionPartitionId =
+    params.checkpointSid ??
+    ((typeof params.sessionKey === 'string' && params.sessionKey.trim()) ||
+      (typeof params.sessionId === 'string' && params.sessionId.trim()) ||
+      'default');
   const withdrawalVersion = currentWithdrawalVersion();
   const knownCoreId = params.lastCoreIdentityBySession.get(sessionPartitionId) ?? null;
   const fileConfig = loadConfigFileOnly();
