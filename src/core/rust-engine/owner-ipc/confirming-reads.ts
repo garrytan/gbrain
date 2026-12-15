@@ -330,6 +330,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readLinkEffectStates', 'readWriterDiagnosticRows', 'readWriterStatusRows', 'listOnboardingSources', 'listBlockingEffectRows', 'listActiveWorktreeRefreshRows', 'listStalledCatchupRows', 'listParkedGroupRows', 'listWriterVersions',
   'readStoredBodyBytes', 'readPageBodySizes', 'readFieldUsageSamples', 'listFiles', 'getCodeTraversalCache',
   'listSegmentedPages', 'hasWithdrawnFenceClaim', 'listFactWithdrawalDates', 'readPageTrustForFenceAppend', 'readSourceIdAndPath', 'listOtherSourcePaths', 'readAddedSourceRow', 'readClientOpUsageRows', 'readSourceSyncAnchor', 'readSourceAnchorPath', 'findCrossEntityExactCandidates',
+  'readFactEmbeddingForDuplicate', 'findCrossEntitySemanticCandidates',
   // N3: the alias, export, body-manifest, trust-tier, withdrawal-discovery, belief-coverage, search-vector and queue-health reads:
   // SELECTs only. They stay closed to remote callers, as the decide reads below do.
   'readEntityAliasRows', 'readPageAliasRows', 'readPageTitle', 'resolveCaseSensitiveAliases',

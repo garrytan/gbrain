@@ -19,6 +19,10 @@ export interface Part7b72Members {
   listCaptureDuplicateCandidates(opts: { sourceId: string; visibilities: string[]; fact: string; attributedTo: string | null; replacingPage: string | null; scanLimit: number }): Promise<FactsTrustSql.CaptureDuplicateCandidateRow[]>;
   /** The exact candidates of remember's cross-entity duplicate notice: active same-fingerprint facts of another entity, newest id first, at most 50 (facts/cross-entity-duplicate.ts). */
   findCrossEntityExactCandidates(q: CrossEntitySql.CrossEntityExactQuery): Promise<CrossEntitySql.CrossEntityCandidateRow[]>;
+  /** The saved row's stored embedding and model for the notice's semantic stage, while it is active and not superseded; null otherwise. */
+  readFactEmbeddingForDuplicate(sourceId: string, savedId: number): Promise<CrossEntitySql.FactEmbeddingForDuplicateRow | null>;
+  /** The near-identical candidates of the notice: the exact lookup's filters over comparable stored embeddings, nearest first, at most 20, with their embedding. */
+  findCrossEntitySemanticCandidates(q: CrossEntitySql.CrossEntitySemanticQuery): Promise<CrossEntitySql.CrossEntityCandidateRow[]>;
   listFactsFromQuotedPages(opts: Parameters<typeof FactsTrustSql.listFactsFromQuotedPages>[1]): Promise<number[]>;
   listFenceFactRowNums(sourceId: string, slug: string): Promise<number[]>;
   listFenceRowClaims(sourceId: string, slug: string): Promise<Sql72.FenceRowClaim[]>;

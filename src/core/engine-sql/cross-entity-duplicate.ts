@@ -1,9 +1,9 @@
 /**
- * The exact-match candidate read of `remember`'s cross-entity duplicate notice (facts/cross-entity-duplicate.ts
- * findCrossEntityDuplicates): SQL once for both engines. The statement is the one the caller sent through `executeRaw`
- * before it became the typed member `findCrossEntityExactCandidates`, byte for byte, with the same positional
- * parameters (test/cross-entity-duplicate-sql-pin.test.ts). The visibility and slug-prefix clauses and the two
- * subqueries live here because the caller's semantic stage sends them too.
+ * The candidate reads of `remember`'s cross-entity duplicate notice (facts/cross-entity-duplicate.ts
+ * findCrossEntityDuplicates): SQL once for both engines. Each statement is the one the caller sent through `executeRaw`
+ * before it became a typed member (`findCrossEntityExactCandidates`, `readFactEmbeddingForDuplicate`,
+ * `findCrossEntitySemanticCandidates`), byte for byte, with the same positional parameters
+ * (test/cross-entity-duplicate-sql-pin.test.ts).
  */
 import type { BrainEngine } from '../engine.ts';
 import { factWithdrawalSubjectSql, memberFactAdmitSql, onOwnedMemoryPageSql, withdrawalCoversFactSql } from '../access/member-facts.ts';
@@ -32,6 +32,21 @@ export interface CrossEntityExactQuery {
   slugPrefixes?: readonly string[] | null;
   eligibility?: ReadEligibility;
 }
+
+/** The semantic stage's shape: the exact lookup plus the saved row's stored embedding and its model. */
+export interface CrossEntitySemanticQuery extends CrossEntityExactQuery {
+  embeddingModel: string;
+  embedding: Float32Array;
+}
+
+/** The saved row's stored embedding (the engine's vector form) and model. */
+export interface FactEmbeddingForDuplicateRow {
+  embedding: unknown;
+  embedding_model: string | null;
+}
+
+/** `SEMANTIC_CANDIDATE_LIMIT`: the nearest candidates read before the caller's floor, operator, veto and slot filters. */
+export const SEMANTIC_CANDIDATE_LIMIT = 20;
 
 /** One exact candidate, newest id first. */
 export interface CrossEntityCandidateRow {
@@ -154,5 +169,84 @@ export async function findCrossEntityExactCandidates(tx: Raw, q: CrossEntityExac
   const { sql, params } = crossEntityExactStatement(q);
   const rows = await tx.executeRaw<CrossEntityCandidateRow>(sql, params);
   // postgres.js hands a bigint id back as a BigInt; every engine returns a plain number.
+  return rows.map(r => ({ ...r, id: Number(r.id) }));
+}
+
+/** The saved row's embedding read, as the caller built it. */
+export function factEmbeddingForDuplicateStatement(sourceId: string, savedId: number): { sql: string; params: unknown[] } {
+  return {
+    sql: `SELECT embedding, embedding_model FROM facts
+       WHERE id = $1 AND source_id = $2
+         AND expired_at IS NULL AND superseded_by IS NULL AND (valid_until IS NULL OR valid_until > now())`,
+    params: [savedId, sourceId],
+  };
+}
+
+/** The saved row's stored embedding and model while it is active and not superseded, else null. */
+export async function readFactEmbeddingForDuplicate(tx: Raw, sourceId: string, savedId: number): Promise<FactEmbeddingForDuplicateRow | null> {
+  const { sql, params } = factEmbeddingForDuplicateStatement(sourceId, savedId);
+  const [row] = await tx.executeRaw<FactEmbeddingForDuplicateRow>(sql, params);
+  return row ?? null;
+}
+
+/** The semantic candidate statement and its parameters, as the caller built them. */
+export function crossEntitySemanticStatement(q: CrossEntitySemanticQuery): { sql: string; params: unknown[] } {
+  const vecLiteral = `[${Array.from(q.embedding).join(',')}]`;
+  const visSemantic = buildVisibilityClause({
+    remote: q.remote,
+    visibility: q.visibility,
+    memberPageSlug: q.memberPageSlug,
+    excludePrivate: q.excludePrivate,
+    slugPrefixes: q.slugPrefixes,
+    eligibility: q.eligibility,
+    nextParam: 9,
+  });
+  return {
+    sql: `SELECT f.id, f.entity_slug, f.source_markdown_slug, f.fact, f.dimension, f.valid_until, f.embedding,
+              (gbrain_fact_fingerprint(f.fact) = gbrain_fact_fingerprint($8) AND ((${factWithdrawalSubjectSql('f')} = '*') OR EXISTS (
+                SELECT 1 FROM facts sf
+                WHERE sf.id = $2 AND sf.source_id = $1
+                  AND (${factWithdrawalSubjectSql('sf')} = '*' OR ${factWithdrawalSubjectSql('sf')} = ${factWithdrawalSubjectSql('f')})
+              ))) AS withdrawal_covers_survivor
+       FROM facts f
+       WHERE f.source_id = $1
+         AND f.id != $2
+         AND ${SAVED_ROW_ACTIVE_SQL}
+         AND f.entity_slug IS DISTINCT FROM $3
+         AND f.expired_at IS NULL
+         AND f.superseded_by IS NULL
+         AND (f.valid_until IS NULL OR f.valid_until > now())
+         AND f.embedding IS NOT NULL
+         AND f.embedding_model = $4
+         AND f.embedded_text_hash = md5(f.fact)
+         AND vector_dims(f.embedding) = $5
+         AND f.source != ALL($6::text[])
+         AND ${NOT_WITHDRAWN_SQL}
+         ${visSemantic.sql}
+       ORDER BY f.embedding <=> $7::vector
+       LIMIT ${SEMANTIC_CANDIDATE_LIMIT}`,
+    params: [
+      q.sourceId,
+      q.savedId,
+      q.entitySlug,
+      q.embeddingModel,
+      q.embedding.length,
+      [...AUDIT_ROW_SOURCES],
+      vecLiteral,
+      q.fact,
+      ...visSemantic.params,
+    ],
+  };
+}
+
+/**
+ * The near-identical candidates of a cross-entity duplicate lookup: the exact lookup's filters, but rows with a
+ * comparable stored embedding (same model, same length, embedded from the current text) instead of the same
+ * fingerprint, nearest first, at most 20, with their embedding. `withdrawal_covers_survivor` also needs the same
+ * fingerprint. Id as a number.
+ */
+export async function findCrossEntitySemanticCandidates(tx: Raw, q: CrossEntitySemanticQuery): Promise<CrossEntityCandidateRow[]> {
+  const { sql, params } = crossEntitySemanticStatement(q);
+  const rows = await tx.executeRaw<CrossEntityCandidateRow>(sql, params);
   return rows.map(r => ({ ...r, id: Number(r.id) }));
 }

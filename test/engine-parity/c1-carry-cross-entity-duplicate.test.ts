@@ -32,6 +32,7 @@ import { findCrossEntityExactCandidates as rustMember } from '../../src/core/rus
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { remoteCallerAccess } from '../../src/core/access/caller.ts';
 import { createSource, parityArms, rustArmTally } from './harness.ts';
+import { parseEmbedding } from '../../src/core/utils.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
@@ -177,7 +178,7 @@ const ALICE = ['member:alice-example'];
 type Access = Record<string, unknown>;
 
 /**
- * Three facts every served caller reads (so the lookup returns before its semantic stage, the V1b named limit), then one
+ * Three facts every served caller reads (so the lookup returns before its semantic stage), then one
  * newer fact per hiding rule of the remote arm: a leak sorts first. Returns the saved id and the label of each fact id.
  */
 async function seedPrivacy(engine: BrainEngine): Promise<{ saved: number; names: Map<number, string> }> {
@@ -303,8 +304,96 @@ describe('C1 carry V1a: the remote lookup of stdio MCP remember hides what SQL h
   }
 });
 
+/** A unit vector in the first two axes of a 1536-wide embedding (the facts column width). */
+function plane(x: number, y: number): Float32Array {
+  const v = new Float32Array(1536);
+  const n = Math.hypot(x, y);
+  v[0] = x / n;
+  v[1] = y / n;
+  return v;
+}
+
+const MODEL = 'openai:text-embedding-3-small';
+
+describe('C1 carry V1b: the near-duplicate stage of the cross-entity lookup', () => {
+  // Fewer than 3 exact matches, so the lookup runs its semantic stage: it reads the saved row's stored embedding and
+  // ranks the other entities' facts by cosine distance (cross-entity-duplicate.ts, the semantic `try`). Both reads went
+  // through `executeRaw`, which a Rust brain refuses, and the stage's catch turned the refusal into "no near match".
+  parityTest('names a near-identical fact of another entity from the stored embeddings, with no refusal', {
+    methods: ['insertFact', 'expireFact', 'findCrossEntityExactCandidates', 'readFactEmbeddingForDuplicate', 'findCrossEntitySemanticCandidates'],
+  }, async (raw) => {
+    const refusals: string[] = [];
+    const engine = strict(raw, refusals);
+    const names = new Map<number, string>();
+    const save = async (label: string, fact: string, entity_slug: string | null, embedding: Float32Array | null,
+      extra: Record<string, unknown> = {}) => {
+      const id = (await engine.insertFact({ fact, entity_slug, source: 'mcp:remember', visibility: 'world', embedding,
+        embedding_model: embedding ? MODEL : null, ...extra } as never, { source_id: SRC })).id as number;
+      names.set(id, label);
+      return id;
+    };
+    const SAVED = 'Always respond with brief bullet summaries.';
+    await save('near', 'Always reply using short bullet summaries.', 'people/alice-example', plane(1, 0.12));
+    await save('near-2', 'Always answer in brief bullet summaries.', 'projects/gamma-example', plane(1, 0.35));
+    // No entity, so its withdrawal subject is `*`: only the fingerprint part keeps its withdrawal from covering the save.
+    await save('near-no-entity', 'Always respond using brief bullet summaries.', null, plane(1, 0.2));
+    await save('negated', 'Never reply using short bullet summaries.', 'projects/beta-example', plane(1, 0.1));
+    await save('far', 'Keeps a paper notebook for meetings.', 'people/carol-example', plane(0, 1));
+    await save('other-model', 'Always reply in short bullet summaries.', 'people/dan-example', plane(1, 0.1),
+      { embedding_model: 'other:model' });
+    await save('no-embedding', 'Always reply with short bullet summaries.', 'people/erin-example', null);
+    await save('same-entity', 'Always reply using short bullet summaries!', 'projects/alpha-example', plane(1, 0.1));
+    await save('private', 'Always reply using brief bullet summaries.', 'people/gina-example', plane(1, 0.1), { visibility: 'private' });
+    await save('audit', 'Always reply using brief bullet points.', 'people/hal-example', plane(1, 0.1),
+      { source: 'cli:extract-conversation-facts:terminal:v2' });
+    const gone = await save('expired', 'Always reply using brief bullet lists.', 'people/ivy-example', plane(1, 0.1));
+    await engine.expireFact(gone);
+    await save('exact', SAVED, 'people/jo-example', plane(1, 0.1));
+    const saved = await save('saved', SAVED, 'projects/alpha-example', plane(1, 0.1));
+    const bare = await save('saved-bare', SAVED, 'projects/delta-example', null);
+    const lookup = (savedId: number, entitySlug: string) => findCrossEntityDuplicates(engine, {
+      sourceId: SRC, savedId, fact: SAVED, entitySlug, visibility: 'world', remote: false,
+    });
+    const label = (ms: Awaited<ReturnType<typeof findCrossEntityDuplicates>>) => ms.map(m => ({ ...m, id: names.get(m.id) ?? 'unknown' }));
+    const stored = async (sourceId: string, id: number) => {
+      const row = await engine.readFactEmbeddingForDuplicate(sourceId, id);
+      return row && { model: row.embedding_model, dims: parseEmbedding(row.embedding)?.length ?? null };
+    };
+    const out = {
+      withEmbedding: label(await lookup(saved, 'projects/alpha-example')),
+      withoutEmbedding: label(await lookup(bare, 'projects/delta-example')),
+      // stdio MCP remember: a remote private save still ranks only the world rows a remote caller reads.
+      remote: await withCallerAccess(await remoteCallerAccess(raw, undefined, [], 'stdio') as never, async () => label(
+        await findCrossEntityDuplicates(engine, { sourceId: SRC, savedId: saved, fact: SAVED, entitySlug: 'projects/alpha-example',
+          visibility: 'private', remote: true }))),
+      // The saved row's stored embedding is read in its own source while it is active, else null.
+      stored: { saved: await stored(SRC, saved), bare: await stored(SRC, bare), otherSource: await stored('src-b', saved),
+        expired: await stored(SRC, gone) },
+      // The candidate read itself: every comparable world row of another entity, before the lookup's floor and veto
+      // (sorted, since Postgres leaves rows at an equal distance in no set order).
+      candidates: (await engine.findCrossEntitySemanticCandidates({ sourceId: SRC, savedId: saved, fact: SAVED,
+        entitySlug: 'projects/alpha-example', visibility: 'world', remote: false, excludePrivate: false, memberPageSlug: null,
+        embeddingModel: MODEL, embedding: plane(1, 0.1) })).map(r => names.get(Number(r.id)) ?? 'unknown').sort(),
+      refusals,
+    };
+    expect(out.refusals).toEqual([]);
+    expect(out.candidates).toEqual(['exact', 'far', 'near', 'near-2', 'near-no-entity', 'negated']);
+    expect(out.stored).toEqual({ saved: { model: MODEL, dims: 1536 }, bare: { model: null, dims: null }, otherSource: null, expired: null });
+    expect(out.remote).toEqual(out.withEmbedding);
+    // The saved row with an embedding: the two exact copies, then the near-identical ones nearest first. A negated
+    // claim, a far vector, another model, no vector, the same entity, a private, audit or expired row never match.
+    expect(out.withEmbedding.map(m => [m.id, m.match, m.withdrawalCoversSurvivor ?? false])).toEqual([
+      ['saved-bare', 'exact', false], ['exact', 'exact', false], ['near', 'near_duplicate', false],
+      ['near-no-entity', 'near_duplicate', false], ['near-2', 'near_duplicate', false],
+    ]);
+    // A saved row with no stored embedding stops after the exact stage.
+    expect(out.withoutEmbedding.map(m => [m.id, m.match])).toEqual([['saved', 'exact'], ['exact', 'exact']]);
+    return out;
+  });
+});
+
 test('the Rust arm compares the served cases and refuses each named limit', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-cross-entity-duplicate.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 5, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 5, refused: 5, diverged: 0 });
 });

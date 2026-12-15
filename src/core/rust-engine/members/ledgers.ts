@@ -88,6 +88,8 @@ export const LEDGER_MEMBERS = {
   lockLivePagesByKey: 'pages',
   readPageTrustForFenceAppend: 'pages',
   findCrossEntityExactCandidates: 'facts',
+  readFactEmbeddingForDuplicate: 'facts',
+  findCrossEntitySemanticCandidates: 'facts',
   restorePageTrust: 'pages',
   readSourceIdAndPath: 'sources',
   listOtherSourcePaths: 'sources',

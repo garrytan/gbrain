@@ -19,19 +19,11 @@
  *   recommends a `forget(id)` that would expire both copies.
  */
 import type { BrainEngine } from '../engine.ts';
-import { factWithdrawalSubjectSql } from '../access/member-facts.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
-import {
-  buildVisibilityClause,
-  type CrossEntityCandidateRow as CandidateRow,
-  NOT_WITHDRAWN_SQL,
-  SAVED_ROW_ACTIVE_SQL,
-} from '../engine-sql/cross-entity-duplicate.ts';
 import { slugUnderBoundPrefixes } from '../ops/context.ts';
 import { resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
 import { parseEmbedding } from '../utils.ts';
-import { AUDIT_ROW_SOURCES } from './audit-sources.ts';
 import { claimsDivergeWithVeto, NEAR_DUPLICATE_THRESHOLD } from './capture-dedup.ts';
 import { cosineSimilarity } from './classify.ts';
 import { readDedupVetoMode } from './idf-veto.ts';
@@ -58,7 +50,6 @@ export interface CrossEntityDuplicateLookupOpts {
 }
 
 const MAX_MATCHES = 5;
-const SEMANTIC_CANDIDATE_LIMIT = 20;
 
 function meaningfulOperators(text: string): string {
   return (text.match(/(?:<=|>=|!=|==|[<>≤≥≠=+\-−])/g) ?? []).join(' ');
@@ -129,65 +120,29 @@ export async function findCrossEntityDuplicates(
     // Semantic near-identical check (reuses the saved row's stored embedding; zero extra provider calls).
     // Wrapped separately so a semantic-stage error never drops exact matches already found.
     try {
-    const [savedRow] = await engine.executeRaw<{ embedding: unknown; embedding_model: string | null }>(
-      `SELECT embedding, embedding_model FROM facts
-       WHERE id = $1 AND source_id = $2
-         AND expired_at IS NULL AND superseded_by IS NULL AND (valid_until IS NULL OR valid_until > now())`,
-      [opts.savedId, opts.sourceId],
-    );
+    // The saved row's stored embedding and the nearest candidates: typed members (engine-sql/cross-entity-duplicate.ts),
+    // so a Rust brain answers too.
+    const savedRow = await engine.readFactEmbeddingForDuplicate(opts.sourceId, opts.savedId);
     const savedEmbedding = parseEmbedding(savedRow?.embedding);
     const embeddingModel = savedRow?.embedding_model ?? null;
     if (!savedEmbedding || !embeddingModel) return matches;
 
     const calibrated = (await readSupersessionThreshold(engine, embeddingModel, savedEmbedding.length)).threshold;
     const floor = Math.max(calibrated ?? NEAR_DUPLICATE_THRESHOLD, NEAR_DUPLICATE_THRESHOLD);
-    const vecLiteral = `[${Array.from(savedEmbedding).join(',')}]`;
-    const visSemantic = buildVisibilityClause({
-      remote: opts.remote,
+    const semanticRows = await engine.findCrossEntitySemanticCandidates({
+      sourceId: opts.sourceId,
+      savedId: opts.savedId,
+      fact: trimmed,
+      entitySlug: opts.entitySlug,
       visibility: opts.visibility,
-      memberPageSlug,
+      remote: opts.remote,
       excludePrivate,
+      memberPageSlug,
       slugPrefixes: opts.slugPrefixes,
       eligibility: opts.eligibility,
-      nextParam: 9,
+      embeddingModel,
+      embedding: savedEmbedding,
     });
-
-    const semanticRows = await engine.executeRaw<CandidateRow>(
-      `SELECT f.id, f.entity_slug, f.source_markdown_slug, f.fact, f.dimension, f.valid_until, f.embedding,
-              (gbrain_fact_fingerprint(f.fact) = gbrain_fact_fingerprint($8) AND ((${factWithdrawalSubjectSql('f')} = '*') OR EXISTS (
-                SELECT 1 FROM facts sf
-                WHERE sf.id = $2 AND sf.source_id = $1
-                  AND (${factWithdrawalSubjectSql('sf')} = '*' OR ${factWithdrawalSubjectSql('sf')} = ${factWithdrawalSubjectSql('f')})
-              ))) AS withdrawal_covers_survivor
-       FROM facts f
-       WHERE f.source_id = $1
-         AND f.id != $2
-         AND ${SAVED_ROW_ACTIVE_SQL}
-         AND f.entity_slug IS DISTINCT FROM $3
-         AND f.expired_at IS NULL
-         AND f.superseded_by IS NULL
-         AND (f.valid_until IS NULL OR f.valid_until > now())
-         AND f.embedding IS NOT NULL
-         AND f.embedding_model = $4
-         AND f.embedded_text_hash = md5(f.fact)
-         AND vector_dims(f.embedding) = $5
-         AND f.source != ALL($6::text[])
-         AND ${NOT_WITHDRAWN_SQL}
-         ${visSemantic.sql}
-       ORDER BY f.embedding <=> $7::vector
-       LIMIT ${SEMANTIC_CANDIDATE_LIMIT}`,
-      [
-        opts.sourceId,
-        opts.savedId,
-        opts.entitySlug,
-        embeddingModel,
-        savedEmbedding.length,
-        [...AUDIT_ROW_SOURCES],
-        vecLiteral,
-        trimmed,
-        ...visSemantic.params,
-      ],
-    );
 
     if (semanticRows.length === 0) return matches;
     const semanticVetoMode = vetoMode ?? await readDedupVetoMode(engine);

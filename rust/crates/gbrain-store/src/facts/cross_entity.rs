@@ -15,11 +15,12 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::embedding::{cosine_distance, parse_vector, to_halfvec};
 use super::forget::fact_number;
 use super::generations::covers_fact;
 use super::{
     FactRecord, OwnerOnlyCache, PrivacyPolicy, hidden_by_deleted_page, hidden_by_policy,
-    hidden_by_quarantine, hidden_by_rederive, page_rows, read_fact, source_rows,
+    hidden_by_quarantine, hidden_by_rederive, page_rows, read_fact, source_rows, vector_json,
 };
 use crate::Store;
 use crate::env::iso;
@@ -31,8 +32,18 @@ use crate::trust::fingerprint::WithdrawalMatcher;
 use crate::trust::withdrawal_commit::withdrawal_subject;
 use crate::trust::withdrawals::fact_withdrawal_keys;
 
-/// `EXACT_CANDIDATE_LIMIT` (src/core/facts/cross-entity-duplicate.ts).
+/// `EXACT_CANDIDATE_LIMIT` (src/core/engine-sql/cross-entity-duplicate.ts).
 const EXACT_CANDIDATE_LIMIT: usize = 50;
+/// `SEMANTIC_CANDIDATE_LIMIT` (src/core/engine-sql/cross-entity-duplicate.ts).
+const SEMANTIC_CANDIDATE_LIMIT: usize = 20;
+
+/// `findCrossEntitySemanticCandidates`'s extra shape: the saved row's embedding model and its vector literal.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SemanticArgs {
+    pub model: String,
+    pub embedding: String,
+}
 
 /// `findCrossEntityExactCandidates`'s local shape. `slugPrefixes` holds the normalized, non-empty prefixes (an empty
 /// list lists nothing, as `AND FALSE`; none sets no prefix filter).
@@ -55,6 +66,9 @@ pub struct CrossEntityExactArgs {
     /// A remote caller's `privateFactFilterForReader('f', true)`.
     #[serde(default)]
     pub exclude_private: Option<PrivacyPolicy>,
+    /// Semantic mode (`findCrossEntitySemanticCandidates`): comparable embeddings instead of the same fingerprint.
+    #[serde(default)]
+    pub semantic: Option<SemanticArgs>,
 }
 
 impl CrossEntityExactArgs {
@@ -64,6 +78,11 @@ impl CrossEntityExactArgs {
             ("fact", self.fact.as_str()),
         ];
         texts.extend(self.entity_slug.as_deref().map(|t| ("entitySlug", t)));
+        texts.extend(
+            self.semantic
+                .as_ref()
+                .map(|m| ("semantic.model", m.model.as_str())),
+        );
         texts.extend(
             self.member_page_slug
                 .as_deref()
@@ -143,10 +162,22 @@ impl Store {
         &self,
         a: &CrossEntityExactArgs,
     ) -> Result<Vec<Value>> {
-        const OP: &str = "findCrossEntityExactCandidates";
-        a.check(OP)?;
+        let op = if a.semantic.is_some() {
+            "findCrossEntitySemanticCandidates"
+        } else {
+            "findCrossEntityExactCandidates"
+        };
+        a.check(op)?;
+        // Semantic mode: `ORDER BY f.embedding <=> $7::vector` over the rows whose vector is comparable.
+        let target = match &a.semantic {
+            Some(m) => Some((
+                m.model.as_str(),
+                to_halfvec(&parse_vector(&m.embedding)?, None)?,
+            )),
+            None => None,
+        };
         let trust = TrustPolicy::parse(a.min_trust.as_deref(), a.suppress_flagged)?;
-        let Some(saved_id) = fact_number(OP, a.saved_id)? else {
+        let Some(saved_id) = fact_number(op, a.saved_id)? else {
             return Ok(Vec::new());
         };
         let now = self.env.now_micros();
@@ -179,7 +210,10 @@ impl Store {
                 || row.audit_row()
                 || !a.placed(&row)
                 || !a.under_prefixes(&matcher, &row)
-                || matcher.current(&row.fact) != print
+                || match &target {
+                    Some((model, vector)) => !row.comparable(model, vector.len()),
+                    None => matcher.current(&row.fact) != print,
+                }
                 || withdrawn(&*read, &ledger, &matcher, &row)?
                 || hidden_by_deleted_page(&*read, &row)?
                 || hidden_by_quarantine(&*read, &row)?
@@ -191,18 +225,72 @@ impl Store {
             }
             kept.push(row);
         }
-        kept.sort_by_key(|r| std::cmp::Reverse(r.id));
-        kept.truncate(EXACT_CANDIDATE_LIMIT);
+        match &target {
+            Some((_, vector)) => {
+                // Ascending distance, NaN after every number, then id.
+                let mut ranked: Vec<(f64, FactRecord)> = kept
+                    .into_iter()
+                    .map(|r| {
+                        (
+                            cosine_distance(r.embedding.as_deref().unwrap_or(&[]), vector),
+                            r,
+                        )
+                    })
+                    .collect();
+                ranked.sort_by(|(da, a), (db, b)| {
+                    da.is_nan()
+                        .cmp(&db.is_nan())
+                        .then(da.total_cmp(db))
+                        .then(a.id.cmp(&b.id))
+                });
+                kept = ranked
+                    .into_iter()
+                    .take(SEMANTIC_CANDIDATE_LIMIT)
+                    .map(|(_, r)| r)
+                    .collect();
+            }
+            None => {
+                kept.sort_by_key(|r| std::cmp::Reverse(r.id));
+                kept.truncate(EXACT_CANDIDATE_LIMIT);
+            }
+        }
         let saved_subject = withdrawal_subject(&*read, &saved)?;
         let mut out = Vec::with_capacity(kept.len());
         for r in kept {
             let subject = withdrawal_subject(&*read, &r)?;
-            let covers = subject == "*" || saved_subject == "*" || saved_subject == subject;
-            out.push(json!({ "id": r.id, "entity_slug": r.entity_slug,
+            // Semantic mode also needs the same fingerprint (`gbrain_fact_fingerprint(f.fact) = gbrain_fact_fingerprint($8)`).
+            let covers = (target.is_none() || matcher.current(&r.fact) == print)
+                && (subject == "*" || saved_subject == "*" || saved_subject == subject);
+            let mut row = json!({ "id": r.id, "entity_slug": r.entity_slug,
                 "source_markdown_slug": r.source_markdown_slug, "fact": r.fact, "dimension": r.dimension,
-                "valid_until": r.valid_until_us.map(iso), "withdrawal_covers_survivor": covers }));
+                "valid_until": r.valid_until_us.map(iso), "withdrawal_covers_survivor": covers });
+            if target.is_some() {
+                row["embedding"] = vector_json(r.embedding.as_deref());
+            }
+            out.push(row);
         }
         Ok(out)
+    }
+
+    /// `readFactEmbeddingForDuplicate`: `{ embedding, embedding_model }` of fact `saved_id` in `source_id` while it is
+    /// active and not superseded, else null.
+    pub fn read_fact_embedding_for_duplicate(
+        &self,
+        source_id: &str,
+        saved_id: f64,
+    ) -> Result<Value> {
+        const OP: &str = "readFactEmbeddingForDuplicate";
+        no_nul(OP, &[("sourceId", source_id)])?;
+        let Some(id) = fact_number(OP, saved_id)? else {
+            return Ok(Value::Null);
+        };
+        let now = self.env.now_micros();
+        let read = self.read()?;
+        Ok(read_fact(&*read, id)?
+            .filter(|r| r.source_id == source_id && r.superseded_by.is_none() && r.active(now))
+            .map_or(Value::Null, |r| {
+                json!({ "embedding": vector_json(r.embedding.as_deref()), "embedding_model": r.embedding_model })
+            }))
     }
 }
 
@@ -211,6 +299,7 @@ mod tests {
     use serde::de::DeserializeOwned;
     use serde_json::{Value, json};
 
+    use super::super::embedding::{cosine_distance, parse_vector, to_halfvec};
     use super::CrossEntityExactArgs;
     use crate::Store;
     use crate::facts::remember_reads::LinkArgs;
@@ -623,5 +712,155 @@ mod tests {
         assert_eq!(ids(&ask(&s, me, json!({}))), [bob]);
         // The saved row lives in the default source, so a lookup scoped to the other source finds nothing.
         assert!(ask(&s, me, json!({ "sourceId": "other-example" })).is_empty());
+    }
+
+    const MODEL: &str = "openai:text-embedding-3-small";
+
+    /// The parity case's `plane(x, y)`: a unit vector in the first two axes of a 1536-wide embedding, as the literal
+    /// `findCrossEntitySemanticCandidates` sends (each `f32` printed as the shortest `f64` that reads back).
+    fn plane(x: f64, y: f64) -> String {
+        let n = x.hypot(y);
+        let mut v = vec![0f32; 1536];
+        v[0] = (x / n) as f32;
+        v[1] = (y / n) as f32;
+        let parts: Vec<String> = v.iter().map(|&e| f64::from(e).to_string()).collect();
+        format!("[{}]", parts.join(","))
+    }
+
+    fn embedded(s: &Store, fact_text: &str, entity: Value, vector: &str, model: &str) -> u64 {
+        fact(
+            s,
+            json!({ "fact": fact_text, "entity_slug": entity, "embedding": vector, "embedding_model": model }),
+        )
+    }
+
+    #[test]
+    fn semantic_mode_ranks_the_comparable_rows_nearest_first_and_covers_only_the_same_claim() {
+        let s = store();
+        let target = plane(1.0, 0.1);
+        let near = embedded(
+            &s,
+            "Always reply using short bullet summaries.",
+            json!("people/bob-example"),
+            &plane(1.0, 0.12),
+            MODEL,
+        );
+        let near2 = embedded(
+            &s,
+            "Always answer in brief bullet summaries.",
+            json!("people/carol-example"),
+            &plane(1.0, 0.35),
+            MODEL,
+        );
+        let unowned = embedded(
+            &s,
+            "Always respond using brief bullet summaries.",
+            Value::Null,
+            &plane(1.0, 0.2),
+            MODEL,
+        );
+        let copy = embedded(&s, CLAIM, Value::Null, &plane(1.0, 0.3), MODEL);
+        let far = embedded(
+            &s,
+            "Keeps a paper notebook.",
+            json!("people/dan-example"),
+            &plane(0.0, 1.0),
+            MODEL,
+        );
+        embedded(
+            &s,
+            "Always reply in short bullet summaries.",
+            json!("people/erin-example"),
+            &target,
+            "other:model",
+        );
+        fact(
+            &s,
+            json!({ "fact": "Always reply with short bullet summaries.", "entity_slug": "people/gina-example" }),
+        );
+        embedded(
+            &s,
+            "Always reply with brief bullets.",
+            json!(SAVED_ENTITY),
+            &target,
+            MODEL,
+        );
+        let me = embedded(&s, CLAIM, json!(SAVED_ENTITY), &target, MODEL);
+        let rows = ask(
+            &s,
+            me,
+            json!({ "semantic": { "model": MODEL, "embedding": target } }),
+        );
+        // Another model, no vector and the same entity never list; the rest list by distance, then id.
+        assert_eq!(ids(&rows), [near, unowned, copy, near2, far]);
+        let covers: Vec<bool> = rows
+            .iter()
+            .map(|r| r["withdrawal_covers_survivor"].as_bool().unwrap())
+            .collect();
+        // Only the unowned copy of the same claim: an unowned near row has subject `*` but another fingerprint.
+        assert_eq!(covers, [false, false, true, false, false]);
+        // The halfvec cosine distances, measured against pg17's `embedding <=> $7::vector` on the same literals.
+        let saved = to_halfvec(&parse_vector(&target).unwrap(), None).unwrap();
+        let distance = |r: &Value| -> f64 {
+            let v: Vec<f32> = r["embedding"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_f64().unwrap() as f32)
+                .collect();
+            cosine_distance(&v, &saved)
+        };
+        let pg17 = [
+            (0, 0.000_196_084_569_595_855_74),
+            (3, 0.027_954_993_064_682_63),
+            (4, 0.900_520_450_721_896_7),
+        ];
+        for (i, want) in pg17 {
+            let got = distance(&rows[i]);
+            eprintln!(
+                "cross_entity semantic distance row {i}: rust {got:.17} pg17 {want:.17} diff {:e}",
+                (got - want).abs()
+            );
+            assert!((got - want).abs() < 1e-6, "row {i}: {got} vs {want}");
+        }
+        assert!(
+            ask(
+                &s,
+                me,
+                json!({ "semantic": { "model": "missing:model", "embedding": target } })
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_embedding_read_answers_the_active_row_of_its_own_source_only() {
+        let s = store();
+        let me = embedded(&s, CLAIM, json!(SAVED_ENTITY), &plane(1.0, 0.1), MODEL);
+        let row = s
+            .read_fact_embedding_for_duplicate("default", me as f64)
+            .unwrap();
+        assert_eq!(row["embedding_model"], MODEL);
+        assert_eq!(row["embedding"].as_array().unwrap().len(), 1536);
+        assert_eq!(
+            s.read_fact_embedding_for_duplicate("other-example", me as f64)
+                .unwrap(),
+            Value::Null
+        );
+        let bare = fact(&s, json!({}));
+        assert_eq!(
+            s.read_fact_embedding_for_duplicate("default", bare as f64)
+                .unwrap(),
+            json!({ "embedding": null, "embedding_model": null })
+        );
+        s.expire_fact(&args::<ExpireFactArgs>(json!({ "id": me })))
+            .unwrap();
+        assert_eq!(
+            s.read_fact_embedding_for_duplicate("default", me as f64)
+                .unwrap(),
+            Value::Null
+        );
+        // A fractional id fails as the bigint cast does.
+        assert!(s.read_fact_embedding_for_duplicate("default", 0.5).is_err());
     }
 }

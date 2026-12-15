@@ -689,6 +689,8 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     readSourceAnchorPath(sourceId: string) { return syncAnchorImpl.readSourceAnchorPath(this, sourceId); }
     setSourceAnchorPath(sourceId: string, localPath: string) { return syncAnchorImpl.setSourceAnchorPath(this, sourceId, localPath); }
     findCrossEntityExactCandidates(q: crossEntityImpl.CrossEntityExactQuery) { return crossEntityImpl.findCrossEntityExactCandidates(this, q); }
+    readFactEmbeddingForDuplicate(sourceId: string, savedId: number) { return crossEntityImpl.readFactEmbeddingForDuplicate(this, sourceId, savedId); }
+    findCrossEntitySemanticCandidates(q: crossEntityImpl.CrossEntitySemanticQuery) { return crossEntityImpl.findCrossEntitySemanticCandidates(this, q); }
     listFactWithdrawalDates(sourceId: string, claims: readonly trustWithdrawalsImpl.WithdrawalClaimRow[], subject: string | null) { return trustWithdrawalsImpl.listFactWithdrawalDates(unscopedExecutor(this.engineSql, 'trust: the withdrawal and purge ledger read ran through executeRaw unscoped'), sourceId, claims, subject); }
     readPageHiddenFromCaller(sourceId: string, slug: string, opts: { policy: pageVisibilityImpl.PagePolicyPart }) { return pageVisibilityImpl.readPageHiddenFromCaller(unscopedExecutor(this.engineSql, 'page visibility: caller policy read ran unscoped through executeRaw'), sourceId, slug, opts); }
     readCallerPageAccess(pages: readonly { source_id: string; slug: string }[], opts: { policy: pageVisibilityImpl.PagePolicyPart }) { return pageVisibilityImpl.readCallerPageAccess(unscopedExecutor(this.engineSql, 'page visibility: caller policy read ran unscoped through executeRaw'), pages, opts); }

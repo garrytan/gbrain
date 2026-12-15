@@ -14,7 +14,7 @@ import type { UnsealedPageScope } from '../../engine-sql/chunk-reads.ts';
 import type { HeldFenceCellKey, HeldFenceCellRow } from '../../engine-sql/cli-reads-ops.ts';
 import type { ImportedPageSeal } from '../../engine-sql/write-guards.ts';
 import type { OwnerOnlyTriggerState } from '../../access/owner-only-marks.ts';
-import type { CrossEntityCandidateRow, CrossEntityExactQuery } from '../../engine-sql/cross-entity-duplicate.ts';
+import type { CrossEntityCandidateRow, CrossEntityExactQuery, CrossEntitySemanticQuery, FactEmbeddingForDuplicateRow } from '../../engine-sql/cross-entity-duplicate.ts';
 import { TrustFloorError } from '../../engine-errors.ts';
 import { normalizeSlugPrefix } from '../../ops/context.ts';
 import { isTrustTier } from '../../trust/tier.ts';
@@ -23,6 +23,7 @@ import { privateFactFilterForReader, privateProvenanceFilterFragment, remoteProv
 import { refuseUnmodelledLineage, storePagePolicy, storePrivacyPolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 import { heldCaller } from './c1-carry-common.ts';
+import type { StoreBrain } from '../store.ts';
 
 /** The case-sensitive alias rows of the aliases in the sources, by source, slug, alias. */
 export const resolveCaseSensitiveAliases: StoreMember<[aliasNorms: readonly string[], sourceIds: readonly string[]], CaseSensitiveAliasRow[]> =
@@ -115,6 +116,28 @@ export const listHeldFenceCells: StoreMember<[keys: readonly HeldFenceCellKey[]]
  */
 export const findCrossEntityExactCandidates: StoreMember<[q: CrossEntityExactQuery], CrossEntityCandidateRow[]> = async (brain, q) => {
   const member = 'findCrossEntityExactCandidates';
+  const args = await crossEntityStoreArgs(brain, member, q);
+  return candidateRows(await storeCall({ member }, () => brain.listCrossEntityExactCandidates(args)));
+};
+
+/** The saved row's stored embedding and model (`read_fact_embedding_for_duplicate`): the row by id in the source while active and not superseded, else null. */
+export const readFactEmbeddingForDuplicate: StoreMember<[sourceId: string, savedId: number], FactEmbeddingForDuplicateRow | null> = (brain, sourceId, savedId) =>
+  storeCall({ member: 'readFactEmbeddingForDuplicate' }, () => brain.readFactEmbeddingForDuplicate(sourceId, savedId));
+
+/**
+ * The near-identical candidates of the notice (`list_cross_entity_exact_candidates` in semantic mode): the exact
+ * read's caller shapes and refusals, over rows whose stored embedding is comparable to the saved one, nearest first
+ * (the store's halfvec cosine distance), at most 20, each with its embedding.
+ */
+export const findCrossEntitySemanticCandidates: StoreMember<[q: CrossEntitySemanticQuery], CrossEntityCandidateRow[]> = async (brain, q) => {
+  const member = 'findCrossEntitySemanticCandidates';
+  const args = await crossEntityStoreArgs(brain, member, q);
+  const semantic = { model: q.embeddingModel, embedding: `[${Array.from(q.embedding).join(',')}]` };
+  return candidateRows(await storeCall({ member }, () => brain.listCrossEntityExactCandidates({ ...args, semantic })));
+};
+
+/** The store args of both candidate reads, after the refusals the module docs above name. */
+async function crossEntityStoreArgs(brain: StoreBrain, member: string, q: CrossEntityExactQuery): Promise<Record<string, unknown>> {
   if (q.remote && q.memberPageSlug) refuseMember(member, 'a remote member-page save (member admission, private-entity filter)');
   const floor = q.eligibility?.floor;
   if (floor && !isTrustTier(floor)) throw new TrustFloorError(floor);
@@ -122,15 +145,18 @@ export const findCrossEntityExactCandidates: StoreMember<[q: CrossEntityExactQue
   if (q.remote && q.excludePrivate && !floorImpliedByReader()) refuseMember(member, 'a remote provenance floor the caller\'s fact policy does not imply');
   const excludePrivate = q.remote ? await storePrivacyPolicy(brain, member, true, () => privateFactFilterForReader('facts'), { callerReaders: true }) : undefined;
   if (excludePrivate) await refuseUnmodelledLineage(brain, member, excludePrivate);
-  const rows: Array<CrossEntityCandidateRow & { id: number; valid_until: string | null }> = await storeCall(
-    { member }, () => brain.listCrossEntityExactCandidates({
-      sourceId: q.sourceId, savedId: q.savedId, entitySlug: q.entitySlug, fact: q.fact,
-      visibility: q.remote ? 'world' : q.visibility,
-      memberPageSlug: q.memberPageSlug || null, slugPrefixes: prefixes, minTrust: floor ?? null,
-      suppressFlagged: q.eligibility?.suppressFlagged === true, ...(excludePrivate ? { excludePrivate } : {}),
-    }));
+  return {
+    sourceId: q.sourceId, savedId: q.savedId, entitySlug: q.entitySlug, fact: q.fact,
+    visibility: q.remote ? 'world' : q.visibility,
+    memberPageSlug: q.memberPageSlug || null, slugPrefixes: prefixes, minTrust: floor ?? null,
+    suppressFlagged: q.eligibility?.suppressFlagged === true, ...(excludePrivate ? { excludePrivate } : {}),
+  };
+}
+
+/** The store's candidate rows with a numeric id and a `Date` end. */
+function candidateRows(rows: Array<CrossEntityCandidateRow & { id: number; valid_until: string | null }>): CrossEntityCandidateRow[] {
   return rows.map(r => ({ ...r, id: Number(r.id), valid_until: r.valid_until === null ? null : new Date(r.valid_until) }));
-};
+}
 
 /** Whether the caller's reader filter conjoins both parts of remoteProvenanceFloorSql, so the floor hides no further row. */
 function floorImpliedByReader(): boolean {

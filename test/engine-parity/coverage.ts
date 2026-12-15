@@ -396,8 +396,8 @@ export const FAMILIES: Record<string, readonly string[]> = {
   sync_anchor: ['readSourceSyncAnchor', 'readSourceAnchorPath', 'setSourceAnchorPath'],
   // embed_stale_reads: the pending-projection reads of `embed --stale` (embedding-readiness.ts)
   embed_stale_reads: ['countArchivedEmbeddingWork', 'countEmbedPendingProjections', 'listEmbedPendingProjections', 'listEmbedProjectionRepairPages', 'readPageIsSegmented'],
-  // cross_entity_duplicate: the exact candidates remember's cross-entity duplicate notice names (facts/cross-entity-duplicate.ts)
-  cross_entity_duplicate: ['findCrossEntityExactCandidates'],
+  // cross_entity_duplicate: the exact and near-identical candidates remember's cross-entity duplicate notice names (facts/cross-entity-duplicate.ts)
+  cross_entity_duplicate: ['findCrossEntityExactCandidates', 'readFactEmbeddingForDuplicate', 'findCrossEntitySemanticCandidates'],
   import_guards: ['setWriteContext', 'beginSnapshotRead', 'ownsSchemaTables', 'readManagedModeRows', 'getSourceStrictness', 'readPersistenceBrainId', 'readLocalWriterRow', 'insertLocalWriterRow', 'localWriterReceiptGrant',
     'readTransactionSettings', 'applyTransactionSettings', 'readLedgerSource', 'isFolderRestricted'],
   cycle_locks: ['releasePageEmbeddingLease', 'renewPageEmbeddingLease', 'takePageEmbeddingLease', 'acquireCycleLock', 'refreshCycleLock', 'releaseCycleLock', 'readCycleLocks', 'deleteCycleLock', 'deleteCycleLockIfStale'],
