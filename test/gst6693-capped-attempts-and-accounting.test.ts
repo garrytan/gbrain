@@ -1051,7 +1051,7 @@ describe('GST-6693 Pass 1 review fixes — retry graph cycles, mixed judge cost 
     const partialTokens = { input_tokens: 20_000, output_tokens: 0, unknown_usage: true };
 
     // Order A: attempt 0 fails with known $4.86 (503/rate_limit), attempt 1 fails with partial/unknown usage
-    const ledgerA = new judgeRunnerMod.BudgetLedger(100);
+    const ledgerA = new judgeRunnerMod.BudgetLedger(100, 10);
     let idxA = 0;
     const rowA = await judgeMod.judgeRow(
       { question_id: 'q-mix-a', question_type: 'single-session-user', question: 'Q?', answer: 'A', hypothesis: 'A' },
@@ -1071,7 +1071,7 @@ describe('GST-6693 Pass 1 review fixes — retry graph cycles, mixed judge cost 
     expect(ledgerA.unpricedCalls).toBe(0);
 
     // Order B: attempt 0 fails with partial usage (429), attempt 1 succeeds with known $4.86
-    const ledgerB = new judgeRunnerMod.BudgetLedger(100);
+    const ledgerB = new judgeRunnerMod.BudgetLedger(100, 10);
     let idxB = 0;
     const rowB = await judgeMod.judgeRow(
       { question_id: 'q-mix-b', question_type: 'single-session-user', question: 'Q?', answer: 'A', hypothesis: 'A' },

@@ -177,7 +177,13 @@ function safeProp(obj: unknown, key: string | symbol): unknown {
 }
 
 function safeWrappedLayers(err: unknown): unknown[] {
-  try { return wrappedErrorLayers(err); } catch { return err && typeof err === 'object' ? [err] : []; }
+  const layers: unknown[] = [];
+  try {
+    for (const layer of wrappedErrorLayers(err)) layers.push(layer);
+    return layers;
+  } catch {
+    return layers.length > 0 ? layers : err && typeof err === 'object' ? [err] : [];
+  }
 }
 
 function extractLayerUsage(layer: unknown): ChatCallUsage | null {
