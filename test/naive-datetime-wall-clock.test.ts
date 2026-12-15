@@ -1,0 +1,94 @@
+/**
+ * A frontmatter datetime written without a zone (`date: 2026-03-01 01:00:00`)
+ * is read in `brain.timezone` on import. Storing the frontmatter turned it into
+ * a UTC timestamp (`...T01:00:00.000Z`), so every later reader (reindex /
+ * backfill, export) moved the page by the zone offset while doctor stayed green.
+ * The stored value now keeps the wall-clock reading the author wrote.
+ *
+ * PGLite in-memory ($0).
+ */
+
+import { describe, test, expect, beforeAll, afterAll } from 'bun:test';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { backfillEffectiveDate } from '../src/core/backfill-effective-date.ts';
+import { readExportPage, inlineExportMarkdown } from '../src/core/export-snapshot.ts';
+import { parseDataFrontmatter } from '../src/core/data-frontmatter.ts';
+
+const ZONE = 'America/Los_Angeles';
+
+async function brain(): Promise<PGLiteEngine> {
+  const engine = new PGLiteEngine();
+  await engine.connect({});
+  await engine.initSchema();
+  await engine.setConfig('brain.timezone', ZONE);
+  return engine;
+}
+
+const page = (field: string, value: string) => `---\ntype: note\ntitle: Meeting\n${field}: ${value}\n---\nNotes.\n`;
+
+async function effective(engine: PGLiteEngine, slug: string): Promise<string> {
+  const rows = await engine.executeRaw<{ d: string }>(
+    `SELECT to_char(effective_date AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS') d FROM pages WHERE slug = $1`, [slug]);
+  return rows[0].d;
+}
+
+describe('a datetime written without a zone keeps its wall-clock reading', () => {
+  let engine: PGLiteEngine;
+  beforeAll(async () => { engine = await brain(); }, 60_000);
+  afterAll(async () => { await engine.disconnect(); }, 30_000);
+
+  const cases: Array<[slug: string, field: string, value: string, utc: string]> = [
+    ['notes/space-example', 'date', '2026-03-01 01:00:00', '2026-03-01T09:00:00.000'],
+    ['notes/t-example', 'event_date', '2026-03-01T01:00:00', '2026-03-01T09:00:00.000'],
+    ['notes/millis-example', 'date', '2026-07-01 23:30:00.250', '2026-07-02T06:30:00.250'],
+  ];
+
+  test('import reads it in the brain zone', async () => {
+    for (const [slug, field, value, utc] of cases) {
+      await importFromContent(engine, slug, page(field, value), { noEmbed: true });
+      expect(await effective(engine, slug)).toBe(utc);
+    }
+  });
+
+  test('a reindex (backfillEffectiveDate) leaves the date where import put it', async () => {
+    await backfillEffectiveDate(engine, {});
+    for (const [slug, , , utc] of cases) expect(await effective(engine, slug)).toBe(utc);
+  });
+
+  test('an export re-imported into a brain with the same zone gives the same date', async () => {
+    const target = await brain();
+    try {
+      for (const [slug, , , utc] of cases) {
+        const [key] = await engine.executeRaw<{ id: string; source_id: string; slug: string }>(
+          `SELECT id, source_id, slug FROM pages WHERE slug = $1`, [slug]);
+        const markdown = inlineExportMarkdown(await readExportPage(engine, key, []));
+        expect(markdown).not.toContain('.000Z');
+        await importFromContent(target, slug, markdown, { noEmbed: true });
+        expect(await effective(target, slug)).toBe(utc);
+      }
+    } finally { await target.disconnect(); }
+  }, 60_000);
+
+  test('a datetime with a zone, and a date with no time, are unchanged', async () => {
+    const fixed: Array<[slug: string, value: string, utc: string]> = [
+      ['notes/z-example', '2026-03-01T01:00:00Z', '2026-03-01T01:00:00.000'],
+      ['notes/offset-example', '2026-03-01T01:00:00+02:00', '2026-02-28T23:00:00.000'],
+      ['notes/day-example', '2026-03-01', '2026-03-01T00:00:00.000'],
+    ];
+    for (const [slug, value, utc] of fixed) {
+      await importFromContent(engine, slug, page('date', value), { noEmbed: true });
+      expect(await effective(engine, slug)).toBe(utc);
+    }
+    await backfillEffectiveDate(engine, {});
+    for (const [slug, , utc] of fixed) expect(await effective(engine, slug)).toBe(utc);
+  });
+});
+
+describe('the parsed value', () => {
+  test('a zone-less datetime serializes as the text the author wrote, without a Z', () => {
+    const { data } = parseDataFrontmatter('---\ndate: 2026-03-01 01:00:00\nat: 2026-03-01T01:00:00Z\n---\n');
+    expect(JSON.parse(JSON.stringify(data))).toEqual({ date: '2026-03-01T01:00:00.000', at: '2026-03-01T01:00:00.000Z' });
+    expect((data.date as Date).toISOString()).toBe('2026-03-01T01:00:00.000Z');
+  });
+});
