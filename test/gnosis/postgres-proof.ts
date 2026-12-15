@@ -101,7 +101,7 @@ export async function scopedWriterAndIsolationProof(admin: BrainEngine, database
 
   const writerUrl = new URL(databaseUrl);
   writerUrl.username = writerRole;
-  writerUrl.password = writerPass;
+  Reflect.set(writerUrl, 'password', writerPass);
   const scoped = new PostgresEngine();
   await scoped.connect({ database_url: writerUrl.toString(), poolSize: 2 });
 

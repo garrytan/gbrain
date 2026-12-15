@@ -145,6 +145,7 @@ async function ticks(engine: BrainEngine, root: string) {
       timers[0]();
       const deadline = performance.now() + 5000;
       while (reports.length === count && performance.now() < deadline) await Bun.sleep(5);
+      // gstack-timing-ok: yields one event-loop turn after report delivery to detect any duplicate tick emission
       await Bun.sleep(5);
       if (foreground) { timers[0](); foreground = false; }
     }
