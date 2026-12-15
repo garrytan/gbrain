@@ -12,7 +12,7 @@ afterAll(async () => {
 });
 
 test('v48 rounds near-grid deviations once and leaves stored grid points alone', async () => {
-  await engine.executeRaw('CREATE TABLE takes (id int, weight real)');
+  await engine.executeRaw('CREATE TEMP TABLE takes (id int, weight real)');
   await engine.executeRaw('INSERT INTO takes VALUES (1, 0.5005), (2, 0.5), (3, 0.74), (4, 0.55)');
   const run = async () => {
     const rows = await engine.executeRaw<{ id: number }>(
