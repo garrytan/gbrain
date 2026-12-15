@@ -1,0 +1,112 @@
+{
+  "brain_hot_memory": {
+    "source_id": "default",
+    "session_id": null,
+    "facts": [
+      {
+        "id": 8,
+        "fact": "Alice-example note 5 about planning",
+        "kind": "fact",
+        "notability": "medium",
+        "entity_slug": "people/alice-example",
+        "valid_from": null,
+        "created_at": "<masked>",
+        "context": null,
+        "confidence": 1,
+        "trust_tier": "unknown",
+        "origin": "legacy"
+      },
+      {
+        "id": 7,
+        "fact": "Alice-example note 4 about planning",
+        "kind": "fact",
+        "notability": "medium",
+        "entity_slug": "people/alice-example",
+        "valid_from": null,
+        "created_at": "<masked>",
+        "context": null,
+        "confidence": 1,
+        "trust_tier": "unknown",
+        "origin": "legacy"
+      },
+      {
+        "id": 6,
+        "fact": "Alice-example note 3 about planning",
+        "kind": "fact",
+        "notability": "medium",
+        "entity_slug": "people/alice-example",
+        "valid_from": null,
+        "created_at": "<masked>",
+        "context": null,
+        "confidence": 1,
+        "trust_tier": "unknown",
+        "origin": "legacy"
+      },
+      {
+        "id": 5,
+        "fact": "Alice-example note 2 about planning",
+        "kind": "fact",
+        "notability": "medium",
+        "entity_slug": "people/alice-example",
+        "valid_from": null,
+        "created_at": "<masked>",
+        "context": null,
+        "confidence": 1,
+        "trust_tier": "unknown",
+        "origin": "legacy"
+      },
+      {
+        "id": 4,
+        "fact": "Alice-example note 1 about planning",
+        "kind": "fact",
+        "notability": "medium",
+        "entity_slug": "people/alice-example",
+        "valid_from": null,
+        "created_at": "<masked>",
+        "context": null,
+        "confidence": 1,
+        "trust_tier": "unknown",
+        "origin": "legacy"
+      },
+      {
+        "id": 3,
+        "fact": "Rides a bike to work.",
+        "kind": "fact",
+        "notability": "medium",
+        "entity_slug": "people/alice-example",
+        "valid_from": null,
+        "created_at": "<masked>",
+        "context": null,
+        "confidence": 1,
+        "trust_tier": "unknown",
+        "origin": "legacy"
+      },
+      {
+        "id": 2,
+        "fact": "Owns a small sailing boat.",
+        "kind": "fact",
+        "notability": "medium",
+        "entity_slug": "people/alice-example",
+        "valid_from": "<masked-ts>",
+        "created_at": "<masked>",
+        "context": null,
+        "confidence": 0.061,
+        "trust_tier": "unknown",
+        "origin": "legacy"
+      },
+      {
+        "id": 1,
+        "fact": "Prefers green tea in the morning.",
+        "kind": "fact",
+        "notability": "medium",
+        "entity_slug": "people/alice-example",
+        "valid_from": "<masked-ts>",
+        "created_at": "<masked>",
+        "context": null,
+        "confidence": 0.061,
+        "trust_tier": "unknown",
+        "origin": "legacy"
+      }
+    ]
+  }
+}

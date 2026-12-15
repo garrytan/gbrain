@@ -1,0 +1,2 @@
+[gbrain] embeddings are off on this brain by choice (embedding_disabled), so search is keyword-only and no query text is sent to an embedding provider. If the user wants semantic search, `gbrain doctor --json` names the enable command; turning it on needs their consent.
+Keyword matches: 1 page (pages containing these words, not a count of these rows). List them all with: gbrain search <words> --match keyword

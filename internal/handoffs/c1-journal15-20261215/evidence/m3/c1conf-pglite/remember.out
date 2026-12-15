@@ -1,0 +1,92 @@
+{
+  "id": "1",
+  "status": "inserted",
+  "revision": "d625f817-d4f8-4373-a9fb-a888f376c707",
+  "entity_slug": "people/alice-example",
+  "persistence": {
+    "mode": "database"
+  },
+  "status_text": "remembered as fact #1",
+  "valid_until": null,
+  "write_through": {
+    "skipped": "no_repo_configured",
+    "written": false
+  },
+  "degraded_dedup": true,
+  "embedding_state": "disabled",
+  "protocol_version": 1,
+  "outcome": {
+    "id": "1",
+    "status": "inserted",
+    "revision": "d625f817-d4f8-4373-a9fb-a888f376c707",
+    "entity_slug": "people/alice-example",
+    "persistence": {
+      "mode": "database"
+    },
+    "status_text": "remembered as fact #1",
+    "valid_until": null,
+    "write_through": {
+      "skipped": "no_repo_configured",
+      "written": false
+    },
+    "degraded_dedup": true,
+    "embedding_state": "disabled",
+    "protocol_version": 1
+  },
+  "request_id": "82329010-5103-4c13-90aa-e0f7e9f039cf",
+  "state": "committed",
+  "retry_after_ms": null,
+  "created_at": "2026-12-15T15:26:37.311Z",
+  "updated_at": "2026-12-15T15:26:37.515Z",
+  "write_request": {
+    "id": "1",
+    "status": "inserted",
+    "revision": "d625f817-d4f8-4373-a9fb-a888f376c707",
+    "entity_slug": "people/alice-example",
+    "persistence": {
+      "mode": "database"
+    },
+    "status_text": "remembered as fact #1",
+    "valid_until": null,
+    "write_through": {
+      "skipped": "no_repo_configured",
+      "written": false
+    },
+    "degraded_dedup": true,
+    "embedding_state": "disabled",
+    "protocol_version": 1,
+    "outcome": {
+      "id": "1",
+      "status": "inserted",
+      "revision": "d625f817-d4f8-4373-a9fb-a888f376c707",
+      "entity_slug": "people/alice-example",
+      "persistence": {
+        "mode": "database"
+      },
+      "status_text": "remembered as fact #1",
+      "valid_until": null,
+      "write_through": {
+        "skipped": "no_repo_configured",
+        "written": false
+      },
+      "degraded_dedup": true,
+      "embedding_state": "disabled",
+      "protocol_version": 1
+    },
+    "request_id": "82329010-5103-4c13-90aa-e0f7e9f039cf",
+    "state": "committed",
+    "retry_after_ms": null,
+    "created_at": "2026-12-15T15:26:37.311Z",
+    "updated_at": "2026-12-15T15:26:37.515Z"
+  },
+  "page": "people/alice-example",
+  "visibility": "world",
+  "notices": [
+    {
+      "code": "degraded_dedup",
+      "kind": "info",
+      "why": "No embedding provider is configured, so remember detects only exact duplicates; a near-duplicate phrasing of an existing fact inserts a second fact. Recall first when unsure whether a fact is already saved.",
+      "contract_version": 1
+    }
+  ]
+}

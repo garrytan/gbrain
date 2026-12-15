@@ -1,0 +1,46 @@
+{
+  "error": "unavailable",
+  "code": "unavailable",
+  "message": "recall could not rank facts for this question: the facts read failed.",
+  "suggestion": "Retry the same call in a few seconds; if it keeps failing, run `gbrain doctor --json`.",
+  "protocol_version": 1,
+  "reason": "facts_read_failed",
+  "why": "Reading the fact candidates failed (This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.); an empty list here would read as \"no saved facts\".",
+  "fix": {
+    "argv": [
+      "gbrain",
+      "recall",
+      "--question",
+      "what does alice prefer",
+      "--limit",
+      "50",
+      "--brain",
+      "host",
+      "--source",
+      "default"
+    ],
+    "command": "gbrain recall --question 'what does alice prefer' --limit 50 --brain host --source default",
+    "consent": [],
+    "actor": "provider",
+    "next": "wait",
+    "why": "Retry the same recall after a few seconds.",
+    "verify": {
+      "argv": [
+        "gbrain",
+        "doctor",
+        "--json",
+        "--brain",
+        "host"
+      ]
+    },
+    "requires_exclusive": false
+  },
+  "contract_version": 1,
+  "docs_cmd": [
+    "gbrain",
+    "errors",
+    "unavailable"
+  ],
+  "class": "unavailable",
+  "retryable": false
+}

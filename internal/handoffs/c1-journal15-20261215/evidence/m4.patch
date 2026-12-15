@@ -1,0 +1,585 @@
+diff --git a/scripts/check-source-config-leak.sh b/scripts/check-source-config-leak.sh
+index a6673e7470..4ab22c386d 100755
+--- a/scripts/check-source-config-leak.sh
++++ b/scripts/check-source-config-leak.sh
+@@ -72,6 +72,7 @@ FOUND=0
+ #   - src/commands/sources.ts runFederate/runWebhook* (mutators write raw)
+ #   - src/core/migrate.ts (DDL data references not serialization)
+ #   - src/core/sources-ops.ts (CLI feedback prints structured fields, not raw config)
++#   - src/core/engine-sql/source-add.ts (sources add writes the new row's config as $4::text::jsonb; nothing is printed)
+ #   - test/ (tests are allowed to introspect raw config)
+ 
+ # Grep for `r.config\|src.config\|source.config` near JSON.stringify/console.log/res.json
+@@ -117,6 +118,7 @@ FILTERED=$(echo "$CANDIDATES" | \
+   grep -v 'src/commands/sources.ts' | \
+   grep -v 'src/core/migrate.ts' | \
+   grep -v 'src/core/sources-ops.ts' | \
++  grep -v 'src/core/engine-sql/source-add.ts' | \
+   grep -v 'src/commands/init.ts' | \
+   grep -v 'src/core/config.ts' || true)
+ 
+diff --git a/src/core/rust-engine/member-access.ts b/src/core/rust-engine/member-access.ts
+index 6c14580217..c8dbe3e6ee 100644
+--- a/src/core/rust-engine/member-access.ts
++++ b/src/core/rust-engine/member-access.ts
+@@ -32,8 +32,9 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
+   'readPageExtractionWatermark', 'readPageExtractionReceipt', 'readExtractReceiptSlot', 'readExtractReceiptSeal',
+   'readExtractionLagCounts', 'readOntologyRival', 'filterPagesAtRevision', 'listAttendanceMatches',
+   'listExtractionPendingPages', 'readExtractKindRollup7d', 'countAtomExtractionBacklog',
+-  // Import's link-resolution page read and timeline projection's page tier and live-page reads (store-members/link-timeline-reads.ts).
+-  'readReflexPages', 'listPageTrustTiersByKey', 'lockLivePagesByKey',
++  // Import's link-resolution page read and timeline projection's page tier read (store-members/link-timeline-reads.ts).
++  // Its live-page lock, lockLivePagesByKey, is a row-lock member and waits for an open writer (listed below with them).
++  'readReflexPages', 'listPageTrustTiersByKey',
+   // part7b-71a
+   'countActiveConversationFacts', 'countConversationFactsOutsideWindows', 'countConversationPagesToExtract',
+   'countConversationWindowFacts', 'countEmbeddedFactsAmong', 'countPageConversationFacts', 'findOntologyTwin', 'findSameClaimFenceRow',
+diff --git a/src/shadow/adapter-digests.generated.ts b/src/shadow/adapter-digests.generated.ts
+index be00488c4c..d01b4fde6c 100644
+--- a/src/shadow/adapter-digests.generated.ts
++++ b/src/shadow/adapter-digests.generated.ts
+@@ -201,7 +201,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
+ 
+   ["store-members/facts-trust-reads.ts", "7fe178b596d437e06ce83fd7266a25fb5c9af74040c30a6c5852dc5ebfb03b2a"],
+ 
+-  ["store-members/facts-trust.ts", "3f464329fa77beae9c389db11c6f378b0d4d46311fe0981b4e383b52cd5c67ce"],
++  ["store-members/facts-trust.ts", "03224fe47b5f8d34856cc6b7311104403192438905ee3d10cc03a9081877cdf3"],
+ 
+   ["store-members/facts-write-path.ts", "45b7557546ad67014dc83f45f65fa4fd64378634c8081057ebcd1f796cf51808"],
+ 
+diff --git a/test/engine-parity/c1-carry-activation-trust.test.ts b/test/engine-parity/c1-carry-activation-trust.test.ts
+index 0fadca61da..4b70214a82 100644
+--- a/test/engine-parity/c1-carry-activation-trust.test.ts
++++ b/test/engine-parity/c1-carry-activation-trust.test.ts
+@@ -11,9 +11,10 @@
+  *  - Why existing coverage misses it: the activation tests run on PGLite and Postgres only, where raw SQL serves.
+  *  - Seam: the three exports alone, then getBrainHotMemoryMeta as a tool call reaches it.
+  *
+- * Named limit (Rust, journal-owned): a local `remember` stops before it writes, on the raw SQL of the write-request
+- * identity check (persistence/journal.ts assertPageRequestIdentity), so the remember-then-forget case ends on that typed
+- * refusal on Rust until the journal lane's tree merges; there it must match PGLite.
++ * Merged tree (carry + journal): carry alone, a local `remember` on Rust stopped before it wrote, on the raw SQL of the
++ * write-request identity check (persistence/journal.ts assertPageRequestIdentity). The journal types that check, so on
++ * the merged tree Rust remember writes and forget expires it as on PGLite. The case stays a rustKnownGap only for the
++ * two raw projection-queue reads of the persistence consumer after the commit (named at the case).
+  */
+ import { afterAll, describe, expect, test } from 'bun:test';
+ import { randomUUID } from 'node:crypto';
+@@ -109,8 +110,15 @@ describe('engine parity: activation control reads row trust through typed member
+     return facts.map(id => names(s).get(`facts:${id}`));
+   });
+ 
+-  parityTest('a local remember, then forget of the saved fact: the SQL engines expire it; Rust stops on the journal write-request read', {
+-    methods: ['putPage', 'executeRaw'],
++  parityTest('a local remember, then forget of the saved fact: every engine expires it', {
++    methods: ['putPage', 'listFactsSince'],
++    // Merged tree, Rust: remember inserts, forget expires and no fact stays active, as on PGLite. After the commit the
++    // persistence consumer's page projection rebuild still reads raw SQL, which Rust refuses and the consumer swallows
++    // ("[persistence] phase=execution reason=storage_error ... unfinished work"): selectWindowJobs' probe read
++    // (page-state/projections.ts:603) and rebuildPendingPageProjections' pending-reason read (projections.ts:746). When
++    // both are typed, this marker comes off and the pin below becomes 4 compared.
++    rustKnownGap: { reason: 'page-state/projections.ts:603 and :746 read the projection queue through executeRaw',
++      error: /selectWindowJobs:jsonb_to_recordset[\s\S]*rebuildPendingPageProjections:page_projection_jobs/ },
+   }, async (engine, backend) => {
+     configureGateway({ ...LEGACY_EMBEDDING_CONFIG, env: {} });
+     await registerLocalWriter(engine, 'cli');
+@@ -133,27 +141,21 @@ describe('engine parity: activation control reads row trust through typed member
+     const call = (name: string, params: Record<string, unknown>) =>
+       operationsByName[name]!.handler(ctx, { request_id: randomUUID(), ...params }) as Promise<Record<string, unknown>>;
+     try {
+-      const saved = await call('remember', { fact: TEA, entity: ALICE, provenance: 'parity fixture' }).catch((error: unknown) => {
+-        if (backend !== 'rust') throw error;
+-        // The verb answers `unavailable`; the refusal under it names the journal read it stopped on.
+-        expect({ code: (error as { code?: string }).code, names: /executeRaw/.test(String((error as Error).message)),
+-          refused: rawRefusals.map(r => ({ code: (r.error as { code?: string }).code, caller: r.caller, table: r.table })) })
+-          .toEqual({ code: 'unavailable', names: true,
+-            refused: [{ code: 'engine_capability_missing', caller: 'assertPageRequestIdentity', table: 'persistence_topology_changes' }] });
+-        throw rawRefusals[0]!.error;
+-      });
+-      if (backend === 'rust') throw new Error('Rust remember now writes: replace this limit with the PGLite answer');
++      // Merged tree: the journal's typed assertPageRequestIdentity / getWriteRequest serve, so Rust remember writes and
++      // no raw SQL read is refused on any engine.
++      const saved = await call('remember', { fact: TEA, entity: ALICE, provenance: 'parity fixture' });
+       const id = String(saved.fact_id ?? saved.id);
+       const forgot = await call('forget', { fact_id: id });
+       const after = await engine.listFactsSince('default', new Date(0), { activeOnly: true, limit: 10 });
+-      expect({ status: saved.status, forgot: forgot.expired ?? forgot.status, active: after.map(f => f.fact) }).toEqual({ status: 'inserted', forgot: true, active: [] });
++      expect({ status: saved.status, forgot: forgot.expired ?? forgot.status, active: after.map(f => f.fact),
++        refused: rawRefusals.map(r => `${r.caller}:${r.table}`) }).toEqual({ status: 'inserted', forgot: true, active: [], refused: [] });
+       return { status: saved.status, active: after.length };
+     } finally { await disposePersistenceConsumer(engine).catch(() => {}); }
+   });
+ });
+ 
+-test('the Rust arm compares every activation case with PGLite and refuses only the journal-owned remember', () => {
++test('the Rust arm compares the activation cases with PGLite and refuses none', () => {
+   if (!rustArmRequested()) return;
+   const tally = rustArmTally('test/engine-parity/c1-carry-activation-trust.test.ts');
+-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 1, diverged: 0 });
++  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 0, diverged: 0 });
+ });
+diff --git a/test/engine-parity/c1-carry-code-ref-streamed.slow.test.ts b/test/engine-parity/c1-carry-code-ref-streamed.slow.test.ts
+index b536df5d95..67e004d0b2 100644
+--- a/test/engine-parity/c1-carry-code-ref-streamed.slow.test.ts
++++ b/test/engine-parity/c1-carry-code-ref-streamed.slow.test.ts
+@@ -8,9 +8,10 @@
+  *    does. When the code-edge statement refuses inside that savepoint (after one typed write there), the savepoint
+  *    rolls back alone: the page commits, no code edge and no savepoint write stays, and the import reports success.
+  *    With no injection the SQL arms write both edges.
+- *  - Named limit: on Rust the streamed import refuses earlier, in segmented staging (page-body/ingest.ts
+- *    sourceIncarnation reads through raw SQL), with nothing stored. The test pins that refusal whole, so a Rust
+- *    streamed import that starts to work makes it fail and must then match the SQL arms.
++ *  - Named limit: on Rust the streamed import refuses earlier, at segmented staging, with nothing stored. Merged tree:
++ *    the raw sourceIncarnation read carry pinned is gone, so the refusal is the Rust engine's named page-body limit
++ *    (rust-engine/errors.ts segmentedBodyRefusal, openBodyStaging, page_body). The test pins that refusal whole, so a
++ *    Rust streamed import that starts to work makes it fail and must then match the SQL arms.
+  *  - Seam: the proxy of c1-carry-code-ref-fixture.ts. Real engines, the real streamed import.
+  *  - Slow: each arm imports a file of about 25 MiB twice.
+  */
+@@ -36,8 +37,9 @@ function refusalOf(e: { code?: unknown; message?: string; reason?: unknown; deta
+ const STAGING_REFUSED = {
+   status: 'thrown',
+   error: {
+-    code: 'engine_capability_missing', reason: 'raw_sql', detail: 'member=executeRaw capability=raw_sql outcome=none written=nothing',
+-    message: "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
++    code: 'engine_capability_missing', reason: 'page_body',
++    detail: 'member=openBodyStaging (a page body over 1 MiB: guides/amberline-huge is 26214519 bytes, the limit is 1048576) capability=page_body outcome=none written=nothing',
++    message: "This brain's engine does not support openBodyStaging (a page body over 1 MiB: guides/amberline-huge is 26214519 bytes, the limit is 1048576) yet (it needs the page_body capability), so nothing ran.",
+   },
+   stored: false,
+   edges: [],
+@@ -85,8 +87,8 @@ test('the streamed import (a page over the single-string ceiling) ends the same
+     expect({ backend, got }).toEqual({
+       backend,
+       got: backend === 'rust'
+-        // Named limit (a page over the single-string ceiling on Rust): segmented staging reads the source through raw
+-        // SQL (page-body/ingest.ts sourceIncarnation), so the import refuses before the savepoint, with nothing stored.
++        // Named limit (a page over the single-string ceiling on Rust): segmented staging refuses a body over 1 MiB
++        // (openBodyStaging, page_body), so the import refuses before the savepoint, with nothing stored.
+         ? { injected: { ...STAGING_REFUSED, fired: 0 }, plain: { ...STAGING_REFUSED, fired: 0 } }
+         : {
+           injected: { status: 'imported', error: null, stored: true, edges: [], fired: 1 },
+diff --git a/test/engine-parity/c1-carry-cross-entity-duplicate.test.ts b/test/engine-parity/c1-carry-cross-entity-duplicate.test.ts
+index 49cc19b40c..f2a9d2855c 100644
+--- a/test/engine-parity/c1-carry-cross-entity-duplicate.test.ts
++++ b/test/engine-parity/c1-carry-cross-entity-duplicate.test.ts
+@@ -321,6 +321,12 @@ describe('C1 carry V1b: the near-duplicate stage of the cross-entity lookup', ()
+   // through `executeRaw`, which a Rust brain refuses, and the stage's catch turned the refusal into "no near match".
+   parityTest('names a near-identical fact of another entity from the stored embeddings, with no refusal', {
+     methods: ['insertFact', 'expireFact', 'findCrossEntityExactCandidates', 'readFactEmbeddingForDuplicate', 'findCrossEntitySemanticCandidates'],
++    // Merged tree: the SQL candidate read carries master's GST-6699 coarse distance ceiling
++    // (engine-sql/cross-entity-duplicate.ts COARSE_DISTANCE_CEILING), so 'far' is not a candidate there. The Rust member
++    // has no ceiling yet and still returns 'far' (carry finding). The lookup's 0.92 floor drops 'far' on every arm, so
++    // the notice is the same; only the candidate read differs. When the Rust member gets the ceiling, this marker comes
++    // off and the pin below becomes 5 compared.
++    rustKnownGap: { reason: 'carry: the Rust findCrossEntitySemanticCandidates has no GST-6699 coarse distance ceiling', error: /"far"/ },
+   }, async (raw) => {
+     const refusals: string[] = [];
+     const engine = strict(raw, refusals);
+@@ -377,7 +383,7 @@ describe('C1 carry V1b: the near-duplicate stage of the cross-entity lookup', ()
+       refusals,
+     };
+     expect(out.refusals).toEqual([]);
+-    expect(out.candidates).toEqual(['exact', 'far', 'near', 'near-2', 'near-no-entity', 'negated']);
++    expect(out.candidates).toEqual(['exact', 'near', 'near-2', 'near-no-entity', 'negated']);
+     expect(out.stored).toEqual({ saved: { model: MODEL, dims: 1536 }, bare: { model: null, dims: null }, otherSource: null, expired: null });
+     expect(out.remote).toEqual(out.withEmbedding);
+     // The saved row with an embedding: the two exact copies, then the near-identical ones nearest first. A negated
+@@ -395,5 +401,5 @@ describe('C1 carry V1b: the near-duplicate stage of the cross-entity lookup', ()
+ test('the Rust arm compares the served cases and refuses each named limit', () => {
+   if (!rustArmRequested()) return;
+   const tally = rustArmTally('test/engine-parity/c1-carry-cross-entity-duplicate.test.ts');
+-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 5, refused: 5, diverged: 0 });
++  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 5, diverged: 0 });
+ });
+diff --git a/test/engine-parity/c1-carry-dedupe.test.ts b/test/engine-parity/c1-carry-dedupe.test.ts
+index 0d1ebd088a..5ec4ad83fe 100644
+--- a/test/engine-parity/c1-carry-dedupe.test.ts
++++ b/test/engine-parity/c1-carry-dedupe.test.ts
+@@ -228,11 +228,10 @@ describe('c1 carry: the duplicate-decision and company-link step of a sync', ()
+ 
+   // EMBER-c1-116 B: an apply whose expectRevision is stale writes nothing and says stale, even when one of its
+   // decisions also has a bad decided_at. Postgres checks the revision first (engine-sql/identity-decisions.ts:142).
+-  // Known gap on Rust until INIT: the carry store validates the upsert first and throws invalid_argument; part 8
+-  // (PR 11810, 6ebbcd9e5f) checks the revision first. rustKnownGap pins that one error and fails once Rust passes.
++  // Rust matches since INIT brought part 8 (PR 11810, 6ebbcd9e5f), which checks the revision first; before it the carry
++  // store validated the upsert first and threw invalid_argument.
+   parityTest('a stale apply with a bad decided_at says stale and writes nothing', {
+     methods: ['putPage', 'applyIdentityDecisions', 'listIdentityDecisions'], timeout: 60000,
+-    rustKnownGap: { reason: 'INIT: part 8 (PR 11810) checks the revision before it validates decided_at', error: /^\[rust\] applyIdentityDecisions: decided_at is not a timestamp: not-a-date$/ },
+   }, async (raw) => {
+     const errors: Refusal[] = [];
+     const engine = strict(raw, errors);
+@@ -262,12 +261,12 @@ describe('c1 carry: the duplicate-decision and company-link step of a sync', ()
+   });
+ });
+ 
+-// Three cases are compared on Rust: the sync reconciles, links and fills on every arm, the direct reads match row
+-// for row, and number and capital tokens match the same pages. A dedupe adapter that is reverted or starts refusing
+-// makes a case stop or fail, and changes this pin. The fourth case (EMBER-c1-116 B, stale apply) is a rustKnownGap until
+-// INIT brings part 8's fix; then its marker comes off, it is compared too, and this pin becomes 4.
+-test('the Rust arm compares all three dedupe cases', () => {
++// Four cases are compared on Rust: the sync reconciles, links and fills on every arm, the direct reads match row
++// for row, number and capital tokens match the same pages, and a stale apply with a bad decided_at says stale
++// (EMBER-c1-116 B, compared since INIT brought part 8's fix). A dedupe adapter that is reverted or starts refusing
++// makes a case stop or fail, and changes this pin.
++test('the Rust arm compares all four dedupe cases', () => {
+   if (!rustArmRequested()) return;
+   const tally = rustArmTally('test/engine-parity/c1-carry-dedupe.test.ts');
+-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 0, diverged: 0 });
++  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 0, diverged: 0 });
+ });
+diff --git a/test/engine-parity/c1-carry-embed-stale-reads.test.ts b/test/engine-parity/c1-carry-embed-stale-reads.test.ts
+index 2286295d0b..9c30fc5611 100644
+--- a/test/engine-parity/c1-carry-embed-stale-reads.test.ts
++++ b/test/engine-parity/c1-carry-embed-stale-reads.test.ts
+@@ -131,6 +131,11 @@ const PAGES: Record<string, string> = {
+ describe('c1 carry: embed --stale reads on a fresh brain', () => {
+   parityTest('embed --stale after an import with no embedding embeds every imported chunk', {
+     methods: ['countEmbedPendingProjections', 'countArchivedEmbeddingWork', 'upsertChunks', 'getChunks'],
++    // Merged tree: the per-page lease is served now, so the embed gets further. The next Rust stop is the content-drift
++    // sweep after the embed: lockState (content-drift-sweep.ts:106) locks its config cursor row through `executeRaw`
++    // inside a transaction, which the Rust engine refuses; the embed prints a warning and swallows it. The chunks are
++    // embedded on every arm. When the sweep's cursor lock is typed, this marker comes off and the pin below becomes 2.
++    rustKnownGap: { reason: 'content-drift-sweep.ts:106 lockState reads its cursor row through executeRaw', error: /executeRaw[\s\S]*transaction/ },
+   }, async (raw) => {
+     const refused: string[] = [];
+     const engine = strict(raw, refused);
+@@ -219,7 +224,8 @@ describe('c1 carry: embed --stale reads on a fresh brain', () => {
+ 
+ // The reads case is served by the Rust store. A readiness read that starts refusing would end that case on a typed
+ // refusal, which the harness counts as a stop, not a failure; this pin fails instead. Carry alone, the embed case fails
+-// on the Rust arm at the per-page lease (page-embedding-lease.ts:87, minion_queue), which the embed swallows.
++// on the Rust arm at the per-page lease (page-embedding-lease.ts:87, minion_queue), which the embed swallows; on the
++// merged tree it is a rustKnownGap at the content-drift sweep's cursor lock (content-drift-sweep.ts:106).
+ test('the Rust arm compares the reads case of this file and stops nothing on a typed refusal', () => {
+   if (!rustArmRequested()) return;
+   const tally = rustArmTally('test/engine-parity/c1-carry-embed-stale-reads.test.ts');
+diff --git a/test/engine-parity/c1-carry-get-quoted.test.ts b/test/engine-parity/c1-carry-get-quoted.test.ts
+index ca7fc17a7c..4bd340d188 100644
+--- a/test/engine-parity/c1-carry-get-quoted.test.ts
++++ b/test/engine-parity/c1-carry-get-quoted.test.ts
+@@ -16,9 +16,9 @@
+  * Only per-arm write facts are masked in the compared text: page id, created_at, updated_at, revision and
+  * knowledge_revision. Every other byte of the tool's text is compared as returned.
+  *
+- * Rust stop, pinned: on the Rust arm every get_page still ends in a typed `engine_capability_missing` on
+- * readPageTrustRows (the `pages` capability; the addon does not serve it yet). The Rust text is checked to be exactly
+- * that refusal, so this pin goes red the day the addon serves the read, and the Rust text must then join the compare.
++ * Rust, compared (merged tree): the addon serves readPageTrustRows, so the Rust get_page text joins the byte compare.
++ * Carry's pin (every Rust get_page ended in engine_capability_missing on readPageTrustRows) went red on the merged tree
++ * as it said it would, and the Rust text now joins the compare.
+  *
+  * Rust case, compared: the typed reads under get_page that the Rust store serves (the stored page with its frontmatter
+  * scalars, its tags, and the carry's hidden-page check `pageAwaitsRederive`) answer the same on every arm, with no
+@@ -57,7 +57,7 @@ async function seed(engine: BrainEngine): Promise<void> {
+ }
+ 
+ describe('C1 carry: get on a quoted page', () => {
+-  test('MCP and local get_page text is byte-identical on PGLite and Postgres; Rust stops at readPageTrustRows', async () => {
++  test('MCP and local get_page text is byte-identical on PGLite, Postgres and Rust', async () => {
+     const home = mkdtempSync(join(tmpdir(), 'gbrain-c1-get-quoted-'));
+     try {
+       await withEnv({ GBRAIN_BACKUP_CHECK: 'off', GBRAIN_NO_ONBOARD_NUDGE: '1', GBRAIN_HOME: home }, async () => {
+@@ -73,16 +73,6 @@ describe('C1 carry: get on a quoted page', () => {
+           const text = [await read('chats/standup-example', true), await read('chats/standup-example', false), await read('notes/control-example', false)].join('\n');
+           texts.set(arm.backend, text);
+         }
+-        const rust = texts.get('rust');
+-        if (rust !== undefined) {
+-          texts.delete('rust');
+-          for (const line of rust.split('\n')) {
+-            const body = JSON.parse(JSON.parse(line).content[0].text);
+-            expect({ code: body.code, read: /readPageTrustRows/.test(body.message), capability: /pages capability/.test(body.message) })
+-              .toEqual({ code: 'engine_capability_missing', read: true, capability: true });
+-          }
+-          console.log('[get-quoted] rust arm: stopped on readPageTrustRows (pages capability) for all 3 reads');
+-        }
+         const [first, ...rest] = [...texts.entries()];
+         console.log(`[get-quoted] arms=${[...texts.keys()].join(',')} bytes=${first![1].length}`);
+         console.log(`[get-quoted] ${first![0]} text:\n${first![1]}`);
+diff --git a/test/engine-parity/c1-carry-import-embeddings.test.ts b/test/engine-parity/c1-carry-import-embeddings.test.ts
+index c87a5436b2..8351c7d0c7 100644
+--- a/test/engine-parity/c1-carry-import-embeddings.test.ts
++++ b/test/engine-parity/c1-carry-import-embeddings.test.ts
+@@ -170,12 +170,11 @@ parityTest('an embedded import stores the same chunks, vectors, model labels and
+ 
+ /**
+  * The query and search operations end to end (CLI JSON, CLI text with printed scores, MCP envelope) after the same
+- * embedded import: the SQL arms answer the same bytes. The Rust arm imports and searches (the parity case above), and
+- * its operations stop on the next named refusals, which this case pins without chasing them:
+- *  - the CLI operations and the remote MCP query read page trust (`readPageTrustRows`, pages capability) to stamp the
+- *    results (src/core/eligibility/stamp.ts loadPageTrust), a store member the Rust engine does not serve yet;
+- *  - the remote MCP search now serves alias canonicals for the stdio caller's record and reaches the same
+- *    readPageTrustRows refusal. Its whole envelope is pinned below.
++ * embedded import: the SQL arms answer the same bytes. The Rust arm imports and searches (the parity case above).
++ * Merged tree: the addon serves readPageTrustRows (carry's pinned stop), so the Rust search operations (MCP envelope
++ * and CLI) join the byte compare, and the Rust query operations stop on the next named refusal, pinned without chasing
++ * it: the facts arm reads the facts embedding column's type through raw SQL (src/core/search/fact-relevance.ts
++ * factsEmbeddingColumn, `executeRaw`, raw_sql capability).
+  * The remote MCP query's vector read and the remote MCP search's backlink counts (for the stdio caller's record) are
+  * served, as test/engine-parity/c1-carry-caller-vector-search.test.ts and c1-carry-caller-backlink-counts.test.ts pin.
+  */
+@@ -203,38 +202,22 @@ test('query and search operations: the same envelopes on the SQL arms; the Rust
+   if (rust !== undefined) {
+     texts.delete('rust');
+     // Lines alternate: the MCP envelope (its text is the error body), then the CLI result or what it threw.
+-    const stops = rust.split('\n').map((line, i) => {
++    const stops = rust.split('\n').slice(0, 2).map((line, i) => {
+       const parsed = JSON.parse(line);
+       const t = (i % 2 === 0 ? JSON.parse(parsed.content?.[0]?.text ?? '{}') : parsed.thrown) as { code?: unknown; message?: string } | undefined;
+       return { code: t?.code, member: /does not support (\w+)/.exec(t?.message ?? '')?.[1] ?? t?.message, capability: /needs the (\w+) capability/.exec(t?.message ?? '')?.[1] ?? null };
+     });
+-    const trust = { code: 'engine_capability_missing', member: 'readPageTrustRows', capability: 'pages' };
+-    expect(stops).toEqual([
+-      trust, trust,
+-      trust, trust,
+-    ]);
+-    // The remote MCP search's refusal, byte for byte.
+-    const what = 'readPageTrustRows';
+-    expect(JSON.parse(rust.split('\n')[2]!)).toEqual({
+-      isError: true,
+-      content: [{ type: 'text', text: JSON.stringify({
+-        error: 'engine_capability_missing',
+-        code: 'engine_capability_missing',
+-        message: `This brain's engine does not support ${what} yet (it needs the pages capability), so nothing ran.`,
+-        suggestion: 'Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.',
+-        docs: 'https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell',
+-        detail: `member=${what} capability=pages outcome=none written=nothing`,
+-        reason: 'pages',
+-        docs_cmd: ['gbrain', 'errors', 'engine_capability_missing'],
+-        class: 'caller',
+-        retryable: false,
+-        contract_version: 1,
+-      }, null, 2) }],
+-    });
++    const raw = { code: 'engine_capability_missing', member: 'executeRaw', capability: 'raw_sql' };
++    expect(stops).toEqual([raw, raw]);
++    // The search lines join the SQL arms' compare below.
++    texts.set('rust:search', rust.split('\n').slice(2).join('\n'));
+   }
+   const [first, ...rest] = [...texts.entries()];
+   expect(first).toBeDefined();
+-  for (const [backend, text] of rest) expect({ backend, text }).toEqual({ backend, text: first![1] });
++  for (const [backend, text] of rest) {
++    const want = backend === 'rust:search' ? first![1].split('\n').slice(2).join('\n') : first![1];
++    expect({ backend, text }).toEqual({ backend, text: want });
++  }
+   // The SQL envelopes carry results, not refusals.
+   expect(first![1]).not.toContain('engine_capability_missing');
+   expect(first![1]).not.toContain('"thrown"');
+diff --git a/test/engine-parity/c1-carry-page-batch-read.test.ts b/test/engine-parity/c1-carry-page-batch-read.test.ts
+index fe96d47d07..456a2293da 100644
+--- a/test/engine-parity/c1-carry-page-batch-read.test.ts
++++ b/test/engine-parity/c1-carry-page-batch-read.test.ts
+@@ -174,7 +174,9 @@ test('put_pages commits both pages with equal full first and terminal receipts a
+         expect({state:row.state,code:row.error_code}).toEqual({state:'committed',code:null});
+         expect((await engine.readRequestEffects(row.id)).find(e=>e.kind==='links')).toEqual({kind:'links',state:'queued',error_code:null,outcome:null,recovering:false});
+       }
+-      if(arm.backend==='rust') expect(sites[0]).toBe('at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts)');
++      // Merged tree: carry's first Rust raw site (projection.ts rebuildPendingSegmentedProjections) is no longer reached;
++      // with the journal's typed consumer members, put_pages on Rust sends no raw statement through this engine at all.
++      if(arm.backend==='rust') expect(sites).toEqual([]);
+       results.push({backend:arm.backend,first:f,terminal:t});
+       });
+       const finalRows=await engine.listWriteRequestsByRequestIds(childIds);
+diff --git a/test/engine-parity/c1-carry-sources-add.test.ts b/test/engine-parity/c1-carry-sources-add.test.ts
+index 82802bad16..fc2e1b1768 100644
+--- a/test/engine-parity/c1-carry-sources-add.test.ts
++++ b/test/engine-parity/c1-carry-sources-add.test.ts
+@@ -311,13 +311,14 @@ describe('c1 carry: sources add on a brain without managed storage', () => {
+   });
+ });
+ 
+-// Carry alone: the default-search case fails (brainServes, access/serves.ts:30, journal lane), and the sync passes the
++// Carry alone: the default-search case fails (brainServes, access/serves.ts:30, journal lane). Merged tree (journal in):
++// the default-search case is compared too, so all eight are. The sync passes the
+ // anchor, hold, folder-rule store and size-state reads, imports the page, stamps its anchors, records its upstream
+ // observation and runs dedupe's step with no swallowed typed refusal, so it is compared. The partway-attach case, the
+ // anchor helpers case and the anchor path write case are compared, so the attach and the sync anchor members are served.
+ // A served case that starts refusing changes this pin.
+-test('the Rust arm compares seven cases of this file, the sync included', () => {
++test('the Rust arm compares all eight cases of this file, the sync and the default-search case included', () => {
+   if (!rustArmRequested()) return;
+   const tally = rustArmTally('test/engine-parity/c1-carry-sources-add.test.ts');
+-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 7, refused: 0, diverged: 0 });
++  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 8, refused: 0, diverged: 0 });
+ });
+diff --git a/test/engine-parity/c1-effect-pass-served.test.ts b/test/engine-parity/c1-effect-pass-served.test.ts
+index 30010f27e1..ffdec04804 100644
+--- a/test/engine-parity/c1-effect-pass-served.test.ts
++++ b/test/engine-parity/c1-effect-pass-served.test.ts
+@@ -18,10 +18,9 @@
+  *    touched a request threw the true-up's executeRaw refusal and never gave back the reservation.
+  *  - Why existing coverage misses it: the pass refused at its entry on Rust, so no case reached the worker there.
+  *  - Seam: SQL-arm proofs inject a typed capability refusal with a one-member spy on the arm's own engine.
+- * Named limits (Rust only): the embedding effect refuses at `readSegmentedEmbedPage` and stays queued on its retry path
+- * (`queued`, `engine_capability_missing`, attempts 1 after one pass),
+- * so its request stays unfinished and keeps its reservation until that effect settles; an OAuth client put_page refuses
+- * at submission (`readOAuthClientWriteGrant`, OAUTH-PUT-1).
++ * Named limits (Rust only): an OAuth client put_page refuses at submission (`readOAuthClientWriteGrant`, OAUTH-PUT-1).
++ * Merged tree: the addon serves `readSegmentedEmbedPage`, so the embedding effect settles on Rust as on the SQL arms
++ * (committed, skipped with embedding_disabled); the journal's named limit there no longer holds.
+  */
+ import { describe, expect, test } from 'bun:test';
+ import { randomUUID } from 'node:crypto';
+@@ -172,10 +171,9 @@ describe('engine parity: a served effect pass', () => {
+       // Same links effect, same links. The wanted rows are read back through executeRaw, which Rust refuses.
+       expect({ before: rust.before.links, after: rust.after.links, links: rust.links })
+         .toEqual({ before: sql.before.links, after: sql.after.links, links: sql.links });
+-      // The pass runs both effects and refuses nothing (the true-up's members are served). Named divergence: the
+-      // embedding effect refuses at readSegmentedEmbedPage and waits on its retry backoff, so the second pass claims
+-      // nothing and the request stays unfinished (the true-up leaves its reservation as it is).
+-      expect(rust.after.embedding).toEqual({ state: 'queued', error_code: 'engine_capability_missing', outcome: null });
++      // The pass runs both effects and refuses nothing (the true-up's members are served). Merged tree: the embedding
++      // effect reads its page through the served readSegmentedEmbedPage and settles as on the SQL arms.
++      expect(rust.after.embedding).toEqual(embeddingSkipped);
+       expect({ first: rust.first, second: rust.second }).toEqual({ first: sql.first, second: sql.second });
+       expect(rust.wanted).toEqual(EXECUTE_RAW_REFUSAL);
+     }
+@@ -235,8 +233,8 @@ describe('engine parity: a served effect pass', () => {
+     if (rustArmRequested()) {
+       const rust = seen.rust!;
+       expect({ kept: rust.kept!.links, moved: rust.moved }).toEqual({ kept: sql.kept!.links, moved: sql.moved });
+-      // Named divergence: the kept page's embedding refuses at readSegmentedEmbedPage and waits on its retry backoff.
+-      expect(rust.kept!.embedding).toBe(row('queued', 'engine_capability_missing', 'notes/byte-kept', null));
++      // Merged tree: the kept page's embedding settles as on the SQL arms (readSegmentedEmbedPage is served).
++      expect(rust.kept!.embedding).toBe(sql.kept!.embedding);
+     }
+   }, 120_000);
+ 
+diff --git a/test/engine-parity/c1-forget-withdrawal.test.ts b/test/engine-parity/c1-forget-withdrawal.test.ts
+index cc787dccde..a0ebf86fd4 100644
+--- a/test/engine-parity/c1-forget-withdrawal.test.ts
++++ b/test/engine-parity/c1-forget-withdrawal.test.ts
+@@ -133,7 +133,7 @@ for (const backend of BACKENDS) {
+       // The withdrawal on its own (as facts/forget.ts runs it), with a request id: it locks the source and queues the effects.
+       const b = await remember(DIRECT, 'b');
+       const [request] = await engine.listWriteRequestsByRequestIds([b.requestId]).catch(() => []);
+-      const commitMeta: { subject?: string; visibility?: string; expiredIds?: number[] } = {};
++      const commitMeta: { found?: boolean; subject?: string; visibility?: string; expiredIds?: number[] } = {};
+       const direct = await settle(() => maintenanceTransaction(engine, tx => recordFactWithdrawal(tx, b.id, 'default', false, { requestId: request?.id ?? randomUUID(), commitMeta })));
+       return { remembered: [a.status, b.status], first, again, direct, commitMeta: { ...commitMeta, expiredIds: commitMeta.expiredIds?.map(id => ids[id] ?? id) },
+         withdrawn: [await engine.isFactWithdrawn('default', 'world', FACT, ENTITY, null), await engine.isFactWithdrawn('default', 'world', DIRECT, ENTITY, null)] };
+@@ -147,7 +147,7 @@ for (const backend of BACKENDS) {
+     expect(result).toEqual({ sent: [], value: {
+       remembered: ['inserted', 'inserted'],
+       first: { ok: { expired: true, state: 'committed' } }, again: { ok: { expired: false, state: 'committed' } },
+-      direct: { ok: { withdrawn: true, pages: [] } }, commitMeta: { subject: ENTITY, visibility: 'world', expiredIds: ['b'] }, withdrawn: [true, true] },
++      direct: { ok: { withdrawn: true, pages: [] } }, commitMeta: { found: true, subject: ENTITY, visibility: 'world', expiredIds: ['b'] }, withdrawn: [true, true] },
+     calls: {
+       // The CLI forget reads the claim in its submission, its preparation and its writer (locked); the direct one in its plan and writer.
+       readFactWithdrawalClaim: { count: 10, distinct: [claim('a'), claim('a', true), claim('b'), claim('b', true)] },
+diff --git a/test/engine-parity/c1-owner-only-links.test.ts b/test/engine-parity/c1-owner-only-links.test.ts
+index d157b9e3c6..9a85008a72 100644
+--- a/test/engine-parity/c1-owner-only-links.test.ts
++++ b/test/engine-parity/c1-owner-only-links.test.ts
+@@ -29,9 +29,8 @@
+  *    caught a refusal; the setting goes when carry 0d10 types the coalesce read. Fixture SQL only creates or opens a source, as harness.ts
+  *    does. A Postgres reopen is a new pool on the same database. The member's fail-closed answers use a fake store handle.
+  *
+- * Named limit (Rust): `gbrain sources remove` (sources-ops.ts:1000 removeSource) reads the source row through raw SQL
+- * (sources-ops.ts:310 fetchSourceRow) before it reaches source-delete.ts deleteSourceRow; the Rust engine refuses that read,
+- * so on Rust the source stays and the answer stays yes. The pin stays until carry 0d9b (SOURCES-REMOVE) lands.
++ * Merged tree: carry 2af1efc918 (SOURCES-REMOVE) is in, so `gbrain sources remove` (sources-ops.ts removeSource) serves on Rust
++ * and every case, the removal included, equals PGLite. The journal's named limit (the raw fetchSourceRow read) is gone.
+  */
+ import { describe, expect, test } from 'bun:test';
+ import { randomUUID } from 'node:crypto';
+@@ -312,12 +311,8 @@ describe('engine parity: the owner-only answer survives a reopen', () => {
+     });
+     if ('postgres' in seen) expect(seen.postgres).toEqual(pglite);
+     if (rustArmRequested()) {
+-      const rust = seen.rust!;
+-      const { 'sources remove': rustRemove, ...rest } = rust;
+-      const { 'sources remove': _sqlRemove, ...sqlRest } = pglite;
+-      expect(rest).toEqual(sqlRest);
+-      // Named limit: removeSource deletes through raw SQL, which Rust refuses; the source stays and the answer stays yes.
+-      expect(rustRemove).toMatchObject({ outcome: { code: 'engine_capability_missing' }, before: { present: true, rows: ['vault'] }, after: { present: true, rows: ['vault'] } });
++      // Merged tree: the removal serves on Rust too, so the whole Rust answer equals PGLite's.
++      expect(seen.rust).toEqual(pglite);
+     }
+   }, 240_000);
+ });
+diff --git a/test/engine-parity/c1-timeline-forget-source-reads.test.ts b/test/engine-parity/c1-timeline-forget-source-reads.test.ts
+index e4d7e52b66..0031fffb40 100644
+--- a/test/engine-parity/c1-timeline-forget-source-reads.test.ts
++++ b/test/engine-parity/c1-timeline-forget-source-reads.test.ts
+@@ -30,9 +30,10 @@
+  * Rust arm pins with its exact message. A negative control proves the `sent` filter still sees a raw read whose
+  * direct caller is a persistence module.
+  *
+- * Named stop (Rust, journal): the keep edit and the claim edit version the prior page with createVersion's preimage
+- * option, which journal's Rust member does not take; carry's store-members/versions.ts does, so both are rechecked on
+- * the merged tree. On Rust the grade clear is reached by the create only; its clearing is proven at member level.
++ * Named stop (Rust, merged tree): the keep edit and the claim edit pass createVersion's preimage option (carry's
++ * store-members/versions.ts serves it) and stop at the next raw read, trust/page-write.ts recordAgentPageLowering's
++ * `SELECT trust_tier FROM pages`, left raw until after the bake-off. On Rust the grade clear is reached by the create
++ * only; its clearing is proven at member level.
+  *
+  * Named gaps (Rust, journal): the newest-timeline-entry read a flagged entry makes (semantic-pages.ts, gate verdict
+  * 'flag' only), forget's file-backed page check (behind facts/withdrawal.ts planFactWithdrawal, which still refuses),
+@@ -112,7 +113,7 @@ const put = (ctx: OperationContext, sourceId: string, slug: string, content: str
+   operation: 'put_page', params: { slug, content, source_id: sourceId, request_id: randomUUID(), force: true }, waitMs: 30_000 });
+ const status = (reply: unknown) => ({ status: (reply as { status?: unknown }).status ?? null, reason: (reply as { reason?: unknown }).reason ?? null });
+ 
+-const KEEP_STOP = "This brain's engine does not support createVersion (option preimage) yet (it needs the page_versions capability), so nothing ran.";
++const KEEP_STOP = "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.";
+ /** The negative control's statement: a raw read sent directly from a persistence module (sync-page-fault.ts liveRevision). */
+ const LIVE_REVISION = 'SELECT knowledge_revision::text AS revision FROM pages WHERE source_id=$1 AND slug=$2';
+ for (const backend of testBackends()) {
+@@ -169,8 +170,8 @@ for (const backend of BACKENDS) {
+       collide: { error: { code: 'take_row_collision', message: COLLISION,
+         suggestion: `The content itself was refused, so resubmitting it unchanged refuses again. ${COLLISION_WHY} Then submit the corrected content with a new request_id.` } },
+       afterCollide: { takes: stored, body: 'Draft.' },
+-      // Named stop (Rust): the keep edit versions the prior page with createVersion's preimage option, which journal's
+-      // Rust member does not take (carry's store-members/versions.ts does); nothing is written.
++      // Named stop (Rust): the keep edit passes createVersion's preimage option and stops at trust/page-write.ts
++      // recordAgentPageLowering's raw tier read; the publication rolls back, so nothing is written.
+       ...backend === 'rust' ? { keep: { stop: KEEP_STOP }, afterKeep: { takes: stored, body: 'Draft.' } }
+         : { keep: { ok: { status: 'created_or_updated', reason: null } }, afterKeep: { takes: stored, body: 'Kept.' } } });
+     expect(out.sent).toEqual([]);
+@@ -196,7 +197,7 @@ for (const backend of BACKENDS) {
+     const second = { row_num: 2, claim: 'A second graded take', ...graded };
+     expect(out).toEqual({ sent: [], unparsedPrior: 0, value: {
+       create: { ok: { status: 'created_or_updated', reason: null } },
+-      // Named stop (Rust, journal): the edit versions the prior page with createVersion's preimage option, as the keep
++      // Named stop (Rust): the edit stops at trust/page-write.ts recordAgentPageLowering's raw tier read, as the keep
+       // edit above does; nothing is written, so both grades stay.
+       ...backend === 'rust' ? { edit: { stop: KEEP_STOP }, takes: [{ row_num: 1, claim: 'The first graded take', ...graded }, second] }
+         : { edit: { ok: { status: 'created_or_updated', reason: null } },
+diff --git a/test/engine-parity/search-privacy.test.ts b/test/engine-parity/search-privacy.test.ts
+index 8946b66d91..fbc1dde271 100644
+--- a/test/engine-parity/search-privacy.test.ts
++++ b/test/engine-parity/search-privacy.test.ts
+@@ -289,11 +289,11 @@ const refusal = async (run: () => Promise<unknown>): Promise<Refusal> => {
+   return { code: error?.code, message: error?.message };
+ };
+ 
+-/** The members that refuse `excludePrivate`, each as the call that carries it. */
++/** The members that refuse `excludePrivate`, each as the call that carries it. Merged tree: getChunkWindows serves
++ * excludePrivate and requireSafeChunks (carry 5b5c5174bc, store-members/chunk-queries.ts), so it is in no refusal list. */
+ const EXCLUDE_PRIVATE_CALLS: Array<[string, (e: BrainEngine) => Promise<unknown>]> = [
+   ['searchKeywordChunks', (e) => e.searchKeywordChunks(Q, { excludePrivate: true })],
+   ['getChunkPage', (e) => e.getChunkPage('notes/open', { fromIndex: 0, limit: 5, excludePrivate: true })],
+-  ['getChunkWindows', (e) => e.getChunkWindows([{ page_id: 1, from_index: 0, to_index: 1, priority: 0 }], { chunkSources: ['compiled_truth'], maxRows: 10, excludePrivate: true } as never)],
+   ['countChunklessPagesWithContent', (e) => e.countChunklessPagesWithContent({ excludePrivate: true } as never)],
+   ['listChunklessPagesWithContent', (e) => e.listChunklessPagesWithContent({ excludePrivate: true } as never)],
+ ];
+@@ -338,7 +338,6 @@ describe('the Rust arm answers or refuses each private-page case the way this fi
+       ['searchKeywordPages', () => engine.searchKeywordPages(Q, { notAnOption: true } as never, WINDOW), 'notAnOption'],
+       ['searchTitles', () => engine.searchTitles(Q, { notAnOption: true } as never), 'notAnOption'],
+       ['getChunkPage', () => engine.getChunkPage('notes/open', { fromIndex: 0, limit: 5, requireSafeChunks: true }), 'requireSafeChunks'],
+-      ['getChunkWindows', () => engine.getChunkWindows([{ page_id: 1, from_index: 0, to_index: 1, priority: 0 }], { chunkSources: ['compiled_truth'], maxRows: 10, requireSafeChunks: true } as never), 'requireSafeChunks'],
+       ['countChunklessPagesWithContent', () => engine.countChunklessPagesWithContent({ notAnOption: true } as never), 'notAnOption'],
+       ['listChunklessPagesWithContent', () => engine.listChunklessPagesWithContent({ notAnOption: true } as never), 'notAnOption'],
+     ];
+@@ -377,8 +376,6 @@ describe('a member refuses an option it does not handle before it reads the stor
+     ['searchTitles', [Q, { notAnOption: true }], 'notAnOption'],
+     ['getChunkPage', ['notes/open', { fromIndex: 0, limit: 5, excludePrivate: true }], 'excludePrivate'],
+     ['getChunkPage', ['notes/open', { fromIndex: 0, limit: 5, requireSafeChunks: true }], 'requireSafeChunks'],
+-    ['getChunkWindows', [[{ page_id: 1, from_index: 0, to_index: 1, priority: 0 }], { chunkSources: ['compiled_truth'], maxRows: 10, excludePrivate: true }], 'excludePrivate'],
+-    ['getChunkWindows', [[{ page_id: 1, from_index: 0, to_index: 1, priority: 0 }], { chunkSources: ['compiled_truth'], maxRows: 10, requireSafeChunks: true }], 'requireSafeChunks'],
+     ['countChunklessPagesWithContent', [{ excludePrivate: true }], 'excludePrivate'],
+     ['listChunklessPagesWithContent', [{ excludePrivate: true }], 'excludePrivate'],
+   ];

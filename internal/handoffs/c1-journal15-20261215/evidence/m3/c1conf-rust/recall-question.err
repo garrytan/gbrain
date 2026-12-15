@@ -1,0 +1,2 @@
+Error [unavailable]: recall could not rank facts for this question: the facts read failed.
+Fix: Retry the same call in a few seconds; if it keeps failing, run `gbrain doctor --json`.
