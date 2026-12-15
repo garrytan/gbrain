@@ -215,7 +215,14 @@ export async function meteredCall<T>(ledger: DailyLedger, budget: {
   }
   let outcome: { value: T; actualUsd: number };
   try { outcome = await call(reservation); } catch (error) {
-    await ledger.settle(reservation.id, budget.onErrorUsd?.(error, reservation) ?? reservation.estimateUsd);
+    let settleUsd = reservation.estimateUsd;
+    if (budget.onErrorUsd) {
+      try {
+        const computed = budget.onErrorUsd(error, reservation);
+        if (typeof computed === 'number' && Number.isFinite(computed) && computed >= 0) settleUsd = computed;
+      } catch { /* fall back to conservative reservation estimate */ }
+    }
+    await ledger.settle(reservation.id, settleUsd);
     throw error;
   }
   return { ok: true, value: outcome.value, reservation, settle: await ledger.settle(reservation.id, outcome.actualUsd) };
@@ -265,12 +272,12 @@ export function settleChatCallUsd(
 ) {
   if (!knownChatUsage(usage)) {
     let partial = 0;
-    if (usage) {
+    if (usage || reserved) {
       const floorInput = Math.max(reserved?.inputTokens ?? 0, measuredInputTokens(usage));
       const floorOutput = Math.max(reserved?.maxOutputTokens ?? 0, reportedOutputTokens(usage));
       const ceiling = chatCallUsd(model, { inputTokens: floorInput, outputTokens: floorOutput }, overrides).usd;
-      const buckets = cacheBuckets(usage);
-      const withCache = validCacheBuckets(buckets) && hasCacheBuckets(buckets)
+      const buckets = usage ? cacheBuckets(usage) : undefined;
+      const withCache = buckets && validCacheBuckets(buckets) && hasCacheBuckets(buckets)
         ? chatCallUsd(model, { inputTokens: floorInput, outputTokens: floorOutput, ...buckets }, overrides).usd
         : 0;
       partial = Math.max(ceiling, withCache);
@@ -286,8 +293,12 @@ export function settleChatAnswerUsd(
 ): number {
   if (!answer.failedAttempts) return settleChatCallUsd(model, answer.result?.usage, fallbackUsd, overrides, reserved).usd;
   if (answer.failedAttempts.length === 0) return fallbackUsd;
+  const maxReportedInput = answer.failedAttempts.reduce((m, u) => Math.max(m, measuredInputTokens(u)), 0);
+  const effectiveReserved = maxReportedInput > (reserved?.inputTokens ?? 0)
+    ? { ...reserved, inputTokens: maxReportedInput }
+    : reserved;
   return answer.failedAttempts.reduce(
-    (sum, usage) => sum + settleChatCallUsd(model, usage, fallbackUsd, overrides, reserved).usd,
+    (sum, usage) => sum + settleChatCallUsd(model, usage, fallbackUsd, overrides, effectiveReserved).usd,
     0,
   );
 }

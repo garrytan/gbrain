@@ -197,7 +197,19 @@ export async function runJudge(opts: RunJudgeOpts): Promise<JudgeOutcome> {
   const backoffMs = opts.backoffMs ?? 500;
   const sleep = opts.sleep ?? defaultSleep;
   const usage: JudgeUsage = { input_tokens: 0, output_tokens: 0 };
-  let costUsd: number | null = isJudgeModelPriced(opts.model, opts.overrides) ? 0 : null;
+  const priced = isJudgeModelPriced(opts.model, opts.overrides);
+  let knownCostUsd = 0;
+  let hasKnownCost = false;
+  let sawUnknownCost = false;
+  const recordAttemptCost = (cost: number | null) => {
+    if (!priced) return;
+    if (cost !== null && Number.isFinite(cost)) {
+      knownCostUsd += cost;
+      hasKnownCost = true;
+    } else {
+      sawUnknownCost = true;
+    }
+  };
   let attempts = 0;
   let unknownAttempts = 0;
   let unknownHoldUsd = 0;
@@ -207,7 +219,7 @@ export async function runJudge(opts: RunJudgeOpts): Promise<JudgeOutcome> {
     response_model: responseModel,
     raw,
     usage: { ...usage },
-    cost_usd: costUsd,
+    cost_usd: !priced ? null : (hasKnownCost ? knownCostUsd : (sawUnknownCost ? null : 0)),
     ...(unknownAttempts > 0 ? { unknown_attempts: unknownAttempts } : {}),
     ...(unknownHoldUsd > 0 ? { unknown_hold_usd: unknownHoldUsd } : {}),
     attempts,
@@ -239,7 +251,7 @@ export async function runJudge(opts: RunJudgeOpts): Promise<JudgeOutcome> {
     } catch (err) {
       const { cost, markUnknown, recordCost, settlement } = settleFailedAttemptAccounting(opts, usage, err, effectiveInputTokens);
       if (markUnknown) usage.unknown_usage = true;
-      if (recordCost) costUsd = costUsd === null || cost === null ? null : costUsd + cost;
+      if (recordCost) recordAttemptCost(cost);
       settle(attempt, settlement);
       const cls = classifyJudgeTransportError(err);
       const retryable = cls === 'timeout' || cls === 'rate_limit';
@@ -266,7 +278,7 @@ export async function runJudge(opts: RunJudgeOpts): Promise<JudgeOutcome> {
     }
     const { cost, markUnknown, settlement } = settleAttemptAccounting(opts, usage, res.usage, effectiveInputTokens);
     if (markUnknown) usage.unknown_usage = true;
-    costUsd = costUsd === null || cost === null ? null : costUsd + cost;
+    recordAttemptCost(cost);
     settle(attempt, settlement);
     responseModel = res.responseModel ?? null;
     const raw = typeof res.text === 'string' ? res.text : '';

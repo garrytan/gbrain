@@ -499,12 +499,11 @@ function isOverridesResult(value: unknown): value is CrossModalPricingOverridesR
 }
 
 function isConfigFileUnreadable(cfgPath: string): boolean {
-  if (!existsSync(cfgPath)) return false;
   try {
     const parsed = JSON.parse(readFileSync(cfgPath, 'utf-8'));
     return typeof parsed !== 'object' || parsed === null || Array.isArray(parsed);
-  } catch {
-    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code !== 'ENOENT';
   }
 }
 

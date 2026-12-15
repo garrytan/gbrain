@@ -417,7 +417,8 @@ describe('GST-6693 Surface C2 — failure usage survival across all 4 daily-ledg
     const dupRetryErr = () => {
       const e: any = Object.assign(new Error('RetryError dup'), {
         name: 'AI_RetryError', [Symbol.for('vercel.ai.error.AI_RetryError')]: true,
-        errors: [child150k, child150k],
+        errors: [child150k],
+        cause: child150k,
       });
       e.lastError = child150k;
       return e;
@@ -466,7 +467,7 @@ describe('GST-6693 Surface C2 — failure usage survival across all 4 daily-ledg
     expect(j2x150.committed).toBeCloseTo(2.4, 4); // per-attempt short tier $1.20 x 2 = $2.40!
 
     const jDup = await runJudg(dupRetryErr());
-    expect(jDup.committed).toBeCloseTo(1.2, 4); // sibling identity dedupe -> 1x $1.20, not 2x!
+    expect(jDup.committed).toBeCloseTo(1.2, 4); // lastError/cause aliasing -> 1x $1.20, not 2x!
 
     // C2: do NOT newly free on HTTP 400 / 429 alone!
     const j400 = await runJudg(unbilled400());
@@ -672,14 +673,16 @@ describe('GST-6693 Surface C2 — people/synthesize, claude-cli alias, and runTi
       await expect(peopleSynthMod.synthesizePeopleCyclePhase(engine, false)).rejects.toThrow();
       expect(await spent()).toBeCloseTo(2.4, 4);
 
-      // 3b. Mixed RetryError [150k/0 ($1.20), usage-less 503] -> settles $1.20 + conservative hold (never drops 2nd attempt!)
+      // 3b. Mixed RetryError [150k/0 ($1.20), usage-less 503] -> propagates sibling 150k floor to usage-less 503 ($1.20 + >=$1.20)
       await clearLedger();
       const known150k = Object.assign(new Error('503 known'), { status: 503, usage: { input_tokens: 150_000, output_tokens: 0 } });
       const unk503 = Object.assign(new Error('503 unknown'), { status: 503 });
       const mixedRetry = Object.assign(new Error('RetryError mixed'), { name: 'AI_RetryError', [Symbol.for('vercel.ai.error.AI_RetryError')]: true, errors: [known150k, unk503], lastError: unk503 });
       gw.__setChatTransportForTests(async () => { throw mixedRetry; });
       await expect(peopleSynthMod.synthesizePeopleCyclePhase(engine, false)).rejects.toThrow();
-      expect(await spent()).toBeCloseTo(1.2 + hold503, 4);
+      const mixedSpent = await spent();
+      expect(mixedSpent).toBeGreaterThan(2.4);
+      expect(mixedSpent).toBeCloseTo(1.2 + dlMod.chatCallUsd('openai:gpt-6.3-astra', { inputTokens: 150_000, outputTokens: 200 }).usd, 4);
 
       // 4. Usage-free 400 and 429 -> C2 keeps conservative estimate hold (nonzero!)
       await clearLedger();
@@ -977,6 +980,130 @@ describe('GST-6693 Surface A1 — cross-modal pricing.overrides absence vs unrea
       expect(singleExit).toBe(0);
       expect(fetchLog.length).toBe(3);
       expect(singleStderr).toContain('pricing.overrides');
+
+      // 9. Non-ENOENT filesystem errors (ENOTDIR via file-as-directory path) must fail closed as unreadable, never absent
+      const notDirFile = join(dir, 'not-a-dir');
+      writeFileSync(notDirFile, 'file');
+      const enotdirCfg = await runWithLoader('enotdir-cfg', localSlots, '0', () =>
+        (probeRoutesMod as any).readCrossModalPricingOverridesFrom(async () => {
+          throw Object.assign(new Error('No brain configured'), { name: 'OperationError', code: 'no_brain' });
+        }),
+        [],
+        join(notDirFile, 'config.json'),
+      );
+      expect(enotdirCfg.exit).toBe(1);
+      expect(enotdirCfg.dispatches).toBe(0);
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('GST-6693 Pass 1 review fixes — retry graph cycles, mixed judge cost parity, sibling long-tier floor, and getter safety', () => {
+  test('collectErrorAttempts preserves repeated shared error refs, guards cyclic RetryError against $0 hold, and survives throwing getters', async () => {
+    const sharedTimeout = Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' });
+    const repeatedRetry = Object.assign(new Error('retry x3'), {
+      name: 'AI_RetryError',
+      errors: [sharedTimeout, sharedTimeout, sharedTimeout],
+      lastError: sharedTimeout,
+    });
+    const repSummary = cuMod.summarizeFailedCall(repeatedRetry, 'openai:gpt-6.3-astra', 100_000, 1000);
+    expect(repSummary.unknownAttemptCount).toBe(3);
+    expect(repSummary.hasUnknownAttempt).toBe(true);
+    const singleHold = cuMod.conservativeCapHoldUsd('openai:gpt-6.3-astra', null, 100_000, 1000)!;
+    expect(repSummary.unknownHoldUsd).toBeCloseTo(3 * singleHold, 8);
+
+    const cyclicRetry: any = Object.assign(new Error('cyclic retry'), { name: 'AI_RetryError', errors: [] });
+    cyclicRetry.errors.push(cyclicRetry);
+    cyclicRetry.lastError = cyclicRetry;
+    const cycSummary = cuMod.summarizeFailedCall(cyclicRetry, 'openai:gpt-6.3-astra', 100_000, 1000);
+    expect(cycSummary.unknownAttemptCount).toBe(1);
+    expect(cycSummary.hasUnknownAttempt).toBe(true);
+    expect(cycSummary.unknownHoldUsd).toBeCloseTo(singleHold, 8);
+
+    const hostileErr: any = new Error('hostile getter error');
+    Object.defineProperty(hostileErr, 'usage', { get() { throw new Error('getter exploded'); } });
+    Object.defineProperty(hostileErr, 'errors', { get() { throw new Error('errors getter exploded'); } });
+    Object.defineProperty(hostileErr, 'status', { get() { throw new Error('status getter exploded'); } });
+    const hostileSummary = cuMod.summarizeFailedCall(hostileErr, 'openai:gpt-6.3-astra', 100_000, 1000);
+    expect(hostileSummary.unknownAttemptCount).toBe(1);
+    expect(hostileSummary.unknownHoldUsd).toBeCloseTo(singleHold, 8);
+
+    // meteredCall clamps throwing and NaN onErrorUsd back to reservation.estimateUsd without stranding reservation
+    const mem = makeInMemDailyLedger();
+    await expect(dlMod.meteredCall(mem as any, {
+      estimateUsd: 0.25, capUsd: 5,
+      onErrorUsd: () => { throw new Error('callback blew up'); },
+    }, async () => { throw hostileErr; })).rejects.toBe(hostileErr);
+    expect(mem.committed()).toBeCloseTo(0.25, 8);
+    expect((await mem.readDay()).reservedUsd).toBe(0);
+
+    const memNaN = makeInMemDailyLedger();
+    await expect(dlMod.meteredCall(memNaN as any, {
+      estimateUsd: 0.30, capUsd: 5,
+      onErrorUsd: () => Number.NaN,
+    }, async () => { throw new Error('boom'); })).rejects.toThrow('boom');
+    expect(memNaN.committed()).toBeCloseTo(0.30, 8);
+    expect((await memNaN.readDay()).reservedUsd).toBe(0);
+  });
+
+  test('judgeRow preserves known cost parity with BudgetLedger across mixed known+unknown retries in both orders', async () => {
+    const model = 'openai:gpt-6.3-astra';
+    const knownTokens = { input_tokens: 300_000, output_tokens: 1_000 }; // $4.86
+    const partialTokens = { input_tokens: 20_000, output_tokens: 0, unknown_usage: true };
+
+    // Order A: attempt 0 fails with known $4.86 (503/rate_limit), attempt 1 fails with partial/unknown usage
+    const ledgerA = new judgeRunnerMod.BudgetLedger(100);
+    let idxA = 0;
+    const rowA = await judgeMod.judgeRow(
+      { question_id: 'q-mix-a', question_type: 'single-session-user', question: 'Q?', answer: 'A', hypothesis: 'A' },
+      {
+        model, ledger: ledgerA, configHashFor: () => 'test-hash', retries: 1, backoffMs: 0, sleep: async () => {},
+        client: async () => {
+          idxA++;
+          if (idxA === 1) throw Object.assign(new Error('429 rate limit'), { status: 429, usage: knownTokens });
+          throw Object.assign(new Error('503 timeout'), { status: 503, usage: partialTokens });
+        },
+      },
+    );
+    expect(rowA.judge_cost_usd).toBeCloseTo(4.86, 6);
+    expect(rowA.judge_cost_usd).toBeCloseTo(ledgerA.actualUsd, 8);
+    expect(rowA.judge_unknown_attempts).toBe(1);
+    expect(rowA.judge_unknown_hold_usd).toBeGreaterThan(0);
+    expect(ledgerA.unpricedCalls).toBe(0);
+
+    // Order B: attempt 0 fails with partial usage (429), attempt 1 succeeds with known $4.86
+    const ledgerB = new judgeRunnerMod.BudgetLedger(100);
+    let idxB = 0;
+    const rowB = await judgeMod.judgeRow(
+      { question_id: 'q-mix-b', question_type: 'single-session-user', question: 'Q?', answer: 'A', hypothesis: 'A' },
+      {
+        model, ledger: ledgerB, configHashFor: () => 'test-hash', retries: 1, backoffMs: 0, sleep: async () => {},
+        client: async () => {
+          idxB++;
+          if (idxB === 1) throw Object.assign(new Error('429 rate limit'), { status: 429, usage: partialTokens });
+          return { text: 'yes', provider: 'openai', model, usage: knownTokens } as any;
+        },
+      },
+    );
+    expect(rowB.judge_cost_usd).toBeCloseTo(4.86, 6);
+    expect(rowB.judge_cost_usd).toBeCloseTo(ledgerB.actualUsd, 8);
+    expect(rowB.judge_unknown_attempts).toBe(1);
+    expect(rowB.judge_unknown_hold_usd).toBeGreaterThan(0);
+    expect(ledgerB.unpricedCalls).toBe(0);
+  });
+
+  test('settleChatAnswerUsd propagates sibling long-tier measuredInputTokens floor to null-usage sibling attempts', () => {
+    const model = 'openai:gpt-6.3-astra';
+    const shortReserved = { inputTokens: 1_000, maxOutputTokens: 2_000 };
+    const shortFallback = dlMod.chatCallUsd(model, { inputTokens: 1_000, outputTokens: 2_000 }).usd;
+    const longFloor = dlMod.chatCallUsd(model, { inputTokens: 300_000, outputTokens: 2_000 }).usd;
+    const settled = dlMod.settleChatAnswerUsd(
+      model,
+      { failedAttempts: [{ input_tokens: 300_000, output_tokens: 0, unknown_usage: true }, null] },
+      shortFallback,
+      undefined,
+      shortReserved,
+    );
+    expect(settled).toBeCloseTo(2 * longFloor, 8);
+    expect(settled).toBeGreaterThan(longFloor + shortFallback + 1);
   });
 });
