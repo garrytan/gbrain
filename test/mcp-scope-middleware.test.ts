@@ -4,6 +4,8 @@ import { request as httpRequest, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import express, { type Request, type Response } from 'express';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { withEnv } from './helpers/with-env.ts';
+import { resolveExcludePrivatePages, withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { encodeDeepResearchId } from '../src/core/deep-research-id.ts';
 import { OPERATION_MANIFEST } from '../src/core/operation-manifest.generated.ts';
 import { buildServeHttpApp } from '../src/commands/serve-http.ts';
@@ -89,6 +91,9 @@ describe('Level 1 4-tool allowlist, grant policy, and store invariants', () => {
     expect(validateScopedGrantPolicy(makeGrant({ grant_id: '' }))).toBe(false);
     expect(validateScopedGrantPolicy(makeGrant({ run_id: '   ' }))).toBe(false);
     expect(validateScopedGrantPolicy(makeGrant({ worker_id: '' }))).toBe(false);
+    expect(validateScopedGrantPolicy(makeGrant({ source_id: '__all__', allowed_source_ids: undefined }))).toBe(false);
+    expect(validateScopedGrantPolicy(makeGrant({ source_id: undefined, allowed_source_ids: [] }))).toBe(false);
+    expect(validateScopedGrantPolicy(makeGrant({ source_id: undefined, allowed_source_ids: undefined }))).toBe(false);
 
     expect(resolveScopedCap(Number.NaN, 5000)).toBe(0);
     expect(resolveScopedCap(0, 5000)).toBe(0);
@@ -558,6 +563,153 @@ describe('Real PGLite DB isolation, Step 3-5 pre-budget enforcement, and GSKI-32
     expect(res.isError).toBe(true);
     expect(parseToolJson(res).code).toBe('DENIED');
     expect(store.budget.readsUsed(`${sha}:${grant.grant_id}`)).toBe(0);
+  });
+
+  test('p2/red-team#1 & strictScopedPrivacy: refreshes honor_aliases before Step 4 under GBRAIN_REMOTE_PRIVATE_PAGES=1 and warm cache without altering non-scoped callers', async () => {
+    await engine.putPage('ops/alias-priv-rt1', {
+      type: 'note',
+      title: 'Alias Private',
+      compiled_truth: 'Alias-private secret body.',
+      timeline: '',
+      frontmatter: { access: 'confidential' },
+    }, { sourceId: 'src-a' });
+    const prevRelax = await engine.getConfig('search.remote_private_pages');
+    try {
+      await engine.setConfig('visibility.honor_aliases', 'false');
+      await resolveExcludePrivatePages(engine, true);
+      await engine.setConfig('visibility.honor_aliases', 'true');
+
+      const store = createInMemoryScopedGrantStore();
+      const sha = hashBearerToken(`tok-${generateOpaqueId128()}`);
+      const grant = makeGrant({ token_sha256: sha, allowed_source_ids: ['src-a'], max_reads: 10 });
+      store.put(grant);
+      const budgetKey = `${sha}:${grant.grant_id}`;
+
+      await withEnv({ GBRAIN_REMOTE_PRIVATE_PAGES: '1' }, async () => {
+        const rEnv = await dispatchToolCall(engine, 'get_page', { slug: 'ops/alias-priv-rt1', expected_revision: 'wrong-rev' }, { remote: true, scopedGrant: { tokenSha256: sha, grantStore: store } });
+        expect(rEnv.isError).toBe(true);
+        expect(parseToolJson(rEnv).code).toBe('DENIED');
+      });
+
+      await withEnv({ GBRAIN_REMOTE_PRIVATE_PAGES: undefined }, async () => {
+        const rWarm = await dispatchToolCall(engine, 'get_page', { slug: 'ops/alias-priv-rt1', expected_revision: 'wrong-rev' }, { remote: true, scopedGrant: { tokenSha256: sha, grantStore: store } });
+        expect(rWarm.isError).toBe(true);
+        expect(parseToolJson(rWarm).code).toBe('DENIED');
+        expect(store.budget.readsUsed(budgetKey)).toBe(0);
+      });
+
+      // Non-scoped privacyRelaxed=false caller is NOT forced through strictScopedPrivacy (preserves pre-PR path & avoids extra honor_aliases query)
+      await engine.setConfig('search.remote_private_pages', 'visible');
+      await withEnv({ GBRAIN_REMOTE_PRIVATE_PAGES: '1' }, async () => {
+        const nonScopedStrict = await withCallerAccess({ hidePrivate: true, owner: true, remotePolicy: { privacyRelaxed: false, restricted: false } }, () => resolveExcludePrivatePages(engine, true));
+        const scopedStrict = await withCallerAccess({ hidePrivate: true, owner: true, strictScopedPrivacy: true, remotePolicy: { privacyRelaxed: false, restricted: false } }, () => resolveExcludePrivatePages(engine, true));
+        expect(nonScopedStrict).toBe(false);
+        expect(scopedStrict).toBe(true);
+      });
+    } finally {
+      await engine.setConfig('visibility.honor_aliases', 'true');
+      await engine.setConfig('search.remote_private_pages', prevRelax ?? 'hidden');
+    }
+  });
+
+  test('p2/adversarial-native#1: literal #line= slug checks exact target first, denies quarantined/deleted payloads, and logs served slug in relay_audit', async () => {
+    await engine.putPage('ops/anchor-lit-base', {
+      type: 'note',
+      title: 'Anchor Base',
+      compiled_truth: 'Line one\nLine two',
+      timeline: '',
+    }, { sourceId: 'src-a' });
+    await engine.putPage('ops/anchor-lit-base#line=1', {
+      type: 'note',
+      title: 'Quarantined Literal',
+      compiled_truth: 'Quarantined literal body',
+      timeline: '',
+      frontmatter: { quarantine: true, quarantine_reason: 'test-probe' },
+    }, { sourceId: 'src-a' });
+    await engine.putPage('ops/anchor-lit-ok#line=1', {
+      type: 'note',
+      title: 'Eligible Literal',
+      compiled_truth: 'Eligible literal body',
+      timeline: '',
+    }, { sourceId: 'src-a' });
+
+    const store = createInMemoryScopedGrantStore();
+    const sha = hashBearerToken(`tok-${generateOpaqueId128()}`);
+    store.put(makeGrant({ token_sha256: sha, allowed_source_ids: ['src-a'], max_reads: 10 }));
+    const recs: RelayAuditRecord[] = [];
+    const sink = createRelayAuditSink({ writer: { writeBatch(b) { recs.push(...b); } }, maxBatchSize: 1 });
+    const scopedGrant: ScopedGrantContext = { tokenSha256: sha, grantStore: store, auditSink: sink };
+
+    const denied = await dispatchToolCall(engine, 'get_page', { slug: 'ops/anchor-lit-base#line=1' }, { remote: true, scopedGrant });
+    expect(denied.isError).toBe(true);
+    expect(parseToolJson(denied).code).toBe('DENIED');
+
+    const okLit = await dispatchToolCall(engine, 'get_page', { slug: 'ops/anchor-lit-ok#line=1' }, { remote: true, scopedGrant });
+    expect(okLit.isError).toBeFalsy();
+    await sink.flush();
+    const allowRec = recs.find(r => r.outcome === 'allow');
+    expect(allowRec?.gbrain_slug).toBe('ops/anchor-lit-ok#line=1');
+
+    // Post-dispatch TOCTOU guard denies quarantined/deleted envelopes on both get_page and fetch
+    const toctouFetch = await enforceScopedToolCall(
+      'fetch',
+      { id: encodeDeepResearchId('src-a', 'ops/canary') },
+      { tokenSha256: sha, grantStore: store, engine },
+      async () => ({ content: [{ type: 'text', text: JSON.stringify({ id: 'x', metadata: { quarantined: { reason: 'raced' } } }) }] }),
+    );
+    expect(toctouFetch.isError).toBe(true);
+    expect(parseToolJson(toctouFetch).code).toBe('DENIED');
+    await sink.close();
+  });
+
+  test('p2/adversarial-native#2 & p2/targeted#1: inline-to-outline auto transition triggers 409 DRIFT, grep sha256 hashes blocks, and zero-source grants fail closed without engine', async () => {
+    const store = createInMemoryScopedGrantStore();
+    const sha = hashBearerToken(`tok-${generateOpaqueId128()}`);
+    store.put(makeGrant({ token_sha256: sha, allowed_source_ids: ['src-a'], max_reads: 10 }));
+    const baseline = await dispatchToolCall(engine, 'get_page', { slug: 'ops/canary' }, { remote: true, scopedGrant: { tokenSha256: sha, grantStore: store } });
+    const baselineSha = computeExcerptSha256(String(parseToolJson(baseline).compiled_truth ?? ''));
+
+    // Simulated concurrent inline -> outline auto-degradation must return 409 DRIFT
+    const drifted = await enforceScopedToolCall(
+      'get_page',
+      { slug: 'ops/canary', expected_sha256: baselineSha },
+      { tokenSha256: sha, grantStore: store, engine },
+      async () => ({
+        content: [{
+          type: 'text',
+          text: JSON.stringify({
+            slug: 'ops/canary',
+            revision: 'rev-drifted-999',
+            body: 'outline',
+            auto_reason: 'over_inline_bytes',
+            window: { text: '# Drifted' },
+          }),
+        }],
+      }),
+    );
+    expect(drifted.isError).toBe(true);
+    expect(parseToolJson(drifted).code).toBe('DRIFT');
+
+    // grep mode hashes returned grep block text
+    const grepBase = await dispatchToolCall(engine, 'get_page', { slug: 'ops/canary', grep: 'alpha-7721' }, { remote: true, scopedGrant: { tokenSha256: sha, grantStore: store } });
+    const grepBlocks = (parseToolJson(grepBase).grep as { blocks: Array<{ text: string }> }).blocks;
+    const grepSha = computeExcerptSha256(grepBlocks.map(b => b.text).join('\n'));
+    const grepOk = await dispatchToolCall(engine, 'get_page', { slug: 'ops/canary', grep: 'alpha-7721', expected_sha256: grepSha }, { remote: true, scopedGrant: { tokenSha256: sha, grantStore: store } });
+    expect(grepOk.isError).toBeFalsy();
+
+    // p2/targeted#1: empty/wildcard source grant fails closed even when ctx.engine is omitted
+    const emptyGrant = makeGrant({ source_id: '__all__', allowed_source_ids: undefined });
+    store.put(emptyGrant);
+    let innerRan = false;
+    const emptyRes = await enforceScopedToolCall(
+      'search',
+      { query: 'canary' },
+      { tokenSha256: emptyGrant.token_sha256, grantStore: store },
+      async () => { innerRan = true; return { content: [{ type: 'text', text: '[]' }] }; },
+    );
+    expect(innerRan).toBe(false);
+    expect(emptyRes.isError).toBe(true);
+    expect(parseToolJson(emptyRes).code).toBe('DENIED');
   });
 });
 

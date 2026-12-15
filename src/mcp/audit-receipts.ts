@@ -53,6 +53,7 @@ export interface RelayAuditSinkStats {
   written: number;
   batches: number;
   dropped: number;
+  dropped_by_run: Record<string, number>;
   errors: number;
   closed: boolean;
 }
@@ -62,6 +63,7 @@ export interface RelayAuditSink {
   flush(): Promise<void>;
   close(): Promise<void>;
   stats(): RelayAuditSinkStats;
+  droppedForRun(runId: string): number;
 }
 
 export interface RelayAuditSinkOptions {
@@ -70,6 +72,7 @@ export interface RelayAuditSinkOptions {
   flushIntervalMs?: number;
   maxQueueSize?: number;
   onError?: (err: unknown) => void;
+  onDrop?: (entry: RelayAuditInput | RelayAuditRecord, reason: 'closed' | 'queue_full' | 'write_error') => void;
 }
 
 export function normalizeLf(text: string): string {
@@ -109,6 +112,7 @@ export function createSqliteAuditWriter(dbPath: string): RelayAuditWriter {
       try { chmodSync(p, 0o600); } catch {}
     }
   };
+  try {
   tightenPerms();
   for (const stmt of [
     'PRAGMA journal_mode = WAL',
@@ -188,6 +192,10 @@ export function createSqliteAuditWriter(dbPath: string): RelayAuditWriter {
       try { tightenPerms(); } finally { db.close(); }
     },
   };
+  } catch (err) {
+    try { db.close(); } catch { /* silent-read-ok: best-effort close before rethrowing init error */ }
+    throw err;
+  }
 }
 
 function sanitizeAuditRecord(entry: RelayAuditInput): RelayAuditRecord {
@@ -210,7 +218,7 @@ function sanitizeAuditRecord(entry: RelayAuditInput): RelayAuditRecord {
     ok,
     status,
     code: entry.code,
-    latency_ms: Math.max(0, Math.round(entry.latency_ms)),
+    latency_ms: Number.isFinite(entry.latency_ms) ? Math.max(0, Math.round(entry.latency_ms)) : 0,
     ...(entry.result_bytes !== undefined ? { result_bytes: entry.result_bytes } : {}),
     ...(byteLength !== undefined ? { byte_length: byteLength } : {}),
     ...(entry.run_id !== undefined ? { run_id: entry.run_id } : {}),
@@ -234,6 +242,18 @@ export function createRelayAuditSink(opts: RelayAuditSinkOptions): RelayAuditSin
   let batches = 0;
   let dropped = 0;
   let errors = 0;
+  const MAX_DROPPED_RUN_KEYS = 4096;
+  const droppedByRun = new Map<string, number>();
+
+  const trackDrop = (entry: RelayAuditInput | RelayAuditRecord, reason: 'closed' | 'queue_full' | 'write_error') => {
+    dropped++;
+    const rawKey = typeof entry.run_id === 'string' && entry.run_id.length > 0 ? entry.run_id : '__unbound__';
+    const key = droppedByRun.has(rawKey) || droppedByRun.size < MAX_DROPPED_RUN_KEYS ? rawKey : '__overflow__';
+    droppedByRun.set(key, (droppedByRun.get(key) ?? 0) + 1);
+    if (opts.onDrop) {
+      try { opts.onDrop(entry, reason); } catch {}
+    }
+  };
 
   const clearTimer = () => {
     if (timer !== null) { clearTimeout(timer); timer = null; }
@@ -249,7 +269,7 @@ export function createRelayAuditSink(opts: RelayAuditSinkOptions): RelayAuditSin
         batches++;
       } catch (err) {
         errors++;
-        dropped += batch.length;
+        for (const rec of batch) trackDrop(rec, 'write_error');
         if (opts.onError) {
           try { opts.onError(err); } catch {}
         } else {
@@ -280,7 +300,10 @@ export function createRelayAuditSink(opts: RelayAuditSinkOptions): RelayAuditSin
 
   return {
     record(entry) {
-      if (closed || queue.length >= maxQueueSize) { dropped++; return false; }
+      if (closed || queue.length >= maxQueueSize) {
+        trackDrop(entry, closed ? 'closed' : 'queue_full');
+        return false;
+      }
       queue.push(sanitizeAuditRecord(entry));
       if (queue.length >= maxBatchSize) void startDrain();
       else scheduleTimer();
@@ -304,7 +327,10 @@ export function createRelayAuditSink(opts: RelayAuditSinkOptions): RelayAuditSin
       return closingPromise;
     },
     stats() {
-      return { queued: queue.length, written, batches, dropped, errors, closed };
+      return { queued: queue.length, written, batches, dropped, dropped_by_run: Object.fromEntries(droppedByRun), errors, closed };
+    },
+    droppedForRun(runId: string) {
+      return droppedByRun.get(runId) ?? 0;
     },
   };
 }

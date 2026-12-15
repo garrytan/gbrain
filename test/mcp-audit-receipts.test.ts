@@ -278,20 +278,43 @@ describe('NDJSON and SQLite trusted retrieval audit writers (GSKI-323)', () => {
     await bounded.flush();
     expect(written2.length).toBe(beforeCount);
 
-    // Writer error increments write_errors without throwing
-    const errSink = createRelayAuditSink({ writer: flakyWriter, maxBatchSize: 1, flushIntervalMs: 10 });
+    // Writer error increments errors and per-run dropped_by_run without throwing
+    const dropEvents: Array<{ run_id?: string; reason: string }> = [];
+    const errSink = createRelayAuditSink({
+      writer: flakyWriter,
+      maxBatchSize: 1,
+      flushIntervalMs: 10,
+      onDrop(entry, reason) { dropEvents.push({ run_id: entry.run_id, reason }); },
+    });
     errSink.record({
       namespace_id: 'ns-err',
       agent_id: 'worker-err',
       grant_id: 'g-err',
+      run_id: 'run-drop-01',
       token_sha256: '1'.repeat(64),
       tool: 'get_page',
       outcome: 'allow',
       code: 'OK',
-      latency_ms: 1,
+      latency_ms: Number.NaN,
     });
     await errSink.flush();
     expect(errSink.stats().errors).toBe(1);
+    expect(errSink.stats().dropped).toBe(1);
+    expect(errSink.droppedForRun('run-drop-01')).toBe(1);
+    expect(errSink.stats().dropped_by_run['run-drop-01']).toBe(1);
+    expect(dropEvents).toEqual([{ run_id: 'run-drop-01', reason: 'write_error' }]);
     await errSink.close();
+    expect(errSink.record({
+      namespace_id: 'ns-err',
+      agent_id: 'worker-err',
+      grant_id: 'g-err',
+      run_id: 'run-drop-01',
+      token_sha256: '1'.repeat(64),
+      tool: 'get_page',
+      outcome: 'allow',
+      code: 'AFTER_CLOSE',
+      latency_ms: Number.POSITIVE_INFINITY,
+    })).toBe(false);
+    expect(errSink.droppedForRun('run-drop-01')).toBe(2);
   });
 });

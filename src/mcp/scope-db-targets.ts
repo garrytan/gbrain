@@ -159,29 +159,42 @@ export async function resolveScopedDbTarget(
   liveSet: ReadonlySet<string>,
   config?: Record<string, unknown>,
 ): Promise<{ checked: boolean; resource: ScopedDbResourceState | null }> {
-  if (toolName === 'get_page') {
-    if (typeof params.slug !== 'string' || params.slug.trim().length === 0) return { checked: true, resource: null };
-    const anchor = inspectSlugLineAnchor(params.slug);
-    if (anchor.kind === 'invalid') return { checked: true, resource: null };
-    const baseSlug = anchor.kind === 'anchor' ? anchor.anchor.baseSlug : params.slug;
-    const targetSources = explicitTargetSources(params, liveSources);
-    const sourceIdParam = typeof params.source_id === 'string' ? params.source_id : undefined;
-
-    let snap = await engine.readPageSnapshot(baseSlug, { sourceIds: targetSources, excludePrivate: true, resolveAlias: true, includeDeleted: false });
-    if (snap && sourceIdParam === undefined && targetSources.length >= 2) {
+  const readSnap = async (slug: string, targetSources: string[], sourceIdParam: string | undefined) => {
+    let s = await engine.readPageSnapshot(slug, { sourceIds: targetSources, excludePrivate: true, resolveAlias: true, includeDeleted: false });
+    if (s && sourceIdParam === undefined && targetSources.length >= 2) {
       const twinCtx = {
         engine, remote: true, config: config ?? {}, sourceId: targetSources[0],
         auth: { allowedSources: [...targetSources] }, dryRun: false, logger: { info() {}, warn() {}, error() {} },
       } as unknown as OperationContext;
-      snap = await resolvePreferredPageSnapshot(twinCtx, baseSlug, {
-        snapshot: snap, sourceIdParam, sourceOpts: { sourceIds: targetSources },
+      s = await resolvePreferredPageSnapshot(twinCtx, slug, {
+        snapshot: s, sourceIdParam, sourceOpts: { sourceIds: targetSources },
         includeDeleted: false, excludePrivate: true, minTrust: params.min_trust,
       });
+    }
+    return s;
+  };
+
+  if (toolName === 'get_page') {
+    if (typeof params.slug !== 'string' || params.slug.trim().length === 0) return { checked: true, resource: null };
+    const anchor = inspectSlugLineAnchor(params.slug);
+    const targetSources = explicitTargetSources(params, liveSources);
+    const sourceIdParam = typeof params.source_id === 'string' ? params.source_id : undefined;
+
+    let snap = anchor.kind !== 'none' ? await readSnap(params.slug, targetSources, sourceIdParam) : null;
+    let isLineAnchor = false;
+    let baseSlug = params.slug;
+    if (!snap) {
+      if (anchor.kind === 'invalid') return { checked: true, resource: null };
+      if (anchor.kind === 'anchor') {
+        baseSlug = anchor.anchor.baseSlug;
+        isLineAnchor = true;
+      }
+      snap = await readSnap(baseSlug, targetSources, sourceIdParam);
     }
     if (snap) {
       const eligible = await checkScopedPageEligible(engine, snap.page, params.min_trust);
       if (!eligible) return { checked: true, resource: null };
-      const sha256 = await computeStep4PageSha256(engine, snap, eligible.trust, 'get_page', params, anchor.kind === 'anchor', config);
+      const sha256 = await computeStep4PageSha256(engine, snap, eligible.trust, 'get_page', params, isLineAnchor, config);
       return {
         checked: true,
         resource: {

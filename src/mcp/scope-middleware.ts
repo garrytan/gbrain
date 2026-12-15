@@ -16,7 +16,7 @@ import { normalizeOptionalParams } from './validate-params.ts';
 import { OPERATION_MANIFEST } from '../core/operation-manifest.generated.ts';
 import { operationScopesAllowed } from '../core/scope.ts';
 import { requestSignal, withRequestSignal } from '../core/request-signal.ts';
-import { withCallerAccess } from '../core/search/private-visibility.ts';
+import { readHonorAliases, withCallerAccess } from '../core/search/private-visibility.ts';
 import { remoteCallerAccess } from '../core/access/caller.ts';
 import { computeExcerptSha256, isRelayAuditToolName, type RelayAuditSink } from './audit-receipts.ts';
 import type { DispatchOpts, ToolResult } from './dispatch.ts';
@@ -165,6 +165,7 @@ export interface ScopedAuthzSuccess {
   liveSources: readonly string[];
   targetSlug?: string;
   resolvedSlug?: string;
+  step4Revision?: string;
   headers: Record<string, string>;
   step5Verified: ScopedStep5Verified;
 }
@@ -252,6 +253,7 @@ export function validateScopedGrantPolicy(grant: ScopedCapabilityGrant): boolean
   if (grant.allow_owner_only === true) return false;
   if (grant.allowed_slug_prefixes !== undefined && grant.allowed_slug_prefixes !== null) return false;
   if (!Array.isArray(grant.allowed_tools)) return false;
+  if (grantAllowedSources(grant).size === 0) return false;
   return true;
 }
 
@@ -331,9 +333,10 @@ export function checkScopedHttpBodyBytes(
 
 export function grantAllowedSources(grant: ScopedCapabilityGrant): ReadonlySet<string> {
   if (grant.allowed_source_ids !== undefined) {
-    return new Set(grant.allowed_source_ids.filter(s => typeof s === 'string' && s.length > 0 && s !== '__all__'));
+    if (!Array.isArray(grant.allowed_source_ids)) return new Set();
+    return new Set(grant.allowed_source_ids.filter(s => typeof s === 'string' && s.trim().length > 0 && s !== '__all__'));
   }
-  if (grant.source_id && grant.source_id !== '__all__') return new Set([grant.source_id]);
+  if (typeof grant.source_id === 'string' && grant.source_id.trim().length > 0 && grant.source_id !== '__all__') return new Set([grant.source_id]);
   return new Set();
 }
 
@@ -548,9 +551,9 @@ export async function evaluateScopedAuthz(
   if (ctx.engine) {
     liveSources = await filterScopedEngineSources(ctx.engine, declaredSources, false);
     effectiveSources = new Set(liveSources);
-    if (liveSources.length === 0) {
-      return { ok: false, error: sanitizedScopeError('DENIED'), headers, grant, token_sha256: tokenSha256 };
-    }
+  }
+  if (liveSources.length === 0) {
+    return { ok: false, error: sanitizedScopeError('DENIED'), headers, grant, token_sha256: tokenSha256 };
   }
   if (!checkStep4Params(toolName, safeParams, grant, effectiveSources)) {
     return { ok: false, error: sanitizedScopeError('DENIED'), headers, grant, token_sha256: tokenSha256 };
@@ -559,8 +562,9 @@ export async function evaluateScopedAuthz(
   let resource: ScopedResourceState | null = null;
   if (ctx.engine) {
     const baseAccess = await remoteCallerAccess(ctx.engine, undefined, undefined, 'http', null, undefined, true);
+    await readHonorAliases(ctx.engine, { onError: 'fail_closed' });
     const dbCheck = await withCallerAccess(
-      { ...baseAccess, hidePrivate: true, owner: false, privateReadableSources: [], privateFactSources: [], remotePolicy: { ...(baseAccess.remotePolicy ?? { restricted: true }), privacyRelaxed: false } },
+      { ...baseAccess, hidePrivate: true, owner: false, privateReadableSources: [], privateFactSources: [], strictScopedPrivacy: true, remotePolicy: { ...(baseAccess.remotePolicy ?? { restricted: true }), privacyRelaxed: false } },
       () => resolveScopedDbTarget(ctx.engine!, toolName, safeParams, grant, liveSources, effectiveSources, ctx.config),
     );
     if (dbCheck.checked) {
@@ -593,6 +597,7 @@ export async function evaluateScopedAuthz(
     liveSources,
     ...(resource?.slug ? { targetSlug: resource.slug } : {}),
     ...(resource?.resolved_slug ? { resolvedSlug: resource.resolved_slug } : {}),
+    ...(resource?.revision ? { step4Revision: resource.revision } : {}),
     headers,
     step5Verified: step5.verified,
   };
@@ -649,7 +654,6 @@ export function recordScopedAuditEvent(
 }
 
 function extractAllowedAuditTarget(toolName: string, authz: ScopedAuthzSuccess, result: ToolResult): { slug?: string; lookupKey?: string } | undefined {
-  if (authz.targetSlug) return { slug: authz.targetSlug, lookupKey: authz.targetSlug };
   try {
     const parsed = JSON.parse(result.content[0]?.text ?? '');
     if (toolName === 'get_page' || toolName === 'fetch') {
@@ -667,7 +671,7 @@ function extractAllowedAuditTarget(toolName: string, authz: ScopedAuthzSuccess, 
           }
         }
       }
-      return undefined;
+      return authz.targetSlug ? { slug: authz.targetSlug, lookupKey: authz.targetSlug } : undefined;
     }
     const rows = Array.isArray(parsed)
       ? parsed
@@ -688,7 +692,7 @@ function extractAllowedAuditTarget(toolName: string, authz: ScopedAuthzSuccess, 
       }
     }
   } catch {}
-  return undefined;
+  return authz.targetSlug ? { slug: authz.targetSlug, lookupKey: authz.targetSlug } : undefined;
 }
 
 function sanitizeInnerErrorResult(result: ToolResult): SanitizedScopeError {
@@ -726,6 +730,13 @@ function derivePostResultSha256(parsed: Record<string, unknown>): string | undef
     const secText = (parsed.section as Record<string, unknown>).text;
     if (typeof secText === 'string') return computeExcerptSha256(secText);
   }
+  if (parsed.grep && typeof parsed.grep === 'object' && !Array.isArray(parsed.grep)) {
+    const blocks = (parsed.grep as Record<string, unknown>).blocks;
+    if (Array.isArray(blocks)) {
+      const texts = blocks.map(b => (b && typeof b === 'object' && typeof (b as Record<string, unknown>).text === 'string' ? (b as Record<string, unknown>).text as string : null)).filter((t): t is string => t !== null);
+      if (texts.length === blocks.length && texts.length > 0) return computeExcerptSha256(texts.join('\n'));
+    }
+  }
   if (typeof parsed.content === 'string') return computeExcerptSha256(parsed.content);
   if (typeof parsed.compiled_truth === 'string') return computeExcerptSha256(parsed.compiled_truth);
   if (typeof parsed.body === 'string' && !isPartialBodyModeDiscriminator(parsed)) return computeExcerptSha256(parsed.body);
@@ -735,10 +746,19 @@ function derivePostResultSha256(parsed: Record<string, unknown>): string | undef
   return undefined;
 }
 
+function callerRequestedPartialBody(params: Record<string, unknown>, targetSlug?: string): boolean {
+  const b = params.body;
+  if (b === 'none' || b === 'outline' || b === 'window' || b === 'section' || b === 'grep') return true;
+  if (params.lines !== undefined || params.around_chunk_id !== undefined || params.section !== undefined || params.grep !== undefined) return true;
+  return typeof params.slug === 'string' && params.slug !== targetSlug && inspectSlugLineAnchor(params.slug).kind === 'anchor';
+}
+
 function checkPostResultRevisionAndDrift(
   params: Record<string, unknown>,
   result: ToolResult,
   verified: ScopedStep5Verified,
+  step4Revision?: string,
+  targetSlug?: string,
 ): ScopeErrorCode | null {
   const wantsRev = 'expected_revision' in params && params.expected_revision !== undefined;
   const wantsSha = 'expected_sha256' in params && params.expected_sha256 !== undefined;
@@ -761,22 +781,24 @@ function checkPostResultRevisionAndDrift(
     return null;
   }
 
+  const meta = parsed.metadata && typeof parsed.metadata === 'object' && !Array.isArray(parsed.metadata)
+    ? (parsed.metadata as Record<string, unknown>) : null;
+  const actualRev = typeof parsed.revision === 'string' ? parsed.revision : (typeof meta?.revision === 'string' ? meta.revision : undefined);
   if (wantsRev) {
-    const meta = parsed.metadata && typeof parsed.metadata === 'object' && !Array.isArray(parsed.metadata)
-      ? (parsed.metadata as Record<string, unknown>) : null;
-    const actualRev = typeof parsed.revision === 'string' ? parsed.revision : (typeof meta?.revision === 'string' ? meta.revision : undefined);
     if (actualRev !== undefined) {
       if (actualRev !== params.expected_revision) return 'REVISION_MISMATCH';
     } else if (!verified.revision) return 'REVISION_MISMATCH';
   }
   if (wantsSha) {
+    if (verified.sha256 && step4Revision && actualRev !== undefined && actualRev !== step4Revision) return 'DRIFT';
     const explicitSha = typeof parsed.sha256 === 'string' && parsed.sha256.length > 0
       ? parsed.sha256
       : (typeof parsed.excerpt_sha256 === 'string' && parsed.excerpt_sha256.length > 0 ? parsed.excerpt_sha256 : undefined);
-    const actualSha = explicitSha ?? (verified.sha256 && isPartialBodyModeDiscriminator(parsed) ? undefined : derivePostResultSha256(parsed));
+    const allowPartialSkip = verified.sha256 && isPartialBodyModeDiscriminator(parsed) && callerRequestedPartialBody(params, targetSlug) && !('auto_reason' in parsed && parsed.auto_reason != null);
+    const actualSha = explicitSha ?? (allowPartialSkip ? undefined : derivePostResultSha256(parsed));
     if (actualSha !== undefined) {
       if (!timingSafeEqualHex(actualSha.toLowerCase(), (params.expected_sha256 as string).toLowerCase())) return 'DRIFT';
-    } else if (!verified.sha256) return 'DRIFT';
+    } else if (!verified.sha256 || (isPartialBodyModeDiscriminator(parsed) && !allowPartialSkip)) return 'DRIFT';
   }
   return null;
 }
@@ -871,16 +893,25 @@ export async function enforceScopedToolCall(
   if (innerResult.isError) return fail(sanitizeInnerErrorResult(innerResult).code, 'deny', grant, authz.token_sha256);
 
   const cleanResult: ToolResult = { content: innerResult.content.slice(0, 1) };
-  if (toolName === 'get_page') {
+  if (toolName === 'get_page' || toolName === 'fetch') {
     try {
       const parsed = JSON.parse(cleanResult.content[0]?.text ?? '');
-      if (parsed && typeof parsed === 'object' && (parsed as { error?: unknown }).error === 'ambiguous_slug') {
-        return fail('DENIED', 'deny', grant, authz.token_sha256);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const obj = parsed as Record<string, unknown>;
+        const meta = obj.metadata && typeof obj.metadata === 'object' && !Array.isArray(obj.metadata)
+          ? (obj.metadata as Record<string, unknown>) : null;
+        if (
+          (toolName === 'get_page' && obj.error === 'ambiguous_slug') ||
+          Boolean(obj.quarantined) || Boolean(meta?.quarantined) ||
+          Boolean(obj.deleted_at) || Boolean(meta?.deleted_at)
+        ) {
+          return fail('DENIED', 'deny', grant, authz.token_sha256);
+        }
       }
     } catch {}
   }
 
-  const postStep5 = checkPostResultRevisionAndDrift(safeParams, cleanResult, authz.step5Verified);
+  const postStep5 = checkPostResultRevisionAndDrift(safeParams, cleanResult, authz.step5Verified, authz.step4Revision, authz.targetSlug);
   if (postStep5) return fail(postStep5, 'deny', grant, authz.token_sha256);
 
   const resultBytes = Buffer.byteLength(JSON.stringify(cleanResult), 'utf8');
