@@ -176,13 +176,21 @@ Worktrees /var/tmp/c1/hwt, wt-trial, wt-gates, wt-p8, /code/c1-scratch (a3ff2539
 ### Row 2c-3 (name variants; 0400a98621 red, 4078bf16e0 fix, c22d4951bf registries, f20b460244 test; accepted by EMBER-c1-161; carry pushed FF to f20b460244; review branch deleted)
 - Recount owed (EMBER-c1-161): 190 of 256 non-blank added lines match 31dafce26a, 66 rest (/var/tmp/c1/r2e/bytecopy.py), not 215.
 
-### Row 2c-4 (mention coverage; edae7debd6 red, 33b5a2bfd0 fix, e143857789 registries, 699612e314 doc trim; review branch vorflux/c1-carry-2c4-review = 699612e314; CHECKPOINT report33; carry push waits for EMBER-c1-163)
+### Row 2c-4 (mention coverage; edae7debd6 red, 33b5a2bfd0 fix, e143857789 registries, 699612e314 doc trim; accepted by EMBER-c1-163; carry FF to 699612e314; review branch deleted)
 - Byte copy of main test/engine-parity/mention-coverage-private.test.ts. Cap ~396, tol 436 (EMBER-c1-162): src +429 / -133, bytecopy 333 of 398 non-blank match main 31dafce26a.
 - Byte copies of main (delete at the merge, take main's homes): engine-sql/c1-mention-coverage.ts = main entity-reads.ts:36-179; engine-members/c1-mention-coverage.ts = main read-statements.ts:165-190; store-members/c1-mention-coverage.ts = main cli-entities.ts:18-64 (local pagePolicy); engine-sql/mention-pass.ts gains main 25-51 and 69-86 (writeMentionIndexStatus, MENTION_COUNT_MARGIN_SECONDS); coverage.ts = main's.
 - Allowance: case 5 on Rust is a typed refusal at backlinks-paged.ts:56 until 2c-2. Mutant m5 (status margin 0) survives; only main's e2e mentions-coverage-count-gap.test.ts sees it.
 - Census on 699612e314 (tree 7ed923825b): 2808 / 5 known / 53 / 47; Rule409 2/0 x3; page-purge Rust 2/0.
 - Byte copies of main 31dafce26a (delete at the merge, take main's homes): engine-sql/c1-name-variants.ts = main entity-reads.ts:371-466 minus the card block; listNameVariantCardCandidates (main :427-447) lives in engine-sql/c1-entity-card-rows.ts beside ENTITY_CARD_COLUMNS_SQL (check:engine-sql-dynamic refuses an imported constant). verbs/entity-variants.ts = main's, import split.
 - Allowances left (c1-carry-name-variants.test.ts, Rust arm only): VARIANT_CASE and RETIRED_CASE (reach mentions/referrers.ts readTargetReferences:466, row 2c-2), RANK_CASE (reaches mentions/stale.ts previewMentionPass:25 and mentions/pass.ts countIndexDuePages:139, mention-pass reads outside every 2c row). Each refusal is checked as engine_capability_missing / raw_sql / executeRaw. card-rows: all four remain.
+
+### Count-gap tests (EMBER-c1-163 b; a38fef30b0 on carry FF)
+- Main's test/mentions-coverage-count-gap.test.ts, test/e2e/mentions-coverage-count-gap.test.ts, test/helpers/mention-count-gap.ts, byte-equal. PGLite/pg17/pg16 13/0. m5 killed (10/3 PGLite and pg17). Same commit fixed the 2c-4 test header.
+- Census on a38fef30b0 (tree 076d97505d): 2808 / 5 known / 53 / 47. The census is the CI enumeration set and does not list these files; run them by hand.
+
+### Row 2c-2 (referrers; EMBER-c1-163 a: listReferrerTargetSources must be in)
+- Re-dry-count ~605 gross, over 551. report34 proposes 2c-2a (listReferrerTargetSources, readReferrerTypes, countReferrerRows, readReferrerRows, readReferrerPageDetails, readReferrerGroupRows; cap ~375) then 2c-2b (readReferrerTargetCounts, readReferrerRecordCandidates, readReferrerRecordPages, listRecordMetadataRows; cap ~230). Waits for EMBER-c1-164.
+- Then row 2c-5: site 1 entity-facts.ts:54 first (readEntityNewestFacts + main's rethrowCapabilityRefusal catch), then sites 2/6/7. Journal owns sites 4 and 5.
 
 ## whoami (rust-cli-parity.serial, 8 cases) - not carry's
 - Cause: src/core/readiness.ts:205 RUST_EMBEDDING_UPGRADE_UNAVAILABLE / rustEnablement() from 04a27c56ab (shared base of carry, part 8 and journal; not on master). Rust gives consent [] and requires_exclusive false; PGLite gives the init --force argv.
