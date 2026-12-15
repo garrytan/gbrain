@@ -3,6 +3,22 @@ import { expect } from 'bun:test';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 const { parityTest } = parityArms(testBackends());
+parityTest('keyword relevance adds the missing leaf head without boosting an existing word', {methods:['listFactsForRelevance']}, async engine => {
+  const slugs = ['catalog/quartz-quartz', 'quartz-lantern', 'catalog/items/quartz-beacon', 'catalog/quartz'];
+  for (const [i, entity_slug] of slugs.entries()) {
+    await engine.insertFact({fact:`Sample ${i}`, source:'fixture', entity_slug, valid_from:new Date(Date.UTC(2025,0,i+1))}, {source_id:'default'});
+  }
+  const lookup = async (terms: string) => (await engine.listFactsForRelevance({
+    arm:'keyword', scope:{sourceId:'default',worldOnly:false,excludePrivate:false}, vector:null, terms, limit:10,
+  })).map(r => r.entity_slug);
+  const hits = await lookup('quartz');
+  expect(hits).toEqual([...slugs].reverse());
+  expect(await lookup('quartz beacon')).toEqual([slugs[2], slugs[3], slugs[1], slugs[0]]);
+  expect(await lookup('catalog/items/quartz')).toEqual([slugs[2]]);
+  expect(await lookup('items')).toEqual([]);
+  expect(await lookup('quar')).toEqual([]);
+  return hits;
+});
 parityTest('entity relevance reads match the source entity and grep filter', {methods:['listFactsForRelevance']}, async engine => {
   await engine.insertFact({fact:'Fixture alpha claim',source:'fixture',entity_slug:'notes/entity'},{source_id:'default'});
   await engine.insertFact({fact:'Fixture beta claim',source:'fixture',entity_slug:'notes/other'},{source_id:'default'});
