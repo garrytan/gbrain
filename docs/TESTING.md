@@ -758,7 +758,8 @@ usage and flags are in its [README](../scripts/pglite-checkpoint-harness/README.
 `.github/workflows/macos-validation.yml` runs on GitHub-hosted `macos-26` (typecheck:
 `macos-26-intel`) nightly, on manual dispatch, and on pull requests that carry the
 `macos-validation` label. A dispatch runs both jobs only when its open pull
-request's diff can change macOS behavior (`scripts/ci-macos-scope.sh`, the same
+request's (or PR-less `gbrain-train/*` shadow branch's) diff can change macOS
+behavior (`scripts/ci-macos-scope.sh`, the same
 filter as `test.yml`'s darwin cells) or when it sets the `macos` input
 (`gh workflow run macos-validation.yml --ref <branch> -f macos=true`), so a
 pure-TypeScript change leaves GitHub's five shared macOS runners to master. It

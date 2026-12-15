@@ -48,7 +48,7 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | `heavy-tests.yml` | Label-gated jobs on pull requests | Named exception | Nightly Heavy Tests schedule |
 | `heavy-tests.yml` | `grok-door` (label or input only) | Recorded decision: no scheduled run until the `XAI_API_KEY` secret exists | None yet, by decision |
 | `heavy-tests.yml` | `opencode-door-canary` | Named exception: schedule-only, non-gating canary | Itself |
-| `macos-validation.yml` | Label-gated on pull requests; on a dispatch, both macOS jobs run only when the `macos` input is set or `scripts/ci-macos-scope.sh` selects the open pull request's diff (a skipped `macOS 26 validation` prints `GSTACK_SKIP` for the `macos-validation.yml/macos-26` pregate profile) | Named exception | Nightly macOS validation schedule |
+| `macos-validation.yml` | Label-gated on pull requests; on a dispatch, both macOS jobs run only when the `macos` input is set or `scripts/ci-macos-scope.sh` selects the open pull request's diff — or, for a PR-less `refs/heads/gbrain-train/*` shadow branch, its `master...HEAD` compare diff (a skipped `macOS 26 validation` prints `GSTACK_SKIP` for the `macos-validation.yml/macos-26` pregate profile) | Named exception | Nightly macOS validation schedule |
 | `apple-helper.yml` | Pull requests and master pushes that touch `apple/**` or the workflow; not a required check | Named exception: the Swift helper is inert files to every other workflow | Every push to master that touches those paths |
 | `rust-addon-required.yml` | Every pull request to master and every push to master, with no path filter; not run by the merge queue or a schedule ([below](#rust-addon-required)) | Parity: pull requests and pushes to master run the same files | — |
 | `rust-master-preserved.yml` | Every pull request to master, with no path filter; selects matching Rust branches, explicit Rust paths and engine wiring. Addon selection covers `src/commands/rust-*` or direct literal imports of `src/core/rust-engine/addon-loader.ts` in candidate or current-master blobs, resolving each side's committed tsconfig paths and normalizing `.ts`, `.js`, extensionless and `/index` forms. Comments between `import`/`from` and the literal path remain a named text-selector limit. Other files, including transitive-only importers, remain a named limit unless another selector matches ([details](TESTING.md#rust-master-preservation)) | Advisory PR-only repository-state check: compares the committed head tree with current master; unselected PRs report success without inspection | No push, merge-queue, schedule or dispatch trigger |
@@ -131,11 +131,17 @@ is an install, platform, process, signal, socket, durability, TLS, proxy,
 security or macOS-workflow path (the `MACOS_PATHS` pattern), a file the macOS
 cells' tests name (imports, mocked modules, spawned helpers), a
 `test/helpers/` file those suites or their preloads reach, `bunfig.toml`, or when the list is empty. A
-renamed file is judged by its old path as well as its new one. Anything
-`macos-scope` cannot read (no open pull request or more than one, a head that is
-not the dispatched commit, a pull request onto another base such as a stacked
-PR or `rust-engine/main`, a head that moved while the list was read, 3,000 or
-more changed files, a failed API call) runs them.
+renamed file is judged by its old path as well as its new one. When a dispatch
+runs on a PR-less ephemeral shadow branch matching `refs/heads/gbrain-train/*`
+(zero open pull requests, matching `HEAD`), `macos-scope` (and
+`macos-validation.yml`'s `changes` job) diffs `master...$GITHUB_SHA` through
+the GitHub compare API instead of unconditionally running macOS, failing closed
+to `run` on any API error, non-ahead/empty diff, or 300-file compare cap.
+Anything else `macos-scope` cannot read (any other PR-less ref, more than one
+open pull request, a head that is not the dispatched commit, a pull request onto
+another base such as a stacked PR or `rust-engine/main`, a head that moved
+while the list was read, 3,000 or more PR changed files, a failed API call)
+runs them.
 
 To force the macOS cells on a full run, add the `macos-validation` label to
 the pull request before full-ci (full-ci then passes the dispatch input

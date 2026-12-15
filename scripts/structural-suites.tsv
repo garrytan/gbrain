@@ -405,7 +405,8 @@ test/scripts/gh-issue-agent-filed.test.ts	agent-filed label	2	readFileSync
 test/scripts/harness-check-workflow.test.ts	harness-check workflow public base-image cache safety invariants	4	readFileSync
 test/scripts/heavy-door-workflow.test.ts	heavy door supply chain and coverage gates	8	readFileSync
 test/scripts/macos-runner-events.test.ts	scripts/ci-macos-scope.sh	6	readFileSync
-test/scripts/macos-runner-events.test.ts	the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (GST-4399)	5	readFileSync
+test/scripts/macos-runner-events.test.ts	the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (GST-4399)	6	readFileSync
+test/scripts/macos-validation-dispatch-scope.test.ts	macos-validation.yml: the dispatch gate step	4	exec-scan
 test/scripts/macos-validation-dispatch-scope.test.ts	macos-validation.yml: which events start the macOS jobs	4	exec-scan,readFileSync
 test/scripts/native-lock-prebuilds.test.ts	native lock distribution integrity	2	readFileSync
 test/scripts/native-setup-toolchain.test.ts	scripts/native/setup-toolchain.ts download budget	4	readFileSync
@@ -487,7 +488,7 @@ test/shared-skills-setup.test.ts	packaged default skills	2	readFileSync
 test/shared-skills-setup.test.ts	shared-skills migration recovery (#5569, #5476, A-NEW-4)	4	readFileSync
 test/shared-skills-setup.test.ts	staged skill migration	8	readFileSync
 test/shared-skills-writer-boundary.test.ts	(file-level)	7	readFileSync
-test/ship-policy-stamp-files.test.ts	.gstack/ship-policy.json stamp_files coverage	3	readFileSync
+test/ship-policy-stamp-files.test.ts	.gstack/ship-policy.json stamp_files coverage	4	readFileSync
 test/skill-resolver-contract.test.ts	build input (the --from-json catalog)	2	readFileSync
 test/skill-resolver-contract.test.ts	turn input	1	readFileSync
 test/skill-resolver-contract.test.ts	turn output and build receipt	4	readFileSync

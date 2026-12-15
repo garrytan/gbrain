@@ -161,17 +161,33 @@ describe('the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (
   git(work, 'remote', 'add', 'origin', join(fixture, 'origin.git'));
   git(fixture, 'clone', '-q', join(fixture, 'origin.git'), 'upstream');
   const base = git(work, 'rev-parse', 'HEAD');
-  /** Runs the step with a fake gh; `pulls` answers the open-pull-request lookup, `pr` the pull request's JSON, `files` its file list, `jobs` the reused run's jobs. */
-  const exec = (env: Record<string, string>, gh: { pulls?: string; pr?: string; files?: string; jobs?: string } = {}) => {
+  /** Runs the step with a fake gh; `pulls` answers the open-pull-request lookup, `pr` the pull request's JSON, `files` its file list, `compare` the compare API JSON (or 'exit 1'), `jobs` the reused run's jobs. */
+  const exec = (env: Record<string, string>, gh: { pulls?: string; pullsJson?: unknown; pr?: string; files?: string; compare?: unknown; compareCmd?: string; jobs?: string } = {}) => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-ci-macos-'));
     try {
+      let pullsHandler = gh.pulls ?? 'echo 7';
+      if (gh.pullsJson !== undefined) {
+        const pullsPath = join(dir, 'pulls.json');
+        writeFileSync(pullsPath, JSON.stringify(gh.pullsJson));
+        pullsHandler = `jq -r "$jq_filter" '${pullsPath}'`;
+      }
+      const compareCases: string[] = [];
+      if (gh.compareCmd !== undefined) {
+        compareCases.push(`  *"/compare/master..."*) ${gh.compareCmd} ;;`);
+      } else if (gh.compare !== undefined) {
+        const comparePath = join(dir, 'compare.json');
+        writeFileSync(comparePath, JSON.stringify(gh.compare));
+        compareCases.push(`  *"/compare/master..."*) jq -r "$jq_filter" '${comparePath}' ;;`);
+      }
       writeFileSync(join(dir, 'gh'), [
         '#!/usr/bin/env bash',
+        'set -o pipefail',
         'jq_filter=; prev=; for arg in "$@"; do [ "$prev" = --jq ] && jq_filter=$arg; prev=$arg; done',
         'case "$*" in',
-        `  *"/pulls?head="*) ${gh.pulls ?? 'echo 7'} ;;`,
+        `  *"/pulls?head="*) ${pullsHandler} ;;`,
         `  *"/pulls/7/files"*) ${gh.files ?? files(['docs/a.md'])} ;;`,
         `  *"/pulls/7 "*|*"/pulls/7") { ${gh.pr ?? pr()}; } | jq -r "$jq_filter" ;;`,
+        ...compareCases,
         `  *"/actions/runs/"*) ${gh.jobs ?? 'exit 1'} ;;`,
         '  *) echo "unexpected gh $*" >&2; exit 9 ;;',
         'esac',
@@ -268,6 +284,87 @@ describe('the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (
     try { expect(exec({ EVENT: 'workflow_dispatch' })).toEqual({ output: 'macos=run', skips: [] }); }
     finally { git(work, 'remote', 'set-url', 'origin', join(fixture, 'origin.git')); }
   }, 60_000);
+
+  test('a PR-less gbrain-train/* shadow dispatch diffs master...HEAD via compare API, skips non-macOS diffs, and fails closed on macOS paths, errors, truncation, or non-train refs (GST-6963)', () => {
+    const trainRef = 'gbrain-train/slot-2-pr-11493';
+    const trainEnv = (overrides: Record<string, string> = {}) => ({
+      EVENT: 'workflow_dispatch',
+      REF_NAME: trainRef,
+      GITHUB_REF: `refs/heads/${trainRef}`,
+      GITHUB_SHA: base,
+      ...overrides,
+    });
+    const comparePayload = (list: Array<{ filename: string; previous_filename?: string }>, extra: Record<string, unknown> = {}) => ({
+      status: 'ahead',
+      ahead_by: 1,
+      behind_by: 0,
+      files: list,
+      ...extra,
+    });
+    const darwinSkips = ['GSTACK_SKIP native-locks / darwin-arm64 / Bun 1.4.4', 'GSTACK_SKIP native-locks / darwin-x64 / Bun 1.4.4'];
+    const ran = { output: 'macos=run', skips: [] };
+
+    // (a) PR-less gbrain-train/* touching only non-macOS files resolves macos=skip and prints both GSTACK_SKIP lines.
+    expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload([{ filename: 'docs/a.md' }, { filename: 'src/core/search/hybrid.ts' }]) }))
+      .toEqual({ output: 'macos=skip', skips: darwinSkips });
+    expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload([{ filename: 'docs/new.md', previous_filename: 'docs/old.md' }], { status: 'diverged', behind_by: 3 }) }))
+      .toEqual({ output: 'macos=skip', skips: darwinSkips });
+    expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload(Array.from({ length: 299 }, (_, i) => ({ filename: `docs/page-${i}.md` }))) }))
+      .toEqual({ output: 'macos=skip', skips: darwinSkips });
+    // A shell check outside MACOS_PATHS skips test.yml's darwin cells (macos-validation.yml --validation runs it).
+    expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload([{ filename: 'scripts/check-trailing-newline.sh' }]) }))
+      .toEqual({ output: 'macos=skip', skips: darwinSkips });
+
+    // (b) PR-less gbrain-train/* touching any macOS-relevant file (direct, renamed out, forced, or gate-input drift) resolves macos=run.
+    expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload([{ filename: 'docs/a.md' }, { filename: 'src/core/guarded-http.ts' }]) })).toEqual(ran);
+    expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload([{ filename: 'docs/moved.md', previous_filename: 'src/core/backup/archive.ts' }]) })).toEqual(ran);
+    expect(exec(trainEnv({ FORCE: 'true' }), { pullsJson: [] })).toEqual(ran);
+    git(upstream, 'checkout', '-q', '--detach', base);
+    appendFileSync(join(upstream, 'scripts/ci-macos-scope.sh'), '\n');
+    git(upstream, 'commit', '-q', '-am', 'master changes scope script');
+    git(upstream, 'push', '-q', 'origin', '+HEAD:refs/heads/master');
+    try {
+      expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload([{ filename: 'docs/a.md' }]) })).toEqual(ran);
+    } finally {
+      git(upstream, 'push', '-q', 'origin', `+${base}:refs/heads/master`);
+    }
+
+    // (c) Compare API error, pulls API error, >=300-file truncation, empty/behind/identical compare, SHA mismatch, or 2+ open PRs fail closed to macos=run.
+    expect(exec(trainEnv(), { pullsJson: [], compareCmd: 'exit 1' })).toEqual(ran);
+    expect(exec(trainEnv(), { pulls: 'exit 1' })).toEqual(ran);
+    expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload(Array.from({ length: 300 }, (_, i) => ({ filename: `docs/page-${i}.md` }))) })).toEqual(ran);
+    expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload(Array.from({ length: 301 }, (_, i) => ({ filename: `docs/page-${i}.md` }))) })).toEqual(ran);
+    expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload([]) })).toEqual(ran);
+    expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload([{ filename: 'docs/a.md' }], { status: 'identical', ahead_by: 0 }) })).toEqual(ran);
+    expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload([{ filename: 'docs/a.md' }], { status: 'behind', ahead_by: 0 }) })).toEqual(ran);
+    expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload([{ filename: '' }]) })).toEqual(ran);
+    expect(exec(trainEnv({ GITHUB_SHA: '0'.repeat(40) }), { pullsJson: [] })).toEqual(ran);
+    expect(exec(trainEnv({ GITHUB_SHA: 'not-a-sha' }), { pullsJson: [] })).toEqual(ran);
+    expect(exec(trainEnv(), { pullsJson: [{ number: 7 }, { number: 8 }] })).toEqual(ran);
+    // An open PR on gbrain-train/* uses the PR path and never falls back to compare when the PR check fails closed.
+    expect(exec(trainEnv(), { pullsJson: [{ number: 7 }], pr: pr(base, 1, 'rust-engine/main') })).toEqual(ran);
+    expect(exec(trainEnv(), { pullsJson: [{ number: 7 }], pr: pr(base, 1, 'master'), files: files(['docs/a.md']) }))
+      .toEqual({ output: 'macos=skip', skips: darwinSkips });
+
+    // (d) Non-gbrain-train/* PR-less refs, tags, empty suffixes, mismatched GITHUB_REF, and query-unsafe names fail closed without calling compare.
+    for (const bad of [
+      { REF_NAME: 'branch', GITHUB_REF: 'refs/heads/branch' },
+      { REF_NAME: 'master', GITHUB_REF: 'refs/heads/master' },
+      { REF_NAME: 'gbrain-train', GITHUB_REF: 'refs/heads/gbrain-train' },
+      { REF_NAME: 'gbrain-train/', GITHUB_REF: 'refs/heads/gbrain-train/' },
+      { REF_NAME: 'gbrain-train-other', GITHUB_REF: 'refs/heads/gbrain-train-other' },
+      { REF_NAME: 'foo/gbrain-train/slot-1', GITHUB_REF: 'refs/heads/foo/gbrain-train/slot-1' },
+      { REF_NAME: trainRef, GITHUB_REF: `refs/tags/${trainRef}` },
+      { REF_NAME: trainRef, GITHUB_REF: '' },
+      { REF_NAME: trainRef, GITHUB_REF: 'refs/heads/gbrain-train/other' },
+      { REF_NAME: 'gbrain-train/slot-1/', GITHUB_REF: 'refs/heads/gbrain-train/slot-1/' },
+      { REF_NAME: 'gbrain-train//slot-1', GITHUB_REF: 'refs/heads/gbrain-train//slot-1' },
+      { REF_NAME: 'gbrain-train/slot&state=closed', GITHUB_REF: 'refs/heads/gbrain-train/slot&state=closed' },
+      { REF_NAME: 'gbrain-train/slot..escape', GITHUB_REF: 'refs/heads/gbrain-train/slot..escape' },
+    ]) {
+      expect(exec(trainEnv(bad), { pullsJson: [] }), JSON.stringify(bad)).toEqual(ran);
+    }
+  });
 
   test('a reusing master push skips only when the reused run\'s three macOS cells all passed', () => {
     expect(run({ EVENT: 'push', REUSE: 'true', SOURCE: '42' }, { jobs: passedJobs() })).toBe('macos=skip');
