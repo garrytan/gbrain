@@ -201,7 +201,7 @@ export async function aliasFanoutMax(engine: BrainEngine): Promise<number> {
  * `results` unchanged.
  */
 export async function withAliasFanOut(engine: BrainEngine, results: SearchResult[], queryText: string, scope: Scope, searchOpts: SearchOpts,
-  fallback: () => Array<{ name: string; alias: string; slug: string }>, resolving?: Promise<ResolvedEntity | null>): Promise<{ results: SearchResult[]; fanout?: FanoutMeta; entity?: ResolvedEntity }> {
+  fallback: () => Promise<Array<{ name: string; alias: string; slug: string }>>, resolving?: Promise<ResolvedEntity | null>): Promise<{ results: SearchResult[]; fanout?: FanoutMeta; entity?: ResolvedEntity }> {
   try {
     const max = await aliasFanoutMax(engine);
     if (max === 0) {
@@ -221,7 +221,7 @@ export async function withAliasFanOut(engine: BrainEngine, results: SearchResult
       names = (await namesOf(engine, resolved.pages, scope)).filter(n => !inQuery(n.alias));
       usedTokens = resolved.tokens;
     } else {
-      names = fallback().map(d => inQuery(d.name) ? { alias: d.alias, page: d.slug } : { alias: d.name, page: d.slug }).filter(n => !inQuery(n.alias));
+      names = (await fallback()).map(d => inQuery(d.name) ? { alias: d.alias, page: d.slug } : { alias: d.name, page: d.slug }).filter(n => !inQuery(n.alias));
     }
     const seenNames = new Set<string>();
     names = names.filter(n => { const k = normalizeAlias(n.alias); if (seenNames.has(k)) return false; seenNames.add(k); return true; });

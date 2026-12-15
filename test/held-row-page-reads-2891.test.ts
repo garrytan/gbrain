@@ -288,11 +288,13 @@ for (const kind of testBackends()) {
       return (await dispatchToolCall(engine, 'search_exact', { phrase }, { remote, sourceId: 'default' })).content.map(c => c.text).join('\n');
     };
 
-    test('a world-only caller gets the world row and never the held one; the local CLI gets both', async () => {
+    test('a world-only caller gets no row of a segmented page, the world row and the held one alike; the local CLI gets both', async () => {
       expect(await exact(false, 'capybaraheld')).toContain('capybaraheld');
+      // A page stored in segments is read only by the brain owner: its world row is dropped too, not just the held one.
       const remote = await exact(true, 'keeps bees capybara');
-      expect(remote).toContain('capybaraworld');
+      expect(remote).not.toContain('capybaraworld');
       expect(remote).not.toContain('capybaraheld');
+      expect(remote).not.toContain(slug);
       expect(await exact(true, 'capybaraheld')).not.toContain(slug);
     }, 120_000);
   });

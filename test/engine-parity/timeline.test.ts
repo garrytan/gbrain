@@ -549,6 +549,31 @@ describe('engine parity: chronicle reads and event projection', () => {
   );
 
   parityTest(
+    'getOnThisDay serves `week` and `kind` as the SQL engines do, by ignoring them',
+    { methods: ['getOnThisDay', 'addTimelineEntry', 'putPage'] },
+    async (engine) => {
+      // A refusal must fail this case (the harness counts a typed refusal on the Rust arm as a pass).
+      try {
+        await putPlain(engine, 'life/diary/ignored-options');
+        for (const [date, summary] of [['2024-06-18', 'two years ago'], ['2025-06-18', 'last year'], ['2025-06-19', 'wrong day']]) {
+          await engine.addTimelineEntry('life/diary/ignored-options', { date: date!, source: 'diary', summary: summary! });
+        }
+        const plain = chronicle(await engine.getOnThisDay({ date: '2026-06-18' }));
+        const week = chronicle(await engine.getOnThisDay({ date: '2026-06-18', week: true } as Parameters<BrainEngine['getOnThisDay']>[0]));
+        const kind = chronicle(await engine.getOnThisDay({ date: '2026-06-18', kind: 'meeting' } as Parameters<BrainEngine['getOnThisDay']>[0]));
+        const both = chronicle(await engine.getOnThisDay({ date: '2026-06-18', week: true, kind: 'meeting', limit: 1 } as Parameters<BrainEngine['getOnThisDay']>[0]));
+        expect(plain.map(r => r.summary).sort()).toEqual(['last year', 'two years ago']);
+        expect(week).toEqual(plain);
+        expect(kind).toEqual(plain);
+        expect(both).toEqual(plain.slice(0, 1));
+        return { plain, week, kind, both };
+      } catch (error) {
+        throw new Error(`getOnThisDay did not serve: ${(error as Error).message}`);
+      }
+    },
+  );
+
+  parityTest(
     'getLastSeen finds an entity via its own page or an event who, bounded by asof',
     { methods: ['getLastSeen', 'upsertEventProjection', 'addTimelineEntry', 'putPage'] },
     async (engine) => {

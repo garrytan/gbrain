@@ -19,6 +19,7 @@ import { withCoordinatedWrite } from '../../src/core/persistence/context.ts';
 import { TEST_WRITE_ATTRIBUTION } from '../helpers/write-attribution.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { importSegmented } from '../helpers/segmented-privacy-fixture.ts';
 
 const op = (name: string) => operations.find(o => o.name === name)!;
@@ -56,21 +57,23 @@ for (const kind of testBackends()) {
       const slug = 'notes/demoted-versions';
       const id = await importSegmented(engine, slug, content(`${filler(1_400_000, 'big')}\n\n${takes}`));
       await snapshot(slug);
-      const projected = (await call('get_page', { slug, body: 'none' })).size.total_bytes as number;
+      // A segmented page is read and sized only for the brain owner's credential; anyone else is told no size of its versions.
+      const asOwner = <T>(run: () => Promise<T>) => withCallerAccess({ owner: true }, run);
+      const projected = (await asOwner(() => call('get_page', { slug, body: 'none' }))).size.total_bytes as number;
       const [stored] = await engine.executeRaw<{ body_bytes: number }>('SELECT body_bytes FROM pages WHERE id=$1', [id]);
       expect(projected).toBeLessThan(Number(stored!.body_bytes));
 
       await importFromContent(engine, slug, content('A short page now.\n'), { sourceId: 'default', noEmbed: true });
       expect(await storage(slug)).toBe('inline');
 
-      const meta = (await call('get_versions', { slug })) as Array<Record<string, unknown>>;
+      const meta = (await asOwner(() => call('get_versions', { slug }))) as Array<Record<string, unknown>>;
       const segmented = meta.filter(v => v.body_storage === 'segmented');
       expect(segmented.length).toBeGreaterThan(0);
       for (const v of segmented) {
         expect(v.body_bytes).toBeUndefined();
         expect(v.total_bytes).toBe(projected);
       }
-      const full = (await call('get_versions', { slug, include_body: true })) as Array<Record<string, any>>;
+      const full = (await asOwner(() => call('get_versions', { slug, include_body: true }))) as Array<Record<string, any>>;
       const fullSegmented = full.filter(v => v.body_storage === 'segmented');
       expect(fullSegmented.length).toBe(segmented.length);
       for (const v of fullSegmented) {
@@ -78,6 +81,15 @@ for (const kind of testBackends()) {
         expect(v.body_ref.total_bytes).toBe(projected);
       }
       expect(JSON.stringify([meta, full])).not.toContain(String(stored!.body_bytes));
+      // Any other remote caller lists the same versions with no size and no body ref at all.
+      for (const include_body of [false, true]) {
+        const closed = (await call('get_versions', { slug, include_body })) as Array<Record<string, any>>;
+        const closedSegmented = closed.filter(v => v.body_storage === 'segmented');
+        expect(closedSegmented.length).toBe(segmented.length);
+        for (const v of closedSegmented) for (const key of ['body_bytes', 'total_bytes', 'body_ref', 'body_unreadable']) expect(v).not.toHaveProperty(key);
+        expect(JSON.stringify(closed)).not.toContain(String(stored!.body_bytes));
+        expect(JSON.stringify(closed)).not.toContain(String(projected));
+      }
       const local = (await call('get_versions', { slug }, false)) as Array<Record<string, unknown>>;
       expect(local.filter(v => v.body_storage === 'segmented').every(v => Number(v.body_bytes) === Number(stored!.body_bytes))).toBe(true);
     }, 240_000);

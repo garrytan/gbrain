@@ -88,7 +88,7 @@ impl Brain {
         })
     }
 
-    /// `listPageRefsByIds({ ids })`: resolves the source, slug and type of each listed page.
+    /// `listPageRefsByIds({ ids })`: resolves the source, slug, type and body storage of each listed page.
     #[napi]
     pub fn list_page_refs_by_ids<'env>(
         &self,

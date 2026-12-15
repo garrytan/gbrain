@@ -244,7 +244,7 @@ for (const kind of testBackends()) {
     }, 300_000);
     afterAll(async () => { await disposePersistenceConsumer(engine); await close(); }, 60_000);
 
-    test('the writer\'s diff leaves the held row out; the local CLI\'s keeps it', async () => {
+    test('a writer who is not the owner is refused the edit and told nothing of the held row; the local CLI\'s diff keeps it', async () => {
       const edit = async (remote: boolean, from: string, to: string) => {
         __resetPrivateVisibilityCacheForTests();
         const { revision } = JSON.parse((await dispatchToolCall(engine, 'get_page', { slug, body: 'none' }, { remote: false, sourceId: 'default' })).content.map(c => c.text).join('\n')) as { revision: string };
@@ -252,9 +252,13 @@ for (const kind of testBackends()) {
         const ctx = remote ? { remote: true, transport: 'http', auth, sourceId: 'default', takesHoldersAllowList: ['world'] } : { remote: false, sourceId: 'default' };
         return (await dispatchToolCall(engine, 'edit_page', { slug, expected_revision: revision, edits: [{ old_text: from, new_text: to }], request_id: randomUUID() }, ctx as never)).content.map(c => c.text).join('\n');
       };
+      // A page stored in segments is changed only by the brain owner: the writer's edit is refused, with no diff to carry the row.
       const remote = await edit(true, '## Notes', '## More notes');
-      expect(remote).toContain('## More notes');
+      expect(remote).toContain('segmented_page_owner_only');
       expect(remote).not.toContain('ibexheld');
+      expect(remote).not.toContain('## More notes');
+      const local = await edit(false, '## Notes', '## More notes');
+      expect(local).toContain('ibexheld');
       expect(await edit(false, '## More notes', '## Notes')).toContain('ibexheld');
     }, 240_000);
   });

@@ -5,7 +5,7 @@ Every gbrain error carries a stable `code`. Read `code` first and fall back to `
 (older servers send only `error`); then follow `fix.next` as described in
 [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md). Exit codes are in [exit codes](exit-codes.md).
 Offline, `gbrain errors <code>` prints the full row and `gbrain errors --changed` lists legacy pairs.
-For all 1004 codes with full `why`, `next step`, `verify`, and override details, see the
+For all 1005 codes with full `why`, `next step`, `verify`, and override details, see the
 [Error codes catalog](../reference/error-codes-catalog.md).
 
 **Say to your agent:** *"gbrain returned an error code I don't recognize. Look it up and tell me what to do."*
@@ -335,6 +335,7 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="seed_progress_mismatch"></a>[`seed_progress_mismatch`](../reference/error-codes-catalog.md#seed_progress_mismatch) | caller | 1 | The partial shadow seed does not match this brain, store or gbrain build, so it was not resumed and nothing was changed. |
 | <a id="seed_progress_orphan"></a>[`seed_progress_orphan`](../reference/error-codes-catalog.md#seed_progress_orphan) | caller | 1 | The shadow seed found a progress file without its Rust store, or a partial-seed marker without its progress file, so it could not resume; nothing was changed. |
 | <a id="seed_refused"></a>[`seed_refused`](../reference/error-codes-catalog.md#seed_refused) | caller | 1 | The shadow seed command refused before it copied anything (shadow mode is running, the brain is already seeded, the brain or the Rust engine could not be opened, or a reseed or restart could not move the old store), so nothing was changed. |
+| <a id="segmented_page_owner_only"></a>[`segmented_page_owner_only`](../reference/error-codes-catalog.md#segmented_page_owner_only) | caller | 1 | The page is stored in segments, and only the brain owner reads or changes the body of such a page, so this connection is refused whatever the page holds. |
 | <a id="serve_port_in_use"></a>[`serve_port_in_use`](../reference/error-codes-catalog.md#serve_port_in_use) | unavailable | 1 | gbrain serve --http could not listen: another process already holds that host and port. |
 | <a id="serve_status_only"></a>[`serve_status_only`](../reference/error-codes-catalog.md#serve_status_only) | unavailable | 1 | gbrain serve is in status-only mode: its brain is locked by another server, missing, damaged, or its config is unreadable. |
 | <a id="setup_history_choice_required"></a>[`setup_history_choice_required`](../reference/error-codes-catalog.md#setup_history_choice_required) | caller | 1 | gbrain setup --serves several would turn a brain that serves one person shared while it holds pages no rule restricts, and nobody chose what happens to them, so setup wrote nothing. |

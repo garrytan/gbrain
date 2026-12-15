@@ -25,7 +25,7 @@ import { stepFenceWalk, type FenceWalk } from '../fence-scan.ts';
 import { BODY_LEAD_BYTES, BODY_STAGING_HARD_MS, BODY_STAGING_IDLE_MS, PROJECTION_LOCK_HOLD_BYTES, SEGMENTED_CREATE_SEAL_MAX_BYTES, stageBatchBytes } from './limits.ts';
 import type { BodyRegion, BodyStagingKind, BodyStorage, JsonObject, ManifestRow, ManifestRowInput, SegmentChunkInput,
   SegmentedBodyColumns, SegmentTextInput } from './types.ts';
-import { regionTrust, segmentStream, SEGMENTER_VERSION, type StoredRegion } from './segmenter.ts';
+import { regionTrust, segmentStream, SEGMENTER_VERSION, type SegmentOut, type StoredRegion } from './segmenter.ts';
 import { initialEntryState, readEntryState, timelineEntryState, type EntryState } from './entry-state.ts';
 import { ContentHashStream } from './content-hash-stream.ts';
 import { prepareSegmentChunks } from './segment-chunks.ts';
@@ -160,6 +160,20 @@ const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
 const sameBytes = (a: Uint8Array, b: Uint8Array) => Buffer.from(a).equals(Buffer.from(b));
 
 /** An occurrence is its bytes, entry state and the trust its stored regions were computed under: a trust flip rechunks the region. */
+/**
+ * The entry state a manifest row stores: the segment's entry state plus its derived citation candidates (JSONB, no
+ * schema change), bounded read-side metadata for the hidden-citation guard. Every writer stores the same shape.
+ */
+export const manifestEntryState = (segment: Pick<SegmentOut, 'entryState' | 'cite'>): JsonObject =>
+  ({ ...segment.entryState, cite: segment.cite }) as unknown as JsonObject;
+
+/** A stored row's entry state as the segmenter's own state, without the citation candidates the row adds. */
+export function segmenterEntryState(json: unknown): unknown {
+  if (!json || typeof json !== 'object' || Array.isArray(json)) return json;
+  const { cite: _cite, ...state } = json as Record<string, unknown>;
+  return state;
+}
+
 export const occurrenceKey = (sha256: Uint8Array, entryState: unknown, trust: 'trusted' | 'void') => `${hex(sha256)}|${stableJson(entryState)}|${trust}`;
 
 /** Every coordinate of a live row equals the row the new segment would get, so the row stays. */
@@ -264,7 +278,9 @@ async function stageBody(engine: BrainEngine, input: SegmentedBodyInput, staging
       if (first) { leads[region] = utf8Prefix(segment.bytes, BODY_LEAD_BYTES); first = false; }
       if (region === 'truth') truthExit = segment.exitState;
       const text = utf8.decode(segment.bytes);
-      const key = occurrenceKey(segment.sha256, segment.entryState, segment.fenceTrust);
+      // The occurrence key reads the same state the row stores.
+      const rowEntryState = manifestEntryState(segment);
+      const key = occurrenceKey(segment.sha256, rowEntryState, segment.fenceTrust);
       const prior = liveRows[seq];
       const prefixRow = prefixIntact && prior && prior.region === region && Number(prior.byteStart) === byteStart
         && occurrenceKey(prior.sha256, prior.entryState, regionTrust(live!.flags, prior.region)) === key ? prior : null;
@@ -279,7 +295,12 @@ async function stageBody(engine: BrainEngine, input: SegmentedBodyInput, staging
       const row: ManifestRowInput = {
         pageId, occurrenceId: 0, genFrom: newGeneration, seq, region, sourceId: input.sourceId, sha256: segment.sha256,
         byteStart, byteLen: segment.bytes.length, lineStart, lineCount: segment.lineCount, cutKind: segment.cutKind,
-        entryState: segment.entryState as unknown as JsonObject, protectedRegions: segment.protectedRegions, factsSlots: segment.factsSlots,
+        // The segment's derived citation candidates travel in its entry state
+        // (JSONB, no schema change): bounded read-side metadata for the hidden-
+        // citation guard. Every row of a generation carries it, so a reader can
+        // tell a derived page from one an older build wrote (fall back to the
+        // stream scan, fail closed).
+        entryState: rowEntryState, protectedRegions: segment.protectedRegions, factsSlots: segment.factsSlots,
         staticProjBytes: segment.staticProjBytes, staticProjLines: segment.staticProjLines, outline: segment.outline,
         dateMin: segment.dateMin, dateMax: segment.dateMax, hashState, stagingId,
       };

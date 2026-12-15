@@ -53,7 +53,7 @@ export function bodyColumns(texts: readonly SegmentTextInput[], overrides: Parti
 }
 
 export function chunk(occurrenceId: number, localOrdinal: number, text: string): SegmentChunkInput {
-  return { chunk_text: text, chunk_source: 'compiled_truth', occurrence_id: occurrenceId, local_ordinal: localOrdinal, raw_byte_start: 0, raw_byte_end: text.length };
+  return { chunk_text: text, chunk_source: 'compiled_truth', occurrence_id: occurrenceId, local_ordinal: localOrdinal, raw_byte_start: 0, raw_byte_end: Buffer.byteLength(text) };
 }
 
 export function flipInput(pageId: number, expectedGeneration: number, stagingId: string, texts: readonly SegmentTextInput[],
@@ -97,4 +97,30 @@ export async function publishSegmentedPage(engine: BrainEngine, slug: string, te
     await tx.setBodyStagingState(staged.stagingId, 'committed');
   });
   return { pageId, ...staged };
+}
+
+/**
+ * A sealed segmented page at generation 1 through typed members only, one segment (and one chunk) per text. `cite` is each
+ * row's manifest citation mark, as the segmenter writes it (entry_state.cite; page-body/ingest.ts manifestEntryState);
+ * `undefined` leaves a row unmarked, as an older writer did; `null` marks a row the segmenter could not judge (a cut
+ * inside an open citation or paragraph).
+ */
+export async function publishCitedSegmentedPage(engine: BrainEngine, slug: string, rows: Array<{ text: string; cite?: string[] | null }>): Promise<void> {
+  const { id: pageId } = await engine.createSegmentedPageShell(slug, pageMeta(slug), { sourceId: 'default' });
+  const occ = await engine.allocateBodyOccurrenceIds(rows.length);
+  const texts = rows.map(r => segmentText(r.text));
+  const staging = stagingInput({ slug, pageId, mode: 'create' });
+  await engine.openBodyStaging(staging);
+  await engine.stageSegmentTexts('default', texts, { stagingId: staging.id });
+  let byteStart = 0;
+  await engine.stageManifestRows(texts.map((text, seq) => {
+    const row = manifestRow({ pageId, occurrenceId: occ[seq]!, genFrom: 1, seq, text, byteStart, stagingId: staging.id });
+    byteStart += text.body.byteLength;
+    const cite = rows[seq]!.cite;
+    return { ...row, protectedRegions: [], entryState: cite === undefined ? row.entryState : { ...row.entryState, cite } };
+  }));
+  await engine.stageSegmentChunks(pageId, 1, rows.map((r, i) => chunk(occ[i]!, 0, r.text)));
+  await engine.flipBodyGeneration(flipInput(pageId, 0, staging.id, texts, { meta: pageMeta(slug) }));
+  await engine.setBodyStagingState(staging.id, 'committed');
+  await engine.sealSegmentedPage(pageId);
 }

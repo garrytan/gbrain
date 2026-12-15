@@ -25,6 +25,7 @@ import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts'
 import { testBackends } from '../helpers/test-backends.ts';
 import { mulberry32 } from '../helpers/seeded-random.ts';
 import { PRIVATE, PUBLIC, crossingFacts, importSegmented, pageContent, privacyText, privateTokensIn, seedLedger } from '../helpers/segmented-privacy-fixture.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 
 const getPage = operations.find(o => o.name === 'get_page')!;
 let engine: BrainEngine;
@@ -32,7 +33,8 @@ let engine: BrainEngine;
 const ctx = (remote: boolean): OperationContext => ({ engine, config: {} as GBrainConfig, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote,
   sourceId: 'default', ...(remote ? { transport: 'http', auth: { token: 'fixture', clientId: 'privacy-client', principal: { kind: 'oauth_client', id: 'privacy-client' },
     scopes: ['read'], sourceId: 'default', allowedSources: ['default'] } } : {}) } as unknown as OperationContext);
-const get = async (params: Record<string, unknown>, remote = true) => await getPage.handler(ctx(remote), params) as Record<string, any>;
+// A segmented page is read only by the brain owner (every other caller is refused: segmented-owner-only.test.ts), so a remote read here is the owner credential's.
+const get = async (params: Record<string, unknown>, remote = true) => await (remote ? withCallerAccess({ owner: true }, () => getPage.handler(ctx(remote), params)) : getPage.handler(ctx(remote), params)) as Record<string, any>;
 
 /** Every remote get_page shape of `slug`: none may hold a private token, and the windows together show every public one. */
 async function expectNoLeak(slug: string, ledger = false): Promise<Record<string, any>> {

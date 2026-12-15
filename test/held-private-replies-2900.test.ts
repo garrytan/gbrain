@@ -296,21 +296,24 @@ for (const kind of ['pglite', ...(process.env.DATABASE_URL ? ['postgres'] : [])]
       return (await dispatchToolCall(engine, op, params, { remote, sourceId: 'default' })).content.map(c => c.text).join('\n');
     };
     const sizes = (text: string) => [...text.matchAll(/total_bytes\\?":\s*(\d+)/g)].map(m => Number(m[1]));
-    test('get_page and get_versions report the held page as large as the page without the row; the local CLI is told the stored size', async () => {
-      const read = async (remote: boolean, slug: string) => sizes(await call(remote, 'get_page', { slug, include_content: true }))[0];
-      const held = await read(true, 'notes/held-size'), plain = await read(true, 'notes/plain-size');
-      expect(held).toBeGreaterThan(1_000_000);
+    test('a world-only caller is told no size of a segmented page, held row or not; the local CLI is told the stored size', async () => {
+      // A page stored in segments is read only by the brain owner: get_page is refused with no size, and get_versions
+      // lists the version with no size, the same for the page with the held row and the page without it.
+      const refusal = async (slug: string) => (await call(true, 'get_page', { slug, include_content: true })).replaceAll(slug, '<slug>');
+      const held = await refusal('notes/held-size'), plain = await refusal('notes/plain-size');
+      expect(held).toContain('segmented_page_owner_only');
       expect(held).toBe(plain);
+      expect(sizes(held)).toEqual([]);
       const stored = Number(/stores its (\d+)-byte/.exec(await call(false, 'get_page', { slug: 'notes/held-size', include_content: true }))?.[1]);
-      expect(stored).toBeGreaterThan(held!);
+      expect(stored).toBeGreaterThan(1_000_000);
       const versions = async (slug: string) => {
         await engine.createVersion(slug, { sourceId: 'default' });
-        return sizes(await call(true, 'get_versions', { slug }));
+        return call(true, 'get_versions', { slug });
       };
-      const [heldVersion] = await versions('notes/held-size');
-      const [plainVersion] = await versions('notes/plain-size');
-      expect(heldVersion).toBeGreaterThan(1_000_000);
-      expect(heldVersion).toBe(plainVersion);
+      const heldVersion = await versions('notes/held-size'), plainVersion = await versions('notes/plain-size');
+      expect(sizes(heldVersion)).toEqual([]);
+      expect(sizes(plainVersion)).toEqual([]);
+      expect(heldVersion).not.toMatch(/body_bytes|total_bytes/);
     }, 300_000);
   });
 }

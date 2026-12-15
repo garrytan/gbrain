@@ -54,6 +54,18 @@ function row(): SearchResult {
   };
 }
 
+/**
+ * Back the fixture row with its page, as every real search row is backed: the remote hidden-citation filter fails
+ * closed on a row whose page it cannot resolve. The page body cites nothing, so the row's bytes reach redaction intact.
+ */
+async function backRow() {
+  const slug = rows[0]!.slug;
+  await engine.putPage(slug, { type: 'note', title: 'Synthetic fixture', compiled_truth: 'Synthetic fixture page.' });
+  await installFixtureChunks(engine, slug, [{ chunk_index: 0, chunk_text: 'Synthetic fixture page.', chunk_source: 'compiled_truth' }]);
+  const [page] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [slug]);
+  rows[0]!.page_id = Number(page!.id);
+}
+
 function context(remote = true) {
   const meta: Record<string, any> = {};
   const ctx: OperationContext = {
@@ -129,6 +141,7 @@ describe('retrieval output boundary', () => {
 
   test('keyword output redacts all display fields without mutating engine-owned rows', async () => {
     await engine.setConfig('search.mcp_keyword_only', 'true');
+    await backRow();
     const original = structuredClone(rows);
     Object.freeze(rows[0]);
     const keyword = spyOn(engine, 'searchKeyword').mockResolvedValue(rows);
@@ -144,6 +157,7 @@ describe('retrieval output boundary', () => {
   });
 
   test.each(['search', 'query'])('%s hybrid scrubs metadata and preserves identity, ranking and internal content', async op => {
+    await backRow();
     const original = structuredClone(rows);
     Object.freeze(rows[0]);
     const { ctx, meta } = context();
@@ -159,6 +173,7 @@ describe('retrieval output boundary', () => {
   });
 
   test('image query redacts output without mutating vector rows', async () => {
+    await backRow();
     const original = structuredClone(rows);
     Object.freeze(rows[0]);
     const vector = spyOn(engine, 'searchVector').mockResolvedValue(rows);
@@ -209,6 +224,7 @@ describe('retrieval output boundary', () => {
   test('redacts before snippet truncation can cut through a credential', async () => {
     rows[0].slug = 'notes/synthetic';
     rows[0].chunk_text = syntheticKey + ' safe suffix';
+    await backRow();
     const { ctx } = context();
     const result = await operationsByName.search.handler(ctx, { query: 'synthetic', snippet_chars: 12 }) as SearchResult[];
     expect(result[0].chunk_text.includes(syntheticKey.slice(0, 12))).toBe(false);

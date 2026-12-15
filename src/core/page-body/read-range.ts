@@ -67,6 +67,26 @@ export interface BodyRow {
   outlineCount: number;
   hasFacts: boolean;
   hasDate: boolean;
+  /** The row's entry state carries derived citation candidates (`cite`): false for a row an older build wrote. */
+  citeMarked: boolean;
+  /** The derived candidate slugs (`entry_state.cite`); null when unjudgeable (a long line's piece) or absent. */
+  cite: string[] | null;
+}
+
+/**
+ * The citation source slugs a segmented body's stored lines name, from the
+ * per-segment derivation every current writer stores in the manifest — bounded
+ * metadata, no segment text. Null when any row of the generation predates the
+ * derivation or could not judge its own lines: the caller falls back to the
+ * full stream scan, fail closed.
+ */
+export function derivedCitationSources(body: SegmentedBody): string[] | null {
+  const out = new Set<string>();
+  for (const row of body.rows) {
+    if (!row.citeMarked || row.cite === null) return null;
+    for (const slug of row.cite) if (slug) out.add(slug);
+  }
+  return body.rows.length ? [...out] : null;
 }
 
 /**
@@ -176,7 +196,8 @@ async function checkPin(pin: BodyPin, page: Record<string, unknown> | undefined,
 function manifestRows(engine: BrainEngine, pageId: number, generation: number | null): Promise<Record<string, unknown>[]> {
   return engine.executeRaw<Record<string, unknown>>(`SELECT m.seq, m.occurrence_id, m.region, m.sha256, m.byte_start, m.byte_len,
       m.line_start, m.line_count, m.static_proj_bytes, m.static_proj_lines, jsonb_array_length(m.outline) AS outline_count,
-      jsonb_array_length(m.facts_slots) > 0 AS has_facts, m.date_min IS NOT NULL AS has_date, g.generation
+      jsonb_array_length(m.facts_slots) > 0 AS has_facts, m.date_min IS NOT NULL AS has_date,
+      (m.entry_state ? 'cite') AS cite_marked, m.entry_state->'cite' AS cite, g.generation
     FROM (SELECT COALESCE($2::bigint, (SELECT body_generation FROM pages WHERE id=$1)) AS generation) g
     JOIN page_body_manifest m ON m.page_id=$1 AND m.staging_id IS NULL AND m.gen_from<=g.generation AND (m.gen_to IS NULL OR m.gen_to>g.generation)
     ORDER BY m.seq`, [pageId, generation]);
@@ -212,6 +233,7 @@ export async function openSegmentedBody(engine: BrainEngine, opts: { pageId: num
     seq: Number(r.seq), occurrenceId: Number(r.occurrence_id), region: r.region as BodyRegion, sha256: bytesOf(r.sha256),
     byteStart: Number(r.byte_start), byteLen: Number(r.byte_len), lineStart: Number(r.line_start), lineCount: Number(r.line_count), staticProjBytes: Number(r.static_proj_bytes),
     staticProjLines: Number(r.static_proj_lines), outlineCount: Number(r.outline_count), hasFacts: r.has_facts === true, hasDate: r.has_date === true,
+    citeMarked: r.cite_marked === true, cite: (toJson(r.cite) as string[] | null) ?? null,
   }));
   try {
     assertRowsTile(bodyRows, { slug, sourceId, total: await generationBodyBytes(engine, { id: opts.pageId, body_generation: page.body_generation, body_bytes: page.body_bytes }, generation) });

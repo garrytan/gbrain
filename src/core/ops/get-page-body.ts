@@ -34,7 +34,12 @@
  */
 import type { Page } from '../types.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
-import { isPrivatePageForCaller, storedFactsShown, worldOnlyFacts } from '../search/private-visibility.ts';
+import { assertSegmentedOwnerOnly, segmentedOwnerOnlyError } from '../access/segmented-owner-only.ts';
+import { readsAsNonOwner } from '../access/read-audience.ts';
+import { isPrivatePageForCaller, storedFactsShown, withCallerAccess, worldOnlyFacts } from '../search/private-visibility.ts';
+import { scanCitations, unitSources } from '../timeline-source-blocks.ts';
+import { writtenSourceHidden } from '../persistence/citation-source.ts';
+import type { RoomCitesCheck } from '../access/page-items.ts';
 import { remoteReadStrips } from '../remote-body.ts';
 import { loadFenceChunkOverlay } from '../eligibility/fence-overlay.ts';
 import { federatedSearchScope, parseSourceIdParam, readHolders } from './context.ts';
@@ -55,11 +60,11 @@ import {
   type PageOutline, type WindowSlice, type WindowView,
 } from '../page-window/window.ts';
 import {
-  markdownDigest, markdownHead, readViewLines, segmentedBodyStrips, segmentedMarkdownDocument, segmentedOutline, segmentedReadDocument, tailDigest, type SegmentedDocument,
+  markdownDigest, markdownHead, readViewLines, segmentedBodyStrips, segmentedMarkdownDocument, segmentedOutline, segmentedReadDocument, type SegmentedDocument,
 } from '../page-window/segmented.ts';
 import { confirmBodyPin, hiddenBefore, openSegmentedBody, projectedLayout, type BodyPin } from '../page-body/read-range.ts';
 import { OUTLINE_MAX_HEADINGS, type FactsSlot, type OutlineHeading } from '../page-body/segmenter.ts';
-import { inlineRegions, inlineTailDigest } from '../page-body/tail-digest.ts';
+import { inlineRegions, inlineTailDigest, segmentedTailDigest } from '../page-body/tail-digest.ts';
 import { TIMELINE_SEPARATOR } from '../page-window/document.ts';
 import { normalizeSectionHeading, scanMarkdownSectionsStream } from '../markdown-sections.ts';
 import { renderTrustedText, type TrustFields } from '../eligibility/labels.ts';
@@ -67,6 +72,7 @@ import { fenceTranscriptText, neutralizeToolCalls } from '../search/transcript-q
 import { pageTrustForRead, quotedPageMeta, type QuarantinedView } from './get-page-projection.ts';
 import { GET_PAGE_SLICE_PARAMS, parseSliceRequest, readGrep, readSectionWithSpan, sliceCharBudget, type SliceRequest } from './get-page-slice.ts';
 import { inspectSlugLineAnchor, LINE_ANCHOR_CONTEXT, MAX_LINE_ANCHOR_SPAN, parseSlugLineAnchor, type ParsedLineAnchor, type SlugLineAnchorResult } from '../line-anchors.ts';
+import { readsAsRemote } from '../access/read-audience.ts';
 export { inspectSlugLineAnchor, MAX_LINE_ANCHOR_SPAN, parseSlugLineAnchor, type ParsedLineAnchor };
 
 export const BODY_MODES = ['auto', 'full', 'none', 'outline', 'window'] as const;
@@ -357,6 +363,8 @@ export async function assertFullReadFits(ctx: OperationContext, page: Pick<Page,
  * would say how much text the projection hides.
  */
 export async function segmentedFullReadError(ctx: OperationContext, page: Page, req: BodyRequest, pin: BodyPin): Promise<OperationError> {
+  // A non-owner is told nothing that depends on the page: no size, no piece to read it by.
+  if (readsAsNonOwner(ctx)) return segmentedOwnerOnlyError(page.slug, page.source_id);
   let total = pageBodyBytes(page);
   if (ctx.remote !== false) {
     const body = await openSegmentedBody(ctx.engine, { pageId: page.id, pin, hideHeld: worldOnlyFacts(ctx.remote) });
@@ -444,6 +452,25 @@ async function aroundChunk(ctx: OperationContext, page: Page, doc: WindowDocumen
   const chunkText = worldOnlyFacts(ctx.remote)
     ? (await dropHeldFenceRows(ctx.engine, [{ source_id: page.source_id, slug: page.slug, chunk_text: row.chunk_text }]))[0]?.chunk_text ?? ''
     : row.chunk_text;
+  // The chunk-centered fallback answers through the same hidden-citation filter: a chunk that no longer matches the
+  // caller's visible document (its text was a hidden citation) never returns its raw stored text.
+  const shownChunkText = (ctx.remote === false && ctx.applyRemoteReadPolicy !== true) ? chunkText
+    : await (async () => {
+      const { visibleCanon, visibleChunkTextFor, segmentedDocHidden } = await import('./timeline-quote.ts');
+      if (doc.segments) {
+        // A segmented page's body fields are guarded getters: its chunk answers through the same
+        // derived citation state every other segmented read uses, never through the stored text.
+        const seg = await (await import('../page-window/segmented.ts')).segmentedReadDocument(ctx.engine,
+          await openSegmentedBody(ctx.engine, { pageId: page.id, pin: { revision } }));
+        return await segmentedDocHidden(ctx, page.source_id, seg) ? '' : chunkText;
+      }
+      const truth = page.compiled_truth ?? '';
+      const timeline = page.timeline ?? '';
+      const canon = await visibleCanon(ctx, page.source_id, truth, timeline);
+      return canon[0] === truth && canon[1] === timeline
+        ? chunkText
+        : await visibleChunkTextFor(ctx, page.source_id, chunkText, canon);
+    })();
   const chunk = { chunk_source: row.chunk_source,
     projected_byte_start: row.projected_byte_start == null ? null : Number(row.projected_byte_start),
     projected_byte_end: row.projected_byte_end == null ? null : Number(row.projected_byte_end) };
@@ -451,7 +478,7 @@ async function aroundChunk(ctx: OperationContext, page: Page, doc: WindowDocumen
     const found = await doc.segments.aroundChunk({ ...chunk, occurrence_id: Number(row.occurrence_id), chunk_text: row.chunk_text }, contextLines, maxBytes);
     return found
       ? { window: found.window, chunkText, anchor: 'stored_span', span: { byte_start: found.span.start, byte_end: found.span.end } }
-      : { window: null, chunkText, anchor: 'chunk_only' };
+      : { window: null, chunkText: shownChunkText, anchor: 'chunk_only' };
   }
   const inline = doc.inline!;
   const stored = chunkDocumentSpan(inline, chunk);
@@ -467,7 +494,7 @@ async function aroundChunk(ctx: OperationContext, page: Page, doc: WindowDocumen
       return { window: windowAround(inline.bytes, span, contextLines, maxBytes), chunkText, anchor: 'located', span: { byte_start: span.start, byte_end: span.end } };
     }
   }
-  return { window: null, chunkText, anchor: 'chunk_only' };
+  return { window: null, chunkText: shownChunkText, anchor: 'chunk_only' };
 }
 
 /** What a partial read cuts: an inline page's document bytes, or a segmented page's stored sums and segments. */
@@ -510,6 +537,49 @@ export function bodyStripsFor(ctx: OperationContext, page: Pick<Page, 'source_id
 }
 
 /**
+ * The room marker's citation check (keepRoomBody) for the body this caller reads: whether it quotes a cited page that
+ * the room's own access hides, judged by the rule get_page hides citations by. The caller's body already lacks what the
+ * caller cannot read, so only a quotation the caller sees and the room could not is caught.
+ */
+export function bodyCitesHiddenFor(ctx: OperationContext, page: Pick<Page, 'source_id'>, body: { compiled_truth: string; timeline?: string | null }): RoomCitesCheck {
+  return async access => {
+    const sources = new Set<string>();
+    for (const text of [body.compiled_truth, body.timeline ?? '']) for (const source of unitSources(scanCitations(text).units)) sources.add(source);
+    if (sources.size === 0) return false;
+    return withCallerAccess(access, async () => {
+      for (const source of sources) {
+        if (await writtenSourceHidden(ctx.engine, page.source_id, source)) return true;
+      }
+      return false;
+    });
+  };
+}
+
+/**
+ * The room citation mark for a segmented page: judge the whole stored body under the room's access, as
+ * bodyCitesHiddenFor does for an inline page. The mark is per page, so a window without the quotation is marked too.
+ */
+export function segmentedCitesHiddenFor(ctx: OperationContext, page: Pick<Page, 'id' | 'source_id'>, pin: PartialReadInput['pin'], revision: PartialReadInput['revision']): RoomCitesCheck {
+  return async access => {
+    const body = await openSegmentedBody(ctx.engine, { pageId: page.id, pin: { ...pin, revision }, hideHeld: worldOnlyFacts(ctx.remote) });
+    const { segmentedDocHidden } = await import('./timeline-quote.ts');
+    return withCallerAccess(access, async () => segmentedDocHidden(ctx, page.source_id, await segmentedReadDocument(ctx.engine, body)));
+  };
+}
+
+/**
+ * The room citation mark for a recorded segmented body (`generation`, else the page's live one) that the caller is not
+ * handed: the whole stored body is judged under the room's access, as segmentedCitesHiddenFor does for a live page.
+ */
+export function segmentedGenerationCitesHiddenFor(ctx: OperationContext, page: Pick<Page, 'id' | 'source_id'>, generation: number | undefined): RoomCitesCheck {
+  return async access => {
+    const body = await openSegmentedBody(ctx.engine, { pageId: page.id, ...(generation !== undefined ? { generation } : {}), hideHeld: worldOnlyFacts(ctx.remote) });
+    const { segmentedDocHidden } = await import('./timeline-quote.ts');
+    return withCallerAccess(access, async () => segmentedDocHidden(ctx, page.source_id, await segmentedReadDocument(ctx.engine, body)));
+  };
+}
+
+/**
  * The room marker's check for a partial read: view 'markdown' is judged on the whole body it pages (the mark is per
  * page), the caller's visible body inline or the stored body when markdownAudienceFor gives the stored one. The read
  * view needs none: it is sanitizeRemoteBody's output for every caller, the local CLI included.
@@ -529,6 +599,11 @@ export function partialBodyStrips(ctx: OperationContext, input: Pick<PartialRead
 async function segmentedWindows(ctx: OperationContext, input: PartialReadInput, req: BodyRequest, mode: BodyMode): Promise<{ doc: WindowDocument; size: Record<string, unknown> }> {
   const { page, revision, tags } = input;
   const body = await openSegmentedBody(ctx.engine, { pageId: page.id, pin: { ...input.pin, revision }, hideHeld: worldOnlyFacts(ctx.remote) });
+  // A non-owner never reaches this read (readPartialBody refuses it first). The scan below is for an owner whose reads are
+  // restricted: a citation the connection cannot open still withholds the partial read and the tail digest.
+  const citationHidden = ctx.remote !== false || ctx.applyRemoteReadPolicy === true
+    ? await (await import('./timeline-quote.ts')).segmentedDocHidden(ctx, page.source_id, await segmentedReadDocument(ctx.engine, body)) : false;
+  if (citationHidden && mode !== 'none') throw segmentedOwnerOnlyError(page.slug, page.source_id);
   const audience = ctx.remote === false ? 'trusted' : 'remote';
   const stored = audience === 'trusted' ? { body_bytes: body.bodyBytes, body_lines: body.bodyLines } : {};
   let seg: SegmentedDocument;
@@ -540,7 +615,7 @@ async function segmentedWindows(ctx: OperationContext, input: PartialReadInput, 
   } else {
     seg = await segmentedReadDocument(ctx.engine, body);
     size = { total_bytes: seg.total, total_lines: await readViewLines(seg, revision), ...(seg.timelineByte >= 0 ? { timeline_byte_start: seg.timelineByte } : {}),
-      ...stored, ...(mode === 'none' ? await tailDigest(ctx.engine, body, ctx.remote !== false) : {}) };
+      ...stored, ...(!citationHidden && mode === 'none' ? await segmentedTailDigest(ctx.engine, body, ctx.remote !== false) : {}) };
   }
   return { size, doc: {
     total: seg.total, segmented: true, segments: seg,
@@ -705,6 +780,7 @@ async function noneResult(ctx: OperationContext, page: Page, out: Record<string,
  */
 export async function readPartialBody(ctx: OperationContext, input: PartialReadInput, req: BodyRequest): Promise<Record<string, unknown>> {
   const { page, revision, tags, quarantined, trust } = input;
+  assertSegmentedOwnerOnly(ctx, page);
   const omitted = quarantined?.body_omitted === true;
   const extras = omitted ? { ...input.extras } : input.extras;
   if (omitted) delete extras.timeline_entries;
@@ -725,12 +801,12 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
   else {
     const whole: PageDocument = markdown
       ? { bytes: Buffer.from(serializePageToMarkdown(input.visibleBody, tags), 'utf8'), timelineByte: -1 }
-      : await readPageDocument(ctx.engine, page, { hideHeld: worldOnlyFacts(ctx.remote) });
+      : await readPageDocument(ctx.engine, input.visibleBody, { hideHeld: worldOnlyFacts(ctx.remote) });
     size = {
       total_bytes: whole.bytes.length, total_lines: totalLines(whole.bytes),
       ...(whole.timelineByte >= 0 ? { timeline_byte_start: whole.timelineByte } : {}),
       ...(markdown ? { sha256: sha256Hex(whole.bytes) } : {}),
-      ...(mode === 'none' ? await inlineTailDigest(ctx.engine, page.id, ctx.remote !== false) : {}),
+      ...(mode === 'none' ? await inlineTailDigest(ctx.engine, page.id, page.source_id, readsAsRemote(ctx)) : {}),
     };
     doc = inlineDocument(whole);
   }

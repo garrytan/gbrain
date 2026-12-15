@@ -11,6 +11,7 @@ import { opError, OperationError } from '../ops/contract.ts';
 import { pageBodyBytes } from '../page-body/page-shape.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { BrainEngine } from '../engine.ts';
+import { segmentedOwnerOnlyError } from '../access/segmented-owner-only.ts';
 
 /** A replacement under this fraction of the stored body counts as a shrink. */
 export const SHRINK_REFUSE_FRACTION = 0.5;
@@ -26,15 +27,20 @@ const sizeFix = (slug: string, sourceId: string) => ({ argv: ['gbrain', 'get', '
  * (force does not stand in for it), and content under half its body is
  * refused unless allow_shrink is true. The content's own bytes (frontmatter
  * included), or a committed upload's (`body_ref.bytes`), are measured here;
- * preparation re-checks the parsed body.
+ * preparation re-checks the parsed body. `nonOwner`: whether the caller acts
+ * as a non-owner (asked only when the page is stored in segments); a segmented
+ * page (changed only by the brain owner) then takes the owner-only refusal
+ * before its stored size is named.
  */
-export async function assertLargePageAdmission(engine: Pick<BrainEngine, 'executeRaw'>, slug: string, sourceId: string, intent: Record<string, unknown>): Promise<void> {
+export async function assertLargePageAdmission(engine: Pick<BrainEngine, 'executeRaw'>, slug: string, sourceId: string, intent: Record<string, unknown>,
+  nonOwner: boolean | (() => Promise<boolean>) = false): Promise<void> {
   const ref = intent.body_ref as { bytes?: unknown } | undefined;
   const next = typeof intent.content === 'string' ? Buffer.byteLength(intent.content, 'utf8') : Number.isSafeInteger(ref?.bytes) ? Number(ref!.bytes) : null;
   if (next === null) return;
-  const [row] = await engine.executeRaw<{ bytes: unknown }>(
-    `SELECT CASE WHEN body_storage = 'segmented' THEN body_bytes ELSE octet_length(compiled_truth) + COALESCE(octet_length(timeline), 0) END AS bytes
+  const [row] = await engine.executeRaw<{ bytes: unknown; segmented: unknown }>(
+    `SELECT CASE WHEN body_storage = 'segmented' THEN body_bytes ELSE octet_length(compiled_truth) + COALESCE(octet_length(timeline), 0) END AS bytes, body_storage = 'segmented' AS segmented
       FROM pages WHERE slug = $1 AND source_id = $2 AND deleted_at IS NULL`, [slug, sourceId]);
+  if (row?.segmented === true && (typeof nonOwner === 'function' ? await nonOwner() : nonOwner)) throw segmentedOwnerOnlyError(slug, sourceId);
   const stored = Number(row?.bytes ?? 0);
   if (stored <= DEFAULT_INLINE_BODY_BYTES) return;
   if (intent.expected_revision === undefined && intent.force === true) {

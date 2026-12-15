@@ -736,6 +736,7 @@
     "seed_progress_orphan",
     "seed_refused",
     "segmented_mirror_writer_gate",
+    "segmented_page_owner_only",
     "serve_build_drift",
     "serve_build_skew",
     "serve_port_in_use",

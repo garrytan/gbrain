@@ -10,6 +10,7 @@
  * tail), so an unchanged segment that merely shifted keeps an equal entry
  * state and its occurrence.
  */
+import type { ScanFence } from '../citation-fence.ts';
 import type { BodyRegion } from './types.ts';
 import { newRegionTrack, type LinePosition, type PemStart, type RegionTrack } from './region-scan.ts';
 
@@ -48,6 +49,11 @@ export interface EntryState {
   conversation: { pattern: string | null; fallbackDate: string | null; lastDate: string | null; open: boolean };
   /** pageOutline's CommonMark fence state over the projection, and whether the projection is mid-line at the cut. */
   outline: { fence: boolean; midLine: boolean; fenceOpener?: string | null };
+  /**
+   * The code fence the page-wide citation scan holds open (cite-fence.ts); absent when none is, which is every state an
+   * older build wrote. `unknown`: a long line that may be a fence line was not judged, so later `cite` records are null.
+   */
+  citeFence?: ScanFence | 'unknown';
 }
 
 /** The state at the start of a region: `truth` for a page, or the timeline after the truth (see timelineEntryState). */

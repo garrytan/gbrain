@@ -6,6 +6,8 @@
  * (collectPageItems), so an op added later is covered without code of its own.
  */
 
+import type { CallerAccess } from '../search/private-visibility.ts';
+
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 export type PageRef = { kind: 'page'; source_id: string; slug: string } | { kind: 'page_id'; id: number };
@@ -15,7 +17,13 @@ export type Ref = PageRef | FactRef;
  * One marked item: its own ref, plus the other pages that gate it (a timeline event's page, a link's target and origin).
  * `unknown` marks it unknown whatever its refs decide (a think answer built partly from takes, which carry no page or fact id here).
  */
-export interface Slot { holder: Record<string, unknown>; ref: Ref | null; also?: Ref[]; unknown?: 'not_identified'; bodyStrips?: () => Promise<boolean> }
+export interface Slot {
+  holder: Record<string, unknown>; ref: Ref | null; also?: Ref[]; unknown?: 'not_identified'; bodyStrips?: () => Promise<boolean>;
+  /** Whether the returned body quotes a cited page the room's own access hides (keepRoomBody). */
+  citesHidden?: RoomCitesCheck;
+}
+/** A get_page body's citation check, run under the room's access record. */
+export type RoomCitesCheck = (access: Partial<CallerAccess>) => Promise<boolean>;
 
 /** What a think answer was built from: every page, take and fact its synthesis retrieved (the trust taint refs). */
 export type RoomEvidence = ReadonlyArray<{ table: 'pages'; sourceId: string; slug: string } | { table: string; id: number }>;
@@ -29,14 +37,16 @@ export function keepRoomEvidence<T extends object>(result: T, evidence: RoomEvid
   return result;
 }
 const ROOM_BODY = Symbol('gbrain.room_body');
+const ROOM_CITES = Symbol('gbrain.room_cites');
 /**
  * GST-3058: keeps on a get_page result whether the body it returns holds text a world-only read strips
  * (remoteReadStrips), as a check the room marker runs only when a room is declared. Unlike keepRoomEvidence the key is
  * not enumerable, so equality checks ignore it and object spread drops it: attach it to the object the handler returns,
  * after any spread. A lost check makes the room marker judge the body by the page alone, which is the less strict answer.
  */
-export function keepRoomBody<T extends object>(result: T, strips: () => Promise<boolean>): T {
-  Object.defineProperty(result, ROOM_BODY, { value: strips, enumerable: false });
+export function keepRoomBody<T extends object>(result: T, strips: (() => Promise<boolean>) | undefined, cites?: RoomCitesCheck): T {
+  if (strips) Object.defineProperty(result, ROOM_BODY, { value: strips, enumerable: false });
+  if (cites) Object.defineProperty(result, ROOM_CITES, { value: cites, enumerable: false });
   return result;
 }
 /** The page slot of a get_page result, with its body check (keepRoomBody) when it has one. */
@@ -44,6 +54,8 @@ export function bodyPageSlot(r: unknown, src: string, original: unknown): Slot |
   const slot = pageSlot(r, src);
   const strips = isObj(original) ? (original as Record<symbol, unknown>)[ROOM_BODY] : undefined;
   if (slot && typeof strips === 'function') slot.bodyStrips = strips as () => Promise<boolean>;
+  const cites = isObj(original) ? (original as Record<symbol, unknown>)[ROOM_CITES] : undefined;
+  if (slot && typeof cites === 'function') slot.citesHidden = cites as RoomCitesCheck;
   return slot;
 }
 /** A think answer is marked at the strictest class of all its evidence; without recorded evidence, or with a take, it is unknown. */

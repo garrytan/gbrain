@@ -29,6 +29,7 @@
  * Tested in test/query-cache.test.ts.
  */
 
+import { encodeRetrievalRows, decodeRetrievalRows } from './retrieval-provenance.ts';
 import { createHash } from 'node:crypto';
 
 /** Stored semantic responses are unavailable until all response dependencies can be revalidated. */
@@ -279,9 +280,8 @@ export class SemanticQueryCache {
       }>(`SELECT results, meta FROM query_cache WHERE id = $1`, [row.id]);
       if (payloadRows.length === 0) return { hit: false };
       const payload = payloadRows[0];
-      const results = Array.isArray(payload.results)
-        ? (payload.results as SearchResult[])
-        : safeJsonParse<SearchResult[]>(payload.results, []);
+      const results = decodeRetrievalRows(Array.isArray(payload.results) ? payload.results : safeJsonParse<unknown>(payload.results, null));
+      if (!results) return { hit: false }; // Legacy payload has no membership proof: run fresh retrieval.
       const meta = safeJsonParse<HybridSearchMeta | undefined>(payload.meta, undefined);
       const similarity = 1 - row.distance;
 
@@ -366,7 +366,7 @@ export class SemanticQueryCache {
           sourceId,
           knobsHash,
           vec,
-          JSON.stringify(results),
+          JSON.stringify(encodeRetrievalRows(results)),
           JSON.stringify(meta),
           ttl,
           JSON.stringify(snapshot.page_generations),

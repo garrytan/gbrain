@@ -190,7 +190,10 @@ for (const backend of backends) describe(`upload sessions over every transport (
 
   /** Runs `fn` against a `serve --http` OAuth brain, with an MCP client connected and a thin-client home pointed at it. */
   async function withOAuthServe(name: string, fn: (client: Client, thinHome: string) => Promise<void>) {
-    const reg = await cli(['auth', 'register-client', `upload-${name}-${backend}`, '--grant-types', 'client_credentials', '--scopes', 'read write', '--token-endpoint-auth-method', 'client_secret_post']);
+    // A page stored in segments is read and changed only by the brain owner, so the thin client's credential is the owner's.
+    await cli(['access', 'member', 'add', 'upload-owner']);
+    expect((await cli(['access', 'owner', 'set', 'upload-owner'])).code).toBe(0);
+    const reg = await cli(['auth', 'register-client', `upload-${name}-${backend}`, '--grant-types', 'client_credentials', '--scopes', 'read write', '--token-endpoint-auth-method', 'client_secret_post', '--member', 'upload-owner']);
     const clientId = /Client ID:\s+(\S+)/.exec(reg.stdout)?.[1];
     const clientSecret = /Client Secret:\s+(\S+)/.exec(reg.stdout)?.[1];
     expect(clientId && clientSecret, reg.stdout + reg.stderr).toBeTruthy();

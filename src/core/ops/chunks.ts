@@ -7,15 +7,17 @@
  */
 
 import { MIN_TRUST_PARAM, resolveReadEligibility } from '../eligibility/policy.ts';
-import { dropHeldFenceRows, stampPageTrust } from '../eligibility/stamp.ts';
-import { worldOnlyFacts } from '../search/private-visibility.ts';
-import { pageQuoteInfoById, quotePageText, quotesStored } from '../search/transcript-quote.ts';
-import { isOperatorMeetingRow } from '../search/operator-meetings.ts';
 import type { Operation } from './contract.ts';
 import { readPolicyOpts } from './context.ts';
 import { federatedSearchScope, parseSourceIdParam } from './context.ts';
 import { invalidParam } from './op-fix.ts';
 import { GET_CHUNKS_DEFAULT_LIMIT, GET_CHUNKS_REMOTE_MAX_LIMIT, pagingLimit, reportChunkPage } from './read-paging.ts';
+import { withoutHiddenSourceBullets } from './timeline-quote.ts';
+import { readChunkWindows } from './chunk-window.ts';
+import { readsAsNonOwner } from '../access/read-audience.ts';
+import { assertSegmentedOwnerOnly } from '../access/segmented-owner-only.ts';
+import { isPrivatePageForCaller } from '../search/private-visibility.ts';
+import { pageTrustForRead } from './get-page-projection.ts';
 
 // --- Resolution & Chunks ---
 
@@ -69,25 +71,24 @@ const get_chunks: Operation = {
     const scope = await readPolicyOpts(ctx);
     // #4352 remediation: a `visibility: private` page's chunks read exactly
     // like a missing page's ([]) for untrusted callers — no existence oracle.
-    // Large pages: one range of chunk_index per call, never every chunk.
-    const page = await ctx.engine.getChunkPage(p.slug as string, { ...scope, fromIndex, limit });
     // #5575: a chunk's tier is its page's (lowered by a fence trust marker); rows below the floor read as missing.
     const { floor } = await resolveReadEligibility(ctx, { minTrust: p.min_trust });
-    // GST-2891: a held row is looked up under the source and slug of the page each chunk belongs to.
-    const owners = worldOnlyFacts(ctx.remote) && page.chunks.length
-      ? new Map((await ctx.engine.listPageRefsByIds(page.chunks.map(c => c.page_id))).map(o => [o.id, o] as const)) : null;
-    const kept = owners ? (await dropHeldFenceRows(ctx.engine, page.chunks.map(c => ({ ...c, slug: owners.get(c.page_id)?.slug ?? '', source_id: owners.get(c.page_id)?.source_id }))))
-      .map(({ source_id: _source, slug: _slug, ...chunk }) => chunk) : page.chunks;
-    const stamped = (await stampPageTrust(ctx.engine, kept.map(c => ({ ...c, slug: p.slug as string })), floor)).map(({ slug: _slug, ...chunk }) => chunk);
-    // GST-687: an untrusted reader gets a chat page's chunks, or chunks below the owner's tier, quoted (tool calls summarized on a chat page).
-    // GST-4961: a verified operator-authored meeting's chunks are not a chat page's.
-    const info = ctx.remote === false ? null : await pageQuoteInfoById(ctx.engine, stamped.map(c => c.page_id));
-    const chunks = info === null ? stamped : stamped.map(c => {
-      const type = info.types.get(c.page_id);
-      const own = isOperatorMeetingRow(info.operatorMeetings, { type, page_id: c.page_id, chunk_text: c.chunk_text, trust_tier: (c as { trust_tier?: unknown }).trust_tier });
-      return quotesStored(type, (c as { trust_tier?: unknown }).trust_tier, own) ? { ...c, chunk_text: quotePageText(c.chunk_text, p.slug as string, type, own), quoted: 'transcript' as const } : c;
+    // Large pages: one range of chunk_index per call, never every chunk. A remote reader's hidden-citation filter
+    // drops whole chunks before the list is cut, and a page it thins keeps its raw chunk count (ops/chunk-window.ts).
+    // A page stored in segments has no chunk list for a non-owner, whatever its window holds: the refusal comes before any
+    // chunk is read, so an empty window and a populated one are answered alike.
+    if (readsAsNonOwner(ctx)) {
+      const snapshot = await ctx.engine.readPageSnapshot(p.slug as string, { ...scope, resolveAlias: true });
+      const found = snapshot?.page;
+      if (found && !(scope.excludePrivate && isPrivatePageForCaller(found)) && await pageTrustForRead(ctx, found, p.min_trust)) assertSegmentedOwnerOnly(ctx, found);
+    }
+    const page = await readChunkWindows(ctx, p.slug as string, scope, floor, fromIndex, limit);
+    const chunks = page.chunks;
+    const more = page.cutAt !== undefined || (!page.failed && page.maxChunkIndex !== null && page.maxChunkIndex >= page.windowFrom + limit);
+    const next = reportChunkPage(ctx, p, {
+      fromIndex, limit, clampedFrom, returned: chunks.length, totalChunks: page.hidden || page.failed ? null : page.totalChunks,
+      maxChunkIndex: page.maxChunkIndex, next: more ? (page.cutAt ?? page.windowFrom + limit) : null,
     });
-    const next = reportChunkPage(ctx, p, { fromIndex, limit, clampedFrom, returned: chunks.length, totalChunks: page.total_chunks, maxChunkIndex: page.max_chunk_index });
     if (next === undefined || chunks.length === 0) return chunks;
     return [...chunks.slice(0, -1), { ...chunks[chunks.length - 1], truncated: true, next_from_index: next }];
   },

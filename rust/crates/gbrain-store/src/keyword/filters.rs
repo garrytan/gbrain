@@ -14,8 +14,10 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::cjk::CjkTerm;
+use super::readable_score::ReadableTexts;
 use super::tsearch::{TsVector, Weight, concat, fts_input, setweight, to_tsvector};
 use super::vector_cache::{VectorKind, cached};
+use super::witness::KeywordWitness;
 use crate::chunks::{ChunkRecord, SAFE_FENCE_CHUNKER_VERSION};
 use crate::env::iso;
 use crate::error::{Result, StoreError};
@@ -111,6 +113,15 @@ pub struct KeywordOptions {
     /// (`cjkMatchTerms`), matched with `LIKE` / `ILIKE` in place of the text search, with no
     /// handle arm (`keyword/cjk.rs`).
     pub cjk_terms: Option<Vec<CjkTerm>>,
+    /// `searchKeywordPages` with `readable`: score these chunk ids over these texts
+    /// (`buildKeywordReadableScoreStatement`, `keyword/readable_score.rs`) in place of the window.
+    pub readable: Option<ReadableTexts>,
+    /// `searchKeywordPages` with `witness`: one page's rows of the strict statement's text or
+    /// handle arm (`buildKeywordWitnessStatement`, `keyword/witness.rs`) in place of the window.
+    pub witness: Option<KeywordWitness>,
+    /// `searchKeywordPages` with `matchTexts`: whether each text satisfies the query
+    /// (`buildKeywordTextMatchStatement`, `keyword/witness.rs`) in place of the window.
+    pub match_texts: Option<Vec<String>>,
 }
 
 /// A parsed date bound.

@@ -74,6 +74,10 @@ const engineStub = {
   resolveCaseSensitiveAliases: async () => [],
   findPagesByTitles: async () => [],
   bumpPageRetrievals: async () => {},
+  // The fixture row's page (id 1, slug 'a'), as every real search row is backed: the remote hidden-citation filter
+  // fails closed on a row whose page it cannot resolve. Its body cites nothing, so the row's text stays intact.
+  readPageSnapshot: async (slug: string) => slug === 'a' ? { page: { compiled_truth: 'x', timeline: '' } } : null,
+  listPageRefsByIds: async (ids: number[]) => ids.includes(1) ? [{ id: 1, slug: 'a', source_id: 'default', type: null, body_storage: 'inline' }] : [],
   executeRaw: async (sql: string) => {
     rawCalls.push(String(sql));
     // countLivePages treats an EMPTY rowset as UNESTABLISHED (null → degraded

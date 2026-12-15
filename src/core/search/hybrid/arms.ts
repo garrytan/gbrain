@@ -3,6 +3,7 @@
  * Each stage reads the resolved request (HybridRequest, request.ts) and
  * writes its per-request accumulators only as `req.<field>`.
  */
+import { markLexicalRetrieval, markVectorRetrieval } from '../retrieval-provenance.ts';
 import { brainHasImageVectors } from '../image-vector-presence.ts';
 import type { ModalityMode } from '../query-intent.ts';
 import type { ExactLookupOpts } from '../exact-lookup.ts';
@@ -166,6 +167,8 @@ export async function runLexicalArms(
   // keyword_exact label is earned by an actual FTS hit, never by a solid
   // blended score alone. Both arms are the lexical-evidence class (chunk
   // FTS + title FTS); vector/relational arms are deliberately NOT marked.
+  markLexicalRetrieval(keywordResults, lexicalQuery, 'body', searchOpts);
+  markLexicalRetrieval(titleResults, lexicalQuery, 'title', searchOpts);
   markKeywordHits(keywordResults);
   markKeywordHits(titleResults);
   let subqueryKeywordArms: SubqueryLexicalArm[] | undefined;
@@ -632,8 +635,10 @@ export async function runVectorArms(
       }
     }
   }
+  // A remote caller's exclusion is matched against the text it can read, never against a hidden citation line.
   const filteredArms = req.operators?.hasExclusions
-    ? vectorArms.map(arm => ({ ...arm, list: filterExcludedRows(arm.list, req.operators) }))
+    ? await Promise.all(vectorArms.map(async arm => ({ ...arm, list: filterExcludedRows(opts?.visibleKeyword ? await opts.visibleKeyword.redact(arm.list) : arm.list, req.operators) })))
     : vectorArms;
+  for (const arm of filteredArms) markVectorRetrieval(arm.list);
   return { vectorArms: filteredArms, queryEmbedding, imageQueryEmbedding, unifiedDone };
 }

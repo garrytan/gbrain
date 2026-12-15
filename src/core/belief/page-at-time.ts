@@ -60,6 +60,8 @@ export interface PageInterval {
   /** Why no body is returned. */
   body_reason?: BodyReason;
   version_id?: number;
+  /** The stored body generation of a segmented version (its manifest rows); a live segmented body reads at the page's current one. */
+  body_generation?: number;
   /** `trust_tier` and `write_origin`: the page's stored values (live) or the version's snapshot (null when none was taken). */
   page?: { title: string | null; type: string | null; frontmatter: Record<string, unknown>; tags: string[]; compiled_truth: string | null; timeline: string | null; body_bytes: number | null; trust_tier: string | null; write_origin?: unknown };
 }
@@ -215,7 +217,7 @@ async function withBodies(engine: BrainEngine, lifetimes: Array<{ lifetime: stri
     const liveHead = openHead && openHead.revision === row!.revision ? openHead : null;
     const revisions = [...new Set(content.map(d => d.revision).filter((r): r is string => !!r))];
     const versions = pageId != null && bodies && revisions.length ? await engine.executeRaw<Record<string, unknown>>(`SELECT id, knowledge_revision::text AS revision,
-        ${text}, title, type, frontmatter, tags, body_storage, trust_tier, write_origin,
+        ${text}, title, type, frontmatter, tags, body_storage, body_generation, trust_tier, write_origin,
         COALESCE(body_bytes, octet_length(COALESCE(compiled_truth, '')) + octet_length(COALESCE(timeline, ''))) AS body_bytes
       FROM page_versions WHERE page_id = $1 AND knowledge_revision = ANY($2::uuid[]) ORDER BY id`, [pageId, revisions]) : [];
     const pairing = new Map<number, Record<string, unknown>>();
@@ -242,7 +244,7 @@ async function withBodies(engine: BrainEngine, lifetimes: Array<{ lifetime: stri
       if (!bodies) { out.push({ ...base, ...(owner && revisions.length && pageId != null ? {} : { body_reason: gone ?? 'version_missing' }) }); continue; }
       if (!version) { out.push({ ...base, body_reason: gone ?? (large ? 'pruned' : 'version_missing') }); continue; }
       const segmented = version.body_storage === 'segmented';
-      out.push({ ...base, body: segmented ? 'segmented' : 'version', version_id: Number(version.id), page: {
+      out.push({ ...base, body: segmented ? 'segmented' : 'version', version_id: Number(version.id), ...(segmented && version.body_generation != null ? { body_generation: Number(version.body_generation) } : {}), page: {
         title: (version.title as string | null) ?? null, type: (version.type as string | null) ?? null, frontmatter: (json(version.frontmatter) as Record<string, unknown>) ?? {},
         tags: (json(version.tags) as string[] | null) ?? [], compiled_truth: segmented ? null : (version.compiled_truth as string | null) ?? null,
         timeline: segmented ? null : (version.timeline as string | null) ?? null, body_bytes: version.body_bytes == null ? null : Number(version.body_bytes),

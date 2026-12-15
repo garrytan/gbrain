@@ -31,13 +31,51 @@ import { resolveBoostMap, resolveHardExcludes } from './source-boost.ts';
 import { buildHardExcludeClause, buildSourceFactorCase, buildVisibilityClause, keywordPhraseFactorSql } from './sql-ranking.ts';
 import { handleMatchSql, slugHandles } from './keyword-handles.ts';
 import { KEYWORD_COUNT_CAP } from './keyword-count-text.ts';
+import type { KeywordWitness } from './keyword-witness-statement.ts';
 
 export { KEYWORD_COUNT_CAP };
+
+/** The chunks a `readable` window scores, and the text each is scored over (`handles`: see KeywordPageWindow). */
+export interface KeywordReadable { chunkIds: number[]; texts: string[]; handles?: boolean | readonly string[] }
 
 /** Where the keyword-mode page query resumes: after this (score, page_id). */
 export interface KeywordPageAfter { score: number; page_id: number }
 
-export interface KeywordPageWindow { limit: number; offset?: number; after?: KeywordPageAfter }
+/**
+ * `readable`: instead of the matching pages, score these chunks (`chunkIds[i]`) by the statement's own score expression
+ * over `texts[i]` as their text, returning `{ chunk_id, score }` rows (search/keyword-rescore.ts: the text a remote caller can read).
+ * With `handles`, a chunk of a page the query's slug handles name takes the handle score `(1 + rank) * factor` the pages
+ * statement gives it (the chunk statements have no handle arm, so their rows are scored without it). `true` takes the
+ * handles the pages statement reads from the query (slugHandles standalone); a list names the handles a handle-pages
+ * read used (search/keyword-identifier-probe.ts), so its rows are scored for the same pages.
+ * `witness` and `matchTexts`: the hidden citation witness's reads instead (search/keyword-witness-statement.ts).
+ */
+export interface KeywordPageWindow {
+  limit: number; offset?: number; after?: KeywordPageAfter; readable?: KeywordReadable;
+  witness?: KeywordWitness; matchTexts?: string[];
+}
+
+/** The score of each chunk of `readable` as the keyword statement for `query` would give it were its text `texts[i]`; null when nothing can match. */
+export function buildKeywordReadableScoreStatement(query: string, opts: SearchOpts | undefined, readable: KeywordReadable): { sql: string; params: unknown[] } | null {
+  const m = hasCJK(query) ? null : buildKeywordMatch(query, opts, null);
+  if (!m) return null;
+  const lang = getFtsLanguage();
+  const lex = (text: string, weight: string) => `setweight(to_tsvector('${lang}', gbrain_fts_input(${text})), '${weight}')`;
+  const vector = `(${lex(`COALESCE(cc.doc_comment, '')`, 'A')} || ${lex(`COALESCE(cc.symbol_name_qualified, '')`, 'A')} || ${lex('v.t', 'B')})`;
+  const over = (expr: string) => expr.replaceAll('cc.search_vector', vector);
+  const params: unknown[] = [m.params[0], readable.chunkIds, readable.texts];
+  const handles = Array.isArray(readable.handles) ? readable.handles : readable.handles ? slugHandles(query, true) : null;
+  // A page a slug handle names scores 1 + its rank, ahead of every text match (the handle arm of the pages statement), so the score over the readable text keeps that form.
+  const score = handles
+    ? `CASE WHEN ${handleMatchSql('p', `$${params.push(handles)}`)} THEN ((1 + ${over(m.rawRank)}) * ${m.factor})::float8 ELSE ${over(m.score)} END`
+    : over(m.score);
+  return {
+    sql: `SELECT v.id AS chunk_id, (${score}) AS score
+      FROM unnest($2::bigint[], $3::text[]) AS v(id, t)
+      JOIN content_chunks cc ON cc.id = v.id JOIN pages p ON p.id = cc.page_id JOIN sources s ON s.id = p.source_id`,
+    params,
+  };
+}
 
 /**
  * `params[0..whereParamCount)` are the ones `where` and `handleWhere` read; the rank params follow, read only by

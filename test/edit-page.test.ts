@@ -171,8 +171,11 @@ describe('edit_page matching', () => {
   test('a one-line edit on a 50k-line page commits with a windowed line diff', async () => {
     const lines = Array.from({ length: 50_000 }, (_, i) => `Row ${i} of the long page.`);
     await seed('notes/long', `${lines.join('\n')}\n`);
-    const head = await call('get_page', { slug: 'notes/long', body: 'none' });
-    const result = await edit('notes/long', [{ old_text: 'Row 25000 of the long page.', new_text: 'Row 25000 was edited.' }], { revision: head.body.revision });
+    // A page stored in segments is read and changed only by the brain owner, so the local CLI makes this edit; a remote caller is refused.
+    const head = await call('get_page', { slug: 'notes/long', body: 'none' }, false);
+    const refused = await call('edit_page', { slug: 'notes/long', expected_revision: head.body.revision, edits: [{ old_text: 'Row 25000 of the long page.', new_text: 'x' }], request_id: randomUUID() });
+    expect({ isError: refused.isError, error: refused.body.error }).toEqual({ isError: true, error: 'segmented_page_owner_only' });
+    const result = await edit('notes/long', [{ old_text: 'Row 25000 of the long page.', new_text: 'Row 25000 was edited.' }], { remote: false, revision: head.body.revision });
     expect({ isError: result.isError, text: result.text.slice(0, 300) }).toMatchObject({ isError: false });
     const snapshot = (await engine.readPageSnapshot('notes/long', { sourceId: 'default' }))!;
     // Wave B: the 50k-line page is over 1 MiB, so it may be stored in segments; read it back whole (within 24 MiB) to locate the line.

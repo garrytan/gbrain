@@ -24,6 +24,7 @@ const engine = {
   // The freshness notice reads coverage through a typed member (it was a raw read these stubs answered with no rows): none recorded.
   hasNotifierCoverage: async () => false,
   readPageTrustRows: async () => [], // the result labels' trust read is a typed member too (no rows: unrecorded)
+  listPageRefsByIds: async () => [], // the hidden-citation recheck's page-ref read is a typed member too (no rows)
   executeRaw: async (sql: string) => sql.includes('AS pending') ? [{ pending: false }] : [],
 } as unknown as BrainEngine;
 

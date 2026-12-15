@@ -105,7 +105,7 @@ export function defineConversationFactsRecoveryCases(opts: { getBrain: () => App
     const before = await factsOf(brain.engine, slug);
     // Three hundred more turns on the last day: one gap group with its earlier turns, so the rewritten tail's windows
     // move to their new occurrence in the same run that extracts the new windows, before its first checkpoint.
-    expect(await brain.call('append_page', { slug, text: turns(3099, 50, 300, 21), request_id: randomUUID() }, { remote: true })).toMatchObject({ isError: false });
+    expect(await brain.call('append_page', { slug, text: turns(3099, 50, 300, 21), request_id: randomUUID() }, { remote: true, owner: true })).toMatchObject({ isError: false });
     let armed = true;
     const failing = (tx: BrainEngine): BrainEngine => new Proxy(tx, {
       get(target, prop) {

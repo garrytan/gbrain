@@ -15,7 +15,7 @@ import { parseSourceIdParam, readPolicyOpts } from './context.ts';
 import { parseSourceIdsParam, requestSourceScope, SOURCE_IDS_PARAM } from './search-source-scope.ts';
 import { MIN_TRUST_PARAM, resolveReadEligibility } from '../eligibility/policy.ts';
 import { stampRowTrust } from '../eligibility/stamp.ts';
-import { quoteTimelineRows } from './timeline-quote.ts';
+import { quoteTimelineRows, sourceMentionPolicy } from './timeline-quote.ts';
 import { unquoteTranscriptText } from '../search/transcript-quote.ts';
 import {
   enforceSubagentSlugFence,
@@ -119,14 +119,16 @@ const get_timeline: Operation = {
     const before = typeof p.before === 'string' ? p.before : typeof p.until === 'string' ? p.until : undefined;
     const limit = typeof p.limit === 'number' ? p.limit : undefined;
     const eligibility = await resolveReadEligibility(ctx, { minTrust: p.min_trust });
+    const policy = await sourceMentionPolicy(ctx);
     const entries = await ctx.engine.getTimeline(p.slug as string, {
       ...scope,
       ...(after ? { after } : {}),
       ...(before ? { before } : {}),
       ...(limit !== undefined ? { limit } : {}),
       eligibility,
+      ...policy,
     });
-    return quoteTimelineRows(ctx, p.slug as string, await stampRowTrust(ctx.engine, 'timeline_entries', entries, e => (e as { id: number }).id));
+    return quoteTimelineRows(ctx, p.slug as string, await stampRowTrust(ctx.engine, 'timeline_entries', entries, e => (e as { id: number }).id), { sourcesFiltered: policy.hideSourceMentions !== undefined });
   },
   scope: 'read',
   cliHints: { name: 'timeline', positional: ['slug'] },

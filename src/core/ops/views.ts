@@ -40,8 +40,23 @@ async function readOpts(ctx: OperationContext, op: string, p: Record<string, unk
     sourceIds: scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : null),
     worldOnlyFacts: worldOnlyFacts(ctx.remote),
     excludePrivate: await resolveExcludePrivatePages(ctx.engine, ctx.remote),
+    ...(await viewSourceMentionPolicy(ctx)),
     ...(fenced ? { pageAllowed: (slug: string) => !slugOutsideCallerFence(ctx, slug), allowedSlugLike } : {}),
   };
+}
+
+/**
+ * The hidden-source-mention rule get_timeline applies (timeline-quote.ts sourceMentionPolicy), for the timeline view:
+ * a remote caller, or a local one reading with a member's policy, never gets an entry whose source it cannot read.
+ * The view reads through raw SQL, so it applies the conjunct on every engine that serves it.
+ */
+async function viewSourceMentionPolicy(ctx: OperationContext): Promise<Pick<ViewReadOpts, 'hideSourceMentions' | 'sourceMentionFloor'>> {
+  if (ctx.remote === false && ctx.applyRemoteReadPolicy !== true) return {};
+  const { remoteReadPolicyPart } = await import('../persistence/page-visibility.ts');
+  const { resolveReadEligibility } = await import('../eligibility/policy.ts');
+  const { currentCallerAccess } = await import('../search/private-visibility.ts');
+  const { floor } = await resolveReadEligibility({ engine: ctx.engine, auth: { minTrust: currentCallerAccess().minTrust } });
+  return { hideSourceMentions: await remoteReadPolicyPart(ctx.engine), ...(floor ? { sourceMentionFloor: floor } : {}) };
 }
 
 function slugParam(ctx: OperationContext, op: string, p: Record<string, unknown>): string {

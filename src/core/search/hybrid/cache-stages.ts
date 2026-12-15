@@ -259,6 +259,7 @@ export function semanticCacheSkipped(opts: HybridSearchOpts | undefined, semanti
     dateFiltered ||
     typeFiltered ||
     pagedRequest ||
+    opts?.visibleKeyword !== undefined ||
     operators?.hasOperators === true;
   return skipCache;
 }

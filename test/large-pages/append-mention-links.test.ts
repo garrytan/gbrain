@@ -16,6 +16,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { conversationBody, conversationPage } from '../helpers/conversation-page.ts';
+// Remote calls here are the brain owner's credential: a segmented page is appended to only by the owner (segmented-owner-only.test.ts covers everyone else).
 import { openAppendBrain, type AppendBrain } from '../helpers/append-brain.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { waitFor } from '../helpers/wait-for.ts';
@@ -80,7 +81,7 @@ for (const kind of testBackends()) {
       return loaded;
     };
     const append = async (slug: string, text: string, extra: Record<string, unknown> = {}) => {
-      const res = await brain.call('append_page', { slug, text, request_id: randomUUID(), ...extra }, { remote: true });
+      const res = await brain.call('append_page', { slug, text, request_id: randomUUID(), ...extra }, { remote: true, owner: true });
       expect(res).toMatchObject({ isError: false });
       return res.body;
     };
@@ -164,7 +165,7 @@ for (const kind of testBackends()) {
     }, 300_000);
 
     test('an inline page: a remote append onto an open takes fence is refused; appended text a later edit fences is not mined', async () => {
-      const refused = await brain.call('append_page', { slug: TAKES_INLINE, text: mentions('notes/alice-example'), request_id: randomUUID() }, { remote: true });
+      const refused = await brain.call('append_page', { slug: TAKES_INLINE, text: mentions('notes/alice-example'), request_id: randomUUID() }, { remote: true, owner: true });
       expect(refused).toMatchObject({ isError: true, body: { code: 'invalid_params' } });
       expect(await linksEffects(TAKES_INLINE)).toEqual([]);
       // The trusted edit turns the line before the appended text into a takes begin marker and closes the fence after it; the

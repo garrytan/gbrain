@@ -24,8 +24,12 @@ import type { GBrainConfig } from '../../src/core/config.ts';
 import { decodeCursor } from '../../src/core/page-window/window.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 
 const getPage = operations.find(o => o.name === 'get_page')!;
+// A segmented page is read only by the brain owner (every other caller is refused: segmented-owner-only.test.ts),
+// so a remote read here is the owner credential's.
+const readAs = (c: OperationContext, params: Record<string, unknown>) => c.remote ? withCallerAccess({ owner: true }, () => getPage.handler(c, params)) : getPage.handler(c, params);
 const SLUG = 'notes/parity-example';
 const noopLogger = { info: () => {}, warn: () => {}, error: () => {} };
 
@@ -94,7 +98,7 @@ for (const kind of testBackends()) {
         scopes: ['read'], sourceId: 'default', allowedSources: ['default'] } } : {}) } as unknown as OperationContext);
     const both = async (remote: boolean, params: Record<string, unknown>) => {
       const [inline, segmented] = await Promise.all((['inline', 'segmented'] as const).map(async s =>
-        await getPage.handler(ctx(engines[s], remote), { slug: SLUG, ...params }) as Record<string, any>));
+        await readAs(ctx(engines[s], remote), { slug: SLUG, ...params }) as Record<string, any>));
       return { inline: inline!, segmented: segmented! };
     };
     const expectSame = async (remote: boolean, params: Record<string, unknown>) => {
@@ -136,8 +140,8 @@ for (const kind of testBackends()) {
         let windows = 1;
         while (inline.next_cursor) {
           const [i, s] = await Promise.all([
-            getPage.handler(ctx(engines.inline, remote), { slug: SLUG, cursor: inline.next_cursor }),
-            getPage.handler(ctx(engines.segmented, remote), { slug: SLUG, cursor: segmented.next_cursor }),
+            readAs(ctx(engines.inline, remote), { slug: SLUG, cursor: inline.next_cursor }),
+            readAs(ctx(engines.segmented, remote), { slug: SLUG, cursor: segmented.next_cursor }),
           ]) as Array<Record<string, any>>;
           inline = i!;
           segmented = s!;
@@ -152,8 +156,8 @@ for (const kind of testBackends()) {
         expect(segmented.size.sha256).toMatch(/^[0-9a-f]{64}$/);
         while (inline.next_cursor) {
           const [i, s] = await Promise.all([
-            getPage.handler(ctx(engines.inline, remote), { slug: SLUG, view: 'markdown', cursor: inline.next_cursor }),
-            getPage.handler(ctx(engines.segmented, remote), { slug: SLUG, view: 'markdown', cursor: segmented.next_cursor }),
+            readAs(ctx(engines.inline, remote), { slug: SLUG, view: 'markdown', cursor: inline.next_cursor }),
+            readAs(ctx(engines.segmented, remote), { slug: SLUG, view: 'markdown', cursor: segmented.next_cursor }),
           ]) as Array<Record<string, any>>;
           inline = i!;
           segmented = s!;

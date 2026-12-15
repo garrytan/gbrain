@@ -30,7 +30,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { ChunkWindowPage } from './chunk-windows.ts';
 import { DEFAULT_INLINE_BODY_BYTES, TIMELINE_SEPARATOR } from '../page-window/document.ts';
-import { confirmBodyPin, openSegmentedBody, projectedLayout, projectedUnits, readBodyRange, type SegmentedBody } from '../page-body/read-range.ts';
+import { confirmBodyPin, derivedCitationSources, openSegmentedBody, projectedLayout, projectedUnits, readBodyRange, type SegmentedBody } from '../page-body/read-range.ts';
 import { countLfInString } from '../line-anchors.ts';
 
 /** Bytes read past a window's ends so it can start and end on whole lines. */
@@ -59,9 +59,18 @@ function countLfBuf(buf: Buffer, start: number, end: number): number {
 
 interface Located extends EvidenceSpan { row: number; text: string }
 
+/**
+ * Page id to the citation sources its confirmed window reads recorded. One request passes the same map to delivery
+ * (`readSegmentedWindows` fills it) and to the hidden-citation filter after delivery, so the filter judges the bytes it
+ * delivered without reopening the body (an unpinned read after the pin confirm could see a newer generation). `cites`:
+ * the sources the manifest marks named; `unjudged`: the generations of confirmed bodies the manifest could not judge,
+ * which the filter scans at that generation.
+ */
+export type ConfirmedSegmentCites = Map<number, { cites: string[]; unjudged: number[] }>;
+
 export async function readSegmentedWindows(engine: BrainEngine, page: ChunkWindowPage,
   hits: ReadonlyArray<{ chunk_id: number; chunk_index: number; text: string }>,
-  opts: { unit: 'window' | 'section' | 'page'; radius: number; includeTimeline: boolean; hideHeld?: boolean }): Promise<SegmentedWindows> {
+  opts: { unit: 'window' | 'section' | 'page'; radius: number; includeTimeline: boolean; hideHeld?: boolean; confirmedCites?: ConfirmedSegmentCites }): Promise<SegmentedWindows> {
   const body = await openSegmentedBody(engine, { pageId: page.page_id, pin: { revision: page.revision }, expect: { slug: page.slug, sourceId: page.source_id }, ...(opts.hideHeld ? { hideHeld: true } : {}) });
   const layout = await projectedLayout(engine, body);
   const region = opts.includeTimeline ? undefined : 'truth' as const;
@@ -150,6 +159,12 @@ export async function readSegmentedWindows(engine: BrainEngine, page: ChunkWindo
     runs.push({ text, spans, lineStart: read.lineStart });
   }
   await confirmBodyPin(engine, body);
+  const memo = opts.confirmedCites;
+  if (memo) {
+    const cite = derivedCitationSources(body), prior = memo.get(page.page_id) ?? { cites: [], unjudged: [] };
+    memo.set(page.page_id, cite ? { cites: [...new Set([...prior.cites, ...cite])], unjudged: prior.unjudged }
+      : { cites: prior.cites, unjudged: [...new Set([...prior.unjudged, body.generation])] });
+  }
   return { bytes, overInline, runs, placed };
 }
 

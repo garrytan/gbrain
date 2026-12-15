@@ -32,7 +32,7 @@ import type { BodyRegion, JsonObject, ManifestRow, ManifestRowInput, SegmentedBo
 import { regionFlags, regionTrust, segmentStream, SEGMENTER_VERSION, type SegmentOut, type StoredRegion } from './segmenter.ts';
 import { isCleanResumePoint, readEntryState, timelineEntryState, type EntryState } from './entry-state.ts';
 import { ContentHashStream } from './content-hash-stream.ts';
-import { occurrenceKey, occurrencesWithoutChunks, openSegmentedStaging, prepareSegmentedBody, rowUnchanged, segmentWriteScope, stageOccurrenceChunks,
+import { manifestEntryState, occurrenceKey, occurrencesWithoutChunks, segmenterEntryState, openSegmentedStaging, prepareSegmentedBody, rowUnchanged, segmentWriteScope, stageOccurrenceChunks,
   utf8Prefix, type PreparedSegmentedBody, type SegmentChunkingContext, type SegmentedStagingOwner } from './ingest.ts';
 
 /** Stored range [start, end) of the live body replaced by bytes; start === end inserts. Sorted, disjoint, each inside one region. */
@@ -193,7 +193,7 @@ interface NewRow { row: ManifestRowInput; text: Uint8Array; segment?: SegmentOut
 type RowCore = Omit<ManifestRowInput, 'seq' | 'byteStart' | 'lineStart' | 'hashState' | 'pageId' | 'genFrom' | 'stagingId' | 'sourceId'>;
 
 const segmentCore = (segment: SegmentOut): RowCore => ({ occurrenceId: 0, region: segment.region, sha256: segment.sha256, byteLen: segment.bytes.length,
-  lineCount: segment.lineCount, cutKind: segment.cutKind, entryState: segment.entryState as unknown as JsonObject, protectedRegions: segment.protectedRegions,
+  lineCount: segment.lineCount, cutKind: segment.cutKind, entryState: manifestEntryState(segment), protectedRegions: segment.protectedRegions,
   factsSlots: segment.factsSlots, staticProjBytes: segment.staticProjBytes, staticProjLines: segment.staticProjLines, outline: segment.outline,
   dateMin: segment.dateMin, dateMax: segment.dateMax });
 
@@ -310,7 +310,7 @@ export async function spliceSegmentedBody(engine: BrainEngine, input: SegmentedS
         for (let k = i + 1; k < regionEnd && k <= consumed; k++) {
           const oldStart = Number(rows[k]!.byteStart);
           if (oldStart + shiftAt(reps, oldStart) !== byteStart) continue;
-          if (!touchedAt[k]!.touched && stableJson(segment.exitState) === stableJson(rows[k]!.entryState) && clean(rows[k]!) && canMove(k, shiftAt(reps, oldStart))) resync = k;
+          if (!touchedAt[k]!.touched && stableJson(segment.exitState) === stableJson(segmenterEntryState(rows[k]!.entryState)) && clean(rows[k]!) && canMove(k, shiftAt(reps, oldStart))) resync = k;
           break;
         }
         if (resync >= 0) break;

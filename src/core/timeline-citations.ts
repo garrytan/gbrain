@@ -1,5 +1,6 @@
 import { inlineCodeSpans } from './fence-scan.ts';
 import { stripCodeBlocks } from './markdown-code.ts';
+import { findTimelineSourceDelimiter } from './link-extraction.ts';
 
 const CITATION_TIMELINE_RE = /\[Source:\s*([^\]]+?,\s*\d{4}-\d{2}-\d{2})\s*\]/g;
 /**
@@ -17,6 +18,24 @@ const LEGACY_CITATION_RE = /^(.+?),\s*(\d{4}-\d{2}-\d{2})$/s;
  */
 export const TIMELINE_LINE_RE = /^\s*(?:-\s*)?\*\*(\d{4}-\d{2}-\d{2})\*\*\s*([|\-–—]+)\s*(.+?)\s*$/;
 export const TIMELINE_LINE_RE_CN = /^\s*(?:-\s*)?(?:\*\*)?(\d{4})年(\d{1,2})月(\d{1,2})日?(?:\*\*)?\s*([|\-–—]+)\s*(.+?)\s*$/;
+/**
+ * The cited source slug of one dated-bullet line under the shared block grammar
+ * (timeline-source-blocks.sourceBlocks' per-line case, kept beside the regexes it reads):
+ * a TIMELINE_LINE_RE match whose text side names a source before the timeline delimiter,
+ * '' for a dated bullet without one, null for any other line. Line-by-line feeders
+ * (page-body/segmenter.ts) use it; block assembly and protected-region skipping stay in
+ * timeline-source-blocks.
+ */
+export function bulletCitationSource(line: string): string | null {
+  const en = TIMELINE_LINE_RE.exec(line);
+  const cn = en ? null : TIMELINE_LINE_RE_CN.exec(line);
+  if (!en && !cn) return null;
+  const at = en
+    ? (en[2]!.includes('|') ? findTimelineSourceDelimiter(en[3]!) : -1)
+    : (cn![4]!.includes('|') ? findTimelineSourceDelimiter(cn![5]!) : -1);
+  return at >= 0 ? (en ? en[3]! : cn![5]!).slice(0, at).trim() : '';
+}
+
 export const isDatedTimelineLine = (line: string): boolean => TIMELINE_LINE_RE.test(line) || TIMELINE_LINE_RE_CN.test(line);
 
 /**
@@ -112,8 +131,23 @@ export function stripHtmlComments(text: string): string {
   return (out + text.slice(at)).replace(/<!--|-->/g, ' ');
 }
 
-function startsMarkdownBlock(line: string): boolean {
+/** A line the paragraph splitter starts a new paragraph at (a heading or a list item). */
+export function startsMarkdownBlock(line: string): boolean {
   return /^#{1,6}\s/.test(line) || /^\s*(?:[-*+]|\d+\.)\s+/.test(line);
+}
+
+/**
+ * How one line takes part in the paragraph grouping every citation reader shares
+ * (the read filter, the streamed scan, the segmenter's per-segment derivation):
+ * `break` (a blank or comment-only line) ends the open group and belongs to none;
+ * `block` (a heading or list item) ends the open group and STARTS the next one,
+ * which its wrapped continuation lines then join; `plain` joins the open group.
+ * The citation parser re-splits each group itself, so a group only has to be a
+ * superset of any paragraph it holds.
+ */
+export function citationLineKind(line: string): 'break' | 'block' | 'plain' {
+  if (line.trim().length === 0 || isCommentOnlyLine(line)) return 'break';
+  return startsMarkdownBlock(line) ? 'block' : 'plain';
 }
 
 function isQuoteLine(line: string): boolean {
@@ -360,6 +394,34 @@ export function supersededInlineCitationEntries(content: string, opts: CitationO
     seen.add(key);
     return true;
   });
+}
+
+/**
+ * Every dated source (`source`, `date`) any `[Source: …, YYYY-MM-DD]` citation
+ * in `content` names, under the same grammar `parseInlineCitationTimelineEntries`
+ * reads (#6226 multi-source, #8893 code masking, #6184 comments), except it also
+ * reports citation-only paragraphs: they store no summary row, but a reader
+ * without access to the cited page must never see the source or the date.
+ * The read filters share this one grammar instead of re-parsing citations.
+ */
+export function inlineCitationSourceEntries(content: string): Array<{ date: string; source: string }> {
+  const result: Array<{ date: string; source: string }> = [];
+  if (!content.includes('[Source:')) return result;
+  const seen = new Set<string>();
+  for (const paragraph of citationParagraphs(content, {}, false, true)) {
+    for (const match of paragraph.text.matchAll(CITATION_TIMELINE_RE)) {
+      for (const segment of [...match[1].matchAll(CITATION_SEGMENT_RE)]) {
+        const source = segment[1].trim().slice(0, 200);
+        const date = segment[2];
+        if (!isValidDate(date) || !source) continue;
+        const key = `${date}\0${source}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        result.push({ date, source });
+      }
+    }
+  }
+  return result;
 }
 
 export function isValidDate(s: string): boolean {

@@ -191,6 +191,12 @@ for (const kind of testBackends()) {
           summary: `Harbor milestone alpha using ${ECHO_TOKEN}`,
           detail: `Primary secret ${DETAIL_TOKEN} and echoed ${ECHO_TOKEN}`,
         }, { sourceId: SRC });
+        // A remote read hides an entry whose cited page is missing, as it hides an unreadable one, so the alpha
+        // entry's slashed source resolves (through an alias) to a page every caller here may read.
+        await tx.executeRaw(
+          `INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ($1, $2, 'notes/allowed-control', 'fixture')`,
+          [SRC, `notes/ref-${ECHO_TOKEN}`],
+        );
         await tx.addTimelineEntry('notes/secret-timeline', {
           date: '2026-09-02',
           source: 'meeting',

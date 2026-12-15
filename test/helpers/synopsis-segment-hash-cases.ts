@@ -6,8 +6,8 @@
  *
  * 1. Protects: under per_chunk_synopsis a segmented page leaves the title tier: every live chunk gets a synopsis vector
  *    whose document is the title, the projected lead and one window of its own segment (within SYNOPSIS_DOC_MAX_CHARS),
- *    one synopsis derivation row per live occurrence. A rerun calls nothing and reads no chunk row. An append (by a
- *    remote writer) re-synopsizes only the chunks of the windows it changed: the rewritten tail segment's unchanged
+ *    one synopsis derivation row per live occurrence. A rerun calls nothing and reads no chunk row. An append (by the
+ *    owner's remote credential) re-synopsizes only the chunks of the windows it changed: the rewritten tail segment's unchanged
  *    windows carry their synopsis vectors onto the new rows at staging, so calls equal the changed windows' chunks, one
  *    segment is read, and every other chunk keeps its embedding_input_hash and vector. An exhausted per-page cap leaves the page on the title tier
  *    with no synopsis call; with room, the same page takes the synopsis tier. A refused synopsis embeds its window at
@@ -133,7 +133,7 @@ export function defineSynopsisSegmentHashCases(opts: { getBrain: () => AppendBra
     expect(await run(slug)).toMatchObject({ kind: 'success', chunks_embedded: 0 });
     expect({ calls: calls.length, embedded: brain.embedded.length, segmentReads }).toEqual({ calls: 0, embedded: 0, segmentReads: 0 });
 
-    const appended = await brain.call('append_page', { slug, text: day(count + 1), request_id: randomUUID() }, { remote: true });
+    const appended = await brain.call('append_page', { slug, text: day(count + 1), request_id: randomUUID() }, { remote: true, owner: true });
     expect(appended.isError).toBe(false);
     const after = await chunks(slug);
     const fresh = after.filter(c => !occurrences.has(c.occurrence_id));

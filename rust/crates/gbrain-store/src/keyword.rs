@@ -66,6 +66,7 @@ pub(crate) mod parser;
 mod pending;
 mod prefold;
 mod rank;
+mod readable_score;
 mod stem;
 pub(crate) mod stem_german;
 mod title_fuzzy;
@@ -74,6 +75,7 @@ mod trgm;
 mod tsearch;
 mod vector_cache;
 mod walk;
+mod witness;
 
 pub use cjk::{CjkBound, CjkKeywordResult, CjkRun, CjkTerm};
 pub use filters::{AfterKey, DateBound, KeywordOptions};

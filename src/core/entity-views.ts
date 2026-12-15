@@ -23,6 +23,8 @@ import { quarantineFilterFragment } from './quarantine.ts';
 import { privateFactFilterForReader, privatePagesFilterForCaller, privateTimelineEventFilterForCaller } from './search/private-visibility.ts';
 import { ENDED_FACT_SQL } from './search/fact-relevance.ts';
 import { projectionEligibleSql } from './eligibility/sql.ts';
+import { sourceMentionVisibleSql } from './engine-sql/timeline.ts';
+import type { TrustTier } from './trust/tier.ts';
 
 export const VIEWS_MAX_PAGES = 100;
 export const VIEWS_MAX_FACTS = 500;
@@ -70,6 +72,9 @@ export interface ViewReadOpts {
   pageAllowed?: (slug: string) => boolean;
   /** Optional SQL LIKE patterns mirroring the caller's slug fence so SQL LIMIT/counts exclude out-of-fence rows. */
   allowedSlugLike?: string[] | null;
+  /** Drop timeline entries whose free-text source the caller cannot read, as get_timeline does (ops/timeline-quote.ts sourceMentionPolicy). */
+  hideSourceMentions?: 'read' | 'access';
+  sourceMentionFloor?: TrustTier;
 }
 
 interface EntityRow { id: number | null; slug: string; source_id: string; title: string | null; names: string[] }
@@ -181,7 +186,7 @@ export async function entityTimeline(engine: BrainEngine, slug: string, o: ViewR
   const headingRowLimit = Math.max(limit + 1, VIEWS_MAX_FACTS);
   const pattern = `\\m(${e.names.map(escapeRegex).join('|')})\\M`;
   const headingPattern = `(^|\\n)[ \\t]{0,3}#{1,6}[ \\t]+[^\\n]*${pattern}`;
-  const timelineFilter = `${projectionEligibleSql('timeline_entries', 't', undefined)} ${o.excludePrivate ? `AND ${privateTimelineEventFilterForCaller('t')}` : ''} AND ($4::date IS NULL OR t.date >= $4::date) AND ($5::date IS NULL OR t.date <= $5::date)`;
+  const timelineFilter = `${projectionEligibleSql('timeline_entries', 't', undefined)} ${o.excludePrivate ? `AND ${privateTimelineEventFilterForCaller('t')}` : ''} ${o.hideSourceMentions ? `AND ${sourceMentionVisibleSql(o.hideSourceMentions, o.sourceMentionFloor, 't', 'p')}` : ''} AND ($4::date IS NULL OR t.date >= $4::date) AND ($5::date IS NULL OR t.date <= $5::date)`;
   const slugFenceSql = 'AND ($7::text[] IS NULL OR p.slug LIKE ANY($7::text[]))';
   const sqlFence = o.allowedSlugLike ?? null;
   const directRowLimit = o.pageAllowed && !sqlFence ? headingRowLimit : limit + 1;

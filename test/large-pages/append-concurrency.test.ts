@@ -18,6 +18,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { conversationBody, conversationPage } from '../helpers/conversation-page.ts';
 import { FACTS_BLOCK } from '../helpers/segment-bodies.ts';
+// Remote calls here are the brain owner's credential: a segmented page is appended to only by the owner (segmented-owner-only.test.ts covers everyone else).
 import { openAppendBrain, type AppendBrain } from '../helpers/append-brain.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { runEmbedCore } from '../../src/commands/embed.ts';
@@ -39,8 +40,8 @@ for (const kind of testBackends()) {
   describe(`append_page concurrency and preconditions (${kind})`, () => {
     let brain: AppendBrain;
     const append = (slug: string, text: string, extra: Record<string, unknown> = {}, remote = false) =>
-      brain.call('append_page', { slug, text, request_id: randomUUID(), ...extra }, { remote });
-    const none = async (slug: string, remote = false) => (await brain.call('get_page', { slug, body: 'none' }, { remote })).body;
+      brain.call('append_page', { slug, text, request_id: randomUUID(), ...extra }, { remote, owner: true });
+    const none = async (slug: string, remote = false) => (await brain.call('get_page', { slug, body: 'none' }, { remote, owner: true })).body;
 
     beforeAll(async () => {
       brain = await openAppendBrain(kind);
@@ -137,10 +138,10 @@ for (const kind of testBackends()) {
       // Seeded alike, so both writes carry the same gate tier (a stored tier lowers the writer's).
       await brain.seed(GATED_INLINE, fm('Vendor') + 'A short vendor note.\n');
       const put = await brain.call('put_page', { slug: GATED_INLINE, content: fm('Vendor') + ATTACK + '\n', request_id: randomUUID(),
-        expected_revision: (await brain.call('get_page', { slug: GATED_INLINE, body: 'none' }, { remote: true })).body.revision }, { remote: true });
+        expected_revision: (await brain.call('get_page', { slug: GATED_INLINE, body: 'none' }, { remote: true, owner: true })).body.revision }, { remote: true, owner: true });
       expect(put).toMatchObject({ isError: false, body: { gate: { verdict: 'flag' } } });
       expect((await brain.body(GATED)).storage).toBe('segmented');
-      const res = await brain.call('append_page', { slug: GATED, text: ATTACK, request_id: randomUUID() }, { remote: true });
+      const res = await brain.call('append_page', { slug: GATED, text: ATTACK, request_id: randomUUID() }, { remote: true, owner: true });
       expect(res.isError).toBe(false);
       const shape = (gate: Record<string, any>) => ({ verdict: gate.verdict, reason_families: gate.reason_families, active: gate.active, argv: gate.next?.argv?.slice(0, 3) });
       expect(shape(res.body.gate ?? {})).toEqual(shape(put.body.gate));

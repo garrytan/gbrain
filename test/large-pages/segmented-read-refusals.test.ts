@@ -34,6 +34,7 @@ import { EXCERPT_LEAD_BYTES } from '../../src/core/verbs/entity-card-identity.ts
 import { conversationBody } from '../helpers/conversation-page.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 
 const SLUG = 'people/zara-example';
 const noopLogger = { info: () => {}, warn: () => {}, error: () => {} };
@@ -79,7 +80,7 @@ for (const kind of testBackends()) {
       dryRun: false, remote, sourceId: 'default', ...(remote ? { transport: 'stdio', thinClient, auth: { token: 'fixture', clientId: 'refusal-client',
         principal: { kind: 'oauth_client', id: 'refusal-client' }, scopes: ['read'], sourceId: 'default', allowedSources: ['default'] } } : {}) } as unknown as OperationContext);
     const call = async (storage: 'inline' | 'segmented', op: string, params: Record<string, unknown>, remote = false, thin = false) =>
-      await operationsByName[op]!.handler(ctx(engines[storage], remote, thin), params) as Record<string, any>;
+      await (remote ? withCallerAccess({ owner: true }, () => operationsByName[op]!.handler(ctx(engines[storage], remote, thin), params)) : operationsByName[op]!.handler(ctx(engines[storage], remote, thin), params)) as Record<string, any>;
 
     test('body full refuses page_body_segmented locally and remotely, with a fix that reads it in pieces', async () => {
       const local = await refusal(call('segmented', 'get_page', { slug: SLUG, body: 'full' }));

@@ -1,3 +1,5 @@
+import { assertSegmentedOwnerOnly } from '../access/segmented-owner-only.ts';
+import { sourceMentionPolicy, withoutHiddenSourceBullets } from './timeline-quote.ts';
 import { alsoPrefixes } from './slug-params.ts';
 import { funnelPassThrough } from '../funnel.ts';
 import { suffixedSlugDryRun } from '../persistence/suffixed-slug.ts';
@@ -19,7 +21,8 @@ import { PageSnapshotAmbiguousError, type PageSnapshot } from '../page-state/typ
 import { serializePageToMarkdown } from '../markdown.ts';
 import { pageTrustForRead, projectFetchText, projectGetPage, quotedPageMeta, readQuarantined, resolvePageQuoteFlags, unverifiedOriginNotice } from './get-page-projection.ts';
 import { assertLargePageAdmission } from '../persistence/large-page-guard.ts';
-import { assertFullReadFits, bodyBytes, bodyStripsFor, fetchWindowResult, GET_PAGE_BODY_PARAMS, hasVisibleSoftDeletedPage, inlineBodyBytes, inspectSlugLineAnchor, parseBodyRequest, partialBodyStrips, readHistoricalWithLineAnchor, readPartialBody, resolveSlugLineAnchor, segmentedFullReadError, authorizedReadPin } from './get-page-body.ts';
+import { readsAsNonOwner } from '../access/read-audience.ts';
+import { assertFullReadFits, bodyBytes, bodyCitesHiddenFor, bodyStripsFor, fetchWindowResult, GET_PAGE_BODY_PARAMS, hasVisibleSoftDeletedPage, inlineBodyBytes, inspectSlugLineAnchor, parseBodyRequest, partialBodyStrips, readHistoricalWithLineAnchor, readPartialBody, resolveSlugLineAnchor, segmentedCitesHiddenFor, segmentedFullReadError, authorizedReadPin } from './get-page-body.ts';
 import { keepRoomBody } from '../access/page-items.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { MIN_TRUST_PARAM } from '../eligibility/policy.ts';
@@ -102,7 +105,7 @@ async function dropPrivateSlugs(
 export async function stripPrivacyFencesForRemoteReader(ctx: OperationContext, page: Page): Promise<Page> {
   const omitRows = await heldRowsForCaller(ctx.engine, ctx.remote, { sourceId: page.source_id, slug: page.slug, compiled_truth: page.compiled_truth, timeline: page.timeline });
   const opts = { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows, owner: ownerFenceView(readHolders(ctx)) }; // #5567: markers round-trip remote edits
-  return { ...page, compiled_truth: sanitizeRemoteBody(page.compiled_truth, opts), timeline: sanitizeRemoteBody(page.timeline ?? '', opts) };
+  return { ...page, compiled_truth: await withoutHiddenSourceBullets(ctx, page.source_id, sanitizeRemoteBody(page.compiled_truth, opts)), timeline: await withoutHiddenSourceBullets(ctx, page.source_id, sanitizeRemoteBody(page.timeline ?? '', opts)) };
 }
 
 const get_page: Operation = {
@@ -194,6 +197,7 @@ const get_page: Operation = {
     }
     const readable = precheckedReadable ?? await pageTrustForRead(ctx, page, p.min_trust); // #5575: below the read floor reads as missing
     if (!readable) throw pageNotFoundError(ctx, slug, { includeDeleted, sourceIdParam });
+    assertSegmentedOwnerOnly(ctx, page); // a page stored in segments is read only by the brain owner, in every read mode
 
     // v0.37.0 (D11): op-layer write-back for the `last_retrieved_at` stale
     // signal. Fire-and-forget — caller does NOT await. Internal callers
@@ -208,7 +212,7 @@ const get_page: Operation = {
     // Only explicitly trusted local reads and the brain owner's own credential
     // retain protected body sections (GST-3058). Holder grants and
     // page-visibility opt-outs do not bypass this boundary.
-    const isUntrustedReader = ctx.remote !== false;
+    const isUntrustedReader = ctx.remote !== false || ctx.applyRemoteReadPolicy === true;
     const visibleBody = isUntrustedReader && page.body_storage !== 'segmented' ? await stripPrivacyFencesForRemoteReader(ctx, page) : page;
     // v0.42 (#1699) agent-warning channel: surface the page's content_flag
     // marker as a top-level field (parallel to SearchResult.content_flag) so
@@ -230,8 +234,9 @@ const get_page: Operation = {
     const quarantined = readQuarantined(ctx, page, p.include_quarantined === true); // #6259
     let timelineEntries;
     if (includeTimelineEntries && !quarantined?.body_omitted) {
-      const entries = await ctx.engine.getTimeline(page.slug, { ...await readPolicyOpts(ctx, { sourceId: page.source_id }), eligibility: readable.eligibility });
-      const rows = await quoteTimelineRows(ctx, page.slug, await stampRowTrust(ctx.engine, 'timeline_entries', entries, e => e.id));
+      const timelinePolicy = await sourceMentionPolicy(ctx);
+      const entries = await ctx.engine.getTimeline(page.slug, { ...await readPolicyOpts(ctx, { sourceId: page.source_id }), eligibility: readable.eligibility, ...timelinePolicy });
+      const rows = await quoteTimelineRows(ctx, page.slug, await stampRowTrust(ctx.engine, 'timeline_entries', entries, e => e.id), { sourcesFiltered: timelinePolicy.hideSourceMentions !== undefined });
       timelineEntries = redactRetrievalOutput(rows, {}, { uncapped: true }).results;
     }
     // Read-only, over the same visibility-filtered body the reader gets.
@@ -250,7 +255,7 @@ const get_page: Operation = {
           ...(resolved_slug ? { resolved_slug } : {}), ...(content_flag ? { content_flag } : {}), ...(validTime ? { valid_time: validTime } : {}) } }, req);
       const strips = partialBodyStrips(ctx, { page, visibleBody, pin, revision: snapshot!.revision }, req);
       const out = lineGrammar ? { ...partial, line_grammar: lineGrammar } : partial;
-      return strips ? keepRoomBody(out, strips) : out;
+      return keepRoomBody(out, strips, segmented ? segmentedCitesHiddenFor(ctx, page, pin, snapshot!.revision) : bodyCitesHiddenFor(ctx, page, visibleBody));
     }
     if (segmented) throw await segmentedFullReadError(ctx, page, req, { ...pin, revision: snapshot!.revision });
     const projected = projectGetPage(visibleBody, {
@@ -260,7 +265,7 @@ const get_page: Operation = {
     });
     if (ctx.remote !== false) await assertFullReadFits(ctx, visibleBody, projected, req);
     const withValidTime = validTime ? { ...projected, valid_time: validTime } : projected;
-    return keepRoomBody(lineGrammar ? { ...withValidTime, line_grammar: lineGrammar } : withValidTime, bodyStripsFor(ctx, page, visibleBody));
+    return keepRoomBody(lineGrammar ? { ...withValidTime, line_grammar: lineGrammar } : withValidTime, bodyStripsFor(ctx, page, visibleBody), bodyCitesHiddenFor(ctx, page, visibleBody));
   },
   scope: 'read', mutating: false,
   cliHints: { name: 'get', positional: ['slug'] },
@@ -315,6 +320,7 @@ const fetch_page: Operation = {
     if (!page || (excludePrivate && isPrivatePageForCaller(page))) throw missing();
     const readable = await pageTrustForRead(ctx, page, p.min_trust); // #5575: below the read floor reads as missing
     if (!readable) throw missing();
+    assertSegmentedOwnerOnly(ctx, page);
     bumpLastRetrievedAt(ctx.engine, [page.id]);
     const tags = snapshot!.tags;
     // Same boundaries as get_page: untrusted readers other than the owner's own credential (GST-3058) never see takes or private facts fences, nor a quarantined body (#6259).
@@ -384,7 +390,7 @@ const put_page: Operation = {
       }
       return { dry_run: true, action: 'put_page', slug: p.slug };
     }
-    if (ctx.remote !== false && typeof p.slug === 'string') await assertLargePageAdmission(ctx.engine, p.slug, sourceId, p);
+    if (ctx.remote !== false && typeof p.slug === 'string') await assertLargePageAdmission(ctx.engine, p.slug, sourceId, p, readsAsNonOwner(ctx));
     (await import('../persistence/page-visibility.ts')).assertSubmittedReaders(ctx.remote, p.slug, p.content);
     const { copyWriteAdvisoryMarkers } = await import('../persistence/page-advisories.ts');
     return submitPageMutation(ctx, { operation: 'put_page', params: p, unsourcedForkGuard: true, includeDanglingLinks: true }).then(async result => (await noteSuppressedSourceFlip(ctx, sourceId, p), result)).then(funnelPassThrough('save')).catch(error => rethrowNamingRevisionSource(ctx, sourceId, p, error)).then(async result => copyWriteAdvisoryMarkers(ctx, result, await withImplicitPlacement(ctx, sourceId, p, await withIgnoredPrivacyLabelNotice(ctx, sourceId, p, result))));
@@ -692,7 +698,6 @@ const list_pages: Operation = {
   scope: 'read', mutating: false,
   cliHints: { name: 'list' },
 };
-
 
 // Ops in EXACTLY the order they appear in the canonical `operations` array
 /**
