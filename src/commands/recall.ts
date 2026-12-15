@@ -71,6 +71,8 @@ export interface ParsedFlags {
   sessionId: string | null;
   grep: string | null;
   today: boolean;
+  /** --today: the local date as a day-only valid_from stores it (UTC midnight). */
+  todayDate: Date | null;
   supersessions: boolean;
   includeExpired: boolean;
   asContext: boolean;
@@ -107,6 +109,7 @@ export function parseFlags(args: string[]): ParsedFlags {
     sessionId: null,
     grep: null,
     today: false,
+    todayDate: null,
     supersessions: false,
     includeExpired: false,
     asContext: false,
@@ -234,6 +237,7 @@ export function parseFlags(args: string[]): ParsedFlags {
     const start = new Date();
     start.setHours(0, 0, 0, 0);
     out.since = start;
+    out.todayDate = new Date(Date.UTC(start.getFullYear(), start.getMonth(), start.getDate()));
   }
   return out;
 }
@@ -764,6 +768,10 @@ async function runRecallOnce(
     ? (cursorOverride !== undefined ? cursorOverride : readRecallCursor(sourceId, cursorVariant)) ?? wallClockCursor(defaultCursorStart())
     : null;
   const resolvedSince: Date | null = cursor ? cursor.since : flags.since;
+  // --today: a day-only date is stored as UTC midnight, which west of UTC is before local midnight. Read from there,
+  // then keep only facts dated today or timed after local midnight (below).
+  const todayDate = !cursor && !flags.supersessions && flags.todayDate && resolvedSince && flags.todayDate < resolvedSince ? flags.todayDate : null;
+  const readSince = todayDate ?? resolvedSince;
   // #6945: only the local cursor read can page (oldest first, by keyset);
   // thin-client and --supersessions keep the newest-N window.
   const enforced = process.env.GBRAIN_ENFORCED_MEMBER !== undefined; // GST-2476 G2: the remote arm, answered in process as the member
@@ -786,8 +794,8 @@ async function runRecallOnce(
     if (flags.supersessions) params.supersessions = true;
     if (flags.entity) params.entity = flags.entity;
     if (flags.sessionId) params.session_id = flags.sessionId;
-    if (resolvedSince) params.since = resolvedSince.toISOString();
-    if (resolvedSince && (flags.today || flags.sinceLastRun)) params.include_undated = true;
+    if (readSince) params.since = readSince.toISOString();
+    if (readSince && (flags.today || flags.sinceLastRun)) params.include_undated = true;
     if (flags.grep) params.grep = flags.grep;
     if (flags.pending) params.include_pending = true;
     // #5535: send source_id whenever the selector was explicit — including
@@ -826,14 +834,15 @@ async function runRecallOnce(
     rows = pageable
       // A page marks ended slot values without dropping them, so the keyset cursor still advances past every row read.
       ? await withSlotEnds(engine, flags, sourceId, await fetchCursorPage(engine, flags, sourceId, cursor!), false)
-      : await fetchRowsLocal(engine, flags, sourceId, resolvedSince);
-    if (rows.length === 0 && !pageable) rows = await entitySplitLocal(engine, flags, sourceId, resolvedSince);
+      : await fetchRowsLocal(engine, flags, sourceId, readSince);
+    if (rows.length === 0 && !pageable) rows = await entitySplitLocal(engine, flags, sourceId, readSince);
     if (rows.length === 0 && cursorVariant === 'briefing' && await keylessQuestionFallback(engine, flags, sourceId)) return wallClockCursor(tStart);
     if (cursorVariant === 'briefing') { const t = await import('../core/search/telemetry.ts'); t.recordLookupTelemetry(engine, t.RECALL_TELEMETRY_MODE); }
     if (flags.pending) {
       pendingCount = await engine.countUnconsolidatedFacts(sourceId);
     }
   }
+  if (todayDate) rows = rows.filter(r => r.valid_from?.getTime() === todayDate.getTime() || (r.valid_from ?? r.created_at) >= resolvedSince!);
 
   // `--grep` narrows in SQL before LIMIT on every engine path (op params,
   // thin-client params, and fetchRowsLocal's list calls). listSupersessions

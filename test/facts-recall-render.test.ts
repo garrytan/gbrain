@@ -114,6 +114,28 @@ describe('gbrain recall --today', () => {
     expect(captured).toContain('window-day-fact');
     expect(captured).toContain('# Hot memory — 2026-01-05\n');
   });
+
+  // A day-only date is stored as UTC midnight of that day, which west of UTC is before local midnight.
+  test('west of UTC, a fact dated today shows and last evening stays out', async () => {
+    const timeZone = 'America/Los_Angeles';
+    const localDay = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    const dayStart = new Date(`${localDay}T00:00:00Z`);
+    const add = (fact: string, valid_from: Date) => engine.insertFact(
+      { fact, kind: 'event', entity_slug: 'render-test-west', source: 'test', valid_from },
+      { source_id: 'default' },
+    );
+    await add('west-dated-today', dayStart);
+    await add('west-last-evening', new Date(dayStart.getTime() + 60_000));
+    await add('west-dated-yesterday', new Date(dayStart.getTime() - 86_400_000));
+
+    await withEnv({ TZ: timeZone }, () => runRecall(engine, ['--today']));
+    process.stdout.write = origWrite;
+
+    expect(captured).toContain(`# Hot memory — ${localDay}\n`);
+    expect(captured).toContain('west-dated-today');
+    expect(captured).not.toContain('west-last-evening');
+    expect(captured).not.toContain('west-dated-yesterday');
+  });
 });
 
 describe('gbrain recall --json', () => {
