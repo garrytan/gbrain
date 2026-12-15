@@ -1,0 +1,12 @@
+#!/bin/bash
+# usage: mut10c.sh <name> <python-replace-old> <new>
+cd /var/tmp/j14/wt-10c2
+cp /var/tmp/j14/scratch/effect-facts.fixed.ts src/core/persistence/effect-facts.ts
+python3 - "$2" "$3" <<'PY'
+import sys
+p='src/core/persistence/effect-facts.ts'; s=open(p).read(); a,b=sys.argv[1],sys.argv[2]
+assert s.count(a)==1, a; open(p,'w').write(s.replace(a,b))
+PY
+ROOTDIR=/var/tmp/j14/wt-10c2 bash /var/tmp/j14/ev/s10b/run1.sh test/engine-parity/c1-facts-backstop-reads.test.ts /var/tmp/j14/ev/s10c/mut-$1.txt > /dev/null
+echo "$1: $(grep -c '^(fail)' /var/tmp/j14/ev/s10c/mut-$1.txt) fail: $(grep '^(fail)' /var/tmp/j14/ev/s10c/mut-$1.txt | sed -E 's/ \[[0-9.]+m?s\]$//' | tr '\n' ';')"
+cp /var/tmp/j14/scratch/effect-facts.fixed.ts src/core/persistence/effect-facts.ts

@@ -23,6 +23,7 @@ test/memory-mutation-reads-sql-pin.test.ts
 test/engine-parity/memory-mutation-reads.test.ts
 test/owner-facts-d1-gst2346.test.ts
 test/engine-parity/c1-facts-backstop-job-page.test.ts
+test/engine-parity/c1-facts-backstop-reads.test.ts
 test/engine-parity/c1-host-consumers.test.ts
 test/engine-parity/c1-page-embedding-lease.test.ts
 test/engine-parity/c1-brain-maturity.test.ts
@@ -40,3 +41,6 @@ test/swap-report-known-order-lines.test.ts
 test/part7-unfenced-facts-collation-report.test.ts
 test/engine-parity/c1-caller-marker-reads.test.ts
 test/engine-parity/c1-world-pool-reads.test.ts
+test/engine-parity/c1-world-fact-reads.test.ts
+test/engine-parity/c1-caller-adjacency-boosts.test.ts
+test/rust-owner-ipc-held-coverage.test.ts

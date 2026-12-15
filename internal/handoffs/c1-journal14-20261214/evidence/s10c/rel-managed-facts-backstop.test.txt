@@ -1,0 +1,30 @@
+bun test v1.4.4 (38afee6c8)
+
+test/e2e/managed-facts-backstop.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) managed facts PostgreSQL caller parity > publication [633.87ms]
+(pass) managed facts PostgreSQL caller parity > confined [60.91ms]
+(pass) managed facts PostgreSQL caller parity > revoked [58.58ms]
+(pass) managed facts PostgreSQL caller parity > narrowed [62.10ms]
+(pass) managed facts PostgreSQL caller parity > private_target [59.93ms]
+(pass) managed facts PostgreSQL caller parity > private_hint [55.85ms]
+(pass) managed facts PostgreSQL caller parity > owner_unavailable [56.91ms]
+(pass) managed facts PostgreSQL caller parity > source_replaced [73.52ms]
+(pass) managed facts PostgreSQL caller parity > deferred [31208.80ms]
+[minion worker] subagent handlers enabled
+[minion worker] brain-health-100 handlers registered (12 ops, 4 protected) + embed-backfill (v0.40) + embed-catch-up (v0.42) + unify-types (v0.42) + skillopt (v0.42.0.0, protected)
+(pass) managed facts PostgreSQL caller parity > worker [595.49ms]
+[minion worker] subagent handlers enabled
+[minion worker] brain-health-100 handlers registered (12 ops, 4 protected) + embed-backfill (v0.40) + embed-catch-up (v0.42) + unify-types (v0.42) + skillopt (v0.42.0.0, protected)
+(pass) managed facts PostgreSQL caller parity > worker_revoked [240.48ms]
+[minion worker] subagent handlers enabled
+[minion worker] brain-health-100 handlers registered (12 ops, 4 protected) + embed-backfill (v0.40) + embed-catch-up (v0.42) + unify-types (v0.42) + skillopt (v0.42.0.0, protected)
+(pass) managed facts PostgreSQL caller parity > worker_narrowed [233.59ms]
+(pass) managed facts PostgreSQL caller parity > unparented [317.89ms]
+(pass) managed facts PostgreSQL caller parity > ipc [385.26ms]
+
+ 14 pass
+ 0 fail
+ 116 expect() calls
+Ran 14 tests across 1 file. [36.83s]

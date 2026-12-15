@@ -1,0 +1,22 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-facts-backstop-dispatch.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) the frozen statements are the d869ed085e literals [0.26ms]
+(pass) engine parity: the facts-backstop dispatch > an eligible put hands its extraction to a facts-absorb job on every arm [649.78ms]
+(pass) engine parity: the facts-backstop dispatch > extraction turned off before the pass settles the effect as skipped on every arm [430.75ms]
+(pass) engine parity: the facts-backstop dispatch > a page moved on before the pass settles the effect as superseded on every arm [353.94ms]
+(pass) facts-backstop dispatch SQL pglite: the four typed members send the d869ed085e statements in order, and no executeRaw [141.17ms]
+(pass) facts-backstop dispatch SQL pglite: a writer grant narrowed after the put skips the extraction (permission_denied) [154.73ms]
+(pass) facts-backstop dispatch SQL postgres: the four typed members send the d869ed085e statements in order, and no executeRaw [117.81ms]
+(pass) facts-backstop dispatch SQL postgres: a writer grant narrowed after the put skips the extraction (permission_denied) [148.98ms]
+[pglite arm] test/engine-parity/c1-facts-backstop-dispatch.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-facts-backstop-dispatch.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-facts-backstop-dispatch.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 8 pass
+ 0 fail
+ 23 expect() calls
+Ran 8 tests across 1 file. [6.37s]

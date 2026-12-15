@@ -1,0 +1,30 @@
+(pass) currentFacts > lists only members BrainEngine declares optional [0.36ms]
+
+test/rust-owner-ipc-confirming-reads.test.ts:
+23 | describe('the confirming read for each forwarded write', () => {
+24 |   // Value: protects=a new write routed over the owner socket gets a named confirming read; fails_when=a forwarded
+25 |   // write has no entry, or a read or unknown member has one; why_new=the table is new; seam=none; no_claim=the read
+26 |   // finds every row the write changed
+27 |   test('every forwarded write has an entry, and no read or unknown member has one', () => {
+28 |     expect(writes.filter(member => !(member in OWNER_IPC_CONFIRMING_READS))).toEqual([]);
+                                                                                  ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   "hasPendingFactsExtraction",
++   "hasCompletedFactsExtraction",
++ ]
+--
++ Received  + 4
+
+      at <anonymous> (/code/garrytan/gbrain/test/rust-owner-ipc-confirming-reads.test.ts:28:78)
+(fail) the confirming read for each forwarded write > every forwarded write has an entry, and no read or unknown member has one [0.29ms]
+(pass) the confirming read for each forwarded write > each member an entry names exists and only reads [0.48ms]
+(pass) the confirming read for each forwarded write > C1a reads are read-only routes and retrieval accounting remains a write [0.07ms]
+(pass) the confirming read for each forwarded write > transaction-opening reads use the writer gate [0.03ms]
+(pass) the confirming read for each forwarded write > Part 6 has 32 reads and 16 writes with the intended remote boundary [0.09ms]
+(pass) the confirming read for each forwarded write > insertFact names the facts read for that entity; a read says a rerun is safe [0.03ms]
+(pass) the confirming read for each forwarded write > Own-33 and Exact-21 writes without a public confirmation read require operator inspection and never promise a retry [0.42ms]
+(pass) the confirming read for each forwarded write > a purge replay and a Chronicle judge reservation require operator inspection [0.05ms]
+(pass) the confirming read for each forwarded write > additive writes whose named read cannot show the call's own increment never promise a safe rerun [0.04ms]

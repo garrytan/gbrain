@@ -1,0 +1,2 @@
+{"file": "test/managed-sync-drain.test.ts", "rc": 0, "secs": 9, "pass": 4, "fail": 0, "skip": 0, "todo": 0}
+FILES 1 TOTALS {'pass': 4, 'fail': 0, 'skip': 0, 'todo': 0} NONZERO []

@@ -1,0 +1,128 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-facts-backstop-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+447 |         } finally {
+448 |           // A case may already have disconnected it; a second disconnect is harmless or refused.
+449 |           for (const engine of extra) await engine.disconnect().catch(() => undefined);
+450 |         }
+451 |         const missing = opts.methods.filter((m) => !calls.has(m));
+452 |         expect({ backend: arm.backend, declaredButNotCalled: missing }).toEqual({ backend: arm.backend, declaredButNotCalled: [] });
+                                                                              ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "pglite",
+-   "declaredButNotCalled": [],
++   "declaredButNotCalled": [
++     "hasCompletedFactsExtraction",
++   ],
+  }
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/var/tmp/j14/wt-10c2/test/engine-parity/harness.ts:452:73)
+(fail) facts backstop reads > a metadata-only rewrite of an eligible page queues extraction while none completed [124.16ms]
+37 | import { LATEST_SCHEMA_VERSION } from '../../src/core/schema-migrations/latest.generated.ts';
+38 | 
+39 | const { parityTest, arms, resetArm } = parityArms(testBackends());
+40 | const BODY = 'Alice-example met Bob-example at the widget-co offsite and agreed to ship the renewal plan before the quarter closes, with a review in two weeks.';
+41 | const STARTABLE = ['waiting', 'delayed', 'paused', 'waiting-children', 'active'];
+42 | const read = async (engine: BrainEngine, pageId: number | string) => ({ pending: await engine.hasPendingFactsExtraction(pageId, STARTABLE),
+                                                                                                   ^
+TypeError: [pglite] engine.hasPendingFactsExtraction is not a function. (In 'engine.hasPendingFactsExtraction(pageId, STARTABLE)', 'engine.hasPendingFactsExtraction' is undefined)
+      at <anonymous> (/var/tmp/j14/wt-10c2/test/engine-parity/c1-facts-backstop-reads.test.ts:42:95)
+      at <anonymous> (/var/tmp/j14/wt-10c2/test/engine-parity/c1-facts-backstop-reads.test.ts:75:32)
+      at <anonymous> (/var/tmp/j14/wt-10c2/test/engine-parity/harness.ts:443:25)
+(fail) facts backstop reads > with no job the extraction reads answer false for a page id or its text [47.49ms]
+(pass) facts backstop reads > the stored-write client read returns deleted, empty-prefix, unbound and missing clients as stored [150.44ms]
+ 97 | 
+ 98 |   // Every parity case here is served on Rust; a typed refusal there is the regression (it was one before 10c), not a pass.
+ 99 |   test('the Rust arm compares every parity case of this file, refusing none', () => {
+100 |     if (!rustArmRequested()) return;
+101 |     const tally = rustArmTally('test/engine-parity/c1-facts-backstop-reads.test.ts');
+102 |     expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 0, diverged: 0 });
+                                                                                                 ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 3,
++   "compared": 1,
+    "diverged": 0,
+    "refused": 0,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/j14/wt-10c2/test/engine-parity/c1-facts-backstop-reads.test.ts:102:92)
+(fail) facts backstop reads > the Rust arm compares every parity case of this file, refusing none [0.22ms]
+37 | import { LATEST_SCHEMA_VERSION } from '../../src/core/schema-migrations/latest.generated.ts';
+38 | 
+39 | const { parityTest, arms, resetArm } = parityArms(testBackends());
+40 | const BODY = 'Alice-example met Bob-example at the widget-co offsite and agreed to ship the renewal plan before the quarter closes, with a review in two weeks.';
+41 | const STARTABLE = ['waiting', 'delayed', 'paused', 'waiting-children', 'active'];
+42 | const read = async (engine: BrainEngine, pageId: number | string) => ({ pending: await engine.hasPendingFactsExtraction(pageId, STARTABLE),
+                                                                                                   ^
+TypeError: engine.hasPendingFactsExtraction is not a function. (In 'engine.hasPendingFactsExtraction(pageId, STARTABLE)', 'engine.hasPendingFactsExtraction' is undefined)
+      at <anonymous> (/var/tmp/j14/wt-10c2/test/engine-parity/c1-facts-backstop-reads.test.ts:42:95)
+      at <anonymous> (/var/tmp/j14/wt-10c2/test/engine-parity/c1-facts-backstop-reads.test.ts:116:28)
+(fail) facts backstop on pglite > a waiting extraction is pending by page_id text and state, and a metadata-only rewrite still queues [64.69ms]
+37 | import { LATEST_SCHEMA_VERSION } from '../../src/core/schema-migrations/latest.generated.ts';
+38 | 
+39 | const { parityTest, arms, resetArm } = parityArms(testBackends());
+40 | const BODY = 'Alice-example met Bob-example at the widget-co offsite and agreed to ship the renewal plan before the quarter closes, with a review in two weeks.';
+41 | const STARTABLE = ['waiting', 'delayed', 'paused', 'waiting-children', 'active'];
+42 | const read = async (engine: BrainEngine, pageId: number | string) => ({ pending: await engine.hasPendingFactsExtraction(pageId, STARTABLE),
+                                                                                                   ^
+TypeError: engine.hasPendingFactsExtraction is not a function. (In 'engine.hasPendingFactsExtraction(pageId, STARTABLE)', 'engine.hasPendingFactsExtraction' is undefined)
+      at <anonymous> (/var/tmp/j14/wt-10c2/test/engine-parity/c1-facts-backstop-reads.test.ts:42:95)
+      at <anonymous> (/var/tmp/j14/wt-10c2/test/engine-parity/c1-facts-backstop-reads.test.ts:134:37)
+(fail) facts backstop on pglite > a completed extraction makes a metadata-only rewrite body_unchanged unless another is pending [67.51ms]
+(pass) facts backstop on pglite > a client bound to slug prefixes after the write gets permission_denied [70.34ms]
+37 | import { LATEST_SCHEMA_VERSION } from '../../src/core/schema-migrations/latest.generated.ts';
+38 | 
+39 | const { parityTest, arms, resetArm } = parityArms(testBackends());
+40 | const BODY = 'Alice-example met Bob-example at the widget-co offsite and agreed to ship the renewal plan before the quarter closes, with a review in two weeks.';
+41 | const STARTABLE = ['waiting', 'delayed', 'paused', 'waiting-children', 'active'];
+42 | const read = async (engine: BrainEngine, pageId: number | string) => ({ pending: await engine.hasPendingFactsExtraction(pageId, STARTABLE),
+                                                                                                   ^
+TypeError: engine.hasPendingFactsExtraction is not a function. (In 'engine.hasPendingFactsExtraction(pageId, STARTABLE)', 'engine.hasPendingFactsExtraction' is undefined)
+      at <anonymous> (/var/tmp/j14/wt-10c2/test/engine-parity/c1-facts-backstop-reads.test.ts:42:95)
+      at <anonymous> (/var/tmp/j14/wt-10c2/test/engine-parity/c1-facts-backstop-reads.test.ts:116:28)
+(fail) facts backstop on postgres > a waiting extraction is pending by page_id text and state, and a metadata-only rewrite still queues [53.18ms]
+37 | import { LATEST_SCHEMA_VERSION } from '../../src/core/schema-migrations/latest.generated.ts';
+38 | 
+39 | const { parityTest, arms, resetArm } = parityArms(testBackends());
+40 | const BODY = 'Alice-example met Bob-example at the widget-co offsite and agreed to ship the renewal plan before the quarter closes, with a review in two weeks.';
+41 | const STARTABLE = ['waiting', 'delayed', 'paused', 'waiting-children', 'active'];
+42 | const read = async (engine: BrainEngine, pageId: number | string) => ({ pending: await engine.hasPendingFactsExtraction(pageId, STARTABLE),
+                                                                                                   ^
+TypeError: engine.hasPendingFactsExtraction is not a function. (In 'engine.hasPendingFactsExtraction(pageId, STARTABLE)', 'engine.hasPendingFactsExtraction' is undefined)
+      at <anonymous> (/var/tmp/j14/wt-10c2/test/engine-parity/c1-facts-backstop-reads.test.ts:42:95)
+      at <anonymous> (/var/tmp/j14/wt-10c2/test/engine-parity/c1-facts-backstop-reads.test.ts:134:37)
+(fail) facts backstop on postgres > a completed extraction makes a metadata-only rewrite body_unchanged unless another is pending [37.07ms]
+(pass) facts backstop on postgres > a client bound to slug prefixes after the write gets permission_denied [34.21ms]
+37 | import { LATEST_SCHEMA_VERSION } from '../../src/core/schema-migrations/latest.generated.ts';
+38 | 
+39 | const { parityTest, arms, resetArm } = parityArms(testBackends());
+40 | const BODY = 'Alice-example met Bob-example at the widget-co offsite and agreed to ship the renewal plan before the quarter closes, with a review in two weeks.';
+41 | const STARTABLE = ['waiting', 'delayed', 'paused', 'waiting-children', 'active'];
+42 | const read = async (engine: BrainEngine, pageId: number | string) => ({ pending: await engine.hasPendingFactsExtraction(pageId, STARTABLE),
+                                                                                                   ^
+TypeError: engine.hasPendingFactsExtraction is not a function. (In 'engine.hasPendingFactsExtraction(pageId, STARTABLE)', 'engine.hasPendingFactsExtraction' is undefined)
+      at <anonymous> (/var/tmp/j14/wt-10c2/test/engine-parity/c1-facts-backstop-reads.test.ts:42:95)
+      at <anonymous> (/var/tmp/j14/wt-10c2/test/engine-parity/c1-facts-backstop-reads.test.ts:116:28)
+(fail) facts backstop on rust > a waiting extraction is pending by page_id text and state, and a metadata-only rewrite still queues [43.93ms]
+(pass) facts backstop on rust > a client bound to slug prefixes after the write gets permission_denied [29.01ms]
+[pglite arm] test/engine-parity/c1-facts-backstop-reads.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-facts-backstop-reads.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-facts-backstop-reads.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 8 fail
+ 24 expect() calls
+Ran 12 tests across 1 file. [5.04s]

@@ -1,0 +1,288 @@
+commit 0da47c6fd29deeac2cdc9963e3fc620e1a3d4d62
+Author: Vorflux AI <249966464+vorflux[bot]@users.noreply.github.com>
+Date:   Tue Dec 15 03:02:47 2026 +0000
+
+    Rust facts backstop reads extraction state through typed engine reads
+    
+    The facts backstop now asks the engine whether a page has a waiting or a
+    finished facts extraction (hasPendingFactsExtraction,
+    hasCompletedFactsExtraction) and reads the OAuth client's slug fence through
+    readOAuthClientReceiptGrant, instead of raw SQL. The SQL text is unchanged;
+    PGLite and Postgres answer the same, and a Rust brain now serves both
+    extraction reads, so a metadata-only rewrite queues the backstop there too.
+    Both reads stay owner-local over owner IPC.
+
+diff --git a/scripts/engine-raw-sql-baseline.tsv b/scripts/engine-raw-sql-baseline.tsv
+index 1fd4d97aca..e7169387bf 100644
+--- a/scripts/engine-raw-sql-baseline.tsv
++++ b/scripts/engine-raw-sql-baseline.tsv
+@@ -694,7 +694,6 @@ src/core/persistence/diagnostics.ts	execute_raw	1	GST-5715: exact uncapped fast_
+ src/core/persistence/dirty-horizon.ts	execute_raw	2	GST-5715: durable per-path dirty-file horizon upsert/delete in op_checkpoints (guarded by !lacksRawSql; zero DB migrations / zero Rust edits)
+ src/core/persistence/drift-classify.ts	execute_raw	6	GST-5715: three-way (DB, HEAD, disk) fence and precedence-ordered drift classifier SQL (guarded by !lacksRawSql; zero DB migrations / zero Rust edits)
+ src/core/persistence/drift-conflicts.ts	execute_raw	9
+-src/core/persistence/effect-facts.ts	execute_raw	3	the facts-backstop dispatch's writer fence, synchronous commit, request read and effect lock moved behind readWriterSlugFence, requireSynchronousCommit, readWriteRequestById and lockEffectRow, and the job-page request read behind readWriteRequestById; the OAuth prefix read and the two extraction reads stay raw
+ src/core/persistence/effect-journal.ts	execute_raw	5	GST-5715: findOldestUnresolvedGitEffectPin reads pre-publication head_pin on open Git effects (guarded by !lacksRawSql)
+ src/core/persistence/effect-recovery.ts	execute_raw	16
+ src/core/persistence/effect-retry.ts	execute_raw	10
+diff --git a/src/core/engine-members/facts-statements.ts b/src/core/engine-members/facts-statements.ts
+index c954449baa..bb3d6884a1 100644
+--- a/src/core/engine-members/facts-statements.ts
++++ b/src/core/engine-members/facts-statements.ts
+@@ -73,6 +73,10 @@ export interface FactsStatementMembers {
+   listSingleFactMetadata(opts: { sourceId: string; ids: number[]; remoteFloor: boolean }): Promise<FactsPurgeSql.SingleFactMetadataRow[]>;
+   readAccessTokenMemberGrant(tokenId: string, opts?: { lock?: boolean }): Promise<AccessGrantsSql.MemberTokenGrant | undefined>;
+   readOAuthClientReceiptGrant(clientId: string, opts?: { lock?: boolean }): Promise<AccessGrantsSql.ReceiptClientGrant | undefined>;
++  /** The facts backstop's pending read: a queued facts-backstop effect or a facts-absorb job in `jobStates` for the page (engine-sql/facts-backstop.ts). */
++  hasPendingFactsExtraction(pageId: number | string, jobStates: readonly string[]): Promise<boolean>;
++  /** The facts backstop's finished read: a completed facts-absorb job for the page without `result.skipped`. */
++  hasCompletedFactsExtraction(pageId: number | string): Promise<boolean>;
+   /** An access token's receipt grant row, revoked or not, or undefined; `lock` reads it `FOR SHARE`. */
+   readAccessTokenReceiptGrant(tokenId: string, opts?: { lock?: boolean }): Promise<AccessGrantsSql.ReceiptTokenGrant | undefined>;
+   matchHeadStems(heads: readonly string[], terms: readonly string[]): Promise<FactsTrustSql.HeadStemRow[]>;
+diff --git a/src/core/engine-sql/facts-backstop.ts b/src/core/engine-sql/facts-backstop.ts
+new file mode 100644
+index 0000000000..5175ca91c7
+--- /dev/null
++++ b/src/core/engine-sql/facts-backstop.ts
+@@ -0,0 +1,30 @@
++/**
++ * The two reads the facts backstop effect (persistence/effect-facts.ts) sent through `executeRaw`: whether a page
++ * still has a facts extraction waiting to run, and whether one has finished for it. One SQL implementation for both
++ * engines; each text is the one its caller has always sent. The decision (skip, queue, settle) stays with the caller.
++ */
++import type { LegacyUnscopedRead } from './brands.ts';
++
++/**
++ * hasPendingFactsExtraction: true when page `pageId` has a queued or running `facts-backstop` effect, or a
++ * `facts-absorb` job in one of `jobStates`. Both are matched on their `data->>'page_id'`.
++ */
++export async function hasPendingFactsExtraction(exec: LegacyUnscopedRead, pageId: number | string, jobStates: readonly string[]): Promise<boolean> {
++  const [row] = await exec.executeRaw<{ pending: boolean }>(
++    `SELECT EXISTS (SELECT 1 FROM persistence_effects
++                     WHERE kind = 'facts-backstop' AND state IN ('queued', 'running') AND data->>'page_id' = $1)
++         OR EXISTS (SELECT 1 FROM minion_jobs
++                     WHERE name = 'facts-absorb' AND status = ANY($2::text[]) AND data->>'page_id' = $1) AS pending`,
++    [String(pageId), [...jobStates]]);
++  return row?.pending === true;
++}
++
++/** hasCompletedFactsExtraction: true when a `facts-absorb` job for page `pageId` completed without `result.skipped`. */
++export async function hasCompletedFactsExtraction(exec: LegacyUnscopedRead, pageId: number | string): Promise<boolean> {
++  const [row] = await exec.executeRaw<{ done: boolean }>(
++    `SELECT EXISTS (SELECT 1 FROM minion_jobs
++                     WHERE name = 'facts-absorb' AND status = 'completed' AND data->>'page_id' = $1
++                       AND result->>'skipped' IS NULL) AS done`,
++    [String(pageId)]);
++  return row?.done === true;
++}
+diff --git a/src/core/persistence/bounded-reads.ts b/src/core/persistence/bounded-reads.ts
+index b62446af52..0e05a9812c 100644
+--- a/src/core/persistence/bounded-reads.ts
++++ b/src/core/persistence/bounded-reads.ts
+@@ -121,7 +121,9 @@ export const TYPED_PREPARATION_READS: ReadonlySet<string> = new Set(['getSource'
+   // The repair busy set a drift classification reads (persistence/repair-busy.ts): the rows and the sync manifest it names.
+   'readRepairBusyRows', 'readOpCheckpointRecord',
+   // The link preparer's source read (sources-load.ts fetchSource) and a segmented import's retired chunk vectors (import-chunk-reuse.ts).
+-  'listSourceRecords', 'readRetiredChunkVectors']);
++  'listSourceRecords', 'readRetiredChunkVectors',
++  // The facts backstop's stored-write client read and its two extraction reads (persistence/effect-facts.ts).
++  'readOAuthClientReceiptGrant', 'hasPendingFactsExtraction', 'hasCompletedFactsExtraction']);
+ 
+ /** Test seam (test/e2e/typed-preparation-reads-guard-postgres.test.ts): told of every engine method a bounded view hands out. */
+ type PreparationMemberObserver = (member: string, typed: boolean, engineReads: boolean) => void;
+diff --git a/src/core/persistence/effect-facts.ts b/src/core/persistence/effect-facts.ts
+index 7a8ab958c6..9eac5499bd 100644
+--- a/src/core/persistence/effect-facts.ts
++++ b/src/core/persistence/effect-facts.ts
+@@ -32,7 +32,7 @@ export async function authorizeFactsBackstop(engine: BrainEngine, row: WriteRequ
+   await authorizeWrite(engine, row.authority, 'extract_facts', row.slug, lock);
+   // A grant may have become confined while the page itself remains in scope.
+   if (row.principal_kind === 'oauth_client') {
+-    const [current] = await engine.executeRaw<{ bound_slug_prefixes: unknown }>('SELECT bound_slug_prefixes FROM oauth_clients WHERE client_id=$1', [row.principal_id]);
++    const current = await engine.readOAuthClientReceiptGrant(row.principal_id);
+     if (current?.bound_slug_prefixes != null) throw opError('permission_denied', 'The current writer grant is confined.',
+       `OAuth client ${row.principal_id} is now bound to slug prefixes, so facts from ${row.slug} are not extracted; the page itself is written. Widening the grant is the brain host operator's decision.`,
+       { fix: readFix('Lists the OAuth clients with their bound slug prefixes, read-only.', { argv: ['gbrain', 'auth', 'clients', '--json'] }) });
+@@ -52,23 +52,13 @@ const STARTABLE_JOB_STATES: readonly MinionJobStatus[] = ['waiting', 'delayed',
+  * still start. Both carry the page id and revision, so the next revision ends
+  * them as `superseded`.
+  */
+-async function extractionPendingForPage(engine: BrainEngine, pageId: number): Promise<boolean> {
+-  const [row] = await engine.executeRaw<{ pending: boolean }>(
+-    `SELECT EXISTS (SELECT 1 FROM persistence_effects
+-                     WHERE kind = 'facts-backstop' AND state IN ('queued', 'running') AND data->>'page_id' = $1)
+-         OR EXISTS (SELECT 1 FROM minion_jobs
+-                     WHERE name = 'facts-absorb' AND status = ANY($2::text[]) AND data->>'page_id' = $1) AS pending`,
+-    [String(pageId), [...STARTABLE_JOB_STATES]]);
+-  return row?.pending === true;
++function extractionPendingForPage(engine: BrainEngine, pageId: number): Promise<boolean> {
++  return engine.hasPendingFactsExtraction(pageId, STARTABLE_JOB_STATES);
+ }
+ 
+-async function extractionCompletedForPage(engine: BrainEngine, pageId: number): Promise<boolean> {
+-  const [row] = await engine.executeRaw<{ done: boolean }>(
+-    `SELECT EXISTS (SELECT 1 FROM minion_jobs
+-                     WHERE name = 'facts-absorb' AND status = 'completed' AND data->>'page_id' = $1
+-                       AND result->>'skipped' IS NULL) AS done`,
+-    [String(pageId)]);
+-  return row?.done === true;
++/** Whether a facts-absorb job for this page row completed without `result.skipped` (engine-sql/facts-backstop.ts). */
++function extractionCompletedForPage(engine: BrainEngine, pageId: number): Promise<boolean> {
++  return engine.hasCompletedFactsExtraction(pageId);
+ }
+ 
+ /**
+diff --git a/src/core/pglite-engine/facade-members.ts b/src/core/pglite-engine/facade-members.ts
+index dcb038308d..cc70eb72b4 100644
+--- a/src/core/pglite-engine/facade-members.ts
++++ b/src/core/pglite-engine/facade-members.ts
+@@ -27,6 +27,7 @@ import * as fenceProjectionImpl from '../engine-sql/fence-projection.ts';
+ import * as pageSpendImpl from '../engine-sql/page-spend.ts';
+ import * as pagesImpl from '../engine-sql/pages.ts';
+ import * as accessGrantsImpl from '../engine-sql/access-grants.ts';
++import * as factsBackstopImpl from '../engine-sql/facts-backstop.ts';
+ import * as jobsWake from '../engine-sql/jobs-wake.ts';
+ import * as timelineRepairImpl from '../engine-sql/timeline-repair-reads.ts';
+ import * as oauthRevocation from '../engine-sql/oauth-revocation.ts';
+@@ -791,6 +792,8 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
+     forgetWakeCredential(kind: jobsWake.WakeCredentialKind, id: string) { return this._pageTransaction ? jobsWake.forgetWakeCredential(this, kind, id) : this.transaction(tx => tx.forgetWakeCredential(kind, id)); }
+     countPendingWakeForgets() { return jobsWake.countPendingWakeForgets(this); }
+     readOAuthClientReceiptGrant(clientId: string, opts?: { lock?: boolean }) { return accessGrantsImpl.readOAuthClientReceiptGrant(unscopedExecutor(this.engineSql, 'access grants: a receipt client grant read ran unscoped through executeRaw'), clientId, opts); }
++    hasPendingFactsExtraction(pageId: number | string, jobStates: readonly string[]) { return factsBackstopImpl.hasPendingFactsExtraction(unscopedExecutor(this.engineSql, 'facts backstop: the pending extraction read ran unscoped through executeRaw'), pageId, jobStates); }
++    hasCompletedFactsExtraction(pageId: number | string) { return factsBackstopImpl.hasCompletedFactsExtraction(unscopedExecutor(this.engineSql, 'facts backstop: the completed extraction read ran unscoped through executeRaw'), pageId); }
+     readAccessTokenMemberGrant(tokenId: string, opts?: { lock?: boolean }) { return accessGrantsImpl.readAccessTokenMemberGrant(unscopedExecutor(this.engineSql, 'access grants: a member token grant read ran unscoped through executeRaw'), tokenId, opts); }
+     bumpPageRetrievals(pageIds: number[]) { return pagesImpl.bumpPageRetrievals(this.engineSql, pageIds); }
+     listVectorlessChunkIndexes(pageId: number, column: string) { return pageSpendImpl.listVectorlessChunkIndexes(this, pageId, column); }
+diff --git a/src/core/postgres-engine/facade-members.ts b/src/core/postgres-engine/facade-members.ts
+index 16e4f4a1bd..dca596757e 100644
+--- a/src/core/postgres-engine/facade-members.ts
++++ b/src/core/postgres-engine/facade-members.ts
+@@ -23,6 +23,7 @@ import * as fenceProjectionImpl from '../engine-sql/fence-projection.ts';
+ import * as pageSpendImpl from '../engine-sql/page-spend.ts';
+ import * as pagesImpl from '../engine-sql/pages.ts';
+ import * as accessGrantsImpl from '../engine-sql/access-grants.ts';
++import * as factsBackstopImpl from '../engine-sql/facts-backstop.ts';
+ import * as jobsWake from '../engine-sql/jobs-wake.ts';
+ import * as jobsAdmission from '../engine-sql/jobs.ts';
+ import * as timelineRepairImpl from '../engine-sql/timeline-repair-reads.ts';
+@@ -559,6 +560,8 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
+     forgetWakeCredential(kind: jobsWake.WakeCredentialKind, id: string) { return this._pageTransaction ? jobsWake.forgetWakeCredential(this, kind, id) : this.transaction(tx => tx.forgetWakeCredential(kind, id)); }
+     countPendingWakeForgets() { return jobsWake.countPendingWakeForgets(this); }
+     readOAuthClientReceiptGrant(clientId: string, opts?: { lock?: boolean }) { return this.preparationRead(exec => accessGrantsImpl.readOAuthClientReceiptGrant(unscopedExecutor(exec, 'access grants: a receipt client grant read ran unscoped through executeRaw'), clientId, opts), opts?.lock); }
++    hasPendingFactsExtraction(pageId: number | string, jobStates: readonly string[]) { return this.preparationRead(exec => factsBackstopImpl.hasPendingFactsExtraction(unscopedExecutor(exec, 'facts backstop: the pending extraction read ran unscoped through executeRaw'), pageId, jobStates)); }
++    hasCompletedFactsExtraction(pageId: number | string) { return this.preparationRead(exec => factsBackstopImpl.hasCompletedFactsExtraction(unscopedExecutor(exec, 'facts backstop: the completed extraction read ran unscoped through executeRaw'), pageId)); }
+     readAccessTokenMemberGrant(tokenId: string, opts?: { lock?: boolean }) { return this.preparationRead(exec => accessGrantsImpl.readAccessTokenMemberGrant(unscopedExecutor(exec, 'access grants: a member token grant read ran unscoped through executeRaw'), tokenId, opts), opts?.lock !== false); }
+     bumpPageRetrievals(pageIds: number[]) { return pagesImpl.bumpPageRetrievals(this.autocommitSql, pageIds); }
+     listVectorlessChunkIndexes(pageId: number, column: string) { return pageSpendImpl.listVectorlessChunkIndexes(this, pageId, column); }
+diff --git a/src/core/rust-engine/member-access.ts b/src/core/rust-engine/member-access.ts
+index a23ea31726..f83cce6286 100644
+--- a/src/core/rust-engine/member-access.ts
++++ b/src/core/rust-engine/member-access.ts
+@@ -292,6 +292,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
+   'listVectorlessChunkIndexes',
+   'readAccessTokenMemberGrant',
+   'readOAuthClientReceiptGrant',
++  'hasPendingFactsExtraction',
++  'hasCompletedFactsExtraction',
+   'countPendingWakeForgets',
+   'listWakeWatches',
+   'readOauthRefreshTokenForUpdate',
+diff --git a/src/core/rust-engine/members/persistence.ts b/src/core/rust-engine/members/persistence.ts
+index 362de3b541..be031017a0 100644
+--- a/src/core/rust-engine/members/persistence.ts
++++ b/src/core/rust-engine/members/persistence.ts
+@@ -13,6 +13,8 @@ export const PERSISTENCE_MEMBERS = {
+   readSharedSkillServingEpoch: 'persistence_journal',
+   readAccessTokenMemberGrant: 'persistence_journal',
+   readOAuthClientReceiptGrant: 'persistence_journal',
++  hasPendingFactsExtraction: 'persistence_journal',
++  hasCompletedFactsExtraction: 'persistence_journal',
+   readAccessTokenReceiptGrant: 'persistence_journal',
+   readGraduationGateRow: 'persistence_journal',
+   probeIdleWork: 'persistence_journal',
+diff --git a/src/core/rust-engine/owner-ipc/confirming-reads.ts b/src/core/rust-engine/owner-ipc/confirming-reads.ts
+index 3d77ae401c..2514dcd5a2 100644
+--- a/src/core/rust-engine/owner-ipc/confirming-reads.ts
++++ b/src/core/rust-engine/owner-ipc/confirming-reads.ts
+@@ -210,6 +210,8 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+   'listVectorlessChunkIndexes',
+   'readAccessTokenMemberGrant',
+   'readOAuthClientReceiptGrant',
++  'hasPendingFactsExtraction',
++  'hasCompletedFactsExtraction',
+   'countPendingWakeForgets',
+   'listWakeWatches',
+   'readOauthRefreshTokenForUpdate',
+diff --git a/src/core/rust-engine/store-members/facts-backstop.ts b/src/core/rust-engine/store-members/facts-backstop.ts
+new file mode 100644
+index 0000000000..99e0f0b465
+--- /dev/null
++++ b/src/core/rust-engine/store-members/facts-backstop.ts
+@@ -0,0 +1,15 @@
++/**
++ * The facts backstop effect's two extraction reads (BrainEngine hasPendingFactsExtraction,
++ * hasCompletedFactsExtraction): whether a page still has a facts extraction waiting to run, and whether one finished
++ * for it (engine-sql/facts-backstop.ts on the SQL engines; gbrain-store `jobs/facts_extraction.rs`). What each answers:
++ * rust/docs/store/jobs.md ("Facts extraction reads").
++ */
++import { storeCall, type StoreMember } from './common.ts';
++
++export const hasPendingFactsExtraction: StoreMember<[pageId: number | string, jobStates: readonly string[]], boolean> =
++  async (brain, pageId, jobStates) => (await storeCall({ member: 'hasPendingFactsExtraction' }, () =>
++    brain.hasPendingFactsExtraction(String(pageId), [...jobStates]))) === true;
++
++export const hasCompletedFactsExtraction: StoreMember<[pageId: number | string], boolean> =
++  async (brain, pageId) => (await storeCall({ member: 'hasCompletedFactsExtraction' }, () =>
++    brain.hasCompletedFactsExtraction(String(pageId)))) === true;
+diff --git a/src/core/rust-engine/store-members/index.ts b/src/core/rust-engine/store-members/index.ts
+index 21d6244e07..e2b28fcf9b 100644
+--- a/src/core/rust-engine/store-members/index.ts
++++ b/src/core/rust-engine/store-members/index.ts
+@@ -182,6 +182,7 @@ import * as doctorSearch from './doctor-search.ts';
+ import * as embedStaleWork from './embed-stale-work.ts';
+ import * as embeddingInstall from './embedding-install.ts';
+ import * as evalHarnessReads from './eval-harness-reads.ts';
++import * as factsBackstop from './facts-backstop.ts';
+ 
+ /** Schema is created when the store opens (rust/README.md, `brain.open`), so initSchema only records that setup has run on this handle (readFreshContentDatabase). */
+ const initSchema: StoreMember<[], void> = async (brain) => markSchemaInitialised(brain);
+@@ -231,7 +232,7 @@ const BASE_STORE_MEMBERS = {
+   ...fileClaims, ...pageMutationReads, ...mentionPass, ...projectionRebuild, ...notifier,
+   ...cliSources, ...cliReadsImport, ...cliEntities, ...importMembers, ...jobs, ...persistenceIdentity, ...persistence, ...writerAdmin,
+   // Access reads the store answers (rust/docs/store/access-members.md).
+-  ...retrievalState, ...poolPairs, ...originPurgeReads, ...tokenGrantWrites, ...tokenLockTouch, ...tokenLiveGrants, ...accessPolicyMutations, ...accessPolicyRevisions, ...accessPolicyState, ...accessPolicyReads, ...accessSetupReads, ...accessIdentity, ...linkEvidence, ...trustFence, ...quotedTakes, ...pageSpend, ...wakeReads, ...dreamConfig, ...dreamCycle, ...timelineRepairReads, ...oauthClientReads, ...oauthCodes, ...jobsAccessTokens, ...c1Privacy, ...lexicalReads, ...repairPlanScans, ...handoverReads, ...sourceArchive, ...factsTrust, ...pagePurgeSweep, ...pagePurge, ...retentionPurge, ...pagePurgeHolds, ...ontologyRepair, ...doctorAcc, ...telemetry, ...retrievalFeedback, ...pageVisibility, ...access, ...housekeeping, ...persistenceAdmission, ...gitDurability, ...topologyStoreMembers, ...managedSyncStore, ...syncHoldStore, ...effectWorker, ...remoteLinks, ...effectRetry, ...noopSettle, ...gitHolds, ...takesReads, ...writeMisc, ...trustWithdrawals, ...memoryMutationReads, ...listReads, ...writeContext, ...factsRemember, ...cliReadsOps, ...retrievalCoverage, ...purgeReceipt, ...cliReadsExport, ...writeGuards, ...factsCycle, ...fenceHolds, ...syncRunReads, ...factsWritePath, ...pagePurgeScrubs, ...doctorPersistence, ...checkpointValidation, ...derivedGenerations, ...ownerScans, ...beliefPurge, ...beliefLedger, ...pagePurgeJournal, ...purgePlanReads, writerReleaseStore, ...groupPublishStore, ...persistenceUpkeep, ...beliefPurgeLedger, ...factsPurge, ...fenceCensus, ...doctorCheckpoints, ...fenceRepairRecords, ...c1CarryReads, ...c1CarryReads2, ...c1CarryJournal, ...writerStatus, ...c1Journal, ...c1CarryPurge, ...c1CarryTrust,
++  ...retrievalState, ...poolPairs, ...originPurgeReads, ...tokenGrantWrites, ...tokenLockTouch, ...tokenLiveGrants, ...accessPolicyMutations, ...accessPolicyRevisions, ...accessPolicyState, ...accessPolicyReads, ...accessSetupReads, ...accessIdentity, ...linkEvidence, ...trustFence, ...quotedTakes, ...pageSpend, ...wakeReads, ...dreamConfig, ...dreamCycle, ...timelineRepairReads, ...oauthClientReads, ...factsBackstop, ...oauthCodes, ...jobsAccessTokens, ...c1Privacy, ...lexicalReads, ...repairPlanScans, ...handoverReads, ...sourceArchive, ...factsTrust, ...pagePurgeSweep, ...pagePurge, ...retentionPurge, ...pagePurgeHolds, ...ontologyRepair, ...doctorAcc, ...telemetry, ...retrievalFeedback, ...pageVisibility, ...access, ...housekeeping, ...persistenceAdmission, ...gitDurability, ...topologyStoreMembers, ...managedSyncStore, ...syncHoldStore, ...effectWorker, ...remoteLinks, ...effectRetry, ...noopSettle, ...gitHolds, ...takesReads, ...writeMisc, ...trustWithdrawals, ...memoryMutationReads, ...listReads, ...writeContext, ...factsRemember, ...cliReadsOps, ...retrievalCoverage, ...purgeReceipt, ...cliReadsExport, ...writeGuards, ...factsCycle, ...fenceHolds, ...syncRunReads, ...factsWritePath, ...pagePurgeScrubs, ...doctorPersistence, ...checkpointValidation, ...derivedGenerations, ...ownerScans, ...beliefPurge, ...beliefLedger, ...pagePurgeJournal, ...purgePlanReads, writerReleaseStore, ...groupPublishStore, ...persistenceUpkeep, ...beliefPurgeLedger, ...factsPurge, ...fenceCensus, ...doctorCheckpoints, ...fenceRepairRecords, ...c1CarryReads, ...c1CarryReads2, ...c1CarryJournal, ...writerStatus, ...c1Journal, ...c1CarryPurge, ...c1CarryTrust,
+ advanceSourceCommit: producer0,
+ recordHeldGenerationRow: producer1,
+ readDoctorSources: producer2,
+diff --git a/src/shadow/adapter-digests.generated.ts b/src/shadow/adapter-digests.generated.ts
+index 5db7be9e20..668d94b61c 100644
+--- a/src/shadow/adapter-digests.generated.ts
++++ b/src/shadow/adapter-digests.generated.ts
+@@ -31,7 +31,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
+ 
+   ["members/part8.ts", "1ae44eb191504d0d614fbfe460249fdd4c0e01b28cfd0cabceddf95ca9b144ea"],
+ 
+-  ["members/persistence.ts", "695fd43240576d32cedfa3fbb7b13766b603f7866d23a85d04ea6b89d9db7a6e"],
++  ["members/persistence.ts", "5b55dde65a0a878a501c437885c3092c96f4c80616b14541bcbc6b036728ca43"],
+ 
+   ["relationship-refresh.ts", "fc4957e233ca08c55eac9b838cdaec9ea341d5119076d3381de67fcb0bf15012"],
+ 
+@@ -175,6 +175,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
+ 
+   ["store-members/fact-pool.ts", "cff7c3385dc52ff86518ea7781d79685645b5773c200f5ecca7bbb5fc2592299"],
+ 
++  ["store-members/facts-backstop.ts", "5ac84daa0f0b85203d81f4d6555fb2ee9376014ef02ec2bef8fb5e684f870e68"],
++
+   ["store-members/facts-cycle.ts", "18955dd38667a5233d96589c7e98358b51c9a139a2b86de7a0e692f01998962a"],
+ 
+   ["store-members/facts-purge.ts", "2f410c7e7373b83cce31e987f799b3168ccb2ff7eff9e2e9cbdc12e84a43c122"],
+@@ -217,7 +219,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
+ 
+   ["store-members/import-members.ts", "0c05dbcc19481b26fa90c677f9d27b766a11f7e5a2a26d58ad5b67897002d270"],
+ 
+-  ["store-members/index.ts", "616fff9f685288fce13bf2fe0b3a2dffd142357ff6833897e94e0bf41bb0ab55"],
++  ["store-members/index.ts", "b19249f9e9bb1ee848c4a3b8b9f4327a141291dfacf3d8f654d6d53fd16eeb50"],
+ 
+   ["store-members/jobs-access-tokens.ts", "ab8bbbbc9818a0d1206caaea809a992fffac7ad3f72e20a2e2dceaec6c488ceb"],
+ 

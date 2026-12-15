@@ -1,0 +1,65 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-facts-backstop-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+63 | describe('facts backstop reads', () => {
+64 |   parityTest('a metadata-only rewrite of an eligible page queues extraction while none completed', {
+65 |     methods: ['hasCompletedFactsExtraction'],
+66 |   }, async (engine) => {
+67 |     const noJob = await (await renewal(engine)).retitle();
+68 |     expect(noJob).toEqual({ queued: true });
+                       ^
+error: [pglite] expect(received).toEqual(expected)
+
+  {
+-   "queued": true,
++   "skipped": "body_unchanged",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/j14/wt-10c2/test/engine-parity/c1-facts-backstop-reads.test.ts:68:19)
+      at async <anonymous> (/var/tmp/j14/wt-10c2/test/engine-parity/harness.ts:443:25)
+(fail) facts backstop reads > a metadata-only rewrite of an eligible page queues extraction while none completed [113.58ms]
+(pass) facts backstop reads > with no job the extraction reads answer false for a page id or its text [134.67ms]
+(pass) facts backstop reads > the stored-write client read returns deleted, empty-prefix, unbound and missing clients as stored [115.94ms]
+ 97 | 
+ 98 |   // Every parity case here is served on Rust; a typed refusal there is the regression (it was one before 10c), not a pass.
+ 99 |   test('the Rust arm compares every parity case of this file, refusing none', () => {
+100 |     if (!rustArmRequested()) return;
+101 |     const tally = rustArmTally('test/engine-parity/c1-facts-backstop-reads.test.ts');
+102 |     expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 0, diverged: 0 });
+                                                                                                 ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 3,
++   "compared": 2,
+    "diverged": 0,
+    "refused": 0,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/j14/wt-10c2/test/engine-parity/c1-facts-backstop-reads.test.ts:102:92)
+(fail) facts backstop reads > the Rust arm compares every parity case of this file, refusing none [0.21ms]
+(pass) facts backstop on pglite > a waiting extraction is pending by page_id text and state, and a metadata-only rewrite still queues [69.74ms]
+(pass) facts backstop on pglite > a completed extraction makes a metadata-only rewrite body_unchanged unless another is pending [76.48ms]
+(pass) facts backstop on pglite > a client bound to slug prefixes after the write gets permission_denied [63.93ms]
+(pass) facts backstop on postgres > a waiting extraction is pending by page_id text and state, and a metadata-only rewrite still queues [53.40ms]
+(pass) facts backstop on postgres > a completed extraction makes a metadata-only rewrite body_unchanged unless another is pending [38.88ms]
+(pass) facts backstop on postgres > a client bound to slug prefixes after the write gets permission_denied [39.96ms]
+(pass) facts backstop on rust > a waiting extraction is pending by page_id text and state, and a metadata-only rewrite still queues [46.66ms]
+(pass) facts backstop on rust > a client bound to slug prefixes after the write gets permission_denied [30.00ms]
+[pglite arm] test/engine-parity/c1-facts-backstop-reads.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-facts-backstop-reads.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-facts-backstop-reads.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 10 pass
+ 2 fail
+ 37 expect() calls
+Ran 12 tests across 1 file. [5.23s]

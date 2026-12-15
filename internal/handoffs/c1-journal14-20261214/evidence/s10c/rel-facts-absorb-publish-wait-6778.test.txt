@@ -1,0 +1,16 @@
+bun test v1.4.4 (38afee6c8)
+
+test/facts-absorb-publish-wait-6778.test.ts:
+  Setting up brain schema (v350)...
+[minions] job_spend_basis {"job_id":1,"name":"facts-absorb","basis":"unrecorded","cap_usd":null,"cap_source":null,"why":"No submit-time spend authorization exists for this job; it runs under its producer's own budget (client daily budget, cycle budget, configured embedding caps or --max-usd), if any."}
+⚠ Waiting-TTL is now active: 0 queued job(s) currently exceed their TTL and will be cancelled after a 60min grace window. Tune: gbrain config set minions.ttl_waiting_hours.<name> <hours|0>.
+Minion worker stopped.
+(pass) a facts write that commits 8 s after admission completes the job in one attempt; the worker renews its lock across the wait [9187.44ms]
+(pass) a job deadline bounds the publish wait; the pending write is logged as accepted with its receipt, and 19 such rows do not warn [2930.93ms]
+(pass) a busy canonical writer before admission is logged as deferred, never as accepted, and the job retries [1137.97ms]
+(pass) write_pending without a real nonterminal receipt keeps the write_refused label [1.24ms]
+
+ 4 pass
+ 0 fail
+ 41 expect() calls
+Ran 4 tests across 1 file. [15.66s]

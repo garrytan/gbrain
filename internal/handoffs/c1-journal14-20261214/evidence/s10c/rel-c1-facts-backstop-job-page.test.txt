@@ -1,0 +1,19 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-facts-backstop-job-page.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) the frozen statement is the 1859a45849 literal [0.29ms]
+(pass) readWriteRequestById sends the raw read on the same lane, with or without a transaction, with the same answer [1.80ms]
+(pass) engine parity: the facts-absorb job page check > a committed, unknown, stale, malformed and moved-on request answer the same on every arm [602.75ms]
+(pass) facts-absorb job page check pglite: a writer grant narrowed after the put skips the extraction (permission_denied) [154.48ms]
+(pass) facts-absorb job page check postgres: a writer grant narrowed after the put skips the extraction (permission_denied) [118.88ms]
+[pglite arm] test/engine-parity/c1-facts-backstop-job-page.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-facts-backstop-job-page.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-facts-backstop-job-page.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 0 fail
+ 23 expect() calls
+Ran 5 tests across 1 file. [5.10s]

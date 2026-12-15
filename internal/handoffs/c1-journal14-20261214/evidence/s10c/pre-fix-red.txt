@@ -1,0 +1,31 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/zz-10c-red.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) facts backstop reads > a metadata-only rewrite queues extraction until one completed, and again while one is pending [262.82ms]
+67 |   parityTest('the extraction reads match page_id text, job state and a skipped result', {
+68 |     methods: ['hasPendingFactsExtraction', 'hasCompletedFactsExtraction'],
+69 |   }, async (engine) => {
+70 |     await engine.setConfig('version', String(LATEST_SCHEMA_VERSION));
+71 |     const queue = new MinionQueue(engine);
+72 |     const read = async (pageId: number | string) => ({ pending: await engine.hasPendingFactsExtraction(pageId, STARTABLE),
+                                                                                  ^
+TypeError: [pglite] engine.hasPendingFactsExtraction is not a function. (In 'engine.hasPendingFactsExtraction(pageId, STARTABLE)', 'engine.hasPendingFactsExtraction' is undefined)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/zz-10c-red.test.ts:72:78)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/zz-10c-red.test.ts:77:36)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:443:25)
+(fail) facts backstop reads > the extraction reads match page_id text, job state and a skipped result [61.19ms]
+(pass) facts backstop reads > the stored-write client read returns deleted, empty-prefix, unbound and missing clients as stored [143.75ms]
+(pass) facts backstop client check pglite > a client bound to slug prefixes after the write gets permission_denied [71.22ms]
+(pass) facts backstop client check postgres > a client bound to slug prefixes after the write gets permission_denied [39.00ms]
+(pass) facts backstop client check rust > a client bound to slug prefixes after the write gets permission_denied [30.39ms]
+[pglite arm] test/engine-parity/zz-10c-red.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/zz-10c-red.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/zz-10c-red.test.ts: 1 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 1 fail
+ 22 expect() calls
+Ran 6 tests across 1 file. [5.19s]

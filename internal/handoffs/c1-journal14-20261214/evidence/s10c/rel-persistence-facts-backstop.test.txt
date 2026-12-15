@@ -1,0 +1,46 @@
+bun test v1.4.4 (38afee6c8)
+
+test/persistence-facts-backstop.test.ts:
+  Setting up brain schema (v350)...
+(pass) page receipt and bounded extraction debt commit together; durable handoff rolls back and replays once [342.61ms]
+(pass) activation between preparation and publication retains durable coordinated extraction debt [137.04ms]
+(pass) activation after publication dispatches coordinated extraction without changing the committed canonical receipt [140.94ms]
+(pass) a superseded page cannot enqueue extraction from an obsolete receipt [145.39ms]
+(pass) durable job execution rechecks revocation, grant narrowing, page revision and activation [152.73ms]
+(pass) confined writers and disabled extraction never receive a queued claim [192.99ms]
+(pass) #6042: title-only and timeline-only rewrites of an extracted page record body_unchanged and queue no effect [255.45ms]
+(pass) #6042 control: a rewrite that changes compiled_truth still queues extraction [199.41ms]
+(pass) #6042: an extraction still in the outbox is superseded by the rewrite, so the rewrite queues in its place [180.57ms]
+(pass) #6042: a facts-absorb job that is waiting still counts as pending [193.11ms]
+(pass) #6042: a facts-absorb job that is delayed still counts as pending [194.52ms]
+(pass) #6042: a facts-absorb job that is paused still counts as pending [190.05ms]
+(pass) #6042: a facts-absorb job that is waiting-children still counts as pending [187.91ms]
+(pass) #6042: a facts-absorb job that is active still counts as pending [191.72ms]
+(pass) #6042: on an extracted page, a later facts-absorb job that is completed no longer blocks the skip [194.78ms]
+(pass) #6042: on an extracted page, a later facts-absorb job that is failed no longer blocks the skip [193.53ms]
+(pass) #6042: on an extracted page, a later facts-absorb job that is dead no longer blocks the skip [190.45ms]
+(pass) #6042: on an extracted page, a later facts-absorb job that is cancelled no longer blocks the skip [190.38ms]
+(pass) #6042: only an extraction bound to this page row blocks the skip, not one for the same slug elsewhere [200.17ms]
+(pass) #6042: a page that was ineligible before the write is offered when it becomes eligible with the same body [238.05ms]
+(pass) #6042: rewriting a soft-deleted page with its old body queues extraction again [187.42ms]
+(pass) #6071: a body-preserving rewrite of an extracted page queues no extraction [188.12ms]
+(pass) #6071: a body-preserving rewrite of a never-extracted eligible page still queues extraction [176.36ms]
+(pass) #6071: an extraction that did not complete does not count as extracted [185.37ms]
+(pass) #9248: a completed facts-absorb job whose result is skipped superseded does not count as extracted [185.95ms]
+(pass) #9248: a completed facts-absorb job whose result is skipped page_missing does not count as extracted [189.05ms]
+(pass) #9248: a completed facts-absorb job whose result is skipped extraction_disabled does not count as extracted [186.36ms]
+(pass) #9248 control: a completed facts-absorb job with an extraction result still counts as extracted [186.92ms]
+(pass) a slug-bound writer's backstop refusal says the page was written and who widens the grant [0.22ms]
+(pass) #6231: facts.page_write_notability_filter=null queues the page-write extraction with "all" [127.28ms]
+(pass) #6231: facts.page_write_notability_filter="medium-and-up" queues the page-write extraction with "medium-and-up" [127.19ms]
+(pass) #6231: facts.page_write_notability_filter="high-only" queues the page-write extraction with "high-only" [124.73ms]
+(pass) #6231: facts.page_write_notability_filter="all" queues the page-write extraction with "all" [125.05ms]
+(pass) #6231: facts.page_write_notability_filter="  Medium-And-Up " queues the page-write extraction with "medium-and-up" [126.56ms]
+(pass) #6231: facts.page_write_notability_filter="low" queues the page-write extraction with "all" [124.32ms]
+(pass) #6232: a page that sets facts_backstop: false queues no extraction, and removing the line queues it with the same body [226.34ms]
+(pass) #6322: a private page the stored remote principal can no longer see settles as skipped page_not_found, at dispatch and at durable job read [191.56ms]
+
+ 37 pass
+ 0 fail
+ 126 expect() calls
+Ran 37 tests across 1 file. [8.76s]

@@ -1,6 +1,11 @@
-# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record, step 10a, 10a' and 10d record)
+# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record and steps 10a to 10g', 10c)
 
-Step 10g' update: `vorflux/c1-journal` is now at `cfb351690d` (tree 44515fe699), two FF commits on b648600762.
+Step 10c update: `vorflux/c1-journal` is now at `0da47c6fd2` (tree c2b76f571c), two FF commits on cfb351690d.
+f04005574e (test only) makes the links test header name the true reasons for its two Rust pins. 0da47c6fd2 moves the
+facts backstop's two extraction reads and its OAuth-client slug fence behind typed engine reads, so a Rust brain
+queues the backstop on a metadata-only rewrite as SQL does. See "Step 10c" below.
+
+Step 10g' update: `vorflux/c1-journal` was at `cfb351690d` (tree 44515fe699), two FF commits on b648600762.
 50097a0d68 (test only) pins that linked-page boosts give no entry for an input page the caller cannot read (the -66
 input-end condition). cfb351690d serves readHeldCoverageRows to remote owner-IPC callers, so search on a Rust owner
 client shows held-file coverage as SQL does; the could-affect held-file count stays unknown. See "Step 10f input-end
@@ -97,6 +102,8 @@ resolutions below at combine time, and build the held-read pair only if the lead
 | b648600762 | Step 10f: getAdjacencyBoosts serves caller records (CALLER_RECORD); graph signals let a capability refusal through | accepted -66 (1 test-only condition) |
 | 50097a0d68 | Step 10f condition: input-end case (unreadable input page gets no entry), test only | reported (CHECKPOINT -67) |
 | cfb351690d | Step 10g' B: readHeldCoverageRows served to remote owner-IPC callers; readHeldHitRows stays owner-local | reported (CHECKPOINT -67) |
+| f04005574e | Step 10c commit 1 (-68 A1+A2 order): links test header names the coalesce fallback and the fetchSourceRow stop, test only | reported (CHECKPOINT -69) |
+| 0da47c6fd2 | Step 10c: facts backstop reads hasPendingFactsExtraction / hasCompletedFactsExtraction / readOAuthClientReceiptGrant | reported (CHECKPOINT -69) |
 
 ## Gate
 
@@ -132,7 +139,13 @@ lines, adds test/rust-owner-ipc-held-coverage.test.ts), 3081 pass / 0 fail / 10 
 0, every check rc 0, overall rc=0, "receipt: clean", tree start = end = 44515fe699 = commit tree of cfb351690d
 (`evidence/s10g/gate/`); jsonb-pattern and jsonb-params rc 0; targeted 93 files, 1653 pass / 5 fail, the same 5 known
 failures, no new ones (`evidence/s10g/targeted-fails.txt`). Commit 50097a0d68 (test only) was not gated alone: its test
-file ran alone at that commit, 6 pass / 0 fail on the three arms (`evidence/s10f2/at-commit1.txt`). Runners: `evidence/runners/`. Targeted tests carry 5 known
+file ran alone at that commit, 6 pass / 0 fail on the three arms (`evidence/s10f2/at-commit1.txt`). 10c (one gate on the final tree): 215 files (extras.txt 46 lines, adds
+test/engine-parity/c1-facts-backstop-reads.test.ts), 3093 pass / 0 fail / 10 skip / 1 todo, NONZERO [], guards 624 / 0,
+every check rc 0, overall rc=0, "receipt: clean", tree start = end = c2b76f571c = commit tree of 0da47c6fd2
+(`evidence/s10c/gate/`); jsonb-pattern and jsonb-params rc 0; targeted 93 files, 1652 pass / 6 fail: the same 5 known
+failures plus test/managed-sync-drain.test.ts (the cluster-xmin case, flaky since 10b B), which passed 4 / 0 alone on the
+same tree (`evidence/s10c/drain-rerun.txt`, `evidence/s10c/targeted-fails.txt`). Commit f04005574e (comment only) was not
+gated alone. Runners: `evidence/runners/`. Targeted tests carry 5 known
 pre-existing failures (`evidence/runners/targeted-fails-preexisting.txt`).
 
 ## PRIVACY FLAG list and digest chain
@@ -180,8 +193,13 @@ All moves sit inside the single evidence-epoch reset of -24.
 - Step 10f input-end (50097a0d68) and 10g' (cfb351690d): no adapter digest change. 10g' line: "PRIVACY FLAG (10g'):
   readHeldCoverageRows serves remote owner-IPC callers as trunk does (counts per caller-scoped source id, no path);
   readHeldHitRows stays owner-local"
-- Current: generated = runtime = 58933a7730d6679f6124faeebc8d6c6153500524860bf2f085911a77395b8bd5, version
-  -58933a7730d6679f.rules-7cf5ff9c.
+- Step 10c: facts backstop READ, 58933a77 -> 0bb0a13a (store-members/index.ts and the new store-members/facts-backstop.ts
+  digests). Line: "PRIVACY FLAG (10c): facts backstop OAuth-client slug fence now read through readOAuthClientReceiptGrant,
+  same rule and same row as the SQL read (deleted and empty-prefix clients pinned on all 3 arms); on journal Rust it is
+  not reached yet, because authorizeWrite stops at readOAuthClientWriteGrant (authority.ts:193) and OAuth writes are
+  refused at submission (OAUTH-PUT-1)". At the trunk landing, trunk's lines win.
+- Current: generated = runtime = 0bb0a13aa548baac77a6412898f2936a973aced9c861d6c3df40f21a8f87a91a, version
+  -0bb0a13aa548baac.rules-7cf5ff9c.
 
 ## PR body items (from changelog.d/vorflux-c1-journal.md)
 
@@ -207,6 +225,9 @@ All moves sit inside the single evidence-epoch reset of -24.
 - Step 10g': on a Rust owner-IPC client, search shows held-file coverage as SQL does; the could-affect held-file count
   stays unknown.
 - The PRIVACY FLAG (10g') line above, verbatim.
+- Step 10c: on Rust, a metadata-only rewrite of an eligible page queues facts extraction as PGLite and Postgres do,
+  instead of refusing at the backstop's raw extraction reads. The SQL text is unchanged.
+- The PRIVACY FLAG (10c) line above, verbatim.
 
 ## Named limits and output differences (-42 to -55; lanes 12 and 13 carry forward)
 
@@ -227,9 +248,21 @@ Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/
 8. Limit D, paid cost: a provider zero-norm answer refuses at effects.ts:703/705 inside the install transaction, so the
    effect calls the provider again on each retry up to MAX_RATE_LIMIT_RETRIES (5). Empty or whitespace chunks never reach
    the provider; zero norm needs a provider fault. Fix needs a crate native (rust/ owner).
-9. `gbrain sources remove` refuses on Rust at source-delete.ts:58 deleteSourceRow (carry 0d9).
-10. facts.extraction_enabled=false in the links cases is a test seam and a Rust limit (engine-sql/jobs.ts:109
-    coalesceOnIdempotencyKey; carry 0d10).
+9. `gbrain sources remove` refuses on Rust at sources-ops.ts:310 fetchSourceRow (raw SQL), reached from sources-ops.ts:1000
+   removeSource before source-delete.ts deleteSourceRow (corrected at f04005574e; old text named deleteSourceRow). The
+   links test pin stays until carry 0d9b (SOURCES-REMOVE) lands.
+10. facts.extraction_enabled=false in the links cases is a test seam only (corrected at f04005574e): the admission is
+    served on Rust (jobs.ts:274-277 falls back to the native tx.admitJob after coalesceOnIdempotencyKey refuses raw SQL),
+    but the harness fails a case that caught a refusal. The setting goes when carry 0d10 types the coalesce read.
+15. Step 10c: the completed-extraction case (body_unchanged) runs on the SQL arms only. MinionQueue.claim refuses on
+    journal Rust (minions/submission-authority.ts:388 assertNoUnreviewedJobs via queue.ts:1173) and completeJob refuses
+    (queue.ts:1462); journal has no typed claim or complete member (engine-members/jobs.ts:14 has admitJob only). The
+    facts-absorb LLM handler is untested on Rust (it needs a paid provider key).
+16. Step 10c: the OAuth-client slug fence (effect-facts.ts readOAuthClientReceiptGrant) is not reachable on journal Rust:
+    authorizeWrite (authority.ts:173) stops at readOAuthClientWriteGrant (:193), submissionAuthority (:96) refuses, and
+    store-members/page-visibility.ts:86 OAUTH-PUT-1 refuses OAuth writes at submission. On SQL, authority.ts:194 denies
+    a deleted client first and :203 denies a slug outside the bound prefixes, so the fence catches only a client bound
+    after authorization whose prefixes still include the slug.
 11. A real Rust brain on journal cannot hold a worktree: claimWorktree refuses (worktreeClaimStore held) and put_page
     refuses raw_sql at journal.ts:580/585/586 assertWorktreeAdmission. Managed mode owns it.
 12. Output difference (step 8): Rust prints the skip-by-name message (status ok, outcome skipped, reason raw_sql, count
@@ -249,6 +282,11 @@ Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/
     search cases pass `graph_signals: false` for this reason (named in the test header).
 
 ## Named gaps
+
+- No remote path without sourceIds (-67 owed answer, given at -69): every remote ctx has a non-empty sourceId
+  (stdio server.ts:568-576, HTTP http-transport.ts:576 and serve-http-mcp.ts:443/:486, dispatch.ts:978, brain-allowlist.ts:221);
+  sourceScopeOpts (context.ts:677) returns {} only at :699 for a falsy sourceId. getAdjacencyBoosts is called only at
+  hybrid.ts:582 and counts links with both ends in the arm-filtered top-K (read-enrichment.ts:284-292).
 
 - Step 10f (-66): a direct engine.getAdjacencyBoosts call with an `enabled` option key refuses on Rust
   ("getAdjacencyBoosts (option enabled)"). Production (hybrid.ts) passes `{ excludePrivate }` only. Not fixed.
@@ -280,6 +318,14 @@ Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/
   array_agg) and sorts stale rows by worktree_id; journal keeps the raw text and order.
 
 ## Mutant record
+
+- Step 10c (`evidence/s10c/mutants/`, script mut10c.sh.txt, one change per run in effect-facts.ts): MA1-drop-check
+  (`if (false) throw` for the bound-prefix fence): 10 pass / 2 fail (the client check on PGLite and Postgres), KILLED.
+  MP-false and MP-true (hasPendingFactsExtraction answers false / true): 10 pass / 2 fail each (the completed case on
+  PGLite and Postgres), KILLED. MC-false (hasCompletedFactsExtraction false): 8 pass / 4 fail (parity case 1, the Rust
+  tally, the completed case on SQL), KILLED. MC-true: 10 pass / 2 fail (parity case 1 and the tally), KILLED. On Rust,
+  MA1 and MP survive by the named limits 15 and 16. Red before the fix: the metadata case "1 stopped on a typed refusal"
+  on Rust (`pre-fix-red.txt`); the final test on the pre-fix tree: 4 pass / 8 fail (`pre-fix-final.txt`).
 
 - Step 10g' (`evidence/s10g/mutants/`): MG1-drop-name removes readHeldCoverageRows from OWNER_IPC_REMOTE_READS (and puts
   it back in the local-only list): 1 pass / 2 fail, KILLED. MG2-hit-read-remote makes readHeldHitRows a remote read:
@@ -799,7 +845,42 @@ Runs: held-coverage + rust-owner-ipc-remote + confirming-reads 32 / 0 in the mai
 10 / 0, rust-owner-ipc-remote-scope 6 / 0, retrieval-coverage-notices 22 / 0, sync-hold-surfaces 15 / 0. Evidence
 `evidence/s10g/` (.ts files renamed .ts.txt).
 
+## Step 10c
+
+Commits f04005574e (test header only) and 0da47c6fd2, per -68 A1 + A2. effect-facts.ts reads the client fence through
+readOAuthClientReceiptGrant (no lock) and the two extraction reads through new engine members hasPendingFactsExtraction
+(page id, STARTABLE_JOB_STATES) and hasCompletedFactsExtraction. engine-sql/facts-backstop.ts and
+store-members/facts-backstop.ts are byte-identical to trunk 31dafce26a (`evidence/s10c/trunk-vs-journal.diff` is empty),
+and the SQL is byte-identical to journal's old effect-facts.ts statements: no difference. Both members are owner-local
+(owner-ipc/confirming-reads.ts OWNER_IPC_LOCAL_ONLY_READS, next to readOAuthClientReceiptGrant); no typed-member-classes
+lines. Lines: src +72 / -19 hand-written (2 new files 45 lines), scripts/engine-raw-sql-baseline.tsv -1 (effect-facts.ts
+raw count 3 -> 0), src/shadow/adapter-digests.generated.ts +4 / -2.
+
+Generated files and generators: src/shadow/adapter-digests.generated.ts (`bun scripts/build-adapter-digests.ts`);
+test/engine-parity/coverage.tsv (`bun test/engine-parity/coverage.ts --write`, covered 1576/1745);
+test/fixtures/goldens/rls-scope-inventory.json and sql-text/_classification.json (`GBRAIN_TEST_UPDATE_GOLDENS=1 bun test
+test/postgres-rls-scope-inventory.test.ts test/engine-sql-sql-text.test.ts`); test/fixtures/goldens/exports/runtime.json
+and types.json (`GBRAIN_TEST_UPDATE_GOLDENS=1 bun test test/export-surface-golden.test.ts`, two new engine methods);
+internal/docs/designs/rust-engine/status.md (`bun run build:rust-engine-status`, 1551 of 1747 served).
+
+New test test/engine-parity/c1-facts-backstop-reads.test.ts (in postgres-unit-arms.txt): parity cases (Rust tally
+compared 3, refused 0) for the metadata-only rewrite queue, the no-job reads by number and text id, and
+readOAuthClientReceiptGrant for deleted-bound, empty, unbound and missing clients (all 3 arms equal); per-backend cases
+for a waiting extraction (all arms), the completed case (SQL only, named limit 15) and a client bound after the write
+(SQL permission_denied; Rust engine_capability_missing at authority.ts:193, named limit 16). Related runs green on the
+three arms: persistence-facts-backstop 37 / 0, managed-facts-backstop 17 / 0, e2e managed-facts-backstop 14 / 0,
+facts-absorb-publish-wait-6778 4 / 0, e2e typed-preparation-reads-guard-postgres 48 / 0, typed-preparation-read-members
+37 / 0, c1-facts-backstop-dispatch 8 / 0, c1-facts-backstop-job-page 5 / 0 (`evidence/s10c/rel-*.txt`).
+
 ## Losses
+
+- 10c: the first full gate (tree 7c106ef5d3) was RED: gate 3090 pass / 3 fail (test/export-surface-golden.test.ts x2,
+  stale export goldens; test/rust-owner-ipc-confirming-reads.test.ts, the two new members were forwarded writes with no
+  confirming read), guards 623 / 1, check:regen-all (rust-engine status.md stale), check:engine-raw-sql-ratchet
+  (effect-facts.ts baseline 3, actual 0) and verify rc 1, overall rc=1. Fixed: goldens and status.md regenerated, the
+  baseline row deleted, both members added to OWNER_IPC_LOCAL_ONLY_READS (owner-local, as trunk's OWNER_IPC_TYPED_READS).
+  The whole run repeated green (`evidence/s10c/run1-red/`).
+- 10c: proven at engine level; the Rust completed case and the Rust client fence are untested (named limits 15, 16).
 
 - No test ran on a merged tree (part 8+journal or carry+journal). Conflict resolutions are from merge-tree reading only.
 - Hidden auto-merged hunks (v0_28_0.ts 113-117, BYTE_ORDER_LINE, part7-exact21 tail asserts) were found by reading; a
@@ -846,4 +927,4 @@ Runs: held-coverage + rust-owner-ipc-remote + confirming-reads 32 / 0 in the mai
 - Postgres docker at 127.0.0.1:55432 (trust auth): gbrain_test, gbrain_test_g0..g3, gbrain_test_mut.
 - Addons: journal /var/tmp/addons/gbrain_engine.d938fc48.node; carry /var/tmp/addons/gbrain_engine.carry77f3.node
   (`bun rust/scripts/build.ts` at 77f3f54510).
-- Lane 14 compaction count at handoff: 14. No subagents used.
+- Lane 14 compaction count at handoff: 30. No subagents used.
