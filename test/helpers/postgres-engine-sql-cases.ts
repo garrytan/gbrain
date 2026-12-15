@@ -893,6 +893,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'readAccessPolicyMarks': OOS.part5_access_policy,
   'readAccessPolicyRevisions': OOS.part5_access_policy,
   'readAccessStateUnreadable': OOS.part5_access_policy,
+  'listAppliedPolicyRevisions': OOS.part5_access_policy,
   'readAccessStoreConfig': OOS.part5_access_policy,
   'readAccessTokenMemberGrant': OOS.part5_access_grants,
   'readAccessTokenReceiptGrant': OOS.part5_access_grants,
