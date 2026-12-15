@@ -129,7 +129,7 @@ const pendingCacheWrites = new Set<Promise<unknown>>();
  * for any result whose page carries a `frontmatter.content_flag` marker (fuzzy
  * markup-heavy / oversize). One batched query over the returned set's page_ids;
  * runs on the FINAL sliced set so the fetch is bounded by `limit`, not the full
- * candidate pool. Fail-open: the warning is best-effort and never breaks search.
+ * candidate pool. Fail-open: the warning is best-effort and never breaks search, but a capability refusal still throws.
  * Mirrors the stampEvidence post-fusion precedent (T4).
  */
 export async function stampContentFlags(engine: BrainEngine, results: SearchResult[], policy?: PageReadPolicy): Promise<void> {
@@ -145,7 +145,8 @@ export async function stampContentFlags(engine: BrainEngine, results: SearchResu
       const f = flags.get(r.page_id);
       if (f) r.content_flag = f;
     }
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(err); // a refused caller policy is not a fetch failure: dropping the flag would look healthy
     // best-effort: a flag-fetch failure must not break retrieval.
   }
 }
@@ -158,7 +159,7 @@ export async function stampContentFlags(engine: BrainEngine, results: SearchResu
  * COMPILED_TRUTH_BOOST for these pages, so a stub fabricated by hostile
  * ingested text ranks as ordinary content, never with entity authority.
  * One batched query over the candidate arms' page_ids. Fail-open on the
- * fetch (a marker-fetch failure must not break retrieval) — the boost then
+ * fetch (a marker-fetch failure must not break retrieval; a capability refusal still throws) — the boost then
  * applies, but the SQL-side source-boost guard still holds.
  *
  * #4220: the same batched query now surfaces the page's raw
@@ -185,7 +186,8 @@ export async function stampUnverifiedExtractions(
       r.status = m.status;
       if (m.unverified) r.unverified = true;
     }
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(err); // a refused caller policy must not drop the unverified mark (and keep the boost)
     // best-effort: never break retrieval.
   }
 }

@@ -8,10 +8,14 @@
  *    stampContentFlags and stampUnverifiedExtractions then stamp the same marks on every arm.
  *  - Regression: the Rust marker reads judged the caller policy without `callerReaders`, so any remote caller record
  *    (even an anonymous stdio one, whose reader-only form is not the callerless baseline) refused. hybridSearch
- *    swallows that refusal (the stamps fail open), so Rust MCP search lost content_flag, status, the unverified mark and
- *    the recency boost, and an unverified auto-extracted stub kept the compiled-truth boost.
+ *    swallowed that refusal (the stamps failed open), so Rust MCP search lost content_flag, status, the unverified mark
+ *    and the recency boost, and an unverified auto-extracted stub kept the compiled-truth boost.
  *  - Fail closed: a caller whose folder rules widen the policy, and a lineage reader, still refuse on Rust by name, and a
  *    seeded copy (nativeStore !== true) refuses every caller policy (folder_rules_unseeded) before any marker read.
+ *    The stamps fail open on a store failure but let a capability refusal through, so such a search refuses by name
+ *    instead of serving results without the marks.
+ *  - Gap kept out of the search cases: graph-signals.ts swallows a getAdjacencyBoosts refusal for every remote caller
+ *    record on Rust (rankingScope has no `callerReaders`), so those cases pass `graph_signals: false`; reported, not fixed here.
  *  - Seam: the widened callers are built at engine level through withCallerAccess, because `gbrain access member add`
  *    and `search --as` stop on Rust at access/members.ts:124 getMember (raw SQL; `access member` is not a C1 verb, a
  *    named owner multi-user gap). The seeded-copy cases use a recording store handle. Otherwise typed members and the
@@ -27,10 +31,11 @@ import { noteSchemaVersion } from '../../src/core/migrate-pending.ts';
 import { LATEST_SCHEMA_VERSION } from '../../src/core/schema-migrations/latest.generated.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { remoteCallerAccess } from '../../src/core/access/caller.ts';
-import { stampContentFlags, stampUnverifiedExtractions } from '../../src/core/search/hybrid.ts';
+import { hybridSearch, stampContentFlags, stampUnverifiedExtractions } from '../../src/core/search/hybrid.ts';
 import { namedRefusalOf } from '../../src/core/rust-engine/errors.ts';
 import * as pageOps from '../../src/core/rust-engine/store-members/page-ops.ts';
-import { parityArms, sorted, type ParityBackend } from './harness.ts';
+import { createSource, parityArms, sorted, type ParityBackend } from './harness.ts';
+import { chunk, installChunks } from './chunk-fixtures.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest, arms } = parityArms(testBackends());
@@ -170,3 +175,78 @@ describe('Rust marker reads on a seeded copy', () => {
     }
   });
 });
+
+
+const RULED = 'ruled84';
+const WIDENED = 'excludePrivate for a caller whose member pages, grants or lineage widen the policy';
+const FOLDER_CALLER = { identity: ['member:alice-example'], hidePrivate: true, satisfiedRuleIds: [`${RULED}:r-ruled`], folderCoverage: [{ source_id: RULED, prefix: 'notes/' }] };
+
+/** notes/open (markers) in default and notes/ruled in a source whose folder rule names alice; both have keyword chunks. */
+async function searchFixture(engine: BrainEngine, backend: ParityBackend): Promise<void> {
+  await createSource(engine, backend, RULED, {});
+  for (const [source, slug] of [['default', 'notes/open'], [RULED, 'notes/ruled']] as const) {
+    const opts = source === 'default' ? undefined : { sourceId: source };
+    const text = `zephyr quartz notes about ${slug}.`;
+    await engine.putPage(slug, { type: 'note', title: `Zephyr ${slug}`, compiled_truth: text, timeline: '', frontmatter: MARKERS } as never, opts);
+    await installChunks(engine, slug, [chunk(0, text)], opts);
+  }
+  await engine.ensureAccessPolicyState(RULED);
+  await engine.applyAccessRuleChanges(RULED, { remove: [], insert: [{ rule_id: 'r-ruled', prefix: 'notes/', readable_by: ['member:alice-example'], covers_derived: true }], pending: ['notes/ruled'], revision: 1, actor: 'owner' });
+  await engine.finishAccessRestamp(RULED);
+}
+
+const searchMarks = (engine: BrainEngine) => hybridSearch(engine, 'zephyr', { limit: 10, excludePrivate: true, recency: 'off', graph_signals: false, useCache: false, sourceIds: ['default', RULED] } as never)
+  .then(rows => sorted(rows.map(r => `${r.source_id}:${r.slug} flag=${r.content_flag?.reason ?? '-'} unverified=${r.unverified === true}`)));
+
+/** The refusal `run` rejects with on Rust (asserted typed and named), or a failure when it serves. */
+async function rustRefusal(run: () => Promise<unknown>): Promise<unknown> {
+  let refused: unknown;
+  try { await run(); } catch (error) { refused = error; }
+  expect(refused).toMatchObject({ code: 'engine_capability_missing' });
+  expect(String((refused as Error).message)).toContain(WIDENED);
+  return refused;
+}
+
+for (const [name, caller] of [
+  ['an anonymous remote caller', 'anonymous'],
+  ['a caller whose reader identity names a member', { identity: ['member:alice-example'], hidePrivate: true }],
+] as const) parityTest(`search stamps the marks for ${name} on every arm`, {
+  methods: ['searchKeyword', 'getContentFlagsByPageIds', 'getUnverifiedExtractionPageIds'],
+}, async (engine, backend) => {
+  await searchFixture(engine, backend);
+  const marks = await inBrainScope(backend, async () => {
+    const record = caller === 'anonymous' ? await remoteCallerAccess(engine, undefined, [], 'stdio') : caller;
+    return withCallerAccess(record as never, () => strict(() => searchMarks(engine)));
+  });
+  expect(marks).toEqual(['default:notes/open flag=unsafe_instructions unverified=true']);
+  return marks;
+});
+
+parityTest('search for a caller widened by folder rules refuses by name on Rust instead of dropping the marks', {
+  methods: ['searchKeyword', 'getContentFlagsByPageIds', 'getUnverifiedExtractionPageIds'],
+}, async (engine, backend) => {
+  await searchFixture(engine, backend);
+  const run = () => inBrainScope(backend, () => withCallerAccess(FOLDER_CALLER as never, () => searchMarks(engine)));
+  if (backend !== 'rust') {
+    const marks = await run();
+    expect(marks).toEqual(['default:notes/open flag=unsafe_instructions unverified=true']);
+    return marks;
+  }
+  throw await rustRefusal(run);
+});
+
+/** One stamp under the folder-rules caller: SQL stamps the mark on notes/open, Rust lets the named refusal through. */
+const stampRefusalCase = (stamp: typeof stampContentFlags) => async (engine: BrainEngine, backend: ParityBackend) => {
+  await searchFixture(engine, backend);
+  const open = { slug: 'notes/open', page_id: Number((await engine.getPage('notes/open'))!.id), source_id: 'default', score: 1 } as unknown as SearchResult;
+  const run = () => inBrainScope(backend, () => withCallerAccess(FOLDER_CALLER as never, () => stamp(engine, [open], { excludePrivate: true } as never)));
+  if (backend !== 'rust') {
+    await run();
+    const mark = stamp === stampContentFlags ? open.content_flag?.reason : open.unverified;
+    expect(mark).toBe(stamp === stampContentFlags ? 'unsafe_instructions' : true);
+    return [];
+  }
+  throw await rustRefusal(run);
+};
+parityTest('stampContentFlags lets a folder-rules refusal through on Rust', { methods: ['getContentFlagsByPageIds'] }, stampRefusalCase(stampContentFlags));
+parityTest('stampUnverifiedExtractions lets a folder-rules refusal through on Rust', { methods: ['getUnverifiedExtractionPageIds'] }, stampRefusalCase(stampUnverifiedExtractions));
