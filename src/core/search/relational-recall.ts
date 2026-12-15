@@ -24,6 +24,9 @@
  * Tested in test/relational-recall.test.ts.
  */
 
+import { lacksRawSql } from '../engine-capabilities.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { capabilityMissing } from '../rust-engine/errors.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { SearchResult, PageType, RelationalFanoutRow, PageReadPolicy } from '../types.ts';
 import { createAuditWriter } from '../audit/audit-writer.ts';
@@ -35,6 +38,7 @@ import { buildHardExcludeClause, buildVisibilityClause } from './sql-ranking.ts'
 import { isHardExcludedSlug, resolveHardExcludes } from './source-boost.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { hasReadPolicy, pageReadFilter } from './read-policy-sql.ts';
+import { cutoffAsOfDay } from './date-bounds.ts';
 import { boundedProjectedPrefix } from '../page-window/document.ts';
 import { boundedBodyPrefixSql, overlaidBoundedRows } from '../page-window/bounded-lead.ts';
 import { parseRelationalQuery, type RelationalQuery, type RelationVocab } from './relational-intent.ts';
@@ -62,6 +66,8 @@ export interface RelationalArmOpts extends PageReadPolicy {
   planner?: boolean;
   /** Typed one-hop walks also read edges written on the other page (search.relational_orient_onehop). */
   orientOneHop?: boolean;
+  afterDate?: string;
+  afterDateInclusive?: boolean;
   excludeSlugPrefixes?: string[];
   includeSlugPrefixes?: string[];
   onMeta?: (meta: RelationalArmMeta) => void;
@@ -157,11 +163,13 @@ async function resolveSeedScoped(
     let r = await resolveEntitySlugWithSource(engine, sid, phrase);
     if (r?.source === 'fallback_slugify' && titleTypes.length) {
       const attendanceMetaClause = titleTypes.includes('meeting')
-        ? " OR (type = 'source' AND (lower(COALESCE(frontmatter->>'subtype','')) IN ('meeting','transcript','call') OR lower(COALESCE(frontmatter->>'legacy_type','')) IN ('meeting','transcript','call') OR lower(slug) LIKE 'meetings/%' OR lower(slug) LIKE 'meeting/%' OR lower(slug) LIKE 'transcripts/%' OR lower(slug) LIKE 'transcript/%' OR lower(slug) LIKE 'calls/%')) OR (type = 'note' AND lower(COALESCE(frontmatter->>'legacy_type','')) IN ('meeting','transcript','call'))"
+        ? " OR (p.type = 'source' AND (lower(COALESCE(p.frontmatter->>'subtype','')) IN ('meeting','transcript','call') OR lower(COALESCE(p.frontmatter->>'legacy_type','')) IN ('meeting','transcript','call') OR lower(p.slug) LIKE 'meetings/%' OR lower(p.slug) LIKE 'meeting/%' OR lower(p.slug) LIKE 'transcripts/%' OR lower(p.slug) LIKE 'transcript/%' OR lower(p.slug) LIKE 'calls/%')) OR (p.type = 'note' AND lower(COALESCE(p.frontmatter->>'legacy_type','')) IN ('meeting','transcript','call'))"
         : '';
+      const titledParams: unknown[] = [sid, titleTypes, phrase.trim()];
+      const titledFilter = pageReadFilter('p', { ...policy, sourceId: undefined, sourceIds: undefined }, titledParams, true);
       const titled = await engine.executeRaw<{ slug: string }>(
-        `SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')} AND (type = ANY($2::text[])${attendanceMetaClause})
-           AND lower(title) = lower($3) AND NOT ${retiredPageSql('pages')} LIMIT 2`, [sid, titleTypes, phrase.trim()]);
+        `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND ${titledFilter} AND (p.type = ANY($2::text[])${attendanceMetaClause})
+           AND lower(p.title) = lower($3) AND NOT ${retiredPageSql('p')} LIMIT 2`, titledParams);
       if (titled.length === 1) r = { slug: titled[0].slug, source: 'exact_page' };
     }
     if (!r || r.source === 'fallback_slugify') continue;
@@ -191,11 +199,16 @@ async function hydrate(
   engine: BrainEngine,
   rows: RelationalFanoutRow[],
   seedSlug: string,
-  policy: PageReadPolicy & Pick<RelationalArmOpts, 'excludeSlugPrefixes' | 'includeSlugPrefixes'>,
+  policy: PageReadPolicy & Pick<RelationalArmOpts, 'excludeSlugPrefixes' | 'includeSlugPrefixes' | 'afterDate' | 'afterDateInclusive'>,
 ): Promise<SearchResult[]> {
   if (rows.length === 0) return [];
   const params: unknown[] = [rows.map(r => r.source_id), rows.map(r => r.slug)];
   const filter = pageReadFilter('p', policy, params);
+  let afterClause = '';
+  if (policy.afterDate) {
+    params.push(policy.afterDate);
+    afterClause = ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${policy.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
+  }
   const hardExcludes = resolveHardExcludes(policy.excludeSlugPrefixes, policy.includeSlugPrefixes);
   const hardExcludeClause = buildHardExcludeClause('p.slug', hardExcludes);
   const pageRows = await engine.executeRaw<{
@@ -207,7 +220,7 @@ async function hydrate(
      JOIN sources s ON s.id = p.source_id
      JOIN unnest($1::text[], $2::text[]) AS refs(source_id, slug)
        ON p.source_id = refs.source_id AND p.slug = refs.slug
-     WHERE ${filter} ${buildVisibilityClause('p', 's', { excludePrivate: policy.excludePrivate, requireSafeChunks: false })} ${hardExcludeClause}`,
+     WHERE ${filter}${afterClause} ${buildVisibilityClause('p', 's', { excludePrivate: policy.excludePrivate, requireSafeChunks: false })} ${hardExcludeClause}`,
     params,
   );
   // Large pages: a bounded, withdrawal-overlaid prefix per row is sanitized, never the whole body.
@@ -401,6 +414,8 @@ export async function buildRelationalArm(
     return list;
   };
 
+  if (!opts.beforeDate && !opts.afterDate && lacksRawSql(engine)) return finish([]);
+
   if (opts.planner) {
     const planned = await planChain(engine, query, opts, meta);
     if (planned === 'unsupported') return finish([]);
@@ -410,10 +425,14 @@ export async function buildRelationalArm(
   const parsed = parseRelationalQuery(query, opts.vocab);
   if (!parsed) return finish([]);
   meta.kind = parsed.kind;
+  if ((opts.beforeDate || opts.afterDate) && lacksRawSql(engine)) {
+    throw capabilityMissing('raw_sql', 'buildRelationalArm');
+  }
 
   try {
     const sources = await scopeSources(engine, opts);
-    const temporal = await edgeValidityEnabled(engine) ? { status: parsed.edgeStatus } : undefined;
+    const asOf = cutoffAsOfDay(opts);
+    const temporal = await edgeValidityEnabled(engine) ? { status: parsed.edgeStatus, ...(asOf ? { asOf } : {}) } : undefined;
     const hardExcludes = resolveHardExcludes(opts.excludeSlugPrefixes, opts.includeSlugPrefixes);
     const requestedLimit = opts.limit ?? 20;
     const fanoutLimit = hardExcludes.length > 0
@@ -428,6 +447,7 @@ export async function buildRelationalArm(
       takesHoldersAllowList: opts.takesHoldersAllowList,
       minTrust: opts.minTrust,
       suppressFlagged: opts.suppressFlagged,
+      ...(opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : {}),
       linkTypes: parsed.linkTypes,
       direction: parsed.direction,
       depth: opts.depth,
@@ -480,6 +500,7 @@ export async function buildRelationalArm(
     meta.fired = list.length > 0;
     return finish(list);
   } catch (err) {
+    rethrowCapabilityRefusal(err);
     const msg = err instanceof Error ? err.message : String(err);
     failureWriter.log({ error_summary: truncate(msg), query_kind: parsed.kind });
     meta.errored = true;
@@ -509,6 +530,9 @@ async function planChain(
     return 'unsupported';
   }
   const { plan } = result;
+  if ((opts.beforeDate || opts.afterDate) && lacksRawSql(engine)) {
+    throw capabilityMissing('raw_sql', 'buildRelationalArm');
+  }
   try {
     const sources = await scopeSources(engine, opts);
     const refs = await resolveSeedScoped(engine, sources, plan.anchor, opts);
@@ -516,7 +540,8 @@ async function planChain(
     for (const ref of refs) anchors.push(...await resolveChainAnchors(engine, ref.slug, { ...opts, sourceIds: undefined, sourceId: ref.source_id }));
     meta.seeds_resolved = anchors.length;
     // Live relationships by default; a tense marker on one relation ("formerly advised") sets that hop's status.
-    const temporal = await edgeValidityEnabled(engine) ? { status: 'live' as const } : undefined;
+    const asOf = cutoffAsOfDay(opts);
+    const temporal = await edgeValidityEnabled(engine) ? { status: 'live' as const, ...(asOf ? { asOf } : {}) } : undefined;
     const { rows, diagnostics } = await runRelationalChain(engine, anchors, { hops: plan.hops, excludeAnchor: plan.excludeAnchor }, temporal ? { ...opts, temporal } : opts);
     meta.plan = {
       status: diagnostics.status, anchor: plan.anchor, anchor_slugs: anchors.map(a => a.slug),
@@ -529,6 +554,7 @@ async function planChain(
     meta.fired = list.length > 0;
     return list.length > 0 ? list : null;
   } catch (err) {
+    rethrowCapabilityRefusal(err);
     const msg = err instanceof Error ? err.message : String(err);
     failureWriter.log({ error_summary: truncate(msg), query_kind: 'chain' });
     meta.errored = true;

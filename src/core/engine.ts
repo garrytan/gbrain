@@ -1605,13 +1605,13 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   /** Source freshness per existing page id (soft-deleted pages included), for collapse's twin pick (GST-4957). */
   readPageTwinMeta(ids: readonly number[]): Promise<PageTwinRow[]>;
   /** Up to two live slugs in a source that are `word` or end in `/word`. */
-  slugsEndingIn(sourceId: string, word: string): Promise<string[]>;
+  slugsEndingIn(sourceId: string, word: string, policy?: PageReadPolicy): Promise<string[]>;
   /** The pages among `ids` gbrain generated (`dream_generated: true` or type `extract_receipt`). */
   generatedPagesIn(ids: number[]): Promise<GeneratedPageRow[]>;
   /** Ids of the live pages at the given (source id, slug) refs. */
   livePageIdsAt(refs: Array<{ slug: string; source_id: string }>): Promise<number[]>;
   /** The pages among `fromIds` with a ranking link to a page in `toIds`. */
-  pagesLinkingTo(fromIds: number[], toIds: number[]): Promise<number[]>;
+  pagesLinkingTo(fromIds: number[], toIds: number[], policy?: PageReadPolicy): Promise<number[]>;
   /** One brain-wide MCP onboarding count (SQL in engine-sql/health.ts). */
   countOnboardSignal(signal: OnboardSignal, entityTypes: EntityTypeFilter, opts?: { signal?: AbortSignal }): Promise<number>;
   /** The stored link rows and origin page bodies behind returned link contexts, for a world-only caller (eligibility/fence-overlay.ts worldLinkContexts). */

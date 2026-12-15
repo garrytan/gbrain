@@ -449,6 +449,148 @@ export function relationshipFilterSql(linkAlias: string, opts: EdgeTemporalOpts 
   return `NOT EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND ${livenessExemptSql} AND (NOT (lr.valid_ranges @> ${day})${disputedClause}))`;
 }
 
+export interface CutoffRelationshipFilterOpts extends EdgeTemporalOpts {
+  beforeDate?: string;
+  beforeDateInclusive?: boolean;
+  /** Caller visibility SQL predicate for origin pages when `excludePrivate` is true. */
+  originPublicFilter?: (alias: string) => string;
+}
+
+/**
+ * Cutoff-aware counterpart to `relationshipFilterSql`: uses the cached `link_relationships` row when no post-cutoff
+ * assertion or transition touches the relationship, and falls back to pre-cutoff `links` + `link_transitions` evidence
+ * whenever post-cutoff writes mutated the global summary row.
+ */
+export function temporalRelationshipFilterSql(
+  linkAlias: string,
+  opts: CutoffRelationshipFilterOpts,
+  params: unknown[],
+): string {
+  const status = opts.status ?? 'live';
+  if (opts.disabled || (status === 'all' && !opts.during)) return 'TRUE';
+  if (!opts.beforeDate || opts.during) return relationshipFilterSql(linkAlias, opts);
+  params.push(opts.beforeDate);
+  const cutoffParam = `$${params.length}::text::timestamptz`;
+  const op = opts.beforeDateInclusive ? '<=' : '<';
+  const day = opts.asOf
+    ? dateLiteral(opts.asOf)
+    : `((${cutoffParam}${opts.beforeDateInclusive ? '' : " - interval '1 microsecond'"}) AT TIME ZONE 'UTC')::date`;
+  const scope = opts.excludePrivate ? 'world' : 'all';
+  const probe = `lr.from_page_id = ${linkAlias}.from_page_id AND lr.to_page_id = ${linkAlias}.to_page_id AND lr.link_type = ${linkAlias}.link_type AND lr.scope = '${scope}'`;
+  const fastSql = opts.asOf
+    ? relationshipFilterSql(linkAlias, opts)
+    : status === 'ended'
+      ? `EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND lr.semantics = 'state' AND NOT (lr.valid_ranges @> ${day}) AND (lr.first_start IS NULL OR lr.first_start <= ${day}))`
+      : `NOT EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND ${livenessExemptSql} AND (NOT (lr.valid_ranges @> ${day}) OR lr.disputed))`;
+  const priv = (a: string) => opts.excludePrivate && opts.originPublicFilter ? ` AND ${opts.originPublicFilter(a)}` : '';
+  const relMatch = (t: string) => `${t}.from_page_id = ${linkAlias}.from_page_id AND ${t}.to_page_id = ${linkAlias}.to_page_id AND ${t}.link_type = ${linkAlias}.link_type`;
+  const preOriginTime = (a: string) => `COALESCE(${a}.effective_date, ${a}.updated_at, ${a}.created_at) ${op} ${cutoffParam}`;
+  const postOriginTime = (a: string) => `NOT (${preOriginTime(a)})`;
+  const exemptTypes = `ARRAY[${LIVENESS_EXEMPT_LINK_TYPES.map(t => `'${t}'`).join(', ')}]::text[]`;
+  const stateTypes = `ARRAY[${temporalLinkTypes().filter(t => relationSemantics(t) === 'state').map(t => `'${t}'`).join(', ')}]::text[]`;
+
+  // Any post-cutoff assertion or transition makes the global link_relationships row unsafe to consult.
+  const hasPostCutoffEvidence = `(
+    EXISTS (
+      SELECT 1 FROM links pa
+      JOIN pages paf ON paf.id = pa.from_page_id AND paf.deleted_at IS NULL
+      JOIN pages pao ON pao.id = COALESCE(pa.origin_page_id, pa.from_page_id) AND pao.deleted_at IS NULL AND pao.source_id = paf.source_id${priv('pao')}
+      WHERE ${relMatch('pa')} AND ${postOriginTime('pao')}
+    )
+    OR EXISTS (
+      SELECT 1 FROM link_transitions pt
+      JOIN pages ptf ON ptf.id = pt.from_page_id AND ptf.deleted_at IS NULL
+      LEFT JOIN pages pto ON pto.id = pt.origin_page_id
+      WHERE ${relMatch('pt')}
+        AND (pt.origin_page_id IS NULL OR (pto.deleted_at IS NULL AND pto.source_id = ptf.source_id${priv('pto')}))
+        AND ((pt.origin_page_id IS NOT NULL AND ${postOriginTime('pto')})
+          OR (pt.origin_page_id IS NULL AND NOT (pt.created_at ${op} ${cutoffParam})))
+    )
+  )`;
+
+  const preTransWhere = (t: string, f: string, o: string) => `${relMatch(t)}
+    AND ${t}.occurred_on <= ${day}
+    AND ((${t}.origin_page_id IS NULL AND ${t}.created_at ${op} ${cutoffParam})
+      OR (${t}.origin_page_id IS NOT NULL AND ${o}.deleted_at IS NULL AND ${o}.source_id = ${f}.source_id${priv(o)} AND ${preOriginTime(o)}))`;
+
+  const preAssertWhere = (a: string, f: string, o: string) => `${relMatch(a)}
+    AND ${o}.deleted_at IS NULL AND ${o}.source_id = ${f}.source_id${priv(o)} AND ${preOriginTime(o)}`;
+
+  const preDisputed = (opts.asOf || opts.beforeDate) ? `(
+    EXISTS (
+      SELECT 1 FROM links da_past
+      JOIN pages daf ON daf.id = da_past.from_page_id AND daf.deleted_at IS NULL
+      JOIN pages dao ON dao.id = COALESCE(da_past.origin_page_id, da_past.from_page_id)
+      WHERE ${preAssertWhere('da_past', 'daf', 'dao')}
+        AND COALESCE(da_past.assertion_tense, 'present') = 'past'
+        AND NOT EXISTS (
+          SELECT 1 FROM links da_pres
+          JOIN pages dpf ON dpf.id = da_pres.from_page_id AND dpf.deleted_at IS NULL
+          JOIN pages dpo ON dpo.id = COALESCE(da_pres.origin_page_id, da_pres.from_page_id)
+          WHERE ${preAssertWhere('da_pres', 'dpf', 'dpo')}
+            AND COALESCE(da_pres.assertion_tense, 'present') = 'present'
+            AND dpo.id = dao.id
+        )
+    )
+  )` : 'FALSE';
+
+  const hasPreTransition = `EXISTS (
+    SELECT 1 FROM link_transitions ct
+    JOIN pages ctf ON ctf.id = ct.from_page_id AND ctf.deleted_at IS NULL
+    LEFT JOIN pages cto ON cto.id = ct.origin_page_id
+    WHERE ${preTransWhere('ct', 'ctf', 'cto')}
+  )`;
+
+  const latestPreTransitionKind = `(
+    SELECT ct.kind FROM link_transitions ct
+    JOIN pages ctf ON ctf.id = ct.from_page_id AND ctf.deleted_at IS NULL
+    LEFT JOIN pages cto ON cto.id = ct.origin_page_id
+    WHERE ${preTransWhere('ct', 'ctf', 'cto')}
+    ORDER BY ct.occurred_on DESC, CASE WHEN ct.kind = 'start' THEN 1 ELSE 0 END DESC
+    LIMIT 1
+  )`;
+
+  const hasPreAssertion = `EXISTS (
+    SELECT 1 FROM links ca
+    JOIN pages caf ON caf.id = ca.from_page_id AND caf.deleted_at IS NULL
+    JOIN pages cao ON cao.id = COALESCE(ca.origin_page_id, ca.from_page_id)
+    WHERE ${preAssertWhere('ca', 'caf', 'cao')}
+  )`;
+
+  const hasPrePresentAssertion = `EXISTS (
+    SELECT 1 FROM links ca
+    JOIN pages caf ON caf.id = ca.from_page_id AND caf.deleted_at IS NULL
+    JOIN pages cao ON cao.id = COALESCE(ca.origin_page_id, ca.from_page_id)
+    WHERE ${preAssertWhere('ca', 'caf', 'cao')} AND COALESCE(ca.assertion_tense, 'present') = 'present'
+  )`;
+
+  if (status === 'ended') {
+    const preEnded = `(${linkAlias}.link_type = ANY(${stateTypes}) AND ${linkAlias}.link_type <> ALL(${exemptTypes}) AND (
+      (${hasPreTransition} AND ${latestPreTransitionKind} = 'end')
+      OR (NOT ${hasPreTransition} AND ${hasPreAssertion} AND NOT ${hasPrePresentAssertion})
+    ))`;
+    return `CASE WHEN ${hasPostCutoffEvidence} THEN ${preEnded} ELSE (${fastSql}) END`;
+  }
+
+  const hasPreFutureStart = `EXISTS (
+    SELECT 1 FROM link_transitions ft
+    JOIN pages ftf ON ftf.id = ft.from_page_id AND ftf.deleted_at IS NULL
+    LEFT JOIN pages fto ON fto.id = ft.origin_page_id
+    WHERE ${relMatch('ft')}
+      AND ft.kind = 'start' AND ft.occurred_on > ${day}
+      AND ((ft.origin_page_id IS NULL AND ft.created_at ${op} ${cutoffParam})
+        OR (ft.origin_page_id IS NOT NULL AND fto.deleted_at IS NULL AND fto.source_id = ftf.source_id${priv('fto')} AND ${preOriginTime('fto')}))
+  )`;
+
+  const preLive = `(${linkAlias}.link_type = ANY(${exemptTypes}) OR ${linkAlias}.link_type <> ALL(${stateTypes}) OR (
+    CASE WHEN ${hasPreTransition}
+      THEN (${latestPreTransitionKind} = 'start' AND NOT (${hasPrePresentAssertion} AND ${preDisputed}))
+      ELSE (NOT ${hasPreFutureStart} AND (NOT ${hasPreAssertion} OR (${hasPrePresentAssertion} AND NOT ${preDisputed})))
+    END
+  ))`;
+  return `CASE WHEN ${hasPostCutoffEvidence} THEN ${preLive} ELSE (${fastSql}) END`;
+}
+
 /** Validate op-level temporal params; returns normalized opts or an error message. */
 export function parseTemporalParams(p: { status?: unknown; as_of?: unknown; during?: unknown }):
   { ok: true; opts: EdgeTemporalOpts } | { ok: false; param: string; message: string } {
