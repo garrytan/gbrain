@@ -4,9 +4,14 @@
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: under a world-only scope (an anonymous remote caller), listFactsForRelevance (the keyword and entity arms,
- *    fact-relevance.ts:316 and :348), countUncomparableFacts (fact-relevance.ts:379, question-recall.ts:254) and
- *    readEntityNewestFacts (no production caller on journal; search/entity-facts.ts is not on this branch) return the
- *    same world rows on every arm and never a private or other-source row.
+ *    called at fact-relevance.ts:316 and :348), countUncomparableFacts and readEntityNewestFacts return the same world
+ *    rows on every arm and never a private or other-source row. On journal the engine members countUncomparableFacts
+ *    and readEntityNewestFacts have no production caller yet: fact-relevance.ts:379 and question-recall.ts:254 count
+ *    uncomparable facts with their own raw SQL, and search/entity-facts.ts is not on this branch.
+ *  - Contract: an explicit empty source list names no source, so listFactsForRelevance reads no rows on every arm
+ *    (engine-sql/facts-trust.ts poolWhere renders FALSE), for a local scope and for a world-only one.
+ *    A pin, not a regression: Rust already answered no rows before step B (the member's early return, and the store
+ *    reads nothing for an empty list). It fails if the member falls back to the default source for an empty list.
  *  - Regression: listFactsForRelevance and countUncomparableFacts refused every world-only scope, and
  *    readEntityNewestFacts refused every remote caller, so MCP recall failed on Rust at the first relevance read.
  *  - Fail closed: a caller whose private-facts grant widens fact visibility still refuses on Rust by name (the pool reads:
@@ -88,6 +93,28 @@ parityTest('world fact reads serve an anonymous remote caller and keep private a
   if (backend === 'rust') {
     expect(await engine.countUncomparableFacts({ scope: { ...WORLD, sourceIds: [] }, dims: 3, model: 'fixture-model', declared: true })).toEqual([]);
   }
+  return seen;
+});
+
+parityTest('an empty source list reads no relevance facts on every arm', {
+  methods: ['insertFacts', 'listFactsForRelevance'],
+}, async (engine, backend) => {
+  await seed(engine, backend);
+  const LOCAL = { sourceId: 'default', worldOnly: false, excludePrivate: false };
+  const none = (scope: typeof WORLD) => ({
+    keyword: () => engine.listFactsForRelevance({ arm: 'keyword', scope: { ...scope, sourceIds: [] }, vector: null, limit: 10, terms: 'cancelled' }),
+    entity: () => engine.listFactsForRelevance({ arm: 'entity', scope: { ...scope, sourceIds: [] }, vector: null, limit: 10, entity: { sourceId: 'default', slug: ALICE } }),
+  });
+  const local = none(LOCAL);
+  const world = none(WORLD);
+  const record = await remoteCallerAccess(engine, undefined, [], 'stdio');
+  const seen = {
+    local: { keyword: facts(await strict(local.keyword)), entity: facts(await strict(local.entity)) },
+    world: await withCallerAccess(record, async () => ({ keyword: facts(await strict(world.keyword)), entity: facts(await strict(world.entity)) })),
+  };
+  // Not vacuous: the same local scope with the default source named reads rows on every arm.
+  expect(facts(await strict(() => engine.listFactsForRelevance({ arm: 'keyword', scope: LOCAL, vector: null, limit: 10, terms: 'cancelled' }))).length).toBeGreaterThan(0);
+  expect(seen).toEqual({ local: { keyword: [], entity: [] }, world: { keyword: [], entity: [] } });
   return seen;
 });
 
