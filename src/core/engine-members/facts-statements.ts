@@ -75,6 +75,10 @@ export interface FactsStatementMembers {
   listSingleFactMetadata(opts: { sourceId: string; ids: number[]; remoteFloor: boolean }): Promise<FactsPurgeSql.SingleFactMetadataRow[]>;
   readAccessTokenMemberGrant(tokenId: string, opts?: { lock?: boolean }): Promise<AccessGrantsSql.MemberTokenGrant | undefined>;
   readOAuthClientReceiptGrant(clientId: string, opts?: { lock?: boolean }): Promise<AccessGrantsSql.ReceiptClientGrant | undefined>;
+  /** The facts backstop's pending read: a queued facts-backstop effect or a facts-absorb job in `jobStates` for the page (engine-sql/facts-backstop.ts). */
+  hasPendingFactsExtraction(pageId: number | string, jobStates: readonly string[]): Promise<boolean>;
+  /** The facts backstop's finished read: a completed facts-absorb job for the page without `result.skipped`. */
+  hasCompletedFactsExtraction(pageId: number | string): Promise<boolean>;
   /** An access token's receipt grant row, revoked or not, or undefined; `lock` reads it `FOR SHARE`. */
   readAccessTokenReceiptGrant(tokenId: string, opts?: { lock?: boolean }): Promise<AccessGrantsSql.ReceiptTokenGrant | undefined>;
   matchHeadStems(heads: readonly string[], terms: readonly string[]): Promise<FactsTrustSql.HeadStemRow[]>;

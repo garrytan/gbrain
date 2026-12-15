@@ -656,7 +656,7 @@ src/core/persistence/atom-maintenance.ts	execute_raw	32	GST-4061: the managed at
 src/core/persistence/authority.ts	execute_raw	4
 src/core/persistence/blocking-effects.ts	execute_raw	1
 src/core/persistence/bounded-reads.ts	execute_raw	10
-src/core/persistence/canonical-projections.ts	execute_raw	11
+src/core/persistence/canonical-projections.ts	execute_raw	9
 src/core/persistence/capacity-forecast.ts	execute_raw	1
 src/core/persistence/capacity-view.ts	execute_raw	1
 src/core/persistence/capture-scrub.ts	execute_raw	3	the page purge removes the purged page's copies from the Postgres write capture's side tables (they exist only while a shadow runs, with no migration): one catalog read for the tables and the role's privileges, then the delete and its gap rows; review pass 4 added the source removal sweep (the read of the source's captured page slugs, after the same privilege check)
@@ -692,7 +692,6 @@ src/core/persistence/diagnostics.ts	execute_raw	1	GST-5715: exact uncapped fast_
 src/core/persistence/dirty-horizon.ts	execute_raw	2	GST-5715: durable per-path dirty-file horizon upsert/delete in op_checkpoints (guarded by !lacksRawSql; zero DB migrations / zero Rust edits)
 src/core/persistence/drift-classify.ts	execute_raw	6	GST-5715: three-way (DB, HEAD, disk) fence and precedence-ordered drift classifier SQL (guarded by !lacksRawSql; zero DB migrations / zero Rust edits)
 src/core/persistence/drift-conflicts.ts	execute_raw	9
-src/core/persistence/effect-facts.ts	execute_raw	3	the facts-backstop dispatch's writer fence, synchronous commit, request read and effect lock moved behind readWriterSlugFence, requireSynchronousCommit, readWriteRequestById and lockEffectRow, and the job-page request read behind readWriteRequestById; the OAuth prefix read and the two extraction reads stay raw
 src/core/persistence/effect-journal.ts	execute_raw	5	GST-5715: findOldestUnresolvedGitEffectPin reads pre-publication head_pin on open Git effects (guarded by !lacksRawSql)
 src/core/persistence/effect-recovery.ts	execute_raw	16
 src/core/persistence/effect-retry.ts	execute_raw	10
@@ -743,7 +742,7 @@ src/core/persistence/managed-mode.ts	execute_raw	3
 src/core/persistence/managed-sources.ts	execute_raw	1
 src/core/persistence/managed-sync-orphans.ts	execute_raw	14
 src/core/persistence/manual-links.ts	execute_raw	8
-src/core/persistence/memory-mutations.ts	execute_raw	4	GST-2897 B (#9670, opened before this ratchet): one read of a fact's entity_slug so the member it is about can withdraw it; no typed engine method exists yet
+src/core/persistence/memory-mutations.ts	execute_raw	3	GST-2897 B (#9670, opened before this ratchet): one read of a fact's entity_slug so the member it is about can withdraw it; no typed engine method exists yet
 src/core/persistence/memory-proposals.ts	execute_raw	13	the upkeep pass's expiry, waiting list and purge moved behind expireMemoryProposals, listAwaitingMemoryProposals and purgeMemoryProposals; the proposal insert, decide and approve statements stay raw SQL (a Rust brain refuses them, so it never holds a proposal)
 src/core/persistence/mirror-read-only.ts	execute_raw	2
 src/core/persistence/moved-pages.ts	execute_raw	7	GST-3623: readMoveCandidates reads the live pages a ghost may have moved to (by file name, renamed path or blob path) in one query; the moved-pages area is still raw SQL and converts with it
@@ -793,7 +792,7 @@ src/core/persistence/rows-behind.ts	execute_raw	4
 src/core/persistence/schema-admission.ts	execute_raw	1
 src/core/persistence/searchable.ts	execute_raw	2
 src/core/persistence/segmented-apply.ts	execute_raw	9
-src/core/persistence/semantic-pages.ts	execute_raw	2
+src/core/persistence/semantic-pages.ts	execute_raw	1
 src/core/persistence/skill-activation.ts	execute_raw	12
 src/core/persistence/soak-counters.ts	execute_raw	4
 src/core/persistence/source-lifecycle.ts	execute_raw	33

@@ -5,7 +5,7 @@
  *  - Contract: getAdjacencyBoosts, the graph-signals read hybridSearch makes under its caller policy, answers an
  *    anonymous remote caller (the MCP stdio record) and a caller whose reader identity names a member with the same
  *    counts on every arm. A link from a page the caller may not read (a private page, a page kept to named readers)
- *    adds no count. hybridSearch with graph signals on then returns the same pages, in the same order, with the same
+ *    adds no count, and an input page the caller may not read gets no entry (the ids are caller-supplied). hybridSearch with graph signals on then returns the same pages, in the same order, with the same
  *    scores and adjacency stamps on every arm.
  *  - Regression: the Rust store member judged the caller policy with no caller tier, so every remote caller record
  *    refused, and graph-signals.ts failed open on that refusal: Rust MCP search lost the adjacency boost and a page
@@ -94,6 +94,38 @@ const search = (engine: BrainEngine, excludePrivate: boolean) =>
   hybridSearch(engine, 'zephyr', { limit: 10, excludePrivate, recency: 'off', graph_signals: true, useCache: false } as never)
     .then(rows => rows.map(r => `${r.slug} ${r.score.toFixed(6)} adj=${r.graph_adjacency_hits ?? '-'}`));
 
+/**
+ * The input (target) end: getAdjacencyBoosts takes caller-supplied page ids, so it must not answer for a page the
+ * caller may not read. Each hub is linked from two open pages (all ids are passed, as graph signals passes every hit).
+ * hub-open is the control a caller may read; hub-other sits in another source, linked from the default source.
+ */
+const OTHER = 'otheradj';
+const BOB = { identity: ['member:bob-example'], hidePrivate: true };
+const HUBS: Array<[slug: string, frontmatter: Record<string, unknown>, sourceId: string]> = [
+  ['people/hub-open', {}, 'default'],
+  ['people/hub-private', { visibility: 'private' }, 'default'],
+  ['people/hub-kept', { readable_by: ['member:alice-example'] }, 'default'],
+  ['people/hub-other', {}, OTHER],
+];
+
+async function hubFixture(engine: BrainEngine, backend: ParityBackend): Promise<Map<number, string>> {
+  await createSource(engine, backend, OTHER, {});
+  const slugs = new Map<number, string>();
+  const put = async (slug: string, frontmatter: Record<string, unknown>, sourceId: string) => {
+    const page = await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: `${slug}.`, timeline: '', frontmatter } as never, { sourceId });
+    slugs.set(Number(page.id), sourceId === 'default' ? slug : `${sourceId}:${slug}`);
+  };
+  for (const [hub, frontmatter, sourceId] of HUBS) {
+    await put(hub, frontmatter, sourceId);
+    for (const n of [1, 2]) {
+      const from = `notes/${hub.slice('people/'.length)}-from-${n}`;
+      await put(from, {}, 'default');
+      await engine.addLink(from, hub, '', 'mentions_of', 'manual', undefined, undefined, { fromSourceId: 'default', toSourceId: sourceId });
+    }
+  }
+  return slugs;
+}
+
 describe('C1 search rank: adjacency boosts for a remote caller', () => {
   parityTest('getAdjacencyBoosts counts no link from a page the caller may not read, on every arm', {
     methods: ['putPage', 'addLink', 'getAdjacencyBoosts'],
@@ -113,6 +145,37 @@ describe('C1 search rank: adjacency boosts for a remote caller', () => {
       unfiltered: ['people/alpha-hub=4', 'people/zeta-hub=2'],
       stdioRecord: ['people/alpha-hub=2', 'people/zeta-hub=2'],
       member: ['people/alpha-hub=3', 'people/zeta-hub=2'],
+    });
+    return answers;
+  });
+
+  parityTest('getAdjacencyBoosts answers for no input page the caller may not read, on every arm', {
+    methods: ['putPage', 'addLink', 'getAdjacencyBoosts'],
+  }, async (engine, backend) => {
+    const slugs = await hubFixture(engine, backend);
+    const ids = [...slugs.keys()];
+    const read = (excludePrivate: boolean, sourceIds?: string[]) => async () =>
+      [...await engine.getAdjacencyBoosts(ids, { excludePrivate, ...(sourceIds ? { sourceIds } : {}) })]
+        .map(([id, row]) => `${slugs.get(id)}=${row.hits}`).sort();
+    const stdio = async () => await remoteCallerAccess(engine, undefined, [], 'stdio') as never;
+    const answers = await inBrainScope(backend, async () => ({
+      unfiltered: await read(false)(),
+      stdioRecord: await withCallerAccess(await stdio(), () => strict(read(true))),
+      alice: await withCallerAccess(ALICE as never, () => strict(read(true))),
+      bob: await withCallerAccess(BOB as never, () => strict(read(true))),
+      stdioDefaultSource: await withCallerAccess(await stdio(), () => strict(read(true, ['default']))),
+    }));
+    expect(answers).toEqual({
+      // Not vacuous: unfiltered, every hub gets an entry.
+      unfiltered: ['otheradj:people/hub-other=2', 'people/hub-kept=2', 'people/hub-open=2', 'people/hub-private=2'],
+      // No entry for the private hub or the hub kept to alice.
+      stdioRecord: ['otheradj:people/hub-other=2', 'people/hub-open=2'],
+      // No entry for the private hub; alice may read the hub kept to her.
+      alice: ['otheradj:people/hub-other=2', 'people/hub-kept=2', 'people/hub-open=2'],
+      // No entry for the hub kept to alice.
+      bob: ['otheradj:people/hub-other=2', 'people/hub-open=2'],
+      // A page in another source is answered unless the read names the sources (as a source-scoped search does).
+      stdioDefaultSource: ['people/hub-open=2'],
     });
     return answers;
   });
@@ -205,5 +268,5 @@ describe('C1 search rank: widened callers', () => {
 test('the Rust arm compares the caller cases of this file and refuses only the lineage reader', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-caller-adjacency-boosts.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 1, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 1, diverged: 0 });
 });

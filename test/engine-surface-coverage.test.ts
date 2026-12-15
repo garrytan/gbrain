@@ -106,6 +106,8 @@ const INTERFACE_METHODS: readonly string[] = [
   // The maintenance sweep's page reads (engine-sql/sweep-reads.ts; pinned by test/c1-carry-sweep-reads-sql-pin.test.ts and
   // engine-parity/c1-carry-sweep-reads.test.ts).
   'listFactsFencePages', 'listSweepStalePages', 'listSweepDeferredPages', 'listPageRefsForSlugs',
+  // The facts backstop effect's extraction reads (engine-sql/facts-backstop.ts): engine-parity/c1-facts-backstop-reads.test.ts.
+  'hasPendingFactsExtraction', 'hasCompletedFactsExtraction',
   // C1 backup maturity read: engine-parity/c1-brain-maturity.test.ts.
   'readBrainMaturity',
   // C1 session state members: engine-parity/c1-session-state.test.ts, session-state.test.ts and session-state-cap.test.ts.

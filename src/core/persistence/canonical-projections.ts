@@ -1,4 +1,3 @@
-import { TAKE_COLLISIONS_SQL } from '../engine-sql/takes.ts';
 import type { BrainEngine } from '../engine.ts';
 import { isQuarantined } from '../quarantine.ts';
 import type { ParsedPage } from '../import-file.ts';
@@ -692,9 +691,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
     .filter(row => row.next !== row.detail);
   // GBRA-161 PR 2: a write that dropped the takes fence was held and left its rows stored; once a fence parses again it
   // is compared with those rows, not with the fenceless body before it.
-  const heldTakeFence = !!prior && projectFences && fenceReads.takes.state === 'parsed' && (await engine.executeRaw(
-    `SELECT 1 FROM derived_generations WHERE source_id=$1 AND kind=$2 AND owner_key=$3 AND state='held' AND held_reason='fence_absent'`,
-    [sourceId, TAKE_FENCE_KIND, fenceOwnerKey(slug)])).length > 0;
+  const heldTakeFence = !!prior && projectFences && fenceReads.takes.state === 'parsed' && await engine.hasFenceAbsentHold(sourceId, TAKE_FENCE_KIND, fenceOwnerKey(slug));
   const priorTakes = heldTakeFence
     ? new Set([...(prior_?.takeRows ?? []), ...(await engine.executeRaw<{ row_num: number }>('SELECT row_num FROM takes WHERE page_id=$1', [prior!.page.id])).map(r => Number(r.row_num))])
     : prior_?.takeRows ?? new Set<number>();
@@ -705,7 +702,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
     : priorTakes;
   const newTakes = JSON.stringify(takes.filter(t => !priorCanonical.has(t.rowNum)).map(t => ({ row_num: t.rowNum, claim: t.claim, kind: t.kind, holder: t.holder })));
   const takeRowsGone = [...priorTakes].filter(n => !takes.some(t => t.rowNum === n));
-  const collisions = async (db: BrainEngine, pageId: number) => (await db.executeRaw<{ row_num: number }>(TAKE_COLLISIONS_SQL, [pageId, newTakes, FENCE_ROWS_MAX])).map(r => Number(r.row_num));
+  const collisions = (db: BrainEngine, pageId: number) => db.matchTakeRows(pageId, JSON.parse(newTakes), FENCE_ROWS_MAX);
   const refuseCollisions = async (db: BrainEngine, pageId: number) => {
     const rows = await collisions(db, pageId);
     if (rows.length) throw takeCollision(rows, sections.takes, slug, sourceId);

@@ -24,12 +24,14 @@
  *    (readSegmentedEmbedPage, readPageIndexingState, readPageEmbeddingBudget) as c1-effect-path.test.ts does, because
  *    the effect pass's embedding effect reads them and journal does not serve them (carry owns them). It is not a
  *    production path, and the links effect reads none of them. The links cases turn facts extraction off on every arm
- *    (facts.extraction_enabled=false), so no facts-backstop job is admitted: its admission reads raw SQL on Rust
- *    (engine-sql/jobs.ts coalesceOnIdempotencyKey), which is not this file's subject. Fixture SQL only creates or opens a source, as harness.ts
+ *    (facts.extraction_enabled=false), so no facts-backstop job is admitted. The admission is served on Rust (jobs.ts:274-277
+ *    falls back to the native tx.admitJob after coalesceOnIdempotencyKey refuses raw SQL), but the harness fails a case that
+ *    caught a refusal; the setting goes when carry 0d10 types the coalesce read. Fixture SQL only creates or opens a source, as harness.ts
  *    does. A Postgres reopen is a new pool on the same database. The member's fail-closed answers use a fake store handle.
  *
- * Named limit (Rust): `gbrain sources remove` (sources-ops.ts removeSource) deletes the row through raw SQL
- * (source-delete.ts deleteSourceRow), which the Rust engine refuses, so on Rust the source stays and the answer stays yes.
+ * Named limit (Rust): `gbrain sources remove` (sources-ops.ts:1000 removeSource) reads the source row through raw SQL
+ * (sources-ops.ts:310 fetchSourceRow) before it reaches source-delete.ts deleteSourceRow; the Rust engine refuses that read,
+ * so on Rust the source stays and the answer stays yes. The pin stays until carry 0d9b (SOURCES-REMOVE) lands.
  */
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';

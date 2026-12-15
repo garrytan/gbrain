@@ -69,7 +69,7 @@ for(const backend of testBackends())test(`clean collision ${backend}: raw and ty
  }
  expect(envelopes[1]).toEqual(envelopes[0]);
 },60000);
-test('canonical take SQL re-export stays identical and pre-transaction read stays raw',async()=>{
+test('canonical take SQL re-export stays identical and pre-transaction read uses matchTakeRows',async()=>{
  const before=await import('../../src/core/persistence/canonical-projections.ts');const shared=await import('../../src/core/engine-sql/takes.ts');expect(before.TAKE_COLLISIONS_SQL).toBe(TAKE_COLLISIONS_SQL);expect(shared.TAKE_COLLISIONS_SQL).toBe(TAKE_COLLISIONS_SQL);
- const source=await Bun.file(new URL('../../src/core/persistence/canonical-projections.ts',import.meta.url)).text();expect(source).toContain('if (prior && projectFences) await refuseCollisions(engine, prior.page.id)');expect(source).toContain('await db.executeRaw<{ row_num: number }>(TAKE_COLLISIONS_SQL');expect(source.indexOf('() => pipelined(tx, [factFields, checkTakes,')).toBeGreaterThan(0);
+ const source=await Bun.file(new URL('../../src/core/persistence/canonical-projections.ts',import.meta.url)).text();expect(source).toContain('if (prior && projectFences) await refuseCollisions(engine, prior.page.id)');expect(source).toContain('db.matchTakeRows(pageId, JSON.parse(newTakes), FENCE_ROWS_MAX)');expect(source).not.toContain('(TAKE_COLLISIONS_SQL, [');expect(source.indexOf('() => pipelined(tx, [factFields, checkTakes,')).toBeGreaterThan(0);
 });

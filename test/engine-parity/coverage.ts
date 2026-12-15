@@ -192,6 +192,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   vectorless_chunks_direct: ['listVectorlessChunkIndexes'],
   member_token_direct: ['readAccessTokenMemberGrant'],
   receipt_client_direct: ['readOAuthClientReceiptGrant'],
+  facts_backstop: ['hasPendingFactsExtraction', 'hasCompletedFactsExtraction'],
   wake_reads_direct: ['listWakeWatches','countPendingWakeForgets'],
   oauth_refresh_direct: ['readOauthRefreshTokenForUpdate','deleteOauthRefreshToken'],
   oauth_authorization_direct: ['oauthClientHoldsAuthorization'],
