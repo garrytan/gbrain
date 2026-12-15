@@ -699,7 +699,6 @@ const list_pages: Operation = {
   cliHints: { name: 'list' },
 };
 
-
 // Ops in EXACTLY the order they appear in the canonical `operations` array
 /**
  * CLI→MCP gap-closure wave — `capture` over MCP (D2A). The documented "just
