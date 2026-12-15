@@ -32,6 +32,7 @@ import type { PreparedMutation } from '../persistence/coordinator.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import { afterCursor, type RepairHandler, type RepairItem, type RepairItemOutcome, type RepairPlan, type RepairScope } from '../repair/core.ts';
+import { effectiveVisibility, withFolderRestricted, type Visibility } from '../search/private-visibility.ts';
 import { generationAdapter, generationKinds } from './adapters/index.ts';
 import { readGenerationsConfig, restoreDaysHint } from './config.ts';
 import { RELEASABLE_HELD_REASONS, type GenerationAdapter, type GenerationKey, type HeldReason, type ProposedItem } from './contract.ts';
@@ -322,11 +323,20 @@ async function applyEntry(ctx: OperationContext, adapter: GenerationAdapter<unkn
   if (approved.refused.length) return { applied: false, outcome: 'refused', reason: approved.refused.join(', ') };
   const key = keyOf(adapter.kind, approved.source_id, approved.owner_key);
   if (approved.mode === 'release-held') {
-    const [row] = await ctx.engine.executeRaw<{ proposal: ProposedItem[] | null; hold_id: string }>(
-      `SELECT proposal, hold_id FROM derived_generations WHERE id=$1 AND state='held'`, [approved.id]);
+    const [row] = await ctx.engine.executeRaw<{ proposal: ProposedItem[] | null; hold_id: string; locator: string | null }>(
+      `SELECT proposal, hold_id, locator FROM derived_generations WHERE id=$1 AND state='held'`, [approved.id]);
     if (!row || row.hold_id !== approved.hold_id || !row.proposal) return changed('the held result changed or was released since the preview');
     if (await managedPersistenceEnabled(ctx.engine)) return releaseManaged(ctx.engine, adapter, key, approved, row.proposal);
-    const outcome = await publishGeneration(ctx.engine, adapter, { key, items: row.proposal, runId: `release:${approved.hold_id}`, release: { holdId: approved.hold_id, reason: approved.reason } });
+    let context: unknown;
+    if (adapter.kind === 'atom') {
+      let requestedVisibility: Visibility | undefined;
+      if (key.ownerKey.startsWith('source_slug:')) {
+        const originPage = await ctx.engine.getPage(key.ownerKey.slice('source_slug:'.length), { sourceId: key.sourceId });
+        if (originPage) requestedVisibility = effectiveVisibility({ kind: 'page', page: await withFolderRestricted(ctx.engine, originPage) });
+      }
+      context = { ...(row.locator ? { locator: row.locator } : {}), ...(requestedVisibility ? { requestedVisibility } : {}) };
+    }
+    const outcome = await publishGeneration(ctx.engine, adapter, { key, items: row.proposal, context, runId: `release:${approved.hold_id}`, release: { holdId: approved.hold_id, reason: approved.reason } });
     if (outcome.state === 'held') return { applied: false, outcome: 'refused', reason: `${approved.owner_key}: still held (${outcome.reason})` };
     return { applied: true, outcome: 'released', detail: { generation: outcome.generation, ...(outcome.state === 'published' ? { retired: outcome.retired.length } : {}) } };
   }
@@ -493,7 +503,7 @@ async function releaseManaged(engine: BrainEngine, adapter: GenerationAdapter<un
   if (!page?.content_hash) return refused(`origin page ${slug} is gone; the held result cannot publish`);
   assertInlineBody(page, 'repair generations release-held');
   const origin = await atoms.readAtomOrigin(engine, session, { kind: 'page', slug, content: page.compiled_truth, contentHash: page.content_hash });
-  const outcome = await atoms.publishManagedAtomGeneration(engine, session, origin, proposal.map(item => ({ slug: item.key, content: item.content, links: [] })),
+  const outcome = await atoms.publishManagedAtomGeneration(engine, session, origin, proposal.map(item => ({ slug: item.key, content: item.content, links: [], requestedVisibility: origin.visibility })),
     { key, content: page.compiled_truth, runId: `release:${approved.hold_id}`, release: { holdId: approved.hold_id, reason: approved.reason } });
   if (outcome.state === 'held') return refused(`still held (${outcome.reason})`);
   const failed = outcome.receipts.filter(receipt => receipt.state !== 'committed');

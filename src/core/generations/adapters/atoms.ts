@@ -133,7 +133,7 @@ function assertAtomTargetWritable(
   if (page.frontmatter.source_path != null) {
     const allowedPaths = [origin.value, transcriptOwnership?.liveLocator ?? null].filter((v): v is string => typeof v === 'string' && v.length > 0);
     const ownedInLive = transcriptOwnership?.liveItemKeys?.has(slug) === true;
-    if (typeof page.frontmatter.source_path !== 'string' || (allowedPaths.length > 0 && !allowedPaths.includes(page.frontmatter.source_path) && !ownedInLive)) {
+    if (typeof page.frontmatter.source_path !== 'string' || (!allowedPaths.includes(page.frontmatter.source_path) && !ownedInLive)) {
       throw opError('page_identity_changed', `atom identity conflict for ${slug}: existing page is bound to a different source; refusing to overwrite it`,
         `Page ${slug} is bound to a different source; nothing was overwritten.`);
     }
@@ -232,6 +232,37 @@ export const atomGenerationAdapter: GenerationAdapter<AtomGenerationContext> = {
     const written = new Set(items.map(item => item.key));
     const links = (context?.links ?? []).filter(link => written.has(link.to_slug));
     if (links.length) await tx.addLinksBatch(links, { auditSite: 'cycle.extract_atoms.provenance' }); // gbrain-allow-direct-insert: atom-provenance edges derived from the extraction itself (no markdown body to reconcile from)
+  },
+  async reconcileKeptItems(tx, key, itemKeys, context, opts) {
+    if (!itemKeys.length) return;
+    const origin = originOf(key, context);
+    const taint = await deriveTrust(tx, origin.field === 'source_slug' && origin.value ? [{ table: 'pages', sourceId: key.sourceId, slug: origin.value }] : [], { channel: 'derive:atoms' });
+    await withWriteTrust(tx, taint.trust, async () => {
+      for (const slug of itemKeys) {
+        const existing = await tx.readPageSnapshot(slug, { sourceId: key.sourceId, includeDeleted: true });
+        if (!existing || existing.page.deleted_at || !isPreservableExistingAtom(existing)) continue;
+        const priorTier = await storedPageTier(tx, key.sourceId, slug);
+        const guardTier = await ownerPrivacyGuardTier(tx, key.sourceId, existing.page, taint.trust, { managed: false });
+        const rawItem = opts?.rawItems?.get(slug);
+        const rawVis = context?.requestedVisibility ?? (rawItem ? extractMarkdownVisibility(rawItem.content) : undefined);
+        const heldLabels = heldAtomPrivacyLabels(rawVis, existing.page.frontmatter, guardTier);
+        await lowerDerivedPageIn(tx, taint, key.sourceId, slug);
+        if (priorTier) {
+          await persistAtomGuardLowering(
+            tx,
+            { operation: 'derived_maintenance', source_id: key.sourceId, slug },
+            {
+              priorTier,
+              priorRevision: existing.revision,
+              priorFrontmatter: existing.page.frontmatter,
+              guardTier,
+              heldLabels,
+              proposer: 'derived_page:derive:atoms',
+            },
+          );
+        }
+      }
+    });
   },
   async completeItems(tx, key, itemKeys, context) {
     const input = await atomGenerationAdapter.readInput(tx, key, context);

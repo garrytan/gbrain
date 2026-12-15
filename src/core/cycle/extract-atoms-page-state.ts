@@ -7,7 +7,7 @@ import { withTrustKeep } from '../persistence/context.ts';
 import { throwIfAborted } from '../abort-check.ts';
 import { pageSnapshotKey } from '../page-snapshot-batch.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
-import { extractorOwnedAtomSql } from '../persistence/atom-preservation.ts';
+import { extractorOwnedAtomSql, hasPendingHeldLabelsSql } from '../persistence/atom-preservation.ts';
 import { bodyBeforeWithdrawals, claimWithdrawalHashes, withdrawnClaimsMatchingHashes } from '../remote-body.ts';
 
 /**
@@ -112,12 +112,13 @@ export async function reusableAtomScan(engine: SqlEngine, sourceId: string, item
   if (!scan?.tombstoned || scan.partial_input_chars !== null || Number(scan.fail_count) >= MAX_DETERMINISTIC_FAILURES
     || !digestMatches || (scan.content_hash === item.contentHash && !scan.withdrawn_since)) return null;
   const atoms = await engine.executeRaw<{ slug: string; source_slug: string; visibility: string | null; date: string | null; source_hash: string | null;
-    managed: boolean; predates_withdrawal: boolean }>(
+    managed: boolean; predates_withdrawal: boolean; has_held_labels: boolean }>(
     `SELECT a.slug, a.frontmatter->>'source_slug' AS source_slug, a.frontmatter->>'visibility' AS visibility,
        a.frontmatter->>'date' AS date, a.frontmatter->>'source_hash' AS source_hash,
        COALESCE(a.frontmatter->>'managed_extraction', '') = 'true' AS managed,
        EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id=$1 AND w.visibility='world' AND w.subject IN ('*', $2)
-         AND w.withdrawn_at > a.updated_at) AS predates_withdrawal
+         AND w.withdrawn_at > a.updated_at) AS predates_withdrawal,
+       ${hasPendingHeldLabelsSql('a')} AS has_held_labels
       FROM pages a
       WHERE a.source_id=$1 AND a.type='atom' AND a.deleted_at IS NULL
         AND (a.frontmatter->>'source_slug' = ANY(ARRAY[$2::text] || ARRAY(${renamedFromSql}))
@@ -125,7 +126,8 @@ export async function reusableAtomScan(engine: SqlEngine, sourceId: string, item
       FOR UPDATE OF a`,
     [sourceId, item.slug, item.identity.pageId]);
   const scanned = scan.content_hash.slice(0, 16), current = item.contentHash.slice(0, 16);
-  const fits = atoms.every(atom => !atom.managed && atom.source_slug === item.slug && (atom.source_hash === scanned || atom.source_hash === current)
+  const fits = atoms.every(atom => !atom.managed && !atom.has_held_labels && atom.source_slug === item.slug
+    && (atom.source_hash === scanned || atom.source_hash === current)
     && sameInstant(atom.date, page.date) && (page.visibility === 'world') === (atom.visibility === 'world') && !atom.predates_withdrawal);
   return fits ? atoms.map(atom => atom.slug) : null;
 }
@@ -155,8 +157,23 @@ export async function reuseUnchangedAtoms(engine: BrainEngine, sourceId: string,
       AND knowledge_revision=$5::uuid AND deleted_at IS NULL FOR UPDATE`, [pageId, sourceId, item.slug, item.contentHash, revision]);
     const slugs = origin ? await reusableAtomScan(tx, sourceId, item, inputSha256, page) : null;
     if (!slugs) return null;
-    if (slugs.length) await tx.executeRaw(`UPDATE pages SET frontmatter = frontmatter || jsonb_build_object('source_hash', $1::text)
-      WHERE source_id=$2 AND type='atom' AND slug = ANY($3::text[]) AND deleted_at IS NULL AND frontmatter->>'source_slug' = $4 AND ${extractorOwnedAtomSql('pages')}`,
+    if (slugs.length) await tx.executeRaw(`WITH prev AS (
+        SELECT id, knowledge_revision::text AS old_rev FROM pages
+         WHERE source_id=$2 AND type='atom' AND slug = ANY($3::text[]) AND deleted_at IS NULL
+           AND frontmatter->>'source_slug' = $4 AND ${extractorOwnedAtomSql('pages')}
+      ), upd AS (
+        UPDATE pages p SET frontmatter = p.frontmatter || jsonb_build_object('source_hash', $1::text)
+          FROM prev WHERE p.id = prev.id
+        RETURNING p.id, prev.old_rev, p.knowledge_revision::text AS new_rev
+      ), sync_proposals AS (
+        UPDATE trust_proposals tp
+           SET after_state = jsonb_set(tp.after_state, '{revision}', to_jsonb(u.new_rev)), updated_at = now()
+          FROM upd u
+         WHERE tp.source_id = $2 AND tp.target_table = 'pages' AND tp.target_id = u.id
+           AND tp.action = 'lower_page' AND tp.status = 'pending'
+           AND tp.after_state->>'revision' = u.old_rev
+      )
+      SELECT count(*)::int FROM upd`,
       [item.contentHash.slice(0, 16), sourceId, slugs, item.slug]);
     await writeAtomPageState(tx, sourceId, item, 'complete', inputSha256);
     return slugs;

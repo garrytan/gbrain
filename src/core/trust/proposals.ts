@@ -23,6 +23,7 @@ import type { GBrainConfig } from '../config.ts';
 import type { Principal } from '../persistence/model.ts';
 import type { OwnerConfirmation } from './confirm.ts';
 import type { TrustTable } from './schema.ts';
+import { TRUST_TIER_RANK, trustRankSql, type TrustTier } from './tier.ts';
 import { TRUST_PROPOSAL_ACTIONS, TRUST_PROPOSAL_STATUSES } from './schema.ts';
 import { noteBelief } from '../belief/ledger.ts';
 
@@ -132,9 +133,32 @@ export async function pendingTrustProposalsFor(engine: BrainEngine, table: Trust
   return rows.map(normalize);
 }
 
-/** Refreshes a pending proposal's after state (a later write folded into the same queue item). */
-export async function updatePendingTrustProposalAfter(tx: BrainEngine, id: number, after: Record<string, unknown>): Promise<void> {
-  await tx.executeRaw(`UPDATE trust_proposals SET after_state = $2::text::jsonb, updated_at = now() WHERE id = $1 AND status = 'pending'`, [id, JSON.stringify(after)]);
+/** Refreshes a pending proposal's after state (and optionally monotonically raises before_state.prior_tier / fills null version_id). */
+export async function updatePendingTrustProposalAfter(
+  tx: BrainEngine,
+  id: number,
+  after: Record<string, unknown>,
+  opts: { raiseBeforePriorTier?: TrustTier; fillVersionId?: number | null } = {},
+): Promise<void> {
+  const raiseTier = opts.raiseBeforePriorTier ?? null;
+  const raiseRank = raiseTier ? TRUST_TIER_RANK[raiseTier] : 0;
+  const fillVer = opts.fillVersionId ?? null;
+  await tx.executeRaw(
+    `UPDATE trust_proposals
+        SET after_state = $2::text::jsonb,
+            before_state = CASE
+              WHEN $3::text IS NOT NULL AND $4::int > ${trustRankSql("(before_state->>'prior_tier')")}
+                THEN jsonb_set(before_state, '{prior_tier}', to_jsonb($3::text))
+              ELSE before_state
+            END || CASE
+              WHEN $5::bigint IS NOT NULL AND (before_state->'version_id' IS NULL OR jsonb_typeof(before_state->'version_id') = 'null')
+                THEN jsonb_build_object('version_id', $5::bigint)
+              ELSE '{}'::jsonb
+            END,
+            updated_at = now()
+      WHERE id = $1 AND status = 'pending'`,
+    [id, JSON.stringify(after), raiseTier, raiseRank, fillVer],
+  );
 }
 
 /** Compare-and-set on status; records the decider and an after state. False when the proposal was not in `from`. */

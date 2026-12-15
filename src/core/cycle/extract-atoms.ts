@@ -1317,6 +1317,7 @@ export async function runPhaseExtractAtoms(
         await atomFiles?.write(unmanagedAtoms.map(atom => atom.slug), [...outcome.retired, ...renamed]);
         if (truncated) await recordPartialDisposition(engine, sourceId, item, maxInputChars);
         else if (item.kind === 'page') await stampAtomsScanHash(item, input.inputSha256);
+        else if (unmanagedAtoms.length === 0) await stampTranscriptTombstone(engine, sourceId, item.filePath, item.contentHash);
         await commitAtomsWatermark(item, input, []);
         }
       } else {
@@ -1566,9 +1567,8 @@ async function resolvePageAtomSlug(
   const directSnap = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
   if (directSnap) {
     const direct = directSnap.page;
-    if (isUserDeletedTombstone(direct)) return slug;
-    if (direct.type !== 'atom' || !isCompatibleAtomBinding(direct.frontmatter, sourcePageSlug)) return slug;
-    if (isExtractorOwnedAtom(slug, direct.frontmatter)) return slug;
+    if (isUserDeletedTombstone(direct)) return direct.type === 'atom' && isExtractorOwnedAtom(slug, direct.frontmatter) ? slug : atomSlug(title, sourcePageSlug, `extracted:${sourcePageSlug}`, undatedDate);
+    if (direct.type !== 'atom' || !isCompatibleAtomBinding(direct.frontmatter, sourcePageSlug) || isExtractorOwnedAtom(slug, direct.frontmatter)) return slug;
     return atomSlug(title, sourcePageSlug, `extracted:${sourcePageSlug}`, undatedDate);
   }
   const legacySlug = atomSlug(title, sourcePageSlug, undefined, undatedDate);
@@ -1576,10 +1576,7 @@ async function resolvePageAtomSlug(
   if (legacySnap) {
     const legacy = legacySnap.page;
     if (isUserDeletedTombstone(legacy)) {
-      if (legacy.type === 'atom' && (legacy.frontmatter.source_slug === sourcePageSlug
-        || (legacy.frontmatter.source_slug == null && legacy.frontmatter.source_path == null && isExtractorOwnedAtom(legacySlug, legacy.frontmatter)))) {
-        return legacySlug;
-      }
+      if (legacy.type === 'atom' && isExtractorOwnedAtom(legacySlug, legacy.frontmatter) && (legacy.frontmatter.source_slug === sourcePageSlug || (legacy.frontmatter.source_slug == null && legacy.frontmatter.source_path == null))) return legacySlug;
     } else if (
       legacy.type === 'atom'
       && (legacy.deleted_at ? legacy.frontmatter.source_slug === sourcePageSlug : isCompatibleAtomBinding(legacy.frontmatter, sourcePageSlug))

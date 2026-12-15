@@ -321,7 +321,7 @@ export async function recordAgentPageLowering(tx: BrainEngine, row: Pick<WriteRe
     const [pending] = await tx.executeRaw<{ id: number }>(`SELECT id FROM trust_proposals WHERE status = 'pending' AND action = 'lower_page'
       AND target_table = 'pages' AND target_id = $1 LIMIT 1`, [pageId]);
     if (pending) {
-      await updatePendingTrustProposalAfter(tx, Number(pending.id), after);
+      await updatePendingTrustProposalAfter(tx, Number(pending.id), after, { raiseBeforePriorTier: prior.tier });
       return { proposal_ref: `tp${pending.id}` };
     }
     // GST-2518: held labels reach the owner even when the write did not lower the page.
@@ -331,13 +331,19 @@ export async function recordAgentPageLowering(tx: BrainEngine, row: Pick<WriteRe
     await propagateTierLowering(tx, [{ table: 'pages', id: pageId }]);
   }
   // GST-2518: a held write that changed nothing has no edit to revert.
+  const versionTier = prior.pageTier ?? prior.tier;
   const [version] = snapshot.revision === prior.revision ? [] : await tx.executeRaw<{ id: number }>(
-    'SELECT id FROM page_versions WHERE page_id = $1 AND trust_tier = $2 ORDER BY id DESC LIMIT 1', [pageId, prior.tier]);
+    'SELECT id FROM page_versions WHERE page_id = $1 AND trust_tier = $2 ORDER BY id DESC LIMIT 1', [pageId, versionTier]);
   const proposal = await insertTrustProposal(tx, {
     action: 'lower_page', sourceId: row.source_id, target: { table: 'pages', id: pageId }, proposer: proposer ?? (derived ? `derived_page:${row.operation}` : `agent_page_edit:${row.operation}`),
-    before: { slug: row.slug, prior_tier: prior.tier, page_tier: prior.pageTier ?? prior.tier, prior_revision: prior.revision, version_id: version ? Number(version.id) : null }, after,
+    before: { slug: row.slug, prior_tier: prior.tier, page_tier: versionTier, prior_revision: prior.revision, version_id: version ? Number(version.id) : null }, after,
   });
-  if (!proposal.created) await updatePendingTrustProposalAfter(tx, proposal.id, after);
+  if (!proposal.created) {
+    await updatePendingTrustProposalAfter(tx, proposal.id, after, {
+      raiseBeforePriorTier: prior.tier,
+      fillVersionId: version ? Number(version.id) : null,
+    });
+  }
   return { proposal_ref: `tp${proposal.id}` };
 }
 

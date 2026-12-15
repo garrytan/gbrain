@@ -225,13 +225,13 @@ export async function resolveTranscriptAtomSlug(engine: BrainEngine, sourceId: s
     sourcePath === item.filePath || (sourcePath !== null && matchesTranscriptGeneration(
       engine, sourceId, legacy, sourcePath, { sourceId, kind: ATOM_KIND, ownerKey: atomOwnerKey({ kind: 'transcript', transcriptKey: item.transcriptKey ?? item.filePath }) }));
   if (isUserDeletedTombstone({ deleted_at: held.deleted_at, frontmatter: fm })) {
-    if (held.type === 'atom' && fm.source_slug == null && (await sameTranscript() || (!sourcePath && isExtractorOwnedAtom(legacy, fm)))) {
+    if (held.type === 'atom' && fm.source_slug == null && isExtractorOwnedAtom(legacy, fm) && (await sameTranscript() || !sourcePath)) {
       return legacy;
     }
     return disambiguated;
   }
   if (held.type !== 'atom' || fm.source_slug != null || !isExtractorOwnedAtom(legacy, fm)) return disambiguated;
-  return !sourcePath || await sameTranscript() ? legacy : disambiguated;
+  return (!sourcePath && !held.deleted_at) || await sameTranscript() ? legacy : disambiguated;
 }
 
 /**

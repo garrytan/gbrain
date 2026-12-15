@@ -64,6 +64,9 @@ export interface GenerationAdapter<C = unknown> {
   /** Writes new and changed items inside the activation transaction. */
   publishItems(tx: BrainEngine, key: GenerationKey, items: readonly ProposedItem[], context: C | undefined,
     opts?: { liveLocator?: string | null; liveItemKeys?: ReadonlySet<string>; rawItems?: ReadonlyMap<string, ProposedItem> }): Promise<void>;
+  /** Reconciles trust/guard state for unchanged, kept, or adopted items that were not rewritten by `publishItems`. */
+  reconcileKeptItems?(tx: BrainEngine, key: GenerationKey, itemKeys: readonly string[], context: C | undefined,
+    opts?: { liveLocator?: string | null; liveItemKeys?: ReadonlySet<string>; rawItems?: ReadonlyMap<string, ProposedItem> }): Promise<void>;
   /** Marks the generation's items complete (an atom's `source_hash` flip); skipped for a partial generation. */
   completeItems?(tx: BrainEngine, key: GenerationKey, itemKeys: readonly string[], context: C | undefined): Promise<void>;
   /** Versions, soft-deletes and stamps items the new generation no longer has. */

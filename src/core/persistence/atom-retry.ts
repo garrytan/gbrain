@@ -112,7 +112,7 @@ export async function retryManagedAtomBatch(engine: BrainEngine, sourceId: strin
           if (typeof p.content !== 'string') throw opError('storage_error', 'The retained atom publication content is unavailable.',
             `The receipt of atom page ${row.slug} (request ${row.request_id}) no longer holds its content (the retained payload expired), so the retry cannot republish it; nothing was published. Read the batch's receipt, then run a fresh atom drain for source ${sourceId}.`,
             { fix: receiptFix(requestId) });
-          atoms.push({ slug: row.slug, content: p.content, links: p.links ?? [], expectedTarget: { pageId, revision } });
+          atoms.push({ slug: row.slug, content: p.content, links: p.links ?? [], expectedTarget: { pageId, revision }, ...(typeof p.requested_visibility === 'string' ? { requestedVisibility: p.requested_visibility } : {}) });
         }
         const retirements: ManagedAtomRetirement[] = [];
         for (const row of deleted) {
@@ -129,7 +129,10 @@ export async function retryManagedAtomBatch(engine: BrainEngine, sourceId: strin
           retirements.push({ slug: row.slug, pageId: row.page_id, revision });
         }
         check();
-        receipts = await publishManagedAtoms(engine, session, current, atoms, undefined, retirements);
+        const generationKey = retry.rows
+          .map(r => (r.intent as AtomIntent | undefined)?.generationKey ?? (r.intent as AtomIntent | undefined)?.retainedGenerationKey)
+          .find(k => Boolean(k && typeof k.ownerKey === 'string'));
+        receipts = await publishManagedAtoms(engine, session, current, atoms, undefined, retirements, undefined, undefined, generationKey ? { generationKey } : undefined);
         check();
         return { status: 'completed', model_rerun: false, write_requests: receipts };
       }

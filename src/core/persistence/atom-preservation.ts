@@ -1,12 +1,16 @@
 import { dataFrontmatter } from '../data-frontmatter.ts';
 import type { BrainEngine } from '../engine.ts';
+import { opError } from '../ops/contract.ts';
+import { readFix } from '../ops/op-fix.ts';
 import { asciiLower, edgeTrimSql } from '../edge-whitespace.ts';
 import { frontmatterBodyOffset, parseMarkdownHead } from '../markdown.ts';
 import { hasReaders, NOBODY, normalizeReaders } from '../access/principals.ts';
 import { PRIVACY_ALIASES, privacyAliasSql, type Visibility } from '../search/private-visibility.ts';
 import { frontmatterTrustCaps } from '../trust/channel.ts';
-import { holdPrivacyLabels, labelGuardTier, recordAgentPageLowering, type HeldPrivacyLabels } from '../trust/page-write.ts';
+import { holdPrivacyLabels, labelGuardTier, recordAgentPageLowering, storedPageTier, type HeldPrivacyLabels } from '../trust/page-write.ts';
+import { deriveTrust, lowerToDerivedTier, recordTaintEdges } from '../trust/taint.ts';
 import { OWNER_TIER_FLOOR, compareTrust, isTrustTier, maxTrust, minTrust, storedTrustTier, type TrustTier, type WriteTrust } from '../trust/tier.ts';
+import { withWriteTrust } from './context.ts';
 import { DERIVED_RETIRED_BY } from './derived-retirement-hold.ts';
 import type { WriteRequest } from './model.ts';
 import type { GenerationKey } from '../generations/contract.ts';
@@ -66,7 +70,7 @@ function hasPrivateAliasValue(fm: Record<string, unknown>): boolean {
 }
 
 function hasPinnedQuestion(fm: Record<string, unknown>): boolean {
-  return fm.pinned_question != null;
+  return hasOwn(fm, 'pinned_question');
 }
 
 function hasDerivedFrom(fm: Record<string, unknown>): boolean {
@@ -159,7 +163,7 @@ function curatedMarkersAbsentSql(alias: string): string {
     .map(key => `NULLIF(${edgeTrimSql(`COALESCE(${alias}.frontmatter->>'${key}', '')`)}, '') IS NULL`)
     .join(' AND ');
   return `NOT (${alias}.frontmatter ? 'readable_by')
-    AND (${alias}.frontmatter->'pinned_question' IS NULL OR jsonb_typeof(${alias}.frontmatter->'pinned_question') = 'null')
+    AND NOT (${alias}.frontmatter ? 'pinned_question')
     AND NOT (${alias}.frontmatter ? 'derived_from')
     AND ${editorialAbsent}
     AND NOT ${privacyAliasSql(alias)}`;
@@ -188,10 +192,36 @@ export function isPreservableExistingAtom(
   return isExtractorOwnedAtom(snapshot.page.slug, snapshot.page.frontmatter);
 }
 
+/** SQL predicate matching pages with a pending `lower_page` trust proposal carrying held labels. */
+export function hasPendingHeldLabelsSql(alias: string): string {
+  return `EXISTS (SELECT 1 FROM trust_proposals tp
+    WHERE tp.source_id = ${alias}.source_id
+      AND tp.target_table = 'pages'
+      AND tp.target_id = ${alias}.id
+      AND tp.action = 'lower_page'
+      AND tp.status = 'pending'
+      AND tp.after_state ? 'labels')`;
+}
+
 /** Reads the raw `visibility` field from serialized atom markdown frontmatter, or undefined when absent/non-string. */
 export function extractMarkdownVisibility(content: string): string | undefined {
   const raw = parseMarkdownHead(content).frontmatter.visibility;
   return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : undefined;
+}
+
+/** Returns the requested non-private visibility when preservation tightened an incoming atom to private. */
+export function resolveHeldRequestedVisibility(
+  explicitRequested: string | undefined,
+  rawContent: string,
+  preparedContent: string,
+): string | undefined {
+  if (explicitRequested) return explicitRequested;
+  const rawVis = extractMarkdownVisibility(rawContent);
+  const preparedVis = extractMarkdownVisibility(preparedContent);
+  if (rawVis && asciiLower(rawVis) !== 'private' && preparedVis && asciiLower(preparedVis) === 'private') {
+    return rawVis;
+  }
+  return undefined;
 }
 
 /**
@@ -212,30 +242,23 @@ export async function ownerPrivacyGuardTier(
 ): Promise<TrustTier | null> {
   if (!page) return null;
   const fm = asRecord(page.frontmatter);
-  if (!isEffectivelyPrivateAtomFrontmatter(fm) || hasExplicitAtomPrivacyRestriction(fm)) return null;
+  const effectivelyPrivate = isEffectivelyPrivateAtomFrontmatter(fm);
+  if (!effectivelyPrivate && !hasExplicitAtomPrivacyRestriction(fm)) return null;
   const rawStored = await engine.readStoredPageTier(sourceId, page.slug);
   if (!rawStored) return null;
   const stored = storedTrustTier(rawStored);
-  if (!opts.managed && stored === 'unknown' && writeTrust.tier === 'unknown' && hasExtractorAtomMarker(fm)) {
+  if (!opts.managed && stored === 'unknown' && writeTrust.tier === 'unknown' && hasExtractorAtomMarker(fm) && !hasExplicitAtomPrivacyRestriction(fm)) {
     const guard = await engine.readLabelGuardTiers(Number(page.id));
     const tiers = [guard.owner_set, ...guard.priors].filter(isTrustTier);
     const highest = tiers.length ? maxTrust(tiers[0]!, ...tiers.slice(1)) : null;
     return highest && compareTrust(writeTrust.tier, highest) < 0 ? highest : null;
   }
-  const vis = normalizedVisibility(fm);
-  const pageForGuard = vis === 'private' ? page : { ...page, frontmatter: { ...fm, visibility: 'private' } };
+  const pageForGuard = fm.visibility === 'private'
+    ? page
+    : effectivelyPrivate
+      ? { ...page, frontmatter: { ...fm, visibility: 'private' } }
+      : page;
   return labelGuardTier(engine, writeTrust, pageForGuard, stored);
-}
-
-/** Convenience predicate over `ownerPrivacyGuardTier`. */
-export async function isOwnerPrivacyGuardedAtom(
-  engine: BrainEngine,
-  sourceId: string,
-  page: { id: number; slug: string; frontmatter?: Record<string, unknown> | null } | null | undefined,
-  writeTrust: WriteTrust = DERIVED_ATOM_TRUST,
-  opts: { managed?: boolean } = {},
-): Promise<boolean> {
-  return (await ownerPrivacyGuardTier(engine, sourceId, page, writeTrust, opts)) !== null;
 }
 
 /**
@@ -254,7 +277,7 @@ export function heldAtomPrivacyLabels(
   if (!reqVis || reqVis === 'private') return null;
   const stored = asRecord(existingFrontmatter);
   if (!isEffectivelyPrivateAtomFrontmatter(stored)) return null;
-  const storedNormalized = normalizedVisibility(stored) === 'private' ? stored : { ...stored, visibility: 'private' };
+  const storedNormalized = stored.visibility === 'private' ? stored : { ...stored, visibility: 'private' };
   return holdPrivacyLabels({ ...storedNormalized, visibility: reqVis }, storedNormalized, { tier: guardTier, owner: null });
 }
 
@@ -306,7 +329,17 @@ export async function persistAtomGuardLowering(
   const implicitAfter = afterTier === 'unknown' ? minTrust(OWNER_TIER_FLOOR, ...frontmatterTrustCaps(afterFm)) : afterTier;
   const implicitGuardDropped = guardTier !== null && compareTrust(implicitAfter, implicitBefore) < 0;
   const labelsNeedRecord = heldLabels !== null && !alreadyHeldLabels;
-  if (!tierDropped && !implicitGuardDropped && !labelsNeedRecord) return null;
+  if (!tierDropped && !implicitGuardDropped && !labelsNeedRecord) {
+    if (heldLabels !== null || alreadyHeldLabels) return null;
+    // Fold/withdraw stale after_state.labels on a pending lower_page proposal when the write no longer widens visibility.
+    return recordAgentPageLowering(
+      tx,
+      row,
+      { tier: afterTier, revision: priorRevision, pageTier: priorTier },
+      proposer,
+      null,
+    );
+  }
   const effectivePrior = guardTier ? maxTrust(priorTier, guardTier) : priorTier;
   return recordAgentPageLowering(
     tx,
@@ -362,7 +395,7 @@ export function preserveAtomFrontmatter(
     }
   }
 
-  if (hasPinnedQuestion(prev) && !hasPinnedQuestion(incoming)) {
+  if (hasPinnedQuestion(prev) && (!hasPinnedQuestion(incoming) || (prev.pinned_question != null && incoming.pinned_question == null))) {
     incoming.pinned_question = structuredClone(prev.pinned_question);
     changed = true;
   }
@@ -469,17 +502,82 @@ export async function matchesManagedAtomOrigin(
   origin: { kind: 'page' | 'transcript'; locator: string },
   generationKey?: GenerationKey,
   activationId?: string | null,
+  preloaded?: TranscriptGenerationOwnership,
 ): Promise<boolean> {
-  if (origin.kind === 'page') return frontmatter.source_slug === origin.locator && frontmatter.source_path == null;
+  if (origin.kind === 'page') {
+    return frontmatter.source_path == null
+      && (frontmatter.source_slug === origin.locator || frontmatter.source_slug == null);
+  }
   if (frontmatter.source_slug != null) return false;
-  if (frontmatter.source_path === origin.locator) return true;
-  if (typeof frontmatter.source_path !== 'string' || !generationKey) return false;
+  if (frontmatter.source_path == null || frontmatter.source_path === origin.locator) return true;
+  if (typeof frontmatter.source_path !== 'string') return false;
+  if (preloaded) return preloaded.locators.includes(frontmatter.source_path) || preloaded.itemKeys.has(slug);
+  if (!generationKey) return false;
   return matchesTranscriptGeneration(db, sourceId, slug, frontmatter.source_path, generationKey, activationId);
 }
 
+/** Asserts an existing managed atom target belongs to atom extraction and this origin; throws `page_identity_changed` otherwise. */
+export async function assertManagedAtomOwned(
+  db: BrainEngine,
+  sourceId: string,
+  slug: string,
+  snapshot: { page: { type: string; deleted_at?: Date | string | null; frontmatter: Record<string, unknown> } } | null | undefined,
+  origin: { kind: 'page' | 'transcript'; locator: string },
+  generationKey?: GenerationKey,
+  activationId?: string | null,
+  preloaded?: TranscriptGenerationOwnership,
+): Promise<void> {
+  if (!snapshot) return;
+  if (!isUserDeletedTombstone(snapshot.page) && snapshot.page.type === 'atom' &&
+    isExtractorOwnedAtom(slug, snapshot.page.frontmatter) &&
+    await matchesManagedAtomOrigin(db, sourceId, slug, snapshot.page.frontmatter, origin, generationKey, activationId, preloaded)) return;
+  throw opError('page_identity_changed', 'The atom target is not owned by atom extraction, belongs to another origin, or was removed.',
+    `Atom slug ${slug} in source ${sourceId} is held by a page this extraction does not own (another origin, a non-atom page, a non-extractor atom or a deleted page); nothing was written. Read that page; whether to move or remove it is the user's decision.`,
+    { fix: readFix(`Reads ${slug} in source ${sourceId} to inspect its current revision and content, read-only.`, { argv: ['gbrain', 'get', '--source', sourceId, '--', slug] }) });
+}
+
+/** Reconciles trust/guard state and stale held labels for managed atoms that were kept/unchanged in a batch. */
+export async function reconcileKeptManagedAtoms(
+  tx: BrainEngine,
+  row: Pick<WriteRequest, 'id' | 'source_id'>,
+  origin: { kind: 'page' | 'transcript'; pageId: number | null },
+  atoms: ReadonlyArray<{ slug: string; requestedVisibility?: string }>,
+): Promise<void> {
+  if (!atoms.length) return;
+  const derivation = await deriveTrust(
+    tx,
+    origin.kind === 'page' && origin.pageId !== null ? [{ table: 'pages', id: origin.pageId }] : [],
+    { channel: 'derive:atoms', requestId: row.id },
+  );
+  await withWriteTrust(tx, derivation.trust, async () => {
+    for (const atom of atoms) {
+      const existing = await tx.readPageSnapshot(atom.slug, { sourceId: row.source_id, includeDeleted: true });
+      if (!existing || existing.page.deleted_at || !isPreservableExistingAtom(existing)) continue;
+      const priorTier = await storedPageTier(tx, row.source_id, atom.slug);
+      if (!priorTier) continue;
+      const guardTier = await ownerPrivacyGuardTier(tx, row.source_id, existing.page, derivation.trust, { managed: true });
+      const heldLabels = heldAtomPrivacyLabels(atom.requestedVisibility, existing.page.frontmatter, guardTier);
+      const loweredIds = await lowerToDerivedTier(tx, 'pages', [Number(existing.page.id)], derivation.trust);
+      await recordTaintEdges(tx, { table: 'pages', id: Number(existing.page.id), sourceId: row.source_id }, derivation.inputs);
+      await persistAtomGuardLowering(
+        tx,
+        { operation: 'put_page', source_id: row.source_id, slug: atom.slug },
+        {
+          priorTier,
+          priorRevision: existing.revision,
+          priorFrontmatter: existing.page.frontmatter,
+          guardTier,
+          heldLabels,
+          loweredIds,
+        },
+      );
+    }
+  });
+}
+
 /**
- * Opus F2: returns true when `slug` holds a same-origin user-deleted tombstone so the per-atom
- * extraction loop skips only that deleted atom instead of aborting sibling atoms from the same source.
+ * Opus F2: returns true when `slug` holds a same-origin extractor-owned user-deleted tombstone
+ * so the per-atom extraction loop skips only that deleted atom instead of aborting sibling atoms.
  */
 export async function shouldSkipUserDeletedAtom(
   engine: BrainEngine,
@@ -489,6 +587,7 @@ export async function shouldSkipUserDeletedAtom(
 ): Promise<boolean> {
   const existingSnap = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
   if (!existingSnap || !isUserDeletedTombstone(existingSnap.page) || existingSnap.page.type !== 'atom') return false;
+  if (!isExtractorOwnedAtom(slug, existingSnap.page.frontmatter)) return false;
   const fm = existingSnap.page.frontmatter;
   if (origin.kind === 'page') {
     return fm.source_slug === origin.slug || (fm.source_slug == null && fm.source_path == null);

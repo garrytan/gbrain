@@ -287,7 +287,10 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
     const outcome = await maintenanceTransaction(engine, async tx => {
       await lockGeneration(tx, adapter as GenerationAdapter<unknown>, key, itemKeys);
       const replay = await readLiveReplay(tx, initialOpId);
-      if (replay) return replay;
+      if (replay) {
+        if (itemKeys.length) await adapter.reconcileKeptItems?.(tx, key, itemKeys, request.context, { rawItems });
+        return replay;
+      }
       const live = await readLiveGeneration(tx, key);
       const liveItemKeys = live ? new Set(live.items.keys()) : undefined;
       const staleExpected = request.expectedGeneration !== undefined && (live?.generation ?? 0) !== request.expectedGeneration;
@@ -311,7 +314,10 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
       activeOpId = effectiveOpId;
       if (effectiveOpId !== initialOpId) {
         const preparedReplay = await readLiveReplay(tx, effectiveOpId);
-        if (preparedReplay) return preparedReplay;
+        if (preparedReplay) {
+          if (itemKeys.length) await adapter.reconcileKeptItems?.(tx, key, itemKeys, request.context, { liveLocator: live?.locator ?? null, liveItemKeys, rawItems });
+          return preparedReplay;
+        }
       }
       if (staleExpected) {
         throw generationFenced('stale_generation', key, `the live generation is ${live?.generation ?? 0}, the producer planned against ${request.expectedGeneration}`);
@@ -324,12 +330,15 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
       if (request.input && input?.pin !== request.input.pin) throw generationFenced('pin_moved', key, 'its input changed after the producer read it');
       if (plan.kind === 'held') return recordHeld(tx, key, config, effectiveRequest, effectiveSetHash, plan.reason, plan.context);
       if (plan.kind === 'unchanged') {
+        if (itemKeys.length) await adapter.reconcileKeptItems?.(tx, key, itemKeys, request.context, { liveLocator: live?.locator ?? null, liveItemKeys, rawItems });
         if (!request.partial) await adapter.completeItems?.(tx, key, itemKeys, request.context);
         return { state: 'unchanged', generation: live?.generation ?? null, retired: [], protected: plan.protectedKeys } satisfies PublishOutcome;
       }
       if (plan.puts.length) await adapter.publishItems(tx, key, plan.puts, request.context, { liveLocator: live?.locator ?? null, liveItemKeys, rawItems });
+      const keptAndAdopted = [...plan.kept, ...plan.adopted];
+      if (keptAndAdopted.length) await adapter.reconcileKeptItems?.(tx, key, keptAndAdopted, request.context, { liveLocator: live?.locator ?? null, liveItemKeys, rawItems });
       await faultPoint('generation:published', { sourceId: key.sourceId, operation: key.kind });
-      const current = [...plan.puts.map(item => [item.key, item.identityHash] as const), ...[...plan.kept, ...plan.adopted].map(itemKey => [itemKey, rows.get(itemKey)!.identityHash] as const)];
+      const current = [...plan.puts.map(item => [item.key, item.identityHash] as const), ...keptAndAdopted.map(itemKey => [itemKey, rows.get(itemKey)!.identityHash] as const)];
       if (!request.partial) await adapter.completeItems?.(tx, key, current.map(([itemKey]) => itemKey), request.context);
       await assertItemsLive(tx, adapter as GenerationAdapter<unknown>, key, new Map(current), request.context);
       await adapter.retireItems(tx, key, plan.retires, request.approved?.retiredBy ?? adapter.retiredBy);
