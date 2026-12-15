@@ -3868,7 +3868,7 @@
           "responseModel?: string | undefined",
           "stopReason: \"other\" | \"length\" | \"end\" | \"tool_calls\" | \"refusal\" | \"content_filter\"",
           "text: string",
-          "usage: { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_creation_tokens: number; reasoning_tokens?: number; }"
+          "usage: { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_creation_tokens: number; reasoning_tokens?: number; unknown_usage?: boolean; cache_write_5m_tokens?: number; cache_write_1h_tokens?: number; cache_write_ttl?: \"1h\" | \"5m\"; }"
         ],
         "name": "ChatResult"
       },
@@ -4091,7 +4091,7 @@
           "messages: ChatMessage[]",
           "stopReason: ToolLoopStopReason",
           "totalTurns: number",
-          "totalUsage: { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_creation_tokens: number; reasoning_tokens?: number; }"
+          "totalUsage: { input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_creation_tokens: number; reasoning_tokens?: number; unknown_usage?: boolean; cache_write_5m_tokens?: number; cache_write_1h_tokens?: number; cache_write_ttl?: \"1h\" | \"5m\"; }"
         ],
         "name": "ToolLoopResult"
       },
