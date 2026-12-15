@@ -32,18 +32,29 @@ import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
  */
 export const SUPERSEDE_EDGE_PROBE_SQL = `SELECT 1 AS one FROM links WHERE link_type = 'supersedes' LIMIT 1`;
 
-const POLICY_ALIASES = { p: 'p', pf: 'pf', pt: 'pt', origin: 'origin' } as const;
-const SOURCE_COLUMNS = { p: 'p.source_id', pf: 'pf.source_id', pt: 'pt.source_id', origin: 'origin.source_id' } as const;
+const POLICY_ALIASES = { p: 'p', pages: 'pages', pf: 'pf', pt: 'pt', origin: 'origin' } as const;
+const SOURCE_COLUMNS = { p: 'p.source_id', pages: 'pages.source_id', pf: 'pf.source_id', pt: 'pt.source_id', origin: 'origin.source_id' } as const;
 
 /** `pageReadFilter(alias, scope, params, live)` as a fragment: the source clause is bound, the rest is master's text. */
 export function readFilter(alias: keyof typeof POLICY_ALIASES, scope: PageReadScope | undefined, live: boolean): SqlFragment {
-  const rest = pageReadFilter(POLICY_ALIASES[alias], scope ? { ...scope, sourceId: undefined, sourceIds: undefined } : undefined, [], live);
+  const rest = pageReadFilter(
+    POLICY_ALIASES[alias],
+    scope ? { ...scope, sourceId: undefined, sourceIds: undefined, beforeDate: undefined, beforeDateInclusive: undefined } : undefined,
+    [],
+    live,
+  );
+  const parts: SqlFragment[] = [];
   const column = trustedSql(SOURCE_COLUMNS[alias]);
-  const source = scope?.sourceIds?.length
-    ? sqlFragment`${column} = ANY(${scope.sourceIds}::text[])`
-    : scope?.sourceId ? sqlFragment`${column} = ${scope.sourceId}` : null;
-  if (!source) return sqlFragment`${trustedSql(rest)}`;
-  return rest === 'TRUE' ? source : sqlFragment`${source} AND ${trustedSql(rest)}`;
+  if (scope?.sourceIds?.length) parts.push(sqlFragment`${column} = ANY(${scope.sourceIds}::text[])`);
+  else if (scope?.sourceId) parts.push(sqlFragment`${column} = ${scope.sourceId}`);
+  if (scope?.beforeDate) {
+    const a = trustedSql(POLICY_ALIASES[alias]);
+    const op = trustedSql(scope.beforeDateInclusive ? '<=' : '<');
+    parts.push(sqlFragment`COALESCE(${a}.effective_date, ${a}.updated_at, ${a}.created_at) ${op} ${scope.beforeDate}::text::timestamptz`);
+  }
+  if (rest !== 'TRUE') parts.push(sqlFragment`${trustedSql(rest)}`);
+  if (parts.length === 0) return sqlFragment`TRUE`;
+  return parts.reduce((acc, part) => sqlFragment`${acc} AND ${part}`);
 }
 
 /** Render `fragment` and run it on the unscoped raw path. */
@@ -122,8 +133,9 @@ export async function pageCollapseFacts(exec: LegacyUnscopedRead, ids: number[],
 }
 
 /** Up to two live slugs in `sourceId` that are `word` or end in `/word` (LIKE-escaped). */
-export async function slugsEndingIn(exec: LegacyUnscopedRead, sourceId: string, word: string): Promise<string[]> {
-  const found = await rows<{ slug: string }>(exec, sqlFragment`SELECT slug FROM pages WHERE source_id = ${sourceId} AND deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'pages'))} AND (slug = ${word} OR slug LIKE ${`%/${word.replace(/[%_\\]/g, '\\$&')}`}) LIMIT 2`);
+export async function slugsEndingIn(exec: LegacyUnscopedRead, sourceId: string, word: string, policy?: PageReadPolicy): Promise<string[]> {
+  const visible = policy ? readFilter('pages', { ...policy, sourceId }, true) : trustedSql(rederiveHiddenSql('pages', 'pages'));
+  const found = await rows<{ slug: string }>(exec, sqlFragment`SELECT slug FROM pages WHERE source_id = ${sourceId} AND deleted_at IS NULL AND ${visible} AND (slug = ${word} OR slug LIKE ${`%/${word.replace(/[%_\\]/g, '\\$&')}`}) LIMIT 2`);
   return found.map(r => r.slug);
 }
 
@@ -141,12 +153,14 @@ export async function livePageIdsAt(exec: LegacyUnscopedRead, refs: Array<{ slug
   return found.map(r => Number(r.id));
 }
 
-/** The pages among `fromIds` with a ranking link to a page in `toIds`. */
-export async function pagesLinkingTo(exec: LegacyUnscopedRead, fromIds: number[], toIds: number[]): Promise<number[]> {
+/** The pages among `fromIds` with a ranking link to a page in `toIds`. Under a policy, both endpoints and the link's origin page must satisfy it. */
+export async function pagesLinkingTo(exec: LegacyUnscopedRead, fromIds: number[], toIds: number[], policy?: PageReadPolicy): Promise<number[]> {
+  const visible = (alias: keyof typeof POLICY_ALIASES) => policy
+    ? readFilter(alias, policy, true) : trustedSql(rederiveHiddenSql('pages', POLICY_ALIASES[alias]));
   const found = await rows<{ id: number }>(exec, sqlFragment`SELECT DISTINCT l.from_page_id AS id FROM links l
-       JOIN pages pf ON pf.id = l.from_page_id AND ${trustedSql(rederiveHiddenSql('pages', 'pf'))}
-       JOIN pages pt ON pt.id = l.to_page_id AND ${trustedSql(rederiveHiddenSql('pages', 'pt'))}
-       WHERE (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages o WHERE o.id=l.origin_page_id AND ${trustedSql(rederiveHiddenSql('pages', 'o'))}))
+       JOIN pages pf ON pf.id = l.from_page_id AND ${visible('pf')}
+       JOIN pages pt ON pt.id = l.to_page_id AND ${visible('pt')}
+       WHERE (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages origin WHERE origin.id = l.origin_page_id AND ${visible('origin')}))
          AND l.from_page_id = ANY(${fromIds}::int[]) AND l.to_page_id = ANY(${toIds}::int[]) AND ${trustedSql(rankingLinkSql('l'))}`);
   return found.map(r => Number(r.id));
 }

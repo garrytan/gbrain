@@ -1209,13 +1209,8 @@ src/core/mentions/policy.ts#readPolicyKeys	catch_empty	1
 src/core/mentions/referrers.ts#readRecordMetadata	capability_refusal_swallowed	1
 src/core/mentions/referrers.ts#readRecordMetadata	promise_catch_empty	1
 src/core/mentions/referrers.ts#targetPages	catch_empty	1
-src/core/mentions/siblings.ts#factEntitySlugs	capability_refusal_swallowed	1
-src/core/mentions/siblings.ts#factEntitySlugs	promise_catch_empty	1
-src/core/mentions/siblings.ts#readIdentitySiblings	capability_refusal_swallowed	1
 src/core/mentions/siblings.ts#siblingCanonical	capability_refusal_swallowed	1
 src/core/mentions/siblings.ts#siblingCanonical	catch_empty	1
-src/core/mentions/siblings.ts#unclaimedBasename	capability_refusal_swallowed	1
-src/core/mentions/siblings.ts#unclaimedBasename	promise_catch_empty	1
 src/core/migrate.ts#getIdleBlockers	catch_empty	1
 src/core/migrate.ts#runMigrationSQL<anon@1>	catch_empty	1
 src/core/migrate.ts#tryRunPendingMigrations	catch_empty	1
@@ -1328,7 +1323,6 @@ src/core/ops/pages.ts#get_page.handler	catch_empty	1
 src/core/ops/pages.ts#get_page.handler	promise_catch_empty	1	audit pages-13: readHeldPages fails open (file_held silently omitted); the other get_page catches are not named
 src/core/ops/persistence.ts#handler	promise_catch_empty	1
 src/core/ops/request-tools.ts#request_tools.handler	capability_refusal_swallowed	1
-src/core/ops/search-type-filter.ts#reconcileTypeFilter	capability_refusal_swallowed	1
 src/core/ops/search.ts#emitFanoutNotices	promise_catch_empty	1
 src/core/ops/search.ts#evidenceOutput<anon@1>	promise_catch_empty	1	audit contract-10: the pageTrust lookup failure is dropped
 src/core/ops/search.ts#hasUnsealedPagesInScope	catch_empty	1
@@ -1792,7 +1786,6 @@ src/core/search/query-intent.ts#loadEngineIntentPatterns	catch_empty	1
 src/core/search/remote-page-cap.ts#remotePageCap	promise_catch_empty	1
 src/core/search/saved-facts-match.ts#headStems	capability_refusal_swallowed	1
 src/core/search/saved-facts-match.ts#headStems	promise_catch_empty	1
-src/core/search/saved-facts-match.ts#matchingSavedFacts	capability_refusal_swallowed	1
 src/core/search/telemetry.ts#TelemetryWriter.flush<anon@1>	capability_refusal_swallowed	1
 src/core/search/telemetry.ts#TelemetryWriter.flush<anon@1>	catch_empty	1
 src/core/search/telemetry.ts#readGraphSignalsStats	catch_empty	1

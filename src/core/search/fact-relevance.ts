@@ -408,8 +408,8 @@ export async function readSlotRows(
   engine: BrainEngine,
   scope: FactPoolScope,
   slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>,
-  opts?: { includeScoped?: boolean },
-): Promise<Array<SlotRow & Omit<FactCandidate, 'entity'>>> {
+  opts?: { includeScoped?: boolean; beforeDate?: string; beforeDateInclusive?: boolean },
+): Promise<Array<SlotRow & Omit<FactCandidate, 'entity'> & { cutoff_ms?: number | string | null }>> {
   if (!slots.length) return [];
   const allowedSources = new Set(scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default']);
   const scopedSlots = slots.filter(s => allowedSources.has(s.source_id));
@@ -428,7 +428,7 @@ export async function readSlotRows(
        )`
     : `f.dimension = ANY($${n + 6}::text[])
          AND (f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest($${n + 1}::text[], $${n + 2}::text[], $${n + 3}::text[]))`;
-  const args = [
+  const args: unknown[] = [
     ...params,
     scopedSlots.map(s => s.source_id),
     scopedSlots.map(s => s.entity_slug),
@@ -437,15 +437,28 @@ export async function readSlotRows(
     uniqSlugs,
     includeScoped ? [...SCOPED_SLOT_BASES] : uniqDims,
   ];
-  const rows = await engine.executeRaw<SlotRow & Omit<FactCandidate, 'entity'>>(
+  let lifecycleSql = 'AND f.expired_at IS NULL AND f.superseded_by IS NULL';
+  let cutoffSelectSql = '';
+  if (opts?.beforeDate) {
+    args.push(opts.beforeDate);
+    const p = `$${args.length}::text::timestamptz`;
+    const op = opts.beforeDateInclusive ? '<=' : '<';
+    const validUntilOp = opts.beforeDateInclusive ? '>' : '>=';
+    lifecycleSql = `AND COALESCE(f.valid_from, f.created_at) ${op} ${p}
+         AND (f.expired_at IS NULL OR f.expired_at ${validUntilOp} ${p})
+         AND (f.superseded_by IS NULL OR NOT EXISTS (SELECT 1 FROM facts sup WHERE sup.id = f.superseded_by AND COALESCE(sup.valid_from, sup.created_at) ${op} ${p}))`;
+    cutoffSelectSql = `, (EXTRACT(EPOCH FROM ${p}) * 1000)::double precision AS cutoff_ms`;
+  }
+  const rows = await engine.executeRaw<SlotRow & Omit<FactCandidate, 'entity'> & { cutoff_ms?: number | string | null }>(
     `WITH cand AS MATERIALIZED (
        SELECT f.* FROM facts f
        WHERE f.source_id = ANY($${n + 4}::text[]) AND f.entity_slug = ANY($${n + 5}::text[])
-         AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL
+         ${lifecycleSql}
+         AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL
          AND COALESCE(f.dim_status, 'active') = 'active' AND ${CONVERSATION_SLOT_SQL} AND f.source != ALL($2::text[])
          AND ${matchSql}
      )
-     SELECT ${COLS} FROM cand f
+     SELECT ${COLS}${cutoffSelectSql} FROM cand f
      WHERE ${where}
      ORDER BY f.valid_from, f.id`,
     args);
@@ -467,7 +480,7 @@ export async function readUnslottedTransitionRows(
   engine: BrainEngine,
   scope: FactPoolScope,
   entities: ReadonlyArray<{ source_id: string; entity_slug: string }>,
-  opts: { minValidFrom?: Date | string | null; limit?: number } = {},
+  opts: { minValidFrom?: Date | string | null; limit?: number; beforeDate?: string; beforeDateInclusive?: boolean } = {},
 ): Promise<UnslottedTransitionRow[]> {
   if (!entities.length) return [];
   const allowedSources = new Set(scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default']);
@@ -487,13 +500,25 @@ export async function readUnslottedTransitionRows(
       floorSql = ` AND f.valid_from > $${sqlParams.length}::timestamptz`;
     }
   }
+  let lifecycleSql = 'AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.valid_until IS NULL';
+  if (opts.beforeDate) {
+    sqlParams.push(opts.beforeDate);
+    const p = `$${sqlParams.length}::text::timestamptz`;
+    const op = opts.beforeDateInclusive ? '<=' : '<';
+    const validUntilOp = opts.beforeDateInclusive ? '>' : '>=';
+    lifecycleSql = `AND COALESCE(f.valid_from, f.created_at) ${op} ${p}
+         AND (f.expired_at IS NULL OR f.expired_at ${validUntilOp} ${p})
+         AND (f.valid_until IS NULL OR f.valid_until ${validUntilOp} ${p})
+         AND (f.superseded_by IS NULL OR NOT EXISTS (SELECT 1 FROM facts sup WHERE sup.id = f.superseded_by AND COALESCE(sup.valid_from, sup.created_at) ${op} ${p}))`;
+  }
   const limit = Math.max(1, Math.min(opts.limit ?? MAX_UNSLOTTED_TRANSITION_ROWS, 500));
   sqlParams.push(limit);
   const rows = await engine.executeRaw<UnslottedTransitionRow>(
     `WITH cand AS MATERIALIZED (
        SELECT f.* FROM facts f
        WHERE f.source_id = ANY($${n + 3}::text[]) AND f.entity_slug = ANY($${n + 4}::text[])
-         AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.valid_until IS NULL AND f.dimension IS NULL AND f.valid_from IS NOT NULL
+         ${lifecycleSql}
+         AND f.dimension IS NULL AND f.valid_from IS NOT NULL
          AND COALESCE(f.dim_status, 'active') = 'active' AND ${CONVERSATION_SLOT_SQL} AND f.source != ALL($2::text[])
          AND (f.attributed_to IS NULL OR f.attributed_to <> 'assistant')
          AND (f.kind IS NULL OR f.kind IN ('fact', 'event'))

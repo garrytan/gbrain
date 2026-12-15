@@ -1634,6 +1634,16 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "Boost recent pages.",
         "fullSurfaceOnly": true
       },
+      "since": {
+        "type": "string",
+        "description": "On/after: YYYY-MM-DD or 7d/2w/1y.",
+        "fullSurfaceOnly": true
+      },
+      "until": {
+        "type": "string",
+        "description": "On/before.",
+        "fullSurfaceOnly": true
+      },
       "fields": {
         "type": "string",
         "enum": [

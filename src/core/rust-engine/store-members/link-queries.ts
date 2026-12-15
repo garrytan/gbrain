@@ -327,8 +327,11 @@ export const supersedingPageSlugs: StoreMember<[pageIds: number[], policy?: Page
   };
 
 /** The pages among `fromIds` with a ranking link to a page in `toIds`. */
-export const pagesLinkingTo: StoreMember<[fromIds: number[], toIds: number[]], number[]> =
-  async (brain, fromIds, toIds) => {
+export const pagesLinkingTo: StoreMember<[fromIds: number[], toIds: number[], policy?: PageReadPolicy], number[]> =
+  async (brain, fromIds, toIds, policy) => {
+    if (policy && Object.values(policy).some(v => v !== undefined && v !== false)) {
+      refuseMember('pagesLinkingTo', 'PageReadPolicy');
+    }
     const from = pageIdsOnly(int32Ids('pagesLinkingTo', fromIds));
     const to = pageIdsOnly(int32Ids('pagesLinkingTo', toIds));
     const rows: number[] = await storeCall({ member: 'pagesLinkingTo' }, () => brain.pagesLinkingTo(from, to));

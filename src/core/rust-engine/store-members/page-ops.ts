@@ -42,7 +42,7 @@ function checkBatch(member: string, n: number): void {
  */
 async function readScope(brain: StoreBrain, member: string, opts: PageReadScope | undefined, markerRead = false): Promise<Record<string, unknown>> {
   if (opts === undefined || opts === null) return {};
-  for (const key of markerRead ? (['minTrust', 'suppressFlagged'] as const) : (['excludePrivate', 'minTrust', 'suppressFlagged'] as const)) {
+  for (const key of markerRead ? (['minTrust', 'suppressFlagged', 'beforeDate'] as const) : (['excludePrivate', 'minTrust', 'suppressFlagged', 'beforeDate'] as const)) {
     if (opts[key]) refuseMember(member, `option ${key}`);
   }
   const ignored = ['requireSafeChunks', 'excludePrivate', 'minTrust', 'suppressFlagged', ...(markerRead ? HYBRID_BAG_KEYS : [])];

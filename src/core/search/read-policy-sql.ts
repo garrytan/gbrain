@@ -6,7 +6,7 @@ import { pageEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 /** Preserve unrestricted local reads while retaining source-only restrictions. */
 export function hasReadPolicy(scope?: PageReadPolicy): boolean {
   return !!(scope?.sourceIds?.length || scope?.sourceId || scope?.excludePrivate || scope?.requireSafeChunks || scope?.takesHoldersAllowList !== undefined
-    || scope?.minTrust || scope?.suppressFlagged);
+    || scope?.minTrust || scope?.suppressFlagged || scope?.beforeDate);
 }
 
 /** Callers supply fixed SQL aliases; all policy values are bound parameters. */
@@ -26,6 +26,10 @@ export function pageReadFilter(
   }
   if (scope?.excludePrivate) clauses.push(privatePagesFilterForCaller(alias));
   if (scope?.minTrust || scope?.suppressFlagged) clauses.push(pageEligibleSql(alias, { floor: scope.minTrust, suppressFlagged: scope.suppressFlagged }));
+  if (scope?.beforeDate) {
+    params.push(scope.beforeDate);
+    clauses.push(`COALESCE(${alias}.effective_date, ${alias}.updated_at, ${alias}.created_at) ${scope.beforeDateInclusive ? '<=' : '<'} $${params.length}::text::timestamptz`);
+  }
   if (live) clauses.push(
     `${alias}.deleted_at IS NULL`,
     rederiveHiddenSql('pages', alias),
@@ -33,4 +37,15 @@ export function pageReadFilter(
     `EXISTS (SELECT 1 FROM sources read_source WHERE read_source.id = ${alias}.source_id AND NOT read_source.archived)`,
   );
   return clauses.length ? clauses.join(' AND ') : 'TRUE';
+}
+
+/**
+ * Crash-proof SQL expression for a take's effective timestamp: parses valid calendar YYYY-MM-DD, YYYY-MM, or
+ * ISO-8601 timestamps stored in `since_date` (TEXT), falling back to `created_at` for null or freeform strings.
+ */
+export function takeEffectiveTimestampSql(alias: string): string {
+  const c = `${alias}.since_date`;
+  const validDay = `(${c} ~ '^[0-9]{4}-(0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])$' OR ${c} ~ '^[0-9]{4}-(0[469]|11)-(0[1-9]|[12][0-9]|30)$' OR ${c} ~ '^[0-9]{4}-02-(0[1-9]|1[0-9]|2[0-8])$' OR (${c} ~ '^[0-9]{4}-02-29$' AND substring(${c}, 1, 4)::int % 4 = 0 AND (substring(${c}, 1, 4)::int % 100 <> 0 OR substring(${c}, 1, 4)::int % 400 = 0)))`;
+  const validPrefixDay = `(substring(${c}, 1, 10) ~ '^[0-9]{4}-(0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])$' OR substring(${c}, 1, 10) ~ '^[0-9]{4}-(0[469]|11)-(0[1-9]|[12][0-9]|30)$' OR substring(${c}, 1, 10) ~ '^[0-9]{4}-02-(0[1-9]|1[0-9]|2[0-8])$' OR (substring(${c}, 1, 10) ~ '^[0-9]{4}-02-29$' AND substring(${c}, 1, 4)::int % 4 = 0 AND (substring(${c}, 1, 4)::int % 100 <> 0 OR substring(${c}, 1, 4)::int % 400 = 0)))`;
+  return `(CASE WHEN ${validDay} THEN (${c} || 'T00:00:00Z')::timestamptz WHEN ${c} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$' THEN (${c} || '-01T00:00:00Z')::timestamptz WHEN ${validPrefixDay} AND ${c} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9](\.[0-9]{1,9})?)?(Z|[+-](0[0-9]|1[0-5])(:?[0-5][0-9])?)?$' THEN ${c}::timestamptz ELSE ${alias}.created_at END)`;
 }

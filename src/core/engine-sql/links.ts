@@ -55,12 +55,27 @@ const ORIGIN_COLUMNS = { l: 'l.origin_page_id', l2: 'l2.origin_page_id' } as con
  * and, under a source scope, inside that scope. An edge with no origin page
  * passes.
  */
-function liveOriginFilter(link: keyof typeof ORIGIN_COLUMNS, scope?: { sourceId?: string; sourceIds?: string[] }) {
+const PAGE_EFFECTIVE_DATE_COLS = {
+  p: 'COALESCE(p.effective_date, p.updated_at, p.created_at)',
+  p2: 'COALESCE(p2.effective_date, p2.updated_at, p2.created_at)',
+  pf: 'COALESCE(pf.effective_date, pf.updated_at, pf.created_at)',
+  pt: 'COALESCE(pt.effective_date, pt.updated_at, pt.created_at)',
+  lo: 'COALESCE(lo.effective_date, lo.updated_at, lo.created_at)',
+} as const;
+
+function pageBeforeDateFilter(alias: keyof typeof PAGE_EFFECTIVE_DATE_COLS, scope?: { beforeDate?: string; beforeDateInclusive?: boolean }) {
+  if (!scope?.beforeDate) return sqlFragment``;
+  const expr = trustedSql(PAGE_EFFECTIVE_DATE_COLS[alias]);
+  const op = trustedSql(scope.beforeDateInclusive ? '<=' : '<');
+  return sqlFragment` AND ${expr} ${op} ${scope.beforeDate}::text::timestamptz`;
+}
+
+function liveOriginFilter(link: keyof typeof ORIGIN_COLUMNS, scope?: { sourceId?: string; sourceIds?: string[]; beforeDate?: string; beforeDateInclusive?: boolean }) {
   const inScope = scope?.sourceIds?.length
     ? sqlFragment` AND lo.source_id = ANY(${scope.sourceIds}::text[])`
     : scope?.sourceId ? sqlFragment` AND lo.source_id = ${scope.sourceId}` : sqlFragment``;
   const col = trustedSql(ORIGIN_COLUMNS[link]);
-  return sqlFragment`AND (${col} IS NULL OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = ${col} AND lo.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'lo'))}${inScope}))`;
+  return sqlFragment`AND (${col} IS NULL OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = ${col} AND lo.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'lo'))}${inScope}${pageBeforeDateFilter('lo', scope)}))`;
 }
 
 /**
@@ -736,10 +751,10 @@ export async function traversePathsDetailed(
     // returned once, at one past the depth of its shallower visited endpoint
     // on the walked side ('both' counts either endpoint).
     const walk = bfsWalkCtes({
-      seed: sqlFragment`p.slug = ${slug} AND p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))} ${privacy('p')} ${sourceScope('p', opts)}`,
+      seed: sqlFragment`p.slug = ${slug} AND p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))} ${privacy('p')} ${sourceScope('p', opts)}${pageBeforeDateFilter('p', opts)}`,
       maxLayer: depth - 1,
       direction,
-      step: sqlFragment`p2.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p2'))} ${privacy('p2', 'l')} ${linkTypeFilter} ${temporalWalkFilter('l', opts)} ${sourceScope('p2', opts)} ${liveOriginFilter('l', opts)}`,
+      step: sqlFragment`p2.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p2'))} ${privacy('p2', 'l')} ${linkTypeFilter} ${temporalWalkFilter('l', opts)} ${sourceScope('p2', opts)}${pageBeforeDateFilter('p2', opts)} ${liveOriginFilter('l', opts)}`,
     });
     const visited = sqlFragment`nodes AS (SELECT p.id, p.slug, p.source_id, w.depth FROM walk w JOIN pages p ON p.id = w.id WHERE w.pos <= ${TRAVERSE_WALK_ROW_CAP}::int)`;
     const walkTruncated = sqlFragment`(SELECT count(*) FROM walk) > ${TRAVERSE_WALK_ROW_CAP}::int AS walk_truncated`;
@@ -753,7 +768,7 @@ export async function traversePathsDetailed(
         WHERE w.depth < ${depth}
           AND p2.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p2'))} ${privacy('p2', 'l')}
           ${linkTypeFilter} ${temporalWalkFilter('l', opts)}
-          ${sourceScope('p2', opts)} ${liveOriginFilter('l', opts)}`
+          ${sourceScope('p2', opts)}${pageBeforeDateFilter('p2', opts)} ${liveOriginFilter('l', opts)}`
       : direction === 'in'
         ? sqlFragment`p2.id as from_id, p2.slug as from_slug, p2.source_id as from_source_id,
                w.id as to_id, w.slug as to_slug, w.source_id as to_source_id,
@@ -764,7 +779,7 @@ export async function traversePathsDetailed(
         WHERE w.depth < ${depth}
           AND p2.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p2'))} ${privacy('p2', 'l')}
           ${linkTypeFilter} ${temporalWalkFilter('l', opts)}
-          ${sourceScope('p2', opts)} ${liveOriginFilter('l', opts)}`
+          ${sourceScope('p2', opts)}${pageBeforeDateFilter('p2', opts)} ${liveOriginFilter('l', opts)}`
         : sqlFragment`pf.id as from_id, pf.slug as from_slug, pf.source_id as from_source_id,
                pt.id as to_id, pt.slug as to_slug, pt.source_id as to_source_id,
                l.link_type, l.context, e.depth + 1 as depth
@@ -786,8 +801,8 @@ export async function traversePathsDetailed(
           AND pf.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'pf'))} ${privacy('pf', 'l')}
           AND pt.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'pt'))} ${privacy('pt')}
           ${linkTypeFilter} ${temporalWalkFilter('l', opts)}
-          ${sourceScope('pf', opts)}
-          ${sourceScope('pt', opts)} ${liveOriginFilter('l', opts)}`;
+          ${sourceScope('pf', opts)}${pageBeforeDateFilter('pf', opts)}
+          ${sourceScope('pt', opts)}${pageBeforeDateFilter('pt', opts)} ${liveOriginFilter('l', opts)}`;
     const rows = (await exec.run(sqlFragment`
       WITH RECURSIVE ${walk}, ${visited}
       SELECT ${walkTruncated}, ${edges}

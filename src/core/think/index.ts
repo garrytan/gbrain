@@ -104,6 +104,10 @@ export interface RunThinkOpts {
   /** Optional time window for temporal questions. */
   since?: string;
   until?: string;
+  afterDate?: string;
+  afterDateInclusive?: boolean;
+  beforeDate?: string;
+  beforeDateInclusive?: boolean;
   /** When set, MCP-bound calls forward this to the gather phase (server-side filter). */
   takesHoldersAllowList?: string[];
   /** Resolved operation-layer page visibility policy. */
@@ -724,7 +728,11 @@ export async function runThink(
     question: opts.question,
     anchor: opts.anchor,
     questionEmbedding,
-    ...(window ? { window } : {}),
+    ...(window ? { window, windowSource: resolvedWindow?.source } : {}),
+    ...(opts.since !== undefined ? { since: opts.since } : {}),
+    ...(opts.until !== undefined ? { until: opts.until } : {}),
+    ...(opts.afterDate !== undefined ? { afterDate: opts.afterDate, afterDateInclusive: opts.afterDateInclusive } : {}),
+    ...(opts.beforeDate !== undefined ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : {}),
     takesHoldersAllowList: opts.remote === false ? opts.takesHoldersAllowList : opts.takesHoldersAllowList ?? (ownerWidened() ? undefined : ['world']),
     excludePrivate: opts.excludePrivate ?? await resolveExcludePrivatePages(engine, opts.remote),
     remote: opts.remote,
