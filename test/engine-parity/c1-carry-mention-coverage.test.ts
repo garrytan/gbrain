@@ -1,9 +1,9 @@
 /**
- * C1 carry (row 2c-4, red test; not pushed): a byte copy of rust-engine/main 31dafce26a
- * test/engine-parity/mention-coverage-private.test.ts below this note. It fails on the carry because the carry has
- * no writeMentionIndexStatus or countLivePagesInSource member, no MENTION_COUNT_MARGIN_SECONDS, and readMentionCoverage
- * ignores `excludePrivate`, so a remote caller counts private pages. The Rust-arm allowance for the last case (the
- * card referrer read, row 2c-2, and get_backlinks source list) is set when 2c-4 is built.
+ * C1 carry (row 2c-4): a byte copy of rust-engine/main 31dafce26a
+ * test/engine-parity/mention-coverage-private.test.ts below this note. Before 2c-4 it failed on the carry (no
+ * writeMentionIndexStatus or countLivePagesInSource member, no MENTION_COUNT_MARGIN_SECONDS, and readMentionCoverage
+ * ignored `excludePrivate`, so a remote caller counted private pages). On the Rust arm the last case stops on a
+ * typed refusal at ops/backlinks-paged.ts (listReferrerTargetSources, row 2c-2); it is compared again at 2c-2.
  */
 /**
  * BrainEngine parity — mention coverage for a caller that may not read private pages (mentions/coverage.ts).
