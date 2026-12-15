@@ -5,7 +5,7 @@
 <!-- Regenerate: bun run build:cli-reference (or bun run regen:all) -->
 <!-- Freshness-guarded by bun run check:cli-reference (scripts/ci-doc-checks.sh and bun run verify). -->
 
-Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **279 commands**, **801 flags**, **4 `--json` fields**, **580 config keys**, and **1008 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
+Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **279 commands**, **803 flags**, **4 `--json` fields**, **580 config keys**, and **1008 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
 
 Run `gbrain <command> --help` for full usage, subcommands, and examples. For MCP tools, see [MCP tool reference](mcp/TOOL_REFERENCE.md) (starter surface) and [MCP tool catalog](TOOL_CATALOG.md) (full MCP catalog).
 
@@ -300,7 +300,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | --- | --- | --- |
 | `gbrain salience` | — | v0.29: pages ranked by emotional + activity salience |
 | `gbrain schema` | — | Run `gbrain schema --help`. |
-| `gbrain search` | `--cursor`, `--fields`, `--include-meta`, `--limit`, `--match`, `--min-trust`, `--mode`, `--offset`, `--query`, `--recency`, `--return-unit`, `--return-window`, `--salience`, `--snippet-chars`, `--source-id`, `--source-ids`, `--token-budget`, `--types`, `--where` | Cheap hybrid search, no LLM expansion, top 20: exact tokens, names, field values. |
+| `gbrain search` | `--cursor`, `--fields`, `--include-meta`, `--limit`, `--match`, `--min-trust`, `--mode`, `--offset`, `--query`, `--recency`, `--return-unit`, `--return-window`, `--salience`, `--since`, `--snippet-chars`, `--source-id`, `--source-ids`, `--token-budget`, `--types`, `--until`, `--where` | Cheap hybrid search, no LLM expansion, top 20: exact tokens, names, field values. |
 | `gbrain search-by-image` | `--image-data`, `--image-mime`, `--image-path`, `--image-url`, `--limit`, `--offset`, `--query`, `--source-id` | Image-as-query retrieval. |
 | `gbrain search-exact` | `--after`, `--case-sensitive`, `--limit`, `--max-seconds`, `--min-trust`, `--phrase`, `--slug-prefix`, `--source-id`, `--types` | Find every page containing a literal phrase or identifier, exhaustively: use instead of grep. |
 | `gbrain secrets` | — | Subcommands: list, reveal, restore, key — Originals that redaction replaced with markers (encrypted store) |
