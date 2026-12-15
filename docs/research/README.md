@@ -1,0 +1,82 @@
+# GBrain research beliefs and experiment log
+
+- **We keep a public, append-only record of what we have measured, what failed, and what remains an open hypothesis.** Read relevant entries here before starting retrieval, evaluation, or storage-architecture work so we do not repeat dead ends or confuse an unmeasured design bet with a shipped guarantee.
+- **Measured beliefs stay separate from hypotheses.** Every measured claim cites a public commit, pull request, or [garrytan/gbrain-evals](https://github.com/garrytan/gbrain-evals/tree/main/docs/benchmarks) report; anything without a public measurement is explicitly labeled as a **hypothesis / proposed test**, never as a shipped feature.
+- **No bureaucratic entry is required for routine engineering work.** Only add or supersede an entry for material discoveries, evaluation outcomes, negative or null results, architectural hypotheses, or belief reversals alongside the related PR.
+
+## Current beliefs and active hypotheses
+
+| Date | Entry | Status | Summary |
+|---|---|---|---|
+| 2026-12-15 | [What does "every" mean?](2026-12-15-what-does-every-mean.md) | **Hypothesis / proposed test (not shipped)** | Ranked retrieval finds candidates; an exact count requires a defined authorized snapshot, stable identity, complete coverage, four-valued evidence, and per-item proof. Unknown is not zero. Maps what merged [#6271](https://github.com/garrytan/gbrain/pull/6271), [#6738](https://github.com/garrytan/gbrain/pull/6738), and [#7230](https://github.com/garrytan/gbrain/pull/7230) solved vs what remains open. |
+| 2026-12-15 | [Finding the right document can still yield a wrong answer](2026-12-15-finding-right-doc-wrong-answer.md) | **Measured belief + negative findings** | Delivering matching sections of long governing documents (>=20k chars) recovered +9.58 to +10.0 pp on conflicting-source tasks and shipped on by default in [#10505](https://github.com/garrytan/gbrain/pull/10505). Preserves the failed October `F5` generalization on independent prose and separates external self-reported numbers from matched current baselines. |
+| 2026-12-15 | [Agent-native Rust design: recover guarantees from Postgres before choosing mechanisms](2026-12-15-agent-native-rust-design.md) | **Active architectural hypothesis (not proven parity)** | PostgreSQL and PGLite remain authoritative today; no mandate for Rust where a simpler SQL, TypeScript/Bun, or zero-LLM baseline matches it. Defines the 4-step subsystem review standard, two clean-room Rust directions under review, and mandatory parity/durability test invariants. |
+
+## Related documentation
+
+- **Current verified wins and honest losses:** [docs/proof.md](../proof.md) and [docs/eval-bench.md](../eval-bench.md).
+- **Full benchmark reports and preregistrations:** [garrytan/gbrain-evals](https://github.com/garrytan/gbrain-evals/tree/main/docs/benchmarks) — link reports there instead of duplicating result tables here.
+- **Earlier internal experiment archive (Nov 2026 and prior):** [internal/docs/research/README.md](../../internal/docs/research/README.md).
+
+## Operating rules
+
+1. **Keep original evidence when beliefs change.** Do not erase or overwrite a failed or superseded belief. Add a new dated file that names what it supersedes and why.
+2. **Preserve negative findings alongside successes.** Record ordinary-search sufficiency, inconclusive runs, failed transfer to independent prose or new schemas, and superseded architectural assumptions.
+3. **Link public `garrytan/gbrain-evals` reports rather than duplicating results.** Summarize the key numbers with uncertainty bounds and link the primary report and commit/PR.
+4. **One file per experiment (`YYYY-MM-DD-<short-slug>.md`).** Separate files avoid merge contention across concurrent PRs; add one index row above when an entry lands.
+5. **Never require entries for routine work.** Bug fixes, refactors, and ordinary maintenance ship without a research entry unless they uncover a material empirical or architectural finding.
+6. **Public-safety and source discipline.** Cite verified public sources (commits, PRs, public eval reports) for every measured claim. Label unmeasured designs as hypotheses or proposed tests. Use generic synthetic placeholders (`alice-example`, `acme-example`) and never commit private data, personal or private agent names, internal tracker IDs, or sealed evaluation material.
+
+## Entry template
+
+Create `docs/research/YYYY-MM-DD-<short-slug>.md` with the sections below:
+
+```markdown
+# <Short, concrete title>
+
+> **Status:** <Measured belief | Hypothesis / proposed test (not a shipped feature) | Active architectural hypothesis | Negative / null finding | Superseded by YYYY-MM-DD-...> · **Date:** YYYY-MM-DD
+
+- **We learned / Current hypothesis:** 2–3 plain sentences leading with the takeaway, stating failures or unmeasured scope plainly, and naming what to do.
+
+## Question
+
+What specific question this investigates and why it matters for GBrain users or agents.
+
+## Prior belief and confidence
+
+What we believed before testing (or currently believe) and how confident we are.
+
+## What would disprove it
+
+Concrete evidence or outcome that would falsify the hypothesis or overturn the prior belief.
+
+## Tested revision, method, and strongest baseline
+
+- **Tested revision:** Release version and commit SHA (or `Not yet tested — design hypothesis anchored to <version>`).
+- **Strongest baseline:** The strongest existing GBrain path, plain-file agent, SQL/zero-LLM baseline, or simpler alternative compared against.
+- **Method and controls:** Corpus, ablations, holdout/transfer checks, and negative controls.
+
+## Observed result
+
+Measured numbers with confidence intervals, sample sizes, and public cost where measured, linking the primary report — or explicitly `Not yet measured — hypothesis / proposed test`.
+
+## Limitations
+
+Scope bounds, counterevidence, negative findings (ordinary-search sufficiency, inconclusive cells, failed transfer), and what this does not prove.
+
+## Resulting product decision
+
+Shipped, kept, reverted, not built, or held as an unshipped hypothesis — and the current belief going forward.
+
+## Evidence that would reverse that decision
+
+The exact measured outcome or failing test that would flip the product decision.
+
+## Reproducer
+
+Public PR/commit links, benchmark report URLs, commands, or proposed test contract needed to verify or rerun the check.
+
+## Supersedes and next test
+
+Which prior entry (if any) this supersedes, and the single sharpest next test.
+```
