@@ -261,5 +261,177 @@ describe('keywordArmRows', () => {
     expect(probed).toBe(false);
     expect(rows.map(r => r.page_id)).toEqual([1, 2, 3, 4, 5]);
   });
+
+  test('GST-6937 A2: truncated probe rows do not re-enter from relaxed and steal reserved tail slots', async () => {
+    const probe = Array.from({ length: 50 }, (_, i) => row(100 + i));
+    const relaxed = [...probe.slice(44), ...Array.from({ length: 6 }, (_, i) => row(1000 + i))];
+    const out = await keywordArmRows<SearchResult>({
+      query: 'ERR-BURST-429 qzxburstnote',
+      strict: [],
+      orFallback: true,
+      limit: 50,
+      offset: 0,
+      toResult: r => r,
+      runProbe: async () => probe,
+      runRelaxed: async () => relaxed,
+    });
+    expect(out.length).toBe(50);
+    expect(out.slice(44).map(r => r.page_id)).toEqual([1000, 1001, 1002, 1003, 1004, 1005]);
+    expect(out.slice(0, 44).every(r => r.keyword_probe === true && r.keyword_relaxed !== true)).toBe(true);
+  });
+
+  test('GST-6937 A2: tail reservation stays monotonic at avail=7/10, preserves handle-overlap full limit, and keeps rarity-ranked probe rows', async () => {
+    // Handle overlap with no probe: named=[1,2,3], relaxed=[1..10], limit=10 must return all 10 pages.
+    const handleOut = await keywordArmRows<SearchResult>({
+      query: 'what did alice-example say about launch',
+      strict: [],
+      orFallback: true,
+      limit: 10,
+      offset: 0,
+      toResult: r => r,
+      runHandles: async () => [row(1), row(2), row(3)],
+      runProbe: async () => [],
+      runRelaxed: async () => Array.from({ length: 10 }, (_, i) => row(1 + i)),
+    });
+    expect(handleOut.map(r => r.page_id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+
+    // Smooth monotonic tail cap at avail=7: Math.min(6, Math.floor(7/2)) = 3 relaxed, 4 probe.
+    const avail7 = await keywordArmRows<SearchResult>({
+      query: 'ERR-BURST-429 qzxburstnote',
+      strict: [],
+      orFallback: true,
+      limit: 7,
+      offset: 0,
+      toResult: r => r,
+      runProbe: async () => Array.from({ length: 7 }, (_, i) => row(100 + i)),
+      runRelaxed: async () => Array.from({ length: 7 }, (_, i) => row(200 + i)),
+    });
+    expect(avail7.filter(r => r.keyword_probe === true && r.keyword_relaxed !== true).length).toBe(4);
+    expect(avail7.filter(r => r.keyword_relaxed === true).length).toBe(3);
+
+    // Rarity-ranked probe row at the tail of uniqueProbe is preserved ahead of slicing when rarity ran.
+    const rareTailProbe = await keywordArmRows<SearchResult>({
+      query: 'ERR-BURST-429 qzxburstnote',
+      strict: [],
+      orFallback: true,
+      limit: 10,
+      offset: 0,
+      toResult: r => r,
+      runProbe: async () => Array.from({ length: 10 }, (_, i) => row(100 + i)),
+      runRelaxed: async () => [
+        { ...row(109), keyword_rarity_ranked: true as const },
+        { ...row(900), keyword_rarity_ranked: true as const },
+        row(901),
+        row(902),
+      ],
+    });
+    expect(rareTailProbe.some(r => r.page_id === 109 && r.keyword_probe === true)).toBe(true);
+    expect(rareTailProbe.some(r => r.page_id === 900 && r.keyword_relaxed === true)).toBe(true);
+    // Zero-rarity relaxed rows (901, 902) do not evict probe rows when rarity ran.
+    expect(rareTailProbe.filter(r => r.keyword_probe === true).length).toBe(9);
+  });
+
+  test('GST-6937 A2: Postgres candidate_budget exhaustion (bounded_rows >= KEYWORD_RANK_CANDIDATES) marks probe saturated', async () => {
+    const { KEYWORD_RANK_CANDIDATES } = await import('../../src/core/search/keyword-chunk-match.ts');
+    const out = await keywordArmRows({
+      query: 'policy for payments in sa-east-2 with rare symptom',
+      strict: [],
+      orFallback: true,
+      limit: 20,
+      offset: 0,
+      toResult: (r: SearchResult & { matched_pages?: number; bounded_rows?: number }) => {
+        const { matched_pages: _m, bounded_rows: _b, ...rest } = r;
+        return rest as SearchResult;
+      },
+      runProbe: async () => Array.from({ length: 20 }, (_, i) => ({ ...row(100 + i), matched_pages: 120, bounded_rows: KEYWORD_RANK_CANDIDATES })),
+      runRelaxed: async () => [row(7)],
+    });
+    expect(out[0]?.page_id).toBe(7);
+    expect(out.every(r => r.keyword_relaxed === true)).toBe(true);
+  });
+
+  test('GST-6937: queryIdentifierTokens trims punctuation in linear O(N) time without ReDoS', async () => {
+    const { queryIdentifierTokens } = await import('../../src/core/search/identifier-query.ts');
+    const adversarial = '!'.repeat(60_000) + 'a ' + '('.repeat(60_000) + 'INV-2026-00417' + ')'.repeat(60_000);
+    const t0 = performance.now();
+    const out = queryIdentifierTokens(adversarial);
+    const elapsed = performance.now() - t0;
+    expect(out).toEqual(['INV-2026-00417']);
+    expect(elapsed).toBeLessThan(100);
+  });
+
+  test('GST-6937 rollback toggle: search.keyword_hygiene=false and keywordHygiene=false restore legacy A1+A2 behavior and isolate knobsHash', async () => {
+    const { resolveKeywordHygiene, selectRarityCandidateTerms } = await import('../../src/core/search/keyword-or-rarity.ts');
+    const { knobsHash, resolveSearchMode } = await import('../../src/core/search/mode.ts');
+    const longQ = 'what did the acme team in their weekly sync say about our roadmap and quokka';
+    expect(selectRarityCandidateTerms(longQ, { hygiene: false })).toBeNull();
+    expect(resolveKeywordHygiene(undefined, undefined)).toBe(true);
+    expect(resolveKeywordHygiene(undefined, 'false')).toBe(false);
+    expect(resolveKeywordHygiene(undefined, 'off')).toBe(false);
+    expect(resolveKeywordHygiene(true, 'false')).toBe(true);
+    expect(resolveKeywordHygiene(false, 'true')).toBe(false);
+
+    const knobs = resolveSearchMode({ mode: 'balanced' });
+    expect(knobsHash(knobs)).toBe(knobsHash(knobs, { keywordHygiene: true }));
+    expect(knobsHash(knobs, { keywordHygiene: false })).not.toBe(knobsHash(knobs));
+
+    const legacyProbe = await keywordArmRows<SearchResult>({
+      query: 'policy for payments in sa-east-2 with rare symptom',
+      strict: [],
+      orFallback: true,
+      keywordHygiene: false,
+      limit: 20,
+      offset: 0,
+      toResult: r => r,
+      runProbe: async () => Array.from({ length: 500 }, (_, i) => row(100 + i)),
+      runRelaxed: async () => [row(7)],
+    });
+    expect(legacyProbe[0]?.page_id).toBe(100);
+    expect(legacyProbe[0]?.keyword_probe).toBeUndefined();
+    expect(legacyProbe[0]?.keyword_relaxed).toBeUndefined();
+  });
+
+  test('GST-6937 Rust searchKeyword member: widens probe limit to 500, saturates at 500 rows, filters stopwords lazily on offset=0, and honors rollback', async () => {
+    const { searchKeyword } = await import('../../src/core/rust-engine/store-members/keyword.ts');
+    type StoreBrain = import('../../src/core/rust-engine/store.ts').StoreBrain;
+    const armCalls: Array<{ match: string; opts: Record<string, unknown> }> = [];
+    const rareTermCalls: string[][] = [];
+    const mkRow = (id: number) => ({
+      slug: `notes/p-${id}`, page_id: id, title: `p${id}`, type: 'note', source_id: 'default',
+      chunk_id: id * 10, chunk_index: 0, chunk_text: `body ${id}`, chunk_source: 'compiled_truth', score: 0.5, stale: false,
+    });
+    const brain = {
+      searchKeywordArm: async (match: string, _rank: string, opts: Record<string, unknown>) => {
+        armCalls.push({ match, opts: { ...opts } });
+        if (armCalls.length === 1) return []; // strict miss
+        if (armCalls.length === 2) return Array.from({ length: 500 }, (_, i) => mkRow(100 + i)); // saturated probe
+        return [mkRow(900)]; // relaxed hit
+      },
+      searchKeywordPages: async () => [],
+      keywordRareTermPages: async (terms: string[]) => {
+        rareTermCalls.push([...terms]);
+        return [{ term: 'quokka', chunks: 1, page_ids: [900] }];
+      },
+    } as unknown as StoreBrain;
+
+    const rows = await searchKeyword(brain, 'what did the team in their weekly sync say about sa-east-2 and quokka', { limit: 10, orFallback: true, keywordHygiene: true });
+    expect(armCalls[1]?.opts).toMatchObject({ limit: 500, innerLimit: 500 });
+    expect(rareTermCalls).toHaveLength(1);
+    expect(rareTermCalls[0]).not.toContain('the');
+    expect(rareTermCalls[0]).toContain('quokka');
+    expect(rows[0]?.slug).toBe('notes/p-900');
+    expect(rows[0]?.keyword_relaxed).toBe(true);
+    expect(rows[0]?.keyword_rarity_ranked).toBe(true);
+
+    // offset > 0 skips rarity read completely.
+    rareTermCalls.length = 0;
+    await searchKeyword(brain, 'what did the team say about quokka', { limit: 10, offset: 5, orFallback: true });
+    expect(rareTermCalls).toHaveLength(0);
+
+    // keywordHygiene: false skips probe limit widening.
+    armCalls.length = 0;
+    await searchKeyword(brain, 'what did the team say about sa-east-2', { limit: 10, orFallback: true, keywordHygiene: false });
+    expect(armCalls[1]?.opts.limit).toBe(10);
+  });
 });
 

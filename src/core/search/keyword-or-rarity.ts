@@ -38,6 +38,28 @@ export const RARITY_MAX_KEYWORD_TERMS = 12;
 /** A word matching at most this many chunks is rare; the read stops one past it. */
 export const RARE_TERM_CHUNK_CAP = 400;
 
+/** Brain config key for rolling back GST-6937 A1+A2 keyword hygiene (`false|0|off` disables; default on). */
+export const KEYWORD_HYGIENE_KEY = 'search.keyword_hygiene';
+
+/** Parse `search.keyword_hygiene` config values (`false|0|off|no` -> false, `true|1|on|yes` -> true, else undefined). */
+export function parseKeywordHygieneConfig(raw: string | null | undefined): boolean | undefined {
+  const v = raw?.trim().toLowerCase();
+  if (!v) return undefined;
+  if (v === '0' || v === 'false' || v === 'off' || v === 'no') return false;
+  if (v === '1' || v === 'true' || v === 'on' || v === 'yes') return true;
+  return undefined;
+}
+
+/** Resolve effective A1+A2 keyword hygiene from per-call override over `search.keyword_hygiene` config (default on). */
+export function resolveKeywordHygiene(perCall: boolean | undefined, configRaw: string | null | undefined): boolean {
+  return perCall !== undefined ? perCall : parseKeywordHygieneConfig(configRaw) !== false;
+}
+
+/** Pure runtime gate for GST-6937 A1+A2 keyword hygiene (`SearchOpts.keywordHygiene === false` disables). */
+export function isKeywordHygieneEnabled(override?: boolean): boolean {
+  return override !== false;
+}
+
 /**
  * Exact 127-word PostgreSQL `english.stop` list (matching `rust/crates/gbrain-store/src/keyword/stem.rs`).
  * Used only by the Rust keyword member (which refuses non-English `GBRAIN_FTS_LANGUAGE`) to mirror
@@ -62,19 +84,19 @@ export const ENGLISH_FTS_STOPWORDS: ReadonlySet<string> = new Set((
  */
 export function rareTermPagesSql(ftsLang: string): string {
   // chunk-visibility-ok: the LATERAL page probe applies deleted_at, rederiveHiddenSql and chunkVisibleFilter to every candidate chunk before LIMIT.
-  return `SELECT t.term, m.chunks, COALESCE(m.page_ids, '{}') AS page_ids
+  return `SELECT u.term, m.chunks, COALESCE(m.page_ids, '{}') AS page_ids
     FROM (
-      SELECT u.term, u.ord, tq.q
-      FROM unnest($1::text[]) WITH ORDINALITY AS u(term, ord)
-      CROSS JOIN LATERAL (SELECT websearch_to_tsquery('${ftsLang}', u.term) AS q) tq
+      SELECT r.term, r.ord, tq.q
+      FROM unnest($1::text[]) WITH ORDINALITY AS r(term, ord)
+      CROSS JOIN LATERAL (SELECT websearch_to_tsquery('${ftsLang}', r.term) AS q) tq
       WHERE numnode(tq.q) > 0
-      ORDER BY u.ord
+      ORDER BY r.ord
       LIMIT ${RARITY_MAX_KEYWORD_TERMS}
-    ) t
+    ) u
     CROSS JOIN LATERAL (SELECT count(*)::int AS chunks, array_agg(DISTINCT x.page_id) AS page_ids FROM (
       SELECT cc.page_id FROM (
         SELECT cc.page_id, cc.body_generation FROM content_chunks cc
-        WHERE cc.search_vector @@ t.q AND cc.modality = 'text'
+        WHERE cc.search_vector @@ u.q AND cc.modality = 'text'
         OFFSET 0
       ) cc
       CROSS JOIN LATERAL (
@@ -83,7 +105,7 @@ export function rareTermPagesSql(ftsLang: string): string {
         LIMIT 1
       ) p
       LIMIT $2::int + 1) x) m
-    ORDER BY t.ord`;
+    ORDER BY u.ord`;
 }
 
 export interface RareTermPages { term: string; chunks: number | string; page_ids: unknown[] }
@@ -97,6 +119,8 @@ export interface SelectRarityCandidateOpts {
   stopwords?: ReadonlySet<string>;
   /** Cap applied after stopword/common filtering; omitted when SQL `rareTermPagesSql` drops stopwords and applies `LIMIT 12`. */
   maxTerms?: number;
+  /** Rollback toggle override (defaults to `isKeywordHygieneEnabled()`). */
+  hygiene?: boolean;
 }
 
 /**
@@ -109,6 +133,10 @@ export interface SelectRarityCandidateOpts {
 export function selectRarityCandidateTerms(query: string, opts: SelectRarityCandidateOpts = {}): string[] | null {
   const raw = orFallbackTokens(query);
   if (raw.length < 2) return null;
+  if (!isKeywordHygieneEnabled(opts.hygiene)) {
+    if (raw.length > RARITY_MAX_KEYWORD_TERMS) return null;
+    return opts.common ? raw.filter(t => !opts.common!.has(t)) : raw;
+  }
   const bounded = raw.length > MAX_WEBSEARCH_QUERY_TERMS ? raw.slice(0, MAX_WEBSEARCH_QUERY_TERMS) : raw;
   const shareByToken = opts.shares?.length ? new Map(opts.shares.map(s => [s.token, s])) : null;
   const filtered: Array<{ term: string; idx: number }> = [];
@@ -159,11 +187,13 @@ export function rareTermsToRead(
   offset: number,
   common: ReadonlySet<string>,
   shares?: readonly OrTokenShareRow[],
+  hygiene?: boolean,
 ): string[] | null {
   if (offset > 0) return null;
   return selectRarityCandidateTerms(query, {
     common,
     shares,
+    hygiene,
     ...(shares?.length ? { maxTerms: RARITY_MAX_KEYWORD_TERMS } : {}),
   });
 }
@@ -174,11 +204,13 @@ export async function rankOrFallbackByRarity<R>(args: {
   limit: number;
   offset: number;
   candidateTerms?: readonly string[] | null;
+  hygiene?: boolean;
   readTermPages: (terms: string[]) => Promise<RareTermPages[]>;
   runRare: (rareOrQuery: string) => Promise<R[]>;
 }): Promise<R[]> {
   if (args.offset > 0) return args.rows;
-  const terms = args.candidateTerms !== undefined ? args.candidateTerms : selectRarityCandidateTerms(args.query);
+  const hygiene = isKeywordHygieneEnabled(args.hygiene);
+  const terms = args.candidateTerms !== undefined ? args.candidateTerms : selectRarityCandidateTerms(args.query, { hygiene });
   if (!terms || terms.length === 0) return args.rows;
   const read = await args.readTermPages([...terms]).catch(() => null);
   const rare = (read ?? []).filter(t => Number(t.chunks) > 0 && Number(t.chunks) <= RARE_TERM_CHUNK_CAP && t.page_ids.length > 0);
@@ -200,7 +232,7 @@ export async function rankOrFallbackByRarity<R>(args: {
     .map((row, i) => ({ row, i, w: weight.get(String(ids(row).page_id)) ?? 0 }))
     .sort((a, b) => b.w - a.w || a.i - b.i)
     .slice(0, args.limit)
-    .map(e => (e.w > 0 ? { ...e.row, keyword_rarity_ranked: true as const } : e.row));
+    .map(e => (hygiene && e.w > 0 ? { ...e.row, keyword_rarity_ranked: true as const } : e.row));
 }
 
 /** Strict keyword hits strictly below this threshold allow bounded rare-term tail admission into the reranker pool (GST-6233). */
@@ -218,17 +250,18 @@ export function selectRareLexRerankCandidates<R extends { slug: string; source_i
   relaxedCandidates: readonly R[];
   existingPageKeys: ReadonlySet<string>;
   maxCandidates?: number;
+  requireRarityRanked?: boolean;
 }): R[] {
   const cap = Math.max(0, args.maxCandidates ?? RARE_LEX_MAX_CANDIDATES);
   if (cap === 0 || args.relaxedCandidates.length === 0) return [];
-  const hasRarityTagged = args.relaxedCandidates.some((row) => row.keyword_relaxed === true && row.keyword_rarity_ranked === true);
+  const enforceRarity = args.requireRarityRanked ?? args.relaxedCandidates.some((row) => row.keyword_relaxed === true && row.keyword_rarity_ranked === true);
   const picked: R[] = [];
   const seen = new Set(args.existingPageKeys);
   for (const row of args.relaxedCandidates) {
     if (picked.length >= cap) break;
     if (row.keyword_relaxed !== true) continue;
     if (row.keyword_probe === true) continue;
-    if (hasRarityTagged && row.keyword_rarity_ranked !== true) continue;
+    if (enforceRarity && row.keyword_rarity_ranked !== true) continue;
     const key = `${row.source_id ?? 'default'}:${row.slug}`;
     if (seen.has(key)) continue;
     seen.add(key);

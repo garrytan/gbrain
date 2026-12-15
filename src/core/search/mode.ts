@@ -881,8 +881,8 @@ export interface ResolveSearchModeInput {
   perCall?: SearchPerCallOpts;
   /** Raw `search.source_boosts` (read in the same snapshot; see source-boost.ts). */
   sourceBoosts?: string;
-  /** Raw `search.alias_token_hop` (read in the same snapshot; #5428, opt-in). */
-  aliasTokenHop?: string;
+  /** Raw `search.alias_token_hop` (#5428) and `search.keyword_hygiene` (GST-6937, default on) from the same snapshot. */
+  aliasTokenHop?: string; keywordHygiene?: string;
   /** decide.* keys from the same snapshot; absent when none are set (System One all-off fast path). */
   decide?: Record<string, string>;
 }
@@ -1124,8 +1124,8 @@ export interface KnobsHashContext {
    * brain's rows under another brain's patterns in a multi-engine process.
    */
   intentPatterns?: string;
-  /** System One decide knobs (search/decide-stage.ts decideKnobsPart); absent when every slot is off. */
-  decide?: string;
+  /** System One decide knobs (search/decide-stage.ts) and A1+A2 keyword-hygiene rollback flag (false emits kwh=0). */
+  decide?: string; keywordHygiene?: boolean;
 }
 
 export function knobsHash(
@@ -1339,6 +1339,7 @@ export function knobsHash(
   // #5691 (append-only, no version bump): only a non-empty query prefix adds
   // a part, so every row written without one keeps its key.
   if (ctx?.queryPrefix) parts.push(`qp=${createHash('sha256').update(ctx.queryPrefix).digest('hex').slice(0, 16)}`);
+  if (ctx?.keywordHygiene === false) parts.push('kwh=0');
   // GBRA-156 (append-only, no bump): a read granted private pages keys on its sorted private-readable
   // set (read here so every knobsHash() caller is covered); an empty set adds no part and keeps the key. GBRA-575: xpf= likewise, its private-fact sources.
   const privateReadable = ctx?.excludePrivate === true ? privateReadableSources() : [];
@@ -1738,24 +1739,18 @@ export async function loadSearchModeConfig(
     }
   };
 
-  const [mode, sourceBoosts, aliasTokenHop, ...overrideValues] = await Promise.all([
-    safeGet(SEARCH_MODE_KEY),
-    safeGet(SOURCE_BOOSTS_KEY),
-    safeGet(ALIAS_TOKEN_HOP_KEY),
+  const [mode, sourceBoosts, aliasTokenHop, keywordHygiene, ...overrideValues] = await Promise.all([
+    safeGet(SEARCH_MODE_KEY), safeGet(SOURCE_BOOSTS_KEY), safeGet(ALIAS_TOKEN_HOP_KEY), safeGet('search.keyword_hygiene'),
     ...SEARCH_MODE_CONFIG_KEYS.map(safeGet),
   ]);
-
   const configMap: Record<string, string | undefined> = {};
-  SEARCH_MODE_CONFIG_KEYS.forEach((key, i) => {
-    if (overrideValues[i] !== undefined) configMap[key] = overrideValues[i];
-  });
-
+  SEARCH_MODE_CONFIG_KEYS.forEach((key, i) => { if (overrideValues[i] !== undefined) configMap[key] = overrideValues[i]; });
   const decide = pickDecideConfig(snapshot);
   return {
-    mode,
-    overrides: loadOverridesFromConfig(configMap),
+    mode, overrides: loadOverridesFromConfig(configMap),
     ...(sourceBoosts !== undefined ? { sourceBoosts } : {}),
     ...(aliasTokenHop !== undefined ? { aliasTokenHop } : {}),
+    ...(keywordHygiene !== undefined ? { keywordHygiene } : {}),
     ...(decide ? { decide } : {}),
   };
 }

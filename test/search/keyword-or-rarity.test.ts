@@ -262,6 +262,17 @@ describe('GST-6937 A1 pure unit contracts (keyword-or-rarity)', () => {
       maxCandidates: 6,
     });
     expect(alreadyInHead).toEqual([]);
+    // Explicit requireRarityRanked=true prevents unranked common-word rows from leaking in even when upstream filtering stripped the rare row.
+    const postFilter = selectRareLexRerankCandidates({
+      relaxedCandidates: [
+        { slug: 'notes/high-df-relaxed-1', source_id: 'default', keyword_relaxed: true },
+        { slug: 'notes/high-df-relaxed-2', source_id: 'default', keyword_relaxed: true },
+      ],
+      existingPageKeys: new Set<string>(),
+      maxCandidates: 6,
+      requireRarityRanked: true,
+    });
+    expect(postFilter).toEqual([]);
   });
 
   test('title-arm RARITY_MAX_TERMS stays unchanged at 4', () => {

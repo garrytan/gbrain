@@ -785,7 +785,8 @@ const search: Operation = {
       }
       const sourceBoosts = resolveBoostMap(undefined, await setup(() => ctx.engine.getConfig(SOURCE_BOOSTS_KEY)));
       const keywordPhrase = parseBoolKnob((await setup(() => ctx.engine.getConfig('search.keyword_phrase'))) ?? undefined) === true;
-      const keywordOpts = { ...readOpts, source_boosts: sourceBoosts, keywordPhrase, ...(types ? { types } : {}) };
+      const keywordHygiene = parseBoolKnob((await setup(() => ctx.engine.getConfig('search.keyword_hygiene'))) ?? undefined) !== false;
+      const keywordOpts = { ...readOpts, source_boosts: sourceBoosts, keywordPhrase, keywordHygiene, ...(types ? { types } : {}) };
       // F2 `match: "keyword"`: page-grain enumeration, no diversity pruning, every page keeps a row.
       // A query that is one entity's name lists records filed under any of its names (the agent no longer walks each alias).
       // A cursor page's query is already the first page's OR of names; the cursor carries the names for matched_alias.

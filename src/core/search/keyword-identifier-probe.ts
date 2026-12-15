@@ -29,7 +29,7 @@
 import type { SearchResult } from '../types.ts';
 import { queryIdentifierTokens } from './identifier-query.ts';
 import { KEYWORD_RANK_CANDIDATES } from './keyword-chunk-match.ts';
-import { RARE_LEX_MAX_CANDIDATES } from './keyword-or-rarity.ts';
+import { isKeywordHygieneEnabled, RARE_LEX_MAX_CANDIDATES } from './keyword-or-rarity.ts';
 
 /** Minimum distinct visible matching pages before an identifier probe is treated as saturated (GST-6937 A2). */
 export const PROBE_SATURATION_MIN_PAGES = 500;
@@ -101,13 +101,16 @@ export async function keywordArmRows<R>(a: {
   runRelaxed: (orQuery: string) => Promise<R[]>;
   /** GBRA-108: the pages the query's slug handles name (search/keyword-handles.ts); they lead the rows, untagged. */
   runHandles?: (handles: string[]) => Promise<SearchResult[]>;
+  /** Rollback toggle override (defaults to `isKeywordHygieneEnabled()`). */
+  keywordHygiene?: boolean;
   /** A probe or handle read failed: its rows are missing (SearchOpts.onKeywordIncomplete). */
   onIncomplete?: (reason: 'timeout' | 'provider_error') => void;
 }): Promise<SearchResult[]> {
+  const hygiene = isKeywordHygieneEnabled(a.keywordHygiene);
   const failed = <T>(err: unknown): T[] => { a.onIncomplete?.(isTimeoutError(err) ? 'timeout' : 'provider_error'); return []; };
   const toRelaxed = (r: R): SearchResult => {
     const res = a.toResult(r);
-    return (r as { keyword_rarity_ranked?: unknown }).keyword_rarity_ranked === true
+    return hygiene && (r as { keyword_rarity_ranked?: unknown }).keyword_rarity_ranked === true
       ? { ...res, keyword_relaxed: true as const, keyword_rarity_ranked: true as const }
       : { ...res, keyword_relaxed: true as const };
   };
@@ -118,6 +121,13 @@ export async function keywordArmRows<R>(a: {
   const handles = enableProbes && a.offset === 0 && a.runHandles ? slugHandles(a.query) : null;
   const named = handles ? await a.runHandles!(handles).catch(failed<SearchResult>) : [];
   const strictRows = a.strict.map(a.toResult);
+  if (!hygiene) {
+    const legacyProbeQuery = enableProbes && rankOrQuery && a.offset === 0 ? identifierProbeQuery(a.query) : null;
+    const legacyProbe = legacyProbeQuery ? (await a.runProbe(legacyProbeQuery, rankOrQuery!).catch(failed<R>)).map(a.toResult) : [];
+    if (strictRows.length > 0 || !orQuery) return appendPages(named, appendPages(strictRows, legacyProbe, a.limit), a.limit);
+    const legacyRelaxed = (await a.runRelaxed(orQuery)).map(toRelaxed);
+    return appendPages(named, appendPages(legacyProbe, legacyRelaxed, a.limit), a.limit);
+  }
   const saturationThreshold = probeSaturationThreshold(a.limit);
   const probeQuery = enableProbes && rankOrQuery && a.offset === 0 && strictRows.length < a.limit ? identifierProbeQuery(a.query) : null;
   const probeRaw = probeQuery ? await a.runProbe(probeQuery, rankOrQuery!, saturationThreshold).catch(failed<R>) : [];
@@ -125,7 +135,8 @@ export async function keywordArmRows<R>(a: {
     (max, r) => Math.max(max, Number((r as { matched_pages?: unknown }).matched_pages ?? 0)),
     probeRaw.length,
   );
-  const probeSaturated = probeMatchedPages >= saturationThreshold;
+  const probeBudgetExhausted = probeRaw.some(r => Number((r as { bounded_rows?: unknown }).bounded_rows ?? 0) >= KEYWORD_RANK_CANDIDATES);
+  const probeSaturated = probeMatchedPages >= saturationThreshold || probeBudgetExhausted;
   if (strictRows.length > 0 || !orQuery) {
     const probe = probeSaturated ? [] : probeRaw.slice(0, a.limit).map(r => ({ ...a.toResult(r), keyword_probe: true as const }));
     return appendPages(named, appendPages(strictRows, probe, a.limit), a.limit);
@@ -141,9 +152,22 @@ export async function keywordArmRows<R>(a: {
   const avail = Math.max(0, a.limit - namedKept.length);
   const uniqueProbe = appendPages([], probe.filter(r => !namedPages.has(r.page_id)), avail);
   const probePages = new Set(uniqueProbe.map(r => r.page_id));
-  const extraRelaxedPages = new Set(relaxed.filter(r => !namedPages.has(r.page_id) && !probePages.has(r.page_id)).map(r => r.page_id));
-  const maxReserve = avail > RARE_LEX_MAX_CANDIDATES ? RARE_LEX_MAX_CANDIDATES : Math.floor(avail / 2);
-  const reservedTail = Math.min(maxReserve, extraRelaxedPages.size);
-  const keptProbe = uniqueProbe.slice(0, Math.max(0, avail - reservedTail));
-  return appendPages(namedKept, appendPages(keptProbe, relaxed, avail), a.limit);
+  const relaxedWithoutNamed = appendPages([], relaxed.filter(r => !namedPages.has(r.page_id)), avail);
+  const extraRelaxed = relaxedWithoutNamed.filter(r => !probePages.has(r.page_id));
+  const hasRarityRelaxed = relaxed.some(r => r.keyword_rarity_ranked === true);
+  const reserveCandidates = hasRarityRelaxed
+    ? extraRelaxed.filter(r => r.keyword_rarity_ranked === true)
+    : extraRelaxed;
+  const maxReserve = Math.min(RARE_LEX_MAX_CANDIDATES, Math.floor(avail / 2));
+  const reservedTail = Math.min(maxReserve, reserveCandidates.length);
+  const keptProbeCount = Math.max(0, avail - reservedTail);
+  let keptProbe = uniqueProbe;
+  if (uniqueProbe.length > keptProbeCount) {
+    const rareRelaxedPages = new Set(relaxed.filter(r => r.keyword_rarity_ranked === true).map(r => r.page_id));
+    keptProbe = [
+      ...uniqueProbe.filter(r => rareRelaxedPages.has(r.page_id)),
+      ...uniqueProbe.filter(r => !rareRelaxedPages.has(r.page_id)),
+    ].slice(0, keptProbeCount);
+  }
+  return appendPages(namedKept, appendPages(keptProbe, extraRelaxed, avail), a.limit);
 }

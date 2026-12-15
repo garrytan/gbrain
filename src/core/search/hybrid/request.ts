@@ -22,6 +22,7 @@ import { normalizeRelationalRerankPin } from '../relational-rerank-pin.ts';
 import { isRelationalQuery } from '../relational-plan.ts';
 import { pushDegraded } from './degraded.ts';
 import { recordSearchTelemetry } from '../telemetry.ts';
+import { resolveKeywordHygiene } from '../keyword-or-rarity.ts';
 import { resolveBoostMap, resolveHardExcludes } from '../source-boost.ts';
 import { resolveEmbeddingColumn } from '../embedding-column.ts';
 import { resolveVectorLegacyGuard } from '../vector-legacy-guard.ts';
@@ -282,6 +283,7 @@ export async function resolveHybridRequest(
     // defaults; the env override still wins inside resolveBoostMap.
     source_boosts: resolveBoostMap(undefined, modeInput.sourceBoosts),
     keywordPhrase: resolvedMode.keyword_phrase,
+    keywordHygiene: resolveKeywordHygiene(opts?.keywordHygiene, modeInput.keywordHygiene),
     // v0.29.1: since/until take precedence over deprecated afterDate/beforeDate.
     // The engine still consumes the legacy field names; this aliasing keeps
     // PR #618 callers compiling while the new names are the public surface.

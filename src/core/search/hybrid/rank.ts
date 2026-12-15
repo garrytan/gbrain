@@ -31,7 +31,7 @@ import { rerankEgressDenied } from '../decide-retrieval.ts';
 import type { SearchResult } from '../../types.ts';
 import type { ChunkWindowOpts, ChunkWindowPage, ChunkWindowRequest } from '../chunk-windows.ts';
 import { dedupConversationChunks } from '../dedup.ts';
-import { RARE_LEX_MAX_CANDIDATES, RARE_LEX_STRICT_THRESHOLD, selectRareLexRerankCandidates } from '../keyword-or-rarity.ts';
+import { isKeywordHygieneEnabled, RARE_LEX_MAX_CANDIDATES, RARE_LEX_STRICT_THRESHOLD, selectRareLexRerankCandidates } from '../keyword-or-rarity.ts';
 import { type AliasHopLookup, aliasHopCanonicals, applyAliasHopLookup } from '../alias-hop.ts';
 import { type IdentityLookups, type RerankGateMeta, prepareRerankGate, readIdentityLookups } from './rerank-gate.ts';
 import { effectiveRrfK } from '../intent-weights.ts';
@@ -595,43 +595,52 @@ async function fetchRareLexCandidates(
   strictKeywordCount: number,
   strictKeywordPageKeys: ReadonlySet<string>,
   relaxedKeywordCandidates: readonly SearchResult[],
-): Promise<readonly SearchResult[]> {
+): Promise<{ candidates: readonly SearchResult[]; requireRarityRanked: boolean }> {
   if (
     req.searchOpts.orFallback === false ||
     hasCJK(req.query) ||
     req.query.trim().split(/\s+/).length < 2 ||
     strictKeywordCount >= RARE_LEX_STRICT_THRESHOLD
   ) {
-    return [];
+    return { candidates: [], requireRarityRanked: false };
   }
+  const hygiene = isKeywordHygieneEnabled(req.searchOpts.keywordHygiene);
   const stripKeylessFill = (r: SearchResult): SearchResult => {
     if (!r.keyword_fill) return r;
     const { keyword_fill: _dropFill, ...rest } = r;
     return rest;
   };
-  if (relaxedKeywordCandidates.length > 0) return relaxedKeywordCandidates.map(stripKeylessFill);
-  if (strictKeywordCount === 0 && !(req.operators?.hasExclusions && req.offset > 0 && req.operators.compiledOrFallbackQuery)) return [];
-  if (req.operators?.hasExclusions && !req.operators.compiledOrFallbackQuery) return [];
+  if (relaxedKeywordCandidates.length > 0) {
+    return { candidates: relaxedKeywordCandidates.map(stripKeylessFill), requireRarityRanked: hygiene };
+  }
+  if (strictKeywordCount === 0 && !(req.operators?.hasExclusions && req.offset > 0 && req.operators.compiledOrFallbackQuery)) {
+    return { candidates: [], requireRarityRanked: false };
+  }
+  if (req.operators?.hasExclusions && !req.operators.compiledOrFallbackQuery) {
+    return { candidates: [], requireRarityRanked: false };
+  }
   const baseOpts = { ...req.searchOpts, ...(req.opts?.useCache === false ? {} : { keywordTimeoutCache: true }) };
   try {
-    const raw = req.operators?.hasExclusions
+    const isExclusionOr = Boolean(req.operators?.hasExclusions);
+    const raw = isExclusionOr
       ? filterExcludedRows(
-          await req.engine.searchKeyword(req.operators.compiledOrFallbackQuery!, { ...baseOpts, orFallback: false }),
+          await req.engine.searchKeyword(req.operators!.compiledOrFallbackQuery!, { ...baseOpts, orFallback: false }),
           req.operators,
         ).map((r) => ({ ...stripKeylessFill(r), keyword_relaxed: true as const }))
       : filterExcludedRows(
           await req.engine.searchKeyword(req.lexicalQuery ?? req.query, { ...baseOpts, orFill: true }),
           req.operators,
         ).map(stripKeylessFill);
-    return strictKeywordPageKeys.size > 0
+    const candidates = strictKeywordPageKeys.size > 0
       ? raw.filter((r) => !strictKeywordPageKeys.has(pageKeyOf(r)))
       : raw;
+    return { candidates, requireRarityRanked: hygiene && !isExclusionOr };
   } catch (err: unknown) {
     if (isDatetimeInputError(err)) throw err;
     rethrowCapabilityRefusal(err);
     const reason = isTimeoutError(err) || isKeywordSkippedAfterTimeout(err) ? 'timeout' : 'provider_error';
     pushDegraded(req.degraded, 'keyword_candidates_incomplete', reason);
-    return [];
+    return { candidates: [], requireRarityRanked: false };
   }
 }
 
@@ -684,6 +693,7 @@ export function assembleRerankPool(
   relaxedPool: readonly SearchResult[],
   allowEgress: (row: SearchResult) => boolean,
   capSessions: boolean,
+  requireRarityRanked?: boolean,
 ): { pool: SearchResult[]; newlyAdmittedRare: SearchResult[] } {
   const effectiveSiblings = capSessions ? [] : siblingRows;
   if (topNIn <= 0 || (effectiveSiblings.length === 0 && relaxedPool.length === 0)) {
@@ -711,6 +721,7 @@ export function assembleRerankPool(
     relaxedCandidates: sessionSafeRelaxed,
     existingPageKeys: headKeys,
     maxCandidates: rareBudget,
+    requireRarityRanked,
   });
   const rareRows: SearchResult[] = [];
   const newlyAdmittedRare: SearchResult[] = [];
@@ -831,7 +842,7 @@ export async function rerankAndPin(
   let rerankInput = deduped;
   if (rerankerReady && effectiveModality !== 'image' && deduped.length > 0) {
     const cappedBase = capConversationHead(deduped, rerankerOpts.topNIn);
-    const [siblingRows, relaxedPool] = await Promise.all([
+    const [siblingRows, rareLex] = await Promise.all([
       expandConversationSiblings(req, cappedBase, rerankerOpts.topNIn, queryEmbedding, embeddingColumn),
       fetchRareLexCandidates(req, strictKeywordCount, strictKeywordPageKeys, relaxedKeywordCandidates),
     ]);
@@ -839,9 +850,10 @@ export async function rerankAndPin(
       cappedBase,
       rerankerOpts.topNIn,
       siblingRows,
-      relaxedPool,
+      rareLex.candidates,
       (row) => !rerankEgressDenied(req.modeInput.decide, rerankModel, [row]),
       resolvedMode.diverse_pool_depth > 0,
+      rareLex.requireRarityRanked,
     );
     rerankInput = assembled.pool;
     if (rerankInput !== deduped && resolvedMode.subquery_fusion === 'max_rrf' && subqueryCandidates && subqueryCandidates.size > 1) {

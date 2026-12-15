@@ -2744,6 +2744,7 @@
     "search.intent_patterns",
     "search.keywordOrFallback",
     "search.keyword_arm_confidence_floor",
+    "search.keyword_hygiene",
     "search.keyword_phrase",
     "search.keyword_statement_timeout_ms",
     "search.keyword_timeout_negative_cache_seconds",

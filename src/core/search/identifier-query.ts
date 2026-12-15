@@ -98,12 +98,24 @@ export function textContainsIdentifier(text: string, id: Identifier): boolean {
 }
 
 const HASH_NUMBER_RE = /^#(\d+)$/;
+const LEADING_PUNCT = new Set(['(', '[', '{', '<', "'", '‘', '“']);
+const TRAILING_PUNCT = new Set([')', ']', '}', '>', "'", '’', '”', '.', ',', ';', ':', '!', '?']);
+
+function trimTokenPunct(raw: string): string {
+  let start = 0;
+  let end = raw.length;
+  while (start < end && LEADING_PUNCT.has(raw[start]!)) start++;
+  while (end > start && TRAILING_PUNCT.has(raw[end - 1]!)) end--;
+  return start === 0 && end === raw.length ? raw : raw.slice(start, end);
+}
 
 /** Distinct identifier tokens appearing inside a multi-word query (hash numbers without `#`, plus parseIdentifier tokens). */
 export function queryIdentifierTokens(query: string): string[] {
   const idents = new Set<string>();
   for (const raw of query.split(/\s+/)) {
-    const token = raw.replace(/^[(\[{<'\u2018\u201c]+|[)\]}>'\u2019\u201d.,;:!?]+$/gu, '');
+    if (!raw) continue;
+    const token = trimTokenPunct(raw);
+    if (!token || token.length > 200) continue;
     const hash = HASH_NUMBER_RE.exec(token);
     if (hash) idents.add(hash[1]!);
     else if (parseIdentifier(token)) idents.add(token);

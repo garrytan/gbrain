@@ -53,7 +53,7 @@ export const findByTitleFuzzy: StoreMember<[name: string, dirPrefix?: string, mi
 /** Options no keyword statement reads: hybrid-search, vector and reporting knobs. */
 const NOT_READ = new Set([
   'onVectorPoolMeta', 'vectorLegacyGuard', 'hnswIterativeScan', 'cjkKeyword', 'onKeywordIncomplete', 'adaptiveReturn',
-  'autocut', 'nearSymbol', 'walkDepth', 'orFallback', 'recallProbes', 'orFill', 'keywordTimeoutCache', 'rankQuery', 'embeddingColumn',
+  'autocut', 'nearSymbol', 'walkDepth', 'orFallback', 'recallProbes', 'orFill', 'keywordTimeoutCache', 'rankQuery', 'keywordHygiene', 'embeddingColumn',
   'recencyBoost', 'salience', 'recency', 'since', 'until', 'tokenBudget', 'takesHoldersAllowList', 'useCache',
   'intentWeighting', 'reranker', 'floorRatio', 'crossModal', 'graph_signals', 'relationalRetrieval',
   'relationalRetrievalDepth', 'relationalRerankPin', 'relationalPlanner', 'relationalOrientOneHop',
@@ -285,13 +285,8 @@ export const searchKeyword: StoreMember<[query: string, opts?: SearchOpts], Sear
   // else `$1` itself.
   const run = (match: string, rank: string, limitOverride?: number) =>
     call(match, rankQuery ?? (opts?.orFallback || opts?.recallProbes ? rank : match), limitOverride);
-  // keywordOptions above refuses any non-english GBRAIN_FTS_LANGUAGE, so filtering PostgreSQL's English stopwords
-  // before capping at RARITY_MAX_KEYWORD_TERMS matches PGLite's rareTermPagesSql('english') without a new NAPI method.
-  const rustRarityTerms = offset > 0
-    ? null
-    : selectRarityCandidateTerms(query, { stopwords: ENGLISH_FTS_STOPWORDS, maxTerms: RARITY_MAX_KEYWORD_TERMS });
   return keywordArmRows({
-    query, strict, orFallback: opts?.orFallback, recallProbes: opts?.recallProbes, orFill: opts?.orFill, limit, offset, toResult: rowToSearchResult,
+    query, strict, orFallback: opts?.orFallback, recallProbes: opts?.recallProbes, orFill: opts?.orFill, keywordHygiene: opts?.keywordHygiene, limit, offset, toResult: rowToSearchResult,
     runProbe: run, onIncomplete: opts?.onKeywordIncomplete,
     runHandles: async handles => {
       if (query.trim() === '' || handles.length === 0) return [];
@@ -300,11 +295,18 @@ export const searchKeyword: StoreMember<[query: string, opts?: SearchOpts], Sear
       const rows: Row[] = await storeCall({ member: 'searchKeyword' }, () => brain.searchKeywordPages(query, handleOptions));
       return rows.map(rowToSearchResult);
     },
-    runRelaxed: async orQuery => rankOrFallbackByRarity({
-      query, rows: await run(orQuery, orQuery), limit, offset, candidateTerms: rustRarityTerms, runRare: q => run(q, orQuery),
-      readTermPages: async terms => (await storeCall({ member: 'searchKeyword' },
-        () => brain.keywordRareTermPages(terms, RARE_TERM_CHUNK_CAP))) as RareTermPages[],
-    }),
+    runRelaxed: async orQuery => {
+      // keywordOptions above refuses any non-english GBRAIN_FTS_LANGUAGE, so filtering PostgreSQL's English stopwords
+      // before capping at RARITY_MAX_KEYWORD_TERMS matches PGLite's rareTermPagesSql('english') without a new NAPI method.
+      const rustRarityTerms = offset > 0
+        ? null
+        : selectRarityCandidateTerms(query, { stopwords: ENGLISH_FTS_STOPWORDS, maxTerms: RARITY_MAX_KEYWORD_TERMS, hygiene: opts?.keywordHygiene });
+      return rankOrFallbackByRarity({
+        query, rows: await run(orQuery, orQuery), limit, offset, candidateTerms: rustRarityTerms, hygiene: opts?.keywordHygiene, runRare: q => run(q, orQuery),
+        readTermPages: async terms => (await storeCall({ member: 'searchKeyword' },
+          () => brain.keywordRareTermPages(terms, RARE_TERM_CHUNK_CAP))) as RareTermPages[],
+      });
+    },
   });
 };
 

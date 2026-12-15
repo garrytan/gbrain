@@ -1222,7 +1222,7 @@ export async function hybridSearchCached(
   // Result caching is off (semanticResultCacheAvailable() === false): skip the
   // key/config setup entirely so the wrapper costs no round-trips of its own.
   const semanticCache = semanticResultCacheAvailable() && !parsedOps.hasOperators
-    ? await prepareSemanticCache(engine, parsedOps.cleanQuery, opts, resolvedForCache, knobsHash, queryPrefix)
+    ? await prepareSemanticCache(engine, parsedOps.cleanQuery, opts, resolvedForCache, knobsHash, queryPrefix, modeInputForCache.keywordHygiene)
     : null;
   const skipCache = semanticCacheSkipped(opts, semanticCache, parsedOps);
 

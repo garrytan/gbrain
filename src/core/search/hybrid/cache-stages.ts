@@ -24,6 +24,7 @@ import { liftModeCut } from '../page-rank-cut.ts';
 import { normalizeRelationalRerankPin } from '../relational-rerank-pin.ts';
 import { recordSearchTelemetry } from '../telemetry.ts';
 import { resolveEffectiveRecency, resolveEffectiveSalience } from './effective-modes.ts';
+import { KEYWORD_HYGIENE_KEY, resolveKeywordHygiene } from '../keyword-or-rarity.ts';
 import { resolveHardExcludes } from '../source-boost.ts';
 import { loadConfigSnapshot } from '../../config-snapshot.ts';
 import { pickDecideConfig } from '../../ai/decide/config.ts';
@@ -108,6 +109,7 @@ export async function prepareSemanticCache(
   resolvedForCache: ResolvedSearchKnobs,
   knobsHash: typeof KnobsHashFn,
   queryPrefix = '',
+  keywordHygieneConfig?: string,
 ): Promise<SemanticCacheHandle> {
   const mergedCfgCached = await loadConfigWithEngine(engine).catch(() => null);
   const cfgCached = mergedCfgCached ?? ((await import('../../config.ts')).loadConfig()) ?? { engine: 'pglite' as const };
@@ -140,13 +142,16 @@ export async function prepareSemanticCache(
 
   // Cache key carries the column + provider so different embedding spaces
   // never collide on the same `(source_id, query_text)` row.
-  const decideSnapshot = pickDecideConfig(await loadConfigSnapshot(engine));
+  const cfgSnap = await loadConfigSnapshot(engine);
+  const decideSnapshot = pickDecideConfig(cfgSnap);
+  const keywordHygiene = resolveKeywordHygiene(opts?.keywordHygiene, keywordHygieneConfig ?? cfgSnap?.[KEYWORD_HYGIENE_KEY]);
   const decideCtx = decideSnapshot ? await resolveDecideSearchContext(engine, decideSnapshot, {
     rerankerModel: resolvedForCache.reranker_model, rerankerEnabled: resolvedForCache.reranker_enabled, decide: opts?.decide,
   }).catch(() => undefined) : undefined;
   const decideKnobs = decideKnobsPart(decideCtx);
   const cacheKnobsHash = knobsHash(resolvedForCache, {
     ...(decideKnobs ? { decide: decideKnobs } : {}),
+    ...(keywordHygiene === false ? { keywordHygiene: false } : {}),
     embeddingColumn: resolvedColCached.name,
     embeddingModel: resolvedColCached.embeddingModel,
     // #2825 — fold the resolved hard-exclude prefix list (defaults ∪

@@ -1696,13 +1696,13 @@ export class PostgresEngine implements BrainEngine {
     };
     const strict = opts?.orFill ? [] : await runKeyword(query);
     if (Number(strict[0]?.bounded_rows) >= KEYWORD_RANK_CANDIDATES) opts?.onKeywordIncomplete?.('candidate_budget');
-    return keywordArmRows<Record<string, unknown>>({ query, strict, orFallback: opts?.orFallback, recallProbes: opts?.recallProbes, orFill: opts?.orFill, limit, offset, toResult: rowToSearchResult, onIncomplete: opts?.onKeywordIncomplete,
-      runProbe: (match, rank) => runKeyword(match, true, rank),
+    return keywordArmRows<Record<string, unknown>>({ query, strict, orFallback: opts?.orFallback, recallProbes: opts?.recallProbes, orFill: opts?.orFill, keywordHygiene: opts?.keywordHygiene, limit, offset, toResult: rowToSearchResult, onIncomplete: opts?.onKeywordIncomplete,
+      runProbe: async (match, rank) => { const rows = await runKeyword(match, true, rank); if (Number(rows[0]?.bounded_rows) >= KEYWORD_RANK_CANDIDATES) opts?.onKeywordIncomplete?.('candidate_budget'); return rows; },
       runHandles: handles => keywordPagesImpl.searchHandlePages((read, settings) => runScoped(tx => read(scopedRead(this.engineSqlOn(tx))), settings), query, handles, opts, limit, { statementTimeout, statementSettings: KEYWORD_STATEMENT_SETTINGS }),
       runRelaxed: async (orQuery) => {
         const shares = await readOrTokenShares((sql, p) => this.executeRaw(sql, p), query, ftsLang);
         const narrowed = narrowedOrFallbackText(shares), common = commonOrTokens(shares, RARE_TERM_CHUNK_CAP);
-        const rarityTerms = rareTermsToRead(query, offset, common, shares);
+        const rarityTerms = rareTermsToRead(query, offset, common, shares, opts?.keywordHygiene);
         const prefetchTerms = this._pageTransaction ? null : rarityTerms;
         let rarityRows: RareTermPages[] | undefined;
         const rows = await runKeyword(narrowed ?? orQuery, true, orQuery, prefetchTerms ? async (tx) => {
@@ -1710,7 +1710,7 @@ export class PostgresEngine implements BrainEngine {
           rarityRows = prefetchTerms.length ? await tx.unsafe<RareTermPages[]>(rareTermPagesSql(ftsLang), [prefetchTerms, RARE_TERM_CHUNK_CAP]).catch(() => []) : [];
         } : undefined);
         if (narrowed || Number(rows[0]?.bounded_rows) >= KEYWORD_RANK_CANDIDATES) opts?.onKeywordIncomplete?.('candidate_budget');
-        return rankOrFallbackByRarity<Record<string, unknown>>({ query, rows, limit, offset, candidateTerms: rarityTerms, runRare: q => runKeyword(q, true, orQuery),
+        return rankOrFallbackByRarity<Record<string, unknown>>({ query, rows, limit, offset, candidateTerms: rarityTerms, hygiene: opts?.keywordHygiene, runRare: q => runKeyword(q, true, orQuery),
           readTermPages: terms => rarityRows !== undefined ? Promise.resolve(rarityRows) : runScoped(tx => tx.unsafe<RareTermPages[]>(rareTermPagesSql(ftsLang), [terms, RARE_TERM_CHUNK_CAP]), { statement_timeout: statementTimeout, enable_seqscan: 'off', ...KEYWORD_STATEMENT_SETTINGS }) });
       } });
   }

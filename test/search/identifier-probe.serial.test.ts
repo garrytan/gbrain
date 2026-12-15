@@ -268,11 +268,36 @@ for (const kind of testBackends()) {
            SELECT p.id, 0, p.compiled_truth, 'compiled_truth'
            FROM pages p WHERE p.slug LIKE 'logs/err-burst-429-%'`,
         );
+        await engine.executeRaw(
+          `UPDATE content_chunks SET embedding = $1::vector, model = $2, embedded_text_hash = md5(chunk_text)
+           WHERE page_id IN (SELECT id FROM pages WHERE slug LIKE 'logs/err-burst-429-%' ORDER BY id LIMIT 35)`,
+          [CLOSE, MODEL],
+        );
         await page(
           'incidents/qzxburstnote-runbook',
           'Burst throttling runbook',
           'When qzxburstnote triggers throttling, apply circuit breaker step 2.',
           FAR,
+        );
+        // Remote excludePrivate scoping fixture: 505 visibility:private pages holding 'eu-central-2' + 1 public page in 'default'.
+        await engine.executeRaw(
+          `INSERT INTO pages (slug, source_id, type, title, compiled_truth, frontmatter, knowledge_revision, text_projection_revision, chunker_version)
+           SELECT 'private/eu-central-2-' || i, 'default', 'note', 'Private eu-central-2 ' || i,
+             'Private eu-central-2 record ' || i || '.', '{"visibility":"private"}'::jsonb,
+             '${rev}'::uuid, '${rev}'::uuid, 4
+           FROM generate_series(1, 505) i`,
+        );
+        await engine.executeRaw(
+          `INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source)
+           SELECT p.id, 0, p.compiled_truth, 'compiled_truth'
+           FROM pages p WHERE p.slug LIKE 'private/eu-central-2-%'`,
+        );
+        await page(
+          'incidents/public-eu-central-2-only',
+          'Public eu-central-2 note',
+          'Single public eu-central-2 escalation note.',
+          FAR,
+          { sourceId: 'default' },
         );
         // Cross-scope isolation fixture: 505 pages in 'other' holding 'ap-south-1', only 1 in 'default'.
         await engine.executeRaw(
@@ -355,10 +380,47 @@ for (const kind of testBackends()) {
         }
       });
 
+      test('hybridSearch unsaturated >=5-row ERR-BURST-429 probe does not inflate strictKeywordCount and admits rare runbook to rerank', async () => {
+        let receivedDocs: string[] = [];
+        __setRerankTransportForTests(async (_url, init) => {
+          const payload = JSON.parse(init.body as string) as { documents: string[] };
+          receivedDocs = payload.documents;
+          const results = payload.documents.map((doc, index) => ({
+            index,
+            relevance_score: doc.includes('qzxburstnote') ? 0.99 : 0.1 - index * 0.001,
+          }));
+          results.sort((a, b) => b.relevance_score - a.relevance_score);
+          return new Response(JSON.stringify({ results }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        });
+        try {
+          const results = await hybridSearch(engine, ERROR_CODE_Q, {
+            limit: 10,
+            expansion: false,
+            sourceId: 'default',
+            reranker: { enabled: true, model: 'voyage:rerank-2.5', topNIn: 25, topNOut: null },
+          });
+          expect(receivedDocs.some((d) => d.includes('qzxburstnote'))).toBe(true);
+          expect(results[0]?.slug).toBe('incidents/qzxburstnote-runbook');
+        } finally {
+          __setRerankTransportForTests(null);
+        }
+      });
+
       test('saturation is scoped: 505 pages in other source do not saturate a single hit in default source', async () => {
         const q = 'What is the escalation note for ap-south-1 outage?';
         const rows = await engine.searchKeyword(q, { limit: 50, orFallback: true, sourceId: 'default' });
         expect(rows[0]?.slug).toBe('incidents/default-ap-south-1-only');
+        expect((rows[0] as { keyword_probe?: boolean }).keyword_probe).toBe(true);
+        expect(rows[0]?.keyword_relaxed).toBeUndefined();
+      });
+
+      test('saturation is visibility-scoped: 505 private pages do not saturate matched_pages under excludePrivate', async () => {
+        const q = 'What is the escalation note for eu-central-2 outage?';
+        const rows = await engine.searchKeyword(q, { limit: 50, orFallback: true, ...REMOTE });
+        expect(rows[0]?.slug).toBe('incidents/public-eu-central-2-only');
         expect((rows[0] as { keyword_probe?: boolean }).keyword_probe).toBe(true);
         expect(rows[0]?.keyword_relaxed).toBeUndefined();
       });
