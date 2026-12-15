@@ -46,7 +46,7 @@ import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, sa
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { FACT_FENCE_KIND } from '../generations/fence.ts';
 import { factsFenceHeld, pageFenceRowKeys } from '../generations/fence-evidence.ts';
-import { withdrawalCoversFactSql } from '../access/member-facts.ts';
+import { withdrawalCoversRowSplitSql } from '../facts/withdrawal-schema.ts';
 import { factFingerprintsLateralSql, isWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { attributionCompatible } from '../facts/attribution.ts';
 import type { FactAttribution } from '../engine.ts';
@@ -60,6 +60,18 @@ const previewFix = (sourceId: string) => readFix('Previews the unwithdrawn-facts
 export type UnwithdrawnFactClass = 'evidenced' | 'ambiguous' | 'excluded';
 
 const INSTANT = (column: string) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+
+const WITHDRAWAL_COVERS = withdrawalCoversRowSplitSql('w', 'f');
+const WITHDRAWN_SQL = `(${isWithdrawnFactSql({ subjectSql: WITHDRAWAL_COVERS.keyed, fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' })}
+  OR (${WITHDRAWAL_COVERS.rowUnbacked} AND ${isWithdrawnFactSql({ subjectSql: WITHDRAWAL_COVERS.subjectReachesUnbacked, fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' })}))`;
+
+const activeDuplicateVisibilitySql = (visibility: 'private' | 'world') =>
+  `EXISTS (SELECT 1 FROM facts a WHERE a.source_id = f.source_id AND a.visibility = '${visibility}'
+     AND gbrain_fact_fingerprint(a.fact) = fp.fp AND a.source_markdown_slug IS NOT DISTINCT FROM r.slug
+     AND a.expired_at IS NULL AND (a.valid_until IS NULL OR a.valid_until > now())
+     AND a.entity_slug IS NOT DISTINCT FROM f.entity_slug
+     AND (a.attributed_to IS NULL OR f.attributed_to IS NULL OR a.attributed_to = f.attributed_to))`;
+const ACTIVE_DUPLICATE_SQL = `(${activeDuplicateVisibilitySql('private')} OR ${activeDuplicateVisibilitySql('world')})`;
 
 /** One candidate as the preview showed it; the apply rechecks every field. */
 export interface UnwithdrawnFactCandidate {
@@ -113,11 +125,8 @@ export async function classifyUnwithdrawnFacts(db: BrainEngine, sourceIds: strin
     SELECT f.id, r.source_id, r.slug, f.fact, f.visibility, f.entity_slug, f.attributed_to, f.superseded_by IS NOT NULL AS superseded, r.generation_id, r.generation,
            r.retired_at, ${INSTANT('f.expired_at')} AS expired_at, r.preimage, fp.fp AS fingerprint,
            p.id AS page_id, p.deleted_at IS NOT NULL AS page_deleted, p.version_history_gap_at IS NOT NULL AS history_gap,
-           ${isWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' })} AS withdrawn,
-           EXISTS (SELECT 1 FROM facts a WHERE a.source_id = f.source_id AND a.source_markdown_slug = r.slug
-             AND a.expired_at IS NULL AND (a.valid_until IS NULL OR a.valid_until > now())
-             AND gbrain_fact_fingerprint(a.fact) = fp.fp AND a.entity_slug IS NOT DISTINCT FROM f.entity_slug
-             AND (a.attributed_to IS NULL OR f.attributed_to IS NULL OR a.attributed_to = f.attributed_to)) AS active_duplicate
+           ${WITHDRAWN_SQL} AS withdrawn,
+           ${ACTIVE_DUPLICATE_SQL} AS active_duplicate
       FROM retired r
       JOIN facts f ON f.id = r.fact_id AND f.source_id = r.source_id
       ${factFingerprintsLateralSql('f', 'fp')}
