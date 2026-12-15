@@ -87,3 +87,26 @@ Worktrees /var/tmp/c1/hwt, wt-trial, wt-gates, wt-p8, /code/c1-scratch (a3ff2539
 - Take carry's side. Keep main 31dafce26a's getChunkPage refusal as is (row 4 is getChunkWindows only).
 - Tests: test/engine-parity/c1-carry-chunk-windows-private.test.ts (new), search-private-fence.test.ts getChunkWindows case (now served on Rust, control page added).
 - Gates on 5b5c5174bc (tree cae3b0e897), /var/tmp/c1/d/final/: all rc=0; census 2808/5 (known 5), +2 Rust page-purge cases run separately: 2/0; Rule409 absence 2/0, reachable pg17 2/0, pg16 2/0. Scratch S4 = local vorflux/c1-r4-scratch 57d5d94809 (tree 98109fe318) = merge of S2 9f77fb2d58 + carry 5b5c5174bc, addon-p8j. Local only.
+
+### Row 4: the two differences from main that Ember accepted (EMBER-c1-153)
+- getChunkWindows awaits the async carry `storePagePolicy(brain, ...)`. Main calls a sync `storePagePolicy(member, ...)`.
+- Carry adds `await refuseUnmodelledLineage(brain, 'getChunkWindows', ...)`. It fails closed when the store cannot model the caller's lineage. Main has no such call. Keep both when merging.
+- Follow-up commit 57a4e45e9d adds the explicit world-only reader case to c1-carry-chunk-windows-private.test.ts (3/0 on 4 arms).
+
+## Row 1 merge note (listFenceRowTrust; red 98a935a348, fix bdc4cff38d, test seed fecd4504a6, sibling fix 689c14564d, registries bbd84298c9)
+- New carry-owned files, byte copies of main 31dafce26a:
+  - src/core/engine-sql/c1-fence-row-trust.ts = main engine-sql/cli-reads-ops.ts FenceRowKey, FenceRowTrust, listFenceRowTrust.
+  - src/core/rust-engine/store-members/c1-fence-row-trust.ts = main store-members/trust-fence.ts listFenceRowTrust.
+  - src/core/engine-members/c1-fence-row-trust.ts (C1FenceRowTrustMembers) = main read-statements.ts:96-97.
+  - At the part 8 / main merge, delete these three files and take main's homes. Repoint the stamp.ts FenceRowTrust import to '../engine-sql/cli-reads-ops.ts'.
+- stamp.ts: applyFenceRowTrust is byte-equal to main. FENCE_ROW_SQL and its two sql.ts imports are gone. TrustExec adds 'listFenceRowTrust'.
+- eval-contradictions/scoped-read.ts:54/:91: Pick adds 'listFenceRowTrust', as main does (main also has 'readGuestMarks', which carry lacks).
+- Wiring: engine.ts extends, pglite and postgres facade-members, store-members/index.ts, members.ts 'facts', member-access.ts, confirming-reads.ts.
+- Sibling fix 689c14564d, same kind as row 4:
+  - page-ops.ts readScope passes `{ callerReaders: true }`, as main page-ops.ts:68. This covers getContentFlagsByPageIds, getUnverifiedExtractionPageIds and getEffectiveDates.
+  - link-queries.ts getAdjacencyBoosts passes `{ callerReaders: true }`, as main's scopeOf CALLER_READERS (link-queries.ts:94/:98).
+  - Before the fix, Rust MCP search caught these refusals in hybrid.ts and dropped the content-flag warning, the unverified-stub quarantine and the adjacency boost.
+- Test seed: on the Rust arm, the write-gate receipt and the trust proposal are written with the store's own writes, because both members are held on carry. Main serves both as the same single store calls.
+- Registries: Rule409 C1_CARRY_ALLOWED, postgres-engine-sql-cases.ts out-of-scope:c1-fence-row-trust, goldens (exports runtime/types, rls-scope-inventory, sql-text _classification), coverage.ts c1_carry_fence_row_trust.
+- `git merge-tree bbd84298c9 3014436d18`: the same 110 conflict lines as 5b5c5174bc. There is no new conflict.
+- Gates on bbd84298c9 (tree b709a9586a), /var/tmp/c1/d/final/: all rc=0. Census 2808/5 (the known 5). +2 Rust page-purge cases run separately: 2/0. Rule409 absence 2/0, reachable pg17 2/0, pg16 2/0.
