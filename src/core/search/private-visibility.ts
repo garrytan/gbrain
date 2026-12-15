@@ -893,35 +893,35 @@ const policyCacheEntry = (key: object): EnginePolicyCacheEntry => {
   return entry;
 };
 
+const isRecoveredRetryError = (err: unknown): boolean => typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'GBRAIN_RECOVERED_RETRY';
 function evictPolicyEngine(key: object): void {
   honorAliasEngines.delete(key); aliasOptOutEngines.delete(key); exposeEngines.delete(key); strictEngines.delete(key);
   const entry = cache.get(key);
   if (!entry) return;
-  entry.at = undefined; entry.expose = undefined;
-  const unregister = entry.unregister; entry.unregister = undefined;
-  unregister?.();
+  entry.disconnectEpoch = (entry.disconnectEpoch ?? 0) + 1; entry.at = undefined; entry.expose = undefined;
+  const unregister = entry.unregister; entry.unregister = undefined; unregister?.();
 }
-
+const pruneClosed = (set: Set<object>): void => { for (const key of set) if (!isEngineOpen(key)) evictPolicyEngine(key); };
 function watchPolicyEngine(key: object): number {
-  const entry = policyCacheEntry(key);
-  const epoch = entry.disconnectEpoch ?? 0;
+  const entry = policyCacheEntry(key); const epoch = entry.disconnectEpoch ?? 0;
   if (entry.unregister) return epoch;
   let unregister: (() => void) | undefined;
-  const raw = (key as { registerBeforeDisconnect?: (stop: () => Promise<void>) => unknown }).registerBeforeDisconnect?.(async () => {
-    const cur = policyCacheEntry(key); cur.disconnectEpoch = (cur.disconnectEpoch ?? 0) + 1; evictPolicyEngine(key); unregister?.();
-  });
+  const raw = (key as { registerBeforeDisconnect?: (stop: () => Promise<void>) => unknown }).registerBeforeDisconnect?.(async () => { evictPolicyEngine(key); unregister?.(); });
   if (typeof raw === 'function') { unregister = raw as () => void; entry.unregister = unregister; }
   return epoch;
 }
-type TrackedPolicyKey = { key: object; epoch: number } | 'degraded' | 'closed';
-const trackPolicyKey = (engine: BrainEngine): TrackedPolicyKey =>
-  isEngineDegraded(engine) ? 'degraded' : isEngineOpen(engineKey(engine)) ? { key: engineKey(engine), epoch: watchPolicyEngine(engineKey(engine)) } : 'closed';
-function livePolicyKey(engine: BrainEngine, tracked: TrackedPolicyKey): object | null {
-  if (tracked === 'closed' || isEngineDegraded(engine)) return null;
+type TrackedPolicyKey = { key: object; epoch: number } | null;
+function trackPolicyKey(engine: BrainEngine): TrackedPolicyKey {
+  if (isEngineDegraded(engine)) return null;
   const key = engineKey(engine);
-  if (!isEngineOpen(key)) return null;
-  if (tracked === 'degraded') { watchPolicyEngine(key); return key; }
-  return key === tracked.key && (cache.get(key)?.disconnectEpoch ?? 0) === tracked.epoch ? key : null;
+  if (!isEngineOpen(key)) { evictPolicyEngine(key); return null; }
+  return { key, epoch: watchPolicyEngine(key) };
+}
+function livePolicyKey(engine: BrainEngine, tracked: TrackedPolicyKey): object | null {
+  if (isEngineDegraded(engine)) return null;
+  const key = engineKey(engine);
+  if (!isEngineOpen(key)) { evictPolicyEngine(key); return null; }
+  return tracked && key === tracked.key && (cache.get(key)?.disconnectEpoch ?? 0) === tracked.epoch ? key : null;
 }
 /**
  * An engine opened from settings keeps its own policy here instead (keyed by engineKey, so it goes with the engine and a
@@ -938,6 +938,7 @@ function honorAliases(): boolean {
   const scoped = embeddedKeyInScope();
   if (scoped) return embeddedPolicy.get(scoped)?.honorAliases ?? true;
   if (unscopedWithOpenEmbeddedEngines()) return true;
+  pruneClosed(aliasOptOutEngines); pruneClosed(honorAliasEngines);
   return honorAliasEngines.size > 0 || aliasOptOutEngines.size === 0;
 }
 
@@ -951,7 +952,7 @@ export async function readHonorAliases(
   opts?: { onError?: 'throw' | 'fail_closed'; timeoutMs?: number },
 ): Promise<boolean> {
   const embedded = embeddedKey(engine);
-  const tracked: TrackedPolicyKey = embedded ? 'closed' : trackPolicyKey(engine);
+  const tracked: TrackedPolicyKey = embedded ? null : trackPolicyKey(engine);
   try {
     const raw = opts?.timeoutMs !== undefined
       ? await engine.getConfig(HONOR_ALIASES_KEY, { timeoutMs: opts.timeoutMs })
@@ -964,10 +965,10 @@ export async function readHonorAliases(
     (optOut ? honorAliasEngines : aliasOptOutEngines).delete(live);
     return !optOut;
   } catch (error) {
-    if (opts?.onError !== 'fail_closed') throw error;
+    if (opts?.onError !== 'fail_closed' || isRecoveredRetryError(error)) throw error;
     if (embedded) { embeddedPolicyOf(embedded).honorAliases = true; return true; }
     const live = livePolicyKey(engine, tracked);
-    if (!live) { if (!isEngineDegraded(engine)) aliasOptOutEngines.delete(engineKey(engine)); return true; }
+    if (!live) return true;
     aliasOptOutEngines.delete(live);
     honorAliasEngines.add(live);
     return true;
@@ -1341,6 +1342,7 @@ function processPrivacyRelaxed(): boolean {
   const scoped = embeddedKeyInScope();
   if (scoped) return embeddedPolicy.get(scoped)?.expose === true;
   if (unscopedWithOpenEmbeddedEngines()) return false;
+  pruneClosed(exposeEngines); pruneClosed(strictEngines);
   return exposeEngines.size > 0 && strictEngines.size === 0;
 }
 
@@ -1353,21 +1355,22 @@ function processPrivacyRelaxed(): boolean {
  */
 export async function remotePrivacyRelaxed(engine: BrainEngine): Promise<boolean> {
   if (process.env.GBRAIN_REMOTE_PRIVATE_PAGES === '1') return true; // incident escape hatch
-  const initialKey = isEngineDegraded(engine) ? null : engineKey(engine);
-  const hit = initialKey ? cache.get(initialKey) : undefined;
-  if (hit?.at !== undefined && hit.expose !== undefined && Date.now() - hit.at < CACHE_TTL_MS && isEngineOpen(initialKey!)) return hit.expose;
   const embedded = embeddedKey(engine);
-  let tracked: TrackedPolicyKey = embedded ? 'closed' : trackPolicyKey(engine);
+  const initialKey = isEngineDegraded(engine) ? null : engineKey(engine);
+  if (initialKey && !isEngineOpen(initialKey)) evictPolicyEngine(initialKey);
+  const hit = initialKey ? cache.get(initialKey) : undefined;
+  if (hit?.at !== undefined && hit.expose !== undefined && Date.now() - hit.at < CACHE_TTL_MS) return hit.expose;
+  const tracked: TrackedPolicyKey = embedded ? null : trackPolicyKey(engine);
   let expose = false;
   let readOk = false;
   try {
     const v = await engine.getConfig(REMOTE_PRIVATE_PAGES_KEY);
     expose = v === 'visible' || v === 'true' || v === '1';
     readOk = true;
-  } catch { /* config unreadable → enforce (fail-closed); never cache error across reconnect */ }
-  const midLive = embedded ? null : livePolicyKey(engine, tracked);
-  if (!embedded && !midLive) { if (!readOk && initialKey) exposeEngines.delete(initialKey); return expose; }
-  if (midLive) tracked = { key: midLive, epoch: watchPolicyEngine(midLive) };
+  } catch (error) {
+    if (isRecoveredRetryError(error)) throw error; // never swallow DegradedRecoveredRetryError
+  }
+  if (!embedded && !livePolicyKey(engine, tracked)) return expose;
   await readHonorAliases(engine, { onError: 'fail_closed' });
   if (embedded) {
     const entry = policyCacheEntry(engineKey(engine));

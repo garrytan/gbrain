@@ -82,6 +82,7 @@ describeE2E('embedded engine on Postgres (B3a)', () => {
     const before = __aliasPolicyEngineCountForTests();
     const engine = await createEngine({ engine: 'postgres', database_url: url });
     await engine.connect({ engine: 'postgres', database_url: url, poolSize: 1 } as never);
+    let release: (() => void) | undefined;
     try {
       await engine.transaction(async tx => {
         await readHonorAliases(tx);
@@ -98,7 +99,6 @@ describeE2E('embedded engine on Postgres (B3a)', () => {
       await engine.setConfig(REMOTE_PRIVATE_PAGES_KEY, 'visible');
       let entered!: () => void;
       const atBarrier = new Promise<void>(r => { entered = r; });
-      let release!: () => void;
       const done = new Promise<void>(r => { release = r; });
       const unreg = (engine as { registerBeforeDisconnect(fn: () => Promise<void>): () => void }).registerBeforeDisconnect(async () => {
         entered();
@@ -109,7 +109,7 @@ describeE2E('embedded engine on Postgres (B3a)', () => {
       expect(await readHonorAliases(engine, { onError: 'fail_closed' })).toBe(false);
       expect(await remotePrivacyRelaxed(engine)).toBe(true);
       expect(__aliasPolicyEngineCountForTests()).toBe(before);
-      release();
+      release?.();
       await disc;
       unreg();
       expect(__aliasPolicyEngineCountForTests()).toBe(before);
@@ -129,9 +129,31 @@ describeE2E('embedded engine on Postgres (B3a)', () => {
       await engine.connect({ engine: 'postgres', database_url: url, poolSize: 1 } as never);
       expect(await remotePrivacyRelaxed(engine)).toBe(true);
       expect(__aliasPolicyEngineCountForTests()).toBe(before + 2);
+
+      // Aborted PostgresEngine disconnect clears TTL cache so post-abort read observes tightened 'hidden' immediately.
+      await engine.setConfig(REMOTE_PRIVATE_PAGES_KEY, 'hidden');
+      let abortEntered!: () => void;
+      const atAbort = new Promise<void>(r => { abortEntered = r; });
+      const abortDone = new Promise<void>(r => { release = r; });
+      const unregAbort = (engine as { registerBeforeDisconnect(fn: () => Promise<void>): () => void }).registerBeforeDisconnect(async () => {
+        abortEntered();
+        await abortDone;
+        throw new Error('aborted pg hook');
+      });
+      const aborted = engine.disconnect();
+      aborted.catch(() => {});
+      await atAbort;
+      expect(await remotePrivacyRelaxed(engine)).toBe(false);
+      release?.();
+      await expect(aborted).rejects.toThrow('aborted pg hook');
+      unregAbort();
+      expect(await remotePrivacyRelaxed(engine)).toBe(false);
+      expect(__aliasPolicyEngineCountForTests()).toBe(before + 2);
+
       await engine.setConfig(HONOR_ALIASES_KEY, '');
       await engine.setConfig(REMOTE_PRIVATE_PAGES_KEY, '');
     } finally {
+      release?.();
       await engine.disconnect();
     }
     expect(__aliasPolicyEngineCountForTests()).toBe(before);

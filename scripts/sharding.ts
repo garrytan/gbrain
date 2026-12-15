@@ -356,9 +356,9 @@ export function partition(
       for (let i = g * size; i < end; i++) if (totals[i]! < min) min = totals[i]!;
       return min;
     };
-    tuples.forEach((t, k) => {
-      if (!spread.files.has(t.path)) return;
-      const isAlsoSecondary = secondary?.has(t.path) ?? false;
+    // Place overlap files (primary ∩ secondary) before primary-only files so
+    // secondary counts stay balanced within ±1 even across multi-round |primary| > groups.
+    const placePrimary = (k: number, isAlsoSecondary: boolean) => {
       let g = 0;
       for (let j = 1; j < groups; j++) {
         if (
@@ -372,6 +372,12 @@ export function partition(
       heldPrimary[g] = heldPrimary[g]! + 1;
       if (isAlsoSecondary) heldSecondary[g] = heldSecondary[g]! + 1;
       place(k, g * size, Math.min(n, (g + 1) * size));
+    };
+    tuples.forEach((t, k) => {
+      if (spread.files.has(t.path) && secondary?.has(t.path)) placePrimary(k, true);
+    });
+    tuples.forEach((t, k) => {
+      if (spread.files.has(t.path) && !secondary?.has(t.path)) placePrimary(k, false);
     });
     tuples.forEach((t, k) => {
       if (spread.files.has(t.path)) return;

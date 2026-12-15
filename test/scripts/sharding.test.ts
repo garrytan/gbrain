@@ -392,6 +392,31 @@ describe("partition — spread", () => {
       expect(grp.filter((f) => unevenPrimary.has(f)).length).toBeLessThanOrEqual(2);
       expect(grp.filter((f) => unevenSecondary.has(f)).length).toBeLessThanOrEqual(2);
     }
+
+    // Multi-round overlap regression: 4 groups (n=8, groupSize=2), 12 primary files (6 heavy overlap + 6 lighter primary-only).
+    // Secondary overlap files must stay balanced within ±1 across groups ([2,2,1,1]), never clustering as [3,3,0,0].
+    const multiOverlap = Array.from({ length: 6 }, (_, i) => `ov${i}.test.ts`);
+    const multiPriOnly = Array.from({ length: 6 }, (_, i) => `po${i}.test.ts`);
+    const multiFiles = [...multiOverlap, ...multiPriOnly];
+    const multiWeights: WeightMap = new Map([
+      ["ov0.test.ts", 100], ["ov1.test.ts", 99], ["po0.test.ts", 50], ["po1.test.ts", 49],
+      ["po2.test.ts", 48], ["po3.test.ts", 47], ["ov2.test.ts", 40], ["ov3.test.ts", 39],
+      ["po4.test.ts", 30], ["po5.test.ts", 29], ["ov4.test.ts", 20], ["ov5.test.ts", 19],
+    ]);
+    const multiPrimary = new Set(multiFiles);
+    const multiSecondary = new Set(multiOverlap);
+    const multiOut = partition(multiFiles, multiWeights, 8, {
+      spread: { files: multiPrimary, secondary: multiSecondary, groupSize: 2 },
+    });
+    expect(multiOut.flat().sort()).toEqual([...multiFiles].sort());
+    const secCounts = [0, 1, 2, 3].map((g) =>
+      [...multiOut[g * 2]!, ...multiOut[g * 2 + 1]!].filter((f) => multiSecondary.has(f)).length,
+    );
+    const priCounts = [0, 1, 2, 3].map((g) =>
+      [...multiOut[g * 2]!, ...multiOut[g * 2 + 1]!].filter((f) => multiPrimary.has(f)).length,
+    );
+    expect(Math.max(...priCounts) - Math.min(...priCounts)).toBeLessThanOrEqual(1);
+    expect(Math.max(...secCounts) - Math.min(...secCounts)).toBeLessThanOrEqual(1);
   });
 });
 
