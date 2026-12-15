@@ -16,7 +16,8 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { _resetPackCacheForTests } from '../src/core/schema-pack/registry.ts';
 import { withEnv } from './helpers/with-env.ts';
-import { loadTimelineGradedPredicate } from '../src/core/timeline-grading.ts';
+import { loadTimelineGradedPredicate, timelineScopeLabel } from '../src/core/timeline-grading.ts';
+import { formatDoctorBrainScoreCheck } from '../src/commands/doctor/brain-score.ts';
 
 let engine: PGLiteEngine;
 const home = mkdtempSync(join(tmpdir(), 'gbrain-5828-'));
@@ -94,5 +95,22 @@ describe('#5828 timeline component grades entity/temporal pages only', () => {
     _resetPackCacheForTests();
     const fallback = await env(() => loadTimelineGradedPredicate(engine));
     expect(fallback('note')).toBe(true);
+  });
+
+  test('#11850: health says which pages were graded, and the labels follow', async () => {
+    await seed(1, 1);
+    const resolved = await env(() => engine.getHealth());
+    expect(resolved.timeline_graded_scope).toBe('entity_and_event');
+    expect(timelineScopeLabel(resolved.timeline_graded_scope)).toBe('entity and event pages');
+    expect(formatDoctorBrainScoreCheck({ ...resolved, brain_score: 60 }, false, { breakdown: true }).message).toContain('timeline density (entity and event pages)');
+
+    await engine.setConfig('schema_pack', 'no-such-pack-example');
+    _resetPackCacheForTests();
+    const fallback = await env(() => engine.getHealth());
+    expect(fallback.timeline_graded_scope).toBe('all_pages');
+    expect(timelineScopeLabel(fallback.timeline_graded_scope)).toContain('all linkable pages');
+    const message = formatDoctorBrainScoreCheck({ ...fallback, brain_score: 60 }, false, { breakdown: true }).message;
+    expect(message).toContain('timeline density (all linkable pages; schema pack unavailable)');
+    expect(message).not.toContain('entity and event pages');
   });
 });

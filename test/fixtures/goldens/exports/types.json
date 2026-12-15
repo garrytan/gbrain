@@ -1291,7 +1291,8 @@
           "schema_version?: \"1\" | undefined",
           "stale_pages: number",
           "timeline_coverage: number | null",
-          "timeline_coverage_score: number"
+          "timeline_coverage_score: number",
+          "timeline_graded_scope?: \"all_pages\" | \"entity_and_event\" | undefined"
         ],
         "name": "BrainHealth"
       },
@@ -14019,7 +14020,8 @@
           "schema_version?: \"1\" | undefined",
           "stale_pages: number",
           "timeline_coverage: number | null",
-          "timeline_coverage_score: number"
+          "timeline_coverage_score: number",
+          "timeline_graded_scope?: \"all_pages\" | \"entity_and_event\" | undefined"
         ],
         "name": "BrainHealth"
       },
