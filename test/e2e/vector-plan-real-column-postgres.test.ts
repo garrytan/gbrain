@@ -282,7 +282,16 @@ function axis(d: number): Float32Array {
     expect(ok).toMatchObject({ status: 'ok', details: { outcome: 'ok' } });
     expect(ok.message).toContain('idx_chunks_embedding');
 
-    await engine.executeRaw('SET enable_indexscan = off');
+    // A valid index the planner cannot use for this search: the same name, built for L2 distance. A session
+    // `enable_indexscan = off` no longer simulates this on Postgres 18, which compares the number of disabled
+    // plan nodes before cost: the walk's own `enable_sort = off` disables the sort plan too, and the cheaper
+    // (disabled) index scan wins the tie.
+    const rebuild = (opclass: string) => seedEngine.transaction(async tx => {
+      await tx.executeRaw('SET LOCAL max_parallel_maintenance_workers = 0');
+      await tx.executeRaw('DROP INDEX idx_chunks_embedding');
+      await tx.executeRaw(`CREATE INDEX idx_chunks_embedding ON content_chunks USING hnsw (embedding ${opclass})`);
+    });
+    await rebuild('vector_l2_ops');
     try {
       const unused = await vectorPlanCheck(engine, { column });
       expect(unused).toMatchObject({ status: 'warn', details: { outcome: 'index_unused' } });
@@ -291,7 +300,7 @@ function axis(d: number): Float32Array {
       expect(unused.message).toContain('8 s budget');
       expect(unused.message).toContain('search.vector_legacy_guard');
     } finally {
-      await engine.executeRaw('RESET enable_indexscan');
+      await rebuild('vector_cosine_ops');
     }
 
     await seedEngine.executeRaw(`UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'idx_chunks_embedding'::regclass`);

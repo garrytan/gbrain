@@ -524,6 +524,9 @@ export const CATALOG_QUERIES = {
     JOIN pg_namespace n ON n.oid = con.connamespace
     LEFT JOIN pg_class t ON t.oid = con.conrelid
     WHERE n.nspname = 'public' AND ${NOT_EXTENSION_MEMBER('pg_constraint', 'con.oid')}
+      -- Postgres 18 records NOT NULL as constraints (contype 'n'); earlier servers and PGLite do not.
+      -- Nullability is compared through columns.is_nullable on every server.
+      AND con.contype <> 'n'
     ORDER BY 2, 1`,
   triggers: `
     SELECT tg.tgname::text AS name, t.relname::text AS table_name,
