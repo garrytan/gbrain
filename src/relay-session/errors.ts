@@ -31,7 +31,11 @@ export type RelayV2ErrorCode =
   | 'relay_driver_version_incompatible'
   | 'relay_quota_exceeded'
   | 'relay_canary_required'
-  | 'relay_store_security_error';
+  | 'relay_store_security_error'
+  | 'relay_mailbox_e2ee_required'
+  | 'relay_mailbox_route_forbidden'
+  | 'relay_mailbox_lease_conflict'
+  | 'relay_mailbox_e2ee_invalid';
 
 export interface RelayV2McpCall {
   tool: string;
@@ -481,6 +485,86 @@ export function relayCanaryRequiredError(
       consent: [],
       actor: 'host_admin',
       why: 'Certify the current release digest and listener configuration in relay-v2.sqlite.',
+      requires_exclusive: false,
+    },
+  });
+}
+
+export function relayMailboxE2eeRequiredError(fromPrincipalId: string, toPrincipalId: string): RelayV2Error {
+  return new RelayV2Error({
+    code: 'relay_mailbox_e2ee_required',
+    errorClass: 'caller',
+    reason: 'e2ee_required',
+    message: 'Plaintext mailbox message refused because end-to-end encryption (e2ee_v1) is required; nothing was written.',
+    why: 'This Relay v2 Core listener or peer route enforces require_e2ee=true and fails closed on plaintext payloads.',
+    suggestion: 'Encrypt the message payload with e2ee_v1 (x25519-hkdf-sha256-aes256gcm) bound to pinned peer keys and resend.',
+    retryable: false,
+    notAdmitted: true,
+    httpStatus: 403,
+    detail: `route=${relayV2InertText(fromPrincipalId, 64)}->${relayV2InertText(toPrincipalId, 64)}`,
+    fix: {
+      consent: [],
+      actor: 'agent',
+      why: 'Re-encrypt with content_mode="e2ee_v1" before submitting.',
+      requires_exclusive: false,
+    },
+  });
+}
+
+export function relayMailboxRouteForbiddenError(reason = 'route_not_allowed'): RelayV2Error {
+  return new RelayV2Error({
+    code: 'relay_mailbox_route_forbidden',
+    errorClass: 'caller',
+    reason,
+    message: 'Mailbox operation refused because no active peer route or required scope permits it.',
+    why: 'Relay v2 peer mailboxes enforce an explicit directed allowlist and fail closed immediately when a route is missing or revoked.',
+    suggestion: 'Verify the peer grant scopes and active mailbox routes with gbrain relay mailbox route list.',
+    retryable: false,
+    notAdmitted: true,
+    httpStatus: 403,
+    fix: {
+      consent: [],
+      actor: 'host_admin',
+      why: 'Authorize or re-enable the directed peer mailbox route if appropriate.',
+      requires_exclusive: false,
+    },
+  });
+}
+
+export function relayMailboxLeaseConflictError(reason = 'lease_mismatch'): RelayV2Error {
+  return new RelayV2Error({
+    code: 'relay_mailbox_lease_conflict',
+    errorClass: 'retryable',
+    reason,
+    message: 'Mailbox acknowledgment refused because the lease is invalid, expired, or superseded.',
+    why: 'Atomic lease verification prevents stale or crashed consumers from acknowledging another consumer\'s active lease.',
+    suggestion: 'Poll /relay/v2/mailbox/poll to acquire a fresh lease if the message is still pending.',
+    retryable: true,
+    httpStatus: 409,
+    fix: {
+      consent: [],
+      actor: 'agent',
+      why: 'Re-poll the mailbox to obtain the current lease_id or check delivery status.',
+      requires_exclusive: false,
+    },
+  });
+}
+
+export function relayMailboxE2eeInvalidError(reason = 'invalid_e2ee_envelope'): RelayV2Error {
+  return new RelayV2Error({
+    code: 'relay_mailbox_e2ee_invalid',
+    errorClass: 'caller',
+    reason,
+    message: 'Mailbox e2ee_v1 envelope failed structural, AAD, or sender Ed25519 signature verification; nothing was written.',
+    why: 'Relay v2 validates e2ee_v1 routing AAD and sender ephemeral-key signatures at ingress without decrypting ciphertext.',
+    suggestion: 'Verify sender_ed25519_pubkey, recipient_x25519_pubkey, thread_id, message_id, aad_sha256, and ephemeral_sig_ed25519.',
+    retryable: false,
+    notAdmitted: true,
+    httpStatus: 400,
+    fix: {
+      consent: [],
+      actor: 'agent',
+      why: 'Recompute the e2ee_v1 envelope against the exact thread_id, message_id, and principal pair.',
       requires_exclusive: false,
     },
   });

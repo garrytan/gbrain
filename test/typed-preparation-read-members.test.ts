@@ -53,6 +53,9 @@ const CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   // Part 6b: the member rows the labelled-only caller test reads (access/labelled-only.ts), one bounded by-id read
   // per wanted member id, never the whole-table aggregate the raw statement once was.
   readAccessMembers: (e) => e.readAccessMembers({ id: 'alice-example' }),
+  readReflexPages: (e) => e.readReflexPages({ sourceIds: ['default'], privacy: 'none' }, { kind: 'slugs', slugs: ['people/a'] }),
+  readSiblingGroupRows: (e) => e.readSiblingGroupRows('default', ['people/a']),
+  readRetirementHop: (e) => e.readRetirementHop('default', 'people/a', 'none'),
 };
 
 test('labelledOnlyFor reads only the wanted member ids, one bounded by-id statement each', async () => {

@@ -23,6 +23,9 @@ import { factWithdrawalSubjectSql, memberFactAdmitSql, onOwnedMemoryPageSql, wit
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { normalizeSlugPrefix, slugUnderBoundPrefixes } from '../ops/context.ts';
+import { boundedReads } from '../persistence/bounded-reads.ts';
+import type { ClaimPhaseClock } from '../persistence/claim-phase.ts';
+import { withReadDeadline } from '../read-deadline.ts';
 import {
   privateEntityFilterForCaller,
   privateFactFilterForReader,
@@ -37,6 +40,7 @@ import { claimsDivergeWithVeto, NEAR_DUPLICATE_THRESHOLD } from './capture-dedup
 import { cosineSimilarity } from './classify.ts';
 import { readDedupVetoMode } from './idf-veto.ts';
 import { readSupersessionThreshold } from './supersession-threshold.ts';
+import { factFingerprintsLateralSql, notWithdrawnFactSql } from './withdrawal-join-sql.ts';
 
 export interface CrossEntityDuplicateMatch {
   id: number;
@@ -72,6 +76,7 @@ interface CandidateRow {
 const MAX_MATCHES = 5;
 const EXACT_CANDIDATE_LIMIT = 50;
 const SEMANTIC_CANDIDATE_LIMIT = 20;
+const COARSE_DISTANCE_CEILING = 1 - NEAR_DUPLICATE_THRESHOLD + 0.01;
 
 function meaningfulOperators(text: string): string {
   return (text.match(/(?:<=|>=|!=|==|[<>≤≥≠=+\-−])/g) ?? []).join(' ');
@@ -137,12 +142,12 @@ function buildVisibilityClause(opts: {
   return { sql: parts.join(' '), params };
 }
 
-const NOT_WITHDRAWN_SQL = `NOT EXISTS (
-  SELECT 1 FROM fact_withdrawals w
-  WHERE w.source_id = f.source_id AND w.visibility = f.visibility
-    AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact))
-    AND ${withdrawalCoversFactSql('w', 'f')}
-)`;
+const NOT_WITHDRAWN_SQL = notWithdrawnFactSql({
+  subjectSql: withdrawalCoversFactSql('w', 'f'),
+  sourceIdExpr: '$1',
+  fpExpr: 'fp.fp',
+  fpV1Expr: 'fp.fp_v1',
+});
 
 const SAVED_ROW_ACTIVE_SQL = `EXISTS (
   SELECT 1 FROM facts sf
@@ -154,14 +159,19 @@ const SAVED_ROW_ACTIVE_SQL = `EXISTS (
 )`;
 
 export async function findCrossEntityDuplicates(
-  engine: BrainEngine,
+  sourceEngine: BrainEngine,
   opts: CrossEntityDuplicateLookupOpts,
+  clock?: ClaimPhaseClock,
 ): Promise<CrossEntityDuplicateMatch[]> {
   const trimmed = opts.fact.trim();
   if (!trimmed) return [];
 
   try {
-    const excludePrivate = opts.remote ? await resolveExcludePrivatePages(engine, true) : false;
+    const engine = boundedReads(sourceEngine, clock);
+    const privacy = () => resolveExcludePrivatePages(sourceEngine, true);
+    const excludePrivate = !opts.remote ? false : engine === sourceEngine
+      ? await privacy()
+      : await withReadDeadline(clock?.deadlineAt, privacy, clock?.signal);
     const memberPageSlug = opts.memberPageSlug ?? null;
     const visExact = buildVisibilityClause({
       remote: opts.remote,
@@ -188,7 +198,7 @@ export async function findCrossEntityDuplicates(
                 WHERE sf.id = $2 AND sf.source_id = $1
                   AND (${factWithdrawalSubjectSql('sf')} = '*' OR ${factWithdrawalSubjectSql('sf')} = ${factWithdrawalSubjectSql('f')})
               )) AS withdrawal_covers_survivor
-       FROM facts f
+       FROM facts f ${factFingerprintsLateralSql()}
        WHERE f.source_id = $1
          AND f.id != $2
          AND ${SAVED_ROW_ACTIVE_SQL}
@@ -203,6 +213,7 @@ export async function findCrossEntityDuplicates(
        ORDER BY f.id DESC
        LIMIT ${EXACT_CANDIDATE_LIMIT}`,
       [opts.sourceId, opts.savedId, opts.entitySlug, trimmed, [...AUDIT_ROW_SOURCES], ...visExact.params],
+      { jitOff: true },
     );
 
     const matches: CrossEntityDuplicateMatch[] = [];
@@ -215,7 +226,7 @@ export async function findCrossEntityDuplicates(
       && !(vetoMode && claimsDivergeWithVeto(trimmed, row.fact, { mode: vetoMode })),
     );
     const exactCurrent = exactFiltered.length > 0
-      ? await applySlotEnds(engine, slotScope, exactFiltered.map(r => ({ ...r, id: Number(r.id), source_id: opts.sourceId })), { activeOnly: true })
+      ? await applySlotEnds(engine, slotScope, exactFiltered.map(r => ({ ...r, id: Number(r.id), source_id: opts.sourceId })), { activeOnly: true, requireComplete: true })
       : [];
     for (const row of exactCurrent) {
       if (matches.length >= MAX_MATCHES) break;
@@ -255,12 +266,12 @@ export async function findCrossEntityDuplicates(
 
     const semanticRows = await engine.executeRaw<CandidateRow>(
       `SELECT f.id, f.entity_slug, f.source_markdown_slug, f.fact, f.dimension, f.valid_until, f.embedding,
-              (gbrain_fact_fingerprint(f.fact) = gbrain_fact_fingerprint($8) AND ((${factWithdrawalSubjectSql('f')} = '*') OR EXISTS (
+              (fp.fp = gbrain_fact_fingerprint($8) AND ((${factWithdrawalSubjectSql('f')} = '*') OR EXISTS (
                 SELECT 1 FROM facts sf
                 WHERE sf.id = $2 AND sf.source_id = $1
                   AND (${factWithdrawalSubjectSql('sf')} = '*' OR ${factWithdrawalSubjectSql('sf')} = ${factWithdrawalSubjectSql('f')})
               ))) AS withdrawal_covers_survivor
-       FROM facts f
+       FROM facts f ${factFingerprintsLateralSql()}
        WHERE f.source_id = $1
          AND f.id != $2
          AND ${SAVED_ROW_ACTIVE_SQL}
@@ -272,10 +283,11 @@ export async function findCrossEntityDuplicates(
          AND f.embedding_model = $4
          AND f.embedded_text_hash = md5(f.fact)
          AND vector_dims(f.embedding) = $5
+         AND (f.embedding <=> $7::vector) <= ${COARSE_DISTANCE_CEILING}
          AND f.source != ALL($6::text[])
          AND ${NOT_WITHDRAWN_SQL}
          ${visSemantic.sql}
-       ORDER BY f.embedding <=> $7::vector
+       ORDER BY 1 - (f.embedding <=> $7::vector) DESC, f.id DESC
        LIMIT ${SEMANTIC_CANDIDATE_LIMIT}`,
       [
         opts.sourceId,
@@ -288,6 +300,7 @@ export async function findCrossEntityDuplicates(
         trimmed,
         ...visSemantic.params,
       ],
+      { jitOff: true },
     );
 
     if (semanticRows.length === 0) return matches;
@@ -304,7 +317,7 @@ export async function findCrossEntityDuplicates(
       return true;
     });
     const semanticCurrent = semanticFiltered.length > 0
-      ? await applySlotEnds(engine, slotScope, semanticFiltered.map(r => ({ ...r, id: Number(r.id), source_id: opts.sourceId })), { activeOnly: true })
+      ? await applySlotEnds(engine, slotScope, semanticFiltered.map(r => ({ ...r, id: Number(r.id), source_id: opts.sourceId })), { activeOnly: true, requireComplete: true })
       : [];
     for (const row of semanticCurrent) {
       if (matches.length >= MAX_MATCHES) break;

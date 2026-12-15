@@ -34,6 +34,7 @@
  *   - try/finally ALWAYS releases the per-source lock. Aborted runs leave
  *     the next call free to claim.
  */
+import { beginBackfillAttempt, DEFAULT_JOB_CAP_USD } from '../../embed-backfill-spend.ts';
 import { tryAcquireDbLock, LockStolenError } from '../../db-lock.ts';
 import {
   BudgetTracker,
@@ -62,11 +63,13 @@ import { embedBackfillLockId, EMBED_BACKFILL_LOCK_TTL_MIN } from '../../embed-ba
 import { keylessEmbedBackfill, reportKeylessNotice } from '../../embed-backfill-submit.ts';
 import type { RenderedNotice } from '../../agent-output.ts';
 
-const DEFAULT_MAX_USD_PER_JOB = 10;
+const DEFAULT_MAX_USD_PER_JOB = DEFAULT_JOB_CAP_USD;
 
 export interface EmbedBackfillJobData {
   sourceId: string;
   batchSize?: number;
+  maxCostUsd?: number;
+  reservedBudgetUsd?: number;
   /** Audit string from the submitter (e.g. 'webhook', 'federation_flip'). */
   reason?: string;
 }
@@ -161,14 +164,13 @@ function isExplicitFiniteUsdLimit(raw: unknown): boolean {
   return Number.isFinite(n) && n > 0;
 }
 
-async function readMaxUsd(engine: BrainEngine): Promise<BackfillBudgetCap> {
-  const posture = await resolveSpendPosture(engine);
+async function readMaxUsd(engine: BrainEngine, posture: string): Promise<BackfillBudgetCap> {
   if (posture === 'tokenmax') return { maxCostUsd: undefined, defaulted: false, misconfigured: false };
   const raw = await engine.getConfig('embed.backfill_max_usd');
   const parsed = parseUsdLimit(raw, DEFAULT_MAX_USD_PER_JOB);
   const explicit = isExplicitFiniteUsdLimit(raw);
   const present = !(raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === ''));
-  const isOff = typeof raw === 'string' && raw.trim().toLowerCase() === 'off';
+  const isOff = typeof raw === 'string' && ['off', 'unlimited', 'none'].includes(raw.trim().toLowerCase());
   return {
     maxCostUsd: usdLimitToCap(parsed),
     defaulted: parsed === DEFAULT_MAX_USD_PER_JOB && !explicit,
@@ -248,8 +250,8 @@ export function makeEmbedBackfillHandler(
     // D2: per-source lock at handler entry. The submit-side cooldown (D19)
     // prevents most contention but this is the run-side safety net.
     const lockKey = embedBackfillLockId(sourceId);
-    const lock = await tryAcquireDbLock(engine, lockKey, EMBED_BACKFILL_LOCK_TTL_MIN);
-    if (!lock) {
+    const acquired = await tryAcquireDbLock(engine, lockKey, EMBED_BACKFILL_LOCK_TTL_MIN);
+    if (!acquired) {
       return {
         status: 'already_in_progress',
         sourceId,
@@ -264,200 +266,228 @@ export function makeEmbedBackfillHandler(
     // D6: budget-tracked execution. Gateway calls inside withBudgetTracker
     // auto-compose via AsyncLocalStorage; if pricing pushes cumulative spend
     // past the cap, gateway throws BudgetExhausted BEFORE the next API call.
-    const pricingOverrides = await loadPricingOverrides(engine);
-    const cap = await readMaxUsd(engine);
-    const capUsd = capForModel(cap, currentBackfillEmbeddingModel(), pricingOverrides);
-    const tracker = new BudgetTracker({
-      maxCostUsd: capUsd,
-      label: `embed-backfill:${sourceId}`,
-      pricingOverrides,
-    });
-
-    // paced-backfill: resolve env > config > bundle (env = incident escape
-    // hatch). No-op when off. This is the prod path that originally starved
-    // the supervisor, so pacing it is the headline win.
-    const { pacer, concurrency } = await resolveBackfillPacer(engine, job.data);
-
-    // #4599: this handler is the auto-queued production backfill — the lane
-    // most likely to hit the wedged-drain shape (pool exhaustion) — and it
-    // bypasses runEmbedCore's watchdog. Arm one here: progress = banked
-    // cursor movement (embedded + chunksProcessed); on stall, abort the
-    // drain through the same signal the operator abort uses, then THROW so
-    // the queue marks the job failed and the resumable cursor re-runs it.
-    const stallSeconds = resolveEmbedStallAbortSeconds();
-    const drainAbort = new AbortController();
-    const onJobAbort = () => drainAbort.abort();
-    if (job.signal?.aborted) drainAbort.abort();
-    job.signal?.addEventListener('abort', onJobAbort, { once: true });
-    let progressCounter = 0;
-    const progressWrites = new Set<Promise<unknown>>();
-    const watchdog = stallSeconds > 0
-      ? createEmbedStallWatchdog({ thresholdSeconds: stallSeconds, readProgress: () => progressCounter })
-      : undefined;
-    let stalled = false;
-    void watchdog?.stalled.then(() => {
-      stalled = true;
-      drainAbort.abort();
-    });
-
+    const lock = acquired;
     try {
-      const result = await withBudgetTracker(tracker, async () =>
-        runStale(engine, sourceId, {
-          batchSize,
-          signal: drainAbort.signal,
-          deadline: job.deadlineAtMs ?? undefined,
-          assertOwned: async tx => {
-            const owned = tx
-              ? (await tx.executeRaw(`SELECT id FROM gbrain_cycle_locks
-                  WHERE id=$1 AND acquisition_token=$2::uuid AND ttl_expires_at>now() FOR SHARE`, [lock.id, lock.acquisitionToken])).length === 1
-              : await lock.refresh({ signal: drainAbort.signal });
-            if (!owned) {
-              const error = new LockStolenError(lock.id);
-              drainAbort.abort(error);
-              throw error;
-            }
-          },
-          pacer,
-          ...(concurrency !== undefined && { concurrency }),
-          // v0.41.31: re-embed pages whose model signature drifted + stamp
-          // provenance as chunks land. D9: omitted when the gateway is
-          // unconfigured (null) — the drain falls back to NULL-embedding-only
-          // staleness instead of stamping a wrong signature.
-          ...(currentEmbeddingSignature() !== null && { embeddingSignature: currentEmbeddingSignature()! }),
-          onProgress: ({ embedded, chunksProcessed, cursor }) => {
-            // Banked forward progress feeds the stall watchdog's clock.
-            progressCounter = embedded + chunksProcessed;
-            // Fire-and-forget; updateProgress returns a Promise but the
-            // handler is sync inside the loop. Tracked so the #6803 stall
-            // record below is written after every in-flight update.
-            const write: Promise<unknown> = job.updateProgress({
-              embedded,
-              chunksProcessed,
-              cursor,
-              spentUsd: tracker.totalSpent,
-            }).catch(() => undefined).finally(() => progressWrites.delete(write));
-            progressWrites.add(write);
-          },
-        }),
-      );
-
-      if (stalled) {
-        // Watchdog abort, not an operator abort: fail the job so the queue's
-        // retry/dead-letter machinery sees it; the cursor is banked, so the
-        // next run resumes. Mirrors assertEmbedNotStalled's contract.
-        throw new Error(
-          `stall_timeout: no banked backfill progress for ${stallSeconds}s ` +
-            `(embedded=${result.embedded}, chunksProcessed=${result.chunksProcessed}); aborted and resumable`,
-        );
-      }
-      if (result.aborted) {
-        return {
-          status: 'aborted',
-          sourceId,
-          embedded: result.embedded,
-          chunksProcessed: result.chunksProcessed,
-          pagesProcessed: result.pagesProcessed,
-          invalidated: result.invalidated,
-          ...(result.invalidationSkipped && { invalidationSkipped: result.invalidationSkipped }),
-          ...(result.contentDrift && { contentDrift: result.contentDrift }),
-          spentUsd: tracker.totalSpent,
-        };
-      }
-      // #4283 honesty gate: a completed drain that embedded NOTHING while
-      // having work to do (it NULLed vectors, or it pulled stale chunks) is a
-      // broken-embedder run, not a success. Throw so the queue marks the job
-      // failed — pre-fix this shape reported `status: "success"` twelve runs
-      // in a row while an entire corpus sat stripped. NULLed chunks stay NULL
-      // for the next (fixed-config) run to pick up.
-      if ((result.remaining ?? 0) > 0 || (result.blocked ?? 0) > 0) {
-        // #7193: the stale count leaves out large pages held for approval or at their cap; the remainder names them too.
-        const held = await readBudgetLimited(engine, { sourceId, signature: currentEmbeddingSignature() }).catch(() => null);
-        const heldNote = held && held.pending_chunks > 0
-          ? ` (${held.pending_chunks} of them on ${held.held + held.capped} large page(s) held for approval or at their spend cap; gbrain embed --held --dry-run --source ${sourceId} lists them)` : '';
-        const message = `embed-backfill: incomplete; ${(result.remaining ?? 0) + (held?.pending_chunks ?? 0)} chunks remain${heldNote} and ${result.blocked ?? 0} projections are blocked. Durable progress is retained; inspect provider and projection readiness before retrying.`;
-        // #6803: a run that embedded nothing records its blocker fingerprint, so
-        // automatic submission backs off and stops after identical failures
-        // (embed-backfill-stall.ts); a retry of this job that finds the same
-        // blockers dead-letters instead of failing the same way again.
-        let repeated = false;
-        if (result.embedded === 0) {
-          try {
-            await Promise.all(progressWrites);
-            const { fingerprint, remaining, blocked, signature } = await readEmbedBackfillBlockers(engine, sourceId, currentEmbeddingSignature());
-            const [prior] = job.attempts_made > 0
-              ? await engine.executeRaw<{ fingerprint: string | null }>("SELECT progress->'stall'->>'fingerprint' AS fingerprint FROM minion_jobs WHERE id=$1", [job.id])
-              : [];
-            await job.updateProgress({ embedded: 0, chunksProcessed: result.chunksProcessed, cursor: result.lastCursor, spentUsd: tracker.totalSpent,
-              stall: { fingerprint, remaining, blocked, signature } });
-            repeated = prior?.fingerprint === fingerprint;
-          } catch { /* the stall record is bookkeeping; the incomplete failure below stands either way */ }
-        }
-        if (repeated) {
-          throw new UnrecoverableError(`${message} No progress since the previous attempt and the same blockers remain; see gbrain doctor --only embed_backfill_stalled.`);
-        }
-        throw new Error(message);
-      }
-      if (result.embedded === 0 && (result.invalidated > 0 || result.chunksProcessed > 0)) {
-        throw new Error(
-          `embed-backfill: embedded 0 of ${result.chunksProcessed} processed chunk(s) ` +
-          `(${result.invalidated} invalidated) for source "${sourceId}" — refusing to report success. ` +
-          `Check embedding provider config/credentials on the worker.`,
-        );
-      }
-      return {
-        status: 'success',
-        sourceId,
-        embedded: result.embedded,
-        chunksProcessed: result.chunksProcessed,
-        pagesProcessed: result.pagesProcessed,
-        invalidated: result.invalidated,
-        ...(result.invalidationSkipped && { invalidationSkipped: result.invalidationSkipped }),
-        ...(result.contentDrift && { contentDrift: result.contentDrift }),
-        spentUsd: tracker.totalSpent,
-        ...(await budgetLimitedField(engine, sourceId, currentEmbeddingSignature())),
-      };
-    } catch (err) {
-      if (err instanceof BudgetExhausted) {
-        // Partial progress preserved: already-embedded chunks stay embedded;
-        // remaining stays NULL for the next run to pick up.
-        return {
-          status: 'budget_exhausted',
-          sourceId,
-          embedded: 0, // Tracker doesn't track per-chunk count
-          chunksProcessed: 0,
-          pagesProcessed: 0,
-          invalidated: 0, // Unknown — the drain's counters are lost with the throw
-          spentUsd: tracker.totalSpent,
-          budgetCapUsd: capUsd,
-        };
-      }
-      throw err;
-    } finally {
-      watchdog?.stop();
-      job.signal?.removeEventListener('abort', onJobAbort);
-      pacer.dispose();
-      // Settle this run's LLM/embedding spend against the originating OAuth
-      // client (job.data.client_id when run_onboard submitted the job; NULL
-      // for local submissions — the row still lands for global accounting).
-      // Covers every exit path — success, aborted, budget_exhausted, throw.
-      // Best-effort: spend telemetry must never fail the job (recordSpend
-      // swallows write failures; this guard swallows the rest). Ceil so
-      // sub-cent spend still counts against the per-client daily cap.
-      if (tracker.totalSpent > 0) {
-        try {
-          await recordMinionJobSpend(engine, { id: job.id, data: job.data }, {
-            operation: 'embed-backfill',
-            spendCents: Math.ceil(tracker.totalSpent * 100),
-          });
-        } catch { /* never block the job on ledger writes */ }
-      }
-      // ALWAYS release. Aborts, throws, budget-exhaust — all paths unwind here.
+      const pricingOverrides = await loadPricingOverrides(engine);
+      const posture = await resolveSpendPosture(engine);
+      const cap = await readMaxUsd(engine, posture);
+      const dailyRaw = await engine.getConfig('embed.backfill_max_usd_per_source_24h');
+      const dailyCap = posture === 'tokenmax' ? Infinity : parseUsdLimit(dailyRaw, 25);
+      const jobCap = capForModel(cap, currentBackfillEmbeddingModel(), pricingOverrides);
+      const ignorePersistedCap = posture === 'tokenmax' || (dailyCap === Infinity && jobCap === undefined && !cap.misconfigured);
+      const attempt = await beginBackfillAttempt(engine, job, sourceId, jobCap, dailyCap, cap.maxCostUsd ?? DEFAULT_JOB_CAP_USD, { ignorePersistedCap });
+      const capUsd = attempt.capUsd;
+      const tracker = new BudgetTracker({ maxCostUsd: capUsd, label: `embed-backfill:${sourceId}`, pricingOverrides,
+        capSource: cap.misconfigured || (cap.maxCostUsd !== undefined && !cap.defaulted) || isExplicitFiniteUsdLimit(dailyRaw) ? 'user' : 'default' });
+      const progressWrites = new Set<Promise<unknown>>();
+      let outcome = 'failed';
       try {
-        await lock.release();
-      } catch {
-        // Lock release best-effort; TTL fallback covers the case where the
-        // row was already cleared by a parallel writer.
+        if (capUsd !== undefined && capUsd <= 0) {
+          outcome = 'budget_exhausted';
+          return { status: 'budget_exhausted', sourceId, embedded: 0, chunksProcessed: 0, pagesProcessed: 0, invalidated: 0, spentUsd: 0, budgetCapUsd: 0 };
+        }
+        const result = await drain();
+        outcome = result.status;
+        return result;
+      } finally {
+        await Promise.allSettled(progressWrites);
+        await attempt.save(tracker.totalSpent, {}, outcome);
       }
+
+      async function drain(): Promise<EmbedBackfillResult> {
+        const { pacer, concurrency } = await resolveBackfillPacer(engine, job.data);
+
+        // #4599: this handler is the auto-queued production backfill — the lane
+        // most likely to hit the wedged-drain shape (pool exhaustion) — and it
+        // bypasses runEmbedCore's watchdog. Arm one here: progress = banked
+        // cursor movement (embedded + chunksProcessed); on stall, abort the
+        // drain through the same signal the operator abort uses, then THROW so
+        // the queue marks the job failed and the resumable cursor re-runs it.
+        const stallSeconds = resolveEmbedStallAbortSeconds();
+        const drainAbort = new AbortController();
+        const onJobAbort = () => drainAbort.abort();
+        if (job.signal?.aborted) drainAbort.abort();
+        job.signal?.addEventListener('abort', onJobAbort, { once: true });
+        let progressCounter = 0;
+        const watchdog = stallSeconds > 0
+          ? createEmbedStallWatchdog({ thresholdSeconds: stallSeconds, readProgress: () => progressCounter })
+          : undefined;
+        let stalled = false;
+        void watchdog?.stalled.then(() => {
+          stalled = true;
+          drainAbort.abort();
+        });
+
+        try {
+          const result = await withBudgetTracker(tracker, async () =>
+            runStale(engine, sourceId, {
+              batchSize,
+              signal: drainAbort.signal,
+              deadline: job.deadlineAtMs ?? undefined,
+              assertOwned: async tx => {
+                const owned = tx
+                  ? (await tx.executeRaw(`SELECT id FROM gbrain_cycle_locks
+                      WHERE id=$1 AND acquisition_token=$2::uuid AND ttl_expires_at>now() FOR SHARE`, [lock.id, lock.acquisitionToken])).length === 1
+                  : await lock.refresh({ signal: drainAbort.signal });
+                if (!owned) {
+                  const error = new LockStolenError(lock.id);
+                  drainAbort.abort(error);
+                  throw error;
+                }
+              },
+              pacer,
+              ...(concurrency !== undefined && { concurrency }),
+              // v0.41.31: re-embed pages whose model signature drifted + stamp
+              // provenance as chunks land. D9: omitted when the gateway is
+              // unconfigured (null) — the drain falls back to NULL-embedding-only
+              // staleness instead of stamping a wrong signature.
+              ...(currentEmbeddingSignature() !== null && { embeddingSignature: currentEmbeddingSignature()! }),
+              onProgress: ({ embedded, chunksProcessed, cursor }) => {
+                // Banked forward progress feeds the stall watchdog's clock.
+                progressCounter = embedded + chunksProcessed;
+                // Fire-and-forget; updateProgress returns a Promise but the
+                // handler is sync inside the loop. Tracked so the #6803 stall
+                // record below is written after every in-flight update.
+                const write: Promise<unknown> = attempt.save(tracker.totalSpent, {
+                  embedded,
+                  chunksProcessed,
+                  cursor,
+                  spentUsd: tracker.totalSpent,
+                }).catch(() => undefined).finally(() => progressWrites.delete(write));
+                progressWrites.add(write);
+              },
+            }),
+          );
+
+          if (stalled) {
+            // Watchdog abort, not an operator abort: fail the job so the queue's
+            // retry/dead-letter machinery sees it; the cursor is banked, so the
+            // next run resumes. Mirrors assertEmbedNotStalled's contract.
+            throw new Error(
+              `stall_timeout: no banked backfill progress for ${stallSeconds}s ` +
+                `(embedded=${result.embedded}, chunksProcessed=${result.chunksProcessed}); aborted and resumable`,
+            );
+          }
+          if (result.aborted) {
+            return {
+              status: 'aborted',
+              sourceId,
+              embedded: result.embedded,
+              chunksProcessed: result.chunksProcessed,
+              pagesProcessed: result.pagesProcessed,
+              invalidated: result.invalidated,
+              ...(result.invalidationSkipped && { invalidationSkipped: result.invalidationSkipped }),
+              ...(result.contentDrift && { contentDrift: result.contentDrift }),
+              spentUsd: tracker.totalSpent,
+            };
+          }
+          if (result.budgetExhausted && (result.embedded > 0 || tracker.totalSpent > 0 || result.budgetExhausted.reason === 'no_pricing')) {
+            return {
+              status: 'budget_exhausted',
+              sourceId,
+              embedded: result.embedded,
+              chunksProcessed: result.chunksProcessed,
+              pagesProcessed: result.pagesProcessed,
+              invalidated: result.invalidated,
+              ...(result.invalidationSkipped && { invalidationSkipped: result.invalidationSkipped }),
+              ...(result.contentDrift && { contentDrift: result.contentDrift }),
+              spentUsd: tracker.totalSpent,
+              budgetCapUsd: capUsd,
+            };
+          }
+          // #4283 honesty gate: a completed drain that embedded NOTHING while
+          // having work to do (it NULLed vectors, or it pulled stale chunks) is a
+          // broken-embedder run, not a success. Throw so the queue marks the job
+          // failed — pre-fix this shape reported `status: "success"` twelve runs
+          // in a row while an entire corpus sat stripped. NULLed chunks stay NULL
+          // for the next (fixed-config) run to pick up.
+          if ((result.remaining ?? 0) > 0 || (result.blocked ?? 0) > 0) {
+            // #7193: the stale count leaves out large pages held for approval or at their cap; the remainder names them too.
+            const held = await readBudgetLimited(engine, { sourceId, signature: currentEmbeddingSignature() }).catch(() => null);
+            const heldNote = held && held.pending_chunks > 0
+              ? ` (${held.pending_chunks} of them on ${held.held + held.capped} large page(s) held for approval or at their spend cap; gbrain embed --held --dry-run --source ${sourceId} lists them)` : '';
+            const message = `embed-backfill: incomplete; ${(result.remaining ?? 0) + (held?.pending_chunks ?? 0)} chunks remain${heldNote} and ${result.blocked ?? 0} projections are blocked. Durable progress is retained; inspect provider and projection readiness before retrying.`;
+            // #6803: a run that embedded nothing records its blocker fingerprint, so
+            // automatic submission backs off and stops after identical failures
+            // (embed-backfill-stall.ts); a retry of this job that finds the same
+            // blockers dead-letters instead of failing the same way again.
+            let repeated = false;
+            if (result.embedded === 0) {
+              try {
+                await Promise.all(progressWrites);
+                const { fingerprint, remaining, blocked, signature } = await readEmbedBackfillBlockers(engine, sourceId, currentEmbeddingSignature());
+                const [prior] = job.attempts_made > 0
+                  ? await engine.executeRaw<{ fingerprint: string | null }>("SELECT progress->'stall'->>'fingerprint' AS fingerprint FROM minion_jobs WHERE id=$1", [job.id])
+                  : [];
+                await attempt.save(tracker.totalSpent, { embedded: 0, chunksProcessed: result.chunksProcessed, cursor: result.lastCursor, spentUsd: tracker.totalSpent,
+                  stall: { fingerprint, remaining, blocked, signature } });
+                repeated = prior?.fingerprint === fingerprint;
+              } catch { /* the stall record is bookkeeping; the incomplete failure below stands either way */ }
+            }
+            if (repeated) {
+              throw new UnrecoverableError(`${message} No progress since the previous attempt and the same blockers remain; see gbrain doctor --only embed_backfill_stalled.`);
+            }
+            throw new Error(message);
+          }
+          if (result.embedded === 0 && (result.invalidated > 0 || result.chunksProcessed > 0)) {
+            throw new Error(
+              `embed-backfill: embedded 0 of ${result.chunksProcessed} processed chunk(s) ` +
+              `(${result.invalidated} invalidated) for source "${sourceId}" — refusing to report success. ` +
+              `Check embedding provider config/credentials on the worker.`,
+            );
+          }
+          return {
+            status: 'success',
+            sourceId,
+            embedded: result.embedded,
+            chunksProcessed: result.chunksProcessed,
+            pagesProcessed: result.pagesProcessed,
+            invalidated: result.invalidated,
+            ...(result.invalidationSkipped && { invalidationSkipped: result.invalidationSkipped }),
+            ...(result.contentDrift && { contentDrift: result.contentDrift }),
+            spentUsd: tracker.totalSpent,
+            ...(await budgetLimitedField(engine, sourceId, currentEmbeddingSignature())),
+          };
+        } catch (err) {
+          if (err instanceof BudgetExhausted) {
+            // Partial progress preserved: already-embedded chunks stay embedded;
+            // remaining stays NULL for the next run to pick up.
+            return {
+              status: 'budget_exhausted',
+              sourceId,
+              embedded: 0, // Tracker doesn't track per-chunk count
+              chunksProcessed: 0,
+              pagesProcessed: 0,
+              invalidated: 0, // Unknown — the drain's counters are lost with the throw
+              spentUsd: tracker.totalSpent,
+              budgetCapUsd: capUsd,
+            };
+          }
+          throw err;
+        } finally {
+          watchdog?.stop();
+          job.signal?.removeEventListener('abort', onJobAbort);
+          pacer.dispose();
+          // Settle this run's LLM/embedding spend against the originating OAuth
+          // client (job.data.client_id when run_onboard submitted the job; NULL
+          // for local submissions — the row still lands for global accounting).
+          // Covers every exit path — success, aborted, budget_exhausted, throw.
+          // Best-effort: spend telemetry must never fail the job (recordSpend
+          // swallows write failures; this guard swallows the rest). Ceil so
+          // sub-cent spend still counts against the per-client daily cap.
+          if (tracker.totalSpent > 0) {
+            try {
+              await recordMinionJobSpend(engine, { id: job.id, data: job.data }, {
+                operation: 'embed-backfill',
+                spendCents: Math.ceil(tracker.totalSpent * 100),
+              });
+            } catch { /* never block the job on ledger writes */ }
+          }
+          // ALWAYS release. Aborts, throws, budget-exhaust — all paths unwind here.
+        }
+      }
+    } finally {
+      await lock.release().catch(() => undefined);
     }
   };
 }

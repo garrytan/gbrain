@@ -27,8 +27,8 @@ import { storedWriteSlug } from '../persistence/legacy-slug-put.ts';
 import { spellingKeys } from '../slug-spelling-key.ts';
 import { STORED_SPELLINGS_PAGE } from '../engine-sql/slug-spellings.ts';
 import type { Page } from '../types.ts';
-import { opError, type Operation } from './contract.ts';
-import { federatedSearchScope, parseSourceIdParam, sourceScopeOpts } from './context.ts';
+import { opError, type Operation, type OperationError } from './contract.ts';
+import { federatedSearchScope, pageNotFoundError, parseSourceIdParam, sourceScopeOpts } from './context.ts';
 import { readFix } from './op-fix.ts';
 import { isPrivatePageForCaller, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { inspectSlugLineAnchor } from '../line-anchors.ts';
@@ -164,6 +164,20 @@ export function legacySpellings(slug: string): string[] {
 
 const distinct = (values: readonly string[]): string[] => [...new Set(values)];
 const spellingKind = (s: string): string => `${s === s.normalize('NFC') ? 'composed' : 'decomposed'}${s === s.toLowerCase() ? '' : ', with capitals'}`;
+
+function asSentMiss(ctx: Ctx, op: string, params: Params, chosen: Params, verified: unknown, asSent: unknown): unknown {
+  if (op !== 'get_page' || typeof params.slug !== 'string' || (asSent as OperationError)?.fix) return asSent;
+  const retry = (verified as OperationError)?.fix?.mcp;
+  if (retry?.tool !== 'get_page' || retry.arguments.include_deleted !== true || retry.arguments.slug !== chosen.slug) return asSent;
+  const { source_id, known_as_of, min_trust, body } = retry.arguments;
+  return pageNotFoundError(ctx, params.slug, {
+    includeDeleted: false, softDeletedExists: true,
+    sourceIdParam: typeof source_id === 'string' ? source_id : undefined,
+    knownAsOf: typeof known_as_of === 'string' ? known_as_of : undefined,
+    minTrust: typeof min_trust === 'string' ? min_trust : undefined,
+    body: typeof body === 'string' ? body : undefined,
+  });
+}
 
 /** The other spellings of a prefix param that hold pages, as the engine option `key` (nothing when only one does). */
 export function alsoPrefixes<K extends string>(key: K, prefix: string): { [P in K]?: string[] } {
@@ -347,7 +361,7 @@ export function withNormalizedSlugParams(op: Operation, handler: Operation['hand
           if (retry === params && (again as { code?: unknown } | null)?.code === 'page_not_found') asSent = again;
         }
       }
-      throw asSent;
+      throw asSentMiss(ctx, op.name, params, chosen, err, asSent);
     }
   };
 }

@@ -25,10 +25,16 @@
  *     rerank-scored row, a row stamped `superseded` carries its stamped
  *     `supersede_penalty` onto its rerank score so current pages are preferred
  *     over stale material; unreranked lists already carry the penalty in `score`.
+ *   - source_boosts demotions (#11049): in a reranked list with a less-demoted
+ *     rerank-scored competitor, `<1.0` `search.source_boosts` factors re-apply
+ *     to `rerank_score` so configured demotions (including default `archive/: 0.5`)
+ *     survive reranking; `>1.0` boosts stay SQL-only and unreranked lists already
+ *     carry the factor in `score`.
  * `search.rank_priors false` turns them off.
  */
 import type { SearchResult } from '../types.ts';
 import { isSlugShapedQuery } from './exact-lookup.ts';
+import { matchSourceBoost } from './source-boost.ts';
 import {
   type StubPageFact,
   isContactOrIdentifierQuery,
@@ -57,6 +63,8 @@ export interface RankPriorsContext {
   type?: string;
   /** Caller types filter (`--types`) — suppresses thin-contact demotion when explicitly `['person']`. */
   types?: readonly string[];
+  /** Resolved `search.source_boosts` map; `<1.0` demotions re-apply post-rerank (#11049). Omitted when `detail === 'high'`. */
+  sourceBoosts?: Readonly<Record<string, number>>;
 }
 
 const fullQueryAliasKey = (r: Pick<SearchResult, 'source_id' | 'slug'>): string => `${r.source_id ?? 'default'}:${r.slug}`;
@@ -131,6 +139,21 @@ export function rankPriors(rows: SearchResult[], query: string, ctx?: RankPriors
   const supersededDemoted = reranked && rows.some(r => !r.superseded && Number.isFinite(r.rerank_score));
   const slugLookup = isSlugShapedQuery(query);
   const queryLower = query.trim().toLowerCase();
+  const sourceDemotion = rows.map(r => {
+    if (!reranked || !ctx?.sourceBoosts || !Number.isFinite(r.rerank_score)) return 1;
+    if (r.exact_lookup === 'slug' || (slugLookup && r.slug.toLowerCase() === queryLower)) return 1;
+    const f = matchSourceBoost(r.slug, ctx.sourceBoosts);
+    return f >= 0 && f < 1 ? f : 1;
+  });
+  let maxSourceDemotion = -Infinity;
+  let minSourceDemotion = Infinity;
+  for (let i = 0; i < rows.length; i++) {
+    if (!Number.isFinite(rows[i].rerank_score)) continue;
+    const d = sourceDemotion[i]!;
+    if (d > maxSourceDemotion) maxSourceDemotion = d;
+    if (d < minSourceDemotion) minSourceDemotion = d;
+  }
+  const hasSourceDemotionCompetitor = reranked && maxSourceDemotion > minSourceDemotion;
   const skipThinContact = isPersonOnlyTypeFilter(ctx) || isContactOrIdentifierQuery(query);
   const isThinContact = rows.map(r => {
     if (skipThinContact) return false;
@@ -153,6 +176,9 @@ export function rankPriors(rows: SearchResult[], query: string, ctx?: RankPriors
     }
     if (supersededDemoted && r.superseded && Number.isFinite(r.rerank_score) && Number.isFinite(r.supersede_penalty) && r.supersede_penalty! > 0 && r.supersede_penalty! < 1) {
       prior *= r.supersede_penalty!;
+    }
+    if (hasSourceDemotionCompetitor && sourceDemotion[i]! < 1) {
+      prior *= sourceDemotion[i]!;
     }
     if (written.length && archiveDay(r) !== undefined && written.some(v => v < value(r) && v >= value(r) * ARCHIVE_PRIOR)) prior *= ARCHIVE_PRIOR;
     return prior;
@@ -189,7 +215,8 @@ export function applyRankPriors(input: SearchResult[], query: string, ctx?: Rank
     if (!reranked) stamped[i] = { ...stamped[i], score: stamped[i].score * priors[i] };
     else if (Number.isFinite(stamped[i].rerank_score)) {
       const base = stamped[i].rerank_score!;
-      stamped[i] = { ...stamped[i], rank_score: base >= 0 ? base * priors[i] : base / priors[i] };
+      const scaled = base >= 0 ? base * priors[i] : (priors[i] === 0 ? -Number.MAX_VALUE : base / priors[i]);
+      stamped[i] = { ...stamped[i], rank_score: scaled };
     }
   }
   const value = (r: SearchResult) => (reranked ? r.rank_score ?? r.rerank_score! : r.score);

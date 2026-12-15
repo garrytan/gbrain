@@ -238,7 +238,7 @@
           "details": {
             "audience": "personal",
             "audience_reasons": [
-              "no shared declaration; 0 non-automation client(s) active in 30d, 0 people (0 member(s), 0 unbound client(s))"
+              "declared: brain.audience=personal"
             ],
             "backstop_visibility": "private",
             "capture_lanes": {
@@ -1367,7 +1367,7 @@
         {
           "category": "ops",
           "elapsed_ms": "<volatile>",
-          "message": "RLS enabled on 203/203 public tables",
+          "message": "RLS enabled on 204/204 public tables",
           "name": "rls",
           "priority": "p0",
           "status": "ok"
@@ -1426,7 +1426,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "1469 column(s) verified against live schema",
+          "message": "1471 column(s) verified against live schema",
           "name": "schema_columns",
           "priority": "hygiene",
           "status": "ok"
@@ -1434,7 +1434,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "All 203 table(s) the applied migrations create exist.",
+          "message": "All 204 table(s) the applied migrations create exist.",
           "name": "schema_missing_tables",
           "priority": "p0",
           "status": "ok"
@@ -2778,6 +2778,18 @@
           "priority": "hygiene",
           "readiness_state": "not_applicable",
           "severity": "info",
+          "status": "ok"
+        },
+        {
+          "category": "ops",
+          "details": {
+            "declared": "personal",
+            "source": "db"
+          },
+          "elapsed_ms": "<volatile>",
+          "message": "brain.audience is declared as 'personal'.",
+          "name": "brain_audience",
+          "priority": "hygiene",
           "status": "ok"
         },
         {
