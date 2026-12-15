@@ -1,0 +1,7 @@
+UPGRADE_AVAILABLE 0.60.840.0 0.60.851.0
+[gbrain phase] import.collect_files start dir=/var/tmp/c1conf-pglite-kPaw/notes strategy=markdown
+[gbrain phase] import.collect_files done 3ms files=3
+Found 3 markdown files
+[import.files] start
+[import.files] 3/3 (100%) imported=3 skipped=0 errors=0
+[import.files] 3/3 (100%) done

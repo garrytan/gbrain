@@ -1,0 +1,12 @@
+init rc=0
+import rc=0
+search rc=0
+query rc=0
+get rc=0
+remember rc=0
+recall rc=0
+recall-question rc=0
+conformance rc=0
+cli-fact=1
+mcp rc=0
+HOME=/var/tmp/c1conf-pglite-kPaw

@@ -1,0 +1,28 @@
+[
+  {
+    "slug": "concepts/widget-co",
+    "page_id": 3,
+    "title": "Widget Co",
+    "type": "concept",
+    "chunk_text": "# Widget Co\n\nWidget Co builds memory tools. See [[people/alice-example]].",
+    "chunk_source": "compiled_truth",
+    "chunk_id": 3,
+    "chunk_index": 0,
+    "score": 1.551986038541996,
+    "stale": false,
+    "source_id": "default",
+    "effective_date": "2026-12-15",
+    "effective_date_source": "fallback",
+    "keyword_hit": true,
+    "base_score": 1.2,
+    "backlink_boost": 1.0346573590279973,
+    "backlink_count": 1,
+    "exact_match_boost": 1.25,
+    "evidence": "keyword_exact",
+    "create_safety": "probable",
+    "id": "gbrain-page:v1:WyJkZWZhdWx0IiwiY29uY2VwdHMvd2lkZ2V0LWNvIl0",
+    "trust_tier": "operator_curated",
+    "origin": "managed_file_import",
+    "precedence": "curated"
+  }
+]

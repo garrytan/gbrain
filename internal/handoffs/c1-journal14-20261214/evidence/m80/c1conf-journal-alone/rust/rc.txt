@@ -1,0 +1,12 @@
+init rc=0
+import rc=0
+search rc=1
+query rc=1
+get rc=1
+remember rc=1
+recall rc=0
+recall-question rc=1
+conformance rc=1
+cli-fact=
+mcp rc=0
+HOME=/var/tmp/c1conf-rust-4vsc

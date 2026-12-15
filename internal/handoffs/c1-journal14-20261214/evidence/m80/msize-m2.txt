@@ -1,0 +1,12 @@
+FAIL: src/core/engine.ts is 3711 lines, over its 3706 ceiling.
+Why:  growing a size-ratcheted module is a conscious, reviewer-visible decision.
+Fix:  move new logic into a sibling module (preferred), or raise the ceiling to
+      3711 in scripts/module-size-limits.tsv in this same commit. Engine methods, BrainEngine
+      signatures, CLI help lines and interface fields cannot move: raise it.
+See:  CONTRIBUTING.md#where-does-my-change-go
+FAIL: src/commands/sources.ts is 2109 lines, over its 2106 ceiling.
+Why:  growing a size-ratcheted module is a conscious, reviewer-visible decision.
+Fix:  move new logic into a sibling module (preferred), or raise the ceiling to
+      2109 in scripts/module-size-limits.tsv in this same commit. Engine methods, BrainEngine
+      signatures, CLI help lines and interface fields cannot move: raise it.
+See:  CONTRIBUTING.md#where-does-my-change-go

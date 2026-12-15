@@ -1,0 +1,20 @@
+- v0_28_0.ts: ours (drop rust-fresh-skip import) + HIDDEN removed auto-merged skip block; rust-fresh-skip.ts drop 0.28.0:backfill key and doc; rust-init-fresh-migrations.test.ts drop key, assert backfill complete detail (H1-25)
+- rust-addon-required.yml: both lanes; facts-recall.ts: journal ORDER BY + base jitOff; facts-trust.ts: journal f.value/full-match ORDER + base jitOff
+- link-extraction.ts: hunk 1 base structure (drop journal's duplicate .catch); hunk 2 keep rethrowInterruptedLinkRead + rethrowEngineRefusal
+- get-page-projection.ts: keep nullUnlessCapabilityRefusal + base isUnfencedFrontmatterScalar, drop rederiveHiddenSql
+- withdrawal.ts: journal readFactWithdrawalClaim + base commitMeta.found
+- timeline-projection.ts: base (Number(row.id)); both ported listPageTrustTiersByKey
+- facts-trust-reads.ts: refuseMember, storeFloorPolicy, checkPgIntegerList (drop checkPgIntegers)
+- part8-83.ts: import union with refuseUnmodelledLineage; journal matched/policy + base refuseUnmodelledLineage call
+- fact-relevance.ts: journal (engine members) x3; facts-recall listPoolUnbackedKeys jitOff = excludePrivate || includeEnded (base caller rule)
+- evidence.ts: journal reports + resolveAliases; HIDDEN swap-report-known-order-lines.test.ts BYTE_ORDER_LINE gains resolveAliases
+- part7b-74-b-callers.test.ts: base wording (same pingStoreWith pin, once)
+- part7-exact21: base body; HIDDEN removed journal tail asserts replacementReads/factReads
+- pregate-allowlist test hunk 1: ours (+3)
+- pregate.json: master's file + journal keyword-visibility + migrate-embeddings entries appended (git auto-merge duplicated 11 entries 44-54; rebuilt). Journal census entry dropped (master's replaces). test: master census describe + journal describe as 2 pins, FIRST +1
+- rust/README.md: both (union named limits)
+- generated: status.md, index.js, adapter digests, structural-suites.tsv, coverage.tsv regenerated (coverage 1586/1750)
+- engine-raw-sql-baseline.tsv: counts from merged --print, notes kept from matching side; ratchet ok
+- module-size-limits.tsv: row-wise 3-way; postgres-engine.ts 3931 measured (both raised)
+- RUST_STORE_CRATE_BOUNDARIES.md: master's doc + journal's 3 site deltas (config/access_flag 4, write_misc/guest_sources 2, persistence/timeline_queries 5); totals 680 pairs / 8,975 sites from --edges
+- HIDDEN access-identity.ts: master's import line lost storeNativeCached that journal's listActiveAccessMembers uses; import both

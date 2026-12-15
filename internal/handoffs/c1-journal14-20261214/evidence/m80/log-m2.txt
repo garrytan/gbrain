@@ -1,0 +1,29 @@
+- rust/docs/store/journal.md: carry's rotateLocalWriterRow row + journal's served readJournalLimitRows row
+- engine-members/persistence.ts: import union
+- administration.ts: journal managed-mode import (isRustBrain, rustSharedSkillsState) + carry identity import (pendingWriterRow)
+- pglite/postgres facade-members: both (imports, member blocks); postgres readPageSizeRows: ours (part 8 engineSqlRead already wraps refuseAborted)
+- store-members/index.ts (2), engine-surface-coverage hunk 1, coverage.ts trust line: order-preserving token union
+- coverage.ts groups hunk: carry's new groups + journal's longer import_guards line (superset)
+- housekeeping.ts, engine-surface hunk 0: both
+- postgres-unit-arms.txt: union, byte-sorted
+- member-access.ts: union of the 3 lists (mention coverage names merged into journal's retrieval-state line; lockOverdueHold/publication + applyIdentityDecisions)
+- postgres-unit-arms.txt header: base 2cebffe002 order. FINDING: journal 64862e9582 byte-sorted the comment header lines of test/postgres-unit-arms.txt (scrambled prose); journal carries it at eb618840dd
+- engine-sql/trust-withdrawals.ts: both members (journal k4 appendFactForgetReason + carry listFactWithdrawalDates with types)
+- store-members/trust-withdrawals.ts: import union (refuseMember + withDates)
+- ops/persistence.ts: localWriterReceiptGrant typed read + carry's LW-1 pendingWriterRow fallback (dynamic import kept as carry had it; matches currentVerifiedLocalWriter pattern); carry's raw executeRaw dropped
+- write-map.ts: both; members.ts 2 hunks: both
+- chunk-queries doc: union of both descriptions
+- link-queries getAdjacencyBoosts: ours CALLER_RECORD (journal b648600762 superset of carry 689c14564d {callerReaders:true})
+- page-ops doc: ours
+- retrieval-state.ts: theirs. Carry (33b5a2bfd0/e143857789) removed countIndexDuePagesTyped and moved countMentionDueSince to c1-mention-coverage.ts; also dropped 'countIndexDuePagesTyped' from member-access.ts:28 and confirming-reads; postgres-engine-sql-cases journal block keeps it? (checked below)
+- confirming-reads: h0 carry line + journal 3 reads; h1 union; h2 token union; h3 theirs writeMentionIndexStatus
+- postgres-engine-sql-cases h0 theirs with journal's withdrawalPages text; h1 ours
+- part5-rule409: C1_CARRY_ALLOWED + C1_JOURNAL_ALLOWED
+- rust-cli-parity: carry runSetup + journal stampOnce call; h1 both (stampOnce fn + carry refused-setup describe)
+- serial-files.tsv: both (file not sorted on either side)
+- postgres-engine-sql-cases: dropped journal's 4 mention-coverage DOMAIN_OF keys (readMentionIndexStatus, recountMentionIndexStatus, countMentionDueSince, countIndexDuePagesTyped) - carry owns them under c1-mention-coverage; countIndexDuePagesTyped removed by carry
+- embedding-readiness.ts: theirs (carry typed members countArchivedEmbeddingWork / pendingScope) + master's 63e8d4ff29 change ported: resolveWriteEmbeddingColumnFromEngine (not Active) in both column resolutions. FINDING: carry lacks master 63e8d4ff29; a trunk merge of carry must port it the same way.
+- facts/cross-entity-duplicate.ts: theirs (typed members) + master GST-6699 (c643da363d) wrapper kept (boundedReads, clock, withReadDeadline, requireComplete auto-merged).
+- engine-sql/cross-entity-duplicate.ts (carry file, not conflicted): PORTED master GST-6699/perf SQL into carry's statements: notWithdrawnFactSql NOT_WITHDRAWN_SQL, FROM facts f ${factFingerprintsLateralSql()}, fp.fp in semantic survivor, COARSE_DISTANCE_CEILING (inlined 1 - 0.92 + 0.01 to keep capture-dedup imports out of engines), ORDER BY 1 - dist DESC, f.id DESC, executeRaw jitOff:true. FINDING for carry: Rust native findCrossEntitySemanticCandidates lacks the coarse ceiling / id tie-break (no rust edits here; outcome-equivalent because the TS floor >= 0.92 drops those rows, tie order may differ). Fixture test/fixtures/cross-entity-duplicate-master-sql.json must be regenerated from master's statements.
+- pregate.json + pregate test: ours (= M1 exactly). Carry's census entry (older part8-87 census wording) dropped: merged census text is master's (postgres-engine-sql-cases part8_87). Carry's kv-visibility + db.url entries are identical to journal's.
+- RUST_STORE_CRATE_BOUNDARIES.md: ours + merged --edges deltas (679 pairs / 8,947 sites; check-store-boundaries ok 8947). Kinds calibrated from carry's base->carry delta: Allowed 382/6,507; core 50/325 (fingerprint_fixture -2 counted under core as carry did); helpers 25/92 (purge_version_bodies pair gone); other 189/1,853 (keyword->cli_reads counted under other, as carry's facade label); rows list_reads/page_body (carry), meeting_pages 7, facts->pages 452, facts->trust 263. NOTE: carry's own doc says 8,909 but its tree's --edges gives 8,910 (carry doc off by 1 site).

@@ -1,0 +1,147 @@
+diff --git a/src/core/access/owner-only.ts b/src/core/access/owner-only.ts
+index 48bcde6b40..a64a7f8965 100644
+--- a/src/core/access/owner-only.ts
++++ b/src/core/access/owner-only.ts
+@@ -16,6 +16,7 @@
+  * owner_only_marks first, and both forms read the marks, so a derived row stays owner-only after its origin is gone and
+  * the guard stays on after the last owner-only source is removed. Nothing derived is deleted.
+  */
++import { probe as __probe } from '../../__probe.ts';
+ import type { BrainEngine } from '../engine.ts';
+ import { schemaVersionSeen } from '../migrate-pending.ts';
+ import { readOwnerOnlySourceConfig as readOwnerOnlySourceConfigOver, readOwnerOnlySourcesPresent as readOwnerOnlySourcesPresentOver } from '../engine-sql/sources.ts';
+@@ -92,6 +93,7 @@ export async function ownerOnlySourcesPresent(engine: OwnerOnlyEngine): Promise<
+ /** Is this source owner-only? An unreadable answer counts as yes (fail closed). */
+ export async function sourceIsOwnerOnly(engine: OwnerOnlyEngine, sourceId: string): Promise<boolean> {
+   try {
++    __probe('readOwnerOnlySourceConfig', { sourceId });
+     const row = 'readOwnerOnlySourceConfig' in engine ? await engine.readOwnerOnlySourceConfig(sourceId) : await readOwnerOnlySourceConfigOver(engine, sourceId);
+     return row !== null && isOwnerOnlySourceConfig(row.config);
+   } catch {
+diff --git a/src/core/belief/writers.ts b/src/core/belief/writers.ts
+index 8b137451da..3d60c3b48b 100644
+--- a/src/core/belief/writers.ts
++++ b/src/core/belief/writers.ts
+@@ -6,6 +6,7 @@
+  * (so the batch's reads and appends happen under them), runs its writes in a
+  * belief batch and writes the commit mark after commit.
+  */
++import { probe as __probe } from '../../__probe.ts';
+ import { randomUUID } from 'node:crypto';
+ import type { BrainEngine } from '../engine.ts';
+ import { maintenanceAttribution } from '../persistence/attribution.ts';
+@@ -22,6 +23,7 @@ const validSlug = (slug: string | null | undefined): slug is string => {
+ 
+ /** The ledger stream slug of each row: a fact's fence page else its entity, a take's page, a page's own slug. */
+ export async function beliefStreamSlugs(tx: Pick<BrainEngine, 'executeRaw'>, table: 'facts' | 'takes' | 'pages', ids: readonly number[]): Promise<string[]> {
++  __probe('beliefStreamSlugs', { table });
+   if (!ids.length) return [];
+   const sql = table === 'facts' ? 'SELECT COALESCE(source_markdown_slug, entity_slug) AS slug FROM facts WHERE id = ANY($1::bigint[])'
+     : table === 'takes' ? 'SELECT p.slug FROM takes t JOIN pages p ON p.id = t.page_id WHERE t.id = ANY($1::bigint[])'
+diff --git a/src/core/persistence/authority.ts b/src/core/persistence/authority.ts
+index bb11df60ff..100cdb4193 100644
+--- a/src/core/persistence/authority.ts
++++ b/src/core/persistence/authority.ts
+@@ -1,4 +1,5 @@
+ import type { BrainEngine } from '../engine.ts';
++import { probe as __probe } from '../../__probe.ts';
+ import type { OperationContext } from '../ops/contract.ts';
+ import { opError, OperationError } from '../ops/contract.ts';
+ import { readFix } from '../ops/op-fix.ts';
+@@ -190,6 +191,7 @@ export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority,
+   // A live grant of no sources writes nothing, so it refuses before that exception.
+   const ownSource = (source: unknown, sourcesNone: boolean) => !sourcesNone && (source === a.sourceId || storedPerCallWriteSource(a, slug) !== null);
+   if (a.principal.kind === 'oauth_client') {
++    __probe('readOAuthClientWriteGrant', { op });
+     const row = await engine.readOAuthClientWriteGrant(a.principal.id, { lock });
+     if (!row || row.deleted_at != null || !ownSource(row.source_id, row.source_grant === 'none')) deny('The owning OAuth client is revoked or its source changed.');
+     const scopes = typeof row.scope === 'string' ? row.scope.split(/\s+/) : [];
+diff --git a/src/core/persistence/memory-mutations.ts b/src/core/persistence/memory-mutations.ts
+index dc158f900f..5f35488902 100644
+--- a/src/core/persistence/memory-mutations.ts
++++ b/src/core/persistence/memory-mutations.ts
+@@ -1,4 +1,5 @@
+ import { throwIfHeld } from '../trust/gate-outcomes.ts';
++import { probe as __probe } from '../../__probe.ts';
+ import { screenWriteSecrets } from './write-secrets.ts';
+ import { assertStorageSourceWriter } from '../storage-manifest/door.ts';
+ import { forgetRequiresOwner, guardRemoteForget, remoteForgetRaced, supersessionGuarded } from '../trust/supersede-handlers.ts';
+@@ -475,6 +476,7 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
+     `No fact with id "${rawId}".`, 'Pass the fact id returned by remember or recall.');
+   const remote = ctx.remote !== false;
+   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
++  __probe('forget-entry', { operation, id, remote, excludePrivate, member: remote ? callerMember() : null });
+   // GST-359 D: a remote caller that is one member (an attested person or a member-bound credential) withdraws only facts
+   // on its own member page, and only there (the page is the withdrawal's subject), so another member's copy of the same
+   // claim stays active and rememberable. Ownership is judged first: any other fact is not_found before a trust check,
+diff --git a/src/core/search/private-visibility.ts b/src/core/search/private-visibility.ts
+index 5eb9bd5db0..85ecb15f81 100644
+--- a/src/core/search/private-visibility.ts
++++ b/src/core/search/private-visibility.ts
+@@ -20,6 +20,7 @@
+  * behind SearchOpts.excludePrivate; this resolver decides whether to set it.
+  */
+ 
++import { probe as __probe } from '../../__probe.ts';
+ import { AsyncLocalStorage } from 'node:async_hooks';
+ import type { BrainEngine } from '../engine.ts';
+ import { embeddedKey, embeddedKeyInScope, engineScopeStore, unscopedWithOpenEmbeddedEngines } from '../engine-scope-store.ts';
+@@ -1424,7 +1425,8 @@ export async function resolveExcludePrivatePages(
+   remote: boolean | undefined,
+ ): Promise<boolean> {
+   if (remote === false) return currentCallerAccess().applyRemoteReadPolicy;
+-  if (!await remotePrivacyRelaxed(engine)) return true;
++  if (!await remotePrivacyRelaxed(engine)) { __probe('excludePrivate', { remote, value: true, relaxed: false }); return true; }
++  __probe('excludePrivate-relaxed', { remote });
+   const access = currentCallerAccess();
+   if (access.audience?.length && access.hidePrivate) return true;
+   return await accessRestrictionsPresent(engine) || (!access.owner && await ownerOnlySourcesPresent(engine));
+diff --git a/src/core/trust/proposals.ts b/src/core/trust/proposals.ts
+index 9dcc191539..894a99d529 100644
+--- a/src/core/trust/proposals.ts
++++ b/src/core/trust/proposals.ts
+@@ -18,6 +18,7 @@
+  * trust/confirm.ts); handlers re-check `before_state` under lock and refuse
+  * stale proposals instead of applying them.
+  */
++import { probe as __probe } from '../../__probe.ts';
+ import type { BrainEngine } from '../engine.ts';
+ import type { GBrainConfig } from '../config.ts';
+ import type { Principal } from '../persistence/model.ts';
+@@ -102,6 +103,7 @@ export interface NewTrustProposal {
+  * attribution settings.
+  */
+ export async function insertTrustProposal(tx: BrainEngine, input: NewTrustProposal): Promise<{ id: number; created: boolean }> {
++  __probe('insertTrustProposal', { action: input.action });
+   const result = await tx.insertTrustProposal(input);
+   noteBelief({ kind: 'contested', table: input.target.table, rowId: input.target.id, proposalId: result.id, guard: input.proposer });
+   return result;
+diff --git a/src/core/trust/supersede-handlers.ts b/src/core/trust/supersede-handlers.ts
+index 01688d63d7..2cd98284fe 100644
+--- a/src/core/trust/supersede-handlers.ts
++++ b/src/core/trust/supersede-handlers.ts
+@@ -11,6 +11,8 @@
+  * (ids and tiers only, never claim text). The checked supersede's own
+  * before/after record lives in after_state.supersede.
+  */
++
++import { probe as __probe } from '../../__probe.ts';
+ import { randomUUID } from 'node:crypto';
+ import type { BrainEngine } from '../engine.ts';
+ import { beliefStreamSlugs, beliefTransaction } from '../belief/writers.ts';
+@@ -116,6 +118,7 @@ export async function recordContestedTake(tx: BrainEngine, input: { sourceId: st
+  * meaning is untouched: nothing was expired. A retry reuses the same proposal.
+  */
+ export async function forgetRequiresOwner(engine: BrainEngine, input: { sourceId: string; factId: number; factTier: TrustTier; writerTier: TrustTier; principal: Principal; reason: string | null }): Promise<OperationError> {
++  __probe('forgetRequiresOwner', { factId: input.factId, factTier: input.factTier });
+   // W1 #6783 §6.2: the refusal's own transaction records trust.contested on the fact, so a refused request still leaves a record.
+   const trust = effectiveWriteTrust({ channel: input.writerTier, origin: { channel: 'mcp:forget' } });
+   const { id } = await beliefTransaction(engine, { sourceId: input.sourceId, slugs: await beliefStreamSlugs(engine, 'facts', [input.factId]),
+@@ -139,6 +142,7 @@ export async function forgetRequiresOwner(engine: BrainEngine, input: { sourceId
+ /** Pre-admission check for a remote forget: a guarded target becomes a `forget` proposal and the verb error. */
+ export async function guardRemoteForget(engine: BrainEngine, input: { sourceId: string; factId: number; principal: Principal; reason: string | null; excludePrivate?: boolean }): Promise<void> {
+   const tier = await engine.readRemoteForgetTier({ factId: input.factId, sourceId: input.sourceId, remoteFloor: input.excludePrivate === true });
++  __probe('remote-forget-tier', { factId: input.factId, tier, excludePrivate: input.excludePrivate, guarded: tier !== null && supersessionGuarded('agent_written', tier) });
+   if (tier === null || !supersessionGuarded('agent_written', tier)) return;
+   throw await forgetRequiresOwner(engine, { ...input, factTier: storedTrustTier(tier), writerTier: 'agent_written' });
+ }

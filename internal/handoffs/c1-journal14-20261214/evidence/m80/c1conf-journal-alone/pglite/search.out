@@ -1,0 +1,25 @@
+[
+  {
+    "slug": "search-notes",
+    "page_id": 1,
+    "title": "Search notes",
+    "type": "concept",
+    "chunk_text": "# Search notes\n\nHybrid search mixes keyword and vector ranking.",
+    "chunk_source": "compiled_truth",
+    "chunk_id": 1,
+    "chunk_index": 0,
+    "score": 0.38943392038345337,
+    "stale": false,
+    "source_id": "default",
+    "effective_date": "2026-12-15",
+    "effective_date_source": "fallback",
+    "keyword_hit": true,
+    "base_score": 0.38943392038345337,
+    "evidence": "weak_semantic",
+    "create_safety": "unknown",
+    "id": "gbrain-page:v1:WyJkZWZhdWx0Iiwic2VhcmNoLW5vdGVzIl0",
+    "trust_tier": "operator_curated",
+    "origin": "managed_file_import",
+    "precedence": "curated"
+  }
+]

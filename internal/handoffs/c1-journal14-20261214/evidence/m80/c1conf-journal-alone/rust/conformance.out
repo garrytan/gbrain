@@ -1,0 +1,206 @@
+{
+  "protocol_version": 1,
+  "results": [
+    {
+      "name": "tools/list advertises recall",
+      "verb": "recall",
+      "status": "pass",
+      "detail": ""
+    },
+    {
+      "name": "tools/list advertises remember",
+      "verb": "remember",
+      "status": "pass",
+      "detail": ""
+    },
+    {
+      "name": "tools/list advertises entity",
+      "verb": "entity",
+      "status": "pass",
+      "detail": ""
+    },
+    {
+      "name": "tools/list advertises synthesize",
+      "verb": "synthesize",
+      "status": "pass",
+      "detail": ""
+    },
+    {
+      "name": "tools/list advertises forget",
+      "verb": "forget",
+      "status": "pass",
+      "detail": ""
+    },
+    {
+      "name": "tools/list advertises context_pack",
+      "verb": "context_pack",
+      "status": "pass",
+      "detail": ""
+    },
+    {
+      "name": "tools/list advertises delta",
+      "verb": "delta",
+      "status": "pass",
+      "detail": ""
+    },
+    {
+      "name": "synthesize is marked expensive ([EXPENSIVE prefix)",
+      "verb": "synthesize",
+      "status": "pass",
+      "detail": ""
+    },
+    {
+      "name": "remember rejects missing provenance (provenance_required + suggestion)",
+      "verb": "remember",
+      "status": "pass",
+      "detail": ""
+    },
+    {
+      "name": "remember rejects empty provenance (provenance_required + suggestion)",
+      "verb": "remember",
+      "status": "pass",
+      "detail": ""
+    },
+    {
+      "name": "remember rejects ISO-8601 duration ttl with a fix (P30D trap)",
+      "verb": "remember",
+      "status": "pass",
+      "detail": ""
+    },
+    {
+      "name": "remember writes a fact (string id, enum status, echoed nulls)",
+      "verb": "remember",
+      "status": "fail",
+      "detail": "unexpected error: {\n  \"error\": \"unavailable\",\n  \"code\": \"unavailable\",\n  \"message\": \"The write did not commit: it ended with storage_error, and nothing was saved.\",\n  \"suggestion"
+    },
+    {
+      "name": "remember with ttl returns ISO valid_until",
+      "verb": "remember",
+      "status": "fail",
+      "detail": "unexpected error: {\n  \"error\": \"unavailable\",\n  \"code\": \"unavailable\",\n  \"message\": \"The write did not commit: it ended with storage_error, and nothing was saved.\",\n  \"suggestion"
+    },
+    {
+      "name": "remember private fact (fence test setup)",
+      "verb": "remember",
+      "status": "fail",
+      "detail": "unexpected error: {\n  \"error\": \"unavailable\",\n  \"code\": \"unavailable\",\n  \"message\": \"The write did not commit: it ended with storage_error, and nothing was saved.\",\n  \"suggestion"
+    },
+    {
+      "name": "recall by entity round-trips the remembered fact (superset envelope)",
+      "verb": "recall",
+      "status": "fail",
+      "detail": "total: expected >= 1, got 0; facts.0.fact_id: expected string, got undefined; facts.0.provenance: expected string, got undefined"
+    },
+    {
+      "name": "recall with budget reports consistent budget meta",
+      "verb": "recall",
+      "status": "pass",
+      "detail": ""
+    },
+    {
+      "name": "recall with budget smaller than the first item drops everything",
+      "verb": "recall",
+      "status": "fail",
+      "detail": "dropped_count: expected >= 1, got 0"
+    },
+    {
+      "name": "recall with query returns the search arm (degradation allowed, never an error)",
+      "verb": "recall",
+      "status": "pass",
+      "detail": ""
+    },
+    {
+      "name": "entity resolves the round-trip entity to a card",
+      "verb": "entity",
+      "status": "fail",
+      "detail": "unexpected error: {\n  \"error\": \"engine_capability_missing\",\n  \"code\": \"engine_capability_missing\",\n  \"message\": \"This brain's engine does not support executeRaw yet (it needs the"
+    },
+    {
+      "name": "entity miss returns found:false + suggestions (never an error)",
+      "verb": "entity",
+      "status": "fail",
+      "detail": "unexpected error: {\n  \"error\": \"engine_capability_missing\",\n  \"code\": \"engine_capability_missing\",\n  \"message\": \"This brain's engine does not support executeRaw yet (it needs the"
+    },
+    {
+      "name": "entity card never leaks private facts to remote callers (fence test)",
+      "verb": "entity",
+      "status": "fail",
+      "detail": "unexpected error: {\n  \"error\": \"engine_capability_missing\",\n  \"code\": \"engine_capability_missing\",\n  \"message\": \"This brain's engine does not support executeRaw yet (it needs the"
+    },
+    {
+      "name": "entity without the required name param is invalid_params with a suggestion",
+      "verb": "entity",
+      "status": "pass",
+      "detail": ""
+    },
+    {
+      "name": "forget expires the remembered fact",
+      "verb": "forget",
+      "status": "fail",
+      "detail": "unexpected error: {\n  \"error\": \"not_found\",\n  \"code\": \"not_found\",\n  \"message\": \"No fact with id \\\"MISSING-ID-fact2\\\".\",\n  \"suggestion\": \"Pass the opaque string id returned by re"
+    },
+    {
+      "name": "forget again is idempotent (expired:false, success)",
+      "verb": "forget",
+      "status": "fail",
+      "detail": "unexpected error: {\n  \"error\": \"not_found\",\n  \"code\": \"not_found\",\n  \"message\": \"No fact with id \\\"MISSING-ID-fact2\\\".\",\n  \"suggestion\": \"Pass the opaque string id returned by re"
+    },
+    {
+      "name": "remember of the forgotten claim is refused invalid_params with a suggestion (a withdrawn object, when present, is schema-valid)",
+      "verb": "remember",
+      "status": "fail",
+      "detail": "expected error=invalid_params, got unavailable"
+    },
+    {
+      "name": "forget unknown id returns not_found with a suggestion",
+      "verb": "forget",
+      "status": "pass",
+      "detail": ""
+    },
+    {
+      "name": "synthesize answers (or reports unavailable) — cost-gated, pass --synthesize",
+      "verb": "synthesize",
+      "status": "skip",
+      "detail": "costs money — pass --synthesize"
+    },
+    {
+      "name": "synthesize without an LLM is a clean unavailable error (never a raw throw) — cost-gated, pass --synthesize",
+      "verb": "synthesize",
+      "status": "skip",
+      "detail": "costs money — pass --synthesize"
+    },
+    {
+      "name": "context_pack returns a schema-valid bundle for unknown entities (empty, not an error)",
+      "verb": "context_pack",
+      "status": "fail",
+      "detail": "unexpected error: {\n  \"error\": \"engine_capability_missing\",\n  \"code\": \"engine_capability_missing\",\n  \"message\": \"This brain's engine does not support executeRaw yet (it needs the"
+    },
+    {
+      "name": "context_pack with a malformed since is invalid_params with a suggestion",
+      "verb": "context_pack",
+      "status": "pass",
+      "detail": ""
+    },
+    {
+      "name": "delta with an explicit epoch since returns a schema-valid delta",
+      "verb": "delta",
+      "status": "pass",
+      "detail": ""
+    },
+    {
+      "name": "delta without since or session_id is invalid_params with a suggestion",
+      "verb": "delta",
+      "status": "pass",
+      "detail": ""
+    }
+  ],
+  "passed": 18,
+  "failed": 12,
+  "skipped": 2,
+  "ok": false,
+  "cleanup": {
+    "page": "failed",
+    "facts_forgotten": 0,
+    "detail": "{\n  \"error\": \"engine_capability_missing\",\n  \"code\": \"engine_capability_missing\",\n  \"message\": \"This brain's engine does not support executeRaw yet (it needs the"
+  }
+}

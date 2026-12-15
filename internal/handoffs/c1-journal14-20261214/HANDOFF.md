@@ -1,4 +1,12 @@
-# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record and steps 10a to 10g', 10c, 10e, 10h/10i, 10j, 10l; 10k k1-k4, -77 a-c, -78 A and k5 pushed)
+# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record and steps 10a to 10g', 10c, 10e, 10h/10i, 10j, 10l; 10k k1-k4, -77 a-c, -78 A and k5 pushed; -80 B check and the -80 E merged-tree run PARTIAL at rotation -81)
+
+-80 / -81 rotation update: k5 ACCEPTED (-80 A) at `eb618840dd` (tree e3d4336dc4), gate gk5, HANDOFF 73ff79e68d.
+`vorflux/c1-journal` is unchanged at eb618840dd. The lane rotated at -81 (500M input tokens), during the -80 E1
+merged-tree run. No merged tree was pushed and no merged commit is on any remote. The -80 B condition is answered by
+static reading only (no C1 case reaches a stop; case 12 is the one "remote" case); the dynamic confirmation on the
+merged tree is OPEN. Merged-tree M1 (journal eb618840dd + part 8 3014436d18) was committed locally (a18e3c8125, tree
+edfd751556, typecheck rc 0); M2 (+ carry a38fef30b0) was about 90% resolved and NOT committed. The successor redoes the
+run from pushed code with the notes in "Step -80" and "Merge rules". Next report: CHECKPOINT after the merged-tree run.
 
 k5 update (rulings -77 d/e, -78 B, -79): `vorflux/c1-journal` is now at `eb618840dd` (tree e3d4336dc4), two FF commits on
 2fee37ea18, one push, no force. -78 A ACCEPTED (-79). fb4774098c (k5): a remote forget on Rust now commits for a world
@@ -517,6 +525,18 @@ Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/
       reached and not replaced.
     - c1-forget-k4's last case: past the tier read, the Rust write stops at the OAuth client grant read
       (persistence/authority.ts:193, readOAuthClientWriteGrant, persistence_journal capability).
+    - -80 B status (lead, verbatim intent): the named stops are ACCEPTED on one condition: no C1 path case (the 24
+      memory-verb cases in test/fixtures/memory-verbs/cases.json + the fresh-init CLI/MCP set) reaches the guarded tier
+      (forgetRequiresOwner -> beliefStreamSlugs raw, insertTrustProposal) or excludePrivate=false on Rust. If one does,
+      it becomes a step. Labelled-only / pending-folder refusal: accepted. readOAuthClientWriteGrant (authority.ts:193):
+      only the c1-forget-k4 http OAuth-client test (:251); it stays under named limit 16 (OAUTH-PUT-1). Member-page
+      caller at memory-mutations.ts:483: named limit, no k6. Condition answers: see "Step -80".
+
+22. Named behaviour difference for the swap report (-80 B): on Rust, with remote private pages visible (excludePrivate
+    false: env GBRAIN_REMOTE_PRIVATE_PAGES=1 or the REMOTE_PRIVATE_PAGES config key), a remote forget of a non-guarded
+    fact refuses page_not_found "Page not found." where PGLite/Postgres commit. It FAILS CLOSED (nothing is written):
+    authorizePageVisibility (page-visibility.ts:77) -> sourceIsOwnerOnly -> readOwnerOnlySourceConfig, which Rust refuses
+    (pages capability), and the refusal counts as owner-only. A fresh init sets neither switch.
 
 ## Named gaps
 
@@ -616,6 +636,69 @@ Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/
   equivalent on all 3 production engines (-55). Ma and Mc killed by c1-owner-host-stale.test.ts.
 
 ## Merge rules
+
+### -80 D and merged-tree (M1/M2) notes (rotation -81; local proof only, nothing pushed)
+
+- -80 D (lead): carry f20b460244 x journal a0b3f66058 = 28 conflicts (new: test/fixtures/goldens/rls-scope-inventory.json;
+  regenerate, never hand-merge). Carry x journal heads = 31; the +3 are RUST_STORE_CRATE_BOUNDARIES.md (regenerate with
+  --edges), engine-sql/trust-withdrawals.ts and store-members/trust-withdrawals.ts (hand merge, keep both sides'
+  members). Hand merge owner-ipc/confirming-reads.ts as a union. facts.rs keeps exactly ONE `#[cfg(test)] mod
+  single_snapshot_tests;` line (journal 2fee37ea18 = part 8 722d4446f3). At a trunk merge take trunk's remote-floor.ts
+  and memory-mutation-reads.ts (-80 A).
+- Order used: M1 = `git merge --no-ff 3014436d18` on journal eb618840dd (25 conflicts, `evidence/m80/m1-conflicts.txt`,
+  resolutions `evidence/m80/log-m1.txt`), committed locally as a18e3c8125 (tree edfd751556c75b6b6e8d24676f07a420f531b58c),
+  `tsc --noEmit` rc 0. M2 = `git merge --no-ff --no-commit a38fef30b0` (carry head at -80; merge base 2cebffe002) on M1:
+  40 conflicts (`evidence/m80/m2-conflicts.txt`, resolutions `evidence/m80/log-m2.txt`). Earlier merge-tree counts:
+  carry x journal 33, carry x part 8 24, journal x part 8 25. The carry head moves; recount on the current head.
+- Typecheck: `bunx tsc` OOMs. Use `node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit
+  --incremental --tsBuildInfoFile <scratch>` in the background (2-5 min).
+- TRAPS found in M1/M2 (fix by hand; git reports some as clean):
+  - .gstack/pregate.json: git auto-merge DUPLICATED 11 entries (44-54). Rebuild it: master's file + journal's
+    keyword-visibility and migrate-embeddings entries (58 entries); drop the older census entries (master's part8_87
+    census text in postgres-engine-sql-cases.ts replaces them). test/pregate-allowlist-cache-keys.test.ts = M1's.
+  - access-identity.ts:28 (HIDDEN): master's import line lost storeNativeCached, which journal's listActiveAccessMembers
+    uses. Import both.
+  - module-size-limits.tsv: merge ROW-WISE (never one side wholesale), then measure with scripts/check-module-size.sh.
+    M1 postgres-engine.ts 3931. M2 measured engine.ts 3711 and commands/sources.ts 2109 (both over both sides' rows;
+    values not yet written).
+  - engine-raw-sql-baseline.tsv: rebuild from `GBRAIN_GUARD_ROOT=$PWD bun scripts/check-engine-raw-sql-ratchet.ts
+    --print`, keep the note of the side whose count matches. M2: 1103 rows, ratchet ok (4795 sites / 1088 files); 4 rows
+    fell below both sides (mentions/pass.ts 31, persistence/administration.ts 5, mirror-read-only.ts 1, trust/taint.ts 4).
+  - RUST_STORE_CRATE_BOUNDARIES.md: M1 = master's doc + journal's 3 site deltas (680 / 8,975). M2 = --edges 679 pairs /
+    8,947 sites (checker "ok: 561 files, 8947"); kind table calibrated from carry's base->carry delta (Allowed 382/6,507;
+    core 50/325; helpers 25/92; other 189/1,853; tests 15/67); rows list_reads and page_body -> cli_reads from carry,
+    meeting_pages -> cli_reads 7, facts -> pages 452, facts -> trust 263. test/rust-engine-store-boundaries.test.ts 281 / 0
+    (`evidence/m80/sb-m2.txt`). CARRY FINDING: carry's doc says 8,909 sites; its tree's --edges gives 8,910.
+  - test/postgres-unit-arms.txt: comment header in base 2cebffe002 order, body byte-sorted + deduplicated
+    (check-postgres-lane-coverage 1984/1983 + 1 allowlisted). JOURNAL FINDING: 64862e9582 byte-sorted the comment header
+    lines (scrambled prose); still in eb618840dd.
+  - retrieval-state.ts: take carry (33b5a2bfd0/e143857789 removed countIndexDuePagesTyped and moved countMentionDueSince
+    to store-members/c1-mention-coverage.ts); remove 'countIndexDuePagesTyped' from member-access.ts; in
+    test/helpers/postgres-engine-sql-cases.ts delete journal's 4 DOMAIN_OF keys (readMentionIndexStatus,
+    recountMentionIndexStatus, countMentionDueSince, countIndexDuePagesTyped): duplicate keys, carry owns them.
+  - embedding-readiness.ts: take carry, then replace every resolveActiveEmbeddingColumnFromEngine with
+    resolveWriteEmbeddingColumnFromEngine (ports master 63e8d4ff29). CARRY FINDING: carry lacks 63e8d4ff29.
+  - facts/cross-entity-duplicate.ts: take carry (5 hunks); master's GST-6699 c643da363d wrapper auto-merges. Then port
+    master's SQL into carry's engine-sql/cross-entity-duplicate.ts (not conflicted): factFingerprintsLateralSql +
+    notWithdrawnFactSql, COARSE_DISTANCE_CEILING = 1 - 0.92 + 0.01 inlined, `fp.fp = gbrain_fact_fingerprint($8)`,
+    coarse ceiling, `ORDER BY ... DESC, f.id DESC`, executeRaw { jitOff: true }. Regenerate
+    test/fixtures/cross-entity-duplicate-master-sql.json from journal eb618840dd and compare. CARRY FINDING: carry lacks
+    GST-6699 SQL in its typed members; Rust native findCrossEntitySemanticCandidates lacks the coarse ceiling and the id
+    tie-break (same outcome, the TS floor is >= 0.92; tie order may differ).
+  - ops/persistence.ts ~:75: carry's localWriterReceiptGrant + pendingWriterRow (dynamic import kept as carry had it);
+    drop carry's executeRaw with ${suffix}.
+  - link-queries.ts getAdjacencyBoosts: journal `{ callerReaders: true, callerRecord: true }` (b648600762 is a superset of
+    carry 689c14564d).
+  - confirming-reads.ts: union of the 4 hunks (h3 carry `writeMentionIndexStatus: 'readMentionIndexStatus'`);
+    test/rust-owner-ipc-confirming-reads.test.ts OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED.size (52 vs 56) still had
+    markers at rotation: run the test for the union count.
+  - Others (both / union / one side): see log-m2.txt line by line.
+- M2 not done at rotation: confirming-reads test count; module-size values; regenerate status.md
+  (build-rust-engine-status.ts), index.js (generate-openclaw-context-engine-plugin.ts), adapter digests,
+  structural-suites.tsv (classify-tests.ts), coverage.tsv (`coverage.ts --write`), _classification.json and
+  rls-scope-inventory.json (GBRAIN_TEST_UPDATE_GOLDENS=1 on engine-sql-sql-text and postgres-rls-scope-inventory), or
+  `bun run regen:all`; `git add -u`, marker check, typecheck, guard reruns, commit. Not run at all: the B probe on the
+  merged tree, the full gate, the store cargo test (merged rust/ has carry changes, so rebuild the addon).
 
 ### k5 and -79 merge notes
 
@@ -1573,6 +1656,39 @@ nothing is written (tested). A labelled-only caller or a caller record with pend
 Rust before any read. A member-page remote caller still stops on Rust at its own-page read (memory-mutations.ts:483) and
 reveals and changes nothing."
 
+## Step -80 (B condition and merged-tree run; rotation -81)
+
+B condition, static reading (journal eb618840dd, no code change):
+- cases.json has 24 cases (the conformance run reports 32 results with the tools/list checks). The one "remote" case
+  is index 12, "entity card never leaks private facts to remote callers (fence test)", verb `entity` (MCP stdio
+  entity -> card open_threads must not contain PRIVATE-SENTINEL). It never reaches guardRemoteForget.
+- Forget cases: 14 (forget {{id:fact2}}, expired true), 15 (again, expired false), 17 (unknown id 999999999,
+  not_found). fact2 comes from case 4 (remember ttl 30d over MCP), tier agent_written. guardRemoteForget
+  (supersede-handlers.ts ~:141) throws only if supersessionGuarded('agent_written', tier) is true; for an unknown id the
+  tier is null and it returns early. So no case reaches forgetRequiresOwner / beliefStreamSlugs / insertTrustProposal.
+- excludePrivate: resolveExcludePrivatePages (search/private-visibility.ts:1422) is true for remote callers unless
+  remotePrivacyRelaxed (:1303), which needs GBRAIN_REMOTE_PRIVATE_PAGES=1 or REMOTE_PRIVATE_PAGES_KEY. A fresh init sets
+  neither, so no C1 case runs with excludePrivate=false.
+- memory-mutations.ts:520 calls guardRemoteForget only for remote callers. authority.ts:193 readOAuthClientWriteGrant
+  runs only for principal.kind === 'oauth_client'; C1 stdio MCP is local_stdio. Only c1-forget-k4's http OAuth test
+  (:251) reaches it: CONFIRMED as the lead read it (named limit 16).
+Dynamic confirmation: OPEN. The journal-alone probe (`evidence/m80/c1conf-journal-alone/`, runner
+`runners/c1conf.sh` + `c1conf-mcp.ts`, instrumentation `evidence/m80/probe-instr.patch` + `__probe.ts` -> src/__probe.ts,
+never commit them) was inconclusive on Rust (engine_capability_missing readPageTrustRows; remember raw_sql
+storage_error; so forget saw MISSING-ID-fact2); PGLite rc 0 on every leg. Rerun it on the merged tree; pass = cases 14,
+15, 17 pass on Rust, no forgetRequiresOwner / beliefStreamSlugs / insertTrustProposal / readOAuthClientWriteGrant /
+relaxed-excludePrivate hit on C1 legs, every forget entry excludePrivate true. Report a cross-surface forget as non-C1.
+
+C (-80): the S2 budget-300 delta comes from readPageTrustRows via pageActivationVerdicts = carry site 3 (lead relayed
+it to the carry handler; the probe becomes site 3's test). Journal does not edit activation.ts.
+
+Merged-tree run status at rotation: see "Merge rules" -> "-80 D and merged-tree (M1/M2) notes". Lessons in force: the
+gk5 run-1 loss and the -78/-79 stale-binary lesson ("Losses").
+
+HANDOFF merged-tree checks still owed (earlier rulings): c1-owner-only-links sources-remove pin; the keep edit at
+createVersion preimage; CLI remember + forget; the strict one-person Rust no-choice folder add federation (10e); the :788
+clearChangedTakeResolutions check (10j); re-probe the withdrawal.ts:222 wording; the k1 dead-import typecheck.
+
 ## Losses
 
 - k5 gate run 1 (gk5-run1-red, fb4774098c): RED on one item. The new parity test selects arms with testBackends() but was
@@ -1715,4 +1831,7 @@ reveals and changes nothing."
   no runner was deleted; the bun cache was kept.
 - Runners (-77): gate.sh and run1a.sh take `ADDON=` (default d938fc48), run1a.sh takes `TMO=`; related-sb.txt is the
   gsb related list.
-- Lane 14 compaction count at handoff: 32. No subagents used.
+- Lane 14 compaction count at handoff: 32 (more after; rotated at -81). No subagents used.
+- Rotation -81: everything under /var/tmp (worktrees wt-merged with uncommitted M2, wt-c1conf, the addon
+  /var/tmp/addons/gbrain_engine.d8a31de4.node, scratch/lead-msgs.txt, the Postgres container pg17j14) is local only and
+  does not carry over. Cited evidence under `evidence/` is pushed; the merged trees are not.

@@ -1,0 +1,109 @@
+== search isError=true
+{
+  "error": "engine_capability_missing",
+  "code": "engine_capability_missing",
+  "message": "This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran.",
+  "suggestion": "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+  "docs": "https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell",
+  "detail": "member=readPageTrustRows capability=pages outcome=none written=nothing",
+  "reason": "pages",
+  "docs_cmd": [
+    "gbrain",
+    "errors",
+    "engine_capability_missing"
+  ],
+  "class": "caller",
+  "retryable": false,
+  "contract_version": 1
+}
+== query isError=true
+{
+  "error": "engine_capability_missing",
+  "code": "engine_capability_missing",
+  "message": "This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran.",
+  "suggestion": "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+  "docs": "https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell",
+  "detail": "member=readPageTrustRows capability=pages outcome=none written=nothing",
+  "reason": "pages",
+  "docs_cmd": [
+    "gbrain",
+    "errors",
+    "engine_capability_missing"
+  ],
+  "class": "caller",
+  "retryable": false,
+  "contract_version": 1
+}
+== get_page isError=true
+{
+  "error": "engine_capability_missing",
+  "code": "engine_capability_missing",
+  "message": "This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran.",
+  "suggestion": "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+  "docs": "https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell",
+  "detail": "member=readPageTrustRows capability=pages outcome=none written=nothing",
+  "reason": "pages",
+  "docs_cmd": [
+    "gbrain",
+    "errors",
+    "engine_capability_missing"
+  ],
+  "class": "caller",
+  "retryable": false,
+  "contract_version": 1
+}
+== remember isError=true
+{
+  "error": "unavailable",
+  "code": "unavailable",
+  "message": "The write did not commit: it ended with storage_error, and nothing was saved.",
+  "suggestion": "Resolve the reported write failure before starting a corrected attempt. Submit any corrected write with a new request_id. Reusing this request_id returns the same outcome. Next: get_write_request {\"request_id\":\"1eece9b9-1516-427b-92a0-fbc34aa64928\"}",
+  "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#unavailable",
+  "detail": "storage_error",
+  "protocol_version": 1,
+  "write_request": {
+    "request_id": "1eece9b9-1516-427b-92a0-fbc34aa64928",
+    "state": "failed",
+    "retry_after_ms": null,
+    "outcome": {},
+    "created_at": "2026-12-15T13:38:22.909Z",
+    "updated_at": "2026-12-15T13:38:22.966Z",
+    "target": {
+      "slug": "people/alice-example",
+      "entity_slug": "people/alice-example"
+    }
+  },
+  "write_error": "storage_error",
+  "fix": {
+    "mcp": {
+      "tool": "get_write_request",
+      "arguments": {
+        "request_id": "1eece9b9-1516-427b-92a0-fbc34aa64928"
+      }
+    },
+    "consent": [],
+    "actor": "agent",
+    "next": "run",
+    "why": "The receipt is 
+== recall isError=false
+{"facts":[],"total":0,"facts_order":"newest","protocol_version":1}
+== recall isError=true
+{
+  "error": "engine_capability_missing",
+  "code": "engine_capability_missing",
+  "message": "This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran.",
+  "suggestion": "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+  "docs": "https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell",
+  "detail": "member=readPageTrustRows capability=pages outcome=none written=nothing",
+  "reason": "pages",
+  "docs_cmd": [
+    "gbrain",
+    "errors",
+    "engine_capability_missing"
+  ],
+  "class": "caller",
+  "retryable": false,
+  "contract_version": 1
+}
+== put_page isError=false
+{"noop":false,"slug":"concepts/probe-page","chunks":1,"status":"created_or_updated","revision":"b8277cff-2c1b-4d6d-b20d-562994d52f0c","source_id":"default","auto_links":{"hint":"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.","skipped":"remote","mention_links":"queued"},"persistence":{"mode":"database"},"write_through":{"skipped":"no_repo_configured","warning":"put_page wrote only to the database for source 'default': no repo/local_path is configured, so no durable markdown file was created. Bind this MCP server/token to a git-backed source or configure source local_path/sync.repo_path before relying on the write.","written":false},"facts_backstop":{"skipped":"too_short"},"embedding_state":"disabled","
