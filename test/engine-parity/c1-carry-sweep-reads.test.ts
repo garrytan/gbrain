@@ -14,7 +14,9 @@
  *  - 3e: the facts-fence pass also asks readOnlyCheckout (persistence/mirror-read-only.ts) whether the source's checkout
  *    is never written. That read ran through `executeRaw` too, so a Rust sweep that found a fenced page skipped the pass
  *    (`facts_fence_error`) and indexed none of its claims. A sweep over a fenced page in a plain source and in a
- *    read-only mirror must index the same claims on every arm, and readOnlyCheckout must name the same sources.
+ *    read-only mirror must index the same claims on every arm, and readOnlyCheckout must name the same sources. The
+ *    fence reconcile then reads the page's trust tier (trust/taint.ts readTaintInputs), which also ran through
+ *    `executeRaw`; it now goes through listPageTrustTiersByKey, the same statement.
  *  - Why existing coverage misses it: test/sweep.test.ts runs the SQL engines only, and no parity case ran the sweep.
  *  - Seam: none. Real engines, typed members, the real runMaintenanceSweep. The fixture brain
  *    test/fixtures/rust-cli-parity-brain goes in through importFromContent (the `gbrain import` path) with no inline
@@ -76,6 +78,8 @@ const FACT_HEADER = '| # | claim | kind | confidence | visibility | notability |
 const FENCED = `# Fence Example\n\n<!--- gbrain:facts:begin -->\n${FACT_HEADER}`
   + '| 1 | Prefers email | preference | 1.0 | world | medium | 2026-01-01 |  | chat |  |\n'
   + '| 2 | Rides a bike | preference | 1.0 | private | medium | 2026-01-01 |  | chat |  |\n<!--- gbrain:facts:end -->\n';
+/** The refusal text of the one Rust gap the fenced-page sweep case pins, regex-escaped. */
+const RECEIPT_REFUSAL = "readPageIndexingState: This brain's engine does not support readPageIndexingState yet \\(it needs the pages capability\\), so nothing ran\\.";
 const page = (body: string) => ({ type: 'note', title: 'Note', compiled_truth: body, timeline: '', frontmatter: {} });
 
 function fixturePages(): Array<{ slug: string; content: string }> {
@@ -213,7 +217,12 @@ describe('C1 carry: the maintenance sweep reads', () => {
   // (`facts_fence_error`) and indexed none of its claims.
   parityTest(
     'sweep --once indexes the claims of a fenced page, in a plain source and a read-only mirror, with no error skip',
-    { methods: ['putPage', 'listFactsFencePages', 'listFactsForPage'], timeout: 60_000 },
+    { methods: ['putPage', 'listFactsFencePages', 'readSourceCloneRow', 'listPageTrustTiersByKey', 'listFactsForPage'], timeout: 60_000,
+      // The run's receipt page (extract-facts.ts writeReceipt -> resealSafeChunks -> page-state/projections.ts indexingContext)
+      // reads readPageIndexingState, which no Rust store member serves yet; writeReceipt catches and logs it, so the claims
+      // are indexed and only the refusal list remembers it. Pinned to that one refusal per source; fails once Rust serves it.
+      rustKnownGap: { reason: 'readPageIndexingState is not served on Rust, so the facts.fence receipt page is not written',
+        error: new RegExp(`^\\[rust\\] typed refusals: ${[0, 1].map(() => RECEIPT_REFUSAL).join(' \\| ')} \\(the case had caught 2 typed refusal\\(s\\) before this\\)$`) } },
     async (raw, backend) => {
       const refusals: string[] = [];
       const engine = strict(raw, backend, refusals);
@@ -229,7 +238,7 @@ describe('C1 carry: the maintenance sweep reads', () => {
       // The fence outcome first, so a refused pass shows as claims not indexed; then the refusal list.
       expect(out).toEqual(Object.fromEntries(['default', 'mirror'].map(id => [id, { reconciled: 2, skipped: [],
         facts: [{ row: 1, fact: 'Prefers email', visibility: 'world' }, { row: 2, fact: 'Rides a bike', visibility: 'private' }] }])));
-      expect(refusals).toEqual([]);
+      if (refusals.length > 0) throw new Error(`typed refusals: ${refusals.join(' | ')}`);
       return out;
     },
   );
@@ -238,7 +247,7 @@ describe('C1 carry: the maintenance sweep reads', () => {
   // gbrain owns on an unmanaged brain, on every arm.
   parityTest(
     'readOnlyCheckout names a read-only mirror by its flag, an owned clone, and nothing for a plain or unknown source',
-    { methods: [] },
+    { methods: ['readSourceCloneRow'] },
     async (raw, backend) => {
       const refusals: string[] = [];
       const engine = strict(raw, backend, refusals);

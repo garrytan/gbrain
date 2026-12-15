@@ -535,7 +535,7 @@ listUnwithdrawnFacts	part7b_74_a2	yes	5	no	yes	yes	serves
 listOntologyFactCandidates	part7b_74_a2	yes	1	no	yes	yes	serves
 readLivePageByPath	part7b_74_a2	yes	1	no	yes	yes	serves
 hasDatabaseOnlyClaim	part7b_74_a2	yes	1	no	yes	yes	serves
-readSourceCloneRow	part7b_74_a2	yes	1	no	yes	yes	serves
+readSourceCloneRow	part7b_74_a2	yes	3	no	yes	yes	serves
 listLiveDuplicateRows	part7b_74_a2	yes	1	no	yes	yes	serves
 listCommittedRestorePages	part7b_74_a2	yes	1	no	yes	yes	serves
 readFactRestorePage	part7b_74_a2	yes	1	no	yes	yes	serves
@@ -1893,7 +1893,7 @@ readTrustScanCeilings	trust_tier_reads	no	0	no	-	-	-
 readBeliefHistoryRows	trust_tier_reads	no	0	no	-	-	-
 listVisibleBeliefLifetimes	trust_tier_reads	no	0	no	-	-	-
 listPageRefsByIds	trust_tier_reads	yes	1	no	yes	yes	serves
-listPageTrustTiersByKey	trust_tier_reads	yes	1	no	yes	yes	serves
+listPageTrustTiersByKey	trust_tier_reads	yes	2	no	yes	yes	serves
 lockLivePagesByKey	trust_tier_reads	yes	1	no	yes	yes	serves
 listValidTimeIdentities	trust_tier_reads	no	0	no	-	-	-
 pickValidTimeEdition	trust_tier_reads	yes	2	no	yes	yes	refuses:pages
