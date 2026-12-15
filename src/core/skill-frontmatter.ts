@@ -30,7 +30,6 @@
 import { FAILSAFE_SCHEMA } from 'js-yaml';
 import { loadBoundedYaml as yamlLoad } from './data-frontmatter.ts';
 import { isDeprecated, yamlFields } from './skills/resolver/frontmatter.ts';
-import { parseSkillPrivacyFrontmatter } from './shared-skills/manifest.ts';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -55,7 +54,7 @@ export interface ParsedFrontmatter {
   hardening_docs?: string[];
   /** `deprecated: true`: the skill loads when named and is left out of the trigger index. */
   deprecated?: boolean;
-  /** Canonical privacy flag delegated to shared-skills/manifest.ts parseSkillPrivacyFrontmatter. */
+  /** Canonical privacy flag derived by parseSkillPrivacyFrontmatter. */
   private?: boolean;
   /**
    * Machine-checkable preconditions this skill needs before it can run;
@@ -97,13 +96,58 @@ export interface ParsedFrontmatter {
  * Content-based (no I/O) so callers control how they load files. Pair with
  * `readFileSync(path, 'utf-8')` at the boundary.
  */
+export interface ParsedSkillPrivacy {
+  private: boolean;
+  explicit: boolean;
+}
+
+/**
+ * Canonical privacy/publication frontmatter parser shared across shared-skills
+ * manifest validation, catalog reads, and SKILL.md frontmatter parsing. Fails closed
+ * (private: true) on unclosed, malformed, merged (<<), or ambiguous markers,
+ * and normalizes UTF-8 BOM, CRLF, and bare CR line endings.
+ */
+export function parseSkillPrivacyFrontmatter(body: string): ParsedSkillPrivacy {
+  const normalized = body.replace(/^\uFEFF/, '').replace(/\r\n|\r/g, '\n');
+  if (!/^---[ \t]*\n/.test(normalized)) return { private: false, explicit: false };
+  const match = normalized.match(/^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/);
+  if (!match) {
+    if (/^---[ \t]*\n---[ \t]*(?:\n|$)/.test(normalized)) return { private: false, explicit: false };
+    return { private: true, explicit: true };
+  }
+  let fm: Record<string, unknown>;
+  try {
+    const parsed: unknown = yamlLoad(match[1], { schema: FAILSAFE_SCHEMA });
+    if (parsed === undefined || parsed === null) return { private: false, explicit: false };
+    if (typeof parsed !== 'object' || Array.isArray(parsed)) return { private: true, explicit: true };
+    fm = parsed as Record<string, unknown>;
+  } catch {
+    return { private: true, explicit: true };
+  }
+  if (Object.hasOwn(fm, '<<')) return { private: true, explicit: true };
+  const markers = new Map<string, boolean>();
+  for (const [key, value] of Object.entries(fm)) {
+    const canonical = key.trim().toLowerCase().replace(/-/g, '_');
+    if (!['private', 'publish', 'mcp_publish'].includes(canonical)) continue;
+    if (markers.has(canonical) || typeof value !== 'string' || !['true', 'false', 'yes', 'no'].includes(value.trim().toLowerCase())) {
+      return { private: true, explicit: true };
+    }
+    markers.set(canonical, ['true', 'yes'].includes(value.trim().toLowerCase()));
+  }
+  if (markers.size === 0) return { private: false, explicit: false };
+  return {
+    private: markers.get('private') === true || markers.get('publish') === false || markers.get('mcp_publish') === false,
+    explicit: true,
+  };
+}
+
 export function parseSkillFrontmatter(content: string): ParsedFrontmatter | null {
   const normalized = content.replace(/^\uFEFF/, '').replace(/\r\n|\r/g, '\n');
-  const privacy = parseSkillPrivacyFrontmatter(content);
-  const fmMatch = normalized.match(/^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/);
-  if (!fmMatch) return privacy.explicit && privacy.private ? { raw: '', private: true } : null;
+  const fmMatch = normalized.match(/^---[ \t]*\n([\s\S]*?)\n---(?:[ \t]*(?:\n|$)|$)/);
+  if (!fmMatch) return null;
   const raw = fmMatch[1];
   const out: ParsedFrontmatter = { raw };
+  const privacy = parseSkillPrivacyFrontmatter(content);
   if (privacy.explicit) out.private = privacy.private;
 
   // --- name ---

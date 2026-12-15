@@ -115,24 +115,26 @@ export interface StoredSkillRevision {
  * skillpack.json); it equals the persistence bundle bound
  * (`BUNDLE_FILE_LIMITS.files`) that the journal enforces on every bundle (#5476).
  */
-export type SharedSkillAudienceFilter = 'readers' | 'others' | 'all';
+export type SharedSkillAudienceFilter = 'default' | 'readers' | 'others' | 'all';
 
 /**
  * Canonical shared-skills audience match predicate shared identically across
  * policy file approval, catalog reads, scope-middleware Step 4, and resolve_skills.
  *
+ * - 'default': preserves existing OAuth/legacy semantics ('readers' or exact principal; never widens to 'others')
  * - 'readers': strictly requires 'readers' (never matches 'others'-only)
  * - 'others':  strictly requires 'others' (never matches 'readers'-only)
- * - 'all':     matches 'readers', 'others', or exact principal
+ * - 'all':     matches 'readers', 'others', or exact principal (scoped grants without a pin)
  * Every match additionally requires that exact audience token in policy.audiences.
  */
 export function isSharedSkillAudienceAllowed(
   audienceValue: string,
   policy: Pick<SharedSkillPolicy, 'audiences'>,
   principal: string,
-  filter: SharedSkillAudienceFilter = 'all',
+  filter: SharedSkillAudienceFilter = 'default',
 ): boolean {
   if (!policy.audiences.includes(audienceValue)) return false;
+  if (filter === 'default') return audienceValue === 'readers' || audienceValue === principal;
   if (filter === 'readers') return audienceValue === 'readers';
   if (filter === 'others') return audienceValue === 'others';
   return audienceValue === 'readers' || audienceValue === 'others' || audienceValue === principal;
@@ -142,7 +144,7 @@ export function approvedFiles(
   files: StoredSkillFile[],
   policy: SharedSkillPolicy,
   principal: string,
-  audienceFilter: SharedSkillAudienceFilter = 'all',
+  audienceFilter: SharedSkillAudienceFilter = 'default',
 ): StoredSkillFile[] {
   if (!policy.enabled) return [];
   const audience = (value: string) => isSharedSkillAudienceAllowed(value, policy, principal, audienceFilter);

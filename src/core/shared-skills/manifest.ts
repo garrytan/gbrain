@@ -4,6 +4,8 @@ import { FAILSAFE_SCHEMA } from 'js-yaml';
 import { loadBoundedYaml as load } from '../data-frontmatter.ts';
 import { SHARED_SKILL_LIMITS, type SharedSkillFileInput, type SkillFileClass, type SkillMetadata, type StoredSkillFile } from './model.ts';
 import { foldSkillPath } from './case-collisions.ts';
+import { parseSkillPrivacyFrontmatter, type ParsedSkillPrivacy } from '../skill-frontmatter.ts';
+export { parseSkillPrivacyFrontmatter, type ParsedSkillPrivacy };
 
 export const FORBIDDEN_SKILL_FILE_RE = /(?:^|\/)(?:credentials?|secrets?|\.env)(?:[./]|$)/i;
 
@@ -140,50 +142,7 @@ export function normalizeSkillFiles(name: string, input: unknown): StoredSkillFi
  * `tools_declared` was recorded are re-read from their SKILL.md; unreadable
  * frontmatter counts as declared, so the reader fails closed.
  */
-export interface ParsedSkillPrivacy {
-  private: boolean;
-  explicit: boolean;
-}
 
-/**
- * Canonical privacy/publication frontmatter parser shared across shared-skills
- * manifest validation, catalog reads, and SKILL.md frontmatter parsing. Fails closed
- * (private: true) on unclosed, malformed, merged (<<), or ambiguous markers,
- * and normalizes UTF-8 BOM, CRLF, and bare CR line endings.
- */
-export function parseSkillPrivacyFrontmatter(body: string): ParsedSkillPrivacy {
-  const normalized = body.replace(/^\uFEFF/, '').replace(/\r\n|\r/g, '\n');
-  if (!/^---[ \t]*\n/.test(normalized)) return { private: false, explicit: false };
-  const match = normalized.match(/^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/);
-  if (!match) {
-    if (/^---[ \t]*\n---[ \t]*(?:\n|$)/.test(normalized)) return { private: false, explicit: false };
-    return { private: true, explicit: true };
-  }
-  let fm: Record<string, unknown>;
-  try {
-    const parsed: unknown = load(match[1], { schema: FAILSAFE_SCHEMA });
-    if (parsed === undefined || parsed === null) return { private: false, explicit: false };
-    if (typeof parsed !== 'object' || Array.isArray(parsed)) return { private: true, explicit: true };
-    fm = parsed as Record<string, unknown>;
-  } catch {
-    return { private: true, explicit: true };
-  }
-  if (Object.hasOwn(fm, '<<')) return { private: true, explicit: true };
-  const markers = new Map<string, boolean>();
-  for (const [key, value] of Object.entries(fm)) {
-    const canonical = key.trim().toLowerCase().replace(/-/g, '_');
-    if (!['private', 'publish', 'mcp_publish'].includes(canonical)) continue;
-    if (markers.has(canonical) || typeof value !== 'string' || !['true', 'false', 'yes', 'no'].includes(value.trim().toLowerCase())) {
-      return { private: true, explicit: true };
-    }
-    markers.set(canonical, ['true', 'yes'].includes(value.trim().toLowerCase()));
-  }
-  if (markers.size === 0) return { private: false, explicit: false };
-  return {
-    private: markers.get('private') === true || markers.get('publish') === false || markers.get('mcp_publish') === false,
-    explicit: true,
-  };
-}
 
 export function skillToolsDeclared(metadata: Pick<SkillMetadata, 'tools_declared' | 'requirements'>, body: string | null): boolean {
   if (metadata.tools_declared !== undefined) return metadata.tools_declared;

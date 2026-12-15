@@ -79,6 +79,7 @@ export async function readBoundedStreamBody(
   bodyCap: number,
   timeoutMs: number,
 ): Promise<{ status: 'ok'; buffer: Buffer } | { status: 'too_large'; bytes: number } | { status: 'timeout' } | { status: 'error' }> {
+  if (req.destroyed) return { status: 'error' };
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let total = 0;
@@ -91,6 +92,7 @@ export async function readBoundedStreamBody(
       req.removeListener('end', onEnd);
       req.removeListener('error', onError);
       req.removeListener('aborted', onError);
+      req.removeListener('close', onClose);
       resolve(outcome);
     };
     const timer = setTimeout(() => {
@@ -110,9 +112,13 @@ export async function readBoundedStreamBody(
     };
     const onEnd = () => finish({ status: 'ok', buffer: Buffer.concat(chunks, total) });
     const onError = () => finish({ status: 'error' });
+    const onClose = () => {
+      if (!req.readableEnded) finish({ status: 'error' });
+    };
     req.on('data', onData);
     req.on('end', onEnd);
     req.on('error', onError);
     req.on('aborted', onError);
+    req.on('close', onClose);
   });
 }

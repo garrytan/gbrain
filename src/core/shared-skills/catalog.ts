@@ -69,7 +69,7 @@ async function readSnapshot(ctx: OperationContext, selector: SharedSkillSelector
     LEFT JOIN shared_skill_policies p ON p.source_id=h.source_id AND p.source_incarnation=h.source_incarnation
     LEFT JOIN LATERAL (
       SELECT elem FROM jsonb_array_elements(r.files) AS elem
-       WHERE elem->>'path' = 'skills/' || h.name || '/SKILL.md'
+       WHERE $7::boolean = true AND elem->>'path' = 'skills/' || h.name || '/SKILL.md'
        LIMIT 1
     ) AS main_file ON true
     WHERE NOT h.deleted AND NOT s.archived AND ($1::text[] IS NULL OR h.source_id=ANY($1::text[]))
@@ -91,7 +91,7 @@ async function readSnapshot(ctx: OperationContext, selector: SharedSkillSelector
   }
   const principal = skillPrincipal(ctx);
   const scoped = currentScopedGrant();
-  const audienceFilter: SharedSkillAudienceFilter = scoped?.skill_audience ?? 'all';
+  const audienceFilter: SharedSkillAudienceFilter = scoped ? (scoped.skill_audience ?? 'all') : 'default';
   const { sharedSkillToolAccess } = await import('./tool-access.ts');
   const availableTools = new Set(await sharedSkillToolAccess(ctx));
   const skills: SharedSkillSummary[] = [];
@@ -243,7 +243,7 @@ async function detail(active: OperationContext, params: SharedSkillSelector) {
     throw opError('permission_denied', 'Scoped skill reads are head-only.',
       'Scoped grants may read only the current approved head revision of a shared skill.');
   }
-  const audienceFilter: SharedSkillAudienceFilter = scoped?.skill_audience ?? 'all';
+  const audienceFilter: SharedSkillAudienceFilter = scoped ? (scoped.skill_audience ?? 'all') : 'default';
   const { epoch, policy } = await readSharedSkillPolicy(active.engine, selected.source_id, selected.source_incarnation, snapshot.enabled);
   const files = approvedFiles(row.files, policy, snapshot.principal, audienceFilter);
   const main = files.find(f => f.path === `skills/${selected.name}/SKILL.md`);
@@ -335,7 +335,7 @@ export async function listAuthorizedSkillsForResolve(
     const brain = await identity(active);
     const principal = skillPrincipal(active);
     const scoped = currentScopedGrant();
-    const audienceFilter: SharedSkillAudienceFilter = params.audience ?? scoped?.skill_audience ?? 'all';
+    const audienceFilter: SharedSkillAudienceFilter = params.audience ?? (scoped ? (scoped.skill_audience ?? 'all') : 'default');
     const ids = sourceScopeOpts(active);
     const sourceIds = ids.sourceIds ?? (ids.sourceId ? [ids.sourceId] : null);
     const rows = await readSharedSkillsForResolve(active.engine, {

@@ -60,12 +60,16 @@ describe('B8: canonical parseSkillPrivacyFrontmatter & parseSkillFrontmatter fai
     { label: 'ambiguous non-boolean private value', body: '---\nname: secret\nprivate: maybe\n---\nBody' },
   ];
 
-  test.each(variants)('fails closed as private on $label', ({ body }) => {
+  test.each(variants)('fails closed as private on $label', ({ label, body }) => {
     const parsedPrivacy = parseSkillPrivacyFrontmatter(body);
     expect(parsedPrivacy.private).toBe(true);
     const fm = parseSkillFrontmatter(body);
-    expect(fm).not.toBeNull();
-    expect(fm!.private).toBe(true);
+    if (label === 'unclosed frontmatter') {
+      expect(fm).toBeNull();
+    } else {
+      expect(fm).not.toBeNull();
+      expect(fm!.private).toBe(true);
+    }
   });
 
   test('allows clean public frontmatter and no-frontmatter markdown', () => {
@@ -532,5 +536,77 @@ describe('PGLite v2 shared skills: resolve_skills, P2-3, P2-4, P2-5, B10, B11', 
     expect(rGateOff.isError).toBe(true);
     expect(JSON.parse(rGateOff.content[0]!.text).code).toBe('DENIED');
     await engine.setConfig('mcp.publish_skills', 'true');
+  });
+
+  test('unscoped OAuth caller never silently sees others-only skills, and r.metadata.private hides drifted revisions', async () => {
+    // Seed an OAuth client with read scope on team-a (no scoped grant)
+    const oauthClientId = 'oauth-client-team-a';
+    await engine.executeRaw(
+      `INSERT INTO oauth_clients (client_id, client_name, redirect_uris, scope, source_id)
+       VALUES ($1, 'Team A OAuth', ARRAY['http://localhost/cb'], 'read', 'team-a')
+       ON CONFLICT (client_id) DO NOTHING`,
+      [oauthClientId],
+    );
+    const oauthOpts = {
+      remote: true,
+      transport: 'http' as const,
+      sourceId: 'team-a',
+      auth: {
+        token: 'tok-oauth-1',
+        clientId: oauthClientId,
+        clientName: 'Team A OAuth',
+        scopes: ['read'],
+        sourceId: 'team-a',
+        allowedSources: ['team-a'],
+        principal: { kind: 'oauth_client' as const, id: oauthClientId },
+      },
+    };
+    const lsOauth = await dispatchToolCall(engine, 'list_skills', { schema_version: 2 }, oauthOpts);
+    expect(lsOauth.isError ?? false).toBe(false);
+    const listedOauth = JSON.parse(lsOauth.content[0]!.text) as { skills: Array<{ name: string }> };
+    expect(listedOauth.skills.some(s => s.name === 'release-guide')).toBe(true);
+    expect(listedOauth.skills.some(s => s.name === 'partner-brief')).toBe(false);
+
+    const rsOauth = await dispatchToolCall(engine, 'resolve_skills', { query: 'partner escalation', schema_version: 2 }, oauthOpts);
+    expect(rsOauth.isError ?? false).toBe(false);
+    const resolvedOauth = JSON.parse(rsOauth.content[0]!.text) as { results: Array<{ name: string }> };
+    expect(resolvedOauth.results.some(s => s.name === 'partner-brief')).toBe(false);
+
+    const rsOauthOthers = await dispatchToolCall(engine, 'resolve_skills', { query: 'partner escalation', audience: 'others', schema_version: 2 }, oauthOpts);
+    expect(rsOauthOthers.isError).toBe(true);
+
+    // Revision metadata private drift (r.metadata.private = true while h.metadata.private = false) must be hidden by resolve_skills too
+    await submitSharedSkillMutation(localCtx(engine, 'team-a'), 'put_skill', {
+      request_id: crypto.randomUUID(),
+      expected_revision: null,
+      source_id: 'team-a',
+      pack_id: 'core',
+      name: 'rev-private-drift',
+      description: 'Revision metadata private drift canary',
+      triggers: ['revprivdrift'],
+      files: [{
+        path: 'skills/rev-private-drift/SKILL.md',
+        content: '---\nname: rev-private-drift\ndescription: drift\n---\nrevprivdrift body',
+        file_class: 'prose',
+        audience: ['readers'],
+      }],
+    });
+    await engine.executeRaw('ALTER TABLE shared_skill_revisions DISABLE TRIGGER USER');
+    await engine.executeRaw(
+      `UPDATE shared_skill_revisions SET metadata = jsonb_set(metadata, '{private}', 'true'::jsonb) WHERE name = 'rev-private-drift'`,
+    );
+    await engine.executeRaw('ALTER TABLE shared_skill_revisions ENABLE TRIGGER USER');
+    const tokDrift = 'tok-rev-priv-drift';
+    const grantDrift = makeScopedGrant(tokDrift, { namespace_id: fixedNs, allowed_source_ids: ['team-a'], skill_audience: 'readers' });
+    const storeDrift = createInMemoryScopedGrantStore([grantDrift]);
+    const rsDrift = await dispatchToolCall(engine, 'resolve_skills', { query: 'revprivdrift', schema_version: 2 }, {
+      remote: true,
+      transport: 'http',
+      sourceId: 'team-a',
+      scopedGrant: { request: { headers: { authorization: 'Bearer ' + tokDrift }, url: '/mcp' }, grantStore: storeDrift },
+    });
+    expect(rsDrift.isError ?? false).toBe(false);
+    const driftParsed = JSON.parse(rsDrift.content[0]!.text) as { results: Array<{ name: string }> };
+    expect(driftParsed.results.some(m => m.name === 'rev-private-drift')).toBe(false);
   });
 });

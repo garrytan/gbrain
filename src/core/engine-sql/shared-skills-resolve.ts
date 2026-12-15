@@ -58,7 +58,7 @@ export async function readSharedSkillsForResolve(
       WHERE NOT h.deleted AND NOT r.deleted AND NOT s.archived
         AND ($1::text[] IS NULL OR h.source_id = ANY($1::text[]))
         AND ($3::text IS NULL OR h.source_id = $3)
-        AND ($4::boolean = false OR COALESCE((h.metadata->>'private')::boolean, false) = false)
+        AND ($4::boolean = false OR (COALESCE((h.metadata->>'private')::boolean, false) = false AND COALESCE((r.metadata->>'private')::boolean, false) = false))
       ORDER BY h.source_id, h.source_incarnation, h.pack_id, h.name
       LIMIT $2`,
     [params.sourceIds, params.limit, params.sourceFilter, params.remote],
@@ -77,6 +77,7 @@ export async function readScopedSkillTargets(
     sourceIncarnation: string | null;
     packId: string | null;
     name: string | null;
+    limit?: number;
   },
 ): Promise<ScopedSkillTargetRow[]> {
   return exec.executeRaw<ScopedSkillTargetRow>(
@@ -95,8 +96,9 @@ export async function readScopedSkillTargets(
         AND ($4::text IS NULL OR h.pack_id = $4)
         AND ($5::text IS NULL OR h.name = $5)
         AND COALESCE((h.metadata->>'private')::boolean, false) = false
-      LIMIT 10`,
-    [params.sourceIds, params.sourceId, params.sourceIncarnation, params.packId, params.name],
+      ORDER BY h.source_id, h.source_incarnation, h.pack_id, h.name
+      LIMIT $6`,
+    [params.sourceIds, params.sourceId, params.sourceIncarnation, params.packId, params.name, params.limit ?? 10_001],
   );
 }
 

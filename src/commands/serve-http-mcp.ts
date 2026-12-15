@@ -64,7 +64,7 @@ import { withRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { withBearerScopeHint } from './serve-http-oauth.ts';
 import { mcpForegroundMiddleware } from '../core/foreground-activity.ts';
 import type { ServeHttpContext } from './serve-http.ts';
-import { clampScopedBodyBytes, createScopedHttpPreAuthMiddleware, filterToolsForScopedGrant, recordScopedAuditEvent, sanitizedScopeError, SCOPED_MAX_HTTP_BODY_BYTES, validateScopedGrantPolicy, type ScopedGrantContext, type ScopedGrantStore } from '../mcp/scope-middleware.ts';
+import { clampScopedBodyBytes, createScopedHttpPreAuthMiddleware, filterToolsForScopedGrant, recordScopedAuditEvent, runScopedWithTimeout, sanitizedScopeError, SCOPED_MAX_HTTP_BODY_BYTES, SCOPED_READ_TIMEOUT_MS, validateScopedGrantPolicy, type ScopedGrantContext, type ScopedGrantStore } from '../mcp/scope-middleware.ts';
 import type { RelayAuditSink } from '../mcp/audit-receipts.ts';
 export type { ScopedGrantStore, RelayAuditSink };
 
@@ -208,19 +208,20 @@ export function mountMcp(app: Express, ctx: ServeHttpContext): void {
     // extract_facts is advertised only when this token's ACTUAL visible set
     // can call it (surface + scope + bound-client fence — the same
     // predicates tools/list applies).
-    const canWrite = hasScope(authInfo.scopes, 'write');
-    const [{ ceiling: surfaceCeiling, effective: surface }, writeback, hostResultRows] = await Promise.all([
-      resolveEffectiveSurface(authInfo),
+    const scopedGrant = (req as unknown as { scopedGrantContext?: ScopedGrantContext }).scopedGrantContext;
+    const canWrite = !scopedGrant && hasScope(authInfo.scopes, 'write');
+    const [{ ceiling: surfaceCeiling, effective: rawSurface }, writeback, hostResultRows] = await Promise.all([
+      scopedGrant ? Promise.resolve({ ceiling: clampSurface(serverSurfaceCeiling), effective: clampSurface(serverSurfaceCeiling) }) : resolveEffectiveSurface(authInfo),
       canWrite ? resolveAgentWriteback(engine, config).then(r => r.bundle) : Promise.resolve(null),
       resolveResultRowsMode(engine, config),
     ]);
+    const surface = rawSurface;
     // C1: gbrain's thin client keeps full rows. The header is unverified and
     // selects a row shape only; it never gates anything security-relevant.
     const resultRows = resultRowsForRequest(req.get(GBRAIN_CLIENT_HEADER), hostResultRows);
     const grantedCompat = grantedCompatOpsForAuth(authInfo, surface, surfaceCeiling);
-    const scopedGrant = (req as unknown as { scopedGrantContext?: ScopedGrantContext }).scopedGrantContext;
     const mcpOperations = scopedGrant?.grant
-      ? filterToolsForScopedGrant(mcpOperationsBase, scopedGrant.grant)
+      ? filterToolsForScopedGrant(filterOpsForSurface(mcpOperationsBase, surfaceCeiling), scopedGrant.grant)
       : filterOpsForSurface(mcpOperationsBase, surface, undefined, grantedCompat)
           .filter(op => authInfo.allowedOperations == null || authInfo.allowedOperations.includes(op.name));
     authInfo.effectiveSurface = surface;
@@ -267,7 +268,7 @@ function createMcpRequestServer(
     );
     const denyScopedMethod = (method: string) => {
       const err = sanitizedScopeError('DENIED');
-      recordScopedAuditEvent(state.scopedGrant, method, 'deny', err.code);
+      recordScopedAuditEvent(state.scopedGrant, method, 'deny', err.code, undefined, state.startTime);
       return new McpError(ErrorCode.InvalidRequest, JSON.stringify(err), err);
     };
     scopedServer.fallbackRequestHandler = async (request) => { throw denyScopedMethod(request.method); };
@@ -275,7 +276,7 @@ function createMcpRequestServer(
       scopedServer.setRequestHandler(ListToolsRequestSchema, async () => { throw denyScopedMethod('tools/list'); });
       scopedServer.setRequestHandler(CallToolRequestSchema, async (request) => {
         const err = sanitizedScopeError('DENIED');
-        recordScopedAuditEvent(state.scopedGrant, request.params.name, 'deny', err.code);
+        recordScopedAuditEvent(state.scopedGrant, request.params.name, 'deny', err.code, undefined, state.startTime);
         return { content: [{ type: 'text' as const, text: JSON.stringify(err) }], isError: true };
       });
       return scopedServer;
@@ -345,6 +346,55 @@ async function listMcpTools(ctx: ServeHttpContext, state: McpRequestState) {
   // stays as the fail-closed backstop for all three layers.
   // Both per-request config reads are independent — issue them
   // concurrently (one RTT of latency on network Postgres, not two).
+  if (state.scopedGrant) {
+    const grant = state.scopedGrant.grant;
+    if (!grant || !validateScopedGrantPolicy(grant)) {
+      const err = sanitizedScopeError('DENIED');
+      recordScopedAuditEvent(state.scopedGrant, 'tools/list', 'deny', err.code, undefined, startTime);
+      throw new McpError(ErrorCode.InvalidRequest, JSON.stringify(err), err);
+    }
+    const timeoutMs = grant.read_timeout_ms !== undefined && Number.isFinite(grant.read_timeout_ms)
+      ? Math.min(Math.floor(grant.read_timeout_ms), SCOPED_READ_TIMEOUT_MS)
+      : SCOPED_READ_TIMEOUT_MS;
+    const outcome = await runScopedWithTimeout(async () => {
+      const [gDisabled, spMode] = await Promise.all([
+        disabledOpsForPublishGates(engine, config),
+        resolveStrictParamsMode(engine, config),
+      ]);
+      const scopedVisible = mcpOperations.filter((op) => !gDisabled.has(op.name));
+      const strict = spMode === 'reject';
+      const defs = buildVisibleToolDefs(scopedVisible, scopedVisible, { strictParams: strict });
+      if (strict) {
+        const step5Props: Record<string, { type: string; description: string }> = {
+          namespace_id: { type: 'string', description: 'Optional scoped namespace assertion.' },
+          expected_revision: { type: 'string', description: 'Optional expected revision for CAS read check.' },
+          expected_sha256: { type: 'string', description: 'Optional expected content SHA-256 for drift check.' },
+          expected_lock_sha256: { type: 'string', description: 'Optional expected skill lock SHA-256 for drift check.' },
+        };
+        for (const def of defs) {
+          const props = (def.inputSchema as { properties?: Record<string, unknown> }).properties;
+          if (props && typeof props === 'object') {
+            for (const [k, v] of Object.entries(step5Props)) {
+              if (!(k in props)) props[k] = v;
+            }
+          }
+        }
+      }
+      return defs;
+    }, timeoutMs);
+    if (outcome.status === 'timeout') {
+      const err = sanitizedScopeError('TIMEOUT');
+      recordScopedAuditEvent(state.scopedGrant, 'tools/list', 'error', err.code, undefined, startTime);
+      throw new McpError(ErrorCode.InvalidRequest, JSON.stringify(err), err);
+    }
+    if (outcome.status === 'error') {
+      const err = sanitizedScopeError('DENIED');
+      recordScopedAuditEvent(state.scopedGrant, 'tools/list', 'error', err.code, undefined, startTime);
+      throw new McpError(ErrorCode.InvalidRequest, JSON.stringify(err), err);
+    }
+    recordScopedAuditEvent(state.scopedGrant, 'tools/list', 'allow', 'OK', undefined, startTime);
+    return { tools: outcome.value };
+  }
   const [gateDisabled, strictParamsMode, advertised] = await Promise.all([
     disabledOpsForPublishGates(engine, config),
     resolveStrictParamsMode(engine, config),
@@ -359,17 +409,6 @@ async function listMcpTools(ctx: ServeHttpContext, state: McpRequestState) {
   const publishGates = publishGatesFromDisabled(mcpOperations, gateDisabled);
   // GST-359 C1: under a valid x-qm-actor header from an attest credential, only the operations it may run as the person.
   const attest = state.actorHeader != null && EXTERNAL_ID_RE.test(state.actorHeader) ? authInfo.attest : null;
-  if (state.scopedGrant) {
-    if (!state.scopedGrant.grant || !validateScopedGrantPolicy(state.scopedGrant.grant)) {
-      const err = sanitizedScopeError('DENIED');
-      recordScopedAuditEvent(state.scopedGrant, 'tools/list', 'deny', err.code);
-      throw new McpError(ErrorCode.InvalidRequest, JSON.stringify(err), err);
-    }
-    const scopedVisible = mcpOperations.filter((op) => !gateDisabled.has(op.name));
-    const defs = buildVisibleToolDefs(scopedVisible, scopedVisible, { strictParams: strictParamsMode === 'reject' });
-    recordScopedAuditEvent(state.scopedGrant, 'tools/list', 'allow', 'OK');
-    return { tools: defs };
-  }
   const visibleOps = filterCallableOperations(mcpOperations, {
     transport: 'http',
     surface,
@@ -427,6 +466,9 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
       remote: true,
       transport: 'http',
       config: ctx.config,
+      ...(surfaceAllowedOps ? { allowedOps: surfaceAllowedOps } : {}),
+      surface,
+      surfaceCeiling,
       scopedGrant: state.scopedGrant,
     });
   }

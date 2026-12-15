@@ -349,7 +349,20 @@ export async function resolveSkillsToolHandler(
   const allowedSkillIds = overrides.allowedSkillIds ?? (grant?.allowed_skill_ids !== undefined ? new Set(grant.allowed_skill_ids) : null);
 
   const requestedAudience = params.audience as SharedSkillAudienceFilter | undefined;
-  const resolvedAudience = overrides.audience ?? resolveEffectiveSkillAudience(grant?.skill_audience, requestedAudience);
+  let resolvedAudience: SharedSkillAudienceFilter | null;
+  if (overrides.audience !== undefined) {
+    resolvedAudience = overrides.audience;
+  } else if (grant) {
+    resolvedAudience = resolveEffectiveSkillAudience(grant.skill_audience, requestedAudience);
+  } else if (ctx.remote === false) {
+    resolvedAudience = requestedAudience ?? 'all';
+  } else if (requestedAudience === 'others') {
+    resolvedAudience = null;
+  } else if (requestedAudience === 'readers') {
+    resolvedAudience = 'readers';
+  } else {
+    resolvedAudience = 'default';
+  }
   if (resolvedAudience === null) {
     throw opError('permission_denied', 'Requested skill audience exceeds the active grant.',
       'Omit audience or pass the audience permitted by the active capability grant.');

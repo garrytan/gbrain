@@ -23,6 +23,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import type { OperationMeta } from '../core/ops/contract.ts';
 import { OPERATION_MANIFEST } from '../core/operation-manifest.generated.ts';
 import { operationScopesAllowed } from '../core/scope.ts';
+import { requestSignal, withRequestSignal } from '../core/request-signal.ts';
 import { withCallerAccess } from '../core/search/private-visibility.ts';
 import { remoteCallerAccess } from '../core/access/caller.ts';
 import {
@@ -141,6 +142,7 @@ export interface ScopedGrantContext {
   grant?: ScopedCapabilityGrant;
   engine?: BrainEngine;
   config?: { mcp?: { publish_skills?: boolean } };
+  allowedOps?: ReadonlySet<string>;
   attemptId?: string;
   budget?: ScopedAttemptBudget;
   resolveResource?: (
@@ -336,11 +338,32 @@ export function createInMemoryScopedGrantStore(
     }
     opts?.onRevoke?.(grantId, tokenHash);
   };
+  const sweepExpiredGrants = (now: number) => {
+    for (const [h, g] of byTokenHash) {
+      if (Number.isFinite(g.expires_at_ms) && g.expires_at_ms <= now) {
+        byTokenHash.delete(h);
+        const set = byGrantId.get(g.grant_id);
+        if (set) {
+          set.delete(h);
+          if (set.size === 0) byGrantId.delete(g.grant_id);
+        }
+      }
+    }
+  };
   const put = (grant: ScopedCapabilityGrant): void => {
     const copy = cloneScopedGrant(grant);
     const hash = copy.token_sha256;
-    const priorHashes = byGrantId.get(copy.grant_id) ?? new Set<string>();
     const now = nowFn();
+    if (byTokenHash.size >= 1024) sweepExpiredGrants(now);
+    const prevBound = byTokenHash.get(hash);
+    if (prevBound && prevBound.grant_id !== copy.grant_id) {
+      const prevSet = byGrantId.get(prevBound.grant_id);
+      if (prevSet) {
+        prevSet.delete(hash);
+        if (prevSet.size === 0) byGrantId.delete(prevBound.grant_id);
+      }
+    }
+    const priorHashes = byGrantId.get(copy.grant_id) ?? new Set<string>();
     for (const oldHash of priorHashes) {
       if (oldHash === hash) continue;
       const oldGrant = byTokenHash.get(oldHash);
@@ -360,6 +383,13 @@ export function createInMemoryScopedGrantStore(
     }
   };
   for (const g of initialGrants) put(g);
+  const monotonicRevoke = (existing: ScopedCapabilityGrant, h: string, effectiveRevokedAt: number, now: number) => {
+    const nextRevokedAt = existing.revoked_at_ms != null && Number.isFinite(existing.revoked_at_ms)
+      ? Math.min(existing.revoked_at_ms, effectiveRevokedAt)
+      : effectiveRevokedAt;
+    byTokenHash.set(h, { ...existing, revoked_at_ms: nextRevokedAt });
+    if (nextRevokedAt <= now) notifyRevoke(existing.grant_id, h);
+  };
   return {
     budget: opts?.budget,
     attachBudget(budget: ScopedAttemptBudget): void {
@@ -368,16 +398,14 @@ export function createInMemoryScopedGrantStore(
     put,
     revoke(grantIdOrTokenHash: string, revokedAtMs?: number): boolean {
       const now = nowFn();
-      const effectiveRevokedAt = revokedAtMs ?? now;
-      const shouldEvictNow = Number.isFinite(effectiveRevokedAt) && effectiveRevokedAt <= now;
+      const effectiveRevokedAt = revokedAtMs !== undefined && Number.isFinite(revokedAtMs) ? revokedAtMs : now;
       const hashes = byGrantId.get(grantIdOrTokenHash);
       if (hashes && hashes.size > 0) {
         let updated = false;
         for (const h of hashes) {
           const existing = byTokenHash.get(h);
           if (!existing) continue;
-          byTokenHash.set(h, { ...existing, revoked_at_ms: effectiveRevokedAt });
-          if (shouldEvictNow) notifyRevoke(existing.grant_id, h);
+          monotonicRevoke(existing, h, effectiveRevokedAt, now);
           updated = true;
         }
         return updated;
@@ -385,8 +413,7 @@ export function createInMemoryScopedGrantStore(
       const normalized = grantIdOrTokenHash.toLowerCase();
       const existing = byTokenHash.get(normalized);
       if (!existing) return false;
-      byTokenHash.set(normalized, { ...existing, revoked_at_ms: effectiveRevokedAt });
-      if (shouldEvictNow) notifyRevoke(existing.grant_id, normalized);
+      monotonicRevoke(existing, normalized, effectiveRevokedAt, now);
       return true;
     },
     lookupByTokenSha256(tokenSha256: string): ScopedCapabilityGrant | null {
@@ -414,7 +441,7 @@ export class ScopedAttemptBudget {
   private readonly maxKeys: number;
   private readonly maxKeysPerNamespace: number;
 
-  constructor(maxKeys = 4096, maxKeysPerNamespace?: number) {
+  constructor(maxKeys = 16_384, maxKeysPerNamespace?: number) {
     this.maxKeys = Math.max(16, Math.floor(maxKeys));
     this.maxKeysPerNamespace = Math.max(8, Math.min(this.maxKeys, Math.floor(maxKeysPerNamespace ?? Math.max(16, Math.floor(this.maxKeys / 8)))));
   }
@@ -655,7 +682,7 @@ function checkStep4Params(
   if (params.namespace_id !== undefined) {
     if (typeof params.namespace_id !== 'string' || params.namespace_id !== grant.namespace_id) return false;
   }
-  if (params.all_sources === true || params.include_quarantined === true || params.include_private === true) {
+  if (params.all_sources === true || params.include_quarantined === true || params.include_private === true || params.room !== undefined) {
     return false;
   }
   if (toolName === 'get_page' || toolName === 'fetch') {
@@ -714,6 +741,7 @@ function checkStep4Params(
     const parsed = parseQualifiedSkillStrict(params.qualified_id);
     if (!parsed || !effectiveSources.has(parsed.sourceId)) return false;
     if (params.source_id !== undefined && params.source_id !== parsed.sourceId) return false;
+    if (params.source_incarnation !== undefined && params.source_incarnation !== parsed.sourceIncarnation) return false;
     if (params.pack_id !== undefined && params.pack_id !== parsed.packId) return false;
     if (params.name !== undefined && params.name !== parsed.name) return false;
     if (allowedSkillIds && !matchesScopedSkillId(
@@ -871,12 +899,16 @@ export async function evaluateScopedAuthz(
     grant = cloneScopedGrant(ctx.grant);
   }
   if (!grant || isGrantExpiredOrRevoked(grant, nowMs)) {
-    if (grant) ctx.budget?.evictGrant(grant.grant_id, tokenSha256);
+    if (grant && (ctx.budget || ctx.grantStore)) resolveStoreBudget(ctx.grantStore, ctx.budget).evictGrant(grant.grant_id, tokenSha256);
     return { ok: false, error: sanitizedScopeError('REVOKED'), headers, token_sha256: tokenSha256, ...(grant ? { grant } : {}) };
   }
 
-  // Step 3: Strict read-only grant policy + 8-tool allowlist + v2/head-only skill catalog gate.
-  if (!isToolAllowedByScopedGrant(toolName, grant) || !checkV2SkillCatalogGate(toolName, safeParams)) {
+  // Step 3: Strict read-only grant policy + 8-tool allowlist + server surface ceiling + v2/head-only skill catalog gate.
+  if (
+    !isToolAllowedByScopedGrant(toolName, grant) ||
+    (ctx.allowedOps !== undefined && !ctx.allowedOps.has(toolName)) ||
+    !checkV2SkillCatalogGate(toolName, safeParams)
+  ) {
     return { ok: false, error: sanitizedScopeError('DENIED'), headers, grant, token_sha256: tokenSha256 };
   }
 
@@ -942,12 +974,13 @@ function recordAudit(
   resultBytes?: number,
 ): void {
   if (!sink) return;
+  const boundedTool = String(tool ?? 'unknown').slice(0, 128);
   sink.record({
     namespace_id: grant?.namespace_id ?? 'unknown',
     agent_id: grant?.agent_id ?? 'unknown',
     grant_id: grant?.grant_id ?? 'unknown',
     token_sha256: tokenSha256 ?? '0'.repeat(64),
-    tool,
+    tool: boundedTool,
     outcome,
     code,
     latency_ms: Math.max(0, Date.now() - startedMs),
@@ -962,9 +995,10 @@ export function recordScopedAuditEvent(
   outcome: 'allow' | 'deny' | 'error',
   code: string,
   resultBytes?: number,
+  startedMs = Date.now(),
 ): void {
   if (!scopedCtx?.auditSink) return;
-  recordAudit(scopedCtx.auditSink, scopedCtx.grant, scopedCtx.tokenSha256, tool, outcome, code, Date.now(), resultBytes);
+  recordAudit(scopedCtx.auditSink, scopedCtx.grant, scopedCtx.tokenSha256, tool, outcome, code, startedMs, resultBytes);
 }
 
 function sanitizeInnerErrorResult(result: ToolResult): SanitizedScopeError {
@@ -972,6 +1006,7 @@ function sanitizeInnerErrorResult(result: ToolResult): SanitizedScopeError {
     const parsed = JSON.parse(result.content[0]?.text ?? '{}') as { code?: unknown; error?: unknown };
     const rawCode = String(parsed.code ?? parsed.error ?? '');
     if (rawCode === 'revision_changed') return sanitizedScopeError('REVISION_MISMATCH');
+    if (rawCode === 'result_too_large' || rawCode === 'page_too_large_for_inline') return sanitizedScopeError('PAYLOAD_TOO_LARGE');
   } catch { /* fall through to DENIED */ }
   return sanitizedScopeError('DENIED');
 }
@@ -1102,17 +1137,26 @@ function checkPostResultRevisionAndDrift(
   return null;
 }
 
-async function runWithTimeout<T>(
+export async function runScopedWithTimeout<T>(
   workFactory: () => Promise<T>,
   timeoutMs: number,
 ): Promise<{ status: 'ok'; value: T } | { status: 'timeout' } | { status: 'error'; error: unknown }> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return { status: 'timeout' };
+  const controller = new AbortController();
+  const outer = requestSignal();
+  const onOuterAbort = () => controller.abort(outer?.reason ?? new Error('scoped_aborted'));
+  if (outer) {
+    if (outer.aborted) onOuterAbort();
+    else outer.addEventListener('abort', onOuterAbort, { once: true });
+  }
   let timer: ReturnType<typeof setTimeout> | null = null;
   let timedOut = false;
-  const work = Promise.resolve().then(workFactory);
+  const work = withRequestSignal(controller.signal, () => Promise.resolve().then(workFactory));
   work.catch(() => {});
   const timeoutPromise = new Promise<{ status: 'timeout' }>((resolve) => {
     timer = setTimeout(() => {
       timedOut = true;
+      controller.abort(new Error('scoped_timeout'));
       resolve({ status: 'timeout' });
     }, Math.max(1, timeoutMs));
     timer.unref?.();
@@ -1127,8 +1171,10 @@ async function runWithTimeout<T>(
     return timedOut ? { status: 'timeout' } : { status: 'error', error };
   } finally {
     if (timer !== null) clearTimeout(timer);
+    if (outer) outer.removeEventListener('abort', onOuterAbort);
   }
 }
+const runWithTimeout = runScopedWithTimeout;
 
 /**
  * Full registry-level scoped execution wrapper:
@@ -1251,14 +1297,20 @@ export async function dispatchScopedToolCall(
     opts?: DispatchOpts,
   ) => Promise<ToolResult>,
 ): Promise<ToolResult> {
+  const mergedAllowedOps = opts.scopedGrant!.allowedOps && opts.allowedOps
+    ? new Set([...opts.scopedGrant!.allowedOps].filter(op => opts.allowedOps!.has(op)))
+    : (opts.scopedGrant!.allowedOps ?? opts.allowedOps);
   const scopedCtx: ScopedGrantContext = {
     ...opts.scopedGrant!,
+    ...(mergedAllowedOps !== undefined ? { allowedOps: mergedAllowedOps } : {}),
     engine,
     config: opts.scopedGrant!.config ?? opts.config,
   };
   return enforceScopedToolCall(name, params, scopedCtx, async (authz) => {
     const liveSources = [...authz.liveSources];
-    const safeOps = authz.grant.allowed_tools.filter(t => SCOPED_ALLOWED_READ_OPS.has(t));
+    const safeOps = authz.grant.allowed_tools.filter(
+      t => SCOPED_ALLOWED_READ_OPS.has(t) && (mergedAllowedOps === undefined || mergedAllowedOps.has(t)),
+    );
     const requestedSource = typeof params?.source_id === 'string' ? params.source_id : undefined;
     const cleanedParams = stripScopedMetaParams(name, params);
     const confinedOpts: DispatchOpts = {
@@ -1406,6 +1458,8 @@ export function createScopedHttpPreAuthMiddleware(opts: {
           return;
         }
       }
+      const isPlainJsonObject = (v: unknown): v is Record<string, unknown> =>
+        typeof v === 'object' && v !== null && !Array.isArray(v);
       if (req.body !== undefined) {
         const serialized = typeof req.body === 'string' || req.body instanceof Uint8Array
           ? req.body
@@ -1416,9 +1470,33 @@ export function createScopedHttpPreAuthMiddleware(opts: {
           sendClosedScopedHttpError(req, res, check.error);
           return;
         }
+        let parsedBody: unknown = req.body;
+        if (typeof req.body === 'string' || req.body instanceof Uint8Array) {
+          try {
+            parsedBody = JSON.parse(typeof req.body === 'string' ? req.body : Buffer.from(req.body).toString('utf8'));
+          } catch {
+            const err = sanitizedScopeError('DENIED');
+            recordAudit(opts.auditSink, grant, tokenSha256, 'http/preauth', 'deny', err.code, startedMs, check.bytes);
+            sendClosedScopedHttpError(req, res, err);
+            return;
+          }
+        }
+        if (!isPlainJsonObject(parsedBody)) {
+          const err = sanitizedScopeError('DENIED');
+          recordAudit(opts.auditSink, grant, tokenSha256, 'http/preauth', 'deny', err.code, startedMs, check.bytes);
+          sendClosedScopedHttpError(req, res, err);
+          return;
+        }
+        (req as unknown as { body: unknown }).body = parsedBody;
       } else if (req.method === 'POST' && !req.readableEnded) {
         const readTimeout = resolveScopedCap(grant.read_timeout_ms, SCOPED_READ_TIMEOUT_MS, SCOPED_READ_TIMEOUT_MS);
-        const streamed = await readBoundedStreamBody(req, bodyCap, Math.max(1, readTimeout));
+        if (readTimeout <= 0) {
+          const err = sanitizedScopeError('TIMEOUT');
+          recordAudit(opts.auditSink, grant, tokenSha256, 'http/preauth', 'error', err.code, startedMs);
+          sendClosedScopedHttpError(req, res, err);
+          return;
+        }
+        const streamed = await readBoundedStreamBody(req, bodyCap, readTimeout);
         if (streamed.status === 'too_large') {
           const err = sanitizedScopeError('PAYLOAD_TOO_LARGE');
           recordAudit(opts.auditSink, grant, tokenSha256, 'http/preauth', 'deny', err.code, startedMs, streamed.bytes);
@@ -1449,14 +1527,22 @@ export function createScopedHttpPreAuthMiddleware(opts: {
           res.status(err.http_status).json(err);
           return;
         }
+        let parsedBody: unknown;
         try {
-          (req as unknown as { body: unknown }).body = JSON.parse(streamed.buffer.toString('utf8'));
+          parsedBody = JSON.parse(streamed.buffer.toString('utf8'));
         } catch {
           const err = sanitizedScopeError('DENIED');
           recordAudit(opts.auditSink, grant, tokenSha256, 'http/preauth', 'deny', err.code, startedMs, streamed.buffer.byteLength);
           res.status(err.http_status).json(err);
           return;
         }
+        if (!isPlainJsonObject(parsedBody)) {
+          const err = sanitizedScopeError('DENIED');
+          recordAudit(opts.auditSink, grant, tokenSha256, 'http/preauth', 'deny', err.code, startedMs, streamed.buffer.byteLength);
+          sendClosedScopedHttpError(req, res, err);
+          return;
+        }
+        (req as unknown as { body: unknown }).body = parsedBody;
       }
       const allowedSources = [...grantAllowedSources(grant)];
       const safeOps = grant.allowed_tools.filter(t => SCOPED_ALLOWED_READ_OPS.has(t));

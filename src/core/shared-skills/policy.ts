@@ -85,6 +85,14 @@ export async function authorizeSkillRead(ctx: OperationContext, operation: strin
       throw opError('permission_denied', 'The scoped grant excludes this shared skill read.',
         `The active scoped grant does not permit ${operation}.`);
     }
+    const grantOps = scoped.allowed_tools.filter(t => isToolAllowedByScopedGrant(t, scoped));
+    const liveOperations = ctx.auth?.allowedOperations != null
+      ? intersect(ctx.auth.allowedOperations, grantOps)
+      : grantOps;
+    if (!liveOperations.includes(operation)) {
+      throw opError('permission_denied', 'The scoped grant excludes this shared skill read.',
+        `The active scoped grant does not permit ${operation}.`);
+    }
     const scope = sourceScopeOpts(ctx);
     const baseAllowed = [...grantAllowedSources(scoped)].filter(Boolean);
     const narrowed = scope.sourceIds ? intersect(baseAllowed, scope.sourceIds) : baseAllowed;
@@ -97,7 +105,7 @@ export async function authorizeSkillRead(ctx: OperationContext, operation: strin
         clientId: scoped.grant_id,
         ...ctx.auth,
         scopes: ['read'],
-        allowedOperations: [operation],
+        allowedOperations: liveOperations,
         allowedSources: filteredIds,
       },
     };

@@ -5,8 +5,8 @@ import { decodeDeepResearchId } from '../core/deep-research-id.ts';
 import { inspectSlugLineAnchor } from '../core/line-anchors.ts';
 import { isQuarantined } from '../core/quarantine.ts';
 import { isPrivatePage, isPrivatePageForCaller } from '../core/search/private-visibility.ts';
-import { parseSkillPrivacyFrontmatter } from '../core/shared-skills/manifest.ts';
-import { approvedFiles, isSharedSkillAudienceAllowed, type SharedSkillAudienceFilter } from '../core/shared-skills/model.ts';
+import { parseSkillPrivacyFrontmatter } from '../core/skill-frontmatter.ts';
+import { approvedFiles, isSharedSkillAudienceAllowed, SHARED_SKILL_LIMITS, type SharedSkillAudienceFilter } from '../core/shared-skills/model.ts';
 import { pageTrustForRead } from '../core/ops/get-page-projection.ts';
 import { resolvePreferredPageSnapshot } from '../core/ops/get-page-twin.ts';
 import type { OperationContext } from '../core/ops/contract.ts';
@@ -14,6 +14,7 @@ import {
   readScopedSkillRevision,
   readScopedSkillTargets,
 } from '../core/engine-sql/shared-skills-resolve.ts';
+import { computeExcerptSha256, computeSkillLockSha256 } from './audit-receipts.ts';
 
 export const SKILL_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,127}$/;
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -214,6 +215,7 @@ async function resolveScopedDbSkillTarget(
     sourceIncarnation: selectorInc,
     packId: selectorPack,
     name: selectorName,
+    limit: SHARED_SKILL_LIMITS.catalogSkills + 1,
   });
   const principal = `scoped:${grant.namespace_id}:${grant.agent_id}`;
   const audienceFilter: SharedSkillAudienceFilter = grant.skill_audience ?? 'all';
@@ -253,19 +255,34 @@ async function resolveScopedDbSkillTarget(
   const mainBody = Buffer.from(main.content, 'base64').toString('utf8');
   if (parseSkillPrivacyFrontmatter(mainBody).private) return null;
 
+  const qualifiedId = formatQualifiedSkillId(target);
+  const lockSha256 = computeSkillLockSha256({
+    qualified_id: qualifiedId,
+    name: target.name,
+    revision: headRow.revision,
+    description: headRow.metadata.description,
+    triggers: headRow.metadata.triggers,
+    body: mainBody,
+  });
+  let contentSha256: string;
   if (toolName === 'get_skill_asset') {
     // Head-revision only: reject historical/stale/pruned/non-head revisions identically with 403 DENIED.
     if (params.revision !== target.revision) return null;
     const asset = approved.find(f => f.path === params.path);
     if (!asset) return null;
+    contentSha256 = asset.sha256;
+  } else {
+    contentSha256 = computeExcerptSha256(mainBody);
   }
 
   return {
     exists: true,
     namespace_id: grant.namespace_id,
     source_id: target.source_id,
-    qualified_id: formatQualifiedSkillId(target),
+    qualified_id: qualifiedId,
     revision: headRow.revision,
+    sha256: contentSha256,
+    lock_sha256: lockSha256,
   };
 }
 
@@ -294,7 +311,7 @@ export async function resolveScopedDbTarget(
     const sourceIdParam = typeof params.source_id === 'string' ? params.source_id : undefined;
     let snap = await engine.readPageSnapshot(baseSlug, { sourceIds: targetSources, excludePrivate: true, resolveAlias: true, includeDeleted: false });
     if (snap && sourceIdParam === undefined && targetSources.length >= 2) {
-      const twinCtx = { engine, remote: true, config: {}, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext;
+      const twinCtx = { engine, remote: true, config: config ?? {}, sourceId: targetSources[0], auth: { allowedSources: [...targetSources] }, dryRun: false, logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext;
       snap = await resolvePreferredPageSnapshot(twinCtx, baseSlug, {
         snapshot: snap,
         sourceIdParam,

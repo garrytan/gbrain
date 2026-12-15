@@ -13,15 +13,20 @@ import { setSharedSkillPolicy } from '../src/core/shared-skills/policy.ts';
 import { OPERATION_MANIFEST } from '../src/core/operation-manifest.generated.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { buildServeHttpApp } from '../src/commands/serve-http.ts';
+import { requestSignal } from '../src/core/request-signal.ts';
 import {
   buildCitationReceipt,
+  computeExcerptSha256,
+  computeSkillLockSha256,
   createRelayAuditSink,
   verifyCitationReceipt,
   type RelayAuditRecord,
+  type RelayAuditSink,
 } from '../src/mcp/audit-receipts.ts';
 import {
   createInMemoryScopedGrantStore,
   createScopedHttpPreAuthMiddleware,
+  enforceScopedToolCall,
   filterToolsForScopedGrant,
   generateOpaqueId128,
   hashBearerToken,
@@ -96,7 +101,7 @@ function makeGrant(token: string, overrides: Partial<ScopedCapabilityGrant> = {}
 async function mcpPost(
   port: number,
   token: string,
-  body: Record<string, unknown>,
+  body: unknown,
   extraHeaders: Record<string, string> = {},
   path = '/mcp',
 ): Promise<{ status: number; headers: Headers; raw: string; json: any }> {
@@ -127,6 +132,7 @@ describe('Scoped MCP 8-tool rescope: exact allowlist, policy validation, and PGL
   let server: HttpServer;
   let port: number;
   let auditEvents: RelayAuditRecord[];
+  let relayAudit: RelayAuditSink;
   let headSkillRevision: string;
   let publicPageRevision: string;
   let store: ReturnType<typeof createInMemoryScopedGrantStore>;
@@ -226,7 +232,7 @@ describe('Scoped MCP 8-tool rescope: exact allowlist, policy validation, and PGL
       allow_follow: true,
       classes: ['prose', 'reference'],
       audiences: ['readers', 'others', 'scoped:' + SHARED_NS + ':worker-mup'],
-      requirements: [],
+      requirements: ['tool:search', 'tool:get_page'],
     }, null);
 
     const firstRev = await submitSharedSkillMutation(localCtx(engine, 'default'), 'put_skill', {
@@ -257,7 +263,7 @@ describe('Scoped MCP 8-tool rescope: exact allowlist, policy validation, and PGL
       files: [
         {
           path: 'skills/mup-workflow/SKILL.md',
-          content: '---\nname: mup-workflow\ndescription: MUP v2\n---\nCurrent v2 head steps for canary verification.',
+          content: '---\nname: mup-workflow\ndescription: MUP v2\ntools: [search, get_page]\n---\nCurrent v2 head steps for canary verification.',
           file_class: 'prose',
           audience: ['readers'],
           depends_on: ['skills/mup-workflow/ref.md'],
@@ -298,7 +304,7 @@ describe('Scoped MCP 8-tool rescope: exact allowlist, policy validation, and PGL
     await engine.executeRaw('ALTER TABLE shared_skill_revisions ENABLE TRIGGER USER');
 
     auditEvents = [];
-    const relayAudit = createRelayAuditSink({
+    relayAudit = createRelayAuditSink({
       writer: {
         writeBatch: async (batch) => { auditEvents.push(...batch); },
       },
@@ -330,6 +336,7 @@ describe('Scoped MCP 8-tool rescope: exact allowlist, policy validation, and PGL
   });
 
   afterAll(async () => {
+    if (relayAudit) await relayAudit.close().catch(() => {});
     if (server) await new Promise<void>(resolve => server.close(() => resolve()));
     if (engine) {
       await disposePersistenceConsumer(engine).catch(() => {});
@@ -455,14 +462,14 @@ describe('Scoped MCP 8-tool rescope: exact allowlist, policy validation, and PGL
     expect(parsedSkill.body).toContain('Current v2 head steps');
 
     const assetOk = await dispatchToolCall(engine, 'get_skill_asset', {
-      schema_version: 2, source_id: 'default', pack_id: 'core', name: 'mup-workflow',
+      source_id: 'default', pack_id: 'core', name: 'mup-workflow',
       revision: headSkillRevision, path: 'skills/mup-workflow/ref.md',
     }, opts);
     expect(assetOk.isError ?? false).toBe(false);
     expect(Buffer.from(JSON.parse(assetOk.content[0]!.text).content, 'base64').toString('utf8')).toContain('Line 2 of approved reference asset');
 
     const assetStale = await dispatchToolCall(engine, 'get_skill_asset', {
-      schema_version: 2, source_id: 'default', pack_id: 'core', name: 'mup-workflow',
+      source_id: 'default', pack_id: 'core', name: 'mup-workflow',
       revision: 'not-the-head-revision', path: 'skills/mup-workflow/ref.md',
     }, opts);
     expect(assetStale.isError).toBe(true);
@@ -575,7 +582,7 @@ describe('Scoped MCP 8-tool rescope: exact allowlist, policy validation, and PGL
     const replayed = await callWith(tok1);
     expect(replayed.isError).toBe(true);
     expect(JSON.parse(replayed.content[0]!.text).code).toBe('REVOKED');
-    localStore.revoke(tok1);
+    expect(localStore.revoke(g1.token_sha256)).toBe(true);
 
     const stillCapped = await callWith(tok2);
     expect(stillCapped.isError).toBe(true);
@@ -722,7 +729,7 @@ describe('Scoped MCP 8-tool rescope: exact allowlist, policy validation, and PGL
 
     const asset = await mcpPost(port, activeToken, {
       jsonrpc: '2.0', id: 24, method: 'tools/call',
-      params: { name: 'get_skill_asset', arguments: { schema_version: 2, source_id: 'default', pack_id: 'core', name: 'mup-workflow', revision: headSkillRevision, path: 'skills/mup-workflow/ref.md' } },
+      params: { name: 'get_skill_asset', arguments: { source_id: 'default', pack_id: 'core', name: 'mup-workflow', revision: headSkillRevision, path: 'skills/mup-workflow/ref.md' } },
     });
     expect(asset.json.result.isError ?? false).toBe(false);
     expect(Buffer.from(JSON.parse(asset.json.result.content[0].text).content, 'base64').toString('utf8')).toContain('Line 2 of approved reference asset');
@@ -768,7 +775,7 @@ describe('Scoped MCP 8-tool rescope: exact allowlist, policy validation, and PGL
     expect(fetchRes.json.result.isError ?? false).toBe(false);
     expect(fetchRes.json.result.content[0].text).toContain('token-alpha-99');
 
-    await new Promise(r => setTimeout(r, 50));
+    await relayAudit.flush();
     expect(auditEvents.length).toBeGreaterThanOrEqual(12);
     const serializedAudit = JSON.stringify(auditEvents);
     expect(serializedAudit).not.toContain(activeToken);
@@ -776,5 +783,200 @@ describe('Scoped MCP 8-tool rescope: exact allowlist, policy validation, and PGL
     expect(serializedAudit).not.toContain('tok-http-revoked-03');
     expect(auditEvents.some(e => e.tool === 'resolve_skills' && e.outcome === 'allow')).toBe(true);
     expect(auditEvents.some(e => e.tool === 'get_page' && e.outcome === 'deny' && e.code === 'BUDGET_EXCEEDED')).toBe(true);
+  });
+
+  test('monotonic revoke, Step 5 sha256/lock_sha256 DRIFT before budget, max_result_bytes 413, timeout abort signal, batch denial, surface ceiling, usable_tools, and room guard', async () => {
+    // 1. Monotonic revoke & clean byGrantId on token rebinding
+    let now = 1_000;
+    const mStore = createInMemoryScopedGrantStore([], { now: () => now });
+    const gidA = generateOpaqueId128();
+    const gidB = generateOpaqueId128();
+    const tOld = 'tok-mono-old';
+    const tNew = 'tok-mono-new';
+    mStore.put(makeGrant(tOld, { grant_id: gidA, expires_at_ms: 99_999 }));
+    now = 2_000;
+    mStore.put(makeGrant(tNew, { grant_id: gidA, expires_at_ms: 99_999 }));
+    now = 3_000;
+    // Future revoke on gidA MUST NOT un-revoke already-revoked tOld (revoked_at_ms stays <= 2000)
+    expect(mStore.revoke(gidA, 50_000)).toBe(true);
+    expect(mStore.lookupByTokenSha256(hashBearerToken(tOld))?.revoked_at_ms).toBe(2_000);
+    expect(mStore.lookupByTokenSha256(hashBearerToken(tNew))?.revoked_at_ms).toBe(50_000);
+    // Rebind tNew to gidB -> revoking gidA must NOT affect gidB's rebound token
+    mStore.put(makeGrant(tNew, { grant_id: gidB, expires_at_ms: 99_999 }));
+    expect(mStore.revoke(gidA, 3_000)).toBe(true);
+    expect(mStore.lookupByTokenSha256(hashBearerToken(tNew))?.revoked_at_ms).toBeUndefined();
+
+    // 2. authorizeSkillRead preserves full scoped allowedOperations (usable_tools includes search + get_page)
+    //    AND Step 5 expected_sha256 / expected_lock_sha256 checked BEFORE budget.consumeRead
+    const tokSkill = 'tok-step5-skill-checks';
+    const skillBudget = new ScopedAttemptBudget();
+    const skillGrant = makeGrant(tokSkill, { max_reads: 10 });
+    const skillStore = createInMemoryScopedGrantStore([skillGrant], { budget: skillBudget });
+    const skillOpts = {
+      remote: true,
+      transport: 'http' as const,
+      sourceId: 'default',
+      scopedGrant: {
+        request: { headers: { authorization: 'Bearer ' + tokSkill }, url: '/mcp' },
+        grantStore: skillStore,
+        budget: skillBudget,
+        attemptId: 'att-step5',
+      },
+    };
+    const skillRes = await dispatchToolCall(engine, 'get_skill', {
+      schema_version: 2, source_id: 'default', pack_id: 'core', name: 'mup-workflow',
+    }, skillOpts);
+    expect(skillRes.isError ?? false).toBe(false);
+    const skillJson = JSON.parse(skillRes.content[0]!.text);
+    expect(skillJson.usable).toBe(true);
+    expect(skillJson.usable_tools).toEqual(expect.arrayContaining(['search', 'get_page']));
+    expect(skillJson.unavailable_tools).toEqual([]);
+
+    const expectedLock = computeSkillLockSha256({
+      qualified_id: skillJson.qualified_id,
+      name: 'mup-workflow',
+      revision: headSkillRevision,
+      description: skillJson.description,
+      triggers: skillJson.triggers,
+      body: skillJson.body,
+    });
+    const expectedMainSha = computeExcerptSha256(skillJson.body);
+    const usedBeforeDrift = skillBudget.readsUsed(skillGrant.token_sha256 + ':att-step5');
+    expect(usedBeforeDrift).toBe(1);
+
+    // Wrong expected_sha256 & wrong expected_lock_sha256 -> 409 DRIFT with 0 budget consumed
+    const wrongSha = await dispatchToolCall(engine, 'get_skill', {
+      schema_version: 2, source_id: 'default', pack_id: 'core', name: 'mup-workflow',
+      expected_sha256: '0'.repeat(64),
+    }, skillOpts);
+    expect(wrongSha.isError).toBe(true);
+    expect(JSON.parse(wrongSha.content[0]!.text).code).toBe('DRIFT');
+
+    const wrongLock = await dispatchToolCall(engine, 'get_skill_asset', {
+      source_id: 'default', pack_id: 'core', name: 'mup-workflow',
+      revision: headSkillRevision, path: 'skills/mup-workflow/ref.md',
+      expected_lock_sha256: 'f'.repeat(64),
+    }, skillOpts);
+    expect(wrongLock.isError).toBe(true);
+    expect(JSON.parse(wrongLock.content[0]!.text).code).toBe('DRIFT');
+    expect(skillBudget.readsUsed(skillGrant.token_sha256 + ':att-step5')).toBe(usedBeforeDrift);
+
+    // Conflicting source_incarnation with qualified_id -> 403 DENIED (never 409)
+    const badInc = await dispatchToolCall(engine, 'get_skill', {
+      schema_version: 2,
+      qualified_id: skillJson.qualified_id,
+      source_incarnation: '00000000-0000-0000-0000-000000000000',
+      expected_revision: 'wrong-rev',
+    }, skillOpts);
+    expect(badInc.isError).toBe(true);
+    expect(JSON.parse(badInc.content[0]!.text).code).toBe('DENIED');
+
+    // Valid expected_sha256 + expected_lock_sha256 on get_skill and get_skill_asset succeed
+    const goodSkill = await dispatchToolCall(engine, 'get_skill', {
+      schema_version: 2, source_id: 'default', pack_id: 'core', name: 'mup-workflow',
+      expected_sha256: expectedMainSha, expected_lock_sha256: expectedLock,
+    }, skillOpts);
+    expect(goodSkill.isError ?? false).toBe(false);
+
+    const goodAsset = await dispatchToolCall(engine, 'get_skill_asset', {
+      source_id: 'default', pack_id: 'core', name: 'mup-workflow',
+      revision: headSkillRevision, path: 'skills/mup-workflow/ref.md',
+      expected_lock_sha256: expectedLock,
+    }, skillOpts);
+    expect(goodAsset.isError ?? false).toBe(false);
+
+    // 3. Scoped room parameter rejected fail-closed (never marks room_access)
+    const roomRes = await dispatchToolCall(engine, 'get_page', {
+      slug: 'ops/canary-runbook', room: 'member:alice',
+    }, skillOpts);
+    expect(roomRes.isError).toBe(true);
+    expect(JSON.parse(roomRes.content[0]!.text).code).toBe('DENIED');
+
+    // 4. max_result_bytes -> 413 PAYLOAD_TOO_LARGE & inner result_too_large -> 413 PAYLOAD_TOO_LARGE
+    const tokSmall = 'tok-small-result-cap';
+    const smallGrant = makeGrant(tokSmall, { max_result_bytes: 32 });
+    const smallStore = createInMemoryScopedGrantStore([smallGrant]);
+    const overCap = await dispatchToolCall(engine, 'get_page', { slug: 'ops/canary-runbook' }, {
+      remote: true, transport: 'http', sourceId: 'default',
+      scopedGrant: { request: { headers: { authorization: 'Bearer ' + tokSmall }, url: '/mcp' }, grantStore: smallStore },
+    });
+    expect(overCap.isError).toBe(true);
+    expect(JSON.parse(overCap.content[0]!.text).code).toBe('PAYLOAD_TOO_LARGE');
+
+    const innerTooLarge = await enforceScopedToolCall('get_page', { slug: 'ops/canary-runbook' }, {
+      tokenSha256: smallGrant.token_sha256,
+      grant: makeGrant(tokSmall, { max_result_bytes: 64 * 1024 }),
+    }, async () => ({
+      isError: true,
+      content: [{ type: 'text', text: JSON.stringify({ code: 'result_too_large', message: 'too big' }) }],
+    }));
+    expect(innerTooLarge.isError).toBe(true);
+    expect(JSON.parse(innerTooLarge.content[0]!.text).code).toBe('PAYLOAD_TOO_LARGE');
+
+    // 5. read_timeout_ms -> 504 TIMEOUT aborts requestSignal() immediately
+    let observedSignal: AbortSignal | undefined;
+    const tokSlow = 'tok-slow-abort';
+    const slowGrant = makeGrant(tokSlow, { read_timeout_ms: 40 });
+    const slowOut = await enforceScopedToolCall('search', { query: 'test' }, {
+      tokenSha256: slowGrant.token_sha256,
+      grant: slowGrant,
+    }, async () => {
+      observedSignal = requestSignal();
+      await new Promise(resolve => setTimeout(resolve, 250));
+      return { content: [{ type: 'text', text: '{}' }] };
+    });
+    expect(slowOut.isError).toBe(true);
+    expect(JSON.parse(slowOut.content[0]!.text).code).toBe('TIMEOUT');
+    expect(observedSignal?.aborted).toBe(true);
+
+    // 6. JSON-RPC batch arrays & non-object JSON rejected fail-closed with 403 DENIED over HTTP
+    const batchRes = await mcpPost(port, activeToken, [
+      { jsonrpc: '2.0', id: 101, method: 'tools/list', params: {} },
+      { jsonrpc: '2.0', id: 102, method: 'tools/list', params: {} },
+    ]);
+    expect(batchRes.status).toBe(403);
+    expect(batchRes.json.code).toBe('DENIED');
+
+    const nullRes = await mcpPost(port, activeToken, null);
+    expect(nullRes.status).toBe(403);
+    expect(nullRes.json.code).toBe('DENIED');
+
+    // 7. Server --surface core ceiling respected on scoped tools/list and tools/call
+    const tokSurf = 'tok-surface-core-check';
+    const surfStore = createInMemoryScopedGrantStore([makeGrant(tokSurf, { max_reads: 10 })]);
+    const surfApp = express();
+    await buildServeHttpApp(surfApp, engine, {
+      port: 0,
+      tokenTtl: 3600,
+      enableDcr: false,
+      suppressBootstrapToken: true,
+      surface: 'core',
+      scopedGrants: surfStore,
+    });
+    const surfServer = createServer(surfApp);
+    await new Promise<void>(resolve => surfServer.listen(0, '127.0.0.1', () => resolve()));
+    const surfPort = (surfServer.address() as { port: number }).port;
+    try {
+      const listedCore = await mcpPost(surfPort, tokSurf, { jsonrpc: '2.0', id: 201, method: 'tools/list', params: {} });
+      const coreNames = (listedCore.json.result.tools as Array<{ name: string }>).map(t => t.name).sort();
+      expect(coreNames).not.toContain('list_skills');
+      expect(coreNames).not.toContain('resolve_skills');
+      expect(coreNames).toContain('get_page');
+
+      const offSurfaceCall = await mcpPost(surfPort, tokSurf, {
+        jsonrpc: '2.0', id: 202, method: 'tools/call',
+        params: { name: 'list_skills', arguments: { schema_version: 2 } },
+      });
+      expect(offSurfaceCall.json.result.isError).toBe(true);
+      expect(JSON.parse(offSurfaceCall.json.result.content[0].text).code).toBe('DENIED');
+
+      const onSurfaceCall = await mcpPost(surfPort, tokSurf, {
+        jsonrpc: '2.0', id: 203, method: 'tools/call',
+        params: { name: 'get_page', arguments: { slug: 'ops/canary-runbook' } },
+      });
+      expect(onSurfaceCall.json.result.isError ?? false).toBe(false);
+    } finally {
+      await new Promise<void>(resolve => surfServer.close(() => resolve()));
+    }
   });
 });
