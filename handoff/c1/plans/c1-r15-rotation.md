@@ -173,7 +173,11 @@ Worktrees /var/tmp/c1/hwt, wt-trial, wt-gates, wt-p8, /code/c1-scratch (a3ff2539
 ### Merge must-do: journal conflict list (EMBER-c1-160)
 - `git merge-tree --write-tree --name-only <carry> a0b3f66058` gives 28 conflicted files at f20b460244 (27 at 7035e0d451). The new one, test/fixtures/goldens/rls-scope-inventory.json, is generated: regenerate it (`GBRAIN_TEST_UPDATE_GOLDENS=1 env -u DATABASE_URL -u GBRAIN_DATABASE_URL bun test test/postgres-rls-scope-inventory.test.ts`), do not hand-merge it.
 
-### Row 2c-3 (name variants; 0400a98621 red, 4078bf16e0 fix, c22d4951bf registries, f20b460244 test; EMBER-c1-160 a=yes pending Ember's byte-copy check; review branch vorflux/c1-carry-2c3-review = f20b460244; carry push waits for Ember)
+### Row 2c-3 (name variants; 0400a98621 red, 4078bf16e0 fix, c22d4951bf registries, f20b460244 test; accepted by EMBER-c1-161; carry pushed FF to f20b460244; review branch deleted)
+- Recount owed (EMBER-c1-161): 190 of 256 non-blank added lines match 31dafce26a, 66 rest (/var/tmp/c1/r2e/bytecopy.py), not 215.
+
+### Row 2c-4 (mention coverage; red test edae7debd6 on local vorflux/c1-carry-2c4-wip, not pushed)
+- Byte copy of main test/engine-parity/mention-coverage-private.test.ts. It needs main's writeMentionIndexStatus and MENTION_COUNT_MARGIN_SECONDS (carry lacks both). Build waits for Ember's cap.
 - Byte copies of main 31dafce26a (delete at the merge, take main's homes): engine-sql/c1-name-variants.ts = main entity-reads.ts:371-466 minus the card block; listNameVariantCardCandidates (main :427-447) lives in engine-sql/c1-entity-card-rows.ts beside ENTITY_CARD_COLUMNS_SQL (check:engine-sql-dynamic refuses an imported constant). verbs/entity-variants.ts = main's, import split.
 - Allowances left (c1-carry-name-variants.test.ts, Rust arm only): VARIANT_CASE and RETIRED_CASE (reach mentions/referrers.ts readTargetReferences:466, row 2c-2), RANK_CASE (reaches mentions/stale.ts previewMentionPass:25 and mentions/pass.ts countIndexDuePages:139, mention-pass reads outside every 2c row). Each refusal is checked as engine_capability_missing / raw_sql / executeRaw. card-rows: all four remain.
 
