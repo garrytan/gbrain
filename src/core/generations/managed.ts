@@ -96,21 +96,21 @@ export async function planManagedGeneration<C>(engine: BrainEngine, adapter: Gen
   const setHash = requestSetHash(planned);
   const stopped = await exhaustedHold(engine, planned as PublishRequest<unknown>, config, setHash);
   if (stopped?.state === 'held') return { kind: 'held', outcome: stopped };
-  const { input, rows, plan } = await planPublication(engine, adapter, planned, config, live);
+  const { input, rows, plan, proposal } = await planPublication(engine, adapter, planned, config, live);
   if (request.input && input?.pin !== request.input.pin) throw generationFenced('pin_moved', request.key, 'its input changed after the producer read it');
   if (plan.kind === 'held') {
     const outcome = await engine.transaction(tx => recordHeld(tx, request.key, config, planned as PublishRequest<unknown>, setHash, plan.reason, plan.context));
     return { kind: 'held', outcome: outcome as Extract<PublishOutcome, { state: 'held' }> };
   }
-  if (plan.kind === 'unchanged' && (!request.items.length || adapter.publishesInPlace)) return { kind: 'unchanged' };
+  if (plan.kind === 'unchanged' && (!proposal.length || adapter.publishesInPlace)) return { kind: 'unchanged' };
   const retires = plan.kind === 'publish' ? plan.retires : [];
   // A kind whose producer already wrote its items (publishesInPlace) keeps each one live at its identity without a member.
-  const inPlace = adapter.publishesInPlace === true ? request.items.filter(item => { const row = rows.get(item.key); return row?.live && row.identityHash === item.identityHash; }) : [];
-  if (adapter.publishesInPlace && inPlace.length !== request.items.length) {
-    throw liveConflict(request.key, request.items.filter(item => !inPlace.includes(item)).map(item => item.key));
+  const inPlace = adapter.publishesInPlace === true ? proposal.filter(item => { const row = rows.get(item.key); return row?.live && row.identityHash === item.identityHash; }) : [];
+  if (adapter.publishesInPlace && inPlace.length !== proposal.length) {
+    throw liveConflict(request.key, proposal.filter(item => !inPlace.includes(item)).map(item => item.key));
   }
   const members: Array<ActivationMember & { item?: ProposedItem }> = [
-    ...request.items.filter(item => !inPlace.includes(item)).map(item => { const row = rows.get(item.key);
+    ...proposal.filter(item => !inPlace.includes(item)).map(item => { const row = rows.get(item.key);
       return row?.live ? { slug: item.key, action: 'overwrite' as const, identity: item.identityHash, before: row.identityHash, item,
           ...(adapter.databaseOnly && item.identityHash !== row.identityHash ? { preimage: row.preimage().json } : {}) }
         : { slug: item.key, action: 'create' as const, identity: item.identityHash, before: null, item }; }),

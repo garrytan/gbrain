@@ -33,6 +33,7 @@
  * by an earlier version still publish through their preparer below.
  */
 import type { BrainEngine } from '../engine.ts';
+import { retirableAtomSql } from '../persistence/atom-preservation.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { PreparedMutation } from '../persistence/coordinator.ts';
 import type { WriteRequest } from '../persistence/model.ts';
@@ -93,7 +94,7 @@ export async function staleAtoms(db: BrainEngine, sourceIds: string[], atomId?: 
         LEFT JOIN pages o ON o.source_id=a.source_id AND o.slug=${atomOriginSlugSql('a')}
        WHERE a.source_id=ANY($1::text[]) AND a.type='atom' AND a.deleted_at IS NULL
          AND NULLIF(a.frontmatter->>'source_slug','') IS NOT NULL
-         AND NULLIF(a.frontmatter->>'imported_from','') IS NULL
+         AND ${retirableAtomSql('a')}
          AND ($2::int IS NULL OR a.id=$2::int)
     ), classified AS (
       SELECT atom.*, CASE

@@ -7,6 +7,7 @@ import { withTrustKeep } from '../persistence/context.ts';
 import { throwIfAborted } from '../abort-check.ts';
 import { pageSnapshotKey } from '../page-snapshot-batch.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
+import { extractorOwnedAtomSql } from '../persistence/atom-preservation.ts';
 import { bodyBeforeWithdrawals, claimWithdrawalHashes, withdrawnClaimsMatchingHashes } from '../remote-body.ts';
 
 /**
@@ -155,7 +156,7 @@ export async function reuseUnchangedAtoms(engine: BrainEngine, sourceId: string,
     const slugs = origin ? await reusableAtomScan(tx, sourceId, item, inputSha256, page) : null;
     if (!slugs) return null;
     if (slugs.length) await tx.executeRaw(`UPDATE pages SET frontmatter = frontmatter || jsonb_build_object('source_hash', $1::text)
-      WHERE source_id=$2 AND type='atom' AND slug = ANY($3::text[]) AND deleted_at IS NULL AND frontmatter->>'source_slug' = $4`,
+      WHERE source_id=$2 AND type='atom' AND slug = ANY($3::text[]) AND deleted_at IS NULL AND frontmatter->>'source_slug' = $4 AND ${extractorOwnedAtomSql('pages')}`,
       [item.contentHash.slice(0, 16), sourceId, slugs, item.slug]);
     await writeAtomPageState(tx, sourceId, item, 'complete', inputSha256);
     return slugs;
@@ -232,6 +233,7 @@ export async function withdrawnQuoteAtoms(engine: SqlEngine, sourceId: string, i
        FROM pages a
       WHERE a.source_id=$1 AND a.type='atom' AND a.deleted_at IS NULL AND a.frontmatter->>'source_slug'=$2
         AND (COALESCE(a.frontmatter->>'managed_extraction', '') = 'true') = $5::boolean
+        AND ${extractorOwnedAtomSql('a')}
         AND a.frontmatter->>'source_quote_verified' = 'true' AND COALESCE(a.frontmatter->>'source_quote', '') <> ''
         AND EXISTS (SELECT 1 FROM (
             SELECT source_id, visibility, subject, withdrawn_at AS at FROM fact_withdrawals

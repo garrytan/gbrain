@@ -17,9 +17,11 @@ import { existsSync, readFileSync } from 'node:fs';
 import type { BrainEngine, LinkBatchInput } from '../../engine.ts';
 import { sha256 } from '../../persistence/digest.ts';
 import { ATOM_RETIRED_BY_EXTRACT, retireDerivedPagesInTransaction } from '../../persistence/derived-retirement-hold.ts';
+import { extractorOwnedAtomSql, isExtractorOwnedAtom, isPreservableExistingAtom, isRetirableOwnedAtom, preserveAtomMarkdownMetadata } from '../../persistence/atom-preservation.ts';
 import { deriveTrust, lowerDerivedPageIn } from '../../trust/taint.ts';
 import { derivedGateInput } from '../../trust/derived-gate.ts';
 import type { GenerationAdapter, GenerationKey, InputState } from '../contract.ts';
+import { readLiveGeneration } from '../publish.ts';
 import { importPageItem, markdownItem, pageItemRow, pageVersionEvidence, preimageIdentity, preimageMarkdown, readPageRows } from './page.ts';
 
 export const ATOM_KIND = 'atom';
@@ -87,10 +89,37 @@ export const atomGenerationAdapter: GenerationAdapter<AtomGenerationContext> = {
   },
   async readItems(engine, key, itemKeys, context) {
     const origin = originOf(key, context);
+    const recorded = origin.field === 'source_path' ? (await readLiveGeneration(engine, key))?.items ?? null : null;
     const rows = await readPageRows(engine, key.sourceId,
       `p.type='atom' AND (p.slug = ANY($2::text[]) OR (p.deleted_at IS NULL AND $3::text IS NOT NULL AND p.frontmatter->>'${origin.field}' = $3))`, [[...itemKeys], origin.value]);
-    return new Map(rows.map(row => [row.slug, pageItemRow(row, origin.value !== null && row.frontmatter?.[origin.field] === origin.value
-      && row.frontmatter?.imported_from == null)]));
+    return new Map(rows.map(row => {
+      const fm = row.frontmatter;
+      const originMatches = origin.field === 'source_slug'
+        ? fm?.source_slug === origin.value
+        : fm?.source_slug == null && ((origin.value !== null && fm?.source_path === origin.value) || (recorded !== null && recorded.has(row.slug)));
+      return [row.slug, pageItemRow(row, originMatches && isRetirableOwnedAtom(row.slug, fm))];
+    }));
+  },
+  async prepareItems(db, key, items) {
+    const out = [];
+    for (const item of items) {
+      const existing = await db.readPageSnapshot(item.key, { sourceId: key.sourceId, includeDeleted: true });
+      if (existing) {
+        if (existing.page.deleted_at && !existing.page.frontmatter.retired_by) {
+          throw new Error(`atom identity conflict for ${item.key}: existing page was deleted by the user; refusing to revive it`);
+        }
+        if (existing.page.type !== 'atom' || !isExtractorOwnedAtom(item.key, existing.page.frontmatter)) {
+          throw new Error(`atom identity conflict for ${item.key}: existing atom is not owned by atom extraction; refusing to overwrite it`);
+        }
+        const content = preserveAtomMarkdownMetadata(item.content, existing.page.frontmatter);
+        if (content !== item.content) {
+          out.push({ ...markdownItem(item.key, content), ...(item.order !== undefined ? { order: item.order } : {}) });
+          continue;
+        }
+      }
+      out.push(item);
+    }
+    return out;
   },
   async legacyEvidence(engine, key, rows) {
     const versions = await pageVersionEvidence(engine, key.sourceId, rows, "v.frontmatter->>'extracted_by' LIKE 'extract\\_atoms%'");
@@ -100,7 +129,19 @@ export const atomGenerationAdapter: GenerationAdapter<AtomGenerationContext> = {
     const origin = originOf(key);
     const taint = await deriveTrust(tx, origin.field === 'source_slug' ? [{ table: 'pages', sourceId: key.sourceId, slug: origin.value! }] : [], { channel: 'derive:atoms' });
     for (const item of items) {
-      await importPageItem(tx, key.sourceId, item.key, item.content, { writeGate: derivedGateInput(taint.trust),
+      const existing = await tx.readPageSnapshot(item.key, { sourceId: key.sourceId, includeDeleted: true });
+      if (existing) {
+        if (existing.page.deleted_at && !existing.page.frontmatter.retired_by) {
+          throw new Error(`atom identity conflict for ${item.key}: existing page was deleted by the user; refusing to revive it`);
+        }
+        if (existing.page.type !== 'atom' || !isExtractorOwnedAtom(item.key, existing.page.frontmatter)) {
+          throw new Error(`atom identity conflict for ${item.key}: existing atom is not owned by atom extraction; refusing to overwrite it`);
+        }
+      }
+      const content = isPreservableExistingAtom(existing)
+        ? preserveAtomMarkdownMetadata(item.content, existing!.page.frontmatter)
+        : item.content;
+      await importPageItem(tx, key.sourceId, item.key, content, { writeGate: derivedGateInput(taint.trust),
         ...(context?.embed ? { noEmbed: false, onPostCommitEmbedding: complete => { context.postCommit?.push(complete); } } : {}) });
       await lowerDerivedPageIn(tx, taint, key.sourceId, item.key);
     }
@@ -112,9 +153,22 @@ export const atomGenerationAdapter: GenerationAdapter<AtomGenerationContext> = {
     const input = await atomGenerationAdapter.readInput(tx, key, context);
     if (!input || !itemKeys.length) return;
     await tx.executeRaw(`UPDATE pages SET frontmatter = frontmatter || jsonb_build_object('source_hash', $1::text)
-      WHERE source_id = $2 AND type = 'atom' AND slug = ANY($3::text[]) AND deleted_at IS NULL`, [input.pin.slice(0, 16), key.sourceId, [...itemKeys]]);
+      WHERE source_id = $2 AND type = 'atom' AND slug = ANY($3::text[]) AND deleted_at IS NULL AND ${extractorOwnedAtomSql('pages')}`, [input.pin.slice(0, 16), key.sourceId, [...itemKeys]]);
   },
-  retireItems: (tx, key, itemKeys, retiredBy) => retireDerivedPagesInTransaction(tx, key.sourceId, itemKeys, retiredBy),
+  async retireItems(tx, key, itemKeys, retiredBy) {
+    if (!itemKeys.length) return;
+    const origin = originOf(key);
+    const allowed: string[] = [];
+    for (const slug of itemKeys) {
+      const snap = await tx.readPageSnapshot(slug, { sourceId: key.sourceId, includeDeleted: true });
+      if (snap && !snap.page.deleted_at && snap.page.type === 'atom'
+        && isRetirableOwnedAtom(slug, snap.page.frontmatter)
+        && (origin.field === 'source_slug' ? snap.page.frontmatter.source_slug === origin.value : snap.page.frontmatter.source_slug == null)) {
+        allowed.push(slug);
+      }
+    }
+    if (allowed.length) await retireDerivedPagesInTransaction(tx, key.sourceId, allowed, retiredBy);
+  },
   restoreItem: (tx, key, itemKey, preimage) => importPageItem(tx, key.sourceId, itemKey, preimageMarkdown(preimage)),
   preimageIdentity,
 };
