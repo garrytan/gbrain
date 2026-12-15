@@ -22,6 +22,7 @@ import { moveSlugBindings, recordRenameAlias } from '../page-state/rename-alias.
 import { segmentedRevertRefusal } from '../page-state/versions.ts';
 import { sanitizeText } from '../batch-rows.ts';
 import { assertPurgeAge } from '../engine-errors.ts';
+import { OperationError } from '../ops/contract.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, bodyWriteChunkVersion } from '../search/safe-chunks.ts';
 import { privatePagesFilterFragment, privateSnapshotFilterFragment, privatePagesFilterForCaller, privacyForCaller, callerReadersAllowedSql, currentCallerAccess } from '../search/private-visibility.ts';
 import { validDateSql } from '../valid-time.ts';
@@ -131,11 +132,13 @@ export async function putPage(
         LIMIT 1`);
       const segmented = prior[0]?.body_storage === 'segmented';
       if (prior[0] && (segmented || !isBlankBody(prior[0].compiled_truth))) {
-        throw new Error(
+        throw new OperationError(
+          'invalid_params',
           `putPage: refusing to overwrite non-empty page '${slug}' ` +
             `(${segmented ? `${Number(prior[0].body_bytes)} bytes, segmented` : `${prior[0].compiled_truth!.length} chars`}) with an empty body — ` +
             `likely a read-modify-write that read empty. Pass ` +
             `{ allowEmptyOverwrite: true } to force, or deletePage to remove it.`,
+          'Keep non-empty body content, pass { allowEmptyOverwrite: true } to intentionally clear it, or use deletePage to remove it.',
         );
       }
     }

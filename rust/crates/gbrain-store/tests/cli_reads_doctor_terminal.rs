@@ -939,3 +939,40 @@ fn supersession_index_covers_all_branches_and_scales_on_hot_slugs() {
     assert_eq!(total(&hot_rows, "default")["rows"], 2000);
     assert_eq!(total(&hot_rows, "default")["distinct_slugs"], 1);
 }
+
+#[test]
+fn failed_edit_page_settles_on_later_committed_content_write() {
+    let (s, _clock) = brain("edit-page-11898");
+    let mut seed = Seed { n: 0 };
+
+    let (e1, _) = seed.admit(&s, "default", "notes/edited", "edit_page", "e1", json!({}), "0.60.844.0");
+    seed.end(&s, &e1, "failed", Some("storage_error"), Some("empty body"), json!({ "origin": "owner_exception" }));
+
+    // A non-content write (add_tag) does not settle the failed edit_page.
+    let (tag, _) = seed.admit(&s, "default", "notes/edited", "add_tag", "t1", json!({}), "0.60.844.0");
+    seed.end(&s, &tag, "committed", None, None, Value::Null);
+    let rows = s.read_terminal_failure_groups(&groups_query(None)).unwrap();
+    let unresolved: i64 = rows.iter().filter(|r| r["set"] == 0 && r["resolved"] == false).map(|r| r["rows"].as_i64().unwrap()).sum();
+    assert_eq!(unresolved, 1);
+
+    // Another failed edit_page with a different digest does not settle the first.
+    let (e2, _) = seed.admit(&s, "default", "notes/edited", "edit_page", "e2", json!({}), "0.60.844.0");
+    seed.end(&s, &e2, "failed", Some("storage_error"), Some("empty body"), json!({ "origin": "owner_exception" }));
+    let rows = s.read_terminal_failure_groups(&groups_query(None)).unwrap();
+    let unresolved: i64 = rows.iter().filter(|r| r["set"] == 0 && r["resolved"] == false).map(|r| r["rows"].as_i64().unwrap()).sum();
+    assert_eq!(unresolved, 2);
+
+    // A later committed edit_page settles both failed edit_page receipts in both groups and batch views.
+    let (ok, _) = seed.admit(&s, "default", "notes/edited", "edit_page", "e3", json!({}), "0.60.844.0");
+    seed.end(&s, &ok, "committed", None, None, Value::Null);
+    let rows = s.read_terminal_failure_groups(&groups_query(None)).unwrap();
+    let unresolved: i64 = rows.iter().filter(|r| r["set"] == 0 && r["resolved"] == false).map(|r| r["rows"].as_i64().unwrap()).sum();
+    let resolved: i64 = rows.iter().filter(|r| r["set"] == 0 && r["resolved"] == true).map(|r| r["rows"].as_i64().unwrap()).sum();
+    assert_eq!(unresolved, 0);
+    assert_eq!(resolved, 2);
+    assert_eq!(total(&rows, "default")["distinct_slugs"], 0);
+
+    let batch = s.list_terminal_failure_batch(&batch_query("default", None, 10)).unwrap();
+    assert_eq!(batch.len(), 2);
+    assert!(batch.iter().all(|r| r["later_state"] == "committed" && r["same_intent"] == false));
+}

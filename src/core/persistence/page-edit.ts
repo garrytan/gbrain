@@ -18,7 +18,8 @@ import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { sanitizeRemoteBody } from '../remote-body.ts';
 import { sanitizeText } from '../batch-rows.ts';
-import { findTimelineSplitIndex, isBareTimelineHeading, isTimelineHeadingAfterDash, needsEmptyTimelineSentinel, serializePageToMarkdown, timelineSentinelKind } from '../markdown.ts';
+import { findTimelineSplitIndex, isBareTimelineHeading, isTimelineHeadingAfterDash, needsEmptyTimelineSentinel, parseMarkdown, serializePageToMarkdown, timelineSentinelKind } from '../markdown.ts';
+import { isBlankBody } from '../utils.ts';
 import { insertNoNewlineMarkers, splitLines, unifiedDiff } from '../skillpack/diff-text.ts';
 import { redactRetrievalOutput } from '../search/output-redaction.ts';
 import { scanCanonicalFences, targetFenceRefusal } from '../fence-repair/refusal.ts';
@@ -489,7 +490,9 @@ export function applyPageEdits(page: Page, tags: string[], remote: boolean, edit
     }
     segments = nextSegments;
   });
-  return { content: join(segments, 'canonical'), before, after: join(segments, 'view') };
+  const content = join(segments, 'canonical');
+  if (!isBlankBody(truth) && isBlankBody(parseMarkdown(content, page.slug).compiled_truth)) throw emptyEditRefusal(page.slug);
+  return { content, before, after: join(segments, 'view') };
 }
 
 /** Shared section resolution & byte-replacement builder used identically by inline and segmented edit_page section:. */
@@ -670,7 +673,9 @@ export function applyPageSectionEdit(
   const newTruthBuf = Buffer.concat([truthBuf.subarray(0, rep.start), rep.bytes, truthBuf.subarray(rep.end)]);
   const newTruth = newTruthBuf.toString('utf8');
   const afterSegments = pageSegments({ ...page, compiled_truth: newTruth }, tags, remote, omitRows);
-  return { content: join(afterSegments, 'canonical'), before, after: join(afterSegments, 'view') };
+  const content = join(afterSegments, 'canonical');
+  if (!isBlankBody(truth) && (isBlankBody(newTruth) || isBlankBody(parseMarkdown(content, page.slug).compiled_truth))) throw emptyEditRefusal(page.slug);
+  return { content, before, after: join(afterSegments, 'view') };
 }
 
 const encodedBytes = (text: string) => Buffer.byteLength(JSON.stringify(text));
@@ -1261,6 +1266,72 @@ async function segmentedEditDiff(engine: BrainEngine, input: TextSource & { slug
     ...(input.remote ? {} : { diff_scope: { byte_start: storedAt(a), byte_end: storedAt(b) } }) };
 }
 
+/** #11898: typed invalid_params refusal when an edit_page would leave a non-empty page body blank. */
+export function emptyEditRefusal(slug: string): OperationError {
+  return new OperationError('invalid_params',
+    `Refusing to save edit_page on '${slug}': the edit would leave the page body empty.`,
+    'Keep non-empty body content in the page, or use delete_page to remove it (or put_page with allow_empty:true to intentionally clear it).');
+}
+
+function emptyOverwriteRefusal(slug: string): OperationError {
+  return new OperationError('invalid_params',
+    `Refusing to overwrite existing non-empty page '${slug}' with empty content. Use capture --file PATH --slug SLUG for file input; set allow_empty:true to intentionally clear it.`,
+    'Use capture --file PATH --slug SLUG for file input, or pass allow_empty:true with the expected revision to intentionally clear it.');
+}
+
+/** #11898: guard prepared page writes against blanking a non-empty page before file publication (matches engine-sql/pages.ts). */
+export function assertNonEmptyPageBody(
+  operation: string,
+  slug: string,
+  priorTruth: string | null | undefined,
+  priorSegmented: boolean,
+  incomingTruth: string | null | undefined,
+  priorTimeline?: string | null,
+  incomingTimeline?: string | null,
+): void {
+  if (!isBlankBody(incomingTruth)) return;
+  if (priorSegmented || !isBlankBody(priorTruth)) {
+    throw operation === 'edit_page' ? emptyEditRefusal(slug) : emptyOverwriteRefusal(slug);
+  }
+  if (operation === 'put_page' && !isBlankBody(priorTimeline) && isBlankBody(incomingTimeline)) {
+    throw emptyOverwriteRefusal(slug);
+  }
+}
+
+/** #11898: refuse segmented edit_page replacements that would leave the truth region [0, truthBytes) completely blank. */
+async function assertSegmentedTruthNonEmpty(
+  engine: BrainEngine,
+  sourceId: string,
+  slug: string,
+  page: SplicePage,
+  replacements: readonly BodyReplacement[],
+): Promise<void> {
+  if (page.truthBytes === 0) return;
+  const truthReps = replacements.filter(r => r.start < page.truthBytes).sort((a, b) => a.start - b.start);
+  if (truthReps.length === 0) return;
+  for (const r of truthReps) {
+    if (!isBlankBody(Buffer.from(r.bytes).toString('utf8'))) return;
+  }
+  const gaps: Array<{ start: number; end: number }> = [];
+  let cursor = 0;
+  for (const r of truthReps) {
+    if (r.start > cursor) gaps.push({ start: cursor, end: r.start });
+    cursor = Math.max(cursor, Math.min(r.end, page.truthBytes));
+  }
+  if (cursor < page.truthBytes) gaps.push({ start: cursor, end: page.truthBytes });
+  if (gaps.length === 0) throw emptyEditRefusal(slug);
+  const rows = (await engine.readManifest(page.id, { generation: page.generation })).filter(r => r.region === 'truth');
+  for (const gap of gaps) {
+    const overlapping = rows.filter(r => Number(r.byteStart) + r.byteLen > gap.start && Number(r.byteStart) < gap.end);
+    for await (const [row, text] of rowTexts(engine, sourceId, overlapping)) {
+      const s = Math.max(gap.start, Number(row.byteStart)) - Number(row.byteStart);
+      const e = Math.min(gap.end, Number(row.byteStart) + row.byteLen) - Number(row.byteStart);
+      if (!isBlankBody(Buffer.from(text.subarray(s, e)).toString('utf8'))) return;
+    }
+  }
+  throw emptyEditRefusal(slug);
+}
+
 /**
  * The segmented branch of edit_page's preparation (spec 6.3): locate the edits by streaming the segments, then splice
  * the touched range through the generation flip (persistence/page-append.ts prepareSegmentedSpliceMutation). Null
@@ -1279,6 +1350,7 @@ export async function prepareSegmentedEditMutation(engine: BrainEngine, row: Wri
     const located = target.kind === 'edits'
       ? await locateSegmentedEdits(engine, { sourceId: row.source_id, slug: row.slug, page, edits: target.edits, within: target.within, remote: row.authority.remote, head, ledger, omitRows })
       : await locateSegmentedSectionEdit(engine, { sourceId: row.source_id, slug: row.slug, page, section: target.section, remote: row.authority.remote, head, ledger, omitRows });
+    if (located) await assertSegmentedTruthNonEmpty(engine, row.source_id, row.slug, page, located.replacements);
     return located && { replacements: located.replacements, outcome: located.diff };
   } });
 }

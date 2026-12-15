@@ -339,7 +339,9 @@ impl<'a> Journal<'a> {
                 && c.intent
                     .as_object()
                     .is_some_and(|o| !o.contains_key("kind")))
-            || (r.operation == "submit_job"
+            || ((r.operation == "edit_page"
+                || (r.operation == "submit_job"
+                    && r_kind.is_some_and(|k| SYNC_PAGE_WRITE_KINDS.contains(&k))))
                 && committed
                 && (SYNC_PAGE_CONTENT_WRITES.contains(&c.operation.as_str())
                     || (c.operation == "submit_job"
@@ -347,8 +349,7 @@ impl<'a> Journal<'a> {
                         && (r.slug != "__managed_sync_checkpoint__"
                             || intent_kind(c)
                                 .as_deref()
-                                .is_some_and(|k| SYNC_PAGE_WRITE_KINDS.contains(&k)))))
-                && r_kind.is_some_and(|k| SYNC_PAGE_WRITE_KINDS.contains(&k)))
+                                .is_some_and(|k| SYNC_PAGE_WRITE_KINDS.contains(&k))))))
             || self.connector_retry(r, c, r_kind, rules)
     }
 
@@ -613,8 +614,9 @@ impl<'a> SupersessionIndex<'a> {
         let is_checkpoint = r.slug == "__managed_sync_checkpoint__"
             && r.operation == "submit_job"
             && r_kind.unwrap_or("managed_sync_checkpoint") == "managed_sync_checkpoint";
-        let is_sync_page = r.operation == "submit_job"
-            && r_kind.is_some_and(|k| SYNC_PAGE_WRITE_KINDS.contains(&k));
+        let is_sync_page = r.operation == "edit_page"
+            || (r.operation == "submit_job"
+                && r_kind.is_some_and(|k| SYNC_PAGE_WRITE_KINDS.contains(&k)));
         let is_connector = r.operation == "submit_job"
             && r_kind.is_some_and(|k| rules.connector_kinds.iter().any(|known| known == k));
         let checkpoint_settled =

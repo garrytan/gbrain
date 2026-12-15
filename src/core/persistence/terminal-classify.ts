@@ -483,10 +483,10 @@ export function supersessionSql(r: string, c: string, rKind?: string): string {
       AND COALESCE((SELECT k.intent->>'kind' FROM persistence_requests k WHERE k.id=${r}.id),'managed_sync_checkpoint')='managed_sync_checkpoint'
       AND COALESCE(${c}.intent->>'kind','managed_sync_checkpoint')='managed_sync_checkpoint')
     OR (${r}.operation='put_page' AND ${c}.state='failed' AND ${c}.operation='put_page' AND COALESCE(NOT (${c}.intent ? 'kind'), false))
-    OR (${r}.operation='submit_job' AND ${c}.state='committed'
+    OR (${r}.operation IN ('submit_job','edit_page') AND ${c}.state='committed'
       AND (${c}.operation IN (${PAGE_CONTENT_WRITES}) OR (${c}.operation='submit_job' AND ${c}.worktree_id IS NOT NULL
         AND (${r}.slug<>'__managed_sync_checkpoint__' OR ${c}.intent->>'kind' IN (${SYNC_PAGE_WRITE_KINDS}))))
-      AND ${syncPageKindOf(r, rKind)} IN (${SYNC_PAGE_WRITE_KINDS}))
+      AND (${r}.operation='edit_page' OR ${syncPageKindOf(r, rKind)} IN (${SYNC_PAGE_WRITE_KINDS})))
     OR ${connectorRetrySql(r, c, rKind)}))`;
 }
 
@@ -563,7 +563,7 @@ export function supersessionAggregateCtes(
       SELECT source_id, slug, min(sequence) AS min_seq,
         bool_or(operation='put_page') AS has_put_page,
         bool_or(slug='__managed_sync_checkpoint__' AND operation='submit_job' AND COALESCE(intent_kind,'managed_sync_checkpoint')='managed_sync_checkpoint') AS has_checkpoint,
-        bool_or(operation='submit_job' AND intent_kind IN (${SYNC_PAGE_WRITE_KINDS})) AS has_sync_page,
+        bool_or(operation='edit_page' OR (operation='submit_job' AND intent_kind IN (${SYNC_PAGE_WRITE_KINDS}))) AS has_sync_page,
         min(sequence) FILTER (WHERE operation='submit_job' AND intent_kind IN (${CONNECTOR_WRITE_KINDS})) AS min_connector_seq
       FROM ${baseCte}
       WHERE NOT has_recovery AND error_code IS DISTINCT FROM '${syncedPassCode}'
@@ -693,7 +693,7 @@ export function supersessionAggregateCtes(
           OR b.max_removal_active > b.sequence
           OR (b.operation='put_page' AND (b.max_any_active > b.sequence OR b.max_failed_caller_put > b.sequence))
           OR (b.slug='__managed_sync_checkpoint__' AND b.operation='submit_job' AND COALESCE(b.intent_kind,'managed_sync_checkpoint')='managed_sync_checkpoint' AND b.max_checkpoint_committed > b.sequence)
-          OR (b.operation='submit_job' AND b.intent_kind IN (${SYNC_PAGE_WRITE_KINDS}) AND b.max_sync_page_committed > b.sequence)
+          OR ((b.operation='edit_page' OR (b.operation='submit_job' AND b.intent_kind IN (${SYNC_PAGE_WRITE_KINDS}))) AND b.max_sync_page_committed > b.sequence)
           OR (b.operation='submit_job' AND b.intent_kind IN (${CONNECTOR_WRITE_KINDS}) AND b.is_connector_resolved)
         ), false)`;
   const settled = `COALESCE(NOT b.has_recovery AND (
@@ -702,7 +702,7 @@ export function supersessionAggregateCtes(
           OR b.max_removal_committed > b.sequence
           OR (b.operation='put_page' AND b.max_any_committed > b.sequence)
           OR (b.slug='__managed_sync_checkpoint__' AND b.operation='submit_job' AND COALESCE(b.intent_kind,'managed_sync_checkpoint')='managed_sync_checkpoint' AND b.max_checkpoint_committed > b.sequence)
-          OR (b.operation='submit_job' AND b.intent_kind IN (${SYNC_PAGE_WRITE_KINDS}) AND b.max_sync_page_committed > b.sequence)
+          OR ((b.operation='edit_page' OR (b.operation='submit_job' AND b.intent_kind IN (${SYNC_PAGE_WRITE_KINDS}))) AND b.max_sync_page_committed > b.sequence)
           OR (b.operation='submit_job' AND b.intent_kind IN (${CONNECTOR_WRITE_KINDS}) AND b.is_connector_resolved)
         ), false)`;
   return { ctes, from: 'sup_rows b', resolved, settled };

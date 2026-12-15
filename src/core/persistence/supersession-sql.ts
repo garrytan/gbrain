@@ -26,10 +26,10 @@ export function supersessionSql(r: string, c: string, rKind?: string): string {
       AND COALESCE((SELECT k.intent->>'kind' FROM persistence_requests k WHERE k.id=${r}.id),'managed_sync_checkpoint')='managed_sync_checkpoint'
       AND COALESCE(${c}.intent->>'kind','managed_sync_checkpoint')='managed_sync_checkpoint')
     OR (${r}.operation='put_page' AND ${c}.state='failed' AND ${c}.operation='put_page' AND COALESCE(NOT (${c}.intent ? 'kind'), false))
-    OR (${r}.operation='submit_job' AND ${c}.state='committed'
+    OR (${r}.operation IN ('submit_job','edit_page') AND ${c}.state='committed'
       AND (${c}.operation IN (${PAGE_CONTENT_WRITES}) OR (${c}.operation='submit_job' AND ${c}.worktree_id IS NOT NULL
         AND (${r}.slug<>'__managed_sync_checkpoint__' OR ${c}.intent->>'kind' IN (${SYNC_PAGE_WRITE_KINDS}))))
-      AND ${syncPageKindOf(r, rKind)} IN (${SYNC_PAGE_WRITE_KINDS}))
+      AND (${r}.operation='edit_page' OR ${syncPageKindOf(r, rKind)} IN (${SYNC_PAGE_WRITE_KINDS})))
     OR ${connectorRetrySql(r, c, rKind)}))`;
 }
 
