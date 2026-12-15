@@ -12,13 +12,16 @@ important: security
 - Historical get_page reads (as_of, known_as_of) no longer mark a room as able to read a page whose body quotes a page the room's members cannot read, including a large, segmented or body: none recorded-time read.
 - A large page whose citation follows a fenced code block with a blank line now refuses a remote partial read, like any other hidden citation. Pages stored before this change have no citation record, so their check scans the whole stored body instead.
 - A remote CJK keyword search that times out still returns a degraded `keyword_candidates_incomplete` result instead of failing; its match count reads as unavailable, so it cannot count hidden pages.
-- Remote keyword searches through a second-process brain owner keep working: the owner applies the caller's hidden-citation filter itself.
+- Remote keyword searches through a second-process brain owner keep working, because the owner applies the caller's hidden-citation filter itself.
 - A large page cut into segments in the middle of a paragraph, where a code mark opens before the cut and closes after it, now hides a citation after the cut from remote readers. Their partial reads are refused and the page's tail digest is withheld.
 - A remote edit_page on a large, segmented page is refused with `segmented_page_owner_only` before it matches, shows a diff or writes, unless the writer is the brain owner. The answer is the same whether old_text names hidden text or text that does not exist.
 - A local read run as another member (`--as`) now reads through the same checks as a remote read: one shared check decides it for every surface. It hides citations that member cannot read in search, query, recall, search_exact, assemble_evidence, get_versions recorded-time diffs and keyword counts, withholds the body:'none' tail digest over hidden text, and is refused on segmented pages.
 - Query's low-confidence re-run (CRAG) and recall's hybrid page arm grade a word only a hidden citation holds the same as a word that does not exist.
 - A keyword search page for a remote or `--as` reader keeps a readable match on page one when the top raw match matched only through hidden text, and a page named by its slug handle keeps its handle score after its text is redacted.
 - A remote or `--as` keyword page reads matches only until the page is settled, and its count stops past 10,000, instead of reading every match.
+- A remote put_page, a put_pages entry or a large upload commit that replaces a page stored in segments is refused with `segmented_page_owner_only` unless the writer is the brain owner. Before, the shrink check answered first and named the stored page's size.
+- A keyword search or query for a remote or `--as` reader ranks each page by its best readable chunk. Before, a word repeated in a hidden citation could pick which chunk of the page was scored, and so move the page's rank.
+- search, query, recall and assemble_evidence cut each page to the reader's view before the delivery budget is spent, so the delivered text, `tokens_delivered` and `budget_used` are the same whatever a hidden citation holds, and a long hidden citation no longer pushes readable text out of the answer.
 - A remote edit_page section edit no longer finds, matches or lists a heading that sits inside a citation block the writer cannot read; before, the error told the writer whether such a heading existed.
 
 ### What to watch for after you upgrade
