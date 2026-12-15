@@ -30,6 +30,7 @@ import { extractorOwnedAtomSql, hasCuratedAtomMarkers, isExtractorOwnedAtom, isU
 import { planManagedGeneration } from '../src/core/generations/managed.ts';
 import { markdownItem } from '../src/core/generations/adapters/page.ts';
 import { publishGeneration } from '../src/core/generations/publish.ts';
+import { readAtomPageIdentity, reuseUnchangedAtoms, writeAtomPageState } from '../src/core/cycle/extract-atoms-page-state.ts';
 import { publishMutation } from '../src/core/persistence/coordinator.ts';
 import { submissionAuthority } from '../src/core/persistence/authority.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
@@ -1046,6 +1047,132 @@ for (const backend of testBackends()) {
       });
       expect(managedPlan.kind).toBe('held');
       expect(sourcePage.slug).toBe(sourceSlug);
+    }), 120_000);
+
+    test('publishGeneration retries an identical metadata-preserving request with expectedGeneration N as unchanged', () => withBrain(backend, async (engine) => {
+      const sourceSlug = 'notes/2026-06-23-retry-replay';
+      const title = 'Idempotent Retry Atom';
+      const slug = deterministicSlug(title, '2026-06-23', sourceSlug);
+      await seedPrivateSourcePage(engine, sourceSlug);
+      await importFromContent(engine, slug, atomMarkdown({
+        title,
+        sourceSlug,
+        body: 'Initial restricted body.',
+        visibility: 'private',
+        access: 'private',
+        readableBy: [OWNER],
+        speaker: OWNER,
+        sourceAnchor: 'L1-L4',
+        sourceSha256: SAMPLE_SHA,
+        extractedBy: 'extract_atoms-v0.41.2.1',
+        dreamGenerated: true,
+      }), { noEmbed: true, sourceId: SRC });
+
+      const key = { kind: ATOM_KIND, sourceId: SRC, ownerKey: atomOwnerKey({ kind: 'page', slug: sourceSlug }) };
+      const gen1 = await publishGeneration(engine, atomGenerationAdapter, {
+        key,
+        items: [markdownItem(slug, atomMarkdown({
+          title,
+          sourceSlug,
+          body: 'Generation 1 body.',
+          visibility: 'world',
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+        }))],
+        context: { postCommit: [] },
+      });
+      expect(gen1.state).toBe('published');
+      const liveGen1 = (gen1 as Extract<typeof gen1, { state: 'published' }>).generation;
+
+      // Publish generation 2 with expectedGeneration = liveGen1 and an unpreserved proposal
+      const gen2Request = {
+        key,
+        expectedGeneration: liveGen1,
+        items: [markdownItem(slug, atomMarkdown({
+          title,
+          sourceSlug,
+          body: 'Generation 2 updated body.',
+          visibility: 'world',
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+        }))],
+        context: { postCommit: [] },
+      };
+      const gen2 = await publishGeneration(engine, atomGenerationAdapter, gen2Request);
+      expect(gen2.state).toBe('published');
+      const liveGen2 = (gen2 as Extract<typeof gen2, { state: 'published' }>).generation;
+      expect(liveGen2).toBe(liveGen1 + 1);
+
+      // Identical retry retaining expectedGeneration = liveGen1 must replay as unchanged (not generation_fenced)
+      const retry = await publishGeneration(engine, atomGenerationAdapter, gen2Request);
+      expect(retry.state).toBe('unchanged');
+      expect((retry as Extract<typeof retry, { state: 'unchanged' }>).generation).toBe(liveGen2);
+
+      // A different proposal retaining stale expectedGeneration = liveGen1 must still throw generation_fenced
+      await expect(publishGeneration(engine, atomGenerationAdapter, {
+        key,
+        expectedGeneration: liveGen1,
+        items: [markdownItem(slug, atomMarkdown({
+          title,
+          sourceSlug,
+          body: 'Different stale body.',
+          visibility: 'world',
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+        }))],
+        context: { postCommit: [] },
+      })).rejects.toThrow(/stale_generation|live generation/i);
+    }), 120_000);
+
+    test('reuseUnchangedAtoms updates source_hash only on extractor-owned atoms and never mutates curated non-extractor atoms', () => withBrain(backend, async (engine) => {
+      const sourceSlug = 'notes/2026-06-24-reuse-guard';
+      const sourcePageV1 = await seedPrivateSourcePage(engine, sourceSlug, `${SOURCE_BODY}`);
+      const oldHash = sourcePageV1.content_hash!;
+      const inputSha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      const itemV1Base = { slug: sourceSlug, content: sourcePageV1.compiled_truth, contentHash: oldHash };
+      const idV1 = await readAtomPageIdentity(engine, SRC, itemV1Base);
+      expect(idV1).toBeDefined();
+
+      await writeAtomPageState(engine, SRC, { ...itemV1Base, identity: idV1 }, 'complete', inputSha);
+
+      const ownedSlug = deterministicSlug('Owned Reuse Atom', '2026-06-24', sourceSlug);
+      const curatedSlug = 'atoms/private/sample-topic/curated-reuse-guard';
+
+      await importFromContent(engine, ownedSlug, atomMarkdown({
+        title: 'Owned Reuse Atom',
+        sourceSlug,
+        body: 'Owned body.',
+        visibility: 'private',
+        extractedBy: 'extract_atoms-v0.41.2.1',
+        dreamGenerated: true,
+        extraFrontmatter: [`source_hash: ${oldHash.slice(0, 16)}`],
+      }), { noEmbed: true, sourceId: SRC });
+
+      await importFromContent(engine, curatedSlug, atomMarkdown({
+        title: 'Curated Reuse Guard',
+        sourceSlug,
+        body: 'Curated body.',
+        visibility: 'private',
+        access: 'private',
+        readableBy: [OWNER],
+        speaker: OWNER,
+        extraFrontmatter: [`source_hash: ${oldHash.slice(0, 16)}`],
+      }), { noEmbed: true, sourceId: SRC });
+
+      // Update source page so content_hash changes while extracted inputSha stays identical
+      const sourcePageV2 = await seedPrivateSourcePage(engine, sourceSlug, `${SOURCE_BODY}\n\nNote: harmless edit with same mocked input digest.`);
+      expect(sourcePageV2.content_hash).not.toBe(oldHash);
+      const itemV2Base = { slug: sourceSlug, content: sourcePageV2.compiled_truth, contentHash: sourcePageV2.content_hash! };
+      const idV2 = await readAtomPageIdentity(engine, SRC, itemV2Base);
+      expect(idV2).toBeDefined();
+
+      const reused = await reuseUnchangedAtoms(engine, SRC, { ...itemV2Base, identity: idV2 }, inputSha, { visibility: 'private', date: null });
+      expect(reused).not.toBeNull();
+
+      const ownedAfter = await engine.getPage(ownedSlug, { sourceId: SRC });
+      const curatedAfter = await engine.getPage(curatedSlug, { sourceId: SRC });
+      expect(ownedAfter!.frontmatter.source_hash).toBe(sourcePageV2.content_hash!.slice(0, 16));
+      expect(curatedAfter!.frontmatter.source_hash).toBe(oldHash.slice(0, 16));
     }), 120_000);
   });
 }

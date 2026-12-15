@@ -229,12 +229,12 @@ export async function exhaustedHold(db: BrainEngine, request: PublishRequest<unk
 
 /** Reads the input, the items and the valve and plans the result (plan.ts); under the key lock for a publication, unlocked for a managed preview. */
 export async function planPublication<C>(db: BrainEngine, adapter: GenerationAdapter<C>, request: PublishRequest<C>, config: GenerationsConfig,
-  live: LiveGeneration | null, extraKeys: readonly string[] = []): Promise<{ input: InputState | null; rows: Map<string, ItemRow>; plan: Plan; proposal: readonly ProposedItem[] }> {
+  live: LiveGeneration | null, extraKeys: readonly string[] = [], opts: { prepared?: boolean } = {}): Promise<{ input: InputState | null; rows: Map<string, ItemRow>; plan: Plan; proposal: readonly ProposedItem[] }> {
   const { key } = request;
   const itemKeys = [...new Set([...request.items.map(item => item.key), ...(request.approved?.retire ?? []), ...(live?.items.keys() ?? []), ...extraKeys])];
   const named = new Set([...request.items.map(item => item.key), ...(request.approved?.retire ?? [])]);
   const input = await adapter.readInput(db, key, request.context);
-  const proposal = adapter.prepareItems ? await adapter.prepareItems(db, key, request.items, request.context) : request.items;
+  const proposal = !opts.prepared && adapter.prepareItems ? await adapter.prepareItems(db, key, request.items, request.context) : request.items;
   const rows = await adapter.readItems(db, key, itemKeys, request.context);
   const unrecorded = [...rows.values()].filter(row => row.owned && row.live && !live?.items.has(row.key) && !named.has(row.key));
   const evidence = unrecorded.length ? await adapter.legacyEvidence(db, key, unrecorded) : new Set<string>();
@@ -284,22 +284,36 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
       const replay = await readLiveReplay(tx, initialOpId);
       if (replay) return replay;
       const live = await readLiveGeneration(tx, key);
-      if (request.expectedGeneration !== undefined && (live?.generation ?? 0) !== request.expectedGeneration) {
-        throw generationFenced('stale_generation', key, `the live generation is ${live?.generation ?? 0}, the producer planned against ${request.expectedGeneration}`);
+      const staleExpected = request.expectedGeneration !== undefined && (live?.generation ?? 0) !== request.expectedGeneration;
+      let preparedProposal: readonly ProposedItem[] = request.items;
+      if (adapter.prepareItems) {
+        try {
+          preparedProposal = await adapter.prepareItems(tx, key, request.items, request.context);
+        } catch (err) {
+          if (staleExpected) {
+            throw generationFenced('stale_generation', key, `the live generation is ${live?.generation ?? 0}, the producer planned against ${request.expectedGeneration}`);
+          }
+          throw err;
+        }
       }
-      const { input, rows, plan, proposal } = await planPublication(tx, adapter, request, config, live);
-      const effectiveRequest = proposal === request.items ? request : { ...request, items: proposal };
-      const effectiveSetHash = proposal === request.items ? initialSetHash : requestSetHash(effectiveRequest);
-      const effectiveOpId = proposal === request.items ? initialOpId : publishOperationId(effectiveRequest as PublishRequest<unknown>, effectiveSetHash);
+      const effectiveRequest = preparedProposal === request.items ? request : { ...request, items: preparedProposal };
+      const effectiveSetHash = preparedProposal === request.items ? initialSetHash : requestSetHash(effectiveRequest);
+      const effectiveOpId = preparedProposal === request.items ? initialOpId : publishOperationId(effectiveRequest as PublishRequest<unknown>, effectiveSetHash);
       activeRequest = effectiveRequest as PublishRequest<unknown>;
       activeSetHash = effectiveSetHash;
       activeOpId = effectiveOpId;
       if (effectiveOpId !== initialOpId) {
         const preparedReplay = await readLiveReplay(tx, effectiveOpId);
         if (preparedReplay) return preparedReplay;
+      }
+      if (staleExpected) {
+        throw generationFenced('stale_generation', key, `the live generation is ${live?.generation ?? 0}, the producer planned against ${request.expectedGeneration}`);
+      }
+      if (effectiveOpId !== initialOpId) {
         const preparedStopped = await exhaustedHold(tx, activeRequest, config, effectiveSetHash);
         if (preparedStopped) return preparedStopped;
       }
+      const { input, rows, plan } = await planPublication(tx, adapter, effectiveRequest, config, live, [], { prepared: true });
       if (request.input && input?.pin !== request.input.pin) throw generationFenced('pin_moved', key, 'its input changed after the producer read it');
       if (plan.kind === 'held') return recordHeld(tx, key, config, effectiveRequest, effectiveSetHash, plan.reason, plan.context);
       if (plan.kind === 'unchanged') {
