@@ -69,6 +69,7 @@ import { createGlobalLlmHaltTracker, haltedClassOf, providerContentBlockReason, 
 import { derivedWriteThrough, reportDerivedWriteThrough } from './derived-write-through.ts';
 import { emptySessionSourceRouting, keepSessionSourceTranscripts, withSessionSourceRouting } from './synthesize-source-routing.ts';
 import { serializeMarkdown } from '../markdown.ts';
+import { buildExtractedAtomFrontmatter, extractorOwnedAtomSql, isExtractorOwnedAtom } from '../persistence/atom-preservation.ts';
 import { DEFAULT_EXTRACT_MAX_INPUT_CHARS, extractAtomsInput, inputTruncatedLine, recordPartialDisposition, releasePartialDispositions, resolveExtractAtomsInputCap, stampTranscriptTombstone, type ExtractAtomsInput, type ExtractAtomsItem } from './extract-atoms-input.ts';
 import { commitExtractionPlan, readPageWatermark } from '../extraction-watermark.ts';
 import { claudeCliSelfSessionIds } from '../ai/providers/claude-cli-scratch.ts';
@@ -1251,26 +1252,10 @@ export async function runPhaseExtractAtoms(
           // as an explicit override ahead of path inference, so the page type
           // survives the round-trip. sourceId stays threaded (v0.41.2.1 D9 #1)
           // so atoms still land in the source they were discovered from.
-          const md = serializeMarkdown(
-            {
-              atom_type: atom.atom_type,
-              ...originFrontmatter, ...(contentDate ? { date: contentDate } : {}),
-              // Provisional until the whole item's atoms persist (see above).
-              source_hash: `pending:${hash16}`,
-              visibility, ...(origin ? { managed_extraction: true } : {}),
-              ...quoteFields,
-              ...(atom.lesson && { lesson: atom.lesson }),
-              ...(atom.concepts && atom.concepts.length > 0 && { concepts: atom.concepts }),
-              ...(atom.virality_score !== undefined && { virality_score: atom.virality_score }),
-              ...(atom.emotional_register && { emotional_register: atom.emotional_register }),
-              extracted_at: new Date().toISOString(),
-              extracted_by: 'extract_atoms-v0.41.2.1',
-              dream_generated: true, // #5211: the flag every anti-loop guard keys on
-            },
-            atom.body,
-            '',
-            { type: 'atom', title: atom.title, tags: [] },
-          );
+          const atomFrontmatter = await buildExtractedAtomFrontmatter(engine, sourceId, slug, {
+            atom, originFrontmatter, contentDate, hash16, visibility, managed: Boolean(origin), quoteFields,
+          });
+          const md = serializeMarkdown(atomFrontmatter, atom.body, '', { type: 'atom', title: atom.title, tags: [] });
           if (managed) managedAtoms.push({ slug, content: md, links: [] });
           else unmanagedAtoms.push({ slug, content: md });
           importedSlugs.push(slug);
@@ -1570,17 +1555,22 @@ async function resolvePageAtomSlug(
   pageAtomTitles: Map<string, Map<string, string[]>>,
 ): Promise<string> {
   const slug = atomSlug(title, sourcePageSlug, sourcePageSlug, undatedDate);
-  if (await engine.getPage(slug, { sourceId })) return slug;
+  const direct = await engine.getPage(slug, { sourceId });
+  if (direct) {
+    if (direct.type !== 'atom' || !isCompatibleAtomBinding(direct.frontmatter, sourcePageSlug)) return slug;
+    if (isExtractorOwnedAtom(slug, direct.frontmatter)) return slug;
+    return atomSlug(title, sourcePageSlug, `extracted:${sourcePageSlug}`, undatedDate);
+  }
   const legacySlug = atomSlug(title, sourcePageSlug, undefined, undatedDate);
   const legacy = await engine.getPage(legacySlug, { sourceId });
-  if (legacy && legacy.type === 'atom' && isCompatibleAtomBinding(legacy.frontmatter, sourcePageSlug)) {
+  if (legacy && legacy.type === 'atom' && isCompatibleAtomBinding(legacy.frontmatter, sourcePageSlug) && isExtractorOwnedAtom(legacySlug, legacy.frontmatter)) {
     return legacySlug;
   }
   let titles = pageAtomTitles.get(sourcePageSlug);
   if (!titles) {
     titles = new Map();
     const rows = await engine.executeRaw<{ slug: string; title: string }>(
-      `SELECT slug, title FROM pages WHERE type = 'atom' AND deleted_at IS NULL AND source_id = $1 AND frontmatter->>'source_slug' = $2`,
+      `SELECT slug, title FROM pages WHERE type = 'atom' AND deleted_at IS NULL AND source_id = $1 AND frontmatter->>'source_slug' = $2 AND ${extractorOwnedAtomSql('pages')}`,
       [sourceId, sourcePageSlug]);
     for (const row of rows) titles.set(row.title.toLowerCase(), [...(titles.get(row.title.toLowerCase()) ?? []), row.slug]);
     pageAtomTitles.set(sourcePageSlug, titles);
@@ -1626,7 +1616,10 @@ async function assertAtomImportBinding(
   // to a different source — claiming it is the legacy-adoption upsert path
   // (resolvePageAtomSlug), not a clobber. Anything that is not an atom (a
   // note squatting on the slug) or is bound elsewhere is refused.
-  if (existing.type === 'atom' && isCompatibleAtomBinding(existing.frontmatter, expectedSourceSlug)) return;
+  if (existing.type === 'atom' && isCompatibleAtomBinding(existing.frontmatter, expectedSourceSlug)) {
+    if (isExtractorOwnedAtom(slug, existing.frontmatter)) return;
+    throw new Error(`atom identity conflict for ${slug}: existing atom is not owned by atom extraction; refusing to overwrite it`);
+  }
   throw new Error(
     `atom identity conflict for ${slug}: existing page is bound to a different source; ` +
     'refusing to overwrite it',

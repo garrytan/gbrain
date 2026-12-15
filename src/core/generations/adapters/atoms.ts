@@ -17,6 +17,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import type { BrainEngine, LinkBatchInput } from '../../engine.ts';
 import { sha256 } from '../../persistence/digest.ts';
 import { ATOM_RETIRED_BY_EXTRACT, retireDerivedPagesInTransaction } from '../../persistence/derived-retirement-hold.ts';
+import { isExtractorOwnedAtom, isPreservableExistingAtom, preserveAtomMarkdownMetadata } from '../../persistence/atom-preservation.ts';
 import { deriveTrust, lowerDerivedPageIn } from '../../trust/taint.ts';
 import { derivedGateInput } from '../../trust/derived-gate.ts';
 import type { GenerationAdapter, GenerationKey, InputState } from '../contract.ts';
@@ -100,7 +101,14 @@ export const atomGenerationAdapter: GenerationAdapter<AtomGenerationContext> = {
     const origin = originOf(key);
     const taint = await deriveTrust(tx, origin.field === 'source_slug' ? [{ table: 'pages', sourceId: key.sourceId, slug: origin.value! }] : [], { channel: 'derive:atoms' });
     for (const item of items) {
-      await importPageItem(tx, key.sourceId, item.key, item.content, { writeGate: derivedGateInput(taint.trust),
+      const existing = await tx.readPageSnapshot(item.key, { sourceId: key.sourceId, includeDeleted: true });
+      if (existing && !existing.page.deleted_at && (existing.page.type !== 'atom' || !isExtractorOwnedAtom(item.key, existing.page.frontmatter))) {
+        throw new Error(`atom identity conflict for ${item.key}: existing atom is not owned by atom extraction; refusing to overwrite it`);
+      }
+      const content = isPreservableExistingAtom(existing)
+        ? preserveAtomMarkdownMetadata(item.content, existing!.page.frontmatter)
+        : item.content;
+      await importPageItem(tx, key.sourceId, item.key, content, { writeGate: derivedGateInput(taint.trust),
         ...(context?.embed ? { noEmbed: false, onPostCommitEmbedding: complete => { context.postCommit?.push(complete); } } : {}) });
       await lowerDerivedPageIn(tx, taint, key.sourceId, item.key);
     }
