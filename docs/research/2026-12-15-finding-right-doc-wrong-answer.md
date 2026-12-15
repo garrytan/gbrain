@@ -48,11 +48,11 @@ From [2026-11-19-cat40-hard-newest.md](https://github.com/garrytan/gbrain-evals/
 
 From [2026-11-24-cat40-h4-fix-confirmation.md](https://github.com/garrytan/gbrain-evals/blob/main/docs/benchmarks/2026-11-24-cat40-h4-fix-confirmation.md) (measured 2026-11-26, 120 H4 tasks on U1–U6, 160 other-family tasks on U1–U2):
 
-| Endpoint | Section on | Defaults (off) | Delta (pp) | Interval | Spend / correct (on vs off) |
+| Endpoint | Section on | Defaults (off) | Delta (pp) | Interval | Suite-wide spend / correct (on vs off) |
 |---|---:|---:|---:|---|---|
 | **H4 primary (Opus 5.5, 120 tasks)** | **95.42%** | 85.83% | **+9.58** | `[+5.0, +14.58]` (z=1.98) | `$0.81` vs `$0.89` (files `$2.19`) |
 | **H4 secondary (GPT-6.2 Sol, 120 tasks)** | **93.75%** | 83.75% | **+10.00** | `[+4.58, +15.83]` (95%) | `$0.38` vs `$0.40` (files `$0.38`) |
-| H4 pooled (Opus + Sol) | — | — | +9.79 | `[+6.25, +13.54]` (95%) | Cost/cell unchanged (`$0.72`/`$0.34`) |
+| H4 pooled (Opus + Sol) | — | — | +9.79 | `[+6.25, +13.54]` (95%) | Cost/cell: Opus `$0.72` vs `$0.73`, Sol `$0.34` both |
 | H4 descriptive (`particle-1`, 120 tasks) | 42.50% | 30.83% | +11.67 | `[+0.83, +22.50]` (95%) | `$0.44` vs `$0.46` |
 | **No-harm check (H1/H2/H3/H5, 160 tasks)** | — | — | **+0.31** | `[-2.5, +3.44]` (95%) | Preserves H5 (Opus 100%, Sol 97.5%) |
 
