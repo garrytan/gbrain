@@ -217,6 +217,11 @@ as an MCP connector *inside* ChatGPT/Claude/Perplexity so those assistants can
 search your brain. `gbrain connectors` goes the other way: it pulls your
 conversation history *from* those accounts *into* the brain.)
 
-Third-party skillpacks can ship custom ingestion sources (Granola, Linear,
-voice, OCR) against the versioned `IngestionSource` contract at
-`gbrain/ingestion`. See [`docs/skillpack-anatomy.md`](../skillpack-anatomy.md).
+The versioned `IngestionSource` contract at `gbrain/ingestion` (and
+`gbrain/ingestion/test-harness`) defines a pluggable source interface, but stock
+GBrain does **not** wire a production runner (`gbrain ingest` CLI/daemon,
+autopilot skillpack-source loader, or `ingestion_health` doctor check) yet —
+the loader and daemon are library/test-only primitives today. For custom feeds
+in production, run an external scheduler (cron/launchd) that writes via
+`gbrain import`, `gbrain capture`, `gbrain sync`, or MCP `put_page`. See
+[`docs/skillpack-anatomy.md`](../skillpack-anatomy.md).

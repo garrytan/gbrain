@@ -666,6 +666,8 @@ interface BatchRow {
    * a haystack it never saw.
    */
   answer?: string;
+  /** Date the question was asked, when emitted by the upstream eval (#7501). */
+  question_date?: string;
 }
 
 /**
@@ -680,6 +682,18 @@ interface UpstreamErrorRow {
   question: string;
   question_type?: string;
   error: string;
+}
+
+/** Build the per-question judge task string, forwarding `question_date` before the gold answer when present (#7501). */
+export function buildBatchJudgeTask(row: Pick<BatchRow, 'question' | 'answer' | 'question_date'>): string {
+  const parts = [row.question];
+  if (row.question_date) {
+    parts.push(`Question date (evaluate relative dates such as "last year", "last month", "this year", or "now" against this date): ${row.question_date}`);
+  }
+  if (row.answer) {
+    parts.push(`Expected answer (gold label from the benchmark dataset): ${row.answer}`);
+  }
+  return parts.join('\n\n');
 }
 
 interface BatchReadResult {
@@ -846,6 +860,7 @@ function readBatchRows(path: string): BatchReadResult {
       question: obj.question,
       hypothesis: obj.hypothesis,
       ...(typeof obj.answer === 'string' && obj.answer.length > 0 ? { answer: obj.answer } : {}),
+      ...(typeof obj.question_date === 'string' && obj.question_date.trim().length > 0 ? { question_date: obj.question_date.trim() } : {}),
     });
   }
   if (summarySkipped > 0) {
@@ -1031,10 +1046,9 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
         process.stderr.write(`[eval cross-modal batch] ${idx + 1}/${rows.length} ${row.question_id} starting...\n`);
         return await runEvalFn({
           // With a gold answer the judges can actually verify correctness;
-          // without one they see only {question, hypothesis} and cannot.
-          task: row.answer
-            ? `${row.question}\n\nExpected answer (gold label from the benchmark dataset): ${row.answer}`
-            : row.question,
+          // when question_date is present (#7501), show it before the gold answer
+          // so relative dates ("last month", "this year") are evaluated against it.
+          task: buildBatchJudgeTask(row),
           output: row.hypothesis,
           slug: row.question_id,
           dimensions,
