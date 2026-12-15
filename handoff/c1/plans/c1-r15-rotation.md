@@ -69,3 +69,9 @@ Worktrees /var/tmp/c1/hwt, wt-trial, wt-gates, wt-p8, /code/c1-scratch (a3ff2539
   - persistence-consumer-idle (JOURNAL): first full tick 9 statements, expected 10.
   - scripts/sql-move-check x7: wanted-links (2), takes (2), timeline (2) copies not byte-equal to origin, + the one-character-change case.
   - test-reads-source-smell: journal-owned test/engine-parity/c1-take-match.test.ts:74 and c1-brain-maturity.test.ts:47,51 need test-reads-source-ok tags.
+
+## EMBER-c1-151 rulings (real part 8 merge items)
+- facts-recall.ts (the S2 defect above) is a scratch-merge artifact, not a part 8 finding. Real-merge item: the base sort order is master's, COLLATE "C" on the SELECT DISTINCT columns and in ORDER BY (from https://github.com/garrytan/gbrain/pull/11797, 35247fd397; part 8 3014436d18 :152, master fd183a15de :54). Keep carry's includeEnded. This overrides carry 5289aead78's collation for that query ("database's sort order again, as before").
+- MCP get mask: effective_date, ingested_at, knowledge_revision, text_projection_revision differ between PGLite A and B on every get call (leg-get and 3 get_page calls), except CLI get_page ingested_at, which is null on A, B and Rust. No field is equal on A and B and different on Rust, so no named byte difference.
+- Master moved after fd183a15de: 3a346bd513 (v0.60.851.0 release, https://github.com/garrytan/gbrain/pull/11862), then 39e0f8d379 (long-prompt pricing tiers, https://github.com/garrytan/gbrain/pull/11588). Not merged into carry or the handoff.
+- Ask b table (read-only): the serving code for all 4 stops is on rust-engine/main 31dafce26a (and the dead-end part9-9.1-9.4 2116e58b24), first added 2026-11-18..23 in 4e4f533ed7, 86f7e1905c, 6998ccdaf2, 03999ee7b4, d4e27c5fb8; it is on no branch of the master line (master, part 8, part 9 85e94d0649, carry, journal). The rust/ side of each stop is already on carry, part 8, part 9 and journal: each fix is TS only.
