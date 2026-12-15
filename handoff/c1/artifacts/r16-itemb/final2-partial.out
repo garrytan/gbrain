@@ -1,0 +1,24 @@
+HEAD f38422d3b5580a106ebda1e7dad8463cc41739e2
+TREE 374e24613a9f87ff42c570512089e24c41a10dcb
+regen rc=0
+digests rc=0
+coverage-write rc=0
+dirty after regen+coverage: []
+module-size rc=0
+function-size rc=0
+silent rc=0
+sql-dynamic rc=0
+sql-ratchet rc=0
+sql-brands rc=0
+page-body rc=0
+postgres-lanes rc=0
+unit rc=0
+typecheck rc=0
+arm rust rc=0
+[rust arm] test/engine-parity/c1-carry-embedding-budget.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences  4 pass  0 fail [rust arm] test/engine-parity/c1-carry-embedding-held.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences  4 pass  0 fail [rust arm] test/engine-parity/c1-carry-size-states.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences  5 pass  0 fail [rust arm] test/engine-parity/c1-carry-incremental-sync.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences  3 pass  0 fail [rust arm] test/engine-parity/c1-carry-chunk-windows-private.test.ts: 1 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences  3 pass  0 fail [rust arm] test/engine-parity/search-private-fence.test.ts: 4 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences  5 pass  0 fail [rust arm] test/engine-parity/c1-carry-caller-page-reads.test.ts: 1 equal to PGLite, 3 stopped on a typed refusal, 0 expected divergences  5 pass  0 fail [rust arm] test/engine-parity/c1-carry-fence-row-trust.test.ts: 8 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences  9 pass  0 fail [rust arm] test/engine-parity/c1-carry-entity-card-rows.test.ts: 2 equal to PGLite, 4 stopped on a typed refusal, 0 expected divergences  7 pass  0 fail [rust arm] test/engine-parity/c1-carry-entity-card-reads.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences  9 pass  0 fail [rust arm] test/engine-parity/c1-carry-name-variants.test.ts: 3 equal to PGLite, 3 stopped on a typed refusal, 0 expected divergences  7 pass  0 fail [rust arm] test/engine-parity/c1-carry-mention-coverage.test.ts: 4 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences  5 pass  0 fail [rust arm] test/engine-parity/c1-carry-entity-saved-facts.test.ts: 2 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences  4 pass  0 fail [rust arm] test/engine-parity/c1-carry-retrieval-state.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences  4 pass  0 fail [rust arm] test/engine-parity/c1-carry-activation-trust.test.ts: 3 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences  5 pass  0 fail 
+arm pglite rc=0
+ 4 pass  0 fail  4 pass  0 fail  5 pass  0 fail  3 pass  0 fail  3 pass  0 fail  5 pass  0 fail  5 pass  0 fail  9 pass  0 fail  7 pass  0 fail  9 pass  0 fail  7 pass  0 fail  5 pass  0 fail  4 pass  0 fail  4 pass  0 fail  5 pass  0 fail 
+arm pg17 rc=0
+ 4 pass  0 fail  4 pass  0 fail  5 pass  0 fail  3 pass  0 fail  3 pass  0 fail  5 pass  0 fail  5 pass  0 fail  9 pass  0 fail  7 pass  0 fail  9 pass  0 fail  7 pass  0 fail  5 pass  0 fail  4 pass  0 fail  4 pass  0 fail  5 pass  0 fail 
+arm pg16 rc=0
+ 4 pass  0 fail  4 pass  0 fail  5 pass  0 fail  3 pass  0 fail  3 pass  0 fail  5 pass  0 fail  5 pass  0 fail  9 pass  0 fail  7 pass  0 fail  9 pass  0 fail  7 pass  0 fail  5 pass  0 fail  4 pass  0 fail  4 pass  0 fail  5 pass  0 fail 
