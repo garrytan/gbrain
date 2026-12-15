@@ -10,7 +10,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from 'node:f
 import { basename, dirname, isAbsolute, join, posix } from 'node:path';
 import { relativeEscapesRoot } from '../path-confine.ts';
 import { applyRedaction, planRedaction } from '../secret-scan.ts';
-import { assertValidSourceId as validateSourceId } from '../source-id.ts';
+import { assertValidSourceId as validateSourceId, isValidSourceId } from '../source-id.ts';
 import { StorageNotPrivateError } from '../storage.ts';
 import {
   EXPERIENCE_META_VERSION,
@@ -217,12 +217,13 @@ export function summarizeShardForMeta(
       hasTruncatedOrIncomplete = true;
     }
     if (ev.gap_reason === 'redaction_quarantined') refusedCount++;
-    if (ev.citation_stub) {
+    if (ev.citation_stub && isValidSourceId(ev.citation_stub.source_id)) {
       const k = ev.citation_stub.source_id + '\0' + ev.citation_stub.slug + '\0' + (ev.citation_stub.content_hash ?? '');
       citationMap.set(k, { slug: ev.citation_stub.slug, source_id: ev.citation_stub.source_id, content_hash: ev.citation_stub.content_hash });
     }
     if (ev.citation_stubs) {
       for (const st of ev.citation_stubs) {
+        if (!isValidSourceId(st.source_id)) continue;
         const k = st.source_id + '\0' + st.slug + '\0' + (st.content_hash ?? '');
         citationMap.set(k, { slug: st.slug, source_id: st.source_id, content_hash: st.content_hash });
       }
@@ -497,9 +498,10 @@ function applyTombstonesToMetaEntry(entry: ExperienceMetaEntryV1, tombstones: re
     if (match.session_id_hash && entry.session_id_hash !== match.session_id_hash && !entry.session_id_hash.startsWith(match.session_id_hash)) continue;
     if (match.before_ts && !(compareIsoTimestamps(entry.first_ts, match.before_ts) < 0)) continue;
     if (match.event_ids && match.event_ids.length > 0) {
-      const hitsTruncated = entry.event_ids_truncated === true && entry.event_ids.some((id) => match.event_ids!.includes(id));
-      const hitsAll = entry.event_ids.length > 0 && entry.event_ids.every((id) => match.event_ids!.includes(id));
-      if (!hitsTruncated && !hitsAll) continue;
+      // Conservatively suppress metadata whenever a pending event_ids tombstone overlaps this entry
+      // (or when event_ids were truncated past the 256 cap) so purged event metadata cannot leak via find.
+      const hitsAny = entry.event_ids.some((id) => match.event_ids!.includes(id));
+      if (!hitsAny && entry.event_ids_truncated !== true) continue;
     }
     if (match.session_id_hash || match.before_ts || (match.event_ids && match.event_ids.length > 0)) {
       return null;
@@ -599,6 +601,16 @@ export async function inspectExperienceVault(
   vaultRoot: string,
   query: InspectExperienceQuery = {},
 ): Promise<UntrustedExperienceEnvelope<InspectExperiencePayload>> {
+  if (query.sourceId !== undefined) validateSourceId(query.sourceId);
+  try {
+    lstatSync(vaultRoot);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return wrapUntrustedExperienceResult({ total: 0, shards_read: 0, events: [] });
+    }
+    throw err;
+  }
+  openExperienceVaultStorage(vaultRoot);
   if (hasPendingExperiencePurges(vaultRoot)) {
     await drainPendingExperiencePurges(vaultRoot);
   }

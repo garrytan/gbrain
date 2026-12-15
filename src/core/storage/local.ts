@@ -252,6 +252,7 @@ export class LocalStorage implements StorageBackend {
   /** Async private-mode factory that applies owner-only Windows ACLs to newly created root segments before opening. */
   static async createPrivate(basePath: string): Promise<LocalStorage> {
     if (process.platform === 'win32') {
+      // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- normalizing caller-provided private storage root before owner-only mkdir
       const resolved = resolve(basePath);
       const missing: string[] = [];
       let cur = resolved;

@@ -10,7 +10,7 @@ import { configDir } from '../config.ts';
 import { findExperienceMeta, inspectExperienceVault } from '../experience/meta-index.ts';
 import { EXPERIENCE_HARNESSES, type ExperienceHarness } from '../experience/schema.ts';
 import { experienceVaultRoot } from '../experience/vault.ts';
-import { ALL_SOURCES, assertValidSourceId as validateSourceId } from '../source-id.ts';
+import { ALL_SOURCES, assertValidSourceId as validateSourceId, isValidSourceId } from '../source-id.ts';
 import { currentCallerAccess } from '../search/private-visibility.ts';
 import { assertSourceInCallerScope, sourceScopeOpts } from './context.ts';
 import { opError, type Operation, type OperationContext } from './contract.ts';
@@ -35,6 +35,17 @@ export function hasGuestRequestChannel(guestChannels: OperationContext['guestCha
   return Object.hasOwn(meta, 'guest');
 }
 
+const roomDeclaredContexts = new WeakSet<OperationContext>();
+
+export function markRoomDeclaredContext<T extends OperationContext>(ctx: T): T {
+  roomDeclaredContexts.add(ctx);
+  return ctx;
+}
+
+export function isRoomDeclaredContext(ctx: OperationContext): boolean {
+  return roomDeclaredContexts.has(ctx);
+}
+
 export async function assertExperienceLocalAccess(ctx: OperationContext, opName: string): Promise<void> {
   if (ctx.viaSubagent === true) {
     throw opError(
@@ -57,6 +68,14 @@ export async function assertExperienceLocalAccess(ctx: OperationContext, opName:
       'experience_local_only',
       opName + ' is local owner-only and refuses guest-attributed callers.',
       'Call gbrain experience ' + (opName === 'experience_find' ? 'find' : 'inspect') + ' --json on the brain host.',
+      { reason: 'remote_caller' },
+    );
+  }
+  if (isRoomDeclaredContext(ctx)) {
+    throw opError(
+      'experience_local_only',
+      opName + ' is local owner-only and refuses requests targeting a declared shared room.',
+      'Call gbrain experience ' + (opName === 'experience_find' ? 'find' : 'inspect') + ' --json outside shared rooms on the brain host.',
       { reason: 'remote_caller' },
     );
   }
@@ -92,7 +111,19 @@ export async function canAccessLocalExperience(ctx: OperationContext): Promise<b
 export function resolveExperienceScope(ctx: OperationContext, requestedSource?: string): { sourceId?: string; allowedSources?: string[] } {
   if (requestedSource !== undefined) {
     validateSourceId(requestedSource);
-    assertSourceInCallerScope(ctx, requestedSource);
+  }
+  const federated = Array.isArray(ctx.localFederatedSourceIds) && ctx.localFederatedSourceIds.length > 0
+    ? [...new Set([
+        ...(typeof ctx.sourceId === 'string' && ctx.sourceId !== ALL_SOURCES && isValidSourceId(ctx.sourceId) ? [ctx.sourceId] : []),
+        ...ctx.localFederatedSourceIds.filter((s) => isValidSourceId(s)),
+      ])]
+    : null;
+  if (requestedSource !== undefined) {
+    const allowedByFederated = federated !== null && !ctx.auth?.allowedSources && federated.includes(requestedSource);
+    const allowedByAllSources = ctx.sourceId === ALL_SOURCES && !ctx.auth?.allowedSources && (ctx.remote === false || ctx.transport === 'stdio');
+    if (!allowedByFederated && !allowedByAllSources) {
+      assertSourceInCallerScope(ctx, requestedSource);
+    }
   }
   if (ctx.auth?.allowedSources !== undefined) {
     return {
@@ -100,23 +131,36 @@ export function resolveExperienceScope(ctx: OperationContext, requestedSource?: 
       allowedSources: [...ctx.auth.allowedSources],
     };
   }
-  const scope = sourceScopeOpts(ctx);
-  if (scope.sourceIds && scope.sourceIds.length > 0) {
+  if (federated && federated.length > 0) {
     return {
       ...(requestedSource ? { sourceId: requestedSource } : {}),
-      allowedSources: [...scope.sourceIds],
+      allowedSources: federated,
     };
   }
-  if (scope.sourceId) {
+  if (ctx.sourceId === ALL_SOURCES) {
+    if (ctx.remote === false || ctx.transport === 'stdio') {
+      return requestedSource ? { sourceId: requestedSource, allowedSources: [requestedSource] } : {};
+    }
+    return { allowedSources: [] };
+  }
+  const scope = sourceScopeOpts(ctx);
+  if (scope.sourceIds && scope.sourceIds.length > 0) {
+    const validIds = scope.sourceIds.filter((s) => s !== ALL_SOURCES && isValidSourceId(s));
+    return {
+      ...(requestedSource ? { sourceId: requestedSource } : {}),
+      allowedSources: validIds,
+    };
+  }
+  if (scope.sourceId && scope.sourceId !== ALL_SOURCES) {
     return {
       sourceId: requestedSource ?? scope.sourceId,
       allowedSources: [scope.sourceId],
     };
   }
-  if (ctx.remote === false || ctx.sourceId === ALL_SOURCES) {
+  if (ctx.remote === false) {
     return requestedSource ? { sourceId: requestedSource, allowedSources: [requestedSource] } : {};
   }
-  if (typeof ctx.sourceId === 'string' && ctx.sourceId.trim()) {
+  if (typeof ctx.sourceId === 'string' && ctx.sourceId.trim() && ctx.sourceId !== ALL_SOURCES) {
     return {
       sourceId: requestedSource ?? ctx.sourceId,
       allowedSources: [ctx.sourceId],

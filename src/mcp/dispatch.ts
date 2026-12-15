@@ -73,6 +73,7 @@ import { currentVerifiedLocalWriter, readLocalWriter, verifyLocalWriter, withReq
 import { frameOverCap, resultTooLargeError } from '../core/egress-budget.ts';
 import { egressAccessMeta, hotMemoryOnIn, includeFullMeta, includeMetaIn, leanResponseMeta, resolveDispatchMetaMode, stripResponseMetaParams } from '../core/lean-meta.ts';
 import { withRemoteCaller } from '../core/remote-caller.ts';
+import { markRoomDeclaredContext } from '../core/ops/experience.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
 import { countOperation } from '../core/telemetry/client.ts';
 import { budgetMcpRecallResult } from './recall-inline-budget.ts';
@@ -962,7 +963,7 @@ export function buildOperationContext(
       ? opts.sessionId.slice(0, SESSION_ID_MAX_CHARS)
       : undefined) ?? metaSessionIdFrom(params);
   let render: RenderContext | undefined;
-  return {
+  const ctx: OperationContext = {
     engine,
     config: opts.config ?? loadConfig() ?? { engine: 'postgres' },
     logger: opts.logger || stderrLogger,
@@ -997,6 +998,8 @@ export function buildOperationContext(
     toolAccess: { connection: () => toolConnection(opts), ...(opts.isListed ? { isListed: opts.isListed } : {}), ...(opts.servedToClient ? { servedToClient: opts.servedToClient } : {}) },
     auth: opts.auth,
   };
+  if (opts.roomDeclaration && opts.remote !== false) markRoomDeclaredContext(ctx);
+  return ctx;
 }
 
 const WORLD_ONLY_PACK_OPS = new Set(['context_pack', 'delta']);

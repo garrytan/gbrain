@@ -4,9 +4,16 @@
  * disk I/O unless `experience.capture.enabled === true`, fails closed when no
  * source scope can be established, and fails open so hooks never block or fail a user turn.
  */
+import { basename } from 'node:path';
 import { isClaudeCliSelfTranscriptPath } from '../core/ai/providers/claude-cli-scratch.ts';
 import { loadConfig, type GBrainConfig } from '../core/config.ts';
 import { captureSpecFor } from '../core/transcripts/capture-spec.ts';
+
+function deriveHookRepo(cwd: string | undefined): string | undefined {
+  if (!cwd?.trim()) return undefined;
+  const name = basename(cwd.trim().replace(/[\\/]+$/, ''));
+  return name && name !== '.' && name !== '..' ? name : undefined;
+}
 
 /** Opt-in observable experience hook deadline (strictly off by default; fail-open always). */
 export const EXPERIENCE_HOOK_DEADLINE_MS = 1200;
@@ -32,6 +39,7 @@ export async function maybeCaptureExperienceFromHook(
   sourceId: string | undefined,
   transcriptRoot?: string,
   deadlineAt?: number,
+  cwd?: string,
 ): Promise<string | undefined> {
   if (cfg?.experience?.capture?.enabled !== true) return undefined;
   if (!transcriptPath) return undefined;
@@ -49,11 +57,13 @@ export async function maybeCaptureExperienceFromHook(
   }
   try {
     const { captureExperience } = await import('../core/experience/capture.ts');
+    const repo = deriveHookRepo(cwd);
     const res = await captureExperience({
       harness: normalizedHarness,
       inputPath: transcriptPath,
       sourceId: trimmedSource,
       requireOptIn: false,
+      ...(repo ? { repo } : {}),
       ...(transcriptRoot ? { transcriptRoot } : {}),
       ...(deadlineAt !== undefined ? { deadlineAt } : {}),
     });
@@ -91,7 +101,7 @@ export async function runStopExperienceWakeup(
     const deadlineAt = Date.now() + Math.max(200, EXPERIENCE_HOOK_DEADLINE_MS - 400);
     await withHookDeadline(
       EXPERIENCE_HOOK_DEADLINE_MS,
-      maybeCaptureExperienceFromHook(expCfg, opts.harness, expConf.path, resolvedSource, opts.transcriptRoot, deadlineAt),
+      maybeCaptureExperienceFromHook(expCfg, opts.harness, expConf.path, resolvedSource, opts.transcriptRoot, deadlineAt, ws),
     );
   } catch { // silent-read-ok: fail-open Stop hook wakeup must never disrupt the caller's session turn
     return;
@@ -117,7 +127,7 @@ export async function runSessionEndExperienceWakeup(
     const deadlineAt = Date.now() + Math.max(200, EXPERIENCE_HOOK_DEADLINE_MS - 400);
     await withHookDeadline(
       EXPERIENCE_HOOK_DEADLINE_MS,
-      maybeCaptureExperienceFromHook(cfg, harness, conf.path, source, transcriptRoot, deadlineAt),
+      maybeCaptureExperienceFromHook(cfg, harness, conf.path, source, transcriptRoot, deadlineAt, cwd),
     );
   } catch { // silent-read-ok: fail-open SessionEnd hook wakeup must never disrupt session cleanup
     return;

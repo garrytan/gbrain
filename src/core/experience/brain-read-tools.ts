@@ -5,6 +5,7 @@
  * timestamp helpers or types do not pull OPERATION_MANIFEST into the slim OpenClaw plugin.
  */
 import { OPERATION_MANIFEST } from '../operation-manifest.generated.ts';
+import { isValidSourceId } from '../source-id.ts';
 
 const BRAIN_SECRET_REVEAL_TOOL_NAMES: ReadonlySet<string> = new Set([
   'reveal_secret',
@@ -62,13 +63,23 @@ function buildBrainCliReadSubcommands(): ReadonlySet<string> {
     ...BRAIN_CLI_SECRET_SUBCOMMANDS,
     'get', 'fetch', 'find', 'links', 'backlinks', 'timeline', 'conflicts', 'contradictions',
     'trajectory', 'experts', 'anomalies', 'orphans', 'salience', 'list', 'chunks', 'versions',
-    'raw-data', 'takes', 'beliefs', 'transcripts', 'skills', 'chronicle', 'experience',
-    'synthesize', 'learned', 'at-risk', 'household', 'profile', 'calibration', 'wanted',
-    'ontology', 'quarantine', 'code', 'questions', 'ledger', 'actions',
+    'history', 'raw-data', 'takes', 'beliefs', 'transcripts', 'skills', 'skill', 'skill-asset',
+    'brain-skillpack', 'chronicle', 'experience', 'synthesize', 'learned', 'at-risk', 'household',
+    'profile', 'calibration', 'wanted', 'ontology', 'quarantine', 'code', 'questions', 'ledger',
+    'actions', 'orient', 'day', 'on-this-day', 'since', 'last-seen', 'graph', 'whoknows',
+    'core', 'loops', 'waiting', 'pages',
   ]);
   for (const opName of BRAIN_READ_TOOL_NAMES) {
     subs.add(opName);
     subs.add(opName.replaceAll('_', '-'));
+  }
+  for (const op of Object.values(OPERATION_MANIFEST)) {
+    if (!BRAIN_READ_TOOL_NAMES.has(op.name)) continue;
+    const hintName = (op as { cliHints?: { name?: string } }).cliHints?.name;
+    if (typeof hintName === 'string' && hintName.trim()) {
+      const firstWord = hintName.trim().split(/\s+/)[0]!.toLowerCase();
+      if (firstWord) subs.add(firstWord);
+    }
   }
   return subs;
 }
@@ -118,16 +129,44 @@ function isGbrainExecutableToken(tok: string): boolean {
   return base === 'gbrain' || base === 'gbrain.exe' || norm.endsWith('/src/cli.ts') || norm === 'src/cli.ts';
 }
 
+const REDIRECT_ONLY_RE = /^(?:\d*(?:>>?|<<?|<>|&>|>&\d*|<&\d*))$/;
+const REDIRECT_WITH_TARGET_RE = /^(?:\d*(?:>>?|<<?|<>|&>).+)$/;
+const RUNTIME_VALUE_FLAGS = new Set(['-c', '--config', '--cwd', '--env-file', '-r', '--preload', '--require', '--conditions', '--tsconfig-override']);
+
 function stripShellWrappers(tokens: string[]): { idx: number; nestedShellScript?: string } {
   let i = 0;
   while (i < tokens.length) {
     const t = tokens[i]!;
+    if (t === '(' || t === '{' || t === '!' || t === 'do' || t === 'then' || t === 'else') { i++; continue; }
+    if (REDIRECT_ONLY_RE.test(t)) {
+      i++;
+      if (!/[<>]&\d+$/.test(t) && i < tokens.length) i++;
+      continue;
+    }
+    if (REDIRECT_WITH_TARGET_RE.test(t)) { i++; continue; }
     const base = t.replace(/\\/g, '/').split('/').pop()?.toLowerCase() ?? t.toLowerCase();
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) { i++; continue; }
-    if (base === 'npx' || base === 'command' || base === 'nohup' || base === 'time' || base === 'exec') { i++; continue; }
+    if (base === 'eval') {
+      const rest = tokens.slice(i + 1).join(' ').trim();
+      return { idx: tokens.length, ...(rest ? { nestedShellScript: rest } : {}) };
+    }
+    if (base === 'npx' || base === 'bunx' || base === 'command' || base === 'nohup' || base === 'time' || base === 'exec') {
+      i++;
+      while (i < tokens.length && tokens[i]!.startsWith('-')) {
+        const fl = tokens[i]!;
+        i++;
+        if ((fl === '-p' || fl === '--package') && i < tokens.length) i++;
+      }
+      continue;
+    }
     if (base === 'bun' || base === 'node') {
       i++;
-      if (tokens[i] === 'run') i++;
+      while (i < tokens.length && tokens[i]!.startsWith('-')) {
+        const fl = tokens[i]!;
+        i++;
+        if (!fl.includes('=') && RUNTIME_VALUE_FLAGS.has(fl) && i < tokens.length) i++;
+      }
+      if (tokens[i] === 'run' || tokens[i] === 'x') i++;
       continue;
     }
     if (SHELL_WRAPPER_WITH_VALUE.has(base)) {
@@ -136,17 +175,28 @@ function stripShellWrappers(tokens: string[]): { idx: number; nestedShellScript?
       while (i < tokens.length && tokens[i]!.startsWith('-')) {
         const fl = tokens[i]!;
         i++;
-        if ((fl === '-u' || fl === '-n' || fl === '-I' || fl === '-L' || fl === '-P' || fl === '-d' || fl === '-s' || fl === '-k') && i < tokens.length) i++;
+        if (
+          !fl.includes('=') &&
+          (fl === '-u' || fl === '-n' || fl === '-I' || fl === '-L' || fl === '-P' || fl === '-d' || fl === '-s' || fl === '-k' || fl === '-C' || fl === '-S' || fl === '--chdir' || fl === '--unset' || fl === '--split-string') &&
+          i < tokens.length
+        ) {
+          i++;
+        }
       }
       if (base === 'timeout' && i < tokens.length && !tokens[i]!.startsWith('-')) i++;
       continue;
     }
     if (SHELL_NAMES.has(base)) {
       let j = i + 1;
-      while (j < tokens.length && tokens[j]!.startsWith('-')) {
+      while (j < tokens.length && (tokens[j]!.startsWith('-') || tokens[j]!.startsWith('+'))) {
         const fl = tokens[j]!;
+        if (fl === '--') { j++; break; }
         j++;
-        if ((fl === '-c' || fl === '-lc' || fl === '-ec' || fl === '-ce') && j < tokens.length) {
+        if (fl === '-o' || fl === '+o' || fl === '-O' || fl === '+O') {
+          if (j < tokens.length) j++;
+          continue;
+        }
+        if (/^-[A-Za-z]*c[A-Za-z]*$/.test(fl) && j < tokens.length) {
           return { idx: tokens.length, nestedShellScript: tokens[j] };
         }
       }
@@ -283,16 +333,22 @@ function splitShellSegments(cmd: string): string[] {
       continue;
     }
     if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
-    if (ch === ';' || ch === '\n' || ch === '|') {
+    if (ch === ';' || ch === '\n' || ch === '|' || ch === '(' || ch === ')' || ch === '{' || ch === '}') {
       if (cur.trim()) segments.push(cur);
       cur = '';
       if (ch === '|' && cmd[i + 1] === '|') i++;
       continue;
     }
-    if (ch === '&' && cmd[i + 1] === '&') {
+    if (ch === '&') {
+      const prev = i > 0 ? cmd[i - 1] : '';
+      const next = cmd[i + 1] ?? '';
+      if (prev === '>' || prev === '<' || next === '>') {
+        cur += ch;
+        continue;
+      }
       if (cur.trim()) segments.push(cur);
       cur = '';
-      i++;
+      if (next === '&') i++;
       continue;
     }
     cur += ch;
@@ -316,8 +372,130 @@ const SLUG_POSITIONAL_SUBCOMMANDS: ReadonlySet<string> = new Set([
   'get', 'get-page', 'get_page', 'fetch', 'entity', 'links', 'get-links', 'get_links',
   'backlinks', 'get-backlinks', 'get_backlinks', 'timeline', 'get-timeline', 'get_timeline',
   'entity-timeline', 'entity_timeline', 'conflicts', 'find-conflicts', 'find_conflicts',
-  'chunks', 'get-chunks', 'get_chunks', 'versions', 'get-versions', 'get_versions',
+  'chunks', 'get-chunks', 'get_chunks', 'versions', 'get-versions', 'get_versions', 'history',
 ]);
+
+function extractSourceFlagFromTokens(tokens: readonly string[]): string | undefined {
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i]!;
+    if (tok === '--') break;
+    const eq = tok.indexOf('=');
+    if (eq > 0) {
+      const k = tok.slice(0, eq).toLowerCase();
+      if (k === '--source' || k === '--source-id') {
+        const val = tok.slice(eq + 1).trim();
+        if (val && isValidSourceId(val)) return val;
+      }
+      continue;
+    }
+    const low = tok.toLowerCase();
+    if ((low === '--source' || low === '--source-id' || low === '-s') && i + 1 < tokens.length) {
+      const val = tokens[i + 1]!.trim();
+      if (val && isValidSourceId(val)) return val;
+      i++;
+    }
+  }
+  return undefined;
+}
+
+/** Extract explicit --source / --source-id / -s target from a gbrain CLI read command so cross-source citations remain purgeable. */
+export function extractGbrainCliReadSource(cmd: string, depth = 0): string | undefined {
+  if (depth > 4) return undefined;
+  for (const seg of splitShellSegments(cmd)) {
+    const tokens = tokenizeShellSegment(seg);
+    const { idx, nestedShellScript } = stripShellWrappers(tokens);
+    if (nestedShellScript) {
+      const nested = extractGbrainCliReadSource(nestedShellScript, depth + 1);
+      if (nested) return nested;
+      continue;
+    }
+    const parsed = parseGbrainCliTokens(tokens);
+    if (!parsed || !isGbrainReadSubcommand(parsed.sub, parsed.rest)) continue;
+    const afterSub = extractSourceFlagFromTokens(parsed.rest);
+    if (afterSub) return afterSub;
+    const beforeSub = extractSourceFlagFromTokens(tokens.slice(idx + 1, tokens.length - parsed.rest.length - 1));
+    if (beforeSub) return beforeSub;
+    if (parsed.sub === 'call') {
+      for (const arg of parsed.rest) {
+        if (arg.startsWith('{')) {
+          try {
+            const obj = JSON.parse(arg) as Record<string, unknown>;
+            const raw = typeof obj.source_id === 'string' ? obj.source_id : typeof obj.source === 'string' ? obj.source : undefined;
+            if (raw && isValidSourceId(raw.trim())) return raw.trim();
+          } catch { /* ignore non-JSON arg */ }
+        }
+      }
+    }
+  }
+  for (const sub of extractCommandSubstitutions(cmd)) {
+    const nested = extractGbrainCliReadSource(sub, depth + 1);
+    if (nested) return nested;
+  }
+  return undefined;
+}
+
+function normalizeRawToolInput(rawInput: unknown): unknown {
+  if (typeof rawInput === 'string') {
+    const trimmed = rawInput.trim();
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+      } catch { /* keep string */ }
+    }
+  }
+  return rawInput;
+}
+
+function extractStringLiteralsFromCode(code: string): string[] {
+  const out: string[] = [];
+  const re = /(["'`])((?:\\.|(?!\1)[\s\S]){1,4096})\1/g;
+  for (const m of code.matchAll(re)) {
+    const body = m[2];
+    if (body) out.push(body);
+  }
+  return out;
+}
+
+function codeInvokesGbrainSecret(code: string): boolean {
+  if (/\b(?:gbrain[-_.]?io|gbrain)['"\]\s.]*\.?\s*(?:reveal_secret|secrets?\b|creds?\b)/i.test(code)) return true;
+  if (/\breveal_secret\s*\(/.test(code)) return true;
+  for (const lit of extractStringLiteralsFromCode(code)) {
+    if (commandInvokesGbrainSecret(lit)) return true;
+  }
+  return false;
+}
+
+function codeInvokesGbrainRead(code: string): boolean {
+  if (codeInvokesGbrainSecret(code)) return true;
+  if (/tools\s*(?:\.\s*gbrain|\[\s*['"]gbrain(?:-io)?['"]\s*\])/i.test(code)) return true;
+  for (const lit of extractStringLiteralsFromCode(code)) {
+    if (commandInvokesGbrainRead(lit)) return true;
+  }
+  return false;
+}
+
+export function inferToolSourceIdFromInput(rawInput: unknown): string | undefined {
+  const norm = normalizeRawToolInput(rawInput);
+  if (norm && typeof norm === 'object' && !Array.isArray(norm)) {
+    const rec = norm as Record<string, unknown>;
+    const direct = typeof rec.source_id === 'string' ? rec.source_id : typeof rec.source === 'string' ? rec.source : undefined;
+    if (direct && isValidSourceId(direct.trim())) return direct.trim();
+    for (const field of ['command', 'cmd', 'args']) {
+      const val = rec[field];
+      if (typeof val === 'string') {
+        const s = extractGbrainCliReadSource(val);
+        if (s) return s;
+      } else if (Array.isArray(val) && val.every((x) => typeof x === 'string')) {
+        const s = extractGbrainCliReadSource((val as string[]).join(' '));
+        if (s) return s;
+      }
+    }
+    return undefined;
+  }
+  if (typeof norm === 'string') return extractGbrainCliReadSource(norm);
+  return undefined;
+}
 
 /** Extract the target page slug from a gbrain CLI read command (including bash -c / subshells) so plain-text reads remain purgeable by slug. */
 export function extractGbrainCliReadSlug(cmd: string, depth = 0): string | undefined {
@@ -388,8 +566,9 @@ export function isGbrainSecretRevealTool(toolName: string | undefined, rawInput?
       return true;
     }
   }
-  if (rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)) {
-    const rec = rawInput as Record<string, unknown>;
+  const norm = normalizeRawToolInput(rawInput);
+  if (norm && typeof norm === 'object' && !Array.isArray(norm)) {
+    const rec = norm as Record<string, unknown>;
     for (const field of ['command', 'cmd', 'args']) {
       const val = rec[field];
       if (typeof val === 'string' && commandInvokesGbrainSecret(val)) return true;
@@ -399,7 +578,11 @@ export function isGbrainSecretRevealTool(toolName: string | undefined, rawInput?
         }
       }
     }
-  } else if (typeof rawInput === 'string' && commandInvokesGbrainSecret(rawInput)) {
+    for (const field of ['code', 'script']) {
+      const val = rec[field];
+      if (typeof val === 'string' && codeInvokesGbrainSecret(val)) return true;
+    }
+  } else if (typeof norm === 'string' && (commandInvokesGbrainSecret(norm) || codeInvokesGbrainSecret(norm))) {
     return true;
   }
   return false;
@@ -417,8 +600,9 @@ export function isGbrainReadTool(toolName: string | undefined, rawInput?: unknow
       return true;
     }
   }
-  if (rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)) {
-    const rec = rawInput as Record<string, unknown>;
+  const norm = normalizeRawToolInput(rawInput);
+  if (norm && typeof norm === 'object' && !Array.isArray(norm)) {
+    const rec = norm as Record<string, unknown>;
     for (const field of ['command', 'cmd', 'args']) {
       const val = rec[field];
       if (typeof val === 'string' && commandInvokesGbrainRead(val)) return true;
@@ -428,7 +612,11 @@ export function isGbrainReadTool(toolName: string | undefined, rawInput?: unknow
         }
       }
     }
-  } else if (typeof rawInput === 'string' && commandInvokesGbrainRead(rawInput)) {
+    for (const field of ['code', 'script']) {
+      const val = rec[field];
+      if (typeof val === 'string' && codeInvokesGbrainRead(val)) return true;
+    }
+  } else if (typeof norm === 'string' && (commandInvokesGbrainRead(norm) || codeInvokesGbrainRead(norm))) {
     return true;
   }
   return false;

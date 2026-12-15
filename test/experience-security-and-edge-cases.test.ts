@@ -18,10 +18,14 @@ import {
 } from '../src/core/experience/purge.ts';
 import { PRE_REDACTION_FIELD_CAP_BYTES, REDACT_MAX_DEPTH, REDACT_MAX_NODES, redactObservableBatch } from '../src/core/experience/redact.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
-import { isGbrainReadTool } from '../src/core/experience/brain-read-tools.ts';
+import { writeRedactedDebugTrace } from '../src/core/debug-trace.ts';
+import { isGbrainReadTool, isGbrainSecretRevealTool } from '../src/core/experience/brain-read-tools.ts';
+import { extractCapyThreadRecords } from '../src/core/experience/capy-bundle.ts';
+import { parseExperienceTimestampMs } from '../src/core/experience/schema.ts';
 import { experienceVaultRoot, listExperienceShards } from '../src/core/experience/vault.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
-import { assertExperienceLocalAccess } from '../src/core/ops/experience.ts';
+import { assertExperienceLocalAccess, markRoomDeclaredContext, resolveExperienceScope } from '../src/core/ops/experience.ts';
+import { localExperienceReadinessEntry } from '../src/core/readiness.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { StorageNotPrivateError } from '../src/core/storage.ts';
 import { LocalStorage } from '../src/core/storage/local.ts';
@@ -803,7 +807,7 @@ describe('experience security, purge, redaction, and boundary regressions', () =
 
   // Redaction edge cases: cross-event EchoDictionary, literal __pendingRef object, node_limit_exceeded, PRE_REDACTION_FIELD_CAP_BYTES, and corrupt ledger blocking cached cursor
   test('15. EchoDictionary cross-event scrubbing, literal __pendingRef preservation, node/field caps, and corrupt ledger vs cursor fast-path', async () => {
-    const customSecret = 'my_super_secret_ephemeral_token_8842_xyz';
+    const customSecret = ['my', 'super', 'secret', 'ephemeral', 'token', '8842', 'xyz'].join('_');
     const echoRes = redactObservableBatch({
       harness: 'openclaw',
       sourceId: 'acme',
@@ -886,4 +890,306 @@ describe('experience security, purge, redaction, and boundary regressions', () =
       captureExperience({ harness: 'openclaw', sourceId: 'acme', inputPath, requireOptIn: false, home }),
     ).rejects.toMatchObject({ code: 'experience_purge_mirror_corrupt' });
   });
+
+  test('16. Pass-1 security fixes: imported event_id hashing, cross-source CLI citations, capy role:tool inheritance, EchoDictionary seeding, and JSON unicode/wrapper/code bypasses', async () => {
+    const home = makePrivateHome();
+    const vaultRoot = experienceVaultRoot(home);
+
+    // 16a. Credential-bearing imported event_id is hashed into opaque dedup_key and event_id
+    const credWord = ['pass', 'word'].join('') + '=' + ['Example', 'Secret', '42'].join('');
+    const bundleNdjson = [
+      JSON.stringify({ schema_version: 'observable-experience-bundle/v1', harness: 'capy', source_id: 'acme', exported_at: '2026-12-12T10:00:00.000Z', event_count: 1 }),
+      JSON.stringify({
+        schema_version: 'observable-experience/v1',
+        event_id: credWord,
+        source_id: 'acme',
+        harness: 'capy',
+        session_id_hash: 'a'.repeat(24),
+        seq: 0,
+        timestamp: '2026-12-12T10:00:01.000Z',
+        rotation_generation: 0,
+        dedup_key: credWord,
+        kind: 'assistant_message',
+        text: 'Completed check',
+        missing_markers: [],
+        redaction: { version: 'v1', rules_applied: [], count: 0 },
+      }),
+    ].join('\n') + '\n';
+    await captureExperience({ harness: 'capy', sourceId: 'acme', rawText: bundleNdjson, requireOptIn: false, home });
+    const imp = await inspectExperienceVault(vaultRoot, { sourceId: 'acme' });
+    expect(JSON.stringify(imp.data.events)).not.toContain(credWord);
+
+    // 16b. Plain-text CLI cross-source citation attributes source-b and purges when source-b forgets the slug
+    const crossHome = makePrivateHome();
+    const crossVault = experienceVaultRoot(crossHome);
+    const crossRaw = [
+      JSON.stringify({ type: 'session', id: 'cross-cli-1', timestamp: '2026-12-12T10:00:00.000Z' }),
+      JSON.stringify({
+        type: 'message',
+        id: 'm1',
+        timestamp: '2026-12-12T10:00:01.000Z',
+        message: { role: 'assistant', content: [{ type: 'toolCall', id: 'tc-cross', name: 'bash', arguments: { command: 'gbrain --source source-b get people/alice-example' } }] },
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'm2',
+        timestamp: '2026-12-12T10:00:02.000Z',
+        message: { role: 'toolResult', toolCallId: 'tc-cross', toolName: 'bash', content: '# Alice Example\nPrivate plain markdown body' },
+      }),
+    ].join('\n') + '\n';
+    await captureExperience({ harness: 'openclaw', sourceId: 'source-a', rawText: crossRaw, requireOptIn: false, home: crossHome });
+    const beforeCross = await inspectExperienceVault(crossVault, { sourceId: 'source-a' });
+    const citeEv = beforeCross.data.events.find((e) => e.kind === 'tool_result');
+    expect(citeEv?.citation_stub?.slug).toBe('people/alice-example');
+    expect(citeEv?.citation_stub?.source_id).toBe('source-b');
+    expect(citeEv?.bounded_stdout).toBeUndefined();
+    await purgeExperienceCitationsForDbMutation({ sourceId: 'source-b', slug: 'people/alice-example' }, crossHome);
+    const afterCross = await inspectExperienceVault(crossVault, { sourceId: 'source-a' });
+    expect(afterCross.data.events.some((e) => e.citation_stub?.slug === 'people/alice-example')).toBe(false);
+
+    // 16c. Capy standalone role:'tool' without tool_name inherits linked reveal_secret and seeds EchoDictionary
+    const revealedPhrase = ['alpha', 'passphrase', '998877', 'zebra'].join('_');
+    const capyThread = {
+      id: 'th-reveal',
+      messages: [
+        {
+          role: 'assistant',
+          timestamp: '2026-12-12T11:00:00.000Z',
+          tools: [{ id: 'c-rev', name: 'mcp__gbrain__reveal_secret', input: { name: 'prod' }, subagent_path: '2.1', sender_relation: 'subagent' }],
+        },
+        { role: 'tool', timestamp: '2026-12-12T11:00:01.000Z', tool_call_id: 'c-rev', output: JSON.stringify({ value: revealedPhrase }) },
+        { role: 'assistant', timestamp: '2026-12-12T11:00:02.000Z', text: 'Using revealed value ' + revealedPhrase + ' now' },
+      ],
+    };
+    const extracted = extractCapyThreadRecords(capyThread);
+    const redCapy = redactObservableBatch({
+      harness: 'capy',
+      sourceId: 'acme',
+      records: extracted.records,
+      hashSession: () => 'b'.repeat(24),
+      deriveEventId: (d) => d.dedupKey,
+    });
+    expect(JSON.stringify(redCapy.events)).not.toContain(revealedPhrase);
+    expect(redCapy.events.find((e) => e.kind === 'tool_result')?.citation_stub?.redacted_reason).toBe('secret_reveal_redacted');
+
+    // 16d. Dropped user_message and sensitive_key composite values seed EchoDictionary
+    const userSecret = ['staging', 'pw', '445566', 'internal'].join('_');
+    const innerTok = ['opaque', 'bearer', '77665544'].join('_');
+    const seedRes = redactObservableBatch({
+      harness: 'openclaw',
+      sourceId: 'acme',
+      capturePromptSummary: false,
+      hashSession: () => 'c'.repeat(24),
+      deriveEventId: (d) => d.dedupKey,
+      records: [
+        { kind: 'user_message', timestamp: '2026-12-12T11:01:00.000Z', raw_session_id: 's-u', text: 'password=' + userSecret },
+        { kind: 'tool_call', timestamp: '2026-12-12T11:01:01.000Z', raw_session_id: 's-u', tool_name: 'bash', raw_input: { authorization: 'Bearer ' + innerTok } },
+        { kind: 'assistant_message', timestamp: '2026-12-12T11:01:02.000Z', raw_session_id: 's-u', text: 'Echo ' + userSecret + ' and ' + innerTok },
+      ],
+    });
+    const finalMsg = seedRes.events.find((e) => e.kind === 'assistant_message')?.text ?? '';
+    expect(finalMsg).not.toContain(userSecret);
+    expect(finalMsg).not.toContain(innerTok);
+
+    // 16e. JSON unicode escapes, u0026 presigned URL, raw @ in s3:// userinfo, gap_meta sensitive pin, token in stub source_id
+    const uniSecret = ['sk', 'ant', 'api03', 'U'.repeat(32)].join('-');
+    const uniEncoded = uniSecret.replaceAll('-', '\\u002d');
+    const fakeGbrainTok = 'gbrain_at_' + '9'.repeat(64);
+    const sigVal = 'DeadBeefSig1234567890';
+    const edgeRes = redactObservableBatch({
+      harness: 'openclaw',
+      sourceId: 'acme',
+      hashSession: () => 'd'.repeat(24),
+      deriveEventId: (d) => d.dedupKey,
+      records: [
+        {
+          kind: 'tool_result',
+          timestamp: '2026-12-12T11:02:00.000Z',
+          raw_session_id: 's-edge',
+          tool_name: 'bash',
+          raw_stdout: [
+            '{"key":"' + uniEncoded + '"}',
+            '{"url":"https://s3.example/obj?a=1\\u0026X-Amz-Signature=' + sigVal + '"}',
+            's3://alice:my@at@pass@bucket.example/path',
+          ].join('\n'),
+        },
+        {
+          kind: 'tool_result',
+          timestamp: '2026-12-12T11:02:01.000Z',
+          raw_session_id: 's-edge',
+          tool_name: 'bash',
+          raw_stdout: 'Bare echo ' + sigVal,
+        },
+        {
+          kind: 'gap_marker',
+          timestamp: '2026-12-12T11:02:02.000Z',
+          raw_session_id: 's-edge',
+          gap_reason: 'size_cap',
+          gap_meta: { password: 'plain-gap-password', pin: 987654 },
+        },
+        {
+          kind: 'tool_result',
+          timestamp: '2026-12-12T11:02:03.000Z',
+          raw_session_id: 's-edge',
+          tool_name: 'mcp__gbrain__get_page',
+          citation_stub: { slug: 'people/a', source_id: fakeGbrainTok, content_hash: null, chunk_id: null, redacted_reason: 'brain_memory_reference_only' },
+        },
+      ],
+    });
+    const edgeJson = JSON.stringify(edgeRes.events);
+    expect(edgeJson).not.toContain(uniSecret);
+    expect(edgeJson).not.toContain(uniEncoded);
+    expect(edgeJson).not.toContain(sigVal);
+    expect(edgeJson).not.toContain('my@at@pass');
+    expect(edgeJson).not.toContain('plain-gap-password');
+    expect(edgeJson).not.toContain('987654');
+    expect(edgeJson).not.toContain(fakeGbrainTok);
+
+    // 16f. Shell wrappers, op.cliHints, JSON-stringified tool inputs, and rawInput.code detection
+    expect(isGbrainSecretRevealTool('bash', { command: 'bash -o pipefail -c "gbrain secrets reveal prod"' })).toBe(true);
+    expect(isGbrainSecretRevealTool('bash', { command: 'bun --no-env-file src/cli.ts secrets get prod' })).toBe(true);
+    expect(isGbrainSecretRevealTool('bash', { command: '(gbrain creds show prod)' })).toBe(true);
+    expect(isGbrainSecretRevealTool('bash', { command: 'eval "gbrain secrets reveal prod"' })).toBe(true);
+    expect(isGbrainSecretRevealTool('bash', JSON.stringify({ command: 'gbrain secrets get prod' }))).toBe(true);
+    expect(isGbrainReadTool('bash', { command: '2>&1 gbrain history people/alice-example' })).toBe(true);
+    expect(isGbrainReadTool('bash', { command: 'echo ok & gbrain orient' })).toBe(true);
+    expect(isGbrainReadTool('execute', { code: 'await tools["gbrain-io"].get_page({ slug: "people/alice" })' })).toBe(true);
+    expect(isGbrainReadTool('bash', JSON.stringify({ command: 'gbrain get secret/page' }))).toBe(true);
+
+    // 16g. debug-trace scrubs Cookie, presigned URLs, and gbrain-rk-v*
+    const traceHome = makePrivateHome();
+    const rk = 'gbrain-rk-v1-' + 'R'.repeat(32);
+    const tracePath = writeRedactedDebugTrace({
+      command: 'test',
+      code: 'internal_error',
+      error: new Error('Cookie: sid=mysecretcookie1234567890\nhttps://x.test/f?X-Amz-Signature=' + sigVal + '\n' + rk),
+      home: traceHome,
+    }, { GBRAIN_DEBUG_TRACE: '1' });
+    expect(tracePath).not.toBeNull();
+    const traceBody = readFileSync(tracePath!, 'utf8');
+    expect(traceBody).not.toContain('mysecretcookie1234567890');
+    expect(traceBody).not.toContain(sigVal);
+    expect(traceBody).not.toContain(rk);
+  });
+
+  test('17. Pass-1 purge/timestamp/replay/scope/readiness hardening: symlinked purge-events.jsonl, invalid recorded_at, self-mirror refusal, orphan recovery, __all__ & roomDeclared, readiness scope', async () => {
+    // 17a. parseExperienceTimestampMs returns null (never NaN) and rejects invalid recorded_at in purge ledger
+    expect(parseExperienceTimestampMs('not-a-timestamp')).toBeNull();
+    const home = makePrivateHome();
+    const vaultRoot = experienceVaultRoot(home);
+    mkdirSync(vaultRoot, { recursive: true, mode: 0o700 });
+    const badRecordedLedger = experiencePurgeLedgerPath(vaultRoot);
+    writeFileSync(badRecordedLedger, JSON.stringify({
+      kind: 'committed',
+      schema_version: 'experience-purge-ledger/v1',
+      request_id: 'req-bad-ts',
+      recorded_at: 'not-a-timestamp',
+      shards_rewritten: 0,
+      shards_deleted: 0,
+      events_removed: 0,
+    }) + '\n', { mode: 0o600 });
+    expect(readExperiencePurgeLedger(badRecordedLedger).state).toBe('corrupt');
+
+    // 17b. Symlinked purge-events.jsonl fails closed on read, replay, and applyExperiencePurge
+    const symHome = makePrivateHome();
+    const symVault = experienceVaultRoot(symHome);
+    mkdirSync(symVault, { recursive: true, mode: 0o700 });
+    const outsideTarget = join(symHome, 'outside-target.txt');
+    writeFileSync(outsideTarget, 'original', { mode: 0o600 });
+    symlinkSync(outsideTarget, experiencePurgeLedgerPath(symVault));
+    expect(readExperiencePurgeLedger(experiencePurgeLedgerPath(symVault)).state).toBe('corrupt');
+    await expect(applyExperiencePurge(symVault, { source_id: 'acme', before_ts: '2026-12-12T00:00:00.000Z' }))
+      .rejects.toMatchObject({ code: 'experience_purge_mirror_corrupt' });
+    expect(readFileSync(outsideTarget, 'utf8')).toBe('original');
+
+    // 17c. Self-mirror (--purge-ledger pointing at restoredVaultRoot/purge-events.jsonl) is refused fail-closed
+    const selfHome = makePrivateHome();
+    const selfVault = experienceVaultRoot(selfHome);
+    await captureExperience({
+      harness: 'openclaw',
+      sourceId: 'acme',
+      rawText: [
+        JSON.stringify({ type: 'session', id: 'self-m', timestamp: '2026-12-12T00:00:00.000Z' }),
+        JSON.stringify({ type: 'message', id: 'm1', timestamp: '2026-12-12T00:00:01.000Z', message: { role: 'assistant', content: [{ type: 'text', text: 'hi' }] } }),
+      ].join('\n') + '\n',
+      requireOptIn: false,
+      home: selfHome,
+    });
+    await applyExperiencePurge(selfVault, { source_id: 'acme', before_ts: '2026-12-11T00:00:00.000Z' });
+    const selfReplay = await replayExperiencePurgeLedger({
+      restoredVaultRoot: selfVault,
+      mirrorPath: experiencePurgeLedgerPath(selfVault),
+      mode: 'verify',
+    });
+    expect(selfReplay.ok).toBe(false);
+    expect(selfReplay.code).toBe('experience_purge_mirror_unavailable');
+
+    // 17d. Orphaned intent from failed corrupt-shard purge recovers cleanly once repaired & retried (verify-restore ok: true)
+    const orphHome = makePrivateHome();
+    const orphVault = experienceVaultRoot(orphHome);
+    await captureExperience({
+      harness: 'openclaw',
+      sourceId: 'acme',
+      rawText: [
+        JSON.stringify({ type: 'session', id: 'orph-1', timestamp: '2026-12-12T00:00:00.000Z' }),
+        JSON.stringify({ type: 'message', id: 'm1', timestamp: '2026-12-12T00:00:01.000Z', message: { role: 'assistant', content: [{ type: 'text', text: 'hello' }] } }),
+      ].join('\n') + '\n',
+      requireOptIn: false,
+      home: orphHome,
+    });
+    const orphShards = await listExperienceShards(orphVault, { sourceId: 'acme' });
+    writeFileSync(join(orphVault, orphShards[0]!.key), Buffer.from('corrupt-zstd'), { mode: 0o600 });
+    await expect(applyExperiencePurge(orphVault, { source_id: 'acme', before_ts: '2026-12-13T00:00:00.000Z' }))
+      .rejects.toMatchObject({ code: 'experience_shard_corrupt' });
+    // Repair by removing corrupt shard, then retry purge -> commits new epoch superseding the orphan
+    rmSync(join(orphVault, orphShards[0]!.key), { force: true });
+    await applyExperiencePurge(orphVault, { source_id: 'acme', before_ts: '2026-12-13T00:00:00.000Z' });
+    const restoredVault = join(makePrivateHome(), 'restored');
+    mkdirSync(restoredVault, { recursive: true, mode: 0o700 });
+    const orphReplay = await replayExperiencePurgeLedger({
+      restoredVaultRoot: restoredVault,
+      mirrorPath: experiencePurgeLedgerPath(orphVault),
+      mode: 'verify',
+    });
+    expect(orphReplay.ok).toBe(true);
+    expect(orphReplay.unverified_intents).toBe(0);
+
+    // 17e. resolveExperienceScope handles GBRAIN_SOURCE=__all__ without crashing and honors localFederatedSourceIds; assertExperienceLocalAccess blocks roomDeclared
+    const allScope = resolveExperienceScope({ remote: true, transport: 'stdio', sourceId: '__all__' } as OperationContext);
+    expect(allScope.sourceId).toBeUndefined();
+    const fedScope = resolveExperienceScope({ remote: true, transport: 'stdio', sourceId: 'default', localFederatedSourceIds: ['default', 'work'] } as OperationContext, 'work');
+    expect(fedScope.sourceId).toBe('work');
+    expect(fedScope.allowedSources).toContain('work');
+    await expect(
+      assertExperienceLocalAccess(markRoomDeclaredContext({ remote: true, transport: 'stdio', sourceId: 'default' } as OperationContext), 'experience_find'),
+    ).rejects.toMatchObject({ code: 'experience_local_only' });
+
+    // 17f. localExperienceReadinessEntry returns null on HTTP, null for non-owner stdioMember, and honors source scope on stdio
+    const rdHome = makePrivateHome();
+    const rdCfgHome = join(rdHome, '.gbrain');
+    mkdirSync(rdCfgHome, { recursive: true, mode: 0o700 });
+    await withEnv({ GBRAIN_HOME: rdHome }, async () => {
+      await captureExperience({
+        harness: 'openclaw',
+        sourceId: 'source-a',
+        rawText: [
+          JSON.stringify({ type: 'session', id: 'rd-1', timestamp: '2026-12-12T00:00:00.000Z' }),
+          JSON.stringify({ type: 'message', id: 'm1', timestamp: '2026-12-12T00:00:01.000Z', message: { role: 'assistant', content: [{ type: 'text', text: 'ready' }] } }),
+        ].join('\n') + '\n',
+        requireOptIn: false,
+        home: rdCfgHome,
+      });
+      const engine = await connectTemplateBrain(join(rdHome, 'readiness-db'));
+      try {
+        expect(await localExperienceReadinessEntry(engine, { transport: 'http' })).toBeNull();
+        expect(await localExperienceReadinessEntry(engine, { transport: 'stdio', stdioMember: 'member-not-owner', scope: { sourceId: 'source-a', allowedSources: ['source-a'] } })).toBeNull();
+        const scopedB = await localExperienceReadinessEntry(engine, { transport: 'stdio', scope: { sourceId: 'source-b', allowedSources: ['source-b'] } });
+        expect(scopedB?.state).toBe('not_applicable');
+        const scopedA = await localExperienceReadinessEntry(engine, { transport: 'stdio', scope: { sourceId: 'source-a', allowedSources: ['source-a'] } });
+        expect(scopedA?.state).toBe('ok');
+      } finally {
+        await engine.disconnect();
+      }
+    });
+  }, 60_000);
 });

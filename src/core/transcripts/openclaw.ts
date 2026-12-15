@@ -300,7 +300,16 @@ export function mapOpenclawLine(entry: unknown, opts?: OpenclawObservableOptions
             ...(runId ? { run_id: runId } : {}),
             tool_call_id: typeof b.id === 'string' ? b.id : undefined,
             tool_name: b.name,
-            raw_input: b.input ?? b.arguments ?? b.args ?? null,
+            raw_input: (() => {
+              const raw = b.input ?? b.arguments ?? b.args ?? null;
+              if (typeof raw === 'string') {
+                const t = raw.trim();
+                if (t.startsWith('{') && t.endsWith('}')) {
+                  try { return JSON.parse(t); } catch { /* keep raw string */ }
+                }
+              }
+              return raw;
+            })(),
             ...(model ? { model } : {}),
             ...(opts?.repo ? { repo: opts.repo } : {}),
           });

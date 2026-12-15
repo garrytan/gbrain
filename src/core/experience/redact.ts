@@ -19,9 +19,11 @@
  */
 import { applyRedaction, planRedaction, TRANSCRIPT_LANE_SCAN_OPTS, type EchoDictionary, type RedactionPlan } from '../secret-scan.ts';
 import { isSensitiveTraceKey } from '../sensitive-keys.ts';
+import { isValidSourceId } from '../source-id.ts';
 import { holdsCredential } from '../storage-manifest/schema.ts';
 import {
   extractGbrainCliReadSlug,
+  inferToolSourceIdFromInput,
   isGbrainReadTool,
   isGbrainSecretRevealTool,
 } from './brain-read-tools.ts';
@@ -51,11 +53,15 @@ const ECHO_DICTIONARY_MAX_ENTRIES = 1024;
 
 export { isHiddenReasoningBlock, isInternalPromptEntry } from './schema.ts';
 
-const URL_USERINFO_RE = /(https?:(?:\/\/|\\\/\\\/)|postgres(?:ql)?:(?:\/\/|\\\/\\\/)|redis:(?:\/\/|\\\/\\\/)|s3:(?:\/\/|\\\/\\\/)|sftp:(?:\/\/|\\\/\\\/))([^\s/@:'"\\]+):((?:\\\/|[^\s/@'"])+)@/gi;
-const PRESIGNED_PARAM_RE = /([?&](?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|Signature|sig|token|access_token|api_key|apikey|key)=)((?:\\\/|[^&#\s'"])+)/gi;
+const URL_USERINFO_RE = /(https?:(?:\/\/|\\\/\\\/)|postgres(?:ql)?:(?:\/\/|\\\/\\\/)|redis:(?:\/\/|\\\/\\\/)|s3:(?:\/\/|\\\/\\\/)|sftp:(?:\/\/|\\\/\\\/))([^\s/@:'"\\]+):((?:\\\/|[^\s/'"\\])+?)@(?=[^@\s/'"\\]+(?::\d+)?(?:\/|\\\/|[?&#\s'"\\]|$))/gi;
+const PRESIGNED_PARAM_RE = /((?:[?&]|\\u0026)(?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|Signature|sig|token|access_token|api_key|apikey|key)=)((?:\\\/|[^&#\s'"\\])+)/gi;
 const RECOVERY_KEY_RE = /(?:gbrain-rk-v\d+-[A-Za-z0-9_-]{16,}|GBRAIN_RECOVERY_KEY=(?:\\\/|[A-Za-z0-9_+/=-]){16,})(?![A-Za-z0-9_+/=-])/g;
-const SAFE_SOURCE_ID_RE = /^[a-zA-Z0-9._-]+$/;
 const SAFE_STRUCTURAL_PATH_RE = /^[\$a-zA-Z0-9_.\[\]-]{1,128}$/;
+const EVENT_MAX_PLANNED_INPUT_BYTES = 4 * 1024 * 1024;
+
+function setOwnProp(obj: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true });
+}
 
 class PendingLeafRef {
   constructor(readonly resolve: () => string) {}
@@ -150,24 +156,84 @@ function scrubCustomPatterns(text: string, echoValues: EchoDictionary, rules: Se
 
 type ClaimedSpan = { abs: number; end: number; pattern: string };
 
-function unescapeJsonQuotesAndSlashes(text: string): { unescaped: string; origStart: number[]; origEnd: number[] } {
+function unescapeJsonEscapesWithMap(text: string): { unescaped: string; origStart: number[]; origEnd: number[] } {
   const chars: string[] = [];
   const origStart: number[] = [];
   const origEnd: number[] = [];
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]!;
-    if (ch === '\\' && i + 1 < text.length && (text[i + 1] === '"' || text[i + 1] === '/')) {
-      chars.push(text[i + 1]!);
-      origStart.push(i);
-      origEnd.push(i + 2);
-      i++;
-    } else {
-      chars.push(ch);
-      origStart.push(i);
-      origEnd.push(i + 1);
+    if (ch === '\\' && i + 1 < text.length) {
+      const next = text[i + 1]!;
+      if (next === '"' || next === '/' || next === '\\') {
+        chars.push(next);
+        origStart.push(i);
+        origEnd.push(i + 2);
+        i++;
+        continue;
+      }
+      if (next === 'n' || next === 'r' || next === 't') {
+        chars.push(next === 'n' ? '\n' : next === 'r' ? '\r' : '\t');
+        origStart.push(i);
+        origEnd.push(i + 2);
+        i++;
+        continue;
+      }
+      if (next === 'u' && i + 5 < text.length) {
+        const hex = text.slice(i + 2, i + 6);
+        if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+          chars.push(String.fromCharCode(parseInt(hex, 16)));
+          origStart.push(i);
+          origEnd.push(i + 6);
+          i += 5;
+          continue;
+        }
+      }
     }
+    chars.push(ch);
+    origStart.push(i);
+    origEnd.push(i + 1);
   }
   return { unescaped: chars.join(''), origStart, origEnd };
+}
+
+function seedSecretsOnly(raw: string, echoValues: EchoDictionary, rules: Set<string>): void {
+  if (!raw) return;
+  const pre = sliceUtf8Bytes(raw, PRE_REDACTION_FIELD_CAP_BYTES);
+  const custom = scrubCustomPatterns(pre.value, echoValues, rules);
+  const scanOpts = { ...TRANSCRIPT_LANE_SCAN_OPTS, highEntropy: true, echoValues };
+  const plan = planRedaction(custom.text, scanOpts);
+  for (const [val, pat] of plan.echoValues) seedEchoValue(echoValues, pat, val);
+  if (custom.text.includes('\\')) {
+    const { unescaped } = unescapeJsonEscapesWithMap(custom.text);
+    scanCustomSpans(unescaped, echoValues, rules);
+    const escPlan = planRedaction(unescaped, scanOpts);
+    for (const [val, pat] of escPlan.echoValues) seedEchoValue(echoValues, pat, val);
+  }
+}
+
+function seedRevealedSecretValues(rawStdout: unknown, rawStderr: unknown, echoValues: EchoDictionary, rules: Set<string>): void {
+  for (const raw of [rawStdout, rawStderr]) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    seedSecretsOnly(raw, echoValues, rules);
+    const trimmed = raw.trim();
+    if (trimmed.length >= 8 && trimmed.length <= 512 && !trimmed.includes('\n')) {
+      seedEchoValue(echoValues, 'secret_reveal_redacted', trimmed);
+    }
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const field of ['value', 'secret', 'plaintext', 'token', 'password', 'api_key', 'key', 'credential']) {
+            const v = parsed[field];
+            if (typeof v === 'string' && v.trim().length >= 8) {
+              seedEchoValue(echoValues, 'secret_reveal_redacted', v.trim());
+              seedSecretsOnly(v, echoValues, rules);
+            }
+          }
+        }
+      } catch { /* ignore non-JSON stdout */ }
+    }
+  }
 }
 
 function scanCustomSpans(text: string, echoValues: EchoDictionary, rules: Set<string>): ClaimedSpan[] {
@@ -255,6 +321,7 @@ interface WalkState {
   leaves: PendingLeaf[];
   keyRewrites: PendingKeyRewrite[];
   nodesVisited: number;
+  plannedBytes: number;
   preRedactionTruncated: boolean;
   maxOriginalBytes: number;
   seq: number;
@@ -269,6 +336,10 @@ function planLeafString(
   onTruncated?: (originalBytes: number, reason: string) => void,
 ): void {
   const pre = sliceUtf8Bytes(raw, PRE_REDACTION_FIELD_CAP_BYTES);
+  state.plannedBytes += Buffer.byteLength(pre.value, 'utf8');
+  if (state.plannedBytes > EVENT_MAX_PLANNED_INPUT_BYTES) {
+    throw new ExperienceRedactionFault('event_input_size_exceeded', jsonPath, 'Exceeded cumulative per-event planned input byte cap (' + EVENT_MAX_PLANNED_INPUT_BYTES + ')');
+  }
   if (pre.truncated) {
     state.preRedactionTruncated = true;
     state.maxOriginalBytes = Math.max(state.maxOriginalBytes, pre.originalBytes);
@@ -290,10 +361,10 @@ function planLeafString(
     seedEchoValue(state.echoValues, pat, val);
   }
 
-  // When escaped quotes or slashes appear, scan the unescaped text and map matched spans
-  // directly back onto custom.text offsets so non-echo and short secrets splice cleanly.
-  if (custom.text.includes('\\"') || custom.text.includes('\\/')) {
-    const { unescaped, origStart, origEnd } = unescapeJsonQuotesAndSlashes(custom.text);
+  // When JSON escape sequences appear (\", \/, \\, \n, \r, \t, \uXXXX), scan the unescaped
+  // text and map matched spans directly back onto custom.text offsets so secrets splice cleanly.
+  if (custom.text.includes('\\')) {
+    const { unescaped, origStart, origEnd } = unescapeJsonEscapesWithMap(custom.text);
     const extraUnescapedSpans: ClaimedSpan[] = scanCustomSpans(unescaped, state.echoValues, state.rules);
     const escapedPlan = planRedaction(unescaped, scanOpts);
     for (const hit of escapedPlan.redactions) state.rules.add(hit.pattern);
@@ -326,6 +397,15 @@ function walkAndPlanValue(
   onTruncated?: (originalBytes: number, reason: string) => void,
 ): unknown {
   if (typeof root === 'string') {
+    const trimmed = root.trim();
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return walkAndPlanValue(parsed, rootPath, state, onTruncated);
+        }
+      } catch { /* fall through to leaf string */ }
+    }
     let out = '';
     planLeafString(root, rootPath, state, (v) => { out = v; }, POST_REDACTION_OUTPUT_CAP_BYTES, onTruncated);
     return new PendingLeafRef(() => out);
@@ -358,6 +438,7 @@ function walkAndPlanValue(
         state.rules.add('sensitive_key');
         state.redactionCount++;
         seedEchoValue(state.echoValues, 'sensitive_key', rawStr);
+        seedSecretsOnly(rawStr, state.echoValues, state.rules);
         frame.assign('<REDACTED:sensitive_key>');
         continue;
       }
@@ -407,7 +488,8 @@ function walkAndPlanValue(
           state.rules.add('sensitive_key');
           state.redactionCount++;
           seedEchoValue(state.echoValues, 'sensitive_key', rawStr);
-          obj[k] = '<REDACTED:sensitive_key>';
+          seedSecretsOnly(rawStr, state.echoValues, state.rules);
+          setOwnProp(obj, k, '<REDACTED:sensitive_key>');
           continue;
         }
       }
@@ -416,7 +498,7 @@ function walkAndPlanValue(
         depth: frame.depth + 1,
         path: childPath,
         inSensitiveKey: childSensitive,
-        assign: (assigned) => { obj[k] = assigned; },
+        assign: (assigned) => { setOwnProp(obj, k, assigned); },
       });
     }
   }
@@ -451,9 +533,19 @@ export interface RedactBatchResult {
 }
 
 function inferToolSlugFromInput(rawInput: unknown): string | undefined {
-  if (typeof rawInput === 'string') return extractGbrainCliReadSlug(rawInput);
-  if (rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)) {
-    const rec = rawInput as Record<string, unknown>;
+  let norm: unknown = rawInput;
+  if (typeof rawInput === 'string') {
+    const t = rawInput.trim();
+    if (t.startsWith('{') && t.endsWith('}')) {
+      try {
+        const p = JSON.parse(t);
+        if (p && typeof p === 'object' && !Array.isArray(p)) norm = p;
+      } catch { /* keep raw string */ }
+    }
+    if (typeof norm === 'string') return extractGbrainCliReadSlug(norm);
+  }
+  if (norm && typeof norm === 'object' && !Array.isArray(norm)) {
+    const rec = norm as Record<string, unknown>;
     if (typeof rec.slug === 'string' && rec.slug.trim()) return rec.slug.trim();
     if (typeof rec.page === 'string' && rec.page.trim()) return rec.page.trim();
     for (const field of ['command', 'cmd', 'args']) {
@@ -577,12 +669,12 @@ function sanitizeGapReason(raw: unknown): GapMarkerReason | undefined {
 
 function sanitizeStubSourceId(raw: unknown, fallback: string): string {
   if (typeof raw === 'string') {
-    const trimmed = raw.trim().slice(0, 128);
-    if (trimmed && trimmed !== '.' && trimmed !== '..' && SAFE_SOURCE_ID_RE.test(trimmed)) {
+    const trimmed = raw.trim();
+    if (trimmed && isValidSourceId(trimmed)) {
       return trimmed;
     }
   }
-  return fallback;
+  return isValidSourceId(fallback) ? fallback : 'default';
 }
 
 function planRedactedCitationStubs(
@@ -627,20 +719,30 @@ function planGapMeta(
   for (const [gk, gv] of Object.entries(rawMeta as Record<string, unknown>)) {
     if (idx >= 32) break;
     idx++;
-    if (typeof gv === 'string') {
-      let redactedKey = gk;
-      planLeafString(gk, 'gap_meta.k' + idx + '.key', state, (rk) => { redactedKey = rk.slice(0, 64); }, 64);
-      state.keyRewrites.push({ target: gm, rawKey: gk, getKey: () => redactedKey });
-      planLeafString(gv, 'gap_meta.k' + idx, state, (v) => { gm[gk] = v; }, 512);
-      hasAny = true;
-    } else if (typeof gv === 'boolean' || (typeof gv === 'number' && Number.isFinite(gv))) {
-      let redactedKey = gk;
-      planLeafString(gk, 'gap_meta.k' + idx + '.key', state, (rk) => { redactedKey = rk.slice(0, 64); }, 64);
-      state.keyRewrites.push({ target: gm, rawKey: gk, getKey: () => redactedKey });
-      gm[gk] = gv;
-      hasAny = true;
+    const isPrimitive = typeof gv === 'string' || typeof gv === 'boolean' || (typeof gv === 'number' && Number.isFinite(gv));
+    if (!isPrimitive) continue;
+    let redactedKey = gk;
+    planLeafString(gk, 'gap_meta.k' + idx + '.key', state, (rk) => { redactedKey = rk.slice(0, 64); }, 64);
+    state.keyRewrites.push({ target: gm, rawKey: gk, getKey: () => redactedKey });
+    const sensitive = isSensitiveTraceKey(gk) || holdsCredential(gk, gv);
+    if (sensitive && (typeof gv === 'string' || typeof gv === 'number')) {
+      const rawStr = String(gv);
+      if (rawStr.trim() !== '') {
+        state.rules.add('sensitive_key');
+        state.redactionCount++;
+        seedEchoValue(state.echoValues, 'sensitive_key', rawStr);
+        seedSecretsOnly(rawStr, state.echoValues, state.rules);
+        setOwnProp(gm, gk, '<REDACTED:sensitive_key>');
+        hasAny = true;
+        continue;
+      }
     }
-    // Non-primitive gap_meta values (objects/arrays/NaN) are dropped fail-closed.
+    if (typeof gv === 'string') {
+      planLeafString(gv, 'gap_meta.k' + idx, state, (v) => { setOwnProp(gm, gk, v); }, 512);
+    } else {
+      setOwnProp(gm, gk, gv);
+    }
+    hasAny = true;
   }
   return hasAny ? gm : undefined;
 }
@@ -695,7 +797,7 @@ function applyPass2StagedEvents(
         if (nextKey !== rw.rawKey && Object.hasOwn(rw.target, rw.rawKey)) {
           const val = rw.target[rw.rawKey];
           delete rw.target[rw.rawKey];
-          rw.target[nextKey] = val;
+          setOwnProp(rw.target, nextKey, val);
         }
       }
       if (pendingInputRef) {
@@ -746,7 +848,12 @@ export function redactObservableBatch(input: RedactBatchInput): RedactBatchResul
   // Pass 1: Plan leaf redactions across every event, populating the shared session EchoDictionary.
   for (let i = 0; i < input.records.length; i++) {
     const rec = input.records[i]!;
-    if (rec.kind === 'user_message' && !allowPromptSummary) continue;
+    if (rec.kind === 'user_message' && !allowPromptSummary) {
+      if (typeof rec.text === 'string' && rec.text) {
+        seedSecretsOnly(rec.text, echoValues, new Set<string>());
+      }
+      continue;
+    }
     const sessionIdHash = input.hashSession(rec.raw_session_id || 'unknown');
     const seq = seqBySession.get(sessionIdHash) ?? startSeq;
     seqBySession.set(sessionIdHash, seq + 1);
@@ -771,6 +878,7 @@ export function redactObservableBatch(input: RedactBatchInput): RedactBatchResul
       leaves: [],
       keyRewrites: [],
       nodesVisited: 0,
+      plannedBytes: 0,
       preRedactionTruncated: false,
       maxOriginalBytes: 0,
       seq,
@@ -803,27 +911,19 @@ export function redactObservableBatch(input: RedactBatchInput): RedactBatchResul
         event.truncation_reason = event.truncation_reason ?? reason;
         event.original_bytes = Math.max(event.original_bytes ?? 0, originalBytes);
       };
-      if (rec.truncated === true) {
-        event.truncated = true;
-        if (typeof rec.truncation_reason === 'string' && rec.truncation_reason) {
-          planLeafString(rec.truncation_reason, 'truncation_reason', state, (v) => { event.truncation_reason = v; });
-        }
-        if (typeof rec.original_bytes === 'number' && Number.isFinite(rec.original_bytes) && rec.original_bytes >= 0) {
-          event.original_bytes = Math.trunc(rec.original_bytes);
-        }
-      }
-
       if (typeof rec.harness_version === 'string' && rec.harness_version) planLeafString(rec.harness_version, 'harness_version', state, (v) => { event.harness_version = v; });
       if (typeof rec.subagent_path === 'string' && rec.subagent_path) planLeafString(rec.subagent_path, 'subagent_path', state, (v) => { event.subagent_path = v; });
       if (typeof rec.sender_relation === 'string' && rec.sender_relation) planLeafString(rec.sender_relation, 'sender_relation', state, (v) => { event.sender_relation = v; });
       if (typeof rec.run_id === 'string' && rec.run_id) planLeafString(rec.run_id, 'run_id', state, (v) => { event.run_id = v; });
       if (typeof rec.model === 'string' && rec.model) planLeafString(rec.model, 'model', state, (v) => { event.model = v; });
       if (typeof rec.tool_call_id === 'string' && rec.tool_call_id) planLeafString(rec.tool_call_id, 'tool_call_id', state, (v) => { event.tool_call_id = v; });
-      if (typeof rec.tool_name === 'string' && rec.tool_name) planLeafString(rec.tool_name, 'tool_name', state, (v) => { event.tool_name = v; });
 
       const linkedCall = rec.kind === 'tool_result' && rec.tool_call_id ? toolCallByCallId.get(rec.tool_call_id) : undefined;
-      const effectiveToolName = rec.tool_name ?? linkedCall?.tool_name;
-      if (rec.kind === 'tool_result' && effectiveToolName && !rec.tool_name) {
+      const explicitToolName = typeof rec.tool_name === 'string' && rec.tool_name && rec.tool_name !== 'unknown_tool'
+        ? rec.tool_name
+        : undefined;
+      const effectiveToolName = explicitToolName ?? linkedCall?.tool_name ?? (typeof rec.tool_name === 'string' && rec.tool_name ? rec.tool_name : undefined);
+      if (effectiveToolName) {
         planLeafString(effectiveToolName, 'tool_name', state, (v) => { event.tool_name = v; });
       }
       const existingStubs = rec.kind === 'tool_result'
@@ -835,6 +935,16 @@ export function redactObservableBatch(input: RedactBatchInput): RedactBatchResul
         isGbrainReadTool(effectiveToolName, linkedCall?.raw_input) ||
         existingStubs.length > 0
       );
+
+      if (rec.truncated === true && !isBrainReadResult) {
+        event.truncated = true;
+        if (typeof rec.truncation_reason === 'string' && rec.truncation_reason) {
+          planLeafString(rec.truncation_reason, 'truncation_reason', state, (v) => { event.truncation_reason = v; });
+        }
+        if (typeof rec.original_bytes === 'number' && Number.isFinite(rec.original_bytes) && rec.original_bytes >= 0) {
+          event.original_bytes = Math.trunc(rec.original_bytes);
+        }
+      }
 
       // Never schedule text or raw_input on GBrain read/secret tool_result events (blocks smuggled body fields).
       if (rec.text !== undefined && !isBrainReadResult) {
@@ -864,9 +974,10 @@ export function redactObservableBatch(input: RedactBatchInput): RedactBatchResul
         event.exit_status = typeof rec.exit_status === 'number' && Number.isFinite(rec.exit_status) ? Math.trunc(rec.exit_status) : null;
         event.ok = typeof rec.ok === 'boolean' ? rec.ok : null;
         if (isSecretReveal) {
+          seedRevealedSecretValues(rec.raw_stdout, rec.raw_stderr, state.echoValues, state.rules);
           event.citation_stub = {
             slug: '_secret_redacted',
-            source_id: input.sourceId,
+            source_id: sanitizeStubSourceId(inferToolSourceIdFromInput(linkedCall?.raw_input), input.sourceId),
             content_hash: null,
             chunk_id: null,
             redacted_reason: 'secret_reveal_redacted',
@@ -878,14 +989,17 @@ export function redactObservableBatch(input: RedactBatchInput): RedactBatchResul
           event.bounded_stdout = undefined;
           event.bounded_stderr = undefined;
         } else if (isBrainReadResult) {
+          if (typeof rec.raw_stdout === 'string') seedSecretsOnly(rec.raw_stdout, state.echoValues, state.rules);
+          if (typeof rec.raw_stderr === 'string') seedSecretsOnly(rec.raw_stderr, state.echoValues, state.rules);
+          const targetSourceId = sanitizeStubSourceId(inferToolSourceIdFromInput(linkedCall?.raw_input), input.sourceId);
           const rawStubs = existingStubs.length > 0 && !rec.raw_stdout
             ? existingStubs
             : extractCitationStubsFromToolResult(
                 rec.raw_stdout,
-                input.sourceId,
+                targetSourceId,
                 inferToolSlugFromInput(linkedCall?.raw_input),
               );
-          const stubs = planRedactedCitationStubs(rawStubs, input.sourceId, state);
+          const stubs = planRedactedCitationStubs(rawStubs, targetSourceId, state);
           event.citation_stub = stubs[0];
           if (stubs.length > 1) event.citation_stubs = stubs;
           state.rules.add('brain_memory_reference_only');
@@ -903,7 +1017,7 @@ export function redactObservableBatch(input: RedactBatchInput): RedactBatchResul
         }
       }
 
-      if (rec.artifact_ref && typeof rec.artifact_ref === 'object') {
+      if (!isBrainReadResult && rec.artifact_ref && typeof rec.artifact_ref === 'object') {
         const artBytes = typeof rec.artifact_ref.bytes === 'number' && Number.isFinite(rec.artifact_ref.bytes) && rec.artifact_ref.bytes >= 0
           ? Math.trunc(rec.artifact_ref.bytes)
           : 0;
@@ -926,14 +1040,16 @@ export function redactObservableBatch(input: RedactBatchInput): RedactBatchResul
         event.artifact_ref = art;
       }
 
-      const validGapReason = sanitizeGapReason(rec.gap_reason);
-      if (validGapReason) {
-        event.gap_reason = validGapReason;
-        const gm = planGapMeta(rec.gap_meta, state);
-        if (gm) event.gap_meta = gm;
-      } else if (rec.kind === 'gap_marker' && rec.gap_meta !== undefined) {
-        const gm = planGapMeta(rec.gap_meta, state);
-        if (gm) event.gap_meta = gm;
+      if (!isBrainReadResult) {
+        const validGapReason = sanitizeGapReason(rec.gap_reason);
+        if (validGapReason) {
+          event.gap_reason = validGapReason;
+          const gm = planGapMeta(rec.gap_meta, state);
+          if (gm) event.gap_meta = gm;
+        } else if (rec.kind === 'gap_marker' && rec.gap_meta !== undefined) {
+          const gm = planGapMeta(rec.gap_meta, state);
+          if (gm) event.gap_meta = gm;
+        }
       }
 
       staged.push({ event, state, rawRecord: rec, pendingInputRef });

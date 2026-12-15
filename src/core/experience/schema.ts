@@ -317,11 +317,11 @@ export function canonicalizeExperienceTimestamp(raw: unknown): string {
   return new Date(0).toISOString();
 }
 
-/** Parse timestamp to epoch milliseconds (NaN when invalid). */
-export function parseExperienceTimestampMs(ts: string): number {
+/** Parse timestamp to epoch milliseconds, or null when invalid. */
+export function parseExperienceTimestampMs(ts: string): number | null {
   const strict = parseStrictIsoTimestamp(ts);
-  if (strict) return Date.parse(strict);
-  return Date.parse(ts);
+  const ms = strict ? Date.parse(strict) : Date.parse(ts);
+  return Number.isFinite(ms) ? ms : null;
 }
 
 export interface UntrustedExperienceEnvelope<T> {

@@ -7,7 +7,7 @@
  * kernel-locked monthly .meta.json updates, and post-fsync cursor advancement.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { configDir, loadConfig, type GBrainConfig } from '../config.ts';
 import { opError } from '../ops/contract.ts';
@@ -43,6 +43,8 @@ import {
   loadOrCreateVaultHmacKey,
   openExperienceVaultStorage,
   readCaptureCursor,
+  readRegularFileNoFollow,
+  tryLstatExperience,
   readExperienceShard,
   splitEventsForShardCap,
   withExperienceLock,
@@ -133,12 +135,12 @@ function linkRetries(events: ObservableExperienceEventV1[]): void {
   const callSigById = new Map<string, { eventId: string; sig: string }>();
   for (const ev of events) {
     if (ev.kind === 'tool_call' && ev.tool_name) {
-      const sig = ev.tool_name + ':' + JSON.stringify(ev.sanitized_input ?? null).slice(0, 256);
+      const sig = ev.session_id_hash + ':' + ev.tool_name + ':' + JSON.stringify(ev.sanitized_input ?? null).slice(0, 256);
       const priorFailedId = lastFailedCallBySig.get(sig);
       if (priorFailedId) ev.retry_of_event_id = priorFailedId;
-      if (ev.tool_call_id) callSigById.set(ev.tool_call_id, { eventId: ev.event_id, sig });
+      if (ev.tool_call_id) callSigById.set(ev.session_id_hash + ':' + ev.tool_call_id, { eventId: ev.event_id, sig });
     } else if (ev.kind === 'tool_result' && ev.tool_call_id) {
-      const call = callSigById.get(ev.tool_call_id);
+      const call = callSigById.get(ev.session_id_hash + ':' + ev.tool_call_id);
       if (!call) continue;
       const failed = ev.ok === false || (typeof ev.exit_status === 'number' && ev.exit_status !== 0);
       if (failed) lastFailedCallBySig.set(call.sig, call.eventId);
@@ -185,27 +187,27 @@ export interface CaptureExperienceResult {
 
 async function readInputText(input: CaptureExperienceInput): Promise<{ text: string; byteLength: number }> {
   if (input.rawText !== undefined) {
-    return { text: input.rawText, byteLength: Buffer.byteLength(input.rawText, 'utf8') };
+    const byteLength = Buffer.byteLength(input.rawText, 'utf8');
+    if (byteLength > TRANSCRIPT_HARD_CAP_BYTES) {
+      throw opError(
+        'invalid_params',
+        'Experience capture input exceeds size cap (' + byteLength + ' bytes > ' + TRANSCRIPT_HARD_CAP_BYTES + ' bytes).',
+        'Split or bound the transcript before capturing.',
+      );
+    }
+    return { text: input.rawText, byteLength };
   }
   if (!input.inputPath || !existsSync(input.inputPath)) {
     throw opError('invalid_params', 'Experience capture requires an existing --input file or --stdin.', 'Pass --input <path> or pipe input via --stdin.');
   }
-  const size = statSync(input.inputPath).size;
   const isZst = input.inputPath.endsWith('.zst');
   const cap = isZst ? ZSTD_MAX_DECOMPRESSED_BYTES : TRANSCRIPT_HARD_CAP_BYTES;
-  if (size > cap) {
-    throw opError(
-      'invalid_params',
-      'Experience capture input exceeds size cap (' + size + ' bytes > ' + cap + ' bytes).',
-      'Split or bound the transcript before capturing.',
-    );
-  }
-  const rawBuf = readFileSync(input.inputPath);
+  const rawBuf = readRegularFileNoFollow(input.inputPath, cap);
   if (isZst) {
     const decompressed = await decompressZstdBounded(rawBuf, input.inputPath);
-    return { text: decompressed.toString('utf8'), byteLength: size };
+    return { text: decompressed.toString('utf8'), byteLength: rawBuf.byteLength };
   }
-  return { text: rawBuf.toString('utf8'), byteLength: size };
+  return { text: rawBuf.toString('utf8'), byteLength: rawBuf.byteLength };
 }
 
 function loadCaptureConfig(homeOverride?: string): GBrainConfig | null {
@@ -285,8 +287,32 @@ function bundleEventToRawRecord(ev: ObservableExperienceEventV1, idx: number, re
     ...(ev.dropped_excluded_blocks ? { dropped_excluded_blocks: ev.dropped_excluded_blocks } : {}),
     rotation_generation: ev.rotation_generation,
     stream: 'bundle',
-    anchor: ev.event_id.slice(-24) || ('b-' + idx),
+    // Always hash imported event_id into an opaque anchor so credential-bearing identifiers can never bypass redaction.
+    anchor: 'imp-' + createHash('sha256').update(ev.event_id || ('b-' + idx), 'utf8').digest('hex').slice(0, 20),
   };
+}
+
+const HOOK_SYNC_PARSE_MAX_BYTES = 12 * 1024 * 1024;
+
+function computeClaudeStatFingerprint(inputPath: string): { size: number; fingerprint: string } | null {
+  try {
+    const st = statSync(inputPath);
+    const parts = ['main:' + st.size + ':' + Math.trunc(st.mtimeMs)];
+    const stemDir = inputPath.endsWith('.jsonl') ? inputPath.slice(0, -'.jsonl'.length) : '';
+    const subDir = stemDir ? join(stemDir, 'subagents') : '';
+    if (subDir && existsSync(subDir)) {
+      for (const name of readdirSync(subDir).filter((f) => f.endsWith('.jsonl')).sort()) {
+        try {
+          const sst = statSync(join(subDir, name));
+          parts.push(name + ':' + sst.size + ':' + Math.trunc(sst.mtimeMs));
+        } catch { /* ignore transient subagent stat */ }
+      }
+    }
+    return { size: st.size, fingerprint: createHash('sha256').update(parts.join('|'), 'utf8').digest('hex').slice(0, 24) };
+  // silent-read-ok: returning null disables the O(1) stat fast-path and forces a full transcript read
+  } catch {
+    return null;
+  }
 }
 
 export async function captureExperience(input: CaptureExperienceInput): Promise<CaptureExperienceResult> {
@@ -300,15 +326,24 @@ export async function captureExperience(input: CaptureExperienceInput): Promise<
   const allowPromptSummary = input.capturePromptSummary ?? (cfg?.experience?.capture?.capture_prompt_summary === true);
 
   const vaultRoot = experienceVaultRoot(home);
+  // Validate private vault root (refusing symlinks/world-writable dirs) BEFORE reading any cursor or state file.
+  if (tryLstatExperience(vaultRoot) !== null) {
+    openExperienceVaultStorage(vaultRoot);
+  }
 
-  // Fast O(1) cursor check for unchanged non-claude-code input files before reading or parsing.
-  // Always validate vault privacy + purge ledger health + empty pending spool first so corrupt state is never bypassed.
-  if (!input.dryRun && input.rawText === undefined && input.inputPath && !input.inputPath.endsWith('.zst') && input.harness !== 'claude-code' && existsSync(input.inputPath)) {
+  const directClaudeFile = input.harness === 'claude-code' && input.rawText === undefined && Boolean(input.inputPath) && !input.inputPath!.endsWith('.zst');
+  const claudeStat = directClaudeFile && input.inputPath ? computeClaudeStatFingerprint(input.inputPath) : null;
+
+  // Fast O(1) cursor check for unchanged input files (including Claude Code via main+subagent stat fingerprint).
+  // Always validate vault privacy + purge ledger health + empty pending spool before short-circuiting.
+  if (!input.dryRun && input.rawText === undefined && input.inputPath && !input.inputPath.endsWith('.zst') && existsSync(input.inputPath)) {
     const fileKey = input.cursorKey ?? defaultCursorKey(input.inputPath);
     const cur = readCaptureCursor(vaultRoot, input.sourceId, input.harness);
     const prevFile = cur.files[fileKey];
-    const sizeNow = statSync(input.inputPath).size;
-    if (prevFile && prevFile.offset_bytes === sizeNow && sizeNow > 0) {
+    const unchanged = directClaudeFile
+      ? Boolean(prevFile && claudeStat && prevFile.stat_fingerprint && prevFile.stat_fingerprint === claudeStat.fingerprint)
+      : Boolean(prevFile && prevFile.offset_bytes === statSync(input.inputPath).size && prevFile.offset_bytes > 0);
+    if (unchanged) {
       openExperienceVaultStorage(vaultRoot);
       loadActiveExperienceTombstonesSync(vaultRoot);
       if (!hasPendingExperiencePurges(vaultRoot)) {
@@ -329,16 +364,37 @@ export async function captureExperience(input: CaptureExperienceInput): Promise<
     }
   }
 
+  // Bounded hook-wakeup latency guard: never start multi-second sync parsing of huge transcripts under a tight hook deadline.
+  if (input.deadlineAt !== undefined && !input.dryRun) {
+    const approxSize = directClaudeFile
+      ? (claudeStat?.size ?? 0)
+      : (input.rawText !== undefined ? Buffer.byteLength(input.rawText, 'utf8') : (input.inputPath && existsSync(input.inputPath) ? statSync(input.inputPath).size : 0));
+    if (Date.now() >= input.deadlineAt || approxSize > HOOK_SYNC_PARSE_MAX_BYTES) {
+      return {
+        ok: true,
+        dry_run: false,
+        source_id: input.sourceId,
+        harness: input.harness,
+        events_captured: 0,
+        shards_written: [],
+        shards_deduplicated: 0,
+        total_redactions: 0,
+        quarantined: [],
+        meta_entries: [],
+        cursor_advanced: false,
+      };
+    }
+  }
+
   const hmacKey = await loadOrCreateVaultHmacKey(vaultRoot);
   // Avoid double full-file reads for claude-code direct file capture; parseClaudeObservableSessionFile enforces size cap and reads once.
-  const directClaudeFile = input.harness === 'claude-code' && input.rawText === undefined && Boolean(input.inputPath) && !input.inputPath!.endsWith('.zst');
   let text = '';
   let byteLength = 0;
   if (directClaudeFile) {
     if (!input.inputPath || !existsSync(input.inputPath)) {
       throw opError('invalid_params', 'Experience capture requires an existing --input file or --stdin.', 'Pass --input <path> or pipe input via --stdin.');
     }
-    byteLength = statSync(input.inputPath).size;
+    byteLength = claudeStat?.size ?? statSync(input.inputPath).size;
     if (byteLength > TRANSCRIPT_HARD_CAP_BYTES) {
       throw opError(
         'invalid_params',
@@ -356,6 +412,7 @@ export async function captureExperience(input: CaptureExperienceInput): Promise<
   let quarantined: QuarantineRecord[] = [];
   let totalRedactions = 0;
   let effectiveHarness: ExperienceHarness = input.harness;
+  let resolvedRepo = input.repo;
 
   const firstLine = directClaudeFile ? '' : (text.split('\n', 1)[0]?.trim() ?? '');
   const isPrebuiltBundle = !directClaudeFile && isStrictPrebuiltBundleHeader(firstLine, input.harness);
@@ -400,6 +457,10 @@ export async function captureExperience(input: CaptureExperienceInput): Promise<
       rawRecords = extractCapyThreadRecords(parsedJson, { repo: input.repo }).records;
     } else {
       throw opError('invalid_params', 'Harness ' + input.harness + ' is contract-conformance only in v1; pass an observable-experience-bundle/v1 NDJSON fixture.', 'Export or supply a bundle with schema_version observable-experience-bundle/v1.');
+    }
+    if (!resolvedRepo) {
+      const inferred = rawRecords.find((r) => typeof r.repo === 'string' && r.repo.trim())?.repo?.trim();
+      if (inferred) resolvedRepo = inferred;
     }
     const redacted = redactObservableBatch({
       harness: effectiveHarness,
@@ -502,7 +563,7 @@ export async function captureExperience(input: CaptureExperienceInput): Promise<
           }
           const sortedRefs = [...new Set(sessionDayRefs)].sort();
           const primaryRef = sortedRefs[sortedRefs.length - 1]!;
-          metaEntries.push(summarizeShardForMeta(primaryRef, sessionDayEvents, input.repo, sortedRefs));
+          metaEntries.push(summarizeShardForMeta(primaryRef, sessionDayEvents, resolvedRepo, sortedRefs));
         }
         await appendMonthlyMetaEntries(vaultRoot, metaEntries);
         capturedCount = newlyWrittenEvents;
@@ -514,7 +575,7 @@ export async function captureExperience(input: CaptureExperienceInput): Promise<
   if (!input.dryRun && !deadlineExceeded && (input.cursorKey || input.inputPath)) {
     // Cursor advances ONLY after shard fsync + dir flush + meta update succeed (even when an individual event was quarantined).
     const fileKey = input.cursorKey ?? defaultCursorKey(input.inputPath!);
-    await advanceCaptureCursor(vaultRoot, input.sourceId, effectiveHarness, fileKey, byteLength, events.length);
+    await advanceCaptureCursor(vaultRoot, input.sourceId, effectiveHarness, fileKey, byteLength, events.length, claudeStat?.fingerprint);
     cursorAdvanced = true;
   }
 

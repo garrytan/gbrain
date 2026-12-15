@@ -6,8 +6,8 @@
  * Zero writes to pages/chunks/facts/episode_* and zero SQL migrations.
  */
 import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, existsSync, fchmodSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { chmodSync, closeSync, constants as fsConstants, existsSync, fchmodSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeSync, type Stats } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createZstdDecompress, zstdCompressSync } from 'node:zlib';
 import { configDir } from '../config.ts';
 import { flushDirectory } from '../fs-durable.ts';
@@ -49,10 +49,61 @@ export async function openExperienceVaultStorageAsync(vaultRoot: string): Promis
   return LocalStorage.createPrivate(vaultRoot);
 }
 
-function writeAllSync(fd: number, data: Buffer | Uint8Array): void {
+export function writeAllSync(fd: number, data: Buffer | Uint8Array): void {
   let offset = 0;
   while (offset < data.byteLength) {
     offset += writeSync(fd, data, offset, data.byteLength - offset);
+  }
+}
+
+export function tryLstatExperience(target: string): Stats | null {
+  try {
+    return lstatSync(target);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+/** Read a regular non-symlink file with O_NOFOLLOW + fstatSync + optional byte cap. */
+export function readRegularFileNoFollow(filePath: string, maxBytes?: number): Buffer {
+  const st = lstatSync(filePath);
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new StorageNotPrivateError(filePath, 'refusing symlinked or non-regular file', 'symlink');
+  }
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  const fd = openSync(filePath, flags);
+  try {
+    const fst = fstatSync(fd);
+    if (!fst.isFile()) {
+      throw new StorageNotPrivateError(filePath, 'refusing non-regular file', 'symlink');
+    }
+    if (maxBytes !== undefined && fst.size > maxBytes) {
+      throw opError(
+        'invalid_params',
+        'Experience input exceeds size cap (' + fst.size + ' bytes > ' + maxBytes + ' bytes).',
+        'Split or bound the input before reading.',
+      );
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    for (;;) {
+      const n = readSync(fd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      total += n;
+      if (maxBytes !== undefined && total > maxBytes) {
+        throw opError(
+          'invalid_params',
+          'Experience input exceeds size cap (' + total + ' bytes > ' + maxBytes + ' bytes).',
+          'Split or bound the input before reading.',
+        );
+      }
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    return chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -89,29 +140,50 @@ export async function withExperienceLock<T>(
   }
 }
 
-/** Ensure a private vault subdirectory exists with owner-only permissions (0700 on POSIX; staged empty ACL-protected rename on Windows). */
-export async function ensurePrivateExperienceDir(dir: string): Promise<void> {
-  let existingStat: ReturnType<typeof lstatSync> | null = null;
-  try {
-    existingStat = lstatSync(dir);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+function assertPrivateExperienceDirStats(target: string, st: Stats): void {
+  if (st.isSymbolicLink()) {
+    throw new StorageNotPrivateError(target, 'refusing symlinked experience directory', 'symlink');
   }
-  if (existingStat !== null) {
-    if (existingStat.isSymbolicLink()) {
-      throw new StorageNotPrivateError(dir, 'refusing symlinked experience directory', 'symlink');
+  if (!st.isDirectory()) {
+    throw new StorageNotPrivateError(target, 'experience directory path is not a directory', 'chmod_unsupported');
+  }
+  if (process.platform !== 'win32') {
+    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+      throw new StorageNotPrivateError(target, 'refusing experience directory owned by another user', 'world_writable');
     }
-    if (!existingStat.isDirectory()) {
-      throw new StorageNotPrivateError(dir, 'experience directory path is not a directory', 'chmod_unsupported');
+    if ((st.mode & 0o002) !== 0) {
+      throw new StorageNotPrivateError(target, 'refusing world-writable experience directory', 'world_writable');
     }
-    if (process.platform !== 'win32') chmodSync(dir, 0o700);
+    if ((st.mode & 0o020) !== 0) {
+      throw new StorageNotPrivateError(target, 'refusing group-writable experience directory', 'world_writable');
+    }
+  }
+}
+
+function inferVaultRootAnchor(targetDir: string): string | null {
+  const norm = resolve(targetDir);
+  const marker = sep + EXPERIENCE_VAULT_SUBDIR;
+  const idx = norm.lastIndexOf(marker);
+  if (idx === -1) return null;
+  const after = idx + marker.length;
+  if (after === norm.length || norm[after] === sep) {
+    return norm.slice(0, after);
+  }
+  return null;
+}
+
+async function ensureSinglePrivateDir(dir: string): Promise<void> {
+  const existing = tryLstatExperience(dir);
+  if (existing !== null) {
+    assertPrivateExperienceDirStats(dir, existing);
+    if (process.platform !== 'win32' && (existing.mode & 0o777) !== 0o700) {
+      chmodSync(dir, 0o700);
+    }
     return;
   }
   const parent = dirname(dir);
-  if (parent !== dir && !existsSync(parent)) {
-    await ensurePrivateExperienceDir(parent);
-  }
   if (process.platform === 'win32') {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- staging sibling inside validated parent before atomic rename
     const staged = join(parent, '.gbrain-dir.' + randomBytes(8).toString('hex'));
     mkdirSync(staged, { mode: 0o700 });
     try {
@@ -120,7 +192,9 @@ export async function ensurePrivateExperienceDir(dir: string): Promise<void> {
       flushDirectory(parent, { bestEffort: true });
     } catch (err) {
       rmSync(staged, { recursive: true, force: true });
-      if (!existsSync(dir)) throw err;
+      const raced = tryLstatExperience(dir);
+      if (raced === null) throw err;
+      assertPrivateExperienceDirStats(dir, raced);
     }
     return;
   }
@@ -128,9 +202,57 @@ export async function ensurePrivateExperienceDir(dir: string): Promise<void> {
     mkdirSync(dir, { mode: 0o700 });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    const raced = tryLstatExperience(dir);
+    if (raced === null) throw err;
+    assertPrivateExperienceDirStats(dir, raced);
+    if ((raced.mode & 0o777) !== 0o700) chmodSync(dir, 0o700);
+    return;
   }
-  chmodSync(dir, 0o700);
+  const created = tryLstatExperience(dir);
+  if (created === null) {
+    throw new StorageNotPrivateError(dir, 'experience directory disappeared after creation', 'chmod_unsupported');
+  }
+  assertPrivateExperienceDirStats(dir, created);
+  if ((created.mode & 0o777) !== 0o700) chmodSync(dir, 0o700);
   flushDirectory(parent, { bestEffort: true });
+}
+
+/** Ensure a private vault subdirectory exists with owner-only permissions, validating every segment from vaultRoot down (no symlink escapes). */
+export async function ensurePrivateExperienceDir(dir: string, vaultRoot?: string): Promise<void> {
+  const absDir = resolve(dir);
+  const anchor = vaultRoot ? resolve(vaultRoot) : inferVaultRootAnchor(absDir);
+  if (anchor) {
+    const rel = relative(anchor, absDir);
+    if (rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) {
+      throw new StorageNotPrivateError(absDir, 'experience directory escapes vault root', 'symlink');
+    }
+    await openExperienceVaultStorageAsync(anchor);
+    const canonicalAnchor = realpathSync(anchor);
+    let cur = anchor;
+    if (rel !== '' && rel !== '.') {
+      for (const part of rel.split(sep).filter(Boolean)) {
+        // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- walking validated relative segments inside vaultRoot
+        cur = join(cur, part);
+        await ensureSinglePrivateDir(cur);
+        const realCur = realpathSync(cur);
+        const realRel = relative(canonicalAnchor, realCur);
+        if (realRel === '..' || realRel.startsWith('..' + sep) || isAbsolute(realRel)) {
+          throw new StorageNotPrivateError(cur, 'refusing symlinked experience directory escaping vault root', 'symlink');
+        }
+      }
+    }
+    return;
+  }
+  const parent = dirname(absDir);
+  if (parent !== absDir) {
+    const pStat = tryLstatExperience(parent);
+    if (pStat === null) {
+      await ensurePrivateExperienceDir(parent);
+    } else if (pStat.isSymbolicLink()) {
+      throw new StorageNotPrivateError(parent, 'refusing symlinked parent experience directory', 'symlink');
+    }
+  }
+  await ensureSinglePrivateDir(absDir);
 }
 
 /** Atomic durable 0600 write + fsync + directory flush inside an already-verified private dir. */
@@ -507,7 +629,7 @@ export interface CaptureCursorState {
   source_id: string;
   harness: ExperienceHarness;
   updated_at: string;
-  files: Record<string, { offset_bytes: number; last_seq: number; updated_at: string }>;
+  files: Record<string, { offset_bytes: number; last_seq: number; updated_at: string; stat_fingerprint?: string }>;
 }
 
 function cursorFilePath(vaultRoot: string, sourceId: string, harness: ExperienceHarness): string {
@@ -516,26 +638,33 @@ function cursorFilePath(vaultRoot: string, sourceId: string, harness: Experience
 }
 
 export function readCaptureCursor(vaultRoot: string, sourceId: string, harness: ExperienceHarness): CaptureCursorState {
+  const empty: CaptureCursorState = {
+    schema_version: 'experience-cursor/v1',
+    source_id: sourceId,
+    harness,
+    updated_at: new Date(0).toISOString(),
+    files: {},
+  };
+  const cursorsDir = join(vaultRoot, 'cursors');
+  const cursorsStat = tryLstatExperience(cursorsDir);
+  if (cursorsStat === null) return empty;
+  assertPrivateExperienceDirStats(cursorsDir, cursorsStat);
+  const srcDir = join(cursorsDir, sourceId);
+  const srcStat = tryLstatExperience(srcDir);
+  if (srcStat === null) return empty;
+  assertPrivateExperienceDirStats(srcDir, srcStat);
   const p = cursorFilePath(vaultRoot, sourceId, harness);
-  if (!existsSync(p)) {
-    return {
-      schema_version: 'experience-cursor/v1',
-      source_id: sourceId,
-      harness,
-      updated_at: new Date(0).toISOString(),
-      files: {},
-    };
+  const st = tryLstatExperience(p);
+  if (st === null) return empty;
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new StorageNotPrivateError(p, 'refusing symlinked or non-regular experience cursor file', 'symlink');
   }
   try {
-    return JSON.parse(readFileSync(p, 'utf8')) as CaptureCursorState;
-  } catch {
-    return {
-      schema_version: 'experience-cursor/v1',
-      source_id: sourceId,
-      harness,
-      updated_at: new Date(0).toISOString(),
-      files: {},
-    };
+    const raw = readRegularFileNoFollow(p, 4 * 1024 * 1024).toString('utf8');
+    return JSON.parse(raw) as CaptureCursorState;
+  } catch (err) {
+    if (err instanceof StorageNotPrivateError) throw err;
+    return empty;
   }
 }
 
@@ -546,15 +675,21 @@ export async function advanceCaptureCursor(
   fileKey: string,
   offsetBytes: number,
   lastSeq: number,
+  statFingerprint?: string,
 ): Promise<CaptureCursorState> {
   await openExperienceVaultStorageAsync(vaultRoot);
   const p = cursorFilePath(vaultRoot, sourceId, harness);
-  await ensurePrivateExperienceDir(dirname(p));
+  await ensurePrivateExperienceDir(dirname(p), vaultRoot);
   return withExperienceLock(p + '.lock', async () => {
     const cur = readCaptureCursor(vaultRoot, sourceId, harness);
     const now = new Date().toISOString();
     cur.updated_at = now;
-    cur.files[fileKey] = { offset_bytes: offsetBytes, last_seq: lastSeq, updated_at: now };
+    cur.files[fileKey] = {
+      offset_bytes: offsetBytes,
+      last_seq: lastSeq,
+      updated_at: now,
+      ...(statFingerprint ? { stat_fingerprint: statFingerprint } : {}),
+    };
     await writePrivateDurableFile(p, Buffer.from(JSON.stringify(cur, null, 2) + '\n', 'utf8'));
     return cur;
   }, 10_000);
@@ -579,12 +714,14 @@ export function localExperiencePresence(
   const allowedSet = scope?.allowedSources ? new Set(scope.allowedSources) : null;
   if (scope?.sourceId && allowedSet && !allowedSet.has(scope.sourceId)) return { count: 0, sources: [] };
   const root = experienceVaultRoot(home);
-  if (!existsSync(root)) return { count: 0, sources: [] };
+  const rootStat = tryLstatExperience(root);
+  if (rootStat === null || rootStat.isSymbolicLink() || !rootStat.isDirectory()) return { count: 0, sources: [] };
   try {
     let count = 0;
     const sources = new Set<string>();
     const walk = (dir: string, topSource?: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isSymbolicLink()) continue;
         if (entry.name.startsWith('.') || entry.name === '_meta' || entry.name === 'cursors' || entry.name === 'pending-purges') continue;
         if (!topSource) {
           if (scope?.sourceId && entry.name !== scope.sourceId) continue;

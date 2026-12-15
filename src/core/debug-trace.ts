@@ -10,21 +10,36 @@ import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, open
 import { join } from 'node:path';
 import { configDir } from './config.ts';
 import { flushDirectory } from './fs-durable.ts';
-import { applyRedaction, planRedaction } from './secret-scan.ts';
+import { applyRedaction, planRedaction, TRANSCRIPT_LANE_SCAN_OPTS } from './secret-scan.ts';
 
 const MAX_TRACE_FILES = 20;
 const MAX_TRACE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const PRE_SCAN_TRACE_CAP_BYTES = 1024 * 1024;
 const MAX_TRACE_BYTES = 128 * 1024;
 const CRASH_FILE_RE = /^crash-\d{8}T\d{6}Z-[0-9a-f]{8}\.log$/;
+const TRACE_PRESIGNED_RE = /((?:[?&]|\\u0026)(?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|Signature|sig|token|access_token|api_key|apikey|key)=)((?:\\\/|[^&#\s'"\\])+)/gi;
+const TRACE_RECOVERY_KEY_RE = /(?:gbrain-rk-v\d+-[A-Za-z0-9_-]{16,}|GBRAIN_RECOVERY_KEY=(?:\\\/|[A-Za-z0-9_+/=-]){16,})(?![A-Za-z0-9_+/=-])/g;
 
 export function debugTraceEnabled(env: Record<string, string | undefined> = process.env): boolean {
   return env.GBRAIN_DEBUG_TRACE === '1';
 }
 
 function redactTraceText(raw: string): string {
-  const capped = raw.length > MAX_TRACE_BYTES ? raw.slice(0, MAX_TRACE_BYTES) + '\n...[truncated]' : raw;
-  const plan = planRedaction(capped, { highEntropy: true, labeledCredentials: true });
-  return applyRedaction(plan);
+  const preCapped = raw.length > PRE_SCAN_TRACE_CAP_BYTES ? raw.slice(0, PRE_SCAN_TRACE_CAP_BYTES) : raw;
+  const plan = planRedaction(preCapped, TRANSCRIPT_LANE_SCAN_OPTS);
+  let redacted = applyRedaction(plan)
+    .replace(TRACE_PRESIGNED_RE, '$1<REDACTED:presigned_url>')
+    .replace(TRACE_RECOVERY_KEY_RE, (m) => {
+      const eq = m.indexOf('=');
+      return eq > 0 ? m.slice(0, eq + 1) + '<REDACTED:gbrain_recovery_key>' : '<REDACTED:gbrain_recovery_key>';
+    });
+  if (redacted.length > MAX_TRACE_BYTES) {
+    let cut = redacted.slice(0, MAX_TRACE_BYTES);
+    const openTag = cut.lastIndexOf('<REDACTED:');
+    if (openTag !== -1 && cut.indexOf('>', openTag) === -1) cut = cut.slice(0, openTag);
+    redacted = cut + '\n...[truncated]';
+  }
+  return redacted;
 }
 
 function ensurePrivateLogsDir(dir: string): boolean {

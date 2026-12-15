@@ -52,7 +52,14 @@ function extractCapyToolCallsFromMessage(msg: Record<string, unknown>, base: { t
     if (!t) continue;
     const toolName = str(t.name) ?? str(t.tool) ?? 'unknown_tool';
     const callId = str(t.id) ?? str(t.tool_call_id) ?? ('capy-call-' + i);
-    const rawInput = t.input ?? t.arguments ?? t.args ?? null;
+    const rawInputRaw = t.input ?? t.arguments ?? t.args ?? null;
+    let rawInput: unknown = rawInputRaw;
+    if (typeof rawInputRaw === 'string') {
+      const trimmed = rawInputRaw.trim();
+      if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+        try { rawInput = JSON.parse(trimmed); } catch { /* keep raw string */ }
+      }
+    }
     const toolSubagentPath = str(t.subagent_path) ?? str(t.subagentPath) ?? base.subagentPath;
     const toolSenderRelation = str(t.sender_relation) ?? str(t.senderRelation) ?? base.senderRelation;
     out.push({
@@ -88,8 +95,8 @@ function extractCapyToolCallsFromMessage(msg: Record<string, unknown>, base: { t
         raw_session_id: base.sid,
         ...(base.parentSid ? { raw_parent_session_id: base.parentSid } : {}),
         ...(base.captainId ? { raw_captain_id: base.captainId } : {}),
-        ...(base.subagentPath ? { subagent_path: base.subagentPath } : {}),
-        ...(base.senderRelation ? { sender_relation: base.senderRelation } : {}),
+        ...(toolSubagentPath ? { subagent_path: toolSubagentPath } : {}),
+        ...(toolSenderRelation ? { sender_relation: toolSenderRelation } : {}),
         tool_call_id: callId,
         tool_name: toolName,
         ...(rawStdout !== undefined ? { raw_stdout: rawStdout } : {}),
@@ -172,11 +179,26 @@ export function extractCapyThreadRecords(rawInput: unknown, opts: { repo?: strin
 
     const role = str(msg.role) ?? (senderObj?.from === 'user' ? 'user' : 'assistant');
     if (role === 'tool') {
-      const rawStdout = typeof msg.stdout === 'string' ? msg.stdout : typeof msg.output === 'string' ? msg.output : typeof msg.result === 'string' ? msg.result : undefined;
+      const rawStdout = typeof msg.stdout === 'string'
+        ? msg.stdout
+        : typeof msg.output === 'string'
+          ? msg.output
+          : typeof msg.result === 'string'
+            ? msg.result
+            : typeof msg.content === 'string'
+              ? msg.content
+              : msg.output !== undefined && msg.output !== null
+                ? JSON.stringify(msg.output)
+                : msg.result !== undefined && msg.result !== null
+                  ? JSON.stringify(msg.result)
+                  : msg.content !== undefined && msg.content !== null
+                    ? JSON.stringify(msg.content)
+                    : undefined;
       const rawStderr = typeof msg.stderr === 'string' ? msg.stderr : undefined;
       const exitStatus = typeof msg.exit_code === 'number' ? msg.exit_code : typeof msg.exitCode === 'number' ? msg.exitCode : null;
       const isError = typeof msg.is_error === 'boolean' ? msg.is_error : typeof msg.isError === 'boolean' ? msg.isError : null;
       const ok = isError !== null ? !isError : exitStatus !== null ? exitStatus === 0 : null;
+      const explicitToolName = str(msg.tool_name) ?? str(msg.toolName) ?? str(msg.name);
       records.push({
         kind: 'tool_result',
         timestamp: ts,
@@ -186,7 +208,7 @@ export function extractCapyThreadRecords(rawInput: unknown, opts: { repo?: strin
         ...(msgSubagentPath ? { subagent_path: msgSubagentPath } : {}),
         ...(senderRelation ? { sender_relation: senderRelation } : {}),
         tool_call_id: str(msg.tool_call_id) ?? str(msg.toolCallId) ?? 'capy-tool-result',
-        tool_name: str(msg.tool_name) ?? str(msg.toolName) ?? str(msg.name) ?? 'unknown_tool',
+        ...(explicitToolName ? { tool_name: explicitToolName } : {}),
         ...(rawStdout !== undefined ? { raw_stdout: rawStdout } : {}),
         ...(rawStderr !== undefined ? { raw_stderr: rawStderr } : {}),
         exit_status: exitStatus,

@@ -727,26 +727,49 @@ const factsDrainProbe: Prober = {
   },
 };
 
-const localExperienceProbe: Prober = {
-  capability: 'local_experience',
-  async run() {
+/**
+ * Owner- and source-scope-gated local observable experience readiness entry.
+ * Never runs over HTTP transport and never discloses shard counts to non-owner
+ * --stdio-member or out-of-scope stdio callers.
+ */
+export async function localExperienceReadinessEntry(
+  engine: BrainEngine,
+  opts: {
+    transport: 'stdio' | 'http';
+    stdioMember?: string;
+    scope?: { sourceId?: string; allowedSources?: readonly string[] };
+  },
+): Promise<ReadinessEntry | null> {
+  if (opts.transport !== 'stdio') return null;
+  try {
+    const { callerIsInstallOwner } = await import('./ops/onboarding.ts');
+    const isOwner = await callerIsInstallOwner({
+      engine,
+      remote: true,
+      transport: 'stdio',
+      sourceId: opts.scope?.sourceId ?? 'default',
+      ...(opts.stdioMember !== undefined ? { stdioMember: opts.stdioMember } : {}),
+    } as import('./ops/contract.ts').OperationContext);
+    if (!isOwner) return null;
     const base = { capability: 'local_experience' as const, tier: 'probed' as const, http_visible: false };
     const { localExperiencePresence } = await import('./experience/vault.ts');
-    const p = localExperiencePresence();
+    const p = localExperiencePresence(undefined, opts.scope);
     if (p.count === 0) {
-      return { ...base, state: 'not_applicable', reason: 'no_experience', why: 'No local observable experience shards exist on this host.' };
+      return { ...base, state: 'not_applicable', reason: 'no_experience', why: 'No local observable experience shards exist in scope on this host.' };
     }
     return {
       ...base,
       state: 'ok',
       reason: 'experience_local_only',
-      why: `${p.count} local observable experience shard(s) exist on this host outside searchable pages; inspect via local stdio MCP or \`gbrain experience find --json\` on the host.`,
+      why: `${p.count} local observable experience shard(s) exist in scope on this host outside searchable pages; inspect via local stdio MCP or \`gbrain experience find --json\` on the host.`,
       fix: { argv: ['gbrain', 'experience', 'find', '--json'], consent: [], actor: 'user', requires_exclusive: false, why: 'Queries local monthly experience metadata on the brain host, read-only.' },
     };
-  },
-};
+  } catch {
+    return null;
+  }
+}
 
-const PROBERS: readonly Prober[] = [workerProbe, backupProbe, migrationsProbe, syncProbe, transcriptsProbe, localExperienceProbe, factsDrainProbe];
+const PROBERS: readonly Prober[] = [workerProbe, backupProbe, migrationsProbe, syncProbe, transcriptsProbe, factsDrainProbe];
 
 async function runProbes(engine: BrainEngine): Promise<ReadinessEntry[]> {
   if (isEngineDegraded(engine)) return PROBERS.map(p => failedEntry(p.capability, 'engine_unreachable'));

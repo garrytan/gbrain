@@ -7,7 +7,7 @@
  * and `~/.gbrain/config.json`. Never touches the brain DB or PGLite single-writer lock.
  * Capture is OFF by default (`experience.capture.enabled = false`).
  */
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { configDir, loadConfig, loadConfigFileOnly, saveConfig, type GBrainConfig } from '../core/config.ts';
 import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
@@ -27,8 +27,39 @@ import {
   replayExperiencePurgeLedger,
   type ExperiencePurgeMatch,
 } from '../core/experience/purge.ts';
+import { TRANSCRIPT_HARD_CAP_BYTES } from '../core/transcripts/claude-code-jsonl.ts';
 import { EXPERIENCE_HARNESSES, parseStrictIsoTimestamp, type ExperienceHarness } from '../core/experience/schema.ts';
-import { experienceVaultRoot, listExperienceShards, loadOrCreateVaultHmacKey, localExperiencePresence, readExperienceShard } from '../core/experience/vault.ts';
+import { experienceVaultRoot, listExperienceShards, loadOrCreateVaultHmacKey, localExperiencePresence, readExperienceShard, readRegularFileNoFollow, tryLstatExperience, writePrivateDurableFile } from '../core/experience/vault.ts';
+
+function readStdinChunk(buf: Buffer): number | 'eagain' {
+  try {
+    return readSync(0, buf, 0, buf.length, null);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EAGAIN') return 'eagain';
+    throw err;
+  }
+}
+
+function readStdinBounded(maxBytes: number): string {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  const buf = Buffer.allocUnsafe(64 * 1024);
+  for (;;) {
+    const n = readStdinChunk(buf);
+    if (n === 'eagain') continue;
+    if (n <= 0) break;
+    total += n;
+    if (total > maxBytes) {
+      throw opError(
+        'invalid_params',
+        'Experience capture --stdin input exceeds size cap (' + total + ' bytes > ' + maxBytes + ' bytes).',
+        'Split or bound the transcript before piping to --stdin.',
+      );
+    }
+    chunks.push(Buffer.from(buf.subarray(0, n)));
+  }
+  return (chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total)).toString('utf8');
+}
 
 const HARNESS_SET: ReadonlySet<string> = new Set(EXPERIENCE_HARNESSES);
 
@@ -143,7 +174,7 @@ async function runStatus(json: boolean): Promise<void> {
     `Vault: ${vaultRoot}`,
     `Shards: ${presence.count} | Sessions indexed: ${doc.sessions_indexed} | Quarantined events: ${quarantinedEvents}`,
     `Retention: ${doc.retention_days}d | Prompt summaries: ${doc.capture_prompt_summary ? 'on' : 'off'}`,
-    `Purge ledger: ${ledger.state} (${doc.purge_ledger_entries} line(s), epoch: ${doc.deletion_watermark?.purge_epoch ?? 0})`,
+    `Purge ledger: ${doc.purge_ledger_status} (${doc.purge_ledger_entries} line(s), epoch: ${doc.deletion_watermark?.purge_epoch ?? 0})${ledgerError ? ' — ' + ledgerError : ''}`,
   ].join('\n') + '\n';
   await out(json, doc, human);
 }
@@ -214,7 +245,7 @@ async function runCapture(args: string[], json: boolean): Promise<void> {
   }
   try {
     assertValidSourceId(sourceId);
-    const rawText = useStdin && !inputPath ? readFileSync(0, 'utf8') : undefined;
+    const rawText = useStdin && !inputPath ? readStdinBounded(TRANSCRIPT_HARD_CAP_BYTES) : undefined;
     const result = await captureExperience({
       harness: normalizedHarness as ExperienceHarness,
       ...(inputPath ? { inputPath: resolve(inputPath) } : {}),
@@ -253,7 +284,7 @@ async function runExportCapyBundle(args: string[], json: boolean): Promise<void>
   }
   try {
     assertValidSourceId(sourceId);
-    const raw = readFileSync(resolve(inputPath), 'utf8');
+    const raw = readRegularFileNoFollow(resolve(inputPath), TRANSCRIPT_HARD_CAP_BYTES).toString('utf8');
     const parsed = JSON.parse(raw) as unknown;
     const hmacKey = await loadOrCreateVaultHmacKey(experienceVaultRoot(configDir()));
     const bundle = exportCapyThreadToBundle(parsed, {
@@ -263,7 +294,11 @@ async function runExportCapyBundle(args: string[], json: boolean): Promise<void>
     });
     if (outputPath) {
       const dest = resolve(outputPath);
-      writeFileSync(dest, bundle.ndjson, { encoding: 'utf8', mode: 0o600 });
+      const destStat = tryLstatExperience(dest);
+      if (destStat !== null && (destStat.isSymbolicLink() || destStat.isDirectory())) {
+        throw opError('storage_not_private', 'Refusing symlinked or directory --output path: ' + dest, 'Write exported Capy bundles to a regular file path.');
+      }
+      await writePrivateDurableFile(dest, Buffer.from(bundle.ndjson, 'utf8'));
       const doc = {
         ok: true,
         output: dest,
@@ -407,20 +442,23 @@ async function runForget(args: string[], json: boolean): Promise<void> {
   try {
     const vaultRoot = experienceVaultRoot(configDir());
     let allCutoffIso: string | undefined;
+    const futureEventIds: string[] = [];
     if (all) {
-      let maxExistingMs = Date.now();
+      const nowMs = Date.now();
+      allCutoffIso = new Date(nowMs + 1).toISOString();
+      // Keep before_ts capped at now+1ms so one clock-skewed future-dated event (e.g., year 2099)
+      // never blocks future capture; purge any future-dated events explicitly by event_id.
       const shards = await listExperienceShards(vaultRoot, { sourceId });
       for (const s of shards) {
         try {
           const evs = await readExperienceShard(vaultRoot, s.key);
           for (const ev of evs) {
             const t = Date.parse(ev.timestamp);
-            if (Number.isFinite(t) && t >= maxExistingMs) maxExistingMs = t + 1;
+            if (Number.isFinite(t) && t > nowMs) futureEventIds.push(ev.event_id);
           }
-        } catch { // silent-read-ok: unreadable shard skipped while computing high-water timestamp for forget --all cutoff
+        } catch { // silent-read-ok: unreadable shard skipped while scanning future-dated events for forget --all
         }
       }
-      allCutoffIso = new Date(maxExistingMs).toISOString();
     }
     const match: ExperiencePurgeMatch = {
       source_id: sourceId,
@@ -429,7 +467,16 @@ async function runForget(args: string[], json: boolean): Promise<void> {
       ...(normalizedBeforeTs ? { before_ts: normalizedBeforeTs } : {}),
       ...(allCutoffIso ? { before_ts: allCutoffIso } : {}),
     };
-    const result = await applyExperiencePurge(vaultRoot, match);
+    let result = await applyExperiencePurge(vaultRoot, match);
+    if (futureEventIds.length > 0) {
+      const futureRes = await applyExperiencePurge(vaultRoot, { source_id: sourceId, event_ids: [...new Set(futureEventIds)] });
+      result = {
+        ...futureRes,
+        events_removed: result.events_removed + futureRes.events_removed,
+        shards_deleted: result.shards_deleted + futureRes.shards_deleted,
+        shards_rewritten: result.shards_rewritten + futureRes.shards_rewritten,
+      };
+    }
     const human = `Tombstone ${result.request_id} (epoch ${result.purge_epoch}): removed ${result.events_removed} event(s), rewrote ${result.shards_rewritten} shard(s), deleted ${result.shards_deleted} empty shard(s).\n`;
     await out(json, result, human);
   } catch (err) {

@@ -1953,7 +1953,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
             /* best effort */
           }
         }
-        if (speaker.bank === true) await runSessionEndExperienceWakeup(cfg, io.harness, conf.path, io.env?.GBRAIN_SOURCE?.trim() || source, io.transcriptRoot, ws);
+        if (speaker.bank === true && !discoveryWasGuess) await runSessionEndExperienceWakeup(cfg, io.harness, conf.path, io.env?.GBRAIN_SOURCE?.trim() || source, io.transcriptRoot, ws);
         const retentionMs = corpusRetentionDays(cfg) * 24 * 60 * 60 * 1000;
         for (const gcDir of [dir, root]) { // the spool and the legacy top level
           gcCorpusTurnFiles(gcDir, retentionMs); // [G15]; un-ingested turns kept longer (E-N1)
