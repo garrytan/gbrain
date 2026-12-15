@@ -1,0 +1,2 @@
+UPGRADE_AVAILABLE 0.60.840.0 0.60.844.0
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log

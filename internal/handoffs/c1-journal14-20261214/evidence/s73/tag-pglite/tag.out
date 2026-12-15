@@ -1,0 +1,82 @@
+{
+  "tag": "follow-up",
+  "noop": false,
+  "slug": "projects/example",
+  "chunks": 1,
+  "status": "ok",
+  "revision": "09fde45a-6446-4c5d-8040-ee6118848c2b",
+  "source_id": "default",
+  "persistence": {
+    "mode": "filesystem",
+    "git_state": "queued",
+    "file_written": true
+  },
+  "write_through": {
+    "written": true
+  },
+  "embedding_state": "disabled",
+  "outcome": {
+    "tag": "follow-up",
+    "noop": false,
+    "slug": "projects/example",
+    "chunks": 1,
+    "status": "ok",
+    "revision": "09fde45a-6446-4c5d-8040-ee6118848c2b",
+    "source_id": "default",
+    "persistence": {
+      "mode": "filesystem",
+      "git_state": "queued",
+      "file_written": true
+    },
+    "write_through": {
+      "written": true
+    },
+    "embedding_state": "disabled"
+  },
+  "request_id": "d57bdb47-3f76-4ab8-ac55-cfa69b67d04c",
+  "state": "committed",
+  "retry_after_ms": null,
+  "created_at": "2026-12-15T04:51:57.136Z",
+  "updated_at": "2026-12-15T04:51:57.407Z",
+  "write_request": {
+    "tag": "follow-up",
+    "noop": false,
+    "slug": "projects/example",
+    "chunks": 1,
+    "status": "ok",
+    "revision": "09fde45a-6446-4c5d-8040-ee6118848c2b",
+    "source_id": "default",
+    "persistence": {
+      "mode": "filesystem",
+      "git_state": "queued",
+      "file_written": true
+    },
+    "write_through": {
+      "written": true
+    },
+    "embedding_state": "disabled",
+    "outcome": {
+      "tag": "follow-up",
+      "noop": false,
+      "slug": "projects/example",
+      "chunks": 1,
+      "status": "ok",
+      "revision": "09fde45a-6446-4c5d-8040-ee6118848c2b",
+      "source_id": "default",
+      "persistence": {
+        "mode": "filesystem",
+        "git_state": "queued",
+        "file_written": true
+      },
+      "write_through": {
+        "written": true
+      },
+      "embedding_state": "disabled"
+    },
+    "request_id": "d57bdb47-3f76-4ab8-ac55-cfa69b67d04c",
+    "state": "committed",
+    "retry_after_ms": null,
+    "created_at": "2026-12-15T04:51:57.136Z",
+    "updated_at": "2026-12-15T04:51:57.407Z"
+  }
+}

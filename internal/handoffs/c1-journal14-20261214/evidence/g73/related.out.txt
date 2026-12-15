@@ -1,0 +1,21 @@
+{"file": "test/engine-parity/fence-holds-direct.test.ts", "rc": 0, "secs": 9, "pass": 3, "fail": 0, "skip": 0, "todo": 0}
+{"file": "test/engine-parity/fence-callers.test.ts", "rc": 0, "secs": 9, "pass": 2, "fail": 0, "skip": 0, "todo": 0}
+{"file": "test/canonical-projection-history.test.ts", "rc": 0, "secs": 15, "pass": 41, "fail": 0, "skip": 0, "todo": 0}
+{"file": "test/engine-parity/part6-takes-proof.test.ts", "rc": 0, "secs": 6, "pass": 4, "fail": 0, "skip": 0, "todo": 0}
+{"file": "test/fence-refusal.test.ts", "rc": 0, "secs": 1, "pass": 19, "fail": 0, "skip": 0, "todo": 0}
+{"file": "test/fence-hold-clears-in-sync-10067.test.ts", "rc": 0, "secs": 6, "pass": 10, "fail": 0, "skip": 0, "todo": 0}
+{"file": "test/persistence-memory-mutations.test.ts", "rc": 0, "secs": 16, "pass": 11, "fail": 0, "skip": 0, "todo": 0}
+{"file": "test/persistence-semantic-pages.test.ts", "rc": 0, "secs": 5, "pass": 6, "fail": 0, "skip": 0, "todo": 0}
+{"file": "test/timeline-citations.test.ts", "rc": 0, "secs": 3, "pass": 21, "fail": 0, "skip": 0, "todo": 0}
+{"file": "test/db-only-reimport-takes-fence-11182.test.ts", "rc": 0, "secs": 52, "pass": 27, "fail": 0, "skip": 0, "todo": 0}
+{"file": "test/withdrawal-followup-writes.test.ts", "rc": 0, "secs": 12, "pass": 3, "fail": 0, "skip": 0, "todo": 0}
+{"file": "test/persistence-withdrawal-retry.test.ts", "rc": 0, "secs": 12, "pass": 3, "fail": 0, "skip": 0, "todo": 0}
+{"file": "test/mcp-param-naming-b5.test.ts", "rc": 0, "secs": 20, "pass": 20, "fail": 0, "skip": 0, "todo": 0}
+{"file": "test/write-attribution.test.ts", "rc": 0, "secs": 16, "pass": 11, "fail": 0, "skip": 0, "todo": 0}
+{"file": "test/connector-item-holds.test.ts", "rc": 0, "secs": 1, "pass": 13, "fail": 0, "skip": 0, "todo": 0}
+{"file": "test/take-resolution-survives-publish.test.ts", "rc": 0, "secs": 7, "pass": 8, "fail": 0, "skip": 0, "todo": 0}
+{"file": "test/engine-parity/take-resolution-writes-direct.test.ts", "rc": 0, "secs": 6, "pass": 2, "fail": 0, "skip": 0, "todo": 0}
+{"file": "test/fix-wave-3-integration.test.ts", "rc": 0, "secs": 50, "pass": 13, "fail": 0, "skip": 0, "todo": 0}
+{"file": "test/recreated-takes-section-keeps-stored-takes.test.ts", "rc": 0, "secs": 139, "pass": 48, "fail": 0, "skip": 0, "todo": 0}
+{"file": "test/fence-absent-append-keeps-rows.test.ts", "rc": 0, "secs": 153, "pass": 50, "fail": 0, "skip": 0, "todo": 0}
+FILES 20 TOTALS {'pass': 315, 'fail': 0, 'skip': 0, 'todo': 0} NONZERO []

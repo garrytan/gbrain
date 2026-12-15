@@ -1,0 +1,122 @@
+{
+  "noop": false,
+  "slug": "projects/example",
+  "chunks": 1,
+  "status": "created_or_updated",
+  "revision": "fa586613-b82c-4f13-a22b-b5e3b880f5da",
+  "source_id": "default",
+  "auto_links": {
+    "errors": 0,
+    "created": 0,
+    "removed": 0,
+    "wanted_count": 0,
+    "unresolved_count": 0,
+    "skipped_cross_source": 0
+  },
+  "persistence": {
+    "mode": "filesystem",
+    "git_state": "queued",
+    "file_written": true
+  },
+  "write_through": {
+    "written": true
+  },
+  "facts_backstop": {
+    "skipped": "kind:project"
+  },
+  "embedding_state": "disabled",
+  "outcome": {
+    "noop": false,
+    "slug": "projects/example",
+    "chunks": 1,
+    "status": "created_or_updated",
+    "revision": "fa586613-b82c-4f13-a22b-b5e3b880f5da",
+    "source_id": "default",
+    "auto_links": {
+      "errors": 0,
+      "created": 0,
+      "removed": 0,
+      "wanted_count": 0,
+      "unresolved_count": 0,
+      "skipped_cross_source": 0
+    },
+    "persistence": {
+      "mode": "filesystem",
+      "git_state": "queued",
+      "file_written": true
+    },
+    "write_through": {
+      "written": true
+    },
+    "facts_backstop": {
+      "skipped": "kind:project"
+    },
+    "embedding_state": "disabled"
+  },
+  "request_id": "420f2b45-438d-4897-8efa-6b228ae81f59",
+  "state": "committed",
+  "retry_after_ms": null,
+  "created_at": "2026-12-15T04:51:55.644Z",
+  "updated_at": "2026-12-15T04:51:55.865Z",
+  "write_request": {
+    "noop": false,
+    "slug": "projects/example",
+    "chunks": 1,
+    "status": "created_or_updated",
+    "revision": "fa586613-b82c-4f13-a22b-b5e3b880f5da",
+    "source_id": "default",
+    "auto_links": {
+      "errors": 0,
+      "created": 0,
+      "removed": 0,
+      "wanted_count": 0,
+      "unresolved_count": 0,
+      "skipped_cross_source": 0
+    },
+    "persistence": {
+      "mode": "filesystem",
+      "git_state": "queued",
+      "file_written": true
+    },
+    "write_through": {
+      "written": true
+    },
+    "facts_backstop": {
+      "skipped": "kind:project"
+    },
+    "embedding_state": "disabled",
+    "outcome": {
+      "noop": false,
+      "slug": "projects/example",
+      "chunks": 1,
+      "status": "created_or_updated",
+      "revision": "fa586613-b82c-4f13-a22b-b5e3b880f5da",
+      "source_id": "default",
+      "auto_links": {
+        "errors": 0,
+        "created": 0,
+        "removed": 0,
+        "wanted_count": 0,
+        "unresolved_count": 0,
+        "skipped_cross_source": 0
+      },
+      "persistence": {
+        "mode": "filesystem",
+        "git_state": "queued",
+        "file_written": true
+      },
+      "write_through": {
+        "written": true
+      },
+      "facts_backstop": {
+        "skipped": "kind:project"
+      },
+      "embedding_state": "disabled"
+    },
+    "request_id": "420f2b45-438d-4897-8efa-6b228ae81f59",
+    "state": "committed",
+    "retry_after_ms": null,
+    "created_at": "2026-12-15T04:51:55.644Z",
+    "updated_at": "2026-12-15T04:51:55.865Z"
+  }
+}

@@ -1,0 +1,4 @@
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran." request_id=2b655363-c5f7-4405-8170-d3f3c7585b5f operation=add_tag source=default slug=projects/example principal=local_cli elapsed_ms=91; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+Error [engine_capability_missing]: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+Fix: Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.
+Docs: https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell

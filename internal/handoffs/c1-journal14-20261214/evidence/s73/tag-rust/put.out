@@ -1,0 +1,118 @@
+{
+  "noop": false,
+  "slug": "projects/example",
+  "chunks": 1,
+  "status": "created_or_updated",
+  "revision": "cb07a57b-44db-4fcc-b089-1b36da21a1d2",
+  "source_id": "default",
+  "auto_links": {
+    "errors": 0,
+    "created": 0,
+    "removed": 0,
+    "wanted_count": 0,
+    "unresolved_count": 0,
+    "skipped_cross_source": 0
+  },
+  "persistence": {
+    "mode": "database"
+  },
+  "write_through": {
+    "skipped": "no_repo_configured",
+    "written": false
+  },
+  "facts_backstop": {
+    "skipped": "kind:project"
+  },
+  "embedding_state": "disabled",
+  "outcome": {
+    "noop": false,
+    "slug": "projects/example",
+    "chunks": 1,
+    "status": "created_or_updated",
+    "revision": "cb07a57b-44db-4fcc-b089-1b36da21a1d2",
+    "source_id": "default",
+    "auto_links": {
+      "errors": 0,
+      "created": 0,
+      "removed": 0,
+      "wanted_count": 0,
+      "unresolved_count": 0,
+      "skipped_cross_source": 0
+    },
+    "persistence": {
+      "mode": "database"
+    },
+    "write_through": {
+      "skipped": "no_repo_configured",
+      "written": false
+    },
+    "facts_backstop": {
+      "skipped": "kind:project"
+    },
+    "embedding_state": "disabled"
+  },
+  "request_id": "93cd9306-1929-43a7-8ce1-8c00146def15",
+  "state": "committed",
+  "retry_after_ms": null,
+  "created_at": "2026-12-15T04:51:48.244Z",
+  "updated_at": "2026-12-15T04:51:48.320Z",
+  "write_request": {
+    "noop": false,
+    "slug": "projects/example",
+    "chunks": 1,
+    "status": "created_or_updated",
+    "revision": "cb07a57b-44db-4fcc-b089-1b36da21a1d2",
+    "source_id": "default",
+    "auto_links": {
+      "errors": 0,
+      "created": 0,
+      "removed": 0,
+      "wanted_count": 0,
+      "unresolved_count": 0,
+      "skipped_cross_source": 0
+    },
+    "persistence": {
+      "mode": "database"
+    },
+    "write_through": {
+      "skipped": "no_repo_configured",
+      "written": false
+    },
+    "facts_backstop": {
+      "skipped": "kind:project"
+    },
+    "embedding_state": "disabled",
+    "outcome": {
+      "noop": false,
+      "slug": "projects/example",
+      "chunks": 1,
+      "status": "created_or_updated",
+      "revision": "cb07a57b-44db-4fcc-b089-1b36da21a1d2",
+      "source_id": "default",
+      "auto_links": {
+        "errors": 0,
+        "created": 0,
+        "removed": 0,
+        "wanted_count": 0,
+        "unresolved_count": 0,
+        "skipped_cross_source": 0
+      },
+      "persistence": {
+        "mode": "database"
+      },
+      "write_through": {
+        "skipped": "no_repo_configured",
+        "written": false
+      },
+      "facts_backstop": {
+        "skipped": "kind:project"
+      },
+      "embedding_state": "disabled"
+    },
+    "request_id": "93cd9306-1929-43a7-8ce1-8c00146def15",
+    "state": "committed",
+    "retry_after_ms": null,
+    "created_at": "2026-12-15T04:51:48.244Z",
+    "updated_at": "2026-12-15T04:51:48.320Z"
+  }
+}

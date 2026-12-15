@@ -1,0 +1,167 @@
+== red-first
+ 11 pass
+ 3 fail
+(fail) graded take claim edit pglite: a claim changed in place drops its grade and a same-claim row keeps it [300.04ms]
+(fail) graded take claim edit postgres: a claim changed in place drops its grade and a same-claim row keeps it [161.91ms]
+(fail) graded take claim edit rust: a claim changed in place drops its grade and a same-claim row keeps it, up to the named stop [63.74ms]
+== green-wt
+ 0 fail
+ 14 pass
+1
+== ctl-red
+ 12 pass
+ 2 fail
+(fail) negative control pglite: a raw read whose direct caller is a persistence module shows in sent [98.14ms]
+(fail) negative control postgres: a raw read whose direct caller is a persistence module shows in sent [61.33ms]
+1
+== nopass-base
+ 1 fail
+ 13 pass
+(fail) graded take claim edit rust: a claim changed in place drops its grade and a same-claim row keeps it, up to the named stop [62.63ms]
+== M788-skip
+ 12 pass
+ 2 fail
+(fail) graded take claim edit pglite: a claim changed in place drops its grade and a same-claim row keeps it [310.18ms]
+(fail) graded take claim edit postgres: a claim changed in place drops its grade and a same-claim row keeps it [164.23ms]
+== M788-nodistinct
+ 12 pass
+ 2 fail
+(fail) graded take claim edit pglite: a claim changed in place drops its grade and a same-claim row keeps it [299.35ms]
+(fail) graded take claim edit postgres: a claim changed in place drops its grade and a same-claim row keeps it [185.77ms]
+rc=1
+(pass) negative control pglite: a raw read whose direct caller is a persistence module shows in sent [110.49ms]
+(pass) negative control postgres: a raw read whose direct caller is a persistence module shows in sent [62.03ms]
+error: expect(received).toEqual(expected)
+(fail) timeline entry pglite: a connector-kind source stores the materialized marker and a plain source does not [725.08ms]
+(pass) takes fence edit pglite: a fence row colliding with a stored take refuses and an edit without one passes [365.72ms]
+(pass) graded take claim edit pglite: a claim changed in place drops its grade and a same-claim row keeps it [285.10ms]
+(pass) forget pglite: an unknown id is not_found and an archived source is refused as inactive [103.48ms]
+error: expect(received).toEqual(expected)
+(fail) timeline entry postgres: a connector-kind source stores the materialized marker and a plain source does not [477.80ms]
+(pass) takes fence edit postgres: a fence row colliding with a stored take refuses and an edit without one passes [194.43ms]
+(pass) graded take claim edit postgres: a claim changed in place drops its grade and a same-claim row keeps it [154.70ms]
+(pass) forget postgres: an unknown id is not_found and an archived source is refused as inactive [72.82ms]
+error: typed refusal is a parity failure: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+(fail) timeline entry rust: a connector-kind source stores the materialized marker and a plain source does not [107.76ms]
+(pass) takes fence edit rust: a fence row colliding with a stored take refuses and an edit without one stops at its named stop [112.81ms]
+(pass) graded take claim edit rust: a claim changed in place drops its grade and a same-claim row keeps it, up to the named stop [97.35ms]
+(pass) forget rust: an unknown id is not_found and an archived source is refused as inactive [78.98ms]
+[pglite arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+ 11 pass
+ 3 fail
+rc=1
+(pass) negative control pglite: a raw read whose direct caller is a persistence module shows in sent [95.31ms]
+(pass) negative control postgres: a raw read whose direct caller is a persistence module shows in sent [64.81ms]
+(pass) timeline entry pglite: a connector-kind source stores the materialized marker and a plain source does not [769.95ms]
+(pass) takes fence edit pglite: a fence row colliding with a stored take refuses and an edit without one passes [343.20ms]
+(pass) graded take claim edit pglite: a claim changed in place drops its grade and a same-claim row keeps it [311.16ms]
+error: expect(received).toEqual(expected)
+(fail) forget pglite: an unknown id is not_found and an archived source is refused as inactive [108.60ms]
+(pass) timeline entry postgres: a connector-kind source stores the materialized marker and a plain source does not [444.47ms]
+(pass) takes fence edit postgres: a fence row colliding with a stored take refuses and an edit without one passes [240.54ms]
+(pass) graded take claim edit postgres: a claim changed in place drops its grade and a same-claim row keeps it [170.82ms]
+error: expect(received).toEqual(expected)
+(fail) forget postgres: an unknown id is not_found and an archived source is refused as inactive [49.29ms]
+(pass) timeline entry rust: a connector-kind source stores the materialized marker and a plain source does not [226.70ms]
+(pass) takes fence edit rust: a fence row colliding with a stored take refuses and an edit without one stops at its named stop [110.71ms]
+(pass) graded take claim edit rust: a claim changed in place drops its grade and a same-claim row keeps it, up to the named stop [107.09ms]
+error: typed refusal is a parity failure: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+(fail) forget rust: an unknown id is not_found and an archived source is refused as inactive [32.99ms]
+[pglite arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+ 11 pass
+ 3 fail
+rc=1
+(pass) negative control pglite: a raw read whose direct caller is a persistence module shows in sent [125.91ms]
+(pass) negative control postgres: a raw read whose direct caller is a persistence module shows in sent [64.33ms]
+error: expect(received).toEqual(expected)
+(fail) timeline entry pglite: a connector-kind source stores the materialized marker and a plain source does not [815.19ms]
+error: expect(received).toEqual(expected)
+(fail) takes fence edit pglite: a fence row colliding with a stored take refuses and an edit without one passes [344.94ms]
+error: expect(received).toEqual(expected)
+(fail) graded take claim edit pglite: a claim changed in place drops its grade and a same-claim row keeps it [309.97ms]
+(pass) forget pglite: an unknown id is not_found and an archived source is refused as inactive [112.50ms]
+error: expect(received).toEqual(expected)
+(fail) timeline entry postgres: a connector-kind source stores the materialized marker and a plain source does not [481.40ms]
+error: expect(received).toEqual(expected)
+(fail) takes fence edit postgres: a fence row colliding with a stored take refuses and an edit without one passes [220.47ms]
+error: expect(received).toEqual(expected)
+(fail) graded take claim edit postgres: a claim changed in place drops its grade and a same-claim row keeps it [182.03ms]
+(pass) forget postgres: an unknown id is not_found and an archived source is refused as inactive [59.90ms]
+error: typed refusal is a parity failure: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+(fail) timeline entry rust: a connector-kind source stores the materialized marker and a plain source does not [102.05ms]
+error: typed refusal is a parity failure: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+(fail) takes fence edit rust: a fence row colliding with a stored take refuses and an edit without one stops at its named stop [92.73ms]
+error: expect(received).toEqual(expected)
+(fail) graded take claim edit rust: a claim changed in place drops its grade and a same-claim row keeps it, up to the named stop [103.16ms]
+(pass) forget rust: an unknown id is not_found and an archived source is refused as inactive [90.20ms]
+[pglite arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+ 5 pass
+ 9 fail
+rc=1
+(pass) negative control pglite: a raw read whose direct caller is a persistence module shows in sent [100.59ms]
+(pass) negative control postgres: a raw read whose direct caller is a persistence module shows in sent [64.83ms]
+(pass) timeline entry pglite: a connector-kind source stores the materialized marker and a plain source does not [742.29ms]
+error: expect(received).toEqual(expected)
+(fail) takes fence edit pglite: a fence row colliding with a stored take refuses and an edit without one passes [363.85ms]
+error: expect(received).toEqual(expected)
+(fail) graded take claim edit pglite: a claim changed in place drops its grade and a same-claim row keeps it [299.79ms]
+(pass) forget pglite: an unknown id is not_found and an archived source is refused as inactive [103.89ms]
+(pass) timeline entry postgres: a connector-kind source stores the materialized marker and a plain source does not [492.10ms]
+error: expect(received).toEqual(expected)
+(fail) takes fence edit postgres: a fence row colliding with a stored take refuses and an edit without one passes [196.90ms]
+error: expect(received).toEqual(expected)
+(fail) graded take claim edit postgres: a claim changed in place drops its grade and a same-claim row keeps it [180.84ms]
+(pass) forget postgres: an unknown id is not_found and an archived source is refused as inactive [49.22ms]
+(pass) timeline entry rust: a connector-kind source stores the materialized marker and a plain source does not [197.92ms]
+error: typed refusal is a parity failure: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+(fail) takes fence edit rust: a fence row colliding with a stored take refuses and an edit without one stops at its named stop [85.51ms]
+error: expect(received).toEqual(expected)
+(fail) graded take claim edit rust: a claim changed in place drops its grade and a same-claim row keeps it, up to the named stop [96.70ms]
+(pass) forget rust: an unknown id is not_found and an archived source is refused as inactive [79.48ms]
+[pglite arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+ 8 pass
+ 6 fail
+M84 (fail) timeline entry pglite: a connector-kind source stores the materialized marker and a plain source does not [725.08ms]
+(fail) timeline entry postgres: a connector-kind source stores the materialized marker and a plain source does not [477.80ms]
+(fail) timeline entry rust: a connector-kind source stores the materialized marker and a plain source does not [107.76ms]
+ 11 pass
+ 3 fail
+
+M521 (fail) forget pglite: an unknown id is not_found and an archived source is refused as inactive [108.60ms]
+(fail) forget postgres: an unknown id is not_found and an archived source is refused as inactive [49.29ms]
+(fail) forget rust: an unknown id is not_found and an archived source is refused as inactive [32.99ms]
+ 11 pass
+ 3 fail
+
+M708 (fail) timeline entry pglite: a connector-kind source stores the materialized marker and a plain source does not [815.19ms]
+(fail) takes fence edit pglite: a fence row colliding with a stored take refuses and an edit without one passes [344.94ms]
+(fail) graded take claim edit pglite: a claim changed in place drops its grade and a same-claim row keeps it [309.97ms]
+(fail) timeline entry postgres: a connector-kind source stores the materialized marker and a plain source does not [481.40ms]
+(fail) takes fence edit postgres: a fence row colliding with a stored take refuses and an edit without one passes [220.47ms]
+(fail) graded take claim edit postgres: a claim changed in place drops its grade and a same-claim row keeps it [182.03ms]
+(fail) timeline entry rust: a connector-kind source stores the materialized marker and a plain source does not [102.05ms]
+(fail) takes fence edit rust: a fence row colliding with a stored take refuses and an edit without one stops at its named stop [92.73ms]
+(fail) graded take claim edit rust: a claim changed in place drops its grade and a same-claim row keeps it, up to the named stop [103.16ms]
+ 5 pass
+ 9 fail
+
+M694 (fail) takes fence edit pglite: a fence row colliding with a stored take refuses and an edit without one passes [363.85ms]
+(fail) graded take claim edit pglite: a claim changed in place drops its grade and a same-claim row keeps it [299.79ms]
+(fail) takes fence edit postgres: a fence row colliding with a stored take refuses and an edit without one passes [196.90ms]
+(fail) graded take claim edit postgres: a claim changed in place drops its grade and a same-claim row keeps it [180.84ms]
+(fail) takes fence edit rust: a fence row colliding with a stored take refuses and an edit without one stops at its named stop [85.51ms]
+(fail) graded take claim edit rust: a claim changed in place drops its grade and a same-claim row keeps it, up to the named stop [96.70ms]
+ 8 pass
+ 6 fail
+
+ M src/core/persistence/canonical-projections.ts
+ M test/engine-parity/c1-timeline-forget-source-reads.test.ts
+done

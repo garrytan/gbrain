@@ -1,0 +1,20 @@
+---
+type: project
+title: Example plan
+trust_tier: agent_written
+ingested_at: '2026-12-15T04:51:55.644Z'
+source_kind: put_page
+ingested_via: put_page
+tags:
+  - follow-up
+---
+
+The widget-co renewal plan.
+
+## Takes
+
+<!--- gbrain:takes:begin -->
+| # | claim | kind | who | weight | since | source |
+|---|-------|------|-----|--------|-------|--------|
+| 1 | The renewal closes this quarter | bet | brain | 0.6 | 2026-07 | manual |
+<!--- gbrain:takes:end -->

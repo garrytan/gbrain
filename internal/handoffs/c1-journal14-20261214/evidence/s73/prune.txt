@@ -1,0 +1,1 @@
+check-engine-raw-sql-ratchet: pruned 1 row(s) in scripts/engine-raw-sql-baseline.tsv

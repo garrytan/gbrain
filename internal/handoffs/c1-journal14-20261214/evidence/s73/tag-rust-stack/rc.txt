@@ -1,0 +1,6 @@
+init rc=0
+put rc=0
+tag rc=1
+tags rc=0
+get rc=1
+HOME=/var/tmp/tagprobe-rust-vTgy

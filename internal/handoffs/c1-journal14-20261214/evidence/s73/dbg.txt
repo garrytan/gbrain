@@ -1,0 +1,69 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-timeline-forget-source-reads.test.ts:
+  Setting up brain schema (v350)...
+DBG788 "    at pipelined (/code/garrytan/gbrain/src/core/page-state/transactions.ts:475:50)"     at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-timeline-forget-source-reads.test.ts:92:124) |     at executeRaw (unknown) |     at pipelined (/code/garrytan/gbrain/src/core/page-state/transactions.ts:475:50) |     at async <anonymous> (/code/garrytan/gbrain/src/core/persistence/canonical-projections.ts:814:26) |     at async <anonymous> (/code/garrytan/gbrain/src/core/persistence/canonical-projections.ts:842:13)
+DBG788 "    at pipelined (/code/garrytan/gbrain/src/core/page-state/transactions.ts:475:50)"     at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-timeline-forget-source-reads.test.ts:92:124) |     at executeRaw (unknown) |     at pipelined (/code/garrytan/gbrain/src/core/page-state/transactions.ts:475:50) |     at async <anonymous> (/code/garrytan/gbrain/src/core/persistence/canonical-projections.ts:814:26) |     at async <anonymous> (/code/garrytan/gbrain/src/core/persistence/canonical-projections.ts:842:13)
+195 |           if (!group) resetWriteSwitches();
+196 |         }
+197 |       });
+198 |       const graded = { quality: 'correct', source: 'grader note', by: 'system' };
+199 |       const second = { row_num: 2, claim: 'A second graded take', ...graded };
+200 |       expect(out).toEqual({ sent: [], unparsedPrior: 0, value: {
+                        ^
+error: expect(received).toEqual(expected)
+
+  {
+    "sent": [],
+    "unparsedPrior": 0,
+    "value": {
+      "create": {
+        "ok": {
+          "reason": null,
+          "status": "created_or_updated",
+        },
+      },
+      "edit": {
+        "ok": {
+          "reason": null,
+          "status": "created_or_updated",
+        },
+      },
+      "takes": [
+        {
+-         "by": null,
+-         "claim": "The first take, edited",
+-         "quality": null,
+-         "row_num": 1,
+-         "source": null,
+-       },
+-       {
+          "by": "system",
+          "claim": "A second graded take",
+          "quality": "correct",
+          "row_num": 2,
+          "source": "grader note",
++       },
++       {
++         "by": null,
++         "claim": "The first take, edited",
++         "quality": null,
++         "row_num": 1,
++         "source": null,
+        },
+      ],
+    },
+  }
+
+- Expected  - 7
++ Received  + 7
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-timeline-forget-source-reads.test.ts:200:19)
+(fail) graded take claim edit pglite: a claim changed in place drops its grade and a same-claim row keeps it [501.07ms]
+[pglite arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+
+ 0 pass
+ 5 filtered out
+ 1 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [2.69s]

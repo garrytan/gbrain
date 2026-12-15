@@ -1,0 +1,80 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-timeline-forget-source-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+115 | /** The negative control's statement: a raw read sent directly from a persistence module (sync-page-fault.ts liveRevision). */
+116 | const LIVE_REVISION = 'SELECT knowledge_revision::text AS revision FROM pages WHERE source_id=$1 AND slug=$2';
+117 | for (const backend of testBackends()) {
+118 |   test(`negative control ${backend}: a raw read whose direct caller is a persistence module shows in sent`, async () => {
+119 |     const out = await onArm(backend, 'default', (_ctx, engine) => liveRevision(engine, 'default', { pageId: null, slug: 'notes/absent' }), [LIVE_REVISION]);
+120 |     expect(out).toEqual({ sent: [LIVE_REVISION], unparsedPrior: 0, value: null });
+                      ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "sent": [
+-     "SELECT knowledge_revision::text AS revision FROM pages WHERE source_id=$1 AND slug=$2",
+-   ],
++   "sent": [],
+    "unparsedPrior": 0,
+    "value": null,
+  }
+
+- Expected  - 3
++ Received  + 1
+
+      at <anonymous> (/var/tmp/j14/wt-mut73/test/engine-parity/c1-timeline-forget-source-reads.test.ts:120:17)
+(fail) negative control pglite: a raw read whose direct caller is a persistence module shows in sent [98.14ms]
+115 | /** The negative control's statement: a raw read sent directly from a persistence module (sync-page-fault.ts liveRevision). */
+116 | const LIVE_REVISION = 'SELECT knowledge_revision::text AS revision FROM pages WHERE source_id=$1 AND slug=$2';
+117 | for (const backend of testBackends()) {
+118 |   test(`negative control ${backend}: a raw read whose direct caller is a persistence module shows in sent`, async () => {
+119 |     const out = await onArm(backend, 'default', (_ctx, engine) => liveRevision(engine, 'default', { pageId: null, slug: 'notes/absent' }), [LIVE_REVISION]);
+120 |     expect(out).toEqual({ sent: [LIVE_REVISION], unparsedPrior: 0, value: null });
+                      ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "sent": [
+-     "SELECT knowledge_revision::text AS revision FROM pages WHERE source_id=$1 AND slug=$2",
+-   ],
++   "sent": [],
+    "unparsedPrior": 0,
+    "value": null,
+  }
+
+- Expected  - 3
++ Received  + 1
+
+      at <anonymous> (/var/tmp/j14/wt-mut73/test/engine-parity/c1-timeline-forget-source-reads.test.ts:120:17)
+(fail) negative control postgres: a raw read whose direct caller is a persistence module shows in sent [61.33ms]
+(pass) timeline entry pglite: a connector-kind source stores the materialized marker and a plain source does not [732.31ms]
+[persistence] phase=preparation reason=take_row_collision message="Fence stored_row_collision: in the takes fence (body), row 2. Row number(s) 2 of the takes fence are already used by a different stored take that is not in the fence. Renumber the new row, or add the stored take back to the fence." request_id=bca49189-65b7-4cfd-b93d-2ff6fc3ac13a operation=put_page source=default slug=projects/example principal=local_cli elapsed_ms=84; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) takes fence edit pglite: a fence row colliding with a stored take refuses and an edit without one passes [352.61ms]
+(pass) graded take claim edit pglite: a claim changed in place drops its grade and a same-claim row keeps it [374.84ms]
+(pass) forget pglite: an unknown id is not_found and an archived source is refused as inactive [155.09ms]
+(pass) timeline entry postgres: a connector-kind source stores the materialized marker and a plain source does not [621.51ms]
+[persistence] phase=preparation reason=take_row_collision message="Fence stored_row_collision: in the takes fence (body), row 2. Row number(s) 2 of the takes fence are already used by a different stored take that is not in the fence. Renumber the new row, or add the stored take back to the fence." request_id=4e61b78e-4c34-41b8-ae95-51fd3531be65 operation=put_page source=default slug=projects/example principal=local_cli elapsed_ms=46; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) takes fence edit postgres: a fence row colliding with a stored take refuses and an edit without one passes [277.51ms]
+(pass) graded take claim edit postgres: a claim changed in place drops its grade and a same-claim row keeps it [310.95ms]
+(pass) forget postgres: an unknown id is not_found and an archived source is refused as inactive [95.47ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) timeline entry rust: a connector-kind source stores the materialized marker and a plain source does not [324.05ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=take_row_collision message="Fence stored_row_collision: in the takes fence (body), row 2. Row number(s) 2 of the takes fence are already used by a different stored take that is not in the fence. Renumber the new row, or add the stored take back to the fence." request_id=76ee2927-412d-41fc-b8af-aad4e853fbdd operation=put_page source=default slug=projects/example principal=local_cli elapsed_ms=28; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support createVersion (option preimage) yet (it needs the page_versions capability), so nothing ran." request_id=69d4ef21-d186-4eef-a1bc-c4af39daf610 operation=put_page source=default slug=projects/example principal=local_cli elapsed_ms=18; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) takes fence edit rust: a fence row colliding with a stored take refuses and an edit without one stops at its named stop [143.12ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support createVersion (option preimage) yet (it needs the page_versions capability), so nothing ran." request_id=0649f079-c979-4aec-af83-04caf45feb04 operation=put_page source=default slug=concepts/graded principal=local_cli elapsed_ms=22; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) graded take claim edit rust: a claim changed in place drops its grade and a same-claim row keeps it, up to the named stop [118.49ms]
+(pass) forget rust: an unknown id is not_found and an archived source is refused as inactive [80.73ms]
+[pglite arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 12 pass
+ 2 fail
+ 20 expect() calls
+Ran 14 tests across 1 file. [8.06s]

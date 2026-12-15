@@ -1,0 +1,12 @@
+diff --git a/src/core/rust-engine.ts b/src/core/rust-engine.ts
+index ce4a4d16b1..a0df574960 100644
+--- a/src/core/rust-engine.ts
++++ b/src/core/rust-engine.ts
+@@ -910,6 +910,7 @@ for (const [member, cls] of Object.entries(RUST_ENGINE_MEMBERS)) {
+     writable: true,
+     enumerable: false,
+     value: function refuse(this: RustEngine): Promise<never> {
++      if (process.env.GBRAIN_PROBE_LOG) require('fs').appendFileSync(process.env.GBRAIN_PROBE_LOG, JSON.stringify({ member, stack: new Error().stack }) + '\n');
+       return Promise.reject(capabilityMissing(capability, member));
+     },
+   });

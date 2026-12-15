@@ -1,0 +1,138 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-timeline-forget-source-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) negative control pglite: a raw read whose direct caller is a persistence module shows in sent [104.01ms]
+(pass) negative control postgres: a raw read whose direct caller is a persistence module shows in sent [73.71ms]
+(pass) timeline entry pglite: a connector-kind source stores the materialized marker and a plain source does not [779.20ms]
+[persistence] phase=preparation reason=take_row_collision message="Fence stored_row_collision: in the takes fence (body), row 2. Row number(s) 2 of the takes fence are already used by a different stored take that is not in the fence. Renumber the new row, or add the stored take back to the fence." request_id=ed577fc3-009a-44f4-9dee-fa855065634b operation=put_page source=default slug=projects/example principal=local_cli elapsed_ms=80; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) takes fence edit pglite: a fence row colliding with a stored take refuses and an edit without one passes [352.11ms]
+191 |       const edit = await (backend === 'rust' ? settleStop : settle)(async () => status(await put(ctx, 'default', 'concepts/graded', page('The first take, edited'))));
+192 |       return { create, edit, takes: await takes() };
+193 |     });
+194 |     const graded = { quality: 'correct', source: 'grader note', by: 'system' };
+195 |     const second = { row_num: 2, claim: 'A second graded take', ...graded };
+196 |     expect(out).toEqual({ sent: [], unparsedPrior: 0, value: {
+                      ^
+error: expect(received).toEqual(expected)
+
+  {
+    "sent": [],
+    "unparsedPrior": 0,
+    "value": {
+      "create": {
+        "ok": {
+          "reason": null,
+          "status": "created_or_updated",
+        },
+      },
+      "edit": {
+        "ok": {
+          "reason": null,
+          "status": "created_or_updated",
+        },
+      },
+      "takes": [
+        {
+          "by": null,
+          "claim": "The first take, edited",
+          "quality": null,
+          "row_num": 1,
+          "source": null,
+        },
+        {
+-         "by": "system",
++         "by": null,
+          "claim": "A second graded take",
+-         "quality": "correct",
++         "quality": null,
+          "row_num": 2,
+-         "source": "grader note",
++         "source": null,
+        },
+      ],
+    },
+  }
+
+- Expected  - 3
++ Received  + 3
+
+      at <anonymous> (/var/tmp/j14/wt-mut73/test/engine-parity/c1-timeline-forget-source-reads.test.ts:196:17)
+(fail) graded take claim edit pglite: a claim changed in place drops its grade and a same-claim row keeps it [299.35ms]
+(pass) forget pglite: an unknown id is not_found and an archived source is refused as inactive [96.67ms]
+(pass) timeline entry postgres: a connector-kind source stores the materialized marker and a plain source does not [521.81ms]
+[persistence] phase=preparation reason=take_row_collision message="Fence stored_row_collision: in the takes fence (body), row 2. Row number(s) 2 of the takes fence are already used by a different stored take that is not in the fence. Renumber the new row, or add the stored take back to the fence." request_id=6d667984-746b-47d8-addb-d43249be86a7 operation=put_page source=default slug=projects/example principal=local_cli elapsed_ms=29; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) takes fence edit postgres: a fence row colliding with a stored take refuses and an edit without one passes [172.67ms]
+191 |       const edit = await (backend === 'rust' ? settleStop : settle)(async () => status(await put(ctx, 'default', 'concepts/graded', page('The first take, edited'))));
+192 |       return { create, edit, takes: await takes() };
+193 |     });
+194 |     const graded = { quality: 'correct', source: 'grader note', by: 'system' };
+195 |     const second = { row_num: 2, claim: 'A second graded take', ...graded };
+196 |     expect(out).toEqual({ sent: [], unparsedPrior: 0, value: {
+                      ^
+error: expect(received).toEqual(expected)
+
+  {
+    "sent": [],
+    "unparsedPrior": 0,
+    "value": {
+      "create": {
+        "ok": {
+          "reason": null,
+          "status": "created_or_updated",
+        },
+      },
+      "edit": {
+        "ok": {
+          "reason": null,
+          "status": "created_or_updated",
+        },
+      },
+      "takes": [
+        {
+          "by": null,
+          "claim": "The first take, edited",
+          "quality": null,
+          "row_num": 1,
+          "source": null,
+        },
+        {
+-         "by": "system",
++         "by": null,
+          "claim": "A second graded take",
+-         "quality": "correct",
++         "quality": null,
+          "row_num": 2,
+-         "source": "grader note",
++         "source": null,
+        },
+      ],
+    },
+  }
+
+- Expected  - 3
++ Received  + 3
+
+      at <anonymous> (/var/tmp/j14/wt-mut73/test/engine-parity/c1-timeline-forget-source-reads.test.ts:196:17)
+(fail) graded take claim edit postgres: a claim changed in place drops its grade and a same-claim row keeps it [185.77ms]
+(pass) forget postgres: an unknown id is not_found and an archived source is refused as inactive [65.70ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) timeline entry rust: a connector-kind source stores the materialized marker and a plain source does not [202.87ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=take_row_collision message="Fence stored_row_collision: in the takes fence (body), row 2. Row number(s) 2 of the takes fence are already used by a different stored take that is not in the fence. Renumber the new row, or add the stored take back to the fence." request_id=73d985c6-654c-4c8d-a402-283174d95cbc operation=put_page source=default slug=projects/example principal=local_cli elapsed_ms=19; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support createVersion (option preimage) yet (it needs the page_versions capability), so nothing ran." request_id=7dc19cd6-5ad7-4c3a-bade-29a97c8cb9a4 operation=put_page source=default slug=projects/example principal=local_cli elapsed_ms=14; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) takes fence edit rust: a fence row colliding with a stored take refuses and an edit without one stops at its named stop [115.49ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support createVersion (option preimage) yet (it needs the page_versions capability), so nothing ran." request_id=4ce24d18-6b9a-4b93-a3b9-6206804b9234 operation=put_page source=default slug=concepts/graded principal=local_cli elapsed_ms=23; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) graded take claim edit rust: a claim changed in place drops its grade and a same-claim row keeps it, up to the named stop [97.38ms]
+(pass) forget rust: an unknown id is not_found and an archived source is refused as inactive [69.73ms]
+[pglite arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-timeline-forget-source-reads.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 12 pass
+ 2 fail
+ 20 expect() calls
+Ran 14 tests across 1 file. [7.72s]

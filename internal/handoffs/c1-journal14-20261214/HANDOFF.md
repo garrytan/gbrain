@@ -1,4 +1,11 @@
-# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record and steps 10a to 10g', 10c, 10e, 10h/10i)
+# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record and steps 10a to 10g', 10c, 10e, 10h/10i, 10j)
+
+-73 update: `vorflux/c1-journal` is now at `882832852e` (tree c6c32fdede), one FF commit on 9fa17d0198. Step 10j swaps
+canonical-projections.ts:785 (was :785-788) to trunk 31dafce26a:750 byte for byte, so the grade clear in publication goes
+through the typed member clearChangedTakeResolutions. On Rust a page with a takes fence now publishes instead of stopping
+there. The claim-edit clear is proven on PGLite and Postgres; on Rust the edit stops earlier, at createVersion preimage
+(carry). #11727 (`gbrain tag`) on Rust now stops at write-gate-store.ts:85, which carry c4b823a2d5 serves. See "Step 10j".
+Stops: unchanged.
 
 -72 update: `vorflux/c1-journal` is now at `9fa17d0198` (tree 288811fb3b), two FF commits on 98bb1091ce. 7cda7f327f moves
 four raw reads behind existing typed engine reads (semantic-pages.ts:84 and memory-mutations.ts:521 to readSourceWriteRow,
@@ -117,8 +124,9 @@ resolutions below at combine time, and build the held-read pair only if the lead
 | f04005574e | Step 10c commit 1 (-68 A1+A2 order): links test header names the coalesce fallback and the fetchSourceRow stop, test only | reported (CHECKPOINT -69) |
 | 0da47c6fd2 | Step 10c: facts backstop reads hasPendingFactsExtraction / hasCompletedFactsExtraction / readOAuthClientReceiptGrant | accepted -69 (2 conditions) |
 | 98bb1091ce | -69 condition 1: a client later bound to an empty prefix list gets permission_denied from authorizeFactsBackstop, test only | accepted -71 |
-| 7cda7f327f | -72: A + :694 typed reads (readSourceWriteRow x2, hasFenceAbsentHold, matchTakeRows); Rust keep-edit stop pinned | reported (CHECKPOINT -72) |
-| 9fa17d0198 | -72: take-match pin expects the collision pre-check through matchTakeRows, test only | reported (CHECKPOINT -72) |
+| 7cda7f327f | -72: A + :694 typed reads (readSourceWriteRow x2, hasFenceAbsentHold, matchTakeRows); Rust keep-edit stop pinned | accepted -72 |
+| 9fa17d0198 | -72: take-match pin expects the collision pre-check through matchTakeRows, test only | accepted -72 |
+| 882832852e | 10j: canonical-projections.ts:785 grade clear through clearChangedTakeResolutions (trunk :750); graded take claim-edit test | reported (CHECKPOINT -73) |
 
 ## Gate
 
@@ -170,6 +178,12 @@ pass / 0 fail / 10 skip / 1 todo, NONZERO [], guards 624 / 0, every check rc 0, 
 start = end = 288811fb3b = commit tree of 9fa17d0198 (`evidence/g72/`); jsonb-pattern and jsonb-params rc 0; targeted 93
 files, 1653 pass / 5 fail, the same 5 known failures, no new ones; related list (18 takes, fence, timeline, forget and
 source-write files, `evidence/runners/related-s72.txt`) 305 pass / 0 fail. Run 1 on 7cda7f327f was red (see Losses).
+10j (one gate on the pushed head 882832852e): the same 217 files, 3113 pass / 0 fail / 10 skip / 1 todo, NONZERO [],
+guards 624 / 0, every check rc 0, overall rc=0, "receipt: clean", tree start = end = c6c32fdede = commit tree of
+882832852e (`evidence/g73/`); jsonb-pattern and jsonb-params rc 0; targeted 93 files, 1653 pass / 5 fail, the same 5
+known failures (diff against g72 empty); related list (20 files: related-s72 plus take-resolution-survives-publish and
+engine-parity/take-resolution-writes-direct, `evidence/runners/related-s73.txt`) 315 pass / 0 fail; adapter digest
+0bb0a13aa548 unchanged.
 Known flake, not one of the 5 known failures: test/managed-sync-drain.test.ts "a
 transaction open elsewhere in the cluster, holding back the cluster xmin, does not keep the drain from folding its stamp
 into the last import". Cause guess: the cluster xmin depends on timing when other connections run at the same time in the
@@ -522,7 +536,10 @@ sums (4056) differ from the tree net (4003) by merge resolutions; the total vs m
 rust, and part 8 accounts for +11385 of it.
 
 B1 reading: C1's own count is +4,003 source lines (journal-own +2,132, carry merged into journal +1,924) plus +429 rust;
-the other +11,385 is inherited from part 8. 10a adds 9 files, +92 -27, net +65 to journal-own, no rust (`git diff --numstat ef8e1f9fa3 2b12ee3fc5 -- src
+the other +11,385 is inherited from part 8.
+
+Part 8 closed for bake-off, inherited base unchanged: +11,385 inherited part 8 source lines (PR 11810 closed without merge,
+bake-off GBRA-108; the part 7b hold ends Dec 19 7:49 PM PST). 10a adds 9 files, +92 -27, net +65 to journal-own, no rust (`git diff --numstat ef8e1f9fa3 2b12ee3fc5 -- src
 ':(exclude,glob)src/**/*.test.ts' ':(exclude,glob)src/**/fixtures/**' ':(exclude,glob)src/**/*.generated.ts'`; see
 "Step 10a").
 
@@ -1012,7 +1029,81 @@ STOPS FIX new observation (recorded, no wording change yet): the first CLI remem
 with degraded_dedup true, because findCrossEntityDuplicates refused. Carry V1b adds findCrossEntitySemanticCandidates.
 Change the withdrawal.ts:222 wording only after a re-probe on the merged tree.
 
+## Step 10j (-72 ruling A: :788 as its own step)
+
+Ruling (EMBER-journal-4-72): one commit, FF on 9fa17d0198; swap canonical-projections.ts:785-788 to trunk 31dafce26a:750
+byte for byte; check the value first; red first on all 3 arms with a same-claim graded row; add the :788 UPDATE head to
+`sent`; M788 must be killed; prune the raw baseline; fresh full gate; probe #11727 with no code. B (:684, :697/:704,
+:102, :547) stays B after :788.
+
+Commit 882832852e (tree c6c32fdede), FF on 9fa17d0198. Hand-written src: 1 insertion, 4 deletions in
+canonical-projections.ts. The new line 785 is byte-identical to trunk 31dafce26a:750:
+`const clearChangedResolutions = () => projectedTakes.length ? tx.clearChangedTakeResolutions(id, claims) : Promise.resolve();`
+
+Value check (no DECISION needed): the old line resolved `[]`, the new one resolves undefined, and the member returns
+`Promise<void>` (engine-members/read-statements.ts:58). The only use is canonical-projections.ts:842
+`await step('fact_fields', () => pipelined(tx, [factFields, checkTakes, dropTakes(takesHeld), clearChangedResolutions]));`.
+That is an expression statement: `step` returns run()'s value and `pipelined` (page-state/transactions.ts:472) returns
+`unknown[]`, and both are discarded.
+
+Generated files and their generators: scripts/engine-raw-sql-baseline.tsv (`bun scripts/check-engine-raw-sql-ratchet.ts
+--prune`: canonical-projections.ts 9 -> 8). `bun test/engine-parity/coverage.ts --write`, `bun scripts/build-adapter-digests.ts`
+and `bun scripts/regen-all.ts --check` changed nothing. No rust/, .sql or write-map change; no new member; no new raw-SQL path.
+
+Test: test/engine-parity/c1-timeline-forget-source-reads.test.ts, now 14 cases. New per backend: "graded take claim edit":
+create a concept page with two fence rows, grade rows 1 and 2 (resolveTake in maintenanceTransaction), edit row 1's claim.
+PGLite and Postgres: row 1's grade (quality, source, by) is cleared, row 2 keeps it, `sent: []`. Rust: the create passes
+(it reaches :785 through pipelined), the edit stops at the named stop (KEEP_STOP, createVersion preimage), both grades stay.
+- `sent` filter change: a statement that a persistence arrow returns as a tail call to pipelined() has no frame of its own
+  (JSC proper tail calls), so the direct caller seen was `pipelined (page-state/transactions.ts:475)`. Frames in
+  page-state/transactions.ts are now passed over and pipelined's caller counts. The -72 filter missed :788 on the SQL arms.
+- RED FIRST (base src 9fa17d0198 + final test, also = M788 revert): 11 pass / 3 fail, graded take claim edit on all 3
+  arms. SQL arms: the raw UPDATE head appears in `sent` (create and edit). Rust: the create refuses with raw_sql at
+  rust-engine.ts:913 <- pipelined transactions.ts:475 <- canonical-projections.ts:842 (`mut/red-first.txt`,
+  `refusals-red.txt`).
+- GREEN: 14 / 0 (`green.txt`; `green2.txt` after a type-only fix, see Losses).
+- Negative control (filter looks for src/core/nowhere/): 12 / 2, the two controls fail (`mut/ctl-red.txt`).
+- Filter without the pipelined pass-over, base src: 13 / 1, only Rust fails (`mut/nopass-base.txt`).
+- M788-skip (`() => Promise.resolve()`): 12 / 2, KILLED on pglite and postgres. M788-nodistinct (drop
+  `AND k.claim IS DISTINCT FROM n.claim` in engine-sql/fence-projection.ts): 12 / 2, KILLED on pglite and postgres.
+  Neither is killed on Rust: the Rust edit stops at KEEP_STOP first, and Rust's SQL is in rust/ (banned).
+- -72 mutants under the new filter (`mut/m72.txt`): M84 11 / 3, M521 11 / 3, M708 5 / 9, M694 8 / 6. All killed.
+
+Rust gap (honest): the claim-edit clear on Rust is not reachable on journal. Every put_page edit of an existing page is
+lean (service.ts:135 single_write_group defaults on), so the edit stops at import-file.ts:762 createVersion preimage
+(carry serves it). With persistence.single_write_group off, the edit stops at write-gate-store.ts:85
+clearStalePageGateReceipts instead (import-screen.ts:292 <- import-file.ts:861 <- page-prepare.ts:1394 <-
+valid-time-advisory.ts:23 <- coordinator.ts:758). The Rust proof is the create; member-level clearing on Rust is proven by
+test/engine-parity/take-resolution-writes-direct.test.ts (changed and unchanged claims; coverage.tsv `serves`).
+
+Next raw site in the same function: canonical-projections.ts:794 resolveTakes (raw; trunk :756 uses
+writeFenceTakeResolutions). It runs only when the fence carries resolution cells. Not in the ruling.
+
+#11727 probe (no code; `evidence/s73/tag-*`, runner `tag-probe.sh`): fresh brain, `put` of a page with a 1-row takes
+fence, `tag projects/example follow-up`, `tags`, `get`.
+- PGLite: init 0, put 0, tag 0, tags 0 ("follow-up"), get 0 (frontmatter has the tag).
+- Rust: init 0, put 0, tag 1, tags 0 ("No tags."), get 1.
+  - tag: `Error [engine_capability_missing]` (executeRaw, raw_sql), phase=publication operation=add_tag. Stack: refuse
+    rust-engine.ts:913 <- clearStalePageGateReceipts write-gate-store.ts:85 <- import-screen.ts:292 <- import-file.ts:861
+    <- page-prepare.ts:1394 <- semantic-pages.ts:68 <- coordinator.ts:758. The lane 13 stop at :708 and the :788 stop are
+    gone. Next stop: write-gate-store.ts:85. Owner: carry. Carry c4b823a2d5 (on origin/vorflux/c1-carry 61aaa0029c) makes it
+    `tx.clearStalePageGateReceipts(...)` with Rust support; trunk 31dafce26a:76 uses deleteStalePageWriteGateReceipts;
+    master 9f0d0dcdc8 is still raw.
+  - put: exit 0, but stderr has `[persistence] phase=execution reason=storage_error` from page-body/projection.ts:235
+    (V2, carry).
+  - get: readPageTrustRows (stamp.ts:47, V3, carry).
+  - init: mcp-usage.ts:138 readClientOpUsage refuses twice (archive default, writeback nudge) with exit 0; carry
+    readClientOpUsageRows serves it.
+  - The stack came from a scratch worktree with one probe line in refuse (`tag-rust-stack/instrument.diff`), removed.
+
 ## Losses
+
+- -73: the -72 `sent` filter missed raw statements returned as tail calls to pipelined(): JSC elides the arrow's frame,
+  so the direct caller is page-state/transactions.ts. Found while writing the :788 test (debug `evidence/s73/dbg.txt`);
+  fixed in 882832852e; the -72 mutants were rerun under the new filter and all are still killed.
+- -73: the first checks run on the uncommitted 10j tree had typecheck rc 2 and verify rc 1 (TS2769: the expected value's
+  quality was `string`, not the 'correct' literal). Fixed before commit with `'correct' as const`; typecheck rc 0 and
+  verify 111 pass / 0 fail. The mutant runs used the test before this type-only fix (same runtime).
 
 - -72: the first full gate on 7cda7f327f (tree 36d04ec9a3) was RED: gate 3109 pass / 1 fail,
   test/engine-parity/c1-take-match.test.ts "canonical take SQL re-export stays identical and pre-transaction read stays
@@ -1077,6 +1168,17 @@ Change the withdrawal.ts:222 wording only after a re-probe on the merged tree.
   test/managed-sync-drain.test.ts ("a transaction open elsewhere in the cluster ... does not keep the drain from folding
   its stamp") failed once; it passed in run 2 and B does not touch sync. Flaky, recorded.
 - 10b B: proven at engine level only; MCP recall on Rust still stops at readPageTrustRows on journal head.
+
+## Master and part 8 notes (-72 INFO, no action)
+
+- master is 9f0d0dcdc8. #11807 adds migration v351 (table conversation_publication_clock) and new raw SQL:
+  facts/conversation-publication.ts raw baseline 15 -> 17; facts/forget.ts 2 -> 3 (executeRaw at :127, :199, :225).
+  These are likely new Rust stops on remember, extract-conversation-facts and forget. Not merged. At the next master
+  merge (only when the lead asks), name or cover each one and report the owner per file on master, carry and journal.
+- Part 8 PR 11810 is CLOSED without merge (bake-off GBRA-108). The merged-tree base is vorflux/part8-preserve-760e06551d
+  = 3014436d18 (224f458531 + master 83014ab14e merge + the doc-totals fix). The merged-tree run is a LOCAL PROOF ONLY
+  until the bake-off result. Part 8 relays and the 3 hand steps stay dormant.
+- origin/vorflux/c1-carry moved to 61aaa0029c (was 82e2368237 at -72).
 
 ## Machine notes
 

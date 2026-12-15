@@ -1,0 +1,6 @@
+init rc=0
+put rc=0
+tag rc=0
+tags rc=0
+get rc=0
+HOME=/var/tmp/tagprobe-pglite-XjRH
