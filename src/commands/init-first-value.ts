@@ -41,7 +41,7 @@ import { applyFreshSetupMigrations, setupMigrationsLine, type SetupMigrationsOut
 
 export const SKIP_FIRST_RUN_ENV = 'GBRAIN_INIT_SKIP_FIRST_RUN';
 const STEP_TIMEOUT_MS = 90_000;
-const ENGINE_LABEL: Record<GBrainConfig['engine'], string> = { pglite: 'PGLite (local Postgres)', postgres: 'Postgres', rust: 'Rust' };
+const ENGINE_LABEL: Record<GBrainConfig['engine'], string> = { pglite: 'PGLite (local Postgres)', postgres: 'Postgres', 'bundled-pg': 'Bundled Postgres', rust: 'Rust' };
 
 export interface MemoryCheck { status: 'passed' | 'failed' | 'skipped'; code?: string; message?: string; elapsed_ms?: number; check_brain_deleted?: boolean }
 interface QuickstartOpts { emptyBrain?: boolean; onPglite?: boolean; keyless?: boolean; surface?: McpSurface }

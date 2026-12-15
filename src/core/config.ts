@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync, renameSync } from 'fs';
 import { isAbsolute, join } from 'path';
 import { homedir } from 'os';
-import type { EngineConfig, EmbeddingColumnConfig } from './types.ts';
+import type { BundledPgConfig, EngineConfig, EmbeddingColumnConfig } from './types.ts';
 import { applyDbPlaneReadSideMerge, type DbPlaneEngineReader } from './config-db-merge.ts';
 import { loadConfigSnapshot } from './config-snapshot.ts';
 import { loadGbrainEnvFile } from './gbrain-env-file.ts';
@@ -34,7 +34,9 @@ function getConfigDir() { return configDir(); }
 function getConfigPath() { return configPath(); }
 
 export interface GBrainConfig {
-  engine: 'postgres' | 'pglite' | 'rust';
+  engine: 'postgres' | 'pglite' | 'rust' | 'bundled-pg';
+  /** Opt-in bundled PostgreSQL 16 settings (file-plane; unused unless engine === 'bundled-pg'). */
+  bundled_pg?: BundledPgConfig;
   /** File-plane hook-lane keys (read by engine-free hook/push children).
    * `gbrain config set` routes these two dotted keys here, not to the DB. */
   push?: { allow_unverified_remote?: boolean };
@@ -754,7 +756,7 @@ export function loadConfig(): GBrainConfig | null {
   // the local PGLite brain while claiming to use the env URL. The PGLite
   // database_path is also cleared when dbUrl is set so toEngineConfig
   // doesn't pass a stale path through alongside the URL.
-  const inferredEngine: 'postgres' | 'pglite' | 'rust' = dbUrl
+  const inferredEngine: GBrainConfig['engine'] = dbUrl
     ? 'postgres'
     : fileConfig?.engine || (fileConfig?.database_path ? 'pglite' : 'postgres');
 
@@ -1997,6 +1999,7 @@ export function toEngineConfig(config: GBrainConfig): EngineConfig {
     database_url: config.database_url,
     database_path: config.database_path,
     keyword_statement_timeout_ms: config.search?.keyword_statement_timeout_ms,
+    ...(config.bundled_pg ? { bundled_pg: config.bundled_pg } : {}),
   };
 }
 

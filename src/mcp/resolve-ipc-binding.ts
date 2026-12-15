@@ -67,7 +67,7 @@ const NULL_BINDING: ResolveIpcBinding = { server: null, socketPath: null, close:
 
 export function resolveServeIpcBudgets(
   engine: Pick<BrainEngine, 'kind'> & { connectedDatabaseUrl?: string },
-  cfg?: { engine?: 'postgres' | 'pglite' | 'rust'; database_url?: string } | null,
+  cfg?: { engine?: 'postgres' | 'pglite' | 'rust' | 'bundled-pg'; database_url?: string } | null,
 ): { turnContextBudgetMs: number; contextPackBudgetMs: number } {
   let remotePg = false;
   switch (engine.kind) {

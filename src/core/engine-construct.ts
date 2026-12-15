@@ -37,10 +37,16 @@ export async function constructEngine(config: EngineConfig): Promise<BrainEngine
       }
       return openRustEngine({ addon: loaded.addon, databasePath });
     }
-    default:
+    case 'bundled-pg':
       throw new Error(
-        `Unknown engine type: "${engineType}". Supported engines: postgres, pglite, rust.` +
-        (engineType === 'sqlite' ? ' SQLite is not supported. Use pglite instead.' : '')
+        'Engine "bundled-pg" is configured, but the opt-in bundled PostgreSQL runtime is not available in this build yet. Use pglite or postgres.'
       );
+    default: {
+      const unknownEngine: string = engineType;
+      throw new Error(
+        `Unknown engine type: "${unknownEngine}". Supported engines: postgres, pglite, rust, bundled-pg.` +
+        (unknownEngine === 'sqlite' ? ' SQLite is not supported. Use pglite instead.' : '')
+      );
+    }
   }
 }

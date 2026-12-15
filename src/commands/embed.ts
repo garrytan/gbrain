@@ -1,4 +1,4 @@
-import { sqlEngineKind } from '../core/sql-engine-kind.ts';
+import { sqlDialectKind, sqlEngineKind } from '../core/sql-engine-kind.ts';
 import { type EmbedBackfillPlan } from '../core/embed-consent.ts';
 import { jsonRequested } from '../core/cli-force-exit.ts';
 import { prepareProseChunks } from '../core/markdown-chunks.ts';
@@ -444,7 +444,7 @@ async function preflightDimMismatch(engine: BrainEngine, dryRun: boolean): Promi
     requestedDims: resolvedDims,
     requestedModel: resolvedModel,
     source: 'embed',
-    engineKind: sqlEngineKind(engine.kind, 'gbrain embed'),
+    engineKind: sqlDialectKind(sqlEngineKind(engine.kind, 'gbrain embed')),
     databasePath,
   });
   throw new EmbeddingDimMismatchError(recipe);

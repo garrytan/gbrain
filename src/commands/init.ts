@@ -193,6 +193,7 @@ async function runInitBranches(args: string[]) {
     case undefined: break; // no config: the routing below is unchanged
     case 'pglite': if (!effectiveEnvDatabaseUrl()) keptPglitePath = keptCfg?.database_path ?? gbrainPath('brain.pglite'); break;
     case 'postgres': keptPostgresUrl = keptCfg?.database_url ?? null; break;
+    case 'bundled-pg': break; // opt-in bundled Postgres runtime lands in a follow-up PR
     case 'rust': break; // a kept Rust brain was reported and returned above
     default: { const unknownEngine: never = keptEngine; void unknownEngine; }
   }

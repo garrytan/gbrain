@@ -14,12 +14,25 @@ export function isRustEngineKind(kind: EngineKind | undefined | null): boolean {
   return kind === 'rust';
 }
 
+/** SQL dialect family (`bundled-pg` runs PostgreSQL 16 + pgvector, so its SQL dialect is `'postgres'`). */
+export type SqlDialectKind = 'pglite' | 'postgres';
+
 export function isSqlEngineKind(kind: EngineKind | undefined | null): kind is SqlEngineKind {
-  return kind === 'pglite' || kind === 'postgres';
+  return kind === 'pglite' || kind === 'postgres' || kind === 'bundled-pg';
 }
 
-/** `kind` when it is pglite or postgres; otherwise throws `engine_capability_missing` naming `member`. */
+/** `kind` when it is a SQL engine (pglite, postgres, or bundled-pg); otherwise throws `engine_capability_missing` naming `member`. */
 export function sqlEngineKind(kind: EngineKind, member: string): SqlEngineKind {
   if (isSqlEngineKind(kind)) return kind;
   throw capabilityMissing('raw_sql', member);
+}
+
+/** Map a SQL engine kind to its SQL dialect family (`bundled-pg` uses Postgres). */
+export function sqlDialectKind(kind: SqlEngineKind): SqlDialectKind {
+  switch (kind) {
+    case 'pglite': return 'pglite';
+    case 'postgres':
+    case 'bundled-pg': return 'postgres';
+    default: { const unreachable: never = kind; return unreachable; }
+  }
 }

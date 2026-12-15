@@ -75,19 +75,20 @@ export type Capability = (typeof ENGINE_CAPABILITIES)[number];
 export type EngineCapabilities = ReadonlySet<Capability>;
 
 /** Engine kinds whose capability set is known without opening the engine. */
-export type SqlEngineKind = 'pglite' | 'postgres';
+export type SqlEngineKind = 'pglite' | 'postgres' | 'bundled-pg';
 
 const ENGINE_ONLY: Readonly<Record<SqlEngineKind, readonly Capability[]>> = {
   pglite: ['single_owner'],
   postgres: ['postgres_admin'],
+  'bundled-pg': ['postgres_admin'],
 };
 
 const ENGINE_SPECIFIC = new Set<Capability>(Object.values(ENGINE_ONLY).flat());
 
 /**
- * The full capability set PGLite or Postgres reports: every shared capability
- * plus its own engine-specific ones. Returns a fresh set, so one engine can
- * never change another engine's answer.
+ * The full capability set PGLite, Postgres, or bundled-pg reports: every shared
+ * capability plus its own engine-specific ones. Returns a fresh set, so one
+ * engine can never change another engine's answer.
  */
 export function capabilitiesForEngineKind(kind: SqlEngineKind): EngineCapabilities {
   const caps = new Set<Capability>(ENGINE_CAPABILITIES.filter(c => !ENGINE_SPECIFIC.has(c)));

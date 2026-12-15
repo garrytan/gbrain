@@ -403,7 +403,7 @@ function hash12(value: string): string {
 /** Minimal config slice the engine-uniform path resolvers key on (loadConfig's shape). */
 export interface IpcPathConfig {
   /** `rust` keys like PGLite: one store directory, sockets inside it (rust-engine/owner-ipc/). */
-  engine?: 'postgres' | 'pglite' | 'rust';
+  engine?: 'postgres' | 'pglite' | 'rust' | 'bundled-pg';
   database_path?: string;
   database_url?: string;
 }
@@ -488,6 +488,7 @@ export function isRemotePostgresConfig(
   switch (cfg.engine) {
     case 'postgres': return isRemotePostgresUrl(cfg.database_url, env);
     case 'pglite':
+    case 'bundled-pg':
     case 'rust': return false;
     default: { const unreachable: never = cfg.engine; return unreachable; }
   }
