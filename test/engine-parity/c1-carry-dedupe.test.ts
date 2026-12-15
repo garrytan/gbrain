@@ -225,11 +225,44 @@ describe('c1 carry: the duplicate-decision and company-link step of a sync', () 
     expect(errors.map(e => e.at)).toEqual([]);
     return matched;
   });
+
+  // EMBER-c1-116 B: an apply whose expectRevision is stale writes nothing and says stale, even when one of its
+  // decisions also has a bad decided_at. Postgres checks the revision first (engine-sql/identity-decisions.ts:142).
+  // Known red on Rust until INIT: the carry store validates the upsert first and throws invalid_argument; part 8
+  // (PR 11810) fixes the order.
+  parityTest('a stale apply with a bad decided_at says stale and writes nothing', { methods: ['putPage', 'applyIdentityDecisions', 'listIdentityDecisions'], timeout: 60000 }, async (raw) => {
+    const errors: Refusal[] = [];
+    const engine = strict(raw, errors);
+    for (const slug of ['people/alice-example', 'people/bob-example', 'people/carol-example']) {
+      await engine.putPage(slug, { type: 'person', title: slug, compiled_truth: `${slug}.`, frontmatter: {} } as never);
+    }
+    const ref = (slug: string) => ({ source_id: 'default', slug });
+    const decision = (decision_id: string, slugs: string[], decided_at: string) => ({
+      decision_id, verdict: 'different' as const, members: slugs.map(ref), group_id: `dedupe/${decision_id}`, entity_id: null,
+      canonical: null, decided_by: 'owner', decided_at, origin: 'database' as const, home_source_id: null, git_blob: null,
+    });
+    await engine.applyIdentityDecisions({ upsert: [decision('00000000000000b1', ['people/alice-example', 'people/bob-example'], '2026-11-18T00:00:00Z')] });
+    const stale = (await engine.listIdentityDecisions()).revision;
+    await engine.applyIdentityDecisions({ upsert: [decision('00000000000000b2', ['people/alice-example', 'people/carol-example'], '2026-11-19T00:00:00Z')] });
+    const before = await engine.listIdentityDecisions();
+    expect(before.revision).not.toBe(stale);
+    const applied = await engine.applyIdentityDecisions({
+      expectRevision: stale,
+      upsert: [decision('00000000000000b3', ['people/bob-example', 'people/carol-example'], 'not-a-date')],
+      remove: ['00000000000000b1'],
+    });
+    const after = await engine.listIdentityDecisions();
+    expect({ applied, unchanged: after.revision === before.revision, ids: after.decisions.map(d => d.decision_id) })
+      .toEqual({ applied: { upserted: 0, removed: 0, linked: 0, unlinked: 0, stale: true }, unchanged: true, ids: ['00000000000000b1', '00000000000000b2'] });
+    expect(errors.map(e => e.at)).toEqual([]);
+    return { applied, ids: after.decisions.map(d => d.decision_id) };
+  });
 });
 
-// All three cases are compared on Rust: the sync reconciles, links and fills on every arm, the direct reads match row
+// Three cases are compared on Rust: the sync reconciles, links and fills on every arm, the direct reads match row
 // for row, and number and capital tokens match the same pages. A dedupe adapter that is reverted or starts refusing
-// makes a case stop or fail, and changes this pin.
+// makes a case stop or fail, and changes this pin. The fourth case (EMBER-c1-116 B, stale apply) fails on Rust until
+// INIT brings part 8's fix; then it is compared too and this pin becomes 4.
 test('the Rust arm compares all three dedupe cases', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-dedupe.test.ts');
