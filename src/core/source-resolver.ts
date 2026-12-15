@@ -305,7 +305,7 @@ export function resolveSourceIdEngineFree(
  *   - 2+ non-default sources are registered (ambiguous — user must pick)
  *   - the only non-default source has a NULL local_path (no on-disk shape)
  *   - the only registered source IS 'default'
- *   - 'default' holds an established corpus (#3070 — any active page): the
+ *   - 'default' holds any page, live or soft-deleted (#3070 / #11856): the
  *     tier's charter is rescuing brains whose 'default' is EMPTY (#1434's
  *     "532 silent edit failures"); when 'default' is actively used,
  *     auto-routing would hijack every bare `put`/`capture`/`sync` into the
@@ -400,9 +400,11 @@ async function pickSoleNonDefaultSource(
   const listed = routing;
   const defaultHasPages = (): Promise<boolean> => listed
     ? Promise.resolve(listed.some(row => row.default_has_pages))
-    : engine.countDefaultSourceSplit().then(split => split.defaultPages > 0);
+    : typeof engine.countSourcePages === 'function'
+      ? engine.countSourcePages('default', { includeDeleted: true }).then(count => count > 0)
+      : engine.countDefaultSourceSplit().then(split => split.defaultPages > 0);
   if (rows.length !== 1) return null;
-  // #3070 emptiness guard: fire only when 'default' holds no active pages.
+  // #3070 / #11856 emptiness guard: fire only when 'default' holds no pages (live or soft-deleted).
   try {
     if (await defaultHasPages()) {
       // The flip must not be silent: one stray page in 'default' reroutes
@@ -415,10 +417,10 @@ async function pickSoleNonDefaultSource(
       if (!opts.quiet && !federated && flip !== null) console.error(flip);
       return null;
     }
-  } catch {
-    // pages.deleted_at exists on every supported schema; a failure here means
-    // an exotic/legacy brain — keep the pre-guard routing rather than breaking
-    // resolution outright.
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    // An exotic/legacy brain where the emptiness probe fails — keep the
+    // pre-guard routing rather than breaking resolution outright.
   }
   return rows[0].id;
 }
