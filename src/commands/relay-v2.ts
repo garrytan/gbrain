@@ -65,6 +65,7 @@ import {
   RELAY_V2_DEFAULT_GRANT_TTL_DAYS,
   RELAY_V2_DEFAULT_HOST,
   RELAY_V2_DEFAULT_PORT,
+  RELAY_V2_MAILBOX_MAX_RETENTION_SECONDS,
   type RelayV2IsolationLevel,
   type RelayV2RequireRoute,
   type RelayV2Role,
@@ -254,10 +255,11 @@ Manage cryptographic grants in the isolated Agent Relay v2 store (relay-v2.sqlit
 Subcommands:
   create   Mint a new gbrain_rs_ Bearer and/or Ed25519 grant
            --principal <id>                Principal identifier (required)
-           --role <controller|observer|worker|admin>  Grant role (required)
+           --role <controller|observer|worker|admin|peer>  Grant role (required)
            --label <text>                  Human label
            --auth <bearer|ed25519|both>    Credential type (default: bearer)
            --pubkey <b64url>               Caller-supplied 32-byte Ed25519 public key
+           --x25519-pubkey <b64url>        Optional 32-byte X25519 public key (peer mailbox E2EE)
            --require-route <any|loopback|tailnet>  Allowed listener route (default: any)
            --allowed-tailnet-node-id <id>  Optional Tailnet node constraint (requires tailnet)
            --allowed-tailnet-tag <tag>     Optional Tailnet tag constraint (requires tailnet)
@@ -309,6 +311,7 @@ export async function runRelayV2Grant(args: string[]): Promise<void> {
         '--label',
         '--auth',
         '--pubkey',
+        '--x25519-pubkey',
         '--require-route',
         '--allowed-tailnet-node-id',
         '--allowed-tailnet-tag',
@@ -343,7 +346,7 @@ export async function runRelayV2Grant(args: string[]): Promise<void> {
       const roleRaw = readFlagValue(rest, '--role');
       if (!principalId || !roleRaw) {
         throw new Error(
-          'gbrain relay grant create requires --principal <id> and --role <controller|observer|worker|admin>',
+          'gbrain relay grant create requires --principal <id> and --role <controller|observer|worker|admin|peer>',
         );
       }
       if (!RELAY_V2_VALID_ROLES.includes(roleRaw as RelayV2Role)) {
@@ -381,6 +384,7 @@ export async function runRelayV2Grant(args: string[]): Promise<void> {
       const outTokenFile = readFlagValue(rest, '--out-token-file');
       const outKeyFile = readFlagValue(rest, '--out-key-file');
       const pubkeyArg = readFlagValue(rest, '--pubkey');
+      const x25519PubkeyArg = readFlagValue(rest, '--x25519-pubkey');
       if ((authRaw === undefined || authRaw === 'bearer') && pubkeyArg) {
         throw new Error('--pubkey requires --auth ed25519 or --auth both');
       }
@@ -403,6 +407,7 @@ export async function runRelayV2Grant(args: string[]): Promise<void> {
         role: roleRaw as RelayV2Role,
         authMode: authRaw as 'bearer' | 'ed25519' | 'both' | undefined,
         ed25519_pubkey_b64url: pubkeyArg,
+        x25519_pubkey_b64url: x25519PubkeyArg,
         require_route: routeRaw as RelayV2RequireRoute | undefined,
         allowed_tailnet_node_id: readFlagValue(rest, '--allowed-tailnet-node-id'),
         allowed_tailnet_tag: readFlagValue(rest, '--allowed-tailnet-tag'),
@@ -449,6 +454,9 @@ export async function runRelayV2Grant(args: string[]): Promise<void> {
       }
       if (issued.grant.ed25519_pubkey_b64url) {
         humanLines.push(`  ed25519_pub:   ${issued.grant.ed25519_pubkey_b64url}`);
+      }
+      if (issued.grant.x25519_pubkey_b64url) {
+        humanLines.push(`  x25519_pub:    ${issued.grant.x25519_pubkey_b64url}`);
       }
       if (issued.key_file) {
         humanLines.push(`  key_file:      ${issued.key_file} (mode 0600)`);
@@ -662,6 +670,13 @@ export async function prepareRelayV2ForCombinedServe(opts: {
   const allowedHosts = readFlagValues(opts.args, '--allowed-host');
   const webhookAllowedCidrs = readFlagValues(opts.args, '--webhook-allow-cidr');
   const tailscaleSocketPath = readFlagValue(opts.args, '--tailnet-whois-socket');
+  const expectedAudience = readFlagValue(opts.args, '--expected-audience');
+  const requireE2ee = hasFlag(opts.args, '--require-e2ee');
+  const mailboxRetentionHours = parseOptionalInt(readFlagValue(opts.args, '--mailbox-retention-hours'), '--mailbox-retention-hours');
+  const maxMailboxRetentionHours = Math.floor(RELAY_V2_MAILBOX_MAX_RETENTION_SECONDS / 3600);
+  if (mailboxRetentionHours !== undefined && (mailboxRetentionHours < 1 || mailboxRetentionHours > maxMailboxRetentionHours)) {
+    throw new Error(`--mailbox-retention-hours must be between 1 and ${maxMailboxRetentionHours}`);
+  }
   const useMockDriver = hasFlag(opts.args, '--mock-driver');
   const withLocalWorker = hasFlag(opts.args, '--with-local-worker');
   const enableWorkerUds = withLocalWorker || hasFlag(opts.args, '--worker-uds');
@@ -721,6 +736,9 @@ export async function prepareRelayV2ForCombinedServe(opts: {
       behindServe,
       funnel,
       allowedHosts,
+      expectedAudience,
+      requireE2ee,
+      ...(mailboxRetentionHours !== undefined ? { mailboxRetentionSeconds: mailboxRetentionHours * 3600 } : {}),
       tailscaleSocketPath,
       pubsub,
       driverBridges,
@@ -835,6 +853,13 @@ export async function runRelayV2Serve(args: string[]): Promise<void> {
   const allowedHosts = readFlagValues(args, '--allowed-host');
   const webhookAllowedCidrs = readFlagValues(args, '--webhook-allow-cidr');
   const tailscaleSocketPath = readFlagValue(args, '--tailnet-whois-socket');
+  const expectedAudience = readFlagValue(args, '--expected-audience');
+  const requireE2ee = hasFlag(args, '--require-e2ee');
+  const mailboxRetentionHours = parseOptionalInt(readFlagValue(args, '--mailbox-retention-hours'), '--mailbox-retention-hours');
+  const maxMailboxRetentionHours = Math.floor(RELAY_V2_MAILBOX_MAX_RETENTION_SECONDS / 3600);
+  if (mailboxRetentionHours !== undefined && (mailboxRetentionHours < 1 || mailboxRetentionHours > maxMailboxRetentionHours)) {
+    throw new Error(`--mailbox-retention-hours must be between 1 and ${maxMailboxRetentionHours}`);
+  }
   const tlsCertPath = readFlagValue(args, '--tls-cert');
   const tlsKeyPath = readFlagValue(args, '--tls-key');
   const useMockDriver = hasFlag(args, '--mock-driver');
@@ -882,6 +907,9 @@ export async function runRelayV2Serve(args: string[]): Promise<void> {
       funnel,
       requireCanary,
       allowedHosts,
+      expectedAudience,
+      requireE2ee,
+      ...(mailboxRetentionHours !== undefined ? { mailboxRetentionSeconds: mailboxRetentionHours * 3600 } : {}),
       tailscaleSocketPath,
       ...(webhookAllowedCidrs.length > 0 ? { webhookOptions: { netGuardPolicy: { allowedPrivateCidrs: webhookAllowedCidrs } } } : {}),
       pubsub,
@@ -914,6 +942,7 @@ export async function runRelayV2Serve(args: string[]): Promise<void> {
       mcp_endpoint: server.mcpUrl,
       events_endpoint: server.eventsUrlTemplate,
       worker_endpoint: server.workerBaseUrl,
+      mailbox_endpoint: server.mailboxBaseUrl,
       host: server.hostname,
       port: server.port,
       listener_route_class: server.listenerRouteClass,
