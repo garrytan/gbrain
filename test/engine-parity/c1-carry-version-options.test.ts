@@ -254,11 +254,14 @@ describe('c1 carry: createVersion options from a sync and from a page read', () 
     const [listed] = await engine.getVersions(slug, { includeBody: false });
     const row = (v: PageVersion | PageVersionMetadata) => ({ title: v.title, body_storage: v.body_storage ?? null, body_generation: v.body_generation == null ? null : Number(v.body_generation),
       body_bytes: v.body_bytes == null ? null : Number(v.body_bytes), content_hash: v.content_hash ?? null, revision_read: v.knowledge_revision === preimage!.revision });
-    const seen = { created: { ...row(created), change_reason: (created as { change_reason?: string | null }).change_reason ?? null },
+    // The stored body columns stay NULL on every arm (page-body-readers row for rust-engine/store-members/versions.ts storePreimage).
+    const body = (value: string | null | undefined) => value === undefined ? 'unset' : value;
+    const seen = { created: { ...row(created), change_reason: (created as { change_reason?: string | null }).change_reason ?? null,
+      compiled_truth: body(created.compiled_truth), timeline: body(created.timeline) },
       listed: { ...row(listed!), replaced_because: listed!.replaced_because ?? null } };
     expect(errors.map(e => e.at)).toEqual([]);
     const expected = { title: 'Segmented probe', body_storage: 'segmented' as const, body_generation: 1, body_bytes: byteStart, content_hash: live!.content_hash ?? null, revision_read: true };
-    expect(seen).toEqual({ created: { ...expected, change_reason: 'Read as segmented' }, listed: { ...expected, replaced_because: 'Read as segmented' } });
+    expect(seen).toEqual({ created: { ...expected, change_reason: 'Read as segmented', compiled_truth: null, timeline: null }, listed: { ...expected, replaced_because: 'Read as segmented' } });
     return seen;
   }));
 });
