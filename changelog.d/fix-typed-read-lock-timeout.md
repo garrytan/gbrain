@@ -1,0 +1,4 @@
+**Typed preparation reads now report `preparation_deadline` instead of a raw Postgres 55P03 when a short session `lock_timeout` fires.**
+
+### Fixed
+- On Postgres, a typed write preparation read that waited on a locked table and hit a session `lock_timeout` shorter than its budget raised the raw error `canceling statement due to lock timeout` (SQLSTATE 55P03). Before, that error released the write as uncounted `database_contention`, and the write retried with no limit. It now ends as the write's `preparation_deadline`, the same as a raw preparation statement already did. Each retry counts against the preparation limit, so a write under long lock contention can end as `preparation_stalled` instead of retrying forever. A statement timeout (57014) that ends a read before its budget is unchanged. (#11727)

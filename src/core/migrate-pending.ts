@@ -1,4 +1,5 @@
 import type { BrainEngine } from './engine.ts';
+import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { engineKey } from './engine-key.ts';
 import { LATEST_SCHEMA_VERSION } from './schema-migrations/latest.generated.ts';
 
@@ -49,5 +50,29 @@ export async function hasPendingMigrations(engine: BrainEngine): Promise<boolean
     return current < LATEST_SCHEMA_VERSION;
   } catch {
     return true;
+  }
+}
+
+/**
+ * Read-only schema-version probe for connect paths that skip full startup
+ * (`probeOnly` observational connects and mounted/registry engines). Records
+ * `config.version` only when a positive integer is readable, leaving
+ * uninitialized or unreadable brains undefined so owner-only reads fail closed.
+ */
+export async function recordSchemaVersionIfKnown(engine: Pick<BrainEngine, 'getConfig'>): Promise<number | undefined> {
+  if (typeof engine.getConfig !== 'function') return undefined;
+  try {
+    const raw = await engine.getConfig('version');
+    if (raw == null) return undefined;
+    const trimmed = String(raw).trim();
+    if (!/^\d+$/.test(trimmed)) return undefined;
+    const version = Number.parseInt(trimmed, 10);
+    if (!Number.isInteger(version) || version < 1) return undefined;
+    noteSchemaVersion(engine, version);
+    return version;
+  // silent-read-ok: uninitialized or unreadable brain stays undefined so owner-only reads fail closed
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    return undefined;
   }
 }

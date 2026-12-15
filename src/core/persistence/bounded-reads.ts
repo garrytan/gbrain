@@ -160,7 +160,10 @@ export function boundedReads(engine: BrainEngine, clock: ClaimPhaseClock | undef
         // The clock's abort ended the read and discarded its connection: the error is the abort reason the consumer knows.
         if (typedRead && clock!.signal?.aborted && !isSharedReadFailure(error) && (isAbortError(error) || isConnectionEnd(error))) throw clock!.signal.reason;
         const refused = error instanceof ReadDeadlineError;
-        if (!refused && (!isStatementTimeout(error) || isSharedReadFailure(error) || Date.now() < deadlineAt)) throw error;
+        // #11727: a typed read's 55P03 is a shorter session lock_timeout ending the lock wait, the deadline even before the
+        // budget; an early 57014 can be the read's own timeout (a keyword search's), so it stays the read's.
+        const lockTimeout = typedRead && error?.code === '55P03';
+        if (!refused && (!isStatementTimeout(error) || isSharedReadFailure(error) || (Date.now() < deadlineAt && !lockTimeout))) throw error;
         if (clock!.signal?.aborted) throw clock!.signal.reason;
         throw new PreparationDeadlineError(clock!.step, refused ? null : error.code, error);
       }) : result;

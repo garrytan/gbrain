@@ -25,6 +25,11 @@
 
 import type { ChatOpts, ChatResult } from '../../core/ai/gateway.ts';
 import { canonicalLookup } from '../../core/model-pricing.ts';
+import {
+  cacheBuckets, conservativeCapHoldUsd, evalChatCostUsd, knownChatUsage,
+  measuredInputTokens, reportedInputTokens, reportedOutputTokens, summarizeFailedCall, type ChatCallUsage,
+} from '../../core/budget/chat-usage.ts';
+import { overrideFor, type PricingOverrides } from '../../core/budget/reservation-cost.ts';
 
 /** The judge chat seam: the gateway's `chat` in production, a canned fn in tests. */
 export type JudgeChatFn = (opts: ChatOpts) => Promise<ChatResult>;
@@ -35,10 +40,7 @@ export type JudgeVerdict = 'correct' | 'incorrect';
 export type JudgeErrorClass = 'timeout' | 'rate_limit' | 'empty' | 'refusal' | 'malformed' | 'provider_error';
 export const JUDGE_ERROR_CLASSES: readonly JudgeErrorClass[] = Object.freeze(['timeout', 'rate_limit', 'empty', 'refusal', 'malformed', 'provider_error']);
 
-export interface JudgeUsage {
-  input_tokens: number;
-  output_tokens: number;
-}
+export type JudgeUsage = ChatCallUsage;
 
 interface JudgeOutcomeBase {
   /** Requested `provider:model` id. */
@@ -51,6 +53,8 @@ interface JudgeOutcomeBase {
   usage: JudgeUsage;
   /** null when the model is unpriced. */
   cost_usd: number | null;
+  unknown_attempts?: number;
+  unknown_hold_usd?: number;
   attempts: number;
 }
 
@@ -58,13 +62,23 @@ export type JudgeOutcome =
   | (JudgeOutcomeBase & { kind: 'verdict'; verdict: JudgeVerdict })
   | (JudgeOutcomeBase & { kind: 'error'; judge_error: JudgeErrorClass; detail: string });
 
+export interface JudgeAttemptSettlement {
+  knownCostUsd: number | null;
+  unknownHoldUsd: number;
+  unknownAttempts?: number;
+  unbilled: boolean;
+  reportedInputTokens: number;
+}
+
 export interface RunJudgeOpts {
   client: JudgeChatFn;
+  overrides?: PricingOverrides;
   model: string;
   /** The single user message (the official scorers send exactly one). */
   prompt: string;
   system?: string;
   maxTokens: number;
+  maxRetries?: number;
   temperature: number;
   /**
    * Dataset-specific verdict rule over the trimmed, non-empty completion.
@@ -78,6 +92,14 @@ export interface RunJudgeOpts {
   /** Sleep seam (default setTimeout). */
   sleep?: (ms: number) => Promise<void>;
   signal?: AbortSignal;
+  /** Estimated input tokens for conservative partial/unknown attempt holds. */
+  estimatedInputTokens?: number;
+  /** Reserve headroom before a retry attempt (attempt >= 1). Returning null stops retries. */
+  reserveRetry?: () => number | null;
+  /** Settle each attempt immediately after it finishes (before retry reservation or sleep). */
+  onAttemptSettled?: (attemptIndex: number, holdUsd: number | null, settlement: JudgeAttemptSettlement) => void;
+  /** Hold reserved by the caller for attempt 0 (forwarded to onAttemptSettled). */
+  initialHoldUsd?: number | null;
 }
 
 const defaultSleep = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
@@ -104,19 +126,18 @@ export function classifyJudgeTransportError(err: unknown): Extract<JudgeErrorCla
 }
 
 /** Cost of one call from returned usage; null when the model has no canonical price. */
-export function judgeCallCostUsd(model: string, usage: JudgeUsage): number | null {
-  const p = canonicalLookup(model);
-  if (!p) return null;
-  return (usage.input_tokens / 1_000_000) * p.input + (usage.output_tokens / 1_000_000) * p.output;
+export function judgeCallCostUsd(model: string, usage: JudgeUsage, overrides?: PricingOverrides): number | null {
+  if (!knownChatUsage(usage)) return null;
+  return evalChatCostUsd(model, usage.input_tokens, usage.output_tokens, overrides, cacheBuckets(usage));
 }
 
 /** Pre-call estimate from token counts; null when unpriced. */
-export function estimateJudgeCallUsd(model: string, inputTokens: number, outputTokens: number): number | null {
-  return judgeCallCostUsd(model, { input_tokens: inputTokens, output_tokens: outputTokens });
+export function estimateJudgeCallUsd(model: string, inputTokens: number, outputTokens: number, overrides?: PricingOverrides): number | null {
+  return evalChatCostUsd(model, inputTokens, outputTokens, overrides);
 }
 
-export function isJudgeModelPriced(model: string): boolean {
-  return canonicalLookup(model) !== undefined;
+export function isJudgeModelPriced(model: string, overrides?: PricingOverrides): boolean {
+  return !!(overrideFor(model, overrides) ?? canonicalLookup(model));
 }
 
 /**
@@ -124,22 +145,95 @@ export function isJudgeModelPriced(model: string): boolean {
  * failure — every path returns a `JudgeOutcome`. Only the caller's
  * `AbortSignal` (already-aborted) or a bug in `parse` can surface as a throw.
  */
+function accumulateUsage(target: JudgeUsage, src: ChatCallUsage): void {
+  target.input_tokens += reportedInputTokens(src);
+  target.output_tokens += reportedOutputTokens(src);
+  for (const key of ['cache_read_tokens', 'cache_creation_tokens', 'cache_write_5m_tokens', 'cache_write_1h_tokens'] as const) {
+    const val = src[key];
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) target[key] = (target[key] ?? 0) + val;
+  }
+  if (src.cache_write_ttl) target.cache_write_ttl = src.cache_write_ttl;
+}
+
+function settleAttemptAccounting(
+  opts: RunJudgeOpts, usage: JudgeUsage, attemptUsage: JudgeUsage | null | undefined,
+  effectiveInputTokens: number,
+): { cost: number | null; markUnknown: boolean; settlement: JudgeAttemptSettlement } {
+  if (knownChatUsage(attemptUsage)) {
+    accumulateUsage(usage, attemptUsage);
+    const cost = judgeCallCostUsd(opts.model, attemptUsage, opts.overrides);
+    const hold = cost === null ? (conservativeCapHoldUsd(opts.model, attemptUsage, effectiveInputTokens, opts.maxTokens, opts.overrides) ?? 0) : 0;
+    return { cost, markUnknown: false, settlement: { knownCostUsd: cost, unknownHoldUsd: hold, unbilled: false, reportedInputTokens: measuredInputTokens(attemptUsage) } };
+  }
+  const hold = conservativeCapHoldUsd(opts.model, attemptUsage, effectiveInputTokens, opts.maxTokens, opts.overrides) ?? 0;
+  return { cost: null, markUnknown: true, settlement: { knownCostUsd: null, unknownHoldUsd: hold, unknownAttempts: 1, unbilled: false, reportedInputTokens: measuredInputTokens(attemptUsage) } };
+}
+
+function settleFailedAttemptAccounting(
+  opts: RunJudgeOpts, usage: JudgeUsage, err: unknown,
+  effectiveInputTokens: number,
+): { cost: number | null; markUnknown: boolean; recordCost: boolean; settlement: JudgeAttemptSettlement } {
+  const failed = summarizeFailedCall(err, opts.model, effectiveInputTokens, opts.maxTokens, opts.overrides);
+  if (failed.usage) accumulateUsage(usage, failed.usage);
+  const hasKnown = failed.knownCostUsd !== null && (failed.knownCostUsd > 0 || !failed.hasUnknownAttempt);
+  const markUnknown = failed.hasUnknownAttempt && (failed.usage !== null || (failed.knownCostUsd ?? 0) > 0);
+  const cost = failed.unbilled ? 0 : (hasKnown ? failed.knownCostUsd : null);
+  return {
+    cost,
+    markUnknown,
+    recordCost: failed.usage !== null || markUnknown,
+    settlement: {
+      knownCostUsd: cost,
+      unknownHoldUsd: failed.unbilled ? 0 : failed.unknownHoldUsd,
+      ...(!failed.unbilled && failed.hasUnknownAttempt ? { unknownAttempts: Math.max(1, failed.unknownAttemptCount) } : {}),
+      unbilled: failed.unbilled,
+      reportedInputTokens: failed.maxReportedInputTokens,
+    },
+  };
+}
+
 export async function runJudge(opts: RunJudgeOpts): Promise<JudgeOutcome> {
   const retries = opts.retries ?? 2;
   const backoffMs = opts.backoffMs ?? 500;
   const sleep = opts.sleep ?? defaultSleep;
   const usage: JudgeUsage = { input_tokens: 0, output_tokens: 0 };
+  const priced = isJudgeModelPriced(opts.model, opts.overrides);
+  let knownCostUsd = 0;
+  let hasKnownCost = false;
+  let sawUnknownCost = false;
+  const recordAttemptCost = (cost: number | null) => {
+    if (!priced) return;
+    if (cost !== null && Number.isFinite(cost)) {
+      knownCostUsd += cost;
+      hasKnownCost = true;
+    } else {
+      sawUnknownCost = true;
+    }
+  };
   let attempts = 0;
+  let unknownAttempts = 0;
+  let unknownHoldUsd = 0;
   let responseModel: string | null = null;
   const base = (raw: string): JudgeOutcomeBase => ({
     model: opts.model,
     response_model: responseModel,
     raw,
     usage: { ...usage },
-    cost_usd: judgeCallCostUsd(opts.model, usage),
+    cost_usd: !priced ? null : (hasKnownCost ? knownCostUsd : (sawUnknownCost ? null : 0)),
+    ...(unknownAttempts > 0 ? { unknown_attempts: unknownAttempts } : {}),
+    ...(unknownHoldUsd > 0 ? { unknown_hold_usd: unknownHoldUsd } : {}),
     attempts,
   });
 
+  let effectiveInputTokens = opts.estimatedInputTokens ?? 0;
+  let currentHold: number | null = opts.initialHoldUsd ?? null;
+  const settle = (attempt: number, settlement: JudgeAttemptSettlement) => {
+    effectiveInputTokens = Math.max(effectiveInputTokens, settlement.reportedInputTokens);
+    unknownAttempts += settlement.unknownAttempts ?? 0;
+    unknownHoldUsd += settlement.unknownHoldUsd;
+    opts.onAttemptSettled?.(attempt, currentHold, settlement);
+    currentHold = null;
+  };
   for (let attempt = 0; ; attempt++) {
     attempts++;
     let res: ChatResult;
@@ -149,21 +243,43 @@ export async function runJudge(opts: RunJudgeOpts): Promise<JudgeOutcome> {
         ...(opts.system !== undefined ? { system: opts.system } : {}),
         messages: [{ role: 'user', content: opts.prompt }],
         maxTokens: opts.maxTokens,
+        ...(opts.maxRetries !== undefined ? { maxRetries: opts.maxRetries } : {}),
         temperature: opts.temperature,
         ...(opts.signal ? { abortSignal: opts.signal } : {}),
         allowFallback: false,
       });
     } catch (err) {
+      const { cost, markUnknown, recordCost, settlement } = settleFailedAttemptAccounting(opts, usage, err, effectiveInputTokens);
+      if (markUnknown) usage.unknown_usage = true;
+      if (recordCost) recordAttemptCost(cost);
+      settle(attempt, settlement);
       const cls = classifyJudgeTransportError(err);
       const retryable = cls === 'timeout' || cls === 'rate_limit';
       if (retryable && attempt < retries && !opts.signal?.aborted) {
-        await sleep(backoffMs * 2 ** attempt);
+        if (opts.reserveRetry) {
+          const nextHold = opts.reserveRetry();
+          if (nextHold === null) {
+            return { kind: 'error', judge_error: cls, detail: err instanceof Error ? err.message : String(err), ...base('') };
+          }
+          currentHold = nextHold;
+        }
+        try {
+          await sleep(backoffMs * 2 ** attempt);
+        } catch (sleepErr) {
+          if (currentHold !== null) {
+            opts.onAttemptSettled?.(attempt + 1, currentHold, { knownCostUsd: 0, unknownHoldUsd: 0, unbilled: true, reportedInputTokens: 0 });
+            currentHold = null;
+          }
+          throw sleepErr;
+        }
         continue;
       }
       return { kind: 'error', judge_error: cls, detail: err instanceof Error ? err.message : String(err), ...base('') };
     }
-    usage.input_tokens += res.usage?.input_tokens ?? 0;
-    usage.output_tokens += res.usage?.output_tokens ?? 0;
+    const { cost, markUnknown, settlement } = settleAttemptAccounting(opts, usage, res.usage, effectiveInputTokens);
+    if (markUnknown) usage.unknown_usage = true;
+    recordAttemptCost(cost);
+    settle(attempt, settlement);
     responseModel = res.responseModel ?? null;
     const raw = typeof res.text === 'string' ? res.text : '';
     if (res.stopReason === 'refusal' || res.stopReason === 'content_filter') {
@@ -189,6 +305,9 @@ export async function runJudge(opts: RunJudgeOpts): Promise<JudgeOutcome> {
  */
 export class BudgetLedger {
   actualUsd = 0;
+  unknownHoldUsd = 0;
+  unknownAttempts = 0;
+  inFlightUsd = 0;
   calls = 0;
   unpricedCalls = 0;
   skipped = 0;
@@ -197,7 +316,36 @@ export class BudgetLedger {
 
   canAfford(nextUsd: number | null): boolean {
     if (this.maxUsd === null) return true;
-    return this.actualUsd + (nextUsd ?? 0) <= this.maxUsd;
+    if (nextUsd === null || !Number.isFinite(nextUsd) || nextUsd < 0) return false;
+    return this.actualUsd + this.unknownHoldUsd + this.inFlightUsd + nextUsd <= this.maxUsd;
+  }
+
+  reserve(projectedUsd: number | null): number | null {
+    if (!this.canAfford(projectedUsd)) return null;
+    const hold = projectedUsd !== null && Number.isFinite(projectedUsd) && projectedUsd > 0 ? projectedUsd : 0;
+    this.inFlightUsd += hold;
+    return hold;
+  }
+
+  settleAttempt(holdUsd: number, knownCostUsd: number | null, unknownHoldUsd = 0, unknownAttempts = unknownHoldUsd > 0 ? 1 : 0): void {
+    this.inFlightUsd = Math.max(0, this.inFlightUsd - holdUsd);
+    if (knownCostUsd !== null && Number.isFinite(knownCostUsd) && knownCostUsd > 0) {
+      this.actualUsd += knownCostUsd;
+    }
+    if (Number.isFinite(unknownHoldUsd) && unknownHoldUsd > 0) {
+      this.unknownHoldUsd += unknownHoldUsd;
+    }
+    if (Number.isSafeInteger(unknownAttempts) && unknownAttempts > 0) this.unknownAttempts += unknownAttempts;
+  }
+
+  recordRow(costUsd: number | null): void {
+    this.calls++;
+    if (costUsd === null) this.unpricedCalls++;
+  }
+
+  settle(holdUsd: number, costUsd: number | null, fallbackCapUsd?: number | null): void {
+    this.settleAttempt(holdUsd, costUsd, costUsd === null && fallbackCapUsd != null ? fallbackCapUsd : 0);
+    this.recordRow(costUsd);
   }
 
   record(costUsd: number | null): void {
@@ -211,14 +359,16 @@ export class BudgetLedger {
   }
 
   get exhausted(): boolean {
-    return this.maxUsd !== null && this.actualUsd > this.maxUsd;
+    return this.maxUsd !== null && this.actualUsd + this.unknownHoldUsd > this.maxUsd;
   }
 
-  snapshot(): { max_usd: number | null; estimate_usd: number | null; actual_usd: number; calls: number; unpriced_calls: number; skipped: number } {
+  snapshot() {
     return {
       max_usd: this.maxUsd,
       estimate_usd: this.estimateUsd,
       actual_usd: this.actualUsd,
+      ...(this.unknownHoldUsd > 0 ? { unknown_hold_usd: this.unknownHoldUsd } : {}),
+      ...(this.unknownAttempts > 0 ? { unknown_attempts: this.unknownAttempts } : {}),
       calls: this.calls,
       unpriced_calls: this.unpricedCalls,
       skipped: this.skipped,

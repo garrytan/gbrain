@@ -257,6 +257,86 @@ describe('purge_fact', () => {
     }
   }), 60_000);
 
+  test('planFactPurge delegates fact-id selection to engine.planFactPurgeIds without duplicate inline SQL (GST-6885)', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+    const { planFactPurge } = await import('../src/core/facts/purge.ts');
+    const { TERMINAL_AUDIT_SOURCE } = await import('../src/core/facts/audit-sources.ts');
+    const claim = 'Slice two delegation claim 8812';
+    for (const engine of engines) {
+      await engine.putPage('people/slice2-alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'body', timeline: '' });
+      await engine.putPage('people/slice2-other-example', { type: 'person', title: 'Other Example', compiled_truth: 'body', timeline: '' });
+      await engine.putPage('slice2-backed-bare', { type: 'note', title: 'Backed Bare', compiled_truth: 'body', timeline: '' });
+      await engine.putPage('slice2-soft-deleted', { type: 'note', title: 'Deleted Bare', compiled_truth: 'body', timeline: '' });
+      await engine.deletePage('slice2-soft-deleted');
+      await engine.insertSource({ id: 'slice2-other', name: 'slice2-other', local_path: '/tmp/slice2-other', config: {} });
+      await engine.putPage('people/slice2-alice-example', { type: 'person', title: 'Alice Other', compiled_truth: 'body', timeline: '' }, { sourceId: 'slice2-other' });
+
+      const fTarget = await engine.insertFact({ fact: claim, source: 'fixture:slice2', entity_slug: 'people/slice2-alice-example', visibility: 'world' }, { source_id: 'default' });
+      const fUnbacked = await engine.insertFact({ fact: claim, source: 'fixture:slice2', entity_slug: 'slice2-unbacked-bare', visibility: 'world' }, { source_id: 'default' });
+      const fSoftDel = await engine.insertFact({ fact: claim, source: 'fixture:slice2', entity_slug: 'slice2-soft-deleted', visibility: 'world' }, { source_id: 'default' });
+      const fEmpty = await engine.insertFact({ fact: claim, source: 'fixture:slice2', entity_slug: '', visibility: 'world' }, { source_id: 'default' });
+      const fExpired = await engine.insertFact({ fact: claim, source: 'fixture:slice2', entity_slug: 'people/slice2-alice-example', visibility: 'world', valid_until: new Date('2020-01-01T00:00:00.000Z') }, { source_id: 'default' });
+      const fOtherPage = await engine.insertFact({ fact: claim, source: 'fixture:slice2', entity_slug: 'people/slice2-other-example', visibility: 'world' }, { source_id: 'default' });
+      const fBackedBare = await engine.insertFact({ fact: claim, source: 'fixture:slice2', entity_slug: 'slice2-backed-bare', visibility: 'world' }, { source_id: 'default' });
+      const fNull = await engine.insertFact({ fact: claim, source: 'fixture:slice2', entity_slug: null, visibility: 'world' }, { source_id: 'default' });
+      await engine.insertFact({ fact: claim, source: 'fixture:slice2', entity_slug: 'people/slice2-alice-example', visibility: 'private' }, { source_id: 'default' });
+      await engine.insertFact({ fact: claim, source: 'fixture:slice2', entity_slug: 'people/slice2-alice-example', visibility: 'world' }, { source_id: 'slice2-other' });
+      await engine.insertFact({ fact: 'EXTRACTION_COMPLETE', source: TERMINAL_AUDIT_SOURCE, entity_slug: 'people/slice2-alice-example', visibility: 'world' }, { source_id: 'default' });
+      const fLiteralComplete = await engine.insertFact({ fact: 'EXTRACTION_COMPLETE', source: 'fixture:slice2', entity_slug: 'people/slice2-alice-example', visibility: 'world' }, { source_id: 'default' });
+
+      const [factHash, completeHash] = await engine.computeFactFingerprints([claim, 'EXTRACTION_COMPLETE']);
+      const target = {
+        id: Number(fTarget.id), source_id: 'default', visibility: 'world' as const, fact: claim,
+        entity_slug: 'people/slice2-alice-example', source_markdown_slug: null,
+        fact_hash: factHash!, embedding: null, embedding_model: null,
+      };
+      const markerTarget = {
+        id: Number(fLiteralComplete.id), source_id: 'default', visibility: 'world' as const, fact: 'EXTRACTION_COMPLETE',
+        entity_slug: 'people/slice2-alice-example', source_markdown_slug: null,
+        fact_hash: completeHash!, embedding: null, embedding_model: null,
+      };
+
+      const planCalls: Array<[string, string, string, string]> = [];
+      const inlineFactIdQueries: string[] = [];
+      const spy = new Proxy(engine, {
+        get(orig, prop, receiver) {
+          if (prop === 'planFactPurgeIds') {
+            return (sourceId: string, visibility: string, hash: string, subject: string) => {
+              planCalls.push([sourceId, visibility, hash, subject]);
+              return orig.planFactPurgeIds(sourceId, visibility, hash, subject);
+            };
+          }
+          if (prop === 'executeRaw') {
+            return <R = Record<string, unknown>>(sql: string, params?: unknown[]) => {
+              if (/SELECT\s+id\s+FROM\s+facts\b/i.test(sql)) inlineFactIdQueries.push(sql);
+              return orig.executeRaw<R>(sql, params);
+            };
+          }
+          const value = Reflect.get(orig, prop, receiver);
+          return typeof value === 'function' ? value.bind(orig) : value;
+        },
+      });
+
+      const scoped = await planFactPurge(spy, target, false);
+      const wide = await planFactPurge(spy, target, true);
+      const literalMarker = await planFactPurge(spy, markerTarget, true);
+
+      expect(inlineFactIdQueries).toEqual([]);
+      expect(planCalls).toEqual([
+        ['default', 'world', factHash!, 'people/slice2-alice-example'],
+        ['default', 'world', factHash!, '*'],
+        ['default', 'world', completeHash!, '*'],
+      ]);
+      expect(scoped.factIds).toEqual(
+        [fTarget, fUnbacked, fSoftDel, fEmpty, fExpired].map(f => Number(f.id)).sort((a, b) => a - b),
+      );
+      expect(wide.factIds).toEqual(
+        [fTarget, fUnbacked, fSoftDel, fEmpty, fExpired, fOtherPage, fBackedBare, fNull].map(f => Number(f.id)).sort((a, b) => a - b),
+      );
+      expect(literalMarker.factIds).toEqual([Number(fLiteralComplete.id)]);
+      expect(await codeOf(run(engine, { id: Number(fTarget.id), dry_run: true }, true))).toBe('trusted_local_only');
+    }
+  }), 60_000);
+
   test('remote routes get trusted_local_only; the local CLI path is the only way in', async () => withEnv({ GBRAIN_HOME: home }, async () => {
     for (const engine of engines) {
       expect(await codeOf(run(engine, { id: 1, dry_run: true }, true))).toBe('trusted_local_only');

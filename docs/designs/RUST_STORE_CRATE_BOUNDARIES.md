@@ -87,7 +87,7 @@ graph TD
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
 allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **683 module pairs** with
-**8,788 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+**8,793 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
@@ -104,7 +104,7 @@ import-site totals differ from the old lexical count without a runtime dependenc
 
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
-| Allowed direction | 385 | 6,364 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+| Allowed direction | 385 | 6,369 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
 | Against the order, the importer is in `core` | 50 | 325 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 105 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
@@ -924,7 +924,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `facts` | `chunk_queries` | 5 | `chunk_queries::ChunkReadScope`, `chunk_queries::PageReadPolicy` | dep facts → search |
 | `facts` | `chunks` | 26 | `chunks::ChunkInput`, `chunks::ChunkRecord`, `chunks::UpsertChunksOptions`, `chunks::clear_chunks`, +4 | dep facts → search |
 | `facts` | `embeddings` | 4 | `embeddings::clear_signature`, `embeddings::signature_key` | dep facts → search |
-| `facts` | `keyword` | 48 | `keyword::FtsConfig`, `keyword::TsQuery`, `keyword::deep_spawns`, `keyword::or_of_lexemes`, +7 | dep facts → search |
+| `facts` | `keyword` | 53 | `*`, `FtsConfig`, `FtsConfig::parse`, `TsQuery`, `TsVector`, `concat`, `+20 more` | dep facts → search |
 | `tail_reads` | `chunk_queries` | 10 | `chunk_queries::ChunkReadScope`, `chunk_queries::PageReadPolicy`, `chunk_queries::safe_chunks`, `chunk_queries::served` | dep facts → search |
 | `tail_reads` | `chunks` | 4 | `chunks::read_chunks`, `chunks::read_segment_view` | dep facts → search |
 | `takes` | `embeddings` | 3 | `embeddings::remove_take_vector` | dep facts → search |

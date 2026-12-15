@@ -15,7 +15,7 @@
 //!   `needs_rederive` clause hides a row a purge marked (`generations/needs_rederive.rs`).
 //!
 //! Each term is `plainto_tsquery('english', term)`, matched against
-//! `to_tsvector('english', fact || ' ' || replace(entity_slug, '-', ' '))`; a term with a CJK
+//! the shared fact and entity keyword vector (`factsFtsDocument`); a term with a CJK
 //! pattern matches `lower(fact || ' ' || entity_slug) LIKE pat` instead. A term with no lexeme and
 //! no pattern is dropped and counts toward neither side of the threshold. `matched` lists the
 //! 1-based indexes of the terms a row matches, `need` is
@@ -215,8 +215,7 @@ impl Store {
                     .chars()
                     .map(pg_lower_char)
                     .collect();
-                let vector =
-                    to_tsvector_in(config, &format!("{} {}", row.fact, slug.replace('-', " ")))?;
+                let vector = super::trust::fact_keyword_vector(config, &row.fact, slug)?;
                 let mut matched = Vec::new();
                 for term in &kept {
                     let (index, hit) = match term {

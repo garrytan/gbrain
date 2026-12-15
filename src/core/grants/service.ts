@@ -1,6 +1,6 @@
 import type { BrainEngine } from '../engine.ts';
 import { sqlQueryForEngine, type SqlQuery } from '../sql-query.ts';
-import { GrantError, grantFromRow, normalizeGrantBrain, validateClientGrant, type ClientGrant, type GrantPatch, type GrantValidationContext } from './model.ts';
+import { GrantError, grantFromRow, normalizeGrantBrain, validateClientGrant, type ClientGrant, type GrantPatch, type GrantValidationContext, type InactiveGrantSources } from './model.ts';
 import { catalogProvenance, grantCatalog, type CatalogProvenance } from './profiles.ts';
 
 export type GrantDatabase = BrainEngine | SqlQuery;
@@ -13,10 +13,33 @@ export async function readClientGrant(db: GrantDatabase, clientId: string): Prom
   return grantFromRow(rows[0]);
 }
 
+async function queryGrantSources(db: GrantDatabase, ids?: readonly string[]): Promise<Array<{ id: string; archived: boolean }>> {
+  const filterJson = ids ? JSON.stringify(ids) : null;
+  const rows = await query(db)`SELECT id, archived FROM sources
+    WHERE (${filterJson === null} AND archived = false)
+       OR (${filterJson !== null} AND id = ANY(ARRAY(SELECT jsonb_array_elements_text(${filterJson ?? '[]'}::text::jsonb))))`;
+  return rows.map(row => ({ id: String(row.id), archived: row.archived === true }));
+}
+
 export async function grantValidationContext(db: GrantDatabase, servingBrainId?: string): Promise<GrantValidationContext> {
-  const sql = query(db);
-  const sources = await sql`SELECT id FROM sources WHERE archived = false`;
-  return { ...grantCatalog(), activeSourceIds: new Set(sources.map(r => String(r.id))), servingBrainId };
+  const sources = await queryGrantSources(db);
+  return { ...grantCatalog(), activeSourceIds: new Set(sources.map(r => r.id)), servingBrainId };
+}
+
+export async function readGrantSourceState(db: GrantDatabase, grant: ClientGrant, includeInactiveSourceDiagnostics = false) {
+  const write = !grant.sourcesNone && grant.sourceId ? [grant.sourceId] : [];
+  const read = grant.sourcesNone ? [] : [...new Set(grant.federatedRead)];
+  const ids = [...new Set([...write, ...read])];
+  const rows = ids.length ? await queryGrantSources(db, ids) : [];
+  const activeSourceIds = new Set(rows.filter(row => !row.archived).map(row => row.id));
+  let inactiveSources: InactiveGrantSources | undefined;
+  if (includeInactiveSourceDiagnostics === true && activeSourceIds.size < ids.length) {
+    const present = new Set(rows.map(row => row.id));
+    const inactive = (axis: string[]): InactiveGrantSources['read'] => axis.filter(id => !activeSourceIds.has(id))
+      .map(id => ({ id, status: present.has(id) ? 'archived' : 'missing' }));
+    inactiveSources = { write: inactive(write), read: inactive(read) };
+  }
+  return { activeSourceIds, inactiveSources };
 }
 
 export interface GrantMutationOptions {
@@ -25,6 +48,7 @@ export interface GrantMutationOptions {
   repair?: boolean;
   dryRun?: boolean;
   servingBrainId?: string;
+  includeInactiveSourceDiagnostics?: boolean;
 }
 export interface GrantMutationResult { before: ClientGrant; after: ClientGrant; revision: number; dryRun: boolean }
 const PATCH_FIELDS = new Set<keyof GrantPatch>(['scopes', 'sourceId', 'federatedRead', 'sourcesNone', 'takesHolders', 'boundSlugPrefixes', 'allowedOperations', 'boundTools', 'boundSourceId', 'boundBrainId', 'delegatedSlugPrefixes', 'delegatedNamespace', 'boundMaxConcurrent', 'budgetUsdPerDay', 'surface', 'surfaceSetBy', 'tokenTtlSeconds', 'profile', 'repairReasons', 'privatePages', 'privateFacts', 'readShared']);
@@ -143,11 +167,18 @@ export async function rescopeClientGrantInTransaction(db: GrantDatabase, clientI
   if (changes.sourceId != null && changes.sourcesNone === undefined) after.sourcesNone = false;
   after.boundBrainId = normalizeGrantBrain(after.boundBrainId);
   if (after.sourcesNone === true && after.readShared === true && patch.readShared !== true) throw (await import('./read-shared.ts')).readSharedNoSourceRefusal('client', before.clientId);
-  const validationCtx = await grantValidationContext(db, opts.servingBrainId);
-  validateClientGrant(after, {
-    ...validationCtx,
-    ...(before.allowedOperations ? { retainedOperationNames: new Set(before.allowedOperations) } : {}),
-  });
+  const { activeSourceIds, inactiveSources } = await readGrantSourceState(db, after, opts.includeInactiveSourceDiagnostics);
+  try {
+    validateClientGrant(after, {
+      ...grantCatalog(), activeSourceIds, servingBrainId: opts.servingBrainId,
+      ...(before.allowedOperations ? { retainedOperationNames: new Set(before.allowedOperations) } : {}),
+    });
+  } catch (error) {
+    if (error instanceof GrantError && inactiveSources && (error.reasons.includes('source_inactive') || error.reasons.includes('read_source_inactive'))) {
+      error.inactiveSources = inactiveSources;
+    }
+    throw error;
+  }
   if (JSON.stringify({ ...after, revision: before.revision }) === JSON.stringify(before)) {
     return { before, after: before, revision: before.revision, dryRun: opts.dryRun === true };
   }
@@ -191,7 +222,7 @@ export async function recordFirstConsentInTransaction(db: GrantDatabase, clientI
   // Share-lock the final source through commit, so it cannot be archived between this check and the code insert.
   if (after.sourceId != null) {
     const [source] = await sql`SELECT archived FROM sources WHERE id = ${after.sourceId} FOR SHARE`;
-    if (!source || source.archived === true) throw new GrantError('invalid_grant', `Source "${after.sourceId}" is not active; review a fresh request`);
+    if (!source || source.archived === true) throw new GrantError('invalid_grant', 'Invalid client grant: source_inactive', ['source_inactive']);
   }
   const consentCtx = await grantValidationContext(db);
   validateClientGrant(after, {

@@ -802,8 +802,28 @@ succeed on the release commit.
 
 ### The `latest-stable` tag
 
-The **final step of the release job** force-advances the `latest-stable` tag to
-the gated release commit (`git push origin "+${RELEASE_SHA}:refs/tags/latest-stable"`).
+The **final step of the release job** runs `scripts/release-pointer-guard.ts`
+before moving `latest-stable` to the gated release commit with a conditional
+lease (`git push --force-with-lease="refs/tags/latest-stable:<observed-oid>" origin "${RELEASE_SHA}:refs/tags/latest-stable"`).
+The template and plugin jobs repeat the check and push with
+`--force-with-lease` against their own observed raw ref OID, even on a
+failed-jobs-only retry. Each job verifies the gated release commit's `VERSION`
+through the API and builds its floor from `latest-stable`, `stable`, and the
+target distribution branch's published version (`codex-plugin` or
+`$TEMPLATE_REPO:main`), so a missing or rolled-back `latest-stable` tag still
+cannot let an older repair overwrite newer distribution branches. An explicit
+must-be-absent lease (`<ref>:`) is emitted only during verified bootstrap; any
+intervening ref update, API error, unreadable version, or commit-subject vs
+manifest/stamp mismatch fails closed with no unconditional fallback or blind
+retry (repair the branch head or re-run failed jobs once resolved; if the
+`release` job fails after assets upload, manually advance `latest-stable` only
+after checking the live floor and note that dependent template, plugin, and soak
+jobs were skipped). GitHub Actions re-runs (including failed-jobs-only re-runs)
+execute the workflow revision from the original release commit, so releases cut
+before this guard landed still run the older unconditional pushes and must be
+repaired with an asset-only `gh release upload` instead of re-running the
+workflow.
+
 `latest-stable` is the alpha channel's ref: the alpha update check follows it,
 and so does anyone who pins it by hand. New users start on the `stable` tag
 instead ([Stable channel promotion](#stable-channel-promotion)): the README paste
@@ -816,11 +836,15 @@ entry docs pinned to `INSTALL_REF` and refuse `latest-stable` there.
 
 Because it moves ONLY after binaries + provenance attestation have fully
 published, a half-built release never advances it. If the tag-advance step
-alone fails, re-advance by hand (a full workflow re-run would skip — the
-release already exists with all assets):
+alone fails, re-advance by hand only after verifying the release is still
+at or above the live floor (a full workflow re-run skips complete releases).
+Prefer a conditional `--force-with-lease` push using the current raw OID from
+`git ls-remote origin refs/tags/latest-stable` (matching the workflow; unlike
+the automated step, a bare `+` refspec is an unconditional manual override
+that bypasses the lease check):
 
 ```bash
-git push origin "+refs/tags/v<VERSION>^{commit}:refs/tags/latest-stable"
+git push --force-with-lease="refs/tags/latest-stable:<observed-oid>" origin "refs/tags/v<VERSION>^{commit}:refs/tags/latest-stable"
 ```
 
 ### Which release GitHub calls Latest
@@ -1186,14 +1210,19 @@ cell.
 
 ### The `publish-template` job
 
-After the release job, a `publish-template` job force-pushes the rendered
+After the release job, a `publish-template` job updates the rendered
 agent-workspace template repo (the GitHub "Use this template" door,
 `vars.TEMPLATE_REPO`, default `garrytan/gbrain-agent-template`) from CI only —
 no human pushes it by hand, so what adopters clone is exactly what this repo
-reviewed. It is guarded three ways: the release above fully published; the
-vendored tree `templates/bootstrap/template-repo/` exists (skip, never fail,
-if not); and the `TEMPLATE_REPO_PAT` secret is configured (skip if not).
-Before pushing, it regenerates the template tree
+reviewed — using a conditional `--force-with-lease` push against the observed
+`refs/heads/main` OID (must-be-absent only during verified bootstrap). It is
+guarded four ways: the release above fully published; the vendored tree
+`templates/bootstrap/template-repo/` exists (skip, never fail, if not); the
+`TEMPLATE_REPO_PAT` secret is configured (skip if not); and `pointer-gate`
+(`scripts/release-pointer-guard.ts`) confirms the release is at or above
+`max(latest-stable, stable, $TEMPLATE_REPO:main)` (skipping older repairs and
+failing closed on API, unreadable-version, or commit-subject/stamp mismatch
+errors). Before pushing, it regenerates the template tree
 (`bun run scripts/generate-template-repo.ts`) and byte-diffs it against the
 vendored copy — a mismatch fails the job; regenerate + commit the vendored
 tree (`scripts/check-bootstrap-templates.sh` runs the same diff offline in
@@ -1228,6 +1257,14 @@ Invariants:
   (tag but no release, or missing assets) is completed on re-run. Racing
   master pushes queue via the `release` concurrency group — a skipped
   intermediate version is fine, latest is what matters.
+- **Repairs never rewind release pointers.** For releases on workflows carrying
+  `scripts/release-pointer-guard.ts`, retrying an incomplete older release
+  repairs its `v<VERSION>` assets but skips `latest-stable`,
+  `template-repo:main` and `codex-plugin` when the release is older than
+  `max(latest-stable, stable, destination-branch)`, and every moving-pointer
+  push is gated with `--force-with-lease` against its observed raw ref OID
+  (must-be-absent only for verified bootstrap). Older pre-guard releases must
+  use an asset-only `gh release upload` instead of a workflow re-run.
 - **Historical tags are never rewritten.** Old 3-segment versions keep their
   history; every new 4-segment `VERSION` mints a fresh tag.
 - **Permissions stay scoped.** `contents: write` lives on the release job

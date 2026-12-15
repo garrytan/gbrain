@@ -10,6 +10,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { OperationError, opError, type Operation, type OperationContext } from './contract.ts';
+import { rejectDryRun } from './op-fix.ts';
 import { PROPOSE_SIGNALS } from '../onboard/propose-signals.ts';
 import { StructuredAgentError } from '../errors.ts';
 import { GBrainError } from '../types.ts';
@@ -98,6 +99,7 @@ const propose_decide: Operation = {
   cliHints: { name: 'propose-decide', hidden: true },
   handler: async (ctx, p) => {
     await requireOwner(ctx, 'answer');
+    rejectDryRun(ctx, p, 'propose_decide', 'Use propose_jobs to check the current proposals before recording an answer.');
     const { isProposeSignal } = await import('../onboard/propose.ts');
     const days = p.days;
     const offer = p.offer;
