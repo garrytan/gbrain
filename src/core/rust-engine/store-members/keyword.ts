@@ -56,7 +56,7 @@ const NOT_READ = new Set([
   'recencyBoost', 'salience', 'recency', 'since', 'until', 'tokenBudget', 'takesHoldersAllowList', 'useCache',
   'intentWeighting', 'reranker', 'floorRatio', 'crossModal', 'graph_signals', 'relationalRetrieval',
   'relationalRetrievalDepth', 'relationalRerankPin', 'relationalPlanner', 'relationalOrientOneHop',
-  'relationalChainSlots',
+  'relationalChainSlots', 'supersessionPromote',
 ]);
 /** Options every keyword statement turns into a predicate or a factor. */
 const SHARED = new Set([

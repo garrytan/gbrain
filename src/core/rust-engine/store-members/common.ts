@@ -59,6 +59,35 @@ const SCHEMA_INITIALISED = Symbol('gbrain.schemaInitialised');
 export function markSchemaInitialised(brain: StoreBrain): void { (brain as unknown as Record<symbol, boolean>)[SCHEMA_INITIALISED] = true; }
 export function schemaInitialised(brain: StoreBrain): boolean { return (brain as unknown as Record<symbol, boolean>)[SCHEMA_INITIALISED] === true; }
 
+const ISO_DATE_BOUND = /^\s*(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?\s*(Z|z|[+-]\d{2}(?::?\d{2})?)?)?\s*$/;
+
+/** Parse an ISO date/date-time bound into the store's UTC microsecond DateBound wire shape, refusing other spellings. */
+export function dateBoundForStore(member: string, raw: unknown, inclusive?: boolean): { micros: string; inclusive: boolean } {
+  const m = typeof raw === 'string' ? ISO_DATE_BOUND.exec(raw) : null;
+  if (!m) refuseMember(member, 'a date bound that is not an ISO date or date-time');
+  const [year, month, day, hour = 0, minute = 0, second = 0] = [m[1], m[2], m[3], m[4], m[5], m[6]].map(v => (v === undefined ? undefined : Number(v))) as number[];
+  const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const monthDays = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] ?? 0;
+  const midnight = hour === 24 && minute === 0 && second === 0 && !Number(m[7] ?? 0);
+  if (month < 1 || month > 12 || day < 1 || day > monthDays || (hour > 23 && !midnight) || minute > 59 || second > 59) {
+    refuseMember(member, 'a date bound outside the calendar');
+  }
+  let offsetMinutes = 0;
+  const zone = m[8];
+  if (zone && zone !== 'Z' && zone !== 'z') {
+    const digits = zone.slice(1).replace(':', '');
+    const hh = Number(digits.slice(0, 2));
+    const mm = digits.length > 2 ? Number(digits.slice(2)) : 0;
+    if (hh > 15 || mm > 59) refuseMember(member, 'a date bound with an offset outside ±15:59');
+    offsetMinutes = (zone[0] === '-' ? -1 : 1) * (hh * 60 + mm);
+  }
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(hour, minute - offsetMinutes, second, 0);
+  const fraction = BigInt((m[7] ?? '').padEnd(6, '0') || '0');
+  return { micros: (BigInt(date.getTime()) * 1000n + fraction).toString(), inclusive: Boolean(inclusive) };
+}
+
 export async function storeCall<T>(ctx: StoreErrorContext, run: () => Promise<T>): Promise<T> {
   try {
     return await run();

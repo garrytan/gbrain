@@ -19,6 +19,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "lookback_days?: number | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -1200,6 +1202,7 @@
           "sumStaleChunkChars: (opts?: { sourceId?: string; signature?: string; includeNullSignature?: boolean; }) => Promise<number>",
           "supersedeDuplicateFacts: (sourceId: string, factIds: readonly number[], keptId: number, visibility: string, fingerprint: string) => Promise<number[]>",
           "supersedeTake: (pageId: number, oldRow: number, newRow: Omit<TakeBatchInput, \"page_id\" | \"row_num\" | \"superseded_by\">) => Promise<{ oldRow: number; newRow: number; }>",
+          "supersedingPageEdges: (pageIds: number[], policy?: PageReadPolicy) => Promise<SupersedingEdgeRow[]>",
           "supersedingPageSlugs: (pageIds: number[], policy?: PageReadPolicy) => Promise<Map<number, string>>",
           "sweepContradictionCache: () => Promise<number>",
           "sweepDreamVerdicts: () => Promise<number>",
@@ -1347,6 +1350,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "degreeLinkTypes: string[]",
           "excludePrivate?: boolean | undefined",
           "linkTypes: string[]",
@@ -1367,6 +1372,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "kind?: string | undefined",
           "limit?: number | undefined",
@@ -1514,35 +1521,35 @@
         "kind": "variable",
         "name": "DEGRADED_REASONS",
         "signature": [
-          "readonly [\"no_provider\", \"provider_error\", \"timeout\", \"variant_embed_failed\", \"original_embed_failed\", \"first_result_truncated\", \"no_key\", \"empty_result_set\", \"malformed_shape\", \"budget\", \"rate_limited\", \"unreachable\", \"auth\", \"candidate_budget\", \"iterative_scan_unavailable\", \"egress_denied\", \"embedding_disabled\", \"skipped_after_timeout\"]"
+          "readonly [\"no_provider\", \"provider_error\", \"timeout\", \"variant_embed_failed\", \"original_embed_failed\", \"first_result_truncated\", \"no_key\", \"empty_result_set\", \"malformed_shape\", \"budget\", \"rate_limited\", \"unreachable\", \"auth\", \"candidate_budget\", \"bounds_exceeded\", \"iterative_scan_unavailable\", \"egress_denied\", \"embedding_disabled\", \"skipped_after_timeout\"]"
         ]
       },
       {
         "kind": "variable",
         "name": "DEGRADED_STAGES",
         "signature": [
-          "readonly [\"embed_unavailable\", \"embed_timeout\", \"expansion_failed\", \"expansion_partial\", \"rescore_skipped\", \"vector_arm_failed\", \"keyword_arm_failed\", \"supersede_check_failed\", \"title_arm_failed\", \"entity_lookup_failed\", \"budget_dropped_all\", \"budget_truncated\", \"keyword_zero\", \"cache_prestamp\", \"reranker_skipped\", \"rerank_passthrough\", \"rerank_failed\", \"keyword_relaxed_carried\", \"safe_index_pending\", \"vector_candidates_incomplete\", \"keyword_candidates_incomplete\", \"projection_pending\", \"projection_by_design\", \"projection_status_unknown\", \"keyword_count_unavailable\", \"saved_facts_withheld\", \"fact_observed_date_unavailable\", \"contested_unavailable\", \"facts_history_unavailable\"]"
+          "readonly [\"embed_unavailable\", \"embed_timeout\", \"expansion_failed\", \"expansion_partial\", \"rescore_skipped\", \"vector_arm_failed\", \"keyword_arm_failed\", \"supersede_check_failed\", \"supersede_chain_truncated\", \"title_arm_failed\", \"entity_lookup_failed\", \"budget_dropped_all\", \"budget_truncated\", \"keyword_zero\", \"cache_prestamp\", \"reranker_skipped\", \"rerank_passthrough\", \"rerank_failed\", \"keyword_relaxed_carried\", \"safe_index_pending\", \"vector_candidates_incomplete\", \"keyword_candidates_incomplete\", \"projection_pending\", \"projection_by_design\", \"projection_status_unknown\", \"keyword_count_unavailable\", \"saved_facts_withheld\", \"fact_observed_date_unavailable\", \"contested_unavailable\", \"facts_history_unavailable\"]"
         ]
       },
       {
         "kind": "type",
         "name": "DegradedReason",
         "signature": [
-          "\"candidate_budget\" | \"iterative_scan_unavailable\" | \"timeout\" | \"provider_error\" | \"no_provider\" | \"variant_embed_failed\" | \"original_embed_failed\" | \"first_result_truncated\" | \"no_key\" | \"empty_result_set\" | \"malformed_shape\" | \"budget\" | \"rate_limited\" | \"unreachable\" | \"auth\" | \"egress_denied\" | \"embedding_disabled\" | \"skipped_after_timeout\""
+          "\"auth\" | \"bounds_exceeded\" | \"budget\" | \"candidate_budget\" | \"egress_denied\" | \"embedding_disabled\" | \"empty_result_set\" | \"first_result_truncated\" | \"iterative_scan_unavailable\" | \"malformed_shape\" | \"no_key\" | \"no_provider\" | \"original_embed_failed\" | \"provider_error\" | \"rate_limited\" | \"skipped_after_timeout\" | \"timeout\" | \"unreachable\" | \"variant_embed_failed\""
         ]
       },
       {
         "kind": "type",
         "name": "DegradedStage",
         "signature": [
-          "\"embed_unavailable\" | \"embed_timeout\" | \"expansion_failed\" | \"expansion_partial\" | \"rescore_skipped\" | \"vector_arm_failed\" | \"keyword_arm_failed\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"entity_lookup_failed\" | \"budget_dropped_all\" | \"budget_truncated\" | \"keyword_zero\" | \"cache_prestamp\" | \"reranker_skipped\" | \"rerank_passthrough\" | \"rerank_failed\" | \"keyword_relaxed_carried\" | \"safe_index_pending\" | \"vector_candidates_incomplete\" | \"keyword_candidates_incomplete\" | \"projection_pending\" | \"projection_by_design\" | \"projection_status_unknown\" | \"keyword_count_unavailable\" | \"saved_facts_withheld\" | \"fact_observed_date_unavailable\" | \"contested_unavailable\" | \"facts_history_unavailable\""
+          "\"budget_dropped_all\" | \"budget_truncated\" | \"cache_prestamp\" | \"contested_unavailable\" | \"embed_timeout\" | \"embed_unavailable\" | \"entity_lookup_failed\" | \"expansion_failed\" | \"expansion_partial\" | \"fact_observed_date_unavailable\" | \"facts_history_unavailable\" | \"keyword_arm_failed\" | \"keyword_candidates_incomplete\" | \"keyword_count_unavailable\" | \"keyword_relaxed_carried\" | \"keyword_zero\" | \"projection_by_design\" | \"projection_pending\" | \"projection_status_unknown\" | \"rerank_failed\" | \"rerank_passthrough\" | \"reranker_skipped\" | \"rescore_skipped\" | \"safe_index_pending\" | \"saved_facts_withheld\" | \"supersede_chain_truncated\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"vector_arm_failed\" | \"vector_candidates_incomplete\""
         ]
       },
       {
         "kind": "interface",
         "members": [
-          "reason?: \"candidate_budget\" | \"iterative_scan_unavailable\" | \"timeout\" | \"provider_error\" | \"no_provider\" | \"variant_embed_failed\" | \"original_embed_failed\" | \"first_result_truncated\" | \"no_key\" | \"empty_result_set\" | \"malformed_shape\" | \"budget\" | \"rate_limited\" | \"unreachable\" | \"auth\" | \"egress_denied\" | \"embedding_disabled\" | \"skipped_after_timeout\" | undefined",
-          "stage: \"embed_unavailable\" | \"embed_timeout\" | \"expansion_failed\" | \"expansion_partial\" | \"rescore_skipped\" | \"vector_arm_failed\" | \"keyword_arm_failed\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"entity_lookup_failed\" | \"budget_dropped_all\" | \"budget_truncated\" | \"keyword_zero\" | \"cache_prestamp\" | \"reranker_skipped\" | \"rerank_passthrough\" | \"rerank_failed\" | \"keyword_relaxed_carried\" | \"safe_index_pending\" | \"vector_candidates_incomplete\" | \"keyword_candidates_incomplete\" | \"projection_pending\" | \"projection_by_design\" | \"projection_status_unknown\" | \"keyword_count_unavailable\" | \"saved_facts_withheld\" | \"fact_observed_date_unavailable\" | \"contested_unavailable\" | \"facts_history_unavailable\""
+          "reason?: \"auth\" | \"bounds_exceeded\" | \"budget\" | \"candidate_budget\" | \"egress_denied\" | \"embedding_disabled\" | \"empty_result_set\" | \"first_result_truncated\" | \"iterative_scan_unavailable\" | \"malformed_shape\" | \"no_key\" | \"no_provider\" | \"original_embed_failed\" | \"provider_error\" | \"rate_limited\" | \"skipped_after_timeout\" | \"timeout\" | \"unreachable\" | \"variant_embed_failed\" | undefined",
+          "stage: \"budget_dropped_all\" | \"budget_truncated\" | \"cache_prestamp\" | \"contested_unavailable\" | \"embed_timeout\" | \"embed_unavailable\" | \"entity_lookup_failed\" | \"expansion_failed\" | \"expansion_partial\" | \"fact_observed_date_unavailable\" | \"facts_history_unavailable\" | \"keyword_arm_failed\" | \"keyword_candidates_incomplete\" | \"keyword_count_unavailable\" | \"keyword_relaxed_carried\" | \"keyword_zero\" | \"projection_by_design\" | \"projection_pending\" | \"projection_status_unknown\" | \"rerank_failed\" | \"rerank_passthrough\" | \"reranker_skipped\" | \"rescore_skipped\" | \"safe_index_pending\" | \"saved_facts_withheld\" | \"supersede_chain_truncated\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"vector_arm_failed\" | \"vector_candidates_incomplete\""
         ],
         "name": "DegradedStageEntry"
       },
@@ -1741,6 +1748,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "includeDeleted?: boolean | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -1914,6 +1923,8 @@
         "kind": "interface",
         "members": [
           "asof?: string | undefined",
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "includeQuarantined?: boolean | undefined",
@@ -2044,6 +2055,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
           "requireSafeChunks?: boolean | undefined",
@@ -2057,6 +2070,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
           "requireSafeChunks?: boolean | undefined",
@@ -3315,6 +3330,7 @@
           "sumStaleChunkChars: (opts?: { sourceId?: string; signature?: string; includeNullSignature?: boolean; }) => Promise<number>",
           "supersedeDuplicateFacts: (sourceId: string, factIds: readonly number[], keptId: number, visibility: string, fingerprint: string) => Promise<number[]>",
           "supersedeTake: (pageId: number, oldRow: number, newRow: Omit<TakeBatchInput, \"page_id\" | \"row_num\" | \"superseded_by\">) => Promise<{ oldRow: number; newRow: number; }>",
+          "supersedingPageEdges: (pageIds: number[], policy?: PageReadPolicy) => Promise<SupersedingEdgeRow[]>",
           "supersedingPageSlugs: (pageIds: number[], policy?: PageReadPolicy) => Promise<Map<number, string>>",
           "sweepContradictionCache: () => Promise<number>",
           "sweepDreamVerdicts: () => Promise<number>",
@@ -3392,7 +3408,7 @@
         "kind": "variable",
         "name": "RANKING_ONLY_DEGRADED_STAGES",
         "signature": [
-          "ReadonlySet<\"embed_unavailable\" | \"embed_timeout\" | \"expansion_failed\" | \"expansion_partial\" | \"rescore_skipped\" | \"vector_arm_failed\" | \"keyword_arm_failed\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"entity_lookup_failed\" | \"budget_dropped_all\" | \"budget_truncated\" | \"keyword_zero\" | \"cache_prestamp\" | \"reranker_skipped\" | \"rerank_passthrough\" | \"rerank_failed\" | \"keyword_relaxed_carried\" | \"safe_index_pending\" | \"vector_candidates_incomplete\" | \"keyword_candidates_incomplete\" | \"projection_pending\" | \"projection_by_design\" | \"projection_status_unknown\" | \"keyword_count_unavailable\" | \"saved_facts_withheld\" | \"fact_observed_date_unavailable\" | \"contested_unavailable\" | \"facts_history_unavailable\">"
+          "ReadonlySet<\"budget_dropped_all\" | \"budget_truncated\" | \"cache_prestamp\" | \"contested_unavailable\" | \"embed_timeout\" | \"embed_unavailable\" | \"entity_lookup_failed\" | \"expansion_failed\" | \"expansion_partial\" | \"fact_observed_date_unavailable\" | \"facts_history_unavailable\" | \"keyword_arm_failed\" | \"keyword_candidates_incomplete\" | \"keyword_count_unavailable\" | \"keyword_relaxed_carried\" | \"keyword_zero\" | \"projection_by_design\" | \"projection_pending\" | \"projection_status_unknown\" | \"rerank_failed\" | \"rerank_passthrough\" | \"reranker_skipped\" | \"rescore_skipped\" | \"safe_index_pending\" | \"saved_facts_withheld\" | \"supersede_chain_truncated\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"vector_arm_failed\" | \"vector_candidates_incomplete\">"
         ]
       },
       {
@@ -3418,6 +3434,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "depth?: number | undefined",
           "direction?: \"both\" | \"in\" | \"out\" | undefined",
           "excludePrivate?: boolean | undefined",
@@ -3472,6 +3490,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "days?: number | undefined",
           "excludePrivate?: boolean | undefined",
           "limit?: number | undefined",
@@ -3551,6 +3571,7 @@
           "sourceId?: string | undefined",
           "sourceIds?: string[] | undefined",
           "source_boosts?: Record<string, number> | undefined",
+          "supersessionPromote?: boolean | undefined",
           "suppressFlagged?: boolean | undefined",
           "symbolKind?: string | undefined",
           "takesHoldersAllowList?: string[] | undefined",
@@ -3653,6 +3674,10 @@
           "superseded?: boolean | undefined",
           "superseded_by?: string | undefined",
           "superseded_claim?: { fact_id: number; valid_from: string; } | undefined",
+          "supersession_ancestor_lead?: string | undefined",
+          "supersession_ancestor_title?: string | undefined",
+          "supersession_fork?: true | undefined",
+          "supersession_promoted_from?: string | undefined",
           "temporal_date_boost?: number | undefined",
           "thread_id?: string | undefined",
           "title: string",
@@ -3698,6 +3723,23 @@
       {
         "kind": "interface",
         "members": [
+          "by_slug: string",
+          "created_at: string | null",
+          "effective_date: string | null",
+          "from_page_id: number",
+          "from_trust_tier: string | null",
+          "link_source: string | null",
+          "origin_page_id: number | null",
+          "source_id: string",
+          "to_page_id: number",
+          "to_trust_tier: string | null",
+          "updated_at: string | null"
+        ],
+        "name": "SupersedingEdgeRow"
+      },
+      {
+        "kind": "interface",
+        "members": [
           "created_at: Date",
           "date: string",
           "detail: string",
@@ -3723,6 +3765,8 @@
         "members": [
           "after?: string | undefined",
           "before?: string | undefined",
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "eligibility?: ReadEligibility | undefined",
           "excludePrivate?: boolean | undefined",
           "limit?: number | undefined",
@@ -6932,6 +6976,7 @@
           "sumStaleChunkChars: (opts?: { sourceId?: string; signature?: string; includeNullSignature?: boolean; }) => Promise<number>",
           "supersedeDuplicateFacts: (sourceId: string, factIds: readonly number[], keptId: number, visibility: string, fingerprint: string) => Promise<number[]>",
           "supersedeTake: (pageId: number, oldRow: number, newRow: Omit<TakeBatchInput, \"page_id\" | \"row_num\" | \"superseded_by\">) => Promise<{ oldRow: number; newRow: number; }>",
+          "supersedingPageEdges: (pageIds: number[], policy?: PageReadPolicy) => Promise<SupersedingEdgeRow[]>",
           "supersedingPageSlugs: (pageIds: number[], policy?: PageReadPolicy) => Promise<Map<number, string>>",
           "sweepContradictionCache: () => Promise<number>",
           "sweepDreamVerdicts: () => Promise<number>",
@@ -7015,6 +7060,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "bucketSize?: number | undefined",
           "excludePrivate?: boolean | undefined",
           "holder?: string | undefined",
@@ -7452,6 +7499,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "includeDeleted?: boolean | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -7750,6 +7799,8 @@
         "kind": "interface",
         "members": [
           "active?: boolean | undefined",
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "eligibility?: ReadEligibility | undefined",
           "excludePrivate?: boolean | undefined",
           "holder?: string | undefined",
@@ -7791,6 +7842,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "domainPrefix?: string | undefined",
           "domainPrefixAlso?: string[] | undefined",
           "excludePrivate?: boolean | undefined",
@@ -7864,6 +7917,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "frontierCap?: number | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -11775,6 +11830,7 @@
           "sumStaleChunkChars: (opts?: { sourceId?: string; signature?: string; includeNullSignature?: boolean; }) => Promise<number>",
           "supersedeDuplicateFacts: (sourceId: string, factIds: readonly number[], keptId: number, visibility: string, fingerprint: string) => Promise<number[]>",
           "supersedeTake: (pageId: number, oldRow: number, newRow: Omit<TakeBatchInput, \"page_id\" | \"row_num\" | \"superseded_by\">) => Promise<{ oldRow: number; newRow: number; }>",
+          "supersedingPageEdges: (pageIds: number[], policy?: PageReadPolicy) => Promise<SupersedingEdgeRow[]>",
           "supersedingPageSlugs: (pageIds: number[], policy?: PageReadPolicy) => Promise<Map<number, string>>",
           "sweepContradictionCache: () => Promise<number>",
           "sweepDreamVerdicts: () => Promise<number>",
@@ -12371,6 +12427,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "detail?: \"low\" | \"medium\" | \"high\" | undefined",
           "excludePrivate?: boolean | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -12948,6 +13006,7 @@
           "sourceId?: string | undefined",
           "sourceIds?: string[] | undefined",
           "source_boosts?: Record<string, number> | undefined",
+          "supersessionPromote?: boolean | undefined",
           "suppressFlagged?: boolean | undefined",
           "symbolKind?: string | undefined",
           "takesHoldersAllowList?: string[] | undefined",
@@ -12965,6 +13024,10 @@
       {
         "kind": "interface",
         "members": [
+          "afterDate?: string | undefined",
+          "afterDateInclusive?: boolean | undefined",
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "excludeSlugPrefixes?: string[] | undefined",
           "excludeSlugs?: string[] | undefined",
@@ -12987,6 +13050,8 @@
         "kind": "interface",
         "members": [
           "applyBacklinks: boolean",
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "decayMap?: RecencyDecayMap | undefined",
           "excludePrivate?: boolean | undefined",
           "fallback?: RecencyDecayConfig | undefined",
@@ -13002,6 +13067,12 @@
           "skipMetadataBoosts?: boolean | undefined",
           "sourceId?: string | undefined",
           "sourceIds?: string[] | undefined",
+          "supersessionHeldCount?: number | undefined",
+          "supersessionOffset?: number | undefined",
+          "supersessionOperators?: ParsedQueryOperators | undefined",
+          "supersessionPromote?: boolean | undefined",
+          "supersessionSearchOpts?: SearchOpts | undefined",
+          "supersessionTrace?: TargetTrace | undefined",
           "suppressFlagged?: boolean | undefined",
           "takesHoldersAllowList?: string[] | undefined",
           "titleBoost?: number | undefined"
@@ -13161,6 +13232,13 @@
         "name": "filterResultsByCallerScope",
         "signature": [
           "(results: SearchResult[], opts?: { sourceId?: string; sourceIds?: string[]; }) => SearchResult[]"
+        ]
+      },
+      {
+        "kind": "function",
+        "name": "hasAnySupersedeEdges",
+        "signature": [
+          "(engine: BrainEngine) => Promise<boolean>"
         ]
       },
       {
@@ -13964,6 +14042,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "lookback_days?: number | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -14074,6 +14154,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "degreeLinkTypes: string[]",
           "excludePrivate?: boolean | undefined",
           "linkTypes: string[]",
@@ -14094,6 +14176,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "kind?: string | undefined",
           "limit?: number | undefined",
@@ -14241,35 +14325,35 @@
         "kind": "variable",
         "name": "DEGRADED_REASONS",
         "signature": [
-          "readonly [\"no_provider\", \"provider_error\", \"timeout\", \"variant_embed_failed\", \"original_embed_failed\", \"first_result_truncated\", \"no_key\", \"empty_result_set\", \"malformed_shape\", \"budget\", \"rate_limited\", \"unreachable\", \"auth\", \"candidate_budget\", \"iterative_scan_unavailable\", \"egress_denied\", \"embedding_disabled\", \"skipped_after_timeout\"]"
+          "readonly [\"no_provider\", \"provider_error\", \"timeout\", \"variant_embed_failed\", \"original_embed_failed\", \"first_result_truncated\", \"no_key\", \"empty_result_set\", \"malformed_shape\", \"budget\", \"rate_limited\", \"unreachable\", \"auth\", \"candidate_budget\", \"bounds_exceeded\", \"iterative_scan_unavailable\", \"egress_denied\", \"embedding_disabled\", \"skipped_after_timeout\"]"
         ]
       },
       {
         "kind": "variable",
         "name": "DEGRADED_STAGES",
         "signature": [
-          "readonly [\"embed_unavailable\", \"embed_timeout\", \"expansion_failed\", \"expansion_partial\", \"rescore_skipped\", \"vector_arm_failed\", \"keyword_arm_failed\", \"supersede_check_failed\", \"title_arm_failed\", \"entity_lookup_failed\", \"budget_dropped_all\", \"budget_truncated\", \"keyword_zero\", \"cache_prestamp\", \"reranker_skipped\", \"rerank_passthrough\", \"rerank_failed\", \"keyword_relaxed_carried\", \"safe_index_pending\", \"vector_candidates_incomplete\", \"keyword_candidates_incomplete\", \"projection_pending\", \"projection_by_design\", \"projection_status_unknown\", \"keyword_count_unavailable\", \"saved_facts_withheld\", \"fact_observed_date_unavailable\", \"contested_unavailable\", \"facts_history_unavailable\"]"
+          "readonly [\"embed_unavailable\", \"embed_timeout\", \"expansion_failed\", \"expansion_partial\", \"rescore_skipped\", \"vector_arm_failed\", \"keyword_arm_failed\", \"supersede_check_failed\", \"supersede_chain_truncated\", \"title_arm_failed\", \"entity_lookup_failed\", \"budget_dropped_all\", \"budget_truncated\", \"keyword_zero\", \"cache_prestamp\", \"reranker_skipped\", \"rerank_passthrough\", \"rerank_failed\", \"keyword_relaxed_carried\", \"safe_index_pending\", \"vector_candidates_incomplete\", \"keyword_candidates_incomplete\", \"projection_pending\", \"projection_by_design\", \"projection_status_unknown\", \"keyword_count_unavailable\", \"saved_facts_withheld\", \"fact_observed_date_unavailable\", \"contested_unavailable\", \"facts_history_unavailable\"]"
         ]
       },
       {
         "kind": "type",
         "name": "DegradedReason",
         "signature": [
-          "\"candidate_budget\" | \"iterative_scan_unavailable\" | \"timeout\" | \"provider_error\" | \"no_provider\" | \"variant_embed_failed\" | \"original_embed_failed\" | \"first_result_truncated\" | \"no_key\" | \"empty_result_set\" | \"malformed_shape\" | \"budget\" | \"rate_limited\" | \"unreachable\" | \"auth\" | \"egress_denied\" | \"embedding_disabled\" | \"skipped_after_timeout\""
+          "\"auth\" | \"bounds_exceeded\" | \"budget\" | \"candidate_budget\" | \"egress_denied\" | \"embedding_disabled\" | \"empty_result_set\" | \"first_result_truncated\" | \"iterative_scan_unavailable\" | \"malformed_shape\" | \"no_key\" | \"no_provider\" | \"original_embed_failed\" | \"provider_error\" | \"rate_limited\" | \"skipped_after_timeout\" | \"timeout\" | \"unreachable\" | \"variant_embed_failed\""
         ]
       },
       {
         "kind": "type",
         "name": "DegradedStage",
         "signature": [
-          "\"embed_unavailable\" | \"embed_timeout\" | \"expansion_failed\" | \"expansion_partial\" | \"rescore_skipped\" | \"vector_arm_failed\" | \"keyword_arm_failed\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"entity_lookup_failed\" | \"budget_dropped_all\" | \"budget_truncated\" | \"keyword_zero\" | \"cache_prestamp\" | \"reranker_skipped\" | \"rerank_passthrough\" | \"rerank_failed\" | \"keyword_relaxed_carried\" | \"safe_index_pending\" | \"vector_candidates_incomplete\" | \"keyword_candidates_incomplete\" | \"projection_pending\" | \"projection_by_design\" | \"projection_status_unknown\" | \"keyword_count_unavailable\" | \"saved_facts_withheld\" | \"fact_observed_date_unavailable\" | \"contested_unavailable\" | \"facts_history_unavailable\""
+          "\"budget_dropped_all\" | \"budget_truncated\" | \"cache_prestamp\" | \"contested_unavailable\" | \"embed_timeout\" | \"embed_unavailable\" | \"entity_lookup_failed\" | \"expansion_failed\" | \"expansion_partial\" | \"fact_observed_date_unavailable\" | \"facts_history_unavailable\" | \"keyword_arm_failed\" | \"keyword_candidates_incomplete\" | \"keyword_count_unavailable\" | \"keyword_relaxed_carried\" | \"keyword_zero\" | \"projection_by_design\" | \"projection_pending\" | \"projection_status_unknown\" | \"rerank_failed\" | \"rerank_passthrough\" | \"reranker_skipped\" | \"rescore_skipped\" | \"safe_index_pending\" | \"saved_facts_withheld\" | \"supersede_chain_truncated\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"vector_arm_failed\" | \"vector_candidates_incomplete\""
         ]
       },
       {
         "kind": "interface",
         "members": [
-          "reason?: \"candidate_budget\" | \"iterative_scan_unavailable\" | \"timeout\" | \"provider_error\" | \"no_provider\" | \"variant_embed_failed\" | \"original_embed_failed\" | \"first_result_truncated\" | \"no_key\" | \"empty_result_set\" | \"malformed_shape\" | \"budget\" | \"rate_limited\" | \"unreachable\" | \"auth\" | \"egress_denied\" | \"embedding_disabled\" | \"skipped_after_timeout\" | undefined",
-          "stage: \"embed_unavailable\" | \"embed_timeout\" | \"expansion_failed\" | \"expansion_partial\" | \"rescore_skipped\" | \"vector_arm_failed\" | \"keyword_arm_failed\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"entity_lookup_failed\" | \"budget_dropped_all\" | \"budget_truncated\" | \"keyword_zero\" | \"cache_prestamp\" | \"reranker_skipped\" | \"rerank_passthrough\" | \"rerank_failed\" | \"keyword_relaxed_carried\" | \"safe_index_pending\" | \"vector_candidates_incomplete\" | \"keyword_candidates_incomplete\" | \"projection_pending\" | \"projection_by_design\" | \"projection_status_unknown\" | \"keyword_count_unavailable\" | \"saved_facts_withheld\" | \"fact_observed_date_unavailable\" | \"contested_unavailable\" | \"facts_history_unavailable\""
+          "reason?: \"auth\" | \"bounds_exceeded\" | \"budget\" | \"candidate_budget\" | \"egress_denied\" | \"embedding_disabled\" | \"empty_result_set\" | \"first_result_truncated\" | \"iterative_scan_unavailable\" | \"malformed_shape\" | \"no_key\" | \"no_provider\" | \"original_embed_failed\" | \"provider_error\" | \"rate_limited\" | \"skipped_after_timeout\" | \"timeout\" | \"unreachable\" | \"variant_embed_failed\" | undefined",
+          "stage: \"budget_dropped_all\" | \"budget_truncated\" | \"cache_prestamp\" | \"contested_unavailable\" | \"embed_timeout\" | \"embed_unavailable\" | \"entity_lookup_failed\" | \"expansion_failed\" | \"expansion_partial\" | \"fact_observed_date_unavailable\" | \"facts_history_unavailable\" | \"keyword_arm_failed\" | \"keyword_candidates_incomplete\" | \"keyword_count_unavailable\" | \"keyword_relaxed_carried\" | \"keyword_zero\" | \"projection_by_design\" | \"projection_pending\" | \"projection_status_unknown\" | \"rerank_failed\" | \"rerank_passthrough\" | \"reranker_skipped\" | \"rescore_skipped\" | \"safe_index_pending\" | \"saved_facts_withheld\" | \"supersede_chain_truncated\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"vector_arm_failed\" | \"vector_candidates_incomplete\""
         ],
         "name": "DegradedStageEntry"
       },
@@ -14468,6 +14552,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "includeDeleted?: boolean | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -14641,6 +14727,8 @@
         "kind": "interface",
         "members": [
           "asof?: string | undefined",
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "includeQuarantined?: boolean | undefined",
@@ -14771,6 +14859,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
           "requireSafeChunks?: boolean | undefined",
@@ -14784,6 +14874,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
           "requireSafeChunks?: boolean | undefined",
@@ -14829,7 +14921,7 @@
         "kind": "variable",
         "name": "RANKING_ONLY_DEGRADED_STAGES",
         "signature": [
-          "ReadonlySet<\"embed_unavailable\" | \"embed_timeout\" | \"expansion_failed\" | \"expansion_partial\" | \"rescore_skipped\" | \"vector_arm_failed\" | \"keyword_arm_failed\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"entity_lookup_failed\" | \"budget_dropped_all\" | \"budget_truncated\" | \"keyword_zero\" | \"cache_prestamp\" | \"reranker_skipped\" | \"rerank_passthrough\" | \"rerank_failed\" | \"keyword_relaxed_carried\" | \"safe_index_pending\" | \"vector_candidates_incomplete\" | \"keyword_candidates_incomplete\" | \"projection_pending\" | \"projection_by_design\" | \"projection_status_unknown\" | \"keyword_count_unavailable\" | \"saved_facts_withheld\" | \"fact_observed_date_unavailable\" | \"contested_unavailable\" | \"facts_history_unavailable\">"
+          "ReadonlySet<\"budget_dropped_all\" | \"budget_truncated\" | \"cache_prestamp\" | \"contested_unavailable\" | \"embed_timeout\" | \"embed_unavailable\" | \"entity_lookup_failed\" | \"expansion_failed\" | \"expansion_partial\" | \"fact_observed_date_unavailable\" | \"facts_history_unavailable\" | \"keyword_arm_failed\" | \"keyword_candidates_incomplete\" | \"keyword_count_unavailable\" | \"keyword_relaxed_carried\" | \"keyword_zero\" | \"projection_by_design\" | \"projection_pending\" | \"projection_status_unknown\" | \"rerank_failed\" | \"rerank_passthrough\" | \"reranker_skipped\" | \"rescore_skipped\" | \"safe_index_pending\" | \"saved_facts_withheld\" | \"supersede_chain_truncated\" | \"supersede_check_failed\" | \"title_arm_failed\" | \"vector_arm_failed\" | \"vector_candidates_incomplete\">"
         ]
       },
       {
@@ -14855,6 +14947,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "depth?: number | undefined",
           "direction?: \"both\" | \"in\" | \"out\" | undefined",
           "excludePrivate?: boolean | undefined",
@@ -14909,6 +15003,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "days?: number | undefined",
           "excludePrivate?: boolean | undefined",
           "limit?: number | undefined",
@@ -14988,6 +15084,7 @@
           "sourceId?: string | undefined",
           "sourceIds?: string[] | undefined",
           "source_boosts?: Record<string, number> | undefined",
+          "supersessionPromote?: boolean | undefined",
           "suppressFlagged?: boolean | undefined",
           "symbolKind?: string | undefined",
           "takesHoldersAllowList?: string[] | undefined",
@@ -15090,6 +15187,10 @@
           "superseded?: boolean | undefined",
           "superseded_by?: string | undefined",
           "superseded_claim?: { fact_id: number; valid_from: string; } | undefined",
+          "supersession_ancestor_lead?: string | undefined",
+          "supersession_ancestor_title?: string | undefined",
+          "supersession_fork?: true | undefined",
+          "supersession_promoted_from?: string | undefined",
           "temporal_date_boost?: number | undefined",
           "thread_id?: string | undefined",
           "title: string",
@@ -15135,6 +15236,23 @@
       {
         "kind": "interface",
         "members": [
+          "by_slug: string",
+          "created_at: string | null",
+          "effective_date: string | null",
+          "from_page_id: number",
+          "from_trust_tier: string | null",
+          "link_source: string | null",
+          "origin_page_id: number | null",
+          "source_id: string",
+          "to_page_id: number",
+          "to_trust_tier: string | null",
+          "updated_at: string | null"
+        ],
+        "name": "SupersedingEdgeRow"
+      },
+      {
+        "kind": "interface",
+        "members": [
           "created_at: Date",
           "date: string",
           "detail: string",
@@ -15160,6 +15278,8 @@
         "members": [
           "after?: string | undefined",
           "before?: string | undefined",
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "eligibility?: ReadEligibility | undefined",
           "excludePrivate?: boolean | undefined",
           "limit?: number | undefined",

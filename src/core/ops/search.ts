@@ -12,7 +12,8 @@ import { readHolders } from './context.ts';
  * in ../operations.ts. Never import from '../operations.ts' here (cycle).
  */
 
-import { hybridSearchCached, stampContentFlags, stampUnverifiedExtractions } from '../search/hybrid.ts';
+import { hasAnySupersedeEdges, hybridSearchCached, stampContentFlags, stampUnverifiedExtractions } from '../search/hybrid.ts';
+import { stampKeywordSupersession } from '../search/supersession-chain.ts';
 import { KEYWORD_SEARCH_TELEMETRY_MODE, recordLookupTelemetry } from '../search/telemetry.ts';
 import { anchorOpResults } from '../search/entity-anchor.ts';
 import { applyQueryArms } from '../search/query-arms.ts';
@@ -256,6 +257,7 @@ async function stampKeywordRows(ctx: OperationContext, results: SearchResult[], 
   // #1699 / #160: the content_flag channel and the unverified-stub marker still surface off the hybrid path.
   await timings.stage('post_fusion', () => stampContentFlags(ctx.engine, results, scope));
   await timings.stage('post_fusion', () => stampUnverifiedExtractions(ctx.engine, results, scope));
+  await timings.stage('post_fusion', () => stampKeywordSupersession(ctx.engine, results, { ...scope, requireSafeChunks: ctx.remote !== false }, undefined, hasAnySupersedeEdges));
   bumpLastRetrievedAt(ctx.engine, results.map((r) => r.page_id));
   maybeCaptureSearch(ctx, queryText, results, Date.now() - startedAt, false);
   recordLookupTelemetry(ctx.engine, KEYWORD_SEARCH_TELEMETRY_MODE);

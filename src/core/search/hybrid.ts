@@ -17,6 +17,13 @@ import type { SearchResult, PageReadPolicy, SearchOpts, HybridSearchMeta, Degrad
 import { affectsRecall } from '../types.ts';
 export { resolveDateBoundary, resolveSearchDateBounds } from './date-bounds.ts';
 import { hasReadPolicy } from './read-policy-sql.ts';
+import {
+  applyPreparedSupersession,
+  fetchSupersedingEdgesFromEngine,
+  readSupersessionForPostFusion,
+  resolveSupersessionGraph,
+  usesLegacySupersedingSlugs,
+} from './supersession-chain.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isTimeoutError, pushDegraded } from './hybrid/degraded.ts';
 import { isMissingSchemaObject, warnOncePerProcess } from '../utils.ts';
@@ -529,6 +536,13 @@ export interface PostFusionOpts extends PageReadPolicy {
    * downrank (correctness) still run. Undefined / false → every stage as before.
    */
   skipMetadataBoosts?: boolean;
+  /** GST-6937: rollback switch & context for bounded multi-hop supersession promotion. */
+  supersessionPromote?: boolean;
+  supersessionOffset?: number;
+  supersessionHeldCount?: number;
+  supersessionSearchOpts?: SearchOpts;
+  supersessionOperators?: import('./query-operators.ts').ParsedQueryOperators;
+  supersessionTrace?: import('./explain-target.ts').TargetTrace;
 }
 
 export async function runPostFusionStages(
@@ -580,7 +594,16 @@ export async function runPostFusionStages(
     ? startRead(() => engine.getAdjacencyBoosts(graphSignalPageIds(results), policy))
     : undefined;
   const aliasCanonicals = metadata ? startRead(() => readAliasCanonicals(engine, refs, policy)) : undefined;
-  const supersededBy = startRead(() => readSupersededBy(results, engine, policy));
+  const supersessionRead = startRead(() =>
+    readSupersessionForPostFusion(engine, results, {
+      policy,
+      promoteEnabled: opts.supersessionPromote,
+      offset: opts.supersessionOffset,
+      heldCount: opts.supersessionHeldCount,
+      query: opts.query,
+      hasAnyEdges: hasAnySupersedeEdges,
+    }),
+  );
 
   // Backlink stage (existing behavior, preserved).
   if (backlinkCounts) {
@@ -691,7 +714,15 @@ export async function runPostFusionStages(
   // connection) is not an empty answer: the outdated page would rank first with
   // no flag, so the response says currency was not verified.
   try {
-    stampSuperseded(results, await supersededBy);
+    await applyPreparedSupersession(engine, results, await supersessionRead, {
+      query: opts.query,
+      searchOpts: opts.supersessionSearchOpts,
+      operators: opts.supersessionOperators,
+      trace: opts.supersessionTrace,
+      degraded,
+      stampUnverified: stampUnverifiedExtractions,
+      penalty: SUPERSEDE_PENALTY,
+    });
   } catch (err) {
     rethrowCapabilityRefusal(err);
     const reason = isTimeoutError(err) ? 'timeout' : 'provider_error';
@@ -739,7 +770,7 @@ export function _resetSupersedeProbeForTests(): void {
 /** The supersede-edge probe statement (engine-sql/search-reads.ts); exported for the Postgres index test. */
 export { SUPERSEDE_EDGE_PROBE_SQL } from '../engine-sql/search-reads.ts';
 
-async function hasAnySupersedeEdges(
+export async function hasAnySupersedeEdges(
   engine: import('../engine.ts').BrainEngine,
 ): Promise<boolean> {
   const cached = supersedeEdgeProbe.get(engine);
@@ -791,25 +822,26 @@ export async function applySupersedeDownrank(
   stampSuperseded(results, await readSupersededBy(results, engine, policy));
 }
 
-/** Superseded page id → the superseding page's slug, for the results' pages; empty when the stage no-ops. Throws when the read fails. */
+/** Superseded page id → the terminal superseding page's slug, for the results' pages; empty when the stage no-ops. Throws when the read fails. */
 async function readSupersededBy(
   results: SearchResult[],
   engine: import('../engine.ts').BrainEngine,
   policy?: PageReadPolicy,
 ): Promise<Map<number, string>> {
   const supersededBy = new Map<number, string>();
-  const pageIds = Array.from(
-    new Set(results.map(r => r.page_id).filter((id): id is number => typeof id === 'number')),
-  );
-  if (pageIds.length === 0) return supersededBy;
+  if (results.length === 0) return supersededBy;
   if (!(await hasAnySupersedeEdges(engine))) return supersededBy;
+  const useLegacy = usesLegacySupersedingSlugs(engine);
   try {
-    return await engine.supersedingPageSlugs(pageIds, policy);
+    const resolved = await resolveSupersessionGraph({
+      results,
+      promoteEnabled: false,
+      multiHop: !useLegacy,
+      fetchEdges: async (ids) => (await fetchSupersedingEdgesFromEngine(engine, ids, policy)).edges,
+    });
+    return resolved.supersededBy;
   } catch (err) {
     rethrowCapabilityRefusal(err);
-    // A brain not migrated to the links table has no edges, so an empty map is the
-    // true answer. Every other failure is NOT an answer: it propagates to the stage,
-    // which records supersede_check_failed.
     if (isMissingSchemaObject(err, 'table', 'links')) return supersededBy;
     throw err;
   }

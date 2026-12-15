@@ -203,6 +203,7 @@ export function buildPostFusionOpts(req: HybridRequest): PostFusionOpts {
     excludePrivate: opts?.excludePrivate,
     requireSafeChunks: opts?.requireSafeChunks,
     takesHoldersAllowList: opts?.takesHoldersAllowList,
+    ...(req.searchOpts.beforeDate ? { beforeDate: req.searchOpts.beforeDate, beforeDateInclusive: req.searchOpts.beforeDateInclusive } : {}),
     applyBacklinks: true,
     salience: salienceMode,
     recency: recencyMode,
@@ -220,6 +221,11 @@ export function buildPostFusionOpts(req: HybridRequest): PostFusionOpts {
     // The raw query drives the matcher; default factor when the knob is unset.
     query,
     titleBoost: resolvedMode.title_boost,
+    supersessionPromote: resolvedMode.supersession_promote,
+    supersessionOffset: req.offset,
+    supersessionSearchOpts: req.searchOpts,
+    supersessionOperators: req.operators,
+    supersessionTrace: opts?.explainTarget,
   };
   return postFusionOpts;
 }

@@ -43,6 +43,7 @@ use crate::error::{
 use crate::facts::{OwnerOnlyCache, PrivacyPolicy, page_hidden};
 use crate::generations::needs_rederive::page_marked;
 use crate::keys;
+use crate::keyword::{DateBound, DateWindow};
 use crate::kv::{KvRead, KvWrite, collect_prefix, scan_prefix};
 use crate::links::{LinkBatchInput, LinkRecord, delete_link, in_links, out_links, put_link};
 use crate::pages::{
@@ -133,6 +134,10 @@ pub struct GraphScope {
     pub min_trust: Option<String>,
     /// `suppressFlagged`: drop a page `activationSuppressedSql('pages')` flags.
     pub suppress_flagged: bool,
+    /// `beforeDate` / `beforeDateInclusive`: hide pages dated past the cutoff.
+    pub before_date: Option<DateBound>,
+    /// `requiresSafeChunks`: require superseding pages to sit at or above the safe-chunk fence.
+    pub require_safe_chunks: bool,
 }
 
 impl GraphScope {
@@ -364,6 +369,11 @@ impl<'a> Pages<'a> {
         }
         let tier = TrustTier::stored(page.trust_tier.as_deref());
         if !scope.trust()?.admits(self.read, "pages", page.id, tier)? {
+            return Ok(false);
+        }
+        if scope.before_date.is_some()
+            && !DateWindow::parse(None, scope.before_date.as_ref())?.admits(page)
+        {
             return Ok(false);
         }
         if !live {
@@ -1419,6 +1429,55 @@ impl Store {
             .collect())
     }
 
+    /// `supersedingPageEdges(ids, policy?)`: visible same-source `supersedes` edges targeting
+    /// `ids`, with provenance, trust tiers and timestamps for bounded multi-hop chain resolution
+    /// (GST-6937). Ordered by `(to_page_id, by_slug, from_page_id)` matching the SQL statement.
+    pub fn superseding_page_edges(&self, ids: &[u64], scope: &GraphScope) -> Result<Vec<Value>> {
+        let read = self.read()?;
+        let mut pages = Pages::new(&*read);
+        let mut rows: BTreeMap<(u64, String, u64), Value> = BTreeMap::new();
+        let targets: BTreeSet<u64> = ids.iter().copied().collect();
+        let live = scope.scoped || scope.before_date.is_some();
+        for &to_id in &targets {
+            let Some(to) = pages.readable(to_id, scope, live)? else {
+                continue;
+            };
+            for link in in_links(&*read, to.id)? {
+                if link.link_type != SUPERSEDES || link.touches_marked_page(&*read)? {
+                    continue;
+                }
+                let Some(from) = pages.readable(link.from_page_id, scope, live)? else {
+                    continue;
+                };
+                if from.deleted_at_us.is_some() || from.source_id != to.source_id {
+                    continue;
+                }
+                if live && !pages.origin_ok(&link, scope)? {
+                    continue;
+                }
+                if scope.require_safe_chunks && !sealed_safe(&from) {
+                    continue;
+                }
+                rows.entry((to.id, from.slug.clone(), from.id)).or_insert_with(|| {
+                    json!({
+                        "to_page_id": to.id,
+                        "from_page_id": from.id,
+                        "by_slug": from.slug,
+                        "source_id": from.source_id,
+                        "link_source": link.link_source,
+                        "origin_page_id": link.origin_page_id,
+                        "effective_date": from.effective_date_us.map(iso),
+                        "updated_at": iso(from.updated_at_us),
+                        "created_at": iso(from.created_at_us),
+                        "from_trust_tier": from.trust_tier,
+                        "to_trust_tier": to.trust_tier,
+                    })
+                });
+            }
+        }
+        Ok(rows.into_values().collect())
+    }
+
     /// `pagesLinkingTo(fromIds, toIds)`: the distinct ids among `fromIds` with a ranking link
     /// (`rankingLinkSql`) to a page in `toIds`, ascending (PGLite's `Unique` over the
     /// `(from_page_id, to_page_id, ..)` index). The SQL reads `links` alone: no page filter.
@@ -1507,6 +1566,7 @@ impl Store {
             exclude_private: options.exclude_private.clone(),
             min_trust: options.min_trust.clone(),
             suppress_flagged: options.suppress_flagged,
+            ..GraphScope::default()
         };
         let policy = scope.scoped;
         // Without a read policy pageReadFilter renders TRUE, source clause included.
@@ -1697,6 +1757,7 @@ impl Store {
             exclude_private: options.exclude_private.clone(),
             min_trust: options.min_trust.clone(),
             suppress_flagged: options.suppress_flagged,
+            ..GraphScope::default()
         };
         let cap = options.neighbor_cap.clamp(1, 1000);
         let today = iso(self.env.now_micros())[..10].to_string();

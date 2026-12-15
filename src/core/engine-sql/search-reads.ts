@@ -15,7 +15,8 @@
  * hand-numbered `$n`, so the remaining clauses render with no values. The
  * predicate and the clause order are master's.
  */
-import type { PageReadPolicy, PageReadScope } from '../types.ts';
+import type { PageReadPolicy, PageReadScope, SupersedingEdgeRow } from '../types.ts';
+import { requiresSafeChunks, safeChunksFilter } from '../search/safe-chunks.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
 import { rankingLinkSql } from '../link-ranking-policy.ts';
@@ -37,13 +38,24 @@ const SOURCE_COLUMNS = { p: 'p.source_id', pf: 'pf.source_id', pt: 'pt.source_id
 
 /** `pageReadFilter(alias, scope, params, live)` as a fragment: the source clause is bound, the rest is master's text. */
 export function readFilter(alias: keyof typeof POLICY_ALIASES, scope: PageReadScope | undefined, live: boolean): SqlFragment {
-  const rest = pageReadFilter(POLICY_ALIASES[alias], scope ? { ...scope, sourceId: undefined, sourceIds: undefined } : undefined, [], live);
+  const rest = pageReadFilter(
+    POLICY_ALIASES[alias],
+    scope ? { ...scope, sourceId: undefined, sourceIds: undefined, beforeDate: undefined, beforeDateInclusive: undefined } : undefined,
+    [],
+    live,
+  );
+  const parts: SqlFragment[] = [];
   const column = trustedSql(SOURCE_COLUMNS[alias]);
-  const source = scope?.sourceIds?.length
-    ? sqlFragment`${column} = ANY(${scope.sourceIds}::text[])`
-    : scope?.sourceId ? sqlFragment`${column} = ${scope.sourceId}` : null;
-  if (!source) return sqlFragment`${trustedSql(rest)}`;
-  return rest === 'TRUE' ? source : sqlFragment`${source} AND ${trustedSql(rest)}`;
+  if (scope?.sourceIds?.length) parts.push(sqlFragment`${column} = ANY(${scope.sourceIds}::text[])`);
+  else if (scope?.sourceId) parts.push(sqlFragment`${column} = ${scope.sourceId}`);
+  if (scope?.beforeDate) {
+    const a = trustedSql(POLICY_ALIASES[alias]);
+    const op = trustedSql(scope.beforeDateInclusive ? '<=' : '<');
+    parts.push(sqlFragment`COALESCE(${a}.effective_date, ${a}.updated_at, ${a}.created_at) ${op} ${scope.beforeDate}::text::timestamptz`);
+  }
+  if (rest !== 'TRUE') parts.push(sqlFragment`${trustedSql(rest)}`);
+  if (parts.length === 0) return sqlFragment`TRUE`;
+  return parts.reduce((acc, part) => sqlFragment`${acc} AND ${part}`);
 }
 
 /** Render `fragment` and run it on the unscoped raw path. */
@@ -82,6 +94,70 @@ export async function supersedingPageSlugs(exec: LegacyUnscopedRead, pageIds: nu
     if (!result.has(id)) result.set(id, row.by_slug);
   }
   return result;
+}
+
+function isoDateOrNull(v: Date | string | null | undefined): string | null {
+  if (v == null) return null;
+  if (v instanceof Date) return Number.isFinite(v.getTime()) ? v.toISOString() : null;
+  const s = String(v).trim();
+  if (!s) return null;
+  const ms = Date.parse(s);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : s;
+}
+
+/**
+ * Visible same-source `supersedes` edges targeting `pageIds`, carrying provenance, trust tiers and timestamps for
+ * bounded multi-hop chain resolution (GST-6937). Keeps literal `l.link_type = 'supersedes'` so Postgres uses the
+ * partial index `idx_links_supersedes_to`, enforces `safeChunksFilter('pf')` whenever `requiresSafeChunks(policy)`
+ * holds, and enforces `beforeDate`/`beforeDateInclusive` independently of `hasReadPolicy`.
+ */
+export async function supersedingPageEdges(
+  exec: LegacyUnscopedRead,
+  pageIds: number[],
+  policy?: PageReadPolicy,
+): Promise<SupersedingEdgeRow[]> {
+  if (pageIds.length === 0) return [];
+  const visible = (alias: keyof typeof POLICY_ALIASES) => policy
+    ? readFilter(alias, policy, true) : trustedSql(rederiveHiddenSql('pages', POLICY_ALIASES[alias]));
+  const origin = sqlFragment`(l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages origin WHERE origin.id = l.origin_page_id AND ${visible('origin')}))`;
+  const safe = requiresSafeChunks(policy) ? sqlFragment`AND ${trustedSql(safeChunksFilter('pf'))}` : sqlFragment``;
+  const found = await rows<{
+    to_page_id: number | string;
+    from_page_id: number | string;
+    by_slug: string;
+    source_id: string;
+    link_source: string | null;
+    origin_page_id: number | string | null;
+    effective_date: Date | string | null;
+    updated_at: Date | string | null;
+    created_at: Date | string | null;
+    from_trust_tier: string | null;
+    to_trust_tier: string | null;
+  }>(exec, sqlFragment`SELECT DISTINCT l.to_page_id, l.from_page_id, pf.slug AS by_slug, pf.source_id,
+         l.link_source, l.origin_page_id, pf.effective_date, pf.updated_at, pf.created_at,
+         pf.trust_tier AS from_trust_tier, pt.trust_tier AS to_trust_tier
+       FROM links l
+       JOIN pages pf ON pf.id = l.from_page_id
+       JOIN pages pt ON pt.id = l.to_page_id
+      WHERE l.link_type = 'supersedes'
+        AND pf.deleted_at IS NULL
+        AND pf.source_id = pt.source_id
+        AND l.to_page_id = ANY(${pageIds}::bigint[])
+        AND ${visible('pf')} AND ${visible('pt')} AND ${origin} ${safe}
+      ORDER BY l.to_page_id, pf.slug, l.from_page_id`);
+  return found.map((row) => ({
+    to_page_id: Number(row.to_page_id),
+    from_page_id: Number(row.from_page_id),
+    by_slug: row.by_slug,
+    source_id: row.source_id,
+    link_source: row.link_source ?? null,
+    origin_page_id: row.origin_page_id == null ? null : Number(row.origin_page_id),
+    effective_date: isoDateOrNull(row.effective_date),
+    updated_at: isoDateOrNull(row.updated_at),
+    created_at: isoDateOrNull(row.created_at),
+    from_trust_tier: row.from_trust_tier ?? null,
+    to_trust_tier: row.to_trust_tier ?? null,
+  }));
 }
 
 /** The refs (source id + slug) that are the canonical slug of some `slug_aliases` row and whose page the policy may read. */

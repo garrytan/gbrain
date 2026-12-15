@@ -78,6 +78,8 @@ export const KNOB_DESCRIPTIONS: Record<keyof ModeBundle, string> = {
   keyword_arm_confidence_floor: 'Keyword-arm confidence floor: below this margin ratio the keyword + title lists fuse at half weight (null = off; (0, 1])',
   // Ranker wave (Phase E3) metadata boost gate
   metadata_boost_gate: 'Post-fusion metadata boosts (backlink/salience/recency/graph/alias): always, or lexical = only when a keyword/title/relational row fused',
+  // GST-6937: bounded multi-hop supersession traversal + keyless relaxed-title split
+  supersession_promote: 'Multi-hop supersession traversal, active-canonical promotion, and keyless relaxed-title 0.05x split (rollback kill switch: false)',
 };
 
 /**

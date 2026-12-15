@@ -623,6 +623,51 @@ describe('engine parity: search reads', () => {
   );
 
   parityTest(
+    'supersedingPageEdges: returns typed same-source edges with provenance, beforeDate cutoff, and safe-chunk enforcement',
+    { methods: ['putPage', 'sealChunks', 'upsertChunks', 'addLink', 'supersedingPageEdges'] },
+    async (engine, backend) => {
+      await createSource(engine, backend, 'other');
+      const v1 = await put(engine, 'notes/e-v1', { effective_date: '2026-01-01T00:00:00Z' });
+      const v2 = await put(engine, 'notes/e-v2', { effective_date: '2026-01-05T00:00:00Z' });
+      const v3 = await put(engine, 'notes/e-v3', { effective_date: '2026-01-20T00:00:00Z' });
+      const unsealed = await put(engine, 'notes/e-unsealed', { effective_date: '2026-01-06T00:00:00Z' });
+      const cross = await put(engine, 'notes/e-cross', { effective_date: '2026-01-06T00:00:00Z' }, { sourceId: 'other' });
+      await engine.sealChunks('notes/e-v1', [{ chunk_index: 0, chunk_text: 'v1 text', chunk_source: 'compiled_truth' }]);
+      await engine.sealChunks('notes/e-v2', [{ chunk_index: 0, chunk_text: 'v2 text', chunk_source: 'compiled_truth' }]);
+      await engine.sealChunks('notes/e-v3', [{ chunk_index: 0, chunk_text: 'v3 text', chunk_source: 'compiled_truth' }]);
+      await engine.upsertChunks('notes/e-unsealed', [{ chunk_index: 0, chunk_text: 'unsealed text', chunk_source: 'compiled_truth' }]);
+      await engine.addLink('notes/e-v2', 'notes/e-v1', '', 'supersedes', 'frontmatter', 'notes/e-v2');
+      await engine.addLink('notes/e-v3', 'notes/e-v2', '', 'supersedes', 'frontmatter', 'notes/e-v3');
+      await engine.addLink('notes/e-unsealed', 'notes/e-v1', '', 'supersedes', 'frontmatter', 'notes/e-unsealed');
+      await engine.addLink('notes/e-cross', 'notes/e-v1', '', 'supersedes', 'manual', undefined, undefined, { fromSourceId: 'other', toSourceId: 'default' });
+
+      const name = slugsOf([v1, v2, v3, unsealed, cross]);
+      const view = (rows: Array<{ to_page_id: number; by_slug: string; link_source: string | null; from_page_id: number; origin_page_id: number | null }>) =>
+        sorted(rows.map((r) => name([r.to_page_id])[0] + '<' + r.by_slug + '[' + r.link_source + ',selfOrigin=' + (r.origin_page_id === r.from_page_id) + ']'));
+
+      const all = view(await engine.supersedingPageEdges([v1.id, v2.id], {}));
+      const beforeDay10 = view(await engine.supersedingPageEdges([v1.id, v2.id], { beforeDate: '2026-01-11T00:00:00.000Z', beforeDateInclusive: false }));
+      const safeOnly = view(await engine.supersedingPageEdges([v1.id, v2.id], { requireSafeChunks: true, beforeDate: '2026-01-11T00:00:00.000Z', beforeDateInclusive: false }));
+      const empty = await engine.supersedingPageEdges([]);
+
+      expect(all).toEqual([
+        'notes/e-v1<notes/e-unsealed[frontmatter,selfOrigin=true]',
+        'notes/e-v1<notes/e-v2[frontmatter,selfOrigin=true]',
+        'notes/e-v2<notes/e-v3[frontmatter,selfOrigin=true]',
+      ]);
+      expect(beforeDay10).toEqual([
+        'notes/e-v1<notes/e-unsealed[frontmatter,selfOrigin=true]',
+        'notes/e-v1<notes/e-v2[frontmatter,selfOrigin=true]',
+      ]);
+      expect(safeOnly).toEqual([
+        'notes/e-v1<notes/e-v2[frontmatter,selfOrigin=true]',
+      ]);
+      expect(empty).toEqual([]);
+      return { all, beforeDay10, safeOnly };
+    },
+  );
+
+  parityTest(
     'pagesLinkingTo: ranking links from the listed pages to the targets, deleted linkers included, amends excluded',
     { methods: ['putPage', 'addLink', 'softDeletePage', 'pagesLinkingTo'] },
     async (engine) => {

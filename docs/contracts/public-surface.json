@@ -2785,6 +2785,7 @@
     "search.searchLimit",
     "search.source_boosts",
     "search.subquery_fusion",
+    "search.supersession_promote",
     "search.temporal_fact_reserve",
     "search.title_boost",
     "search.title_qualified",

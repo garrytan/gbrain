@@ -27,6 +27,7 @@ import { keywordTier, MATCHED_TERM_WEIGHT } from '../cjk-keyword-sql.ts';
 import { clampSearchLimit } from '../../engine.ts';
 import { searchLimitCap } from '../eval-pool-depth.ts';
 import { filterExcludedRows } from '../query-operators.ts';
+import { splitTitleFusionEntries } from '../fusion-lists.ts';
 
 const pagesOf = (r: SearchResult) => [r.slug, ...(r.collapsed ?? []).map(c => c.slug), ...(r.redirect_to ? [r.redirect_to] : [])].map(slug => `${r.source_id ?? 'default'}:${slug}`);
 
@@ -92,7 +93,7 @@ async function keylessRowStages(
   if (relationalList.length > 0 || titleResults.length > 0 || temporalList.length > 0) {
     const fk = opts?.rrfK ?? RRF_K;
     const noEmbedLists: FusionListEntry[] = [{ list: keywordResults, k: fk, arm: 'keyword' }];
-    if (titleResults.length > 0) noEmbedLists.push({ list: titleResults, k: fk, arm: 'title' });
+    noEmbedLists.push(...splitTitleFusionEntries(titleResults, keywordResults, fk, resolvedMode.supersession_promote));
     if (relationalList.length > 0) noEmbedLists.push({ list: relationalList, k: fk, arm: 'relational' });
     if (temporalList.length > 0) noEmbedLists.push({ list: temporalList, k: fk, arm: 'temporal_date' });
     noEmbedResults = rrfFusionWeighted(noEmbedLists, ctBoost, opts?.explain === true || trace !== undefined);
@@ -110,7 +111,7 @@ async function keylessRowStages(
       pageBlock = new Map();
       for (const [r, b] of block) if (!pageBlock.has(pagesOf(r)[0]!)) pageBlock.set(pagesOf(r)[0]!, b);
     }
-    await runPostFusionStages(engine, noEmbedResults, postFusionOpts, req.degraded);
+    await runPostFusionStages(engine, noEmbedResults, held.length > 0 ? { ...postFusionOpts, supersessionHeldCount: held.length } : postFusionOpts, req.degraded);
     await applyIdentityBoosts(req, noEmbedResults, generatedRead);
     noEmbedResults.sort((a, b) => blockOf(a) - blockOf(b) || b.score - a.score);
     noEmbedResults = await applyFeedbackStage(engine, noEmbedResults, { reranked: false });
@@ -380,6 +381,7 @@ export async function searchVectorFallback(
       knobs: {
         expansionVariantBudget: resolvedMode.expansion_variant_budget,
         keywordArmConfidenceFloor: resolvedMode.keyword_arm_confidence_floor,
+        supersessionPromote: resolvedMode.supersession_promote,
       },
       applyBoost: ctBoost,
       attribute: opts?.explain === true || trace !== undefined,
@@ -387,7 +389,7 @@ export async function searchVectorFallback(
   } else if (relationalList.length > 0 || titleResults.length > 0 || temporalList.length > 0) {
     const fk = opts?.rrfK ?? RRF_K;
     const fallbackLists: FusionListEntry[] = [{ list: keywordResults, k: fk, arm: 'keyword' }];
-    if (titleResults.length > 0) fallbackLists.push({ list: titleResults, k: fk, arm: 'title' });
+    fallbackLists.push(...splitTitleFusionEntries(titleResults, keywordResults, fk, resolvedMode.supersession_promote));
     if (relationalList.length > 0) fallbackLists.push({ list: relationalList, k: fk, arm: 'relational' });
     if (temporalList.length > 0) fallbackLists.push({ list: temporalList, k: fk, arm: 'temporal_date' });
     fallbackResults = rrfFusionWeighted(fallbackLists, ctBoost, opts?.explain === true || trace !== undefined);

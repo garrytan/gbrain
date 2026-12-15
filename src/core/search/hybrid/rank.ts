@@ -47,6 +47,7 @@ import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 import { isKeywordSkippedAfterTimeout } from '../../postgres-engine/keyword-timeout-cache.ts';
 import { hasCJK } from '../../cjk.ts';
 import { isDatetimeInputError } from '../../utils.ts';
+import { RERANK_POOL_TAIL_CAP_RATIO } from '../supersession-chain.ts';
 
 /** RRF over every role-tagged arm, cosine rescore, then the post-fusion boosts. */
 export async function fuseArms(
@@ -150,6 +151,7 @@ export async function fuseArms(
   const knobs = {
     expansionVariantBudget: resolvedMode.expansion_variant_budget,
     keywordArmConfidenceFloor: resolvedMode.keyword_arm_confidence_floor,
+    supersessionPromote: resolvedMode.supersession_promote,
   };
   const relationalQuery = isRelationalQuery(query, resolvedMode.relational_planner);
 
@@ -684,19 +686,61 @@ export function assembleRerankPool(
   capSessions: boolean,
 ): { pool: SearchResult[]; newlyAdmittedRare: SearchResult[] } {
   const effectiveSiblings = capSessions ? [] : siblingRows;
-  if (topNIn <= 0 || (effectiveSiblings.length === 0 && relaxedPool.length === 0)) {
+  if (topNIn <= 0) {
     return { pool: deduped, newlyAdmittedRare: [] };
   }
 
-  const headSlice = deduped.slice(0, topNIn);
-  const headKeys = new Set(headSlice.map(pageKeyOf));
-  const seenSessions = capSessions ? new Set(headSlice.map(sessionKeyOf)) : null;
-  const tailByRowKey = new Map<string, SearchResult>();
-  for (const r of deduped.slice(topNIn)) tailByRowKey.set(rowIdentityKey(r), r);
+  // Keep any egress-denied promoted canonical rows out of the reranker head.
+  const deniedPromoted: SearchResult[] = [];
+  const baseList: SearchResult[] = [];
+  for (const r of deduped) {
+    if (r.supersession_promoted_from && !allowEgress(r)) deniedPromoted.push(r);
+    else baseList.push(r);
+  }
 
-  const freeAfterPrimary = Math.max(0, topNIn - deduped.length);
-  const maxRareDisplace = Math.min(RARE_LEX_MAX_CANDIDATES, Math.floor(topNIn / 4));
-  const rareBudget = Math.min(RARE_LEX_MAX_CANDIDATES, freeAfterPrimary + maxRareDisplace);
+  const headSlice = baseList.slice(0, topNIn);
+  const headKeys = new Set(headSlice.map(pageKeyOf));
+  const tailSlice = baseList.slice(topNIn);
+  const tailByPageKey = new Map<string, SearchResult>();
+  const tailByRowKey = new Map<string, SearchResult>();
+  for (const r of tailSlice) {
+    const pk = pageKeyOf(r);
+    if (!tailByPageKey.has(pk)) tailByPageKey.set(pk, r);
+    tailByRowKey.set(rowIdentityKey(r), r);
+  }
+
+  // Co-retain superseded anchor pages P displaced into the tail when their promoted canonical T sits in head.
+  const maxSharedTailDisplace = Math.floor(topNIn * RERANK_POOL_TAIL_CAP_RATIO);
+  const freeAfterPrimary = Math.max(0, topNIn - baseList.length);
+  const promotedCountInHead = headSlice.filter((r) => Boolean(r.supersession_promoted_from)).length;
+  const sharedDisplaceCap = promotedCountInHead > 0
+    ? Math.max(0, maxSharedTailDisplace - promotedCountInHead)
+    : maxSharedTailDisplace;
+  const coRetainedAnchors: SearchResult[] = [];
+  const coRetainedKeys = new Set<string>();
+  const anchorBudget = freeAfterPrimary + sharedDisplaceCap;
+  for (const r of headSlice) {
+    if (coRetainedAnchors.length >= anchorBudget) break;
+    if (!r.supersession_promoted_from) continue;
+    const anchorKey = `${r.source_id ?? 'default'}:${r.supersession_promoted_from}`;
+    if (headKeys.has(anchorKey) || coRetainedKeys.has(anchorKey)) continue;
+    const anchorInTail = tailByPageKey.get(anchorKey);
+    if (!anchorInTail || !allowEgress(anchorInTail)) continue;
+    coRetainedKeys.add(anchorKey);
+    coRetainedAnchors.push(anchorInTail);
+  }
+
+  if (effectiveSiblings.length === 0 && relaxedPool.length === 0 && coRetainedAnchors.length === 0 && deniedPromoted.length === 0) {
+    return { pool: deduped, newlyAdmittedRare: [] };
+  }
+
+  const seenSessions = capSessions ? new Set(headSlice.map(sessionKeyOf)) : null;
+  const remainingSharedDisplace = Math.max(0, sharedDisplaceCap - coRetainedAnchors.length);
+  const maxRareDisplace = promotedCountInHead > 0 || coRetainedAnchors.length > 0
+    ? Math.min(RARE_LEX_MAX_CANDIDATES, Math.floor(topNIn / 4), remainingSharedDisplace)
+    : Math.min(RARE_LEX_MAX_CANDIDATES, Math.floor(topNIn / 4));
+  const freeAfterAnchors = Math.max(0, topNIn - baseList.length - coRetainedAnchors.length);
+  const rareBudget = Math.min(RARE_LEX_MAX_CANDIDATES, freeAfterAnchors + maxRareDisplace);
   const sessionSafeRelaxed = seenSessions
     ? relaxedPool.filter((r) => {
         const sk = sessionKeyOf(r);
@@ -707,7 +751,7 @@ export function assembleRerankPool(
     : relaxedPool;
   const rawRare = selectRareLexRerankCandidates({
     relaxedCandidates: sessionSafeRelaxed,
-    existingPageKeys: headKeys,
+    existingPageKeys: new Set([...headKeys, ...coRetainedKeys]),
     maxCandidates: rareBudget,
   });
   const rareRows: SearchResult[] = [];
@@ -720,46 +764,52 @@ export function assembleRerankPool(
     if (!existing) newlyAdmittedRare.push(candidate);
   }
 
-  const freeAfterRare = Math.max(0, topNIn - deduped.length - rareRows.length);
-  const siblingBudget = Math.max(
-    freeAfterRare,
-    Math.min(CONVERSATION_SIBLING_MAX_DISPLACE, Math.floor(Math.max(0, topNIn - rareRows.length) / 5)),
+  const freeAfterRare = Math.max(0, topNIn - baseList.length - coRetainedAnchors.length - rareRows.length);
+  const remainingDisplaceAfterRare = Math.max(0, remainingSharedDisplace - Math.max(0, rareRows.length - freeAfterAnchors));
+  const baseSiblingDisplace = Math.min(
+    CONVERSATION_SIBLING_MAX_DISPLACE,
+    Math.floor(Math.max(0, topNIn - coRetainedAnchors.length - rareRows.length) / 5),
   );
+  const siblingDisplaceCap = promotedCountInHead > 0 || coRetainedAnchors.length > 0
+    ? Math.min(baseSiblingDisplace, remainingDisplaceAfterRare)
+    : baseSiblingDisplace;
+  const siblingBudget = Math.max(freeAfterRare, siblingDisplaceCap);
   const targetSiblings = Math.min(effectiveSiblings.length, siblingBudget);
-  if (rareRows.length === 0 && targetSiblings === 0) {
+
+  if (coRetainedAnchors.length === 0 && rareRows.length === 0 && targetSiblings === 0 && deniedPromoted.length === 0) {
     return { pool: deduped, newlyAdmittedRare: [] };
   }
 
-  const keptPrimaryCount = Math.min(deduped.length, Math.max(0, topNIn - rareRows.length - targetSiblings));
-  const keptPrimaries = deduped.slice(0, keptPrimaryCount);
+  const extrasCount = coRetainedAnchors.length + rareRows.length + targetSiblings;
+  const keptPrimaryCount = Math.min(baseList.length, Math.max(0, topNIn - extrasCount));
+  const keptPrimaries = baseList.slice(0, keptPrimaryCount);
   const keptPrimaryKeys = new Set(keptPrimaries.map(pageKeyOf));
-  const remainingForSiblings = Math.max(0, topNIn - keptPrimaries.length - rareRows.length);
+  const remainingForSiblings = Math.max(0, topNIn - keptPrimaries.length - coRetainedAnchors.length - rareRows.length);
   const admittedSiblings = effectiveSiblings
     .filter((s) => keptPrimaryKeys.has(pageKeyOf(s)))
     .slice(0, remainingForSiblings);
   const extraPrimaries = Math.min(
-    deduped.length - keptPrimaryCount,
-    Math.max(0, topNIn - keptPrimaries.length - admittedSiblings.length - rareRows.length),
+    baseList.length - keptPrimaryCount,
+    Math.max(0, topNIn - keptPrimaries.length - coRetainedAnchors.length - admittedSiblings.length - rareRows.length),
   );
   const finalPrimaries = extraPrimaries > 0
-    ? deduped.slice(0, keptPrimaryCount + extraPrimaries)
+    ? baseList.slice(0, keptPrimaryCount + extraPrimaries)
     : keptPrimaries;
 
-  if (admittedSiblings.length === 0 && rareRows.length === 0) {
-    return { pool: deduped, newlyAdmittedRare: [] };
-  }
-
-  const head = [...finalPrimaries, ...admittedSiblings, ...rareRows];
+  const head = [...finalPrimaries, ...coRetainedAnchors, ...admittedSiblings, ...rareRows];
   const headRowKeys = new Set(head.map(rowIdentityKey));
-  const rarePageKeys = new Set(rareRows.map(pageKeyOf));
+  const extraPageKeys = new Set([...coRetainedAnchors, ...rareRows].map(pageKeyOf));
   const headSessionKeys = capSessions ? new Set(head.map(sessionKeyOf)) : null;
-  const tail = deduped
-    .slice(finalPrimaries.length)
-    .filter((r) =>
-      !headRowKeys.has(rowIdentityKey(r)) &&
-      !rarePageKeys.has(pageKeyOf(r)) &&
-      (!headSessionKeys || !headSessionKeys.has(sessionKeyOf(r))),
-    );
+  const tail = [
+    ...baseList
+      .slice(finalPrimaries.length)
+      .filter((r) =>
+        !headRowKeys.has(rowIdentityKey(r)) &&
+        !extraPageKeys.has(pageKeyOf(r)) &&
+        (!headSessionKeys || !headSessionKeys.has(sessionKeyOf(r))),
+      ),
+    ...deniedPromoted,
+  ];
   return {
     pool: [...head, ...tail],
     newlyAdmittedRare,

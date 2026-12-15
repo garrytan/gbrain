@@ -42,6 +42,7 @@
 import { pageLeadSource, projectedLead } from '../page-window/bounded-lead.ts';
 import { truncateUtf8 } from '../text-safe.ts';
 import { hasReadPolicy } from './read-policy-sql.ts';
+import { pageSatisfiesDateBounds } from './date-bounds.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { SearchResult, PageReadPolicy, DegradedStageEntry } from '../types.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -90,6 +91,8 @@ export interface ExactLookupOpts extends PageReadPolicy {
   excludeSlugs?: string[];
   /** Resolved prefix excludes (see IdentityTierOpts in hybrid.ts). */
   excludeSlugPrefixes?: string[];
+  afterDate?: string;
+  afterDateInclusive?: boolean;
   /**
    * The response's degraded list. When the supersession read that keeps a replaced page out of the identity slot
    * fails, the tier records `supersede_check_failed` here (the same stage and reasons as the post-fusion stage).
@@ -100,9 +103,11 @@ export interface ExactLookupOpts extends PageReadPolicy {
 /** The page-read keys of the tier's options: the policy the supersession read runs under, never the tier's own filters. */
 function supersedePolicy(opts: ExactLookupOpts): PageReadPolicy | undefined {
   if (!hasReadPolicy(opts)) return undefined;
-  const { sourceId, sourceIds, excludePrivate, requireSafeChunks, takesHoldersAllowList, minTrust, suppressFlagged } = opts;
-  return Object.fromEntries(Object.entries({ sourceId, sourceIds, excludePrivate, requireSafeChunks, takesHoldersAllowList, minTrust, suppressFlagged })
-    .filter(([, value]) => value !== undefined)) as PageReadPolicy;
+  const { sourceId, sourceIds, excludePrivate, requireSafeChunks, takesHoldersAllowList, minTrust, suppressFlagged, beforeDate, beforeDateInclusive } = opts;
+  return Object.fromEntries(Object.entries({
+    sourceId, sourceIds, excludePrivate, requireSafeChunks, takesHoldersAllowList, minTrust, suppressFlagged,
+    ...(beforeDate ? { beforeDate, beforeDateInclusive } : {}),
+  }).filter(([, value]) => value !== undefined)) as PageReadPolicy;
 }
 
 /** Max distinct sources probed for a slug-shaped query on a federated call. */
@@ -167,7 +172,7 @@ export async function structuralExactLookup(
           }
           page = live;
         }
-        if (!page) continue;
+        if (!page || !pageSatisfiesDateBounds(page, opts)) continue;
         const beforeHits = hits.length;
         push({
           page_id: page.id,
@@ -218,6 +223,8 @@ export async function structuralExactLookup(
         requireSafeChunks: opts.requireSafeChunks,
         ...(opts.type ? { type: opts.type as SearchResult['type'] } : {}),
         ...(opts.types?.length ? { types: opts.types as SearchResult['type'][] } : {}),
+        ...(opts.afterDate ? { afterDate: opts.afterDate, afterDateInclusive: opts.afterDateInclusive } : {}),
+        ...(opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : {}),
       });
       for (const r of rows) {
         if (!r.keyword_relaxed && textContainsIdentifier(r.chunk_text, ident)) push({ ...r, keyword_hit: true, exact_lookup: 'identifier' });

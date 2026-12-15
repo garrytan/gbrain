@@ -63,7 +63,7 @@ export const resolveSlugWithAlias: StoreMember<[slug: string, sourceOrSources: s
   async (brain, slug, sourceOrSources, opts) => (await detailed(brain, 'resolveSlugWithAlias', slug, sourceOrSources, opts))?.canonical_slug ?? slug;
 
 /** The keys of the alias hop's option bag (alias-hop.ts `IdentityTierOpts` and its hop switches) that are not page policy. */
-const ALIAS_HOP_KEYS = ['excludeSlugs', 'excludeSlugPrefixes', 'type', 'types', 'tokenHop', 'qualified'] as const;
+const ALIAS_HOP_KEYS = ['excludeSlugs', 'excludeSlugPrefixes', 'type', 'types', 'tokenHop', 'qualified', 'afterDate', 'afterDateInclusive'] as const;
 
 export const resolveAliases: StoreMember<[aliasNorms: string[], opts?: PageReadScope], Map<string, AliasRef[]>> = async (brain, aliasNorms, opts) => {
   // The alias hop hands over its whole identity-tier bag; PGLite's read looks only at the scope keys in it, so the
@@ -100,6 +100,7 @@ export const aliasCanonicalRefs: StoreMember<[refs: AliasRef[], policy?: PageRea
     if (refs.length === 0) return [];
     if (policy?.minTrust) refuseMember('aliasCanonicalRefs', 'option minTrust');
     if (policy?.suppressFlagged) refuseMember('aliasCanonicalRefs', 'option suppressFlagged');
+    if (policy?.beforeDate) refuseMember('aliasCanonicalRefs', 'option beforeDate');
     if (Array.isArray(policy?.sourceIds) && policy.sourceIds.length === 0) {
       refuseMember('aliasCanonicalRefs', 'an explicit empty sourceIds scope: the store cannot represent it without widening to sourceId or every source', 'empty_source_scope');
     }

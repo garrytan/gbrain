@@ -862,6 +862,44 @@ fn search_reads_supersede_probe_and_slugs() {
         )
         .unwrap();
     assert!(elsewhere.is_empty());
+
+    // GST-6937: superseding_page_edges returns typed edges with provenance, before_date, and safe-chunks enforcement.
+    let edges_open = b
+        .store
+        .superseding_page_edges(
+            &[stale],
+            &GraphScope {
+                scoped: true,
+                ..GraphScope::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(strings(&edges_open, "by_slug"), vec!["canon-a", "canon-z"]);
+    assert_eq!(strings(&edges_open, "link_source"), vec!["manual", "manual"]);
+
+    let before_epoch_scope: GraphScope = serde_json::from_value(json!({
+        "scoped": true,
+        "beforeDate": { "micros": (915_148_800_i64 * 1_000_000).to_string(), "inclusive": false }
+    }))
+    .unwrap();
+    let edges_before_epoch = b
+        .store
+        .superseding_page_edges(&[stale], &before_epoch_scope)
+        .unwrap();
+    assert!(edges_before_epoch.is_empty());
+
+    let edges_safe = b
+        .store
+        .superseding_page_edges(
+            &[stale],
+            &GraphScope {
+                scoped: true,
+                require_safe_chunks: true,
+                ..GraphScope::default()
+            },
+        )
+        .unwrap();
+    assert!(edges_safe.is_empty());
 }
 
 /// A private page hidden by the page policy removes itself and every edge it takes part in from

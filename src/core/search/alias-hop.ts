@@ -75,6 +75,10 @@ export interface IdentityTierOpts {
   /** The caller's shape filters (#4480, #9923): `type` and `types` AND-applied, both empty = no gate. */
   type?: string;
   types?: string[];
+  afterDate?: string;
+  afterDateInclusive?: boolean;
+  beforeDate?: string;
+  beforeDateInclusive?: boolean;
 }
 
 /** Internal hygiene callbacks passed from hybrid search into applyAliasHopLookup (kept off exported IdentityTierOpts). */
