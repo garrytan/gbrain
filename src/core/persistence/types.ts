@@ -1,3 +1,5 @@
+import type { WorktreeRefreshState } from './worktree-refresh-schema.ts';
+
 /** Public mutation receipts contain outcomes, never queued content or execution credentials. */
 export const WRITE_REQUEST_STATES = [
   'queued', 'running', 'recovering', 'committed', 'conflict', 'failed', 'cancelled',
@@ -25,6 +27,10 @@ export const WRITE_ERROR_CODES = [
 ] as const;
 
 export type WriteErrorCode = typeof WRITE_ERROR_CODES[number];
+
+export const WORKTREE_REFRESH_STATES = [
+  'draining', 'fenced', 'merged', 'syncing', 'recovery_required', 'completed', 'aborted',
+] as const satisfies readonly WorktreeRefreshState[];
 
 export const WRITE_HEALTH_REASONS = ['pending', 'waiting_on_earlier_write', 'database_contention', 'writer_busy',
   'revision_changed_repreparing', 'recovery_required', 'writer_pool_capacity', 'owner_unavailable',
@@ -64,7 +70,7 @@ export interface WriteReceipt {
   updated_at?: string;
   diagnostic?: WriteDiagnostic;
   /** PR B: the write waits behind this worktree refresh and publishes after it (docs/guides/write-refusals.md#deferred-writes). */
-  deferred?: { refresh_id?: string; pending_import?: boolean };
+  deferred?: { refresh_id?: string; refresh_state?: WorktreeRefreshState; refresh_released?: boolean; refresh_resumed?: boolean; pending_import?: boolean };
   /** #7248: a remember's target page and the entity slug its fact is keyed under (set on its own replies, never read back from the journal). */
   target?: { slug: string | null; entity_slug: string | null };
 }
@@ -112,6 +118,16 @@ export function isWriteDiagnostic(value: unknown): value is WriteDiagnostic {
   return true;
 }
 
+export function isWriteDeferred(value: unknown): value is NonNullable<WriteReceipt['deferred']> {
+  if (!isRecord(value)) return false;
+  if (value.refresh_id !== undefined && (typeof value.refresh_id !== 'string' || !value.refresh_id)) return false;
+  if (value.refresh_state !== undefined && !(WORKTREE_REFRESH_STATES as readonly unknown[]).includes(value.refresh_state)) return false;
+  if (value.refresh_released !== undefined && typeof value.refresh_released !== 'boolean') return false;
+  if (value.refresh_resumed !== undefined && typeof value.refresh_resumed !== 'boolean') return false;
+  if (value.pending_import !== undefined && typeof value.pending_import !== 'boolean') return false;
+  return true;
+}
+
 /** Validate a receipt received over a transport before exposing structured retry information. */
 export function isWriteReceipt(value: unknown): value is WriteReceipt {
   if (!isRecord(value) || !isWriteRequestId(value.request_id)
@@ -126,6 +142,8 @@ export function isWriteReceipt(value: unknown): value is WriteReceipt {
   if (value.created_at !== undefined && typeof value.created_at !== 'string') return false;
   if (value.updated_at !== undefined && typeof value.updated_at !== 'string') return false;
   if (value.diagnostic !== undefined && (!isWriteDiagnostic(value.diagnostic)
+    || isTerminalWriteState(value.state as WriteRequestState))) return false;
+  if (value.deferred !== undefined && (!isWriteDeferred(value.deferred)
     || isTerminalWriteState(value.state as WriteRequestState))) return false;
   if (value.persistence !== undefined) {
     if (!isRecord(value.persistence) || !['filesystem', 'database'].includes(String(value.persistence.mode))) return false;
@@ -169,8 +187,11 @@ export function publicWriteReceipt(receipt: WriteReceipt): WriteReceipt {
     ...(receipt.created_at !== undefined ? { created_at: receipt.created_at } : {}),
     ...(receipt.updated_at !== undefined ? { updated_at: receipt.updated_at } : {}),
     ...(receipt.target !== undefined ? { target: receipt.target } : {}),
-    ...(receipt.deferred !== undefined && !isTerminalWriteState(receipt.state) ? { deferred: {
+    ...(!isTerminalWriteState(receipt.state) && isWriteDeferred(receipt.deferred) ? { deferred: {
       ...(receipt.deferred.refresh_id !== undefined ? { refresh_id: receipt.deferred.refresh_id } : {}),
+      ...(receipt.deferred.refresh_state !== undefined ? { refresh_state: receipt.deferred.refresh_state } : {}),
+      ...(receipt.deferred.refresh_released !== undefined ? { refresh_released: receipt.deferred.refresh_released } : {}),
+      ...(receipt.deferred.refresh_resumed === true ? { refresh_resumed: true } : {}),
       ...(receipt.deferred.pending_import === true ? { pending_import: true } : {}) } } : {}),
     ...(!isTerminalWriteState(receipt.state) && isWriteDiagnostic(receipt.diagnostic) ? { diagnostic: {
       age_ms: receipt.diagnostic.age_ms, assessment: receipt.diagnostic.assessment,

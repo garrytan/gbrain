@@ -62,6 +62,12 @@ export function opFlagValue(op: OperationMeta, key: string, def: ParamDef | unde
   if (raw === '' && (key === 'source_id' || (key === 'source' && !opOwnsSource(op)))) {
     throw missingOpFlagValue(op, key, `--${key.replace(/_/g, '-')}`);
   }
+  if (op.name === 'get_backlinks' && key === 'type' && raw.trim() === '') {
+    throw usageError(
+      'get_backlinks: --type must not be blank (use --type untyped for untyped pages, or omit --type for all types).',
+      'Pass a page type after --type (e.g. `gbrain backlinks notes/example --type person` or `--type untyped`), or omit `--type`.',
+    );
+  }
   if (op.name === 'put_pages' && key === 'pages' && Buffer.byteLength(raw, 'utf8') > CLI_PUT_PAGES_ARG_MAX_BYTES) {
     throw opError('request_too_large', `CLI --pages argument exceeds ${CLI_PUT_PAGES_ARG_MAX_BYTES} bytes (Linux MAX_ARG_STRLEN safety cap).`,
       'Split the batch into smaller CLI --pages calls (<= 64 KiB each), use gbrain put --file per page, or call put_pages over MCP/HTTP (up to 8 MiB).');
