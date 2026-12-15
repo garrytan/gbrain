@@ -68,7 +68,7 @@ function buildBrainCliReadSubcommands(): ReadonlySet<string> {
     'profile', 'calibration', 'wanted', 'ontology', 'quarantine', 'code', 'questions', 'ledger',
     'actions', 'orient', 'day', 'on-this-day', 'since', 'last-seen', 'graph', 'graph-query',
     'compile-context', 'edge-proposals', 'memory-proposals', 'whoknows',
-    'core', 'loops', 'waiting', 'pages',
+    'core', 'loops', 'waiting', 'pages', 'claims',
   ]);
   for (const opName of BRAIN_READ_TOOL_NAMES) {
     subs.add(opName);
@@ -104,12 +104,22 @@ function tokenizeShellSegment(seg: string): string[] {
     const ch = seg[i]!;
     if (quote) {
       if (ch === '\\' && quote === '"' && i + 1 < seg.length) {
+        const next = seg[i + 1]!;
+        if (next === '\n') { i++; continue; }
+        if (next === '\r' && seg[i + 2] === '\n') { i += 2; continue; }
         cur += seg[++i]!;
       } else if (ch === quote) {
         quote = null;
       } else {
         cur += ch;
       }
+      continue;
+    }
+    if (ch === '\\' && i + 1 < seg.length) {
+      const next = seg[i + 1]!;
+      if (next === '\n') { i++; continue; }
+      if (next === '\r' && seg[i + 2] === '\n') { i += 2; continue; }
+      cur += seg[++i]!;
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -175,10 +185,32 @@ function stripShellWrappers(tokens: string[]): { idx: number; nestedShellScript?
       if (base === 'timeout' && i < tokens.length && !tokens[i]!.startsWith('-')) { i++; continue; }
       while (i < tokens.length && tokens[i]!.startsWith('-')) {
         const fl = tokens[i]!;
+        if (fl === '--') { i++; break; }
         i++;
+        if (base === 'env') {
+          const splitEq = fl.indexOf('=');
+          if (splitEq > 0 && fl.slice(0, splitEq) === '--split-string') {
+            const splitCmd = fl.slice(splitEq + 1).trim();
+            if (splitCmd) return { idx: tokens.length, nestedShellScript: splitCmd };
+            continue;
+          }
+          if (fl === '--split-string' || /^-[A-Za-z]*S$/.test(fl)) {
+            if (i < tokens.length) {
+              const splitCmd = tokens[i]!.trim();
+              if (splitCmd) return { idx: tokens.length, nestedShellScript: splitCmd };
+              i++;
+            }
+            continue;
+          }
+          if (fl.startsWith('-S') && fl.length > 2) {
+            const splitCmd = fl.slice(2).trim();
+            if (splitCmd) return { idx: tokens.length, nestedShellScript: splitCmd };
+            continue;
+          }
+        }
         if (
           !fl.includes('=') &&
-          (fl === '-u' || fl === '-n' || fl === '-I' || fl === '-L' || fl === '-P' || fl === '-d' || fl === '-s' || fl === '-k' || fl === '-C' || fl === '-S' || fl === '--chdir' || fl === '--unset' || fl === '--split-string') &&
+          (fl === '-u' || fl === '-n' || fl === '-I' || fl === '-L' || fl === '-P' || fl === '-d' || fl === '-s' || fl === '-k' || fl === '-C' || fl === '--chdir' || fl === '--unset') &&
           i < tokens.length
         ) {
           i++;
@@ -328,20 +360,40 @@ function segmentInvokesGbrainRead(tokens: string[], depth = 0): boolean {
 
 function extractCommandSubstitutions(cmd: string): string[] {
   const subs: string[] = [];
+  let inDoubleQuote = false;
   for (let i = 0; i < cmd.length; i++) {
     const ch = cmd[i]!;
-    if (ch === "'") {
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inDoubleQuote = !inDoubleQuote;
+      continue;
+    }
+    if (ch === "'" && !inDoubleQuote) {
       while (++i < cmd.length && cmd[i] !== "'") { /* single-quoted literal */ }
       continue;
     }
-    if ((ch === '$' || ch === '<' || ch === '>') && cmd[i + 1] === '(') {
+    if ((ch === '$' || (!inDoubleQuote && (ch === '<' || ch === '>'))) && cmd[i + 1] === '(') {
       let depth = 1;
       const start = i + 2;
       let j = start;
+      let subQuote: '"' | "'" | null = null;
       for (; j < cmd.length && depth > 0; j++) {
-        if (cmd[j] === '\\') { j++; continue; }
-        if (cmd[j] === '(') depth++;
-        else if (cmd[j] === ')') depth--;
+        const sj = cmd[j]!;
+        if (subQuote === "'") {
+          if (sj === "'") subQuote = null;
+          continue;
+        }
+        if (sj === '\\') { j++; continue; }
+        if (subQuote === '"') {
+          if (sj === '"') subQuote = null;
+          continue;
+        }
+        if (sj === '"' || sj === "'") { subQuote = sj; continue; }
+        if (sj === '(') depth++;
+        else if (sj === ')') depth--;
       }
       if (depth === 0) {
         subs.push(cmd.slice(start, j - 1));
@@ -372,9 +424,22 @@ function splitShellSegments(cmd: string): string[] {
   for (let i = 0; i < cmd.length; i++) {
     const ch = cmd[i]!;
     if (quote) {
-      if (ch === '\\' && quote === '"' && i + 1 < cmd.length) { cur += ch + cmd[++i]!; continue; }
+      if (ch === '\\' && quote === '"' && i + 1 < cmd.length) {
+        const next = cmd[i + 1]!;
+        if (next === '\n') { i++; continue; }
+        if (next === '\r' && cmd[i + 2] === '\n') { i += 2; continue; }
+        cur += ch + cmd[++i]!;
+        continue;
+      }
       if (ch === quote) quote = null;
       cur += ch;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < cmd.length) {
+      const next = cmd[i + 1]!;
+      if (next === '\n') { i++; continue; }
+      if (next === '\r' && cmd[i + 2] === '\n') { i += 2; continue; }
+      cur += ch + cmd[++i]!;
       continue;
     }
     if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
@@ -505,10 +570,50 @@ function normalizeRawToolInput(rawInput: unknown): unknown {
 
 function extractStringLiteralsFromCode(code: string): string[] {
   const out: string[] = [];
-  const re = /(["'`])((?:\\.|(?!\1)[\s\S]){1,4096})\1/g;
-  for (const m of code.matchAll(re)) {
-    const body = m[2];
-    if (body) out.push(body);
+  const maxLiteralLen = 4096;
+  const maxLiterals = 256;
+  let i = 0;
+  while (i < code.length && out.length < maxLiterals) {
+    const q = code[i]!;
+    if (q === '/' && code[i + 1] === '/') {
+      const nl = code.indexOf('\n', i + 2);
+      i = nl === -1 ? code.length : nl + 1;
+      continue;
+    }
+    if (q === '/' && code[i + 1] === '*') {
+      const end = code.indexOf('*/', i + 2);
+      i = end === -1 ? code.length : end + 2;
+      continue;
+    }
+    if (q !== '"' && q !== "'" && q !== '`') {
+      i++;
+      continue;
+    }
+    const start = i + 1;
+    let j = start;
+    let closed = false;
+    const limit = Math.min(code.length, start + maxLiteralLen);
+    while (j < limit) {
+      const ch = code[j]!;
+      if (ch === '\\') {
+        j += 2;
+        continue;
+      }
+      if (q !== '`' && ch === '\n') {
+        break;
+      }
+      if (ch === q) {
+        closed = true;
+        break;
+      }
+      j++;
+    }
+    if (closed) {
+      if (j > start) out.push(code.slice(start, j));
+      i = j + 1;
+    } else {
+      i = j < code.length && code[j] === '\n' ? j + 1 : j;
+    }
   }
   return out;
 }

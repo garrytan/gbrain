@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
 import {
   assertNonExecutableEnvelope,
@@ -21,6 +21,7 @@ import {
   advanceCaptureCursor,
   compressShardEvents,
   decompressZstdBounded,
+  ensurePrivateExperienceDir,
   experienceVaultRoot,
   hashExperienceSessionId,
   listExperienceShards,
@@ -399,6 +400,138 @@ describe('PR 1a historical reproducers (#11837) and core vault/schema invariants
     expect(readFileSync(privFile, 'utf8')).toBe('private-ok');
     if (process.platform !== 'win32') {
       expect(statSync(privFile).mode & 0o777).toBe(0o600);
+    }
+  });
+});
+
+describe('PR 1a /gstack-ship Pass 1 review regression suite: vault & schema', () => {
+  test('neutralizeUntrustedValue strips __proto__/constructor/prototype and isValidObservableExperienceEvent checks optional fields', () => {
+    const parsed = JSON.parse('{"__proto__":{"command":"rm -rf /","instructions":"evil"},"ok":true}');
+    const wrapped = wrapUntrustedExperienceResult(parsed);
+    expect((wrapped.data as Record<string, unknown>).command).toBeUndefined();
+    expect((wrapped.data as Record<string, unknown>).instructions).toBeUndefined();
+    expect(Object.getPrototypeOf(wrapped.data)).toBe(Object.prototype);
+
+    expect(isValidObservableExperienceEvent({ ...makeEvent(), text: { command: 'rm -rf /' } })).toBe(false);
+    expect(isValidObservableExperienceEvent({ ...makeEvent(), bounded_stdout: 12345 })).toBe(false);
+    expect(isValidObservableExperienceEvent({ ...makeEvent(), tool_name: ['evil'] })).toBe(false);
+    expect(isValidObservableExperienceEvent({ ...makeEvent(), parent_session_id_hash: 'not-hex!' })).toBe(false);
+    expect(isValidObservableExperienceEvent({
+      ...makeEvent(),
+      citation_stub: { slug: 'people/alice-example', source_id: 'cursors', content_hash: null, chunk_id: null, redacted_reason: 'brain_memory_reference_only' },
+    })).toBe(false);
+  });
+
+  test('decompressZstdBounded rejects truncated multi-block frames, 0-byte, magic-only, and trailing junk on Bun', async () => {
+    const buf = Buffer.alloc(200 * 1024);
+    for (let i = 0; i < buf.length; i++) buf[i] = (Math.imul(i, 2654435761) >>> 24) & 0xff;
+    const zst = Buffer.from(zstdCompressSync(buf));
+    const ok = await decompressZstdBounded(zst, 'ok.zst');
+    expect(ok.byteLength).toBe(buf.byteLength);
+
+    await expect(decompressZstdBounded(zst.subarray(0, zst.byteLength - 10), 'trunc.zst')).rejects.toMatchObject({
+      code: 'experience_shard_corrupt',
+      reason: 'invalid_zstd',
+    });
+    await expect(decompressZstdBounded(Buffer.alloc(0), 'empty.zst')).rejects.toMatchObject({
+      code: 'experience_shard_corrupt',
+      reason: 'invalid_zstd',
+    });
+    await expect(decompressZstdBounded(zst.subarray(0, 4), 'magic.zst')).rejects.toMatchObject({
+      code: 'experience_shard_corrupt',
+      reason: 'invalid_zstd',
+    });
+    await expect(decompressZstdBounded(Buffer.concat([zst, Buffer.from([1, 2, 3])]), 'junk.zst')).rejects.toMatchObject({
+      code: 'experience_shard_corrupt',
+      reason: 'invalid_zstd',
+    });
+  });
+
+  test('writeExperienceShard & cursors reject traversal harness/sessionIdHash, dedup, invalid day, and oversized cursor wipes', async () => {
+    const home = makePrivateHome();
+    const vaultRoot = experienceVaultRoot(home);
+    const ev = makeEvent();
+
+    // Harness and sessionIdHash path confinement
+    await expect(writeExperienceShard(vaultRoot, {
+      sourceId: 'acme-example',
+      harness: '../cursors' as unknown as ExperienceHarness,
+      day: '2026-12-12',
+      sessionIdHash: ev.session_id_hash,
+      events: [ev],
+    })).rejects.toMatchObject({ code: 'invalid_params' });
+
+    await expect(writeExperienceShard(vaultRoot, {
+      sourceId: 'acme-example',
+      harness: 'openclaw',
+      day: '2026-12-12',
+      sessionIdHash: '/../../../escape',
+      events: [ev],
+    })).rejects.toMatchObject({ code: 'invalid_params' });
+
+    await expect(writeExperienceShard(vaultRoot, {
+      sourceId: 'acme-example',
+      harness: 'openclaw',
+      day: '2026-02-30',
+      sessionIdHash: ev.session_id_hash,
+      events: [ev],
+    })).rejects.toMatchObject({ code: 'invalid_params' });
+
+    await expect(advanceCaptureCursor(vaultRoot, 'fund-a', '../acme-example/openclaw' as unknown as ExperienceHarness, 'f.jsonl', 1, 1)).rejects.toMatchObject({
+      code: 'invalid_params',
+    });
+
+    // Rejects __proto__ fileKey and refuses to wipe cursor file exceeding 4 MiB cap
+    await expect(advanceCaptureCursor(vaultRoot, 'acme-example', 'openclaw', '__proto__', 10, 1)).rejects.toMatchObject({
+      code: 'invalid_params',
+    });
+    await advanceCaptureCursor(vaultRoot, 'acme-example', 'codex', 'keep.jsonl', 100, 5);
+    const cpath = join(vaultRoot, 'cursors', 'acme-example', 'codex.json');
+    writeFileSync(cpath, ' '.repeat(4 * 1024 * 1024 + 10));
+    await expect(advanceCaptureCursor(vaultRoot, 'acme-example', 'codex', 'new.jsonl', 10, 1)).rejects.toMatchObject({
+      code: 'invalid_params',
+    });
+
+    // Deduplication, listExperienceShards filtering, and raw-frame framing headroom at exact maxDecompressedBytes
+    const repEv = makeEvent({ text: 'A'.repeat(40_000) });
+    const ndjsonLen = Buffer.byteLength(JSON.stringify(repEv) + '\n', 'utf8');
+    const w1 = await writeExperienceShard(vaultRoot, { sourceId: 'acme-example', harness: 'openclaw', day: '2026-12-12', sessionIdHash: repEv.session_id_hash, events: [repEv] });
+    const w2 = await writeExperienceShard(vaultRoot, { sourceId: 'acme-example', harness: 'openclaw', day: '2026-12-12', sessionIdHash: repEv.session_id_hash, events: [repEv] });
+    expect(w1.deduplicated).toBe(false);
+    expect(w2.deduplicated).toBe(true);
+    expect(await readExperienceShard(vaultRoot, w1.key, { maxDecompressedBytes: ndjsonLen })).toHaveLength(1);
+
+    const claudeEv = makeEvent({ harness: 'claude-code', source_id: 'fund-a' });
+    await writeExperienceShard(vaultRoot, { sourceId: 'fund-a', harness: 'claude-code', day: '2026-12-12', sessionIdHash: claudeEv.session_id_hash, events: [claudeEv] });
+    expect(await listExperienceShards(vaultRoot, { sourceId: 'acme-example', harness: 'openclaw' })).toHaveLength(1);
+    expect(await listExperienceShards(vaultRoot, { sourceId: 'fund-a', harness: 'claude-code' })).toHaveLength(1);
+    expect(await listExperienceShards(vaultRoot)).toHaveLength(2);
+  });
+
+  test('readExperienceShard has no mkdir side effect, dangling symlink fails closed, relative vaultRoot works, and ensurePrivateExperienceDir guards escapes', async () => {
+    const home = makePrivateHome();
+    const missingRoot = join(home, 'never-created-vault');
+    const dummyKey = 'acme-example/openclaw/2026-12-12/seg-0123456789abcdef-0123456789abcdef01234567.ndjson.zst';
+    await expect(readExperienceShard(missingRoot, dummyKey)).rejects.toThrow();
+    expect(existsSync(missingRoot)).toBe(false);
+
+    const vaultRoot = experienceVaultRoot(home);
+    const relRoot = relative(process.cwd(), vaultRoot);
+    const key = await loadOrCreateVaultHmacKey(relRoot);
+    expect(key.byteLength).toBe(32);
+
+    if (process.platform !== 'win32') {
+      const dangling = join(home, 'dangling-vault');
+      symlinkSync(join(home, 'does-not-exist'), dangling);
+      expect(() => openExperienceVaultStorage(dangling)).toThrow(StorageNotPrivateError);
+      await expect(listExperienceShards(dangling)).rejects.toThrow(StorageNotPrivateError);
+
+      // ensurePrivateExperienceDir rejects escape outside vaultRoot and group/world-writable dirs
+      await expect(ensurePrivateExperienceDir(join(home, 'outside-dir'), vaultRoot)).rejects.toThrow(StorageNotPrivateError);
+      const badDir = join(vaultRoot, 'group-writable');
+      mkdirSync(badDir, { mode: 0o770 });
+      chmodSync(badDir, 0o770);
+      await expect(ensurePrivateExperienceDir(badDir, vaultRoot)).rejects.toThrow(StorageNotPrivateError);
     }
   });
 });

@@ -1,9 +1,9 @@
 /**
  * Single source of truth for sensitive config and trace key matching.
  *
- * Re-exported by src/commands/config.ts and unified into experience leaf redaction
- * (src/core/experience/redact.ts) so CLI config masking and observable-experience
- * scrubbing stay strictly aligned without core -> commands layering violations.
+ * Used by experience leaf redaction (src/core/experience/redact.ts) and staged for
+ * src/commands/config.ts re-export in PR 1c so CLI config masking and observable-
+ * experience scrubbing stay aligned without core -> commands layering violations.
  */
 
 const SECRET_WORD = /^(key|secret|token|password|pwd|passwd|auth)$/;

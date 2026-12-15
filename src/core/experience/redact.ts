@@ -17,8 +17,8 @@
  *   7. Per-event redaction fault quarantines ONLY that event as a count-only
  *      gap_marker ('redaction_quarantined') with zero raw bytes written.
  */
-import { createHash } from 'node:crypto';
 import { applyRedaction, planRedaction, TRANSCRIPT_LANE_SCAN_OPTS, type EchoDictionary, type RedactionPlan } from '../secret-scan.ts';
+import { labeledEchoEligible } from '../secret-scan-labeled.ts';
 import { isSensitiveTraceKey } from '../sensitive-keys.ts';
 import { isValidSourceId } from '../source-id.ts';
 import { holdsCredential } from '../storage-manifest/schema.ts';
@@ -34,6 +34,7 @@ import {
   EXPERIENCE_SCHEMA_VERSION,
   extractCitationStubsFromToolResult,
   GAP_MARKER_REASON_SET,
+  isInternalPromptEntry,
   RESERVED_EXPERIENCE_SOURCE_IDS,
   type ExperienceCitationStub,
   type ExperienceDroppedBlocks,
@@ -57,8 +58,21 @@ export { isHiddenReasoningBlock, isInternalPromptEntry } from './schema.ts';
 
 // Bounded user {1,128} and password {1,256} with disjoint \/ vs non-backslash class; always gated on text.includes('@').
 const URL_USERINFO_RE = /(https?:(?:\/\/|\\\/\\\/)|postgres(?:ql)?:(?:\/\/|\\\/\\\/)|redis(?:s)?:(?:\/\/|\\\/\\\/)|mysql:(?:\/\/|\\\/\\\/)|mongodb(?:\+srv)?:(?:\/\/|\\\/\\\/)|amqp:(?:\/\/|\\\/\\\/)|s3:(?:\/\/|\\\/\\\/)|sftp:(?:\/\/|\\\/\\\/))([^\s/@:'"\\,;{}()\[\]?#]{1,128}):((?:\\\/|[^\s/@'"\\,;?#{}\[\]()]){1,256}(?:@(?:\\\/|[^\s/@'"\\,;?#{}\[\]()]){1,64}){0,4})@(?=[^@\s/'"\\,;?#{}\[\]()]+(?::\d+)?(?:\/|\\\/|[?&#\s'"\\,;{}()\[\]]|$))/gi;
-const PRESIGNED_PARAM_RE = /((?:[?&]|\\u0026)(?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|Signature|sig|token|access_token|api_key|apikey|key)=)((?:\\\/|[^&#\s'"\\]){1,512})/gi;
+const PRESIGNED_PARAM_RE = /((?:[?&]|\\u0026)(?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|Signature|sig|token|access_token|api_key|apikey|key)=)((?:\\\/|[^&#\s'"\\)>}\],;]){1,512})/gi;
 const RECOVERY_KEY_RE = /(?:gbrain-rk-v\d+-[A-Za-z0-9_-]{16,128}|GBRAIN_RECOVERY_KEY=(?:\\\/|[A-Za-z0-9_+/=-]){16,256})(?![A-Za-z0-9_+/=-])/g;
+const REDACTED_MARKER_RE = /^<REDACTED:[a-z0-9_:-]+>$/i;
+const SENSITIVE_KEY_ECHO_STOPLIST = new Set([
+  'redacted', 'placeholder', 'changeme', 'example', 'none', 'null', 'undefined',
+  'true', 'false', 'unknown', 'default', 'password', 'secret', 'token', 'apikey',
+  'api_key', 'bearer', 'basic', 'oauth', 'oauth2', 'jwt', 'empty', 'disabled',
+  'enabled', 'required', 'optional', 'invalid', 'missing', 'anonymous', 'localhost',
+]);
+const NON_CREDENTIAL_KEY_SUFFIX_RE = /(?:^|_)(?:type|mode|path|file|name|id|format|version|header|field|label|kind|url|uri|host|dir|status|state|scope|provider|source|strategy|scheme|method|algorithm|alg|hint|env|var)$/i;
+const BARE_AMBIGUOUS_KEYS = new Set(['key', 'keys', 'auth']);
+const HIDDEN_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  'thinking', 'redacted_thinking', 'reasoning', 'reasoning_content', 'internal_thought',
+  'thinkingSignature', 'encrypted_content', 'systemPromptAddition', 'prependContext',
+]);
 const SAFE_STRUCTURAL_PATH_RE = /^[\$a-zA-Z0-9_.\[\]-]{1,128}$/;
 const SAFE_LITERAL_STREAMS: ReadonlySet<string> = new Set(['main', 'subagent']);
 const EVENT_MAX_PLANNED_INPUT_BYTES = 4 * 1024 * 1024;
@@ -94,6 +108,7 @@ function sliceUtf8Bytes(text: string, maxBytes: number): { value: string; trunca
     const lead = buf[end - 1]!;
     const expectedLen = (lead & 0x80) === 0 ? 1 : (lead & 0xe0) === 0xc0 ? 2 : (lead & 0xf0) === 0xe0 ? 3 : 4;
     if (buf.length - (end - 1) < expectedLen) end--;
+    else end = buf.length;
   }
   let sliced = buf.subarray(0, Math.max(0, end)).toString('utf8');
   const openTag = sliced.lastIndexOf('<REDACTED:');
@@ -105,8 +120,23 @@ function sliceUtf8Bytes(text: string, maxBytes: number): { value: string; trunca
 
 function addEchoEntry(echoValues: EchoDictionary, pattern: string, candidate: string): void {
   if (candidate.length < 8 || candidate.length > 512) return;
+  if (REDACTED_MARKER_RE.test(candidate) || candidate.includes('<REDACTED:')) return;
   if (echoValues.size >= ECHO_DICTIONARY_MAX_ENTRIES) return;
   if (!echoValues.has(candidate)) echoValues.set(candidate, pattern);
+}
+
+function isSensitiveKeyEchoEligible(key: string, value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed.length < 8 || trimmed.length > 512) return false;
+  if (REDACTED_MARKER_RE.test(trimmed) || trimmed.includes('<REDACTED:')) return false;
+  if (SENSITIVE_KEY_ECHO_STOPLIST.has(trimmed.toLowerCase())) return false;
+  const normKey = key
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .toLowerCase()
+    .replace(/[-.]/g, '_');
+  if (BARE_AMBIGUOUS_KEYS.has(normKey) || NON_CREDENTIAL_KEY_SUFFIX_RE.test(normKey)) return false;
+  return labeledEchoEligible(trimmed);
 }
 
 function seedEchoValue(echoValues: EchoDictionary, pattern: string, value: string): void {
@@ -124,40 +154,8 @@ function seedEchoValue(echoValues: EchoDictionary, pattern: string, value: strin
 
 const EMBEDDED_VENDOR_KEY_RE = /(sk-ant-[A-Za-z0-9_-]{16,}|gbrain_(?:at_|rt_|cs_|code_|rl_|rs_)?[0-9a-f]{64}|gh[pousr]_[A-Za-z0-9]{20,})/g;
 
-function scrubCustomPatterns(text: string, echoValues: EchoDictionary, rules: Set<string>): { text: string; count: number } {
-  let count = 0;
-  let out = text.includes('@')
-    ? text.replace(URL_USERINFO_RE, (_m, proto: string, user: string, pass: string) => {
-        count++;
-        rules.add('url_userinfo');
-        seedEchoValue(echoValues, 'url_userinfo', pass);
-        return proto + user + ':<REDACTED:url_userinfo>@';
-      })
-    : text;
-  out = out.replace(PRESIGNED_PARAM_RE, (_m, prefix: string, val: string) => {
-    count++;
-    rules.add('presigned_url');
-    seedEchoValue(echoValues, 'presigned_url', val);
-    return prefix + '<REDACTED:presigned_url>';
-  });
-  out = out.replace(RECOVERY_KEY_RE, (match: string) => {
-    count++;
-    rules.add('gbrain_recovery_key');
-    seedEchoValue(echoValues, 'gbrain_recovery_key', match);
-    const eqIdx = match.indexOf('=');
-    if (eqIdx > 0) {
-      seedEchoValue(echoValues, 'gbrain_recovery_key', match.slice(eqIdx + 1));
-      return match.slice(0, eqIdx + 1) + '<REDACTED:gbrain_recovery_key>';
-    }
-    return '<REDACTED:gbrain_recovery_key>';
-  });
-  out = out.replace(EMBEDDED_VENDOR_KEY_RE, (match: string) => {
-    count++;
-    rules.add('embedded_vendor_key');
-    seedEchoValue(echoValues, 'embedded_vendor_key', match);
-    return '<REDACTED:embedded_vendor_key>';
-  });
-  return { text: out, count };
+function seedCustomPatternsOnly(text: string, echoValues: EchoDictionary, rules: Set<string>): void {
+  scanCustomSpans(text, echoValues, rules);
 }
 
 type ClaimedSpan = { abs: number; end: number; pattern: string };
@@ -202,41 +200,104 @@ function unescapeJsonEscapesWithMap(text: string): { unescaped: string; origStar
   return { unescaped: chars.join(''), origStart, origEnd };
 }
 
+const REVEALED_SECRET_FIELD_NAMES: ReadonlySet<string> = new Set([
+  'value', 'secret', 'secret_value', 'plaintext', 'token', 'access_token',
+  'refresh_token', 'password', 'api_key', 'apikey', 'key', 'credential',
+  'credentials', 'private_key', 'recovery_key',
+]);
+const REVEALED_WRAPPER_FIELD_NAMES: ReadonlySet<string> = new Set([
+  'text', 'body', 'content', 'data', 'result', 'output', 'payload', 'message', 'structuredContent',
+]);
+
 function seedSecretsOnly(raw: string, echoValues: EchoDictionary, rules: Set<string>): void {
   if (!raw) return;
   const pre = sliceUtf8Bytes(raw, PRE_REDACTION_FIELD_CAP_BYTES);
-  const custom = scrubCustomPatterns(pre.value, echoValues, rules);
-  const plan = planRedaction(custom.text, { ...TRANSCRIPT_LANE_SCAN_OPTS, highEntropy: true, echoValues: new Map<string, string>() });
+  seedCustomPatternsOnly(pre.value, echoValues, rules);
+  const plan = planRedaction(pre.value, { ...TRANSCRIPT_LANE_SCAN_OPTS, highEntropy: true, echoValues: new Map<string, string>() });
   for (const [val, pat] of plan.echoValues) seedEchoValue(echoValues, pat, val);
-  if (custom.text.includes('\\')) {
-    const { unescaped } = unescapeJsonEscapesWithMap(custom.text);
+  if (pre.value.includes('\\')) {
+    const { unescaped } = unescapeJsonEscapesWithMap(pre.value);
     scanCustomSpans(unescaped, echoValues, rules);
     const escPlan = planRedaction(unescaped, { ...TRANSCRIPT_LANE_SCAN_OPTS, highEntropy: true, echoValues: new Map<string, string>() });
     for (const [val, pat] of escPlan.echoValues) seedEchoValue(echoValues, pat, val);
   }
 }
 
-function seedRevealedSecretValues(rawStdout: unknown, rawStderr: unknown, echoValues: EchoDictionary, rules: Set<string>): void {
-  for (const raw of [rawStdout, rawStderr]) {
+function walkRevealedSecretJson(
+  node: unknown,
+  echoValues: EchoDictionary,
+  rules: Set<string>,
+  depth = 0,
+  budget = { nodes: 0 },
+): void {
+  if (depth > 8 || node === null || node === undefined || budget.nodes >= 256) return;
+  budget.nodes++;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      if (budget.nodes >= 256) break;
+      walkRevealedSecretJson(item, echoValues, rules, depth + 1, budget);
+    }
+    return;
+  }
+  if (typeof node !== 'object') return;
+  const rec = node as Record<string, unknown>;
+  for (const [k, v] of Object.entries(rec)) {
+    if (budget.nodes >= 256) break;
+    const low = k.toLowerCase();
+    if (REVEALED_SECRET_FIELD_NAMES.has(low)) {
+      if (typeof v === 'string' && v.trim().length >= 8) {
+        seedEchoValue(echoValues, 'secret_reveal_redacted', v.trim());
+        seedSecretsOnly(v, echoValues, rules);
+      } else if (v && typeof v === 'object') {
+        walkRevealedSecretJson(v, echoValues, rules, depth + 1, budget);
+      }
+      continue;
+    }
+    if (REVEALED_WRAPPER_FIELD_NAMES.has(low) || k === 'structuredContent') {
+      if (typeof v === 'string' && v.trim()) {
+        const inner = v.trim();
+        seedSecretsOnly(inner, echoValues, rules);
+        if (
+          (inner.startsWith('{') || inner.startsWith('[')) &&
+          Buffer.byteLength(inner, 'utf8') <= PRE_REDACTION_FIELD_CAP_BYTES
+        ) {
+          try {
+            walkRevealedSecretJson(JSON.parse(inner), echoValues, rules, depth + 1, budget);
+            continue;
+          } catch { /* fall through to plain text */ }
+        }
+        if (inner.length >= 8 && inner.length <= 512 && !inner.includes('\n')) {
+          seedEchoValue(echoValues, 'secret_reveal_redacted', inner);
+        }
+      } else if (v && typeof v === 'object') {
+        walkRevealedSecretJson(v, echoValues, rules, depth + 1, budget);
+      }
+      continue;
+    }
+    if (v && typeof v === 'object') {
+      walkRevealedSecretJson(v, echoValues, rules, depth + 1, budget);
+    }
+  }
+}
+
+function seedRevealedSecretValues(
+  payloads: readonly unknown[],
+  echoValues: EchoDictionary,
+  rules: Set<string>,
+): void {
+  for (const raw of payloads) {
     if (typeof raw !== 'string' || !raw.trim()) continue;
-    seedSecretsOnly(raw, echoValues, rules);
-    const trimmed = raw.trim();
+    const bounded = sliceUtf8Bytes(raw, PRE_REDACTION_FIELD_CAP_BYTES).value;
+    seedSecretsOnly(bounded, echoValues, rules);
+    const trimmed = bounded.trim();
+    if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+      try {
+        walkRevealedSecretJson(JSON.parse(trimmed), echoValues, rules);
+        continue;
+      } catch { /* fall through to plain text secret seeding */ }
+    }
     if (trimmed.length >= 8 && trimmed.length <= 512 && !trimmed.includes('\n')) {
       seedEchoValue(echoValues, 'secret_reveal_redacted', trimmed);
-    }
-    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-      try {
-        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          for (const field of ['value', 'secret', 'plaintext', 'token', 'password', 'api_key', 'key', 'credential']) {
-            const v = parsed[field];
-            if (typeof v === 'string' && v.trim().length >= 8) {
-              seedEchoValue(echoValues, 'secret_reveal_redacted', v.trim());
-              seedSecretsOnly(v, echoValues, rules);
-            }
-          }
-        }
-      } catch { /* ignore non-JSON stdout */ }
     }
   }
 }
@@ -249,6 +310,7 @@ function scanCustomSpans(text: string, echoValues: EchoDictionary, rules: Set<st
       const proto = m[1]!;
       const user = m[2]!;
       const pass = m[3]!;
+      if (REDACTED_MARKER_RE.test(pass)) continue;
       const abs = idx + proto.length + user.length + 1;
       const end = abs + pass.length;
       spans.push({ abs, end, pattern: 'url_userinfo' });
@@ -260,6 +322,7 @@ function scanCustomSpans(text: string, echoValues: EchoDictionary, rules: Set<st
     const idx = m.index ?? 0;
     const prefix = m[1]!;
     const val = m[2]!;
+    if (REDACTED_MARKER_RE.test(val)) continue;
     const abs = idx + prefix.length;
     const end = abs + val.length;
     spans.push({ abs, end, pattern: 'presigned_url' });
@@ -287,10 +350,6 @@ function scanCustomSpans(text: string, echoValues: EchoDictionary, rules: Set<st
   return spans;
 }
 
-function spanCoveredBy(span: ClaimedSpan, existing: readonly ClaimedSpan[]): boolean {
-  return existing.some((e) => e.abs <= span.abs && e.end >= span.end);
-}
-
 function mergeClaimedSpans(spans: readonly ClaimedSpan[]): ClaimedSpan[] {
   if (spans.length <= 1) return [...spans];
   const sorted = [...spans].sort((a, b) => (a.abs !== b.abs ? a.abs - b.abs : b.end - a.end));
@@ -313,6 +372,7 @@ interface PendingLeaf {
   plan: RedactionPlan;
   postCapBytes?: number;
   onTruncated?: (originalBytes: number, reason: string) => void;
+  skipSensitiveKeyEcho?: boolean;
 }
 
 interface PendingKeyRewrite {
@@ -341,6 +401,7 @@ function planLeafString(
   apply: (value: string) => void,
   postCapBytes?: number,
   onTruncated?: (originalBytes: number, reason: string) => void,
+  skipSensitiveKeyEcho?: boolean,
 ): void {
   const pre = sliceUtf8Bytes(raw, PRE_REDACTION_FIELD_CAP_BYTES);
   state.plannedBytes += Buffer.byteLength(pre.value, 'utf8');
@@ -352,52 +413,42 @@ function planLeafString(
     state.maxOriginalBytes = Math.max(state.maxOriginalBytes, pre.originalBytes);
     onTruncated?.(pre.originalBytes, 'pre_redaction_cap');
   }
-  const custom = scrubCustomPatterns(pre.value, state.echoValues, state.rules);
-  state.redactionCount += custom.count;
-  const plan = planRedaction(custom.text, {
+  const customSpans = scanCustomSpans(pre.value, state.echoValues, state.rules);
+  const plan = planRedaction(pre.value, {
     ...TRANSCRIPT_LANE_SCAN_OPTS,
     highEntropy: true,
     echoValues: new Map<string, string>(),
   });
-  for (const hit of plan.redactions) {
-    state.rules.add(hit.pattern);
-    state.redactionCount++;
-  }
   for (const [val, pat] of plan.echoValues) {
     seedEchoValue(state.echoValues, pat, val);
   }
+  const allSpans: ClaimedSpan[] = [...plan.claimed, ...customSpans];
 
   // When JSON escape sequences appear (\", \/, \\, \n, \r, \t, \uXXXX), scan the unescaped
-  // text and map matched spans directly back onto custom.text offsets so secrets splice cleanly.
-  if (custom.text.includes('\\')) {
-    const { unescaped, origStart, origEnd } = unescapeJsonEscapesWithMap(custom.text);
+  // text and map matched spans directly back onto pre.value offsets so secrets splice cleanly
+  // without ever injecting <REDACTED:...> markers prior to Pass 2 echo sweeps.
+  if (pre.value.includes('\\')) {
+    const { unescaped, origStart, origEnd } = unescapeJsonEscapesWithMap(pre.value);
     const extraUnescapedSpans: ClaimedSpan[] = scanCustomSpans(unescaped, state.echoValues, state.rules);
     const escapedPlan = planRedaction(unescaped, {
       ...TRANSCRIPT_LANE_SCAN_OPTS,
       highEntropy: true,
       echoValues: new Map<string, string>(),
     });
-    for (const hit of escapedPlan.redactions) state.rules.add(hit.pattern);
     for (const [val, pat] of escapedPlan.echoValues) seedEchoValue(state.echoValues, pat, val);
     extraUnescapedSpans.push(...escapedPlan.claimed);
 
-    const mappedSpans: ClaimedSpan[] = [];
     for (const sp of extraUnescapedSpans) {
       if (sp.abs < 0 || sp.end <= sp.abs || sp.end > origEnd.length) continue;
-      const origAbs = origStart[sp.abs]!;
-      const origStop = origEnd[sp.end - 1]!;
-      const mapped: ClaimedSpan = { abs: origAbs, end: origStop, pattern: sp.pattern };
-      if (!spanCoveredBy(mapped, plan.claimed) && !spanCoveredBy(mapped, mappedSpans)) {
-        mappedSpans.push(mapped);
-        state.rules.add(sp.pattern);
-        state.redactionCount++;
-      }
-    }
-    if (mappedSpans.length > 0) {
-      plan.claimed = mergeClaimedSpans([...plan.claimed, ...mappedSpans]);
+      allSpans.push({ abs: origStart[sp.abs]!, end: origEnd[sp.end - 1]!, pattern: sp.pattern });
     }
   }
-  state.leaves.push({ jsonPath, apply, plan, postCapBytes, onTruncated });
+  plan.claimed = mergeClaimedSpans(allSpans);
+  for (const sp of plan.claimed) {
+    state.rules.add(sp.pattern);
+  }
+  state.redactionCount += plan.claimed.length;
+  state.leaves.push({ jsonPath, apply, plan, postCapBytes, onTruncated, skipSensitiveKeyEcho });
 }
 
 function walkAndPlanValue(
@@ -408,10 +459,13 @@ function walkAndPlanValue(
 ): unknown {
   if (typeof root === 'string') {
     const trimmed = root.trim();
-    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    if (
+      ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) &&
+      Buffer.byteLength(trimmed, 'utf8') <= PRE_REDACTION_FIELD_CAP_BYTES
+    ) {
       try {
         const parsed = JSON.parse(trimmed);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        if (parsed && typeof parsed === 'object') {
           return walkAndPlanValue(parsed, rootPath, state, onTruncated);
         }
       } catch { /* fall through to leaf string */ }
@@ -426,11 +480,11 @@ function walkAndPlanValue(
     src: unknown;
     depth: number;
     path: string;
-    inSensitiveKey: boolean;
+    sensitiveKeyName: string | null;
     assign: (val: unknown) => void;
   };
   let result: unknown;
-  const stack: Frame[] = [{ src: root, depth: 0, path: rootPath, inSensitiveKey: false, assign: (v) => { result = v; } }];
+  const stack: Frame[] = [{ src: root, depth: 0, path: rootPath, sensitiveKeyName: null, assign: (v) => { result = v; } }];
 
   while (stack.length > 0) {
     const frame = stack.pop()!;
@@ -442,12 +496,14 @@ function walkAndPlanValue(
       throw new ExperienceRedactionFault('depth_limit_exceeded', frame.path, 'Exceeded iterative redaction depth cap (' + REDACT_MAX_DEPTH + ')');
     }
     const val = frame.src;
-    if (frame.inSensitiveKey && (typeof val === 'string' || typeof val === 'number')) {
+    if (frame.sensitiveKeyName !== null && (typeof val === 'string' || typeof val === 'number')) {
       const rawStr = String(val);
       if (rawStr.trim() !== '') {
         state.rules.add('sensitive_key');
         state.redactionCount++;
-        seedEchoValue(state.echoValues, 'sensitive_key', rawStr);
+        if (isSensitiveKeyEchoEligible(frame.sensitiveKeyName, rawStr)) {
+          seedEchoValue(state.echoValues, 'sensitive_key', rawStr);
+        }
         seedSecretsOnly(rawStr, state.echoValues, state.rules);
         frame.assign('<REDACTED:sensitive_key>');
         continue;
@@ -472,7 +528,7 @@ function walkAndPlanValue(
           src: val[idx],
           depth: frame.depth + 1,
           path: frame.path + '[' + idx + ']',
-          inSensitiveKey: frame.inSensitiveKey,
+          sensitiveKeyName: frame.sensitiveKeyName,
           assign: (v) => { arr[idx] = v; },
         });
       }
@@ -485,19 +541,21 @@ function walkAndPlanValue(
       const [k, v] = entries[i]!;
       // Structural-only path (index-based, never embedding raw user keys into quarantine metadata).
       const childPath = frame.path ? frame.path + '.k' + i : 'k' + i;
-      if (k === 'thinking' || k === 'redacted_thinking' || k === 'thinkingSignature' || k === 'encrypted_content') {
+      if (HIDDEN_OBJECT_KEYS.has(k)) {
         continue;
       }
       let redactedKey = k;
       planLeafString(k, childPath + '.key', state, (rk) => { redactedKey = rk; }, 256);
       state.keyRewrites.push({ target: obj, rawKey: k, getKey: () => redactedKey });
-      const childSensitive = frame.inSensitiveKey || isSensitiveTraceKey(k) || holdsCredential(k, v);
-      if (childSensitive && (typeof v === 'string' || typeof v === 'number')) {
+      const childSensitiveKey = frame.sensitiveKeyName ?? ((isSensitiveTraceKey(k) || holdsCredential(k, v)) ? k : null);
+      if (childSensitiveKey !== null && (typeof v === 'string' || typeof v === 'number')) {
         const rawStr = String(v);
         if (rawStr.trim() !== '') {
           state.rules.add('sensitive_key');
           state.redactionCount++;
-          seedEchoValue(state.echoValues, 'sensitive_key', rawStr);
+          if (isSensitiveKeyEchoEligible(childSensitiveKey, rawStr)) {
+            seedEchoValue(state.echoValues, 'sensitive_key', rawStr);
+          }
           seedSecretsOnly(rawStr, state.echoValues, state.rules);
           setOwnProp(obj, k, '<REDACTED:sensitive_key>');
           continue;
@@ -507,7 +565,7 @@ function walkAndPlanValue(
         src: v,
         depth: frame.depth + 1,
         path: childPath,
-        inSensitiveKey: childSensitive,
+        sensitiveKeyName: childSensitiveKey,
         assign: (assigned) => { setOwnProp(obj, k, assigned); },
       });
     }
@@ -524,14 +582,26 @@ export interface QuarantineRecord {
   redactor_version: string;
 }
 
+export interface PendingToolCallInfo {
+  tool_name?: string;
+  raw_input?: unknown;
+  is_brain_read?: boolean;
+  is_secret_reveal?: boolean;
+  target_source_id?: string;
+  target_slug?: string;
+}
+
 export interface RedactBatchInput {
   harness: ExperienceHarness;
   sourceId: string;
   records: readonly RawObservableRecord[];
   hashSession: (rawSessionId: string) => string;
   deriveEventId: (opts: { harness: ExperienceHarness; sessionIdHash: string; stream: string; anchor: string; dedupKey: string }) => string;
-  hashOpaqueToken?: (domain: 'anchor' | 'stream', sessionIdHash: string, raw: string) => string;
+  /** Keyed-HMAC tokenizer for opaque anchor and non-literal stream identifiers (required; never falls back to unkeyed hash). */
+  hashOpaqueToken: (domain: 'anchor' | 'stream', sessionIdHash: string, raw: string) => string;
   echoValues?: EchoDictionary;
+  /** Optional caller-owned map preserving tool_call -> tool_result classification across incremental capture batches. */
+  pendingToolCalls?: Map<string, PendingToolCallInfo>;
   startSeq?: number;
   /** Default false: user_message records are dropped unless explicitly enabled; when true, bounded to 512 bytes after redaction. */
   capturePromptSummary?: boolean;
@@ -543,19 +613,19 @@ export interface RedactBatchResult {
   totalRedactions: number;
 }
 
+const PENDING_TOOL_CALLS_MAX_ENTRIES = 4096;
+
 function hashOpaqueField(
   input: RedactBatchInput,
   domain: 'anchor' | 'stream',
   sessionIdHash: string,
   raw: string,
 ): string {
-  if (input.hashOpaqueToken) {
-    return input.hashOpaqueToken(domain, sessionIdHash, raw).replace(/[^0-9a-f]/gi, '').slice(0, 24) || '0'.repeat(20);
+  const hex = input.hashOpaqueToken(domain, sessionIdHash, raw).replace(/[^0-9a-f]/gi, '').toLowerCase().slice(0, 24);
+  if (hex.length < 16) {
+    throw new ExperienceRedactionFault('invalid_opaque_token_hash', '$', 'hashOpaqueToken must return at least 16 hex characters');
   }
-  return createHash('sha256')
-    .update('experience:' + domain + ':' + sessionIdHash + ':' + raw)
-    .digest('hex')
-    .slice(0, 20);
+  return hex;
 }
 
 function sanitizeStructuralPath(rawPath: string): string {
@@ -689,7 +759,7 @@ function planRedactedCitationStubs(
     const rawSlug = typeof s.slug === 'string' && s.slug.trim() ? s.slug.trim() : '_unparsed_brain_reference';
     planLeafString(rawSlug, 'citation_stubs[' + idx + '].slug', state, (v) => {
       stub.slug = (v.trim() || '_unparsed_brain_reference').slice(0, 180);
-    }, 180);
+    }, 180, undefined, true);
     if (typeof s.content_hash === 'string' && s.content_hash.trim()) {
       planLeafString(s.content_hash.trim(), 'citation_stubs[' + idx + '].content_hash', state, (v) => {
         stub.content_hash = v.trim().slice(0, 128) || null;
@@ -726,7 +796,9 @@ function planGapMeta(
       if (rawStr.trim() !== '') {
         state.rules.add('sensitive_key');
         state.redactionCount++;
-        seedEchoValue(state.echoValues, 'sensitive_key', rawStr);
+        if (isSensitiveKeyEchoEligible(gk, rawStr)) {
+          seedEchoValue(state.echoValues, 'sensitive_key', rawStr);
+        }
         seedSecretsOnly(rawStr, state.echoValues, state.rules);
         setOwnProp(gm, gk, '<REDACTED:sensitive_key>');
         hasAny = true;
@@ -754,6 +826,80 @@ type StagedRedactionItem =
   | StagedRedactionEvent
   | { quarantineEvent: ObservableExperienceEventV1; quarantine: QuarantineRecord };
 
+interface PresortedEchoTable {
+  values: string[];
+  tokens: string[];
+  minLen: number;
+}
+
+function buildPresortedEchoTable(echoValues: EchoDictionary, skipSensitiveKey: boolean): PresortedEchoTable {
+  const entries: Array<[string, string]> = [];
+  for (const [val, pat] of echoValues) {
+    if (skipSensitiveKey && pat === 'sensitive_key') continue;
+    entries.push([val, pat]);
+  }
+  entries.sort((a, b) => b[0].length - a[0].length);
+  const values = entries.map((e) => e[0]);
+  const tokens = entries.map((e) => '<REDACTED:' + e[1] + '>');
+  const minLen = values.length > 0 ? values[values.length - 1]!.length : Infinity;
+  return { values, tokens, minLen };
+}
+
+function applyPlanPresorted(plan: RedactionPlan, table: PresortedEchoTable): string {
+  const { text, claimed } = plan;
+  if (claimed.length === 0 && (table.values.length === 0 || text.length < table.minLen)) {
+    return text;
+  }
+  if (table.values.length === 0 || text.length < table.minLen) {
+    return applyRedaction({ ...plan, echoValues: new Map() });
+  }
+  const { values, tokens } = table;
+  const next = new Int32Array(values.length);
+  let anyHit = false;
+  for (let k = 0; k < values.length; k++) {
+    const pos = text.indexOf(values[k]!);
+    next[k] = pos;
+    if (pos !== -1) anyHit = true;
+  }
+  if (!anyHit) {
+    return claimed.length === 0 ? text : applyRedaction({ ...plan, echoValues: new Map() });
+  }
+  const parts: string[] = [];
+  const emitGap = (from: number, to: number): void => {
+    let at = from;
+    while (at < to) {
+      let best = -1;
+      let bestPos = to;
+      for (let k = 0; k < values.length; k++) {
+        let p = next[k]!;
+        if (p === -1) continue;
+        if (p < at) {
+          p = text.indexOf(values[k]!, at);
+          next[k] = p;
+          if (p === -1) continue;
+        }
+        if (p >= bestPos || p + values[k]!.length > to) continue;
+        best = k;
+        bestPos = p;
+      }
+      if (best === -1) break;
+      if (bestPos > at) parts.push(text.slice(at, bestPos));
+      parts.push(tokens[best]!);
+      at = bestPos + values[best]!.length;
+    }
+    if (at < to) parts.push(text.slice(at, to));
+  };
+  let cur = 0;
+  for (const c of claimed) {
+    if (c.end <= cur) continue;
+    if (c.abs > cur) emitGap(cur, c.abs);
+    parts.push('<REDACTED:' + c.pattern + '>');
+    cur = c.end;
+  }
+  emitGap(cur, text.length);
+  return parts.join('');
+}
+
 function applyPass2StagedEvents(
   staged: readonly StagedRedactionItem[],
   harness: ExperienceHarness,
@@ -762,6 +908,8 @@ function applyPass2StagedEvents(
   const events: ObservableExperienceEventV1[] = [];
   const quarantined: QuarantineRecord[] = [];
   let totalRedactions = 0;
+  const fullEchoTable = buildPresortedEchoTable(echoValues, false);
+  const nonSensitiveEchoTable = buildPresortedEchoTable(echoValues, true);
 
   for (const item of staged) {
     if ('quarantineEvent' in item) {
@@ -773,7 +921,8 @@ function applyPass2StagedEvents(
     try {
       for (const leaf of state.leaves) {
         const before = leaf.plan.text;
-        const applied = applyRedaction({ ...leaf.plan, echoValues });
+        const table = leaf.skipSensitiveKeyEcho ? nonSensitiveEchoTable : fullEchoTable;
+        const applied = applyPlanPresorted(leaf.plan, table);
         if (applied !== before && leaf.plan.claimed.length === 0) {
           state.rules.add('echo_dictionary');
           state.redactionCount++;
@@ -836,16 +985,43 @@ function applyPass2StagedEvents(
 
 export function redactObservableBatch(input: RedactBatchInput): RedactBatchResult {
   const echoValues: EchoDictionary = input.echoValues ?? new Map<string, string>();
-  const toolCallByCallId = new Map<string, { tool_name?: string; raw_input?: unknown }>();
+  const toolCallByCallId: Map<string, PendingToolCallInfo> = input.pendingToolCalls ?? new Map<string, PendingToolCallInfo>();
   const startSeq = input.startSeq ?? 0;
   const seqBySession = new Map<string, number>();
 
   const staged: StagedRedactionItem[] = [];
   const allowPromptSummary = input.capturePromptSummary === true;
 
+  // Pre-index all tool_call records before Pass 1 so out-of-order [tool_result, tool_call] pairs
+  // and cross-batch streaming ticks resolve brain-read and secret-reveal classifications fail-closed.
+  for (let i = 0; i < input.records.length; i++) {
+    const rec = input.records[i]!;
+    if (rec.kind !== 'tool_call' || !rec.tool_call_id) continue;
+    if (isInternalPromptEntry(rec, rec.text)) continue;
+    const sessionIdHash = input.hashSession(rec.raw_session_id || 'unknown');
+    const callKey = sessionIdHash + '\0' + rec.tool_call_id;
+    const isSecret = isGbrainSecretRevealTool(rec.tool_name, rec.raw_input);
+    const isRead = isSecret || isGbrainReadTool(rec.tool_name, rec.raw_input);
+    if (toolCallByCallId.size >= PENDING_TOOL_CALLS_MAX_ENTRIES && !toolCallByCallId.has(callKey)) {
+      const oldest = toolCallByCallId.keys().next().value;
+      if (oldest !== undefined) toolCallByCallId.delete(oldest);
+    }
+    toolCallByCallId.set(callKey, {
+      tool_name: rec.tool_name,
+      raw_input: rec.raw_input,
+      is_brain_read: isRead,
+      is_secret_reveal: isSecret,
+      target_source_id: inferToolSourceIdFromInput(rec.raw_input),
+      target_slug: inferToolSlugFromInput(rec.raw_input),
+    });
+  }
+
   // Pass 1: Plan leaf redactions across every event, populating the shared session EchoDictionary.
   for (let i = 0; i < input.records.length; i++) {
     const rec = input.records[i]!;
+    if (isInternalPromptEntry(rec, rec.text)) {
+      continue;
+    }
     if (rec.kind === 'user_message' && !allowPromptSummary) {
       if (typeof rec.text === 'string' && rec.text) {
         seedSecretsOnly(rec.text, echoValues, new Set<string>());
@@ -869,11 +1045,7 @@ export function redactObservableBatch(input: RedactBatchInput): RedactBatchResul
     const dedupKey = input.harness + ':' + sessionIdHash + ':' + rotGen + ':' + stableSlot + ':' + rec.kind;
     const eventId = input.deriveEventId({ harness: input.harness, sessionIdHash, stream, anchor, dedupKey });
     const canonicalTs = canonicalizeExperienceTimestamp(rec.timestamp);
-
     const callKey = rec.tool_call_id ? sessionIdHash + '\0' + rec.tool_call_id : undefined;
-    if (rec.kind === 'tool_call' && callKey) {
-      toolCallByCallId.set(callKey, { tool_name: rec.tool_name, raw_input: rec.raw_input });
-    }
 
     const state: WalkState = {
       echoValues,
@@ -933,10 +1105,20 @@ export function redactObservableBatch(input: RedactBatchInput): RedactBatchResul
       const existingStubs = rec.kind === 'tool_result'
         ? [...(rec.citation_stub ? [rec.citation_stub] : []), ...(rec.citation_stubs ?? [])]
         : [];
-      const isSecretReveal = rec.kind === 'tool_result' && isGbrainSecretRevealTool(effectiveToolName, linkedCall?.raw_input);
+      const isSecretReveal = rec.kind === 'tool_result' && (
+        linkedCall?.is_secret_reveal === true ||
+        isGbrainSecretRevealTool(effectiveToolName, linkedCall?.raw_input) ||
+        isGbrainSecretRevealTool(effectiveToolName, rec.raw_input) ||
+        isGbrainSecretRevealTool(linkedCall?.tool_name, linkedCall?.raw_input) ||
+        isGbrainSecretRevealTool(linkedCall?.tool_name, rec.raw_input)
+      );
       const isBrainReadResult = rec.kind === 'tool_result' && (
         isSecretReveal ||
+        linkedCall?.is_brain_read === true ||
         isGbrainReadTool(effectiveToolName, linkedCall?.raw_input) ||
+        isGbrainReadTool(effectiveToolName, rec.raw_input) ||
+        isGbrainReadTool(linkedCall?.tool_name, linkedCall?.raw_input) ||
+        isGbrainReadTool(linkedCall?.tool_name, rec.raw_input) ||
         existingStubs.length > 0
       );
 
@@ -978,10 +1160,11 @@ export function redactObservableBatch(input: RedactBatchInput): RedactBatchResul
         event.exit_status = typeof rec.exit_status === 'number' && Number.isFinite(rec.exit_status) ? Math.trunc(rec.exit_status) : null;
         event.ok = typeof rec.ok === 'boolean' ? rec.ok : null;
         if (isSecretReveal) {
-          seedRevealedSecretValues(rec.raw_stdout, rec.raw_stderr, state.echoValues, state.rules);
+          seedRevealedSecretValues([rec.raw_stdout, rec.raw_stderr, rec.text], state.echoValues, state.rules);
+          const secretSource = linkedCall?.target_source_id ?? inferToolSourceIdFromInput(linkedCall?.raw_input) ?? inferToolSourceIdFromInput(rec.raw_input);
           event.citation_stub = {
             slug: '_secret_redacted',
-            source_id: sanitizeStubSourceId(inferToolSourceIdFromInput(linkedCall?.raw_input), input.sourceId),
+            source_id: sanitizeStubSourceId(secretSource, input.sourceId),
             content_hash: null,
             chunk_id: null,
             redacted_reason: 'secret_reveal_redacted',
@@ -995,14 +1178,26 @@ export function redactObservableBatch(input: RedactBatchInput): RedactBatchResul
         } else if (isBrainReadResult) {
           if (typeof rec.raw_stdout === 'string') seedSecretsOnly(rec.raw_stdout, state.echoValues, state.rules);
           if (typeof rec.raw_stderr === 'string') seedSecretsOnly(rec.raw_stderr, state.echoValues, state.rules);
-          const targetSourceId = sanitizeStubSourceId(inferToolSourceIdFromInput(linkedCall?.raw_input), input.sourceId);
-          const rawStubs = existingStubs.length > 0 && !rec.raw_stdout
+          if (typeof rec.text === 'string') seedSecretsOnly(rec.text, state.echoValues, state.rules);
+          const inferredSource = linkedCall?.target_source_id ?? inferToolSourceIdFromInput(linkedCall?.raw_input) ?? inferToolSourceIdFromInput(rec.raw_input);
+          const targetSourceId = sanitizeStubSourceId(inferredSource, input.sourceId);
+          const fallbackSlug = linkedCall?.target_slug ?? inferToolSlugFromInput(linkedCall?.raw_input) ?? inferToolSlugFromInput(rec.raw_input);
+          const primaryPayload = typeof rec.raw_stdout === 'string' && rec.raw_stdout.trim()
+            ? rec.raw_stdout
+            : typeof rec.text === 'string' && rec.text.trim()
+              ? rec.text
+              : undefined;
+          let rawStubs = existingStubs.length > 0 && !primaryPayload
             ? existingStubs
-            : extractCitationStubsFromToolResult(
-                rec.raw_stdout,
-                targetSourceId,
-                inferToolSlugFromInput(linkedCall?.raw_input),
-              );
+            : extractCitationStubsFromToolResult(primaryPayload, targetSourceId, fallbackSlug);
+          if (
+            typeof rec.raw_stdout === 'string' && rec.raw_stdout.trim() &&
+            typeof rec.text === 'string' && rec.text.trim() &&
+            rawStubs.length === 1 && rawStubs[0]!.slug === '_unparsed_brain_reference'
+          ) {
+            const textStubs = extractCitationStubsFromToolResult(rec.text, targetSourceId, fallbackSlug);
+            if (textStubs.some((s) => s.slug !== '_unparsed_brain_reference')) rawStubs = textStubs;
+          }
           const stubs = planRedactedCitationStubs(rawStubs, targetSourceId, state);
           event.citation_stub = stubs[0];
           if (stubs.length > 1) event.citation_stubs = stubs;

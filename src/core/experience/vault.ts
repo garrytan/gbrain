@@ -6,16 +6,16 @@
  * Zero writes to pages/chunks/facts/episode_* and zero SQL migrations.
  */
 import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, constants as fsConstants, existsSync, fchmodSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, rmSync, writeSync, type Stats } from 'node:fs';
+import { chmodSync, closeSync, constants as fsConstants, fchmodSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, rmSync, writeSync, type Stats } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { createZstdDecompress, zstdCompressSync } from 'node:zlib';
+import { createZstdDecompress, zstdCompressSync, zstdDecompressSync } from 'node:zlib';
 import { configDir } from '../config.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { opError } from '../ops/contract.ts';
 import { acquireNativeLock } from '../persistence/native-lock.ts';
 import { protectNewBackupPath } from '../backup/private-path.ts';
 import { assertValidSourceId as validateSourceId } from '../source-id.ts';
-import { isStorageAlreadyExistsError, StorageNotPrivateError } from '../storage.ts';
+import { StorageNotPrivateError } from '../storage.ts';
 import { LocalStorage } from '../storage/local.ts';
 import {
   assertNonExecutableEnvelope,
@@ -40,6 +40,9 @@ const SAFE_LITERAL_STREAMS: ReadonlySet<string> = new Set(['main', 'subagent']);
 const SAFE_HASHED_STREAM_RE = /^s_[0-9a-f]{16,32}$/;
 const SAFE_ANCHOR_RE = /^(?:seq-\d{1,12}|a_[0-9a-f]{16,32})$/;
 const FORBIDDEN_RECORD_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+const SESSION_ID_HASH_RE = /^[0-9a-f]{16,64}$/;
+const MAX_CURSOR_FILES = 8192;
+const MAX_CURSOR_PENDING_TOOL_CALLS = 512;
 
 export function assertExperienceSourceId(sourceId: string): void {
   validateSourceId(sourceId);
@@ -52,6 +55,34 @@ export function assertExperienceSourceId(sourceId: string): void {
   }
 }
 
+export function assertExperienceHarness(harness: string): asserts harness is ExperienceHarness {
+  if (typeof harness !== 'string' || !EXPERIENCE_HARNESS_SET.has(harness)) {
+    throw opError(
+      'invalid_params',
+      'Invalid experience harness: ' + String(harness),
+      'Pass a supported ExperienceHarness identifier.',
+    );
+  }
+}
+
+function assertExperienceSessionIdHash(sessionIdHash: string): void {
+  if (typeof sessionIdHash !== 'string' || !SESSION_ID_HASH_RE.test(sessionIdHash)) {
+    throw opError(
+      'invalid_params',
+      'Invalid experience sessionIdHash format.',
+      'Pass a 16-64 character lowercase hex HMAC session hash.',
+    );
+  }
+}
+
+function assertVaultRootNotSymlink(vaultRoot: string): Stats | null {
+  const st = tryLstatExperience(vaultRoot);
+  if (st !== null && (st.isSymbolicLink() || !st.isDirectory())) {
+    throw new StorageNotPrivateError(vaultRoot, 'refusing symlinked or non-directory experience vault root');
+  }
+  return st;
+}
+
 export function experienceVaultRoot(home = configDir()): string {
   return join(home, EXPERIENCE_VAULT_SUBDIR);
 }
@@ -61,15 +92,17 @@ export function vaultHmacKeyPath(vaultRoot: string): string {
 }
 
 export function openExperienceVaultStorage(vaultRoot: string): LocalStorage {
+  assertVaultRootNotSymlink(vaultRoot);
   return new LocalStorage(vaultRoot, { privateMode: true });
 }
 
 export async function openExperienceVaultStorageAsync(vaultRoot: string): Promise<LocalStorage> {
-  if (process.platform === 'win32' && !existsSync(vaultRoot)) {
+  const rootStat = assertVaultRootNotSymlink(vaultRoot);
+  if (process.platform === 'win32' && rootStat === null) {
     const abs = resolve(vaultRoot);
     const missing: string[] = [];
     let cur = abs;
-    while (!existsSync(cur)) {
+    while (tryLstatExperience(cur) === null) {
       const parent = dirname(cur);
       if (parent === cur) break;
       missing.push(cur);
@@ -108,7 +141,16 @@ export function readRegularFileNoFollow(filePath: string, maxBytes?: number): Bu
     throw new StorageNotPrivateError(filePath, 'refusing symlinked or non-regular file');
   }
   const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
-  const fd = openSync(filePath, flags);
+  let fd: number;
+  try {
+    fd = openSync(filePath, flags);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ELOOP' || code === 'EMLINK') {
+      throw new StorageNotPrivateError(filePath, 'refusing symlinked file');
+    }
+    throw err;
+  }
   try {
     const fst = fstatSync(fd);
     if (!fst.isFile()) {
@@ -154,16 +196,17 @@ export async function withExperienceLock<T>(
   fn: () => Promise<T>,
   timeoutMs = 15_000,
 ): Promise<T> {
-  const prev = inProcessLockChains.get(lockPath) ?? Promise.resolve();
+  const absLockPath = resolve(lockPath);
+  const prev = inProcessLockChains.get(absLockPath) ?? Promise.resolve();
   let releaseQueue!: () => void;
   const mine = new Promise<void>((r) => { releaseQueue = r; });
   const tail = prev.then(() => mine, () => mine);
-  inProcessLockChains.set(lockPath, tail);
+  inProcessLockChains.set(absLockPath, tail);
   await prev;
   try {
-    const osLock = await acquireNativeLock(lockPath, { timeoutMs });
+    const osLock = await acquireNativeLock(absLockPath, { timeoutMs });
     if (!osLock) {
-      throw opError('lock_busy', 'Experience vault lock busy: ' + lockPath, 'Retry once the active writer finishes.');
+      throw opError('lock_busy', 'Experience vault lock busy: ' + absLockPath, 'Retry once the active writer finishes.');
     }
     try {
       return await fn();
@@ -172,7 +215,7 @@ export async function withExperienceLock<T>(
     }
   } finally {
     releaseQueue();
-    if (inProcessLockChains.get(lockPath) === tail) inProcessLockChains.delete(lockPath);
+    if (inProcessLockChains.get(absLockPath) === tail) inProcessLockChains.delete(absLockPath);
   }
 }
 
@@ -337,6 +380,52 @@ export async function writePrivateDurableFile(targetPath: string, content: Buffe
   }
 }
 
+/** Atomic, exclusive, fsync-durable 0600 file publish (returns true if created, false if EEXIST on regular file). */
+async function writePrivateExclusiveDurableFile(targetPath: string, content: Buffer | Uint8Array): Promise<boolean> {
+  const dir = dirname(targetPath);
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- sibling temp file in verified private shard directory
+  const tmp = join(dir, '.gbrain-shard.' + randomBytes(12).toString('hex') + '.tmp');
+  try {
+    if (process.platform === 'win32') {
+      const emptyFd = openSync(tmp, 'wx', 0o600);
+      closeSync(emptyFd);
+      await protectNewBackupPath(tmp, 'file');
+      const fd = openSync(tmp, 'r+');
+      try {
+        writeAllSync(fd, content);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+    } else {
+      const fd = openSync(tmp, 'wx', 0o600);
+      try {
+        fchmodSync(fd, 0o600);
+        writeAllSync(fd, content);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+    }
+    try {
+      linkSync(tmp, targetPath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+        const existing = tryLstatExperience(targetPath);
+        if (existing === null || existing.isSymbolicLink() || !existing.isFile()) {
+          throw new StorageNotPrivateError(targetPath, 'refusing symlinked or non-regular existing shard');
+        }
+        return false;
+      }
+      throw err;
+    }
+    flushDirectory(dir);
+    return true;
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+
 /**
  * Load or lazily generate the independent local 256-bit HMAC key at
  * <vaultRoot>/.vault-hmac.key (mode 0600). Validated through
@@ -447,6 +536,18 @@ export function hashExperienceSessionId(hmacKey: Buffer, harness: ExperienceHarn
     .slice(0, 24);
 }
 
+export function hashExperienceOpaqueToken(
+  hmacKey: Buffer,
+  domain: 'anchor' | 'stream',
+  sessionIdHash: string,
+  raw: string,
+): string {
+  return createHmac('sha256', hmacKey)
+    .update(domain + ':' + sessionIdHash + ':' + raw)
+    .digest('hex')
+    .slice(0, 20);
+}
+
 export function deriveExperienceEventId(
   hmacKey: Buffer,
   opts: { harness: ExperienceHarness; sessionIdHash: string; stream: string; anchor: string; dedupKey: string },
@@ -548,17 +649,55 @@ export interface DecompressGuardOpts {
  * Streaming zstd decompressor enforcing both maxDecompressedBytes (default 64 MiB)
  * and max compression ratio (default <= 100:1 above 32 KiB) before buffering.
  */
+function hasValidZstdMagic(buf: Uint8Array): boolean {
+  if (buf.byteLength < 4) return false;
+  const b0 = buf[0]!;
+  const b1 = buf[1]!;
+  const b2 = buf[2]!;
+  const b3 = buf[3]!;
+  const isStandardFrame = b0 === 0x28 && b1 === 0xb5 && b2 === 0x2f && b3 === 0xfd;
+  const isSkippableFrame = (b0 & 0xf0) === 0x50 && b1 === 0x2a && b2 === 0x4d && b3 === 0x18;
+  return isStandardFrame || isSkippableFrame;
+}
+
+function verifyZstdFrameComplete(compressed: Uint8Array, expectedBytes: number, label: string): void {
+  const bunRuntime = (globalThis as { Bun?: { zstdDecompressSync?: (data: Uint8Array) => Uint8Array } }).Bun;
+  try {
+    const verified = typeof bunRuntime?.zstdDecompressSync === 'function'
+      ? bunRuntime.zstdDecompressSync(compressed)
+      : zstdDecompressSync(compressed);
+    if (verified.byteLength !== expectedBytes) {
+      throw new Error('streamed length (' + expectedBytes + ') disagreed with verified frame length (' + verified.byteLength + ')');
+    }
+  } catch (err) {
+    throw opError(
+      'experience_shard_corrupt',
+      'Experience shard ' + label + ' contains an incomplete or truncated zstd frame: ' + (err instanceof Error ? err.message : String(err)),
+      'Restore the corrupted experience shard from a verified backup.',
+      { reason: 'invalid_zstd' },
+    );
+  }
+}
+
 export async function decompressZstdBounded(
   compressed: Buffer | Uint8Array,
   label: string,
   opts: DecompressGuardOpts = {},
 ): Promise<Buffer> {
+  if (!hasValidZstdMagic(compressed)) {
+    throw opError(
+      'experience_shard_corrupt',
+      'Experience shard ' + label + ' is empty or missing a valid zstd frame magic header.',
+      'Restore the corrupted experience shard from a verified backup.',
+      { reason: 'invalid_zstd' },
+    );
+  }
   const maxBytes = opts.maxDecompressedBytes ?? ZSTD_MAX_DECOMPRESSED_BYTES;
   const maxRatio = opts.maxRatio ?? ZSTD_MAX_COMPRESSION_RATIO;
   const minRatioBytes = opts.minRatioCheckBytes ?? ZSTD_MIN_RATIO_CHECK_BYTES;
   const compressedBytes = Math.max(1, compressed.byteLength);
 
-  return new Promise<Buffer>((resolvePromise, rejectPromise) => {
+  const streamed = await new Promise<Buffer>((resolvePromise, rejectPromise) => {
     const decoder = createZstdDecompress();
     const chunks: Buffer[] = [];
     let total = 0;
@@ -597,6 +736,11 @@ export async function decompressZstdBounded(
 
     decoder.end(Buffer.from(compressed));
   });
+
+  // Streaming guards above already bound output size and compression ratio before buffering;
+  // verify strict frame completeness because Bun 1.4.x createZstdDecompress can emit end on truncated frames.
+  verifyZstdFrameComplete(compressed, streamed.byteLength, label);
+  return streamed;
 }
 
 export interface WrittenShardResult {
@@ -612,25 +756,32 @@ export async function writeExperienceShard(
   opts: { sourceId: string; harness: ExperienceHarness; day: string; sessionIdHash: string; events: readonly ObservableExperienceEventV1[] },
 ): Promise<WrittenShardResult> {
   assertExperienceSourceId(opts.sourceId);
+  assertExperienceHarness(opts.harness);
+  assertExperienceSessionIdHash(opts.sessionIdHash);
   if (!DAY_RE.test(opts.day) || parseStrictIsoTimestamp(opts.day) === null) {
     throw opError('invalid_params', 'Invalid experience shard day: ' + opts.day, 'Pass a valid YYYY-MM-DD UTC date (0001..9999).');
   }
-  const storage = await openExperienceVaultStorageAsync(vaultRoot);
+  for (const ev of opts.events) {
+    if (!isValidObservableExperienceEvent(ev) || ev.source_id !== opts.sourceId || ev.harness !== opts.harness) {
+      throw opError(
+        'invalid_params',
+        'Experience shard contains an invalid event or source_id/harness mismatch.',
+        'Ensure every event conforms to ObservableExperienceEventV1 and matches shard sourceId and harness.',
+      );
+    }
+  }
+  await openExperienceVaultStorageAsync(vaultRoot);
   const { compressed, sha256 } = compressShardEvents(opts.events);
   const sess16 = opts.sessionIdHash.slice(0, 16);
   const sha24 = sha256.slice(0, 24);
   const key = opts.sourceId + '/' + opts.harness + '/' + opts.day + '/seg-' + sess16 + '-' + sha24 + '.ndjson.zst';
-  let deduplicated = false;
-  try {
-    await storage.uploadExclusive(key, compressed);
-  } catch (err) {
-    if (isStorageAlreadyExistsError(err)) {
-      deduplicated = true;
-    } else {
-      throw err;
-    }
-  }
-  return { key, sha256, compressedBytes: compressed.byteLength, eventCount: opts.events.length, deduplicated };
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- sourceId, harness, day, sess16, and sha24 are strictly validated above
+  const shardDir = join(resolve(vaultRoot), opts.sourceId, opts.harness, opts.day);
+  await ensurePrivateExperienceDir(shardDir, vaultRoot);
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- canonical validated filename inside verified private shardDir
+  const shardPath = join(shardDir, 'seg-' + sess16 + '-' + sha24 + '.ndjson.zst');
+  const created = await writePrivateExclusiveDurableFile(shardPath, compressed);
+  return { key, sha256, compressedBytes: compressed.byteLength, eventCount: opts.events.length, deduplicated: !created };
 }
 
 export async function readExperienceShard(
@@ -642,8 +793,13 @@ export async function readExperienceShard(
   if (!parsedKey) {
     throw opError('experience_shard_corrupt', 'Experience shard key is invalid: ' + key, 'Verify the shard key uses the canonical source, harness, UTC date, and seg-prefixed .ndjson.zst path format.', { reason: 'invalid_schema' });
   }
+  const rootStat = assertVaultRootNotSymlink(vaultRoot);
+  if (rootStat === null) {
+    throw new Error('File not found in storage: ' + key);
+  }
   const storage = openExperienceVaultStorage(vaultRoot);
-  const maxCompressed = opts.maxDecompressedBytes ?? ZSTD_MAX_DECOMPRESSED_BYTES;
+  const maxDecomp = opts.maxDecompressedBytes ?? ZSTD_MAX_DECOMPRESSED_BYTES;
+  const maxCompressed = maxDecomp + Math.ceil(maxDecomp / (128 * 1024)) * 3 + 64;
   const compressed = await storage.downloadBounded(key, maxCompressed);
   const raw = await decompressZstdBounded(compressed, key, opts);
   const actualSha24 = createHash('sha256').update(raw).digest('hex').slice(0, 24);
@@ -708,7 +864,8 @@ export async function listExperienceShards(
   opts: { sourceId?: string; harness?: ExperienceHarness } = {},
 ): Promise<ShardInfo[]> {
   if (opts.sourceId) assertExperienceSourceId(opts.sourceId);
-  if (!existsSync(vaultRoot)) return [];
+  if (opts.harness !== undefined) assertExperienceHarness(opts.harness);
+  if (assertVaultRootNotSymlink(vaultRoot) === null) return [];
   const storage = openExperienceVaultStorage(vaultRoot);
   let prefix = '';
   if (opts.sourceId) {
@@ -726,16 +883,27 @@ export async function listExperienceShards(
   return out;
 }
 
+export interface CursorPendingToolCall {
+  is_brain_read?: boolean;
+  is_secret_reveal?: boolean;
+  target_source_id?: string;
+  target_slug?: string;
+  updated_at: string;
+}
+
 export interface CaptureCursorState {
   schema_version: 'experience-cursor/v1';
   source_id: string;
   harness: ExperienceHarness;
   updated_at: string;
   files: Record<string, { offset_bytes: number; last_seq: number; updated_at: string; stat_fingerprint?: string }>;
+  pending_tool_calls?: Record<string, CursorPendingToolCall>;
 }
 
 function cursorFilePath(vaultRoot: string, sourceId: string, harness: ExperienceHarness): string {
   assertExperienceSourceId(sourceId);
+  assertExperienceHarness(harness);
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- sourceId and harness validated above
   return join(vaultRoot, 'cursors', sourceId, harness + '.json');
 }
 
@@ -758,12 +926,38 @@ function normalizeCaptureCursorState(
     if (typeof entry.last_seq !== 'number' || !Number.isInteger(entry.last_seq) || entry.last_seq < 0) continue;
     const updatedAt = typeof entry.updated_at === 'string' ? entry.updated_at : empty.updated_at;
     const fp = typeof entry.stat_fingerprint === 'string' && entry.stat_fingerprint ? entry.stat_fingerprint : undefined;
-    files[k] = {
-      offset_bytes: entry.offset_bytes,
-      last_seq: entry.last_seq,
-      updated_at: updatedAt,
-      ...(fp ? { stat_fingerprint: fp } : {}),
-    };
+    Object.defineProperty(files, k, {
+      value: {
+        offset_bytes: entry.offset_bytes,
+        last_seq: entry.last_seq,
+        updated_at: updatedAt,
+        ...(fp ? { stat_fingerprint: fp } : {}),
+      },
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  let pendingToolCalls: Record<string, CursorPendingToolCall> | undefined;
+  if (rec.pending_tool_calls && typeof rec.pending_tool_calls === 'object' && !Array.isArray(rec.pending_tool_calls)) {
+    const ptc: Record<string, CursorPendingToolCall> = {};
+    let ptcCount = 0;
+    for (const [k, v] of Object.entries(rec.pending_tool_calls as Record<string, unknown>)) {
+      if (ptcCount >= MAX_CURSOR_PENDING_TOOL_CALLS) break;
+      if (!k || FORBIDDEN_RECORD_KEYS.has(k) || !v || typeof v !== 'object' || Array.isArray(v)) continue;
+      const entry = v as Record<string, unknown>;
+      const updatedAt = typeof entry.updated_at === 'string' ? entry.updated_at : empty.updated_at;
+      const clean: CursorPendingToolCall = {
+        updated_at: updatedAt,
+        ...(entry.is_brain_read === true ? { is_brain_read: true } : {}),
+        ...(entry.is_secret_reveal === true ? { is_secret_reveal: true } : {}),
+        ...(typeof entry.target_source_id === 'string' && entry.target_source_id ? { target_source_id: entry.target_source_id.slice(0, 128) } : {}),
+        ...(typeof entry.target_slug === 'string' && entry.target_slug ? { target_slug: entry.target_slug.slice(0, 180) } : {}),
+      };
+      Object.defineProperty(ptc, k, { value: clean, enumerable: true, writable: true, configurable: true });
+      ptcCount++;
+    }
+    if (ptcCount > 0) pendingToolCalls = ptc;
   }
   return {
     schema_version: 'experience-cursor/v1',
@@ -771,11 +965,13 @@ function normalizeCaptureCursorState(
     harness,
     updated_at: typeof rec.updated_at === 'string' ? rec.updated_at : empty.updated_at,
     files,
+    ...(pendingToolCalls ? { pending_tool_calls: pendingToolCalls } : {}),
   };
 }
 
 export function readCaptureCursor(vaultRoot: string, sourceId: string, harness: ExperienceHarness): CaptureCursorState {
   assertExperienceSourceId(sourceId);
+  assertExperienceHarness(harness);
   const empty: CaptureCursorState = {
     schema_version: 'experience-cursor/v1',
     source_id: sourceId,
@@ -783,7 +979,7 @@ export function readCaptureCursor(vaultRoot: string, sourceId: string, harness: 
     updated_at: new Date(0).toISOString(),
     files: {},
   };
-  if (tryLstatExperience(vaultRoot) === null) return empty;
+  if (assertVaultRootNotSymlink(vaultRoot) === null) return empty;
   openExperienceVaultStorage(vaultRoot);
   const cursorsDir = join(vaultRoot, 'cursors');
   const cursorsStat = tryLstatExperience(cursorsDir);
@@ -799,11 +995,16 @@ export function readCaptureCursor(vaultRoot: string, sourceId: string, harness: 
   if (st.isSymbolicLink() || !st.isFile()) {
     throw new StorageNotPrivateError(p, 'refusing symlinked or non-regular experience cursor file');
   }
+  let raw: string;
   try {
-    const raw = readRegularFileNoFollow(p, 4 * 1024 * 1024).toString('utf8');
-    return normalizeCaptureCursorState(JSON.parse(raw), sourceId, harness, empty);
+    raw = readRegularFileNoFollow(p, 4 * 1024 * 1024).toString('utf8');
   } catch (err) {
-    if (err instanceof StorageNotPrivateError) throw err;
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return empty;
+    throw err;
+  }
+  try {
+    return normalizeCaptureCursorState(JSON.parse(raw), sourceId, harness, empty);
+  } catch {
     return empty;
   }
 }
@@ -817,6 +1018,17 @@ export async function advanceCaptureCursor(
   lastSeq: number,
   statFingerprint?: string,
 ): Promise<CaptureCursorState> {
+  assertExperienceSourceId(sourceId);
+  assertExperienceHarness(harness);
+  if (typeof fileKey !== 'string' || !fileKey.trim() || FORBIDDEN_RECORD_KEYS.has(fileKey)) {
+    throw opError('invalid_params', 'Invalid capture cursor fileKey.', 'Pass a non-empty non-reserved file identifier.');
+  }
+  if (typeof offsetBytes !== 'number' || !Number.isInteger(offsetBytes) || offsetBytes < 0) {
+    throw opError('invalid_params', 'Invalid capture cursor offsetBytes.', 'Pass a non-negative integer byte offset.');
+  }
+  if (typeof lastSeq !== 'number' || !Number.isInteger(lastSeq) || lastSeq < 0) {
+    throw opError('invalid_params', 'Invalid capture cursor lastSeq.', 'Pass a non-negative integer sequence number.');
+  }
   await openExperienceVaultStorageAsync(vaultRoot);
   const p = cursorFilePath(vaultRoot, sourceId, harness);
   await ensurePrivateExperienceDir(dirname(p), vaultRoot);
@@ -824,12 +1036,26 @@ export async function advanceCaptureCursor(
     const cur = readCaptureCursor(vaultRoot, sourceId, harness);
     const now = new Date().toISOString();
     cur.updated_at = now;
-    cur.files[fileKey] = {
-      offset_bytes: offsetBytes,
-      last_seq: lastSeq,
-      updated_at: now,
-      ...(statFingerprint ? { stat_fingerprint: statFingerprint } : {}),
-    };
+    Object.defineProperty(cur.files, fileKey, {
+      value: {
+        offset_bytes: offsetBytes,
+        last_seq: lastSeq,
+        updated_at: now,
+        ...(statFingerprint ? { stat_fingerprint: statFingerprint } : {}),
+      },
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    const keys = Object.keys(cur.files);
+    if (keys.length > MAX_CURSOR_FILES) {
+      keys.sort((a, b) => (cur.files[a]!.updated_at < cur.files[b]!.updated_at ? -1 : cur.files[a]!.updated_at > cur.files[b]!.updated_at ? 1 : 0));
+      const excess = keys.length - MAX_CURSOR_FILES;
+      for (let i = 0; i < excess; i++) {
+        const dropKey = keys[i]!;
+        if (dropKey !== fileKey) delete cur.files[dropKey];
+      }
+    }
     await writePrivateDurableFile(p, Buffer.from(JSON.stringify(cur, null, 2) + '\n', 'utf8'));
     return cur;
   }, 10_000);

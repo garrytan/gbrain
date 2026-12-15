@@ -234,6 +234,8 @@ export function neutralizePromptInjectionMarkers(text: string): string {
   return out;
 }
 
+const FORBIDDEN_UNTRUSTED_OBJECT_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+
 export function neutralizeUntrustedValue(value: unknown, depth = 0): unknown {
   if (depth > 32) return '[truncated-depth]';
   if (typeof value === 'string') return neutralizePromptInjectionMarkers(value);
@@ -241,7 +243,15 @@ export function neutralizeUntrustedValue(value: unknown, depth = 0): unknown {
   if (value !== null && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[neutralizePromptInjectionMarkers(k)] = neutralizeUntrustedValue(v, depth + 1);
+      if (FORBIDDEN_UNTRUSTED_OBJECT_KEYS.has(k)) continue;
+      const safeKey = neutralizePromptInjectionMarkers(k);
+      if (FORBIDDEN_UNTRUSTED_OBJECT_KEYS.has(safeKey)) continue;
+      Object.defineProperty(out, safeKey, {
+        value: neutralizeUntrustedValue(v, depth + 1),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     return out;
   }
@@ -361,10 +371,59 @@ export function wrapUntrustedExperienceResult<T extends Record<string, unknown>>
   };
 }
 
-function collectStubsFromJson(node: unknown, defaultSourceId: string, out: ExperienceCitationStub[], depth = 0): void {
-  if (depth > 8 || node === null || node === undefined || out.length >= 64) return;
+const CITATION_JSON_PARSE_CAP_BYTES = 1024 * 1024;
+const SLUG_FALLBACK_RE = /slug(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?([a-z0-9][a-z0-9/_.-]{1,160})/i;
+const SOURCE_ID_FALLBACK_RE = /source_id(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?([a-zA-Z0-9._-]{1,128})/i;
+const CHUNK_ID_FALLBACK_RE = /chunk_id(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?([a-zA-Z0-9._:-]{1,128})/i;
+const OPTIONAL_EVENT_STRING_FIELDS = [
+  'text', 'bounded_stdout', 'bounded_stderr', 'tool_name', 'tool_call_id',
+  'subagent_path', 'sender_relation', 'run_id', 'harness_version',
+  'retry_of_event_id', 'truncation_reason', 'model',
+] as const;
+
+function isValidExperienceSourceIdValue(v: unknown): v is string {
+  return (
+    typeof v === 'string' &&
+    v.length > 0 &&
+    v.length <= 128 &&
+    /^[a-zA-Z0-9._-]+$/.test(v) &&
+    !v.startsWith('.') &&
+    !RESERVED_EXPERIENCE_SOURCE_IDS.has(v)
+  );
+}
+
+function extractFallbackSlugFromText(raw: string, defaultSourceId: string, out: ExperienceCitationStub[]): void {
+  if (out.length >= 64) return;
+  const bounded = raw.length > CITATION_JSON_PARSE_CAP_BYTES ? raw.slice(0, CITATION_JSON_PARSE_CAP_BYTES) : raw;
+  const slugMatch = SLUG_FALLBACK_RE.exec(bounded);
+  if (slugMatch?.[1]) {
+    const srcMatch = SOURCE_ID_FALLBACK_RE.exec(bounded);
+    const chunkMatch = CHUNK_ID_FALLBACK_RE.exec(bounded);
+    const sourceId = srcMatch?.[1] && isValidExperienceSourceIdValue(srcMatch[1]) ? srcMatch[1] : defaultSourceId;
+    out.push({
+      slug: slugMatch[1],
+      source_id: sourceId,
+      content_hash: null,
+      chunk_id: chunkMatch?.[1] ?? null,
+      redacted_reason: 'brain_memory_reference_only',
+    });
+  }
+}
+
+function collectStubsFromJson(
+  node: unknown,
+  defaultSourceId: string,
+  out: ExperienceCitationStub[],
+  depth = 0,
+  budget = { nodes: 0 },
+): void {
+  if (depth > 8 || node === null || node === undefined || out.length >= 64 || budget.nodes >= 512) return;
+  budget.nodes++;
   if (Array.isArray(node)) {
-    for (const item of node) collectStubsFromJson(item, defaultSourceId, out, depth + 1);
+    for (const item of node) {
+      if (out.length >= 64 || budget.nodes >= 512) break;
+      collectStubsFromJson(item, defaultSourceId, out, depth + 1, budget);
+    }
     return;
   }
   if (typeof node !== 'object') return;
@@ -378,7 +437,8 @@ function collectStubsFromJson(node: unknown, defaultSourceId: string, out: Exper
           ? rec.source_markdown_slug.trim()
           : null;
   if (slug) {
-    const sourceId = typeof rec.source_id === 'string' && rec.source_id.trim() ? rec.source_id.trim() : defaultSourceId;
+    const rawSource = typeof rec.source_id === 'string' ? rec.source_id.trim() : '';
+    const sourceId = isValidExperienceSourceIdValue(rawSource) ? rawSource : defaultSourceId;
     const contentHash =
       typeof rec.content_hash === 'string' && rec.content_hash.trim()
         ? rec.content_hash.trim()
@@ -397,8 +457,23 @@ function collectStubsFromJson(node: unknown, defaultSourceId: string, out: Exper
       redacted_reason: 'brain_memory_reference_only',
     });
   }
-  for (const key of ['results', 'pages', 'items', 'hits', 'chunks', 'page', 'facts', 'entries', 'data']) {
-    if (key in rec) collectStubsFromJson(rec[key], defaultSourceId, out, depth + 1);
+  for (const key of ['results', 'pages', 'items', 'hits', 'chunks', 'page', 'facts', 'entries', 'data', 'content', 'result', 'structuredContent']) {
+    if (key in rec) collectStubsFromJson(rec[key], defaultSourceId, out, depth + 1, budget);
+  }
+  if (typeof rec.text === 'string' && rec.text.trim()) {
+    const inner = rec.text.trim();
+    if (
+      (inner.startsWith('{') || inner.startsWith('[')) &&
+      Buffer.byteLength(inner, 'utf8') <= CITATION_JSON_PARSE_CAP_BYTES
+    ) {
+      try {
+        collectStubsFromJson(JSON.parse(inner), defaultSourceId, out, depth + 1, budget);
+      } catch {
+        extractFallbackSlugFromText(inner, defaultSourceId, out);
+      }
+    } else if (rec.type === 'text') {
+      extractFallbackSlugFromText(inner, defaultSourceId, out);
+    }
   }
 }
 
@@ -409,20 +484,14 @@ export function extractCitationStubsFromToolResult(
 ): ExperienceCitationStub[] {
   const stubs: ExperienceCitationStub[] = [];
   if (rawOutput && rawOutput.trim()) {
+    const bounded = Buffer.byteLength(rawOutput, 'utf8') <= CITATION_JSON_PARSE_CAP_BYTES
+      ? rawOutput
+      : Buffer.from(rawOutput, 'utf8').subarray(0, CITATION_JSON_PARSE_CAP_BYTES).toString('utf8');
     try {
-      const parsed: unknown = JSON.parse(rawOutput);
+      const parsed: unknown = JSON.parse(bounded);
       collectStubsFromJson(parsed, defaultSourceId, stubs);
     } catch {
-      const slugMatch = /slug["']?\s*[:=]\s*["']?([a-z0-9][a-z0-9/_.-]{1,160})/i.exec(rawOutput);
-      if (slugMatch?.[1]) {
-        stubs.push({
-          slug: slugMatch[1],
-          source_id: defaultSourceId,
-          content_hash: null,
-          chunk_id: null,
-          redacted_reason: 'brain_memory_reference_only',
-        });
-      }
+      extractFallbackSlugFromText(bounded, defaultSourceId, stubs);
     }
   }
   if (stubs.length === 0) {
@@ -450,7 +519,7 @@ function isValidCitationStub(v: unknown): boolean {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
   const s = v as Record<string, unknown>;
   if (typeof s.slug !== 'string' || !s.slug.trim()) return false;
-  if (typeof s.source_id !== 'string' || !s.source_id.trim()) return false;
+  if (!isValidExperienceSourceIdValue(s.source_id)) return false;
   if (s.content_hash !== null && typeof s.content_hash !== 'string') return false;
   if (s.chunk_id !== null && typeof s.chunk_id !== 'string') return false;
   return typeof s.redacted_reason === 'string' && CITATION_REDACTED_REASONS.has(s.redacted_reason);
@@ -464,14 +533,14 @@ export function isValidObservableExperienceEvent(value: unknown): value is Obser
   }
   if (r.schema_version !== EXPERIENCE_SCHEMA_VERSION) return false;
   if (typeof r.event_id !== 'string' || !r.event_id || r.event_id.length > 256) return false;
-  if (
-    typeof r.source_id !== 'string' ||
-    !/^[a-zA-Z0-9._-]+$/.test(r.source_id) ||
-    r.source_id.startsWith('.') ||
-    RESERVED_EXPERIENCE_SOURCE_IDS.has(r.source_id)
-  ) return false;
+  if (!isValidExperienceSourceIdValue(r.source_id)) return false;
   if (typeof r.harness !== 'string' || !HARNESS_SET.has(r.harness)) return false;
   if (typeof r.session_id_hash !== 'string' || !/^[0-9a-f]{16,64}$/.test(r.session_id_hash)) return false;
+  if (r.parent_session_id_hash !== undefined && (typeof r.parent_session_id_hash !== 'string' || !/^[0-9a-f]{16,64}$/.test(r.parent_session_id_hash))) return false;
+  if (r.captain_id_hash !== undefined && (typeof r.captain_id_hash !== 'string' || !/^[0-9a-f]{16,64}$/.test(r.captain_id_hash))) return false;
+  for (const field of OPTIONAL_EVENT_STRING_FIELDS) {
+    if (r[field] !== undefined && typeof r[field] !== 'string') return false;
+  }
   if (typeof r.seq !== 'number' || !Number.isInteger(r.seq) || r.seq < 0) return false;
   if (typeof r.timestamp !== 'string' || !parseStrictIsoTimestamp(r.timestamp)) return false;
   if (typeof r.rotation_generation !== 'number' || !Number.isInteger(r.rotation_generation) || r.rotation_generation < 0) return false;

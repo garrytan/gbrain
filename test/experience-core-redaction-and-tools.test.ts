@@ -16,8 +16,10 @@ import {
   REDACT_MAX_DEPTH,
   REDACT_MAX_NODES,
   redactObservableBatch,
+  type PendingToolCallInfo,
 } from '../src/core/experience/redact.ts';
-import { deriveExperienceEventId, hashExperienceSessionId } from '../src/core/experience/vault.ts';
+import { extractCitationStubsFromToolResult } from '../src/core/experience/schema.ts';
+import { deriveExperienceEventId, hashExperienceOpaqueToken, hashExperienceSessionId } from '../src/core/experience/vault.ts';
 import { isSensitiveConfigKey, isSensitiveTraceKey } from '../src/core/sensitive-keys.ts';
 
 const TEST_HMAC_KEY = Buffer.from('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 'hex');
@@ -28,6 +30,11 @@ function makeHashSession(harness: 'openclaw' | 'claude-code' | 'codex' | 'capy' 
 
 function makeDeriveId() {
   return (opts: Parameters<typeof deriveExperienceEventId>[1]) => deriveExperienceEventId(TEST_HMAC_KEY, opts);
+}
+
+function makeHashOpaque() {
+  return (domain: 'anchor' | 'stream', sessionIdHash: string, raw: string) =>
+    hashExperienceOpaqueToken(TEST_HMAC_KEY, domain, sessionIdHash, raw);
 }
 
 describe('PR 1a Pass-3 red-first blockers: redaction & brain-read-tools', () => {
@@ -41,6 +48,7 @@ describe('PR 1a Pass-3 red-first blockers: redaction & brain-read-tools', () => 
       sourceId: 'acme-example',
       hashSession: makeHashSession('openclaw'),
       deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
       echoValues,
       records: [
         {
@@ -86,6 +94,7 @@ describe('PR 1a Pass-3 red-first blockers: redaction & brain-read-tools', () => 
       sourceId: 'acme-example',
       hashSession: makeHashSession('claude-code'),
       deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
       records: [
         {
           kind: 'tool_call',
@@ -132,6 +141,7 @@ describe('PR 1a Pass-3 red-first blockers: redaction & brain-read-tools', () => 
       sourceId: 'acme-example',
       hashSession: makeHashSession('claude-code'),
       deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
       records: [
         {
           kind: 'tool_call',
@@ -182,6 +192,7 @@ describe('PR 1a Pass-3 red-first blockers: redaction & brain-read-tools', () => 
       sourceId: 'acme-example',
       hashSession: makeHashSession('openclaw'),
       deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
       echoValues,
       records: [
         {
@@ -213,6 +224,7 @@ describe('PR 1a Pass-3 red-first blockers: redaction & brain-read-tools', () => 
       sourceId: 'acme-example',
       hashSession: makeHashSession('openclaw'),
       deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
       records: [{
         kind: 'tool_result',
         timestamp: '2026-12-12T10:00:02.000Z',
@@ -240,6 +252,7 @@ describe('PR 1a Pass-3 red-first blockers: redaction & brain-read-tools', () => 
       sourceId: 'default',
       hashSession: makeHashSession('codex'),
       deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
       records: [
         {
           kind: 'tool_call',
@@ -304,6 +317,7 @@ describe('PR 1a historical reproducers (#11837 & Pass 2) and core redaction inva
       sourceId: 'acme-example',
       hashSession: makeHashSession('openclaw'),
       deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
       records: [{
         kind: 'tool_result',
         timestamp: '2026-12-12T10:00:00.000Z',
@@ -333,6 +347,7 @@ describe('PR 1a historical reproducers (#11837 & Pass 2) and core redaction inva
       sourceId: 'acme-example',
       hashSession: makeHashSession('capy'),
       deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
       records: [
         {
           kind: 'tool_call',
@@ -414,6 +429,7 @@ describe('PR 1a historical reproducers (#11837 & Pass 2) and core redaction inva
       sourceId: 'acme-example',
       hashSession: makeHashSession('openclaw'),
       deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
       records: [
         {
           kind: 'tool_result',
@@ -445,6 +461,7 @@ describe('PR 1a historical reproducers (#11837 & Pass 2) and core redaction inva
       sourceId: 'default',
       hashSession: makeHashSession('capy'),
       deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
       records: [
         {
           kind: 'gap_marker',
@@ -494,6 +511,7 @@ describe('PR 1a historical reproducers (#11837 & Pass 2) and core redaction inva
       harness: 'openclaw',
       hashSession: makeHashSession('openclaw'),
       deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
       records: [
         {
           raw_session_id: 'p2-call-src',
@@ -545,6 +563,7 @@ describe('PR 1a historical reproducers (#11837 & Pass 2) and core redaction inva
       harness: 'capy',
       hashSession: makeHashSession('capy'),
       deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
       records: [
         { raw_session_id: 'A', kind: 'tool_call', tool_call_id: 'call_1', tool_name: 'reveal_secret', raw_input: { name: 'prod_key' }, timestamp: '2026-12-12T11:00:00Z' },
         { raw_session_id: 'B', kind: 'tool_call', tool_call_id: 'call_1', tool_name: 'echo', raw_input: { text: 'benign' }, timestamp: '2026-12-12T11:00:01Z' },
@@ -565,6 +584,7 @@ describe('PR 1a historical reproducers (#11837 & Pass 2) and core redaction inva
       sourceId: 'acme-example',
       hashSession: makeHashSession('capy'),
       deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
       records: [{
         kind: 'artifact_ref',
         timestamp: '2026-12-12T15:10:00.000Z',
@@ -610,6 +630,7 @@ describe('PR 1a historical reproducers (#11837 & Pass 2) and core redaction inva
       sourceId: 'acme-example',
       hashSession: makeHashSession('openclaw'),
       deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
       records: [{
         kind: 'tool_result',
         timestamp: '2026-12-12T10:00:00.000Z',
@@ -631,6 +652,7 @@ describe('PR 1a historical reproducers (#11837 & Pass 2) and core redaction inva
       sourceId: 'acme-example',
       hashSession: makeHashSession('openclaw'),
       deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
       records: [
         {
           kind: 'tool_call',
@@ -659,6 +681,7 @@ describe('PR 1a historical reproducers (#11837 & Pass 2) and core redaction inva
       sourceId: 'acme-example',
       hashSession: makeHashSession('openclaw'),
       deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
       records: [{
         kind: 'tool_call',
         timestamp: '2026-12-12T10:00:02.000Z',
@@ -676,6 +699,7 @@ describe('PR 1a historical reproducers (#11837 & Pass 2) and core redaction inva
       sourceId: 'acme-example',
       hashSession: makeHashSession('openclaw'),
       deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
       records: [{
         kind: 'tool_result',
         timestamp: '2026-12-12T10:00:03.000Z',
@@ -694,6 +718,7 @@ describe('PR 1a historical reproducers (#11837 & Pass 2) and core redaction inva
       sourceId: 'acme-example',
       hashSession: makeHashSession('openclaw'),
       deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
       records: [
         { kind: 'user_message', timestamp: '2026-12-12T10:00:00.000Z', raw_session_id: 's-u', text: 'Use ' + promptSecret },
         { kind: 'assistant_message', timestamp: '2026-12-12T10:00:01.000Z', raw_session_id: 's-u', text: 'Echo ' + promptSecret },
@@ -708,6 +733,7 @@ describe('PR 1a historical reproducers (#11837 & Pass 2) and core redaction inva
       sourceId: 'acme-example',
       hashSession: makeHashSession('openclaw'),
       deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
       capturePromptSummary: true,
       records: [{ kind: 'user_message', timestamp: '2026-12-12T10:00:00.000Z', raw_session_id: 's-u2', text: 'p'.repeat(PROMPT_SUMMARY_MAX_BYTES + 200) }],
     });
@@ -721,5 +747,293 @@ describe('PR 1a historical reproducers (#11837 & Pass 2) and core redaction inva
     const h = hashExperienceSessionId(TEST_HMAC_KEY, 'claude-code', 'raw-session-1');
     const expected = createHmac('sha256', TEST_HMAC_KEY).update('session:claude-code:raw-session-1').digest('hex').slice(0, 24);
     expect(h).toBe(expected);
+  });
+});
+
+describe('PR 1a /gstack-ship Pass 1 review regression suite: redaction & brain-read-tools', () => {
+  test('extractStringLiteralsFromCode stays linear under unclosed backslash strings and scans comments/code', () => {
+    const t0 = performance.now();
+    expect(isGbrainReadTool('execute', { code: '"' + '\\'.repeat(500) + 'a' })).toBe(false);
+    expect(performance.now() - t0).toBeLessThan(100);
+    expect(isGbrainReadTool('execute', { code: '// don\'t forget\nawait tools.capy.bash({ command: "gbrain get people/alice-example" })' })).toBe(true);
+    expect(isGbrainReadTool('execute', { code: '/* don\'t */ const r = await tools["gbrain-io"].get_page({ slug: "a" });' })).toBe(true);
+    expect(isGbrainSecretRevealTool('execute', { code: 'run("gbrain secrets reveal ss_0123456789ab")' })).toBe(true);
+  });
+
+  test('env -S, --split-string, claims check, POSIX line continuations, and double-quoted apostrophes are detected', () => {
+    expect(isGbrainReadTool('bash', { command: 'env -S "gbrain get people/alice-example"' })).toBe(true);
+    expect(isGbrainSecretRevealTool('bash', { command: 'env -S "gbrain secrets reveal ss_0123456789ab"' })).toBe(true);
+    expect(isGbrainReadTool('bash', { command: 'env --split-string="gbrain get people/alice-example"' })).toBe(true);
+    expect(isGbrainReadTool('bash', { command: 'env -iS "gbrain get --source fund-a people/alice-example"' })).toBe(true);
+    expect(extractGbrainCliReadSource('env -S "gbrain get --source fund-a people/alice-example"')).toBe('fund-a');
+    expect(extractGbrainCliReadSlug('env -S "gbrain get --source fund-a people/alice-example"')).toBe('people/alice-example');
+    expect(isGbrainReadTool('bash', { command: 'gbrain claims check "ARR is 10M"' })).toBe(true);
+    expect(isGbrainReadTool('bash', { command: 'gbrain \\\n  get people/alice-example' })).toBe(true);
+    expect(isGbrainSecretRevealTool('bash', { command: 'gbrain \\\n  secrets reveal ss_0123456789ab' })).toBe(true);
+    expect(isGbrainReadTool('bash', { command: 'echo "it\'s $(gbrain get people/alice-example)"' })).toBe(true);
+    expect(isGbrainSecretRevealTool('bash', { command: 'echo "user\'s key: $(gbrain secrets reveal ss_0123456789ab)"' })).toBe(true);
+    expect(isGbrainReadTool('bash', { command: 'echo "don\'t log `gbrain get people/alice-example`"' })).toBe(true);
+  });
+
+  test('linked tool_call classification cannot be masked by generic tool_result tool_name and works cross-batch & out-of-order', () => {
+    const res = redactObservableBatch({
+      harness: 'capy',
+      sourceId: 'acme-example',
+      hashSession: makeHashSession('capy'),
+      deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
+      records: [
+        { kind: 'tool_call', timestamp: '2026-12-12T10:00:00Z', raw_session_id: 's1', tool_call_id: 'c1', tool_name: 'mcp__gbrain__fetch', raw_input: { slug: 'people/alice-example' } },
+        { kind: 'tool_result', timestamp: '2026-12-12T10:00:01Z', raw_session_id: 's1', tool_call_id: 'c1', tool_name: 'fetch', raw_stdout: 'PRIVATE_BRAIN_BODY_1' },
+        { kind: 'tool_call', timestamp: '2026-12-12T10:00:02Z', raw_session_id: 's1', tool_call_id: 'c2', tool_name: 'mcp__gbrain__reveal_secret', raw_input: { id: 'ss_1' } },
+        { kind: 'tool_result', timestamp: '2026-12-12T10:00:03Z', raw_session_id: 's1', tool_call_id: 'c2', tool_name: 'mcp', raw_stdout: 'REVEALED_SECRET_999' },
+        // Direct raw_input on tool_result without preceding tool_call
+        { kind: 'tool_result', timestamp: '2026-12-12T10:00:04Z', raw_session_id: 's1', tool_name: 'bash', raw_input: { command: 'gbrain get --source fund-a people/alice-example' }, raw_stdout: 'PRIVATE_DIRECT_BODY' },
+      ],
+    });
+    expect(JSON.stringify(res.events[1])).not.toContain('PRIVATE_BRAIN_BODY_1');
+    expect(JSON.stringify(res.events[3])).not.toContain('REVEALED_SECRET_999');
+    expect(JSON.stringify(res.events[4])).not.toContain('PRIVATE_DIRECT_BODY');
+    expect(res.events[4]!.citation_stub).toMatchObject({ slug: 'people/alice-example', source_id: 'fund-a' });
+
+    // Cross-batch streaming correlation via caller-owned pendingToolCalls
+    const pendingToolCalls = new Map<string, PendingToolCallInfo>();
+    const b1 = redactObservableBatch({
+      harness: 'claude-code',
+      sourceId: 'acme-example',
+      hashSession: makeHashSession('claude-code'),
+      deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
+      pendingToolCalls,
+      startSeq: 0,
+      records: [
+        { kind: 'tool_call', timestamp: '2026-12-12T10:00:00Z', raw_session_id: 's-stream', tool_call_id: 'call_1', tool_name: 'bash', raw_input: { command: 'gbrain get --source fund-a people/alice-example' } },
+        { kind: 'tool_call', timestamp: '2026-12-12T10:00:01Z', raw_session_id: 's-stream', tool_call_id: 'call_2', tool_name: 'bash', raw_input: { command: 'gbrain secrets reveal ss_0123456789ab' } },
+      ],
+    });
+    const b2 = redactObservableBatch({
+      harness: 'claude-code',
+      sourceId: 'acme-example',
+      hashSession: makeHashSession('claude-code'),
+      deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
+      pendingToolCalls,
+      startSeq: b1.events.length,
+      records: [
+        { kind: 'tool_result', timestamp: '2026-12-12T10:00:02Z', raw_session_id: 's-stream', tool_call_id: 'call_1', tool_name: 'bash', raw_stdout: 'PRIVATE_ALICE_DOSSIER_BODY' },
+        { kind: 'tool_result', timestamp: '2026-12-12T10:00:03Z', raw_session_id: 's-stream', tool_call_id: 'call_2', tool_name: 'bash', raw_stdout: 'PLAIN_SECRET_VALUE_999' },
+      ],
+    });
+    expect(JSON.stringify(b2.events[0])).not.toContain('PRIVATE_ALICE_DOSSIER_BODY');
+    expect(b2.events[0]!.citation_stub).toMatchObject({ slug: 'people/alice-example', source_id: 'fund-a' });
+    expect(JSON.stringify(b2.events[1])).not.toContain('PLAIN_SECRET_VALUE_999');
+
+    // Out-of-order [tool_result, tool_call] inside one batch
+    const ooo = redactObservableBatch({
+      harness: 'claude-code',
+      sourceId: 'acme-example',
+      hashSession: makeHashSession('claude-code'),
+      deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
+      records: [
+        { kind: 'tool_result', timestamp: '2026-12-12T10:00:01Z', raw_session_id: 's-ooo', tool_call_id: 'call_ooo', tool_name: 'bash', raw_stdout: 'PRIVATE_OOO_BODY' },
+        { kind: 'tool_call', timestamp: '2026-12-12T10:00:00Z', raw_session_id: 's-ooo', tool_call_id: 'call_ooo', tool_name: 'bash', raw_input: { command: 'gbrain get people/alice-example' } },
+      ],
+    });
+    expect(JSON.stringify(ooo.events[0])).not.toContain('PRIVATE_OOO_BODY');
+    expect(ooo.events[0]!.citation_stub!.slug).toBe('people/alice-example');
+  });
+
+  test('reveal_secret and brain-read MCP CallToolResult envelopes and rec.text seed echoes and preserve citation stubs', () => {
+    const s1 = ['PLAIN', 'REVEALED', 'OBJ', 'SECRET', '9911'].join('_');
+    const s2 = ['PLAIN', 'REVEALED', 'ARR', 'SECRET', '9922'].join('_');
+    const s3 = ['PLAIN', 'REVEALED', 'DATA', 'SECRET', '9933'].join('_');
+    const s4 = ['PLAIN', 'REVEALED', 'TEXT', 'SECRET', '9944'].join('_');
+    const res = redactObservableBatch({
+      harness: 'claude-code',
+      sourceId: 'acme-example',
+      hashSession: makeHashSession('claude-code'),
+      deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
+      records: [
+        { kind: 'tool_result', timestamp: '2026-12-12T10:00:00Z', raw_session_id: 's-mcp', tool_name: 'mcp__gbrain__reveal_secret', raw_stdout: JSON.stringify({ content: [{ type: 'text', text: JSON.stringify({ id: 'ss_1', value: s1 }) }] }) },
+        { kind: 'tool_result', timestamp: '2026-12-12T10:00:01Z', raw_session_id: 's-mcp', tool_name: 'mcp__gbrain__reveal_secret', raw_stdout: JSON.stringify([{ type: 'text', text: JSON.stringify({ id: 'ss_2', secret: s2 }) }]) },
+        { kind: 'tool_result', timestamp: '2026-12-12T10:00:02Z', raw_session_id: 's-mcp', tool_name: 'mcp__gbrain__reveal_secret', raw_stdout: JSON.stringify({ ok: true, data: { value: s3 } }) },
+        { kind: 'tool_result', timestamp: '2026-12-12T10:00:03Z', raw_session_id: 's-mcp', tool_name: 'mcp__gbrain__reveal_secret', text: JSON.stringify({ value: s4 }) },
+        { kind: 'assistant_message', timestamp: '2026-12-12T10:00:04Z', raw_session_id: 's-mcp', text: [s1, s2, s3, s4].join(' ') },
+      ],
+    });
+    const echoText = res.events[4]!.text!;
+    for (const s of [s1, s2, s3, s4]) expect(echoText).not.toContain(s);
+
+    // MCP CallToolResult brain-read citation extraction + rec.text echo seeding
+    const mcpBrainEnv = JSON.stringify({
+      content: [{ type: 'text', text: JSON.stringify({ results: [{ slug: 'people/alice-example', source_id: 'fund-a', chunk_id: 'chk_1' }] }) }],
+    });
+    expect(extractCitationStubsFromToolResult(mcpBrainEnv, 'acme-example')[0]).toMatchObject({
+      slug: 'people/alice-example',
+      source_id: 'fund-a',
+      chunk_id: 'chk_1',
+    });
+    const pageTok = ['tok', 'supersecret', '999999999999'].join('_');
+    const brainTextRes = redactObservableBatch({
+      harness: 'claude-code',
+      sourceId: 'acme-example',
+      hashSession: makeHashSession('claude-code'),
+      deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
+      records: [
+        { kind: 'tool_result', timestamp: '2026-12-12T10:00:00Z', raw_session_id: 's-br', tool_name: 'mcp__gbrain__query', text: mcpBrainEnv + ' Bearer ' + pageTok },
+        { kind: 'assistant_message', timestamp: '2026-12-12T10:00:01Z', raw_session_id: 's-br', text: 'Echo: ' + pageTok },
+      ],
+    });
+    expect(brainTextRes.events[0]!.citation_stub).toMatchObject({ slug: 'people/alice-example', source_id: 'fund-a', chunk_id: 'chk_1' });
+    expect(brainTextRes.events[1]!.text).not.toContain(pageTok);
+  });
+
+  test('sliceUtf8Bytes preserves complete 2/3/4-byte UTF-8 chars on boundary and trims partial sequences cleanly', () => {
+    for (const [label, ch, byteLen] of [['2-byte', 'é', 2], ['3-byte', '€', 3], ['4-byte', '🔥', 4]] as const) {
+      const exactText = 'a'.repeat(PROMPT_SUMMARY_MAX_BYTES - byteLen) + ch + 'extra';
+      const exactRes = redactObservableBatch({
+        harness: 'openclaw',
+        sourceId: 'acme-example',
+        capturePromptSummary: true,
+        hashSession: makeHashSession('openclaw'),
+        deriveEventId: makeDeriveId(),
+        hashOpaqueToken: makeHashOpaque(),
+        records: [{ kind: 'user_message', timestamp: '2026-12-12T10:00:00Z', raw_session_id: 's-' + label, text: exactText }],
+      });
+      expect(exactRes.events[0]!.text!.endsWith(ch)).toBe(true);
+      expect(exactRes.events[0]!.text).not.toContain('\uFFFD');
+
+      const splitText = 'a'.repeat(PROMPT_SUMMARY_MAX_BYTES - 1) + ch + 'extra';
+      const splitRes = redactObservableBatch({
+        harness: 'openclaw',
+        sourceId: 'acme-example',
+        capturePromptSummary: true,
+        hashSession: makeHashSession('openclaw'),
+        deriveEventId: makeDeriveId(),
+        hashOpaqueToken: makeHashOpaque(),
+        records: [{ kind: 'user_message', timestamp: '2026-12-12T10:00:01Z', raw_session_id: 's-' + label + '-split', text: splitText }],
+      });
+      expect(splitRes.events[0]!.text).not.toContain('\uFFFD');
+      expect(Buffer.byteLength(splitRes.events[0]!.text!, 'utf8')).toBeLessThanOrEqual(PROMPT_SUMMARY_MAX_BYTES);
+    }
+  });
+
+  test('REDACTED markers, citation_stub.slug, presigned URL delimiters, JSON-escaped URLs, JSON arrays, internal prompts, and Pass-2 perf hold', () => {
+    // sensitive_key placeholders/generic keys cannot corrupt <REDACTED:...> markers or citation_stub.slug
+    const markerRes = redactObservableBatch({
+      harness: 'claude-code',
+      sourceId: 'acme-example',
+      hashSession: makeHashSession('claude-code'),
+      deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
+      records: [
+        { kind: 'tool_call', timestamp: '2026-12-12T10:00:00Z', raw_session_id: 's-mk', tool_call_id: 'c1', tool_name: 'read_config', raw_input: { auth_type: 'password', api_key: 'REDACTED', key: 'people/alice-example' } },
+        { kind: 'tool_result', timestamp: '2026-12-12T10:00:01Z', raw_session_id: 's-mk', tool_call_id: 'c2', tool_name: 'bash', raw_stdout: 'https://bob:MySecretPass99@db.test?X-Amz-Signature=sig1234 and https:\\/\\/carol:ab@db.test' },
+        { kind: 'tool_call', timestamp: '2026-12-12T10:00:02Z', raw_session_id: 's-mk', tool_call_id: 'c3', tool_name: 'mcp__gbrain__get_page', raw_input: { slug: 'people/alice-example' } },
+        { kind: 'tool_result', timestamp: '2026-12-12T10:00:03Z', raw_session_id: 's-mk', tool_call_id: 'c3', tool_name: 'mcp__gbrain__get_page', raw_stdout: JSON.stringify({ slug: 'people/alice-example', body: 'private' }) },
+      ],
+    });
+    expect(markerRes.events[1]!.bounded_stdout).not.toContain('MySecretPass99');
+    expect(markerRes.events[1]!.bounded_stdout).not.toContain('sig1234');
+    expect(markerRes.events[1]!.bounded_stdout).not.toContain(':ab@');
+    expect(markerRes.events[1]!.bounded_stdout).not.toContain('<<REDACTED:');
+    expect(markerRes.events[1]!.bounded_stdout).toContain('<REDACTED:url_credentials>');
+    expect(markerRes.events[1]!.bounded_stdout).toContain('<REDACTED:presigned_url>');
+    expect(markerRes.events[3]!.citation_stub!.slug).toBe('people/alice-example');
+
+    // JSON-escaped URL does not double-count or seed <REDACTED:...> into echoValues
+    const escEcho = new Map<string, string>();
+    const escRes = redactObservableBatch({
+      harness: 'openclaw',
+      sourceId: 'acme-example',
+      hashSession: makeHashSession('openclaw'),
+      deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
+      echoValues: escEcho,
+      records: [{ kind: 'tool_result', timestamp: '2026-12-12T10:00:00Z', raw_session_id: 's-esc', tool_name: 'bash', raw_stdout: '{"url":"https:\\/\\/alice:MyPass99@db.test?token=TokSecret123"}' }],
+    });
+    expect(escRes.events[0]!.redaction.count).toBe(2);
+    expect([...escEcho.keys()].some((k) => k.startsWith('<REDACTED:'))).toBe(false);
+
+    // Presigned URL inside Markdown link excludes ')' and scrubs subsequent bare echo; JSON array raw_input redacts sensitive keys
+    const mdTok = 'SecretTok123456789';
+    const mdRes = redactObservableBatch({
+      harness: 'openclaw',
+      sourceId: 'acme-example',
+      hashSession: makeHashSession('openclaw'),
+      deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
+      records: [
+        { kind: 'tool_result', timestamp: '2026-12-12T10:00:00Z', raw_session_id: 's-md', tool_name: 'bash', raw_stdout: 'See [docs](https://example.com/?token=' + mdTok + ') then later ' + mdTok },
+        { kind: 'tool_call', timestamp: '2026-12-12T10:00:01Z', raw_session_id: 's-md', tool_name: 'custom', raw_input: JSON.stringify([{ api_key: 'short123', reasoning_content: 'hidden_thought_drop' }]) },
+      ],
+    });
+    expect(mdRes.events[0]!.bounded_stdout).not.toContain(mdTok);
+    expect(mdRes.events[0]!.bounded_stdout).toMatch(/^See \[docs\]\(https:\/\/example\.com\/\?token=<REDACTED:[a-z_]+>\) then later <REDACTED:[a-z_]+>$/);
+    expect(JSON.stringify(mdRes.events[1]!.sanitized_input)).not.toContain('short123');
+    expect(JSON.stringify(mdRes.events[1]!.sanitized_input)).not.toContain('hidden_thought_drop');
+
+    // Invariant #1: Hermes internal reasoning record dropped unconditionally
+    const droppedRes = redactObservableBatch({
+      harness: 'hermes',
+      sourceId: 'acme-example',
+      hashSession: makeHashSession('openclaw'),
+      deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
+      records: [
+        { kind: 'assistant_message', timestamp: '2026-12-12T10:00:00Z', raw_session_id: 's-drop', text: '[System: Your previous response contained only internal reasoning]' },
+        { kind: 'assistant_message', timestamp: '2026-12-12T10:00:01Z', raw_session_id: 's-drop', text: 'Visible reply' },
+      ],
+    });
+    expect(droppedRes.events).toHaveLength(1);
+    expect(droppedRes.events[0]!.text).toBe('Visible reply');
+
+    // Pass-1 event_input_size_exceeded and Pass-2 event_size_exceeded quarantine paths
+    const bigInput: Record<string, string> = {};
+    for (let i = 0; i < 6; i++) bigInput['k' + i] = 'x'.repeat(900 * 1024);
+    const inputCapRes = redactObservableBatch({
+      harness: 'openclaw',
+      sourceId: 'acme-example',
+      hashSession: makeHashSession('openclaw'),
+      deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
+      records: [{ kind: 'tool_call', timestamp: '2026-12-12T10:00:00Z', raw_session_id: 's-in-cap', tool_name: 'bash', raw_input: bigInput }],
+    });
+    expect(inputCapRes.quarantined).toHaveLength(1);
+    expect(inputCapRes.quarantined[0]!.rule_id).toBe('event_input_size_exceeded');
+
+    const bigSerialized: Record<string, string> = {};
+    for (let i = 0; i < 6; i++) bigSerialized['f' + i] = 'y'.repeat(220 * 1024);
+    const serCapRes = redactObservableBatch({
+      harness: 'openclaw',
+      sourceId: 'acme-example',
+      hashSession: makeHashSession('openclaw'),
+      deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
+      records: [{ kind: 'tool_call', timestamp: '2026-12-12T10:00:00Z', raw_session_id: 's-ser-cap', tool_name: 'bash', raw_input: bigSerialized }],
+    });
+    expect(serCapRes.quarantined).toHaveLength(1);
+    expect(serCapRes.quarantined[0]!.rule_id).toBe('event_size_exceeded');
+
+    // Pass 2 presorted echo perf: 5,000 k/v pairs with 1,024 echo entries stays fast
+    const perfEcho = new Map<string, string>();
+    for (let i = 0; i < 1024; i++) perfEcho.set('secret_perf_token_' + String(i).padStart(4, '0'), 'bearer');
+    const perfPayload: Record<string, string> = {};
+    for (let i = 0; i < 5000; i++) perfPayload['p' + i] = 'v' + i;
+    const t0 = performance.now();
+    const perfRes = redactObservableBatch({
+      harness: 'openclaw',
+      sourceId: 'acme-example',
+      hashSession: makeHashSession('openclaw'),
+      deriveEventId: makeDeriveId(),
+      hashOpaqueToken: makeHashOpaque(),
+      echoValues: perfEcho,
+      records: [{ kind: 'tool_call', timestamp: '2026-12-12T10:00:00Z', raw_session_id: 's-perf', tool_name: 'bash', raw_input: perfPayload }],
+    });
+    expect(perfRes.events).toHaveLength(1);
+    expect(performance.now() - t0).toBeLessThan(1500);
   });
 });
