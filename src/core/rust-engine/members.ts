@@ -71,6 +71,7 @@ export const RUST_ENGINE_MEMBERS = {
   transactionDirect: 'transactions',
   lockPageKeys: 'transactions',
   // pages
+  hasLiveFileBackedPage: 'pages',
   aliasCanonicalRefs: 'pages',
   slugsEndingIn: 'pages',
   generatedPagesIn: 'pages',
@@ -270,6 +271,8 @@ export const RUST_ENGINE_MEMBERS = {
   readWithdrawalDiscovery: 'facts',
   listSegmentedPages: 'facts',
   invalidateWithdrawnPages: 'facts',
+  listSimilarActiveFacts: 'facts',
+  appendFactForgetReason: 'facts',
   insertFact: 'facts',
   insertFacts: 'facts',
   deleteFactsForPage: 'facts',

@@ -675,6 +675,9 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     readSourceMaxPageId(sourceId: string) { return this.preparationRead(exec => fileClaimsImpl.readSourceMaxPageId(unscopedExecutor(exec, 'file claims: the page-id ceiling read ran unscoped through executeRaw'), sourceId)); }
     listFileClaimCandidates(read: fileClaimsImpl.FileClaimCandidatesRead) { return this.preparationRead(exec => fileClaimsImpl.listFileClaimCandidates(unscopedExecutor(exec, 'file claims: the candidate census ran unscoped through executeRaw'), read)); }
     readSourceLocalPath(sourceId: string) { return memoryMutationReads.readSourceLocalPath(this, sourceId); }
+    async hasLiveFileBackedPage(sourceId: string, slugs: readonly string[]) { return memoryMutationReads.hasLiveFileBackedPage(this, sourceId, slugs); }
+    listSimilarActiveFacts(opts: { sourceId: string; factId: number; remote: boolean; excludePrivate: boolean; minCosine: number; limit: number }) { return factsPurgeImpl.listSimilarActiveFacts(this.executeRaw.bind(this), opts); }
+    appendFactForgetReason(id: number, sourceId: string, note: string) { return trustWithdrawalsImpl.appendFactForgetReason(this.autocommitSql, id, sourceId, note); }
     readPageFileOrigin(sourceId: string, slug: string, opts?: { includeDeleted?: boolean }) { return factsCycleImpl.readPageFileOrigin(this.executeRaw.bind(this), sourceId, slug, opts); }
     listMentionSourceIds() { return mentionPassImpl.listMentionSourceIds(this); }
     readPageStampTimes(slugs: string[], sourceIds: string[]) { return mentionReadsImpl.readPageStampTimes(this, slugs, sourceIds); }

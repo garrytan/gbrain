@@ -7,6 +7,9 @@ type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infe
 export const readSourceWriteRow: Member<'readSourceWriteRow'> = (brain, sourceId) =>
   storeCall({ member: 'readSourceWriteRow' }, () => brain.readSourceWriteRow(sourceId));
 
+export const hasLiveFileBackedPage: Member<'hasLiveFileBackedPage'> = (brain, sourceId, slugs) =>
+  storeCall({ member: 'hasLiveFileBackedPage' }, () => brain.hasLiveFileBackedPage(sourceId, [...slugs]));
+
 /** The remote provenance floor is rendered per caller (remoteProvenanceFloorSql); this slice does not model it, so a read under it refuses. */
 const REMOTE_FLOOR = 'a remote provenance floor (follow-up remote-floor)';
 

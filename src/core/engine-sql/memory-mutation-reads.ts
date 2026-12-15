@@ -50,6 +50,13 @@ export async function readSourceLocalPath(exec: Raw, sourceId: string): Promise<
   return row?.local_path ?? null;
 }
 
+/** Whether a live page of `sourceId` among `slugs` has a source file. */
+export async function hasLiveFileBackedPage(exec: Raw, sourceId: string, slugs: readonly string[]): Promise<boolean> {
+  const found = await rows(exec,
+    sqlFragment`SELECT 1 FROM pages WHERE source_id=${sourceId} AND slug=ANY(${[...slugs]}::text[]) AND deleted_at IS NULL AND source_path IS NOT NULL LIMIT 1`);
+  return found.length > 0;
+}
+
 /**
  * The stored trust tier of fact `factId` of `sourceId` when it is a world fact, with `remoteFloor` only when it passes
  * the remote provenance floor (remoteProvenanceFloorSql, rendered for the caller in context); null otherwise.

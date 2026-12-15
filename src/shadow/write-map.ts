@@ -388,6 +388,8 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'recountMentionIndexStatus', 'insertAccessReadLogRows', 'pruneAccessReadLogRows',
   // C1 journal k3: a fact withdrawal's chunk delete (trunk lists it here too).
   'deleteChunksForPages',
+  // C1 journal k4: the forget reason note on the expired fact (trunk lists it here too).
+  'appendFactForgetReason',
   // C1 session state (engine-sql/session-state.ts): session_context_state writes, unmapped on this branch (rust-engine/main maps
   // ageOutSessionState and capSessionStatePerClient to session_context_state).
   'upsertSessionState', 'writeCheckpointManifest', 'ageOutSessionState', 'capSessionStatePerClient',

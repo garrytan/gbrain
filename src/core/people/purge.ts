@@ -10,6 +10,7 @@
  * Withdrawal drops the labels of the facts it expires (dropWithdrawnLabels): the evidence they were computed from changed.
  */
 import type { BrainEngine } from '../engine.ts';
+import { isRustEngineKind } from '../sql-engine-kind.ts';
 
 export interface PeopleSweep { people_promotion_receipts: number; people_candidate_labels: number }
 
@@ -34,8 +35,8 @@ export async function sweepPeopleStores(tx: Pick<BrainEngine, 'executeRaw'>, sou
 }
 
 /** In a withdrawal's transaction: the labels computed from the facts it expired. */
-export async function dropWithdrawnLabels(tx: Pick<BrainEngine, 'executeRaw'>, sourceId: string, factIds: readonly number[]): Promise<number> {
-  if (!factIds.length) return 0;
+export async function dropWithdrawnLabels(tx: Pick<BrainEngine, 'executeRaw'> & { kind?: BrainEngine['kind'] }, sourceId: string, factIds: readonly number[]): Promise<number> {
+  if (!factIds.length || isRustEngineKind(tx.kind)) return 0;
   const [present] = await tx.executeRaw<{ labels: boolean }>(`SELECT to_regclass('people_candidate_labels') IS NOT NULL AS labels`);
   if (!present?.labels) return 0;
   return (await tx.executeRaw('DELETE FROM people_candidate_labels WHERE source_id = $1 AND fact_ids && $2::bigint[] RETURNING 1', [sourceId, [...factIds]])).length;

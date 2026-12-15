@@ -1261,6 +1261,8 @@ export const DOMAIN_OF: Record<string, string> = {
   'insertBeliefEvents': OOS.beliefLedger,
   'hasFactWithdrawalForSubject': OOS.trustWithdrawals,
   'insertFactWithdrawal': OOS.trustWithdrawals,
+  // c1 journal k4: the forget members (trunk classes them the same way).
+  'appendFactForgetReason': OOS.trustWithdrawals, 'hasLiveFileBackedPage': OOS.part5_memory_mutation_reads, 'listSimilarActiveFacts': OOS.factsPurge,
   'insertHoldingPagePurges': OOS.factPurgeSites,
   'insertPurgeEffects': OOS.factPurgeSites,
   'isDeferredReplacementHeld': OOS.projectionRebuild,

@@ -543,8 +543,7 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
   // GST-2492: a fact held on a holding page for an entity with no page is struck there too (its row names the entity).
   const heldOn = isHoldingSlug(fact.source_markdown_slug) && fact.entity_slug !== null ? fact.source_markdown_slug : null;
   const struck = plan ? plan.slugs.filter(page => plan.subject === '*' || plan.subject === page || page === heldOn) : [];
-  const fileBacked = struck.length > 0 && (await ctx.engine.executeRaw(
-    'SELECT 1 FROM pages WHERE source_id=$1 AND slug=ANY($2::text[]) AND deleted_at IS NULL AND source_path IS NOT NULL LIMIT 1', [sourceId, struck])).length > 0;
+  const fileBacked = struck.length > 0 && await ctx.engine.hasLiveFileBackedPage(sourceId, struck);
   const target = await resolveFactWriteTarget(ctx.engine, sourceId, source, { sandbox, fileBacked, remote })
     .catch(async (error: unknown) => {
       if (!fileBacked && error instanceof OperationError) return null;

@@ -12,6 +12,8 @@ export interface GovernanceMembers {
   hasCoveringFactWithdrawal(sourceId: string, visibility: string, factHash: string, claim: string, subject: string): Promise<boolean>;
   /** Records a withdrawal of `claim` (by its fingerprint) for `subject`, at `withdrawnAt` (an ISO time) or now; false when that withdrawal was already recorded. */
   insertFactWithdrawal(sourceId: string, visibility: string, claim: string, subject: string, withdrawnAt: string | null): Promise<boolean>;
+  /** Appends `note` to fact `id`'s context, after ' | ' when the context has text. */
+  appendFactForgetReason(id: number, sourceId: string, note: string): Promise<void>;
   /** Whether a purge tombstone of the source at `visibility` names the fingerprint of `claim` for subject '*' or `entitySlug`. */
   isFactPurged(sourceId: string, visibility: string, claim: string, entitySlug: string | null): Promise<boolean>;
   /** Whether the source has any fact purge tombstone (`facts`) and any take purge tombstone (`takes`). */

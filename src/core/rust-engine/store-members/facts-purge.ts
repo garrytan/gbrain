@@ -2,7 +2,8 @@ import {mapStoreError,storeErrorCode} from '../store-errors.ts';
 import type { BrainEngine } from '../../engine.ts';
 import { storeCall, refuseMember, type StoreMember } from './common.ts';
 import { withDates } from '../store-codec.ts';
-import { storeFloorPolicy } from './private-provenance.ts';
+import { storeFloorPolicy, storePrivacyPolicy } from './private-provenance.ts';
+import { privateProvenanceFilterUnderPolicy } from '../../search/private-visibility.ts';
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 type Row = Record<string, unknown>;
 export const planFactPurgeIds: Member<'planFactPurgeIds'> = (brain, sourceId, visibility, factHash, subject) =>
@@ -17,6 +18,14 @@ function purgeIds(member: string, ids: readonly number[]): number[] {
   for (const id of ids) if (!Number.isSafeInteger(id)) refuseMember(member, 'an id that is not an integer');
   return [...ids];
 }
+
+export const listSimilarActiveFacts: Member<'listSimilarActiveFacts'> = async (brain, opts) => {
+  // A caller with a reader identity and a private-readable grant is served (`callerReaders`).
+  const excludePrivate = await storePrivacyPolicy(brain, 'listSimilarActiveFacts', opts.excludePrivate, () => privateProvenanceFilterUnderPolicy('facts'),
+    { callerReaders: true });
+  return storeCall({ member: 'listSimilarActiveFacts' }, () => brain.listSimilarActiveFacts({
+    sourceId: opts.sourceId, factId: opts.factId, remote: opts.remote, minCosine: opts.minCosine, limit: opts.limit, excludePrivate }));
+};
 
 export const deletePurgedTakes: Member<'deletePurgedTakes'> = (brain, takeIds) =>
   storeCall({ member: 'deletePurgedTakes' }, () => brain.deletePurgedTakes(purgeIds('deletePurgedTakes', takeIds)));

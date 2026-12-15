@@ -75,6 +75,11 @@ export async function isFactWithdrawn(exec: LegacyUnscopedRead, sourceId: string
   return rows.length > 0;
 }
 
+export async function appendFactForgetReason(exec: SqlExecutor, id: number, sourceId: string, note: string): Promise<void> {
+  await exec.executeRaw(`UPDATE facts SET context=concat_ws(' | ',NULLIF(context,''),$3::text)
+        WHERE id=$1 AND source_id=$2`, [id, sourceId, note]);
+}
+
 export async function moveFactWithdrawalSubject(exec: SqlExecutor, sourceId: string, oldSlug: string, newSlug: string): Promise<void> {
   await exec.executeRaw(MOVE_WITHDRAWAL_SUBJECT_SQL, [sourceId, oldSlug, newSlug]);
 }

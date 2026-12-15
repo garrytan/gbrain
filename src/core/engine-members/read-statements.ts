@@ -215,6 +215,8 @@ export interface ReadStatementMembers {
   listFileClaimCandidates(read: FileClaimCandidatesRead): Promise<FileClaimCandidateRow[]>;
   /** A source's checkout path; null for no source or no path. */
   readSourceLocalPath(sourceId: string): Promise<string | null>;
+  /** Whether a live page of the source among the slugs has a source file. */
+  hasLiveFileBackedPage(sourceId: string, slugs: readonly string[]): Promise<boolean>;
   /** The page an extract receipt's slug holds, live or a tombstone (SQL in engine-sql/extract-bookkeeping.ts), or null. */
   readExtractReceiptSlot(sourceId: string, slug: string): Promise<ExtractReceiptSlot | null>;
   /** Whether the page's chunks are sealed at `safeVersion` with its current text; null for no page or a NULL answer. */

@@ -22,6 +22,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readWithdrawalDiscovery', 'listWithdrawalChunks',
   // A fact withdrawal's segmented pages (engine-sql/withdrawal-pages.ts).
   'listSegmentedPages',
+  // C1 journal k4: forget's file-backed page read and the similar active facts after it (trunk lists both as reads).
+  'hasLiveFileBackedPage', 'listSimilarActiveFacts',
   // C1 retrieval-state members.
   'readMentionIndexStatus', 'countMentionDueSince', 'countIndexDuePagesTyped',
   'getChunkReuseRows', 'readStoredBodyBytes', 'readLinkEffectStates', 'readRequestEffects',
@@ -499,6 +501,8 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'rearmLinksEffects', 'deleteOwnedLinks',
   // A fact withdrawal's page invalidation and chunk delete (engine-sql/withdrawal-pages.ts).
   'invalidateWithdrawnPages', 'deleteChunksForPages',
+  // C1 journal k4: the forget reason note on the expired fact (trunk lists it as a write).
+  'appendFactForgetReason',
   // The true-up's compare-and-set and counter release (store-members/housekeeping.ts).
   'trueUpReservations',
   'deleteCanonicalTimelineRows', 'refreshCanonicalTimelineDetails', 'deleteCanonicalTakeRows',

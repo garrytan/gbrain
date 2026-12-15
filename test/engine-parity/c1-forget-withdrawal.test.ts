@@ -17,9 +17,8 @@
  *  - Seam: none. Real engines and the real persistence consumer on a database-only source; spyOn records the members'
  *    arguments without replacing them. Generated ids, request ids and times are left out.
  *
- * Named stop (Rust, journal): discovery is served; the CLI forget stops at memory-mutations.ts:546 (the file-backed
- * page read) and the direct leg at people/purge.ts:39 (the label table probe), both raw_sql. Nothing is written; the
- * claim stays rememberable.
+ * Rust (journal k4): the file-backed page read (hasLiveFileBackedPage) and the label table skip (people/purge.ts) let
+ * both legs commit, so the Rust arm answers as PGLite and Postgres do.
  */
 import { afterAll, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -119,7 +118,7 @@ function byMember(calls: Array<[string, unknown[]]>, ids: Record<number, string>
 }
 
 for (const backend of BACKENDS) {
-  test(`forget ${backend}: the withdrawal reads and writes through the typed members${backend === 'rust' ? ', up to the named stop' : ''}`, async () => {
+  test(`forget ${backend}: the withdrawal reads and writes through the typed members`, async () => {
     const ids: Record<number, string> = {};
     const out = await onArm(backend, async (ctx, engine) => {
       const remember = async (fact: string, name: string) => {
@@ -145,32 +144,18 @@ for (const backend of BACKENDS) {
     const HASH_A = '46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963';
     const HASH_B = 'a97acdd0c4f10cbdff8569217b7caa8ef01198a19153c8d4c6cd6b55ffe1d854';
     const queued = (ref: string) => [{ op: 'enqueue', kind: 'withdraw', source_id: 'default', a_ref: ref, b_ref: '*' }];
-    if (backend !== 'rust') {
-      expect(result).toEqual({ sent: [], value: {
-        remembered: ['inserted', 'inserted'],
-        first: { ok: { expired: true, state: 'committed' } }, again: { ok: { expired: false, state: 'committed' } },
-        direct: { ok: { withdrawn: true, pages: [] } }, commitMeta: { subject: ENTITY, visibility: 'world', expiredIds: ['b'] }, withdrawn: [true, true] },
-      calls: {
-        // The CLI forget reads the claim in its submission, its preparation and its writer (locked); the direct one in its plan and writer.
-        readFactWithdrawalClaim: { count: 10, distinct: [claim('a'), claim('a', true), claim('b'), claim('b', true)] },
-        hasCoveringFactWithdrawal: { count: 7, distinct: [covering(HASH_A, FACT), covering(HASH_B, DIRECT)] },
-        insertFactWithdrawal: { count: 3, distinct: [['default', 'world', FACT, ENTITY, 'time'], ['default', 'world', DIRECT, ENTITY, null]] },
-        applyDecideReviewQueue: { count: 2, distinct: [queued('String(a)'), queued('String(b)')] },
-        lockSourceRow: { count: 1, distinct: [['default']] },
-        insertWithdrawalEffects: { count: 1, distinct: [[{ requestId: 'uuid', sourceId: 'default', targets: [] }]] },
-      } });
-      return;
-    }
-    // Named stop (Rust, journal): discovery runs; the CLI forget then stops at memory-mutations.ts:546 (the file-backed
-    // page read) and the direct leg, after its withdrawal insert, at people/purge.ts:39 (the label table probe). The
-    // transaction rolls back, so nothing is written.
-    const STOP = { error: { code: 'engine_capability_missing', message: "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran." } };
-    expect(result).toEqual({ sent: [], value: { remembered: ['inserted', 'inserted'], first: STOP, again: STOP, direct: STOP, commitMeta: { expiredIds: undefined }, withdrawn: [false, false] },
-      calls: {
-        readFactWithdrawalClaim: { count: 4, distinct: [claim('a'), claim('b'), claim('b', true)] },
-        hasCoveringFactWithdrawal: { count: 3, distinct: [covering(HASH_A, FACT), covering(HASH_B, DIRECT)] },
-        lockSourceRow: { count: 1, distinct: [['default']] },
-        insertFactWithdrawal: { count: 1, distinct: [['default', 'world', DIRECT, ENTITY, null]] },
-      } });
+    expect(result).toEqual({ sent: [], value: {
+      remembered: ['inserted', 'inserted'],
+      first: { ok: { expired: true, state: 'committed' } }, again: { ok: { expired: false, state: 'committed' } },
+      direct: { ok: { withdrawn: true, pages: [] } }, commitMeta: { subject: ENTITY, visibility: 'world', expiredIds: ['b'] }, withdrawn: [true, true] },
+    calls: {
+      // The CLI forget reads the claim in its submission, its preparation and its writer (locked); the direct one in its plan and writer.
+      readFactWithdrawalClaim: { count: 10, distinct: [claim('a'), claim('a', true), claim('b'), claim('b', true)] },
+      hasCoveringFactWithdrawal: { count: 7, distinct: [covering(HASH_A, FACT), covering(HASH_B, DIRECT)] },
+      insertFactWithdrawal: { count: 3, distinct: [['default', 'world', FACT, ENTITY, 'time'], ['default', 'world', DIRECT, ENTITY, null]] },
+      applyDecideReviewQueue: { count: 2, distinct: [queued('String(a)'), queued('String(b)')] },
+      lockSourceRow: { count: 1, distinct: [['default']] },
+      insertWithdrawalEffects: { count: 1, distinct: [[{ requestId: 'uuid', sourceId: 'default', targets: [] }]] },
+    } });
   }, 120_000);
 }

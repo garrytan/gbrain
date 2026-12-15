@@ -17,9 +17,9 @@
  *  - Seam: none. Pages, chunks, facts and segmented bodies come from typed members and the shared fixtures. Ids
  *    differ between arms, so pages are named by slug. A typed refusal in a member case is a failure.
  *
- * Named stop (Rust, journal): the withdrawal's page block is not reached on Rust yet. The withdrawal stops before it at
- * people/purge.ts:39 (dropWithdrawnLabels, the label table probe, raw_sql); k4 copies trunk's Rust skip there. The
- * transaction rolls back, so nothing is written.
+ * Named stop (Rust, journal): the withdrawal reads the segmented pages (listSegmentedPages), then stops at the segmented
+ * page's rewrite read (page-body/segment-rewrite.ts:174, raw_sql; trunk reads readSegmentedRewritePage). The transaction
+ * rolls back, so nothing is written. A withdrawal whose pages are all inline commits on Rust (c1-forget-k4.test.ts).
  */
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { basename } from 'node:path';
@@ -211,7 +211,7 @@ for (const backend of BACKENDS) {
     }
     expect(result).toEqual({
       outcome: { error: { code: 'engine_capability_missing', message: "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran." } },
-      changed: [], chunks: { 'notes/inline': 2, 'notes/bystander': 1 }, sent: [], calls: [],
+      changed: [], chunks: { 'notes/inline': 2, 'notes/bystander': 1 }, sent: [], calls: [['listSegmentedPages', ['default', ['notes/inline', 'notes/seg']]]],
     });
   }, 120_000);
 }

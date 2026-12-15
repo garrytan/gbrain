@@ -344,4 +344,5 @@ export interface FactsStatementMembers {
   requireSynchronousCommit(): Promise<void>;
   /** The recorded file origin of the live page at (source, slug), a tombstone too with `includeDeleted`; null for none. */
   readPageFileOrigin(sourceId: string, slug: string, opts?: { includeDeleted?: boolean }): Promise<PageFileOrigin | null>;
+  listSimilarActiveFacts(opts: { sourceId: string; factId: number; remote: boolean; excludePrivate: boolean; minCosine: number; limit: number }): Promise<FactsPurgeSql.SimilarActiveFacts>;
 }
