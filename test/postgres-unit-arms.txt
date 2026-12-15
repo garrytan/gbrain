@@ -287,6 +287,7 @@ test/engine-parity/c1-true-up.test.ts
 test/engine-parity/c1-valid-time-advisory.test.ts
 test/engine-parity/c1-visibility-refusals.test.ts
 test/engine-parity/c1-withdrawal-discovery.test.ts
+test/engine-parity/c1-withdrawal-pages.test.ts
 test/engine-parity/c1-world-fact-reads.test.ts
 test/engine-parity/c1-world-pool-reads.test.ts
 test/engine-parity/c1-writer-status.test.ts

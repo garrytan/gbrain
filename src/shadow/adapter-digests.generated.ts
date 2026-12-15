@@ -5,7 +5,7 @@
 export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["chunk-input.ts", "7faf5c358291715fd190f275ce34c6665622dd8161bbb2f857129d8d012ce909"],
 
-  ["members.ts", "e70fc428f4773a45d81680b7aed5e69dc8d86bda745700e6c651bc15d00e67ba"],
+  ["members.ts", "3db8140af5973c6325ecdba25159848270b5cbd664b77732e1aeeb7bfc8341e9"],
 
   ["members/access.ts", "d7e469ac90f62cc85896505f893ed29baa1bb20f15cac461aec61b841e83278d"],
 
@@ -89,7 +89,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/chronicle-reads.ts", "8a5bfa0d8f5f584841f3c0eb1d13f6f9464e429e5e6d5a3dadc4a0c625f621fe"],
 
-  ["store-members/chunk-queries.ts", "89462bbf7adbcaa2f9a20cb9b88bb58df7b464ac4830e29e3761043a34b45857"],
+  ["store-members/chunk-queries.ts", "6dfd020f7846e8188d789c7939b0b2d5c15b662f296107b3f8457dfcc704ed62"],
 
   ["store-members/chunks.ts", "ebf7d0397d9586b6a2b6731d5df155798c5ef18ecdaed33fa12382a5bd163a55"],
 
@@ -219,7 +219,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/import-members.ts", "0c05dbcc19481b26fa90c677f9d27b766a11f7e5a2a26d58ad5b67897002d270"],
 
-  ["store-members/index.ts", "44bf57b8d82ca44b2cb0411bb11490c125e73df00260c4804419a64f18a69265"],
+  ["store-members/index.ts", "637c62e7a38d4160dc48edfa5912bea72b8a04997b158101327a7f5ba11f6f2e"],
 
   ["store-members/jobs-access-tokens.ts", "ab8bbbbc9818a0d1206caaea809a992fffac7ad3f72e20a2e2dceaec6c488ceb"],
 
@@ -470,6 +470,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["store-members/wanted-links.ts", "ded80bcb89f6a8c23ab09549442f9d26b34100a9234d6140095546f331031426"],
 
   ["store-members/withdrawal-discovery.ts", "3f03ec4d43bd006a0b9f284f48a992c069754d3916ac7b0d243aa20823df34fd"],
+
+  ["store-members/withdrawal-pages.ts", "b5547683422dde6c261201e9c62b735e01060f976998ceedf99d53c994496954"],
 
   ["store-members/write-context.ts", "682d4a80986bcfce1165443eb4281904f65adad0d7adf28787998018e688775c"],
 

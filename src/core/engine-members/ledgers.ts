@@ -189,4 +189,6 @@ export interface LedgerMembers {
   readAccessMembers(by: AccessMemberLookup): Promise<AccessMemberRow[]>;
   /** The id and config of each source among `ids`; `lock` takes the rows in id order FOR SHARE or FOR UPDATE (a single-writer store takes none). */
   readScopeSourceConfigs(ids: readonly string[], lock?: ScopeSourceLock): Promise<{ id: string; config: unknown }[]>;
+  /** Deletes every chunk of the pages with these ids; seals nothing (a fact withdrawal's inline pages; engine-sql/withdrawal-pages.ts). */
+  deleteChunksForPages(pageIds: readonly number[]): Promise<void>;
 }

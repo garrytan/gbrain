@@ -1,7 +1,8 @@
 /**
  * Chunk reads beyond the core chunks members: one page of a page's chunks (BrainEngine getChunkPage), batched chunk
  * windows for evidence delivery (getChunkWindows) and the pages with a body but no chunks
- * (countChunklessPagesWithContent, listChunklessPagesWithContent) and the import's keep-set delete (deleteChunksExcept).
+ * (countChunklessPagesWithContent, listChunklessPagesWithContent), the import's keep-set delete (deleteChunksExcept) and a fact
+ * withdrawal's chunk scan and chunk delete (listWithdrawalChunks, deleteChunksForPages).
  *
  * Export only BrainEngine members from this file, each a `StoreMember` named after the member it serves (see tags.ts):
  * index.ts spreads the whole module into STORE_MEMBERS, so every export is served. Row decoders and other helpers stay
@@ -23,6 +24,15 @@ import { namedSourceIds, refuseMember, storeCall, takeOptions, type StoreMember 
 // `excludePrivate` (a privacy filter) and `requireSafeChunks` (the chunker-version fence the store does not record)
 // are not here: when true they refuse.
 const UNREAD_SCOPE = ['minTrust', 'suppressFlagged'] as const;
+const INT32_MAX = 2 ** 31 - 1;
+
+/** Ids the SQL engines cast to `int[]`: an id that is not an int4 is refused rather than guessed at. */
+function int32Ids(member: string, ids: readonly number[]): number[] {
+  for (const id of ids) {
+    if (!Number.isInteger(id) || Math.abs(id) > INT32_MAX) refuseMember(member, 'an id that is not a 32-bit integer');
+  }
+  return [...ids];
+}
 
 type ChunkPage = { chunks: Chunk[]; total_chunks: number; max_chunk_index: number | null };
 
@@ -134,3 +144,8 @@ export const listWithdrawalChunks: StoreMember<[sourceId: string, keys: Withdraw
     }));
     return rows.map(r => ({ ...r, id: Number(r.id), page_id: Number(r.page_id) }));
   };
+
+export const deleteChunksForPages: StoreMember<[pageIds: readonly number[]], void> = async (brain, pageIds) => {
+  const ids = int32Ids('deleteChunksForPages', pageIds);
+  await storeCall({ member: 'deleteChunksForPages' }, () => brain.deleteChunksForPages(ids));
+};

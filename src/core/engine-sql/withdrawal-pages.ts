@@ -2,18 +2,19 @@
  * The page statements a fact withdrawal (recordFactWithdrawal, src/core/facts/withdrawal.ts) runs on the pages that
  * carry the withdrawn claim. They ran through `executeRaw` before they were typed members; each keeps the statement
  * text and parameter order its call site ran, so PGLite and Postgres answer exactly as before
- * (test/withdrawal-pages-sql-pin.test.ts pins the text). A Rust brain refuses them with
- * engine_capability_missing until the Rust store gets native methods.
+ * (test/withdrawal-pages-sql-pin.test.ts pins the text). A Rust brain answers from its store
+ * (rust/crates/gbrain-store/src/facts/withdrawal_pages.rs).
  *
  * - `listSegmentedPages`: the id and slug of the segmented pages among `slugs` in the source, which the withdrawal
  *   strikes segment by segment.
  * - `invalidateWithdrawnPages`: gives every other page among `slugs` in the source a new knowledge revision and
  *   clears its text projection revision and embedding signature, returning id, slug and the new revision. The
  *   revision triggers queue the page's projection rebuild in the same transaction.
+ * - `deleteChunksForPages`: deletes every chunk of the invalidated pages. Trunk keeps it in engine-sql/chunk-reads.ts;
+ *   the statement text and parameter are the same.
  *
  * Neither filters soft-deleted pages, as neither statement did. The withdrawal reads a segmented page's new revision
- * after its rewrite with a plain `SELECT id,slug,knowledge_revision FROM pages WHERE id=ANY(...)` in
- * src/core/facts/withdrawal.ts.
+ * after its rewrite through `readWithdrawalDiscovery` (`target_pages`).
  */
 import type { BrainEngine } from '../engine.ts';
 
@@ -36,4 +37,9 @@ export async function listSegmentedPages(exec: Raw, sourceId: string, slugs: rea
 /** New knowledge revisions for the inline pages among `slugs` in `sourceId`, with their projection and signature cleared. */
 export async function invalidateWithdrawnPages(exec: Raw, sourceId: string, slugs: readonly string[]): Promise<WithdrawnPageRow[]> {
   return exec.executeRaw<WithdrawnPageRow>(INVALIDATE_PAGES_SQL, [sourceId, [...slugs]]);
+}
+
+/** Deletes every chunk of the pages with these ids; seals nothing (withdrawal). */
+export async function deleteChunksForPages(exec: Raw, pageIds: readonly number[]): Promise<void> {
+  await exec.executeRaw('DELETE FROM content_chunks WHERE page_id=ANY($1::integer[])', [[...pageIds]]);
 }

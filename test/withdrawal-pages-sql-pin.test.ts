@@ -4,7 +4,7 @@
  * drift here changes a query plan or a result on Postgres alone, which PGLite parity cannot see.
  *
  * Protects: each member's recorded text and params equal the old raw statement byte for byte, with the slugs bound as
- * one text array after the source. Fails when a member reorders a clause, renumbers a placeholder or binds a value
+ * one text array after the source (deleteChunksForPages binds its page ids as one integer array). Fails when a member reorders a clause, renumbers a placeholder or binds a value
  * differently. No database: the engine runs on the recording fake.
  */
 import { expect, test } from 'bun:test';
@@ -42,4 +42,10 @@ test('invalidateWithdrawnPages sends the old page-invalidation statement', async
           WHERE source_id=$1 AND slug=ANY($2::text[]) AND body_storage<>'segmented' RETURNING id,slug,knowledge_revision`,
     params: ['src-a', slugs],
   });
+});
+
+test('deleteChunksForPages sends the old chunk delete, the page ids bound as one integer array', async () => {
+  const { engine, last } = recordingEngine();
+  await engine.deleteChunksForPages([7, 9]);
+  expect(last()).toEqual({ text: 'DELETE FROM content_chunks WHERE page_id=ANY($1::integer[])', params: [[7, 9]] });
 });

@@ -4213,6 +4213,7 @@
         "deleteCanonicalTimelineRows": "none",
         "deleteChunks": "none",
         "deleteChunksExcept": "none",
+        "deleteChunksForPages": "none",
         "deleteCodeEdgesForChunks": "none",
         "deleteCycleLock": "none",
         "deleteCycleLockIfStale": "none",

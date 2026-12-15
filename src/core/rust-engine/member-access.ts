@@ -20,6 +20,8 @@ export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction'
 export const READ_MEMBERS: ReadonlySet<string> = new Set([
   // Withdrawal discovery (engine-sql/withdrawal-discovery.ts): its reads and its chunk scan.
   'readWithdrawalDiscovery', 'listWithdrawalChunks',
+  // A fact withdrawal's segmented pages (engine-sql/withdrawal-pages.ts).
+  'listSegmentedPages',
   // C1 retrieval-state members.
   'readMentionIndexStatus', 'countMentionDueSince', 'countIndexDuePagesTyped',
   'getChunkReuseRows', 'readStoredBodyBytes', 'readLinkEffectStates', 'readRequestEffects',
@@ -495,6 +497,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
 /** Served members that write: they wait while a transaction holds the writer. */
 export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'rearmLinksEffects', 'deleteOwnedLinks',
+  // A fact withdrawal's page invalidation and chunk delete (engine-sql/withdrawal-pages.ts).
+  'invalidateWithdrawnPages', 'deleteChunksForPages',
   // The true-up's compare-and-set and counter release (store-members/housekeeping.ts).
   'trueUpReservations',
   'deleteCanonicalTimelineRows', 'refreshCanonicalTimelineDetails', 'deleteCanonicalTakeRows',
