@@ -1555,8 +1555,10 @@ async function resolvePageAtomSlug(
   pageAtomTitles: Map<string, Map<string, string[]>>,
 ): Promise<string> {
   const slug = atomSlug(title, sourcePageSlug, sourcePageSlug, undatedDate);
-  const direct = await engine.getPage(slug, { sourceId });
-  if (direct) {
+  const directSnap = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
+  if (directSnap) {
+    const direct = directSnap.page;
+    if (direct.deleted_at && !direct.frontmatter.retired_by) return slug;
     if (direct.type !== 'atom' || !isCompatibleAtomBinding(direct.frontmatter, sourcePageSlug)) return slug;
     if (isExtractorOwnedAtom(slug, direct.frontmatter)) return slug;
     return atomSlug(title, sourcePageSlug, `extracted:${sourcePageSlug}`, undatedDate);
@@ -1610,8 +1612,12 @@ async function assertAtomImportBinding(
   sourceId: string,
   expectedSourceSlug: string,
 ): Promise<void> {
-  const existing = await engine.getPage(slug, { sourceId });
-  if (!existing) return;
+  const existingSnap = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
+  if (!existingSnap) return;
+  const existing = existingSnap.page;
+  if (existing.deleted_at && !existing.frontmatter.retired_by) {
+    throw new Error(`atom identity conflict for ${slug}: existing page was deleted by the user; refusing to revive it`);
+  }
   // A pre-binding-era atom (no source_slug/source_path at all) is not bound
   // to a different source — claiming it is the legacy-adoption upsert path
   // (resolvePageAtomSlug), not a clobber. Anything that is not an atom (a

@@ -20,6 +20,10 @@ function asRecord(frontmatter: unknown): Record<string, unknown> {
     : {};
 }
 
+function hasOwn(fm: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(fm, key);
+}
+
 function hasNonEmptyValue(value: unknown): boolean {
   if (value === undefined || value === null) return false;
   return typeof value !== 'string' || value.trim() !== '';
@@ -34,9 +38,47 @@ function hasPrivateAliasValue(fm: Record<string, unknown>): boolean {
   return Object.keys(PRIVACY_ALIASES).some(key => isPrivateAliasValue(key, fm[key]));
 }
 
+function hasPinnedQuestion(fm: Record<string, unknown>): boolean {
+  return hasOwn(fm, 'pinned_question');
+}
+
+function hasDerivedFrom(fm: Record<string, unknown>): boolean {
+  return hasOwn(fm, 'derived_from');
+}
+
 function isExplicitlyPrivateFrontmatter(fm: Record<string, unknown>): boolean {
   const vis = typeof fm.visibility === 'string' ? asciiLower(fm.visibility.trim()) : '';
-  return vis === 'private' || fm.pinned_question != null || hasReaders(fm) || hasPrivateAliasValue(fm);
+  if (vis === 'private') return true;
+  if (hasPinnedQuestion(fm) || hasPrivateAliasValue(fm)) return true;
+  // Unstamped atoms with readable_by default to private under derivedPageSql; explicit
+  // visibility: 'world' alongside readable_by is Model C member-sharing and must not be flipped to private.
+  return hasReaders(fm) && vis !== 'world';
+}
+
+function mergeDerivedFrom(incoming: Record<string, unknown>, prev: Record<string, unknown>): boolean {
+  if (!hasDerivedFrom(prev)) return false;
+  if (!hasDerivedFrom(incoming)) {
+    incoming.derived_from = structuredClone(prev.derived_from);
+    return true;
+  }
+  const toList = (v: unknown): string[] | null =>
+    typeof v === 'string' ? [v]
+      : Array.isArray(v) && v.every(item => typeof item === 'string') ? v as string[]
+        : null;
+  const prevList = toList(prev.derived_from);
+  const nextList = toList(incoming.derived_from);
+  if (!prevList || !nextList) {
+    if (JSON.stringify(incoming.derived_from) === JSON.stringify(prev.derived_from)) return false;
+    incoming.derived_from = structuredClone(prev.derived_from);
+    return true;
+  }
+  const merged = [...prevList];
+  for (const item of nextList) if (!merged.includes(item)) merged.push(item);
+  if (merged.length === nextList.length && merged.every((item, idx) => nextList[idx] === item)) return false;
+  incoming.derived_from = merged.length === 1 && typeof prev.derived_from === 'string' && typeof incoming.derived_from === 'string'
+    ? merged[0]!
+    : merged;
+  return true;
 }
 
 /** True when an atom carries explicit extract_atoms provenance markers. */
@@ -49,19 +91,20 @@ export function hasExtractorAtomMarker(frontmatter: unknown): boolean {
     || fm.dream_generated === 'true';
 }
 
-/** True when an atom carries restricted ACL or editorial/locator metadata typical of owner-curated atoms. */
+/** True when an atom carries restricted ACL, declared lineage, or editorial/locator metadata typical of owner-curated atoms. */
 export function hasCuratedAtomMarkers(frontmatter: unknown): boolean {
   const fm = asRecord(frontmatter);
   return hasReaders(fm)
-    || fm.pinned_question != null
+    || hasPinnedQuestion(fm)
+    || hasDerivedFrom(fm)
     || hasPrivateAliasValue(fm)
     || ATOM_EDITORIAL_KEYS.some(key => hasNonEmptyValue(fm[key]));
 }
 
 /**
- * True when an existing live atom page belongs to extract_atoms and may be adopted, updated, or retired by it.
+ * True when an existing atom page belongs to extract_atoms and may be adopted, updated, or retired by it.
  * Greenfield-imported atoms and non-extractor owner-curated atoms (any atom without extractor provenance outside
- * the deterministic slug shape, or carrying restricted ACL / editorial-locator metadata) return false.
+ * the deterministic slug shape, or carrying restricted ACL / lineage / editorial-locator metadata) return false.
  */
 export function isExtractorOwnedAtom(slug: string, frontmatter: unknown): boolean {
   const fm = asRecord(frontmatter);
@@ -70,11 +113,29 @@ export function isExtractorOwnedAtom(slug: string, frontmatter: unknown): boolea
   return GENERATED_ATOM_SLUG_RE.test(slug) && !hasCuratedAtomMarkers(fm);
 }
 
-/** SQL twin of isExtractorOwnedAtom for PostgreSQL and PGLite (table alias must be a code-provided literal). */
-export function extractorOwnedAtomSql(alias = 'pages'): string {
+/**
+ * True when an existing atom is eligible for legacy stale-atoms retirement or generation ownership:
+ * either extractor-owned, or a pre-marker legacy hash-stamped atom with no imported_from and no curated ACL/editorial markers.
+ */
+export function isRetirableOwnedAtom(slug: string, frontmatter: unknown): boolean {
+  if (isExtractorOwnedAtom(slug, frontmatter)) return true;
+  const fm = asRecord(frontmatter);
+  return !hasNonEmptyValue(fm.imported_from) && hasNonEmptyValue(fm.source_hash) && !hasCuratedAtomMarkers(fm);
+}
+
+function curatedMarkersAbsentSql(alias: string): string {
   const editorialAbsent = ATOM_EDITORIAL_KEYS
     .map(key => `NULLIF(BTRIM(COALESCE(${alias}.frontmatter->>'${key}', '')), '') IS NULL`)
     .join(' AND ');
+  return `NOT (${alias}.frontmatter ? 'readable_by')
+    AND NOT (${alias}.frontmatter ? 'pinned_question')
+    AND NOT (${alias}.frontmatter ? 'derived_from')
+    AND ${editorialAbsent}
+    AND NOT ${privacyAliasSql(alias)}`;
+}
+
+/** SQL twin of isExtractorOwnedAtom for PostgreSQL and PGLite (table alias must be a code-provided literal). */
+export function extractorOwnedAtomSql(alias = 'pages'): string {
   return `(NULLIF(BTRIM(COALESCE(${alias}.frontmatter->>'imported_from', '')), '') IS NULL
     AND (
       COALESCE(${alias}.frontmatter->>'managed_extraction', '') = 'true'
@@ -82,25 +143,33 @@ export function extractorOwnedAtomSql(alias = 'pages'): string {
       OR COALESCE(${alias}.frontmatter->>'dream_generated', '') = 'true'
       OR (
         ${alias}.slug ~ '^atoms/([0-9]{4}-[0-9]{2}-[0-9]{2}|undated)/[^/]+-[0-9a-f]{6}([0-9a-f]{2})?$'
-        AND NOT (${alias}.frontmatter ? 'readable_by')
-        AND (${alias}.frontmatter->>'pinned_question') IS NULL
-        AND ${editorialAbsent}
-        AND NOT ${privacyAliasSql(alias)}
+        AND ${curatedMarkersAbsentSql(alias)}
       )
     ))`;
 }
 
-/** True when an existing page snapshot is a live atom or an extractor-retired atom whose metadata should carry forward. */
+/** SQL twin of isRetirableOwnedAtom for stale-atoms discovery and cleanup (table alias must be a code-provided literal). */
+export function retirableAtomSql(alias = 'pages'): string {
+  return `(${extractorOwnedAtomSql(alias)}
+    OR (
+      NULLIF(BTRIM(COALESCE(${alias}.frontmatter->>'imported_from', '')), '') IS NULL
+      AND NULLIF(BTRIM(COALESCE(${alias}.frontmatter->>'source_hash', '')), '') IS NOT NULL
+      AND ${curatedMarkersAbsentSql(alias)}
+    ))`;
+}
+
+/** True when an existing page snapshot is a live or extractor-retired extractor-owned atom whose metadata should carry forward. */
 export function isPreservableExistingAtom(
-  snapshot: { page: { type: string; deleted_at?: Date | null; frontmatter: Record<string, unknown> } } | null | undefined,
+  snapshot: { page: { slug: string; type: string; deleted_at?: Date | null; frontmatter: Record<string, unknown> } } | null | undefined,
 ): boolean {
   if (!snapshot || snapshot.page.type !== 'atom') return false;
-  return !snapshot.page.deleted_at || snapshot.page.frontmatter.retired_by != null;
+  if (snapshot.page.deleted_at && !snapshot.page.frontmatter.retired_by) return false;
+  return isExtractorOwnedAtom(snapshot.page.slug, snapshot.page.frontmatter);
 }
 
 /**
  * Mutates `incoming` frontmatter in place so automated re-extraction never widens restricted ACLs
- * (`visibility`, `access`, `confidentiality`, `readable_by`, `pinned_question`) and never strips
+ * (`visibility`, `access`, `confidentiality`, `readable_by`, `pinned_question`, `derived_from`) and never strips
  * editorial/locator metadata (`speaker`, `source_anchor`, `source_sha256`) from `existing`.
  * Returns true when at least one field was tightened or restored.
  */
@@ -142,10 +211,12 @@ export function preserveAtomFrontmatter(incoming: Record<string, unknown>, exist
     }
   }
 
-  if (prev.pinned_question != null && incoming.pinned_question == null) {
+  if (hasPinnedQuestion(prev) && !hasPinnedQuestion(incoming)) {
     incoming.pinned_question = structuredClone(prev.pinned_question);
     changed = true;
   }
+
+  if (mergeDerivedFrom(incoming, prev)) changed = true;
 
   for (const key of ATOM_EDITORIAL_KEYS) {
     if (hasNonEmptyValue(prev[key]) && !hasNonEmptyValue(incoming[key])) {

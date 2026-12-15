@@ -214,11 +214,11 @@ export async function resolveTranscriptAtomSlug(engine: BrainEngine, sourceId: s
   undatedDate: string, atomSlug: (title: string, srcRef: string, sourcePageSlug: string | undefined, undatedDate: string) => string): Promise<string> {
   const legacy = atomSlug(title, item.filePath, undefined, undatedDate);
   const disambiguated = atomSlug(title, item.filePath, item.transcriptKey ?? item.filePath, undatedDate);
-  const [held] = await engine.executeRaw<{ type: string; frontmatter: Record<string, unknown> | null }>(
-    `SELECT type, frontmatter FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL`, [sourceId, legacy]);
+  const [held] = await engine.executeRaw<{ type: string; deleted_at: string | Date | null; frontmatter: Record<string, unknown> | null }>(
+    `SELECT type, deleted_at, frontmatter FROM pages WHERE source_id=$1 AND slug=$2`, [sourceId, legacy]);
   if (!held) return legacy;
   const fm = typeof held.frontmatter === 'string' ? JSON.parse(held.frontmatter) as Record<string, unknown> : (held.frontmatter ?? {});
-  if (held.type !== 'atom' || fm.source_slug != null || !isExtractorOwnedAtom(legacy, fm)) return disambiguated;
+  if (held.type !== 'atom' || (held.deleted_at != null && !fm.retired_by) || fm.source_slug != null || !isExtractorOwnedAtom(legacy, fm)) return disambiguated;
   const sourcePath = typeof fm.source_path === 'string' ? fm.source_path : null;
   if (!sourcePath || sourcePath === item.filePath) return legacy;
   const [mine] = await engine.executeRaw<{ locator: string | null }>(
