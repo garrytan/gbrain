@@ -808,9 +808,9 @@ afterAll(async () => {
   await engine.disconnect();
 }, 240_000);
 
-/** The retrieval meta with its per-call stage timings removed (they differ on every call; present on every one). */
+/** The retrieval meta with its per-call stage timings and outcome telemetry removed (they carry wall-clock ms). */
 function sansTimings(meta: Record<string, any> | null): Record<string, any> {
-  const { timings, ...rest } = meta ?? {};
+  const { timings, outcome: _outcome, ...rest } = meta ?? {};
   expect(timings?.total_ms).toBeGreaterThanOrEqual(0);
   return rest;
 }
