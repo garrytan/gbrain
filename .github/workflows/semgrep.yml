@@ -8,6 +8,9 @@ name: Semgrep
 #   only, uploaded as SARIF to code scanning (Security -> Code scanning), so
 #   the findings land somewhere a reviewer reads them. Only this job holds
 #   security-events: write.
+# Installed from PyPI via checksum-verified uv + SHA-256-verified wheel instead
+# of a Docker Hub container image, avoiding anonymous pull 429 rate limits on
+# shared GitHub-hosted ubuntu-latest runners.
 
 on:
   pull_request:
@@ -24,6 +27,12 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+env:
+  SEMGREP_VERSION: "1.170.0"
+  SEMGREP_WHEEL_URL: "https://files.pythonhosted.org/packages/1e/6e/fb85a111af1415f1d96f572d2bf4e769292213405e87be26544a47ba7f09/semgrep-1.170.0-cp310.cp311.cp312.cp313.cp314.py310.py311.py312.py313.py314-none-manylinux_2_34_x86_64.whl"
+  SEMGREP_WHEEL_SHA256: "09a7e8eeff5e2549161124957184f3566f484370aa6127e425897cef725eb99b"
+  SEMGREP_EXCLUDE_NEWER: "2026-12-16T00:00:00Z"
+
 jobs:
   semgrep:
     # Named exception (docs/TESTING.md#event-parity): pull requests gate on findings
@@ -31,8 +40,6 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    container:
-      image: semgrep/semgrep:1.170.0@sha256:c98f8829eea377274ee4b10656458b078b88232469b2ff913f091c2317347c9d
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -50,6 +57,26 @@ jobs:
           # Full history so --baseline-commit can diff against the PR base;
           # a shallow clone would not contain the base commit.
           fetch-depth: 0
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        timeout-minutes: 3
+        with:
+          version: "0.13.4"
+          require-checksums: true
+          enable-cache: false
+      - name: Install Semgrep (pinned + checksum-verified)
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          WHEEL_PATH="${RUNNER_TEMP}/$(basename "${SEMGREP_WHEEL_URL}")"
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o "${WHEEL_PATH}" "${SEMGREP_WHEEL_URL}"
+          printf '%s  %s\n' "${SEMGREP_WHEEL_SHA256}" "${WHEEL_PATH}" | sha256sum -c -
+          VENV="${RUNNER_TEMP}/semgrep-venv"
+          uv venv --python 3.12 "${VENV}"
+          uv pip install --python "${VENV}/bin/python" --no-build --exclude-newer "${SEMGREP_EXCLUDE_NEWER}" "${WHEEL_PATH}"
+          INSTALLED="$("${VENV}/bin/semgrep" --version)"
+          test "${INSTALLED}" = "${SEMGREP_VERSION}" || { echo "::error::Expected semgrep ${SEMGREP_VERSION}, got ${INSTALLED}"; exit 1; }
+          echo "${VENV}/bin" >> "${GITHUB_PATH}"
       # Graduated from advisory: on a PR, fail only on findings NEW since the PR
       # base (semgrep --baseline-commit), so legacy findings never block an
       # unrelated PR and no full-tree triage is required.
@@ -57,9 +84,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          # The container user differs from checkout's owner. Trust only this
-          # workspace so our merge-base lookup works before Semgrep starts.
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          set -euo pipefail
           # Diff against the MERGE BASE, not the base-branch head captured at
           # event time: the checkout is the merge ref against current master,
           # so a finding master landed after the event would otherwise be
@@ -76,8 +101,6 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    container:
-      image: semgrep/semgrep:1.170.0@sha256:c98f8829eea377274ee4b10656458b078b88232469b2ff913f091c2317347c9d
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -87,8 +110,29 @@ jobs:
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        timeout-minutes: 3
+        with:
+          version: "0.13.4"
+          require-checksums: true
+          enable-cache: false
+      - name: Install Semgrep (pinned + checksum-verified)
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          WHEEL_PATH="${RUNNER_TEMP}/$(basename "${SEMGREP_WHEEL_URL}")"
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o "${WHEEL_PATH}" "${SEMGREP_WHEEL_URL}"
+          printf '%s  %s\n' "${SEMGREP_WHEEL_SHA256}" "${WHEEL_PATH}" | sha256sum -c -
+          VENV="${RUNNER_TEMP}/semgrep-venv"
+          uv venv --python 3.12 "${VENV}"
+          uv pip install --python "${VENV}/bin/python" --no-build --exclude-newer "${SEMGREP_EXCLUDE_NEWER}" "${WHEEL_PATH}"
+          INSTALLED="$("${VENV}/bin/semgrep" --version)"
+          test "${INSTALLED}" = "${SEMGREP_VERSION}" || { echo "::error::Expected semgrep ${SEMGREP_VERSION}, got ${INSTALLED}"; exit 1; }
+          echo "${VENV}/bin" >> "${GITHUB_PATH}"
       - name: Semgrep full-tree scan (report-only, SARIF)
         run: |
+          set -euo pipefail
           semgrep scan --config p/default --config p/typescript --sarif-output=semgrep.sarif || true
           test -s semgrep.sarif || { echo "::error::semgrep wrote no SARIF. Why: the scan crashed before reporting. Fix: rerun with gh workflow run semgrep.yml and read the scan log above."; exit 1; }
       - name: Upload SARIF to code scanning
