@@ -353,6 +353,7 @@ import { v349 } from './v349-index-unfinished-persistence-effects.ts';
 import { v350 } from './v350-scope-page-withdrawal-guards.ts';
 import { v351 } from './v351-conversation-publication-clock.ts';
 import { v352 } from './v352-facts-keyword-leaf.ts';
+import { v353 } from './v353-pages-source-lower-path-index.ts';
 
 // Array order is historical (see HISTORICAL_ARRAY_ORDER in the generator); the
 // runner sorts by version before applying.
@@ -704,4 +705,5 @@ export const MIGRATIONS: Migration[] = [
   v350,
   v351,
   v352,
+  v353,
 ];
