@@ -883,7 +883,7 @@ src/core/pg-type-cache.ts	module_collection	2	W6: per-engine state, or mark as a
 src/core/pg-type-cache.ts	process_env	1	W6: settings plane out of the core
 src/core/pg-type-cache.ts	process_global	1	W7: process-wide effects move to src/cli
 src/core/pglite-embedded-assets.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/pglite-engine.ts	fs_import	3	W7: filesystem boundary moves to the local app
+src/core/pglite-engine.ts	fs_import	4	W7: filesystem boundary moves to the local app; +1 #11914: interrupted first-initdb marker needs sync fs beside the data dir
 src/core/pglite-engine.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/pglite-engine.ts	process_env	4	W6: settings plane out of the core
 src/core/pglite-leftovers-check.ts	fs_import	1	W7: filesystem boundary moves to the local app
