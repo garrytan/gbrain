@@ -42,14 +42,31 @@ export function schemaVersionSeen(engine: object): number | undefined {
  * Closes #651 in cooperation with the post-upgrade auto-apply hook (X1)
  * without the perf cost #652 would have introduced on every CLI call.
  */
+function isMissingConfigTableError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as Record<string, unknown>;
+  const code = e.code === undefined || e.code === null ? '' : String(e.code);
+  if (code && code !== '42P01') return false;
+  if (code) {
+    const tables = ['table_name', 'table'].map(k => e[k]).filter((v): v is string => typeof v === 'string');
+    if (tables.length) return tables.every(t => t.split('.').pop() === 'config');
+  }
+  const msg = typeof e.message === 'string' ? e.message.trim() : '';
+  const relMatch = /^relation "([^"]+)" does not exist$/.exec(msg);
+  if (relMatch) return relMatch[1]!.split('.').pop() === 'config';
+  return !code && /\bconfig\b.*\b(missing|does not exist)\b/i.test(msg);
+}
+
 export async function hasPendingMigrations(engine: BrainEngine): Promise<boolean> {
   try {
     const currentStr = await engine.getConfig('version');
     const current = parseInt(currentStr || '1', 10);
     noteSchemaVersion(engine, current);
     return current < LATEST_SCHEMA_VERSION;
-  } catch {
-    return true;
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    if (isMissingConfigTableError(err)) return true;
+    throw err;
   }
 }
 

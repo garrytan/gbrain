@@ -1012,6 +1012,15 @@ export interface SourceRecordRow {
   created_at: Date; archived?: boolean; newest_content_at?: Date | null;
 }
 
+export interface InitSchemaOptions {
+  /** Fresh-schema embedding layout (engine graduation); a stored DB identity still wins. */
+  embedding?: { dimensions: number; model: string };
+  /** Skip DDL replay/migrations inside the schema lock when already at head with a matching schema fingerprint. */
+  ifNeeded?: boolean;
+  /** Explicit repair override: always run base-schema replay even when `ifNeeded` is set. */
+  forceReplay?: boolean;
+}
+
 export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5FacadeMembers, C1PrivacyMembers, C1CountMembers, ListReadMembers, SetupIdentityMembers, ReadStatementMembers, FactsRepairMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers, DecideStoreMembers {
   /** Discriminator: lets migrations and other consumers branch on engine kind without instanceof + dynamic imports. */
   readonly kind: 'postgres' | 'pglite' | 'rust';
@@ -1029,7 +1038,7 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
    * for parity so the call is never a silent no-op.
    */
   reconnect(ctx?: { error?: unknown }): Promise<void>;
-  initSchema(): Promise<void>;
+  initSchema(opts?: InitSchemaOptions): Promise<void>;
   /** GBRA-467: run `fn` under the cross-process schema migration lock; callers use schema-migration-lock.ts. */
   holdSchemaMigrationLock?<T>(fn: (assertHeld: () => Promise<void>) => Promise<T>): Promise<T>;
   transaction<T>(fn: (engine: BrainEngine) => Promise<T>, opts?: TransactionOptions): Promise<T>;

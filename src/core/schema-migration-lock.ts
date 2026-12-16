@@ -19,16 +19,21 @@ export async function withSchemaMigrationLock<T>(engine: BrainEngine, fn: () => 
     const scope = { engine, assertHeld, released: false };
     try { return await schemaLockScope.run(scope, fn); } finally { scope.released = true; }
   };
-  if (engine.holdSchemaMigrationLock) return engine.holdSchemaMigrationLock(run);
+  // Serialize same-engine callers in-process BEFORE reserving a Postgres DDL
+  // backend for advisory lock 42 (GST-7031): otherwise >=directPoolSize
+  // concurrent initSchema() calls on one capped engine (e.g. max=2..3) all
+  // reserve DDL connections to poll lock 42 and starve the holder's own DDL work.
   const previous = inProcessSchemaLocks.get(engine) ?? Promise.resolve();
   let release!: () => void;
   const mine = new Promise<void>(resolve => { release = resolve; });
-  inProcessSchemaLocks.set(engine, previous.then(() => mine));
+  const tail = previous.then(() => mine);
+  inProcessSchemaLocks.set(engine, tail);
   await previous;
   try {
-    return await run(async () => {});
+    return engine.holdSchemaMigrationLock ? await engine.holdSchemaMigrationLock(run) : await run(async () => {});
   } finally {
     release();
+    if (inProcessSchemaLocks.get(engine) === tail) inProcessSchemaLocks.delete(engine);
   }
 }
 

@@ -93,6 +93,45 @@ CREATE INDEX IF NOT EXISTS sources_github_repo_idx
   ON sources ((config->>'github_repo'))
   WHERE config ? 'github_repo';
 
+-- Parent-first lock ordering (GST-7031): install sources triggers before any
+-- pages triggers so schema replay always locks sources -> pages (matching readers).
+-- BEGIN GENERATED from src/core/persistence/git-canonical-schema.ts (GIT_CANONICAL_SCHEMA_SQL). Edit that file, then run: bun run build:schema
+CREATE TABLE IF NOT EXISTS git_canonical_brain (
+  singleton INTEGER PRIMARY KEY DEFAULT 1 CHECK (singleton = 1),
+  strict_sources INTEGER NOT NULL DEFAULT 0 CHECK (strict_sources >= 0)
+);
+CREATE OR REPLACE FUNCTION gbrain_count_git_canonical_sources() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS \$fn\$
+BEGIN
+  -- #7636: a count over the rows row-level security lets this role see would undercount and could switch G7a off.
+  IF row_security_active('sources') THEN
+    RAISE EXCEPTION USING ERRCODE='P0001', MESSAGE='writer_coordinator_required: writer state is unreadable to this database role',
+      TABLE=TG_TABLE_NAME, SCHEMA=TG_TABLE_SCHEMA, CONSTRAINT='managed_writer_guard:unreadable_state',
+      DETAIL=jsonb_build_object('op',TG_OP,'relationship','unreadable_state','state','sources')::text;
+  END IF;
+  INSERT INTO git_canonical_brain(singleton, strict_sources)
+    VALUES (1, (SELECT count(*) FROM sources WHERE config->>'canonical' = 'git'))
+    ON CONFLICT (singleton) DO UPDATE SET strict_sources = EXCLUDED.strict_sources;
+  RETURN NULL;
+END \$fn\$;
+CREATE OR REPLACE TRIGGER git_canonical_sources_count_insert AFTER INSERT ON sources
+  FOR EACH ROW WHEN (NEW.config->>'canonical' = 'git') EXECUTE FUNCTION gbrain_count_git_canonical_sources();
+CREATE OR REPLACE TRIGGER git_canonical_sources_count_update AFTER UPDATE ON sources
+  FOR EACH ROW WHEN (OLD.config->>'canonical' IS DISTINCT FROM NEW.config->>'canonical') EXECUTE FUNCTION gbrain_count_git_canonical_sources();
+CREATE OR REPLACE TRIGGER git_canonical_sources_count_delete AFTER DELETE ON sources
+  FOR EACH ROW WHEN (OLD.config->>'canonical' = 'git') EXECUTE FUNCTION gbrain_count_git_canonical_sources();
+INSERT INTO git_canonical_brain(singleton, strict_sources)
+  VALUES (1, (SELECT count(*) FROM sources WHERE config->>'canonical' = 'git'))
+  ON CONFLICT (singleton) DO UPDATE SET strict_sources = EXCLUDED.strict_sources;
+DO \$rls\$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'git_canonical_brain' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    ALTER TABLE git_canonical_brain ENABLE ROW LEVEL SECURITY;
+  END IF;
+END \$rls\$;
+-- END GENERATED from src/core/persistence/git-canonical-schema.ts (GIT_CANONICAL_SCHEMA_SQL)
+
 -- ============================================================
 -- pages: the core content table
 -- ============================================================
@@ -209,8 +248,7 @@ END;
 \$func\$ LANGUAGE plpgsql;
 -- END GENERATED from src/core/page-body/schema.ts (PAGE_GENERATION_BUMP_FN_SQL)
 
-DROP TRIGGER IF EXISTS bump_page_generation_trg ON pages;
-CREATE TRIGGER bump_page_generation_trg
+CREATE OR REPLACE TRIGGER bump_page_generation_trg
   BEFORE INSERT OR UPDATE ON pages
   FOR EACH ROW
   EXECUTE FUNCTION bump_page_generation_fn();
@@ -275,8 +313,7 @@ BEGIN
 END;
 \$func\$ LANGUAGE plpgsql;
 
-DROP TRIGGER IF EXISTS bump_page_generation_clock_trg ON pages;
-CREATE TRIGGER bump_page_generation_clock_trg
+CREATE OR REPLACE TRIGGER bump_page_generation_clock_trg
   AFTER INSERT OR UPDATE OR DELETE ON pages
   FOR EACH STATEMENT
   EXECUTE FUNCTION bump_page_generation_clock_fn();
@@ -335,8 +372,7 @@ BEGIN
   RETURN NULL;
 END \$\$;
 -- END GENERATED from src/core/derived-state-maintainers.ts (PAGE_RETRIEVALS_FORGET_FUNCTION_SQL)
-DROP TRIGGER IF EXISTS pages_forget_retrievals ON pages;
-CREATE TRIGGER pages_forget_retrievals AFTER DELETE ON pages
+CREATE OR REPLACE TRIGGER pages_forget_retrievals AFTER DELETE ON pages
   REFERENCING OLD TABLE AS gbrain_deleted_pages
   FOR EACH STATEMENT EXECUTE FUNCTION gbrain_forget_page_retrievals();
 -- v0.42.7 (migration v112): composite B-tree backing \`extract --stale\` and the
@@ -458,8 +494,7 @@ BEGIN
 END;
 \$fn\$ LANGUAGE plpgsql;
 
-DROP TRIGGER IF EXISTS chunk_search_vector_trigger ON content_chunks;
-CREATE TRIGGER chunk_search_vector_trigger
+CREATE OR REPLACE TRIGGER chunk_search_vector_trigger
   BEFORE INSERT OR UPDATE OF chunk_text, doc_comment, symbol_name_qualified
   ON content_chunks
   FOR EACH ROW EXECUTE FUNCTION update_chunk_search_vector();
@@ -1220,7 +1255,11 @@ CREATE TABLE IF NOT EXISTS files (
 );
 
 -- Migration: drop storage_url if it exists (renamed to storage_path only)
-ALTER TABLE files DROP COLUMN IF EXISTS storage_url;
+DO \$do\$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'files'::regclass AND attname = 'storage_url' AND NOT attisdropped) THEN
+    ALTER TABLE files DROP COLUMN IF EXISTS storage_url;
+  END IF;
+END \$do\$;
 
 CREATE INDEX IF NOT EXISTS idx_files_page ON files(page_slug);
 CREATE INDEX IF NOT EXISTS idx_files_page_id ON files(page_id);
@@ -1250,7 +1289,11 @@ CREATE INDEX IF NOT EXISTS idx_file_migration_ledger_status
 -- ============================================================
 -- Trigger-based search_vector (spans pages + timeline_entries)
 -- ============================================================
-ALTER TABLE pages ADD COLUMN IF NOT EXISTS search_vector tsvector;
+DO \$do\$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'pages'::regclass AND attname = 'search_vector' AND NOT attisdropped) THEN
+    ALTER TABLE pages ADD COLUMN IF NOT EXISTS search_vector tsvector;
+  END IF;
+END \$do\$;
 
 CREATE INDEX IF NOT EXISTS idx_pages_search ON pages USING GIN(search_vector);
 -- GBRA-156 (v267): the title arm's title-only predicate reads the weight-A slice (the title alone).
@@ -1297,8 +1340,7 @@ BEGIN
 END;
 \$\$ LANGUAGE plpgsql;
 
-DROP TRIGGER IF EXISTS trg_pages_search_vector ON pages;
-CREATE TRIGGER trg_pages_search_vector
+CREATE OR REPLACE TRIGGER trg_pages_search_vector
   BEFORE INSERT OR UPDATE OF title,timeline ON pages
   FOR EACH ROW
   EXECUTE FUNCTION update_page_search_vector();
@@ -1309,7 +1351,11 @@ CREATE TRIGGER trg_pages_search_vector
 -- the trg_pages_search_vector trigger above. Removing the timeline_entries
 -- trigger avoids double-weighting the same content in search and prevents
 -- mutation-induced reordering during timeline-extract pagination.
-DROP TRIGGER IF EXISTS trg_timeline_search_vector ON timeline_entries;
+DO \$do\$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'timeline_entries'::regclass AND tgname = 'trg_timeline_search_vector' AND NOT tgisinternal) THEN
+    DROP TRIGGER IF EXISTS trg_timeline_search_vector ON timeline_entries;
+  END IF;
+END \$do\$;
 DROP FUNCTION IF EXISTS update_page_search_vector_from_timeline();
 
 -- ============================================================
@@ -1418,7 +1464,11 @@ CREATE TABLE IF NOT EXISTS minion_attachments (
   CONSTRAINT chk_attachment_size CHECK (size_bytes >= 0)
 );
 CREATE INDEX IF NOT EXISTS idx_minion_attachments_job ON minion_attachments (job_id);
-ALTER TABLE minion_attachments ALTER COLUMN content SET STORAGE EXTERNAL;
+DO \$do\$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'minion_attachments'::regclass AND attname = 'content' AND NOT attisdropped AND attstorage <> 'e') THEN
+    ALTER TABLE minion_attachments ALTER COLUMN content SET STORAGE EXTERNAL;
+  END IF;
+END \$do\$;
 
 -- ============================================================
 -- migration_impact_log: before/after metric stats per onboard remediation
@@ -1597,8 +1647,11 @@ CREATE TABLE IF NOT EXISTS gbrain_cycle_locks (
 );
 CREATE INDEX IF NOT EXISTS idx_cycle_locks_ttl ON gbrain_cycle_locks(ttl_expires_at);
 -- BEGIN GENERATED from src/core/lease-schema.ts (LEASE_TOKEN_SCHEMA_SQL). Edit that file, then run: bun run build:schema
-ALTER TABLE gbrain_cycle_locks
-  ADD COLUMN IF NOT EXISTS acquisition_token UUID NOT NULL DEFAULT gen_random_uuid();
+DO \$do\$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'gbrain_cycle_locks'::regclass AND attname = 'acquisition_token' AND NOT attisdropped) THEN
+    ALTER TABLE gbrain_cycle_locks ADD COLUMN IF NOT EXISTS acquisition_token UUID NOT NULL DEFAULT gen_random_uuid();
+  END IF;
+END \$do\$;
 -- END GENERATED from src/core/lease-schema.ts (LEASE_TOKEN_SCHEMA_SQL)
 
 -- ============================================================
@@ -1875,8 +1928,7 @@ BEGIN
   RETURN NEW;
 END;
 \$protocol\$ LANGUAGE plpgsql;
-DROP TRIGGER IF EXISTS minion_queue_protocol ON minion_jobs;
-CREATE TRIGGER minion_queue_protocol BEFORE INSERT OR UPDATE ON minion_jobs
+CREATE OR REPLACE TRIGGER minion_queue_protocol BEFORE INSERT OR UPDATE ON minion_jobs
   FOR EACH ROW EXECUTE FUNCTION enforce_minion_queue_protocol();
 
 -- NOTIFY trigger for real-time job events (Postgres only, not PGLite)
@@ -1890,8 +1942,7 @@ BEGIN
 END;
 \$\$ LANGUAGE plpgsql;
 
-DROP TRIGGER IF EXISTS minion_job_notify ON minion_jobs;
-CREATE TRIGGER minion_job_notify AFTER INSERT OR UPDATE OF status ON minion_jobs
+CREATE OR REPLACE TRIGGER minion_job_notify AFTER INSERT OR UPDATE OF status ON minion_jobs
   FOR EACH ROW EXECUTE FUNCTION notify_minion_job_change();
 
 -- ============================================================
@@ -1959,13 +2010,31 @@ DO \$do\$ BEGIN
       ALTER TABLE pages ALTER COLUMN knowledge_revision SET NOT NULL;
     END IF;
   END \$do\$;
-ALTER TABLE pages ADD COLUMN IF NOT EXISTS text_projection_revision UUID;
-ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS knowledge_revision UUID;
-ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS timeline TEXT;
-ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS title TEXT;
-ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS type TEXT;
-ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS tags JSONB;
-ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN;;
+DO \$do\$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'pages'::regclass AND attname = 'text_projection_revision' AND NOT attisdropped) THEN
+      ALTER TABLE pages ADD COLUMN IF NOT EXISTS text_projection_revision UUID;
+    END IF;
+  END \$do\$;
+DO \$do\$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'page_versions'::regclass AND attname = 'knowledge_revision' AND NOT attisdropped) THEN
+      ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS knowledge_revision UUID;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'page_versions'::regclass AND attname = 'timeline' AND NOT attisdropped) THEN
+      ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS timeline TEXT;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'page_versions'::regclass AND attname = 'title' AND NOT attisdropped) THEN
+      ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS title TEXT;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'page_versions'::regclass AND attname = 'type' AND NOT attisdropped) THEN
+      ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS type TEXT;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'page_versions'::regclass AND attname = 'tags' AND NOT attisdropped) THEN
+      ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS tags JSONB;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'page_versions'::regclass AND attname = 'is_deleted' AND NOT attisdropped) THEN
+      ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN;
+    END IF;
+  END \$do\$;
 CREATE TABLE IF NOT EXISTS page_write_guards (
     source_incarnation UUID NOT NULL REFERENCES sources(incarnation) ON DELETE CASCADE,
     slug TEXT NOT NULL,
@@ -2001,8 +2070,7 @@ CREATE OR REPLACE FUNCTION gbrain_advance_page_revision() RETURNS trigger LANGUA
       END IF;
       RETURN NEW;
     END \$fn\$;
-DROP TRIGGER IF EXISTS pages_knowledge_revision ON pages;
-CREATE TRIGGER pages_knowledge_revision BEFORE UPDATE ON pages
+CREATE OR REPLACE TRIGGER pages_knowledge_revision BEFORE UPDATE ON pages
     FOR EACH ROW EXECUTE FUNCTION gbrain_advance_page_revision();
 CREATE OR REPLACE FUNCTION gbrain_advance_tag_revision() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS \$fn\$
     BEGIN
@@ -2026,14 +2094,17 @@ CREATE OR REPLACE FUNCTION gbrain_advance_tag_revision() RETURNS trigger LANGUAG
       END IF;
       RETURN NULL;
     END \$fn\$;
-DROP TRIGGER IF EXISTS tags_knowledge_revision ON tags;
-CREATE TRIGGER tags_knowledge_revision AFTER INSERT OR DELETE OR UPDATE ON tags
+CREATE OR REPLACE TRIGGER tags_knowledge_revision AFTER INSERT OR DELETE OR UPDATE ON tags
     FOR EACH ROW EXECUTE FUNCTION gbrain_advance_tag_revision();
 -- END GENERATED from src/core/page-state/schema.ts (PAGE_STATE_SCHEMA_SQL)
 -- #5393 (migration v182): the page's recorded canonical file when a version
 -- was taken, so a revert is judged on the version it writes. After the
 -- page-state columns so fresh and upgraded brains share its ordinal.
-ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS source_path TEXT;
+DO \$do\$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'page_versions'::regclass AND attname = 'source_path' AND NOT attisdropped) THEN
+    ALTER TABLE page_versions ADD COLUMN IF NOT EXISTS source_path TEXT;
+  END IF;
+END \$do\$;
 CREATE TABLE IF NOT EXISTS extract_atoms_page_state (
   source_incarnation UUID NOT NULL REFERENCES sources(incarnation) ON DELETE CASCADE,
   page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
@@ -2405,14 +2476,11 @@ BEGIN
   RETURN NULL;
 END
 \$func\$ LANGUAGE plpgsql;
-DROP TRIGGER IF EXISTS page_body_manifest_derivation_scope_retire ON page_body_manifest;
-CREATE TRIGGER page_body_manifest_derivation_scope_retire AFTER UPDATE OF gen_to ON page_body_manifest
+CREATE OR REPLACE TRIGGER page_body_manifest_derivation_scope_retire AFTER UPDATE OF gen_to ON page_body_manifest
   FOR EACH ROW WHEN (OLD.gen_to IS NULL AND NEW.gen_to IS NOT NULL AND OLD.staging_id IS NULL) EXECUTE FUNCTION gbrain_mark_derivation_scope_entry();
-DROP TRIGGER IF EXISTS page_body_manifest_derivation_scope_delete ON page_body_manifest;
-CREATE TRIGGER page_body_manifest_derivation_scope_delete AFTER DELETE ON page_body_manifest
+CREATE OR REPLACE TRIGGER page_body_manifest_derivation_scope_delete AFTER DELETE ON page_body_manifest
   FOR EACH ROW WHEN (OLD.gen_to IS NULL AND OLD.staging_id IS NULL) EXECUTE FUNCTION gbrain_mark_derivation_scope_entry();
-DROP TRIGGER IF EXISTS pages_derivation_scope_delete ON pages;
-CREATE TRIGGER pages_derivation_scope_delete AFTER UPDATE OF deleted_at ON pages
+CREATE OR REPLACE TRIGGER pages_derivation_scope_delete AFTER UPDATE OF deleted_at ON pages
   FOR EACH ROW WHEN (OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL) EXECUTE FUNCTION gbrain_mark_derivation_scope_entry();
 CREATE OR REPLACE FUNCTION gbrain_refuse_purging_derivation() RETURNS trigger SET search_path = pg_catalog, public, pg_temp AS \$func\$
 BEGIN
@@ -2449,8 +2517,7 @@ BEGIN
   RETURN NEW;
 END
 \$func\$ LANGUAGE plpgsql;
-DROP TRIGGER IF EXISTS page_segment_derivations_refuse_purging ON page_segment_derivations;
-CREATE TRIGGER page_segment_derivations_refuse_purging BEFORE INSERT OR UPDATE OF output, receipt ON page_segment_derivations
+CREATE OR REPLACE TRIGGER page_segment_derivations_refuse_purging BEFORE INSERT OR UPDATE OF output, receipt ON page_segment_derivations
   FOR EACH ROW EXECUTE FUNCTION gbrain_refuse_purging_derivation();
 -- END GENERATED from src/core/page-body/schema.ts (PAGE_SEGMENT_DERIVATIONS_SQL)
 
@@ -2701,60 +2768,18 @@ END \$fn\$;
 DO \$body\$
 DECLARE target text;
 BEGIN
-  FOREACH target IN ARRAY ARRAY['pages','tags','slug_aliases','page_aliases','facts','takes','timeline_entries','sources','page_segment_texts','page_body_manifest'] LOOP
+  FOREACH target IN ARRAY ARRAY['sources','pages','tags','slug_aliases','page_aliases','facts','takes','timeline_entries','page_segment_texts','page_body_manifest'] LOOP
     IF to_regclass(target) IS NOT NULL THEN
-      EXECUTE format('DROP TRIGGER IF EXISTS managed_writer_guard ON %I',target);
-      EXECUTE format('CREATE TRIGGER managed_writer_guard BEFORE INSERT OR UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION gbrain_require_managed_writer()',target);
+      EXECUTE format('CREATE OR REPLACE TRIGGER managed_writer_guard BEFORE INSERT OR UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION gbrain_require_managed_writer()',target);
     END IF;
   END LOOP;
 END \$body\$;
 ;
 -- END GENERATED from src/core/persistence/schema.ts (PERSISTENCE_SCHEMA_STATEMENTS)
-
--- BEGIN GENERATED from src/core/persistence/git-canonical-schema.ts (GIT_CANONICAL_SCHEMA_SQL). Edit that file, then run: bun run build:schema
-CREATE TABLE IF NOT EXISTS git_canonical_brain (
-  singleton INTEGER PRIMARY KEY DEFAULT 1 CHECK (singleton = 1),
-  strict_sources INTEGER NOT NULL DEFAULT 0 CHECK (strict_sources >= 0)
-);
-CREATE OR REPLACE FUNCTION gbrain_count_git_canonical_sources() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS \$fn\$
-BEGIN
-  -- #7636: a count over the rows row-level security lets this role see would undercount and could switch G7a off.
-  IF row_security_active('sources') THEN
-    RAISE EXCEPTION USING ERRCODE='P0001', MESSAGE='writer_coordinator_required: writer state is unreadable to this database role',
-      TABLE=TG_TABLE_NAME, SCHEMA=TG_TABLE_SCHEMA, CONSTRAINT='managed_writer_guard:unreadable_state',
-      DETAIL=jsonb_build_object('op',TG_OP,'relationship','unreadable_state','state','sources')::text;
-  END IF;
-  INSERT INTO git_canonical_brain(singleton, strict_sources)
-    VALUES (1, (SELECT count(*) FROM sources WHERE config->>'canonical' = 'git'))
-    ON CONFLICT (singleton) DO UPDATE SET strict_sources = EXCLUDED.strict_sources;
-  RETURN NULL;
-END \$fn\$;
-DROP TRIGGER IF EXISTS git_canonical_sources_count_insert ON sources;
-CREATE TRIGGER git_canonical_sources_count_insert AFTER INSERT ON sources
-  FOR EACH ROW WHEN (NEW.config->>'canonical' = 'git') EXECUTE FUNCTION gbrain_count_git_canonical_sources();
-DROP TRIGGER IF EXISTS git_canonical_sources_count_update ON sources;
-CREATE TRIGGER git_canonical_sources_count_update AFTER UPDATE ON sources
-  FOR EACH ROW WHEN (OLD.config->>'canonical' IS DISTINCT FROM NEW.config->>'canonical') EXECUTE FUNCTION gbrain_count_git_canonical_sources();
-DROP TRIGGER IF EXISTS git_canonical_sources_count_delete ON sources;
-CREATE TRIGGER git_canonical_sources_count_delete AFTER DELETE ON sources
-  FOR EACH ROW WHEN (OLD.config->>'canonical' = 'git') EXECUTE FUNCTION gbrain_count_git_canonical_sources();
-INSERT INTO git_canonical_brain(singleton, strict_sources)
-  VALUES (1, (SELECT count(*) FROM sources WHERE config->>'canonical' = 'git'))
-  ON CONFLICT (singleton) DO UPDATE SET strict_sources = EXCLUDED.strict_sources;
-DO \$rls\$
-BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'git_canonical_brain' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
-    ALTER TABLE git_canonical_brain ENABLE ROW LEVEL SECURITY;
-  END IF;
-END \$rls\$;
--- END GENERATED from src/core/persistence/git-canonical-schema.ts (GIT_CANONICAL_SCHEMA_SQL)
 -- Verified text projection work (migration 153).
 -- BEGIN GENERATED from src/core/page-state/projection-schema.ts (PAGE_PROJECTION_SCHEMA_SQL). Edit that file, then run: bun run build:schema
-DROP TRIGGER IF EXISTS trg_pages_search_vector ON pages;
 DO \$trg\$ BEGIN
-    EXECUTE format('CREATE TRIGGER trg_pages_search_vector BEFORE INSERT OR UPDATE OF %s ON pages FOR EACH ROW EXECUTE FUNCTION update_page_search_vector()',
+    EXECUTE format('CREATE OR REPLACE TRIGGER trg_pages_search_vector BEFORE INSERT OR UPDATE OF %s ON pages FOR EACH ROW EXECUTE FUNCTION update_page_search_vector()',
       CASE WHEN EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'pages'::regclass AND attname = 'timeline_lead' AND NOT attisdropped)
         THEN 'title,timeline,timeline_lead' ELSE 'title,timeline' END);
   END \$trg\$;
@@ -2833,8 +2858,7 @@ CREATE OR REPLACE FUNCTION gbrain_queue_page_projection() RETURNS trigger LANGUA
       END IF;
       RETURN NULL;
     END \$fn\$;
-DROP TRIGGER IF EXISTS pages_projection_queue ON pages;
-CREATE TRIGGER pages_projection_queue AFTER INSERT OR UPDATE OR DELETE ON pages
+CREATE OR REPLACE TRIGGER pages_projection_queue AFTER INSERT OR UPDATE OR DELETE ON pages
     FOR EACH ROW EXECUTE FUNCTION gbrain_queue_page_projection();
 -- END GENERATED from src/core/page-state/projection-schema.ts (PAGE_PROJECTION_SCHEMA_SQL)
 
@@ -2859,7 +2883,11 @@ CREATE TABLE IF NOT EXISTS persistence_topology_changes (
   updated_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE(principal_id,request_id)
 );
-ALTER TABLE persistence_topology_changes ADD COLUMN IF NOT EXISTS intent_bytes bigint NOT NULL DEFAULT 0 CHECK(intent_bytes>=0);
+DO \$do\$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'persistence_topology_changes'::regclass AND attname = 'intent_bytes' AND NOT attisdropped) THEN
+    ALTER TABLE persistence_topology_changes ADD COLUMN IF NOT EXISTS intent_bytes bigint NOT NULL DEFAULT 0 CHECK(intent_bytes>=0);
+  END IF;
+END \$do\$;
 CREATE INDEX IF NOT EXISTS persistence_topology_recovering ON persistence_topology_changes(created_at) WHERE state='recovering';
 -- END GENERATED from src/core/persistence/topology-schema.ts (PERSISTENCE_TOPOLOGY_SCHEMA_SQL)
 
@@ -3008,10 +3036,20 @@ CREATE TABLE IF NOT EXISTS shared_skill_delivery_batches (
     UNIQUE(installation_id, epoch, sequence)
   );
 CREATE INDEX IF NOT EXISTS shared_skill_delivery_member_idx ON shared_skill_delivery_batches(installation_id, epoch, issued_at);
-ALTER TABLE persistence_brain ADD COLUMN IF NOT EXISTS writer_protocol_floor integer NOT NULL DEFAULT 1 CHECK (writer_protocol_floor IN (1,2));
-ALTER TABLE persistence_brain ADD COLUMN IF NOT EXISTS skill_bundles_enabled boolean NOT NULL DEFAULT false;
-ALTER TABLE persistence_requests ADD COLUMN IF NOT EXISTS target_kind text NOT NULL DEFAULT 'page' CHECK (target_kind IN ('page','skill_bundle'));
-ALTER TABLE persistence_requests ADD COLUMN IF NOT EXISTS protocol_version integer NOT NULL DEFAULT 1 CHECK (protocol_version IN (1,2));
+DO \$do\$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'persistence_brain'::regclass AND attname = 'writer_protocol_floor' AND NOT attisdropped) THEN
+      ALTER TABLE persistence_brain ADD COLUMN IF NOT EXISTS writer_protocol_floor integer NOT NULL DEFAULT 1 CHECK (writer_protocol_floor IN (1,2));
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'persistence_brain'::regclass AND attname = 'skill_bundles_enabled' AND NOT attisdropped) THEN
+      ALTER TABLE persistence_brain ADD COLUMN IF NOT EXISTS skill_bundles_enabled boolean NOT NULL DEFAULT false;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'persistence_requests'::regclass AND attname = 'target_kind' AND NOT attisdropped) THEN
+      ALTER TABLE persistence_requests ADD COLUMN IF NOT EXISTS target_kind text NOT NULL DEFAULT 'page' CHECK (target_kind IN ('page','skill_bundle'));
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'persistence_requests'::regclass AND attname = 'protocol_version' AND NOT attisdropped) THEN
+      ALTER TABLE persistence_requests ADD COLUMN IF NOT EXISTS protocol_version integer NOT NULL DEFAULT 1 CHECK (protocol_version IN (1,2));
+    END IF;
+  END \$do\$;
 CREATE TABLE IF NOT EXISTS persistence_writer_protocols (
     worktree_id uuid NOT NULL REFERENCES persistence_worktrees(id),
     host_id uuid NOT NULL,
@@ -3065,8 +3103,7 @@ CREATE OR REPLACE FUNCTION gbrain_guard_request_protocol() RETURNS trigger LANGU
     END IF;
     RETURN NEW;
   END \$\$;
-DROP TRIGGER IF EXISTS gbrain_request_protocol ON persistence_requests;
-CREATE TRIGGER gbrain_request_protocol BEFORE INSERT OR UPDATE OR DELETE ON persistence_requests
+CREATE OR REPLACE TRIGGER gbrain_request_protocol BEFORE INSERT OR UPDATE OR DELETE ON persistence_requests
     FOR EACH ROW EXECUTE FUNCTION gbrain_guard_request_protocol();
 CREATE OR REPLACE FUNCTION gbrain_guard_effect_protocol() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS \$\$
   DECLARE floor integer;
@@ -3077,8 +3114,7 @@ CREATE OR REPLACE FUNCTION gbrain_guard_effect_protocol() RETURNS trigger LANGUA
     IF TG_OP='DELETE' THEN RETURN OLD; END IF;
     RETURN NEW;
   END \$\$;
-DROP TRIGGER IF EXISTS gbrain_effect_protocol ON persistence_effects;
-CREATE TRIGGER gbrain_effect_protocol BEFORE INSERT OR UPDATE OR DELETE ON persistence_effects
+CREATE OR REPLACE TRIGGER gbrain_effect_protocol BEFORE INSERT OR UPDATE OR DELETE ON persistence_effects
     FOR EACH ROW EXECUTE FUNCTION gbrain_guard_effect_protocol();
 CREATE OR REPLACE FUNCTION gbrain_guard_protocol_activation() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS \$\$
   BEGIN
@@ -3104,8 +3140,7 @@ CREATE OR REPLACE FUNCTION gbrain_guard_protocol_activation() RETURNS trigger LA
     END IF;
     RETURN NEW;
   END \$\$;
-DROP TRIGGER IF EXISTS gbrain_protocol_activation ON persistence_brain;
-CREATE TRIGGER gbrain_protocol_activation BEFORE UPDATE ON persistence_brain
+CREATE OR REPLACE TRIGGER gbrain_protocol_activation BEFORE UPDATE ON persistence_brain
     FOR EACH ROW EXECUTE FUNCTION gbrain_guard_protocol_activation();
 CREATE OR REPLACE FUNCTION gbrain_guard_skill_publication() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS \$\$
   DECLARE permitted jsonb;
@@ -3124,14 +3159,11 @@ CREATE OR REPLACE FUNCTION gbrain_guard_skill_publication() RETURNS trigger LANG
     IF TG_OP='DELETE' THEN RETURN OLD; END IF;
     RETURN NEW;
   END \$\$;
-DROP TRIGGER IF EXISTS gbrain_skill_publication ON shared_skill_packs;
-CREATE TRIGGER gbrain_skill_publication BEFORE INSERT OR UPDATE OR DELETE ON shared_skill_packs
+CREATE OR REPLACE TRIGGER gbrain_skill_publication BEFORE INSERT OR UPDATE OR DELETE ON shared_skill_packs
       FOR EACH ROW EXECUTE FUNCTION gbrain_guard_skill_publication();
-DROP TRIGGER IF EXISTS gbrain_skill_publication ON shared_skill_heads;
-CREATE TRIGGER gbrain_skill_publication BEFORE INSERT OR UPDATE OR DELETE ON shared_skill_heads
+CREATE OR REPLACE TRIGGER gbrain_skill_publication BEFORE INSERT OR UPDATE OR DELETE ON shared_skill_heads
       FOR EACH ROW EXECUTE FUNCTION gbrain_guard_skill_publication();
-DROP TRIGGER IF EXISTS gbrain_skill_publication ON shared_skill_revisions;
-CREATE TRIGGER gbrain_skill_publication BEFORE INSERT OR UPDATE OR DELETE ON shared_skill_revisions
+CREATE OR REPLACE TRIGGER gbrain_skill_publication BEFORE INSERT OR UPDATE OR DELETE ON shared_skill_revisions
       FOR EACH ROW EXECUTE FUNCTION gbrain_guard_skill_publication();
 CREATE OR REPLACE FUNCTION gbrain_lease_shared_skill_delivery() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS \$\$
   DECLARE item text; found_revision shared_skill_revisions%ROWTYPE; brain text;
@@ -3151,8 +3183,7 @@ CREATE OR REPLACE FUNCTION gbrain_lease_shared_skill_delivery() RETURNS trigger 
     END LOOP;
     RETURN NEW;
   END \$\$;
-DROP TRIGGER IF EXISTS shared_skill_delivery_lease ON shared_skill_delivery_batches;
-CREATE TRIGGER shared_skill_delivery_lease AFTER INSERT OR UPDATE OF revisions ON shared_skill_delivery_batches
+CREATE OR REPLACE TRIGGER shared_skill_delivery_lease AFTER INSERT OR UPDATE OF revisions ON shared_skill_delivery_batches
     FOR EACH ROW EXECUTE FUNCTION gbrain_lease_shared_skill_delivery();
 DO \$\$
 DECLARE has_bypass boolean; target text;
@@ -3163,7 +3194,10 @@ BEGIN
     FOREACH target IN ARRAY ARRAY['shared_skill_state','shared_skill_policies','shared_skill_packs',
       'shared_skill_policy_audit','shared_skill_heads','shared_skill_revisions','shared_skill_revision_leases',
       'shared_skill_members','shared_skill_delivery_batches','persistence_writer_protocols'] LOOP
-      EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',target);
+      IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = current_schema() AND c.relname = target AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+        EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',target);
+      END IF;
     END LOOP;
   END IF;
 END \$\$;
@@ -3227,17 +3261,23 @@ CREATE TABLE IF NOT EXISTS decide_state (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'decision_receipts' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE decision_receipts ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'decide_spend' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE decide_spend ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'decide_state' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE decide_state ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3271,7 +3311,9 @@ CREATE TABLE IF NOT EXISTS decide_calibrations (
 );
 CREATE INDEX IF NOT EXISTS decide_calibrations_lookup_idx ON decide_calibrations (slot, provider, model_resolved, created_at DESC);
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'decide_calibrations' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE decide_calibrations ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3307,12 +3349,16 @@ CREATE TABLE IF NOT EXISTS decide_sweep_deferred (
   PRIMARY KEY (slot, source_id, fact_id)
 );
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'decide_proposals' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE decide_proposals ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'decide_sweep_deferred' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE decide_sweep_deferred ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3354,12 +3400,16 @@ CREATE TABLE IF NOT EXISTS decide_review_proposals (
 );
 CREATE INDEX IF NOT EXISTS decide_review_proposals_status_idx ON decide_review_proposals (status, created_at);
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'decide_review_queue' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE decide_review_queue ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'decide_review_proposals' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE decide_review_proposals ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3381,7 +3431,9 @@ CREATE TABLE IF NOT EXISTS fact_relink_attempts (
 );
 CREATE INDEX IF NOT EXISTS fact_relink_attempts_outcome_idx ON fact_relink_attempts (source_id, outcome, attempted_at);
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'fact_relink_attempts' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE fact_relink_attempts ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3409,7 +3461,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS link_transitions_identity_idx
 CREATE INDEX IF NOT EXISTS link_transitions_relationship_idx ON link_transitions (from_page_id, to_page_id, link_type);
 CREATE INDEX IF NOT EXISTS link_transitions_origin_idx ON link_transitions (origin_page_id);
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'link_transitions' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE link_transitions ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3437,7 +3491,9 @@ CREATE TABLE IF NOT EXISTS link_relationships (
 CREATE INDEX IF NOT EXISTS link_relationships_to_idx ON link_relationships (to_page_id, link_type, scope);
 CREATE INDEX IF NOT EXISTS link_relationships_source_idx ON link_relationships (source_id, status_now);
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'link_relationships' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE link_relationships ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3464,7 +3520,9 @@ CREATE TABLE IF NOT EXISTS link_edge_proposals (
 );
 CREATE INDEX IF NOT EXISTS link_edge_proposals_status_idx ON link_edge_proposals (source_id, status, created_at);
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'link_edge_proposals' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE link_edge_proposals ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3487,7 +3545,9 @@ CREATE TABLE IF NOT EXISTS core_edit_notices (
 );
 CREATE INDEX IF NOT EXISTS core_edit_notices_pending_idx ON core_edit_notices (source_id, slug, id) WHERE acked_at IS NULL;
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'core_edit_notices' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE core_edit_notices ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3507,7 +3567,9 @@ CREATE TABLE IF NOT EXISTS fact_purges (
   PRIMARY KEY (source_id, visibility, subject, fact_hash)
 );
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'fact_purges' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE fact_purges ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3520,7 +3582,9 @@ CREATE TABLE IF NOT EXISTS take_purges (
   PRIMARY KEY (source_id, subject, claim_hash)
 );
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'take_purges' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE take_purges ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3533,7 +3597,9 @@ CREATE TABLE IF NOT EXISTS page_purges (
   PRIMARY KEY (source_id, content_hash)
 );
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'page_purges' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE page_purges ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3548,7 +3614,9 @@ CREATE TABLE IF NOT EXISTS derivation_inputs (
 );
 CREATE INDEX IF NOT EXISTS idx_derivation_inputs_input ON derivation_inputs (input_table, input_id);
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'derivation_inputs' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE derivation_inputs ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3562,7 +3630,9 @@ CREATE TABLE IF NOT EXISTS needs_rederive (
   PRIMARY KEY (derived_table, derived_id)
 );
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'needs_rederive' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE needs_rederive ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3622,8 +3692,14 @@ CREATE INDEX IF NOT EXISTS write_gate_holds_page_idx ON write_gate_holds (source
 CREATE INDEX IF NOT EXISTS write_gate_holds_status_idx ON write_gate_holds (status, source_id, id);
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
-    ALTER TABLE write_gate_receipts ENABLE ROW LEVEL SECURITY;
-    ALTER TABLE write_gate_holds ENABLE ROW LEVEL SECURITY;
+    IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+               WHERE n.nspname = current_schema() AND c.relname = 'write_gate_receipts' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+      ALTER TABLE write_gate_receipts ENABLE ROW LEVEL SECURITY;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+               WHERE n.nspname = current_schema() AND c.relname = 'write_gate_holds' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+      ALTER TABLE write_gate_holds ENABLE ROW LEVEL SECURITY;
+    END IF;
   END IF;
 END \$rls\$;
 
@@ -3638,7 +3714,9 @@ CREATE TABLE IF NOT EXISTS write_gate_hold_rechecks (
 CREATE INDEX IF NOT EXISTS write_gate_hold_rechecks_queue_idx ON write_gate_hold_rechecks (queued_at, id);
 CREATE INDEX IF NOT EXISTS write_gate_hold_rechecks_hold_idx ON write_gate_hold_rechecks (hold_id);
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'write_gate_hold_rechecks' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE write_gate_hold_rechecks ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3648,9 +3726,17 @@ END \$rls\$;
 -- from the checkout's Git state (upstream ref, its last fetch/push time, commits
 -- the synced commit lacks); doctor sync_freshness reads it with no subprocess.
 -- Added last so a fresh install has the column order an upgraded brain gets.
-ALTER TABLE sources ADD COLUMN IF NOT EXISTS upstream_checked_at TIMESTAMPTZ;
-ALTER TABLE sources ADD COLUMN IF NOT EXISTS upstream_commit TEXT;
-ALTER TABLE sources ADD COLUMN IF NOT EXISTS upstream_behind INTEGER;
+DO \$do\$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'sources'::regclass AND attname = 'upstream_checked_at' AND NOT attisdropped) THEN
+    ALTER TABLE sources ADD COLUMN IF NOT EXISTS upstream_checked_at TIMESTAMPTZ;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'sources'::regclass AND attname = 'upstream_commit' AND NOT attisdropped) THEN
+    ALTER TABLE sources ADD COLUMN IF NOT EXISTS upstream_commit TEXT;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'sources'::regclass AND attname = 'upstream_behind' AND NOT attisdropped) THEN
+    ALTER TABLE sources ADD COLUMN IF NOT EXISTS upstream_behind INTEGER;
+  END IF;
+END \$do\$;
 
 -- Pinned questions (C4): answers and their evidence pointers live outside pages.
 -- BEGIN GENERATED from src/core/questions/schema.ts (PINNED_QUESTIONS_SCHEMA_SQL). Edit that file, then run: bun run build:schema
@@ -3706,12 +3792,16 @@ CREATE TABLE IF NOT EXISTS question_evidence (
 );
 CREATE INDEX IF NOT EXISTS question_evidence_question_idx ON question_evidence (question_id, answer_revision);
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'pinned_questions' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE pinned_questions ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'question_evidence' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE question_evidence ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3756,7 +3846,9 @@ CREATE INDEX IF NOT EXISTS belief_events_claim_fp ON belief_events (source_id, c
 CREATE INDEX IF NOT EXISTS belief_events_lifetime ON belief_events (page_lifetime, id) WHERE page_lifetime IS NOT NULL;
 CREATE INDEX IF NOT EXISTS belief_events_publication ON belief_events (publication_id);
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'belief_events' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE belief_events ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3772,7 +3864,9 @@ CREATE TABLE IF NOT EXISTS belief_page_lifetimes (
 CREATE UNIQUE INDEX IF NOT EXISTS belief_page_lifetimes_open ON belief_page_lifetimes (source_incarnation, slug) WHERE ended_at IS NULL;
 CREATE INDEX IF NOT EXISTS belief_page_lifetimes_slug ON belief_page_lifetimes (source_id, slug);
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'belief_page_lifetimes' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE belief_page_lifetimes ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3781,7 +3875,9 @@ CREATE TABLE IF NOT EXISTS belief_commit_marks (
   observed_at    TIMESTAMPTZ NOT NULL
 );
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'belief_commit_marks' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE belief_commit_marks ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3795,7 +3891,9 @@ CREATE TABLE IF NOT EXISTS belief_retier_manifest (
   PRIMARY KEY (summary_event, subject_kind, subject_key)
 );
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'belief_retier_manifest' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE belief_retier_manifest ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3813,7 +3911,9 @@ CREATE TABLE IF NOT EXISTS belief_redactions (
 CREATE INDEX IF NOT EXISTS belief_redactions_subject ON belief_redactions (source_id, subject_key, field);
 CREATE INDEX IF NOT EXISTS belief_redactions_field_hash ON belief_redactions (source_id, field_hash);
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'belief_redactions' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE belief_redactions ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3890,7 +3990,9 @@ CREATE TABLE IF NOT EXISTS learning_items (
 );
 CREATE INDEX IF NOT EXISTS learning_items_source_state_created_idx ON learning_items (source_id, state, created_at);
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'learning_items' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE learning_items ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3903,7 +4005,9 @@ CREATE TABLE IF NOT EXISTS conversation_publication_clock (
   seq     BIGINT  NOT NULL CHECK (seq > 0)
 );
 DO \$rls\$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = current_schema() AND c.relname = 'conversation_publication_clock' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
     ALTER TABLE conversation_publication_clock ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;

@@ -308,7 +308,7 @@ export async function tryRunPendingMigrations(
   const deadlineMs = opts.deadlineMs ?? 5000;
   const pollIntervalMs = opts.pollIntervalMs ?? 250;
   const retryBackoffMs = opts.retryBackoffMs ?? 250;
-  const initSchema = opts._hooks?.initSchema ?? (() => engine.initSchema());
+  const initSchema = opts._hooks?.initSchema ?? (() => engine.initSchema({ ifNeeded: true }));
   const hasPending = opts._hooks?.hasPending ?? (() => hasPendingMigrations(engine));
   const sleep = opts._hooks?.sleep ?? ((ms: number) => new Promise(r => setTimeout(r, ms)));
   const now = opts._hooks?.now ?? (() => Date.now());

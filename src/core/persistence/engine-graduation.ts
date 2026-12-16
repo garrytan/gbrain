@@ -133,7 +133,7 @@ export function defaultGraduationDeps(): GraduationDeps {
       if (opts.migrate) {
         try {
           const { hasPendingMigrations } = await import('../migrate.ts');
-          if (await hasPendingMigrations(engine)) await engine.initSchema();
+          if (await hasPendingMigrations(engine)) await engine.initSchema({ ifNeeded: true });
         } catch (error) { await engine.disconnect(); throw error; }
       }
       return engine;

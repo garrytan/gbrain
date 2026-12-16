@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { retryReadOnlyOnDeadlock } from '../deadlock-retry.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { ProgressReporter } from '../progress.ts';
 import type { Chunk, ChunkInput, ResolvedColumn, PageKind } from '../types.ts';
@@ -624,13 +625,13 @@ async function selectWindowJobs(engine: BrainEngine, cursor: ProjectionScanCurso
     seen.add(key);
     return true;
   });
-  const probed = candidates.length ? await engine.executeRaw<{ i: number; source_id: string | null; archived: boolean | null; page_kind: string | null; body_storage: string | null }>(
+  const probed = candidates.length ? await retryReadOnlyOnDeadlock(engine, () => engine.executeRaw<{ i: number; source_id: string | null; archived: boolean | null; page_kind: string | null; body_storage: string | null }>(
     `SELECT k.i,s.id AS source_id,s.archived,p.page_kind,p.body_storage
       FROM jsonb_to_recordset($1::text::jsonb) AS k(i int, source_incarnation uuid, slug text)
       LEFT JOIN LATERAL (SELECT s.id,s.archived FROM sources s WHERE s.incarnation=k.source_incarnation OFFSET 0) s ON true
       LEFT JOIN LATERAL (SELECT p.page_kind,p.body_storage FROM (SELECT p.id FROM pages p WHERE p.source_id=s.id AND p.slug=k.slug OFFSET 0) q
         JOIN pages p ON p.id=q.id WHERE p.deleted_at IS NULL) p ON true`,
-    [JSON.stringify(candidates.map((row, i) => ({ i, source_incarnation: row.source_incarnation, slug: row.slug })))]) : [];
+    [JSON.stringify(candidates.map((row, i) => ({ i, source_incarnation: row.source_incarnation, slug: row.slug })))])) : [];
   const jobs: Array<QueuedJob & { ord: number }> = [];
   for (const probe of probed.sort((a, b) => Number(a.i) - Number(b.i))) {
     const row = candidates[Number(probe.i)]!;
@@ -669,7 +670,7 @@ export interface ProjectionBacklog {
 export async function projectionBacklog(engine: Pick<BrainEngine, 'executeRaw'>, scope: PageReadScope = {}): Promise<Required<ProjectionBacklog>> {
   const params: unknown[] = [];
   const read = pageReadFilter('p', scope, params);
-  const [row] = await engine.executeRaw<Record<'pending' | 'failed' | 'sealable' | 'sealable_with_visual' | 'reimport' | 'ocr_required' | 'protected' | 'archived', number>
+  const [row] = await retryReadOnlyOnDeadlock(engine, () => engine.executeRaw<Record<'pending' | 'failed' | 'sealable' | 'sealable_with_visual' | 'reimport' | 'ocr_required' | 'protected' | 'archived', number>
     & { oldest: number | null; as_of: string }>(`SELECT COUNT(*) FILTER (WHERE k.cls='text')::int AS pending,
       COUNT(*) FILTER (WHERE k.cls='text' AND j.reason='rebuild_failed')::int AS failed,
       COUNT(*) FILTER (WHERE k.cls='sealable')::int AS sealable,
@@ -684,7 +685,7 @@ export async function projectionBacklog(engine: Pick<BrainEngine, 'executeRaw'>,
     FROM page_projection_jobs j JOIN sources s ON s.incarnation=j.source_incarnation
     JOIN pages p ON p.source_id=s.id AND p.slug=j.slug AND p.deleted_at IS NULL
     CROSS JOIN LATERAL (SELECT ${projectionClassSql('p', 's')} AS cls) k
-    WHERE ${read}`, params);
+    WHERE ${read}`, params));
   const oldest = row?.oldest === null || row?.oldest === undefined ? null : Math.max(0, Math.floor(Number(row.oldest)));
   const n = (key: 'pending' | 'failed' | 'sealable' | 'sealable_with_visual' | 'reimport' | 'ocr_required' | 'protected' | 'archived') => Number(row?.[key] ?? 0);
   return { pending: n('pending'), failed: n('failed'), oldest_age_seconds: oldest, sealable: n('sealable'), sealable_with_visual: n('sealable_with_visual'),
@@ -702,11 +703,11 @@ export async function projectionBacklog(engine: Pick<BrainEngine, 'executeRaw'>,
 export async function previewProjectionDrain(engine: Pick<BrainEngine, 'executeRaw'>, limit = 50):
   Promise<Required<ProjectionBacklog> & { rows: Array<{ source_id: string; slug: string; page_kind: string; reason: string; updated_at: string }> }> {
   const backlog = await projectionBacklog(engine);
-  const rows = await engine.executeRaw<{ source_id: string; slug: string; page_kind: string; reason: string; updated_at: string }>(`SELECT s.id AS source_id,j.slug,p.page_kind,j.reason,j.updated_at::text AS updated_at
+  const rows = await retryReadOnlyOnDeadlock(engine, () => engine.executeRaw<{ source_id: string; slug: string; page_kind: string; reason: string; updated_at: string }>(`SELECT s.id AS source_id,j.slug,p.page_kind,j.reason,j.updated_at::text AS updated_at
     FROM page_projection_jobs j ${projectionJobProbes({ media: true })}
     ORDER BY CASE WHEN p.page_kind NOT IN ('markdown','code') THEN 1
       WHEN EXISTS (SELECT 1 FROM pages q WHERE q.source_id=s.id AND q.slug=j.slug AND q.text_projection_revision='${ACTIVATION_SERVED_REVISION}'::uuid) THEN 2
-      ELSE 0 END,j.updated_at,j.source_incarnation,j.slug LIMIT $1`, [Math.max(1, limit)]);
+      ELSE 0 END,j.updated_at,j.source_incarnation,j.slug LIMIT $1`, [Math.max(1, limit)]));
   return { ...backlog, rows };
 }
 

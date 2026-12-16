@@ -28,14 +28,11 @@ CREATE TABLE IF NOT EXISTS git_canonical_brain (
   singleton INTEGER PRIMARY KEY DEFAULT 1 CHECK (singleton = 1),
   strict_sources INTEGER NOT NULL DEFAULT 0 CHECK (strict_sources >= 0)
 );
-${GIT_CANONICAL_COUNT_FUNCTION_SQL}DROP TRIGGER IF EXISTS git_canonical_sources_count_insert ON sources;
-CREATE TRIGGER git_canonical_sources_count_insert AFTER INSERT ON sources
+${GIT_CANONICAL_COUNT_FUNCTION_SQL}CREATE OR REPLACE TRIGGER git_canonical_sources_count_insert AFTER INSERT ON sources
   FOR EACH ROW WHEN (NEW.config->>'canonical' = 'git') EXECUTE FUNCTION gbrain_count_git_canonical_sources();
-DROP TRIGGER IF EXISTS git_canonical_sources_count_update ON sources;
-CREATE TRIGGER git_canonical_sources_count_update AFTER UPDATE ON sources
+CREATE OR REPLACE TRIGGER git_canonical_sources_count_update AFTER UPDATE ON sources
   FOR EACH ROW WHEN (OLD.config->>'canonical' IS DISTINCT FROM NEW.config->>'canonical') EXECUTE FUNCTION gbrain_count_git_canonical_sources();
-DROP TRIGGER IF EXISTS git_canonical_sources_count_delete ON sources;
-CREATE TRIGGER git_canonical_sources_count_delete AFTER DELETE ON sources
+CREATE OR REPLACE TRIGGER git_canonical_sources_count_delete AFTER DELETE ON sources
   FOR EACH ROW WHEN (OLD.config->>'canonical' = 'git') EXECUTE FUNCTION gbrain_count_git_canonical_sources();
 INSERT INTO git_canonical_brain(singleton, strict_sources)
   VALUES (1, (SELECT count(*) FROM sources WHERE config->>'canonical' = 'git'))
