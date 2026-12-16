@@ -42,6 +42,7 @@ import { readFileSync, existsSync } from 'fs';
 import { classifyItemFailure } from '../core/item-failure.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { ATTENDANCE_REPAIR_HELP, isAttendanceRepairRequest } from './extract-attendance-repair.ts';
+import { LINK_DRIFT_HELP } from './extract-link-drift.ts';
 import { join, relative, dirname } from 'path';
 import type { BrainEngine, LinkBatchInput, TimelineBatchInput } from '../core/engine.ts';
 import { isMissingSchemaObject } from '../core/utils.ts';
@@ -879,7 +880,7 @@ Extraction:
   --source db; the default --source fs walk refuses them (exit 2).
 
 Incremental sweep:
-${ATTENDANCE_REPAIR_HELP}
+${ATTENDANCE_REPAIR_HELP}${LINK_DRIFT_HELP}
   gbrain extract --stale [--source-id <id>] [--limit N] [--include-frontmatter]
                          [--catch-up] [--retry-held] [--dry-run] [--json]
       Re-extract links + timeline for stale pages, then the mention pass (entity

@@ -108,7 +108,7 @@ export async function prepareAutomaticLinks(engine: BrainEngine, slug: string,
     ...(policy.skipBodyLinks ? { skipBodyLinks: true } : {}),
     lineGrammar: { enabled: settings?.enabled ?? false, allowUndeclaredTypes: settings?.allowUndeclaredTypes ?? false },
     pack: (await loadActivePackForLocalEngine(engine, { sourceId }))?.manifest ?? null };
-  if (!opts.pack || !settings) return { pageKeys: [{ sourceId, slug }], attendanceComplete: true, settings,
+  if (!opts.pack || !settings) return { pageKeys: [{ sourceId, slug }], attendanceComplete: true, settings, rows: null,
     apply: async () => ({ created: 0, removed: 0, errors: 1, unresolved_count: 1 }) };
   const segmented = bodyUnread(page) ? { id: Number(page.id), slug, source_id: sourceId, type: page.type, frontmatter: page.frontmatter } : null;
   // G5: re-derivation also restores the page's links fence edges (a body with no readable fence leaves them alone).
@@ -164,7 +164,8 @@ export async function prepareAutomaticLinks(engine: BrainEngine, slug: string,
     return [];
   });
   const originRow = metadata.get(`${sourceId}\0${slug}`);
-  return { attendanceComplete, settings, originUpdatedAtIso: originRow?.updated_at_iso ?? null, originKnowledgeRevision: originRow?.knowledge_revision ?? null, pageKeys: [{ sourceId, slug }, ...rows.flatMap(row => [
+  // rows: what apply publishes (null above when the settings or pack are unreadable), read by the link drift preview (#8358).
+  return { attendanceComplete, settings, rows, originUpdatedAtIso: originRow?.updated_at_iso ?? null, originKnowledgeRevision: originRow?.knowledge_revision ?? null, pageKeys: [{ sourceId, slug }, ...rows.flatMap(row => [
     { sourceId: row.from_source_id!, slug: row.from_slug }, { sourceId: row.to_source_id!, slug: row.to_slug },
   ])], apply: async (tx: BrainEngine) => {
     if (!attendanceComplete) return { created: 0, removed: 0, errors: 1, unresolved_count: Math.max(1, unresolved.length) };
