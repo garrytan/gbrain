@@ -380,7 +380,11 @@ inventory:
   same exact-tree contract (`rust-engine.yml`, `workflow_dispatch` and
   `push`, all ten full-suite jobs required with no `skippable` bypass,
   artifact `rust-engine-tree`) so exact-tree merge-train runs clear the
-  platform lane without weakening workflow or job verification.
+  platform lane without weakening workflow or job verification. Clearing
+  `rust-engine.yml/addon` therefore requires a green `workflow_dispatch`
+  (`gh workflow run rust-engine.yml --ref <branch>`) or `push` run rather
+  than a `pull_request` run, and branches predating `rust-engine-tree` must
+  merge `master` before dispatching `rust-engine.yml`.
 
 <a id="ship-lanes"></a>
 ### /ship lanes and CI carry

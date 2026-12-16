@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -7,7 +7,7 @@ import { runInNewContext } from 'node:vm';
 import { load as loadYaml } from 'js-yaml';
 
 type Step = { id?: string; name?: string; uses?: string; if?: string; run?: string; env?: Record<string, string>; with?: Record<string, unknown> };
-type Job = { name?: string; needs?: string | string[]; if?: string; 'runs-on'?: string; outputs?: Record<string, string>; steps?: Step[] };
+type Job = { name?: string; needs?: string | string[]; if?: string; 'runs-on'?: string; 'timeout-minutes'?: number; outputs?: Record<string, string>; steps?: Step[] };
 type Workflow = {
   name?: string;
   on: {
@@ -100,6 +100,16 @@ describe('rust-engine.yml/addon run_profile and rust-engine-tree artifact', () =
     expect(job).toBeDefined();
     expect(job!.name).toBe('rust-engine-tree');
     expect(job!['runs-on']).toBe('ubuntu-latest');
+    expect(job!['timeout-minutes']).toBe(8);
+    expect(wf.jobs.scope!['timeout-minutes']).toBe(8);
+    for (const [jName, jSpec] of [['scope', wf.jobs.scope!], ['rust-engine-tree', job!]] as const) {
+      const first = jSpec.steps!.find(s => s.id === 'checkout');
+      const retry = jSpec.steps!.find(s => s.name === 'Check out again after a stalled first attempt');
+      expect(first?.['continue-on-error'], `${jName} checkout continue-on-error`).toBe(true);
+      expect(retry?.uses, `${jName} checkout retry uses`).toBe(first?.uses);
+      expect(retry?.if, `${jName} checkout retry if`).toContain("steps.checkout.outcome == 'failure'");
+      expect(retry?.with, `${jName} checkout retry with`).toEqual(first?.with);
+    }
 
     const needed = Array.isArray(job!.needs) ? job!.needs : job!.needs ? [job!.needs] : [];
     expect([...needed].sort()).toEqual([
@@ -211,39 +221,40 @@ describe('rust-engine.yml/addon run_profile and rust-engine-tree artifact', () =
       expect(rec.reused).toBeUndefined();
       expect(rec.reuse).toBeUndefined();
 
-      // Fail closed when HEAD_SHA disagrees with checked-out HEAD.
-      const badSha = spawnSync('bash', ['-c', recordStep!.run!], {
-        cwd: root,
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          RUNNER_TEMP: tmp,
-          RUN_ID: '123456789',
-          RUN_ATTEMPT: '1',
-          EVENT: 'push',
-          WORKFLOW: 'Rust engine',
-          HEAD_SHA: '0'.repeat(40),
-          TARGETS: fullTargets,
-        },
-      });
-      expect(badSha.status).not.toBe(0);
-
-      // Fail closed when targets omits darwin-arm64.
-      const badTargets = spawnSync('bash', ['-c', recordStep!.run!], {
-        cwd: root,
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          RUNNER_TEMP: tmp,
-          RUN_ID: '123456789',
-          RUN_ATTEMPT: '1',
-          EVENT: 'push',
-          WORKFLOW: 'Rust engine',
-          HEAD_SHA: headSha,
-          TARGETS: '[{"target":"linux-x64-glibc"}]',
-        },
-      });
-      expect(badTargets.status).not.toBe(0);
+      // Every negative Record rust-engine-tree case runs in a fresh temp dir and writes NO tree.json.
+      const badCases: Array<[string, Record<string, string>]> = [
+        ['mismatched HEAD_SHA', { HEAD_SHA: '0'.repeat(40) }],
+        ['targets omitting darwin-arm64', { TARGETS: '[{"target":"linux-x64-glibc"}]' }],
+        ['RUN_ID=0', { RUN_ID: '0' }],
+        ['RUN_ID=01 (leading zero)', { RUN_ID: '01' }],
+        ['RUN_ID=abc', { RUN_ID: 'abc' }],
+        ['RUN_ATTEMPT=0', { RUN_ATTEMPT: '0' }],
+        ['RUN_ATTEMPT=abc', { RUN_ATTEMPT: 'abc' }],
+      ];
+      for (const [label, overrides] of badCases) {
+        const caseTmp = mkdtempSync(join(tmpdir(), 'gbrain-rust-tree-bad-'));
+        try {
+          const bad = spawnSync('bash', ['-c', recordStep!.run!], {
+            cwd: root,
+            encoding: 'utf8',
+            env: {
+              ...process.env,
+              RUNNER_TEMP: caseTmp,
+              RUN_ID: '123456789',
+              RUN_ATTEMPT: '1',
+              EVENT: 'push',
+              WORKFLOW: 'Rust engine',
+              HEAD_SHA: headSha,
+              TARGETS: fullTargets,
+              ...overrides,
+            },
+          });
+          expect(bad.status, label).not.toBe(0);
+          expect(existsSync(join(caseTmp, 'rust-engine-tree/tree.json')), `${label} writes no tree.json`).toBe(false);
+        } finally {
+          rmSync(caseTmp, { recursive: true, force: true });
+        }
+      }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -288,11 +299,13 @@ describe('rust-engine.yml narrowed Cargo triggers and version-only package.json 
       changedFiles?: string;
       prStateBefore?: string;
       prStateAfter?: string;
-      compare?: { status: string; ahead_by: number; files: Array<{ filename: string; previous_filename?: string }> } | 'fail';
+      compare?: { status: string; ahead_by: number; behind_by?: number; files: Array<{ filename: string; previous_filename?: string }> } | 'fail';
       basePkgJson?: Record<string, unknown> | 'fail';
       headPkgJson?: Record<string, unknown> | 'fail';
       baseSha?: string;
       headSha?: string;
+      failingNode?: boolean;
+      workflowOverride?: string | 'missing';
     };
 
     const runScope = (opts: MockOpts) => {
@@ -353,10 +366,24 @@ describe('rust-engine.yml narrowed Cargo triggers and version-only package.json 
         ].join('\n') + '\n';
         writeFileSync(join(dir, 'gh'), ghScript);
         chmodSync(join(dir, 'gh'), 0o755);
+        if (opts.failingNode) {
+          writeFileSync(join(dir, 'node'), '#!/usr/bin/env bash\nexit 1\n');
+          chmodSync(join(dir, 'node'), 0o755);
+        }
+        let runCwd = root;
+        if (opts.workflowOverride !== undefined) {
+          runCwd = join(dir, 'repo');
+          mkdirSync(join(runCwd, 'scripts'), { recursive: true });
+          copyFileSync(join(root, 'scripts/ci-manifest-diff.sh'), join(runCwd, 'scripts/ci-manifest-diff.sh'));
+          if (opts.workflowOverride !== 'missing') {
+            mkdirSync(join(runCwd, '.github/workflows'), { recursive: true });
+            writeFileSync(join(runCwd, '.github/workflows/rust-engine.yml'), opts.workflowOverride);
+          }
+        }
         const output = join(dir, 'out');
         writeFileSync(output, '');
         const res = spawnSync('bash', ['-c', scopeStep.run!], {
-          cwd: root,
+          cwd: runCwd,
           encoding: 'utf8',
           env: {
             PATH: `${dir}:${process.env.PATH}`,
@@ -448,16 +475,74 @@ describe('rust-engine.yml narrowed Cargo triggers and version-only package.json 
       changedFiles: '3000',
     })).toMatchObject({ run: 'true', rust: 'true', macos: 'true', checks: 'true' });
 
+    // Fail-closed trigger_path_verdict & PR guard cases: failing node, missing/malformed/commented workflows, unsupported globs, CHANGED_FILES=0.
+    expect(runScope({
+      event: 'pull_request',
+      prFiles: [{ filename: 'package.json' }, { filename: 'rust/crates/gbrain-store/src/lib.rs' }],
+      failingNode: true,
+    })).toMatchObject({ run: 'true', rust: 'true', macos: 'true', checks: 'true' });
+
+    expect(runScope({
+      event: 'pull_request',
+      prFiles: [{ filename: 'package.json' }, { filename: 'docs/guide.md' }],
+      failingNode: true,
+    })).toMatchObject({ run: 'true' });
+
+    expect(runScope({
+      event: 'pull_request',
+      prFiles: [{ filename: 'package.json' }, { filename: 'docs/guide.md' }],
+      workflowOverride: 'missing',
+    })).toMatchObject({ run: 'true' });
+
+    expect(runScope({
+      event: 'pull_request',
+      prFiles: [{ filename: 'package.json' }, { filename: 'src/mcp/server.ts' }],
+      workflowOverride: [
+        'on:',
+        '  pull_request:',
+        '    paths:',
+        "      - 'package.json'",
+        '# top-level comment inside paths',
+        '  # 2-space comment inside paths',
+        '    # 4-space comment inside paths',
+        "      - 'src/mcp/**'",
+      ].join('\n'),
+    })).toMatchObject({ run: 'true' });
+
+    expect(runScope({
+      event: 'pull_request',
+      prFiles: [{ filename: 'package.json' }, { filename: 'docs/guide.md' }],
+      workflowOverride: ['on:', '  pull_request:', '    paths:', '      - "!excluded/**"', "      - 'package.json'"].join('\n'),
+    })).toMatchObject({ run: 'true' });
+
+    expect(runScope({
+      event: 'pull_request',
+      prFiles: [{ filename: 'package.json' }, { filename: 'docs/guide.md' }],
+      workflowOverride: ['on:', '  pull_request:', '    paths:', '      not-a-list-entry'].join('\n'),
+    })).toMatchObject({ run: 'true' });
+
+    expect(runScope({
+      event: 'pull_request',
+      prFiles: [{ filename: 'package.json' }],
+      changedFiles: '0',
+    })).toMatchObject({ run: 'true', checks: 'true' });
+
     // Release push to master with version-only package.json skips cleanly.
     expect(runScope({
       event: 'push',
-      compare: { status: 'ahead', ahead_by: 1, files: [{ filename: 'VERSION' }, { filename: 'package.json' }, { filename: 'CHANGELOG.md' }] },
+      compare: { status: 'ahead', ahead_by: 1, behind_by: 0, files: [{ filename: 'VERSION' }, { filename: 'package.json' }, { filename: 'CHANGELOG.md' }] },
+    })).toMatchObject({ run: 'false', rust: 'false', macos: 'false', checks: 'false' });
+
+    // Single-file version-only package.json push skips cleanly.
+    expect(runScope({
+      event: 'push',
+      compare: { status: 'ahead', ahead_by: 1, behind_by: 0, files: [{ filename: 'package.json' }] },
     })).toMatchObject({ run: 'false', rust: 'false', macos: 'false', checks: 'false' });
 
     // Push with non-version package.json edit runs in full (full push parity).
     const pushScriptEdit = runScope({
       event: 'push',
-      compare: { status: 'ahead', ahead_by: 1, files: [{ filename: 'package.json' }] },
+      compare: { status: 'ahead', ahead_by: 1, behind_by: 0, files: [{ filename: 'package.json' }] },
       headPkgJson: scriptChangedPkg,
     });
     expect(pushScriptEdit).toMatchObject({ run: 'true', rust: 'true', macos: 'true', checks: 'true' });
@@ -466,28 +551,51 @@ describe('rust-engine.yml narrowed Cargo triggers and version-only package.json 
     // Push with version-only package.json + Rust-tracked path (src/mcp/server.ts) runs in full (full push parity).
     expect(runScope({
       event: 'push',
-      compare: { status: 'ahead', ahead_by: 1, files: [{ filename: 'package.json' }, { filename: 'src/mcp/server.ts' }] },
+      compare: { status: 'ahead', ahead_by: 1, behind_by: 0, files: [{ filename: 'package.json' }, { filename: 'src/mcp/server.ts' }] },
     })).toMatchObject({ run: 'true', rust: 'true', macos: 'true', checks: 'true' });
 
-    // Fail-closed push cases: compare failure, all-zero BASE_SHA, >=300 files, package.json fetch failure.
+    // Fail-closed push cases: compare failure, all-zero BASE_SHA, >=300 files, package.json fetch failure,
+    // diverged/behind/identical/ahead_by=0/behind_by>0/empty files, push rename away from package.json, failing node.
     expect(runScope({ event: 'push', compare: 'fail' })).toMatchObject({ run: 'true', rust: 'true', macos: 'true', checks: 'true' });
     expect(runScope({
       event: 'push',
       baseSha: '0'.repeat(40),
-      compare: { status: 'ahead', ahead_by: 1, files: [{ filename: 'package.json' }] },
+      compare: { status: 'ahead', ahead_by: 1, behind_by: 0, files: [{ filename: 'package.json' }] },
     })).toMatchObject({ run: 'true', rust: 'true', macos: 'true', checks: 'true' });
     expect(runScope({
       event: 'push',
       compare: {
         status: 'ahead',
         ahead_by: 1,
+        behind_by: 0,
         files: [{ filename: 'package.json' }, ...Array.from({ length: 299 }, (_, i) => ({ filename: `docs/f-${i}.md` }))],
       },
     })).toMatchObject({ run: 'true', rust: 'true', macos: 'true', checks: 'true' });
     expect(runScope({
       event: 'push',
-      compare: { status: 'ahead', ahead_by: 1, files: [{ filename: 'package.json' }] },
+      compare: { status: 'ahead', ahead_by: 1, behind_by: 0, files: [{ filename: 'package.json' }] },
       headPkgJson: 'fail',
+    })).toMatchObject({ run: 'true', rust: 'true', macos: 'true', checks: 'true' });
+    for (const badCompare of [
+      { status: 'diverged', ahead_by: 1, behind_by: 1, files: [{ filename: 'package.json' }] },
+      { status: 'behind', ahead_by: 0, behind_by: 1, files: [{ filename: 'package.json' }] },
+      { status: 'identical', ahead_by: 0, behind_by: 0, files: [{ filename: 'package.json' }] },
+      { status: 'ahead', ahead_by: 0, behind_by: 0, files: [{ filename: 'package.json' }] },
+      { status: 'ahead', ahead_by: 1, behind_by: 1, files: [{ filename: 'package.json' }] },
+      { status: 'ahead', ahead_by: 1, behind_by: 0, files: [] },
+      { status: 'ahead', ahead_by: 1, behind_by: 0, files: [{ filename: 'other.json', previous_filename: 'package.json' }] },
+    ]) {
+      expect(runScope({ event: 'push', compare: badCompare }), JSON.stringify(badCompare)).toMatchObject({
+        run: 'true',
+        rust: 'true',
+        macos: 'true',
+        checks: 'true',
+      });
+    }
+    expect(runScope({
+      event: 'push',
+      compare: { status: 'ahead', ahead_by: 1, behind_by: 0, files: [{ filename: 'package.json' }, { filename: 'docs/a.md' }] },
+      failingNode: true,
     })).toMatchObject({ run: 'true', rust: 'true', macos: 'true', checks: 'true' });
 
     // workflow_dispatch and schedule NEVER skip.

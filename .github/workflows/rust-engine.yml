@@ -224,7 +224,7 @@ jobs:
   # (the API stops at 3000 files, or the call fails), everything runs.
   scope:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     permissions:
       contents: read
       pull-requests: read
@@ -237,6 +237,17 @@ jobs:
     steps:
       - id: checkout
         if: github.event_name == 'pull_request' || github.event_name == 'push'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/workflows/rust-engine.yml
+            scripts/ci-manifest-diff.sh
+          sparse-checkout-cone-mode: false
+      - name: Check out again after a stalled first attempt
+        if: (github.event_name == 'pull_request' || github.event_name == 'push') && steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         with:
@@ -275,55 +286,59 @@ jobs:
           checks_paths+='|scripts/ci-full-suite-tree\.sh$|scripts/ci-bounded-run\.ts$|bunfig\.toml$'
           # Rust tool configuration at the repository root: cargo, rustfmt, clippy and rustup also read it from rust/.
           checks_paths+='|\.?(rustfmt|clippy)\.toml$|rust-toolchain(\.toml)?$|\.cargo/)'
-          # Returns 0 (run) when any stdin path matches on.<event>.paths in .github/workflows/rust-engine.yml
-          # or on any parse/read ambiguity (fail closed); returns 1 (skip) only when cleanly parsed with >= 1 pattern
-          # and zero candidate paths match.
-          any_trigger_path_matches() {
+          # Prints "skip" to stdout (and exits 0) ONLY when on.<event>.paths in .github/workflows/rust-engine.yml
+          # parses cleanly with >= 1 supported pattern and zero stdin paths match. Any match, parse error, missing file,
+          # missing node binary, exception, or non-zero exit prints "run" or empty string, so callers fail closed.
+          trigger_path_verdict() {
             local ev="$1"
             node -e '
-              const fs = require("node:fs");
-              const ev = process.argv[1];
-              if (ev !== "pull_request" && ev !== "push") process.exit(0);
-              if (!fs.existsSync(".github/workflows/rust-engine.yml")) process.exit(0);
-              const lines = fs.readFileSync(".github/workflows/rust-engine.yml", "utf8").split(/\r?\n/);
-              let inOn = false, inEv = false, inPaths = false;
-              const patterns = [];
-              for (const line of lines) {
-                if (/^on:\s*(?:#.*)?$/.test(line)) { inOn = true; inEv = false; inPaths = false; continue; }
-                if (inOn && /^\S/.test(line)) { inOn = false; inEv = false; inPaths = false; }
-                if (!inOn) continue;
-                if (new RegExp("^  " + ev + ":\\s*(?:#.*)?$").test(line)) { inEv = true; inPaths = false; continue; }
-                if (inEv && /^  \S/.test(line)) { inEv = false; inPaths = false; }
-                if (!inEv) continue;
-                if (/^    paths:\s*(?:#.*)?$/.test(line)) { inPaths = true; continue; }
-                if (inPaths && /^    \S/.test(line)) { inPaths = false; continue; }
-                if (!inPaths) continue;
-                if (/^\s*(?:#.*)?$/.test(line)) continue;
-                const m = /^      -\s+(?:\x27([^\x27]*)\x27|"([^"]*)"|([^#\s]+))\s*(?:#.*)?$/.exec(line);
-                if (!m) process.exit(0);
-                const p = m[1] ?? m[2] ?? m[3] ?? "";
-                if (!p || /[!?[\]{}\\]/.test(p)) process.exit(0);
-                patterns.push(p);
-              }
-              if (patterns.length === 0) process.exit(0);
-              const regexes = patterns.map((p) => {
-                let re = "^";
-                for (let i = 0; i < p.length;) {
-                  if (p.startsWith("/**/", i)) { re += "/(?:.*/)?"; i += 4; }
-                  else if (p.startsWith("**/", i)) { re += "(?:.*/)?"; i += 3; }
-                  else if (p.startsWith("/**", i)) { re += "/.*"; i += 3; }
-                  else if (p.startsWith("**", i)) { re += ".*"; i += 2; }
-                  else if (p[i] === "*") { re += "[^/]*"; i += 1; }
-                  else { re += p[i].replace(/[.+^$()|\\]/g, "\\$&"); i += 1; }
+              try {
+                const fs = require("node:fs");
+                const ev = process.argv[1];
+                if (ev !== "pull_request" && ev !== "push") { console.log("run"); process.exit(0); }
+                if (!fs.existsSync(".github/workflows/rust-engine.yml")) { console.log("run"); process.exit(0); }
+                const lines = fs.readFileSync(".github/workflows/rust-engine.yml", "utf8").split(/\r?\n/);
+                let inOn = false, inEv = false, inPaths = false;
+                const patterns = [];
+                for (const line of lines) {
+                  if (/^\s*(?:#.*)?$/.test(line)) continue;
+                  if (/^on:\s*(?:#.*)?$/.test(line)) { inOn = true; inEv = false; inPaths = false; continue; }
+                  if (inOn && /^\S/.test(line)) { inOn = false; inEv = false; inPaths = false; }
+                  if (!inOn) continue;
+                  if (new RegExp("^  " + ev + ":\\s*(?:#.*)?$").test(line)) { inEv = true; inPaths = false; continue; }
+                  if (inEv && /^  \S/.test(line)) { inEv = false; inPaths = false; }
+                  if (!inEv) continue;
+                  if (/^    paths:\s*(?:#.*)?$/.test(line)) { inPaths = true; continue; }
+                  if (inPaths && /^    \S/.test(line)) { inPaths = false; continue; }
+                  if (!inPaths) continue;
+                  const m = /^      -\s+(?:\x27([^\x27]*)\x27|"([^"]*)"|([^#\s]+))\s*(?:#.*)?$/.exec(line);
+                  if (!m) { console.log("run"); process.exit(0); }
+                  const p = m[1] ?? m[2] ?? m[3] ?? "";
+                  if (!p || /[!?[\]{}\\]/.test(p)) { console.log("run"); process.exit(0); }
+                  patterns.push(p);
                 }
-                return new RegExp(re + "$");
-              });
-              const candidates = fs.readFileSync(0, "utf8").split(/\r?\n/).filter(Boolean);
-              for (const c of candidates) {
-                if (regexes.some((re) => re.test(c))) process.exit(0);
+                if (patterns.length === 0) { console.log("run"); process.exit(0); }
+                const regexes = patterns.map((p) => {
+                  let re = "^";
+                  for (let i = 0; i < p.length;) {
+                    if (p.startsWith("/**/", i)) { re += "/(?:.*/)?"; i += 4; }
+                    else if (p.startsWith("**/", i)) { re += "(?:.*/)?"; i += 3; }
+                    else if (p.startsWith("/**", i)) { re += "/.*"; i += 3; }
+                    else if (p.startsWith("**", i)) { re += ".*"; i += 2; }
+                    else if (p[i] === "*") { re += "[^/]*"; i += 1; }
+                    else { re += p[i].replace(/[.+^$()|\\]/g, "\\$&"); i += 1; }
+                  }
+                  return new RegExp(re + "$");
+                });
+                const candidates = fs.readFileSync(0, "utf8").split(/\r?\n/).filter(Boolean);
+                for (const c of candidates) {
+                  if (regexes.some((re) => re.test(c))) { console.log("run"); process.exit(0); }
+                }
+                console.log("skip");
+              } catch {
+                console.log("run");
               }
-              process.exit(1);
-            ' "$ev"
+            ' "$ev" 2>/dev/null || printf 'run\n'
           }
           drop_version_only_package_json() {
             local files_list="$1" prev_list="$2" kept
@@ -353,7 +368,7 @@ jobs:
                 names=$(cut -c3- <<< "$records")
                 if drop_version_only_package_json "$files" "$prev_files"; then
                   names=$(grep -Fxv 'package.json' <<< "$names" || true)
-                  if [ -z "$names" ] || ! any_trigger_path_matches pull_request <<< "$names"; then
+                  if [ -z "$names" ] || [ "$(trigger_path_verdict pull_request <<< "$names")" = skip ]; then
                     run=false
                     rust=false
                     macos=false
@@ -376,12 +391,12 @@ jobs:
               && [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ] \
               && [[ "${HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
               && records=$(gh api "repos/$REPO/compare/$BASE_SHA...$HEAD_SHA?per_page=1" \
-                --jq 'if (.status == "ahead" or .status == "diverged") and (.ahead_by > 0) and ((.files | length) > 0) and ((.files | length) < 300) then (.files[] | "F \(.filename | gsub("\n"; " "))", (.previous_filename // empty | "P \(gsub("\n"; " "))")) else error("incomplete_compare") end'); then
+                --jq 'if (.status == "ahead") and ((.behind_by // 1) == 0) and (.ahead_by > 0) and ((.files | length) > 0) and ((.files | length) < 300) then (.files[] | "F \(.filename | gsub("\n"; " "))", (.previous_filename // empty | "P \(gsub("\n"; " "))")) else error("incomplete_compare") end'); then
               files=$(sed -n 's/^F //p' <<< "$records")
               prev_files=$(sed -n 's/^P //p' <<< "$records")
               if drop_version_only_package_json "$files" "$prev_files"; then
                 names=$(cut -c3- <<< "$records" | grep -Fxv 'package.json' || true)
-                if [ -z "$names" ] || ! any_trigger_path_matches push <<< "$names"; then
+                if [ -z "$names" ] || [ "$(trigger_path_verdict push <<< "$names")" = skip ]; then
                   run=false
                   rust=false
                   macos=false
@@ -1485,9 +1500,16 @@ jobs:
       && needs.keyword-goldens.result == 'success'
       && needs.without-rust.result == 'success' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
         with:
