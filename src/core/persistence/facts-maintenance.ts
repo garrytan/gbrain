@@ -605,7 +605,6 @@ function applyBatchToUnresolved(
     const carried = prev.filter(r => !isEntityMovedRefusal(r));
     const followedPrev = prev.filter(r => isEntityMovedRefusal(r));
     if (followedPrev.length > 1) {
-      const coveredParts = new Set(rows.map(partIndexOf).filter((p): p is number => p !== null));
       const allHaveFacts = followedPrev.every(r => Array.isArray((r.intent as ManagedFactIntent | null)?.facts))
         && rows.every(r => Array.isArray((r.intent as ManagedFactIntent | null)?.facts));
       const nextFacts = allHaveFacts
@@ -615,7 +614,15 @@ function applyBatchToUnresolved(
         ? followedPrev.reduce((sum, r) => sum + ((r.intent as ManagedFactIntent).facts?.length ?? 0), 0)
         : 0;
       const coveredAllByFacts = allHaveFacts && prevFacts > 0 && nextFacts >= prevFacts;
-      if (!coveredAllByFacts) {
+      // readmitMovedFacts admits all uncompacted entity-moved rows for a slug together via regroupParts
+      // (which renumbers retry parts starting at 1), so a committed compacted retry covers all followedPrev rows.
+      const compactedCommittedCoverage = nextUnresolved.length === 0
+        && rows.some(r => r.compacted)
+        && followedPrev.every(r => !r.compacted
+          && r.page_id === rows[0]?.page_id
+          && ((r.intent as ManagedFactIntent | null)?.facts?.length ?? 0) > 0);
+      if (!coveredAllByFacts && !compactedCommittedCoverage) {
+        const coveredParts = new Set(rows.map(partIndexOf).filter((p): p is number => p !== null));
         for (const oldRow of followedPrev) {
           const oldPart = partIndexOf(oldRow);
           if (!oldRow.intent || oldPart === null || !coveredParts.has(oldPart)) carried.push(oldRow);
@@ -688,7 +695,7 @@ export async function inspectManagedFactsBatchRefusals(
       if (entities.length < children.length && completion.state !== 'committed') {
         hasUninspectableUncommitted = true;
       }
-    } else if (!completion.compacted) {
+    } else if (!completion.compacted || completion.state === 'committed') {
       const count = Number(completion.outcome?.entity_requests);
       if (Number.isInteger(count) && count > 0) {
         entities = await readBatchEntities(engine, scope, completion, meta.batchKey);

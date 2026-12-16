@@ -17,6 +17,10 @@ import { configureGateway, resetGateway, __setChatTransportForTests, __setEmbedT
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { MinionWorker } from '../src/core/minions/worker.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
+import { runFactsDrain } from '../src/core/facts/drain.ts';
+import { JobRefusedError, UnrecoverableError } from '../src/core/minions/errors.ts';
+import { jobRefusal } from '../src/core/minions/refusal.ts';
+import { stripFactsAttributionSuffix } from '../src/core/minions/error-classify.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { classifyDeadFactsAbsorb, factsAbsorbWriteKey, FACTS_ABSORB_RETRY_STATE_KEY, readDeadFactsAbsorbRetry, updateDeadFactsAbsorbKeys } from '../src/core/facts/dead-absorb-retry.ts';
 import { classifyJobError } from '../src/core/minions/error-classify.ts';
@@ -724,8 +728,360 @@ for (const backend of testBackends()) {
       expect((truncCheck.details as Record<string, any>).facts_absorb.truncated).toBe(true);
       expect(truncCheck.message).not.toContain('nothing needs retrying');
     }, { databaseUrl }), 120_000);
+
+    test('Pass 3 red-team#1: housekeeping-compacted committed follow-ups (single-part and renumbered multi-part entity-moved-retry) resolve prior failures while compacted uncommitted follow-ups fail closed', () => managedBrain(async (brain) => {
+      const { engine } = brain;
+      const { digest } = await import('../src/core/persistence/digest.ts');
+      const reqIdOf = (batchKey: string, slug: string, part = 1): string => {
+        const hex = digest(part === 1 ? [batchKey, slug] : [batchKey, slug, part]);
+        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+      };
+
+      const destA = 'entities/p3-alpha';
+      const destB = 'entities/p3-beta';
+      const destC = 'entities/p3-gamma';
+      const pageA = await createPage(brain, destA, 'entity', 'P3 Alpha', 'Alpha body.');
+      const pageB = await createPage(brain, destB, 'entity', 'P3 Beta', 'Beta body.');
+      const pageC = await createPage(brain, destC, 'entity', 'P3 Gamma', 'Gamma body.');
+
+      // (a) Single-part failed root + housekeeping-compacted committed file-refusal-retry #1 -> resolved: true
+      const orig1 = await createPage(brain, 'notes/p3-compacted-followup', 'note', 'P3 Compacted Followup', 'Body.');
+      const [origRow1] = await engine.executeRaw<Record<string, any>>('SELECT * FROM persistence_requests WHERE id=$1::uuid', [orig1.rowId]);
+      const principal = { kind: origRow1.principal_kind, id: origRow1.principal_id };
+      const rootKey1 = digest(['managed-facts-v1', principal, origRow1.source_incarnation, origRow1.id]);
+      const followKey1 = digest([rootKey1, 'file-refusal-retry', 1]);
+      const rootEnt1 = randomUUID();
+      const rootComp1 = randomUUID();
+      const followEnt1 = randomUUID();
+      const followComp1 = randomUUID();
+      await engine.transaction(async tx => {
+        await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
+        await tx.executeRaw(
+          `INSERT INTO persistence_requests (id, request_id, digest, authority, intent_bytes, terminal_reservation, operation, source_id, source_incarnation, principal_kind, principal_id, slug, page_id, state, intent, outcome, compacted, error_code)
+           VALUES
+             ($1::uuid, $2::uuid, 'd-p3-r1', $12::jsonb, 0, 0, 'extract_facts', $7, $8::uuid, $9, $10, $11, $13, 'conflict', $3::jsonb, '{}'::jsonb, false, 'source_changed'),
+             ($4::uuid, $5::uuid, 'd-p3-rc1', $12::jsonb, 0, 0, 'extract_facts', $7, $8::uuid, $9, $10, '__managed_facts_complete__', NULL, 'conflict', $6::jsonb, '{}'::jsonb, false, 'source_changed'),
+             ($14::uuid, $15::uuid, 'd-p3-f1', $12::jsonb, 0, 0, 'extract_facts', $7, $8::uuid, $9, $10, $11, $13, 'committed', NULL, $16::jsonb, true, NULL),
+             ($17::uuid, $18::uuid, 'd-p3-fc1', $12::jsonb, 0, 0, 'extract_facts', $7, $8::uuid, $9, $10, '__managed_facts_complete__', NULL, 'committed', NULL, $19::jsonb, true, NULL)`,
+          [
+            rootEnt1, reqIdOf(rootKey1, destA), { kind: 'managed_facts_entity', batchKey: rootKey1, facts: [{ claim: 'a' }] },
+            rootComp1, reqIdOf(rootKey1, '__managed_facts_complete__'), { kind: 'managed_facts_complete', batchKey: rootKey1, children: [rootEnt1] },
+            origRow1.source_id, origRow1.source_incarnation, origRow1.principal_kind, origRow1.principal_id, destA, origRow1.authority, pageA.pageId,
+            followEnt1, reqIdOf(followKey1, destA), { kind: 'managed_facts_entity', batch_key: followKey1, inserted: 1 },
+            followComp1, reqIdOf(followKey1, '__managed_facts_complete__'), { kind: 'managed_facts_complete', batch_key: followKey1, entity_requests: 1 },
+          ],
+        );
+      });
+      const res1 = await inspectManagedFactsBatchRefusals(engine, orig1.rowId);
+      expect(res1).toEqual({ resolved: true, destinations: [] });
+
+      // (b) Multi-part root (part 1 committed, parts 2 & 3 entity-moved revision_conflict) + compacted committed entity-moved-retry #1 (renumbered parts 1..2, intent=NULL) -> resolved: true
+      const { FACTS_ENTITY_CHANGED_MESSAGE } = await import('../src/core/persistence/verb-errors.ts');
+      const orig2 = await createPage(brain, 'notes/p3-compacted-multipart', 'note', 'P3 Compacted Multipart', 'Body.');
+      const [origRow2] = await engine.executeRaw<Record<string, any>>('SELECT * FROM persistence_requests WHERE id=$1::uuid', [orig2.rowId]);
+      const rootKey2 = digest(['managed-facts-v1', principal, origRow2.source_incarnation, origRow2.id]);
+      const followKey2 = digest([rootKey2, 'entity-moved-retry', 1]);
+      const r2p1 = randomUUID();
+      const r2p2 = randomUUID();
+      const r2p3 = randomUUID();
+      const r2c = randomUUID();
+      const f2p1 = randomUUID();
+      const f2p2 = randomUUID();
+      const f2c = randomUUID();
+      await engine.transaction(async tx => {
+        await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
+        await tx.executeRaw(
+          `INSERT INTO persistence_requests (id, request_id, digest, authority, intent_bytes, terminal_reservation, operation, source_id, source_incarnation, principal_kind, principal_id, slug, page_id, state, intent, outcome, compacted, error_code, error_message)
+           VALUES
+             ($1::uuid, $2::uuid, 'd-mp-r1', $15::jsonb, 0, 0, 'extract_facts', $10, $11::uuid, $12, $13, $14, $16, 'committed', $3::jsonb, $4::jsonb, false, NULL, NULL),
+             ($5::uuid, $6::uuid, 'd-mp-r2', $15::jsonb, 0, 0, 'extract_facts', $10, $11::uuid, $12, $13, $14, $16, 'conflict', $7::jsonb, '{}'::jsonb, false, 'revision_conflict', $30),
+             ($8::uuid, $9::uuid, 'd-mp-r3', $15::jsonb, 0, 0, 'extract_facts', $10, $11::uuid, $12, $13, $14, $16, 'conflict', $17::jsonb, '{}'::jsonb, false, 'revision_conflict', $30),
+             ($18::uuid, $19::uuid, 'd-mp-rc', $15::jsonb, 0, 0, 'extract_facts', $10, $11::uuid, $12, $13, '__managed_facts_complete__', NULL, 'conflict', $20::jsonb, '{}'::jsonb, false, 'revision_conflict', $30),
+             ($21::uuid, $22::uuid, 'd-mp-f1', $15::jsonb, 0, 0, 'extract_facts', $10, $11::uuid, $12, $13, $14, $16, 'committed', NULL, $23::jsonb, true, NULL, NULL),
+             ($24::uuid, $25::uuid, 'd-mp-f2', $15::jsonb, 0, 0, 'extract_facts', $10, $11::uuid, $12, $13, $14, $16, 'committed', NULL, $26::jsonb, true, NULL, NULL),
+             ($27::uuid, $28::uuid, 'd-mp-fc', $15::jsonb, 0, 0, 'extract_facts', $10, $11::uuid, $12, $13, '__managed_facts_complete__', NULL, 'committed', NULL, $29::jsonb, true, NULL, NULL)`,
+          [
+            r2p1, reqIdOf(rootKey2, destB, 1), { kind: 'managed_facts_entity', batchKey: rootKey2, part: { index: 1, of: 3 }, facts: [{ claim: 'p1' }] }, { kind: 'managed_facts_entity', batch_key: rootKey2, part: { index: 1, of: 3 } },
+            r2p2, reqIdOf(rootKey2, destB, 2), { kind: 'managed_facts_entity', batchKey: rootKey2, part: { index: 2, of: 3 }, facts: [{ claim: 'p2' }] },
+            r2p3, reqIdOf(rootKey2, destB, 3),
+            origRow2.source_id, origRow2.source_incarnation, origRow2.principal_kind, origRow2.principal_id, destB, origRow2.authority, pageB.pageId,
+            { kind: 'managed_facts_entity', batchKey: rootKey2, part: { index: 3, of: 3 }, facts: [{ claim: 'p3' }] },
+            r2c, reqIdOf(rootKey2, '__managed_facts_complete__'), { kind: 'managed_facts_complete', batchKey: rootKey2, children: [r2p1, r2p2, r2p3] },
+            f2p1, reqIdOf(followKey2, destB, 1), { kind: 'managed_facts_entity', batch_key: followKey2, part: { index: 1, of: 2 } },
+            f2p2, reqIdOf(followKey2, destB, 2), { kind: 'managed_facts_entity', batch_key: followKey2, part: { index: 2, of: 2 } },
+            f2c, reqIdOf(followKey2, '__managed_facts_complete__'), { kind: 'managed_facts_complete', batch_key: followKey2, entity_requests: 2 },
+            FACTS_ENTITY_CHANGED_MESSAGE,
+          ],
+        );
+      });
+      const res2 = await inspectManagedFactsBatchRefusals(engine, orig2.rowId);
+      expect(res2).toEqual({ resolved: true, destinations: [] });
+
+      // (c) Compacted uncommitted follow-up completion still fails closed (never clears unresolved root)
+      const orig3 = await createPage(brain, 'notes/p3-compacted-uncommitted', 'note', 'P3 Compacted Uncommitted', 'Body.');
+      const [origRow3] = await engine.executeRaw<Record<string, any>>('SELECT * FROM persistence_requests WHERE id=$1::uuid', [orig3.rowId]);
+      const rootKey3 = digest(['managed-facts-v1', principal, origRow3.source_incarnation, origRow3.id]);
+      const followKey3 = digest([rootKey3, 'file-refusal-retry', 1]);
+      const r3e = randomUUID();
+      const r3c = randomUUID();
+      const f3c = randomUUID();
+      await engine.transaction(async tx => {
+        await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
+        await tx.executeRaw(
+          `INSERT INTO persistence_requests (id, request_id, digest, authority, intent_bytes, terminal_reservation, operation, source_id, source_incarnation, principal_kind, principal_id, slug, page_id, state, intent, outcome, compacted, error_code)
+           VALUES
+             ($1::uuid, $2::uuid, 'd-cu-r1', $12::jsonb, 0, 0, 'extract_facts', $7, $8::uuid, $9, $10, $11, $13, 'conflict', $3::jsonb, '{}'::jsonb, false, 'source_changed'),
+             ($4::uuid, $5::uuid, 'd-cu-rc', $12::jsonb, 0, 0, 'extract_facts', $7, $8::uuid, $9, $10, '__managed_facts_complete__', NULL, 'conflict', $6::jsonb, '{}'::jsonb, false, 'source_changed'),
+             ($14::uuid, $15::uuid, 'd-cu-fc', $12::jsonb, 0, 0, 'extract_facts', $7, $8::uuid, $9, $10, '__managed_facts_complete__', NULL, 'conflict', NULL, $16::jsonb, true, 'source_changed')`,
+          [
+            r3e, reqIdOf(rootKey3, destC), { kind: 'managed_facts_entity', batchKey: rootKey3, facts: [{ claim: 'c' }] },
+            r3c, reqIdOf(rootKey3, '__managed_facts_complete__'), { kind: 'managed_facts_complete', batchKey: rootKey3, children: [r3e] },
+            origRow3.source_id, origRow3.source_incarnation, origRow3.principal_kind, origRow3.principal_id, destC, origRow3.authority, pageC.pageId,
+            f3c, reqIdOf(followKey3, '__managed_facts_complete__'), { kind: 'managed_facts_complete', batch_key: followKey3, entity_requests: 1 },
+          ],
+        );
+      });
+      const res3 = await inspectManagedFactsBatchRefusals(engine, orig3.rowId);
+      expect(res3).not.toBeNull();
+      expect(res3!.resolved).toBe(false);
+      expect(res3!.destinations[0]!.target_slug).toBe(destC);
+    }, { databaseUrl }), 120_000);
+
+    test('Pass 3 red-team#4: exact 100 resolved dead jobs do not false-warn truncated; 101st row sets truncated with read-only fix locally and remotely', () => managedBrain(async (brain) => {
+      const { engine } = brain;
+      const { digest } = await import('../src/core/persistence/digest.ts');
+      const reqIdOf = (batchKey: string, slug: string): string => {
+        const hex = digest([batchKey, slug]);
+        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+      };
+      const orig = await createPage(brain, 'notes/p3-cap-origin', 'note', 'P3 Cap Origin', 'Origin body.');
+      const dest = await createPage(brain, 'entities/p3-cap-dest', 'entity', 'P3 Cap Dest', 'Dest body.');
+      const [origRow] = await engine.executeRaw<Record<string, any>>('SELECT * FROM persistence_requests WHERE id=$1::uuid', [orig.rowId]);
+      const principal = { kind: origRow.principal_kind, id: origRow.principal_id };
+      const rootKey = digest(['managed-facts-v1', principal, origRow.source_incarnation, origRow.id]);
+      const entId = randomUUID();
+      const compId = randomUUID();
+      await engine.transaction(async tx => {
+        await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
+        await tx.executeRaw(
+          `INSERT INTO persistence_requests (id, request_id, digest, authority, intent_bytes, terminal_reservation, operation, source_id, source_incarnation, principal_kind, principal_id, slug, page_id, state, intent, outcome, compacted)
+           VALUES
+             ($1::uuid, $2::uuid, 'd-cap-e', $10::jsonb, 0, 0, 'extract_facts', $5, $6::uuid, $7, $8, $9, $11, 'committed', $3::jsonb, $4::jsonb, false),
+             ($12::uuid, $13::uuid, 'd-cap-c', $10::jsonb, 0, 0, 'extract_facts', $5, $6::uuid, $7, $8, '__managed_facts_complete__', NULL, 'committed', $14::jsonb, $15::jsonb, false)`,
+          [
+            entId, reqIdOf(rootKey, 'entities/p3-cap-dest'), { kind: 'managed_facts_entity', batchKey: rootKey, facts: [{ claim: 'x' }] }, { kind: 'managed_facts_entity', batch_key: rootKey },
+            origRow.source_id, origRow.source_incarnation, origRow.principal_kind, origRow.principal_id, 'entities/p3-cap-dest', origRow.authority, dest.pageId,
+            compId, reqIdOf(rootKey, '__managed_facts_complete__'), { kind: 'managed_facts_complete', batchKey: rootKey, children: [entId] }, { kind: 'managed_facts_complete', batch_key: rootKey, entity_requests: 1 },
+          ],
+        );
+      });
+      await engine.executeRaw("DELETE FROM minion_jobs WHERE name='facts-absorb'");
+      const capQueue = new MinionQueue(engine);
+      // Seed exactly 100 dead rows pointing at the resolved originalRequestId
+      for (let i = 0; i < 100; i++) {
+        await capQueue.add('facts-absorb', { slug: `notes/p3-cap-${i}`, sourceId: 'default', persistence_request_id: orig.rowId }, { queue: 'default' });
+      }
+      await engine.executeRaw("UPDATE minion_jobs SET status='dead', error_text='resolved', finished_at=now() WHERE name='facts-absorb'");
+      const exact100 = await runDoctorCheck(engine);
+      expect(exact100.status).toBe('ok');
+      expect((exact100.details as Record<string, any> | undefined)?.facts_absorb?.truncated).toBeUndefined();
+
+      // Add the 101st candidate dead row -> truncated MUST flip true AND attach a read-only inspection fix
+      const extraJob = await capQueue.add('facts-absorb', { slug: 'notes/p3-cap-100', sourceId: 'default', persistence_request_id: orig.rowId }, { queue: 'default' });
+      await engine.executeRaw("UPDATE minion_jobs SET status='dead', error_text='resolved', finished_at=now() WHERE id=$1", [extraJob.id]);
+      const local101 = await runDoctorCheck(engine);
+      expect(local101.status).toBe('warn');
+      expect((local101.details as Record<string, any>).facts_absorb.truncated).toBe(true);
+      expect((local101.details as Record<string, any>).facts_absorb.jobs_still_dead).toBe(0);
+      expect(local101.fix?.argv).toEqual(['gbrain', 'jobs', 'list', '--status', 'dead', '--name', 'facts-absorb', '--json']);
+
+      const remote101 = await runDoctorCheck(engine, { remote: true });
+      expect(remote101.status).toBe('warn');
+      expect(remote101.fix?.argv).toEqual(['gbrain', 'doctor', '--only', 'facts_extraction_health', '--json']);
+      expect(remote101.fix?.actor).toBe('user');
+    }, { databaseUrl }), 120_000);
+
+    test('Pass 3 red-team#5: DETERMINISTIC_WRITE_REFUSALS (permission_denied/invalid_params) with destination attribution preserve trailing suffix and structured JobRefusedError', () => managedBrain(async (brain) => {
+      const { engine } = brain;
+      const originSlug = 'notes/p3-det-origin';
+      const destSlug = 'entities/p3-det-dest';
+      const origin = await createPage(brain, originSlug, 'note', 'P3 Det Origin',
+        'P3 Det Dest handles strict deterministic refusal attribution checks for facts absorb. '.repeat(4));
+      await createPage(brain, destSlug, 'entity', 'P3 Det Dest', 'Destination entity.');
+
+      // Exercise the real stored-batch replay path: trigger a managed destination refusal, switch its stored
+      // entity refusal code to permission_denied (in DETERMINISTIC_WRITE_REFUSALS), and re-run the handler.
+      await engine.setConfig('facts.extraction_enabled', 'true');
+      await engine.setConfig('embedding_disabled', 'true');
+      unlinkSync(join(brain.root, `${destSlug}.md`));
+      await runDeadFactsAbsorbJob(brain, { slug: originSlug, ...origin }, {
+        fact: 'P3 Det Dest handles strict deterministic refusal attribution checks.',
+        entity: destSlug,
+      });
+      await engine.transaction(async tx => {
+        await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
+        await tx.executeRaw(
+          `UPDATE persistence_requests SET error_code='permission_denied', error_message='The write grant does not cover this destination.'
+           WHERE operation='extract_facts' AND slug=$1 AND state<>'committed'`,
+          [destSlug],
+        );
+      });
+
+      configureGateway({
+        chat_model: CHAT_MODEL,
+        embedding_model: 'openai:text-embedding-3-large',
+        embedding_dimensions: 1536,
+        env: { ANTHROPIC_API_KEY: 'sk-ant-test', OPENAI_API_KEY: 'sk-test' },
+      });
+      __setChatTransportForTests(async (): Promise<ChatResult> => ({
+        text: JSON.stringify({
+          facts: [{ fact: 'P3 Det Dest handles strict deterministic refusal attribution checks.', kind: 'fact', entity: destSlug, confidence: 0.95, notability: 'high' }],
+        }),
+        blocks: [],
+        stopReason: 'end',
+        usage: USAGE,
+        model: CHAT_MODEL,
+        providerId: 'anthropic',
+      }));
+      try {
+        const handler = makeFactsAbsorbHandler(engine);
+        const err = await handler({
+          id: 9901,
+          name: 'facts-absorb',
+          signal: new AbortController().signal,
+          data: {
+            slug: originSlug,
+            sourceId: 'default',
+            source: 'mcp:put_page',
+            sessionId: `put_page:${originSlug}`,
+            notabilityFilter: 'all',
+            visibility: 'private',
+            persistence_request_id: origin.rowId,
+            page_id: origin.pageId,
+            revision: origin.revision,
+          },
+        } as never).catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(UnrecoverableError);
+        expect(err).toBeInstanceOf(JobRefusedError);
+        const msg = (err as Error).message;
+        expect(msg).toContain('facts_absorb_write_refused (permission_denied)');
+        expect(msg).toContain(`target=${destSlug}`);
+        expect(msg).toContain(`original_request_id=${origin.rowId}`);
+        // Attribution suffix MUST sit at the very end so stripFactsAttributionSuffix strips it cleanly
+        expect(stripFactsAttributionSuffix(msg)).not.toContain(`target=${destSlug}`);
+        const refusal = jobRefusal(err);
+        expect(refusal).not.toBeNull();
+        expect(refusal!.code).toBe('permission_denied');
+        expect(refusal!.target_slug).toBe(destSlug);
+        expect(refusal!.original_request_id).toBe(origin.rowId);
+      } finally {
+        __setChatTransportForTests(null);
+        resetGateway();
+      }
+    }, { databaseUrl }), 120_000);
   });
 }
+
+describe('GST-6991 Pass 3 PGLite-specific regressions (red-team#2 & red-team#3)', () => {
+  test('red-team#2: PGLite runFactsDrain dead-letters destination refusals on attempt 1 with structured job.result.refusal', () => managedBrain(async (brain) => {
+    const { engine, root } = brain;
+    await engine.setConfig('facts.extraction_enabled', 'true');
+    await engine.setConfig('embedding_disabled', 'true');
+    const originSlug = 'notes/p3-drain-origin';
+    const destSlug = 'companies/p3-drain-dest';
+    await createPage(brain, destSlug, 'company', 'P3 Drain Dest', 'P3 Drain Dest builds synthetic tools.');
+    const origin = await createPage(brain, originSlug, 'note', 'P3 Drain Origin',
+      'P3 Drain Dest ships weekly synthetic releases for PGLite drain parity checks. '.repeat(4));
+    unlinkSync(join(root, `${destSlug}.md`));
+
+    await engine.executeRaw("DELETE FROM minion_jobs WHERE name='facts-absorb'");
+    const queue = new MinionQueue(engine);
+    const job = await queue.add('facts-absorb', {
+      slug: originSlug,
+      sourceId: 'default',
+      source: 'mcp:put_page',
+      sessionId: `put_page:${originSlug}`,
+      notabilityFilter: 'all',
+      visibility: 'private',
+      persistence_request_id: origin.rowId,
+      page_id: origin.pageId,
+      revision: origin.revision,
+    }, { queue: 'default', idempotency_key: factsAbsorbWriteKey(origin.rowId), max_attempts: 5, backoff_delay: 1_000 });
+
+    await withEnv({ ANTHROPIC_API_KEY: 'sk-ant-test', OPENAI_API_KEY: 'sk-test' }, async () => {
+      configureGateway({
+        chat_model: CHAT_MODEL,
+        embedding_model: 'openai:text-embedding-3-large',
+        embedding_dimensions: 1536,
+        env: { ANTHROPIC_API_KEY: 'sk-ant-test', OPENAI_API_KEY: 'sk-test' },
+      });
+      __setChatTransportForTests(async (): Promise<ChatResult> => ({
+        text: JSON.stringify({
+          facts: [{ fact: 'P3 Drain Dest ships weekly synthetic releases.', kind: 'fact', entity: destSlug, confidence: 0.95, notability: 'high' }],
+        }),
+        blocks: [],
+        stopReason: 'end',
+        usage: USAGE,
+        model: CHAT_MODEL,
+        providerId: 'anthropic',
+      }));
+      try {
+        const drainRes = await runFactsDrain(engine, { owner: 'cycle', log: () => {} });
+        expect(drainRes.failed).toBe(1);
+        expect(drainRes.error?.reason).toBe('dead');
+      } finally {
+        __setChatTransportForTests(null);
+        resetGateway();
+      }
+    });
+
+    const after = (await queue.getJob(job.id))!;
+    expect(after.status).toBe('dead');
+    expect(after.attempts_made).toBe(1);
+    const jobResult = after.result as Record<string, any> | null;
+    expect(jobResult?.job_outcome).toBe('refused');
+    expect(jobResult?.refusal?.code).toBe('source_changed');
+    expect(jobResult?.refusal?.target_slug).toBe(destSlug);
+    expect(jobResult?.refusal?.original_request_id).toBe(origin.rowId);
+
+    const check = await runDoctorCheck(engine);
+    expect(check.status).toBe('warn');
+    expect((check.details as Record<string, any>).facts_absorb.jobs_still_dead).toBe(1);
+    expect(check.message).toContain(destSlug);
+  }), 120_000);
+
+  test('red-team#3: missing persistence_requests table falls back per-row to destinationsFromJobResult instead of suppressing dead jobs', async () => {
+    const db = new PGLiteEngine();
+    await db.connect({});
+    await db.initSchema();
+    try {
+      const origReqId = randomUUID();
+      const targetReqId = randomUUID();
+      const queue = new MinionQueue(db);
+      const j1 = await queue.add('facts-absorb', { slug: 'notes/no-pr-table-1', sourceId: 'default', persistence_request_id: origReqId }, { queue: 'default' });
+      const j2 = await queue.add('facts-absorb', { slug: 'notes/no-pr-table-2', sourceId: 'default' }, { queue: 'default' });
+      await db.executeRaw(
+        "UPDATE minion_jobs SET status='dead', error_text='file missing', result=$2::jsonb, finished_at=now() WHERE id=$1",
+        [j1.id, { job_outcome: 'refused', refusal: { code: 'source_changed', reason: 'canonical_file_missing', target_slug: 'entities/fallback-dest', target_request_id: targetReqId, original_request_id: origReqId, message: 'file missing' } }],
+      );
+      await db.executeRaw(
+        "UPDATE minion_jobs SET status='dead', error_text='other dead failure', finished_at=now() WHERE id=$1",
+        [j2.id],
+      );
+      // Drop persistence_requests to simulate a legacy v5 DB that has minion_jobs without persistence_requests.
+      await db.executeRaw('DROP TABLE IF EXISTS persistence_requests CASCADE');
+
+      const check = await runDoctorCheck(db);
+      expect(check.status).toBe('warn');
+      const details = (check.details as Record<string, any>).facts_absorb;
+      expect(details.jobs_still_dead).toBe(2);
+      const row1 = (details.dead_jobs as Array<Record<string, any>>).find(j => j.id === j1.id);
+      expect(row1?.destinations?.[0]?.target_slug).toBe('entities/fallback-dest');
+    } finally {
+      await db.disconnect();
+    }
+  }, 60_000);
+});
 
 describe('GST-6991 Pass 1 & Pass 2 unit regressions: attribution suffix never causes error misclassification', () => {
   test('classifyDeadFactsAbsorb and classifyJobError ignore destination slug keywords, parens in slugs, and 401/429/500 UUID fragments', () => {

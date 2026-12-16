@@ -15,6 +15,7 @@ import { connectedEngine, doctorSourceIds, type DoctorContext, type DoctorEntry 
 import { inspectManagedFactsBatchRefusals, type ManagedFactsDestinationRefusal } from '../../../core/persistence/facts-maintenance.ts';
 import { agentFix, checkError, doctorVerify } from '../check-fix.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
+import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
 
 async function runEvalCapture(ctx: DoctorContext): Promise<Check[]> {
   const { progress } = ctx;
@@ -333,6 +334,19 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
       const newestDead = dead.jobs[0];
       if (newestDead && !check.fix) {
         check.fix = buildDeadFactsAbsorbFix(newestDead, remote);
+      } else if (dead.truncated && !check.fix) {
+        check.fix = remote
+          ? agentFix(
+              ['gbrain', 'doctor', '--only', 'facts_extraction_health', '--json'],
+              'Read-only: run on the brain host to inspect dead facts-absorb jobs beyond the scan cap.',
+              'facts_extraction_health',
+              { actor: 'user' },
+            )
+          : agentFix(
+              ['gbrain', 'jobs', 'list', '--status', 'dead', '--name', 'facts-absorb', '--json'],
+              'Read-only: lists dead facts-absorb jobs beyond the doctor scan cap so older unresolved failures can be inspected.',
+              'facts_extraction_health',
+            );
       }
     }
     // C-9: the dead page-write facts-absorb retry set, whatever the 24 h window holds.
@@ -523,22 +537,33 @@ async function factsAbsorbJobsStillDead(engine: ReturnType<typeof connectedEngin
                AND k.data->>'slug' = j.data->>'slug'
                AND COALESCE(k.data->>'sourceId', 'default') = COALESCE(j.data->>'sourceId', 'default'))
         ORDER BY j.id DESC
-        LIMIT ${DEAD_FACTS_ABSORB_SCAN_LIMIT}`,
+        LIMIT ${DEAD_FACTS_ABSORB_SCAN_LIMIT + 1}`,
       sourceIds !== null ? [sourceIds] : undefined,
     );
     const unresolved: DeadFactsAbsorbJob[] = [];
-    let truncated = rows.length >= DEAD_FACTS_ABSORB_SCAN_LIMIT;
-    for (const row of rows) {
+    let truncated = rows.length > DEAD_FACTS_ABSORB_SCAN_LIMIT;
+    const candidates = truncated ? rows.slice(0, DEAD_FACTS_ABSORB_SCAN_LIMIT) : rows;
+    let persistenceRequestsMissing = false;
+    for (const row of candidates) {
       if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
         truncated = true;
         break;
       }
       const originalRequestId = row.persistence_request_id && UUID_RE.test(row.persistence_request_id) ? row.persistence_request_id : null;
       let destinations: ManagedFactsDestinationRefusal[] = [];
-      if (originalRequestId) {
-        const batch = await inspectManagedFactsBatchRefusals(engine, originalRequestId);
-        if (batch?.resolved) continue;
-        if (batch?.destinations.length) destinations = batch.destinations;
+      if (originalRequestId && !persistenceRequestsMissing) {
+        try {
+          const batch = await inspectManagedFactsBatchRefusals(engine, originalRequestId);
+          if (batch?.resolved) continue;
+          if (batch?.destinations.length) destinations = batch.destinations;
+        } catch (err) {
+          rethrowCapabilityRefusal(err);
+          if (isMissingSchemaObject(err, 'table', 'persistence_requests')) {
+            persistenceRequestsMissing = true;
+          } else {
+            throw err;
+          }
+        }
       }
       if (destinations.length === 0) {
         destinations = destinationsFromJobResult(row.result, row.source_id, row.slug, originalRequestId);
@@ -559,7 +584,7 @@ async function factsAbsorbJobsStillDead(engine: ReturnType<typeof connectedEngin
       ...(truncated ? { truncated: true } : {}),
     };
   } catch (err) {
-    if (isMissingSchemaObject(err, 'table', 'minion_jobs') || isMissingSchemaObject(err, 'table', 'persistence_requests')) return { total: 0, jobs: [], unresolvedIds: new Set() };
+    if (isMissingSchemaObject(err, 'table', 'minion_jobs')) return { total: 0, jobs: [], unresolvedIds: new Set() };
     throw err;
   }
 }

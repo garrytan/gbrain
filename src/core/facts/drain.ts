@@ -313,6 +313,7 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
     const { makeFactsAbsorbHandler } = await import('../minions/handlers/facts-absorb.ts');
     const { withFactsAbsorbHaltCooldown } = await import('../minions/llm-halt-cooldown.ts');
     const { JobDeferredError, UnrecoverableError } = await import('../minions/errors.ts');
+    const { jobRefusal, refusedJobResult } = await import('../minions/refusal.ts');
     const { RateLeaseUnavailableError, leaseFullBackoffMs } = await import('../minions/rate-leases.ts');
     const { buildJobContext } = await import('../minions/job-context.ts');
     const { authorizeJobExecution, withSubmissionAuthority } = await import('../minions/submission-authority.ts');
@@ -399,8 +400,16 @@ export async function runFactsDrain(engine: BrainEngine, opts: FactsDrainRunOpts
         result.failed++;
       } else {
         const message = thrown instanceof Error ? thrown.message : String(thrown);
-        const dead = thrown instanceof UnrecoverableError || job.attempts_made + 1 >= job.max_attempts;
-        await queue.failJob(job.id, lockToken, message, dead ? 'dead' : 'delayed', dead ? 0 : calculateBackoff({ ...job, attempts_made: job.attempts_made + 1 }));
+        const refusal = jobRefusal(thrown);
+        const dead = refusal !== null || thrown instanceof UnrecoverableError || job.attempts_made + 1 >= job.max_attempts;
+        await queue.failJob(
+          job.id,
+          lockToken,
+          message,
+          dead ? 'dead' : 'delayed',
+          dead ? 0 : calculateBackoff({ ...job, attempts_made: job.attempts_made + 1 }),
+          refusal ? refusedJobResult(refusal) : undefined,
+        );
         result.failed++;
         result.error = { code: 'facts_drain_job_failed', reason: dead ? 'dead' : 'retrying', message: `facts-absorb job ${job.id} (${String(job.data.slug ?? '')}) failed: ${message}`,
           fix: { argv: ['gbrain', 'jobs', 'get', String(job.id), '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Shows the job\'s error and attempts; a retrying job runs again on a later drain.' } };
