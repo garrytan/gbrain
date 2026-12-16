@@ -2045,6 +2045,43 @@ fn adv1_live_serde_deny_unknown_fields_and_evaluate_facts_as_of_rows_scanned() {
             r#"{"op":"ping","params":{"echo":"ok","Bearer live_bearer_leak99":1}}"#,
             "live_bearer_leak99",
         ),
+        (
+            r#"{"op":"ping","params":{"echo":"ok","Bearer `live_bearer_bt`":1}}"#,
+            "live_bearer_bt",
+        ),
+        (
+            r#"{"op":"ping","params":{"echo":"ok","Authorization: Basic `live_basic_bt`":1}}"#,
+            "live_basic_bt",
+        ),
+        (
+            r#"{"op":"ping","params":{"echo":"ok","password=`live_kv_bt`":1}}"#,
+            "live_kv_bt",
+        ),
+        (
+            r#"{"op":"ping","params":{"echo":"ok","Bearer |live_bearer_pipe":1}}"#,
+            "live_bearer_pipe",
+        ),
+        (
+            r#"{"op":"ping","params":{"echo":"ok","<h>Bearer live_bearer_gt</h>":1}}"#,
+            "live_bearer_gt",
+        ),
+        (r#"{"op":"Bearer `live_var_bt`"}"#, "live_var_bt"),
+        (
+            r#"{"op":"ping","params":{"echo":"ok","Bearer => live_bearer_hr_01":1}}"#,
+            "live_bearer_hr_01",
+        ),
+        (
+            r#"{"op":"ping","params":{"echo":"ok","Authorization: Basic=> live_basic_hr_02":1}}"#,
+            "live_basic_hr_02",
+        ),
+        (
+            r#"{"op":"ping","params":{"echo":"ok","Bearer \\\\`live_esc2_bt\\\\`":1}}"#,
+            "live_esc2_bt",
+        ),
+        (
+            r#"{"op":"ping","params":{"echo":"ok","Bearer 1|LiveSanctumSecret99":1}}"#,
+            "LiveSanctumSecret99",
+        ),
     ];
     for (payload, secret) in payloads {
         let resp_bytes = kernel.execute_json(payload);

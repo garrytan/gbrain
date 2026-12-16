@@ -337,19 +337,86 @@ fn scan_quoted_or_escaped_token(
     unquoted_stop: impl Fn(char) -> bool,
 ) -> usize {
     let bytes = input.as_bytes();
-    let quoted_start = if matches!(bytes[val_start], b'\'' | b'"') {
-        Some((0_usize, bytes[val_start], val_start + 1))
+    let mut start = val_start;
+    if bytes[start] == b'<' && start + 1 < bytes.len() && bytes[start + 1] == b'/' {
+        return val_start;
+    }
+    if matches!(bytes[start], b'<' | b'>' | b'|') {
+        let mut probe = start;
+        while probe < bytes.len() && matches!(bytes[probe], b'<' | b'>' | b'|') {
+            probe += 1;
+        }
+        if probe < bytes.len() {
+            let next_ch = input[probe..].chars().next().unwrap();
+            if matches!(bytes[probe], b'\'' | b'"' | b'`' | b'\\') || !unquoted_stop(next_ch) {
+                start = probe;
+            } else {
+                return val_start;
+            }
+        } else {
+            return val_start;
+        }
+    }
+
+    let is_opening_backtick = |bt_idx: usize| -> bool {
+        bt_idx + 1 < bytes.len()
+            && !matches!(
+                bytes[bt_idx + 1],
+                b',' | b';' | b')' | b'}' | b']' | b' ' | b'\t' | b'\r' | b'\n'
+            )
+    };
+
+    if bytes[start] == b'`' {
+        let mut bt_count = 0_usize;
+        while start + bt_count < bytes.len() && bytes[start + bt_count] == b'`' {
+            bt_count += 1;
+        }
+        if bt_count >= 2 {
+            let after_open = start + bt_count;
+            if after_open >= bytes.len()
+                || matches!(
+                    bytes[after_open],
+                    b',' | b';' | b')' | b'}' | b']' | b' ' | b'\t' | b'\r' | b'\n'
+                )
+            {
+                return val_start;
+            }
+            let mut idx = after_open;
+            while idx < bytes.len() {
+                if bytes[idx] == b'`' {
+                    let run_start = idx;
+                    while idx < bytes.len() && bytes[idx] == b'`' {
+                        idx += 1;
+                    }
+                    if idx - run_start >= bt_count {
+                        return run_start + bt_count;
+                    }
+                    continue;
+                }
+                idx += 1;
+            }
+            return bytes.len();
+        }
+    }
+
+    let quoted_start = if matches!(bytes[start], b'\'' | b'"')
+        || (bytes[start] == b'`' && is_opening_backtick(start))
+    {
+        Some((0_usize, bytes[start], start + 1))
     } else {
         let mut bs = 0_usize;
-        while val_start + bs < bytes.len() && bytes[val_start + bs] == b'\\' {
+        while start + bs < bytes.len() && bytes[start + bs] == b'\\' {
             bs += 1;
         }
-        if bs > 0
-            && !bs.is_multiple_of(2)
-            && val_start + bs < bytes.len()
-            && matches!(bytes[val_start + bs], b'"' | b'\'')
-        {
-            Some((bs, bytes[val_start + bs], val_start + bs + 1))
+        if bs > 0 && start + bs < bytes.len() {
+            let q = bytes[start + bs];
+            if (!bs.is_multiple_of(2) && matches!(q, b'"' | b'\''))
+                || (q == b'`' && is_opening_backtick(start + bs))
+            {
+                Some((bs, q, start + bs + 1))
+            } else {
+                None
+            }
         } else {
             None
         }
@@ -390,9 +457,23 @@ fn scan_quoted_or_escaped_token(
         return bytes.len();
     }
 
-    input[val_start..]
-        .find(unquoted_stop)
-        .map_or(bytes.len(), |end| val_start + end)
+    let is_contextual_closer = |idx: usize, c: char| -> bool {
+        let next_idx = idx + c.len_utf8();
+        let next_char = input[next_idx..].chars().next();
+        match c {
+            '`' | '>' | '|' => next_char.is_none_or(&unquoted_stop),
+            '<' => next_char.is_none_or(|nc| nc == '/' || unquoted_stop(nc)),
+            _ => false,
+        }
+    };
+
+    for (rel, c) in input[start..].char_indices() {
+        let abs = start + rel;
+        if unquoted_stop(c) || is_contextual_closer(abs, c) {
+            return if rel == 0 { val_start } else { abs };
+        }
+    }
+    bytes.len()
 }
 
 fn skip_whitespace_forward(input: &str, mut pos: usize) -> usize {
@@ -484,11 +565,13 @@ fn redact_kv_passwords(input: &str) -> Cow<'_, str> {
         };
 
         let mut key_end = skip_whitespace_backward(input, sep_idx, scan_pos);
-        if key_end > scan_pos && matches!(bytes[key_end - 1], b'"' | b'\'' | b'`') {
+        while key_end > scan_pos
+            && matches!(
+                bytes[key_end - 1],
+                b'"' | b'\'' | b'`' | b'>' | b'|' | b'\\'
+            )
+        {
             key_end -= 1;
-            while key_end > scan_pos && bytes[key_end - 1] == b'\\' {
-                key_end -= 1;
-            }
         }
 
         let matched_key = key_end > scan_pos
@@ -513,13 +596,19 @@ fn redact_kv_passwords(input: &str) -> Cow<'_, str> {
             continue;
         }
 
-        let val_start = skip_whitespace_forward(input, sep_idx + 1);
+        let after_sep =
+            if bytes[sep_idx] == b'=' && sep_idx + 1 < bytes.len() && bytes[sep_idx + 1] == b'>' {
+                sep_idx + 2
+            } else {
+                sep_idx + 1
+            };
+        let val_start = skip_whitespace_forward(input, after_sep);
         if val_start >= bytes.len() {
             break;
         }
 
         let val_end = scan_quoted_or_escaped_token(input, val_start, |c: char| {
-            c.is_whitespace() || matches!(c, ',' | ';' | ')' | '}' | ']' | '&' | '`' | '>' | '|')
+            c.is_whitespace() || matches!(c, ',' | ';' | ')' | '}' | ']' | '&')
         });
         if val_end == val_start {
             scan_pos = sep_idx + 1;
@@ -572,7 +661,7 @@ fn redact_bearer_tokens(input: &str) -> Cow<'_, str> {
         let boundary_ok = pos == 0
             || matches!(
                 bytes[pos - 1],
-                b'=' | b'"' | b'\'' | b':' | b'(' | b'{' | b'[' | b'`' | b'<' | b'|'
+                b'=' | b'"' | b'\'' | b':' | b'(' | b'{' | b'[' | b'`' | b'<' | b'>' | b'|'
             )
             || input[..pos]
                 .chars()
@@ -584,23 +673,26 @@ fn redact_bearer_tokens(input: &str) -> Cow<'_, str> {
         }
 
         let mut after = pos + 6;
+        let ws_after_bearer = skip_whitespace_forward(input, after);
+        let saw_ws = ws_after_bearer > after;
+        after = ws_after_bearer;
         let mut saw_sep = false;
         while after < bytes.len() && matches!(bytes[after], b':' | b'=') {
             saw_sep = true;
+            let is_eq = bytes[after] == b'=';
             after += 1;
+            if is_eq && after < bytes.len() && bytes[after] == b'>' {
+                after += 1;
+            }
         }
         let tok_start = skip_whitespace_forward(input, after);
-        if (!saw_sep && tok_start == after) || tok_start >= bytes.len() {
+        if (!saw_sep && !saw_ws) || tok_start >= bytes.len() {
             scan_pos = after;
             continue;
         }
 
         let tok_end = scan_quoted_or_escaped_token(input, tok_start, |c: char| {
-            c.is_whitespace()
-                || matches!(
-                    c,
-                    '"' | '\'' | ')' | '}' | ']' | ',' | ';' | '\\' | '`' | '>' | '|'
-                )
+            c.is_whitespace() || matches!(c, '"' | '\'' | ')' | '}' | ']' | ',' | ';' | '\\')
         });
         if tok_end == tok_start {
             scan_pos = tok_start + 1;
@@ -660,7 +752,7 @@ fn redact_basic_auth_tokens(input: &str) -> Cow<'_, str> {
         }
 
         let mut cur = pos + AUTH_LEN;
-        while cur < bytes.len() && matches!(bytes[cur], b'\\' | b'"' | b'\'' | b'`') {
+        while cur < bytes.len() && matches!(bytes[cur], b'\\' | b'"' | b'\'' | b'`' | b'>' | b'|') {
             cur += 1;
         }
         cur = skip_whitespace_forward(input, cur);
@@ -671,7 +763,9 @@ fn redact_basic_auth_tokens(input: &str) -> Cow<'_, str> {
         cur += 1;
         loop {
             cur = skip_whitespace_forward(input, cur);
-            if cur < bytes.len() && matches!(bytes[cur], b'\\' | b'"' | b'\'' | b'`') {
+            if cur < bytes.len()
+                && matches!(bytes[cur], b'\\' | b'"' | b'\'' | b'`' | b'<' | b'>' | b'|')
+            {
                 cur += 1;
             } else {
                 break;
@@ -693,22 +787,28 @@ fn redact_basic_auth_tokens(input: &str) -> Cow<'_, str> {
             continue;
         };
         cur += scheme_len;
+        while cur < bytes.len() && matches!(bytes[cur], b'\\' | b'"' | b'\'' | b'`' | b'>' | b'|') {
+            cur += 1;
+        }
+        let ws_after_scheme = skip_whitespace_forward(input, cur);
+        let saw_ws = ws_after_scheme > cur;
+        cur = ws_after_scheme;
         let mut saw_sep = false;
         while cur < bytes.len() && matches!(bytes[cur], b':' | b'=') {
             saw_sep = true;
+            let is_eq = bytes[cur] == b'=';
             cur += 1;
+            if is_eq && cur < bytes.len() && bytes[cur] == b'>' {
+                cur += 1;
+            }
         }
         let tok_start = skip_whitespace_forward(input, cur);
-        if (!saw_sep && tok_start == cur) || tok_start >= bytes.len() {
+        if (!saw_sep && !saw_ws) || tok_start >= bytes.len() {
             scan_pos = cur;
             continue;
         }
         let tok_end = scan_quoted_or_escaped_token(input, tok_start, |c: char| {
-            c.is_whitespace()
-                || matches!(
-                    c,
-                    '"' | '\'' | ')' | '}' | ']' | ',' | ';' | '\\' | '`' | '>' | '|'
-                )
+            c.is_whitespace() || matches!(c, '"' | '\'' | ')' | '}' | ']' | ',' | ';' | '\\')
         });
         if tok_end == tok_start {
             scan_pos = tok_start + 1;

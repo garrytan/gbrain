@@ -2251,6 +2251,105 @@ fn adv1_backtick_angle_pipe_delimiters_and_base64_eyj_slash() {
             "kv `password`: backtick_kv_secret_55|next",
             "backtick_kv_secret_55",
         ),
+        // Backtick-quoted, double-backtick, escaped-backtick, hash-rocket (=>), pipe, and angle-wrapped values.
+        ("password: `backtick_val_pass_01`", "backtick_val_pass_01"),
+        ("password=`backtick_val_pass_02`", "backtick_val_pass_02"),
+        (
+            "{`password`: `backtick_val_pass_03`}",
+            "backtick_val_pass_03",
+        ),
+        ("password=``double_bt`pass_04``", "pass_04"),
+        (r"password=\`esc_bt_pass_05\`", "esc_bt_pass_05"),
+        (
+            "Authorization: Bearer `opaque_bt_bearer_01`",
+            "opaque_bt_bearer_01",
+        ),
+        ("Bearer: `opaque_bt_bearer_02`", "opaque_bt_bearer_02"),
+        (
+            "Authorization: Basic `opaque_bt_basic_01`",
+            "opaque_bt_basic_01",
+        ),
+        (
+            "Authorization: Token `opaque_bt_token_01`",
+            "opaque_bt_token_01",
+        ),
+        (
+            "Authorization: Api-Key `opaque_bt_apikey_01`",
+            "opaque_bt_apikey_01",
+        ),
+        ("api_key=>hashrocket_val_01", "hashrocket_val_01"),
+        (r#""password"=>"hashrocket_val_02""#, "hashrocket_val_02"),
+        ("token=|pipe_prefixed_val_01", "pipe_prefixed_val_01"),
+        ("Bearer |pipe_prefixed_bearer_01", "pipe_prefixed_bearer_01"),
+        ("Bearer >gt_prefixed_bearer_01", "gt_prefixed_bearer_01"),
+        ("Bearer <lt_wrapped_bearer_01>", "lt_wrapped_bearer_01"),
+        (
+            "Authorization: Basic |pipe_prefixed_basic_01",
+            "pipe_prefixed_basic_01",
+        ),
+        // Symmetric < / > / | boundaries on Bearer, Authorization, and kv keys.
+        ("<tag>Bearer test_tok_0001</tag>", "test_tok_0001"),
+        (
+            "<auth>Bearer secret_a_01</auth><auth>Bearer secret_b_02</auth>",
+            "secret_b_02",
+        ),
+        (
+            "<auth>Bearer </auth><auth>Bearer secret_after_empty_03</auth>",
+            "secret_after_empty_03",
+        ),
+        // Mid-token |, <, >, and backtick inside real secrets (Laravel Sanctum id|token, libpq passwords).
+        (
+            "Authorization: Bearer 1|SanctumTokenTail0123456789",
+            "SanctumTokenTail0123456789",
+        ),
+        ("Bearer 42|PlainTextTokenTail99", "PlainTextTokenTail99"),
+        ("password=P@ss|w0rd_tail_secret host=db", "w0rd_tail_secret"),
+        ("password=abc<def>ghi_tail_secret", "ghi_tail_secret"),
+        ("password=pass123>tail_secret_x", "tail_secret_x"),
+        ("password=abc`def_tail_secret", "def_tail_secret"),
+        ("api_key=abc|tail_0000_0000", "tail_0000_0000"),
+        ("secret: a`b`c_tail_secret_77", "c_tail_secret_77"),
+        ("Authorization: Basic dXNlcjpw|YXNzd29yZA", "YXNzd29yZA"),
+        // Spaced separators, hash-rocket (=>), closing scheme wrappers, and even-backslash escaped backticks.
+        ("Bearer =>hr_bearer_01", "hr_bearer_01"),
+        ("Bearer => hr_bearer_02", "hr_bearer_02"),
+        ("Bearer = `spaced_eq_bt_03`", "spaced_eq_bt_03"),
+        ("Bearer =<spaced_eq_lt_04>", "spaced_eq_lt_04"),
+        ("Bearer =|spaced_eq_pipe_05|", "spaced_eq_pipe_05"),
+        ("Bearer = spaced_eq_06", "spaced_eq_06"),
+        ("Bearer : spaced_colon_07", "spaced_colon_07"),
+        ("Authorization: Basic =>hr_basic_01", "hr_basic_01"),
+        ("Authorization: Basic => hr_basic_02", "hr_basic_02"),
+        ("Authorization: Basic=> hr_basic_03", "hr_basic_03"),
+        ("Authorization: Token => hr_token_04", "hr_token_04"),
+        ("Authorization: Api-Key => hr_apikey_05", "hr_apikey_05"),
+        ("Authorization: <Basic> closed_angle_01", "closed_angle_01"),
+        ("Authorization: `Basic` closed_bt_02", "closed_bt_02"),
+        ("Authorization: |Basic| closed_pipe_03", "closed_pipe_03"),
+        (
+            "Authorization: <Basic>: closed_angle_colon_04",
+            "closed_angle_colon_04",
+        ),
+        (r"password=\\`dbl_esc_kv_01\\`", "dbl_esc_kv_01"),
+        (r"Bearer \\`dbl_esc_bearer_02\\`", "dbl_esc_bearer_02"),
+        (
+            r"Authorization: Basic \\`dbl_esc_basic_03\\`",
+            "dbl_esc_basic_03",
+        ),
+        (
+            "<Authorization>: Basic xml_wrapped_basic_01",
+            "xml_wrapped_basic_01",
+        ),
+        (
+            "Authorization: <Basic xml_scheme_basic_02>",
+            "xml_scheme_basic_02",
+        ),
+        (
+            "Authorization: |Basic pipe_scheme_basic_03|",
+            "pipe_scheme_basic_03",
+        ),
+        ("<password>: xml_key_secret_01", "xml_key_secret_01"),
+        ("|password|: pipe_key_secret_02", "pipe_key_secret_02"),
         // Pass 2 red-team #2: standard RFC 4648 base64 JSON starting with 'eyJ' containing '/'
         // before offset 12 must not truncate or skip redaction.
         (
@@ -2265,4 +2364,18 @@ fn adv1_backtick_angle_pipe_delimiters_and_base64_eyj_slash() {
             "delimiter/eyJ bypass leaked {leaked:?} in: {out:?}"
         );
     }
+
+    // Empty closing backtick/pipe/angle framing must not swallow trailing error context.
+    let empty_bt = inert_text(&redact_secrets_and_urls(
+        "unknown field `Bearer `, expected `echo`",
+    ));
+    assert!(
+        empty_bt.contains("expected `echo`"),
+        "closing backtick swallowed error framing: {empty_bt:?}"
+    );
+    let empty_pipe = inert_text(&redact_secrets_and_urls("|Bearer | next_field"));
+    assert!(
+        empty_pipe.contains("next_field"),
+        "closing pipe swallowed trailing context: {empty_pipe:?}"
+    );
 }
