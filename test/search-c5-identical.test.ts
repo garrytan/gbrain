@@ -116,8 +116,11 @@ async function capture(engine: PGLiteEngine): Promise<Record<string, unknown>> {
   for (const [name, args] of CALLS) {
     const res = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => dispatchToolCall(engine, name, { ...args, include_meta: true }, REMOTE));
     const rawRetrieval = (res._meta?.retrieval ?? {}) as Record<string, unknown>;
-    // Per-call stage timings stay pinned in test/search/stage-timings-ops.test.ts; verify meta arrived, then compare C5 fields.
+    // Per-call stage timings and outcome telemetry vary run to run (pinned in
+    // test/search/stage-timings-ops.test.ts and test/search/outcome-telemetry.test.ts);
+    // verify both arrived, then compare only C5-relevant retrieval fields.
     expect(rawRetrieval.timings).toBeDefined();
+    expect(rawRetrieval.outcome).toBeDefined();
     out[`${name} ${args.query}`] = { content: res.content.map(c => c.text), retrieval: pickC5RetrievalMeta(rawRetrieval) };
   }
   return out;
