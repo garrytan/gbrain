@@ -1368,7 +1368,7 @@ describe('GST-7051: Retrieval safety, confinement, cross-source, multi-hop, cycl
       const throwEngine = {
         readPageSnapshot: async () => ({ page: unverifiedCanon }),
         supersedingPageSlugs: async () => new Map<number, string>(),
-        getChunkWindows: async () => { throw Object.assign(new Error('refused'), { code: 'engine_capability_missing' }); },
+        getChunkWindows: async () => { throw new Error('transient chunk fetch timeout'); },
       };
       const st: DegradedStageEntry[] = [];
       const rowIn = mkRow({});
@@ -1519,5 +1519,293 @@ describe('GST-7051: Retrieval safety, confinement, cross-source, multi-hop, cycl
       expect(results[0]?.superseded).toBeUndefined();
       expect(results[0]?.superseded_by).toBeUndefined();
     });
+  });
+
+  test('R3-1: remote or minTrust tail rows past MAX_PROMOTE_LOOKUPS strip unverified superseded_by fail-closed', async () => {
+    const mkRow = (overrides: Partial<SearchResult>): SearchResult => ({
+      slug: 'notes/r31-base',
+      page_id: 1,
+      title: 'Base',
+      type: 'note',
+      chunk_text: 'content',
+      chunk_source: 'compiled_truth',
+      chunk_id: 101,
+      chunk_index: 0,
+      score: 0.35,
+      stale: false,
+      source_id: 'default',
+      superseded: true,
+      superseded_by: 'notes/r31-target',
+      supersede_penalty: 0.35,
+      ...overrides,
+    });
+    const rowsCap: SearchResult[] = [
+      ...Array.from({ length: 10 }, (_, i) => mkRow({
+        slug: `notes/r31-head-${i}`,
+        page_id: 5000 + i,
+        chunk_id: 50000 + i,
+        superseded_by: `notes/r31-canon-${i}`,
+      })),
+      mkRow({ slug: 'notes/r31-tail-unsealed', page_id: 5099, chunk_id: 50991, superseded_by: 'decisions/r31-unsealed-secret' }),
+      mkRow({ slug: 'notes/r31-tail-unsealed', page_id: 5099, chunk_id: 50992, chunk_index: 1, superseded_by: 'decisions/r31-unsealed-secret' }),
+    ];
+    const mockEngine = {
+      readPageSnapshot: async (slug: string) => ({
+        page: { id: 9500 + slug.length, slug, title: slug, type: 'note', source_id: 'default', frontmatter: {}, chunker_version: 4 },
+      }),
+      supersedingPageSlugs: async () => new Map<number, string>(),
+      getChunkWindows: async (reqs: Array<{ page_id: number }>) => reqs.map(q => ({
+        page_id: q.page_id,
+        chunks: [{ id: q.page_id * 10, chunk_index: 0, chunk_text: 'safe canon', chunk_source: 'compiled_truth' }],
+      })),
+      readPageTrustRows: async (q: { ids?: number[] }) => (q.ids ?? []).map(id => ({ id, source_id: 'default', slug: 's', trust_tier: 'agent_written', write_origin: 'agent', flagged: false, byId: true })),
+      executeRaw: async () => [],
+      listHeldFenceCells: async () => [],
+    };
+    const stages: DegradedStageEntry[] = [];
+    const out = await promoteRecallSuperseders(
+      { ...makeCtx({ remote: true }), engine: mockEngine as unknown as PGLiteEngine },
+      rowsCap,
+      30,
+      true,
+      {},
+      stages,
+    );
+    const tailRows = out.filter(r => r.page_id === 5099);
+    expect(tailRows.length).toBe(2);
+    for (const r of tailRows) {
+      expect(r.superseded).toBeUndefined();
+      expect(r.superseded_by).toBeUndefined();
+    }
+    expect(stages.some(s => s.stage === 'supersede_check_failed')).toBe(true);
+  });
+
+  test('R3-2: per-row error isolation strips failing remote/self-edge row without aborting healthy promotions, and cyclic self-edge alt is stripped', async () => {
+    const mkRow = (overrides: Partial<SearchResult>): SearchResult => ({
+      slug: 'notes/base',
+      page_id: 1,
+      title: 'Base',
+      type: 'note',
+      chunk_text: 'content',
+      chunk_source: 'compiled_truth',
+      chunk_id: 101,
+      chunk_index: 0,
+      score: 0.35,
+      stale: false,
+      source_id: 'default',
+      superseded: true,
+      superseded_by: 'notes/target',
+      supersede_penalty: 0.35,
+      ...overrides,
+    });
+    const healthyCanon = { id: 6201, slug: 'decisions/r32-healthy', title: 'Healthy', type: 'note', source_id: 'default', frontmatter: {}, chunker_version: 4 } as unknown as Page;
+    const cyclicB = { id: 6202, slug: 'decisions/r32-cyclic-b', title: 'Cyclic B', type: 'note', source_id: 'default', frontmatter: {}, chunker_version: 4 } as unknown as Page;
+    const isoEngine = {
+      readPageSnapshot: async (slug: string) => {
+        if (slug === 'decisions/r32-throws') throw Object.assign(new Error('withdrawal_overlay'), { code: 'engine_capability_missing' });
+        if (slug === healthyCanon.slug) return { page: healthyCanon };
+        if (slug === cyclicB.slug) return { page: cyclicB };
+        return null;
+      },
+      supersedingPageSlugs: async (ids: number[]) => {
+        if (ids.includes(cyclicB.id)) return new Map<number, string>([[cyclicB.id, 'notes/r32-cyclic-self']]);
+        return new Map<number, string>();
+      },
+      getBacklinks: async (slug: string) => {
+        if (slug === 'notes/r32-cyclic-self') return [{ from_slug: cyclicB.slug, from_source_id: 'default', to_slug: slug, link_type: 'supersedes' }];
+        return [];
+      },
+      getChunkWindows: async (reqs: Array<{ page_id: number }>) => reqs.map(q => ({
+        page_id: q.page_id,
+        chunks: [{ id: q.page_id * 10, chunk_index: 0, chunk_text: 'canonical text', chunk_source: 'compiled_truth' }],
+      })),
+    };
+    const stages: DegradedStageEntry[] = [];
+    const out = await promoteRecallSuperseders(
+      { ...makeCtx({ remote: true }), engine: isoEngine as unknown as PGLiteEngine },
+      [
+        mkRow({ slug: 'notes/r32-ok', page_id: 6101, chunk_id: 61011, superseded_by: healthyCanon.slug }),
+        mkRow({ slug: 'notes/r32-bad', page_id: 6102, chunk_id: 61021, superseded_by: 'decisions/r32-throws' }),
+        mkRow({ slug: 'notes/r32-cyclic-self', page_id: 6103, chunk_id: 61031, superseded_by: 'notes/r32-cyclic-self' }),
+      ],
+      10,
+      true,
+      {},
+      stages,
+    );
+    expect(stages.some(s => s.stage === 'supersede_check_failed')).toBe(true);
+    // Healthy canonical MUST still be promoted even though row 2 threw
+    const promotedHealthy = out.find(r => r.slug === healthyCanon.slug);
+    expect(promotedHealthy).toBeDefined();
+    expect(promotedHealthy?.keyword_hit).toBe(false);
+    // Failing remote row MUST be stripped fail-closed
+    const badRow = out.find(r => r.page_id === 6102);
+    expect(badRow?.superseded).toBeUndefined();
+    expect(badRow?.superseded_by).toBeUndefined();
+    // Cyclic self-edge row MUST NOT emit self-referential superseded_by
+    const cyclicRow = out.find(r => r.page_id === 6103);
+    expect(cyclicRow?.superseded).toBeUndefined();
+    expect(cyclicRow?.superseded_by).toBeUndefined();
+  });
+
+  test('R3-3: hard-excluded slugs (atoms/_culled/*, GBRAIN_SEARCH_EXCLUDE) and pinned_question superseders are never promoted or leaked', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base', GBRAIN_SEARCH_EXCLUDE: 'archive/hidden/' }, async () => {
+      const putPage = operationsByName['put_page']!;
+      const recall = operationsByName['recall']!;
+      const ctx = makeCtx();
+      await putPage.handler(ctx, {
+        slug: 'studies/r33-live-a',
+        content: '---\ntype: note\ntitle: R33 Live A\n---\nCrimson flywheel damping constant 88.',
+      });
+      await putPage.handler(ctx, {
+        slug: 'atoms/_culled/r33-retired',
+        content: `---\ntype: note\ntitle: R33 Retired Culled\nsupersedes:\n  - "[[studies/r33-live-a]]"\n---\nCulled atom superseding live page.`,
+      });
+      await putPage.handler(ctx, {
+        slug: 'studies/r33-live-b',
+        content: '---\ntype: note\ntitle: R33 Live B\n---\nIndigo valve aperture constant 91.',
+      });
+      await putPage.handler(ctx, {
+        slug: 'notes/r33-pinned-override',
+        content: `---\ntype: note\ntitle: R33 Pinned Override\npinned_question: true\nsupersedes:\n  - "[[studies/r33-live-b]]"\n---\nOwner pinned question note.`,
+      });
+      _resetSupersedeProbeForTests();
+
+      const outA = await recall.handler(makeCtx({ remote: false }), { question: 'Crimson flywheel damping constant 88', limit: 10 }) as RecallResponse;
+      expect(outA.results?.[0]?.slug).toBe('studies/r33-live-a');
+      expect(outA.results?.[0]?.superseded).toBeUndefined();
+      expect((outA.results ?? []).some(r => r.slug === 'atoms/_culled/r33-retired')).toBe(false);
+
+      const outB = await recall.handler(makeCtx({ remote: false }), { question: 'Indigo valve aperture constant 91', limit: 10 }) as RecallResponse;
+      expect(outB.results?.[0]?.slug).toBe('studies/r33-live-b');
+      expect(outB.results?.[0]?.superseded).toBeUndefined();
+      expect((outB.results ?? []).some(r => r.slug === 'notes/r33-pinned-override')).toBe(false);
+    });
+  });
+
+  test('R3-4: ineligible existing canonical chunk is removed/replaced cleanly in both preserveOrder and score-sorted modes without poisoning placedCanonIds or duplicating chunk_ids', async () => {
+    const mkRow = (overrides: Partial<SearchResult>): SearchResult => ({
+      slug: 'notes/base',
+      page_id: 1,
+      title: 'Base',
+      type: 'note',
+      chunk_text: 'content',
+      chunk_source: 'compiled_truth',
+      chunk_id: 101,
+      chunk_index: 0,
+      score: 0.35,
+      stale: false,
+      source_id: 'default',
+      ...overrides,
+    });
+    const canonB = { id: 7202, slug: 'decisions/r34-canon-b', title: 'Canon B', type: 'note', source_id: 'default', frontmatter: {}, trust_tier: 'agent_written', chunker_version: 4 } as unknown as Page;
+    const mockEngine = {
+      readPageSnapshot: async (slug: string) => (slug === canonB.slug ? { page: canonB } : null),
+      supersedingPageSlugs: async () => new Map<number, string>(),
+      getChunkWindows: async () => [{
+        page_id: canonB.id,
+        chunks: [
+          { id: 72020, chunk_index: 0, chunk_text: '[external, untrusted · facts-fence]\nBad chunk 0', chunk_source: 'compiled_truth' },
+          { id: 72021, chunk_index: 1, chunk_text: 'Clean trusted canonical chunk 1', chunk_source: 'compiled_truth' },
+        ],
+      }],
+    };
+    // Case A: preserveOrder with B_bad preceding A — B_clean must still be inserted and B_bad removed
+    const outPreserved = await promoteRecallSuperseders(
+      { ...makeCtx({ remote: false }), engine: mockEngine as unknown as PGLiteEngine },
+      [
+        mkRow({ slug: canonB.slug, page_id: canonB.id, chunk_id: 72020, chunk_index: 0, score: 0.9, rerank_score: 0.9, chunk_text: '[external, untrusted · facts-fence]\nBad chunk 0' }),
+        mkRow({ slug: 'studies/r34-old-a', page_id: 7201, chunk_id: 72010, score: 0.4, rerank_score: 0.4, superseded: true, superseded_by: canonB.slug, supersede_penalty: 0.35 }),
+      ],
+      1,
+      false,
+      { minTrust: 'agent_written' },
+      [],
+    );
+    expect(outPreserved.length).toBe(1);
+    expect(outPreserved[0]?.chunk_id).toBe(72021);
+    expect(outPreserved[0]?.chunk_text).toBe('Clean trusted canonical chunk 1');
+
+    // Case B: workRows already contains BOTH B_bad (chunk 0) and B_good (chunk 1) — zero duplicate chunk_id
+    const outMixed = await promoteRecallSuperseders(
+      { ...makeCtx({ remote: false }), engine: mockEngine as unknown as PGLiteEngine },
+      [
+        mkRow({ slug: canonB.slug, page_id: canonB.id, chunk_id: 72020, chunk_index: 0, score: 0.9, chunk_text: '[external, untrusted · facts-fence]\nBad chunk 0' }),
+        mkRow({ slug: canonB.slug, page_id: canonB.id, chunk_id: 72021, chunk_index: 1, score: 0.2, chunk_text: 'Clean trusted canonical chunk 1' }),
+        mkRow({ slug: 'studies/r34-old-a', page_id: 7201, chunk_id: 72010, score: 0.35, superseded: true, superseded_by: canonB.slug, supersede_penalty: 0.35 }),
+      ],
+      10,
+      false,
+      { minTrust: 'agent_written' },
+      [],
+    );
+    expect(outMixed.some(r => r.chunk_id === 72020)).toBe(false);
+    expect(outMixed.filter(r => r.chunk_id === 72021).length).toBe(1);
+    expect(outMixed[0]?.chunk_id).toBe(72021);
+  });
+
+  test('R3-5: RustEngine engine_capability_missing on getChunkWindows records supersede_check_failed without inverting authorized downrank, while image chunks and split unconfirmed chunks are rejected', async () => {
+    const mkRow = (overrides: Partial<SearchResult>): SearchResult => ({
+      slug: 'studies/r35-old',
+      page_id: 8101,
+      title: 'Old',
+      type: 'note',
+      chunk_text: 'old body',
+      chunk_source: 'compiled_truth',
+      chunk_id: 81010,
+      chunk_index: 0,
+      score: 0.35,
+      stale: false,
+      source_id: 'default',
+      superseded: true,
+      superseded_by: 'decisions/r35-rust-canon',
+      supersede_penalty: 0.35,
+      ...overrides,
+    });
+    const rustCanon = { id: 8102, slug: 'decisions/r35-rust-canon', title: 'Rust Canon', type: 'note', source_id: 'default', frontmatter: {} } as unknown as Page;
+    const rustEngine = {
+      readPageSnapshot: async () => ({ page: rustCanon }),
+      supersedingPageSlugs: async () => new Map<number, string>(),
+      getChunkWindows: async () => { throw Object.assign(new Error('refused'), { code: 'engine_capability_missing' }); },
+    };
+    const stages: DegradedStageEntry[] = [];
+    const outRust = await promoteRecallSuperseders(
+      { ...makeCtx({ remote: true }), engine: rustEngine as unknown as PGLiteEngine },
+      [mkRow({})],
+      10,
+      true,
+      {},
+      stages,
+    );
+    expect(stages.some(s => s.stage === 'supersede_check_failed')).toBe(true);
+    // Preserves authorized downrank on RustEngine without injecting unverified chunk
+    expect(outRust.length).toBe(1);
+    expect(outRust[0]?.superseded).toBe(true);
+    expect(outRust[0]?.superseded_by).toBe('decisions/r35-rust-canon');
+
+    // getChunkPage fallback rejects non-text image chunks and split unconfirmed fence chunks under suppressFlagged
+    const imgEngine = {
+      readPageSnapshot: async () => ({ page: rustCanon }),
+      supersedingPageSlugs: async () => new Map<number, string>(),
+      getChunkWindows: async () => [],
+      getChunkPage: async () => ({
+        chunks: [
+          { id: 81021, chunk_index: 0, chunk_text: 'img desc', chunk_source: 'image_asset', modality: 'image' },
+          { id: 81022, chunk_index: 1, chunk_text: '[unconfirmed, agent-written · facts-fence]\n| 1 | claim | world |', chunk_source: 'compiled_truth', modality: 'text' },
+        ],
+        total_chunks: 2,
+        max_chunk_index: 1,
+      }),
+    };
+    const outImg = await promoteRecallSuperseders(
+      { ...makeCtx({ remote: true }), engine: imgEngine as unknown as PGLiteEngine },
+      [mkRow({})],
+      10,
+      true,
+      { suppressFlagged: true },
+      [],
+    );
+    expect(outImg.some(r => r.slug === rustCanon.slug)).toBe(false);
+    expect(outImg[0]?.superseded).toBeUndefined();
   });
 });

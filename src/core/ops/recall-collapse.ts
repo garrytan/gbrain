@@ -8,8 +8,10 @@ import type { DegradedStageEntry, Page, PageReadPolicy, SearchOpts, SearchResult
 import { OperationError, type OperationContext } from './contract.ts';
 import { admitsTrust, compareTrust, storedTrustTier, type TrustTier } from '../trust/tier.ts';
 import { loadPageTrust, stampPageTrust } from '../eligibility/stamp.ts';
-import { lowestFenceTrustMarker } from '../eligibility/fence-overlay.ts';
+import { chunkFenceMarker, lowestFenceTrustMarker } from '../eligibility/fence-overlay.ts';
 import { worldOnlyFacts } from '../search/private-visibility.ts';
+import { isHardExcludedSlug, resolveHardExcludes } from '../search/source-boost.ts';
+import { PINNED_QUESTION_MARKER } from '../questions/identity.ts';
 import { SAFE_FENCE_CHUNKER_VERSION } from '../search/safe-chunks.ts';
 import { dedupResults } from '../search/dedup.ts';
 import { collapseResults } from '../search/collapse.ts';
@@ -20,7 +22,7 @@ import { isTimeoutError } from '../search/hybrid/degraded.ts';
 import { isKeywordSkippedAfterTimeout } from '../postgres-engine/keyword-timeout-cache.ts';
 import { loadSearchModeConfig, resolveSearchMode } from '../search/mode.ts';
 import { hasCJK } from '../cjk.ts';
-import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { isEngineCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isKeywordStatementTimeout, keywordOnlyBounds } from '../search/keyword-paging.ts';
 import { searchLimitCap } from '../search/eval-pool-depth.ts';
 import { filterExcludedRows, sanitizeLiteralWebsearchQuery, type ParsedQueryOperators } from '../search/query-operators.ts';
@@ -87,6 +89,18 @@ function hasOrderSensitiveSignals(rows: readonly SearchResult[]): boolean {
 }
 
 type PromotableChunk = { id: number; chunk_index: number; chunk_text: string; chunk_source?: string };
+type ChunkLoadResult =
+  | { kind: 'chunk'; chunk: PromotableChunk }
+  | { kind: 'empty' }
+  | { kind: 'capability_refused' }
+  | { kind: 'error' };
+
+function isPromotableTextChunk(c: { id?: number; modality?: string; chunk_source?: string }): c is { id: number; modality?: string; chunk_source?: string } {
+  if (c.id === undefined) return false;
+  if (c.modality !== undefined && c.modality !== 'text') return false;
+  if (c.chunk_source && c.chunk_source !== 'compiled_truth' && c.chunk_source !== 'timeline') return false;
+  return true;
+}
 
 function isUnsealedForRemote(page: Page): boolean {
   const cv = (page as Page & { chunker_version?: number | null }).chunker_version;
@@ -128,13 +142,15 @@ async function selectTrustEligibleChunk(
   ];
   const needTrustCheck = Boolean(scope.minTrust || scope.suppressFlagged || worldOnlyFacts(ctx.remote));
   if (!needTrustCheck) return ordered[0];
-  const preFiltered = scope.minTrust
-    ? ordered.filter(c => {
+  const preFiltered = ordered.filter(c => {
+    if (scope.suppressFlagged && chunkFenceMarker(c.chunk_text)?.unconfirmed) return false;
+    if (scope.minTrust) {
       const marked = lowestFenceTrustMarker(c.chunk_text);
       const effective = marked !== null && compareTrust(marked, pageTier) < 0 ? marked : pageTier;
-      return admitsTrust(effective, scope.minTrust!);
-    })
-    : ordered;
+      if (!admitsTrust(effective, scope.minTrust)) return false;
+    }
+    return true;
+  });
   if (preFiltered.length === 0) return undefined;
   if (
     typeof ctx.engine.readPageTrustRows === 'function'
@@ -152,7 +168,8 @@ async function selectTrustEligibleChunk(
     const surviving = scope.suppressFlagged ? stamped.filter(r => !r.unconfirmed) : stamped;
     const winner = surviving[0];
     if (!winner) return undefined;
-    return { ...winner._orig, chunk_text: winner.chunk_text };
+    // Return original chunk_text so downstream stampPageTrust in facts.ts wraps <external-data> once (no double-escaping).
+    return winner._orig;
   }
   return preFiltered[0];
 }
@@ -164,9 +181,10 @@ async function loadPromotableChunk(
   excludePrivate: boolean,
   searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier; suppressFlagged?: boolean },
   stages: DegradedStageEntry[],
-  cache: Map<number, PromotableChunk | null>,
-): Promise<PromotableChunk | null> {
-  if (cache.has(page.id)) return cache.get(page.id) ?? null;
+  cache: Map<number, ChunkLoadResult>,
+): Promise<ChunkLoadResult> {
+  const cached = cache.get(page.id);
+  if (cached) return cached;
   try {
     const chunkPages = await ctx.engine.getChunkWindows(
       [{ page_id: page.id, from_index: 0, to_index: 2, priority: 0 }],
@@ -188,17 +206,19 @@ async function loadPromotableChunk(
         requireSafeChunks: ctx.remote !== false,
       });
       candidates = fallback.chunks
-        .filter((c): c is typeof c & { id: number } => c.id !== undefined)
+        .filter(isPromotableTextChunk)
         .map(c => ({ id: c.id, chunk_index: c.chunk_index, chunk_text: c.chunk_text, chunk_source: c.chunk_source }));
     }
     const best = await selectTrustEligibleChunk(ctx, page, candidates, pageTier, searchScope);
-    cache.set(page.id, best ?? null);
-    return best ?? null;
-  // capability-refusal-ok: optional superseder chunk fetch degrades fail-closed while still allowing already-present canonical rows in existingById to promote
+    const result: ChunkLoadResult = best ? { kind: 'chunk', chunk: best } : { kind: 'empty' };
+    cache.set(page.id, result);
+    return result;
+  // capability-refusal-ok: optional superseder chunk fetch degrades fail-closed while distinguishing RustEngine capability refusal from empty/unsealed targets
   } catch (err) {
     pushStageOnce(stages, { stage: 'supersede_check_failed', reason: isTimeoutError(err) ? 'timeout' : 'provider_error' });
-    cache.set(page.id, null);
-    return null;
+    const result: ChunkLoadResult = isEngineCapabilityRefusal(err) ? { kind: 'capability_refused' } : { kind: 'error' };
+    cache.set(page.id, result);
+    return result;
   }
 }
 
@@ -252,11 +272,13 @@ async function resolveCanonicalSuperseder(
   excludePrivate: boolean,
   searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier; suppressFlagged?: boolean },
   readPolicy: PageReadPolicy,
+  hardExcludes: readonly string[],
   verifyChunkPerHop: boolean,
-  existingById: ReadonlyMap<number, SearchResult>,
-  ineligibleExistingIds: Set<number>,
+  existingRowsByPageId: ReadonlyMap<number, SearchResult[]>,
+  eligibleExistingById: Map<number, SearchResult>,
+  ineligibleChunkIds: Set<number>,
   stages: DegradedStageEntry[],
-  chunkCache: Map<number, PromotableChunk | null>,
+  chunkCache: Map<number, ChunkLoadResult>,
 ): Promise<{ canonical: Page | null; hopZeroUnreadable: boolean }> {
   let canonical: Page | null = null;
   let hopZeroUnreadable = false;
@@ -267,6 +289,7 @@ async function resolveCanonicalSuperseder(
     let targetSlug: string | undefined = firstTarget;
     let candidateCanon: Page | null = null;
     let firstHopFailed = false;
+    let firstHopCapabilityRefused = false;
 
     for (let hop = 0; hop < MAX_SUPERSEDE_HOPS && targetSlug; hop++) {
       if (visitedSlugs.has(targetSlug)) {
@@ -284,28 +307,38 @@ async function resolveCanonicalSuperseder(
       const trust = page ? await resolvePageTrustScope(ctx, page, searchScope) : { ok: false, tier: 'unknown' as TrustTier };
       let unreadable = !page
         || Object.hasOwn(page.frontmatter ?? {}, QUARANTINE_KEY)
+        || Object.hasOwn(page.frontmatter ?? {}, PINNED_QUESTION_MARKER)
+        || isHardExcludedSlug(page.slug, hardExcludes)
         || (ctx.remote !== false && isUnsealedForRemote(page))
         || !trust.ok;
       if (!unreadable && page && verifyChunkPerHop) {
-        const existingRow = existingById.get(page.id);
-        let existingOk = false;
-        if (existingRow && !ineligibleExistingIds.has(page.id)) {
-          const checked = await selectTrustEligibleChunk(
-            ctx,
-            page,
-            [{ id: existingRow.chunk_id, chunk_index: existingRow.chunk_index, chunk_text: existingRow.chunk_text, chunk_source: existingRow.chunk_source }],
-            trust.tier,
-            searchScope,
-          );
-          if (checked) {
-            existingOk = true;
-          } else {
-            ineligibleExistingIds.add(page.id);
+        let existingOk = eligibleExistingById.has(page.id);
+        if (!existingOk) {
+          const existingRows = existingRowsByPageId.get(page.id) ?? [];
+          for (const ex of existingRows) {
+            if (ineligibleChunkIds.has(ex.chunk_id)) continue;
+            const checked = await selectTrustEligibleChunk(
+              ctx,
+              page,
+              [{ id: ex.chunk_id, chunk_index: ex.chunk_index, chunk_text: ex.chunk_text, chunk_source: ex.chunk_source }],
+              trust.tier,
+              searchScope,
+            );
+            if (checked) {
+              eligibleExistingById.set(page.id, ex);
+              existingOk = true;
+              break;
+            }
+            ineligibleChunkIds.add(ex.chunk_id);
           }
         }
         if (!existingOk) {
-          const verifiedChunk = await loadPromotableChunk(ctx, page, trust.tier, excludePrivate, searchScope, stages, chunkCache);
-          if (!verifiedChunk) unreadable = true;
+          const loaded = await loadPromotableChunk(ctx, page, trust.tier, excludePrivate, searchScope, stages, chunkCache);
+          if (loaded.kind === 'capability_refused' && !searchScope.minTrust && !searchScope.suppressFlagged) {
+            if (hop === 0) firstHopCapabilityRefused = true;
+            break;
+          }
+          if (loaded.kind !== 'chunk') unreadable = true;
         }
       }
       if (unreadable || !page) {
@@ -338,6 +371,10 @@ async function resolveCanonicalSuperseder(
       hopZeroUnreadable = false;
       break;
     }
+    if (firstHopCapabilityRefused) {
+      hopZeroUnreadable = false;
+      break;
+    }
     if (firstHopFailed) {
       hopZeroUnreadable = true;
     } else {
@@ -355,7 +392,7 @@ async function fetchPromotedSupersederRows(
   workRows: SearchResult[],
   resolvedCanon: Map<number, Page>,
   anchorScores: ReadonlyMap<number, number>,
-  chunkCache: ReadonlyMap<number, PromotableChunk | null>,
+  chunkCache: ReadonlyMap<number, ChunkLoadResult>,
   excludePrivate: boolean,
   searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier; suppressFlagged?: boolean },
   stages: DegradedStageEntry[],
@@ -367,9 +404,9 @@ async function fetchPromotedSupersederRows(
   const chunkByPageId = new Map<number, PromotableChunk>();
   const uncachedMissing: Page[] = [];
   for (const page of missingPages) {
-    if (chunkCache.has(page.id)) {
-      const cached = chunkCache.get(page.id);
-      if (cached) chunkByPageId.set(page.id, cached);
+    const cached = chunkCache.get(page.id);
+    if (cached) {
+      if (cached.kind === 'chunk') chunkByPageId.set(page.id, cached.chunk);
     } else {
       uncachedMissing.push(page);
     }
@@ -401,8 +438,9 @@ async function fetchPromotedSupersederRows(
             excludePrivate,
             requireSafeChunks: ctx.remote !== false,
           });
-          const best = fallback.chunks.find(c => c.chunk_source === 'compiled_truth') ?? fallback.chunks[0];
-          if (best && best.id !== undefined) {
+          const textChunks = fallback.chunks.filter(isPromotableTextChunk);
+          const best = textChunks.find(c => c.chunk_source === 'compiled_truth') ?? textChunks[0];
+          if (best) {
             chunkByPageId.set(page.id, {
               id: best.id,
               chunk_index: best.chunk_index,
@@ -438,7 +476,7 @@ async function fetchPromotedSupersederRows(
         score: anchorScores.get(page.id) ?? 1,
         stale: false,
         source_id: page.source_id,
-        keyword_hit: true,
+        keyword_hit: false,
       });
     }
 
@@ -446,15 +484,14 @@ async function fetchPromotedSupersederRows(
       promoted = filterExcludedRows(promoted, operators);
     }
     if (promoted.length > 0) {
-      markKeywordHits(promoted);
       stampEvidenceSafe(promoted);
       await stampContentFlags(ctx.engine, promoted, { ...searchScope, excludePrivate });
       for (const p of promoted) promotedById.set(p.page_id, p);
     }
-  // capability-refusal-ok: optional superseder chunk fetch degrades fail-closed while still allowing already-present canonical rows in existingById to promote
+  // capability-refusal-ok: optional superseder chunk fetch degrades fail-closed while still allowing already-present canonical rows in existingRowsByPageId to promote
   } catch (err) {
     pushStageOnce(stages, { stage: 'supersede_check_failed', reason: isTimeoutError(err) ? 'timeout' : 'provider_error' });
-    if (ctx.remote !== false) {
+    if (ctx.remote !== false && !isEngineCapabilityRefusal(err)) {
       stripUnpromotedCanonicals(workRows, resolvedCanon, new Set(uncachedMissing.map(p => p.id)));
     }
   }
@@ -475,6 +512,7 @@ export async function promoteRecallSuperseders(
 
   const workRows = rows.map(r => ({ ...r }));
   const preserveOrder = hasOrderSensitiveSignals(workRows);
+  const hardExcludes = resolveHardExcludes();
   const readPolicy: PageReadPolicy = {
     ...searchScope,
     excludePrivate,
@@ -484,44 +522,60 @@ export async function promoteRecallSuperseders(
 
   const resolvedCanon = new Map<number, Page>();
   const anchorScores = new Map<number, number>();
-  const existingById = new Map<number, SearchResult>();
+  const existingRowsByPageId = new Map<number, SearchResult[]>();
   for (const r of workRows) {
-    if (!existingById.has(r.page_id)) existingById.set(r.page_id, r);
+    const bucket = existingRowsByPageId.get(r.page_id);
+    if (bucket) bucket.push(r);
+    else existingRowsByPageId.set(r.page_id, [r]);
   }
-  const ineligibleExistingIds = new Set<number>();
-  const chunkCache = new Map<number, PromotableChunk | null>();
+  const eligibleExistingById = new Map<number, SearchResult>();
+  const ineligibleChunkIds = new Set<number>();
+  const chunkCache = new Map<number, ChunkLoadResult>();
   const verifyChunkPerHop = ctx.remote !== false || Boolean(searchScope.minTrust || searchScope.suppressFlagged);
   const pageOutcome = new Map<number, { kind: 'canon'; page: Page } | { kind: 'strip' } | { kind: 'keep' }>();
   let strippedAny = false;
 
   let lookups = 0;
-  try {
-    for (const r of workRows) {
-      if (!r.superseded || !r.superseded_by) continue;
-      const prior = pageOutcome.get(r.page_id);
-      if (prior) {
-        if (prior.kind === 'strip') {
-          stripSuperseded(r);
-          strippedAny = true;
-        } else if (prior.kind === 'canon') {
-          r.superseded_by = prior.page.slug;
-          const prevAnchor = anchorScores.get(prior.page.id) ?? 0;
-          anchorScores.set(prior.page.id, Math.max(prevAnchor, rawScoreBeforeSupersede(r), r.score + 1e-6));
-        }
-        continue;
+  for (const r of workRows) {
+    if (!r.superseded || !r.superseded_by) continue;
+    const prior = pageOutcome.get(r.page_id);
+    if (prior) {
+      if (prior.kind === 'strip') {
+        stripSuperseded(r);
+        strippedAny = true;
+      } else if (prior.kind === 'canon') {
+        r.superseded_by = prior.page.slug;
+        const prevAnchor = anchorScores.get(prior.page.id) ?? 0;
+        anchorScores.set(prior.page.id, Math.max(prevAnchor, rawScoreBeforeSupersede(r), r.score + 1e-6));
       }
-      const rowSource = r.source_id ?? searchScope.sourceId ?? 'default';
+      continue;
+    }
+    const rowSource = r.source_id ?? searchScope.sourceId ?? 'default';
+    const isSelfEdge = r.superseded_by === r.slug;
+    if (lookups >= MAX_PROMOTE_LOOKUPS) {
+      if (isSelfEdge || verifyChunkPerHop) {
+        if (!isSelfEdge) pushStageOnce(stages, { stage: 'supersede_check_failed', reason: 'provider_error' });
+        stripSuperseded(r);
+        strippedAny = true;
+        pageOutcome.set(r.page_id, { kind: 'strip' });
+      }
+      continue;
+    }
+    if (!sourceAllowed(rowSource, searchScope)) {
+      if (isSelfEdge) {
+        stripSuperseded(r);
+        strippedAny = true;
+        pageOutcome.set(r.page_id, { kind: 'strip' });
+      } else {
+        pageOutcome.set(r.page_id, { kind: 'keep' });
+      }
+      continue;
+    }
+    lookups++;
+
+    try {
       let initialTargets: string[] = [r.superseded_by];
-      let countedLookup = false;
-      if (r.superseded_by === r.slug) {
-        if (lookups >= MAX_PROMOTE_LOOKUPS || !sourceAllowed(rowSource, searchScope)) {
-          stripSuperseded(r);
-          strippedAny = true;
-          pageOutcome.set(r.page_id, { kind: 'strip' });
-          continue;
-        }
-        lookups++;
-        countedLookup = true;
+      if (isSelfEdge) {
         const alts = await recoverNonSelfSuperseders(ctx, r.slug, rowSource, excludePrivate);
         if (alts.length === 0) {
           stripSuperseded(r);
@@ -531,20 +585,13 @@ export async function promoteRecallSuperseders(
         }
         initialTargets = alts.slice(0, 3);
       }
-      if (!countedLookup) {
-        if (lookups >= MAX_PROMOTE_LOOKUPS) continue;
-        if (!sourceAllowed(rowSource, searchScope)) {
-          pageOutcome.set(r.page_id, { kind: 'keep' });
-          continue;
-        }
-        lookups++;
-      }
 
       const { canonical, hopZeroUnreadable } = await resolveCanonicalSuperseder(
         ctx, r, rowSource, initialTargets, excludePrivate, searchScope, readPolicy,
-        verifyChunkPerHop, existingById, ineligibleExistingIds, stages, chunkCache,
+        hardExcludes, verifyChunkPerHop, existingRowsByPageId, eligibleExistingById,
+        ineligibleChunkIds, stages, chunkCache,
       );
-      if (hopZeroUnreadable) {
+      if (hopZeroUnreadable || (isSelfEdge && !canonical)) {
         stripSuperseded(r);
         strippedAny = true;
         pageOutcome.set(r.page_id, { kind: 'strip' });
@@ -559,27 +606,45 @@ export async function promoteRecallSuperseders(
       } else {
         pageOutcome.set(r.page_id, { kind: 'keep' });
       }
+    // capability-refusal-ok: per-row superseder promotion degrades fail-closed on readPageSnapshot/getBacklinks errors without aborting healthy rows
+    } catch (err) {
+      pushStageOnce(stages, { stage: 'supersede_check_failed', reason: isTimeoutError(err) ? 'timeout' : 'provider_error' });
+      if (verifyChunkPerHop || isSelfEdge) {
+        stripSuperseded(r);
+        strippedAny = true;
+        pageOutcome.set(r.page_id, { kind: 'strip' });
+      } else {
+        pageOutcome.set(r.page_id, { kind: 'keep' });
+      }
     }
-  // capability-refusal-ok: optional superseder promotion degrades fail-closed to already-authorized rows when an engine refuses withdrawal_overlay or policy options on readPageSnapshot
-  } catch (err) {
-    pushStageOnce(stages, { stage: 'supersede_check_failed', reason: isTimeoutError(err) ? 'timeout' : 'provider_error' });
-    return strippedAny && !preserveOrder ? sortByScorePreferringActive([...workRows]) : workRows;
   }
 
-  if (resolvedCanon.size === 0) return strippedAny && !preserveOrder ? sortByScorePreferringActive([...workRows]) : workRows;
+  const cleanWorkRows = ineligibleChunkIds.size > 0
+    ? workRows.filter(r => !ineligibleChunkIds.has(r.chunk_id))
+    : workRows;
+
+  if (resolvedCanon.size === 0) {
+    return strippedAny && !preserveOrder ? sortByScorePreferringActive([...cleanWorkRows]) : cleanWorkRows;
+  }
+
+  const findExistingCanon = (pageId: number): SearchResult | undefined => {
+    const verified = eligibleExistingById.get(pageId);
+    if (verified) return verified;
+    if (verifyChunkPerHop) return undefined;
+    return existingRowsByPageId.get(pageId)?.find(r => !ineligibleChunkIds.has(r.chunk_id));
+  };
 
   const missingPages: Page[] = [];
   const seenMissing = new Set<number>();
   for (const page of resolvedCanon.values()) {
-    const hasUsableExisting = existingById.has(page.id) && !ineligibleExistingIds.has(page.id);
-    if (!hasUsableExisting && !seenMissing.has(page.id)) {
+    if (!findExistingCanon(page.id) && !seenMissing.has(page.id)) {
       seenMissing.add(page.id);
       missingPages.push(page);
     }
   }
 
   const promotedById = await fetchPromotedSupersederRows(
-    ctx, missingPages, workRows, resolvedCanon, anchorScores, chunkCache,
+    ctx, missingPages, cleanWorkRows, resolvedCanon, anchorScores, chunkCache,
     excludePrivate, searchScope, stages, operators,
   );
 
@@ -587,21 +652,23 @@ export async function promoteRecallSuperseders(
     const ordered: SearchResult[] = [];
     const placedRows = new Set<SearchResult>();
     const placedCanonIds = new Set<number>();
-    for (const r of workRows) {
+    const placedChunkIds = new Set<number>();
+    for (const r of cleanWorkRows) {
       if (placedRows.has(r)) continue;
       const canonPage = resolvedCanon.get(r.page_id);
       if (canonPage && !placedCanonIds.has(canonPage.id)) {
-        const canonRow = (!ineligibleExistingIds.has(canonPage.id) ? existingById.get(canonPage.id) : undefined)
-          ?? promotedById.get(canonPage.id);
-        if (canonRow && canonRow.superseded !== true && !placedRows.has(canonRow)) {
+        const canonRow = findExistingCanon(canonPage.id) ?? promotedById.get(canonPage.id);
+        if (canonRow && canonRow.superseded !== true && !placedRows.has(canonRow) && !placedChunkIds.has(canonRow.chunk_id)) {
           ordered.push(canonRow);
           placedRows.add(canonRow);
           placedCanonIds.add(canonPage.id);
+          placedChunkIds.add(canonRow.chunk_id);
         }
       }
-      if (!placedRows.has(r)) {
+      if (!placedRows.has(r) && !placedChunkIds.has(r.chunk_id)) {
         ordered.push(r);
         placedRows.add(r);
+        placedChunkIds.add(r.chunk_id);
         if (r.superseded !== true) placedCanonIds.add(r.page_id);
       }
     }
@@ -609,12 +676,13 @@ export async function promoteRecallSuperseders(
   }
 
   const extraPromoted: SearchResult[] = [];
+  const existingChunkIds = new Set<number>(cleanWorkRows.map(r => r.chunk_id));
   const handledCanon = new Set<number>();
   for (const canonPage of resolvedCanon.values()) {
     if (handledCanon.has(canonPage.id)) continue;
     handledCanon.add(canonPage.id);
     const anchor = anchorScores.get(canonPage.id) ?? 0;
-    const existingBest = !ineligibleExistingIds.has(canonPage.id) ? existingById.get(canonPage.id) : undefined;
+    const existingBest = findExistingCanon(canonPage.id);
     if (existingBest) {
       if (existingBest.superseded !== true) {
         existingBest.score = Math.max(existingBest.score, anchor);
@@ -622,13 +690,14 @@ export async function promoteRecallSuperseders(
       continue;
     }
     const promoRow = promotedById.get(canonPage.id);
-    if (promoRow) {
+    if (promoRow && !existingChunkIds.has(promoRow.chunk_id)) {
       promoRow.score = Math.max(promoRow.score, anchor);
       extraPromoted.push(promoRow);
+      existingChunkIds.add(promoRow.chunk_id);
     }
   }
 
-  const combined = sortByScorePreferringActive([...workRows, ...extraPromoted]);
+  const combined = sortByScorePreferringActive([...cleanWorkRows, ...extraPromoted]);
   return combined.length > limit ? combined.slice(0, limit) : combined;
 }
 
