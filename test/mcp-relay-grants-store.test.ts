@@ -600,17 +600,35 @@ describe('Fail-closed L1 secret scanning (B1a) and sanitized SECRET_BLOCKED audi
     expect(lookedUp!.allowed_source_ids).toEqual([]);
     expect((await store.grantStore.lookupByTokenSha256(liveSha))!.revoked_at_ms).toBe(nowMs + 30_000);
 
-    // Backward clock skew after rotation: dead token present only in relay_l1_revoked_tokens with floor > nowMs must NOT resurrect via putGrant
+    // Backward clock skew after rotation: future tombstone in relay_l1_revoked_tokens clamps to 0 on lookup and stays 0 across same-id & new-id putGrant replay
     const rotatedSha = '9'.repeat(64);
     store.putGrant({ ...liveGrant, token_sha256: rotatedSha, expires_at_ms: nowMs + 120_000, revoked_at_ms: null });
     nowMs -= 10_000; // simulate backward clock skew so liveSha's revoked_at_ms in relay_l1_revoked_tokens is > nowMs
+    const directFutureTombstone = await store.grantStore.lookupByTokenSha256(liveSha);
+    expect(directFutureTombstone).not.toBeNull();
+    expect(directFutureTombstone!.revoked_at_ms).toBe(0);
+    expect(directFutureTombstone!.expires_at_ms).toBe(0);
+    expect(directFutureTombstone!.allowed_tools).toEqual([]);
+
     store.putGrant({ ...liveGrant, token_sha256: liveSha, expires_at_ms: nowMs + 120_000, revoked_at_ms: null });
     const afterSkewLive = await store.grantStore.lookupByTokenSha256(rotatedSha);
     expect(afterSkewLive?.revoked_at_ms).toBe(1_750_000_030_000);
     const afterSkewDead = await store.grantStore.lookupByTokenSha256(liveSha);
     expect(afterSkewDead).not.toBeNull();
-    expect(afterSkewDead!.revoked_at_ms!).toBeLessThanOrEqual(nowMs);
-    expect(afterSkewDead!.expires_at_ms).toBeLessThanOrEqual(nowMs);
+    expect(afterSkewDead!.revoked_at_ms).toBe(0);
+    expect(afterSkewDead!.expires_at_ms).toBe(0);
     expect(afterSkewDead!.allowed_tools).toEqual([]);
+
+    // Replaying a rotated-out dead token under a brand-new grant_id during backward clock skew must also clamp to 0
+    const rotated2 = store.issueGrant({ namespace_id: ns, agent_id: 'w-future-rev-2', allowed_source_ids: ['src-a'], ttl_ms: 60_000 });
+    const oldSha2 = hashBearerToken(rotated2.token!);
+    const g2 = (await store.grantStore.lookupByTokenSha256(oldSha2))!;
+    store.putGrant({ ...g2, token_sha256: 'a'.repeat(64) });
+    nowMs -= 10_000;
+    store.putGrant({ ...g2, grant_id: 'new-grant-id-after-skew', token_sha256: oldSha2, expires_at_ms: nowMs + 120_000, revoked_at_ms: null });
+    nowMs -= 1_000;
+    const replayedNewGrant = await store.grantStore.lookupByTokenSha256(oldSha2);
+    expect(replayedNewGrant).not.toBeNull();
+    expect(replayedNewGrant!.revoked_at_ms).toBe(0);
   });
 });

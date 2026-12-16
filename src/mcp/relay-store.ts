@@ -692,7 +692,7 @@ export class RelayStore {
         ? (Number.isFinite(copy.revoked_at_ms) ? copy.revoked_at_ms : nowMs)
         : null;
       const clampedFloor = !existingByToken && typeof floorRow?.revoked_at_ms === 'number' && Number.isFinite(floorRow.revoked_at_ms)
-        ? Math.min(floorRow.revoked_at_ms, nowMs)
+        ? (floorRow.revoked_at_ms <= nowMs ? floorRow.revoked_at_ms : 0)
         : floorRow?.revoked_at_ms;
       for (const candidate of [clampedFloor, existingByToken?.revoked_at_ms, existingByIdRevoked]) {
         if (typeof candidate === 'number' && Number.isFinite(candidate)) {
