@@ -457,7 +457,7 @@ async function matchCandidates(engine: BrainEngine, sourceId: string, text: stri
 async function purgeStatus(ctx: OperationContext, requestId: string, resume: boolean): Promise<Record<string, unknown>> {
   const principal = await requestPrincipalForContext(ctx);
   const row = await getWriteRequest(ctx.engine, principal, requestId);
-  const isPagePurge = row?.operation === 'delete_page' && row.intent?.purge === true;
+  const isPagePurge = row?.operation === 'delete_page' && (row.intent?.purge === true || row.outcome?.status === 'purged');
   if (!row || (row.operation !== PURGE_OPERATION && !isPagePurge)) throw opError('not_found', `No purge request ${requestId} for this caller.`,
     'Pass the --request-id a purge printed. Status reads only purges this CLI submitted.');
   if (resume && row.state === 'committed') await continueDerivationPurges(ctx.engine, row.source_id, { first: row.id, retry: row.id });

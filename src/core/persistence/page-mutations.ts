@@ -694,6 +694,10 @@ export async function preparePageAdmission(ctx: OperationContext,
     precheck: writeThrough ? { snapshot, binding: binding ?? null } : undefined,
     admission: { origin: ctx.admissionOrigin, principal, operation: input.operation, sourceId, sourceIncarnation: source.incarnation,
     slug, pageId: snapshot?.page.id ?? null, requestId, clientRequestId: input.batch ? undefined : clientRequestIdOf(params.request_id), callerIntent, intent, authority,
-    ...(input.operation === 'edit_page' ? { terminalReservation: receiptReservation({ intent, authority }, (await import('./page-edit.ts')).EDIT_PAGE_RECEIPT_RESERVE) } : {}),
+    ...(input.operation === 'edit_page'
+      ? { terminalReservation: receiptReservation({ intent, authority }, (await import('./page-edit.ts')).EDIT_PAGE_RECEIPT_RESERVE) }
+      : input.operation === 'delete_page' && intent.purge === true
+        ? { terminalReservation: receiptReservation({ intent, authority }, (await import('./page-purge.ts')).DELETE_PAGE_PURGE_RECEIPT_RESERVE) }
+        : {}),
     worktreeId: writeThrough ? binding?.worktree_id : null, topologyGeneration: writeThrough ? binding?.topology_generation : null, deferrable: true } };
 }

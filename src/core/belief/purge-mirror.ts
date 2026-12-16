@@ -31,7 +31,7 @@ import { COVERAGE_KEY, factKey, pageKey, slugRef } from './keys.ts';
 import { appendBeliefEvents, type BeliefEventDraft } from './append.ts';
 import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, pageLifetimesOf, pagePurgeClaims, redactCarryingFields, redactPurgedKeys, registerLiveCarriers } from './purge.ts';
 import { derivedRowsFrom, hideDerivedRows, type DerivationRef } from '../facts/derivation-inputs.ts';
-import { readPageTimelineIds, scrubDerivedPageFacts } from '../facts/derived-page-purge.ts';
+import { readDerivedPurgeClaims, readPageTimelineIds, scrubDerivedPageFacts } from '../facts/derived-page-purge.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { pageChangeReasons } from '../facts/purge-reasons.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -133,17 +133,27 @@ interface ReplayRun { present: ReadonlySet<string>; reasons: boolean; census: Ma
  */
 async function replayRun(tx: BrainEngine, intents: readonly PurgeMirrorIntent[], ledger: boolean): Promise<ReplayRun> {
   const { PURGE_SWEEP_STORES, readPurgeClaims } = await import('../persistence/page-purge.ts');
-  const present = new Set((await tx.executeRaw<{ name: string }>('SELECT t AS name FROM unnest($1::text[]) AS t WHERE to_regclass(t) IS NOT NULL', [[...PURGE_SWEEP_STORES]])).map(r => r.name));
+  const present = new Set((await tx.executeRaw<{ name: string }>('SELECT t AS name FROM unnest($1::text[]) AS t WHERE to_regclass(t) IS NOT NULL', [[...PURGE_SWEEP_STORES, 'derivation_inputs']])).map(r => r.name));
   const [reasonColumn] = await tx.executeRaw<{ present: boolean }>(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'page_versions' AND column_name = 'change_reason') AS present`);
   const census = new Map<string, { targets: IntentRedactionTarget[]; complete: boolean }>();
   if (!present.has('persistence_requests')) return { present, reasons: false, census };
   if (intents.some(intent => intent.scope === 'page') && (await tx.executeRaw<{ present: boolean }>("SELECT to_regclass('persistence_brain') IS NOT NULL AS present"))[0]?.present) await declarePersistenceProtocol(tx);
   const groups = new Map<string, Array<{ key: string; claims: string[] }>>();
+  const walkable = present.has('derivation_inputs');
   for (const intent of intents) {
     if (intent.scope !== 'page' || !intent.slug) continue;
     const page = await replayedPage(tx, intent, ledger);
     if (!page) continue;
-    const claims = (await readPurgeClaims(tx, intent.source_id, page.slug, page.id)).needles;
+    const read = await readPurgeClaims(tx, intent.source_id, page.slug, page.id);
+    const derivedClaims = walkable
+      ? await readDerivedPurgeClaims(tx, intent.source_id, [
+          { table: 'pages', id: page.id },
+          ...read.factRows.map(f => ({ table: 'facts', id: Number(f.id) })),
+          ...read.takeRows.map(t => ({ table: 'takes', id: Number(t.id) })),
+          ...(await readPageTimelineIds(tx, page.id)).map(id => ({ table: 'timeline_entries', id })),
+        ], new Set([page.slug]))
+      : [];
+    const claims = [...new Set([...read.needles, ...derivedClaims])].slice(0, 32);
     groups.set(intent.source_id, [...groups.get(intent.source_id) ?? [], { key: intent.request, claims }]);
   }
   for (const [sourceId, members] of groups) {
@@ -179,6 +189,8 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   }
   const fps = [...new Set([...intent.facts.map(f => f.fact_hash), ...intent.takes])];
   let claims: string[] = [];
+  let pageReplayNeedles: string[] = [];
+  let pageReplaySegmentClaims: string[] = [];
   let lifetimes = intent.lifetimes;
   let inputs: DerivationRef[] = [];
   let removeRows = async () => {};
@@ -188,8 +200,9 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
       if (ledger) lifetimes = [...new Set([...lifetimes, ...await pageLifetimesOf(tx, src, restored.slug, restored.id)])];
       claims = (await pagePurgeClaims(tx, { sourceId: src, slug: restored.slug, pageId: restored.id, lifetimes: ledger ? lifetimes : [] })).claims;
       const { deletePurgedPage, readPurgeClaims, readSegmentClaims, sweepPurgedPage } = await import('../persistence/page-purge.ts');
-      const { factRows, takeRows, needles } = await readPurgeClaims(tx, src, restored.slug, restored.id);
-      const segmentClaims = await readSegmentClaims(tx, src, restored.slug, restored.id);
+      const { factRows, takeRows, needles: pageNeedles } = await readPurgeClaims(tx, src, restored.slug, restored.id);
+      pageReplayNeedles = pageNeedles;
+      pageReplaySegmentClaims = await readSegmentClaims(tx, src, restored.slug, restored.id);
       const reasons = run.reasons && run.present.has('persistence_requests') ? await pageChangeReasons(tx, src, restored.slug, restored.id) : [];
       const factIds = factRows.map(f => Number(f.id)), takeIds = takeRows.map(t => Number(t.id));
       const timelineIds = await readPageTimelineIds(tx, restored.id);
@@ -201,10 +214,10 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
       ];
       // #9469: the live purge's sweep and row removal, shared, so the replay leaves no more of the page than the purge did.
       removeRows = async () => {
-        const swept = await sweepPurgedPage(tx, { sourceId: src, slug: restored.slug, pageId: restored.id, requestId: intent.request, factIds, takeIds, needles, reasons,
-          census: async () => run.census.get(intent.request) ?? { targets: [], complete: !needles.length }, timelineCap: Number.MAX_SAFE_INTEGER, present: run.present });
+        const swept = await sweepPurgedPage(tx, { sourceId: src, slug: restored.slug, pageId: restored.id, requestId: intent.request, factIds, takeIds, needles: pageReplayNeedles, reasons,
+          census: async () => run.census.get(intent.request) ?? { targets: [], complete: !pageReplayNeedles.length }, timelineCap: Number.MAX_SAFE_INTEGER, present: run.present });
         if (!swept.complete) throw replayIncomplete(intent);
-        await deletePurgedPage(tx, { sourceId: src, slug: restored.slug, pageId: restored.id, claims: segmentClaims, origin: restored, present: run.present });
+        await deletePurgedPage(tx, { sourceId: src, slug: restored.slug, pageId: restored.id, claims: pageReplaySegmentClaims, origin: restored, present: run.present });
       };
     }
   } else {
@@ -256,7 +269,14 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
       checkPendingPublication: false,
       requireHeldPageKeys: false,
     });
-    for (const claim of scrub.tombstonedClaims) if (!claims.includes(claim)) claims.push(claim);
+    for (const claim of scrub.tombstonedClaims) {
+      if (!claims.includes(claim)) claims.push(claim);
+      const trimmed = claim.trim();
+      if (trimmed.length >= 8) {
+        if (!pageReplaySegmentClaims.includes(trimmed)) pageReplaySegmentClaims.push(trimmed);
+        if (pageReplayNeedles.length < 32 && !pageReplayNeedles.includes(trimmed)) pageReplayNeedles.push(trimmed);
+      }
+    }
     for (const f of scrub.tombstonedFacts) if (!fps.includes(f.fact_hash)) fps.push(f.fact_hash);
   }
   if (derivedRows.length) await clearRebuildableCache(tx, 'query_cache');

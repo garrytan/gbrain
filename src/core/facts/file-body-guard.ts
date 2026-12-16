@@ -136,23 +136,17 @@ function fileHeldBy(fileBytes: string, slug: string, state: StoredState): boolea
  * live row stores the fence without the withdrawal overlay a page read adds, while versions store the overlaid view.
  */
 export async function replaceableFile(engine: BrainEngine, sourceId: string, slug: string, filePath: string,
-  alsoHeldAs?: (fileBytes: string, state: StoredBody) => string | null,
-  opts?: { onlyRevision?: string; expectedBytes?: string }): Promise<{ ok: true; expectedFileBytes: string | null } | { ok: false }> {
-  const bytes = opts?.expectedBytes !== undefined
-    ? opts.expectedBytes
-    : (existsSync(filePath) ? readFileSync(filePath, 'utf-8') : null);
-  if (bytes === null) return { ok: true, expectedFileBytes: null };
-  const onlyRev = opts?.onlyRevision ?? null;
+  alsoHeldAs?: (fileBytes: string, state: StoredBody) => string | null): Promise<{ ok: true; expectedFileBytes: string | null } | { ok: false }> {
+  if (!existsSync(filePath)) return { ok: true, expectedFileBytes: null };
+  const bytes = readFileSync(filePath, 'utf-8');
   const states = await engine.executeRaw<StoredState>(
     `(SELECT p.compiled_truth, p.timeline, p.frontmatter, p.title, p.type,
              to_jsonb(ARRAY(SELECT t.tag FROM tags t WHERE t.page_id = p.id)) AS tags
-        FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND $3::text IS NULL)
+        FROM pages p WHERE p.source_id = $1 AND p.slug = $2)
      UNION ALL
      (SELECT v.compiled_truth, v.timeline, v.frontmatter, v.title, v.type, v.tags FROM page_versions v JOIN pages p ON p.id = v.page_id
-       WHERE p.source_id = $1 AND p.slug = $2 AND v.compiled_truth IS NOT NULL
-         AND ($3::text IS NULL OR v.knowledge_revision::text = $3::text)
-       ORDER BY v.id DESC LIMIT ${HISTORY_ROWS})`,
-    [sourceId, slug, onlyRev]);
+       WHERE p.source_id = $1 AND p.slug = $2 AND v.compiled_truth IS NOT NULL ORDER BY v.id DESC LIMIT ${HISTORY_ROWS})`,
+    [sourceId, slug]);
   return states.some(state => {
     if (fileHeldBy(bytes, slug, state)) return true;
     const candidate = alsoHeldAs?.(bytes, state) ?? null;

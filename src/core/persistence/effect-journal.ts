@@ -450,10 +450,22 @@ export async function findOldestUnresolvedGitEffectPin(
        AND COALESCE(e.data->>'push_only', 'false') <> 'true'
        AND (
          e.data->>'relative_path' = $4
-         OR e.data->'deleted_target'->>'relative_path' = $4
-         OR (e.data ? 'head_pins' AND jsonb_typeof(e.data->'head_pins') = 'object' AND (e.data->'head_pins' ? $4))
-         OR r.slug = $5
-         OR ($6::int IS NOT NULL AND r.page_id = $6::int)
+         OR (
+           COALESCE(e.data->>'deleted_target_done', 'false') <> 'true'
+           AND COALESCE(e.data->'deleted_target'->>'push_only', 'false') <> 'true'
+           AND (
+             e.data->'deleted_target'->>'relative_path' = $4
+             OR r.slug = $5
+             OR ($6::int IS NOT NULL AND r.page_id = $6::int)
+           )
+         )
+         OR (
+           e.data ? 'head_pins' AND jsonb_typeof(e.data->'head_pins') = 'object' AND (e.data->'head_pins' ? $4)
+           AND NOT (
+             (COALESCE(e.data->>'deleted_target_done', 'false') = 'true' OR COALESCE(e.data->'deleted_target'->>'push_only', 'false') = 'true')
+             AND e.data->'deleted_target'->>'relative_path' = $4
+           )
+         )
          OR (e.data->>'version' = '2' AND (
            NOT (e.data ? 'targets') OR jsonb_typeof(e.data->'targets') IS DISTINCT FROM 'array'
            OR e.data->'targets' @> jsonb_build_array(jsonb_build_object('slug', $5))
@@ -466,8 +478,9 @@ export async function findOldestUnresolvedGitEffectPin(
   if (!rows.length) return { status: 'none' };
   const data = rows[0]!.data;
   if (data.version === 2) {
+    const deletedLive = data.deleted_target_done !== true && data.deleted_target?.push_only !== true;
     const pin = (data.head_pins && typeof data.head_pins === 'object' ? data.head_pins[relPath] : undefined)
-      ?? (data.deleted_target?.relative_path === relPath ? data.deleted_target.head_pin : undefined);
+      ?? (deletedLive && data.deleted_target?.relative_path === relPath ? data.deleted_target.head_pin : undefined);
     return isGitHeadPin(pin) ? { status: 'pinned', pin } : { status: 'unproven' };
   }
   return isGitHeadPin(data.head_pin) ? { status: 'pinned', pin: data.head_pin } : { status: 'unproven' };

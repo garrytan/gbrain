@@ -752,6 +752,8 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
     const reparked = [...recorded.reparked];
     const rebuiltBySource = new Map<string, { slugs: Set<string>; unsealed: Set<string>; pages: Map<string, RewrittenDerivedPage>; scrubbedBySlug: Record<string, ScrubbedFactMarker[]> }>();
     const deferredWalk: DeletedPagePurge['blocked'] = [];
+    let deferredConflicts = 0;
+    let deferredFailed = 0;
     const result = await maintenanceTransaction(engine, async tx => {
       await declarePersistenceProtocol(tx);
       const hoursStr = String(Math.max(0, Math.floor(olderThanHours)));
@@ -822,8 +824,8 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
       }
       const eligibleIds: number[] = [];
       for (const [sourceId, pagesInSource] of doomedBySource) {
-        const allSourceSlugs = new Set(pagesInSource.map(p => p.slug));
-        const perPagePlan: Array<{ page: { id: number; slug: string }; purgedInputs: DerivationRef[]; derivedRows: DerivedRow[] }> = [];
+        let candidates: Array<{ page: { id: number; slug: string }; purgedInputs: DerivationRef[]; derivedRows: DerivedRow[]; rawTargetSlugs: string[] }> = [];
+        const activeSlugs = new Set<string>();
         for (const p of pagesInSource) {
           const { factRows, takeRows } = await readPurgeClaims(tx, sourceId, p.slug, p.id);
           const timelineIds = await readPageTimelineIds(tx, p.id);
@@ -846,32 +848,46 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
               code: 'withdrawal_capacity',
               reason: 'Kept: derived rows from this expired page exceeded the single-pass walk cap; purge it explicitly or reduce derived facts referencing it.',
             });
-            allSourceSlugs.delete(p.slug);
+            deferredFailed++;
             continue;
           }
           const derivedRows = walk.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
-          const tSlugs = derivedRows.length
-            ? await listDerivedFactTargetSlugsFromRows(tx, sourceId, derivedRows, new Set(factRows.map(f => String(f.id))), allSourceSlugs)
+          const rawTargetSlugs = derivedRows.length
+            ? await listDerivedFactTargetSlugsFromRows(tx, sourceId, derivedRows, new Set(factRows.map(f => String(f.id))), new Set([p.slug]))
             : [];
-          if (tSlugs.some(t => !lockedKeys.has(`${sourceId}\u0000${t}`))) {
-            deferredWalk.push({
-              source_id: sourceId,
-              slug: p.slug,
-              code: 'revision_conflict',
-              reason: 'Kept: a target page gained derived facts after page keys were locked; retried on the next run.',
-            });
-            allSourceSlugs.delete(p.slug);
-            continue;
-          }
-          eligibleIds.push(p.id);
-          if (derivedRows.length) perPagePlan.push({ page: p, purgedInputs, derivedRows });
+          candidates.push({ page: p, purgedInputs, derivedRows, rawTargetSlugs });
+          activeSlugs.add(p.slug);
         }
-        const purgedPageIds = eligibleIds.filter(id => pagesInSource.some(p => p.id === id));
-        for (const item of perPagePlan) {
+        // Iterate deferrals to a fixed point so deferring page B re-checks any earlier page A whose derived targets included B.
+        for (let changed = true; changed;) {
+          changed = false;
+          const next: typeof candidates = [];
+          for (const item of candidates) {
+            const effectiveTargets = item.rawTargetSlugs.filter(t => !activeSlugs.has(t));
+            if (effectiveTargets.some(t => !lockedKeys.has(`${sourceId}\u0000${t}`))) {
+              deferredWalk.push({
+                source_id: sourceId,
+                slug: item.page.slug,
+                code: 'revision_conflict',
+                reason: 'Kept: a target page gained derived facts after page keys were locked; retried on the next run.',
+              });
+              deferredConflicts++;
+              activeSlugs.delete(item.page.slug);
+              changed = true;
+            } else {
+              next.push(item);
+            }
+          }
+          candidates = next;
+        }
+        const purgedPageIds = candidates.map(c => c.page.id);
+        eligibleIds.push(...purgedPageIds);
+        for (const item of candidates) {
+          if (!item.derivedRows.length) continue;
           await hideDerivedRows(tx, item.derivedRows, { sourceId, requestId: null, reason: 'retention purge' });
           const scrub = await scrubDerivedPageFacts(tx, {
             sourceId,
-            excludeSlugs: allSourceSlugs,
+            excludeSlugs: activeSlugs,
             purgedInputs: item.purgedInputs,
             purgedPageIds,
             derivedRows: item.derivedRows,
@@ -912,7 +928,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
     const held = kept.filter(row => row.expired);
     return { slugs: [...recorded.slugs, ...result.slugs, ...owner.slugs], count: recorded.slugs.length + result.count + owner.slugs.length,
       blocked: [...originParked(reparked), ...recorded.blocked, ...deferredWalk, ...owner.blocked, ...held.map(row => syncDeleteHeld(row, olderThanHours))],
-      deferred: 0, failed: recorded.failed + owner.failed, inactive: 0, parked: recorded.parked, capacity_deferred: 0, held: held.length, ...(reparked.length ? { origin_parked: reparked.length } : {}) };
+      deferred: deferredConflicts, failed: recorded.failed + owner.failed + deferredFailed, inactive: 0, parked: recorded.parked, capacity_deferred: 0, held: held.length, ...(reparked.length ? { origin_parked: reparked.length } : {}) };
   }
   // W3 (#7587): a run reconciles the purges an earlier run left pending before it selects or submits anything; #9742: a
   // consented manual run defers a still-pending purge the same way instead of counting it failed.

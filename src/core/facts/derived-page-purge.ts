@@ -24,11 +24,14 @@ import { escapeFenceCell } from '../fence-shared.ts';
 import { REDERIVE_READABLE_SQL } from '../eligibility/sql.ts';
 import { resolvePageWriteTarget, writePageThrough } from '../write-through.ts';
 import { rebuildPendingPageProjections } from '../page-state/projections.ts';
+import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { buildSegmentedProjection } from '../page-body/projection.ts';
 import { recordDerivationPurge } from '../page-body/segment-derive.ts';
 import { CONSUMER_LAPSED_MS } from '../persistence/consumer-heartbeat.ts';
-import { isGitHeadPin } from '../persistence/effect-model.ts';
-import { DERIVED_PURGE_GIT_CAPABILITY } from '../persistence/protocol.ts';
+import { jsonBytes, sha256 } from '../persistence/digest.ts';
+import { isGitHeadPin, type GitHeadPin } from '../persistence/effect-model.ts';
+import { FileBytes, hashFile } from '../persistence/large-file.ts';
+import { declarePersistenceProtocol, DERIVED_PURGE_GIT_CAPABILITY } from '../persistence/protocol.ts';
 import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
 import { assertHeldPageKeys } from '../page-state/guards.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
@@ -60,6 +63,20 @@ export interface ScrubbedFactMarker {
   tombstoned: boolean;
 }
 
+/** Text-free identifier of a non-tombstoned derived fence row stripped from target page B. */
+export interface StrippedFenceRow {
+  row_num: number;
+  claim_sha256: string;
+  visibility: string;
+}
+
+/** Drop non-tombstoned derived fence rows matching `rows` by exact `(row_num, sha256(claim), visibility)`. */
+export function stripMirroredRows(text: string, rows: readonly StrippedFenceRow[] | undefined): string {
+  if (!rows?.length) return text;
+  return dropFactFenceRowsByNumber(text, row =>
+    !rows.some(r => r.row_num === row.rowNum && r.visibility === row.visibility && r.claim_sha256 === sha256(row.claim)));
+}
+
 export interface DerivedPageScrubResult {
   tombstonedFacts: DerivedTombstoneEntry[];
   tombstonedFactIds: number[];
@@ -68,7 +85,7 @@ export interface DerivedPageScrubResult {
   rewrittenSlugs: string[];
   unsealedSlugs: string[];
   rewrittenPages: RewrittenDerivedPage[];
-  preRevisions: Record<string, string>;
+  strippedRows: Record<string, StrippedFenceRow[]>;
   scrubbedBySlug: Record<string, ScrubbedFactMarker[]>;
   hasDerivationSweep: boolean;
   versionsRedacted: number;
@@ -83,7 +100,7 @@ const EMPTY_SCRUB: DerivedPageScrubResult = {
   rewrittenSlugs: [],
   unsealedSlugs: [],
   rewrittenPages: [],
-  preRevisions: {},
+  strippedRows: {},
   scrubbedBySlug: {},
   hasDerivationSweep: false,
   versionsRedacted: 0,
@@ -119,6 +136,27 @@ export async function readPageTimelineIds(
   return rows.map(r => Number(r.id));
 }
 
+async function readDerivedFactSummariesFromRows(
+  engine: BrainEngine,
+  sourceId: string,
+  derivedRows: readonly DerivedRow[],
+  purgedFactIds: ReadonlySet<string> = new Set(),
+): Promise<Array<{ slug: string | null; fact: string; has_page: boolean }>> {
+  const factIds = derivedRows
+    .filter(r => r.table === 'facts' && !purgedFactIds.has(r.id) && /^\d+$/.test(r.id))
+    .map(r => Number(r.id));
+  if (!factIds.length) return [];
+  return engine.executeRaw<{ slug: string | null; fact: string; has_page: boolean }>(
+    `SELECT DISTINCT f.source_markdown_slug AS slug, f.fact, p.id IS NOT NULL AS has_page
+       FROM facts f
+       LEFT JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug
+      WHERE f.source_id = $1
+        AND f.id = ANY($2::bigint[])
+        AND NOT ${outcomeMarkerSql('f')}`,
+    [sourceId, factIds],
+  );
+}
+
 /**
  * Same-source page slugs (live and soft-deleted) holding derived facts from
  * `derivedRows`, excluding `excludeSlugs`, sorted strictly by JS codepoint.
@@ -130,21 +168,8 @@ export async function listDerivedFactTargetSlugsFromRows(
   purgedFactIds: ReadonlySet<string> = new Set(),
   excludeSlugs: ReadonlySet<string> = new Set(),
 ): Promise<string[]> {
-  const factIds = derivedRows
-    .filter(r => r.table === 'facts' && !purgedFactIds.has(r.id) && /^\d+$/.test(r.id))
-    .map(r => Number(r.id));
-  if (!factIds.length) return [];
-  const rows = await engine.executeRaw<{ slug: string }>(
-    `SELECT DISTINCT f.source_markdown_slug AS slug
-       FROM facts f
-       JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug
-      WHERE f.source_id = $1
-        AND f.id = ANY($2::bigint[])
-        AND f.source_markdown_slug IS NOT NULL
-        AND NOT ${outcomeMarkerSql('f')}`,
-    [sourceId, factIds],
-  );
-  return rows.map(r => r.slug).filter(slug => !excludeSlugs.has(slug)).sort(byCodepoint);
+  const rows = await readDerivedFactSummariesFromRows(engine, sourceId, derivedRows, purgedFactIds);
+  return [...new Set(rows.filter(r => r.has_page && r.slug && !excludeSlugs.has(r.slug)).map(r => r.slug!))].sort(byCodepoint);
 }
 
 /**
@@ -165,6 +190,30 @@ export async function listDerivedFactTargetSlugs(
   return listDerivedFactTargetSlugsFromRows(engine, sourceId, walk.rows, purgedFacts, excludeSlugs);
 }
 
+/**
+ * Trimmed derived fact claims (`>= 8` chars) derived from `inputs` on non-excluded
+ * same-source pages or unfenced rows, so historical `persistence_requests` sweeps
+ * include derived claims before the purge transaction begins.
+ */
+export async function readDerivedPurgeClaims(
+  engine: BrainEngine,
+  sourceId: string,
+  inputs: readonly DerivationRef[],
+  excludeSlugs: ReadonlySet<string> = new Set(),
+): Promise<string[]> {
+  if (!inputs.length) return [];
+  const walk = await derivedRowsFrom(engine, inputs);
+  const purgedFacts = new Set(inputs.filter(i => i.table === 'facts').map(i => String(i.id)));
+  const rows = await readDerivedFactSummariesFromRows(engine, sourceId, walk.rows, purgedFacts);
+  const claims = new Set<string>();
+  for (const r of rows) {
+    if (r.slug && excludeSlugs.has(r.slug)) continue;
+    const trimmed = r.fact.trim();
+    if (trimmed.length >= 8) claims.add(trimmed);
+  }
+  return [...claims].sort(byCodepoint).slice(0, 32);
+}
+
 function subjectsForDerivedFact(row: DerivedFactRow): string[] {
   const subjects: string[] = [];
   if (row.entity_slug) subjects.push(row.entity_slug);
@@ -179,8 +228,13 @@ function subjectsForDerivedFact(row: DerivedFactRow): string[] {
  * host-page self-edges, purged pages/inputs, and trust-only marks). Fails closed
  * on unknown input tables and when `needs_rederive` cannot be read.
  */
+const notExcludedSlugSql = (alias: string, param: string) =>
+  `CASE WHEN ${alias}.source_markdown_slug IS NOT NULL THEN NOT (${alias}.source_markdown_slug = ANY(${param}::text[])) `
+  + `WHEN ${alias}.entity_slug IS NOT NULL THEN NOT (${alias}.entity_slug = ANY(${param}::text[])) ELSE TRUE END`;
+
 async function findSurvivingMultiInputFactIds(
   tx: BrainEngine,
+  sourceId: string,
   allDerivedIds: readonly number[],
   purgedInputKeys: readonly string[],
   purgedPageIds: readonly number[],
@@ -216,7 +270,7 @@ async function findSurvivingMultiInputFactIds(
               LEFT JOIN pages fp ON fp.source_id = f.source_id AND fp.slug = f.source_markdown_slug
                WHERE f.id = d.input_id::bigint
                  AND f.expired_at IS NULL
-                 AND NOT (f.source_markdown_slug = ANY($4::text[]) OR (f.source_markdown_slug IS NULL AND f.entity_slug = ANY($4::text[])))
+                 AND (f.source_id <> $5 OR (${notExcludedSlugSql('f', '$4')}))
                  AND (f.source_markdown_slug IS NULL OR (
                    fp.id IS NOT NULL
                    AND fp.deleted_at IS NULL
@@ -247,7 +301,7 @@ async function findSurvivingMultiInputFactIds(
                  AND NOT EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'timeline_entries' AND nr.derived_id = te.id::text AND nr.reason <> 'input_lowered')
             ))
         )`,
-    [allDerivedIds.map(String), [...purgedInputKeys], [...purgedPageIds], [...excludeSlugs]],
+    [allDerivedIds.map(String), [...purgedInputKeys], [...purgedPageIds], [...excludeSlugs], sourceId],
   );
   return new Set(rows.map(r => Number(r.derived_id)));
 }
@@ -288,7 +342,7 @@ async function findCollidingClaimFactIds(
        AND gbrain_fact_fingerprint(other.fact) = c.fact_hash
        AND other.expired_at IS NULL
        AND NOT (other.id = ANY($3::bigint[]))
-       AND NOT (other.source_markdown_slug = ANY($4::text[]) OR (other.source_markdown_slug IS NULL AND other.entity_slug = ANY($4::text[])))
+       AND (${notExcludedSlugSql('other', '$4')})
        AND NOT ${outcomeMarkerSql('other')}
        AND (c.subject = '*' OR other.entity_slug = c.subject OR other.source_markdown_slug = c.subject)
       LEFT JOIN pages op
@@ -346,13 +400,13 @@ async function redactDerivedTargetVersions(
   }
 
   let hasDerivationSweep = false;
-  if (opts.requestId && segSet.size && claimsWithPages.length) {
+  if (opts.requestId && claimsWithPages.length) {
     const segList = [...segSet];
     for (const claim of claimsWithPages) {
       const staged = await stagingsHoldingClaim(tx, opts.sourceId, claim);
       await purgeSegmentStorage(tx, opts.sourceId, claim, staged, segList, replaced, opts.requestId);
     }
-    if (opts.recordDerivationSweep !== false && allClaimPageIds.size && allDerivationClaims.size) {
+    if (segSet.size && opts.recordDerivationSweep !== false && allClaimPageIds.size && allDerivationClaims.size) {
       await recordDerivationPurge(tx, opts.requestId, opts.sourceId, [...allClaimPageIds], [...allDerivationClaims]);
       hasDerivationSweep = true;
     }
@@ -387,7 +441,7 @@ export async function scrubDerivedPageFacts(
   const derivedFactIds = opts.derivedRows
     .filter(r => r.table === 'facts' && /^\d+$/.test(r.id))
     .map(r => Number(r.id));
-  if (!derivedFactIds.length) return { ...EMPTY_SCRUB, preRevisions: {}, scrubbedBySlug: {} };
+  if (!derivedFactIds.length) return { ...EMPTY_SCRUB, strippedRows: {}, scrubbedBySlug: {} };
 
   const facts = await tx.executeRaw<DerivedFactRow>(
     `SELECT f.id, f.source_id, f.fact, f.visibility, f.entity_slug, f.source_markdown_slug, f.row_num,
@@ -399,7 +453,7 @@ export async function scrubDerivedPageFacts(
       ORDER BY f.source_markdown_slug NULLS LAST, f.row_num NULLS LAST, f.id`,
     [opts.sourceId, derivedFactIds],
   );
-  if (!facts.length) return { ...EMPTY_SCRUB, preRevisions: {}, scrubbedBySlug: {} };
+  if (!facts.length) return { ...EMPTY_SCRUB, strippedRows: {}, scrubbedBySlug: {} };
 
   const allDerivedIds = facts.map(f => Number(f.id));
   const purgedInputKeys = opts.purgedInputs.map(i => `${i.table}:${i.id}`);
@@ -418,7 +472,7 @@ export async function scrubDerivedPageFacts(
   ];
 
   const hasSurvivingInput = await findSurvivingMultiInputFactIds(
-    tx, allDerivedIds, purgedInputKeys, purgedPageIds, excludeSlugList,
+    tx, opts.sourceId, allDerivedIds, purgedInputKeys, purgedPageIds, excludeSlugList,
   );
   const collidingIds = await findCollidingClaimFactIds(
     tx, opts.sourceId, facts, hasSurvivingInput, excludedFactIds, excludeSlugList,
@@ -429,8 +483,8 @@ export async function scrubDerivedPageFacts(
   )].sort(byCodepoint);
 
   const rawTargets = targetSlugs.length
-    ? await tx.executeRaw<{ id: number; slug: string; deleted: boolean; body_storage: string | null; knowledge_revision: string | null }>(
-        `SELECT id, slug, deleted_at IS NOT NULL AS deleted, body_storage, knowledge_revision::text AS knowledge_revision
+    ? await tx.executeRaw<{ id: number; slug: string; deleted: boolean }>(
+        `SELECT id, slug, deleted_at IS NOT NULL AS deleted
            FROM pages
           WHERE source_id = $1 AND slug = ANY($2::text[])`,
         [opts.sourceId, targetSlugs],
@@ -443,12 +497,6 @@ export async function scrubDerivedPageFacts(
     deleted: r.deleted === true,
   }));
   const deletedTargetSlugs = new Set(targetPages.filter(t => t.deleted).map(t => t.slug));
-  const preRevisions: Record<string, string> = {};
-  for (const r of rawTargets) {
-    if (r.deleted !== true && r.body_storage !== 'segmented' && r.knowledge_revision) {
-      preRevisions[String(r.slug)] = String(r.knowledge_revision);
-    }
-  }
 
   if (targetPages.length) {
     const targetRefs = targetPages.map(r => ({ sourceId: opts.sourceId, slug: r.slug }));
@@ -513,19 +561,22 @@ export async function scrubDerivedPageFacts(
   const factsBySlug = new Map<string, DerivedFactRow[]>();
   const tombstonedIdSet = new Set(tombstonedFactIds);
   const scrubbedBySlug: Record<string, ScrubbedFactMarker[]> = {};
+  const strippedRows: Record<string, StrippedFenceRow[]> = {};
   for (const f of facts) {
     if (!f.source_markdown_slug) continue;
     const list = factsBySlug.get(f.source_markdown_slug) ?? [];
     list.push(f);
     factsBySlug.set(f.source_markdown_slug, list);
+    const tombstoned = tombstonedIdSet.has(Number(f.id));
+    const rowNum = f.row_num == null ? null : Number(f.row_num);
     const markers = scrubbedBySlug[f.source_markdown_slug] ?? [];
-    markers.push({
-      rowNum: f.row_num == null ? null : Number(f.row_num),
-      claim: f.fact,
-      visibility: f.visibility,
-      tombstoned: tombstonedIdSet.has(Number(f.id)),
-    });
+    markers.push({ rowNum, claim: f.fact, visibility: f.visibility, tombstoned });
     scrubbedBySlug[f.source_markdown_slug] = markers;
+    if (!tombstoned && rowNum != null && !deletedTargetSlugs.has(f.source_markdown_slug)) {
+      const stripped = strippedRows[f.source_markdown_slug] ?? [];
+      stripped.push({ row_num: rowNum, claim_sha256: sha256(f.fact), visibility: f.visibility });
+      strippedRows[f.source_markdown_slug] = stripped;
+    }
   }
 
   const stripPageText = async (slug: string, text: string): Promise<string> => {
@@ -629,7 +680,7 @@ export async function scrubDerivedPageFacts(
     rewrittenSlugs: liveRewrittenSlugs,
     unsealedSlugs: liveUnsealedSlugs,
     rewrittenPages,
-    preRevisions,
+    strippedRows,
     scrubbedBySlug,
     hasDerivationSweep,
     versionsRedacted,
@@ -644,14 +695,36 @@ export async function scrubDerivedPageFacts(
  * deletion and page B's fence scrub publish cleanly without leaking page A's
  * slug into Git history or `persistence_effects.data`.
  */
-export async function queueDerivedPurgeEffects(
+/**
+ * Verify every active consumer on the worktree owner host supports v2
+ * derived-purge Git effects. Runs both in `validate` (before file publication
+ * and strict door commits) and inside `purgePageInTransaction` / `afterEffects`.
+ */
+export async function assertDerivedPurgeGitConsumers(
   tx: BrainEngine,
-  row: { id: string; source_id: string; slug: string },
+  worktreeId: string | null | undefined,
+): Promise<void> {
+  if (!worktreeId) return;
+  const [incapable] = await tx.executeRaw<{ incapable: boolean }>(`SELECT
+    EXISTS (SELECT 1 FROM persistence_consumers c JOIN persistence_worktrees w ON w.owner_host_id=c.host_id
+      WHERE w.id=$1::uuid AND c.renewed_at>now()-($2::integer*interval '1 millisecond')
+        AND NOT COALESCE($3=ANY(c.capabilities),false)) AS incapable`,
+    [worktreeId, CONSUMER_LAPSED_MS, DERIVED_PURGE_GIT_CAPABILITY]);
+  if (incapable?.incapable) {
+    throw opError(
+      'writer_not_quiesced',
+      'An active persistence consumer does not support derived-purge Git effects.',
+      'Upgrade or stop older gbrain consumers on the canonical owner host, then retry this purge with a new request_id.',
+    );
+  }
+}
+
+/** Build ordered v2 effect payloads and enforce `WITHDRAWAL_LIMITS` before any Git door commit. */
+export function buildDerivedPurgeEffectPayloads(
   targets: readonly RewrittenDerivedPage[],
   retention: boolean,
-  preRevisions?: Readonly<Record<string, string>>,
-): Promise<void> {
-  if (!targets.length) return;
+  strippedRows?: Readonly<Record<string, readonly StrippedFenceRow[]>>,
+) {
   const deduped = new Map<string, RewrittenDerivedPage>();
   for (const t of targets) deduped.set(t.slug, t);
   const orderedTargets = [...deduped.values()].sort((a, b) => byCodepoint(a.slug, b.slug));
@@ -667,13 +740,87 @@ export async function queueDerivedPurgeEffects(
   }
   const commitNote = retention ? 'purge expired page derived facts' : 'purge derived facts';
   const payload = { version: 2 as const, mode: 'purge' as const, commit_subject: `gbrain: ${commitNote}`, commit_line: commitNote, targets: orderedTargets };
-  const targetPreRevs: Record<string, string> = {};
-  if (preRevisions) {
+  const targetStripped: Record<string, readonly StrippedFenceRow[]> = {};
+  if (strippedRows) {
     for (const t of orderedTargets) {
-      if (preRevisions[t.slug]) targetPreRevs[t.slug] = preRevisions[t.slug]!;
+      if (strippedRows[t.slug]?.length) targetStripped[t.slug] = strippedRows[t.slug]!;
     }
   }
-  const mirrorPayload = Object.keys(targetPreRevs).length ? { ...payload, pre_revisions: targetPreRevs } : payload;
+  const mirrorPayload = Object.keys(targetStripped).length ? { ...payload, stripped_rows: targetStripped } : payload;
+  return { orderedTargets, payload, mirrorPayload };
+}
+
+/**
+ * Verify derived-purge effect payloads + completion outcome fit inside the
+ * admitted `terminal_reservation` BEFORE `commitThroughDoor` runs.
+ */
+export function assertDerivedPurgeEffectsFit(
+  row: { authority?: unknown; terminal_reservation?: number | string | null },
+  targets: readonly RewrittenDerivedPage[],
+  retention: boolean,
+  strippedRows: Readonly<Record<string, readonly StrippedFenceRow[]>> | undefined,
+  outcome: Record<string, unknown>,
+): void {
+  if (!targets.length) return;
+  const { orderedTargets, payload, mirrorPayload } = buildDerivedPurgeEffectPayloads(targets, retention, strippedRows);
+  const reservation = Number(row.terminal_reservation ?? 0);
+  if (!Number.isFinite(reservation) || reservation <= 0) return;
+  const payloadBytes = jsonBytes(payload);
+  const mirrorBytes = jsonBytes(mirrorPayload);
+  const gitHeadroom = 2048;
+  const effectsBytes =
+    (mirrorBytes + 'withdrawal-mirror'.length + 1024)
+    + (payloadBytes + 'embedding'.length + 1024)
+    + (payloadBytes + gitHeadroom + 'git'.length + 1024);
+  const resultBytes = jsonBytes(outcome) + jsonBytes(row.authority) + 4096;
+  if (resultBytes + effectsBytes > reservation) {
+    throw opError(
+      'withdrawal_capacity',
+      `Purging this page rewrites ${orderedTargets.length} derived target pages whose effects exceed this request's reserved receipt budget (${reservation} bytes), so nothing was purged.`,
+      'Submit a fresh purge with a new request_id (or reduce derived facts referencing this page first).',
+    );
+  }
+}
+
+/**
+ * Record the pre-mirror Git HEAD pin for target page `relPath` on the sibling
+ * `git` effect if absent, preserving the oldest pre-mirror pin across retries.
+ */
+export async function stampGitEffectHeadPin(
+  engine: BrainEngine,
+  requestId: string,
+  relPath: string,
+  pin: GitHeadPin,
+): Promise<void> {
+  await engine.transaction(async tx => {
+    await declarePersistenceProtocol(tx);
+    await tx.executeRaw(
+      `UPDATE persistence_effects
+          SET data = jsonb_set(
+                CASE WHEN jsonb_typeof(data->'head_pins') = 'object' THEN data
+                     ELSE jsonb_set(data, '{head_pins}', '{}'::jsonb, true) END,
+                ARRAY['head_pins', $2],
+                $3::text::jsonb,
+                true
+              ),
+              updated_at = now()
+        WHERE request_id = $1::uuid
+          AND kind = 'git'
+          AND NOT (jsonb_typeof(data->'head_pins') = 'object' AND (data->'head_pins' ? $2))`,
+      [requestId, relPath, JSON.stringify(pin)],
+    );
+  });
+}
+
+export async function queueDerivedPurgeEffects(
+  tx: BrainEngine,
+  row: { id: string; source_id: string; slug: string },
+  targets: readonly RewrittenDerivedPage[],
+  retention: boolean,
+  strippedRows?: Readonly<Record<string, readonly StrippedFenceRow[]>>,
+): Promise<void> {
+  if (!targets.length) return;
+  const { payload, mirrorPayload } = buildDerivedPurgeEffectPayloads(targets, retention, strippedRows);
   await tx.executeRaw(`INSERT INTO persistence_effects(request_id,kind,data,source_id,source_incarnation,worktree_id)
     SELECT $1::uuid,'withdrawal-mirror',$3::text::jsonb,s.id,s.incarnation,b.worktree_id
     FROM sources s LEFT JOIN persistence_source_bindings b ON b.source_id=s.id AND b.source_incarnation=s.incarnation
@@ -687,29 +834,17 @@ export async function queueDerivedPurgeEffects(
     [row.id],
   );
   if (existingGit && typeof existingGit.data?.relative_path === 'string') {
-    if (existingGit.worktree_id) {
-      const [incapable] = await tx.executeRaw<{ incapable: boolean }>(`SELECT
-        EXISTS (SELECT 1 FROM persistence_consumers c JOIN persistence_worktrees w ON w.owner_host_id=c.host_id
-          WHERE w.id=$1::uuid AND c.renewed_at>now()-($2::integer*interval '1 millisecond')
-            AND NOT COALESCE($3=ANY(c.capabilities),false)) AS incapable`,
-        [existingGit.worktree_id, CONSUMER_LAPSED_MS, DERIVED_PURGE_GIT_CAPABILITY]);
-      if (incapable?.incapable) {
-        throw opError(
-          'writer_not_quiesced',
-          'An active persistence consumer does not support derived-purge Git effects.',
-          'Upgrade or stop older gbrain consumers on the canonical owner host, then retry this purge with a new request_id.',
-        );
-      }
-    }
+    await assertDerivedPurgeGitConsumers(tx, existingGit.worktree_id);
     const dtSlug = typeof existingGit.data.slug === 'string' ? existingGit.data.slug : row.slug;
+    const pushOnly = existingGit.data.push_only === true;
     const deletedTarget = {
       relative_path: existingGit.data.relative_path,
       slug: dtSlug,
       expected_hash: (existingGit.data.expected_hash as string | null | undefined) ?? null,
-      ...(existingGit.data.head_pin !== undefined ? { head_pin: existingGit.data.head_pin } : {}),
-      ...(existingGit.data.push_only === true ? { push_only: true } : {}),
+      ...(!pushOnly && existingGit.data.head_pin !== undefined ? { head_pin: existingGit.data.head_pin } : {}),
+      ...(pushOnly ? { push_only: true } : {}),
     };
-    const headPins = isGitHeadPin(existingGit.data.head_pin)
+    const headPins = !pushOnly && isGitHeadPin(existingGit.data.head_pin)
       ? { [existingGit.data.relative_path]: existingGit.data.head_pin }
       : undefined;
     await tx.executeRaw('UPDATE persistence_effects SET data=$2::text::jsonb, updated_at=now() WHERE id=$1::bigint',
@@ -744,6 +879,24 @@ export async function mirrorScrubbedDerivedPagesToDisk(
       if (!resolved.ok) continue;
       const scrubbed = scrubbedBySlug[target.slug] ?? [];
       if (!scrubbed.length) continue;
+      if (isSegmentedPage(snapshot.page)) {
+        const preHash = hashFile(resolved.filePath);
+        if (!preHash) continue;
+        const stripped = scrubbed
+          .filter(m => !m.tombstoned && m.rowNum != null)
+          .map(m => ({ row_num: m.rowNum!, claim_sha256: sha256(m.claim), visibility: m.visibility }));
+        const { segmentedFileMatches } = await import('../persistence/page-prepare.ts');
+        const bytes = FileBytes.open(resolved.filePath);
+        let matches = false;
+        try {
+          matches = await segmentedFileMatches(engine, target.slug, bytes, snapshot, () => Promise.resolve(resolved.sourcePathToBind), undefined, undefined, stripped);
+        } finally {
+          bytes.close();
+        }
+        if (!matches) continue;
+        await writePageThrough(engine, target.slug, { sourceId, expectedFileHash: preHash });
+        continue;
+      }
       let strippedDisk = false;
       const dropByNum = new Map<number, ScrubbedFactMarker[]>();
       const dropByClaim = new Set<string>();

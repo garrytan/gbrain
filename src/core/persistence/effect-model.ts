@@ -134,8 +134,8 @@ export interface PersistenceEffect {
     /** #12022: page A's deleted canonical file committed ahead of walking rewritten derived target pages B. */
     deleted_target?: { relative_path: string; slug?: string; expected_hash?: string | null; head_pin?: GitHeadPin; push_only?: boolean };
     deleted_target_done?: boolean;
-    /** #12022: pre-scrub knowledge_revision UUIDs of derived target pages B (text-free; lets withdrawal-mirror match clean pre-scrub files when no fact_purges tombstone was written). */
-    pre_revisions?: Record<string, string>;
+    /** #12022: text-free hashes of non-tombstoned derived fence rows stripped from target pages B so withdrawal-mirror matches clean pre-scrub files (inline and segmented, including mixed tombstoned + multi-input). */
+    stripped_rows?: Record<string, Array<{ row_num: number; claim_sha256: string; visibility: string }>>;
     /** #10357: coordinated multi-file Git target for a shared-skill bundle publication. */
     skill_bundle?: boolean;
     bundle_files?: Array<{ relative_path: string; expected_hash: string | null }>;
