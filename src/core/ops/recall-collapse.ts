@@ -20,6 +20,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isKeywordStatementTimeout, keywordOnlyBounds } from '../search/keyword-paging.ts';
 import { searchLimitCap } from '../search/eval-pool-depth.ts';
 import { filterExcludedRows, sanitizeLiteralWebsearchQuery, type ParsedQueryOperators } from '../search/query-operators.ts';
+import { QUARANTINE_KEY } from '../quarantine.ts';
 import { isDatetimeInputError } from '../utils.ts';
 
 const MAX_SUPERSEDE_HOPS = 5;
@@ -47,6 +48,14 @@ function sourceAllowed(
   if (scope.sourceIds && scope.sourceIds.length > 0) return scope.sourceIds.includes(sourceId);
   if (scope.sourceId) return scope.sourceId === sourceId;
   return true;
+}
+
+function stripSuperseded(r: SearchResult): void {
+  const penalty = r.supersede_penalty && r.supersede_penalty > 0 ? r.supersede_penalty : SUPERSEDE_PENALTY;
+  r.score = r.score / penalty;
+  delete r.superseded;
+  delete r.superseded_by;
+  delete r.supersede_penalty;
 }
 
 export async function promoteRecallSuperseders(
@@ -77,6 +86,10 @@ export async function promoteRecallSuperseders(
   try {
     for (const r of rows) {
       if (!r.superseded || !r.superseded_by) continue;
+      if (r.superseded_by === r.slug) {
+        stripSuperseded(r);
+        continue;
+      }
       if (lookups >= MAX_PROMOTE_LOOKUPS) break;
       const rowSource = r.source_id ?? searchScope.sourceId ?? 'default';
       if (!sourceAllowed(rowSource, searchScope)) continue;
@@ -86,6 +99,7 @@ export async function promoteRecallSuperseders(
       const visitedSlugs = new Set<string>([r.slug]);
       let targetSlug: string | undefined = r.superseded_by;
       let canonical: Page | null = null;
+      let hopZeroUnreadable = false;
 
       for (let hop = 0; hop < MAX_SUPERSEDE_HOPS && targetSlug; hop++) {
         if (visitedSlugs.has(targetSlug)) {
@@ -97,9 +111,13 @@ export async function promoteRecallSuperseders(
           sourceId: rowSource,
           excludePrivate,
           requireSafeChunks: ctx.remote !== false,
+          requireLiveSource: true,
           minTrust: searchScope.minTrust,
-        });
-        if (!page) break;
+        } as Parameters<typeof ctx.engine.getPage>[1]);
+        if (!page || Object.hasOwn(page.frontmatter ?? {}, QUARANTINE_KEY)) {
+          if (hop === 0) hopZeroUnreadable = true;
+          break;
+        }
         if (visitedIds.has(page.id)) {
           canonical = null;
           break;
@@ -109,7 +127,7 @@ export async function promoteRecallSuperseders(
 
         const nextMap = await ctx.engine.supersedingPageSlugs([page.id], readPolicy);
         const nextSlug = nextMap.get(page.id);
-        if (!nextSlug) break;
+        if (!nextSlug || nextSlug === page.slug) break;
         if (visitedSlugs.has(nextSlug)) {
           canonical = null;
           break;
@@ -117,6 +135,10 @@ export async function promoteRecallSuperseders(
         targetSlug = nextSlug;
       }
 
+      if (hopZeroUnreadable) {
+        stripSuperseded(r);
+        continue;
+      }
       if (canonical) {
         r.superseded_by = canonical.slug;
         resolvedCanon.set(r.page_id, canonical);

@@ -4,6 +4,7 @@
  * `extract --source fs` resolver so the two gates cannot drift.
  */
 import { slugifyPath } from './sync.ts';
+import { normalizeSlug } from './utils.ts';
 
 /** A value already in page-slug shape: lowercase alnum start, then alnum, `/`, `_`, `.`, `-`. */
 export const EXACT_SLUG_SHAPE_RE = /^[a-z0-9][a-z0-9/_.-]*$/;
@@ -19,6 +20,8 @@ export const EXACT_SLUG_SHAPE_RE = /^[a-z0-9][a-z0-9/_.-]*$/;
 export function exactSlugCandidates(value: string): string[] {
   if (!value.includes('/')) return [];
   const candidates = EXACT_SLUG_SHAPE_RE.test(value) ? [value] : [];
+  const nfc = normalizeSlug(value.replace(/\.md$/i, ''));
+  if (nfc.includes('/') && !/\s/.test(nfc) && !candidates.includes(nfc)) candidates.push(nfc);
   const minted = slugifyPath(value);
   if (minted.includes('/') && !candidates.includes(minted)) candidates.push(minted);
   return candidates;

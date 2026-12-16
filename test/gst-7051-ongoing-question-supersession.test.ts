@@ -581,6 +581,135 @@ describe('GST-7051: Retrieval safety, confinement, cross-source, multi-hop, cycl
     });
   });
 
+  test('readable_by restricted superseding page is NOT promoted or leaked via superseded_by to ungranted remote callers', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      const putPage = operationsByName['put_page']!;
+      const recall = operationsByName['recall']!;
+      const ctx = makeCtx();
+      await putPage.handler(ctx, {
+        slug: 'studies/open-depth-v1',
+        content: '---\ntype: note\ntitle: Open Depth V1\n---\nOpen depth v1 baseline concurrency 2.',
+      });
+      await putPage.handler(ctx, {
+        slug: 'decisions/restricted-depth-v2',
+        content: `---\ntype: note\ntitle: Restricted Depth V2\nreadable_by:\n  - "member:alice-example"\nsupersedes:\n  - "[[studies/open-depth-v1]]"\n---\nRestricted adaptive depth up to 3.`,
+      });
+
+      const remoteOut = await recall.handler(makeCtx({ remote: true }), {
+        question: 'Open depth v1 baseline concurrency',
+        limit: 10,
+      }) as RecallResponse;
+      const remoteResults = remoteOut.results ?? [];
+      expect(remoteResults[0]?.slug).toBe('studies/open-depth-v1');
+      expect(remoteResults[0]?.superseded).toBeUndefined();
+      expect(remoteResults[0]?.superseded_by).toBeUndefined();
+      expect(remoteResults.some(r => r.slug === 'decisions/restricted-depth-v2')).toBe(false);
+    });
+  });
+
+  test('owner-private derived superseding page (type: question) fails closed for remote callers', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      const putPage = operationsByName['put_page']!;
+      const recall = operationsByName['recall']!;
+      const ctx = makeCtx();
+      await putPage.handler(ctx, {
+        slug: 'studies/open-question-target',
+        content: '---\ntype: note\ntitle: Open Question Target\n---\nOpen target baseline cadence 2.',
+      });
+      await putPage.handler(ctx, {
+        slug: 'questions/owner-private-override',
+        content: `---\ntype: question\ntitle: Owner Private Override\nsupersedes:\n  - "[[studies/open-question-target]]"\n---\nOwner private override decision.`,
+      });
+
+      const remoteOut = await recall.handler(makeCtx({ remote: true }), {
+        question: 'Open target baseline cadence',
+        limit: 10,
+      }) as RecallResponse;
+      const remoteResults = remoteOut.results ?? [];
+      expect(remoteResults[0]?.slug).toBe('studies/open-question-target');
+      expect(remoteResults[0]?.superseded).toBeUndefined();
+      expect(remoteResults[0]?.superseded_by).toBeUndefined();
+      expect(remoteResults.some(r => r.slug === 'questions/owner-private-override')).toBe(false);
+    });
+  });
+
+  test('self-edge guard: page declaring supersedes to itself or its own alias never creates a self-edge or marks itself superseded', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      const putPage = operationsByName['put_page']!;
+      const recall = operationsByName['recall']!;
+      const ctx = makeCtx();
+      await putPage.handler(ctx, {
+        slug: 'decisions/self-ref-policy',
+        content: `---\ntype: note\ntitle: Self Ref Policy\nsupersedes:\n  - "[[decisions/self-ref-policy]]"\n---\nSelf referential quorum threshold 5.`,
+      });
+      const extractedSelf = await engine.executeRaw<{ n: number }>(`
+        SELECT count(*)::int AS n FROM links WHERE link_type = 'supersedes' AND from_page_id = to_page_id
+      `);
+      expect(extractedSelf[0]?.n).toBe(0);
+
+      // Even if a pre-existing DB self-edge exists, recall never marks the page superseded by itself.
+      await engine.addLink('decisions/self-ref-policy', 'decisions/self-ref-policy', '', 'supersedes', 'manual');
+      _resetSupersedeProbeForTests();
+
+      const out = await recall.handler(makeCtx(), { question: 'Self referential quorum threshold', limit: 10 }) as RecallResponse;
+      const results = out.results ?? [];
+      expect(results[0]?.slug).toBe('decisions/self-ref-policy');
+      expect(results[0]?.superseded).toBeUndefined();
+      expect(results[0]?.superseded_by).toBeUndefined();
+    });
+  });
+
+  test('purged superseding page leaves no broken promotion or stale superseded_by reference', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      await seedSyntheticCorpusViaPublicOps();
+      await engine.executeRaw(`DELETE FROM pages WHERE slug = $1`, [PAGE_B]);
+      _resetSupersedeProbeForTests();
+      const recall = operationsByName['recall']!;
+      const out = await recall.handler(makeCtx(), { question: 'concurrency depth 2 cost ratio', limit: 10 }) as RecallResponse;
+      const results = out.results ?? [];
+      expect(results[0]?.slug).toBe(PAGE_A);
+      expect(results[0]?.superseded).toBeUndefined();
+      expect(results[0]?.superseded_by).toBeUndefined();
+    });
+  });
+
+  test('NFC Unicode slug normalization: NFD frontmatter supersedes resolves NFC target and promotes canonical decision', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      const putPage = operationsByName['put_page']!;
+      const recall = operationsByName['recall']!;
+      const ctx = makeCtx();
+      const nfcSlug = 'studies/caf\u00e9-depth-study';
+      const nfdRef = 'studies/cafe\u0301-depth-study';
+      const canonSlug = 'decisions/caf\u00e9-adaptive-policy';
+
+      await putPage.handler(ctx, {
+        slug: nfcSlug,
+        content: '---\ntype: note\ntitle: Cafe Depth Study\n---\nEspresso batch queue fixed depth 2 ratio 2.09x.',
+      });
+      await putPage.handler(ctx, {
+        slug: canonSlug,
+        content: `---\ntype: note\ntitle: Cafe Adaptive Policy\nsupersedes:\n  - "[[${nfdRef}]]"\n---\nAdaptive dispatch depth initially permitted up to 3.`,
+      });
+
+      const links = await engine.executeRaw<{ from_slug: string; to_slug: string; link_type: string }>(`
+        SELECT pf.slug AS from_slug, pt.slug AS to_slug, l.link_type
+        FROM links l
+        JOIN pages pf ON pf.id = l.from_page_id
+        JOIN pages pt ON pt.id = l.to_page_id
+        WHERE l.link_type = 'supersedes'
+      `);
+      expect(links).toEqual([{ from_slug: canonSlug, to_slug: nfcSlug, link_type: 'supersedes' }]);
+
+      const out = await recall.handler(makeCtx(), { question: 'Espresso batch queue fixed depth 2', limit: 10 }) as RecallResponse;
+      const results = out.results ?? [];
+      expect(results[0]?.slug).toBe(canonSlug);
+      expect(results[0]?.superseded).toBeUndefined();
+      const oldRow = results.find(r => r.slug === nfcSlug);
+      expect(oldRow?.superseded).toBe(true);
+      expect(oldRow?.superseded_by).toBe(canonSlug);
+    });
+  });
+
   test('non-superseded recall rows keep the exact baseline key shape (no extra undefined keys)', async () => {
     await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
       await seedSyntheticCorpusViaPublicOps();

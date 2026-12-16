@@ -2102,6 +2102,7 @@ export async function extractFrontmatterLinks(
     // Outgoing: page → resolved. Incoming: resolved → page.
     const fromSlug = mapping.direction === 'outgoing' ? slug : resolved;
     const toSlug   = mapping.direction === 'outgoing' ? resolved : slug;
+    if (mapping.type === 'supersedes' && !targetSourceId && fromSlug === toSlug) continue;
     // Context enrichment (review Finding 7): readable in backlink panels
     // and search snippets instead of bare `frontmatter.key_people`.
     const context = `frontmatter.${field}: ${name}${contextExtra}`;
