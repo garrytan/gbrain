@@ -25,6 +25,7 @@ import type { Action, Notice } from '../agent-output.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import { ALL_SOURCES } from '../source-id.ts';
 import { outOfAttemptsHold, GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP, contentRepairArgv, fenceAutoRepairFor, gitHoldDocs, gitHoldFix, holdRepairSteps, type GitHoldCode, type GitHoldReason, type GitHoldRecord, type HoldRepairRoute } from './sync-holds.ts';
+import { readHoldRecordSql } from './drift-origin-guidance.ts';
 import { fenceHoldLocation, fenceHoldRelay, type FenceAutoRepair, type FenceHoldLocation } from '../fence-repair/hold-fix.ts';
 import { COVERAGE_COUNT_CAP, type CoverageRelevance } from '../search/retrieval-coverage.ts';
 import { READERS_FIX_EFFECT } from './readers-request.ts';
@@ -80,7 +81,7 @@ export function readHeldPages(engine: Exec, pageIds: number[], request?: object)
   const ids = [...new Set(pageIds.filter(id => Number.isInteger(id)))].sort((a, b) => a - b);
   if (!ids.length) return Promise.resolve(new Map());
   return cached(request, `pages:${ids.join(',')}`, async () => {
-    const rows = await engine.executeRaw<{ record: GitHoldRecord; revision: string | null }>(`SELECT h.completed_keys->0 AS record, p.knowledge_revision::text AS revision
+    const rows = await engine.executeRaw<{ record: GitHoldRecord; revision: string | null }>(`SELECT ${readHoldRecordSql('h', true)} AS record, p.knowledge_revision::text AS revision
       FROM op_checkpoints h
       JOIN sources s ON s.id=h.completed_keys->0->>'source_id' AND s.incarnation::text=h.completed_keys->0->>'incarnation'
       LEFT JOIN pages p ON p.id=(h.completed_keys->0->>'page_id')::int
