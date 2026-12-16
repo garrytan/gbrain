@@ -165,8 +165,11 @@ async function quickDbAudience(engine: BrainEngine): Promise<'shared' | 'persona
   } catch { /* isolate brainServes failure from brain.audience read */ }
   const raw = (await engine.getConfig('brain.audience'))?.trim().toLowerCase();
   if (raw === 'shared') return 'shared';
-  const auto = (await engine.getConfig('brain.audience_auto'))?.trim().toLowerCase();
-  if (raw === 'personal' && servesKnown && auto !== 'true') return 'personal';
+  if (raw === 'personal' && servesKnown) {
+    const { BRAIN_AUDIENCE_ORIGIN_KEY } = await import('../facts/writeback-audience.ts');
+    const origin = (await engine.getConfig(BRAIN_AUDIENCE_ORIGIN_KEY))?.trim().toLowerCase();
+    if (origin !== 'auto') return 'personal';
+  }
   return null;
 }
 

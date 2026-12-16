@@ -5,7 +5,7 @@
  */
 import { mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { gbrainPath } from '../config.ts';
+import { effectiveEnvDatabaseUrl, gbrainPath } from '../config.ts';
 import { HOST_BRAIN_ID } from '../brain-registry.ts';
 import { resolveBrainId } from '../brain-resolver.ts';
 import { getCliOptions } from '../cli-options.ts';
@@ -53,6 +53,7 @@ export function recordWeek1FeatureSnapshot(
   opts: { brainId?: string; now?: number } = {},
 ): void {
   try {
+    if (effectiveEnvDatabaseUrl()) return;
     let brainId = opts.brainId;
     if (!brainId) {
       try {

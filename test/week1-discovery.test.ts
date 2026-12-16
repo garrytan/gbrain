@@ -497,6 +497,12 @@ describe('WEEK1-282641 contextual discovery after a week', () => {
             const s4 = await firstSessionStatus(engine, { now: new Date(BASE_NOW) });
             expect(s4.reason).toBe('not_new_install');
             expect(week1DiscoveryStatus({ now: BASE_NOW, brainId: 'host', cfg: null }).reason).toBe('shared_brain');
+
+            // Auto-stamped personal audience (_internal.brain.audience_origin='auto') must NOT clear a latched shared audience.
+            await engine.setConfig('brain.audience', 'personal');
+            await engine.setConfig('_internal.brain.audience_origin', 'auto');
+            await firstSessionStatus(engine, { now: new Date(BASE_NOW) });
+            expect(week1DiscoveryStatus({ now: BASE_NOW, brainId: 'host', cfg: null }).reason).toBe('shared_brain');
           });
         } finally {
           rmSync(tmp2, { recursive: true, force: true });

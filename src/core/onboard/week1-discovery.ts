@@ -374,7 +374,7 @@ export function hasMachineOutputFlag(argv: readonly string[]): boolean {
 }
 
 function isEnvDatabaseOverride(env?: NodeJS.ProcessEnv): boolean {
-  if (env) {
+  if (env && env !== defaultEnv()) {
     return Boolean((env.GBRAIN_DATABASE_URL ?? '').trim() || (env.DATABASE_URL ?? '').trim());
   }
   try {
