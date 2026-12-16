@@ -864,6 +864,48 @@ fn search_reads_supersede_probe_and_slugs() {
     assert!(elsewhere.is_empty());
 }
 
+#[test]
+fn search_reads_superseding_page_slugs_ignores_self_edges() {
+    let b = Brain::new("lq-supersede-self");
+    let (solo, _) = b.page("solo-current", "default", "note");
+    let (replaced, _) = b.page("replaced-with-self", "default", "note");
+    b.page("distinct-canon", "default", "note");
+    b.link("solo-current", "solo-current", "supersedes", "manual");
+    b.link(
+        "replaced-with-self",
+        "replaced-with-self",
+        "supersedes",
+        "manual",
+    );
+    b.link(
+        "distinct-canon",
+        "replaced-with-self",
+        "supersedes",
+        "manual",
+    );
+
+    let open = b
+        .store
+        .superseding_page_slugs(&[solo, replaced], &GraphScope::default())
+        .unwrap();
+    assert_eq!(
+        open,
+        vec![json!({"to_page_id": replaced, "by_slug": "distinct-canon"})]
+    );
+    let scoped = b
+        .store
+        .superseding_page_slugs(
+            &[solo, replaced],
+            &GraphScope {
+                scoped: true,
+                source_id: Some("default".into()),
+                ..GraphScope::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(scoped, open);
+}
+
 /// A private page hidden by the page policy removes itself and every edge it takes part in from
 /// the three ranking reads that serve `excludePrivate`: as the target, as the linking page and as
 /// the page that authored the edge (the origin).

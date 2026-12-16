@@ -1384,9 +1384,9 @@ impl Store {
 
     /// `supersedingPageSlugs(ids, policy?)`: the distinct `[{ to_page_id, by_slug }]` rows of
     /// the SQL, ordered by page id, then slug in byte order (PGLite's `Unique` over a sort, under
-    /// the C collation). A row is a `supersedes` link to a listed page from a page that is not
-    /// soft-deleted and is in the same source. With a policy (`scope.scoped`), both pages pass the
-    /// live read filter and the link's origin page, when it has one, passes it too. The
+    /// the C collation). A row is a `supersedes` link to a listed page from a distinct page that
+    /// is not soft-deleted and is in the same source. With a policy (`scope.scoped`), both pages
+    /// pass the live read filter and the link's origin page, when it has one, passes it too. The
     /// TypeScript member keeps the first row per page.
     pub fn superseding_page_slugs(&self, ids: &[u64], scope: &GraphScope) -> Result<Vec<Value>> {
         let read = self.read()?;
@@ -1398,7 +1398,10 @@ impl Store {
                 continue;
             };
             for link in in_links(&*read, to.id)? {
-                if link.link_type != SUPERSEDES || link.touches_marked_page(&*read)? {
+                if link.link_type != SUPERSEDES
+                    || link.from_page_id == link.to_page_id
+                    || link.touches_marked_page(&*read)?
+                {
                     continue;
                 }
                 let Some(from) = pages.readable(link.from_page_id, scope, scope.scoped)? else {
