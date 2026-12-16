@@ -44,7 +44,9 @@ import { relationExists as rustRelationExists } from '../../src/core/rust-engine
 import { withReadDeadline } from '../../src/core/read-deadline.ts';
 import { runMaintain } from '../../src/commands/maintain.ts';
 import { runUnattendedMaintenance } from '../../src/core/maintenance/run.ts';
+import { GRADUATION_INVENTORY } from '../../src/core/persistence/graduation-inventory.ts';
 import {
+  CHUNK_FTS_SEED_CONFIG_KEYS,
   CHUNK_FTS_BACKFILL_CURSOR_KEY,
   CHUNK_FTS_CANDIDATE_CAP_DEFAULT,
   CHUNK_FTS_CANDIDATE_CAP_KEY,
@@ -213,11 +215,17 @@ describe('chunk_fts config validation & PGLite no-op', () => {
   }, 60_000);
 
   test('Pass 2 unit regressions: B1 Rust relationExists, B5 in-tx config peek, B6 ReservedSql savepoint, B9 stale-tolerant routingKey', async () => {
-    // B1: Rust store-member relationExists retains all shared tables and excludes Postgres-only chunk_fts
+    // B1 & Pass 2 C1/Opus#9: Rust relationExists retains all pre-existing relations (incl. file_migration_ledger) and excludes only chunk_fts;
+    // GRADUATION_INVENTORY config.rowFilter excludes every CHUNK_FTS_SEED_CONFIG_KEYS entry (incl. reconcile_pass_clean).
     expect(await rustRelationExists({} as never, 'pages')).toBe(true);
     expect(await rustRelationExists({} as never, 'facts')).toBe(true);
     expect(await rustRelationExists({} as never, 'people_promotion_receipts')).toBe(true);
+    expect(await rustRelationExists({} as never, 'file_migration_ledger')).toBe(true);
     expect(await rustRelationExists({} as never, 'chunk_fts')).toBe(false);
+    const cfgInv = GRADUATION_INVENTORY.entries.find(e => e.relation === 'config');
+    for (const k of CHUNK_FTS_SEED_CONFIG_KEYS) {
+      expect(cfgInv?.rowFilter).toContain(`'${k}'`);
+    }
 
     // B5 & B6: inside an open transaction + unpopulated withRequestConfigSnapshot, resolveChunkFtsRouting
     // must NOT call engine.getAllConfig() (2nd pool conn deadlock) and must NOT call db.transaction() on ReservedSql.
@@ -248,7 +256,7 @@ describe('chunk_fts config validation & PGLite no-op', () => {
       transaction: () => { txCalls++; throw new TypeError('conn.begin is not a function'); },
       unsafe: async <T,>(s: string): Promise<T[]> => {
         sqls.push(s);
-        if (s.includes('FROM chunk_fts LIMIT 1')) return [{ ok: true }] as unknown as T[];
+        if (s.includes('JOIN chunk_fts cf')) return [{ ok: true }] as unknown as T[];
         if (s.includes('pg_catalog.to_regclass')) return fakeCatalog as unknown as T[];
         return [] as T[];
       },
@@ -976,6 +984,7 @@ describe('chunk_fts config validation & PGLite no-op', () => {
         `INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, modality) VALUES ($1, 1, 'concurrent insert chunk', 'compiled_truth', 'text')`,
         [racePageId],
       ).then(() => { insertFinished = true; });
+      // gstack-timing-ok: bounded 150ms wait confirms FOR SHARE stays blocked behind open FOR NO KEY UPDATE before commit
       await new Promise(r => setTimeout(r, 150));
       // FOR SHARE must block on the uncommitted FOR NO KEY UPDATE of pages.type
       expect(insertFinished).toBe(false);

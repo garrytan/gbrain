@@ -174,6 +174,21 @@ async function withDeadlockRetry<T>(fn: () => Promise<T>): Promise<T> {
   throw new Error('chunk-fts: unreachable retry exit');
 }
 
+// Lock-free backfill can race a concurrent re-chunk DELETE (SQLSTATE 23503 foreign_key_violation);
+// retrying on a fresh snapshot skips the deleted chunk cleanly without taking locks on content_chunks.
+async function withBackfillRetry<T>(fn: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; attempt <= WRITE_RETRY_ATTEMPTS; attempt++) {
+    try {
+      return await fn();
+    } catch (error) {
+      const code = getCode(error);
+      if ((code !== '23503' && !isDeadlockOrLockTimeout(error)) || attempt === WRITE_RETRY_ATTEMPTS) throw error;
+      await new Promise(resolve => setTimeout(resolve, 50 * attempt));
+    }
+  }
+  throw new Error('chunk-fts: unreachable backfill retry exit');
+}
+
 function remainingBudgetMs(startedAt: number, budgetMs: number | undefined): number | undefined {
   if (budgetMs === undefined) return undefined;
   return Math.max(0, budgetMs - (Date.now() - startedAt));
@@ -234,12 +249,13 @@ async function runDirectConcurrentDdl(
   const dedicated = cm?.openDedicatedDdlClient ? await cm.openDedicatedDdlClient() : null;
   const ddlPool = dedicated ? dedicated.sql : pool;
   const cancelPool = dedicated ? pool : (pgEngine.sql && pgEngine.sql !== pool ? pgEngine.sql : pool);
-  const conn = await ddlPool.reserve();
+  let conn: DirectReservedConn | null = null;
   let timeoutSet = false;
   let resetFailed = false;
   let backendPid: number | null = null;
   let onAbort: (() => void) | undefined;
   try {
+    conn = await ddlPool.reserve();
     if (opts.signal) {
       if (opts.signal.aborted) {
         return { directConnectionUsed: true, timedOut: true };
@@ -283,17 +299,19 @@ async function runDirectConcurrentDdl(
     }
   } finally {
     if (opts.signal && onAbort) opts.signal.removeEventListener('abort', onAbort);
-    if (!dedicated && timeoutSet) {
-      try {
-        await conn.unsafe('RESET statement_timeout');
-      } catch {
-        resetFailed = true;
+    if (conn) {
+      if (!dedicated && timeoutSet) {
+        try {
+          await conn.unsafe('RESET statement_timeout');
+        } catch {
+          resetFailed = true;
+        }
       }
-    }
-    if (resetFailed && typeof conn.discard === 'function') {
-      conn.discard();
-    } else {
-      conn.release();
+      if (resetFailed && typeof conn.discard === 'function') {
+        conn.discard();
+      } else {
+        conn.release();
+      }
     }
     if (dedicated) {
       await dedicated.close();
@@ -383,7 +401,7 @@ async function runLockFreeBackfill(
     if (isBudgetExhausted(opts.startedAt, opts.budgetMs, opts.signal)) {
       return { batches, inserted, cursor, finished: false };
     }
-    const [res] = await engine.executeRaw<{ scanned: number; last_id: string | number; inserted: number }>(
+    const [res] = await withBackfillRetry(() => engine.executeRaw<{ scanned: number; last_id: string | number; inserted: number }>(
       // chunk-visibility-ok: projection backfill copies all chunks with search_vector IS NOT NULL; search applies visibilityClause
       `WITH window_ids AS (
          SELECT id FROM content_chunks
@@ -407,7 +425,7 @@ async function runLockFreeBackfill(
          (SELECT COALESCE(max(id), $1::bigint)::bigint FROM window_ids) AS last_id,
          (SELECT count(*)::int FROM ins) AS inserted`,
       [cursor, hi, opts.batchSize],
-    );
+    ));
     const scanned = Number(res?.scanned ?? 0);
     const lastId = Number(res?.last_id ?? cursor);
     const batchIns = Number(res?.inserted ?? 0);
@@ -1065,7 +1083,7 @@ async function ensureChunkFtsIndexAndPublish(
     // (which leaves an INVALID index and livelocks large brains); honor AbortSignal cleanly with unbounded statement_timeout='0'.
     if (needsUpgradeFromGinOnly || (idxBefore.exists && !idxBefore.valid)) {
       if (needsUpgradeFromGinOnly) {
-        await engine.setConfig(CHUNK_FTS_STATE_KEY, 'indexing');
+        await engine.setConfig(CHUNK_FTS_STATE_KEY, reconcile.remainingDrift === 0 ? 'indexing' : 'building');
         invalidateChunkFtsReadiness(engine);
       }
       const dropRes = await runDirectConcurrentDdl(

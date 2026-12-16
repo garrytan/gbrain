@@ -512,7 +512,7 @@ export class ConnectionManager {
   async openDedicatedDdlClient(): Promise<{ sql: Sql; close: () => Promise<void> } | null> {
     const targetPool = await this.ddl();
     if (targetPool.options?.prepare === false) return null;
-    const targetUrl = (!this._killSwitch && this._directUrl) ? this._directUrl : this.opts.url;
+    const targetUrl = this.isDirectRouteConfigured() && this._directUrl ? this._directUrl : this.opts.url;
     if (!targetUrl) return null;
     const opts: Record<string, unknown> = {
       max: 1,

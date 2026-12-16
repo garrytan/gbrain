@@ -166,8 +166,12 @@ export async function keywordPlanCheck(engine: BrainEngine, probe: KeywordPlanPr
       if (cfStatus?.tableExists && cfStatus.useChunkFts === 'on') {
         if (!cfStatus.selectable || (cfStatus.rlsActive && !cfStatus.rlsReadable)) {
           cfWarnings.push('chunk_fts is unreadable to this database role (missing GRANT SELECT or RLS policy); keyword search falls back to content_chunks.');
+        } else if (cfStatus.state === 'indexing' && !cfStatus.indexValid && !cfStatus.indexBuilding) {
+          cfWarnings.push('chunk_fts is waiting for idx_chunk_fts_l8b creation; run `gbrain repair chunk-fts --apply` to finish indexing.');
         } else if (cfStatus.state === 'ready' && !cfStatus.indexValid) {
           cfWarnings.push('chunk_fts index idx_chunk_fts_l8b is missing or invalid; run `gbrain repair chunk-fts --apply`.');
+        } else if (cfStatus.state === 'ready' && cfStatus.sampledDrift === null) {
+          cfWarnings.push('chunk_fts drift sampling did not complete; run `gbrain repair chunk-fts` to inspect.');
         } else if (cfStatus.state === 'ready' && (cfStatus.sampledDrift?.total ?? 0) > 0) {
           cfWarnings.push(`chunk_fts has ${cfStatus.sampledDrift!.total} drifted row(s) in the latest sample; run \`gbrain repair chunk-fts --apply\`.`);
         } else if (cfStatus.state === 'ready' && cfStatus.indexMode === 'gin_only') {

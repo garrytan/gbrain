@@ -20,7 +20,7 @@ let relations: ReadonlySet<string> | null = null;
 
 function keptRelations(): ReadonlySet<string> {
   relations ??= new Set(GRADUATION_INVENTORY.entries
-    .filter(e => !(e.engines.postgres && !e.engines.pglite) && !UNSUPPORTED_NATIVE_RELATIONS.has(e.relation))
+    .filter(e => e.relation !== 'chunk_fts' && !UNSUPPORTED_NATIVE_RELATIONS.has(e.relation))
     .map(e => e.relation));
   return relations;
 }

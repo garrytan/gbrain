@@ -253,8 +253,13 @@ SELECT
   (EXISTS (SELECT 1 FROM content_chunks WHERE search_vector IS NOT NULL LIMIT 1)) AS has_source_chunks`;
 
 // engine-sql-ok: Postgres-only non-empty sanity probe run only after has_table_privilege('chunk_fts', 'SELECT') succeeds
-const CHUNK_FTS_NONEMPTY_PROBE_SQL = `-- chunk-visibility-ok: existence probe on chunk_fts only; no chunk rows are returned
-SELECT EXISTS (SELECT 1 FROM chunk_fts LIMIT 1) AS ok`;
+const CHUNK_FTS_NONEMPTY_PROBE_SQL = `-- chunk-visibility-ok: O(1) indexed existence probe via content_chunks -> chunk_fts_pkey under RLS; no chunk rows returned
+SELECT EXISTS (
+  SELECT 1 FROM content_chunks cc
+  JOIN chunk_fts cf ON cf.chunk_id = cc.id
+  WHERE cc.search_vector IS NOT NULL
+  LIMIT 1
+) AS ok`;
 
 function evaluateRouting(
   catalog: CatalogProbeRow,

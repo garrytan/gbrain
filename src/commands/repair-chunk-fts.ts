@@ -45,6 +45,7 @@ export async function runRepairChunkFtsCommand(engine: BrainEngine, opts: Repair
   const batchSize = opts.batchSize ?? CHUNK_FTS_DEFAULT_BATCH_SIZE;
   if (!opts.apply) {
     const status = await inspectChunkFtsStatus(engine);
+    const driftUnverified = status.tableExists && status.state === 'ready' && status.sampledDrift === null;
     const needsWork = !status.tableExists
       || status.state !== 'ready'
       || !status.indexValid
@@ -79,6 +80,8 @@ export async function runRepairChunkFtsCommand(engine: BrainEngine, opts: Repair
     }
     if (needsWork) {
       console.log('Run `gbrain repair chunk-fts --apply` to backfill, reconcile, build idx_chunk_fts_l8b online, and activate chunk_fts.');
+    } else if (driftUnverified) {
+      console.log('chunk_fts projection is ready, but drift sampling did not complete (role permissions or timeout); inspect privileges or retry.');
     } else {
       console.log('chunk_fts projection is ready with zero sampled drift.');
     }
