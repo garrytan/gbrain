@@ -17,6 +17,8 @@ import { describe, expect, test } from 'bun:test';
 import { SCHEMA_SQL } from '../src/core/schema-embedded.generated.ts';
 import { isDeadlockError, retryReadOnlyOnDeadlock } from '../src/core/deadlock-retry.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { resolveSwapLockTimeoutMs } from '../src/core/facts/fts-index.ts';
+import { tryRunPendingMigrations } from '../src/core/migrate.ts';
 import { hasPendingMigrations } from '../src/core/migrate-pending.ts';
 import { GUARDED_TABLES } from '../src/core/persistence/writer-guard-schema.ts';
 import {
@@ -24,7 +26,11 @@ import {
   schemaReplayFingerprint,
   SCHEMA_REPLAY_FINGERPRINT_KEY,
   shouldSkipSchemaReplay,
+  stampSchemaReplayIfAtHead,
 } from '../src/core/postgres-engine/schema-replay.ts';
+import { withReadDeadline } from '../src/core/read-deadline.ts';
+import { withRequestSignal } from '../src/core/request-signal.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 describe('GST-7031 bounded read-only 40P01 retry', () => {
   test('retries transient SQLSTATE 40P01 up to maxAttempts and succeeds on recovery', async () => {
@@ -103,7 +109,7 @@ describe('GST-7031 bounded read-only 40P01 retry', () => {
       },
     )).rejects.toThrow('deadlock detected');
     expect(deadlineAttempts).toBe(1);
-    expect(sleeps).toEqual([10]);
+    expect(sleeps).toEqual([]);
   });
 
   test('isDeadlockError rejects other 5-char SQLSTATE codes even if message contains text', () => {
@@ -118,10 +124,20 @@ describe('GST-7031 hasPendingMigrations catch narrowing', () => {
     getConfig: async () => { throw err; },
   }) as unknown as BrainEngine;
 
-  test('returns true for missing config table (42P01 and codeless stub)', async () => {
+  test('returns true for missing config table (English, localized, schema-qualified, and codeless 42P01)', async () => {
     expect(await hasPendingMigrations(stubEngine(Object.assign(new Error('relation "config" does not exist'), { code: '42P01' })))).toBe(true);
-    expect(await hasPendingMigrations(stubEngine(Object.assign(new Error('relation "public.config" does not exist'), { code: '42P01' })))).toBe(true);
+    expect(await hasPendingMigrations(stubEngine(Object.assign(new Error('relation "public"."config" does not exist'), { code: '42P01' })))).toBe(true);
+    expect(await hasPendingMigrations(stubEngine(Object.assign(new Error('relation "public.config" does not exist'), { code: '42P01', table: '' })))).toBe(true);
+    expect(await hasPendingMigrations(stubEngine(Object.assign(new Error('Relation »config« existiert nicht'), { code: '42P01' })))).toBe(true);
     expect(await hasPendingMigrations(stubEngine(new Error('config table missing')))).toBe(true);
+  });
+
+  test('tryRunPendingMigrations returns status error instead of throwing on transient hasPending failure', async () => {
+    const transient = Object.assign(new Error('connection terminated unexpectedly'), { code: '57P01' });
+    const res = await tryRunPendingMigrations(stubEngine(transient), {
+      _hooks: { hasPending: async () => { throw transient; }, initSchema: async () => { throw new Error('must not run'); } },
+    });
+    expect(res).toMatchObject({ status: 'error', error: transient });
   });
 
   test('propagates transient DB errors, timeouts, deadlocks, and other missing tables instead of triggering DDL replay', async () => {
@@ -154,11 +170,70 @@ describe('GST-7031 lock-internal schema replay fast-path', () => {
     expect(shouldSkipSchemaReplay({ present: false, version: 0, fingerprint: null }, fp, 352, { ifNeeded: true })).toBe(false);
   });
 
-  test('readSchemaReplayState refuses client_behind before any DDL', async () => {
-    const query = async (sql: string) => sql.includes('to_regclass')
+  test('readSchemaReplayState refuses client_behind before any DDL and handles missing/non-numeric config', async () => {
+    const behindQuery = async (sql: string) => sql.includes('to_regclass')
       ? [{ present: true }]
       : [{ key: 'version', value: '999' }, { key: SCHEMA_REPLAY_FINGERPRINT_KEY, value: fp }];
-    await expect(readSchemaReplayState(query, 352)).rejects.toMatchObject({ code: 'client_behind' });
+    await expect(readSchemaReplayState(behindQuery, 352)).rejects.toMatchObject({ code: 'client_behind' });
+
+    const missingQuery = async () => [{ present: false }];
+    expect(await readSchemaReplayState(missingQuery, 352)).toEqual({ present: false, version: 0, fingerprint: null });
+
+    const corruptQuery = async (sql: string) => sql.includes('to_regclass')
+      ? [{ present: true }]
+      : [{ key: 'version', value: 'not-a-number' }];
+    expect(await readSchemaReplayState(corruptQuery, 352)).toEqual({ present: true, version: 0, fingerprint: null });
+  });
+
+  test('stampSchemaReplayIfAtHead stamps only when at head and fingerprint differs', async () => {
+    const writes: string[] = [];
+    const makeQuery = (present: boolean, version: string, existingFp?: string) => async (sql: string) => {
+      if (sql.includes('INSERT INTO config')) { writes.push(sql); return []; }
+      if (sql.includes('to_regclass')) return [{ present }];
+      return [{ key: 'version', value: version }, ...(existingFp ? [{ key: SCHEMA_REPLAY_FINGERPRINT_KEY, value: existingFp }] : [])];
+    };
+    await stampSchemaReplayIfAtHead({}, makeQuery(false, '352'), fp, 352);
+    await stampSchemaReplayIfAtHead({}, makeQuery(true, '351'), fp, 352);
+    await stampSchemaReplayIfAtHead({}, makeQuery(true, '352', fp), fp, 352);
+    expect(writes).toEqual([]);
+    await stampSchemaReplayIfAtHead({}, makeQuery(true, '352', 'stale'), fp, 352);
+    expect(writes).toHaveLength(1);
+  });
+
+  test('retryReadOnlyOnDeadlock throws immediately without sleeping when remaining <= waitMs or ambient deadline/signal fired', async () => {
+    let slept = 0;
+    let attempts = 0;
+    const err40P01 = Object.assign(new Error('deadlock detected'), { code: '40P01' });
+    await expect(retryReadOnlyOnDeadlock({}, async () => { attempts++; throw err40P01; }, {
+      baseDelayMs: 50,
+      random: () => 0.5,
+      now: () => 1_000,
+      deadlineAt: 1_020,
+      sleep: async () => { slept++; },
+    })).rejects.toBe(err40P01);
+    expect(attempts).toBe(1);
+    expect(slept).toBe(0);
+
+    const ac = new AbortController();
+    ac.abort();
+    await expect(withRequestSignal(ac.signal, () => retryReadOnlyOnDeadlock({}, async () => { attempts++; throw err40P01; }, {
+      sleep: async () => { slept++; },
+    }))).rejects.toBe(err40P01);
+    expect(slept).toBe(0);
+
+    await expect(withReadDeadline(Date.now() - 10, () => retryReadOnlyOnDeadlock({}, async () => { attempts++; throw err40P01; }, {
+      sleep: async () => { slept++; },
+    }))).rejects.toBe(err40P01);
+    expect(slept).toBe(0);
+  });
+
+  test('resolveSwapLockTimeoutMs defaults to 5s when unset and honors explicit GBRAIN_SCHEMA_LOCK_TIMEOUT_SECONDS', async () => {
+    await withEnv({ GBRAIN_SCHEMA_LOCK_TIMEOUT_SECONDS: undefined }, async () => {
+      expect(resolveSwapLockTimeoutMs()).toBe(5_000);
+    });
+    await withEnv({ GBRAIN_SCHEMA_LOCK_TIMEOUT_SECONDS: '15' }, async () => {
+      expect(resolveSwapLockTimeoutMs()).toBe(15_000);
+    });
   });
 });
 
@@ -182,6 +257,11 @@ describe('GST-7031 schema.sql lock-safety invariants', () => {
       .map((line, i) => ({ line, num: i + 1 }))
       .filter(({ line }) => /^\s*DROP TRIGGER\b/i.test(line) && !line.startsWith('    DROP TRIGGER IF EXISTS trg_timeline_search_vector'));
     expect(bareDrops).toEqual([]);
+
+    const bareAlters = lines
+      .map((line, i) => ({ line, num: i + 1 }))
+      .filter(({ line }) => /^ALTER TABLE\b/i.test(line));
+    expect(bareAlters).toEqual([]);
 
     const rlsBlocks = [...schemaSql.matchAll(/DO \$rls\$[\s\S]*?END \$rls\$;/g)].map(m => m[0]);
     expect(rlsBlocks.length).toBeGreaterThan(10);

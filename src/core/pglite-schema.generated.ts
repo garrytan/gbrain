@@ -79,8 +79,7 @@ INSERT INTO git_canonical_brain(singleton, strict_sources)
 DO \$rls\$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'git_canonical_brain' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('git_canonical_brain') AND NOT c.relrowsecurity) THEN
     ALTER TABLE git_canonical_brain ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -2424,8 +2423,7 @@ BEGIN
     FOREACH target IN ARRAY ARRAY['shared_skill_state','shared_skill_policies','shared_skill_packs',
       'shared_skill_policy_audit','shared_skill_heads','shared_skill_revisions','shared_skill_revision_leases',
       'shared_skill_members','shared_skill_delivery_batches','persistence_writer_protocols'] LOOP
-      IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                 WHERE n.nspname = current_schema() AND c.relname = target AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+      IF EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass(quote_ident(target)) AND NOT c.relrowsecurity) THEN
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',target);
       END IF;
     END LOOP;
@@ -2490,22 +2488,19 @@ CREATE TABLE IF NOT EXISTS decide_state (
 );
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'decision_receipts' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('decision_receipts') AND NOT c.relrowsecurity) THEN
     ALTER TABLE decision_receipts ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'decide_spend' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('decide_spend') AND NOT c.relrowsecurity) THEN
     ALTER TABLE decide_spend ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'decide_state' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('decide_state') AND NOT c.relrowsecurity) THEN
     ALTER TABLE decide_state ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -2540,8 +2535,7 @@ CREATE TABLE IF NOT EXISTS decide_calibrations (
 CREATE INDEX IF NOT EXISTS decide_calibrations_lookup_idx ON decide_calibrations (slot, provider, model_resolved, created_at DESC);
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'decide_calibrations' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('decide_calibrations') AND NOT c.relrowsecurity) THEN
     ALTER TABLE decide_calibrations ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -2578,15 +2572,13 @@ CREATE TABLE IF NOT EXISTS decide_sweep_deferred (
 );
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'decide_proposals' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('decide_proposals') AND NOT c.relrowsecurity) THEN
     ALTER TABLE decide_proposals ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'decide_sweep_deferred' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('decide_sweep_deferred') AND NOT c.relrowsecurity) THEN
     ALTER TABLE decide_sweep_deferred ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -2629,15 +2621,13 @@ CREATE TABLE IF NOT EXISTS decide_review_proposals (
 CREATE INDEX IF NOT EXISTS decide_review_proposals_status_idx ON decide_review_proposals (status, created_at);
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'decide_review_queue' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('decide_review_queue') AND NOT c.relrowsecurity) THEN
     ALTER TABLE decide_review_queue ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'decide_review_proposals' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('decide_review_proposals') AND NOT c.relrowsecurity) THEN
     ALTER TABLE decide_review_proposals ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -2658,8 +2648,7 @@ CREATE TABLE IF NOT EXISTS fact_relink_attempts (
 CREATE INDEX IF NOT EXISTS fact_relink_attempts_outcome_idx ON fact_relink_attempts (source_id, outcome, attempted_at);
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'fact_relink_attempts' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('fact_relink_attempts') AND NOT c.relrowsecurity) THEN
     ALTER TABLE fact_relink_attempts ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -2686,8 +2675,7 @@ CREATE INDEX IF NOT EXISTS link_transitions_relationship_idx ON link_transitions
 CREATE INDEX IF NOT EXISTS link_transitions_origin_idx ON link_transitions (origin_page_id);
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'link_transitions' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('link_transitions') AND NOT c.relrowsecurity) THEN
     ALTER TABLE link_transitions ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -2716,8 +2704,7 @@ CREATE INDEX IF NOT EXISTS link_relationships_to_idx ON link_relationships (to_p
 CREATE INDEX IF NOT EXISTS link_relationships_source_idx ON link_relationships (source_id, status_now);
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'link_relationships' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('link_relationships') AND NOT c.relrowsecurity) THEN
     ALTER TABLE link_relationships ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -2745,8 +2732,7 @@ CREATE TABLE IF NOT EXISTS link_edge_proposals (
 CREATE INDEX IF NOT EXISTS link_edge_proposals_status_idx ON link_edge_proposals (source_id, status, created_at);
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'link_edge_proposals' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('link_edge_proposals') AND NOT c.relrowsecurity) THEN
     ALTER TABLE link_edge_proposals ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -2768,8 +2754,7 @@ CREATE TABLE IF NOT EXISTS core_edit_notices (
 CREATE INDEX IF NOT EXISTS core_edit_notices_pending_idx ON core_edit_notices (source_id, slug, id) WHERE acked_at IS NULL;
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'core_edit_notices' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('core_edit_notices') AND NOT c.relrowsecurity) THEN
     ALTER TABLE core_edit_notices ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -2788,8 +2773,7 @@ CREATE TABLE IF NOT EXISTS fact_purges (
 );
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'fact_purges' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('fact_purges') AND NOT c.relrowsecurity) THEN
     ALTER TABLE fact_purges ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -2803,8 +2787,7 @@ CREATE TABLE IF NOT EXISTS take_purges (
 );
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'take_purges' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('take_purges') AND NOT c.relrowsecurity) THEN
     ALTER TABLE take_purges ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -2818,8 +2801,7 @@ CREATE TABLE IF NOT EXISTS page_purges (
 );
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'page_purges' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('page_purges') AND NOT c.relrowsecurity) THEN
     ALTER TABLE page_purges ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -2835,8 +2817,7 @@ CREATE TABLE IF NOT EXISTS derivation_inputs (
 CREATE INDEX IF NOT EXISTS idx_derivation_inputs_input ON derivation_inputs (input_table, input_id);
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'derivation_inputs' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('derivation_inputs') AND NOT c.relrowsecurity) THEN
     ALTER TABLE derivation_inputs ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -2851,8 +2832,7 @@ CREATE TABLE IF NOT EXISTS needs_rederive (
 );
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'needs_rederive' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('needs_rederive') AND NOT c.relrowsecurity) THEN
     ALTER TABLE needs_rederive ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -2908,12 +2888,10 @@ CREATE INDEX IF NOT EXISTS write_gate_holds_page_idx ON write_gate_holds (source
 CREATE INDEX IF NOT EXISTS write_gate_holds_status_idx ON write_gate_holds (status, source_id, id);
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
-    IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-               WHERE n.nspname = current_schema() AND c.relname = 'write_gate_receipts' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    IF EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('write_gate_receipts') AND NOT c.relrowsecurity) THEN
       ALTER TABLE write_gate_receipts ENABLE ROW LEVEL SECURITY;
     END IF;
-    IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-               WHERE n.nspname = current_schema() AND c.relname = 'write_gate_holds' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    IF EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('write_gate_holds') AND NOT c.relrowsecurity) THEN
       ALTER TABLE write_gate_holds ENABLE ROW LEVEL SECURITY;
     END IF;
   END IF;
@@ -2931,8 +2909,7 @@ CREATE INDEX IF NOT EXISTS write_gate_hold_rechecks_queue_idx ON write_gate_hold
 CREATE INDEX IF NOT EXISTS write_gate_hold_rechecks_hold_idx ON write_gate_hold_rechecks (hold_id);
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'write_gate_hold_rechecks' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('write_gate_hold_rechecks') AND NOT c.relrowsecurity) THEN
     ALTER TABLE write_gate_hold_rechecks ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -2992,15 +2969,13 @@ CREATE TABLE IF NOT EXISTS question_evidence (
 CREATE INDEX IF NOT EXISTS question_evidence_question_idx ON question_evidence (question_id, answer_revision);
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'pinned_questions' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('pinned_questions') AND NOT c.relrowsecurity) THEN
     ALTER TABLE pinned_questions ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'question_evidence' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('question_evidence') AND NOT c.relrowsecurity) THEN
     ALTER TABLE question_evidence ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3044,8 +3019,7 @@ CREATE INDEX IF NOT EXISTS belief_events_lifetime ON belief_events (page_lifetim
 CREATE INDEX IF NOT EXISTS belief_events_publication ON belief_events (publication_id);
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'belief_events' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('belief_events') AND NOT c.relrowsecurity) THEN
     ALTER TABLE belief_events ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3062,8 +3036,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS belief_page_lifetimes_open ON belief_page_life
 CREATE INDEX IF NOT EXISTS belief_page_lifetimes_slug ON belief_page_lifetimes (source_id, slug);
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'belief_page_lifetimes' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('belief_page_lifetimes') AND NOT c.relrowsecurity) THEN
     ALTER TABLE belief_page_lifetimes ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3073,8 +3046,7 @@ CREATE TABLE IF NOT EXISTS belief_commit_marks (
 );
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'belief_commit_marks' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('belief_commit_marks') AND NOT c.relrowsecurity) THEN
     ALTER TABLE belief_commit_marks ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3089,8 +3061,7 @@ CREATE TABLE IF NOT EXISTS belief_retier_manifest (
 );
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'belief_retier_manifest' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('belief_retier_manifest') AND NOT c.relrowsecurity) THEN
     ALTER TABLE belief_retier_manifest ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3109,8 +3080,7 @@ CREATE INDEX IF NOT EXISTS belief_redactions_subject ON belief_redactions (sourc
 CREATE INDEX IF NOT EXISTS belief_redactions_field_hash ON belief_redactions (source_id, field_hash);
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'belief_redactions' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('belief_redactions') AND NOT c.relrowsecurity) THEN
     ALTER TABLE belief_redactions ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;
@@ -3183,8 +3153,7 @@ CREATE TABLE IF NOT EXISTS learning_items (
 CREATE INDEX IF NOT EXISTS learning_items_source_state_created_idx ON learning_items (source_id, state, created_at);
 DO \$rls\$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = 'learning_items' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('learning_items') AND NOT c.relrowsecurity) THEN
     ALTER TABLE learning_items ENABLE ROW LEVEL SECURITY;
   END IF;
 END \$rls\$;

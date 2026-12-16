@@ -27,7 +27,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { SOURCE_INGESTION_RECEIPTS_SCHEMA_SQL } from '../src/core/company-brain/receipt-schema.ts';
+import { SOURCE_INGESTION_RECEIPTS_SCHEMA_PG_SQL, SOURCE_INGESTION_RECEIPTS_SCHEMA_SQL } from '../src/core/company-brain/receipt-schema.ts';
 import { FTS_INPUT_FUNCTION_SQL } from '../src/core/fts-language.ts';
 import { PAGE_RETRIEVALS_FORGET_FUNCTION_SQL } from '../src/core/derived-state-maintainers.ts';
 import { FACT_WITHDRAWAL_SCHEMA_STATEMENTS } from '../src/core/facts/withdrawal-schema.ts';
@@ -111,7 +111,7 @@ export const FRAGMENTS: readonly Fragment[] = [
   { source: 'src/core/page-state/projection-schema.ts', expr: 'PAGE_PROJECTION_SCHEMA_SQL', postgres: PAGE_PROJECTION_SCHEMA_SQL, pglite: PAGE_PROJECTION_SCHEMA_SQL },
   { source: 'src/core/persistence/topology-schema.ts', expr: 'PERSISTENCE_TOPOLOGY_SCHEMA_SQL', postgres: PERSISTENCE_TOPOLOGY_SCHEMA_SQL, pglite: PERSISTENCE_TOPOLOGY_SCHEMA_SQL },
   { source: 'src/core/persistence/worktree-refresh-schema.ts', expr: 'WORKTREE_REFRESH_SCHEMA_SQL', postgres: WORKTREE_REFRESH_SCHEMA_SQL, pglite: WORKTREE_REFRESH_SCHEMA_SQL },
-  { source: 'src/core/company-brain/receipt-schema.ts', expr: 'SOURCE_INGESTION_RECEIPTS_SCHEMA_SQL', postgres: SOURCE_INGESTION_RECEIPTS_SCHEMA_SQL, pglite: SOURCE_INGESTION_RECEIPTS_SCHEMA_SQL },
+  { source: 'src/core/company-brain/receipt-schema.ts', expr: 'SOURCE_INGESTION_RECEIPTS_SCHEMA_SQL', postgres: SOURCE_INGESTION_RECEIPTS_SCHEMA_PG_SQL, pglite: SOURCE_INGESTION_RECEIPTS_SCHEMA_SQL },
   { source: 'src/core/shared-skills/schema-all.ts', expr: 'SHARED_SKILLS_SCHEMA_SQL', postgres: SHARED_SKILLS_SCHEMA_SQL, pglite: SHARED_SKILLS_SCHEMA_SQL },
   { source: 'src/core/ai/decide/schema.ts', expr: 'DECIDE_SCHEMA_SQL', postgres: DECIDE_SCHEMA_SQL, pglite: DECIDE_SCHEMA_SQL },
   { source: 'src/core/facts/relink-schema.ts', expr: 'FACT_RELINK_SCHEMA_SQL', postgres: FACT_RELINK_SCHEMA_SQL, pglite: FACT_RELINK_SCHEMA_SQL },
@@ -453,7 +453,7 @@ export const PGLITE_DO_BLOCKS: Readonly<Record<string, { keep: boolean; reason: 
   '5852a05b903f': { keep: false, reason: `${POSTGRES_ONLY} (catalog-guarded TOAST storage tuning on minion_attachments.content)` },
   '264d7141e724': { keep: true, reason: 'catalog-guarded page_versions.source_path column addition (avoids no-op AccessExclusiveLock on replay)' },
   '51c821530662': { keep: false, reason: `sources.upstream_*: ${MIGRATION_TIMING}` },
-  '9044bce98286': { keep: false, reason: 'schema.sql conditional RLS enablement for conversation_publication_clock (v351): PGLite has no role system' },
+  '272573052c79': { keep: false, reason: 'schema.sql conditional RLS enablement for conversation_publication_clock (v351): PGLite has no role system' },
   '146e456b365a': { keep: false, reason: 'schema.sql RLS enablement block (#5227 conditional enables): PGLite has no role system (the shared-skills fragment keeps its own block)' },
 };
 

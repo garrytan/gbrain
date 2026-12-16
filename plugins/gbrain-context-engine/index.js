@@ -332,8 +332,7 @@ UPDATE facts f SET expired_at = w.withdrawn_at, valid_until = LEAST(COALESCE(f.v
     AND (w.subject = '*' OR w.subject = f.entity_slug) AND gbrain_fact_fingerprint(f.fact) = w.fact_hash;
 `});var rs=(e)=>`DO $rls$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
-    AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = current_schema() AND c.relname = '${e}' AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('${e}') AND NOT c.relrowsecurity) THEN
     ALTER TABLE ${e} ENABLE ROW LEVEL SECURITY;
   END IF;
 END $rls$;`,HY,uh=(e)=>`CASE WHEN ${e}.derived_id ~ '^(0|[1-9][0-9]{0,17})$' OR (${e}.derived_id ~ '^[1-9][0-9]{18}$' AND ${e}.derived_id <= '9223372036854775807') THEN ${e}.derived_id::bigint END`,JI,QI,WY,ZI,ev,tv,jY;var xu=S(()=>{ts();ei();HY=`
@@ -989,8 +988,7 @@ DECLARE target TEXT;
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
     FOREACH target IN ARRAY ARRAY[${n1.map((e)=>`'${e}'`).join(",")}] LOOP
-      IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                 WHERE n.nspname = current_schema() AND c.relname = target AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+      IF EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass(quote_ident(target)) AND NOT c.relrowsecurity) THEN
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', target);
       END IF;
     END LOOP;

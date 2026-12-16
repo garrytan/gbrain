@@ -227,6 +227,8 @@ export interface TransactionOptions {
   pipelineEarly?: (statement: string) => boolean;
   /** GBRA-156: Postgres opens `BEGIN READ ONLY` (a write inside fails with 25006); search's reads pass it. Ignored by PGLite and when nested. */
   readOnly?: boolean;
+  /** GST-7031: allow short DDL transactions (e.g. index rename swaps) to use the direct DDL pool even on one-shot CLI profiles. */
+  ddl?: boolean;
 }
 
 /** One wanted row as replaceWantedLinkRows writes it (wanted-links-store.ts `WantedLinkInput`). */

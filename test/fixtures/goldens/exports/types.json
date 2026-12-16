@@ -7864,6 +7864,7 @@
       {
         "kind": "interface",
         "members": [
+          "ddl?: boolean | undefined",
           "pipelineEarly?: ((statement: string) => boolean) | undefined",
           "pipelineFirst?: ((statement: string) => boolean) | undefined",
           "readOnly?: boolean | undefined",

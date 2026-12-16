@@ -984,7 +984,6 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
   try {
     const { loadConfig: lcSchema, toEngineConfig: toCfgSchema, isThinClient: isThinSchema } = await import('../core/config.ts');
     const { createEngine } = await import('../core/engine-factory.ts');
-    const { hasPendingMigrations } = await import('../core/migrate-pending.ts');
     const cfgSchema = lcSchema();
     if (cfgSchema && isThinSchema(cfgSchema)) {
       report.schema = 'skipped_thin_client';
@@ -992,7 +991,7 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
       const engine = await createEngine(toCfgSchema(cfgSchema));
       try {
         await engine.connect(toCfgSchema(cfgSchema));
-        if (await hasPendingMigrations(engine)) await engine.initSchema({ ifNeeded: true });
+        await engine.initSchema({ ifNeeded: true });
         console.log('  Schema up to date.');
         report.schema = 'up_to_date';
 

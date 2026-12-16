@@ -17,6 +17,8 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import postgres from '#postgres';
+const DIRECT_STATEMENT_TIMEOUT = '30min';
+import { directPoolProfile, setDirectPoolProfile } from '../../src/core/direct-pool-profile.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { SCHEMA_REPLAY_FINGERPRINT_KEY } from '../../src/core/postgres-engine/schema-replay.ts';
 import { LATEST_VERSION, tryRunPendingMigrations } from '../../src/core/migrate.ts';
@@ -269,4 +271,54 @@ describeE2E('GST-7031 concurrent schema starts, fast-path skip, and zero-40P01 s
       }
     });
   }, 20_000);
+
+  test('warm full replay acquires zero AccessExclusiveLock on sources, pages, or source_ingestion_receipts', async () => {
+    // Hold AccessShareLock (open read tx) on all three hot tables. Any AccessExclusiveLock
+    // attempt by warm forceReplay would block behind AccessShareLock and fail with 55P03.
+    const reader = postgres(pg.databaseUrl, { max: 1, prepare: false, onnotice: () => {} });
+    try {
+      await reader.unsafe('BEGIN');
+      await reader.unsafe('SELECT 1 FROM sources LIMIT 1');
+      await reader.unsafe('SELECT 1 FROM pages LIMIT 1');
+      await reader.unsafe('SELECT 1 FROM source_ingestion_receipts LIMIT 1');
+      await withEnv({ GBRAIN_SCHEMA_LOCK_TIMEOUT_SECONDS: '2' }, async () => {
+        await pg.engine.initSchema({ forceReplay: true });
+      });
+    } finally {
+      await reader.unsafe('ROLLBACK').catch(() => {});
+      await reader.end({ timeout: 5 });
+    }
+  }, 30_000);
+
+  test('one_shot and short_lived directPoolSize=1 profiles still route selfContained reserved DDL and ddl transactions to the direct pool', async () => {
+    const prevProfile = directPoolProfile();
+    const pooledUrl = process.env.GBRAIN_PGBOUNCER_URL
+      ? (() => { const u = new URL(process.env.GBRAIN_PGBOUNCER_URL!); u.pathname = `/${dbName}`; return u.toString(); })()
+      : pg.databaseUrl;
+    try {
+      for (const profile of ['one_shot', 'short_lived'] as const) {
+        setDirectPoolProfile(profile);
+        const eng = new PostgresEngine();
+        await withEnv({ GBRAIN_DIRECT_DATABASE_URL: pg.databaseUrl, GBRAIN_DIRECT_POOL_SIZE: '1' }, async () => {
+          await eng.connect({ database_url: pooledUrl, poolSize: 2 });
+          try {
+            const reservedTimeout = await eng.withReservedConnection(
+              async conn => (await conn.executeRaw<{ statement_timeout: string }>('SHOW statement_timeout'))[0]?.statement_timeout,
+              { selfContained: true },
+            );
+            const txTimeout = await eng.transactionDirect(
+              async tx => (await tx.executeRaw<{ statement_timeout: string }>('SHOW statement_timeout'))[0]?.statement_timeout,
+              { ddl: true },
+            );
+            expect(reservedTimeout).toBe(DIRECT_STATEMENT_TIMEOUT);
+            expect(txTimeout).toBe(DIRECT_STATEMENT_TIMEOUT);
+          } finally {
+            await eng.disconnect();
+          }
+        });
+      }
+    } finally {
+      setDirectPoolProfile(prevProfile);
+    }
+  }, 30_000);
 });

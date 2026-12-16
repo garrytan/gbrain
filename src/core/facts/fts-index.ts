@@ -6,14 +6,15 @@
  *
  * The new definition is built as `idx_facts_fts_next` (CONCURRENTLY on
  * Postgres through `buildIndexOnline`), then one short direct-pool transaction
- * renames the live index to `idx_facts_fts_old` and the new one into place
- * under a bounded `SET LOCAL lock_timeout` with bounded retry on SQLSTATE
- * 55P03/40P01 (`ALTER INDEX ... RENAME` acquires `AccessExclusiveLock` on the
- * index relation, so a busy concurrent scanner can briefly contend with the
- * swap; aborting rolls back both renames cleanly, leaving `idx_facts_fts`
- * intact). The old index is dropped last (`DROP INDEX CONCURRENTLY` on a
- * reserved direct-pool connection on Postgres, never through a transaction
- * pooler). Every interrupted state converges on a rerun: a current
+ * (`transactionDirect(..., { ddl: true })`) renames the live index to
+ * `idx_facts_fts_old` and the new one into place under a bounded
+ * `SET LOCAL lock_timeout` with bounded retry on SQLSTATE 55P03/40P01
+ * (`ALTER INDEX ... RENAME` takes `ShareUpdateExclusiveLock` on PG 12+ and
+ * still briefly contends with concurrent DDL or catalog locks; aborting rolls
+ * back both renames cleanly, leaving `idx_facts_fts` intact). The old index is
+ * dropped last via `DROP INDEX CONCURRENTLY` on a reserved connection routed
+ * to the direct DDL pool whenever configured (falling back to the ordinary pool
+ * only on single-pool setups). Every interrupted state converges on a rerun: a current
  * `idx_facts_fts` clears the leftovers, an invalid or stale `_next` is dropped
  * and rebuilt, and a stray `_old` is dropped before the swap.
  */
@@ -22,7 +23,7 @@ import { isDeadlockError } from '../deadlock-retry.ts';
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { factsFtsIndexSql } from '../fts-language.ts';
-import { resolveSchemaLockTimeoutMs, schemaLockBlockedError } from '../postgres-engine/schema-lock-timeout.ts';
+import { resolveSchemaLockTimeoutOverrideMs, schemaLockBlockedError } from '../postgres-engine/schema-lock-timeout.ts';
 import { isLockTimeoutError } from '../retry-matcher.ts';
 import { buildIndexOnline } from '../schema-migrations/helpers.ts';
 
@@ -38,12 +39,10 @@ export type FactsFtsSwapStep = 'built' | 'renamed';
 
 const isPostgres = (engine: BrainEngine): boolean => engine.kind === 'postgres';
 
-function resolveSwapLockTimeoutMs(explicitMs?: number): number {
+export function resolveSwapLockTimeoutMs(explicitMs?: number): number {
   if (explicitMs !== undefined && Number.isFinite(explicitMs) && explicitMs > 0) return Math.max(1, Math.round(explicitMs));
-  const resolved = resolveSchemaLockTimeoutMs();
-  // Cap the default 60s schema lock timeout to 5s for the short index-rename
-  // transaction unless the operator configured a tighter value.
-  return Math.max(1, Math.round(Math.min(resolved, DEFAULT_SWAP_LOCK_TIMEOUT_MS)));
+  const override = resolveSchemaLockTimeoutOverrideMs();
+  return Math.max(1, Math.round(override ?? DEFAULT_SWAP_LOCK_TIMEOUT_MS));
 }
 
 async function indexState(engine: BrainEngine, name: string, lang: string): Promise<'missing' | 'current' | 'stale' | 'invalid' | 'building'> {
@@ -88,7 +87,7 @@ async function renameIndexSwap(
     `ALTER INDEX IF EXISTS ${FACTS_FTS_INDEX} RENAME TO ${OLD}`,
     `ALTER INDEX ${NEXT} RENAME TO ${FACTS_FTS_INDEX}`,
   ];
-  const runTx = <T>(fn: (tx: BrainEngine) => Promise<T>) => pg ? engine.transactionDirect(fn) : engine.transaction(fn);
+  const runTx = <T>(fn: (tx: BrainEngine) => Promise<T>) => pg ? engine.transactionDirect(fn, { ddl: true }) : engine.transaction(fn);
 
   for (let attempt = 1; ; attempt++) {
     try {

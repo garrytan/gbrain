@@ -1033,7 +1033,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async transactionDirect<T>(fn: (engine: BrainEngine) => Promise<T>, opts?: TransactionOptions): Promise<T> {
-    const conn = !this._pageTransaction && this.connectionManager?.isDualPoolActive()
+    const conn = !this._pageTransaction && (this.connectionManager?.isDualPoolActive() || (opts?.ddl && this.connectionManager?.hasDirectDdlRoute()))
       ? await this.connectionManager.ddl() : this.sql;
     return this.transactionOn(conn, fn, opts);
   }
@@ -1082,10 +1082,10 @@ export class PostgresEngine implements BrainEngine {
     if (sessionSignal?.aborted) throw new DOMException('aborted', 'AbortError');
     let pool = this.sql;
     let releasePermit: (() => void) | null = null;
-    if (!this._pageTransaction && opts?.route !== 'ordinary' && this.connectionManager?.isDualPoolActive()) {
+    if (!this._pageTransaction && opts?.route !== 'ordinary' && (this.connectionManager?.isDualPoolActive() || (opts?.selfContained && this.connectionManager?.hasDirectDdlRoute()))) {
       try {
         const direct = await this.connectionManager.ddl();
-        releasePermit = tryAcquirePoolLongHold(direct, this.connectionManager.describeMode().direct_pool_size ?? DEFAULT_DIRECT_POOL_SIZE);
+        releasePermit = tryAcquirePoolLongHold(direct, this.connectionManager.describeMode().direct_pool_size ?? DEFAULT_DIRECT_POOL_SIZE, { selfContained: opts?.selfContained });
         if (releasePermit) pool = direct;
       } catch {
         // A disabled direct route falls back to the same bounded ordinary pool.

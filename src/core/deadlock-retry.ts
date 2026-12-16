@@ -9,9 +9,13 @@
  *   - Never retries inside an active Postgres transaction (_pageTransaction),
  *     where retrying after 40P01 would only hit 25P02 (current transaction is
  *     aborted) and mask the root cause.
- *   - Never raises or extends caller deadlines or AbortSignals.
+ *   - Honors explicit and ambient caller deadlines (readDeadline) and abort
+ *     signals (readDeadlineSignal, requestSignal) without extending them or
+ *     sleeping through remaining budget past the deadline.
  */
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
+import { readDeadline, readDeadlineSignal } from './read-deadline.ts';
+import { requestSignal } from './request-signal.ts';
 
 export const DEFAULT_READ_DEADLOCK_ATTEMPTS = 3;
 export const DEFAULT_READ_DEADLOCK_BASE_DELAY_MS = 50;
@@ -19,11 +23,11 @@ export const DEFAULT_READ_DEADLOCK_BASE_DELAY_MS = 50;
 export interface ReadDeadlockRetryOpts {
   /** Total attempts including the initial try (default 3). */
   maxAttempts?: number;
-  /** Base backoff in ms; attempt k waits min(base * k * (0.75..1.25), remaining budget). */
+  /** Base backoff in ms; attempt k waits base * k * (0.75..1.25), rethrowing immediately if remaining <= waitMs. */
   baseDelayMs?: number;
-  /** Optional cancellation signal; never retries once aborted. */
+  /** Optional cancellation signal; combined with ambient readDeadlineSignal/requestSignal. */
   signal?: AbortSignal;
-  /** Optional wall-clock deadline (epoch ms from `now()`); never sleeps or retries past it. */
+  /** Optional wall-clock deadline (epoch ms from `now()`); combined with ambient readDeadline. */
   deadlineAt?: number;
   /** Clock seam for tests (default Date.now). */
   now?: () => number;
@@ -48,6 +52,19 @@ export function isDeadlockError(err: unknown): boolean {
 /** True when `engine` is an active transaction handle (retrying after 40P01 would hit 25P02). */
 export function isInActiveTransaction(engine: unknown): boolean {
   return Boolean(engine && typeof engine === 'object' && (engine as { _pageTransaction?: unknown })._pageTransaction === true);
+}
+
+function effectiveSignal(explicit?: AbortSignal): AbortSignal | undefined {
+  const signals = [explicit, readDeadlineSignal(), requestSignal()].filter((s): s is AbortSignal => Boolean(s));
+  if (signals.length === 0) return undefined;
+  if (signals.length === 1) return signals[0];
+  return AbortSignal.any(signals);
+}
+
+function effectiveDeadline(explicit?: number): number | undefined {
+  const ambient = readDeadline();
+  if (explicit !== undefined && ambient !== undefined) return Math.min(explicit, ambient);
+  return explicit ?? ambient;
 }
 
 function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -82,22 +99,24 @@ export async function retryReadOnlyOnDeadlock<T>(
   const random = opts.random ?? Math.random;
   const sleep = opts.sleep ?? defaultSleep;
   const inTx = isInActiveTransaction(engine);
+  const signal = effectiveSignal(opts.signal);
+  const deadlineAt = effectiveDeadline(opts.deadlineAt);
 
   for (let attempt = 1; ; attempt++) {
     try {
       return await run();
     } catch (err) {
       rethrowCapabilityRefusal(err);
-      if (inTx || attempt >= maxAttempts || !isDeadlockError(err) || opts.signal?.aborted) throw err;
-      let waitMs = Math.round(baseDelayMs * attempt * (0.75 + 0.5 * random()));
-      if (opts.deadlineAt !== undefined) {
-        const remaining = opts.deadlineAt - now();
-        if (remaining <= 0) throw err;
-        waitMs = Math.min(waitMs, remaining);
+      if (inTx || attempt >= maxAttempts || !isDeadlockError(err) || signal?.aborted) throw err;
+      const waitMs = Math.round(baseDelayMs * attempt * (0.75 + 0.5 * random()));
+      if (deadlineAt !== undefined) {
+        const remaining = deadlineAt - now();
+        // Never sleep through remaining budget only to throw at the deadline without retrying.
+        if (remaining <= waitMs) throw err;
       }
-      await sleep(waitMs, opts.signal);
-      if (opts.signal?.aborted) throw err;
-      if (opts.deadlineAt !== undefined && now() >= opts.deadlineAt) throw err;
+      await sleep(waitMs, signal);
+      if (signal?.aborted) throw err;
+      if (deadlineAt !== undefined && now() >= deadlineAt) throw err;
     }
   }
 }

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { retryReadOnlyOnDeadlock } from '../deadlock-retry.ts';
+import { currentStatementDeadline } from '../statement-deadline.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { ProgressReporter } from '../progress.ts';
 import type { Chunk, ChunkInput, ResolvedColumn, PageKind } from '../types.ts';
@@ -608,7 +609,7 @@ type WindowKey = { source_incarnation: string; slug: string };
  * (the recency lane, then the window in key order), each probed by primary
  * key; rows of a kind the resident never builds go to the negative cache.
  */
-async function selectWindowJobs(engine: BrainEngine, cursor: ProjectionScanCursor, retryCooldown: boolean):
+async function selectWindowJobs(engine: BrainEngine, cursor: ProjectionScanCursor, retryCooldown: boolean, retryOpts?: { deadlineAt?: number; now?: () => number }):
   Promise<{ jobs: Array<QueuedJob & { ord: number }>; window: WindowKey[]; highWater: string | null }> {
   const params: unknown[] = [];
   const ctes = residentWindowCtes(cursor, params, retryCooldown ? PROJECTION_RETRY_READY_SQL : 'TRUE');
@@ -631,7 +632,7 @@ async function selectWindowJobs(engine: BrainEngine, cursor: ProjectionScanCurso
       LEFT JOIN LATERAL (SELECT s.id,s.archived FROM sources s WHERE s.incarnation=k.source_incarnation OFFSET 0) s ON true
       LEFT JOIN LATERAL (SELECT p.page_kind,p.body_storage FROM (SELECT p.id FROM pages p WHERE p.source_id=s.id AND p.slug=k.slug OFFSET 0) q
         JOIN pages p ON p.id=q.id WHERE p.deleted_at IS NULL) p ON true`,
-    [JSON.stringify(candidates.map((row, i) => ({ i, source_incarnation: row.source_incarnation, slug: row.slug })))])) : [];
+    [JSON.stringify(candidates.map((row, i) => ({ i, source_incarnation: row.source_incarnation, slug: row.slug })))]), retryOpts) : [];
   const jobs: Array<QueuedJob & { ord: number }> = [];
   for (const probe of probed.sort((a, b) => Number(a.i) - Number(b.i))) {
     const row = candidates[Number(probe.i)]!;
@@ -685,7 +686,7 @@ export async function projectionBacklog(engine: Pick<BrainEngine, 'executeRaw'>,
     FROM page_projection_jobs j JOIN sources s ON s.incarnation=j.source_incarnation
     JOIN pages p ON p.source_id=s.id AND p.slug=j.slug AND p.deleted_at IS NULL
     CROSS JOIN LATERAL (SELECT ${projectionClassSql('p', 's')} AS cls) k
-    WHERE ${read}`, params));
+    WHERE ${read}`, params), { deadlineAt: currentStatementDeadline()?.deadlineAt ?? undefined });
   const oldest = row?.oldest === null || row?.oldest === undefined ? null : Math.max(0, Math.floor(Number(row.oldest)));
   const n = (key: 'pending' | 'failed' | 'sealable' | 'sealable_with_visual' | 'reimport' | 'ocr_required' | 'protected' | 'archived') => Number(row?.[key] ?? 0);
   return { pending: n('pending'), failed: n('failed'), oldest_age_seconds: oldest, sealable: n('sealable'), sealable_with_visual: n('sealable_with_visual'),
@@ -707,7 +708,7 @@ export async function previewProjectionDrain(engine: Pick<BrainEngine, 'executeR
     FROM page_projection_jobs j ${projectionJobProbes({ media: true })}
     ORDER BY CASE WHEN p.page_kind NOT IN ('markdown','code') THEN 1
       WHEN EXISTS (SELECT 1 FROM pages q WHERE q.source_id=s.id AND q.slug=j.slug AND q.text_projection_revision='${ACTIVATION_SERVED_REVISION}'::uuid) THEN 2
-      ELSE 0 END,j.updated_at,j.source_incarnation,j.slug LIMIT $1`, [Math.max(1, limit)]));
+      ELSE 0 END,j.updated_at,j.source_incarnation,j.slug LIMIT $1`, [Math.max(1, limit)]), { deadlineAt: currentStatementDeadline()?.deadlineAt ?? undefined });
   return { ...backlog, rows };
 }
 
@@ -746,13 +747,14 @@ export async function rebuildPendingPageProjections(engine: BrainEngine, limit =
       AND q.text_projection_revision='${ACTIVATION_SERVED_REVISION}'::uuid)`);
   }
   const sourceFilter = outer.length ? `WHERE ${outer.join(' AND ')}` : '';
-  const selected = opts.window ? await selectWindowJobs(engine, opts.window, opts.retryCooldown === true) : null;
-  const jobs = selected ? selected.jobs.slice(0, Number(params[0])) : await engine.executeRaw<QueuedJob>(`SELECT s.id AS source_id,j.source_incarnation,j.slug,j.revision,p.page_kind,j.updated_at::text AS updated_at
+  const retryOpts = { deadlineAt: opts.deadlineMs !== undefined ? startedAt + opts.deadlineMs : (currentStatementDeadline()?.deadlineAt ?? undefined), now };
+  const selected = opts.window ? await selectWindowJobs(engine, opts.window, opts.retryCooldown === true, retryOpts) : null;
+  const jobs = selected ? selected.jobs.slice(0, Number(params[0])) : await retryReadOnlyOnDeadlock(engine, () => engine.executeRaw<QueuedJob>(`SELECT s.id AS source_id,j.source_incarnation,j.slug,j.revision,p.page_kind,j.updated_at::text AS updated_at
     FROM (SELECT source_incarnation,slug,revision,updated_at FROM page_projection_jobs j
       ${filters.length ? `WHERE ${filters.join(' AND ')}` : ''}
       ORDER BY updated_at,source_incarnation,slug OFFSET 0) j
     ${PROJECTION_JOB_PROBES} ${sourceFilter}
-    ORDER BY j.updated_at,j.source_incarnation,j.slug LIMIT $1`, params);
+    ORDER BY j.updated_at,j.source_incarnation,j.slug LIMIT $1`, params), retryOpts);
   let rebuilt = 0;
   let superseded = 0;
   let attempted = 0;

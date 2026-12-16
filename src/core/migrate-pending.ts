@@ -35,9 +35,10 @@ export function schemaVersionSeen(engine: object): number | undefined {
  * full bootstrap-probe + SCHEMA_SQL replay + ledger-check cost on every
  * `gbrain stats` / `gbrain query` / `gbrain doctor`.
  *
- * Defensive: treats a getConfig failure (config table missing, query error)
- * as "yes pending" so the caller falls through to the full initSchema path.
- * Worst case on a wedged brain is one extra schema replay — same as before.
+ * Treats ONLY a missing `config` table (SQLSTATE 42P01 on `config` or a
+ * codeless missing-config error) as "yes pending". Transient query errors,
+ * statement timeouts, pool failures, and deadlocks propagate to the caller so
+ * they never trigger unnecessary DDL replay (GST-7031).
  *
  * Closes #651 in cooperation with the post-upgrade auto-apply hook (X1)
  * without the perf cost #652 would have introduced on every CLI call.
@@ -45,16 +46,20 @@ export function schemaVersionSeen(engine: object): number | undefined {
 function isMissingConfigTableError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const e = err as Record<string, unknown>;
-  const code = e.code === undefined || e.code === null ? '' : String(e.code);
+  const code = e.code === undefined || e.code === null ? '' : String(e.code).trim();
   if (code && code !== '42P01') return false;
-  if (code) {
-    const tables = ['table_name', 'table'].map(k => e[k]).filter((v): v is string => typeof v === 'string');
-    if (tables.length) return tables.every(t => t.split('.').pop() === 'config');
-  }
+  const tables = ['table_name', 'table']
+    .map(k => e[k])
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+  if (tables.length) return tables.every(t => t.replace(/"/g, '').split('.').pop() === 'config');
   const msg = typeof e.message === 'string' ? e.message.trim() : '';
-  const relMatch = /^relation "([^"]+)" does not exist$/.exec(msg);
-  if (relMatch) return relMatch[1]!.split('.').pop() === 'config';
-  return !code && /\bconfig\b.*\b(missing|does not exist)\b/i.test(msg);
+  const relMatch = /relation\s+"?(?:[^"\s.]+"?\."?)?([^"\s.]+)"?\s+does not exist/i.exec(msg);
+  if (relMatch) return relMatch[1] === 'config';
+  // PostgreSQL omits wire table_name on SQLSTATE 42P01 and translates the message
+  // under non-English lc_messages. Since hasPendingMigrations() queries only
+  // `config`, an unspecified-table 42P01 from that query always means `config` is absent.
+  if (code === '42P01') return true;
+  return /\bconfig\b.*\b(missing|does not exist)\b/i.test(msg);
 }
 
 export async function hasPendingMigrations(engine: BrainEngine): Promise<boolean> {
