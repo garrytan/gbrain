@@ -1,0 +1,794 @@
+//! Unified epoch `SnapshotBundle`, bounded 3-retry seqlock + `RwLock` fallback (zero 64W livelock),
+//! watermarked compaction with automatic 25,000-chunk / 64 MiB triggers (`a11 F4`, `a12 F2`),
+//! and deterministic corrupt `bm25.seg` recovery (`a9 F6`).
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::thread::{self, JoinHandle};
+
+use gbrain_next_domain::{AccessScope, AclRef};
+use gbrain_next_storage::{
+    CHUNKS, ChunkRow, CommitReceipt, INDEX_LOG, IndexLogEntry, IndexLogOpKind, META_SCHEMA,
+    PAGE_BODIES, PAGE_META, POLICY_SETS, PageMetaRow, PolicyKey, STORE_FILE_NAME, Storage,
+    WriteBatch, hydrate_body_range,
+};
+use redb::{
+    Builder, ConcurrencyMode, ReadOnlyDatabase, ReadTransaction, ReadableDatabase, ReadableTable,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::acl::{
+    LivePageMeta, QueryAclFilter, is_policy_public_world, load_live_acls_and_policies,
+};
+use crate::error::IndexError;
+use crate::search::{
+    BaseTombstoneStats, EpochMicroDelta, EpochPageDelta, MicroOverlay, PinnedSearchInput,
+    SearchRequest, SearchResponse, execute_pinned_search,
+};
+use crate::segment::{
+    Bm25Segment, CURRENT_MANIFEST_FILE, CurrentManifest, DEFAULT_RUN_BUDGET_BYTES,
+    SegmentBuildOptions, SegmentBuildReceipt, SegmentBuilder, SegmentIntegrityReport,
+};
+
+/// Default automatic compaction trigger: 25,000 chunks in `INDEX_LOG` (Draft 3 `a12 F2`).
+pub const DEFAULT_COMPACT_CHUNK_THRESHOLD: u64 = 25_000;
+/// Default automatic compaction trigger: 64 MiB in `INDEX_LOG` (Draft 3 `a12 F2`).
+pub const DEFAULT_COMPACT_BYTES_THRESHOLD: u64 = 64 * 1024 * 1024;
+/// Default redb read-only snapshot cache size (8 MiB, low steady PSS).
+pub const DEFAULT_REDB_READ_CACHE_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum lock-free seqlock retries before bounded `RwLock` fallback (`a11 F4`).
+pub const MAX_SEQLOCK_RETRIES: usize = 3;
+
+type Res<T> = Result<T, IndexError>;
+type BasePair = Option<(CurrentManifest, Arc<Bm25Segment>)>;
+fn lm<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+fn lr<T>(r: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    r.read().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+fn lw<T>(r: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    r.write().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Automatic compaction trigger execution policy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionMode {
+    /// Bounded opportunistic inline compaction (for direct CLI mode).
+    #[default]
+    OpportunisticInline,
+    /// Dedicated background worker thread (for daemon serve mode).
+    Background,
+    /// Compact only on explicit `compact()` calls.
+    Manual,
+}
+
+/// Recovery policy when `CURRENT` or `bm25.seg` is corrupt on open (`a9 F6`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CorruptRecoveryPolicy {
+    /// Spawn background rebuild and return retryable `rust_index_rebuilding` while rebuilding.
+    #[default]
+    ReturnRebuildingAndRebuildAsync,
+    /// Rebuild synchronously during `open()` before returning.
+    RebuildSynchronouslyOnOpen,
+}
+
+/// Configuration options for opening a `LexicalIndex`.
+#[derive(Debug, Clone, Copy)]
+pub struct IndexOptions {
+    /// Automatic compaction threshold by pending `INDEX_LOG` chunks (default 25,000).
+    pub compact_chunk_threshold: u64,
+    /// Automatic compaction threshold by pending `INDEX_LOG` bytes (default 64 MiB).
+    pub compact_bytes_threshold: u64,
+    /// Compaction execution mode.
+    pub compaction_mode: CompactionMode,
+    /// Corrupt `bm25.seg` recovery policy on open.
+    pub corrupt_recovery: CorruptRecoveryPolicy,
+    /// Streaming `SegmentBuilder` in-memory run budget (default 12 MiB).
+    pub run_budget_bytes: usize,
+    /// Page cache size for the concurrent redb `ReadOnlyDatabase` handle (default 8 MiB).
+    pub redb_read_cache_bytes: usize,
+    /// Whether to emit non-hanging progress lines to stderr on corrupt rebuilds.
+    pub emit_stderr_progress: bool,
+}
+impl Default for IndexOptions {
+    fn default() -> Self {
+        Self {
+            compact_chunk_threshold: DEFAULT_COMPACT_CHUNK_THRESHOLD,
+            compact_bytes_threshold: DEFAULT_COMPACT_BYTES_THRESHOLD,
+            compaction_mode: CompactionMode::OpportunisticInline,
+            corrupt_recovery: CorruptRecoveryPolicy::ReturnRebuildingAndRebuildAsync,
+            run_budget_bytes: DEFAULT_RUN_BUDGET_BYTES,
+            redb_read_cache_bytes: DEFAULT_REDB_READ_CACHE_BYTES,
+            emit_stderr_progress: false,
+        }
+    }
+}
+
+/// Immutable unified epoch snapshot published atomically after every commit or compaction.
+pub struct SnapshotBundle {
+    /// Monotonic committed epoch represented by this bundle.
+    pub epoch: u64,
+    /// Watermark epoch baked into `base_seg` (0 if none).
+    pub base_epoch: u64,
+    /// Immutable pure-safe base BM25 segment (if compacted).
+    pub base_seg: Option<Arc<Bm25Segment>>,
+    /// Active `CURRENT` manifest for `base_seg`.
+    pub base_manifest: Option<CurrentManifest>,
+    pub(crate) micro_segs: Vec<Arc<EpochMicroDelta>>,
+    pub(crate) micro_overlay: Arc<MicroOverlay>,
+    pub(crate) tombstones: Arc<BaseTombstoneStats>,
+    /// Compact per-page ACL & metadata table indexed by `dense_slot`.
+    pub live_page_acls: Arc<HashMap<u32, LivePageMeta>>,
+    /// Deduplicated ACL policy table indexed by `AclRef`.
+    pub policy_sets: Arc<HashMap<AclRef, PolicyKey>>,
+    /// Pending uncompacted `INDEX_LOG` chunk count.
+    pub pending_index_log_chunks: u64,
+    /// Pending uncompacted `INDEX_LOG` approximate byte size.
+    pub pending_index_log_bytes: u64,
+}
+impl SnapshotBundle {
+    /// Returns the number of retained post-base micro-segment epochs.
+    pub fn micro_segment_count(&self) -> usize {
+        self.micro_segs.len()
+    }
+    /// Returns the epochs of retained post-base micro-segments.
+    pub fn micro_segment_epochs(&self) -> Vec<u64> {
+        self.micro_segs.iter().map(|m| m.epoch).collect()
+    }
+}
+
+/// Receipt returned by watermarked compaction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactionReceipt {
+    /// Watermark epoch `E_c` compacted into the new base segment.
+    pub cutoff_epoch: u64,
+    /// Latest live epoch after publishing.
+    pub latest_epoch: u64,
+    /// Number of `INDEX_LOG` entries pruned strictly `<= E_c` (AFTER `CURRENT` + `fsync(dir)`).
+    pub pruned_index_log_entries: u64,
+    /// Epochs of `micro_segs[> E_c]` preserved across compaction.
+    pub preserved_micro_epochs: Vec<u64>,
+    /// Underlying streaming `SegmentBuilder` receipt.
+    pub build: SegmentBuildReceipt,
+}
+
+/// Live telemetry counters for concurrency, seqlock pinning, compaction, and rebuilds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexStats {
+    /// Reads pinned on the lock-free seqlock fast path (`<= 3` retries).
+    pub seqlock_fast_hits: u64,
+    /// Reads pinned via the bounded `RwLock` fallback.
+    pub seqlock_fallback_hits: u64,
+    /// Total compactions completed.
+    pub compactions_completed: u64,
+    /// Total corrupt-segment rebuilds completed.
+    pub rebuilds_completed: u64,
+    /// Current published snapshot epoch.
+    pub epoch: u64,
+    /// Current base segment watermark epoch.
+    pub base_epoch: u64,
+    /// Current retained micro-segment count.
+    pub micro_segments: u64,
+    /// Current pending `INDEX_LOG` chunks awaiting compaction.
+    pub pending_index_log_chunks: u64,
+    /// Current pending `INDEX_LOG` bytes awaiting compaction.
+    pub pending_index_log_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RebuildStatus {
+    Ready,
+    Rebuilding(String),
+    FatalCorrupt(String),
+}
+
+struct EngineCore {
+    dir: PathBuf,
+    storage: Arc<Storage>,
+    ro_db: ReadOnlyDatabase,
+    options: IndexOptions,
+    write_gate: Mutex<()>,
+    compact_gate: Mutex<()>,
+    publish_lock: RwLock<()>,
+    snapshot: RwLock<Arc<SnapshotBundle>>,
+    rebuild_status: Mutex<RebuildStatus>,
+    bg_notify: (Mutex<bool>, Condvar),
+    shutting_down: AtomicBool,
+    counters: [AtomicU64; 4],
+    inject_rebuild_failure: AtomicBool,
+}
+
+/// Pure-Rust streaming BM25 lexical index paired with persistent `gbrain-next-storage`.
+pub struct LexicalIndex {
+    core: Arc<EngineCore>,
+    bg_compact: Mutex<Option<JoinHandle<()>>>,
+    bg_rebuild: Mutex<Option<JoinHandle<()>>>,
+}
+impl std::fmt::Debug for LexicalIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "LexicalIndex({}, ep={})",
+            self.core.dir.display(),
+            self.epoch()
+        )
+    }
+}
+
+impl LexicalIndex {
+    /// Opens or attaches a `LexicalIndex` over an open `Storage` directory.
+    pub fn open(dir: impl AsRef<Path>, storage: Arc<Storage>, options: IndexOptions) -> Res<Self> {
+        let dir = dir.as_ref().to_path_buf();
+        let ro_db = Builder::new()
+            .set_cache_size(options.redb_read_cache_bytes)
+            .set_concurrency_mode(ConcurrencyMode::SingleWriter)
+            .open_read_only(dir.join(STORE_FILE_NAME))
+            .map_err(|e| IndexError::io(format!("open redb ro: {e}")))?;
+        let open_cur = || -> Res<BasePair> {
+            let Some(m) = Bm25Segment::read_current_manifest(&dir)? else {
+                return Ok(None);
+            };
+            let seg = Bm25Segment::open(&dir.join(&m.segment_file), Some(m.epoch))?;
+            if seg.header.file_len != m.file_len {
+                return Err(IndexError::rebuilding("seg length mismatch"));
+            }
+            Ok(Some((m, Arc::new(seg))))
+        };
+        let (base, corrupt) = match open_cur() {
+            Ok(b) => (b, None),
+            Err(IndexError::Rebuilding { message, .. }) => (None, Some(message)),
+            Err(e) => return Err(e),
+        };
+        let rx = ro_db.begin_read()?;
+        let (ep, (pols, acls)) = (read_epoch(&rx)?, load_live_acls_and_policies(&rx)?);
+        let base_ep = base.as_ref().map_or(0, |(_, s)| s.header.epoch);
+        let micro: Vec<_> = load_deltas(&rx, base_ep, &acls)?
+            .into_iter()
+            .map(Arc::new)
+            .collect();
+        let need_cold_build =
+            base.is_none() && corrupt.is_none() && ep > 0 && micro.is_empty() && !acls.is_empty();
+        let initial = assemble_bundle(ep, base, micro, Arc::new(acls), Arc::new(pols))?;
+        drop(rx);
+        let core = Arc::new(EngineCore {
+            dir,
+            storage,
+            ro_db,
+            options,
+            write_gate: Mutex::new(()),
+            compact_gate: Mutex::new(()),
+            publish_lock: RwLock::new(()),
+            snapshot: RwLock::new(Arc::new(initial)),
+            rebuild_status: Mutex::new(RebuildStatus::Ready),
+            bg_notify: (Mutex::new(false), Condvar::new()),
+            shutting_down: AtomicBool::new(false),
+            counters: std::array::from_fn(|_| AtomicU64::new(0)),
+            inject_rebuild_failure: AtomicBool::new(false),
+        });
+        let bg_compact = (options.compaction_mode == CompactionMode::Background)
+            .then(|| {
+                let bg = core.clone();
+                thread::Builder::new()
+                    .name("gbrain-bm25-compact".into())
+                    .spawn(move || {
+                        loop {
+                            let mut g = lm(&bg.bg_notify.0);
+                            while !*g && !bg.shutting_down.load(Ordering::Acquire) {
+                                g = bg
+                                    .bg_notify
+                                    .1
+                                    .wait(g)
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            }
+                            if bg.shutting_down.load(Ordering::Acquire) {
+                                return;
+                            }
+                            *g = false;
+                            drop(g);
+                            let _ = bg.compact_inner(None);
+                        }
+                    })
+            })
+            .transpose()?;
+        let index = Self {
+            core: core.clone(),
+            bg_compact: Mutex::new(bg_compact),
+            bg_rebuild: Mutex::new(None),
+        };
+        if need_cold_build {
+            let _ = core.compact_inner(None)?;
+        } else if let Some(reason) = corrupt {
+            if options.corrupt_recovery == CorruptRecoveryPolicy::RebuildSynchronouslyOnOpen {
+                core.compact_inner(None).map_err(|e| {
+                    let msg = format!("synchronous rebuild failed: {e}");
+                    *lm(&core.rebuild_status) = RebuildStatus::FatalCorrupt(msg.clone());
+                    IndexError::corrupt(msg)
+                })?;
+                core.counters[3].fetch_add(1, Ordering::Relaxed);
+            } else {
+                index.spawn_rebuild(&reason);
+            }
+        }
+        Ok(index)
+    }
+
+    /// Returns a shared reference to the underlying `Storage` handle.
+    pub fn storage(&self) -> &Arc<Storage> {
+        &self.core.storage
+    }
+    /// Returns the currently published `SnapshotBundle` epoch.
+    pub fn epoch(&self) -> u64 {
+        self.snapshot().epoch
+    }
+    /// Returns a cloned `Arc` of the current immutable `SnapshotBundle`.
+    pub fn snapshot(&self) -> Arc<SnapshotBundle> {
+        Arc::clone(&lr(&self.core.snapshot))
+    }
+
+    /// Returns live concurrency, seqlock, compaction, and rebuild telemetry.
+    pub fn stats(&self) -> IndexStats {
+        let (s, c) = (self.snapshot(), &self.core.counters);
+        IndexStats {
+            seqlock_fast_hits: c[0].load(Ordering::Relaxed),
+            seqlock_fallback_hits: c[1].load(Ordering::Relaxed),
+            compactions_completed: c[2].load(Ordering::Relaxed),
+            rebuilds_completed: c[3].load(Ordering::Relaxed),
+            epoch: s.epoch,
+            base_epoch: s.base_epoch,
+            micro_segments: s.micro_segs.len() as u64,
+            pending_index_log_chunks: s.pending_index_log_chunks,
+            pending_index_log_bytes: s.pending_index_log_bytes,
+        }
+    }
+
+    /// Commits a `WriteBatch` to redb, publishes `SnapshotBundle`, and fires auto-compaction if triggered.
+    pub fn commit(&self, batch: &WriteBatch) -> Res<CommitReceipt> {
+        let r = {
+            let (_wg, _pw) = (lm(&self.core.write_gate), lw(&self.core.publish_lock));
+            let r = self.core.storage.commit(batch)?;
+            if !r.replayed {
+                self.core.sync_locked()?;
+            }
+            r
+        };
+        if !r.replayed {
+            self.maybe_compact()?;
+        }
+        Ok(r)
+    }
+
+    /// Catches up `SnapshotBundle` with any direct `Storage::commit()` writes in `INDEX_LOG`.
+    pub fn sync_from_storage(&self) -> Res<u64> {
+        let ep = {
+            let (_wg, _pw) = (lm(&self.core.write_gate), lw(&self.core.publish_lock));
+            self.core.sync_locked()?
+        };
+        self.maybe_compact()?;
+        Ok(ep)
+    }
+
+    /// Executes an authorized search on a pinned epoch-matched (`ReadTransaction`, `SnapshotBundle`).
+    pub fn search(&self, req: &SearchRequest, scope: &AccessScope) -> Res<SearchResponse> {
+        let (rx, b) = self.core.pin_snapshot()?;
+        let acl = QueryAclFilter::build(&rx, scope, &b.policy_sets, &b.live_page_acls)?;
+        let inp = PinnedSearchInput {
+            rx: &rx,
+            epoch: b.epoch,
+            base_seg: b.base_seg.as_deref(),
+            micro: &b.micro_overlay,
+            tombstones: &b.tombstones,
+            acl_filter: &acl,
+            req,
+            scope,
+            degraded_notice: None,
+        };
+        match execute_pinned_search(inp) {
+            Err(IndexError::Rebuilding { message, .. }) => {
+                self.spawn_rebuild(&message);
+                Err(IndexError::rebuilding(message))
+            }
+            other => other,
+        }
+    }
+
+    /// Executes watermarked compaction at current epoch `E_c`.
+    pub fn compact(&self) -> Res<CompactionReceipt> {
+        self.core.compact_inner(None)
+    }
+
+    /// Executes watermarked compaction invoking `before_publish(E_c)` between `CURRENT`+fsync and swap.
+    pub fn compact_with_hook<F: FnOnce(u64) + Send + 'static>(
+        &self,
+        before_publish: F,
+    ) -> Res<CompactionReceipt> {
+        self.core.compact_inner(Some(Box::new(before_publish)))
+    }
+
+    /// Runs full offline integrity verification (streaming SHA-256 + every CRC32C block).
+    pub fn verify_integrity(&self) -> Res<SegmentIntegrityReport> {
+        let b = self.snapshot();
+        match (b.base_seg.as_ref(), b.base_manifest.as_ref()) {
+            (Some(seg), Some(m)) => seg.verify_integrity(m),
+            _ => Err(IndexError::invalid_argument(
+                "segment",
+                "no compacted base segment exists yet",
+            )),
+        }
+    }
+
+    /// Advises the OS to evict cached pages of the active base segment.
+    pub fn evict_segment_page_cache(&self) -> Res<()> {
+        if let Some(ref seg) = self.snapshot().base_seg {
+            seg.evict_page_cache()?;
+        }
+        Ok(())
+    }
+
+    /// Waits for any in-flight async corrupt-segment rebuild thread to finish.
+    pub fn wait_for_rebuild(&self) {
+        if let Some(h) = lm(&self.bg_rebuild).take() {
+            let _ = h.join();
+        }
+    }
+
+    /// Arms or disarms deterministic rebuild failure injection (for testing fatal `rust_index_corrupt`).
+    pub fn set_inject_rebuild_failure(&self, enabled: bool) {
+        self.core
+            .inject_rebuild_failure
+            .store(enabled, Ordering::Release);
+    }
+
+    fn maybe_compact(&self) -> Res<()> {
+        let (s, o) = (self.snapshot(), self.core.options);
+        if s.pending_index_log_chunks < o.compact_chunk_threshold
+            && s.pending_index_log_bytes < o.compact_bytes_threshold
+        {
+            return Ok(());
+        }
+        match o.compaction_mode {
+            CompactionMode::OpportunisticInline => {
+                let _ = self.core.compact_inner(None)?;
+            }
+            CompactionMode::Background => {
+                *lm(&self.core.bg_notify.0) = true;
+                self.core.bg_notify.1.notify_one();
+            }
+            CompactionMode::Manual => {}
+        }
+        Ok(())
+    }
+
+    fn spawn_rebuild(&self, reason: &str) {
+        {
+            let mut st = lm(&self.core.rebuild_status);
+            if matches!(*st, RebuildStatus::Rebuilding(_)) {
+                return;
+            }
+            *st = RebuildStatus::Rebuilding(reason.to_owned());
+        }
+        if self.core.options.emit_stderr_progress {
+            eprintln!("[gbrain-next-index] rust_index_rebuilding: {reason}");
+        }
+        self.wait_for_rebuild();
+        let core = self.core.clone();
+        *lm(&self.bg_rebuild) = thread::Builder::new()
+            .name("gbrain-bm25-rebuild".into())
+            .spawn(move || match core.compact_inner(None) {
+                Ok(_) => {
+                    *lm(&core.rebuild_status) = RebuildStatus::Ready;
+                    core.counters[3].fetch_add(1, Ordering::Relaxed);
+                }
+                Err(e) => {
+                    *lm(&core.rebuild_status) =
+                        RebuildStatus::FatalCorrupt(format!("index rebuild failed: {e}"));
+                }
+            })
+            .ok();
+    }
+}
+
+impl Drop for LexicalIndex {
+    fn drop(&mut self) {
+        self.core.shutting_down.store(true, Ordering::Release);
+        *lm(&self.core.bg_notify.0) = true;
+        self.core.bg_notify.1.notify_all();
+        if let Some(h) = lm(&self.bg_compact).take() {
+            let _ = h.join();
+        }
+        self.wait_for_rebuild();
+    }
+}
+
+impl EngineCore {
+    fn pin_snapshot(&self) -> Res<(ReadTransaction, Arc<SnapshotBundle>)> {
+        if self.storage.is_poisoned() {
+            let _ = self.storage.health()?;
+        }
+        match &*lm(&self.rebuild_status) {
+            RebuildStatus::Ready => {}
+            RebuildStatus::Rebuilding(m) => return Err(IndexError::rebuilding(m.clone())),
+            RebuildStatus::FatalCorrupt(m) => return Err(IndexError::corrupt(m.clone())),
+        }
+        for _ in 0..MAX_SEQLOCK_RETRIES {
+            let (b, rx) = (Arc::clone(&lr(&self.snapshot)), self.ro_db.begin_read()?);
+            if read_epoch(&rx)? == b.epoch {
+                self.counters[0].fetch_add(1, Ordering::Relaxed);
+                return Ok((rx, b));
+            }
+            thread::yield_now();
+        }
+        loop {
+            let need_sync = {
+                let _pin = lr(&self.publish_lock);
+                let (rx, b) = (self.ro_db.begin_read()?, Arc::clone(&lr(&self.snapshot)));
+                let ep = read_epoch(&rx)?;
+                if ep == b.epoch {
+                    self.counters[1].fetch_add(1, Ordering::Relaxed);
+                    return Ok((rx, b));
+                }
+                ep > b.epoch
+            };
+            if need_sync {
+                let (_wg, _pw) = (lm(&self.write_gate), lw(&self.publish_lock));
+                let _ = self.sync_locked()?;
+            } else {
+                thread::yield_now();
+            }
+        }
+    }
+
+    fn sync_locked(&self) -> Res<u64> {
+        let rx = self.ro_db.begin_read()?;
+        let (ep, prev) = (read_epoch(&rx)?, Arc::clone(&lr(&self.snapshot)));
+        if ep <= prev.epoch {
+            return Ok(prev.epoch);
+        }
+        let (pols, acls) = load_live_acls_and_policies(&rx)?;
+        let mut micro = prev.micro_segs.clone();
+        micro.extend(
+            load_deltas(&rx, prev.epoch, &acls)?
+                .into_iter()
+                .map(Arc::new),
+        );
+        let base = prev.base_manifest.clone().zip(prev.base_seg.clone());
+        let next = assemble_bundle(ep, base, micro, Arc::new(acls), Arc::new(pols))?;
+        *lw(&self.snapshot) = Arc::new(next);
+        Ok(ep)
+    }
+
+    fn compact_inner(
+        &self,
+        before_publish: Option<Box<dyn FnOnce(u64) + Send>>,
+    ) -> Res<CompactionReceipt> {
+        let _cg = lm(&self.compact_gate);
+        if self.storage.is_poisoned() {
+            let _ = self.storage.health()?;
+        }
+        if self.inject_rebuild_failure.load(Ordering::Acquire) {
+            return Err(IndexError::io("injected rebuild failure"));
+        }
+        let (cutoff, build) = {
+            let rx = self.ro_db.begin_read()?;
+            let e_c = read_epoch(&rx)?;
+            (
+                e_c,
+                stream_build_segment(&self.dir, &rx, e_c, self.options.run_budget_bytes)?,
+            )
+        };
+        let new_seg = Arc::new(Bm25Segment::open(
+            &self.dir.join(&build.manifest.segment_file),
+            Some(cutoff),
+        )?);
+        if let Some(hook) = before_publish {
+            hook(cutoff);
+        }
+        let (latest_epoch, preserved_micro_epochs, old_file) = {
+            let (_wg, _pw) = (lm(&self.write_gate), lw(&self.publish_lock));
+            let _ = self.sync_locked()?;
+            let prev = Arc::clone(&lr(&self.snapshot));
+            let old = prev.base_manifest.as_ref().map(|m| m.segment_file.clone());
+            let retained: Vec<_> = prev
+                .micro_segs
+                .iter()
+                .filter(|m| m.epoch > cutoff)
+                .cloned()
+                .collect();
+            let (preserved, latest) = (
+                retained.iter().map(|m| m.epoch).collect(),
+                prev.epoch.max(cutoff),
+            );
+            let next = assemble_bundle(
+                latest,
+                Some((build.manifest.clone(), new_seg)),
+                retained,
+                prev.live_page_acls.clone(),
+                prev.policy_sets.clone(),
+            )?;
+            *lw(&self.snapshot) = Arc::new(next);
+            (latest, preserved, old)
+        };
+        let pruned_index_log_entries = self.storage.prune_index_log_up_to(cutoff)?;
+        if old_file
+            .as_deref()
+            .is_some_and(|o| o != build.manifest.segment_file)
+        {
+            let _ = fs::remove_file(self.dir.join(old_file.unwrap()));
+        }
+        self.counters[2].fetch_add(1, Ordering::Relaxed);
+        Ok(CompactionReceipt {
+            cutoff_epoch: cutoff,
+            latest_epoch,
+            pruned_index_log_entries,
+            preserved_micro_epochs,
+            build,
+        })
+    }
+}
+
+fn assemble_bundle(
+    epoch: u64,
+    base: BasePair,
+    micro_segs: Vec<Arc<EpochMicroDelta>>,
+    live_page_acls: Arc<HashMap<u32, LivePageMeta>>,
+    policy_sets: Arc<HashMap<AclRef, PolicyKey>>,
+) -> Res<SnapshotBundle> {
+    let (base_manifest, base_seg) = base.map_or((None, None), |(m, s)| (Some(m), Some(s)));
+    let base_epoch = base_seg.as_ref().map_or(0, |s| s.header.epoch);
+    let pending_index_log_chunks = micro_segs.iter().map(|m| m.chunk_count).sum();
+    let pending_index_log_bytes = micro_segs.iter().map(|m| m.approx_log_bytes).sum();
+    let mut tomb: HashSet<u32> = micro_segs
+        .iter()
+        .flat_map(|m| m.mutated_slots.iter().copied())
+        .collect();
+    tomb.extend(
+        live_page_acls
+            .iter()
+            .filter(|(_, m)| m.deleted)
+            .map(|(&s, _)| s),
+    );
+    let tombstones = Arc::new(BaseTombstoneStats::compute(base_seg.as_deref(), tomb)?);
+    let micro_overlay = Arc::new(MicroOverlay::from_deltas(&micro_segs));
+    Ok(SnapshotBundle {
+        epoch,
+        base_epoch,
+        base_seg,
+        base_manifest,
+        micro_segs,
+        micro_overlay,
+        tombstones,
+        live_page_acls,
+        policy_sets,
+        pending_index_log_chunks,
+        pending_index_log_bytes,
+    })
+}
+
+fn read_epoch(rx: &ReadTransaction) -> Res<u64> {
+    let tbl = rx.open_table(META_SCHEMA)?;
+    let Some(g) = tbl.get("counters")? else {
+        return Ok(0);
+    };
+    serde_json::from_slice::<serde_json::Value>(g.value())
+        .ok()
+        .and_then(|v| v.get("epoch")?.as_u64())
+        .ok_or_else(|| IndexError::corrupt("corrupt META_SCHEMA counters"))
+}
+
+fn load_deltas(
+    rx: &ReadTransaction,
+    after_ep: u64,
+    live: &HashMap<u32, LivePageMeta>,
+) -> Res<Vec<EpochMicroDelta>> {
+    let (log_t, ch_t, bod_t, mut out) = (
+        rx.open_table(INDEX_LOG)?,
+        rx.open_table(CHUNKS)?,
+        rx.open_table(PAGE_BODIES)?,
+        Vec::new(),
+    );
+    for item in log_t.range(after_ep.saturating_add(1)..)? {
+        let raw = item?.1.value().to_vec();
+        let entry = IndexLogEntry::decode(&raw)?;
+        let (mut mutated_slots, mut upserted_pages, mut chunk_count) =
+            (Vec::with_capacity(entry.mutations.len()), Vec::new(), 0_u64);
+        for m in entry.mutations {
+            mutated_slots.push(m.dense_slot);
+            if m.kind != IndexLogOpKind::UpsertPage {
+                continue;
+            }
+            let Some(meta) = live.get(&m.dense_slot).filter(|x| !x.deleted) else {
+                continue;
+            };
+            let Some(bg) = bod_t.get(m.dense_slot)? else {
+                continue;
+            };
+            let mut chunks = Vec::with_capacity(m.chunk_ids.len());
+            for cid in m.chunk_ids {
+                let Some(cg) = ch_t.get(cid.get())? else {
+                    continue;
+                };
+                let cr = ChunkRow::decode(cg.value())?;
+                if cr.dense_slot == m.dense_slot {
+                    chunks.push((
+                        cid.get(),
+                        hydrate_body_range(bg.value(), cr.byte_start, cr.byte_end)?.0,
+                    ));
+                    chunk_count += 1;
+                }
+            }
+            upserted_pages.push(EpochPageDelta {
+                dense_slot: m.dense_slot,
+                is_public_world: meta.is_public_world,
+                title: meta.title.as_str().to_owned(),
+                chunks,
+            });
+        }
+        out.push(EpochMicroDelta {
+            epoch: entry.epoch,
+            mutated_slots,
+            upserted_pages,
+            approx_log_bytes: raw.len() as u64,
+            chunk_count,
+        });
+    }
+    Ok(out)
+}
+
+fn stream_build_segment(
+    dir: &Path,
+    rx: &ReadTransaction,
+    cutoff: u64,
+    run_budget_bytes: usize,
+) -> Res<SegmentBuildReceipt> {
+    let (mut b, mut pub_pols, mut live) = (
+        SegmentBuilder::new(dir, SegmentBuildOptions { run_budget_bytes })?,
+        HashSet::new(),
+        HashMap::new(),
+    );
+    for item in rx.open_table(POLICY_SETS)?.iter()? {
+        let (k, v) = item?;
+        if is_policy_public_world(&PolicyKey::decode(v.value())?) {
+            pub_pols.insert(AclRef(k.value()));
+        }
+    }
+    for item in rx.open_table(PAGE_META)?.iter()? {
+        let row = PageMetaRow::decode(item?.1.value())?;
+        if row.deleted_at_us.is_none() {
+            let is_pub = pub_pols.contains(&row.acl_ref);
+            live.insert(row.dense_slot, is_pub);
+            let _ = b.add_title(row.dense_slot, is_pub, row.title.as_str())?;
+        }
+    }
+    let (ch_t, bod_t, mut cached) = (
+        rx.open_table(CHUNKS)?,
+        rx.open_table(PAGE_BODIES)?,
+        None::<(u32, Vec<u8>)>,
+    );
+    for item in ch_t.iter()? {
+        let (k, v) = item?;
+        let cr = ChunkRow::decode(v.value())?;
+        let Some(&is_pub) = live.get(&cr.dense_slot) else {
+            continue;
+        };
+        if cached.as_ref().is_none_or(|(s, _)| *s != cr.dense_slot) {
+            let Some(bg) = bod_t.get(cr.dense_slot)? else {
+                continue;
+            };
+            cached = Some((cr.dense_slot, bg.value().to_vec()));
+        }
+        let txt =
+            hydrate_body_range(&cached.as_ref().expect("set").1, cr.byte_start, cr.byte_end)?.0;
+        let _ = b.add_chunk(k.value(), cr.dense_slot, is_pub, &txt)?;
+    }
+    b.finish(cutoff, true)
+}
+
+/// Returns the path to the active `CURRENT` manifest inside `dir`.
+pub fn current_manifest_path(dir: &Path) -> PathBuf {
+    dir.join(CURRENT_MANIFEST_FILE)
+}

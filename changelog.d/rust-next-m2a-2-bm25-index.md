@@ -1,0 +1,7 @@
+**Add pure-Rust streaming Block-Max WAND BM25 lexical index and Markdown/code ingestion crate (`gbrain-next-index`) under `rust-next/`.**
+
+### Added
+- Added `gbrain-next-index` under `rust-next/crates/gbrain-next-index` with `#![forbid(unsafe_code)]` and zero new external crates: single-pass streaming external-sort k-way merge `SegmentBuilder` writing immutable `GBBM2502` segments with lazy per-block CRC32C verification via `FileExt::read_at`, atomic `CURRENT` manifests, and offline `verify_integrity`.
+- Added `LexicalIndex` unified epoch `SnapshotBundle` with bounded seqlock pinning, watermarked compaction (`OpportunisticInline`, `Background`, `Manual`), exact Condition 2 tombstone `N`/`avgdl`/`df` adjustment, fail-closed ACL enforcement with static public-world remote IDF invariance, 4-signal bounded keyless RRF, multilingual NFC/CJK/Korean tokenization, and corrupt-segment recovery (`rust_index_rebuilding` async heal and fatal `HostOnly` `rust_index_corrupt` fallback).
+- Added deterministic `W32` UTF-8 Markdown and source-code directory ingestion (`ingest_markdown_dir`) with YAML frontmatter, `H4` sectioning, CJK-aware chunking, wiki-link extraction, `## Facts` prose fence parsing, `W34` extraction/batch receipts, and idempotent slug `PageId` reuse.
+- Added `tests/index_contract.rs` (`t01`–`t11`) and `examples/bench_condition1.rs` verifying Wintermute Conditions 1–3, including `24.39 MiB` peak build PSS at 1,000,000 chunks (`21.0x` below Stage 0B baseline) and integrated `Storage + LexicalIndex::compact()` E2E verification.
