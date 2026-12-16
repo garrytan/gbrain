@@ -3,13 +3,15 @@
  * doctor drift view for the optional, default-OFF ephemeral voice delivery
  * hint managed block (pure contract lives in src/core/setup/voice-hint-block.ts).
  */
-import { existsSync, lstatSync, readFileSync, unlinkSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { lstatSync, readFileSync, unlinkSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { atomicWriteTextFile } from '../core/bootstrap/atomic-write.ts';
 import { configDir } from '../core/config.ts';
-import { blockPresent, probeBlock, removeBlock, spliceBlock } from '../core/managed-block.ts';
+import { probeBlock, removeBlock, spliceBlock } from '../core/managed-block.ts';
+import type { OperationError } from '../core/ops/contract.ts';
 import {
   brainFirstTarget,
+  canonicalizePath,
   CURSOR_HEAD,
   direntExists,
   isBrainFirstHarness,
@@ -32,6 +34,7 @@ import {
   VOICE_HINT_VERSION,
   voiceHintDamagedRefusal,
   voiceHintMarkersFor,
+  voiceHintUnreadableRefusal,
   voiceHintUnsupportedRefusal,
   type VoiceHintDecision,
   type VoiceHintLedgerEntry,
@@ -45,13 +48,14 @@ export {
   describeVoiceHintOutcome,
   isVoiceHintCapableHarness,
   voiceHintDamagedRefusal,
+  voiceHintUnreadableRefusal,
   voiceHintUnsupportedRefusal,
   type VoiceHintOutcome,
   type VoiceHintView,
   type VoiceHintViewState,
 };
 
-/** A voice-hint ledger that cannot be parsed: ownership is unknown, so nothing is silently dropped. */
+/** A voice-hint ledger that cannot be parsed or read: ownership is unknown, so nothing is silently dropped. */
 export class VoiceHintLedgerUnreadable extends Error {
   constructor(readonly path: string, why: string) {
     super(`${path} is unreadable (${why}); ownership is unknown, so no voice-hint block was changed. Fix or restore ${path}, then re-run.`);
@@ -62,11 +66,35 @@ export function voiceHintLedgerPath(): string {
   return join(configDir(), VOICE_HINT_LEDGER_FILE);
 }
 
-/** Recorded voice-hint decisions; returns [] only when no ledger file exists. Throws VoiceHintLedgerUnreadable on corrupt JSON. */
+/** Validate incompatible CLI flag combinations involving --voice-hint / --no-voice-hint. */
+export function validateVoiceHintFlags(args: string[], harness: string | undefined): string | null {
+  const on = args.includes('--voice-hint');
+  const off = args.includes('--no-voice-hint');
+  if (!on && !off) return null;
+  if (on && off) return 'pass --voice-hint or --no-voice-hint, not both';
+  if (on && args.includes('--remove')) return '--voice-hint cannot be combined with --remove; use --remove alone or --no-voice-hint; nothing was written';
+  if (args.includes('--skills-index-only') || args.includes('--status') || args.includes('--wakeshift')) {
+    return '--voice-hint and --no-voice-hint cannot be combined with --skills-index-only, --status, or --wakeshift; nothing was written';
+  }
+  if (off && (harness === 'claude-code' || harness === 'codex') && !args.includes('--instructions-only')) {
+    return '--no-voice-hint on claude-code or codex requires --instructions-only; nothing was written';
+  }
+  if (off && harness === 'pi') {
+    return '--no-voice-hint does not apply to pi; nothing was written';
+  }
+  return null;
+}
+
+/** Recorded voice-hint decisions; returns [] only when no ledger file exists. Throws VoiceHintLedgerUnreadable on I/O or JSON errors. */
 export function readVoiceHintLedger(): VoiceHintLedgerEntry[] {
   const path = voiceHintLedgerPath();
-  if (!existsSync(path)) return [];
-  const text = readFileSync(path, 'utf8');
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return [];
+    throw new VoiceHintLedgerUnreadable(path, e instanceof Error ? e.message : String(e));
+  }
   let raw: { version?: unknown; entries?: unknown };
   try {
     raw = JSON.parse(text) as { version?: unknown; entries?: unknown };
@@ -111,9 +139,15 @@ export function priorVoiceHint(harness: string, path: string): VoiceHintLedgerEn
   return latestLedgerMatch(readVoiceHintLedger(), harness, path);
 }
 
-export function inspectVoiceHint(path: string, expected?: string): { state: VoiceHintState; version?: number } {
-  if (!existsSync(path)) return { state: 'no_file' };
-  const probe = probeBlock(VOICE_HINT_MARKERS, readFileSync(path, 'utf8'));
+export function inspectVoiceHint(path: string, expected?: string): { state: VoiceHintState; version?: number; error?: string } {
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return { state: 'no_file' };
+    return { state: 'unreadable', error: e instanceof Error ? e.message : String(e) };
+  }
+  const probe = probeBlock(VOICE_HINT_MARKERS, text);
   if (probe.state === 'absent') return { state: 'absent' };
   if (probe.state === 'damaged') return { state: 'damaged' };
   const body = probe.interior ?? '';
@@ -123,21 +157,37 @@ export function inspectVoiceHint(path: string, expected?: string): { state: Voic
   return { state: version === VOICE_HINT_VERSION ? 'current' : 'stale', version };
 }
 
-function stateForRefusal(path: string): VoiceHintState {
-  try { return inspectVoiceHint(path).state; } catch { return 'absent'; }
-}
-
 function ownedEmptyFile(prior: VoiceHintLedgerEntry | undefined, path: string, stripped: string): boolean {
   return (prior?.created_file ?? false) && !lstatSync(path).isSymbolicLink() && (stripped.trim() === '' || stripped === CURSOR_HEAD);
 }
 
-function stripOtherTargets(harness: string, keepPath: string, dryRun: boolean, explicitWorkspace: boolean | undefined): void {
-  if (explicitWorkspace && harness === 'openclaw') return;
+/**
+ * Strip secondary user-global targets when opting out on harnesses whose
+ * user-global target can move (e.g. Codex AGENTS.override.md). Matches
+ * brain-first.ts:533 by excluding openclaw (each workspace is an independent
+ * agent). Returns any preserve failure rather than discarding it.
+ */
+function stripOtherTargets(harness: string, keepPath: string, dryRun: boolean): VoiceHintOutcome | null {
+  if (harness === 'openclaw') return null;
   const others = readVoiceHintLedger().filter((e) =>
     e.harness === harness && !sameLedgerPath(e.path, keepPath) && e.status === 'installed' && !isProjectSurface(e.harness, e.path));
   for (const other of others) {
-    removeVoiceHintLocked({ harness: other.harness, path: other.path, dryRun, recordDeclined: true });
+    const inspected = inspectVoiceHint(other.path);
+    if (inspected.state === 'damaged' || inspected.state === 'unreadable') {
+      return {
+        harness: other.harness, path: other.path, role: 'instruction file',
+        decision: { value: 'declined', source: 'flag' }, action: 'preserve', state_before: inspected.state,
+        detail: inspected.state === 'damaged'
+          ? `the voice-hint markers in ${other.path} were hand-edited; remove the block by hand`
+          : `${other.path} could not be read (${inspected.error ?? 'unreadable'}); nothing was changed`,
+      };
+    }
   }
+  for (const other of others) {
+    const r = removeVoiceHintLocked({ harness: other.harness, path: other.path, dryRun, recordDeclined: true });
+    if (r.action === 'preserve') return r;
+  }
+  return null;
 }
 
 function syncVoiceHintLocked(opts: {
@@ -145,7 +195,6 @@ function syncVoiceHintLocked(opts: {
   decision: VoiceHintDecision;
   writer: string;
   dryRun: boolean;
-  explicitWorkspace?: boolean;
 }): VoiceHintOutcome {
   const { target, decision } = opts;
   const m = voiceHintMarkersFor(target.harness);
@@ -154,6 +203,9 @@ function syncVoiceHintLocked(opts: {
   const out = (action: VoiceHintOutcome['action'], detail: string): VoiceHintOutcome =>
     ({ harness: target.harness, path: target.path, role: target.role, decision, action, state_before: before.state, detail });
   try {
+    if (before.state === 'unreadable') {
+      return out('preserve', `${target.path} could not be read (${before.error ?? 'unreadable'}); nothing was changed`);
+    }
     const recorded = priorVoiceHint(target.harness, target.path);
     const prior = recorded && sameLedgerPath(recorded.path, target.path) ? recorded : undefined;
     const record = (status: 'installed' | 'declined', created: boolean) => {
@@ -170,7 +222,10 @@ function syncVoiceHintLocked(opts: {
       if (decision.source === 'default' && (before.state === 'no_file' || before.state === 'absent')) {
         return out('skip', `voice-hint is off by default (no block in ${target.path})`);
       }
-      if (!target.project) stripOtherTargets(target.harness, target.path, opts.dryRun, opts.explicitWorkspace);
+      if (!target.project) {
+        const secondaryFailure = stripOtherTargets(target.harness, target.path, opts.dryRun);
+        if (secondaryFailure) return secondaryFailure;
+      }
       if (before.state === 'no_file' || before.state === 'absent') {
         if (prior?.status === 'installed') record('declined', false);
         return out('skip', `no voice-hint block in ${target.path}; opt-out recorded`);
@@ -214,15 +269,21 @@ export function syncVoiceHint(opts: {
 }): VoiceHintOutcome {
   return underInstructionLedgerLock(
     opts.dryRun,
-    (outermost) => {
-      const recorded = opts.decision.source === 'prior' || opts.decision.source === 'default';
-      if (outermost && recorded) {
+    () => {
+      if (opts.decision.value === 'accepted' && !isVoiceHintCapableHarness(opts.target.harness)) {
+        return {
+          harness: opts.target.harness, path: opts.target.path, role: opts.target.role,
+          decision: opts.decision, action: 'preserve', state_before: inspectVoiceHint(opts.target.path).state,
+          detail: voiceHintUnsupportedRefusal(opts.target.harness).message,
+        };
+      }
+      if (!opts.dryRun) {
         try {
-          return syncVoiceHintLocked({ ...opts, decision: resolveVoiceHintDecision(undefined, priorVoiceHint(opts.target.harness, opts.target.path)) });
+          readVoiceHintLedger();
         } catch (e) {
           return {
             harness: opts.target.harness, path: opts.target.path, role: opts.target.role,
-            decision: opts.decision, action: 'preserve', state_before: stateForRefusal(opts.target.path),
+            decision: opts.decision, action: 'preserve', state_before: inspectVoiceHint(opts.target.path).state,
             detail: e instanceof Error ? e.message : String(e),
           };
         }
@@ -231,7 +292,7 @@ export function syncVoiceHint(opts: {
     },
     (why) => ({
       harness: opts.target.harness, path: opts.target.path, role: opts.target.role,
-      decision: opts.decision, action: 'preserve', state_before: stateForRefusal(opts.target.path),
+      decision: opts.decision, action: 'preserve', state_before: inspectVoiceHint(opts.target.path).state,
       detail: `${why}; ${opts.target.path} was left as it was`,
     }),
   );
@@ -244,6 +305,9 @@ function removeVoiceHintLocked(opts: { harness: string; path: string; dryRun: bo
   const out = (action: VoiceHintOutcome['action'], detail: string): VoiceHintOutcome =>
     ({ harness: opts.harness, path: opts.path, role: 'instruction file', decision, action, state_before: before.state, detail });
   try {
+    if (before.state === 'unreadable') {
+      return out('preserve', `${opts.path} could not be read (${before.error ?? 'unreadable'}); nothing was changed`);
+    }
     const prior = latestLedgerMatch(readVoiceHintLedger(), opts.harness, opts.path);
     if (before.state === 'damaged') {
       return out('preserve', `the voice-hint markers in ${opts.path} were hand-edited; remove the block by hand`);
@@ -290,9 +354,38 @@ export function removeVoiceHint(opts: { harness: string; path: string; dryRun: b
     (why) => ({
       harness: opts.harness, path: opts.path, role: 'instruction file',
       decision: { value: 'declined', source: 'flag' }, action: 'preserve',
-      state_before: stateForRefusal(opts.path), detail: `${why}; ${opts.path} was left as it was`,
+      state_before: inspectVoiceHint(opts.path).state, detail: `${why}; ${opts.path} was left as it was`,
     }),
   );
+}
+
+/** Fail-closed pre-check before brain-first/skills mutate anything on disk. */
+export function voiceHintPrecheck(opts: {
+  harness: BrainFirstHarness;
+  target: BrainFirstTarget;
+  voiceHint?: boolean;
+  remove: boolean;
+}): OperationError | null {
+  if (opts.voiceHint === undefined && !opts.remove) return null;
+  try {
+    readVoiceHintLedger();
+  } catch (e) {
+    const path = e instanceof VoiceHintLedgerUnreadable ? e.path : voiceHintLedgerPath();
+    return voiceHintUnreadableRefusal(path, e instanceof Error ? e.message : String(e));
+  }
+  const inspected = inspectVoiceHint(opts.target.path);
+  if (inspected.state === 'damaged') {
+    return voiceHintDamagedRefusal({
+      harness: opts.harness, path: opts.target.path, role: opts.target.role,
+      decision: { value: opts.voiceHint === true ? 'accepted' : 'declined', source: 'flag' },
+      action: 'preserve', state_before: 'damaged',
+      detail: `the voice-hint markers in ${opts.target.path} were hand-edited (duplicate, orphan or out of order)`,
+    });
+  }
+  if (inspected.state === 'unreadable') {
+    return voiceHintUnreadableRefusal(opts.target.path, inspected.error ?? 'unreadable');
+  }
+  return null;
 }
 
 /**
@@ -308,52 +401,94 @@ export function voiceHintSetupStep(opts: {
   dryRun: boolean;
   workspace?: string;
 }): VoiceHintOutcome | null {
+  const preserveErr = (why: string, state: VoiceHintState = inspectVoiceHint(opts.target.path).state): VoiceHintOutcome => ({
+    harness: opts.harness, path: opts.target.path, role: opts.target.role,
+    decision: { value: opts.voiceHint === true ? 'accepted' : 'declined', source: 'flag' },
+    action: 'preserve', state_before: state, detail: why,
+  });
+
+  // Explicit --remove and --voice-hint/--no-voice-hint serialize under the ledger lock.
+  if (opts.remove || opts.voiceHint !== undefined) {
+    return underInstructionLedgerLock(
+      opts.dryRun,
+      () => {
+        let ledger: VoiceHintLedgerEntry[];
+        try {
+          ledger = readVoiceHintLedger();
+        } catch (e) {
+          return preserveErr(e instanceof Error ? e.message : String(e));
+        }
+        const inspected = inspectVoiceHint(opts.target.path);
+        if (inspected.state === 'unreadable') {
+          return preserveErr(`${opts.target.path} could not be read (${inspected.error ?? 'unreadable'}); nothing was changed`, 'unreadable');
+        }
+        if (opts.remove) {
+          // OpenClaw workspaces are independent agents (matching brain-first.ts:533), so --remove targets only opts.target.path.
+          const secondary = opts.harness === 'openclaw' || opts.target.project
+            ? []
+            : ledger
+              .filter((e) => e.harness === opts.harness && !sameLedgerPath(e.path, opts.target.path) && !isProjectSurface(e.harness, e.path))
+              .map((e) => e.path);
+          const paths = [opts.target.path, ...secondary];
+          for (const p of paths) {
+            const st = inspectVoiceHint(p);
+            if (st.state === 'damaged' || st.state === 'unreadable') {
+              return preserveErr(
+                st.state === 'damaged'
+                  ? `the voice-hint markers in ${p} were hand-edited; remove the block by hand`
+                  : `${p} could not be read (${st.error ?? 'unreadable'}); nothing was changed`,
+                st.state,
+              );
+            }
+          }
+          let last: VoiceHintOutcome | null = null;
+          for (const p of paths) {
+            const prior = latestLedgerMatch(ledger, opts.harness, p);
+            const st = inspectVoiceHint(p).state;
+            if (!prior && (st === 'no_file' || st === 'absent')) continue;
+            const r = removeVoiceHintLocked({ harness: opts.harness, path: p, dryRun: opts.dryRun });
+            if (r.action === 'preserve') return r;
+            if (r.action === 'remove' || !last) last = r;
+          }
+          return last;
+        }
+        const prior = latestLedgerMatch(ledger, opts.harness, opts.target.path);
+        const hasOtherNonOpenclaw = opts.voiceHint === false && opts.harness !== 'openclaw' && !opts.target.project && ledger.some((e) =>
+          e.harness === opts.harness && e.status === 'installed' && !sameLedgerPath(e.path, opts.target.path) && !isProjectSurface(e.harness, e.path));
+        if (opts.voiceHint === false && !prior && !hasOtherNonOpenclaw && (inspected.state === 'no_file' || inspected.state === 'absent')) {
+          return {
+            harness: opts.harness, path: opts.target.path, role: opts.target.role,
+            decision: { value: 'declined', source: 'flag' }, action: 'skip', state_before: inspected.state,
+            detail: `no voice-hint block in ${opts.target.path}`,
+          };
+        }
+        const decision = resolveVoiceHintDecision(opts.voiceHint, prior);
+        if (decision.value === 'accepted' && !isVoiceHintCapableHarness(opts.harness)) {
+          return preserveErr(voiceHintUnsupportedRefusal(opts.harness).message, inspected.state);
+        }
+        return syncVoiceHintLocked({ target: opts.target, decision, writer: `gbrain setup ${opts.harness}`, dryRun: opts.dryRun });
+      },
+      (why) => preserveErr(`${why}; ${opts.target.path} was left as it was`),
+    );
+  }
+
+  // Plain install fast path: read-only check so untouched installs never touch any lockfile.
   let ledger: VoiceHintLedgerEntry[];
   try {
     ledger = readVoiceHintLedger();
   } catch (e) {
-    return {
-      harness: opts.harness, path: opts.target.path, role: opts.target.role,
-      decision: { value: opts.voiceHint === true ? 'accepted' : 'declined', source: 'flag' },
-      action: 'preserve', state_before: stateForRefusal(opts.target.path),
-      detail: e instanceof Error ? e.message : String(e),
-    };
-  }
-  if (opts.remove) {
-    const ledgerPaths = ledger
-      .filter((e) => e.harness === opts.harness && (!opts.workspace || sameLedgerPath(e.path, opts.target.path)))
-      .map((e) => e.path);
-    const paths = [opts.target.path, ...ledgerPaths.filter((p) => !sameLedgerPath(p, opts.target.path))];
-    let last: VoiceHintOutcome | null = null;
-    for (const p of paths) {
-      const prior = latestLedgerMatch(ledger, opts.harness, p);
-      const state = stateForRefusal(p);
-      if (!prior && (state === 'no_file' || state === 'absent')) continue;
-      const r = removeVoiceHint({ harness: opts.harness, path: p, dryRun: opts.dryRun });
-      if (r.action === 'preserve') return r;
-      if (r.action === 'remove' || !last) last = r;
-    }
-    return last;
+    return preserveErr(e instanceof Error ? e.message : String(e));
   }
   const prior = latestLedgerMatch(ledger, opts.harness, opts.target.path);
-  const state = stateForRefusal(opts.target.path);
-  const hasOtherInstalled = opts.voiceHint === false && ledger.some((e) =>
-    e.harness === opts.harness && e.status === 'installed' && (!opts.workspace || sameLedgerPath(e.path, opts.target.path)));
-  if (opts.voiceHint === undefined && prior?.status !== 'installed' && state !== 'current' && state !== 'stale' && state !== 'damaged') {
+  const inspected = inspectVoiceHint(opts.target.path);
+  if (inspected.state === 'unreadable') {
+    return preserveErr(`${opts.target.path} could not be read (${inspected.error ?? 'unreadable'}); nothing was changed`, 'unreadable');
+  }
+  if (prior?.status !== 'installed' && inspected.state !== 'current' && inspected.state !== 'stale' && inspected.state !== 'damaged') {
     return null;
   }
-  if (opts.voiceHint === false && !prior && !hasOtherInstalled && (state === 'no_file' || state === 'absent')) {
-    return {
-      harness: opts.harness, path: opts.target.path, role: opts.target.role,
-      decision: { value: 'declined', source: 'flag' }, action: 'skip', state_before: state,
-      detail: `no voice-hint block in ${opts.target.path}`,
-    };
-  }
-  const decision = resolveVoiceHintDecision(opts.voiceHint, prior);
-  return syncVoiceHint({
-    target: opts.target, decision, writer: `gbrain setup ${opts.harness}`,
-    dryRun: opts.dryRun, explicitWorkspace: Boolean(opts.workspace),
-  });
+  const decision = resolveVoiceHintDecision(undefined, prior);
+  return syncVoiceHint({ target: opts.target, decision, writer: `gbrain setup ${opts.harness}`, dryRun: opts.dryRun });
 }
 
 /**
@@ -363,45 +498,59 @@ export function voiceHintSetupStep(opts: {
  * byte-for-byte unchanged).
  */
 export function voiceHintViews(): VoiceHintView[] {
-  const views: VoiceHintView[] = [];
-  const seen = new Set<string>();
-  const add = (harness: string, path: string, state: VoiceHintViewState, refreshOverride?: string) => {
-    const key = `${harness}:${path}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    const flag = state === 'orphan_present' ? '--no-voice-hint' : '--voice-hint';
-    const refresh_argv = ['gbrain', 'setup', harness, '--instructions-only', flag, ...(harness === 'openclaw' ? ['--workspace', dirname(path)] : [])];
-    views.push({ harness, path, state, refresh: refreshOverride ?? refresh_argv.join(' '), refresh_argv });
-  };
-  let entries: VoiceHintLedgerEntry[] = [];
+  let entries: VoiceHintLedgerEntry[];
   try {
     entries = readVoiceHintLedger();
   } catch (e) {
-    add('voice-hint', voiceHintLedgerPath(), 'ledger_unreadable', e instanceof Error ? e.message : String(e));
+    // Early return matches skillsIndexViews: when ownership is unknown, never misclassify opted-in blocks as orphan_present.
+    return [{
+      harness: '*',
+      path: voiceHintLedgerPath(),
+      state: 'ledger_unreadable',
+      refresh: e instanceof Error ? e.message : String(e),
+      refresh_argv: [],
+    }];
   }
+  const views: VoiceHintView[] = [];
+  const seen = new Set<string>();
+  const add = (harness: string, path: string, state: VoiceHintViewState, forceOptOut = false, refreshOverride?: string) => {
+    const key = `${harness}:${canonicalizePath(path)}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (state === 'unreadable') {
+      views.push({ harness, path, state, refresh: refreshOverride ?? `${path} could not be read`, refresh_argv: [] });
+      return;
+    }
+    const flag = state === 'orphan_present' || forceOptOut || !isVoiceHintCapableHarness(harness) ? '--no-voice-hint' : '--voice-hint';
+    const refresh_argv = [
+      'gbrain', 'setup', harness, '--instructions-only', flag,
+      ...(harness === 'openclaw' ? ['--workspace', dirname(path)] : []),
+      ...(harness === 'claude-code' && basename(path) === 'CLAUDE.local.md' ? ['--scope', 'project'] : []),
+    ];
+    views.push({ harness, path, state, refresh: refreshOverride ?? refresh_argv.join(' '), refresh_argv });
+  };
   for (const e of entries) {
     const live = e.harness === 'codex' && isBrainFirstHarness(e.harness) ? brainFirstTarget('codex') : undefined;
     const path = live && !('error' in live) && dirname(live.path) === dirname(e.path) ? live.path : e.path;
     const inspected = inspectVoiceHint(path, renderVoiceHintBlock(e.harness));
-    if (e.status === 'installed') {
+    if (inspected.state === 'unreadable') {
+      add(e.harness, path, 'unreadable', false, inspected.error);
+    } else if (e.status === 'installed') {
       const s: VoiceHintViewState = inspected.state === 'current' ? 'current'
         : inspected.state === 'stale' ? 'stale'
           : inspected.state === 'damaged' ? 'damaged' : 'missing';
       add(e.harness, path, s);
     } else if (inspected.state === 'damaged') {
-      add(e.harness, path, 'damaged');
+      add(e.harness, path, 'damaged', true);
     } else if (inspected.state === 'current' || inspected.state === 'stale') {
-      add(e.harness, path, 'orphan_present');
+      add(e.harness, path, 'orphan_present', true);
     }
   }
   for (const bf of readBrainFirstLedger()) {
-    if (!existsSync(bf.path)) continue;
-    let text = '';
-    try { text = readFileSync(bf.path, 'utf8'); } catch { continue; }
-    if (!blockPresent(VOICE_HINT_MARKERS, text)) continue;
+    if (seen.has(`${bf.harness}:${canonicalizePath(bf.path)}`)) continue;
     const inspected = inspectVoiceHint(bf.path, renderVoiceHintBlock(bf.harness));
-    if (inspected.state === 'damaged') add(bf.harness, bf.path, 'damaged');
-    else if (inspected.state === 'current' || inspected.state === 'stale') add(bf.harness, bf.path, 'orphan_present');
+    if (inspected.state === 'damaged') add(bf.harness, bf.path, 'damaged', true);
+    else if (inspected.state === 'current' || inspected.state === 'stale') add(bf.harness, bf.path, 'orphan_present', true);
   }
   return views;
 }

@@ -329,7 +329,7 @@ describe('voice-hint dual activation gate & lifecycle', () => {
     expect(read(realFile).startsWith('\uFEFF# BOM + CRLF')).toBe(true);
     expect(read(realFile)).not.toContain(VOICE_HINT_BEGIN);
 
-    // Hermes empty-SOUL.md guard in syncVoiceHint refuses to shadow default identity
+    // Direct syncVoiceHint library call enforces Gate 1 fail-closed on unsupported harnesses (e.g. hermes empty SOUL.md)
     withEnv({ HOME: b.home, GBRAIN_HOME: b.home }, () => {
       const hermesSoul = join(b.home, '.hermes', 'SOUL.md');
       mkdirSync(join(b.home, '.hermes'), { recursive: true });
@@ -340,9 +340,204 @@ describe('voice-hint dual activation gate & lifecycle', () => {
         writer: 'test',
         dryRun: false,
       });
-      expect(res.action).toBe('skip');
+      expect(res.action).toBe('preserve');
+      expect(res.detail).toContain('not supported');
       expect(read(hermesSoul)).toBe('   \n');
     });
+  });
+
+  test('corrupt or invalid-schema voice-hint ledger fails closed in setup and warns in doctor without false orphans', async () => {
+    const b = box();
+    const ws = join(b.home, '.openclaw', 'workspace');
+    mkdirSync(ws, { recursive: true });
+    const agentsPath = join(ws, 'AGENTS.md');
+    writeFileSync(agentsPath, '# Custom\n');
+    // First opt in cleanly so both brain-first and voice-hint blocks exist
+    const init = await setup(b, ['openclaw', '--instructions-only', '--voice-hint']);
+    expect(init.exitCode).toBe(0);
+    const snapshot = read(agentsPath);
+    // Corrupt JSON ledger
+    writeFileSync(join(b.home, '.gbrain', 'voice-hint-instructions.json'), '{bad json');
+    const r1 = await setup(b, ['openclaw', '--instructions-only', '--voice-hint']);
+    expect(r1.exitCode).not.toBe(0);
+    expect(read(agentsPath)).toBe(snapshot);
+    withEnv({ HOME: b.home, GBRAIN_HOME: b.home }, () => {
+      const views = voiceHintViews();
+      expect(views).toHaveLength(1);
+      expect(views[0]?.state).toBe('ledger_unreadable');
+      expect(views[0]?.refresh_argv).toEqual([]);
+      const warned = withVoiceHintBlocks({ name: 'harness_wiring', status: 'ok', message: 'ok' }, views);
+      expect(warned.status).toBe('warn');
+      expect(warned.fix?.actor).toBe('user');
+      expect(warned.message).not.toContain('fix with');
+    });
+    // Invalid schema ledger (wrong version / malformed entry)
+    writeFileSync(join(b.home, '.gbrain', 'voice-hint-instructions.json'), JSON.stringify({ version: 2, entries: [] }));
+    const r2 = await setup(b, ['openclaw', '--instructions-only', '--no-voice-hint']);
+    expect(r2.exitCode).not.toBe(0);
+    expect(read(agentsPath)).toBe(snapshot);
+    writeFileSync(join(b.home, '.gbrain', 'voice-hint-instructions.json'), JSON.stringify({ version: 1, entries: [{ harness: 'openclaw', path: agentsPath, status: 'bogus' }] }));
+    withEnv({ HOME: b.home, GBRAIN_HOME: b.home }, () => {
+      expect(voiceHintViews()[0]?.state).toBe('ledger_unreadable');
+    });
+  });
+
+  test('doctor reports stale, orphan_present, symlinked dedupe, declined/unsupported damaged, project scope, and preserves non-ok check', async () => {
+    const b = box();
+    const realWs = join(b.home, 'real-oc-ws');
+    const linkWs = join(b.home, '.openclaw', 'workspace');
+    mkdirSync(realWs, { recursive: true });
+    mkdirSync(join(b.home, '.openclaw'), { recursive: true });
+    symlinkSync(realWs, linkWs);
+    const linkAgents = join(linkWs, 'AGENTS.md');
+    writeFileSync(linkAgents, '# Symlinked OpenClaw\n');
+
+    // Opt in via symlinked workspace; canonicalizePath dedupe prevents false orphan_present
+    const on = await setup(b, ['openclaw', '--instructions-only', '--voice-hint', '--workspace', linkWs]);
+    expect(on.exitCode).toBe(0);
+    withEnv({ HOME: b.home, GBRAIN_HOME: b.home }, () => {
+      const views = voiceHintViews();
+      expect(views).toHaveLength(1);
+      expect(views[0]?.state).toBe('current');
+    });
+
+    // Stale block (v0) -> state === 'stale' and refresh_argv with --voice-hint
+    const staleContent = read(linkAgents).replace(/<!-- gbrain voice-hint v\d+/, '<!-- gbrain voice-hint v0');
+    writeFileSync(linkAgents, staleContent);
+    withEnv({ HOME: b.home, GBRAIN_HOME: b.home }, () => {
+      const views = voiceHintViews();
+      expect(views[0]?.state).toBe('stale');
+      expect(views[0]?.refresh_argv).toContain('--voice-hint');
+      const existingFix = { consent: [], actor: 'user' as const, requires_exclusive: false, why: 'existing', user_message: 'keep me' };
+      const base: Check = { name: 'harness_wiring', status: 'fail', message: 'broken', fix: existingFix };
+      const merged = withVoiceHintBlocks(base, views);
+      expect(merged.status).toBe('fail');
+      expect(merged.fix).toBe(existingFix);
+      expect(merged.details?.voice_hint).toEqual(views);
+    });
+
+    // Declined ledger + present block -> orphan_present with --no-voice-hint
+    const ledgerPath = join(b.home, '.gbrain', 'voice-hint-instructions.json');
+    const ledger = JSON.parse(read(ledgerPath)) as { version: number; entries: Array<{ status: string }> };
+    ledger.entries[0]!.status = 'declined';
+    writeFileSync(ledgerPath, JSON.stringify(ledger, null, 2));
+    withEnv({ HOME: b.home, GBRAIN_HOME: b.home }, () => {
+      const views = voiceHintViews();
+      expect(views[0]?.state).toBe('orphan_present');
+      expect(views[0]?.refresh_argv).toContain('--no-voice-hint');
+      // Damaged block on declined entry recommends --no-voice-hint (never re-opting in)
+      writeFileSync(linkAgents, `# Hand-edited\n${VOICE_HINT_BEGIN}\norphan\n`);
+      const damaged = voiceHintViews();
+      expect(damaged[0]?.state).toBe('damaged');
+      expect(damaged[0]?.refresh_argv).toContain('--no-voice-hint');
+    });
+
+    // Project-scoped CLAUDE.local.md orphan includes --scope project and actor: 'user'
+    const projFile = join(b.project, 'CLAUDE.local.md');
+    writeFileSync(projFile, `# Project\n${VOICE_HINT_BEGIN}\n${renderVoiceHintBlock('claude-code')}\n${VOICE_HINT_END}\n`);
+    writeFileSync(ledgerPath, JSON.stringify({ version: 1, entries: [] }));
+    withEnv({ HOME: b.home, GBRAIN_HOME: b.home }, () => {
+      const bfPath = brainFirstLedgerPath();
+      writeFileSync(bfPath, JSON.stringify({ version: 1, entries: [{ harness: 'claude-code', path: projFile, status: 'installed', block_version: 1, access: { kind: 'mcp', server: 'gbrain' }, writer: 'test', created_file: false, updated_at: new Date().toISOString() }] }));
+      const views = voiceHintViews();
+      expect(views).toHaveLength(1);
+      expect(views[0]?.state).toBe('orphan_present');
+      expect(views[0]?.refresh_argv).toContain('--scope');
+      expect(views[0]?.refresh_argv).toContain('project');
+      expect(views[0]?.refresh_argv).toContain('--no-voice-hint');
+      const warned = withVoiceHintBlocks({ name: 'harness_wiring', status: 'ok', message: 'ok' }, views);
+      expect(warned.status).toBe('warn');
+      expect(warned.fix?.actor).toBe('user');
+      expect(warned.fix?.user_message).toContain(b.project);
+    });
+  });
+
+  test('unreadable directory (EISDIR) target fails closed in setup and warns in doctor without throwing', async () => {
+    const b = box();
+    const ws = join(b.home, '.openclaw', 'workspace');
+    const dirAsFile = join(ws, 'AGENTS.md');
+    mkdirSync(dirAsFile, { recursive: true });
+    const r = await setup(b, ['openclaw', '--instructions-only', '--voice-hint']);
+    expect(r.exitCode).not.toBe(0);
+    expect(r.doc?.reason).toBe('voice_hint_unreadable');
+    // Even if recorded in the ledger, voiceHintViews() never throws EISDIR
+    mkdirSync(join(b.home, '.gbrain'), { recursive: true });
+    writeFileSync(join(b.home, '.gbrain', 'voice-hint-instructions.json'), JSON.stringify({
+      version: 1,
+      entries: [{ harness: 'openclaw', path: dirAsFile, status: 'installed', block_version: 1, writer: 'test', created_file: false, updated_at: new Date().toISOString() }],
+    }));
+    withEnv({ HOME: b.home, GBRAIN_HOME: b.home }, () => {
+      const views = voiceHintViews();
+      expect(views[0]?.state).toBe('unreadable');
+      expect(views[0]?.refresh_argv).toEqual([]);
+      const warned = withVoiceHintBlocks({ name: 'harness_wiring', status: 'ok', message: 'ok' }, views);
+      expect(warned.status).toBe('warn');
+      expect(warned.fix?.actor).toBe('user');
+    });
+  });
+
+  test('multi-workspace OpenClaw isolation: opt-out or --remove on default workspace never mutates another opted-in workspace', async () => {
+    const b = box();
+    const defaultWs = join(b.home, '.openclaw', 'workspace');
+    const otherWs = join(b.home, 'agent-beta-ws');
+    mkdirSync(defaultWs, { recursive: true });
+    mkdirSync(otherWs, { recursive: true });
+    writeFileSync(join(defaultWs, 'AGENTS.md'), '# Default agent\n');
+    writeFileSync(join(otherWs, 'AGENTS.md'), '# Beta agent\n');
+
+    const optInOther = await setup(b, ['openclaw', '--instructions-only', '--voice-hint', '--workspace', otherWs]);
+    expect(optInOther.exitCode).toBe(0);
+    expect(read(join(otherWs, 'AGENTS.md'))).toContain(VOICE_HINT_BEGIN);
+
+    // Opting out on default workspace (no --workspace) must NOT touch otherWs
+    const optOutDefault = await setup(b, ['openclaw', '--instructions-only', '--no-voice-hint']);
+    expect(optOutDefault.exitCode).toBe(0);
+    expect(read(join(otherWs, 'AGENTS.md'))).toContain(VOICE_HINT_BEGIN);
+
+    // --remove on default workspace must NOT touch otherWs
+    const rmDefault = await setup(b, ['openclaw', '--instructions-only', '--remove']);
+    expect(rmDefault.exitCode).toBe(0);
+    expect(read(join(otherWs, 'AGENTS.md'))).toContain(VOICE_HINT_BEGIN);
+  });
+
+  test('--remove on a fresh gbrain-created AGENTS.md cleanly unlinks it with zero stray 0-byte file', async () => {
+    const b = box();
+    const ws = join(b.home, '.openclaw', 'workspace');
+    mkdirSync(ws, { recursive: true });
+    const agentsPath = join(ws, 'AGENTS.md');
+    expect(existsSync(agentsPath)).toBe(false);
+
+    const on = await setup(b, ['openclaw', '--instructions-only', '--voice-hint']);
+    expect(on.exitCode).toBe(0);
+    expect(existsSync(agentsPath)).toBe(true);
+    expect(read(agentsPath)).toContain(BRAIN_FIRST_BEGIN);
+    expect(read(agentsPath)).toContain(VOICE_HINT_BEGIN);
+
+    const rm = await setup(b, ['openclaw', '--instructions-only', '--remove']);
+    expect(rm.exitCode).toBe(0);
+    expect(existsSync(agentsPath)).toBe(false);
+  });
+
+  test('incompatible --voice-hint / --no-voice-hint flag combinations exit 2 with zero writes', async () => {
+    const b = box();
+    const ws = join(b.home, '.openclaw', 'workspace');
+    mkdirSync(ws, { recursive: true });
+    const agentsPath = join(ws, 'AGENTS.md');
+    writeFileSync(agentsPath, '# Untouched\n');
+    for (const badArgs of [
+      ['openclaw', '--instructions-only', '--voice-hint', '--remove'],
+      ['openclaw', '--status', '--voice-hint'],
+      ['openclaw', '--skills-index-only', '--no-voice-hint'],
+      ['openclaw', '--wakeshift', '--voice-hint'],
+      ['claude-code', '--no-voice-hint'],
+      ['codex', '--no-voice-hint'],
+      ['pi', '--no-voice-hint'],
+    ]) {
+      const r = await setup(b, badArgs);
+      expect(r.exitCode).toBe(2);
+      expect(r.stderr).toContain('nothing was written');
+    }
+    expect(read(agentsPath)).toBe('# Untouched\n');
   });
 });
 

@@ -644,6 +644,7 @@ const VOICE_HINT_PROBLEM: Record<Exclude<VoiceHintView['state'], 'current'>, str
   damaged: 'has hand-edited markers',
   orphan_present: 'is still present in the instruction file while opted out',
   ledger_unreadable: 'has an unreadable ledger',
+  unreadable: 'could not be read',
 };
 
 /**
@@ -656,18 +657,34 @@ export function withVoiceHintBlocks(check: Check, views: VoiceHintView[]): Check
   const details = { ...(check.details ?? {}), voice_hint: views };
   const bad = views.filter((v) => v.state !== 'current');
   if (bad.length === 0) return { ...check, details };
-  const notes = bad.map((v) => `the ${v.harness} voice-hint block in ${v.path} ${VOICE_HINT_PROBLEM[v.state as Exclude<VoiceHintView['state'], 'current'>]}; fix with \`${v.refresh}\``);
+  const notes = bad.map((v) =>
+    v.state === 'ledger_unreadable'
+      ? `the voice-hint ledger at ${v.path} is unreadable (${v.refresh})`
+      : v.state === 'unreadable'
+        ? `the ${v.harness} voice-hint target ${v.path} could not be read (${v.refresh})`
+        : `the ${v.harness} voice-hint block in ${v.path} ${VOICE_HINT_PROBLEM[v.state as Exclude<VoiceHintView['state'], 'current'>]}; fix with \`${v.refresh}\``,
+  );
   const message = `${check.message} Voice hints: ${notes.join('; ')}.`;
   const first = bad[0];
   if (check.status !== 'ok') return { ...check, message, details };
+  const project = first.harness === 'cursor' || basename(first.path) === 'CLAUDE.local.md';
+  const projectDir = first.harness === 'cursor' ? dirname(dirname(dirname(first.path))) : dirname(first.path);
   const fix: Action = first.state === 'ledger_unreadable'
     ? { consent: [], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME),
       why: `The voice-hint ledger at ${first.path} cannot be read; gbrain will not guess which voice-hint blocks it owns.`,
       user_message: `Fix or restore the unreadable voice-hint ledger: ${first.refresh}` }
+    : first.state === 'unreadable'
+      ? { consent: [], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME),
+        why: `The voice-hint target ${first.path} could not be read (${first.refresh}); gbrain will not guess its state.`,
+        user_message: `Check permissions or path for ${first.path} (${first.refresh}), then re-run gbrain doctor.` }
     : first.state === 'damaged'
       ? { consent: [], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME),
         why: `The voice-hint markers in ${first.path} were hand-edited; gbrain will not guess which lines are its own.`,
         user_message: `Fix or delete the damaged <!-- gbrain:voice-hint:* --> markers in ${first.path}, then run: ${first.refresh}` }
+    : project
+      ? { consent: [], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME),
+        why: `Updates or removes only the marked voice-hint block in ${first.path}; surrounding text stays unchanged.`,
+        user_message: `The voice-hint block in ${first.path} needs attention. From ${projectDir}, run: ${first.refresh}` }
     : { argv: first.refresh_argv, consent: ['persistent_install'], actor: 'agent', requires_exclusive: false, verify: doctorVerify(NAME),
       why: `Updates or removes only the marked voice-hint block in ${first.path}; surrounding text stays unchanged.` };
   return { name: NAME, status: 'warn', message, details, fix };

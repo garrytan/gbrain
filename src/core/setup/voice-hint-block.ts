@@ -76,7 +76,7 @@ export function resolveVoiceHintDecision(flag: boolean | undefined, prior: Pick<
   return { value: 'declined', source: 'default' };
 }
 
-export type VoiceHintState = 'no_file' | 'absent' | 'current' | 'stale' | 'damaged';
+export type VoiceHintState = 'no_file' | 'absent' | 'current' | 'stale' | 'damaged' | 'unreadable';
 
 export interface VoiceHintOutcome {
   harness: string;
@@ -88,7 +88,7 @@ export interface VoiceHintOutcome {
   detail: string;
 }
 
-export type VoiceHintViewState = 'current' | 'stale' | 'missing' | 'damaged' | 'orphan_present' | 'ledger_unreadable';
+export type VoiceHintViewState = 'current' | 'stale' | 'missing' | 'damaged' | 'orphan_present' | 'ledger_unreadable' | 'unreadable';
 
 export interface VoiceHintView {
   harness: string;
@@ -141,6 +141,28 @@ export function voiceHintDamagedRefusal(o: VoiceHintOutcome): OperationError {
         requires_exclusive: false,
         why: `gbrain will not guess which lines inside ${o.path} belong to the damaged voice-hint block.`,
         user_message: `Fix or delete the damaged voice-hint markers in ${o.path}, then run: ${cmd}`,
+        docs: 'docs/guides/voice-hint.md',
+      },
+    },
+  );
+}
+
+/** Agent-ready refusal when the target instruction file or voice-hint ledger cannot be read. */
+export function voiceHintUnreadableRefusal(path: string, why: string): OperationError {
+  return opError(
+    'invalid_params',
+    `${path} could not be read (${why}); nothing was written.`,
+    `Fix or restore ${path}, then re-run.`,
+    {
+      reason: 'voice_hint_unreadable',
+      detail: 'side_effects: none',
+      docs: 'docs/guides/voice-hint.md',
+      fix: {
+        consent: [],
+        actor: 'user',
+        requires_exclusive: false,
+        why: `gbrain could not read ${path} (${why}), so no voice-hint block or ledger entry was changed.`,
+        user_message: `Fix or restore ${path} (${why}), then re-run setup.`,
         docs: 'docs/guides/voice-hint.md',
       },
     },

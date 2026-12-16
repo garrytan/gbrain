@@ -138,7 +138,7 @@ import {
   type BrainFirstOutcome,
 } from '../core/setup/brain-first.ts';
 import { ownerCardLine, ownerCardStep, removeOwnerCard } from './setup-owner-card.ts';
-import { describeVoiceHintOutcome, inspectVoiceHint, isVoiceHintCapableHarness, voiceHintDamagedRefusal, voiceHintSetupStep, voiceHintUnsupportedRefusal } from './setup-voice-hint.ts';
+import { describeVoiceHintOutcome, isVoiceHintCapableHarness, validateVoiceHintFlags, voiceHintPrecheck, voiceHintSetupStep, voiceHintUnsupportedRefusal } from './setup-voice-hint.ts';
 import { HARNESS_ADAPTERS } from '../core/harness/registry.ts';
 import { HISTORY_VALUE_FLAGS, historyFor, parseHistoryFlags, recordHistoryReceipt, withHistoryDecision, type HistoryFlags, type HistoryOutcome } from './setup-history.ts';
 import { parseSuggestionFlag, suggestionFor, type SuggestionMarker } from './setup-suggestion.ts';
@@ -247,7 +247,7 @@ function parseFlags(args: string[]): SetupFlags | string {
   if (args.includes('--providers') && args.includes('--no-providers')) return 'pass --providers or --no-providers, not both';
   if (args.includes('--instructions') && args.includes('--no-instructions')) return 'pass --instructions or --no-instructions, not both';
   if (args.includes('--owner-card') && args.includes('--no-owner-card')) return 'pass --owner-card or --no-owner-card, not both';
-  if (args.includes('--voice-hint') && args.includes('--no-voice-hint')) return 'pass --voice-hint or --no-voice-hint, not both';
+  const vhErr = validateVoiceHintFlags(args, positionals[0]); if (vhErr) return vhErr;
   const template = value('--template');
   if (template !== undefined && template !== 'team') return `unknown --template '${template}'; pass team (a brand-new brain for a team)`;
   const team = template === 'team';
@@ -1285,19 +1285,20 @@ async function runInstructionsOnly(flags: SetupFlags, out: Out): Promise<number>
   if ('error' in target) {
     return refuse(opError('invalid_params', target.error, 'Pass --workspace <absolute dir> for the agent whose AGENTS.md should carry the block.'), out);
   }
-  if ((flags.voiceHint !== undefined || flags.remove) && inspectVoiceHint(target.path).state === 'damaged') return refuse(voiceHintDamagedRefusal({ harness, path: target.path, role: target.role, decision: { value: flags.voiceHint === true ? 'accepted' : 'declined', source: 'flag' }, action: 'preserve', state_before: 'damaged', detail: `the voice-hint markers in ${target.path} were hand-edited (duplicate, orphan or out of order)` }), out);
+  const vhPre = voiceHintPrecheck({ harness, target, voiceHint: flags.voiceHint, remove: flags.remove }); if (vhPre) return refuse(vhPre, out);
   const earlyOff = harness === 'openclaw' && !flags.remove && flags.skillResolver === 'off' ? await openclawSkillFor(flags) : null; if (earlyOff?.error) return refuse(openclawSkillRefusal(earlyOff), out);
-  let instructions: BrainFirstOutcome | null, skills: SkillsBlockOutcome | null;
+  let instructions: BrainFirstOutcome | null, skills: SkillsBlockOutcome | null, voiceHint: ReturnType<typeof voiceHintSetupStep>;
   if (flags.remove) {
-    instructions = removeBrainFirstFor(harness, where, flags);
+    voiceHint = voiceHintSetupStep({ harness, target, voiceHint: flags.voiceHint, remove: true, dryRun: flags.dryRun, workspace: flags.workspace });
     skills = removeSkillsFor(harness, where, flags);
+    instructions = removeBrainFirstFor(harness, where, flags);
   } else {
     say(out, `Target (${adapter.label}): ${target.path} (${target.role})`);
     const decision = resolveBrainFirstDecision(flags.instructions, priorBrainFirst(harness, target.path));
     instructions = ownerCardStep(syncBrainFirst({ target, access, decision, writer: `gbrain setup ${harness}`, dryRun: flags.dryRun }), target, access, flags);
     skills = skillsFor(harness, flags, flags.gbrainBin ?? indexLauncher() ?? 'gbrain', where, instructions);
+    voiceHint = voiceHintSetupStep({ harness, target, voiceHint: flags.voiceHint, remove: false, dryRun: flags.dryRun, workspace: flags.workspace });
   }
-  const voiceHint = voiceHintSetupStep({ harness, target, voiceHint: flags.voiceHint, remove: flags.remove, dryRun: flags.dryRun, workspace: flags.workspace });
   const off = flags.remove || instructions?.decision.value === 'declined';
   const rerun = ['gbrain', 'setup', harness, '--instructions-only', ...(flags.name !== 'gbrain' ? ['--name', flags.name] : []), ...(flags.workspace ? ['--workspace', flags.workspace] : []), ...(projectDir && harness === 'claude-code' ? ['--scope', 'project'] : [])];
   // The hook carries the block's rule, so it follows the block: none while no block could be placed (Hermes without a SOUL.md).
