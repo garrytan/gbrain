@@ -77,7 +77,8 @@ export function makeIndexedLinkResolver(pages: readonly LinkPageMetadata[], sour
     emails: page.emails,
   }));
   const attendanceIndex = buildPersonAttendanceIndex(people);
-  return {
+  const inSourceSlugs = slugsBySource.get(sourceId) ?? new Set<string>();
+  const resolver: SlugResolver = {
     async resolveAttendance(name, dirHint) {
       if (!name) return null;
       const res = attendanceIndex.resolve(name, dirHint, sourceId);
@@ -111,6 +112,25 @@ export function makeIndexedLinkResolver(pages: readonly LinkPageMetadata[], sour
     },
     async resolveBasenameMatches(name) { return index.basenameMatches(name); },
   };
+  Object.defineProperty(resolver, Symbol.for('gbrain.resolverExactSupersedes'), {
+    value: async (name: string): Promise<string | null> => {
+      if (!name || typeof name !== 'string') return null;
+      const trimmed = name.trim();
+      if (!trimmed || /[:\\\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(trimmed)) return null;
+      const stripped = trimmed.replace(/\.md$/i, '');
+      const candidates = trimmed.includes('/')
+        ? [trimmed, normalizeSlug(stripped), slugifyPath(trimmed)]
+        : /\s/.test(trimmed) || stripped === '.' || stripped === '..'
+          ? []
+          : [trimmed, normalizeSlug(stripped), slugifyPath(stripped)];
+      for (const candidate of candidates) {
+        if (candidate && inSourceSlugs.has(candidate)) return candidate;
+      }
+      return null;
+    },
+    configurable: true,
+  });
+  return resolver;
 }
 
 export interface SourceLinkReconciliationResult {

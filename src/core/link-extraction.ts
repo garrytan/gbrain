@@ -1643,10 +1643,11 @@ export interface ResolveOptions {
   selfSlug?: string;
 }
 
+const RESOLVER_EXACT_SUPERSEDES = Symbol.for('gbrain.resolverExactSupersedes');
+type ExactSupersedesFn = (name: string) => Promise<string | null>;
+
 export interface SlugResolver {
   resolveAttendance?(name: string, dirHint?: string | string[]): Promise<string | null>;
-  /** Exact slug or same-source rename alias lookup without retirement-following, fuzzy title, or keyword fallbacks. */
-  resolveExact?(name: string): Promise<string | null>;
   /**
    * Resolve a display name to a canonical slug.
    * Returns null when no match meets confidence threshold — callers should
@@ -1864,31 +1865,6 @@ export function makeResolver(
     resolveQualified(targetSourceId: string, targetSlug: string): Promise<string | null> {
       return resolveQualifiedSlug(engine, cache, exactSlugCandidates, targetSourceId, targetSlug, loader.get);
     },
-    async resolveExact(name: string): Promise<string | null> {
-      if (!name || typeof name !== 'string') return null;
-      const trimmed = name.trim();
-      if (!trimmed) return null;
-      const exactKey = `\u0000exact:\u0000${trimmed}`;
-      if (cache.has(exactKey)) return cache.get(exactKey)!;
-      const candidates = trimmed.includes('/')
-        ? exactSlugCandidates(trimmed)
-        : /[:\\\s\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(trimmed) || trimmed === '.' || trimmed === '..'
-          ? []
-          : [...new Set([normalizeSlug(trimmed.replace(/\.md$/i, '')), slugifySegment(trimmed.replace(/\.md$/i, ''))].filter(s => Boolean(s) && s !== '.' && s !== '..'))];
-      for (const candidate of candidates) {
-        const page = await loader.get(candidate, opts.sourceId);
-        if (page) { cache.set(exactKey, candidate); return candidate; }
-        if (typeof engine.resolveSlugWithAlias === 'function') {
-          const canonical = await engine.resolveSlugWithAlias(candidate, opts.sourceId ?? 'default');
-          if (canonical !== candidate && await loader.get(canonical, opts.sourceId ?? 'default')) {
-            cache.set(exactKey, canonical);
-            return canonical;
-          }
-        }
-      }
-      cache.set(exactKey, null);
-      return null;
-    },
 
     async resolve(name: string, dirHint?: string | string[], resolveOpts?: ResolveOptions): Promise<string | null> {
       if (!name || typeof name !== 'string') return null;
@@ -1992,6 +1968,32 @@ export function makeResolver(
       return null;
     },
   };
+  const resolveExactSupersedes: ExactSupersedesFn = async (name: string): Promise<string | null> => {
+    if (!name || typeof name !== 'string') return null;
+    const trimmed = name.trim();
+    if (!trimmed) return null;
+    const exactKey = `\u0000exact:\u0000${trimmed}`;
+    if (cache.has(exactKey)) return cache.get(exactKey)!;
+    const candidates = trimmed.includes('/')
+      ? exactSlugCandidates(trimmed)
+      : /[:\\\s\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(trimmed) || trimmed === '.' || trimmed === '..'
+        ? []
+        : [...new Set([normalizeSlug(trimmed.replace(/\.md$/i, '')), slugifySegment(trimmed.replace(/\.md$/i, ''))].filter(s => Boolean(s) && s !== '.' && s !== '..'))];
+    for (const candidate of candidates) {
+      const page = await loader.get(candidate, opts.sourceId);
+      if (page) { cache.set(exactKey, candidate); return candidate; }
+      if (typeof engine.resolveSlugWithAlias === 'function') {
+        const canonical = await engine.resolveSlugWithAlias(candidate, opts.sourceId ?? 'default');
+        if (canonical !== candidate && await loader.get(canonical, opts.sourceId ?? 'default')) {
+          cache.set(exactKey, canonical);
+          return canonical;
+        }
+      }
+    }
+    cache.set(exactKey, null);
+    return null;
+  };
+  Object.defineProperty(resolver, RESOLVER_EXACT_SUPERSEDES, { value: resolveExactSupersedes, configurable: true });
   const sourceId = opts.sourceId;
   if (sourceId) attachResolverBatch(resolver, { sourceId, basenameCandidates,
     preloadSlugs: (slugs, targetSourceId = sourceId) => loader.preload(targetSourceId, slugs),
@@ -2098,8 +2100,11 @@ export async function extractFrontmatterLinks(
         ? await resolver.resolveQualified(qualified.sourceId, qualified.slug)
         : await resolver.resolve(linkTarget, mapping.dirHint);
     } else {
-      resolved = await (mapping.type === 'supersedes' && resolver.resolveExact
-        ? resolver.resolveExact(linkTarget)
+      const resolveExact = mapping.type === 'supersedes'
+        ? (Object.getOwnPropertyDescriptor(resolver, RESOLVER_EXACT_SUPERSEDES)?.value as ExactSupersedesFn | undefined)
+        : undefined;
+      resolved = await (resolveExact
+        ? resolveExact(linkTarget)
         : canonicalAttendance && resolver.resolveAttendance
           ? resolver.resolveAttendance(linkTarget, mapping.dirHint)
           : parsedAttendance?.sourcePrefix
