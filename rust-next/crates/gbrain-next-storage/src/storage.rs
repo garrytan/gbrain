@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuar
 
 use gbrain_next_domain::{
     AccessScope, AclRef, CallerAccess, ChunkId, ChunkPolicyMeta, CompletenessAxes,
-    IncompleteReason, PageId, PageSlug, Principal, SafeText, SourceNamespace, TrustCaller,
-    WireCallerAccess, is_valid_folder_prefix, normalize_alias,
+    IncompleteReason, PageId, PageSlug, Principal, SafeText, SourceNamespace, TimestampUs,
+    TrustCaller, WireCallerAccess, is_valid_folder_prefix, normalize_alias,
 };
 use redb::{
     BackendError, Builder, CompactionError, CompactionMode, ConcurrencyMode, Database,
@@ -28,7 +28,7 @@ use crate::codec::{
 use crate::durability::{
     DurabilityMode, OpenMode, OsStorageHooks, OwnerLock, STORE_FILE_NAME, StorageHooks,
     create_store_dir_0700, is_durability_unsupported, next_correlation_id, now_utc_us,
-    run_open_durability_probe, sync_created_dir_hierarchy, sync_dir,
+    path_entry_exists, run_open_durability_probe, sync_created_dir_hierarchy, sync_dir,
 };
 use crate::error::{PoisonRecord, StorageError, StoreUnreadableReason, sanitize};
 use crate::overlay::{
@@ -262,9 +262,7 @@ impl Storage {
         let (dir, store_path) = (dir.as_ref(), dir.as_ref().join(STORE_FILE_NAME));
         let owner_lock = if options.mode == OpenMode::ReadWrite {
             if !options.create_if_missing
-                && !store_path
-                    .try_exists()
-                    .map_err(|e| io_e("exists store", e))?
+                && !path_entry_exists(&store_path).map_err(|e| io_e("exists store", e))?
             {
                 let has_markers = hooks
                     .has_poison_marker()
@@ -297,7 +295,7 @@ impl Storage {
             None
         };
         let (probe_ok, had_poison, _, must_verify) = prepare_open(&*hooks, options, || {
-            store_path.try_exists().map_err(|e| io_e("exists store", e))
+            path_entry_exists(&store_path).map_err(|e| io_e("exists store", e))
         })?;
         let staging = dir.join(".store.redb.init");
         if options.mode == OpenMode::ReadWrite
@@ -306,7 +304,9 @@ impl Storage {
         {
             return Err(io_e("remove stale init", e));
         }
-        if options.mode == OpenMode::ReadWrite && !store_path.exists() {
+        if options.mode == OpenMode::ReadWrite
+            && !path_entry_exists(&store_path).map_err(|e| io_e("exists store", e))?
+        {
             let init_db = open_fs_rw_db(&staging, true, options, false)?;
             init_empty_store(&init_db, Durability::Immediate)?;
             init_db.close().map_err(|e| io_e("init close", e))?;
@@ -319,11 +319,9 @@ impl Storage {
             OpenMode::ReadWrite => {
                 DbHandle::ReadWrite(open_fs_rw_db(&store_path, false, options, must_verify)?)
             }
-            OpenMode::ReadOnly => DbHandle::ReadOnly(
-                make_builder(options, ConcurrencyMode::SingleWriter, must_verify)
-                    .open_read_only(&store_path)
-                    .map_err(map_db_err)?,
-            ),
+            OpenMode::ReadOnly => {
+                DbHandle::ReadOnly(open_fs_ro_db(&store_path, options, must_verify)?)
+            }
         };
         Self::finish_open(
             handle,
@@ -1018,39 +1016,36 @@ impl Storage {
     }
 
     fn poison_handle(&self, reason: &str, raw_detail: &str) -> StorageError {
+        let mut slot = lock_m(&self.poison_detail);
         let mut persist_failed = false;
-        let err = {
-            let mut slot = lock_m(&self.poison_detail);
-            if slot.is_none() {
-                let record = PoisonRecord {
-                    correlation_id: next_correlation_id(),
-                    timestamp_us: now_utc_us(),
-                    reason: reason.into(),
-                    detail: sanitize(raw_detail),
-                };
-                self.poisoned.store(true, Ordering::Release);
-                let (trace_path, persist_err) = match self.hooks.write_poison_artifacts(&record) {
-                    Ok(tp) => (tp, None),
-                    Err(e) => {
-                        persist_failed = true;
-                        (None, Some(sanitize(&e.to_string())))
-                    }
-                };
-                *slot = Some(PoisonState {
-                    record,
-                    trace_path,
-                    persist_err,
-                });
-            } else {
-                self.poisoned.store(true, Ordering::Release);
-            }
-            slot.as_ref().expect("set above").to_err()
-        };
-        if persist_failed {
-            let _ = lock_w(&self.db).take();
-            let _ = lock_m(&self.owner_lock).take();
+        if slot.is_none() {
+            let record = PoisonRecord {
+                correlation_id: next_correlation_id(),
+                timestamp_us: now_utc_us(),
+                reason: reason.into(),
+                detail: sanitize(raw_detail),
+            };
+            self.poisoned.store(true, Ordering::Release);
+            let (trace_path, persist_err) = match self.hooks.write_poison_artifacts(&record) {
+                Ok(tp) => (tp, None),
+                Err(e) => {
+                    persist_failed = true;
+                    (None, Some(sanitize(&e.to_string())))
+                }
+            };
+            *slot = Some(PoisonState {
+                record,
+                trace_path,
+                persist_err,
+            });
+        } else {
+            self.poisoned.store(true, Ordering::Release);
         }
-        err
+        if persist_failed {
+            let _ = lock_m(&self.owner_lock).take();
+            let _ = lock_w(&self.db).take();
+        }
+        slot.as_ref().expect("set above").to_err()
     }
 }
 
@@ -1187,7 +1182,7 @@ fn read_counters<T: ReadableTable<&'static str, &'static [u8]>>(tbl: &T) -> Res<
     let g = tbl
         .get(META_KEY_COUNTERS)?
         .ok_or_else(|| StorageError::corrupt("missing META_SCHEMA counters"))?;
-    decode_json_row(g.value(), 256)
+    decode_json_row(g.value(), 512)
 }
 
 fn verify_format_fence(rx: &ReadTransaction) -> Res<StoreFormatMeta> {
@@ -1567,7 +1562,7 @@ fn apply_validated_batch(
                 });
             }
             StagedOp::RecordBatchReceipt(r) => {
-                apply_batch_receipt(r, &mut receipts, &mut coverage)?;
+                apply_batch_receipt(r, &mut c, &mut meta_tbl, &mut receipts, &mut coverage)?;
             }
             StagedOp::UpdateSourceManifest(m) => {
                 manifest.insert(m.source_id.as_str(), m.encode().as_slice())?;
@@ -1615,37 +1610,83 @@ fn apply_validated_batch(
     })
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct W34RunMeta {
+    run_seq: u64,
+    first_recorded_at_us: TimestampUs,
+    expected_batches: u32,
+    committed_batches: u32,
+    failed_batches: u32,
+}
+
+fn w34_run_meta_key(source_id: &str, run_id: &str) -> String {
+    format!("w34_run:{}:{source_id}:{run_id}", source_id.len())
+}
+
 fn apply_batch_receipt(
     receipt: &BatchReceipt,
+    counters: &mut StoreCounters,
+    meta_tbl: &mut Table<'_, &str, &[u8]>,
     receipts: &mut Table<'_, &[u8], &[u8]>,
     coverage: &mut Table<'_, &str, &[u8]>,
 ) -> Res<()> {
-    let mut run_pfx = make_scoped_key(receipt.source_id.as_str(), receipt.run_id.as_str());
-    run_pfx.push(0);
-    let run_already_existed = !scan_kv_prefix(receipts, &run_pfx)?.is_empty();
-    let mut full_key = run_pfx.clone();
+    let mut full_key = make_scoped_key(receipt.source_id.as_str(), receipt.run_id.as_str());
+    full_key.push(0);
     full_key.extend_from_slice(&receipt.batch_index.to_be_bytes());
-    if let Some(prev) = receipts.get(full_key.as_slice())?
-        && BatchReceipt::decode(prev.value())?.expected_batches != receipt.expected_batches
+    let prev_batch = receipts
+        .get(full_key.as_slice())?
+        .map(|g| BatchReceipt::decode(g.value()))
+        .transpose()?;
+    if let Some(ref prev) = prev_batch
+        && prev.expected_batches != receipt.expected_batches
     {
         return Err(StorageError::conflict("run changed expected_batches"));
     }
-    receipts.insert(full_key.as_slice(), receipt.encode().as_slice())?;
-    let (mut committed, mut failed) = (HashSet::new(), HashSet::new());
-    for (_, vb) in scan_kv_prefix(receipts, &run_pfx)? {
-        let r = BatchReceipt::decode(&vb)?;
-        if r.expected_batches != receipt.expected_batches {
+
+    let meta_key = w34_run_meta_key(receipt.source_id.as_str(), receipt.run_id.as_str());
+    let mut run_meta = if let Some(g) = meta_tbl.get(meta_key.as_str())? {
+        let m: W34RunMeta = decode_json_row(g.value(), 512)?;
+        if m.expected_batches != receipt.expected_batches {
             return Err(StorageError::conflict("run changed expected_batches"));
         }
-        match r.status {
+        m
+    } else {
+        counters.next_w34_run_seq = counters
+            .next_w34_run_seq
+            .checked_add(1)
+            .ok_or_else(|| StorageError::io("w34 run seq overflow"))?;
+        W34RunMeta {
+            run_seq: counters.next_w34_run_seq,
+            first_recorded_at_us: receipt.recorded_at_us,
+            expected_batches: receipt.expected_batches,
+            committed_batches: 0,
+            failed_batches: 0,
+        }
+    };
+
+    let is_retry = prev_batch.is_some();
+    if let Some(prev) = prev_batch {
+        match prev.status {
             BatchReceiptStatus::Committed => {
-                committed.insert(r.batch_index);
+                run_meta.committed_batches = run_meta.committed_batches.saturating_sub(1);
             }
             BatchReceiptStatus::Failed => {
-                failed.insert(r.batch_index);
+                run_meta.failed_batches = run_meta.failed_batches.saturating_sub(1);
             }
         }
     }
+    match receipt.status {
+        BatchReceiptStatus::Committed => {
+            run_meta.committed_batches = run_meta.committed_batches.saturating_add(1);
+        }
+        BatchReceiptStatus::Failed => {
+            run_meta.failed_batches = run_meta.failed_batches.saturating_add(1);
+        }
+    }
+
+    receipts.insert(full_key.as_slice(), receipt.encode().as_slice())?;
+    meta_tbl.insert(meta_key.as_str(), encode_json_row(&run_meta).as_slice())?;
+
     let prev_cov = coverage
         .get(receipt.source_id.as_str())?
         .map(|g| IndexCoverageRow::decode(g.value()))
@@ -1654,33 +1695,27 @@ fn apply_batch_receipt(
         None => true,
         Some(ref prev) if prev.run_id == receipt.run_id => true,
         Some(ref prev) => {
-            if run_already_existed {
-                false
-            } else {
-                let mut prev_pfx =
-                    make_scoped_key(receipt.source_id.as_str(), prev.run_id.as_str());
-                prev_pfx.push(0);
-                let mut prev_earliest = None;
-                for (_, vb) in scan_kv_prefix(receipts, &prev_pfx)? {
-                    let t = BatchReceipt::decode(&vb)?.recorded_at_us;
-                    prev_earliest = Some(
-                        prev_earliest.map_or(t, |cur: gbrain_next_domain::TimestampUs| cur.min(t)),
-                    );
+            let active_key = w34_run_meta_key(receipt.source_id.as_str(), prev.run_id.as_str());
+            match meta_tbl.get(active_key.as_str())? {
+                Some(g) => {
+                    let active: W34RunMeta = decode_json_row(g.value(), 512)?;
+                    !is_retry
+                        && run_meta.run_seq > active.run_seq
+                        && receipt.recorded_at_us >= active.first_recorded_at_us
                 }
-                prev_earliest.is_none_or(|t| receipt.recorded_at_us >= t)
+                None => true,
             }
         }
     };
     if should_update {
-        let (committed_batches, failed_batches) = (committed.len() as u32, failed.len() as u32);
         let cov = IndexCoverageRow {
             run_id: receipt.run_id.clone(),
             expected_batches: receipt.expected_batches,
-            committed_batches,
-            failed_batches,
-            checkpoint_complete: failed_batches == 0
+            committed_batches: run_meta.committed_batches,
+            failed_batches: run_meta.failed_batches,
+            checkpoint_complete: run_meta.failed_batches == 0
                 && receipt.expected_batches > 0
-                && committed_batches == receipt.expected_batches,
+                && run_meta.committed_batches == receipt.expected_batches,
         };
         coverage.insert(receipt.source_id.as_str(), cov.encode().as_slice())?;
     }
@@ -1755,6 +1790,9 @@ fn authorize_link_target(
         return Ok(
             check_slot_access(meta_tbl, ps_tbl, policies, g.value(), scope, false)?.is_some(),
         );
+    }
+    if scope.is_remote() {
+        return Ok(false);
     }
     Ok(ChunkPolicyMeta::public_world(to_src.clone(), to_slug.clone()).allows(scope))
 }
@@ -1917,7 +1955,9 @@ fn open_fs_rw_db(
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(
         &mut opts,
-        rustix::fs::OFlags::NOFOLLOW.bits().cast_signed(),
+        (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
+            .bits()
+            .cast_signed(),
     );
     if create {
         opts.create_new(true);
@@ -1925,9 +1965,13 @@ fn open_fs_rw_db(
         std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
     }
     let f = opts.open(path).map_err(|e| io_e("open store", e))?;
+    let meta = f.metadata().map_err(|e| io_e("stat store", e))?;
+    if !meta.is_file() {
+        return Err(StorageError::io("store.redb is not a regular file"));
+    }
     #[cfg(unix)]
     crate::durability::tighten_fd_mode(&f, 0o600).map_err(|e| io_e("chmod store", e))?;
-    if !create && f.metadata().map_err(|e| io_e("stat store", e))?.len() == 0 {
+    if !create && meta.len() == 0 {
         return Err(StorageError::corrupt("store.redb is 0 bytes"));
     }
     let builder = make_builder(options, ConcurrencyMode::SingleWriter, must_verify);
@@ -1944,6 +1988,29 @@ fn open_fs_rw_db(
         }
     }
     .map_err(map_db_err)
+}
+
+fn open_fs_ro_db(path: &Path, options: OpenOptions, must_verify: bool) -> Res<ReadOnlyDatabase> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut opts,
+        (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
+            .bits()
+            .cast_signed(),
+    );
+    let f = opts.open(path).map_err(|e| io_e("open store ro", e))?;
+    let meta = f.metadata().map_err(|e| io_e("stat store ro", e))?;
+    if !meta.is_file() {
+        return Err(StorageError::io("store.redb is not a regular file"));
+    }
+    if meta.len() == 0 {
+        return Err(StorageError::corrupt("store.redb is 0 bytes"));
+    }
+    make_builder(options, ConcurrencyMode::SingleWriter, must_verify)
+        .open_read_only_with_backend(FileBackend::new(f))
+        .map_err(map_db_err)
 }
 
 fn is_uninitialized_empty_db(handle: &DbHandle) -> Res<bool> {
@@ -1994,4 +2061,145 @@ impl<B: StorageBackend> StorageBackend for BarrierBackend<B> {
         }
     }
     fwd_range!(try_lock_range -> bool, try_lock_shared_range -> bool, lock_range -> (), lock_shared_range -> (), unlock_range -> (), query_lock_range -> bool);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    #[derive(Debug)]
+    struct FailPoisonWrap {
+        inner: OsStorageHooks,
+        evicts: Arc<AtomicUsize>,
+    }
+
+    impl StorageHooks for FailPoisonWrap {
+        fn probe_full_sync(&self) -> std::io::Result<()> {
+            self.inner.probe_full_sync()
+        }
+        fn evict_page_cache(&self) -> std::io::Result<()> {
+            self.evicts.fetch_add(1, Ordering::SeqCst);
+            self.inner.evict_page_cache()
+        }
+        fn has_poison_marker(&self) -> std::io::Result<bool> {
+            self.inner.has_poison_marker()
+        }
+        fn write_poison_artifacts(
+            &self,
+            _record: &PoisonRecord,
+        ) -> std::io::Result<Option<PathBuf>> {
+            Err(std::io::Error::other("simulated poison persist EIO"))
+        }
+        fn clear_poison_marker(&self) -> std::io::Result<()> {
+            self.inner.clear_poison_marker()
+        }
+        fn has_dirty_marker(&self) -> std::io::Result<bool> {
+            self.inner.has_dirty_marker()
+        }
+        fn set_dirty_marker(&self) -> std::io::Result<()> {
+            self.inner.set_dirty_marker()
+        }
+        fn clear_dirty_marker(&self) -> std::io::Result<()> {
+            self.inner.clear_dirty_marker()
+        }
+        fn is_writer_lock_held(&self) -> bool {
+            self.inner.is_writer_lock_held()
+        }
+    }
+
+    #[test]
+    fn poison_persist_fail_releases_owner_lock_before_waiting_for_readers() {
+        let dir = std::env::temp_dir().join(format!(
+            "gbrain-p2-poison-lock-{}-{}",
+            std::process::id(),
+            now_utc_us()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let os_hooks = OsStorageHooks::new(dir.clone());
+        let writer_evicts = Arc::new(AtomicUsize::new(0));
+        let st = Arc::new(
+            Storage::open_fs_with_hooks(
+                &dir,
+                OpenOptions::default(),
+                Arc::new(FailPoisonWrap {
+                    inner: os_hooks.clone(),
+                    evicts: Arc::clone(&writer_evicts),
+                }),
+            )
+            .unwrap(),
+        );
+        assert!(
+            os_hooks.is_writer_lock_held(),
+            "positive control: real flock must be held by open ReadWrite Storage"
+        );
+
+        let (read_locked_tx, read_locked_rx) = mpsc::channel();
+        let (release_read_tx, release_read_rx) = mpsc::channel();
+        let st_reader = Arc::clone(&st);
+        let reader_thread = std::thread::spawn(move || {
+            let _guard = lock_r(&st_reader.db);
+            read_locked_tx.send(()).unwrap();
+            release_read_rx.recv().unwrap();
+        });
+        read_locked_rx.recv().unwrap();
+
+        let st_poison = Arc::clone(&st);
+        let poison_thread = std::thread::spawn(move || {
+            st_poison.poison_handle("commit_error", "simulated commit eio")
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut released_while_reading = false;
+        while Instant::now() < deadline {
+            if !os_hooks.is_writer_lock_held() {
+                released_while_reading = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let reader_evicts = Arc::new(AtomicUsize::new(0));
+        if released_while_reading {
+            let ro = Storage::open_fs_with_hooks(
+                &dir,
+                OpenOptions {
+                    mode: OpenMode::ReadOnly,
+                    ..OpenOptions::default()
+                },
+                Arc::new(FailPoisonWrap {
+                    inner: os_hooks.clone(),
+                    evicts: Arc::clone(&reader_evicts),
+                }),
+            )
+            .unwrap();
+            ro.close().unwrap();
+        }
+
+        release_read_tx.send(()).unwrap();
+        reader_thread.join().unwrap();
+        let err = poison_thread.join().unwrap();
+        assert!(
+            released_while_reading,
+            "owner_lock MUST drop BEFORE blocking on lock_w(&self.db) on persist_failed"
+        );
+        assert!(
+            reader_evicts.load(Ordering::SeqCst) >= 1,
+            "concurrent ReadOnly open during persist_failed must evict page cache"
+        );
+        assert!(matches!(
+            err,
+            StorageError::KernelPoisoned { ref message, .. }
+                if message.contains("poison_marker_persist_failed")
+        ));
+        assert!(lock_m(&st.owner_lock).is_none());
+        assert!(lock_w(&st.db).is_none());
+
+        drop(st);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

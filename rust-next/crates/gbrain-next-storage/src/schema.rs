@@ -27,6 +27,8 @@ pub(crate) struct StoreCounters {
     pub next_slot: u32,
     pub next_acl_ref: u32,
     pub next_idem_seq: u64,
+    #[serde(default)]
+    pub next_w34_run_seq: u64,
 }
 
 /// Authoritative store metadata table.

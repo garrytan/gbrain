@@ -2125,8 +2125,31 @@ fn t16_pass1_specialist_testing_guards_and_boundaries() {
 
     let mut alice_pol = PolicyKey::public_world(s.clone());
     alice_pol.page_readers = PageReaders::AllowList(vec![Principal::new("member:alice").unwrap()]);
-    let mut p_alice = page_input(2, "notes", "memory/members/alice", "alice diary", alice_pol);
+    let mut p_alice = page_input(
+        2,
+        "notes",
+        "memory/members/alice",
+        "alice diary",
+        alice_pol.clone(),
+    );
     p_alice.member_owner_id = Some(MemberId::new("alice").unwrap());
+
+    // p2/specialist-batched#4: non-memory/members/ page owned by alice + unowned restricted control
+    let mut p_alice_note = page_input(
+        10,
+        "notes",
+        "notes/alice-diary",
+        "alice private note",
+        alice_pol.clone(),
+    );
+    p_alice_note.member_owner_id = Some(MemberId::new("alice").unwrap());
+    let p_unowned_restricted = page_input(
+        11,
+        "notes",
+        "notes/unowned-restricted",
+        "shared restricted note",
+        alice_pol,
+    );
 
     let mut p_pub = page_input(
         3,
@@ -2161,6 +2184,8 @@ fn t16_pass1_specialist_testing_guards_and_boundaries() {
         &WriteBatch::new(req("seed-t16"))
             .push(WriteOp::UpsertPage(Box::new(p_priv)))
             .push(WriteOp::UpsertPage(Box::new(p_alice)))
+            .push(WriteOp::UpsertPage(Box::new(p_alice_note)))
+            .push(WriteOp::UpsertPage(Box::new(p_unowned_restricted)))
             .push(WriteOp::UpsertPage(Box::new(p_pub)))
             .push(WriteOp::UpsertPage(Box::new(p_pub_beta)))
             .push(WriteOp::UpsertPage(Box::new(p_other))),
@@ -2187,10 +2212,12 @@ fn t16_pass1_specialist_testing_guards_and_boundaries() {
     assert!(st.allows_fact_for_page(pid(1), &priv_fact_scope).unwrap());
     // Missing page -> Ok(false)
     assert!(!st.allows_fact_for_page(pid(9999), &local_scope()).unwrap());
-    // owner_reads_restricted MUST NOT bypass member_owner_id for another member's facts!
+    // owner_reads_restricted + lineage MUST read unowned restricted pages (positive control)
+    // yet MUST NOT bypass member_owner_id on non-memory/members/ pages owned by another member!
     let bob_owner_restricted = remote_scope(WireCallerAccess {
         identity: vec![Principal::new("member:bob").unwrap()],
         owner: true,
+        lineage: true,
         owner_reads_restricted: true,
         remote_policy: Some(RemotePolicy {
             owner_member: Some(MemberId::new("bob").unwrap()),
@@ -2199,6 +2226,16 @@ fn t16_pass1_specialist_testing_guards_and_boundaries() {
         }),
         ..WireCallerAccess::default()
     });
+    assert!(
+        st.allows_fact_for_page(pid(11), &bob_owner_restricted)
+            .unwrap(),
+        "positive control: owner_reads_restricted + lineage must allow unowned restricted page"
+    );
+    assert!(
+        !st.allows_fact_for_page(pid(10), &bob_owner_restricted)
+            .unwrap(),
+        "enforce_member_owner_guard must deny non-memory/members/ page owned by alice"
+    );
     assert!(
         !st.allows_fact_for_page(pid(2), &bob_owner_restricted)
             .unwrap()
@@ -2396,4 +2433,504 @@ fn t16_pass1_specialist_testing_guards_and_boundaries() {
 
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&dir_mf);
+}
+
+#[test]
+fn t17_pass2_crit1_dangling_link_remote_fail_closed() {
+    let dir = temp_dir("p2-crit1-dangling");
+    let st = Storage::open(&dir, OpenOptions::default()).unwrap();
+    let s_pub = src("public");
+
+    let mut p_src = page_input(
+        1,
+        "public",
+        "pub/index",
+        "index",
+        PolicyKey::public_world(s_pub.clone()),
+    );
+    let mut priv_pol = PolicyKey::public_world(s_pub.clone());
+    priv_pol.is_private = true;
+    let p_priv_purge = page_input(2, "public", "pub/secret-purged", "s1", priv_pol.clone());
+    let p_priv_rename = page_input(3, "public", "pub/secret-old", "s2", priv_pol.clone());
+    let p_ok = page_input(
+        4,
+        "public",
+        "pub/ok",
+        "ok",
+        PolicyKey::public_world(s_pub.clone()),
+    );
+    p_src.links = vec![
+        LinkWriteInput {
+            link_type: txt("ref"),
+            to_source: s_pub.clone(),
+            to_slug: slug("pub/secret-purged"),
+            created_at_us: ts(1),
+        },
+        LinkWriteInput {
+            link_type: txt("ref"),
+            to_source: s_pub.clone(),
+            to_slug: slug("pub/secret-old"),
+            created_at_us: ts(2),
+        },
+        LinkWriteInput {
+            link_type: txt("ref"),
+            to_source: s_pub.clone(),
+            to_slug: slug("pub/never-existed"),
+            created_at_us: ts(3),
+        },
+        LinkWriteInput {
+            link_type: txt("ref"),
+            to_source: s_pub.clone(),
+            to_slug: slug("pub/ok"),
+            created_at_us: ts(4),
+        },
+    ];
+    st.commit(
+        &WriteBatch::new(req("seed-p2-c1"))
+            .push(WriteOp::UpsertPage(Box::new(p_src)))
+            .push(WriteOp::UpsertPage(Box::new(p_priv_purge)))
+            .push(WriteOp::UpsertPage(Box::new(p_priv_rename)))
+            .push(WriteOp::UpsertPage(Box::new(p_ok))),
+    )
+    .unwrap();
+
+    // Purge private page 2 and rename private page 3 -> both remove their SLUG_INDEX entries!
+    let p_priv_renamed = page_input(3, "public", "pub/secret-new", "s2", priv_pol);
+    st.commit(
+        &WriteBatch::new(req("purge-and-rename"))
+            .push(WriteOp::PurgePage { page_id: pid(2) })
+            .push(WriteOp::UpsertPage(Box::new(p_priv_renamed))),
+    )
+    .unwrap();
+
+    let guest_caller = gbrain_next_domain::CallerAccess::from_wire(WireCallerAccess {
+        identity: vec![Principal::new("member:guest").unwrap()],
+        ..WireCallerAccess::default()
+    })
+    .unwrap();
+    let guest_scope = AccessScope::remote(
+        guest_caller,
+        Some(gbrain_next_domain::NonEmptyVec::new(vec![s_pub.clone()]).unwrap()),
+        PolicyCaps::all_supported(),
+    );
+
+    // Remote caller must ONLY see existing authorized target pub/ok — never purged/renamed/dangling targets!
+    let links = st.links_from(pid(1), &guest_scope).unwrap();
+    assert_eq!(
+        links.len(),
+        1,
+        "remote links_from must fail closed on missing SLUG_INDEX targets, got: {links:?}"
+    );
+    assert_eq!(links[0].to_slug.as_str(), "pub/ok");
+    for hidden in ["pub/secret-purged", "pub/secret-old", "pub/never-existed"] {
+        assert_eq!(
+            st.backlinks_to(&s_pub, &slug(hidden), &guest_scope)
+                .unwrap()
+                .len(),
+            0,
+            "remote backlinks_to must fail closed for dangling target {hidden}"
+        );
+    }
+
+    // Positive control: TrustedLocal still sees all 4 outgoing links and backlinks.
+    assert_eq!(st.links_from(pid(1), &local_scope()).unwrap().len(), 4);
+    assert_eq!(
+        st.backlinks_to(&s_pub, &slug("pub/secret-purged"), &local_scope())
+            .unwrap()
+            .len(),
+        1
+    );
+
+    st.close().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg(unix)]
+fn t18_pass2_crit2_readonly_and_lock_symlink_confinement() {
+    let dir_target = temp_dir("p2-crit2-target");
+    let st_target = Storage::open(&dir_target, OpenOptions::default()).unwrap();
+
+    // 1. Symlinked store.redb MUST be rejected on OpenMode::ReadOnly!
+    let dir_sym = temp_dir("p2-crit2-sym-ro");
+    std::os::unix::fs::symlink(
+        dir_target.join(STORE_FILE_NAME),
+        dir_sym.join(STORE_FILE_NAME),
+    )
+    .unwrap();
+    let ro_err = Storage::open(
+        &dir_sym,
+        OpenOptions {
+            mode: OpenMode::ReadOnly,
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(ro_err, StorageError::IoFailure { .. }),
+        "ReadOnly must refuse symlinked store.redb via O_NOFOLLOW, got: {ro_err:?}"
+    );
+
+    // 2. Symlinked .gbrain-owner.lock pointing to a genuinely held lock MUST NOT spoof is_writer_lock_held()!
+    let dir_lock_sym = temp_dir("p2-crit2-sym-lock");
+    std::os::unix::fs::symlink(
+        dir_target.join(gbrain_next_storage::OWNER_LOCK_FILE_NAME),
+        dir_lock_sym.join(gbrain_next_storage::OWNER_LOCK_FILE_NAME),
+    )
+    .unwrap();
+    let target_hooks = gbrain_next_storage::OsStorageHooks::new(dir_target.clone());
+    assert!(
+        target_hooks.is_writer_lock_held(),
+        "positive control: real dir_target lock must report held"
+    );
+    let spoof_hooks = gbrain_next_storage::OsStorageHooks::new(dir_lock_sym.clone());
+    assert!(
+        !spoof_hooks.is_writer_lock_held(),
+        "symlinked .gbrain-owner.lock must NOT spoof is_writer_lock_held()"
+    );
+
+    st_target.close().unwrap();
+    let _ = std::fs::remove_dir_all(&dir_target);
+    let _ = std::fs::remove_dir_all(&dir_sym);
+    let _ = std::fs::remove_dir_all(&dir_lock_sym);
+}
+
+#[test]
+fn t19_pass2_crit3_w34_retry_and_clock_skew_no_lockout() {
+    let dir = temp_dir("p2-crit3-w34");
+    let st = Storage::open(&dir, OpenOptions::default()).unwrap();
+    let s = src("crm");
+
+    // Scenario A: run-1 fails batch 0 at t=100, retries batch 0 Committed at t=500.
+    // run-2 started at t=200 (after run-1 began at 100, before retry at 500) with batch 0 Failed.
+    st.commit(
+        &WriteBatch::new(req("r1-b0-fail")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+            source_id: s.clone(),
+            run_id: txt("run-1"),
+            batch_index: 0,
+            expected_batches: 1,
+            item_count: 10,
+            status: BatchReceiptStatus::Failed,
+            recorded_at_us: ts(100),
+        })),
+    )
+    .unwrap();
+    st.commit(
+        &WriteBatch::new(req("r1-b0-retry")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+            source_id: s.clone(),
+            run_id: txt("run-1"),
+            batch_index: 0,
+            expected_batches: 1,
+            item_count: 10,
+            status: BatchReceiptStatus::Committed,
+            recorded_at_us: ts(500),
+        })),
+    )
+    .unwrap();
+    assert!(
+        st.compute_completeness(std::slice::from_ref(&s))
+            .unwrap()
+            .structured_index_complete
+    );
+    st.commit(
+        &WriteBatch::new(req("r2-b0-fail")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+            source_id: s.clone(),
+            run_id: txt("run-2"),
+            batch_index: 0,
+            expected_batches: 2,
+            item_count: 10,
+            status: BatchReceiptStatus::Failed,
+            recorded_at_us: ts(200),
+        })),
+    )
+    .unwrap();
+    assert!(
+        !st.compute_completeness(std::slice::from_ref(&s))
+            .unwrap()
+            .structured_index_complete,
+        "run-1 retry at t=500 must NOT advance run-1 start ts or lock out run-2 (t=200)"
+    );
+    st.commit(
+        &WriteBatch::new(req("r2-b1-ok")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+            source_id: s.clone(),
+            run_id: txt("run-2"),
+            batch_index: 1,
+            expected_batches: 2,
+            item_count: 10,
+            status: BatchReceiptStatus::Committed,
+            recorded_at_us: ts(600),
+        })),
+    )
+    .unwrap();
+    assert!(
+        !st.compute_completeness(std::slice::from_ref(&s))
+            .unwrap()
+            .structured_index_complete,
+        "run-2 batch 0 is still failed"
+    );
+    st.commit(
+        &WriteBatch::new(req("r2-b0-ok")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+            source_id: s.clone(),
+            run_id: txt("run-2"),
+            batch_index: 0,
+            expected_batches: 2,
+            item_count: 10,
+            status: BatchReceiptStatus::Committed,
+            recorded_at_us: ts(700),
+        })),
+    )
+    .unwrap();
+    assert!(
+        st.compute_completeness(std::slice::from_ref(&s))
+            .unwrap()
+            .structured_index_complete,
+        "run-2 should now be complete after batch 0 retry"
+    );
+
+    // Scenario B: clock-skewed newer run-3 has batch 0 at t=195 (< run-2 start 200),
+    // then batch 1 Failed at t=800 -> MUST NOT be permanently locked out!
+    st.commit(
+        &WriteBatch::new(req("r3-b0-skew")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+            source_id: s.clone(),
+            run_id: txt("run-3"),
+            batch_index: 0,
+            expected_batches: 2,
+            item_count: 10,
+            status: BatchReceiptStatus::Committed,
+            recorded_at_us: ts(195),
+        })),
+    )
+    .unwrap();
+    st.commit(
+        &WriteBatch::new(req("r3-b1-fail")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+            source_id: s.clone(),
+            run_id: txt("run-3"),
+            batch_index: 1,
+            expected_batches: 2,
+            item_count: 10,
+            status: BatchReceiptStatus::Failed,
+            recorded_at_us: ts(800),
+        })),
+    )
+    .unwrap();
+    assert!(
+        !st.compute_completeness(std::slice::from_ref(&s))
+            .unwrap()
+            .structured_index_complete,
+        "clock-skewed newer run-3 must promote on batch 1 (t=800) and report incomplete"
+    );
+    // Late straggler from superseded run-2 at t=900 must NOT overwrite run-3!
+    st.commit(
+        &WriteBatch::new(req("r2-late-900")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+            source_id: s.clone(),
+            run_id: txt("run-2"),
+            batch_index: 1,
+            expected_batches: 2,
+            item_count: 10,
+            status: BatchReceiptStatus::Committed,
+            recorded_at_us: ts(900),
+        })),
+    )
+    .unwrap();
+    assert!(
+        !st.compute_completeness(std::slice::from_ref(&s))
+            .unwrap()
+            .structured_index_complete,
+        "superseded run-2 must never clobber newer active run-3"
+    );
+    // Stale old run-0 (batch 0 at t=50) retried later at t=950 must NOT clobber active run-3!
+    st.commit(
+        &WriteBatch::new(req("r0-b0-old")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+            source_id: s.clone(),
+            run_id: txt("run-0"),
+            batch_index: 0,
+            expected_batches: 1,
+            item_count: 5,
+            status: BatchReceiptStatus::Failed,
+            recorded_at_us: ts(50),
+        })),
+    )
+    .unwrap();
+    st.commit(
+        &WriteBatch::new(req("r0-b0-retry")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+            source_id: s.clone(),
+            run_id: txt("run-0"),
+            batch_index: 0,
+            expected_batches: 1,
+            item_count: 5,
+            status: BatchReceiptStatus::Committed,
+            recorded_at_us: ts(950),
+        })),
+    )
+    .unwrap();
+    assert!(
+        !st.compute_completeness(std::slice::from_ref(&s))
+            .unwrap()
+            .structured_index_complete,
+        "retrying an older non-active run must never clobber newer active run-3"
+    );
+
+    st.close().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn t20_pass2_crit5_os_hooks_and_negative_guards() {
+    // 1. p2/red-team#3: OsStorageHooks MUST propagate stat/open/remove errors (ENOTDIR) instead of swallowing via Path::exists()!
+    let dir_root = temp_dir("p2-crit5-hooks");
+    let not_a_dir = dir_root.join("regular-file");
+    std::fs::write(&not_a_dir, b"x").unwrap();
+    let bad_hooks = gbrain_next_storage::OsStorageHooks::new(not_a_dir.clone());
+    assert!(
+        bad_hooks.has_poison_marker().is_err(),
+        "has_poison_marker must propagate ENOTDIR, not return Ok(false)"
+    );
+    assert!(
+        bad_hooks.has_dirty_marker().is_err(),
+        "has_dirty_marker must propagate ENOTDIR, not return Ok(false)"
+    );
+    assert!(
+        bad_hooks.clear_poison_marker().is_err(),
+        "clear_poison_marker must propagate ENOTDIR"
+    );
+    assert!(
+        bad_hooks.clear_dirty_marker().is_err(),
+        "clear_dirty_marker must propagate ENOTDIR"
+    );
+    #[cfg(target_os = "linux")]
+    assert!(
+        bad_hooks.evict_page_cache().is_err(),
+        "evict_page_cache must propagate ENOTDIR"
+    );
+
+    // Dangling symlink at poison.marker MUST be treated as present (fail-closed), not Ok(false)!
+    #[cfg(unix)]
+    {
+        let dir_dangling = temp_dir("p2-crit5-dangling-marker");
+        std::os::unix::fs::symlink(
+            dir_dangling.join("does-not-exist"),
+            dir_dangling.join(gbrain_next_storage::POISON_MARKER_FILE_NAME),
+        )
+        .unwrap();
+        let h = gbrain_next_storage::OsStorageHooks::new(dir_dangling.clone());
+        assert!(
+            h.has_poison_marker().unwrap(),
+            "dangling symlink poison.marker must fail closed as present"
+        );
+        let _ = std::fs::remove_dir_all(&dir_dangling);
+    }
+
+    // 2. p2/red-team#5: sync_dir rejects regular file (O_DIRECTORY on Unix) and atomic_write_0600 cleans up .tmp-* on error!
+    #[cfg(unix)]
+    assert!(
+        gbrain_next_storage::sync_dir(&not_a_dir).is_err(),
+        "sync_dir must reject non-directory path with O_DIRECTORY"
+    );
+    let dir_aw = temp_dir("p2-red5-atomic-cleanup");
+    let blocking_dir = dir_aw.join("target-is-dir");
+    std::fs::create_dir(&blocking_dir).unwrap();
+    assert!(
+        gbrain_next_storage::atomic_write_0600(&dir_aw, &blocking_dir, b"payload").is_err(),
+        "rename over directory must fail"
+    );
+    let leftovers: Vec<_> = std::fs::read_dir(&dir_aw)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".tmp-"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "atomic_write_0600 must remove temp file on rename failure, found: {leftovers:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir_aw);
+
+    // 3. p2/specialist-batched#5: missing store.redb + poison/dirty marker with create_if_missing=false -> IntegrityFailed with NO lock/probe created!
+    for marker in [
+        gbrain_next_storage::POISON_MARKER_FILE_NAME,
+        gbrain_next_storage::DIRTY_MARKER_FILE_NAME,
+    ] {
+        let dir_m = temp_dir("p2-sb5-marker-miss");
+        std::fs::write(
+            dir_m.join(marker),
+            b"1
+",
+        )
+        .unwrap();
+        let err = Storage::open(
+            &dir_m,
+            OpenOptions {
+                create_if_missing: false,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                StorageError::StoreUnreadable {
+                    reason: StoreUnreadableReason::IntegrityFailed,
+                    ..
+                }
+            ),
+            "missing store + {marker} must return IntegrityFailed, got: {err:?}"
+        );
+        assert!(
+            !dir_m
+                .join(gbrain_next_storage::OWNER_LOCK_FILE_NAME)
+                .exists()
+        );
+        assert!(!dir_m.join(".durability-probe").exists());
+        let _ = std::fs::remove_dir_all(&dir_m);
+    }
+
+    // 4. p2/specialist-batched#5: SoftDeletePage on a pre-patch near-cap PAGE_META row -> BatchLimitExceeded!
+    let dir_sd = temp_dir("p2-sb5-softdel-cap");
+    {
+        let st = Storage::open(&dir_sd, OpenOptions::default()).unwrap();
+        let p = page_input(
+            1,
+            "notes",
+            "pub/cap",
+            "body",
+            PolicyKey::public_world(src("notes")),
+        );
+        st.commit(&WriteBatch::new(req("seed-cap")).push(WriteOp::UpsertPage(Box::new(p))))
+            .unwrap();
+        st.close().unwrap();
+    }
+    {
+        // Rewrite PAGE_META[0] raw row so its title fits right at MAX_DECODE_STRING_BYTES (without deleted_at_us)
+        use redb::ReadableTable as _;
+        let db = redb::Database::open(dir_sd.join(STORE_FILE_NAME)).unwrap();
+        let tx = db.begin_write().unwrap();
+        {
+            let mut pm = tx.open_table(gbrain_next_storage::PAGE_META).unwrap();
+            let raw = pm.get(0_u32).unwrap().unwrap().value().to_vec();
+            let mut row = gbrain_next_storage::PageMetaRow::decode(&raw).unwrap();
+            let overhead = row.encode().len() - row.title.as_str().len();
+            let pad = gbrain_next_storage::MAX_DECODE_STRING_BYTES - overhead;
+            row.title = txt(&"x".repeat(pad));
+            let enc = row.encode();
+            assert_eq!(enc.len(), gbrain_next_storage::MAX_DECODE_STRING_BYTES);
+            pm.insert(0_u32, enc.as_slice()).unwrap();
+        }
+        tx.commit().unwrap();
+        db.close().unwrap();
+    }
+    let st = Storage::open(&dir_sd, OpenOptions::default()).unwrap();
+    let sd_err = st
+        .commit(
+            &WriteBatch::new(req("sd-over-cap")).push(WriteOp::SoftDeletePage {
+                page_id: pid(1),
+                deleted_at_us: ts(123_456),
+            }),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(sd_err, StorageError::BatchLimitExceeded { .. }),
+        "SoftDeletePage pushing PAGE_META over cap must return BatchLimitExceeded, got: {sd_err:?}"
+    );
+    st.close().unwrap();
+    let _ = std::fs::remove_dir_all(&dir_sd);
+    let _ = std::fs::remove_dir_all(&dir_root);
 }

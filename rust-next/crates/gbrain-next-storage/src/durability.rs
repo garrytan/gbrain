@@ -173,28 +173,45 @@ impl StorageHooks for OsStorageHooks {
 
     fn evict_page_cache(&self) -> io::Result<()> {
         let p = self.dir.join(STORE_FILE_NAME);
-        if !p.exists() {
-            return Ok(());
-        }
         #[cfg(target_os = "linux")]
         {
             let mut opts = OpenOptions::new();
             opts.read(true);
             std::os::unix::fs::OpenOptionsExt::custom_flags(
                 &mut opts,
-                rustix::fs::OFlags::NOFOLLOW.bits().cast_signed(),
+                (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
+                    .bits()
+                    .cast_signed(),
             );
-            let f = opts.open(&p)?;
+            let f = match opts.open(&p) {
+                Ok(f) => f,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(e),
+            };
+            if !f.metadata()?.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "store.redb is not a regular file",
+                ));
+            }
             rustix::fs::fadvise(&f, 0, None, rustix::fs::Advice::DontNeed).map_err(io::Error::from)
         }
         #[cfg(not(target_os = "linux"))]
         {
-            Ok(())
+            match fs::symlink_metadata(&p) {
+                Ok(m) if m.file_type().is_file() => Ok(()),
+                Ok(_) => Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "store.redb is not a regular file",
+                )),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e),
+            }
         }
     }
 
     fn has_poison_marker(&self) -> io::Result<bool> {
-        Ok(self.dir.join(POISON_MARKER_FILE_NAME).exists())
+        path_entry_exists(&self.dir.join(POISON_MARKER_FILE_NAME))
     }
 
     fn write_poison_artifacts(&self, record: &PoisonRecord) -> io::Result<Option<PathBuf>> {
@@ -216,15 +233,14 @@ impl StorageHooks for OsStorageHooks {
         }
     }
     fn clear_poison_marker(&self) -> io::Result<()> {
-        let p = self.dir.join(POISON_MARKER_FILE_NAME);
-        if p.exists() {
-            fs::remove_file(&p)?;
-            sync_dir(&self.dir)?;
+        match fs::remove_file(self.dir.join(POISON_MARKER_FILE_NAME)) {
+            Ok(()) => sync_dir(&self.dir),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
         }
-        Ok(())
     }
     fn has_dirty_marker(&self) -> io::Result<bool> {
-        Ok(self.dir.join(DIRTY_MARKER_FILE_NAME).exists())
+        path_entry_exists(&self.dir.join(DIRTY_MARKER_FILE_NAME))
     }
     fn set_dirty_marker(&self) -> io::Result<()> {
         let b = format!("pid={}\n", std::process::id());
@@ -235,21 +251,29 @@ impl StorageHooks for OsStorageHooks {
         )
     }
     fn clear_dirty_marker(&self) -> io::Result<()> {
-        let p = self.dir.join(DIRTY_MARKER_FILE_NAME);
-        if p.exists() {
-            fs::remove_file(&p)?;
-            sync_dir(&self.dir)?;
+        match fs::remove_file(self.dir.join(DIRTY_MARKER_FILE_NAME)) {
+            Ok(()) => sync_dir(&self.dir),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
         }
-        Ok(())
     }
 
     fn is_writer_lock_held(&self) -> bool {
-        let Ok(f) = OpenOptions::new()
-            .read(true)
-            .open(self.dir.join(OWNER_LOCK_FILE_NAME))
-        else {
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(
+            &mut opts,
+            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
+                .bits()
+                .cast_signed(),
+        );
+        let Ok(f) = opts.open(self.dir.join(OWNER_LOCK_FILE_NAME)) else {
             return false;
         };
+        if !f.metadata().is_ok_and(|m| m.is_file()) {
+            return false;
+        }
         match flock(&f, FlockOperation::NonBlockingLockShared) {
             Ok(()) => {
                 let _ = flock(&f, FlockOperation::Unlock);
@@ -293,6 +317,14 @@ pub(crate) fn tighten_fd_mode(file: &File, expected: u32) -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn path_entry_exists(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 pub(crate) fn create_store_dir_0700(dir: &Path) -> io::Result<Vec<PathBuf>> {
     if dir.try_exists()? {
         return Ok(Vec::new());
@@ -310,28 +342,28 @@ pub(crate) fn create_store_dir_0700(dir: &Path) -> io::Result<Vec<PathBuf>> {
         cur = p;
     }
     missing.reverse();
-    let mut created = Vec::new();
-    for d in missing {
+    for d in &missing {
         let mut b = fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-        match b.create(&d) {
+        match b.create(d) {
             Ok(()) => {
                 #[cfg(unix)]
                 {
                     use rustix::fs::{Mode, OFlags};
                     let flags =
                         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-                    let fd = rustix::fs::open(&d, flags, Mode::empty()).map_err(io::Error::from)?;
+                    let fd = rustix::fs::open(d, flags, Mode::empty()).map_err(io::Error::from)?;
                     tighten_fd_mode(&File::from(fd), 0o700)?;
                 }
-                created.push(d);
             }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && d.is_dir() => {}
+            Err(e)
+                if e.kind() == io::ErrorKind::AlreadyExists
+                    && fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()) => {}
             Err(e) => return Err(e),
         }
     }
-    Ok(created)
+    Ok(missing)
 }
 
 pub(crate) fn sync_created_dir_hierarchy(created: &[PathBuf]) -> io::Result<()> {
@@ -352,19 +384,38 @@ pub(crate) fn sync_created_dir_hierarchy(created: &[PathBuf]) -> io::Result<()> 
     Ok(())
 }
 
-fn open_0600(path: &Path, truncate: bool) -> io::Result<File> {
+fn open_0600_inner(path: &Path, truncate: bool, create_new: bool) -> io::Result<File> {
     let mut opts = OpenOptions::new();
-    opts.read(true).write(true).create(true).truncate(truncate);
+    opts.read(true).write(true);
+    if create_new {
+        opts.create_new(true);
+    } else {
+        opts.create(true).truncate(truncate);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
         opts.mode(0o600);
-        opts.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed());
+        opts.custom_flags(
+            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
+                .bits()
+                .cast_signed(),
+        );
     }
     let f = opts.open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path is not a regular file",
+        ));
+    }
     #[cfg(unix)]
     tighten_fd_mode(&f, 0o600)?;
     Ok(f)
+}
+
+fn open_0600(path: &Path, truncate: bool) -> io::Result<File> {
+    open_0600_inner(path, truncate, false)
 }
 
 /// Atomically writes `bytes` via a `0600` temp file + sync + rename + dir sync.
@@ -375,24 +426,44 @@ pub fn atomic_write_0600(dir: &Path, target: &Path, bytes: &[u8]) -> io::Result<
         .and_then(|n| n.to_str())
         .unwrap_or("artifact");
     let tmp = dir.join(format!(".tmp-{}-{seq}-{name}", std::process::id()));
-    let mut f = open_0600(&tmp, true)?;
-    f.write_all(bytes)?;
-    if let Err(e) = f.sync_all()
-        && !is_durability_unsupported(&e)
-    {
+    let mut f = open_0600_inner(&tmp, false, true)?;
+    let write_res = f.write_all(bytes).and_then(|()| match f.sync_all() {
+        Ok(()) => Ok(()),
+        Err(e) if is_durability_unsupported(&e) => Ok(()),
+        Err(e) => Err(e),
+    });
+    drop(f);
+    if let Err(e) = write_res {
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
-    drop(f);
-    fs::rename(&tmp, target)?;
+    if let Err(e) = fs::rename(&tmp, target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
     sync_dir(dir)
 }
 
 /// Syncs directory metadata (ignoring `ENOTSUP`/`EINVAL` on filesystems that disallow dir sync).
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
-    match File::open(dir)?.sync_all() {
-        Ok(()) => Ok(()),
-        Err(e) if is_durability_unsupported(&e) => Ok(()),
-        Err(e) => Err(e),
+    #[cfg(unix)]
+    {
+        use rustix::fs::{Mode, OFlags};
+        let fd = rustix::fs::open(
+            dir,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(io::Error::from)?;
+        match File::from(fd).sync_all() {
+            Ok(()) => Ok(()),
+            Err(e) if is_durability_unsupported(&e) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(())
     }
 }
