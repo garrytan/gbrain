@@ -87,7 +87,7 @@ export function postgresExecutor(conn: PgConn, deps: PostgresExecutorDeps): SqlE
       deps.gauge.acquire('raw');
       try {
         if (opts?.jitOff) {
-          const nested = Boolean(deps.inTransaction);
+          const nested = Boolean(deps.inTransaction) || typeof (conn as { reserve?: unknown }).reserve !== 'function';
           return await holdSearchConnection(async () => {
             if (await needsJitOff(conn, nested)) return await runJitOffStatement<R>(conn, nested, sql, params, opts, (c, s, p, o) => deps.runUnsafe(c, s, p, o), () => deps.gauge.checkedOut?.());
             return await deps.runUnsafe<R>(conn, sql, params, opts);

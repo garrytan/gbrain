@@ -1700,7 +1700,7 @@ export class PostgresEngine implements BrainEngine {
       runProbe: (match, rank) => runKeyword(match, true, rank),
       runHandles: handles => keywordPagesImpl.searchHandlePages((read, settings) => runScoped(tx => read(scopedRead(this.engineSqlOn(tx))), settings), query, handles, opts, limit, { statementTimeout, statementSettings: KEYWORD_STATEMENT_SETTINGS }),
       runRelaxed: async (orQuery) => {
-        const shares = await readOrTokenShares((sql, p) => this.executeRaw(sql, p, { jitOff: true }), query, ftsLang);
+        const shares = await readOrTokenShares((sql, p) => this.executeRaw(sql, p, { jitOff: true, readOnly: true }), query, ftsLang);
         const narrowed = narrowedOrFallbackText(shares), common = commonOrTokens(shares, RARE_TERM_CHUNK_CAP);
         const rareTerms = this._pageTransaction ? null : rareTermsToRead(query, offset, common);
         let rarityRows: RareTermPages[] | undefined;
@@ -3613,12 +3613,13 @@ export class PostgresEngine implements BrainEngine {
   async executeRaw<T = Record<string, unknown>>(
     sql: string,
     params?: unknown[],
-    opts?: { signal?: AbortSignal; timeoutMs?: number; deadlineAt?: number; jitOff?: boolean; prepare?: boolean },
+    opts?: { signal?: AbortSignal; timeoutMs?: number; deadlineAt?: number; jitOff?: boolean; readOnly?: boolean; prepare?: boolean },
   ): Promise<T[]> {
     // try/finally (not .finally on the promise): runUnsafe throws
     // SYNCHRONOUSLY on a pre-aborted signal, which would skip a chained
     // .finally and leak the counter.
     throwIfRequestAborted();
+    if (opts?.signal?.aborted) throw new DOMException('aborted', 'AbortError');
     this.checkoutGauge.acquire('raw');
     try {
       if (opts?.jitOff || (opts?.timeoutMs !== undefined && !this._pageTransaction)) return await holdSearchConnection(async () => {

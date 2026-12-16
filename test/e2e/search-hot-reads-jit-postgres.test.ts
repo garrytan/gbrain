@@ -23,7 +23,7 @@ import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { withReadDeadline } from '../../src/core/read-deadline.ts';
 
 const url = process.env.DATABASE_URL!;
-type Raw = { sql: string; params: unknown[]; opts?: { jitOff?: boolean; prepare?: boolean } };
+type Raw = { sql: string; params: unknown[]; opts?: { jitOff?: boolean; readOnly?: boolean; prepare?: boolean } };
 
 async function oneConnection(settings: string[]): Promise<PostgresEngine> {
   const engine = new PostgresEngine();
@@ -32,7 +32,7 @@ async function oneConnection(settings: string[]): Promise<PostgresEngine> {
   return engine;
 }
 
-async function explainHasJit(engine: PostgresEngine, raw: Raw, opts?: { jitOff?: boolean }): Promise<boolean> {
+async function explainHasJit(engine: PostgresEngine, raw: Raw, opts?: { jitOff?: boolean; readOnly?: boolean }): Promise<boolean> {
   const [row] = await engine.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${raw.sql}`, raw.params, opts);
   return JSON.stringify(row!['QUERY PLAN']).includes('"JIT"');
 }
@@ -123,12 +123,12 @@ function watchLiveJit(match: RegExp): { seen: string[]; restore: () => void } {
       const sibStmt = captured.find(c => c.sql.includes('lower(title) LIKE'));
       const canonStmt = captured.find(c => c.sql.includes('slug = ANY($2::text[])'));
       const sharesStmt = captured.find(c => c.sql.includes('most_common_elems'));
-      expect(sibStmt?.opts).toEqual({ jitOff: true });
-      expect(canonStmt?.opts).toEqual({ jitOff: true });
-      expect(sharesStmt?.opts).toEqual({ jitOff: true });
+      expect(sibStmt?.opts).toEqual({ jitOff: true, readOnly: true });
+      expect(canonStmt?.opts).toEqual({ jitOff: true, readOnly: true });
+      expect(sharesStmt?.opts).toEqual({ jitOff: true, readOnly: true });
 
       for (const stmt of [sibStmt!, canonStmt!, sharesStmt!]) {
-        expect(await explainHasJit(jitOn, stmt, { jitOff: true })).toBe(false);
+        expect(await explainHasJit(jitOn, stmt, { jitOff: true, readOnly: true })).toBe(false);
         expect(await explainHasJit(jitOn, stmt)).toBe(true);
       }
 
@@ -200,7 +200,7 @@ function watchLiveJit(match: RegExp): { seen: string[]; restore: () => void } {
       expect(dlRows.map(r => r.slug)).toEqual(['accounts/widget-co']);
 
       // 4. Direct verification on the reserved connection that each private-filtered search-reads statement runs
-      //    inside BEGIN READ WRITE; SET LOCAL jit = off (and produces zero JIT block vs positive-control JIT block),
+      //    inside BEGIN READ ONLY; SET LOCAL jit = off (and produces zero JIT block vs positive-control JIT block),
       //    while non-private reads stay on the shared pool with session jit = on.
       const jitOffEnvelopes: string[] = [];
       const capturedSearchReads: Raw[] = [];
@@ -226,11 +226,36 @@ function watchLiveJit(match: RegExp): { seen: string[]; restore: () => void } {
       } finally {
         pool.reserve = origReserve;
       }
-      expect(jitOffEnvelopes.length).toBe(4);
+      expect(jitOffEnvelopes).toEqual([
+        'BEGIN READ ONLY; SET LOCAL jit = off',
+        'BEGIN READ ONLY; SET LOCAL jit = off',
+        'BEGIN READ ONLY; SET LOCAL jit = off',
+        'BEGIN READ ONLY; SET LOCAL jit = off',
+      ]);
       expect(capturedSearchReads.length).toBe(4);
       for (const stmt of capturedSearchReads) {
-        expect(await explainHasJit(jitOn, stmt, { jitOff: true })).toBe(false);
+        expect(await explainHasJit(jitOn, stmt, { jitOff: true, readOnly: true })).toBe(false);
         expect(await explainHasJit(jitOn, stmt)).toBe(true);
+      }
+
+      // 5. Read-only session (default_transaction_read_only = on, simulating read-only replica / leaked pooler session):
+      //    all 7 hot reads succeed cleanly inside BEGIN READ ONLY; SET LOCAL jit = off with exact parity.
+      const roOn = await oneConnection(['SET default_transaction_read_only = on', 'SET jit = on', 'SET jit_above_cost = 0']);
+      try {
+        await withCallerAccess(remoteAccess, async () => {
+          const sib = await readIdentitySiblings(roOn, 'default', { slug: 'accounts/widget-co', title: 'Account sheet: Widget Co' }, { excludePrivate: true });
+          expect(sib.pages.map(p => p.slug)).toEqual(['crm/widget-co']);
+          expect(await siblingCanonical(roOn, 'default', ['crm/widget-co', 'accounts/widget-co'], { excludePrivate: true })).toBe('accounts/widget-co');
+          const kw = await roOn.searchKeyword('nebulith quasar missingterm', { orFallback: true, orFill: true, excludePrivate: true });
+          expect(kw.length).toBeGreaterThan(0);
+          expect((await roOn.findPagesByTitles(['account sheet: widget co'], ['default'], ['company'], { excludePrivate: true })).map(r => r.slug)).toEqual(['accounts/widget-co']);
+          expect((await roOn.supersedingPageSlugs([stalePageId], { excludePrivate: true })).get(stalePageId)).toBe('notes/canon-example');
+          expect(await roOn.aliasCanonicalRefs([{ source_id: 'default', slug: 'notes/canon-example' }], { excludePrivate: true })).toEqual([{ source_id: 'default', canonical_slug: 'notes/canon-example' }]);
+          expect((await roOn.readPageTwinCandidates('accounts/widget-co', { excludePrivate: true })).length).toBe(1);
+        });
+        expect(await roOn.executeRaw("SELECT current_setting('jit') AS jit")).toEqual([{ jit: 'on' }]);
+      } finally {
+        await roOn.disconnect();
       }
 
       const nonPrivateWatch = watchLiveJit(/FROM pages p WHERE p.id = ANY/);

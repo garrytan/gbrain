@@ -47,7 +47,7 @@ export function readFilter(alias: keyof typeof POLICY_ALIASES, scope: PageReadSc
 }
 
 /** Render `fragment` and run it on the unscoped raw path. */
-export async function rows<R>(exec: LegacyUnscopedRead, fragment: SqlFragment, opts?: { jitOff?: boolean }): Promise<R[]> {
+export async function rows<R>(exec: LegacyUnscopedRead, fragment: SqlFragment, opts?: { jitOff?: boolean; readOnly?: boolean }): Promise<R[]> {
   const { text, params } = renderFragment(fragment);
   return exec.executeRaw<R>(text, params, opts);
 }
@@ -76,7 +76,7 @@ export async function supersedingPageSlugs(exec: LegacyUnscopedRead, pageIds: nu
           AND pf.deleted_at IS NULL
           AND pf.source_id = pt.source_id
           AND l.to_page_id = ANY(${pageIds}::bigint[])
-          AND ${visible('pf')} AND ${visible('pt')} AND ${origin}`, policy?.excludePrivate ? { jitOff: true } : undefined);
+          AND ${visible('pf')} AND ${visible('pt')} AND ${origin}`, policy?.excludePrivate ? { jitOff: true, readOnly: true } : undefined);
   for (const row of found) {
     const id = Number(row.to_page_id);
     if (!result.has(id)) result.set(id, row.by_slug);
@@ -93,7 +93,7 @@ export async function aliasCanonicalRefs(
        FROM slug_aliases a JOIN pages p ON p.source_id = a.source_id AND p.slug = a.canonical_slug
        WHERE (a.source_id, a.canonical_slug) IN (
          SELECT * FROM unnest(${refs.map(r => r.source_id)}::text[], ${refs.map(r => r.slug)}::text[])
-       ) AND ${policy ? readFilter('p', policy, true) : trustedSql(rederiveHiddenSql('pages', 'p'))}`, policy?.excludePrivate ? { jitOff: true } : undefined);
+       ) AND ${policy ? readFilter('p', policy, true) : trustedSql(rederiveHiddenSql('pages', 'p'))}`, policy?.excludePrivate ? { jitOff: true, readOnly: true } : undefined);
 }
 
 const STATUS_REDIRECT = `lower(COALESCE(frontmatter->>'status', '')) ~ '(^|[^a-z])(alias|redirect|redirected)([^a-z]|$)'`;
@@ -184,7 +184,7 @@ export async function readPageTwinCandidates(
          FROM pages p
          JOIN sources s ON s.id = p.source_id AND s.archived IS NOT TRUE
         WHERE p.slug = ${slug}${scope}
-          AND p.deleted_at IS NULL${priv}`, opts.excludePrivate ? { jitOff: true } : undefined);
+          AND p.deleted_at IS NULL${priv}`, opts.excludePrivate ? { jitOff: true, readOnly: true } : undefined);
 }
 
 /**

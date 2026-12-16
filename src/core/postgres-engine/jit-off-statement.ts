@@ -43,9 +43,10 @@ export function needsJitOff(pool: Sql, nested: boolean): Promise<boolean> {
 
 // engine-sql-ok: jit is a Postgres server setting; PGLite has no JIT provider
 export async function runJitOffStatement<T>(conn: Sql, nested: boolean, sql: string, params: unknown[] | undefined,
-  opts: { signal?: AbortSignal; timeoutMs?: number; deadlineAt?: number; prepare?: boolean }, run: RunStatement, onReserved: () => void): Promise<T[]> {
+  opts: { signal?: AbortSignal; timeoutMs?: number; deadlineAt?: number; readOnly?: boolean; prepare?: boolean }, run: RunStatement, onReserved: () => void): Promise<T[]> {
   if (!nested) return runBoundedStatement<T>(conn, sql, params, { ...opts, jitOff: true }, onReserved, run);
   const [current] = await conn.unsafe(`SELECT current_setting('jit') AS jit`) as unknown as Array<{ jit: string }>;
+  if (opts.signal?.aborted) throw new DOMException('aborted', 'AbortError');
   if (current?.jit === 'off') return run<T>(conn, sql, params, { signal: opts.signal, prepare: opts.prepare });
   const set = conn.unsafe('SET LOCAL jit = off').execute();
   // As in bounded-statement.ts: a signalled statement goes through `run`, which enqueues it a microtask late, so the restore waits for it.
