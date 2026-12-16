@@ -1142,7 +1142,7 @@ async function runPhaseSynthesizeInner(
     const jobsWithPages = new Set<number>();
     const committedOutputs = maintenance ? await loadCommittedOutputsOrDefer(engine, maintenance, childIds, { jobRawSource, transcripts: worthProcessing, signal: opts.signal }) : undefined;
     let writtenRefs = withTranscriptSeats(await collectChildPutPageSlugs(engine, childIds, chunkInfo, cycleSourceId, jobRawSource, jobsWithPages, committedOutputs?.outputs), worthProcessing);
-    let finalizedRefs = writtenRefs;
+    let finalizedRefs = writtenRefs, summaryExcludedSlugs = new Set<string>();
 
     // Grounding gate: verify every page the children wrote (whole page when
     // created this run, new units only otherwise), BEFORE the provenance
@@ -1156,8 +1156,7 @@ async function runPhaseSynthesizeInner(
     if (maintenance) {
       const processed = await postprocessManagedSynthesis(engine, maintenance, writtenRefs, childIds, jobRawSource,
         worthProcessing, { cycleDate: summaryDate, quoteVerify: config.quoteVerify, sinceByTranscript, signal: opts.signal, grounding, committedOutputs, meetingTranscriptsDir: config.meetingTranscriptsDir });
-      writtenRefs = processed.writtenRefs;
-      finalizedRefs = processed.finalizedRefs;
+      [writtenRefs, finalizedRefs, summaryExcludedSlugs] = [processed.writtenRefs, processed.finalizedRefs, processed.summaryExcludedSlugs ?? new Set<string>()];
       [publishPending, postprocessConflicts, postprocessDeferral] = [processed.pending, processed.conflicts, processed.deferral];
       quoteVerifyStats = config.quoteVerify ? processed.stats : null;
     } else if (config.quoteVerify && writtenRefs.length > 0) {
@@ -1181,9 +1180,11 @@ async function runPhaseSynthesizeInner(
 
     const summarySlug = buildDreamSummarySlug(config.outputRoot, summaryDate);
     const writtenSlugs = writtenRefs.map(r => r.slug);
-    if (SUMMARY_SLUG_RE.test(summarySlug) && !publishPending) {
-      const preserveSummary = !writtenRefs.length && await engine.readPageSnapshot(summarySlug, { sourceId: cycleSourceId });
-      if (!preserveSummary) await writeSummaryPage(engine, brainDir, summarySlug, summaryDate, finalizedRefs.map(r => r.slug), childOutcomes, cycleSourceId, opts.signal, maintenance, summaryRevision)
+    const summarySlugs = (summaryExcludedSlugs.size ? finalizedRefs.filter(r => !summaryExcludedSlugs.has(r.slug)) : finalizedRefs).map(r => r.slug);
+    const summaryWrittenCount = summaryExcludedSlugs.size ? writtenRefs.filter(r => !summaryExcludedSlugs.has(r.slug)).length : writtenRefs.length;
+    if (SUMMARY_SLUG_RE.test(summarySlug) && !publishPending && !(summaryExcludedSlugs.size > 0 && !summarySlugs.length)) {
+      const preserveSummary = !summaryWrittenCount && await engine.readPageSnapshot(summarySlug, { sourceId: cycleSourceId });
+      if (!preserveSummary) await writeSummaryPage(engine, brainDir, summarySlug, summaryDate, summarySlugs, childOutcomes, cycleSourceId, opts.signal, maintenance, summaryRevision)
         .then(held => held && fileHolds.push(held), (e: unknown) => { deferPublishOrThrow(e, summarySlug); publishPending++; });
     }
 
