@@ -14,7 +14,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { authorizeStoredRequest } from '../persistence/authority.ts';
-import { withoutCallerAccess } from '../search/private-visibility.ts';
+import { readHonorAliases, withoutCallerAccess } from '../search/private-visibility.ts';
 import { digest } from '../persistence/digest.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
@@ -159,6 +159,7 @@ async function hasLiveStdioMemberBinding(engine: BrainEngine): Promise<boolean> 
 
 async function withVisibilityEngineScope<T>(engine: BrainEngine, fn: () => Promise<T>): Promise<T> {
   if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  await readHonorAliases(engine, { onError: 'fail_closed' });
   return withoutCallerAccess(() => withEngineScope(engine, fn));
 }
 

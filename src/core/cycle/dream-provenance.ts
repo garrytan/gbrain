@@ -2,7 +2,7 @@ import type { BrainEngine } from '../engine.ts';
 import { throwIfAborted } from '../abort-check.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
-import { privatePagesFilterFragment, withoutCallerAccess } from '../search/private-visibility.ts';
+import { privatePagesFilterFragment, readHonorAliases, withoutCallerAccess } from '../search/private-visibility.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { derivedMaintenanceTransaction } from '../trust/taint.ts';
 import type { TaintInput, WriteTrust } from '../trust/tier.ts';
@@ -91,6 +91,7 @@ export async function summaryProvenanceLines(
   opts: { sourceId: string; cycleDate: string; summarySlug: string; writtenSlugs: string[] },
 ): Promise<string[]> {
   if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  await readHonorAliases(engine, { onError: 'fail_closed' });
   const [row] = await withoutCallerAccess(() => withEngineScope(engine, () => engine.executeRaw<{ found: number; earlier: number }>(
     `SELECT count(*) FILTER (WHERE frontmatter->>'dream_cycle_date' = $2 AND slug <> $3)::int AS found,
             count(*) FILTER (WHERE slug = ANY($4::text[]) AND COALESCE(frontmatter->>'dream_cycle_date', '') NOT IN ('', $2))::int AS earlier

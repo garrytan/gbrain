@@ -534,14 +534,20 @@ test('#10933 security: unmanaged brain with owner-only folder rule excludes owne
   await fixture(async ({ engine, sourceId, root, opts }) => {
     const cleanupRule = await installOwnerOnlyReflectionsRule(engine, sourceId);
     try {
-      await engine.setConfig('persistence_brain.enabled', 'false');
+      await disposePersistenceConsumer(engine);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
       const report = await runPhaseSynthesize(engine, opts);
       expect({ status: report.status, error: report.error }).toEqual({ status: 'ok', error: undefined });
+      const [{ n: managedPostprocessRows }] = await engine.executeRaw<{ n: number }>(
+        "SELECT count(*)::int AS n FROM persistence_requests WHERE source_id = $1 AND intent->>'kind' = 'managed_maintenance_page'",
+        [sourceId],
+      );
+      expect(managedPostprocessRows).toBe(0);
       const summarySlug = String(report.details.summary_slug);
       expect(await engine.readPageSnapshot(summarySlug, { sourceId })).toBeNull();
       expect(existsSync(join(root, `${summarySlug}.md`))).toBe(false);
     } finally {
-      await engine.setConfig('persistence_brain.enabled', 'true');
+      await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
       await cleanupRule();
     }
   });
