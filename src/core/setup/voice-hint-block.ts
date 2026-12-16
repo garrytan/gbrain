@@ -51,9 +51,6 @@ export function renderVoiceHintBlock(harness: string): string {
   ].join('\n');
 }
 
-export function renderVoiceHintSnippet(harness: string): string {
-  return `${VOICE_HINT_BEGIN}\n${renderVoiceHintBlock(harness)}\n${VOICE_HINT_END}\n`;
-}
 
 export interface VoiceHintLedgerEntry {
   harness: string;

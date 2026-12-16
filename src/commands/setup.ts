@@ -1254,16 +1254,12 @@ async function runInstructionsOnly(flags: SetupFlags, out: Out): Promise<number>
   const adapter = HARNESS_ADAPTERS.find((a) => a.id === harness)!;
   const envSurface = process.env.GBRAIN_SURFACE;
   const surface = flags.surface ?? (isRegistrationSurface(envSurface) ? envSurface : undefined);
-  const hermesMcp = harness === 'hermes' && !flags.instructionsOnly
-    ? hermesMcpStep({ hermesHome: dirname((brainFirstTarget('hermes', {}) as { path: string }).path), name: flags.name, surface, defaults: registrationProfile('hermes', loadConfigFileOnly()), gbrainBin: flags.gbrainBin ?? resolveGbrainBin(), remove: flags.remove, dryRun: flags.dryRun })
-    : null;
-  const served = surface ?? hermesMcp?.surface, access: BrainFirstAccess = { kind: 'mcp', server: flags.name, ...(served ? { surface: served } : {}), ...(flags.serves === 'several' && servesBound(flags) ? { serves: 'several' as const } : {}) };
-  const mcp = hermesMcp ? { setup: hermesMcp.action, docs: adapter.guide, detail: hermesMcp.detail, ...(hermesMcp.command ? { command: hermesMcp.command } : {}) }
-    : { setup: flags.instructionsOnly ? 'unchanged' as const : 'manual' as const, docs: adapter.guide };
   const exposure = flags.remove || !BOT_HARNESSES.includes(harness) ? null
     : sharedTokenNotice({ kind: 'stdio', harness }, { harness, serves: exposureServesVia(flags.gbrainBin ?? resolveGbrainBin()) });
   const notices = renderedExposure(exposure);
   if (!isBrainFirstHarness(harness)) {
+    const access: BrainFirstAccess = { kind: 'mcp', server: flags.name, ...(surface ? { surface } : {}), ...(flags.serves === 'several' && servesBound(flags) ? { serves: 'several' as const } : {}) };
+    const mcp = { setup: flags.instructionsOnly ? 'unchanged' as const : 'manual' as const, docs: adapter.guide };
     const pasted: BrainFirstAccess = adapter.connection === 'thin-cli' ? { kind: 'cli', launcher: flags.gbrainBin ?? 'gbrain' } : access;
     const snippet = renderBrainFirstSnippet(harness, pasted, 'delete this block');
     if (out.json) {
@@ -1282,16 +1278,16 @@ async function runInstructionsOnly(flags: SetupFlags, out: Out): Promise<number>
   const projectDir = harness === 'cursor' || (harness === 'claude-code' && flags.scope === 'project') ? realpathSync(process.cwd()) : undefined;
   const where = { scope: harness === 'claude-code' ? flags.scope ?? 'user' : undefined, projectDir };
   const target = brainFirstTarget(harness, { ...where, workspace: flags.workspace });
-  if ('error' in target) {
-    return refuse(opError('invalid_params', target.error, 'Pass --workspace <absolute dir> for the agent whose AGENTS.md should carry the block.'), out);
-  }
+  if ('error' in target) return refuse(opError('invalid_params', target.error, 'Pass --workspace <absolute dir> for the agent whose AGENTS.md should carry the block.'), out);
   const vhPre = voiceHintPrecheck({ harness, target, voiceHint: flags.voiceHint, remove: flags.remove }); if (vhPre) return refuse(vhPre, out);
+  const hermesMcp = harness === 'hermes' && !flags.instructionsOnly ? hermesMcpStep({ hermesHome: dirname(target.path), name: flags.name, surface, defaults: registrationProfile('hermes', loadConfigFileOnly()), gbrainBin: flags.gbrainBin ?? resolveGbrainBin(), remove: flags.remove, dryRun: flags.dryRun }) : null;
+  const served = surface ?? hermesMcp?.surface, access: BrainFirstAccess = { kind: 'mcp', server: flags.name, ...(served ? { surface: served } : {}), ...(flags.serves === 'several' && servesBound(flags) ? { serves: 'several' as const } : {}) };
+  const mcp = hermesMcp ? { setup: hermesMcp.action, docs: adapter.guide, detail: hermesMcp.detail, ...(hermesMcp.command ? { command: hermesMcp.command } : {}) } : { setup: flags.instructionsOnly ? 'unchanged' as const : 'manual' as const, docs: adapter.guide };
   const earlyOff = harness === 'openclaw' && !flags.remove && flags.skillResolver === 'off' ? await openclawSkillFor(flags) : null; if (earlyOff?.error) return refuse(openclawSkillRefusal(earlyOff), out);
-  let instructions: BrainFirstOutcome | null, skills: SkillsBlockOutcome | null, voiceHint: ReturnType<typeof voiceHintSetupStep>;
+  let instructions: BrainFirstOutcome | null = null, skills: SkillsBlockOutcome | null = null, voiceHint: ReturnType<typeof voiceHintSetupStep>;
   if (flags.remove) {
     voiceHint = voiceHintSetupStep({ harness, target, voiceHint: flags.voiceHint, remove: true, dryRun: flags.dryRun, workspace: flags.workspace });
-    skills = removeSkillsFor(harness, where, flags);
-    instructions = removeBrainFirstFor(harness, where, flags);
+    if (voiceHint?.action !== 'preserve') { skills = removeSkillsFor(harness, where, flags); instructions = removeBrainFirstFor(harness, where, flags); }
   } else {
     say(out, `Target (${adapter.label}): ${target.path} (${target.role})`);
     const decision = resolveBrainFirstDecision(flags.instructions, priorBrainFirst(harness, target.path));

@@ -20,10 +20,14 @@ import { join, resolve } from 'node:path';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { BRAIN_FIRST_BEGIN, BRAIN_FIRST_END, brainFirstLedgerPath, renderBrainFirstBlock } from '../src/core/setup/brain-first.ts';
+import { CLI_FLAG_REGISTRY } from '../src/core/cli-flag-registry.generated.ts';
 import {
   VOICE_HINT_BEGIN,
   VOICE_HINT_END,
   renderVoiceHintBlock,
+  voiceHintDamagedRefusal,
+  voiceHintUnreadableRefusal,
+  voiceHintUnsupportedRefusal,
 } from '../src/core/setup/voice-hint-block.ts';
 import {
   syncVoiceHint,
@@ -587,17 +591,151 @@ describe('voice-hint eval corpus & plain-language guide hygiene', () => {
     expect(block).toContain('Never infer consent, approval, authority');
   });
 
-  test('docs/guides/voice-hint.md covers all 6 plain-language user questions', () => {
+  test('refusal docs paths resolve on disk and CLI flag registry exposes voice-hint flags', () => {
+    const refusals = [
+      voiceHintUnsupportedRefusal('claude-code'),
+      voiceHintDamagedRefusal({ harness: 'openclaw', path: '/tmp/AGENTS.md', role: 'r', decision: { value: 'declined', source: 'flag' }, action: 'preserve', state_before: 'damaged', detail: 'damaged' }),
+      voiceHintUnreadableRefusal('/tmp/AGENTS.md', 'EISDIR'),
+    ];
+    for (const r of refusals) {
+      expect(r.docs).toBe('docs/guides/voice-hint.md');
+      expect(existsSync(join(REPO, r.docs!))).toBe(true);
+    }
+    expect(CLI_FLAG_REGISTRY.setup).toContain('--voice-hint');
+    expect(CLI_FLAG_REGISTRY.setup).toContain('--no-voice-hint');
     const doc = read(join(REPO, 'docs/guides/voice-hint.md'));
-    expect(doc).toContain('## 1. Why this exists');
-    expect(doc).toContain('## 2. Concrete examples');
-    expect(doc).toContain('## 3. Limitations');
-    expect(doc).toContain('## 4. Privacy and retention');
-    expect(doc).toContain('## 5. Compatible hosts');
-    expect(doc).toContain('## 6. Enable, check, and disable');
-    expect(doc).toContain('--voice-hint');
-    expect(doc).toContain('--no-voice-hint');
-    expect(doc).toContain('gbrain doctor --only harness_wiring');
-    expect(doc).toContain('default-OFF');
+    for (const token of ['--voice-hint', '--no-voice-hint', '--remove', 'gbrain doctor --only harness_wiring', 'default-OFF', 'OpenClaw', 'ephemeral', 'abstained']) {
+      expect(doc).toContain(token);
+    }
+  });
+});
+
+describe('voice-hint Pass 2 hardening: concurrency, doctor quoting/preservation, Hermes precheck, and Codex secondary targets', () => {
+  test('syncVoiceHint re-resolves stale prior decision under lock so concurrent --no-voice-hint is never resurrected', async () => {
+    const b = box();
+    const ws = join(b.home, '.openclaw', 'workspace');
+    mkdirSync(ws, { recursive: true });
+    const agentsPath = join(ws, 'AGENTS.md');
+    writeFileSync(agentsPath, '# OpenClaw\n');
+    const on = await setup(b, ['openclaw', '--instructions-only', '--voice-hint']);
+    expect(on.exitCode).toBe(0);
+    expect(read(agentsPath)).toContain(VOICE_HINT_BEGIN);
+
+    // Simulate concurrent --no-voice-hint finishing before bare setup acquires the lock
+    const off = await setup(b, ['openclaw', '--instructions-only', '--no-voice-hint']);
+    expect(off.exitCode).toBe(0);
+    expect(read(agentsPath)).not.toContain(VOICE_HINT_BEGIN);
+
+    // Stale accepted/prior decision computed before the opt-out must re-resolve to declined under lock
+    withEnv({ HOME: b.home, GBRAIN_HOME: b.home }, () => {
+      const out = syncVoiceHint({
+        target: { harness: 'openclaw', path: agentsPath, role: 'OpenClaw workspace', project: false },
+        decision: { value: 'accepted', source: 'prior' },
+        writer: 'gbrain setup openclaw',
+        dryRun: false,
+      });
+      expect(out.decision.value).toBe('declined');
+      expect(read(agentsPath)).not.toContain(VOICE_HINT_BEGIN);
+      const ledger = JSON.parse(read(voiceHintLedgerPath())) as { entries: Array<{ status: string }> };
+      expect(ledger.entries[0]?.status).toBe('declined');
+    });
+  });
+
+  test('doctor refresh_argv preserves custom --name/--surface/--serves, passes --no-instructions on orphans, quotes metacharacters, and sets actor:user for Codex', async () => {
+    const b = box();
+    const metaWs = join(b.home, 'my agent $(id) ws');
+    mkdirSync(metaWs, { recursive: true });
+    const agentsPath = join(metaWs, 'AGENTS.md');
+    writeFileSync(agentsPath, '# Custom workspace\n');
+
+    // Install with custom --name and --surface
+    const on = await setup(b, ['openclaw', '--instructions-only', '--name', 'team-brain', '--surface', 'full', '--voice-hint', '--workspace', metaWs]);
+    expect(on.exitCode).toBe(0);
+    // Make voice-hint stale and verify doctor refresh_argv preserves --name team-brain --surface full and shell-quotes path
+    writeFileSync(agentsPath, read(agentsPath).replace(/<!-- gbrain voice-hint v\d+/, '<!-- gbrain voice-hint v0'));
+    let refreshArgv: string[] = [];
+    withEnv({ HOME: b.home, GBRAIN_HOME: b.home }, () => {
+      const views = voiceHintViews();
+      expect(views).toHaveLength(1);
+      expect(views[0]?.state).toBe('stale');
+      refreshArgv = views[0]!.refresh_argv;
+      expect(refreshArgv).toContain('--name');
+      expect(refreshArgv).toContain('team-brain');
+      expect(refreshArgv).toContain('--surface');
+      expect(refreshArgv).toContain('full');
+      expect(views[0]!.refresh).toContain(`'${metaWs}'`);
+    });
+    // Executing refresh_argv upgrades voice-hint while keeping team-brain in brain-first
+    const refreshed = await setup(b, refreshArgv.slice(2));
+    expect(refreshed.exitCode).toBe(0);
+    expect(read(agentsPath)).toContain('team-brain');
+    expect(read(agentsPath)).toContain('<!-- gbrain voice-hint v1');
+
+    // Orphan voice-hint with NO brain-first record includes --no-instructions so brain-first is NOT installed
+    const b2 = box();
+    const ws2 = join(b2.home, '.openclaw', 'workspace');
+    mkdirSync(ws2, { recursive: true });
+    const agents2 = join(ws2, 'AGENTS.md');
+    writeFileSync(agents2, `# Plain\n${VOICE_HINT_BEGIN}\n${renderVoiceHintBlock('openclaw')}\n${VOICE_HINT_END}\n`);
+    mkdirSync(join(b2.home, '.gbrain'), { recursive: true });
+    writeFileSync(join(b2.home, '.gbrain', 'voice-hint-instructions.json'), JSON.stringify({
+      version: 1, entries: [{ harness: 'openclaw', path: agents2, status: 'declined', block_version: 1, writer: 'test', created_file: false, updated_at: new Date().toISOString() }],
+    }));
+    let orphanArgv: string[] = [];
+    withEnv({ HOME: b2.home, GBRAIN_HOME: b2.home }, () => {
+      const views = voiceHintViews();
+      expect(views[0]?.state).toBe('orphan_present');
+      orphanArgv = views[0]!.refresh_argv;
+      expect(orphanArgv).toContain('--no-instructions');
+      expect(orphanArgv).toContain('--no-voice-hint');
+    });
+    const cleaned = await setup(b2, orphanArgv.slice(2));
+    expect(cleaned.exitCode).toBe(0);
+    expect(read(agents2)).not.toContain(VOICE_HINT_BEGIN);
+    expect(read(agents2)).not.toContain(BRAIN_FIRST_BEGIN);
+
+    // Unsupported harness installed entry emits orphan_present (never current) and Codex uses actor:'user'
+    const codexDir = join(b2.home, '.codex');
+    mkdirSync(codexDir, { recursive: true });
+    const codexAgents = join(codexDir, 'AGENTS.md');
+    const codexOverride = join(codexDir, 'AGENTS.override.md');
+    writeFileSync(codexAgents, `# Codex\n${VOICE_HINT_BEGIN}\n${renderVoiceHintBlock('codex')}\n${VOICE_HINT_END}\n`);
+    writeFileSync(codexOverride, '# Active override\n');
+    writeFileSync(join(b2.home, '.gbrain', 'voice-hint-instructions.json'), JSON.stringify({
+      version: 1, entries: [
+        { harness: 'codex', path: codexAgents, status: 'declined', block_version: 1, writer: 'old', created_file: false, updated_at: '2026-01-01T00:00:00Z' },
+        { harness: 'codex', path: codexAgents, status: 'installed', block_version: 1, writer: 'new', created_file: false, updated_at: '2026-01-02T00:00:00Z' },
+      ],
+    }));
+    withEnv({ HOME: b2.home, GBRAIN_HOME: b2.home }, () => {
+      const views = voiceHintViews();
+      // Inspects codexAgents even when AGENTS.override.md is active, flags unsupported installed as orphan_present
+      const v = views.find((x) => x.path === codexAgents);
+      expect(v?.state).toBe('orphan_present');
+      expect(v?.refresh_argv).toContain('--no-voice-hint');
+      const warned = withVoiceHintBlocks({ name: 'harness_wiring', status: 'ok', message: 'ok' }, [v!]);
+      expect(warned.status).toBe('warn');
+      expect(warned.fix?.actor).toBe('user');
+    });
+    // CLI codex --instructions-only --no-voice-hint strips secondary AGENTS.md while AGENTS.override.md is active
+    const codexOff = await setup(b2, ['codex', '--instructions-only', '--no-instructions', '--no-voice-hint']);
+    expect(codexOff.exitCode).toBe(0);
+    expect(read(codexAgents)).not.toContain(VOICE_HINT_BEGIN);
+  });
+
+  test('gbrain setup hermes --remove refuses damaged voice-hint markers before mutating Hermes config.yaml', async () => {
+    const b = box();
+    const hermesDir = join(b.home, '.hermes');
+    mkdirSync(hermesDir, { recursive: true });
+    const configPath = join(hermesDir, 'config.yaml');
+    const origCfg = 'mcp_servers:\n  gbrain:\n    command: /usr/local/bin/gbrain\n';
+    writeFileSync(configPath, origCfg);
+    writeFileSync(join(hermesDir, 'SOUL.md'), `# Identity\n${VOICE_HINT_BEGIN}\norphan\n`);
+
+    const r = await setup(b, ['hermes', '--remove']);
+    expect(r.exitCode).not.toBe(0);
+    expect(r.doc?.reason).toBe('voice_hint_markers_damaged');
+    expect(r.doc?.detail).toBe('side_effects: none');
+    expect(read(configPath)).toBe(origCfg);
   });
 });

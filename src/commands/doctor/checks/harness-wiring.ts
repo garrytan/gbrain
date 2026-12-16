@@ -683,10 +683,14 @@ export function withVoiceHintBlocks(check: Check, views: VoiceHintView[]): Check
         user_message: `Fix or delete the damaged <!-- gbrain:voice-hint:* --> markers in ${first.path}, then run: ${first.refresh}` }
     : project
       ? { consent: [], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME),
-        why: `Updates or removes only the marked voice-hint block in ${first.path}; surrounding text stays unchanged.`,
+        why: `Refreshes or removes the marked voice-hint block in ${first.path} while preserving existing brain-first wiring settings.`,
         user_message: `The voice-hint block in ${first.path} needs attention. From ${projectDir}, run: ${first.refresh}` }
+    : first.harness === 'codex'
+      ? { consent: [], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME),
+        why: `Codex setup can touch Codex instruction and hook files, so run the voice-hint remediation yourself.`,
+        user_message: `The Codex voice-hint block in ${first.path} needs attention. Run: ${first.refresh}` }
     : { argv: first.refresh_argv, consent: ['persistent_install'], actor: 'agent', requires_exclusive: false, verify: doctorVerify(NAME),
-      why: `Updates or removes only the marked voice-hint block in ${first.path}; surrounding text stays unchanged.` };
+      why: `Refreshes or removes the marked voice-hint block in ${first.path} while preserving recorded brain-first settings.` };
   return { name: NAME, status: 'warn', message, details, fix };
 }
 

@@ -5,6 +5,7 @@
  */
 import { lstatSync, readFileSync, unlinkSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { shellQuote } from '../core/agent-output.ts';
 import { atomicWriteTextFile } from '../core/bootstrap/atomic-write.ts';
 import { configDir } from '../core/config.ts';
 import { probeBlock, removeBlock, spliceBlock } from '../core/managed-block.ts';
@@ -17,6 +18,7 @@ import {
   isBrainFirstHarness,
   isProjectSurface,
   latestLedgerMatch,
+  priorBrainFirst,
   readBrainFirstLedger,
   sameLedgerPath,
   underInstructionLedgerLock,
@@ -161,6 +163,21 @@ function ownedEmptyFile(prior: VoiceHintLedgerEntry | undefined, path: string, s
   return (prior?.created_file ?? false) && !lstatSync(path).isSymbolicLink() && (stripped.trim() === '' || stripped === CURSOR_HEAD);
 }
 
+function secondaryGlobalPaths(ledger: VoiceHintLedgerEntry[], harness: string, keepPath: string, project: boolean, installedOnly: boolean): string[] {
+  if (harness === 'openclaw' || project) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const e of ledger) {
+    if (e.harness !== harness || sameLedgerPath(e.path, keepPath) || isProjectSurface(e.harness, e.path)) continue;
+    if (installedOnly && e.status !== 'installed') continue;
+    const key = canonicalizePath(e.path);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(e.path);
+  }
+  return out;
+}
+
 /**
  * Strip secondary user-global targets when opting out on harnesses whose
  * user-global target can move (e.g. Codex AGENTS.override.md). Matches
@@ -168,23 +185,21 @@ function ownedEmptyFile(prior: VoiceHintLedgerEntry | undefined, path: string, s
  * agent). Returns any preserve failure rather than discarding it.
  */
 function stripOtherTargets(harness: string, keepPath: string, dryRun: boolean): VoiceHintOutcome | null {
-  if (harness === 'openclaw') return null;
-  const others = readVoiceHintLedger().filter((e) =>
-    e.harness === harness && !sameLedgerPath(e.path, keepPath) && e.status === 'installed' && !isProjectSurface(e.harness, e.path));
-  for (const other of others) {
-    const inspected = inspectVoiceHint(other.path);
+  const paths = secondaryGlobalPaths(readVoiceHintLedger(), harness, keepPath, false, true);
+  for (const p of paths) {
+    const inspected = inspectVoiceHint(p);
     if (inspected.state === 'damaged' || inspected.state === 'unreadable') {
       return {
-        harness: other.harness, path: other.path, role: 'instruction file',
+        harness, path: p, role: 'instruction file',
         decision: { value: 'declined', source: 'flag' }, action: 'preserve', state_before: inspected.state,
         detail: inspected.state === 'damaged'
-          ? `the voice-hint markers in ${other.path} were hand-edited; remove the block by hand`
-          : `${other.path} could not be read (${inspected.error ?? 'unreadable'}); nothing was changed`,
+          ? `the voice-hint markers in ${p} were hand-edited; remove the block by hand`
+          : `${p} could not be read (${inspected.error ?? 'unreadable'}); nothing was changed`,
       };
     }
   }
-  for (const other of others) {
-    const r = removeVoiceHintLocked({ harness: other.harness, path: other.path, dryRun, recordDeclined: true });
+  for (const p of paths) {
+    const r = removeVoiceHintLocked({ harness, path: p, dryRun, recordDeclined: true });
     if (r.action === 'preserve') return r;
   }
   return null;
@@ -269,11 +284,23 @@ export function syncVoiceHint(opts: {
 }): VoiceHintOutcome {
   return underInstructionLedgerLock(
     opts.dryRun,
-    () => {
-      if (opts.decision.value === 'accepted' && !isVoiceHintCapableHarness(opts.target.harness)) {
+    (outermost) => {
+      let decision = opts.decision;
+      if (outermost && (decision.source === 'prior' || decision.source === 'default')) {
+        try {
+          decision = resolveVoiceHintDecision(undefined, priorVoiceHint(opts.target.harness, opts.target.path));
+        } catch (e) {
+          return {
+            harness: opts.target.harness, path: opts.target.path, role: opts.target.role,
+            decision, action: 'preserve', state_before: inspectVoiceHint(opts.target.path).state,
+            detail: e instanceof Error ? e.message : String(e),
+          };
+        }
+      }
+      if (decision.value === 'accepted' && !isVoiceHintCapableHarness(opts.target.harness)) {
         return {
           harness: opts.target.harness, path: opts.target.path, role: opts.target.role,
-          decision: opts.decision, action: 'preserve', state_before: inspectVoiceHint(opts.target.path).state,
+          decision, action: 'preserve', state_before: inspectVoiceHint(opts.target.path).state,
           detail: voiceHintUnsupportedRefusal(opts.target.harness).message,
         };
       }
@@ -283,12 +310,12 @@ export function syncVoiceHint(opts: {
         } catch (e) {
           return {
             harness: opts.target.harness, path: opts.target.path, role: opts.target.role,
-            decision: opts.decision, action: 'preserve', state_before: inspectVoiceHint(opts.target.path).state,
+            decision, action: 'preserve', state_before: inspectVoiceHint(opts.target.path).state,
             detail: e instanceof Error ? e.message : String(e),
           };
         }
       }
-      return syncVoiceHintLocked(opts);
+      return syncVoiceHintLocked({ ...opts, decision });
     },
     (why) => ({
       harness: opts.target.harness, path: opts.target.path, role: opts.target.role,
@@ -347,43 +374,39 @@ function removeVoiceHintLocked(opts: { harness: string; path: string; dryRun: bo
   }
 }
 
-export function removeVoiceHint(opts: { harness: string; path: string; dryRun: boolean }): VoiceHintOutcome {
-  return underInstructionLedgerLock(
-    opts.dryRun,
-    () => removeVoiceHintLocked(opts),
-    (why) => ({
-      harness: opts.harness, path: opts.path, role: 'instruction file',
-      decision: { value: 'declined', source: 'flag' }, action: 'preserve',
-      state_before: inspectVoiceHint(opts.path).state, detail: `${why}; ${opts.path} was left as it was`,
-    }),
-  );
-}
-
-/** Fail-closed pre-check before brain-first/skills mutate anything on disk. */
+/** Fail-closed pre-check before hermesMcpStep, brain-first, or skills mutate anything on disk. */
 export function voiceHintPrecheck(opts: {
   harness: BrainFirstHarness;
   target: BrainFirstTarget;
   voiceHint?: boolean;
   remove: boolean;
 }): OperationError | null {
-  if (opts.voiceHint === undefined && !opts.remove) return null;
+  let ledger: VoiceHintLedgerEntry[];
   try {
-    readVoiceHintLedger();
+    ledger = readVoiceHintLedger();
   } catch (e) {
     const path = e instanceof VoiceHintLedgerUnreadable ? e.path : voiceHintLedgerPath();
     return voiceHintUnreadableRefusal(path, e instanceof Error ? e.message : String(e));
   }
-  const inspected = inspectVoiceHint(opts.target.path);
-  if (inspected.state === 'damaged') {
-    return voiceHintDamagedRefusal({
-      harness: opts.harness, path: opts.target.path, role: opts.target.role,
-      decision: { value: opts.voiceHint === true ? 'accepted' : 'declined', source: 'flag' },
-      action: 'preserve', state_before: 'damaged',
-      detail: `the voice-hint markers in ${opts.target.path} were hand-edited (duplicate, orphan or out of order)`,
-    });
+  const checkPaths = [opts.target.path];
+  if (opts.remove || opts.voiceHint === false) {
+    checkPaths.push(...secondaryGlobalPaths(ledger, opts.harness, opts.target.path, opts.target.project, !opts.remove));
   }
-  if (inspected.state === 'unreadable') {
-    return voiceHintUnreadableRefusal(opts.target.path, inspected.error ?? 'unreadable');
+  for (const p of checkPaths) {
+    const inspected = inspectVoiceHint(p);
+    if (inspected.state === 'damaged') {
+      const dec: VoiceHintDecision = opts.voiceHint === true
+        ? { value: 'accepted', source: 'flag' }
+        : { value: 'declined', source: opts.voiceHint === false || opts.remove ? 'flag' : 'default' };
+      return voiceHintDamagedRefusal({
+        harness: opts.harness, path: p, role: opts.target.role,
+        decision: dec, action: 'preserve', state_before: 'damaged',
+        detail: `the voice-hint markers in ${p} were hand-edited (duplicate, orphan or out of order)`,
+      });
+    }
+    if (inspected.state === 'unreadable' && (opts.voiceHint !== undefined || opts.remove || latestLedgerMatch(ledger, opts.harness, p))) {
+      return voiceHintUnreadableRefusal(p, inspected.error ?? 'unreadable');
+    }
   }
   return null;
 }
@@ -424,12 +447,7 @@ export function voiceHintSetupStep(opts: {
         }
         if (opts.remove) {
           // OpenClaw workspaces are independent agents (matching brain-first.ts:533), so --remove targets only opts.target.path.
-          const secondary = opts.harness === 'openclaw' || opts.target.project
-            ? []
-            : ledger
-              .filter((e) => e.harness === opts.harness && !sameLedgerPath(e.path, opts.target.path) && !isProjectSurface(e.harness, e.path))
-              .map((e) => e.path);
-          const paths = [opts.target.path, ...secondary];
+          const paths = [opts.target.path, ...secondaryGlobalPaths(ledger, opts.harness, opts.target.path, opts.target.project, false)];
           for (const p of paths) {
             const st = inspectVoiceHint(p);
             if (st.state === 'damaged' || st.state === 'unreadable') {
@@ -453,8 +471,7 @@ export function voiceHintSetupStep(opts: {
           return last;
         }
         const prior = latestLedgerMatch(ledger, opts.harness, opts.target.path);
-        const hasOtherNonOpenclaw = opts.voiceHint === false && opts.harness !== 'openclaw' && !opts.target.project && ledger.some((e) =>
-          e.harness === opts.harness && e.status === 'installed' && !sameLedgerPath(e.path, opts.target.path) && !isProjectSurface(e.harness, e.path));
+        const hasOtherNonOpenclaw = opts.voiceHint === false && secondaryGlobalPaths(ledger, opts.harness, opts.target.path, opts.target.project, true).length > 0;
         if (opts.voiceHint === false && !prior && !hasOtherNonOpenclaw && (inspected.state === 'no_file' || inspected.state === 'absent')) {
           return {
             harness: opts.harness, path: opts.target.path, role: opts.target.role,
@@ -511,6 +528,11 @@ export function voiceHintViews(): VoiceHintView[] {
       refresh_argv: [],
     }];
   }
+  // Resolve canonical duplicates using latest-entry-wins (matching latestLedgerMatch).
+  const latestEntries = new Map<string, VoiceHintLedgerEntry>();
+  for (const e of entries) {
+    latestEntries.set(`${e.harness}:${canonicalizePath(e.path)}`, e);
+  }
   const views: VoiceHintView[] = [];
   const seen = new Set<string>();
   const add = (harness: string, path: string, state: VoiceHintViewState, forceOptOut = false, refreshOverride?: string) => {
@@ -522,28 +544,44 @@ export function voiceHintViews(): VoiceHintView[] {
       return;
     }
     const flag = state === 'orphan_present' || forceOptOut || !isVoiceHintCapableHarness(harness) ? '--no-voice-hint' : '--voice-hint';
+    const bf = isBrainFirstHarness(harness) ? priorBrainFirst(harness, path) : undefined;
+    const access = bf?.status === 'installed' ? bf.access : undefined;
     const refresh_argv = [
-      'gbrain', 'setup', harness, '--instructions-only', flag,
+      'gbrain', 'setup', harness, '--instructions-only',
+      ...(access?.kind === 'mcp' && access.server !== 'gbrain' ? ['--name', access.server] : []),
+      ...(access?.kind === 'mcp' && access.surface ? ['--surface', access.surface] : []),
+      ...(access?.kind === 'mcp' && access.serves === 'several' ? ['--serves', 'several'] : []),
+      ...(bf?.status !== 'installed' ? ['--no-instructions'] : []),
+      flag,
       ...(harness === 'openclaw' ? ['--workspace', dirname(path)] : []),
       ...(harness === 'claude-code' && basename(path) === 'CLAUDE.local.md' ? ['--scope', 'project'] : []),
     ];
-    views.push({ harness, path, state, refresh: refreshOverride ?? refresh_argv.join(' '), refresh_argv });
+    views.push({ harness, path, state, refresh: refreshOverride ?? shellQuote(refresh_argv), refresh_argv });
   };
-  for (const e of entries) {
-    const live = e.harness === 'codex' && isBrainFirstHarness(e.harness) ? brainFirstTarget('codex') : undefined;
-    const path = live && !('error' in live) && dirname(live.path) === dirname(e.path) ? live.path : e.path;
-    const inspected = inspectVoiceHint(path, renderVoiceHintBlock(e.harness));
+  const inspectLedgerEntry = (e: VoiceHintLedgerEntry, targetPath: string) => {
+    const inspected = inspectVoiceHint(targetPath, renderVoiceHintBlock(e.harness));
+    const capable = isVoiceHintCapableHarness(e.harness);
     if (inspected.state === 'unreadable') {
-      add(e.harness, path, 'unreadable', false, inspected.error);
-    } else if (e.status === 'installed') {
+      add(e.harness, targetPath, 'unreadable', false, inspected.error);
+    } else if (e.status === 'installed' && capable) {
       const s: VoiceHintViewState = inspected.state === 'current' ? 'current'
         : inspected.state === 'stale' ? 'stale'
           : inspected.state === 'damaged' ? 'damaged' : 'missing';
-      add(e.harness, path, s);
+      add(e.harness, targetPath, s);
     } else if (inspected.state === 'damaged') {
-      add(e.harness, path, 'damaged', true);
+      add(e.harness, targetPath, 'damaged', true);
     } else if (inspected.state === 'current' || inspected.state === 'stale') {
-      add(e.harness, path, 'orphan_present', true);
+      add(e.harness, targetPath, 'orphan_present', true);
+    }
+  };
+  for (const e of latestEntries.values()) {
+    const live = e.harness === 'codex' && isBrainFirstHarness(e.harness) ? brainFirstTarget('codex') : undefined;
+    const switched = live && !('error' in live) && dirname(live.path) === dirname(e.path) && !sameLedgerPath(live.path, e.path);
+    if (switched) {
+      inspectLedgerEntry(e, live.path);
+      inspectLedgerEntry({ ...e, status: 'declined' }, e.path);
+    } else {
+      inspectLedgerEntry(e, e.path);
     }
   }
   for (const bf of readBrainFirstLedger()) {

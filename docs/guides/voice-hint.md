@@ -88,4 +88,4 @@ gbrain setup openclaw --instructions-only --no-voice-hint
 gbrain setup openclaw --instructions-only --remove
 ```
 
-Disabling records the opt-out so a later bare `gbrain setup openclaw` run will not put the block back. If markers were hand-edited (`damaged`), GBrain refuses without modifying the file and prints the exact repair command.
+If you installed brain-first with custom `--name`, `--surface`, or `--serves` flags, pass those same flags when refreshing or disabling (or add `--no-instructions` to change only the voice-hint block without installing brain-first). Disabling records the opt-out so a later bare `gbrain setup openclaw` run will not put the block back. If markers were hand-edited (`damaged`), GBrain refuses without modifying the file and prints the exact repair command.
