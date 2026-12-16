@@ -26,7 +26,10 @@ import { createHash } from 'node:crypto';
 import type { Action } from '../agent-output.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { DegradedStageEntry, SearchOpts, SearchResult } from '../types.ts';
-import { opError, type OperationContext } from '../ops/contract.ts';
+import { OperationError, opError, type OperationContext } from '../ops/contract.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { isKeywordSkippedAfterTimeout } from '../postgres-engine/keyword-timeout-cache.ts';
+import { isDatetimeInputError } from '../utils.ts';
 import { invalidParam } from '../ops/op-fix.ts';
 import { expandEngineTypeFilters } from '../schema-pack/query-types.ts';
 import { KEYWORD_COUNT_CAP, type KeywordPageAfter } from './keyword-statement.ts';
@@ -396,6 +399,20 @@ export type KeywordCount = { total: number; capped: boolean } | { unavailable: '
 const isTimeout = (e: unknown) => /statement timeout|canceling statement/i.test(e instanceof Error ? e.message : String(e))
   || (e as { code?: unknown } | null)?.code === '57014';
 
+const CALLER_CANCELLED = Symbol.for('gbrain.callerCancelled');
+
+export function isKeywordStatementTimeout(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  if ((err as { name?: unknown }).name === 'AbortError') return false;
+  if ((err as Record<symbol, unknown>)[CALLER_CANCELLED] === true) return false;
+  const code = (err as { code?: unknown }).code;
+  if (code !== undefined && code !== null && code !== '' && code !== '57014') return false;
+  const msg = err instanceof Error ? err.message : String((err as { message?: unknown }).message ?? '');
+  if (/due to user request|user cancel/i.test(msg)) return false;
+  if (code === '57014') return /statement[_ ]timeout|due to statement timeout|deadline|timed out/i.test(msg);
+  return /canceling statement due to statement timeout/i.test(msg);
+}
+
 /** A non-timeout count failure is a bug, not load: its SQLSTATE is logged once per process. */
 let countErrorLogged = false;
 
@@ -477,9 +494,10 @@ export function queryUnlistedCountFilters(p: Record<string, unknown>): string[] 
 }
 
 /** Adds count fields (and the unavailable stage) to a built retrieval meta. */
-export function withCountMeta(meta: Record<string, unknown>, extra: { meta: Record<string, unknown>; degraded?: DegradedStageEntry }): Record<string, unknown> {
-  if (!extra.degraded) return { ...meta, ...extra.meta };
-  return { ...meta, ...extra.meta, degraded: [...((meta.degraded as unknown[] | undefined) ?? []), extra.degraded] };
+export function withCountMeta(meta: Record<string, unknown>, extra: { meta: Record<string, unknown>; degraded?: DegradedStageEntry | readonly DegradedStageEntry[] }): Record<string, unknown> {
+  const incoming = !extra.degraded ? [] : Array.isArray(extra.degraded) ? extra.degraded : [extra.degraded];
+  if (incoming.length === 0) return { ...meta, ...extra.meta };
+  return { ...meta, ...extra.meta, degraded: [...((meta.degraded as unknown[] | undefined) ?? []), ...incoming] };
 }
 
 /** Response meta for the hybrid path: `keyword_total` / `keyword_truncated`, or the unavailable stage. `entityResolved`: the query names an entity or fanned out to another name. */
@@ -507,8 +525,16 @@ export async function readKeywordPage(engine: BrainEngine, p: Record<string, unk
   let bound: DegradedStageEntry | undefined;
   const rowsRead = trackSearchArm('keyword', () => engine.searchKeywordPages(queryText, opts, { limit: limit + 1, ...(paging.cursor ? { after: paging.cursor } : { offset: paging.offset }) }))
     .catch((e: unknown): SearchResult[] => {
-      if (!hasCJK(queryText) || !isTimeout(e)) throw e;
-      bound = { stage: 'keyword_candidates_incomplete', reason: 'timeout' };
+      rethrowCapabilityRefusal(e);
+      if (e instanceof OperationError || isDatetimeInputError(e)) throw e;
+      if (isKeywordSkippedAfterTimeout(e)) {
+        bound = { stage: 'keyword_arm_failed', reason: 'skipped_after_timeout' };
+        return [];
+      }
+      if (!isKeywordStatementTimeout(e)) throw e;
+      bound = hasCJK(queryText)
+        ? { stage: 'keyword_candidates_incomplete', reason: 'timeout' }
+        : { stage: 'keyword_arm_failed', reason: 'timeout' };
       return [];
     });
   const [probe, count] = await Promise.all([rowsRead, countKeywordMatches(engine, queryText, opts, KEYWORD_COUNT_TIMEOUT_MS, rowsRead)]);
@@ -555,6 +581,29 @@ export async function keywordOnlyBounds(engine: BrainEngine, query: string, onBo
   return { onKeywordIncomplete, cjkKeyword: { deadlineMs, onMeta: m => { if (m.incomplete) onBound({ stage: 'keyword_candidates_incomplete', reason: m.reason }); } } };
 }
 
+export async function runKeywordOnlySearch(
+  engine: BrainEngine,
+  query: string,
+  opts: SearchOpts,
+  onDegraded: (entry: DegradedStageEntry) => void,
+): Promise<SearchResult[]> {
+  try {
+    return await trackSearchArm('keyword', () => engine.searchKeyword(query, { keywordTimeoutCache: true, ...opts }));
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    if (err instanceof OperationError || isDatetimeInputError(err)) throw err;
+    if (isKeywordSkippedAfterTimeout(err)) {
+      onDegraded({ stage: 'keyword_arm_failed', reason: 'skipped_after_timeout' });
+      return [];
+    }
+    if (isKeywordStatementTimeout(err)) {
+      onDegraded({ stage: hasCJK(query) ? 'keyword_candidates_incomplete' : 'keyword_arm_failed', reason: 'timeout' });
+      return [];
+    }
+    throw err;
+  }
+}
+
 /**
  * Enumeration is separate from evidence: every enumerated page keeps its row
  * in order. A page whose text did not fit the evidence budget (or could not
@@ -582,9 +631,19 @@ export function searchCountLine(rows: unknown, retrieval: unknown, tool = 'searc
       : `Keyword match count unavailable (${reason}; not a count of zero)`;
     const omitted = Array.isArray(rows) ? rows.filter(x => (x as { evidence_omitted?: unknown })?.evidence_omitted === true).length : 0;
     const shown = Number(r.shown_to) < Number(r.shown_from) ? 'none on this page' : `showing ${r.shown_from}-${r.shown_to}, keyword-score order`;
+    const pageTimedOut = Array.isArray(r.degraded) && r.degraded.some(d => {
+      const entry = d as { stage?: unknown; reason?: unknown };
+      return (entry?.stage === 'keyword_arm_failed' || entry?.stage === 'keyword_candidates_incomplete')
+        && (entry?.reason === 'timeout' || entry?.reason === 'skipped_after_timeout');
+    });
+    const tail = r.next
+      ? ` More: call search with next = ${JSON.stringify(r.next)}`
+      : pageTimedOut && Array.isArray(rows) && rows.length === 0
+        ? ' Keyword page read timed out; not proof of no matches.'
+        : ' No more keyword matches.';
     return `[gbrain search] ${total}; ${shown}.`
       + (omitted ? ` ${omitted} row(s) have evidence_omitted: true (text did not fit token_budget; read with get_page).` : '')
-      + (r.next ? ` More: call search with next = ${JSON.stringify(r.next)}` : ' No more keyword matches.');
+      + tail;
   }
   if (!('keyword_total' in r)) return null;
   const count = typeof r.keyword_total === 'number'

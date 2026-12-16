@@ -354,14 +354,16 @@ describe('end-to-end dispatchToolCall, zero-DDL search_telemetry rollup, value c
     expect(lookups?.value?.total).toBe(7);
   });
 
-  test('hybrid keyword timeout records partial_degraded; keyword_only timeout records failed without changing PR B throw semantics; strict privacy holds', async () => {
+  test('hybrid and keyword_only statement timeouts record partial_degraded; non-timeout keyword_only cancellation records failed; strict privacy holds', async () => {
     const observed: SearchOutcomeRecord[] = [];
     const baseOpts = { remote: true, sourceId: 'default', config: { engine: 'pglite' as const, embedding_disabled: true } };
     const secretQuery = 'SECRET_CANARY_QUERY_TOKEN_98765';
     const secretErrMsg = 'canceling statement due to statement timeout on PRIVATE_ERR_CANARY_11111';
+    const userCancelErr = Object.assign(new Error('canceling statement due to user request on PRIVATE_ERR_CANARY_11111'), { code: '57014' });
 
+    let mode: 'statement_timeout' | 'user_cancel' = 'statement_timeout';
     const spy = spyOn(engine, 'searchKeyword').mockImplementation(async () => {
-      throw pgTimeoutError(secretErrMsg);
+      throw mode === 'statement_timeout' ? pgTimeoutError(secretErrMsg) : userCancelErr;
     });
     try {
       await withSearchOutcomeObserver(r => observed.push(r), async () => {
@@ -373,8 +375,13 @@ describe('end-to-end dispatchToolCall, zero-DDL search_telemetry rollup, value c
         expect(hybridOutcome?.arm_statuses.keyword).toBe('timeout');
         expect(hybridOutcome?.hard_error).toBe(false);
 
-        // keyword_only search: PR B error handling unchanged (still throws -> isError: true), recorded as failed + 57014
+        // keyword_only statement timeout (landed #12010): fails open -> partial_degraded with keyword_arm_failed
         await engine.setConfig('search.mcp_keyword_only', 'true');
+        const kwTimeoutRes = await dispatchToolCall(engine, 'search', { query: secretQuery, include_meta: true }, baseOpts);
+        expect(kwTimeoutRes.isError ?? false).toBe(false);
+
+        // keyword_only non-timeout user cancellation (57014): rethrown -> isError: true, recorded as failed + 57014
+        mode = 'user_cancel';
         const failedRes = await dispatchToolCall(engine, 'search', { query: secretQuery, include_meta: true }, baseOpts);
         expect(failedRes.isError).toBe(true);
       });
@@ -382,16 +389,20 @@ describe('end-to-end dispatchToolCall, zero-DDL search_telemetry rollup, value c
       spy.mockRestore();
     }
 
-    expect(observed).toHaveLength(2);
+    expect(observed).toHaveLength(3);
     expect(observed[0]!.outcome).toBe('partial_degraded');
-    expect(observed[1]!.outcome).toBe('failed');
+    expect(observed[1]!.outcome).toBe('partial_degraded');
     expect(observed[1]!.query_family).toBe('keyword_only');
-    expect(observed[1]!.hard_error).toBe(true);
-    expect(observed[1]!.hard_error_code).toBe('57014');
+    expect(observed[1]!.arm_statuses.keyword).toBe('timeout');
+    expect(observed[1]!.degraded_stages).toContain('keyword_arm_failed');
+    expect(observed[2]!.outcome).toBe('failed');
+    expect(observed[2]!.query_family).toBe('keyword_only');
+    expect(observed[2]!.hard_error).toBe(true);
+    expect(observed[2]!.hard_error_code).toBe('57014');
 
     await getTelemetryWriter(engine).flush();
     const stats = await readSearchStats(engine, { days: 7 });
-    expect(stats.outcomes.by_outcome.partial_degraded).toBe(1);
+    expect(stats.outcomes.by_outcome.partial_degraded).toBe(2);
     expect(stats.outcomes.by_outcome.failed).toBe(1);
     expect(stats.outcomes.hard_errors_by_code['57014']).toBe(1);
 
