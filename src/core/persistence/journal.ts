@@ -859,7 +859,7 @@ const FOREGROUND_WAITING_ON = (nonce: string, seen: string, worktree = 'TRUE') =
  * returns `seen_sequence`.
  */
 export async function claimNextWrite(engine: BrainEngine, hostId: string, leaseMs = 30_000, excludeRoots: string[] = [], fifoRoots: string[] = [],
-  laneRoots: string[] = [], syncSeen: Record<string, string> = {}): Promise<(WriteRequest & { passed_sync?: boolean; seen_sequence?: string | null }) | null> {
+  laneRoots: string[] = [], syncSeen: Record<string, string> = {}, token: string = randomUUID()): Promise<(WriteRequest & { passed_sync?: boolean; seen_sequence?: string | null }) | null> {
   const first = `(${foregroundPrioritySql()}) AND NOT (COALESCE(r.worktree_id::text,'db:'||r.source_incarnation::text)=ANY($3::text[]))`;
   const holderOnly = !RESIDENT_CONSUMER_KINDS.includes(claimOwnerKind());
   return engine.transactionDirect(async tx => {
@@ -885,7 +885,6 @@ export async function claimNextWrite(engine: BrainEngine, hostId: string, leaseM
     }
     // `passed_sync`: the claimed row went ahead of a queued sync row of its root.
     // #6278: the claim stamps its own `preparing` phase, so a kill before the first renewal is charged like any other.
-    const token = randomUUID();
     const [claimed] = await tx.executeRaw<WriteRequest & { passed_sync: boolean; seen_sequence: string | null }>(`UPDATE persistence_requests SET state='running',
       execution_token=$2::uuid,claim_expires_at=now()+($3::double precision*interval '1 millisecond'),
       updated_at=now(),blocked_reason=NULL,claim_phase=$4::text::jsonb WHERE id=$1::uuid AND ${REFRESH_BARRIER_CLAIM_PREDICATE} RETURNING *,EXISTS (SELECT 1 FROM persistence_requests earlier
@@ -911,7 +910,7 @@ export async function claimNextWrite(engine: BrainEngine, hostId: string, leaseM
  * Phase 4.5): a foreground write admitted and committed since then earns the drain one head while others wait.
  */
 export async function claimNextLaneHead(engine: BrainEngine, hostId: string, worktreeId: string, run: string, leaseMs = 30_000,
-  seenSequence: string | null = null): Promise<(WriteRequest & { seen_sequence: string }) | null> {
+  seenSequence: string | null = null, token: string = randomUUID()): Promise<(WriteRequest & { seen_sequence: string }) | null> {
   return engine.transactionDirect(async tx => {
     await declarePersistenceProtocol(tx);
     const [row] = await tx.executeRaw<WriteRequest>(`SELECT r.* FROM persistence_requests r
@@ -929,7 +928,6 @@ export async function claimNextLaneHead(engine: BrainEngine, hostId: string, wor
         AND NOT ((${foregroundPrioritySql()}) AND r.worktree_id IN (SELECT f.worktree_id FROM (${FOREGROUND_WAITING_ON('$5::text', '$4::bigint', 'f.worktree_id=$2::uuid')}) f))
       ORDER BY r.sequence LIMIT 1 FOR UPDATE OF r SKIP LOCKED`, [hostId, worktreeId, run, seenSequence, consumerIdentity().nonce]);
     if (!row) return null;
-    const token = randomUUID();
     const [claimed] = await tx.executeRaw<WriteRequest & { seen_sequence: string }>(`UPDATE persistence_requests SET state='running',
       execution_token=$2::uuid,claim_expires_at=now()+($3::double precision*interval '1 millisecond'),
       updated_at=now(),blocked_reason=NULL,claim_phase=$4::text::jsonb WHERE id=$1::uuid RETURNING *,(SELECT max(sequence) FROM persistence_requests)::text AS seen_sequence`,
@@ -938,6 +936,10 @@ export async function claimNextLaneHead(engine: BrainEngine, hostId: string, wor
   });
 }
 /** `phase` (claim-phase.ts `claimPhaseStamp`, #6176) records the claim's current phase with the renewal. */
+/** The requests still `running` under `token`: a claim whose commit's acknowledgment was lost is found by the token its caller chose. */
+export async function writeClaimsByToken(engine: Pick<SqlEngine, 'executeRaw'>, token: string): Promise<WriteRequest[]> {
+  return engine.executeRaw<WriteRequest>(`SELECT * FROM persistence_requests WHERE execution_token=$1::uuid AND state='running'`, [token]);
+}
 export async function renewWriteClaim(engine: Pick<SqlEngine, 'executeRaw'>, id: string, token: string, leaseMs = 30_000, signal?: AbortSignal, phase: string | null = null): Promise<boolean> {
   const rows = await engine.executeRaw(`UPDATE persistence_requests SET
     claim_expires_at=now()+($3::double precision*interval '1 millisecond'),updated_at=now(),claim_phase=COALESCE($4::text::jsonb,claim_phase)

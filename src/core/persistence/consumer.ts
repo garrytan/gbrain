@@ -1,8 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import type { BrainEngine, ReservedConnection } from '../engine.ts';
 import { withoutCallerAccess } from '../search/private-visibility.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import type { GBrainConfig } from '../config.ts';
-import { claimableWriteSql, foregroundPrioritySql, claimGroupFollowers, claimNextLaneHead, claimNextWrite, publicationGroupKey, syncGroup, floorPreparationAttempts, hasClaimableWrite, getWriteRequestById, releaseUnpublishedClaim, renewWriteClaim, vacuumPersistenceQueues, independentGroup, sweepSegmentStorage, yieldToEventLoop } from './journal.ts';
+import { claimableWriteSql, foregroundPrioritySql, claimGroupFollowers, claimNextLaneHead, claimNextWrite, writeClaimsByToken, publicationGroupKey, syncGroup, floorPreparationAttempts, hasClaimableWrite, getWriteRequestById, releaseUnpublishedClaim, renewWriteClaim, vacuumPersistenceQueues, independentGroup, sweepSegmentStorage, yieldToEventLoop } from './journal.ts';
 import { expireDeferredWrites, overdueDeferredWorkSql } from './refresh-barrier.ts';
 import { connectionCapFailure, finishPreparationStalled, finishUnpublishedFailure, preparationAbortReason, recoverPublication, transientDatabaseFailure, type PreparedMutation } from './coordinator.ts';
 import { inStoredSlugScope } from './legacy-slug-put.ts';
@@ -796,8 +797,8 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
       try {
         await faultPoint('consumer:claiming');
         // A root where lanes run here owes the sync side no FIFO turn: the write publishes beside its groups.
-        const row = await this.phase('claim', () => claimNextWrite(this.engine, this.hostId, this.opts.claimLeaseMs ?? 30_000, [...attemptedRoots],
-          [...this.owesSyncTurn].filter(key => !laneRootKeys.includes(key)), laneRootKeys.filter(key => !attemptedRoots.has(key)), Object.fromEntries(this.syncHeadSeen)));
+        const row = await this.claimUnderToken(token => claimNextWrite(this.engine, this.hostId, this.opts.claimLeaseMs ?? 30_000, [...attemptedRoots],
+          [...this.owesSyncTurn].filter(key => !laneRootKeys.includes(key)), laneRootKeys.filter(key => !attemptedRoots.has(key)), Object.fromEntries(this.syncHeadSeen), token));
         if (!row) break;
         if (row.worktree_id && row.seen_sequence) this.syncHeadSeen.set(row.worktree_id, row.seen_sequence);
         if (String(row.intent?.kind ?? '').startsWith('managed_sync_')) this.owesSyncTurn.delete(row.worktree_id ?? `db:${row.source_incarnation}`);
@@ -854,7 +855,7 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
         const claimed = laneClaim();
         try {
           await faultPoint('consumer:claiming');
-          const row = await this.phase('claim', () => claimNextLaneHead(this.engine, this.hostId, worktreeId, run, undefined, this.laneHeadSeen.get(run) ?? null));
+          const row = await this.claimUnderToken(token => claimNextLaneHead(this.engine, this.hostId, worktreeId, run, undefined, this.laneHeadSeen.get(run) ?? null, token));
           if (!row) break;
           this.laneHeadSeen.set(run, row.seen_sequence);
           this.syncHeadSeen.set(worktreeId, row.seen_sequence);
@@ -1364,6 +1365,19 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
     return progressed;
   }
   /**
+   * A claim under a token this process chose. A claim transaction can commit while the connection drops before its
+   * acknowledgment arrives (a database restart): the request then stays `running` under a token nothing holds, and the
+   * root's later writes wait out the whole claim lease. On a connection loss the claim is found by its token and given
+   * back like any other once the database answers (releaseAfterConnectionLoss).
+   */
+  private async claimUnderToken<T>(claim: (token: string) => Promise<T>): Promise<T> {
+    const token = randomUUID();
+    try { return await this.phase('claim', () => claim(token)); } catch (error) {
+      if (transientDatabaseFailure(error)) await this.releaseAfterConnectionLoss(() => writeClaimsByToken(this.statements, token));
+      throw error;
+    }
+  }
+  /**
    * #6712 (convergence mode f): a pass whose database connection died (a pooler restart, a dropped connection) gives
    * back every claim it took that did not commit, as soon as the database answers again, so the drain claims them anew
    * at once. Left alone they stay `running` under the publication lease this live process holds, and nothing frees
@@ -1371,11 +1385,11 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
    * publication not started, so a committed member, a member another consumer took over and one whose files need
    * recovery are untouched. Gives up after `CONNECTION_LOSS_RELEASE_MS`, leaving the lease to lapse as before.
    */
-  private async releaseAfterConnectionLoss(rows: WriteRequest[]): Promise<void> {
+  private async releaseAfterConnectionLoss(rows: WriteRequest[] | (() => Promise<WriteRequest[]>)): Promise<void> {
     const deadline = Date.now() + CONNECTION_LOSS_RELEASE_MS;
     for (let attempt = 0; !this.stopping; attempt++) {
       try {
-        for (const row of rows) await releaseUnpublishedClaim(this.statements, row, 'database_contention');
+        for (const row of typeof rows === 'function' ? await rows() : rows) await releaseUnpublishedClaim(this.statements, row, 'database_contention');
         return;
       } catch (error) {
         if (!transientDatabaseFailure(error) || Date.now() >= deadline) return;
