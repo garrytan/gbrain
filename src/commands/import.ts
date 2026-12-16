@@ -697,6 +697,7 @@ export async function runImport(
   let recoveredFrontmatter = 0;
   const resealed = { pages: 0, pendingChunks: 0, pendingChars: 0 };
   const importedSlugs: string[] = [];
+  const unchangedSlugs: string[] = [];
   const errorCounts: Record<string, number> = {};
   const errorSamples: Record<string, string> = {};
   const failures: Array<{ path: string; error: string }> = []; // Bug 9
@@ -778,6 +779,7 @@ export async function runImport(
         succeededPaths.push(importRelPath); // #3839
       } else {
         skipped++;
+        if ('parsedPage' in result && result.parsedPage) unchangedSlugs.push(result.slug);
         if ('resealed' in result && result.resealed) {
           resealed.pages++;
           resealed.pendingChunks += result.resealed.pendingChunks;
@@ -1192,7 +1194,7 @@ export async function runImport(
     }
   }
 
-  opts.onImportedSlugs?.(importedSlugs); const linksSummary = await extractImportLinks(engine, { sourceId: sourceId ?? 'default', managed: managedImport, importedSlugs, noExtract: opts.noExtract, company: Boolean(company), signal });
+  opts.onImportedSlugs?.(importedSlugs); const linksSummary = await extractImportLinks(engine, { sourceId: sourceId ?? 'default', managed: managedImport, importedSlugs, unchangedSlugs, noExtract: opts.noExtract, company: Boolean(company), signal });
   throwIfInterrupted();
   // Only a fully completed run removes resume state, including async metadata.
   if (errors === 0 && !company) clearCheckpoint(checkpointPath);
