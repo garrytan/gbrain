@@ -3406,13 +3406,15 @@
       "searchKeyword#fts": {
         "flagOffLanes": [
           "pool",
-          "tx"
+          "tx",
+          "tx>sp"
         ],
         "flagOffOpensTransaction": true,
         "flagOn": "scoped",
         "flagOnLanes": [
           "pool",
-          "tx"
+          "tx",
+          "tx>sp"
         ],
         "flagOnScopes": [
           "*"
@@ -3421,13 +3423,15 @@
       "searchKeyword#fts+orFallback": {
         "flagOffLanes": [
           "pool",
-          "tx"
+          "tx",
+          "tx>sp"
         ],
         "flagOffOpensTransaction": true,
         "flagOn": "scoped",
         "flagOnLanes": [
           "pool",
-          "tx"
+          "tx",
+          "tx>sp"
         ],
         "flagOnScopes": [
           "*",
@@ -3437,13 +3441,15 @@
       "searchKeyword#fts+sourceIds": {
         "flagOffLanes": [
           "pool",
-          "tx"
+          "tx",
+          "tx>sp"
         ],
         "flagOffOpensTransaction": true,
         "flagOn": "scoped",
         "flagOnLanes": [
           "pool",
-          "tx"
+          "tx",
+          "tx>sp"
         ],
         "flagOnScopes": [
           "src-a,src-b"
@@ -3482,13 +3488,15 @@
       "searchKeywordChunks#fts": {
         "flagOffLanes": [
           "pool",
-          "tx"
+          "tx",
+          "tx>sp"
         ],
         "flagOffOpensTransaction": true,
         "flagOn": "scoped",
         "flagOnLanes": [
           "pool",
-          "tx"
+          "tx",
+          "tx>sp"
         ],
         "flagOnScopes": [
           "*"
