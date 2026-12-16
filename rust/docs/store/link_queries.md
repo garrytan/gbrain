@@ -137,8 +137,8 @@ error rolls back the whole batch.
   link id; the degree saturates at 300 (`CHAIN_DEGREE_SATURATION`). With `temporal`, both the step edges and the edges
   the degree counts pass the same relationship filter as `relationalFanout`, scoped by the hop's `excludePrivate`.
 - `hasSupersedeEdges`: true when any `supersedes` link exists, in any source, to any page.
-- `supersedingPageSlugs`: `{ to_page_id, by_slug }` rows for `supersedes` links to the listed pages from a page that is
-  not soft-deleted and is in the target's source. With a policy (even `{}`), both pages pass the live read filter and
+- `supersedingPageSlugs`: `{ to_page_id, by_slug }` rows for `supersedes` links to the listed pages from a distinct
+  page that is not soft-deleted and is in the target's source. With a policy (even `{}`), both pages pass the live read filter and
   the link origin, when it has one, passes it too; with no policy a soft-deleted target still counts. Rows come out by
   page id, then slug in byte order, as PGLite's `Unique` over a sort under the C collation emits them, and the member
   keeps the first row per page, so the smallest slug wins. Postgres may plan a hash `DISTINCT`, so its choice among
