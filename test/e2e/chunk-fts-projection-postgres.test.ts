@@ -1350,5 +1350,77 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     expect(rebuiltAfterDrop.status).toBe('ready');
     const [actualRows] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM chunk_fts`);
     expect(Number(actualRows?.n ?? 0)).toBe(Number(expectedRows?.n ?? 0));
+
+    // 22. Capy R1 #1: open older page-routing tx holds pg_snapshot_xmin back -> reconciliation must NOT publish ready until it commits
+    const rawSql = postgres(dbUrl, { max: 2, prepare: false });
+    try {
+      const [targetPage] = await engine.executeRaw<{ id: number; slug: string; type: string }>(
+        `SELECT id, slug, type FROM pages WHERE deleted_at IS NULL AND type <> 'project' LIMIT 1`,
+      );
+      expect(targetPage).toBeTruthy();
+      const origType = targetPage!.type;
+      await engine.executeRaw(`TRUNCATE chunk_fts`);
+      await engine.setConfig(CHUNK_FTS_STATE_KEY, 'pending');
+      await engine.setConfig(CHUNK_FTS_BACKFILL_CURSOR_KEY, '0');
+      await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_KEY, '1');
+      await engine.setConfig(CHUNK_FTS_RECONCILE_CURSOR_KEY, '0');
+      await engine.setConfig(CHUNK_FTS_RECONCILE_DIRTY_KEY, '0');
+      await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_CLEAN_KEY, '0');
+
+      const holder = await rawSql.reserve();
+      let txOpen = false;
+      try {
+        await holder.unsafe('BEGIN');
+        txOpen = true;
+        // Updates pages.type while chunk_fts is empty (routing trigger sees 0 rows) and stays uncommitted
+        await holder.unsafe(`UPDATE pages SET type = 'project' WHERE id = $1`, [targetPage!.id]);
+
+        const blocked = await buildChunkFtsProjection(engine, { budgetMs: 800 });
+        expect(blocked.status).toBe('in_progress');
+        expect(blocked.reason).toBe('active_tx_horizon');
+        expect(await engine.getConfig(CHUNK_FTS_STATE_KEY)).not.toBe('ready');
+
+        await holder.unsafe('COMMIT');
+        txOpen = false;
+      } finally {
+        if (txOpen) await holder.unsafe('ROLLBACK').catch(() => {});
+        holder.release();
+      }
+
+      // After commit, reconciliation catches the new page_type, repairs chunk_fts, and publishes ready
+      const healed = await buildChunkFtsProjection(engine, { budgetMs: 30_000 });
+      expect(healed.status).toBe('ready');
+      expect(healed.reconcileUpdated).toBeGreaterThanOrEqual(1);
+      const [cfUpdated] = await engine.executeRaw<{ page_type: string }>(
+        `SELECT page_type FROM chunk_fts WHERE page_id = $1 LIMIT 1`,
+        [targetPage!.id],
+      );
+      expect(cfUpdated?.page_type).toBe('project');
+      // Restore original page type for cleanliness
+      await engine.executeRaw(`UPDATE pages SET type = $1 WHERE id = $2`, [origType, targetPage!.id]);
+
+      // 23. Capy R1 #2: budgeted buildChunkFtsProjection bounds CREATE INDEX CONCURRENTLY with statement_timeout instead of hanging
+      await engine.executeRaw(`DROP INDEX CONCURRENTLY IF EXISTS ${CHUNK_FTS_INDEX_NAME}`);
+      await engine.setConfig(CHUNK_FTS_STATE_KEY, 'indexing');
+      const lockHolder = await rawSql.reserve();
+      let lockOpen = false;
+      try {
+        await lockHolder.unsafe('BEGIN');
+        lockOpen = true;
+        await lockHolder.unsafe(`LOCK TABLE chunk_fts IN SHARE UPDATE EXCLUSIVE MODE`);
+        const bounded = await buildChunkFtsProjection(engine, { budgetMs: 1_500 });
+        expect(bounded.status).toBe('in_progress');
+        expect(bounded.reason).toBe('budget_exhausted');
+        await lockHolder.unsafe('ROLLBACK');
+        lockOpen = false;
+      } finally {
+        if (lockOpen) await lockHolder.unsafe('ROLLBACK').catch(() => {});
+        lockHolder.release();
+      }
+      // Once lock clears, build completes cleanly
+      expect((await buildChunkFtsProjection(engine, { budgetMs: 30_000 })).status).toBe('ready');
+    } finally {
+      await rawSql.end({ timeout: 5 }).catch(() => {});
+    }
   }, 120_000);
 });

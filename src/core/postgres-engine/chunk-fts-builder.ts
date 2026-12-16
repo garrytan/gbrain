@@ -284,6 +284,9 @@ async function runDirectConcurrentDdl(
     } catch {
       const warn = 'statement_timeout_restricted: database role could not set statement_timeout; running CREATE INDEX CONCURRENTLY under server default';
       if (!warnings.includes(warn)) warnings.push(warn);
+      if (opts.remainingMs !== undefined) {
+        return { directConnectionUsed: true, timedOut: true };
+      }
     }
     if (opts.signal?.aborted) {
       return { directConnectionUsed: true, timedOut: true };
@@ -607,22 +610,30 @@ async function applyReconcileDeletes(engine: BrainEngine, ids: readonly number[]
 }
 
 // engine-sql-ok: Postgres-only pg_snapshot_xmin MVCC settle wait
-async function waitForSnapshotXminPast(engine: BrainEngine, targetXid: bigint, signal?: AbortSignal): Promise<void> {
-  if (targetXid <= 0n) return;
-  const deadline = Date.now() + MAX_XMIN_WAIT_MS;
-  while (Date.now() < deadline && !signal?.aborted) {
+async function waitForSnapshotXminPast(
+  engine: BrainEngine,
+  targetXid: bigint,
+  opts: { startedAt: number; budgetMs?: number; signal?: AbortSignal },
+): Promise<boolean> {
+  if (targetXid <= 0n) return false;
+  const budgetRem = remainingBudgetMs(opts.startedAt, opts.budgetMs);
+  const maxWait = budgetRem !== undefined ? Math.min(MAX_XMIN_WAIT_MS, Math.max(0, budgetRem)) : MAX_XMIN_WAIT_MS;
+  const deadline = Date.now() + maxWait;
+  while (!opts.signal?.aborted) {
     const [row] = await engine.executeRaw<{ xmin: string }>(
       `SELECT pg_catalog.pg_snapshot_xmin(pg_catalog.pg_current_snapshot())::text AS xmin`,
-    // silent-read-ok: pg_snapshot_xmin wait is an optimization before mandatory pass-2 verification
+    // silent-read-ok: fail closed (return false) when snapshot horizon cannot be read
     ).catch(() => [] as { xmin: string }[]);
-    if (!row?.xmin) return;
+    if (!row?.xmin) return false;
     try {
-      if (BigInt(row.xmin) >= targetXid) return;
+      if (BigInt(row.xmin) >= targetXid) return true;
     } catch {
-      return;
+      return false;
     }
+    if (Date.now() >= deadline) return false;
     await new Promise(resolve => setTimeout(resolve, 40));
   }
+  return false;
 }
 
 /**
@@ -642,6 +653,7 @@ async function runTwoPassReconciliation(
   deleted: number;
   remainingDrift: number;
   finished: boolean;
+  horizonPending?: boolean;
 }> {
   const savedPassRaw = Number(await engine.getConfig(CHUNK_FTS_RECONCILE_PASS_KEY));
   const savedCursorRaw = Number(await engine.getConfig(CHUNK_FTS_RECONCILE_CURSOR_KEY));
@@ -715,8 +727,25 @@ async function runTwoPassReconciliation(
     remainingDrift = passDiffs;
     opts.onProgress?.(`chunk-fts reconcile pass ${pass}: diffs=${passDiffs}`);
 
-    if (pass === 1 && passXmax > 0n) {
-      await waitForSnapshotXminPast(engine, passXmax, opts.signal);
+    if (pass === 1) {
+      const horizonAdvanced = passXmax > 0n
+        ? await waitForSnapshotXminPast(engine, passXmax, opts)
+        : false;
+      if (!horizonAdvanced) {
+        await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_KEY, '1');
+        await engine.setConfig(CHUNK_FTS_RECONCILE_CURSOR_KEY, '0');
+        await engine.setConfig(CHUNK_FTS_RECONCILE_DIRTY_KEY, '1');
+        await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_CLEAN_KEY, '0');
+        return {
+          passes,
+          inserted,
+          updated,
+          deleted,
+          remainingDrift: Math.max(passDiffs, 1),
+          finished: false,
+          horizonPending: true,
+        };
+      }
     }
     if (passDiffs === 0 && pass >= 2 && startedCleanFromZero) {
       verifiedFullCleanPass = true;
@@ -1079,8 +1108,8 @@ async function ensureChunkFtsIndexAndPublish(
       }
     }
 
-    // Atomic non-resumable CONCURRENTLY DDL must never be cancelled mid-build by a short 30s tick budgetMs
-    // (which leaves an INVALID index and livelocks large brains); honor AbortSignal cleanly with unbounded statement_timeout='0'.
+    // Bound concurrent DDL on budgeted callers (maintain/upkeep/graduation) to the remaining tick budget
+    // so lock or old-transaction waits never hang past the caller's deadline; explicit repair passes budgetMs=undefined.
     if (needsUpgradeFromGinOnly || (idxBefore.exists && !idxBefore.valid)) {
       if (needsUpgradeFromGinOnly) {
         await engine.setConfig(CHUNK_FTS_STATE_KEY, reconcile.remainingDrift === 0 ? 'indexing' : 'building');
@@ -1090,7 +1119,7 @@ async function ensureChunkFtsIndexAndPublish(
         engine,
         `DROP INDEX CONCURRENTLY IF EXISTS ${CHUNK_FTS_INDEX_NAME}`,
         warnings,
-        { signal },
+        { remainingMs: remainingBudgetMs(startedAt, budgetMs), signal },
       );
       directConnectionUsed = directConnectionUsed || dropRes.directConnectionUsed;
       if (dropRes.timedOut) {
@@ -1110,7 +1139,7 @@ async function ensureChunkFtsIndexAndPublish(
       engine,
       chunkFtsIndexSql(desiredMode, true),
       warnings,
-      { signal },
+      { remainingMs: remainingBudgetMs(startedAt, budgetMs), signal },
     );
     directConnectionUsed = directConnectionUsed || createRes.directConnectionUsed;
     if (createRes.timedOut) {
@@ -1230,7 +1259,7 @@ export async function buildChunkFtsProjection(
     // live triggers keep chunk_fts in sync, so resume directly at index creation without re-scanning content_chunks.
     const skipToIndexing = prevState === 'indexing' && opts.budgetMs !== undefined;
     let backfill = { batches: 0, inserted: 0, cursor: Number(await engine.getConfig(CHUNK_FTS_BACKFILL_CURSOR_KEY)) || 0, finished: true };
-    let reconcile = { passes: 0, inserted: 0, updated: 0, deleted: 0, remainingDrift: 0, finished: true };
+    let reconcile: { passes: number; inserted: number; updated: number; deleted: number; remainingDrift: number; finished: boolean; horizonPending?: boolean } = { passes: 0, inserted: 0, updated: 0, deleted: 0, remainingDrift: 0, finished: true };
 
     if (!skipToIndexing) {
       if (prevState !== 'ready' && prevState !== 'indexing') {
@@ -1275,7 +1304,7 @@ export async function buildChunkFtsProjection(
       if (!reconcile.finished) {
         return {
           status: 'in_progress',
-          reason: effectiveSignal?.aborted ? 'aborted' : 'budget_exhausted',
+          reason: effectiveSignal?.aborted ? 'aborted' : (reconcile.horizonPending ? 'active_tx_horizon' : 'budget_exhausted'),
           indexMode: null,
           indexOutcome: 'skipped',
           backfillBatches: backfill.batches,
