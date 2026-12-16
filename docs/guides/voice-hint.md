@@ -77,7 +77,7 @@ This appends only the `<!-- gbrain:voice-hint:begin -->` ... `<!-- gbrain:voice-
 gbrain doctor --only harness_wiring
 ```
 
-When `--voice-hint` is off and absent (every plain install), `gbrain doctor --only harness_wiring` prints nothing about voice hints and its `--json` output is unchanged. When opted in or present, `doctor` reports whether the block is `current`, `stale`, `missing`, `damaged`, or `orphan_present` along with the exact fix command.
+When `--voice-hint` is off and absent (every plain install), `gbrain doctor --only harness_wiring` prints nothing about voice hints and its `--json` output is unchanged. When opted in, present, or unreadable, `doctor` reports whether the block is `current`, `stale`, `missing`, `damaged`, `orphan_present`, `ledger_unreadable`, or `unreadable` along with the exact fix command or recovery guidance.
 
 ### Disable and clean uninstall
 
