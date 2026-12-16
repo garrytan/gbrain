@@ -722,7 +722,8 @@ export async function listStaleChunks(exec: ScopedRead, column: string, opts?: {
     const generation = trustedSql(chunkGenerationFilter('p', 'cc'));
 
       // v0.41.18.0 (A13, codex #9): --priority recent path. Composite cursor
-      // (updated_at DESC NULLS LAST, page_id ASC, chunk_index ASC). Backed by
+      // (updated_at DESC, page_id ASC, chunk_index ASC; updated_at is NOT NULL, so
+      // no NULLS LAST, which idx_pages_updated_at_desc could not serve). Backed by
       // idx_pages_updated_at_desc + content_chunks_stale_idx partial.
       if (orderBy === 'updated_desc') {
         const afterUpdated = opts?.afterUpdatedAt ?? null;
@@ -731,60 +732,62 @@ export async function listStaleChunks(exec: ScopedRead, column: string, opts?: {
           return isFirstPage ? read(sqlFragment`
             SELECT p.slug, cc.chunk_index, cc.chunk_text, cc.chunk_source,
                    cc.model, cc.token_count, p.source_id, cc.page_id,
-                   p.updated_at
+                   p.updated_at, to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso
             FROM content_chunks cc
             JOIN pages p ON p.id = cc.page_id
             WHERE cc.${staleColId} IS NULL AND p.deleted_at IS NULL
               AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip') AND NOT ${budgetLimited}
               AND ${generation}
-            ORDER BY p.updated_at DESC NULLS LAST, p.id ASC, cc.chunk_index ASC
+            ORDER BY p.updated_at DESC, p.id ASC, cc.chunk_index ASC
             LIMIT ${limit}
           `) : read(sqlFragment`
             SELECT p.slug, cc.chunk_index, cc.chunk_text, cc.chunk_source,
                    cc.model, cc.token_count, p.source_id, cc.page_id,
-                   p.updated_at
+                   p.updated_at, to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso
             FROM content_chunks cc
             JOIN pages p ON p.id = cc.page_id
             WHERE cc.${staleColId} IS NULL AND p.deleted_at IS NULL
               AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip') AND NOT ${budgetLimited}
               AND ${generation}
+              AND p.updated_at <= ${afterUpdated}::text::timestamptz
               AND (
-                p.updated_at < ${afterUpdated}::timestamptz
-                OR (p.updated_at = ${afterUpdated}::timestamptz AND p.id > ${afterPid})
-                OR (p.updated_at = ${afterUpdated}::timestamptz AND p.id = ${afterPid} AND cc.chunk_index > ${afterIdx})
+                p.updated_at < ${afterUpdated}::text::timestamptz
+                OR (p.updated_at = ${afterUpdated}::text::timestamptz AND p.id > ${afterPid})
+                OR (p.updated_at = ${afterUpdated}::text::timestamptz AND p.id = ${afterPid} AND cc.chunk_index > ${afterIdx})
               )
-            ORDER BY p.updated_at DESC NULLS LAST, p.id ASC, cc.chunk_index ASC
+            ORDER BY p.updated_at DESC, p.id ASC, cc.chunk_index ASC
             LIMIT ${limit}
           `);
         }
         return isFirstPage ? read(sqlFragment`
           SELECT p.slug, cc.chunk_index, cc.chunk_text, cc.chunk_source,
                  cc.model, cc.token_count, p.source_id, cc.page_id,
-                 p.updated_at
+                 p.updated_at, to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso
           FROM content_chunks cc
           JOIN pages p ON p.id = cc.page_id
           WHERE cc.${staleColId} IS NULL AND p.deleted_at IS NULL
             AND p.source_id = ${opts.sourceId}
             AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip') AND NOT ${budgetLimited}
               AND ${generation}
-          ORDER BY p.updated_at DESC NULLS LAST, p.id ASC, cc.chunk_index ASC
+          ORDER BY p.updated_at DESC, p.id ASC, cc.chunk_index ASC
           LIMIT ${limit}
         `) : read(sqlFragment`
           SELECT p.slug, cc.chunk_index, cc.chunk_text, cc.chunk_source,
                  cc.model, cc.token_count, p.source_id, cc.page_id,
-                 p.updated_at
+                 p.updated_at, to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso
           FROM content_chunks cc
           JOIN pages p ON p.id = cc.page_id
           WHERE cc.${staleColId} IS NULL AND p.deleted_at IS NULL
             AND p.source_id = ${opts.sourceId}
             AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip') AND NOT ${budgetLimited}
               AND ${generation}
+            AND p.updated_at <= ${afterUpdated}::text::timestamptz
             AND (
-              p.updated_at < ${afterUpdated}::timestamptz
-              OR (p.updated_at = ${afterUpdated}::timestamptz AND p.id > ${afterPid})
-              OR (p.updated_at = ${afterUpdated}::timestamptz AND p.id = ${afterPid} AND cc.chunk_index > ${afterIdx})
+              p.updated_at < ${afterUpdated}::text::timestamptz
+              OR (p.updated_at = ${afterUpdated}::text::timestamptz AND p.id > ${afterPid})
+              OR (p.updated_at = ${afterUpdated}::text::timestamptz AND p.id = ${afterPid} AND cc.chunk_index > ${afterIdx})
             )
-          ORDER BY p.updated_at DESC NULLS LAST, p.id ASC, cc.chunk_index ASC
+          ORDER BY p.updated_at DESC, p.id ASC, cc.chunk_index ASC
           LIMIT ${limit}
         `);
       }

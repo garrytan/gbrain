@@ -772,7 +772,7 @@ for (const kind of arms) {
         byPage: rowShape((await engine.listStaleChunks())[0] as never),
         recent: rowShape((await engine.listStaleChunks({ orderBy: 'updated_desc' }))[0] as never),
       };
-      expect(cases.rowShape).toEqual({ byPage: anyRow, recent: { ...anyRow, updated_at: 'Date' } });
+      expect(cases.rowShape).toEqual({ byPage: anyRow, recent: { ...anyRow, updated_at: 'Date', updated_at_iso: 'string' } });
       cases.setSignature = await outcome(() => engine.setPageEmbeddingSignature('a-exact', { signature: sig('old:model') }));
       cases.setSignatureOtherSource = await outcome(() => engine.setPageEmbeddingSignature('f-srcb', { sourceId: 'src-b', signature: sig(MODEL) }));
       cases.setSignatureMissing = await outcome(() => engine.setPageEmbeddingSignature('nope', { signature: sig(MODEL) }));
