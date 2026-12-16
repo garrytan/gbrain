@@ -1767,7 +1767,6 @@ src/core/search/keyword-paging.ts#keywordOnlyBounds<anon@2>	promise_catch_empty	
 src/core/search/mode.ts#loadSearchModeConfig>safeGet	catch_empty	1
 src/core/search/modes-report.ts#buildModesReport	catch_empty	1
 src/core/search/page-rank-cut.ts#readConfig	catch_empty	1
-src/core/search/private-visibility.ts#remotePrivacyRelaxed	catch_empty	1
 src/core/search/projection-statistics.ts#analyzeChunkColumns	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/search/projection-statistics.ts#chunkStatisticsStillCurrent	catch_empty	1
 src/core/search/projection-statistics.ts#refreshChunkStatistics	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)

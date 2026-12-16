@@ -337,16 +337,23 @@ export async function appendCheckpointManifest(
     const existing = await getCheckpointManifest(engine, sourceId, clientId, sessionId);
     if (existing === null) return false;
     const at = meta.at ?? new Date().toISOString();
-    const fresh: CheckpointLink[] = links.map((l) => ({
-      slug: l.slug.slice(0, ID_MAX_LEN),
-      // Collapse whitespace: titles render as single lines in the pack /
-      // assemble block — an embedded newline from ingested content must not
-      // inject extra lines into model context.
-      title: l.title.replace(/\s+/g, ' ').trim().slice(0, 300),
-      at,
-      n: meta.n,
-      seg: meta.seg.slice(0, ID_MAX_LEN),
-    }));
+    const fresh: CheckpointLink[] = [];
+    for (const l of links) {
+      if (!l || typeof l !== 'object' || typeof l.slug !== 'string') continue;
+      const slug = l.slug.replace(/[\n\r\t\x00-\x1F\x7F]+/g, ' ').trim().slice(0, ID_MAX_LEN);
+      if (!slug) continue;
+      fresh.push({
+        slug,
+        // Collapse whitespace: titles render as single lines in the pack /
+        // assemble block — an embedded newline from ingested content must not
+        // inject extra lines into model context.
+        title: (typeof l.title === 'string' ? l.title : '').replace(/\s+/g, ' ').trim().slice(0, 300),
+        at,
+        n: meta.n,
+        seg: meta.seg.slice(0, ID_MAX_LEN),
+      });
+    }
+    if (!fresh.length) return true;
     const freshSlugs = new Set(fresh.map((l) => l.slug));
     const merged = [...fresh, ...existing.filter((l) => !freshSlugs.has(l.slug))].slice(
       0,
