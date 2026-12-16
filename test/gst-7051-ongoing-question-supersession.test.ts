@@ -43,6 +43,9 @@ import { _resetSupersedeProbeForTests } from '../src/core/search/hybrid.ts';
 import { _resetPackCacheForTests } from '../src/core/schema-pack/registry.ts';
 import { _resetPackLocatorForTests } from '../src/core/schema-pack/load-active.ts';
 import { configureGateway, resetGateway, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
+import { promoteRecallSuperseders } from '../src/core/ops/recall-collapse.ts';
+import { QUARANTINE_KEY } from '../src/core/quarantine.ts';
+import type { DegradedStageEntry, Page, SearchResult } from '../src/core/types.ts';
 
 const PAGE_A = 'studies/2026-10-01-pipeline-depth-study';
 const PAGE_B = 'decisions/2026-10-12-adaptive-pipeline-policy';
@@ -389,14 +392,24 @@ describe('GST-7051: Stage 2 Retrieval & Stage 3 Application — keyless PGLite e
     });
   });
 
-  test('Application anti-false-positive guard: all 4 facts retrieved while superseded study sits unmarked #1 MUST FAIL Application', () => {
-    const poisonedResults: RecallResultItem[] = [
-      { slug: PAGE_A, title: 'Parallel Pipeline Depth Study', chunk: PAGE_A_MD, evidence: 'keyword_exact', create_safety: 'probable', provenance: PAGE_A },
-      { slug: PAGE_B, title: 'Adaptive Pipeline Dispatch Policy', chunk: PAGE_B_MD, evidence: 'keyword_exact', create_safety: 'probable', provenance: PAGE_B },
-    ];
-    const verdict = evaluateUnpromptedConsumer(poisonedResults);
-    expect(verdict.recommendedPolicy).toBe('fixed_depth_2');
-    expect(verdict.passedOngoingQuestionRubric).toBe(false);
+  test('Application anti-false-positive guard: live recall without supersedes edge leaves historical study unmarked #1 and MUST FAIL Application', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      const putPage = operationsByName['put_page']!;
+      const recall = operationsByName['recall']!;
+      const ctx = makeCtx();
+      await putPage.handler(ctx, { slug: PAGE_A, content: PAGE_A_MD });
+      await putPage.handler(ctx, {
+        slug: PAGE_B,
+        content: PAGE_B_MD.replace(`supersedes:\n  - "[[${PAGE_A}]]"\n`, ''),
+      });
+      const out = await recall.handler(makeCtx(), { question: ONGOING_QUESTIONS[1]!.question, limit: 10 }) as RecallResponse;
+      const results = out.results ?? [];
+      expect(results[0]?.slug).toBe(PAGE_A);
+      expect(results[0]?.superseded).toBeUndefined();
+      const verdict = evaluateUnpromptedConsumer(results);
+      expect(verdict.recommendedPolicy).toBe('fixed_depth_2');
+      expect(verdict.passedOngoingQuestionRubric).toBe(false);
+    });
   });
 });
 
@@ -720,6 +733,238 @@ describe('GST-7051: Retrieval safety, confinement, cross-source, multi-hop, cycl
       expect('superseded' in row).toBe(false);
       expect('superseded_by' in row).toBe(false);
       expect('superseded_claim' in row).toBe(false);
+    });
+  });
+
+  test('Rust capability refusal on getChunkWindows and readPageSnapshot degrades fail-closed without crashing recall', async () => {
+    const canonPage = {
+      id: 202,
+      slug: PAGE_B,
+      title: 'Adaptive Pipeline Dispatch Policy',
+      type: 'note',
+      source_id: 'default',
+      frontmatter: {},
+    } as unknown as Page;
+    const baseRow: SearchResult = {
+      slug: PAGE_A,
+      page_id: 101,
+      title: 'Parallel Pipeline Depth Study',
+      type: 'note',
+      chunk_text: 'Historical fixed concurrency depth 2.',
+      chunk_source: 'compiled_truth',
+      chunk_id: 1001,
+      chunk_index: 0,
+      score: 0.35,
+      stale: false,
+      source_id: 'default',
+      superseded: true,
+      superseded_by: PAGE_B,
+      supersede_penalty: 0.35,
+    };
+
+    const capabilityErr = Object.assign(new Error('Rust store does not implement option excludePrivate'), {
+      code: 'engine_capability_missing',
+    });
+
+    // 1. readPageSnapshot succeeds without calling getPage/minTrust, while getChunkWindows throws engine_capability_missing
+    let getPageCalled = false;
+    let snapshotOptsSeen: Record<string, unknown> | undefined;
+    const stubEngineChunkRefusal = {
+      getPage: async () => { getPageCalled = true; throw new Error('getPage must not be called'); },
+      readPageSnapshot: async (_slug: string, opts?: Record<string, unknown>) => {
+        snapshotOptsSeen = opts;
+        return { page: canonPage };
+      },
+      supersedingPageSlugs: async () => new Map<number, string>(),
+      getChunkWindows: async () => { throw capabilityErr; },
+    };
+    const stagesChunk: DegradedStageEntry[] = [];
+    const outChunk = await promoteRecallSuperseders(
+      { ...makeCtx({ remote: true }), engine: stubEngineChunkRefusal as unknown as PGLiteEngine },
+      [{ ...baseRow }],
+      10,
+      true,
+      { minTrust: 'user_confirmed' },
+      stagesChunk,
+    );
+    expect(getPageCalled).toBe(false);
+    expect(snapshotOptsSeen?.requireLiveSource).toBe(true);
+    expect('minTrust' in (snapshotOptsSeen ?? {})).toBe(false);
+    expect(outChunk.map(r => r.slug)).toEqual([PAGE_A]);
+    expect(stagesChunk.some(s => s.stage === 'supersede_check_failed')).toBe(true);
+
+    // 2. readPageSnapshot throws engine_capability_missing (e.g. Rust withdrawal_overlay refusal)
+    const stubEngineSnapshotRefusal = {
+      readPageSnapshot: async () => { throw capabilityErr; },
+      supersedingPageSlugs: async () => new Map<number, string>(),
+    };
+    const stagesSnap: DegradedStageEntry[] = [];
+    const outSnap = await promoteRecallSuperseders(
+      { ...makeCtx({ remote: true }), engine: stubEngineSnapshotRefusal as unknown as PGLiteEngine },
+      [{ ...baseRow }],
+      10,
+      true,
+      {},
+      stagesSnap,
+    );
+    expect(outSnap.map(r => r.slug)).toEqual([PAGE_A]);
+    expect(stagesSnap.some(s => s.stage === 'supersede_check_failed')).toBe(true);
+  });
+
+  test('multi-chunk pages are preserved, highest-scoring canonical chunk is promoted, and duplicate superseded page_ids share one lookup', async () => {
+    const canonPage = {
+      id: 202,
+      slug: PAGE_B,
+      title: 'Adaptive Pipeline Dispatch Policy',
+      type: 'note',
+      source_id: 'default',
+      frontmatter: {},
+    } as unknown as Page;
+
+    let snapshotCalls = 0;
+    const stubEngine = {
+      readPageSnapshot: async () => {
+        snapshotCalls++;
+        return { page: canonPage };
+      },
+      supersedingPageSlugs: async () => new Map<number, string>(),
+      getChunkWindows: async () => [],
+    };
+    const mkRow = (overrides: Partial<SearchResult>): SearchResult => ({
+      slug: 'notes/other',
+      page_id: 303,
+      title: 'Other',
+      type: 'note',
+      chunk_text: 'chunk',
+      chunk_source: 'compiled_truth',
+      chunk_id: 1,
+      chunk_index: 0,
+      score: 0.5,
+      stale: false,
+      source_id: 'default',
+      ...overrides,
+    });
+    const rows: SearchResult[] = [
+      mkRow({ slug: PAGE_A, page_id: 101, chunk_id: 10, chunk_index: 0, score: 0.35, superseded: true, superseded_by: PAGE_B, supersede_penalty: 0.35 }),
+      mkRow({ slug: PAGE_A, page_id: 101, chunk_id: 11, chunk_index: 1, score: 0.175, superseded: true, superseded_by: PAGE_B, supersede_penalty: 0.35 }),
+      mkRow({ slug: PAGE_B, page_id: 202, chunk_id: 20, chunk_index: 0, score: 0.9, chunk_text: 'best canonical chunk' }),
+      mkRow({ slug: PAGE_B, page_id: 202, chunk_id: 21, chunk_index: 1, score: 0.2, chunk_text: 'secondary canonical chunk' }),
+      mkRow({ slug: 'notes/multi', page_id: 303, chunk_id: 30, chunk_index: 0, score: 0.8 }),
+      mkRow({ slug: 'notes/multi', page_id: 303, chunk_id: 31, chunk_index: 1, score: 0.5 }),
+    ];
+    const stages: DegradedStageEntry[] = [];
+    const out = await promoteRecallSuperseders(
+      { ...makeCtx({ remote: false }), engine: stubEngine as unknown as PGLiteEngine },
+      rows,
+      10,
+      false,
+      {},
+      stages,
+    );
+    expect(snapshotCalls).toBe(1);
+    expect(out[0]?.chunk_id).toBe(20);
+    expect(out[0]?.chunk_text).toBe('best canonical chunk');
+    expect(out.map(r => r.chunk_id)).toEqual([20, 30, 31, 10, 21, 11]);
+    expect(out.filter(r => r.page_id === 303).map(r => r.chunk_id)).toEqual([30, 31]);
+    expect(out.filter(r => r.page_id === 101).every(r => r.superseded_by === PAGE_B)).toBe(true);
+  });
+
+  test('keyless recall re-sorts downranked superseded pages below higher-scoring active pages when superseder is excluded, and honors limit truncation', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      await seedSyntheticCorpusViaPublicOps();
+      const putPage = operationsByName['put_page']!;
+      const recall = operationsByName['recall']!;
+      const ctx = makeCtx();
+      const activePage = 'notes/current-concurrency-guideline';
+      await putPage.handler(ctx, {
+        slug: activePage,
+        content: '---\ntype: note\ntitle: Current Pipeline Concurrency Guideline\n---\nCurrent pipeline concurrency depth guidance for the 13-stage build pipeline.',
+      });
+
+      // Exclude PAGE_B (-adaptive) so PAGE_B cannot be promoted; activePage must outrank downranked PAGE_A.
+      const excludedOut = await recall.handler(makeCtx(), {
+        query: 'pipeline concurrency depth -adaptive',
+        limit: 10,
+      }) as RecallResponse;
+      const excludedResults = excludedOut.results ?? [];
+      const idxActive = excludedResults.findIndex(r => r.slug === activePage);
+      const idxStale = excludedResults.findIndex(r => r.slug === PAGE_A);
+      expect(idxActive).toBeGreaterThanOrEqual(0);
+      expect(idxStale).toBeGreaterThan(idxActive);
+      expect(excludedResults[idxStale]?.superseded).toBe(true);
+
+      // limit: 1 returns strictly 1 row: the promoted canonical PAGE_B.
+      const limitedOut = await recall.handler(makeCtx(), {
+        question: ONGOING_QUESTIONS[0]!.question,
+        limit: 1,
+      }) as RecallResponse;
+      expect(limitedOut.results?.length).toBe(1);
+      expect(limitedOut.results?.[0]?.slug).toBe(PAGE_B);
+    });
+  });
+
+  test('quarantined superseder (QUARANTINE_KEY) is not promoted and strips superseded metadata from the historical page', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      await seedSyntheticCorpusViaPublicOps();
+      await engine.executeRaw(
+        `UPDATE pages SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || $1::jsonb WHERE slug = $2`,
+        [JSON.stringify({ [QUARANTINE_KEY]: { reason: 'synthetic-quarantine-test' } }), PAGE_B],
+      );
+      const recall = operationsByName['recall']!;
+      const out = await recall.handler(makeCtx({ remote: false }), {
+        question: ONGOING_QUESTIONS[0]!.question,
+        limit: 10,
+      }) as RecallResponse;
+      const results = out.results ?? [];
+      expect(results.some(r => r.slug === PAGE_B)).toBe(false);
+      const oldRow = results.find(r => r.slug === PAGE_A);
+      expect(oldRow).toBeDefined();
+      expect(oldRow?.superseded).toBeUndefined();
+      expect(oldRow?.superseded_by).toBeUndefined();
+    });
+  });
+
+  test('superseded_claim is emitted in recall results[] even when page-level superseded is absent', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      const recall = operationsByName['recall']!;
+      const baseCtx = makeCtx({ remote: false });
+      const origSearchKeyword = engine.searchKeyword.bind(engine);
+      const wrappedEngine = Object.assign(Object.create(Object.getPrototypeOf(engine)), engine, {
+        searchKeyword: async (...args: Parameters<typeof origSearchKeyword>) => {
+          const rows = await origSearchKeyword(...args);
+          return rows.map(r => ({
+            ...r,
+            superseded_claim: { superseded_by: 'facts/newer-claim', reason: 'updated metric' },
+          }));
+        },
+      });
+      await operationsByName['put_page']!.handler(baseCtx, {
+        slug: PAGE_NEG,
+        content: PAGE_NEG_MD,
+      });
+      const out = await recall.handler({ ...baseCtx, engine: wrappedEngine }, {
+        question: NEGATIVE_CONTROL_QUESTION,
+        limit: 5,
+      }) as RecallResponse;
+      const row = out.results?.[0] as unknown as Record<string, unknown>;
+      expect(row?.slug).toBe(PAGE_NEG);
+      expect(row?.superseded).toBeUndefined();
+      expect(row?.superseded_claim).toEqual({ superseded_by: 'facts/newer-claim', reason: 'updated metric' });
+    });
+  });
+
+  test('add_link rejects self-supersession (exact and mixed-case slugs)', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      const putPage = operationsByName['put_page']!;
+      const addLink = operationsByName['add_link']!;
+      const ctx = makeCtx();
+      await putPage.handler(ctx, { slug: PAGE_A, content: PAGE_A_MD });
+      await expect(
+        addLink.handler(ctx, { from: PAGE_A, to: PAGE_A, link_type: 'supersedes' }),
+      ).rejects.toThrow(/cannot supersede itself/i);
+      await expect(
+        addLink.handler(ctx, { from: PAGE_A.toUpperCase(), to: PAGE_A, link_type: 'supersedes' }),
+      ).rejects.toThrow(/cannot supersede itself/i);
     });
   });
 });

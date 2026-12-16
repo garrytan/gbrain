@@ -50,12 +50,24 @@ function sourceAllowed(
   return true;
 }
 
-function stripSuperseded(r: SearchResult): void {
+function rawScoreBeforeSupersede(r: SearchResult): number {
   const penalty = r.supersede_penalty && r.supersede_penalty > 0 ? r.supersede_penalty : SUPERSEDE_PENALTY;
-  r.score = r.score / penalty;
+  return r.score / penalty;
+}
+
+function stripSuperseded(r: SearchResult): void {
+  r.score = rawScoreBeforeSupersede(r);
   delete r.superseded;
   delete r.superseded_by;
   delete r.supersede_penalty;
+}
+
+function sortByScorePreferringActive(rows: SearchResult[]): SearchResult[] {
+  return rows.sort((a, b) => {
+    const diff = b.score - a.score;
+    if (diff !== 0) return diff;
+    return (a.superseded ? 1 : 0) - (b.superseded ? 1 : 0);
+  });
 }
 
 export async function promoteRecallSuperseders(
@@ -80,19 +92,40 @@ export async function promoteRecallSuperseders(
   const resolvedCanon = new Map<number, Page>();
   const anchorScores = new Map<number, number>();
   const existingById = new Map<number, SearchResult>();
-  for (const r of rows) existingById.set(r.page_id, r);
+  for (const r of rows) {
+    if (!existingById.has(r.page_id)) existingById.set(r.page_id, r);
+  }
+  const pageOutcome = new Map<number, { kind: 'canon'; page: Page } | { kind: 'strip' } | { kind: 'keep' }>();
+  let strippedAny = false;
 
   let lookups = 0;
   try {
     for (const r of rows) {
       if (!r.superseded || !r.superseded_by) continue;
+      const prior = pageOutcome.get(r.page_id);
+      if (prior) {
+        if (prior.kind === 'strip') {
+          stripSuperseded(r);
+          strippedAny = true;
+        } else if (prior.kind === 'canon') {
+          r.superseded_by = prior.page.slug;
+          const prevAnchor = anchorScores.get(prior.page.id) ?? 0;
+          anchorScores.set(prior.page.id, Math.max(prevAnchor, rawScoreBeforeSupersede(r), r.score + 1e-6));
+        }
+        continue;
+      }
       if (r.superseded_by === r.slug) {
         stripSuperseded(r);
+        strippedAny = true;
+        pageOutcome.set(r.page_id, { kind: 'strip' });
         continue;
       }
       if (lookups >= MAX_PROMOTE_LOOKUPS) break;
       const rowSource = r.source_id ?? searchScope.sourceId ?? 'default';
-      if (!sourceAllowed(rowSource, searchScope)) continue;
+      if (!sourceAllowed(rowSource, searchScope)) {
+        pageOutcome.set(r.page_id, { kind: 'keep' });
+        continue;
+      }
       lookups++;
 
       const visitedIds = new Set<number>([r.page_id]);
@@ -107,13 +140,13 @@ export async function promoteRecallSuperseders(
           break;
         }
         visitedSlugs.add(targetSlug);
-        const page = await ctx.engine.getPage(targetSlug, {
+        const snap = await ctx.engine.readPageSnapshot(targetSlug, {
           sourceId: rowSource,
           excludePrivate,
           requireSafeChunks: ctx.remote !== false,
           requireLiveSource: true,
-          minTrust: searchScope.minTrust,
-        } as Parameters<typeof ctx.engine.getPage>[1]);
+        });
+        const page = snap?.page ?? null;
         if (!page || Object.hasOwn(page.frontmatter ?? {}, QUARANTINE_KEY)) {
           if (hop === 0) hopZeroUnreadable = true;
           break;
@@ -137,25 +170,27 @@ export async function promoteRecallSuperseders(
 
       if (hopZeroUnreadable) {
         stripSuperseded(r);
+        strippedAny = true;
+        pageOutcome.set(r.page_id, { kind: 'strip' });
         continue;
       }
       if (canonical) {
         r.superseded_by = canonical.slug;
         resolvedCanon.set(r.page_id, canonical);
-        const rawScore = r.supersede_penalty && r.supersede_penalty > 0
-          ? r.score / r.supersede_penalty
-          : r.score / SUPERSEDE_PENALTY;
+        pageOutcome.set(r.page_id, { kind: 'canon', page: canonical });
         const prevAnchor = anchorScores.get(canonical.id) ?? 0;
-        anchorScores.set(canonical.id, Math.max(prevAnchor, rawScore, r.score + 1e-6));
+        anchorScores.set(canonical.id, Math.max(prevAnchor, rawScoreBeforeSupersede(r), r.score + 1e-6));
+      } else {
+        pageOutcome.set(r.page_id, { kind: 'keep' });
       }
     }
+  // capability-refusal-ok: optional superseder promotion degrades fail-closed to already-authorized rows when an engine refuses withdrawal_overlay or policy options on readPageSnapshot
   } catch (err) {
-    rethrowCapabilityRefusal(err);
     pushStageOnce(stages, { stage: 'supersede_check_failed', reason: isTimeoutError(err) ? 'timeout' : 'provider_error' });
-    return rows;
+    return strippedAny ? sortByScorePreferringActive([...rows]) : rows;
   }
 
-  if (resolvedCanon.size === 0) return rows;
+  if (resolvedCanon.size === 0) return strippedAny ? sortByScorePreferringActive([...rows]) : rows;
 
   const missingPages: Page[] = [];
   const seenMissing = new Set<number>();
@@ -214,31 +249,35 @@ export async function promoteRecallSuperseders(
         await stampContentFlags(ctx.engine, promoted, { ...searchScope, excludePrivate });
         for (const p of promoted) promotedById.set(p.page_id, p);
       }
+    // capability-refusal-ok: optional superseder chunk fetch degrades fail-closed to already-authorized rows when Rust engine refuses excludePrivate/requireSafeChunks on getChunkWindows
     } catch (err) {
-      rethrowCapabilityRefusal(err);
       pushStageOnce(stages, { stage: 'supersede_check_failed', reason: isTimeoutError(err) ? 'timeout' : 'provider_error' });
-      return rows;
+      return strippedAny ? sortByScorePreferringActive([...rows]) : rows;
     }
   }
 
-  const ordered: SearchResult[] = [];
-  const placed = new Set<number>();
-  for (const r of rows) {
-    if (placed.has(r.page_id)) continue;
-    const canonPage = resolvedCanon.get(r.page_id);
-    const canonRow = canonPage ? (existingById.get(canonPage.id) ?? promotedById.get(canonPage.id)) : undefined;
-    if (canonRow && canonRow.superseded !== true && !placed.has(canonRow.page_id)) {
-      canonRow.score = Math.max(canonRow.score, r.score + 1e-6);
-      ordered.push(canonRow);
-      placed.add(canonRow.page_id);
+  const extraPromoted: SearchResult[] = [];
+  const handledCanon = new Set<number>();
+  for (const canonPage of resolvedCanon.values()) {
+    if (handledCanon.has(canonPage.id)) continue;
+    handledCanon.add(canonPage.id);
+    const anchor = anchorScores.get(canonPage.id) ?? 0;
+    const existingBest = existingById.get(canonPage.id);
+    if (existingBest) {
+      if (existingBest.superseded !== true) {
+        existingBest.score = Math.max(existingBest.score, anchor);
+      }
+      continue;
     }
-    if (!placed.has(r.page_id)) {
-      ordered.push(r);
-      placed.add(r.page_id);
+    const promoRow = promotedById.get(canonPage.id);
+    if (promoRow) {
+      promoRow.score = Math.max(promoRow.score, anchor);
+      extraPromoted.push(promoRow);
     }
   }
 
-  return ordered.length > limit ? ordered.slice(0, limit) : ordered;
+  const combined = sortByScorePreferringActive([...rows, ...extraPromoted]);
+  return combined.length > limit ? combined.slice(0, limit) : combined;
 }
 
 export async function recallKeylessKeywordRows(
@@ -324,5 +363,6 @@ export async function recallKeylessKeywordRows(
     recordStage({ stage: 'supersede_check_failed', reason: isTimeoutError(err) ? 'timeout' : 'provider_error' });
     return rows;
   }
+  if (rows.some(r => r.superseded)) sortByScorePreferringActive(rows);
   return promoteRecallSuperseders(ctx, rows, limit, excludePrivate, searchScope, stages, operators, takesHoldersAllowList);
 }
