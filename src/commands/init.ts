@@ -872,7 +872,7 @@ async function initMigrateOnly(opts: { jsonOutput: boolean }) {
   // of truth for configureGateway-before-initSchema + the schema bring-up).
   const { runMigrateOnlyCore, MigrateOnlyError } = await import('./migrations/in-process.ts');
   try {
-    const result = await runMigrateOnlyCore();
+    const result = await runMigrateOnlyCore({ forceReplay: true });
     if (opts.jsonOutput) {
       setInitJsonResult({ status: 'success', engine: result.engine, mode: 'migrate-only' });
     } else {

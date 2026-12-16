@@ -39,6 +39,7 @@ import { effectiveRrfK } from '../intent-weights.ts';
 import { enforceTokenBudget } from '../token-budget.ts';
 import { expandAnchors, hydrateChunks } from '../two-pass.ts';
 import { filterExcludedRows } from '../query-operators.ts';
+import { trackSearchArm } from '../outcome-telemetry.ts';
 import { isRelationalQuery } from '../relational-plan.ts';
 import { isTimeoutError, pushDegraded, stampBudgetStage } from './degraded.ts';
 import { requiresSafeChunks } from '../safe-chunks.ts';
@@ -630,11 +631,11 @@ async function fetchRareLexCandidates(
   try {
     const raw = req.operators?.hasExclusions
       ? filterExcludedRows(
-          await req.engine.searchKeyword(req.operators.compiledOrFallbackQuery!, { ...baseOpts, orFallback: false }),
+          await trackSearchArm('keyword', () => req.engine.searchKeyword(req.operators!.compiledOrFallbackQuery!, { ...baseOpts, orFallback: false })),
           req.operators,
         ).map((r) => ({ ...stripKeylessFill(r), keyword_relaxed: true as const }))
       : filterExcludedRows(
-          await req.engine.searchKeyword(req.lexicalQuery ?? req.query, { ...baseOpts, orFill: true }),
+          await trackSearchArm('keyword', () => req.engine.searchKeyword(req.lexicalQuery ?? req.query, { ...baseOpts, orFill: true })),
           req.operators,
         ).map(stripKeylessFill);
     return strictKeywordPageKeys.size > 0

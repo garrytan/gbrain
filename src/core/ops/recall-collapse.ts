@@ -18,6 +18,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isKeywordStatementTimeout, keywordOnlyBounds } from '../search/keyword-paging.ts';
 import { searchLimitCap } from '../search/eval-pool-depth.ts';
 import { filterExcludedRows, sanitizeLiteralWebsearchQuery, type ParsedQueryOperators } from '../search/query-operators.ts';
+import { trackSearchArm } from '../search/outcome-telemetry.ts';
 import { isDatetimeInputError } from '../utils.ts';
 
 function hasCrossSourceDuplicateSlug(rows: SearchResult[]): boolean {
@@ -59,7 +60,7 @@ export async function recallKeylessKeywordRows(
   };
   const runKeyword = async (query: string, opts: SearchOpts): Promise<{ rows: SearchResult[]; timedOut: boolean }> => {
     try {
-      return { rows: await ctx.engine.searchKeyword(query, opts), timedOut: false };
+      return { rows: await trackSearchArm('keyword', () => ctx.engine.searchKeyword(query, opts)), timedOut: false };
     } catch (err) {
       rethrowCapabilityRefusal(err);
       if (err instanceof OperationError || isDatetimeInputError(err)) throw err;

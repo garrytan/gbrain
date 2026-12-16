@@ -183,3 +183,11 @@ condition = "AND"
 paths = ['''^src/relay-session/drivers/acp-stdio\.ts$''']
 regexTarget = "secret"
 regexes = ['''^GBRAIN_RELAY_V2_(ANTIGRAVITY|HERMES)_BIN$''']
+
+[[allowlists]]
+description = "Synthetic private-exclusion canary literal in PG16 search-outcome baseline harness (not a credential)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^scripts/bench/search-outcome-baseline\.ts$''']
+regexTarget = "secret"
+regexes = ['''^synth_private_canary_9901$''']
