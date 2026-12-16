@@ -1293,7 +1293,7 @@ export class PGLiteEngine implements BrainEngine {
     if (!this._db || !this._lock?.acquired || this._disconnectCall || this._closingWork || this._connectPromise) { await this.disconnect(); await this.connect(config); return; }
     return runPgliteReconnectRetainingLock(this, { closeRetainingLock: () => this.closeRetainingLock(), connectWithHeldLock: lock => this.connectWithHeldLock(config, lock), releaseLock, isPoisoned: () => this._closePoison !== null, timeoutMs: pgliteCloseTimeoutMs(), onTimeout: () => warnOncePerProcess('pglite-close-timeout', `[pglite] close exceeded ${pgliteCloseTimeoutMs()}ms; the kernel lock remains held. Await shutdown or terminate this process before reopening the datastore.`) });
   }
-  async initSchema(opts: { embedding?: { dimensions: number; model: string } } = {}): Promise<void> {
+  async initSchema(opts: import('./engine.ts').InitSchemaOptions = {}): Promise<void> {
     // Tier 3: snapshot was loaded into PGlite — schema + migrations already
     // applied. Only record the schema version, as a cold init does.
     if (this._snapshotLoaded) return noteSchemaVersion(this, parseInt(await this.getConfig('version') ?? '', 10));

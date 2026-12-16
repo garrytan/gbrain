@@ -263,4 +263,95 @@ describe('hybridSearch cross-modal routing (Phase 1 integration)', () => {
     await hybridSearch(engine, 'A photo of Half Dome during sunset', { limit: 5 });
     expect(fetchUrlsSeen.some(u => u.includes('multimodalembeddings'))).toBe(true);
   });
+
+  test('GST-7032: unified_multimodal_only=true routes empty deadline vector timeout to searchVectorFallback (vector_enabled=false)', async () => {
+    configureBoth();
+    await engine.setConfig('search.unified_multimodal', 'true');
+    await engine.setConfig('search.unified_multimodal_only', 'true');
+    await engine.putPage('notes/unified-timeout', { type: 'note', title: 'Unified Timeout', compiled_truth: 'Unified multimodal timeout telemetry fixture.' });
+    await installFixtureChunks(engine, 'notes/unified-timeout', [{ chunk_index: 0, chunk_text: 'Unified multimodal timeout telemetry fixture.', chunk_source: 'compiled_truth' }]);
+
+    const origSearchVector = engine.searchVector.bind(engine);
+    engine.searchVector = (async (_emb: Float32Array, opts?: any) => {
+      opts?.onVectorPoolMeta?.({ underfilled: true, incomplete: true, reason: 'deadline', escalations: 0, innerLimit: 250, candidatePool: 0, exactFallback: false });
+      return [];
+    }) as typeof engine.searchVector;
+    try {
+      let meta: any;
+      const rows = await hybridSearch(engine, 'Unified multimodal timeout telemetry', { limit: 5, expansion: false, useCache: false, onMeta: m => { meta = m; } });
+      expect(rows.map(r => r.slug)).toContain('notes/unified-timeout');
+      expect(meta?.vector_enabled).toBe(false);
+      expect(meta?.degraded).toContainEqual({ stage: 'vector_arm_failed', reason: 'timeout' });
+      expect(meta?.degraded).toContainEqual({ stage: 'vector_candidates_incomplete', reason: 'timeout' });
+    } finally {
+      engine.searchVector = origSearchVector;
+    }
+  });
+
+  test('GST-7032: unified_multimodal (non-strict) fails open to text arm when unified vector times out empty', async () => {
+    configureBoth();
+    fetchHandler = async (url) => new Response(JSON.stringify({
+      data: [{ embedding: Array.from({ length: url.includes('multimodalembeddings') ? 1024 : 1536 }, () => 0.1), index: 0 }],
+      model: url.includes('multimodalembeddings') ? 'voyage-multimodal-3' : 'text-embedding-3-large',
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    await engine.setConfig('search.unified_multimodal', 'true');
+    await engine.setConfig('search.unified_multimodal_only', 'false');
+    await engine.putPage('notes/unified-failopen', { type: 'note', title: 'Unified Fail Open', compiled_truth: 'Unified multimodal fail open telemetry fixture.' });
+    await installFixtureChunks(engine, 'notes/unified-failopen', [{ chunk_index: 0, chunk_text: 'Unified multimodal fail open telemetry fixture.', chunk_source: 'compiled_truth' }]);
+
+    const colsSeen: string[] = [];
+    const origSearchVector = engine.searchVector.bind(engine);
+    engine.searchVector = (async (emb: Float32Array, opts?: any) => {
+      const colName = typeof opts?.embeddingColumn === 'string' ? opts.embeddingColumn : opts?.embeddingColumn?.name ?? 'embedding';
+      colsSeen.push(colName);
+      if (colName === 'embedding_multimodal') {
+        opts?.onVectorPoolMeta?.({ underfilled: true, incomplete: true, reason: 'deadline', escalations: 0, innerLimit: 250, candidatePool: 0, exactFallback: false });
+        return [];
+      }
+      return origSearchVector(emb, opts);
+    }) as typeof engine.searchVector;
+    try {
+      let meta: any;
+      await hybridSearch(engine, 'Unified multimodal fail open telemetry', { limit: 5, expansion: false, useCache: false, onMeta: m => { meta = m; } });
+      expect(colsSeen).toContain('embedding_multimodal');
+      expect(colsSeen.some(c => c !== 'embedding_multimodal')).toBe(true);
+      expect(meta?.degraded).toContainEqual({ stage: 'vector_arm_failed', reason: 'timeout' });
+    } finally {
+      engine.searchVector = origSearchVector;
+    }
+  });
+
+  test('GST-7032: image-side vector empty deadline timeout fails open to text for image and both modalities', async () => {
+    configureBoth();
+    fetchHandler = async (url) => new Response(JSON.stringify({
+      data: [{ embedding: Array.from({ length: url.includes('multimodalembeddings') ? 1024 : 1536 }, () => 0.1), index: 0 }],
+      model: url.includes('multimodalembeddings') ? 'voyage-multimodal-3' : 'text-embedding-3-large',
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    await seedImageChunk();
+    await engine.putPage('notes/image-failopen', { type: 'note', title: 'Image Fail Open', compiled_truth: 'Whiteboard diagram fallback text note.' });
+    await installFixtureChunks(engine, 'notes/image-failopen', [{ chunk_index: 0, chunk_text: 'Whiteboard diagram fallback text note.', chunk_source: 'compiled_truth' }]);
+
+    const origSearchVector = engine.searchVector.bind(engine);
+    for (const crossModal of ['image', 'both'] as const) {
+      const colsSeen: string[] = [];
+      engine.searchVector = (async (emb: Float32Array, opts?: any) => {
+        const colName = typeof opts?.embeddingColumn === 'string' ? opts.embeddingColumn : opts?.embeddingColumn?.name ?? 'embedding';
+        colsSeen.push(colName);
+        if (colName === 'embedding_image') {
+          opts?.onVectorPoolMeta?.({ underfilled: true, incomplete: true, reason: 'deadline', escalations: 0, innerLimit: 250, candidatePool: 0, exactFallback: false });
+          return [];
+        }
+        return origSearchVector(emb, opts);
+      }) as typeof engine.searchVector;
+      try {
+        let meta: any;
+        await hybridSearch(engine, 'Whiteboard diagram fallback', { crossModal, limit: 5, expansion: false, useCache: false, onMeta: m => { meta = m; } });
+        expect(colsSeen).toContain('embedding_image');
+        expect(colsSeen.some(c => c !== 'embedding_image')).toBe(true);
+        expect(meta?.degraded).toContainEqual({ stage: 'vector_arm_failed', reason: 'timeout' });
+      } finally {
+        engine.searchVector = origSearchVector;
+      }
+    }
+  });
 });
