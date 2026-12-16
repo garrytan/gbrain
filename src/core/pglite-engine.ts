@@ -119,6 +119,7 @@ import type { Transaction } from '@electric-sql/pglite';
 // Engine-live path: static top-level imports (scratch probe, #2674) — the
 // engine-dynamic-import guard forbids lazy `import()` here.
 import { mkdtemp, rm } from 'node:fs/promises';
+import { existsSync as fsExists, mkdirSync as fsMkdir, readdirSync as fsReaddir, renameSync as fsRename, rmSync as fsRmSync, writeFileSync as fsWrite } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as joinPath, resolve as resolvePath, sep as pathSep } from 'node:path';
 // Engine-live path: static top-level import (no lazy `import()`). Supplies
@@ -901,6 +902,28 @@ export async function probePgliteScratchStore(
     await rm(scratchDir, { recursive: true, force: true }).catch(() => {});
   }
 }
+/**
+ * A first initdb killed midway leaves a non-empty dir without PG_VERSION that
+ * initdb then refuses (EEXIST). A marker beside the dir, written before initdb
+ * and removed after create, identifies that case; a dir without the marker is
+ * never touched. Returns the marker path when an initdb is about to run.
+ */
+function beginFirstInitdb(dataDir: string): string | null {
+  const marker = `${dataDir}.gbrain-initdb`;
+  if (fsExists(joinPath(dataDir, 'PG_VERSION'))) { fsRmSync(marker, { force: true }); return null; } // drop a stale marker
+  const entries = fsExists(dataDir) ? fsReaddir(dataDir).filter(e => e !== '.gbrain-lock') : [];
+  if (entries.length > 0) {
+    if (!fsExists(marker)) return null;
+    const aside = `${dataDir}.incomplete-${Date.now()}`;
+    fsMkdir(aside, { recursive: true });
+    for (const e of entries) fsRename(joinPath(dataDir, e), joinPath(aside, e));
+    console.warn(`[pglite] an earlier init was interrupted; moved its partial files to ${aside} and re-running initdb`);
+  }
+  fsMkdir(dataDir, { recursive: true });
+  fsWrite(marker, String(process.pid));
+  return marker;
+}
+
 export class PGLiteEngine implements BrainEngine {
   readonly [ENGINE_ROOT]: object = this;
   private vectorIterativeScan?: Promise<boolean>;
@@ -1089,6 +1112,7 @@ export class PGLiteEngine implements BrainEngine {
     // same compiled modules. Its `extensions` replaces the stock vector/pg_trgm.
     const embedded = withSharedBuffers(await getEmbeddedPgliteOptions(), config.pglite_shared_buffers);
     try {
+      const initdbMarker = dataDir && !loadDataDir ? beginFirstInitdb(dataDir) : null;
       this._db = this._attachDatabase(await preservingProcessExitCode(() =>
         PGlite.create({
           dataDir,
@@ -1096,6 +1120,7 @@ export class PGLiteEngine implements BrainEngine {
           ...embedded,
         }),
       ));
+      if (initdbMarker) fsRmSync(initdbMarker, { force: true });
       // Snapshot parity: dumpDataDir bakes the build TimeZone, seeded sources'
       // created_at, and persistence_brain.brain_id into the tar. Re-pin the
       // runtime zone, stamp created_at = now(), and roll a fresh brain_id so
