@@ -51,6 +51,7 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | `macos-validation.yml` | Label-gated on pull requests; on a dispatch, both macOS jobs run only when the `macos` input is set or `scripts/ci-macos-scope.sh` selects the open pull request's diff — or, for a PR-less `refs/heads/gbrain-train/*` shadow branch, its `master...HEAD` compare diff (a skipped `macOS 26 validation` prints `GSTACK_SKIP` for the `macos-validation.yml/macos-26` pregate profile) | Named exception | Nightly macOS validation schedule |
 | `apple-helper.yml` | Pull requests and master pushes that touch `apple/**` or the workflow; not a required check | Named exception: the Swift helper is inert files to every other workflow | Every push to master that touches those paths |
 | `rust-addon-required.yml` | Every pull request to master and every push to master, with no path filter; not run by the merge queue or a schedule ([below](#rust-addon-required)) | Parity: pull requests and pushes to master run the same files | — |
+| `rust-engine.yml` | Path-scoped to `rust/**`, `rust/Cargo.{toml,lock}`, `rust/**/Cargo.{toml,lock}` (excluding unrelated trees such as `rust-next/**`), Rust wiring/shadow paths, and `package.json`; `scope` skips all downstream jobs on pull requests and master pushes when `package.json` changed only its top-level `version` (`scripts/ci-manifest-diff.sh`) and no other changed or renamed path matches `on.<event>.paths`; `rust-engine-tree` uploads `tree.json` for the `rust-engine.yml/addon` pregate profile strictly on `workflow_dispatch` and `push` after all eight upstream jobs succeed with full scope | Named exception | Every non-skipped push to master, `workflow_dispatch`, and the daily Rust engine schedule |
 | `rust-master-preserved.yml` | Every pull request to master, with no path filter; selects matching Rust branches, explicit Rust paths and engine wiring. Addon selection covers `src/commands/rust-*` or direct literal imports of `src/core/rust-engine/addon-loader.ts` in candidate or current-master blobs, resolving each side's committed tsconfig paths and normalizing `.ts`, `.js`, extensionless and `/index` forms. Comments between `import`/`from` and the literal path remain a named text-selector limit. Other files, including transitive-only importers, remain a named limit unless another selector matches ([details](TESTING.md#rust-master-preservation)) | Advisory PR-only repository-state check: compares the committed head tree with current master; unselected PRs report success without inspection | No push, merge-queue, schedule or dispatch trigger |
 | `rust-master-preserved-base.yml` | Every pull_request_target to master, with no path filter; same bounded branch/path/direct-import routing as the advisory workflow | Authoritative base-owned YAML and checker; candidate objects are data only ([details](TESTING.md#rust-master-preservation)) | No push, merge-queue, schedule or dispatch trigger |
 | `scale-tier.yml` | Path- or label-gated 10k on pull requests | Named exception | Nightly Scale tier schedule (10k-50k) |
@@ -375,7 +376,15 @@ inventory:
   that stage runs the selected tests locally; the lane carries below don't
   need it). gstack reads the profiles
   only from `origin/<base>`, so a branch cannot loosen them. gstack accepts
-  these keys from 1.91.377.0 on.
+  these keys from 1.91.377.0 on. The `rust-engine.yml/addon` profile uses the
+  same exact-tree contract (`rust-engine.yml`, `workflow_dispatch` and
+  `push`, all ten full-suite jobs required with no `skippable` bypass,
+  artifact `rust-engine-tree`) so exact-tree merge-train runs clear the
+  platform lane without weakening workflow or job verification. Clearing
+  `rust-engine.yml/addon` therefore requires a green `workflow_dispatch`
+  (`gh workflow run rust-engine.yml --ref <branch>`) or `push` run rather
+  than a `pull_request` run, and branches predating `rust-engine-tree` must
+  merge `master` before dispatching `rust-engine.yml`.
 
 <a id="ship-lanes"></a>
 ### /ship lanes and CI carry
