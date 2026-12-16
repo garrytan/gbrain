@@ -1025,6 +1025,7 @@ async function applyManagedProgressUpsert(
     ]);
     return { persisted, purged: filtered.purged };
   }
+  if (progress.clear_existing_staged) await clearWholePageProgress(tx, pageId);
   const out = liveGateBlocked ? { ...baseOut, gate_blocked: true } : baseOut;
   const persisted = await upsertWholePageDerivationsSafe(tx, pageId, [wholePageProgressDerivationInput(pageId, segSha, ctxHash, out)]);
   return { persisted, purged: 0 };
@@ -1158,6 +1159,7 @@ async function settledRequest(m: ManagedConversationPublisher, r: ManagedPublish
  * otherwise.
  */
 export async function startManagedPage(state: ManagedRunState, snapshot: PageSnapshot, sinceIso: string | undefined, segments: number,
+  opts?: { clampToSegmentLimit?: boolean },
 ): Promise<{ done: { newEndIso: null } } | { start: ManagedPageStart }> {
   const m = state.managed!;
   const r = await readyPublisher(m);
@@ -1200,7 +1202,7 @@ export async function startManagedPage(state: ManagedRunState, snapshot: PageSna
     await enqueueEntry(state, { ...stored, attempt });
     return done;
   }
-  const planned = state.segmentLimit > 0 ? Math.min(segments, state.segmentLimit) : segments;
+  const planned = opts?.clampToSegmentLimit === false || state.segmentLimit === 0 ? segments : Math.min(segments, state.segmentLimit);
   const estimate = estimateConversationIntentBytes(planned, r.embedding);
   const limit = await conversationIntentByteLimit(m.engine);
   if (estimate > limit) {

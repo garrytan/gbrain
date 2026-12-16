@@ -757,6 +757,25 @@ export async function filterDryRunRemainingSegments(
  * purge sweep refusal (`DerivationWriteRefused`) as a clean skip after clearing any
  * partial `occurrence_id <= 0` rows so sibling pages in a batch never roll back.
  */
+function derivationRowMatchesInput(stored: { segmentSha256: Uint8Array; contextHash: Uint8Array; output: unknown }, input: SegmentDerivationInput): boolean {
+  if (!sameBytes(stored.segmentSha256, input.segmentSha256) || !sameBytes(stored.contextHash, input.contextHash)) return false;
+  if (input.occurrenceId === WHOLE_PAGE_OCCURRENCE_ID) {
+    const a = stored.output as WholePageProgressOutput | null;
+    const b = input.output as WholePageProgressOutput | null;
+    return !!a && !!b
+      && Array.isArray(a.completed) && Array.isArray(b.completed)
+      && a.completed.length === b.completed.length
+      && a.newest_end === b.newest_end
+      && Boolean(a.gate_blocked) === Boolean(b.gate_blocked)
+      && Boolean(a.staged) === Boolean(b.staged);
+  }
+  const a = stored.output as StagedSegmentOutput | null;
+  const b = input.output as StagedSegmentOutput | null;
+  return !!a && !!b
+    && a.ordinal === b.ordinal && a.sha === b.sha
+    && Array.isArray(a.rows) && Array.isArray(b.rows) && a.rows.length === b.rows.length;
+}
+
 export async function upsertWholePageDerivationsSafe(
   tx: BrainEngine,
   pageId: number,
@@ -764,6 +783,15 @@ export async function upsertWholePageDerivationsSafe(
 ): Promise<boolean> {
   try {
     await tx.upsertSegmentDerivations([...inputs]);
+    const stored = await tx.readSegmentDerivations(pageId, { kind: WHOLE_PAGE_PROGRESS_KIND });
+    const byOcc = new Map(stored.map((r) => [r.occurrenceId, r]));
+    if (inputs.some((input) => {
+      const row = byOcc.get(input.occurrenceId);
+      return !row || !derivationRowMatchesInput(row, input);
+    })) {
+      await clearWholePageProgress(tx, pageId);
+      return false;
+    }
     return true;
   } catch (err) {
     if (err instanceof DerivationWriteRefused) {

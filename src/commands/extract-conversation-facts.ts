@@ -77,7 +77,7 @@ import { configureGatewayIfUninitialized, isAvailable, withBudgetTracker } from 
 import { writeDerivedFacts } from '../core/persistence/derived-facts.ts';
 import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
 import { countConversationFacts, countConversationFactsOutside, enqueueManagedPage, flushManagedBatch, managedConversationPublisher, notePurgedSkips, publishConversationFacts, startManagedPage, stopsRun, type ConversationScope, type ConversationSegmentsPublication, type ManagedConversationPublisher } from '../core/facts/conversation-publication.ts';
-import { buildWholePageProgressContext, clearWholePageProgress, countPriorFactsForWholePageSnapshot, filterDryRunRemainingSegments, formatBudgetCutSummaryLines, isValidWholePageProgressOutput, mergeBudgetCutResultCounts, readWholePageProgress, sha256Hex, wholePageProgressDerivationInput, WHOLE_PAGE_OCCURRENCE_ID, WHOLE_PAGE_PROGRESS_KIND, WHOLE_PAGE_PROGRESS_VERSION, type BudgetCutPage, type WholePageProgressOutput } from '../core/facts/conversation-page-progress.ts';
+import { buildWholePageProgressContext, clearWholePageProgress, countPriorFactsForWholePageSnapshot, filterDryRunRemainingSegments, formatBudgetCutSummaryLines, isValidWholePageProgressOutput, mergeBudgetCutResultCounts, readWholePageProgress, sha256Hex, upsertWholePageDerivationsSafe, wholePageProgressDerivationInput, WHOLE_PAGE_OCCURRENCE_ID, WHOLE_PAGE_PROGRESS_KIND, WHOLE_PAGE_PROGRESS_VERSION, type BudgetCutPage, type WholePageProgressOutput } from '../core/facts/conversation-page-progress.ts';
 import { assembleWholePagePublication, persistUnmanagedStagedPartial, runWholePageSegmentLoop } from '../core/facts/conversation-page-runner.ts';
 import { ConversationRunClaims, listConversationPagesBySlug } from '../core/facts/conversation-enumeration.ts';
 import { BudgetTracker, BudgetExhausted, loadPricingOverrides, type BudgetReason, type NoPricingGuidance } from '../core/budget/budget-tracker.ts';
@@ -650,15 +650,16 @@ function logLockBusyRateLimited(sourceId: string, slug: string): void {
  * active batch and the facts inserted.
  */
 function publishPageFacts(state: ExtractCoreState, slug: string, rows: Array<NewFact & { row_num: number; source_markdown_slug: string }>,
-  scope: ConversationScope, opts?: { segments?: ConversationSegmentsPublication; priorGateBlocked?: boolean; clearProgressPageId?: number; upsertProgress?: { pageId: number; segmentSha256: Uint8Array; contextHash: Uint8Array; output: WholePageProgressOutput } }): Promise<{ deleted: number; facts_inserted: number; duplicates_skipped: number; purged_skipped: number; gate_blocked?: boolean }> {
+  scope: ConversationScope, opts?: { segments?: ConversationSegmentsPublication; priorGateBlocked?: boolean; clearProgressPageId?: number; upsertProgress?: { pageId: number; segmentSha256: Uint8Array; contextHash: Uint8Array; output: WholePageProgressOutput; clearExistingStaged?: boolean } }): Promise<{ deleted: number; facts_inserted: number; duplicates_skipped: number; purged_skipped: number; gate_blocked?: boolean; progress_persisted?: boolean }> {
   return writeDerivedFacts(state.engine, state.sourceId, slug, async db => {
     const published = await publishConversationFacts(db, state.sourceId, slug, rows, { scope, ...(opts?.segments ? { segments: opts.segments } : {}), ...(opts?.priorGateBlocked ? { priorGateBlocked: true } : {}) });
     if (opts?.upsertProgress) {
+      if (opts.upsertProgress.clearExistingStaged) await clearWholePageProgress(db, opts.upsertProgress.pageId);
       const out = published.gate_blocked ? { ...opts.upsertProgress.output, gate_blocked: true } : opts.upsertProgress.output;
-      await db.upsertSegmentDerivations([wholePageProgressDerivationInput(opts.upsertProgress.pageId, opts.upsertProgress.segmentSha256, opts.upsertProgress.contextHash, out)]);
-    } else if (opts?.clearProgressPageId !== undefined) {
-      await clearWholePageProgress(db, opts.clearProgressPageId);
+      const progress_persisted = await upsertWholePageDerivationsSafe(db, opts.upsertProgress.pageId, [wholePageProgressDerivationInput(opts.upsertProgress.pageId, opts.upsertProgress.segmentSha256, opts.upsertProgress.contextHash, out)]);
+      return { ...published, progress_persisted };
     }
+    if (opts?.clearProgressPageId !== undefined) await clearWholePageProgress(db, opts.clearProgressPageId);
     return published;
   });
 }
@@ -1020,8 +1021,8 @@ async function processPage(
 
   let prior = state.force ? null : await readWholePageProgress(state.engine, progressCtx);
   const remainingSegments = Math.max(0, segments.length - (prior?.completed.length ?? 0));
-  const plannedManagedSegments = prior?.staged === true && (state.segmentLimit === 0 || state.segmentLimit >= remainingSegments) ? segments.length : remainingSegments;
-  const managed = state.managed ? await startManagedPage(state, snapshot, sinceIso, plannedManagedSegments) : null;
+  const completingStaged = prior?.staged === true && (state.segmentLimit === 0 || state.segmentLimit >= remainingSegments);
+  const managed = state.managed ? await startManagedPage(state, snapshot, sinceIso, completingStaged ? segments.length : remainingSegments, { clampToSegmentLimit: !completingStaged }) : null;
   if (managed && 'done' in managed) return managed.done;
   if (managed && !state.force) {
     const freshOut = (await findFreshExtractionOutcomes(state.engine, state.sourceId, [page], { allowSidecar: !state.disableSidecarRead, scrubberMode: state.scrubberMode })).get(page.slug);
@@ -1080,6 +1081,7 @@ async function processPage(
   }
 
   const assembled = await assembleWholePagePublication({ engine: state.engine, sourceId: state.sourceId, slug: page.slug, factVisibility, segmentsLen: segments.length, loop, progressCtx, scope, relinkCarryAll, fullyProcessed });
+  if (assembled.stagedPurged) notePurgedSkips(state.result, page.slug, assembled.stagedPurged);
   if (managed) {
     if (loop.newestEnd !== null) await enqueueManagedPage(state, snapshot, managed.start, assembled.rows, assembled.partialProgressOut ? null : loop.newestEnd, scope, { segments: assembled.segments, progress: assembled.managedProgress });
     return { newEndIso: null };
@@ -1091,7 +1093,7 @@ async function processPage(
 
   const published = await publishPageFacts(state, page.slug, assembled.rows, scope, {
     segments: assembled.segments, priorGateBlocked: assembled.priorGateBlocked, clearProgressPageId: fullyProcessed ? page.id : undefined,
-    ...(assembled.partialProgressOut ? { upsertProgress: { pageId: page.id, segmentSha256: progressCtx.segmentSha256, contextHash: progressCtx.contextHash, output: assembled.partialProgressOut } } : {}),
+    ...(assembled.partialProgressOut ? { upsertProgress: { pageId: page.id, segmentSha256: progressCtx.segmentSha256, contextHash: progressCtx.contextHash, output: assembled.partialProgressOut, clearExistingStaged: assembled.clearExistingStaged } } : {}),
   });
   state.result.facts_inserted += published.facts_inserted;
   state.result.orphan_facts_cleaned += published.deleted;
@@ -1100,7 +1102,7 @@ async function processPage(
   if (published.facts_inserted + published.duplicates_skipped + published.purged_skipped < assembled.rows.filter(row => row.source !== TERMINAL_AUDIT_SOURCE && row.source !== NON_EXTRACTABLE_AUDIT_SOURCE).length) {
     process.stderr.write(`[extract-conversation-facts] ${page.slug}: kept its prior facts; this ${scope} run's facts were not published over them (#7013)\n`);
   }
-  if (assembled.partialProgressOut) { state.result.pages_partial = (state.result.pages_partial ?? 0) + 1; return { newEndIso: null }; }
+  if (assembled.partialProgressOut) { if (published.progress_persisted) state.result.pages_partial = (state.result.pages_partial ?? 0) + 1; return { newEndIso: null }; }
 
   if (loop.newestEnd !== null) state.cpMap.set(cpMapKey(state.sourceId, page.slug), loop.newestEnd);
   process.stderr.write(`[extract-conversation-facts] ${page.slug}: ${published.facts_inserted} facts inserted across ${loop.segmentsThisRun} segments entity_resolution_counts=${formatSaveTimeResolutionCounts(loop.pageResolution.counts)}\n`);

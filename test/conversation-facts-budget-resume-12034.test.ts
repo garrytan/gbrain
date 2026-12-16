@@ -34,7 +34,8 @@ import { operationsByName } from '../src/core/operations.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { setRowTier } from '../src/core/trust/page-handlers.ts';
-import { __setConversationBatchCapsForTests, countConversationFactsOutside, publishConversationFacts } from '../src/core/facts/conversation-publication.ts';
+import { __setConversationBatchCapsForTests, countConversationFactsOutside, estimateConversationIntentBytes, publishConversationFacts } from '../src/core/facts/conversation-publication.ts';
+import { journalLimitKey } from '../src/core/persistence/limits.ts';
 import { derivationNeedles } from '../src/core/page-body/segment-derive.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import {
@@ -43,7 +44,9 @@ import {
   isValidWholePageProgressOutput,
   mergeBudgetCutResultCounts,
   sourceWindowKey,
+  upsertWholePageDerivationsSafe,
   validateManagedSegmentsPublication,
+  wholePageProgressDerivationInput,
   validateManagedWholePageProgress,
   WHOLE_PAGE_OCCURRENCE_ID,
   WHOLE_PAGE_PROGRESS_KIND,
@@ -2124,6 +2127,152 @@ for (const backend of testBackends()) {
         expect(finalV3).toHaveLength(4);
         expect(finalV3.every((r) => r.fact.includes(' v3 '))).toBe(true);
         expect(await stagedRowsForSlug(engine, limSlug)).toHaveLength(0);
+      });
+    }, 120_000);
+
+    test('v2-p4 preflight byte clamp, derivation-sweep safety at periodic/final boundaries, purged-skip accounting, stale staged cleanup, and read-back verification (p4/specialist-batched#1–#4 + p4/red-team#1–#3)', async () => {
+      // Case 1 (p4/specialist-batched#1): managed staged completion with segmentLimit >= remaining enforces full-page byte ceiling before LLM calls
+      await managedBrain(async (brain) => {
+        await seedConfig(brain.engine);
+        const slug = 'conversations/v2p4-sb1-clamp';
+        await putManagedPage(brain, slug, multiSegmentConversation(4, { prefix: 'SB1', includeFrontmatter: true, title: 'V2P4 SB1' }));
+        let gen = 'v1'; let outTok = 1_000; let calls = 0;
+        __setChatTransportForTests(async ({ messages }) => {
+          calls++;
+          const prompt = messages.map((m) => m.content).join('\n');
+          const m = prompt.match(/\b(SB1-\d{2})\b/);
+          const tag = m ? m[1]! : 'SB1-00';
+          return { text: JSON.stringify({ facts: [{ fact: `Acme Example ${gen} ${tag} milestone`, kind: 'event', entity: null, confidence: 0.9, notability: 'high' }] }), blocks: [], stopReason: 'end', model: MODEL, providerId: 'anthropic', usage: { input_tokens: 1_000, output_tokens: outTok, cache_read_tokens: 0, cache_creation_tokens: 0 } };
+        });
+        await runExtractConversationFactsCore(brain.engine, { sourceId: 'default', slug, sleepMs: 0, maxCostUsd: 5.0, noEmbed: true });
+        gen = 'v2'; outTok = 32_000;
+        const cut = await runExtractConversationFactsCore(brain.engine, { sourceId: 'default', slug, sleepMs: 0, force: true, maxCostUsd: 1.0, noEmbed: true });
+        expect(cut.pages_partial).toBe(1);
+        const est2 = estimateConversationIntentBytes(2, null);
+        const est4 = estimateConversationIntentBytes(4, null);
+        await brain.engine.setConfig(journalLimitKey('principalIntentBytes'), String(Math.floor((est2 + est4) / 2)));
+        const callsBefore = calls;
+        outTok = 1_000;
+        const skipped = await runExtractConversationFactsCore(brain.engine, { sourceId: 'default', slug, sleepMs: 0, segmentLimit: 2, maxCostUsd: 5.0, noEmbed: true });
+        expect(skipped.pages_skipped_too_large).toBe(1);
+        expect(calls).toBe(callsBefore);
+      }, { open: managedOpen() });
+
+      await withUnmanagedBrain(async (engine) => {
+        // Case 2 (p4/specialist-batched#2): unmanaged unstaged --segment-limit resume keeps inserted facts under active derivation purge sweep
+        const sb2Slug = 'conversations/v2p4-sb2-sweep';
+        await engine.putPage(sb2Slug, { type: 'conversation', title: 'V2P4 SB2', compiled_truth: multiSegmentConversation(4, { prefix: 'SB2' }), timeline: '', frontmatter: {} });
+        __setChatTransportForTests(async ({ messages }) => {
+          const prompt = messages.map((m) => m.content).join('\n');
+          const m = prompt.match(/\b(SB2-\d{2})\b/);
+          const tag = m ? m[1]! : 'SB2-00';
+          return { text: JSON.stringify({ facts: [{ fact: `Acme Example ${tag} milestone`, kind: 'event', entity: null, confidence: 0.9, notability: 'high' }] }), blocks: [], stopReason: 'end', model: MODEL, providerId: 'anthropic', usage: { input_tokens: 1_000, output_tokens: 32_000, cache_read_tokens: 0, cache_creation_tokens: 0 } };
+        });
+        const sb2Cut = await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: sb2Slug, sleepMs: 0, maxCostUsd: 1.0, noEmbed: true });
+        expect(sb2Cut.pages_partial).toBe(1);
+        const sb2Page = (await engine.getPage(sb2Slug, { sourceId: 'default' }))!;
+        const dnCompleted = await derivationNeedles(engine, ['completed']);
+        await engine.executeRaw(
+          `INSERT INTO page_segment_derivation_purges (request_id, source_id, needles, patterns, page_ids)
+           VALUES ($1::uuid, 'default', $2::text[], $3::text[], ARRAY[$4::int])`,
+          [randomUUID(), dnCompleted.needles, dnCompleted.patterns, sb2Page.id],
+        );
+        const sb2Res = await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: sb2Slug, sleepMs: 0, segmentLimit: 1, maxCostUsd: 5.0, noEmbed: true });
+        expect(sb2Res.pages_failed).toBe(0);
+        expect(sb2Res.pages_partial ?? 0).toBe(0);
+        expect((await activeFactsForSlug(engine, sb2Slug)).some((r) => r.fact.includes('SB2-03'))).toBe(true);
+        await engine.executeRaw('DELETE FROM page_segment_derivation_purges');
+
+        // Case 3 (p4/specialist-batched#3 + #4): staged --segment-limit tombstone skip accounting + fresh unstaged checkpoint wipes stale staged rows
+        const sb3Slug = 'conversations/v2p4-sb3-purge-seglimit';
+        await engine.putPage(sb3Slug, { type: 'conversation', title: 'V2P4 SB3', compiled_truth: multiSegmentConversation(4, { prefix: 'SB3' }), timeline: '', frontmatter: {} });
+        let sb3Gen = 'v1'; let sb3Out = 1_000;
+        __setChatTransportForTests(async ({ messages }) => {
+          const prompt = messages.map((m) => m.content).join('\n');
+          const m = prompt.match(/\b(SB3-\d{2})\b/);
+          const tag = m ? m[1]! : 'SB3-00';
+          return { text: JSON.stringify({ facts: [{ fact: `Acme Example ${sb3Gen} ${tag} staged-claim`, kind: 'event', entity: null, confidence: 0.9, notability: 'high' }] }), blocks: [], stopReason: 'end', model: MODEL, providerId: 'anthropic', usage: { input_tokens: 1_000, output_tokens: sb3Out, cache_read_tokens: 0, cache_creation_tokens: 0 } };
+        });
+        await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: sb3Slug, sleepMs: 0, maxCostUsd: 5.0, noEmbed: true });
+        sb3Gen = 'v2'; sb3Out = 32_000;
+        await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: sb3Slug, sleepMs: 0, force: true, maxCostUsd: 1.0, noEmbed: true });
+        await engine.executeRaw(
+          `INSERT INTO fact_purges (source_id, subject, fact_hash, visibility, request_id)
+           VALUES ('default', '*', gbrain_fact_fingerprint($1), 'private', $2::uuid)`,
+          ['Acme Example v2 SB3-03 staged-claim', randomUUID()],
+        );
+        sb3Out = 1_000;
+        const sb3Step = await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: sb3Slug, sleepMs: 0, segmentLimit: 1, maxCostUsd: 5.0, noEmbed: true });
+        expect(sb3Step.pages_partial).toBe(1);
+        expect(sb3Step.facts_skipped_purged).toBe(1);
+        expect(await stagedRowsForSlug(engine, sb3Slug)).toHaveLength(2);
+        // Edit page (invalidating staged progress) and run a fresh --since unstaged partial checkpoint -> stale occurrence_id<0 rows wiped immediately
+        await engine.putPage(sb3Slug, { type: 'conversation', title: 'V2P4 SB3 Edited', compiled_truth: multiSegmentConversation(4, { prefix: 'SB3', extra: ' edited' }), timeline: '', frontmatter: {} });
+        sb3Out = 32_000;
+        await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: sb3Slug, sinceIso: '2026-04-10T00:00:00Z', sleepMs: 0, maxCostUsd: 1.0, noEmbed: true });
+        expect(await stagedRowsForSlug(engine, sb3Slug)).toHaveLength(0);
+
+        // Case 4 (p4/red-team#1): unmanaged staged resume hitting derivation purge sweep at periodic 8-seg checkpoint aborts cleanly without losing prior segments
+        const rt1Slug = 'conversations/v2p4-rt1-periodic-sweep';
+        await engine.putPage(rt1Slug, { type: 'conversation', title: 'V2P4 RT1', compiled_truth: multiSegmentConversation(12, { prefix: 'RT1' }), timeline: '', frontmatter: {} });
+        let rt1Gen = 'v1'; let rt1Out = 1_000;
+        __setChatTransportForTests(async ({ messages }) => {
+          const prompt = messages.map((m) => m.content).join('\n');
+          const m = prompt.match(/\b(RT1-\d{2})\b/);
+          const tag = m ? m[1]! : 'RT1-00';
+          const suffix = tag === 'RT1-10' ? 'sweep-trigger-ten' : 'normal';
+          return { text: JSON.stringify({ facts: [{ fact: `Acme Example ${rt1Gen} ${tag} ${suffix}`, kind: 'event', entity: null, confidence: 0.9, notability: 'high' }] }), blocks: [], stopReason: 'end', model: MODEL, providerId: 'anthropic', usage: { input_tokens: 1_000, output_tokens: rt1Out, cache_read_tokens: 0, cache_creation_tokens: 0 } };
+        });
+        await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: rt1Slug, sleepMs: 0, maxCostUsd: 5.0, noEmbed: true });
+        rt1Gen = 'v2'; rt1Out = 32_000;
+        await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: rt1Slug, sleepMs: 0, force: true, maxCostUsd: 1.0, noEmbed: true });
+        const rt1Page = (await engine.getPage(rt1Slug, { sourceId: 'default' }))!;
+        const dnTen = await derivationNeedles(engine, ['sweep-trigger-ten']);
+        await engine.executeRaw(
+          `INSERT INTO page_segment_derivation_purges (request_id, source_id, needles, patterns, page_ids)
+           VALUES ($1::uuid, 'default', $2::text[], $3::text[], ARRAY[$4::int])`,
+          [randomUUID(), dnTen.needles, dnTen.patterns, rt1Page.id],
+        );
+        rt1Out = 1_000;
+        const rt1Res = await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: rt1Slug, sleepMs: 0, maxCostUsd: 5.0, noEmbed: true });
+        expect(rt1Res.pages_failed).toBe(1);
+        const rt1Standing = (await activeFactsForSlug(engine, rt1Slug)).filter((r) => r.source !== TERMINAL_AUDIT_SOURCE);
+        expect(rt1Standing).toHaveLength(12);
+        expect(rt1Standing.every((r) => r.fact.includes(' v1 '))).toBe(true);
+        await engine.executeRaw('DELETE FROM page_segment_derivation_purges');
+
+        // Case 5 (p4/red-team#2 + #3): 8-segment staged page runs 0 redundant periodic checkpoints, and upsertWholePageDerivationsSafe detects silent engine drops
+        const rt2Slug = 'conversations/v2p4-rt2-eight-seg';
+        await engine.putPage(rt2Slug, { type: 'conversation', title: 'V2P4 RT2', compiled_truth: multiSegmentConversation(8, { prefix: 'RT2' }), timeline: '', frontmatter: {} });
+        let rt2Gen = 'v1';
+        __setChatTransportForTests(async ({ messages }) => {
+          const prompt = messages.map((m) => m.content).join('\n');
+          const m = prompt.match(/\b(RT2-\d{2})\b/);
+          const tag = m ? m[1]! : 'RT2-00';
+          return { text: JSON.stringify({ facts: [{ fact: `Acme Example ${rt2Gen} ${tag} milestone`, kind: 'event', entity: null, confidence: 0.9, notability: 'high' }] }), blocks: [], stopReason: 'end', model: MODEL, providerId: 'anthropic', usage: { input_tokens: 1_000, output_tokens: 1_000, cache_read_tokens: 0, cache_creation_tokens: 0 } };
+        });
+        await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: rt2Slug, sleepMs: 0, maxCostUsd: 5.0, noEmbed: true });
+        let upsertCalls = 0;
+        const origUpsert = engine.upsertSegmentDerivations.bind(engine);
+        engine.upsertSegmentDerivations = async (rows) => {
+          if (rows.some((r) => r.kind === WHOLE_PAGE_PROGRESS_KIND)) upsertCalls++;
+          return origUpsert(rows);
+        };
+        try {
+          rt2Gen = 'v2';
+          await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: rt2Slug, sleepMs: 0, force: true, maxCostUsd: 5.0, noEmbed: true });
+          expect(upsertCalls).toBe(0);
+        } finally {
+          engine.upsertSegmentDerivations = origUpsert;
+        }
+        const rt2Page = (await engine.getPage(rt2Slug, { sourceId: 'default' }))!;
+        const silentDropProxy = Object.create(engine) as BrainEngine;
+        silentDropProxy.upsertSegmentDerivations = async () => undefined;
+        const sha = sha256Bytes('rt3-sha');
+        const persisted = await upsertWholePageDerivationsSafe(silentDropProxy, rt2Page.id, [
+          wholePageProgressDerivationInput(rt2Page.id, sha, sha, { v: 1, segment_count: 2, completed: [{ ordinal: 0, sha: bytesToHex(sha), facts: 1, read: true }], newest_end: '2026-04-10T08:04:00.000Z' }),
+        ]);
+        expect(persisted).toBe(false);
       });
     }, 120_000);
   });
