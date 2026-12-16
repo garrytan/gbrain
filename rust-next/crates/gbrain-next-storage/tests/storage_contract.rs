@@ -3142,3 +3142,185 @@ fn t21_pass3_v1_backfill_pid1_tmp_and_negative_guards() {
     ));
     let _ = std::fs::remove_dir_all(&dir_zero);
 }
+
+#[test]
+fn t22_pass4_pre_upgrade_same_ts_and_backfill_corruption() {
+    let dir = temp_dir("p4-same-ts-backfill");
+    let s = src("crm");
+    // 1. Failing-first proof for p4/specialist-batched#1:
+    // Seed run-old (b0 Committed t=100, expected=2) then run-1 (b0 Committed t=100, b1 Failed t=110, expected=2).
+    // Strip w34_run:* from META_SCHEMA; reopen and commit run-old b1 Committed at t=120.
+    // Superseded pre-upgrade run-old MUST NOT clobber active failed run-1!
+    {
+        let st = Storage::open(&dir, OpenOptions::default()).unwrap();
+        st.commit(
+            &WriteBatch::new(req("p4-seed"))
+                .push(WriteOp::RecordBatchReceipt(BatchReceipt {
+                    source_id: s.clone(),
+                    run_id: txt("run-old"),
+                    batch_index: 0,
+                    expected_batches: 2,
+                    item_count: 10,
+                    status: BatchReceiptStatus::Committed,
+                    recorded_at_us: ts(100),
+                }))
+                .push(WriteOp::RecordBatchReceipt(BatchReceipt {
+                    source_id: s.clone(),
+                    run_id: txt("run-1"),
+                    batch_index: 0,
+                    expected_batches: 2,
+                    item_count: 10,
+                    status: BatchReceiptStatus::Committed,
+                    recorded_at_us: ts(100),
+                }))
+                .push(WriteOp::RecordBatchReceipt(BatchReceipt {
+                    source_id: s.clone(),
+                    run_id: txt("run-1"),
+                    batch_index: 1,
+                    expected_batches: 2,
+                    item_count: 10,
+                    status: BatchReceiptStatus::Failed,
+                    recorded_at_us: ts(110),
+                })),
+        )
+        .unwrap();
+        st.close().unwrap();
+    }
+    let strip_w34_meta = |d: &std::path::Path| {
+        use redb::ReadableTable as _;
+        let db = redb::Database::open(d.join(STORE_FILE_NAME)).unwrap();
+        let tx = db.begin_write().unwrap();
+        {
+            let mut meta = tx.open_table(META_SCHEMA).unwrap();
+            let keys: Vec<String> = meta
+                .iter()
+                .unwrap()
+                .filter_map(|item| {
+                    let (k, _) = item.ok()?;
+                    let ks = k.value().to_owned();
+                    ks.starts_with("w34_run:").then_some(ks)
+                })
+                .collect();
+            for k in keys {
+                let _ = meta.remove(k.as_str()).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+        db.close().unwrap();
+    };
+    strip_w34_meta(&dir);
+    {
+        let st = Storage::open(&dir, OpenOptions::default()).unwrap();
+        st.commit(
+            &WriteBatch::new(req("p4-run-old-b1")).push(WriteOp::RecordBatchReceipt(
+                BatchReceipt {
+                    source_id: s.clone(),
+                    run_id: txt("run-old"),
+                    batch_index: 1,
+                    expected_batches: 2,
+                    item_count: 10,
+                    status: BatchReceiptStatus::Committed,
+                    recorded_at_us: ts(120),
+                },
+            )),
+        )
+        .unwrap();
+        assert!(
+            !st.compute_completeness(std::slice::from_ref(&s))
+                .unwrap()
+                .structured_index_complete,
+            "same-ts superseded pre-upgrade run-old must NOT overwrite active failed run-1"
+        );
+        st.close().unwrap();
+    }
+
+    // 2. p4/specialist-batched#3: direct incoming backfill + unrecorded-batch Conflict!
+    strip_w34_meta(&dir);
+    {
+        let st = Storage::open(&dir, OpenOptions::default()).unwrap();
+        assert!(matches!(
+            st.commit(
+                &WriteBatch::new(req("p4-in-conflict")).push(WriteOp::RecordBatchReceipt(
+                    BatchReceipt {
+                        source_id: s.clone(),
+                        run_id: txt("run-1"),
+                        batch_index: 2,
+                        expected_batches: 3,
+                        item_count: 1,
+                        status: BatchReceiptStatus::Committed,
+                        recorded_at_us: ts(130),
+                    }
+                ))
+            ),
+            Err(StorageError::Conflict { .. })
+        ));
+        st.close().unwrap();
+    }
+
+    // 3. p4/specialist-batched#3 + p4/red-team#1: corrupt BATCH_RECEIPTS rows (expected_batches=0 or mismatched) -> StoreCorrupt!
+    let dir_corrupt = temp_dir("p4-w34-corrupt");
+    {
+        let st = Storage::open(&dir_corrupt, OpenOptions::default()).unwrap();
+        st.commit(
+            &WriteBatch::new(req("c-seed")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+                source_id: s.clone(),
+                run_id: txt("run-bad"),
+                batch_index: 0,
+                expected_batches: 2,
+                item_count: 1,
+                status: BatchReceiptStatus::Committed,
+                recorded_at_us: ts(100),
+            })),
+        )
+        .unwrap();
+        st.close().unwrap();
+    }
+    strip_w34_meta(&dir_corrupt);
+    {
+        // Inject a corrupt BATCH_RECEIPTS row with expected_batches=0 on batch 0 alongside valid batch 1!
+        let db = redb::Database::open(dir_corrupt.join(STORE_FILE_NAME)).unwrap();
+        let tx = db.begin_write().unwrap();
+        {
+            let mut br = tx.open_table(gbrain_next_storage::BATCH_RECEIPTS).unwrap();
+            let bad = BatchReceipt {
+                source_id: s.clone(),
+                run_id: txt("run-bad"),
+                batch_index: 0,
+                expected_batches: 0,
+                item_count: 1,
+                status: BatchReceiptStatus::Committed,
+                recorded_at_us: ts(100),
+            };
+            let mut k = b"crm\0run-bad\0".to_vec();
+            k.extend_from_slice(&0_u32.to_be_bytes());
+            br.insert(k.as_slice(), bad.encode().as_slice()).unwrap();
+        }
+        tx.commit().unwrap();
+        db.close().unwrap();
+    }
+    {
+        let st = Storage::open(&dir_corrupt, OpenOptions::default()).unwrap();
+        let err = st
+            .commit(
+                &WriteBatch::new(req("c-trigger")).push(WriteOp::RecordBatchReceipt(
+                    BatchReceipt {
+                        source_id: s.clone(),
+                        run_id: txt("run-bad"),
+                        batch_index: 1,
+                        expected_batches: 2,
+                        item_count: 1,
+                        status: BatchReceiptStatus::Committed,
+                        recorded_at_us: ts(101),
+                    },
+                )),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, StorageError::StoreCorrupt { .. }),
+            "expected_batches=0 row in BATCH_RECEIPTS must trigger StoreCorrupt, got: {err:?}"
+        );
+        st.close().unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir_corrupt);
+}

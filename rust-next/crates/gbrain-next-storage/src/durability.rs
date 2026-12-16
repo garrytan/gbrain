@@ -418,18 +418,22 @@ fn open_0600(path: &Path, truncate: bool) -> io::Result<File> {
     open_0600_inner(path, truncate, false)
 }
 
-/// Atomically writes `bytes` via a `0600` temp file + sync + rename + dir sync.
-pub fn atomic_write_0600(dir: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
+fn atomic_write_0600_with_seq(
+    dir: &Path,
+    target: &Path,
+    bytes: &[u8],
+    ts: i64,
+    seq_gen: &AtomicU64,
+) -> io::Result<()> {
     let name = target
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("artifact");
     let pid = std::process::id();
-    let ts = now_utc_us();
     let (tmp, mut f) = {
         let mut opened = None;
         for _ in 0..64 {
-            let seq = CORRELATION_SEQ.fetch_add(1, Ordering::Relaxed);
+            let seq = seq_gen.fetch_add(1, Ordering::Relaxed);
             let cand = dir.join(format!(".tmp-{pid}-{ts}-{seq}-{name}"));
             match open_0600_inner(&cand, false, true) {
                 Ok(file) => {
@@ -464,6 +468,11 @@ pub fn atomic_write_0600(dir: &Path, target: &Path, bytes: &[u8]) -> io::Result<
     sync_dir(dir)
 }
 
+/// Atomically writes `bytes` via a `0600` temp file + sync + rename + dir sync.
+pub fn atomic_write_0600(dir: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
+    atomic_write_0600_with_seq(dir, target, bytes, now_utc_us(), &CORRELATION_SEQ)
+}
+
 /// Syncs directory metadata (ignoring `ENOTSUP`/`EINVAL` on filesystems that disallow dir sync).
 pub fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
@@ -485,5 +494,50 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
     {
         let _ = dir;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atomic_write_0600_retries_and_exhausts_on_already_exists() {
+        let dir = std::env::temp_dir().join(format!(
+            "gbrain-p4-atomic-retry-{}-{}",
+            std::process::id(),
+            now_utc_us()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let pid = std::process::id();
+        let fixed_ts = 1_700_000_000_000_i64;
+        let target = dir.join(DIRTY_MARKER_FILE_NAME);
+
+        let seq_ok = AtomicU64::new(1);
+        fs::write(
+            dir.join(format!(".tmp-{pid}-{fixed_ts}-1-{DIRTY_MARKER_FILE_NAME}")),
+            b"orphan",
+        )
+        .unwrap();
+        atomic_write_0600_with_seq(&dir, &target, b"pid=1\n", fixed_ts, &seq_ok)
+            .expect("retry on AlreadyExists must succeed on next seq");
+        assert_eq!(fs::read(&target).unwrap(), b"pid=1\n");
+
+        let seq_exhaust = AtomicU64::new(100);
+        for s in 100..164 {
+            fs::write(
+                dir.join(format!(
+                    ".tmp-{pid}-{fixed_ts}-{s}-{DIRTY_MARKER_FILE_NAME}"
+                )),
+                b"orphan",
+            )
+            .unwrap();
+        }
+        let err = atomic_write_0600_with_seq(&dir, &target, b"pid=2\n", fixed_ts, &seq_exhaust)
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -954,6 +954,7 @@ impl Storage {
     fn with_read<R>(&self, f: impl FnOnce(ReadTransaction) -> Res<R>) -> Res<R> {
         self.ensure_not_poisoned()?;
         let guard = lock_r(&self.db);
+        self.ensure_not_poisoned()?;
         let rx = guard
             .as_ref()
             .ok_or_else(|| StorageError::io("handle closed"))?
@@ -1636,7 +1637,7 @@ fn load_or_backfill_w34_run_meta(
     counters: &mut StoreCounters,
     meta_tbl: &mut Table<'_, &str, &[u8]>,
     receipts: &Table<'_, &[u8], &[u8]>,
-    active_first_ts: Option<TimestampUs>,
+    assign_active_seq: bool,
 ) -> Res<Option<W34RunMeta>> {
     let meta_key = w34_run_meta_key(source_id, run_id);
     if let Some(g) = meta_tbl.get(meta_key.as_str())? {
@@ -1649,15 +1650,22 @@ fn load_or_backfill_w34_run_meta(
         return Ok(None);
     }
     let (mut first_ts, mut expected_batches, mut committed, mut failed) =
-        (None, 0_u32, 0_u32, 0_u32);
+        (None, None, 0_u32, 0_u32);
     for (_, vb) in existing {
         let r = BatchReceipt::decode(&vb)?;
-        if expected_batches == 0 {
-            expected_batches = r.expected_batches;
-        } else if r.expected_batches != expected_batches {
+        if r.expected_batches == 0 || r.batch_index >= r.expected_batches {
             return Err(StorageError::corrupt(
-                "inconsistent expected_batches in BATCH_RECEIPTS",
+                "invalid expected_batches or batch_index in BATCH_RECEIPTS",
             ));
+        }
+        match expected_batches {
+            None => expected_batches = Some(r.expected_batches),
+            Some(exp) if exp != r.expected_batches => {
+                return Err(StorageError::corrupt(
+                    "inconsistent expected_batches in BATCH_RECEIPTS",
+                ));
+            }
+            Some(_) => {}
         }
         first_ts = Some(first_ts.map_or(r.recorded_at_us, |cur: TimestampUs| {
             cur.min(r.recorded_at_us)
@@ -1668,19 +1676,19 @@ fn load_or_backfill_w34_run_meta(
         }
     }
     let first_recorded_at_us = first_ts.expect("non-empty");
-    let run_seq = if active_first_ts.is_some_and(|act_ts| first_recorded_at_us < act_ts) {
-        0
-    } else {
+    let run_seq = if assign_active_seq {
         counters.next_w34_run_seq = counters
             .next_w34_run_seq
             .checked_add(1)
             .ok_or_else(|| StorageError::io("w34 run seq overflow"))?;
         counters.next_w34_run_seq
+    } else {
+        0
     };
     let meta = W34RunMeta {
         run_seq,
         first_recorded_at_us,
-        expected_batches,
+        expected_batches: expected_batches.expect("non-empty"),
         committed_batches: committed,
         failed_batches: failed,
     };
@@ -1721,7 +1729,7 @@ fn apply_batch_receipt(
             counters,
             meta_tbl,
             receipts,
-            None,
+            true,
         )?
     } else {
         None
@@ -1734,7 +1742,7 @@ fn apply_batch_receipt(
         counters,
         meta_tbl,
         receipts,
-        active_meta.as_ref().map(|a| a.first_recorded_at_us),
+        active_meta.is_none(),
     )? {
         if m.expected_batches != receipt.expected_batches {
             return Err(StorageError::conflict("run changed expected_batches"));
