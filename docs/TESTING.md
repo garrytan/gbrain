@@ -91,12 +91,7 @@ comes first, vCPU-minutes second.
 fetches candidate objects as data and never checks out or executes candidate code.
 It uses only read-only contents permission and no secrets or package installation.
 
-`rust-master-preserved.yml` keeps `Rust master preserved (advisory)` on
-`pull_request`. Candidate YAML controls this extra signal, so it is not the
-required-check candidate. The base-branch check takes effect only after this PR is
-merged; until then the in-PR job is the only signal.
-
-Both workflows select matching Rust branches or the checker's explicit Rust paths and engine-wiring set.
+The workflow selects matching Rust branches or the checker's explicit Rust paths and engine-wiring set.
 For addon code, selection covers files matching `src/commands/rust-*` or directly importing
 `src/core/rust-engine/addon-loader.ts`. The checker computes direct literal importers from committed
 candidate, merge-base and current-master blobs, including type imports, dynamic imports, re-exports, `require` and `require.resolve` calls; it never executes them.
@@ -129,8 +124,7 @@ master blob fails, and the output names the undone master commits and paths.
 
 The base workflow reads the checker from `origin/master` and treats the PR tree
 only as Git data. It executes the checker outside the checkout with environment-file
-loading disabled. Only the advisory initial-guard run can use candidate code when master has no
-checker. The base workflow has no bootstrap route and fails if its checker is absent.
+loading disabled. The base workflow has no bootstrap route and fails if its checker is absent.
 
 Exceptions come from master's `scripts/master-preserved-allowlist.json`, not from
 the candidate. Each entry names `path`, `masterBlob`, `masterMode`, `headBlob`,
