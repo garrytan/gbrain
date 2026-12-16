@@ -1245,6 +1245,8 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     expect(await engine.getConfig(CHUNK_FTS_STATE_KEY)).toBe('ready');
 
     // 17. B4: runUnattendedMaintenance and runMaintain (--safe) resume chunk_fts from state='indexing' -> 'ready'
+    // Remove test (c)'s synthetic segmented-body-without-segments fixture so runMaintain's stale-extraction step can scan pages cleanly.
+    await engine.executeRaw(`DELETE FROM pages WHERE slug = 'notes/vis-staged'`);
     await engine.setConfig(CHUNK_FTS_STATE_KEY, 'indexing');
     await engine.executeRaw(`DROP INDEX CONCURRENTLY IF EXISTS ${CHUNK_FTS_INDEX_NAME}`);
     const upkeepOut = await runUnattendedMaintenance(engine, { runner: 'cli', now: () => new Date() });
@@ -1268,12 +1270,12 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     await oneConn.connect({ database_url: dbUrl, poolSize: 1 });
     try {
       invalidateChunkFtsReadiness(oneConn);
-      const kwRows = await withRequestConfigSnapshot(oneConn, () => oneConn.searchKeyword('aurora'));
+      const kwRows = await withRequestConfigSnapshot(oneConn, () => oneConn.searchKeyword('quokka'));
       expect(kwRows.length).toBeGreaterThan(0);
       invalidateChunkFtsReadiness(oneConn);
-      const deadlineCount = await withReadDeadline(Date.now() + 10_000, () => oneConn.countKeywordPages('aurora'));
+      const deadlineCount = await withReadDeadline(Date.now() + 10_000, () => oneConn.countKeywordPages('quokka'));
       expect(deadlineCount).toBeGreaterThan(0);
-      const deadlinePages = await withReadDeadline(Date.now() + 10_000, () => oneConn.searchKeywordPages('aurora', undefined, { limit: 5 }));
+      const deadlinePages = await withReadDeadline(Date.now() + 10_000, () => oneConn.searchKeywordPages('quokka', undefined, { limit: 5 }));
       expect(deadlinePages.length).toBeGreaterThan(0);
     } finally {
       await oneConn.disconnect();
