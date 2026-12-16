@@ -32,7 +32,9 @@ import { hasBulkCategory } from './gmail-categories.ts';
 import { isExcludedByLabels, loadLoopsExclusionPolicy, NO_EXCLUSION, pageLabelIds, type LoopsExclusionPolicy } from './loops-exclusion.ts';
 import { bareAddress, type GmailMessageMeta, type GmailThreadData } from './types.ts';
 import { resolveCounterparty, type ResolvedCounterparty } from './counterparty.ts';
+import type { OperationContext } from '../ops/contract.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
+import { loopFactDrift, retireLoopFact } from '../persistence/loop-fact-retirement.ts';
 import { deriveTrust } from '../trust/taint.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput } from '../trust/derived-gate.ts';
 import { decideFactWrite } from '../write-gate-store.ts';
@@ -453,6 +455,39 @@ async function projectCommitmentFact(
   }
 }
 
+/**
+ * Retires the commitment facts of this thread's superseded loops, the way
+ * `loops_close` does. Runs after the loop transaction, since each retirement
+ * is its own coordinated publication, and reads the loops from the database,
+ * so a retirement an earlier run was refused or died before is made up here.
+ * Never throws: the extraction is already committed. What stays active is
+ * logged and counted by doctor `loop_facts_drift`.
+ */
+async function retireSupersededLoopFacts(engine: BrainEngine, sourceId: string, slug: string, threadId: string): Promise<void> {
+  const held = (loop: string, err: unknown) => console.warn(`[loops_extract] superseded loop kept its commitment fact slug=${slug} source=${sourceId}` +
+    ` loop=${loop} (${typeof err === 'string' ? err : String((err as { code?: unknown })?.code ?? (err instanceof Error ? err.name : 'error'))});` +
+    ` preview the repair with: gbrain repair loop-facts --source ${sourceId}`);
+  try {
+    const loops = await loopFactDrift(engine, [sourceId], undefined, { threadId, pageSlug: slug });
+    if (loops.length === 0) return;
+    const { persistenceConsumerConfig } = await import('../persistence/service.ts');
+    const ctx: OperationContext = {
+      engine, sourceId, remote: false, dryRun: false, config: persistenceConsumerConfig(engine) ?? { engine: engine.kind },
+      logger: { info() {}, warn: (message) => console.warn(message), error: (message) => console.error(message) },
+    };
+    for (const { loop_id: loopId } of loops) {
+      try {
+        const retired = await retireLoopFact(ctx, loopId);
+        if (retired.retryable) held(String(loopId), retired.reason ?? 'unknown');
+      } catch (err) {
+        held(String(loopId), err);
+      }
+    }
+  } catch (err) {
+    held('unknown', err);
+  }
+}
+
 async function writePendingLoopLinks(
   engine: BrainEngine,
   sourceId: string,
@@ -796,6 +831,7 @@ export async function runLoopsExtract(
     pendingUpserts,
   });
   if (staleRevision) return { ...empty, reason: 'stale_revision' };
+  await retireSupersededLoopFacts(engine, payload.sourceId, payload.slug, threadId);
 
   // Projection 3 — typed edge thread-page → person-page (#5504).
   await writePendingLoopLinks(engine, payload.sourceId, payload.slug, pendingLinks);
