@@ -226,14 +226,20 @@ impl SimDisk {
         Self::crash_locked(&mut self.lock(), mode);
     }
 
+    fn advance_clear(g: &mut Inner) {
+        g.epoch += 1;
+        (
+            g.plan.crash_at_op,
+            g.plan.fsync_error_pm,
+            g.plan.fsync_lie_pm,
+        ) = (None, 0, 0);
+    }
+
     /// Simulates process crash / exit while OS `page_cache` survives (models Linux `fsyncgate`).
     pub fn crash_process_keep_page_cache(&self) {
         let mut g = self.lock();
-        g.epoch += 1;
         g.stats.crashes += 1;
-        g.plan.crash_at_op = None;
-        g.plan.fsync_error_pm = 0;
-        g.plan.fsync_lie_pm = 0;
+        Self::advance_clear(&mut g);
     }
 
     /// Models `posix_fadvise(POSIX_FADV_DONTNEED)`: drops `page_cache` back to `durable`.
@@ -253,11 +259,8 @@ impl SimDisk {
             f.dirty.clear();
             f.page_cache = f.durable.clone();
         }
-        g.epoch += 1;
         g.crashed = false;
-        g.plan.crash_at_op = None;
-        g.plan.fsync_error_pm = 0;
-        g.plan.fsync_lie_pm = 0;
+        Self::advance_clear(&mut g);
     }
 
     fn crash_locked(g: &mut Inner, mode: CrashMode) {
@@ -362,20 +365,35 @@ impl std::fmt::Debug for SimFile {
     }
 }
 
+fn to_usize(v: u64) -> io::Result<usize> {
+    usize::try_from(v).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "range"))
+}
+
 impl SimFile {
     fn with<R>(&self, f: impl FnOnce(&mut Inner, &str) -> io::Result<R>) -> io::Result<R> {
-        f(&mut self.disk.lock(), &self.name)
+        let mut g = self.disk.lock();
+        if g.crashed || self.epoch != g.epoch {
+            return Err(dead_io());
+        }
+        f(&mut g, &self.name)
+    }
+
+    fn push_op(&self, op: Op, is_write: bool) -> io::Result<()> {
+        self.with(|g, n| {
+            SimDisk::tick(g, self.epoch)?;
+            if is_write {
+                g.stats.writes += 1;
+            }
+            let f = g.files.get_mut(n).expect("file");
+            apply(&mut f.page_cache, &op);
+            f.dirty.push(op);
+            Ok(())
+        })
     }
 
     /// Returns file length in the OS `page_cache`.
     pub fn len(&self) -> io::Result<u64> {
-        self.with(|g, n| {
-            if g.crashed || self.epoch != g.epoch {
-                Err(dead_io())
-            } else {
-                Ok(g.files[n].page_cache.len() as u64)
-            }
-        })
+        self.with(|g, n| Ok(g.files[n].page_cache.len() as u64))
     }
     /// Returns whether the file is empty.
     pub fn is_empty(&self) -> io::Result<bool> {
@@ -385,12 +403,8 @@ impl SimFile {
     /// Reads bytes from the OS `page_cache`.
     pub fn read_at(&self, offset: u64, out: &mut [u8]) -> io::Result<()> {
         self.with(|g, n| {
-            if g.crashed || self.epoch != g.epoch {
-                return Err(dead_io());
-            }
             let v = &g.files[n].page_cache;
-            let start = usize::try_from(offset)
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "offset"))?;
+            let start = to_usize(offset)?;
             let end = start
                 .checked_add(out.len())
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "range"))?;
@@ -404,34 +418,18 @@ impl SimFile {
 
     /// Writes bytes into the OS `page_cache` and queues them as dirty.
     pub fn write_at(&self, offset: u64, data: &[u8]) -> io::Result<()> {
-        self.with(|g, n| {
-            SimDisk::tick(g, self.epoch)?;
-            g.stats.writes += 1;
-            let op = Op::Write {
-                offset: usize::try_from(offset)
-                    .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "offset"))?,
+        self.push_op(
+            Op::Write {
+                offset: to_usize(offset)?,
                 data: data.to_vec(),
-            };
-            let f = g.files.get_mut(n).expect("file");
-            apply(&mut f.page_cache, &op);
-            f.dirty.push(op);
-            Ok(())
-        })
+            },
+            true,
+        )
     }
 
     /// Resizes the file in `page_cache` and queues the resize as dirty.
     pub fn set_len(&self, len: u64) -> io::Result<()> {
-        self.with(|g, n| {
-            SimDisk::tick(g, self.epoch)?;
-            let op = Op::SetLen(
-                usize::try_from(len)
-                    .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "len"))?,
-            );
-            let f = g.files.get_mut(n).expect("file");
-            apply(&mut f.page_cache, &op);
-            f.dirty.push(op);
-            Ok(())
-        })
+        self.push_op(Op::SetLen(to_usize(len)?), false)
     }
 
     /// Flushes dirty writes to `durable`, subject to `fsync_error_pm` and `fsync_lie_pm`.
@@ -478,11 +476,6 @@ impl StorageHooks for SimStorageHooks {
             ));
         }
         Ok(())
-    }
-    fn barrier_sync(&self) -> io::Result<()> {
-        let mut g = self.disk.lock();
-        let ep = g.epoch;
-        SimDisk::sync_locked(&mut g, &self.file_name, ep)
     }
     fn evict_page_cache(&self) -> io::Result<()> {
         self.disk.fadvise_dontneed(&self.file_name);

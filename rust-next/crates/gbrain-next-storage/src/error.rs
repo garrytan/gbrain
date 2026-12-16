@@ -219,15 +219,16 @@ impl StorageError {
             Self::InvalidArgument { .. }
             | Self::BatchLimitExceeded { .. }
             | Self::Conflict { .. }
-            | Self::ReadOnly { .. }
-            | Self::NotFound => (ErrorClass::Caller, 2),
-            Self::UnauthorizedScope { .. } => (ErrorClass::Caller, 1),
-            Self::StoreLocked { .. } | Self::IoFailure { .. } => (ErrorClass::Retryable, 1),
+            | Self::ReadOnly { .. } => (ErrorClass::Caller, 2),
+            Self::NotFound => (ErrorClass::Caller, 1),
+            Self::StoreLocked { .. } => (ErrorClass::Retryable, 1),
+            Self::IoFailure { .. } => (ErrorClass::Server, 1),
             Self::StoreUnreadable {
                 reason: StoreUnreadableReason::DurabilityUnsupported,
                 ..
             } => (ErrorClass::Consent, 3),
-            Self::StoreUnreadable { .. }
+            Self::UnauthorizedScope { .. }
+            | Self::StoreUnreadable { .. }
             | Self::StoreCorrupt { .. }
             | Self::KernelPoisoned { .. } => (ErrorClass::HostOnly, 1),
         };
@@ -237,11 +238,9 @@ impl StorageError {
                 m.retryable = true;
                 m.max_retries = 3;
             }
-            Self::IoFailure { .. } => {
-                m.retryable = true;
-                m.max_retries = 1;
+            Self::IoFailure { .. } | Self::KernelPoisoned { .. } => {
+                m.side_effects = SideEffects::Unknown;
             }
-            Self::KernelPoisoned { .. } => m.side_effects = SideEffects::Unknown,
             Self::ReadOnly { .. } => m.sqlstate = Some("25006".into()),
             _ => {}
         }
@@ -259,6 +258,21 @@ impl StorageError {
             }
             Self::StoreLocked { message } => KernelError::OwnerUnavailable {
                 reason: OwnerUnavailableReason::NotSent,
+                message: sanitize(message),
+            },
+            Self::StoreUnreadable {
+                reason: StoreUnreadableReason::StoreMissing,
+                message,
+                ..
+            } => KernelError::NotFound {
+                message: sanitize(message),
+            },
+            Self::StoreUnreadable {
+                reason: StoreUnreadableReason::DurabilityUnsupported,
+                message,
+                ..
+            } => KernelError::CapabilityUnsupported {
+                capability: "full_sync_durability".into(),
                 message: sanitize(message),
             },
             Self::StoreUnreadable {
@@ -311,6 +325,11 @@ impl From<KernelError> for StorageError {
             KernelError::Conflict { message } => Self::Conflict {
                 message: sanitize(&message),
             },
+            KernelError::KernelPoisoned { correlation_id } => Self::KernelPoisoned {
+                correlation_id,
+                trace_path: None,
+                message: "kernel poisoned".into(),
+            },
             KernelError::IoFailure { message } => Self::io(message),
             other => Self::io(other.to_string()),
         }
@@ -354,14 +373,13 @@ impl fmt::Display for StorageError {
                 reason,
                 message,
                 remediation,
-            } => match remediation {
-                Some(r) => write!(
-                    f,
-                    "rust_store_unreadable({}): {message} ({r})",
-                    reason.as_str()
-                ),
-                None => write!(f, "rust_store_unreadable({}): {message}", reason.as_str()),
-            },
+            } => {
+                write!(f, "rust_store_unreadable({}): {message}", reason.as_str())?;
+                if let Some(r) = remediation {
+                    write!(f, " ({r})")?;
+                }
+                Ok(())
+            }
             Self::StoreCorrupt { message } => write!(f, "rust_next_store_corrupt: {message}"),
             Self::KernelPoisoned {
                 correlation_id,

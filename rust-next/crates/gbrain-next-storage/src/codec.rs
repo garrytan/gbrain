@@ -179,12 +179,6 @@ impl<'a> Decoder<'a> {
         }
         self.read_exact(len)
     }
-    /// Reads a bounded UTF-8 string.
-    pub fn read_string(&mut self, max_len: usize) -> Res<String> {
-        std::str::from_utf8(self.read_bytes_slice(max_len)?)
-            .map(str::to_owned)
-            .map_err(|e| StorageError::corrupt(format!("utf8: {e}")))
-    }
     /// Validates a vector length against `max_items` and `remaining` before allocating.
     pub fn read_vec_len(&mut self, max_items: usize, min_bytes: usize) -> Res<usize> {
         let n = usize::try_from(self.read_var_u64()?)

@@ -21,13 +21,14 @@ use redb::{
 };
 
 use crate::codec::{
-    SectionSpan, decode_full_body, decode_json_row, encode_json_row, hydrate_body_range,
-    hydrate_body_section, make_alias_key, make_backlink_key, make_link_key, make_scoped_key,
-    make_slug_key, prefix_upper_bound,
+    MAX_DECODE_BLOB_BYTES, SectionSpan, decode_full_body, decode_json_row, encode_json_row,
+    hydrate_body_range, hydrate_body_section, make_alias_key, make_backlink_key, make_link_key,
+    make_scoped_key, make_slug_key, prefix_upper_bound,
 };
 use crate::durability::{
     DurabilityMode, OpenMode, OsStorageHooks, OwnerLock, STORE_FILE_NAME, StorageHooks,
-    next_correlation_id, now_utc_us, run_open_durability_probe, sync_dir,
+    is_durability_unsupported, next_correlation_id, now_utc_us, run_open_durability_probe,
+    sync_dir,
 };
 use crate::error::{PoisonRecord, StorageError, StoreUnreadableReason, sanitize};
 use crate::overlay::{
@@ -41,8 +42,7 @@ use crate::schema::{
     IndexLogMutation, IndexLogOpKind, LINKS, LinkRow, META_KEY_COUNTERS, META_KEY_FORMAT,
     META_SCHEMA, PAGE_ALIASES, PAGE_BODIES, PAGE_CHUNKS, PAGE_ID_TO_SLOT, PAGE_META,
     POLICY_KEY_TO_REF, POLICY_SETS, PageMetaRow, PolicyKey, SLUG_INDEX, SOURCE_MANIFEST,
-    STORE_FORMAT_VERSION, SourceManifestRow, StoreCounters, StoreFormatMeta, decode_chunk_ids,
-    decode_string_list, encode_chunk_ids, encode_string_list,
+    STORE_FORMAT_VERSION, SourceManifestRow, StoreCounters, StoreFormatMeta,
 };
 
 /// Default `redb` page cache budget (64 MiB).
@@ -175,14 +175,6 @@ pub struct IntegritySummary {
     pub policy_count: u64,
 }
 
-#[derive(Clone, Copy)]
-struct OpenState {
-    newly_created: bool,
-    had_poison: bool,
-    must_verify: bool,
-    probe_full_sync_ok: bool,
-}
-
 enum DbHandle {
     ReadWrite(Database),
     ReadOnly(ReadOnlyDatabase),
@@ -194,17 +186,19 @@ impl DbHandle {
             Self::ReadOnly(db) => db.begin_read()?,
         })
     }
+    fn close(self) -> Result<(), DatabaseError> {
+        match self {
+            Self::ReadWrite(db) => db.close(),
+            Self::ReadOnly(db) => db.close(),
+        }
+    }
 }
 
 struct PoisonState {
     record: PoisonRecord,
     trace_path: Option<PathBuf>,
 }
-struct IoCounters {
-    page_meta_scans: AtomicU64,
-    body_reads: AtomicU64,
-    body_sections_decompressed: AtomicU64,
-}
+type IoCounters = [AtomicU64; 3];
 
 /// Persistent pure-Rust embedded ACID storage handle backed by `redb 5.0.1`.
 pub struct Storage {
@@ -219,6 +213,7 @@ pub struct Storage {
     _owner_lock: Option<OwnerLock>,
     write_gate: Mutex<()>,
     db: RwLock<Option<DbHandle>>,
+    closed_cleanly: AtomicBool,
     poisoned: AtomicBool,
     poison_detail: Mutex<Option<PoisonState>>,
     io_counters: IoCounters,
@@ -257,48 +252,30 @@ impl Storage {
         };
         let (probe_ok, had_poison, must_verify) =
             prepare_open(&*hooks, options, || store_path.exists())?;
-        let exists = store_path.exists();
-        let builder = make_builder(options, ConcurrencyMode::SingleWriter, must_verify);
-        let (handle, newly_created) = match options.mode {
-            OpenMode::ReadWrite if options.durability == DurabilityMode::Barrier => {
-                let f = fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create(!exists)
-                    .open(&store_path)
-                    .map_err(|e| io_e("open barrier store", e))?;
-                let backend = BarrierFileBackend {
-                    inner: FileBackend::new(f),
-                    hooks: hooks.clone(),
-                };
-                let db = builder.create_with_backend(backend).map_err(map_db_err)?;
-                if !exists {
-                    let _ = sync_dir(dir);
-                }
-                (DbHandle::ReadWrite(db), !exists)
-            }
-            OpenMode::ReadWrite if exists => (
-                DbHandle::ReadWrite(builder.open(&store_path).map_err(map_db_err)?),
-                false,
-            ),
+        let staging = dir.join(".store.redb.init");
+        if options.mode == OpenMode::ReadWrite {
+            let _ = fs::remove_file(&staging);
+        }
+        if options.mode == OpenMode::ReadWrite && !store_path.exists() {
+            let init_db = open_fs_rw_db(&staging, true, options, false)?;
+            init_empty_store(&init_db, Durability::Immediate)?;
+            init_db.close().map_err(|e| io_e("init close", e))?;
+            fs::rename(&staging, &store_path).map_err(|e| io_e("rename init store", e))?;
+            let _ = sync_dir(dir);
+        }
+        let handle = match options.mode {
             OpenMode::ReadWrite => {
-                let db = builder.create(&store_path).map_err(map_db_err)?;
-                let _ = sync_dir(dir);
-                (DbHandle::ReadWrite(db), true)
+                DbHandle::ReadWrite(open_fs_rw_db(&store_path, false, options, must_verify)?)
             }
-            OpenMode::ReadOnly => (
-                DbHandle::ReadOnly(builder.open_read_only(&store_path).map_err(map_db_err)?),
-                false,
+            OpenMode::ReadOnly => DbHandle::ReadOnly(
+                make_builder(options, ConcurrencyMode::SingleWriter, must_verify)
+                    .open_read_only(&store_path)
+                    .map_err(map_db_err)?,
             ),
         };
         Self::finish_open(
             handle,
-            OpenState {
-                newly_created,
-                had_poison,
-                must_verify,
-                probe_full_sync_ok: probe_ok,
-            },
+            (false, had_poison, must_verify, probe_ok),
             hooks,
             owner_lock,
             options,
@@ -313,9 +290,25 @@ impl Storage {
     ) -> Res<Self> {
         let (probe_ok, had_poison, must_verify) =
             prepare_open(&*hooks, options, || backend.len().unwrap_or(0) > 0)?;
+        if options.mode == OpenMode::ReadWrite && options.create_if_missing && !had_poison {
+            let len = backend.len().unwrap_or(0);
+            let mut magic = [0_u8; 9];
+            if len >= 9 && backend.read(0, &mut magic).is_ok() && magic == [0_u8; 9] {
+                let _ = backend.set_len(0);
+                let _ = backend.sync_data();
+            }
+        }
         let exists = backend.len().unwrap_or(0) > 0;
         let builder = make_builder(options, ConcurrencyMode::ExclusiveWriter, must_verify);
-        let (handle, newly_created) = match options.mode {
+        let (handle, mut newly_created) = match options.mode {
+            OpenMode::ReadWrite if options.durability == DurabilityMode::Barrier => (
+                DbHandle::ReadWrite(
+                    builder
+                        .create_with_backend(BarrierBackend { inner: backend })
+                        .map_err(map_db_err)?,
+                ),
+                !exists,
+            ),
             OpenMode::ReadWrite => (
                 DbHandle::ReadWrite(builder.create_with_backend(backend).map_err(map_db_err)?),
                 !exists,
@@ -329,14 +322,16 @@ impl Storage {
                 false,
             ),
         };
+        if !newly_created
+            && options.mode == OpenMode::ReadWrite
+            && options.create_if_missing
+            && is_uninitialized_empty_db(&handle)?
+        {
+            newly_created = true;
+        }
         Self::finish_open(
             handle,
-            OpenState {
-                newly_created,
-                had_poison,
-                must_verify,
-                probe_full_sync_ok: probe_ok,
-            },
+            (newly_created, had_poison, must_verify, probe_ok),
             hooks,
             None,
             options,
@@ -345,25 +340,25 @@ impl Storage {
 
     fn finish_open(
         handle: DbHandle,
-        st: OpenState,
+        (newly_created, had_poison, must_verify, probe_full_sync_ok): (bool, bool, bool, bool),
         hooks: Arc<dyn StorageHooks>,
         owner_lock: Option<OwnerLock>,
         options: OpenOptions,
     ) -> Res<Self> {
-        if st.newly_created {
+        if newly_created {
             if let DbHandle::ReadWrite(ref db) = handle {
                 init_empty_store(db, Durability::Immediate)?;
             }
         } else {
             let rx = handle.begin_read()?;
             verify_format_fence(&rx)?;
-            if st.must_verify {
+            if must_verify {
                 verify_structural_integrity(&rx)?;
             }
         }
         let mut cleared_poison_marker = false;
         if options.mode == OpenMode::ReadWrite {
-            if st.had_poison {
+            if had_poison {
                 hooks
                     .clear_poison_marker()
                     .map_err(|e| io_e("clear poison", e))?;
@@ -374,8 +369,8 @@ impl Storage {
         Ok(Self {
             mode: options.mode,
             durability_mode: options.durability,
-            probe_full_sync_ok: st.probe_full_sync_ok,
-            recovery_barrier_ran: st.must_verify,
+            probe_full_sync_ok,
+            recovery_barrier_ran: must_verify,
             cleared_poison_marker,
             max_idempotency_keys: options.max_idempotency_keys.max(1),
             idempotency_min_retention_us: options.idempotency_min_retention_us,
@@ -383,13 +378,10 @@ impl Storage {
             _owner_lock: owner_lock,
             write_gate: Mutex::new(()),
             db: RwLock::new(Some(handle)),
+            closed_cleanly: AtomicBool::new(false),
             poisoned: AtomicBool::new(false),
             poison_detail: Mutex::new(None),
-            io_counters: IoCounters {
-                page_meta_scans: AtomicU64::new(0),
-                body_reads: AtomicU64::new(0),
-                body_sections_decompressed: AtomicU64::new(0),
-            },
+            io_counters: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
         })
     }
 
@@ -401,33 +393,20 @@ impl Storage {
     pub fn is_poisoned(&self) -> bool {
         self.poisoned.load(Ordering::Acquire)
     }
-    /// Whether the universal `d33` reopen verification barrier ran on open.
-    pub const fn recovery_barrier_ran(&self) -> bool {
-        self.recovery_barrier_ran
-    }
-    /// Whether an existing `poison.marker` was verified and cleared on open.
-    pub const fn cleared_poison_marker(&self) -> bool {
-        self.cleared_poison_marker
-    }
 
     /// Returns a snapshot of instrumented I/O and decompression counters.
     pub fn io_stats(&self) -> StorageIoStats {
         StorageIoStats {
-            page_meta_scans: self.io_counters.page_meta_scans.load(Ordering::Relaxed),
-            body_reads: self.io_counters.body_reads.load(Ordering::Relaxed),
-            body_sections_decompressed: self
-                .io_counters
-                .body_sections_decompressed
-                .load(Ordering::Relaxed),
+            page_meta_scans: self.io_counters[0].load(Ordering::Relaxed),
+            body_reads: self.io_counters[1].load(Ordering::Relaxed),
+            body_sections_decompressed: self.io_counters[2].load(Ordering::Relaxed),
         }
     }
     /// Resets instrumented I/O counters.
     pub fn reset_io_stats(&self) {
-        self.io_counters.page_meta_scans.store(0, Ordering::Relaxed);
-        self.io_counters.body_reads.store(0, Ordering::Relaxed);
-        self.io_counters
-            .body_sections_decompressed
-            .store(0, Ordering::Relaxed);
+        for c in &self.io_counters {
+            c.store(0, Ordering::Relaxed);
+        }
     }
 
     /// Returns current storage health summary.
@@ -455,29 +434,27 @@ impl Storage {
     pub fn commit(&self, batch: &WriteBatch) -> Res<CommitReceipt> {
         let validated = batch.validate()?;
         self.with_write_tx(|tx| {
-            apply_validated_batch(
+            let out = apply_validated_batch(
                 tx,
                 &validated,
                 now_utc_us(),
                 self.max_idempotency_keys,
                 self.idempotency_min_retention_us,
-            )
+            )?;
+            Ok((matches!(out, BatchTxOutcome::Replayed(_)), out))
         })
-        .map(|out| match out {
-            BatchTxOutcome::Replayed(r) => CommitReceipt {
-                epoch: r.committed_epoch,
-                replayed: true,
-                durable: self.is_durable(),
-                durability_mode: self.durability_mode,
-                op_count: r.op_count,
-            },
-            BatchTxOutcome::Applied { epoch, op_count } => CommitReceipt {
+        .map(|out| {
+            let (epoch, replayed, op_count) = match out {
+                BatchTxOutcome::Replayed(r) => (r.committed_epoch, true, r.op_count),
+                BatchTxOutcome::Applied { epoch, op_count } => (epoch, false, op_count),
+            };
+            CommitReceipt {
                 epoch,
-                replayed: false,
+                replayed,
                 durable: self.is_durable(),
                 durability_mode: self.durability_mode,
                 op_count,
-            },
+            }
         })
     }
 
@@ -489,9 +466,7 @@ impl Storage {
         slug_prefix: Option<&str>,
     ) -> Res<Vec<PageMetaRow>> {
         self.with_read(|rx| {
-            self.io_counters
-                .page_meta_scans
-                .fetch_add(1, Ordering::Relaxed);
+            self.io_counters[0].fetch_add(1, Ordering::Relaxed);
             let ex = compute_excluded_slots(&rx, scope)?;
             if ex.deny_all {
                 return Ok(Vec::new());
@@ -577,13 +552,11 @@ impl Storage {
         self.with_read(|rx| {
             let meta = resolve_authorized_page(&rx, page_id, scope)?;
             let blob = read_body_blob(&rx, meta.dense_slot)?;
-            self.io_counters.body_reads.fetch_add(1, Ordering::Relaxed);
+            self.io_counters[1].fetch_add(1, Ordering::Relaxed);
             let Some((span, text)) = hydrate_body_section(&blob, section_id)? else {
                 return Err(StorageError::NotFound);
             };
-            self.io_counters
-                .body_sections_decompressed
-                .fetch_add(1, Ordering::Relaxed);
+            self.io_counters[2].fetch_add(1, Ordering::Relaxed);
             Ok((span, text))
         })
     }
@@ -604,11 +577,9 @@ impl Storage {
             let meta = authorize_slot(&rx, chunk.dense_slot, scope, false)?
                 .ok_or(StorageError::NotFound)?;
             let blob = read_body_blob(&rx, chunk.dense_slot)?;
-            self.io_counters.body_reads.fetch_add(1, Ordering::Relaxed);
+            self.io_counters[1].fetch_add(1, Ordering::Relaxed);
             let (text, n) = hydrate_body_range(&blob, chunk.byte_start, chunk.byte_end)?;
-            self.io_counters
-                .body_sections_decompressed
-                .fetch_add(n as u64, Ordering::Relaxed);
+            self.io_counters[2].fetch_add(n as u64, Ordering::Relaxed);
             Ok((meta, chunk, text))
         })
     }
@@ -622,11 +593,9 @@ impl Storage {
         self.with_read(|rx| {
             let meta = resolve_authorized_page(&rx, page_id, scope)?;
             let blob = read_body_blob(&rx, meta.dense_slot)?;
-            self.io_counters.body_reads.fetch_add(1, Ordering::Relaxed);
+            self.io_counters[1].fetch_add(1, Ordering::Relaxed);
             let (body, spans, n) = decode_full_body(&blob)?;
-            self.io_counters
-                .body_sections_decompressed
-                .fetch_add(n as u64, Ordering::Relaxed);
+            self.io_counters[2].fetch_add(n as u64, Ordering::Relaxed);
             Ok((meta, body, spans))
         })
     }
@@ -675,6 +644,12 @@ impl Storage {
 
     /// Resolves a raw alias via `W186` Unicode normalization, flagging collisions explicitly.
     pub fn resolve_alias(&self, raw_alias: &str, scope: &AccessScope) -> Res<AliasLookup> {
+        if raw_alias.contains('\0') {
+            return Err(StorageError::invalid_argument(
+                "alias",
+                "NUL byte forbidden",
+            ));
+        }
         self.with_read(|rx| {
             let normalized = normalize_alias(raw_alias);
             if normalized.is_empty() {
@@ -743,7 +718,7 @@ impl Storage {
             for k in keys {
                 tbl.remove(k)?;
             }
-            Ok(n)
+            Ok((false, n))
         })
     }
 
@@ -774,47 +749,39 @@ impl Storage {
             );
             let (mut axis1, mut axis2, mut reasons) = (true, true, Vec::new());
             for src in sources {
-                match cov_tbl.get(src.as_str())? {
-                    None => {
+                if let Some(g) = cov_tbl.get(src.as_str())? {
+                    let c = IndexCoverageRow::decode(g.value())?;
+                    if !c.checkpoint_complete
+                        || c.failed_batches > 0
+                        || c.expected_batches == 0
+                        || c.committed_batches < c.expected_batches
+                    {
                         axis1 = false;
-                        reasons.push(IncompleteReason::UnindexedSource);
+                        reasons.push(IncompleteReason::InterruptedPagination);
                     }
-                    Some(g) => {
-                        let c = IndexCoverageRow::decode(g.value())?;
-                        if !c.checkpoint_complete
-                            || c.failed_batches > 0
-                            || c.expected_batches == 0
-                            || c.committed_batches < c.expected_batches
-                        {
-                            axis1 = false;
-                            reasons.push(IncompleteReason::InterruptedPagination);
-                        }
-                    }
+                } else {
+                    axis1 = false;
+                    reasons.push(IncompleteReason::UnindexedSource);
                 }
-                match man_tbl.get(src.as_str())? {
-                    None => {
+                if let Some(g) = man_tbl.get(src.as_str())? {
+                    let expected = SourceManifestRow::decode(g.value())?.expected_docs;
+                    let pfx = [src.as_str().as_bytes(), &[0]].concat();
+                    let rows = scan_kv_prefix(&ext_tbl, &pfx)?;
+                    let (mut extracted, mut bad) = (0_u64, false);
+                    for (_, vb) in rows {
+                        if ExtractionLedgerRow::decode(&vb)?.status == ExtractionStatus::Extracted {
+                            extracted += 1;
+                        } else {
+                            bad = true;
+                        }
+                    }
+                    if bad || extracted != expected {
                         axis2 = false;
-                        reasons.push(IncompleteReason::UnindexedSource);
+                        reasons.push(IncompleteReason::IncompleteCorpusExtraction);
                     }
-                    Some(g) => {
-                        let manifest = SourceManifestRow::decode(g.value())?;
-                        let mut pfx = src.as_str().as_bytes().to_vec();
-                        pfx.push(0);
-                        let (mut extracted, mut bad) = (0_u64, false);
-                        for (_, vb) in scan_kv_prefix(&ext_tbl, &pfx)? {
-                            if ExtractionLedgerRow::decode(&vb)?.status
-                                == ExtractionStatus::Extracted
-                            {
-                                extracted += 1;
-                            } else {
-                                bad = true;
-                            }
-                        }
-                        if bad || extracted != manifest.expected_docs {
-                            axis2 = false;
-                            reasons.push(IncompleteReason::IncompleteCorpusExtraction);
-                        }
-                    }
+                } else {
+                    axis2 = false;
+                    reasons.push(IncompleteReason::UnindexedSource);
                 }
             }
             reasons.sort();
@@ -863,20 +830,27 @@ impl Storage {
         let Some(DbHandle::ReadWrite(db)) = guard.as_mut() else {
             return Err(StorageError::read_only("handle closed"));
         };
-        db.compact(CompactionMode::Balanced)
-            .map_err(|e| io_e("compact", e))
+        match db.compact(CompactionMode::Balanced) {
+            Ok(v) => Ok(v),
+            Err(e) => {
+                drop(guard);
+                Err(self.poison_handle("compact_error", &e.to_string()))
+            }
+        }
     }
 
     /// Cleanly closes the database, clears `.dirty.marker` (unless poisoned), and releases the lock.
     pub fn close(self) -> Res<()> {
         let was_poisoned = self.is_poisoned();
-        if let Some(h) = lock_w(&self.db).take() {
-            match h {
-                DbHandle::ReadWrite(db) => db.close(),
-                DbHandle::ReadOnly(db) => db.close(),
+        if let Some(h) = lock_w(&self.db).take()
+            && let Err(err) = h.close()
+        {
+            if self.mode == OpenMode::ReadWrite {
+                return Err(self.poison_handle("close_error", &err.to_string()));
             }
-            .map_err(|e| io_e("redb close", e))?;
+            return Err(io_e("redb close", err));
         }
+        self.closed_cleanly.store(true, Ordering::Release);
         if self.mode == OpenMode::ReadWrite && !was_poisoned {
             self.hooks
                 .clear_dirty_marker()
@@ -894,10 +868,7 @@ impl Storage {
         f(rx)
     }
 
-    fn with_write_tx<R: WriteTxResult>(
-        &self,
-        f: impl FnOnce(&WriteTransaction) -> Res<R>,
-    ) -> Res<R> {
+    fn with_write_tx<R>(&self, f: impl FnOnce(&WriteTransaction) -> Res<(bool, R)>) -> Res<R> {
         self.ensure_not_poisoned()?;
         if self.mode == OpenMode::ReadOnly {
             return Err(StorageError::read_only("cannot write on ReadOnly handle"));
@@ -917,27 +888,25 @@ impl Storage {
         };
         tx.set_durability(Durability::Immediate)
             .map_err(|e| io_e("set_durability", e))?;
-        let res = match f(&tx) {
-            Ok(r) => r,
-            Err(StorageError::IoFailure { message }) => {
-                let _ = tx.abort();
+        let res = f(&tx);
+        if res.as_ref().map_or(true, |&(abort, _)| abort) {
+            let abort_err = tx.abort().err();
+            if let Err(StorageError::IoFailure { message }) = res {
                 drop(guard);
                 return Err(self.poison_handle("write_tx_io", &message));
             }
-            Err(other) => {
-                let _ = tx.abort();
-                return Err(other);
+            if let Some(e) = abort_err {
+                drop(guard);
+                return Err(self.poison_handle("abort_io", &e.to_string()));
             }
-        };
-        if res.should_abort() {
-            let _ = tx.abort();
-            return Ok(res);
+            return res.map(|(_, v)| v);
         }
+        let (_, val) = res?;
         if let Err(err) = tx.commit() {
             drop(guard);
             return Err(self.poison_handle("commit_error", &err.to_string()));
         }
-        Ok(res)
+        Ok(val)
     }
 
     fn ensure_not_poisoned(&self) -> Res<()> {
@@ -945,26 +914,17 @@ impl Storage {
             return Ok(());
         }
         let detail = lock_m(&self.poison_detail);
-        let (correlation_id, trace_path, message) = detail.as_ref().map_or_else(
-            || {
-                (
-                    "gnx-io-poisoned".into(),
-                    None,
-                    "storage handle poisoned".into(),
-                )
+        Err(match detail.as_ref() {
+            Some(p) => StorageError::KernelPoisoned {
+                correlation_id: p.record.correlation_id.clone(),
+                trace_path: p.trace_path.clone(),
+                message: p.record.detail.clone(),
             },
-            |p| {
-                (
-                    p.record.correlation_id.clone(),
-                    p.trace_path.clone(),
-                    p.record.detail.clone(),
-                )
+            None => StorageError::KernelPoisoned {
+                correlation_id: "gnx-io-poisoned".into(),
+                trace_path: None,
+                message: "storage handle poisoned".into(),
             },
-        );
-        Err(StorageError::KernelPoisoned {
-            correlation_id,
-            trace_path,
-            message,
         })
     }
 
@@ -976,15 +936,25 @@ impl Storage {
             reason: reason.into(),
             detail: detail.clone(),
         };
-        let trace_path = self.hooks.write_poison_artifacts(&record).ok().flatten();
-        let mut slot = lock_m(&self.poison_detail);
-        if slot.is_none() {
-            *slot = Some(PoisonState {
-                record,
-                trace_path: trace_path.clone(),
-            });
+        {
+            let mut slot = lock_m(&self.poison_detail);
+            if slot.is_none() {
+                *slot = Some(PoisonState {
+                    record: record.clone(),
+                    trace_path: None,
+                });
+            }
         }
         self.poisoned.store(true, Ordering::Release);
+        let trace_path = self.hooks.write_poison_artifacts(&record).ok().flatten();
+        if let Some(ref tp) = trace_path {
+            let mut slot = lock_m(&self.poison_detail);
+            if let Some(st) = slot.as_mut()
+                && st.record.correlation_id == correlation_id
+            {
+                st.trace_path = Some(tp.clone());
+            }
+        }
         StorageError::KernelPoisoned {
             correlation_id,
             trace_path,
@@ -995,23 +965,26 @@ impl Storage {
 
 impl Drop for Storage {
     fn drop(&mut self) {
+        if self.closed_cleanly.load(Ordering::Acquire) {
+            return;
+        }
         let was_poisoned = self.is_poisoned();
-        drop(lock_w(&self.db).take());
-        if self.mode == OpenMode::ReadWrite && !was_poisoned {
+        let mut close_ok = true;
+        if let Some(h) = lock_w(&self.db).take()
+            && let Err(err) = h.close()
+        {
+            close_ok = false;
+            if self.mode == OpenMode::ReadWrite {
+                let _ = self.poison_handle("drop_close_error", &err.to_string());
+            }
+        }
+        if self.mode == OpenMode::ReadWrite
+            && !was_poisoned
+            && close_ok
+            && !std::thread::panicking()
+        {
             let _ = self.hooks.clear_dirty_marker();
         }
-    }
-}
-
-trait WriteTxResult {
-    fn should_abort(&self) -> bool {
-        false
-    }
-}
-impl WriteTxResult for u64 {}
-impl WriteTxResult for BatchTxOutcome {
-    fn should_abort(&self) -> bool {
-        matches!(self, Self::Replayed(_))
     }
 }
 
@@ -1120,20 +1093,13 @@ fn read_counters<T: ReadableTable<&'static str, &'static [u8]>>(tbl: &T) -> Res<
 }
 
 fn verify_format_fence(rx: &ReadTransaction) -> Res<StoreFormatMeta> {
-    let meta = rx.open_table(META_SCHEMA).map_err(|_| {
-        StorageError::unreadable(
-            StoreUnreadableReason::MissingFormatMeta,
-            "META_SCHEMA missing",
-            None,
-        )
-    })?;
-    let Some(g) = meta.get(META_KEY_FORMAT)? else {
-        return Err(StorageError::unreadable(
-            StoreUnreadableReason::MissingFormatMeta,
-            "META_SCHEMA lacks FORMAT",
-            None,
-        ));
-    };
+    let miss = |m| StorageError::unreadable(StoreUnreadableReason::MissingFormatMeta, m, None);
+    let meta = rx
+        .open_table(META_SCHEMA)
+        .map_err(|_| miss("META_SCHEMA missing"))?;
+    let g = meta
+        .get(META_KEY_FORMAT)?
+        .ok_or_else(|| miss("META_SCHEMA lacks FORMAT"))?;
     let fmt = StoreFormatMeta::decode(g.value())?;
     if fmt.format_version != STORE_FORMAT_VERSION {
         return Err(StorageError::unreadable(
@@ -1186,11 +1152,9 @@ fn verify_structural_integrity(rx: &ReadTransaction) -> Res<IntegritySummary> {
         }
         chunk_count += 1;
     }
-    let mut policy_count = 0_u64;
-    for item in ps.iter()? {
-        let _ = PolicyKey::decode(item?.1.value())?;
-        policy_count += 1;
-    }
+    let policy_count = ps.iter()?.try_fold(0_u64, |n, it| {
+        PolicyKey::decode(it?.1.value()).map(|_| n + 1)
+    })?;
     Ok(IntegritySummary {
         epoch,
         page_count: live_slots.len() as u64,
@@ -1234,7 +1198,7 @@ impl<'tx> WriteTables<'tx> {
 
     fn clear_dependent(&mut self, slot: u32) -> Res<()> {
         if let Some(g) = self.pc.remove(slot)? {
-            for cid in decode_chunk_ids(g.value())? {
+            for cid in decode_json_row::<Vec<ChunkId>>(g.value(), MAX_DECODE_BLOB_BYTES)? {
                 let _ = self.ch.remove(cid.get())?;
             }
         }
@@ -1254,7 +1218,7 @@ impl<'tx> WriteTables<'tx> {
             )?;
         }
         if let Some(g) = self.page_aliases.remove(slot)? {
-            for norm in decode_string_list(g.value())? {
+            for norm in decode_json_row::<Vec<String>>(g.value(), MAX_DECODE_BLOB_BYTES)? {
                 let _ = self
                     .aliases
                     .remove(make_alias_key(&norm, slot).as_slice())?;
@@ -1280,12 +1244,7 @@ impl<'tx> WriteTables<'tx> {
             )));
         }
         let (slot, revision) = if let Some(slot) = existing {
-            let old = PageMetaRow::decode(
-                self.pm
-                    .get(slot)?
-                    .ok_or_else(|| StorageError::corrupt("missing PAGE_META"))?
-                    .value(),
-            )?;
+            let old = decode_meta(self.pm.get(slot)?)?;
             let old_sk = make_slug_key(old.source_id.as_str(), old.slug.as_str());
             if old_sk != new_sk {
                 let _ = self.si.remove(old_sk.as_slice())?;
@@ -1351,7 +1310,7 @@ impl<'tx> WriteTables<'tx> {
             chunk_ids.push(ch.chunk_id);
         }
         self.pc
-            .insert(slot, encode_chunk_ids(&chunk_ids).as_slice())?;
+            .insert(slot, encode_json_row(&chunk_ids).as_slice())?;
         for l in &p.links {
             let lr = LinkRow {
                 from_slot: slot,
@@ -1391,15 +1350,39 @@ impl<'tx> WriteTables<'tx> {
             norms.push(norm.clone());
         }
         self.page_aliases
-            .insert(slot, encode_string_list(&norms).as_slice())?;
-        Ok(IndexLogMutation {
-            kind: IndexLogOpKind::UpsertPage,
-            dense_slot: slot,
-            page_id: p.page_id,
-            source_id: p.source_id.clone(),
+            .insert(slot, encode_json_row(&norms).as_slice())?;
+        Ok(log_mut(
+            IndexLogOpKind::UpsertPage,
+            slot,
+            p.page_id,
+            p.source_id.clone(),
             acl_ref,
             chunk_ids,
-        })
+        ))
+    }
+}
+
+fn decode_meta(g: Option<redb::AccessGuard<'_, &[u8]>>) -> Res<PageMetaRow> {
+    PageMetaRow::decode(
+        g.ok_or_else(|| StorageError::corrupt("missing PAGE_META"))?
+            .value(),
+    )
+}
+const fn log_mut(
+    kind: IndexLogOpKind,
+    dense_slot: u32,
+    page_id: PageId,
+    source_id: SourceNamespace,
+    acl_ref: AclRef,
+    chunk_ids: Vec<ChunkId>,
+) -> IndexLogMutation {
+    IndexLogMutation {
+        kind,
+        dense_slot,
+        page_id,
+        source_id,
+        acl_ref,
+        chunk_ids,
     }
 }
 
@@ -1464,23 +1447,18 @@ fn apply_validated_batch(
                     .get(page_id.get())?
                     .ok_or(StorageError::NotFound)?
                     .value();
-                let mut row = PageMetaRow::decode(
-                    wt.pm
-                        .get(slot)?
-                        .ok_or_else(|| StorageError::corrupt("missing PAGE_META"))?
-                        .value(),
-                )?;
+                let mut row = decode_meta(wt.pm.get(slot)?)?;
                 row.deleted_at_us = Some(*deleted_at_us);
                 row.revision = row.revision.saturating_add(1);
                 wt.pm.insert(slot, row.encode().as_slice())?;
-                log_mutations.push(IndexLogMutation {
-                    kind: IndexLogOpKind::SoftDeletePage,
-                    dense_slot: slot,
-                    page_id: *page_id,
-                    source_id: row.source_id,
-                    acl_ref: row.acl_ref,
-                    chunk_ids: Vec::new(),
-                });
+                log_mutations.push(log_mut(
+                    IndexLogOpKind::SoftDeletePage,
+                    slot,
+                    *page_id,
+                    row.source_id,
+                    row.acl_ref,
+                    Vec::new(),
+                ));
             }
             StagedOp::PurgePage { page_id } => {
                 let slot = wt
@@ -1488,25 +1466,20 @@ fn apply_validated_batch(
                     .remove(page_id.get())?
                     .ok_or(StorageError::NotFound)?
                     .value();
-                let row = PageMetaRow::decode(
-                    wt.pm
-                        .remove(slot)?
-                        .ok_or_else(|| StorageError::corrupt("missing PAGE_META"))?
-                        .value(),
-                )?;
+                let row = decode_meta(wt.pm.remove(slot)?)?;
                 let _ = wt.pb.remove(slot)?;
                 let _ = wt
                     .si
                     .remove(make_slug_key(row.source_id.as_str(), row.slug.as_str()).as_slice())?;
                 wt.clear_dependent(slot)?;
-                log_mutations.push(IndexLogMutation {
-                    kind: IndexLogOpKind::PurgePage,
-                    dense_slot: slot,
-                    page_id: *page_id,
-                    source_id: row.source_id,
-                    acl_ref: row.acl_ref,
-                    chunk_ids: Vec::new(),
-                });
+                log_mutations.push(log_mut(
+                    IndexLogOpKind::PurgePage,
+                    slot,
+                    *page_id,
+                    row.source_id,
+                    row.acl_ref,
+                    Vec::new(),
+                ));
             }
             StagedOp::RecordBatchReceipt(r) => {
                 apply_batch_receipt(r, &mut receipts, &mut coverage)?;
@@ -1684,23 +1657,41 @@ fn read_body_blob(rx: &ReadTransaction, slot: u32) -> Res<Vec<u8>> {
         .to_vec())
 }
 
+fn eval_meta_policy(
+    meta: PageMetaRow,
+    policy: &PolicyKey,
+    scope: &AccessScope,
+    for_fact: bool,
+) -> Option<PageMetaRow> {
+    let cm = policy.to_chunk_policy_meta(meta.slug.clone(), meta.deleted_at_us.is_some());
+    let ok = (if for_fact {
+        cm.allows_fact(scope)
+    } else {
+        cm.allows(scope)
+    }) && enforce_member_owner_guard(&meta, &cm, scope, for_fact);
+    ok.then_some(meta)
+}
+
 fn authorize_slot(
     rx: &ReadTransaction,
     slot: u32,
     scope: &AccessScope,
     for_fact: bool,
 ) -> Res<Option<PageMetaRow>> {
-    let ex = compute_excluded_slots(rx, scope)?;
-    if ex.deny_all || ex.slots.contains(&slot) {
+    let (pm, ps) = (rx.open_table(PAGE_META)?, rx.open_table(POLICY_SETS)?);
+    let Some(mg) = pm.get(slot)? else {
         return Ok(None);
-    }
-    check_slot_access(
-        &rx.open_table(PAGE_META)?,
-        &load_policy_map(rx)?,
-        slot,
+    };
+    let meta = PageMetaRow::decode(mg.value())?;
+    let Some(pg) = ps.get(meta.acl_ref.0)? else {
+        return Ok(None);
+    };
+    Ok(eval_meta_policy(
+        meta,
+        &PolicyKey::decode(pg.value())?,
         scope,
         for_fact,
-    )
+    ))
 }
 
 fn resolve_authorized_page(
@@ -1727,16 +1718,9 @@ fn check_slot_access(
         return Ok(None);
     };
     let meta = PageMetaRow::decode(mg.value())?;
-    let Some(policy) = policies.get(&meta.acl_ref) else {
-        return Ok(None);
-    };
-    let cm = policy.to_chunk_policy_meta(meta.slug.clone(), meta.deleted_at_us.is_some());
-    let ok = (if for_fact {
-        cm.allows_fact(scope)
-    } else {
-        cm.allows(scope)
-    }) && enforce_member_owner_guard(&meta, &cm, scope, for_fact);
-    Ok(ok.then_some(meta))
+    Ok(policies
+        .get(&meta.acl_ref)
+        .and_then(|p| eval_meta_policy(meta, p, scope, for_fact)))
 }
 
 fn enforce_member_owner_guard(
@@ -1777,23 +1761,11 @@ fn enforce_member_owner_guard(
         && caller_member != Some(owner.as_str()))
 }
 
-fn scan_u32_prefix<T: ReadableTable<&'static [u8], u32>>(tbl: &T, pfx: &[u8]) -> Res<Vec<u32>> {
-    let upper = prefix_upper_bound(pfx);
-    let iter = match upper.as_deref() {
-        Some(end) => tbl.range(pfx..end)?,
-        None => tbl.range(pfx..)?,
-    };
-    let mut out = Vec::new();
-    for item in iter {
-        out.push(item?.1.value());
-    }
-    Ok(out)
-}
-
-fn scan_kv_prefix<T: ReadableTable<&'static [u8], &'static [u8]>>(
-    tbl: &T,
+fn scan_prefix<V: redb::Value + 'static, R>(
+    tbl: &impl ReadableTable<&'static [u8], V>,
     pfx: &[u8],
-) -> Res<Vec<KvRow>> {
+    mut f: impl FnMut(&[u8], V::SelfType<'_>) -> R,
+) -> Res<Vec<R>> {
     let upper = prefix_upper_bound(pfx);
     let iter = match upper.as_deref() {
         Some(end) => tbl.range(pfx..end)?,
@@ -1802,9 +1774,52 @@ fn scan_kv_prefix<T: ReadableTable<&'static [u8], &'static [u8]>>(
     let mut out = Vec::new();
     for item in iter {
         let (k, v) = item?;
-        out.push((k.value().to_vec(), v.value().to_vec()));
+        out.push(f(k.value(), v.value()));
     }
     Ok(out)
+}
+fn scan_u32_prefix(tbl: &impl ReadableTable<&'static [u8], u32>, pfx: &[u8]) -> Res<Vec<u32>> {
+    scan_prefix(tbl, pfx, |_, v| v)
+}
+fn scan_kv_prefix(
+    tbl: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    pfx: &[u8],
+) -> Res<Vec<KvRow>> {
+    scan_prefix(tbl, pfx, |k, v| (k.to_vec(), v.to_vec()))
+}
+
+fn open_fs_rw_db(
+    path: &Path,
+    create: bool,
+    options: OpenOptions,
+    must_verify: bool,
+) -> Res<Database> {
+    let builder = make_builder(options, ConcurrencyMode::SingleWriter, must_verify);
+    if options.durability == DurabilityMode::Barrier {
+        let f = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(create)
+            .truncate(create)
+            .open(path)
+            .map_err(|e| io_e("open barrier store", e))?;
+        return builder
+            .create_with_backend(BarrierBackend {
+                inner: FileBackend::new(f),
+            })
+            .map_err(map_db_err);
+    }
+    if create {
+        builder.create(path)
+    } else {
+        builder.open(path)
+    }
+    .map_err(map_db_err)
+}
+
+fn is_uninitialized_empty_db(handle: &DbHandle) -> Res<bool> {
+    let rx = handle.begin_read()?;
+    Ok(rx.open_table(META_SCHEMA).is_err() && rx.list_tables()?.next().is_none())
 }
 
 macro_rules! fwd_range {
@@ -1813,11 +1828,10 @@ macro_rules! fwd_range {
     )+ };
 }
 #[derive(Debug)]
-struct BarrierFileBackend {
-    inner: FileBackend,
-    hooks: Arc<dyn StorageHooks>,
+struct BarrierBackend<B: StorageBackend> {
+    inner: B,
 }
-impl StorageBackend for BarrierFileBackend {
+impl<B: StorageBackend> StorageBackend for BarrierBackend<B> {
     fn len(&self) -> Result<u64, BackendError> {
         self.inner.len()
     }
@@ -1828,7 +1842,11 @@ impl StorageBackend for BarrierFileBackend {
         self.inner.set_len(l)
     }
     fn sync_data(&self) -> Result<(), BackendError> {
-        self.hooks.barrier_sync().map_err(BackendError::from)
+        match self.inner.sync_data() {
+            Ok(()) => Ok(()),
+            Err(BackendError::Io(ref e)) if is_durability_unsupported(e) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
     fn write(&self, o: u64, d: &[u8]) -> Result<(), BackendError> {
         self.inner.write(o, d)

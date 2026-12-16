@@ -311,19 +311,6 @@ impl ChunkRow {
     }
 }
 
-pub(crate) fn encode_chunk_ids(ids: &[ChunkId]) -> Vec<u8> {
-    encode_json_row(&ids)
-}
-pub(crate) fn decode_chunk_ids(bytes: &[u8]) -> Result<Vec<ChunkId>, StorageError> {
-    decode_json_row(bytes, MAX_DECODE_BLOB_BYTES)
-}
-pub(crate) fn encode_string_list(items: &[String]) -> Vec<u8> {
-    encode_json_row(&items)
-}
-pub(crate) fn decode_string_list(bytes: &[u8]) -> Result<Vec<String>, StorageError> {
-    decode_json_row(bytes, MAX_DECODE_BLOB_BYTES)
-}
-
 /// Typed link edge stored in `LINKS` and `BACKLINKS`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

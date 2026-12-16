@@ -75,8 +75,7 @@ pub fn is_durability_unsupported(err: &io::Error) -> bool {
 pub trait StorageHooks: Send + Sync + fmt::Debug {
     /// Runs a 1-byte full-sync probe ONCE during `Storage::open`.
     fn probe_full_sync(&self) -> io::Result<()>;
-    /// Best-effort barrier sync used only under `DurabilityMode::Barrier`.
-    fn barrier_sync(&self) -> io::Result<()>;
+
     /// Universal `d33` cache eviction (`fadvise(DontNeed)` on Linux).
     fn evict_page_cache(&self) -> io::Result<()>;
     /// Whether `poison.marker` currently exists.
@@ -140,18 +139,6 @@ impl StorageHooks for OsStorageHooks {
         drop(f);
         let _ = fs::remove_file(&p);
         sync_dir(&self.dir)
-    }
-
-    fn barrier_sync(&self) -> io::Result<()> {
-        let p = self.dir.join(STORE_FILE_NAME);
-        if !p.exists() {
-            return Ok(());
-        }
-        match OpenOptions::new().read(true).open(&p)?.sync_data() {
-            Ok(()) => Ok(()),
-            Err(e) if is_durability_unsupported(&e) => Ok(()),
-            Err(e) => Err(e),
-        }
     }
 
     fn evict_page_cache(&self) -> io::Result<()> {

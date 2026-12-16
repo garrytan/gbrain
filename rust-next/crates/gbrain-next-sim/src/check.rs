@@ -25,18 +25,6 @@ pub enum Class {
     Corrupt,
 }
 
-impl Class {
-    /// Short lowercase name for tables and logs.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Lost => "lost",
-            Self::Torn => "torn",
-            Self::Nonserializable => "nonserializable",
-            Self::Corrupt => "corrupt",
-        }
-    }
-}
-
 /// One detected invariant violation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Violation {

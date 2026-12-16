@@ -9,9 +9,14 @@ use gbrain_next_domain::{
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::codec::{SectionSpan, encode_body_blob, encode_json_row, normalize_sections};
+use crate::codec::{
+    MAX_DECODE_BLOB_BYTES, MAX_DECODE_STRING_BYTES, SectionSpan, encode_body_blob, encode_json_row,
+    normalize_sections,
+};
 use crate::error::StorageError;
-use crate::schema::{BatchReceipt, ExtractionLedgerRow, PolicyKey, SourceManifestRow};
+use crate::schema::{
+    BatchReceipt, ExtractionLedgerRow, LinkRow, PageMetaRow, PolicyKey, SourceManifestRow,
+};
 
 type Res<T> = Result<T, StorageError>;
 
@@ -151,13 +156,10 @@ impl WriteBatch {
         hasher.update((self.ops.len() as u32).to_le_bytes());
 
         for op in &self.ops {
-            total_bytes = total_bytes.saturating_add(estimate_op_bytes(op));
-            if total_bytes > MAX_BATCH_BYTES {
-                return Err(StorageError::BatchLimitExceeded {
-                    message: format!("{total_bytes}B > MAX_BATCH_BYTES ({MAX_BATCH_BYTES})"),
-                });
-            }
-            staged.push(validate_single_op(op, &mut hasher)?);
+            let (st, op_bytes) = validate_single_op(op, &mut hasher)?;
+            total_bytes = total_bytes.saturating_add(op_bytes);
+            check_row_cap("MAX_BATCH_BYTES", total_bytes, MAX_BATCH_BYTES)?;
+            staged.push(st);
         }
         Ok(ValidatedBatch {
             request_id: &self.request_id,
@@ -196,58 +198,16 @@ pub(crate) struct StagedUpsert<'a> {
     pub normalized_aliases: Vec<(String, &'a SafeText)>,
 }
 
-#[derive(Serialize)]
-struct UpsertFp<'a> {
-    page_id: PageId,
-    source_id: &'a SourceNamespace,
-    slug: &'a PageSlug,
-    title: &'a SafeText,
-    member_owner_id: Option<&'a MemberId>,
-    page_type: &'a SafeText,
-    policy_bytes: &'a [u8],
-    effective_date_us: TimestampUs,
-    compressed_body_blob: &'a [u8],
-    chunks: &'a [ChunkWriteInput],
-    links: &'a [LinkWriteInput],
-    normalized_aliases: &'a [(String, &'a SafeText)],
-}
-
-fn estimate_op_bytes(op: &WriteOp) -> usize {
-    match op {
-        WriteOp::UpsertPage(p) => {
-            128 + p.source_id.as_str().len()
-                + p.slug.as_str().len()
-                + p.title.as_str().len()
-                + p.page_type.as_str().len()
-                + p.body.len()
-                + p.chunks.len() * 24
-                + p.sections.len() * 12
-                + p.links
-                    .iter()
-                    .map(|l| {
-                        l.link_type.as_str().len()
-                            + l.to_source.as_str().len()
-                            + l.to_slug.as_str().len()
-                            + 16
-                    })
-                    .sum::<usize>()
-                + p.aliases
-                    .iter()
-                    .map(|a| a.as_str().len() + 8)
-                    .sum::<usize>()
-        }
-        WriteOp::SoftDeletePage { .. } | WriteOp::PurgePage { .. } => 32,
-        WriteOp::RecordBatchReceipt(r) => 64 + r.source_id.as_str().len() + r.run_id.as_str().len(),
-        WriteOp::UpdateSourceManifest(m) => 48 + m.source_id.as_str().len(),
-        WriteOp::RecordExtractionStatus(e) => {
-            64 + e.source_id.as_str().len()
-                + e.doc_id.as_str().len()
-                + e.detail.as_ref().map_or(0, |d| d.as_str().len())
-        }
+fn check_row_cap(label: &str, len: usize, cap: usize) -> Res<()> {
+    if len > cap {
+        return Err(StorageError::BatchLimitExceeded {
+            message: format!("{label} {len}B > {cap}B"),
+        });
     }
+    Ok(())
 }
 
-fn validate_single_op<'a>(op: &'a WriteOp, hasher: &mut Sha256) -> Res<StagedOp<'a>> {
+fn validate_single_op<'a>(op: &'a WriteOp, hasher: &mut Sha256) -> Res<(StagedOp<'a>, usize)> {
     match op {
         WriteOp::UpsertPage(p) => {
             if p.policy.source_id != p.source_id {
@@ -293,29 +253,75 @@ fn validate_single_op<'a>(op: &'a WriteOp, hasher: &mut Sha256) -> Res<StagedOp<
                 }
             }
             let policy_bytes = p.policy.encode();
-            hasher.update([1_u8]);
-            hasher.update(encode_json_row(&UpsertFp {
+            check_row_cap("policy", policy_bytes.len(), MAX_DECODE_STRING_BYTES)?;
+            let meta_len = PageMetaRow {
+                dense_slot: u32::MAX,
                 page_id: p.page_id,
-                source_id: &p.source_id,
-                slug: &p.slug,
-                title: &p.title,
-                member_owner_id: member_owner_id.as_ref(),
-                page_type: &p.page_type,
-                policy_bytes: &policy_bytes,
+                source_id: p.source_id.clone(),
+                slug: p.slug.clone(),
+                title: p.title.clone(),
+                member_owner_id: member_owner_id.clone(),
+                page_type: p.page_type.clone(),
+                acl_ref: gbrain_next_domain::AclRef(u32::MAX),
                 effective_date_us: p.effective_date_us,
-                compressed_body_blob: &compressed_body_blob,
-                chunks: &p.chunks,
-                links: &p.links,
-                normalized_aliases: &normalized_aliases,
-            }));
-            Ok(StagedOp::UpsertPage(StagedUpsert {
-                page: p,
-                member_owner_id,
-                policy_bytes,
+                deleted_at_us: Some(p.effective_date_us),
+                revision: u64::MAX,
                 body_len,
-                compressed_body_blob,
-                normalized_aliases,
-            }))
+                chunk_count: p.chunks.len() as u32,
+            }
+            .encode()
+            .len();
+            check_row_cap("PAGE_META", meta_len, MAX_DECODE_STRING_BYTES)?;
+            let mut links_bytes = 0_usize;
+            for l in &p.links {
+                let lb = LinkRow {
+                    from_slot: u32::MAX,
+                    link_type: l.link_type.clone(),
+                    to_source: l.to_source.clone(),
+                    to_slug: l.to_slug.clone(),
+                    created_at_us: l.created_at_us,
+                }
+                .encode()
+                .len();
+                check_row_cap("LinkRow", lb, MAX_DECODE_STRING_BYTES)?;
+                links_bytes = links_bytes.saturating_add(lb);
+            }
+            let norms: Vec<String> = normalized_aliases.iter().map(|(n, _)| n.clone()).collect();
+            let norm_bytes = encode_json_row(&norms).len();
+            check_row_cap("PAGE_ALIASES", norm_bytes, MAX_DECODE_BLOB_BYTES)?;
+            let op_bytes = 64
+                + meta_len
+                + policy_bytes.len()
+                + p.body.len()
+                + p.chunks.len() * 24
+                + links_bytes
+                + norm_bytes;
+            hasher.update([1_u8]);
+            hasher.update(encode_json_row(&(
+                p.page_id,
+                &p.source_id,
+                &p.slug,
+                &p.title,
+                member_owner_id.as_ref(),
+                &p.page_type,
+                &policy_bytes,
+                p.effective_date_us,
+                &compressed_body_blob,
+                &p.chunks,
+                &p.links,
+                &normalized_aliases,
+            )));
+            Ok((
+                StagedOp::UpsertPage(StagedUpsert {
+                    page: p,
+                    member_owner_id,
+                    policy_bytes,
+                    body_len,
+                    compressed_body_blob,
+                    normalized_aliases,
+                }),
+                op_bytes,
+            ))
         }
         WriteOp::SoftDeletePage {
             page_id,
@@ -324,15 +330,18 @@ fn validate_single_op<'a>(op: &'a WriteOp, hasher: &mut Sha256) -> Res<StagedOp<
             hasher.update([2_u8]);
             hasher.update(page_id.get().to_le_bytes());
             hasher.update(deleted_at_us.get().to_le_bytes());
-            Ok(StagedOp::SoftDeletePage {
-                page_id: *page_id,
-                deleted_at_us: *deleted_at_us,
-            })
+            Ok((
+                StagedOp::SoftDeletePage {
+                    page_id: *page_id,
+                    deleted_at_us: *deleted_at_us,
+                },
+                32,
+            ))
         }
         WriteOp::PurgePage { page_id } => {
             hasher.update([3_u8]);
             hasher.update(page_id.get().to_le_bytes());
-            Ok(StagedOp::PurgePage { page_id: *page_id })
+            Ok((StagedOp::PurgePage { page_id: *page_id }, 32))
         }
         WriteOp::RecordBatchReceipt(r) => {
             if r.expected_batches == 0 || r.batch_index >= r.expected_batches {
@@ -341,19 +350,25 @@ fn validate_single_op<'a>(op: &'a WriteOp, hasher: &mut Sha256) -> Res<StagedOp<
                     "require 0 <= batch_index < expected_batches",
                 ));
             }
+            let enc = r.encode();
+            check_row_cap("BatchReceipt", enc.len(), MAX_DECODE_STRING_BYTES)?;
             hasher.update([4_u8]);
-            hasher.update(r.encode());
-            Ok(StagedOp::RecordBatchReceipt(r))
+            hasher.update(&enc);
+            Ok((StagedOp::RecordBatchReceipt(r), 64 + enc.len()))
         }
         WriteOp::UpdateSourceManifest(m) => {
+            let enc = m.encode();
+            check_row_cap("SourceManifestRow", enc.len(), MAX_DECODE_STRING_BYTES)?;
             hasher.update([5_u8]);
-            hasher.update(m.encode());
-            Ok(StagedOp::UpdateSourceManifest(m))
+            hasher.update(&enc);
+            Ok((StagedOp::UpdateSourceManifest(m), 48 + enc.len()))
         }
         WriteOp::RecordExtractionStatus(e) => {
+            let enc = e.encode();
+            check_row_cap("ExtractionLedgerRow", enc.len(), MAX_DECODE_STRING_BYTES)?;
             hasher.update([6_u8]);
-            hasher.update(e.encode());
-            Ok(StagedOp::RecordExtractionStatus(e))
+            hasher.update(&enc);
+            Ok((StagedOp::RecordExtractionStatus(e), 64 + enc.len()))
         }
     }
 }
@@ -369,7 +384,7 @@ fn resolve_member_owner(slug: &PageSlug, explicit: Option<&MemberId>) -> Res<Opt
         {
             return Err(StorageError::invalid_argument(
                 "member_owner_id",
-                "must match people/members/<id> slug",
+                "must match memory/members/<id> slug",
             ));
         }
         return Ok(Some(inferred));

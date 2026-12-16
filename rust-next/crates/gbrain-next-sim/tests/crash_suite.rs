@@ -15,8 +15,8 @@ use gbrain_next_sim::{
     repro_line, run_seeds,
 };
 use gbrain_next_storage::{
-    BatchReceipt, BatchReceiptStatus, ChunkWriteInput, LinkWriteInput, OpenOptions, PageWriteInput,
-    PolicyKey, STORE_FILE_NAME, Storage, StorageError, WriteBatch, WriteOp,
+    BatchReceipt, BatchReceiptStatus, ChunkWriteInput, DurabilityMode, LinkWriteInput, OpenOptions,
+    PageWriteInput, PolicyKey, STORE_FILE_NAME, Storage, StorageError, WriteBatch, WriteOp,
 };
 
 fn src(s: &str) -> SourceNamespace {
@@ -531,4 +531,157 @@ fn s05_linux_real_sigkill_five_boundaries() {
     st.verify_integrity().unwrap();
     st.close().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn s06_compact_close_drop_eio_and_init_crash_and_barrier_backend() {
+    // 1. compact() EIO poisons handle and triggers d33 barrier on reopen!
+    let disk = SimDisk::new(201, FaultPlan::none());
+    let st = Storage::open_with_backend(
+        disk.open_backend(STORE_FILE_NAME),
+        disk.storage_hooks(STORE_FILE_NAME),
+        OpenOptions::default(),
+    )
+    .unwrap();
+    for i in 1_u64..=10 {
+        st.commit(&WriteBatch::new(req(&format!("cm-{i}"))).push(mk_page(
+            i,
+            1,
+            &"abc ".repeat(200),
+        )))
+        .unwrap();
+    }
+    st.commit(&WriteBatch::new(req("cm-purge")).push(WriteOp::PurgePage { page_id: pid(1) }))
+        .unwrap();
+    disk.set_plan(FaultPlan {
+        fsync_error_pm: 1000,
+        fsyncgate_clear_dirty_on_eio: true,
+        ..FaultPlan::none()
+    });
+    if let Err(err) = st.compact() {
+        assert!(matches!(err, StorageError::KernelPoisoned { .. }));
+        assert!(st.is_poisoned());
+        assert!(disk.has_poison_marker());
+    }
+    drop(st);
+    disk.crash_process_keep_page_cache();
+    let st2 = Storage::open_with_backend(
+        disk.open_backend(STORE_FILE_NAME),
+        disk.storage_hooks(STORE_FILE_NAME),
+        OpenOptions::default(),
+    )
+    .unwrap();
+    st2.verify_integrity().unwrap();
+    st2.close().unwrap();
+
+    // 2. close() EIO poisons handle and preserves d33 barrier on reopen!
+    let disk_c = SimDisk::new(202, FaultPlan::none());
+    let stc = Storage::open_with_backend(
+        disk_c.open_backend(STORE_FILE_NAME),
+        disk_c.storage_hooks(STORE_FILE_NAME),
+        OpenOptions::default(),
+    )
+    .unwrap();
+    stc.commit(&WriteBatch::new(req("cl-1")).push(mk_page(1, 1, "body")))
+        .unwrap();
+    disk_c.set_plan(FaultPlan {
+        fsync_error_pm: 1000,
+        ..FaultPlan::none()
+    });
+    let close_err = stc.close().unwrap_err();
+    assert!(matches!(close_err, StorageError::KernelPoisoned { .. }));
+    assert!(disk_c.has_poison_marker());
+    disk_c.crash_process_keep_page_cache();
+    let reopened_close = Storage::open_with_backend(
+        disk_c.open_backend(STORE_FILE_NAME),
+        disk_c.storage_hooks(STORE_FILE_NAME),
+        OpenOptions::default(),
+    )
+    .unwrap();
+    assert!(reopened_close.health().unwrap().recovery_barrier_ran);
+    assert!(reopened_close.health().unwrap().cleared_poison_marker);
+    reopened_close.close().unwrap();
+
+    // 3. Drop without close() on EIO preserves poison.marker & d33 barrier!
+    let disk_d = SimDisk::new(203, FaultPlan::none());
+    let std_h = Storage::open_with_backend(
+        disk_d.open_backend(STORE_FILE_NAME),
+        disk_d.storage_hooks(STORE_FILE_NAME),
+        OpenOptions::default(),
+    )
+    .unwrap();
+    std_h
+        .commit(&WriteBatch::new(req("dr-1")).push(mk_page(1, 1, "body")))
+        .unwrap();
+    disk_d.set_plan(FaultPlan {
+        fsync_error_pm: 1000,
+        ..FaultPlan::none()
+    });
+    drop(std_h);
+    assert!(disk_d.has_poison_marker());
+    disk_d.crash_process_keep_page_cache();
+    let std_h2 = Storage::open_with_backend(
+        disk_d.open_backend(STORE_FILE_NAME),
+        disk_d.storage_hooks(STORE_FILE_NAME),
+        OpenOptions::default(),
+    )
+    .unwrap();
+    assert!(std_h2.health().unwrap().recovery_barrier_ran);
+    std_h2.close().unwrap();
+
+    // 4. Crash mid-initial store creation NEVER bricks subsequent open_with_backend!
+    for crash_op in 1_u64..=6 {
+        let disk_i = SimDisk::new(
+            210 + crash_op,
+            FaultPlan {
+                crash_at_op: Some(crash_op),
+                ..FaultPlan::none()
+            },
+        );
+        let _ = Storage::open_with_backend(
+            disk_i.open_backend(STORE_FILE_NAME),
+            disk_i.storage_hooks(STORE_FILE_NAME),
+            OpenOptions::default(),
+        );
+        if !disk_i.is_crashed() {
+            disk_i.crash_power_loss();
+        }
+        disk_i.reboot();
+        let recovered = Storage::open_with_backend(
+            disk_i.open_backend(STORE_FILE_NAME),
+            disk_i.storage_hooks(STORE_FILE_NAME),
+            OpenOptions::default(),
+        )
+        .unwrap();
+        recovered
+            .commit(&WriteBatch::new(req("post-init")).push(mk_page(1, 1, "ok")))
+            .unwrap();
+        recovered.verify_integrity().unwrap();
+        recovered.close().unwrap();
+    }
+
+    // 5. BarrierBackend on open_with_backend propagates EIO as KernelPoisoned while stamping durable=false!
+    let disk_b = SimDisk::new(220, FaultPlan::none());
+    let stb = Storage::open_with_backend(
+        disk_b.open_backend(STORE_FILE_NAME),
+        disk_b.storage_hooks(STORE_FILE_NAME),
+        OpenOptions {
+            durability: DurabilityMode::Barrier,
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap();
+    let r = stb
+        .commit(&WriteBatch::new(req("bar-1")).push(mk_page(1, 1, "barrier")))
+        .unwrap();
+    assert!(!r.durable);
+    disk_b.set_plan(FaultPlan {
+        fsync_error_pm: 1000,
+        ..FaultPlan::none()
+    });
+    assert!(matches!(
+        stb.commit(&WriteBatch::new(req("bar-2")).push(mk_page(2, 1, "eio"))),
+        Err(StorageError::KernelPoisoned { .. })
+    ));
+    assert!(stb.is_poisoned());
 }

@@ -10,8 +10,9 @@ use std::thread;
 
 use gbrain_next_domain::{
     AccessScope, CallerAccess, ChunkId, ErrorClass, FolderCoverage, HandleTrustCeiling,
-    IncompleteReason, LocalAuthority, MemberId, PageId, PageReaders, PageSlug, PolicyCaps,
-    Principal, RequestId, SafeText, SourceNamespace, TimestampUs, WireCallerAccess,
+    IncompleteReason, KernelError, LocalAuthority, MemberId, PageId, PageReaders, PageSlug,
+    PolicyCaps, Principal, RemotePolicy, RequestId, SafeText, SideEffects, SourceNamespace,
+    TimestampUs, WireCallerAccess,
 };
 use gbrain_next_storage::{
     BatchReceipt, BatchReceiptStatus, ChunkWriteInput, Decoder, DurabilityMode,
@@ -214,7 +215,7 @@ fn t02_policy_sets_dedup_and_full_19_field_caller_access_and_gbra575() {
     let alice_member = page_input(
         41,
         "work",
-        "people/members/alice",
+        "memory/members/alice",
         "alice profile",
         p_alice.clone(),
     );
@@ -229,18 +230,31 @@ fn t02_policy_sets_dedup_and_full_19_field_caller_access_and_gbra575() {
     );
     alice_owned.member_owner_id = Some(MemberId::new("alice").unwrap());
     batch = batch.push(WriteOp::UpsertPage(Box::new(alice_owned)));
+
+    let shared_restricted = page_input(
+        43,
+        "work",
+        "notes/team-restricted",
+        "team restricted body",
+        p_alice.clone(),
+    );
+    batch = batch.push(WriteOp::UpsertPage(Box::new(shared_restricted)));
     st.commit(&batch).unwrap();
 
-    // O(unique policies): 33 pages share only 3 deduplicated POLICY_SETS entries!
+    // O(unique policies): 34 pages share only 3 deduplicated POLICY_SETS entries!
     assert_eq!(st.health().unwrap().policy_count, 3);
 
-    // Bob with private_readable_sources=["work"] but NOT private_fact_sources (GBRA-575!)
-    // AND folder_coverage excluding "pub/p-0" prefix via SLUG_INDEX!
+    // Verified remote owner Bob with owner_reads_restricted=true + folder_coverage excluding "pub/".
     let bob_wire = WireCallerAccess {
         identity: vec![Principal::new("member:bob").unwrap()],
+        owner: true,
         lineage: true,
         owner_reads_restricted: true,
-        private_readable_sources: vec![s.clone()],
+        remote_policy: Some(RemotePolicy {
+            owner_member: Some(MemberId::new("bob").unwrap()),
+            owner_reads_restricted: true,
+            ..RemotePolicy::default()
+        }),
         folder_coverage: vec![FolderCoverage {
             source_id: txt("work"),
             prefix: txt("pub/"),
@@ -249,12 +263,11 @@ fn t02_policy_sets_dedup_and_full_19_field_caller_access_and_gbra575() {
     };
     let bob = remote_scope(bob_wire);
 
-    // SLUG_INDEX prefix exclusion hides all 30 "pub/*" pages!
     let bob_pages = st.scan_page_meta(&bob, Some(&s), None).unwrap();
     let bob_ids: BTreeSet<u64> = bob_pages.iter().map(|r| r.page_id.get()).collect();
     assert!(
-        bob_ids.contains(&40),
-        "bob has private_readable_sources for page 40"
+        bob_ids.contains(&43),
+        "verified owner bob with owner_reads_restricted MUST read non-member restricted page 43"
     );
     assert!(
         !bob_ids.contains(&1),
@@ -262,16 +275,30 @@ fn t02_policy_sets_dedup_and_full_19_field_caller_access_and_gbra575() {
     );
     assert!(
         !bob_ids.contains(&41),
-        "member page isolation blocks bob from alice member page"
+        "memory/members/alice prefix inference blocks owner bob"
     );
     assert!(
         !bob_ids.contains(&42),
-        "member_owner_id guard blocks bob owner_reads_restricted on alice-owned page"
+        "explicit member_owner_id guard blocks owner_reads_restricted on alice-owned page 42"
+    );
+    assert_eq!(
+        st.get_page_meta(pid(41), &local_scope())
+            .unwrap()
+            .member_owner_id
+            .as_ref()
+            .map(MemberId::as_str),
+        Some("alice")
     );
 
-    // GBRA-575: bob can read page 40, MUST NOT read facts from page 40 without private_fact_sources!
-    assert!(st.get_page_meta(pid(40), &bob).is_ok());
-    assert!(!st.allows_fact_for_page(pid(40), &bob).unwrap());
+    // GBRA-575: non-owner Carol with private_readable_sources=["work"] but NOT private_fact_sources!
+    let carol_wire = WireCallerAccess {
+        identity: vec![Principal::new("member:carol").unwrap()],
+        private_readable_sources: vec![s.clone()],
+        ..WireCallerAccess::default()
+    };
+    let carol = remote_scope(carol_wire);
+    assert!(st.get_page_meta(pid(40), &carol).is_ok());
+    assert!(!st.allows_fact_for_page(pid(40), &carol).unwrap());
 
     // Hidden pages return opaque NotFound identical to nonexistent pages (no existence oracle).
     assert_eq!(st.get_page_meta(pid(42), &bob), Err(StorageError::NotFound));
@@ -622,9 +649,6 @@ impl StorageHooks for EnotsupHooks {
             self.inner.probe_full_sync()
         }
     }
-    fn barrier_sync(&self) -> io::Result<()> {
-        self.inner.barrier_sync()
-    }
     fn evict_page_cache(&self) -> io::Result<()> {
         self.inner.evict_page_cache()
     }
@@ -817,5 +841,179 @@ fn t09_concurrent_readers_writer_linearizability_and_cow_budget() {
     );
 
     writer.close().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn t10_review_fixes_purge_nul_alias_limits_and_error_alignment() {
+    let dir = temp_dir("review-fixes");
+    let st = Storage::open(&dir, OpenOptions::default()).unwrap();
+    let s = src("notes");
+
+    let mut priv_pol = PolicyKey::public_world(s.clone());
+    priv_pol.is_private = true;
+    let mut p = page_input(10, "notes", "secret/doc", "hello full body", priv_pol);
+    p.chunks = vec![ChunkWriteInput {
+        chunk_id: cid(101),
+        section_id: 0,
+        byte_start: 0,
+        byte_end: 5,
+        doc_len: 1,
+    }];
+    p.links = vec![LinkWriteInput {
+        link_type: txt("cites"),
+        to_source: s.clone(),
+        to_slug: slug("target/doc"),
+        created_at_us: ts(42),
+    }];
+    p.aliases = vec![txt("PrivateAlias")];
+    st.commit(&WriteBatch::new(req("p10-add")).push(WriteOp::UpsertPage(Box::new(p))))
+        .unwrap();
+
+    // Direct coverage of get_page_meta_by_slug, read_full_body, and links_from!
+    let meta = st
+        .get_page_meta_by_slug(&s, &slug("secret/doc"), &local_scope())
+        .unwrap();
+    assert_eq!(meta.page_id, pid(10));
+    assert_eq!(
+        st.read_full_body(pid(10), &local_scope()).unwrap().1,
+        "hello full body"
+    );
+    assert_eq!(st.links_from(pid(10), &local_scope()).unwrap().len(), 1);
+
+    // NUL byte in resolve_alias rejected fail-closed (zero StoreCorrupt / existence oracle).
+    let guest = remote_scope(WireCallerAccess {
+        identity: vec![Principal::new("member:guest").unwrap()],
+        ..WireCallerAccess::default()
+    });
+    assert!(matches!(
+        st.resolve_alias("privatealias\0", &guest),
+        Err(StorageError::InvalidArgument { .. })
+    ));
+
+    // Oversized PolicyKey (>256 KiB) and oversized title (>256 KiB) rejected BEFORE commit!
+    let mut huge_pol = PolicyKey::public_world(s.clone());
+    huge_pol.page_readers = PageReaders::AllowList(
+        (0..20_000)
+            .map(|i| Principal::new(format!("member:u{i:06}")).unwrap())
+            .collect(),
+    );
+    let huge_pol_page = page_input(11, "notes", "p/huge-pol", "x", huge_pol);
+    assert!(matches!(
+        st.commit(
+            &WriteBatch::new(req("huge-pol")).push(WriteOp::UpsertPage(Box::new(huge_pol_page)))
+        ),
+        Err(StorageError::BatchLimitExceeded { .. })
+    ));
+    let mut huge_title_page = page_input(
+        12,
+        "notes",
+        "p/huge-title",
+        "x",
+        PolicyKey::public_world(s.clone()),
+    );
+    huge_title_page.title = txt(&"t".repeat(300_000));
+    assert!(matches!(
+        st.commit(
+            &WriteBatch::new(req("huge-title"))
+                .push(WriteOp::UpsertPage(Box::new(huge_title_page)))
+        ),
+        Err(StorageError::BatchLimitExceeded { .. })
+    ));
+
+    // Negative validation: policy.source_id mismatch, duplicate slug conflict, bad BatchReceipt.
+    let mismatch = page_input(
+        13,
+        "notes",
+        "p/mis",
+        "x",
+        PolicyKey::public_world(src("other")),
+    );
+    assert!(matches!(
+        st.commit(&WriteBatch::new(req("mis")).push(WriteOp::UpsertPage(Box::new(mismatch)))),
+        Err(StorageError::InvalidArgument { .. })
+    ));
+    let dup_slug = page_input(
+        14,
+        "notes",
+        "secret/doc",
+        "x",
+        PolicyKey::public_world(s.clone()),
+    );
+    assert!(matches!(
+        st.commit(&WriteBatch::new(req("dup")).push(WriteOp::UpsertPage(Box::new(dup_slug)))),
+        Err(StorageError::Conflict { .. })
+    ));
+    let bad_rcpt = BatchReceipt {
+        source_id: s.clone(),
+        run_id: txt("r0"),
+        batch_index: 2,
+        expected_batches: 2,
+        item_count: 1,
+        status: BatchReceiptStatus::Committed,
+        recorded_at_us: ts(1),
+    };
+    assert!(matches!(
+        st.commit(&WriteBatch::new(req("bad-rcpt")).push(WriteOp::RecordBatchReceipt(bad_rcpt))),
+        Err(StorageError::InvalidArgument { .. })
+    ));
+
+    // WriteOp::PurgePage removes all dependent rows + indexes cleanly!
+    st.commit(&WriteBatch::new(req("purge-10")).push(WriteOp::PurgePage { page_id: pid(10) }))
+        .unwrap();
+    assert_eq!(
+        st.get_page_meta(pid(10), &local_scope()),
+        Err(StorageError::NotFound)
+    );
+    assert_eq!(
+        st.hydrate_chunk(cid(101), &local_scope()),
+        Err(StorageError::NotFound)
+    );
+    assert_eq!(
+        st.backlinks_to(&s, &slug("target/doc"), &local_scope())
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        st.resolve_alias("PrivateAlias", &local_scope())
+            .unwrap()
+            .matches
+            .len(),
+        0
+    );
+    assert_eq!(
+        st.commit(
+            &WriteBatch::new(req("purge-miss")).push(WriteOp::PurgePage { page_id: pid(10) })
+        ),
+        Err(StorageError::NotFound)
+    );
+    st.verify_integrity().unwrap();
+
+    // Canonical error mapping alignment with gbrain-next-domain!
+    let io_map = StorageError::IoFailure {
+        message: "x".into(),
+    }
+    .error_mapping();
+    assert_eq!(io_map.class, ErrorClass::Server);
+    assert!(!io_map.retryable);
+    assert_eq!(io_map.side_effects, SideEffects::Unknown);
+    assert_eq!(StorageError::NotFound.error_mapping().exit_code, 1);
+    assert_eq!(
+        StorageError::UnauthorizedScope {
+            message: "x".into()
+        }
+        .error_mapping()
+        .class,
+        ErrorClass::HostOnly
+    );
+    assert!(matches!(
+        StorageError::from(KernelError::KernelPoisoned {
+            correlation_id: "c1".into()
+        }),
+        StorageError::KernelPoisoned { .. }
+    ));
+
+    st.close().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
