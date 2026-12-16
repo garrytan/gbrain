@@ -74,39 +74,18 @@ async function brain(withFactsAndNames: boolean): Promise<PGLiteEngine> {
 }
 
 /**
- * C5-relevant structural `_meta.retrieval` fields pinned by the golden.
- * Picking an explicit allowlist keeps full C5 result/notice/metadata parity
- * while excluding additive telemetry envelopes (such as `timings`, `outcome`,
- * or `cost`) that carry per-run latency or non-C5 diagnostics.
+ * Non-deterministic additive telemetry envelopes excluded from the C5 golden
+ * comparison. Every other `_meta.retrieval` key stays fail-closed so an
+ * unexpected structural regression (such as `rerank`, `decide`, `operators`,
+ * or `freshness`) still breaks the golden diff.
  */
-const C5_RETRIEVAL_KEYS = [
-  'returned_count',
-  'retrieved_count',
-  'vector_enabled',
-  'expansion_applied',
-  'cache',
-  'token_budget',
-  'degraded',
-  'projection_readiness',
-  'saved_facts',
-  'other_names',
-  'fanout',
-  'keyword_total',
-  'keyword_truncated',
-  'query_entity_resolved',
-  'rows',
-  'crag',
-  'term_evidence',
-  'type_filter_notice',
-  'held_files',
-  'coverage',
-  'hint',
-] as const;
+const NON_DETERMINISTIC_TELEMETRY_KEYS = new Set(['timings', 'outcome', 'cost']);
 
-function pickC5RetrievalMeta(raw: Record<string, unknown>): Record<string, unknown> {
+function stripNonDeterministicTelemetry(raw: Record<string, unknown>): Record<string, unknown> {
   const retrieval: Record<string, unknown> = {};
-  for (const key of C5_RETRIEVAL_KEYS) {
-    if (raw[key] !== undefined) retrieval[key] = raw[key];
+  for (const [key, value] of Object.entries(raw)) {
+    if (NON_DETERMINISTIC_TELEMETRY_KEYS.has(key)) continue;
+    retrieval[key] = value;
   }
   return retrieval;
 }
@@ -118,10 +97,10 @@ async function capture(engine: PGLiteEngine): Promise<Record<string, unknown>> {
     const rawRetrieval = (res._meta?.retrieval ?? {}) as Record<string, unknown>;
     // Per-call stage timings and outcome telemetry vary run to run (pinned in
     // test/search/stage-timings-ops.test.ts and test/search/outcome-telemetry.test.ts);
-    // verify both arrived, then compare only C5-relevant retrieval fields.
+    // verify both arrived, then compare every non-telemetry retrieval field fail-closed.
     expect(rawRetrieval.timings).toBeDefined();
     expect(rawRetrieval.outcome).toBeDefined();
-    out[`${name} ${args.query}`] = { content: res.content.map(c => c.text), retrieval: pickC5RetrievalMeta(rawRetrieval) };
+    out[`${name} ${args.query}`] = { content: res.content.map(c => c.text), retrieval: stripNonDeterministicTelemetry(rawRetrieval) };
   }
   return out;
 }
@@ -163,29 +142,7 @@ describe('byte-identical results before and after C5', () => {
     expect(JSON.stringify(got.without)).not.toContain('Saved facts');
   });
 
-  test('capture normalization preserves C5 retrieval metadata while excluding additive telemetry envelopes', () => {
-    const normalized = pickC5RetrievalMeta({
-      returned_count: 4,
-      retrieved_count: 4,
-      saved_facts: [{ id: 1, fact: 'example' }],
-      other_names: [{ name: 'Numbat Labs', alias: 'NULA', slug: 'crm/numbat-labs' }],
-      fanout: { resolved_entity: null, aliases_searched: [], aliases_skipped: [], truncated: false },
-      degraded: [{ stage: 'embed_unavailable', reason: 'no_provider' }],
-      rows: 'lean',
-      timings: { total_ms: 42 },
-      outcome: { latency_ms: 146, hit: true },
-      cost: { calls: 1 },
-    });
-    expect(normalized).toEqual({
-      returned_count: 4,
-      retrieved_count: 4,
-      saved_facts: [{ id: 1, fact: 'example' }],
-      other_names: [{ name: 'Numbat Labs', alias: 'NULA', slug: 'crm/numbat-labs' }],
-      fanout: { resolved_entity: null, aliases_searched: [], aliases_skipped: [], truncated: false },
-      degraded: [{ stage: 'embed_unavailable', reason: 'no_provider' }],
-      rows: 'lean',
-    });
-  });
+
 });
 
 describe('declaration keyword precheck', () => {

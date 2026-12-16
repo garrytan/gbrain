@@ -89,8 +89,9 @@ const BOUNDARY_MEASURED = 100; // p99 index 98 — second-largest, not the raw m
 const PACK_PASSES = 3;
 const PACK_SLOTS = 34;
 // Paired ratio guard: alternating pack vs its 8 raw buildEntityCard calls on
-// the exact same entities cancels runner CPU speed (calibrated median ~2.1x,
-// range 1.6x..2.3x; ceiling 4x catches pack-level N+1 or unbatched regressions).
+// the exact same entities cancels runner CPU speed (calibrated median ~2.2x,
+// range 1.9x..2.4x across repeated runs; ceiling 4x catches pack-level N+1 or
+// unbatched regressions).
 const PACK_RATIO_PAIRS = 10;
 const PACK_RATIO_CEILING = 4;
 const DELTA_CHANGED_PAGES = 150; // realistic heartbeat slice (spec: ~50-200 changed)
@@ -459,6 +460,7 @@ describe('context_pack p99 latency gate (v0.45.7 ambient recall)', () => {
     const cpuP99 = percentile(cpuSamples, 99);
     const wallP50 = percentile(allWalls, 50);
     const wallP99 = percentile(allWalls, 99);
+    const bestWallP99 = percentile(bestWalls, 99);
 
     // Paired ratio guard: alternate assembleContextPack and the 8 underlying
     // buildEntityCard calls on the exact same entities in rotating order so
@@ -514,7 +516,7 @@ describe('context_pack p99 latency gate (v0.45.7 ambient recall)', () => {
       `[context-pack-perf] corpus=${PAGES}p+${LINKS}l+${ALIASES}a+${FACTS}f ` +
       `entities=${PACK_DEFAULT_MAX_ENTITIES} pack cpu p50=${cpuP50.toFixed(2)}ms p99=${cpuP99.toFixed(2)}ms ` +
       `(best of ${PACK_PASSES} passes: raw cpu p99s=${passCpuP99s.map(v => `${v.toFixed(1)}ms`).join('/')}; ` +
-      `wall p50=${wallP50.toFixed(2)}ms p99=${wallP99.toFixed(2)}ms, best-slot wall p99=${percentile(bestWalls, 99).toFixed(2)}ms) ` +
+      `wall p50=${wallP50.toFixed(2)}ms p99=${wallP99.toFixed(2)}ms, best-slot wall p99=${bestWallP99.toFixed(2)}ms) ` +
       `| paired pack/8-cards=${pairedRatio.toFixed(2)}x (median of ${PACK_RATIO_PAIRS} pairs, ` +
       `${ratios[0]!.toFixed(2)}x..${ratios.at(-1)!.toFixed(2)}x; pack cpu p50=${percentile(pairPackCpus, 50).toFixed(1)}ms ` +
       `vs 8-cards cpu p50=${percentile(pairCardsCpus, 50).toFixed(1)}ms; ceiling ${PACK_RATIO_CEILING}x) ` +
@@ -523,6 +525,8 @@ describe('context_pack p99 latency gate (v0.45.7 ambient recall)', () => {
 
     // gstack-timing-ok: MEMORY_VERBS_v1 sub-second context_pack p99 latency SLA contract
     expect(cpuP99).toBeLessThan(BOUNDARY_P99_BUDGET_MS);
+    // gstack-timing-ok: loose 2x wall-clock backstop catches async/lock stalls invisible to threadCpuUsage
+    expect(bestWallP99).toBeLessThan(BOUNDARY_P99_BUDGET_MS * 2);
     expect(pairedRatio).toBeLessThanOrEqual(PACK_RATIO_CEILING);
   }, 300_000);
 });
