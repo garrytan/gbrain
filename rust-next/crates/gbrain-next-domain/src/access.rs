@@ -849,6 +849,43 @@ impl ChunkPolicyMeta {
             folder_rule_ids: Vec::new(),
         }
     }
+
+    /// Evaluates the fail-closed page privacy lattice for this policy metadata.
+    pub fn allows(&self, scope: &AccessScope) -> bool {
+        if let Some(filter) = scope.source_filter()
+            && !filter.as_slice().contains(&self.source_id)
+        {
+            return false;
+        }
+        match scope.caller() {
+            TrustCaller::TrustedLocal {
+                exclude_private,
+                include_deleted,
+            } => (!self.is_deleted || *include_deleted) && (!self.is_private || !*exclude_private),
+            TrustCaller::Remote(access) => {
+                evaluate_remote_access(self, access, scope.require_safe_chunks())
+            }
+        }
+    }
+
+    /// Evaluates the fail-closed fact privacy lattice (`GBRA-575` / `GST-2089`)
+    /// for this policy metadata.
+    pub fn allows_fact(&self, scope: &AccessScope) -> bool {
+        if let Some(filter) = scope.source_filter()
+            && !filter.as_slice().contains(&self.source_id)
+        {
+            return false;
+        }
+        match scope.caller() {
+            TrustCaller::TrustedLocal {
+                exclude_private,
+                include_deleted,
+            } => (!self.is_deleted || *include_deleted) && (!self.is_private || !*exclude_private),
+            TrustCaller::Remote(access) => {
+                evaluate_remote_fact_access(self, access, scope.require_safe_chunks())
+            }
+        }
+    }
 }
 
 /// Immutable interned ACL side table avoiding 64-bit principal bitmask overflow.
@@ -894,23 +931,9 @@ impl PolicySetTable {
 
     /// Evaluates the fail-closed page privacy lattice (out-of-bounds => `false`).
     pub fn allows(&self, acl_ref: AclRef, scope: &AccessScope) -> bool {
-        let Some(meta) = self.entries.get(acl_ref.0 as usize) else {
-            return false;
-        };
-        if let Some(filter) = scope.source_filter()
-            && !filter.as_slice().contains(&meta.source_id)
-        {
-            return false;
-        }
-        match scope.caller() {
-            TrustCaller::TrustedLocal {
-                exclude_private,
-                include_deleted,
-            } => (!meta.is_deleted || *include_deleted) && (!meta.is_private || !*exclude_private),
-            TrustCaller::Remote(access) => {
-                evaluate_remote_access(meta, access, scope.require_safe_chunks())
-            }
-        }
+        self.entries
+            .get(acl_ref.0 as usize)
+            .is_some_and(|meta| meta.allows(scope))
     }
 
     /// Evaluates the fail-closed fact privacy lattice (`GBRA-575` / `GST-2089`):
@@ -918,23 +941,9 @@ impl PolicySetTable {
     /// ONLY — never `private_readable_sources`, and `labelled_only` without `lineage`
     /// is restricted strictly to the caller's own named `memory/members/<id>` page.
     pub fn allows_fact(&self, acl_ref: AclRef, scope: &AccessScope) -> bool {
-        let Some(meta) = self.entries.get(acl_ref.0 as usize) else {
-            return false;
-        };
-        if let Some(filter) = scope.source_filter()
-            && !filter.as_slice().contains(&meta.source_id)
-        {
-            return false;
-        }
-        match scope.caller() {
-            TrustCaller::TrustedLocal {
-                exclude_private,
-                include_deleted,
-            } => (!meta.is_deleted || *include_deleted) && (!meta.is_private || !*exclude_private),
-            TrustCaller::Remote(access) => {
-                evaluate_remote_fact_access(meta, access, scope.require_safe_chunks())
-            }
-        }
+        self.entries
+            .get(acl_ref.0 as usize)
+            .is_some_and(|meta| meta.allows_fact(scope))
     }
 }
 

@@ -1,0 +1,1820 @@
+//! Persistent `redb 5.0.1` `Storage` handle: split `PAGE_META`/`PAGE_BODIES`, O(unique policies)
+//! `POLICY_SETS`, `SLUG_INDEX` prefix exclusion, open-time durability probing, `d33` reopen
+//! verification barrier, and library-safe `fsyncgate` handle poisoning.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::ops::Bound;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+use gbrain_next_domain::{
+    AccessScope, AclRef, CallerAccess, ChunkId, CompletenessAxes, IncompleteReason, PageId,
+    PageSlug, Principal, SafeText, SourceNamespace, TrustCaller, WireCallerAccess,
+    is_valid_folder_prefix, normalize_alias,
+};
+use redb::{
+    BackendError, Builder, CompactionError, CompactionMode, ConcurrencyMode, Database,
+    DatabaseError, Durability, ReadOnlyDatabase, ReadTransaction, ReadableDatabase, ReadableTable,
+    ReadableTableMetadata, StorageBackend, Table, WriteTransaction, backends::FileBackend,
+};
+
+use crate::codec::{
+    MAX_DECODE_BLOB_BYTES, SectionSpan, decode_full_body, decode_json_row, encode_json_row,
+    hydrate_body_range, hydrate_body_section, make_alias_key, make_backlink_key, make_link_key,
+    make_scoped_key, make_slug_key, prefix_upper_bound,
+};
+use crate::durability::{
+    DurabilityMode, OpenMode, OsStorageHooks, OwnerLock, STORE_FILE_NAME, StorageHooks,
+    is_durability_unsupported, next_correlation_id, now_utc_us, run_open_durability_probe,
+    sync_dir,
+};
+use crate::error::{PoisonRecord, StorageError, StoreUnreadableReason, sanitize};
+use crate::overlay::{
+    DEFAULT_IDEMPOTENCY_MIN_RETENTION_US, DEFAULT_MAX_IDEMPOTENCY_KEYS, StagedOp, StagedUpsert,
+    ValidatedBatch, WriteBatch,
+};
+use crate::schema::{
+    ALIASES, BACKLINKS, BATCH_RECEIPTS, BatchReceipt, BatchReceiptStatus, CHUNKS, ChunkRow,
+    EXTRACTION_LEDGER, ExtractionLedgerRow, ExtractionStatus, IDEMPOTENCY_KEYS, IDEMPOTENCY_ORDER,
+    INDEX_COVERAGE, INDEX_LOG, IdempotencyRecord, IndexCoverageRow, IndexLogEntry,
+    IndexLogMutation, IndexLogOpKind, LINKS, LinkRow, META_KEY_COUNTERS, META_KEY_FORMAT,
+    META_SCHEMA, PAGE_ALIASES, PAGE_BODIES, PAGE_CHUNKS, PAGE_ID_TO_SLOT, PAGE_META,
+    POLICY_KEY_TO_REF, POLICY_SETS, PageMetaRow, PolicyKey, SLUG_INDEX, SOURCE_MANIFEST,
+    STORE_FORMAT_VERSION, SourceManifestRow, StoreCounters, StoreFormatMeta,
+};
+
+/// Default `redb` page cache budget (64 MiB).
+pub const DEFAULT_CACHE_SIZE_BYTES: usize = 64 * 1024 * 1024;
+/// Snapshot of live page revisions and slugs keyed by `PageId`.
+pub type PageStateSnapshot = (u64, BTreeMap<u64, (u64, String, bool)>);
+type Res<T> = Result<T, StorageError>;
+type KvRow = (Vec<u8>, Vec<u8>);
+
+fn slot_pfx(slot: u32) -> [u8; 5] {
+    let b = slot.to_be_bytes();
+    [b[0], b[1], b[2], b[3], 0]
+}
+fn io_e(ctx: &str, e: impl std::fmt::Display) -> StorageError {
+    StorageError::io(format!("{ctx}: {e}"))
+}
+fn lock_m<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+fn lock_r<T>(r: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    r.read().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+fn lock_w<T>(r: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    r.write().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Configuration options for opening a `Storage` handle.
+#[derive(Debug, Clone, Copy)]
+pub struct OpenOptions {
+    /// `ReadWrite` (exclusive writer) or `ReadOnly` (concurrent snapshot reader).
+    pub mode: OpenMode,
+    /// Durability regime (`FullSync` default; `Barrier` always stamps `durable: false`).
+    pub durability: DurabilityMode,
+    /// Initialize a new store when missing (`ReadWrite` only).
+    pub create_if_missing: bool,
+    /// `redb` cache size in bytes.
+    pub cache_size_bytes: usize,
+    /// Hard cap on retained `IDEMPOTENCY_KEYS` rows before FIFO eviction.
+    pub max_idempotency_keys: usize,
+    /// Minimum retention window for `IDEMPOTENCY_KEYS` in microseconds when under cap.
+    pub idempotency_min_retention_us: i64,
+    /// Force `fadvise(DontNeed)` + `set_check_integrity_on_open(true)` even after clean close.
+    pub verify_integrity_on_open: bool,
+}
+
+impl Default for OpenOptions {
+    fn default() -> Self {
+        Self {
+            mode: OpenMode::ReadWrite,
+            durability: DurabilityMode::FullSync,
+            create_if_missing: true,
+            cache_size_bytes: DEFAULT_CACHE_SIZE_BYTES,
+            max_idempotency_keys: DEFAULT_MAX_IDEMPOTENCY_KEYS,
+            idempotency_min_retention_us: DEFAULT_IDEMPOTENCY_MIN_RETENTION_US,
+            verify_integrity_on_open: false,
+        }
+    }
+}
+
+/// Receipt returned by every committed or idempotently replayed `WriteBatch`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitReceipt {
+    /// Monotonic store commit epoch.
+    pub epoch: u64,
+    /// `true` iff served via atomic same-tx `IDEMPOTENCY_KEYS` replay.
+    pub replayed: bool,
+    /// `true` ONLY when `FullSync` was probed and active; ALWAYS `false` for `Barrier`.
+    pub durable: bool,
+    /// Active durability mode on this handle.
+    pub durability_mode: DurabilityMode,
+    /// Operations applied by this batch.
+    pub op_count: u32,
+}
+
+/// Snapshot of storage health and reopen barrier status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StorageHealth {
+    /// Active open mode.
+    pub mode: OpenMode,
+    /// Active durability mode.
+    pub durability_mode: DurabilityMode,
+    /// `true` ONLY when commits are full-sync durable; ALWAYS `false` in `Barrier` mode.
+    pub durable: bool,
+    /// Whether this handle is currently poisoned.
+    pub poisoned: bool,
+    /// Whether the universal `d33` reopen verification barrier ran on open.
+    pub recovery_barrier_ran: bool,
+    /// Whether an existing `poison.marker` was verified and cleared on open.
+    pub cleared_poison_marker: bool,
+    /// Current committed epoch.
+    pub epoch: u64,
+    /// Total `PAGE_META` rows.
+    pub page_count: u64,
+    /// Total `POLICY_SETS` rows (O(unique policies)).
+    pub policy_count: u64,
+    /// Total `CHUNKS` rows.
+    pub chunk_count: u64,
+    /// Total `IDEMPOTENCY_KEYS` rows.
+    pub idempotency_count: u64,
+}
+
+/// Instrumented read counters proving zero `PAGE_BODIES` decompression on `PAGE_META` scans.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StorageIoStats {
+    /// Number of `PAGE_META` scans performed.
+    pub page_meta_scans: u64,
+    /// Number of `PAGE_BODIES` blobs read from `redb`.
+    pub body_reads: u64,
+    /// Number of individual `lz4_flex` sections decompressed.
+    pub body_sections_decompressed: u64,
+}
+
+/// Result of resolving a Unicode alias (`W186`) with explicit collision signaling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AliasLookup {
+    /// Normalized lookup key.
+    pub normalized: String,
+    /// Matching authorized `(dense_slot, raw_alias)` entries in deterministic order.
+    pub matches: Vec<(u32, SafeText)>,
+    /// `true` iff more than one distinct page matched this normalized alias.
+    pub has_collision: bool,
+}
+
+/// Result of structural integrity verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntegritySummary {
+    /// Current committed epoch.
+    pub epoch: u64,
+    /// Verified `PAGE_META` row count.
+    pub page_count: u64,
+    /// Verified `CHUNKS` row count.
+    pub chunk_count: u64,
+    /// Verified `POLICY_SETS` row count.
+    pub policy_count: u64,
+}
+
+enum DbHandle {
+    ReadWrite(Database),
+    ReadOnly(ReadOnlyDatabase),
+}
+impl DbHandle {
+    fn begin_read(&self) -> Res<ReadTransaction> {
+        Ok(match self {
+            Self::ReadWrite(db) => db.begin_read()?,
+            Self::ReadOnly(db) => db.begin_read()?,
+        })
+    }
+    fn close(self) -> Result<(), DatabaseError> {
+        match self {
+            Self::ReadWrite(d) => d.close(),
+            Self::ReadOnly(d) => d.close(),
+        }
+    }
+}
+
+struct PoisonState {
+    record: PoisonRecord,
+    trace_path: Option<PathBuf>,
+}
+impl PoisonState {
+    fn to_err(&self) -> StorageError {
+        StorageError::KernelPoisoned {
+            correlation_id: self.record.correlation_id.clone(),
+            trace_path: self.trace_path.clone(),
+            message: self.record.detail.clone(),
+        }
+    }
+}
+type IoCounters = [AtomicU64; 3];
+
+/// Persistent pure-Rust embedded ACID storage handle backed by `redb 5.0.1`.
+pub struct Storage {
+    mode: OpenMode,
+    durability_mode: DurabilityMode,
+    probe_full_sync_ok: bool,
+    recovery_barrier_ran: bool,
+    cleared_poison_marker: bool,
+    max_idempotency_keys: usize,
+    idempotency_min_retention_us: i64,
+    hooks: Arc<dyn StorageHooks>,
+    _owner_lock: Option<OwnerLock>,
+    write_gate: Mutex<()>,
+    db: RwLock<Option<DbHandle>>,
+    closed_cleanly: AtomicBool,
+    poisoned: AtomicBool,
+    poison_detail: Mutex<Option<PoisonState>>,
+    io_counters: IoCounters,
+}
+
+impl std::fmt::Debug for Storage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Storage({:?}/{:?})", self.mode, self.durability_mode)
+    }
+}
+
+impl Storage {
+    /// Opens or creates a filesystem-backed `Storage` store inside `dir`.
+    pub fn open(dir: impl AsRef<Path>, options: OpenOptions) -> Res<Self> {
+        let p = dir.as_ref().to_path_buf();
+        Self::open_fs_with_hooks(&p, options, Arc::new(OsStorageHooks::new(p.clone())))
+    }
+
+    /// Opens a filesystem-backed `Storage` store using custom `StorageHooks`.
+    pub fn open_fs_with_hooks(
+        dir: impl AsRef<Path>,
+        options: OpenOptions,
+        hooks: Arc<dyn StorageHooks>,
+    ) -> Res<Self> {
+        let (dir, store_path) = (dir.as_ref(), dir.as_ref().join(STORE_FILE_NAME));
+        let owner_lock = if options.mode == OpenMode::ReadWrite {
+            fs::create_dir_all(dir).map_err(|e| io_e("create_dir_all", e))?;
+            Some(OwnerLock::acquire(dir)?)
+        } else {
+            None
+        };
+        let (probe_ok, had_poison, must_verify) =
+            prepare_open(&*hooks, options, || store_path.exists())?;
+        let staging = dir.join(".store.redb.init");
+        if options.mode == OpenMode::ReadWrite {
+            let _ = fs::remove_file(&staging);
+        }
+        if options.mode == OpenMode::ReadWrite && !store_path.exists() {
+            let init_db = open_fs_rw_db(&staging, true, options, false)?;
+            init_empty_store(&init_db, Durability::Immediate)?;
+            init_db.close().map_err(|e| io_e("init close", e))?;
+            fs::rename(&staging, &store_path).map_err(|e| io_e("rename init store", e))?;
+            if options.durability == DurabilityMode::FullSync {
+                sync_dir(dir).map_err(|e| io_e("sync_dir init", e))?;
+            }
+        }
+        let handle = match options.mode {
+            OpenMode::ReadWrite => {
+                DbHandle::ReadWrite(open_fs_rw_db(&store_path, false, options, must_verify)?)
+            }
+            OpenMode::ReadOnly => DbHandle::ReadOnly(
+                make_builder(options, ConcurrencyMode::SingleWriter, must_verify)
+                    .open_read_only(&store_path)
+                    .map_err(map_db_err)?,
+            ),
+        };
+        Self::finish_open(
+            handle,
+            (false, had_poison, must_verify, probe_ok),
+            hooks,
+            owner_lock,
+            options,
+        )
+    }
+
+    /// Opens or creates a `Storage` store on any `redb::StorageBackend` (used by `SimDisk`).
+    pub fn open_with_backend(
+        backend: impl StorageBackend,
+        hooks: Arc<dyn StorageHooks>,
+        options: OpenOptions,
+    ) -> Res<Self> {
+        let (probe_ok, had_poison, must_verify) =
+            prepare_open(&*hooks, options, || backend.len().unwrap_or(0) > 0)?;
+        let had_init = hooks.has_init_marker().map_err(|e| io_e("init check", e))?;
+        if had_init
+            && options.mode == OpenMode::ReadWrite
+            && options.create_if_missing
+            && !had_poison
+            && !must_verify
+        {
+            backend.set_len(0).map_err(|e| io_e("reset init", e))?;
+            backend.sync_data().map_err(|e| io_e("sync init", e))?;
+        }
+        let exists = backend.len().map_err(|e| io_e("backend len", e))? > 0;
+        if !exists && options.mode == OpenMode::ReadWrite {
+            hooks.set_init_marker().map_err(|e| io_e("set init", e))?;
+        }
+        let builder = make_builder(options, ConcurrencyMode::ExclusiveWriter, must_verify);
+        let (handle, mut newly_created) = match (options.mode, options.durability) {
+            (OpenMode::ReadWrite, DurabilityMode::Barrier) => (
+                DbHandle::ReadWrite(
+                    builder
+                        .create_with_backend(BarrierBackend { inner: backend })
+                        .map_err(map_db_err)?,
+                ),
+                !exists,
+            ),
+            (OpenMode::ReadWrite, DurabilityMode::FullSync) => (
+                DbHandle::ReadWrite(builder.create_with_backend(backend).map_err(map_db_err)?),
+                !exists,
+            ),
+            (OpenMode::ReadOnly, _) => (
+                DbHandle::ReadOnly(
+                    builder
+                        .open_read_only_with_backend(backend)
+                        .map_err(map_db_err)?,
+                ),
+                false,
+            ),
+        };
+        if !newly_created
+            && had_init
+            && !had_poison
+            && !must_verify
+            && options.mode == OpenMode::ReadWrite
+            && options.create_if_missing
+            && is_uninitialized_empty_db(&handle)?
+        {
+            newly_created = true;
+        }
+        Self::finish_open(
+            handle,
+            (newly_created, had_poison, must_verify, probe_ok),
+            hooks,
+            None,
+            options,
+        )
+    }
+
+    fn finish_open(
+        handle: DbHandle,
+        (newly_created, had_poison, must_verify, probe_full_sync_ok): (bool, bool, bool, bool),
+        hooks: Arc<dyn StorageHooks>,
+        owner_lock: Option<OwnerLock>,
+        options: OpenOptions,
+    ) -> Res<Self> {
+        if newly_created {
+            if let DbHandle::ReadWrite(ref db) = handle {
+                init_empty_store(db, Durability::Immediate)?;
+                hooks
+                    .clear_init_marker()
+                    .map_err(|e| io_e("clear init", e))?;
+            }
+        } else {
+            let rx = handle.begin_read()?;
+            verify_format_fence(&rx)?;
+            if must_verify {
+                verify_structural_integrity(&rx)?;
+            }
+        }
+        let mut cleared_poison_marker = false;
+        if options.mode == OpenMode::ReadWrite {
+            if had_poison {
+                hooks
+                    .clear_poison_marker()
+                    .map_err(|e| io_e("clear poison", e))?;
+                cleared_poison_marker = true;
+            }
+            hooks.set_dirty_marker().map_err(|e| io_e("set dirty", e))?;
+        }
+        Ok(Self {
+            mode: options.mode,
+            durability_mode: options.durability,
+            probe_full_sync_ok,
+            recovery_barrier_ran: must_verify,
+            cleared_poison_marker,
+            max_idempotency_keys: options.max_idempotency_keys.max(1),
+            idempotency_min_retention_us: options.idempotency_min_retention_us,
+            hooks,
+            _owner_lock: owner_lock,
+            write_gate: Mutex::new(()),
+            db: RwLock::new(Some(handle)),
+            closed_cleanly: AtomicBool::new(false),
+            poisoned: AtomicBool::new(false),
+            poison_detail: Mutex::new(None),
+            io_counters: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
+        })
+    }
+
+    /// Returns `true` ONLY when commits are full-sync durable (ALWAYS `false` in `Barrier` mode).
+    pub const fn is_durable(&self) -> bool {
+        matches!(self.durability_mode, DurabilityMode::FullSync) && self.probe_full_sync_ok
+    }
+    /// Whether this handle was poisoned by an earlier `CommitError` / `fsync` `EIO`.
+    pub fn is_poisoned(&self) -> bool {
+        self.poisoned.load(Ordering::Acquire)
+    }
+
+    /// Returns a snapshot of instrumented I/O and decompression counters.
+    pub fn io_stats(&self) -> StorageIoStats {
+        StorageIoStats {
+            page_meta_scans: self.io_counters[0].load(Ordering::Relaxed),
+            body_reads: self.io_counters[1].load(Ordering::Relaxed),
+            body_sections_decompressed: self.io_counters[2].load(Ordering::Relaxed),
+        }
+    }
+    /// Resets instrumented I/O counters.
+    pub fn reset_io_stats(&self) {
+        self.io_counters
+            .iter()
+            .for_each(|c| c.store(0, Ordering::Relaxed));
+    }
+
+    /// Returns current storage health summary.
+    pub fn health(&self) -> Res<StorageHealth> {
+        self.with_read(|rx| {
+            Ok(StorageHealth {
+                mode: self.mode,
+                durability_mode: self.durability_mode,
+                durable: self.is_durable(),
+                poisoned: self.is_poisoned(),
+                recovery_barrier_ran: self.recovery_barrier_ran,
+                cleared_poison_marker: self.cleared_poison_marker,
+                epoch: read_counters(&rx.open_table(META_SCHEMA)?)?.epoch,
+                page_count: rx.open_table(PAGE_META)?.len()?,
+                policy_count: rx.open_table(POLICY_SETS)?.len()?,
+                chunk_count: rx.open_table(CHUNKS)?.len()?,
+                idempotency_count: rx.open_table(IDEMPOTENCY_KEYS)?.len()?,
+            })
+        })
+    }
+
+    /// Commits a bounded `WriteBatch` atomically with `INDEX_LOG` and `IDEMPOTENCY_KEYS`.
+    /// On ANY `CommitError` / `fsync` `EIO`, writes `0600` `poison.marker` + `poison-<id>.json`
+    /// and poisons this handle without ever calling `std::process::exit`.
+    pub fn commit(&self, batch: &WriteBatch) -> Res<CommitReceipt> {
+        let validated = batch.validate()?;
+        self.with_write_tx(|tx| {
+            let out = apply_validated_batch(
+                tx,
+                &validated,
+                now_utc_us(),
+                self.max_idempotency_keys,
+                self.idempotency_min_retention_us,
+            )?;
+            Ok((matches!(out, BatchTxOutcome::Replayed(_)), out))
+        })
+        .map(|out| {
+            let (epoch, replayed, op_count) = match out {
+                BatchTxOutcome::Replayed(r) => (r.committed_epoch, true, r.op_count),
+                BatchTxOutcome::Applied { epoch, op_count } => (epoch, false, op_count),
+            };
+            CommitReceipt {
+                epoch,
+                replayed,
+                durable: self.is_durable(),
+                durability_mode: self.durability_mode,
+                op_count,
+            }
+        })
+    }
+
+    /// Scans authorized `PAGE_META` rows in `SLUG_INDEX` UTF-8 byte order (`W32`) WITHOUT reading `PAGE_BODIES`.
+    pub fn scan_page_meta(
+        &self,
+        scope: &AccessScope,
+        src: Option<&SourceNamespace>,
+        slug_prefix: Option<&str>,
+    ) -> Res<Vec<PageMetaRow>> {
+        self.with_read(|rx| {
+            self.io_counters[0].fetch_add(1, Ordering::Relaxed);
+            let ex = compute_excluded_slots(&rx, scope)?;
+            if ex.deny_all {
+                return Ok(Vec::new());
+            }
+            let (policies, slug_tbl, meta_tbl) = (
+                load_policy_map(&rx)?,
+                rx.open_table(SLUG_INDEX)?,
+                rx.open_table(PAGE_META)?,
+            );
+            let slots: Vec<u32> = if let Some(s) = src {
+                scan_u32_prefix(
+                    &slug_tbl,
+                    &make_slug_key(s.as_str(), slug_prefix.unwrap_or("")),
+                )?
+            } else {
+                slug_tbl
+                    .iter()?
+                    .map(|r| r.map(|(_, v)| v.value()))
+                    .collect::<Result<_, _>>()?
+            };
+            let mut out = Vec::new();
+            for slot in slots.into_iter().filter(|s| !ex.slots.contains(s)) {
+                let row = check_slot_access(&meta_tbl, &policies, slot, scope, false)?;
+                if let Some(r) = row.filter(|r| {
+                    src.is_some() || slug_prefix.is_none_or(|p| r.slug.as_str().starts_with(p))
+                }) {
+                    out.push(r);
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    /// Reads one authorized `PageMetaRow` by `PageId` (opaque `NotFound` if hidden/absent).
+    pub fn get_page_meta(&self, page_id: PageId, scope: &AccessScope) -> Res<PageMetaRow> {
+        self.with_read(|rx| resolve_authorized_page(&rx, page_id, scope))
+    }
+
+    /// Reads one authorized `PageMetaRow` by `(source_id, slug)` without reading `PAGE_BODIES`.
+    pub fn get_page_meta_by_slug(
+        &self,
+        src: &SourceNamespace,
+        slug: &PageSlug,
+        scope: &AccessScope,
+    ) -> Res<PageMetaRow> {
+        self.with_read(|rx| {
+            let slot = rx
+                .open_table(SLUG_INDEX)?
+                .get(make_slug_key(src.as_str(), slug.as_str()).as_slice())?
+                .map(|g| g.value())
+                .ok_or(StorageError::NotFound)?;
+            authorize_slot(&rx, slot, scope, false)?.ok_or(StorageError::NotFound)
+        })
+    }
+
+    /// Evaluates whether `scope` may read facts from `page_id` (`GBRA-575`).
+    pub fn allows_fact_for_page(&self, page_id: PageId, scope: &AccessScope) -> Res<bool> {
+        self.with_read(|rx| {
+            let t = rx.open_table(PAGE_ID_TO_SLOT)?;
+            Ok(match t.get(page_id.get())? {
+                Some(g) => authorize_slot(&rx, g.value(), scope, true)?.is_some(),
+                None => false,
+            })
+        })
+    }
+
+    /// Hydrates ONLY ONE section `section_id` of `page_id` (`H4` single-section decode).
+    pub fn hydrate_section(
+        &self,
+        page_id: PageId,
+        section_id: u16,
+        scope: &AccessScope,
+    ) -> Res<(SectionSpan, String)> {
+        self.with_read(|rx| {
+            let meta = resolve_authorized_page(&rx, page_id, scope)?;
+            let blob = read_body_blob(&rx, meta.dense_slot)?;
+            self.io_counters[1].fetch_add(1, Ordering::Relaxed);
+            let Some((span, text)) = hydrate_body_section(&blob, section_id)? else {
+                return Err(StorageError::NotFound);
+            };
+            self.io_counters[2].fetch_add(1, Ordering::Relaxed);
+            Ok((span, text))
+        })
+    }
+
+    /// Hydrates ONLY the chunk span pointed to by `chunk_id` from `PAGE_BODIES`.
+    pub fn hydrate_chunk(
+        &self,
+        chunk_id: ChunkId,
+        scope: &AccessScope,
+    ) -> Res<(PageMetaRow, ChunkRow, String)> {
+        self.with_read(|rx| {
+            let chunk = rx
+                .open_table(CHUNKS)?
+                .get(chunk_id.get())?
+                .map(|g| ChunkRow::decode(g.value()))
+                .transpose()?
+                .ok_or(StorageError::NotFound)?;
+            let meta = authorize_slot(&rx, chunk.dense_slot, scope, false)?
+                .ok_or(StorageError::NotFound)?;
+            let blob = read_body_blob(&rx, chunk.dense_slot)?;
+            self.io_counters[1].fetch_add(1, Ordering::Relaxed);
+            let (text, n) = hydrate_body_range(&blob, chunk.byte_start, chunk.byte_end)?;
+            self.io_counters[2].fetch_add(n as u64, Ordering::Relaxed);
+            Ok((meta, chunk, text))
+        })
+    }
+
+    /// Reads and decompresses the full page body for an authorized `page_id`.
+    pub fn read_full_body(
+        &self,
+        page_id: PageId,
+        scope: &AccessScope,
+    ) -> Res<(PageMetaRow, String, Vec<SectionSpan>)> {
+        self.with_read(|rx| {
+            let meta = resolve_authorized_page(&rx, page_id, scope)?;
+            let blob = read_body_blob(&rx, meta.dense_slot)?;
+            self.io_counters[1].fetch_add(1, Ordering::Relaxed);
+            let (body, spans, n) = decode_full_body(&blob)?;
+            self.io_counters[2].fetch_add(n as u64, Ordering::Relaxed);
+            Ok((meta, body, spans))
+        })
+    }
+
+    /// Reads outgoing links for an authorized `page_id`.
+    pub fn links_from(&self, page_id: PageId, scope: &AccessScope) -> Res<Vec<LinkRow>> {
+        self.with_read(|rx| {
+            let meta = resolve_authorized_page(&rx, page_id, scope)?;
+            scan_kv_prefix(&rx.open_table(LINKS)?, &slot_pfx(meta.dense_slot))?
+                .into_iter()
+                .map(|(_, v)| LinkRow::decode(&v))
+                .collect()
+        })
+    }
+
+    /// Reads incoming backlinks pointing to `(to_source, to_slug)`, filtered fail-closed by `scope`.
+    pub fn backlinks_to(
+        &self,
+        to_src: &SourceNamespace,
+        to_slug: &PageSlug,
+        scope: &AccessScope,
+    ) -> Res<Vec<LinkRow>> {
+        self.with_read(|rx| {
+            let ex = compute_excluded_slots(&rx, scope)?;
+            if ex.deny_all {
+                return Ok(Vec::new());
+            }
+            let (policies, meta_tbl) = (load_policy_map(&rx)?, rx.open_table(PAGE_META)?);
+            let mut pfx = make_slug_key(to_src.as_str(), to_slug.as_str());
+            pfx.push(0);
+            let mut out = Vec::new();
+            for (_, v) in scan_kv_prefix(&rx.open_table(BACKLINKS)?, &pfx)? {
+                let link = LinkRow::decode(&v)?;
+                if !ex.slots.contains(&link.from_slot)
+                    && check_slot_access(&meta_tbl, &policies, link.from_slot, scope, false)?
+                        .is_some()
+                {
+                    out.push(link);
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    /// Resolves a raw alias via `W186` Unicode normalization, flagging collisions explicitly.
+    pub fn resolve_alias(&self, raw_alias: &str, scope: &AccessScope) -> Res<AliasLookup> {
+        if raw_alias.contains('\0') {
+            return Err(StorageError::invalid_argument(
+                "alias",
+                "NUL byte forbidden",
+            ));
+        }
+        self.with_read(|rx| {
+            let normalized = normalize_alias(raw_alias);
+            let ex = compute_excluded_slots(&rx, scope)?;
+            if normalized.is_empty() || ex.deny_all {
+                return Ok(AliasLookup {
+                    normalized,
+                    matches: Vec::new(),
+                    has_collision: false,
+                });
+            }
+            let (policies, meta_tbl) = (load_policy_map(&rx)?, rx.open_table(PAGE_META)?);
+            let mut pfx = normalized.as_bytes().to_vec();
+            pfx.push(0);
+            let mut matches = Vec::new();
+            for (kb, vb) in scan_kv_prefix(&rx.open_table(ALIASES)?, &pfx)? {
+                if kb.len() != pfx.len() + 4 {
+                    return Err(StorageError::corrupt("corrupt ALIASES key len"));
+                }
+                let slot = u32::from_be_bytes(kb[pfx.len()..pfx.len() + 4].try_into().expect("4B"));
+                if !ex.slots.contains(&slot)
+                    && check_slot_access(&meta_tbl, &policies, slot, scope, false)?.is_some()
+                {
+                    let raw = std::str::from_utf8(&vb)
+                        .map_err(|e| StorageError::corrupt(format!("alias utf8: {e}")))?;
+                    matches.push((
+                        slot,
+                        SafeText::new(raw).map_err(|e| StorageError::corrupt(e.to_string()))?,
+                    ));
+                }
+            }
+            let has_collision = matches.len() > 1;
+            Ok(AliasLookup {
+                normalized,
+                matches,
+                has_collision,
+            })
+        })
+    }
+
+    /// Reads `INDEX_LOG` entries with `epoch > after_epoch` for M2a-2 `rust_bm25`.
+    pub fn read_index_log_since(&self, after_epoch: u64) -> Res<Vec<IndexLogEntry>> {
+        self.with_read(|rx| {
+            rx.open_table(INDEX_LOG)?
+                .range(after_epoch.saturating_add(1)..)?
+                .map(|r| IndexLogEntry::decode(r?.1.value()))
+                .collect()
+        })
+    }
+
+    /// Prunes `INDEX_LOG` entries with `epoch <= cutoff_epoch`.
+    pub fn prune_index_log_up_to(&self, cutoff_epoch: u64) -> Res<u64> {
+        self.with_write_tx(|tx| {
+            let mut tbl = tx.open_table(INDEX_LOG)?;
+            let keys: Vec<u64> = tbl
+                .range(..=cutoff_epoch)?
+                .map(|r| r.map(|(k, _)| k.value()))
+                .collect::<Result<_, _>>()?;
+            let n = keys.len() as u64;
+            for k in keys {
+                tbl.remove(k)?;
+            }
+            Ok((false, n))
+        })
+    }
+
+    /// Reads a retained `IdempotencyRecord` by `request_id`.
+    pub fn get_idempotency_record(&self, request_id: &str) -> Res<Option<IdempotencyRecord>> {
+        self.with_read(|rx| {
+            rx.open_table(IDEMPOTENCY_KEYS)?
+                .get(request_id)?
+                .map(|g| IdempotencyRecord::decode(g.value()))
+                .transpose()
+        })
+    }
+
+    /// Derives M0's strict two-axis `CompletenessAxes` from `INDEX_COVERAGE` (Axis 1 `W34`)
+    /// and `SOURCE_MANIFEST` + `EXTRACTION_LEDGER` (Axis 2).
+    pub fn compute_completeness(&self, sources: &[SourceNamespace]) -> Res<CompletenessAxes> {
+        if sources.is_empty() {
+            return Err(StorageError::invalid_argument(
+                "sources",
+                "must be non-empty",
+            ));
+        }
+        self.with_read(|rx| {
+            let (cov_tbl, man_tbl, ext_tbl) = (
+                rx.open_table(INDEX_COVERAGE)?,
+                rx.open_table(SOURCE_MANIFEST)?,
+                rx.open_table(EXTRACTION_LEDGER)?,
+            );
+            let (mut axis1, mut axis2, mut reasons) = (true, true, Vec::new());
+            for src in sources {
+                if let Some(g) = cov_tbl.get(src.as_str())? {
+                    let c = IndexCoverageRow::decode(g.value())?;
+                    if !c.checkpoint_complete
+                        || c.failed_batches > 0
+                        || c.expected_batches == 0
+                        || c.committed_batches < c.expected_batches
+                    {
+                        axis1 = false;
+                        reasons.push(IncompleteReason::InterruptedPagination);
+                    }
+                } else {
+                    axis1 = false;
+                    reasons.push(IncompleteReason::UnindexedSource);
+                }
+                if let Some(g) = man_tbl.get(src.as_str())? {
+                    let expected = SourceManifestRow::decode(g.value())?.expected_docs;
+                    let rows = scan_kv_prefix(&ext_tbl, &[src.as_str().as_bytes(), &[0]].concat())?;
+                    let mut extracted = 0_u64;
+                    let mut bad = false;
+                    for (_, vb) in rows {
+                        if ExtractionLedgerRow::decode(&vb)?.status == ExtractionStatus::Extracted {
+                            extracted += 1;
+                        } else {
+                            bad = true;
+                        }
+                    }
+                    if bad || extracted != expected {
+                        axis2 = false;
+                        reasons.push(IncompleteReason::IncompleteCorpusExtraction);
+                    }
+                } else {
+                    axis2 = false;
+                    reasons.push(IncompleteReason::UnindexedSource);
+                }
+            }
+            reasons.sort();
+            reasons.dedup();
+            CompletenessAxes::new(axis1, axis2, reasons).map_err(StorageError::from)
+        })
+    }
+
+    /// Reads `(epoch, {page_id -> (revision, slug, deleted)})` in one atomic snapshot.
+    pub fn snapshot_page_state(&self) -> Res<PageStateSnapshot> {
+        self.with_read(|rx| {
+            let epoch = read_counters(&rx.open_table(META_SCHEMA)?)?.epoch;
+            let mut out = BTreeMap::new();
+            for item in rx.open_table(PAGE_META)?.iter()? {
+                let r = PageMetaRow::decode(item?.1.value())?;
+                out.insert(
+                    r.page_id.get(),
+                    (
+                        r.revision,
+                        r.slug.as_str().to_owned(),
+                        r.deleted_at_us.is_some(),
+                    ),
+                );
+            }
+            Ok((epoch, out))
+        })
+    }
+
+    /// Runs full structural consistency verification across all tables.
+    pub fn verify_integrity(&self) -> Res<IntegritySummary> {
+        self.with_read(|rx| {
+            verify_format_fence(&rx)?;
+            verify_structural_integrity(&rx)
+        })
+    }
+
+    /// Compacts `store.redb` `CoW` pages to reclaim trailing free space.
+    pub fn compact(&self) -> Res<bool> {
+        self.ensure_not_poisoned()?;
+        if self.mode == OpenMode::ReadOnly {
+            return Err(StorageError::read_only("cannot compact on ReadOnly handle"));
+        }
+        let _gate = lock_m(&self.write_gate);
+        self.ensure_not_poisoned()?;
+        let mut guard = lock_w(&self.db);
+        let Some(DbHandle::ReadWrite(db)) = guard.as_mut() else {
+            return Err(StorageError::read_only("handle closed"));
+        };
+        match db.compact(CompactionMode::Balanced) {
+            Ok(v) => Ok(v),
+            Err(CompactionError::Storage(e)) => {
+                drop(guard);
+                Err(self.poison_handle("compact_error", &e.to_string()))
+            }
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// Cleanly closes the database, clears `.dirty.marker` (unless poisoned), and releases the lock.
+    pub fn close(self) -> Res<()> {
+        let was_poisoned = self.is_poisoned();
+        if let Some(h) = lock_w(&self.db).take()
+            && let Err(err) = h.close()
+        {
+            if self.mode == OpenMode::ReadWrite {
+                return Err(self.poison_handle("close_error", &err.to_string()));
+            }
+            return Err(io_e("redb close", err));
+        }
+        self.closed_cleanly.store(true, Ordering::Release);
+        if self.mode == OpenMode::ReadWrite && !was_poisoned {
+            self.hooks
+                .clear_dirty_marker()
+                .map_err(|e| io_e("clear dirty", e))?;
+        }
+        Ok(())
+    }
+
+    fn with_read<R>(&self, f: impl FnOnce(ReadTransaction) -> Res<R>) -> Res<R> {
+        self.ensure_not_poisoned()?;
+        let guard = lock_r(&self.db);
+        let rx = guard
+            .as_ref()
+            .ok_or_else(|| StorageError::io("handle closed"))?
+            .begin_read()?;
+        f(rx)
+    }
+
+    fn with_write_tx<R>(&self, f: impl FnOnce(&WriteTransaction) -> Res<(bool, R)>) -> Res<R> {
+        self.ensure_not_poisoned()?;
+        if self.mode == OpenMode::ReadOnly {
+            return Err(StorageError::read_only("cannot write on ReadOnly handle"));
+        }
+        let _gate = lock_m(&self.write_gate);
+        self.ensure_not_poisoned()?;
+        let guard = lock_r(&self.db);
+        let Some(DbHandle::ReadWrite(db)) = guard.as_ref() else {
+            return Err(StorageError::read_only("handle closed or read-only"));
+        };
+        let mut tx = match db.begin_write() {
+            Ok(tx) => tx,
+            Err(e) => {
+                drop(guard);
+                return Err(self.poison_handle("begin_write_io", &e.to_string()));
+            }
+        };
+        tx.set_durability(Durability::Immediate)
+            .map_err(|e| io_e("set_durability", e))?;
+        let res = f(&tx);
+        if res.as_ref().map_or(true, |&(abort, _)| abort) {
+            let abort_err = tx.abort().err();
+            if let Err(StorageError::IoFailure { message }) = res {
+                drop(guard);
+                return Err(self.poison_handle("write_tx_io", &message));
+            }
+            if let Some(e) = abort_err {
+                drop(guard);
+                return Err(self.poison_handle("abort_io", &e.to_string()));
+            }
+            return res.map(|(_, v)| v);
+        }
+        let (_, val) = res?;
+        if let Err(e) = tx.commit() {
+            drop(guard);
+            return Err(self.poison_handle("commit_error", &e.to_string()));
+        }
+        Ok(val)
+    }
+
+    fn ensure_not_poisoned(&self) -> Res<()> {
+        if !self.poisoned.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        Err(lock_m(&self.poison_detail).as_ref().map_or_else(
+            || StorageError::KernelPoisoned {
+                correlation_id: "gnx-io-poisoned".into(),
+                trace_path: None,
+                message: "storage handle poisoned".into(),
+            },
+            PoisonState::to_err,
+        ))
+    }
+
+    fn poison_handle(&self, reason: &str, raw_detail: &str) -> StorageError {
+        let mut slot = lock_m(&self.poison_detail);
+        if slot.is_none() {
+            let record = PoisonRecord {
+                correlation_id: next_correlation_id(),
+                timestamp_us: now_utc_us(),
+                reason: reason.into(),
+                detail: sanitize(raw_detail),
+            };
+            self.poisoned.store(true, Ordering::Release);
+            let trace_path = self.hooks.write_poison_artifacts(&record).ok().flatten();
+            *slot = Some(PoisonState { record, trace_path });
+        } else {
+            self.poisoned.store(true, Ordering::Release);
+        }
+        slot.as_ref().expect("set above").to_err()
+    }
+}
+
+impl Drop for Storage {
+    fn drop(&mut self) {
+        if self.closed_cleanly.load(Ordering::Acquire) {
+            return;
+        }
+        let was_poisoned = self.is_poisoned();
+        let mut close_ok = true;
+        if let Some(h) = lock_w(&self.db).take()
+            && let Err(err) = h.close()
+        {
+            close_ok = false;
+            if self.mode == OpenMode::ReadWrite && !was_poisoned {
+                let _ = self.poison_handle("drop_close_error", &err.to_string());
+            }
+        }
+        if self.mode == OpenMode::ReadWrite
+            && !was_poisoned
+            && close_ok
+            && !std::thread::panicking()
+        {
+            let _ = self.hooks.clear_dirty_marker();
+        }
+    }
+}
+
+fn prepare_open(
+    hooks: &dyn StorageHooks,
+    options: OpenOptions,
+    check_exists: impl Fn() -> bool,
+) -> Res<(bool, bool, bool)> {
+    let probe_ok = if options.mode == OpenMode::ReadWrite {
+        run_open_durability_probe(hooks, options.durability)?
+    } else {
+        options.durability == DurabilityMode::FullSync
+    };
+    let had_poison = hooks
+        .has_poison_marker()
+        .map_err(|e| io_e("poison check", e))?;
+    let had_dirty = hooks
+        .has_dirty_marker()
+        .map_err(|e| io_e("dirty check", e))?;
+    let unclean =
+        had_dirty && (options.mode == OpenMode::ReadWrite || !hooks.is_writer_lock_held());
+    let should_evict = had_poison || unclean || options.verify_integrity_on_open;
+    if should_evict {
+        hooks
+            .evict_page_cache()
+            .map_err(|e| io_e("fadvise(DontNeed)", e))?;
+    }
+    let exists = check_exists();
+    if !exists && (had_poison || had_dirty) {
+        return Err(StorageError::unreadable(
+            StoreUnreadableReason::IntegrityFailed,
+            "store missing while poison or dirty marker exists",
+            None,
+        ));
+    }
+    if !exists && (options.mode == OpenMode::ReadOnly || !options.create_if_missing) {
+        return Err(StorageError::unreadable(
+            StoreUnreadableReason::StoreMissing,
+            "store does not exist",
+            None,
+        ));
+    }
+    Ok((probe_ok, had_poison, exists && should_evict))
+}
+
+fn make_builder(
+    options: OpenOptions,
+    concurrency: ConcurrencyMode,
+    check_integrity: bool,
+) -> Builder {
+    let mut b = Builder::new();
+    b.set_cache_size(options.cache_size_bytes)
+        .set_concurrency_mode(concurrency)
+        .set_check_integrity_on_open(check_integrity);
+    b
+}
+
+fn map_db_err(err: DatabaseError) -> StorageError {
+    match err {
+        DatabaseError::DatabaseAlreadyOpen => StorageError::StoreLocked {
+            message: "redb store already open".into(),
+        },
+        DatabaseError::UpgradeRequired(v) => StorageError::unreadable(
+            StoreUnreadableReason::UnsupportedFormatVersion,
+            format!("redb v{v} requires upgrade"),
+            None,
+        ),
+        DatabaseError::RepairAborted => StorageError::unreadable(
+            StoreUnreadableReason::IntegrityFailed,
+            "unclean store cannot open read-only",
+            Some("reopen ReadWrite to verify"),
+        ),
+        DatabaseError::Storage(s) => StorageError::from(s),
+        other => io_e("redb open", other),
+    }
+}
+
+fn init_empty_store(db: &Database, durability: Durability) -> Res<()> {
+    let mut tx = db.begin_write()?;
+    tx.set_durability(durability)
+        .map_err(|e| io_e("set_durability", e))?;
+    {
+        let mut meta = tx.open_table(META_SCHEMA)?;
+        let fmt = StoreFormatMeta {
+            format_version: STORE_FORMAT_VERSION,
+            created_at_us: now_utc_us(),
+        }
+        .encode();
+        meta.insert(META_KEY_FORMAT, fmt.as_slice())?;
+        meta.insert(
+            META_KEY_COUNTERS,
+            encode_json_row(&StoreCounters::default()).as_slice(),
+        )?;
+        let _ = (
+            WriteTables::open(&tx)?,
+            tx.open_table(INDEX_LOG)?,
+            tx.open_table(IDEMPOTENCY_KEYS)?,
+            tx.open_table(IDEMPOTENCY_ORDER)?,
+            tx.open_table(BATCH_RECEIPTS)?,
+            tx.open_table(INDEX_COVERAGE)?,
+            tx.open_table(SOURCE_MANIFEST)?,
+            tx.open_table(EXTRACTION_LEDGER)?,
+        );
+    }
+    tx.commit().map_err(|e| io_e("init commit", e))
+}
+
+fn read_counters<T: ReadableTable<&'static str, &'static [u8]>>(tbl: &T) -> Res<StoreCounters> {
+    let g = tbl
+        .get(META_KEY_COUNTERS)?
+        .ok_or_else(|| StorageError::corrupt("missing META_SCHEMA counters"))?;
+    decode_json_row(g.value(), 256)
+}
+
+fn verify_format_fence(rx: &ReadTransaction) -> Res<StoreFormatMeta> {
+    let miss = |m| StorageError::unreadable(StoreUnreadableReason::MissingFormatMeta, m, None);
+    let meta = rx
+        .open_table(META_SCHEMA)
+        .map_err(|_| miss("META_SCHEMA missing"))?;
+    let g = meta
+        .get(META_KEY_FORMAT)?
+        .ok_or_else(|| miss("META_SCHEMA lacks FORMAT"))?;
+    let fmt = StoreFormatMeta::decode(g.value())?;
+    if fmt.format_version != STORE_FORMAT_VERSION {
+        return Err(StorageError::unreadable(
+            StoreUnreadableReason::UnsupportedFormatVersion,
+            format!(
+                "unsupported format v{} (expected v{STORE_FORMAT_VERSION})",
+                fmt.format_version
+            ),
+            Some("upgrade gbrain-next or restore a v1 store"),
+        ));
+    }
+    Ok(fmt)
+}
+
+fn verify_structural_integrity(rx: &ReadTransaction) -> Res<IntegritySummary> {
+    let epoch = read_counters(&rx.open_table(META_SCHEMA)?)?.epoch;
+    let (pm, pb, p2s, si, ps, ch) = (
+        rx.open_table(PAGE_META)?,
+        rx.open_table(PAGE_BODIES)?,
+        rx.open_table(PAGE_ID_TO_SLOT)?,
+        rx.open_table(SLUG_INDEX)?,
+        rx.open_table(POLICY_SETS)?,
+        rx.open_table(CHUNKS)?,
+    );
+    let mut live_slots = HashSet::new();
+    for item in pm.iter()? {
+        let (k, v) = item?;
+        let (slot, row) = (k.value(), PageMetaRow::decode(v.value())?);
+        let sk = make_slug_key(row.source_id.as_str(), row.slug.as_str());
+        if row.dense_slot != slot
+            || pb.get(slot)?.is_none()
+            || p2s.get(row.page_id.get())?.map(|g| g.value()) != Some(slot)
+            || si.get(sk.as_slice())?.map(|g| g.value()) != Some(slot)
+            || ps.get(row.acl_ref.0)?.is_none()
+        {
+            return Err(StorageError::corrupt(format!(
+                "inconsistent page index at slot {slot}"
+            )));
+        }
+        live_slots.insert(slot);
+    }
+    let mut chunk_count = 0_u64;
+    for item in ch.iter()? {
+        let r = ChunkRow::decode(item?.1.value())?;
+        if !live_slots.contains(&r.dense_slot) {
+            return Err(StorageError::corrupt(format!(
+                "orphan chunk slot {}",
+                r.dense_slot
+            )));
+        }
+        chunk_count += 1;
+    }
+    let policy_count = ps.iter()?.try_fold(0_u64, |n, it| {
+        PolicyKey::decode(it?.1.value()).map(|_| n + 1)
+    })?;
+    Ok(IntegritySummary {
+        epoch,
+        page_count: live_slots.len() as u64,
+        chunk_count,
+        policy_count,
+    })
+}
+
+struct WriteTables<'tx> {
+    pm: Table<'tx, u32, &'static [u8]>,
+    pb: Table<'tx, u32, &'static [u8]>,
+    p2s: Table<'tx, u64, u32>,
+    si: Table<'tx, &'static [u8], u32>,
+    ps: Table<'tx, u32, &'static [u8]>,
+    pk2r: Table<'tx, &'static [u8], u32>,
+    ch: Table<'tx, u64, &'static [u8]>,
+    pc: Table<'tx, u32, &'static [u8]>,
+    links: Table<'tx, &'static [u8], &'static [u8]>,
+    backlinks: Table<'tx, &'static [u8], &'static [u8]>,
+    aliases: Table<'tx, &'static [u8], &'static [u8]>,
+    page_aliases: Table<'tx, u32, &'static [u8]>,
+}
+
+impl<'tx> WriteTables<'tx> {
+    fn open(tx: &'tx WriteTransaction) -> Res<Self> {
+        Ok(Self {
+            pm: tx.open_table(PAGE_META)?,
+            pb: tx.open_table(PAGE_BODIES)?,
+            p2s: tx.open_table(PAGE_ID_TO_SLOT)?,
+            si: tx.open_table(SLUG_INDEX)?,
+            ps: tx.open_table(POLICY_SETS)?,
+            pk2r: tx.open_table(POLICY_KEY_TO_REF)?,
+            ch: tx.open_table(CHUNKS)?,
+            pc: tx.open_table(PAGE_CHUNKS)?,
+            links: tx.open_table(LINKS)?,
+            backlinks: tx.open_table(BACKLINKS)?,
+            aliases: tx.open_table(ALIASES)?,
+            page_aliases: tx.open_table(PAGE_ALIASES)?,
+        })
+    }
+
+    fn clear_dependent(&mut self, slot: u32) -> Res<()> {
+        if let Some(g) = self.pc.remove(slot)? {
+            for cid in decode_json_row::<Vec<ChunkId>>(g.value(), MAX_DECODE_BLOB_BYTES)? {
+                let _ = self.ch.remove(cid.get())?;
+            }
+        }
+        for (lk, vb) in scan_kv_prefix(&self.links, &slot_pfx(slot))? {
+            let r = LinkRow::decode(&vb)?;
+            let _ = self.links.remove(lk.as_slice())?;
+            let bk = make_backlink_key(
+                r.to_source.as_str(),
+                r.to_slug.as_str(),
+                r.from_slot,
+                r.link_type.as_str(),
+            );
+            let _ = self.backlinks.remove(bk.as_slice())?;
+        }
+        if let Some(g) = self.page_aliases.remove(slot)? {
+            for norm in decode_json_row::<Vec<String>>(g.value(), MAX_DECODE_BLOB_BYTES)? {
+                let _ = self
+                    .aliases
+                    .remove(make_alias_key(&norm, slot).as_slice())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_upsert(
+        &mut self,
+        up: &StagedUpsert<'_>,
+        c: &mut StoreCounters,
+    ) -> Res<IndexLogMutation> {
+        let p = up.page;
+        let existing = self.p2s.get(p.page_id.get())?.map(|g| g.value());
+        let new_sk = make_slug_key(p.source_id.as_str(), p.slug.as_str());
+        if let Some(owner) = self.si.get(new_sk.as_slice())?.map(|g| g.value())
+            && existing != Some(owner)
+        {
+            return Err(StorageError::conflict(format!(
+                "slug '{}/{}' already owned",
+                p.source_id, p.slug
+            )));
+        }
+        let (slot, revision) = if let Some(slot) = existing {
+            let old = decode_meta(self.pm.get(slot)?)?;
+            let old_sk = make_slug_key(old.source_id.as_str(), old.slug.as_str());
+            if old_sk != new_sk {
+                let _ = self.si.remove(old_sk.as_slice())?;
+            }
+            self.clear_dependent(slot)?;
+            (slot, old.revision.saturating_add(1))
+        } else {
+            let s = c.next_slot;
+            c.next_slot = s
+                .checked_add(1)
+                .ok_or_else(|| StorageError::io("dense_slot overflow"))?;
+            (s, 1)
+        };
+        let acl_ref = if let Some(r) = self.pk2r.get(up.policy_bytes.as_slice())? {
+            AclRef(r.value())
+        } else {
+            let r = c.next_acl_ref;
+            c.next_acl_ref = r
+                .checked_add(1)
+                .ok_or_else(|| StorageError::io("acl_ref overflow"))?;
+            self.pk2r.insert(up.policy_bytes.as_slice(), r)?;
+            self.ps.insert(r, up.policy_bytes.as_slice())?;
+            AclRef(r)
+        };
+        let row = PageMetaRow {
+            dense_slot: slot,
+            page_id: p.page_id,
+            source_id: p.source_id.clone(),
+            slug: p.slug.clone(),
+            title: p.title.clone(),
+            member_owner_id: up.member_owner_id.clone(),
+            page_type: p.page_type.clone(),
+            acl_ref,
+            effective_date_us: p.effective_date_us,
+            deleted_at_us: None,
+            revision,
+            body_len: up.body_len,
+            chunk_count: p.chunks.len() as u32,
+        };
+        self.pm.insert(slot, row.encode().as_slice())?;
+        self.pb.insert(slot, up.compressed_body_blob.as_slice())?;
+        self.p2s.insert(p.page_id.get(), slot)?;
+        self.si.insert(new_sk.as_slice(), slot)?;
+
+        let mut chunk_ids = Vec::with_capacity(p.chunks.len());
+        for ch in &p.chunks {
+            if self
+                .ch
+                .get(ch.chunk_id.get())?
+                .map(|g| ChunkRow::decode(g.value()))
+                .transpose()?
+                .is_some_and(|c| c.dense_slot != slot)
+            {
+                return Err(StorageError::conflict(format!(
+                    "chunk_id {} already owned",
+                    ch.chunk_id
+                )));
+            }
+            let cr = ChunkRow {
+                dense_slot: slot,
+                section_id: ch.section_id,
+                byte_start: ch.byte_start,
+                byte_end: ch.byte_end,
+                doc_len: ch.doc_len,
+            };
+            self.ch.insert(ch.chunk_id.get(), cr.encode().as_slice())?;
+            chunk_ids.push(ch.chunk_id);
+        }
+        self.pc
+            .insert(slot, encode_json_row(&chunk_ids).as_slice())?;
+        for l in &p.links {
+            let lr = LinkRow {
+                from_slot: slot,
+                link_type: l.link_type.clone(),
+                to_source: l.to_source.clone(),
+                to_slug: l.to_slug.clone(),
+                created_at_us: l.created_at_us,
+            }
+            .encode();
+            let (lt, ts, tg) = (
+                l.link_type.as_str(),
+                l.to_source.as_str(),
+                l.to_slug.as_str(),
+            );
+            self.links
+                .insert(make_link_key(slot, lt, ts, tg).as_slice(), lr.as_slice())?;
+            self.backlinks.insert(
+                make_backlink_key(ts, tg, slot, lt).as_slice(),
+                lr.as_slice(),
+            )?;
+        }
+        let mut norms = Vec::with_capacity(up.normalized_aliases.len());
+        for (norm, raw) in &up.normalized_aliases {
+            self.aliases.insert(
+                make_alias_key(norm, slot).as_slice(),
+                raw.as_str().as_bytes(),
+            )?;
+            norms.push(norm.clone());
+        }
+        self.page_aliases
+            .insert(slot, encode_json_row(&norms).as_slice())?;
+        Ok(IndexLogMutation {
+            kind: IndexLogOpKind::UpsertPage,
+            dense_slot: slot,
+            page_id: p.page_id,
+            source_id: p.source_id.clone(),
+            acl_ref,
+            chunk_ids,
+        })
+    }
+}
+
+fn decode_meta(g: Option<redb::AccessGuard<'_, &[u8]>>) -> Res<PageMetaRow> {
+    PageMetaRow::decode(
+        g.ok_or_else(|| StorageError::corrupt("missing PAGE_META"))?
+            .value(),
+    )
+}
+
+enum BatchTxOutcome {
+    Replayed(IdempotencyRecord),
+    Applied { epoch: u64, op_count: u32 },
+}
+
+fn apply_validated_batch(
+    tx: &WriteTransaction,
+    batch: &ValidatedBatch<'_>,
+    now_us: i64,
+    max_idem: usize,
+    min_ret_us: i64,
+) -> Res<BatchTxOutcome> {
+    let mut meta_tbl = tx.open_table(META_SCHEMA)?;
+    let mut wt = WriteTables::open(tx)?;
+    let (mut il, mut ik, mut io_ord) = (
+        tx.open_table(INDEX_LOG)?,
+        tx.open_table(IDEMPOTENCY_KEYS)?,
+        tx.open_table(IDEMPOTENCY_ORDER)?,
+    );
+    let (mut receipts, mut coverage, mut manifest, mut extraction) = (
+        tx.open_table(BATCH_RECEIPTS)?,
+        tx.open_table(INDEX_COVERAGE)?,
+        tx.open_table(SOURCE_MANIFEST)?,
+        tx.open_table(EXTRACTION_LEDGER)?,
+    );
+    if let Some(g) = ik.get(batch.request_id.as_str())? {
+        let rec = IdempotencyRecord::decode(g.value())?;
+        return if rec.request_sha256 == batch.request_sha256 {
+            Ok(BatchTxOutcome::Replayed(rec))
+        } else {
+            Err(StorageError::conflict(format!(
+                "idempotency key '{}' reused with different payload",
+                batch.request_id
+            )))
+        };
+    }
+    let mut c = read_counters(&meta_tbl)?;
+    c.epoch = c
+        .epoch
+        .checked_add(1)
+        .ok_or_else(|| StorageError::io("epoch overflow"))?;
+    c.next_idem_seq = c
+        .next_idem_seq
+        .checked_add(1)
+        .ok_or_else(|| StorageError::io("idem seq overflow"))?;
+    let mut log_mutations = Vec::new();
+
+    for op in &batch.ops {
+        match op {
+            StagedOp::UpsertPage(up) => {
+                log_mutations.push(wt.apply_upsert(up, &mut c)?);
+            }
+            StagedOp::SoftDeletePage {
+                page_id,
+                deleted_at_us,
+            } => {
+                let slot = wt
+                    .p2s
+                    .get(page_id.get())?
+                    .ok_or(StorageError::NotFound)?
+                    .value();
+                let mut row = decode_meta(wt.pm.get(slot)?)?;
+                row.deleted_at_us = Some(*deleted_at_us);
+                row.revision = row.revision.saturating_add(1);
+                wt.pm.insert(slot, row.encode().as_slice())?;
+                log_mutations.push(IndexLogMutation {
+                    kind: IndexLogOpKind::SoftDeletePage,
+                    dense_slot: slot,
+                    page_id: *page_id,
+                    source_id: row.source_id,
+                    acl_ref: row.acl_ref,
+                    chunk_ids: Vec::new(),
+                });
+            }
+            StagedOp::PurgePage { page_id } => {
+                let slot = wt
+                    .p2s
+                    .remove(page_id.get())?
+                    .ok_or(StorageError::NotFound)?
+                    .value();
+                let row = decode_meta(wt.pm.remove(slot)?)?;
+                let _ = wt.pb.remove(slot)?;
+                let _ = wt
+                    .si
+                    .remove(make_slug_key(row.source_id.as_str(), row.slug.as_str()).as_slice())?;
+                wt.clear_dependent(slot)?;
+                log_mutations.push(IndexLogMutation {
+                    kind: IndexLogOpKind::PurgePage,
+                    dense_slot: slot,
+                    page_id: *page_id,
+                    source_id: row.source_id,
+                    acl_ref: row.acl_ref,
+                    chunk_ids: Vec::new(),
+                });
+            }
+            StagedOp::RecordBatchReceipt(r) => {
+                apply_batch_receipt(r, &mut receipts, &mut coverage)?;
+            }
+            StagedOp::UpdateSourceManifest(m) => {
+                manifest.insert(m.source_id.as_str(), m.encode().as_slice())?;
+            }
+            StagedOp::RecordExtractionStatus(e) => {
+                extraction.insert(
+                    make_scoped_key(e.source_id.as_str(), e.doc_id.as_str()).as_slice(),
+                    e.encode().as_slice(),
+                )?;
+            }
+        }
+    }
+
+    il.insert(
+        c.epoch,
+        IndexLogEntry {
+            epoch: c.epoch,
+            mutations: log_mutations,
+        }
+        .encode()
+        .as_slice(),
+    )?;
+    let op_count = batch.ops.len() as u32;
+    let idem = IdempotencyRecord {
+        request_sha256: batch.request_sha256,
+        committed_epoch: c.epoch,
+        seq: c.next_idem_seq,
+        created_at_us: now_us,
+        op_count,
+    };
+    ik.insert(batch.request_id.as_str(), idem.encode().as_slice())?;
+    io_ord.insert(c.next_idem_seq, batch.request_id.as_str())?;
+    evict_idempotency_keys(&mut ik, &mut io_ord, max_idem, now_us, min_ret_us)?;
+    meta_tbl.insert(META_KEY_COUNTERS, encode_json_row(&c).as_slice())?;
+    Ok(BatchTxOutcome::Applied {
+        epoch: c.epoch,
+        op_count,
+    })
+}
+
+fn apply_batch_receipt(
+    receipt: &BatchReceipt,
+    receipts: &mut Table<'_, &[u8], &[u8]>,
+    coverage: &mut Table<'_, &str, &[u8]>,
+) -> Res<()> {
+    let mut run_pfx = make_scoped_key(receipt.source_id.as_str(), receipt.run_id.as_str());
+    run_pfx.push(0);
+    let mut full_key = run_pfx.clone();
+    full_key.extend_from_slice(&receipt.batch_index.to_be_bytes());
+    if let Some(prev) = receipts.get(full_key.as_slice())?
+        && BatchReceipt::decode(prev.value())?.expected_batches != receipt.expected_batches
+    {
+        return Err(StorageError::conflict("run changed expected_batches"));
+    }
+    receipts.insert(full_key.as_slice(), receipt.encode().as_slice())?;
+    let (mut committed, mut failed) = (HashSet::new(), HashSet::new());
+    for (_, vb) in scan_kv_prefix(receipts, &run_pfx)? {
+        let r = BatchReceipt::decode(&vb)?;
+        if r.expected_batches != receipt.expected_batches {
+            return Err(StorageError::conflict("run changed expected_batches"));
+        }
+        match r.status {
+            BatchReceiptStatus::Committed => {
+                committed.insert(r.batch_index);
+            }
+            BatchReceiptStatus::Failed => {
+                failed.insert(r.batch_index);
+            }
+        }
+    }
+    let (committed_batches, failed_batches) = (committed.len() as u32, failed.len() as u32);
+    let cov = IndexCoverageRow {
+        run_id: receipt.run_id.clone(),
+        expected_batches: receipt.expected_batches,
+        committed_batches,
+        failed_batches,
+        checkpoint_complete: failed_batches == 0
+            && receipt.expected_batches > 0
+            && committed_batches == receipt.expected_batches,
+    };
+    coverage.insert(receipt.source_id.as_str(), cov.encode().as_slice())?;
+    Ok(())
+}
+
+fn evict_idempotency_keys(
+    ik: &mut Table<'_, &str, &[u8]>,
+    io_ord: &mut Table<'_, u64, &str>,
+    max_keys: usize,
+    now_us: i64,
+    min_ret_us: i64,
+) -> Res<()> {
+    let over_cap = (ik.len()? as usize).saturating_sub(max_keys);
+    let expire_before = now_us.saturating_sub(min_ret_us.max(0));
+    let (mut victims, mut expired_pruned) = (Vec::new(), 0_usize);
+    for item in io_ord.iter()? {
+        let (k, v) = item?;
+        let (seq, req_id) = (k.value(), v.value().to_owned());
+        if victims.len() < over_cap {
+            victims.push((seq, req_id));
+            continue;
+        }
+        if expired_pruned >= 64 {
+            break;
+        }
+        let expired = ik.get(req_id.as_str())?.is_none_or(|g| {
+            IdempotencyRecord::decode(g.value()).map_or(true, |r| r.created_at_us <= expire_before)
+        });
+        if expired {
+            victims.push((seq, req_id));
+            expired_pruned += 1;
+        } else {
+            break;
+        }
+    }
+    for (seq, req_id) in victims {
+        let _ = io_ord.remove(seq)?;
+        let _ = ik.remove(req_id.as_str())?;
+    }
+    Ok(())
+}
+
+struct ExcludedSlots {
+    deny_all: bool,
+    slots: HashSet<u32>,
+}
+
+fn compute_excluded_slots(rx: &ReadTransaction, scope: &AccessScope) -> Res<ExcludedSlots> {
+    let mut out = ExcludedSlots {
+        deny_all: false,
+        slots: HashSet::new(),
+    };
+    let TrustCaller::Remote(access) = scope.caller() else {
+        return Ok(out);
+    };
+    if access.folder_coverage.is_empty() {
+        return Ok(out);
+    }
+    let slug_tbl = rx.open_table(SLUG_INDEX)?;
+    for entry in &access.folder_coverage {
+        let (src, pfx) = (entry.source_id.as_str(), entry.prefix.as_str());
+        if !SourceNamespace::is_valid(src) || (!pfx.is_empty() && !is_valid_folder_prefix(pfx)) {
+            out.deny_all = true;
+            return Ok(out);
+        }
+        let key = make_slug_key(src, pfx);
+        if pfx.is_empty() || pfx.ends_with('/') {
+            out.slots.extend(scan_u32_prefix(&slug_tbl, &key)?);
+        } else if let Some(g) = slug_tbl.get(key.as_slice())? {
+            out.slots.insert(g.value());
+        }
+    }
+    Ok(out)
+}
+
+fn load_policy_map(rx: &ReadTransaction) -> Res<HashMap<AclRef, PolicyKey>> {
+    let mut map = HashMap::new();
+    for item in rx.open_table(POLICY_SETS)?.iter()? {
+        let (k, v) = item?;
+        map.insert(AclRef(k.value()), PolicyKey::decode(v.value())?);
+    }
+    Ok(map)
+}
+
+fn read_body_blob(rx: &ReadTransaction, slot: u32) -> Res<Vec<u8>> {
+    let pb = rx.open_table(PAGE_BODIES)?;
+    Ok(pb
+        .get(slot)?
+        .ok_or_else(|| StorageError::corrupt("missing PAGE_BODIES"))?
+        .value()
+        .to_vec())
+}
+
+fn eval_meta_policy(
+    meta: PageMetaRow,
+    policy: &PolicyKey,
+    scope: &AccessScope,
+    for_fact: bool,
+) -> Option<PageMetaRow> {
+    let cm = policy.to_chunk_policy_meta(meta.slug.clone(), meta.deleted_at_us.is_some());
+    let ok = (if for_fact {
+        cm.allows_fact(scope)
+    } else {
+        cm.allows(scope)
+    }) && enforce_member_owner_guard(&meta, &cm, scope, for_fact);
+    ok.then_some(meta)
+}
+
+fn authorize_slot(
+    rx: &ReadTransaction,
+    slot: u32,
+    scope: &AccessScope,
+    for_fact: bool,
+) -> Res<Option<PageMetaRow>> {
+    let (pm, ps) = (rx.open_table(PAGE_META)?, rx.open_table(POLICY_SETS)?);
+    let Some(mg) = pm.get(slot)? else {
+        return Ok(None);
+    };
+    let meta = PageMetaRow::decode(mg.value())?;
+    let Some(pg) = ps.get(meta.acl_ref.0)? else {
+        return Ok(None);
+    };
+    Ok(eval_meta_policy(
+        meta,
+        &PolicyKey::decode(pg.value())?,
+        scope,
+        for_fact,
+    ))
+}
+
+fn resolve_authorized_page(
+    rx: &ReadTransaction,
+    page_id: PageId,
+    scope: &AccessScope,
+) -> Res<PageMetaRow> {
+    let slot = rx
+        .open_table(PAGE_ID_TO_SLOT)?
+        .get(page_id.get())?
+        .map(|g| g.value())
+        .ok_or(StorageError::NotFound)?;
+    authorize_slot(rx, slot, scope, false)?.ok_or(StorageError::NotFound)
+}
+
+fn check_slot_access(
+    meta_tbl: &redb::ReadOnlyTable<u32, &[u8]>,
+    policies: &HashMap<AclRef, PolicyKey>,
+    slot: u32,
+    scope: &AccessScope,
+    for_fact: bool,
+) -> Res<Option<PageMetaRow>> {
+    let Some(mg) = meta_tbl.get(slot)? else {
+        return Ok(None);
+    };
+    let meta = PageMetaRow::decode(mg.value())?;
+    Ok(policies
+        .get(&meta.acl_ref)
+        .and_then(|p| eval_meta_policy(meta, p, scope, for_fact)))
+}
+
+fn enforce_member_owner_guard(
+    meta: &PageMetaRow,
+    cm: &gbrain_next_domain::ChunkPolicyMeta,
+    scope: &AccessScope,
+    for_fact: bool,
+) -> bool {
+    let TrustCaller::Remote(access) = scope.caller() else {
+        return true;
+    };
+    let Some(owner) = meta.member_owner_id.as_ref() else {
+        return true;
+    };
+    let caller_member = access.identity.iter().find_map(Principal::member_id);
+    if access.owner_reads_restricted && caller_member != Some(owner.as_str()) {
+        let mut w: WireCallerAccess = (***access).clone();
+        w.owner_reads_restricted = false;
+        let Ok(narrowed_caller) = CallerAccess::from_wire(w) else {
+            return false;
+        };
+        let narrowed = AccessScope::remote(
+            narrowed_caller,
+            scope.source_filter().cloned(),
+            scope.policy_capabilities_required(),
+        );
+        if !(if for_fact {
+            cm.allows_fact(&narrowed)
+        } else {
+            cm.allows(&narrowed)
+        }) {
+            return false;
+        }
+    }
+    !(for_fact
+        && access.labelled_only
+        && (!access.lineage || access.owner)
+        && caller_member != Some(owner.as_str()))
+}
+
+fn scan_prefix<V: redb::Value + 'static, R>(
+    tbl: &impl ReadableTable<&'static [u8], V>,
+    pfx: &[u8],
+    mut f: impl FnMut(&[u8], V::SelfType<'_>) -> R,
+) -> Res<Vec<R>> {
+    let upper = prefix_upper_bound(pfx);
+    let iter = match upper.as_deref() {
+        Some(end) => tbl.range(pfx..end)?,
+        None => tbl.range(pfx..)?,
+    };
+    let mut out = Vec::new();
+    for item in iter {
+        let (k, v) = item?;
+        out.push(f(k.value(), v.value()));
+    }
+    Ok(out)
+}
+fn scan_u32_prefix(tbl: &impl ReadableTable<&'static [u8], u32>, pfx: &[u8]) -> Res<Vec<u32>> {
+    scan_prefix(tbl, pfx, |_, v| v)
+}
+fn scan_kv_prefix(
+    tbl: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    pfx: &[u8],
+) -> Res<Vec<KvRow>> {
+    scan_prefix(tbl, pfx, |k, v| (k.to_vec(), v.to_vec()))
+}
+
+fn open_fs_rw_db(
+    path: &Path,
+    create: bool,
+    options: OpenOptions,
+    must_verify: bool,
+) -> Res<Database> {
+    let builder = make_builder(options, ConcurrencyMode::SingleWriter, must_verify);
+    if options.durability == DurabilityMode::Barrier {
+        let f = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(create)
+            .truncate(create)
+            .open(path)
+            .map_err(|e| io_e("open barrier store", e))?;
+        if !create
+            && f.metadata()
+                .map_err(|e| io_e("stat barrier store", e))?
+                .len()
+                == 0
+        {
+            return Err(StorageError::corrupt("store.redb is 0 bytes"));
+        }
+        return builder
+            .create_with_backend(BarrierBackend {
+                inner: FileBackend::new(f),
+            })
+            .map_err(map_db_err);
+    }
+    if create {
+        builder.create(path)
+    } else {
+        builder.open(path)
+    }
+    .map_err(map_db_err)
+}
+
+fn is_uninitialized_empty_db(handle: &DbHandle) -> Res<bool> {
+    let rx = handle.begin_read()?;
+    Ok(rx.open_table(META_SCHEMA).is_err() && rx.list_tables()?.next().is_none())
+}
+
+macro_rules! fwd_range {
+    ($($name:ident -> $ret:ty),+ $(,)?) => { $(
+        fn $name(&self, s: Bound<u64>, e: Bound<u64>) -> Result<$ret, BackendError> { self.inner.$name(s, e) }
+    )+ };
+}
+#[derive(Debug)]
+struct BarrierBackend<B: StorageBackend> {
+    inner: B,
+}
+macro_rules! fwd_op {
+    ($($name:ident($($a:ident: $t:ty),*) -> $ret:ty),+ $(,)?) => { $(
+        fn $name(&self, $($a: $t),*) -> Result<$ret, BackendError> { self.inner.$name($($a),*) }
+    )+ };
+}
+impl<B: StorageBackend> StorageBackend for BarrierBackend<B> {
+    fwd_op!(len() -> u64, read(o: u64, out: &mut [u8]) -> (), set_len(l: u64) -> (), write(o: u64, d: &[u8]) -> (), close() -> ());
+    fn sync_data(&self) -> Result<(), BackendError> {
+        match self.inner.sync_data() {
+            Ok(()) | Err(BackendError::Unsupported) => Ok(()),
+            Err(BackendError::Io(ref e)) if is_durability_unsupported(e) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+    fwd_range!(try_lock_range -> bool, try_lock_shared_range -> bool, lock_range -> (), lock_shared_range -> (), unlock_range -> (), query_lock_range -> bool);
+}

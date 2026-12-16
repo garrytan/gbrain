@@ -1,0 +1,37 @@
+//! `gbrain-next-storage`: pure-Rust persistent embedded ACID storage on `redb 5.0.1`.
+
+pub mod codec;
+pub mod durability;
+pub mod error;
+pub mod overlay;
+pub mod schema;
+pub mod storage;
+
+pub use codec::{
+    Decoder, MAX_DECODE_BLOB_BYTES, MAX_DECODE_STRING_BYTES, MAX_DECODE_VEC_ITEMS,
+    MAX_SECTIONS_PER_PAGE, SectionSpan, decode_full_body, encode_body_blob, hydrate_body_range,
+    hydrate_body_section, make_slug_key, normalize_sections, prefix_upper_bound,
+};
+pub use durability::{
+    DIRTY_MARKER_FILE_NAME, DurabilityMode, OWNER_LOCK_FILE_NAME, OpenMode, OsStorageHooks,
+    OwnerLock, POISON_MARKER_FILE_NAME, STORE_FILE_NAME, StorageHooks, atomic_write_0600,
+    is_durability_unsupported, next_correlation_id, now_utc_us, run_open_durability_probe,
+    sync_dir,
+};
+pub use error::{PoisonRecord, StorageError, StoreUnreadableReason};
+pub use overlay::{
+    ChunkWriteInput, DEFAULT_IDEMPOTENCY_MIN_RETENTION_US, DEFAULT_MAX_IDEMPOTENCY_KEYS,
+    LinkWriteInput, MAX_BATCH_BYTES, MAX_BATCH_OPS, PageWriteInput, WriteBatch, WriteOp,
+};
+pub use schema::{
+    ALIASES, BACKLINKS, BATCH_RECEIPTS, BatchReceipt, BatchReceiptStatus, CHUNKS, ChunkRow,
+    EXTRACTION_LEDGER, ExtractionLedgerRow, ExtractionStatus, IDEMPOTENCY_KEYS, INDEX_COVERAGE,
+    INDEX_LOG, IdempotencyRecord, IndexCoverageRow, IndexLogEntry, IndexLogMutation,
+    IndexLogOpKind, LINKS, LinkRow, META_KEY_FORMAT, META_SCHEMA, PAGE_BODIES, PAGE_ID_TO_SLOT,
+    PAGE_META, POLICY_SETS, PageMetaRow, PolicyKey, SLUG_INDEX, SOURCE_MANIFEST,
+    STORE_FORMAT_MAGIC, STORE_FORMAT_VERSION, SourceManifestRow, StoreFormatMeta,
+};
+pub use storage::{
+    AliasLookup, CommitReceipt, DEFAULT_CACHE_SIZE_BYTES, IntegritySummary, OpenOptions,
+    PageStateSnapshot, Storage, StorageHealth, StorageIoStats,
+};
