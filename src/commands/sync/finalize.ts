@@ -1,12 +1,13 @@
 /**
  * Incremental sync finalize (refactor wave 1, W4 sync): the zero-change exit,
  * then after the drains the final checkpoint flush, the pin-reachability
- * gate, the shared failure-ledger bookmark gate, and the post-advance
- * extract / facts / embed passes.
+ * gate, the link/timeline extract pass, the shared failure-ledger bookmark
+ * gate, and the post-advance facts / embed passes.
  */
 import { chunkerStamp } from '../../core/chunkers/code.ts';
 import { serr, slog } from '../../core/console-prefix.ts';
 import type { BrainEngine } from '../../core/engine.ts';
+import { lacksRawSql } from '../../core/engine-capabilities.ts';
 import { clearOpCheckpoint } from '../../core/op-checkpoint.ts';
 import { commitTimeMsAsync } from '../../core/source-health.ts';
 import { writeSyncAnchor, writeChunkerVersion } from '../../core/sync-anchor.ts';
@@ -138,6 +139,10 @@ export async function finalizeIncrementalSync(
 
   const elapsed = Date.now() - start;
 
+  // Before the bookmark: a run killed here is re-planned over the same range.
+  // After it, the next sync is up_to_date and the pages keep their old edges.
+  const extractError = await extractAffectedPages(run, plan);
+
   const gated = await applyBookmarkGate(run, plan, headVerificationSucceeded);
   if ('done' in gated) return gated.done;
   const { gate } = gated;
@@ -178,8 +183,6 @@ export async function finalizeIncrementalSync(
       summary: `Sync: +${filtered.added.length} ~${filtered.modified.length} -${filtered.deleted.length} R${filtered.renamed.length}, ${run.chunksCreated} chunks, ${elapsed}ms`,
     });
   }
-
-  const extractError = await extractAffectedPages(run, plan);
 
   await backstopAffectedPageFacts(run, plan);
 
@@ -478,9 +481,28 @@ async function applyBookmarkGate(
   return { gate };
 }
 
-async function extractAffectedPages(run: SyncRun, plan: Pick<SyncPlan, 'opts' | 'gitContextRoot' | 'pin' | 'totalChanges'>): Promise<string | undefined> {
+/**
+ * The slugs this run touched, plus the pages of the range that an earlier,
+ * killed run committed and never extracted: the resumed run finds them
+ * unchanged (or banked in the checkpoint), so they are not in `pagesAffected`.
+ */
+async function slugsToExtract(run: SyncRun, plan: Pick<SyncPlan, 'opts' | 'filtered'>): Promise<string[]> {
   const { engine, pagesAffected } = run;
+  const { opts, filtered } = plan;
+  const paths = [...filtered.added, ...filtered.modified, ...filtered.renamed.map(r => r.to)];
+  if (opts.noExtract || paths.length === 0 || lacksRawSql(engine)) return pagesAffected;
+  const owed = await engine.executeRaw<{ slug: string }>(
+    `SELECT slug FROM pages WHERE source_id = $1 AND source_path = ANY($2::text[]) AND deleted_at IS NULL
+       AND (links_extracted_at IS NULL OR links_extracted_at < updated_at)`,
+    [opts.sourceId ?? DEFAULT_SOURCE_ID, paths],
+  );
+  return [...new Set([...pagesAffected, ...owed.map(row => row.slug)])];
+}
+
+async function extractAffectedPages(run: SyncRun, plan: Pick<SyncPlan, 'opts' | 'gitContextRoot' | 'pin' | 'totalChanges' | 'filtered'>): Promise<string | undefined> {
+  const { engine } = run;
   const { opts, gitContextRoot, pin, totalChanges } = plan;
+  const slugs = await slugsToExtract(run, plan);
   // Auto-extract links + timeline (cheap CPU, but skip-inline for LARGE syncs).
   // Thread opts.sourceId so the extract phase reconciles edges + timeline
   // entries against the right source — pre-fix (Data R1 HIGH 1) this phase
@@ -497,7 +519,7 @@ async function extractAffectedPages(run: SyncRun, plan: Pick<SyncPlan, 'opts' | 
   // the stale sweep scans the whole source, so banked-across-runs pages are
   // covered regardless.
   const extractOpts = opts.sourceId ? { sourceId: opts.sourceId } : undefined;
-  if (!opts.noExtract && totalChanges > 100 && pagesAffected.length > 0) {
+  if (!opts.noExtract && totalChanges > 100 && slugs.length > 0) {
     // #2849: above the size gate the deferred extraction must be DURABLY
     // QUEUED, not just hinted. The autopilot cycle's extract phase is
     // slug-scoped (an up_to_date follow-up sync hands it an empty
@@ -563,7 +585,7 @@ async function extractAffectedPages(run: SyncRun, plan: Pick<SyncPlan, 'opts' | 
     );
   }
   let extractError: string | undefined;
-  if (!opts.noExtract && totalChanges <= 100 && pagesAffected.length > 0) {
+  if (!opts.noExtract && totalChanges <= 100 && slugs.length > 0) {
     try {
       const { extractLinksForSlugs, extractTimelineForSlugs, stampExtracted, slugsSafeToStamp } = await import('../extract.ts');
       const { indexMarkdownTree } = await import('../extract-tree.ts');
@@ -571,8 +593,8 @@ async function extractAffectedPages(run: SyncRun, plan: Pick<SyncPlan, 'opts' | 
       // files from gitContextRoot (== repoPath realpath when unscoped).
       // GBRA-133 2b.1: one tree walk per run, shared by both hooks.
       const tree = await indexMarkdownTree(gitContextRoot, await readMetafilePagesMode(engine));
-      const linksResult = await extractLinksForSlugs(engine, gitContextRoot, pagesAffected, { ...extractOpts, tree });
-      const timelineResult = await extractTimelineForSlugs(engine, gitContextRoot, pagesAffected, { ...extractOpts, tree });
+      const linksResult = await extractLinksForSlugs(engine, gitContextRoot, slugs, { ...extractOpts, tree });
+      const timelineResult = await extractTimelineForSlugs(engine, gitContextRoot, slugs, { ...extractOpts, tree });
       if (linksResult.created > 0 || timelineResult.created > 0) {
         slog(`  Extracted: ${linksResult.created} links, ${timelineResult.created} timeline entries`);
       }
