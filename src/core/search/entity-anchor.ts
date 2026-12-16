@@ -178,7 +178,8 @@ export async function applyEntityAnchoring(engine: BrainEngine, query: string, r
  */
 export async function anchorOpResults(engine: BrainEngine, p: Record<string, unknown>, query: string, results: SearchResult[],
   scope: PageReadScope & { filtered: boolean; evidencePlan: boolean }): Promise<SearchResult[]> {
-  if (p.offset || scope.filtered || p.since || p.until || p.lang || p.symbol_kind || p.near_symbol || !await entityAnchoringEnabled(engine)) return results;
+  const hasBound = (v: unknown) => typeof v === 'string' ? v.trim() !== '' : Boolean(v);
+  if (p.offset || scope.filtered || hasBound(p.since) || hasBound(p.until) || p.lang || p.symbol_kind || p.near_symbol || !await entityAnchoringEnabled(engine)) return results;
   const tokenBudget = !scope.evidencePlan && typeof p.token_budget === 'number' ? p.token_budget : undefined;
   return (await applyEntityAnchoring(engine, query, results, {
     sourceId: scope.sourceId, sourceIds: scope.sourceIds, excludePrivate: scope.excludePrivate, requireSafeChunks: scope.requireSafeChunks, tokenBudget,

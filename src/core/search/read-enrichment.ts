@@ -1,7 +1,7 @@
 import type { PageReadScope, PageReadPolicy, AdjacencyRow, RelationalFanoutOpts, RelationalFanoutRow, ChainHopOpts, ChainHopEdge } from '../types.ts';
 import { unverifiedExtractionFragment } from '../extraction-review.ts';
 import { chunkGenerationProbe, currentTextProjectionFilter, protectedBodyFilter, protectedTakesFilter, requiresSafeChunks, safeChunksFilter } from './safe-chunks.ts';
-import { hasReadPolicy, pageReadFilter } from './read-policy-sql.ts';
+import { hasReadPolicy, pageReadFilter, takeEffectiveTimestampSql } from './read-policy-sql.ts';
 import { ownerWidened } from './private-visibility.ts';
 import { relationshipFilterSql } from '../link-validity.ts';
 import { pageHasMarkedTakeSql, rederiveHiddenSql } from '../eligibility/sql.ts';
@@ -332,17 +332,24 @@ export async function readSalienceScores(query: ReadQuery, refs: PageRef[], scop
   const params: unknown[] = [refs.map(r => r.slug), refs.map(r => r.source_id)];
   const filter = enrichmentPageFilter('p', scope, params);
   const restricted = scope?.takesHoldersAllowList !== undefined;
+  const omitEmotionalWeight = restricted || Boolean(scope?.beforeDate);
   let holder = '';
   if (restricted) {
     params.push(scope.takesHoldersAllowList);
     holder = `AND t.holder = ANY($${params.length}::text[])`;
   }
+  let takeCutoff = '';
+  if (scope?.beforeDate) {
+    params.push(scope.beforeDate);
+    const op = scope.beforeDateInclusive ? '<=' : '<';
+    takeCutoff = `AND ${takeEffectiveTimestampSql('t')} ${op} $${params.length}::text::timestamptz`;
+  }
   const rows = await query<{ slug: string; source_id: string; score: number }>(`
     SELECT p.slug, p.source_id,
-      (${restricted ? '0' : `CASE WHEN ${pageHasMarkedTakeSql('p')} THEN 0 ELSE COALESCE(p.emotional_weight, 0) * 5 END`} + ln(1 + COUNT(DISTINCT t.id))) AS score
+      (${omitEmotionalWeight ? '0' : `CASE WHEN ${pageHasMarkedTakeSql('p')} THEN 0 ELSE COALESCE(p.emotional_weight, 0) * 5 END`} + ln(1 + COUNT(DISTINCT t.id))) AS score
     FROM pages p JOIN unnest($1::text[], $2::text[]) AS u(slug, source_id)
       ON p.slug = u.slug AND p.source_id = u.source_id
-    LEFT JOIN takes t ON t.page_id = p.id AND t.active = TRUE AND ${rederiveHiddenSql('takes', 't')} ${holder}
+    LEFT JOIN takes t ON t.page_id = p.id AND t.active = TRUE AND ${rederiveHiddenSql('takes', 't')} ${holder} ${takeCutoff}
     WHERE ${filter} GROUP BY p.id`, params);
   return new Map(rows.map(row => [`${row.source_id}::${row.slug}`, Number(row.score)]));
 }

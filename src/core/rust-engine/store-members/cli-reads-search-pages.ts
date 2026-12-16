@@ -4,12 +4,17 @@
  * `cli_reads::search_reads_pages`. Order, soft-delete and source rules of each member:
  * rust/docs/store/cli-reads-search-pages.md.
  */
+import type { PageReadPolicy } from '../../types.ts';
 import type { GeneratedPageRow, PageTwinRow } from '../../engine-sql/search-reads.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { CALLER_RECORD, callerTiers, refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
 
-export const slugsEndingIn: StoreMember<[sourceId: string, word: string], string[]> = (brain, sourceId, word) =>
-  storeCall({ member: 'slugsEndingIn', sourceId }, () => brain.slugsEndingIn(sourceId, word));
+export const slugsEndingIn: StoreMember<[sourceId: string, word: string, policy?: PageReadPolicy], string[]> = async (brain, sourceId, word, policy) => {
+  if (policy && (policy.beforeDate || policy.excludePrivate || policy.minTrust || policy.suppressFlagged || policy.sourceIds?.length || (policy.sourceId && policy.sourceId !== sourceId))) {
+    refuseMember('slugsEndingIn', 'option policy');
+  }
+  return storeCall({ member: 'slugsEndingIn', sourceId }, () => brain.slugsEndingIn(sourceId, word));
+};
 
 export const generatedPagesIn: StoreMember<[ids: number[]], GeneratedPageRow[]> = async (brain, ids) =>
   ids.length === 0 ? [] : storeCall({ member: 'generatedPagesIn' }, () => brain.generatedPagesIn([...ids]));

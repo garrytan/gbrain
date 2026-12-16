@@ -410,7 +410,11 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
     source_ids: NARROW, slug_prefix: LIST_FILTER, where: LIST_FILTER,
     offset: 'The server\'s own default-sort continuation (pagination.next) and the listing_truncated fix name it; it only skips rows the caller can already list.',
   },
-  search: { fields: FULL_ROWS },
+  search: {
+    fields: FULL_ROWS,
+    since: 'Only narrows search results to pages dated on or after the bound, matching query\'s starter since filter.',
+    until: 'Only narrows search results and ranking metadata to pages dated on or before the cutoff, matching query\'s starter until filter.',
+  },
   query: { fields: FULL_ROWS },
   submit_agent: {
     max_turns: 'May only lower the job\'s turns below the default a call without it gets (STARTER_PARAM_CEILINGS); gbrain\'s connection check passes max_turns: 1.',

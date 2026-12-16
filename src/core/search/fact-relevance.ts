@@ -208,6 +208,48 @@ export const ENDED_FACT_SQL = `(f.superseded_by IS NOT NULL OR (f.expired_at IS 
   AND (f.source_markdown_slug IS NOT NULL OR f.source NOT IN (${PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ')})
     OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = ${contextHeadSql('f')}))`;
 
+/**
+ * Provenance-page cutoff predicate for a fact alias `f` or `sup`:
+ * - Facts filed on a page (`source_markdown_slug` set, non-ontology or conversation slot): the page must be live and dated <= cutoff.
+ * - Ontology observations (`dimension` set, non-conversation slot) with `source_markdown_slug`: survive page purge,
+ *   but are excluded when their provenance page exists and is dated after cutoff.
+ * - Page-extraction rows without `source_markdown_slug`: the context-head page must be live and dated <= cutoff.
+ */
+function factProvenanceCutoffSql(alias: string, cutoffParam: string, op: '<=' | '<', gtOp: '>' | '>='): string {
+  const convSlotSql = CONVERSATION_SLOT_SQL.replace('COALESCE(source,', `COALESCE(${alias}.source,`);
+  const extractionSources = PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ');
+  return `(${alias}.source_markdown_slug IS NULL
+    OR ((${alias}.dimension IS NOT NULL AND NOT ${convSlotSql})
+      AND NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = ${alias}.source_id AND hp.slug = ${alias}.source_markdown_slug AND COALESCE(hp.effective_date, hp.updated_at, hp.created_at) ${gtOp} ${cutoffParam}))
+    OR ((${alias}.dimension IS NULL OR ${convSlotSql})
+      AND EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = ${alias}.source_id AND hp.slug = ${alias}.source_markdown_slug AND hp.deleted_at IS NULL AND COALESCE(hp.effective_date, hp.updated_at, hp.created_at) ${op} ${cutoffParam})))
+  AND (${alias}.source_markdown_slug IS NOT NULL OR ${alias}.source NOT IN (${extractionSources})
+    OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = ${alias}.source_id AND hp.slug = ${contextHeadSql(alias)} AND hp.deleted_at IS NULL AND COALESCE(hp.effective_date, hp.updated_at, hp.created_at) ${op} ${cutoffParam}))`;
+}
+
+/**
+ * Point-in-time active-fact predicate under `--until` / `beforeDate`:
+ * admits a fact that existed at cutoff (including its provenance page) and was either still unexpired or expired
+ * strictly by a post-cutoff supersession (never by withdrawal, gone-page purge, fence deletion, or repair expiry
+ * where superseded_by IS NULL), ignores retrospective post-cutoff superseders, enforces the withdrawal ledger and
+ * live source-page existence/cutoff, and compares valid_until against LEAST(now(), cutoff).
+ */
+export function cutoffFactLifecycleSql(
+  cutoffParam: string,
+  opts: { inclusive?: boolean; includeValidUntil?: boolean } = {},
+): string {
+  const op = opts.inclusive ? '<=' : '<';
+  const gtOp = opts.inclusive ? '>' : '>=';
+  const validUntilSql = opts.includeValidUntil
+    ? ` AND (f.valid_until IS NULL OR f.valid_until ${gtOp} LEAST(now(), ${cutoffParam}))`
+    : '';
+  return `COALESCE(f.valid_from, f.created_at) ${op} ${cutoffParam}
+  AND (f.expired_at IS NULL OR (f.superseded_by IS NOT NULL AND f.expired_at ${gtOp} ${cutoffParam}))
+  AND (f.superseded_by IS NULL OR NOT EXISTS (SELECT 1 FROM facts sup WHERE sup.id = f.superseded_by AND COALESCE(sup.valid_from, sup.created_at) ${op} ${cutoffParam} AND ${factProvenanceCutoffSql('sup', cutoffParam, op, gtOp)}))
+  AND ${notWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), keyMatch: 'equal' })}
+  AND ${factProvenanceCutoffSql('f', cutoffParam, op, gtOp)}${validUntilSql}`;
+}
+
 const COLS = 'f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_period, f.source_markdown_slug, f.visibility, f.attributed_to, f.dimension, f.value, f.value_hash';
 
 /** The facts embedding column's type and declared dimensions, or null when there is none. */
@@ -408,8 +450,8 @@ export async function readSlotRows(
   engine: BrainEngine,
   scope: FactPoolScope,
   slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>,
-  opts?: { includeScoped?: boolean },
-): Promise<Array<SlotRow & Omit<FactCandidate, 'entity'>>> {
+  opts?: { includeScoped?: boolean; beforeDate?: string; beforeDateInclusive?: boolean },
+): Promise<Array<SlotRow & Omit<FactCandidate, 'entity'> & { cutoff_ms?: number | string | null }>> {
   if (!slots.length) return [];
   const allowedSources = new Set(scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default']);
   const scopedSlots = slots.filter(s => allowedSources.has(s.source_id));
@@ -428,7 +470,7 @@ export async function readSlotRows(
        )`
     : `f.dimension = ANY($${n + 6}::text[])
          AND (f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest($${n + 1}::text[], $${n + 2}::text[], $${n + 3}::text[]))`;
-  const args = [
+  const args: unknown[] = [
     ...params,
     scopedSlots.map(s => s.source_id),
     scopedSlots.map(s => s.entity_slug),
@@ -437,15 +479,24 @@ export async function readSlotRows(
     uniqSlugs,
     includeScoped ? [...SCOPED_SLOT_BASES] : uniqDims,
   ];
-  const rows = await engine.executeRaw<SlotRow & Omit<FactCandidate, 'entity'>>(
+  let lifecycleSql = 'AND f.expired_at IS NULL AND f.superseded_by IS NULL';
+  let cutoffSelectSql = '';
+  if (opts?.beforeDate) {
+    args.push(opts.beforeDate);
+    const p = `$${args.length}::text::timestamptz`;
+    lifecycleSql = `AND ${cutoffFactLifecycleSql(p, { inclusive: opts.beforeDateInclusive })}`;
+    cutoffSelectSql = `, (EXTRACT(EPOCH FROM ${p}) * 1000)::double precision AS cutoff_ms`;
+  }
+  const rows = await engine.executeRaw<SlotRow & Omit<FactCandidate, 'entity'> & { cutoff_ms?: number | string | null }>(
     `WITH cand AS MATERIALIZED (
        SELECT f.* FROM facts f
        WHERE f.source_id = ANY($${n + 4}::text[]) AND f.entity_slug = ANY($${n + 5}::text[])
-         AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL
+         ${lifecycleSql}
+         AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL
          AND COALESCE(f.dim_status, 'active') = 'active' AND ${CONVERSATION_SLOT_SQL} AND f.source != ALL($2::text[])
          AND ${matchSql}
      )
-     SELECT ${COLS} FROM cand f
+     SELECT ${COLS}${cutoffSelectSql} FROM cand f
      WHERE ${where}
      ORDER BY f.valid_from, f.id`,
     args);
@@ -467,7 +518,7 @@ export async function readUnslottedTransitionRows(
   engine: BrainEngine,
   scope: FactPoolScope,
   entities: ReadonlyArray<{ source_id: string; entity_slug: string }>,
-  opts: { minValidFrom?: Date | string | null; limit?: number } = {},
+  opts: { minValidFrom?: Date | string | null; limit?: number; beforeDate?: string; beforeDateInclusive?: boolean } = {},
 ): Promise<UnslottedTransitionRow[]> {
   if (!entities.length) return [];
   const allowedSources = new Set(scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default']);
@@ -487,13 +538,20 @@ export async function readUnslottedTransitionRows(
       floorSql = ` AND f.valid_from > $${sqlParams.length}::timestamptz`;
     }
   }
+  let lifecycleSql = 'AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.valid_until IS NULL';
+  if (opts.beforeDate) {
+    sqlParams.push(opts.beforeDate);
+    const p = `$${sqlParams.length}::text::timestamptz`;
+    lifecycleSql = `AND ${cutoffFactLifecycleSql(p, { inclusive: opts.beforeDateInclusive, includeValidUntil: true })}`;
+  }
   const limit = Math.max(1, Math.min(opts.limit ?? MAX_UNSLOTTED_TRANSITION_ROWS, 500));
   sqlParams.push(limit);
   const rows = await engine.executeRaw<UnslottedTransitionRow>(
     `WITH cand AS MATERIALIZED (
        SELECT f.* FROM facts f
        WHERE f.source_id = ANY($${n + 3}::text[]) AND f.entity_slug = ANY($${n + 4}::text[])
-         AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.valid_until IS NULL AND f.dimension IS NULL AND f.valid_from IS NOT NULL
+         ${lifecycleSql}
+         AND f.dimension IS NULL AND f.valid_from IS NOT NULL
          AND COALESCE(f.dim_status, 'active') = 'active' AND ${CONVERSATION_SLOT_SQL} AND f.source != ALL($2::text[])
          AND (f.attributed_to IS NULL OR f.attributed_to <> 'assistant')
          AND (f.kind IS NULL OR f.kind IN ('fact', 'event'))

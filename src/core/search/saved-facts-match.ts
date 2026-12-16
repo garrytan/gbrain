@@ -16,7 +16,10 @@ import { hasCJK } from '../cjk.ts';
 import { privateFactFilterForReader, resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility.ts';
 import { grantedPrivateFactSql } from '../access/member-facts.ts';
 import { SAVED_FACT_COLLAPSE_COLUMNS, type CollapseColumns } from './entity-facts.ts';
+import { cutoffFactLifecycleSql } from './fact-relevance.ts';
 import { RETRACTION } from './retraction-cues.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { matchesNegativeFilter, type ParsedQueryOperators } from './query-operators.ts';
 
 /** Words too common to count toward a saved-fact match; also the coverage relevance stopwords in ops/search.ts. */
@@ -111,17 +114,26 @@ async function savedFactsSupersedeEnabled(engine: { getConfig(key: string): Prom
  * for facts the cap cut too, so a caller merging other reads of the same facts
  * (the entity facts) can drop or label them the same way.
  */
-export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier }, queryText: string, otherNames: string[] = [], operators?: ParsedQueryOperators): Promise<SavedFactMatches> {
+export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier; beforeDate?: string; beforeDateInclusive?: boolean }, queryText: string, otherNames: string[] = [], operators?: ParsedQueryOperators): Promise<SavedFactMatches> {
   const none: SavedFactMatches = { facts: [], correctedBy: new Map() };
   // A query naming one of two declared names also matches facts saved under the other.
   if (otherNames.length) queryText += ` ${otherNames.join(' ')}`;
   const terms = [...new Set(queryText.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}'-]+/gu) ?? [])]
     .filter(t => t.length >= 3 && !FACT_MATCH_STOPWORDS.has(t) && !QUESTION_FRAME_WORDS.has(t)).slice(0, 12);
   if (terms.length === 0 || !ctx.emitResponseMeta) return none;
+  if (!scope.beforeDate && lacksRawSql(ctx.engine)) return none;
   const sources = scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? ctx.sourceId ?? 'default'];
   const [excludePrivate, supersede] = await Promise.all([resolveExcludePrivatePages(ctx.engine, ctx.remote), savedFactsSupersedeEnabled(ctx.engine)]);
+  const pats = terms.map(t => hasCJK(t) ? `%${t.replace(/[\\%_]/g, m => `\\${m}`)}%` : null);
+  const queryParams: unknown[] = [sources, [...AUDIT_ROW_SOURCES], terms, pats, CORRECTION_CUE, supersede];
+  let lifecycleClause = 'f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())';
+  if (scope.beforeDate) {
+    queryParams.push(scope.beforeDate);
+    const p = `$${queryParams.length}::text::timestamptz`;
+    lifecycleClause = cutoffFactLifecycleSql(p, { inclusive: scope.beforeDateInclusive, includeValidUntil: true });
+  }
   const active = `f.source_id = ANY($1::text[])
-         AND f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())
+         AND ${lifecycleClause}
          AND f.source != ALL($2::text[])
          ${worldOnlyFacts(ctx.remote) ? `AND (f.visibility = 'world' OR ${grantedPrivateFactSql('f')})` : ''}`;
   const eligible = `${excludePrivate ? `AND ${privateFactFilterForReader('f', true)}` : ''}
@@ -129,7 +141,6 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
   const lang = getFtsLanguage();
   const doc = factsFtsDocument('f');
   // CJK words match as substrings; without one the scan is the any-word tsquery alone, which the facts keyword index serves.
-  const pats = terms.map(t => hasCJK(t) ? `%${t.replace(/[\\%_]/g, m => `\\${m}`)}%` : null);
   try {
     // Most searches have no saved fact to find: the uncorrelated EXISTS is an indexed probe
     // (idx_facts_since) the planner runs once, before the keyword scan, and the scan is skipped
@@ -167,13 +178,13 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
        WHERE cardinality(m.matched) >= CASE WHEN m.cue THEN LEAST(2, m.need) ELSE m.need END) p
        WHERE p.pool_rank <= 200
        ORDER BY cardinality(p.matched) DESC, p.at DESC, p.id DESC`,
-      [sources, [...AUDIT_ROW_SOURCES], terms, pats, CORRECTION_CUE, supersede],
+      queryParams,
       pats.some(Boolean) || excludePrivate ? { jitOff: true } : undefined,
     );
     // GST-3170: a slot value a later one ended at read time is no longer current, like a lapsed valid_until (slot-ends.ts).
     const { applySlotEnds } = await import('./slot-ends.ts');
     const rawCurrent = await applySlotEnds(ctx.engine, { sourceIds: sources, worldOnly: worldOnlyFacts(ctx.remote), excludePrivate, minTrust: scope.minTrust },
-      rows.map(r => ({ ...r, id: Number(r.id) })), { activeOnly: true });
+      rows.map(r => ({ ...r, id: Number(r.id) })), { activeOnly: true, beforeDate: scope.beforeDate, beforeDateInclusive: scope.beforeDateInclusive });
     const current = operators?.hasExclusions ? rawCurrent.filter(r => !matchesNegativeFilter(r.fact, operators)) : rawCurrent;
     const found = current.map(({ at, matched, need, cue, trust_rank, pool_rank: _p, dimension: _d, ...fact }) => ({ fact: fact as SavedFactMatch & CollapseColumns,
       at: new Date(at as string).getTime(), words: new Set(matched.map(Number)), need: Number(need), cue, trust: Number(trust_rank), figures: figures(fact.fact) }));
@@ -220,6 +231,7 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
     });
     return { facts, correctedBy };
   } catch (err) {
+    rethrowCapabilityRefusal(err);
     const code = (err as { code?: unknown } | null)?.code;
     console.warn(`[search] Saved-facts match failed (SQLSTATE ${typeof code === 'string' ? code : 'unknown'}); this reply carries no saved facts, which does not mean none match.`);
     return none;
