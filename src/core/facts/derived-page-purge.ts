@@ -23,6 +23,8 @@ import { opError } from '../ops/contract.ts';
 import { escapeFenceCell } from '../fence-shared.ts';
 import { REDERIVE_READABLE_SQL } from '../eligibility/sql.ts';
 import { resolvePageWriteTarget, writePageThrough } from '../write-through.ts';
+import { sweepPeopleStores } from '../people/purge.ts';
+import { scrubGenerationLedger } from '../generations/ledger-scrub.ts';
 import { rebuildPendingPageProjections } from '../page-state/projections.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { buildSegmentedProjection } from '../page-body/projection.ts';
@@ -70,11 +72,11 @@ export interface StrippedFenceRow {
   visibility: string;
 }
 
-/** Drop non-tombstoned derived fence rows matching `rows` by exact `(row_num, sha256(claim), visibility)`. */
+/** Drop scrubbed derived fence rows matching `rows` by `(row_num, sha256(claim))`, ignoring fence/DB visibility drift (GST-2511). */
 export function stripMirroredRows(text: string, rows: readonly StrippedFenceRow[] | undefined): string {
   if (!rows?.length) return text;
   return dropFactFenceRowsByNumber(text, row =>
-    !rows.some(r => r.row_num === row.rowNum && r.visibility === row.visibility && r.claim_sha256 === sha256(row.claim)));
+    !rows.some(r => r.row_num === row.rowNum && r.claim_sha256 === sha256(row.claim)));
 }
 
 export interface DerivedPageScrubResult {
@@ -124,16 +126,16 @@ interface TargetPageRef {
   deleted: boolean;
 }
 
-/** Timeline entry ids belonging to `pageId` (FK-cascaded when the page is deleted). */
+/** Timeline entry ids belonging to `pageId` (FK-cascaded when the page is deleted), flagging truncation past 1000 rows. */
 export async function readPageTimelineIds(
   engine: Pick<BrainEngine, 'executeRaw'>,
   pageId: number,
-): Promise<number[]> {
+): Promise<{ ids: number[]; truncated: boolean }> {
   const rows = await engine.executeRaw<{ id: number }>(
-    'SELECT id FROM timeline_entries WHERE page_id = $1 ORDER BY id LIMIT 1000',
+    'SELECT id FROM timeline_entries WHERE page_id = $1 ORDER BY id LIMIT 1001',
     [pageId],
   );
-  return rows.map(r => Number(r.id));
+  return { ids: rows.slice(0, 1000).map(r => Number(r.id)), truncated: rows.length > 1000 };
 }
 
 async function readDerivedFactSummariesFromRows(
@@ -190,6 +192,9 @@ export async function listDerivedFactTargetSlugs(
   return listDerivedFactTargetSlugsFromRows(engine, sourceId, walk.rows, purgedFacts, excludeSlugs);
 }
 
+/** Dedicated journal-needle budget for derived purge claims so high-fact source pages never crowd out derived claims. */
+export const DERIVED_PURGE_NEEDLE_CAP = 32;
+
 /**
  * Trimmed derived fact claims (`>= 8` chars) derived from `inputs` on non-excluded
  * same-source pages or unfenced rows, so historical `persistence_requests` sweeps
@@ -200,8 +205,9 @@ export async function readDerivedPurgeClaims(
   sourceId: string,
   inputs: readonly DerivationRef[],
   excludeSlugs: ReadonlySet<string> = new Set(),
-): Promise<string[]> {
-  if (!inputs.length) return [];
+  opts: { uncapped?: boolean } = {},
+): Promise<{ claims: string[]; truncated: boolean; walkTruncated: boolean }> {
+  if (!inputs.length) return { claims: [], truncated: false, walkTruncated: false };
   const walk = await derivedRowsFrom(engine, inputs);
   const purgedFacts = new Set(inputs.filter(i => i.table === 'facts').map(i => String(i.id)));
   const rows = await readDerivedFactSummariesFromRows(engine, sourceId, walk.rows, purgedFacts);
@@ -211,7 +217,13 @@ export async function readDerivedPurgeClaims(
     const trimmed = r.fact.trim();
     if (trimmed.length >= 8) claims.add(trimmed);
   }
-  return [...claims].sort(byCodepoint).slice(0, 32);
+  const sorted = [...claims].sort(byCodepoint);
+  const truncated = !opts.uncapped && sorted.length > DERIVED_PURGE_NEEDLE_CAP;
+  return {
+    claims: opts.uncapped ? sorted : sorted.slice(0, DERIVED_PURGE_NEEDLE_CAP),
+    truncated,
+    walkTruncated: walk.truncated,
+  };
 }
 
 function subjectsForDerivedFact(row: DerivedFactRow): string[] {
@@ -572,7 +584,7 @@ export async function scrubDerivedPageFacts(
     const markers = scrubbedBySlug[f.source_markdown_slug] ?? [];
     markers.push({ rowNum, claim: f.fact, visibility: f.visibility, tombstoned });
     scrubbedBySlug[f.source_markdown_slug] = markers;
-    if (!tombstoned && rowNum != null && !deletedTargetSlugs.has(f.source_markdown_slug)) {
+    if (rowNum != null && !deletedTargetSlugs.has(f.source_markdown_slug)) {
       const stripped = strippedRows[f.source_markdown_slug] ?? [];
       stripped.push({ row_num: rowNum, claim_sha256: sha256(f.fact), visibility: f.visibility });
       strippedRows[f.source_markdown_slug] = stripped;
@@ -593,7 +605,7 @@ export async function scrubDerivedPageFacts(
       ? dropFactFenceRowsByNumber(text, row => {
           const candidates = dropByNum.get(row.rowNum);
           if (!candidates) return true;
-          return !candidates.some(df => df.fact === row.claim && df.visibility === row.visibility);
+          return !candidates.some(df => df.fact === row.claim);
         })
       : text;
     if (tombstonedBySlug.has(slug)) {
@@ -883,7 +895,7 @@ export async function mirrorScrubbedDerivedPagesToDisk(
         const preHash = hashFile(resolved.filePath);
         if (!preHash) continue;
         const stripped = scrubbed
-          .filter(m => !m.tombstoned && m.rowNum != null)
+          .filter(m => m.rowNum != null)
           .map(m => ({ row_num: m.rowNum!, claim_sha256: sha256(m.claim), visibility: m.visibility }));
         const { segmentedFileMatches } = await import('../persistence/page-prepare.ts');
         const bytes = FileBytes.open(resolved.filePath);
@@ -913,7 +925,7 @@ export async function mirrorScrubbedDerivedPagesToDisk(
           if (dropByClaim.has(`${row.visibility}\0${row.claim}`)) return false;
           const candidates = dropByNum.get(row.rowNum);
           if (!candidates) return true;
-          return !candidates.some(c => c.claim === row.claim && c.visibility === row.visibility);
+          return !candidates.some(c => c.claim === row.claim);
         });
         if (next === fileBytes) return null;
         strippedDisk = true;
@@ -926,6 +938,85 @@ export async function mirrorScrubbedDerivedPagesToDisk(
       rethrowCapabilityRefusal(err);
     }
   }
+}
+
+/**
+ * Scrub secondary stores carrying tombstoned derived facts (write_gate_holds,
+ * take_proposals, open_loops, core_edit_notices, people stores, and the
+ * generation ledger) so live page purges and restore replays leave no residual
+ * derived claim text in swept inventory stores.
+ */
+export async function scrubDerivedPurgeSecondaryStores(
+  tx: BrainEngine,
+  sourceId: string,
+  opts: {
+    factIds: readonly number[];
+    claims: readonly string[];
+    hashes: readonly string[];
+    present?: ReadonlySet<string>;
+  },
+): Promise<{ holdIds: string[]; removed: Record<string, number> }> {
+  const removed: Record<string, number> = {};
+  const holdIds: string[] = [];
+  const has = (table: string) => !opts.present || opts.present.has(table);
+  const existsIfPresent = async (table: string): Promise<boolean> => {
+    if (!opts.present) return true;
+    const [row] = await tx.executeRaw<{ ok: boolean }>('SELECT to_regclass($1) IS NOT NULL AS ok', [table]);
+    return row?.ok === true;
+  };
+  if (opts.hashes.length) {
+    if (has('write_gate_holds')) {
+      const deleted = await tx.executeRaw<{ id: string }>(
+        `DELETE FROM write_gate_holds
+          WHERE source_id = $1
+            AND gbrain_fact_fingerprint(COALESCE(payload->>'fact', payload->>'claim', '')) = ANY($2::text[])
+          RETURNING id::text AS id`,
+        [sourceId, [...opts.hashes]],
+      );
+      holdIds.push(...deleted.map(r => r.id));
+      if (deleted.length) removed.write_gate_holds = deleted.length;
+    }
+    if (await existsIfPresent('take_proposals')) {
+      const n = (await tx.executeRaw(
+        `DELETE FROM take_proposals WHERE source_id = $1 AND gbrain_fact_fingerprint(claim_text) = ANY($2::text[]) RETURNING 1`,
+        [sourceId, [...opts.hashes]],
+      )).length;
+      if (n) removed.take_proposals = n;
+    }
+  }
+  if (opts.factIds.length) {
+    if (await existsIfPresent('open_loops')) {
+      const n = (await tx.executeRaw(
+        `DELETE FROM open_loops WHERE source_id = $1 AND fact_id = ANY($2::bigint[]) RETURNING 1`,
+        [sourceId, [...opts.factIds]],
+      )).length;
+      if (n) removed.open_loops = n;
+    }
+    for (const [table, n] of Object.entries(await sweepPeopleStores(tx, sourceId, { factIds: opts.factIds }))) {
+      if (n) removed[table] = (removed[table] ?? 0) + n;
+    }
+  }
+  if (opts.claims.length) {
+    if (await existsIfPresent('core_edit_notices')) {
+      const lowered = [...new Set(opts.claims.map(c => c.toLowerCase()).filter(Boolean))];
+      if (lowered.length) {
+        const n = (await tx.executeRaw(
+          `UPDATE core_edit_notices SET base_text = NULL
+            WHERE source_id = $1 AND base_text IS NOT NULL
+              AND EXISTS (SELECT 1 FROM unnest($2::text[]) n WHERE strpos(lower(base_text), n) > 0)
+            RETURNING 1`,
+          [sourceId, lowered],
+        )).length;
+        if (n) removed.core_edit_notices = n;
+      }
+    }
+    if (has('derived_generations') && has('derived_generation_items')) {
+      const gen = await scrubGenerationLedger(tx, sourceId, { needles: opts.claims });
+      if (gen.derived_generation_items) removed.derived_generation_items = gen.derived_generation_items;
+      if (gen.derived_generations) removed.derived_generations = gen.derived_generations;
+    }
+  }
+  return { holdIds, removed };
 }
 
 /** Post-commit rebuild of inline chunks and unsealed segmented projections for scrubbed derived target pages. */

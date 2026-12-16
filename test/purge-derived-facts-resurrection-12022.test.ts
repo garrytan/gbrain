@@ -33,6 +33,9 @@ import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts'
 import { CONSUMER_CAPABILITIES } from '../src/core/persistence/consumer-heartbeat.ts';
 
 import { submitPurgeFactMutation } from '../src/core/facts/purge.ts';
+import { buildDerivedPurgeEffectPayloads, scrubDerivedPageFacts } from '../src/core/facts/derived-page-purge.ts';
+import { purgeMirrorPath, readPurgeMirror, replayPurges } from '../src/core/belief/purge-mirror.ts';
+import { writePageThrough } from '../src/core/write-through.ts';
 import { derivationSweepCoversPage } from '../src/core/page-body/segment-derive.ts';
 import { createPgliteBackup, restorePgliteBackup } from '../src/core/backup/snapshot.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
@@ -1486,6 +1489,455 @@ for (const backend of testBackends()) {
       }
     }, { ...dbOpts, setup: ({ root }) => { writeFileSync(join(root, '.gitignore'), '\n'); durableGitRepo(root, ['.gitignore']); } }), 180_000);
 
+    test('Review R1: GST-2511 held visibility widening (fence world, DB private) is scrubbed on page B and never resurrects', () => managedBrain(async ({ engine, ctx, root }) => {
+      const WIDENED_CLAIM = 'Acme private term sheet floor is 710k USD';
+      await putManaged(ctx, SOURCE_A, pageWithFacts('Q4 Review', 'meeting', 'Private deal terms.', []));
+      await putManaged(ctx, TARGET_B, pageWithFacts('Acme Example', 'company', 'Overview.', [
+        fenceRow(1, WIDENED_CLAIM, { visibility: 'world', context: SOURCE_A }),
+        fenceRow(2, DIRECT_CLAIM, { visibility: 'world', context: 'owner note' }),
+      ]));
+      await drainEffects(engine);
+      await runExtractFacts(engine, { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+      const srcId = await pageId(engine, SOURCE_A);
+      const [fWidened] = await factByClaim(engine, TARGET_B, WIDENED_CLAIM);
+      // Simulate GST-2511 held visibility widening: DB fact stays private while fence on page B & disk say world.
+      await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+        await tx.executeRaw(`UPDATE facts SET visibility = 'private' WHERE id = $1`, [Number(fWidened!.id)]);
+      }, TEST_WRITE_ATTRIBUTION));
+      await linkFactToPages(engine, Number(fWidened!.id), [srcId]);
+
+      await purgeManaged(ctx, engine, SOURCE_A);
+      await drainEffects(engine);
+
+      const pageB = await engine.readPageSnapshot(TARGET_B, { sourceId: 'default' });
+      expect(pageB!.page.compiled_truth).not.toContain(WIDENED_CLAIM);
+      expect(pageB!.page.compiled_truth).toContain(DIRECT_CLAIM);
+      expect(readFileSync(join(root, `${TARGET_B}.md`), 'utf8')).not.toContain(WIDENED_CLAIM);
+      const remoteGet = await getPageOp.handler(remoteCtx(ctx), { slug: TARGET_B });
+      expect(JSON.stringify(remoteGet)).not.toContain(WIDENED_CLAIM);
+
+      await runExtractFacts(engine, { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+      expect(await liveClaimsOn(engine, TARGET_B)).toEqual([DIRECT_CLAIM]);
+    }, dbOpts), 120_000);
+
+    test('Review R1: refused withdrawal_capacity purge writes zero uncommitted purge-mirror intents, and unheld keys refuse revision_conflict', () => managedBrain(async ({ engine, ctx }) => {
+      // Pure >256 targets capacity check on buildDerivedPurgeEffectPayloads
+      const tooMany = Array.from({ length: 257 }, (_, i) => ({ page_id: i + 1, slug: `companies/t-${String(i).padStart(3, '0')}-example`, revision: '1', deleted: false }));
+      expect(() => buildDerivedPurgeEffectPayloads(tooMany, false)).toThrow(/more than 256 derived target pages/i);
+
+      const CAP_CLAIM = 'Acme capacity gate sentinel 522k';
+      await putManaged(ctx, SOURCE_A, pageWithFacts('Q4 Review', 'meeting', 'Notes.', []));
+      await putManaged(ctx, TARGET_B, pageWithFacts('Acme Example', 'company', 'Overview.', [
+        fenceRow(1, CAP_CLAIM, { context: SOURCE_A }),
+        fenceRow(2, DIRECT_CLAIM, { context: 'owner note' }),
+      ]));
+      await drainEffects(engine);
+      await runExtractFacts(engine, { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+      const srcId = await pageId(engine, SOURCE_A);
+      const [fCap] = await factByClaim(engine, TARGET_B, CAP_CLAIM);
+      await linkFactToPages(engine, Number(fCap!.id), [srcId]);
+
+      // Unheld key check: scrubDerivedPageFacts with requireHeldPageKeys=true outside lockPageKeys refuses revision_conflict
+      const unheldErr = await engine.transaction(async tx => {
+        await scrubDerivedPageFacts(tx, {
+          sourceId: 'default',
+          excludeSlugs: new Set([SOURCE_A]),
+          purgedInputs: [{ table: 'pages', id: srcId }],
+          purgedPageIds: [srcId],
+          derivedRows: [{ table: 'facts', id: String(fCap!.id), depth: 1 }],
+          requestId: null,
+          actor: 'test',
+          reason: 'test',
+          redactVersions: false,
+          createVersion: false,
+          checkPendingPublication: false,
+          requireHeldPageKeys: true,
+        });
+      }).catch((e: unknown) => e);
+      expect((unheldErr as { code?: string })?.code).toBe('revision_conflict');
+
+      // >256 derived target pages must throw withdrawal_capacity BEFORE writing purge-mirror intent
+      await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+        for (let i = 0; i < 257; i++) {
+          const slug = `companies/cap-${String(i).padStart(3, '0')}-example`;
+          const claim = `Acme cap overflow claim ${i} value 999`;
+          await tx.putPage(slug, {
+            type: 'company',
+            title: slug,
+            compiled_truth: pageWithFacts(slug, 'company', 'Body.', [fenceRow(1, claim, { context: SOURCE_A })]),
+            timeline: '',
+            frontmatter: {},
+          }, { sourceId: 'default' });
+          const [fRow] = await tx.executeRaw<{ id: number }>(
+            `INSERT INTO facts(source_id, entity_slug, source_markdown_slug, row_num, fact, visibility, confidence, notability, source)
+             VALUES ('default', $1, $1, 1, $2, 'world', 0.9, 'medium', 'manual') RETURNING id`,
+            [slug, claim],
+          );
+          await recordDerivationInputs(tx, { table: 'facts', id: Number(fRow!.id), sourceId: 'default' }, [{ table: 'pages', id: srcId }]);
+        }
+      }, TEST_WRITE_ATTRIBUTION));
+
+      const beforeLines = (readPurgeMirror(purgeMirrorPath()) ?? []).length;
+      const refusedReqId = randomUUID();
+      const snapA = await engine.readPageSnapshot(SOURCE_A, { sourceId: 'default' });
+      const res = await submitPageMutation(ctx, {
+        operation: 'delete_page',
+        params: { slug: SOURCE_A, source_id: 'default', purge: true, request_id: refusedReqId, expected_revision: snapA!.revision },
+      }).catch((e: unknown) => e);
+      const code = (res as { code?: string; error?: string; state?: string })?.code ?? (res as { error?: string })?.error;
+      expect(code === 'withdrawal_capacity' || (res as { state?: string })?.state === 'failed').toBe(true);
+      const afterLines = readPurgeMirror(purgeMirrorPath()) ?? [];
+      expect(afterLines.length).toBe(beforeLines);
+      expect(afterLines.some(l => l.kind === 'intent' && l.request_id === refusedReqId)).toBe(false);
+      expect(await engine.readPageSnapshot(SOURCE_A, { sourceId: 'default' })).not.toBeNull();
+    }, dbOpts), 120_000);
+
+    test('Review R1: unmanaged bulk purgeExpired co-purging P1 & P2 tombstones derived fact backed by unfenced extracted facts from both', async () => {
+      const { engine, close } = await isolatedSharedSkillsEngine(backend === 'postgres' ? process.env.DATABASE_URL : undefined);
+      try {
+        const P1 = 'meetings/copurge-p1-example';
+        const P2 = 'meetings/copurge-p2-example';
+        const COPURGE_CLAIM = 'Acme joint copurge secret terms 808k';
+        await engine.putPage(P1, { type: 'meeting', title: 'P1', compiled_truth: 'P1 notes.', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+        await engine.putPage(P2, { type: 'meeting', title: 'P2', compiled_truth: 'P2 notes.', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+        await engine.putPage(TARGET_B, {
+          type: 'company',
+          title: 'Acme',
+          compiled_truth: pageWithFacts('Acme', 'company', 'Overview.', [
+            fenceRow(1, COPURGE_CLAIM, { context: P1 }),
+            fenceRow(2, DIRECT_CLAIM, { context: 'owner note' }),
+          ]),
+          timeline: '',
+          frontmatter: {},
+        }, { sourceId: 'default' });
+        await runExtractFacts(engine, { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+        const [fP1] = await engine.executeRaw<{ id: number }>(
+          `INSERT INTO facts(source_id, entity_slug, source_markdown_slug, fact, context, visibility, confidence, notability, source)
+           VALUES ('default', $1, NULL, 'Unfenced P1 input fact', $2, 'world', 0.9, 'medium', 'mcp:put_page') RETURNING id`,
+          [TARGET_B, P1],
+        );
+        const [fP2] = await engine.executeRaw<{ id: number }>(
+          `INSERT INTO facts(source_id, entity_slug, source_markdown_slug, fact, context, visibility, confidence, notability, source)
+           VALUES ('default', $1, NULL, 'Unfenced P2 input fact', $2, 'world', 0.9, 'medium', 'mcp:put_page') RETURNING id`,
+          [TARGET_B, P2],
+        );
+        const [fDerived] = await factByClaim(engine, TARGET_B, COPURGE_CLAIM);
+        await recordDerivationInputs(engine, { table: 'facts', id: Number(fDerived!.id), sourceId: 'default' }, [
+          { table: 'facts', id: Number(fP1!.id) },
+          { table: 'facts', id: Number(fP2!.id) },
+        ]);
+        await engine.softDeletePage(P1, { sourceId: 'default' });
+        await engine.softDeletePage(P2, { sourceId: 'default' });
+        await engine.executeRaw(`UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE source_id = 'default' AND slug = ANY($1::text[])`, [[P1, P2]]);
+
+        const purged = await purgeDeletedPagesCoordinated(engine, 0);
+        expect(purged.slugs).toContain(P1);
+        expect(purged.slugs).toContain(P2);
+        const tombstones = await engine.executeRaw<{ n: number }>(
+          `SELECT count(*)::int AS n FROM fact_purges WHERE source_id = 'default' AND fact_hash = gbrain_fact_fingerprint($1)`,
+          [COPURGE_CLAIM],
+        );
+        expect(Number(tombstones[0]!.n)).toBeGreaterThanOrEqual(1);
+        await runExtractFacts(engine, { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+        expect(await liveClaimsOn(engine, TARGET_B)).toEqual([DIRECT_CLAIM]);
+      } finally {
+        await close();
+      }
+    }, 120_000);
+
+    test('Review R1: secondary stores (derived_generations, write_gate_holds, open_loops, take_proposals, core_edit_notices) and >32-fact journal sweep scrub derived claims', () => managedBrain(async ({ engine, ctx }) => {
+      const SEC_CLAIM = 'Acme secondary store secret clause 611k';
+      const directRows = Array.from({ length: 35 }, (_, i) => fenceRow(i + 1, `Source A direct fact item number ${i + 1} recorded`, { context: 'notes' }));
+      await putManaged(ctx, SOURCE_A, pageWithFacts('Q4 Review', 'meeting', 'Dense direct facts.', directRows));
+      await putManaged(ctx, TARGET_B, pageWithFacts('Acme Example', 'company', 'Overview.', [
+        fenceRow(1, SEC_CLAIM, { context: SOURCE_A }),
+        fenceRow(2, DIRECT_CLAIM, { context: 'owner note' }),
+      ]));
+      await drainEffects(engine);
+      await runExtractFacts(engine, { sourceId: 'default', slugs: [SOURCE_A, TARGET_B], deferEmbedding: true });
+      const srcId = await pageId(engine, SOURCE_A);
+      const [fSec] = await factByClaim(engine, TARGET_B, SEC_CLAIM);
+      await linkFactToPages(engine, Number(fSec!.id), [srcId]);
+
+      const [genRow] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO derived_generations(source_id, kind, owner_key, state, operation_id, item_set_hash, completeness, proposal, held_context)
+         VALUES ('default', 'facts', $1, 'live', 'test-op-12022', 'hash-12022', $2::text::jsonb, $3::text::jsonb, $4::text::jsonb) RETURNING id`,
+        [`page:${TARGET_B}`, JSON.stringify({ fence: { body: SEC_CLAIM } }), JSON.stringify([{ fact: SEC_CLAIM }]), JSON.stringify({ claim: SEC_CLAIM })],
+      );
+      await engine.executeRaw(
+        `INSERT INTO derived_generation_items(generation_id, item_key, identity_hash, action, preimage)
+         VALUES ($1, $2, 'id-12022', 'published', $3::text::jsonb)`,
+        [Number(genRow!.id), TARGET_B, JSON.stringify({ fact: SEC_CLAIM })],
+      );
+      await engine.executeRaw(
+        `INSERT INTO write_gate_holds(kind, source_id, slug, fingerprint, detector_version, tier, payload)
+         VALUES ('fact', 'default', $1, gbrain_fact_fingerprint($2), 1, 'untrusted', $3::text::jsonb)`,
+        [TARGET_B, SEC_CLAIM, JSON.stringify({ fact: SEC_CLAIM })],
+      );
+      await engine.executeRaw(
+        `INSERT INTO take_proposals(source_id, page_slug, content_hash, prompt_version, proposal_run_id, claim_text, kind, holder, weight, model_id, status)
+         VALUES ('default', $1, 'hash-12022', 'v1', 'run-12022', $2, 'claim', 'owner', 0.8, 'test-model', 'pending')`,
+        [TARGET_B, SEC_CLAIM],
+      );
+      await engine.executeRaw(
+        `INSERT INTO open_loops(source_id, dedup_key, loop_type, detector, page_slug, fact_id, summary)
+         VALUES ('default', 'dedup-12022', 'decision_pending', 'llm_extract', $1, $2, 'Follow up on clause')`,
+        [TARGET_B, Number(fSec!.id)],
+      );
+      await engine.executeRaw(
+        `INSERT INTO core_edit_notices(source_id, slug, base_text, actor)
+         VALUES ('default', $1, $2, 'local_cli')`,
+        [TARGET_B, `Edited section mentioning ${SEC_CLAIM}`],
+      );
+
+      const snapA = await engine.readPageSnapshot(SOURCE_A, { sourceId: 'default' });
+      const purged = await submitPageMutation(ctx, {
+        operation: 'delete_page',
+        params: { slug: SOURCE_A, source_id: 'default', purge: true, request_id: randomUUID(), expected_revision: snapA!.revision },
+      });
+      const finished = await finishPagePurge(ctx, purged);
+      expect(finished.status).toBe('purged');
+
+      const [gAfter] = await engine.executeRaw<{ has_fence: boolean; proposal: unknown; held_context: unknown }>(
+        `SELECT (completeness->'fence' IS NOT NULL) AS has_fence, proposal, held_context FROM derived_generations WHERE id = $1`,
+        [Number(genRow!.id)],
+      );
+      expect(gAfter!.has_fence).toBe(false);
+      expect(gAfter!.proposal).toBeNull();
+      expect(gAfter!.held_context).toBeNull();
+      const [giAfter] = await engine.executeRaw<{ preimage: unknown }>(
+        `SELECT preimage FROM derived_generation_items WHERE generation_id = $1`,
+        [Number(genRow!.id)],
+      );
+      expect(giAfter!.preimage).toBeNull();
+      const [holdN] = await engine.executeRaw<{ n: number }>(
+        `SELECT count(*)::int AS n FROM write_gate_holds WHERE source_id = 'default' AND payload::text LIKE $1`,
+        [`%${SEC_CLAIM}%`],
+      );
+      expect(Number(holdN!.n)).toBe(0);
+      const [propN] = await engine.executeRaw<{ n: number }>(
+        `SELECT count(*)::int AS n FROM take_proposals WHERE source_id = 'default' AND claim_text = $1`,
+        [SEC_CLAIM],
+      );
+      expect(Number(propN!.n)).toBe(0);
+      const [loopN] = await engine.executeRaw<{ n: number }>(
+        `SELECT count(*)::int AS n FROM open_loops WHERE source_id = 'default' AND fact_id = $1`,
+        [Number(fSec!.id)],
+      );
+      expect(Number(loopN!.n)).toBe(0);
+      const [noticeAfter] = await engine.executeRaw<{ base_text: string | null }>(
+        `SELECT base_text FROM core_edit_notices WHERE source_id = 'default' AND slug = $1`,
+        [TARGET_B],
+      );
+      expect(noticeAfter!.base_text).toBeNull();
+      const [reqResidual] = await engine.executeRaw<{ n: number }>(
+        `SELECT count(*)::int AS n FROM persistence_requests WHERE source_id = 'default' AND intent::text LIKE $1`,
+        [`%${SEC_CLAIM}%`],
+      );
+      expect(Number(reqResidual!.n)).toBe(0);
+    }, dbOpts), 120_000);
+
+    test('Review R1: managed delete --purge refuses with withdrawal_capacity when derived walk truncates past 1000 rows', () => managedBrain(async ({ engine, ctx }) => {
+      await putManaged(ctx, SOURCE_A, pageWithFacts('Q4 Review', 'meeting', 'High fanout source.', []));
+      await putManaged(ctx, TARGET_B, pageWithFacts('Acme Example', 'company', 'Overview.', [fenceRow(1, DIRECT_CLAIM, { context: 'owner note' })]));
+      await drainEffects(engine);
+      const srcId = await pageId(engine, SOURCE_A);
+      await engine.executeRaw(
+        `INSERT INTO derivation_inputs(source_id, derived_table, derived_id, input_table, input_id)
+         SELECT 'default', 'facts', (100000 + g)::text, 'pages', $1::text
+           FROM generate_series(1, 1005) AS g`,
+        [srcId],
+      );
+      const snapA = await engine.readPageSnapshot(SOURCE_A, { sourceId: 'default' });
+      const res = await submitPageMutation(ctx, {
+        operation: 'delete_page',
+        params: { slug: SOURCE_A, source_id: 'default', purge: true, request_id: randomUUID(), expected_revision: snapA!.revision },
+      }).catch((e: unknown) => e);
+      const code = (res as { code?: string; error?: string; state?: string })?.code ?? (res as { error?: string })?.error;
+      expect(code === 'withdrawal_capacity' || (res as { state?: string })?.state === 'failed').toBe(true);
+      expect(await engine.readPageSnapshot(SOURCE_A, { sourceId: 'default' })).not.toBeNull();
+    }, dbOpts), 120_000);
+
+    test('Review R1: terminal deleted_target failure (git_target_changed) parks only page A and still commits scrubbed target page B', () => managedBrain(async ({ engine, ctx, root }) => {
+      await engine.setConfig('persistence.three_way_head_fence', 'true');
+      resetWriteSwitches();
+      try {
+        await putManaged(ctx, SOURCE_A, pageWithFacts('Q4 Review', 'meeting', 'Source A notes.', []));
+        await putManaged(ctx, TARGET_B, pageWithFacts('Acme Example', 'company', 'Overview.', [
+          fenceRow(1, DERIVED_CLAIM, { context: SOURCE_A }),
+          fenceRow(2, DIRECT_CLAIM, { context: 'owner note' }),
+        ]));
+        await settleManagedGitEffects(engine, 'default');
+        await runExtractFacts(engine, { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+        const srcId = await pageId(engine, SOURCE_A);
+        const [fDerived] = await factByClaim(engine, TARGET_B, DERIVED_CLAIM);
+        await linkFactToPages(engine, Number(fDerived!.id), [srcId]);
+
+        const snapA = await engine.readPageSnapshot(SOURCE_A, { sourceId: 'default' });
+        const purged = await submitPageMutation(ctx, {
+          operation: 'delete_page',
+          params: { slug: SOURCE_A, source_id: 'default', purge: true, request_id: randomUUID(), expected_revision: snapA!.revision },
+        });
+        const [req] = await engine.executeRaw<{ id: string }>(
+          `SELECT id::text AS id FROM persistence_requests WHERE request_id = $1::uuid`,
+          [String(purged.request_id)],
+        );
+        // Simulate an external commit modifying SOURCE_A.md in Git HEAD while the working tree still has SOURCE_A.md deleted,
+        // so deleted_target's head_pin mismatches HEAD and publishGitEffect throws git_target_changed.
+        writeFileSync(join(root, `${SOURCE_A}.md`), '# Conflicting external edit\n', 'utf8');
+        git(root, 'add', `${SOURCE_A}.md`);
+        git(root, 'commit', '-m', 'external conflicting commit on page A');
+        rmSync(join(root, `${SOURCE_A}.md`), { force: true });
+        await engine.transaction(async tx => {
+          await declarePersistenceProtocol(tx);
+          await tx.executeRaw(
+            `UPDATE persistence_effects
+                SET data = jsonb_set(
+                  jsonb_set(data, '{deleted_target,head_pin}', '{"mode":"100644","head_blob_before":"1111111111111111111111111111111111111111"}'::jsonb, true),
+                  '{deleted_target,push_only}', 'false'::jsonb, true
+                )
+              WHERE request_id = $1::uuid AND kind = 'git'`,
+            [req!.id],
+          );
+        });
+        await drainEffects(engine);
+        const gitBodyB = git(root, 'show', `HEAD:${TARGET_B}.md`);
+        expect(gitBodyB).not.toContain(DERIVED_CLAIM);
+        expect(gitBodyB).toContain(DIRECT_CLAIM);
+        const [gitEff] = await engine.executeRaw<{ state: string; data: { deleted_target_done?: boolean; parked?: Array<{ slug?: string; error_code?: string }> } }>(
+          `SELECT state, data FROM persistence_effects WHERE request_id = $1::uuid AND kind = 'git'`,
+          [req!.id],
+        );
+        expect(gitEff!.data.deleted_target_done).toBe(true);
+        expect(gitEff!.data.parked?.some(p => p.slug === SOURCE_A && p.error_code === 'git_target_changed')).toBe(true);
+      } finally {
+        await engine.setConfig('persistence.three_way_head_fence', 'false');
+        resetWriteSwitches();
+      }
+    }, { ...dbOpts, setup: ({ root }) => { writeFileSync(join(root, '.gitignore'), '\n'); durableGitRepo(root, ['.gitignore']); } }), 180_000);
+
+    test('Review R1: unmanaged segmented disk-mirror via expectedFileHash scrubs matching file, skips mismatched CAS, and preserves drifted file', async () => {
+      const { engine, close } = await isolatedSharedSkillsEngine(backend === 'postgres' ? process.env.DATABASE_URL : undefined);
+      const repoDir = mkdtempSync(join(tmpdir(), 'gbrain-unmanaged-seg-12022-'));
+      try {
+        await engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = 'default'`, [repoDir]);
+        const SEG_TARGET = 'companies/unmanaged-seg-example';
+        const SEG_CLAIM = 'Acme unmanaged segmented secret 777k';
+        const filler = 'Segmented prose line for classic unmanaged mirroring coverage. '.repeat(22_000);
+        const bodyB = pageWithFacts('Unmanaged Seg', 'company', filler, [
+          fenceRow(1, SEG_CLAIM, { context: SOURCE_A }),
+          fenceRow(2, DIRECT_CLAIM, { context: 'owner note' }),
+        ]);
+        await engine.putPage(SOURCE_A, { type: 'meeting', title: 'Q4', compiled_truth: 'Notes.', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+        await engine.putPage(SEG_TARGET, { type: 'company', title: 'Unmanaged Seg', compiled_truth: bodyB, timeline: '', frontmatter: {} }, { sourceId: 'default' });
+        await runExtractFacts(engine, { sourceId: 'default', slugs: [SEG_TARGET], deferEmbedding: true });
+        await writePageThrough(engine, SEG_TARGET, { sourceId: 'default' });
+        const fileB = join(repoDir, `${SEG_TARGET}.md`);
+        expect(readFileSync(fileB, 'utf8')).toContain(SEG_CLAIM);
+
+        const casSkip = await writePageThrough(engine, SEG_TARGET, { sourceId: 'default', expectedFileHash: '0'.repeat(64) });
+        expect(casSkip.written).toBe(false);
+        expect(casSkip.skipped).toBe('file_changed');
+
+        const srcId = await pageId(engine, SOURCE_A);
+        const [fSeg] = await factByClaim(engine, SEG_TARGET, SEG_CLAIM);
+        await linkFactToPages(engine, Number(fSeg!.id), [srcId]);
+        await engine.softDeletePage(SOURCE_A, { sourceId: 'default' });
+        await engine.executeRaw(`UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE source_id = 'default' AND slug = $1`, [SOURCE_A]);
+
+        await purgeDeletedPagesCoordinated(engine, 0);
+        expect(readFileSync(fileB, 'utf8')).not.toContain(SEG_CLAIM);
+        expect(readFileSync(fileB, 'utf8')).toContain(DIRECT_CLAIM);
+
+        const SEG_CLAIM_2 = 'Acme unmanaged drifted secret 888k';
+        const SOURCE_D = 'meetings/q4-drift-example';
+        await engine.putPage(SOURCE_D, { type: 'meeting', title: 'Q4 Drift', compiled_truth: 'Notes 2.', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+        await engine.putPage(SEG_TARGET, {
+          type: 'company',
+          title: 'Unmanaged Seg',
+          compiled_truth: pageWithFacts('Unmanaged Seg', 'company', filler, [
+            fenceRow(1, SEG_CLAIM_2, { context: SOURCE_D }),
+            fenceRow(2, DIRECT_CLAIM, { context: 'owner note' }),
+          ]),
+          timeline: '',
+          frontmatter: {},
+        }, { sourceId: 'default' });
+        await runExtractFacts(engine, { sourceId: 'default', slugs: [SEG_TARGET], deferEmbedding: true });
+        await writePageThrough(engine, SEG_TARGET, { sourceId: 'default' });
+        writeFileSync(fileB, readFileSync(fileB, 'utf8') + '\nLocal unsynced human note.\n', 'utf8');
+        const srcD = await pageId(engine, SOURCE_D);
+        const [fSeg2] = await factByClaim(engine, SEG_TARGET, SEG_CLAIM_2);
+        await linkFactToPages(engine, Number(fSeg2!.id), [srcD]);
+        await engine.softDeletePage(SOURCE_D, { sourceId: 'default' });
+        await engine.executeRaw(`UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE source_id = 'default' AND slug = $1`, [SOURCE_D]);
+        await purgeDeletedPagesCoordinated(engine, 0);
+        expect(readFileSync(fileB, 'utf8')).toContain('Local unsynced human note.');
+      } finally {
+        await close();
+        rmSync(repoDir, { recursive: true, force: true });
+      }
+    }, 120_000);
+
+    test('Review R1: replayPurges rebuilds target page B search chunks and scrubs renamed restored source slug cleanly', async () => {
+      const { engine, close } = await isolatedSharedSkillsEngine(backend === 'postgres' ? process.env.DATABASE_URL : undefined);
+      try {
+        const RENAMED_A = 'meetings/q4-renamed-example';
+        await engine.putPage(RENAMED_A, { type: 'meeting', title: 'Q4 Renamed', compiled_truth: 'Confidential renamed source.', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+        await engine.putPage(TARGET_B, {
+          type: 'company',
+          title: 'Acme',
+          compiled_truth: pageWithFacts('Acme', 'company', 'Overview.', [
+            fenceRow(1, DERIVED_CLAIM, { context: RENAMED_A }),
+            fenceRow(2, DIRECT_CLAIM, { context: 'owner note' }),
+          ]),
+          timeline: '',
+          frontmatter: {},
+        }, { sourceId: 'default' });
+        await runExtractFacts(engine, { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+        const srcSnap = await engine.readPageSnapshot(RENAMED_A, { sourceId: 'default' });
+        const [fDerived] = await factByClaim(engine, TARGET_B, DERIVED_CLAIM);
+        await linkFactToPages(engine, Number(fDerived!.id), [srcSnap!.page.id]);
+        const [srcRow] = await engine.executeRaw<{ incarnation: string }>(`SELECT incarnation::text AS incarnation FROM sources WHERE id = 'default'`);
+        const reqUuid = randomUUID();
+        const replay = await replayPurges(engine, {
+          archivedAt: new Date(Date.now() - 60_000).toISOString(),
+          apply: true,
+          lines: [
+            {
+              kind: 'intent',
+              request: reqUuid,
+              request_id: reqUuid,
+              source_id: 'default',
+              source_incarnation: srcRow!.incarnation,
+              scope: 'page',
+              slug: SOURCE_A,
+              recorded_at: new Date().toISOString(),
+              purge_epoch: 1,
+              content_hashes: [srcSnap!.page.content_hash!],
+              facts: [],
+              takes: [],
+              lifetimes: [],
+            },
+            { kind: 'committed', request: reqUuid, recorded_at: new Date().toISOString() },
+          ],
+        });
+        expect(replay.state).toBe('complete');
+        expect(await engine.readPageSnapshot(RENAMED_A, { sourceId: 'default' })).toBeNull();
+        const pageB = await engine.readPageSnapshot(TARGET_B, { sourceId: 'default' });
+        expect(pageB!.page.compiled_truth).not.toContain(DERIVED_CLAIM);
+        expect(pageB!.page.compiled_truth).toContain(DIRECT_CLAIM);
+        const chunks = await engine.executeRaw<{ chunk_text: string }>(
+          `SELECT chunk_text FROM content_chunks WHERE page_id = $1`,
+          [pageB!.page.id],
+        );
+        expect(chunks.length).toBeGreaterThan(0);
+        expect(chunks.map(c => c.chunk_text).join('\n')).toContain(DIRECT_CLAIM);
+        expect(chunks.map(c => c.chunk_text).join('\n')).not.toContain(DERIVED_CLAIM);
+      } finally {
+        await close();
+      }
+    }, 120_000);
+
     if (backend === 'postgres') {
       test('restricted NOBYPASSRLS role without needs_rederive SELECT policy fails closed in extract_facts reconciliation and works once policy is granted', async () => {
         const { engine, close } = await isolatedSharedSkillsEngine(process.env.DATABASE_URL);
@@ -1606,6 +2058,13 @@ describe('#12022 restore replay of page purge scrubs derived target page B (pgli
         const pageB = await restoredBrain.engine.readPageSnapshot(TARGET_B, { sourceId: restoreSource });
         expect(pageB!.page.compiled_truth).not.toContain(DERIVED_CLAIM);
         expect(pageB!.page.compiled_truth).toContain(DIRECT_CLAIM);
+        const restoredChunks = await restoredBrain.engine.executeRaw<{ chunk_text: string }>(
+          `SELECT chunk_text FROM content_chunks WHERE page_id = $1`,
+          [pageB!.page.id],
+        );
+        expect(restoredChunks.length).toBeGreaterThan(0);
+        expect(restoredChunks.map(c => c.chunk_text).join('\n')).toContain(DIRECT_CLAIM);
+        expect(restoredChunks.map(c => c.chunk_text).join('\n')).not.toContain(DERIVED_CLAIM);
         await runExtractFacts(restoredBrain.engine, { sourceId: restoreSource, slugs: [TARGET_B], deferEmbedding: true });
         expect(await liveClaimsOn(restoredBrain.engine, TARGET_B, restoreSource)).toEqual([DIRECT_CLAIM]);
       } finally {

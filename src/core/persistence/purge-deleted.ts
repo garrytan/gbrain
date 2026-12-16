@@ -333,7 +333,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
           { table: 'pages', id: row.id },
           ...preFacts.map(f => ({ table: 'facts', id: f.id })),
           ...preTakes.map(t => ({ table: 'takes', id: t.id })),
-          ...preTimelines.map(id => ({ table: 'timeline_entries', id })),
+          ...preTimelines.ids.map(id => ({ table: 'timeline_entries', id })),
         ];
         const derivedTargets = await listDerivedFactTargetSlugs(tx, row.source_id, preInputs, new Set([row.slug]));
         const slugs = [...new Set([row.slug, ...await linkStreamSlugs(tx, row.source_id, row.id), ...derivedTargets])].sort();
@@ -345,8 +345,9 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
               AND ($3::text IS NULL OR floor(extract(epoch FROM deleted_at)*1000000)::bigint::text = $3) FOR UPDATE`,
               [row.id, hours, only ? row.deleted_us : null]);
             if (!eligible.length) return false;
-            const { factRows, takeRows } = await readPurgeClaims(tx, row.source_id, row.slug, row.id);
-            const timelineIds = await readPageTimelineIds(tx, row.id);
+            const { factRows, takeRows, truncated: claimsTruncated } = await readPurgeClaims(tx, row.source_id, row.slug, row.id);
+            const timeline = await readPageTimelineIds(tx, row.id);
+            const timelineIds = timeline.ids;
             const factIds = factRows.map(f => Number(f.id)), takeIds = takeRows.map(t => Number(t.id));
             const purgedInputs: DerivationRef[] = [
               { table: 'pages', id: row.id },
@@ -360,7 +361,7 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
               ...timelineIds.map(id => `timeline_entries:${id}`),
             ]);
             const walk = await derivedRowsFrom(tx, purgedInputs);
-            if (walk.truncated) {
+            if (claimsTruncated || timeline.truncated || walk.truncated) {
               throw new OperationError(
                 'withdrawal_capacity',
                 `Derived rows from expired page ${row.slug} exceeded the single-pass walk cap.`,
@@ -781,7 +782,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
           { table: 'pages', id: Number(p.id) },
           ...pf.map(f => ({ table: 'facts', id: Number(f.id) })),
           ...pt.map(t => ({ table: 'takes', id: Number(t.id) })),
-          ...ptl.map(id => ({ table: 'timeline_entries', id })),
+          ...ptl.ids.map(id => ({ table: 'timeline_entries', id })),
         ];
         const tSlugs = await listDerivedFactTargetSlugs(tx, p.source_id, pInputs, new Set([p.slug]));
         for (const t of tSlugs) lockedKeys.set(`${p.source_id}\u0000${t}`, { sourceId: p.source_id, slug: t });
@@ -827,8 +828,9 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
         let candidates: Array<{ page: { id: number; slug: string }; purgedInputs: DerivationRef[]; derivedRows: DerivedRow[]; rawTargetSlugs: string[] }> = [];
         const activeSlugs = new Set<string>();
         for (const p of pagesInSource) {
-          const { factRows, takeRows } = await readPurgeClaims(tx, sourceId, p.slug, p.id);
-          const timelineIds = await readPageTimelineIds(tx, p.id);
+          const { factRows, takeRows, truncated: claimsTruncated } = await readPurgeClaims(tx, sourceId, p.slug, p.id);
+          const timeline = await readPageTimelineIds(tx, p.id);
+          const timelineIds = timeline.ids;
           const purgedInputs: DerivationRef[] = [
             { table: 'pages', id: p.id },
             ...factRows.map(f => ({ table: 'facts', id: Number(f.id) })),
@@ -841,7 +843,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
             ...timelineIds.map(id => `timeline_entries:${id}`),
           ]);
           const walk = await derivedRowsFrom(tx, purgedInputs);
-          if (walk.truncated) {
+          if (claimsTruncated || timeline.truncated || walk.truncated) {
             deferredWalk.push({
               source_id: sourceId,
               slug: p.slug,
@@ -881,6 +883,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
           candidates = next;
         }
         const purgedPageIds = candidates.map(c => c.page.id);
+        const allPurgedInputs = candidates.flatMap(c => c.purgedInputs);
         eligibleIds.push(...purgedPageIds);
         for (const item of candidates) {
           if (!item.derivedRows.length) continue;
@@ -888,7 +891,7 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
           const scrub = await scrubDerivedPageFacts(tx, {
             sourceId,
             excludeSlugs: activeSlugs,
-            purgedInputs: item.purgedInputs,
+            purgedInputs: allPurgedInputs,
             purgedPageIds,
             derivedRows: item.derivedRows,
             requestId: null,
