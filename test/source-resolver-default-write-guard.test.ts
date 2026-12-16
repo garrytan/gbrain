@@ -315,6 +315,12 @@ describe('GST-7048: normalizeGitRemoteUrl and detectNonCanonicalDuplicateCheckou
       const { readSkipWorktreeDirty } = await import('../src/core/git/skipped-paths.ts');
       execFileSync('git', ['-C', secondarySparse, 'mv', 'docs/index.md', 'docs/renamed.md'], { env: gitEnv });
       expect(readSkipWorktreeDirty(secondarySparse)).toEqual([]);
+      // Capy R1 regression: truncated hidden-file scan notifies onTruncated instead of silently returning clean.
+      execFileSync('git', ['-C', canonical, 'update-index', '--skip-worktree', 'docs/index.md', 'people/alice-example.md']);
+      let wasTruncated = false;
+      expect(readSkipWorktreeDirty(canonical, { maxHashProbes: 1, onTruncated: () => { wasTruncated = true; } })).toEqual([]);
+      expect(wasTruncated).toBe(true);
+      execFileSync('git', ['-C', canonical, 'update-index', '--no-skip-worktree', 'docs/index.md', 'people/alice-example.md']);
 
       // Pass 2 regression (red-team#1): an enclosing Git repo MUST NOT falsely match an untracked subdirectory
       // (plain non-Git source dir inside the repo) by borrowing the enclosing repo's own origin URL.

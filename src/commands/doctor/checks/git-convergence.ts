@@ -318,7 +318,7 @@ function probe(root: string, sourceIds: string[], now: number, tracked: Map<stri
   const sparseBool = git(top, ['config', '--type', 'bool', '--get', 'core.sparseCheckout'], timedOut);
   const sparse = sparseBool !== null ? sparseBool.trim() === 'true' : git(top, ['config', '--get', 'core.sparseCheckout'], timedOut)?.trim().toLowerCase() === 'true';
   // GST-7048: only scan ls-files / sparse rules when status did not already time out (#7145 preserves bounded probe latency).
-  const skipDirty = timedOut.has(top) ? [] : readSkipWorktreeDirty(top, { sparse, changedPaths: changed, max: MAX_DIRTY_PATHS, runGit: (args, input) => git(top, args, timedOut, input) });
+  const skipDirty = timedOut.has(top) ? [] : readSkipWorktreeDirty(top, { sparse, changedPaths: changed, max: MAX_DIRTY_PATHS, runGit: (args, input) => git(top, args, timedOut, input), onTruncated: () => { timedOut.add(top); } });
   const oldestDirty = mtimes.length ? Math.min(...mtimes) : NaN;
   const unpushedAge = Number.isFinite(oldestUnpushed) ? now - oldestUnpushed : 0;
   const dirtyAge = Number.isFinite(oldestDirty) ? now - oldestDirty : 0;

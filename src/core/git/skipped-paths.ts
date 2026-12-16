@@ -112,7 +112,7 @@ const SKIP_WORKTREE_MAX_HASH_PROBES = 64;
  */
 export function readSkipWorktreeDirty(
   root: string,
-  opts: { sparse?: boolean; changedPaths?: readonly string[]; max?: number; budgetMs?: number; maxStatProbes?: number; maxHashProbes?: number; runGit?: BoundedGitRunner } = {},
+  opts: { sparse?: boolean; changedPaths?: readonly string[]; max?: number; budgetMs?: number; maxStatProbes?: number; maxHashProbes?: number; runGit?: BoundedGitRunner; onTruncated?: () => void } = {},
 ): string[] {
   const run = opts.runGit ?? defaultBoundedGit(root);
   const max = opts.max ?? 20;
@@ -120,25 +120,32 @@ export function readSkipWorktreeDirty(
   const maxStatProbes = opts.maxStatProbes ?? SKIP_WORKTREE_MAX_STAT_PROBES;
   const maxHashProbes = opts.maxHashProbes ?? SKIP_WORKTREE_MAX_HASH_PROBES;
   const dirty = new Set<string>();
+  let truncated = false;
   const sparse = opts.sparse ?? isSparseCheckout(root, { runGit: run });
   if (sparse && dirty.size < max && Date.now() < deadline) {
     const candidates = opts.changedPaths ?? parseStatusPorcelainZPaths(run(['status', '--porcelain', '-z', '--untracked-files=all']) ?? '');
+    if (candidates.length > max * 4) truncated = true;
     for (const path of sparseExcludedPaths(root, [...candidates].slice(0, max * 4), { runGit: run, assumeSparse: true })) {
-      if (dirty.size >= max) break;
+      if (dirty.size >= max) { truncated = true; break; }
       dirty.add(path);
     }
   }
   if (dirty.size < max && Date.now() < deadline) {
     const listed = run(['ls-files', '-v', '-z']);
-    if (listed) {
+    if (listed === null) {
+      truncated = true;
+    } else if (listed) {
       let statProbes = 0;
       const regularFiles: string[] = [];
       const symlinkOids = new Map<string, string | null>();
       for (const entry of listed.split('\0')) {
-        if (statProbes >= maxStatProbes || regularFiles.length + symlinkOids.size >= maxHashProbes || Date.now() >= deadline) break;
         if (!/^[sS] /.test(entry)) continue;
         const path = entry.slice(2);
         if (dirty.has(path)) continue;
+        if (statProbes >= maxStatProbes || regularFiles.length + symlinkOids.size >= maxHashProbes || Date.now() >= deadline) {
+          truncated = true;
+          break;
+        }
         statProbes++;
         const abs = join(root, path);
         let stat: ReturnType<typeof lstatSync>;
@@ -155,24 +162,37 @@ export function readSkipWorktreeDirty(
         }
       }
       const probePaths = [...regularFiles, ...symlinkOids.keys()];
-      if (probePaths.length && Date.now() < deadline) {
-        const committed = new Map<string, string>();
-        const treeOut = run(['ls-tree', '-r', '-z', 'HEAD', '--', ...probePaths]);
-        for (const rec of (treeOut ?? '').split('\0')) {
-          const tab = rec.indexOf('\t');
-          if (tab === -1) continue;
-          const oid = rec.slice(0, tab).split(' ')[2];
-          if (oid) committed.set(rec.slice(tab + 1), oid);
-        }
-        const fileOids = hashRegularFilesBounded(regularFiles, run, deadline);
-        for (const path of probePaths) {
-          if (dirty.size >= max) break;
-          const disk = symlinkOids.has(path) ? symlinkOids.get(path)! : (fileOids.get(path) ?? null);
-          if (disk === null || disk !== (committed.get(path) ?? null)) dirty.add(path);
+      if (probePaths.length) {
+        if (Date.now() >= deadline) {
+          truncated = true;
+        } else {
+          const treeOut = run(['ls-tree', '-r', '-z', 'HEAD', '--', ...literalPathspecs(probePaths)]);
+          if (treeOut === null) {
+            truncated = true;
+          } else {
+            const committed = new Map<string, string>();
+            for (const rec of treeOut.split('\0')) {
+              const tab = rec.indexOf('\t');
+              if (tab === -1) continue;
+              const oid = rec.slice(0, tab).split(' ')[2];
+              if (oid) committed.set(rec.slice(tab + 1), oid);
+            }
+            const fileOids = hashRegularFilesBounded(regularFiles, run, deadline);
+            if (fileOids.size < regularFiles.length) truncated = true;
+            for (const path of probePaths) {
+              if (dirty.size >= max) { truncated = true; break; }
+              if (!symlinkOids.has(path) && !fileOids.has(path)) continue;
+              const disk = symlinkOids.has(path) ? symlinkOids.get(path)! : (fileOids.get(path) ?? null);
+              if (disk === null || disk !== (committed.get(path) ?? null)) dirty.add(path);
+            }
+          }
         }
       }
     }
+  } else if (dirty.size < max) {
+    truncated = true;
   }
+  if (truncated) opts.onTruncated?.();
   return [...dirty].sort();
 }
 

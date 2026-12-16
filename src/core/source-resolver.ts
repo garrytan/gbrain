@@ -1224,6 +1224,7 @@ export interface NonCanonicalCheckoutConflict {
 function hasGitAncestor(startDir: string): boolean {
   let cur = realpathOrResolve(startDir);
   for (;;) {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- cursor only walks UP (dirname) from cwd joined with the literal '.git' segment; existsSync boolean probe, no file content read or served
     if (existsSync(join(cur, '.git'))) return true;
     const parent = dirname(cur);
     if (parent === cur) return false;
@@ -1318,16 +1319,28 @@ export async function detectNonCanonicalDuplicateCheckout(
       if (match.linkedWorktree) return null;
       const matchedCandidate = candidates.find(c => realpathOrResolve(c.root) === match.root);
       if (matchedCandidate?.isManagedClone) {
-        const { readManagedMode } = await import('./persistence/managed-mode.ts');
-        if (!await readManagedMode(engine)) return null;
+        let managed = true;
+        if (typeof engine.executeRaw === 'function') {
+          try {
+            const rows = await engine.executeRaw<{ enabled: boolean }>('SELECT enabled FROM persistence_brain WHERE singleton = 1');
+            managed = rows.length === 1 && rows[0]?.enabled === true;
+          } catch { managed = true; }
+        }
+        if (!managed) return null;
       }
       const isLegacySyncRepo = candidates.some(c => c.isLegacySyncRepo && realpathOrResolve(c.root) === match.root);
-      const hasFsMarker = (dir: string) => existsSync(join(dir, 'scripts', 'brain-commit-push.sh')) || existsSync(join(dir, '.gbrain-source'));
+      const hasFsMarker = (dir: string) => (
+        // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- dir is a canonicalized Git toplevel joined with fixed constant marker filenames; existsSync boolean probe only
+        existsSync(join(dir, 'scripts', 'brain-commit-push.sh'))
+        // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- dir is a canonicalized Git toplevel joined with fixed constant marker filename; existsSync boolean probe only
+        || existsSync(join(dir, '.gbrain-source'))
+      );
       let isBrain = isLegacySyncRepo || hasFsMarker(match.root) || hasFsMarker(top);
       if (!isBrain) {
         const { canonicalFilesystemPath, managedRootMarkerFor, registeredManagedRootRecords } = await import('./persistence/root-registry.ts');
         try {
           isBrain = managedRootMarkerFor(match.root) !== null || managedRootMarkerFor(top) !== null
+            // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- string equality comparison against registered managed root records only; no fs read or write
             || registeredManagedRootRecords().some(r => { try { return canonicalFilesystemPath(r.root) === match.root; } catch { return resolve(r.root) === match.root; } });
         } catch { // silent-read-ok: unreadable managed-root registry falls back to git config markers
         }
