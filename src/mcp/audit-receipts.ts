@@ -382,7 +382,7 @@ export function createNdjsonAuditWriter(filePath: string): RelayAuditWriter {
     assertSafeNdjsonPath();
     let content: string;
     try {
-      content = readFileSync(filePath, 'utf8');
+      content = readFileSync(absPath, 'utf8');
     } catch (err: unknown) {
       if (isEnoent(err)) return null;
       throw err;
@@ -422,46 +422,63 @@ export function createNdjsonAuditWriter(filePath: string): RelayAuditWriter {
     tipsLoaded = true;
   };
 
-  return {
-    async writeBatch(records) {
-      if (records.length === 0) return;
-      if (!initialized) {
-        await mkdir(dirname(filePath), { recursive: true, mode: 0o700 });
-        initialized = true;
+  const lookupTip = (streamKey: string): AuditChainTip | null => {
+    ensureTipsLoaded();
+    const cached = persistedTips.get(streamKey);
+    if (cached) {
+      persistedTips.delete(streamKey);
+      persistedTips.set(streamKey, cached);
+      return cached;
+    }
+    if (tipsEvicted && evictedTipBloom && testOverflowBloom(evictedTipBloom, streamKey)) {
+      return scanFileForTips(streamKey);
+    }
+    return null;
+  };
+  const writeBatch = async (records: readonly RelayAuditRecord[]): Promise<void> => {
+    if (records.length === 0) return;
+    if (!initialized) {
+      await mkdir(dirname(absPath), { recursive: true, mode: 0o700 });
+      initialized = true;
+    }
+    assertSafeNdjsonPath();
+    const payload = records.map(r => JSON.stringify(r)).join('\n') + '\n';
+    try {
+      await appendFile(absPath, payload, { encoding: 'utf8', mode: 0o600 });
+      if (process.platform !== 'win32' && !lstatAuditPathOrNull(absPath)?.isSymbolicLink()) {
+        await chmod(absPath, 0o600).catch(() => {});
       }
-      assertSafeNdjsonPath();
-      const payload = records.map(r => JSON.stringify(r)).join('\n') + '\n';
-      await appendFile(filePath, payload, { encoding: 'utf8', mode: 0o600 });
-      if (process.platform !== 'win32' && !lstatAuditPathOrNull(filePath)?.isSymbolicLink()) {
-        await chmod(filePath, 0o600).catch(() => {});
-      }
-      if (tipsLoaded) {
-        for (const r of records) {
-          if (
-            typeof r.seq === 'number' &&
-            Number.isSafeInteger(r.seq) &&
-            r.seq >= 1 &&
-            typeof r.receipt_sha256 === 'string' &&
-            SHA256_HEX_RE.test(r.receipt_sha256)
-          ) {
-            setBoundedTip(streamKeyForRecord(r), { seq: r.seq, receipt_sha256: r.receipt_sha256.toLowerCase() });
-          }
+    } catch (err) {
+      persistedTips.clear();
+      tipsLoaded = false;
+      tipsEvicted = false;
+      evictedTipBloom = null;
+      throw err;
+    }
+    if (tipsLoaded) {
+      for (const r of records) {
+        if (typeof r.seq === 'number' && Number.isSafeInteger(r.seq) && r.seq >= 1 && typeof r.receipt_sha256 === 'string' && SHA256_HEX_RE.test(r.receipt_sha256)) {
+          setBoundedTip(streamKeyForRecord(r), { seq: r.seq, receipt_sha256: r.receipt_sha256.toLowerCase() });
         }
       }
-    },
-    lastChainTipForStream(streamKey: string): AuditChainTip | null {
-      ensureTipsLoaded();
-      const cached = persistedTips.get(streamKey);
-      if (cached) {
-        persistedTips.delete(streamKey);
-        persistedTips.set(streamKey, cached);
-        return cached;
+    }
+  };
+  return {
+    writeBatch,
+    async appendChainedBatch(records, opts) {
+      const tipsByStream = new Map<string, AuditChainTip>();
+      const written: RelayAuditRecord[] = [];
+      for (const rec of records) {
+        const stream = streamKeyForRecord(rec);
+        const cur = tipsByStream.get(stream) ?? lookupTip(stream) ?? { seq: 0, receipt_sha256: GENESIS_AUDIT_CHAIN_HASH };
+        const chained = chainAuditRecord(rec, cur, opts?.hmacSecret);
+        written.push(chained);
+        tipsByStream.set(stream, { seq: chained.seq!, receipt_sha256: chained.receipt_sha256! });
       }
-      if (tipsEvicted && evictedTipBloom && testOverflowBloom(evictedTipBloom, streamKey)) {
-        return scanFileForTips(streamKey);
-      }
-      return null;
+      await writeBatch(written);
+      return { written, ignored: [] };
     },
+    lastChainTipForStream: lookupTip,
   };
 }
 
@@ -680,7 +697,7 @@ export function createSqliteAuditWriter(dbPath: string): RelayAuditWriter {
       `SELECT seq, receipt_sha256 FROM ${RELAY_AUDIT_TABLE} WHERE run_id = ? AND seq IS NOT NULL ORDER BY seq DESC LIMIT 1`,
     );
     const tipGlobalStmt = db.prepare(
-      `SELECT seq, receipt_sha256 FROM ${RELAY_AUDIT_TABLE} WHERE (run_id IS NULL OR run_id = '') AND seq IS NOT NULL ORDER BY seq DESC LIMIT 1`,
+      `SELECT seq, receipt_sha256 FROM ${RELAY_AUDIT_TABLE} WHERE COALESCE(run_id, '') = '' AND seq IS NOT NULL ORDER BY seq DESC LIMIT 1`,
     );
     const insertOne = (r: RelayAuditRecord) => insertStmt.run(
       r.event_id, r.ts_ms, r.namespace_id, r.agent_id, r.worker_id, r.grant_id, r.token_sha256,

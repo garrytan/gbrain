@@ -848,4 +848,49 @@ describe('/admin/grants authentication, scoped MCP enforcement, and fail-closed 
       releaseHang();
     }
   }, 15_000);
+
+  test('GBRAIN_ADMIN_TOKEN env fallback accepts valid env token and fails closed on invalid env token', async () => {
+    const validEnvToken = `adm_env_${randomBytes(24).toString('hex')}`;
+    await withEnv({ GBRAIN_ADMIN_TOKEN: validEnvToken }, async () => {
+      const envSrv = await startServer({ relayAdminToken: '' });
+      const okRes = await fetch(`${envSrv.base}/admin/grants`, {
+        headers: { Authorization: `Bearer ${validEnvToken}` },
+      });
+      expect(okRes.status).toBe(200);
+    });
+
+    await withEnv({ GBRAIN_ADMIN_TOKEN: 'too-short' }, async () => {
+      const badEnvSrv = await startServer({ relayAdminToken: '' });
+      const deniedRes = await fetch(`${badEnvSrv.base}/admin/grants`, {
+        headers: { Authorization: 'Bearer too-short' },
+      });
+      expect(deniedRes.status).toBe(401);
+    });
+  });
+
+  test('/admin/grants negative paths: 404 missing grantId, 200/409 idempotency, 400 malformed JSON/reason, 413 oversized reason', async () => {
+    const srv = await startServer();
+    const auth = { Authorization: `Bearer ${srv.relayAdminToken}`, 'Content-Type': 'application/json' };
+    const ns = generateOpaqueId128();
+
+    expect((await fetch(`${srv.base}/admin/grants/missing-id`, { headers: auth })).status).toBe(404);
+    expect((await fetch(`${srv.base}/admin/grants/missing-id`, { method: 'DELETE', headers: auth })).status).toBe(404);
+    expect((await fetch(`${srv.base}/admin/grants/missing-id/revoke`, { method: 'POST', headers: auth, body: JSON.stringify({ reason: 'ok' }) })).status).toBe(404);
+    expect((await fetch(`${srv.base}/admin/grants/missing-id/revoke`, { method: 'POST', headers: auth, body: JSON.stringify({ reason: 123 }) })).status).toBe(400);
+    expect((await fetch(`${srv.base}/admin/grants/missing-id/revoke`, { method: 'POST', headers: auth, body: JSON.stringify({ reason: 'a'.repeat(513) }) })).status).toBe(413);
+    expect((await fetch(`${srv.base}/admin/grants`, { method: 'POST', headers: auth, body: '{bad-json' })).status).toBe(400);
+
+    const idemKey = 'http-idem-neg-1';
+    const body1 = JSON.stringify({ namespace_id: ns, agent_id: 'w-idem', allowed_source_ids: ['synth-botany'], idempotency_key: idemKey });
+    const first = await fetch(`${srv.base}/admin/grants`, { method: 'POST', headers: auth, body: body1 });
+    expect(first.status).toBe(201);
+    const replay = await fetch(`${srv.base}/admin/grants`, { method: 'POST', headers: auth, body: body1 });
+    expect(replay.status).toBe(200);
+    const conflict = await fetch(`${srv.base}/admin/grants`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ namespace_id: ns, agent_id: 'w-idem-diff', allowed_source_ids: ['synth-botany'], idempotency_key: idemKey }),
+    });
+    expect(conflict.status).toBe(409);
+  });
 });

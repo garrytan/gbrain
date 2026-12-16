@@ -877,7 +877,7 @@ describe('Tamper-evident audit receipt hash chaining, restart recovery, and evic
     s1.record({ ...baseRec, run_id: 'run-perm', event_id: '2'.repeat(32) });
     await s1.close();
 
-    if (process.platform !== 'win32') {
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
       chmodSync(permPath, 0o200);
       const s2 = createRelayAuditSink({ writer: createNdjsonAuditWriter(permPath), maxBatchSize: 1, flushIntervalMs: 10, onError: () => {} });
       try {
