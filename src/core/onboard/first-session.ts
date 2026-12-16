@@ -156,11 +156,17 @@ async function brainAudienceState(engine: BrainEngine): Promise<'personal' | 'sh
 const SHARED_RECEIPT_REASONS: ReadonlySet<string> = new Set(['shared_brain', 'team_brain', 'member_bound']);
 
 async function quickDbAudience(engine: BrainEngine): Promise<'shared' | 'personal' | null> {
-  const { brainServes } = await import('../access/serves.ts');
-  if ((await brainServes(engine)).serves === 'several') return 'shared';
+  let servesKnown = false;
+  try {
+    const { brainServes } = await import('../access/serves.ts');
+    const sv = await brainServes(engine);
+    servesKnown = true;
+    if (sv.serves === 'several' || sv.enabled_members.length >= 2) return 'shared';
+  } catch { /* isolate brainServes failure from brain.audience read */ }
   const raw = (await engine.getConfig('brain.audience'))?.trim().toLowerCase();
   if (raw === 'shared') return 'shared';
-  if (raw === 'personal') return 'personal';
+  const auto = (await engine.getConfig('brain.audience_auto'))?.trim().toLowerCase();
+  if (raw === 'personal' && servesKnown && auto !== 'true') return 'personal';
   return null;
 }
 
@@ -174,11 +180,11 @@ export async function firstSessionStatus(engine: BrainEngine, opts: { lane?: Fir
     stopped: rec?.stopped ?? null, off: FIRST_SESSION_OFF,
   };
   const off = (reason: FirstSessionReason, detail?: string): FirstSessionStatus => ({ ...base, state: 'off', reason, why: `The first-session suggestion is off: ${WHY[reason]}${detail ? ` (${detail})` : ''}.` });
-  const localOwner = opts.local !== false && (!opts.lane || opts.lane === 'owner');
-  if (localOwner && receipt) syncWeek1ReceiptMetadata({ installCreatedAt: receipt.created_at, ...(receipt.reason && SHARED_RECEIPT_REASONS.has(receipt.reason) ? { audience: 'shared' as const } : {}) });
-  if (localOwner && rec?.stopped) recordWeek1OnboardingStopped({ at: rec.stopped.at });
+  const canMirrorLocal = opts.local !== false && (!opts.lane || opts.lane === 'owner');
+  if (canMirrorLocal && receipt) syncWeek1ReceiptMetadata({ installCreatedAt: receipt.created_at, ...(receipt.reason && SHARED_RECEIPT_REASONS.has(receipt.reason) ? { audience: 'shared' as const } : {}) });
+  if (canMirrorLocal && rec?.stopped) recordWeek1OnboardingStopped({ at: rec.stopped.at });
   if (!receipt || receipt.reason === 'existing_brain' || receipt.reason === 'pages_present') {
-    if (localOwner) {
+    if (canMirrorLocal) {
       try {
         const quick = await quickDbAudience(engine);
         if (quick) syncWeek1ReceiptMetadata({ audience: quick });
@@ -187,14 +193,22 @@ export async function firstSessionStatus(engine: BrainEngine, opts: { lane?: Fir
     return off('not_new_install', receipt?.reason);
   }
   if (rec?.stopped) return off('stopped', `by ${rec.stopped.by} at ${rec.stopped.at}`);
-  if (receipt.reason && NOT_PERSONAL_RECEIPT.has(receipt.reason)) return off('not_personal', receipt.reason);
-  if (!localOwner) return off('not_personal', `${opts.lane} binding`);
+  if (receipt.reason && NOT_PERSONAL_RECEIPT.has(receipt.reason)) {
+    if (canMirrorLocal && !SHARED_RECEIPT_REASONS.has(receipt.reason)) {
+      try {
+        const quick = await quickDbAudience(engine);
+        if (quick) syncWeek1ReceiptMetadata({ audience: quick });
+      } catch { /* ignore */ }
+    }
+    return off('not_personal', receipt.reason);
+  }
+  if (opts.lane && opts.lane !== 'owner') return off('not_personal', `${opts.lane} binding`);
   const audience = await brainAudienceState(engine);
   if (audience !== 'personal') {
-    if (audience === 'shared') syncWeek1ReceiptMetadata({ audience: 'shared' });
+    if (canMirrorLocal && audience === 'shared') syncWeek1ReceiptMetadata({ audience: 'shared' });
     return off('not_personal', 'brain audience');
   }
-  syncWeek1ReceiptMetadata({ audience: 'personal' });
+  if (canMirrorLocal) syncWeek1ReceiptMetadata({ audience: 'personal' });
   if (now.getTime() > windowEnd(receipt).getTime()) return off('window_expired');
   if ((rec?.delivered.length ?? 0) >= FIRST_SESSION_MAX_SESSIONS) return off('sessions_exhausted');
   return { ...base, state: 'armed', why: `The first-session suggestion is armed: shown in ${base.delivered_sessions} of ${FIRST_SESSION_MAX_SESSIONS} sessions so far, until ${base.window_ends_at}.` };
@@ -253,7 +267,7 @@ export async function acknowledgeFirstSession(engine: BrainEngine, opts: { token
  * Turn the suggestion off for this install, then read the stored record back: `verified` is true only when the
  * stored state says stopped, so the agent can say it stopped only after the store agrees.
  */
-export async function stopFirstSession(engine: BrainEngine, opts: { by: StoppedBy; now?: Date }): Promise<{ stopped: boolean; verified: boolean; already: boolean; status: FirstSessionStatus }> {
+export async function stopFirstSession(engine: BrainEngine, opts: { by: StoppedBy; now?: Date; local?: boolean }): Promise<{ stopped: boolean; verified: boolean; already: boolean; status: FirstSessionStatus }> {
   const receipt = await readInstallReceipt(engine);
   const installId = receipt?.install_id ?? parse(await engine.getConfig(FIRST_SESSION_KEY))?.install_id ?? 'no-install-receipt';
   const at = (opts.now ?? new Date()).toISOString();
@@ -262,8 +276,8 @@ export async function stopFirstSession(engine: BrainEngine, opts: { by: StoppedB
     : { next: { ...r, reservations: [], stopped: { at, by: opts.by } }, result: false });
   const stored = parse(await engine.getConfig(FIRST_SESSION_KEY));
   const verified = !!stored?.stopped && stored.install_id === installId;
-  if (verified) recordWeek1OnboardingStopped({ at: stored?.stopped?.at ?? at });
-  return { stopped: verified, verified, already: already === true, status: await firstSessionStatus(engine, { now: opts.now }) };
+  if (verified && opts.local !== false) recordWeek1OnboardingStopped({ at: stored?.stopped?.at ?? at });
+  return { stopped: verified, verified, already: already === true, status: await firstSessionStatus(engine, { now: opts.now, local: opts.local }) };
 }
 
 /** The install the record belongs to: the receipt's, else the stored record's (an older brain), else a placeholder. */

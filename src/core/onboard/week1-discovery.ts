@@ -320,7 +320,8 @@ export function recordWeek1OnboardingStopped(opts: { at?: string; brainId?: stri
  * mcp-onboarding cache). Returns null if no fresh cache is available (triggers
  * the clean 1-line fallback). Filters out declined offers.
  */
-export function readWeek1CachedFeatureIds(brainId: string, now = Date.now()): string[] | null {
+export function readWeek1CachedFeatureIds(brainId: string, now = Date.now(), env?: NodeJS.ProcessEnv): string[] | null {
+  if (isEnvDatabaseOverride(env)) return null;
   const maxAgeMs = WEEK1_CACHE_MAX_AGE_DAYS * DAY_MS;
   const declined = loadDeclinedFeatureIds();
 
@@ -372,7 +373,10 @@ export function hasMachineOutputFlag(argv: readonly string[]): boolean {
   return false;
 }
 
-function isEnvDatabaseOverride(): boolean {
+function isEnvDatabaseOverride(env?: NodeJS.ProcessEnv): boolean {
+  if (env) {
+    return Boolean((env.GBRAIN_DATABASE_URL ?? '').trim() || (env.DATABASE_URL ?? '').trim());
+  }
   try {
     return Boolean(effectiveEnvDatabaseUrl());
   } catch { // silent-read-ok: unable to inspect env database override defaults to false
@@ -390,14 +394,14 @@ function isEffectiveSharedBrain(cfg: GBrainConfig | null, state: Week1State): bo
   return state.audience === 'shared';
 }
 
-function resolveAge(brainId: string, state: Week1State): { sinceMs: number; source: Week1AgeSource } | null {
+function resolveAge(brainId: string, state: Week1State, env?: NodeJS.ProcessEnv): { sinceMs: number; source: Week1AgeSource } | null {
   if (state.install_created_at) {
     const t = Date.parse(state.install_created_at);
     if (Number.isFinite(t)) return { sinceMs: t, source: 'install' };
   }
   // Host-scoped backup-status.json maturity.since applies ONLY to the host file-configured brain
   // (never mounted brains or an env-overridden GBRAIN_DATABASE_URL target).
-  if (brainId === HOST_BRAIN_ID && !isEnvDatabaseOverride()) {
+  if (brainId === HOST_BRAIN_ID && !isEnvDatabaseOverride(env)) {
     try {
       const bs = loadBackupStatus();
       if (bs?.maturity?.since) {
@@ -522,9 +526,9 @@ export function week1DiscoveryStatus(opts: { now?: number; brainId?: string; cfg
   const shown1 = hasClaim(brainKey, 1);
   const shown2 = hasClaim(brainKey, 2);
   const shown_count = (shown1 ? 1 : 0) + (shown2 ? 1 : 0);
-  const age = resolveAge(brainId, state);
+  const age = resolveAge(brainId, state, opts.env);
   const age_days = age ? Math.floor(Math.max(0, now - age.sinceMs) / DAY_MS) : null;
-  const cachedIds = readWeek1CachedFeatureIds(brainId, now);
+  const cachedIds = readWeek1CachedFeatureIds(brainId, now, opts.env);
 
   let reason = 'eligible';
   if (env.GBRAIN_ENFORCED_MEMBER !== undefined) reason = 'enforced_member';
@@ -596,7 +600,7 @@ export function maybeEmitWeek1Discovery(
     if (isWeek1Muted()) return false;
 
     // Seed first_seen_at once lazily on the first eligible interactive CLI run for a configured brain.
-    let age = resolveAge(brainId, state);
+    let age = resolveAge(brainId, state, opts.env);
     if (!age) {
       if (opts.cfg !== undefined || cfg !== null) {
         writeState(brainKey, { ...state, first_seen_at: new Date(now).toISOString() });
@@ -617,7 +621,7 @@ export function maybeEmitWeek1Discovery(
       return false;
     }
 
-    const cachedIds = readWeek1CachedFeatureIds(brainId, now);
+    const cachedIds = readWeek1CachedFeatureIds(brainId, now, opts.env);
     // Fresh cache with <2 unused features means user already adopted them: stay silent.
     if (cachedIds !== null && cachedIds.length < 2) return false;
     const items: Week1FeatureCardItem[] | null = cachedIds

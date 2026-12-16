@@ -18,7 +18,7 @@ import {
   week1DiscoveryStatus,
 } from '../src/core/onboard/week1-discovery.ts';
 import { CLI_FLAG_REGISTRY } from '../src/core/cli-flag-registry.generated.ts';
-import { FIRST_SESSION_KEY, firstSessionStatus } from '../src/core/onboard/first-session.ts';
+import { FIRST_SESSION_KEY, firstSessionStatus, stopFirstSession } from '../src/core/onboard/first-session.ts';
 import { INSTALL_RECEIPT_KEY } from '../src/core/onboard/setup-history.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { setNoticeMuted } from '../src/core/notice-ledger.ts';
@@ -421,6 +421,19 @@ describe('WEEK1-282641 contextual discovery after a week', () => {
     } finally {
       rmSync(emptyHome, { recursive: true, force: true });
     }
+
+    // Env-overridden GBRAIN_DATABASE_URL never inherits host backup-status maturity or host feature cache.
+    saveBackupStatus({
+      schema_version: BACKUP_STATUS_SCHEMA_VERSION,
+      updated_at: new Date(BASE_NOW).toISOString(),
+      overall: 'ok',
+      maturity: { since: new Date(BASE_NOW - 20 * DAY_MS).toISOString(), ready: true },
+      checks: [],
+    } as any);
+    seedUnusedFeatures(BASE_NOW, ['zero-links', 'no-sync']);
+    const envOverride = humanEnv({ GBRAIN_DATABASE_URL: 'postgres://localhost/other-brain' });
+    expect(week1DiscoveryStatus({ now: BASE_NOW, brainId: 'host', cfg: null, env: envOverride }).age_source).toBeNull();
+    expect(readWeek1CachedFeatureIds('host', BASE_NOW, envOverride)).toBeNull();
   }));
 
   describe('firstSessionStatus metadata mirror', () => {
@@ -453,10 +466,19 @@ describe('WEEK1-282641 contextual discovery after a week', () => {
         const tmp2 = mkdtempSync(join(tmpdir(), 'gbrain-week1-shared-'));
         try {
           await withEnv({ GBRAIN_HOME: tmp2, HOME: tmp2 }, async () => {
-            // Remote / non-owner HTTP lane never mutates host local week1 state.
-            const sRemote = await firstSessionStatus(engine, { now: new Date(BASE_NOW), local: false });
-            expect(sRemote.reason).toBe('not_personal');
+            // Remote HTTP onboarding_status on an armed personal brain returns state:'armed' without mutating host week1 metadata.
+            await engine.setConfig('brain.audience', 'personal');
+            const sArmedRemote = await firstSessionStatus(engine, { now: new Date(BASE_NOW), local: false });
+            expect(sArmedRemote.state).toBe('armed');
+            expect(sArmedRemote.why).not.toContain('undefined binding');
             expect(week1DiscoveryStatus({ now: BASE_NOW, brainId: 'host', cfg: null }).age_source).toBeNull();
+
+            // Remote HTTP onboarding_off never mutates host local week1 state.
+            const stopRemote = await stopFirstSession(engine, { by: 'mcp', now: new Date(BASE_NOW), local: false });
+            expect(stopRemote.verified).toBe(true);
+            expect(week1DiscoveryStatus({ now: BASE_NOW, brainId: 'host', cfg: null }).onboarding_stopped).toBe(false);
+            await engine.executeRaw('DELETE FROM config WHERE key = $1', [FIRST_SESSION_KEY]);
+            await engine.setConfig('brain.audience', 'shared');
 
             // Local owner check mirrors confirmed shared audience.
             const s2 = await firstSessionStatus(engine, { now: new Date(BASE_NOW) });
