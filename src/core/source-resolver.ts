@@ -1320,11 +1320,14 @@ export async function detectNonCanonicalDuplicateCheckout(
       const matchedCandidate = candidates.find(c => realpathOrResolve(c.root) === match.root);
       if (matchedCandidate?.isManagedClone) {
         let managed = true;
-        if (typeof engine.executeRaw === 'function') {
+        if (typeof engine.readManagedModeRows === 'function') {
           try {
-            const rows = await engine.executeRaw<{ enabled: boolean }>('SELECT enabled FROM persistence_brain WHERE singleton = 1');
-            managed = rows.length === 1 && rows[0]?.enabled === true;
-          } catch { managed = true; }
+            const { readManagedModeTyped } = await import('./persistence/managed-mode.ts');
+            managed = await readManagedModeTyped(engine);
+          } catch (err) {
+            rethrowCapabilityRefusal(err);
+            managed = true;
+          }
         }
         if (!managed) return null;
       }
@@ -1342,7 +1345,8 @@ export async function detectNonCanonicalDuplicateCheckout(
           isBrain = managedRootMarkerFor(match.root) !== null || managedRootMarkerFor(top) !== null
             // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- string equality comparison against registered managed root records only; no fs read or write
             || registeredManagedRootRecords().some(r => { try { return canonicalFilesystemPath(r.root) === match.root; } catch { return resolve(r.root) === match.root; } });
-        } catch { // silent-read-ok: unreadable managed-root registry falls back to git config markers
+        } catch (err) { // silent-read-ok: unreadable managed-root registry falls back to git config markers
+          rethrowCapabilityRefusal(err);
         }
       }
       if (!isBrain) {
@@ -1359,7 +1363,8 @@ export async function detectNonCanonicalDuplicateCheckout(
       origin: match.origin,
       sparse: match.sparse,
     };
-  } catch { // silent-read-ok: fail-open if git probe times out or is unavailable (#4091)
+  } catch (err) { // silent-read-ok: fail-open if git probe times out or is unavailable (#4091)
+    rethrowCapabilityRefusal(err);
     return null;
   }
 }
