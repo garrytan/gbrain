@@ -40,7 +40,7 @@ import { buildScoreDetails } from '../search/explain-formatter.ts';
 import { computeTermEvidence } from '../search/term-evidence.ts';
 import { SearchTimings } from '../search/stage-timings.ts';
 import { searchCostSnapshot, withSearchCost } from '../search/search-cost.ts';
-import { recordSearchOutcomeScope, runIsolatedSearchOutcome, setSearchOutcomeQueryFamily, trackSearchArm, withoutSearchOutcomeTracking, withSearchOutcome } from '../search/outcome-telemetry.ts';
+import { recordSearchOutcomeRetrievalMeta, recordSearchOutcomeScope, runIsolatedSearchOutcome, setSearchOutcomeQueryFamily, trackSearchArm, withoutSearchOutcomeTracking, withSearchOutcome } from '../search/outcome-telemetry.ts';
 import { withSearchConnectionBudget } from '../search/connection-budget.ts';
 import { keepFrontmatterMatches } from '../search/frontmatter-where.ts';
 import { WHERE_PARAM, whereOpParam } from './where-param.ts';
@@ -136,7 +136,7 @@ function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results
   const untrusted = ctx.remote !== false;
   const shown = ctx.remote !== false || p.fields !== undefined ? { rows } : {};
   const emit = (output: { meta: Record<string, unknown> }, returned: SearchResult[]) => {
-    recordRecallOutcome(returned);
+    recordRecallOutcome(returned); recordSearchOutcomeRetrievalMeta(output.meta);
     const cost = searchCostSnapshot();
     ctx.emitResponseMeta?.('retrieval', { ...output.meta, timings: timings.snapshot(), ...(cost?.calls ? { cost } : {}) });
     return returned;

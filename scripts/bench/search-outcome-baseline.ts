@@ -188,12 +188,12 @@ async function runCmd(args: string[]): Promise<{ code: number; stdout: string; s
   return { code, stdout, stderr };
 }
 
-async function startDockerPg16(): Promise<{ containerName: string; adminUrl: string }> {
-  const containerName = 'gbrain-oregon-baseline-' + randomBytes(4).toString('hex');
-  log('starting isolated PG16 container ' + containerName + ' (cpus=' + PG_CPUS + ', mem=' + PG_MEMORY + ')');
+async function startDockerPg16(onStarted?: (name: string | null) => void): Promise<{ containerName: string; adminUrl: string }> {
+  const name = 'gbrain-oregon-baseline-' + randomBytes(4).toString('hex');
+  log('starting isolated PG16 container ' + name + ' (cpus=' + PG_CPUS + ', mem=' + PG_MEMORY + ')');
   const start = await runCmd([
     'docker', 'run', '-d', '--rm',
-    '--name', containerName,
+    '--name', name,
     '--cpus', PG_CPUS,
     '--memory', PG_MEMORY,
     '--shm-size', '512m',
@@ -215,10 +215,12 @@ async function startDockerPg16(): Promise<{ containerName: string; adminUrl: str
   if (start.code !== 0) {
     throw new Error('Failed to start Docker PG16: ' + start.stderr.trim());
   }
-  const portRes = await runCmd(['docker', 'port', containerName, '5432/tcp']);
+  onStarted?.(name);
+  const portRes = await runCmd(['docker', 'port', name, '5432/tcp']);
   const match = portRes.stdout.trim().match(/:([0-9]+)$/);
   if (!match) {
-    await runCmd(['docker', 'rm', '-f', containerName]);
+    await runCmd(['docker', 'rm', '-f', name]);
+    onStarted?.(null);
     throw new Error('Could not resolve mapped Docker port: ' + portRes.stdout);
   }
   const port = match[1]!;
@@ -235,7 +237,7 @@ async function startDockerPg16(): Promise<{ containerName: string; adminUrl: str
         await probe2.unsafe('SELECT 1');
         await probe2.end();
         log('PG16 ready on 127.0.0.1:' + port);
-        return { containerName, adminUrl };
+        return { containerName: name, adminUrl };
       } catch {
         await probe2.end().catch(() => {});
       }
@@ -244,7 +246,8 @@ async function startDockerPg16(): Promise<{ containerName: string; adminUrl: str
     }
     await Bun.sleep(500);
   }
-  await runCmd(['docker', 'rm', '-f', containerName]);
+  await runCmd(['docker', 'rm', '-f', name]);
+  onStarted?.(null);
   throw new Error('Timed out waiting for PG16 container readiness');
 }
 
@@ -276,11 +279,11 @@ let controlEngine: PostgresEngine | null = null;
 let searchEngine: PostgresEngine | null = null;
 const workerProcs: Array<ReturnType<typeof Bun.spawn>> = [];
 const stopFilePath = '/tmp/gbrain-baseline-stop-' + randomBytes(6).toString('hex');
-let cleaningUp = false;
+let cleanupPromise: Promise<void> | null = null;
 
-async function cleanupResources(): Promise<void> {
-  if (cleaningUp) return;
-  cleaningUp = true;
+function cleanupResources(): Promise<void> {
+  if (cleanupPromise) return cleanupPromise;
+  cleanupPromise = (async () => {
   try { writeFileSync(stopFilePath, 'stop'); } catch { /* ignore */ }
   for (const proc of workerProcs) {
     try { proc.kill(); } catch { /* ignore */ }
@@ -304,6 +307,8 @@ async function cleanupResources(): Promise<void> {
     log('tearing down isolated PG16 container ' + target);
     await runCmd(['docker', 'rm', '-f', target]);
   }
+  })();
+  return cleanupPromise;
 }
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
@@ -315,7 +320,7 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
 try {
   let adminUrl = strFlag('postgres-url', process.env.DATABASE_URL ?? '');
   if (MANAGE_DOCKER) {
-    const started = await startDockerPg16();
+    const started = await startDockerPg16(name => { containerName = name; });
     containerName = started.containerName;
     adminUrl = started.adminUrl;
   }
@@ -604,7 +609,7 @@ try {
       '--seed', String(SEED),
       '--stop-file', stopFilePath,
       '--worker-source', sourceIds[w % sourceIds.length]!,
-    ], { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, GBRAIN_BENCH_WORKER_DB_URL: directUrl } }));
+    ], { stdout: 'pipe', stderr: 'ignore', env: { ...process.env, GBRAIN_BENCH_WORKER_DB_URL: directUrl } }));
   }
 
   // Start periodic Docker resource sampler

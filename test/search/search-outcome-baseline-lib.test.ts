@@ -111,6 +111,25 @@ describe('search-outcome-baseline-lib', () => {
       ranked_chunks: 1,
       other_search: 0,
     });
+
+    // Multiline interleaved PIDs must not bleed unprefixed continuation lines into an earlier PID
+    const multiline = [
+      '2026-12-16 05:00:01 UTC [42] [] ERROR:  canceling statement due to statement timeout',
+      '2026-12-16 05:00:01 UTC [42] [] STATEMENT:  SELECT count(*) FROM pages',
+      '2026-12-16 05:00:01 UTC [43] [] ERROR:  canceling statement due to statement timeout',
+      '2026-12-16 05:00:01 UTC [43] [] STATEMENT:  ',
+      '\tWITH ann AS MATERIALIZED (SELECT 1)',
+      '2026-12-16 05:00:01 UTC [44] [] ERROR:  canceling statement due to statement timeout',
+      '2026-12-16 05:00:01 UTC [44] [] STATEMENT:  INSERT INTO content_chunks VALUES (1)',
+    ].join('\n');
+    expect(parsePgTimeoutLog(multiline)).toEqual({
+      total_57014: 2,
+      ann_materialized: 1,
+      scope_scan: 0,
+      hnsw_candidates: 0,
+      ranked_chunks: 0,
+      other_search: 1,
+    });
   });
 
   test('summarizeObservedOutcomes aggregates 5 buckets, speculative timeouts, and per-family latencies', () => {

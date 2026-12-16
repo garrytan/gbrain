@@ -145,6 +145,7 @@ const RUNTIME_DEGRADED_STAGES: ReadonlySet<string> = new Set([
   'saved_facts_withheld',
   'contested_unavailable',
   'fact_observed_date_unavailable',
+  'facts_history_unavailable',
   'budget_dropped_all',
 ]);
 
@@ -307,6 +308,7 @@ class SearchOutcomeTracker {
   speculativeScopeScanTimedOut = false;
   vectorPoolUnderfilled = false;
   cacheHit = false;
+  readonly capturedDegraded: DegradedStageEntry[] = [];
   readonly attempts: Record<SearchAttemptKind, number> = {
     vector_index_walk: 0,
     vector_scope_scan: 0,
@@ -358,6 +360,7 @@ class SearchOutcomeTracker {
     if (child.speculativeScopeScanTimedOut) this.speculativeScopeScanTimedOut = true;
     if (child.vectorPoolUnderfilled) this.vectorPoolUnderfilled = true;
     if (child.cacheHit) this.cacheHit = true;
+    if (child.capturedDegraded.length) this.capturedDegraded.push(...child.capturedDegraded);
     for (const kind of SEARCH_ATTEMPT_KINDS) this.attempts[kind] += child.attempts[kind];
     for (const arm of SEARCH_ARM_NAMES) this.setArmStatus(arm, child.armStatuses[arm]);
   }
@@ -440,6 +443,23 @@ export function recordVectorPoolUnderfilled(): void {
 export function markSearchOutcomeCacheHit(): void {
   const tracker = activeTracker();
   if (tracker) tracker.cacheHit = true;
+}
+
+/** Capture retrieval meta directly on the active tracker even when ctx.emitResponseMeta is absent. */
+export function recordSearchOutcomeRetrievalMeta(meta: Record<string, unknown> | undefined): void {
+  const tracker = activeTracker();
+  if (!tracker || !meta) return;
+  if (Array.isArray(meta.degraded)) {
+    for (const entry of meta.degraded) {
+      if (entry && typeof entry === 'object' && typeof (entry as { stage?: unknown }).stage === 'string') {
+        tracker.capturedDegraded.push(entry as DegradedStageEntry);
+      }
+    }
+  }
+  if ((meta.vector_pool_underfilled as { incomplete?: unknown } | undefined)?.incomplete === true) {
+    tracker.vectorPoolUnderfilled = true;
+  }
+  if (meta.cache === 'hit') tracker.cacheHit = true;
 }
 
 /** Run auxiliary/best-effort work isolated from the parent request's outcome tracker. */
@@ -542,16 +562,18 @@ export async function withSearchOutcome<T>(
   const tracker = new SearchOutcomeTracker(op, params);
   let lastRetrievalMeta: Record<string, unknown> | undefined;
   const origEmit = ctx.emitResponseMeta;
-  const wrappedCtx: OperationContext = {
-    ...ctx,
-    emitResponseMeta: (key, value) => {
-      if (key === 'retrieval' && value && typeof value === 'object') {
-        lastRetrievalMeta = value as Record<string, unknown>;
-        return;
+  const wrappedCtx: OperationContext = origEmit
+    ? {
+        ...ctx,
+        emitResponseMeta: (key, value) => {
+          if (key === 'retrieval' && value && typeof value === 'object') {
+            lastRetrievalMeta = value as Record<string, unknown>;
+            return;
+          }
+          origEmit(key, value);
+        },
       }
-      origEmit?.(key, value);
-    },
-  };
+    : ctx;
 
   const publish = (record: SearchOutcomeRecord, countCall: boolean): void => {
     if (ctx.engine) recordSearchOutcomeTelemetry(ctx.engine, record, countCall ? { countCall: true } : undefined);
@@ -568,7 +590,7 @@ export async function withSearchOutcome<T>(
   return runWithSearchOutcomeSlot(tracker, async () => {
     try {
       const result = await run(wrappedCtx);
-      const degraded = extractDegraded(lastRetrievalMeta, op, result);
+      const degraded = [...tracker.capturedDegraded, ...extractDegraded(lastRetrievalMeta, op, result)];
       const underfilled =
         tracker.vectorPoolUnderfilled ||
         (lastRetrievalMeta?.vector_pool_underfilled as { incomplete?: unknown } | undefined)?.incomplete === true;
@@ -580,7 +602,7 @@ export async function withSearchOutcome<T>(
         vectorPoolUnderfilled: underfilled,
         cacheHit,
       });
-      if (origEmit && (lastRetrievalMeta !== undefined || (op === 'recall' && params.include_meta === true))) {
+      if (origEmit && (lastRetrievalMeta !== undefined || (op === 'recall' && (ctx.includeMeta === true || params.include_meta === true)))) {
         origEmit('retrieval', { ...(lastRetrievalMeta ?? {}), outcome: record });
       }
       publish(record, lastRetrievalMeta === undefined && op !== 'recall');
@@ -590,7 +612,7 @@ export async function withSearchOutcome<T>(
         origEmit('retrieval', lastRetrievalMeta);
       }
       if (!isClientRejectionError(err)) {
-        const degraded = extractDegraded(lastRetrievalMeta);
+        const degraded = [...tracker.capturedDegraded, ...extractDegraded(lastRetrievalMeta)];
         const record = tracker.finalize({
           resultsCount: 0,
           hardError: true,

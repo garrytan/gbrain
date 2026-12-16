@@ -485,7 +485,7 @@ export async function buildRelationalArm(
     const msg = err instanceof Error ? err.message : String(err);
     failureWriter.log({ error_summary: truncate(msg), query_kind: parsed.kind });
     meta.errored = true;
-    if (isTimeoutError(err)) meta.timed_out = true;
+    meta.timed_out = isTimeoutError(err);
     return finish([]);
   }
 }

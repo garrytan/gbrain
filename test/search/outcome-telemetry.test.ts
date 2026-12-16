@@ -30,11 +30,14 @@ import {
   readSearchStats,
 } from '../../src/core/search/telemetry.ts';
 import { operations } from '../../src/core/operations.ts';
+import { withRequestSignal } from '../../src/core/request-signal.ts';
 import {
   classifyOutcomeErrorCode,
   classifyQueryFamily,
   classifySearchOutcome,
   isRuntimeDegradedStage,
+  recordVectorPoolUnderfilled,
+  runIsolatedSearchOutcome,
   withoutSearchOutcomeTracking,
   withSearchOutcome,
   withSearchOutcomeObserver,
@@ -454,20 +457,27 @@ describe('end-to-end dispatchToolCall, zero-DDL search_telemetry rollup, value c
       const notices = (disjoint._meta as { gbrain_notices?: Array<{ code: string; why?: string }> } | undefined)?.gbrain_notices ?? [];
       expect(notices.filter(n => n.code === 'empty_retrieval').every(n => n.why?.includes('source_ids does not include'))).toBe(true);
 
-      // Search with emitResponseMeta omitted still captures degraded/underfilled state cleanly
-      await searchOp.handler({
-        engine: engine as never,
-        config: {} as never,
-        logger: console as never,
-        dryRun: false,
-        remote: false,
-        sourceId: 'default',
-      } as never, { query: 'aurora migration roadmap' });
+      // Search with emitResponseMeta omitted still captures runtime degradation via tracker without running discarded saved-facts queries
+      const kwSpy = spyOn(engine, 'searchKeyword').mockRejectedValueOnce(pgTimeoutError());
+      try {
+        await searchOp.handler({
+          engine: engine as never,
+          config: {} as never,
+          logger: console as never,
+          dryRun: false,
+          remote: false,
+          sourceId: 'default',
+        } as never, { query: 'aurora migration roadmap' });
+      } finally {
+        kwSpy.mockRestore();
+      }
     });
 
     expect(retrievalEmits).toHaveLength(1);
     expect(observed[0]!.attempts.relational).toBe(0);
     expect(observed[0]!.arm_statuses.relational).toBe('not_run');
+    expect(observed[2]!.outcome).toBe('partial_degraded');
+    expect(observed[2]!.arm_statuses.keyword).toBe('timeout');
   });
 
   test('withoutSearchOutcomeTracking isolates auxiliary vector queries, nested/throwing observers stay isolated, and cause/stage classifiers handle runtime faults', async () => {
@@ -514,20 +524,88 @@ describe('end-to-end dispatchToolCall, zero-DDL search_telemetry rollup, value c
     expect(isRuntimeDegradedStage({ stage: 'rerank_failed', reason: 'timeout' })).toBe(true);
     expect(isRuntimeDegradedStage({ stage: 'keyword_count_unavailable', reason: 'timeout' })).toBe(true);
     expect(isRuntimeDegradedStage({ stage: 'keyword_count_unavailable', reason: 'no_provider' })).toBe(false);
+    expect(isRuntimeDegradedStage({ stage: 'facts_history_unavailable', reason: 'provider_error' })).toBe(true);
+
+    // Isolated speculative re-search (CRAG escalation) adopts only on adopt(), plus non-deadline underfill & recall ctx.includeMeta
+    const cragSeen: SearchOutcomeRecord[] = [];
+    const recallEmits: unknown[] = [];
+    await withSearchOutcomeObserver(r => cragSeen.push(r), async () => {
+      await withSearchOutcome('query', baseCtx, { query: 'crag-reject' }, async () => {
+        await runIsolatedSearchOutcome(async () => { recordVectorPoolUnderfilled(); return []; });
+        return [{ slug: 'notes/a' }];
+      });
+      await withSearchOutcome('query', baseCtx, { query: 'crag-adopt' }, async () => {
+        const { adopt } = await runIsolatedSearchOutcome(async () => { recordVectorPoolUnderfilled(); return []; });
+        adopt();
+        return [{ slug: 'notes/a' }];
+      });
+      await withSearchOutcome('recall', {
+        ...(baseCtx as Record<string, unknown>),
+        includeMeta: true,
+        emitResponseMeta: (key: string, value: unknown) => { if (key === 'retrieval') recallEmits.push(value); },
+      } as never, { query: 'clean-recall' }, async () => ({
+        facts: [{ id: 1 }],
+        facts_degraded: { reason: 'contested_unavailable' },
+      }));
+    });
+    expect(cragSeen[0]!.outcome).toBe('normal');
+    expect(cragSeen[1]!.outcome).toBe('partial_degraded');
+    expect(cragSeen[2]!.outcome).toBe('partial_degraded');
+    expect(cragSeen[2]!.degraded_stages).toContain('contested_unavailable');
+    expect(recallEmits).toHaveLength(1);
   });
 
-  test('TelemetryWriter.flush batches outcome buckets in one SQL round-trip and drain() empties residual buckets', async () => {
+  test('TelemetryWriter.flush sorts deterministically, uses fixed-shape unnest, isolates row errors, short-circuits wide DB errors, ignores request abort, and drains residual buckets', async () => {
     const w = getTelemetryWriter(engine);
     const execSpy = spyOn(engine, 'executeRaw');
     try {
       await dispatchToolCall(engine, 'search', { query: 'aurora' }, { remote: false, sourceId: 'default' });
       const beforeCalls = execSpy.mock.calls.filter(c => String(c[0]).includes('INSERT INTO search_telemetry')).length;
-      await w.drain();
-      const afterCalls = execSpy.mock.calls.filter(c => String(c[0]).includes('INSERT INTO search_telemetry')).length;
-      expect(afterCalls - beforeCalls).toBe(1);
+      const ac = new AbortController();
+      ac.abort(new Error('client disconnected'));
+      await withRequestSignal(ac.signal, () => w.drain());
+      const insertCalls = execSpy.mock.calls.filter(c => String(c[0]).includes('INSERT INTO search_telemetry'));
+      expect(insertCalls.length - beforeCalls).toBe(1);
+      expect(String(insertCalls[insertCalls.length - 1]![0])).toContain('FROM unnest(');
+      const args = insertCalls[insertCalls.length - 1]![1] as string[][];
+      const tuples = args[0]!.map((d, i) => `${d}::${args[1]![i]}::${args[2]![i]}`);
+      expect(tuples).toEqual([...tuples].sort((a, b) => a.localeCompare(b)));
       expect(w.hasBuffered()).toBe(false);
     } finally {
       execSpy.mockRestore();
     }
+
+    // Wide DB error (57014) short-circuits batch fallback immediately (1 call, never N sequential retries)
+    w.recordOutcome([{ intent: 'outcome:broad_unfiltered:normal', count: 1 }, { intent: 'latency_ms:le_100', count: 1 }]);
+    let wideAttempts = 0;
+    const wideSpy = spyOn(engine, 'executeRaw').mockImplementation(async () => {
+      wideAttempts += 1;
+      throw pgTimeoutError();
+    });
+    try {
+      await w.flush();
+    } finally {
+      wideSpy.mockRestore();
+    }
+    expect(wideAttempts).toBe(1);
+
+    // Row-level batch error falls back to per-bucket upsert so valid rows still persist
+    w.recordOutcome([{ intent: 'outcome:broad_unfiltered:normal', count: 1 }, { intent: 'latency_ms:le_500', count: 1 }]);
+    const origExec = engine.executeRaw.bind(engine);
+    let firstBatch = true;
+    const rowSpy = spyOn(engine, 'executeRaw').mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (firstBatch && sql.includes('INSERT INTO search_telemetry')) {
+        firstBatch = false;
+        throw new Error('synthetic row constraint failure');
+      }
+      return origExec(sql, params);
+    });
+    try {
+      await w.flush();
+    } finally {
+      rowSpy.mockRestore();
+    }
+    const stats = await readSearchStats(engine, { days: 1 });
+    expect(stats.outcomes.latency_buckets_ms.le_500).toBeGreaterThanOrEqual(1);
   });
 });

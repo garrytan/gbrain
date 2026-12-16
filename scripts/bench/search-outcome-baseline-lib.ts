@@ -317,6 +317,7 @@ export function parsePgTimeoutLog(logText: string): PgCancellationCounts {
     other_search: 0,
   };
   const parsePrefix = (line: string): { pid: string | null; app: string | null } => {
+    if (/^\s/.test(line)) return { pid: null, app: null };
     const m = /^[^\[]*\[(\d+)\](?:\s+\[([^\]]*)\])?/.exec(line);
     return { pid: m?.[1] ?? null, app: m?.[2] ?? null };
   };
@@ -331,13 +332,15 @@ export function parsePgTimeoutLog(logText: string): PgCancellationCounts {
     for (let j = i + 1; j < Math.min(lines.length, i + 80); j++) {
       const next = lines[j]!;
       const nextMeta = parsePrefix(next);
+      if (seenStatement) {
+        if (nextMeta.pid !== null || /\b(ERROR|FATAL|PANIC|LOG|WARNING|DETAIL|HINT|NOTICE|STATEMENT):/.test(next)) break;
+        stmtBuf += next + '\n';
+        continue;
+      }
       if (pid !== null && nextMeta.pid !== null && nextMeta.pid !== pid) continue;
-      if (/\b(ERROR|FATAL|PANIC):/.test(next)) break;
+      if (nextMeta.pid === pid && /\b(ERROR|FATAL|PANIC):/.test(next)) break;
       if (/\bSTATEMENT:/.test(next)) {
         seenStatement = true;
-        stmtBuf += next + '\n';
-      } else if (seenStatement) {
-        if (nextMeta.pid !== null && /\b(LOG|WARNING|DETAIL|HINT|NOTICE):/.test(next)) break;
         stmtBuf += next + '\n';
       }
     }

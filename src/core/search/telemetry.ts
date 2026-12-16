@@ -41,6 +41,10 @@ import type { BrainEngine } from '../engine.ts';
 import type { HybridSearchMeta } from '../types.ts';
 import { registerBackgroundWorkDrainer, type BackgroundWorkDrainMode } from '../background-work.ts';
 import { engineKey } from '../engine-key.ts';
+import { isDbAccessFailure } from '../pg-access-classify.ts';
+import { withoutRequestSignal } from '../request-signal.ts';
+import { withoutSearchConnectionBudget } from './connection-budget.ts';
+import { isTimeoutError } from './hybrid/degraded.ts';
 import {
   addSearchOutcomeTelemetryRow,
   createSearchOutcomeStatsAccumulator,
@@ -321,20 +325,33 @@ class TelemetryWriter {
     this.buckets = new Map();
     this.pendingCount = 0;
 
-    const allBuckets = [...snapshot.values()];
+    const allBuckets = [...snapshot.values()].sort(
+      (a, b) => a.date.localeCompare(b.date) || a.mode.localeCompare(b.mode) || a.intent.localeCompare(b.intent),
+    );
     const MAX_BATCH_BUCKETS = 200;
-    this.flushInFlight = (async () => {
+    const isWideDbError = (err: unknown): boolean => {
+      if (isTimeoutError(err) || isDbAccessFailure(err)) return true;
+      const code = (err as { code?: unknown } | null)?.code;
+      return typeof code === 'string' && (
+        code === '42P01' || code === '53300' || code === '40P01' ||
+        code === '57P01' || code === '57P02' || code === '57P03' ||
+        code === 'engine_capability_missing'
+      );
+    };
+    this.flushInFlight = withoutRequestSignal(() => withoutSearchConnectionBudget(() => (async () => {
       try {
         for (let offset = 0; offset < allBuckets.length; offset += MAX_BATCH_BUCKETS) {
           const chunk = allBuckets.slice(offset, offset + MAX_BATCH_BUCKETS);
           try {
             await this.upsertBuckets(engine, chunk);
-          } catch {
-            // Fall back to per-bucket upsert so one bad row never drops the rest.
+          } catch (batchErr) {
+            if (isWideDbError(batchErr)) break;
+            // Fall back to per-bucket upsert for row-level errors so one bad row never drops the rest.
             for (const b of chunk) {
               try {
                 await this.upsertBuckets(engine, [b]);
-              } catch {
+              } catch (rowErr) {
+                if (isWideDbError(rowErr)) return;
                 // swallow — telemetry write must never break the hot path.
                 // Per-bucket isolation: one bad row doesn't lose the others.
               }
@@ -344,31 +361,23 @@ class TelemetryWriter {
       } finally {
         this.flushInFlight = null;
       }
-    })();
+    })()));
     return this.flushInFlight;
   }
 
   private async upsertBuckets(engine: BrainEngine, batch: Bucket[]): Promise<void> {
-    const COLS = 14;
-    const valuesSql: string[] = [];
-    const params: unknown[] = [];
-    for (let i = 0; i < batch.length; i++) {
-      const b = batch[i]!;
-      const base = i * COLS;
-      valuesSql.push(
-        `(${Array.from({ length: COLS }, (_, c) => `$${base + c + 1}`).join(', ')}, now(), now())`,
-      );
-      params.push(
-        b.date, b.mode, b.intent, b.count, b.sum_results, b.sum_tokens, b.sum_budget_dropped,
-        b.cache_hit, b.cache_miss, b.sum_rank1_score, b.count_rank1, b.rank1_lt_solid,
-        b.rank1_solid, b.rank1_high,
-      );
-    }
     await engine.executeRaw(
       `INSERT INTO search_telemetry
          (date, mode, intent, count, sum_results, sum_tokens, sum_budget_dropped, cache_hit, cache_miss,
           sum_rank1_score, count_rank1, rank1_lt_solid, rank1_solid, rank1_high, first_seen, last_seen)
-       VALUES ${valuesSql.join(', ')}
+       SELECT u.date, u.mode, u.intent, u.count, u.sum_results, u.sum_tokens, u.sum_budget_dropped,
+              u.cache_hit, u.cache_miss, u.sum_rank1_score, u.count_rank1, u.rank1_lt_solid,
+              u.rank1_solid, u.rank1_high, now(), now()
+       FROM unnest(
+         $1::text[], $2::text[], $3::text[], $4::int4[], $5::int4[], $6::int4[], $7::int4[],
+         $8::int4[], $9::int4[], $10::float8[], $11::int4[], $12::int4[], $13::int4[], $14::int4[]
+       ) AS u(date, mode, intent, count, sum_results, sum_tokens, sum_budget_dropped, cache_hit, cache_miss,
+              sum_rank1_score, count_rank1, rank1_lt_solid, rank1_solid, rank1_high)
        ON CONFLICT (date, mode, intent) DO UPDATE SET
          count = search_telemetry.count + EXCLUDED.count,
          sum_results = search_telemetry.sum_results + EXCLUDED.sum_results,
@@ -382,7 +391,22 @@ class TelemetryWriter {
          rank1_solid = search_telemetry.rank1_solid + EXCLUDED.rank1_solid,
          rank1_high = search_telemetry.rank1_high + EXCLUDED.rank1_high,
          last_seen = now()`,
-      params,
+      [
+        batch.map(b => b.date),
+        batch.map(b => b.mode),
+        batch.map(b => b.intent),
+        batch.map(b => b.count),
+        batch.map(b => b.sum_results),
+        batch.map(b => b.sum_tokens),
+        batch.map(b => b.sum_budget_dropped),
+        batch.map(b => b.cache_hit),
+        batch.map(b => b.cache_miss),
+        batch.map(b => b.sum_rank1_score),
+        batch.map(b => b.count_rank1),
+        batch.map(b => b.rank1_lt_solid),
+        batch.map(b => b.rank1_solid),
+        batch.map(b => b.rank1_high),
+      ],
     );
   }
 
@@ -428,7 +452,7 @@ class TelemetryWriter {
 
   /** Drain all in-flight and residual buffered buckets to the database. */
   async drain(): Promise<void> {
-    while (this.flushInFlight || this.buckets.size > 0) {
+    while (this.flushInFlight || (this.buckets.size > 0 && this.liveEngine())) {
       await (this.flushInFlight ?? this.flush());
     }
   }

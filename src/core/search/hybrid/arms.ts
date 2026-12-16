@@ -254,7 +254,7 @@ export async function buildRelationalList(req: HybridRequest): Promise<SearchRes
       planner: resolvedMode.relational_planner,
       orientOneHop: resolvedMode.relational_orient_onehop ?? resolvedMode.relational_planner,
       onMeta: (m) => {
-        if (m.kind !== null) {
+        if (m.kind !== null && m.plan?.status !== 'unsupported') {
           recordSearchArmAttempt('relational');
           recordSearchArmStatus('relational', m.errored ? (m.timed_out ? 'timeout' : 'error') : 'ok');
         }
