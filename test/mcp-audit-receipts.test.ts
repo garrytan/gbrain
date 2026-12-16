@@ -916,4 +916,79 @@ describe('Tamper-evident audit receipt hash chaining, restart recovery, and evic
     expect(surRows[0]!.reason).toBe('high \ufffd and low \ufffd lone surrogates');
     expect(verifyAuditReceiptChain(surRows, { hmacSecret }).ok).toBe(true);
   });
+
+  test('NDJSON appendChainedBatch serializes concurrent calls, deduplicates intra-batch event_id, and isolates truncated trailing lines', async () => {
+    const dir = makeTmpDir();
+    const baseRec = {
+      namespace_id: 'ns-nd-r2',
+      agent_id: 'w-nd-r2',
+      grant_id: 'g-nd-r2',
+      token_sha256: '4'.repeat(64),
+      tool: 'search',
+      outcome: 'allow' as const,
+      code: 'OK',
+      latency_ms: 1,
+    };
+
+    // 1. Concurrent appendChainedBatch calls on same writer serialize without forking seq/chain
+    const concPath = join(dir, 'concurrent.ndjson');
+    const concWriter = createNdjsonAuditWriter(concPath);
+    const makeRaw = (eventId: string, runId: string): RelayAuditRecord => ({
+      event_id: eventId,
+      ts_ms: Date.now(),
+      namespace_id: baseRec.namespace_id,
+      agent_id: baseRec.agent_id,
+      worker_id: baseRec.agent_id,
+      grant_id: baseRec.grant_id,
+      token_sha256: baseRec.token_sha256,
+      tool: baseRec.tool,
+      outcome: baseRec.outcome,
+      ok: true,
+      status: 200,
+      code: baseRec.code,
+      latency_ms: baseRec.latency_ms,
+      run_id: runId,
+    });
+    await Promise.all([
+      concWriter.appendChainedBatch!([makeRaw('a'.repeat(32), 'run-conc')]),
+      concWriter.appendChainedBatch!([makeRaw('b'.repeat(32), 'run-conc')]),
+      concWriter.appendChainedBatch!([makeRaw('c'.repeat(32), 'run-conc')]),
+    ]);
+    const concRecs = readFileSync(concPath, 'utf8').trim().split('\n').map(l => JSON.parse(l) as RelayAuditRecord);
+    expect(concRecs.map(r => r.seq)).toEqual([1, 2, 3]);
+    expect(verifyAuditReceiptChain(concRecs).ok).toBe(true);
+
+    // 2. Intra-batch duplicate event_id deduplicates and reports duplicate drop
+    const dupPath = join(dir, 'dedup.ndjson');
+    const drops: string[] = [];
+    const dupSink = createRelayAuditSink({
+      writer: createNdjsonAuditWriter(dupPath),
+      maxBatchSize: 8,
+      flushIntervalMs: 10,
+      onDrop: (_e, reason) => drops.push(reason),
+    });
+    const dupId = 'd'.repeat(32);
+    dupSink.record({ ...baseRec, run_id: 'run-dup', event_id: dupId });
+    dupSink.record({ ...baseRec, run_id: 'run-dup', event_id: dupId });
+    dupSink.record({ ...baseRec, run_id: 'run-dup', event_id: 'e'.repeat(32) });
+    await dupSink.close();
+    const dupRecs = readFileSync(dupPath, 'utf8').trim().split('\n').map(l => JSON.parse(l) as RelayAuditRecord);
+    expect(dupRecs.map(r => r.seq)).toEqual([1, 2]);
+    expect(drops).toEqual(['duplicate']);
+    expect(verifyAuditReceiptChain(dupRecs).ok).toBe(true);
+
+    // 3. Truncated trailing NDJSON fragment without newline is isolated with leading '\n' on recovery
+    const truncPath = join(dir, 'truncated.ndjson');
+    const w1 = createNdjsonAuditWriter(truncPath);
+    await w1.appendChainedBatch!([makeRaw('1'.repeat(32), 'run-trunc')]);
+    appendFileSync(truncPath, '{"event_id":"partial-crash-line","seq":2');
+    const w2 = createNdjsonAuditWriter(truncPath);
+    await w2.appendChainedBatch!([makeRaw('2'.repeat(32), 'run-trunc')]);
+    await w2.appendChainedBatch!([makeRaw('3'.repeat(32), 'run-trunc')]);
+    const validTruncRecs = readFileSync(truncPath, 'utf8').split('\n').filter(Boolean).flatMap(l => {
+      try { return [JSON.parse(l) as RelayAuditRecord]; } catch { return []; }
+    });
+    expect(validTruncRecs.map(r => r.seq)).toEqual([1, 2, 3]);
+    expect(verifyAuditReceiptChain(validTruncRecs).ok).toBe(true);
+  });
 });

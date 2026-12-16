@@ -5,7 +5,7 @@
  * rejection/drop counters, and LF-normalized SHA-256 excerpt hashing.
  */
 import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { appendFile, chmod, mkdir } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { Database } from 'bun:sqlite';
@@ -339,6 +339,23 @@ export function verifyAuditReceiptChain(
   };
 }
 
+function fileNeedsLeadingNewline(absPath: string): boolean {
+  let fd: number | null = null;
+  try {
+    const st = lstatAuditPathOrNull(absPath);
+    if (!st || st.size === 0 || st.isSymbolicLink() || !st.isFile()) return false;
+    fd = openSync(absPath, 'r');
+    const buf = Buffer.allocUnsafe(1);
+    const n = readSync(fd, buf, 0, 1, st.size - 1);
+    return n === 1 && buf[0] !== 0x0a;
+  } catch (err: unknown) {
+    if (isEnoent(err)) return false;
+    throw err;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
 export function createNdjsonAuditWriter(filePath: string): RelayAuditWriter {
   const absPath = resolve(filePath);
   const assertSafeNdjsonPath = (): void => {
@@ -356,10 +373,17 @@ export function createNdjsonAuditWriter(filePath: string): RelayAuditWriter {
   assertSafeNdjsonPath();
 
   let initialized = false;
+  let checkTrailingNewline = true;
   let tipsLoaded = false;
   let tipsEvicted = false;
   let evictedTipBloom: Uint32Array | null = null;
   const persistedTips = new Map<string, AuditChainTip>();
+  let writeQueue: Promise<void> = Promise.resolve();
+  const enqueue = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = writeQueue.then(fn, fn);
+    writeQueue = next.then(() => undefined, () => undefined);
+    return next;
+  };
 
   const setBoundedTip = (key: string, tip: AuditChainTip): void => {
     const cur = persistedTips.get(key);
@@ -435,16 +459,18 @@ export function createNdjsonAuditWriter(filePath: string): RelayAuditWriter {
     }
     return null;
   };
-  const writeBatch = async (records: readonly RelayAuditRecord[]): Promise<void> => {
+  const writeBatchImpl = async (records: readonly RelayAuditRecord[]): Promise<void> => {
     if (records.length === 0) return;
     if (!initialized) {
       await mkdir(dirname(absPath), { recursive: true, mode: 0o700 });
       initialized = true;
     }
     assertSafeNdjsonPath();
-    const payload = records.map(r => JSON.stringify(r)).join('\n') + '\n';
+    const prefix = checkTrailingNewline && fileNeedsLeadingNewline(absPath) ? '\n' : '';
+    const payload = prefix + records.map(r => JSON.stringify(r)).join('\n') + '\n';
     try {
       await appendFile(absPath, payload, { encoding: 'utf8', mode: 0o600 });
+      checkTrailingNewline = false;
       if (process.platform !== 'win32' && !lstatAuditPathOrNull(absPath)?.isSymbolicLink()) {
         await chmod(absPath, 0o600).catch(() => {});
       }
@@ -453,6 +479,7 @@ export function createNdjsonAuditWriter(filePath: string): RelayAuditWriter {
       tipsLoaded = false;
       tipsEvicted = false;
       evictedTipBloom = null;
+      checkTrailingNewline = true;
       throw err;
     }
     if (tipsLoaded) {
@@ -464,20 +491,24 @@ export function createNdjsonAuditWriter(filePath: string): RelayAuditWriter {
     }
   };
   return {
-    writeBatch,
-    async appendChainedBatch(records, opts) {
+    writeBatch: (records) => enqueue(() => writeBatchImpl(records)),
+    appendChainedBatch: (records, opts) => enqueue(async () => {
       const tipsByStream = new Map<string, AuditChainTip>();
+      const batchSeen = new Set<string>();
       const written: RelayAuditRecord[] = [];
+      const ignored: RelayAuditRecord[] = [];
       for (const rec of records) {
+        if (batchSeen.has(rec.event_id)) { ignored.push(rec); continue; }
+        batchSeen.add(rec.event_id);
         const stream = streamKeyForRecord(rec);
         const cur = tipsByStream.get(stream) ?? lookupTip(stream) ?? { seq: 0, receipt_sha256: GENESIS_AUDIT_CHAIN_HASH };
         const chained = chainAuditRecord(rec, cur, opts?.hmacSecret);
         written.push(chained);
         tipsByStream.set(stream, { seq: chained.seq!, receipt_sha256: chained.receipt_sha256! });
       }
-      await writeBatch(written);
-      return { written, ignored: [] };
-    },
+      if (written.length > 0) await writeBatchImpl(written);
+      return { written, ignored };
+    }),
     lastChainTipForStream: lookupTip,
   };
 }
