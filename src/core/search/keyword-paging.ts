@@ -398,13 +398,18 @@ export type KeywordCount = { total: number; capped: boolean } | { unavailable: '
 const isTimeout = (e: unknown) => /statement timeout|canceling statement/i.test(e instanceof Error ? e.message : String(e))
   || (e as { code?: unknown } | null)?.code === '57014';
 
+const CALLER_CANCELLED = Symbol.for('gbrain.callerCancelled');
+
 export function isKeywordStatementTimeout(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
-  if (err instanceof Error && err.name === 'AbortError') return false;
+  if ((err as { name?: unknown }).name === 'AbortError') return false;
+  if ((err as Record<symbol, unknown>)[CALLER_CANCELLED] === true) return false;
+  const code = (err as { code?: unknown }).code;
+  if (code !== undefined && code !== null && code !== '' && code !== '57014') return false;
   const msg = err instanceof Error ? err.message : String((err as { message?: unknown }).message ?? '');
-  if (/due to user request/i.test(msg)) return false;
-  if (/statement[_ ]timeout|canceling statement due to statement timeout/i.test(msg)) return true;
-  return (err as { code?: unknown }).code === '57014';
+  if (/due to user request|user cancel/i.test(msg)) return false;
+  if (code === '57014') return /statement[_ ]timeout|due to statement timeout|deadline|timed out/i.test(msg);
+  return /canceling statement due to statement timeout/i.test(msg);
 }
 
 /** A non-timeout count failure is a bug, not load: its SQLSTATE is logged once per process. */
@@ -582,7 +587,7 @@ export async function runKeywordOnlySearch(
   onDegraded: (entry: DegradedStageEntry) => void,
 ): Promise<SearchResult[]> {
   try {
-    return await engine.searchKeyword(query, { ...opts, keywordTimeoutCache: true });
+    return await engine.searchKeyword(query, { keywordTimeoutCache: true, ...opts });
   } catch (err) {
     rethrowCapabilityRefusal(err);
     if (err instanceof OperationError || isDatetimeInputError(err)) throw err;

@@ -13,8 +13,9 @@ import { stampEvidenceSafe } from './context.ts';
 import { stampContentFlags } from '../search/hybrid.ts';
 import { isKeywordSkippedAfterTimeout } from '../postgres-engine/keyword-timeout-cache.ts';
 import { loadSearchModeConfig, resolveSearchMode } from '../search/mode.ts';
+import { hasCJK } from '../cjk.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { isKeywordStatementTimeout } from '../search/keyword-paging.ts';
+import { isKeywordStatementTimeout, keywordOnlyBounds } from '../search/keyword-paging.ts';
 import { searchLimitCap } from '../search/eval-pool-depth.ts';
 import { filterExcludedRows, sanitizeLiteralWebsearchQuery, type ParsedQueryOperators } from '../search/query-operators.ts';
 import { isDatetimeInputError } from '../utils.ts';
@@ -42,6 +43,10 @@ export async function recallKeylessKeywordRows(
   // GST-5929: when invoked from natural-language `question` (no parsed query operators), compile literal lexical input consistently with hybrid LITERAL_QUERY_OPERATORS.
   const lexicalQuery = operators ? operators.compiledWebsearchQuery : sanitizeLiteralWebsearchQuery(queryText);
   const fetchLimit = operators?.hasExclusions ? Math.min(limit * 2, searchLimitCap()) : limit;
+  const pushStageOnce = (entry: DegradedStageEntry) => {
+    if (!stages.some(s => s.stage === entry.stage)) stages.push(entry);
+  };
+  const bounds = await keywordOnlyBounds(ctx.engine, lexicalQuery, pushStageOnce);
   const kwOpts: SearchOpts = {
     limit: fetchLimit,
     excludePrivate,
@@ -50,12 +55,7 @@ export async function recallKeylessKeywordRows(
     // GST-5929: natural-language question fallback (no explicit query operators) relaxes to OR-of-terms when strict AND finds 0 rows.
     ...(operators ? {} : { orFallback: true }),
     ...searchScope,
-    onKeywordIncomplete: reason => {
-      stages.push({ stage: 'keyword_candidates_incomplete', reason });
-    },
-  };
-  const pushStageOnce = (entry: DegradedStageEntry) => {
-    if (!stages.some(s => s.stage === entry.stage)) stages.push(entry);
+    ...bounds,
   };
   const runKeyword = async (query: string, opts: SearchOpts): Promise<{ rows: SearchResult[]; timedOut: boolean }> => {
     try {
@@ -68,7 +68,7 @@ export async function recallKeylessKeywordRows(
         return { rows: [], timedOut: true };
       }
       if (isKeywordStatementTimeout(err)) {
-        pushStageOnce({ stage: 'keyword_arm_failed', reason: 'timeout' });
+        pushStageOnce({ stage: hasCJK(query) ? 'keyword_candidates_incomplete' : 'keyword_arm_failed', reason: 'timeout' });
         return { rows: [], timedOut: true };
       }
       throw err;

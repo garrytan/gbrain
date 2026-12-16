@@ -22,7 +22,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { hybridSearch } from '../../src/core/search/hybrid.ts';
-import { readKeywordPage, searchCountLine } from '../../src/core/search/keyword-paging.ts';
+import { isKeywordStatementTimeout, readKeywordPage, runKeywordOnlySearch, searchCountLine } from '../../src/core/search/keyword-paging.ts';
+import { cliKeywordCountLine } from '../../src/core/search/keyword-count-text.ts';
 import { operationsByName } from '../../src/core/operations.ts';
 import { OperationError, type OperationContext } from '../../src/core/ops/contract.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
@@ -340,6 +341,18 @@ describe('search timeout fallbacks (GST-7032)', () => {
       const cliOut = applyCliOpNotices(cliRows, true, { op: 'search', retrieval: cliMeta });
       expect(cliOut.stderr).toContain('keyword_arm_failed');
       expect(cliOut.stderr).toContain('[gbrain degraded:');
+      const cliCount = cliKeywordCountLine(cliRows, cliMeta);
+      expect(cliCount).not.toContain('No more keyword matches.');
+      expect(cliCount).toContain('Keyword page read timed out');
+      const cliCountUnavailable = cliKeywordCountLine([], {
+        match: 'keyword',
+        degraded: [
+          { stage: 'keyword_count_unavailable', reason: 'timeout' },
+          { stage: 'keyword_arm_failed', reason: 'timeout' },
+        ],
+      });
+      expect(cliCountUnavailable).not.toContain('No more keyword matches.');
+      expect(cliCountUnavailable).toContain('Keyword page read timed out');
     });
 
     test('CJK search --match keyword still stamps keyword_candidates_incomplete: timeout and avoids misleading no-more-matches text', async () => {
@@ -539,6 +552,53 @@ describe('search timeout fallbacks (GST-7032)', () => {
           'or-retry: ' + label,
         ).rejects.toThrow();
       }
+    });
+
+    test('CJK mcp_keyword_only and operator-bearing keyless recall stamp keyword_candidates_incomplete and respect keywordTimeoutCache=false', async () => {
+      await engine.setConfig('search.mcp_keyword_only', 'true');
+      const cjkTimeoutEngine = overlayEngine(engine, {
+        searchKeyword: async () => { throw pgStatementTimeout(); },
+      });
+      const mcpRes = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+        dispatchToolCall(cjkTimeoutEngine, 'search', { query: '좌석 업그레이드', limit: 5 }, {
+          remote: true,
+          transport: 'http',
+          sourceId: 'default',
+        }),
+      );
+      expect(mcpRes.isError).toBeUndefined();
+      const mcpMeta = mcpRes._meta as { retrieval?: { degraded?: unknown[] } };
+      expect(mcpMeta.retrieval?.degraded).toContainEqual({ stage: 'keyword_candidates_incomplete', reason: 'timeout' });
+
+      const metas: Array<{ key: string; value: unknown }> = [];
+      const recallOut = await operationsByName.recall.handler(
+        localCtx(cjkTimeoutEngine, (k, v) => metas.push({ key: k, value: v })),
+        { query: '"좌석 업그레이드" -obsolete', budget_tokens: 2000 },
+      ) as { facts: unknown[] };
+      expect(Array.isArray(recallOut.facts)).toBe(true);
+      const recallMeta = metas.find(m => m.key === 'retrieval')?.value as { degraded?: unknown[] } | undefined;
+      expect(recallMeta?.degraded).toContainEqual({ stage: 'keyword_candidates_incomplete', reason: 'timeout' });
+
+      let seenCacheOpt: boolean | undefined;
+      const optEngine = overlayEngine(engine, {
+        searchKeyword: async (_q: string, o?: SearchOpts) => {
+          seenCacheOpt = o?.keywordTimeoutCache;
+          return [];
+        },
+      });
+      await runKeywordOnlySearch(optEngine, 'telemetry', { keywordTimeoutCache: false }, () => {});
+      expect(seenCacheOpt).toBe(false);
+    });
+
+    test('isKeywordStatementTimeout rejects non-57014 SQLSTATEs, caller-cancelled 57014, localized user cancels, and non-Error AbortError', () => {
+      expect(isKeywordStatementTimeout(pgStatementTimeout())).toBe(true);
+      expect(isKeywordStatementTimeout(Object.assign(new Error('invalid value for parameter "statement_timeout"'), { code: '22023' }))).toBe(false);
+      expect(isKeywordStatementTimeout(Object.assign(new Error('invalid input syntax for type timestamp'), { code: '22007' }))).toBe(false);
+      expect(isKeywordStatementTimeout({ name: 'AbortError', message: 'aborted' })).toBe(false);
+      const callerCancelled = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+      Object.defineProperty(callerCancelled, Symbol.for('gbrain.callerCancelled'), { value: true });
+      expect(isKeywordStatementTimeout(callerCancelled)).toBe(false);
+      expect(isKeywordStatementTimeout(Object.assign(new Error('annulation de la requete'), { code: '57014' }))).toBe(false);
     });
   });
 });
