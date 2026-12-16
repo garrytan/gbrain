@@ -1019,6 +1019,18 @@ export async function scenarioRelationalRecallFindings4And5(engine: BrainEngine)
   expect(chainWin.map(r => r.slug)).toEqual(['people/founder-win-late']);
   expect(chainWinMeta?.plan?.answers).toBe(1);
 
+  // p2/red-team#2 (v2): cutoffRelationalFanout traverses pre-afterDate intermediate bridge (connects + intro) without leaking bridge
+  await seedPage(engine, 'people/br-alice', { sourceId: src, type: 'person', title: 'Bridge Alice', effectiveDate: '2024-01-01T00:00:00Z' });
+  await seedPage(engine, 'companies/br-acme', { sourceId: src, type: 'company', title: 'Bridge Acme', effectiveDate: '2024-06-01T00:00:00Z' });
+  await seedPage(engine, 'companies/br-deal', { sourceId: src, type: 'company', title: 'Bridge Deal 2026', effectiveDate: '2026-02-01T00:00:00Z' });
+  await seedPage(engine, 'people/br-bob', { sourceId: src, type: 'person', title: 'Bridge Bob', effectiveDate: '2024-01-01T00:00:00Z' });
+  await engine.addLink('people/br-alice', 'companies/br-acme', 'bridge1', 'works_at', 'markdown', 'people/br-alice', undefined, { fromSourceId: src, toSourceId: src, originSourceId: src });
+  await engine.addLink('companies/br-acme', 'companies/br-deal', 'bridge2', 'invested_in', 'markdown', 'companies/br-acme', undefined, { fromSourceId: src, toSourceId: src, originSourceId: src });
+  await engine.addLink('people/br-bob', 'companies/br-deal', 'bridge3', 'advises', 'markdown', 'people/br-bob', undefined, { fromSourceId: src, toSourceId: src, originSourceId: src });
+  const brOpts = { sourceId: src, afterDate: '2026-01-01T00:00:00Z', afterDateInclusive: true, beforeDate: '2026-06-01T00:00:00Z', beforeDateInclusive: true };
+  expect((await buildRelationalArm(engine, 'What connects Bridge Alice and Bridge Bob?', brOpts)).map(r => r.slug)).toEqual(['companies/br-deal']);
+  expect((await buildRelationalArm(engine, 'Who can introduce me to Bridge Alice?', brOpts)).map(r => r.slug)).toEqual(['companies/br-deal']);
+
   // p2/red-team#4 & adversarial-native#9: dense 22-node clique + 2-hop tail + amends edge in frontier-dedup BFS
   const bfsSrc = 'rr-bfs-clique-src';
   await ensureSource(engine, bfsSrc);
@@ -1230,18 +1242,23 @@ export async function scenarioThinkGatherUntilPropagation(engine: BrainEngine): 
   expect(combinedGather.pages.map(p => p.slug)).not.toContain('notes/quasar-pre');
   expect(combinedGather.pages.map(p => p.slug)).not.toContain('notes/quasar-post');
 
-  // p2/specialist-batched#6: wider question window (2026) + 55 post-cutoff pages MUST NOT starve pre-cutoff page under until
+  // p2/specialist-batched#6 + v2#1: wider window + 55 exact next-day midnight pages MUST NOT starve pre-cutoff page under exclusive until/afterDate
   const wfSrc = 'gather-wf-clamp-src';
   await ensureSource(engine, wfSrc);
   await seedPage(engine, 'notes/wf-pre', { sourceId: wfSrc, type: 'note', title: 'WF Pre Jan', body: 'january floor note', effectiveDate: '2026-01-05T12:00:00Z' });
+  await seedPage(engine, 'notes/wf-after-us', { sourceId: wfSrc, type: 'note', title: 'WF After US', body: 'after microsecond survivor', effectiveDate: '2026-01-16T00:00:00.000001Z' });
   for (let i = 0; i < 55; i++) {
-    await seedPage(engine, `notes/wf-post-${i}`, { sourceId: wfSrc, type: 'note', title: `WF Post ${i}`, body: 'march flood', effectiveDate: '2026-03-10T12:00:00Z' });
+    await seedPage(engine, `notes/wf-post-${i}`, { sourceId: wfSrc, type: 'note', title: `WF Post ${i}`, body: 'midnight boundary flood', effectiveDate: '2026-01-16T00:00:00Z' });
   }
   const qWin2026 = parseTemporalWindow('2026-01-01', '2026-12-31')!;
   const wfRes = await runGather(engine, {
     question: 'unrelated floor token', sourceId: wfSrc, window: qWin2026, windowSource: 'question', until: '2026-01-15', remote: false,
   });
   expect(wfRes.pages.map(p => p.slug)).toContain('notes/wf-pre');
+  const wfExclAfter = await runGather(engine, {
+    question: 'unrelated floor token', sourceId: wfSrc, window: qWin2026, windowSource: 'question', afterDate: '2026-01-16T00:00:00Z', afterDateInclusive: false, remote: false,
+  });
+  expect(wfExclAfter.pages.map(p => p.slug)).toContain('notes/wf-after-us');
 
   // p2/red-team#3: resolveAnchorPage blocks archived, quarantined, and needs_rederive anchors & stops archived from shadowing live
   const archAncSrc = 'a-gather-archived';
@@ -1292,6 +1309,23 @@ export async function scenarioThinkGatherUntilPropagation(engine: BrainEngine): 
   expect(submsIn.pages.map(p => p.slug)).toContain('notes/subms-anchor');
   expect(submsIn.graphSlugs).toContain('notes/subms-anchor');
   expect((await runGather(engine, { question: 'midyear2026', sourceId: src, beforeDate: '2026-02-01T00:00:00Z', beforeDateInclusive: true, until: '2026-12-31', remote: false })).pages.map(p => p.slug)).not.toContain('notes/mid-year-2026');
+
+  // v2/red-team#1: caller window intersects with looser beforeDate/afterDate across pages, anchor, takes, and graph
+  const cwMidId = await imp('notes/cw-mid', 'CW Mid', 'cwtoken mid march', '2026-03-01T00:00:00Z');
+  await engine.addLink('notes/quasar-pre', 'notes/cw-mid', 'cw-edge', 'related', 'markdown', 'notes/quasar-pre', undefined, { fromSourceId: src, toSourceId: src, originSourceId: src });
+  await engine.addTakesBatch([{ page_id: cwMidId, row_num: 1, claim: 'cwtoken mid march take', kind: 'take', holder: 'world', weight: 0.9, since_date: '2026-03-10' }]);
+  const cwTightUpper = await runGather(engine, {
+    question: 'cwtoken', anchor: 'notes/cw-mid', sourceId: src, window: parseTemporalWindow('2026-01-01', '2026-01-15')!, windowSource: 'caller', beforeDate: '2026-06-01T00:00:00Z', remote: false,
+  });
+  expect(cwTightUpper.pages.map(p => p.slug)).not.toContain('notes/cw-mid');
+  expect(cwTightUpper.takes.map(t => t.claim)).not.toContain('cwtoken mid march take');
+  expect(cwTightUpper.graphSlugs).not.toContain('notes/cw-mid');
+  const cwGraph = await runGather(engine, { question: 'cwtoken', anchor: 'notes/quasar-pre', sourceId: src, window: parseTemporalWindow('2026-01-01', '2026-01-15')!, windowSource: 'caller', beforeDate: '2026-06-01T00:00:00Z', remote: false });
+  expect(cwGraph.graphSlugs).not.toContain('notes/cw-mid');
+  const cwTightLower = await runGather(engine, {
+    question: 'quasar launch', sourceId: src, window: parseTemporalWindow('2026-02-01', '2026-06-01')!, windowSource: 'caller', afterDate: '2026-01-01T00:00:00Z', afterDateInclusive: true, remote: false,
+  });
+  expect(cwTightLower.pages.map(p => p.slug)).not.toContain('notes/quasar-pre');
 
   // outside-voice#7 & p2/red-team#8: graph failure clears BOTH graphSlugs and graphRefs; no-bounds keeps anchor in graphRefs
   const failGraphEngine = new Proxy(engine, {

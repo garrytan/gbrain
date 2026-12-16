@@ -148,6 +148,23 @@ interface GatherDateBounds {
   beforeDateInclusive?: boolean;
 }
 
+const MIN_UTC_MICROS = parseStrictUtcMicros('0001-01-01T00:00:00Z', 'min').micros;
+const MAX_UTC_MICROS = parseStrictUtcMicros('9999-12-31T23:59:59.999999Z', 'max').micros;
+
+function formatUtcMicros(totalUs: bigint): string {
+  const msBig = totalUs >= 0n ? totalUs / 1000n : (totalUs - 999n) / 1000n;
+  const subMsUs = Number(totalUs - msBig * 1000n);
+  const d = new Date(Number(msBig));
+  const y = String(d.getUTCFullYear()).padStart(4, '0');
+  const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const da = String(d.getUTCDate()).padStart(2, '0');
+  const h = String(d.getUTCHours()).padStart(2, '0');
+  const mi = String(d.getUTCMinutes()).padStart(2, '0');
+  const s = String(d.getUTCSeconds()).padStart(2, '0');
+  const frac = `${String(d.getUTCMilliseconds()).padStart(3, '0')}${String(subMsUs).padStart(3, '0')}`.replace(/0+$/, '');
+  return frac ? `${y}-${mo}-${da}T${h}:${mi}:${s}.${frac}Z` : `${y}-${mo}-${da}T${h}:${mi}:${s}Z`;
+}
+
 function resolvePartialOrSearchBound(raw: string, boundary: 'since' | 'until'): UtcDateBound {
   const s = raw.trim();
   const partial = resolvePartialUtcBound(s, boundary);
@@ -177,17 +194,55 @@ function resolveGatherDateBounds(opts: ThinkGatherOpts): GatherDateBounds {
     upper = upper ? resolveTighterUpperBound(upper, r) : r;
   }
   if (opts.window && opts.windowSource === 'caller') {
-    if (!lower && opts.window.startMs !== null) {
-      lower = { iso: normalizeStrictUtcTimestamp(new Date(opts.window.startMs).toISOString(), 'window.startMs'), inclusive: true };
+    if (opts.window.startMs !== null) {
+      if (!Number.isFinite(opts.window.startMs)) throw new TypeError(`invalid window.startMs value: ${String(opts.window.startMs)}`);
+      const wLower: UtcDateBound = { iso: normalizeStrictUtcTimestamp(new Date(opts.window.startMs).toISOString(), 'window.startMs'), inclusive: true };
+      lower = lower ? resolveTighterLowerBound(lower, wLower) : wLower;
     }
-    if (!upper && opts.window.endMs !== null) {
-      upper = { iso: normalizeStrictUtcTimestamp(new Date(opts.window.endMs).toISOString(), 'window.endMs'), inclusive: true };
+    if (opts.window.endMs !== null) {
+      if (!Number.isFinite(opts.window.endMs)) throw new TypeError(`invalid window.endMs value: ${String(opts.window.endMs)}`);
+      const wUpper: UtcDateBound = { iso: normalizeStrictUtcTimestamp(new Date(opts.window.endMs).toISOString(), 'window.endMs'), inclusive: true };
+      upper = upper ? resolveTighterUpperBound(upper, wUpper) : wUpper;
     }
   }
   return {
     ...(lower ? { afterDate: lower.iso, afterDateInclusive: lower.inclusive } : {}),
     ...(upper ? { beforeDate: upper.iso, beforeDateInclusive: upper.inclusive } : {}),
   };
+}
+
+function clampWindowFloorRange(
+  window: TemporalWindow,
+  resolvedBounds: GatherDateBounds,
+): { empty: true } | { empty: false; effective_after?: string; effective_before?: string } {
+  let effAfterUs: bigint | null = null;
+  if (resolvedBounds.afterDate) {
+    const raw = parseStrictUtcMicros(resolvedBounds.afterDate, 'afterDate').micros;
+    effAfterUs = resolvedBounds.afterDateInclusive === true ? raw : raw + 1n;
+  }
+  if (window.startMs !== null && Number.isFinite(window.startMs)) {
+    const winStartUs = BigInt(Math.trunc(window.startMs)) * 1000n;
+    effAfterUs = effAfterUs !== null && effAfterUs >= winStartUs ? effAfterUs : winStartUs;
+  }
+  let effBeforeUs: bigint | null = null;
+  if (resolvedBounds.beforeDate) {
+    const raw = parseStrictUtcMicros(resolvedBounds.beforeDate, 'beforeDate').micros;
+    effBeforeUs = resolvedBounds.beforeDateInclusive === true ? raw : raw - 1n;
+  }
+  if (window.endMs !== null && Number.isFinite(window.endMs)) {
+    const winEndUs = BigInt(Math.trunc(window.endMs)) * 1000n;
+    effBeforeUs = effBeforeUs !== null && effBeforeUs <= winEndUs ? effBeforeUs : winEndUs;
+  }
+  if (
+    (effAfterUs !== null && effAfterUs > MAX_UTC_MICROS)
+    || (effBeforeUs !== null && effBeforeUs < MIN_UTC_MICROS)
+    || (effAfterUs !== null && effBeforeUs !== null && effAfterUs > effBeforeUs)
+  ) {
+    return { empty: true };
+  }
+  const effective_after = effAfterUs !== null && effAfterUs >= MIN_UTC_MICROS ? formatUtcMicros(effAfterUs) : undefined;
+  const effective_before = effBeforeUs !== null && effBeforeUs <= MAX_UTC_MICROS ? formatUtcMicros(effBeforeUs) : undefined;
+  return { empty: false, ...(effective_after ? { effective_after } : {}), ...(effective_before ? { effective_before } : {}) };
 }
 
 export async function runGather(
@@ -262,20 +317,11 @@ export async function runGather(
       onMeta,
     })).then(filterSearchHitsByBounds),
     (() => {
-      const boundAfter = resolvedBounds.afterDate ? parseStrictUtcMicros(resolvedBounds.afterDate, 'afterDate') : null;
-      const boundBefore = resolvedBounds.beforeDate ? parseStrictUtcMicros(resolvedBounds.beforeDate, 'beforeDate') : null;
-      const effAfterIso = window.startMs !== null && boundAfter !== null
-        ? (boundAfter.micros >= BigInt(window.startMs) * 1000n ? resolvedBounds.afterDate! : new Date(window.startMs).toISOString())
-        : (resolvedBounds.afterDate ?? (window.startMs !== null ? new Date(window.startMs).toISOString() : undefined));
-      const effBeforeIso = window.endMs !== null && boundBefore !== null
-        ? (boundBefore.micros <= BigInt(window.endMs) * 1000n ? resolvedBounds.beforeDate! : new Date(window.endMs).toISOString())
-        : (resolvedBounds.beforeDate ?? (window.endMs !== null ? new Date(window.endMs).toISOString() : undefined));
-      if (effAfterIso && effBeforeIso && parseStrictUtcMicros(effAfterIso, 'afterDate').micros > parseStrictUtcMicros(effBeforeIso, 'beforeDate').micros) {
-        return Promise.resolve([] as Page[]);
-      }
+      const range = clampWindowFloorRange(window, resolvedBounds);
+      if (range.empty) return Promise.resolve([] as Page[]);
       return engine.listPages({
-        ...(effAfterIso ? { effective_after: effAfterIso } : {}),
-        ...(effBeforeIso ? { effective_before: effBeforeIso } : {}),
+        ...(range.effective_after ? { effective_after: range.effective_after } : {}),
+        ...(range.effective_before ? { effective_before: range.effective_before } : {}),
         limit: 50, ...pageScope,
         excludeSlugPrefixes: resolveHardExcludes(),
       });

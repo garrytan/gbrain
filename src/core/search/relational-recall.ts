@@ -757,8 +757,9 @@ async function cutoffRelationalFanout(
   const chunkManifest = await chunkManifestReads(engine);
   const params: unknown[] = [seeds, depth, limit];
   const policy = hasReadPolicy(opts) ? opts : undefined;
-  const seed = pageReadFilter('p', policy, params, true) + temporalBoundsClause('p', upperOnlyBounds(bounds), params);
-  const step = pageReadFilter('p2', policy, params, true) + temporalBoundsClause('p2', bounds, params);
+  const upperBounds = upperOnlyBounds(bounds);
+  const seed = pageReadFilter('p', policy, params, true) + temporalBoundsClause('p', upperBounds, params);
+  const step = pageReadFilter('p2', policy, params, true) + temporalBoundsClause('p2', upperBounds, params);
   const origin = originCutoffFilterSql('l', 'orig', policy, bounds, params);
   let seedIdentities = '';
   if (opts.seedRefs !== undefined) {
@@ -784,15 +785,22 @@ async function cutoffRelationalFanout(
       ? 'JOIN links l ON l.to_page_id = w.id JOIN pages p2 ON p2.id = l.from_page_id'
       : `JOIN links l ON (l.from_page_id = w.id OR l.to_page_id = w.id)
          JOIN pages p2 ON p2.id = CASE WHEN l.from_page_id = w.id THEN l.to_page_id ELSE l.from_page_id END`;
+  let outerAfterSql = '';
+  if (bounds.afterDate) {
+    params.push(bounds.afterDate);
+    outerAfterSql = ` AND n.node_ts ${bounds.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
+  }
   const rows = await execRelationalRaw<Record<string, unknown>>(engine, `
     WITH RECURSIVE walk AS (
       SELECT p.id, p.slug, p.source_id, 0::int AS depth,
         ARRAY[p.id] AS visited, ARRAY[p.slug] AS path,
-        p.source_id AS seed_source, NULL::text AS last_link_type, ARRAY[]::text[] AS edges
+        p.source_id AS seed_source, NULL::text AS last_link_type, ARRAY[]::text[] AS edges,
+        COALESCE(p.effective_date, p.updated_at, p.created_at) AS node_ts
       FROM pages p WHERE p.slug = ANY($1::text[]) AND ${seed} ${seedIdentities}
       UNION ALL
       SELECT p2.id, p2.slug, p2.source_id, w.depth + 1,
-        w.visited || p2.id, w.path || p2.slug, w.seed_source, l.link_type, w.edges || (${edgeExpr})
+        w.visited || p2.id, w.path || p2.slug, w.seed_source, l.link_type, w.edges || (${edgeExpr}),
+        COALESCE(p2.effective_date, p2.updated_at, p2.created_at) AS node_ts
       FROM walk w ${recurStep}
       WHERE w.depth < $2 AND NOT (p2.id = ANY(w.visited))
         AND p2.source_id = w.seed_source AND ${step} AND ${origin}
@@ -808,7 +816,7 @@ async function cutoffRelationalFanout(
       (SELECT cc.id FROM content_chunks cc WHERE cc.page_id = n.id AND ${chunkGenerationProbe('cc', chunkManifest)}
         ${requiresSafeChunks(opts) ? `AND EXISTS (SELECT 1 FROM pages cp WHERE cp.id = n.id AND ${safeChunksFilter('cp')})` : ''}
         ORDER BY cc.chunk_index ASC LIMIT 1) AS canonical_chunk_id
-    FROM walk n WHERE n.depth > 0 GROUP BY n.source_id, n.slug, n.id
+    FROM walk n WHERE n.depth > 0${outerAfterSql} GROUP BY n.source_id, n.slug, n.id
     ORDER BY hop ASC, edge_count DESC, n.source_id ASC, n.slug ASC LIMIT $3`, params);
   return rows.map(row => ({
     source_id: row.source_id as string, slug: row.slug as string,
