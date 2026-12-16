@@ -294,7 +294,9 @@ fn stdio_json_rpc_mcp_remote_only_enforcement() {
     // id=2 tools/list lists contract tools.
     assert!(lines[1]["result"]["tools"].as_array().unwrap().len() >= 8);
 
-    // id=3 exhaustive_set_query incomplete_extraction => structured_index_complete=true, originating_corpus_complete=false, count=null.
+    // id=3 exhaustive_set_query incomplete_extraction over RemoteOnly MCP => both axes fail closed
+    // (IncompleteCorpusExtraction + PolicyFailClosed), count=null; trusted local still proves Case (v)
+    // (structured_index_complete=true, originating_corpus_complete=false, count=null).
     assert_eq!(lines[2]["result"]["isError"], json!(false));
     let env3: WireEnvelope =
         serde_json::from_str(lines[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -302,14 +304,44 @@ fn stdio_json_rpc_mcp_remote_only_enforcement() {
         WireEnvelope::Success(s) => match s.result {
             KernelResponse::ExhaustiveSet(rep) => {
                 assert!(!rep.complete);
-                assert!(rep.structured_index_complete);
+                assert!(!rep.structured_index_complete);
                 assert!(!rep.originating_corpus_complete);
+                assert!(
+                    rep.incomplete_reasons
+                        .contains(&IncompleteReason::IncompleteCorpusExtraction)
+                );
+                assert!(
+                    rep.incomplete_reasons
+                        .contains(&IncompleteReason::PolicyFailClosed)
+                );
                 assert_eq!(rep.count_status, CountStatus::Unknown);
                 assert_eq!(rep.count, None);
             }
             other => panic!("unexpected result: {other:?}"),
         },
         WireEnvelope::Error(e) => panic!("unexpected error: {e:?}"),
+    }
+    let local_case_v = StandaloneKernel::open_local().unwrap();
+    match local_case_v
+        .execute(KernelCommand::ExhaustiveSetQuery {
+            scope: WireAccessScope {
+                remote: false,
+                exclude_private: false,
+                ..WireAccessScope::default()
+            },
+            as_of_us: TimestampUs::from_secs(1_765_800_000).unwrap(),
+            universe: SafeText::new("incomplete_extraction").unwrap(),
+        })
+        .unwrap()
+    {
+        KernelResponse::ExhaustiveSet(rep) => {
+            assert!(!rep.complete);
+            assert!(rep.structured_index_complete);
+            assert!(!rep.originating_corpus_complete);
+            assert_eq!(rep.count_status, CountStatus::Unknown);
+            assert_eq!(rep.count, None);
+        }
+        other => panic!("unexpected result: {other:?}"),
     }
 
     // id=4 remote=false over MCP MUST fail with isError=true & permission_denied.
@@ -522,7 +554,13 @@ fn pass1_security_hardening_regressions() {
         .unwrap();
     match ex_early {
         KernelResponse::ExhaustiveSet(rep) => {
-            assert!(rep.complete);
+            assert!(!rep.complete);
+            assert_eq!(rep.count_status, CountStatus::Unknown);
+            assert_eq!(rep.count, None);
+            assert_eq!(
+                rep.incomplete_reasons,
+                vec![IncompleteReason::PolicyFailClosed]
+            );
             assert!(
                 !rep.qualifying_entity_ids
                     .iter()
@@ -534,6 +572,25 @@ fn pass1_security_hardening_regressions() {
     }
 
     let local = StandaloneKernel::open_local().unwrap();
+    match local
+        .execute(KernelCommand::ExhaustiveSetQuery {
+            scope: WireAccessScope {
+                remote: false,
+                exclude_private: false,
+                ..WireAccessScope::default()
+            },
+            as_of_us: as_of,
+            universe: SafeText::new("complete_positive").unwrap(),
+        })
+        .unwrap()
+    {
+        KernelResponse::ExhaustiveSet(rep) => {
+            assert!(rep.complete);
+            assert_eq!(rep.count_status, CountStatus::Exact);
+            assert_eq!(rep.count, Some(2));
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
     // Seeded kernel starts with default spaces; fill up to 64 and verify next registration fails.
     let mut overflow_hit = false;
     for i in 0..70_u32 {
@@ -1051,11 +1108,17 @@ fn defect5_source_filter_rows_scanned_and_w1_honesty() {
         other => panic!("unexpected: {other:?}"),
     }
 
-    // Default proved_zero scans real non-qualifying rows honestly (rows_scanned=3, ExactZero),
-    // and seeding an ExplicitlyFalsified row into proved_zero honestly returns count=Some(1).
-    match remote
+    // Default proved_zero scans real non-qualifying rows honestly (rows_scanned=3, ExactZero locally;
+    // remote fails closed with PolicyFailClosed while preserving rows_scanned and authorized entities),
+    // and seeding an ExplicitlyFalsified row into proved_zero honestly returns count=Some(1) locally.
+    let local_all = WireAccessScope {
+        remote: false,
+        exclude_private: false,
+        ..WireAccessScope::default()
+    };
+    match local
         .execute(KernelCommand::ExhaustiveSetQuery {
-            scope: WireAccessScope::default(),
+            scope: local_all.clone(),
             as_of_us: as_of,
             universe: SafeText::new("proved_zero").unwrap(),
         })
@@ -1069,8 +1132,28 @@ fn defect5_source_filter_rows_scanned_and_w1_honesty() {
         }
         other => panic!("unexpected: {other:?}"),
     }
+    match remote
+        .execute(KernelCommand::ExhaustiveSetQuery {
+            scope: WireAccessScope::default(),
+            as_of_us: as_of,
+            universe: SafeText::new("proved_zero").unwrap(),
+        })
+        .unwrap()
+    {
+        KernelResponse::ExhaustiveSet(rep) => {
+            assert!(!rep.complete);
+            assert_eq!(rep.count_status, CountStatus::Unknown);
+            assert_eq!(rep.count, None);
+            assert_eq!(
+                rep.incomplete_reasons,
+                vec![IncompleteReason::PolicyFailClosed]
+            );
+            assert_eq!(rep.rows_scanned, 3);
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
 
-    let pz_honesty = StandaloneKernel::open_remote_only().unwrap();
+    let pz_honesty = StandaloneKernel::open_local().unwrap();
     pz_honesty
         .seed_universe_row(
             "proved_zero",
@@ -1083,7 +1166,7 @@ fn defect5_source_filter_rows_scanned_and_w1_honesty() {
         .unwrap();
     match pz_honesty
         .execute(KernelCommand::ExhaustiveSetQuery {
-            scope: WireAccessScope::default(),
+            scope: local_all,
             as_of_us: as_of,
             universe: SafeText::new("proved_zero").unwrap(),
         })
@@ -1101,10 +1184,11 @@ fn defect5_source_filter_rows_scanned_and_w1_honesty() {
         other => panic!("unexpected: {other:?}"),
     }
 
-    // Seed an unauthorized private row at T_secret in complete_positive, plus a private row in "personal".
-    // Verify: (a) source_filter=["work"] ignores "personal" without PolicyFailClosed;
+    // Seed an unauthorized private row at T_secret in complete_positive in "personal".
+    // Verify: (a) local source_filter=["work"] with exclude_private=true ignores out-of-filter "personal"
+    //             without PolicyFailClosed, while remote stays opaque PolicyFailClosed;
     //         (b) as_of_us before vs after T_secret yields identical policy_blocked and rows_scanned (no timestamp oracle).
-    let oracle_kernel = StandaloneKernel::open_remote_only().unwrap();
+    let oracle_kernel = StandaloneKernel::open_local().unwrap();
     let personal = SourceNamespace::new("personal").unwrap();
     let mut personal_priv = ChunkPolicyMeta::public_world(
         personal.clone(),
@@ -1124,8 +1208,10 @@ fn defect5_source_filter_rows_scanned_and_w1_honesty() {
         )
         .unwrap();
 
-    // Filtering strictly to "work" must NOT emit PolicyFailClosed due to hidden "personal" row.
-    let work_only = WireAccessScope {
+    // Local query filtering strictly to "work" with exclude_private=true ignores out-of-filter "personal".
+    let local_work_only = WireAccessScope {
+        remote: false,
+        exclude_private: true,
         source_filter: Some(gbrain_next_domain::NonEmptyVec::singleton(
             SourceNamespace::new("work").unwrap(),
         )),
@@ -1133,7 +1219,7 @@ fn defect5_source_filter_rows_scanned_and_w1_honesty() {
     };
     match oracle_kernel
         .execute(KernelCommand::ExhaustiveSetQuery {
-            scope: work_only,
+            scope: local_work_only,
             as_of_us: as_of,
             universe: SafeText::new("complete_positive").unwrap(),
         })
@@ -1142,10 +1228,37 @@ fn defect5_source_filter_rows_scanned_and_w1_honesty() {
         KernelResponse::ExhaustiveSet(rep) => {
             assert!(
                 rep.complete,
-                "out-of-filter hidden row must not cause PolicyFailClosed"
+                "out-of-filter hidden row must not cause PolicyFailClosed locally"
             );
             assert_eq!(rep.rows_scanned, 4);
             assert_eq!(rep.count, Some(2));
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+    // Remote query filtering to "work" stays opaque PolicyFailClosed (zero mixed-visibility oracle).
+    let remote_work_only = WireAccessScope {
+        source_filter: Some(gbrain_next_domain::NonEmptyVec::singleton(
+            SourceNamespace::new("work").unwrap(),
+        )),
+        ..WireAccessScope::default()
+    };
+    match oracle_kernel
+        .execute(KernelCommand::ExhaustiveSetQuery {
+            scope: remote_work_only,
+            as_of_us: as_of,
+            universe: SafeText::new("complete_positive").unwrap(),
+        })
+        .unwrap()
+    {
+        KernelResponse::ExhaustiveSet(rep) => {
+            assert!(!rep.complete);
+            assert_eq!(rep.count, None);
+            assert_eq!(rep.rows_scanned, 4);
+            assert_eq!(rep.qualifying_entity_ids.len(), 2);
+            assert_eq!(
+                rep.incomplete_reasons,
+                vec![IncompleteReason::PolicyFailClosed]
+            );
         }
         other => panic!("unexpected: {other:?}"),
     }
@@ -1446,14 +1559,16 @@ fn pass1_bound_caller_exhaustive_set_and_stdio_hardening() {
         .unwrap();
     match resp {
         KernelResponse::ExhaustiveSet(report) => {
-            assert!(
-                report.complete,
-                "soft-deleted row must not cause PolicyFailClosed"
+            // Remote bound-caller query reconciles visible entities accurately while failing closed
+            // on global completeness (PolicyFailClosed, independent of hidden-row presence).
+            assert!(!report.complete);
+            assert_eq!(report.count_status, CountStatus::Unknown);
+            assert_eq!(report.count, None);
+            assert_eq!(
+                report.incomplete_reasons,
+                vec![IncompleteReason::PolicyFailClosed]
             );
-            assert_eq!(report.count_status, CountStatus::Exact);
-            // acct-acme-example moved to conflicting; acct-beta-example + acct-missing-sig-example qualify;
-            // acct-extraction-only is NOT in complete_positive!
-            assert_eq!(report.count, Some(2));
+            assert_eq!(report.qualifying_entity_ids.len(), 2);
             assert!(
                 !report
                     .qualifying_entity_ids
@@ -1472,6 +1587,35 @@ fn pass1_bound_caller_exhaustive_set_and_stdio_hardening() {
                     .iter()
                     .any(|e| e.as_str() == "acct-extraction-only")
             );
+            assert!(
+                !report
+                    .qualifying_entity_ids
+                    .iter()
+                    .any(|e| e.as_str() == "acct-deleted-example")
+            );
+        }
+        other => panic!("expected ExhaustiveSet, got {other:?}"),
+    }
+    // Trusted local query on the same kernel proves soft-deleted row does NOT trigger PolicyFailClosed.
+    match set_kernel
+        .execute(KernelCommand::ExhaustiveSetQuery {
+            scope: WireAccessScope {
+                remote: false,
+                exclude_private: false,
+                ..WireAccessScope::default()
+            },
+            as_of_us: as_of,
+            universe: SafeText::new("complete_positive").unwrap(),
+        })
+        .unwrap()
+    {
+        KernelResponse::ExhaustiveSet(report) => {
+            assert!(
+                report.complete,
+                "soft-deleted row must not cause PolicyFailClosed locally"
+            );
+            assert_eq!(report.count_status, CountStatus::Exact);
+            assert_eq!(report.count, Some(2));
         }
         other => panic!("expected ExhaustiveSet, got {other:?}"),
     }
@@ -2113,4 +2257,183 @@ fn adv1_live_serde_deny_unknown_fields_and_evaluate_facts_as_of_rows_scanned() {
         res.rows_scanned, 0,
         "historical EvaluateFacts at as_of_us=0 must not count future facts in rows_scanned"
     );
+}
+
+#[test]
+fn round1_panic_hook_stderr_suppression_and_non_isolated_passthrough() {
+    if let Ok(mode) = std::env::var("GBRAIN_NEXT_PANIC_STDERR_MODE") {
+        let local = StandaloneKernel::open_local().unwrap();
+        if mode == "isolated" {
+            let secret_payload = format!(
+                "isolated boom {}://{}:{}@db.example:5432/prod Bearer {}-{}",
+                "postgres", "admin", "PanicUrlPass0001", "tok", "panic0001"
+            );
+            let err = local
+                .execute_isolated::<_, ()>(false, || {
+                    panic!("{secret_payload}");
+                })
+                .unwrap_err();
+            assert!(matches!(err, KernelError::InternalInvariant { .. }));
+            return;
+        }
+        if mode == "non_isolated" {
+            // Trigger one-time hook installation via execute_isolated, then panic outside it.
+            let _ = local.execute_isolated(false, || Ok(()));
+            let _ = std::panic::catch_unwind(|| {
+                panic!("non-isolated-marker-ok");
+            });
+            return;
+        }
+    }
+
+    let exe = std::env::current_exe().expect("current test binary path");
+
+    // 1. Panicking inside execute_isolated MUST NOT print raw credentials to stderr.
+    let isolated_out = Command::new(&exe)
+        .args([
+            "--exact",
+            "round1_panic_hook_stderr_suppression_and_non_isolated_passthrough",
+            "--nocapture",
+        ])
+        .env("GBRAIN_NEXT_PANIC_STDERR_MODE", "isolated")
+        .output()
+        .expect("spawn isolated panic child");
+    assert!(
+        isolated_out.status.success(),
+        "isolated panic child failed: stderr={}",
+        String::from_utf8_lossy(&isolated_out.stderr)
+    );
+    let isolated_stderr = String::from_utf8_lossy(&isolated_out.stderr);
+    for forbidden in [
+        "PanicUrlPass0001",
+        "tok-panic0001",
+        "admin:PanicUrlPass0001",
+    ] {
+        assert!(
+            !isolated_stderr.contains(forbidden),
+            "execute_isolated leaked raw secret {forbidden:?} to stderr: {isolated_stderr:?}"
+        );
+    }
+
+    // 2. Non-isolated panics outside execute_isolated MUST still chain to the previous hook.
+    let passthrough_out = Command::new(&exe)
+        .args([
+            "--exact",
+            "round1_panic_hook_stderr_suppression_and_non_isolated_passthrough",
+            "--nocapture",
+        ])
+        .env("GBRAIN_NEXT_PANIC_STDERR_MODE", "non_isolated")
+        .output()
+        .expect("spawn non-isolated panic child");
+    assert!(
+        passthrough_out.status.success(),
+        "non-isolated panic child failed: stderr={}",
+        String::from_utf8_lossy(&passthrough_out.stderr)
+    );
+    let passthrough_stderr = String::from_utf8_lossy(&passthrough_out.stderr);
+    assert!(
+        passthrough_stderr.contains("non-isolated-marker-ok"),
+        "previous panic hook must remain active outside execute_isolated: {passthrough_stderr:?}"
+    );
+}
+
+#[test]
+fn round1_mixed_visibility_remote_completeness_zero_oracle() {
+    let as_of = TimestampUs::from_secs(1_765_800_000).unwrap();
+    let work = SourceNamespace::new("work").unwrap();
+    let work_scope = WireAccessScope {
+        source_filter: Some(NonEmptyVec::singleton(work.clone())),
+        ..WireAccessScope::default()
+    };
+
+    // World A: default complete_positive in source "work" (4 public rows, 0 private rows).
+    let world_a = StandaloneKernel::open_remote_only().unwrap();
+    let resp_a = world_a
+        .execute(KernelCommand::ExhaustiveSetQuery {
+            scope: work_scope.clone(),
+            as_of_us: as_of,
+            universe: SafeText::new("complete_positive").unwrap(),
+        })
+        .unwrap();
+    let bytes_a = serde_json::to_vec(&resp_a).unwrap();
+
+    // World B: same source "work" after seeding BOTH a past private row and a future private row.
+    let world_b = StandaloneKernel::open_remote_only().unwrap();
+    let mut priv_meta = ChunkPolicyMeta::public_world(
+        work.clone(),
+        PageSlug::new("contracts/private-work-deal").unwrap(),
+    );
+    priv_meta.is_private = true;
+    let priv_acl = world_b.seed_policy_entry(priv_meta).unwrap();
+    world_b
+        .seed_universe_row(
+            "complete_positive",
+            priv_acl,
+            TimestampUs::from_secs(1_765_700_000).unwrap(),
+            SafeText::new("acct-private-past").unwrap(),
+            PredicateState::ExplicitlyFalsified,
+            None,
+        )
+        .unwrap();
+    world_b
+        .seed_universe_row(
+            "complete_positive",
+            priv_acl,
+            TimestampUs::from_secs(1_765_900_000).unwrap(),
+            SafeText::new("acct-private-future").unwrap(),
+            PredicateState::ExplicitlyFalsified,
+            None,
+        )
+        .unwrap();
+    let resp_b = world_b
+        .execute(KernelCommand::ExhaustiveSetQuery {
+            scope: work_scope,
+            as_of_us: as_of,
+            universe: SafeText::new("complete_positive").unwrap(),
+        })
+        .unwrap();
+    let bytes_b = serde_json::to_vec(&resp_b).unwrap();
+
+    assert_eq!(
+        bytes_a, bytes_b,
+        "remote ExhaustiveSetQuery on mixed-visibility source must be byte-identical with 0 vs 2 hidden rows"
+    );
+    match resp_a {
+        KernelResponse::ExhaustiveSet(rep) => {
+            assert!(!rep.complete);
+            assert_eq!(rep.count_status, CountStatus::Unknown);
+            assert_eq!(rep.count, None);
+            assert_eq!(
+                rep.incomplete_reasons,
+                vec![IncompleteReason::PolicyFailClosed]
+            );
+            assert_eq!(rep.rows_scanned, 4);
+            assert_eq!(rep.qualifying_entity_ids.len(), 2);
+        }
+        other => panic!("expected ExhaustiveSet, got {other:?}"),
+    }
+
+    // Positive control: trusted local handle with exclude_private=false still proves Exact(2).
+    let local = StandaloneKernel::open_local().unwrap();
+    let local_resp = local
+        .execute(KernelCommand::ExhaustiveSetQuery {
+            scope: WireAccessScope {
+                remote: false,
+                exclude_private: false,
+                source_filter: Some(NonEmptyVec::singleton(work)),
+                ..WireAccessScope::default()
+            },
+            as_of_us: as_of,
+            universe: SafeText::new("complete_positive").unwrap(),
+        })
+        .unwrap();
+    match local_resp {
+        KernelResponse::ExhaustiveSet(rep) => {
+            assert!(rep.complete);
+            assert_eq!(rep.count_status, CountStatus::Exact);
+            assert_eq!(rep.count, Some(2));
+            assert_eq!(rep.incomplete_reasons, Vec::<IncompleteReason>::new());
+        }
+        other => panic!("expected ExhaustiveSet, got {other:?}"),
+    }
 }

@@ -4,13 +4,13 @@
 pub mod stdio_rpc;
 
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex, RwLock};
+use std::sync::{Condvar, Mutex, Once, RwLock};
 use std::time::Instant;
 
 use gbrain_next_domain::{
@@ -31,6 +31,36 @@ static NEXT_CORRELATION_SEQ: AtomicU64 = AtomicU64::new(1);
 
 thread_local! {
     static THREAD_IN_FLIGHT: RefCell<BTreeMap<usize, usize>> = const { RefCell::new(BTreeMap::new()) };
+    static ISOLATED_PANIC_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+struct IsolatedPanicGuard;
+
+impl IsolatedPanicGuard {
+    fn enter() -> Self {
+        install_isolated_panic_hook();
+        ISOLATED_PANIC_DEPTH.with(|depth| depth.set(depth.get().saturating_add(1)));
+        Self
+    }
+}
+
+impl Drop for IsolatedPanicGuard {
+    fn drop(&mut self) {
+        ISOLATED_PANIC_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+
+fn install_isolated_panic_hook() {
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if ISOLATED_PANIC_DEPTH.with(Cell::get) > 0 {
+                return;
+            }
+            prev(info);
+        }));
+    });
 }
 
 /// Maximum number of vector spaces registered on a single kernel handle.
@@ -38,6 +68,7 @@ pub const MAX_VECTOR_SPACES: usize = 64;
 
 /// Panic-safe wrapper around secret redaction and agent-marker neutralization.
 pub fn safe_redact_inert(input: &str) -> String {
+    let _panic_guard = IsolatedPanicGuard::enter();
     catch_unwind(AssertUnwindSafe(|| {
         inert_text(&redact_secrets_and_urls(input))
     }))
@@ -45,6 +76,7 @@ pub fn safe_redact_inert(input: &str) -> String {
 }
 
 fn safe_sanitize_error(error: &KernelError) -> KernelError {
+    let _panic_guard = IsolatedPanicGuard::enter();
     catch_unwind(AssertUnwindSafe(|| error.sanitized())).unwrap_or_else(|_| {
         KernelError::InternalInvariant {
             correlation_id: "gnx-sanitize-fallback".to_owned(),
@@ -474,6 +506,7 @@ impl StandaloneKernel {
         F: FnOnce() -> Result<T, KernelError>,
     {
         NativeCounters::record_invocation();
+        let _panic_guard = IsolatedPanicGuard::enter();
 
         match catch_unwind(AssertUnwindSafe(op)) {
             Ok(result) => {
@@ -961,7 +994,6 @@ impl StandaloneKernel {
         let mut policy_blocked = false;
         let mut scanned = 0_u64;
         let mut indexed_sources: BTreeSet<SourceNamespace> = BTreeSet::new();
-        let mut visible_per_source: BTreeMap<SourceNamespace, u64> = BTreeMap::new();
         let mut per_entity: BTreeMap<SafeText, (PredicateState, Vec<GroundedEvidence>)> =
             BTreeMap::new();
 
@@ -987,15 +1019,11 @@ impl StandaloneKernel {
                 policy_blocked = true;
                 continue;
             }
-            // Apply temporal cutoff BEFORE scanned and visible_per_source so authorized future
-            // rows never inflate rows_scanned or bypass remote zero-visible-source fail-closed opacity.
+            // Apply temporal cutoff BEFORE scanned so authorized future rows never inflate rows_scanned.
             if row.recorded_at > as_of_us {
                 continue;
             }
             scanned += 1;
-            *visible_per_source
-                .entry(meta.source_id.clone())
-                .or_insert(0) += 1;
             let entry = per_entity
                 .entry(row.entity_id.clone())
                 .or_insert_with(|| (row.state, Vec::new()));
@@ -1026,23 +1054,17 @@ impl StandaloneKernel {
                 .iter()
                 .any(|req_src| !indexed_sources.contains(req_src))
         });
-        let remote_zero_visible_source = scope.is_remote()
-            && scope.source_filter().is_some_and(|filter| {
-                filter
-                    .as_slice()
-                    .iter()
-                    .any(|req_src| visible_per_source.get(req_src).copied().unwrap_or(0) == 0)
-            });
 
         let mut reasons = base_reasons;
         let scope_structured_ok = if scope.is_remote() {
-            // Remote zero-oracle opacity: collapse hidden-private, unindexed, and
-            // all-soft-deleted zero-visible-row source probes to opaque PolicyFailClosed.
-            let blocked = policy_blocked || remote_zero_visible_source;
-            if blocked && !reasons.contains(&IncompleteReason::PolicyFailClosed) {
+            // Remote zero-oracle opacity: remote callers are always subject to fail-closed
+            // ACL/privacy filtering rather than unrestricted local visibility, so global
+            // completeness fails closed with PolicyFailClosed independently of whether 0
+            // or 1+ hidden/private/deleted/unindexed rows exist in any source.
+            if !reasons.contains(&IncompleteReason::PolicyFailClosed) {
                 reasons.push(IncompleteReason::PolicyFailClosed);
             }
-            !blocked
+            false
         } else {
             if policy_blocked && !reasons.contains(&IncompleteReason::PolicyFailClosed) {
                 reasons.push(IncompleteReason::PolicyFailClosed);
