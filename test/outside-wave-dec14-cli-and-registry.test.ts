@@ -210,6 +210,26 @@ describe('#11673 expired doctor budget counts text_projection_readiness once', (
     const checks = await runDoctorRegistry(expiredCtx({ withEngine: false, fastMode: true }), [projectionResidentEntry]);
     expect(checks.filter(c => c.name === 'text_projection_readiness')).toHaveLength(0);
   });
+
+  test('normal non-expired traversal still invokes inapplicable resident entry run() and returns [] without clearing --only unrun', async () => {
+    let calls = 0;
+    const wrapped: typeof projectionResidentEntry = {
+      ...projectionResidentEntry,
+      run: async (ctx) => {
+        calls++;
+        return projectionResidentEntry.run(ctx);
+      },
+    };
+    const ctx = {
+      ...expiredCtx({ withEngine: true, only: new Set(['text_projection_readiness']) }),
+      deadline: undefined,
+    } as unknown as DoctorContext;
+    const checks = await runDoctorRegistry(ctx, [wrapped]);
+    expect(calls).toBe(1);
+    expect(checks).toHaveLength(1);
+    expect(checks[0]).toMatchObject({ name: 'text_projection_readiness', status: 'warn', details: { health: 'unknown', exact: false } });
+    expect(checks[0]?.message).toContain('Not run');
+  });
 });
 
 describe('#11663 fence-only Git hold wave repair kind and classification', () => {
