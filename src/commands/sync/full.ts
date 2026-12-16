@@ -185,12 +185,17 @@ export async function performFullSync(
   const fullSucceeded = loadSyncFailures()
     .filter(e => e.source_id === fullSourceId && isSkippablePath(e.path) && !fullFailureSet.has(e.path))
     .map(e => e.path);
+  let reconciled: Awaited<ReturnType<typeof reconcileFullSyncDeletes>> = { deleted: 0, reexportFailures: [] };
   const advanceFull = async (): Promise<void> => {
     // Persist sync state so the next sync is incremental. Routed through
-    // writeSyncAnchor so --source pins the right sources row.
+    // writeSyncAnchor so --source pins the right sources row. The delete
+    // reconcile runs before last_commit moves: once the bookmark is at a commit
+    // that lacks a file, no later diff names it, so a run killed in between
+    // would leave that file's page live for good.
+    await writeSyncAnchor(engine, opts.sourceId, 'repo_path', anchorPath);
+    reconciled = await reconcileFullSyncDeletes(engine, opts, { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit });
     await writeSyncAnchor(engine, opts.sourceId, 'last_commit', headCommit, newestCommitMs(gitContextRoot), gitContextRoot);
     await engine.setConfig('sync.last_run', new Date().toISOString());
-    await writeSyncAnchor(engine, opts.sourceId, 'repo_path', anchorPath);
     await writeChunkerVersion(engine, opts.sourceId, chunkerStamp());
     await recordMetafilePagesApplied(engine, fullSourceId, metafilePages);
   };
@@ -225,7 +230,7 @@ export async function performFullSync(
     );
   }
 
-  const { deleted: reconciledDeletes, reexportFailures } = await reconcileFullSyncDeletes(engine, opts, { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit });
+  const { deleted: reconciledDeletes, reexportFailures } = reconciled;
 
   // #3479 blocker 2 — the post-gate sweep above ran BEFORE this reconcile,
   // so a `<rename:…>` sentinel whose stale row the reconcile just removed
