@@ -56,3 +56,56 @@ export function takeActiveAtCutoffSql(alias: string, cutoffExpr: string, inclusi
   const afterOp = inclusive ? '>' : '>=';
   return `(${alias}.active = TRUE OR (${alias}.superseded_by IS NOT NULL AND EXISTS (SELECT 1 FROM takes sup WHERE sup.page_id = ${alias}.page_id AND sup.row_num = ${alias}.superseded_by AND ${takeEffectiveTimestampSql('sup')} ${afterOp} ${cutoffExpr})))`;
 }
+
+/**
+ * Cutoff visibility for `links` rows with `origin_page_id IS NULL`.
+ * Non-derived / manual edges (`add_link`, custom link_source, or NULL) are unconditionally gated on `created_at`.
+ * Legacy originless derived edges (`markdown`, `wikilink-resolved`, `frontmatter`, `mentions`) additionally admit
+ * backdated archive imports written within the endpoint import window.
+ */
+export function originlessLinkVisibleAtCutoffSql(
+  linkAlias: string,
+  fromAlias: string,
+  toAlias: string,
+  cutoffExpr: string,
+  inclusive = false,
+): string {
+  const op = inclusive ? '<=' : '<';
+  const gtOp = inclusive ? '>' : '>=';
+  const derived = `${linkAlias}.link_source IN ('markdown', 'wikilink-resolved', 'frontmatter', 'mentions')`;
+  const importWindow = `(GREATEST(${fromAlias}.created_at, ${toAlias}.created_at) ${gtOp} ${cutoffExpr} AND ${linkAlias}.created_at <= GREATEST(${fromAlias}.created_at, ${toAlias}.created_at) + INTERVAL '5 minutes')`;
+  return `(${linkAlias}.origin_page_id IS NULL AND (${linkAlias}.created_at ${op} ${cutoffExpr} OR (${derived} AND ${importWindow})))`;
+}
+
+/** Cutoff-aware `timeline_entries` stale probe so post-cutoff timeline writes never flip `stale: true` under `--until`. */
+export function timelineStaleAtCutoffSql(
+  pageIdExpr: string,
+  updatedAtExpr: string,
+  cutoffExpr?: string,
+  inclusive = false,
+): string {
+  const cutoffClause = cutoffExpr ? ` AND te.created_at ${inclusive ? '<=' : '<'} ${cutoffExpr}` : '';
+  return `CASE WHEN ${updatedAtExpr} < (SELECT MAX(te.created_at) FROM timeline_entries te WHERE te.page_id = ${pageIdExpr}${cutoffClause}) THEN true ELSE false END`;
+}
+
+/** Recompute PGLite vector rows' `stale` flag at `beforeDate` without editing `vector-statement.ts`. */
+export async function filterVectorStaleAtCutoff(
+  query: <T>(sql: string, params?: unknown[]) => Promise<T[]>,
+  rows: Record<string, unknown>[],
+  opts?: { beforeDate?: string; beforeDateInclusive?: boolean },
+): Promise<void> {
+  if (!opts?.beforeDate) return;
+  const staleRows = rows.filter(r => r.stale === true || r.stale === 't');
+  if (staleRows.length === 0) return;
+  const pageIds = [...new Set(staleRows.map(r => Number(r.page_id)).filter(id => Number.isFinite(id) && id > 0))];
+  if (pageIds.length === 0) return;
+  const op = opts.beforeDateInclusive ? '<=' : '<';
+  const stillStale = await query<{ page_id: number }>(
+    `SELECT p.id AS page_id FROM pages p WHERE p.id = ANY($1::bigint[]) AND p.updated_at < (SELECT MAX(te.created_at) FROM timeline_entries te WHERE te.page_id = p.id AND te.created_at ${op} $2::text::timestamptz)`,
+    [pageIds, opts.beforeDate],
+  );
+  const stillStaleSet = new Set(stillStale.map(r => Number(r.page_id)));
+  for (const r of staleRows) {
+    if (!stillStaleSet.has(Number(r.page_id))) r.stale = false;
+  }
+}

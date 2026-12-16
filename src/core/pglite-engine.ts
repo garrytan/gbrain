@@ -177,6 +177,7 @@ import { searchIndexWalk, searchVectorPool, readVectorPool, type VectorPoolAttem
 import { beforePlannerRead, plannerRead } from './planner-stats.ts';
 import { buildVectorSearchStatement, PAGE_SOURCE_STATS_SQL, SCOPE_CHUNKS_SQL, SCOPE_CHUNKS_TOTAL_SQL, VECTOR_EXTENSION_VERSION_SQL, vectorScopeLoader, type PageSourceStats, type ScopeChunkCount } from './search/vector-statement.ts';
 import { withVectorSettings } from './search/vector-settings.ts';
+import { filterVectorStaleAtCutoff, timelineStaleAtCutoffSql } from './search/read-policy-sql.ts';
 import { PGLITE_SCHEMA_SQL, getPGLiteSchema } from './pglite-schema.ts';
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_EMBEDDING_DIMENSIONS } from './ai/defaults.ts';
 import { readStoredEmbeddingIdentity } from './stored-embedding-identity.ts';
@@ -1669,10 +1670,8 @@ export class PGLiteEngine implements BrainEngine {
       params.push(opts.afterDate);
       extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
     }
-    if (opts?.beforeDate) {
-      params.push(opts.beforeDate);
-      extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} $${params.length}::text::timestamptz`;
-    }
+    const beforeDateParam = opts?.beforeDate ? `$${params.push(opts.beforeDate)}::text::timestamptz` : undefined;
+    if (beforeDateParam) extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} ${beforeDateParam}`;
     // v0.34.1 (#861 — P0 leak seal): source-isolation. Array wins over scalar.
     if (opts?.sourceIds && opts.sourceIds.length > 0) {
       params.push(opts.sourceIds);
@@ -1699,9 +1698,7 @@ export class PGLiteEngine implements BrainEngine {
              THEN NULLIF(p.frontmatter->>'subject', '') END AS source_subject,
            cc.id as chunk_id, cc.chunk_index, cc.chunk_text, cc.chunk_source,
            ts_rank(cc.search_vector, websearch_to_tsquery('${ftsLang}', ${rankParam})) * ${keywordPhraseFactorSql(ftsLang, rankParam, opts?.keywordPhrase === true)} * ${sourceFactorCase} AS score,
-           CASE WHEN p.updated_at < (
-             SELECT MAX(te.created_at) FROM timeline_entries te WHERE te.page_id = p.id
-           ) THEN true ELSE false END AS stale
+           ${timelineStaleAtCutoffSql('p.id', 'p.updated_at', beforeDateParam, opts?.beforeDateInclusive)} AS stale
          FROM content_chunks cc
          JOIN pages p ON p.id = cc.page_id
          JOIN sources s ON s.id = p.source_id
@@ -1847,10 +1844,8 @@ export class PGLiteEngine implements BrainEngine {
       params.push(opts.afterDate);
       extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
     }
-    if (opts?.beforeDate) {
-      params.push(opts.beforeDate);
-      extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} $${params.length}::text::timestamptz`;
-    }
+    const beforeDateParam = opts?.beforeDate ? `$${params.push(opts.beforeDate)}::text::timestamptz` : undefined;
+    if (beforeDateParam) extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} ${beforeDateParam}`;
     // v0.34.1 (#861 — P0 leak seal): source-isolation for the chunk-grain
     // anchor primitive. Layer 7 two-pass walks from these anchors so a
     // foreign-source anchor would let the walk leak into foreign neighbors.
@@ -1877,9 +1872,7 @@ export class PGLiteEngine implements BrainEngine {
            THEN NULLIF(p.frontmatter->>'subject', '') END AS source_subject,
          cc.id as chunk_id, cc.chunk_index, cc.chunk_text, cc.chunk_source,
          ts_rank(cc.search_vector, websearch_to_tsquery('${ftsLang}', $1)) * ${sourceFactorCase} AS score,
-         CASE WHEN p.updated_at < (
-           SELECT MAX(te.created_at) FROM timeline_entries te WHERE te.page_id = p.id
-         ) THEN true ELSE false END AS stale
+         ${timelineStaleAtCutoffSql('p.id', 'p.updated_at', beforeDateParam, opts?.beforeDateInclusive)} AS stale
        FROM content_chunks cc
        JOIN pages p ON p.id = cc.page_id
        JOIN sources s ON s.id = p.source_id
@@ -1924,6 +1917,7 @@ export class PGLiteEngine implements BrainEngine {
       },
       opts?.onVectorPoolMeta,
     );
+    if (opts?.beforeDate) await filterVectorStaleAtCutoff((sql, p) => this.db.query(sql, p).then(r => r.rows as any), rows, opts);
     settle();
     return rows.map(rowToSearchResult);
   }

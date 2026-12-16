@@ -187,7 +187,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/jobs.ts", "de8fa45449e924319531e95cfb8e10cab766ba2ae14965edbd5feb65893c7dd3"],
 
-  ["store-members/keyword.ts", "e12398f1d3595461fe8dd14a1fc213ab2a15fd691f5bfd616a06776fa4d8841d"],
+  ["store-members/keyword.ts", "35ae9433431893be548bb95fbfaa558d209194b1601328d2288c695504aa1e12"],
 
   ["store-members/lexical-reads.ts", "951bf2a2b010c0807625ad745ca1daaf8b2229ff0cb53b57df03a92d8333854a"],
 

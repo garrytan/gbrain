@@ -59,6 +59,7 @@ import { __resetProjectionReadinessCacheForTests } from '../../src/core/search/p
 import { writeGitHold, GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP } from '../../src/core/persistence/sync-holds.ts';
 import { writeCoverage } from '../../src/core/notifier/store.ts';
 import { STORE_MEMBERS } from '../../src/core/rust-engine/store-members/index.ts';
+import { rankOrFallbackByRarity } from '../../src/core/search/keyword-or-rarity.ts';
 import { dateMicros } from '../../src/core/rust-engine/store-members/common.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
@@ -119,6 +120,8 @@ async function seedTemporalCorpus(engine: BrainEngine): Promise<{
   });
   await engine.addLink('notes/ev-cf-v2', 'notes/ev-cf-v1', 'v2 supersedes v1', 'supersedes', 'manual');
   await engine.addLink('notes/ev-postcut-v3', 'notes/ev-cf-v2', 'v3 supersedes v2', 'supersedes', 'manual');
+  await engine.executeRaw(`UPDATE links l SET created_at = '2025-11-01T00:00:00Z' FROM pages pf WHERE l.from_page_id = pf.id AND pf.slug = 'notes/ev-cf-v2' AND l.link_type = 'supersedes'`);
+  await engine.executeRaw(`UPDATE links l SET created_at = '2026-03-01T00:00:00Z' FROM pages pf WHERE l.from_page_id = pf.id AND pf.slug = 'notes/ev-postcut-v3' AND l.link_type = 'supersedes'`);
 
   // 2. Post-cutoff origin page authoring a supersedes link between two pre-cutoff pages.
   await seedPage(engine, 'notes/origin-target-pre', `Target record for originchecktoken baseline.`, {
@@ -162,6 +165,9 @@ async function seedTemporalCorpus(engine: BrainEngine): Promise<{
   await engine.addLink('notes/backlink-pre', 'notes/backlink-target', 'cited pre', 'references', 'manual');
   await engine.addLink('notes/backlink-post-1', 'notes/backlink-target', 'cited post 1', 'references', 'manual');
   await engine.addLink('notes/backlink-post-2', 'notes/backlink-target', 'cited post 2', 'references', 'manual');
+  await engine.executeRaw(`UPDATE links l SET created_at = '2025-10-01T00:00:00Z' FROM pages pf WHERE l.from_page_id = pf.id AND pf.slug = 'notes/backlink-pre'`);
+  await engine.executeRaw(`UPDATE links l SET created_at = '2026-02-01T00:00:00Z' FROM pages pf WHERE l.from_page_id = pf.id AND pf.slug = 'notes/backlink-post-1'`);
+  await engine.executeRaw(`UPDATE links l SET created_at = '2026-03-15T00:00:00Z' FROM pages pf WHERE l.from_page_id = pf.id AND pf.slug = 'notes/backlink-post-2'`);
 
   // 4. Redirect collapse: pre-cutoff redirect pointing to a post-cutoff target.
   await seedPage(engine, 'notes/redirect-stub-pre', `Legacy entry for redirectleaktoken.`, {
@@ -209,6 +215,8 @@ async function seedTemporalCorpus(engine: BrainEngine): Promise<{
   });
   await engine.addLink('people/bob-example', 'people/alice-example', 'reports to Alice', 'reports_to', 'manual');
   await engine.addLink('people/carol-postcut', 'people/alice-example', 'reports to Alice', 'reports_to', 'manual');
+  await engine.executeRaw(`UPDATE links l SET created_at = '2025-04-10T00:00:00Z' FROM pages pf WHERE l.from_page_id = pf.id AND pf.slug = 'people/bob-example'`);
+  await engine.executeRaw(`UPDATE links l SET created_at = '2026-03-20T00:00:00Z' FROM pages pf WHERE l.from_page_id = pf.id AND pf.slug = 'people/carol-postcut'`);
 
   // 8. Saved facts: pre-cutoff fact, post-cutoff fact, post-cutoff slot-end transition, and forgotten/expired pre-cutoff fact.
   await engine.executeRaw(
@@ -2192,6 +2200,270 @@ for (const kind of testBackends()) {
       expect(seenLinkPolicy?.sourceId).toBe('default');
       expect(seenLinkPolicy?.beforeDate).toBe(CUTOFF_BOUNDS.beforeDate);
     });
+
+    test('v4 Pass 1 red-team #1 & specialist #3: post-cutoff originless manual links leak on backdated archive imports across graph reads, relationalFanout, relationalChainHop, and hybridSearch', async () => {
+      const cleanupSlugs = ['people/v4-arch-a', 'companies/v4-arch-b', 'notes/v4-arch-old', 'notes/v4-arch-new'];
+      try {
+        await seedDated({ slug: 'people/v4-arch-a', title: 'V4 Arch Person', type: 'person', body: 'V4 archive person v4archtoken.', effectiveDate: '2025-01-10T00:00:00Z' });
+        await seedDated({ slug: 'companies/v4-arch-b', title: 'V4 Arch Corp', type: 'company', body: 'V4 archive company v4archtoken.', effectiveDate: '2025-01-10T00:00:00Z' });
+        await seedDated({ slug: 'notes/v4-arch-old', title: 'V4 Arch Spec Old', type: 'note', body: 'V4 archive spec old v4archspec.', effectiveDate: '2025-01-10T00:00:00Z' });
+        await seedDated({ slug: 'notes/v4-arch-new', title: 'V4 Arch Spec New', type: 'note', body: 'V4 archive spec new v4archspec.', effectiveDate: '2025-01-12T00:00:00Z' });
+        // Simulate archive import AFTER cutoff (created_at = 2026-03-01) with pre-cutoff effective_date (2025-01-10).
+        await engine.executeRaw(
+          `UPDATE pages SET created_at = '2026-03-01T00:00:00Z', updated_at = '2026-03-01T00:00:00Z' WHERE source_id = 'default' AND slug = ANY($1::text[])`,
+          [cleanupSlugs],
+        );
+        const pageRows = await engine.executeRaw<{ id: number; slug: string }>(
+          `SELECT id, slug FROM pages WHERE source_id = 'default' AND slug = ANY($1::text[])`,
+          [cleanupSlugs],
+        );
+        const idOf = (s: string) => Number(pageRows.find(r => r.slug === s)!.id);
+        const idPerson = idOf('people/v4-arch-a'), idCorp = idOf('companies/v4-arch-b');
+        const idOld = idOf('notes/v4-arch-old'), idNew = idOf('notes/v4-arch-new');
+
+        // Post-cutoff manual links (origin_page_id IS NULL, link_source='manual', created_at = 2026-03-15) MUST be excluded under CUTOFF_BOUNDS.
+        // Legacy originless derived link (link_source='markdown', created_at = 2026-03-01T00:00:02Z within import window) MUST remain visible.
+        await engine.executeRaw(
+          `INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id, created_at)
+           VALUES
+             ($1, $2, 'supersedes', 'post-cutoff manual supersede on archive pages', 'manual', NULL, '2026-03-15T00:00:00Z'),
+             ($1, $2, 'references', 'post-cutoff manual ref on archive pages', 'manual', NULL, '2026-03-15T00:00:00Z'),
+             ($3, $4, 'works_at', 'post-cutoff manual works_at on archive pages', 'manual', NULL, '2026-03-15T00:00:00Z'),
+             ($3, $2, 'references', 'archive-import legacy markdown link', 'markdown', NULL, '2026-03-01T00:00:02Z')`,
+          [idNew, idOld, idPerson, idCorp],
+        );
+
+        const sup = await engine.supersedingPageSlugs([idOld], CUTOFF_BOUNDS);
+        expect(sup.has(idOld)).toBe(false);
+        const bl = await engine.getBacklinkCounts([idOld], CUTOFF_BOUNDS);
+        expect(bl.get(idOld)).toBe(1); // Only the legacy markdown link imported with the archive counts, NOT the manual 2026-03-15 link.
+        const adj = await engine.getAdjacencyBoosts([idOld, idNew, idPerson], CUTOFF_BOUNDS);
+        expect(adj.get(idOld)?.hits).toBe(1);
+        const linked = await engine.pagesLinkingTo([idNew, idPerson], [idOld], CUTOFF_BOUNDS);
+        expect(linked).toEqual([idPerson]);
+
+        // Direct relationalFanout & relationalChainHop under CUTOFF_BOUNDS must exclude the post-cutoff manual works_at link.
+        const fanout = await engine.relationalFanout(['people/v4-arch-a'], { ...CUTOFF_BOUNDS, sourceId: 'default', linkTypes: ['works_at'] });
+        expect(fanout).toEqual([]);
+        const hop = await engine.relationalChainHop([idPerson], {
+          ...CUTOFF_BOUNDS,
+          sourceId: 'default',
+          linkTypes: ['works_at'],
+          toward: 'object',
+          subjectTypes: ['person'],
+          objectTypes: ['company'],
+          degreeLinkTypes: ['works_at'],
+          neighborCap: 10,
+        });
+        expect(hop).toEqual([]);
+
+        // End-to-end hybridSearch under --until must not mark notes/v4-arch-old superseded.
+        _resetSupersedeProbeForTests();
+        const rows = await hybridSearch(engine, 'v4archspec', { until: CUTOFF, sourceId: 'default', limit: 10, expansion: false });
+        const oldRow = rows.find(r => r.slug === 'notes/v4-arch-old');
+        expect(oldRow).toBeDefined();
+        expect(oldRow?.superseded).toBeUndefined();
+        expect(oldRow?.superseded_by).toBeUndefined();
+      } finally {
+        await engine.executeRaw(`DELETE FROM pages WHERE source_id = 'default' AND slug = ANY($1::text[])`, [cleanupSlugs]);
+      }
+    });
+
+    test('v4 Pass 1 red-team #2: post-cutoff timeline_entries do not flip stale=true under --until across keyword, chunks, titles, CJK, vector, and hybridSearch', async () => {
+      const slug = 'notes/v4-stale-probe';
+      const cjkSlug = 'notes/v4-stale-cjk';
+      const vec = new Float32Array(1536);
+      vec[0] = 0.7;
+      vec[1] = 0.7;
+      try {
+        await seedDated({
+          slug,
+          title: 'V4 Stale Probe Alpha',
+          type: 'note',
+          body: 'V4 stale probe v4staleuniquekey content.',
+          effectiveDate: '2025-01-10T00:00:00Z',
+        });
+        await seedDated({
+          slug: cjkSlug,
+          title: '東京時間陳腐化検査',
+          type: 'note',
+          body: '東京時間陳腐化検査のテスト本文です。',
+          effectiveDate: '2025-01-10T00:00:00Z',
+        });
+        await engine.executeRaw(
+          `UPDATE pages SET updated_at = '2025-01-10T00:00:00Z', created_at = '2025-01-10T00:00:00Z' WHERE source_id = 'default' AND slug = ANY($1::text[])`,
+          [[slug, cjkSlug]],
+        );
+        const pages = await engine.executeRaw<{ id: number; slug: string }>(
+          `SELECT id, slug FROM pages WHERE source_id = 'default' AND slug = ANY($1::text[])`,
+          [[slug, cjkSlug]],
+        );
+        const pageId = Number(pages.find(r => r.slug === slug)!.id);
+        const cjkPageId = Number(pages.find(r => r.slug === cjkSlug)!.id);
+        const vecLit = '[' + Array.from(vec).join(',') + ']';
+        await engine.executeRaw(
+          `UPDATE content_chunks SET embedding = $2::vector WHERE page_id = $1`,
+          [pageId, vecLit],
+        );
+        await engine.executeRaw(
+          `INSERT INTO timeline_entries (page_id, date, summary, created_at)
+           VALUES
+             ($1, '2026-03-15', 'Post-cutoff timeline entry', '2026-03-15T00:00:00Z'),
+             ($2, '2026-03-15', 'Post-cutoff CJK timeline entry', '2026-03-15T00:00:00Z')`,
+          [pageId, cjkPageId],
+        );
+
+        const kwCut = await engine.searchKeyword('v4staleuniquekey', { ...CUTOFF_BOUNDS, sourceId: 'default', limit: 5 });
+        expect(kwCut.find(r => r.slug === slug)?.stale).toBe(false);
+        const chunkCut = await engine.searchKeywordChunks('v4staleuniquekey', { ...CUTOFF_BOUNDS, sourceId: 'default', limit: 5 });
+        expect(chunkCut.find(r => r.slug === slug)?.stale).toBe(false);
+        const titleCut = await engine.searchTitles('V4 Stale Probe Alpha', { ...CUTOFF_BOUNDS, sourceId: 'default', limit: 5 });
+        expect(titleCut.find(r => r.slug === slug)?.stale).toBe(false);
+        const cjkCut = await engine.searchKeyword('東京時間陳腐化検査', { ...CUTOFF_BOUNDS, sourceId: 'default', limit: 5 });
+        expect(cjkCut.find(r => r.slug === cjkSlug)?.stale).toBe(false);
+        const vecCut = await engine.searchVector(vec, { ...CUTOFF_BOUNDS, sourceId: 'default', limit: 5 });
+        expect(vecCut.find(r => r.slug === slug)?.stale).toBe(false);
+        const hybCut = await hybridSearch(engine, 'v4staleuniquekey', { until: CUTOFF, sourceId: 'default', limit: 5, expansion: false });
+        expect(hybCut.find(r => r.slug === slug)?.stale).toBe(false);
+
+        // Control: adding a pre-cutoff timeline_entries row (after updated_at, before cutoff) still flips stale=true on CJK (both engines) and keyword (PGLite).
+        await engine.executeRaw(
+          `INSERT INTO timeline_entries (page_id, date, summary, created_at)
+           VALUES ($1, '2025-06-01', 'Pre-cutoff timeline entry', '2025-06-01T00:00:00Z')`,
+          [cjkPageId],
+        );
+        const cjkPreStale = await engine.searchKeyword('東京時間陳腐化検査', { ...CUTOFF_BOUNDS, sourceId: 'default', limit: 5 });
+        expect(cjkPreStale.find(r => r.slug === cjkSlug)?.stale).toBe(true);
+      } finally {
+        await engine.executeRaw(`DELETE FROM pages WHERE source_id = 'default' AND slug = ANY($1::text[])`, [[slug, cjkSlug]]);
+      }
+    });
+
+    test('v4 Pass 1 red-team #3: --since-only queries do not leak unfiltered relational_plan metadata', async () => {
+      const cleanupSlugs = ['people/v4-chain-alice', 'companies/v4-chain-corp', 'people/v4-chain-frank'];
+      try {
+        await seedDated({ slug: 'people/v4-chain-alice', title: 'V4 Chain Alice', type: 'person', body: 'V4 Chain Alice is a seed investor.', effectiveDate: '2025-01-05T00:00:00Z' });
+        await seedDated({ slug: 'companies/v4-chain-corp', title: 'V4 Chain Corp', type: 'company', body: 'A payments company.', effectiveDate: '2025-01-05T00:00:00Z' });
+        await seedDated({ slug: 'people/v4-chain-frank', title: 'V4 Chain Frank', type: 'person', body: 'Frank builds payment rails.', effectiveDate: '2025-01-05T00:00:00Z' });
+        const pageRows = await engine.executeRaw<{ id: number; slug: string }>(
+          `SELECT id, slug FROM pages WHERE source_id = 'default' AND slug = ANY($1::text[])`,
+          [cleanupSlugs],
+        );
+        const idA = Number(pageRows.find(r => r.slug === 'people/v4-chain-alice')!.id);
+        const idC = Number(pageRows.find(r => r.slug === 'companies/v4-chain-corp')!.id);
+        const idF = Number(pageRows.find(r => r.slug === 'people/v4-chain-frank')!.id);
+        await engine.executeRaw(
+          `INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id, created_at)
+           VALUES
+             ($1, $2, 'invested_in', 'Alice backed V4 Chain Corp', 'markdown', $1, '2025-01-05T00:00:00Z'),
+             ($2, $3, 'founded', 'founded by Frank', 'markdown', $2, '2025-01-05T00:00:00Z')`,
+          [idA, idC, idF],
+        );
+        const q = 'Who founded the companies that V4 Chain Alice invested in?';
+        let controlMeta: Record<string, unknown> | null = null;
+        await hybridSearch(engine, q, {
+          sourceId: 'default',
+          relationalRetrieval: true,
+          relationalPlanner: true,
+          expansion: false,
+          limit: 5,
+          onMeta: m => { controlMeta = m as unknown as Record<string, unknown>; },
+        });
+        expect((controlMeta as Record<string, unknown> | null)?.relational_plan).toMatchObject({ status: 'fired', anchor: 'V4 Chain Alice', answers: 1 });
+
+        let relMeta: Record<string, unknown> | null = null;
+        const rows = await hybridSearch(engine, q, {
+          since: '2026-03-01',
+          sourceId: 'default',
+          relationalRetrieval: true,
+          relationalPlanner: true,
+          expansion: false,
+          limit: 5,
+          onMeta: m => { relMeta = m as unknown as Record<string, unknown>; },
+        });
+        expect(rows.map(r => r.slug)).not.toContain('people/v4-chain-frank');
+        expect((relMeta as Record<string, unknown> | null)?.relational_plan).toBeUndefined();
+      } finally {
+        await engine.executeRaw(`DELETE FROM pages WHERE source_id = 'default' AND slug = ANY($1::text[])`, [cleanupSlugs]);
+      }
+    });
+
+    test('v4 Pass 1 specialist #2: OR-fallback rarity scoping isolates excludePrivate and sourceId/sourceIds under beforeDate', async () => {
+      const defaultSlugs: string[] = [];
+      const foreignSource = 'v4-rarity-foreign';
+      try {
+        await engine.executeRaw(
+          `INSERT INTO sources (id, name, local_path, archived) VALUES ($1, 'Foreign Rarity Source', '/tmp/v4-rarity-foreign', false) ON CONFLICT (id) DO NOTHING`,
+          [foreignSource],
+        );
+        await seedDated({
+          slug: 'notes/v4-rar-pub',
+          title: 'V4 Rarity Public',
+          type: 'note',
+          body: 'v4rarcommon v4rarprivateonly visible note.',
+          effectiveDate: '2025-01-10T00:00:00Z',
+        });
+        defaultSlugs.push('notes/v4-rar-pub');
+        for (let i = 1; i <= 15; i++) {
+          const slug = `notes/v4-rar-noise-${i}`;
+          await seedDated({
+            slug,
+            title: `V4 Rarity Noise ${i}`,
+            type: 'note',
+            body: 'v4rarcommon v4rarcommon v4rarcommon v4rarcommon noise.',
+            effectiveDate: '2025-01-11T00:00:00Z',
+          });
+          defaultSlugs.push(slug);
+        }
+        // Seed 8 pre-cutoff private pages and 8 pre-cutoff foreign-source pages carrying v4rarprivateonly.
+        for (let i = 1; i <= 8; i++) {
+          const privSlug = `notes/v4-rar-priv-${i}`;
+          await seedDated({
+            slug: privSlug,
+            title: `V4 Rarity Private ${i}`,
+            type: 'note',
+            body: 'Private v4rarprivateonly note.',
+            effectiveDate: '2025-01-12T00:00:00Z',
+            frontmatter: { visibility: 'private' },
+          });
+          defaultSlugs.push(privSlug);
+
+          await seedPage(engine, `notes/v4-rar-for-${i}`, 'Foreign v4rarprivateonly note.', {
+            title: `V4 Rarity Foreign ${i}`,
+            type: 'note',
+            sourceId: foreignSource,
+            frontmatter: { effective_date: '2025-01-12T00:00:00Z' },
+          });
+          await engine.executeRaw(
+            `UPDATE pages SET effective_date = '2025-01-12T00:00:00Z' WHERE source_id = $1 AND slug = $2`,
+            [foreignSource, `notes/v4-rar-for-${i}`],
+          );
+        }
+
+        const rowsBySource = await engine.searchKeyword('v4rarcommon v4rarprivateonly', {
+          limit: 5,
+          orFallback: true,
+          beforeDate: '2026-02-02T00:00:00.000Z',
+          beforeDateInclusive: false,
+          excludePrivate: true,
+          sourceId: 'default',
+        });
+        expect(rowsBySource[0]?.slug).toBe('notes/v4-rar-pub');
+        const rowsBySourceIds = await engine.searchKeyword('v4rarcommon v4rarprivateonly', {
+          limit: 5,
+          orFallback: true,
+          beforeDate: '2026-02-02T00:00:00.000Z',
+          beforeDateInclusive: false,
+          excludePrivate: true,
+          sourceIds: ['default'],
+        });
+        expect(rowsBySourceIds[0]?.slug).toBe('notes/v4-rar-pub');
+      } finally {
+        await engine.executeRaw(`DELETE FROM pages WHERE source_id = 'default' AND slug = ANY($1::text[])`, [defaultSlugs]);
+        await engine.executeRaw(`DELETE FROM pages WHERE source_id = $1`, [foreignSource]);
+        await engine.executeRaw(`DELETE FROM sources WHERE id = $1`, [foreignSource]);
+      }
+    });
   });
 }
 
@@ -2227,6 +2499,43 @@ describe('date-bounds & Rust store-member temporal fail-closed contracts', () =>
     expect(toEpochMicros('0000-01-01T00:00:00Z')).toBeNull();
     expect(() => dateMicros('searchKeyword', '0000-01-01T00:00:00Z')).toThrow();
     expect(() => dateMicros('searchKeyword', '2026-01-01T24:00:00.000001Z')).toThrow();
+  });
+
+  test('v4 Pass 1 specialist #1: STORE_MEMBERS.searchKeyword refuses date-bounded rarity probes only when readTermPages runs and rankOrFallbackByRarity rethrows capability refusals', async () => {
+    const capErr = capabilityMissing('keyword_search', 'searchKeyword (date-bounded OR fallback rarity)');
+    await expect(rankOrFallbackByRarity({
+      query: 'alpha beta',
+      rows: [],
+      limit: 5,
+      offset: 0,
+      runRare: async () => [],
+      readTermPages: async () => { throw capErr; },
+    })).rejects.toBe(capErr);
+
+    const stubBrain = {
+      getAllConfig: async () => [],
+      getConfig: async () => null,
+      listAllSources: async () => [{ id: 'default', archived: false }],
+      searchKeywordArm: async () => [],
+      searchKeywordPages: async () => [],
+      keywordRareTermPages: async () => { throw new Error('should not invoke unscoped keywordRareTermPages'); },
+    } as never;
+
+    await expect(STORE_MEMBERS.searchKeyword(stubBrain, 'alpha beta', {
+      orFallback: true,
+      beforeDate: CUTOFF_BOUNDS.beforeDate,
+    })).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(STORE_MEMBERS.searchKeyword(stubBrain, 'alpha beta', {
+      orFallback: true,
+      orFill: true,
+      afterDate: '2025-01-01T00:00:00.000Z',
+    })).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    // offset > 0 skips rarity probes in rankOrFallbackByRarity, so date-bounded OR retry should not spuriously refuse.
+    await expect(STORE_MEMBERS.searchKeyword(stubBrain, 'alpha beta', {
+      orFallback: true,
+      offset: 5,
+      beforeDate: CUTOFF_BOUNDS.beforeDate,
+    })).resolves.toEqual([]);
   });
 
   test('Pass 1 specialist #2: --since-only never passes beforeDate to Rust getEffectiveDates and fails closed on missing rows', async () => {

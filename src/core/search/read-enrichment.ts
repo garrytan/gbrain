@@ -1,7 +1,7 @@
 import type { PageReadScope, PageReadPolicy, AdjacencyRow, RelationalFanoutOpts, RelationalFanoutRow, ChainHopOpts, ChainHopEdge } from '../types.ts';
 import { unverifiedExtractionFragment } from '../extraction-review.ts';
 import { chunkGenerationProbe, currentTextProjectionFilter, protectedBodyFilter, protectedTakesFilter, requiresSafeChunks, safeChunksFilter } from './safe-chunks.ts';
-import { hasReadPolicy, pageReadFilter, takeActiveAtCutoffSql, takeEffectiveTimestampSql } from './read-policy-sql.ts';
+import { hasReadPolicy, originlessLinkVisibleAtCutoffSql, pageReadFilter, takeActiveAtCutoffSql, takeEffectiveTimestampSql } from './read-policy-sql.ts';
 import { ownerWidened } from './private-visibility.ts';
 import { relationshipFilterSql } from '../link-validity.ts';
 import { pageHasMarkedTakeSql, rederiveHiddenSql } from '../eligibility/sql.ts';
@@ -24,10 +24,7 @@ function originlessLinkCutoffSql(
 ): string {
   if (!scope?.beforeDate) return `${linkAlias}.origin_page_id IS NULL`;
   params.push(scope.beforeDate);
-  const cutoff = `$${params.length}::text::timestamptz`;
-  const op = scope.beforeDateInclusive ? '<=' : '<';
-  const gtOp = scope.beforeDateInclusive ? '>' : '>=';
-  return `(${linkAlias}.origin_page_id IS NULL AND NOT (${fromAlias}.created_at ${op} ${cutoff} AND ${toAlias}.created_at ${op} ${cutoff} AND ${linkAlias}.created_at ${gtOp} ${cutoff}))`;
+  return originlessLinkVisibleAtCutoffSql(linkAlias, fromAlias, toAlias, `$${params.length}::text::timestamptz`, scope.beforeDateInclusive);
 }
 
 function originFilter(scope: PageReadScope | undefined, params: unknown[], fromAlias?: string, toAlias?: string): string {
@@ -220,7 +217,7 @@ export async function readChainHop(query: ReadQuery, frontier: number[], opts: C
     deg_rows AS (
       SELECT f.id AS fid, d.nb_id FROM f CROSS JOIN LATERAL (
         SELECT dn.nb_id FROM (
-          SELECT CASE WHEN dl.from_page_id = f.id THEN dl.to_page_id ELSE dl.from_page_id END AS nb_id, dl.id AS lid, dl.origin_page_id, dl.created_at
+          SELECT CASE WHEN dl.from_page_id = f.id THEN dl.to_page_id ELSE dl.from_page_id END AS nb_id, dl.id AS lid, dl.origin_page_id, dl.created_at, dl.link_source
           FROM links dl
           WHERE (dl.from_page_id = f.id OR dl.to_page_id = f.id) AND dl.from_page_id <> dl.to_page_id
             AND dl.link_type = ANY($4::text[]) AND dl.link_source IS DISTINCT FROM 'mentions' AND ${rankingLinkSql('dl')} ${degreeLive}
