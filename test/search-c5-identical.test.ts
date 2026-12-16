@@ -73,14 +73,52 @@ async function brain(withFactsAndNames: boolean): Promise<PGLiteEngine> {
   return engine;
 }
 
+/**
+ * C5-relevant structural `_meta.retrieval` fields pinned by the golden.
+ * Picking an explicit allowlist keeps full C5 result/notice/metadata parity
+ * while excluding additive telemetry envelopes (such as `timings`, `outcome`,
+ * or `cost`) that carry per-run latency or non-C5 diagnostics.
+ */
+const C5_RETRIEVAL_KEYS = [
+  'returned_count',
+  'retrieved_count',
+  'vector_enabled',
+  'expansion_applied',
+  'cache',
+  'token_budget',
+  'degraded',
+  'projection_readiness',
+  'saved_facts',
+  'other_names',
+  'fanout',
+  'keyword_total',
+  'keyword_truncated',
+  'query_entity_resolved',
+  'rows',
+  'crag',
+  'term_evidence',
+  'type_filter_notice',
+  'held_files',
+  'coverage',
+  'hint',
+] as const;
+
+function pickC5RetrievalMeta(raw: Record<string, unknown>): Record<string, unknown> {
+  const retrieval: Record<string, unknown> = {};
+  for (const key of C5_RETRIEVAL_KEYS) {
+    if (raw[key] !== undefined) retrieval[key] = raw[key];
+  }
+  return retrieval;
+}
+
 async function capture(engine: PGLiteEngine): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = {};
   for (const [name, args] of CALLS) {
     const res = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => dispatchToolCall(engine, name, { ...args, include_meta: true }, REMOTE));
-    // Per-call stage timings vary run to run (pinned in test/search/stage-timings-ops.test.ts); the rest is compared.
-    const { timings, ...retrieval } = (res._meta?.retrieval ?? {}) as Record<string, unknown>;
-    expect(timings).toBeDefined();
-    out[`${name} ${args.query}`] = { content: res.content.map(c => c.text), retrieval };
+    const rawRetrieval = (res._meta?.retrieval ?? {}) as Record<string, unknown>;
+    // Per-call stage timings stay pinned in test/search/stage-timings-ops.test.ts; verify meta arrived, then compare C5 fields.
+    expect(rawRetrieval.timings).toBeDefined();
+    out[`${name} ${args.query}`] = { content: res.content.map(c => c.text), retrieval: pickC5RetrievalMeta(rawRetrieval) };
   }
   return out;
 }
@@ -120,6 +158,30 @@ describe('byte-identical results before and after C5', () => {
     expect(w['search NULA billing contact'].content.join('\n')).toContain('NULA = Numbat Labs');
     expect(w['search Numbat Labs payment terms'].content[0]).toContain('contracts/amendment-one');
     expect(JSON.stringify(got.without)).not.toContain('Saved facts');
+  });
+
+  test('capture normalization preserves C5 retrieval metadata while excluding additive telemetry envelopes', () => {
+    const normalized = pickC5RetrievalMeta({
+      returned_count: 4,
+      retrieved_count: 4,
+      saved_facts: [{ id: 1, fact: 'example' }],
+      other_names: [{ name: 'Numbat Labs', alias: 'NULA', slug: 'crm/numbat-labs' }],
+      fanout: { resolved_entity: null, aliases_searched: [], aliases_skipped: [], truncated: false },
+      degraded: [{ stage: 'embed_unavailable', reason: 'no_provider' }],
+      rows: 'lean',
+      timings: { total_ms: 42 },
+      outcome: { latency_ms: 146, hit: true },
+      cost: { calls: 1 },
+    });
+    expect(normalized).toEqual({
+      returned_count: 4,
+      retrieved_count: 4,
+      saved_facts: [{ id: 1, fact: 'example' }],
+      other_names: [{ name: 'Numbat Labs', alias: 'NULA', slug: 'crm/numbat-labs' }],
+      fanout: { resolved_entity: null, aliases_searched: [], aliases_skipped: [], truncated: false },
+      degraded: [{ stage: 'embed_unavailable', reason: 'no_provider' }],
+      rows: 'lean',
+    });
   });
 });
 
