@@ -77,6 +77,26 @@ describe('engine parity: search reads', () => {
     },
   );
 
+  parityTest(
+    'supersedingPageSlugs: self-edges never mark a live page superseded while distinct superseders still do',
+    { methods: ['putPage', 'addLink', 'supersedingPageSlugs'] },
+    async (engine) => {
+      const solo = await put(engine, 'notes/self-only');
+      const replaced = await put(engine, 'notes/self-and-other');
+      await put(engine, 'notes/z-distinct-canon');
+      await engine.addLink('notes/self-only', 'notes/self-only', '', 'supersedes', 'manual');
+      await engine.addLink('notes/self-and-other', 'notes/self-and-other', '', 'supersedes', 'manual');
+      await engine.addLink('notes/z-distinct-canon', 'notes/self-and-other', '', 'supersedes', 'manual');
+      const name = slugsOf([solo, replaced]);
+      const view = (m: Map<number, string>) => sorted([...m].map(([id, by]) => `${name([id])[0]}<${by}`));
+      const open = view(await engine.supersedingPageSlugs([solo.id, replaced.id]));
+      const scoped = view(await engine.supersedingPageSlugs([solo.id, replaced.id], { sourceId: 'default' }));
+      expect(open).toEqual(['notes/self-and-other<notes/z-distinct-canon']);
+      expect(scoped).toEqual(open);
+      return { open, scoped };
+    },
+  );
+
   // Hybrid search's supersession stage reads supersedingPageSlugs after fusion and tells an empty map ("nothing here is
   // superseded") from a rejection ("currency was not verified": the degraded stage supersede_check_failed). So every arm must
   // reject a read it cannot run, never answer an empty map, and must see an edge written right after an empty answer.
