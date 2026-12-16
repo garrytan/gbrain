@@ -365,7 +365,7 @@ async function ownRows(ctx: OperationContext, extra: string, params: unknown[]):
   if (!principal) return [];
   return ctx.engine.executeRaw(
     `SELECT id, event, target, state, attempts, last_error, created_at, expires_at, wake_user, ws_subscription_id FROM wake_subscriptions
-      WHERE principal_kind = $1 AND principal_id = $2 AND member_id IS NOT DISTINCT FROM $3 ${extra} ORDER BY created_at DESC, id DESC LIMIT 50`,
+      WHERE principal_kind = $1 AND principal_id = $2 AND member_id IS NOT DISTINCT FROM $3 ${extra} ORDER BY created_at DESC, id DESC`,
     [principal.kind, principal.id, principal.member, ...params]);
 }
 
