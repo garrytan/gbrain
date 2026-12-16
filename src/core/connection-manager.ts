@@ -444,7 +444,7 @@ export class ConnectionManager {
       // Always use prepared statements on the direct pool — no PgBouncer
       // here, so the prepare-cache invalidation issue doesn't apply.
       prepare: true,
-      onnotice: process.env.GBRAIN_PG_NOTICES === '1' ? undefined : () => {},
+      onnotice: this.resolveOnNotice(),
       onclose: () => { if (pool) this._probes.delete(pool); }, // any direct connection closed: nothing in this pool is proven again
       ...poolHealthOptions({ ...this.opts.health?.('direct'), onpoisoned: (status: string) => this.opts.onpoisoned?.('direct', status) }, String(DDL_STMT_TIMEOUT_MS)),
       shared_types: resolveSharedTypes(this._directUrl),
@@ -497,6 +497,43 @@ export class ConnectionManager {
       });
       throw (this._directUrl ? await postgresSecurityConnectError(this._directUrl, err, directOpts) : null) ?? err;
     }
+  }
+
+  private resolveOnNotice(): (() => void) | undefined {
+    return process.env.GBRAIN_PG_NOTICES === '1' ? undefined : () => {};
+  }
+
+  /**
+   * Open a dedicated single-connection direct client for long-running out-of-tx DDL
+   * (e.g. CREATE/DROP INDEX CONCURRENTLY) so `ddl()` (max=1 on non-resident CLI commands)
+   * stays free for cycle-lock heartbeats and `pg_cancel_backend` abort signals.
+   * Returns null when only a transaction-mode pooler is available.
+   */
+  async openDedicatedDdlClient(): Promise<{ sql: Sql; close: () => Promise<void> } | null> {
+    const targetPool = await this.ddl();
+    if (targetPool.options?.prepare === false) return null;
+    const targetUrl = (!this._killSwitch && this._directUrl) ? this._directUrl : this.opts.url;
+    if (!targetUrl) return null;
+    const opts: Record<string, unknown> = {
+      max: 1,
+      idle_timeout: 5,
+      connect_timeout: resolveUrlConnectTimeout(targetUrl),
+      max_lifetime: resolveMaxLifetimeSeconds(),
+      types: { bigint: postgres.BigInt },
+      prepare: true,
+      onnotice: this.resolveOnNotice(),
+      shared_types: resolveSharedTypes(targetUrl),
+      array_types: resolveArrayTypes(targetUrl),
+      connection: {
+        statement_timeout: String(DDL_STMT_TIMEOUT_MS),
+        idle_in_transaction_session_timeout: String(DDL_IDLE_TX_TIMEOUT_MS),
+        maintenance_work_mem: BULK_MAINTENANCE_WORK_MEM,
+        application_name: gbrainApplicationName(),
+      },
+    };
+    const directOpts = this.opts.settingsConnection ? { ...opts, ...settingsConnectionOptions(targetUrl) } : opts;
+    const client = postgres(targetUrl, traceSqlOptions(withPgTls(targetUrl, directOpts), 'direct'));
+    return { sql: client, close: () => endPoolBounded(client) };
   }
 
   /**

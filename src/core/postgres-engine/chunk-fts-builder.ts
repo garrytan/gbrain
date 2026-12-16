@@ -32,6 +32,7 @@ import {
   CHUNK_FTS_INDEX_MODE_KEY,
   CHUNK_FTS_RECONCILE_CURSOR_KEY,
   CHUNK_FTS_RECONCILE_DIRTY_KEY,
+  CHUNK_FTS_RECONCILE_PASS_CLEAN_KEY,
   CHUNK_FTS_RECONCILE_PASS_KEY,
   CHUNK_FTS_SCHEMA_VERSION,
   CHUNK_FTS_STATE_KEY,
@@ -48,6 +49,7 @@ import {
   CHUNK_FTS_TABLE,
   chunkFtsIndexSql,
   installChunkFtsSchemaObjects,
+  resetChunkFtsProgress,
 } from './chunk-fts-schema.ts';
 
 export const CHUNK_FTS_BUILDER_LOCK_ID = 'chunk-fts-builder';
@@ -67,6 +69,7 @@ const BTREE_GIN_FALLBACK_CODES = new Set(['42501', '0A000', '58P01']);
 interface DirectReservedConn {
   unsafe<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
   release(): void;
+  discard?(): void;
 }
 
 interface DirectDdlPool {
@@ -75,9 +78,15 @@ interface DirectDdlPool {
   options?: { prepare?: boolean };
 }
 
+interface DedicatedDdlHandle {
+  sql: DirectDdlPool;
+  close(): Promise<void>;
+}
+
 interface DirectDdlEngine {
   connectionManager?: {
     ddl(): Promise<DirectDdlPool>;
+    openDedicatedDdlClient?(): Promise<DedicatedDdlHandle | null>;
     isDirectRouteConfigured(): boolean;
     describeMode(): { mode: string };
   } | null;
@@ -220,23 +229,34 @@ async function runDirectConcurrentDdl(
     }
   }
 
-  const conn = await pool.reserve();
+  // Prefer a dedicated single-use direct client so connectionManager.ddl() (max=1 on CLI commands)
+  // remains free for refreshCycleLock heartbeats and pg_cancel_backend abort signals.
+  const dedicated = cm?.openDedicatedDdlClient ? await cm.openDedicatedDdlClient() : null;
+  const ddlPool = dedicated ? dedicated.sql : pool;
+  const cancelPool = dedicated ? pool : (pgEngine.sql && pgEngine.sql !== pool ? pgEngine.sql : pool);
+  const conn = await ddlPool.reserve();
   let timeoutSet = false;
+  let resetFailed = false;
   let backendPid: number | null = null;
   let onAbort: (() => void) | undefined;
   try {
     if (opts.signal) {
+      if (opts.signal.aborted) {
+        return { directConnectionUsed: true, timedOut: true };
+      }
       // silent-read-ok: backend pid lookup is an optional cancellation optimization for concurrent DDL
       const [pidRow] = await conn.unsafe<{ pid: number }>('SELECT pg_catalog.pg_backend_pid()::int AS pid').catch(() => [] as { pid: number }[]);
       backendPid = pidRow?.pid ?? null;
+      if (opts.signal.aborted) {
+        return { directConnectionUsed: true, timedOut: true };
+      }
       if (backendPid !== null) {
         onAbort = () => {
-          // silent-read-ok: best-effort backend cancellation when builder AbortSignal fires
-          void pool.unsafe('SELECT pg_catalog.pg_cancel_backend($1::int)', [backendPid]).catch(() => {});
+          // silent-read-ok: best-effort backend cancellation on a separate non-reserved pool
+          void cancelPool.unsafe('SELECT pg_catalog.pg_cancel_backend($1::int)', [backendPid]).catch(() => {});
         };
         opts.signal.addEventListener('abort', onAbort, { once: true });
         if (opts.signal.aborted) {
-          onAbort();
           return { directConnectionUsed: true, timedOut: true };
         }
       }
@@ -249,6 +269,9 @@ async function runDirectConcurrentDdl(
       const warn = 'statement_timeout_restricted: database role could not set statement_timeout; running CREATE INDEX CONCURRENTLY under server default';
       if (!warnings.includes(warn)) warnings.push(warn);
     }
+    if (opts.signal?.aborted) {
+      return { directConnectionUsed: true, timedOut: true };
+    }
     try {
       await conn.unsafe(sql);
       return { directConnectionUsed: true, timedOut: false };
@@ -260,11 +283,21 @@ async function runDirectConcurrentDdl(
     }
   } finally {
     if (opts.signal && onAbort) opts.signal.removeEventListener('abort', onAbort);
-    if (timeoutSet) {
-      // silent-read-ok: best-effort RESET statement_timeout cleanup before returning reserved connection
-      await conn.unsafe('RESET statement_timeout').catch(() => {});
+    if (!dedicated && timeoutSet) {
+      try {
+        await conn.unsafe('RESET statement_timeout');
+      } catch {
+        resetFailed = true;
+      }
     }
-    conn.release();
+    if (resetFailed && typeof conn.discard === 'function') {
+      conn.discard();
+    } else {
+      conn.release();
+    }
+    if (dedicated) {
+      await dedicated.close();
+    }
   }
 }
 
@@ -595,6 +628,7 @@ async function runTwoPassReconciliation(
   const savedPassRaw = Number(await engine.getConfig(CHUNK_FTS_RECONCILE_PASS_KEY));
   const savedCursorRaw = Number(await engine.getConfig(CHUNK_FTS_RECONCILE_CURSOR_KEY));
   let savedDirty = (await engine.getConfig(CHUNK_FTS_RECONCILE_DIRTY_KEY)) === '1';
+  let savedPassClean = (await engine.getConfig(CHUNK_FTS_RECONCILE_PASS_CLEAN_KEY)) === '1';
   let startPass = Number.isInteger(savedPassRaw) && savedPassRaw >= 1 && savedPassRaw <= MAX_RECONCILE_PASSES ? savedPassRaw : 1;
   let resumeCursor = Number.isFinite(savedCursorRaw) && savedCursorRaw > 0 ? Math.floor(savedCursorRaw) : 0;
 
@@ -610,6 +644,7 @@ async function runTwoPassReconciliation(
       await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_KEY, String(pass));
       await engine.setConfig(CHUNK_FTS_RECONCILE_CURSOR_KEY, String(resumeCursor));
       await engine.setConfig(CHUNK_FTS_RECONCILE_DIRTY_KEY, savedDirty ? '1' : '0');
+      await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_CLEAN_KEY, (resumeCursor > 0 && savedPassClean && !savedDirty) ? '1' : '0');
       return { passes, inserted, updated, deleted, remainingDrift: Math.max(remainingDrift, 1), finished: false };
     }
     const [snap] = await engine.executeRaw<{ xmax: string }>(
@@ -623,17 +658,20 @@ async function runTwoPassReconciliation(
       `SELECT COALESCE(max(id), 0)::bigint AS hi FROM content_chunks`,
     );
     const hi = Number(bound?.hi ?? 0);
-    const startedFromZero = resumeCursor === 0;
+    // A pass verifies complete [0, hi] parity iff it started at cursor=0 and remained diff-free across every resumed tick.
+    const startedCleanFromZero = resumeCursor === 0 || (savedPassClean && !savedDirty);
     let cursor = resumeCursor;
-    let passDiffs = startedFromZero ? 0 : (savedDirty ? 1 : 0);
+    let passDiffs = resumeCursor === 0 ? 0 : (savedDirty ? 1 : 0);
     resumeCursor = 0;
     savedDirty = false;
+    savedPassClean = false;
 
     while (cursor < hi) {
       if (isBudgetExhausted(opts.startedAt, opts.budgetMs, opts.signal)) {
         await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_KEY, String(pass));
         await engine.setConfig(CHUNK_FTS_RECONCILE_CURSOR_KEY, String(cursor));
         await engine.setConfig(CHUNK_FTS_RECONCILE_DIRTY_KEY, passDiffs > 0 ? '1' : '0');
+        await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_CLEAN_KEY, (startedCleanFromZero && passDiffs === 0) ? '1' : '0');
         return { passes, inserted, updated, deleted, remainingDrift: Math.max(passDiffs, 1), finished: false };
       }
       const batch = await scanReconcileWindow(engine, cursor, hi);
@@ -652,6 +690,7 @@ async function runTwoPassReconciliation(
       await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_KEY, String(pass));
       await engine.setConfig(CHUNK_FTS_RECONCILE_CURSOR_KEY, String(cursor));
       await engine.setConfig(CHUNK_FTS_RECONCILE_DIRTY_KEY, passDiffs > 0 ? '1' : '0');
+      await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_CLEAN_KEY, (startedCleanFromZero && passDiffs === 0) ? '1' : '0');
     }
 
     passes += 1;
@@ -661,27 +700,30 @@ async function runTwoPassReconciliation(
     if (pass === 1 && passXmax > 0n) {
       await waitForSnapshotXminPast(engine, passXmax, opts.signal);
     }
-    if (passDiffs === 0 && pass >= 2 && startedFromZero) {
+    if (passDiffs === 0 && pass >= 2 && startedCleanFromZero) {
       verifiedFullCleanPass = true;
       await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_KEY, '1');
       await engine.setConfig(CHUNK_FTS_RECONCILE_CURSOR_KEY, '0');
       await engine.setConfig(CHUNK_FTS_RECONCILE_DIRTY_KEY, '0');
+      await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_CLEAN_KEY, '0');
       break;
     }
-    // Never claim 0 drift after a resumed partial pass (startedFromZero=false) without a full clean [0, hi] verification pass.
-    if (pass === MAX_RECONCILE_PASSES && !startedFromZero) {
+    // Never claim 0 drift after a resumed partial pass whose origin was not verified clean from cursor=0.
+    if (pass === MAX_RECONCILE_PASSES && !startedCleanFromZero) {
       remainingDrift = Math.max(passDiffs, 1);
     }
-    // Advance to the next pass starting from id=0 so a resumed partial pass always gets a full clean verification pass.
+    // Advance to the next pass starting from id=0.
     await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_KEY, String(Math.min(pass + 1, MAX_RECONCILE_PASSES)));
     await engine.setConfig(CHUNK_FTS_RECONCILE_CURSOR_KEY, '0');
     await engine.setConfig(CHUNK_FTS_RECONCILE_DIRTY_KEY, '0');
+    await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_CLEAN_KEY, '0');
   }
 
-  // Clear persisted pass/cursor/dirty when the 3-pass reconciliation cycle terminates so the next run starts cleanly from pass 1.
+  // Clear persisted pass/cursor/dirty/clean when the 3-pass reconciliation cycle terminates so the next run starts cleanly from pass 1.
   await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_KEY, '1');
   await engine.setConfig(CHUNK_FTS_RECONCILE_CURSOR_KEY, '0');
   await engine.setConfig(CHUNK_FTS_RECONCILE_DIRTY_KEY, '0');
+  await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_CLEAN_KEY, '0');
   if (!verifiedFullCleanPass) {
     remainingDrift = Math.max(remainingDrift, 1);
   }
@@ -997,6 +1039,27 @@ async function ensureChunkFtsIndexAndPublish(
         directConnectionUsed: false,
       });
     }
+    // On bounded ticks (maintain/upkeep/graduation kickoff), avoid blocking indefinitely on a huge table's
+    // unbounded CREATE INDEX CONCURRENTLY; defer large builds to unbounded `gbrain repair chunk-fts --apply`.
+    if (budgetMs !== undefined) {
+      const [probe] = await engine.executeRaw<{ exceeds: boolean }>(
+        // chunk-visibility-ok: bounded existence probe at inline index threshold; no chunk rows returned
+        `SELECT EXISTS (SELECT 1 FROM chunk_fts OFFSET $1::int LIMIT 1) AS exceeds`,
+        [CHUNK_FTS_INLINE_THRESHOLD],
+      );
+      if (probe?.exceeds) {
+        const warn = `index_requires_repair: chunk_fts exceeds ${CHUNK_FTS_INLINE_THRESHOLD} rows; run gbrain repair chunk-fts --apply to build ${CHUNK_FTS_INDEX_NAME} without a tick budget`;
+        if (!warnings.includes(warn)) warnings.push(warn);
+        return makeResult({
+          status: 'in_progress',
+          reason: 'index_requires_repair',
+          indexMode: desiredMode,
+          indexOutcome: 'skipped',
+          analyzed: false,
+          directConnectionUsed: false,
+        });
+      }
+    }
 
     // Atomic non-resumable CONCURRENTLY DDL must never be cancelled mid-build by a short 30s tick budgetMs
     // (which leaves an INVALID index and livelocks large brains); honor AbortSignal cleanly with unbounded statement_timeout='0'.
@@ -1140,6 +1203,7 @@ export async function buildChunkFtsProjection(
       `SELECT pg_catalog.to_regclass('chunk_fts') IS NOT NULL AS exists`,
     );
     if (!tbl?.exists) {
+      await resetChunkFtsProgress(engine);
       await installChunkFtsSchemaObjects(engine);
     }
 
@@ -1274,9 +1338,9 @@ export async function resetChunkFtsStateForGraduation(
 ): Promise<void> {
   await tx.executeRaw(
     `INSERT INTO config (key, value)
-     VALUES ($1, 'pending'), ($2, '0'), ($3, '0'), ($4, '1'), ($5, '0')
+     VALUES ($1, 'pending'), ($2, '0'), ($3, '0'), ($4, '1'), ($5, '0'), ($6, '0')
      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
-    [CHUNK_FTS_STATE_KEY, CHUNK_FTS_BACKFILL_CURSOR_KEY, CHUNK_FTS_RECONCILE_CURSOR_KEY, CHUNK_FTS_RECONCILE_PASS_KEY, CHUNK_FTS_RECONCILE_DIRTY_KEY],
+    [CHUNK_FTS_STATE_KEY, CHUNK_FTS_BACKFILL_CURSOR_KEY, CHUNK_FTS_RECONCILE_CURSOR_KEY, CHUNK_FTS_RECONCILE_PASS_KEY, CHUNK_FTS_RECONCILE_DIRTY_KEY, CHUNK_FTS_RECONCILE_PASS_CLEAN_KEY],
   );
 }
 

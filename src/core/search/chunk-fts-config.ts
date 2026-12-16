@@ -28,6 +28,7 @@ export const CHUNK_FTS_BACKFILL_CURSOR_KEY = 'search.chunk_fts_backfill_cursor';
 export const CHUNK_FTS_RECONCILE_CURSOR_KEY = 'search.chunk_fts_reconcile_cursor';
 export const CHUNK_FTS_RECONCILE_PASS_KEY = 'search.chunk_fts_reconcile_pass';
 export const CHUNK_FTS_RECONCILE_DIRTY_KEY = 'search.chunk_fts_reconcile_dirty';
+export const CHUNK_FTS_RECONCILE_PASS_CLEAN_KEY = 'search.chunk_fts_reconcile_pass_clean';
 export const CHUNK_FTS_INDEX_MODE_KEY = 'search.chunk_fts_index_mode';
 
 export const CHUNK_FTS_SCHEMA_VERSION = '1';
@@ -42,6 +43,7 @@ export const CHUNK_FTS_SEED_CONFIG_KEYS: readonly string[] = [
   CHUNK_FTS_RECONCILE_CURSOR_KEY,
   CHUNK_FTS_RECONCILE_PASS_KEY,
   CHUNK_FTS_RECONCILE_DIRTY_KEY,
+  CHUNK_FTS_RECONCILE_PASS_CLEAN_KEY,
   CHUNK_FTS_INDEX_MODE_KEY,
 ];
 

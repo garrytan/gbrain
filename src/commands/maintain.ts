@@ -287,7 +287,7 @@ Not auto-applied:
     if (isPostgresChunkFtsEngine(engine)) {
       try {
         const cfState = await engine.getConfig('search.chunk_fts_state');
-        if (cfState === 'pending' || cfState === 'building') {
+        if (cfState === 'pending' || cfState === 'building' || cfState === 'indexing') {
           if (opts.dryRun) {
             actions.push({ name: 'chunk_fts', status: 'would_apply', message: `Would advance Postgres chunk_fts projection build (current state: ${cfState}).` });
           } else {

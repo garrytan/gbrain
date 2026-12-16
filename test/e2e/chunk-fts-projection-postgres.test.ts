@@ -40,12 +40,17 @@ import { engineKeywordPlanProbe, keywordPlanCheck } from '../../src/commands/doc
 import { tryAcquireDbLock } from '../../src/core/db-lock.ts';
 import { withRequestConfigSnapshot } from '../../src/core/config-snapshot.ts';
 import { verifyPagePurge } from '../../src/core/facts/purge-verify.ts';
+import { relationExists as rustRelationExists } from '../../src/core/rust-engine/store-members/purge-receipt.ts';
+import { withReadDeadline } from '../../src/core/read-deadline.ts';
+import { runMaintain } from '../../src/commands/maintain.ts';
+import { runUnattendedMaintenance } from '../../src/core/maintenance/run.ts';
 import {
   CHUNK_FTS_BACKFILL_CURSOR_KEY,
   CHUNK_FTS_CANDIDATE_CAP_DEFAULT,
   CHUNK_FTS_CANDIDATE_CAP_KEY,
   CHUNK_FTS_RECONCILE_CURSOR_KEY,
   CHUNK_FTS_RECONCILE_DIRTY_KEY,
+  CHUNK_FTS_RECONCILE_PASS_CLEAN_KEY,
   CHUNK_FTS_RECONCILE_PASS_KEY,
   CHUNK_FTS_STATE_KEY,
   USE_CHUNK_FTS_KEY,
@@ -57,8 +62,10 @@ import {
   useChunkFtsValueProblem,
 } from '../../src/core/search/chunk-fts-config.ts';
 import {
+  checkChunkFtsReadability,
   invalidateChunkFtsReadiness,
   peekChunkFtsRouting,
+  peekChunkFtsRoutingKey,
   resolveChunkFtsRouting,
 } from '../../src/core/postgres-engine/chunk-fts-readiness.ts';
 import { CHUNK_FTS_BUILDER_LOCK_ID, buildChunkFtsProjection, inspectChunkFtsStatus } from '../../src/core/postgres-engine/chunk-fts-builder.ts';
@@ -204,6 +211,71 @@ describe('chunk_fts config validation & PGLite no-op', () => {
       await pglite.disconnect();
     }
   }, 60_000);
+
+  test('Pass 2 unit regressions: B1 Rust relationExists, B5 in-tx config peek, B6 ReservedSql savepoint, B9 stale-tolerant routingKey', async () => {
+    // B1: Rust store-member relationExists retains all shared tables and excludes Postgres-only chunk_fts
+    expect(await rustRelationExists({} as never, 'pages')).toBe(true);
+    expect(await rustRelationExists({} as never, 'facts')).toBe(true);
+    expect(await rustRelationExists({} as never, 'people_promotion_receipts')).toBe(true);
+    expect(await rustRelationExists({} as never, 'chunk_fts')).toBe(false);
+
+    // B5 & B6: inside an open transaction + unpopulated withRequestConfigSnapshot, resolveChunkFtsRouting
+    // must NOT call engine.getAllConfig() (2nd pool conn deadlock) and must NOT call db.transaction() on ReservedSql.
+    let getAllConfigCalls = 0;
+    let txCalls = 0;
+    const sqls: string[] = [];
+    const fakeCatalog = [{
+      use_flag: 'on',
+      state: 'ready',
+      index_mode: 'btree_gin',
+      candidate_cap: null,
+      table_exists: true,
+      selectable: true,
+      rls_active: false,
+      rls_readable: true,
+      index_valid: true,
+      index_is_composite: true,
+      legacy_fts_index_valid: true,
+      has_source_chunks: true,
+    }];
+    const fakeEngine = {
+      kind: 'postgres',
+      getConfig: async () => null,
+      getAllConfig: async () => { getAllConfigCalls++; return {}; },
+      executeRaw: async <T,>() => fakeCatalog as unknown as T[],
+    };
+    const fakeReservedDb = {
+      transaction: () => { txCalls++; throw new TypeError('conn.begin is not a function'); },
+      unsafe: async <T,>(s: string): Promise<T[]> => {
+        sqls.push(s);
+        if (s.includes('FROM chunk_fts LIMIT 1')) return [{ ok: true }] as unknown as T[];
+        if (s.includes('pg_catalog.to_regclass')) return fakeCatalog as unknown as T[];
+        return [] as T[];
+      },
+    };
+    const routing = await withRequestConfigSnapshot(fakeEngine, () =>
+      resolveChunkFtsRouting(fakeEngine, fakeReservedDb, undefined, { inTransaction: true }),
+    );
+    expect(routing.active).toBe(true);
+    expect(routing.indexMode).toBe('btree_gin');
+    expect(getAllConfigCalls).toBe(0);
+    expect(txCalls).toBe(0);
+    expect(sqls.some(s => s === 'SAVEPOINT gbrain_cf_probe')).toBe(true);
+
+    // B9: peekChunkFtsRoutingKey stays stale-tolerant past 15s TTL, honors kill switch, and returns 'probe' after invalidation
+    expect(peekChunkFtsRoutingKey(fakeEngine)).toBe('btree_gin:50000');
+    const origNow = Date.now;
+    try {
+      Date.now = () => origNow() + 60_000;
+      expect(peekChunkFtsRouting(fakeEngine)).toBeUndefined();
+      expect(peekChunkFtsRoutingKey(fakeEngine)).toBe('btree_gin:50000');
+      expect(peekChunkFtsRoutingKey(fakeEngine, { use_chunk_fts: 'off' })).toBe('legacy');
+    } finally {
+      Date.now = origNow;
+    }
+    invalidateChunkFtsReadiness(fakeEngine);
+    expect(peekChunkFtsRoutingKey(fakeEngine)).toBe('probe');
+  });
 });
 
 (hasDatabase() ? describe : describe.skip)('chunk_fts Postgres 16 projection E2E', () => {
@@ -1159,5 +1231,113 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     expect(noStatsCheck.status).toBe('warn');
     expect(noStatsCheck.message).toContain('chunk_fts:');
     expect(noStatsCheck.details?.outcome).toBe('chunk_fts_degraded');
+
+    // 16. B3: multi-tick clean pass-2 resume (PASS_CLEAN='1', DIRTY='0', cursor>0) converges cleanly to ready without livelock
+    const [midChunk] = await engine.executeRaw<{ mid: number }>(`SELECT GREATEST(1, COALESCE(min(id), 1))::int AS mid FROM content_chunks`);
+    await engine.setConfig(CHUNK_FTS_STATE_KEY, 'building');
+    await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_KEY, '2');
+    await engine.setConfig(CHUNK_FTS_RECONCILE_CURSOR_KEY, String(midChunk!.mid));
+    await engine.setConfig(CHUNK_FTS_RECONCILE_DIRTY_KEY, '0');
+    await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_CLEAN_KEY, '1');
+    const cleanResume = await buildChunkFtsProjection(engine, { budgetMs: 30_000 });
+    expect(cleanResume.status).toBe('ready');
+    expect(cleanResume.remainingDrift).toBe(0);
+    expect(await engine.getConfig(CHUNK_FTS_STATE_KEY)).toBe('ready');
+
+    // 17. B4: runUnattendedMaintenance and runMaintain (--safe) resume chunk_fts from state='indexing' -> 'ready'
+    await engine.setConfig(CHUNK_FTS_STATE_KEY, 'indexing');
+    await engine.executeRaw(`DROP INDEX CONCURRENTLY IF EXISTS ${CHUNK_FTS_INDEX_NAME}`);
+    const upkeepOut = await runUnattendedMaintenance(engine, { runner: 'cli', now: () => new Date() });
+    expect(await engine.getConfig(CHUNK_FTS_STATE_KEY)).toBe('ready');
+    expect(upkeepOut.record?.steps.some(s => s.name === 'chunk_fts' && s.status === 'ok')).toBe(true);
+
+    await engine.setConfig(CHUNK_FTS_STATE_KEY, 'indexing');
+    await engine.executeRaw(`DROP INDEX CONCURRENTLY IF EXISTS ${CHUNK_FTS_INDEX_NAME}`);
+    const maintainLogs: string[] = [];
+    const maintainLogSpy = spyOn(console, 'log').mockImplementation((...a: unknown[]) => { maintainLogs.push(a.join(' ')); });
+    try {
+      await runMaintain(engine, ['--safe', '--json']);
+    } finally {
+      maintainLogSpy.mockRestore();
+    }
+    expect(await engine.getConfig(CHUNK_FTS_STATE_KEY)).toBe('ready');
+
+    // 18. B5 & B6: poolSize=1 with unpopulated withRequestConfigSnapshot does not deadlock,
+    // and countKeywordPages/searchKeywordPages work under withReadDeadline (ReservedSql)
+    const oneConn = new PostgresEngineClass();
+    await oneConn.connect({ database_url: dbUrl, poolSize: 1 });
+    try {
+      invalidateChunkFtsReadiness(oneConn);
+      const kwRows = await withRequestConfigSnapshot(oneConn, () => oneConn.searchKeyword('aurora'));
+      expect(kwRows.length).toBeGreaterThan(0);
+      invalidateChunkFtsReadiness(oneConn);
+      const deadlineCount = await withReadDeadline(Date.now() + 10_000, () => oneConn.countKeywordPages('aurora'));
+      expect(deadlineCount).toBeGreaterThan(0);
+      const deadlinePages = await withReadDeadline(Date.now() + 10_000, () => oneConn.searchKeywordPages('aurora', undefined, { limit: 5 }));
+      expect(deadlinePages.length).toBeGreaterThan(0);
+    } finally {
+      await oneConn.disconnect();
+    }
+
+    // 19. B8: checkChunkFtsReadability rejects scoped permissive (non-'true') and RESTRICTIVE policies
+    const rlsCheckRole = `gbrain_cf_rlschk_${randomUUID().replaceAll('-', '').slice(0, 10)}`;
+    await engine.executeRaw(`CREATE ROLE ${rlsCheckRole} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
+    await engine.executeRaw(`GRANT USAGE ON SCHEMA public TO ${rlsCheckRole}`);
+    await engine.executeRaw(`GRANT SELECT ON TABLE chunk_fts TO ${rlsCheckRole}`);
+    try {
+      await engine.executeRaw(`ALTER TABLE chunk_fts ENABLE ROW LEVEL SECURITY`);
+      // Case A: scoped permissive policy (qual != 'true') -> must report rls_unreadable
+      await engine.executeRaw(`CREATE POLICY ${rlsCheckRole}_scoped ON chunk_fts AS PERMISSIVE FOR SELECT TO ${rlsCheckRole} USING (source_id = 'only-one')`);
+      await engine.transaction(async tx => {
+        await tx.executeRaw(`SET LOCAL ROLE ${rlsCheckRole}`);
+        expect(await checkChunkFtsReadability(tx)).toBe('rls_unreadable');
+      });
+      await engine.executeRaw(`DROP POLICY ${rlsCheckRole}_scoped ON chunk_fts`);
+      // Case B: permissive USING (true) + RESTRICTIVE policy -> must report rls_unreadable
+      await engine.executeRaw(`CREATE POLICY ${rlsCheckRole}_all ON chunk_fts AS PERMISSIVE FOR SELECT TO ${rlsCheckRole} USING (true)`);
+      await engine.executeRaw(`CREATE POLICY ${rlsCheckRole}_restrict ON chunk_fts AS RESTRICTIVE FOR SELECT TO ${rlsCheckRole} USING (source_id <> 'hidden')`);
+      await engine.transaction(async tx => {
+        await tx.executeRaw(`SET LOCAL ROLE ${rlsCheckRole}`);
+        expect(await checkChunkFtsReadability(tx)).toBe('rls_unreadable');
+      });
+      // Case C: permissive USING (true) with no RESTRICTIVE policy -> ok
+      await engine.executeRaw(`DROP POLICY ${rlsCheckRole}_restrict ON chunk_fts`);
+      await engine.transaction(async tx => {
+        await tx.executeRaw(`SET LOCAL ROLE ${rlsCheckRole}`);
+        expect(await checkChunkFtsReadability(tx)).toBe('ok');
+      });
+    } finally {
+      await engine.executeRaw(`DROP POLICY IF EXISTS ${rlsCheckRole}_scoped ON chunk_fts`).catch(() => {});
+      await engine.executeRaw(`DROP POLICY IF EXISTS ${rlsCheckRole}_all ON chunk_fts`).catch(() => {});
+      await engine.executeRaw(`DROP POLICY IF EXISTS ${rlsCheckRole}_restrict ON chunk_fts`).catch(() => {});
+      await engine.executeRaw(`DROP OWNED BY ${rlsCheckRole}`).catch(() => {});
+      await engine.executeRaw(`DROP ROLE IF EXISTS ${rlsCheckRole}`).catch(() => {});
+    }
+
+    // 20. B7+M2: dedicated DDL client works cleanly when GBRAIN_DIRECT_POOL_SIZE=1 (non-resident CLI max=1)
+    const prevDirectPoolSize = process.env.GBRAIN_DIRECT_POOL_SIZE;
+    process.env.GBRAIN_DIRECT_POOL_SIZE = '1';
+    const cliEngine = new PostgresEngineClass();
+    await cliEngine.connect({ database_url: dbUrl, poolSize: 1 });
+    try {
+      await cliEngine.setConfig(CHUNK_FTS_STATE_KEY, 'indexing');
+      await cliEngine.executeRaw(`DROP INDEX CONCURRENTLY IF EXISTS ${CHUNK_FTS_INDEX_NAME}`);
+      const built = await buildChunkFtsProjection(cliEngine, { budgetMs: 30_000 });
+      expect(built.status).toBe('ready');
+      expect(built.directConnectionUsed).toBe(true);
+    } finally {
+      await cliEngine.disconnect();
+      if (prevDirectPoolSize === undefined) delete process.env.GBRAIN_DIRECT_POOL_SIZE;
+      else process.env.GBRAIN_DIRECT_POOL_SIZE = prevDirectPoolSize;
+    }
+
+    // 21. B10+L1: dropping chunk_fts while state='indexing' resets state/cursors and repopulates all rows
+    const [expectedRows] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM content_chunks WHERE search_vector IS NOT NULL`);
+    await engine.setConfig(CHUNK_FTS_STATE_KEY, 'indexing');
+    await engine.executeRaw(`DROP TABLE IF EXISTS chunk_fts`);
+    const rebuiltAfterDrop = await buildChunkFtsProjection(engine, { budgetMs: 30_000 });
+    expect(rebuiltAfterDrop.status).toBe('ready');
+    const [actualRows] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM chunk_fts`);
+    expect(Number(actualRows?.n ?? 0)).toBe(Number(expectedRows?.n ?? 0));
   }, 120_000);
 });

@@ -67,15 +67,11 @@ async function runProbeWithSavepoint<T>(
   sql: string,
 ): Promise<T[]> {
   if (!inTransaction) return runProbeSql<T>(db, sql);
-  // Prefer postgres.js native savepoint() or nested engine.transaction() so a caught probe error
-  // never taints the outer postgres.js begin() scope's uncaughtError tracker at COMMIT time.
+  // Prefer postgres.js native savepoint() on TransactionSql so a caught probe error never taints
+  // the outer postgres.js begin() scope's uncaughtError tracker at COMMIT time. Never call .transaction()
+  // on a SqlExecutor wrapping ReservedSql/TransactionSql (conn.begin is undefined on reserved/tx handles).
   if ('savepoint' in db && typeof (db as { savepoint?: unknown }).savepoint === 'function') {
     return (db as { savepoint<R>(fn: (sp: ChunkFtsProbeExecutor) => Promise<R>): Promise<R> }).savepoint(
-      sp => runProbeSql<T>(sp, sql),
-    );
-  }
-  if ('transaction' in db && typeof (db as { transaction?: unknown }).transaction === 'function') {
-    return (db as { transaction<R>(fn: (sp: ChunkFtsProbeExecutor) => Promise<R>): Promise<R> }).transaction(
       sp => runProbeSql<T>(sp, sql),
     );
   }
@@ -117,8 +113,12 @@ interface CachedProbe {
 const READINESS_CACHE_TTL_MS = 15_000;
 const MAX_SCOPE_CACHE_ENTRIES = 32;
 const CHUNK_FTS_READINESS_SYM = Symbol('gbrain.chunkFtsReadiness');
+const CHUNK_FTS_INVALIDATED_SYM = Symbol('gbrain.chunkFtsInvalidated');
 
-type EngineWithReadinessSlot = object & { [CHUNK_FTS_READINESS_SYM]?: Map<string, CachedProbe> };
+type EngineWithReadinessSlot = object & {
+  [CHUNK_FTS_READINESS_SYM]?: Map<string, CachedProbe>;
+  [CHUNK_FTS_INVALIDATED_SYM]?: boolean;
+};
 
 function getOwnReadiness(engine: object, scopeKey: string): CachedProbe | undefined {
   if (!Object.hasOwn(engine, CHUNK_FTS_READINESS_SYM)) return undefined;
@@ -138,6 +138,7 @@ function setOwnReadiness(engine: object, scopeKey: string, entry: CachedProbe): 
     const oldest = map.keys().next().value;
     if (oldest !== undefined) map.delete(oldest);
   }
+  slot[CHUNK_FTS_INVALIDATED_SYM] = false;
 }
 
 /** Clear the cached `chunk_fts` readiness probe for `engine` and any prototype parent (e.g. txEngine -> PostgresEngine). */
@@ -146,6 +147,9 @@ export function invalidateChunkFtsReadiness(engine: object | null | undefined): 
   for (let depth = 0; cur && depth < 4; depth++) {
     if (Object.hasOwn(cur, CHUNK_FTS_READINESS_SYM)) {
       delete (cur as EngineWithReadinessSlot)[CHUNK_FTS_READINESS_SYM];
+    }
+    if (depth === 0 || Object.hasOwn(cur, CHUNK_FTS_INVALIDATED_SYM)) {
+      (cur as EngineWithReadinessSlot)[CHUNK_FTS_INVALIDATED_SYM] = true;
     }
     cur = Object.getPrototypeOf(cur);
   }
@@ -173,6 +177,34 @@ export function peekChunkFtsRouting(
   if (!cached || (Date.now() - cached.at) > READINESS_CACHE_TTL_MS) return undefined;
   const liveCap = peekRequestConfigValue(engine, CHUNK_FTS_CANDIDATE_CAP_KEY);
   return evaluateRouting(cached.catalog, cached.hasProjectionRows, fileConfig, liveUse, liveState, liveCap);
+}
+
+/**
+ * Stale-tolerant routing key for `KeywordTimeoutNegativeCache`: keeps the last observed
+ * `<indexMode>:<candidateCap>` key across the 15s readiness TTL (while honoring live
+ * fileConfig / request-snapshot kill-switch overrides) and returns `'probe'` on a cold
+ * or invalidated cache so newly activated `chunk_fts` never collides with stale `'legacy'` skips.
+ */
+export function peekChunkFtsRoutingKey(
+  engine: object | null | undefined,
+  fileConfig?: ChunkFtsFileConfig,
+  scopeKey = '',
+): string {
+  if (!engine) return 'legacy';
+  if (parseUseChunkFts(fileConfig?.use_chunk_fts) === 'off') return 'legacy';
+  const liveUse = peekRequestConfigValue(engine, USE_CHUNK_FTS_KEY);
+  if (parseUseChunkFts(liveUse) === 'off') return 'legacy';
+  const liveState = peekRequestConfigValue(engine, CHUNK_FTS_STATE_KEY);
+  if (liveState !== undefined && liveState !== 'ready') return 'legacy';
+  const cached = getOwnReadiness(engine, scopeKey);
+  if (!cached) {
+    return Object.hasOwn(engine, CHUNK_FTS_INVALIDATED_SYM) && (engine as EngineWithReadinessSlot)[CHUNK_FTS_INVALIDATED_SYM]
+      ? 'probe'
+      : 'legacy';
+  }
+  const liveCap = peekRequestConfigValue(engine, CHUNK_FTS_CANDIDATE_CAP_KEY);
+  const routing = evaluateRouting(cached.catalog, cached.hasProjectionRows, fileConfig, liveUse, liveState, liveCap);
+  return routing.active && routing.indexMode ? `${routing.indexMode}:${routing.candidateCap}` : 'legacy';
 }
 
 /** Synchronous peek of a warm readiness dialect for `keyword-pages.ts`. */
@@ -290,15 +322,25 @@ export async function resolveChunkFtsRouting(
     return { active: false, indexMode: null, candidateCap: KEYWORD_RANK_CANDIDATES, reason: 'disabled_by_file_config' };
   }
 
-  const snapUse = await requestConfigValue(engine, USE_CHUNK_FTS_KEY);
+  const inTransaction = opts?.inTransaction ?? (db !== engine || (engine as { _pageTransaction?: boolean })._pageTransaction === true);
+  // Inside an open read transaction, never await requestConfigValue (which calls engine.getAllConfig()
+  // on a second pool connection and deadlocks poolSize=1 or saturated pools); peek synchronously and
+  // let CHUNK_FTS_CATALOG_PROBE_SQL read config on tx under statement_timeout/readDeadline/requestSignal.
+  const snapUse = inTransaction
+    ? peekRequestConfigValue(engine, USE_CHUNK_FTS_KEY)
+    : await requestConfigValue(engine, USE_CHUNK_FTS_KEY);
   if (parseUseChunkFts(snapUse) === 'off') {
     return { active: false, indexMode: null, candidateCap: KEYWORD_RANK_CANDIDATES, reason: 'disabled_by_config' };
   }
-  const snapState = await requestConfigValue(engine, CHUNK_FTS_STATE_KEY);
+  const snapState = inTransaction
+    ? peekRequestConfigValue(engine, CHUNK_FTS_STATE_KEY)
+    : await requestConfigValue(engine, CHUNK_FTS_STATE_KEY);
   if (snapState !== undefined && snapState !== 'ready') {
     return { active: false, indexMode: null, candidateCap: KEYWORD_RANK_CANDIDATES, reason: `state_${snapState ?? 'pending'}` };
   }
-  const snapCap = await requestConfigValue(engine, CHUNK_FTS_CANDIDATE_CAP_KEY);
+  const snapCap = inTransaction
+    ? peekRequestConfigValue(engine, CHUNK_FTS_CANDIDATE_CAP_KEY)
+    : await requestConfigValue(engine, CHUNK_FTS_CANDIDATE_CAP_KEY);
 
   const scopeKey = opts?.scopeKey ?? '';
   const now = Date.now();
@@ -310,8 +352,6 @@ export async function resolveChunkFtsRouting(
   if (!needsReprobe && cached) {
     return evaluateRouting(cached.catalog, cached.hasProjectionRows, fileConfig, snapUse, snapState, snapCap);
   }
-
-  const inTransaction = opts?.inTransaction ?? (db !== engine || (engine as { _pageTransaction?: boolean })._pageTransaction === true);
 
   try {
     const [catalog] = await runProbeWithSavepoint<CatalogProbeRow>(db, inTransaction, CHUNK_FTS_CATALOG_PROBE_SQL);
@@ -358,15 +398,28 @@ export async function checkChunkFtsReadability(
        pg_catalog.has_table_privilege(pg_catalog.to_regclass('chunk_fts'), 'SELECT') AS selectable,
        pg_catalog.row_security_active(pg_catalog.to_regclass('chunk_fts')) AS rls_active,
        CASE WHEN pg_catalog.row_security_active(pg_catalog.to_regclass('chunk_fts'))
-            THEN EXISTS (
-              SELECT 1 FROM pg_catalog.pg_policy p
-               WHERE p.polrelid = pg_catalog.to_regclass('chunk_fts')
-                 AND p.polpermissive
-                 AND p.polcmd::text IN ('*', 'r')
-                 AND EXISTS (
-                   SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id)
-                    WHERE CASE WHEN r.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(r.id, 'USAGE') END
-                 )
+            THEN (
+              EXISTS (
+                SELECT 1 FROM pg_catalog.pg_policy p
+                 WHERE p.polrelid = pg_catalog.to_regclass('chunk_fts')
+                   AND p.polpermissive
+                   AND p.polcmd::text IN ('*', 'r')
+                   AND EXISTS (
+                     SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id)
+                      WHERE r.id = 0::oid OR pg_catalog.pg_has_role(r.id, 'USAGE')
+                   )
+                   AND pg_catalog.pg_get_expr(p.polqual, p.polrelid) = 'true'
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_policy p
+                 WHERE p.polrelid = pg_catalog.to_regclass('chunk_fts')
+                   AND NOT p.polpermissive
+                   AND p.polcmd::text IN ('*', 'r')
+                   AND EXISTS (
+                     SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id)
+                      WHERE r.id = 0::oid OR pg_catalog.pg_has_role(r.id, 'USAGE')
+                   )
+              )
             )
             ELSE true END AS rls_readable`,
   );

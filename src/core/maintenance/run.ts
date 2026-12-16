@@ -527,7 +527,7 @@ export async function runUnattendedMaintenance(engine: BrainEngine, opts: Upkeep
       if (isPostgresChunkFtsEngine(engine)) {
         try {
           const cfState = await engine.getConfig('search.chunk_fts_state');
-          if (cfState === 'pending' || cfState === 'building') {
+          if (cfState === 'pending' || cfState === 'building' || cfState === 'indexing') {
             const remaining = Number.isFinite(deadline) ? Math.max(0, deadline - Date.now()) : 30_000;
             if (remaining < 1_000) {
               steps.push({ name: 'chunk_fts', scope: 'global', status: 'skipped', reason: 'budget_exhausted' });

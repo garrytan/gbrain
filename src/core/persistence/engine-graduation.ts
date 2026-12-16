@@ -976,10 +976,10 @@ async function stepAuthority(run: Run): Promise<void> {
     await dropGraduationFence(tx);
     await setTargetState(tx, run.m.runId, 'authoritative', { cutoverSequence: run.m.cutoverSequence ?? '0', graduatedAt: 'now', timings: run.m.timings });
   });
-  // OREGON-281393 PR D1: kick off chunk_fts rebuild on the authoritative Postgres target (bounded; large brains continue via maintain/repair).
-  if (run.ddl) await kickoffPostGraduationChunkFtsBuild(run.ddl, 30_000);
   advance(run, 'authoritative');
   await boundary(run, 'authoritative');
+  // OREGON-281393 PR D1: kick off chunk_fts rebuild after local manifest matches authoritative DB state (bounded; large brains continue via maintain/repair).
+  if (run.ddl) await kickoffPostGraduationChunkFtsBuild(run.ddl, 30_000);
 }
 
 /** Step 8: routing flip, registry/mount rewrite, manifest `graduated`, then the caller releases lock and pause marker. */

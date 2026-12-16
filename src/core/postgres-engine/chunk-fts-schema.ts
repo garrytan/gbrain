@@ -32,6 +32,7 @@ import {
   CHUNK_FTS_BACKFILL_CURSOR_KEY,
   CHUNK_FTS_RECONCILE_CURSOR_KEY,
   CHUNK_FTS_RECONCILE_DIRTY_KEY,
+  CHUNK_FTS_RECONCILE_PASS_CLEAN_KEY,
   CHUNK_FTS_RECONCILE_PASS_KEY,
   CHUNK_FTS_SCHEMA_VERSION,
   CHUNK_FTS_STATE_KEY,
@@ -256,7 +257,9 @@ BEGIN
       END IF;
       BEGIN
         EXECUTE ddl;
-      EXCEPTION WHEN OTHERS THEN
+      EXCEPTION WHEN lock_not_available OR query_canceled THEN
+        RAISE;
+      WHEN OTHERS THEN
         fail_closed := true;
         RAISE NOTICE 'chunk_fts: RESTRICTIVE policy % on content_chunks could not be cloned (%); failing closed', pol.polname, SQLERRM;
       END;
@@ -386,7 +389,9 @@ BEGIN
     END IF;
     BEGIN
       EXECUTE ddl;
-    EXCEPTION WHEN OTHERS THEN
+    EXCEPTION WHEN lock_not_available OR query_canceled THEN
+      RAISE;
+    WHEN OTHERS THEN
       RAISE NOTICE 'chunk_fts: skipped cloning incompatible PERMISSIVE policy % from content_chunks (%)', pol.polname, SQLERRM;
     END;
   END LOOP;
@@ -673,18 +678,12 @@ export async function applyChunkFtsMigration(engine: BrainEngine): Promise<void>
   }
 }
 
-/**
- * Recreate `chunk_fts` table, empty-table index (inside lock-bounded DDL before
- * triggers attach), and triggers for `gbrain repair missing-tables`, resetting
- * backfill/reconcile progress and invalidating in-process readiness caches.
- */
-// engine-sql-ok: Postgres-only missing-tables repair for chunk_fts
-export async function recreateChunkFtsTable(engine: BrainEngine): Promise<void> {
-  if (engine.kind !== 'postgres') return;
-  await installChunkFtsSchemaObjects(engine, { createEmptyIndex: true });
+/** Reset `chunk_fts` state and backfill/reconcile cursors to pending and invalidate readiness cache. */
+// engine-sql-ok: Postgres-only progress reset for chunk_fts
+export async function resetChunkFtsProgress(engine: BrainEngine): Promise<void> {
   await engine.executeRaw(
     `INSERT INTO config (key, value)
-     VALUES ($1, $2), ($3, 'pending'), ($4, '0'), ($5, '0'), ($6, '1'), ($7, '0')
+     VALUES ($1, $2), ($3, 'pending'), ($4, '0'), ($5, '0'), ($6, '1'), ($7, '0'), ($8, '0')
      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
     [
       CHUNK_FTS_VERSION_KEY,
@@ -694,7 +693,22 @@ export async function recreateChunkFtsTable(engine: BrainEngine): Promise<void> 
       CHUNK_FTS_RECONCILE_CURSOR_KEY,
       CHUNK_FTS_RECONCILE_PASS_KEY,
       CHUNK_FTS_RECONCILE_DIRTY_KEY,
+      CHUNK_FTS_RECONCILE_PASS_CLEAN_KEY,
     ],
   );
+  invalidateChunkFtsReadiness(engine);
+}
+
+/**
+ * Recreate `chunk_fts` table, empty-table index (inside lock-bounded DDL before
+ * triggers attach), and triggers for `gbrain repair missing-tables`, resetting
+ * backfill/reconcile progress before schema installation so concurrent readers
+ * never observe a half-populated `chunk_fts` under stale `state='ready'`.
+ */
+// engine-sql-ok: Postgres-only missing-tables repair for chunk_fts
+export async function recreateChunkFtsTable(engine: BrainEngine): Promise<void> {
+  if (engine.kind !== 'postgres') return;
+  await resetChunkFtsProgress(engine);
+  await installChunkFtsSchemaObjects(engine, { createEmptyIndex: true });
   invalidateChunkFtsReadiness(engine);
 }
