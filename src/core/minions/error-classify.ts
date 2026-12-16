@@ -62,7 +62,14 @@ export const RECOVERABLE_CLUSTERS = new Set<ErrorCluster>([
  */
 /** Strip trailing destination-refusal attribution `(target=..., ...)` before error-text heuristics. */
 export function stripFactsAttributionSuffix(text: string): string {
-  return text.replace(/ \(target=[^)]+\)$/, '');
+  if (!text.endsWith(')')) return text;
+  const idx = text.lastIndexOf(' (target=');
+  if (idx === -1) return text;
+  const suffix = text.slice(idx);
+  if (suffix.includes('\n')) return text;
+  return /^ \(target=[^\n]+?(?:, reason=[^,\n)]+)?(?:, request_id=[0-9a-f-]+)?(?:, original_request_id=[0-9a-f-]+)?\)$/.test(suffix)
+    ? text.slice(0, idx)
+    : text;
 }
 
 export function classifyJobError(lastError: string | null | undefined): ErrorCluster {

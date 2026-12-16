@@ -192,7 +192,7 @@ export async function updateDeadFactsAbsorbKeys(engine: BrainEngine, action: 're
   const state = await readState(engine);
   if (keys !== 'all') {
     const rows = await engine.executeRaw<JobRow>(`SELECT ${JOB_COLUMNS} FROM minion_jobs WHERE name = 'facts-absorb' AND status = 'dead' AND idempotency_key = ANY($1::text[])`, [keys]);
-    for (const row of rows) state.keys[row.idempotency_key] ??= newEntry(row, classifyDeadFactsAbsorb(row.error_text), now);
+    for (const row of rows) state.keys[row.idempotency_key] ??= newEntry(row, classifyDeadFactsAbsorb(row.error_text, row.result), now);
   }
   const targets = (keys === 'all' ? Object.keys(state.keys) : keys).filter(k => state.keys[k]);
   for (const key of targets) {

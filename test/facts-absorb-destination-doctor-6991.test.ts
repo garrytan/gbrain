@@ -18,7 +18,7 @@ import { MinionQueue } from '../src/core/minions/queue.ts';
 import { MinionWorker } from '../src/core/minions/worker.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
-import { classifyDeadFactsAbsorb, factsAbsorbWriteKey, FACTS_ABSORB_RETRY_STATE_KEY } from '../src/core/facts/dead-absorb-retry.ts';
+import { classifyDeadFactsAbsorb, factsAbsorbWriteKey, FACTS_ABSORB_RETRY_STATE_KEY, readDeadFactsAbsorbRetry, updateDeadFactsAbsorbKeys } from '../src/core/facts/dead-absorb-retry.ts';
 import { classifyJobError } from '../src/core/minions/error-classify.ts';
 import { writeFactsAbsorbFailure } from '../src/core/facts/absorb-log.ts';
 import { inspectManagedFactsBatchRefusals } from '../src/core/persistence/facts-maintenance.ts';
@@ -613,18 +613,134 @@ for (const backend of testBackends()) {
       });
       const remoteLog = JSON.parse(remoteRes.content[0]!.text) as Array<Record<string, any>>;
       expect(remoteLog.some(r => r.source_ref === originSlug || String(r.summary ?? '').includes(secretDest))).toBe(false);
+
+      // Reverse case (p2/specialist-batched#2): private origin (source_ref) + public destination (pages_updated) -> row MUST ALSO be hidden!
+      const privateOrigin = 'notes/private-origin-log';
+      const publicDest = 'entities/public-destination-entity';
+      await createPage(brain, privateOrigin, 'note', 'Private Origin', 'Private content.', 'visibility: private');
+      await createPage(brain, publicDest, 'entity', 'Public Dest', 'Public entity.');
+      const err2 = new OperationError('source_changed', 'The canonical file was removed outside coordinated publication.');
+      (err2 as unknown as Record<symbol, unknown>)[Symbol.for('gbrain.factsRefusalAttribution')] = {
+        target_slug: publicDest,
+        target_request_id: randomUUID(),
+        original_request_id: randomUUID(),
+        reason: 'canonical_file_missing',
+      };
+      await writeFactsAbsorbFailure(engine, privateOrigin, err2, 'default');
+      const remoteRes2 = await dispatchToolCall(engine, 'get_ingest_log', { limit: 20 }, {
+        remote: true,
+        sourceId: 'default',
+      });
+      const remoteLog2 = JSON.parse(remoteRes2.content[0]!.text) as Array<Record<string, any>>;
+      expect(remoteLog2.some(r => r.source_ref === privateOrigin)).toBe(false);
+    }, { databaseUrl }), 120_000);
+
+    test('Pass 2 regressions: compacted failed child inside uncompacted completion stays unresolved, missing child fails closed, and updateDeadFactsAbsorbKeys preserves not_retryable class from job.result', () => managedBrain(async (brain) => {
+      const { engine } = brain;
+      const { digest } = await import('../src/core/persistence/digest.ts');
+      const reqIdOf = (batchKey: string, slug: string, part = 1): string => {
+        const hex = digest(part === 1 ? [batchKey, slug] : [batchKey, slug, part]);
+        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+      };
+
+      const destA = 'entities/p2-alpha';
+      const destB = 'entities/p2-beta';
+      await createPage(brain, destA, 'entity', 'P2 Alpha', 'Alpha body.');
+      await createPage(brain, destB, 'entity', 'P2 Beta', 'Beta body.');
+
+      // (a) Uncompacted completion with children=[entA (committed), entB (compacted failed: intent=NULL, outcome={})]
+      const orig1 = await createPage(brain, 'notes/p2-compacted-child', 'note', 'P2 Compacted Child', 'Body.');
+      const [origRow1] = await engine.executeRaw<Record<string, any>>('SELECT * FROM persistence_requests WHERE id=$1::uuid', [orig1.rowId]);
+      const principal = { kind: origRow1.principal_kind, id: origRow1.principal_id };
+      const rootKey1 = digest(['managed-facts-v1', principal, origRow1.source_incarnation, origRow1.id]);
+      const entAId = randomUUID();
+      const entBId = randomUUID();
+      const compId1 = randomUUID();
+      await engine.transaction(async tx => {
+        await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
+        await tx.executeRaw(
+          `INSERT INTO persistence_requests (id, request_id, digest, authority, intent_bytes, terminal_reservation, operation, source_id, source_incarnation, principal_kind, principal_id, slug, state, intent, outcome, compacted, error_code)
+           VALUES
+             ($1::uuid, $2::uuid, 'd-p2a', $13::jsonb, 0, 0, 'extract_facts', $8, $9::uuid, $10, $11, $12, 'committed', $3::jsonb, $4::jsonb, false, NULL),
+             ($5::uuid, $6::uuid, 'd-p2b', $13::jsonb, 0, 0, 'extract_facts', $8, $9::uuid, $10, $11, $14, 'failed', NULL, '{}'::jsonb, true, 'purged_content'),
+             ($7::uuid, $15::uuid, 'd-p2c', $13::jsonb, 0, 0, 'extract_facts', $8, $9::uuid, $10, $11, '__managed_facts_complete__', 'failed', $16::jsonb, '{}'::jsonb, false, 'purged_content')`,
+          [
+            entAId, reqIdOf(rootKey1, destA), { kind: 'managed_facts_entity', batchKey: rootKey1, facts: [{ claim: 'a' }] }, { kind: 'managed_facts_entity', batch_key: rootKey1 },
+            entBId, reqIdOf(rootKey1, destB),
+            compId1, origRow1.source_id, origRow1.source_incarnation, origRow1.principal_kind, origRow1.principal_id, destA, origRow1.authority, destB,
+            reqIdOf(rootKey1, '__managed_facts_complete__'), { kind: 'managed_facts_complete', batchKey: rootKey1, children: [entAId, entBId] },
+          ],
+        );
+      });
+      const res1 = await inspectManagedFactsBatchRefusals(engine, orig1.rowId);
+      expect(res1).not.toBeNull();
+      expect(res1!.resolved).toBe(false);
+      expect(res1!.destinations).toHaveLength(1);
+      expect(res1!.destinations[0]!.target_slug).toBe(destB);
+
+      // (b) Missing child UUID on non-committed completion fails closed (returns null, NEVER { resolved: true })
+      const orig2 = await createPage(brain, 'notes/p2-missing-child', 'note', 'P2 Missing Child', 'Body.');
+      const [origRow2] = await engine.executeRaw<Record<string, any>>('SELECT * FROM persistence_requests WHERE id=$1::uuid', [orig2.rowId]);
+      const rootKey2 = digest(['managed-facts-v1', principal, origRow2.source_incarnation, origRow2.id]);
+      const entA2 = randomUUID();
+      const missingChild = randomUUID();
+      const compId2 = randomUUID();
+      await engine.transaction(async tx => {
+        await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
+        await tx.executeRaw(
+          `INSERT INTO persistence_requests (id, request_id, digest, authority, intent_bytes, terminal_reservation, operation, source_id, source_incarnation, principal_kind, principal_id, slug, state, intent, outcome, compacted, error_code)
+           VALUES
+             ($1::uuid, $2::uuid, 'd-m1', $11::jsonb, 0, 0, 'extract_facts', $6, $7::uuid, $8, $9, $10, 'committed', $3::jsonb, $4::jsonb, false, NULL),
+             ($5::uuid, $12::uuid, 'd-mc', $11::jsonb, 0, 0, 'extract_facts', $6, $7::uuid, $8, $9, '__managed_facts_complete__', 'conflict', $13::jsonb, '{}'::jsonb, false, 'source_changed')`,
+          [
+            entA2, reqIdOf(rootKey2, destA), { kind: 'managed_facts_entity', batchKey: rootKey2, facts: [{ claim: 'a' }] }, { kind: 'managed_facts_entity', batch_key: rootKey2 },
+            compId2, origRow2.source_id, origRow2.source_incarnation, origRow2.principal_kind, origRow2.principal_id, destA, origRow2.authority,
+            reqIdOf(rootKey2, '__managed_facts_complete__'), { kind: 'managed_facts_complete', batchKey: rootKey2, children: [entA2, missingChild] },
+          ],
+        );
+      });
+      expect(await inspectManagedFactsBatchRefusals(engine, orig2.rowId)).toBeNull();
+
+      // (c) updateDeadFactsAbsorbKeys preserves not_retryable class from job.result across reconcile
+      const reqId3 = randomUUID();
+      const key3 = factsAbsorbWriteKey(reqId3);
+      const queue = new MinionQueue(engine);
+      const job3 = await queue.add('facts-absorb', { slug: 'notes/p2-reset-refused', sourceId: 'default', persistence_request_id: reqId3 }, { queue: 'default', idempotency_key: key3 });
+      await engine.executeRaw(
+        "UPDATE minion_jobs SET status='dead', error_text='429 too many requests', result=$2::jsonb, finished_at=now()-INTERVAL '2 hours' WHERE id=$1",
+        [job3.id, { job_outcome: 'refused', refusal: { code: 'source_changed' } }],
+      );
+      await updateDeadFactsAbsorbKeys(engine, 'reset', [key3]);
+      const retryAfterReset = await readDeadFactsAbsorbRetry(engine);
+      expect(retryAfterReset.pending).toBe(1);
+      expect(retryAfterReset.not_retryable.some(n => n.job_id === job3.id)).toBe(false);
+
+      // (d) Truncated 0-found scan over 24h incident threshold never claims "nothing needs retrying"
+      for (let i = 0; i < 6; i++) {
+        await engine.logIngest({ source_id: 'default', source_type: 'facts:absorb', source_ref: `notes/p2-inc-${i}`, pages_updated: [], summary: 'write_refused: source_changed' });
+      }
+      const truncCheck = await runDoctorCheck(engine, { entryDeadlineAt: Date.now() - 1000 });
+      expect(truncCheck.status).toBe('warn');
+      expect((truncCheck.details as Record<string, any>).facts_absorb.truncated).toBe(true);
+      expect(truncCheck.message).not.toContain('nothing needs retrying');
     }, { databaseUrl }), 120_000);
   });
 }
 
-describe('GST-6991 Pass 1 unit regressions: attribution suffix never causes error misclassification', () => {
-  test('classifyDeadFactsAbsorb and classifyJobError ignore destination slug keywords and 401/429/500 UUID fragments', () => {
+describe('GST-6991 Pass 1 & Pass 2 unit regressions: attribution suffix never causes error misclassification', () => {
+  test('classifyDeadFactsAbsorb and classifyJobError ignore destination slug keywords, parens in slugs, and 401/429/500 UUID fragments', () => {
     const errWithCreditSlugAnd401Uuid =
       'The canonical file was removed outside coordinated publication. ' +
       '(target=companies/credit-billing-500-timeout, reason=canonical_file_missing, ' +
       'request_id=40100000-4290-4012-8000-500000000503, original_request_id=42900000-4010-4000-8000-000000000401)';
     expect(classifyJobError(errWithCreditSlugAnd401Uuid)).toBe('unknown');
     expect(classifyDeadFactsAbsorb(errWithCreditSlugAnd401Uuid)).toBe('not_retryable');
+    const errWithParensInSlug =
+      'The canonical file contains an uncoordinated local edit. ' +
+      '(target=companies/acme-(us)-credit-500, reason=file_database_drift, ' +
+      'request_id=12344290-0000-4000-8000-000000000000, original_request_id=40100000-0000-4000-8000-000000000000)';
+    expect(classifyJobError(errWithParensInSlug)).toBe('unknown');
+    expect(classifyDeadFactsAbsorb(errWithParensInSlug)).toBe('not_retryable');
     expect(classifyDeadFactsAbsorb('429 too many requests', { job_outcome: 'refused', refusal: { code: 'source_changed' } })).toBe('not_retryable');
     // Genuine provider/config errors without refusal metadata still classify accurately.
     expect(classifyJobError('HTTP 429 rate limit exceeded')).toBe('rate_limit');

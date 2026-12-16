@@ -579,6 +579,8 @@ function partIndexOf(row: WriteRequest): number | null {
   return typeof p === 'number' && Number.isInteger(p) && p > 0 ? p : null;
 }
 
+const isBatchEntityChild = (row: WriteRequest) => row.slug !== '__managed_facts_complete__';
+
 function applyBatchToUnresolved(
   unresolvedBySlug: Map<string, WriteRequest[]>,
   label: BatchLabel,
@@ -586,7 +588,7 @@ function applyBatchToUnresolved(
 ): void {
   const grouped = new Map<string, WriteRequest[]>();
   for (const row of entities) {
-    if (!isEntityRequest(row)) continue;
+    if (!isBatchEntityChild(row)) continue;
     const list = grouped.get(row.slug) ?? [];
     list.push(row);
     grouped.set(row.slug, list);
@@ -604,13 +606,19 @@ function applyBatchToUnresolved(
     const followedPrev = prev.filter(r => isEntityMovedRefusal(r));
     if (followedPrev.length > 1) {
       const coveredParts = new Set(rows.map(partIndexOf).filter((p): p is number => p !== null));
-      const nextFacts = rows.reduce((sum, r) => sum + ((r.intent as ManagedFactIntent | null)?.facts?.length ?? 0), 0);
-      const prevFacts = followedPrev.reduce((sum, r) => sum + ((r.intent as ManagedFactIntent | null)?.facts?.length ?? 0), 0);
-      const coveredAllByFacts = prevFacts > 0 && nextFacts >= prevFacts;
+      const allHaveFacts = followedPrev.every(r => Array.isArray((r.intent as ManagedFactIntent | null)?.facts))
+        && rows.every(r => Array.isArray((r.intent as ManagedFactIntent | null)?.facts));
+      const nextFacts = allHaveFacts
+        ? rows.reduce((sum, r) => sum + ((r.intent as ManagedFactIntent).facts?.length ?? 0), 0)
+        : 0;
+      const prevFacts = allHaveFacts
+        ? followedPrev.reduce((sum, r) => sum + ((r.intent as ManagedFactIntent).facts?.length ?? 0), 0)
+        : 0;
+      const coveredAllByFacts = allHaveFacts && prevFacts > 0 && nextFacts >= prevFacts;
       if (!coveredAllByFacts) {
         for (const oldRow of followedPrev) {
           const oldPart = partIndexOf(oldRow);
-          if (oldPart !== null && !coveredParts.has(oldPart)) carried.push(oldRow);
+          if (!oldRow.intent || oldPart === null || !coveredParts.has(oldPart)) carried.push(oldRow);
         }
       }
     }
@@ -677,6 +685,9 @@ export async function inspectManagedFactsBatchRefusals(
     let entities: WriteRequest[] | null = null;
     if (Array.isArray(children) && children.length > 0) {
       entities = children.map(id => childById.get(id)).filter((r): r is WriteRequest => r !== undefined);
+      if (entities.length < children.length && completion.state !== 'committed') {
+        hasUninspectableUncommitted = true;
+      }
     } else if (!completion.compacted) {
       const count = Number(completion.outcome?.entity_requests);
       if (Number.isInteger(count) && count > 0) {
@@ -687,7 +698,7 @@ export async function inspectManagedFactsBatchRefusals(
       if (completion.state !== 'committed') hasUninspectableUncommitted = true;
       continue;
     }
-    if (entities.some(isEntityRequest)) sawAnyEntity = true;
+    if (entities.some(isBatchEntityChild)) sawAnyEntity = true;
     applyBatchToUnresolved(unresolvedBySlug, meta.label, entities);
   }
 

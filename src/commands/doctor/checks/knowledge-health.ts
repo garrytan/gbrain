@@ -223,7 +223,10 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
     const failures = rows.filter(r => !notFailures.includes(r.reason));
     const incidents = failures.reduce((sum, r) => sum + (Number(r.n) || 0), 0);
     const agesOutAt = incidents ? new Date(Math.max(...failures.map(r => new Date(r.newest).getTime())) + 24 * 3600_000).toISOString() : null;
-    const dead = await factsAbsorbJobsStillDead(engine, sourceIds, ctx.entryDeadlineAt);
+    const { SCAN_REPORT_RESERVE_MS } = await import('../budget.ts');
+    const deadReserveMs = Math.max(SCAN_REPORT_RESERVE_MS, 1_000);
+    const deadDeadlineAt = ctx.entryDeadlineAt !== undefined ? ctx.entryDeadlineAt - deadReserveMs : undefined;
+    const dead = await factsAbsorbJobsStillDead(engine, sourceIds, deadDeadlineAt);
     const deadSentence = dead.total > 0
       ? formatDeadFactsAbsorbSentence(dead, remote) + (dead.truncated ? ' (scan cap reached; older dead jobs may remain unresolved).' : '')
       : dead.truncated
@@ -302,7 +305,7 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
           anyOverThreshold
             ? `Facts:absorb failures over the threshold (${threshold}) in the last 24h: ${summary}. ` +
               `${incidents} incident${incidents === 1 ? '' : 's'} in 24 h (rolling, ages out at ${agesOutAt})` +
-              (dead.total ? '.' : '; 0 jobs still dead. No facts-absorb job is unresolved, so these are past attempts: nothing needs retrying, and the warning clears as they age out.')
+              ((dead.total || dead.truncated) ? '.' : '; 0 jobs still dead. No facts-absorb job is unresolved, so these are past attempts: nothing needs retrying, and the warning clears as they age out.')
             : `Facts:absorb activity in last 24h (under threshold ${threshold}): ${summary}.`,
           notes,
           contended ? `Writer contention persists (${contended}). Check the canonical writer with \`gbrain sources writer status --source ${contention[0].source_id} --json\`.` : '',
@@ -333,8 +336,9 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
       }
     }
     // C-9: the dead page-write facts-absorb retry set, whatever the 24 h window holds.
+    const nearDeadline = ctx.entryDeadlineAt !== undefined && Date.now() >= ctx.entryDeadlineAt - SCAN_REPORT_RESERVE_MS;
     const { readDeadFactsAbsorbRetry, factsRetryDeadCommand } = await import('../../../core/facts/dead-absorb-retry.ts');
-    const rawRetry = sourceIds !== null ? null : await readDeadFactsAbsorbRetry(engine).catch(() => null);
+    const rawRetry = (sourceIds !== null || nearDeadline) ? null : await readDeadFactsAbsorbRetry(engine).catch(() => null);
     const retry = rawRetry ? {
       ...rawRetry,
       not_retryable: dead.truncated ? rawRetry.not_retryable : rawRetry.not_retryable.filter(n => dead.unresolvedIds.has(n.job_id)),
@@ -356,7 +360,7 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
           'Read-only: lists the dead facts-absorb jobs the maintenance pass stopped re-submitting, each with its reset command.', 'facts_extraction_health');
       }
     }
-    const note = await conversationPipelineNote(engine, sourceIds);
+    const note = nearDeadline ? null : await conversationPipelineNote(engine, sourceIds);
     if (note && check) {
       check.message = `${check.message} ${note.message}`;
       check.details = { ...(check.details ?? {}), conversation_pipeline: note.details };
