@@ -124,14 +124,15 @@ does not count as naming a source; only the flag, `GBRAIN_SOURCE` or a
 `.gbrain-source` file does.
 
 In addition, an unsourced local mutating CLI command (`put`, `edit`,
-`append`, `call`, `sync`, `import`, or `sync_brain` with `repo`) run from
-a secondary clone (full or sparse) that shares a normalized Git `origin` with
-a registered canonical source refuses before writing with `invalid_params`
-(`noncanonical_sparse_checkout` or `noncanonical_duplicate_checkout`).
-Ordinary non-sparse linked code-repo Git worktrees and read-only, code, or
-storage-manifest mirror sources stay unblocked when resolving from the ambient
-working directory; `gbrain import --allow-noncanonical-root` overrides the
-check deliberately.
+`append`, `call`, or `sync`) run from a secondary clone (full or sparse) that
+shares a normalized Git `origin` with a registered canonical source—and
+explicit-path `gbrain sync --repo`, `gbrain import`, or `sync_brain` with
+`repo` targeting such a clone or linked worktree—refuses before writing with
+`invalid_params` (`noncanonical_sparse_checkout` or
+`noncanonical_duplicate_checkout`). Ordinary non-sparse linked code-repo Git
+worktrees and read-only, code, or storage-manifest mirror sources stay
+unblocked when resolving from the ambient working directory; `gbrain import
+--allow-noncanonical-root` overrides the check deliberately.
 
 ## Federation flag
 
