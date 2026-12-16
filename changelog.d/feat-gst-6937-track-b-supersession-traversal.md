@@ -6,7 +6,7 @@
 <!-- behavior-change: supersession_until_and_keyword_stamps_gst6937 -->
 
 ### Added
-- Added bounded multi-hop supersession traversal (up to 8 hops and 64 traversed nodes across top-15 anchors) across Postgres, PGLite, and RustEngine via `supersedingPageEdges`, promoting active canonical replacements above superseded anchors with fork preservation (`supersession_fork`), cycle neutrality, provenance and trust checks, and the `supersede_chain_truncated` degraded stage.
+- Added bounded multi-hop supersession traversal (up to 8 hops and 64 traversed nodes across top-15 fused score plus top-5 exact keyword anchors) across Postgres, PGLite, and RustEngine via `supersedingPageEdges`, promoting active canonical replacements above superseded anchors with fork preservation (`supersession_fork`), cycle neutrality, provenance and trust checks, and the `supersede_chain_truncated` degraded stage.
 - Added a single-line superseded-ancestor header (up to 160 characters) to the reranker and System One evidence gate with anchor co-retention inside a shared 35 percent rerank-pool tail budget.
 - Added the `search.supersession_promote` configuration knob and bumped `KNOBS_HASH_VERSION` to segregate cached results cleanly across rollback states.
 

@@ -8,7 +8,8 @@
  *   - MAX_SUPERSESSION_HOPS = 8 hops, MAX_VISITED_NODES = 64 counting ONLY
  *     edge-traversed nodes (never ~100 fused startPageIds).
  *   - Multi-hop promotion BFS runs strictly over top-MAX_SUPERSESSION_ANCHORS (15)
- *     fused candidates while Ranks #16+ keep 1-hop demotion.
+ *     fused score candidates plus up to MAX_SUPERSESSION_KEYWORD_ANCHORS (5)
+ *     additional exact keyword_hit anchors, while remaining tail rows keep 1-hop demotion.
  *   - Separate `visitedDemotion` and `visitedPromotion` sets isolate poisoned
  *     or unpromotable edges from authored promotion chains.
  *   - Mutual cycles (A <-> B) neither demote nor promote.
@@ -45,6 +46,7 @@ export const SUPERSESSION_PROMOTE_KEY = 'search.supersession_promote';
 export const MAX_SUPERSESSION_HOPS = 8;
 export const MAX_VISITED_NODES = 64;
 export const MAX_SUPERSESSION_ANCHORS = 15;
+export const MAX_SUPERSESSION_KEYWORD_ANCHORS = 5;
 export const MAX_SUPERSESSION_PROMOTIONS = 6;
 export const MAX_FORK_LEAVES = 2;
 
@@ -153,6 +155,7 @@ export interface ResolveSupersessionGraphInput {
   maxHops?: number;
   maxVisited?: number;
   maxAnchors?: number;
+  maxKeywordAnchors?: number;
   maxPromotions?: number;
   maxForkLeaves?: number;
   /** When false, only 1-hop demotion runs (rollback / slug-adapter mode). */
@@ -240,6 +243,7 @@ export async function resolveSupersessionGraph(
   const maxHops = input.maxHops ?? MAX_SUPERSESSION_HOPS;
   const maxVisited = input.maxVisited ?? MAX_VISITED_NODES;
   const maxAnchors = input.maxAnchors ?? MAX_SUPERSESSION_ANCHORS;
+  const maxKeywordAnchors = input.maxKeywordAnchors ?? MAX_SUPERSESSION_KEYWORD_ANCHORS;
   const maxPromotions = input.maxPromotions ?? MAX_SUPERSESSION_PROMOTIONS;
   const maxForkLeaves = input.maxForkLeaves ?? MAX_FORK_LEAVES;
   const multiHop = input.multiHop !== false;
@@ -268,8 +272,25 @@ export async function resolveSupersessionGraph(
     };
   }
 
-  const anchorIds = multiHop ? orderedIds.slice(0, maxAnchors) : [];
-  const tailIds = multiHop ? orderedIds.slice(maxAnchors) : orderedIds;
+  const anchorIds: number[] = [];
+  const anchorIdSet = new Set<number>();
+  if (multiHop) {
+    for (const id of orderedIds.slice(0, maxAnchors)) {
+      anchorIds.push(id);
+      anchorIdSet.add(id);
+    }
+    let kwExtra = 0;
+    for (const id of orderedIds.slice(maxAnchors)) {
+      if (kwExtra >= maxKeywordAnchors) break;
+      const row = rowByPageId.get(id);
+      if (row?.keyword_hit === true && row.keyword_relaxed !== true) {
+        anchorIds.push(id);
+        anchorIdSet.add(id);
+        kwExtra++;
+      }
+    }
+  }
+  const tailIds = multiHop ? orderedIds.filter((id) => !anchorIdSet.has(id)) : orderedIds;
 
   const allAdj = new Map<number, SupersedingEdgeRow[]>();
   const promAdj = new Map<number, SupersedingEdgeRow[]>();

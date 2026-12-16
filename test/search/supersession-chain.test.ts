@@ -34,6 +34,7 @@ import { installFixtureChunks } from '../helpers/page-projection.ts';
 import {
   MAX_SUPERSESSION_ANCHORS,
   MAX_SUPERSESSION_HOPS,
+  MAX_SUPERSESSION_KEYWORD_ANCHORS,
   MAX_VISITED_NODES,
   RELAXED_TITLE_RRF_WEIGHT,
   formatSupersessionHeader,
@@ -222,6 +223,37 @@ describe('GST-6937 Track B: pure BFS adversarial graph stress suite (5/5)', () =
     expect(out.promotions.map((p) => p.edge.by_slug)).toEqual(['notes/anchor-v3']);
     // Rank #16+ still gets 1-hop demotion!
     expect(out.supersededBy.get(20)).toBe('notes/bg-v2-20');
+  });
+
+  test('top-5 exact keyword_hit anchors past top-15 fused score still resolve multi-hop canon while relaxed/non-keyword tail stays isolated', async () => {
+    const results: SearchResult[] = [];
+    for (let i = 1; i <= 30; i++) {
+      results.push(
+        makeRow(i, `notes/row-${i}`, 1.0 - i * 0.01, {
+          ...(i === MAX_SUPERSESSION_ANCHORS + 3 ? { keyword_hit: true } : {}),
+          ...(i === MAX_SUPERSESSION_ANCHORS + 4 ? { keyword_hit: true, keyword_relaxed: true } : {}),
+        }),
+      );
+    }
+    const kwAnchorId = MAX_SUPERSESSION_ANCHORS + 3;
+    const relaxedTailId = MAX_SUPERSESSION_ANCHORS + 4;
+    const graph = new Map<number, SupersedingEdgeRow[]>([
+      [kwAnchorId, [makeEdge(kwAnchorId, 5001, 'notes/kw-v2')]],
+      [5001, [makeEdge(5001, 5002, 'notes/kw-v3')]],
+      [relaxedTailId, [makeEdge(relaxedTailId, 6001, 'notes/relaxed-v2')]],
+      [6001, [makeEdge(6001, 6002, 'notes/relaxed-v3')]],
+    ]);
+    const out = await resolveSupersessionGraph({
+      results,
+      promoteEnabled: true,
+      fetchEdges: async (ids) => ids.flatMap((id) => graph.get(id) ?? []),
+    });
+    expect(MAX_SUPERSESSION_KEYWORD_ANCHORS).toBe(5);
+    expect(out.truncated).toBe(false);
+    expect(out.promotions.map((p) => p.edge.by_slug)).toEqual(['notes/kw-v3']);
+    expect(out.supersededBy.get(kwAnchorId)).toBe('notes/kw-v3');
+    // Relaxed keyword tail row stays 1-hop demotion only and is never promoted.
+    expect(out.supersededBy.get(relaxedTailId)).toBe('notes/relaxed-v2');
   });
 
   test('narrow historical-version-state predicate does not falsely block modern queries containing "before" or "changes"', () => {

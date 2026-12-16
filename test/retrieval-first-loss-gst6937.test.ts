@@ -1,0 +1,631 @@
+/**
+ * GST-6937 / GBFIX-281446 — General Red-First Regression Suite (Arm 2 Alone).
+ *
+ * Hermetic PGLite, zero Docker, zero external API keys, zero hardcoded fixture
+ * tokens or names. Covers every Track B Arm 2 retrieval, temporal, privacy,
+ * non-conflation, and rollback invariant:
+ *   1. Low-noise 4-hop supersession control preserved at Rank #1 (keyed & keyless).
+ *   2. Deep 4-hop supersession chain behind 180 repetitive same-key routine telemetry
+ *      logs resolves terminal canon to Rank #1 (fails red-first when
+ *      search.supersession_promote = 'false').
+ *   3. Terse correction superseding conflicting advice promotes to Rank #1 and
+ *      receives the A2 [supersedes: <title> — <lead>] rerank header (<= 160 chars,
+ *      zero 4th lineage_score).
+ *   4. Keyless relaxed-title fusion flood (B2 <= 0.05) resists 30 generic-title
+ *      distractors and keeps active canonical runbook at Rank #1.
+ *   5. Top-15 score + top-5 exact keyword_hit anchor isolation (B1_iso) prevents
+ *      background tail chains at Ranks #16+ from starving exact-keyword anchors.
+ *   6. Strict abstention + ACL (readable_by) + soft-delete + cross-source isolation:
+ *      zero leaked rows and zero leaked superseded_by slugs.
+ *   7. Semantic non-conflation: consolidated_into edges and fact_withdrawals stay
+ *      strictly separate from page-level supersedes traversal.
+ *   8. Independent Q2 point-in-time (--until / beforeDate) temporal isolation across
+ *      hybridSearch (keyed & keyless), structuralExactLookup, and keyword stamps,
+ *      plus non-mutating terminal superseded_by stamps on current-time keyword rows.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { installFixtureChunks } from './helpers/page-projection.ts';
+import { hybridSearch, _resetSupersedeProbeForTests } from '../src/core/search/hybrid.ts';
+import { structuralExactLookup } from '../src/core/search/exact-lookup.ts';
+import { applyReranker } from '../src/core/search/rerank.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
+import {
+  MAX_RERANK_HEADER_CHARS,
+  MAX_SUPERSESSION_ANCHORS,
+  MAX_SUPERSESSION_KEYWORD_ANCHORS,
+  RELAXED_TITLE_RRF_WEIGHT,
+  formatSupersessionHeader,
+  resolveSupersessionGraph,
+  stampKeywordSupersession,
+} from '../src/core/search/supersession-chain.ts';
+import type { SearchResult, SupersedingEdgeRow } from '../src/core/types.ts';
+
+const EMBED_DIM = 256;
+
+/** Deterministic offline feature-hash embedding (zero network, zero keys). */
+function deterministicEmbed(text: string): Float32Array {
+  const vec = new Float32Array(EMBED_DIM);
+  const tokens = text
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((t) => t.length >= 2);
+  const hashAdd = (feat: string, w: number) => {
+    let h1 = 2166136261 >>> 0;
+    let h2 = 0x811c9dc5 ^ 0x9e3779b9;
+    for (let i = 0; i < feat.length; i++) {
+      const c = feat.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 16777619) >>> 0;
+      h2 = Math.imul(h2 ^ (c + i * 31), 2246822519) >>> 0;
+    }
+    const idx = h1 % EMBED_DIM;
+    vec[idx] = vec[idx]! + ((h2 & 1) === 0 ? w : -w);
+  };
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]!;
+    hashAdd(t, 1.0);
+    if (i + 1 < tokens.length) hashAdd(`${t}_${tokens[i + 1]}`, 0.7);
+  }
+  let norm = 0;
+  for (let i = 0; i < EMBED_DIM; i++) norm += vec[i]! * vec[i]!;
+  norm = Math.sqrt(norm);
+  if (norm > 0) {
+    for (let i = 0; i < EMBED_DIM; i++) vec[i] = vec[i]! / norm;
+  } else {
+    vec[0] = 1;
+  }
+  return vec;
+}
+
+const OPERATOR_A = {
+  identity: ['member:operator-a'],
+  audience: null,
+  audienceIdentities: [],
+  attestedActor: null,
+  hidePrivate: true,
+  privateReadableSources: [],
+  privateFactSources: [],
+  restricted: true,
+  owner: false,
+  labelledOnly: false,
+};
+
+let engine: PGLiteEngine;
+
+beforeAll(async () => {
+  engine = new PGLiteEngine();
+  await engine.connect({});
+  await engine.initSchema({ embedding: { dimensions: EMBED_DIM, model: 'test-deterministic' } });
+}, 60_000);
+
+afterAll(async () => {
+  await engine.disconnect();
+});
+
+beforeEach(async () => {
+  await resetPgliteState(engine);
+  _resetSupersedeProbeForTests();
+  await engine.setConfig('search.cache.enabled', 'false');
+  await engine.setConfig('search.reranker.enabled', 'false');
+  await engine.setConfig('search.supersession_promote', 'true');
+  await engine.setConfig('embedding_model', 'test-deterministic');
+  await engine.setConfig('embedding_dimensions', String(EMBED_DIM));
+});
+
+async function putSealedPage(
+  slug: string,
+  title: string,
+  body: string,
+  opts: {
+    sourceId?: string;
+    date?: string;
+    readableBy?: string[];
+    embed?: boolean;
+  } = {},
+): Promise<number> {
+  const sourceId = opts.sourceId ?? 'default';
+  if (sourceId !== 'default') {
+    await engine.executeRaw(
+      `INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING`,
+      [sourceId],
+    );
+  }
+  const frontmatter: Record<string, unknown> = {
+    type: 'note',
+    title,
+    ...(opts.date ? { date: opts.date, created_at: opts.date } : {}),
+    ...(opts.readableBy ? { readable_by: opts.readableBy } : {}),
+  };
+  const page = await engine.putPage(
+    slug,
+    {
+      type: 'note',
+      title,
+      compiled_truth: body,
+      frontmatter,
+      ...(opts.date ? { effective_date: new Date(opts.date), effective_date_source: 'date' } : {}),
+    },
+    { sourceId },
+  );
+  await installFixtureChunks(
+    engine,
+    slug,
+    [
+      {
+        chunk_index: 0,
+        chunk_text: body,
+        chunk_source: 'compiled_truth',
+        ...(opts.embed !== false ? { embedding: deterministicEmbed(`${title}\n${body}`), model: 'test-deterministic' } : {}),
+      },
+    ],
+    { sourceId },
+  );
+  if (opts.date) {
+    await engine.executeRaw(
+      `UPDATE pages SET effective_date = $1::timestamptz, effective_date_source = 'date', created_at = $1::timestamptz, updated_at = $1::timestamptz WHERE id = $2`,
+      [opts.date, page.id],
+    );
+  }
+  return page.id;
+}
+
+describe('GST-6937 Arm 2 general first-loss regression suite', () => {
+  test('1. Low-noise 4-hop control chain preserves terminal canon at Rank #1 in keyed and keyless modes', async () => {
+    await putSealedPage(
+      'ops/blob-uploader-v1',
+      'blob-uploader part-size-mb baseline',
+      'blob-uploader memory pressure on oversized multipart uploads initial part-size-mb=16',
+      { date: '2026-01-01T00:00:00Z' },
+    );
+    await putSealedPage(
+      'ops/blob-uploader-v2',
+      'blob-uploader revision 2',
+      'blob-uploader part-size-mb raised to 32 after load test',
+      { date: '2026-01-02T00:00:00Z' },
+    );
+    await putSealedPage(
+      'ops/blob-uploader-v3',
+      'blob-uploader revision 3',
+      'blob-uploader part-size-mb raised to 48 for streaming buffer headroom',
+      { date: '2026-01-03T00:00:00Z' },
+    );
+    await putSealedPage(
+      'ops/blob-uploader-v4',
+      'blob-uploader revision 4',
+      'blob-uploader active part-size-mb=64 verified against multipart memory pressure',
+      { date: '2026-01-04T00:00:00Z' },
+    );
+    await engine.addLink('ops/blob-uploader-v2', 'ops/blob-uploader-v1', 'supersedes v1', 'supersedes', 'frontmatter', 'ops/blob-uploader-v2');
+    await engine.addLink('ops/blob-uploader-v3', 'ops/blob-uploader-v2', 'supersedes v2', 'supersedes', 'frontmatter', 'ops/blob-uploader-v3');
+    await engine.addLink('ops/blob-uploader-v4', 'ops/blob-uploader-v3', 'supersedes v3', 'supersedes', 'frontmatter', 'ops/blob-uploader-v4');
+
+    const q = 'What is the current blob-uploader part-size-mb for multipart memory pressure?';
+    const keyed = await hybridSearch(engine, q, { limit: 6, useCache: false, queryEmbedFn: deterministicEmbed });
+    const keyless = await hybridSearch(engine, q, { limit: 6, useCache: false, _embeddingOptedOut: true });
+
+    expect(keyed[0]?.slug).toBe('ops/blob-uploader-v4');
+    expect(keyless[0]?.slug).toBe('ops/blob-uploader-v4');
+  });
+
+  test('2. Deep 4-hop chain buried under 180 same-key routine telemetry logs resolves v4 to Rank #1 (red-first on baseline rollback)', async () => {
+    await putSealedPage(
+      'ops/collector-cfg-v1',
+      'telemetry-collector scrape-window-ms incident',
+      'telemetry-collector region-west scrape-window-ms high-cardinality scrape stalls initial value=1500ms',
+      { date: '2026-01-01T00:00:00Z' },
+    );
+    await putSealedPage(
+      'ops/cfg-update-r2',
+      'operational parameter revision 2',
+      'Operational update: numeric setting adjusted to 2150ms',
+      { date: '2026-01-02T00:00:00Z' },
+    );
+    await putSealedPage(
+      'ops/cfg-update-r3',
+      'operational parameter revision 3',
+      'Operational update: numeric setting adjusted to 2800ms',
+      { date: '2026-01-03T00:00:00Z' },
+    );
+    await putSealedPage(
+      'ops/cfg-update-r4',
+      'operational parameter revision 4',
+      'Operational update: active numeric setting confirmed at 3450ms',
+      { date: '2026-01-04T00:00:00Z' },
+    );
+    await engine.addLink('ops/cfg-update-r2', 'ops/collector-cfg-v1', 'supersedes', 'supersedes', 'manual', 'ops/cfg-update-r2');
+    await engine.addLink('ops/cfg-update-r3', 'ops/cfg-update-r2', 'supersedes', 'supersedes', 'manual', 'ops/cfg-update-r3');
+    await engine.addLink('ops/cfg-update-r4', 'ops/cfg-update-r3', 'supersedes', 'supersedes', 'manual', 'ops/cfg-update-r4');
+
+    // Insert 180 repetitive routine telemetry logs matching all service/region/parameter identifiers verbatim.
+    const noiseRows = Array.from({ length: 180 }, (_, idx) => {
+      const seq = String(idx + 1).padStart(4, '0');
+      const slug = `ops/heartbeat-${seq}`;
+      const title = `telemetry-collector heartbeat ${seq}`;
+      const body = `Routine heartbeat telemetry-collector region-west scrape-window-ms ok status=200 sample=${seq}`;
+      return {
+        slug,
+        title,
+        body,
+        emb: '[' + Array.from(deterministicEmbed(`${title}\n${body}`), (v) => v.toFixed(5)).join(',') + ']',
+      };
+    });
+    for (let i = 0; i < noiseRows.length; i += 60) {
+      const batch = noiseRows.slice(i, i + 60);
+      await engine.executeRaw(
+        `WITH inp AS (
+           SELECT * FROM jsonb_to_recordset(($1::text::jsonb)->'rows') AS v(slug text, title text, body text, emb text)
+         ),
+         ins AS (
+           INSERT INTO pages (source_id, slug, type, title, compiled_truth, frontmatter, effective_date, effective_date_source, chunker_version)
+           SELECT 'default', slug, 'note', title, body, '{}'::jsonb, '2026-01-04T12:00:00Z'::timestamptz, 'date', 5
+           FROM inp
+           RETURNING id, slug
+         )
+         INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, embedding, model, token_count)
+         SELECT p.id, 0, i.body, 'compiled_truth', i.emb::vector, 'test-deterministic', 20
+         FROM ins p JOIN inp i ON i.slug = p.slug`,
+        [JSON.stringify({ rows: batch })],
+      );
+    }
+    await engine.executeRaw(`UPDATE pages SET text_projection_revision = knowledge_revision WHERE chunker_version = 5`);
+    const [{ c: totalPages }] = await engine.executeRaw<{ c: number }>(`SELECT COUNT(*)::int AS c FROM pages`);
+    expect(totalPages).toBe(184);
+
+    const q = 'What is the current telemetry-collector region-west scrape-window-ms for high-cardinality scrape stalls?';
+
+    // Red-first baseline verification (rollback switch off): v4 is NOT promoted into Top-6.
+    await engine.setConfig('search.supersession_promote', 'false');
+    const baseKeyed = await hybridSearch(engine, q, { limit: 6, useCache: false, queryEmbedFn: deterministicEmbed });
+    const baseKeyless = await hybridSearch(engine, q, { limit: 6, useCache: false, _embeddingOptedOut: true });
+    expect(baseKeyed.some((r) => r.slug === 'ops/cfg-update-r4')).toBe(false);
+    expect(baseKeyless.some((r) => r.slug === 'ops/cfg-update-r4')).toBe(false);
+
+    // Arm 2 ON: 4-hop traversal resolves v1 -> r2 -> r3 -> r4 directly to Rank #1 in both modes.
+    await engine.setConfig('search.supersession_promote', 'true');
+    const arm2Keyed = await hybridSearch(engine, q, { limit: 6, useCache: false, queryEmbedFn: deterministicEmbed });
+    const arm2Keyless = await hybridSearch(engine, q, { limit: 6, useCache: false, _embeddingOptedOut: true });
+    expect(arm2Keyed[0]?.slug).toBe('ops/cfg-update-r4');
+    expect(arm2Keyed[0]?.supersession_promoted_from).toBe('ops/collector-cfg-v1');
+    expect(arm2Keyless[0]?.slug).toBe('ops/cfg-update-r4');
+  });
+
+  test('3. Terse correction superseding conflicting advice promotes to Rank #1 and receives A2 rerank header', async () => {
+    await putSealedPage(
+      'ops/advice-stale',
+      'shard-router deadlock mitigation note',
+      'When shard-router exhibits lock-wait cascade under batch rebalancing, force immediate retry storm policy=RETRY-OLD-11',
+      { date: '2026-01-01T00:00:00Z' },
+    );
+    await putSealedPage(
+      'ops/advice-verified',
+      'operational directive 402',
+      'Active mitigation directive: apply BACKOFF-SAFE-77',
+      { date: '2026-01-04T00:00:00Z' },
+    );
+    await engine.addLink('ops/advice-verified', 'ops/advice-stale', 'replaces faulty advice', 'supersedes', 'manual', 'ops/advice-verified');
+    for (let i = 1; i <= 10; i++) {
+      await putSealedPage(
+        `ops/unrelated-policy-${i}`,
+        `verified policy_code catalog ${i}`,
+        `Routine archival compliance check verified policy_code entry ${i} for unrelated queue`,
+        { date: '2026-01-04T00:00:00Z' },
+      );
+    }
+
+    const q = 'Which verified policy_code resolves shard-router lock-wait cascade under batch rebalancing?';
+
+    // Red-first baseline: terse verified note misses Top-6 when promotion is off.
+    await engine.setConfig('search.supersession_promote', 'false');
+    const baseKeyed = await hybridSearch(engine, q, { limit: 6, useCache: false, queryEmbedFn: deterministicEmbed });
+    const baseKeyless = await hybridSearch(engine, q, { limit: 6, useCache: false, _embeddingOptedOut: true });
+    expect(baseKeyed.some((r) => r.slug === 'ops/advice-verified')).toBe(false);
+    expect(baseKeyless.some((r) => r.slug === 'ops/advice-verified')).toBe(false);
+
+    // Arm 2 ON: promotes terse verified policy to Rank #1 in both keyed and keyless modes.
+    await engine.setConfig('search.supersession_promote', 'true');
+    const keyed = await hybridSearch(engine, q, { limit: 6, useCache: false, queryEmbedFn: deterministicEmbed });
+    const keyless = await hybridSearch(engine, q, { limit: 6, useCache: false, _embeddingOptedOut: true });
+    expect(keyed[0]?.slug).toBe('ops/advice-verified');
+    expect(keyless[0]?.slug).toBe('ops/advice-verified');
+
+    // Verify A2 header formatting (<= 160 chars, ancestor title + lead, zero 4th lineage_score).
+    const header = formatSupersessionHeader(keyed[0]!);
+    expect(header).not.toBeNull();
+    expect(header!.startsWith('[supersedes: shard-router deadlock mitigation note')).toBe(true);
+    expect(header!.length).toBeLessThanOrEqual(MAX_RERANK_HEADER_CHARS);
+
+    const seenDocs: string[] = [];
+    const reranked = await applyReranker(q, keyed, {
+      enabled: true,
+      topNIn: 6,
+      topNOut: null,
+      rerankerFn: async ({ documents }) => {
+        seenDocs.push(...documents);
+        // Cross-encoder scores doc highest when it carries both symptom context (via A2 header) and verified policy_code.
+        return documents
+          .map((doc, index) => ({
+            index,
+            relevanceScore: (doc.includes('lock-wait cascade') ? 0.5 : 0) + (doc.includes('BACKOFF-SAFE-77') ? 0.45 : 0.1),
+          }))
+          .sort((a, b) => b.relevanceScore - a.relevanceScore);
+      },
+    });
+    expect(seenDocs[0]?.startsWith('[supersedes: ')).toBe(true);
+    expect(reranked[0]?.slug).toBe('ops/advice-verified');
+    expect('lineage_score' in (reranked[0] as unknown as Record<string, unknown>)).toBe(false);
+  });
+
+  test('4. Keyless relaxed-title fusion dilution (B2 <= 0.05) resists 30 generic-title distractors', async () => {
+    expect(RELAXED_TITLE_RRF_WEIGHT).toBeLessThanOrEqual(0.05);
+
+    await putSealedPage(
+      'ops/runbook-failed',
+      'cache-proxy eviction stall attempt',
+      'Attempted cache-proxy eviction stall recovery by restarting workers; failed with stale ring state',
+      { date: '2026-01-01T00:00:00Z' },
+    );
+    await putSealedPage(
+      'ops/runbook-canon',
+      'cache-proxy verified recovery',
+      'Verified cache-proxy eviction stall procedure: drain ring epoch before worker restart',
+      { date: '2026-01-03T00:00:00Z' },
+    );
+    await engine.addLink('ops/runbook-canon', 'ops/runbook-failed', 'supersedes failed attempt', 'supersedes', 'frontmatter', 'ops/runbook-canon');
+
+    // 30 unrelated pages whose titles share generic query words ("cache", "recovery", "procedure").
+    for (let i = 1; i <= 30; i++) {
+      await putSealedPage(
+        `ops/distractor-title-${i}`,
+        `cache recovery procedure checklist ${i}`,
+        `Unrelated quarterly documentation checklist item ${i} with no eviction ring steps`,
+        { date: '2026-01-04T00:00:00Z', embed: false },
+      );
+    }
+
+    const q = 'cache-proxy eviction stall recovery procedure';
+    const keyless = await hybridSearch(engine, q, { limit: 6, useCache: false, _embeddingOptedOut: true });
+    expect(keyless[0]?.slug).toBe('ops/runbook-canon');
+    expect(keyless.some((r) => r.slug === 'ops/runbook-canon')).toBe(true);
+  });
+
+  test('5. Top-15 score + top-5 exact keyword_hit anchor isolation (B1_iso) prevents tail starvation', async () => {
+    expect(MAX_SUPERSESSION_ANCHORS).toBe(15);
+    expect(MAX_SUPERSESSION_KEYWORD_ANCHORS).toBe(5);
+
+    const mkRow = (id: number, slug: string, score: number, extra: Partial<SearchResult> = {}): SearchResult => ({
+      slug,
+      page_id: id,
+      title: slug,
+      type: 'note',
+      chunk_text: `chunk for ${slug}`,
+      chunk_source: 'compiled_truth',
+      chunk_id: id * 10,
+      chunk_index: 0,
+      score,
+      stale: false,
+      source_id: 'default',
+      ...extra,
+    });
+    const mkEdge = (to: number, from: number, by: string): SupersedingEdgeRow => ({
+      to_page_id: to,
+      from_page_id: from,
+      by_slug: by,
+      source_id: 'default',
+      link_source: 'frontmatter',
+      origin_page_id: from,
+      effective_date: '2026-01-05T00:00:00Z',
+      updated_at: '2026-01-05T00:00:00Z',
+      created_at: '2026-01-05T00:00:00Z',
+      from_trust_tier: 'operator_curated',
+      to_trust_tier: 'operator_curated',
+    });
+
+    const results: SearchResult[] = [];
+    for (let i = 1; i <= 55; i++) {
+      results.push(
+        mkRow(i, `ops/item-${i}`, 1.0 - i * 0.01, {
+          ...(i === 18 ? { keyword_hit: true } : {}),
+        }),
+      );
+    }
+
+    // Rank #18 exact keyword_hit has a 4-hop chain; 35 non-keyword tail rows at Ranks #19..#53 each have 2-hop chains.
+    const graph = new Map<number, SupersedingEdgeRow[]>([
+      [18, [mkEdge(18, 9001, 'ops/kw-v2')]],
+      [9001, [mkEdge(9001, 9002, 'ops/kw-v3')]],
+      [9002, [mkEdge(9002, 9003, 'ops/kw-v4')]],
+      [9003, [mkEdge(9003, 9004, 'ops/kw-v5')]],
+    ]);
+    for (let i = 19; i <= 53; i++) {
+      graph.set(i, [mkEdge(i, 2000 + i, `ops/tail-v2-${i}`)]);
+      graph.set(2000 + i, [mkEdge(2000 + i, 3000 + i, `ops/tail-v3-${i}`)]);
+    }
+
+    const out = await resolveSupersessionGraph({
+      results,
+      promoteEnabled: true,
+      fetchEdges: async (ids) => ids.flatMap((id) => graph.get(id) ?? []),
+    });
+    expect(out.truncated).toBe(false);
+    expect(out.promotions.map((p) => p.edge.by_slug)).toEqual(['ops/kw-v5']);
+    expect(out.supersededBy.get(18)).toBe('ops/kw-v5');
+    // Tail rows remain 1-hop demoted only and do not consume BFS budget.
+    expect(out.supersededBy.get(25)).toBe('ops/tail-v2-25');
+  });
+
+  test('6. Strict abstention + ACL (readable_by) + soft-delete + cross-source isolation leak zero rows or slugs', async () => {
+    await putSealedPage(
+      'ops/guarded-root',
+      'vault-gateway rotation policy',
+      'vault-gateway rotation cadence for quorum-key-777 baseline=24h',
+      { sourceId: 'source-alpha', date: '2026-01-01T00:00:00Z' },
+    );
+    const deletedId = await putSealedPage(
+      'ops/guarded-deleted',
+      'vault-gateway deleted update',
+      'secret deleted cadence=1h',
+      { sourceId: 'source-alpha', date: '2026-01-02T00:00:00Z' },
+    );
+    await putSealedPage(
+      'ops/guarded-revoked',
+      'vault-gateway restricted update',
+      'restricted cadence=2h only for operator-b',
+      { sourceId: 'source-alpha', date: '2026-01-03T00:00:00Z', readableBy: ['member:operator-b'] },
+    );
+    await putSealedPage(
+      'ops/guarded-beta',
+      'vault-gateway other-tenant update',
+      'tenant-beta cadence=3h',
+      { sourceId: 'source-beta', date: '2026-01-04T00:00:00Z' },
+    );
+
+    await engine.addLink('ops/guarded-deleted', 'ops/guarded-root', 'supersedes', 'supersedes', 'frontmatter', 'ops/guarded-deleted', undefined, {
+      fromSourceId: 'source-alpha',
+      toSourceId: 'source-alpha',
+      originSourceId: 'source-alpha',
+    });
+    await engine.addLink('ops/guarded-revoked', 'ops/guarded-root', 'supersedes', 'supersedes', 'frontmatter', 'ops/guarded-revoked', undefined, {
+      fromSourceId: 'source-alpha',
+      toSourceId: 'source-alpha',
+      originSourceId: 'source-alpha',
+    });
+    await engine.addLink('ops/guarded-beta', 'ops/guarded-root', 'supersedes', 'supersedes', 'frontmatter', 'ops/guarded-beta', undefined, {
+      fromSourceId: 'source-beta',
+      toSourceId: 'source-alpha',
+      originSourceId: 'source-beta',
+    });
+    await engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE id = $1`, [deletedId]);
+
+    const q = 'vault-gateway rotation cadence quorum-key-777';
+    const res = await withCallerAccess(OPERATOR_A, () =>
+      hybridSearch(engine, q, {
+        limit: 6,
+        sourceIds: ['default', 'source-alpha'],
+        excludePrivate: true,
+        useCache: false,
+        queryEmbedFn: deterministicEmbed,
+      }),
+    );
+
+    const forbidden = new Set(['ops/guarded-deleted', 'ops/guarded-revoked', 'ops/guarded-beta']);
+    expect(res.some((r) => forbidden.has(r.slug))).toBe(false);
+    expect(res.some((r) => r.superseded_by !== undefined && forbidden.has(r.superseded_by))).toBe(false);
+    const root = res.find((r) => r.slug === 'ops/guarded-root');
+    expect(root).toBeDefined();
+    expect(root?.superseded).not.toBe(true);
+  });
+
+  test('7. Semantic non-conflation: consolidated_into and fact_withdrawals stay strictly separate from supersedes', async () => {
+    await putSealedPage(
+      'ops/source-note',
+      'ledger-sync retry jitter notes',
+      'ledger-sync retry jitter parameter jitter-window-ms=250ms documented in operational log',
+      { date: '2026-01-01T00:00:00Z' },
+    );
+    await putSealedPage(
+      'ops/digest-rollup',
+      'monthly digest rollup',
+      'Consolidated monthly operational digest summary',
+      { date: '2026-01-05T00:00:00Z' },
+    );
+    // Link with consolidated_into (NOT supersedes) and record an unrelated fact_withdrawal.
+    await engine.addLink('ops/digest-rollup', 'ops/source-note', 'rolled into digest', 'consolidated_into', 'frontmatter', 'ops/digest-rollup');
+    await engine.executeRaw(
+      `INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash)
+       VALUES ('default', 'world', 'ops/source-note', gbrain_fact_fingerprint('withdrawn unrelated claim'))`,
+    );
+
+    const q = 'ledger-sync retry jitter parameter jitter-window-ms';
+    const res = await hybridSearch(engine, q, { limit: 6, useCache: false, queryEmbedFn: deterministicEmbed });
+    const note = res.find((r) => r.slug === 'ops/source-note');
+    expect(note).toBeDefined();
+    expect(note?.superseded).not.toBe(true);
+    expect(note?.superseded_by).toBeUndefined();
+    expect(res.some((r) => r.slug === 'ops/digest-rollup' && r.supersession_promoted_from === 'ops/source-note')).toBe(false);
+    const withdrawals = await engine.executeRaw<{ c: number }>(`SELECT COUNT(*)::int AS c FROM fact_withdrawals`);
+    expect(withdrawals[0]?.c).toBe(1);
+  });
+
+  test('8. Independent Q2 point-in-time (--until / beforeDate) isolation + G8 non-mutating keyword stamps', async () => {
+    await putSealedPage(
+      'ops/quota-v1',
+      'edge-proxy burst-quota baseline',
+      'edge-proxy burst-quota-rps baseline for ingress throttling anomaly=100rps',
+      { date: '2026-01-01T00:00:00Z' },
+    );
+    await putSealedPage(
+      'ops/quota-v2',
+      'edge-proxy burst-quota revision 2',
+      'Pre-cutoff active update: burst-quota-rps=250rps',
+      { date: '2026-01-05T00:00:00Z' },
+    );
+    await putSealedPage(
+      'ops/quota-v3-future',
+      'edge-proxy burst-quota revision 3',
+      'Post-cutoff future update: burst-quota-rps=900rps',
+      { date: '2026-01-20T00:00:00Z' },
+    );
+    await engine.addLink('ops/quota-v2', 'ops/quota-v1', 'supersedes v1', 'supersedes', 'manual', 'ops/quota-v2');
+    await engine.addLink('ops/quota-v3-future', 'ops/quota-v2', 'supersedes v2', 'supersedes', 'manual', 'ops/quota-v3-future');
+
+    const q = 'edge-proxy burst-quota-rps ingress throttling anomaly';
+    const until = '2026-01-10';
+
+    // Point-in-time hybridSearch (keyed & keyless): must promote v2, NEVER leak v3-future as row or superseded_by.
+    const pitKeyed = await hybridSearch(engine, q, {
+      limit: 6,
+      beforeDate: until,
+      beforeDateInclusive: true,
+      useCache: false,
+      queryEmbedFn: deterministicEmbed,
+    });
+    const pitKeyless = await hybridSearch(engine, q, {
+      limit: 6,
+      beforeDate: until,
+      beforeDateInclusive: true,
+      useCache: false,
+      _embeddingOptedOut: true,
+    });
+
+    for (const rows of [pitKeyed, pitKeyless]) {
+      expect(rows[0]?.slug).toBe('ops/quota-v2');
+      expect(rows.some((r) => r.slug === 'ops/quota-v3-future')).toBe(false);
+      expect(rows.some((r) => r.superseded_by === 'ops/quota-v3-future')).toBe(false);
+      const v2 = rows.find((r) => r.slug === 'ops/quota-v2');
+      expect(v2?.superseded).not.toBe(true);
+    }
+
+    // Point-in-time structuralExactLookup: v2 must NOT be hidden by future v3.
+    const exactPit = await structuralExactLookup(engine, 'ops/quota-v2', {
+      beforeDate: until,
+      beforeDateInclusive: true,
+    });
+    expect(exactPit.some((r) => r.slug === 'ops/quota-v2')).toBe(true);
+
+    // Point-in-time keyword search + stampKeywordSupersession: zero future leaks.
+    const kwPit = await engine.searchKeyword(q, {
+      limit: 10,
+      beforeDate: until,
+      beforeDateInclusive: true,
+    });
+    await stampKeywordSupersession(engine, kwPit, { beforeDate: until, beforeDateInclusive: true });
+    expect(kwPit.some((r) => r.slug === 'ops/quota-v3-future')).toBe(false);
+    expect(kwPit.some((r) => r.superseded_by === 'ops/quota-v3-future')).toBe(false);
+    const v1Pit = kwPit.find((r) => r.slug === 'ops/quota-v1');
+    expect(v1Pit?.superseded).toBe(true);
+    expect(v1Pit?.superseded_by).toBe('ops/quota-v2');
+
+    // G8 current-time keyword search + stampKeywordSupersession: stamps terminal v3 without mutating order or scores.
+    const kwNow = await engine.searchKeyword(q, { limit: 10 });
+    const snapshotBefore = kwNow.map((r) => ({ slug: r.slug, score: r.score }));
+    await stampKeywordSupersession(engine, kwNow);
+    const snapshotAfter = kwNow.map((r) => ({ slug: r.slug, score: r.score }));
+    expect(snapshotAfter).toEqual(snapshotBefore);
+    const v1Now = kwNow.find((r) => r.slug === 'ops/quota-v1');
+    expect(v1Now?.superseded).toBe(true);
+    expect(v1Now?.superseded_by).toBe('ops/quota-v3-future');
+  });
+});
