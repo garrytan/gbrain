@@ -908,10 +908,12 @@ function roundTrip(
       try { sock.destroy(); } catch { /* noop */ }
       resolve(v);
     };
-    const sock = net.createConnection(socketPath);
-    sock.setTimeout(timeoutMs);
-    sock.on('connect', () => {
-      sock.write(requestLine + '\n');
+    const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 1;
+    const sock = new net.Socket();
+    sock.setTimeout(ms);
+    sock.once('connect', () => {
+      if (settled) return;
+      try { sock.write(requestLine + '\n'); } catch { finish(IPC_UNAVAILABLE); }
     });
     sock.on('data', (chunk) => {
       buf += chunk.toString('utf8');
@@ -929,6 +931,7 @@ function roundTrip(
     sock.on('timeout', () => finish(IPC_UNAVAILABLE));
     sock.on('error', () => finish(IPC_UNAVAILABLE));
     sock.on('close', () => finish(IPC_UNAVAILABLE));
+    try { sock.connect(socketPath); } catch { finish(IPC_UNAVAILABLE); }
   });
 }
 
