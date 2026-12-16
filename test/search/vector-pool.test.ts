@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { INDEX_WALK_ATTEMPT_BUDGET_MS, INDEX_WALK_ESCALATION_MAX_ATTEMPT_MS, INDEX_WALK_ESCALATIONS, indexWalkMaxScanTuples, POOL_MAX_SCAN_TUPLES, readVectorPool, searchIndexWalk, searchVectorPool, type VectorPoolAttempt, type VectorPoolBatch } from '../../src/core/search/vector-pool.ts';
+import { INDEX_WALK_ATTEMPT_BUDGET_MS, INDEX_WALK_ESCALATIONS, indexWalkMaxScanTuples, POOL_MAX_SCAN_TUPLES, readVectorPool, searchIndexWalk, searchVectorPool, type VectorPoolAttempt, type VectorPoolBatch } from '../../src/core/search/vector-pool.ts';
 import { supportsHnswIterativeScan } from '../../src/core/vector-index.ts';
 import type { SearchOpts } from '../../src/core/types.ts';
 
@@ -266,36 +266,20 @@ describe('first attempts: index walk, then scope scan', () => {
     expect(deepWindows).toEqual([6_000, POOL_MAX_SCAN_TUPLES]);
   });
 
-  test('a slow walk attempt hands off instead of launching a doomed 4x escalation into the 2 s budget (GST-7032)', async () => {
+  test('under contention, a slow underfilled walk still widens within the 2 s budget instead of spilling early to the pool (GST-7032)', async () => {
     expect(INDEX_WALK_ATTEMPT_BUDGET_MS).toBe(2_000);
-    expect(INDEX_WALK_ESCALATION_MAX_ATTEMPT_MS).toBe(500);
     const origNow = performance.now;
     let fakeNow = 10_000;
     performance.now = () => fakeNow;
     try {
       const windows: number[] = [];
-      const kinds: string[] = [];
-      const resNoScan = await searchIndexWalk({ indexWalkSql: 'w', innerLimit: 250, indexWalkOverfetch: 10 }, 50, async attempt => {
+      const res = await searchIndexWalk({ indexWalkSql: 'w', innerLimit: 250, indexWalkOverfetch: 10 }, 50, async attempt => {
         windows.push(attempt.innerLimit);
-        kinds.push(attempt.scopeScan ? 'scan' : 'walk');
-        fakeNow += INDEX_WALK_ESCALATION_MAX_ATTEMPT_MS;
-        return { rows: rows(42), candidatePool: attempt.innerLimit, eligiblePool: attempt.innerLimit };
+        fakeNow += 600;
+        return { rows: rows(attempt.innerLimit >= 1_000 ? 50 : 42), candidatePool: attempt.innerLimit, eligiblePool: attempt.innerLimit };
       });
-      expect(resNoScan).toBeNull();
-      expect(windows).toEqual([250]);
-      expect(kinds).toEqual(['walk']);
-
-      // When a scopeScanSql fallback exists, a slow underfilled walk still hands off cleanly to scopeScanSql.
-      const fallbackKinds: string[] = [];
-      const resWithScan = await searchIndexWalk({ indexWalkSql: 'w', scopeScanSql: 's', innerLimit: 250, indexWalkOverfetch: 10 }, 50, async attempt => {
-        fallbackKinds.push(attempt.scopeScan ? 'scan' : 'walk');
-        fakeNow += INDEX_WALK_ESCALATION_MAX_ATTEMPT_MS + 100;
-        return attempt.scopeScan
-          ? { rows: rows(50), candidatePool: attempt.innerLimit, eligiblePool: attempt.innerLimit }
-          : { rows: rows(42), candidatePool: attempt.innerLimit, eligiblePool: attempt.innerLimit };
-      });
-      expect(resWithScan).toHaveLength(50);
-      expect(fallbackKinds).toEqual(['walk', 'scan']);
+      expect(res).toHaveLength(50);
+      expect(windows).toEqual([250, 1_000]);
     } finally {
       performance.now = origNow;
     }

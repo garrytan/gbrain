@@ -40,14 +40,6 @@ export interface VectorPoolAttempt {
 export const INDEX_WALK_ESCALATIONS = 2;
 export const INDEX_WALK_ATTEMPT_BUDGET_MS = 2_000;
 export const INDEX_WALK_WIDEN_FACTOR = 4;
-/**
- * Maximum prior walk-attempt duration that still justifies a speculative 4x
- * window widening inside INDEX_WALK_ATTEMPT_BUDGET_MS. When a 1x walk already
- * consumed >= 1/4 of the 2,000 ms budget under contention, widening 4x would
- * project past 2,000 ms and cancel with 57014, so hand off directly to
- * scopeScanSql or the 8,000 ms searchVectorPool instead (GST-7032).
- */
-export const INDEX_WALK_ESCALATION_MAX_ATTEMPT_MS = INDEX_WALK_ATTEMPT_BUDGET_MS / INDEX_WALK_WIDEN_FACTOR;
 
 /**
  * Tuple scan budget for an index-walk or scope-scan attempt: covers the
@@ -63,11 +55,10 @@ export function indexWalkMaxScanTuples(innerLimit: number, overfetch: number): n
  * Runs the statement's index walk, then its scope scan (each when present),
  * before the pool. Walk rows answer the search when its window is full and
  * they fill the limit; a full window whose fresh chunks could fill the limit
- * but whose pages fall short widens (INDEX_WALK_ESCALATIONS) while the prior
- * attempt stayed below INDEX_WALK_ESCALATION_MAX_ATTEMPT_MS. Scope-scan rows
- * answer when they fill the limit or the scope ran out of eligible chunks (a
- * short window). Otherwise, or past an attempt's 2 s budget, this returns
- * null and the caller runs the pool.
+ * but whose pages fall short widens (INDEX_WALK_ESCALATIONS, up to
+ * POOL_MAX_SCAN_TUPLES). Scope-scan rows answer when they fill the limit or
+ * the scope ran out of eligible chunks (a short window). Otherwise, or past an
+ * attempt's 2 s budget, this returns null and the caller runs the pool.
  */
 export async function searchIndexWalk(
   stmt: Pick<VectorSearchStatement, 'indexWalkSql' | 'scopeScanSql' | 'innerLimit' | 'indexWalkOverfetch'>,
@@ -94,9 +85,7 @@ export async function searchIndexWalk(
   };
   if (stmt.indexWalkSql) {
     for (let innerLimit = stmt.innerLimit, escalations = 0; ; escalations++) {
-      const startedAt = performance.now();
       const batch = await attempt({ indexWalk: true }, innerLimit);
-      const elapsedMs = performance.now() - startedAt;
       if (!batch || batch.candidatePool < innerLimit) break;
       if (batch.rows.length >= limit) {
         recordSearchArmSuccess('vector');
@@ -106,7 +95,6 @@ export async function searchIndexWalk(
       if (
         (batch.eligiblePool ?? batch.candidatePool) < limit ||
         escalations >= INDEX_WALK_ESCALATIONS ||
-        elapsedMs >= INDEX_WALK_ESCALATION_MAX_ATTEMPT_MS ||
         nextInnerLimit <= innerLimit
       ) break;
       innerLimit = nextInnerLimit;
