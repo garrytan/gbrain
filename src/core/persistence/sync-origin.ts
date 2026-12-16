@@ -95,6 +95,14 @@ export function sharedOriginExit(sourceId: string, slugs: readonly string[]): st
 
 /** `assertSyncPageOrigin`'s read (the POSIX spelling): the source's pages recording one of the candidate origins. */
 export const SYNC_ORIGIN_PAGES_SQL = 'SELECT id,slug,source_path,deleted_at FROM pages WHERE source_id=$1 AND source_path=ANY($2::text[])';
+/** `assertSyncPageOrigin`'s read on Windows: case- and slash-folded lookup backed by `pages_source_lower_path_idx`. */
+export const SYNC_ORIGIN_PAGES_WIN32_SQL = "SELECT id,slug,source_path,deleted_at FROM pages WHERE source_id=$1 AND lower(replace(source_path,chr(92),'/'))=ANY($2::text[])";
+/** Expression index backing Windows case- and slash-folded origin lookups (`assertSyncPageOrigin`, `assertOriginUnclaimed`, `origin_pages_folded`). */
+export const PAGES_SOURCE_LOWER_PATH_INDEX = {
+  name: 'pages_source_lower_path_idx',
+  table: 'pages',
+  sql: "CREATE INDEX IF NOT EXISTS pages_source_lower_path_idx ON pages (source_id, lower(replace(source_path, chr(92), '/'))) WHERE source_path IS NOT NULL",
+} as const;
 
 export async function assertSyncPageOrigin(engine: BrainEngine, sourceId: string, sourcePath: string, pageId: number | null, requireOrigin = false,
   context?: SyncOriginScope): Promise<void> {
@@ -103,7 +111,7 @@ export async function assertSyncPageOrigin(engine: BrainEngine, sourceId: string
   const candidates = [origin, ...(legacy ? [legacy] : [])];
   const key = (path: string) => process.platform === 'win32' ? syncOriginPath(path).toLowerCase() : syncOriginPath(path);
   const rows = await engine.executeRaw<{ id: number; slug: string; source_path: string; deleted_at: Date | string | null }>(process.platform === 'win32'
-    ? "SELECT id,slug,source_path,deleted_at FROM pages WHERE source_id=$1 AND lower(replace(source_path,chr(92),'/'))=ANY($2::text[])" : SYNC_ORIGIN_PAGES_SQL, [sourceId, candidates.map(key)]);
+    ? SYNC_ORIGIN_PAGES_WIN32_SQL : SYNC_ORIGIN_PAGES_SQL, [sourceId, candidates.map(key)]);
   const pages = rows.filter(page => legacy === null || key(page.source_path) !== key(legacy) || sameSyncOrigin(page.source_path, origin, context, page.slug));
   const { winner, ambiguous } = selectOriginClaimant(pages);
   if (ambiguous || requireOrigin && pageId !== null && !winner ||

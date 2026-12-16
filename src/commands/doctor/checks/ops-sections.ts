@@ -18,6 +18,8 @@
  * `not_applicable` there instead of running.
  */
 import type { Check } from '../../doctor.ts';
+import { StatementDeadlineError } from '../../../core/statement-deadline.ts';
+import { checkError } from '../check-fix.ts';
 import { connectedEngine, doctorSourceIds, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { checkPersistenceCapacity } from './persistence-capacity.ts';
 import { terminalFailuresCheck } from './persistence-requests.ts';
@@ -92,7 +94,13 @@ export const schemaPackConsistencyEntry: DoctorEntry = {
 async function runSoakCounters(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
   ctx.progress.heartbeat('sync_soak_counters');
-  const counters = await readSoakCounters(connectedEngine(ctx));
+  let counters;
+  try {
+    counters = await readSoakCounters(connectedEngine(ctx));
+  } catch (error) {
+    if (error instanceof StatementDeadlineError) throw error;
+    return [checkError('sync_soak_counters', 'read managed sync counters', error, { details: { health: 'unknown' } })];
+  }
   const kinds = (record: Record<string, number>) => Object.entries(record).filter(([kind, n]) => kind !== 'total' && n > 0).map(([kind, n]) => `${kind} ${n}`).join(', ');
   checks.push({ name: 'sync_soak_counters', status: 'ok', severity: 'info', details: { ...counters, docs: 'docs/guides/sync-unblock-runbook.md#soak-counters' },
     message: `Last ${counters.window_days} days: ${counters.interventions.total} managed-sync intervention(s)${counters.interventions.total ? ` (${kinds(counters.interventions)})` : ''}, `
