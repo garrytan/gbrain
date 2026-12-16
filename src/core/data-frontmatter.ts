@@ -27,7 +27,20 @@ const calendarTimestamp = new Type('tag:yaml.org,2002:timestamp', {
   instanceOf: Date,
   represent: baseTimestamp.represent,
 });
-export const FRONTMATTER_SCHEMA = DEFAULT_SCHEMA.extend({ implicit: [calendarTimestamp] });
+// js-yaml reads an integer with parseInt, so a 19-digit id (Discord, X) comes back rounded and is written back
+// rounded. An integer a JS number cannot hold exactly stays the digits the author wrote.
+type IntegerBehavior = { resolve(data: string): boolean; construct(data: string): number };
+const baseInteger = (DEFAULT_SCHEMA as unknown as { compiledTypeMap: { scalar: Record<string, IntegerBehavior> } })
+  .compiledTypeMap.scalar['tag:yaml.org,2002:int']!;
+const safeInteger = new Type('tag:yaml.org,2002:int', {
+  kind: 'scalar',
+  resolve: (data: string) => baseInteger.resolve(data),
+  construct: (data: string) => {
+    const value = baseInteger.construct(data);
+    return Number.isSafeInteger(value) ? value : data;
+  },
+});
+export const FRONTMATTER_SCHEMA = DEFAULT_SCHEMA.extend({ implicit: [calendarTimestamp, safeInteger] });
 
 /**
  * Most characters a YAML document's aliases may add once expanded. js-yaml
