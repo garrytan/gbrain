@@ -5,7 +5,9 @@
  * inside the engine's transaction, so the decision rows and the identity rows change together or not at all.
  *
  * Materializing: every member page that exists (live) and belongs to no identity group gets a row in the decision's
- * entity_id; the decision's canonical member is the group's canonical unless the group already has one. A
+ * entity_id; across a group's "same" decisions, the desired canonical prefers a decision whose canonical sits in its
+ * home_source_id, else the newest decision (decided_at, then decision_id), replacing a stale 'dedupe:confirm'
+ * canonical while leaving canonical rows written by other actors untouched. A
  * 'dedupe:confirm' row with no "same" decision behind it (the decision was removed or turned into "different") is
  * deleted. Rows any other actor wrote (a hand link) are never touched. A member whose page is missing, or sits in
  * another group, is pending: listIdentityDecisions names it, and the next apply retries it.
@@ -221,26 +223,33 @@ export async function applyIdentityDecisions(exec: SqlExecutor, input: ApplyIden
     RETURNING 1`)).rows.length;
   const linked = (await exec.query(`
     INSERT INTO entity_identities (entity_id, source_id, page_id, confidence, established_by, canonical)
-    SELECT m.entity_id, m.source_id, m.page_id, 1.0, 'dedupe:confirm',
-           m.is_canonical AND m.rn = 1 AND NOT EXISTS (SELECT 1 FROM entity_identities c WHERE c.entity_id = m.entity_id AND c.canonical)
-      FROM (SELECT r.entity_id, p.source_id, p.id AS page_id,
-                   COALESCE(p.source_id = r.canonical_source_id AND p.slug = r.canonical_slug, false) AS is_canonical,
-                   row_number() OVER (PARTITION BY r.entity_id
-                     ORDER BY COALESCE(p.source_id = r.canonical_source_id AND p.slug = r.canonical_slug, false) DESC,
-                              r.decision_id, p.source_id, p.id) AS rn
-              FROM ${MEMBER_PAGES}
-             WHERE r.verdict = 'same' AND r.entity_id IS NOT NULL AND p.id IS NOT NULL
-               AND NOT EXISTS (SELECT 1 FROM entity_identities x WHERE x.source_id = p.source_id AND x.page_id = p.id)) m
+    SELECT DISTINCT ON (p.source_id, p.id) r.entity_id, p.source_id, p.id, 1.0, 'dedupe:confirm', false
+      FROM ${MEMBER_PAGES}
+     WHERE r.verdict = 'same' AND r.entity_id IS NOT NULL AND p.id IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM entity_identities x WHERE x.source_id = p.source_id AND x.page_id = p.id)
+     ORDER BY p.source_id, p.id, r.decided_at DESC, r.decision_id
     ON CONFLICT (source_id, page_id) DO NOTHING
     RETURNING 1`)).rows.length;
+  const desiredCanonical = `
+    SELECT DISTINCT ON (r.entity_id) r.entity_id, p.source_id, p.id AS page_id
+      FROM ${MEMBER_PAGES}
+      JOIN entity_identities ei ON ei.entity_id = r.entity_id AND ei.source_id = p.source_id AND ei.page_id = p.id
+     WHERE r.verdict = 'same' AND r.entity_id IS NOT NULL AND p.id IS NOT NULL
+       AND p.source_id = r.canonical_source_id AND p.slug = r.canonical_slug
+     ORDER BY r.entity_id,
+              COALESCE(p.source_id = r.home_source_id, false) DESC,
+              r.decided_at DESC,
+              r.decision_id`;
+  await exec.query(`
+    UPDATE entity_identities ei SET canonical = false
+      FROM (${desiredCanonical}) c
+     WHERE ei.entity_id = c.entity_id AND ei.canonical AND ei.established_by = 'dedupe:confirm'
+       AND (ei.source_id <> c.source_id OR ei.page_id <> c.page_id)`);
   await exec.query(`
     UPDATE entity_identities ei SET canonical = true
-      FROM (SELECT DISTINCT ON (r.entity_id) r.entity_id, p.source_id, p.id AS page_id
-              FROM ${MEMBER_PAGES}
-             WHERE r.verdict = 'same' AND r.entity_id IS NOT NULL AND p.id IS NOT NULL
-               AND p.source_id = r.canonical_source_id AND p.slug = r.canonical_slug
-             ORDER BY r.entity_id, r.decision_id) c
+      FROM (${desiredCanonical}) c
      WHERE ei.entity_id = c.entity_id AND ei.source_id = c.source_id AND ei.page_id = c.page_id
+       AND NOT ei.canonical
        AND NOT EXISTS (SELECT 1 FROM entity_identities x WHERE x.entity_id = c.entity_id AND x.canonical)`);
   return { upserted: input.upsert?.length ?? 0, removed, linked, unlinked, ...(input.auto ? { auto: { linked: autoLinked, unlinked: autoUnlinked, skipped: autoSkipped } } : {}) };
 }
