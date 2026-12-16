@@ -9,6 +9,7 @@ import type { BrainEngine, LinkBatchInput } from '../engine.ts';
 import { isAvailable } from '../ai/gateway.ts';
 import { ATOM_KIND, atomGenerationAdapter, atomOwnerKey, atomPagePin, readAtomInput, TRANSCRIPT_KEY_PREFIX, type AtomGenerationContext } from '../generations/adapters/atoms.ts';
 import { publishManagedAtomGeneration, type AtomOrigin, type ManagedAtomSession } from '../persistence/atom-maintenance.ts';
+import { isExtractorOwnedAtom, isUserDeletedTombstone } from '../persistence/atom-preservation.ts';
 import { OperationError } from '../ops/contract.ts';
 import { ATOM_RETIRED_BY_EXTRACT, type DerivedRetiredBy } from '../persistence/derived-retirement-hold.ts';
 import { markdownItem } from '../generations/adapters/page.ts';
@@ -212,13 +213,28 @@ export async function resolveTranscriptKeys(engine: BrainEngine, sourceId: strin
 export async function resolveTranscriptAtomSlug(engine: BrainEngine, sourceId: string, title: string, item: { filePath: string; transcriptKey?: string },
   undatedDate: string, atomSlug: (title: string, srcRef: string, sourcePageSlug: string | undefined, undatedDate: string) => string): Promise<string> {
   const legacy = atomSlug(title, item.filePath, undefined, undatedDate);
-  const [held] = await engine.executeRaw<{ source_path: string | null }>(
-    `SELECT frontmatter->>'source_path' AS source_path FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL`, [sourceId, legacy]);
-  if (!held || held.source_path === item.filePath || !held.source_path) return legacy;
-  const [mine] = await engine.executeRaw<{ locator: string | null }>(
-    `SELECT locator FROM derived_generations WHERE source_id=$1 AND kind=$2 AND owner_key=$3 AND state='live'`,
-    [sourceId, ATOM_KIND, atomOwnerKey({ kind: 'transcript', transcriptKey: item.transcriptKey ?? item.filePath })]);
-  return mine?.locator === held.source_path ? legacy : atomSlug(title, item.filePath, item.transcriptKey ?? item.filePath, undatedDate);
+  const disambiguated = atomSlug(title, item.filePath, item.transcriptKey ?? item.filePath, undatedDate);
+  const [held] = await engine.executeRaw<{ type: string; deleted_at: Date | string | null; frontmatter: Record<string, unknown> | null }>(
+    `SELECT type, deleted_at, frontmatter FROM pages WHERE source_id=$1 AND slug=$2`, [sourceId, legacy]);
+  if (!held) return legacy;
+  const fm = typeof held.frontmatter === 'string' ? JSON.parse(held.frontmatter) as Record<string, unknown> : (held.frontmatter ?? {});
+  const sourcePath = typeof fm.source_path === 'string' ? fm.source_path : null;
+  const sameTranscript = async (): Promise<boolean> => {
+    if (sourcePath === item.filePath) return true;
+    if (!sourcePath) return false;
+    const [mine] = await engine.executeRaw<{ locator: string | null }>(
+      `SELECT locator FROM derived_generations WHERE source_id=$1 AND kind=$2 AND owner_key=$3 AND state='live'`,
+      [sourceId, ATOM_KIND, atomOwnerKey({ kind: 'transcript', transcriptKey: item.transcriptKey ?? item.filePath })]);
+    return mine?.locator === sourcePath;
+  };
+  if (isUserDeletedTombstone({ deleted_at: held.deleted_at, frontmatter: fm })) {
+    if (held.type === 'atom' && fm.source_slug == null && (await sameTranscript() || (!sourcePath && isExtractorOwnedAtom(legacy, fm)))) {
+      return legacy;
+    }
+    return disambiguated;
+  }
+  if (held.type !== 'atom' || fm.source_slug != null || !isExtractorOwnedAtom(legacy, fm)) return disambiguated;
+  return !sourcePath || await sameTranscript() ? legacy : disambiguated;
 }
 
 /**

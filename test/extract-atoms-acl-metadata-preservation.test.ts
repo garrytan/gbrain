@@ -1,0 +1,1842 @@
+import { describe, expect, test } from 'bun:test';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import type { AuthInfo } from '../src/core/ops/contract.ts';
+import { operationsByName } from '../src/core/operations.ts';
+import type { ChatResult } from '../src/core/ai/gateway.ts';
+import { runPhaseExtractAtoms } from '../src/core/cycle/extract-atoms.ts';
+import { resolveTranscriptAtomSlug } from '../src/core/cycle/extract-atoms-generation.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { addMember, bindCredential } from '../src/core/access/members.ts';
+import { setOwner } from '../src/core/access/owner.ts';
+import { whoCanRead } from '../src/commands/access.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import { mintLegacyToken } from '../src/core/token-mint.ts';
+import { noGrantFederatedScope } from '../src/core/source-resolver.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { withCoordinatedWrite, withTrustBackfill } from '../src/core/persistence/context.ts';
+import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
+import { managedAtomSession, prepareManagedAtomMutation, publishManagedAtomGeneration, publishManagedAtoms, readAtomOrigin } from '../src/core/persistence/atom-maintenance.ts';
+import { admitWrite, claimNextWrite, completeWrite } from '../src/core/persistence/journal.ts';
+import { localHostId } from '../src/core/persistence/identity.ts';
+import { ATOM_KIND, atomGenerationAdapter, atomOwnerKey } from '../src/core/generations/adapters/atoms.ts';
+import { extractorOwnedAtomSql, isExtractorOwnedAtom, isUserDeletedTombstone, preserveAtomFrontmatter } from '../src/core/persistence/atom-preservation.ts';
+import { DERIVED_RETIRED_BY } from '../src/core/persistence/derived-retirement-hold.ts';
+import { raisePageLabelGuard } from '../src/core/trust/page-write.ts';
+import { itemSetHash } from '../src/core/generations/publish.ts';
+import { planManagedGeneration } from '../src/core/generations/managed.ts';
+import { markdownItem, pageIdentityHash } from '../src/core/generations/adapters/page.ts';
+import { publishGeneration } from '../src/core/generations/publish.ts';
+import { resolveRepairScope } from '../src/core/repair/core.ts';
+import { repairRunner } from '../src/core/repair/registry.ts';
+import type { GenerationAdapter } from '../src/core/generations/contract.ts';
+import { readAtomPageIdentity, reuseUnchangedAtoms, writeAtomPageState } from '../src/core/cycle/extract-atoms-page-state.ts';
+import { publishMutation } from '../src/core/persistence/coordinator.ts';
+import { submissionAuthority } from '../src/core/persistence/authority.ts';
+import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
+import { requirePostgresTestDatabase, testBackends, type TestBackend } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const OWNER = 'alice-example';
+const OTHER = 'bob-example';
+const SRC = 'default';
+const SAMPLE_SHA = 'a'.repeat(64);
+const SAMPLE_SHA_2 = 'b'.repeat(64);
+const SOURCE_BODY = 'Synthetic private note content explaining governance cadence and quarterly milestones in detail for atom extraction verification.';
+
+async function setTrustTier(engine: BrainEngine, sourceId: string, slug: string, tier: 'external_untrusted' | 'unknown' | 'agent_written' | 'operator_curated'): Promise<void> {
+  await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => withTrustBackfill(tx, () => tx.executeRaw(
+    'UPDATE pages SET trust_tier = $3 WHERE source_id = $1 AND slug = $2', [sourceId, slug, tier])), TEST_WRITE_ATTRIBUTION));
+}
+
+function makeChat(atoms: Array<{ title: string; atom_type: string; body: string }>): () => Promise<ChatResult> {
+  return async () => ({
+    text: JSON.stringify(atoms),
+    blocks: [],
+    stopReason: 'end',
+    usage: { input_tokens: 10, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0 },
+    model: 'anthropic:claude-haiku-4-5',
+    providerId: 'anthropic',
+  });
+}
+
+function deterministicSlug(title: string, date: string, sourceKey?: string): string {
+  const stem = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60).replace(/-+$/g, '') || 'untitled';
+  const hash = sourceKey !== undefined
+    ? createHash('sha256').update(`${sourceKey}\0${title}`).digest('hex').slice(0, 8)
+    : createHash('sha256').update(title).digest('hex').slice(0, 6);
+  return `atoms/${date}/${stem}-${hash}`;
+}
+
+async function withBrain(backend: TestBackend, fn: (engine: BrainEngine, home: string) => Promise<void>): Promise<void> {
+  const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
+  const home = mkdtempSync(join(tmpdir(), 'gbrain-atom-preserve-'));
+  const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+  try {
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      __resetPrivateVisibilityCacheForTests();
+      await fn(engine, home);
+    });
+  } finally {
+    await disposePersistenceConsumer(engine);
+    await close();
+    __resetPrivateVisibilityCacheForTests();
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+async function setManagedMode(engine: BrainEngine, enabled: boolean): Promise<void> {
+  await engine.executeRaw('UPDATE persistence_brain SET enabled = $1 WHERE singleton = 1', [enabled]);
+  if (enabled) await engine.setConfig('sync.write_through', 'false');
+}
+
+async function setupManaged(engine: BrainEngine): Promise<void> {
+  await setManagedMode(engine, true);
+}
+
+async function userDeletePage(engine: BrainEngine, slug: string): Promise<void> {
+  await operationsByName.delete_page!.handler(
+    { engine, remote: false, dryRun: false, sourceId: SRC, config: { engine: engine.kind } as never, logger: { info() {}, warn() {}, error() {} } },
+    { slug, source_id: SRC, force: true, request_id: randomUUID() },
+  );
+  await disposePersistenceConsumer(engine);
+}
+
+async function setupRemoteReaders(engine: BrainEngine, sourceId = SRC) {
+  await addMember(engine, OWNER);
+  await addMember(engine, OTHER);
+  await setOwner(engine, OWNER);
+  const tokens: Record<'owner' | 'other', string> = { owner: '', other: '' };
+  for (const [role, member] of [['owner', OWNER], ['other', OTHER]] as const) {
+    const minted = await mintLegacyToken(engine, {
+      name: `reader-${role}`,
+      scopes: ['read'],
+      takesHolders: ['world'],
+      sourceGrant: [sourceId],
+    });
+    await bindCredential(engine, { kind: 'token', id: minted.id }, { member });
+    await engine.executeRaw(`UPDATE access_tokens SET private_pages = 'granted_sources' WHERE id = $1`, [minted.id]);
+    tokens[role] = minted.token;
+  }
+  const provider = new GBrainOAuthProvider({
+    sql: sqlQueryForEngine(engine),
+    transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))),
+  });
+  return async (role: 'owner' | 'other', slug: string, canary: string): Promise<boolean> => {
+    const auth = await provider.verifyAccessToken(tokens[role]) as unknown as AuthInfo;
+    const localFederated = await noGrantFederatedScope(engine, auth.hasSourceGrant, auth.sourceId ?? sourceId);
+    const out = await dispatchToolCall(engine, 'get_page', { slug }, {
+      remote: true,
+      transport: 'http',
+      auth,
+      sourceId: auth.sourceId ?? sourceId,
+      takesHoldersAllowList: auth.takesHoldersAllowList ?? ['world'],
+      ...(localFederated ? { localFederatedSourceIds: localFederated } : {}),
+    });
+    return out.content.map(c => c.text).join('\n').includes(canary);
+  };
+}
+
+function atomMarkdown(opts: {
+  title: string;
+  sourceSlug?: string;
+  sourcePath?: string;
+  body: string;
+  visibility?: string;
+  access?: string;
+  confidentiality?: string;
+  readableBy?: string[];
+  speaker?: string;
+  sourceAnchor?: string;
+  sourceSha256?: string;
+  managed?: boolean;
+  extractedBy?: string;
+  dreamGenerated?: boolean;
+  importedFrom?: string;
+  extraFrontmatter?: string[];
+}): string {
+  const lines = [
+    '---',
+    'type: atom',
+    `title: ${opts.title}`,
+    'atom_type: insight',
+    ...(opts.sourceSlug ? [`source_slug: ${opts.sourceSlug}`] : []),
+    ...(opts.sourcePath ? [`source_path: ${opts.sourcePath}`] : []),
+    ...(opts.visibility ? [`visibility: ${opts.visibility}`] : []),
+    ...(opts.access ? [`access: ${opts.access}`] : []),
+    ...(opts.confidentiality ? [`confidentiality: ${opts.confidentiality}`] : []),
+    ...(opts.readableBy ? [`readable_by: [${opts.readableBy.join(', ')}]`] : []),
+    ...(opts.speaker ? [`speaker: ${opts.speaker}`] : []),
+    ...(opts.sourceAnchor ? [`source_anchor: ${opts.sourceAnchor}`] : []),
+    ...(opts.sourceSha256 ? [`source_sha256: ${opts.sourceSha256}`] : []),
+    ...(opts.managed ? ['managed_extraction: true'] : []),
+    ...(opts.extractedBy ? [`extracted_by: ${opts.extractedBy}`] : []),
+    ...(opts.dreamGenerated ? ['dream_generated: true'] : []),
+    ...(opts.importedFrom ? [`imported_from: ${opts.importedFrom}`] : []),
+    ...(opts.extraFrontmatter ?? []),
+    '---',
+    '',
+    opts.body,
+    '',
+  ];
+  return lines.join('\n');
+}
+
+async function seedPrivateSourcePage(engine: BrainEngine, slug: string, body = SOURCE_BODY) {
+  const md = [
+    '---',
+    'type: note',
+    'title: Private Sample Topic',
+    'visibility: private',
+    '---',
+    '',
+    body,
+    '',
+  ].join('\n');
+  await importFromContent(engine, slug, md, { noEmbed: true, sourceId: SRC });
+  await setTrustTier(engine, SRC, slug, 'operator_curated');
+  const page = (await engine.getPage(slug, { sourceId: SRC }))!;
+  return page;
+}
+
+for (const backend of testBackends()) {
+  describe(`[${backend}] GST-6951 PR 1/2 — atom extraction preservation and tombstone guards`, () => {
+    for (const managed of [false, true]) {
+      test(`${managed ? 'managed' : 'unmanaged'} extraction does not collide onto a non-managed owner-only DB atom at a custom slug`, () => withBrain(backend, async (engine) => {
+        const canRead = await setupRemoteReaders(engine);
+        const sourceSlug = 'notes/private/2026-06-11-sample-topic';
+        const customAtomSlug = 'atoms/private/sample-topic/example-atom';
+        const title = 'Owner Curated Governance Note';
+        const canary = 'CURATED_CANARY_CUSTOM_SLUG_901';
+
+        const sourcePage = await seedPrivateSourcePage(engine, sourceSlug);
+        await importFromContent(engine, customAtomSlug, atomMarkdown({
+          title,
+          sourceSlug,
+          body: canary,
+          visibility: 'private',
+          access: 'private',
+          readableBy: [OWNER],
+          speaker: OWNER,
+          sourceAnchor: 'L12-L24',
+          sourceSha256: SAMPLE_SHA,
+        }), { noEmbed: true, sourceId: SRC });
+        await setTrustTier(engine, SRC, customAtomSlug, 'operator_curated');
+
+        if (managed) await setupManaged(engine);
+
+        const res = await runPhaseExtractAtoms(engine, {
+          sourceId: SRC,
+          _transcripts: [],
+          _pages: [{ slug: sourceSlug, content: sourcePage.compiled_truth, contentHash: sourcePage.content_hash! }],
+          _chat: makeChat([{ title, atom_type: 'insight', body: 'Freshly extracted text from automated run.' }]),
+        });
+        await disposePersistenceConsumer(engine);
+        expect(res.status).toBe('ok');
+
+        const preserved = (await engine.getPage(customAtomSlug, { sourceId: SRC }))!;
+        expect(preserved).not.toBeNull();
+        expect(preserved.compiled_truth).toContain(canary);
+        expect(preserved.frontmatter.access).toBe('private');
+        expect(preserved.frontmatter.visibility).toBe('private');
+        expect(preserved.frontmatter.readable_by).toEqual([OWNER]);
+        expect(preserved.frontmatter.speaker).toBe(OWNER);
+        expect(preserved.frontmatter.source_anchor).toBe('L12-L24');
+        expect(preserved.frontmatter.source_sha256).toBe(SAMPLE_SHA);
+        expect(preserved.frontmatter.managed_extraction).toBeUndefined();
+
+        const [accessRow] = await whoCanRead(engine, customAtomSlug, SRC);
+        expect(accessRow!.members).toEqual([OWNER]);
+        expect(accessRow!.readers).toEqual([`member:${OWNER}`]);
+        expect(accessRow!.private).toBe(true);
+        expect(await canRead('owner', customAtomSlug, canary)).toBe(true);
+        expect(await canRead('other', customAtomSlug, canary)).toBe(false);
+
+        const extractedSlug = deterministicSlug(title, '2026-06-11', sourceSlug);
+        const extracted = await engine.getPage(extractedSlug, { sourceId: SRC });
+        expect(extracted).not.toBeNull();
+        expect(extracted!.compiled_truth).toContain('Freshly extracted text');
+      }), 120_000);
+
+      test(`${managed ? 'managed' : 'unmanaged'} extraction disambiguates instead of overwriting a curated owner-only atom at the exact deterministic or legacy slug`, () => withBrain(backend, async (engine) => {
+        const canRead = await setupRemoteReaders(engine);
+        const sourceSlug = 'notes/private/2026-06-12-direct-collision';
+        const title = 'Direct Deterministic Slug Atom';
+        const exactSlug = deterministicSlug(title, '2026-06-12', sourceSlug);
+        const disambiguatedSlug = deterministicSlug(title, '2026-06-12', `extracted:${sourceSlug}`);
+        const legacyTitle = 'Legacy Curated Slug Atom';
+        const legacySlug = deterministicSlug(legacyTitle, '2026-06-12');
+        const legacyExpectedSlug = deterministicSlug(legacyTitle, '2026-06-12', sourceSlug);
+        const canaryExact = 'CURATED_CANARY_EXACT_902';
+        const canaryLegacy = 'CURATED_CANARY_LEGACY_903';
+
+        const sourcePage = await seedPrivateSourcePage(engine, sourceSlug);
+        await importFromContent(engine, exactSlug, atomMarkdown({
+          title,
+          sourceSlug,
+          body: canaryExact,
+          visibility: 'private',
+          access: 'private',
+          readableBy: [OWNER],
+          speaker: OWNER,
+          sourceAnchor: 'section-2',
+          sourceSha256: SAMPLE_SHA,
+        }), { noEmbed: true, sourceId: SRC });
+        await importFromContent(engine, legacySlug, atomMarkdown({
+          title: legacyTitle,
+          sourceSlug,
+          body: canaryLegacy,
+          visibility: 'private',
+          importedFrom: 'external-vault',
+          readableBy: [OWNER],
+        }), { noEmbed: true, sourceId: SRC });
+        await setTrustTier(engine, SRC, exactSlug, 'operator_curated');
+        await setTrustTier(engine, SRC, legacySlug, 'operator_curated');
+
+        if (managed) await setupManaged(engine);
+
+        const run1 = await runPhaseExtractAtoms(engine, {
+          sourceId: SRC,
+          _transcripts: [],
+          _pages: [{ slug: sourceSlug, content: sourcePage.compiled_truth, contentHash: sourcePage.content_hash! }],
+          _chat: makeChat([
+            { title, atom_type: 'insight', body: 'Automated extraction v1.' },
+            { title: legacyTitle, atom_type: 'insight', body: 'Automated legacy extraction v1.' },
+          ]),
+        });
+        await disposePersistenceConsumer(engine);
+        expect(run1.status).toBe('ok');
+
+        // Exact curated atom untouched
+        const preservedExact = (await engine.getPage(exactSlug, { sourceId: SRC }))!;
+        expect(preservedExact.compiled_truth).toContain(canaryExact);
+        expect(preservedExact.frontmatter.access).toBe('private');
+        expect(preservedExact.frontmatter.readable_by).toEqual([OWNER]);
+        expect(preservedExact.frontmatter.speaker).toBe(OWNER);
+        expect(preservedExact.frontmatter.source_anchor).toBe('section-2');
+        expect(preservedExact.frontmatter.source_sha256).toBe(SAMPLE_SHA);
+        expect(await canRead('other', exactSlug, canaryExact)).toBe(false);
+        expect(await canRead('owner', exactSlug, canaryExact)).toBe(true);
+
+        // Legacy imported_from curated atom untouched
+        const preservedLegacy = (await engine.getPage(legacySlug, { sourceId: SRC }))!;
+        expect(preservedLegacy.compiled_truth).toContain(canaryLegacy);
+        expect(preservedLegacy.frontmatter.imported_from).toBe('external-vault');
+
+        // Disambiguated slugs created
+        expect((await engine.getPage(disambiguatedSlug, { sourceId: SRC }))!.compiled_truth).toContain('Automated extraction v1.');
+        expect((await engine.getPage(legacyExpectedSlug, { sourceId: SRC }))!.compiled_truth).toContain('Automated legacy extraction v1.');
+
+        // Second extraction after source edit upserts the disambiguated slug idempotently and still protects curated atoms
+        await setManagedMode(engine, false);
+        const updatedSource = await seedPrivateSourcePage(engine, sourceSlug, `${SOURCE_BODY} Updated paragraph for pass 2.`);
+        if (managed) await setupManaged(engine);
+        const run2 = await runPhaseExtractAtoms(engine, {
+          sourceId: SRC,
+          _transcripts: [],
+          _pages: [{ slug: sourceSlug, content: updatedSource.compiled_truth, contentHash: updatedSource.content_hash! }],
+          _chat: makeChat([
+            { title, atom_type: 'insight', body: 'Automated extraction v2.' },
+            { title: legacyTitle, atom_type: 'insight', body: 'Automated legacy extraction v2.' },
+          ]),
+        });
+        await disposePersistenceConsumer(engine);
+        expect(run2.status).toBe('ok');
+        expect((await engine.getPage(exactSlug, { sourceId: SRC }))!.compiled_truth).toContain(canaryExact);
+        expect((await engine.getPage(disambiguatedSlug, { sourceId: SRC }))!.compiled_truth).toContain('Automated extraction v2.');
+      }), 120_000);
+
+      test(`${managed ? 'managed' : 'unmanaged'} re-extraction of an extractor-owned atom monotonically preserves ACLs, Model C sharing, pinned_question, derived_from, and editorial metadata`, () => withBrain(backend, async (engine) => {
+        const canRead = await setupRemoteReaders(engine);
+        const sourceSlug = 'notes/2026-06-13-world-source';
+        const titlePrivate = 'Restricted Extractor Atom';
+        const titleModelC = 'Model C Shared Extractor Atom';
+        const slugPrivate = deterministicSlug(titlePrivate, '2026-06-13', sourceSlug);
+        const slugModelC = deterministicSlug(titleModelC, '2026-06-13', sourceSlug);
+
+        // Source page is world-visible, so fresh extraction proposes visibility: world
+        await importFromContent(engine, sourceSlug, [
+          '---', 'type: note', 'title: World Source Note', 'visibility: world', '---', '', SOURCE_BODY, '',
+        ].join('\n'), { noEmbed: true, sourceId: SRC });
+        await setTrustTier(engine, SRC, sourceSlug, 'operator_curated');
+        const sourcePage = (await engine.getPage(sourceSlug, { sourceId: SRC }))!;
+
+        // Seed extractor-owned atoms carrying owner-applied ACLs and editorial metadata
+        await importFromContent(engine, slugPrivate, atomMarkdown({
+          title: titlePrivate,
+          sourceSlug,
+          body: 'Initial extractor body.',
+          visibility: 'private',
+          access: 'restricted',
+          confidentiality: 'secret',
+          readableBy: [OWNER],
+          speaker: OWNER,
+          sourceAnchor: 'L40-L55',
+          sourceSha256: SAMPLE_SHA,
+          managed,
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+          extraFrontmatter: ['pinned_question: q-owner-1', 'derived_from: [notes/private/origin-a]'],
+        }), { noEmbed: true, sourceId: SRC });
+        await importFromContent(engine, slugModelC, atomMarkdown({
+          title: titleModelC,
+          sourceSlug,
+          body: 'Initial Model C body.',
+          visibility: 'world',
+          readableBy: [OWNER],
+          speaker: 'carol-example',
+          sourceAnchor: 'L70-L80',
+          sourceSha256: SAMPLE_SHA_2,
+          managed,
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+        }), { noEmbed: true, sourceId: SRC });
+        await setTrustTier(engine, SRC, slugPrivate, 'agent_written');
+        await setTrustTier(engine, SRC, slugModelC, 'agent_written');
+
+        if (managed) await setupManaged(engine);
+
+        const res = await runPhaseExtractAtoms(engine, {
+          sourceId: SRC,
+          _transcripts: [],
+          _pages: [{ slug: sourceSlug, content: sourcePage.compiled_truth, contentHash: sourcePage.content_hash! }],
+          _chat: makeChat([
+            { title: titlePrivate, atom_type: 'insight', body: 'Updated extractor body PRIVATE_CANARY_904.' },
+            { title: titleModelC, atom_type: 'insight', body: 'Updated Model C body MODELC_CANARY_905.' },
+          ]),
+        });
+        await disposePersistenceConsumer(engine);
+        expect(res.status).toBe('ok');
+
+        const afterPrivate = (await engine.getPage(slugPrivate, { sourceId: SRC }))!;
+        expect(afterPrivate.compiled_truth).toContain('PRIVATE_CANARY_904');
+        expect(afterPrivate.frontmatter.visibility).toBe('private');
+        expect(afterPrivate.frontmatter.access).toBe('restricted');
+        expect(afterPrivate.frontmatter.confidentiality).toBe('secret');
+        expect(afterPrivate.frontmatter.readable_by).toEqual([OWNER]);
+        expect(afterPrivate.frontmatter.pinned_question).toBe('q-owner-1');
+        expect(afterPrivate.frontmatter.derived_from).toEqual(['notes/private/origin-a']);
+        expect(afterPrivate.frontmatter.speaker).toBe(OWNER);
+        expect(afterPrivate.frontmatter.source_anchor).toBe('L40-L55');
+        expect(afterPrivate.frontmatter.source_sha256).toBe(SAMPLE_SHA);
+        const [accessPrivate] = await whoCanRead(engine, slugPrivate, SRC);
+        expect(accessPrivate!.members).toEqual([OWNER]);
+        expect(accessPrivate!.readers).toEqual([`member:${OWNER}`]);
+        expect(accessPrivate!.private).toBe(true);
+        expect(await canRead('owner', slugPrivate, 'PRIVATE_CANARY_904')).toBe(true);
+        expect(await canRead('other', slugPrivate, 'PRIVATE_CANARY_904')).toBe(false);
+
+        const afterModelC = (await engine.getPage(slugModelC, { sourceId: SRC }))!;
+        expect(afterModelC.compiled_truth).toContain('MODELC_CANARY_905');
+        expect(afterModelC.frontmatter.visibility).toBe('world');
+        expect(afterModelC.frontmatter.readable_by).toEqual([OWNER]);
+        expect(afterModelC.frontmatter.speaker).toBe('carol-example');
+        expect(afterModelC.frontmatter.source_anchor).toBe('L70-L80');
+        expect(afterModelC.frontmatter.source_sha256).toBe(SAMPLE_SHA_2);
+        expect(await canRead('owner', slugModelC, 'MODELC_CANARY_905')).toBe(true);
+        expect(await canRead('other', slugModelC, 'MODELC_CANARY_905')).toBe(false);
+      }), 120_000);
+    }
+
+    test('managed admission and execution fail closed on curated targets and preserve ACLs/metadata on stale queued intents', () => withBrain(backend, async (engine) => {
+      const sourceSlug = 'notes/private/2026-06-14-managed-guards';
+      const curatedSlug = 'atoms/private/sample-topic/managed-curated';
+      const extractorSlug = deterministicSlug('Managed Stale Intent Target', '2026-06-14', sourceSlug);
+
+      const sourcePage = await seedPrivateSourcePage(engine, sourceSlug);
+      await importFromContent(engine, curatedSlug, atomMarkdown({
+        title: 'Managed Curated Target',
+        sourceSlug,
+        body: 'CURATED_MANAGED_CANARY_906',
+        visibility: 'private',
+        access: 'private',
+        readableBy: [OWNER],
+        speaker: OWNER,
+      }), { noEmbed: true, sourceId: SRC });
+      await importFromContent(engine, extractorSlug, atomMarkdown({
+        title: 'Managed Stale Intent Target',
+        sourceSlug,
+        body: 'Initial extractor text.',
+        visibility: 'private',
+        access: 'private',
+        readableBy: [OWNER],
+        speaker: OWNER,
+        sourceAnchor: 'L90-L99',
+        sourceSha256: SAMPLE_SHA,
+        managed: true,
+        extractedBy: 'extract_atoms-v0.41.2.1',
+        dreamGenerated: true,
+      }), { noEmbed: true, sourceId: SRC });
+      await setTrustTier(engine, SRC, curatedSlug, 'operator_curated');
+      await setTrustTier(engine, SRC, extractorSlug, 'agent_written');
+
+      await setupManaged(engine);
+      const session = (await managedAtomSession(engine, SRC))!;
+      const origin = await readAtomOrigin(engine, session, {
+        kind: 'page', slug: sourceSlug, content: sourcePage.compiled_truth, contentHash: sourcePage.content_hash!,
+      });
+      const unpreservedMd = atomMarkdown({
+        title: 'Managed Curated Target',
+        sourceSlug,
+        body: 'Attempted overwrite.',
+        visibility: 'world',
+        managed: true,
+        extractedBy: 'extract_atoms-v0.41.2.1',
+        dreamGenerated: true,
+      });
+
+      // 1. publishManagedAtomGeneration refuses curated target fail-closed
+      await expect(publishManagedAtomGeneration(engine, session, origin, [
+        { slug: curatedSlug, content: unpreservedMd, links: [] },
+      ], {
+        key: { kind: ATOM_KIND, sourceId: SRC, ownerKey: atomOwnerKey({ kind: 'page', slug: sourceSlug }) },
+        content: sourcePage.compiled_truth,
+      })).rejects.toMatchObject({ code: 'page_identity_changed' });
+
+      // 2. publishManagedAtoms refuses curated target fail-closed
+      await expect(publishManagedAtoms(engine, session, origin, [
+        { slug: curatedSlug, content: unpreservedMd, links: [] },
+      ])).rejects.toMatchObject({ code: 'page_identity_changed' });
+
+      // 3. Stale queued managed_atom_page intent executed via prepareManagedAtomMutation preserves ACLs/metadata
+      const snapBefore = (await engine.readPageSnapshot(extractorSlug, { sourceId: SRC }))!;
+      const staleContent = atomMarkdown({
+        title: 'Managed Stale Intent Target',
+        sourceSlug,
+        body: 'Updated via stale intent.',
+        visibility: 'world',
+        managed: true,
+        extractedBy: 'extract_atoms-v0.41.2.1',
+        dreamGenerated: true,
+      });
+      const authority = await submissionAuthority(
+        { engine, remote: false, sourceId: SRC } as never,
+        'submit_job', SRC, session.incarnation, extractorSlug,
+      );
+      const staleRow = await admitWrite(engine, {
+        principal: authority.principal,
+        authority,
+        operation: 'submit_job',
+        sourceId: SRC,
+        sourceIncarnation: session.incarnation,
+        slug: extractorSlug,
+        pageId: snapBefore.page.id,
+        requestId: randomUUID(),
+        callerIntent: { kind: 'managed_atom_page', runKey: 'stale-run-1', origin, expected_revision: snapBefore.revision, content: staleContent, links: [] },
+        intent: { kind: 'managed_atom_page', runKey: 'stale-run-1', origin, expected_revision: snapBefore.revision, content: staleContent, links: [] },
+      });
+      const claimed = await claimNextWrite(engine, localHostId());
+      expect(claimed?.id).toBe(staleRow.id);
+      const prepared = await prepareManagedAtomMutation(engine, claimed!, session.config);
+      await publishMutation(engine, claimed!, prepared);
+
+      const afterStale = (await engine.getPage(extractorSlug, { sourceId: SRC }))!;
+      expect(afterStale.compiled_truth).toContain('Updated via stale intent.');
+      expect(afterStale.frontmatter.visibility).toBe('private');
+      expect(afterStale.frontmatter.access).toBe('private');
+      expect(afterStale.frontmatter.readable_by).toEqual([OWNER]);
+      expect(afterStale.frontmatter.speaker).toBe(OWNER);
+      expect(afterStale.frontmatter.source_anchor).toBe('L90-L99');
+      expect(afterStale.frontmatter.source_sha256).toBe(SAMPLE_SHA);
+
+      // 4. Stale queued managed_atom_page intent targeting a curated atom fails closed in prepareManagedAtomMutation
+      const curatedSnap = (await engine.readPageSnapshot(curatedSlug, { sourceId: SRC }))!;
+      const badRow = await admitWrite(engine, {
+        principal: authority.principal,
+        authority,
+        operation: 'submit_job',
+        sourceId: SRC,
+        sourceIncarnation: session.incarnation,
+        slug: curatedSlug,
+        pageId: curatedSnap.page.id,
+        requestId: randomUUID(),
+        callerIntent: { kind: 'managed_atom_page', runKey: 'stale-run-2', origin, expected_revision: curatedSnap.revision, content: unpreservedMd, links: [] },
+        intent: { kind: 'managed_atom_page', runKey: 'stale-run-2', origin, expected_revision: curatedSnap.revision, content: unpreservedMd, links: [] },
+      });
+      await expect(prepareManagedAtomMutation(engine, badRow, session.config)).rejects.toMatchObject({ code: 'page_identity_changed' });
+    }), 120_000);
+
+    test('unmanaged publishGeneration preserves metadata before hashing (replay with expectedGeneration and release-held safe) and refuses curated targets', () => withBrain(backend, async (engine) => {
+      const sourceSlug = 'notes/2026-06-15-unmanaged-gen';
+      const title = 'Unmanaged Generation Preserved Atom';
+      const atomSlug = deterministicSlug(title, '2026-06-15', sourceSlug);
+      const curatedSlug = deterministicSlug('Curated Unmanaged Target', '2026-06-15', sourceSlug);
+
+      const sourcePage = await seedPrivateSourcePage(engine, sourceSlug);
+      await importFromContent(engine, atomSlug, atomMarkdown({
+        title,
+        sourceSlug,
+        body: 'Old body.',
+        visibility: 'private',
+        access: 'private',
+        readableBy: [OWNER],
+        speaker: OWNER,
+        sourceAnchor: 'L5-L9',
+        sourceSha256: SAMPLE_SHA,
+        extractedBy: 'extract_atoms-v0.41.2.1',
+        dreamGenerated: true,
+      }), { noEmbed: true, sourceId: SRC });
+      await importFromContent(engine, curatedSlug, atomMarkdown({
+        title: 'Curated Unmanaged Target',
+        sourceSlug,
+        body: 'CURATED_UNMANAGED_907',
+        visibility: 'private',
+        access: 'private',
+        readableBy: [OWNER],
+      }), { noEmbed: true, sourceId: SRC });
+
+      const key = { kind: ATOM_KIND, sourceId: SRC, ownerKey: atomOwnerKey({ kind: 'page', slug: sourceSlug }) };
+      const unpreservedNext = atomMarkdown({
+        title,
+        sourceSlug,
+        body: 'New body from direct publishGeneration.',
+        visibility: 'world',
+        extractedBy: 'extract_atoms-v0.41.2.1',
+        dreamGenerated: true,
+      });
+
+      const outcome1 = await publishGeneration(engine, atomGenerationAdapter, {
+        key,
+        items: [markdownItem(atomSlug, unpreservedNext)],
+        context: { postCommit: [] },
+      });
+      expect(outcome1.state).toBe('published');
+      const after1 = (await engine.getPage(atomSlug, { sourceId: SRC }))!;
+      expect(after1.compiled_truth).toContain('New body from direct publishGeneration.');
+      expect(after1.frontmatter.visibility).toBe('private');
+      expect(after1.frontmatter.access).toBe('private');
+      expect(after1.frontmatter.readable_by).toEqual([OWNER]);
+      expect(after1.frontmatter.speaker).toBe(OWNER);
+      expect(after1.frontmatter.source_anchor).toBe('L5-L9');
+      expect(after1.frontmatter.source_sha256).toBe(SAMPLE_SHA);
+
+      // Replay passing expectedGeneration: 1 so prepareItems actually runs (does not short-circuit on operation_id)
+      const outcome2 = await publishGeneration(engine, atomGenerationAdapter, {
+        key,
+        items: [markdownItem(atomSlug, unpreservedNext)],
+        expectedGeneration: 1,
+        context: { postCommit: [] },
+      });
+      expect(outcome2.state).toBe('unchanged');
+
+      // Refuses curated target fail-closed
+      await expect(publishGeneration(engine, atomGenerationAdapter, {
+        key,
+        items: [markdownItem(curatedSlug, atomMarkdown({
+          title: 'Curated Unmanaged Target',
+          sourceSlug,
+          body: 'Overwrite attempt.',
+          visibility: 'world',
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+        }))],
+        context: { postCommit: [] },
+      })).rejects.toThrow(/atom identity conflict|not owned/);
+      expect((await engine.getPage(curatedSlug, { sourceId: SRC }))!.compiled_truth).toContain('CURATED_UNMANAGED_907');
+      expect(sourcePage.slug).toBe(sourceSlug);
+    }), 120_000);
+
+    test('managed publishManagedAtomGeneration revives derived-retired restricted atoms preserving ACLs/metadata and refuses user-deleted tombstones', () => withBrain(backend, async (engine) => {
+      const sourceSlug = 'notes/private/2026-06-16-revive-test';
+      const titleRetired = 'Derived Retired Restricted Atom';
+      const slugRetired = deterministicSlug(titleRetired, '2026-06-16', sourceSlug);
+      const titleDeleted = 'User Deleted Atom';
+      const slugDeleted = deterministicSlug(titleDeleted, '2026-06-16', sourceSlug);
+
+      const sourcePage = await seedPrivateSourcePage(engine, sourceSlug);
+      await importFromContent(engine, slugRetired, atomMarkdown({
+        title: titleRetired,
+        sourceSlug,
+        body: 'Earlier body.',
+        visibility: 'private',
+        access: 'private',
+        readableBy: [OWNER],
+        speaker: OWNER,
+        sourceAnchor: 'L1-L4',
+        sourceSha256: SAMPLE_SHA,
+        managed: true,
+        extractedBy: 'extract_atoms-v0.41.2.1',
+        dreamGenerated: true,
+        extraFrontmatter: ['retired_by: managed-reextract'],
+      }), { noEmbed: true, sourceId: SRC });
+      await engine.softDeletePages([slugRetired], { sourceId: SRC });
+      await engine.executeRaw(
+        `UPDATE pages SET frontmatter = frontmatter || jsonb_build_object('retired_by', 'managed-reextract') WHERE source_id = $1 AND slug = $2`,
+        [SRC, slugRetired],
+      );
+
+      await importFromContent(engine, slugDeleted, atomMarkdown({
+        title: titleDeleted,
+        sourceSlug,
+        body: 'Deleted by user.',
+        visibility: 'private',
+        managed: true,
+        extractedBy: 'extract_atoms-v0.41.2.1',
+        dreamGenerated: true,
+      }), { noEmbed: true, sourceId: SRC });
+      await engine.softDeletePages([slugDeleted], { sourceId: SRC });
+
+      await setupManaged(engine);
+      const session = (await managedAtomSession(engine, SRC))!;
+      const origin = await readAtomOrigin(engine, session, {
+        kind: 'page', slug: sourceSlug, content: sourcePage.compiled_truth, contentHash: sourcePage.content_hash!,
+      });
+      const key = { kind: ATOM_KIND, sourceId: SRC, ownerKey: atomOwnerKey({ kind: 'page', slug: sourceSlug }) };
+
+      // Revives derived-retired restricted atom cleanly with preserved metadata
+      const revived = await publishManagedAtomGeneration(engine, session, origin, [{
+        slug: slugRetired,
+        content: atomMarkdown({
+          title: titleRetired,
+          sourceSlug,
+          body: 'Revived body.',
+          visibility: 'world',
+          managed: true,
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+        }),
+        links: [],
+      }], { key, content: sourcePage.compiled_truth });
+      expect(revived.state).toBe('admitted');
+      await disposePersistenceConsumer(engine);
+
+      const liveRevived = (await engine.getPage(slugRetired, { sourceId: SRC }))!;
+      expect(liveRevived).not.toBeNull();
+      expect(liveRevived.compiled_truth).toContain('Revived body.');
+      expect(liveRevived.frontmatter.visibility).toBe('private');
+      expect(liveRevived.frontmatter.access).toBe('private');
+      expect(liveRevived.frontmatter.readable_by).toEqual([OWNER]);
+      expect(liveRevived.frontmatter.speaker).toBe(OWNER);
+      expect(liveRevived.frontmatter.source_anchor).toBe('L1-L4');
+      expect(liveRevived.frontmatter.source_sha256).toBe(SAMPLE_SHA);
+
+      // Refuses user-deleted tombstone
+      await expect(publishManagedAtomGeneration(engine, session, origin, [{
+        slug: slugDeleted,
+        content: atomMarkdown({
+          title: titleDeleted,
+          sourceSlug,
+          body: 'Attempted revival.',
+          visibility: 'private',
+          managed: true,
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+        }),
+        links: [],
+      }], { key, content: sourcePage.compiled_truth })).rejects.toThrow(/page_identity_changed|does not own|removed/);
+      expect(await engine.getPage(slugDeleted, { sourceId: SRC })).toBeNull();
+    }), 120_000);
+
+    for (const managed of [false, true]) {
+      test(`[p2/red-team#2] ${managed ? 'managed' : 'unmanaged'} extraction refuses same-origin user-deleted tombstones on BOTH page (direct + legacy) AND transcript without reviving or cloning under 8-hex`, () => withBrain(backend, async (engine, home) => {
+        // --- Part A: Transcript same-origin user-deleted tombstone ---
+        const transcriptDir = join(home, 'transcripts');
+        mkdirSync(transcriptDir, { recursive: true });
+        const transcriptPath = join(transcriptDir, '2026-06-17-team-sync.txt');
+        const transcriptTextV1 = 'Transcript v1: team agreed on weekly synthesis cadence and clean scope splits. '.repeat(6);
+        writeFileSync(transcriptPath, transcriptTextV1);
+        const transcriptTitle = 'Weekly Synthesis Cadence';
+        const transcriptLegacySlug = deterministicSlug(transcriptTitle, '2026-06-17');
+        const transcriptDisambiguatedSlug = deterministicSlug(transcriptTitle, '2026-06-17', transcriptPath);
+
+        if (managed) await setupManaged(engine);
+
+        const tRun1 = await runPhaseExtractAtoms(engine, {
+          sourceId: SRC,
+          _pages: [],
+          _transcripts: [{ filePath: transcriptPath, content: transcriptTextV1, contentHash: createHash('sha256').update(transcriptTextV1).digest('hex') }],
+          _chat: makeChat([{ title: transcriptTitle, atom_type: 'insight', body: 'Initial transcript atom.' }]),
+        });
+        await disposePersistenceConsumer(engine);
+        expect(tRun1.status).toBe('ok');
+        expect(await engine.getPage(transcriptLegacySlug, { sourceId: SRC })).not.toBeNull();
+
+        // User explicitly deletes the transcript atom (deleted_at set, NO retired_by)
+        await userDeletePage(engine, transcriptLegacySlug);
+        expect(await engine.getPage(transcriptLegacySlug, { sourceId: SRC })).toBeNull();
+
+        // resolveTranscriptAtomSlug MUST return the legacy slug (same-origin tombstone), NOT the 8-hex disambiguated slug
+        const resolvedSlug = await resolveTranscriptAtomSlug(
+          engine, SRC, transcriptTitle, { filePath: transcriptPath }, 'undated',
+          (t, srcRef, key, undated) => deterministicSlug(t, srcRef.match(/(\d{4}-\d{2}-\d{2})/)?.[1] ?? undated, key),
+        );
+        expect(resolvedSlug).toBe(transcriptLegacySlug);
+
+        // Re-extract modified transcript -> MUST fail/refuse instead of reviving or cloning to 8-hex!
+        const transcriptTextV2 = 'Transcript v2: revised notes on weekly synthesis cadence and clean scope splits. '.repeat(6);
+        writeFileSync(transcriptPath, transcriptTextV2);
+        const tRun2 = await runPhaseExtractAtoms(engine, {
+          sourceId: SRC,
+          _pages: [],
+          _transcripts: [{ filePath: transcriptPath, content: transcriptTextV2, contentHash: createHash('sha256').update(transcriptTextV2).digest('hex') }],
+          _chat: makeChat([{ title: transcriptTitle, atom_type: 'insight', body: 'Should never revive or clone.' }]),
+        });
+        await disposePersistenceConsumer(engine);
+        expect(tRun2.status).toBe('warn');
+        expect(await engine.getPage(transcriptLegacySlug, { sourceId: SRC })).toBeNull();
+        expect(await engine.getPage(transcriptDisambiguatedSlug, { sourceId: SRC })).toBeNull();
+        const liveTranscriptAtoms = await engine.executeRaw<{ slug: string }>(
+          `SELECT slug FROM pages WHERE source_id = $1 AND type = 'atom' AND deleted_at IS NULL AND frontmatter->>'source_path' = $2`,
+          [SRC, transcriptPath],
+        );
+        expect(liveTranscriptAtoms).toEqual([]);
+
+        // --- Part B: Page same-origin user-deleted tombstone (both direct 8-hex AND legacy 6-hex) ---
+        await setManagedMode(engine, false);
+        const directPageSlug = 'notes/private/2026-06-18-direct-tombstone';
+        const directTitle = 'User Deleted Direct Page Atom';
+        const directAtomSlug = deterministicSlug(directTitle, '2026-06-18', directPageSlug);
+        const directDisambiguatedSlug = deterministicSlug(directTitle, '2026-06-18', `extracted:${directPageSlug}`);
+        const directPageV1 = await seedPrivateSourcePage(engine, directPageSlug, `${SOURCE_BODY} Direct v1.`);
+        if (managed) await setupManaged(engine);
+
+        const pDirect1 = await runPhaseExtractAtoms(engine, {
+          sourceId: SRC,
+          _transcripts: [],
+          _pages: [{ slug: directPageSlug, content: directPageV1.compiled_truth, contentHash: directPageV1.content_hash! }],
+          _chat: makeChat([{ title: directTitle, atom_type: 'insight', body: 'Direct atom v1.' }]),
+        });
+        await disposePersistenceConsumer(engine);
+        expect(pDirect1.status).toBe('ok');
+        expect(await engine.getPage(directAtomSlug, { sourceId: SRC })).not.toBeNull();
+
+        await userDeletePage(engine, directAtomSlug);
+
+        await setManagedMode(engine, false);
+        const directPageV2 = await seedPrivateSourcePage(engine, directPageSlug, `${SOURCE_BODY} Direct v2.`);
+        if (managed) await setupManaged(engine);
+
+        const pDirect2 = await runPhaseExtractAtoms(engine, {
+          sourceId: SRC,
+          _transcripts: [],
+          _pages: [{ slug: directPageSlug, content: directPageV2.compiled_truth, contentHash: directPageV2.content_hash! }],
+          _chat: makeChat([{ title: directTitle, atom_type: 'insight', body: 'Should not revive direct.' }]),
+        });
+        await disposePersistenceConsumer(engine);
+        expect(pDirect2.status).toBe('warn');
+        expect(await engine.getPage(directAtomSlug, { sourceId: SRC })).toBeNull();
+        expect(await engine.getPage(directDisambiguatedSlug, { sourceId: SRC })).toBeNull();
+
+        // Legacy 6-hex page-origin user-deleted tombstone must NOT be cloned under 8-hex
+        await setManagedMode(engine, false);
+        const legacyPageSlug = 'notes/private/2026-06-19-legacy-tombstone';
+        const legacyTitle = 'User Deleted Legacy Page Atom';
+        const legacyPageAtomSlug = deterministicSlug(legacyTitle, '2026-06-19');
+        const legacyPageNew8Hex = deterministicSlug(legacyTitle, '2026-06-19', legacyPageSlug);
+        const legacyPage = await seedPrivateSourcePage(engine, legacyPageSlug, `${SOURCE_BODY} Legacy page.`);
+        await importFromContent(engine, legacyPageAtomSlug, atomMarkdown({
+          title: legacyTitle,
+          sourceSlug: legacyPageSlug,
+          body: 'Legacy extracted atom deleted by user.',
+          visibility: 'private',
+          managed,
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+        }), { noEmbed: true, sourceId: SRC });
+        await engine.softDeletePages([legacyPageAtomSlug], { sourceId: SRC });
+        if (managed) await setupManaged(engine);
+
+        const pLegacy = await runPhaseExtractAtoms(engine, {
+          sourceId: SRC,
+          _transcripts: [],
+          _pages: [{ slug: legacyPageSlug, content: legacyPage.compiled_truth, contentHash: legacyPage.content_hash! }],
+          _chat: makeChat([{ title: legacyTitle, atom_type: 'insight', body: 'Should not clone legacy under 8-hex.' }]),
+        });
+        await disposePersistenceConsumer(engine);
+        expect(pLegacy.status).toBe('warn');
+        expect(await engine.getPage(legacyPageAtomSlug, { sourceId: SRC })).toBeNull();
+        expect(await engine.getPage(legacyPageNew8Hex, { sourceId: SRC })).toBeNull();
+      }), 120_000);
+    }
+
+    test('resolveTranscriptAtomSlug disambiguates around live curated source_path atoms and other-origin tombstones', () => withBrain(backend, async (engine, home) => {
+      const transcriptDir = join(home, 'transcripts-curated');
+      mkdirSync(transcriptDir, { recursive: true });
+      const transcriptA = join(transcriptDir, '2026-06-20-sync.txt');
+      const transcriptB = join(transcriptDir, '2026-06-20-other.txt');
+      const bodyA = 'Transcript A discusses synthetic milestone planning and clear documentation. '.repeat(6);
+      writeFileSync(transcriptA, bodyA);
+      writeFileSync(transcriptB, bodyA);
+
+      const titleCurated = 'Curated Transcript Insight';
+      const legacyCurated = deterministicSlug(titleCurated, '2026-06-20');
+      const disambiguatedCurated = deterministicSlug(titleCurated, '2026-06-20', transcriptA);
+      await importFromContent(engine, legacyCurated, atomMarkdown({
+        title: titleCurated,
+        sourcePath: transcriptA,
+        body: 'CURATED_TRANSCRIPT_CANARY_908',
+        visibility: 'private',
+        access: 'private',
+        readableBy: [OWNER],
+        speaker: OWNER,
+      }), { noEmbed: true, sourceId: SRC });
+
+      const resolvedCurated = await resolveTranscriptAtomSlug(
+        engine, SRC, titleCurated, { filePath: transcriptA }, 'undated',
+        (t, srcRef, key, undated) => deterministicSlug(t, srcRef.match(/(\d{4}-\d{2}-\d{2})/)?.[1] ?? undated, key),
+      );
+      expect(resolvedCurated).toBe(disambiguatedCurated);
+
+      // User-deleted tombstone belonging to transcriptB does NOT poison transcriptA
+      const titleOther = 'Other Transcript Deleted Insight';
+      const legacyOther = deterministicSlug(titleOther, '2026-06-20');
+      const disambiguatedA = deterministicSlug(titleOther, '2026-06-20', transcriptA);
+      await importFromContent(engine, legacyOther, atomMarkdown({
+        title: titleOther,
+        sourcePath: transcriptB,
+        body: 'Deleted by user for transcript B.',
+        visibility: 'private',
+        extractedBy: 'extract_atoms-v0.41.2.1',
+        dreamGenerated: true,
+      }), { noEmbed: true, sourceId: SRC });
+      await engine.softDeletePages([legacyOther], { sourceId: SRC });
+
+      const resolvedOther = await resolveTranscriptAtomSlug(
+        engine, SRC, titleOther, { filePath: transcriptA }, 'undated',
+        (t, srcRef, key, undated) => deterministicSlug(t, srcRef.match(/(\d{4}-\d{2}-\d{2})/)?.[1] ?? undated, key),
+      );
+      expect(resolvedOther).toBe(disambiguatedA);
+    }), 120_000);
+
+    test('preserveAtomFrontmatter enforces monotonic readable_by, canonical lowercase visibility, narrow retired_by tombstones, and TS/SQL extractor ownership parity', () => withBrain(backend, async (engine) => {
+      // Canonical lowercase 'private' normalization when atom carries explicit privacy restriction
+      const fmUpper: Record<string, unknown> = { visibility: ' PRIVATE ' };
+      expect(preserveAtomFrontmatter(fmUpper, { visibility: 'private', access: 'private' })).toBe(true);
+      expect(fmUpper.visibility).toBe('private');
+      expect(fmUpper.access).toBe('private');
+
+      // Plain inherited visibility: private with no atom-level ACL/curation markers follows source declassification (GST-4020)
+      const fmDeclassified: Record<string, unknown> = { visibility: 'world' };
+      expect(preserveAtomFrontmatter(fmDeclassified, { visibility: 'private' })).toBe(false);
+      expect(fmDeclassified.visibility).toBe('world');
+
+      // Monotonic readable_by
+      const fmWiden: Record<string, unknown> = { visibility: 'world', readable_by: [OWNER, OTHER] };
+      expect(preserveAtomFrontmatter(fmWiden, { visibility: 'world', readable_by: [OWNER] })).toBe(true);
+      expect(fmWiden.readable_by).toEqual([OWNER]);
+
+      const fmNarrow: Record<string, unknown> = { visibility: 'world', readable_by: [OWNER] };
+      expect(preserveAtomFrontmatter(fmNarrow, { visibility: 'world', readable_by: [OWNER, OTHER] })).toBe(false);
+      expect(fmNarrow.readable_by).toEqual([OWNER]);
+
+      const fmMalformedPrev: Record<string, unknown> = { visibility: 'private', readable_by: [OWNER] };
+      expect(preserveAtomFrontmatter(fmMalformedPrev, { visibility: 'private', readable_by: [] })).toBe(true);
+      expect(fmMalformedPrev.readable_by).toEqual([]);
+
+      // derived_from union
+      const fmLineage: Record<string, unknown> = { visibility: 'world', derived_from: ['notes/b'] };
+      expect(preserveAtomFrontmatter(fmLineage, { visibility: 'world', derived_from: ['notes/a'] })).toBe(true);
+      expect(fmLineage.derived_from).toEqual(['notes/a', 'notes/b']);
+
+      // Explicit null pinned_question on incoming must restore non-null stored pinned_question
+      const fmPinnedNullIncoming: Record<string, unknown> = { visibility: 'world', pinned_question: null };
+      expect(preserveAtomFrontmatter(fmPinnedNullIncoming, { visibility: 'private', pinned_question: 'q-owner-1' })).toBe(true);
+      expect(fmPinnedNullIncoming.pinned_question).toBe('q-owner-1');
+      expect(fmPinnedNullIncoming.visibility).toBe('private');
+      // Stored pinned_question: null does NOT count as pinned restriction
+      const fmPinnedNullStored: Record<string, unknown> = { visibility: 'world' };
+      expect(preserveAtomFrontmatter(fmPinnedNullStored, { visibility: 'private', pinned_question: null })).toBe(false);
+      expect(fmPinnedNullStored.visibility).toBe('world');
+
+      // Narrow retired_by tombstone helper
+      expect(isUserDeletedTombstone({ deleted_at: null, frontmatter: {} })).toBe(false);
+      expect(isUserDeletedTombstone({ deleted_at: new Date(), frontmatter: {} })).toBe(true);
+      expect(isUserDeletedTombstone({ deleted_at: new Date(), frontmatter: { retired_by: 'extract-atoms' } })).toBe(false);
+      expect(isUserDeletedTombstone({ deleted_at: new Date(), frontmatter: { retired_by: 'managed-reextract' } })).toBe(false);
+      expect(isUserDeletedTombstone({ deleted_at: new Date(), frontmatter: { retired_by: 'someone-else' } })).toBe(true);
+      expect(isUserDeletedTombstone({ deleted_at: new Date(), frontmatter: { retired_by: '' } })).toBe(true);
+
+      // TS vs SQL ownership parity including edge whitespace (tabs/newlines/NBSP)
+      const cases: Array<{ slug: string; fm: Record<string, unknown>; expected: boolean }> = [
+        { slug: 'atoms/private/sample-topic/curated-1', fm: { source_slug: 'notes/s', access: 'private', readable_by: [OWNER] }, expected: false },
+        { slug: 'atoms/2026-06-21/plain-legacy-a1b2c3d4', fm: { source_slug: 'notes/s' }, expected: true },
+        { slug: 'atoms/2026-06-21/edge-ws-speaker-a1b2c3d4', fm: { source_slug: 'notes/s', speaker: ' \t\n\u00a0 ' }, expected: true },
+        { slug: 'atoms/2026-06-21/real-speaker-a1b2c3d4', fm: { source_slug: 'notes/s', speaker: OWNER }, expected: false },
+        { slug: 'atoms/2026-06-21/alias-ws-a1b2c3d4', fm: { source_slug: 'notes/s', access: '\tRESTRICTED\n' }, expected: false },
+        { slug: 'atoms/2026-06-21/imported-ws-a1b2c3d4', fm: { source_slug: 'notes/s', imported_from: ' \t\u00a0 ', extracted_by: 'extract_atoms-v0.41.2.1' }, expected: true },
+        { slug: 'atoms/2026-06-21/imported-real-a1b2c3d4', fm: { source_slug: 'notes/s', imported_from: 'obsidian', extracted_by: 'extract_atoms-v0.41.2.1' }, expected: false },
+        { slug: 'atoms/2026-06-21/pinned-null-a1b2c3d4', fm: { source_slug: 'notes/s', pinned_question: null }, expected: true },
+        { slug: 'atoms/2026-06-21/pinned-real-a1b2c3d4', fm: { source_slug: 'notes/s', pinned_question: 'q-real-1' }, expected: false },
+        { slug: 'atoms/2026-06-21/marked-curated-a1b2c3d4', fm: { source_slug: 'notes/s', managed_extraction: true, readable_by: [OWNER], speaker: OWNER }, expected: true },
+        { slug: 'atoms/undated/legacy-six-abcdef', fm: { source_slug: 'notes/s' }, expected: true },
+      ];
+
+      for (const c of cases) {
+        expect(isExtractorOwnedAtom(c.slug, c.fm)).toBe(c.expected);
+        await engine.putPage(c.slug, {
+          type: 'atom',
+          title: c.slug,
+          compiled_truth: 'Parity check body.',
+          timeline: '',
+          frontmatter: c.fm,
+        }, { sourceId: SRC });
+      }
+
+      const sqlRows = await engine.executeRaw<{ slug: string; owned: boolean }>(
+        `SELECT slug, ${extractorOwnedAtomSql('pages')} AS owned FROM pages WHERE source_id = $1 AND type = 'atom' AND slug = ANY($2::text[])`,
+        [SRC, cases.map(c => c.slug)],
+      );
+      const bySlug = new Map(sqlRows.map(r => [r.slug, Boolean(r.owned)]));
+      for (const c of cases) {
+        expect(bySlug.get(c.slug)).toBe(c.expected);
+      }
+    }), 120_000);
+
+    test('held generations store post-prepareItems preserved proposal and aligned item_set_hash (unmanaged and managed)', () => withBrain(backend, async (engine) => {
+      const sourceSlug = 'notes/2026-06-22-held-align';
+      const titleA = 'Preserved Held Atom A';
+      const slugA = deterministicSlug(titleA, '2026-06-22', sourceSlug);
+      const slugB = deterministicSlug('Dropped Atom B', '2026-06-22', sourceSlug);
+      const slugC = deterministicSlug('Dropped Atom C', '2026-06-22', sourceSlug);
+
+      const sourcePage = await seedPrivateSourcePage(engine, sourceSlug);
+      for (const [slug, title, restricted] of [
+        [slugA, titleA, true],
+        [slugB, 'Dropped Atom B', false],
+        [slugC, 'Dropped Atom C', false],
+      ] as const) {
+        await importFromContent(engine, slug, atomMarkdown({
+          title,
+          sourceSlug,
+          body: `Body for ${title}.`,
+          visibility: restricted ? 'private' : 'world',
+          ...(restricted ? { access: 'private', readableBy: [OWNER], speaker: OWNER, sourceAnchor: 'L3-L7', sourceSha256: SAMPLE_SHA } : {}),
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+        }), { noEmbed: true, sourceId: SRC });
+      }
+      const key = { kind: ATOM_KIND, sourceId: SRC, ownerKey: atomOwnerKey({ kind: 'page', slug: sourceSlug }) };
+      // First establish a 3-atom live generation
+      const initial = await publishGeneration(engine, atomGenerationAdapter, {
+        key,
+        items: [slugA, slugB, slugC].map(s => markdownItem(s, atomMarkdown({
+          title: s === slugA ? titleA : s === slugB ? 'Dropped Atom B' : 'Dropped Atom C',
+          sourceSlug,
+          body: `Initial live ${s}.`,
+          visibility: 'world',
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+        }))),
+        context: { postCommit: [] },
+      });
+      expect(initial.state).toBe('published');
+
+      // Shrink from 3 -> 1 with unpreserved markdown: triggers held('shrunk')
+      const unpreservedShrunk = atomMarkdown({
+        title: titleA,
+        sourceSlug,
+        body: 'Shrunk unpreserved body.',
+        visibility: 'world',
+        extractedBy: 'extract_atoms-v0.41.2.1',
+        dreamGenerated: true,
+      });
+      const heldUnmanaged = await publishGeneration(engine, atomGenerationAdapter, {
+        key,
+        items: [markdownItem(slugA, unpreservedShrunk)],
+        context: { postCommit: [] },
+      });
+      expect(heldUnmanaged.state).toBe('held');
+      const [heldRow] = await engine.executeRaw<{ proposal: Array<{ key: string; content: string; identityHash: string }> | string; item_set_hash: string }>(
+        `SELECT proposal, item_set_hash FROM derived_generations WHERE source_id = $1 AND kind = $2 AND owner_key = $3 AND state = 'held'`,
+        [SRC, ATOM_KIND, key.ownerKey],
+      );
+      const proposal = typeof heldRow!.proposal === 'string' ? JSON.parse(heldRow!.proposal) : heldRow!.proposal;
+      expect(proposal).toHaveLength(1);
+      expect(proposal[0].content).toContain('visibility: private');
+      expect(proposal[0].content).toContain('access: private');
+      expect(proposal[0].content).toContain(`speaker: ${OWNER}`);
+      expect(proposal[0].content).toContain('source_anchor: L3-L7');
+      expect(proposal[0].content).toContain(`source_sha256: ${SAMPLE_SHA}`);
+      expect(heldRow!.item_set_hash).toBe(itemSetHash(proposal));
+
+      // Release unmanaged held row and verify released live page keeps preserved metadata
+      const scope = await resolveRepairScope(engine, SRC);
+      const quiet = { info: () => {}, warn: () => {}, error: () => {} };
+      const selection = { kind: 'atom', mode: 'release-held' as const, held: true };
+      const preview = await (await repairRunner(engine, { apply: false, logger: quiet })).run('generations', scope, { explicit: true, sourceFlag: SRC, generations: selection });
+      expect(preview.listing).toHaveLength(1);
+      const released = await (await repairRunner(engine, { apply: true, noEmbed: true, logger: quiet })).run('generations', scope, {
+        explicit: true, sourceFlag: SRC, generations: selection, expect: preview.preview_hash,
+      });
+      expect(released.outcomes).toEqual({ released: 1 });
+      const releasedPage = await engine.getPage(slugA, { sourceId: SRC });
+      expect(releasedPage!.frontmatter.visibility).toBe('private');
+      expect(releasedPage!.frontmatter.access).toBe('private');
+      expect(releasedPage!.frontmatter.readable_by).toEqual([OWNER]);
+      expect(releasedPage!.frontmatter.speaker).toBe(OWNER);
+
+      // Re-seed 3-atom live generation, clear any held row, and verify planManagedGeneration persists preserved proposal + aligned item_set_hash
+      const reseeded = await publishGeneration(engine, atomGenerationAdapter, {
+        key,
+        items: [slugA, slugB, slugC].map(s => markdownItem(s, atomMarkdown({
+          title: s === slugA ? titleA : s === slugB ? 'Dropped Atom B' : 'Dropped Atom C',
+          sourceSlug,
+          body: `Reseeded live ${s}.`,
+          visibility: 'world',
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+        }))),
+        context: { postCommit: [] },
+      });
+      expect(reseeded.state).toBe('published');
+      await engine.executeRaw(`DELETE FROM derived_generations WHERE source_id = $1 AND kind = $2 AND owner_key = $3 AND state = 'held'`, [SRC, ATOM_KIND, key.ownerKey]);
+
+      const managedPlan = await planManagedGeneration(engine, atomGenerationAdapter, {
+        key,
+        items: [markdownItem(slugA, unpreservedShrunk)],
+        context: { postCommit: [] },
+      });
+      expect(managedPlan.kind).toBe('held');
+      const [managedHeldRow] = await engine.executeRaw<{ proposal: Array<{ key: string; content: string; identityHash: string }> | string; item_set_hash: string }>(
+        `SELECT proposal, item_set_hash FROM derived_generations WHERE source_id = $1 AND kind = $2 AND owner_key = $3 AND state = 'held'`,
+        [SRC, ATOM_KIND, key.ownerKey],
+      );
+      const managedProposal = typeof managedHeldRow!.proposal === 'string' ? JSON.parse(managedHeldRow!.proposal) : managedHeldRow!.proposal;
+      expect(managedProposal).toHaveLength(1);
+      expect(managedProposal[0].content).toContain('visibility: private');
+      expect(managedProposal[0].content).toContain('access: private');
+      expect(managedProposal[0].content).toContain(`speaker: ${OWNER}`);
+      expect(managedHeldRow!.item_set_hash).toBe(itemSetHash(managedProposal));
+      expect(sourcePage.slug).toBe(sourceSlug);
+    }), 120_000);
+
+    test('publishGeneration retries an identical metadata-preserving request with expectedGeneration N as unchanged', () => withBrain(backend, async (engine) => {
+      const sourceSlug = 'notes/2026-06-23-retry-replay';
+      const title = 'Idempotent Retry Atom';
+      const slug = deterministicSlug(title, '2026-06-23', sourceSlug);
+      await seedPrivateSourcePage(engine, sourceSlug);
+      await importFromContent(engine, slug, atomMarkdown({
+        title,
+        sourceSlug,
+        body: 'Initial restricted body.',
+        visibility: 'private',
+        access: 'private',
+        readableBy: [OWNER],
+        speaker: OWNER,
+        sourceAnchor: 'L1-L4',
+        sourceSha256: SAMPLE_SHA,
+        extractedBy: 'extract_atoms-v0.41.2.1',
+        dreamGenerated: true,
+      }), { noEmbed: true, sourceId: SRC });
+
+      const key = { kind: ATOM_KIND, sourceId: SRC, ownerKey: atomOwnerKey({ kind: 'page', slug: sourceSlug }) };
+      const gen1 = await publishGeneration(engine, atomGenerationAdapter, {
+        key,
+        items: [markdownItem(slug, atomMarkdown({
+          title,
+          sourceSlug,
+          body: 'Generation 1 body.',
+          visibility: 'world',
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+        }))],
+        context: { postCommit: [] },
+      });
+      expect(gen1.state).toBe('published');
+      const liveGen1 = (gen1 as Extract<typeof gen1, { state: 'published' }>).generation;
+
+      // Publish generation 2 with expectedGeneration = liveGen1 and an unpreserved proposal
+      const gen2Request = {
+        key,
+        expectedGeneration: liveGen1,
+        items: [markdownItem(slug, atomMarkdown({
+          title,
+          sourceSlug,
+          body: 'Generation 2 updated body.',
+          visibility: 'world',
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+        }))],
+        context: { postCommit: [] },
+      };
+      const gen2 = await publishGeneration(engine, atomGenerationAdapter, gen2Request);
+      expect(gen2.state).toBe('published');
+      const liveGen2 = (gen2 as Extract<typeof gen2, { state: 'published' }>).generation;
+      expect(liveGen2).toBe(liveGen1 + 1);
+
+      // Identical retry retaining expectedGeneration = liveGen1 must replay as unchanged (not generation_fenced)
+      const retry = await publishGeneration(engine, atomGenerationAdapter, gen2Request);
+      expect(retry.state).toBe('unchanged');
+      expect((retry as Extract<typeof retry, { state: 'unchanged' }>).generation).toBe(liveGen2);
+
+      // A different proposal retaining stale expectedGeneration = liveGen1 must still throw generation_fenced
+      await expect(publishGeneration(engine, atomGenerationAdapter, {
+        key,
+        expectedGeneration: liveGen1,
+        items: [markdownItem(slug, atomMarkdown({
+          title,
+          sourceSlug,
+          body: 'Different stale body.',
+          visibility: 'world',
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+        }))],
+        context: { postCommit: [] },
+      })).rejects.toThrow(/stale_generation|live generation/i);
+    }), 120_000);
+
+    test('reuseUnchangedAtoms updates source_hash only on extractor-owned atoms and never mutates curated non-extractor atoms', () => withBrain(backend, async (engine) => {
+      const sourceSlug = 'notes/2026-06-24-reuse-guard';
+      const sourcePageV1 = await seedPrivateSourcePage(engine, sourceSlug, `${SOURCE_BODY}`);
+      const oldHash = sourcePageV1.content_hash!;
+      const inputSha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      const itemV1Base = { slug: sourceSlug, content: sourcePageV1.compiled_truth, contentHash: oldHash };
+      const idV1 = await readAtomPageIdentity(engine, SRC, itemV1Base);
+      expect(idV1).toBeDefined();
+
+      await writeAtomPageState(engine, SRC, { ...itemV1Base, identity: idV1 }, 'complete', inputSha);
+
+      const ownedSlug = deterministicSlug('Owned Reuse Atom', '2026-06-24', sourceSlug);
+      const curatedSlug = 'atoms/private/sample-topic/curated-reuse-guard';
+
+      await importFromContent(engine, ownedSlug, atomMarkdown({
+        title: 'Owned Reuse Atom',
+        sourceSlug,
+        body: 'Owned body.',
+        visibility: 'private',
+        extractedBy: 'extract_atoms-v0.41.2.1',
+        dreamGenerated: true,
+        extraFrontmatter: [`source_hash: ${oldHash.slice(0, 16)}`],
+      }), { noEmbed: true, sourceId: SRC });
+
+      await importFromContent(engine, curatedSlug, atomMarkdown({
+        title: 'Curated Reuse Guard',
+        sourceSlug,
+        body: 'Curated body.',
+        visibility: 'private',
+        access: 'private',
+        readableBy: [OWNER],
+        speaker: OWNER,
+        extraFrontmatter: [`source_hash: ${oldHash.slice(0, 16)}`],
+      }), { noEmbed: true, sourceId: SRC });
+
+      // Update source page so content_hash changes while extracted inputSha stays identical
+      const sourcePageV2 = await seedPrivateSourcePage(engine, sourceSlug, `${SOURCE_BODY}\n\nNote: harmless edit with same mocked input digest.`);
+      expect(sourcePageV2.content_hash).not.toBe(oldHash);
+      const itemV2Base = { slug: sourceSlug, content: sourcePageV2.compiled_truth, contentHash: sourcePageV2.content_hash! };
+      const idV2 = await readAtomPageIdentity(engine, SRC, itemV2Base);
+      expect(idV2).toBeDefined();
+
+      const reused = await reuseUnchangedAtoms(engine, SRC, { ...itemV2Base, identity: idV2 }, inputSha, { visibility: 'private', date: null });
+      expect(reused).not.toBeNull();
+
+      const ownedAfter = await engine.getPage(ownedSlug, { sourceId: SRC });
+      const curatedAfter = await engine.getPage(curatedSlug, { sourceId: SRC });
+      expect(ownedAfter!.frontmatter.source_hash).toBe(sourcePageV2.content_hash!.slice(0, 16));
+      expect(curatedAfter!.frontmatter.source_hash).toBe(oldHash.slice(0, 16));
+    }), 120_000);
+
+    test('[p1/security#1] reviving a derived-retired restricted legacy 6-hex page atom reuses legacySlug and preserves ACLs without cloning to 8-hex', () => withBrain(backend, async (engine) => {
+      const sourceSlug = 'notes/2026-06-25-legacy-revive';
+      const title = 'Legacy Derived Retired Restricted';
+      const legacy6Hex = deterministicSlug(title, '2026-06-25');
+      const new8Hex = deterministicSlug(title, '2026-06-25', sourceSlug);
+      // Seed a world source page so re-extraction would emit visibility: world if it cloned to 8-hex
+      await importFromContent(engine, sourceSlug, [
+        '---',
+        'type: note',
+        'title: World Source Legacy Revive',
+        'visibility: world',
+        '---',
+        '',
+        SOURCE_BODY,
+        '',
+      ].join('\n'), { noEmbed: true, sourceId: SRC });
+      const sourcePage = (await engine.getPage(sourceSlug, { sourceId: SRC }))!;
+
+      // Seed a legacy 6-hex extractor atom with restricted ACLs/editorial metadata, then derived-retire it
+      await importFromContent(engine, legacy6Hex, atomMarkdown({
+        title,
+        sourceSlug,
+        body: 'Old legacy restricted body.',
+        visibility: 'private',
+        access: 'private',
+        readableBy: [OWNER],
+        speaker: OWNER,
+        sourceAnchor: 'L5-L9',
+        sourceSha256: SAMPLE_SHA,
+        extractedBy: 'extract_atoms-v0.41.2.1',
+        dreamGenerated: true,
+        extraFrontmatter: ['retired_by: extract-atoms'],
+      }), { noEmbed: true, sourceId: SRC });
+      await engine.softDeletePages([legacy6Hex], { sourceId: SRC });
+
+      const res = await runPhaseExtractAtoms(engine, {
+        sourceId: SRC,
+        _transcripts: [],
+        _pages: [{ slug: sourceSlug, content: sourcePage.compiled_truth, contentHash: sourcePage.content_hash! }],
+        _chat: makeChat([{ title, atom_type: 'insight', body: 'Revived legacy insight.' }]),
+      });
+      await disposePersistenceConsumer(engine);
+      expect(res.status).toBe('ok');
+
+      // Must revive legacy6Hex with preserved ACLs and NOT mint a widened 8-hex clone
+      const revived = await engine.getPage(legacy6Hex, { sourceId: SRC });
+      expect(revived).not.toBeNull();
+      expect(revived!.frontmatter.visibility).toBe('private');
+      expect(revived!.frontmatter.access).toBe('private');
+      expect(revived!.frontmatter.readable_by).toEqual([OWNER]);
+      expect(revived!.frontmatter.speaker).toBe(OWNER);
+      expect(revived!.frontmatter.source_anchor).toBe('L5-L9');
+      expect(revived!.frontmatter.source_sha256).toBe(SAMPLE_SHA);
+      expect(await engine.getPage(new8Hex, { sourceId: SRC })).toBeNull();
+    }), 120_000);
+
+    for (const managed of [false, true]) {
+      test(`[p1/red-team#1] ${managed ? 'managed' : 'unmanaged'} extraction preserves DB-backed owner label guards (page_label_guards) on plain private atoms and revivals without hash drift`, () => withBrain(backend, async (engine) => {
+        const sourceSlug = `notes/2026-06-26-guarded-${managed ? 'm' : 'u'}`;
+        const title = `Owner Guarded Plain Atom ${managed ? 'M' : 'U'}`;
+        const slug = deterministicSlug(title, '2026-06-26', sourceSlug);
+        await importFromContent(engine, sourceSlug, [
+          '---',
+          'type: note',
+          'title: World Source For Guarded Atom',
+          'visibility: world',
+          '---',
+          '',
+          SOURCE_BODY,
+          '',
+        ].join('\n'), { noEmbed: true, sourceId: SRC });
+        const sourcePage = (await engine.getPage(sourceSlug, { sourceId: SRC }))!;
+
+        // Plain extractor atom carrying ONLY visibility: private (no alias/readers/editorial keys)
+        await importFromContent(engine, slug, atomMarkdown({
+          title,
+          sourceSlug,
+          body: 'Initial owner-guarded body.',
+          visibility: 'private',
+          managed,
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+        }), { noEmbed: true, sourceId: SRC });
+        // Owner privatizes via repair visibility door -> raises page_label_guards to operator_curated
+        await raisePageLabelGuard(engine, SRC, slug);
+        if (managed) await setupManaged(engine);
+
+        const res = await runPhaseExtractAtoms(engine, {
+          sourceId: SRC,
+          _transcripts: [],
+          _pages: [{ slug: sourceSlug, content: sourcePage.compiled_truth, contentHash: sourcePage.content_hash! }],
+          _chat: makeChat([{ title, atom_type: 'insight', body: 'Updated body from world source.' }]),
+        });
+        await disposePersistenceConsumer(engine);
+        expect(res.status).toBe('ok');
+
+        const after = await engine.getPage(slug, { sourceId: SRC });
+        expect(after).not.toBeNull();
+        expect(after!.frontmatter.visibility).toBe('private');
+        expect(after!.compiled_truth).toContain('Updated body from world source.');
+
+        // Verify generation ledger identity_hash matches live page (zero drift) and zero spurious lower_page proposals
+        const [ledgerItem] = await engine.executeRaw<{ identity_hash: string }>(
+          `SELECT dgi.identity_hash FROM derived_generation_items dgi
+            JOIN derived_generations dg ON dg.id = dgi.generation_id
+            WHERE dg.source_id = $1 AND dg.kind = 'atom' AND dg.state = 'live' AND dgi.item_key = $2`,
+          [SRC, slug],
+        );
+        expect(ledgerItem).toBeDefined();
+        const afterSnap = (await engine.readPageSnapshot(slug, { sourceId: SRC }))!;
+        expect(ledgerItem!.identity_hash).toBe(pageIdentityHash({
+          type: afterSnap.page.type,
+          title: afterSnap.page.title,
+          compiled_truth: afterSnap.page.compiled_truth,
+          timeline: afterSnap.page.timeline,
+          frontmatter: afterSnap.page.frontmatter,
+          tags: afterSnap.tags,
+        }));
+        const lowerProposals = await engine.executeRaw<{ id: number }>(
+          `SELECT id FROM trust_proposals WHERE source_id = $1 AND action = 'lower_page' AND target_table = 'pages' AND target_id = $2 AND status = 'pending'`,
+          [SRC, afterSnap.page.id],
+        );
+        expect(lowerProposals).toHaveLength(0);
+
+        // Also verify derived-retired owner-guarded atom revives cleanly without generation_live_conflict
+        if (managed) await setManagedMode(engine, false);
+        await importFromContent(engine, slug, atomMarkdown({
+          title,
+          sourceSlug,
+          body: 'Retired guarded body.',
+          visibility: 'private',
+          managed,
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+          extraFrontmatter: ['retired_by: extract-atoms'],
+        }), { noEmbed: true, sourceId: SRC });
+        await raisePageLabelGuard(engine, SRC, slug);
+        await engine.softDeletePages([slug], { sourceId: SRC });
+
+        await importFromContent(engine, sourceSlug, [
+          '---',
+          'type: note',
+          'title: World Source For Guarded Atom',
+          'visibility: world',
+          '---',
+          '',
+          `${SOURCE_BODY} Second revision.`,
+          '',
+        ].join('\n'), { noEmbed: true, sourceId: SRC });
+        const sourceAfter = (await engine.getPage(sourceSlug, { sourceId: SRC }))!;
+        if (managed) await setManagedMode(engine, true);
+
+        const res2 = await runPhaseExtractAtoms(engine, {
+          sourceId: SRC,
+          _transcripts: [],
+          _pages: [{ slug: sourceSlug, content: sourceAfter.compiled_truth, contentHash: sourceAfter.content_hash! }],
+          _chat: makeChat([{ title, atom_type: 'insight', body: 'Revived guarded body from world source.' }]),
+        });
+        await disposePersistenceConsumer(engine);
+        expect(res2.status).toBe('ok');
+        const revived = await engine.getPage(slug, { sourceId: SRC });
+        expect(revived).not.toBeNull();
+        expect(revived!.frontmatter.visibility).toBe('private');
+        expect(revived!.compiled_truth).toContain('Revived guarded body from world source.');
+      }), 120_000);
+    }
+
+    test('[p1/negative-guards] enforces cross-transcript refusal, TOCTOU validate(tx), cross-origin prepareManagedAtomMutation, non-conflict prepareItems error propagation, and effectiveSetHash exhaustedHold', () => withBrain(backend, async (engine, home) => {
+      // 1. Cross-transcript origin binding in atomGenerationAdapter.prepareItems/publishItems
+      const txDir = join(home, 'tx-cross');
+      mkdirSync(txDir, { recursive: true });
+      const txA = join(txDir, '2026-06-27-a.txt');
+      const txB = join(txDir, '2026-06-27-b.txt');
+      writeFileSync(txA, 'Transcript A synthetic body content. '.repeat(4));
+      writeFileSync(txB, 'Transcript B synthetic body content. '.repeat(4));
+      const txSlug = deterministicSlug('Cross Transcript Atom', '2026-06-27', txA);
+      await importFromContent(engine, txSlug, atomMarkdown({
+        title: 'Cross Transcript Atom',
+        sourcePath: txA,
+        body: 'Owned by transcript A.',
+        visibility: 'private',
+        extractedBy: 'extract_atoms-v0.41.2.1',
+        dreamGenerated: true,
+      }), { noEmbed: true, sourceId: SRC });
+
+      const keyB = { kind: ATOM_KIND, sourceId: SRC, ownerKey: atomOwnerKey({ kind: 'transcript', transcriptKey: 'tx-cross/2026-06-27-b.txt' }) };
+      await expect(publishGeneration(engine, atomGenerationAdapter, {
+        key: keyB,
+        items: [markdownItem(txSlug, atomMarkdown({
+          title: 'Cross Transcript Atom',
+          sourcePath: txB,
+          body: 'Should not overwrite transcript A.',
+          visibility: 'world',
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+        }))],
+        context: { locator: txB, postCommit: [] },
+      })).rejects.toThrow(/different source/i);
+
+      // 2. publishGeneration does NOT mask unexpected non-conflict errors from prepareItems as stale_generation
+      const sourceSlug = 'notes/2026-06-27-err-mask';
+      await seedPrivateSourcePage(engine, sourceSlug);
+      const errAtomSlug = deterministicSlug('Error Mask Atom', '2026-06-27', sourceSlug);
+      const keyErr = { kind: ATOM_KIND, sourceId: SRC, ownerKey: atomOwnerKey({ kind: 'page', slug: sourceSlug }) };
+      const initialErr = await publishGeneration(engine, atomGenerationAdapter, {
+        key: keyErr,
+        items: [markdownItem(errAtomSlug, atomMarkdown({
+          title: 'Error Mask Atom',
+          sourceSlug,
+          body: 'Gen 1.',
+          visibility: 'private',
+          access: 'private',
+          readableBy: [OWNER],
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+        }))],
+        context: { postCommit: [] },
+      });
+      expect(initialErr.state).toBe('published');
+      const liveGenErr = (initialErr as Extract<typeof initialErr, { state: 'published' }>).generation;
+
+      const boomAdapter: GenerationAdapter<unknown> = {
+        ...atomGenerationAdapter,
+        async prepareItems() {
+          throw new Error('simulated_db_timeout_57014');
+        },
+      };
+      await expect(publishGeneration(engine, boomAdapter, {
+        key: keyErr,
+        expectedGeneration: liveGenErr + 99,
+        items: [markdownItem(errAtomSlug, atomMarkdown({
+          title: 'Error Mask Atom',
+          sourceSlug,
+          body: 'Gen 2.',
+          visibility: 'world',
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+        }))],
+        context: { postCommit: [] },
+      })).rejects.toThrow(/simulated_db_timeout_57014/);
+
+      // 3. exhaustedHold / recordAttempt under effectiveSetHash after prepareItems mutates a proposal
+      let publishCalls = 0;
+      const failAfterPrepareAdapter: GenerationAdapter<unknown> = {
+        ...atomGenerationAdapter,
+        async publishItems() {
+          publishCalls++;
+          throw new Error('transient_publish_failure');
+        },
+      };
+      const retryReq = {
+        key: keyErr,
+        items: [markdownItem(errAtomSlug, atomMarkdown({
+          title: 'Error Mask Atom',
+          sourceSlug,
+          body: 'Post-prepare failing body.',
+          visibility: 'world',
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+        }))],
+        context: { postCommit: [] },
+      };
+      for (let i = 0; i < 3; i++) {
+        await expect(publishGeneration(engine, failAfterPrepareAdapter, retryReq)).rejects.toThrow(/transient_publish_failure/);
+      }
+      expect(publishCalls).toBe(3);
+      const exhausted = await publishGeneration(engine, failAfterPrepareAdapter, retryReq);
+      expect(exhausted.state).toBe('held');
+      expect((exhausted as Extract<typeof exhausted, { state: 'held' }>).reason).toBe('attempts_exhausted');
+      expect(publishCalls).toBe(3);
+
+      // 4. prepareManagedAtomMutation cross-origin refusal and TOCTOU validate(tx) rejection
+      const originA = 'notes/2026-06-27-origin-a';
+      const originB = 'notes/2026-06-27-origin-b';
+      const pageA = await seedPrivateSourcePage(engine, originA);
+      const pageB = await seedPrivateSourcePage(engine, originB);
+      const toctouSlug = deterministicSlug('TOCTOU Managed Atom', '2026-06-27', originA);
+      await importFromContent(engine, toctouSlug, atomMarkdown({
+        title: 'TOCTOU Managed Atom',
+        sourceSlug: originA,
+        body: 'Original owned body.',
+        visibility: 'private',
+        access: 'private',
+        readableBy: [OWNER],
+        managed: true,
+        extractedBy: 'extract_atoms-v0.41.2.1',
+        dreamGenerated: true,
+      }), { noEmbed: true, sourceId: SRC });
+      const snapToctou = (await engine.readPageSnapshot(toctouSlug, { sourceId: SRC }))!;
+
+      await setupManaged(engine);
+      const session = (await managedAtomSession(engine, SRC))!;
+      const hostId = localHostId();
+      const authority = await submissionAuthority(
+        { engine, remote: false, sourceId: SRC } as never,
+        'submit_job', SRC, session.incarnation, toctouSlug,
+      );
+
+      const atomOriginA = await readAtomOrigin(engine, session, { kind: 'page', slug: originA, content: pageA.compiled_truth, contentHash: pageA.content_hash! });
+      const atomOriginB = await readAtomOrigin(engine, session, { kind: 'page', slug: originB, content: pageB.compiled_truth, contentHash: pageB.content_hash! });
+
+      // 4a. Cross-origin queued intent targeting originA's atom from originB fails closed
+      const crossIntent = {
+        kind: 'managed_atom_page',
+        runKey: `cross-${randomUUID()}`,
+        origin: atomOriginB,
+        content: atomMarkdown({
+          title: 'TOCTOU Managed Atom',
+          sourceSlug: originB,
+          body: 'Cross-origin overwrite attempt.',
+          visibility: 'world',
+          managed: true,
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+        }),
+        links: [],
+      };
+      await admitWrite(engine, {
+        principal: authority.principal,
+        authority,
+        operation: 'submit_job',
+        sourceId: SRC,
+        sourceIncarnation: session.incarnation,
+        slug: toctouSlug,
+        pageId: snapToctou.page.id,
+        requestId: randomUUID(),
+        callerIntent: crossIntent,
+        intent: crossIntent,
+      });
+      const crossRow = (await claimNextWrite(engine, hostId))!;
+      await expect(prepareManagedAtomMutation(engine, crossRow, session.config)).rejects.toThrow(/not owned by atom extraction|does not own|page_identity_changed/i);
+      await engine.transaction(tx => completeWrite(tx, crossRow, 'failed', { errorCode: 'page_identity_changed', errorMessage: 'test' }));
+
+      // 4b. TOCTOU: target mutates between prepareManagedAtomMutation and publishMutation -> revision_conflict
+      const toctouIntent = {
+        kind: 'managed_atom_page',
+        runKey: `toctou-${randomUUID()}`,
+        origin: atomOriginA,
+        expected_revision: snapToctou.revision,
+        content: atomMarkdown({
+          title: 'TOCTOU Managed Atom',
+          sourceSlug: originA,
+          body: 'Stale prepared body.',
+          visibility: 'world',
+          managed: true,
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+        }),
+        links: [],
+      };
+      await admitWrite(engine, {
+        principal: authority.principal,
+        authority,
+        operation: 'submit_job',
+        sourceId: SRC,
+        sourceIncarnation: session.incarnation,
+        slug: toctouSlug,
+        pageId: snapToctou.page.id,
+        requestId: randomUUID(),
+        callerIntent: toctouIntent,
+        intent: toctouIntent,
+      });
+      const toctouRow = (await claimNextWrite(engine, hostId))!;
+      const preparedToctou = await prepareManagedAtomMutation(engine, toctouRow, session.config);
+      // Concurrent mutation changes target revision before validate(tx) runs
+      await setManagedMode(engine, false);
+      await importFromContent(engine, toctouSlug, atomMarkdown({
+        title: 'TOCTOU Managed Atom',
+        sourceSlug: originA,
+        body: 'Concurrently edited body.',
+        visibility: 'private',
+        access: 'private',
+        readableBy: [OWNER],
+        managed: true,
+        extractedBy: 'extract_atoms-v0.41.2.1',
+        dreamGenerated: true,
+      }), { noEmbed: true, sourceId: SRC });
+      await setManagedMode(engine, true);
+      const settledToctou = await publishMutation(engine, toctouRow, preparedToctou);
+      expect(settledToctou.state).toBe('conflict');
+      expect(settledToctou.error_code).toBe('revision_conflict');
+      expect((await engine.getPage(toctouSlug, { sourceId: SRC }))!.compiled_truth).toContain('Concurrently edited body.');
+
+      // 4c. TOCTOU: fresh-create intent races with owner creating a curated atom at the same slug -> validate(tx) rejects page_identity_changed
+      const raceSlug = deterministicSlug('TOCTOU Fresh Race Atom', '2026-06-27', originA);
+      const raceAuthority = await submissionAuthority(
+        { engine, remote: false, sourceId: SRC } as never,
+        'submit_job', SRC, session.incarnation, raceSlug,
+      );
+      const curatedIntent = {
+        kind: 'managed_atom_page',
+        runKey: `toctou-curated-${randomUUID()}`,
+        origin: atomOriginA,
+        content: atomMarkdown({
+          title: 'TOCTOU Fresh Race Atom',
+          sourceSlug: originA,
+          body: 'Fresh body before concurrent curation.',
+          visibility: 'world',
+          managed: true,
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+        }),
+        links: [],
+      };
+      await admitWrite(engine, {
+        principal: raceAuthority.principal,
+        authority: raceAuthority,
+        operation: 'submit_job',
+        sourceId: SRC,
+        sourceIncarnation: session.incarnation,
+        slug: raceSlug,
+        pageId: null,
+        requestId: randomUUID(),
+        callerIntent: curatedIntent,
+        intent: curatedIntent,
+      });
+      const toctouCuratedRow = (await claimNextWrite(engine, hostId))!;
+      const preparedCurated = await prepareManagedAtomMutation(engine, toctouCuratedRow, session.config);
+      await setManagedMode(engine, false);
+      await importFromContent(engine, raceSlug, atomMarkdown({
+        title: 'TOCTOU Fresh Race Atom',
+        sourceSlug: originA,
+        body: 'Concurrently curated by owner.',
+        visibility: 'private',
+        access: 'private',
+        readableBy: [OWNER],
+        speaker: OWNER,
+      }), { noEmbed: true, sourceId: SRC });
+      await setManagedMode(engine, true);
+      const settledCurated = await publishMutation(engine, toctouCuratedRow, preparedCurated);
+      expect(settledCurated.state).toBe('conflict');
+      expect(settledCurated.error_code).toBe('page_identity_changed');
+      expect((await engine.getPage(raceSlug, { sourceId: SRC }))!.compiled_truth).toContain('Concurrently curated by owner.');
+    }), 120_000);
+
+    test('external_untrusted source preserves agent_written plain visibility:private atom across unmanaged overwrite, managed overwrite, and managed revival (atom-preservation:175)', () => withBrain(backend, async (engine) => {
+      const longSource = 'Synthetic external feed note with thorough governance details, milestones, and technical context for atom extraction verification. '.repeat(4);
+
+      // 1. Unmanaged overwrite: external_untrusted world source must not widen agent_written plain private atom (also verified via remote=true)
+      const originUnmanaged = 'meetings/2026-07-01-untrusted-source';
+      await importFromContent(engine, originUnmanaged, [
+        '---',
+        'type: meeting',
+        'title: Untrusted Feed Note',
+        'date: 2026-07-01',
+        'visibility: world',
+        '---',
+        '',
+        longSource,
+        '',
+      ].join('\n'), { noEmbed: true, sourceId: SRC });
+      await setTrustTier(engine, SRC, originUnmanaged, 'external_untrusted');
+
+      const titleUnmanaged = 'Agent Written Private Atom';
+      const slugUnmanaged = deterministicSlug(titleUnmanaged, '2026-07-01', originUnmanaged);
+      await importFromContent(engine, slugUnmanaged, atomMarkdown({
+        title: titleUnmanaged,
+        sourceSlug: originUnmanaged,
+        extraFrontmatter: ['date: 2026-07-01'],
+        body: 'PRIVATE_AGENT_ATOM_CANARY_175',
+        visibility: 'private',
+        extractedBy: 'extract_atoms-v0.41.2.1',
+        dreamGenerated: true,
+      }), { noEmbed: true, sourceId: SRC });
+      await setTrustTier(engine, SRC, slugUnmanaged, 'agent_written');
+
+      await publishGeneration(engine, atomGenerationAdapter, {
+        key: { sourceId: SRC, kind: ATOM_KIND, ownerKey: atomOwnerKey({ kind: 'page', slug: originUnmanaged }) },
+        items: [markdownItem(slugUnmanaged, atomMarkdown({
+          title: titleUnmanaged,
+          sourceSlug: originUnmanaged,
+          extraFrontmatter: ['date: 2026-07-01'],
+          body: 'PRIVATE_AGENT_ATOM_REEXTRACTED_175',
+          visibility: 'world',
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+        }))],
+        context: { links: [] },
+      });
+
+      const afterUnmanaged = (await engine.getPage(slugUnmanaged, { sourceId: SRC }))!;
+      expect(afterUnmanaged.frontmatter?.visibility).toBe('private');
+      const canRemoteRead = await setupRemoteReaders(engine);
+      await engine.executeRaw("UPDATE access_tokens SET private_pages = 'none' WHERE name = 'reader-other'");
+      expect(await canRemoteRead('owner', slugUnmanaged, 'PRIVATE_AGENT_ATOM_REEXTRACTED_175')).toBe(true);
+      expect(await canRemoteRead('other', slugUnmanaged, 'PRIVATE_AGENT_ATOM_REEXTRACTED_175')).toBe(false);
+
+      // 2. Managed overwrite: ledger identity_hash stays in sync with live private atom with zero held privacy labels
+      const originManaged = 'meetings/2026-07-02-untrusted-managed';
+      await importFromContent(engine, originManaged, [
+        '---',
+        'type: meeting',
+        'title: Untrusted Managed Note',
+        'date: 2026-07-02',
+        'visibility: world',
+        '---',
+        '',
+        longSource,
+        '',
+      ].join('\n'), { noEmbed: true, sourceId: SRC });
+      await setTrustTier(engine, SRC, originManaged, 'external_untrusted');
+
+      const titleManaged = 'Managed Agent Private Atom';
+      const slugManaged = deterministicSlug(titleManaged, '2026-07-02', originManaged);
+      await importFromContent(engine, slugManaged, atomMarkdown({
+        title: titleManaged,
+        sourceSlug: originManaged,
+        extraFrontmatter: ['date: 2026-07-02'],
+        body: 'Initial private managed atom body.',
+        visibility: 'private',
+        managed: true,
+        extractedBy: 'extract_atoms-v0.41.2.1',
+        dreamGenerated: true,
+      }), { noEmbed: true, sourceId: SRC });
+      await setTrustTier(engine, SRC, slugManaged, 'agent_written');
+
+      // 3. Managed revival: reviving a derived-retired agent_written plain private atom commits cleanly without generation_live_conflict
+      const originRevival = 'meetings/2026-07-03-untrusted-revival';
+      await importFromContent(engine, originRevival, [
+        '---',
+        'type: meeting',
+        'title: Untrusted Revival Note',
+        'date: 2026-07-03',
+        'visibility: world',
+        '---',
+        '',
+        longSource,
+        '',
+      ].join('\n'), { noEmbed: true, sourceId: SRC });
+      await setTrustTier(engine, SRC, originRevival, 'external_untrusted');
+
+      const titleRevival = 'Revived Agent Private Atom';
+      const slugRevival = deterministicSlug(titleRevival, '2026-07-03', originRevival);
+      await importFromContent(engine, slugRevival, [
+        '---',
+        'type: atom',
+        `title: ${titleRevival}`,
+        'atom_type: insight',
+        `source_slug: ${originRevival}`,
+        'date: 2026-07-03',
+        'visibility: private',
+        'managed_extraction: true',
+        'extracted_by: extract_atoms-v0.41.2.1',
+        'dream_generated: true',
+        `retired_by: ${DERIVED_RETIRED_BY[0]}`,
+        '---',
+        '',
+        'Previously derived-retired private atom body.',
+        '',
+      ].join('\n'), { noEmbed: true, sourceId: SRC });
+      await setTrustTier(engine, SRC, slugRevival, 'agent_written');
+      await engine.softDeletePages([slugRevival], { sourceId: SRC });
+
+      const managedSourcePage = (await engine.getPage(originManaged, { sourceId: SRC }))!;
+      const revivalSourcePage = (await engine.getPage(originRevival, { sourceId: SRC }))!;
+      await setupManaged(engine);
+
+      const overwritePhase = await runPhaseExtractAtoms(engine, {
+        sourceId: SRC,
+        _transcripts: [],
+        _pages: [{ slug: originManaged, content: managedSourcePage.compiled_truth, contentHash: managedSourcePage.content_hash! }],
+        _chat: makeChat([{ title: titleManaged, atom_type: 'insight', body: 'Re-extracted managed body from untrusted origin.' }]),
+      });
+      await disposePersistenceConsumer(engine);
+      expect(overwritePhase.status).toBe('ok');
+
+      const afterManaged = (await engine.getPage(slugManaged, { sourceId: SRC }))!;
+      expect(afterManaged.frontmatter?.visibility).toBe('private');
+      const liveManagedHash = pageIdentityHash({ ...afterManaged, tags: [] });
+      const managedItems = await engine.executeRaw<{ identity_hash: string }>(
+        "SELECT i.identity_hash FROM derived_generation_items i JOIN derived_generations g ON g.id = i.generation_id WHERE g.source_id = $1 AND g.state = 'live' AND i.item_key = $2",
+        [SRC, slugManaged],
+      );
+      expect(managedItems[0]?.identity_hash).toBe(liveManagedHash);
+      const managedProposals = await engine.executeRaw<{ after_state: Record<string, unknown> | null }>(
+        "SELECT after_state FROM trust_proposals WHERE source_id = $1 AND target_id = $2 AND action = 'lower_page'",
+        [SRC, afterManaged.id],
+      );
+      expect(managedProposals[0]?.after_state?.labels).toBeUndefined();
+
+      const revivalPhase = await runPhaseExtractAtoms(engine, {
+        sourceId: SRC,
+        _transcripts: [],
+        _pages: [{ slug: originRevival, content: revivalSourcePage.compiled_truth, contentHash: revivalSourcePage.content_hash! }],
+        _chat: makeChat([{ title: titleRevival, atom_type: 'insight', body: 'Revived managed body from untrusted origin.' }]),
+      });
+      await disposePersistenceConsumer(engine);
+      expect(revivalPhase.status).toBe('ok');
+
+      const afterRevival = await engine.getPage(slugRevival, { sourceId: SRC });
+      expect(afterRevival).not.toBeNull();
+      expect(afterRevival!.frontmatter?.visibility).toBe('private');
+      const liveRevivalHash = pageIdentityHash({ ...afterRevival!, tags: [] });
+      const revivalItems = await engine.executeRaw<{ identity_hash: string }>(
+        "SELECT i.identity_hash FROM derived_generation_items i JOIN derived_generations g ON g.id = i.generation_id WHERE g.source_id = $1 AND g.state = 'live' AND i.item_key = $2",
+        [SRC, slugRevival],
+      );
+      expect(revivalItems[0]?.identity_hash).toBe(liveRevivalHash);
+      const revivalReqs = await engine.executeRaw<{ error_code: string | null }>(
+        'SELECT error_code FROM persistence_requests WHERE source_id = $1 AND slug = $2',
+        [SRC, slugRevival],
+      );
+      expect(revivalReqs.some(r => r.error_code === 'generation_live_conflict')).toBe(false);
+    }), 120_000);
+  });
+}
+
+
