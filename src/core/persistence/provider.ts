@@ -108,7 +108,7 @@ export async function createPersistenceIpcProvider(engine: BrainEngine, config: 
           allowedSourceIds: unrestricted ? null : new Set(verified.grant.sourceIds),
           async: true,
         });
-        if (conflict) throw nonCanonicalCheckoutError(targetOp.cliHints?.name ?? targetOp.name, conflict);
+        if (conflict) throw nonCanonicalCheckoutError(targetOp.cliHints?.name ?? targetOp.name, conflict, undefined, { sourceScopeViaEnv: Boolean(targetOp.params && 'source' in targetOp.params) });
       }
     }
     // G8: an unpinned read from the trusted local CLI spans the source's federated set, as the same read does with no serve.

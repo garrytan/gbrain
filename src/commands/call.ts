@@ -111,10 +111,11 @@ export async function runCall(
   // `gbrain query ...`.
   const resolved = await resolveSourceWithTier(connected, explicitSource);
   const sourceId = resolved.source_id;
+  const enforced = process.env.GBRAIN_ENFORCED_MEMBER !== undefined;
   const localSourceImplicit = resolved.tier !== 'flag' && resolved.tier !== 'env' && resolved.tier !== 'dotfile';
   const localSourceFromCheckout = resolved.tier === 'local_path';
   const manifestOp = OPERATION_MANIFEST.find(op => op.name === tool);
-  if (manifestOp?.mutating === true && localSourceImplicit && !localSourceFromCheckout && params.source_id === undefined) {
+  if (!enforced && manifestOp?.mutating === true && localSourceImplicit && !localSourceFromCheckout && params.source_id === undefined) {
     const [{ assertCanonicalCheckoutForWrite }, { localWriterAllowedSourceIds }] = await Promise.all([
       import('../core/source-resolver.ts'), import('../core/persistence/unsourced-put-fork.ts')]);
     await assertCanonicalCheckoutForWrite(connected, manifestOp, params, localSourceImplicit, localSourceFromCheckout, false, await localWriterAllowedSourceIds(connected));
@@ -123,8 +124,8 @@ export async function runCall(
   const result = await handleToolCall(connected, tool, params, {
     sourceId, writeWaitMs: currentCliWriteWait().waitMs,
     ...(localFederated ? { localFederatedSourceIds: localFederated } : {}),
-    ...(localSourceImplicit ? { localSourceImplicit: true } : {}),
-    ...(localSourceFromCheckout ? { localSourceFromCheckout: true } : {}),
+    ...(!enforced && localSourceImplicit ? { localSourceImplicit: true } : {}),
+    ...(!enforced && localSourceFromCheckout ? { localSourceFromCheckout: true } : {}),
   });
   // `gbrain call` bypasses cli.ts's op-output normalizer entirely, so this
   // exit needs its own bigint-safe replacer — any op returning an int8 column

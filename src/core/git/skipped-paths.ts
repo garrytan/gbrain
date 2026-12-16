@@ -176,6 +176,41 @@ export interface SkippedPath { path: string; reason: 'assume_unchanged' | 'skip_
 export const STAGED_FOR_REMOVAL_WHY = 'the index holds it as staged for removal from Git (as after git rm --cached) while the file stays on disk, and commit-push neither commits that removal nor adds the file back unasked';
 export const SPARSE_OUT_OF_CONE_WHY = 'this checkout uses Git sparse-checkout and the path lies outside the active sparse-checkout cone, so git add refuses to stage it';
 
+/** True when a tracked path exists on disk and its bytes (or symlink target) differ from HEAD. */
+export function isTrackedPathModifiedVsHead(root: string, path: string): boolean {
+  const abs = join(root, path);
+  let stat: ReturnType<typeof lstatSync>;
+  try { stat = lstatSync(abs); } catch { return false; }
+  if (stat.isDirectory()) return false;
+  const hashed = stat.isSymbolicLink()
+    ? git(root, ['hash-object', '--stdin'], { input: readlinkSync(abs) })
+    : git(root, ['hash-object', '--', path]);
+  const disk = hashed.code === 0 ? hashed.stdout.trim() : undefined;
+  const committed = git(root, ['rev-parse', '--verify', '--quiet', `HEAD:${path}`]).stdout.trim() || null;
+  return disk !== committed;
+}
+
+/** Expand directory pathspecs in `specs` that cover any path in `sparse` into explicit `candidates` paths (deduplicated). */
+export function expandSparseSpecs(
+  specs: readonly string[],
+  sparse: ReadonlySet<string>,
+  candidates: readonly string[],
+  covers: (spec: string, path: string) => boolean,
+): string[] {
+  if (!sparse.size) return [...specs];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (p: string) => { if (!seen.has(p)) { seen.add(p); out.push(p); } };
+  for (const spec of specs) {
+    if ([...sparse].some(p => covers(spec, p))) {
+      for (const p of candidates) if (covers(spec, p) && !sparse.has(p)) add(p);
+    } else {
+      add(spec);
+    }
+  }
+  return out;
+}
+
 /** GST-7048: named paths that exist on disk in a sparse checkout outside the active sparse-checkout cone (tracked or untracked). */
 export function sparseSkippedPaths(root: string, rel: string[]): SkippedPath[] {
   const excluded = sparseExcludedPaths(root, rel);

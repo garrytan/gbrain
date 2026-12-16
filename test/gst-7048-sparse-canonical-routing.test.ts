@@ -38,7 +38,10 @@ import { appendPushLog, getLastPushOutcome } from '../src/core/brain-repo-durabi
 import { readCheckoutState } from '../src/core/persistence/checkout-state.ts';
 import { canonicalFilesystemPath, recordManagedRoots } from '../src/core/persistence/root-registry.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
-import { registerLocalWriter, withVerifiedLocalRegistration } from '../src/core/persistence/identity.ts';
+import { registerLocalWriter, revokeLocalWriter, withVerifiedLocalRegistration } from '../src/core/persistence/identity.ts';
+import { localWriterAllowedSourceIds } from '../src/core/persistence/unsourced-put-fork.ts';
+import { detectNonCanonicalDuplicateCheckout } from '../src/core/source-resolver.ts';
+import { duplicateOriginImportRefusal } from '../src/commands/import-source-refusal.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { withTrustPromotion } from '../src/core/persistence/context.ts';
 import { importFromContent } from '../src/core/import-file.ts';
@@ -414,5 +417,180 @@ for (const backend of testBackends()) describe(`[${backend}] GST-7048 fresh-inst
     expect(afterTier?.trust_tier).toBe('operator_curated');
     expect(afterVersions[0]?.c).toBe(beforeVersions[0]?.c);
     expect(await engine.readPageSnapshot(opsSlug, { sourceId: 'default', includeDeleted: true })).toBeNull();
+  });
+
+  test('B1 regression: ordinary linked code-repo worktrees and read-only mirrors stay unblocked while sparse/brain duplicates refuse and opOwnsSource hints GBRAIN_SOURCE', async () => {
+    const { canonical: vaultCanon, secondary: vaultSparse } = makeTwoCloneFixture(workDir, 'b1');
+    await engine.executeRaw("INSERT INTO sources (id, name, local_path, config) VALUES ('vault-b1', 'vault-b1', $1, '{\"federated\": true}'::jsonb) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path, archived = false", [vaultCanon]);
+
+    // Linked git worktree of a plain registered code repo (even one with gbrain.yml like gbrain itself).
+    const appRemote = join(workDir, 'app-b1-remote.git');
+    const appMain = join(workDir, 'app-b1-main');
+    const appWt = join(workDir, 'app-b1-wt');
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', appRemote]);
+    execFileSync('git', ['clone', '-q', appRemote, appMain], { stdio: 'ignore' });
+    git(appMain, 'checkout', '-q', '-b', 'main');
+    writeFileSync(join(appMain, 'README.md'), '# App Example\n');
+    writeFileSync(join(appMain, 'gbrain.yml'), 'storage:\n  db_tracked:\n    - docs/\n');
+    git(appMain, 'add', '.');
+    git(appMain, 'commit', '-qm', 'init app repo');
+    git(appMain, 'push', '-q', '-u', 'origin', 'main');
+    git(appMain, 'worktree', 'add', '-q', '-b', 'feat-wt', appWt);
+    await engine.executeRaw("INSERT INTO sources (id, name, local_path, config) VALUES ('app-code', 'app-code', $1, '{}'::jsonb) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path, archived = false", [appMain]);
+
+    // Read-only mirror source secondary sparse/full clone must also never block ambient writes.
+    const mirrorRemote = join(workDir, 'mirror-b1-remote.git');
+    const mirrorMain = join(workDir, 'mirror-b1-main');
+    const mirrorClone = join(workDir, 'mirror-b1-clone');
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', mirrorRemote]);
+    execFileSync('git', ['clone', '-q', mirrorRemote, mirrorMain], { stdio: 'ignore' });
+    git(mirrorMain, 'checkout', '-q', '-b', 'main');
+    writeFileSync(join(mirrorMain, 'README.md'), '# Mirror\n');
+    git(mirrorMain, 'add', '.');
+    git(mirrorMain, 'commit', '-qm', 'init mirror');
+    git(mirrorMain, 'push', '-q', '-u', 'origin', 'main');
+    execFileSync('git', ['clone', '-q', '--sparse', mirrorRemote, mirrorClone], { stdio: 'ignore' });
+    await engine.executeRaw("INSERT INTO sources (id, name, local_path, config) VALUES ('mirror-ro', 'mirror-ro', $1, '{\"mirror_read_only\": true}'::jsonb) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path, archived = false", [mirrorMain]);
+
+    // Secondary full clone of the plain code repo must also stay unblocked, while a secondary full clone of an actual brain repo refuses.
+    const appClone = join(workDir, 'app-b1-clone');
+    execFileSync('git', ['clone', '-q', appRemote, appClone], { stdio: 'ignore' });
+    const vaultFullClone = join(workDir, 'b1-full-brain-clone');
+    execFileSync('git', ['clone', '-q', join(workDir, 'b1-remote.git'), vaultFullClone], { stdio: 'ignore' });
+
+    const prevCwd = process.cwd();
+    try {
+      // Linked code-repo worktree: ambient put_page succeeds cleanly.
+      process.chdir(appWt);
+      const putOp = operations.find(o => o.name === 'put_page')!;
+      const wtCtx = await makeContext(engine, { slug: 'notes/unrelated-wt', content: md('Unrelated', 'From linked code worktree.') }, putOp);
+      expect(wtCtx.sourceId).toBe('default');
+
+      // Secondary full clone of plain code repo: ambient put_page succeeds cleanly.
+      process.chdir(appClone);
+      const cloneCtx = await makeContext(engine, { slug: 'notes/unrelated-clone', content: md('Unrelated', 'From plain code clone.') }, putOp);
+      expect(cloneCtx.sourceId).toBe('default');
+
+      // Secondary full clone of actual brain repo (carries scripts/brain-commit-push.sh): still refuses.
+      process.chdir(vaultFullClone);
+      await expect(makeContext(engine, { slug: 'notes/from-dup-brain', content: md('Dup', 'Should refuse.') }, putOp)).rejects.toMatchObject({ code: 'invalid_params' });
+
+      // Read-only mirror clone: ambient put_page succeeds cleanly.
+      process.chdir(mirrorClone);
+      const mirrorCtx = await makeContext(engine, { slug: 'notes/unrelated-mirror', content: md('Mirror', 'From mirror clone.') }, putOp);
+      expect(mirrorCtx.sourceId).toBe('default');
+
+      // Companion issue: opOwnsSource op (add_timeline_entry) from sparse brain clone suggests GBRAIN_SOURCE=vault-b1,
+      // not --source vault-b1, and GBRAIN_SOURCE=vault-b1 escapes cleanly.
+      process.chdir(vaultSparse);
+      const timelineOp = operations.find(o => o.name === 'add_timeline_entry')!;
+      let tlErr: { code?: string; suggestion?: string } | undefined;
+      try { await makeContext(engine, { slug: 'people/alice-example', summary: 'x' }, timelineOp); } catch (err) { tlErr = err as typeof tlErr; }
+      expect(tlErr?.code).toBe('invalid_params');
+      expect(tlErr?.suggestion).toContain('GBRAIN_SOURCE=vault-b1');
+      expect(tlErr?.suggestion).not.toContain('--source vault-b1');
+      const escapedTlCtx = await withEnv({ GBRAIN_SOURCE: 'vault-b1' }, () => makeContext(engine, { slug: 'people/alice-example', summary: 'x' }, timelineOp));
+      expect(escapedTlCtx.sourceId).toBe('vault-b1');
+    } finally {
+      process.chdir(prevCwd);
+    }
+  });
+
+  test('B3 regression: localWriterAllowedSourceIds fails closed (empty Set) on revoked/tampered local CLI writer', async () => {
+    const { canonical: vaultCanon, secondary: vaultSparse, home: regHome } = makeTwoCloneFixture(workDir, 'b3');
+    await engine.executeRaw("INSERT INTO sources (id, name, local_path, config) VALUES ('vault-b3', 'vault-b3', $1, '{\"federated\": true}'::jsonb) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path, archived = false", [vaultCanon]);
+    await withEnv({ GBRAIN_HOME: regHome }, async () => {
+      const reg = await registerLocalWriter(engine, 'cli', {
+        sourceIds: ['default'],
+        operations: null,
+        scopes: ['read', 'write', 'admin'],
+        slugPrefixes: null,
+        replace: true,
+      } as never);
+      await revokeLocalWriter(engine, reg.id);
+      const allowed = await localWriterAllowedSourceIds(engine);
+      expect(allowed).toBeInstanceOf(Set);
+      expect(allowed?.size).toBe(0);
+      expect(await detectNonCanonicalDuplicateCheckout(engine, vaultSparse, { allowedSourceIds: allowed })).toBeNull();
+    });
+  });
+
+  test('B4 regression: sync_brain does not leak out-of-scope canonical sources to single-source grants', async () => {
+    const { canonical: vaultCanon, secondary: vaultSparse } = makeTwoCloneFixture(workDir, 'b4');
+    await engine.executeRaw("INSERT INTO sources (id, name, local_path, config) VALUES ('vault-b4', 'vault-b4', $1, '{\"federated\": true}'::jsonb) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path, archived = false", [vaultCanon]);
+    const out = await dispatchToolCall(engine, 'sync_brain', { repo: vaultSparse, dry_run: true }, {
+      remote: true,
+      transport: 'stdio',
+      sourceId: 'default',
+      auth: { token: '', clientId: 'single-source-client', scopes: ['admin'], sourceId: 'default', hasSourceGrant: true },
+    });
+    const text = out.content.map(c => c.text).join('\n');
+    expect(text).not.toContain('vault-b4');
+    expect(text).not.toContain(canonicalFilesystemPath(vaultCanon));
+
+    // Also verify restricted local_cli writer (remote=false, no ctx.auth) does not leak ungranted 'vault-b4'.
+    const b4Home = join(workDir, 'b4-restricted-home');
+    await withEnv({ GBRAIN_HOME: b4Home }, async () => {
+      await registerLocalWriter(engine, 'cli', {
+        sourceIds: ['default'],
+        operations: null,
+        scopes: ['read', 'write', 'admin'],
+        slugPrefixes: null,
+        replace: true,
+      } as never);
+      const localOut = await dispatchToolCall(engine, 'sync_brain', { repo: vaultSparse, dry_run: true }, {
+        remote: false,
+        transport: 'stdio',
+        sourceId: 'default',
+      });
+      const localText = localOut.content.map(c => c.text).join('\n');
+      expect(localText).not.toContain('vault-b4');
+      expect(localText).not.toContain(canonicalFilesystemPath(vaultCanon));
+    });
+  });
+
+  test('B5 regression: pageWriteCaller, duplicateOriginImportRefusal, and enforced-member mode enforce localWriterAllowedSourceIds and GBRAIN_ENFORCED_MEMBER', async () => {
+    const { canonical: vaultCanon, secondary: vaultSparse, home: regHome } = makeTwoCloneFixture(workDir, 'b5');
+    await engine.executeRaw("INSERT INTO sources (id, name, local_path, config) VALUES ('vault-b5', 'vault-b5', $1, '{\"federated\": true}'::jsonb) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path, archived = false", [vaultCanon]);
+    const prevCwd = process.cwd();
+    await withEnv({ GBRAIN_HOME: regHome }, async () => {
+      await registerLocalWriter(engine, 'cli', {
+        sourceIds: ['default'],
+        operations: null,
+        scopes: ['read', 'write', 'admin'],
+        slugPrefixes: null,
+        replace: true,
+      } as never);
+      expect(await duplicateOriginImportRefusal(engine, vaultSparse)).toBeNull();
+      try {
+        process.chdir(vaultSparse);
+        const caller = pageWriteCaller(async () => engine, null, { teardown: false });
+        let appendErrText = '';
+        try { await caller.call('append_page', { slug: 'notes/ungranted-b5', text: 'line', request_id: randomUUID() }); } catch (err) {
+          appendErrText = err instanceof Error ? err.message : String(err);
+        }
+        expect(appendErrText).not.toContain('vault-b5');
+        expect(appendErrText).not.toContain('non-canonical checkout');
+
+        // Also verify GBRAIN_ENFORCED_MEMBER skips duplicate-checkout preflight in pageWriteCaller even with unrestricted grant.
+        await registerLocalWriter(engine, 'cli', {
+          sourceIds: ['*'],
+          operations: null,
+          scopes: ['read', 'write', 'admin'],
+          slugPrefixes: null,
+          replace: true,
+        } as never);
+        await withEnv({ GBRAIN_ENFORCED_MEMBER: 'alice-example' }, async () => {
+          const enforcedCaller = pageWriteCaller(async () => engine, null, { teardown: false });
+          let enforcedErrText = '';
+          try { await enforcedCaller.call('append_page', { slug: 'notes/enforced-b5', text: 'line', request_id: randomUUID() }); } catch (err) {
+            enforcedErrText = err instanceof Error ? err.message : String(err);
+          }
+          expect(enforcedErrText).not.toContain('non-canonical checkout');
+        });
+      } finally {
+        process.chdir(prevCwd);
+      }
+    });
   });
 });

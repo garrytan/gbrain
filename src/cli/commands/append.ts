@@ -86,23 +86,26 @@ export function pageWriteCaller(connect: () => Promise<BrainEngine>, source: str
       const delegated = await maybeDelegateLocalOperation(tool, wire, cfg, { brain: cli.brain, source, timeoutMs: cli.timeoutMs ?? undefined, writeWaitMs });
       if (delegated.handled) return delegated.result as Record<string, unknown>;
       engine ??= await connect();
+      const enforced = process.env.GBRAIN_ENFORCED_MEMBER !== undefined;
       if (resolvedSource === undefined) {
-        const { resolveSourceWithTier, detectNonCanonicalDuplicateCheckout, nonCanonicalCheckoutError } = await import('../../core/source-resolver.ts');
+        const { resolveSourceWithTier } = await import('../../core/source-resolver.ts');
         const resolved = await resolveSourceWithTier(engine, source);
         const localSourceImplicit = resolved.tier !== 'flag' && resolved.tier !== 'env' && resolved.tier !== 'dotfile';
         const localSourceFromCheckout = resolved.tier === 'local_path';
-        if (localSourceImplicit && !localSourceFromCheckout && wire.source_id === undefined) {
-          const conflict = await detectNonCanonicalDuplicateCheckout(engine);
-          if (conflict) throw nonCanonicalCheckoutError(tool, conflict);
-        }
         resolvedSource = { sourceId: resolved.source_id, localSourceImplicit, localSourceFromCheckout };
+      }
+      if (!enforced && resolvedSource.localSourceImplicit && !resolvedSource.localSourceFromCheckout && wire.source_id === undefined) {
+        const [{ detectNonCanonicalDuplicateCheckout, nonCanonicalCheckoutError }, { localWriterAllowedSourceIds }] = await Promise.all([
+          import('../../core/source-resolver.ts'), import('../../core/persistence/unsourced-put-fork.ts')]);
+        const conflict = await detectNonCanonicalDuplicateCheckout(engine, undefined, { allowedSourceIds: await localWriterAllowedSourceIds(engine) });
+        if (conflict) throw nonCanonicalCheckoutError(tool, conflict);
       }
       const { handleToolCall } = await import('../../mcp/server.ts');
       return await replayWhilePending(() => handleToolCall(engine!, tool, wire, {
         sourceId: resolvedSource!.sourceId,
         writeWaitMs,
-        ...(resolvedSource!.localSourceImplicit ? { localSourceImplicit: true } : {}),
-        ...(resolvedSource!.localSourceFromCheckout ? { localSourceFromCheckout: true } : {}),
+        ...(!enforced && resolvedSource!.localSourceImplicit ? { localSourceImplicit: true } : {}),
+        ...(!enforced && resolvedSource!.localSourceFromCheckout ? { localSourceFromCheckout: true } : {}),
       }) as Promise<Record<string, unknown>>, writeWaitMs);
     },
     transient: () => false,
@@ -484,8 +487,9 @@ async function streamLocalPage(connect: () => Promise<BrainEngine>, path: string
   const localSourceImplicit = resolved.tier !== 'flag' && resolved.tier !== 'env' && resolved.tier !== 'dotfile';
   const localSourceFromCheckout = resolved.tier === 'local_path';
   if (!enforced && localSourceImplicit && !localSourceFromCheckout) {
-    const { detectNonCanonicalDuplicateCheckout, nonCanonicalCheckoutError } = await import('../../core/source-resolver.ts');
-    const conflict = await detectNonCanonicalDuplicateCheckout(engine);
+    const [{ detectNonCanonicalDuplicateCheckout, nonCanonicalCheckoutError }, { localWriterAllowedSourceIds }] = await Promise.all([
+      import('../../core/source-resolver.ts'), import('../../core/persistence/unsourced-put-fork.ts')]);
+    const conflict = await detectNonCanonicalDuplicateCheckout(engine, undefined, { allowedSourceIds: await localWriterAllowedSourceIds(engine) });
     if (conflict) throw nonCanonicalCheckoutError('put', conflict);
   }
   const { assertUnsourcedPutKeepsSource } = await import('../../core/persistence/unsourced-put-fork.ts');

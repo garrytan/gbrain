@@ -33,7 +33,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { literalPathspecs } from '../git-env.ts';
 import { git, gitOk, type GitRun } from './git-run.ts';
 export type { SkippedPath } from './skipped-paths.ts';
-import { assertNoUnmergedPaths, buildSparseSkippedError, withoutUnmergedPaths, checkoutBehindStrayGitfile, directoryStatus, worktreeOfGitdir, flaggedChanges, sparseExcludedPaths, SPARSE_OUT_OF_CONE_WHY, stagedRemovals, STAGED_FOR_REMOVAL_WHY, unindexedFiles, unstagedPaths, type SkippedPath } from './skipped-paths.ts';
+import { assertNoUnmergedPaths, buildSparseSkippedError, withoutUnmergedPaths, checkoutBehindStrayGitfile, directoryStatus, expandSparseSpecs, isTrackedPathModifiedVsHead, worktreeOfGitdir, flaggedChanges, sparseExcludedPaths, SPARSE_OUT_OF_CONE_WHY, stagedRemovals, STAGED_FOR_REMOVAL_WHY, unindexedFiles, unstagedPaths, type SkippedPath } from './skipped-paths.ts';
 import { GIT_SSRF_SUBCOMMAND_FLAGS, ownRemoteTransportFlags as transportFlags } from '../git-transport.ts';
 import { canonicalFilesystemPath } from '../persistence/root-registry.ts';
 import { assertManagedFilesystemWrite, hasFilesystemPublication, managedFilesystemRootFor, type ManagedFilesystemRoot } from '../persistence/filesystem-guard.ts';
@@ -556,8 +556,8 @@ function flaggedEntries(root: string, rel: string[]): string[] {
 function stagePaths(root: string, rel: string[], before: string[], flagged: string[], env?: NodeJS.ProcessEnv, indexCopy = false, sparseOut: SkippedPath[] = []): Set<string> {
   const skipWorktree = new Set(flagged.filter(entry => /^[sS] /.test(entry)).map(entry => entry.slice(2)));
   const allTracked = before.map(line => line.slice(line.indexOf('\t') + 1));
-  const sparseTracked = new Set(sparseExcludedPaths(root, allTracked.filter(p => existsSync(join(root, p)))));
-  for (const p of sparseTracked) sparseOut.push({ path: p, reason: 'sparse_out_of_cone', why: SPARSE_OUT_OF_CONE_WHY });
+  const sparseTracked = new Set(sparseExcludedPaths(root, allTracked));
+  for (const p of sparseTracked) if (isTrackedPathModifiedVsHead(root, p)) sparseOut.push({ path: p, reason: 'sparse_out_of_cone', why: SPARSE_OUT_OF_CONE_WHY });
   const sparse = new Set([...[...skipWorktree].filter(p => rel.includes(p) && existsSync(join(root, p))), ...sparseTracked]);
   const live = rel.filter(p => !sparse.has(p));
   const listed = (args: string[]) => live.length ? git(root, [...args, '-z', '--', ...literalPathspecs(live)], { env }).stdout.split('\0').filter(Boolean) : [];
@@ -567,9 +567,8 @@ function stagePaths(root: string, rel: string[], before: string[], flagged: stri
   for (const p of excludedDir) { sparseOut.push({ path: p, reason: 'sparse_out_of_cone', why: SPARSE_OUT_OF_CONE_WHY }); sparse.add(p); }
   const deleted = listed(['diff', '--cached', '--no-renames', '--name-only', '--diff-filter=D']);
   const matching = (paths: string[]) => live.filter(spec => paths.some(p => covers(spec, p)));
-  const matched = new Set(matching([...tracked, ...untracked, ...deleted])), unmatched = live.filter(spec => !matched.has(spec));
-  const untrackedSpecs = excludedDir.size ? matching(untracked).flatMap(spec => [...excludedDir].some(p => covers(spec, p)) ? untracked.filter(p => covers(spec, p) && !excludedDir.has(p)) : [spec]) : matching(untracked);
-  for (const [mode, specs] of [['-u', matching(tracked)], ['-A', untrackedSpecs], ['-A', unmatched]] as const) {
+  const matched = new Set(matching([...tracked, ...sparseTracked, ...untracked, ...deleted])), unmatched = live.filter(spec => !matched.has(spec));
+  for (const [mode, specs] of [['-u', expandSparseSpecs(matching(tracked), sparse, tracked, covers)], ['-A', expandSparseSpecs(matching(untracked), excludedDir, untracked, covers)], ['-A', unmatched]] as const) {
     if (!specs.length) continue;
     const args = ['add', mode, '--', ...literalPathspecs(specs)];
     const add = indexCopy ? git(root, args, { env }) : withIndexRetry(root, args, 'git add', env);
@@ -592,13 +591,14 @@ export function commitPaths(root: string, rel: string[], message: string, scope:
   try {
     const sparse = stagePaths(root, rel, before, flagged, undefined, false, sparseOut);
     const paths = withRenamePartners(root, rel);
-    if (!scope.owned) assertNotOwnedPaths(gitOk(root, ['diff', '--cached', '--name-only', '--no-renames', '-z', '--', ...literalPathspecs(paths)], 'diff --cached').split('\0').filter(Boolean), 'Refusing to commit');
+    const cachedFiles = gitOk(root, ['diff', '--cached', '--name-only', '--no-renames', '-z', '--', ...literalPathspecs(paths)], 'diff --cached').split('\0').filter(Boolean);
+    if (!scope.owned) assertNotOwnedPaths(cachedFiles, 'Refusing to commit');
     const partners = paths.filter(p => !insideSourceRoots(p, scope.roots));
     if (partners.length) throw outsideRootError(root, scope.roots, partners, 'A staged rename would commit');
     // A file git did not index would fail `commit --only` for every path; it is left out here and reported as skipped.
     const listed = gitOk(root, ['ls-files', '-v', '-z', '--', ...literalPathspecs(paths)], 'ls-files -v').split('\0').filter(Boolean);
     const unindexed = new Set(unindexedFiles(root, paths, listed));
-    const staged = paths.filter(p => !unindexed.has(p) && !sparse.has(p));
+    const staged = expandSparseSpecs(paths.filter(p => !unindexed.has(p) && !sparse.has(p)), sparse, cachedFiles, covers);
     if (!staged.length || git(root, ['diff', '--cached', '--quiet', '--', ...literalPathspecs(staged)]).code === 0) {
       landed = { committed: false, paths, listed };
     } else {

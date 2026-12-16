@@ -224,6 +224,41 @@ describe('GST-7048: normalizeGitRemoteUrl and detectNonCanonicalDuplicateCheckou
     expect(scpWithPass).toBe('example.com/org-example/brain-example');
   });
 
+  test('B2 regression: never leaks credentials containing slashes, fragments, queries, @, or git:: remote-helper prefixes', () => {
+    const slashPass = normalizeGitRemoteUrl(['https://', 'user:abc/def', '@example.com/o/r.git'].join(''));
+    expect(slashPass).toBe('example.com/o/r');
+    expect(slashPass).not.toContain('abc');
+    expect(slashPass).not.toContain('def');
+    expect(slashPass).not.toContain('@');
+
+    const helperPrefix = normalizeGitRemoteUrl(['git::https://', 'user:sec', '@example.com/o/r.git'].join(''));
+    expect(helperPrefix).toBe('example.com/o/r');
+    expect(helperPrefix).not.toContain('sec');
+    expect(helperPrefix).not.toContain('@');
+
+    const scpAtPass = normalizeGitRemoteUrl(['user:p@ss', '@example.com:o/r.git'].join(''));
+    expect(scpAtPass).toBe('example.com/o/r');
+    expect(scpAtPass).not.toContain('p@ss');
+    expect(scpAtPass).not.toContain('@');
+
+    const hashPass = normalizeGitRemoteUrl(['https://', 'user:1234#sec', '@example.com/o/r'].join(''));
+    expect(hashPass).toBe('example.com/o/r');
+    expect(hashPass).not.toContain('1234');
+    expect(hashPass).not.toContain('sec');
+    expect(hashPass).not.toContain('@');
+
+    const queryPass = normalizeGitRemoteUrl(['https://', 'user:5678?sec', '@example.com/o/r'].join(''));
+    expect(queryPass).toBe('example.com/o/r');
+    expect(queryPass).not.toContain('5678');
+    expect(queryPass).not.toContain('sec');
+    expect(queryPass).not.toContain('@');
+
+    const extHelper = normalizeGitRemoteUrl(['ext::ssh -i /tmp/key-sec ', 'user@example.com'].join(''));
+    expect(extHelper).toBe('');
+    expect(extHelper).not.toContain('key-sec');
+    expect(extHelper).not.toContain('@');
+  });
+
   test('detects a secondary full or sparse clone sharing origin with a registered source and ignores canonical or unrelated clones', async () => {
     const tmp = mkdtempSync(join(tmpdir(), 'gst7048-sr-'));
     try {

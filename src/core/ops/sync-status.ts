@@ -95,8 +95,23 @@ const sync_brain: Operation = {
     }
     if (repo) {
       const { detectNonCanonicalDuplicateCheckout, nonCanonicalCheckoutError } = await import('../source-resolver.ts');
-      const allowedSourceIds = ctx.remote !== false && ctx.auth?.allowedSources ? new Set(ctx.auth.allowedSources) : null;
-      const conflict = await detectNonCanonicalDuplicateCheckout(ctx.engine, repo, { allowedSourceIds });
+      let allowedSourceIds: ReadonlySet<string> | null;
+      if (ctx.auth) {
+        if (ctx.auth.allowedSources !== undefined) {
+          allowedSourceIds = ctx.auth.allowedSources.includes('*') ? null : new Set(ctx.auth.allowedSources);
+        } else if (ctx.auth.hasSourceGrant !== false) {
+          allowedSourceIds = ctx.auth.sourceId !== undefined ? new Set([ctx.auth.sourceId]) : new Set<string>();
+        } else {
+          allowedSourceIds = ctx.remote === false
+            ? await (await import('../persistence/unsourced-put-fork.ts')).localWriterAllowedSourceIds(ctx.engine)
+            : null;
+        }
+      } else if (ctx.remote === false) {
+        allowedSourceIds = await (await import('../persistence/unsourced-put-fork.ts')).localWriterAllowedSourceIds(ctx.engine);
+      } else {
+        allowedSourceIds = ctx.sourceId ? new Set([ctx.sourceId]) : new Set<string>();
+      }
+      const conflict = await detectNonCanonicalDuplicateCheckout(ctx.engine, repo, { allowedSourceIds, async: true, mode: 'explicit_checkout' });
       if (conflict) throw nonCanonicalCheckoutError('sync', conflict, undefined, { suggestSourceFlag: false });
     }
     const sourceOpts = sourceId ? { sourceId } : {};

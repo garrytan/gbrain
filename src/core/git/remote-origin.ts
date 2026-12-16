@@ -3,7 +3,7 @@
  * shared across commit-push, source-resolver write preflight, checkout-state, and doctor.
  */
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { canonicalFilesystemPath, checkoutGitMetadata } from '../persistence/root-registry.ts';
+import { canonicalFilesystemPath, checkoutGitMetadata, isLinkedGitWorktree } from '../persistence/root-registry.ts';
 import { git, gitAsync } from './git-run.ts';
 
 export interface CanonicalRootCandidate {
@@ -16,12 +16,20 @@ export interface DuplicateOriginMatch {
   source_id: string | null;
   origin: string;
   sparse: boolean;
+  linkedWorktree: boolean;
 }
 
 export type BoundedGitRunner = (args: string[], input?: string) => string | null;
 
 const PROBE_TIMEOUT_MS = 5_000;
 const ASYNC_PROBE_TIMEOUT_MS = 2_000;
+
+const REMOTE_HELPER_RE = /^[a-z][a-z0-9+.-]*::/i;
+const SCHEME_RE = /^([a-z][a-z0-9+.-]*):\/\//i;
+const SCP_AFTER_AT_RE = /^([^@/\s:]+):(.+)$/;
+const SCP_NO_AT_RE = /^([^@/\s:]+):(?!\/\/)(.+)$/;
+const SAFE_HOST_RE = /^(?:\[[0-9a-f:]+\]|[a-z0-9.-]+)(?::\d+)?$/i;
+const BRAIN_CONFIG_RE = '^gbrain\\.(sourceroot|clipath)$';
 
 const within = (root: string, path: string): boolean => {
   const rel = relative(root, path);
@@ -35,40 +43,80 @@ function canonicalLocalRemote(pathLike: string, repoRoot?: string): string {
   return `file://${canonical.replace(/\/+$/, '').replace(/\.git$/, '')}`;
 }
 
-function redactFallbackUrl(raw: string): string {
-  const withoutScheme = raw.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
-  const slash = withoutScheme.indexOf('/');
-  const authority = slash === -1 ? withoutScheme : withoutScheme.slice(0, slash);
-  const pathPart = slash === -1 ? '' : withoutScheme.slice(slash).replace(/[?#][\s\S]*$/, '');
-  const at = authority.lastIndexOf('@');
-  const host = (at === -1 ? authority : authority.slice(at + 1)).replace(/[?#][\s\S]*$/, '').toLowerCase();
-  const combined = pathPart ? `${host}${pathPart}` : host;
-  return combined.replace(/\/+$/, '').replace(/\.git$/, '');
+function normalizeParsedHostPath(host: string, pathname: string): string {
+  if (!host || host.includes('@') || pathname.includes('@')) return '';
+  return `${host.toLowerCase()}${pathname.replace(/\/+$/, '').replace(/\.git$/, '')}`;
 }
 
-/**
- * Normalize a Git remote URL for cross-checkout equality: strip credentials and
- * query/hash, fold SCP SSH syntax (git@host:org/repo.git) and https/ssh URLs
- * onto host/path without trailing slash or .git, and canonicalize file:// or
- * local-path remotes (handling macOS /var -> /private/var aliases).
- */
-export function normalizeGitRemoteUrl(url: string, repoRoot?: string): string {
-  let u = url.trim();
-  if (!u) return '';
-  if (u.startsWith('/') || u.startsWith('./') || u.startsWith('../')) return canonicalLocalRemote(u, repoRoot);
-  const scp = /^([^@/\s]+@)?([^@/\s:]+):(?!\/\/)(.+)$/.exec(u);
-  if (scp && !/^[a-z][a-z0-9+.-]*:\/\//i.test(u) && !/^[a-z]:[\\/]/i.test(u)) u = `ssh://${scp[2]}/${scp[3]}`;
-  try {
-    const parsed = new URL(u);
-    if (parsed.protocol === 'file:') {
+function stripRemoteHelpers(raw: string): { value: string; stripped: boolean } {
+  let value = raw;
+  let stripped = false;
+  while (REMOTE_HELPER_RE.test(value)) {
+    value = value.replace(REMOTE_HELPER_RE, '');
+    stripped = true;
+  }
+  return { value: stripped ? value.trim() : value, stripped };
+}
+
+function parseSchemeUrl(u: string, scheme: string, rest: string): string {
+  if (scheme.toLowerCase() === 'file') {
+    try {
+      const parsed = new URL(u);
       let decoded = parsed.pathname;
       try { decoded = decodeURIComponent(decoded); } catch { /* keep raw pathname */ }
       return canonicalLocalRemote(decoded);
+    } catch {
+      return '';
     }
-    return `${parsed.host.toLowerCase()}${parsed.pathname.replace(/\/+$/, '').replace(/\.git$/, '')}`;
-  } catch {
-    return redactFallbackUrl(u);
   }
+  const lastAt = rest.lastIndexOf('@');
+  const hostAndPath = lastAt === -1 ? rest : rest.slice(lastAt + 1);
+  if (!hostAndPath) return '';
+  try {
+    const parsed = new URL(`${scheme}://${hostAndPath}`);
+    if (parsed.username || parsed.password) return '';
+    return normalizeParsedHostPath(parsed.host, parsed.pathname);
+  } catch {
+    // Only SSH URLs support SCP-style host:path after userinfo up to the last '@' has been stripped.
+    if (scheme.toLowerCase() === 'ssh') {
+      const scpLike = SCP_AFTER_AT_RE.exec(hostAndPath);
+      if (scpLike && SAFE_HOST_RE.test(scpLike[1]!) && !scpLike[2]!.includes('@')) {
+        const cleanPath = scpLike[2]!.replace(/[?#][\s\S]*$/, '').replace(/^\/+/, '');
+        return normalizeParsedHostPath(scpLike[1]!, `/${cleanPath}`);
+      }
+    }
+    return '';
+  }
+}
+
+/**
+ * Normalize a Git remote URL for cross-checkout equality: strip remote-helper
+ * prefixes (<transport>::), credentials (including passwords containing /, ?, #,
+ * or @), and query/hash; fold SCP SSH syntax (git@host:org/repo.git) and
+ * https/ssh URLs onto host/path without trailing slash or .git; canonicalize
+ * file:// or local-path remotes (handling macOS /var -> /private/var aliases).
+ * Fails closed to '' whenever credentials or authority cannot be parsed safely.
+ */
+export function normalizeGitRemoteUrl(url: string, repoRoot?: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  const { value: u, stripped: hadHelper } = stripRemoteHelpers(trimmed);
+  if (!u) return '';
+  if (u.startsWith('/') || u.startsWith('./') || u.startsWith('../')) return canonicalLocalRemote(u, repoRoot);
+  const schemeMatch = SCHEME_RE.exec(u);
+  if (schemeMatch) return parseSchemeUrl(u, schemeMatch[1]!, u.slice(schemeMatch[0].length));
+  if (u.includes('://') || /^[a-z]:[\\/]/i.test(u)) return '';
+  const lastAt = u.lastIndexOf('@');
+  if (lastAt !== -1) {
+    const afterAt = u.slice(lastAt + 1);
+    const scp = SCP_AFTER_AT_RE.exec(afterAt);
+    if (!scp || !SAFE_HOST_RE.test(scp[1]!)) return '';
+    return parseSchemeUrl(`ssh://${scp[1]}/${scp[2]}`, 'ssh', `${scp[1]}/${scp[2]}`);
+  }
+  if (hadHelper) return '';
+  const scp = SCP_NO_AT_RE.exec(u);
+  if (!scp || !SAFE_HOST_RE.test(scp[1]!)) return '';
+  return parseSchemeUrl(`ssh://${scp[1]}/${scp[2]}`, 'ssh', `${scp[1]}/${scp[2]}`);
 }
 
 function safeGit(root: string, args: string[], runGit?: BoundedGitRunner): string | null {
@@ -79,6 +127,23 @@ function safeGit(root: string, args: string[], runGit?: BoundedGitRunner): strin
 
 function safeGitAsync(root: string, args: string[], timeoutMs = ASYNC_PROBE_TIMEOUT_MS): Promise<string | null> {
   return gitAsync(root, args, { timeoutMs });
+}
+
+/** True when `canonicalRoot` or `candidateTop` has local Git config `gbrain.sourceRoot` or `gbrain.cliPath`. */
+export function hasBrainGitConfig(canonicalRoot: string, candidateTop: string): boolean {
+  return Boolean(
+    safeGit(canonicalRoot, ['config', '--local', '--get-regexp', BRAIN_CONFIG_RE])?.trim()
+    || safeGit(candidateTop, ['config', '--local', '--get-regexp', BRAIN_CONFIG_RE])?.trim(),
+  );
+}
+
+/** Async non-blocking variant of `hasBrainGitConfig` for resident server event loops. */
+export async function hasBrainGitConfigAsync(canonicalRoot: string, candidateTop: string): Promise<boolean> {
+  const [canonCfg, candCfg] = await Promise.all([
+    safeGitAsync(canonicalRoot, ['config', '--local', '--get-regexp', BRAIN_CONFIG_RE]),
+    safeGitAsync(candidateTop, ['config', '--local', '--get-regexp', BRAIN_CONFIG_RE]),
+  ]);
+  return Boolean(canonCfg?.trim() || candCfg?.trim());
 }
 
 /** Git work-tree top level containing `dir`, or null when `dir` is not inside a Git checkout. */
@@ -158,7 +223,7 @@ export function findCanonicalDuplicateOrigin(
   for (const rec of canonicals) {
     const recOrigin = gitOriginUrl(rec.root);
     if (recOrigin && recOrigin === origin) {
-      return { root: rec.root, source_id: rec.source_id, origin, sparse: isSparseCheckout(top) };
+      return { root: rec.root, source_id: rec.source_id, origin, sparse: isSparseCheckout(top), linkedWorktree: isLinkedGitWorktree(top) };
     }
   }
   return null;
@@ -184,5 +249,5 @@ export async function findCanonicalDuplicateOriginAsync(
   const origins = await Promise.all(canonicals.map(async rec => ({ rec, origin: await gitOriginUrlAsync(rec.root) })));
   const hit = origins.find(o => o.origin !== null && o.origin === origin);
   if (!hit) return null;
-  return { root: hit.rec.root, source_id: hit.rec.source_id, origin, sparse: await isSparseCheckoutAsync(top) };
+  return { root: hit.rec.root, source_id: hit.rec.source_id, origin, sparse: await isSparseCheckoutAsync(top), linkedWorktree: isLinkedGitWorktree(top) };
 }

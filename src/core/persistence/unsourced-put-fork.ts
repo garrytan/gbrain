@@ -131,14 +131,14 @@ async function localGrant(engine: BrainEngine): Promise<LocalGrant | null> {
   }
 }
 
-/** Restricted source set for the host local_cli writer grant; null when unrestricted or unregistered. */
+/** Restricted source set for the host local_cli writer grant; null when unrestricted or unregistered, empty set (fail closed) on verification error. */
 export async function localWriterAllowedSourceIds(engine: BrainEngine): Promise<ReadonlySet<string> | null> {
   if (!hasCapability(engine, 'persistence_journal')) return null;
   try {
     const grant = await localGrant(engine);
     return grant && !grant.sourceIds.includes('*') ? new Set(grant.sourceIds) : null;
-  } catch { // silent-read-ok: unreadable local writer registration falls back to unscoped check
-    return null;
+  } catch { // silent-read-ok: revoked, tampered, or unreadable local writer registration fails closed to empty set
+    return new Set<string>();
   }
 }
 
@@ -149,7 +149,7 @@ export async function localWriterAllowedSourceIds(engine: BrainEngine): Promise<
  */
 export async function assertUnsourcedPutKeepsSource(ctx: OperationContext, target: string, p: Record<string, unknown>,
   admitted?: { targetHasRow?: boolean; uploadCommit?: true; operation?: UnsourcedWriteOp }): Promise<void> {
-  if (process.env.GBRAIN_ENFORCED_MEMBER?.trim() || !isUnsourcedLocalPut(ctx, p, admitted?.uploadCommit === true) || typeof p.slug !== 'string') return;
+  if (!isUnsourcedLocalPut(ctx, p, admitted?.uploadCommit === true) || typeof p.slug !== 'string') return;
   let slug: string;
   try { slug = validateSlug(p.slug); } catch { return; } // the write path refuses a bad slug with its own message
   const operation = admitted?.operation ?? 'put_page';

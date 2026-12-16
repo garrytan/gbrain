@@ -67,6 +67,19 @@ export function hasOwnGitFile(root: string): boolean {
   const git = join(root, '.git');
   return existsSync(git) && !statSync(git).isDirectory();
 }
+/** True when `top` is a linked Git worktree created by `git worktree add` (a `.git` file whose gitdir contains `commondir`). */
+export function isLinkedGitWorktree(top: string): boolean {
+  try {
+    const dotGit = join(top, '.git');
+    if (!lstatSync(dotGit).isFile()) return false;
+    const match = /^gitdir:\s*(.+)\s*$/m.exec(readFileSync(dotGit, 'utf8'));
+    if (!match) return false;
+    const gitDir = resolve(top, match[1]!.trim());
+    return existsSync(join(gitDir, 'commondir'));
+  } catch { // silent-read-ok: unreadable .git metadata is treated as non-worktree
+    return false;
+  }
+}
 export function belongsToGitCheckout(root: string): boolean {
   return checkoutGitMetadata(root) !== null;
 }
