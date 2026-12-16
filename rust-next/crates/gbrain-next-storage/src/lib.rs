@@ -16,9 +16,9 @@ pub use codec::{
 };
 pub use durability::{
     DIRTY_MARKER_FILE_NAME, DurabilityMode, OWNER_LOCK_FILE_NAME, OpenMode, OsStorageHooks,
-    OwnerLock, POISON_MARKER_FILE_NAME, STORE_FILE_NAME, StorageHooks, atomic_write_0600,
-    is_durability_unsupported, next_correlation_id, now_utc_us, run_open_durability_probe,
-    sync_dir,
+    OwnerLock, POISON_MARKER_FILE_NAME, RECOVERY_GEN_FILE_NAME, STORE_FILE_NAME, StorageHooks,
+    WRITER_LIVE_LOCK_FILE_NAME, atomic_write_0600, is_durability_unsupported, next_correlation_id,
+    now_utc_us, run_open_durability_probe, sync_dir,
 };
 pub use error::{PoisonRecord, StorageError, StoreUnreadableReason};
 pub use overlay::{

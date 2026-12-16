@@ -673,6 +673,18 @@ impl StorageHooks for EnotsupHooks {
     fn is_writer_lock_held(&self) -> bool {
         self.inner.is_writer_lock_held()
     }
+    fn poison_marker_fingerprint(&self) -> io::Result<Option<String>> {
+        self.inner.poison_marker_fingerprint()
+    }
+    fn dirty_marker_fingerprint(&self) -> io::Result<Option<String>> {
+        self.inner.dirty_marker_fingerprint()
+    }
+    fn recovery_generation(&self) -> io::Result<u64> {
+        self.inner.recovery_generation()
+    }
+    fn bump_recovery_generation(&self) -> io::Result<u64> {
+        self.inner.bump_recovery_generation()
+    }
 }
 
 #[test]
@@ -1050,6 +1062,18 @@ impl StorageHooks for DirtyEioHooks {
     }
     fn is_writer_lock_held(&self) -> bool {
         self.0.is_writer_lock_held()
+    }
+    fn poison_marker_fingerprint(&self) -> std::io::Result<Option<String>> {
+        self.0.poison_marker_fingerprint()
+    }
+    fn dirty_marker_fingerprint(&self) -> std::io::Result<Option<String>> {
+        self.0.dirty_marker_fingerprint()
+    }
+    fn recovery_generation(&self) -> std::io::Result<u64> {
+        self.0.recovery_generation()
+    }
+    fn bump_recovery_generation(&self) -> std::io::Result<u64> {
+        self.0.bump_recovery_generation()
     }
 }
 
@@ -2687,17 +2711,61 @@ fn t19_pass2_crit3_w34_retry_and_clock_skew_no_lockout() {
         "run-2 should now be complete after batch 0 retry"
     );
 
-    // Scenario B: clock-skewed newer run-3 has batch 0 at t=195 (< run-2 start 200),
-    // then batch 1 Failed at t=800 -> MUST NOT be permanently locked out!
+    // Scenario B (p6/red-team#2 + p6/specialist-batched#7): stale older-started run-stale
+    // (b0 at t=195 < run-2 watermark 200) MUST NOT displace complete run-2 or regress watermark
+    // even if a late batch arrives Failed at t=800 and later retries Committed; a genuinely newer
+    // run-3 starting at t=250 (>= 200) DOES promote and report incomplete on Failed batch 1!
     st.commit(
-        &WriteBatch::new(req("r3-b0-skew")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+        &WriteBatch::new(req("rs-b0-old")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+            source_id: s.clone(),
+            run_id: txt("run-stale"),
+            batch_index: 0,
+            expected_batches: 2,
+            item_count: 10,
+            status: BatchReceiptStatus::Committed,
+            recorded_at_us: ts(195),
+        })),
+    )
+    .unwrap();
+    st.commit(
+        &WriteBatch::new(req("rs-b1-fail")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+            source_id: s.clone(),
+            run_id: txt("run-stale"),
+            batch_index: 1,
+            expected_batches: 2,
+            item_count: 10,
+            status: BatchReceiptStatus::Failed,
+            recorded_at_us: ts(800),
+        })),
+    )
+    .unwrap();
+    st.commit(
+        &WriteBatch::new(req("rs-b1-retry")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+            source_id: s.clone(),
+            run_id: txt("run-stale"),
+            batch_index: 1,
+            expected_batches: 2,
+            item_count: 10,
+            status: BatchReceiptStatus::Committed,
+            recorded_at_us: ts(810),
+        })),
+    )
+    .unwrap();
+    assert!(
+        st.compute_completeness(std::slice::from_ref(&s))
+            .unwrap()
+            .structured_index_complete,
+        "stale run-stale (first_ts=195 < 200) must NOT displace complete run-2 or regress watermark"
+    );
+    st.commit(
+        &WriteBatch::new(req("r3-b0-new")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
             source_id: s.clone(),
             run_id: txt("run-3"),
             batch_index: 0,
             expected_batches: 2,
             item_count: 10,
             status: BatchReceiptStatus::Committed,
-            recorded_at_us: ts(195),
+            recorded_at_us: ts(250),
         })),
     )
     .unwrap();
@@ -2717,7 +2785,7 @@ fn t19_pass2_crit3_w34_retry_and_clock_skew_no_lockout() {
         !st.compute_completeness(std::slice::from_ref(&s))
             .unwrap()
             .structured_index_complete,
-        "clock-skewed newer run-3 must promote on batch 1 (t=800) and report incomplete"
+        "newer run-3 (first_ts=250 >= 200) must supersede run-2 and report incomplete"
     );
     // Late straggler from superseded run-2 at t=900 must NOT overwrite run-3!
     st.commit(
@@ -3319,6 +3387,26 @@ fn t22_pass4_pre_upgrade_same_ts_and_backfill_corruption() {
             matches!(err, StorageError::StoreCorrupt { .. }),
             "expected_batches=0 row in BATCH_RECEIPTS must trigger StoreCorrupt, got: {err:?}"
         );
+        // p6/specialist-batched#8: retrying the exact corrupt batch_index=0 row also returns StoreCorrupt (not Conflict)!
+        let retry_err = st
+            .commit(
+                &WriteBatch::new(req("c-retry-b0")).push(WriteOp::RecordBatchReceipt(
+                    BatchReceipt {
+                        source_id: s.clone(),
+                        run_id: txt("run-bad"),
+                        batch_index: 0,
+                        expected_batches: 2,
+                        item_count: 1,
+                        status: BatchReceiptStatus::Committed,
+                        recorded_at_us: ts(102),
+                    },
+                )),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(retry_err, StorageError::StoreCorrupt { .. }),
+            "retry targeting corrupt prev_batch row must return StoreCorrupt, got: {retry_err:?}"
+        );
         st.close().unwrap();
     }
 
@@ -3636,4 +3724,206 @@ fn t23_step11_w34_stale_run_and_readonly_poison_barrier() {
 
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&dir_ro);
+}
+
+#[test]
+fn t24_pass6_ro_latch_recovery_gen_marker_security_and_lock_isolation() {
+    let dir = temp_dir("p6-ro-latch");
+
+    // 1. p6/red-team#1: ReadOnly poison latches self.poisoned permanently and never un-poisons after recovery!
+    {
+        let rw = Storage::open(&dir, OpenOptions::default()).unwrap();
+        rw.commit(
+            &WriteBatch::new(req("p1")).push(WriteOp::UpsertPage(Box::new(page_input(
+                1,
+                "crm",
+                "p1",
+                "body-1",
+                PolicyKey::public_world(src("crm")),
+            )))),
+        )
+        .unwrap();
+        let ro_latch = Storage::open(
+            &dir,
+            OpenOptions {
+                mode: OpenMode::ReadOnly,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        let ro_idle = Storage::open(
+            &dir,
+            OpenOptions {
+                mode: OpenMode::ReadOnly,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+
+        std::fs::write(
+            dir.join(gbrain_next_storage::POISON_MARKER_FILE_NAME),
+            b"gnx-io-latch-1\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            ro_latch.get_page_meta(pid(1), &local_scope()),
+            Err(StorageError::KernelPoisoned { .. })
+        ));
+        assert!(
+            ro_latch.is_poisoned(),
+            "ReadOnly poison detection must latch is_poisoned() == true"
+        );
+
+        // p6/specialist-batched#10: ReadOnly opened while poisoned writer still holds lock works even after rw closes!
+        let ro_post_poison = Storage::open(
+            &dir,
+            OpenOptions {
+                mode: OpenMode::ReadOnly,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(ro_post_poison.get_page_meta(pid(1), &local_scope()).is_ok());
+        drop(rw);
+        assert!(
+            ro_post_poison.get_page_meta(pid(1), &local_scope()).is_ok(),
+            "closing already-poisoned writer must NOT invalidate post-poison verified ReadOnly"
+        );
+
+        // Recovery writer opens (bumps .recovery.gen and clears poison.marker) and closes cleanly!
+        let rw_rec = Storage::open(&dir, OpenOptions::default()).unwrap();
+        rw_rec.close().unwrap();
+
+        // ro_latch MUST stay permanently poisoned!
+        assert!(ro_latch.is_poisoned());
+        assert!(matches!(
+            ro_latch.get_page_meta(pid(1), &local_scope()),
+            Err(StorageError::KernelPoisoned { .. })
+        ));
+        // ro_idle MUST catch the recovery cycle via .recovery.gen!
+        assert!(matches!(
+            ro_idle.get_page_meta(pid(1), &local_scope()),
+            Err(StorageError::KernelPoisoned { .. })
+        ));
+        assert!(ro_idle.is_poisoned());
+        // ro_post_poison MUST ALSO latch poisoned after the recovery writer ran!
+        assert!(matches!(
+            ro_post_poison.get_page_meta(pid(1), &local_scope()),
+            Err(StorageError::KernelPoisoned { .. })
+        ));
+
+        ro_latch.close().unwrap();
+        ro_idle.close().unwrap();
+        ro_post_poison.close().unwrap();
+    }
+
+    // 2. p6/specialist-batched#4: identical poison.marker content recreated after marker cleared is still caught!
+    {
+        std::fs::write(
+            dir.join(gbrain_next_storage::POISON_MARKER_FILE_NAME),
+            b"gnx-io-1-1\n",
+        )
+        .unwrap();
+        let ro = Storage::open(
+            &dir,
+            OpenOptions {
+                mode: OpenMode::ReadOnly,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(ro.get_page_meta(pid(1), &local_scope()).is_ok());
+        std::fs::remove_file(dir.join(gbrain_next_storage::POISON_MARKER_FILE_NAME)).unwrap();
+        assert!(ro.get_page_meta(pid(1), &local_scope()).is_ok());
+        std::fs::write(
+            dir.join(gbrain_next_storage::POISON_MARKER_FILE_NAME),
+            b"gnx-io-1-1\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            ro.get_page_meta(pid(1), &local_scope()),
+            Err(StorageError::KernelPoisoned { .. })
+        ));
+        ro.close().unwrap();
+        std::fs::remove_file(dir.join(gbrain_next_storage::POISON_MARKER_FILE_NAME)).unwrap();
+    }
+
+    // 3. p6/red-team#3: concurrent ReadOnly reads while .dirty.marker exists MUST NOT cause StoreLocked on ReadWrite::open!
+    {
+        std::fs::write(
+            dir.join(gbrain_next_storage::DIRTY_MARKER_FILE_NAME),
+            b"pid=99999 ts=1 seq=1\n",
+        )
+        .unwrap();
+        let ro = Arc::new(
+            Storage::open(
+                &dir,
+                OpenOptions {
+                    mode: OpenMode::ReadOnly,
+                    ..OpenOptions::default()
+                },
+            )
+            .unwrap(),
+        );
+        let stop = Arc::new(AtomicBool::new(false));
+        let ro_t = Arc::clone(&ro);
+        let stop_t = Arc::clone(&stop);
+        let reader = thread::spawn(move || {
+            while !stop_t.load(Ordering::Relaxed) {
+                let _ = ro_t.get_page_meta(pid(1), &local_scope());
+            }
+        });
+        for _ in 0..8 {
+            let rw = Storage::open(&dir, OpenOptions::default()).expect(
+                "ReadOnly liveness probes must NEVER cause spurious StoreLocked on ReadWrite::open",
+            );
+            rw.close().unwrap();
+            std::fs::write(
+                dir.join(gbrain_next_storage::DIRTY_MARKER_FILE_NAME),
+                b"pid=99999 ts=2 seq=2\n",
+            )
+            .unwrap();
+        }
+        stop.store(true, Ordering::Relaxed);
+        reader.join().unwrap();
+        let _ = std::fs::remove_file(dir.join(gbrain_next_storage::DIRTY_MARKER_FILE_NAME));
+    }
+
+    // 4. p6/specialist-batched#9: symlinked & directory poison.marker fail closed on ReadOnly!
+    #[cfg(unix)]
+    {
+        let dir_sec = temp_dir("p6-marker-sec");
+        let rw = Storage::open(&dir_sec, OpenOptions::default()).unwrap();
+        rw.close().unwrap();
+        std::fs::create_dir(dir_sec.join(gbrain_next_storage::POISON_MARKER_FILE_NAME)).unwrap();
+        assert!(matches!(
+            Storage::open(
+                &dir_sec,
+                OpenOptions {
+                    mode: OpenMode::ReadOnly,
+                    ..OpenOptions::default()
+                },
+            ),
+            Err(StorageError::IoFailure { .. })
+        ));
+        std::fs::remove_dir(dir_sec.join(gbrain_next_storage::POISON_MARKER_FILE_NAME)).unwrap();
+        std::os::unix::fs::symlink(
+            dir_sec.join(STORE_FILE_NAME),
+            dir_sec.join(gbrain_next_storage::POISON_MARKER_FILE_NAME),
+        )
+        .unwrap();
+        assert!(matches!(
+            Storage::open(
+                &dir_sec,
+                OpenOptions {
+                    mode: OpenMode::ReadOnly,
+                    ..OpenOptions::default()
+                },
+            ),
+            Err(StorageError::IoFailure { .. })
+        ));
+        let _ = std::fs::remove_dir_all(&dir_sec);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

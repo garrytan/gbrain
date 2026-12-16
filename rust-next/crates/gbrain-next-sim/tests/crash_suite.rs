@@ -2,21 +2,28 @@
 //! and real Linux `SIGKILL` 5-boundary crash suite for `gbrain-next-sim` + `gbrain-next-storage`.
 
 use std::collections::BTreeMap;
+#[cfg(target_os = "linux")]
 use std::io::{BufRead, BufReader};
+#[cfg(target_os = "linux")]
 use std::path::PathBuf;
+#[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
 
 use gbrain_next_domain::{
-    AccessScope, ChunkId, HandleTrustCeiling, LocalAuthority, PageId, PageReaders, PageSlug,
-    PolicyCaps, Principal, RequestId, SafeText, SourceNamespace, TimestampUs,
+    AccessScope, ChunkId, HandleTrustCeiling, LocalAuthority, PageId, PageSlug, PolicyCaps,
+    RequestId, SafeText, SourceNamespace, TimestampUs,
 };
+#[cfg(target_os = "linux")]
+use gbrain_next_domain::{PageReaders, Principal};
 use gbrain_next_sim::{
     Class, Committed, CrashMode, FaultPlan, Model, Reopen, SimDisk, SimRng, check_recovery,
     repro_line, run_seeds,
 };
+#[cfg(target_os = "linux")]
+use gbrain_next_storage::{BatchReceipt, BatchReceiptStatus};
 use gbrain_next_storage::{
-    BatchReceipt, BatchReceiptStatus, ChunkWriteInput, DurabilityMode, LinkWriteInput, OpenOptions,
-    PageWriteInput, PolicyKey, STORE_FILE_NAME, Storage, StorageError, WriteBatch, WriteOp,
+    ChunkWriteInput, DurabilityMode, LinkWriteInput, OpenOptions, PageWriteInput, PolicyKey,
+    STORE_FILE_NAME, Storage, StorageError, WriteBatch, WriteOp,
 };
 
 fn src(s: &str) -> SourceNamespace {
@@ -988,6 +995,18 @@ fn s08_pass1_poison_persist_failure_surfaces_and_evicts_ro() {
         }
         fn clear_init_marker(&self) -> io::Result<()> {
             self.inner.clear_init_marker()
+        }
+        fn poison_marker_fingerprint(&self) -> io::Result<Option<String>> {
+            self.inner.poison_marker_fingerprint()
+        }
+        fn dirty_marker_fingerprint(&self) -> io::Result<Option<String>> {
+            self.inner.dirty_marker_fingerprint()
+        }
+        fn recovery_generation(&self) -> io::Result<u64> {
+            self.inner.recovery_generation()
+        }
+        fn bump_recovery_generation(&self) -> io::Result<u64> {
+            self.inner.bump_recovery_generation()
         }
     }
 

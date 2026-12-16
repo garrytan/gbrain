@@ -16,12 +16,16 @@ use crate::error::{PoisonRecord, StorageError, StoreUnreadableReason};
 
 /// Authoritative `redb` store filename.
 pub const STORE_FILE_NAME: &str = "store.redb";
-/// Single-writer non-blocking `flock` filename.
+/// Single-writer non-blocking `flock` filename (exclusive among writers only).
 pub const OWNER_LOCK_FILE_NAME: &str = ".gbrain-owner.lock";
+/// Writer liveness `flock` filename probed by `ReadOnly` handles without contesting `OWNER_LOCK_FILE_NAME`.
+pub const WRITER_LIVE_LOCK_FILE_NAME: &str = ".gbrain-writer-live.lock";
 /// `fsyncgate` poison marker filename.
 pub const POISON_MARKER_FILE_NAME: &str = "poison.marker";
 /// Unclean-close marker filename held while a `ReadWrite` handle is active.
 pub const DIRTY_MARKER_FILE_NAME: &str = ".dirty.marker";
+/// Monotonic recovery generation counter bumped on every unclean/poisoned `ReadWrite` recovery.
+pub const RECOVERY_GEN_FILE_NAME: &str = ".recovery.gen";
 const DURABILITY_PROBE_FILE_NAME: &str = ".durability-probe";
 
 static CORRELATION_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -47,11 +51,12 @@ pub enum DurabilityMode {
     Barrier,
 }
 
-/// Generates an opaque correlation id (`gnx-io-<pid>-<seq>`).
+/// Generates an opaque correlation id (`gnx-io-<pid>-<ts>-<seq>`).
 pub fn next_correlation_id() -> String {
     format!(
-        "gnx-io-{}-{}",
+        "gnx-io-{}-{}-{}",
         std::process::id(),
+        now_utc_us(),
         CORRELATION_SEQ.fetch_add(1, Ordering::Relaxed)
     )
 }
@@ -122,44 +127,47 @@ pub trait StorageHooks: Send + Sync + fmt::Debug {
     fn clear_init_marker(&self) -> io::Result<()> {
         Ok(())
     }
-    /// Returns a bounded content fingerprint of `poison.marker` when present, or `None` when absent.
-    fn poison_marker_fingerprint(&self) -> io::Result<Option<String>> {
-        Ok(if self.has_poison_marker()? {
-            Some("present".into())
-        } else {
-            None
-        })
-    }
-    /// Returns a bounded content fingerprint of `.dirty.marker` when present, or `None` when absent.
-    fn dirty_marker_fingerprint(&self) -> io::Result<Option<String>> {
-        Ok(if self.has_dirty_marker()? {
-            Some("present".into())
-        } else {
-            None
-        })
-    }
+    /// Returns a bounded unique fingerprint of `poison.marker` when present, or `None` when absent.
+    fn poison_marker_fingerprint(&self) -> io::Result<Option<String>>;
+    /// Returns a bounded unique fingerprint of `.dirty.marker` when present, or `None` when absent.
+    fn dirty_marker_fingerprint(&self) -> io::Result<Option<String>>;
+    /// Returns the monotonic unclean/poisoned recovery generation counter (`0` if never recovered).
+    fn recovery_generation(&self) -> io::Result<u64>;
+    /// Atomically increments and persists the recovery generation counter on unclean/poisoned recovery.
+    fn bump_recovery_generation(&self) -> io::Result<u64>;
 }
 
-/// Non-blocking exclusive `flock` guard on `.gbrain-owner.lock`.
+/// Non-blocking exclusive `flock` guard on `.gbrain-owner.lock` paired with a reader-visible
+/// liveness lock on `.gbrain-writer-live.lock` so `ReadOnly` probes never contest writer acquisition.
 #[derive(Debug)]
 pub struct OwnerLock {
-    _file: File,
+    _live_file: File,
+    _owner_file: File,
 }
 
 impl OwnerLock {
-    /// Acquires `.gbrain-owner.lock` non-blockingly; fails with `rust_store_locked` if held.
+    /// Acquires `.gbrain-owner.lock` non-blockingly (exclusive among writers), then acquires
+    /// `.gbrain-writer-live.lock` exclusively for reader liveness probes.
     pub fn acquire(dir: &Path) -> Result<Self, StorageError> {
-        let file = open_0600(&dir.join(OWNER_LOCK_FILE_NAME), false)
+        let owner_file = open_0600(&dir.join(OWNER_LOCK_FILE_NAME), false)
             .map_err(|e| StorageError::io(format!("open owner lock: {e}")))?;
-        match flock(&file, FlockOperation::NonBlockingLockExclusive) {
-            Ok(()) => Ok(Self { _file: file }),
+        match flock(&owner_file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => {}
             Err(e) if e == Errno::WOULDBLOCK || e == Errno::AGAIN => {
-                Err(StorageError::StoreLocked {
+                return Err(StorageError::StoreLocked {
                     message: "store is locked by another writer holding .gbrain-owner.lock".into(),
-                })
+                });
             }
-            Err(e) => Err(StorageError::io(format!("flock .gbrain-owner.lock: {e}"))),
+            Err(e) => return Err(StorageError::io(format!("flock .gbrain-owner.lock: {e}"))),
         }
+        let live_file = open_0600(&dir.join(WRITER_LIVE_LOCK_FILE_NAME), false)
+            .map_err(|e| StorageError::io(format!("open writer live lock: {e}")))?;
+        flock(&live_file, FlockOperation::LockExclusive)
+            .map_err(|e| StorageError::io(format!("flock .gbrain-writer-live.lock: {e}")))?;
+        Ok(Self {
+            _live_file: live_file,
+            _owner_file: owner_file,
+        })
     }
 }
 
@@ -260,7 +268,7 @@ impl StorageHooks for OsStorageHooks {
     }
     fn set_dirty_marker(&self) -> io::Result<()> {
         let seq = CORRELATION_SEQ.fetch_add(1, Ordering::Relaxed);
-        let b = format!("pid={} seq={seq}\n", std::process::id());
+        let b = format!("pid={} ts={} seq={seq}\n", std::process::id(), now_utc_us());
         atomic_write_0600(
             &self.dir,
             &self.dir.join(DIRTY_MARKER_FILE_NAME),
@@ -272,6 +280,27 @@ impl StorageHooks for OsStorageHooks {
     }
     fn dirty_marker_fingerprint(&self) -> io::Result<Option<String>> {
         read_marker_fingerprint(&self.dir.join(DIRTY_MARKER_FILE_NAME))
+    }
+    fn recovery_generation(&self) -> io::Result<u64> {
+        let Some(raw) = read_marker_raw(&self.dir.join(RECOVERY_GEN_FILE_NAME), 64)? else {
+            return Ok(0);
+        };
+        raw.trim().parse::<u64>().map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidData, "corrupt .recovery.gen counter")
+        })
+    }
+    fn bump_recovery_generation(&self) -> io::Result<u64> {
+        let cur = self.recovery_generation()?;
+        let next = cur.checked_add(1).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "recovery generation overflow")
+        })?;
+        let body = format!("{next}\n");
+        atomic_write_0600(
+            &self.dir,
+            &self.dir.join(RECOVERY_GEN_FILE_NAME),
+            body.as_bytes(),
+        )?;
+        Ok(next)
     }
     fn clear_dirty_marker(&self) -> io::Result<()> {
         match fs::remove_file(self.dir.join(DIRTY_MARKER_FILE_NAME)) {
@@ -291,7 +320,7 @@ impl StorageHooks for OsStorageHooks {
                 .bits()
                 .cast_signed(),
         );
-        let Ok(f) = opts.open(self.dir.join(OWNER_LOCK_FILE_NAME)) else {
+        let Ok(f) = opts.open(self.dir.join(WRITER_LIVE_LOCK_FILE_NAME)) else {
             return false;
         };
         if !f.metadata().is_ok_and(|m| m.is_file()) {
@@ -338,7 +367,7 @@ pub(crate) fn tighten_fd_mode(file: &File, expected: u32) -> io::Result<()> {
     Ok(())
 }
 
-fn read_marker_fingerprint(path: &Path) -> io::Result<Option<String>> {
+fn read_marker_with_meta(path: &Path, limit: u64) -> io::Result<Option<(fs::Metadata, String)>> {
     let mut opts = OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
@@ -353,15 +382,41 @@ fn read_marker_fingerprint(path: &Path) -> io::Result<Option<String>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
-    if !f.metadata()?.is_file() {
+    let meta = f.metadata()?;
+    if !meta.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "marker path is not a regular file",
         ));
     }
     let mut buf = Vec::new();
-    f.take(512).read_to_end(&mut buf)?;
-    Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
+    f.take(limit).read_to_end(&mut buf)?;
+    Ok(Some((meta, String::from_utf8_lossy(&buf).into_owned())))
+}
+
+fn read_marker_raw(path: &Path, limit: u64) -> io::Result<Option<String>> {
+    Ok(read_marker_with_meta(path, limit)?.map(|(_, s)| s))
+}
+
+fn read_marker_fingerprint(path: &Path) -> io::Result<Option<String>> {
+    let Some((meta, text)) = read_marker_with_meta(path, 512)? else {
+        return Ok(None);
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(Some(format!(
+            "meta:{}:{}:{}:{}|{text}",
+            meta.dev(),
+            meta.ino(),
+            meta.mtime(),
+            meta.mtime_nsec()
+        )))
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(Some(format!("len:{}|{text}", meta.len())))
+    }
 }
 
 pub(crate) fn path_entry_exists(path: &Path) -> io::Result<bool> {

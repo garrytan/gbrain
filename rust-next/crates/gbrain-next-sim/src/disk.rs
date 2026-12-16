@@ -116,6 +116,8 @@ struct Inner {
     poison_marker: Option<String>,
     poison_records: Vec<PoisonRecord>,
     dirty_marker: bool,
+    dirty_seq: u64,
+    recovery_gen: u64,
     init_marker: bool,
 }
 
@@ -146,6 +148,8 @@ impl SimDisk {
             poison_marker: None,
             poison_records: Vec::new(),
             dirty_marker: false,
+            dirty_seq: 0,
+            recovery_gen: 0,
             init_marker: false,
         })))
     }
@@ -506,6 +510,37 @@ impl StorageHooks for SimStorageHooks {
     fn is_writer_lock_held(&self) -> bool {
         false
     }
-    sim_flag!(dirty_marker => has_dirty_marker, set_dirty_marker, clear_dirty_marker);
+    fn has_dirty_marker(&self) -> io::Result<bool> {
+        Ok(self.disk.lock().dirty_marker)
+    }
+    fn set_dirty_marker(&self) -> io::Result<()> {
+        let mut g = self.disk.lock();
+        g.dirty_seq = g.dirty_seq.saturating_add(1);
+        g.dirty_marker = true;
+        Ok(())
+    }
+    fn clear_dirty_marker(&self) -> io::Result<()> {
+        self.disk.lock().dirty_marker = false;
+        Ok(())
+    }
+    fn poison_marker_fingerprint(&self) -> io::Result<Option<String>> {
+        Ok(self.disk.lock().poison_marker.clone())
+    }
+    fn dirty_marker_fingerprint(&self) -> io::Result<Option<String>> {
+        let g = self.disk.lock();
+        Ok(if g.dirty_marker {
+            Some(format!("sim-dirty-{}", g.dirty_seq))
+        } else {
+            None
+        })
+    }
+    fn recovery_generation(&self) -> io::Result<u64> {
+        Ok(self.disk.lock().recovery_gen)
+    }
+    fn bump_recovery_generation(&self) -> io::Result<u64> {
+        let mut g = self.disk.lock();
+        g.recovery_gen = g.recovery_gen.saturating_add(1);
+        Ok(g.recovery_gen)
+    }
     sim_flag!(init_marker => has_init_marker, set_init_marker, clear_init_marker);
 }
