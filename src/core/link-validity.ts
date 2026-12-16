@@ -417,9 +417,16 @@ export interface EdgeTemporalOpts {
   disabled?: boolean;
 }
 
-/** SQL literal for a validated YYYY-MM-DD date (never user free text). */
+const MAX_EXCLUSIVE_END = '10000-01-01';
+
+function compareIsoDate(a: string, b: string): number {
+  if (a.length !== b.length) return a.length - b.length;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** SQL literal for a validated YYYY-MM-DD date (or exclusive 10000-01-01 upper bound; never user free text). */
 function dateLiteral(date: string): string {
-  if (!isCalendarDate(date)) throw new TypeError(`temporal edge filter: invalid date ${JSON.stringify(date)}`);
+  if (date !== MAX_EXCLUSIVE_END && !isCalendarDate(date)) throw new TypeError(`temporal edge filter: invalid date ${JSON.stringify(date)}`);
   return `DATE '${date}'`;
 }
 
@@ -475,215 +482,176 @@ export function temporalRelationshipFilterSql(
   params: unknown[],
 ): string {
   const status = opts.status ?? 'live';
-  if (opts.disabled || (status === 'all' && !opts.during)) return 'TRUE';
-  if (!opts.beforeDate) return relationshipFilterSql(linkAlias, opts);
-  params.push(opts.beforeDate);
-  const cutoffParam = `$${params.length}::text::timestamptz`;
-  const op = opts.beforeDateInclusive ? '<=' : '<';
+  const hasCutoff = Boolean(opts.beforeDate);
+  const originPublic = opts.originPublicFilter ?? worldOriginFilterSql;
+  const customOriginPolicy = Boolean(
+    opts.excludePrivate && opts.originPublicFilter !== undefined && opts.originPublicFilter('o') !== worldOriginFilterSql('o'),
+  );
+  const priv = (a: string) => opts.excludePrivate ? ` AND ${originPublic(a)}` : '';
+
+  let cutoffParam = '';
+  let op = '<';
+  if (hasCutoff) {
+    params.push(opts.beforeDate);
+    cutoffParam = `$${params.length}::text::timestamptz`;
+    op = opts.beforeDateInclusive ? '<=' : '<';
+  }
+  const preOriginTime = (a: string) => hasCutoff
+    ? `COALESCE(${a}.effective_date, ${a}.updated_at, ${a}.created_at) ${op} ${cutoffParam}`
+    : 'TRUE';
+  const outerOriginVisible = `EXISTS (
+    SELECT 1 FROM pages l_from
+    JOIN pages l_orig ON l_orig.id = COALESCE(${linkAlias}.origin_page_id, ${linkAlias}.from_page_id)
+    WHERE l_from.id = ${linkAlias}.from_page_id
+      AND l_from.deleted_at IS NULL
+      AND l_orig.deleted_at IS NULL
+      AND l_orig.source_id = l_from.source_id${priv('l_orig')}
+      AND ${preOriginTime('l_orig')}
+  )`;
+
+  if (opts.disabled || (status === 'all' && !opts.during)) {
+    return hasCutoff || customOriginPolicy ? outerOriginVisible : 'TRUE';
+  }
+  if (!hasCutoff && !customOriginPolicy) {
+    return relationshipFilterSql(linkAlias, opts);
+  }
+
   const day = opts.asOf
     ? dateLiteral(opts.asOf)
-    : `((${cutoffParam}${opts.beforeDateInclusive ? '' : " - interval '1 microsecond'"}) AT TIME ZONE 'UTC')::date`;
+    : hasCutoff
+      ? `((${cutoffParam}${opts.beforeDateInclusive ? '' : " - interval '1 microsecond'"}) AT TIME ZONE 'UTC')::date`
+      : `(now() AT TIME ZONE 'UTC')::date`;
   const scope = opts.excludePrivate ? 'world' : 'all';
+  const canUseCachedScope = hasCutoff && !customOriginPolicy;
   const probe = `lr.from_page_id = ${linkAlias}.from_page_id AND lr.to_page_id = ${linkAlias}.to_page_id AND lr.link_type = ${linkAlias}.link_type AND lr.scope = '${scope}'`;
   const fastSql = (opts.asOf || opts.during)
     ? relationshipFilterSql(linkAlias, opts)
     : status === 'ended'
       ? `EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND lr.semantics = 'state' AND NOT (lr.valid_ranges @> ${day}) AND (lr.first_start IS NULL OR lr.first_start <= ${day}))`
       : `NOT EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND ${livenessExemptSql} AND (NOT (lr.valid_ranges @> ${day}) OR lr.disputed))`;
-  const originPublic = opts.originPublicFilter ?? worldOriginFilterSql;
-  const canUseCachedScope = !opts.excludePrivate || opts.originPublicFilter === undefined || opts.originPublicFilter('o') === worldOriginFilterSql('o');
-  const priv = (a: string) => opts.excludePrivate ? ` AND ${originPublic(a)}` : '';
+
   const relMatch = (t: string) => `${t}.from_page_id = ${linkAlias}.from_page_id AND ${t}.to_page_id = ${linkAlias}.to_page_id AND ${t}.link_type = ${linkAlias}.link_type`;
-  const preOriginTime = (a: string) => `COALESCE(${a}.effective_date, ${a}.updated_at, ${a}.created_at) ${op} ${cutoffParam}`;
-  const postOriginTime = (a: string) => `NOT (${preOriginTime(a)})`;
-  const exemptTypes = `ARRAY[${LIVENESS_EXEMPT_LINK_TYPES.map(t => `'${t}'`).join(', ')}]::text[]`;
-  const stateTypes = `ARRAY[${temporalLinkTypes().filter(t => relationSemantics(t) === 'state').map(t => `'${t}'`).join(', ')}]::text[]`;
-  const eventTypes = `ARRAY[${temporalLinkTypes().filter(t => relationSemantics(t) === 'event').map(t => `'${t}'`).join(', ')}]::text[]`;
+  const allTemporalTypes = temporalLinkTypes();
+  let exemptParam = '';
+  if (opts.during || status !== 'ended') {
+    params.push([...LIVENESS_EXEMPT_LINK_TYPES]);
+    exemptParam = `$${params.length}::text[]`;
+  }
+  params.push(allTemporalTypes.filter(t => relationSemantics(t) === 'state'));
+  const stateParam = `$${params.length}::text[]`;
+  params.push(allTemporalTypes.filter(t => relationSemantics(t) === 'event'));
+  const eventParam = `$${params.length}::text[]`;
 
-  const preTransOrigin = (t: string, f: string, o: string) => `((${t}.origin_page_id IS NULL AND ${t}.created_at ${op} ${cutoffParam})
-      OR (${t}.origin_page_id IS NOT NULL AND ${o}.deleted_at IS NULL AND ${o}.source_id = ${f}.source_id${priv(o)} AND ${preOriginTime(o)}))`;
+  const preTransTime = hasCutoff
+    ? `CASE WHEN ct.origin_page_id IS NULL THEN (ct.created_at ${op} ${cutoffParam}) ELSE (${preOriginTime('cto')}) END`
+    : 'TRUE';
 
-  // Exact parity with withoutOverriddenInferredEnds: an inferred 'dream' end is dropped iff a pre-cutoff non-dream end closes the same stint.
-  const notOverriddenDreamEnd = (t: string) => `NOT (
-    ${t}.kind = 'end' AND ${t}.producer = 'dream'
-    AND EXISTS (
-      SELECT 1 FROM link_transitions ex
-      JOIN pages exf ON exf.id = ex.from_page_id AND exf.deleted_at IS NULL
-      LEFT JOIN pages exo ON exo.id = ex.origin_page_id
-      WHERE ${relMatch('ex')}
-        AND ex.kind = 'end' AND COALESCE(ex.producer, '') <> 'dream'
-        AND ${preTransOrigin('ex', 'exf', 'exo')}
-        AND NOT EXISTS (
-          SELECT 1 FROM link_transitions st
-          JOIN pages stf ON stf.id = st.from_page_id AND stf.deleted_at IS NULL
-          LEFT JOIN pages sto ON sto.id = st.origin_page_id
-          WHERE ${relMatch('st')}
-            AND st.kind = 'start'
-            AND ${preTransOrigin('st', 'stf', 'sto')}
-            AND st.occurred_on >= LEAST(${t}.occurred_on, ex.occurred_on)
-            AND st.occurred_on < GREATEST(${t}.occurred_on, ex.occurred_on)
-        )
-    )
+  const effectiveSemanticsSql = `COALESCE(
+    (SELECT lr_sem.semantics FROM link_relationships lr_sem
+      WHERE lr_sem.from_page_id = ${linkAlias}.from_page_id
+        AND lr_sem.to_page_id = ${linkAlias}.to_page_id
+        AND lr_sem.link_type = ${linkAlias}.link_type
+        AND lr_sem.scope = '${scope}'
+      LIMIT 1),
+    (SELECT lr_sem2.semantics FROM link_relationships lr_sem2
+      WHERE lr_sem2.from_page_id = ${linkAlias}.from_page_id
+        AND lr_sem2.to_page_id = ${linkAlias}.to_page_id
+        AND lr_sem2.link_type = ${linkAlias}.link_type
+      LIMIT 1),
+    CASE
+      WHEN ${linkAlias}.link_type = ANY(${stateParam}) THEN 'state'
+      WHEN ${linkAlias}.link_type = ANY(${eventParam}) THEN 'event'
+      ELSE 'reference'
+    END
   )`;
 
-  const preAssertWhere = (a: string, f: string, o: string) => `${relMatch(a)}
-    AND ${o}.deleted_at IS NULL AND ${o}.source_id = ${f}.source_id${priv(o)} AND ${preOriginTime(o)}`;
-
-  const hasPreAssertion = `EXISTS (
-    SELECT 1 FROM links ca
-    JOIN pages caf ON caf.id = ca.from_page_id AND caf.deleted_at IS NULL
-    JOIN pages cao ON cao.id = COALESCE(ca.origin_page_id, ca.from_page_id)
-    WHERE ${preAssertWhere('ca', 'caf', 'cao')}
-  )`;
-
-  const hasPrePresentAssertion = `EXISTS (
-    SELECT 1 FROM links ca
-    JOIN pages caf ON caf.id = ca.from_page_id AND caf.deleted_at IS NULL
-    JOIN pages cao ON cao.id = COALESCE(ca.origin_page_id, ca.from_page_id)
-    WHERE ${preAssertWhere('ca', 'caf', 'cao')} AND COALESCE(ca.assertion_tense, 'present') = 'present'
-  )`;
-
+  const hasPreAssertion = `EXISTS (SELECT 1 FROM all_a WHERE is_pre)`;
+  const hasPrePresentAssertion = `EXISTS (SELECT 1 FROM all_a WHERE is_pre AND tense = 'present')`;
   const pastFromOtherOriginSql = `EXISTS (
-    SELECT 1 FROM links da_past
-    JOIN pages daf ON daf.id = da_past.from_page_id AND daf.deleted_at IS NULL
-    JOIN pages dao ON dao.id = COALESCE(da_past.origin_page_id, da_past.from_page_id)
-    WHERE ${preAssertWhere('da_past', 'daf', 'dao')}
-      AND COALESCE(da_past.assertion_tense, 'present') = 'past'
-      AND NOT EXISTS (
-        SELECT 1 FROM links da_pres
-        JOIN pages dpf ON dpf.id = da_pres.from_page_id AND dpf.deleted_at IS NULL
-        JOIN pages dpo ON dpo.id = COALESCE(da_pres.origin_page_id, da_pres.from_page_id)
-        WHERE ${preAssertWhere('da_pres', 'dpf', 'dpo')}
-          AND COALESCE(da_pres.assertion_tense, 'present') = 'present'
-          AND dpo.id = dao.id
-      )
+    SELECT 1 FROM all_a p
+    WHERE p.is_pre AND p.tense = 'past'
+      AND NOT EXISTS (SELECT 1 FROM all_a q WHERE q.is_pre AND q.tense = 'present' AND q.orig_id = p.orig_id)
   )`;
-
-  const hasAnyEvent = `EXISTS (
-    SELECT 1 FROM link_transitions et
-    JOIN pages etf ON etf.id = et.from_page_id AND etf.deleted_at IS NULL
-    LEFT JOIN pages eto ON eto.id = et.origin_page_id
-    WHERE ${relMatch('et')} AND ${preTransOrigin('et', 'etf', 'eto')}
-  )`;
-
-  const hasAnyStart = `EXISTS (
-    SELECT 1 FROM link_transitions st
-    JOIN pages stf ON stf.id = st.from_page_id AND stf.deleted_at IS NULL
-    LEFT JOIN pages sto ON sto.id = st.origin_page_id
-    WHERE ${relMatch('st')} AND st.kind = 'start' AND ${preTransOrigin('st', 'stf', 'sto')}
-  )`;
-
-  const hasStartLe = (d: string) => `EXISTS (
-    SELECT 1 FROM link_transitions st
-    JOIN pages stf ON stf.id = st.from_page_id AND stf.deleted_at IS NULL
-    LEFT JOIN pages sto ON sto.id = st.origin_page_id
-    WHERE ${relMatch('st')} AND st.kind = 'start' AND st.occurred_on <= ${d} AND ${preTransOrigin('st', 'stf', 'sto')}
-  )`;
-
-  const hasEffectiveEventLe = (d: string) => `EXISTS (
-    SELECT 1 FROM link_transitions ct
-    JOIN pages ctf ON ctf.id = ct.from_page_id AND ctf.deleted_at IS NULL
-    LEFT JOIN pages cto ON cto.id = ct.origin_page_id
-    WHERE ${relMatch('ct')} AND ct.occurred_on <= ${d} AND ${preTransOrigin('ct', 'ctf', 'cto')} AND ${notOverriddenDreamEnd('ct')}
-  )`;
-
-  const lastEffectiveKindLe = (d: string) => `(
-    SELECT ct.kind FROM link_transitions ct
-    JOIN pages ctf ON ctf.id = ct.from_page_id AND ctf.deleted_at IS NULL
-    LEFT JOIN pages cto ON cto.id = ct.origin_page_id
-    WHERE ${relMatch('ct')} AND ct.occurred_on <= ${d} AND ${preTransOrigin('ct', 'ctf', 'cto')} AND ${notOverriddenDreamEnd('ct')}
-    ORDER BY ct.occurred_on DESC, CASE WHEN ct.kind = 'start' THEN 1 ELSE 0 END DESC
-    LIMIT 1
-  )`;
-
-  const firstEffectiveKindAll = `(
-    SELECT ct.kind FROM link_transitions ct
-    JOIN pages ctf ON ctf.id = ct.from_page_id AND ctf.deleted_at IS NULL
-    LEFT JOIN pages cto ON cto.id = ct.origin_page_id
-    WHERE ${relMatch('ct')} AND ${preTransOrigin('ct', 'ctf', 'cto')} AND ${notOverriddenDreamEnd('ct')}
-    ORDER BY ct.occurred_on ASC, CASE WHEN ct.kind = 'end' THEN 0 ELSE 1 END ASC
-    LIMIT 1
-  )`;
-
-  const lastEffectiveKindAll = `(
-    SELECT ct.kind FROM link_transitions ct
-    JOIN pages ctf ON ctf.id = ct.from_page_id AND ctf.deleted_at IS NULL
-    LEFT JOIN pages cto ON cto.id = ct.origin_page_id
-    WHERE ${relMatch('ct')} AND ${preTransOrigin('ct', 'ctf', 'cto')} AND ${notOverriddenDreamEnd('ct')}
-    ORDER BY ct.occurred_on DESC, CASE WHEN ct.kind = 'start' THEN 1 ELSE 0 END DESC
-    LIMIT 1
-  )`;
-
+  const hasAnyEvent = `EXISTS (SELECT 1 FROM vis_t)`;
+  const hasAnyStart = `EXISTS (SELECT 1 FROM vis_t WHERE kind = 'start')`;
+  const hasStartLe = (d: string) => `EXISTS (SELECT 1 FROM vis_t WHERE kind = 'start' AND occurred_on <= ${d})`;
+  const hasEffectiveEventLe = (d: string) => `EXISTS (SELECT 1 FROM vis_t WHERE occurred_on <= ${d})`;
+  const lastEffectiveKindLe = (d: string) => `(SELECT kind FROM vis_t WHERE occurred_on <= ${d} ORDER BY occurred_on DESC, CASE WHEN kind = 'start' THEN 1 ELSE 0 END DESC LIMIT 1)`;
+  const firstEffectiveKindAll = `(SELECT kind FROM vis_t ORDER BY occurred_on ASC, CASE WHEN kind = 'end' THEN 0 ELSE 1 END ASC LIMIT 1)`;
+  const lastEffectiveKindAll = `(SELECT kind FROM vis_t ORDER BY occurred_on DESC, CASE WHEN kind = 'start' THEN 1 ELSE 0 END DESC LIMIT 1)`;
   const stateCovers = (d: string) => `(CASE WHEN ${hasAnyEvent}
     THEN CASE WHEN ${hasEffectiveEventLe(d)} THEN ${lastEffectiveKindLe(d)} = 'start' ELSE ${firstEffectiveKindAll} = 'end' END
     ELSE (NOT ${hasPreAssertion} OR ${hasPrePresentAssertion})
   END)`;
-
   const stateDisputed = `(${hasPrePresentAssertion} AND ${pastFromOtherOriginSql} AND (NOT ${hasAnyEvent} OR ${lastEffectiveKindAll} = 'start'))`;
+  const hideDisputed = Boolean(opts.asOf || hasCutoff);
 
-  const wrap = (preSql: string): string => {
-    if (!canUseCachedScope) return preSql;
-    const hasPostCutoffEvidence = `(
-      EXISTS (
-        SELECT 1 FROM links pa
-        JOIN pages paf ON paf.id = pa.from_page_id AND paf.deleted_at IS NULL
-        JOIN pages pao ON pao.id = COALESCE(pa.origin_page_id, pa.from_page_id) AND pao.deleted_at IS NULL AND pao.source_id = paf.source_id${priv('pao')}
-        WHERE ${relMatch('pa')} AND ${postOriginTime('pao')}
-      )
-      OR EXISTS (
-        SELECT 1 FROM link_transitions pt
-        JOIN pages ptf ON ptf.id = pt.from_page_id AND ptf.deleted_at IS NULL
-        LEFT JOIN pages pto ON pto.id = pt.origin_page_id
-        WHERE ${relMatch('pt')}
-          AND (pt.origin_page_id IS NULL OR (pto.deleted_at IS NULL AND pto.source_id = ptf.source_id${priv('pto')}))
-          AND ((pt.origin_page_id IS NOT NULL AND ${postOriginTime('pto')})
-            OR (pt.origin_page_id IS NULL AND NOT (pt.created_at ${op} ${cutoffParam})))
-      )
-    )`;
-    return `CASE WHEN ${hasPostCutoffEvidence} THEN ${preSql} ELSE (${fastSql}) END`;
-  };
-
+  let preSql: string;
   if (opts.during) {
     const fromDay = dateLiteral(opts.during.from);
     const untilDay = dateLiteral(opts.during.until);
-    const stateStartsInWindow = `EXISTS (
-      SELECT 1 FROM link_transitions sw
-      JOIN pages swf ON swf.id = sw.from_page_id AND swf.deleted_at IS NULL
-      LEFT JOIN pages swo ON swo.id = sw.origin_page_id
-      WHERE ${relMatch('sw')} AND sw.kind = 'start' AND sw.occurred_on >= ${fromDay} AND sw.occurred_on < ${untilDay} AND ${preTransOrigin('sw', 'swf', 'swo')}
-    )`;
-    const eventOverlapsWindow = `(NOT ${hasAnyEvent} OR EXISTS (
-      SELECT 1 FROM link_transitions ev
-      JOIN pages evf ON evf.id = ev.from_page_id AND evf.deleted_at IS NULL
-      LEFT JOIN pages evo ON evo.id = ev.origin_page_id
-      WHERE ${relMatch('ev')} AND ev.occurred_on < ${untilDay} AND ${preTransOrigin('ev', 'evf', 'evo')}
-    ))`;
-    const preDuring = `(${linkAlias}.link_type = ANY(${exemptTypes})
-      OR (${linkAlias}.link_type <> ALL(${stateTypes}) AND ${linkAlias}.link_type <> ALL(${eventTypes}))
-      OR (${linkAlias}.link_type = ANY(${eventTypes}) AND ${eventOverlapsWindow})
-      OR (${linkAlias}.link_type = ANY(${stateTypes}) AND (${stateCovers(fromDay)} OR ${stateStartsInWindow})))`;
-    return wrap(preDuring);
-  }
-
-  if (status === 'ended') {
-    const preEnded = `(${linkAlias}.link_type = ANY(${stateTypes})
+    const stateStartsInWindow = `EXISTS (SELECT 1 FROM vis_t WHERE kind = 'start' AND occurred_on >= ${fromDay} AND occurred_on < ${untilDay})`;
+    const eventOverlapsWindow = `(NOT ${hasAnyEvent} OR EXISTS (SELECT 1 FROM vis_t WHERE occurred_on < ${untilDay}))`;
+    preSql = `(${linkAlias}.link_type = ANY(${exemptParam})
+      OR sem.kind = 'reference'
+      OR (sem.kind = 'event' AND ${eventOverlapsWindow})
+      OR (sem.kind = 'state' AND (${stateCovers(fromDay)} OR ${stateStartsInWindow})))`;
+  } else if (status === 'ended') {
+    preSql = `(sem.kind = 'state'
       AND (${hasAnyEvent} OR ${hasPreAssertion})
       AND NOT ${stateCovers(day)}
       AND (NOT ${hasAnyStart} OR ${hasStartLe(day)}))`;
-    return wrap(preEnded);
+  } else {
+    const eventCoversDay = `(NOT ${hasAnyEvent} OR EXISTS (SELECT 1 FROM vis_t WHERE occurred_on <= ${day}))`;
+    preSql = `(${linkAlias}.link_type = ANY(${exemptParam})
+      OR sem.kind = 'reference'
+      OR (sem.kind = 'event' AND ${eventCoversDay})
+      OR (sem.kind = 'state' AND ${stateCovers(day)}${hideDisputed ? ` AND NOT ${stateDisputed}` : ''}))`;
   }
 
-  const eventCoversDay = `(NOT ${hasAnyEvent} OR EXISTS (
-    SELECT 1 FROM link_transitions ev
-    JOIN pages evf ON evf.id = ev.from_page_id AND evf.deleted_at IS NULL
-    LEFT JOIN pages evo ON evo.id = ev.origin_page_id
-    WHERE ${relMatch('ev')} AND ev.occurred_on <= ${day} AND ${preTransOrigin('ev', 'evf', 'evo')}
+  const evalPred = canUseCachedScope
+    ? `(CASE WHEN (EXISTS (SELECT 1 FROM all_a WHERE NOT is_pre) OR EXISTS (SELECT 1 FROM all_t WHERE NOT is_pre)) THEN (${preSql}) ELSE (${fastSql}) END)`
+    : `(${preSql})`;
+
+  return `(${outerOriginVisible} AND EXISTS (
+    WITH all_a AS MATERIALIZED (
+      SELECT COALESCE(ca.assertion_tense, 'present') AS tense, cao.id AS orig_id,
+             COALESCE(${preOriginTime('cao')}, false) AS is_pre
+      FROM links ca
+      JOIN pages caf ON caf.id = ca.from_page_id AND caf.deleted_at IS NULL
+      JOIN pages cao ON cao.id = COALESCE(ca.origin_page_id, ca.from_page_id)
+      WHERE ${relMatch('ca')} AND cao.deleted_at IS NULL AND cao.source_id = caf.source_id${priv('cao')}
+    ),
+    all_t AS MATERIALIZED (
+      SELECT ct.kind, ct.producer, ct.occurred_on,
+             COALESCE(${preTransTime}, false) AS is_pre
+      FROM link_transitions ct
+      JOIN pages ctf ON ctf.id = ct.from_page_id AND ctf.deleted_at IS NULL
+      LEFT JOIN pages cto ON cto.id = ct.origin_page_id
+      WHERE ${relMatch('ct')}
+        AND (ct.origin_page_id IS NULL OR (cto.deleted_at IS NULL AND cto.source_id = ctf.source_id${priv('cto')}))
+    ),
+    vis_t AS MATERIALIZED (
+      SELECT t.kind, t.occurred_on
+      FROM all_t t
+      WHERE t.is_pre
+        AND NOT (
+          t.kind = 'end' AND COALESCE(t.producer, '') = 'dream'
+          AND EXISTS (
+            SELECT 1 FROM all_t ex
+            WHERE ex.is_pre AND ex.kind = 'end' AND COALESCE(ex.producer, '') <> 'dream'
+              AND NOT EXISTS (
+                SELECT 1 FROM all_t st
+                WHERE st.is_pre AND st.kind = 'start'
+                  AND st.occurred_on >= LEAST(t.occurred_on, ex.occurred_on)
+                  AND st.occurred_on < GREATEST(t.occurred_on, ex.occurred_on)
+              )
+          )
+        )
+    ),
+    sem AS MATERIALIZED (SELECT ${effectiveSemanticsSql} AS kind)
+    SELECT 1 FROM sem WHERE ${evalPred}
   ))`;
-  const preLive = `(${linkAlias}.link_type = ANY(${exemptTypes})
-    OR (${linkAlias}.link_type <> ALL(${stateTypes}) AND ${linkAlias}.link_type <> ALL(${eventTypes}))
-    OR (${linkAlias}.link_type = ANY(${eventTypes}) AND ${eventCoversDay})
-    OR (${linkAlias}.link_type = ANY(${stateTypes}) AND ${stateCovers(day)} AND NOT ${stateDisputed}))`;
-  return wrap(preLive);
 }
 
 /** Validate op-level temporal params; returns normalized opts or an error message. */
@@ -720,16 +688,21 @@ export function parseDuring(raw: unknown): { from: string; until: string } | nul
   const endBase = normalizePartialDate(b ?? a);
   if (!start || !endBase) return null;
   const until = periodEnd(endBase.date, endBase.precision);
-  return until > start.date ? { from: start.date, until } : null;
+  return compareIsoDate(until, start.date) > 0 ? { from: start.date, until } : null;
 }
 
 function periodEnd(date: string, precision: DatePrecision): string {
   const [y, m, d] = date.split('-').map(Number);
+  if (precision === 'year') return y >= 9999 ? MAX_EXCLUSIVE_END : `${String(y + 1).padStart(4, '0')}-01-01`;
+  if (precision === 'month') {
+    if (m === 12) return y >= 9999 ? MAX_EXCLUSIVE_END : `${String(y + 1).padStart(4, '0')}-01-01`;
+    return `${String(y).padStart(4, '0')}-${String(m + 1).padStart(2, '0')}-01`;
+  }
   const next = new Date(0);
-  if (precision === 'year') next.setUTCFullYear(y + 1, 0, 1);
-  else if (precision === 'month') next.setUTCFullYear(y, m, 1);
-  else next.setUTCFullYear(y, m - 1, d + 1);
-  return next.toISOString().slice(0, 10);
+  next.setUTCFullYear(y, m - 1, d + 1);
+  const ny = next.getUTCFullYear();
+  if (ny >= 10000) return MAX_EXCLUSIVE_END;
+  return `${String(ny).padStart(4, '0')}-${String(next.getUTCMonth() + 1).padStart(2, '0')}-${String(next.getUTCDate()).padStart(2, '0')}`;
 }
 
 // ─── Row annotation (bounded per-page reads: get_links / get_backlinks / entity cards) ──
@@ -794,7 +767,7 @@ export function edgeMatchesTemporal(row: TemporalAnnotation & { first_start?: st
   if (row.link_type && LIVENESS_EXEMPT_LINK_TYPES.includes(row.link_type) && status !== 'ended') return true;
   if (opts.during) {
     if (!row.stints) return true;
-    return row.stints.some(s => (s.from === null || s.from < opts.during!.until) && (s.until === null || s.until > opts.during!.from));
+    return row.stints.some(s => (s.from === null || compareIsoDate(s.from, opts.during!.until) < 0) && (s.until === null || compareIsoDate(s.until, opts.during!.from) > 0));
   }
   if (status === 'all') return true;
   if (status === 'ended') {

@@ -410,7 +410,7 @@ export async function followRetirement(
   const suppressFlagged = opts?.suppressFlagged === true;
   const liveReadPolicy = opts?.liveReadPolicy ?? Boolean(beforeDate || minTrust || suppressFlagged);
   const needsPolicyQuery = Boolean(beforeDate || minTrust || suppressFlagged || liveReadPolicy);
-  if (needsPolicyQuery) assertCutoffSqlCapable(engine, beforeDate);
+  if (needsPolicyQuery && lacksRawSql(engine)) throw capabilityMissing('raw_sql', 'followRetirement');
   const seen = new Set<string>();
   let current: string | null = slug;
   while (current && !seen.has(current) && seen.size <= MAX_RETIREMENT_HOPS) {
@@ -629,6 +629,7 @@ async function findExactBasenameCandidates(
   const token = slugify(raw);
   if (raw.includes('/') || !token.includes('-')) return [];
   let rows: Array<{ slug: string }>;
+  assertCutoffSqlCapable(engine, ctx.beforeDate);
   try {
     const params: unknown[] = [source_id, BASENAME_DIRS.map(dir => `${dir}/${token}`)];
     const policy = resolvePagePolicySql('pages', ctx, params);
@@ -638,7 +639,8 @@ async function findExactBasenameCandidates(
         LIMIT 2`,
       params,
     );
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(ctx.hasPolicy ? err : null);
     return [];
   }
   return canonicalPages(engine, source_id, rows.map(r => r.slug), ctx.retirementPrivacy, ctx);
@@ -843,7 +845,7 @@ export async function entityReferenceCandidates(
   if (!token) return [];
   const ctx = normalizeResolveOpts(opts, false);
   assertCutoffSqlCapable(engine, ctx.beforeDate);
-  const aliases = await aliasHitSlugs(engine, source_id, trimmed, ctx).catch(() => [] as string[]);
+  const aliases = await aliasHitSlugs(engine, source_id, trimmed, ctx).catch(err => { rethrowCapabilityRefusal(err); return [] as string[]; });
   const prefixed = (await findPrefixCandidates(engine, source_id, token, ctx)).map(c => c.slug);
   const namedParams: unknown[] = [source_id, [...new Set([...BASENAME_DIRS.map(dir => `${dir}/${token}`), ...orgDirVariants(trimmed), ...aliases, ...prefixed])]];
   const namedPolicy = resolvePagePolicySql('p', ctx, namedParams);
@@ -963,6 +965,7 @@ export async function findPrefixCandidates(
 ): Promise<Array<{ slug: string; connection_count: number }>> {
   if (!token) return [];
   const ctx = isNormalizedCtx(opts) ? opts : normalizeResolveOpts(opts, true);
+  assertCutoffSqlCapable(engine, ctx.beforeDate);
   // Build LIKE pattern set for each configured directory:
   //   people/<token>      (bare child — covers `people/alice` exactly)
   //   people/<token>-%    (suffixed child — covers `people/alice-example`)
@@ -977,13 +980,32 @@ export async function findPrefixCandidates(
   try {
     const params: unknown[] = [source_id, patterns];
     const policy = resolvePagePolicySql('p', ctx, params);
+    let inCountSql: string;
+    let outCountSql: string;
+    if (ctx.hasPolicy) {
+      const nbInPolicy = resolvePagePolicySql('nb', ctx, params);
+      const loInPolicy = resolvePagePolicySql('lo', ctx, params);
+      const nbOutPolicy = resolvePagePolicySql('nb', ctx, params);
+      const loOutPolicy = resolvePagePolicySql('lo', ctx, params);
+      inCountSql = `(SELECT COUNT(*)::int FROM links l
+        JOIN pages nb ON nb.id = l.from_page_id AND nb.deleted_at IS NULL${nbInPolicy}
+        JOIN pages lo ON lo.id = COALESCE(l.origin_page_id, l.from_page_id) AND lo.deleted_at IS NULL${loInPolicy}
+        WHERE l.to_page_id = p.id AND ${rankingLinkSql('l')})`;
+      outCountSql = `(SELECT COUNT(*)::int FROM links l
+        JOIN pages nb ON nb.id = l.to_page_id AND nb.deleted_at IS NULL${nbOutPolicy}
+        JOIN pages lo ON lo.id = COALESCE(l.origin_page_id, l.from_page_id) AND lo.deleted_at IS NULL${loOutPolicy}
+        WHERE l.from_page_id = p.id AND ${rankingLinkSql('l')})`;
+    } else {
+      inCountSql = `(SELECT COUNT(*)::int FROM links l WHERE l.to_page_id = p.id AND ${rankingLinkSql('l')})`;
+      outCountSql = `(SELECT COUNT(*)::int FROM links l WHERE l.from_page_id = p.id AND ${rankingLinkSql('l')})`;
+    }
     const rows = await engine.executeRaw<{
       slug: string;
       connection_count: number;
     }>(
       `SELECT p.slug,
-              ((SELECT COUNT(*)::int FROM links l WHERE l.to_page_id = p.id AND ${rankingLinkSql('l')})
-               + (SELECT COUNT(*)::int FROM links l WHERE l.from_page_id = p.id AND ${rankingLinkSql('l')})
+              (${inCountSql}
+               + ${outCountSql}
                + (SELECT COUNT(*)::int FROM content_chunks WHERE page_id = p.id))
                 AS connection_count
        FROM pages p
@@ -996,7 +1018,8 @@ export async function findPrefixCandidates(
       params,
     );
     return rows;
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(ctx.hasPolicy ? err : null);
     // Defensive: any SQL hiccup returns "no candidates" so the caller's
     // ambiguity gate doesn't crash the cycle. The downstream
     // `resolvePhantomCanonical` runs the per-dir tryPrefixExpansion path
@@ -1041,7 +1064,8 @@ async function tryUnambiguousPrefixExpansion(
     if (!rows.length || Number(rows[0].dir_count) !== 1) return null;
     const exact = rows.filter(r => sameEntityName(raw, r.title, r.slug));
     return exact.length === 1 ? exact[0].slug : null;
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(ctx.hasPolicy ? err : null);
     return null;
   }
 }

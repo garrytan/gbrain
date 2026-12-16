@@ -27,8 +27,9 @@
 import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { capabilityMissing } from '../rust-engine/errors.ts';
-import type { BrainEngine } from '../engine.ts';
-import type { SearchResult, PageType, RelationalFanoutRow, PageReadPolicy } from '../types.ts';
+import type { BrainEngine, TakeHit } from '../engine.ts';
+import { clampSearchLimit } from '../engine.ts';
+import type { SearchResult, PageType, RelationalFanoutRow, RelationalFanoutOpts, ChainHopOpts, ChainHopEdge, PageReadPolicy, GraphPath } from '../types.ts';
 import { createAuditWriter } from '../audit/audit-writer.ts';
 import { listSources } from '../sources-ops.ts';
 import { truncateUtf8 } from '../text-safe.ts';
@@ -40,12 +41,16 @@ import { hasReadPolicy, pageReadFilter } from './read-policy-sql.ts';
 import { boundedProjectedPrefix } from '../page-window/document.ts';
 import { boundedBodyPrefixSql, overlaidBoundedRows } from '../page-window/bounded-lead.ts';
 import { parseRelationalQuery, type RelationalQuery, type RelationVocab } from './relational-intent.ts';
-import { edgeValidityEnabled, type EdgeTemporalOpts } from '../link-validity.ts';
+import { edgeValidityEnabled, temporalRelationshipFilterSql, type EdgeTemporalOpts } from '../link-validity.ts';
 import { stampEvidence, type EvidenceOpts } from './evidence.ts';
 import { parseRelationalPlan } from './relational-plan.ts';
 import { chainStoredEdge, LINK_SIGNATURES, presentEdgeContext, resolveChainAnchors, runRelationalChain, type ChainAnchor, type ChainDiagnostics, type ChainStatus, type RelationalChainRow } from './relational-chain.ts';
 import { worldLinkContexts } from '../eligibility/fence-overlay.ts';
-import { requiresSafeChunks } from './safe-chunks.ts';
+import { chunkGenerationProbe, protectedBodyFilter, protectedTakesFilter, requiresSafeChunks, safeChunksFilter } from './safe-chunks.ts';
+import { ownerOnlyTakeAllowedSql, ownerWidened, privatePagesFilterForCaller } from './private-visibility.ts';
+import { rankingLinkSql } from '../link-ranking-policy.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { takeHitRowToHit } from '../utils.ts';
 
 export interface RelationalArmOpts extends PageReadPolicy {
   sourceId?: string;
@@ -150,15 +155,33 @@ function titleSeedTypes(parsed: RelationalQuery): string[] {
  *  When the entity resolver only slugifies, a live page of one of
  *  `titleTypes` whose title is exactly the phrase (case-insensitive, unique in
  *  the source) is the seed. */
+function execRelationalRaw<T = Record<string, unknown>>(
+  engine: BrainEngine,
+  sql: string,
+  params?: unknown[],
+): Promise<T[]> {
+  return engine.executeRaw<T>(sql, params);
+}
+
+function normalizeTemporalBound(raw: string, field: string): string {
+  const s = raw.trim();
+  if (!s) throw new TypeError(`${field} must not be empty`);
+  const iso = /^\d{4}-\d{2}-\d{2}$/.test(s)
+    ? `${s}T00:00:00Z`
+    : s.replace(/^(\d{4}-\d{2}-\d{2}) /, '$1T').replace(/([+-]\d{2})$/, '$1:00');
+  if (!Number.isFinite(Date.parse(iso))) {
+    throw new TypeError(`invalid ${field} timestamp: ${JSON.stringify(raw)}`);
+  }
+  return iso;
+}
+
 function cutoffAsOfDay(opts: Pick<RelationalArmOpts, 'beforeDate' | 'beforeDateInclusive'>): string | undefined {
   if (!opts.beforeDate) return undefined;
-  const raw = opts.beforeDate.trim();
-  if (!raw) return undefined;
-  const parsed = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? Date.parse(`${raw}T00:00:00Z`) : Date.parse(raw.replace(' ', 'T'));
-  if (!Number.isFinite(parsed)) return undefined;
+  const iso = normalizeTemporalBound(opts.beforeDate, 'beforeDate');
+  const parsed = Date.parse(iso);
   const d = new Date(opts.beforeDateInclusive ? parsed : parsed - 1);
   const y = d.getUTCFullYear();
-  if (y < 1 || y > 9999) return undefined;
+  if (y < 1 || y > 9999) throw new TypeError(`beforeDate year out of range: ${JSON.stringify(opts.beforeDate)}`);
   return `${String(y).padStart(4, '0')}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
 }
 
@@ -209,9 +232,12 @@ async function resolveSeedScoped(
       const titledParams: unknown[] = [sid, titleTypes, phrase.trim()];
       const titledFilter = pageReadFilter('p', singleSourcePolicy, titledParams, true);
       const titledCutoff = temporalBoundsClause('p', { beforeDate: policy.beforeDate, beforeDateInclusive: policy.beforeDateInclusive }, titledParams);
-      const titled = await engine.executeRaw<{ slug: string }>(
+      const titled = await execRelationalRaw<{ slug: string }>(
+        engine,
         `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND ${titledFilter}${titledCutoff} AND (p.type = ANY($2::text[])${attendanceMetaClause})
-           AND lower(p.title) = lower($3) AND NOT ${retiredPageSql('p')} LIMIT 2`, titledParams);
+           AND lower(p.title) = lower($3) AND NOT ${retiredPageSql('p')} LIMIT 2`,
+        titledParams,
+      );
       if (titled.length === 1) r = { slug: titled[0].slug, source: 'exact_page' };
     }
     if (!r || r.source === 'fallback_slugify') continue;
@@ -469,41 +495,47 @@ export async function buildRelationalArm(
   }
 
   try {
-    const sources = await scopeSources(engine, opts);
-    const asOf = cutoffAsOfDay(opts);
+    const bounds = normalizedTemporalBounds(opts);
+    const hasBounds = Boolean(bounds.beforeDate || bounds.afterDate);
+    const scopedOpts: RelationalArmOpts = hasBounds ? { ...opts, ...bounds } : opts;
+    const sources = await scopeSources(engine, scopedOpts);
+    const asOf = cutoffAsOfDay(scopedOpts);
     const temporal = await edgeValidityEnabled(engine) ? { status: parsed.edgeStatus, ...(asOf ? { asOf } : {}) } : undefined;
-    const hardExcludes = resolveHardExcludes(opts.excludeSlugPrefixes, opts.includeSlugPrefixes);
-    const requestedLimit = opts.limit ?? 20;
+    const hardExcludes = resolveHardExcludes(scopedOpts.excludeSlugPrefixes, scopedOpts.includeSlugPrefixes);
+    const requestedLimit = scopedOpts.limit ?? 20;
     const fanoutLimit = hardExcludes.length > 0
       ? Math.min(Math.max(requestedLimit * 5, 100), 500)
-      : opts.limit;
-    const fanoutOpts = {
+      : scopedOpts.limit;
+    const fanoutOpts: RelationalFanoutOpts = {
       temporal,
-      sourceId: opts.sourceId,
-      sourceIds: opts.sourceIds,
-      excludePrivate: opts.excludePrivate,
-      requireSafeChunks: opts.requireSafeChunks,
-      takesHoldersAllowList: opts.takesHoldersAllowList,
-      minTrust: opts.minTrust,
-      suppressFlagged: opts.suppressFlagged,
-      ...(opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : {}),
+      sourceId: scopedOpts.sourceId,
+      sourceIds: scopedOpts.sourceIds,
+      excludePrivate: scopedOpts.excludePrivate,
+      requireSafeChunks: scopedOpts.requireSafeChunks,
+      takesHoldersAllowList: scopedOpts.takesHoldersAllowList,
+      minTrust: scopedOpts.minTrust,
+      suppressFlagged: scopedOpts.suppressFlagged,
       linkTypes: parsed.linkTypes,
       direction: parsed.direction,
-      depth: opts.depth,
+      depth: scopedOpts.depth,
       limit: fanoutLimit,
     };
+    const runFanout = (slugs: string[], seedRefs: Array<{ source_id: string; slug: string }>) =>
+      hasBounds
+        ? cutoffRelationalFanout(engine, slugs, { ...fanoutOpts, seedRefs }, bounds)
+        : engine.relationalFanout(slugs, { ...fanoutOpts, seedRefs });
 
     if (parsed.kind === 'connects' && parsed.seeds.length === 2) {
       // Resolve both endpoints; both must resolve or the arm no-ops.
-      const resA = await resolveSeedScoped(engine, sources, parsed.seeds[0], opts);
-      const resB = await resolveSeedScoped(engine, sources, parsed.seeds[1], opts);
+      const resA = await resolveSeedScoped(engine, sources, parsed.seeds[0], scopedOpts);
+      const resB = await resolveSeedScoped(engine, sources, parsed.seeds[1], scopedOpts);
       if (resA.length === 0 || resB.length === 0) return finish([]);
       meta.seeds_resolved = resA.length + resB.length;
 
       const a = { slugs: [...new Set(resA.map(ref => ref.slug))], seedRefs: resA };
       const b = { slugs: [...new Set(resB.map(ref => ref.slug))], seedRefs: resB };
-      const fanA = await engine.relationalFanout(a.slugs, { ...fanoutOpts, seedRefs: a.seedRefs });
-      const fanB = await engine.relationalFanout(b.slugs, { ...fanoutOpts, seedRefs: b.seedRefs });
+      const fanA = await runFanout(a.slugs, a.seedRefs);
+      const fanB = await runFanout(b.slugs, b.seedRefs);
       // Shared midpoints: nodes reachable from BOTH endpoints (exclude the
       // endpoints themselves). Ordered by combined hop.
       const bByKey = new Map(fanB.map(r => [`${r.source_id}:${r.slug}`, r] as const));
@@ -514,28 +546,25 @@ export async function buildRelationalArm(
         .sort((x, y) => x.combined - y.combined || x.row.slug.localeCompare(y.row.slug))
         .map(x => x.row)
         .slice(0, requestedLimit);
-      const list = await hydrate(engine, shared, parsed.seeds.join(' ↔ '), opts);
+      const list = await hydrate(engine, shared, parsed.seeds.join(' ↔ '), scopedOpts);
       meta.fired = list.length > 0;
       return finish(list);
     }
 
     // who_rel / who_at / intro: single logical seed (may resolve in N sources).
-    const resolved = await resolveSeedScoped(engine, sources, parsed.seeds[0], opts, titleSeedTypes(parsed));
+    const resolved = await resolveSeedScoped(engine, sources, parsed.seeds[0], scopedOpts, titleSeedTypes(parsed));
     if (resolved.length === 0) return finish([]);
     meta.seeds_resolved = resolved.length;
     const slugs = Array.from(new Set(resolved.map(r => r.slug)));
-    let rows = await engine.relationalFanout(slugs, {
-      ...fanoutOpts,
-      seedRefs: resolved,
-    });
-    if (opts.orientOneHop && parsed.kind === 'who_rel' && parsed.direction !== 'both'
+    let rows = await runFanout(slugs, resolved);
+    if (scopedOpts.orientOneHop && parsed.kind === 'who_rel' && parsed.direction !== 'both'
         && parsed.linkTypes?.length && parsed.linkTypes.every(lt => LINK_SIGNATURES[lt])) {
-      rows = await withOrientedOneHop(engine, rows, resolved, parsed, temporal ? { ...opts, temporal } : opts);
+      rows = await withOrientedOneHop(engine, rows, resolved, parsed, temporal ? { ...scopedOpts, temporal } : scopedOpts);
     }
     if (hardExcludes.length > 0) {
       rows = rows.filter(r => !isHardExcludedSlug(r.slug, hardExcludes)).slice(0, requestedLimit);
     }
-    const list = await hydrate(engine, rows, resolved[0].slug, opts);
+    const list = await hydrate(engine, rows, resolved[0].slug, scopedOpts);
     meta.fired = list.length > 0;
     return finish(list);
   } catch (err) {
@@ -573,15 +602,22 @@ async function planChain(
     throw capabilityMissing('raw_sql', 'buildRelationalArm');
   }
   try {
-    const sources = await scopeSources(engine, opts);
-    const refs = await resolveSeedScoped(engine, sources, plan.anchor, opts);
-    const anchors: ChainAnchor[] = [];
-    for (const ref of refs) anchors.push(...await resolveChainAnchors(engine, ref.slug, { ...opts, sourceIds: undefined, sourceId: ref.source_id }));
+    const bounds = normalizedTemporalBounds(opts);
+    const hasBounds = Boolean(bounds.beforeDate || bounds.afterDate);
+    const scopedOpts: RelationalArmOpts = hasBounds ? { ...opts, ...bounds } : opts;
+    const sources = await scopeSources(engine, scopedOpts);
+    const refs = await resolveSeedScoped(engine, sources, plan.anchor, scopedOpts);
+    const anchors: ChainAnchor[] = hasBounds
+      ? await resolveCutoffChainAnchors(engine, refs, scopedOpts, bounds)
+      : (await Promise.all(refs.map(ref => resolveChainAnchors(engine, ref.slug, { ...scopedOpts, sourceIds: undefined, sourceId: ref.source_id })))).flat();
     meta.seeds_resolved = anchors.length;
     // Live relationships by default; a tense marker on one relation ("formerly advised") sets that hop's status.
-    const asOf = cutoffAsOfDay(opts);
+    const asOf = cutoffAsOfDay(scopedOpts);
     const temporal = await edgeValidityEnabled(engine) ? { status: 'live' as const, ...(asOf ? { asOf } : {}) } : undefined;
-    const { rows, diagnostics } = await runRelationalChain(engine, anchors, { hops: plan.hops, excludeAnchor: plan.excludeAnchor }, temporal ? { ...opts, temporal } : opts);
+    const chainEngine = hasBounds
+      ? { relationalChainHop: (frontier: number[], hopOpts: ChainHopOpts) => cutoffChainHop(engine, frontier, hopOpts, bounds) }
+      : engine;
+    const { rows, diagnostics } = await runRelationalChain(chainEngine, anchors, { hops: plan.hops, excludeAnchor: plan.excludeAnchor }, temporal ? { ...scopedOpts, temporal } : scopedOpts);
     meta.plan = {
       status: diagnostics.status, anchor: plan.anchor, anchor_slugs: anchors.map(a => a.slug),
       hops: diagnostics.per_hop, answers: rows.filter(r => r.role === 'answer').length,
@@ -589,7 +625,7 @@ async function planChain(
       ...(diagnostics.empty_hop ? { empty_hop: diagnostics.empty_hop } : {}),
     };
     if (rows.length === 0) return null;
-    const list = await hydrateChain(engine, rows, anchors, opts);
+    const list = await hydrateChain(engine, rows, anchors, scopedOpts);
     meta.fired = list.length > 0;
     return list.length > 0 ? list : null;
   } catch (err) {
@@ -651,10 +687,16 @@ async function withOrientedOneHop(
   parsed: RelationalQuery,
   opts: RelationalArmOpts & { temporal?: EdgeTemporalOpts },
 ): Promise<RelationalFanoutRow[]> {
-  const anchors: ChainAnchor[] = [];
-  for (const s of seeds) anchors.push(...await resolveChainAnchors(engine, s.slug, { ...opts, sourceIds: undefined, sourceId: s.source_id }));
+  const bounds = normalizedTemporalBounds(opts);
+  const hasBounds = Boolean(bounds.beforeDate || bounds.afterDate);
+  const anchors: ChainAnchor[] = hasBounds
+    ? await resolveCutoffChainAnchors(engine, seeds, opts, bounds)
+    : (await Promise.all(seeds.map(s => resolveChainAnchors(engine, s.slug, { ...opts, sourceIds: undefined, sourceId: s.source_id })))).flat();
   const toward = parsed.direction === 'in' ? 'subject' : 'object';
-  const { rows: chain } = await runRelationalChain(engine, anchors, { hops: [{ linkTypes: parsed.linkTypes!, toward }], excludeAnchor: true }, opts);
+  const chainEngine = hasBounds
+    ? { relationalChainHop: (frontier: number[], hopOpts: ChainHopOpts) => cutoffChainHop(engine, frontier, hopOpts, bounds) }
+    : engine;
+  const { rows: chain } = await runRelationalChain(chainEngine, anchors, { hops: [{ linkTypes: parsed.linkTypes!, toward }], excludeAnchor: true }, opts);
   const have = new Set(rows.map(r => `${r.source_id}:${r.slug}`));
   const extra: RelationalFanoutRow[] = chain
     .filter(r => r.role === 'answer' && !have.has(`${r.source_id}:${r.slug}`))
@@ -666,3 +708,413 @@ async function withOrientedOneHop(
   const hop1 = rows.filter(r => r.hop <= 1);
   return [...hop1, ...extra, ...rows.filter(r => r.hop > 1)].slice(0, Math.max(rows.length, opts.limit ?? 50));
 }
+
+const CUTOFF_DEGREE_SATURATION = 300;
+const CUTOFF_TRAVERSE_WALK_CAP = 5000;
+const CUTOFF_TRAVERSE_PATH_CAP = 500;
+
+interface TemporalBounds {
+  beforeDate?: string;
+  beforeDateInclusive?: boolean;
+  afterDate?: string;
+  afterDateInclusive?: boolean;
+}
+
+function normalizedTemporalBounds(opts: TemporalBounds): TemporalBounds {
+  return {
+    ...(opts.beforeDate ? { beforeDate: normalizeTemporalBound(opts.beforeDate, 'beforeDate'), beforeDateInclusive: opts.beforeDateInclusive } : {}),
+    ...(opts.afterDate ? { afterDate: normalizeTemporalBound(opts.afterDate, 'afterDate'), afterDateInclusive: opts.afterDateInclusive } : {}),
+  };
+}
+
+function originCutoffFilterSql(
+  linkAlias: string,
+  originAlias: string,
+  policy: PageReadPolicy | undefined,
+  bounds: TemporalBounds,
+  params: unknown[],
+): string {
+  const filter = pageReadFilter(originAlias, policy, params, true);
+  const boundSql = temporalBoundsClause(originAlias, bounds, params);
+  return `EXISTS (SELECT 1 FROM pages ${originAlias} WHERE ${originAlias}.id = COALESCE(${linkAlias}.origin_page_id, ${linkAlias}.from_page_id) AND ${filter}${boundSql})`;
+}
+
+function linkTemporalSql(
+  linkAlias: string,
+  temporal: EdgeTemporalOpts | undefined,
+  bounds: TemporalBounds,
+  excludePrivate: boolean | undefined,
+  params: unknown[],
+): string {
+  if (!temporal && !bounds.beforeDate) return '';
+  const pred = temporalRelationshipFilterSql(linkAlias, {
+    ...(temporal ?? { status: 'live' }),
+    beforeDate: bounds.beforeDate,
+    beforeDateInclusive: bounds.beforeDateInclusive,
+    excludePrivate,
+    ...(excludePrivate ? { originPublicFilter: privatePagesFilterForCaller } : {}),
+  }, params);
+  return pred === 'TRUE' ? '' : `AND ${pred}`;
+}
+
+async function cutoffRelationalFanout(
+  engine: BrainEngine,
+  seeds: string[],
+  opts: RelationalFanoutOpts,
+  bounds: TemporalBounds,
+): Promise<RelationalFanoutRow[]> {
+  if (!seeds.length) return [];
+  const depth = Math.min(Math.max(1, opts.depth ?? 2), 3);
+  const direction = opts.direction ?? 'both';
+  const limit = Math.min(Math.max(1, opts.limit ?? 50), 200);
+  const params: unknown[] = [seeds, depth, limit];
+  const policy = hasReadPolicy(opts) ? opts : undefined;
+  const seed = pageReadFilter('p', policy, params, true) + temporalBoundsClause('p', bounds, params);
+  const step = pageReadFilter('p2', policy, params, true) + temporalBoundsClause('p2', bounds, params);
+  const origin = originCutoffFilterSql('l', 'orig', policy, bounds, params);
+  let seedIdentities = '';
+  if (opts.seedRefs !== undefined) {
+    params.push(opts.seedRefs.map(ref => ref.source_id), opts.seedRefs.map(ref => ref.slug));
+    seedIdentities = `AND (p.source_id, p.slug) IN (SELECT * FROM unnest($${params.length - 1}::text[], $${params.length}::text[]))`;
+  }
+  let typeFilter = '';
+  if (opts.linkTypes?.length) {
+    params.push(opts.linkTypes);
+    typeFilter = `AND l.link_type = ANY($${params.length}::text[])`;
+  }
+  const mentionsFilter = opts.includeMentions ? '' : `AND l.link_source IS DISTINCT FROM 'mentions'`;
+  const edgeExpr = direction === 'out'
+    ? `w.slug || '|' || l.link_type || '|' || p2.slug`
+    : direction === 'in'
+      ? `p2.slug || '|' || l.link_type || '|' || w.slug`
+      : `CASE WHEN l.from_page_id = w.id THEN w.slug || '|' || l.link_type || '|' || p2.slug
+              ELSE p2.slug || '|' || l.link_type || '|' || w.slug END`;
+  const temporalFilter = linkTemporalSql('l', opts.temporal, bounds, opts.excludePrivate, params);
+  const recurStep = direction === 'out'
+    ? 'JOIN links l ON l.from_page_id = w.id JOIN pages p2 ON p2.id = l.to_page_id'
+    : direction === 'in'
+      ? 'JOIN links l ON l.to_page_id = w.id JOIN pages p2 ON p2.id = l.from_page_id'
+      : `JOIN links l ON (l.from_page_id = w.id OR l.to_page_id = w.id)
+         JOIN pages p2 ON p2.id = CASE WHEN l.from_page_id = w.id THEN l.to_page_id ELSE l.from_page_id END`;
+  const rows = await execRelationalRaw<Record<string, unknown>>(engine, `
+    WITH RECURSIVE walk AS (
+      SELECT p.id, p.slug, p.source_id, 0::int AS depth,
+        ARRAY[p.id] AS visited, ARRAY[p.slug] AS path,
+        p.source_id AS seed_source, NULL::text AS last_link_type, ARRAY[]::text[] AS edges
+      FROM pages p WHERE p.slug = ANY($1::text[]) AND ${seed} ${seedIdentities}
+      UNION ALL
+      SELECT p2.id, p2.slug, p2.source_id, w.depth + 1,
+        w.visited || p2.id, w.path || p2.slug, w.seed_source, l.link_type, w.edges || (${edgeExpr})
+      FROM walk w ${recurStep}
+      WHERE w.depth < $2 AND NOT (p2.id = ANY(w.visited))
+        AND p2.source_id = w.seed_source AND ${step} AND ${origin}
+        AND ${rankingLinkSql('l')} ${mentionsFilter} ${typeFilter} ${temporalFilter}
+    )
+    SELECT n.source_id, n.slug, MIN(n.depth) AS hop,
+      COUNT(DISTINCT n.last_link_type) AS edge_count,
+      array_agg(DISTINCT n.last_link_type) FILTER (WHERE n.last_link_type IS NOT NULL) AS via_link_types,
+      (array_agg(array_to_string(n.path, chr(9)) ORDER BY n.depth ASC,
+        array_length(n.path, 1) ASC, array_to_string(n.path, chr(9)) ASC))[1] AS path_str,
+      (array_agg(array_to_string(n.edges, chr(9)) ORDER BY n.depth ASC,
+        array_length(n.path, 1) ASC, array_to_string(n.path, chr(9)) ASC))[1] AS edges_str,
+      (SELECT cc.id FROM content_chunks cc WHERE cc.page_id = n.id AND ${chunkGenerationProbe('cc', true)}
+        ${requiresSafeChunks(opts) ? `AND EXISTS (SELECT 1 FROM pages cp WHERE cp.id = n.id AND ${safeChunksFilter('cp')})` : ''}
+        ORDER BY cc.chunk_index ASC LIMIT 1) AS canonical_chunk_id
+    FROM walk n WHERE n.depth > 0 GROUP BY n.source_id, n.slug, n.id
+    ORDER BY hop ASC, edge_count DESC, n.source_id ASC, n.slug ASC LIMIT $3`, params);
+  return rows.map(row => ({
+    source_id: row.source_id as string, slug: row.slug as string,
+    hop: Number(row.hop), edge_count: Number(row.edge_count),
+    via_link_types: Array.isArray(row.via_link_types) ? row.via_link_types as string[] : [],
+    path: row.path_str ? String(row.path_str).split('\t') : [],
+    path_edges: row.edges_str ? String(row.edges_str).split('\t') : [],
+    canonical_chunk_id: row.canonical_chunk_id == null ? null : Number(row.canonical_chunk_id),
+  }));
+}
+
+async function resolveCutoffChainAnchors(
+  engine: BrainEngine,
+  refs: Array<{ source_id: string; slug: string }>,
+  policy: PageReadPolicy,
+  bounds: TemporalBounds,
+): Promise<ChainAnchor[]> {
+  if (!refs.length) return [];
+  const params: unknown[] = [refs.map(r => r.source_id), refs.map(r => r.slug)];
+  const filter = pageReadFilter('p', policy, params, true);
+  const boundSql = temporalBoundsClause('p', bounds, params);
+  const rows = await execRelationalRaw<{ page_id: number; slug: string; source_id: string }>(
+    engine,
+    `SELECT p.id AS page_id, p.slug, p.source_id
+     FROM pages p
+     JOIN unnest($1::text[], $2::text[]) AS refs(source_id, slug)
+       ON p.source_id = refs.source_id AND p.slug = refs.slug
+     WHERE ${filter}${boundSql}
+     ORDER BY p.source_id ASC, p.slug ASC`,
+    params,
+  );
+  return rows.map(r => ({ page_id: Number(r.page_id), slug: r.slug, source_id: r.source_id }));
+}
+
+async function cutoffChainHop(
+  engine: BrainEngine,
+  frontier: number[],
+  opts: ChainHopOpts,
+  bounds: TemporalBounds,
+): Promise<ChainHopEdge[]> {
+  if (!frontier.length || !opts.linkTypes.length) return [];
+  const ids = [...new Set(frontier)].map(id => {
+    if (!Number.isSafeInteger(id)) throw new TypeError(`cutoffChainHop: page id ${String(id)} is not an integer`);
+    return id;
+  });
+  const policy: PageReadPolicy = opts;
+  const params: unknown[] = [opts.linkTypes, opts.subjectTypes, opts.objectTypes, opts.degreeLinkTypes, Math.max(1, Math.min(opts.neighborCap, 1000)), ids];
+  const branch = (frontierCol: 'from_page_id' | 'to_page_id', a: string) => {
+    const pf = pageReadFilter(`${a}f`, policy, params, true) + temporalBoundsClause(`${a}f`, bounds, params);
+    const pt = pageReadFilter(`${a}t`, policy, params, true) + temporalBoundsClause(`${a}t`, bounds, params);
+    const origin = originCutoffFilterSql(`${a}l`, `${a}g`, policy, bounds, params);
+    const live = linkTemporalSql(`${a}l`, opts.temporal, bounds, opts.excludePrivate, params);
+    return `SELECT f.id AS fid, ${a}l.id AS lid, ${a}l.link_type, ${a}l.from_page_id, ${a}l.to_page_id, ${a}l.origin_page_id,
+        ${a}l.link_source, ${a}f.type AS from_type, ${a}t.type AS to_type, ${a}f.source_id
+      FROM f
+      JOIN links ${a}l ON ${a}l.${frontierCol} = f.id AND ${a}l.link_type = ANY($1::text[])
+        AND ${a}l.from_page_id <> ${a}l.to_page_id AND ${a}l.link_source IS DISTINCT FROM 'mentions' AND ${rankingLinkSql(`${a}l`)}
+      JOIN pages ${a}f ON ${a}f.id = ${a}l.from_page_id
+      JOIN pages ${a}t ON ${a}t.id = ${a}l.to_page_id
+      WHERE ${a}f.source_id = ${a}t.source_id AND ${pf} AND ${pt} AND ${origin} ${live}`;
+  };
+  const outBranch = branch('from_page_id', 'o');
+  const inBranch = branch('to_page_id', 'i');
+  const nb = pageReadFilter('nb', policy, params, true) + temporalBoundsClause('nb', bounds, params);
+  const dgOrigin = originCutoffFilterSql('dl', 'dg', policy, bounds, params);
+  const degreeLive = linkTemporalSql('dl', opts.temporal, bounds, opts.excludePrivate, params);
+  const ev = pageReadFilter('ev', policy, params, true) + temporalBoundsClause('ev', bounds, params);
+  const textGate = !requiresSafeChunks(policy) ? ''
+    : !ownerWidened() ? `AND ${safeChunksFilter('ev')} AND NOT ${protectedBodyFilter('ev')}`
+    : policy.takesHoldersAllowList === undefined ? '' : `AND ${safeChunksFilter('ev')} AND NOT ${protectedTakesFilter('ev')}`;
+  params.push(opts.toward);
+  const toward = `$${params.length}`;
+  const rows = await execRelationalRaw<Record<string, unknown>>(engine, `
+    WITH f AS (SELECT DISTINCT unnest($6::int[]) AS id),
+    cand AS (${outBranch} UNION ${inBranch}),
+    classified AS (
+      SELECT c.*, CASE
+          WHEN c.link_source IN ('frontmatter', 'manual') OR (c.link_type = 'attended' AND c.origin_page_id IS NOT NULL)
+            THEN CASE WHEN c.from_type = ANY($2::text[]) AND c.to_type = ANY($3::text[]) THEN 'canonical' END
+          WHEN c.from_type = ANY($2::text[]) AND c.to_type = ANY($3::text[])
+            AND c.to_type = ANY($2::text[]) AND c.from_type = ANY($3::text[]) THEN 'uncertain'
+          WHEN c.from_type = ANY($2::text[]) AND c.to_type = ANY($3::text[]) THEN 'stored'
+          WHEN c.to_type = ANY($2::text[]) AND c.from_type = ANY($3::text[]) THEN 'flipped'
+        END AS orientation
+      FROM cand c
+    ),
+    semantic AS (
+      SELECT k.*,
+        CASE WHEN k.orientation = 'flipped' THEN k.to_page_id ELSE k.from_page_id END AS subject_id,
+        CASE WHEN k.orientation = 'flipped' THEN k.from_page_id ELSE k.to_page_id END AS object_id
+      FROM classified k WHERE k.orientation IS NOT NULL
+    ),
+    stepped AS (
+      SELECT s.*, CASE WHEN ${toward} = 'object' THEN s.object_id ELSE s.subject_id END AS next_id,
+        CASE s.orientation WHEN 'canonical' THEN 0 WHEN 'stored' THEN 1 WHEN 'flipped' THEN 2 ELSE 3 END AS orient_rank
+      FROM semantic s
+      WHERE (CASE WHEN ${toward} = 'object' THEN s.subject_id ELSE s.object_id END) = s.fid
+    ),
+    logical AS (
+      SELECT fid, next_id, MIN(source_id) AS source_id, MIN(lid) AS min_lid,
+        array_agg(lid ORDER BY lid) AS link_ids,
+        (array_agg(lid ORDER BY orient_rank, lid))[1] AS evidence_lid,
+        (array_agg(orientation ORDER BY orient_rank, lid))[1] AS orientation
+      FROM stepped GROUP BY fid, next_id
+    ),
+    ranked AS (
+      SELECT g.*, ROW_NUMBER() OVER (PARTITION BY g.fid ORDER BY g.min_lid) AS rn,
+        COUNT(*) OVER (PARTITION BY g.fid) AS per_frontier
+      FROM logical g
+    ),
+    deg_rows AS (
+      SELECT f.id AS fid, d.nb_id FROM f CROSS JOIN LATERAL (
+        SELECT CASE WHEN dl.from_page_id = f.id THEN dl.to_page_id ELSE dl.from_page_id END AS nb_id
+        FROM links dl
+        JOIN pages nb ON nb.id = CASE WHEN dl.from_page_id = f.id THEN dl.to_page_id ELSE dl.from_page_id END
+        WHERE (dl.from_page_id = f.id OR dl.to_page_id = f.id) AND dl.from_page_id <> dl.to_page_id
+          AND dl.link_type = ANY($4::text[]) AND dl.link_source IS DISTINCT FROM 'mentions' AND ${rankingLinkSql('dl')}
+          AND ${nb} AND ${dgOrigin} ${degreeLive}
+        ORDER BY dl.id LIMIT ${CUTOFF_DEGREE_SATURATION}
+      ) d
+    ),
+    deg AS (
+      SELECT f.id AS fid, CASE
+        WHEN (SELECT COUNT(*) FROM deg_rows r WHERE r.fid = f.id) >= ${CUTOFF_DEGREE_SATURATION} THEN ${CUTOFF_DEGREE_SATURATION}
+        ELSE (SELECT COUNT(DISTINCT r.nb_id) FROM deg_rows r WHERE r.fid = f.id)
+      END AS degree FROM f
+    )
+    SELECT r.fid, r.next_id, np.slug AS next_slug, np.type AS next_type, r.source_id, el.link_type, r.orientation,
+      r.link_ids, sf.slug AS stored_from_slug, st.slug AS stored_to_slug,
+      CASE WHEN ev.id IS NOT NULL ${textGate} THEN el.context END AS context,
+      el.origin_page_id, op.slug AS origin_slug, deg.degree AS from_degree, (r.per_frontier > $5) AS cap_hit,
+      (SELECT cc.id FROM content_chunks cc WHERE cc.page_id = r.next_id AND ${chunkGenerationProbe('cc', true)}
+        ${requiresSafeChunks(policy) ? `AND EXISTS (SELECT 1 FROM pages cp WHERE cp.id = r.next_id AND ${safeChunksFilter('cp')})` : ''}
+        ORDER BY cc.chunk_index ASC LIMIT 1) AS canonical_chunk_id
+    FROM ranked r
+    JOIN pages np ON np.id = r.next_id
+    JOIN links el ON el.id = r.evidence_lid
+    JOIN pages sf ON sf.id = el.from_page_id
+    JOIN pages st ON st.id = el.to_page_id
+    LEFT JOIN pages op ON op.id = el.origin_page_id
+    LEFT JOIN pages ev ON ev.id = COALESCE(el.origin_page_id, el.from_page_id) AND ${ev}
+    JOIN deg ON deg.fid = r.fid
+    WHERE r.rn <= $5
+    ORDER BY r.fid ASC, r.min_lid ASC`, params);
+  return rows.map(row => ({
+    from_page_id: Number(row.fid), to_page_id: Number(row.next_id), to_slug: row.next_slug as string,
+    to_type: row.next_type as string, source_id: row.source_id as string, link_type: row.link_type as string,
+    orientation: row.orientation as ChainHopEdge['orientation'],
+    link_ids: (Array.isArray(row.link_ids) ? row.link_ids : []).map(Number),
+    stored_from_slug: row.stored_from_slug as string, stored_to_slug: row.stored_to_slug as string,
+    context: row.context == null ? null : String(row.context),
+    origin_page_id: row.origin_page_id == null ? null : Number(row.origin_page_id),
+    origin_slug: row.origin_slug == null ? null : String(row.origin_slug),
+    canonical_chunk_id: row.canonical_chunk_id == null ? null : Number(row.canonical_chunk_id),
+    from_degree: Number(row.from_degree ?? 0), neighbor_cap_hit: row.cap_hit === true,
+  }));
+}
+
+const TAKE_START_SQL = `(CASE
+  WHEN t.since_date ~ '^\\d{4}-\\d{2}-\\d{2}$' THEN (t.since_date || 'T00:00:00Z')::timestamptz
+  WHEN t.since_date ~ '^\\d{4}-\\d{2}-\\d{2}[T ]' THEN t.since_date::timestamptz
+  WHEN t.since_date ~ '^\\d{4}-\\d{2}$' THEN (t.since_date || '-01T00:00:00Z')::timestamptz
+  WHEN t.since_date ~ '^\\d{4}$' THEN (t.since_date || '-01-01T00:00:00Z')::timestamptz
+  ELSE t.created_at
+END)`;
+
+const TAKE_END_SQL = `(CASE
+  WHEN t.until_date ~ '^\\d{4}-\\d{2}-\\d{2}$' THEN (t.until_date || 'T23:59:59.999999Z')::timestamptz
+  WHEN t.until_date ~ '^\\d{4}-\\d{2}-\\d{2}[T ]' THEN t.until_date::timestamptz
+  WHEN t.until_date ~ '^\\d{4}-\\d{2}$' THEN ((t.until_date || '-01')::date + interval '1 month' - interval '1 microsecond')::timestamptz
+  WHEN t.until_date ~ '^\\d{4}$' THEN ((t.until_date || '-12-31T23:59:59.999999Z'))::timestamptz
+  ELSE NULL
+END)`;
+
+/** Pre-LIMIT cutoff-aware takes search (keyword or vector) for gather.ts; fails closed on engines without raw SQL. */
+export async function searchTakesWithTemporalBounds(
+  engine: BrainEngine,
+  mode: { kind: 'keyword'; query: string } | { kind: 'vector'; embedding: Float32Array },
+  opts: PageReadPolicy & TemporalBounds & { limit?: number },
+): Promise<TakeHit[]> {
+  if (lacksRawSql(engine)) {
+    throw capabilityMissing('raw_sql', mode.kind === 'vector' ? 'searchTakesVector' : 'searchTakes');
+  }
+  const bounds = normalizedTemporalBounds(opts);
+  const limit = clampSearchLimit(opts.limit, 30, 100);
+  const params: unknown[] = [
+    mode.kind === 'keyword' ? mode.query : `[${Array.from(mode.embedding).join(',')}]`,
+    opts.takesHoldersAllowList ?? null,
+    limit,
+  ];
+  const pageFilter = pageReadFilter('p', opts, params, true) + temporalBoundsClause('p', bounds, params);
+  let takeTimeFilter = '';
+  if (bounds.beforeDate) {
+    params.push(bounds.beforeDate);
+    takeTimeFilter += ` AND ${TAKE_START_SQL} ${bounds.beforeDateInclusive ? '<=' : '<'} $${params.length}::text::timestamptz`;
+  }
+  if (bounds.afterDate) {
+    params.push(bounds.afterDate);
+    takeTimeFilter += ` AND (t.until_date IS NULL OR ${TAKE_END_SQL} IS NULL OR ${TAKE_END_SQL} ${bounds.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz)`;
+  }
+  const ownerOnlyTake = opts.excludePrivate ? ownerOnlyTakeAllowedSql('t') : '';
+  const rederiveTake = `AND ${rederiveHiddenSql('takes', 't')}`;
+  const matchSql = mode.kind === 'keyword'
+    ? 'AND $1::text <% t.claim'
+    : 'AND t.embedding IS NOT NULL';
+  const scoreSql = mode.kind === 'keyword'
+    ? 'word_similarity($1::text, t.claim)::real AS score'
+    : '(1 - (t.embedding <=> $1::vector))::real AS score';
+  const orderSql = mode.kind === 'keyword'
+    ? 'ORDER BY score DESC, t.weight DESC'
+    : 'ORDER BY t.embedding <=> $1::vector';
+  const rows = await execRelationalRaw<Record<string, unknown>>(engine, `
+    SELECT t.id AS take_id, t.page_id, p.slug AS page_slug, t.row_num,
+           t.claim, t.kind, t.holder, t.weight, t.since_date, t.until_date, t.source,
+           ${scoreSql}
+    FROM takes t
+    JOIN pages p ON p.id = t.page_id
+    WHERE t.active
+      ${matchSql}
+      AND ${pageFilter}
+      ${ownerOnlyTake}
+      ${rederiveTake}
+      ${takeTimeFilter}
+      AND ($2::text[] IS NULL OR t.holder = ANY($2::text[]))
+    ${orderSql}
+    LIMIT $3`, params);
+  return rows.map(r => takeHitRowToHit(r));
+}
+
+/** Cutoff-aware BFS graph traversal for gather.ts: filters seed, every hop endpoint, link origins, and relationship validity in SQL. */
+export async function traversePathsWithTemporalBounds(
+  engine: BrainEngine,
+  slug: string,
+  opts: PageReadPolicy & TemporalBounds & { depth?: number },
+): Promise<GraphPath[]> {
+  if (lacksRawSql(engine)) {
+    throw capabilityMissing('raw_sql', 'traversePaths');
+  }
+  const bounds = normalizedTemporalBounds(opts);
+  const depth = Math.min(Math.max(1, opts.depth ?? 2), 5);
+  const validityOn = await edgeValidityEnabled(engine);
+  const params: unknown[] = [slug, depth];
+  const seedFilter = pageReadFilter('p', opts, params, true) + temporalBoundsClause('p', bounds, params);
+  const hopFilter = pageReadFilter('p2', opts, params, true) + temporalBoundsClause('p2', bounds, params);
+  const hopOrigin = originCutoffFilterSql('l', 'lo', opts, bounds, params);
+  const hopTemporal = validityOn && bounds.beforeDate
+    ? linkTemporalSql('l', { status: 'live' }, bounds, opts.excludePrivate, params)
+    : '';
+  const rows = await execRelationalRaw<Record<string, unknown>>(engine, `
+    WITH RECURSIVE walk AS (
+      SELECT p.id, p.slug, p.source_id, 0::int AS depth, ARRAY[p.id] AS visited,
+             NULL::int AS from_id, NULL::text AS from_slug, NULL::text AS from_source_id,
+             NULL::int AS to_id, NULL::text AS to_slug, NULL::text AS to_source_id,
+             NULL::text AS link_type, NULL::text AS context
+      FROM pages p
+      WHERE p.slug = $1 AND ${seedFilter}
+      UNION ALL
+      SELECT p2.id, p2.slug, p2.source_id, w.depth + 1, w.visited || p2.id,
+             CASE WHEN l.from_page_id = w.id THEN w.id ELSE p2.id END AS from_id,
+             CASE WHEN l.from_page_id = w.id THEN w.slug ELSE p2.slug END AS from_slug,
+             CASE WHEN l.from_page_id = w.id THEN w.source_id ELSE p2.source_id END AS from_source_id,
+             CASE WHEN l.from_page_id = w.id THEN p2.id ELSE w.id END AS to_id,
+             CASE WHEN l.from_page_id = w.id THEN p2.slug ELSE w.slug END AS to_slug,
+             CASE WHEN l.from_page_id = w.id THEN p2.source_id ELSE w.source_id END AS to_source_id,
+             l.link_type, l.context
+      FROM walk w
+      JOIN links l ON (l.from_page_id = w.id OR l.to_page_id = w.id) AND l.from_page_id <> l.to_page_id
+      JOIN pages p2 ON p2.id = CASE WHEN l.from_page_id = w.id THEN l.to_page_id ELSE l.from_page_id END
+      WHERE w.depth < $2
+        AND NOT (p2.id = ANY(w.visited))
+        AND ${hopFilter}
+        AND ${hopOrigin}
+        AND ${rankingLinkSql('l')}
+        ${hopTemporal}
+    ),
+    bounded AS (SELECT * FROM walk LIMIT ${CUTOFF_TRAVERSE_WALK_CAP})
+    SELECT from_id, from_slug, from_source_id, to_id, to_slug, to_source_id, link_type, context, depth
+    FROM (
+      SELECT DISTINCT ON (from_id, to_id, link_type, depth)
+             from_id, from_slug, from_source_id, to_id, to_slug, to_source_id, link_type, context, depth
+      FROM bounded
+      WHERE depth > 0
+      ORDER BY from_id, to_id, link_type, depth
+    ) dedup
+    ORDER BY depth, from_slug, to_slug, from_source_id, to_source_id
+    LIMIT ${CUTOFF_TRAVERSE_PATH_CAP}`, params);
+  return rows.map(r => ({
+    from_slug: r.from_slug as string,
+    from_source_id: r.from_source_id as string,
+    to_slug: r.to_slug as string,
+    to_source_id: r.to_source_id as string,
+    link_type: r.link_type as string,
+    context: (r.context as string) || '',
+    depth: Number(r.depth),
+  }));
+}
+

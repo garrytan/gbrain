@@ -27,6 +27,7 @@ import { outOfAttemptsHold, GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP, contentRepairArgv,
 import { fenceHoldLocation, fenceHoldRelay, type FenceAutoRepair, type FenceHoldLocation } from '../fence-repair/hold-fix.ts';
 import { COVERAGE_COUNT_CAP, type CoverageRelevance } from '../search/retrieval-coverage.ts';
 import { READERS_FIX_EFFECT } from './readers-request.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
 
@@ -263,7 +264,8 @@ export async function stampHeldHits(engine: Exec, hits: Array<{ page_id?: number
           AND ((h.completed_keys->0->>'page_id')=ANY($2::text[]) OR p.type=ANY($4::text[])
             OR lower(concat_ws(' ', h.completed_keys->0->>'path', h.completed_keys->0->>'slug', p.title)) ~ ANY($5::text[]))
         LIMIT ${COVERAGE_COUNT_CAP}) x)`, params);
-  } catch {
+  } catch (err) {
+    if (scope.beforeDate) rethrowCapabilityRefusal(err);
     return { coverage, couldAffect: null };
   }
   let couldAffect: number | null = null;

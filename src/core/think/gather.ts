@@ -19,6 +19,7 @@ import type { BrainEngine, TakeHit, Take } from '../engine.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { EXTERNAL_DATA_RULE, needsDataEnvelope, trustAttributes } from '../eligibility/labels.ts';
 import { hybridSearch } from '../search/hybrid.ts';
+import { searchTakesWithTemporalBounds, traversePathsWithTemporalBounds } from '../search/relational-recall.ts';
 import { withLiteralQueryOperators } from '../search/query-operators.ts';
 import { INTERNAL_BREADTH_SEARCH_OPTS } from '../search/internal-breadth.ts';
 import { resolveHardExcludes } from '../search/source-boost.ts';
@@ -146,24 +147,10 @@ interface GatherDateBounds {
   beforeDateInclusive?: boolean;
 }
 
-function resolveGatherDateBounds(opts: ThinkGatherOpts): GatherDateBounds {
-  if (opts.afterDate || opts.beforeDate) {
-    return {
-      ...(opts.afterDate ? { afterDate: opts.afterDate, afterDateInclusive: opts.afterDateInclusive } : {}),
-      ...(opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : {}),
-    };
-  }
-  if (opts.since || opts.until) {
-    if (opts.until?.trim() === '9999-12-31') {
-      const sinceBounds = opts.since ? resolveSearchDateBounds({ since: opts.since }) : {};
-      return { ...sinceBounds, beforeDate: '9999-12-31T23:59:59.999999Z', beforeDateInclusive: true };
-    }
-    return resolveSearchDateBounds({ since: opts.since, until: opts.until });
-  }
-  if (opts.window && opts.windowSource === 'caller' && opts.window.endMs !== null) {
-    return { beforeDate: new Date(opts.window.endMs).toISOString(), beforeDateInclusive: true };
-  }
-  return {};
+function normalizeIsoString(raw: string): string {
+  const s = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return `${s}T00:00:00Z`;
+  return s.replace(/^(\d{4}-\d{2}-\d{2}) /, '$1T').replace(/([+-]\d{2})$/, '$1:00');
 }
 
 function parseIsoMs(raw: string | Date | null | undefined): number | null {
@@ -171,8 +158,49 @@ function parseIsoMs(raw: string | Date | null | undefined): number | null {
   if (raw instanceof Date) return Number.isFinite(raw.getTime()) ? raw.getTime() : null;
   const s = String(raw).trim();
   if (!s) return null;
-  const ms = /^\d{4}-\d{2}-\d{2}$/.test(s) ? Date.parse(`${s}T00:00:00Z`) : Date.parse(s.replace(' ', 'T'));
+  const ms = Date.parse(normalizeIsoString(s));
   return Number.isFinite(ms) ? ms : null;
+}
+
+function validateExplicitBound(raw: string, field: string): string {
+  const normalized = normalizeIsoString(raw);
+  if (parseIsoMs(normalized) === null) {
+    throw new TypeError(`invalid ${field} timestamp: ${JSON.stringify(raw)}`);
+  }
+  return normalized;
+}
+
+function resolveGatherDateBounds(opts: ThinkGatherOpts): GatherDateBounds {
+  const out: GatherDateBounds = {};
+  if (opts.since || opts.until) {
+    const base = opts.until?.trim() === '9999-12-31'
+      ? {
+          ...(opts.since ? resolveSearchDateBounds({ since: opts.since }) : {}),
+          beforeDate: '9999-12-31T23:59:59.999999Z',
+          beforeDateInclusive: true,
+        }
+      : resolveSearchDateBounds({ since: opts.since, until: opts.until });
+    Object.assign(out, base);
+  }
+  if (opts.afterDate !== undefined) {
+    out.afterDate = validateExplicitBound(opts.afterDate, 'afterDate');
+    out.afterDateInclusive = opts.afterDateInclusive;
+  }
+  if (opts.beforeDate !== undefined) {
+    out.beforeDate = validateExplicitBound(opts.beforeDate, 'beforeDate');
+    out.beforeDateInclusive = opts.beforeDateInclusive;
+  }
+  if (opts.window && opts.windowSource === 'caller') {
+    if (!out.afterDate && opts.window.startMs !== null) {
+      out.afterDate = new Date(opts.window.startMs).toISOString();
+      out.afterDateInclusive = true;
+    }
+    if (!out.beforeDate && opts.window.endMs !== null) {
+      out.beforeDate = new Date(opts.window.endMs).toISOString();
+      out.beforeDateInclusive = true;
+    }
+  }
+  return out;
 }
 
 function timestampInBounds(ms: number | null, bounds: GatherDateBounds): boolean {
@@ -180,11 +208,13 @@ function timestampInBounds(ms: number | null, bounds: GatherDateBounds): boolean
   if (ms === null || !Number.isFinite(ms)) return false;
   if (bounds.afterDate) {
     const afterMs = parseIsoMs(bounds.afterDate);
-    if (afterMs !== null && (bounds.afterDateInclusive ? ms < afterMs : ms <= afterMs)) return false;
+    if (afterMs === null) return false;
+    if (bounds.afterDateInclusive ? ms < afterMs : ms <= afterMs) return false;
   }
   if (bounds.beforeDate) {
     const beforeMs = parseIsoMs(bounds.beforeDate);
-    if (beforeMs !== null && (bounds.beforeDateInclusive ? ms > beforeMs : ms >= beforeMs)) return false;
+    if (beforeMs === null) return false;
+    if (bounds.beforeDateInclusive ? ms > beforeMs : ms >= beforeMs) return false;
   }
   return true;
 }
@@ -315,43 +345,19 @@ export async function runGather(
     return [] as SearchResult[];
   });
 
-  const filterTakeHitsByBounds = async (hits: TakeHit[]): Promise<TakeHit[]> => {
-    if (!hasDateBounds || hits.length === 0) return hits;
-    const dateOk = hits.filter(h => !h.since_date || timestampInBounds(parseIsoMs(h.since_date), resolvedBounds));
-    if (dateOk.length === 0) return [];
-    const candidateSources = opts.sourceIds && opts.sourceIds.length > 0
-      ? opts.sourceIds
-      : opts.sourceId
-        ? [opts.sourceId]
-        : await engine.listSourceIds();
-    const sources = candidateSources.length > 0 ? candidateSources : ['default'];
-    if (sources.length === 1) {
-      const sid = sources[0]!;
-      const okPages = await eligibleRefKeys(engine, dateOk.map(h => ({ slug: h.page_slug, source_id: sid })), resolvedBounds, pageScope);
-      return dateOk.filter(h => okPages.has(`${sid}::${h.page_slug}`));
-    }
-    const okPageIds = new Set<number>();
-    const uniquePages = new Map<number, string>();
-    for (const h of dateOk) uniquePages.set(h.page_id, h.page_slug);
-    await Promise.all([...uniquePages.entries()].map(async ([pageId, slug]) => {
-      for (const sid of sources) {
-        const page = await engine.getPage(slug, { ...pageScope, sourceId: sid, sourceIds: undefined });
-        if (page && page.id === pageId) {
-          if (pageRowInBounds(page, resolvedBounds)) okPageIds.add(pageId);
-          return;
-        }
-      }
-    }));
-    return dateOk.filter(h => okPageIds.has(h.page_id));
-  };
-
   // Stream 2: keyword search across takes.
-  const takesKwPromise = engine.searchTakes(opts.question, {
-    limit: takesLimit,
-    ...pageScope,
-    ...resolvedBounds,
-    eligibility: {},
-  }).then(filterTakeHitsByBounds).catch((e) => {
+  const takesKwPromise = (hasDateBounds
+    ? searchTakesWithTemporalBounds(engine, { kind: 'keyword', query: opts.question }, {
+        limit: takesLimit,
+        ...pageScope,
+        ...resolvedBounds,
+      })
+    : engine.searchTakes(opts.question, {
+        limit: takesLimit,
+        ...pageScope,
+        eligibility: {},
+      })
+  ).catch((e) => {
     rethrowCapabilityRefusal(e);
     warnings.push('GATHER_TAKES_KEYWORD_FAILED');
     process.stderr.write(`[think.gather] takes-keyword stream failed: ${(e as Error).message}\n`);
@@ -360,12 +366,18 @@ export async function runGather(
 
   // Stream 3: vector search across takes (only when an embedding is supplied).
   const takesVecPromise: Promise<TakeHit[]> = opts.questionEmbedding
-    ? engine.searchTakesVector(opts.questionEmbedding, {
-        limit: takesLimit,
-        ...pageScope,
-        ...resolvedBounds,
-        eligibility: {},
-      }).then(filterTakeHitsByBounds).catch((e) => {
+    ? (hasDateBounds
+        ? searchTakesWithTemporalBounds(engine, { kind: 'vector', embedding: opts.questionEmbedding }, {
+            limit: takesLimit,
+            ...pageScope,
+            ...resolvedBounds,
+          })
+        : engine.searchTakesVector(opts.questionEmbedding, {
+            limit: takesLimit,
+            ...pageScope,
+            eligibility: {},
+          })
+      ).catch((e) => {
         rethrowCapabilityRefusal(e);
         warnings.push('GATHER_TAKES_VECTOR_FAILED');
         process.stderr.write(`[think.gather] takes-vector stream failed: ${(e as Error).message}\n`);
@@ -377,18 +389,11 @@ export async function runGather(
   let graphFailed = false;
   const graphRefs: Array<{ slug: string; sourceId: string }> = [];
   const graphPromise: Promise<string[]> = opts.anchor
-    ? engine.traversePaths(opts.anchor, { depth: graphDepth, direction: 'both', ...pageScope, ...resolvedBounds })
-        .then(async paths => {
-          let kept = paths;
-          if (hasDateBounds && paths.length > 0) {
-            const ok = await eligibleRefKeys(
-              engine,
-              paths.flatMap(p => [{ slug: p.from_slug, source_id: p.from_source_id }, { slug: p.to_slug, source_id: p.to_source_id }]),
-              resolvedBounds,
-              pageScope,
-            );
-            kept = paths.filter(p => ok.has(`${p.from_source_id}::${p.from_slug}`) && ok.has(`${p.to_source_id}::${p.to_slug}`));
-          }
+    ? (hasDateBounds
+        ? traversePathsWithTemporalBounds(engine, opts.anchor, { depth: graphDepth, ...pageScope, ...resolvedBounds })
+        : engine.traversePaths(opts.anchor, { depth: graphDepth, direction: 'both', ...pageScope })
+      )
+        .then((kept) => {
           const slugs = new Set<string>();
           for (const p of kept) {
             slugs.add(p.from_slug);
@@ -412,8 +417,28 @@ export async function runGather(
   // anchor CONTENT to the prompt. Fetch the page directly so its
   // compiled_truth always reaches the <pages> block.
   let anchorHydrateFailed = false;
+  const resolveAnchorPage = async (): Promise<Page | null> => {
+    const slug = opts.anchor!;
+    if (!hasDateBounds) {
+      return engine.getPage(slug, pageScope);
+    }
+    const sources = opts.sourceIds && opts.sourceIds.length > 0
+      ? [...opts.sourceIds].sort()
+      : opts.sourceId
+        ? [opts.sourceId]
+        : (await engine.listSourceIds()).sort();
+    if (sources.length <= 1) {
+      const page = await engine.getPage(slug, { ...pageScope, ...resolvedBounds });
+      return page && pageRowInBounds(page, resolvedBounds) ? page : null;
+    }
+    for (const sid of sources) {
+      const page = await engine.getPage(slug, { ...pageScope, sourceId: sid, sourceIds: undefined, ...resolvedBounds });
+      if (page && pageRowInBounds(page, resolvedBounds)) return page;
+    }
+    return null;
+  };
   const anchorPagePromise: Promise<Page | null> = opts.anchor
-    ? engine.getPage(opts.anchor, { ...pageScope, ...resolvedBounds }).catch((e) => {
+    ? resolveAnchorPage().catch((e) => {
         rethrowCapabilityRefusal(e);
         anchorHydrateFailed = true;
         warnings.push('GATHER_ANCHOR_HYDRATE_FAILED');

@@ -12,9 +12,10 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import * as entitiesResolve from '../../src/core/entities/resolve.ts';
 import * as linkValidity from '../../src/core/link-validity.ts';
 import {
-  buildRelationshipState, edgeMatchesTemporal, relationSemantics, statusAt,
+  buildRelationshipState, edgeMatchesTemporal, parseDuring, relationSemantics, setPackRelationSemantics, statusAt,
   type AssertionEvidence, type EdgeStatusFilter, type TransitionEvidence, type TransitionProducer,
 } from '../../src/core/link-validity.ts';
+import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
 import { refreshRelationships } from '../../src/core/link-relationships.ts';
 import { buildRelationalArm } from '../../src/core/search/relational-recall.ts';
 import { runGather } from '../../src/core/think/gather.ts';
@@ -260,15 +261,67 @@ export async function scenarioB2EntityResolverCutoffAndPrivacy(engine: BrainEngi
   expect(await resolveWithOpts(engine, src, 'companies/acme-live', { until: '9999-12-31' }))
     .toEqual({ slug: 'companies/acme-live', source: 'exact_page' });
 
-  // Rust fail-closed: engine without raw_sql refuses cutoff-aware resolution
-  const rustLikeEngine = { capabilities: new Set(['pages', 'links']) } as unknown as BrainEngine;
-  let rustErr: unknown;
-  try {
-    await resolveWithOpts(rustLikeEngine, src, 'Carol', { beforeDate: CUTOFF });
-  } catch (e) {
-    rustErr = e;
+  // Rust fail-closed across all B2 entry points (specialist-batched#6)
+  const rustLikeEngine = {
+    capabilities: new Set(['pages', 'links']),
+    executeRaw: async () => { throw capabilityMissing('raw_sql', 'executeRaw'); },
+  } as unknown as BrainEngine;
+  for (const fn of [
+    () => resolveWithOpts(rustLikeEngine, src, 'Carol', { beforeDate: CUTOFF }),
+    () => entitiesResolve.findPrefixCandidates(rustLikeEngine, src, 'carol', { beforeDate: CUTOFF, beforeDateInclusive: true }),
+    () => followRet(rustLikeEngine, src, 'companies/acme-live', 'none', { liveReadPolicy: true }),
+    () => entitiesResolve.entityReferenceCandidates(rustLikeEngine, src, 'Carol', { beforeDate: CUTOFF, beforeDateInclusive: true }),
+  ]) {
+    let rustErr: unknown;
+    try { await fn(); } catch (e) { rustErr = e; }
+    expect(isEngineCapabilityRefusal(rustErr)).toBe(true);
   }
-  expect(isEngineCapabilityRefusal(rustErr)).toBe(true);
+  const throwingExecEngine = {
+    executeRaw: async () => { throw capabilityMissing('raw_sql', 'executeRaw'); },
+  } as unknown as BrainEngine;
+  let prefixThrowErr: unknown;
+  try {
+    await entitiesResolve.findPrefixCandidates(throwingExecEngine, src, 'carol', { beforeDate: CUTOFF, beforeDateInclusive: true });
+  } catch (e) { prefixThrowErr = e; }
+  expect(isEngineCapabilityRefusal(prefixThrowErr)).toBe(true);
+
+  // red-team#7: findPrefixCandidates connection_count excludes post-cutoff & private neighbors/origins
+  await seedPage(engine, 'people/zoe-one', { sourceId: src, type: 'person', title: 'Zoe One', effectiveDate: PRE_DATE });
+  await seedPage(engine, 'people/zoe-two', { sourceId: src, type: 'person', title: 'Zoe Two', effectiveDate: PRE_DATE });
+  await seedPage(engine, 'people/zoe-post-nb', { sourceId: src, type: 'person', title: 'Zoe Post Neighbor', effectiveDate: POST_DATE });
+  await seedPage(engine, 'notes/zoe-priv-nb', { sourceId: src, type: 'note', title: 'Zoe Priv Note', effectiveDate: PRE_DATE, frontmatter: { visibility: 'private' } });
+  await engine.addLink('people/zoe-two', 'people/zoe-post-nb', 'post link', 'related', 'markdown', 'people/zoe-post-nb', undefined, { fromSourceId: src, toSourceId: src, originSourceId: src });
+  await engine.addLink('people/zoe-two', 'notes/zoe-priv-nb', 'priv link', 'related', 'markdown', 'notes/zoe-priv-nb', undefined, { fromSourceId: src, toSourceId: src, originSourceId: src });
+  const zoeCands = await entitiesResolve.findPrefixCandidates(engine, src, 'zoe', {
+    beforeDate: CUTOFF, beforeDateInclusive: true, excludePrivate: true,
+  });
+  expect(zoeCands.map(c => ({ slug: c.slug, count: Number(c.connection_count) }))).toEqual([
+    { slug: 'people/zoe-one', count: 0 },
+    { slug: 'people/zoe-two', count: 0 },
+  ]);
+
+  // specialist-batched#8: resolveStrictEntityReference, entityReferenceCandidates, followRetirement under minTrust, quarantine, archived source
+  await seedPage(engine, 'people/quar-entity', {
+    sourceId: src, type: 'person', title: 'Quar Entity', effectiveDate: PRE_DATE,
+    frontmatter: { quarantine: true },
+  });
+  await seedPage(engine, 'people/low-trust-entity', {
+    sourceId: src, type: 'person', title: 'Low Trust Entity', effectiveDate: PRE_DATE,
+  });
+  await engine.executeRaw(`UPDATE pages SET trust_tier = 'external_untrusted' WHERE source_id = $1 AND slug = 'people/low-trust-entity'`, [src]);
+  expect((await entitiesResolve.resolveStrictEntityReference(engine, src, 'people/quar-entity', { liveReadPolicy: true })).slug).toBeNull();
+  expect((await entitiesResolve.resolveStrictEntityReference(engine, src, 'people/low-trust-entity', { minTrust: 'operator_curated' })).slug).toBeNull();
+  expect(await entitiesResolve.entityReferenceCandidates(engine, src, 'Quar Entity', { liveReadPolicy: true })).not.toContain('people/quar-entity');
+  expect(await entitiesResolve.entityReferenceCandidates(engine, src, 'Low Trust Entity', { minTrust: 'operator_curated' })).not.toContain('people/low-trust-entity');
+  expect(await followRet(engine, src, 'people/quar-entity', 'none', { liveReadPolicy: true })).toBeNull();
+  expect(await followRet(engine, src, 'people/low-trust-entity', 'none', { minTrust: 'operator_curated' })).toBeNull();
+
+  const archSrc = 'b2-archived-src';
+  await ensureSource(engine, archSrc);
+  await seedPage(engine, 'people/arch-person', { sourceId: archSrc, type: 'person', title: 'Arch Person', effectiveDate: PRE_DATE });
+  await engine.executeRaw('UPDATE sources SET archived = true WHERE id = $1', [archSrc]);
+  expect(await followRet(engine, archSrc, 'people/arch-person', 'none', { liveReadPolicy: true })).toBeNull();
+  expect((await entitiesResolve.resolveStrictEntityReference(engine, archSrc, 'people/arch-person', { liveReadPolicy: true })).slug).toBeNull();
 }
 
 export async function scenarioLinkValidityFinding1AclAndYear0001(engine: BrainEngine): Promise<void> {
@@ -314,7 +367,7 @@ export async function scenarioLinkValidityFinding1AclAndYear0001(engine: BrainEn
     const params: unknown[] = [fromId, toId];
     const pred = temporalFilterSql('l', opts, params);
     const rows = await engine.executeRaw<{ ok: boolean }>(
-      `SELECT (${pred}) AS ok FROM links l WHERE l.from_page_id = $1 AND l.to_page_id = $2 AND l.link_type = 'works_at' LIMIT 1`,
+      `SELECT (${pred}) AS ok FROM links l WHERE l.from_page_id = $1 AND l.to_page_id = $2 AND l.link_type = 'works_at' AND l.origin_page_id = $1 LIMIT 1`,
       params,
     );
     return rows[0]?.ok === true;
@@ -361,6 +414,148 @@ export async function scenarioLinkValidityFinding1AclAndYear0001(engine: BrainEn
   // And verify owner/member caller-scoped filter actually honored the readable private end transition (so it is false, not live)
   expect(beforeCaller.get('owner')).toBe(false);
   expect(beforeCaller.get('anonymous')).toBe(true);
+
+  // red-team#8: SQL size with excludePrivate + privatePagesFilterForCaller stays compact (< 60 KB)
+  const sizeParams: unknown[] = [];
+  const compactSql = withCallerAccess(callers[2]!.access, () =>
+    temporalFilterSql('l', {
+      status: 'live', asOf: '2026-01-15', excludePrivate: true,
+      beforeDate: CUTOFF, beforeDateInclusive: true, originPublicFilter: privatePagesFilterForCaller,
+    }, sizeParams));
+  expect(compactSql.length).toBeLessThan(60_000);
+
+  // red-team#6 (a): link whose sole origin_page_id is post-cutoff MUST NOT match temporalRelationshipFilterSql (live or all)
+  const postOnlyTargetId = await seedPage(engine, 'companies/post-only-origin-co', {
+    sourceId: src, type: 'company', title: 'Post Only Origin Co', effectiveDate: PRE_DATE,
+  });
+  await engine.executeRaw(
+    `INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id, assertion_tense)
+     VALUES ($1, $2, 'works_at', 'sole post origin', 'markdown', $3, 'present')`,
+    [fromId, postOnlyTargetId, postPubOriginId],
+  );
+  for (const st of ['live', 'all'] as const) {
+    const p: unknown[] = [fromId, postOnlyTargetId];
+    const pred = temporalFilterSql('l', { status: st, beforeDate: CUTOFF, beforeDateInclusive: true }, p);
+    const rows = await engine.executeRaw<{ ok: boolean }>(
+      `SELECT (${pred}) AS ok FROM links l WHERE l.from_page_id = $1 AND l.to_page_id = $2 AND l.link_type = 'works_at'`,
+      p,
+    );
+    expect(rows.every(r => r.ok === false)).toBe(true);
+  }
+
+  // red-team#6 (b): unset beforeDate with custom originPublicFilter MUST preserve caller ACL (never silently drop to world-only)
+  const ownerNoCutoff = await withCallerAccess(callers[1]!.access, async () => {
+    const p: unknown[] = [fromId, toId];
+    const pred = temporalFilterSql('l', { status: 'live', asOf: '2026-01-15', excludePrivate: true, originPublicFilter: privatePagesFilterForCaller }, p);
+    const rows = await engine.executeRaw<{ ok: boolean }>(
+      `SELECT (${pred}) AS ok FROM links l WHERE l.from_page_id = $1 AND l.to_page_id = $2 AND l.link_type = 'works_at' AND l.origin_page_id = $1 LIMIT 1`,
+      p,
+    );
+    return rows[0]?.ok === true;
+  });
+  expect(ownerNoCutoff).toBe(false);
+
+  // specialist-batched#1: pack-declared link type with quotes MUST be parameterized, never SQL-interpolated
+  try {
+    setPackRelationSemantics(new Map([["x']) OR TRUE --", 'state']]));
+    const p: unknown[] = [];
+    const pred = temporalFilterSql('l', { status: 'live', beforeDate: CUTOFF, beforeDateInclusive: true }, p);
+    expect(pred).not.toContain('OR TRUE');
+    expect(p.some(v => Array.isArray(v) && v.includes("x']) OR TRUE --"))).toBe(true);
+    const pExec: unknown[] = [fromId, toId];
+    const predExec = temporalFilterSql('l', { status: 'live', beforeDate: CUTOFF, beforeDateInclusive: true }, pExec);
+    const execRows = await engine.executeRaw<{ ok: boolean }>(
+      `SELECT (${predExec}) AS ok FROM links l WHERE l.from_page_id = $1 AND l.to_page_id = $2 AND l.link_type = 'works_at' AND l.origin_page_id = $1 LIMIT 1`,
+      pExec,
+    );
+    expect(execRows.length).toBe(1);
+  } finally {
+    setPackRelationSemantics(new Map());
+  }
+
+  // specialist-batched#2: unprimed read preserves pack-declared state semantics ('board_member') across post-cutoff writes
+  const bmTargetId = await seedPage(engine, 'companies/pack-board-co', {
+    sourceId: src, type: 'company', title: 'Pack Board Co', effectiveDate: PRE_DATE,
+  });
+  try {
+    setPackRelationSemantics(new Map([['board_member', 'state']]));
+    await engine.executeRaw(
+      `INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id, assertion_tense)
+       VALUES ($1, $2, 'board_member', 'was board member', 'markdown', $1, 'past')`,
+      [fromId, bmTargetId],
+    );
+    await refreshRelationships(engine, [{ from_page_id: fromId, to_page_id: bmTargetId, link_type: 'board_member' }]);
+  } finally {
+    setPackRelationSemantics(new Map());
+  }
+  const evalBm = async () => {
+    const p: unknown[] = [fromId, bmTargetId];
+    const pred = temporalFilterSql('l', { status: 'live', asOf: '2026-01-15', beforeDate: CUTOFF, beforeDateInclusive: true }, p);
+    const rows = await engine.executeRaw<{ ok: boolean }>(
+      `SELECT (${pred}) AS ok FROM links l WHERE l.from_page_id = $1 AND l.to_page_id = $2 AND l.link_type = 'board_member' AND l.origin_page_id = $1 LIMIT 1`,
+      p,
+    );
+    return rows[0]?.ok === true;
+  };
+  expect(await evalBm()).toBe(false);
+  await engine.executeRaw(
+    `INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id, assertion_tense)
+     VALUES ($1, $2, 'board_member', 'post rejoined', 'markdown', $3, 'present')`,
+    [fromId, bmTargetId, postPubOriginId],
+  );
+  await refreshRelationships(engine, [{ from_page_id: fromId, to_page_id: bmTargetId, link_type: 'board_member' }]);
+  expect(await evalBm()).toBe(false);
+
+  // specialist-batched#7: omitted asOf UTC midnight inclusive vs exclusive boundary for live & ended
+  const midTargetId = await seedPage(engine, 'companies/midnight-co', {
+    sourceId: src, type: 'company', title: 'Midnight Co', effectiveDate: PRE_DATE,
+  });
+  await engine.executeRaw(
+    `INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id, assertion_tense)
+     VALUES ($1, $2, 'works_at', 'worked until 2026-01-16', 'markdown', $1, 'present')`,
+    [fromId, midTargetId],
+  );
+  await engine.executeRaw(
+    `INSERT INTO link_transitions (source_id, from_page_id, to_page_id, link_type, kind, occurred_on, producer, origin_page_id, created_at)
+     VALUES ($1, $2, $3, 'works_at', 'end', DATE '2026-01-16', 'explicit', $2, $4::timestamptz)`,
+    [src, fromId, midTargetId, PRE_DATE],
+  );
+  await refreshRelationships(engine, [{ from_page_id: fromId, to_page_id: midTargetId, link_type: 'works_at' }]);
+  const evalMidnight = async (status: EdgeStatusFilter, inclusive: boolean) => {
+    const p: unknown[] = [fromId, midTargetId];
+    const pred = temporalFilterSql('l', { status, beforeDate: '2026-01-16T00:00:00.000Z', beforeDateInclusive: inclusive }, p);
+    const rows = await engine.executeRaw<{ ok: boolean }>(
+      `SELECT (${pred}) AS ok FROM links l WHERE l.from_page_id = $1 AND l.to_page_id = $2 AND l.link_type = 'works_at' AND l.origin_page_id = $1 LIMIT 1`,
+      p,
+    );
+    return rows[0]?.ok === true;
+  };
+  expect(await evalMidnight('live', false)).toBe(true);
+  expect(await evalMidnight('live', true)).toBe(false);
+  expect(await evalMidnight('ended', false)).toBe(false);
+  expect(await evalMidnight('ended', true)).toBe(true);
+  await engine.executeRaw(
+    `INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id, assertion_tense)
+     VALUES ($1, $2, 'works_at', 'post note', 'markdown', $3, 'present')`,
+    [fromId, midTargetId, postPubOriginId],
+  );
+  await refreshRelationships(engine, [{ from_page_id: fromId, to_page_id: midTargetId, link_type: 'works_at' }]);
+  expect(await evalMidnight('live', false)).toBe(true);
+  expect(await evalMidnight('live', true)).toBe(false);
+  expect(await evalMidnight('ended', false)).toBe(false);
+  expect(await evalMidnight('ended', true)).toBe(true);
+
+  // red-team#10: parseDuring year 9999 boundary (9999, 9999-12, 9999-12-31) + live SQL evaluation
+  expect(parseDuring('9999-12-31')).toEqual({ from: '9999-12-31', until: '10000-01-01' });
+  expect(parseDuring('9999-12')).toEqual({ from: '9999-12-01', until: '10000-01-01' });
+  expect(parseDuring('9999')).toEqual({ from: '9999-01-01', until: '10000-01-01' });
+  const d9999Params: unknown[] = [fromId, toId];
+  const d9999Pred = temporalFilterSql('l', { during: parseDuring('9999-12-31')!, beforeDate: CUTOFF, beforeDateInclusive: true }, d9999Params);
+  const d9999Rows = await engine.executeRaw<{ ok: boolean }>(
+    `SELECT (${d9999Pred}) AS ok FROM links l WHERE l.from_page_id = $1 AND l.to_page_id = $2 AND l.link_type = 'works_at' AND l.origin_page_id = $1 LIMIT 1`,
+    d9999Params,
+  );
+  expect(d9999Rows.length).toBe(1);
 }
 
 export async function scenarioLinkValidityDifferentialFuzz360(engine: BrainEngine): Promise<void> {
@@ -459,15 +654,28 @@ export async function scenarioLinkValidityDifferentialFuzz360(engine: BrainEngin
       );
     }
 
+    const visiblePreOrigin = preAsserts.find(a => !excludePrivate || a.isPublic);
+    const expectedVisible = visiblePreOrigin ? expected : false;
     const runSql = async () => {
       const params: unknown[] = [fromId, toId, linkType];
       const pred = temporalFilterSql('l', { status, asOf, during, excludePrivate, beforeDate: CUTOFF, beforeDateInclusive: true }, params);
-      const rows = await engine.executeRaw<{ ok: boolean }>(
-        `SELECT (${pred}) AS ok FROM links l WHERE l.from_page_id = $1 AND l.to_page_id = $2 AND l.link_type = $3 LIMIT 1`,
+      const rows = await engine.executeRaw<{ origin_page_id: number | null; ok: boolean }>(
+        `SELECT l.origin_page_id, (${pred}) AS ok FROM links l WHERE l.from_page_id = $1 AND l.to_page_id = $2 AND l.link_type = $3`,
         params,
       );
-      return rows[0]?.ok === true;
+      for (const r of rows) {
+        const oid = r.origin_page_id;
+        const isPostOrigin = oid === postPub || oid === postPriv;
+        const isPrivOrigin = excludePrivate && (oid === prePriv || oid === postPriv);
+        if ((isPostOrigin || isPrivOrigin) && r.ok) {
+          return !expectedVisible;
+        }
+      }
+      if (!visiblePreOrigin) return rows.some(r => r.ok);
+      const visRow = rows.find(r => r.origin_page_id === visiblePreOrigin.originId);
+      return visRow?.ok === true;
     };
+    expected = expectedVisible;
 
     const actualBefore = await runSql();
     if (actualBefore !== expected) {
@@ -570,15 +778,87 @@ export async function scenarioRelationalRecallFindings4And5(engine: BrainEngine)
   } as Record<string, unknown>);
   expect(metaErrored).toBe(false);
 
-  // Rust fail-closed on cutoff
+  // specialist-batched#3: block post-cutoff link origins, 2-hop post-cutoff bridges, and post-cutoff end transitions
+  await seedPage(engine, 'people/carol-pre', { sourceId: src, type: 'person', title: 'Carol Pre', effectiveDate: PRE_DATE });
+  await seedPage(engine, 'notes/post-origin-rr', { sourceId: src, type: 'note', title: 'Post Origin RR', effectiveDate: POST_DATE });
+  await engine.addLink('people/carol-pre', 'companies/widget-co', 'post-origin link', 'works_at', 'markdown', 'notes/post-origin-rr', undefined, { fromSourceId: src, toSourceId: src, originSourceId: src });
+
+  await seedPage(engine, 'people/bridge-post', { sourceId: src, type: 'person', title: 'Bridge Post', effectiveDate: POST_DATE });
+  await seedPage(engine, 'people/hop2-pre', { sourceId: src, type: 'person', title: 'Hop2 Pre', effectiveDate: PRE_DATE });
+  await engine.addLink('companies/widget-co', 'people/bridge-post', 'hop1', 'works_at', 'markdown', 'people/bridge-post', undefined, { fromSourceId: src, toSourceId: src, originSourceId: src });
+  await engine.addLink('people/bridge-post', 'people/hop2-pre', 'hop2', 'works_at', 'markdown', 'people/bridge-post', undefined, { fromSourceId: src, toSourceId: src, originSourceId: src });
+
+  const davePreId = await seedPage(engine, 'people/dave-pre', { sourceId: src, type: 'person', title: 'Dave Pre', effectiveDate: PRE_DATE });
+  const [{ id: widgetCoId }] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE source_id = $1 AND slug = 'companies/widget-co'`, [src]);
+  const [{ id: postOriginRrId }] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE source_id = $1 AND slug = 'notes/post-origin-rr'`, [src]);
+  await engine.addLink('people/dave-pre', 'companies/widget-co', 'Dave works at Widget Co', 'works_at', 'markdown', 'people/dave-pre', undefined, { fromSourceId: src, toSourceId: src, originSourceId: src });
+  await engine.executeRaw(
+    `INSERT INTO link_transitions (source_id, from_page_id, to_page_id, link_type, kind, occurred_on, producer, origin_page_id, created_at)
+     VALUES ($1, $2, $3, 'works_at', 'end', DATE '2026-01-10', 'explicit', $4, $5::timestamptz)`,
+    [src, davePreId, widgetCoId, postOriginRrId, POST_DATE],
+  );
+  await refreshRelationships(engine, [{ from_page_id: davePreId, to_page_id: widgetCoId, link_type: 'works_at' }]);
+
+  const guardedArm = await buildRelationalArm(engine, 'Who works at widget-co?', { ...rrOpts, depth: 2 });
+  const guardedSlugs = guardedArm.map(r => r.slug);
+  expect(guardedSlugs).toContain('people/alice-example');
+  expect(guardedSlugs).toContain('people/dave-pre');
+  expect(guardedSlugs).not.toContain('people/carol-pre');
+  expect(guardedSlugs).not.toContain('people/hop2-pre');
+  expect(guardedArm.flatMap(r => r.relational_path ?? [])).not.toContain('people/bridge-post');
+
+  // specialist-batched#5: Postgres +00 two-digit offset parses cleanly in cutoffAsOfDay
+  const plusZeroArm = await buildRelationalArm(engine, 'Who works at widget-co?', {
+    sourceId: src, beforeDate: '2026-01-15 23:59:59+00', beforeDateInclusive: true,
+  });
+  expect(plusZeroArm.map(r => r.slug)).toContain('people/alice-example');
+  expect(plusZeroArm.map(r => r.slug)).not.toContain('people/bob-post');
+
+  // specialist-batched#11: planner: true (multi-hop chain), orientOneHop: true, connects, afterDate, and planChain Rust fail-closed
+  await seedPage(engine, 'people/elena-pre', { sourceId: src, type: 'person', title: 'Elena Pre', effectiveDate: PRE_DATE });
+  await seedPage(engine, 'people/elena-post', { sourceId: src, type: 'person', title: 'Elena Post', effectiveDate: POST_DATE });
+  await seedPage(engine, 'companies/startup-pre', { sourceId: src, type: 'company', title: 'Startup Pre', effectiveDate: PRE_DATE });
+  await seedPage(engine, 'companies/startup-post', { sourceId: src, type: 'company', title: 'Startup Post', effectiveDate: POST_DATE });
+  await seedPage(engine, 'people/clara-pre', { sourceId: src, type: 'person', title: 'Clara Pre', effectiveDate: PRE_DATE });
+  await engine.addLink('people/clara-pre', 'companies/startup-pre', 'invested pre', 'invested_in', 'markdown', 'people/clara-pre', undefined, { fromSourceId: src, toSourceId: src, originSourceId: src });
+  await engine.addLink('people/clara-pre', 'companies/startup-post', 'invested post', 'invested_in', 'markdown', 'companies/startup-post', undefined, { fromSourceId: src, toSourceId: src, originSourceId: src });
+  await engine.addLink('companies/startup-pre', 'people/elena-pre', 'founded by Elena Pre', 'founded', 'markdown', 'companies/startup-pre', undefined, { fromSourceId: src, toSourceId: src, originSourceId: src });
+  await engine.addLink('companies/startup-pre', 'people/elena-post', 'founded by Elena Post', 'founded', 'markdown', 'people/elena-post', undefined, { fromSourceId: src, toSourceId: src, originSourceId: src });
+  await engine.addLink('companies/startup-post', 'people/elena-pre', 'post bridge', 'founded', 'markdown', 'companies/startup-post', undefined, { fromSourceId: src, toSourceId: src, originSourceId: src });
+
+  const chainRes = await buildRelationalArm(engine, 'Who founded the companies that Clara Pre invested in?', {
+    ...rrOpts, planner: true,
+  });
+  expect(chainRes.map(r => r.slug)).toContain('people/elena-pre');
+  expect(chainRes.map(r => r.slug)).not.toContain('people/elena-post');
+  expect(chainRes.map(r => r.slug)).not.toContain('companies/startup-post');
+
+  const orientRes = await buildRelationalArm(engine, 'Who founded Startup Pre?', {
+    ...rrOpts, orientOneHop: true,
+  });
+  expect(orientRes.map(r => r.slug)).toContain('people/elena-pre');
+  expect(orientRes.map(r => r.slug)).not.toContain('people/elena-post');
+
+  const connectsRes = await buildRelationalArm(engine, 'How is Elena Pre connected to Clara Pre?', rrOpts);
+  expect(connectsRes.map(r => r.slug)).toContain('companies/startup-pre');
+  expect(connectsRes.map(r => r.slug)).not.toContain('companies/startup-post');
+
+  const afterFiltered = await buildRelationalArm(engine, 'Who works at widget-co?', {
+    ...rrOpts, afterDate: '2026-01-12T00:00:00Z', afterDateInclusive: true,
+  });
+  expect(afterFiltered).toEqual([]);
+
+  // Rust fail-closed on cutoff (single-hop AND planChain)
   const rustLikeEngine = { capabilities: new Set(['pages', 'links']) } as unknown as BrainEngine;
-  let rustErr: unknown;
-  try {
-    await buildRelationalArm(rustLikeEngine, 'Who works at widget-co?', rrOpts);
-  } catch (e) {
-    rustErr = e;
+  for (const q of ['Who works at widget-co?', 'Who founded the companies that Clara Pre invested in?']) {
+    let rustErr: unknown;
+    try {
+      await buildRelationalArm(rustLikeEngine, q, { ...rrOpts, planner: true });
+    } catch (e) {
+      rustErr = e;
+    }
+    expect(isEngineCapabilityRefusal(rustErr)).toBe(true);
   }
-  expect(isEngineCapabilityRefusal(rustErr)).toBe(true);
 }
 
 export async function scenarioThinkGatherUntilPropagation(engine: BrainEngine): Promise<void> {
@@ -650,7 +930,7 @@ export async function scenarioThinkGatherUntilPropagation(engine: BrainEngine): 
   expect(postAnchored.graphSlugs).not.toContain('notes/quasar-post');
   expect(postAnchored.warnings).toContain('ANCHOR_PAGE_NOT_FOUND');
 
-  // windowSource: 'caller' derives cutoff from window.endMs too
+  // windowSource: 'caller' derives BOTH window.startMs and window.endMs (red-team#9)
   const callerWin = parseTemporalWindow('2026-01-01', '2026-01-15')!;
   const callerWindowed = await runGather(engine, {
     question: 'quasar launch',
@@ -661,6 +941,108 @@ export async function scenarioThinkGatherUntilPropagation(engine: BrainEngine): 
   } as Parameters<typeof runGather>[1]);
   expect(callerWindowed.pages.map(p => p.slug)).not.toContain('notes/quasar-undated-post');
   expect(callerWindowed.pages.map(p => p.slug)).not.toContain('notes/quasar-post');
+
+  // specialist-batched#4: graphDepth >= 3 blocks post-cutoff link origins and post-cutoff bridge walks
+  await imp('notes/g-a', 'Graph A', 'graph seed alpha', PRE_DATE);
+  await imp('notes/g-b', 'Graph B Post', 'graph post bridge', POST_DATE);
+  await imp('notes/g-c', 'Graph C Pre', 'graph pre behind bridge', PRE_DATE);
+  await imp('notes/g-d', 'Graph D Pre', 'graph pre hop3 behind bridge', PRE_DATE);
+  await imp('notes/g-e', 'Graph E Pre', 'graph pre via post origin', PRE_DATE);
+  await engine.addLink('notes/g-a', 'notes/g-e', 'post origin edge', 'related', 'markdown', 'notes/g-b', undefined, { fromSourceId: src, toSourceId: src, originSourceId: src });
+  await engine.addLink('notes/g-a', 'notes/g-b', 'to bridge', 'related', 'markdown', 'notes/g-a', undefined, { fromSourceId: src, toSourceId: src, originSourceId: src });
+  await engine.addLink('notes/g-b', 'notes/g-c', 'bridge hop2', 'related', 'markdown', 'notes/g-b', undefined, { fromSourceId: src, toSourceId: src, originSourceId: src });
+  await engine.addLink('notes/g-c', 'notes/g-d', 'hop3 pre', 'related', 'markdown', 'notes/g-c', undefined, { fromSourceId: src, toSourceId: src, originSourceId: src });
+  const deepGraph = await runGather(engine, {
+    question: 'graph seed alpha', anchor: 'notes/g-a', sourceId: src,
+    graphDepth: 3, beforeDate: CUTOFF, beforeDateInclusive: true, remote: false,
+  });
+  expect(deepGraph.graphSlugs).not.toContain('notes/g-e');
+  expect(deepGraph.graphSlugs).not.toContain('notes/g-b');
+  expect(deepGraph.graphSlugs).not.toContain('notes/g-c');
+  expect(deepGraph.graphSlugs).not.toContain('notes/g-d');
+
+  // specialist-batched#5: Postgres +00 two-digit offset enforces cutoff AND invalid beforeDate throws fail-closed
+  const plusZeroGather = await runGather(engine, {
+    question: 'graph post bridge', anchor: 'notes/g-b', sourceId: src,
+    beforeDate: '2026-01-15 23:59:59+00', beforeDateInclusive: true, remote: false,
+  });
+  expect(plusZeroGather.pages.map(p => p.slug)).not.toContain('notes/g-b');
+  let badDateErr: unknown;
+  try {
+    await runGather(engine, { question: 'quasar', anchor: 'notes/g-b', sourceId: src, beforeDate: 'bad-date', remote: false });
+  } catch (e) { badDateErr = e; }
+  expect(badDateErr).toBeInstanceOf(Error);
+
+  // red-team#3 & specialist-batched#9: pre-LIMIT takes SQL blocks undated post-cutoff takes, prevents 35-take starvation, preserves enduring takes, supports vector + Rust refusal
+  const takeTestPageId = await imp('notes/takes-pre-page', 'Takes Pre Page', 'nebula verdict timeline', PRE_DATE);
+  await engine.addTakesBatch([
+    { page_id: takeTestPageId, row_num: 1, claim: 'nebula enduring active take pre-cutoff', kind: 'take', holder: 'world', weight: 0.9, since_date: '2025-06-01' },
+    { page_id: takeTestPageId, row_num: 2, claim: 'nebula undated post-cutoff leak', kind: 'take', holder: 'world', weight: 0.95 },
+    ...Array.from({ length: 35 }, (_, idx) => ({
+      page_id: takeTestPageId, row_num: 10 + idx, claim: `nebula high-rank post-cutoff flood ${idx}`,
+      kind: 'take' as const, holder: 'world', weight: 0.99, since_date: '2026-02-05',
+    })),
+  ]);
+  await engine.executeRaw(`UPDATE takes SET created_at = $2::timestamptz WHERE page_id = $1 AND row_num = 2`, [takeTestPageId, POST_DATE]);
+  const takesGather = await runGather(engine, {
+    question: 'nebula enduring active', sourceId: src, takesLimit: 30,
+    since: '2026-01-01', until: '2026-01-15', remote: false,
+  });
+  const takeClaims = takesGather.takes.map(t => t.claim);
+  expect(takeClaims).toContain('nebula enduring active take pre-cutoff');
+  expect(takeClaims).not.toContain('nebula undated post-cutoff leak');
+  expect(takeClaims.some(c => c.includes('flood'))).toBe(false);
+
+  const vec = new Float32Array(1536);
+  vec[0] = 1;
+  const [{ id: preTakeRowId }] = await engine.executeRaw<{ id: number }>(`SELECT id FROM takes WHERE page_id = $1 AND row_num = 1`, [takeTestPageId]);
+  const [{ id: postTakeRowId }] = await engine.executeRaw<{ id: number }>(`SELECT id FROM takes WHERE page_id = $1 AND row_num = 2`, [takeTestPageId]);
+  await engine.executeRaw(`UPDATE takes SET embedding = $2::vector WHERE id IN ($1, $3)`, [preTakeRowId, `[${Array.from(vec).join(',')}]`, postTakeRowId]);
+  const vecGather = await runGather(engine, {
+    question: 'unrelated query text', questionEmbedding: vec, sourceId: src,
+    until: '2026-01-15', remote: false,
+  });
+  expect(vecGather.takes.map(t => t.claim)).toContain('nebula enduring active take pre-cutoff');
+  expect(vecGather.takes.map(t => t.claim)).not.toContain('nebula undated post-cutoff leak');
+
+  // red-team#4: multi-source anchor cutoff shadowing (a-src post-cutoff must NOT shadow b-src pre-cutoff)
+  const srcA = 'gather-anchor-a';
+  const srcB = 'gather-anchor-b';
+  await ensureSource(engine, srcA);
+  await ensureSource(engine, srcB);
+  await seedPage(engine, 'people/shared-anchor', { sourceId: srcA, type: 'person', title: 'Shared Anchor Post', effectiveDate: POST_DATE });
+  await seedPage(engine, 'people/shared-anchor', { sourceId: srcB, type: 'person', title: 'Shared Anchor Pre', effectiveDate: PRE_DATE });
+  const multiAnchor = await runGather(engine, {
+    question: 'Shared Anchor Pre', anchor: 'people/shared-anchor',
+    sourceIds: [srcA, srcB], until: '2026-01-15', remote: false,
+  });
+  expect(multiAnchor.warnings).not.toContain('ANCHOR_PAGE_NOT_FOUND');
+  expect(multiAnchor.pages.some(p => p.slug === 'people/shared-anchor' && p.source_id === srcB)).toBe(true);
+
+  // red-team#9: afterDate combined with until preserves BOTH bounds
+  const combinedGather = await runGather(engine, {
+    question: 'quasar launch', sourceId: src,
+    afterDate: '2026-01-12T00:00:00Z', afterDateInclusive: true, until: '2026-01-15', remote: false,
+  });
+  expect(combinedGather.pages.map(p => p.slug)).not.toContain('notes/quasar-pre');
+  expect(combinedGather.pages.map(p => p.slug)).not.toContain('notes/quasar-post');
+
+  // specialist-batched#9: Rust capability refusal propagates from cutoff takes & graph streams
+  const rustGatherEngine = {
+    capabilities: new Set(['pages', 'links']),
+    searchKeyword: async () => [],
+    searchVector: async () => [],
+    getPage: async () => null,
+    listSourceIds: async () => [src],
+    getEffectiveDates: async () => new Map(),
+    getAllConfig: async () => ({}),
+    getConfig: async () => null,
+  } as unknown as BrainEngine;
+  let rustGatherErr: unknown;
+  try {
+    await runGather(rustGatherEngine, { question: 'nebula', anchor: 'notes/g-a', sourceId: src, until: '2026-01-15', remote: false });
+  } catch (e) { rustGatherErr = e; }
+  expect(isEngineCapabilityRefusal(rustGatherErr)).toBe(true);
 }
 
 export async function scenarioHeldReadsCutoffIsolation(engine: BrainEngine): Promise<void> {
@@ -751,4 +1133,42 @@ export async function scenarioHeldReadsCutoffIsolation(engine: BrainEngine): Pro
   expect(exclCov).toEqual([]);
   const inclCov = await readHeldCoverage(engine, { sourceId: srcPreAndPost, beforeDate: PRE_DATE, beforeDateInclusive: true } as Parameters<typeof readHeldCoverage>[1]);
   expect(inclCov).toEqual([{ source_id: srcPreAndPost, missing: 0, stale: 1 }]);
+
+  // specialist-batched#10: all hold code counters + null held_at fallback to observed_at
+  const srcCodes = 'held-cutoff-all-codes';
+  await ensureSource(engine, srcCodes);
+  const [{ inc: inc3 }] = await engine.executeRaw<{ inc: string }>('SELECT incarnation::text AS inc FROM sources WHERE id = $1', [srcCodes]);
+  await insertHold(srcCodes, inc3, makeHold(srcCodes, inc3, 'notes/c-fence.md', null, null, PRE_DATE, 'invalid_fence'));
+  await insertHold(srcCodes, inc3, makeHold(srcCodes, inc3, 'notes/c-concurrent.md', null, null, PRE_DATE, 'concurrent_write'));
+  await insertHold(srcCodes, inc3, makeHold(srcCodes, inc3, 'notes/c-stalled.md', null, null, PRE_DATE, 'preparation_stalled'));
+  await insertHold(srcCodes, inc3, makeHold(srcCodes, inc3, 'notes/c-interrupted.md', null, null, PRE_DATE, 'write_interrupted'));
+  await insertHold(srcCodes, inc3, makeHold(srcCodes, inc3, 'notes/c-dirty.md', null, null, PRE_DATE, 'worktree_dirty'));
+  const driftRec = makeHold(srcCodes, inc3, 'notes/c-drift.md', null, null, PRE_DATE, 'file_drift');
+  await engine.executeRaw(
+    `INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
+     VALUES ($1, $2, jsonb_build_array($3::text::jsonb), $4::timestamptz)
+     ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys, updated_at = EXCLUDED.updated_at`,
+    [GIT_HOLD_OP, `${srcCodes}:${inc3}:notes/c-drift.md`, JSON.stringify({ ...driftRec, held_at: null, observed_at: PRE_DATE }), PRE_DATE],
+  );
+  await insertSummary(srcCodes, inc3, { count: 6, stale: 0, fences: 1, images: 0, concurrent: 1, stalled: 2, dirty: 1, drift: 1 });
+  const codesCov = await readHeldCoverage(engine, { sourceId: srcCodes, beforeDate: CUTOFF, beforeDateInclusive: true });
+  expect(codesCov).toEqual([{
+    source_id: srcCodes, missing: 6, stale: 0,
+    fences: 1, concurrent: 1, stalled: 2, dirty: 1, drift: 1,
+  }]);
+
+  // red-team#5 (held-reads.ts:266): stampHeldHits with beforeDate rethrows engine_capability_missing instead of swallowing
+  let callCount = 0;
+  const failingStampEngine = {
+    executeRaw: async () => {
+      callCount++;
+      if (callCount === 1) return [{ source_id: srcPreAndPost, count: 1, stale: 1, fences: 0, concurrent: 0, stalled: 0, dirty: 0, drift: 0 }];
+      throw capabilityMissing('raw_sql', 'executeRaw');
+    },
+  } as unknown as BrainEngine;
+  let stampCapErr: unknown;
+  try {
+    await stampHeldHits(failingStampEngine, [{ page_id: pagePre }], { sourceId: srcPreAndPost, beforeDate: CUTOFF, beforeDateInclusive: true }, rel);
+  } catch (e) { stampCapErr = e; }
+  expect(isEngineCapabilityRefusal(stampCapErr)).toBe(true);
 }
