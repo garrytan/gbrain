@@ -18,6 +18,7 @@
  * Pure module except the SQL fragment builders; no engine imports.
  */
 import type { PageReadScope } from './types.ts';
+import { currentCallerAccess, privatePagesFilterForCaller, remoteReadFloorSql, withoutCallerAccess } from './search/private-visibility.ts';
 
 export type RelationSemantics = 'state' | 'event' | 'reference';
 export type TransitionKind = 'start' | 'end';
@@ -98,8 +99,9 @@ export function normalizePartialDate(raw: string | null | undefined): { date: st
   const year = Number(m[1]);
   const month = m[2] === undefined ? 1 : Number(m[2]);
   const day = m[3] === undefined ? 1 : Number(m[3]);
-  if (year < 1000 || month < 1 || month > 12 || day < 1) return null;
-  const d = new Date(Date.UTC(year, month - 1, day));
+  if (year < 1 || month < 1 || month > 12 || day < 1) return null;
+  const d = new Date(0);
+  d.setUTCFullYear(year, month - 1, day);
   if (d.getUTCFullYear() !== year || d.getUTCMonth() !== month - 1 || d.getUTCDate() !== day) return null;
   const date = `${m[1]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
   return { date, precision: m[3] !== undefined ? 'day' : m[2] !== undefined ? 'month' : 'year' };
@@ -415,9 +417,16 @@ export interface EdgeTemporalOpts {
   disabled?: boolean;
 }
 
-/** SQL literal for a validated YYYY-MM-DD date (never user free text). */
+const MAX_EXCLUSIVE_END = '10000-01-01';
+
+function compareIsoDate(a: string, b: string): number {
+  if (a.length !== b.length) return a.length - b.length;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** SQL literal for a validated YYYY-MM-DD date (or exclusive 10000-01-01 upper bound; never user free text). */
 function dateLiteral(date: string): string {
-  if (!isCalendarDate(date)) throw new TypeError(`temporal edge filter: invalid date ${JSON.stringify(date)}`);
+  if (date !== MAX_EXCLUSIVE_END && !isCalendarDate(date)) throw new TypeError(`temporal edge filter: invalid date ${JSON.stringify(date)}`);
   return `DATE '${date}'`;
 }
 
@@ -447,6 +456,217 @@ export function relationshipFilterSql(linkAlias: string, opts: EdgeTemporalOpts 
   }
   const disputedClause = opts.asOf ? ' OR lr.disputed' : '';
   return `NOT EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND ${livenessExemptSql} AND (NOT (lr.valid_ranges @> ${day})${disputedClause}))`;
+}
+
+export interface CutoffRelationshipFilterOpts extends EdgeTemporalOpts {
+  beforeDate?: string;
+  beforeDateInclusive?: boolean;
+  /** Visibility SQL predicate for origin pages when `excludePrivate` is true (defaults to world floor matching `link_relationships.scope = 'world'`). */
+  originPublicFilter?: (alias: string) => string;
+}
+
+function worldOriginFilterSql(alias: string): string {
+  return withoutCallerAccess(() => remoteReadFloorSql(alias));
+}
+
+/**
+ * Cutoff-aware counterpart to `relationshipFilterSql`.
+ * Uses the cached `link_relationships` row only when the caller visibility predicate matches the cached
+ * `scope` (`'all'` or `'world'`) AND no post-cutoff assertion or transition touches the relationship.
+ * Otherwise evaluates pre-cutoff `links` + `link_transitions` evidence directly with 1-to-1 parity to
+ * `buildRelationshipState` + `statusAt` + `edgeMatchesTemporal`.
+ */
+export function temporalRelationshipFilterSql(
+  linkAlias: string,
+  opts: CutoffRelationshipFilterOpts,
+  params: unknown[],
+): string {
+  const status = opts.status ?? 'live';
+  const normalizedBeforeDate = opts.beforeDate !== undefined
+    ? normalizeStrictUtcTimestamp(opts.beforeDate, 'beforeDate')
+    : undefined;
+  const hasCutoff = normalizedBeforeDate !== undefined;
+  const originPublic = opts.originPublicFilter ?? worldOriginFilterSql;
+  const isWorldEquivalent = (fn: ((alias: string) => string) | undefined): boolean => {
+    if (fn === undefined || fn === worldOriginFilterSql) return true;
+    if (fn === privatePagesFilterForCaller) {
+      const access = currentCallerAccess();
+      return !access.owner && !access.lineage && !access.labelledOnly
+        && !access.ownerReadsRestricted && !access.ownerReads
+        && access.hidePrivate
+        && access.identity.length === 0
+        && access.audienceIdentities.length === 0
+        && access.privateReadableSources.length === 0
+        && access.folderCoverage.length === 0;
+    }
+    return fn('o') === worldOriginFilterSql('o');
+  };
+  const customOriginPolicy = Boolean(opts.excludePrivate && !isWorldEquivalent(opts.originPublicFilter));
+  const priv = (a: string) => opts.excludePrivate ? ` AND ${originPublic(a)}` : '';
+
+  let cutoffParam = '';
+  let op = '<';
+  if (hasCutoff) {
+    params.push(normalizedBeforeDate);
+    cutoffParam = `$${params.length}::text::timestamptz`;
+    op = opts.beforeDateInclusive ? '<=' : '<';
+  }
+  const preOriginTime = (a: string) => hasCutoff
+    ? `COALESCE(${a}.effective_date, ${a}.updated_at, ${a}.created_at) ${op} ${cutoffParam}`
+    : 'TRUE';
+  const outerOriginVisible = `EXISTS (
+    SELECT 1 FROM pages l_from
+    JOIN pages l_orig ON l_orig.id = COALESCE(${linkAlias}.origin_page_id, ${linkAlias}.from_page_id)
+    WHERE l_from.id = ${linkAlias}.from_page_id
+      AND l_from.deleted_at IS NULL
+      AND l_orig.deleted_at IS NULL${priv('l_orig')}
+      AND ${preOriginTime('l_orig')}
+  )`;
+
+  if (opts.disabled || (status === 'all' && !opts.during)) {
+    return hasCutoff || customOriginPolicy ? outerOriginVisible : 'TRUE';
+  }
+  if (!hasCutoff && !customOriginPolicy) {
+    return relationshipFilterSql(linkAlias, opts);
+  }
+
+  const day = opts.asOf
+    ? dateLiteral(opts.asOf)
+    : hasCutoff
+      ? `((${cutoffParam}${opts.beforeDateInclusive ? '' : " - interval '1 microsecond'"}) AT TIME ZONE 'UTC')::date`
+      : `(now() AT TIME ZONE 'UTC')::date`;
+  const scope = opts.excludePrivate ? 'world' : 'all';
+  const canUseCachedScope = hasCutoff && !customOriginPolicy;
+  const probe = `lr.from_page_id = ${linkAlias}.from_page_id AND lr.to_page_id = ${linkAlias}.to_page_id AND lr.link_type = ${linkAlias}.link_type AND lr.scope = '${scope}'`;
+  const fastSql = (opts.asOf || opts.during)
+    ? relationshipFilterSql(linkAlias, opts)
+    : status === 'ended'
+      ? `EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND lr.semantics = 'state' AND NOT (lr.valid_ranges @> ${day}) AND (lr.first_start IS NULL OR lr.first_start <= ${day}))`
+      : `NOT EXISTS (SELECT 1 FROM link_relationships lr WHERE ${probe} AND ${livenessExemptSql} AND (NOT (lr.valid_ranges @> ${day}) OR lr.disputed))`;
+
+  const relMatch = (t: string) => `${t}.from_page_id = ${linkAlias}.from_page_id AND ${t}.to_page_id = ${linkAlias}.to_page_id AND ${t}.link_type = ${linkAlias}.link_type`;
+  const allTemporalTypes = temporalLinkTypes();
+  let exemptParam = '';
+  if (opts.during || status !== 'ended') {
+    params.push([...LIVENESS_EXEMPT_LINK_TYPES]);
+    exemptParam = `$${params.length}::text[]`;
+  }
+  params.push(allTemporalTypes.filter(t => relationSemantics(t) === 'state'));
+  const stateParam = `$${params.length}::text[]`;
+  params.push(allTemporalTypes.filter(t => relationSemantics(t) === 'event'));
+  const eventParam = `$${params.length}::text[]`;
+
+  const preTransTime = hasCutoff
+    ? `CASE WHEN ct.origin_page_id IS NULL THEN (ct.created_at ${op} ${cutoffParam}) ELSE (${preOriginTime('cto')}) END`
+    : 'TRUE';
+
+  const effectiveSemanticsSql = `COALESCE(
+    (SELECT lr_sem.semantics FROM link_relationships lr_sem
+      WHERE lr_sem.from_page_id = ${linkAlias}.from_page_id
+        AND lr_sem.to_page_id = ${linkAlias}.to_page_id
+        AND lr_sem.link_type = ${linkAlias}.link_type
+        AND lr_sem.scope = '${scope}'
+      LIMIT 1),
+    (SELECT lr_sem2.semantics FROM link_relationships lr_sem2
+      WHERE lr_sem2.from_page_id = ${linkAlias}.from_page_id
+        AND lr_sem2.to_page_id = ${linkAlias}.to_page_id
+        AND lr_sem2.link_type = ${linkAlias}.link_type
+      LIMIT 1),
+    CASE
+      WHEN ${linkAlias}.link_type = ANY(${stateParam}) THEN 'state'
+      WHEN ${linkAlias}.link_type = ANY(${eventParam}) THEN 'event'
+      ELSE 'reference'
+    END
+  )`;
+
+  const hasPreAssertion = `EXISTS (SELECT 1 FROM all_a WHERE is_pre)`;
+  const hasPrePresentAssertion = `EXISTS (SELECT 1 FROM all_a WHERE is_pre AND tense = 'present')`;
+  const pastFromOtherOriginSql = `EXISTS (
+    SELECT 1 FROM all_a p
+    WHERE p.is_pre AND p.tense = 'past'
+      AND NOT EXISTS (SELECT 1 FROM all_a q WHERE q.is_pre AND q.tense = 'present' AND q.orig_id = p.orig_id)
+  )`;
+  const hasAnyEvent = `EXISTS (SELECT 1 FROM vis_t)`;
+  const hasAnyStart = `EXISTS (SELECT 1 FROM vis_t WHERE kind = 'start')`;
+  const hasStartLe = (d: string) => `EXISTS (SELECT 1 FROM vis_t WHERE kind = 'start' AND occurred_on <= ${d})`;
+  const hasEffectiveEventLe = (d: string) => `EXISTS (SELECT 1 FROM vis_t WHERE occurred_on <= ${d})`;
+  const lastEffectiveKindLe = (d: string) => `(SELECT kind FROM vis_t WHERE occurred_on <= ${d} ORDER BY occurred_on DESC, CASE WHEN kind = 'start' THEN 1 ELSE 0 END DESC LIMIT 1)`;
+  const firstEffectiveKindAll = `(SELECT kind FROM vis_t ORDER BY occurred_on ASC, CASE WHEN kind = 'end' THEN 0 ELSE 1 END ASC LIMIT 1)`;
+  const lastEffectiveKindAll = `(SELECT kind FROM vis_t ORDER BY occurred_on DESC, CASE WHEN kind = 'start' THEN 1 ELSE 0 END DESC LIMIT 1)`;
+  const stateCovers = (d: string) => `(CASE WHEN ${hasAnyEvent}
+    THEN CASE WHEN ${hasEffectiveEventLe(d)} THEN ${lastEffectiveKindLe(d)} = 'start' ELSE ${firstEffectiveKindAll} = 'end' END
+    ELSE (NOT ${hasPreAssertion} OR ${hasPrePresentAssertion})
+  END)`;
+  const stateDisputed = `(${hasPrePresentAssertion} AND ${pastFromOtherOriginSql} AND (NOT ${hasAnyEvent} OR ${lastEffectiveKindAll} = 'start'))`;
+  const hideDisputed = Boolean(opts.asOf || hasCutoff);
+
+  let preSql: string;
+  if (opts.during) {
+    const fromDay = dateLiteral(opts.during.from);
+    const untilDay = dateLiteral(opts.during.until);
+    const stateStartsInWindow = `EXISTS (SELECT 1 FROM vis_t WHERE kind = 'start' AND occurred_on >= ${fromDay} AND occurred_on < ${untilDay})`;
+    const eventOverlapsWindow = `(NOT ${hasAnyEvent} OR EXISTS (SELECT 1 FROM vis_t WHERE occurred_on < ${untilDay}))`;
+    preSql = `(${linkAlias}.link_type = ANY(${exemptParam})
+      OR sem.kind = 'reference'
+      OR (sem.kind = 'event' AND ${eventOverlapsWindow})
+      OR (sem.kind = 'state' AND (${stateCovers(fromDay)} OR ${stateStartsInWindow})))`;
+  } else if (status === 'ended') {
+    preSql = `(sem.kind = 'state'
+      AND (${hasAnyEvent} OR ${hasPreAssertion})
+      AND NOT ${stateCovers(day)}
+      AND (NOT ${hasAnyStart} OR ${hasStartLe(day)}))`;
+  } else {
+    const eventCoversDay = `(NOT ${hasAnyEvent} OR EXISTS (SELECT 1 FROM vis_t WHERE occurred_on <= ${day}))`;
+    preSql = `(${linkAlias}.link_type = ANY(${exemptParam})
+      OR sem.kind = 'reference'
+      OR (sem.kind = 'event' AND ${eventCoversDay})
+      OR (sem.kind = 'state' AND ${stateCovers(day)}${hideDisputed ? ` AND NOT ${stateDisputed}` : ''}))`;
+  }
+
+  const evalPred = canUseCachedScope
+    ? `(CASE WHEN (EXISTS (SELECT 1 FROM all_a WHERE NOT is_pre) OR EXISTS (SELECT 1 FROM all_t WHERE NOT is_pre)) THEN (${preSql}) ELSE (${fastSql}) END)`
+    : `(${preSql})`;
+
+  return `(${outerOriginVisible} AND EXISTS (
+    WITH all_a AS MATERIALIZED (
+      SELECT COALESCE(ca.assertion_tense, 'present') AS tense, cao.id AS orig_id,
+             COALESCE(${preOriginTime('cao')}, false) AS is_pre
+      FROM links ca
+      JOIN pages caf ON caf.id = ca.from_page_id AND caf.deleted_at IS NULL
+      JOIN pages cao ON cao.id = COALESCE(ca.origin_page_id, ca.from_page_id)
+      WHERE ${relMatch('ca')} AND cao.deleted_at IS NULL AND cao.source_id = caf.source_id${priv('cao')}
+    ),
+    sem AS MATERIALIZED (SELECT ${effectiveSemanticsSql} AS kind),
+    all_t AS MATERIALIZED (
+      SELECT ct.kind, ct.producer, ct.occurred_on,
+             COALESCE(${preTransTime}, false) AS is_pre
+      FROM link_transitions ct
+      JOIN pages ctf ON ctf.id = ct.from_page_id AND ctf.deleted_at IS NULL
+      LEFT JOIN pages cto ON cto.id = ct.origin_page_id
+      WHERE ${relMatch('ct')}
+        AND (ct.origin_page_id IS NULL OR (cto.deleted_at IS NULL AND cto.source_id = ctf.source_id${priv('cto')}))
+    ),
+    vis_t AS MATERIALIZED (
+      SELECT t.kind, t.occurred_on
+      FROM all_t t
+      WHERE t.is_pre
+        AND NOT (
+          (SELECT kind FROM sem) = 'state'
+          AND t.kind = 'end' AND COALESCE(t.producer, '') = 'dream'
+          AND EXISTS (
+            SELECT 1 FROM all_t ex
+            WHERE ex.is_pre AND ex.kind = 'end' AND COALESCE(ex.producer, '') <> 'dream'
+              AND NOT EXISTS (
+                SELECT 1 FROM all_t st
+                WHERE st.is_pre AND st.kind = 'start'
+                  AND st.occurred_on >= LEAST(t.occurred_on, ex.occurred_on)
+                  AND st.occurred_on < GREATEST(t.occurred_on, ex.occurred_on)
+              )
+          )
+        )
+    )
+    SELECT 1 FROM sem WHERE ${evalPred}
+  ))`;
 }
 
 /** Validate op-level temporal params; returns normalized opts or an error message. */
@@ -483,15 +703,21 @@ export function parseDuring(raw: unknown): { from: string; until: string } | nul
   const endBase = normalizePartialDate(b ?? a);
   if (!start || !endBase) return null;
   const until = periodEnd(endBase.date, endBase.precision);
-  return until > start.date ? { from: start.date, until } : null;
+  return compareIsoDate(until, start.date) > 0 ? { from: start.date, until } : null;
 }
 
 function periodEnd(date: string, precision: DatePrecision): string {
   const [y, m, d] = date.split('-').map(Number);
-  const next = precision === 'year' ? new Date(Date.UTC(y + 1, 0, 1))
-    : precision === 'month' ? new Date(Date.UTC(y, m, 1))
-      : new Date(Date.UTC(y, m - 1, d + 1));
-  return next.toISOString().slice(0, 10);
+  if (precision === 'year') return y >= 9999 ? MAX_EXCLUSIVE_END : `${String(y + 1).padStart(4, '0')}-01-01`;
+  if (precision === 'month') {
+    if (m === 12) return y >= 9999 ? MAX_EXCLUSIVE_END : `${String(y + 1).padStart(4, '0')}-01-01`;
+    return `${String(y).padStart(4, '0')}-${String(m + 1).padStart(2, '0')}-01`;
+  }
+  const next = new Date(0);
+  next.setUTCFullYear(y, m - 1, d + 1);
+  const ny = next.getUTCFullYear();
+  if (ny >= 10000) return MAX_EXCLUSIVE_END;
+  return `${String(ny).padStart(4, '0')}-${String(next.getUTCMonth() + 1).padStart(2, '0')}-${String(next.getUTCDate()).padStart(2, '0')}`;
 }
 
 // ─── Row annotation (bounded per-page reads: get_links / get_backlinks / entity cards) ──
@@ -556,7 +782,7 @@ export function edgeMatchesTemporal(row: TemporalAnnotation & { first_start?: st
   if (row.link_type && LIVENESS_EXEMPT_LINK_TYPES.includes(row.link_type) && status !== 'ended') return true;
   if (opts.during) {
     if (!row.stints) return true;
-    return row.stints.some(s => (s.from === null || s.from < opts.during!.until) && (s.until === null || s.until > opts.during!.from));
+    return row.stints.some(s => (s.from === null || compareIsoDate(s.from, opts.during!.until) < 0) && (s.until === null || compareIsoDate(s.until, opts.during!.from) > 0));
   }
   if (status === 'all') return true;
   if (status === 'ended') {
@@ -587,4 +813,134 @@ export function relationQueryStatus(query: string): EdgeStatusFilter {
   if (/\b(?:former|ex-|previous(?:ly)?|past|old)\b/i.test(query) && !/\b(?:current(?:ly)?|now)\b/i.test(query)) return 'ended';
   if (/\b(?:worked|used\s+to|did\s+\S+\s+work|was\s+(?:an?\s+)?(?:employee|advisor|partner)|have\s+(?:ever\s+)?worked|ever)\b/i.test(query)) return 'all';
   return 'live';
+}
+
+const STRICT_UTC_ISO_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:(Z)|([+-])(\d{2})(?::?(\d{2}))?)?)?$/i;
+
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+function daysInCalendarMonth(year: number, month: number): number {
+  if (month === 2) return isLeapYear(year) ? 29 : 28;
+  return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
+}
+
+function formatUtcFromMicros(totalUs: bigint, field: string, raw: string): { iso: string; day: string; ms: number } {
+  const msBig = totalUs >= 0n ? totalUs / 1000n : (totalUs - 999n) / 1000n;
+  const subMsUs = Number(totalUs - msBig * 1000n);
+  const ms = Number(msBig);
+  const d = new Date(ms);
+  const y = d.getUTCFullYear();
+  if (!Number.isFinite(ms) || y < 1 || y > 9999) {
+    throw new TypeError(`${field} year out of range: ${JSON.stringify(raw)}`);
+  }
+  const day = `${String(y).padStart(4, '0')}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+  const hms = `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}:${String(d.getUTCSeconds()).padStart(2, '0')}`;
+  const frac = `${String(d.getUTCMilliseconds()).padStart(3, '0')}${String(subMsUs).padStart(3, '0')}`.replace(/0+$/, '');
+  return { iso: frac ? `${day}T${hms}.${frac}Z` : `${day}T${hms}Z`, day, ms };
+}
+
+/**
+ * Strictly validate an ISO-8601 date or timestamp (real calendar date in years 0001..9999,
+ * valid clock time and offset) and convert to canonical UTC microseconds + ISO string.
+ * Bare YYYY-MM-DD and timezone-naive ISO timestamps normalize to UTC so JS and Postgres
+ * never disagree across process or session timezones.
+ */
+export function parseStrictUtcMicros(raw: string, field = 'timestamp'): { iso: string; day: string; micros: bigint; ms: number } {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  const m = STRICT_UTC_ISO_RE.exec(s);
+  if (!m) throw new TypeError(`invalid ${field} timestamp: ${JSON.stringify(raw)}`);
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = m[4] ? Number(m[4]) : 0;
+  const minute = m[5] ? Number(m[5]) : 0;
+  const second = m[6] ? Number(m[6]) : 0;
+  const fracRaw = m[7] ?? '';
+  const offSign = m[9];
+  const offHour = m[10] ? Number(m[10]) : 0;
+  const offMin = m[11] ? Number(m[11]) : 0;
+  if (
+    year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > daysInCalendarMonth(year, month)
+    || hour > 23 || minute > 59 || second > 59 || offHour > 23 || offMin > 59
+  ) {
+    throw new TypeError(`invalid ${field} timestamp: ${JSON.stringify(raw)}`);
+  }
+  const microsPart = fracRaw ? Number(fracRaw.padEnd(6, '0').slice(0, 6)) : 0;
+  const d = new Date(0);
+  d.setUTCFullYear(year, month - 1, day);
+  d.setUTCHours(hour, minute, second, 0);
+  const offsetMinutes = offSign ? (offSign === '+' ? 1 : -1) * (offHour * 60 + offMin) : 0;
+  const totalUs = BigInt(d.getTime() - offsetMinutes * 60_000) * 1000n + BigInt(microsPart);
+  const formatted = formatUtcFromMicros(totalUs, field, raw);
+  return { ...formatted, micros: totalUs };
+}
+
+/** Strict ISO-8601 UTC normalizer shared across temporal cutoff readers. */
+export function normalizeStrictUtcTimestamp(raw: string, field = 'timestamp'): string {
+  return parseStrictUtcMicros(raw, field).iso;
+}
+
+/** Exact UTC calendar day (YYYY-MM-DD) for a temporal cutoff, matching Postgres 1-microsecond exclusive semantics. */
+export function strictUtcCutoffDay(raw: string, inclusive?: boolean, field = 'beforeDate'): string {
+  const { micros } = parseStrictUtcMicros(raw, field);
+  const adj = inclusive ? micros : micros - 1n;
+  return formatUtcFromMicros(adj, field, raw).day;
+}
+
+export interface UtcDateBound {
+  iso: string;
+  inclusive: boolean;
+}
+
+/** Resolve partial UTC calendar bounds (YYYY, YYYY-MM) and 9999-12-31 with exact microsecond semantics; returns null for other shapes. */
+export function resolvePartialUtcBound(raw: string, boundary: 'since' | 'until'): UtcDateBound | null {
+  const s = raw.trim();
+  if (boundary === 'until' && s === '9999-12-31') {
+    return { iso: '9999-12-31T23:59:59.999999Z', inclusive: true };
+  }
+  const yMatch = /^(\d{4})$/.exec(s);
+  if (yMatch) {
+    const year = Number(yMatch[1]);
+    if (year < 1 || year > 9999) throw new TypeError(`invalid ${boundary} value: ${JSON.stringify(raw)}`);
+    if (boundary === 'since') return { iso: `${yMatch[1]}-01-01T00:00:00Z`, inclusive: true };
+    return year < 9999
+      ? { iso: `${String(year + 1).padStart(4, '0')}-01-01T00:00:00Z`, inclusive: false }
+      : { iso: '9999-12-31T23:59:59.999999Z', inclusive: true };
+  }
+  const ymMatch = /^(\d{4})-(\d{2})$/.exec(s);
+  if (ymMatch) {
+    const year = Number(ymMatch[1]);
+    const month = Number(ymMatch[2]);
+    if (year < 1 || year > 9999 || month < 1 || month > 12) {
+      throw new TypeError(`invalid ${boundary} value: ${JSON.stringify(raw)}`);
+    }
+    if (boundary === 'since') return { iso: `${ymMatch[1]}-${ymMatch[2]}-01T00:00:00Z`, inclusive: true };
+    if (month < 12) {
+      return { iso: `${ymMatch[1]}-${String(month + 1).padStart(2, '0')}-01T00:00:00Z`, inclusive: false };
+    }
+    return year < 9999
+      ? { iso: `${String(year + 1).padStart(4, '0')}-01-01T00:00:00Z`, inclusive: false }
+      : { iso: '9999-12-31T23:59:59.999999Z', inclusive: true };
+  }
+  return null;
+}
+
+/** Return the tighter (earlier, or strict over inclusive at ties) of two UTC upper bounds. */
+export function resolveTighterUpperBound(a: UtcDateBound, b: UtcDateBound): UtcDateBound {
+  const aUs = parseStrictUtcMicros(a.iso, 'beforeDate').micros;
+  const bUs = parseStrictUtcMicros(b.iso, 'until').micros;
+  if (aUs < bUs) return a;
+  if (bUs < aUs) return b;
+  return { iso: a.iso, inclusive: a.inclusive && b.inclusive };
+}
+
+/** Return the tighter (later, or strict over inclusive at ties) of two UTC lower bounds. */
+export function resolveTighterLowerBound(a: UtcDateBound, b: UtcDateBound): UtcDateBound {
+  const aUs = parseStrictUtcMicros(a.iso, 'afterDate').micros;
+  const bUs = parseStrictUtcMicros(b.iso, 'since').micros;
+  if (aUs > bUs) return a;
+  if (bUs > aUs) return b;
+  return { iso: a.iso, inclusive: a.inclusive && b.inclusive };
 }

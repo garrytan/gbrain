@@ -23,6 +23,7 @@ import { filterExcludedRows } from './query-operators.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { HybridRequest } from './hybrid/request.ts';
 import type { ModalityMode } from './query-intent.ts';
+import { withoutSearchOutcomeTracking } from './outcome-telemetry.ts';
 
 export type CalendarSpecificity = 'day' | 'submonth' | 'month' | 'subseason' | 'season' | 'quarter';
 
@@ -715,7 +716,7 @@ export async function fetchTemporalDateRescue(
         beforeDate: bw.beforeDate,
         beforeDateInclusive: bw.beforeDateInclusive,
       };
-      tasks.push(runSafe(engine.searchVector(opts.queryEmbedding, vecOpts), true));
+      tasks.push(runSafe(withoutSearchOutcomeTracking(() => engine.searchVector(opts.queryEmbedding!, vecOpts)), true));
     }
   }
 

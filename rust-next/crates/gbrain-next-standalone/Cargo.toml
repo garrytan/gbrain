@@ -1,0 +1,20 @@
+[package]
+name = "gbrain-next-standalone"
+description = "Zero-Bun standalone Rust library, CLI, and stdio JSON-RPC MCP server for gbrain-next Direction B"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "gbrain-next"
+path = "src/main.rs"
+
+[dependencies]
+gbrain-next-domain.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

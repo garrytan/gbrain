@@ -1,5 +1,13 @@
 import type { SearchOpts } from '../types.ts';
 import type { VectorSearchStatement } from './vector-statement.ts';
+import { isTimeoutError } from './hybrid/degraded.ts';
+import {
+  recordSearchArmAttempt,
+  recordSearchArmStatus,
+  recordSearchArmSuccess,
+  recordSpeculativeVectorTimeout,
+  recordVectorPoolUnderfilled,
+} from './outcome-telemetry.ts';
 
 export interface VectorPoolBatch {
   rows: Record<string, unknown>[];
@@ -67,6 +75,7 @@ export async function searchIndexWalk(
   run: (attempt: VectorPoolAttempt) => Promise<VectorPoolBatch>,
 ): Promise<Record<string, unknown>[] | null> {
   const attempt = async (kind: { indexWalk: true } | { scopeScan: true }, innerLimit = stmt.innerLimit) => {
+    recordSearchArmAttempt('indexWalk' in kind ? 'vector_index_walk' : 'vector_scope_scan');
     try {
       return await run({
         innerLimit,
@@ -76,7 +85,10 @@ export async function searchIndexWalk(
         ...kind,
       });
     } catch (error) {
-      if ((error as { code?: string }).code === '57014') return null;
+      if ((error as { code?: string }).code === '57014') {
+        recordSpeculativeVectorTimeout('indexWalk' in kind ? 'index_walk' : 'scope_scan');
+        return null;
+      }
       throw error;
     }
   };
@@ -86,7 +98,10 @@ export async function searchIndexWalk(
       const batch = await attempt({ indexWalk: true }, innerLimit);
       const elapsedMs = performance.now() - startedAt;
       if (!batch || batch.candidatePool < innerLimit) break;
-      if (batch.rows.length >= limit) return batch.rows;
+      if (batch.rows.length >= limit) {
+        recordSearchArmSuccess('vector');
+        return batch.rows;
+      }
       if (
         (batch.eligiblePool ?? batch.candidatePool) < limit ||
         escalations >= INDEX_WALK_ESCALATIONS ||
@@ -96,7 +111,10 @@ export async function searchIndexWalk(
   }
   if (stmt.scopeScanSql) {
     const batch = await attempt({ scopeScan: true });
-    if (batch && (batch.rows.length >= limit || batch.candidatePool < stmt.innerLimit)) return batch.rows;
+    if (batch && (batch.rows.length >= limit || batch.candidatePool < stmt.innerLimit)) {
+      recordSearchArmSuccess('vector');
+      return batch.rows;
+    }
   }
   return null;
 }
@@ -153,12 +171,22 @@ export async function searchVectorPool(
   try {
     for (;;) {
       if (remaining() === 0) { reason = 'deadline'; break; }
+      recordSearchArmAttempt('vector_pool');
       batch = await run({ innerLimit, maxScanTuples: POOL_MAX_SCAN_TUPLES, remainingMs: remaining(), exact: false });
-      if (batch.rows.length >= limit) return batch.rows;
+      if (batch.rows.length >= limit) {
+        recordSearchArmSuccess('vector');
+        return batch.rows;
+      }
       if (batch.candidatePool < innerLimit) {
-        if (!indexed) return batch.rows;
+        if (!indexed) {
+          recordSearchArmSuccess('vector');
+          return batch.rows;
+        }
         if (remaining() === 0) { reason = 'deadline'; break; }
-        if (!(await hasMore(batch.eligiblePool ?? batch.candidatePool, remaining()))) return batch.rows;
+        if (!(await hasMore(batch.eligiblePool ?? batch.candidatePool, remaining()))) {
+          recordSearchArmSuccess('vector');
+          return batch.rows;
+        }
         if (hnswOrdered) break;
       }
       if (escalations >= 3 || (indexed && !iterative)) break;
@@ -167,14 +195,23 @@ export async function searchVectorPool(
     }
     if (engine === 'postgres' && indexed && remaining() > 0) {
       exactFallback = true;
+      recordSearchArmAttempt('vector_exact');
       batch = await run({ innerLimit, maxScanTuples: POOL_MAX_SCAN_TUPLES, remainingMs: remaining(), exact: true });
-      if (batch.rows.length >= limit || batch.exhausted) return batch.rows;
+      if (batch.rows.length >= limit || batch.exhausted) {
+        recordSearchArmSuccess('vector');
+        return batch.rows;
+      }
       reason = remaining() === 0 ? 'deadline' : 'candidate_budget';
     }
   } catch (error) {
-    if (engine !== 'postgres' || (error as { code?: string }).code !== '57014') throw error;
+    if (engine !== 'postgres' || (error as { code?: string }).code !== '57014') {
+      recordSearchArmStatus('vector', isTimeoutError(error) ? 'timeout' : 'error');
+      throw error;
+    }
     reason = 'deadline';
   }
+  if (reason === 'deadline') recordSearchArmStatus('vector', 'timeout');
+  recordVectorPoolUnderfilled();
   onMeta?.({ underfilled: true, incomplete: true, reason, escalations, innerLimit, candidatePool: batch.candidatePool, exactFallback });
   return batch.rows;
 }

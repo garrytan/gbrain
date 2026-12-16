@@ -5,25 +5,45 @@
  * `gbrain reindex-search-vector` both call `ensureFactsFtsIndex`.
  *
  * The new definition is built as `idx_facts_fts_next` (CONCURRENTLY on
- * Postgres through `buildIndexOnline`), then one short transaction renames the
- * live index to `idx_facts_fts_old` and the new one into place; renaming an
- * index takes no lock that blocks reads or writes. The old index is dropped
- * last (CONCURRENTLY on Postgres). Every interrupted state converges on a
- * rerun: a current `idx_facts_fts` clears the leftovers, an invalid or stale
- * `_next` is dropped and rebuilt, and a stray `_old` is dropped before the swap.
+ * Postgres through `buildIndexOnline`), then one short direct-pool transaction
+ * (`transactionDirect(..., { ddl: true })`) renames the live index to
+ * `idx_facts_fts_old` and the new one into place under a bounded
+ * `SET LOCAL lock_timeout` with bounded retry on SQLSTATE 55P03/40P01
+ * (`ALTER INDEX ... RENAME` takes `ShareUpdateExclusiveLock` on PG 12+ and
+ * still briefly contends with concurrent DDL or catalog locks; aborting rolls
+ * back both renames cleanly, leaving `idx_facts_fts` intact). The old index is
+ * dropped last via `DROP INDEX CONCURRENTLY` on a reserved connection routed
+ * to the direct DDL pool whenever configured (falling back to the ordinary pool
+ * only on single-pool setups). Every interrupted state converges on a rerun: a current
+ * `idx_facts_fts` clears the leftovers, an invalid or stale `_next` is dropped
+ * and rebuilt, and a stray `_old` is dropped before the swap.
  */
 
+import { isDeadlockError } from '../deadlock-retry.ts';
 import type { BrainEngine } from '../engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { factsFtsIndexSql } from '../fts-language.ts';
+import { resolveSchemaLockTimeoutOverrideMs, schemaLockBlockedError } from '../postgres-engine/schema-lock-timeout.ts';
+import { isLockTimeoutError } from '../retry-matcher.ts';
 import { buildIndexOnline } from '../schema-migrations/helpers.ts';
 
 export const FACTS_FTS_INDEX = 'idx_facts_fts';
 const NEXT = 'idx_facts_fts_next';
 const OLD = 'idx_facts_fts_old';
 
+const DEFAULT_SWAP_LOCK_TIMEOUT_MS = 5_000;
+const DEFAULT_SWAP_MAX_ATTEMPTS = 3;
+const DEFAULT_SWAP_BACKOFF_MS = 250;
+
 export type FactsFtsSwapStep = 'built' | 'renamed';
 
 const isPostgres = (engine: BrainEngine): boolean => engine.kind === 'postgres';
+
+export function resolveSwapLockTimeoutMs(explicitMs?: number): number {
+  if (explicitMs !== undefined && Number.isFinite(explicitMs) && explicitMs > 0) return Math.max(1, Math.round(explicitMs));
+  const override = resolveSchemaLockTimeoutOverrideMs();
+  return Math.max(1, Math.round(override ?? DEFAULT_SWAP_LOCK_TIMEOUT_MS));
+}
 
 async function indexState(engine: BrainEngine, name: string, lang: string): Promise<'missing' | 'current' | 'stale' | 'invalid' | 'building'> {
   const [row] = await engine.executeRaw<{ valid: boolean; def: string; building?: boolean }>(
@@ -43,13 +63,72 @@ async function indexState(engine: BrainEngine, name: string, lang: string): Prom
 }
 
 async function dropIndex(engine: BrainEngine, version: number, name: string): Promise<void> {
-  await engine.runMigration(version, isPostgres(engine) ? `DROP INDEX CONCURRENTLY IF EXISTS ${name}` : `DROP INDEX IF EXISTS ${name}`);
+  if (isPostgres(engine)) {
+    await engine.withReservedConnection(
+      conn => conn.executeRaw(`DROP INDEX CONCURRENTLY IF EXISTS ${name}`),
+      { selfContained: true },
+    );
+    return;
+  }
+  await engine.runMigration(version, `DROP INDEX IF EXISTS ${name}`);
+}
+
+async function renameIndexSwap(
+  engine: BrainEngine,
+  opts: { swapLockTimeoutMs?: number; swapMaxAttempts?: number; swapBackoffMs?: number; _sleep?: (ms: number) => Promise<void> },
+): Promise<void> {
+  const pg = isPostgres(engine);
+  const lockTimeoutMs = pg ? resolveSwapLockTimeoutMs(opts.swapLockTimeoutMs) : 0;
+  const maxAttempts = pg ? Math.max(1, Math.floor(opts.swapMaxAttempts ?? DEFAULT_SWAP_MAX_ATTEMPTS)) : 1;
+  const backoffMs = Math.max(0, opts.swapBackoffMs ?? DEFAULT_SWAP_BACKOFF_MS);
+  const sleep = opts._sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
+  const stmts = [
+    ...(pg ? [`SET LOCAL lock_timeout = '${lockTimeoutMs}ms'`] : []),
+    `ALTER INDEX IF EXISTS ${FACTS_FTS_INDEX} RENAME TO ${OLD}`,
+    `ALTER INDEX ${NEXT} RENAME TO ${FACTS_FTS_INDEX}`,
+  ];
+  const runTx = <T>(fn: (tx: BrainEngine) => Promise<T>) => pg ? engine.transactionDirect(fn, { ddl: true }) : engine.transaction(fn);
+
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await runTx(async tx => {
+        for (const sql of stmts) await tx.executeRaw(sql);
+      });
+      return;
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
+      const lockBlocked = pg && isLockTimeoutError(err);
+      const deadlocked = pg && isDeadlockError(err);
+      if ((!lockBlocked && !deadlocked) || attempt >= maxAttempts) {
+        if (lockBlocked) {
+          throw schemaLockBlockedError({
+            step: 'facts_fts_swap',
+            timeoutMs: lockTimeoutMs,
+            sessions: null,
+            sampledDuringWait: false,
+            lock: `an index lock on ${FACTS_FTS_INDEX}`,
+          });
+        }
+        throw err;
+      }
+      if (backoffMs > 0) await sleep(backoffMs * attempt);
+    }
+  }
 }
 
 /** Leaves a valid `idx_facts_fts` under `lang`; `swapped` when it built and swapped in a new one. */
 export async function ensureFactsFtsIndex(
   engine: BrainEngine,
-  opts: { lang: string; version: number; notice?: (line: string) => void; onStep?: (step: FactsFtsSwapStep) => Promise<void> },
+  opts: {
+    lang: string;
+    version: number;
+    notice?: (line: string) => void;
+    onStep?: (step: FactsFtsSwapStep) => Promise<void>;
+    swapLockTimeoutMs?: number;
+    swapMaxAttempts?: number;
+    swapBackoffMs?: number;
+    _sleep?: (ms: number) => Promise<void>;
+  },
 ): Promise<'present' | 'swapped'> {
   const { lang, version } = opts;
   const liveState = await indexState(engine, FACTS_FTS_INDEX, lang);
@@ -66,10 +145,7 @@ export async function ensureFactsFtsIndex(
   if (built === 'building') throw new Error(`${NEXT} is being built by another session; rerun once it finishes`);
   await opts.onStep?.('built');
   await dropIndex(engine, version, OLD);
-  await engine.transaction(async tx => {
-    await tx.executeRaw(`ALTER INDEX IF EXISTS ${FACTS_FTS_INDEX} RENAME TO ${OLD}`);
-    await tx.executeRaw(`ALTER INDEX ${NEXT} RENAME TO ${FACTS_FTS_INDEX}`);
-  });
+  await renameIndexSwap(engine, opts);
   await opts.onStep?.('renamed');
   await dropIndex(engine, version, OLD);
   return 'swapped';
