@@ -21,6 +21,8 @@ import { runFactsDrain } from '../src/core/facts/drain.ts';
 import { JobRefusedError, UnrecoverableError } from '../src/core/minions/errors.ts';
 import { jobRefusal } from '../src/core/minions/refusal.ts';
 import { stripFactsAttributionSuffix } from '../src/core/minions/error-classify.ts';
+import { classifyGlobalLlmError } from '../src/core/ai/errors.ts';
+import { _resetLlmHaltCooldownsForTests, llmHaltCooldownRemainingMs, withFactsAbsorbHaltCooldown } from '../src/core/minions/llm-halt-cooldown.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { classifyDeadFactsAbsorb, factsAbsorbWriteKey, FACTS_ABSORB_RETRY_STATE_KEY, readDeadFactsAbsorbRetry, updateDeadFactsAbsorbKeys } from '../src/core/facts/dead-absorb-retry.ts';
 import { classifyJobError } from '../src/core/minions/error-classify.ts';
@@ -1107,6 +1109,34 @@ describe('GST-6991 Pass 1 & Pass 2 unit regressions: attribution suffix never ca
     // Genuine provider/config errors without refusal metadata still classify accurately.
     expect(classifyJobError('HTTP 429 rate limit exceeded')).toBe('rate_limit');
     expect(classifyDeadFactsAbsorb('[facts-extract] provider_error (model=x) (cause=rate_limit)')).toBe('provider');
+  });
+
+  test('Capy R1 regression: destination attribution containing auth/billing/rate-limit keywords never triggers provider halt cooldown', async () => {
+    _resetLlmHaltCooldownsForTests();
+    try {
+      const refusalErr = new OperationError(
+        'source_changed',
+        'The canonical file was removed outside coordinated publication. (target=companies/unauthorized, reason=canonical_file_missing, request_id=40100000-0000-4000-8000-000000000001)',
+      );
+      expect(classifyGlobalLlmError(refusalErr)).toBeNull();
+
+      let calls = 0;
+      const wrapped = withFactsAbsorbHaltCooldown(async (job) => {
+        calls++;
+        if (job.data.slug === 'notes/refused-origin') throw refusalErr;
+        return { ok: true };
+      });
+      const fakeJob = (slug: string) => ({ id: calls + 1, name: 'facts-absorb', data: { slug, model: 'anthropic:claude-sonnet-4-6' } }) as never;
+
+      await expect(wrapped(fakeJob('notes/refused-origin'))).rejects.toBe(refusalErr);
+      expect(llmHaltCooldownRemainingMs('anthropic')).toBe(0);
+
+      // An unrelated facts-absorb job for the same provider MUST NOT be deferred by a false cooldown.
+      expect(await wrapped(fakeJob('notes/unrelated-origin'))).toEqual({ ok: true });
+      expect(calls).toBe(2);
+    } finally {
+      _resetLlmHaltCooldownsForTests();
+    }
   });
 });
 

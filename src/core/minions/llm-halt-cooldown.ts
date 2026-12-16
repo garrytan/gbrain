@@ -40,6 +40,8 @@ import {
   type GlobalLlmErrorClass,
 } from '../ai/errors.ts';
 import { RateLeaseUnavailableError } from './rate-leases.ts';
+import { jobRefusal } from './refusal.ts';
+import { OperationError } from '../ops/contract.ts';
 import { splitProviderModelId } from '../model-id.ts';
 import { getChatModel } from '../ai/gateway.ts';
 
@@ -190,9 +192,8 @@ export function withGlobalLlmHaltCooldown(
         }
         throw err;
       }
-      const tracker = trackerFor(key);
-      const decision = tracker.observe(err);
-      const cls = haltedClassOf(decision);
+      const isWriteRefusal = err instanceof OperationError || jobRefusal(err) !== null;
+      const cls = isWriteRefusal ? null : haltedClassOf(trackerFor(key).observe(err));
       if (cls) {
         armCooldown(key, cls, now(), isProbe);
       } else if (isProbe) {
