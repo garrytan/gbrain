@@ -58,7 +58,7 @@ export class MigrateOnlyError extends Error {
  * a no-op when already at head). Throws `MigrateOnlyError` on no-config or
  * timeout so callers report a failed phase rather than hanging.
  */
-export async function runMigrateOnlyCore(opts?: { timeoutMs?: number }): Promise<MigrateOnlyResult> {
+export async function runMigrateOnlyCore(opts?: { timeoutMs?: number; ifNeeded?: boolean; forceReplay?: boolean }): Promise<MigrateOnlyResult> {
   const config = loadConfig();
   if (!config) {
     throw new MigrateOnlyError(
@@ -77,7 +77,7 @@ export async function runMigrateOnlyCore(opts?: { timeoutMs?: number }): Promise
   try {
     const { runInitSchemaWithRetry } = await import('../../core/init-schema-retry.ts');
     await withTimeout(
-      runInitSchemaWithRetry(engine).then(() => undefined),
+      runInitSchemaWithRetry(engine, { ifNeeded: opts?.ifNeeded, forceReplay: opts?.forceReplay }).then(() => undefined),
       timeoutMs,
       `schema init timed out after ${Math.round(timeoutMs / 1000)}s`,
     );

@@ -782,7 +782,7 @@ async function runLockedMigrations(
   const { doc } = report;
   const fail = (status: string, failure: OperationError): void => { doc.status = status; report.failure = failure; };
   const refusal: SchemaRefusal = {};
-  const migrateSchema = (eng: BrainEngine, from: number) => migrateSchemaThroughInit(eng, from, refusal);
+  const migrateSchema = (eng: BrainEngine, from: number, forceReplay = false) => migrateSchemaThroughInit(eng, from, refusal, { ifNeeded: !forceReplay, forceReplay });
   // Bug 3 — --force-retry: write an explicit reset marker for a wedged
   // migration, then return. User re-runs `gbrain apply-migrations --yes`
   // to actually re-attempt.
@@ -839,7 +839,7 @@ async function runLockedMigrations(
       const { engine: eng, version, behind } = await connectForForcedSchema(cfg);
       if (behind) { fail('refused', behind); return 1; }
       console.log('Running schema migrations from current config.version...');
-      const result = await migrateSchema(eng, version);
+      const result = await migrateSchema(eng, version, true);
       console.log(`Applied ${result.applied} schema migration(s); now at v${result.current}.`);
       doc.schema = result;
       await eng.disconnect();
@@ -1088,9 +1088,9 @@ interface SchemaRefusal { foreignTable?: OperationError }
  * schema blob before the pending migrations, so a blob-owned table that is missing is back first (#9191). A
  * `foreign_table` refusal (#9190) is kept for the run's failure.
  */
-async function migrateSchemaThroughInit(eng: BrainEngine, from: number, refusal: SchemaRefusal): Promise<{ applied: number; current: number }> {
+async function migrateSchemaThroughInit(eng: BrainEngine, from: number, refusal: SchemaRefusal, opts: { ifNeeded?: boolean; forceReplay?: boolean } = {}): Promise<{ applied: number; current: number }> {
   try {
-    await eng.initSchema();
+    await eng.initSchema(opts);
   } catch (err) {
     if (err instanceof OperationError && err.code === 'foreign_table') refusal.foreignTable = err;
     throw err;

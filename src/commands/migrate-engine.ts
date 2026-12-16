@@ -387,6 +387,7 @@ export async function copyMigrationFacts(
 export const MIGRATE_CONFIG_ENGINE_LOCAL_KEYS: ReadonlySet<string> = new Set([
   'engine',
   'version',
+  'schema.replay_fingerprint',
   'embedding_columns',
   'search_embedding_column',
 ]);

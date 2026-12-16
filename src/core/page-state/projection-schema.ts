@@ -7,7 +7,7 @@ import { ACTIVATION_SERVED_REVISION, protectedTextFilter, SAFE_FENCE_CHUNKER_VER
  * timeline_lead (a purge or flip that rewrites only the lead re-indexes it).
  */
 export const PAGE_SEARCH_VECTOR_TRIGGER_SQL = `DO $trg$ BEGIN
-    EXECUTE format('CREATE TRIGGER trg_pages_search_vector BEFORE INSERT OR UPDATE OF %s ON pages FOR EACH ROW EXECUTE FUNCTION update_page_search_vector()',
+    EXECUTE format('CREATE OR REPLACE TRIGGER trg_pages_search_vector BEFORE INSERT OR UPDATE OF %s ON pages FOR EACH ROW EXECUTE FUNCTION update_page_search_vector()',
       CASE WHEN EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'pages'::regclass AND attname = 'timeline_lead' AND NOT attisdropped)
         THEN 'title,timeline,timeline_lead' ELSE 'title,timeline' END);
   END $trg$`;
@@ -46,7 +46,6 @@ export const PAGE_PROJECTION_QUEUE_FUNCTION_SQL = `CREATE OR REPLACE FUNCTION gb
 export const PAGE_PROJECTION_SCHEMA_STATEMENTS = [
   // Metadata/embedding updates must preserve the explicitly sanitized vector.
   // Canonical body updates remain unsearchable until projection completion.
-  `DROP TRIGGER IF EXISTS trg_pages_search_vector ON pages`,
   PAGE_SEARCH_VECTOR_TRIGGER_SQL,
   `CREATE TABLE IF NOT EXISTS page_projection_jobs (
     source_incarnation UUID NOT NULL REFERENCES sources(incarnation) ON DELETE CASCADE,
@@ -57,8 +56,7 @@ export const PAGE_PROJECTION_SCHEMA_STATEMENTS = [
     PRIMARY KEY(source_incarnation,slug)
   )`,
   PAGE_PROJECTION_QUEUE_FUNCTION_SQL,
-  `DROP TRIGGER IF EXISTS pages_projection_queue ON pages`,
-  `CREATE TRIGGER pages_projection_queue AFTER INSERT OR UPDATE OR DELETE ON pages
+  `CREATE OR REPLACE TRIGGER pages_projection_queue AFTER INSERT OR UPDATE OR DELETE ON pages
     FOR EACH ROW EXECUTE FUNCTION gbrain_queue_page_projection()`,
 ] as const;
 export const PAGE_PROJECTION_SCHEMA_SQL = PAGE_PROJECTION_SCHEMA_STATEMENTS.join(';\n') + ';\n';

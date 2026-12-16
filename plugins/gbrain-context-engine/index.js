@@ -331,7 +331,8 @@ UPDATE facts f SET expired_at = w.withdrawn_at, valid_until = LEAST(COALESCE(f.v
   WHERE f.expired_at IS NULL AND f.source_id = w.source_id AND f.visibility = w.visibility
     AND (w.subject = '*' OR w.subject = f.entity_slug) AND gbrain_fact_fingerprint(f.fact) = w.fact_hash;
 `});var is=(e)=>`DO $rls$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper))
+    AND EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass('${e}') AND NOT c.relrowsecurity) THEN
     ALTER TABLE ${e} ENABLE ROW LEVEL SECURITY;
   END IF;
 END $rls$;`,jY,ph=(e)=>`CASE WHEN ${e}.derived_id ~ '^(0|[1-9][0-9]{0,17})$' OR (${e}.derived_id ~ '^[1-9][0-9]{18}$' AND ${e}.derived_id <= '9223372036854775807') THEN ${e}.derived_id::bigint END`,QI,ZI,GY,ev,tv,nv,qY;var Ou=S(()=>{ns();ti();jY=`
@@ -974,25 +975,20 @@ CREATE TABLE IF NOT EXISTS page_segment_derivation_purge_pages (
   PRIMARY KEY (request_id, page_id)
 );
 ${r1};
-DROP TRIGGER IF EXISTS page_body_manifest_derivation_scope_retire ON page_body_manifest;
-CREATE TRIGGER page_body_manifest_derivation_scope_retire AFTER UPDATE OF gen_to ON page_body_manifest
+CREATE OR REPLACE TRIGGER page_body_manifest_derivation_scope_retire AFTER UPDATE OF gen_to ON page_body_manifest
   FOR EACH ROW WHEN (OLD.gen_to IS NULL AND NEW.gen_to IS NOT NULL AND OLD.staging_id IS NULL) EXECUTE FUNCTION gbrain_mark_derivation_scope_entry();
-DROP TRIGGER IF EXISTS page_body_manifest_derivation_scope_delete ON page_body_manifest;
-CREATE TRIGGER page_body_manifest_derivation_scope_delete AFTER DELETE ON page_body_manifest
+CREATE OR REPLACE TRIGGER page_body_manifest_derivation_scope_delete AFTER DELETE ON page_body_manifest
   FOR EACH ROW WHEN (OLD.gen_to IS NULL AND OLD.staging_id IS NULL) EXECUTE FUNCTION gbrain_mark_derivation_scope_entry();
-DROP TRIGGER IF EXISTS pages_derivation_scope_delete ON pages;
-CREATE TRIGGER pages_derivation_scope_delete AFTER UPDATE OF deleted_at ON pages
+CREATE OR REPLACE TRIGGER pages_derivation_scope_delete AFTER UPDATE OF deleted_at ON pages
   FOR EACH ROW WHEN (OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL) EXECUTE FUNCTION gbrain_mark_derivation_scope_entry();
 ${i1};
-DROP TRIGGER IF EXISTS page_segment_derivations_refuse_purging ON page_segment_derivations;
-CREATE TRIGGER page_segment_derivations_refuse_purging BEFORE INSERT OR UPDATE OF output, receipt ON page_segment_derivations
+CREATE OR REPLACE TRIGGER page_segment_derivations_refuse_purging BEFORE INSERT OR UPDATE OF output, receipt ON page_segment_derivations
   FOR EACH ROW EXECUTE FUNCTION gbrain_refuse_purging_derivation();`,s1=["page_segment_texts","page_body_manifest","page_body_stagings","page_body_staging_parts","page_view_digests","page_body_staging_texts","page_segment_derivations","page_derivation_spend","page_segment_derivation_purges","page_segment_derivation_purge_pages"],yte=`DO $rls$
 DECLARE target TEXT;
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
     FOREACH target IN ARRAY ARRAY[${s1.map((e)=>`'${e}'`).join(",")}] LOOP
-      IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-                 WHERE n.nspname = current_schema() AND c.relname = target AND c.relkind = 'r' AND NOT c.relrowsecurity) THEN
+      IF EXISTS (SELECT 1 FROM pg_class c WHERE c.oid = to_regclass(quote_ident(target)) AND NOT c.relrowsecurity) THEN
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', target);
       END IF;
     END LOOP;
