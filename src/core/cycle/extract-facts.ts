@@ -739,23 +739,34 @@ async function writeFenceReconcile(tx: BrainEngine, sourceId: string, slug: stri
   if (plan.updates.length && tx.capabilities?.has('raw_sql') === false) {
     throw capabilityMissing('raw_sql', 'extract_facts');
   } else if (plan.updates.length) {
-    const updateIds = plan.updates.map(f => Number(plan.matched.get(f.row_num)!.id));
+    const updateChecks = plan.updates.map(f => ({
+      id: Number(plan.matched.get(f.row_num)!.id),
+      visibility: f.visibility ?? 'private',
+      entity_slug: f.entity_slug ?? null,
+    }));
     const blocked = await tx.executeRaw<{ id: number }>(
-      `SELECT f.id
-         FROM facts f
-        WHERE f.source_id = $1
-          AND f.id = ANY($2::bigint[])
-          AND (
-            (NOT ${REDERIVE_READABLE_SQL} OR EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'facts' AND nr.derived_id = f.id::text AND nr.reason <> 'input_lowered'))
-            OR EXISTS (
-              SELECT 1 FROM fact_purges p
-               WHERE p.source_id = f.source_id
-                 AND p.visibility = f.visibility
-                 AND p.fact_hash = gbrain_fact_fingerprint(f.fact)
-                 AND (p.subject IN ('*', $3::text) OR (f.entity_slug IS NOT NULL AND p.subject = f.entity_slug))
-            )
-          )`,
-      [sourceId, updateIds, slug],
+      `WITH u AS MATERIALIZED (
+        SELECT id, visibility, entity_slug
+          FROM jsonb_to_recordset($2::text::jsonb) AS x(id bigint, visibility text, entity_slug text)
+      )
+      SELECT DISTINCT f.id
+         FROM u
+         JOIN facts f
+           ON f.source_id = $1
+          AND f.id = u.id
+        WHERE (NOT ${REDERIVE_READABLE_SQL} OR EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'facts' AND nr.derived_id = f.id::text AND nr.reason <> 'input_lowered'))
+           OR EXISTS (
+             SELECT 1 FROM fact_purges p
+              WHERE p.source_id = f.source_id
+                AND p.visibility IN (f.visibility, u.visibility)
+                AND p.fact_hash = gbrain_fact_fingerprint(f.fact)
+                AND (
+                  p.subject IN ('*', $3::text)
+                  OR (f.entity_slug IS NOT NULL AND p.subject = f.entity_slug)
+                  OR (u.entity_slug IS NOT NULL AND p.subject = u.entity_slug)
+                )
+           )`,
+      [sourceId, JSON.stringify(updateChecks), slug],
     );
     for (const row of blocked) blockedUpdateIds.add(Number(row.id));
   }

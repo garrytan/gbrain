@@ -464,6 +464,19 @@ export async function findOldestUnresolvedGitEffectPin(
   slug: string,
   pageId: number | null,
 ): Promise<{ status: 'none' } | { status: 'pinned'; pin: GitHeadPin } | { status: 'unproven' }> {
+  const deletedTargetLiveSql = `(
+    e.data ? 'deleted_target'
+    AND COALESCE(e.data->'deleted_target'->>'push_only', 'false') <> 'true'
+    AND (
+      COALESCE(e.data->>'deleted_target_done', 'false') <> 'true'
+      OR (e.data ? 'retry_slugs' AND jsonb_typeof(e.data->'retry_slugs') = 'array'
+          AND e.data->'retry_slugs' @> to_jsonb(COALESCE(e.data->'deleted_target'->>'slug', e.data->'deleted_target'->>'relative_path')))
+      OR (e.data ? 'parked' AND jsonb_typeof(e.data->'parked') = 'array' AND EXISTS (
+          SELECT 1 FROM jsonb_array_elements(e.data->'parked') p
+          WHERE COALESCE(p->>'slug', '') = '' OR p->>'slug' = COALESCE(e.data->'deleted_target'->>'slug', e.data->'deleted_target'->>'relative_path')
+      ))
+    )
+  )`;
   const rows = await engine.executeRaw<{ data: PersistenceEffect['data'] }>(
     `SELECT e.data FROM persistence_effects e
      JOIN persistence_requests r ON r.id = e.request_id
@@ -474,8 +487,12 @@ export async function findOldestUnresolvedGitEffectPin(
        AND (
          e.data->>'relative_path' = $4
          OR (
-           COALESCE(e.data->>'deleted_target_done', 'false') <> 'true'
-           AND COALESCE(e.data->'deleted_target'->>'push_only', 'false') <> 'true'
+           NOT (e.data ? 'deleted_target')
+           AND COALESCE(e.data->>'version', '') <> '2'
+           AND (r.slug = $5 OR ($6::int IS NOT NULL AND r.page_id = $6::int))
+         )
+         OR (
+           ${deletedTargetLiveSql}
            AND (
              e.data->'deleted_target'->>'relative_path' = $4
              OR r.slug = $5
@@ -485,8 +502,9 @@ export async function findOldestUnresolvedGitEffectPin(
          OR (
            e.data ? 'head_pins' AND jsonb_typeof(e.data->'head_pins') = 'object' AND (e.data->'head_pins' ? $4)
            AND NOT (
-             (COALESCE(e.data->>'deleted_target_done', 'false') = 'true' OR COALESCE(e.data->'deleted_target'->>'push_only', 'false') = 'true')
+             e.data ? 'deleted_target'
              AND e.data->'deleted_target'->>'relative_path' = $4
+             AND NOT ${deletedTargetLiveSql}
            )
          )
          OR (e.data->>'version' = '2' AND (
@@ -501,9 +519,18 @@ export async function findOldestUnresolvedGitEffectPin(
   if (!rows.length) return { status: 'none' };
   const data = rows[0]!.data;
   if (data.version === 2) {
-    const deletedLive = data.deleted_target_done !== true && data.deleted_target?.push_only !== true;
-    const pin = (data.head_pins && typeof data.head_pins === 'object' ? data.head_pins[relPath] : undefined)
-      ?? (deletedLive && data.deleted_target?.relative_path === relPath ? data.deleted_target.head_pin : undefined);
+    const dt = data.deleted_target;
+    const dtKey = dt ? (dt.slug ?? dt.relative_path) : undefined;
+    const dtRetrying = dtKey !== undefined && Array.isArray(data.retry_slugs) && data.retry_slugs.includes(dtKey);
+    const dtParked = dtKey !== undefined && Array.isArray(data.parked)
+      && data.parked.some(entry => !entry?.slug || entry.slug === dtKey);
+    const deletedLive = Boolean(dt) && dt?.push_only !== true
+      && (data.deleted_target_done !== true || dtRetrying || dtParked);
+    const headPin = data.head_pins && typeof data.head_pins === 'object'
+      && !(dt?.relative_path === relPath && !deletedLive)
+      ? data.head_pins[relPath]
+      : undefined;
+    const pin = headPin ?? (deletedLive && dt?.relative_path === relPath ? dt.head_pin : undefined);
     return isGitHeadPin(pin) ? { status: 'pinned', pin } : { status: 'unproven' };
   }
   return isGitHeadPin(data.head_pin) ? { status: 'pinned', pin: data.head_pin } : { status: 'unproven' };

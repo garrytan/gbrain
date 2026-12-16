@@ -313,7 +313,13 @@ async function findSurvivingMultiInputFactIds(
               LEFT JOIN pages fp ON fp.source_id = f.source_id AND fp.slug = f.source_markdown_slug
                WHERE f.id = d.input_id::bigint
                  AND f.expired_at IS NULL
-                 AND (f.source_id <> $5 OR (${notExcludedSlugSql('f', '$4')}))
+                 AND (f.source_id <> $5 OR (
+                   (${notExcludedSlugSql('f', '$4')})
+                   AND NOT EXISTS (
+                     SELECT 1 FROM unnest($4::text[]) AS ex(slug)
+                      WHERE ${extractedFromPageSql('f', 'ex.slug')}
+                   )
+                 ))
                  AND (f.source_markdown_slug IS NULL OR (
                    fp.id IS NOT NULL
                    AND fp.deleted_at IS NULL
@@ -408,6 +414,10 @@ async function findCollidingClaimFactIds(
        AND other.expired_at IS NULL
        AND NOT (other.id = ANY($3::bigint[]))
        AND (${notExcludedSlugSql('other', '$4')})
+       AND NOT EXISTS (
+         SELECT 1 FROM unnest($4::text[]) AS ex(slug)
+          WHERE ${extractedFromPageSql('other', 'ex.slug')}
+       )
        AND NOT ${outcomeMarkerSql('other')}
        AND (c.subject = '*' OR other.entity_slug = c.subject OR other.source_markdown_slug = c.subject)
       LEFT JOIN pages op

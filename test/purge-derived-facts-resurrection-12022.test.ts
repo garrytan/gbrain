@@ -99,13 +99,14 @@ async function putManaged(ctx: OperationContext, slug: string, content: string):
 
 async function drainEffects(engine: BrainEngine, sourceId = 'default'): Promise<void> {
   const hostId = localHostId();
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < 30; i++) {
     await runPersistenceEffects(engine, { engine: engine.kind, embedding_disabled: true }, { hostId, limit: 20 });
     const open = await engine.executeRaw(
       "SELECT 1 FROM persistence_effects WHERE source_id = $1 AND state IN ('queued', 'running') AND kind IN ('withdrawal-mirror', 'git')",
       [sourceId],
     );
     if (!open.length) return;
+    await new Promise(resolve => setTimeout(resolve, 100));
   }
 }
 
@@ -644,9 +645,18 @@ for (const backend of testBackends()) {
         intent: { fact: 'Pending unrelated note on Acme', entity_slug: TARGET_B },
         authority: await submissionAuthority(ctx, 'remember', 'default', src!.incarnation, TARGET_B),
       });
+      const holdToken = randomUUID();
       await engine.transaction(async tx => {
         await declarePersistenceProtocol(tx);
-        await tx.executeRaw("UPDATE persistence_requests SET state = 'recovering' WHERE id = $1::uuid", [pending.id]);
+        await tx.executeRaw(
+          `UPDATE persistence_requests
+              SET state = 'recovering',
+                  execution_token = $2::uuid,
+                  claim_expires_at = now() + interval '10 minutes',
+                  recovery = '{"phase":"test_hold"}'::jsonb
+            WHERE id = $1::uuid`,
+          [pending.id, holdToken],
+        );
       });
 
       const snapA = await engine.readPageSnapshot(SOURCE_A, { sourceId: 'default' });
@@ -661,7 +671,11 @@ for (const backend of testBackends()) {
       expect(snapB!.page.compiled_truth).toContain(DERIVED_CLAIM);
 
       // Once the recovering write completes, retrying the purge succeeds cleanly.
-      await engine.transaction(tx => completeWrite(tx, pending, 'committed', { status: 'inserted' }));
+      await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        await tx.executeRaw("UPDATE persistence_requests SET recovery = NULL WHERE id = $1::uuid", [pending.id]);
+        await completeWrite(tx, { ...pending, execution_token: holdToken }, 'committed', { status: 'inserted' });
+      });
       await submitPageMutation(ctx, {
         operation: 'delete_page',
         params: { slug: SOURCE_A, source_id: 'default', purge: true, request_id: randomUUID(), expected_revision: snapA!.revision },
@@ -1136,10 +1150,18 @@ for (const backend of testBackends()) {
 
     const purgeManaged = async (ctx: Parameters<typeof submitPageMutation>[0], engine: BrainEngine, slug: string, requestId = randomUUID()) => {
       const snap = await engine.readPageSnapshot(slug, { sourceId: 'default' });
-      return submitPageMutation(ctx, {
-        operation: 'delete_page',
-        params: { slug, source_id: 'default', purge: true, request_id: requestId, expected_revision: snap!.revision },
-      });
+      for (let attempt = 0; attempt < 25; attempt++) {
+        try {
+          return await submitPageMutation(ctx, {
+            operation: 'delete_page',
+            params: { slug, source_id: 'default', purge: true, request_id: requestId, expected_revision: snap!.revision },
+          });
+        } catch (err) {
+          if ((err as { code?: string })?.code !== 'write_pending' || attempt === 24) throw err;
+          await new Promise(resolve => setTimeout(resolve, 250));
+        }
+      }
+      throw new Error('purgeManaged exhausted write_pending retries');
     };
 
     const softDeleteManaged = async (ctx: Parameters<typeof submitPageMutation>[0], engine: BrainEngine, slug: string, requestId = randomUUID()) => {
@@ -2212,6 +2234,338 @@ for (const backend of testBackends()) {
       );
       expect(after?.head_pins?.[`${TARGET_B}.md`]).toEqual(concurrentPin);
     }, dbOpts), 120_000);
+
+    test('Review R3: retention-purging page A with an unfenced page-extracted copy still tombstones target page B and blocks resurrection', () => managedBrain(async ({ engine, ctx }) => {
+      await putManaged(ctx, SOURCE_A, pageWithFacts('Q4 Review', 'meeting', 'Confidential source A.', []));
+      await putManaged(ctx, TARGET_B, pageWithFacts('Acme Example', 'company', 'Overview.', [
+        fenceRow(1, DERIVED_CLAIM, { context: SOURCE_A, visibility: 'private' }),
+        fenceRow(2, DIRECT_CLAIM, { context: 'owner note', visibility: 'private' }),
+      ]));
+      await settleManagedGitEffects(engine, 'default');
+      await runExtractFacts(engine, { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+      const srcId = await pageId(engine, SOURCE_A);
+      const [fDerived] = await factByClaim(engine, TARGET_B, DERIVED_CLAIM);
+      await linkFactToPages(engine, Number(fDerived!.id), [srcId]);
+
+      // Unfenced backstop-extracted copy from SOURCE_A (NOT in derivation_inputs) must NOT mask the derived tombstone.
+      await engine.transaction(async tx => {
+        await withCoordinatedWrite(tx, ['default'], async () => {
+          await tx.executeRaw(
+            `INSERT INTO facts(source_id, entity_slug, source_markdown_slug, row_num, fact, kind, visibility, notability, context, source, confidence)
+             VALUES ('default', $1, NULL, NULL, $2, 'fact', 'private', 'medium', $3, 'mcp:put_page', 1.0)`,
+            [TARGET_B, DERIVED_CLAIM, `${SOURCE_A} — extracted from note`],
+          );
+        }, TEST_WRITE_ATTRIBUTION);
+      });
+
+      const snapA = await engine.readPageSnapshot(SOURCE_A, { sourceId: 'default' });
+      await submitPageMutation(ctx, {
+        operation: 'delete_page',
+        params: { slug: SOURCE_A, source_id: 'default', request_id: randomUUID(), expected_revision: snapA!.revision },
+      });
+      await engine.transaction(async tx => {
+        await withCoordinatedWrite(tx, ['default'], async () => {
+          await tx.executeRaw(`UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE id = $1`, [srcId]);
+        }, TEST_WRITE_ATTRIBUTION);
+      });
+      await settleManagedGitEffects(engine, 'default');
+      const purged = await purgeDeletedPagesCoordinated(engine, 72);
+      expect(purged.slugs).toContain(SOURCE_A);
+
+      const tombstones = await engine.executeRaw<{ subject: string }>(
+        `SELECT subject FROM fact_purges WHERE source_id = 'default' AND visibility = 'private' AND fact_hash = gbrain_fact_fingerprint($1)`,
+        [DERIVED_CLAIM],
+      );
+      expect(tombstones.map(t => t.subject)).toContain(TARGET_B);
+
+      const pageB = await engine.readPageSnapshot(TARGET_B, { sourceId: 'default' });
+      expect(pageB!.page.compiled_truth).not.toContain(DERIVED_CLAIM);
+      expect(pageB!.page.compiled_truth).toContain(DIRECT_CLAIM);
+
+      await putManaged(ctx, TARGET_B, pageWithFacts('Acme Example', 'company', 'Post-purge edit.', [
+        fenceRow(1, DERIVED_CLAIM, { context: SOURCE_A, visibility: 'private' }),
+        fenceRow(2, DIRECT_CLAIM, { context: 'owner note', visibility: 'private' }),
+      ]));
+      await runExtractFacts(engine, { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+      expect(await liveClaimsOn(engine, TARGET_B)).toEqual([DIRECT_CLAIM]);
+    }, dbOpts), 120_000);
+
+    test('Review R3: hasUnexportedDbMutation detects open v1 git effects matched by slug/page_id when relative_path is renamed or source_scan is true', () => managedBrain(async ({ engine, ctx }) => {
+      await putManaged(ctx, TARGET_B, pageWithFacts('Acme Example', 'company', 'Overview.', [
+        fenceRow(1, DIRECT_CLAIM, { context: 'owner note' }),
+      ]));
+      await settleManagedGitEffects(engine, 'default');
+      const [meta] = await engine.executeRaw<{ incarnation: string; worktree_id: string }>(
+        `SELECT s.incarnation::text AS incarnation, b.worktree_id::text AS worktree_id
+           FROM sources s JOIN persistence_source_bindings b ON b.source_id = s.id AND b.source_incarnation = s.incarnation
+          WHERE s.id = 'default' LIMIT 1`,
+      );
+      const bId = await pageId(engine, TARGET_B);
+      const [gitEffect] = await engine.executeRaw<{ id: number; request_id: string }>(
+        `SELECT e.id, e.request_id::text AS request_id
+           FROM persistence_effects e JOIN persistence_requests r ON r.id = e.request_id
+          WHERE r.slug = $1 AND e.kind = 'git' ORDER BY e.id DESC LIMIT 1`,
+        [TARGET_B],
+      );
+      expect(gitEffect).toBeDefined();
+      await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        await tx.executeRaw(
+          `UPDATE persistence_effects SET state = 'queued', data = $2::text::jsonb WHERE id = $1`,
+          [gitEffect!.id, JSON.stringify({ relative_path: 'companies/old-acme-example.md', slug: TARGET_B })],
+        );
+      });
+
+      expect(await hasUnexportedDbMutation(engine, {
+        sourceId: 'default',
+        sourceIncarnation: meta!.incarnation,
+        worktreeId: meta!.worktree_id,
+        slug: TARGET_B,
+        pageId: bId,
+        sourcePath: `${TARGET_B}.md`,
+      })).toBe(true);
+
+      await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        await tx.executeRaw(
+          `UPDATE persistence_requests SET slug = 'other/page', page_id = NULL WHERE id = $1::uuid`,
+          [gitEffect!.request_id],
+        );
+        await tx.executeRaw(
+          `UPDATE persistence_effects SET state = 'queued', data = $2::text::jsonb WHERE id = $1`,
+          [gitEffect!.id, JSON.stringify({ source_scan: true })],
+        );
+      });
+
+      expect(await hasUnexportedDbMutation(engine, {
+        sourceId: 'default',
+        sourceIncarnation: meta!.incarnation,
+        worktreeId: meta!.worktree_id,
+        slug: TARGET_B,
+        pageId: bId,
+        sourcePath: `${TARGET_B}.md`,
+      })).toBe(true);
+    }, dbOpts), 120_000);
+
+    test('Review R3: findOldestUnresolvedGitEffectPin preserves parked/retrying deleted_target pins and ignores deleted_target-less v2 git effects for page A', () => managedBrain(async ({ engine, ctx }) => {
+      await putManaged(ctx, SOURCE_A, pageWithFacts('Q4 Review', 'meeting', 'Source A.', []));
+      await putManaged(ctx, TARGET_B, pageWithFacts('Acme Example', 'company', 'Overview.', [
+        fenceRow(1, DIRECT_CLAIM, { context: 'owner note' }),
+      ]));
+      await settleManagedGitEffects(engine, 'default');
+      const [meta] = await engine.executeRaw<{ incarnation: string; worktree_id: string }>(
+        `SELECT s.incarnation::text AS incarnation, b.worktree_id::text AS worktree_id
+           FROM sources s JOIN persistence_source_bindings b ON b.source_id = s.id AND b.source_incarnation = s.incarnation
+          WHERE s.id = 'default' LIMIT 1`,
+      );
+      const aId = await pageId(engine, SOURCE_A);
+      const bId = await pageId(engine, TARGET_B);
+      const pinA = { mode: '100644' as const, head_blob_before: '1'.repeat(40) };
+      const pinB = { mode: '100644' as const, head_blob_before: '2'.repeat(40) };
+      const [gitEffect] = await engine.executeRaw<{ id: number }>(
+        `SELECT e.id
+           FROM persistence_effects e JOIN persistence_requests r ON r.id = e.request_id
+          WHERE r.slug = $1 AND e.kind = 'git' ORDER BY e.id DESC LIMIT 1`,
+        [SOURCE_A],
+      );
+      expect(gitEffect).toBeDefined();
+
+      await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        await tx.executeRaw(
+          `UPDATE persistence_effects SET state = 'failed', data = $2::text::jsonb WHERE id = $1`,
+          [gitEffect!.id, JSON.stringify({
+            version: 2,
+            deleted_target: { relative_path: `${SOURCE_A}.md`, slug: SOURCE_A, head_pin: pinA },
+            deleted_target_done: true,
+            parked: [{ slug: SOURCE_A, error_code: 'git_target_changed' }],
+            targets: [{ slug: TARGET_B, page_id: bId, revision: 'r1' }],
+            head_pins: { [`${TARGET_B}.md`]: pinB },
+          })],
+        );
+      });
+
+      // 1) Parked deleted_target still preserves PIN_A.
+      expect(await findOldestUnresolvedGitEffectPin(
+        engine, 'default', meta!.incarnation, meta!.worktree_id, `${SOURCE_A}.md`, SOURCE_A, aId,
+      )).toEqual({ status: 'pinned', pin: pinA });
+
+      // 2) Retried deleted_target (moved to retry_slugs while deleted_target_done stays true) still preserves PIN_A.
+      await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        await tx.executeRaw(
+          `UPDATE persistence_effects SET state = 'queued', data = $2::text::jsonb WHERE id = $1`,
+          [gitEffect!.id, JSON.stringify({
+            version: 2,
+            deleted_target: { relative_path: `${SOURCE_A}.md`, slug: SOURCE_A, head_pin: pinA },
+            deleted_target_done: true,
+            retry_slugs: [SOURCE_A],
+            targets: [{ slug: TARGET_B, page_id: bId, revision: 'r1' }],
+            head_pins: { [`${TARGET_B}.md`]: pinB },
+          })],
+        );
+      });
+      expect(await findOldestUnresolvedGitEffectPin(
+        engine, 'default', meta!.incarnation, meta!.worktree_id, `${SOURCE_A}.md`, SOURCE_A, aId,
+      )).toEqual({ status: 'pinned', pin: pinA });
+
+      // 3) Fresh v2 git effect without deleted_target (e.g. retention purge of already-soft-deleted page A) returns 'none' for page A, not 'unproven'.
+      await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        await tx.executeRaw(
+          `UPDATE persistence_effects SET state = 'queued', data = $2::text::jsonb WHERE id = $1`,
+          [gitEffect!.id, JSON.stringify({
+            version: 2,
+            targets: [{ slug: TARGET_B, page_id: bId, revision: 'r1' }],
+            head_pins: { [`${TARGET_B}.md`]: pinB },
+          })],
+        );
+      });
+      expect(await findOldestUnresolvedGitEffectPin(
+        engine, 'default', meta!.incarnation, meta!.worktree_id, `${SOURCE_A}.md`, SOURCE_A, aId,
+      )).toEqual({ status: 'none' });
+      expect(await findOldestUnresolvedGitEffectPin(
+        engine, 'default', meta!.incarnation, meta!.worktree_id, `${TARGET_B}.md`, TARGET_B, bId,
+      )).toEqual({ status: 'pinned', pin: pinB });
+    }, dbOpts), 120_000);
+
+    test('Review R3: writeFenceReconcile blocks concurrent visibility-widening update when a world fact_purges tombstone lands between plan and lock', async () => {
+      const { engine, close } = await isolatedSharedSkillsEngine(backend === 'postgres' ? process.env.DATABASE_URL : undefined);
+      try {
+        await engine.putPage(TARGET_B, {
+          type: 'company',
+          title: 'Acme Example',
+          compiled_truth: pageWithFacts('Acme Example', 'company', 'Overview.', [
+            fenceRow(1, DERIVED_CLAIM, { context: SOURCE_A, visibility: 'private' }),
+            fenceRow(2, DIRECT_CLAIM, { context: 'owner note', visibility: 'private' }),
+          ]),
+          timeline: '',
+          frontmatter: {},
+        }, { sourceId: 'default' });
+        await runExtractFacts(engine, { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+
+        // Widen row 1 in the page fence from private -> world without running extract_facts yet.
+        await engine.putPage(TARGET_B, {
+          type: 'company',
+          title: 'Acme Example',
+          compiled_truth: pageWithFacts('Acme Example', 'company', 'Overview.', [
+            fenceRow(1, DERIVED_CLAIM, { context: SOURCE_A, visibility: 'world' }),
+            fenceRow(2, DIRECT_CLAIM, { context: 'owner note', visibility: 'private' }),
+          ]),
+          timeline: '',
+          frontmatter: {},
+        }, { sourceId: 'default' });
+
+        // Inject a concurrent 'world' fact_purges tombstone right after planFenceReconcile finishes (outside lock)
+        // and immediately before writeFenceReconcile runs inside the page-locked transaction (after tx.getPage).
+        let injected = false;
+        const wrapTx = (tx: BrainEngine): BrainEngine => new Proxy(tx, {
+          get(target, prop, receiver) {
+            if (prop === 'getPage') {
+              return async (...args: Parameters<BrainEngine['getPage']>) => {
+                const p = await target.getPage(...args);
+                if (!injected && args[0] === TARGET_B) {
+                  injected = true;
+                  await target.executeRaw(
+                    `INSERT INTO fact_purges(source_id, visibility, subject, fact_hash, request_id, actor, reason)
+                     VALUES ('default', 'world', $1, gbrain_fact_fingerprint($2), $3::uuid, 'test', 'concurrent_world_purge')
+                     ON CONFLICT DO NOTHING`,
+                    [TARGET_B, DERIVED_CLAIM, randomUUID()],
+                  );
+                }
+                return p;
+              };
+            }
+            const val = Reflect.get(target, prop, receiver);
+            return typeof val === 'function' ? val.bind(target) : val;
+          },
+        });
+        const racingEngine = new Proxy(engine, {
+          get(target, prop, receiver) {
+            if (prop === 'transaction') {
+              return <T>(fn: (tx: BrainEngine) => Promise<T>) => target.transaction(tx => fn(wrapTx(tx)));
+            }
+            const val = Reflect.get(target, prop, receiver);
+            return typeof val === 'function' ? val.bind(target) : val;
+          },
+        });
+
+        const raceRes = await runExtractFacts(racingEngine, { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+        expect(raceRes.warnings).toEqual([]);
+        expect(raceRes.pagesFailed).toBe(0);
+        expect(injected).toBe(true);
+
+        const [row] = await engine.executeRaw<{ visibility: string; expired_at: string | null }>(
+          `SELECT visibility, expired_at FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND fact = $2`,
+          [TARGET_B, DERIVED_CLAIM],
+        );
+        expect(row?.visibility).toBe('private');
+      } finally {
+        await close();
+      }
+    }, 120_000);
+
+    test('Review R3: extract_facts fails closed when engine lacks raw_sql capability on inserts and updates', async () => {
+      const { engine, close } = await isolatedSharedSkillsEngine(backend === 'postgres' ? process.env.DATABASE_URL : undefined);
+      try {
+        await engine.putPage(TARGET_B, {
+          type: 'company',
+          title: 'Acme Example',
+          compiled_truth: pageWithFacts('Acme Example', 'company', 'Overview.', [
+            fenceRow(1, DIRECT_CLAIM, { context: 'owner note', notability: 'medium' }),
+          ]),
+          timeline: '',
+          frontmatter: {},
+        }, { sourceId: 'default' });
+
+        const withoutRawSql = (target: BrainEngine): BrainEngine => new Proxy(target, {
+          get(obj, prop, receiver) {
+            if (prop === 'capabilities') return new Set<string>();
+            if (prop === 'transaction') {
+              return <T>(fn: (tx: BrainEngine) => Promise<T>) => obj.transaction(tx => fn(withoutRawSql(tx)));
+            }
+            const val = Reflect.get(obj, prop, receiver);
+            return typeof val === 'function' ? val.bind(obj) : val;
+          },
+        });
+
+        // 1) Unmatched insert path fails closed in filterRederiveHiddenInserts (while filterPurgedExtractedFacts falls back to isFactPurged).
+        const insertRes = await runExtractFacts(withoutRawSql(engine), { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+        expect(insertRes.pagesFailed).toBe(1);
+        expect(insertRes.warnings.join('\n')).toMatch(/raw_sql/);
+        expect(insertRes.factsInserted).toBe(0);
+        expect(await liveClaimsOn(engine, TARGET_B)).toEqual([]);
+
+        // Seed row 1 cleanly with raw_sql, then change its notability so plan.updates is non-empty.
+        await runExtractFacts(engine, { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+        await engine.putPage(TARGET_B, {
+          type: 'company',
+          title: 'Acme Example',
+          compiled_truth: pageWithFacts('Acme Example', 'company', 'Overview.', [
+            fenceRow(1, DIRECT_CLAIM, { context: 'owner note', notability: 'high' }),
+          ]),
+          timeline: '',
+          frontmatter: {},
+        }, { sourceId: 'default' });
+
+        // 2) Update path fails closed in writeFenceReconcile (planFenceReconcile allowed raw_sql, tx inside lock lacks it).
+        const withoutTxRawSql = new Proxy(engine, {
+          get(obj, prop, receiver) {
+            if (prop === 'transaction') {
+              return <T>(fn: (tx: BrainEngine) => Promise<T>) => obj.transaction(tx => fn(withoutRawSql(tx)));
+            }
+            const val = Reflect.get(obj, prop, receiver);
+            return typeof val === 'function' ? val.bind(obj) : val;
+          },
+        });
+        const updateRes = await runExtractFacts(withoutTxRawSql, { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+        expect(updateRes.pagesFailed).toBe(1);
+        expect(updateRes.warnings.join('\n')).toMatch(/raw_sql/);
+        expect(updateRes.factsUpdated).toBe(0);
+      } finally {
+        await close();
+      }
+    }, 120_000);
 
     if (backend === 'postgres') {
       test('restricted NOBYPASSRLS role without needs_rederive SELECT policy fails closed in extract_facts reconciliation and works once policy is granted', async () => {

@@ -412,6 +412,12 @@ export async function hasUnexportedDbMutation(
        AND (e.recovery IS NOT NULL OR (e.state <> 'committed' AND NOT (e.data ? 'settled')))
        AND (e.data->>'relative_path' = $6 OR right(COALESCE(e.data->>'relative_path',''), length($6)+1) = '/' || $6
             OR (
+              NOT (e.data ? 'deleted_target')
+              AND COALESCE(e.data->>'version', '') <> '2'
+              AND (r.slug = $4 OR ($5::int IS NOT NULL AND r.page_id = $5::int)
+                OR COALESCE(e.data->>'source_scan', 'false') = 'true')
+            )
+            OR (
               e.data ? 'deleted_target'
               AND COALESCE(e.data->'deleted_target'->>'push_only', 'false') <> 'true'
               AND (
