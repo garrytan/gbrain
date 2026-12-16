@@ -25,8 +25,8 @@ import type postgres from '#postgres';
 import type { CheckoutGauge } from '../pool-gauge.ts';
 import { renderFragment, type SqlFragment } from './fragment.ts';
 import { readWriteTransactions } from '../postgres-engine/read-write-transactions.ts';
-import { needsJitOff, runJitOffStatement } from '../postgres-engine/jit-off-statement.ts';
-import { requestSignal } from '../request-signal.ts';
+import { combineRequestSignal, needsJitOff, runJitOffStatement } from '../postgres-engine/jit-off-statement.ts';
+import { requestSignal, throwIfRequestAborted } from '../request-signal.ts';
 import { holdSearchConnection } from '../search/connection-budget.ts';
 import {
   isJsonbParam,
@@ -84,14 +84,18 @@ export function postgresExecutor(conn: PgConn, deps: PostgresExecutorDeps): SqlE
     },
     async executeRaw<R = Row>(sql: string, params?: unknown[], opts?: RawQueryOpts): Promise<R[]> {
       throwIfAborted(opts);
+      if (opts?.jitOff) throwIfRequestAborted();
       deps.gauge.acquire('raw');
       try {
         if (opts?.jitOff) {
           const nested = Boolean(deps.inTransaction) || typeof (conn as { reserve?: unknown }).reserve !== 'function';
+          const signal = nested ? opts.signal : combineRequestSignal(opts.signal);
+          const callOpts = signal === opts.signal ? opts : { ...opts, signal };
           return await holdSearchConnection(async () => {
-            if (await needsJitOff(conn, nested, opts.signal)) return await runJitOffStatement<R>(conn, nested, sql, params, opts, (c, s, p, o) => deps.runUnsafe(c, s, p, o), () => deps.gauge.checkedOut?.());
+            if (await needsJitOff(conn, nested, signal)) return await runJitOffStatement<R>(conn, nested, sql, params, callOpts, (c, s, p, o) => deps.runUnsafe(c, s, p, o), () => deps.gauge.checkedOut?.());
+            if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
             return await deps.runUnsafe<R>(conn, sql, params, opts);
-          }, opts.signal);
+          }, signal);
         }
         return await deps.runUnsafe<R>(conn, sql, params, opts);
       } finally {

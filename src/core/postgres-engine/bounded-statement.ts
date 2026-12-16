@@ -20,14 +20,18 @@
  * `jitOff` adds `SET LOCAL jit = off` to the same envelope (see
  * jit-off-statement.ts). A non-locking read-only `jitOff` statement without
  * `timeoutMs` opens `BEGIN READ ONLY` so hot standbys and read replicas work
- * without 0A000 recovery refusals. Without `timeoutMs` there is no bound, and a
- * signalled statement runs through `run` (the engine's `runUnsafe`), so
- * `signal` still cancels it in flight as it would a plain `executeRaw`; its
- * `COMMIT` follows the statement instead of riding in the same round trip.
+ * without 0A000 recovery refusals; if a user-defined function invoked from a
+ * `SELECT` still refuses with SQLSTATE `25006` on a writable primary, the
+ * aborted read-only transaction rolls back cleanly and retries once under
+ * `BEGIN READ WRITE`. Without `timeoutMs` there is no bound, and a signalled
+ * statement runs through `run` (the engine's `runUnsafe`), so `signal` still
+ * cancels it in flight as it would a plain `executeRaw`; its `COMMIT` follows
+ * the statement instead of riding in the same round trip, with a bounded
+ * post-abort discard fallback if `BEGIN` or `COMMIT` stalls on a dead socket.
  */
 import type postgres from '#postgres';
 import { reserveWithCancellation } from './cancellation.ts';
-import { READ_WRITE_BEGIN } from './read-write-transactions.ts';
+import { isReadOnlyTransactionError, READ_WRITE_BEGIN } from './read-write-transactions.ts';
 import type { CheckoutGauge } from '../pool-gauge.ts';
 import { ReadDeadlineError } from '../read-deadline.ts';
 import { holdSearchConnection } from '../search/connection-budget.ts';
@@ -35,8 +39,18 @@ import { holdSearchConnection } from '../search/connection-budget.ts';
 type Sql = ReturnType<typeof postgres>;
 export type RunStatement = <T>(conn: Sql, sql: string, params: unknown[] | undefined, opts: { signal?: AbortSignal; prepare?: boolean }) => Promise<T[]>;
 
+const DEFAULT_BOUNDED_SETTLE_MS = 2_000;
 const PLAIN_READ_START = /^\s*(?:\(\s*)*(?:SELECT|WITH|VALUES|TABLE|SHOW)\b/i;
 const UNSAFE_FOR_READ_ONLY = /\b(?:INSERT|UPDATE|DELETE|MERGE|INTO|TRUNCATE|COPY|LOCK|CALL|DO|CREATE|ALTER|DROP|GRANT|REVOKE|VACUUM|ANALYZE|CLUSTER|REINDEX|REFRESH|LISTEN|NOTIFY|UNLISTEN|PREPARE|EXECUTE|DEALLOCATE|SET|RESET|DISCARD|CHECKPOINT|COMMENT|SECURITY|IMPORT|LOAD|FOR\s+(?:NO\s+KEY\s+|KEY\s+)?(?:UPDATE|SHARE)|NEXTVAL|SETVAL|CURRVAL|LASTVAL|SET_CONFIG|PG_NOTIFY|PG_ADVISORY\w*|PG_TRY_ADVISORY\w*|PG_RELOAD_CONF|PG_ROTATE_LOGFILE|PG_TERMINATE_BACKEND|PG_CANCEL_BACKEND|TXID_CURRENT|PG_CURRENT_XACT_ID|LO_\w+|DBLINK\w*|PG_STAT_RESET\w*|PG_SWITCH_WAL|PG_CREATE_\w+|PG_DROP_\w+|PG_LOGICAL_\w+|PG_REPLICATION_\w+)\b/i;
+const UNSAFE_QUOTED_FUNC = /^(?:nextval|setval|currval|lastval|set_config|pg_notify|pg_advisory\w*|pg_try_advisory\w*|pg_reload_conf|pg_rotate_logfile|pg_terminate_backend|pg_cancel_backend|txid_current|pg_current_xact_id|lo_\w+|dblink\w*|pg_stat_reset\w*|pg_switch_wal|pg_create_\w+|pg_drop_\w+|pg_logical_\w+|pg_replication_\w+)$/i;
+
+function boundedSettleMs(override?: number): number {
+  return override ?? DEFAULT_BOUNDED_SETTLE_MS;
+}
+
+function isIdentChar(ch: string): boolean {
+  return ch.length > 0 && (ch.charCodeAt(0) > 127 || /[A-Za-z0-9_$]/.test(ch));
+}
 
 function stripSqlCommentsAndLiterals(sql: string): string | null {
   let out = '';
@@ -45,7 +59,7 @@ function stripSqlCommentsAndLiterals(sql: string): string | null {
     const next = sql[i + 1];
     if (ch === '-' && next === '-') {
       i += 2;
-      while (i < sql.length && sql[i] !== '\n') i++;
+      while (i < sql.length && sql[i] !== '\n' && sql[i] !== '\r') i++;
       out += ' ';
       continue;
     }
@@ -64,7 +78,9 @@ function stripSqlCommentsAndLiterals(sql: string): string | null {
     if (ch === "'") {
       const prev = i > 0 ? sql[i - 1]! : '';
       const prev2 = i > 1 ? sql[i - 2]! : '';
-      const escaped = (prev === 'e' || prev === 'E') && !/[A-Za-z0-9_$]/.test(prev2);
+      const prev3 = i > 2 ? sql[i - 3]! : '';
+      if (prev === '&' && (prev2 === 'u' || prev2 === 'U') && !isIdentChar(prev3)) return null;
+      const escaped = (prev === 'e' || prev === 'E') && !isIdentChar(prev2);
       if (escaped && out.length > 0) out = out.slice(0, -1);
       i++;
       let closed = false;
@@ -79,10 +95,42 @@ function stripSqlCommentsAndLiterals(sql: string): string | null {
         i++;
       }
       if (!closed) return null;
+      if (escaped) {
+        // Fail closed on PostgreSQL multi-line E'...' literal continuations separated by newlines/comments.
+        let j = i;
+        let sawLineBreak = false;
+        while (j < sql.length) {
+          const c = sql[j]!;
+          if (c === '\n' || c === '\r') { sawLineBreak = true; j++; continue; }
+          if (c === ' ' || c === '\t' || c === '\f') { j++; continue; }
+          if (c === '-' && sql[j + 1] === '-') {
+            j += 2;
+            while (j < sql.length && sql[j] !== '\n' && sql[j] !== '\r') j++;
+            continue;
+          }
+          if (c === '/' && sql[j + 1] === '*') {
+            let depth = 1;
+            j += 2;
+            while (j < sql.length && depth > 0) {
+              if (sql[j] === '/' && sql[j + 1] === '*') { depth++; j += 2; }
+              else if (sql[j] === '*' && sql[j + 1] === '/') { depth--; j += 2; }
+              else j++;
+            }
+            if (depth > 0) return null;
+            continue;
+          }
+          break;
+        }
+        if (sawLineBreak && sql[j] === "'") return null;
+      }
       out += ' ';
       continue;
     }
     if (ch === '"') {
+      const prev = i > 0 ? sql[i - 1]! : '';
+      const prev2 = i > 1 ? sql[i - 2]! : '';
+      const prev3 = i > 2 ? sql[i - 3]! : '';
+      if (prev === '&' && (prev2 === 'u' || prev2 === 'U') && !isIdentChar(prev3)) return null;
       let end = i + 1;
       let closed = false;
       while (end < sql.length) {
@@ -95,19 +143,24 @@ function stripSqlCommentsAndLiterals(sql: string): string | null {
         end++;
       }
       if (!closed) return null;
-      out += sql.slice(i, end);
+      const unquoted = sql.slice(i + 1, end - 1).replace(/""/g, '"');
+      if (UNSAFE_QUOTED_FUNC.test(unquoted)) return null;
+      out += ' ';
       i = end;
       continue;
     }
     if (ch === '$') {
-      const tagMatch = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i));
-      if (tagMatch) {
-        const tag = tagMatch[0];
-        const end = sql.indexOf(tag, i + tag.length);
-        if (end < 0) return null;
-        i = end + tag.length;
-        out += ' ';
-        continue;
+      const prev = i > 0 ? sql[i - 1]! : '';
+      if (!isIdentChar(prev)) {
+        const tagMatch = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i));
+        if (tagMatch) {
+          const tag = tagMatch[0];
+          const end = sql.indexOf(tag, i + tag.length);
+          if (end < 0) return null;
+          i = end + tag.length;
+          out += ' ';
+          continue;
+        }
       }
     }
     out += ch;
@@ -117,15 +170,17 @@ function stripSqlCommentsAndLiterals(sql: string): string | null {
 }
 
 /** Conservative fail-closed classifier: true only for a single plain read statement safe inside BEGIN READ ONLY. */
-export function isPlainReadStatement(sql: string): boolean {
+function isPlainReadStatement(sql: string): boolean {
   const stripped = stripSqlCommentsAndLiterals(sql);
-  if (stripped === null || stripped.includes(';')) return false;
-  return PLAIN_READ_START.test(stripped) && !UNSAFE_FOR_READ_ONLY.test(stripped);
+  if (stripped === null) return false;
+  const body = stripped.replace(/;\s*$/, '');
+  if (body.includes(';')) return false;
+  return PLAIN_READ_START.test(body) && !UNSAFE_FOR_READ_ONLY.test(body);
 }
 
 // engine-sql-ok: transaction control around a caller's statement (BEGIN / SET LOCAL statement_timeout / SET LOCAL jit / COMMIT), no storage-domain SQL
 export async function runBoundedStatement<T>(conn: Sql, sql: string, params: unknown[] | undefined,
-  opts: { timeoutMs?: number; deadlineAt?: number; signal?: AbortSignal; jitOff?: boolean; prepare?: boolean }, onReserved: () => void, run?: RunStatement): Promise<T[]> {
+  opts: { timeoutMs?: number; deadlineAt?: number; signal?: AbortSignal; jitOff?: boolean; prepare?: boolean }, onReserved: () => void, run?: RunStatement, settleMs?: number): Promise<T[]> {
   const reserved = opts.signal ? await reserveWithCancellation(reserve => conn.reserve(reserve), opts.signal) : await conn.reserve();
   onReserved();
   const settings = opts.jitOff ? ['SET LOCAL jit = off'] : [];
@@ -135,35 +190,74 @@ export async function runBoundedStatement<T>(conn: Sql, sql: string, params: unk
     settings.push(`SET LOCAL statement_timeout = ${ms}`);
   }
   let discarded = false;
-  let onAbort: (() => void) | undefined;
-  try {
-    const readOnly = Boolean(opts.jitOff && opts.timeoutMs === undefined && isPlainReadStatement(sql));
-    const open = reserved.unsafe([readOnly ? 'BEGIN READ ONLY' : READ_WRITE_BEGIN, ...settings].join('; ')).simple().execute();
-    // A cancellable statement is issued through `run`, which awaits the query and so enqueues it a microtask
-    // later than `execute()` would: COMMIT then waits for it to settle instead of being pipelined ahead of it.
-    const cancellable = opts.timeoutMs === undefined && opts.signal && run;
-    const read = cancellable
-      ? (async () => run<T>(reserved as unknown as Sql, sql, params, { signal: opts.signal, prepare: opts.prepare }))()
-      : reserved.unsafe(sql, params as Parameters<typeof reserved.unsafe>[1], { prepare: opts.prepare ?? true }).execute();
-    const commit = () => reserved.unsafe('COMMIT').execute();
-    const close = cancellable ? read.then(commit, commit) : commit();
-    const statement = Promise.allSettled([open, read, close]);
-    const settled = opts.signal && !cancellable
-      ? await Promise.race([statement, new Promise<never>((_, reject) => {
+  const retire = () => {
+    if (discarded) return;
+    discarded = true;
+    const cancelAndDiscard = (reserved as { cancelAndDiscard?: (o?: { timeout?: number }) => Promise<void> }).cancelAndDiscard;
+    if (typeof cancelAndDiscard === 'function') {
+      void cancelAndDiscard({ timeout: boundedSettleMs(settleMs) }).catch(() => { try { reserved.discard(); } catch { /* best-effort */ } });
+    } else {
+      reserved.discard();
+    }
+  };
+  const runOnce = async (readOnly: boolean): Promise<PromiseSettledResult<unknown>[]> => {
+    let onAbort: (() => void) | undefined;
+    let settleTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const open = reserved.unsafe([readOnly ? 'BEGIN READ ONLY' : READ_WRITE_BEGIN, ...settings].join('; ')).simple().execute();
+      // A cancellable statement is issued through `run`, which awaits the query and so enqueues it a microtask
+      // later than `execute()` would: COMMIT then waits for it to settle instead of being pipelined ahead of it.
+      const cancellable = opts.timeoutMs === undefined && opts.signal && run;
+      const read = cancellable
+        ? (async () => run<T>(reserved as unknown as Sql, sql, params, { signal: opts.signal, prepare: opts.prepare }))()
+        : reserved.unsafe(sql, params as Parameters<typeof reserved.unsafe>[1], { prepare: opts.prepare ?? true }).execute();
+      const commit = (): Promise<unknown> => (discarded ? Promise.resolve() : reserved.unsafe('COMMIT').execute() as unknown as Promise<unknown>);
+      const close = cancellable ? read.then(commit, commit) : commit();
+      const statement = Promise.allSettled([open, read, close]);
+      if (!opts.signal) return await statement;
+      if (!cancellable) {
+        return await Promise.race([statement, new Promise<never>((_, reject) => {
+          onAbort = () => {
+            discarded = true;
+            try { void Promise.resolve((read as { cancel?: () => unknown }).cancel?.()).catch(() => {}); } catch { /* the discard below still retires it */ }
+            reserved.discard();
+            reject(new DOMException('aborted', 'AbortError'));
+          };
+          if (opts.signal!.aborted) onAbort();
+          else opts.signal!.addEventListener('abort', onAbort, { once: true });
+        })]);
+      }
+      return await Promise.race([statement, new Promise<never>((_, reject) => {
+        const ms = boundedSettleMs(settleMs);
         onAbort = () => {
-          discarded = true;
-          try { void Promise.resolve((read as { cancel?: () => unknown }).cancel?.()).catch(() => {}); } catch { /* the discard below still retires it */ }
-          reserved.discard();
-          reject(new DOMException('aborted', 'AbortError'));
+          if (settleTimer) return;
+          settleTimer = setTimeout(() => {
+            retire();
+            reject(new DOMException('aborted', 'AbortError'));
+          }, ms);
+          (settleTimer as { unref?: () => void }).unref?.();
         };
         if (opts.signal!.aborted) onAbort();
         else opts.signal!.addEventListener('abort', onAbort, { once: true });
-      })])
-      : await statement;
+      })]);
+    } finally {
+      if (settleTimer) clearTimeout(settleTimer);
+      if (onAbort) opts.signal?.removeEventListener('abort', onAbort);
+    }
+  };
+  try {
+    const readOnly = Boolean(opts.jitOff && opts.timeoutMs === undefined && isPlainReadStatement(sql));
+    const settled = await runOnce(readOnly);
+    if (readOnly && settled[0]!.status === 'fulfilled' && settled[1]!.status === 'rejected' && settled[2]!.status === 'fulfilled' && !discarded && !opts.signal?.aborted && isReadOnlyTransactionError(settled[1]!.reason)) {
+      const firstErr = settled[1]!.reason;
+      const retried = await runOnce(false);
+      if (retried[0]!.status === 'rejected' && (retried[0]!.reason as { code?: unknown } | null)?.code === '0A000') throw firstErr;
+      for (const outcome of retried) if (outcome.status === 'rejected') throw outcome.reason;
+      return (retried[1] as PromiseFulfilledResult<unknown>).value as T[];
+    }
     for (const outcome of settled) if (outcome.status === 'rejected') throw outcome.reason;
     return (settled[1] as PromiseFulfilledResult<unknown>).value as T[];
   } finally {
-    if (onAbort) opts.signal?.removeEventListener('abort', onAbort);
     if (!discarded) reserved.release();
   }
 }

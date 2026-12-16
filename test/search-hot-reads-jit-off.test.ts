@@ -1,5 +1,5 @@
 /**
- * Statement-local `jitOff: true, readOnly: true` on hot search read paths:
+ * Statement-local `jitOff: true` on hot search read paths:
  *  - src/core/mentions/siblings.ts (readIdentitySiblings, siblingCanonical when excludePrivate)
  *  - src/core/postgres-engine.ts (readOrTokenShares in searchKeyword's OR-fallback / orFill arm)
  *  - src/core/engine-sql/search-reads.ts + alias-fanout-reads.ts (rows() forwarding opts,
@@ -15,8 +15,10 @@ import { unscopedExecutor } from '../src/core/engine-sql/brands.ts';
 import * as searchReadsImpl from '../src/core/engine-sql/search-reads.ts';
 import * as aliasFanoutReadsImpl from '../src/core/engine-sql/alias-fanout-reads.ts';
 import { needsJitOff, runJitOffStatement } from '../src/core/postgres-engine/jit-off-statement.ts';
-import { isPlainReadStatement, runBoundedStatement } from '../src/core/postgres-engine/bounded-statement.ts';
+import { runBoundedStatement } from '../src/core/postgres-engine/bounded-statement.ts';
 import { CheckoutGauge } from '../src/core/pool-gauge.ts';
+import { withRequestSignal } from '../src/core/request-signal.ts';
+import { holdSearchConnection, SEARCH_CONNECTION_LIMIT, withSearchConnectionBudget } from '../src/core/search/connection-budget.ts';
 import { makeFakeSql } from './helpers/fake-postgres-sql.ts';
 import type { MentionPolicy } from '../src/core/mentions/policy.ts';
 
@@ -150,7 +152,7 @@ describe('statement-local jitOff on hot search reads', () => {
     ]);
   });
 
-  test('postgresExecutor honors jitOff + readOnly at top-level (primary and localized hot standby), when jit=off, and inside transactions', async () => {
+  test('postgresExecutor honors jitOff with BEGIN READ ONLY at top-level (primary and localized hot standby), when jit=off, and inside transactions', async () => {
     // 1. readOnly: true opens BEGIN READ ONLY; SET LOCAL jit = off in one pipelined RTT (works on localized hot standbys with zero retries)
     const sentRo: string[] = [];
     let roReserved = 0;
@@ -300,43 +302,299 @@ describe('statement-local jitOff on hot search reads', () => {
     expect(pgSent).toEqual([]);
   });
 
-  test('runJitOffStatement nested path routes signalled current_setting probe through run() and aborts before SET LOCAL', async () => {
-    const ac = new AbortController();
-    const sent: string[] = [];
-    const txConn = {
+  test('runJitOffStatement nested path forwards signal to run(), skips SET LOCAL on probe abort/rejection, and succeeds when un-aborted', async () => {
+    const ac1 = new AbortController();
+    const seenOpts1: unknown[] = [];
+    const sent1: string[] = [];
+    const txConn1 = {
       unsafe: (q: string) => {
-        sent.push('unsafe:' + q);
+        sent1.push('unsafe:' + q);
         const p = Promise.resolve([{ jit: 'on' }]);
         return Object.assign(p, { execute: () => p });
       },
     };
-    const run = async (_c: unknown, q: string) => {
-      sent.push('run:' + q);
-      ac.abort();
+    const run1 = async (_c: unknown, q: string, _p: unknown, o: unknown) => {
+      sent1.push('run:' + q);
+      seenOpts1.push(o);
+      ac1.abort();
       return [{ jit: 'on' }];
     };
-    await expect(runJitOffStatement(txConn as never, true, 'SELECT 1', [], { signal: ac.signal }, run as never, () => {}))
+    await expect(runJitOffStatement(txConn1 as never, true, 'SELECT 1', [], { signal: ac1.signal }, run1 as never, () => {}))
       .rejects.toMatchObject({ name: 'AbortError' });
-    expect(sent).toEqual(["run:SELECT current_setting('jit') AS jit"]);
+    expect(sent1).toEqual(["run:SELECT current_setting('jit') AS jit"]);
+    expect(seenOpts1).toEqual([{ signal: ac1.signal }]);
+
+    // Mid-probe rejection skips SET LOCAL
+    const ac2 = new AbortController();
+    const sent2: string[] = [];
+    const txConn2 = {
+      unsafe: (q: string) => {
+        sent2.push('unsafe:' + q);
+        const p = Promise.resolve([{ jit: 'on' }]);
+        return Object.assign(p, { execute: () => p });
+      },
+    };
+    const run2 = async (_c: unknown, q: string, _p: unknown, o: unknown) => {
+      sent2.push('run:' + q);
+      expect(o).toEqual({ signal: ac2.signal });
+      throw new DOMException('aborted', 'AbortError');
+    };
+    await expect(runJitOffStatement(txConn2 as never, true, 'SELECT 1', [], { signal: ac2.signal }, run2 as never, () => {}))
+      .rejects.toMatchObject({ name: 'AbortError' });
+    expect(sent2).toEqual(["run:SELECT current_setting('jit') AS jit"]);
+
+    // Non-aborted signalled nested flow runs probe, SET LOCAL, read via run(), and restore
+    const ac3 = new AbortController();
+    const sent3: string[] = [];
+    const txConn3 = {
+      unsafe: (q: string) => {
+        sent3.push('unsafe:' + q);
+        const p = Promise.resolve([]);
+        return Object.assign(p, { execute: () => p });
+      },
+    };
+    const run3 = async (_c: unknown, q: string, _p: unknown, o: unknown) => {
+      sent3.push('run:' + q);
+      expect((o as { signal?: AbortSignal }).signal).toBe(ac3.signal);
+      return q.includes("current_setting('jit')") ? [{ jit: 'on' }] : [{ ok: 7 }];
+    };
+    expect(await runJitOffStatement(txConn3 as never, true, 'SELECT 7', [], { signal: ac3.signal }, run3 as never, () => {}))
+      .toEqual([{ ok: 7 }]);
+    expect(sent3).toEqual([
+      "run:SELECT current_setting('jit') AS jit",
+      'unsafe:SET LOCAL jit = off',
+      'run:SELECT 7',
+      "unsafe:SELECT set_config('jit', $1, true)",
+    ]);
   });
 
-  test('needsJitOff races a stalled server jit probe against AbortSignal without poisoning the cache', async () => {
-    let resolveProbe!: (rows: Array<{ jit: string }>) => void;
+  test('needsJitOff cancels and evicts a stalled probe on last waiter abort and bounds unsignalled probes without poisoning cache', async () => {
+    // 1. Stalled probe evicted on abort so subsequent healthy caller does not block on it
+    let calls = 0;
+    let cancelled = 0;
     const pool = {
-      unsafe: () => new Promise<Array<{ jit: string }>>((resolve) => { resolveProbe = resolve; }),
+      unsafe: () => {
+        calls++;
+        if (calls === 1) {
+          const p = new Promise<Array<{ jit: string }>>(() => {});
+          return Object.assign(p, { cancel: () => { cancelled++; return Promise.resolve(); } });
+        }
+        return Promise.resolve([{ jit: 'off' }]);
+      },
     };
     const ac = new AbortController();
     const pending = needsJitOff(pool as never, false, ac.signal);
     ac.abort();
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
-    resolveProbe([{ jit: 'off' }]);
+    expect(cancelled).toBe(1);
     expect(await needsJitOff(pool as never, false)).toBe(false);
+    expect(calls).toBe(2);
+    // Settled result is cached (no 3rd probe)
+    expect(await needsJitOff(pool as never, false)).toBe(false);
+    expect(calls).toBe(2);
+
+    // 2. Unsignalled caller on stalled probe times out, fails safe to true, and does not poison cache
+    let calls2 = 0;
+    let cancelled2 = 0;
+    const pool2 = {
+      unsafe: () => {
+        calls2++;
+        if (calls2 === 1) {
+          const p = new Promise<Array<{ jit: string }>>(() => {});
+          return Object.assign(p, { cancel: () => { cancelled2++; return Promise.resolve(); } });
+        }
+        return Promise.resolve([{ jit: 'off' }]);
+      },
+    };
+    expect(await needsJitOff(pool2 as never, false, undefined, 25)).toBe(true);
+    expect(cancelled2).toBe(1);
+    expect(await needsJitOff(pool2 as never, false)).toBe(false);
+    expect(calls2).toBe(2);
+
+    // 3. Rejected probe evicts without poisoning cache
+    let calls3 = 0;
+    const pool3 = {
+      unsafe: () => {
+        calls3++;
+        if (calls3 === 1) return Promise.reject(new Error('transient'));
+        return Promise.resolve([{ jit: 'off' }]);
+      },
+    };
+    expect(await needsJitOff(pool3 as never, false)).toBe(true);
+    expect(await needsJitOff(pool3 as never, false)).toBe(false);
+    expect(calls3).toBe(2);
   });
 
-  test('isPlainReadStatement and runBoundedStatement fail closed to BEGIN READ WRITE for writes, CTE DML, locking, and timeoutMs', async () => {
-    // Plain reads (including WITH CTEs and literals/comments containing write/locking tokens) -> true
+  test('executeRaw forwards opts.signal and ambient requestSignal() through budget, JIT probe, and pool reservation', async () => {
+    // 1. postgresExecutor.executeRaw aborts stalled JIT probe via explicit opts.signal
+    let stalledCancel = 0;
+    const poolProbe = {
+      unsafe: () => Object.assign(new Promise(() => {}), { cancel: () => { stalledCancel++; return Promise.resolve(); } }),
+      reserve: async () => { throw new Error('must not reserve'); },
+    };
+    const execProbe = postgresExecutor(poolProbe as never, {
+      runUnsafe: (async () => { throw new Error('must not runUnsafe'); }) as never,
+      gauge: new CheckoutGauge(),
+    });
+    const acProbe = new AbortController();
+    const pProbe = execProbe.executeRaw('SELECT 1', [], { jitOff: true, signal: acProbe.signal });
+    acProbe.abort();
+    await expect(pProbe).rejects.toMatchObject({ name: 'AbortError' });
+    expect(stalledCancel).toBe(1);
+
+    // 2. PostgresEngine.executeRaw aborts stalled JIT probe via explicit opts.signal
+    const pgProbe = new PostgresEngine() as unknown as Record<string, unknown>;
+    pgProbe._sql = {
+      unsafe: () => Object.assign(new Promise(() => {}), { cancel: () => Promise.resolve() }),
+      reserve: async () => { throw new Error('must not reserve'); },
+    };
+    const acPgProbe = new AbortController();
+    const pPgProbe = (pgProbe as unknown as PostgresEngine).executeRaw('SELECT 1', [], { jitOff: true, signal: acPgProbe.signal });
+    acPgProbe.abort();
+    await expect(pPgProbe).rejects.toMatchObject({ name: 'AbortError' });
+
+    // 3. Ambient requestSignal() cancels blocked reserve() for both postgresExecutor and PostgresEngine (zero SQL sent after abort)
+    for (const kind of ['executor', 'engine'] as const) {
+      let releaseReserve!: () => void;
+      let releasedLate = 0;
+      const sent: string[] = [];
+      const pool = {
+        unsafe: () => Promise.resolve([{ jit: 'on' }]),
+        reserve: () => new Promise((resolve) => {
+          releaseReserve = () => resolve({
+            unsafe: (q: string) => {
+              sent.push(q);
+              const p = Promise.resolve([{ ok: 1 }]);
+              return Object.assign(p, { execute: () => p, simple: () => ({ execute: () => p }) });
+            },
+            release: () => { releasedLate++; },
+            discard: () => {},
+          });
+        }),
+      };
+      // Warm serverJit cache to 'on'
+      expect(await needsJitOff(pool as never, false)).toBe(true);
+      const ac = new AbortController();
+      let pending: Promise<unknown[]>;
+      if (kind === 'executor') {
+        const exec = postgresExecutor(pool as never, { runUnsafe: (async () => [{ ok: 1 }]) as never, gauge: new CheckoutGauge() });
+        pending = withRequestSignal(ac.signal, () => exec.executeRaw('SELECT 1', [], { jitOff: true }));
+      } else {
+        const eng = new PostgresEngine() as unknown as Record<string, unknown>;
+        eng._sql = pool;
+        pending = withRequestSignal(ac.signal, () => (eng as unknown as PostgresEngine).executeRaw('SELECT 1', [], { jitOff: true }));
+      }
+      await new Promise(r => setTimeout(r, 15));
+      ac.abort();
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      releaseReserve();
+      await new Promise(r => setTimeout(r, 15));
+      expect(sent).toEqual([]);
+      expect(releasedLate).toBe(1);
+    }
+
+    // 4. Ambient requestSignal() cancels queued holdSearchConnection budget wait
+    const budgetPool = {
+      unsafe: () => Promise.resolve([{ jit: 'off' }]),
+      reserve: async () => { throw new Error('must not reserve'); },
+    };
+    const budgetExec = postgresExecutor(budgetPool as never, {
+      runUnsafe: (async () => [{ ok: 1 }]) as never,
+      gauge: new CheckoutGauge(),
+    });
+    const releasers: Array<() => void> = [];
+    await withSearchConnectionBudget(async () => {
+      const holders = Array.from({ length: SEARCH_CONNECTION_LIMIT }, () =>
+        holdSearchConnection(() => new Promise<void>((r) => { releasers.push(r); })),
+      );
+      const acBudget = new AbortController();
+      const queued = withRequestSignal(acBudget.signal, () => budgetExec.executeRaw('SELECT 1', [], { jitOff: true }));
+      await new Promise(r => setTimeout(r, 15));
+      acBudget.abort();
+      await expect(queued).rejects.toMatchObject({ name: 'AbortError' });
+      for (const r of releasers) r();
+      await Promise.all(holders);
+    });
+  });
+
+  test('runBoundedStatement discards a stalled open/COMMIT connection on cancellable abort and retries 25006 under BEGIN READ WRITE', async () => {
+    // 1. Stalled open on cancellable jitOff read discards reserved connection past settleMs instead of hanging
+    let discarded = 0;
+    const stalledPool = {
+      reserve: async () => ({
+        unsafe: (q: string) => {
+          if (q.startsWith('BEGIN')) {
+            const never = new Promise(() => {});
+            return Object.assign(never, { execute: () => never, simple: () => ({ execute: () => never }) });
+          }
+          const p = Promise.resolve([]);
+          return Object.assign(p, { execute: () => p });
+        },
+        release: () => {},
+        discard: () => { discarded++; },
+      }),
+    };
+    const ac = new AbortController();
+    const runStub = async () => {
+      ac.abort();
+      throw new DOMException('aborted', 'AbortError');
+    };
+    await expect(runBoundedStatement(stalledPool as never, 'SELECT 1', [], { jitOff: true, signal: ac.signal }, () => {}, runStub as never, 25))
+      .rejects.toMatchObject({ name: 'AbortError' });
+    expect(discarded).toBe(1);
+
+    // 2. Mutating UDF invoked via SELECT rejects 25006 in BEGIN READ ONLY and retries once in BEGIN READ WRITE
+    const retrySent: string[] = [];
+    let attempt = 0;
+    const retryPool = {
+      reserve: async () => ({
+        unsafe: (q: string) => {
+          retrySent.push(q);
+          if (q === 'SELECT app.refresh_cache()') {
+            attempt++;
+            const p = attempt === 1
+              ? Promise.reject(Object.assign(new Error('cannot execute UPDATE in a read-only transaction'), { code: '25006' }))
+              : Promise.resolve([{ refreshed: true }]);
+            return Object.assign(p, { execute: () => p });
+          }
+          const p = Promise.resolve([]);
+          return Object.assign(p, { execute: () => p, simple: () => ({ execute: () => p }) });
+        },
+        release: () => {},
+        discard: () => {},
+      }),
+    };
+    expect(await runBoundedStatement(retryPool as never, 'SELECT app.refresh_cache()', [], { jitOff: true }, () => {}))
+      .toEqual([{ refreshed: true }]);
+    expect(retrySent.filter(s => s.startsWith('BEGIN'))).toEqual([
+      'BEGIN READ ONLY; SET LOCAL jit = off',
+      'BEGIN READ WRITE; SET LOCAL jit = off',
+    ]);
+  });
+
+  test('runBoundedStatement selects BEGIN READ ONLY for plain reads and fails closed to BEGIN READ WRITE for writes, CTE DML, locking, lexer traps, and timeoutMs', async () => {
+    const captureBegin = async (sql: string, opts: { jitOff?: boolean; timeoutMs?: number } = { jitOff: true }) => {
+      let begin = '';
+      const pool = {
+        reserve: async () => ({
+          unsafe: (q: string) => {
+            if (q.startsWith('BEGIN')) begin = q;
+            const p = Promise.resolve([{ ok: 1 }]);
+            return Object.assign(p, { execute: () => p, simple: () => ({ execute: () => p }) });
+          },
+          release: () => {},
+          discard: () => {},
+        }),
+      };
+      await runBoundedStatement(pool as never, sql, [], opts, () => {});
+      return begin;
+    };
+
     const plainReads = [
       'SELECT 1',
+      'SELECT 1;',
+      'SELECT col$x$ FROM pages',
+      'SELECT "comment", "set", "lock", "security" FROM pages',
       'WITH s AS (SELECT 1 AS n) SELECT * FROM s',
       "SELECT slug FROM pages WHERE title = 'plan for update; delete from pages'",
       '/* for update */ SELECT slug FROM pages -- delete from pages\nWHERE id = $1',
@@ -344,9 +602,10 @@ describe('statement-local jitOff on hot search reads', () => {
       "SELECT E'it\\'s for update' AS s",
       `SELECT /* outer /* inner for update */ still comment */ "col's" FROM pages`,
     ];
-    for (const q of plainReads) expect(isPlainReadStatement(q)).toBe(true);
+    for (const q of plainReads) {
+      expect(await captureBegin(q)).toBe('BEGIN READ ONLY; SET LOCAL jit = off');
+    }
 
-    // Every mutating, CTE-DML, locking, multi-statement, EXPLAIN, or sequence-advancing query -> false
     const nonPlain = [
       'WITH s AS (SELECT id FROM pages) UPDATE pages SET title = $1 FROM s WHERE pages.id = s.id',
       'WITH s AS (SELECT id FROM pages) DELETE FROM pages USING s WHERE pages.id = s.id',
@@ -356,6 +615,15 @@ describe('statement-local jitOff on hot search reads', () => {
       '/* diag */ EXPLAIN ANALYZE DELETE FROM pages',
       'EXPLAIN SELECT 1',
       'SELECT 1; DELETE FROM pages WHERE id = 1',
+      'SELECT a$x$ FROM t; DELETE FROM t WHERE c = a$x$',
+      'WITH d AS (SELECT a$x$ FROM t), u AS (UPDATE t SET c = a$x$) SELECT * FROM u',
+      'SELECT 1 FROM pages -- note\rFOR UPDATE',
+      'WITH a AS (SELECT 1) -- note\r, b AS (INSERT INTO t VALUES (1) RETURNING id) SELECT * FROM b',
+      "SELECT E'a'\n'\\'' AS v",
+      "SELECT E'a' /* c */\n'\\'' AS v",
+      "SELECT \u00e9e'\\' || '' FROM t FOR UPDATE -- '",
+      'SELECT U&"nextv\\0061l"(\'s\')',
+      'SELECT "nextval"(\'pages_id_seq\')',
       "SELECT nextval('pages_id_seq')",
       'SELECT 1 FROM pages FOR UPDATE',
       'SELECT 1 FROM pages FOR SHARE',
@@ -364,31 +632,12 @@ describe('statement-local jitOff on hot search reads', () => {
       "SELECT 'unterminated",
       'SELECT $tag$unterminated',
     ];
-    for (const q of nonPlain) expect(isPlainReadStatement(q)).toBe(false);
+    for (const q of nonPlain) {
+      expect(await captureBegin(q)).toBe('BEGIN READ WRITE; SET LOCAL jit = off');
+    }
 
-    // Verify runBoundedStatement envelopes directly: WITH CTE read -> BEGIN READ ONLY; modifying WITH CTE, FOR SHARE, and timeoutMs+jitOff -> BEGIN READ WRITE
-    const sent: string[] = [];
-    const pool = {
-      reserve: async () => ({
-        unsafe: (q: string) => {
-          sent.push(q);
-          const p = Promise.resolve([{ ok: 1 }]);
-          return Object.assign(p, { execute: () => p, simple: () => ({ execute: () => p }) });
-        },
-        release: () => {},
-        discard: () => {},
-      }),
-    };
-    await runBoundedStatement(pool as never, 'WITH s AS (SELECT 1) SELECT * FROM s', [], { jitOff: true }, () => {});
-    await runBoundedStatement(pool as never, 'WITH d AS (DELETE FROM pages RETURNING id) SELECT * FROM d', [], { jitOff: true }, () => {});
-    await runBoundedStatement(pool as never, 'SELECT 1 FROM pages FOR SHARE', [], { jitOff: true }, () => {});
-    await runBoundedStatement(pool as never, 'SELECT 1', [], { jitOff: true, timeoutMs: 5_000 }, () => {});
-    expect(sent.filter(s => s.startsWith('BEGIN'))).toEqual([
-      'BEGIN READ ONLY; SET LOCAL jit = off',
-      'BEGIN READ WRITE; SET LOCAL jit = off',
-      'BEGIN READ WRITE; SET LOCAL jit = off',
-      'BEGIN READ WRITE; SET LOCAL jit = off; SET LOCAL statement_timeout = 5000',
-    ]);
+    expect(await captureBegin('SELECT 1', { jitOff: true, timeoutMs: 5_000 }))
+      .toBe('BEGIN READ WRITE; SET LOCAL jit = off; SET LOCAL statement_timeout = 5000');
   });
 
   test('postgresExecutor.transaction propagates inTransaction: true even when txConn exposes reserve()', async () => {
@@ -415,6 +664,48 @@ describe('statement-local jitOff on hot search reads', () => {
       'SET LOCAL jit = off',
       'SELECT 1',
       "SELECT set_config('jit', $1, true)",
+    ]);
+  });
+
+  test('concurrent nested runJitOffStatement calls on one transaction serialize without interleaving SET LOCAL and restore', async () => {
+    const events: string[] = [];
+    let releaseFirst!: () => void;
+    const txConn = {
+      unsafe: (q: string) => {
+        events.push('unsafe:' + q);
+        const p = Promise.resolve([{ jit: 'on' }]);
+        return Object.assign(p, { execute: () => p });
+      },
+    };
+    const ac = new AbortController();
+    const run = async (_c: unknown, q: string) => {
+      events.push('run:' + q);
+      if (q === 'SELECT 1') await new Promise<void>((r) => { releaseFirst = r; });
+      if (q.includes("current_setting('jit')")) return [{ jit: 'on' }];
+      return [{ q }];
+    };
+    const p1 = runJitOffStatement(txConn as never, true, 'SELECT 1', [], { signal: ac.signal }, run as never, () => {});
+    const p2 = runJitOffStatement(txConn as never, true, 'SELECT 2', [], { signal: ac.signal }, run as never, () => {});
+    const p3 = runJitOffStatement(txConn as never, true, 'SELECT 3', [], { signal: ac.signal }, run as never, () => {});
+    await new Promise(r => setTimeout(r, 15));
+    releaseFirst();
+    const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+    expect(r1).toEqual([{ q: 'SELECT 1' }]);
+    expect(r2).toEqual([{ q: 'SELECT 2' }]);
+    expect(r3).toEqual([{ q: 'SELECT 3' }]);
+    expect(events).toEqual([
+      "run:SELECT current_setting('jit') AS jit",
+      'unsafe:SET LOCAL jit = off',
+      'run:SELECT 1',
+      "unsafe:SELECT set_config('jit', $1, true)",
+      "run:SELECT current_setting('jit') AS jit",
+      'unsafe:SET LOCAL jit = off',
+      'run:SELECT 2',
+      "unsafe:SELECT set_config('jit', $1, true)",
+      "run:SELECT current_setting('jit') AS jit",
+      'unsafe:SET LOCAL jit = off',
+      'run:SELECT 3',
+      "unsafe:SELECT set_config('jit', $1, true)",
     ]);
   });
 });

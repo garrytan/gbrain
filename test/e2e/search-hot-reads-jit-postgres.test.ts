@@ -21,6 +21,7 @@ import { serializeMarkdown } from '../../src/core/markdown.ts';
 import { readIdentitySiblings, siblingCanonical } from '../../src/core/mentions/siblings.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { withReadDeadline } from '../../src/core/read-deadline.ts';
+import { withRequestSignal } from '../../src/core/request-signal.ts';
 
 const url = process.env.DATABASE_URL!;
 type Raw = { sql: string; params: unknown[]; opts?: { jitOff?: boolean; prepare?: boolean } };
@@ -286,6 +287,22 @@ function watchLiveJit(match: RegExp): { seen: string[]; restore: () => void } {
       } finally {
         nonPrivateWatch.restore();
       }
+
+      // 6. Ambient requestSignal() works on live jitOff reads and rejects pre-aborted requests cleanly on real Postgres
+      const liveAc = new AbortController();
+      const liveRows = await withCallerAccess(remoteAccess, () =>
+        withRequestSignal(liveAc.signal, () =>
+          jitOn.findPagesByTitles(['account sheet: widget co'], ['default'], ['company'], { excludePrivate: true }),
+        ),
+      );
+      expect(liveRows.map(r => r.slug)).toEqual(['accounts/widget-co']);
+      const abortedAc = new AbortController();
+      abortedAc.abort();
+      await expect(withCallerAccess(remoteAccess, () =>
+        withRequestSignal(abortedAc.signal, () =>
+          jitOn.findPagesByTitles(['account sheet: widget co'], ['default'], ['company'], { excludePrivate: true }),
+        ),
+      )).rejects.toMatchObject({ name: 'AbortError' });
 
       // Session-level jit remains 'on'
       expect(await jitOn.executeRaw("SELECT current_setting('jit') AS jit")).toEqual([{ jit: 'on' }]);
