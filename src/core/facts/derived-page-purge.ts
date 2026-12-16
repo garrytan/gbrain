@@ -19,22 +19,17 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
-import { contentHash, rowToPage } from '../utils.ts';
 import { escapeFenceCell } from '../fence-shared.ts';
-import { createPageVersion } from '../page-state/versions.ts';
 import { rebuildPendingPageProjections } from '../page-state/projections.ts';
 import { buildSegmentedProjection } from '../page-body/projection.ts';
-import { rewriteLiveSegmentedFences } from '../page-body/segment-rewrite.ts';
 import { recordDerivationPurge } from '../page-body/segment-derive.ts';
-import { scrubCapturedPages } from '../persistence/capture-scrub.ts';
 import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
 import { assertHeldPageKeys } from '../page-state/guards.ts';
-import { withPageTierKept } from '../trust/fence-append.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
 import { derivedRowsFrom, type DerivationRef, type DerivedRow } from './derivation-inputs.ts';
 import { dropFactFenceRowsByNumber, dropPurgedFenceRows } from './purge-overlay.ts';
-import { assertNoPendingPublication, purgeSegmentStorage, redactPageVersions, stagingsHoldingClaim } from './purge.ts';
+import { assertNoPendingPublication, purgeSegmentStorage, redactPageVersions, rewritePageBodies, stagingsHoldingClaim } from './purge.ts';
 
 export interface DerivedTombstoneEntry {
   fact_hash: string;
@@ -81,6 +76,11 @@ interface DerivedFactRow {
   fact_hash: string;
 }
 
+interface LiveTargetRef {
+  page_id: number;
+  slug: string;
+}
+
 /**
  * Same-source live page slugs holding derived facts from `inputs`, excluding
  * `excludeSlugs`. Used at preparation time so `lockPageKeys` locks every
@@ -121,6 +121,124 @@ function subjectsForDerivedFact(row: DerivedFactRow): string[] {
     subjects.push(row.source_markdown_slug);
   }
   return subjects.length ? subjects : ['*'];
+}
+
+/** Derived fact ids that still have a live surviving input (excluding host-page self-edges and trust-only marks). */
+async function findSurvivingMultiInputFactIds(
+  tx: BrainEngine,
+  allDerivedIds: readonly number[],
+  purgedInputKeys: readonly string[],
+): Promise<Set<number>> {
+  const rows = await tx.executeRaw<{ derived_id: string }>(
+    `SELECT DISTINCT d.derived_id
+       FROM derivation_inputs d
+      WHERE d.derived_table = 'facts'
+        AND d.derived_id = ANY($1::text[])
+        AND NOT ((d.input_table || ':' || d.input_id) = ANY($2::text[]))
+        AND NOT (
+          d.input_table = 'pages' AND d.input_id ~ '^(0|[1-9][0-9]{0,17})$'
+          AND EXISTS (
+            SELECT 1 FROM facts df
+            JOIN pages hp ON hp.source_id = df.source_id AND hp.slug = df.source_markdown_slug
+           WHERE df.id::text = d.derived_id AND hp.id = d.input_id::bigint
+          )
+        )
+        AND (
+          (d.input_table = 'pages' AND d.input_id ~ '^(0|[1-9][0-9]{0,17})$'
+            AND EXISTS (
+              SELECT 1 FROM pages p
+               WHERE p.id = d.input_id::bigint AND p.deleted_at IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'pages' AND nr.derived_id = p.id::text AND nr.reason <> 'input_lowered')
+            ))
+          OR (d.input_table = 'facts' AND d.input_id ~ '^(0|[1-9][0-9]{0,17})$'
+            AND EXISTS (
+              SELECT 1 FROM facts f
+               WHERE f.id = d.input_id::bigint AND f.expired_at IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'facts' AND nr.derived_id = f.id::text AND nr.reason <> 'input_lowered')
+            ))
+          OR (d.input_table = 'takes' AND d.input_id ~ '^(0|[1-9][0-9]{0,17})$'
+            AND EXISTS (
+              SELECT 1 FROM takes t
+               WHERE t.id = d.input_id::bigint AND t.active = true
+                 AND NOT EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'takes' AND nr.derived_id = t.id::text AND nr.reason <> 'input_lowered')
+            ))
+          OR (d.input_table NOT IN ('pages', 'facts', 'takes'))
+        )`,
+    [allDerivedIds.map(String), [...purgedInputKeys]],
+  );
+  return new Set(rows.map(r => Number(r.derived_id)));
+}
+
+/** Derived fact ids whose claim collides with an independent active non-purged copy under the same subject. */
+async function findCollidingClaimFactIds(
+  tx: BrainEngine,
+  sourceId: string,
+  facts: readonly DerivedFactRow[],
+  hasSurvivingInput: ReadonlySet<number>,
+  excludedFactIds: readonly number[],
+): Promise<Set<number>> {
+  const candidateEntries = facts
+    .filter(f => !hasSurvivingInput.has(Number(f.id)))
+    .flatMap(f => subjectsForDerivedFact(f).map(subject => ({
+      id: Number(f.id),
+      visibility: f.visibility,
+      subject,
+      fact_hash: f.fact_hash,
+    })));
+  const collidingIds = new Set<number>();
+  if (!candidateEntries.length) return collidingIds;
+  const collisions = await tx.executeRaw<{ id: number }>(
+    `WITH c AS MATERIALIZED (
+      SELECT id, visibility, subject, fact_hash
+        FROM jsonb_to_recordset($2::text::jsonb) AS x(id bigint, visibility text, subject text, fact_hash text)
+    )
+    SELECT DISTINCT c.id
+      FROM c
+      JOIN facts other
+        ON other.source_id = $1
+       AND other.visibility = c.visibility
+       AND gbrain_fact_fingerprint(other.fact) = c.fact_hash
+       AND other.expired_at IS NULL
+       AND NOT (other.id = ANY($3::bigint[]))
+       AND NOT ${outcomeMarkerSql('other')}
+       AND NOT EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'facts' AND nr.derived_id = other.id::text AND nr.reason <> 'input_lowered')
+       AND (c.subject = '*' OR other.entity_slug = c.subject OR other.source_markdown_slug = c.subject)`,
+    [sourceId, JSON.stringify(candidateEntries), [...excludedFactIds]],
+  );
+  for (const row of collisions) collidingIds.add(Number(row.id));
+  return collidingIds;
+}
+
+/** Redact retained versions and segment storage for tombstoned derived claims on target pages. */
+async function redactDerivedTargetVersions(
+  tx: BrainEngine,
+  opts: ScrubDerivedPageFactsOpts,
+  liveTargets: readonly LiveTargetRef[],
+  tombstonedClaims: readonly string[],
+  tombstonedBySlug: ReadonlyMap<string, ReadonlySet<string>>,
+  segmentedIds: readonly number[],
+  replacedSegments: readonly Uint8Array[],
+): Promise<number> {
+  if (!opts.redactVersions || !tombstonedClaims.length) return 0;
+  let versionsRedacted = 0;
+  const segSet = new Set<number>(segmentedIds);
+  const replaced = [...replacedSegments];
+  for (const claim of tombstonedClaims) {
+    const claimPageIds = liveTargets
+      .filter(r => tombstonedBySlug.get(r.slug)?.has(claim))
+      .map(r => r.page_id);
+    if (!claimPageIds.length) continue;
+    const versions = await redactPageVersions(tx, opts.sourceId, claim, claimPageIds);
+    versionsRedacted += versions.redacted;
+    for (const id of versions.segmentedPages) segSet.add(id);
+    replaced.push(...versions.replaced);
+    if (opts.requestId && segSet.size) {
+      const staged = await stagingsHoldingClaim(tx, opts.sourceId, claim);
+      await purgeSegmentStorage(tx, opts.sourceId, claim, staged, [...segSet], replaced, opts.requestId);
+      await recordDerivationPurge(tx, opts.requestId, opts.sourceId, claimPageIds, [claim, escapeFenceCell(claim)]).catch(() => undefined);
+    }
+  }
+  return versionsRedacted;
 }
 
 export interface ScrubDerivedPageFactsOpts {
@@ -171,98 +289,22 @@ export async function scrubDerivedPageFacts(
     ]),
   ];
 
-  // 1. Multi-input check: keep fact_purges clear when a derived fact still has a live surviving input
-  //    (excluding the self-edge to the fact's own host page recorded by fence projection).
-  const survivingInputRows = await tx.executeRaw<{ derived_id: string }>(
-    `SELECT DISTINCT d.derived_id
-       FROM derivation_inputs d
-      WHERE d.derived_table = 'facts'
-        AND d.derived_id = ANY($1::text[])
-        AND NOT ((d.input_table || ':' || d.input_id) = ANY($2::text[]))
-        AND NOT (
-          d.input_table = 'pages' AND d.input_id ~ '^(0|[1-9][0-9]{0,17})$'
-          AND EXISTS (
-            SELECT 1 FROM facts df
-            JOIN pages hp ON hp.source_id = df.source_id AND hp.slug = df.source_markdown_slug
-           WHERE df.id::text = d.derived_id AND hp.id = d.input_id::bigint
-          )
-        )
-        AND (
-          (d.input_table = 'pages' AND d.input_id ~ '^(0|[1-9][0-9]{0,17})$'
-            AND EXISTS (
-              SELECT 1 FROM pages p
-               WHERE p.id = d.input_id::bigint AND p.deleted_at IS NULL
-                 AND NOT EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'pages' AND nr.derived_id = p.id::text AND nr.reason <> 'input_lowered')
-            ))
-          OR (d.input_table = 'facts' AND d.input_id ~ '^(0|[1-9][0-9]{0,17})$'
-            AND EXISTS (
-              SELECT 1 FROM facts f
-               WHERE f.id = d.input_id::bigint AND f.expired_at IS NULL
-                 AND NOT EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'facts' AND nr.derived_id = f.id::text AND nr.reason <> 'input_lowered')
-            ))
-          OR (d.input_table = 'takes' AND d.input_id ~ '^(0|[1-9][0-9]{0,17})$'
-            AND EXISTS (
-              SELECT 1 FROM takes t
-               WHERE t.id = d.input_id::bigint AND t.active = true
-                 AND NOT EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'takes' AND nr.derived_id = t.id::text AND nr.reason <> 'input_lowered')
-            ))
-          OR (d.input_table NOT IN ('pages', 'facts', 'takes'))
-        )`,
-    [allDerivedIds.map(String), purgedInputKeys],
-  );
-  const hasSurvivingInput = new Set(survivingInputRows.map(r => Number(r.derived_id)));
+  const hasSurvivingInput = await findSurvivingMultiInputFactIds(tx, allDerivedIds, purgedInputKeys);
+  const collidingIds = await findCollidingClaimFactIds(tx, opts.sourceId, facts, hasSurvivingInput, excludedFactIds);
 
-  // 2. Duplicate independent claim check: never write a tombstone that would wipe a live non-purged copy.
-  const candidateEntries = facts
-    .filter(f => !hasSurvivingInput.has(Number(f.id)))
-    .flatMap(f => subjectsForDerivedFact(f).map(subject => ({
-      id: Number(f.id),
-      visibility: f.visibility,
-      subject,
-      fact_hash: f.fact_hash,
-    })));
-  const collidingIds = new Set<number>();
-  if (candidateEntries.length) {
-    const collisions = await tx.executeRaw<{ id: number }>(
-      `WITH c AS MATERIALIZED (
-        SELECT id, visibility, subject, fact_hash
-          FROM jsonb_to_recordset($2::text::jsonb) AS x(id bigint, visibility text, subject text, fact_hash text)
-      )
-      SELECT DISTINCT c.id
-        FROM c
-        JOIN facts other
-          ON other.source_id = $1
-         AND other.visibility = c.visibility
-         AND gbrain_fact_fingerprint(other.fact) = c.fact_hash
-         AND other.expired_at IS NULL
-         AND NOT (other.id = ANY($3::bigint[]))
-         AND NOT ${outcomeMarkerSql('other')}
-         AND NOT EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'facts' AND nr.derived_id = other.id::text AND nr.reason <> 'input_lowered')
-         AND (c.subject = '*' OR other.entity_slug = c.subject OR other.source_markdown_slug = c.subject)`,
-      [opts.sourceId, JSON.stringify(candidateEntries), excludedFactIds],
-    );
-    for (const row of collisions) collidingIds.add(Number(row.id));
-  }
-
-  // 3. Target live pages B in this source holding any of these derived facts.
   const targetSlugs = [...new Set(
-    facts
-      .map(f => f.source_markdown_slug)
-      .filter((s): s is string => !!s && !opts.excludeSlugs.has(s)),
+    facts.map(f => f.source_markdown_slug).filter((s): s is string => !!s && !opts.excludeSlugs.has(s)),
   )].sort();
 
-  const liveTargets = targetSlugs.length
-    ? await tx.executeRaw<Record<string, unknown>>(
-        `SELECT p.*, COALESCE((SELECT jsonb_agg(t.tag ORDER BY t.tag) FROM tags t WHERE t.page_id = p.id), '[]'::jsonb) AS purge_tags
-           FROM pages p
-          WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND p.deleted_at IS NULL
-          ORDER BY p.slug`,
+  const liveTargets: LiveTargetRef[] = targetSlugs.length
+    ? (await tx.executeRaw<{ id: number; slug: string }>(
+        `SELECT id, slug FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL ORDER BY slug`,
         [opts.sourceId, targetSlugs],
-      )
+      )).map(r => ({ page_id: Number(r.id), slug: String(r.slug) }))
     : [];
 
   if (liveTargets.length) {
-    const targetRefs = liveTargets.map(r => ({ sourceId: opts.sourceId, slug: String(r.slug) }));
+    const targetRefs = liveTargets.map(r => ({ sourceId: opts.sourceId, slug: r.slug }));
     if (opts.requireHeldPageKeys) {
       try {
         assertHeldPageKeys(tx, targetRefs);
@@ -279,7 +321,6 @@ export async function scrubDerivedPageFacts(
     }
   }
 
-  // 4. Insert scoped fact_purges tombstones for single-source non-colliding derived facts.
   const tombstonedKeySet = new Set<string>();
   const tombstonedFacts: DerivedTombstoneEntry[] = [];
   const tombstonedClaimsSet = new Set<string>();
@@ -310,7 +351,6 @@ export async function scrubDerivedPageFacts(
     );
   }
 
-  // 5. Expire and detach all affected derived facts in this source so they no longer occupy fence row_nums.
   const detachedRows = await tx.executeRaw<{ id: number }>(
     `UPDATE facts
         SET expired_at = COALESCE(expired_at, now()),
@@ -321,7 +361,6 @@ export async function scrubDerivedPageFacts(
   );
   const detachedFactIds = detachedRows.map(r => Number(r.id));
 
-  // 6. Rewrite target pages B (inline and segmented), dropping only the derived rows.
   const factsBySlug = new Map<string, DerivedFactRow[]>();
   for (const f of facts) {
     if (!f.source_markdown_slug) continue;
@@ -329,13 +368,6 @@ export async function scrubDerivedPageFacts(
     list.push(f);
     factsBySlug.set(f.source_markdown_slug, list);
   }
-
-  const rewrittenSlugs: string[] = [];
-  const unsealedSlugs: string[] = [];
-  const segmentedIds: number[] = [];
-  const inlinePageIds: number[] = [];
-  const allTargetPageIds: number[] = [];
-  const replacedSegments: Uint8Array[] = [];
 
   const stripPageText = async (slug: string, text: string): Promise<string> => {
     const pageFacts = factsBySlug.get(slug) ?? [];
@@ -360,55 +392,18 @@ export async function scrubDerivedPageFacts(
     return next;
   };
 
-  for (const row of liveTargets) {
-    const pageId = Number(row.id);
-    const slug = String(row.slug);
-    allTargetPageIds.push(pageId);
-
-    if (row.body_storage === 'segmented') {
-      segmentedIds.push(pageId);
-      const preimage = opts.createVersion !== false ? await tx.readPageSnapshot(slug, { sourceId: opts.sourceId, includeDeleted: true }) : null;
-      const done = await rewriteLiveSegmentedFences(tx, pageId, fence => stripPageText(slug, fence));
-      if (!done) continue;
-      if (preimage) await createPageVersion(tx, slug, opts.sourceId, preimage);
-      rewrittenSlugs.push(slug);
-      replacedSegments.push(...done.replaced);
-      if (!done.sealed) unsealedSlugs.push(slug);
-      continue;
-    }
-
-    const page = rowToPage(row);
-    const compiled = await stripPageText(slug, page.compiled_truth);
-    const timeline = await stripPageText(slug, page.timeline ?? '');
-    if (compiled === page.compiled_truth && timeline === (page.timeline ?? '')) continue;
-    if (opts.createVersion !== false) {
-      const preimage = await tx.readPageSnapshot(slug, { sourceId: opts.sourceId, includeDeleted: true });
-      if (preimage) await createPageVersion(tx, slug, opts.sourceId, preimage);
-    }
-    const hash = contentHash({ ...page, compiled_truth: compiled, timeline, tags: row.purge_tags as string[] });
-    await withPageTierKept(tx, { sourceId: opts.sourceId, slug }, () =>
-      tx.executeRaw(
-        `UPDATE pages
-            SET compiled_truth = $3,
-                timeline = $4,
-                content_hash = $5,
-                updated_at = now(),
-                text_projection_revision = NULL,
-                embedding_signature = NULL
-          WHERE source_id = $1 AND id = $2`,
-        [opts.sourceId, pageId, compiled, timeline, hash],
-      ),
-    );
-    inlinePageIds.push(pageId);
-    rewrittenSlugs.push(slug);
-  }
+  const body = await rewritePageBodies(tx, opts.sourceId, liveTargets, {
+    strip: stripPageText,
+    createVersion: opts.createVersion,
+  });
 
   let chunksRemoved = 0;
   let versionsRedacted = 0;
   const tombstonedClaims = [...tombstonedClaimsSet];
-
-  if (allTargetPageIds.length) {
-    await scrubCapturedPages(tx, opts.sourceId, liveTargets.map(r => String(r.slug)), allTargetPageIds);
+  if (liveTargets.length) {
+    const segmentedSet = new Set(body.segmented);
+    const rewrittenSet = new Set(body.rewritten);
+    const inlinePageIds = liveTargets.filter(r => rewrittenSet.has(r.slug) && !segmentedSet.has(r.page_id)).map(r => r.page_id);
     if (inlinePageIds.length) {
       const gone = await tx.executeRaw(
         `WITH gone AS (DELETE FROM content_chunks WHERE page_id = ANY($1::integer[]) RETURNING page_id),
@@ -418,40 +413,21 @@ export async function scrubDerivedPageFacts(
       );
       chunksRemoved = gone.length;
     }
-
-    if (opts.redactVersions && tombstonedClaims.length) {
-      const segSet = new Set<number>(segmentedIds);
-      const replaced = [...replacedSegments];
-      for (const claim of tombstonedClaims) {
-        const claimPageIds = liveTargets
-          .filter(r => tombstonedBySlug.get(String(r.slug))?.has(claim))
-          .map(r => Number(r.id));
-        if (!claimPageIds.length) continue;
-        const versions = await redactPageVersions(tx, opts.sourceId, claim, claimPageIds);
-        versionsRedacted += versions.redacted;
-        for (const id of versions.segmentedPages) segSet.add(id);
-        replaced.push(...versions.replaced);
-        if (opts.requestId && segSet.size) {
-          const staged = await stagingsHoldingClaim(tx, opts.sourceId, claim);
-          await purgeSegmentStorage(tx, opts.sourceId, claim, staged, [...segSet], replaced, opts.requestId);
-          await recordDerivationPurge(tx, opts.requestId, opts.sourceId, claimPageIds, [claim, escapeFenceCell(claim)]).catch(() => undefined);
-        }
-      }
-    }
-    if (rewrittenSlugs.length || tombstonedFacts.length) {
-      await clearRebuildableCache(tx, 'query_cache');
-    }
-  } else if (tombstonedFacts.length) {
+    versionsRedacted = await redactDerivedTargetVersions(
+      tx, opts, liveTargets, tombstonedClaims, tombstonedBySlug, body.segmented, body.replaced,
+    );
+  }
+  if (body.rewritten.length || tombstonedFacts.length) {
     await clearRebuildableCache(tx, 'query_cache');
   }
 
-  const rewrittenPages: RewrittenDerivedPage[] = rewrittenSlugs.length
+  const rewrittenPages: RewrittenDerivedPage[] = body.rewritten.length
     ? (await tx.executeRaw<{ id: number; slug: string; knowledge_revision: string }>(
         `SELECT id, slug, knowledge_revision::text AS knowledge_revision
            FROM pages
           WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL
           ORDER BY slug`,
-        [opts.sourceId, rewrittenSlugs],
+        [opts.sourceId, body.rewritten],
       )).map(p => ({ slug: p.slug, page_id: Number(p.id), revision: p.knowledge_revision }))
     : [];
 
@@ -459,12 +435,53 @@ export async function scrubDerivedPageFacts(
     tombstonedFacts,
     tombstonedClaims,
     detachedFactIds,
-    rewrittenSlugs,
-    unsealedSlugs,
+    rewrittenSlugs: body.rewritten,
+    unsealedSlugs: body.unsealed,
     rewrittenPages,
     versionsRedacted,
     chunksRemoved,
   };
+}
+
+/**
+ * Queue withdrawal-mirror, embedding, and Git v2 effects for derived entity
+ * pages rewritten inside a managed `delete_page --purge` transaction. Upgrades
+ * an existing single-file `git` effect with `deleted_target` so both page A's
+ * deletion and page B's fence scrub publish cleanly.
+ */
+export async function queueDerivedPurgeEffects(
+  tx: BrainEngine,
+  row: { id: string; source_id: string; slug: string },
+  targets: readonly RewrittenDerivedPage[],
+  retention: boolean,
+): Promise<void> {
+  if (!targets.length) return;
+  const commitNote = retention ? `purge expired page ${row.slug}` : `purge page ${row.slug}`;
+  const payload = { version: 2 as const, mode: 'purge' as const, commit_subject: `gbrain: ${commitNote}`, commit_line: commitNote, targets };
+  await tx.executeRaw(`INSERT INTO persistence_effects(request_id,kind,data,source_id,source_incarnation,worktree_id)
+    SELECT $1::uuid,k.kind,$3::text::jsonb,s.id,s.incarnation,b.worktree_id
+    FROM sources s LEFT JOIN persistence_source_bindings b ON b.source_id=s.id AND b.source_incarnation=s.incarnation
+    CROSS JOIN (VALUES ('withdrawal-mirror'),('embedding')) AS k(kind)
+    WHERE s.id=$2 ON CONFLICT(request_id,kind) DO NOTHING`, [row.id, row.source_id, JSON.stringify(payload)]);
+  const [existingGit] = await tx.executeRaw<{ id: string; data: Record<string, unknown> }>(
+    "SELECT id::text AS id, data FROM persistence_effects WHERE request_id=$1::uuid AND kind='git'",
+    [row.id],
+  );
+  if (existingGit && typeof existingGit.data?.relative_path === 'string') {
+    const deletedTarget = {
+      relative_path: existingGit.data.relative_path,
+      expected_hash: (existingGit.data.expected_hash as string | null | undefined) ?? null,
+      ...(existingGit.data.head_pin !== undefined ? { head_pin: existingGit.data.head_pin } : {}),
+      ...(existingGit.data.push_only === true ? { push_only: true } : {}),
+    };
+    await tx.executeRaw('UPDATE persistence_effects SET data=$2::text::jsonb, updated_at=now() WHERE id=$1::bigint',
+      [existingGit.id, JSON.stringify({ ...payload, deleted_target: deletedTarget })]);
+  } else if (!existingGit) {
+    await tx.executeRaw(`INSERT INTO persistence_effects(request_id,kind,data,source_id,source_incarnation,worktree_id)
+      SELECT $1::uuid,'git',$3::text::jsonb,s.id,s.incarnation,b.worktree_id
+      FROM sources s LEFT JOIN persistence_source_bindings b ON b.source_id=s.id AND b.source_incarnation=s.incarnation
+      WHERE s.id=$2 ON CONFLICT(request_id,kind) DO NOTHING`, [row.id, row.source_id, JSON.stringify(payload)]);
+  }
 }
 
 /** Post-commit rebuild of inline chunks and unsealed segmented projections for scrubbed derived target pages. */

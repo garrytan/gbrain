@@ -51,7 +51,9 @@ import { carryingNeedles, findRequestsForSlugs, JOURNAL_SWEEP_MATCH_CAP, recheck
 import { dropPurgedFenceRows } from '../facts/purge-overlay.ts';
 import { isOutcomeMarker, outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { derivedRowsFrom, hideDerivedRows } from '../facts/derivation-inputs.ts';
-import { listDerivedFactTargetSlugs, scrubDerivedPageFacts, type DerivedPageScrubResult } from '../facts/derived-page-purge.ts';
+import { listDerivedFactTargetSlugs, queueDerivedPurgeEffects, rebuildScrubbedDerivedPages, scrubDerivedPageFacts, type DerivedPageScrubResult } from '../facts/derived-page-purge.ts';
+import { appendPurgeCommitted } from '../belief/purge-mirror.ts';
+import { markBeliefCommits } from '../belief/append.ts';
 import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
 import { contentHash } from '../utils.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -709,4 +711,29 @@ export async function deletePageWithSegments(tx: BrainEngine, sourceId: string, 
     cursor = next;
   }
   return { shas: [...shas, ...carrying], page_body_manifest: manifest, page_body_stagings: stagings, page_segment_texts: texts + carrying.length };
+}
+
+/** #12022: hooks merged into `prepareDeletePageMutation` so derived entity pages B get effects, page locks, and post-commit projection rebuilds. */
+export function deletePagePurgeHooks(engine: BrainEngine, row: WriteRequest, preparedPurge: PreparedPagePurge | null | undefined) {
+  if (!preparedPurge) return {};
+  return {
+    ...(preparedPurge.derivedSlugs.length ? {
+      afterEffects: (tx: BrainEngine) =>
+        queueDerivedPurgeEffects(tx, row, preparedPurge.scrubbedDerived?.rewrittenPages ?? [], preparedPurge.retention),
+    } : {}),
+    ...(!preparedPurge.retention || preparedPurge.derivedSlugs.length > 0 ? {
+      afterCommit: async () => {
+        if (!preparedPurge.retention) {
+          appendPurgeCommitted(row.id);
+          if (preparedPurge.crossDerivedKeys?.length) await markBeliefCommits(engine, [row.id]).catch(() => undefined);
+        }
+        if (preparedPurge.scrubbedDerived?.rewrittenSlugs.length || preparedPurge.scrubbedDerived?.unsealedSlugs.length) {
+          await rebuildScrubbedDerivedPages(engine, row.source_id, preparedPurge.scrubbedDerived.rewrittenSlugs, preparedPurge.scrubbedDerived.unsealedSlugs);
+        }
+      },
+    } : {}),
+    ...(preparedPurge.derivedSlugs.length || preparedPurge.crossDerivedKeys?.length ? {
+      additionalPageKeys: [...preparedPurge.derivedSlugs.map(slug => ({ sourceId: row.source_id, slug })), ...(preparedPurge.crossDerivedKeys ?? [])],
+    } : {}),
+  };
 }

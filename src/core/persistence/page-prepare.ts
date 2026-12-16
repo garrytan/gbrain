@@ -1,6 +1,5 @@
 import { isEmbedSkipped } from '../embed-skip.ts';
-import { markBeliefCommits } from '../belief/append.ts';
-import { appendPurgeCommitted } from '../belief/purge-mirror.ts';
+
 import { sizeStateField } from '../page-embedding-budget.ts';
 import { enterClaimStep, waitingOnWhile, type ClaimPhaseClock } from './claim-phase.ts';
 import { boundedReads } from './bounded-reads.ts';
@@ -108,8 +107,7 @@ import { POLICY_KEYS } from './reconcile-additive.ts';
 import { readLabelEdit, spliceLabelLines, type LabelEdit } from './label-edit.ts';
 import { protectedReconcileKey } from './reconcile-merge.ts';
 import { PROTECTED_FRONTMATTER_KEYS } from '../frontmatter-recovery.ts';
-import { preparePagePurge, purgePageInTransaction, type PreparedPagePurge } from './page-purge.ts';
-import { rebuildScrubbedDerivedPages } from '../facts/derived-page-purge.ts';
+import { deletePagePurgeHooks, preparePagePurge, purgePageInTransaction, type PreparedPagePurge } from './page-purge.ts';
 import { originCommitted } from './sync-markers.ts';
 import { syncDeleteOrigin } from './sync-delete-tombstones.ts';
 import { withTrustKeep } from './context.ts';
@@ -899,50 +897,7 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
     // W1: a purge bumps sources.purge_epoch, so it holds the source row exclusively from the start (retention bumps nothing, #26);
     // the derived rows' and cascaded links' streams are locked with the page.
     ...(purge && !preparedPurge?.retention ? { sourceExclusive: true } : {}),
-    // #12022: queue mirror/git/embedding effects for derived entity pages B rewritten in purgePageInTransaction.
-    ...(preparedPurge?.derivedSlugs.length ? { afterEffects: async (tx: BrainEngine) => {
-      const targets = preparedPurge.scrubbedDerived?.rewrittenPages ?? [];
-      if (!targets.length) return;
-      const commitNote = preparedPurge.retention ? `purge expired page ${row.slug}` : `purge page ${row.slug}`;
-      const payload = { version: 2 as const, mode: 'purge' as const, commit_subject: `gbrain: ${commitNote}`, commit_line: commitNote, targets };
-      await tx.executeRaw(`INSERT INTO persistence_effects(request_id,kind,data,source_id,source_incarnation,worktree_id)
-        SELECT $1::uuid,k.kind,$3::text::jsonb,s.id,s.incarnation,b.worktree_id
-        FROM sources s LEFT JOIN persistence_source_bindings b ON b.source_id=s.id AND b.source_incarnation=s.incarnation
-        CROSS JOIN (VALUES ('withdrawal-mirror'),('embedding')) AS k(kind)
-        WHERE s.id=$2 ON CONFLICT(request_id,kind) DO NOTHING`, [row.id, row.source_id, JSON.stringify(payload)]);
-      const [existingGit] = await tx.executeRaw<{ id: string; data: Record<string, unknown> }>(
-        "SELECT id::text AS id, data FROM persistence_effects WHERE request_id=$1::uuid AND kind='git'",
-        [row.id],
-      );
-      if (existingGit && typeof existingGit.data?.relative_path === 'string') {
-        const deletedTarget = {
-          relative_path: existingGit.data.relative_path,
-          expected_hash: (existingGit.data.expected_hash as string | null | undefined) ?? null,
-          ...(existingGit.data.head_pin !== undefined ? { head_pin: existingGit.data.head_pin } : {}),
-          ...(existingGit.data.push_only === true ? { push_only: true } : {}),
-        };
-        await tx.executeRaw('UPDATE persistence_effects SET data=$2::text::jsonb, updated_at=now() WHERE id=$1::bigint',
-          [existingGit.id, JSON.stringify({ ...payload, deleted_target: deletedTarget })]);
-      } else if (!existingGit) {
-        await tx.executeRaw(`INSERT INTO persistence_effects(request_id,kind,data,source_id,source_incarnation,worktree_id)
-          SELECT $1::uuid,'git',$3::text::jsonb,s.id,s.incarnation,b.worktree_id
-          FROM sources s LEFT JOIN persistence_source_bindings b ON b.source_id=s.id AND b.source_incarnation=s.incarnation
-          WHERE s.id=$2 ON CONFLICT(request_id,kind) DO NOTHING`, [row.id, row.source_id, JSON.stringify(payload)]);
-      }
-    } } : {}),
-    // The purge mirror's `committed` line comes from the coordinator after the commit, whoever waits for the reply (#23);
-    // rewritten derived target pages rebuild their inline chunks and unsealed segmented projections post-commit (#12022).
-    ...(preparedPurge && (!preparedPurge.retention || preparedPurge.derivedSlugs.length > 0) ? { afterCommit: async () => {
-      if (!preparedPurge.retention) {
-        appendPurgeCommitted(row.id);
-        if (preparedPurge.crossDerivedKeys?.length) await markBeliefCommits(engine, [row.id]).catch(() => undefined);
-      }
-      if (preparedPurge.scrubbedDerived?.rewrittenSlugs.length || preparedPurge.scrubbedDerived?.unsealedSlugs.length) {
-        await rebuildScrubbedDerivedPages(engine, row.source_id, preparedPurge.scrubbedDerived.rewrittenSlugs, preparedPurge.scrubbedDerived.unsealedSlugs);
-      }
-    } } : {}),
-    ...(preparedPurge?.derivedSlugs.length || preparedPurge?.crossDerivedKeys?.length
-      ? { additionalPageKeys: [...(preparedPurge.derivedSlugs.map(slug => ({ sourceId: row.source_id, slug }))), ...(preparedPurge.crossDerivedKeys ?? [])] } : {}),
+    ...deletePagePurgeHooks(engine, row, preparedPurge),
     ...(excludedPath !== null ? { databaseOnlyReason: 'sync_excluded' as const } : {}), ...(shared ? { databaseOnlyReason: 'shared_origin' as const } : {}),
     ...(committedFile ? { databaseOnlyReason: 'committed_file' as const } : {}),
     ...(shared ? { validate: async (tx: BrainEngine) => { prepared.databaseOnlyWarning = await validateSharedOrigin(tx, row, shared, sharedRetention); } } : {}),

@@ -273,17 +273,24 @@ interface BodyRewrites { rewritten: string[]; segmented: number[]; unsealed: str
  * revision), and `redactPageVersions` then redacts that version like every other one; a segmented page publishes a new
  * generation (spec 11), and its version of the old revision references that generation.
  */
-export async function rewritePageBodies(tx: BrainEngine, sourceId: string, pages: PurgePlan['pages']): Promise<BodyRewrites> {
+export async function rewritePageBodies(
+  tx: BrainEngine,
+  sourceId: string,
+  pages: readonly { slug: string; page_id: number }[],
+  opts: { strip?: (slug: string, text: string) => Promise<string>; createVersion?: boolean } = {},
+): Promise<BodyRewrites> {
   const out: BodyRewrites = { rewritten: [], segmented: [], unsealed: [], replaced: [], derivations: 0 };
   if (!pages.length) return out;
+  const strip = opts.strip ?? ((slug: string, text: string) => dropPurgedFenceRows(tx, sourceId, text, slug));
+  const shouldVersion = opts.createVersion !== false;
   const rows = await tx.executeRaw<Record<string, unknown>>(`SELECT p.*,COALESCE((SELECT jsonb_agg(t.tag ORDER BY t.tag) FROM tags t WHERE t.page_id=p.id),'[]'::jsonb) AS purge_tags
     FROM pages p WHERE p.source_id=$1 AND p.id=ANY($2::int[]) ORDER BY p.slug`, [sourceId, pages.map(p => p.page_id)]);
   for (const row of rows) {
     if (row.body_storage === 'segmented') {
       const slug = String(row.slug);
       out.segmented.push(Number(row.id));
-      const preimage = await tx.readPageSnapshot(slug, { sourceId, includeDeleted: true });
-      const done = await rewriteLiveSegmentedFences(tx, Number(row.id), fence => dropPurgedFenceRows(tx, sourceId, fence, slug));
+      const preimage = shouldVersion ? await tx.readPageSnapshot(slug, { sourceId, includeDeleted: true }) : null;
+      const done = await rewriteLiveSegmentedFences(tx, Number(row.id), fence => strip(slug, fence));
       if (!done) continue;
       // The version of the revision the flip moved off references the new generation: that is the revision's body as a
       // reader sees it under this purge's tombstone, as the inline preimage is read, so no generation holding the claim stays pinned.
@@ -295,10 +302,10 @@ export async function rewritePageBodies(tx: BrainEngine, sourceId: string, pages
       continue;
     }
     const page = rowToPage(row);
-    const compiled = await dropPurgedFenceRows(tx, sourceId, page.compiled_truth, page.slug);
-    const timeline = await dropPurgedFenceRows(tx, sourceId, page.timeline ?? '', page.slug);
+    const compiled = await strip(page.slug, page.compiled_truth);
+    const timeline = await strip(page.slug, page.timeline ?? '');
     if (compiled === page.compiled_truth && timeline === (page.timeline ?? '')) continue;
-    const preimage = await tx.readPageSnapshot(page.slug, { sourceId, includeDeleted: true });
+    const preimage = shouldVersion ? await tx.readPageSnapshot(page.slug, { sourceId, includeDeleted: true }) : null;
     if (preimage) await createPageVersion(tx, page.slug, sourceId, preimage);
     const hash = contentHash({ ...page, compiled_truth: compiled, timeline, tags: row.purge_tags as string[] });
     // #5575 ENG-1: dropping a fence row is a gbrain-managed fence edit, not authorship: the page keeps its tier and origin.

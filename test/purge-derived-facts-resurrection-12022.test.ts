@@ -32,7 +32,7 @@ import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.t
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
-import { beliefBrain, withFileBeliefBrain, beliefPage } from './helpers/belief-ledger.ts';
+import { beliefBrain, openFileBeliefBrain, withFileBeliefBrain, beliefPage } from './helpers/belief-ledger.ts';
 import { durableGitRepo, git } from './helpers/git-publication.ts';
 
 const SOURCE_A = 'meetings/q4-review-example';
@@ -818,17 +818,15 @@ describe('#12022 restore replay of page purge scrubs derived target page B (pgli
       const restored = await restorePgliteBackup({ archive, into });
       expect(restored.purge_replay.state).toBe('complete');
 
-      const { PGLiteEngine } = await import('../src/core/pglite-engine.ts');
-      const engine = new PGLiteEngine();
-      await engine.connect({ database_path: join(into, '.gbrain', 'brain.pglite') });
+      const { brain: restoredBrain, close } = await openFileBeliefBrain(join(into, '.gbrain', 'brain.pglite'), restoreSource, fb.home);
       try {
-        const pageB = await engine.readPageSnapshot(TARGET_B, { sourceId: restoreSource });
+        const pageB = await restoredBrain.engine.readPageSnapshot(TARGET_B, { sourceId: restoreSource });
         expect(pageB!.page.compiled_truth).not.toContain(DERIVED_CLAIM);
         expect(pageB!.page.compiled_truth).toContain(DIRECT_CLAIM);
-        await runExtractFacts(engine, { sourceId: restoreSource, slugs: [TARGET_B], deferEmbedding: true });
-        expect(await liveClaimsOn(engine, TARGET_B, restoreSource)).toEqual([DIRECT_CLAIM]);
+        await runExtractFacts(restoredBrain.engine, { sourceId: restoreSource, slugs: [TARGET_B], deferEmbedding: true });
+        expect(await liveClaimsOn(restoredBrain.engine, TARGET_B, restoreSource)).toEqual([DIRECT_CLAIM]);
       } finally {
-        await engine.disconnect();
+        await close();
       }
     });
   }, 300_000);
