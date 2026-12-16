@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
@@ -685,5 +685,235 @@ describe('Tamper-evident audit receipt hash chaining, restart recovery, and evic
     const cols = (check.query('PRAGMA table_info(relay_audit)').all() as Array<{ name: string }>).map(c => c.name);
     check.close();
     expect(cols).toEqual(['id', 'action', 'detail']);
+
+    // P2-7: foreign marker tables (Relay v1, Relay v2, BrainEngine, OAuth) refused before mutating DB
+    for (const marker of ['relay_tokens', 'relay_requests', 'relay_v2_grants', 'relay_v2_sessions', 'relay_v2_mailbox_routes', 'pages', 'oauth_clients']) {
+      const markerPath = join(dir, `foreign-${marker}.sqlite`);
+      const mdb = new Database(markerPath, { create: true });
+      mdb.run(`CREATE TABLE ${marker} (id TEXT PRIMARY KEY)`);
+      mdb.close();
+      expect(() => createSqliteAuditWriter(markerPath)).toThrow(RangeError);
+      const verify = new Database(markerPath, { readonly: true });
+      const tables = (verify.query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map(r => r.name);
+      verify.close();
+      expect(tables).toEqual([marker]);
+    }
+  });
+
+  test('P2-1 / P2-4: propagates existingEventIds/lastChainTipForStream errors and closed SQLite writer errors as write_error', async () => {
+    const dir = makeTmpDir();
+    const baseRec = {
+      namespace_id: 'ns-err-prop',
+      agent_id: 'w1',
+      grant_id: 'g1',
+      token_sha256: '1'.repeat(64),
+      tool: 'search',
+      outcome: 'allow' as const,
+      code: 'OK',
+      latency_ms: 1,
+    };
+
+    // P2-1a: existingEventIds() throwing SQLITE_BUSY fails closed without breaking chain
+    const dbPath = join(dir, 'p2-1-dedup.sqlite');
+    const baseW = createSqliteAuditWriter(dbPath);
+    let dedupCalls = 0;
+    const flakyDedup: RelayAuditWriter = {
+      writeBatch: (b) => baseW.writeBatch(b),
+      lastChainTipForStream: (s) => baseW.lastChainTipForStream?.(s) ?? null,
+      existingEventIds: (ids) => {
+        dedupCalls++;
+        if (dedupCalls === 2) throw new Error('SQLITE_BUSY');
+        return baseW.existingEventIds!(ids);
+      },
+      close: () => baseW.close?.(),
+    };
+    const dedupDrops: string[] = [];
+    const sink1 = createRelayAuditSink({
+      writer: flakyDedup,
+      maxBatchSize: 4,
+      flushIntervalMs: 10,
+      onError: () => {},
+      onDrop: (_r, reason) => dedupDrops.push(reason),
+    });
+    sink1.record({ ...baseRec, run_id: 'run-p2-1', event_id: 'a'.repeat(32) });
+    await sink1.flush();
+    sink1.record({ ...baseRec, run_id: 'run-p2-1', event_id: 'a'.repeat(32) });
+    sink1.record({ ...baseRec, run_id: 'run-p2-1', event_id: 'b'.repeat(32) });
+    await sink1.close();
+    const rows1 = readSqliteAuditRecords(dbPath, { runId: 'run-p2-1' });
+    expect(verifyAuditReceiptChain(rows1).ok).toBe(true);
+    expect(sink1.stats().errors).toBe(1);
+    expect(dedupDrops).toContain('write_error');
+
+    // P2-1b: lastChainTipForStream() throwing EMFILE fails closed without chaining blind from seq=1
+    let writeCalls = 0;
+    const flakyTipSink = createRelayAuditSink({
+      writer: {
+        writeBatch: () => { writeCalls++; },
+        lastChainTipForStream: () => { throw new Error('EMFILE'); },
+      },
+      maxBatchSize: 2,
+      flushIntervalMs: 10,
+      onError: () => {},
+    });
+    flakyTipSink.record({ ...baseRec, run_id: 'run-tip-err', event_id: 'c'.repeat(32) });
+    await flakyTipSink.close();
+    expect(writeCalls).toBe(0);
+    expect(flakyTipSink.stats().errors).toBe(1);
+    expect(flakyTipSink.stats().dropped).toBe(1);
+
+    // P2-4: closed SQLite audit writer throws RangeError on all operations and records write_error
+    const closedDbPath = join(dir, 'p2-4-closed.sqlite');
+    const writer = createSqliteAuditWriter(closedDbPath);
+    const closedDrops: string[] = [];
+    const closedSink = createRelayAuditSink({
+      writer,
+      maxBatchSize: 10,
+      flushIntervalMs: 60_000,
+      onDrop: (_r, reason) => closedDrops.push(reason),
+      onError: () => {},
+    });
+    closedSink.record({ ...baseRec, run_id: 'run-closed', event_id: 'd'.repeat(32) });
+    await writer.close?.();
+    expect(() => writer.existingEventIds?.(['x'])).toThrow(RangeError);
+    expect(() => writer.lastChainTipForStream?.('run:run-closed')).toThrow(RangeError);
+    expect(() => writer.writeBatch([])).toThrow(RangeError);
+    await closedSink.flush();
+    await closedSink.close();
+    expect(closedSink.stats().errors).toBe(1);
+    expect(closedDrops).toEqual(['write_error']);
+  });
+
+  test('P2-2a / P2-2b: generic ignored-batch safety and atomic multi-writer SQLite WAL chaining with unique stream seq', async () => {
+    const dir = makeTmpDir();
+    const baseRec = {
+      namespace_id: 'ns-chain',
+      agent_id: 'w1',
+      grant_id: 'g1',
+      token_sha256: '2'.repeat(64),
+      tool: 'search',
+      outcome: 'allow' as const,
+      code: 'OK',
+      latency_ms: 1,
+    };
+
+    // P2-2a: generic writer without existingEventIds returning { ignored } on [dup, fresh] keeps strict [1, 2, 3]
+    const seen = new Set<string>();
+    const persisted: RelayAuditRecord[] = [];
+    const customW: RelayAuditWriter = {
+      writeBatch(batch) {
+        const ignored: RelayAuditRecord[] = [];
+        for (const r of batch) {
+          if (seen.has(r.event_id)) ignored.push(r);
+          else { seen.add(r.event_id); persisted.push(r); }
+        }
+        return ignored.length > 0 ? { ignored } : undefined;
+      },
+    };
+    const gSink = createRelayAuditSink({ writer: customW, maxBatchSize: 4, flushIntervalMs: 10 });
+    gSink.record({ ...baseRec, run_id: 'run-p2-2a', event_id: '1'.repeat(32) });
+    await gSink.flush();
+    gSink.record({ ...baseRec, run_id: 'run-p2-2a', event_id: '1'.repeat(32) });
+    gSink.record({ ...baseRec, run_id: 'run-p2-2a', event_id: '2'.repeat(32) });
+    await gSink.flush();
+    gSink.record({ ...baseRec, run_id: 'run-p2-2a', event_id: '3'.repeat(32) });
+    await gSink.close();
+    expect(persisted.map(r => r.seq)).toEqual([1, 2, 3]);
+    expect(verifyAuditReceiptChain(persisted).ok).toBe(true);
+
+    // P2-2b: two SQLite audit sinks sharing one WAL DB (interleaved + concurrent flushes) maintain one unbroken chain
+    const sharedDb = join(dir, 'shared-wal.sqlite');
+    const hmacSecret = 'shared-wal-hmac-key-32-bytes-min';
+    const s1 = createRelayAuditSink({ writer: createSqliteAuditWriter(sharedDb), maxBatchSize: 2, flushIntervalMs: 10, hmacSecret });
+    const s2 = createRelayAuditSink({ writer: createSqliteAuditWriter(sharedDb), maxBatchSize: 2, flushIntervalMs: 10, hmacSecret });
+    for (let i = 0; i < 6; i++) {
+      s1.record({ ...baseRec, run_id: 'run-shared-wal', event_id: `1${String(i).padStart(31, '0')}` });
+      s2.record({ ...baseRec, run_id: 'run-shared-wal', event_id: `2${String(i).padStart(31, '0')}` });
+    }
+    await Promise.all([s1.flush(), s2.flush()]);
+    await Promise.all([s1.close(), s2.close()]);
+    const walRows = readSqliteAuditRecords(sharedDb, { runId: 'run-shared-wal' });
+    expect(walRows).toHaveLength(12);
+    expect(walRows.map(r => r.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(verifyAuditReceiptChain(walRows, { hmacSecret }).ok).toBe(true);
+
+    // UNIQUE index on (COALESCE(run_id, ''), seq) rejects direct conflicting seq writes on writeBatch
+    const directW = createSqliteAuditWriter(sharedDb);
+    try {
+      expect(() => directW.writeBatch([{
+        ...walRows[0]!,
+        event_id: 'f'.repeat(32),
+        seq: 1,
+      }])).toThrow();
+    } finally {
+      await directW.close?.();
+    }
+  });
+
+  test('P2-5 / P2-6: NDJSON refuses symlinks & unreadable tip recovery, and lone UTF-16 surrogates verify cleanly in SQLite + HMAC', async () => {
+    const dir = makeTmpDir();
+    const baseRec = {
+      namespace_id: 'ns-nd-utf',
+      agent_id: 'w1',
+      grant_id: 'g1',
+      token_sha256: '3'.repeat(64),
+      tool: 'search',
+      outcome: 'allow' as const,
+      code: 'OK',
+      latency_ms: 1,
+    };
+
+    // P2-5a: symlink refused at construction and on TOCTOU replacement before write
+    const realFile = join(dir, 'real.ndjson');
+    writeFileSync(realFile, '');
+    const symFile = join(dir, 'sym.ndjson');
+    symlinkSync(realFile, symFile);
+    expect(() => createNdjsonAuditWriter(symFile)).toThrow(RangeError);
+
+    // P2-5b: unreadable NDJSON fails closed without latching tipsLoaded, then recovers cleanly once readable
+    const permPath = join(dir, 'perm.ndjson');
+    const s1 = createRelayAuditSink({ writer: createNdjsonAuditWriter(permPath), maxBatchSize: 1, flushIntervalMs: 10 });
+    s1.record({ ...baseRec, run_id: 'run-perm', event_id: '1'.repeat(32) });
+    s1.record({ ...baseRec, run_id: 'run-perm', event_id: '2'.repeat(32) });
+    await s1.close();
+
+    if (process.platform !== 'win32') {
+      chmodSync(permPath, 0o200);
+      const s2 = createRelayAuditSink({ writer: createNdjsonAuditWriter(permPath), maxBatchSize: 1, flushIntervalMs: 10, onError: () => {} });
+      try {
+        s2.record({ ...baseRec, run_id: 'run-perm', event_id: '3'.repeat(32) });
+        await s2.flush();
+        expect(s2.stats().errors).toBe(1);
+      } finally {
+        chmodSync(permPath, 0o600);
+      }
+      // Because tipsLoaded was not latched on the failed scan, subsequent write loads seq=2 and appends seq=3 cleanly
+      s2.record({ ...baseRec, run_id: 'run-perm', event_id: '4'.repeat(32) });
+      await s2.close();
+      const recs = readFileSync(permPath, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l) as RelayAuditRecord);
+      expect(recs.map(r => r.seq)).toEqual([1, 2, 3]);
+      expect(verifyAuditReceiptChain(recs).ok).toBe(true);
+    }
+
+    // P2-6: lone UTF-16 surrogates across string fields normalize via toWellFormed() before hashing
+    const surDb = join(dir, 'surrogate.sqlite');
+    const hmacSecret = 'surrogate-hmac-secret-32-bytes-ok';
+    const surSink = createRelayAuditSink({
+      writer: createSqliteAuditWriter(surDb),
+      maxBatchSize: 1,
+      flushIntervalMs: 10,
+      hmacSecret,
+    });
+    surSink.record({
+      ...baseRec,
+      run_id: 'run-surrogate',
+      reason: 'high \ud800 and low \udfff lone surrogates',
+      gbrain_slug: 'notes/bad-\ud800-slug',
+    });
+    await surSink.close();
+    const surRows = readSqliteAuditRecords(surDb, { runId: 'run-surrogate' });
+    expect(surRows).toHaveLength(1);
+    expect(surRows[0]!.reason).toBe('high \ufffd and low \ufffd lone surrogates');
+    expect(verifyAuditReceiptChain(surRows, { hmacSecret }).ok).toBe(true);
   });
 });

@@ -21,6 +21,7 @@ import {
   openHardenedRelayL1Db,
   RELAY_L1_DEFAULT_TTL_MS,
   RELAY_L1_MAX_GRANT_TTL_MS,
+  RELAY_L1_MAX_PARTICIPANTS_PER_GRANT,
   RELAY_L1_MAX_REASON_BYTES,
   RELAY_L1_MAX_SOURCES_PER_GRANT,
   RELAY_L1_MIN_TTL_MS,
@@ -77,6 +78,53 @@ export type {
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const AUDIT_TOOL_RE = /^[A-Za-z0-9._:@/ -]{1,128}$/;
+
+function validateAllowedTools(raw: unknown, defaultAll: boolean): string[] {
+  if (raw !== undefined && !Array.isArray(raw)) {
+    throw new RelayStoreError('DENIED', 'allowed_tools must be an array of Level 1 read tools.');
+  }
+  const rawTools = raw === undefined
+    ? (defaultAll ? [...SCOPED_ALLOWED_READ_OPS] : [])
+    : raw;
+  if (rawTools.length === 0) {
+    throw new RelayStoreError('DENIED', 'allowed_tools must include at least one Level 1 read tool.');
+  }
+  const seenTools = new Set<string>();
+  const uniqueTools: string[] = [];
+  for (const t of rawTools) {
+    if (typeof t !== 'string') {
+      throw new RelayStoreError('DENIED', 'allowed_tools entries must be strings in the Level 1 4-tool allowlist.');
+    }
+    if (!SCOPED_ALLOWED_READ_OPS.has(t)) {
+      throw new RelayStoreError('DENIED', 'Requested tool is outside the Level 1 4-tool allowlist.');
+    }
+    if (!seenTools.has(t)) {
+      seenTools.add(t);
+      uniqueTools.push(t);
+    }
+  }
+  return uniqueTools;
+}
+
+function validateAllowedParticipants(raw: unknown): string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) {
+    throw new RelayStoreError('INVALID_INPUT', 'allowed_participants must be an array.');
+  }
+  if (raw.length > RELAY_L1_MAX_PARTICIPANTS_PER_GRANT) {
+    throw new RelayStoreError('INVALID_INPUT', `allowed_participants exceeds maximum of ${RELAY_L1_MAX_PARTICIPANTS_PER_GRANT}.`);
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const p of raw) {
+    const normalized = normalizePeerAgentId(p, 'allowed_participants');
+    if (!seen.has(normalized.canonical)) {
+      seen.add(normalized.canonical);
+      out.push(normalized.display);
+    }
+  }
+  return out;
+}
 
 export interface RelayPayloadAuditContext {
   namespace_id: string;
@@ -370,36 +418,13 @@ export class RelayStore {
     if (input.read_only !== undefined && input.read_only !== true) {
       throw new RelayStoreError('DENIED', 'Level 1 grants must be strictly read_only: true.');
     }
-    if (input.allow_owner_only === true) {
-      throw new RelayStoreError('DENIED', 'allow_owner_only is forbidden in Level 1.');
+    if (input.allow_owner_only !== undefined && input.allow_owner_only !== false) {
+      throw new RelayStoreError('DENIED', 'allow_owner_only must be false in Level 1.');
     }
     if (input.allowed_slug_prefixes !== undefined && input.allowed_slug_prefixes !== null) {
       throw new RelayStoreError('DENIED', 'allowed_slug_prefixes is deferred and forbidden in Level 1.');
     }
-
-    if (input.allowed_tools !== undefined && !Array.isArray(input.allowed_tools)) {
-      throw new RelayStoreError('DENIED', 'allowed_tools must be an array of Level 1 read tools.');
-    }
-    const rawTools = input.allowed_tools === undefined
-      ? [...SCOPED_ALLOWED_READ_OPS]
-      : [...input.allowed_tools];
-    if (rawTools.length === 0) {
-      throw new RelayStoreError('DENIED', 'allowed_tools must include at least one Level 1 read tool.');
-    }
-    const seenTools = new Set<string>();
-    const uniqueTools: string[] = [];
-    for (const t of rawTools) {
-      if (typeof t !== 'string') {
-        throw new RelayStoreError('DENIED', 'allowed_tools entries must be strings in the Level 1 4-tool allowlist.');
-      }
-      if (!SCOPED_ALLOWED_READ_OPS.has(t)) {
-        throw new RelayStoreError('DENIED', 'Requested tool is outside the Level 1 4-tool allowlist.');
-      }
-      if (!seenTools.has(t)) {
-        seenTools.add(t);
-        uniqueTools.push(t);
-      }
-    }
+    const uniqueTools = validateAllowedTools(input.allowed_tools, true);
 
     if (input.allowed_source_ids !== undefined && !Array.isArray(input.allowed_source_ids)) {
       throw new RelayStoreError('DENIED', 'allowed_source_ids must be an array of explicit source IDs.');
@@ -445,12 +470,7 @@ export class RelayStore {
     const maxResultBytes = validatePositiveIntInRange(input.max_result_bytes, 'max_result_bytes', 256, SCOPED_MAX_RESULT_BYTES, SCOPED_MAX_RESULT_BYTES);
     const maxBodyBytes = validatePositiveIntInRange(input.max_body_bytes, 'max_body_bytes', 256, SCOPED_MAX_HTTP_BODY_BYTES, SCOPED_MAX_HTTP_BODY_BYTES);
 
-    if (input.allowed_participants !== undefined && !Array.isArray(input.allowed_participants)) {
-      throw new RelayStoreError('INVALID_INPUT', 'allowed_participants must be an array.');
-    }
-    const allowedParticipants = input.allowed_participants
-      ? input.allowed_participants.map(p => normalizePeerAgentId(p, 'allowed_participants').display)
-      : undefined;
+    const allowedParticipants = validateAllowedParticipants(input.allowed_participants);
 
     this.assertCleanPayload(
       {
@@ -589,7 +609,16 @@ export class RelayStore {
   }
 
   putGrant(grant: ScopedCapabilityGrant): ScopedCapabilityGrant {
-    const copy = cloneScopedGrant(grant);
+    if (grant.allow_owner_only !== undefined && grant.allow_owner_only !== false) {
+      throw new RelayStoreError('DENIED', 'allow_owner_only must be false in Level 1.');
+    }
+    const uniqueTools = validateAllowedTools(grant.allowed_tools, false);
+    const allowedParticipants = validateAllowedParticipants(grant.allowed_participants);
+    const copy = cloneScopedGrant({
+      ...grant,
+      allowed_tools: uniqueTools,
+      ...(allowedParticipants !== undefined ? { allowed_participants: allowedParticipants } : {}),
+    });
     const grantId = validateUrlSegmentIdentifier(copy.grant_id, 'grant_id');
     const namespaceId = validateSafeIdentifier(copy.namespace_id, 'namespace_id');
     if (typeof copy.expires_at_ms !== 'number' || !Number.isSafeInteger(copy.expires_at_ms) || copy.expires_at_ms <= 0) {
@@ -611,11 +640,6 @@ export class RelayStore {
     if (!validateScopedGrantPolicy(copy)) {
       throw new RelayStoreError('DENIED', 'Grant failed Level 1 capability policy validation.');
     }
-    for (const t of copy.allowed_tools) {
-      if (typeof t !== 'string' || !SCOPED_ALLOWED_READ_OPS.has(t)) {
-        throw new RelayStoreError('DENIED', 'Requested tool is outside the Level 1 4-tool allowlist.');
-      }
-    }
     const peer = normalizePeerAgentId(copy.agent_id, 'agent_id');
     const worker = copy.worker_id ? normalizePeerAgentId(copy.worker_id, 'worker_id') : peer;
     const sources = [...grantAllowedSources(copy)];
@@ -632,7 +656,7 @@ export class RelayStore {
         assignment_id: assignmentId,
         question_id: questionId,
         sources,
-        allowed_participants: copy.allowed_participants,
+        allowed_participants: allowedParticipants,
       },
       {
         namespace_id: namespaceId,
@@ -652,17 +676,38 @@ export class RelayStore {
         .get(copy.token_sha256) as { revoked_at_ms?: number } | null;
       const existingByToken = this.prepare('SELECT grant_id, revoked_at_ms FROM relay_l1_grants WHERE token_sha256 = ?')
         .get(copy.token_sha256) as { grant_id?: string; revoked_at_ms?: number | null } | null;
-      const existingById = this.prepare('SELECT token_sha256, revoked_at_ms FROM relay_l1_grants WHERE grant_id = ?')
-        .get(grantId) as { token_sha256?: string; revoked_at_ms?: number | null } | null;
+      const existingById = this.prepare('SELECT * FROM relay_l1_grants WHERE grant_id = ?')
+        .get(grantId) as Record<string, unknown> | null;
+      const existingByIdToken = typeof existingById?.token_sha256 === 'string' ? existingById.token_sha256 : undefined;
+      const existingByIdRevoked = typeof existingById?.revoked_at_ms === 'number' && Number.isFinite(existingById.revoked_at_ms)
+        ? existingById.revoked_at_ms
+        : null;
 
       let effectiveRevoked: number | null = copy.revoked_at_ms != null
         ? (Number.isFinite(copy.revoked_at_ms) ? copy.revoked_at_ms : nowMs)
         : null;
-      for (const candidate of [floorRow?.revoked_at_ms, existingByToken?.revoked_at_ms, existingById?.revoked_at_ms]) {
+      for (const candidate of [floorRow?.revoked_at_ms, existingByToken?.revoked_at_ms, existingByIdRevoked]) {
         if (typeof candidate === 'number' && Number.isFinite(candidate)) {
           effectiveRevoked = effectiveRevoked === null ? candidate : Math.min(effectiveRevoked, candidate);
         }
       }
+
+      const incomingActive = copy.expires_at_ms > nowMs && (effectiveRevoked === null || effectiveRevoked > nowMs);
+      if (existingById && existingByIdToken && existingByIdToken !== copy.token_sha256 && !incomingActive) {
+        const incomingFloorMs = effectiveRevoked ?? Math.min(copy.expires_at_ms, nowMs);
+        this.prepare(`
+          INSERT INTO relay_l1_revoked_tokens (token_sha256, grant_id, revoked_at_ms)
+          VALUES (?, ?, ?)
+          ON CONFLICT(token_sha256) DO UPDATE SET revoked_at_ms = MIN(revoked_at_ms, excluded.revoked_at_ms)
+        `).run(copy.token_sha256, grantId, incomingFloorMs);
+        if (existingByToken?.grant_id && existingByToken.grant_id !== grantId) {
+          this.prepare('DELETE FROM relay_l1_grants WHERE grant_id = ?').run(existingByToken.grant_id);
+          toNotify.push({ grantId: String(existingByToken.grant_id), tokenSha: copy.token_sha256 });
+        }
+        toNotify.push({ grantId, tokenSha: copy.token_sha256 });
+        return rowToScopedGrant(existingById);
+      }
+
       if (effectiveRevoked !== null) {
         this.prepare(`
           INSERT INTO relay_l1_revoked_tokens (token_sha256, grant_id, revoked_at_ms)
@@ -671,14 +716,13 @@ export class RelayStore {
         `).run(copy.token_sha256, grantId, effectiveRevoked);
       }
 
-      if (existingById?.token_sha256 && existingById.token_sha256 !== copy.token_sha256) {
-        const oldSha = String(existingById.token_sha256);
+      if (existingByIdToken && existingByIdToken !== copy.token_sha256) {
         this.prepare(`
           INSERT INTO relay_l1_revoked_tokens (token_sha256, grant_id, revoked_at_ms)
           VALUES (?, ?, ?)
           ON CONFLICT(token_sha256) DO UPDATE SET revoked_at_ms = MIN(revoked_at_ms, excluded.revoked_at_ms)
-        `).run(oldSha, grantId, nowMs);
-        toNotify.push({ grantId, tokenSha: oldSha });
+        `).run(existingByIdToken, grantId, nowMs);
+        toNotify.push({ grantId, tokenSha: existingByIdToken });
       }
       if (existingByToken?.grant_id && existingByToken.grant_id !== grantId) {
         this.prepare('DELETE FROM relay_l1_grants WHERE grant_id = ?').run(existingByToken.grant_id);
@@ -708,6 +752,8 @@ export class RelayStore {
           read_timeout_ms = excluded.read_timeout_ms,
           max_result_bytes = excluded.max_result_bytes,
           max_body_bytes = excluded.max_body_bytes,
+          idempotency_key = NULL,
+          request_hash = NULL,
           expires_at_ms = excluded.expires_at_ms,
           revoked_at_ms = CASE
             WHEN relay_l1_grants.revoked_at_ms IS NOT NULL AND excluded.revoked_at_ms IS NOT NULL
@@ -718,8 +764,8 @@ export class RelayStore {
       `).run(
         grantId, copy.token_sha256, namespaceId, peer.display, peer.canonical, worker.display,
         runId ?? null, assignmentId ?? null, questionId ?? null,
-        JSON.stringify([...copy.allowed_tools]), JSON.stringify(sources),
-        copy.allowed_participants ? JSON.stringify([...copy.allowed_participants]) : null,
+        JSON.stringify(uniqueTools), JSON.stringify(sources),
+        allowedParticipants ? JSON.stringify(allowedParticipants) : null,
         maxReads,
         readTimeoutMs,
         maxResultBytes,

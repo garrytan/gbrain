@@ -135,7 +135,6 @@ async function startServer(opts: {
   if (relayStore) stores.push(relayStore);
 
   const app = express();
-  if (opts.trustProxy !== undefined) app.set('trust proxy', opts.trustProxy);
   if (opts.onRequest) app.use((req, res, next) => { opts.onRequest!(req, res); next(); });
   const server: Server = await new Promise(resolve => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
@@ -152,6 +151,7 @@ async function startServer(opts: {
     ...(relayStore ? { relayStore } : {}),
     ...(opts.relayAdminToken !== '' ? { relayAdminToken } : {}),
   });
+  if (opts.trustProxy !== undefined) app.set('trust proxy', opts.trustProxy);
   return { base, bootstrap: built.bootstrapToken, relayAdminToken, relayStore, auditSink, auditDbPath, hmacSecret };
 }
 
@@ -229,8 +229,9 @@ describe('/admin/grants authentication, scoped MCP enforcement, and fail-closed 
     });
     expect(workerOnAdmin.status).toBe(401);
 
-    // GBRAIN_ADMIN_TOKEN is NEVER accepted on /mcp (both with and without relayStore)
+    // GBRAIN_ADMIN_TOKEN is NEVER accepted on /mcp (including malformed multi-segment Bearer headers, with or without relayStore)
     expect((await callMcp(srv.base, srv.relayAdminToken, 'tools/list')).status).toBe(401);
+    expect((await callMcp(srv.base, `${srv.relayAdminToken} extra`, 'tools/list')).status).toBe(401);
 
     // Weak explicit token throws at startup
     await expect(startServer({ relayAdminToken: 'weak-short' })).rejects.toThrow();
@@ -244,6 +245,7 @@ describe('/admin/grants authentication, scoped MCP enforcement, and fail-closed 
     expect(disabledAdmin.status).toBe(503);
     expect(((await disabledAdmin.json()) as { code: string }).code).toBe('RELAY_UNAVAILABLE');
     expect((await callMcp(disabled.base, disabled.relayAdminToken, 'tools/list')).status).toBe(401);
+    expect((await callMcp(disabled.base, `${disabled.relayAdminToken} extra`, 'tools/list')).status).toBe(401);
   });
 
   test('validates live sources under strictScopedPrivacy, records gbrain_source_id in HMAC audit, revokes immediately on /mcp, and trims 256 KiB lists', async () => {
@@ -765,4 +767,85 @@ describe('/admin/grants authentication, scoped MCP enforcement, and fail-closed 
     expect(retryBody.idempotent_replay).toBe(false);
     expect(retryBody.token).toMatch(/^gbrain_l1_/);
   });
+
+  test('trustProxy=false ignores spoofed X-Forwarded-Proto: https on cookie CSRF', async () => {
+    const srv = await startServer({ trustProxy: false });
+    const cookie = await loginCookie(srv.base, srv.bootstrap);
+    const ns = generateOpaqueId128();
+    const payload = JSON.stringify({
+      namespace_id: ns,
+      agent_id: 'spoof-proto-worker',
+      allowed_source_ids: ['synth-botany'],
+    });
+
+    // Spoofed X-Forwarded-Proto: https with https:// Origin must be rejected 403 when trust proxy is false
+    const spoofed = await fetch(`${srv.base}/admin/grants`, {
+      method: 'POST',
+      headers: {
+        Cookie: cookie,
+        'Content-Type': 'application/json',
+        'X-Forwarded-Proto': 'https',
+        Host: 'brain.tail.ts.net',
+        Origin: 'https://brain.tail.ts.net',
+        'Sec-Fetch-Site': 'same-origin',
+      },
+      body: payload,
+    });
+    expect(spoofed.status).toBe(403);
+  });
+
+  test('POST /admin/grants maps source-eligibility backend error to 503 and hang to 504 TIMEOUT without minting grants', async () => {
+    // 503 on source-eligibility DB failure
+    const failingEngine = Object.create(engine) as PGLiteEngine;
+    failingEngine.listActiveSourceConfigs = async () => {
+      throw new Error('simulated_source_db_failure');
+    };
+    const failSrv = await startServer({ engineOverride: failingEngine });
+    const ns1 = generateOpaqueId128();
+    const errRes = await fetch(`${failSrv.base}/admin/grants`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${failSrv.relayAdminToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        namespace_id: ns1,
+        agent_id: 'w-503',
+        allowed_source_ids: ['synth-botany'],
+      }),
+    });
+    expect(errRes.status).toBe(503);
+    expect(((await errRes.json()) as { code: string }).code).toBe('RELAY_UNAVAILABLE');
+    expect(failSrv.relayStore!.listGrants({ namespace_id: ns1 })).toHaveLength(0);
+
+    // 504 TIMEOUT when source-eligibility check exceeds SCOPED_READ_TIMEOUT_MS
+    let releaseHang!: () => void;
+    const hangPromise = new Promise<void>(r => { releaseHang = r; });
+    const hangingEngine = Object.create(engine) as PGLiteEngine;
+    hangingEngine.listActiveSourceConfigs = async () => {
+      await hangPromise;
+      return [];
+    };
+    const hangSrv = await startServer({ engineOverride: hangingEngine });
+    const ns2 = generateOpaqueId128();
+    try {
+      const timeoutRes = await fetch(`${hangSrv.base}/admin/grants`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${hangSrv.relayAdminToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          namespace_id: ns2,
+          agent_id: 'w-504',
+          allowed_source_ids: ['synth-botany'],
+        }),
+      });
+      expect(timeoutRes.status).toBe(504);
+      expect(((await timeoutRes.json()) as { code: string }).code).toBe('TIMEOUT');
+      expect(hangSrv.relayStore!.listGrants({ namespace_id: ns2 })).toHaveLength(0);
+    } finally {
+      releaseHang();
+    }
+  }, 15_000);
 });

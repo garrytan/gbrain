@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { linkSync, mkdtempSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { chmodSync, linkSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
@@ -18,7 +18,9 @@ import {
 import {
   containsRelayL1Token,
   normalizePeerAgentId,
+  RELAY_L1_MAX_PARTICIPANTS_PER_GRANT,
   RELAY_L1_MAX_SCAN_DEPTH,
+  tightenRelayDbPerms,
 } from '../src/mcp/relay-store-schema.ts';
 import {
   generateOpaqueId128,
@@ -466,5 +468,101 @@ describe('Fail-closed L1 secret scanning (B1a) and sanitized SECRET_BLOCKED audi
     const nonExpired = store2.listGrantsPage({ namespace_id: ns, include_expired: false, include_revoked: false });
     expect(nonExpired.grants.map(g => g.grant_id)).toEqual([issued.grant.grant_id]);
     expect(nonExpired.grants.some(g => g.grant_id === shortLived.grant.grant_id)).toBe(false);
+  });
+
+  test('P2-3 & validation parity: stale/expired putGrant replay preserves active rotated token, clears idempotency_key, enforces allow_owner_only/participants/tools, and skips symlinks in tightenRelayDbPerms', async () => {
+    const dir = makeTmpDir();
+    let nowMs = 1_750_000_000_000;
+    const store = trackStore(createRelayStore({ dbPath: ':memory:', now: () => nowMs }));
+    const ns = generateOpaqueId128();
+
+    const issued = store.issueGrant({
+      namespace_id: ns,
+      agent_id: 'w-rotate',
+      allowed_source_ids: ['src-a'],
+      idempotency_key: 'idem-rotate-1',
+      ttl_ms: 120_000,
+    });
+    const t1Sha = hashBearerToken(issued.token!);
+    const g1 = (await store.grantStore.lookupByTokenSha256(t1Sha))!;
+    const t2Sha = '2'.repeat(64);
+    const t3ExpiredSha = '3'.repeat(64);
+
+    // Rotate G1 from T1 -> T2 (T1 revoked, T2 active, idempotency_key cleared)
+    store.putGrant({ ...g1, token_sha256: t2Sha });
+    expect((await store.grantStore.lookupByTokenSha256(t2Sha))?.revoked_at_ms).toBeNull();
+    expect((await store.grantStore.lookupByTokenSha256(t1Sha))?.revoked_at_ms).not.toBeNull();
+
+    // Replay stale revoked T1 into putGrant: MUST NOT revoke T2 or overwrite active row
+    const afterStaleT1 = store.putGrant({ ...g1, token_sha256: t1Sha });
+    expect(afterStaleT1.token_sha256).toBe(t2Sha);
+    expect((await store.grantStore.lookupByTokenSha256(t2Sha))?.revoked_at_ms).toBeNull();
+    expect((await store.grantStore.lookupByTokenSha256(t1Sha))?.revoked_at_ms).not.toBeNull();
+
+    // Replay already-expired T3 into putGrant: MUST NOT revoke T2 or overwrite active row
+    store.putGrant({ ...g1, token_sha256: t3ExpiredSha, expires_at_ms: nowMs - 1_000 });
+    expect((await store.grantStore.lookupByTokenSha256(t2Sha))?.revoked_at_ms).toBeNull();
+    expect((await store.grantStore.lookupByTokenSha256(t3ExpiredSha))?.revoked_at_ms).not.toBeNull();
+
+    // Because putGrant cleared idempotency_key/request_hash on conflict, reusing idem-rotate-1 mints a fresh grant instead of returning mutated G1
+    const freshWithSameKey = store.issueGrant({
+      namespace_id: ns,
+      agent_id: 'w-rotate',
+      allowed_source_ids: ['src-a'],
+      idempotency_key: 'idem-rotate-1',
+      ttl_ms: 120_000,
+    });
+    expect(freshWithSameKey.idempotent_replay).toBe(false);
+    expect(freshWithSameKey.grant.grant_id).not.toBe(issued.grant.grant_id);
+
+    // Non-false allow_owner_only rejected in both issueGrant and putGrant
+    for (const badOwnerOnly of ['true', 'false', 1, 0, null] as unknown as boolean[]) {
+      expect(() => store.issueGrant({
+        namespace_id: ns,
+        agent_id: 'w-bad-oo',
+        allowed_source_ids: ['src-a'],
+        allow_owner_only: badOwnerOnly,
+      })).toThrow(RelayStoreError);
+      expect(() => store.putGrant({
+        ...g1,
+        token_sha256: '4'.repeat(64),
+        allow_owner_only: badOwnerOnly,
+      })).toThrow(RelayStoreError);
+    }
+
+    // allowed_participants cap & invalid peer entries rejected in both issueGrant and putGrant; putGrant rejects empty allowed_tools
+    const tooManyParticipants = Array.from({ length: RELAY_L1_MAX_PARTICIPANTS_PER_GRANT + 1 }, (_, i) => `peer-${i}`);
+    expect(() => store.issueGrant({
+      namespace_id: ns,
+      agent_id: 'w-part',
+      allowed_source_ids: ['src-a'],
+      allowed_participants: tooManyParticipants,
+    })).toThrow(RelayStoreError);
+    expect(() => store.putGrant({
+      ...g1,
+      token_sha256: '5'.repeat(64),
+      allowed_participants: tooManyParticipants,
+    })).toThrow(RelayStoreError);
+    expect(() => store.putGrant({
+      ...g1,
+      token_sha256: '6'.repeat(64),
+      allowed_participants: ['bad\x00peer'],
+    })).toThrow(RelayStoreError);
+    expect(() => store.putGrant({
+      ...g1,
+      token_sha256: '7'.repeat(64),
+      allowed_tools: [],
+    })).toThrow(RelayStoreError);
+
+    // tightenRelayDbPerms skips symlinks without altering the target's mode
+    if (process.platform !== 'win32') {
+      const target = join(dir, 'target-perm.bin');
+      writeFileSync(target, 'keep');
+      chmodSync(target, 0o644);
+      const sym = join(dir, 'sym-db.sqlite');
+      symlinkSync(target, sym);
+      tightenRelayDbPerms(sym);
+      expect(statSync(target).mode & 0o777).toBe(0o644);
+    }
   });
 });

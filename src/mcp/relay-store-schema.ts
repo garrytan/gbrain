@@ -17,6 +17,7 @@ export const RELAY_L1_MAX_GRANT_TTL_MS = 60 * 60 * 1000;
 export const RELAY_L1_DEFAULT_LIST_LIMIT = 50;
 export const RELAY_L1_MAX_LIST_LIMIT = 200;
 export const RELAY_L1_MAX_SOURCES_PER_GRANT = 256;
+export const RELAY_L1_MAX_PARTICIPANTS_PER_GRANT = 256;
 export const RELAY_L1_MAX_REASON_BYTES = 512;
 export const RELAY_L1_MAX_SCAN_DEPTH = 64;
 export const RELAY_L1_MAX_SCAN_NODES = 20_000;
@@ -225,7 +226,10 @@ function statOrNull(p: string) {
 export function tightenRelayDbPerms(dbPath: string): void {
   if (dbPath === ':memory:' || process.platform === 'win32') return;
   for (const p of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
-    try { chmodSync(p, 0o600); } catch { /* silent-read-ok: sidecar wal/shm may not exist yet */ }
+    try {
+      if (lstatOrNull(p)?.isSymbolicLink()) continue;
+      chmodSync(p, 0o600);
+    } catch { /* silent-read-ok: sidecar wal/shm may not exist yet */ }
   }
 }
 

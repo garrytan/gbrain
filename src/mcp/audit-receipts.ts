@@ -5,7 +5,7 @@
  * rejection/drop counters, and LF-normalized SHA-256 excerpt hashing.
  */
 import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { appendFile, chmod, mkdir } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { Database } from 'bun:sqlite';
@@ -77,8 +77,17 @@ export interface AuditWriteBatchResult {
   ignored?: readonly RelayAuditRecord[];
 }
 
+export interface AuditAppendChainedResult {
+  written: RelayAuditRecord[];
+  ignored: RelayAuditRecord[];
+}
+
 export interface RelayAuditWriter {
   writeBatch(records: readonly RelayAuditRecord[]): Promise<void | AuditWriteBatchResult> | void | AuditWriteBatchResult;
+  appendChainedBatch?(
+    rawRecords: readonly RelayAuditRecord[],
+    opts?: { hmacSecret?: string | Buffer },
+  ): Promise<AuditAppendChainedResult> | AuditAppendChainedResult;
   close?(): Promise<void> | void;
   lastChainTipForStream?(streamKey: string): AuditChainTip | null;
   existingEventIds?(eventIds: readonly string[]): Set<string>;
@@ -215,6 +224,36 @@ export function computeAuditReceiptHmac(receiptSha256: string, hmacSecret: strin
   return createHmac('sha256', hmacSecret).update(receiptSha256, 'utf8').digest('hex');
 }
 
+function chainAuditRecord(
+  raw: RelayAuditRecord,
+  prev: AuditChainTip,
+  hmacSecret?: string | Buffer,
+): RelayAuditRecord {
+  const rec: RelayAuditRecord = {
+    ...raw,
+    seq: prev.seq + 1,
+    prev_receipt_sha256: prev.receipt_sha256,
+  };
+  rec.receipt_sha256 = computeAuditReceiptSha256(rec);
+  if (hmacSecret !== undefined) {
+    rec.receipt_hmac_sha256 = computeAuditReceiptHmac(rec.receipt_sha256, hmacSecret);
+  }
+  return rec;
+}
+
+function isEnoent(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && 'code' in err && (err as { code?: string }).code === 'ENOENT');
+}
+
+function lstatAuditPathOrNull(path: string) {
+  try {
+    return lstatSync(path);
+  } catch (err: unknown) {
+    if (isEnoent(err)) return null;
+    throw err;
+  }
+}
+
 export function verifyAuditReceiptChain(
   records: readonly RelayAuditRecord[],
   opts?: { hmacSecret?: string | Buffer; expectedStartSeq?: number; expectedPrevHash?: string },
@@ -301,6 +340,21 @@ export function verifyAuditReceiptChain(
 }
 
 export function createNdjsonAuditWriter(filePath: string): RelayAuditWriter {
+  const absPath = resolve(filePath);
+  const assertSafeNdjsonPath = (): void => {
+    if (lstatAuditPathOrNull(absPath)?.isSymbolicLink()) {
+      throw new RangeError('Refusing symlinked NDJSON audit log path.');
+    }
+    const parentDir = dirname(absPath);
+    if (lstatAuditPathOrNull(parentDir) !== null) {
+      const canonicalPath = join(realpathSync(parentDir), basename(absPath));
+      if (lstatAuditPathOrNull(canonicalPath)?.isSymbolicLink()) {
+        throw new RangeError('Refusing symlinked NDJSON audit log path.');
+      }
+    }
+  };
+  assertSafeNdjsonPath();
+
   let initialized = false;
   let tipsLoaded = false;
   let tipsEvicted = false;
@@ -325,33 +379,37 @@ export function createNdjsonAuditWriter(filePath: string): RelayAuditWriter {
   };
 
   const scanFileForTips = (targetStream?: string): AuditChainTip | null => {
-    if (!existsSync(filePath)) return null;
-    let found: AuditChainTip | null = null;
+    assertSafeNdjsonPath();
+    let content: string;
     try {
-      const content = readFileSync(filePath, 'utf8');
-      for (const rawLine of content.split('\n')) {
-        const line = rawLine.trim();
-        if (!line) continue;
-        try {
-          const parsed = JSON.parse(line) as Partial<RelayAuditRecord>;
-          if (
-            typeof parsed.seq === 'number' &&
-            Number.isSafeInteger(parsed.seq) &&
-            parsed.seq >= 1 &&
-            typeof parsed.receipt_sha256 === 'string' &&
-            SHA256_HEX_RE.test(parsed.receipt_sha256)
-          ) {
-            const key = streamKeyForRecord({ run_id: typeof parsed.run_id === 'string' ? parsed.run_id : undefined });
-            const tip = { seq: parsed.seq, receipt_sha256: parsed.receipt_sha256.toLowerCase() };
-            if (targetStream !== undefined) {
-              if (key === targetStream && (!found || tip.seq >= found.seq)) found = tip;
-            } else {
-              setBoundedTip(key, tip);
-            }
+      content = readFileSync(filePath, 'utf8');
+    } catch (err: unknown) {
+      if (isEnoent(err)) return null;
+      throw err;
+    }
+    let found: AuditChainTip | null = null;
+    for (const rawLine of content.split('\n')) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      try {
+        const parsed = JSON.parse(line) as Partial<RelayAuditRecord>;
+        if (
+          typeof parsed.seq === 'number' &&
+          Number.isSafeInteger(parsed.seq) &&
+          parsed.seq >= 1 &&
+          typeof parsed.receipt_sha256 === 'string' &&
+          SHA256_HEX_RE.test(parsed.receipt_sha256)
+        ) {
+          const key = streamKeyForRecord({ run_id: typeof parsed.run_id === 'string' ? parsed.run_id : undefined });
+          const tip = { seq: parsed.seq, receipt_sha256: parsed.receipt_sha256.toLowerCase() };
+          if (targetStream !== undefined) {
+            if (key === targetStream && (!found || tip.seq >= found.seq)) found = tip;
+          } else {
+            setBoundedTip(key, tip);
           }
-        } catch { /* silent-read-ok: ignore partial trailing JSON line when loading prior NDJSON chain tips */ }
-      }
-    } catch { /* silent-read-ok: unreadable prior NDJSON falls back to genesis */ }
+        }
+      } catch { /* silent-read-ok: ignore partial trailing JSON line when loading prior NDJSON chain tips */ }
+    }
     if (targetStream !== undefined && found) {
       setBoundedTip(targetStream, found);
     }
@@ -360,8 +418,8 @@ export function createNdjsonAuditWriter(filePath: string): RelayAuditWriter {
 
   const ensureTipsLoaded = (): void => {
     if (tipsLoaded) return;
-    tipsLoaded = true;
     scanFileForTips();
+    tipsLoaded = true;
   };
 
   return {
@@ -371,9 +429,12 @@ export function createNdjsonAuditWriter(filePath: string): RelayAuditWriter {
         await mkdir(dirname(filePath), { recursive: true, mode: 0o700 });
         initialized = true;
       }
+      assertSafeNdjsonPath();
       const payload = records.map(r => JSON.stringify(r)).join('\n') + '\n';
       await appendFile(filePath, payload, { encoding: 'utf8', mode: 0o600 });
-      if (process.platform !== 'win32') await chmod(filePath, 0o600).catch(() => {});
+      if (process.platform !== 'win32' && !lstatAuditPathOrNull(filePath)?.isSymbolicLink()) {
+        await chmod(filePath, 0o600).catch(() => {});
+      }
       if (tipsLoaded) {
         for (const r of records) {
           if (
@@ -471,34 +532,128 @@ export function readSqliteAuditRecords(
 }
 
 const RESERVED_AUDIT_DB_BASENAMES = new Set(['relay.sqlite', 'relay-v2.sqlite']);
+const FOREIGN_AUDIT_MARKER_TABLES = [
+  'relay_tokens',
+  'relay_requests',
+  'relay_v2_grants',
+  'relay_v2_sessions',
+  'relay_v2_mailbox_routes',
+  'pages',
+  'oauth_clients',
+] as const;
 
-function lstatAuditPathOrNull(path: string) {
-  try {
-    return lstatSync(path);
-  } catch (err: unknown) {
-    if (err && typeof err === 'object' && 'code' in err && (err as { code?: string }).code === 'ENOENT') return null;
-    throw err;
+function assertSafeAuditDbPath(dbPath: string): void {
+  if (dbPath === ':memory:') return;
+  const absPath = resolve(dbPath);
+  if (RESERVED_AUDIT_DB_BASENAMES.has(basename(absPath).toLowerCase())) {
+    throw new RangeError(`Refusing to alias reserved relay database name: ${basename(absPath)}`);
+  }
+  const parentDir = dirname(absPath);
+  if (lstatAuditPathOrNull(parentDir) === null) {
+    mkdirSync(parentDir, { recursive: true, mode: 0o700 });
+    if (process.platform !== 'win32') chmodSync(parentDir, 0o700);
+  }
+  const canonicalDbPath = join(realpathSync(parentDir), basename(absPath));
+  for (const candidate of [absPath, `${absPath}-wal`, `${absPath}-shm`, canonicalDbPath, `${canonicalDbPath}-wal`, `${canonicalDbPath}-shm`]) {
+    if (lstatAuditPathOrNull(candidate)?.isSymbolicLink()) {
+      throw new RangeError('Refusing symlinked relay audit database or WAL sidecar.');
+    }
   }
 }
 
-export function createSqliteAuditWriter(dbPath: string): RelayAuditWriter {
-  if (dbPath !== ':memory:') {
-    const absPath = resolve(dbPath);
-    if (RESERVED_AUDIT_DB_BASENAMES.has(basename(absPath).toLowerCase())) {
-      throw new RangeError(`Refusing to alias reserved relay database name: ${basename(absPath)}`);
-    }
-    const parentDir = dirname(absPath);
-    if (lstatAuditPathOrNull(parentDir) === null) {
-      mkdirSync(parentDir, { recursive: true, mode: 0o700 });
-      if (process.platform !== 'win32') chmodSync(parentDir, 0o700);
-    }
-    const canonicalDbPath = join(realpathSync(parentDir), basename(absPath));
-    for (const candidate of [absPath, `${absPath}-wal`, `${absPath}-shm`, canonicalDbPath, `${canonicalDbPath}-wal`, `${canonicalDbPath}-shm`]) {
-      if (lstatAuditPathOrNull(candidate)?.isSymbolicLink()) {
-        throw new RangeError('Refusing symlinked relay audit database or WAL sidecar.');
-      }
+function initSqliteAuditSchema(db: Database): void {
+  const existingTables = new Set(
+    (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map(r => r.name),
+  );
+  for (const marker of FOREIGN_AUDIT_MARKER_TABLES) {
+    if (existingTables.has(marker)) {
+      throw new RangeError(`Refusing to open foreign database containing table '${marker}'.`);
     }
   }
+  if (existingTables.has(RELAY_AUDIT_TABLE)) {
+    const preCols = new Set(
+      (db.query(`PRAGMA table_info(${RELAY_AUDIT_TABLE})`).all() as Array<{ name: string }>).map(c => c.name),
+    );
+    if (!preCols.has('event_id') || !preCols.has('namespace_id')) {
+      throw new RangeError(`Refusing to mutate incompatible pre-existing '${RELAY_AUDIT_TABLE}' table lacking event_id/namespace_id.`);
+    }
+  }
+  for (const stmt of [
+    'PRAGMA journal_mode = WAL',
+    'PRAGMA synchronous = NORMAL',
+    'PRAGMA busy_timeout = 5000',
+    'PRAGMA wal_autocheckpoint = 1000',
+    `CREATE TABLE IF NOT EXISTS ${RELAY_AUDIT_TABLE} (
+      event_id TEXT PRIMARY KEY,
+      ts_ms INTEGER NOT NULL,
+      namespace_id TEXT NOT NULL,
+      agent_id TEXT NOT NULL,
+      worker_id TEXT NOT NULL,
+      grant_id TEXT NOT NULL,
+      token_sha256 TEXT NOT NULL,
+      tool TEXT NOT NULL,
+      outcome TEXT NOT NULL,
+      ok INTEGER NOT NULL,
+      status INTEGER NOT NULL,
+      code TEXT NOT NULL,
+      latency_ms INTEGER NOT NULL,
+      result_bytes INTEGER,
+      byte_length INTEGER,
+      run_id TEXT,
+      assignment_id TEXT,
+      question_id TEXT,
+      gbrain_slug TEXT,
+      gbrain_lookup_key TEXT,
+      gbrain_source_id TEXT,
+      sender_agent_id TEXT,
+      recipient_agent_id TEXT,
+      peer_exchange_id TEXT,
+      thread_id TEXT,
+      policy_epoch INTEGER,
+      reason TEXT,
+      seq INTEGER,
+      prev_receipt_sha256 TEXT,
+      receipt_sha256 TEXT,
+      receipt_hmac_sha256 TEXT
+    )`,
+  ]) {
+    db.run(stmt);
+  }
+  const existingCols = new Set(
+    (db.query(`PRAGMA table_info(${RELAY_AUDIT_TABLE})`).all() as Array<{ name: string }>).map(c => c.name),
+  );
+  for (const [col, def] of [
+    ['worker_id', "TEXT NOT NULL DEFAULT ''"],
+    ['ok', 'INTEGER NOT NULL DEFAULT 0'],
+    ['status', 'INTEGER NOT NULL DEFAULT 0'],
+    ['byte_length', 'INTEGER'],
+    ['run_id', 'TEXT'],
+    ['assignment_id', 'TEXT'],
+    ['question_id', 'TEXT'],
+    ['gbrain_slug', 'TEXT'],
+    ['gbrain_lookup_key', 'TEXT'],
+    ['gbrain_source_id', 'TEXT'],
+    ['sender_agent_id', 'TEXT'],
+    ['recipient_agent_id', 'TEXT'],
+    ['peer_exchange_id', 'TEXT'],
+    ['thread_id', 'TEXT'],
+    ['policy_epoch', 'INTEGER'],
+    ['reason', 'TEXT'],
+    ['seq', 'INTEGER'],
+    ['prev_receipt_sha256', 'TEXT'],
+    ['receipt_sha256', 'TEXT'],
+    ['receipt_hmac_sha256', 'TEXT'],
+  ] as const) {
+    if (!existingCols.has(col)) db.run(`ALTER TABLE ${RELAY_AUDIT_TABLE} ADD COLUMN ${col} ${def}`);
+  }
+  db.run(`CREATE INDEX IF NOT EXISTS idx_relay_audit_ns_ts ON ${RELAY_AUDIT_TABLE}(namespace_id, ts_ms)`);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_relay_audit_run_worker ON ${RELAY_AUDIT_TABLE}(run_id, assignment_id, worker_id)`);
+  db.run(`CREATE INDEX IF NOT EXISTS idx_relay_audit_run_seq ON ${RELAY_AUDIT_TABLE}(run_id, seq)`);
+  db.run(`CREATE UNIQUE INDEX IF NOT EXISTS idx_relay_audit_stream_seq_uniq ON ${RELAY_AUDIT_TABLE}(COALESCE(run_id, ''), seq) WHERE seq IS NOT NULL`);
+}
+
+export function createSqliteAuditWriter(dbPath: string): RelayAuditWriter {
+  assertSafeAuditDbPath(dbPath);
   const db = new Database(dbPath, { create: true });
   const tightenPerms = () => {
     if (dbPath === ':memory:' || process.platform === 'win32') return;
@@ -510,156 +665,131 @@ export function createSqliteAuditWriter(dbPath: string): RelayAuditWriter {
     }
   };
   try {
-    tightenPerms();
-    const preExisting = db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`).get(RELAY_AUDIT_TABLE) as { name?: string } | null;
-    if (preExisting) {
-      const preCols = new Set(
-        (db.query(`PRAGMA table_info(${RELAY_AUDIT_TABLE})`).all() as Array<{ name: string }>).map(c => c.name),
-      );
-      if (!preCols.has('event_id') || !preCols.has('namespace_id')) {
-        throw new RangeError(`Refusing to mutate incompatible pre-existing '${RELAY_AUDIT_TABLE}' table lacking event_id/namespace_id.`);
-      }
-    }
-    for (const stmt of [
-      'PRAGMA journal_mode = WAL',
-      'PRAGMA synchronous = NORMAL',
-      'PRAGMA busy_timeout = 5000',
-      'PRAGMA wal_autocheckpoint = 1000',
-      `CREATE TABLE IF NOT EXISTS ${RELAY_AUDIT_TABLE} (
-        event_id TEXT PRIMARY KEY,
-        ts_ms INTEGER NOT NULL,
-        namespace_id TEXT NOT NULL,
-        agent_id TEXT NOT NULL,
-        worker_id TEXT NOT NULL,
-        grant_id TEXT NOT NULL,
-        token_sha256 TEXT NOT NULL,
-        tool TEXT NOT NULL,
-        outcome TEXT NOT NULL,
-        ok INTEGER NOT NULL,
-        status INTEGER NOT NULL,
-        code TEXT NOT NULL,
-        latency_ms INTEGER NOT NULL,
-        result_bytes INTEGER,
-        byte_length INTEGER,
-        run_id TEXT,
-        assignment_id TEXT,
-        question_id TEXT,
-        gbrain_slug TEXT,
-        gbrain_lookup_key TEXT,
-        gbrain_source_id TEXT,
-        sender_agent_id TEXT,
-        recipient_agent_id TEXT,
-        peer_exchange_id TEXT,
-        thread_id TEXT,
-        policy_epoch INTEGER,
-        reason TEXT,
-        seq INTEGER,
-        prev_receipt_sha256 TEXT,
-        receipt_sha256 TEXT,
-        receipt_hmac_sha256 TEXT
-      )`,
-    ]) {
-      db.run(stmt);
-    }
-    const existingCols = new Set(
-      (db.query(`PRAGMA table_info(${RELAY_AUDIT_TABLE})`).all() as Array<{ name: string }>).map(c => c.name),
-    );
-    for (const [col, def] of [
-      ['worker_id', "TEXT NOT NULL DEFAULT ''"],
-      ['ok', 'INTEGER NOT NULL DEFAULT 0'],
-      ['status', 'INTEGER NOT NULL DEFAULT 0'],
-      ['byte_length', 'INTEGER'],
-      ['run_id', 'TEXT'],
-      ['assignment_id', 'TEXT'],
-      ['question_id', 'TEXT'],
-      ['gbrain_slug', 'TEXT'],
-      ['gbrain_lookup_key', 'TEXT'],
-      ['gbrain_source_id', 'TEXT'],
-      ['sender_agent_id', 'TEXT'],
-      ['recipient_agent_id', 'TEXT'],
-      ['peer_exchange_id', 'TEXT'],
-      ['thread_id', 'TEXT'],
-      ['policy_epoch', 'INTEGER'],
-      ['reason', 'TEXT'],
-      ['seq', 'INTEGER'],
-      ['prev_receipt_sha256', 'TEXT'],
-      ['receipt_sha256', 'TEXT'],
-      ['receipt_hmac_sha256', 'TEXT'],
-    ] as const) {
-      if (!existingCols.has(col)) db.run(`ALTER TABLE ${RELAY_AUDIT_TABLE} ADD COLUMN ${col} ${def}`);
-    }
-    db.run(`CREATE INDEX IF NOT EXISTS idx_relay_audit_ns_ts ON ${RELAY_AUDIT_TABLE}(namespace_id, ts_ms)`);
-    db.run(`CREATE INDEX IF NOT EXISTS idx_relay_audit_run_worker ON ${RELAY_AUDIT_TABLE}(run_id, assignment_id, worker_id)`);
-    db.run(`CREATE INDEX IF NOT EXISTS idx_relay_audit_run_seq ON ${RELAY_AUDIT_TABLE}(run_id, seq)`);
+    initSqliteAuditSchema(db);
     tightenPerms();
     const insertStmt = db.prepare(`
-      INSERT OR IGNORE INTO ${RELAY_AUDIT_TABLE}
+      INSERT INTO ${RELAY_AUDIT_TABLE}
         (event_id, ts_ms, namespace_id, agent_id, worker_id, grant_id, token_sha256, tool, outcome, ok, status, code, latency_ms,
          result_bytes, byte_length, run_id, assignment_id, question_id, gbrain_slug, gbrain_lookup_key, gbrain_source_id,
          sender_agent_id, recipient_agent_id, peer_exchange_id, thread_id, policy_epoch, reason,
          seq, prev_receipt_sha256, receipt_sha256, receipt_hmac_sha256)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(event_id) DO NOTHING
     `);
     const tipByRunStmt = db.prepare(
-      `SELECT seq, receipt_sha256 FROM ${RELAY_AUDIT_TABLE} WHERE run_id = ? AND seq IS NOT NULL AND receipt_sha256 IS NOT NULL ORDER BY seq DESC LIMIT 1`,
+      `SELECT seq, receipt_sha256 FROM ${RELAY_AUDIT_TABLE} WHERE run_id = ? AND seq IS NOT NULL ORDER BY seq DESC LIMIT 1`,
     );
     const tipGlobalStmt = db.prepare(
-      `SELECT seq, receipt_sha256 FROM ${RELAY_AUDIT_TABLE} WHERE (run_id IS NULL OR run_id = '') AND seq IS NOT NULL AND receipt_sha256 IS NOT NULL ORDER BY seq DESC LIMIT 1`,
+      `SELECT seq, receipt_sha256 FROM ${RELAY_AUDIT_TABLE} WHERE (run_id IS NULL OR run_id = '') AND seq IS NOT NULL ORDER BY seq DESC LIMIT 1`,
     );
-    const insertTx = db.transaction((records: readonly RelayAuditRecord[]): RelayAuditRecord[] => {
-      const ignored: RelayAuditRecord[] = [];
-      for (const r of records) {
-        const res = insertStmt.run(
-          r.event_id, r.ts_ms, r.namespace_id, r.agent_id, r.worker_id, r.grant_id, r.token_sha256,
-          r.tool, r.outcome, r.ok ? 1 : 0, r.status, r.code, r.latency_ms,
-          r.result_bytes ?? null, r.byte_length ?? null,
-          r.run_id ?? null, r.assignment_id ?? null, r.question_id ?? null,
-          r.gbrain_slug ?? null, r.gbrain_lookup_key ?? null, r.gbrain_source_id ?? null,
-          r.sender_agent_id ?? null, r.recipient_agent_id ?? null,
-          r.peer_exchange_id ?? null, r.thread_id ?? null, r.policy_epoch ?? null, r.reason ?? null,
-          r.seq ?? null, r.prev_receipt_sha256 ?? null, r.receipt_sha256 ?? null, r.receipt_hmac_sha256 ?? null,
-        );
-        if (res.changes === 0) ignored.push(r);
-      }
-      return ignored;
-    });
-    let closed = false;
-    return {
-      writeBatch(records) {
-        if (records.length === 0) return;
-        if (closed) return { ignored: [...records] };
-        const ignored = insertTx(records);
-        tightenPerms();
-        return ignored.length > 0 ? { ignored } : undefined;
-      },
-      existingEventIds(eventIds: readonly string[]): Set<string> {
-        const found = new Set<string>();
-        if (closed || eventIds.length === 0) return found;
-        const unique = [...new Set(eventIds)];
-        const CHUNK = 400;
-        for (let i = 0; i < unique.length; i += CHUNK) {
-          const slice = unique.slice(i, i + CHUNK);
-          const placeholders = slice.map(() => '?').join(', ');
-          const rows = db.prepare(
-            `SELECT event_id FROM ${RELAY_AUDIT_TABLE} WHERE event_id IN (${placeholders})`,
-          ).all(...slice) as Array<{ event_id?: string }>;
+    const insertOne = (r: RelayAuditRecord) => insertStmt.run(
+      r.event_id, r.ts_ms, r.namespace_id, r.agent_id, r.worker_id, r.grant_id, r.token_sha256,
+      r.tool, r.outcome, r.ok ? 1 : 0, r.status, r.code, r.latency_ms,
+      r.result_bytes ?? null, r.byte_length ?? null,
+      r.run_id && r.run_id.length > 0 ? r.run_id : null, r.assignment_id ?? null, r.question_id ?? null,
+      r.gbrain_slug ?? null, r.gbrain_lookup_key ?? null, r.gbrain_source_id ?? null,
+      r.sender_agent_id ?? null, r.recipient_agent_id ?? null,
+      r.peer_exchange_id ?? null, r.thread_id ?? null, r.policy_epoch ?? null, r.reason ?? null,
+      r.seq ?? null, r.prev_receipt_sha256 ?? null, r.receipt_sha256 ?? null, r.receipt_hmac_sha256 ?? null,
+    );
+    const queryExistingEventIds = (eventIds: readonly string[]): Set<string> => {
+      const found = new Set<string>();
+      if (eventIds.length === 0) return found;
+      const unique = [...new Set(eventIds)];
+      const CHUNK = 400;
+      for (let i = 0; i < unique.length; i += CHUNK) {
+        const slice = unique.slice(i, i + CHUNK);
+        const placeholders = slice.map(() => '?').join(', ');
+        const stmt = db.prepare(`SELECT event_id FROM ${RELAY_AUDIT_TABLE} WHERE event_id IN (${placeholders})`);
+        try {
+          const rows = stmt.all(...slice) as Array<{ event_id?: string }>;
           for (const row of rows) {
             if (typeof row.event_id === 'string') found.add(row.event_id);
           }
+        } finally {
+          stmt.finalize();
         }
-        return found;
+      }
+      return found;
+    };
+    const queryStreamTip = (streamKey: string): AuditChainTip | null => {
+      const row = (streamKey === GLOBAL_STREAM_KEY
+        ? tipGlobalStmt.get()
+        : tipByRunStmt.get(streamKey.startsWith(RUN_STREAM_PREFIX) ? streamKey.slice(RUN_STREAM_PREFIX.length) : streamKey)) as
+        | { seq?: number; receipt_sha256?: string }
+        | null;
+      if (!row) return null;
+      if (typeof row.seq !== 'number' || !Number.isSafeInteger(row.seq) || row.seq < 1 || typeof row.receipt_sha256 !== 'string' || !SHA256_HEX_RE.test(row.receipt_sha256)) {
+        throw new RangeError('Corrupted audit chain tip in SQLite.');
+      }
+      return { seq: row.seq, receipt_sha256: row.receipt_sha256.toLowerCase() };
+    };
+    const runImmediateTx = <T>(fn: () => T): T => {
+      db.run('BEGIN IMMEDIATE');
+      try {
+        const result = fn();
+        db.run('COMMIT');
+        return result;
+      } catch (err) {
+        try { db.run('ROLLBACK'); } catch { /* silent-read-ok: best-effort rollback before rethrowing */ }
+        throw err;
+      }
+    };
+    let closed = false;
+    const assertOpen = () => {
+      if (closed) throw new RangeError('SQLite audit writer is closed');
+    };
+    return {
+      writeBatch(records) {
+        assertOpen();
+        if (records.length === 0) return;
+        const ignored = runImmediateTx(() => {
+          const out: RelayAuditRecord[] = [];
+          for (const r of records) {
+            if (insertOne(r).changes === 0) out.push(r);
+          }
+          return out;
+        });
+        tightenPerms();
+        return ignored.length > 0 ? { ignored } : undefined;
+      },
+      appendChainedBatch(rawRecords, opts) {
+        assertOpen();
+        if (rawRecords.length === 0) return { written: [], ignored: [] };
+        const result = runImmediateTx(() => {
+          const existingIds = queryExistingEventIds(rawRecords.map(r => r.event_id));
+          const batchSeen = new Set<string>();
+          const liveTips = new Map<string, AuditChainTip>();
+          const writtenRecs: RelayAuditRecord[] = [];
+          const ignoredRecs: RelayAuditRecord[] = [];
+          for (const raw of rawRecords) {
+            if (batchSeen.has(raw.event_id) || existingIds.has(raw.event_id)) {
+              ignoredRecs.push(raw);
+              continue;
+            }
+            batchSeen.add(raw.event_id);
+            const stream = streamKeyForRecord(raw);
+            const prev = liveTips.get(stream) ?? queryStreamTip(stream) ?? { seq: 0, receipt_sha256: GENESIS_AUDIT_CHAIN_HASH };
+            const rec = chainAuditRecord(raw, prev, opts?.hmacSecret);
+            if (insertOne(rec).changes === 0) {
+              ignoredRecs.push(raw);
+              continue;
+            }
+            liveTips.set(stream, { seq: rec.seq!, receipt_sha256: rec.receipt_sha256! });
+            writtenRecs.push(rec);
+          }
+          return { written: writtenRecs, ignored: ignoredRecs };
+        });
+        tightenPerms();
+        return result;
+      },
+      existingEventIds(eventIds: readonly string[]): Set<string> {
+        assertOpen();
+        return queryExistingEventIds(eventIds);
       },
       lastChainTipForStream(streamKey: string): AuditChainTip | null {
-        if (closed) return null;
-        const row = (streamKey === GLOBAL_STREAM_KEY
-          ? tipGlobalStmt.get()
-          : tipByRunStmt.get(streamKey.startsWith(RUN_STREAM_PREFIX) ? streamKey.slice(RUN_STREAM_PREFIX.length) : streamKey)) as
-          | { seq?: number; receipt_sha256?: string }
-          | null;
-        if (!row || typeof row.seq !== 'number' || typeof row.receipt_sha256 !== 'string' || !SHA256_HEX_RE.test(row.receipt_sha256)) {
-          return null;
-        }
-        return { seq: row.seq, receipt_sha256: row.receipt_sha256.toLowerCase() };
+        assertOpen();
+        return queryStreamTip(streamKey);
       },
       close() {
         if (closed) return;
@@ -680,44 +810,85 @@ export function createSqliteAuditWriter(dbPath: string): RelayAuditWriter {
   }
 }
 
+function wellFormedStr(v: string): string {
+  return v.toWellFormed();
+}
+
 function sanitizeAuditRecord(entry: RelayAuditInput): RelayAuditRecord {
   const tokenSha = SHA256_HEX_RE.test(entry.token_sha256)
     ? entry.token_sha256.toLowerCase()
-    : createHash('sha256').update(entry.token_sha256, 'utf8').digest('hex');
+    : createHash('sha256').update(wellFormedStr(entry.token_sha256), 'utf8').digest('hex');
   const ok = entry.ok ?? (entry.outcome === 'allow');
   const status = entry.status ?? (ok ? 200 : 403);
   const byteLength = entry.byte_length ?? entry.result_bytes;
   const tsMs = typeof entry.ts_ms === 'number' && Number.isFinite(entry.ts_ms) ? Math.floor(entry.ts_ms) : Date.now();
-  const runId = typeof entry.run_id === 'string' && entry.run_id.length > 0 ? entry.run_id : undefined;
+  const runId = typeof entry.run_id === 'string' && entry.run_id.length > 0 ? wellFormedStr(entry.run_id) : undefined;
   return {
-    event_id: entry.event_id ?? randomBytes(16).toString('hex'),
+    event_id: entry.event_id !== undefined ? wellFormedStr(entry.event_id) : randomBytes(16).toString('hex'),
     ts_ms: tsMs,
-    namespace_id: entry.namespace_id,
-    agent_id: entry.agent_id,
-    worker_id: entry.worker_id ?? entry.agent_id,
-    grant_id: entry.grant_id,
+    namespace_id: wellFormedStr(entry.namespace_id),
+    agent_id: wellFormedStr(entry.agent_id),
+    worker_id: wellFormedStr(entry.worker_id ?? entry.agent_id),
+    grant_id: wellFormedStr(entry.grant_id),
     token_sha256: tokenSha,
-    tool: entry.tool,
+    tool: wellFormedStr(entry.tool),
     outcome: entry.outcome,
     ok,
     status,
-    code: entry.code,
+    code: wellFormedStr(entry.code),
     latency_ms: Number.isFinite(entry.latency_ms) ? Math.max(0, Math.round(entry.latency_ms)) : 0,
     ...(entry.result_bytes !== undefined ? { result_bytes: entry.result_bytes } : {}),
     ...(byteLength !== undefined ? { byte_length: byteLength } : {}),
     ...(runId !== undefined ? { run_id: runId } : {}),
-    ...(entry.assignment_id !== undefined ? { assignment_id: entry.assignment_id } : {}),
-    ...(entry.question_id !== undefined ? { question_id: entry.question_id } : {}),
-    ...(entry.gbrain_slug !== undefined ? { gbrain_slug: entry.gbrain_slug } : {}),
-    ...(entry.gbrain_lookup_key !== undefined ? { gbrain_lookup_key: entry.gbrain_lookup_key } : {}),
-    ...(entry.gbrain_source_id !== undefined ? { gbrain_source_id: entry.gbrain_source_id } : {}),
-    ...(entry.sender_agent_id !== undefined ? { sender_agent_id: entry.sender_agent_id } : {}),
-    ...(entry.recipient_agent_id !== undefined ? { recipient_agent_id: entry.recipient_agent_id } : {}),
-    ...(entry.peer_exchange_id !== undefined ? { peer_exchange_id: entry.peer_exchange_id } : {}),
-    ...(entry.thread_id !== undefined ? { thread_id: entry.thread_id } : {}),
+    ...(entry.assignment_id !== undefined ? { assignment_id: wellFormedStr(entry.assignment_id) } : {}),
+    ...(entry.question_id !== undefined ? { question_id: wellFormedStr(entry.question_id) } : {}),
+    ...(entry.gbrain_slug !== undefined ? { gbrain_slug: wellFormedStr(entry.gbrain_slug) } : {}),
+    ...(entry.gbrain_lookup_key !== undefined ? { gbrain_lookup_key: wellFormedStr(entry.gbrain_lookup_key) } : {}),
+    ...(entry.gbrain_source_id !== undefined ? { gbrain_source_id: wellFormedStr(entry.gbrain_source_id) } : {}),
+    ...(entry.sender_agent_id !== undefined ? { sender_agent_id: wellFormedStr(entry.sender_agent_id) } : {}),
+    ...(entry.recipient_agent_id !== undefined ? { recipient_agent_id: wellFormedStr(entry.recipient_agent_id) } : {}),
+    ...(entry.peer_exchange_id !== undefined ? { peer_exchange_id: wellFormedStr(entry.peer_exchange_id) } : {}),
+    ...(entry.thread_id !== undefined ? { thread_id: wellFormedStr(entry.thread_id) } : {}),
     ...(entry.policy_epoch !== undefined && Number.isFinite(entry.policy_epoch) ? { policy_epoch: Math.floor(entry.policy_epoch) } : {}),
-    ...(entry.reason !== undefined ? { reason: entry.reason } : {}),
+    ...(entry.reason !== undefined ? { reason: wellFormedStr(entry.reason) } : {}),
   };
+}
+
+function selectAuditBatchCount(
+  queue: readonly RelayAuditRecord[],
+  head: number,
+  maxBatchSize: number,
+  singlePerStream: boolean,
+): number {
+  const limit = Math.min(queue.length - head, maxBatchSize);
+  if (!singlePerStream) return limit;
+  const batchStreams = new Set<string>();
+  let count = 0;
+  for (let i = 0; i < limit; i++) {
+    const stream = streamKeyForRecord(queue[head + i]!);
+    if (batchStreams.has(stream)) break;
+    batchStreams.add(stream);
+    count++;
+  }
+  return count;
+}
+
+function matchIgnoredAuditRecords(
+  chainedBatch: readonly RelayAuditRecord[],
+  ignored: readonly RelayAuditRecord[],
+): { ignoredIds: Set<string>; ignoredStreams: Set<string>; ignoredMatched: RelayAuditRecord[] } {
+  const batchById = new Map(chainedBatch.map(r => [r.event_id, r]));
+  const ignoredIds = new Set<string>();
+  const ignoredStreams = new Set<string>();
+  const ignoredMatched: RelayAuditRecord[] = [];
+  for (const rec of ignored) {
+    const matched = batchById.get(rec.event_id);
+    if (!matched || ignoredIds.has(rec.event_id)) continue;
+    ignoredIds.add(rec.event_id);
+    ignoredStreams.add(streamKeyForRecord(matched));
+    ignoredMatched.push(matched);
+  }
+  return { ignoredIds, ignoredStreams, ignoredMatched };
 }
 
 export function createRelayAuditSink(opts: RelayAuditSinkOptions): RelayAuditSink {
@@ -727,6 +898,7 @@ export function createRelayAuditSink(opts: RelayAuditSinkOptions): RelayAuditSin
   const hmacSecret = opts.hmacSecret;
   const canRecoverTips = typeof opts.writer.lastChainTipForStream === 'function';
   const queue: RelayAuditRecord[] = [];
+  let queueHead = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let draining: Promise<void> | null = null;
   let closingPromise: Promise<void> | null = null;
@@ -744,6 +916,21 @@ export function createRelayAuditSink(opts: RelayAuditSinkOptions): RelayAuditSin
   let overflowDropBloom: Uint32Array | null = null;
   const rejectedByCode = new Map<string, number>();
   const chainTipByStream = new Map<string, AuditChainTip>();
+
+  const queueLength = () => queue.length - queueHead;
+  const dequeueBatch = (): RelayAuditRecord[] => {
+    const count = selectAuditBatchCount(queue, queueHead, maxBatchSize, !opts.writer.appendChainedBatch);
+    const batch = queue.slice(queueHead, queueHead + count);
+    queueHead += count;
+    if (queueHead >= queue.length) {
+      queue.length = 0;
+      queueHead = 0;
+    } else if (queueHead >= 1024 && queueHead * 2 >= queue.length) {
+      queue.splice(0, queueHead);
+      queueHead = 0;
+    }
+    return batch;
+  };
 
   const trackRejection = (entry: RelayAuditInput) => {
     if (entry.outcome !== 'deny' && entry.code !== 'SELF_PEER_FORBIDDEN') return;
@@ -767,12 +954,13 @@ export function createRelayAuditSink(opts: RelayAuditSinkOptions): RelayAuditSin
     const cached = chainTipByStream.get(stream);
     if (cached) return cached;
     if (opts.writer.lastChainTipForStream) {
-      try {
-        const persisted = opts.writer.lastChainTipForStream(stream);
-        if (persisted && Number.isSafeInteger(persisted.seq) && persisted.seq >= 1 && SHA256_HEX_RE.test(persisted.receipt_sha256)) {
-          return { seq: persisted.seq, receipt_sha256: persisted.receipt_sha256.toLowerCase() };
+      const persisted = opts.writer.lastChainTipForStream(stream);
+      if (persisted !== null) {
+        if (!Number.isSafeInteger(persisted.seq) || persisted.seq < 1 || !SHA256_HEX_RE.test(persisted.receipt_sha256)) {
+          throw new RangeError('Invalid persisted audit chain tip.');
         }
-      } catch { /* silent-read-ok: fallback to genesis tip if reader unavailable */ }
+        return { seq: persisted.seq, receipt_sha256: persisted.receipt_sha256.toLowerCase() };
+      }
     }
     return { seq: 0, receipt_sha256: GENESIS_AUDIT_CHAIN_HASH };
   };
@@ -792,71 +980,87 @@ export function createRelayAuditSink(opts: RelayAuditSinkOptions): RelayAuditSin
     }
   };
 
+  const reportDrainError = (err: unknown, droppedCount: number) => {
+    if (opts.onError) {
+      try { opts.onError(err); } catch { /* silent-read-ok: user error callback must not break sink */ }
+    } else {
+      process.stderr.write(`[gbrain relay_audit] writeBatch failed (${droppedCount} records dropped): ${err instanceof Error ? err.message : String(err)}\n`);
+    }
+  };
+
   const clearTimer = () => {
     if (timer !== null) { clearTimeout(timer); timer = null; }
   };
 
   const drainLoop = async (): Promise<void> => {
-    while (queue.length > 0) {
+    while (queueLength() > 0) {
       clearTimer();
-      const rawBatch = queue.splice(0, maxBatchSize);
-      let persistedDups: Set<string> | null = null;
-      if (opts.writer.existingEventIds) {
+      const rawBatch = dequeueBatch();
+      if (opts.writer.appendChainedBatch) {
         try {
-          persistedDups = opts.writer.existingEventIds(rawBatch.map(r => r.event_id));
-        } catch {
-          persistedDups = null;
+          const res = await opts.writer.appendChainedBatch(
+            rawBatch,
+            hmacSecret !== undefined ? { hmacSecret } : undefined,
+          );
+          for (const rec of res.written) {
+            commitStreamTip(streamKeyForRecord(rec), { seq: rec.seq!, receipt_sha256: rec.receipt_sha256! });
+          }
+          if (res.written.length > 0) {
+            const lastRec = res.written[res.written.length - 1]!;
+            lastSeq = lastRec.seq!;
+            lastReceiptSha256 = lastRec.receipt_sha256!;
+            written += res.written.length;
+            batches++;
+          }
+          for (const rec of res.ignored) trackDrop(rec, 'duplicate');
+        } catch (err) {
+          errors++;
+          for (const rec of rawBatch) trackDrop(rec, 'write_error');
+          reportDrainError(err, rawBatch.length);
         }
+        continue;
       }
-      const batchSeen = new Set<string>();
-      const toChain: RelayAuditRecord[] = [];
-      for (const rec of rawBatch) {
-        if (batchSeen.has(rec.event_id) || persistedDups?.has(rec.event_id)) {
-          trackDrop(rec, 'duplicate');
-          continue;
-        }
-        batchSeen.add(rec.event_id);
-        toChain.push(rec);
-      }
-      if (toChain.length === 0) continue;
 
+      let pendingDrop: RelayAuditRecord[] = rawBatch;
       const stagedTips = new Map<string, AuditChainTip>();
-      const chainedBatch: RelayAuditRecord[] = [];
-      for (const raw of toChain) {
-        const stream = streamKeyForRecord(raw);
-        const prev = stagedTips.get(stream) ?? readPersistedStreamTip(stream);
-        const rec: RelayAuditRecord = {
-          ...raw,
-          seq: prev.seq + 1,
-          prev_receipt_sha256: prev.receipt_sha256,
-        };
-        rec.receipt_sha256 = computeAuditReceiptSha256(rec);
-        if (hmacSecret !== undefined) {
-          rec.receipt_hmac_sha256 = computeAuditReceiptHmac(rec.receipt_sha256, hmacSecret);
-        }
-        stagedTips.set(stream, { seq: rec.seq!, receipt_sha256: rec.receipt_sha256 });
-        chainedBatch.push(rec);
-      }
-
+      let writeAttempted = false;
       try {
+        const persistedDups = opts.writer.existingEventIds
+          ? opts.writer.existingEventIds(rawBatch.map(r => r.event_id))
+          : null;
+        const batchSeen = new Set<string>();
+        const toChain: RelayAuditRecord[] = [];
+        for (const rec of rawBatch) {
+          if (batchSeen.has(rec.event_id) || persistedDups?.has(rec.event_id)) {
+            trackDrop(rec, 'duplicate');
+            continue;
+          }
+          batchSeen.add(rec.event_id);
+          toChain.push(rec);
+        }
+        if (toChain.length === 0) continue;
+        pendingDrop = toChain;
+
+        const chainedBatch: RelayAuditRecord[] = [];
+        for (const raw of toChain) {
+          const stream = streamKeyForRecord(raw);
+          const prev = stagedTips.get(stream) ?? readPersistedStreamTip(stream);
+          const rec = chainAuditRecord(raw, prev, hmacSecret);
+          stagedTips.set(stream, { seq: rec.seq!, receipt_sha256: rec.receipt_sha256! });
+          chainedBatch.push(rec);
+        }
+        pendingDrop = chainedBatch;
+
+        writeAttempted = true;
         const writeRes = await opts.writer.writeBatch(chainedBatch);
         const ignored = writeRes && Array.isArray(writeRes.ignored) ? writeRes.ignored : [];
         if (ignored.length > 0) {
-          const ignoredIds = new Set(ignored.map(r => r.event_id));
-          const ignoredStreams = new Set(ignored.map(r => streamKeyForRecord(r)));
+          const { ignoredIds, ignoredStreams, ignoredMatched } = matchIgnoredAuditRecords(chainedBatch, ignored);
           for (const [stream, tip] of stagedTips) {
             if (!ignoredStreams.has(stream)) {
               commitStreamTip(stream, tip);
             } else if (canRecoverTips) {
               chainTipByStream.delete(stream);
-            } else {
-              let lastGood: AuditChainTip | null = null;
-              for (const rec of chainedBatch) {
-                if (streamKeyForRecord(rec) !== stream) continue;
-                if (ignoredIds.has(rec.event_id)) break;
-                lastGood = { seq: rec.seq!, receipt_sha256: rec.receipt_sha256! };
-              }
-              if (lastGood) commitStreamTip(stream, lastGood);
             }
           }
           for (let i = chainedBatch.length - 1; i >= 0; i--) {
@@ -867,8 +1071,8 @@ export function createRelayAuditSink(opts: RelayAuditSinkOptions): RelayAuditSin
               break;
             }
           }
-          written += Math.max(0, chainedBatch.length - ignored.length);
-          for (const rec of ignored) trackDrop(rec, 'duplicate');
+          written += Math.max(0, chainedBatch.length - ignoredMatched.length);
+          for (const rec of ignoredMatched) trackDrop(rec, 'duplicate');
         } else {
           for (const [stream, tip] of stagedTips) {
             commitStreamTip(stream, tip);
@@ -880,13 +1084,12 @@ export function createRelayAuditSink(opts: RelayAuditSinkOptions): RelayAuditSin
         }
         batches++;
       } catch (err) {
-        errors++;
-        for (const rec of chainedBatch) trackDrop(rec, 'write_error');
-        if (opts.onError) {
-          try { opts.onError(err); } catch { /* silent-read-ok: user error callback must not break sink */ }
-        } else {
-          process.stderr.write(`[gbrain relay_audit] writeBatch failed (${chainedBatch.length} records dropped): ${err instanceof Error ? err.message : String(err)}\n`);
+        if (writeAttempted && canRecoverTips) {
+          for (const stream of stagedTips.keys()) chainTipByStream.delete(stream);
         }
+        errors++;
+        for (const rec of pendingDrop) trackDrop(rec, 'write_error');
+        reportDrainError(err, pendingDrop.length);
       }
     }
   };
@@ -895,7 +1098,7 @@ export function createRelayAuditSink(opts: RelayAuditSinkOptions): RelayAuditSin
     if (!draining) {
       draining = drainLoop().finally(() => {
         draining = null;
-        if (queue.length > 0 && !closed) scheduleTimer();
+        if (queueLength() > 0 && !closed) scheduleTimer();
       });
     }
     return draining;
@@ -905,7 +1108,7 @@ export function createRelayAuditSink(opts: RelayAuditSinkOptions): RelayAuditSin
     if (timer !== null || closed) return;
     timer = setTimeout(() => {
       timer = null;
-      if (queue.length > 0) void startDrain();
+      if (queueLength() > 0) void startDrain();
     }, flushIntervalMs);
     timer.unref?.();
   };
@@ -913,18 +1116,18 @@ export function createRelayAuditSink(opts: RelayAuditSinkOptions): RelayAuditSin
   return {
     record(entry) {
       trackRejection(entry);
-      if (closed || queue.length >= maxQueueSize) {
+      if (closed || queueLength() >= maxQueueSize) {
         trackDrop(entry, closed ? 'closed' : 'queue_full');
         return false;
       }
       queue.push(sanitizeAuditRecord(entry));
-      if (queue.length >= maxBatchSize) void startDrain();
+      if (queueLength() >= maxBatchSize) void startDrain();
       else scheduleTimer();
       return true;
     },
     async flush() {
       clearTimer();
-      while (queue.length > 0 || draining !== null) await startDrain();
+      while (queueLength() > 0 || draining !== null) await startDrain();
     },
     close() {
       if (closingPromise) return closingPromise;
@@ -932,7 +1135,7 @@ export function createRelayAuditSink(opts: RelayAuditSinkOptions): RelayAuditSin
       clearTimer();
       closingPromise = (async () => {
         try {
-          while (queue.length > 0 || draining !== null) await startDrain();
+          while (queueLength() > 0 || draining !== null) await startDrain();
         } finally {
           await opts.writer.close?.();
         }
@@ -941,7 +1144,7 @@ export function createRelayAuditSink(opts: RelayAuditSinkOptions): RelayAuditSin
     },
     stats() {
       return {
-        queued: queue.length,
+        queued: queueLength(),
         written,
         batches,
         dropped,

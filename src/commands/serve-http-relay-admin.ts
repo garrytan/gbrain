@@ -15,6 +15,8 @@
  */
 import { createHash } from 'node:crypto';
 import type { Express, NextFunction, Request, RequestHandler, Response } from 'express';
+import { InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import type { OAuthTokenVerifier } from '@modelcontextprotocol/sdk/server/auth/provider.js';
 import { ADMIN_TOKEN_SHAPE } from '../core/serve-service.ts';
 import { safeHexEqual } from '../core/timing-safe.ts';
 import { readHonorAliases } from '../core/search/private-visibility.ts';
@@ -86,6 +88,21 @@ export async function closeRelayResources(
   for (const sink of sinks) {
     await sink.close().catch(() => {});
   }
+}
+
+export function guardOAuthVerifierFromAdminToken(
+  verifier: OAuthTokenVerifier,
+  relayAdminTokenHash: string | undefined,
+): OAuthTokenVerifier {
+  if (!relayAdminTokenHash) return verifier;
+  return {
+    async verifyAccessToken(token: string) {
+      if (safeHexEqual(createHash('sha256').update(token, 'utf8').digest('hex'), relayAdminTokenHash)) {
+        throw new InvalidTokenError('Admin token is not valid on this endpoint');
+      }
+      return verifier.verifyAccessToken(token);
+    },
+  };
 }
 
 export function buildRelayAdminContext(
