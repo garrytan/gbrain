@@ -77,8 +77,8 @@ import { configureGatewayIfUninitialized, isAvailable, withBudgetTracker } from 
 import { writeDerivedFacts } from '../core/persistence/derived-facts.ts';
 import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
 import { countConversationFacts, countConversationFactsOutside, enqueueManagedPage, flushManagedBatch, managedConversationPublisher, notePurgedSkips, publishConversationFacts, startManagedPage, stopsRun, type ConversationScope, type ConversationSegmentsPublication, type ManagedConversationPublisher } from '../core/facts/conversation-publication.ts';
-import { buildWholePageProgressContext, clearWholePageProgress, countPriorFactsForWholePageSnapshot, filterDryRunRemainingSegments, formatBudgetCutSummaryLines, isValidWholePageProgressOutput, mergeBudgetCutResultCounts, mergeWholePageProgressOutput, readWholePageProgress, sha256Hex, wholePageProgressDerivationInput, WHOLE_PAGE_OCCURRENCE_ID, WHOLE_PAGE_PROGRESS_KIND, WHOLE_PAGE_PROGRESS_VERSION, type BudgetCutPage, type ManagedWholePageProgress, type WholePageProgressOutput } from '../core/facts/conversation-page-progress.ts';
-import { buildFinalWholePageSegments, runWholePageSegmentLoop } from '../core/facts/conversation-page-runner.ts';
+import { buildWholePageProgressContext, clearWholePageProgress, countPriorFactsForWholePageSnapshot, filterDryRunRemainingSegments, formatBudgetCutSummaryLines, isValidWholePageProgressOutput, mergeBudgetCutResultCounts, readWholePageProgress, sha256Hex, wholePageProgressDerivationInput, WHOLE_PAGE_OCCURRENCE_ID, WHOLE_PAGE_PROGRESS_KIND, WHOLE_PAGE_PROGRESS_VERSION, type BudgetCutPage, type WholePageProgressOutput } from '../core/facts/conversation-page-progress.ts';
+import { assembleWholePagePublication, persistUnmanagedStagedPartial, runWholePageSegmentLoop } from '../core/facts/conversation-page-runner.ts';
 import { ConversationRunClaims, listConversationPagesBySlug } from '../core/facts/conversation-enumeration.ts';
 import { BudgetTracker, BudgetExhausted, loadPricingOverrides, type BudgetReason, type NoPricingGuidance } from '../core/budget/budget-tracker.ts';
 import { noPricingMessage } from '../core/budget/no-pricing.ts';
@@ -650,9 +650,9 @@ function logLockBusyRateLimited(sourceId: string, slug: string): void {
  * active batch and the facts inserted.
  */
 function publishPageFacts(state: ExtractCoreState, slug: string, rows: Array<NewFact & { row_num: number; source_markdown_slug: string }>,
-  scope: ConversationScope, opts?: { segments?: ConversationSegmentsPublication; clearProgressPageId?: number; upsertProgress?: { pageId: number; segmentSha256: Uint8Array; contextHash: Uint8Array; output: WholePageProgressOutput } }): Promise<{ deleted: number; facts_inserted: number; duplicates_skipped: number; purged_skipped: number; gate_blocked?: boolean }> {
+  scope: ConversationScope, opts?: { segments?: ConversationSegmentsPublication; priorGateBlocked?: boolean; clearProgressPageId?: number; upsertProgress?: { pageId: number; segmentSha256: Uint8Array; contextHash: Uint8Array; output: WholePageProgressOutput } }): Promise<{ deleted: number; facts_inserted: number; duplicates_skipped: number; purged_skipped: number; gate_blocked?: boolean }> {
   return writeDerivedFacts(state.engine, state.sourceId, slug, async db => {
-    const published = await publishConversationFacts(db, state.sourceId, slug, rows, { scope, ...(opts?.segments ? { segments: opts.segments } : {}) });
+    const published = await publishConversationFacts(db, state.sourceId, slug, rows, { scope, ...(opts?.segments ? { segments: opts.segments } : {}), ...(opts?.priorGateBlocked ? { priorGateBlocked: true } : {}) });
     if (opts?.upsertProgress) {
       const out = published.gate_blocked ? { ...opts.upsertProgress.output, gate_blocked: true } : opts.upsertProgress.output;
       await db.upsertSegmentDerivations([wholePageProgressDerivationInput(opts.upsertProgress.pageId, opts.upsertProgress.segmentSha256, opts.upsertProgress.contextHash, out)]);
@@ -1028,7 +1028,7 @@ async function processPage(
     prior = await readWholePageProgress(state.engine, progressCtx);
   }
   const inScope = (list: typeof segments) => list.reduce((n, seg) => n + seg.messages.length, 0);
-  const relinkCarryAll = inScope(segments) === inScope(allSegments);
+  const relinkCarryAll = !sinceIso && inScope(segments) === inScope(allSegments);
   const hadPriorFacts = prior ? prior.had_prior_facts === true : (await countConversationFacts(state.engine, state.sourceId, page.slug)) > 0;
   const entityHints = await conversationEntityHints(state.engine, state.sourceId, page.slug, factVisibility); // #6731
   const loop = await runWholePageSegmentLoop({
@@ -1045,7 +1045,7 @@ async function processPage(
   const declinedSpans = loop.declinedThisRun.map(w => `${w.start}..${w.end} (${w.reason})`).join(', ');
   const retry = `gbrain extract-conversation-facts --source-id ${state.sourceId} --slug ${page.slug}`;
   if (loop.totalDeclinedCount > 0 && !loop.anyRead) {
-    if (loop.windowedMode) {
+    if (loop.windowedMode || loop.staging) {
       const clearOp = managed ? enqueueManagedPage(state, snapshot, managed.start, [], null, 'partial', { progress: { action: 'clear' } }) : writeDerivedFacts(state.engine, state.sourceId, page.slug, (db) => clearWholePageProgress(db, page.id));
       await clearOp.catch((clearErr) => { process.stderr.write(`[extract-conversation-facts] ${page.slug}: could not clear partial progress: ${clearErr instanceof Error ? clearErr.message : String(clearErr)}\n`); });
     }
@@ -1064,50 +1064,42 @@ async function processPage(
   // previously missed the terminal row and re-extracted on every run.
   const fullyProcessed = loop.completedByOrdinal.size === segments.length;
   const allNoisePage = loop.noiseSkippedWindows === segments.length && !loop.anyRead;
-  const scope: ConversationScope = inScope(segments) < inScope(allSegments) ? 'window' : !fullyProcessed ? 'partial' : (loop.totalDeclinedCount > 0 || allNoisePage) ? 'window' : 'full'; // #9956: cut/declined/all-noise stays a window; mixed noise+substantive retires stale facts
+  const scope: ConversationScope = (sinceIso || inScope(segments) < inScope(allSegments)) ? 'window' : !fullyProcessed ? 'partial' : (loop.totalDeclinedCount > 0 || allNoisePage) ? 'window' : 'full'; // #9956: cut/declined/all-noise stays a window; mixed noise+substantive retires stale facts
   // #9956: a cut --since window publishes its facts, so an unmanaged one checks the page too (managed batches check at publish).
   const current = loop.newestEnd !== null && (fullyProcessed || (scope === 'window' && !managed) || (loop.windowedMode && !managed))
     ? await snapshotIsCurrent(state.engine, state.sourceId, snapshot, { allowSidecar: !state.disableSidecarRead }) : null;
   if (fullyProcessed && current) {
-    // The terminal row publishes in the same transaction as the page's facts.
-    // A publication failure propagates, so bulk accounting, CLI exit status,
-    // cycle status, and rollups all report the page as unfinished.
     loop.pendingRows.push(allNoisePage ? nonExtractableAuditFact(page.slug, loop.rowNum, snapshot.versionToken, `agent_noise_only:nsv=${AGENT_NOISE_SCRUBBER_RULES_VERSION}`) : terminalAuditFact(page.slug, loop.rowNum, snapshot.versionToken, { noiseSkippedWindows: loop.noiseSkippedWindows, noiseScrubbedWindows: loop.noiseScrubbedWindows }));
     loop.pendingWindows.push(null);
   } else if (current === false) {
     process.stderr.write(`[extract-conversation-facts] ${page.slug} changed during extraction; leaving it unfinished for replay\n`);
-    // An unmanaged brain keeps what the run extracted as a partial batch, which never retires prior facts (#7013).
-    if (!state.managed && !loop.windowedMode) state.result.orphan_facts_cleaned += (await publishPageFacts(state, page.slug, loop.pendingRows, 'partial')).deleted;
-    // #4869: no terminal, no checkpoint — this claim did not reach a durable outcome, so it counts as failed (cycle 'warn'), not processed.
+    if (!state.managed && !loop.windowedMode && !loop.staging) state.result.orphan_facts_cleaned += (await publishPageFacts(state, page.slug, loop.pendingRows, 'partial')).deleted;
     state.result.pages_failed++; recordFailedPage(state.result, page.slug, 'the page changed during extraction; left unfinished for replay');
     return { newEndIso: null };
   }
 
-  const segmentsPub = buildFinalWholePageSegments({ loop, progressCtx, scope, relinkCarryAll, fullyProcessed });
-  const partialProgressOut = !fullyProcessed && loop.windowedMode
-    ? mergeWholePageProgressOutput(segments.length, loop.completedByOrdinal, loop.gateBlocked, loop.newestEnd, loop.hadPriorFacts) : null;
-  const managedProgress: ManagedWholePageProgress | undefined = partialProgressOut
-    ? { action: 'upsert', segment_sha256_hex: progressCtx.segmentSha256Hex, context_hash_hex: progressCtx.contextHashHex, output: partialProgressOut }
-    : fullyProcessed ? { action: 'clear' } : undefined;
-
-  // A managed page is counted, and its checkpoint set, when its batch publishes.
+  const assembled = await assembleWholePagePublication({ engine: state.engine, slug: page.slug, factVisibility, segmentsLen: segments.length, loop, progressCtx, scope, relinkCarryAll, fullyProcessed });
   if (managed && loop.newestEnd !== null) {
-    await enqueueManagedPage(state, snapshot, managed.start, loop.pendingRows, partialProgressOut ? null : loop.newestEnd, scope, { segments: segmentsPub, progress: managedProgress });
+    await enqueueManagedPage(state, snapshot, managed.start, assembled.rows, assembled.partialProgressOut ? null : loop.newestEnd, scope, { segments: assembled.segments, progress: assembled.managedProgress });
     return { newEndIso: null };
   }
+  if (assembled.partialProgressOut && loop.staging) {
+    await persistUnmanagedStagedPartial({ engine: state.engine, sourceId: state.sourceId, page, progressCtx, segmentsLen: segments.length, loop, assembled });
+    state.result.pages_partial = (state.result.pages_partial ?? 0) + 1; return { newEndIso: null };
+  }
 
-  const published = await publishPageFacts(state, page.slug, loop.pendingRows, scope, {
-    segments: segmentsPub, clearProgressPageId: fullyProcessed ? page.id : undefined,
-    ...(partialProgressOut ? { upsertProgress: { pageId: page.id, segmentSha256: progressCtx.segmentSha256, contextHash: progressCtx.contextHash, output: partialProgressOut } } : {}),
+  const published = await publishPageFacts(state, page.slug, assembled.rows, scope, {
+    segments: assembled.segments, priorGateBlocked: assembled.priorGateBlocked, clearProgressPageId: fullyProcessed ? page.id : undefined,
+    ...(assembled.partialProgressOut ? { upsertProgress: { pageId: page.id, segmentSha256: progressCtx.segmentSha256, contextHash: progressCtx.contextHash, output: assembled.partialProgressOut } } : {}),
   });
   state.result.facts_inserted += published.facts_inserted;
   state.result.orphan_facts_cleaned += published.deleted;
   if (published.duplicates_skipped) process.stderr.write(`[extract-conversation-facts] ${page.slug}: skipped ${published.duplicates_skipped} fact(s) an active fact of the source already states (#7043)\n`);
   notePurgedSkips(state.result, page.slug, published.purged_skipped);
-  if (published.facts_inserted + published.duplicates_skipped + published.purged_skipped < loop.pendingRows.filter(row => row.source !== TERMINAL_AUDIT_SOURCE && row.source !== NON_EXTRACTABLE_AUDIT_SOURCE).length) {
+  if (published.facts_inserted + published.duplicates_skipped + published.purged_skipped < assembled.rows.filter(row => row.source !== TERMINAL_AUDIT_SOURCE && row.source !== NON_EXTRACTABLE_AUDIT_SOURCE).length) {
     process.stderr.write(`[extract-conversation-facts] ${page.slug}: kept its prior facts; this ${scope} run's facts were not published over them (#7013)\n`);
   }
-  if (partialProgressOut) { state.result.pages_partial = (state.result.pages_partial ?? 0) + 1; return { newEndIso: null }; }
+  if (assembled.partialProgressOut) { state.result.pages_partial = (state.result.pages_partial ?? 0) + 1; return { newEndIso: null }; }
 
   if (loop.newestEnd !== null) state.cpMap.set(cpMapKey(state.sourceId, page.slug), loop.newestEnd);
   process.stderr.write(`[extract-conversation-facts] ${page.slug}: ${published.facts_inserted} facts inserted across ${loop.segmentsThisRun} segments entity_resolution_counts=${formatSaveTimeResolutionCounts(loop.pageResolution.counts)}\n`);

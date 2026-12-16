@@ -5,28 +5,34 @@
  * Mirrors `conversation-incremental.ts`'s deletion and window-anchoring invariants
  * for pages processed by `processPage` (inline-body, managed persistence, and
  * raw-sidecar pages):
- *   - Whole-page windows are anchored in `facts.source_window` with
- *     `occurrence_id = WHOLE_PAGE_OCCURRENCE_ID (0)` (disjoint from manifest
+ *   - Brand-new and windowed whole-page runs anchor facts in `facts.source_window`
+ *     with `occurrence_id = WHOLE_PAGE_OCCURRENCE_ID (0)` (disjoint from manifest
  *     occurrence IDs >= 1 on segmented pages).
- *   - Resumable progress lives in `page_segment_derivations` at
+ *   - Full re-extractions over pre-existing standing prior facts (`staged: true`)
+ *     stage uncommitted per-segment facts exclusively in `page_segment_derivations`
+ *     at negative `occurrence_id = -(ordinal + 1)`, keeping them invisible to live
+ *     reads, cross-page capture dedup, and `idx_facts_ontology_stint_dedup` until
+ *     the final atomic replacement transaction commits (or clears on rollback).
+ *   - Resumable progress metadata lives in `page_segment_derivations` at
  *     `(page_id, pipeline='conversation_facts', occurrence_id=0)` with
- *     `state='partial'`, `receipt=null` (never trips doctor's truncated-input
- *     or unpriced-model checks), `segment_sha256 = sha256(versionToken)`, and
+ *     `state='partial'`, `receipt=null` (never trips doctor's truncated-input or
+ *     unpriced-model checks), `segment_sha256 = sha256(versionToken)`, and
  *     strictly text-free JSON `output` (ordinals, window SHAs, fact counts,
  *     flags, and ISO timestamps; never user prose, claims, or speaker names).
- *   - On normal completion (or non-extractable outcome), the `occurrence_id = 0`
- *     row is cleared atomically inside the same DB transaction as the outcome
- *     row, preserving any manifest occurrence rows (>= 1).
- *   - Deletion invariant (#7013): partial checkpoints pass `live: null` so prior
- *     facts are never retired mid-page. Only a fully completed, non-declined,
- *     non-all-noise, non-gate-blocked `full` run with > 0 total extracted facts
- *     collects stale facts outside the current version's window keys.
+ *   - On normal completion, blocked outcome, non-extractable outcome, or rollback,
+ *     all `occurrence_id <= 0` rows are cleared atomically inside the same DB
+ *     transaction while preserving any manifest occurrence rows (>= 1).
  */
 import { createHash } from 'node:crypto';
-import type { BrainEngine } from '../engine.ts';
+import { ALL_FACT_KINDS, type BrainEngine, type FactAttribution, type NewFact } from '../engine.ts';
 import type { Page } from '../types.ts';
 import { deriveDateContext } from '../conversation-parser/parse.ts';
-import { CONVERSATION_EXTRACTOR_VERSION } from './audit-sources.ts';
+import {
+  CONVERSATION_EXTRACTOR_VERSION,
+  CONVERSATION_FACTS_SOURCE_PREFIX,
+  NON_EXTRACTABLE_AUDIT_SOURCE,
+  TERMINAL_AUDIT_SOURCE,
+} from './audit-sources.ts';
 import {
   parseSourceWindow,
   segmentDerivationContextHash,
@@ -45,22 +51,32 @@ import type { FactVisibility } from './visibility.ts';
 
 /** Sentinel occurrence_id for whole-page progress; manifest occurrences start at 1. */
 export const WHOLE_PAGE_OCCURRENCE_ID = 0;
-/** Sentinel occurrence_id for in-flight whole-page replacement facts staged over standing prior facts (#7013, #12034). */
-export const WHOLE_PAGE_STAGING_OCCURRENCE_ID = -1;
 export const WHOLE_PAGE_PROGRESS_KIND = 'conversation_facts' as const;
 export const WHOLE_PAGE_PROGRESS_VERSION = CONVERSATION_EXTRACTOR_VERSION;
 
 const HEX_64_RE = /^[0-9a-f]{64}$/;
 const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/;
-const STAGING_KEY_RE = /^-1:\d+:[0-9a-f]{64}$/;
+const WINDOW_KEY_RE = /^(?:0|[1-9]\d*):\d+:[0-9a-f]{64}$/;
 const DECLINED_REASONS = new Set(['refusal', 'content_filter']);
-const OUTPUT_KEYS = new Set(['v', 'segment_count', 'completed', 'gate_blocked', 'had_prior_facts', 'newest_end']);
+const OUTCOME_SOURCES = new Set([TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE]);
+const NOTABILITIES = new Set(['low', 'medium', 'high']);
+const ATTRIBUTIONS = new Set<FactAttribution>(['user', 'assistant', 'other']);
+const OUTPUT_KEYS = new Set(['v', 'segment_count', 'completed', 'gate_blocked', 'had_prior_facts', 'staged', 'newest_end']);
 const WINDOW_KEYS = new Set(['ordinal', 'sha', 'facts', 'read', 'noise_skipped', 'noise_scrubbed', 'declined']);
 const DECLINED_KEYS = new Set(['start', 'end', 'reason']);
-const PROGRESS_UPSERT_KEYS = new Set(['action', 'segment_sha256_hex', 'context_hash_hex', 'output']);
-const PROGRESS_CLEAR_KEYS = new Set(['action']);
-const SEGMENTS_KEYS = new Set(['windows', 'moves', 'replace', 'live', 'relink_carry_all', 'prior_gate_blocked', 'dedup_same_page', 'preserve_standing', 'rollback', 'rollback_on_gate_block', 'promote_after_live']);
+const PROGRESS_UPSERT_KEYS = new Set(['action', 'segment_sha256_hex', 'context_hash_hex', 'output', 'staged_segments', 'clear_existing_staged']);
+const PROGRESS_CLEAR_KEYS = new Set(['action', 'prior_gate_blocked']);
+const SEGMENTS_KEYS = new Set(['windows', 'moves', 'replace', 'live', 'relink_carry_all', 'prior_gate_blocked', 'dedup_same_page']);
 const SOURCE_WINDOW_KEYS = new Set(['occurrence_id', 'window_ordinal', 'window_text_sha']);
+const MOVE_ENTRY_KEYS = new Set(['from', 'to']);
+const STAGED_SEGMENT_KEYS = new Set(['ordinal', 'sha', 'rows']);
+const STAGED_OUTPUT_KEYS = new Set(['v', 'ordinal', 'sha', 'rows']);
+const STAGED_FACT_KEYS = new Set([
+  'visibility', 'fact', 'kind', 'entity_slug', 'context', 'valid_from', 'valid_until',
+  'source', 'source_session', 'confidence', 'notability',
+  'claim_metric', 'claim_value', 'claim_unit', 'claim_period',
+  'event_type', 'attributed_to', 'dimension', 'value',
+]);
 
 function hasOnlyKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
   for (const key of Object.keys(obj)) {
@@ -73,12 +89,12 @@ function isIsoTimestamp(value: unknown): value is string {
   return typeof value === 'string' && ISO_TIMESTAMP_RE.test(value) && Number.isFinite(Date.parse(value));
 }
 
-export function wholePageStagingWindow(window: SourceWindow): SourceWindow {
-  return { ...window, occurrence_id: WHOLE_PAGE_STAGING_OCCURRENCE_ID };
+function isNullableString(value: unknown): value is string | null | undefined {
+  return value === undefined || value === null || typeof value === 'string';
 }
 
-export function wholePageStagingKey(window: SourceWindow): string {
-  return sourceWindowKey(wholePageStagingWindow(window));
+export function stagedOccurrenceIdForOrdinal(ordinal: number): number {
+  return -(ordinal + 1);
 }
 
 export function sha256Hex(text: string): string {
@@ -113,7 +129,42 @@ export interface WholePageProgressOutput {
   completed: WholePageCompletedWindow[];
   gate_blocked?: boolean;
   had_prior_facts?: boolean;
+  staged?: boolean;
   newest_end: string | null;
+}
+
+/** One JSON-serialized staged replacement fact stored at `occurrence_id = -(ordinal + 1)` until atomic completion. */
+export interface StagedFactRow {
+  visibility?: FactVisibility;
+  fact: string;
+  kind: string;
+  entity_slug: string | null;
+  context: string | null;
+  valid_from: string | null;
+  valid_until: string | null;
+  source: string;
+  source_session: string | null;
+  confidence: number;
+  notability: 'low' | 'medium' | 'high';
+  claim_metric: string | null;
+  claim_value: number | null;
+  claim_unit: string | null;
+  claim_period: string | null;
+  event_type: string | null;
+  attributed_to: FactAttribution | null;
+  dimension?: string;
+  value?: string | null;
+}
+
+/** Staged replacement facts for a single completed segment ordinal. */
+export interface StagedSegmentEntry {
+  ordinal: number;
+  sha: string;
+  rows: StagedFactRow[];
+}
+
+interface StagedSegmentOutput extends StagedSegmentEntry {
+  v: 1;
 }
 
 /** Whole-page progress mutation carried inside a managed batch entry. */
@@ -122,6 +173,9 @@ export interface ManagedWholePageProgress {
   segment_sha256_hex?: string;
   context_hash_hex?: string;
   output?: WholePageProgressOutput;
+  staged_segments?: StagedSegmentEntry[];
+  clear_existing_staged?: boolean;
+  prior_gate_blocked?: boolean;
 }
 
 /** Precomputed version, context, and window anchors for one whole-page extraction pass. */
@@ -157,6 +211,96 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** Serialize an extracted fact row for off-table staging in `page_segment_derivations`. */
+export function serializeStagedFactRow(row: NewFact): StagedFactRow {
+  return {
+    ...(row.visibility ? { visibility: row.visibility } : {}),
+    fact: row.fact,
+    kind: row.kind ?? 'fact',
+    entity_slug: row.entity_slug ?? null,
+    context: row.context ?? null,
+    valid_from: row.valid_from ? new Date(row.valid_from).toISOString() : null,
+    valid_until: row.valid_until ? new Date(row.valid_until).toISOString() : null,
+    source: row.source,
+    source_session: row.source_session ?? null,
+    confidence: row.confidence ?? 1.0,
+    notability: (row.notability ?? 'medium') as 'low' | 'medium' | 'high',
+    claim_metric: row.claim_metric ?? null,
+    claim_value: row.claim_value ?? null,
+    claim_unit: row.claim_unit ?? null,
+    claim_period: row.claim_period ?? null,
+    event_type: row.event_type ?? null,
+    attributed_to: row.attributed_to ?? null,
+    ...(row.dimension ? { dimension: row.dimension, value: row.value ?? null } : {}),
+  };
+}
+
+/** Re-hydrate a staged fact row back into a live `NewFact` for atomic publication. */
+export function hydrateStagedFactRow(
+  row: StagedFactRow,
+  slug: string,
+  rowNum: number,
+  visibilityOverride?: FactVisibility,
+): NewFact & { row_num: number; source_markdown_slug: string } {
+  const visibility: FactVisibility =
+    row.visibility === 'private' || visibilityOverride === 'private'
+      ? 'private'
+      : (row.visibility ?? visibilityOverride ?? 'private');
+  return {
+    fact: row.fact,
+    kind: row.kind as NewFact['kind'],
+    entity_slug: row.entity_slug,
+    context: row.context ?? undefined,
+    valid_from: row.valid_from ? new Date(row.valid_from) : null,
+    valid_until: row.valid_until ? new Date(row.valid_until) : null,
+    source: row.source,
+    source_session: row.source_session ?? undefined,
+    confidence: row.confidence,
+    notability: row.notability,
+    visibility,
+    claim_metric: row.claim_metric,
+    claim_value: row.claim_value,
+    claim_unit: row.claim_unit,
+    claim_period: row.claim_period,
+    event_type: row.event_type,
+    attributed_to: row.attributed_to,
+    ...(row.dimension ? { dimension: row.dimension, value: row.value ?? null } : {}),
+    row_num: rowNum,
+    source_markdown_slug: slug,
+  };
+}
+
+/** Strict validator for one staged replacement fact row. */
+export function isValidStagedFactRow(value: unknown): value is StagedFactRow {
+  if (!isPlainObject(value) || !hasOnlyKeys(value, STAGED_FACT_KEYS)) return false;
+  if (typeof value.fact !== 'string' || !value.fact.trim()) return false;
+  if (typeof value.source !== 'string' || !value.source.startsWith(CONVERSATION_FACTS_SOURCE_PREFIX) || OUTCOME_SOURCES.has(value.source)) return false;
+  if (typeof value.kind !== 'string' || !ALL_FACT_KINDS.includes(value.kind as never)) return false;
+  if (value.visibility !== undefined && value.visibility !== 'private' && value.visibility !== 'world') return false;
+  if (value.source_session != null && (typeof value.source_session !== 'string' || !value.source_session.startsWith(CONVERSATION_FACTS_SOURCE_PREFIX))) return false;
+  if (value.valid_from !== null && !isIsoTimestamp(value.valid_from)) return false;
+  if (value.valid_until !== null && !isIsoTimestamp(value.valid_until)) return false;
+  if (typeof value.confidence !== 'number' || !Number.isFinite(value.confidence)) return false;
+  if (typeof value.notability !== 'string' || !NOTABILITIES.has(value.notability)) return false;
+  if (!isNullableString(value.entity_slug) || !isNullableString(value.context)
+    || !isNullableString(value.claim_metric) || !isNullableString(value.claim_unit)
+    || !isNullableString(value.claim_period) || !isNullableString(value.event_type)
+    || (value.attributed_to !== null && (typeof value.attributed_to !== 'string' || !ATTRIBUTIONS.has(value.attributed_to as FactAttribution)))
+    || !isNullableString(value.dimension)
+    || !isNullableString(value.value)) return false;
+  if (value.claim_value !== null && (typeof value.claim_value !== 'number' || !Number.isFinite(value.claim_value))) return false;
+  return true;
+}
+
+function isValidStagedSegmentOutput(value: unknown): value is StagedSegmentOutput {
+  if (!isPlainObject(value) || !hasOnlyKeys(value, STAGED_OUTPUT_KEYS)) return false;
+  if (value.v !== 1) return false;
+  if (typeof value.ordinal !== 'number' || !Number.isSafeInteger(value.ordinal) || value.ordinal < 0) return false;
+  if (typeof value.sha !== 'string' || !HEX_64_RE.test(value.sha)) return false;
+  if (!Array.isArray(value.rows) || value.rows.some((r) => !isValidStagedFactRow(r))) return false;
+  return true;
+}
+
 /** Strict deterministic validator for WholePageProgressOutput (shared by DB read and managed entry validation). */
 export function isValidWholePageProgressOutput(value: unknown): value is WholePageProgressOutput {
   if (!isPlainObject(value) || !hasOnlyKeys(value, OUTPUT_KEYS)) return false;
@@ -166,6 +310,7 @@ export function isValidWholePageProgressOutput(value: unknown): value is WholePa
   if (value.newest_end !== null && !isIsoTimestamp(value.newest_end)) return false;
   if (value.gate_blocked !== undefined && typeof value.gate_blocked !== 'boolean') return false;
   if (value.had_prior_facts !== undefined && typeof value.had_prior_facts !== 'boolean') return false;
+  if (value.staged !== undefined && typeof value.staged !== 'boolean') return false;
   if (!Array.isArray(value.completed) || value.completed.length > segCount) return false;
   const seen = new Set<number>();
   for (const item of value.completed) {
@@ -192,11 +337,37 @@ export function isValidWholePageProgressOutput(value: unknown): value is WholePa
   return true;
 }
 
+function validateStagedSegmentsList(staged: unknown, output: WholePageProgressOutput): string | null {
+  if (!Array.isArray(staged)) return 'it carries malformed staged segment facts';
+  if (staged.length > 0 && output.staged !== true) return 'it carries staged segment facts on an unstaged progress entry';
+  const byOrdinal = new Map(output.completed.map((c) => [c.ordinal, c]));
+  const seen = new Set<number>();
+  for (const seg of staged) {
+    if (!isPlainObject(seg) || !hasOnlyKeys(seg, STAGED_SEGMENT_KEYS)) return 'it carries unexpected fields on a staged segment';
+    if (typeof seg.ordinal !== 'number' || !Number.isSafeInteger(seg.ordinal) || seen.has(seg.ordinal)) return 'it carries duplicate or invalid staged segment ordinals';
+    seen.add(seg.ordinal);
+    const completed = byOrdinal.get(seg.ordinal);
+    if (!completed || seg.sha !== completed.sha) return 'it carries a staged segment outside its progress summary';
+    if (!Array.isArray(seg.rows) || seg.rows.length !== completed.facts) return 'its staged segment row count does not match its progress summary';
+    if (seg.rows.some((r) => !isValidStagedFactRow(r))) return 'a staged segment carries a row outside conversation fact provenance';
+  }
+  return null;
+}
+
 /** Deterministic validator for `ConversationPageEntry.progress` inside managed `entryProblem`. */
-export function validateManagedWholePageProgress(value: unknown, complete: boolean, versionToken?: string): string | null {
+export function validateManagedWholePageProgress(
+  value: unknown,
+  complete: boolean,
+  versionToken?: string,
+  opts: { rowCount?: number; hasSegments?: boolean } = {},
+): string | null {
   if (!isPlainObject(value)) return 'it carries malformed whole-page progress metadata';
   if (value.action !== 'upsert' && value.action !== 'clear') return 'it names an unknown whole-page progress action';
-  if (value.action === 'clear') return hasOnlyKeys(value, PROGRESS_CLEAR_KEYS) ? null : 'it carries unexpected whole-page progress fields';
+  if (value.action === 'clear') {
+    if (!hasOnlyKeys(value, PROGRESS_CLEAR_KEYS)) return 'it carries unexpected whole-page progress fields';
+    if (value.prior_gate_blocked !== undefined && typeof value.prior_gate_blocked !== 'boolean') return 'it carries malformed prior gate flag';
+    return null;
+  }
   if (!hasOnlyKeys(value, PROGRESS_UPSERT_KEYS)) return 'it carries unexpected whole-page progress fields';
   if (complete) return 'it carries a partial progress upsert on a completed page';
   if (typeof value.segment_sha256_hex !== 'string' || !HEX_64_RE.test(value.segment_sha256_hex)
@@ -207,6 +378,16 @@ export function validateManagedWholePageProgress(value: unknown, complete: boole
     return 'it carries whole-page progress for another page version';
   }
   if (!isValidWholePageProgressOutput(value.output)) return 'it carries malformed whole-page progress output';
+  if (value.clear_existing_staged !== undefined && typeof value.clear_existing_staged !== 'boolean') {
+    return 'it carries malformed staged clear flag';
+  }
+  if (value.output.staged === true && ((opts.rowCount ?? 0) > 0 || opts.hasSegments === true)) {
+    return 'a staged partial progress entry may not publish live fact rows';
+  }
+  if (value.staged_segments !== undefined) {
+    const stagedErr = validateStagedSegmentsList(value.staged_segments, value.output);
+    if (stagedErr) return stagedErr;
+  }
   return null;
 }
 
@@ -224,17 +405,18 @@ export function validateManagedSegmentsPublication(
     if (opts.outcomeRowIndexes?.has(i)) return 'it carries a source_window anchor on an outcome row';
     if (!isPlainObject(w) || !hasOnlyKeys(w, SOURCE_WINDOW_KEYS)) return 'it carries unexpected fields on a fact source_window anchor';
     try {
-      parseSourceWindow(w);
+      const parsed = parseSourceWindow(w);
+      if (parsed === null || parsed.occurrence_id < 0) return 'it carries a malformed fact source_window anchor';
     } catch {
       return 'it carries a malformed fact source_window anchor';
     }
   }
-  if (!Array.isArray(value.replace) || value.replace.some((k) => typeof k !== 'string')) {
+  if (!Array.isArray(value.replace) || value.replace.some((k) => typeof k !== 'string' || !WINDOW_KEY_RE.test(k))) {
     return 'it carries malformed segment replacement keys';
   }
   if (value.live !== null) {
     if (opts.allowLive === false) return 'it carries live segment collection on an ineligible page';
-    if (!Array.isArray(value.live) || value.live.length === 0 || value.live.some((k) => typeof k !== 'string')) {
+    if (!Array.isArray(value.live) || value.live.length === 0 || value.live.some((k) => typeof k !== 'string' || !WINDOW_KEY_RE.test(k))) {
       return 'it carries malformed or empty segment live keys';
     }
   }
@@ -247,24 +429,15 @@ export function validateManagedSegmentsPublication(
   if (value.dedup_same_page !== undefined && typeof value.dedup_same_page !== 'boolean') {
     return 'it carries malformed segment dedup flag';
   }
-  if (value.preserve_standing !== undefined && typeof value.preserve_standing !== 'boolean') {
-    return 'it carries malformed segment preserve standing flag';
-  }
-  if (value.promote_after_live !== undefined && typeof value.promote_after_live !== 'boolean') {
-    return 'it carries malformed segment promote flag';
-  }
-  if (value.rollback !== undefined && (!Array.isArray(value.rollback) || value.rollback.some((k) => typeof k !== 'string' || !STAGING_KEY_RE.test(k)))) {
-    return 'it carries malformed segment rollback keys';
-  }
-  if (value.rollback_on_gate_block !== undefined && (!Array.isArray(value.rollback_on_gate_block) || value.rollback_on_gate_block.some((k) => typeof k !== 'string' || !STAGING_KEY_RE.test(k)))) {
-    return 'it carries malformed segment gate rollback keys';
-  }
   if (!Array.isArray(value.moves)) return 'it carries malformed segment move entries';
   for (const m of value.moves) {
-    if (!isPlainObject(m) || typeof m.from !== 'string') return 'it carries a malformed segment move entry';
+    if (!isPlainObject(m) || !hasOnlyKeys(m, MOVE_ENTRY_KEYS) || typeof m.from !== 'string' || !WINDOW_KEY_RE.test(m.from)) {
+      return 'it carries a malformed segment move entry';
+    }
     if (!isPlainObject(m.to) || !hasOnlyKeys(m.to, SOURCE_WINDOW_KEYS)) return 'it carries unexpected fields on a segment move destination';
     try {
-      if (parseSourceWindow(m.to) === null) return 'it carries a malformed segment move destination';
+      const parsed = parseSourceWindow(m.to);
+      if (parsed === null || parsed.occurrence_id < 0) return 'it carries a malformed segment move destination';
     } catch {
       return 'it carries a malformed segment move destination';
     }
@@ -320,7 +493,12 @@ export async function buildWholePageProgressContext(
   };
 }
 
-/** Load matching whole-page progress for `ctx`, or null if absent, stale, or mismatched. */
+/**
+ * Load matching whole-page progress for `ctx`, or null if absent, stale, or mismatched.
+ * When `output.staged === true`, also verifies every completed segment with `facts > 0`
+ * has its matching off-table staged derivation row at `occurrence_id = -(ordinal + 1)`
+ * (fail-closed if a fact purge or cleanup removed a staged segment).
+ */
 export async function readWholePageProgress(
   engine: BrainEngine,
   ctx: WholePageProgressContext,
@@ -339,10 +517,65 @@ export async function readWholePageProgress(
   }
   const output = row.output;
   if (output.segment_count !== ctx.windows.length) return null;
+  const byOcc = new Map(rows.map((r) => [r.occurrenceId, r]));
   for (const item of output.completed) {
     if (ctx.windows[item.ordinal]?.window_text_sha !== item.sha) return null;
+    if (output.staged === true && item.facts > 0) {
+      const staged = byOcc.get(stagedOccurrenceIdForOrdinal(item.ordinal));
+      if (
+        !staged ||
+        staged.version !== WHOLE_PAGE_PROGRESS_VERSION ||
+        staged.state !== 'partial' ||
+        !sameBytes(staged.segmentSha256, ctx.segmentSha256) ||
+        !sameBytes(staged.contextHash, ctx.contextHash) ||
+        !isValidStagedSegmentOutput(staged.output) ||
+        staged.output.ordinal !== item.ordinal ||
+        staged.output.sha !== item.sha ||
+        staged.output.rows.length !== item.facts
+      ) {
+        return null;
+      }
+    }
   }
   return output;
+}
+
+/** Load all persisted off-table staged facts for `ordinals` in canonical ordinal order. */
+export async function readWholePageStagedRows(
+  engine: BrainEngine,
+  ctx: WholePageProgressContext,
+  completedByOrdinal: ReadonlyMap<number, WholePageCompletedWindow>,
+  persistedOrdinals: ReadonlySet<number>,
+): Promise<StagedFactRow[]> {
+  if (persistedOrdinals.size === 0) return [];
+  const occIds = [...persistedOrdinals].map(stagedOccurrenceIdForOrdinal);
+  const rows = await engine.readSegmentDerivations(ctx.pageId, {
+    kind: WHOLE_PAGE_PROGRESS_KIND,
+    occurrenceIds: occIds,
+  });
+  const byOcc = new Map(rows.map((r) => [r.occurrenceId, r]));
+  const ordered = [...persistedOrdinals].sort((a, b) => a - b);
+  const out: StagedFactRow[] = [];
+  for (const ord of ordered) {
+    const item = completedByOrdinal.get(ord);
+    if (!item || item.facts === 0) continue;
+    const staged = byOcc.get(stagedOccurrenceIdForOrdinal(ord));
+    if (
+      !staged ||
+      staged.version !== WHOLE_PAGE_PROGRESS_VERSION ||
+      staged.state !== 'partial' ||
+      !sameBytes(staged.segmentSha256, ctx.segmentSha256) ||
+      !sameBytes(staged.contextHash, ctx.contextHash) ||
+      !isValidStagedSegmentOutput(staged.output) ||
+      staged.output.ordinal !== ord ||
+      staged.output.sha !== item.sha ||
+      staged.output.rows.length !== item.facts
+    ) {
+      throw new Error(`missing or mismatched staged segment ${ord} for page ${ctx.pageId}`);
+    }
+    out.push(...staged.output.rows);
+  }
+  return out;
 }
 
 /** Build the `page_segment_derivations` row for whole-page progress (`receipt: null`). */
@@ -365,14 +598,34 @@ export function wholePageProgressDerivationInput(
   };
 }
 
+/** Build the `page_segment_derivations` row for one staged replacement segment (`occurrence_id = -(ordinal + 1)`). */
+export function wholePageStagedDerivationInput(
+  pageId: number,
+  segmentSha256: Uint8Array,
+  contextHash: Uint8Array,
+  entry: StagedSegmentEntry,
+): SegmentDerivationInput {
+  return {
+    pageId,
+    kind: WHOLE_PAGE_PROGRESS_KIND,
+    occurrenceId: stagedOccurrenceIdForOrdinal(entry.ordinal),
+    version: WHOLE_PAGE_PROGRESS_VERSION,
+    segmentSha256,
+    contextHash,
+    state: 'partial',
+    output: { v: 1, ordinal: entry.ordinal, sha: entry.sha, rows: entry.rows } satisfies StagedSegmentOutput,
+    receipt: null,
+  };
+}
+
 /**
- * Clear ONLY the whole-page progress row (`occurrence_id = 0`) for `pageId`,
- * preserving any manifest occurrence rows (`occurrence_id >= 1`) on segmented pages.
+ * Clear whole-page progress (`occurrence_id = 0`) and any staged replacement segment rows
+ * (`occurrence_id < 0`) for `pageId`, preserving all manifest occurrence rows (`occurrence_id >= 1`).
  */
 export async function clearWholePageProgress(db: BrainEngine, pageId: number): Promise<void> {
   const existing = await db.readSegmentDerivations(pageId, { kind: WHOLE_PAGE_PROGRESS_KIND });
-  if (!existing.some((r) => r.occurrenceId === WHOLE_PAGE_OCCURRENCE_ID)) return;
-  const keep = existing.map((r) => r.occurrenceId).filter((id) => id !== WHOLE_PAGE_OCCURRENCE_ID);
+  if (!existing.some((r) => r.occurrenceId <= WHOLE_PAGE_OCCURRENCE_ID)) return;
+  const keep = existing.map((r) => r.occurrenceId).filter((id) => id > WHOLE_PAGE_OCCURRENCE_ID);
   await db.retireSegmentDerivations(pageId, keep, { kind: WHOLE_PAGE_PROGRESS_KIND });
 }
 
@@ -383,6 +636,7 @@ export function mergeWholePageProgressOutput(
   gateBlocked: boolean,
   newestEnd: string | null,
   hadPriorFacts?: boolean,
+  staged?: boolean,
 ): WholePageProgressOutput {
   const completed = [...completedByOrdinal.values()].sort((a, b) => a.ordinal - b.ordinal);
   return {
@@ -391,6 +645,7 @@ export function mergeWholePageProgressOutput(
     completed,
     ...(gateBlocked ? { gate_blocked: true } : {}),
     ...(hadPriorFacts !== undefined ? { had_prior_facts: hadPriorFacts } : {}),
+    ...(staged ? { staged: true } : {}),
     newest_end: newestEnd,
   };
 }
@@ -420,12 +675,12 @@ export async function countPriorFactsForWholePageSnapshot(
     row.version !== WHOLE_PAGE_PROGRESS_VERSION ||
     row.state !== 'partial' ||
     !sameBytes(row.segmentSha256, sha256Bytes(expectedVersionToken)) ||
-    !isValidWholePageProgressOutput(row.output)
+    !isValidWholePageProgressOutput(row.output) ||
+    row.output.staged === true
   ) {
     return total;
   }
-  const occId = row.output.had_prior_facts === true ? WHOLE_PAGE_STAGING_OCCURRENCE_ID : WHOLE_PAGE_OCCURRENCE_ID;
-  const inFlightKeys = row.output.completed.map((c) => `${occId}:${c.ordinal}:${c.sha}`);
+  const inFlightKeys = row.output.completed.map((c) => `${WHOLE_PAGE_OCCURRENCE_ID}:${c.ordinal}:${c.sha}`);
   if (inFlightKeys.length === 0) return total;
   return countOutside(inFlightKeys);
 }

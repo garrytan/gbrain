@@ -95,7 +95,7 @@ import { recordTaintEdges } from '../trust/taint.ts';
 import { applyGateDecision, derivedGateConfig, derivedGateInput } from '../trust/derived-gate.ts';
 import { decideFactWrite, recordFlaggedRow } from '../write-gate-store.ts';
 import { sourceWindowKey, type SourceWindow } from '../page-body/derivations.ts';
-import { clearWholePageProgress, hexToBytes, validateManagedSegmentsPublication, validateManagedWholePageProgress, wholePageProgressDerivationInput, type BudgetCutPage, type ManagedWholePageProgress } from './conversation-page-progress.ts';
+import { clearWholePageProgress, hexToBytes, hydrateStagedFactRow, validateManagedSegmentsPublication, validateManagedWholePageProgress, wholePageProgressDerivationInput, wholePageStagedDerivationInput, type BudgetCutPage, type ManagedWholePageProgress } from './conversation-page-progress.ts';
 import { findCaptureDuplicate } from './capture-dedup.ts';
 import { normalizeSlot } from './slots.ts';
 import { unbackedEntitySql } from './withdrawal-schema.ts';
@@ -499,7 +499,10 @@ function entryProblem(entry: ConversationPageEntry): string | null {
     if (segProblem) return segProblem;
   }
   if (entry.progress !== undefined) {
-    const progProblem = validateManagedWholePageProgress(entry.progress, entry.complete, entry.version_token);
+    const progProblem = validateManagedWholePageProgress(entry.progress, entry.complete, entry.version_token, {
+      rowCount: entry.rows.length,
+      hasSegments: entry.segments !== undefined,
+    });
     if (progProblem) return progProblem;
   }
   const outcomes = entry.rows.filter(fact => OUTCOME_SOURCES.has(fact.source));
@@ -550,14 +553,6 @@ export interface ConversationSegmentsPublication {
   prior_gate_blocked?: boolean;
   /** Keep same-page capture deduplication active when prior unanchored rows of this page are not being retired (#12034). */
   dedup_same_page?: boolean;
-  /** Whole-page replacement over pre-existing standing prior facts (#7013): withhold non-outcome rows if gate-blocked. */
-  preserve_standing?: boolean;
-  /** In-flight whole-page staging keys (`-1:*`) to expire unconditionally on rollback/abort without touching standing rows. */
-  rollback?: readonly string[];
-  /** In-flight whole-page staging keys (`-1:*`) to expire if write-gate blocks this publication. */
-  rollback_on_gate_block?: readonly string[];
-  /** Retire standing facts via `live` BEFORE promoting staging keys via `moves` (atomic `-1:*` -> `0:*` swap). */
-  promote_after_live?: boolean;
 }
 
 const STAMP_BATCH_ROWS = 1000;
@@ -602,8 +597,41 @@ async function stampSourceWindows(tx: BrainEngine, ids: readonly number[], windo
  * fact whose value differs from the slot's latest value at its date is a
  * change (GBRA-574 B2: a return to an earlier value) and is stored.
  */
+/**
+ * Pre-check write-gate on staged off-table replacement rows (#7013, #12034):
+ * records hold/reject decisions once without touching the live `facts` table
+ * or duplicating `flag` records (which are recorded on final atomic publish).
+ */
+export async function checkStagedWriteGate(
+  tx: BrainEngine,
+  sourceId: string,
+  slug: string,
+  rows: readonly UnnumberedFact[],
+  requestId?: string,
+): Promise<boolean> {
+  if (!rows.length) return false;
+  const derivation = await conversationDerivation(tx, sourceId, slug);
+  const cfg = await derivedGateConfig(tx);
+  let blocked = false;
+  for (const row of rows) {
+    if (OUTCOME_SOURCES.has(row.source)) continue;
+    const decision = decideFactWrite(row, {
+      sourceId,
+      slug,
+      payload: { ...row, embedding: null },
+      input: derivedGateInput(derivation.trust, requestId),
+      cfg,
+    });
+    if (decision.action === 'hold' || decision.action === 'reject') {
+      blocked = true;
+      await applyGateDecision(tx, decision, { table: 'facts', sourceId }, async () => null);
+    }
+  }
+  return blocked;
+}
+
 export async function publishConversationFacts(tx: BrainEngine, sourceId: string, slug: string, rows: UnnumberedFact[],
-  opts: { scope: ConversationScope; requestId?: string; segments?: ConversationSegmentsPublication }): Promise<{ deleted: number; facts_inserted: number; duplicates_skipped: number; purged_skipped: number; gate_blocked?: boolean }> {
+  opts: { scope: ConversationScope; requestId?: string; segments?: ConversationSegmentsPublication; priorGateBlocked?: boolean }): Promise<{ deleted: number; facts_inserted: number; duplicates_skipped: number; purged_skipped: number; gate_blocked?: boolean }> {
   // GST-5200: resolve carried free relinks/promotes ONCE under the page lock BEFORE write-gate and capture dedup,
   // scoped strictly to rows being retired so an append never copies an active relink from another window and the
   // exact entity resolved here is what gets inserted (no second contradictory pass inside insertConversationFacts).
@@ -638,20 +666,17 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
   for (const { decision } of gated) if (decision && decision.action !== 'insert') await applyGateDecision(tx, decision, { table: 'facts', sourceId }, async () => null);
   const kept = gated.filter(({ decision }) => decision?.action !== 'hold' && decision?.action !== 'reject');
   const gateBlocked = kept.length < rows.length;
-  const effectiveGateBlocked = gateBlocked || segments?.prior_gate_blocked === true;
+  const effectiveGateBlocked = gateBlocked || opts.priorGateBlocked === true || segments?.prior_gate_blocked === true;
   const [active] = await tx.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug=$2
     AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.expired_at IS NULL AND NOT (f.source = ANY($3::text[]))`, [sourceId, slug, [...AUDIT_ROW_SOURCES]]);
   const hasActive = Number(active?.n ?? 0) > 0;
-  const retire = !segments && (!hasActive || (opts.scope === 'full' && !gateBlocked && kept.some(({ row }) => !OUTCOME_SOURCES.has(row.source))));
-  const segGateBlocked = !!segments?.preserve_standing && effectiveGateBlocked && hasActive;
-  const replacingPage = retire || (!!segments && !segGateBlocked && !segments.dedup_same_page);
+  const retire = !segments && (!hasActive || (opts.scope === 'full' && !effectiveGateBlocked && kept.some(({ row }) => !OUTCOME_SOURCES.has(row.source))));
+  const replacingPage = retire || (!!segments && !segments.dedup_same_page);
   // Only bypass same-page capture dedup when this publication is retiring prior rows of slug; gate-blocked and window-only batches deduplicate against retained rows.
   const scope = { engine: tx, sourceId, lane: CONVERSATION_FACTS_SOURCE_PREFIX, sessionId: null, anchor: null, ...(replacingPage ? { replacingPage: slug } : {}) };
   const published: typeof kept = [];
   let duplicates = 0;
-  const candidates = segGateBlocked
-    ? kept.filter(({ row }) => OUTCOME_SOURCES.has(row.source))
-    : (retire || opts.scope === 'window' || segments ? kept : kept.filter(({ row }) => OUTCOME_SOURCES.has(row.source)));
+  const candidates = retire || opts.scope === 'window' || segments ? kept : kept.filter(({ row }) => OUTCOME_SOURCES.has(row.source));
   for (const entry of candidates) {
     const { row } = entry;
     const [prior] = row.dimension && row.value && row.entity_slug ? await tx.executeRaw<{ value_hash: string }>(`SELECT value_hash FROM facts
@@ -666,19 +691,9 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
     if (retire) return replaceConversationFacts(tx, sourceId, slug, published.map(({ row }) => row), { skipRelinkCarry: true });
     let retiredWindows = 0;
     if (segments) {
-      const rollbackKeys = effectiveGateBlocked
-        ? [...(segments.rollback ?? []), ...(segments.rollback_on_gate_block ?? [])]
-        : [...(segments.rollback ?? [])];
-      if (rollbackKeys.length) retiredWindows += await clearConversationFacts(tx, sourceId, slug, { keys: rollbackKeys, keep: false, unanchored: false });
-      if (segments.promote_after_live) {
-        if (segments.live && !effectiveGateBlocked) retiredWindows += await clearConversationFacts(tx, sourceId, slug, { keys: segments.live, keep: true, unanchored: true });
-        if (segments.moves.length && !effectiveGateBlocked) retiredWindows += await moveSourceWindows(tx, sourceId, slug, segments.moves);
-        if (segments.replace.length && !effectiveGateBlocked) retiredWindows += await clearConversationFacts(tx, sourceId, slug, { keys: segments.replace, keep: false, unanchored: false });
-      } else {
-        if (segments.moves.length && !(segments.preserve_standing && effectiveGateBlocked)) retiredWindows += await moveSourceWindows(tx, sourceId, slug, segments.moves);
-        if (segments.replace.length && !effectiveGateBlocked) retiredWindows += await clearConversationFacts(tx, sourceId, slug, { keys: segments.replace, keep: false, unanchored: false });
-        if (segments.live && !effectiveGateBlocked) retiredWindows += await clearConversationFacts(tx, sourceId, slug, { keys: segments.live, keep: true, unanchored: true });
-      }
+      if (segments.moves.length) retiredWindows += await moveSourceWindows(tx, sourceId, slug, segments.moves);
+      if (segments.replace.length && !effectiveGateBlocked) retiredWindows += await clearConversationFacts(tx, sourceId, slug, { keys: segments.replace, keep: false, unanchored: false });
+      if (segments.live && !effectiveGateBlocked) retiredWindows += await clearConversationFacts(tx, sourceId, slug, { keys: segments.live, keep: true, unanchored: true });
     }
     const outcomes = published.some(({ row }) => OUTCOME_SOURCES.has(row.source))
       ? await tx.deleteConversationOutcomeRows(sourceId, slug) : [];
@@ -878,6 +893,7 @@ async function applyEntry(tx: BrainEngine, row: WriteRequest, entry: Conversatio
     if (inserted !== 1) throw opError('storage_error', 'A blocked conversation outcome was not written; the batch rolled back.',
       `Request ${row.request_id} could not record that ${entry.slug} in source ${row.source_id} is blocked, so none of its pages changed. Run the extraction again; report this if it repeats.`,
       { fix: receiptFix(row.request_id) });
+    await clearWholePageProgress(tx, page.id);
     await bumpConversationPublicationSeq(tx, row.source_id, entry.slug);
     return { ...base, status: 'blocked', reason: problem, page_outcome: 'non_extractable' };
   }
@@ -891,10 +907,14 @@ async function applyEntry(tx: BrainEngine, row: WriteRequest, entry: Conversatio
   }));
   // Entries frozen before #7013 carry no scope: a --since run counts as a window, an entry without its outcome as partial.
   const scope = entry.scope ?? (!entry.complete ? 'partial' : entry.selectors?.since ? 'window' : 'full');
-  const { deleted, facts_inserted, purged_skipped, gate_blocked } = await publishConversationFacts(tx, row.source_id, entry.slug, rows, { scope, requestId: row.id, ...(entry.segments ? { segments: entry.segments } : {}) });
+  const { deleted, facts_inserted, purged_skipped, gate_blocked } = await publishConversationFacts(tx, row.source_id, entry.slug, rows, {
+    scope,
+    requestId: row.id,
+    ...(entry.segments ? { segments: entry.segments } : {}),
+    ...(entry.progress?.prior_gate_blocked ? { priorGateBlocked: true } : {}),
+  });
   if (entry.progress?.action === 'upsert') {
-    const out = gate_blocked ? { ...entry.progress.output!, gate_blocked: true } : entry.progress.output!;
-    await tx.upsertSegmentDerivations([wholePageProgressDerivationInput(page.id, hexToBytes(entry.progress.segment_sha256_hex!), hexToBytes(entry.progress.context_hash_hex!), out)]);
+    await applyManagedProgressUpsert(tx, row.source_id, row.id, page.id, entry.slug, entry.visibility, entry.progress, gate_blocked === true);
   } else if (entry.progress?.action === 'clear' || entry.complete) {
     await clearWholePageProgress(tx, page.id);
   }
@@ -904,6 +924,46 @@ async function applyEntry(tx: BrainEngine, row: WriteRequest, entry: Conversatio
     ...(entry.progress?.action === 'clear' && !entry.complete ? { progress_cleared: true } : {}),
     page_outcome: outcome ? (outcome.source === TERMINAL_AUDIT_SOURCE ? 'complete' : 'non_extractable') : null, newest_end: entry.newest_end,
     vectors_dropped: vectors ? 0 : entry.rows.filter(fact => fact.embedding).length };
+}
+
+/** Persist a managed whole-page progress upsert (plus off-table staged replacement segments when `staged: true`). */
+async function applyManagedProgressUpsert(
+  tx: BrainEngine,
+  sourceId: string,
+  requestId: string,
+  pageId: number,
+  slug: string,
+  entryVisibility: 'private' | 'world',
+  progress: ManagedWholePageProgress,
+  liveGateBlocked: boolean,
+): Promise<void> {
+  const segSha = hexToBytes(progress.segment_sha256_hex!);
+  const ctxHash = hexToBytes(progress.context_hash_hex!);
+  const baseOut = progress.output!;
+  if (baseOut.staged === true) {
+    const stagedList = progress.staged_segments ?? [];
+    const tightened = stagedList.map((s) => ({
+      ordinal: s.ordinal,
+      sha: s.sha,
+      rows: s.rows.map((r) => ({ ...r, visibility: r.visibility === 'private' ? 'private' as const : entryVisibility })),
+    }));
+    const hydrated = tightened.flatMap((s) => s.rows.map((r, i) => hydrateStagedFactRow(r, slug, i, entryVisibility)));
+    const stagedBlocked = baseOut.gate_blocked === true || liveGateBlocked || await checkStagedWriteGate(tx, sourceId, slug, hydrated, requestId);
+    if (stagedBlocked) {
+      await clearWholePageProgress(tx, pageId);
+      const { staged: _drop, ...rest } = baseOut;
+      await tx.upsertSegmentDerivations([wholePageProgressDerivationInput(pageId, segSha, ctxHash, { ...rest, gate_blocked: true })]);
+      return;
+    }
+    if (progress.clear_existing_staged) await clearWholePageProgress(tx, pageId);
+    await tx.upsertSegmentDerivations([
+      wholePageProgressDerivationInput(pageId, segSha, ctxHash, baseOut),
+      ...tightened.map((s) => wholePageStagedDerivationInput(pageId, segSha, ctxHash, s)),
+    ]);
+    return;
+  }
+  const out = liveGateBlocked ? { ...baseOut, gate_blocked: true } : baseOut;
+  await tx.upsertSegmentDerivations([wholePageProgressDerivationInput(pageId, segSha, ctxHash, out)]);
 }
 
 /** Preparer for `managed_maintenance_conversation_facts`: a database-only batch publication holding every member's page key. */

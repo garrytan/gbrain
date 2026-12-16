@@ -17,6 +17,7 @@ import {
 import { writeDerivedFacts } from '../persistence/derived-facts.ts';
 import type { SourceWindow } from '../page-body/derivations.ts';
 import {
+  checkStagedWriteGate,
   enqueueManagedPage,
   notePurgedSkips,
   publishConversationFacts,
@@ -35,15 +36,20 @@ import {
   type DeclinedWindow,
 } from './conversation-window-extract.ts';
 import type { ExtractInput } from './extract.ts';
+import type { FactVisibility } from './visibility.ts';
 import {
+  clearWholePageProgress,
+  hydrateStagedFactRow,
   mergeWholePageProgressOutput,
+  readWholePageStagedRows,
   recordBudgetCutPage,
+  serializeStagedFactRow,
   sourceWindowKey,
   wholePageProgressDerivationInput,
-  wholePageStagingWindow,
-  WHOLE_PAGE_OCCURRENCE_ID,
-  WHOLE_PAGE_STAGING_OCCURRENCE_ID,
+  wholePageStagedDerivationInput,
   type BudgetCutPage,
+  type ManagedWholePageProgress,
+  type StagedSegmentEntry,
   type WholePageCompletedWindow,
   type WholePageProgressContext,
   type WholePageProgressOutput,
@@ -81,9 +87,12 @@ export interface WholePageLoopOutcome {
   segmentsThisRun: number;
   completedByOrdinal: Map<number, WholePageCompletedWindow>;
   windowedMode: boolean;
+  startedFresh: boolean;
+  hasFlushedInRun: boolean;
   hadPriorFacts: boolean;
   staging: boolean;
-  persistedStagingKeys: string[];
+  persistedStagedOrdinals: Set<number>;
+  pendingStagedSegments: StagedSegmentEntry[];
   gateBlocked: boolean;
   pendingRows: ConversationFactRow[];
   pendingWindows: Array<SourceWindow | null>;
@@ -97,6 +106,16 @@ export interface WholePageLoopOutcome {
   noiseScrubbedWindows: number;
   totalExtractedFacts: number;
   pageResolution: SaveTimeResolutionCounts;
+}
+
+export interface AssembledWholePagePublication {
+  rows: ConversationFactRow[];
+  segments: ConversationSegmentsPublication | undefined;
+  partialProgressOut: WholePageProgressOutput | null;
+  managedProgress: ManagedWholePageProgress | undefined;
+  priorGateBlocked: boolean;
+  stagedSegmentsToUpsert: StagedSegmentEntry[];
+  clearExistingStaged: boolean;
 }
 
 function pickLaterIso(a: string | null | undefined, b: string | null | undefined): string | null {
@@ -114,25 +133,58 @@ function sleep(ms: number): Promise<void> {
 
 function buildPartialWholePageSegments(opts: {
   relinkCarryAll: boolean;
-  staging: boolean;
   gateBlocked: boolean;
   pendingWindows: Array<SourceWindow | null>;
   pendingReplace: string[];
-  persistedStagingKeys: readonly string[];
 }): ConversationSegmentsPublication {
-  const { relinkCarryAll, staging, gateBlocked, pendingWindows, pendingReplace, persistedStagingKeys } = opts;
-  const windowOnly = !relinkCarryAll || (staging && gateBlocked);
+  const { relinkCarryAll, gateBlocked, pendingWindows, pendingReplace } = opts;
   return {
     windows: pendingWindows,
     moves: [],
-    replace: windowOnly ? [] : pendingReplace,
+    replace: relinkCarryAll ? pendingReplace : [],
     live: null,
-    ...(relinkCarryAll && !(staging && gateBlocked) ? { relink_carry_all: true } : {}),
-    ...(staging ? { preserve_standing: true } : {}),
+    ...(relinkCarryAll ? { relink_carry_all: true } : { dedup_same_page: true }),
     ...(gateBlocked ? { prior_gate_blocked: true } : {}),
-    ...(windowOnly ? { dedup_same_page: true } : {}),
-    ...(staging && persistedStagingKeys.length > 0 ? { rollback_on_gate_block: [...persistedStagingKeys] } : {}),
   };
+}
+
+/** Persist a partial unmanaged staged checkpoint exclusively into `page_segment_derivations` (zero live `facts` writes). */
+async function flushStagedPartialUnmanaged(opts: {
+  db: BrainEngine;
+  sourceId: string;
+  page: Page;
+  progressCtx: WholePageProgressContext;
+  segmentsLen: number;
+  completedByOrdinal: ReadonlyMap<number, WholePageCompletedWindow>;
+  gateBlocked: boolean;
+  newestEnd: string | null;
+  hadPriorFacts: boolean;
+  pendingRows: readonly ConversationFactRow[];
+  pendingStagedSegments: readonly StagedSegmentEntry[];
+  clearExistingStaged: boolean;
+}): Promise<{ nextGateBlocked: boolean }> {
+  const {
+    db, sourceId, page, progressCtx, segmentsLen, completedByOrdinal,
+    gateBlocked, newestEnd, hadPriorFacts, pendingRows, pendingStagedSegments, clearExistingStaged,
+  } = opts;
+  const nextGateBlocked = gateBlocked || await checkStagedWriteGate(db, sourceId, page.slug, pendingRows);
+  if (nextGateBlocked) {
+    await clearWholePageProgress(db, page.id);
+    const output = mergeWholePageProgressOutput(segmentsLen, completedByOrdinal, true, newestEnd, hadPriorFacts, false);
+    await db.upsertSegmentDerivations([
+      wholePageProgressDerivationInput(page.id, progressCtx.segmentSha256, progressCtx.contextHash, output),
+    ]);
+    return { nextGateBlocked: true };
+  }
+  if (clearExistingStaged) await clearWholePageProgress(db, page.id);
+  const output = mergeWholePageProgressOutput(segmentsLen, completedByOrdinal, false, newestEnd, hadPriorFacts, true);
+  await db.upsertSegmentDerivations([
+    wholePageProgressDerivationInput(page.id, progressCtx.segmentSha256, progressCtx.contextHash, output),
+    ...pendingStagedSegments.map((s) =>
+      wholePageStagedDerivationInput(page.id, progressCtx.segmentSha256, progressCtx.contextHash, s),
+    ),
+  ]);
+  return { nextGateBlocked: false };
 }
 
 export async function runWholePageSegmentLoop(opts: {
@@ -152,7 +204,7 @@ export async function runWholePageSegmentLoop(opts: {
   const staging = hadPriorFacts && relinkCarryAll;
 
   const completedByOrdinal = new Map<number, WholePageCompletedWindow>();
-  const persistedStagingKeys: string[] = [];
+  const persistedStagedOrdinals = new Set<number>();
   let anyRead = false;
   let noiseSkippedWindows = 0;
   let noiseScrubbedWindows = 0;
@@ -160,7 +212,7 @@ export async function runWholePageSegmentLoop(opts: {
   let totalExtractedFacts = 0;
   for (const item of prior?.completed ?? []) {
     completedByOrdinal.set(item.ordinal, item);
-    if (staging && item.facts > 0) persistedStagingKeys.push(`${WHOLE_PAGE_STAGING_OCCURRENCE_ID}:${item.ordinal}:${item.sha}`);
+    if (staging && prior?.staged === true && item.facts > 0) persistedStagedOrdinals.add(item.ordinal);
     if (item.read) anyRead = true;
     if (item.noise_skipped) noiseSkippedWindows++;
     if (item.noise_scrubbed) noiseScrubbedWindows++;
@@ -179,7 +231,7 @@ export async function runWholePageSegmentLoop(opts: {
   const pendingRows: ConversationFactRow[] = [];
   const pendingWindows: Array<SourceWindow | null> = [];
   const pendingReplace: string[] = [];
-  const pendingStagingKeys: string[] = [];
+  const pendingStagedSegments: StagedSegmentEntry[] = [];
   const pageResolution = emptySaveTimeResolutionCounts();
   const declinedThisRun: DeclinedWindow[] = [];
 
@@ -188,10 +240,18 @@ export async function runWholePageSegmentLoop(opts: {
     if (flushedCount === 0) return { saved: false, changed: false };
     const txResult = await writeDerivedFacts(state.engine, state.sourceId, page.slug, async (db) => {
       if (!(await checkCurrent(db))) return { saved: false as const, changed: true as const };
+      if (staging) {
+        const res = await flushStagedPartialUnmanaged({
+          db, sourceId: state.sourceId, page, progressCtx, segmentsLen: segments.length,
+          completedByOrdinal, gateBlocked, newestEnd, hadPriorFacts, pendingRows,
+          pendingStagedSegments, clearExistingStaged: !prior && !hasFlushedInRun,
+        });
+        return { saved: true as const, changed: false as const, published: null, nextGateBlocked: res.nextGateBlocked };
+      }
       const published = pendingRows.length > 0
         ? await publishConversationFacts(db, state.sourceId, page.slug, pendingRows, {
             scope: relinkCarryAll ? 'partial' : 'window',
-            segments: buildPartialWholePageSegments({ relinkCarryAll, staging, gateBlocked, pendingWindows, pendingReplace, persistedStagingKeys }),
+            segments: buildPartialWholePageSegments({ relinkCarryAll, gateBlocked, pendingWindows, pendingReplace }),
           })
         : null;
       const nextGateBlocked = gateBlocked || published?.gate_blocked === true;
@@ -214,8 +274,8 @@ export async function runWholePageSegmentLoop(opts: {
       notePurgedSkips(state.result, page.slug, txResult.published.purged_skipped);
     }
     if (staging) {
-      if (gateBlocked) persistedStagingKeys.length = 0;
-      else persistedStagingKeys.push(...pendingStagingKeys);
+      if (gateBlocked) persistedStagedOrdinals.clear();
+      else for (const s of pendingStagedSegments) persistedStagedOrdinals.add(s.ordinal);
     }
     persistedSegmentsThisRun += flushedCount;
     persistedTotalCompleted = completedByOrdinal.size;
@@ -223,7 +283,7 @@ export async function runWholePageSegmentLoop(opts: {
     pendingRows.length = 0;
     pendingWindows.length = 0;
     pendingReplace.length = 0;
-    pendingStagingKeys.length = 0;
+    pendingStagedSegments.length = 0;
     pendingSegmentsCount = 0;
     return { saved: true, changed: false };
   };
@@ -237,8 +297,7 @@ export async function runWholePageSegmentLoop(opts: {
       const seg = segments[ordinal]!;
       const window = await extractConversationWindowOrHalves(state, page, seg, rowNum, entityHints);
       const win = progressCtx.windows[ordinal]!;
-      const factWin = staging ? wholePageStagingWindow(win) : win;
-      const factWinKey = sourceWindowKey(factWin);
+      const winKey = sourceWindowKey(win);
       const survivingCount = window.rows.length;
 
       declinedThisRun.push(...window.declined);
@@ -256,11 +315,14 @@ export async function runWholePageSegmentLoop(opts: {
       totalExtractedFacts += survivingCount;
       for (const row of window.rows) {
         pendingRows.push(row);
-        pendingWindows.push(factWin);
+        pendingWindows.push(win);
       }
       if (survivingCount > 0) {
-        if (staging) pendingStagingKeys.push(factWinKey);
-        if (window.declined.length === 0 && !window.noiseSkipped) pendingReplace.push(factWinKey);
+        if (staging) {
+          pendingStagedSegments.push({ ordinal, sha: win.window_text_sha, rows: window.rows.map(serializeStagedFactRow) });
+        } else if (window.declined.length === 0 && !window.noiseSkipped) {
+          pendingReplace.push(winKey);
+        }
       }
       rowNum += window.extracted;
       mergeSaveTimeResolutionCounts(pageResolution, window.resolution);
@@ -290,26 +352,12 @@ export async function runWholePageSegmentLoop(opts: {
           state.result.pages_failed++;
           recordFailedPage(state.result, page.slug, 'the page changed during extraction; left unfinished for replay');
           return {
-            abortedChanged: true,
-            segmentsThisRun,
-            completedByOrdinal,
-            windowedMode: prior !== null || hasFlushedInRun,
-            hadPriorFacts,
-            staging,
-            persistedStagingKeys,
-            gateBlocked,
-            pendingRows,
-            pendingWindows,
-            pendingReplace,
-            rowNum,
-            newestEnd,
-            declinedThisRun,
+            abortedChanged: true, segmentsThisRun, completedByOrdinal,
+            windowedMode: prior !== null || hasFlushedInRun, startedFresh: prior === null, hasFlushedInRun,
+            hadPriorFacts, staging, persistedStagedOrdinals, pendingStagedSegments, gateBlocked,
+            pendingRows, pendingWindows, pendingReplace, rowNum, newestEnd, declinedThisRun,
             totalDeclinedCount: priorDeclinedCount + declinedThisRun.length,
-            anyRead,
-            noiseSkippedWindows,
-            noiseScrubbedWindows,
-            totalExtractedFacts,
-            pageResolution,
+            anyRead, noiseSkippedWindows, noiseScrubbedWindows, totalExtractedFacts, pageResolution,
           };
         }
       }
@@ -336,17 +384,31 @@ export async function runWholePageSegmentLoop(opts: {
     }
     if (pendingSegmentsCount > 0) {
       if (managedStart) {
-        const output = mergeWholePageProgressOutput(segments.length, completedByOrdinal, gateBlocked, newestEnd, hadPriorFacts);
         try {
-          await enqueueManagedPage(state, snapshot, managedStart, pendingRows, null, relinkCarryAll ? 'partial' : 'window', {
-            segments: buildPartialWholePageSegments({ relinkCarryAll, staging, gateBlocked, pendingWindows, pendingReplace, persistedStagingKeys }),
-            progress: {
-              action: 'upsert',
-              segment_sha256_hex: progressCtx.segmentSha256Hex,
-              context_hash_hex: progressCtx.contextHashHex,
-              output,
-            },
-          });
+          if (staging) {
+            const output = mergeWholePageProgressOutput(segments.length, completedByOrdinal, gateBlocked, newestEnd, hadPriorFacts, !gateBlocked);
+            await enqueueManagedPage(state, snapshot, managedStart, [], null, 'partial', {
+              progress: {
+                action: 'upsert',
+                segment_sha256_hex: progressCtx.segmentSha256Hex,
+                context_hash_hex: progressCtx.contextHashHex,
+                output,
+                ...(!gateBlocked ? { staged_segments: [...pendingStagedSegments] } : {}),
+                ...(!prior && !hasFlushedInRun ? { clear_existing_staged: true } : {}),
+              },
+            });
+          } else {
+            const output = mergeWholePageProgressOutput(segments.length, completedByOrdinal, gateBlocked, newestEnd, hadPriorFacts);
+            await enqueueManagedPage(state, snapshot, managedStart, pendingRows, null, relinkCarryAll ? 'partial' : 'window', {
+              segments: buildPartialWholePageSegments({ relinkCarryAll, gateBlocked, pendingWindows, pendingReplace }),
+              progress: {
+                action: 'upsert',
+                segment_sha256_hex: progressCtx.segmentSha256Hex,
+                context_hash_hex: progressCtx.contextHashHex,
+                output,
+              },
+            });
+          }
           enqueuedManaged = true;
         } catch (flushErr) {
           process.stderr.write(
@@ -395,30 +457,16 @@ export async function runWholePageSegmentLoop(opts: {
   }
 
   return {
-    abortedChanged: false,
-    segmentsThisRun,
-    completedByOrdinal,
-    windowedMode: prior !== null || hasFlushedInRun,
-    hadPriorFacts,
-    staging,
-    persistedStagingKeys,
-    gateBlocked,
-    pendingRows,
-    pendingWindows,
-    pendingReplace,
-    rowNum,
-    newestEnd,
-    declinedThisRun,
+    abortedChanged: false, segmentsThisRun, completedByOrdinal,
+    windowedMode: prior !== null || hasFlushedInRun, startedFresh: prior === null, hasFlushedInRun,
+    hadPriorFacts, staging, persistedStagedOrdinals, pendingStagedSegments, gateBlocked,
+    pendingRows, pendingWindows, pendingReplace, rowNum, newestEnd, declinedThisRun,
     totalDeclinedCount: priorDeclinedCount + declinedThisRun.length,
-    anyRead,
-    noiseSkippedWindows,
-    noiseScrubbedWindows,
-    totalExtractedFacts,
-    pageResolution,
+    anyRead, noiseSkippedWindows, noiseScrubbedWindows, totalExtractedFacts, pageResolution,
   };
 }
 
-/** Build the final `ConversationSegmentsPublication` (or undefined for single-shot atomic replacement). */
+/** Build the final `ConversationSegmentsPublication` (or undefined for single-shot / staged atomic replacement). */
 export function buildFinalWholePageSegments(opts: {
   loop: WholePageLoopOutcome;
   progressCtx: WholePageProgressContext;
@@ -427,52 +475,8 @@ export function buildFinalWholePageSegments(opts: {
   fullyProcessed: boolean;
 }): ConversationSegmentsPublication | undefined {
   const { loop, progressCtx, scope, relinkCarryAll, fullyProcessed } = opts;
-  if (!loop.windowedMode) return undefined;
+  if (!loop.windowedMode || loop.staging) return undefined;
   const canCollect = scope === 'full' && loop.totalExtractedFacts > 0 && !loop.gateBlocked;
-  if (loop.staging) {
-    const priorKeys = [...new Set(loop.persistedStagingKeys)];
-    if (!fullyProcessed) {
-      const windowOnly = loop.gateBlocked;
-      return {
-        windows: loop.pendingWindows,
-        moves: [],
-        replace: windowOnly ? [] : loop.pendingReplace,
-        live: null,
-        preserve_standing: true,
-        ...(!windowOnly ? { relink_carry_all: true } : { dedup_same_page: true }),
-        ...(loop.gateBlocked ? { prior_gate_blocked: true } : {}),
-        ...(priorKeys.length > 0 ? { rollback_on_gate_block: priorKeys } : {}),
-      };
-    }
-    const settledWindows = loop.pendingWindows.map((w) => (w ? { ...w, occurrence_id: WHOLE_PAGE_OCCURRENCE_ID } : null));
-    if (canCollect) {
-      if (priorKeys.length === 0) return undefined;
-      const moves = priorKeys.map((from) => {
-        const [, ordStr, sha] = from.split(':');
-        return { from, to: { occurrence_id: WHOLE_PAGE_OCCURRENCE_ID, window_ordinal: Number(ordStr), window_text_sha: sha! } };
-      });
-      return {
-        windows: settledWindows,
-        moves,
-        replace: [],
-        live: priorKeys,
-        promote_after_live: true,
-        preserve_standing: true,
-        relink_carry_all: true,
-        rollback_on_gate_block: priorKeys,
-      };
-    }
-    return {
-      windows: settledWindows,
-      moves: [],
-      replace: [],
-      live: null,
-      preserve_standing: true,
-      dedup_same_page: true,
-      ...(loop.gateBlocked ? { prior_gate_blocked: true } : {}),
-      ...(priorKeys.length > 0 ? { rollback: priorKeys } : {}),
-    };
-  }
   const liveKeys = fullyProcessed && canCollect
     ? progressCtx.windows.filter((_, i) => (loop.completedByOrdinal.get(i)?.facts ?? 0) > 0).map(sourceWindowKey)
     : null;
@@ -486,4 +490,102 @@ export function buildFinalWholePageSegments(opts: {
     ...(loop.gateBlocked ? { prior_gate_blocked: true } : {}),
     ...(windowOnlyFinal ? { dedup_same_page: true } : {}),
   };
+}
+
+/** Assemble final rows, segment metadata, and progress mutations (combining off-table staged rows atomically on completion). */
+export async function assembleWholePagePublication(opts: {
+  engine: BrainEngine;
+  slug: string;
+  factVisibility: FactVisibility;
+  segmentsLen: number;
+  loop: WholePageLoopOutcome;
+  progressCtx: WholePageProgressContext;
+  scope: ConversationScope;
+  relinkCarryAll: boolean;
+  fullyProcessed: boolean;
+}): Promise<AssembledWholePagePublication> {
+  const { engine, slug, factVisibility, segmentsLen, loop, progressCtx, scope, relinkCarryAll, fullyProcessed } = opts;
+  if (loop.staging) {
+    if (!fullyProcessed && loop.windowedMode) {
+      const partialProgressOut = mergeWholePageProgressOutput(
+        segmentsLen, loop.completedByOrdinal, loop.gateBlocked, loop.newestEnd, loop.hadPriorFacts, !loop.gateBlocked,
+      );
+      const stagedSegmentsToUpsert = loop.gateBlocked ? [] : [...loop.pendingStagedSegments];
+      const clearExistingStaged = loop.startedFresh && !loop.hasFlushedInRun;
+      return {
+        rows: [],
+        segments: undefined,
+        partialProgressOut,
+        managedProgress: {
+          action: 'upsert',
+          segment_sha256_hex: progressCtx.segmentSha256Hex,
+          context_hash_hex: progressCtx.contextHashHex,
+          output: partialProgressOut,
+          ...(stagedSegmentsToUpsert.length ? { staged_segments: stagedSegmentsToUpsert } : {}),
+          ...(clearExistingStaged ? { clear_existing_staged: true } : {}),
+        },
+        priorGateBlocked: loop.gateBlocked,
+        stagedSegmentsToUpsert,
+        clearExistingStaged,
+      };
+    }
+    const stagedRows = fullyProcessed && !loop.gateBlocked && loop.persistedStagedOrdinals.size > 0
+      ? (await readWholePageStagedRows(engine, progressCtx, loop.completedByOrdinal, loop.persistedStagedOrdinals))
+          .map((r, i) => hydrateStagedFactRow(r, slug, i, factVisibility))
+      : [];
+    const rows = [...stagedRows, ...loop.pendingRows].map((r, i) => ({ ...r, row_num: i }));
+    return {
+      rows,
+      segments: undefined,
+      partialProgressOut: null,
+      managedProgress: fullyProcessed
+        ? { action: 'clear', ...(loop.gateBlocked ? { prior_gate_blocked: true } : {}) }
+        : undefined,
+      priorGateBlocked: loop.gateBlocked,
+      stagedSegmentsToUpsert: [],
+      clearExistingStaged: false,
+    };
+  }
+
+  const segmentsPub = buildFinalWholePageSegments({ loop, progressCtx, scope, relinkCarryAll, fullyProcessed });
+  const partialProgressOut = !fullyProcessed && loop.windowedMode
+    ? mergeWholePageProgressOutput(segmentsLen, loop.completedByOrdinal, loop.gateBlocked, loop.newestEnd, loop.hadPriorFacts)
+    : null;
+  const managedProgress: ManagedWholePageProgress | undefined = partialProgressOut
+    ? { action: 'upsert', segment_sha256_hex: progressCtx.segmentSha256Hex, context_hash_hex: progressCtx.contextHashHex, output: partialProgressOut }
+    : fullyProcessed ? { action: 'clear' } : undefined;
+  return {
+    rows: loop.pendingRows,
+    segments: segmentsPub,
+    partialProgressOut,
+    managedProgress,
+    priorGateBlocked: loop.gateBlocked,
+    stagedSegmentsToUpsert: [],
+    clearExistingStaged: false,
+  };
+}
+
+/** Persist an unmanaged staged partial checkpoint from `assembleWholePagePublication` (e.g. `--segment-limit`). */
+export async function persistUnmanagedStagedPartial(opts: {
+  engine: BrainEngine;
+  sourceId: string;
+  page: Page;
+  progressCtx: WholePageProgressContext;
+  segmentsLen: number;
+  loop: WholePageLoopOutcome;
+  assembled: AssembledWholePagePublication;
+}): Promise<void> {
+  const { engine, sourceId, page, progressCtx, segmentsLen, loop, assembled } = opts;
+  await writeDerivedFacts(engine, sourceId, page.slug, async (db) => {
+    await flushStagedPartialUnmanaged({
+      db, sourceId, page, progressCtx, segmentsLen,
+      completedByOrdinal: loop.completedByOrdinal,
+      gateBlocked: loop.gateBlocked,
+      newestEnd: loop.newestEnd,
+      hadPriorFacts: loop.hadPriorFacts,
+      pendingRows: loop.pendingRows,
+      pendingStagedSegments: assembled.stagedSegmentsToUpsert,
+      clearExistingStaged: assembled.clearExistingStaged,
+    });
+  });
 }
