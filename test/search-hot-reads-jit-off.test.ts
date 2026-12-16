@@ -95,7 +95,7 @@ describe('statement-local jitOff on hot search reads', () => {
     expect(pagesCalls[1]!.opts).toBeUndefined();
   });
 
-  test('PostgresEngine.searchKeyword passes { jitOff: true } to executeRaw for readOrTokenShares', async () => {
+  test('PostgresEngine.searchKeyword passes { jitOff: true } to executeRaw for readOrTokenShares on excludePrivate reads only', async () => {
     const fake = makeFakeSql(() => []);
     const engine = new PostgresEngine() as unknown as Record<string, unknown>;
     engine._sql = fake.sql;
@@ -108,10 +108,12 @@ describe('statement-local jitOff on hot search reads', () => {
       return [];
     };
 
+    await (engine as unknown as PostgresEngine).searchKeyword('quarterly widget roadmap', { orFallback: true, orFill: true, excludePrivate: true });
     await (engine as unknown as PostgresEngine).searchKeyword('quarterly widget roadmap', { orFallback: true, orFill: true });
     const tokenShareCalls = rawCalls.filter(c => c.sql.includes('most_common_elems'));
-    expect(tokenShareCalls.length).toBe(1);
+    expect(tokenShareCalls.length).toBe(2);
     expect(tokenShareCalls[0]!.opts).toEqual({ jitOff: true });
+    expect(tokenShareCalls[1]!.opts).toBeUndefined();
   });
 
   test('search-reads and alias-fanout-reads pass { jitOff: true } on private-filtered hot search reads only', async () => {
