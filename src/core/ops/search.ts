@@ -61,7 +61,7 @@ import { entitySavedFacts, stripCollapseColumns } from '../search/entity-facts.t
 import { FACT_MATCH_STOPWORDS, matchingSavedFacts } from '../search/saved-facts-match.ts';
 import { collapseFactReads } from '../facts/capture-dedup.ts';
 import { mentionCoverageNotice, readMentionCoverage } from '../mentions/coverage.ts';
-import { keepEnumeratedRows, keywordCountMeta, keywordOnlyBounds, parseSearchPaging, queryKeywordCountFilters, queryUnlistedCountFilters, readKeywordPage, startKeywordCount, withCountMeta } from '../search/keyword-paging.ts';
+import { keepEnumeratedRows, keywordCountMeta, keywordOnlyBounds, parseSearchPaging, queryKeywordCountFilters, queryUnlistedCountFilters, readKeywordPage, runKeywordOnlySearch, startKeywordCount, withCountMeta } from '../search/keyword-paging.ts';
 import { searchLimitCap } from '../search/eval-pool-depth.ts';
 import { heldFilesNotice, stampHeldHits } from '../persistence/held-reads.ts';
 import { opError } from './contract.ts';
@@ -433,19 +433,19 @@ async function buildRetrievalResponseMeta(
     // Facts saved about the entity the query names come first (newest first, one hop through entities they name).
     timed('entity_facts', opts.entity && ctx.emitResponseMeta ? entitySavedFacts(ctx.engine, opts.entity, { remote: ctx.remote !== false, excludePrivate, minTrust: scope.minTrust, operators: opts.operators }) : []),
     timed('saved_facts', matchingSavedFacts(ctx, scope, queryText, aliases.flatMap(a => [a.name, a.alias]), opts.operators)),
-    timed('held', stampHeldHits(ctx.engine, results as SearchResult[], scope, relevance, ctx).catch(() => ({ coverage: [], couldAffect: 0 }))),
+    timed('held', stampHeldHits(ctx.engine, results as SearchResult[], scope, relevance, ctx).catch(() => null)),
     // GBRA-133 PR 2a.5: per-source freshness from the notifier's cached coverage record (no git call).
     timed('freshness', readSourceFreshness(ctx.engine, scope)),
     timed('embedding_held', countEmbeddingHeld(ctx.engine, readinessScope, relevance)),
     timed('filter_hint', opts.filterHintFor ? searchFilterHint(ctx, scope, excludePrivate, queryText, results as SearchResult[], opts.types, opts.filterHintFor) : null),
   ]);
-  const heldFiles = held.coverage;
+  const heldFiles = held?.coverage ?? [];
   const topHitExact = pendingCount?.top_counted === false;
   const pendingCappedZero = pendingCount?.capped === true && pendingCount.could_affect === 0 && !topHitExact;
   const pending = topHitExact ? { ...pendingCount!, could_affect: 0 } : pendingCount;
   if (filterNotice) ctx.emitNotice?.(filterNotice);
   const heldBySource = new Map(heldFiles.map(h => [h.source_id, h.missing + h.stale]));
-  const freshness = sourceFreshness.map(f => ({ ...f, held_count: heldBySource.get(f.source_id) ?? 0 }));
+  const freshness = sourceFreshness.map(f => ({ ...f, held_count: held ? heldBySource.get(f.source_id) ?? 0 : undefined }));
   // A fact the facts arm already returned as a row is not repeated beside the blocks.
   const factRowIds = new Set((results as SearchResult[]).flatMap(r => r.fact_row ? [r.fact_row.id] : []));
   // #7043: a matched fact may copy an entity fact; the merged list collapses again before the response.
@@ -489,14 +489,14 @@ async function buildRetrievalResponseMeta(
     ...(heldTotal ? { held_files: heldTotal } : {}),
     ...(embedding ? { embedding_held: embedding.total } : {}),
     could_affect: { ...(pending && !pendingCappedZero ? { pending_projection: pending.could_affect } : {}), ...(pending?.could_affect && pending.could_affect_images ? { pending_images: pending.could_affect_images } : {}),
-      ...(heldTotal && held.couldAffect !== null ? { held_files: held.couldAffect } : {}),
+      ...(heldTotal && held?.couldAffect != null ? { held_files: held.couldAffect } : {}),
       ...(embedding ? { embedding_held: embedding.could_affect } : {}) },
     ...(pending?.capped || embedding?.capped ? { capped: true as const } : {}),
     ...(topHitExact ? { top_hit_exact: true as const } : {}),
     ...(pending && rebuild ? { rebuild } : {}),
   } : undefined;
-  const heldNotice = heldFilesNotice(held.couldAffect === 0 ? [] : heldFiles, ctx.remote !== false, held.couldAffect ?? undefined,
-    embedding?.could_affect ? embedding : undefined);
+  const heldNotice = heldFilesNotice(held?.couldAffect === 0 ? [] : heldFiles, ctx.remote !== false, held?.couldAffect ?? undefined,
+    embedding?.could_affect ? embedding : undefined, !held);
   if (heldNotice) ctx.emitNotice?.(heldNotice);
   const degraded = [...(m?.degraded ?? [])];
   if (safeIndexPending) degraded.push({ stage: 'safe_index_pending' });
@@ -808,15 +808,17 @@ const search: Operation = {
       }
       const lexicalDone = Promise.withResolvers<void>();
       const keywordCount = page || ops.ftsExclusionsOmitted ? null : timings.overlap('keyword_count', startKeywordCount(ctx.engine, ops.compiledWebsearchQuery, undefined, keywordOpts, lexicalDone.promise));
-      let keywordBound: DegradedStageEntry | undefined;
-      const bounds = page ? {} : await keywordOnlyBounds(ctx.engine, ops.compiledWebsearchQuery, bound => { keywordBound = bound; }, setup);
+      const keywordDegraded: DegradedStageEntry[] = [];
+      const addKeywordDegraded = (entry: DegradedStageEntry) => { if (!keywordDegraded.some(d => d.stage === entry.stage)) keywordDegraded.push(entry); };
+      const bounds = page ? {} : await keywordOnlyBounds(ctx.engine, ops.compiledWebsearchQuery, addKeywordDegraded, setup);
       const kwLimit = !page && ops.hasExclusions ? Math.min(limit * 2, searchLimitCap()) : limit;
-      const rawKw = page ? page.rows : filterExcludedRows(dedupResults(await timings.stage('lexical', () => ctx.engine.searchKeyword(ops.compiledWebsearchQuery, { limit: kwLimit, offset, ...keywordOpts, ...bounds })).finally(lexicalDone.resolve)), ops).slice(0, limit);
+      const rawKw = page ? page.rows : filterExcludedRows(dedupResults(await timings.stage('lexical', () => runKeywordOnlySearch(ctx.engine, ops.compiledWebsearchQuery, { limit: kwLimit, offset, ...keywordOpts, ...bounds }, addKeywordDegraded)).finally(lexicalDone.resolve)), ops).slice(0, limit);
+      if (page?.bound) addKeywordDegraded(page.bound);
       const results = await keepFrontmatterMatches(ctx.engine, rawKw.map(r => ({ ...r })), where);
       await stampKeywordRows(ctx, results, { ...scope, excludePrivate }, queryText, startedAt, timings, paging.match === 'keyword' && !names);
       return evidenceOutput(ctx, p, results, plan, { ...scope, excludePrivate }, null, snippetCap, timings,
         async (rows, operatorMeetings) => withCountMeta(withCountMeta(await buildRetrievalResponseMeta(ctx, scope, ops.cleanQuery, rows, null, { conceptHint: true, types, typeFilterNotice: typeFilter.notice, filterHintFor: { op: 'search', p }, timings, operatorMeetings, operators: ops }),
-          page ?? (keywordCount ? keywordCountMeta(await timings.part('response', 'keyword_count', () => keywordCount), offset + limit) : { meta: {} })), { meta: {}, degraded: keywordBound ?? page?.bound }), page !== null, undefined, ops);
+          page ?? (keywordCount ? keywordCountMeta(await timings.part('response', 'keyword_count', () => keywordCount), offset + limit) : { meta: {} })), { meta: {}, degraded: keywordDegraded }), page !== null, undefined, ops);
     }
 
     let capturedMeta: HybridSearchMeta | null = null;

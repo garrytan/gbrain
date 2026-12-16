@@ -37,7 +37,7 @@ export const POST_UPGRADE_NOTES: Array<(engine: BrainEngine) => Promise<string |
 export function bannerFindingLine({ spec, check, state }: WaveFinding, opts: { human?: boolean } = {}): string {
   const prefix = opts.human ? '  ' : '[AGENT]   ';
   if (state === 'unknown') return `${prefix}${spec.id}: could not be checked (health unknown)`;
-  const kind = waveRepairKind(spec);
+  const kind = waveRepairKind(spec, check);
   const source = findingSource({ check });
   const how = kind && repairSpec(kind).explicit_only ? `explicit_kind_required; preview with: ${repairPreviewCommand(kind, { source })}`
     : spec.resolution === 'repair' ? 'repairable after the user agrees' : spec.resolution === 'operator' ? 'needs an operator action' : 'reported only; no command clears it yet';
