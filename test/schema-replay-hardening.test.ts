@@ -29,6 +29,9 @@ import {
   shouldSkipSchemaReplay,
   stampSchemaReplayIfAtHead,
 } from '../src/core/postgres-engine/schema-replay.ts';
+import { directPoolProfile, noteDirectPoolLease, setDirectPoolProfile } from '../src/core/direct-pool-profile.ts';
+import { CheckoutGauge } from '../src/core/pool-gauge.ts';
+import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { withReadDeadline } from '../src/core/read-deadline.ts';
 import { withRequestSignal } from '../src/core/request-signal.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -270,6 +273,70 @@ describe('GST-7031 lock-internal schema replay fast-path', () => {
     await Promise.all([pA, pC]);
     expect(cEntered).toBe(true);
     expect(order).toEqual(['A:start', 'A:end', 'C:start', 'C:end']);
+  });
+
+  test('withReservedConnection re-checks isDualPoolActive after await cm.ddl() when one_shot promotes mid-await', async () => {
+    const prevProfile = directPoolProfile();
+    const log: string[] = [];
+    const makePool = (label: string, max: number) => ({
+      options: { max },
+      reserve: async () => {
+        log.push(`reserve:${label}`);
+        return { unsafe: async () => [], release: () => { log.push(`release:${label}`); } };
+      },
+    });
+    const readPool = makePool('read', 2);
+    const directPool = makePool('direct', 1);
+    const engine = Object.create(PostgresEngine.prototype) as PostgresEngine;
+    Object.defineProperty(engine, 'sql', { get: () => readPool });
+    Object.defineProperty(engine, 'checkoutGauge', { value: new CheckoutGauge(), writable: true });
+    Object.defineProperty(engine, '_pageTransaction', { value: false });
+    Object.defineProperty(engine, 'connectionManager', {
+      value: {
+        isDualPoolActive: () => directPoolProfile() !== 'one_shot',
+        hasDirectDdlRoute: () => true,
+        describeMode: () => ({ direct_pool_size: 1 }),
+        ddl: async () => {
+          noteDirectPoolLease();
+          return directPool;
+        },
+      },
+      writable: true,
+    });
+    setDirectPoolProfile('one_shot');
+    try {
+      await engine.withReservedConnection(async () => 'ok', { selfContained: true });
+      expect(log).toEqual(['reserve:read', 'release:read']);
+    } finally {
+      setDirectPoolProfile(prevProfile);
+    }
+  });
+
+  test('withReservedConnection skips isDualPoolActive on ordinary route and inside page transactions', async () => {
+    const log: string[] = [];
+    const readPool = {
+      options: { max: 2 },
+      reserve: async () => {
+        log.push('reserve:read');
+        return { unsafe: async () => [], release: () => { log.push('release:read'); } };
+      },
+    };
+    const makeStub = (inTx: boolean) => {
+      const engine = Object.create(PostgresEngine.prototype) as PostgresEngine;
+      Object.defineProperty(engine, 'sql', { get: () => readPool });
+      Object.defineProperty(engine, 'checkoutGauge', { value: new CheckoutGauge(), writable: true });
+      Object.defineProperty(engine, '_pageTransaction', { value: inTx });
+      Object.defineProperty(engine, 'connectionManager', {
+        value: {
+          isDualPoolActive: () => { throw new Error('should not inspect dual-pool state'); },
+        },
+        writable: true,
+      });
+      return engine;
+    };
+    await makeStub(false).withReservedConnection(async () => 'ok', { route: 'ordinary' });
+    await makeStub(true).withReservedConnection(async () => 'ok');
+    expect(log).toEqual(['reserve:read', 'release:read', 'reserve:read', 'release:read']);
   });
 });
 

@@ -111,7 +111,7 @@ describeE2E('GST-7031 concurrent schema starts, fast-path skip, and zero-40P01 s
     // Roll back to v351 with legacy idx_facts_fts so v352 (facts_keyword_leaf) executes live during the herd.
     await pg.engine.executeRaw(`DROP INDEX IF EXISTS idx_facts_fts`);
     await pg.engine.executeRaw(`CREATE INDEX idx_facts_fts ON facts USING gin (to_tsvector('english'::regconfig, fact || ' ' || replace(COALESCE(entity_slug, ''), '-', ' '))) WHERE expired_at IS NULL`);
-    await pg.engine.setConfig('version', String(LATEST_VERSION - 1));
+    await pg.engine.setConfig('version', '351');
     await pg.engine.executeRaw(`DELETE FROM config WHERE key = $1`, [SCHEMA_REPLAY_FINGERPRINT_KEY]);
 
     const deadlocksBefore = await dbDeadlockCount(admin, dbName);

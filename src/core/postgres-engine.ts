@@ -1083,11 +1083,10 @@ export class PostgresEngine implements BrainEngine {
     let pool = this.sql;
     let releasePermit: (() => void) | null = null;
     const cm = this.connectionManager;
-    const dualPoolActive = Boolean(cm?.isDualPoolActive());
-    if (!this._pageTransaction && opts?.route !== 'ordinary' && cm && (dualPoolActive || (opts?.selfContained && cm.hasDirectDdlRoute?.()))) {
+    if (!this._pageTransaction && opts?.route !== 'ordinary' && cm && (cm.isDualPoolActive() || (opts?.selfContained && cm.hasDirectDdlRoute?.()))) {
       try {
         const direct = await cm.ddl();
-        releasePermit = tryAcquirePoolLongHold(direct, cm.describeMode().direct_pool_size ?? DEFAULT_DIRECT_POOL_SIZE, dualPoolActive ? undefined : { selfContained: opts?.selfContained });
+        releasePermit = tryAcquirePoolLongHold(direct, cm.describeMode().direct_pool_size ?? DEFAULT_DIRECT_POOL_SIZE, cm.isDualPoolActive() ? undefined : { selfContained: opts?.selfContained });
         if (releasePermit) pool = direct;
       } catch {
         // A disabled direct route falls back to the same bounded ordinary pool.
