@@ -798,7 +798,7 @@ export async function listStaleChunks(exec: ScopedRead, column: string, opts?: {
           WHERE cc.${staleColId} IS NULL AND p.deleted_at IS NULL
             AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip') AND NOT ${budgetLimited}
               AND ${generation}
-            AND (cc.page_id, cc.chunk_index) > (${afterPid}, ${afterIdx})
+            AND (cc.page_id, cc.chunk_index) > (${afterPid}, ${afterIdx}) AND p.id >= ${afterPid}
           ORDER BY cc.page_id, cc.chunk_index
           LIMIT ${limit}
         `);
@@ -812,7 +812,7 @@ export async function listStaleChunks(exec: ScopedRead, column: string, opts?: {
           AND p.source_id = ${opts.sourceId}
           AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip') AND NOT ${budgetLimited}
               AND ${generation}
-          AND (cc.page_id, cc.chunk_index) > (${afterPid}, ${afterIdx})
+          AND (cc.page_id, cc.chunk_index) > (${afterPid}, ${afterIdx}) AND p.id >= ${afterPid}
         ORDER BY cc.page_id, cc.chunk_index
         LIMIT ${limit}
       `);
