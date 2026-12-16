@@ -1,3 +1,7 @@
+---
+important: regression
+---
+
 **Recall now captures frontmatter `supersedes` links on the default schema pack, promotes live canonical superseding pages ahead of stale records, and surfaces supersession metadata in structured results.**
 
 ### Fixed
