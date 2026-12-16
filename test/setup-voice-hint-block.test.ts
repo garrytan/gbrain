@@ -861,12 +861,19 @@ describe('voice-hint Pass 2 hardening: concurrency, doctor quoting/preservation,
     bfDoc.entries = bfDoc.entries.filter((e) => e.path !== agentsB);
     writeFileSync(bfLedgerPath, JSON.stringify(bfDoc, null, 2));
     writeFileSync(agentsB, read(agentsB).replace(/<!-- gbrain voice-hint v\d+/, '<!-- gbrain voice-hint v0'));
+    let refreshB: string[] = [];
     withEnv(b.env, () => {
       const views = voiceHintViews();
       const vb = views.find((v) => v.path === agentsB);
       expect(vb?.state).toBe('stale');
       expect(vb?.refresh_argv).not.toContain('--no-instructions');
+      expect(vb?.refresh_argv).toContain('--instructions');
+      refreshB = vb!.refresh_argv;
     });
+    const execB = await setup(b, refreshB.slice(2));
+    expect(execB.exitCode).toBe(0);
+    expect(read(agentsB)).toContain(BRAIN_FIRST_BEGIN);
+    expect(read(agentsB)).toContain('<!-- gbrain voice-hint v1');
 
     // Plain Codex --remove still removes active AGENTS.override.md even when an unrecorded secondary AGENTS.md is EISDIR
     const b2 = box();

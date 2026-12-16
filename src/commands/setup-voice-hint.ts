@@ -609,12 +609,13 @@ export function voiceHintViews(): VoiceHintView[] {
     // Only pass --no-instructions when this exact surface declined brain-first or no brain-first block is present on disk.
     const bfOnDisk = bf?.status === 'installed' ? 'present' : inspectBrainFirst(path).state;
     const skipInstructions = (bf?.status === 'declined' && bfOnDisk !== 'current' && bfOnDisk !== 'stale') || (bf === undefined && (bfOnDisk === 'no_file' || bfOnDisk === 'absent'));
+    const keepLiveInstructions = !skipInstructions && bf?.status !== 'installed' && (bfOnDisk === 'current' || bfOnDisk === 'stale');
     const refresh_argv = [
       'gbrain', 'setup', harness, '--instructions-only',
       ...(access?.kind === 'mcp' && access.server !== 'gbrain' ? ['--name', access.server] : []),
       ...(access?.kind === 'mcp' && access.surface ? ['--surface', access.surface] : []),
       ...(access?.kind === 'mcp' && access.serves === 'several' ? ['--serves', 'several'] : []),
-      ...(skipInstructions ? ['--no-instructions'] : []),
+      ...(skipInstructions ? ['--no-instructions'] : keepLiveInstructions ? ['--instructions'] : []),
       flag,
       ...(harness === 'openclaw' ? ['--workspace', dirname(path)] : []),
       ...(harness === 'claude-code' && basename(path) === 'CLAUDE.local.md' ? ['--scope', 'project'] : []),
