@@ -22,7 +22,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { runPhaseSynthesize } from '../src/core/cycle/synthesize.ts';
+import { __testing as synthTesting, runPhaseSynthesize } from '../src/core/cycle/synthesize.ts';
+import { summaryProvenanceLines } from '../src/core/cycle/dream-provenance.ts';
+import { withLocalScope } from '../src/core/engine-scope.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
@@ -450,5 +452,176 @@ test('#10933 regression: unrestricted public dream outputs continue updating dre
     expect(summary.page.compiled_truth).toContain('**Pages written:** 1.');
     expect(summary.page.compiled_truth).toContain(`- [[${slug}]]`);
     expect(readFileSync(join(root, `${summarySlug}.md`), 'utf8')).toContain(`- [[${slug}]]`);
+  });
+}, 120_000);
+
+test('#10933 regression: public dream summary still writes under withLocalScope when a sibling owner_only (imessage) source exists', async () => {
+  await fixture(async ({ engine, sourceId, root, opts }) => {
+    const siblingId = `imessage-sibling-${randomUUID().slice(0, 8)}`;
+    await engine.transaction(async tx => {
+      await tx.executeRaw("SELECT set_config('gbrain.topology_change', 'on', true)");
+      await tx.executeRaw(
+        `INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"kind":"imessage"}'::jsonb) ON CONFLICT (id) DO NOTHING`,
+        [siblingId],
+      );
+    });
+    try {
+      const report = await withLocalScope(() => runPhaseSynthesize(engine, opts));
+      expect({ status: report.status, error: report.error }).toEqual({ status: 'ok', error: undefined });
+      expect(report.details.pages_written).toBe(1);
+      const slug = await outputSlug(engine, sourceId);
+      const summarySlug = String(report.details.summary_slug);
+      const summary = (await engine.readPageSnapshot(summarySlug, { sourceId }))!;
+      expect(summary).not.toBeNull();
+      expect(summary.page.compiled_truth).toContain('**Pages written:** 1.');
+      expect(summary.page.compiled_truth).toContain(`- [[${slug}]]`);
+      expect(readFileSync(join(root, `${summarySlug}.md`), 'utf8')).toContain(`- [[${slug}]]`);
+    } finally {
+      await engine.transaction(async tx => {
+        await tx.executeRaw("SELECT set_config('gbrain.topology_change', 'on', true)");
+        await tx.executeRaw('DELETE FROM sources WHERE id = $1', [siblingId]);
+      });
+    }
+  });
+}, 120_000);
+
+test('#10933 security: plain non-subagent local_stdio put_page without restrictedNamespace/autoLinkTrusted fails closed', async () => {
+  await fixture(async ({ engine, sourceId, opts }) => {
+    const cleanupRule = await installOwnerOnlyReflectionsRule(engine, sourceId);
+    try {
+      await interruptAfterChild(engine, sourceId, opts);
+      const slug = await outputSlug(engine, sourceId);
+      await engine.executeRaw(
+        `UPDATE persistence_requests
+            SET authority = jsonb_set(jsonb_set(authority, '{restrictedNamespace}', 'false'::jsonb), '{autoLinkTrusted}', 'false'::jsonb)
+          WHERE source_id = $1 AND slug = $2 AND operation = 'put_page' AND state = 'committed'`,
+        [sourceId, slug],
+      );
+      const refused = await runPhaseSynthesize(engine, opts);
+      expect(refused.status).toBe('fail');
+      expect(refused.error?.code).toBe('SYNTH_PHASE_FAIL');
+      expect(refused.details.error_code).toBe('page_not_found');
+    } finally {
+      await cleanupRule();
+    }
+  });
+}, 120_000);
+
+test('#10933 security: purged owner-only dream output reattached via committed prior fails closed and never leaks into summary', async () => {
+  await fixture(async ({ engine, sourceId, root, opts }) => {
+    const cleanupRule = await installOwnerOnlyReflectionsRule(engine, sourceId);
+    try {
+      const first = await runPhaseSynthesize(engine, opts);
+      expect({ status: first.status, error: first.error }).toEqual({ status: 'ok', error: undefined });
+      const slug = await outputSlug(engine, sourceId);
+      await engine.transaction(async tx => {
+        await tx.executeRaw("SELECT set_config('gbrain.write_sources', $1, true)", [JSON.stringify([sourceId])]);
+        await tx.executeRaw('DELETE FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
+      });
+      await engine.executeRaw("DELETE FROM config WHERE key = 'dream.synthesize.last_completion_ts'");
+      const rerun = await runPhaseSynthesize(engine, opts);
+      expect({ status: rerun.status, error: rerun.error }).toEqual({ status: 'ok', error: undefined });
+      const summarySlug = String(rerun.details.summary_slug);
+      expect(await engine.readPageSnapshot(summarySlug, { sourceId })).toBeNull();
+      expect(existsSync(join(root, `${summarySlug}.md`))).toBe(false);
+    } finally {
+      await cleanupRule();
+    }
+  });
+}, 120_000);
+
+test('#10933 security: unmanaged brain with owner-only folder rule excludes owner-only outputs from shared summary', async () => {
+  await fixture(async ({ engine, sourceId, root, opts }) => {
+    const cleanupRule = await installOwnerOnlyReflectionsRule(engine, sourceId);
+    try {
+      await engine.setConfig('persistence_brain.enabled', 'false');
+      const report = await runPhaseSynthesize(engine, opts);
+      expect({ status: report.status, error: report.error }).toEqual({ status: 'ok', error: undefined });
+      const summarySlug = String(report.details.summary_slug);
+      expect(await engine.readPageSnapshot(summarySlug, { sourceId })).toBeNull();
+      expect(existsSync(join(root, `${summarySlug}.md`))).toBe(false);
+    } finally {
+      await engine.setConfig('persistence_brain.enabled', 'true');
+      await cleanupRule();
+    }
+  });
+}, 120_000);
+
+test('#10933 security: writeSummaryPage scrubs newly restricted earlierRuns links and summaryProvenanceLines omits owner-only counts', async () => {
+  await fixture(async ({ engine, sourceId, root }) => {
+    const summarySlug = 'dream-cycle-summaries/2026-12-16';
+    const publicSlug = 'wiki/originals/public-sample-1';
+    const secretSlug = 'wiki/personal/reflections/secret-1';
+    const seedPage = async (slug: string, title: string, body: string) => {
+      await submitPageMutation(
+        {
+          engine, sourceId, remote: false as const, config: { engine: engine.kind, embedding_disabled: true },
+          dryRun: false, logger: { info() {}, warn() {}, error() {} },
+        } as never,
+        {
+          operation: 'put_page',
+          params: {
+            slug,
+            source_id: sourceId,
+            request_id: randomUUID(),
+            content: `---\ntitle: ${title}\ntype: note\ndream_generated: true\ndream_cycle_date: "2026-12-16"\n---\n\n${body}\n`,
+          },
+        },
+      );
+    };
+    await seedPage(publicSlug, 'Public Sample 1', 'Public content.');
+    await seedPage(secretSlug, 'Secret Reflection 1', 'Owner-only reflection.');
+    await seedPage(summarySlug, 'Dream cycle 2026-12-16', `# Dream cycle 2026-12-16\n\n## Pages\n\n- [[${secretSlug}]]`);
+    const cleanupRule = await installOwnerOnlyReflectionsRule(engine, sourceId);
+    try {
+      const { maintenancePreflight } = await import('../src/core/persistence/prepared-maintenance.ts');
+      const maintenance = await maintenancePreflight(engine, sourceId);
+      const summaryRev = (await engine.readPageSnapshot(summarySlug, { sourceId }))?.revision ?? null;
+      const writeSummaryPage = (synthTesting as unknown as {
+        writeSummaryPage: (
+          eng: BrainEngine,
+          dir: string,
+          slug: string,
+          date: string,
+          written: string[],
+          outcomes: Array<{ jobId: number; status: string }>,
+          srcId?: string,
+          sig?: AbortSignal,
+          maint?: typeof maintenance,
+          expectedRev?: string | null,
+        ) => Promise<void>;
+      }).writeSummaryPage;
+      await writeSummaryPage(engine, root, summarySlug, '2026-12-16', [publicSlug], [{ jobId: 1, status: 'completed' }], sourceId, undefined, maintenance, summaryRev);
+      const updated = (await engine.readPageSnapshot(summarySlug, { sourceId }))!;
+      expect(updated.page.compiled_truth).toContain(`- [[${publicSlug}]]`);
+      expect(updated.page.compiled_truth).not.toContain(secretSlug);
+      const [{ n: secretEdges }] = await engine.executeRaw<{ n: number }>(
+        `SELECT count(*)::int AS n FROM derivation_inputs di
+           JOIN pages tgt ON tgt.id::text = di.derived_id
+           JOIN pages src ON src.id::text = di.input_id
+          WHERE di.derived_table = 'pages' AND di.input_table = 'pages'
+            AND tgt.source_id = $1 AND tgt.slug = $2 AND src.slug = $3`,
+        [sourceId, summarySlug, secretSlug],
+      );
+      expect(secretEdges).toBe(0);
+
+      // Provenance count omits owner-only dream_generated pages
+      const extraPublicSlugs: string[] = [publicSlug];
+      for (let i = 2; i <= 21; i++) {
+        const s = `wiki/originals/public-sample-${i}`;
+        extraPublicSlugs.push(s);
+        await seedPage(s, `Public Sample ${i}`, `Public content ${i}.`);
+      }
+      const provLines = await summaryProvenanceLines(engine, {
+        sourceId,
+        cycleDate: '2026-12-16',
+        summarySlug,
+        writtenSlugs: extraPublicSlugs,
+      });
+      expect(provLines.join('\n')).toContain('returns 21 page(s)');
+      expect(provLines.join('\n')).not.toContain('returns 22 page(s)');
+    } finally {
+      await cleanupRule();
+    }
   });
 }, 120_000);

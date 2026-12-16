@@ -3,7 +3,7 @@ import { isConsumerDateGroundingOn } from '../facts/extract.ts';
 import { maintenancePreflight, publishMaintenancePage, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 import { reportFileHolds, reverseWriteDreamRefs, writeDreamPageFile } from './derived-write-through.ts';
 import { emptySessionSourceRouting, withSessionSourceRouting, type SessionSourceRouting } from './synthesize-source-routing.ts';
-import { deferPublishOrThrow, finishDeferredPostprocess, loadCommittedOutputsOrDefer, postprocessManagedSynthesis, withPostprocessConflicts, withPublishPending, type PostprocessConflict, type RetainedOutput } from './synthesize-postprocess.ts';
+import { deferPublishOrThrow, finishDeferredPostprocess, isNonPublicOutput, isWorldVisibleOutput, loadCommittedOutputsOrDefer, postprocessManagedSynthesis, withPostprocessConflicts, withPublishPending, type PostprocessConflict, type RetainedOutput } from './synthesize-postprocess.ts';
 /**
  * Synthesize phase (v0.23; #4152 two-stage cascade) — conversation-to-brain
  * pipeline. Cheap-model triage gates frontier-model synthesis:
@@ -1172,6 +1172,7 @@ async function runPhaseSynthesizeInner(
 
     if (!maintenance) writtenRefs = await withTranscriptTaint(engine, writtenRefs, worthProcessing, config.meetingTranscriptsDir);
     if (!maintenance) await stampDreamProvenance(engine, writtenRefs, summaryDate, opts.signal);
+    if (!maintenance) for (const r of finalizedRefs) if (await isNonPublicOutput(engine, r.source_id, r.slug)) summaryExcludedSlugs.add(r.slug);
 
     // Dual-write: reverse-render each DB row → markdown file.
     const fileHolds: string[] = [];
@@ -3098,7 +3099,7 @@ async function writeSummaryPage(
   const linked = new Set(writtenSlugs);
   const earlierRuns = (await engine.getPage(summarySlug, { sourceId }))?.compiled_truth ?? '';
   for (const [, slug] of earlierRuns.matchAll(/^- \[\[([^\]|#]+)\]\]$/gm)) {
-    if (slug !== summarySlug && !linked.has(slug!) && await engine.getPage(slug!, { sourceId })) linked.add(slug!);
+    if (slug !== summarySlug && !linked.has(slug!) && await isWorldVisibleOutput(engine, sourceId, slug!)) linked.add(slug!);
   }
   const fromEarlierRuns = linked.size - new Set(writtenSlugs).size;
 

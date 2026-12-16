@@ -10,7 +10,11 @@ import { readFix } from '../ops/op-fix.ts';
 import { publicationHold } from '../persistence/accepted-pending.ts';
 import { isWriteCapacityWait, outstandingCapacityOf } from '../persistence/admission-retry.ts';
 import { STDIO_MEMBER_KEY } from '../access/caller.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { authorizeStoredRequest } from '../persistence/authority.ts';
+import { withoutCallerAccess } from '../search/private-visibility.ts';
 import { digest } from '../persistence/digest.ts';
 import { getWriteRequest } from '../persistence/journal.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
@@ -153,13 +157,23 @@ async function hasLiveStdioMemberBinding(engine: BrainEngine): Promise<boolean> 
   return Boolean(raw);
 }
 
-async function isNonPublicOutput(engine: BrainEngine, sourceId: string, slug: string): Promise<boolean> {
+async function withVisibilityEngineScope<T>(engine: BrainEngine, fn: () => Promise<T>): Promise<T> {
+  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  return withoutCallerAccess(() => withEngineScope(engine, fn));
+}
+
+export async function isWorldVisibleOutput(engine: BrainEngine, sourceId: string, slug: string): Promise<boolean> {
   try {
-    const probe = await engine.readWriteVisibilityProbe(sourceId, slug);
-    return !probe || probe.owner_only_source === true || probe.identity_may_open !== null;
-  } catch {
-    return true;
+    return await withVisibilityEngineScope(engine, () => engine.readPageWorldVisible(sourceId, slug));
+  // silent-read-ok: world-visibility check fails closed to non-public so restricted pages never leak into shared dream summaries
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    return false;
   }
+}
+
+export async function isNonPublicOutput(engine: BrainEngine, sourceId: string, slug: string): Promise<boolean> {
+  return !(await isWorldVisibleOutput(engine, sourceId, slug));
 }
 
 const writerStatusFix = (sourceId: string, why: string): Action => readFix(why, { argv: ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'] });
@@ -424,7 +438,7 @@ export async function postprocessManagedSynthesis(
       }
     };
     if (prior) {
-      await authorizeStoredRequest(engine, localLineage(prior) ? { ...prior, authority: authority.writer } : prior);
+      await withVisibilityEngineScope(engine, () => authorizeStoredRequest(engine, localLineage(prior) ? { ...prior, authority: authority.writer } : prior));
       if (prior.state === 'committed') { settled.push(outputRequestId); await recordFinalized(false); return; }
       if (['conflict', 'failed', 'cancelled'].includes(prior.state)) {
         settled.push(outputRequestId);
@@ -436,11 +450,11 @@ export async function postprocessManagedSynthesis(
       }
     }
     let restrictedOutput = false;
-    try { await authorizeStoredRequest(engine, output.request); } catch (error) {
+    try { await withVisibilityEngineScope(engine, () => authorizeStoredRequest(engine, output.request)); } catch (error) {
       if (error instanceof OperationError && error.code === 'page_not_found'
         && localDreamChild(output.request) && !await hasLiveStdioMemberBinding(engine)) {
-        await authorizeStoredRequest(engine, output.request, false, { pageVisibility: false });
-        await authorizeStoredRequest(engine, { ...output.request, operation: 'submit_job', authority: authority.writer });
+        await withVisibilityEngineScope(engine, () => authorizeStoredRequest(engine, output.request, false, { pageVisibility: false }));
+        await withVisibilityEngineScope(engine, () => authorizeStoredRequest(engine, { ...output.request, operation: 'submit_job', authority: authority.writer }));
         restrictedOutput = true;
       } else {
         // #8110: the child's writer registration was revoked (a host move replaces it) or no longer grants the page; that

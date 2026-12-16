@@ -1,5 +1,8 @@
 import type { BrainEngine } from '../engine.ts';
 import { throwIfAborted } from '../abort-check.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
+import { privatePagesFilterFragment, withoutCallerAccess } from '../search/private-visibility.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { derivedMaintenanceTransaction } from '../trust/taint.ts';
 import type { TaintInput, WriteTrust } from '../trust/tier.ts';
@@ -87,12 +90,13 @@ export async function summaryProvenanceLines(
   engine: BrainEngine,
   opts: { sourceId: string; cycleDate: string; summarySlug: string; writtenSlugs: string[] },
 ): Promise<string[]> {
-  const [row] = await engine.executeRaw<{ found: number; earlier: number }>(
+  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  const [row] = await withoutCallerAccess(() => withEngineScope(engine, () => engine.executeRaw<{ found: number; earlier: number }>(
     `SELECT count(*) FILTER (WHERE frontmatter->>'dream_cycle_date' = $2 AND slug <> $3)::int AS found,
             count(*) FILTER (WHERE slug = ANY($4::text[]) AND COALESCE(frontmatter->>'dream_cycle_date', '') NOT IN ('', $2))::int AS earlier
        FROM pages
-      WHERE source_id = $1 AND deleted_at IS NULL AND frontmatter->>'dream_generated' = 'true'`,
-    [opts.sourceId, opts.cycleDate, opts.summarySlug, opts.writtenSlugs]);
+      WHERE source_id = $1 AND deleted_at IS NULL AND frontmatter->>'dream_generated' = 'true' AND (${privatePagesFilterFragment('pages')})`,
+    [opts.sourceId, opts.cycleDate, opts.summarySlug, opts.writtenSlugs])));
   const found = Number(row?.found ?? 0);
   const earlier = Number(row?.earlier ?? 0);
   return [
