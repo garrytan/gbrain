@@ -159,3 +159,55 @@ test('GST-1623: a managed-root registry that cannot be listed is refused with a 
   expect(git(other, 'rev-parse', 'HEAD')).toBe(before);
 }, 60_000);
 
+test('GST-7048: secondary sparse clone sharing origin with a registered canonical checkout refuses checkout_not_a_source even with scripts/brain-commit-push.sh and explicit --path', async () => {
+  const remote = join(dir, 'gst7048-shared.git');
+  const canonical = join(dir, 'gst7048-canonical');
+  const secondary = join(dir, 'gst7048-sparse');
+  const home = join(dir, 'gst7048-home');
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
+  execFileSync('git', ['clone', '-q', remote, canonical], { stdio: 'ignore' });
+  git(canonical, 'checkout', '-q', '-b', 'main');
+  mkdirSync(join(canonical, 'docs'), { recursive: true });
+  mkdirSync(join(canonical, 'people'), { recursive: true });
+  mkdirSync(join(canonical, 'scripts'), { recursive: true });
+  writeFileSync(join(canonical, 'docs', 'index.md'), 'docs\n');
+  writeFileSync(join(canonical, 'people', 'alice-example.md'), '---\ntitle: Alice\n---\nCanonical.\n');
+  writeFileSync(join(canonical, 'scripts', 'brain-commit-push.sh'), '#!/bin/sh\n');
+  git(canonical, 'add', '.');
+  git(canonical, 'commit', '-qm', 'init');
+  git(canonical, 'push', '-q', '-u', 'origin', 'main');
+
+  execFileSync('git', ['clone', '-q', '--sparse', remote, secondary], { stdio: 'ignore' });
+  git(secondary, 'sparse-checkout', 'set', '--cone', 'docs', 'scripts');
+  git(secondary, 'config', '--local', 'gbrain.sourceRoot', 'people');
+  mkdirSync(join(secondary, 'people'), { recursive: true });
+  writeFileSync(join(secondary, 'people', 'alice-example.md'), '---\ntitle: Alice\n---\nOut-of-cone tracked edit.\n');
+  writeFileSync(join(secondary, 'people', 'new-example.md'), '---\ntitle: New\n---\nOut-of-cone untracked write.\n');
+
+  withEnv({ GBRAIN_HOME: home }, () => {
+    recordManagedRoots('00000000-0000-4000-8000-000000007048', [{ local_path: canonical, source_id: 'source-canon' }]);
+  });
+
+  const beforeHead = git(secondary, 'rev-parse', 'HEAD');
+  const beforeRemote = git(remote, 'rev-parse', 'refs/heads/main');
+  for (const args of [
+    ['--', 'people/alice-example.md'],
+    ['--', 'people/new-example.md'],
+    ['--path', secondary, '--', 'people/alice-example.md'],
+    ['--path', secondary, '--', 'people/new-example.md'],
+    ['--dry-run', '--', 'people/alice-example.md'],
+    ['--dry-run', '--', 'people/new-example.md'],
+    ['--dry-run', '--path', secondary, '--', 'people/alice-example.md'],
+    ['--dry-run', '--path', secondary, '--', 'people/new-example.md'],
+  ]) {
+    const res = await commitPush(secondary, home, ...args);
+    expect(res.exitCode, `expected refusal for ${args.join(' ')}: ${res.stdout} ${res.stderr}`).toBe(1);
+    const envelope = JSON.parse(res.stdout) as { code: string; message: string; fix?: { command?: string } };
+    expect(envelope.code).toBe('checkout_not_a_source');
+    expect(envelope.message).toContain(canonicalFilesystemPath(canonical));
+    expect(envelope.fix?.command).toContain(`--path ${canonicalFilesystemPath(canonical)}`);
+  }
+  expect(git(secondary, 'rev-parse', 'HEAD')).toBe(beforeHead);
+  expect(git(remote, 'rev-parse', 'refs/heads/main')).toBe(beforeRemote);
+}, 60_000);
+

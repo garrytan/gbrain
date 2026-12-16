@@ -29,7 +29,7 @@ import { assertManagedFilesystemWrite, hasFilesystemPublication, managedFilesyst
  */
 
 import {
-  existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync, rmSync, statSync, renameSync, appendFileSync, realpathSync, readdirSync,
+  existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync, rmSync, statSync, renameSync, appendFileSync, realpathSync, readdirSync, openSync, readSync, closeSync,
 } from 'fs';
 import { join, dirname, relative, isAbsolute, sep } from 'path';
 import { execFileSync, execSync } from './spawn.ts';
@@ -764,6 +764,7 @@ export function appendPushLog(kind: PushLogKind, branch: string, sha: string, de
   } catch { /* best-effort */ }
 }
 const PUSH_LOG_LOCK_TIMEOUT = /^(\S+) \[push\] lock-timeout (\S+)\b/;
+const PUSH_LOG_TAIL_BYTES = 64 * 1024;
 
 /**
  * Best-effort read of the most recently logged push outcome for `branch`,
@@ -796,7 +797,19 @@ export function getLastPushOutcome(branch: string, repo?: string): PushLogOutcom
 
   let lines: string[];
   try {
-    lines = readFileSync(log, 'utf-8').split('\n');
+    const size = statSync(log).size;
+    if (size <= PUSH_LOG_TAIL_BYTES) {
+      lines = readFileSync(log, 'utf-8').split('\n');
+    } else {
+      const fd = openSync(log, 'r');
+      const buf = Buffer.alloc(PUSH_LOG_TAIL_BYTES);
+      try {
+        const read = readSync(fd, buf, 0, buf.length, size - PUSH_LOG_TAIL_BYTES);
+        const text = buf.toString('utf-8', 0, read);
+        const nl = text.indexOf('\n');
+        lines = (nl === -1 ? text : text.slice(nl + 1)).split('\n');
+      } finally { closeSync(fd); }
+    }
   } catch (e) {
     return { status: 'unknown', detail: `push log unreadable: ${(e as Error).message}` };
   }

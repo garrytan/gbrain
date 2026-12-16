@@ -1,14 +1,214 @@
 /** GST-2116, GST-2767: which named paths a commit-push left out, and why, in words an operator can act on. */
+import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, readlinkSync, statSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { literalPathspecs } from '../git-env.ts';
-import { canonicalFilesystemPath } from '../persistence/root-registry.ts';
-import { opError } from '../ops/contract.ts';
+import { canonicalFilesystemPath, registeredManagedRootRecords } from '../persistence/root-registry.ts';
+import { opError, type OperationError } from '../ops/contract.ts';
 import { git, gitOk } from './git-run.ts';
+import { findCanonicalDuplicateOrigin, isSparseCheckout } from './remote-origin.ts';
 
-export interface SkippedPath { path: string; reason: 'assume_unchanged' | 'skip_worktree' | 'not_staged' | 'staged_for_removal'; why: string }
+function isDirOnDisk(abs: string): boolean {
+  try { return lstatSync(abs).isDirectory(); } catch { return false; }
+}
+
+function fallbackSparseExcluded(root: string, rel: string[]): string[] {
+  const excluded = new Set<string>();
+  const listed = git(root, ['ls-files', '-v', '-z', '--', ...literalPathspecs(rel)]);
+  if (listed.code === 0) {
+    for (const entry of listed.stdout.split('\0')) {
+      if (/^[sS] /.test(entry)) excluded.add(entry.slice(2));
+    }
+  }
+  const rulesPath = git(root, ['rev-parse', '--git-path', 'info/sparse-checkout']).stdout.trim();
+  if (rulesPath) {
+    const absRules = isAbsolute(rulesPath) ? rulesPath : resolve(root, rulesPath);
+    try {
+      const lines = readFileSync(absRules, 'utf8').split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#'));
+      const isCone = lines.includes('/*') && lines.includes('!/*/') && lines.every(l => l === '/*' || l === '!/*/' || /^\/[^*?!]+\/$/.test(l));
+      if (isCone) {
+        const prefixes = lines.filter(l => l.startsWith('/') && l.endsWith('/') && l !== '/*').map(l => l.slice(1));
+        for (const p of rel) {
+          const clean = p.replace(/^\/+/, '');
+          const probe = isDirOnDisk(join(root, clean)) && !clean.endsWith('/') ? `${clean}/` : clean;
+          if (!probe.includes('/')) continue;
+          if (!prefixes.some(prefix => probe === prefix || probe.startsWith(prefix))) excluded.add(p);
+        }
+      }
+    } catch { // silent-read-ok: older git without check-rules falls back to ls-files when info/sparse-checkout is absent or unreadable
+    }
+  }
+  return rel.filter(p => excluded.has(p));
+}
+
+/**
+ * GST-7048: paths in `rel` (repo-relative) that lie outside `root`'s active sparse-checkout
+ * rules. Returns [] immediately when `core.sparseCheckout` is not enabled.
+ */
+export function sparseExcludedPaths(root: string, rel: string[]): string[] {
+  if (!rel.length || !isSparseCheckout(root)) return [];
+  const probes = rel.map(p => {
+    const clean = p.replace(/^\/+/, '');
+    return isDirOnDisk(join(root, clean)) && !clean.endsWith('/') ? `${clean}/` : clean;
+  });
+  const checked = git(root, ['sparse-checkout', 'check-rules', '-z'], { input: `${probes.join('\0')}\0` });
+  if (checked.code !== 0) return fallbackSparseExcluded(root, rel);
+  const included = new Set(checked.stdout.split('\0').filter(Boolean));
+  return rel.filter((_, i) => !included.has(probes[i]!));
+}
+
+const SKIP_WORKTREE_BUDGET_MS = 2_000;
+const SKIP_WORKTREE_MAX_STAT_PROBES = 4_096;
+const SKIP_WORKTREE_MAX_HASH_PROBES = 64;
+
+/**
+ * GST-7048: strictly time- and probe-bounded scan for disk-present files hidden by `skip-worktree`
+ * (`ls-files -v` `S` entries whose disk bytes differ from HEAD) plus, when `sparse` is enabled,
+ * any changed/untracked working-tree paths that lie outside the active sparse-checkout cone.
+ * Never performs an unbounded full-repo scan on large multi-hundred-thousand-page brains.
+ */
+export function readSkipWorktreeDirty(
+  root: string,
+  opts: { sparse?: boolean; changedPaths?: readonly string[]; max?: number; budgetMs?: number; maxStatProbes?: number; maxHashProbes?: number; runGit?: (args: string[]) => string | null } = {},
+): string[] {
+  const run = opts.runGit ?? (args => { const r = git(root, args); return r.code === 0 ? r.stdout : null; });
+  const max = opts.max ?? 20;
+  const deadline = Date.now() + (opts.budgetMs ?? SKIP_WORKTREE_BUDGET_MS);
+  const maxStatProbes = opts.maxStatProbes ?? SKIP_WORKTREE_MAX_STAT_PROBES;
+  const maxHashProbes = opts.maxHashProbes ?? SKIP_WORKTREE_MAX_HASH_PROBES;
+  const dirty = new Set<string>();
+  const sparse = opts.sparse ?? isSparseCheckout(root);
+  // Check sparse-excluded changed/untracked working-tree paths first: one check-rules call is O(changed), not O(repo).
+  if (sparse && dirty.size < max && Date.now() < deadline) {
+    const candidates = opts.changedPaths ?? (run(['status', '--porcelain', '-z', '--untracked-files=all']) ?? '').split('\0').filter(e => e.length >= 4).map(e => e.slice(3));
+    for (const path of sparseExcludedPaths(root, [...candidates].slice(0, max * 4))) {
+      if (dirty.size >= max) break;
+      dirty.add(path);
+    }
+  }
+  if (dirty.size < max && Date.now() < deadline) {
+    const listed = run(['ls-files', '-v', '-z']);
+    if (listed) {
+      let statProbes = 0;
+      const regularFiles: string[] = [];
+      const symlinkOids = new Map<string, string | null>();
+      for (const entry of listed.split('\0')) {
+        if (statProbes >= maxStatProbes || regularFiles.length + symlinkOids.size >= maxHashProbes || Date.now() >= deadline) break;
+        if (!/^[sS] /.test(entry)) continue;
+        const path = entry.slice(2);
+        if (dirty.has(path)) continue;
+        statProbes++;
+        const abs = join(root, path);
+        let stat: ReturnType<typeof lstatSync>;
+        try { stat = lstatSync(abs); } catch { // silent-read-ok: sparse skip-worktree files absent from disk are expected, not dirty
+          continue;
+        }
+        if (stat.isDirectory()) continue;
+        if (stat.isSymbolicLink()) {
+          try {
+            const target = Buffer.from(readlinkSync(abs), 'utf8');
+            symlinkOids.set(path, createHash('sha1').update(`blob ${target.length}\0`).update(target).digest('hex'));
+          } catch { symlinkOids.set(path, null); }
+        } else {
+          regularFiles.push(path);
+        }
+      }
+      const probePaths = [...regularFiles, ...symlinkOids.keys()];
+      if (probePaths.length && Date.now() < deadline) {
+        const committed = new Map<string, string>();
+        const treeOut = run(['ls-tree', '-r', '-z', 'HEAD', '--', ...probePaths]);
+        for (const rec of (treeOut ?? '').split('\0')) {
+          const tab = rec.indexOf('\t');
+          if (tab === -1) continue;
+          const oid = rec.slice(0, tab).split(' ')[2];
+          if (oid) committed.set(rec.slice(tab + 1), oid);
+        }
+        const fileOids = new Map<string, string | null>();
+        if (regularFiles.length) {
+          const hashed = run(['hash-object', '--', ...regularFiles]);
+          const lines = hashed ? hashed.trim().split(/\r?\n/) : [];
+          regularFiles.forEach((p, i) => fileOids.set(p, lines.length === regularFiles.length ? (lines[i]?.trim() || null) : null));
+        }
+        for (const path of probePaths) {
+          if (dirty.size >= max) break;
+          const disk = symlinkOids.has(path) ? symlinkOids.get(path)! : (fileOids.get(path) ?? null);
+          if (disk === null || disk !== (committed.get(path) ?? null)) dirty.add(path);
+        }
+      }
+    }
+  }
+  return [...dirty].sort();
+}
+
+export interface SkippedPath { path: string; reason: 'assume_unchanged' | 'skip_worktree' | 'sparse_out_of_cone' | 'not_staged' | 'staged_for_removal'; why: string }
 
 export const STAGED_FOR_REMOVAL_WHY = 'the index holds it as staged for removal from Git (as after git rm --cached) while the file stays on disk, and commit-push neither commits that removal nor adds the file back unasked';
+export const SPARSE_OUT_OF_CONE_WHY = 'this checkout uses Git sparse-checkout and the path lies outside the active sparse-checkout cone, so git add refuses to stage it';
+
+/** GST-7048: named paths that exist on disk in a sparse checkout outside the active sparse-checkout cone (tracked or untracked). */
+export function sparseSkippedPaths(root: string, rel: string[]): SkippedPath[] {
+  const excluded = sparseExcludedPaths(root, rel);
+  if (!excluded.length) return [];
+  return excluded.filter(path => { try { lstatSync(join(root, path)); return true; } catch { return false; } })
+    .map(path => ({ path, reason: 'sparse_out_of_cone' as const, why: SPARSE_OUT_OF_CONE_WHY }));
+}
+
+/** GST-7048: structured `commit_paths_skipped` error when one or more named paths sit outside a sparse-checkout cone. */
+export function buildSparseSkippedError(
+  root: string,
+  skipped: SkippedPath[],
+  meta: { list: string; rest: string; committed: string | null; pushed?: string; branch: string; failed?: { code?: string; detail?: string }; dryRun: boolean; docs: string },
+): OperationError {
+  let peer: ReturnType<typeof findCanonicalDuplicateOrigin> = null;
+  try { peer = findCanonicalDuplicateOrigin(root, registeredManagedRootRecords()); } catch { // silent-read-ok: unreadable managed-roots registry keeps standalone sparse-checkout refusal intact
+  }
+  const sparsePaths = skipped.filter(s => s.reason === 'sparse_out_of_cone').map(s => s.path);
+  const detail = JSON.stringify({
+    ...(meta.dryRun ? { dry_run: true } : {}),
+    sparse_checkout: true,
+    ...(peer ? { canonical_root: peer.root, ...(peer.source_id ? { canonical_source_id: peer.source_id } : {}) } : {}),
+    skipped,
+    committed: meta.committed,
+    ...(meta.pushed ? { pushed: meta.pushed } : {}),
+    branch: meta.branch,
+    ...(meta.failed ? { publish: { code: meta.failed.code ?? null, detail: meta.failed.detail ?? null } } : {}),
+  });
+  const coneDirs = [...new Set(sparsePaths.map(p => (p.includes('/') ? p.slice(0, p.indexOf('/')) : '')).filter(Boolean))].sort();
+  const argv = peer
+    ? ['gbrain', 'git', 'commit-push', '--dry-run', '--path', peer.root]
+    : coneDirs.length ? ['git', '-C', root, 'sparse-checkout', 'add', ...coneDirs] : ['git', '-C', root, 'sparse-checkout', 'disable'];
+  const verifyArgv = peer ? ['gbrain', 'git', 'commit-push', '--dry-run', '--path', peer.root] : ['git', '-C', root, 'sparse-checkout', 'list'];
+  const canonicalNote = peer
+    ? ' This checkout shares Git origin ' + peer.origin + ' with registered canonical checkout ' + peer.root + (peer.source_id ? ' (' + peer.source_id + ')' : '') + '.'
+    : '';
+  return opError(
+    'commit_paths_skipped',
+    'git did not commit ' + skipped.length + ' named path(s) in ' + root + ' because this checkout is a sparse checkout whose active cone excludes them: ' + meta.list + '.' + canonicalNote + ' ' + meta.rest,
+    peer
+      ? 'Write and commit these paths in the canonical full checkout instead: gbrain git commit-push --path ' + peer.root + ' -m <msg> -- <paths>.'
+      : 'Commit from a canonical full checkout of this brain, or with the user\'s agreement expand the sparse-checkout cone (' + argv.join(' ') + ') and rerun the same commit-push.',
+    {
+      reason: 'sparse_out_of_cone',
+      docs: meta.docs,
+      detail,
+      why: 'In a Git sparse checkout, git add refuses tracked and untracked files written outside the active sparse-checkout cone, so those writes stay local and uncommitted.',
+      fix: {
+        ask_user: true,
+        consent: [],
+        actor: 'user',
+        requires_exclusive: false,
+        argv,
+        why: peer
+          ? 'Verifies the registered canonical checkout, branch and lock without writing anything.'
+          : 'Expands the sparse-checkout cone so Git tracks these paths; confirm with the user before changing the checkout cone.',
+        user_message: peer
+          ? sparsePaths.slice(0, 10).join(', ') + ' could not be committed in sparse checkout ' + root + ' because they lie outside its sparse-checkout cone. Use registered canonical checkout ' + peer.root + ' instead?'
+          : sparsePaths.slice(0, 10).join(', ') + ' lie outside the sparse-checkout cone of ' + root + ', so they were not committed. Expand the sparse-checkout cone or commit from the canonical full checkout?',
+        verify: { argv: verifyArgv },
+      },
+    },
+  );
+}
 
 /** The files under `rel` the index holds as staged for removal (HEAD has them, the index does not) whose bytes are still on disk. */
 export function stagedRemovals(root: string, rel: string[]): string[] {
@@ -18,7 +218,7 @@ export function stagedRemovals(root: string, rel: string[]): string[] {
 }
 
 /** The flagged index entries in `listed` (`ls-files -v`: lower case for assume-unchanged, S for skip-worktree) whose bytes on disk HEAD lacks. A skip-worktree entry absent from disk is a sparse checkout, not a change. */
-export function flaggedChanges(root: string, listed: string[]): SkippedPath[] {
+export function flaggedChanges(root: string, listed: string[], sparseExcluded?: ReadonlySet<string>): SkippedPath[] {
   const changed: SkippedPath[] = [];
   const flagged = listed.filter(entry => /^[a-zS] /.test(entry));
   const gitlinks = new Set(flagged.length
@@ -29,18 +229,19 @@ export function flaggedChanges(root: string, listed: string[]): SkippedPath[] {
     const path = line.slice(2);
     if (gitlinks.has(path)) continue;
     const abs = join(root, path);
-    const reason = /^[sS]/.test(line) ? 'skip_worktree' as const : 'assume_unchanged' as const;
+    const reason = sparseExcluded?.has(path) ? 'sparse_out_of_cone' as const : /^[sS]/.test(line) ? 'skip_worktree' as const : 'assume_unchanged' as const;
     const stat = (() => { try { return lstatSync(abs); } catch { return null; } })();
-    if (!stat && reason === 'skip_worktree') continue;
+    if (!stat && (reason === 'skip_worktree' || reason === 'sparse_out_of_cone')) continue;
     const hashed = !stat ? null : stat.isSymbolicLink()
       ? git(root, ['hash-object', '--stdin'], { input: readlinkSync(abs) })
       : git(root, ['hash-object', '--', path]);
     // An entry git cannot hash (a missing required filter, an unreadable file, a directory now) counts as changed, so it is reported, never dropped.
     const disk = hashed && (hashed.code === 0 ? hashed.stdout.trim() : undefined);
     const committed = git(root, ['rev-parse', '--verify', '--quiet', `HEAD:${path}`]).stdout.trim() || null;
-    if (disk !== committed) changed.push({ path, reason, why: reason === 'skip_worktree'
-      ? 'the index entry carries the skip-worktree flag, so git add does not see the edit on disk'
-      : 'the index entry carries the assume-unchanged flag, so git add does not see the edit on disk' });
+    if (disk !== committed) changed.push({ path, reason, why: reason === 'sparse_out_of_cone' ? SPARSE_OUT_OF_CONE_WHY
+      : reason === 'skip_worktree'
+        ? 'the index entry carries the skip-worktree flag, so git add does not see the edit on disk'
+        : 'the index entry carries the assume-unchanged flag, so git add does not see the edit on disk' });
   }
   return changed;
 }
@@ -53,11 +254,14 @@ export function flaggedChanges(root: string, listed: string[]): SkippedPath[] {
  * is left out (its commit lives in the nested repository, which hash-object cannot read). Ignored files under a named
  * directory are left out as git leaves them; a named ignored file is refused by `git add` itself.
  */
-export function unstagedPaths(root: string, rel: string[], listed: string[], dirtyBefore: Map<string, string>, sha: string | null): SkippedPath[] {
-  const skipped = new Map(flaggedChanges(root, listed).map(s => [s.path, s]));
+export function unstagedPaths(root: string, rel: string[], listed: string[], dirtyBefore: Map<string, string>, sha: string | null, sparseSkipped: SkippedPath[] = []): SkippedPath[] {
+  const sparseSet = new Set(sparseSkipped.map(s => s.path));
+  const skipped = new Map<string, SkippedPath>(sparseSkipped.map(s => [s.path, s]));
+  for (const s of flaggedChanges(root, listed, sparseSet)) if (!skipped.has(s.path)) skipped.set(s.path, s);
   const notStaged = (path: string, why: string) => { if (!skipped.has(path)) skipped.set(path, { path, reason: 'not_staged', why }); };
   const removed = new Set(stagedRemovals(root, rel));
   for (const path of unindexedFiles(root, rel, listed)) {
+    if (skipped.has(path)) continue;
     if (removed.has(path)) { skipped.set(path, { path, reason: 'staged_for_removal', why: STAGED_FOR_REMOVAL_WHY }); continue; }
     const nested = nestedRepositoryOf(root, path);
     notStaged(path, nested ? `it sits inside the nested Git repository ${nested}, so git add stages nothing for it` : 'git add left it out of the index');

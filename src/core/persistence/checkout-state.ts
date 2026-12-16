@@ -9,6 +9,9 @@
  */
 import { execFileSync } from '../spawn.ts';
 import { gitChildEnv } from '../git-env.ts';
+import { isSparseCheckout } from '../git/remote-origin.ts';
+import { readSkipWorktreeDirty } from '../git/skipped-paths.ts';
+export { readSkipWorktreeDirty };
 
 const GIT_TIMEOUT_MS = 5_000;
 export const CHECKOUT_COMMITS_MAX = 20;
@@ -19,10 +22,11 @@ export interface CheckoutPorcelain { staged: number; modified: number; untracked
 export interface CheckoutState {
   root: string; branch: string | null; upstream: string | null; ahead: number; behind: number; diverged: boolean;
   unpushed_commits: CheckoutCommit[]; unpushed_truncated: boolean; porcelain: CheckoutPorcelain; fetched: false; problem?: string;
+  sparse_checkout?: boolean; skip_worktree_dirty?: string[];
 }
 
 function git(root: string, args: string[]): string | null {
-  try { return execFileSync('git', ['-C', root, ...args], { stdio: ['ignore', 'pipe', 'ignore'], timeout: GIT_TIMEOUT_MS, env: gitChildEnv() }).toString(); }
+  try { return execFileSync('git', ['-C', root, ...args], { stdio: ['ignore', 'pipe', 'ignore'], timeout: GIT_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024, env: gitChildEnv() }).toString(); }
   catch { return null; }
 }
 
@@ -63,11 +67,14 @@ export function readCheckoutState(root: string): CheckoutState {
   if (!top) return { root, ...empty, problem: 'not a readable git checkout' };
   const branch = git(top, ['branch', '--show-current'])?.trim() || null;
   const porcelain = readPorcelain(top);
+  const sparse = isSparseCheckout(top);
+  const skipDirty = readSkipWorktreeDirty(top, { sparse, max: CHECKOUT_COMMIT_PATHS_MAX, runGit: args => git(top, args) });
+  const sparseExtra = { ...(sparse ? { sparse_checkout: true } : {}), ...(skipDirty.length ? { skip_worktree_dirty: skipDirty } : {}) };
   const upstream = git(top, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'])?.trim() || null;
   const counts = upstream ? git(top, ['rev-list', '--left-right', '--count', '@{upstream}...HEAD'])?.trim().split(/\s+/).map(Number) : undefined;
-  if (!upstream || !counts || counts.length !== 2 || counts.some(n => !Number.isFinite(n))) return { root: top, ...empty, branch, porcelain, problem: 'no upstream branch' };
+  if (!upstream || !counts || counts.length !== 2 || counts.some(n => !Number.isFinite(n))) return { root: top, ...empty, branch, porcelain, ...sparseExtra, problem: 'no upstream branch' };
   const [behind, ahead] = counts as [number, number];
   const unpushed = ahead ? readUnpushedCommits(top) : [];
   return { root: top, branch, upstream, ahead, behind, diverged: ahead > 0 && behind > 0, unpushed_commits: unpushed,
-    unpushed_truncated: ahead > unpushed.length, porcelain, fetched: false };
+    unpushed_truncated: ahead > unpushed.length, porcelain, ...sparseExtra, fetched: false };
 }

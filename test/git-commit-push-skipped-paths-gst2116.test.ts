@@ -14,7 +14,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { renderCommitPushHelper } from '../src/core/brain-repo-durability.ts';
-import { commitAndPush, commitPathsLocked } from '../src/core/git/commit-push.ts';
+import { commitAndPush, commitPathsLocked, previewPaths } from '../src/core/git/commit-push.ts';
 import { recordManagedRoots } from '../src/core/persistence/root-registry.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -382,4 +382,61 @@ test('classic: a file another writer adds or edits under a named directory just 
   expect(headBlob(f, 'people/alice-example.md')).toBe(page('Alice', 'Second version.').trim());
   expect(git(f.brain, 'ls-files', '--others', '--', 'people/')).toBe('people/dave-example.md');
   expect(remoteTip(f)).toBe(head(f));
+}, 60_000);
+
+test('GST-7048: standalone sparse checkout refuses both tracked out-of-cone and untracked out-of-cone writes with reason sparse_out_of_cone on real run and --dry-run', async () => {
+  const f = fixture('sparse-out-of-cone', 'classic');
+  mkdirSync(join(f.brain, 'docs'), { recursive: true });
+  writeFileSync(join(f.brain, 'docs', 'in-cone.md'), page('Docs', 'Inside cone.'));
+  git(f.brain, 'add', 'docs/in-cone.md');
+  git(f.brain, 'commit', '-qm', 'add docs');
+  git(f.brain, 'push', '-q', 'origin', 'main');
+
+  git(f.brain, 'sparse-checkout', 'set', '--cone', 'docs');
+  mkdirSync(join(f.brain, 'people'), { recursive: true });
+  writeFileSync(join(f.brain, 'people', 'alice-example.md'), page('Alice', 'Out-of-cone tracked edit.'));
+  writeFileSync(join(f.brain, 'people', 'new-sparse-example.md'), page('New', 'Out-of-cone untracked write.'));
+  const before = head(f);
+
+  for (const target of ['people/alice-example.md', 'people/new-sparse-example.md']) {
+    for (const dryRun of [false, true]) {
+      const args = ['git', 'commit-push', '--json', ...(dryRun ? ['--dry-run'] : []), '--path', f.brain, '-m', 'write sparse', '--', target];
+      const r = await runCli(args, { cwd: dir, home: f.home, env: identity });
+      expect(r.exitCode, `target=${target} dryRun=${dryRun}`).toBe(1);
+      const e = JSON.parse(r.stdout) as { code: string; reason?: string; detail?: string; fix?: { argv?: string[] } };
+      expect(e.code).toBe('commit_paths_skipped');
+      expect(e.reason).toBe('sparse_out_of_cone');
+      const detail = JSON.parse(e.detail!) as { sparse_checkout?: boolean; skipped: Array<{ path: string; reason: string }> };
+      expect(detail.sparse_checkout).toBe(true);
+      expect(detail.skipped).toEqual([expect.objectContaining({ path: target, reason: 'sparse_out_of_cone' })]);
+      expect(e.fix?.argv).toBeDefined();
+    }
+  }
+  expect(head(f)).toBe(before);
+  expect(remoteTip(f)).toBe(before);
+
+  // Mixed in-cone + out-of-cone: in-cone commits & pushes while run still fails with sparse_out_of_cone naming only the out-of-cone path.
+  writeFileSync(join(f.brain, 'docs', 'in-cone.md'), page('Docs', 'Updated inside cone.'));
+  const mixed = await commitPush(f, 'docs/in-cone.md', 'people/new-sparse-example.md');
+  expect(mixed.exitCode).toBe(1);
+  const me = JSON.parse(mixed.stdout) as { code: string; reason?: string; detail?: string };
+  expect(me.code).toBe('commit_paths_skipped');
+  expect(me.reason).toBe('sparse_out_of_cone');
+  expect(JSON.parse(me.detail!).skipped).toEqual([expect.objectContaining({ path: 'people/new-sparse-example.md', reason: 'sparse_out_of_cone' })]);
+  expect(headBlob(f, 'docs/in-cone.md')).toContain('Updated inside cone.');
+  expect(remoteTip(f)).toBe(head(f));
+
+  // Direct previewPaths parity check on sparse clone when a canonical checkout is registered for the same origin.
+  const canonical = join(dir, 'sparse-canonical-peer');
+  const regHome = join(dir, 'sparse-canonical-home');
+  execFileSync('git', ['clone', '-q', f.remote, canonical], { stdio: 'ignore' });
+  withEnv({ GBRAIN_HOME: regHome }, () => {
+    recordManagedRoots('00000000-0000-4000-8000-000000007049', [{ local_path: canonical, source_id: 'source-canon' }]);
+    let caught: { code?: string; reason?: string; detail?: string; fix?: { argv?: string[] } } | undefined;
+    try { previewPaths(f.brain, ['people/alice-example.md'], { cwd: f.brain }); } catch (err) { caught = err as typeof caught; }
+    expect(caught?.code).toBe('commit_paths_skipped');
+    expect(caught?.reason).toBe('sparse_out_of_cone');
+    expect(JSON.parse(caught!.detail!).canonical_root).toBe(realpathSync(canonical));
+    expect(caught?.fix?.argv).toContain(realpathSync(canonical));
+  });
 }, 60_000);

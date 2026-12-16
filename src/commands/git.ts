@@ -33,6 +33,7 @@ import { GIT_ENV } from '../core/git-transport.ts';
 import { managedFilesystemRootFor, staleEnclosingMarker } from '../core/persistence/filesystem-guard.ts';
 import { rangeSecretRefusal, scanRange } from '../core/git/range-secret-scan.ts';
 import { canonicalFilesystemPath, checkoutGitMetadata, managedRootMarkerFor, registeredManagedRootRecords } from '../core/persistence/root-registry.ts';
+import { findCanonicalDuplicateOrigin } from '../core/git/remote-origin.ts';
 
 const HELP = `Usage: gbrain git commit-push [--path <dir>] -m <msg> [--json] [--] <paths...>
        gbrain git commit-push --push-only [--path <dir>] [--branch <b>]
@@ -193,7 +194,7 @@ function parseResolutions(specs: string[]): Map<string, Resolution> {
  * one, or be a directory of it that its HEAD tracks; a repository that only encloses a registered checkout (a nested clone)
  * is not a source checkout, even with the stale marker an older gbrain wrote in its git dir (#7988).
  */
-function assertSourceCheckout(repo: string): void {
+function assertSourceCheckout(repo: string, opts: { explicitPath?: boolean } = {}): void {
   const registered = registeredManagedRootRecords();
   if (!registered.length) return;
   const marker = managedRootMarkerFor(repo);
@@ -202,6 +203,21 @@ function assertSourceCheckout(repo: string): void {
   const within = (root: string, path: string) => { const rel = relative(root, path); return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`); };
   const metadata = checkoutGitMetadata(top);
   if (registered.some(record => within(record.root, top) || (within(top, record.root) && metadata !== null && existsSync(record.root) && checkoutGitMetadata(record.root) === metadata))) return;
+  // GST-7048: a secondary clone sharing origin with a registered canonical checkout (even sparse or carrying tracked
+  // scripts/brain-commit-push.sh / gbrain.sourceRoot, and even with explicit --path) must refuse before staging.
+  const duplicate = findCanonicalDuplicateOrigin(top, registered);
+  if (duplicate) {
+    throw opError('checkout_not_a_source',
+      `${repo} is not the canonical source checkout of this brain: it shares Git origin ${duplicate.origin} with registered canonical checkout ${duplicate.root}${duplicate.source_id ? ` (${duplicate.source_id})` : ''}${duplicate.sparse ? ' and is a sparse checkout' : ''}. Nothing was staged.`,
+      `Pass the registered canonical checkout with --path ${duplicate.root}, for example gbrain git commit-push --path ${duplicate.root} -m <msg> -- <paths>.`,
+      { detail: JSON.stringify({ reason: duplicate.sparse ? 'duplicate_origin_sparse_checkout' : 'duplicate_origin_checkout', checkout: top, canonical_root: duplicate.root, ...(duplicate.source_id ? { source_id: duplicate.source_id } : {}), origin: duplicate.origin, sparse: duplicate.sparse }),
+        fix: { argv: ['gbrain', 'git', 'commit-push', '--dry-run', '--path', duplicate.root], consent: [], actor: 'user', requires_exclusive: false,
+          why: 'The dry run shows the registered canonical checkout, branch and lock without writing anything.',
+          user_message: `gbrain git commit-push resolved ${repo}, which is a non-canonical${duplicate.sparse ? ' sparse' : ''} duplicate clone of ${duplicate.origin} instead of registered canonical checkout ${duplicate.root}. Switch the command or script to pass --path ${duplicate.root}.`,
+          verify: { argv: ['gbrain', 'git', 'commit-push', '--dry-run', '--path', duplicate.root] },
+          docs: 'docs/guides/shared-checkout-git.md#outcomes' } });
+  }
+  if (opts.explicitPath) return;
   if (existsSync(join(repo, 'scripts', 'brain-commit-push.sh'))) return;
   try {
     execFileSync('git', ['-C', repo, 'config', '--local', '--get-regexp', `^(${SOURCE_ROOT_CONFIG}|gbrain.clipath)$`.replace(/\./g, '\\.').toLowerCase()], { env: gitChildEnv({ ...GIT_ENV }), stdio: ['ignore', 'pipe', 'ignore'] });
@@ -351,7 +367,7 @@ export async function runGit(args: string[]): Promise<number> {
     if (p.sub !== 'commit-push') throw opError('commit_paths_invalid', `Unknown subcommand: gbrain git ${p.sub}.`, HELP.split('\n')[0]);
     if (p.install || p.uninstall) throw opError('commit_paths_invalid', '--install and --uninstall belong to gbrain git guard.', 'Run gbrain git guard --install.');
     const repo = checkoutRoot(p.path ?? process.cwd());
-    if (!p.path) assertSourceCheckout(repo);
+    assertSourceCheckout(repo, { explicitPath: Boolean(p.path) });
     const cwd = p.path ? realpathSync(p.path) : process.cwd();
     if ((p.pull && p.pushOnly) || (p.pull && (p.message || p.paths.length || p.resolve.length || p.branch)) || (p.untrack && (p.pull || p.pushOnly || p.pending))
       || (p.pushOnly && (p.message || p.paths.length)) || ((p.resolve.length || p.branch || p.expectRemote || p.keepCheckout) && !p.pushOnly) || (p.scanTimeout !== undefined && p.pull)
