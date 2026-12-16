@@ -8,7 +8,7 @@ import { hasReaders, NOBODY, normalizeReaders } from '../access/principals.ts';
 import { PRIVACY_ALIASES, privacyAliasSql, type Visibility } from '../search/private-visibility.ts';
 import { frontmatterTrustCaps } from '../trust/channel.ts';
 import { heldPrivacyLabels, holdPrivacyLabels, labelGuardTier, recordAgentPageLowering, type HeldPrivacyLabels } from '../trust/page-write.ts';
-import { pendingTrustProposalsFor, transitionTrustProposal } from '../trust/proposals.ts';
+import { pendingTrustProposalsFor, transitionTrustProposal, type TrustProposalRow } from '../trust/proposals.ts';
 import { OWNER_TIER_FLOOR, compareTrust, isTrustTier, maxTrust, minTrust, storedTrustTier, trustRankSql, type TrustTier, type WriteTrust } from '../trust/tier.ts';
 import { DERIVED_RETIRED_BY } from './derived-retirement-hold.ts';
 import type { WriteRequest } from './model.ts';
@@ -265,6 +265,38 @@ export function heldAtomPrivacyLabels(
   return holdPrivacyLabels({ ...storedNormalized, visibility: reqVis }, storedNormalized, { tier: guardTier, owner: null });
 }
 
+function isLabelsOnlyLowerPageProposal(proposal: TrustProposalRow): boolean {
+  const pageTier = proposal.before_state.page_tier;
+  return heldPrivacyLabels(proposal.after_state) !== null
+    && isTrustTier(pageTier)
+    && pageTier !== 'unknown'
+    && compareTrust(pageTier, OWNER_TIER_FLOOR) < 0;
+}
+
+/**
+ * Supersedes a pending `labels_only` `lower_page` proposal on `pageId` when a subsequent write
+ * withdraws the held visibility widening (e.g. source flipped `world -> private`), before
+ * `preparePageMutation` can fold the revision into it and strip `after_state.labels`.
+ */
+export async function supersedeWithdrawnLabelsOnlyProposal(
+  tx: BrainEngine,
+  pageId: number,
+  after?: { tier?: TrustTier; revision?: string | null },
+): Promise<boolean> {
+  const pending = (await pendingTrustProposalsFor(tx, 'pages', pageId))
+    .find(p => p.action === 'lower_page' && p.target_table === 'pages' && p.target_id === pageId);
+  if (!pending || !isLabelsOnlyLowerPageProposal(pending)) return false;
+  await transitionTrustProposal(tx, pending.id, 'pending', 'superseded', {
+    after: {
+      ...pending.after_state,
+      ...(after?.tier ? { tier: after.tier } : {}),
+      ...(after?.revision !== undefined ? { revision: after.revision } : {}),
+      resolution: 'labels_withdrawn',
+    },
+  });
+  return true;
+}
+
 export interface PersistAtomGuardLoweringInput {
   priorTier: TrustTier;
   priorRevision: string | null;
@@ -332,12 +364,7 @@ export async function persistAtomGuardLowering(
     const pending = (await pendingTrustProposalsFor(tx, 'pages', pageId))
       .find(p => p.action === 'lower_page' && p.target_table === 'pages' && p.target_id === pageId);
     if (pending) {
-      const pageTier = pending.before_state.page_tier;
-      const isLabelsOnly = heldPrivacyLabels(pending.after_state) !== null
-        && isTrustTier(pageTier)
-        && pageTier !== 'unknown'
-        && compareTrust(pageTier, OWNER_TIER_FLOOR) < 0;
-      if (isLabelsOnly) {
+      if (isLabelsOnlyLowerPageProposal(pending)) {
         await transitionTrustProposal(tx, pending.id, 'pending', 'superseded', {
           after: { ...pending.after_state, tier: afterTier, revision: afterSnap.revision, resolution: 'labels_withdrawn' },
         });
@@ -473,25 +500,44 @@ export interface TranscriptGenerationOwnership {
   itemKeys: ReadonlySet<string>;
 }
 
-/** Loads the recorded locators and active item keys for a transcript generation (live and, if activating, immediately superseded). */
+/** Loads the recorded locators and owned item keys (including retired items) across live and superseded generations of a transcript. */
 export async function readTranscriptGenerationOwnership(
   db: BrainEngine,
   generationKey: GenerationKey,
   activationId?: string | null,
 ): Promise<TranscriptGenerationOwnership> {
   const gens = await db.executeRaw<{ id: number; locator: string | null }>(
-    `SELECT id, locator FROM derived_generations WHERE source_id=$1 AND kind=$2 AND owner_key=$3 AND state='live'
+    `SELECT g.id,
+            CASE WHEN g.locator IS NOT NULL AND EXISTS (
+              SELECT 1 FROM derived_generations og
+               WHERE og.source_id=$1 AND og.kind=$2 AND og.owner_key<>$3 AND og.state='live' AND og.locator=g.locator
+            ) THEN NULL ELSE g.locator END AS locator
+       FROM derived_generations g
+      WHERE g.source_id=$1 AND g.kind=$2 AND g.owner_key=$3 AND g.state IN ('live','superseded')
      UNION
-     SELECT prev.id, prev.locator FROM derived_generations cur
+     SELECT prev.id,
+            CASE WHEN prev.locator IS NOT NULL AND EXISTS (
+              SELECT 1 FROM derived_generations og
+               WHERE og.source_id=$1 AND og.kind=$2 AND og.owner_key<>$3 AND og.state='live' AND og.locator=prev.locator
+            ) THEN NULL ELSE prev.locator END AS locator
+       FROM derived_generations cur
        JOIN derived_generations prev ON prev.superseded_by = cur.id
       WHERE cur.source_id=$1 AND cur.kind=$2 AND cur.owner_key=$3 AND $4::text IS NOT NULL AND cur.activation_id=$4`,
     [generationKey.sourceId, generationKey.kind, generationKey.ownerKey, activationId ?? null],
   );
-  const locators = gens.map(g => g.locator).filter((v): v is string => typeof v === 'string' && v.length > 0);
+  const locators = [...new Set(gens.map(g => g.locator).filter((v): v is string => typeof v === 'string' && v.length > 0))];
   if (!gens.length) return { locators, itemKeys: new Set() };
   const items = await db.executeRaw<{ item_key: string }>(
-    `SELECT item_key FROM derived_generation_items WHERE generation_id = ANY($1::bigint[]) AND action IN ('published','kept','adopted','revived')`,
-    [gens.map(g => Number(g.id))],
+    `SELECT DISTINCT i.item_key FROM derived_generation_items i
+      WHERE i.generation_id = ANY($1::bigint[])
+        AND i.action IN ('published','kept','adopted','revived','retired')
+        AND NOT EXISTS (
+          SELECT 1 FROM derived_generations og
+            JOIN derived_generation_items oi ON oi.generation_id = og.id
+           WHERE og.source_id=$2 AND og.kind=$3 AND og.owner_key<>$4 AND og.state='live'
+             AND oi.item_key=i.item_key AND oi.action IN ('published','kept','adopted','revived')
+        )`,
+    [gens.map(g => Number(g.id)), generationKey.sourceId, generationKey.kind, generationKey.ownerKey],
   );
   return { locators, itemKeys: new Set(items.map(r => r.item_key)) };
 }

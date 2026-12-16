@@ -27,7 +27,7 @@ import { retryManagedAtomBatch } from '../src/core/persistence/atom-retry.ts';
 import { admitWrite, claimNextWrite, completeWrite } from '../src/core/persistence/journal.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
 import { ATOM_KIND, atomGenerationAdapter, atomOwnerKey } from '../src/core/generations/adapters/atoms.ts';
-import { extractorOwnedAtomSql, isExtractorOwnedAtom, isUserDeletedTombstone, preserveAtomFrontmatter } from '../src/core/persistence/atom-preservation.ts';
+import { extractorOwnedAtomSql, isExtractorOwnedAtom, isUserDeletedTombstone, preserveAtomFrontmatter, shouldSkipUserDeletedAtom } from '../src/core/persistence/atom-preservation.ts';
 import { DERIVED_RETIRED_BY } from '../src/core/persistence/derived-retirement-hold.ts';
 import { raisePageLabelGuard } from '../src/core/trust/page-write.ts';
 import { decideTrustProposal } from '../src/core/trust/decide.ts';
@@ -2701,6 +2701,298 @@ for (const backend of testBackends()) {
         );
         expect(retryProp?.has_labels).toBe(true);
         expect(retryProp?.prior_tier).toBe('operator_curated');
+      } finally {
+        rmSync(tmp, { recursive: true, force: true });
+      }
+    }), 120_000);
+
+    test('[p2-fix#2] managed Pass 2 private revert supersedes withdrawn labels_only proposal without escalating agent_written to user_confirmed', () => withBrain(backend, async (engine) => {
+      const date = '2026-07-14';
+      const originSlug = `meetings/${date}-managed-labels-withdraw`;
+      const title = 'Managed Labels Only Withdraw Atom';
+      const slug = deterministicSlug(title, date, originSlug);
+      const writeOrigin = async (visibility: 'world' | 'private', tag: string) => {
+        await importFromContent(engine, originSlug, [
+          '---', 'type: meeting', 'title: Managed Labels Withdraw Source', `date: ${date}`, `visibility: ${visibility}`, '---', '',
+          `Synthetic source note revision ${tag} testing managed labels_only proposal withdrawal and non-escalation. `.repeat(3), '',
+        ].join('\n'), { noEmbed: true, sourceId: SRC });
+        await setTrustTier(engine, SRC, originSlug, 'operator_curated');
+      };
+
+      await writeOrigin('world', 'v1');
+      await importFromContent(engine, slug, atomMarkdown({
+        title, sourceSlug: originSlug, extraFrontmatter: [`date: ${date}`],
+        body: 'Managed agent_written guarded atom v0.', visibility: 'private', managed: true,
+        extractedBy: 'extract_atoms-v0.41.2.1', dreamGenerated: true,
+      }), { noEmbed: true, sourceId: SRC });
+      await setTrustTier(engine, SRC, slug, 'agent_written');
+      await raisePageLabelGuard(engine, SRC, slug);
+      await setupManaged(engine);
+
+      // Pass 1: source visibility=world -> visibility stays private, pending labels_only lower_page proposal created
+      const srcV1 = (await engine.getPage(originSlug, { sourceId: SRC }))!;
+      const p1 = await runPhaseExtractAtoms(engine, {
+        sourceId: SRC,
+        _transcripts: [],
+        _pages: [{ slug: originSlug, content: srcV1.compiled_truth, contentHash: srcV1.content_hash! }],
+        _chat: makeChat([{ title, atom_type: 'insight', body: 'Managed agent_written guarded atom v1.' }]),
+      });
+      await disposePersistenceConsumer(engine);
+      expect(p1.status).toBe('ok');
+      expect((await engine.getPage(slug, { sourceId: SRC }))!.frontmatter?.visibility).toBe('private');
+
+      const [tp1] = await engine.executeRaw<{ id: number; status: string; has_labels: boolean; page_tier: string; prior_tier: string }>(
+        `SELECT tp.id, tp.status, (tp.after_state ? 'labels') AS has_labels,
+                tp.before_state->>'page_tier' AS page_tier, tp.before_state->>'prior_tier' AS prior_tier
+           FROM trust_proposals tp JOIN pages p ON p.id = tp.target_id
+          WHERE tp.source_id = $1 AND p.slug = $2 AND tp.action = 'lower_page' ORDER BY tp.id DESC LIMIT 1`,
+        [SRC, slug],
+      );
+      expect(tp1?.status).toBe('pending');
+      expect(tp1?.has_labels).toBe(true);
+      expect(tp1?.page_tier).toBe('agent_written');
+      expect(tp1?.prior_tier).toBe('operator_curated');
+
+      // Pass 2: source reverts world -> private with body update -> labels_only proposal must be superseded (NOT stripped in place)
+      await setManagedMode(engine, false);
+      await writeOrigin('private', 'v2');
+      await setManagedMode(engine, true);
+      const srcV2 = (await engine.getPage(originSlug, { sourceId: SRC }))!;
+      const p2 = await runPhaseExtractAtoms(engine, {
+        sourceId: SRC,
+        _transcripts: [],
+        _pages: [{ slug: originSlug, content: srcV2.compiled_truth, contentHash: srcV2.content_hash! }],
+        _chat: makeChat([{ title, atom_type: 'insight', body: 'Managed agent_written guarded atom v2.' }]),
+      });
+      await disposePersistenceConsumer(engine);
+      expect(p2.status).toBe('ok');
+
+      const [tp1After] = await engine.executeRaw<{ status: string; resolution: string | null; has_labels: boolean }>(
+        `SELECT status, after_state->>'resolution' AS resolution, (after_state ? 'labels') AS has_labels
+           FROM trust_proposals WHERE id = $1`,
+        [Number(tp1!.id)],
+      );
+      expect(tp1After?.status).toBe('superseded');
+      expect(tp1After?.resolution).toBe('labels_withdrawn');
+      expect(tp1After?.has_labels).toBe(true);
+
+      const pendingAfter = await engine.executeRaw<{ id: number }>(
+        `SELECT tp.id FROM trust_proposals tp JOIN pages p ON p.id = tp.target_id
+          WHERE tp.source_id = $1 AND p.slug = $2 AND tp.action = 'lower_page' AND tp.status = 'pending'`,
+        [SRC, slug],
+      );
+      expect(pendingAfter).toHaveLength(0);
+
+      // Attempting to accept the superseded proposal is refused and never promotes agent_written -> user_confirmed
+      const acceptAttempt = await decideTrustProposal(engine, Number(tp1!.id), 'accept', { confirmation: { via: 'tty' } });
+      expect(acceptAttempt.status).toBe('refused');
+      expect(acceptAttempt.reason).toBe('superseded');
+      const tierAfter = await engine.readStoredPageTier(SRC, slug);
+      expect(tierAfter).toBe('agent_written');
+
+      // Pass 3: source flips back to world -> page_label_guards still holds visibility=private and opens a fresh labels_only proposal
+      await setManagedMode(engine, false);
+      await writeOrigin('world', 'v3');
+      await setManagedMode(engine, true);
+      const srcV3 = (await engine.getPage(originSlug, { sourceId: SRC }))!;
+      const p3 = await runPhaseExtractAtoms(engine, {
+        sourceId: SRC,
+        _transcripts: [],
+        _pages: [{ slug: originSlug, content: srcV3.compiled_truth, contentHash: srcV3.content_hash! }],
+        _chat: makeChat([{ title, atom_type: 'insight', body: 'Managed agent_written guarded atom v3.' }]),
+      });
+      await disposePersistenceConsumer(engine);
+      expect(p3.status).toBe('ok');
+      expect((await engine.getPage(slug, { sourceId: SRC }))!.frontmatter?.visibility).toBe('private');
+      const [tp3] = await engine.executeRaw<{ id: number; status: string; has_labels: boolean }>(
+        `SELECT tp.id, tp.status, (tp.after_state ? 'labels') AS has_labels
+           FROM trust_proposals tp JOIN pages p ON p.id = tp.target_id
+          WHERE tp.source_id = $1 AND p.slug = $2 AND tp.action = 'lower_page' AND tp.status = 'pending'`,
+        [SRC, slug],
+      );
+      expect(tp3?.status).toBe('pending');
+      expect(tp3?.has_labels).toBe(true);
+      expect(Number(tp3?.id)).not.toBe(Number(tp1!.id));
+    }), 120_000);
+
+    test('[p2-fix#3] relocated transcript preserves superseded user-deleted tombstones and retired atoms across unmanaged and managed re-extraction without duplication or revival', () => withBrain(backend, async (engine) => {
+      const tmp = mkdtempSync(join(tmpdir(), 'gbrain-p2-fix3-reloc-'));
+      try {
+        const oldDir = join(tmp, 'root-old');
+        const newDir = join(tmp, 'root-new');
+        mkdirSync(oldDir, { recursive: true });
+        mkdirSync(newDir, { recursive: true });
+        const date = '2026-07-14';
+
+        // 1. User-deleted atom after relocation + intervening generation (Gen 1 superseded, Gen 2 live without deleted atom)
+        const delKey = 'sessions/2026-07-14-reloc-del.txt';
+        const delOld = join(oldDir, '2026-07-14-reloc-del.txt');
+        const delNew = join(newDir, '2026-07-14-reloc-del.txt');
+        const delContent1 = 'Transcript gen 1 body covering governance milestones and alpha topic. '.repeat(4);
+        writeFileSync(delOld, delContent1);
+        const delTitle = 'Deleted After Relocation Atom';
+        const keptTitle = 'Kept After Relocation Atom';
+        const delLegacySlug = deterministicSlug(delTitle, date);
+        const delDisambSlug = deterministicSlug(delTitle, date, delKey);
+        const keptLegacySlug = deterministicSlug(keptTitle, date);
+
+        const oldRoot = { path: oldDir, label: 'sessions' };
+        const newRoot = { path: newDir, label: 'sessions' };
+        const g1 = await runPhaseExtractAtoms(engine, {
+          sourceId: SRC,
+          _pages: [],
+          _transcripts: [{ filePath: delOld, root: oldRoot, content: delContent1, contentHash: createHash('sha256').update(delContent1).digest('hex') }],
+          _chat: makeChat([
+            { title: delTitle, atom_type: 'insight', body: 'Atom the user will delete.' },
+            { title: keptTitle, atom_type: 'insight', body: 'Sibling atom v1.' },
+          ]),
+        });
+        expect(g1.status).toBe('ok');
+        expect(await engine.getPage(delLegacySlug, { sourceId: SRC })).not.toBeNull();
+
+        // User soft-deletes delLegacySlug (no retired_by -> user tombstone with source_path = delOld)
+        await engine.softDeletePages([delLegacySlug], { sourceId: SRC });
+
+        // Relocate transcript to delNew and publish Gen 2 with only keptTitle (Gen 1 -> superseded; Gen 2 -> live without delLegacySlug)
+        const delContent2 = 'Transcript gen 2 body relocated to new root with sibling edit. '.repeat(4);
+        writeFileSync(delNew, delContent2);
+        const g2 = await runPhaseExtractAtoms(engine, {
+          sourceId: SRC,
+          _pages: [],
+          _transcripts: [{ filePath: delNew, root: newRoot, content: delContent2, contentHash: createHash('sha256').update(delContent2).digest('hex') }],
+          _chat: makeChat([{ title: keptTitle, atom_type: 'insight', body: 'Sibling atom v2.' }]),
+        });
+        expect(g2.status).toBe('ok');
+
+        // Gen 3 at delNew re-emits delTitle -> must recognize ownership via superseded Gen 1, keep delLegacySlug tombstoned, and NOT mint delDisambSlug
+        const delContent3 = 'Transcript gen 3 body relocated re-emitting deleted title and sibling. '.repeat(4);
+        writeFileSync(delNew, delContent3);
+        const resolvedDelSlug = await resolveTranscriptAtomSlug(
+          engine, SRC, delTitle, { filePath: delNew, transcriptKey: delKey }, date,
+          (t, _src, scope, d) => deterministicSlug(t, d, scope),
+        );
+        expect(resolvedDelSlug).toBe(delLegacySlug);
+        expect(await shouldSkipUserDeletedAtom(engine, SRC, delLegacySlug, { kind: 'transcript', filePath: delNew, transcriptKey: delKey })).toBe(true);
+
+        const g3 = await runPhaseExtractAtoms(engine, {
+          sourceId: SRC,
+          _pages: [],
+          _transcripts: [{ filePath: delNew, root: newRoot, content: delContent3, contentHash: createHash('sha256').update(delContent3).digest('hex') }],
+          _chat: makeChat([
+            { title: delTitle, atom_type: 'insight', body: 'Must never revive under disambiguated slug.' },
+            { title: keptTitle, atom_type: 'insight', body: 'Sibling atom v3.' },
+          ]),
+        });
+        expect(g3.status).toBe('ok');
+        expect(await engine.getPage(delLegacySlug, { sourceId: SRC })).toBeNull();
+        expect(await engine.getPage(delDisambSlug, { sourceId: SRC })).toBeNull();
+        expect((await engine.getPage(keptLegacySlug, { sourceId: SRC }))!.compiled_truth).toContain('Sibling atom v3.');
+
+        // 2. Retired atom re-extracted after relocation (unmanaged): must revive original slug without duplicating or throwing page_identity_changed
+        const retKey = 'sessions/2026-07-14-reloc-retire.txt';
+        const retOld = join(oldDir, '2026-07-14-reloc-retire.txt');
+        const retNew = join(newDir, '2026-07-14-reloc-retire.txt');
+        const retC1 = 'Transcript retire gen 1 body with two insights for relocation test. '.repeat(4);
+        writeFileSync(retOld, retC1);
+        const retTitle = 'Retired After Relocation Atom';
+        const sibTitle = 'Sibling Retire Relocation Atom';
+        const retLegacySlug = deterministicSlug(retTitle, date);
+        const retDisambSlug = deterministicSlug(retTitle, date, retKey);
+
+        const r1 = await runPhaseExtractAtoms(engine, {
+          sourceId: SRC,
+          _pages: [],
+          _transcripts: [{ filePath: retOld, root: oldRoot, content: retC1, contentHash: createHash('sha256').update(retC1).digest('hex') }],
+          _chat: makeChat([
+            { title: retTitle, atom_type: 'insight', body: 'Retired candidate v1.' },
+            { title: sibTitle, atom_type: 'insight', body: 'Retire sibling v1.' },
+          ]),
+        });
+        expect(r1.status).toBe('ok');
+
+        // Gen 2 retires retLegacySlug (action='retired', deleted_at!=null, source_path=retOld)
+        const retC2 = 'Transcript retire gen 2 body dropping first insight while keeping sibling. '.repeat(4);
+        writeFileSync(retOld, retC2);
+        const r2 = await runPhaseExtractAtoms(engine, {
+          sourceId: SRC,
+          _pages: [],
+          _transcripts: [{ filePath: retOld, root: oldRoot, content: retC2, contentHash: createHash('sha256').update(retC2).digest('hex') }],
+          _chat: makeChat([{ title: sibTitle, atom_type: 'insight', body: 'Retire sibling v2.' }]),
+        });
+        expect(r2.status).toBe('ok');
+        expect(await engine.getPage(retLegacySlug, { sourceId: SRC })).toBeNull();
+
+        // Relocate transcript to retNew and re-extract retTitle + sibTitle -> revives retLegacySlug in place (no duplicate retDisambSlug, no page_identity_changed)
+        const retC3 = 'Transcript retire gen 3 relocated body reviving retired atom cleanly. '.repeat(4);
+        writeFileSync(retNew, retC3);
+        const r3 = await runPhaseExtractAtoms(engine, {
+          sourceId: SRC,
+          _pages: [],
+          _transcripts: [{ filePath: retNew, root: newRoot, content: retC3, contentHash: createHash('sha256').update(retC3).digest('hex') }],
+          _chat: makeChat([
+            { title: retTitle, atom_type: 'insight', body: 'Revived after relocation v3.' },
+            { title: sibTitle, atom_type: 'insight', body: 'Retire sibling v3.' },
+          ]),
+        });
+        expect(r3.status).toBe('ok');
+        const revivedRet = await engine.getPage(retLegacySlug, { sourceId: SRC });
+        expect(revivedRet).not.toBeNull();
+        expect(revivedRet!.compiled_truth).toContain('Revived after relocation v3.');
+        expect(await engine.getPage(retDisambSlug, { sourceId: SRC })).toBeNull();
+
+        // 3. Managed retired atom re-extracted after relocation also revives cleanly at its original slug
+        await setupManaged(engine);
+        const mKey = 'sessions/2026-07-14-managed-reloc-retire.txt';
+        const mOld = join(oldDir, '2026-07-14-managed-reloc-retire.txt');
+        const mNew = join(newDir, '2026-07-14-managed-reloc-retire.txt');
+        const mC1 = 'Managed transcript gen 1 body for relocation retirement revival test. '.repeat(4);
+        writeFileSync(mOld, mC1);
+        const mRetTitle = 'Managed Retired Relocation Atom';
+        const mSibTitle = 'Managed Sibling Relocation Atom';
+        const mRetLegacySlug = deterministicSlug(mRetTitle, date);
+        const mRetDisambSlug = deterministicSlug(mRetTitle, date, mKey);
+
+        const mr1 = await runPhaseExtractAtoms(engine, {
+          sourceId: SRC,
+          _pages: [],
+          _transcripts: [{ filePath: mOld, root: oldRoot, content: mC1, contentHash: createHash('sha256').update(mC1).digest('hex') }],
+          _chat: makeChat([
+            { title: mRetTitle, atom_type: 'insight', body: 'Managed retired candidate v1.' },
+            { title: mSibTitle, atom_type: 'insight', body: 'Managed sibling v1.' },
+          ]),
+        });
+        await disposePersistenceConsumer(engine);
+        expect(mr1.status).toBe('ok');
+
+        const mC2 = 'Managed transcript gen 2 body retiring first atom cleanly before move. '.repeat(4);
+        writeFileSync(mOld, mC2);
+        const mr2 = await runPhaseExtractAtoms(engine, {
+          sourceId: SRC,
+          _pages: [],
+          _transcripts: [{ filePath: mOld, root: oldRoot, content: mC2, contentHash: createHash('sha256').update(mC2).digest('hex') }],
+          _chat: makeChat([{ title: mSibTitle, atom_type: 'insight', body: 'Managed sibling v2.' }]),
+        });
+        await disposePersistenceConsumer(engine);
+        expect(mr2.status).toBe('ok');
+        expect(await engine.getPage(mRetLegacySlug, { sourceId: SRC })).toBeNull();
+
+        const mC3 = 'Managed transcript gen 3 relocated body reviving retired atom cleanly. '.repeat(4);
+        writeFileSync(mNew, mC3);
+        const mr3 = await runPhaseExtractAtoms(engine, {
+          sourceId: SRC,
+          _pages: [],
+          _transcripts: [{ filePath: mNew, root: newRoot, content: mC3, contentHash: createHash('sha256').update(mC3).digest('hex') }],
+          _chat: makeChat([
+            { title: mRetTitle, atom_type: 'insight', body: 'Managed revived after relocation v3.' },
+            { title: mSibTitle, atom_type: 'insight', body: 'Managed sibling v3.' },
+          ]),
+        });
+        await disposePersistenceConsumer(engine);
+        expect(mr3.status).toBe('ok');
+        const revivedManaged = await engine.getPage(mRetLegacySlug, { sourceId: SRC });
+        expect(revivedManaged).not.toBeNull();
+        expect(revivedManaged!.compiled_truth).toContain('Managed revived after relocation v3.');
+        expect(await engine.getPage(mRetDisambSlug, { sourceId: SRC })).toBeNull();
       } finally {
         rmSync(tmp, { recursive: true, force: true });
       }

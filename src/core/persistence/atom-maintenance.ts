@@ -37,6 +37,7 @@ import {
   assertManagedAtomOwned, extractMarkdownVisibility, extractorOwnedAtomSql,
   heldAtomPrivacyLabels, isPreservableExistingAtom, ownerPrivacyGuardTier, persistAtomGuardLowering,
   preserveAtomMarkdownMetadata, readTranscriptGenerationOwnership, resolveHeldRequestedVisibility,
+  supersedeWithdrawnLabelsOnlyProposal,
 } from './atom-preservation.ts';
 
 export interface AtomOrigin {
@@ -989,6 +990,9 @@ export async function prepareManagedAtomMutation(engine: BrainEngine, row: Write
     }
     await prepared.validate?.(tx);
   }, apply: async tx => {
+    if (isPreservableExistingAtom(existingSnapshot) && heldLabelsBefore === null) {
+      await supersedeWithdrawnLabelsOnlyProposal(tx, Number(existingSnapshot!.page.id));
+    }
     const result = await prepared.apply(tx);
     if (gated) await settleMember(tx, p.activationId!, row.slug);
     if (p.links?.length) await tx.addLinksBatch(p.links, { auditSite: 'cycle.extract_atoms.provenance' });

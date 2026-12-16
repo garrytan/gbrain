@@ -88,22 +88,23 @@ function readTranscriptFile(path: string): InputState | null {
 }
 
 interface TranscriptOwnership {
-  liveLocator?: string | null;
-  liveItemKeys?: ReadonlySet<string>;
+  locators: readonly string[];
+  itemKeys: ReadonlySet<string>;
 }
 
 async function resolveTranscriptOwnership(
   db: BrainEngine,
   key: GenerationKey,
   origin: Origin,
-  opts?: TranscriptOwnership,
+  opts?: { liveLocator?: string | null; liveItemKeys?: ReadonlySet<string> },
 ): Promise<TranscriptOwnership | undefined> {
   if (origin.field !== 'source_path') return undefined;
-  if (opts?.liveLocator !== undefined || opts?.liveItemKeys !== undefined) {
-    return { liveLocator: opts.liveLocator ?? null, liveItemKeys: opts.liveItemKeys };
-  }
   const owned = await readTranscriptGenerationOwnership(db, key);
-  return { liveLocator: owned.locators[0] ?? null, liveItemKeys: owned.itemKeys };
+  const locators = [...new Set([...owned.locators, ...(opts?.liveLocator ? [opts.liveLocator] : [])])];
+  const itemKeys = opts?.liveItemKeys?.size
+    ? new Set([...owned.itemKeys, ...opts.liveItemKeys])
+    : owned.itemKeys;
+  return { locators, itemKeys };
 }
 
 function extractMarkdownSourcePath(content: string): string | null {
@@ -138,9 +139,9 @@ function assertAtomTargetWritable(
       `Page ${slug} is bound to a different source; nothing was overwritten.`);
   }
   if (page.frontmatter.source_path != null) {
-    const allowedPaths = [origin.value, transcriptOwnership?.liveLocator ?? null, releaseSourcePath ?? null].filter((v): v is string => typeof v === 'string' && v.length > 0);
-    const ownedInLive = transcriptOwnership?.liveItemKeys?.has(slug) === true;
-    if (typeof page.frontmatter.source_path !== 'string' || (!allowedPaths.includes(page.frontmatter.source_path) && !ownedInLive)) {
+    const allowedPaths = [origin.value, ...(transcriptOwnership?.locators ?? []), releaseSourcePath ?? null].filter((v): v is string => typeof v === 'string' && v.length > 0);
+    const ownedByTranscript = transcriptOwnership?.itemKeys.has(slug) === true;
+    if (typeof page.frontmatter.source_path !== 'string' || (!allowedPaths.includes(page.frontmatter.source_path) && !ownedByTranscript)) {
       throw opError('page_identity_changed', `atom identity conflict for ${slug}: existing page is bound to a different source; refusing to overwrite it`,
         `Page ${slug} is bound to a different source; nothing was overwritten.`);
     }
