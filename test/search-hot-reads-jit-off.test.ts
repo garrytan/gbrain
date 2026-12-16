@@ -456,18 +456,23 @@ describe('statement-local jitOff on hot search reads', () => {
     // 3. Ambient requestSignal() cancels blocked reserve() for both postgresExecutor and PostgresEngine (zero SQL sent after abort)
     for (const kind of ['executor', 'engine'] as const) {
       let releaseReserve!: () => void;
+      let markReserveEntered!: () => void;
+      const reserveEntered = new Promise<void>((r) => { markReserveEntered = r; });
+      let markReleasedLate!: () => void;
+      const lateReleased = new Promise<void>((r) => { markReleasedLate = r; });
       let releasedLate = 0;
       const sent: string[] = [];
       const pool = {
         unsafe: () => Promise.resolve([{ jit: 'on' }]),
         reserve: () => new Promise((resolve) => {
+          markReserveEntered();
           releaseReserve = () => resolve({
             unsafe: (q: string) => {
               sent.push(q);
               const p = Promise.resolve([{ ok: 1 }]);
               return Object.assign(p, { execute: () => p, simple: () => ({ execute: () => p }) });
             },
-            release: () => { releasedLate++; },
+            release: () => { releasedLate++; markReleasedLate(); },
             discard: () => {},
           });
         }),
@@ -484,11 +489,11 @@ describe('statement-local jitOff on hot search reads', () => {
         eng._sql = pool;
         pending = withRequestSignal(ac.signal, () => (eng as unknown as PostgresEngine).executeRaw('SELECT 1', [], { jitOff: true }));
       }
-      await new Promise(r => setTimeout(r, 15));
+      await reserveEntered;
       ac.abort();
       await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
       releaseReserve();
-      await new Promise(r => setTimeout(r, 15));
+      await lateReleased;
       expect(sent).toEqual([]);
       expect(releasedLate).toBe(1);
     }
@@ -509,7 +514,7 @@ describe('statement-local jitOff on hot search reads', () => {
       );
       const acBudget = new AbortController();
       const queued = withRequestSignal(acBudget.signal, () => budgetExec.executeRaw('SELECT 1', [], { jitOff: true }));
-      await new Promise(r => setTimeout(r, 15));
+      await Promise.resolve();
       acBudget.abort();
       await expect(queued).rejects.toMatchObject({ name: 'AbortError' });
       for (const r of releasers) r();
@@ -670,6 +675,8 @@ describe('statement-local jitOff on hot search reads', () => {
   test('concurrent nested runJitOffStatement calls on one transaction serialize without interleaving SET LOCAL and restore', async () => {
     const events: string[] = [];
     let releaseFirst!: () => void;
+    let markFirstEntered!: () => void;
+    const firstEntered = new Promise<void>((r) => { markFirstEntered = r; });
     const txConn = {
       unsafe: (q: string) => {
         events.push('unsafe:' + q);
@@ -680,14 +687,14 @@ describe('statement-local jitOff on hot search reads', () => {
     const ac = new AbortController();
     const run = async (_c: unknown, q: string) => {
       events.push('run:' + q);
-      if (q === 'SELECT 1') await new Promise<void>((r) => { releaseFirst = r; });
+      if (q === 'SELECT 1') await new Promise<void>((r) => { releaseFirst = r; markFirstEntered(); });
       if (q.includes("current_setting('jit')")) return [{ jit: 'on' }];
       return [{ q }];
     };
     const p1 = runJitOffStatement(txConn as never, true, 'SELECT 1', [], { signal: ac.signal }, run as never, () => {});
     const p2 = runJitOffStatement(txConn as never, true, 'SELECT 2', [], { signal: ac.signal }, run as never, () => {});
     const p3 = runJitOffStatement(txConn as never, true, 'SELECT 3', [], { signal: ac.signal }, run as never, () => {});
-    await new Promise(r => setTimeout(r, 15));
+    await firstEntered;
     releaseFirst();
     const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
     expect(r1).toEqual([{ q: 'SELECT 1' }]);
