@@ -6,9 +6,7 @@ import { isDatetimeInputError } from '../utils.ts';
 
 const RELATIVE_DURATION_RE = /^(\d+)\s*([dwmy])$/i;
 const ISO_TS_RE = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2})?)(?:\.(\d{1,9}))?(Z|[+-]\d{2}(?::?\d{2})?)?)?$/i;
-const EXPLICIT_TZ_RE = /(?:Z|[+-]\d{2}(?::?\d{2})?)$/i;
 const MIN_POSTGRES_ISO_MS = Date.parse('0001-01-01T00:00:00.000Z');
-const MIN_ASOF_DAY_MS = Date.parse('1000-01-01T00:00:00.000Z');
 const MAX_POSTGRES_ISO_MS = Date.parse('9999-12-31T23:59:59.999Z');
 
 function normalizeTzOffset(tz?: string): string {
@@ -30,8 +28,8 @@ function isValidPostgresTzOffset(tz?: string): boolean {
 
 /** True when `value` is an ISO-8601 date or timestamp without an explicit timezone suffix (DB session TimeZone applies). */
 export function isTimezoneLessIso(value: string): boolean {
-  const s = value.trim();
-  return ISO_TS_RE.test(s) && !EXPLICIT_TZ_RE.test(s);
+  const m = ISO_TS_RE.exec(value.trim());
+  return m !== null && !m[4];
 }
 
 export function isRelativeDateDuration(raw: unknown): boolean {
@@ -168,13 +166,16 @@ export function toEpochMicros(value: Date | string): bigint | null {
   if (!s) return null;
   const iso = ISO_TS_RE.exec(s);
   if (iso) {
+    if (Number(iso[1].slice(0, 4)) < 1) return null;
     const base = iso[2]
       ? `${iso[1]}T${iso[2]}${normalizeTzOffset(iso[4])}`
       : `${iso[1]}T00:00:00Z`;
     const baseMs = Date.parse(base);
     if (!Number.isFinite(baseMs)) return null;
-    const frac = (iso[3] ?? '').slice(0, 6).padEnd(6, '0');
-    return BigInt(Math.trunc(baseMs)) * 1000n + BigInt(frac);
+    const fracStr = iso[3] ?? '';
+    const baseFrac = BigInt(fracStr.slice(0, 6).padEnd(6, '0') || '0');
+    const roundUp = fracStr.length > 6 && Number(fracStr[6]) >= 5 ? 1n : 0n;
+    return BigInt(Math.trunc(baseMs)) * 1000n + baseFrac + roundUp;
   }
   const ms = Date.parse(s);
   return Number.isFinite(ms) ? BigInt(Math.trunc(ms)) * 1000n : null;
@@ -325,17 +326,6 @@ export function cutoffTimestampMs(bounds?: Pick<DateBounds, 'beforeDate' | 'befo
   const msBig = adjustedUs >= 0n ? adjustedUs / 1000n : -((-adjustedUs + 999n) / 1000n);
   const ms = Number(msBig);
   return Number.isFinite(ms) ? ms : undefined;
-}
-
-/**
- * UTC YYYY-MM-DD calendar day corresponding to a temporal cutoff (for EdgeTemporalOpts.asOf).
- * Rejects years < 1000 (matching link-validity.ts isCalendarDate/dateLiteral) and timezone-less or out-of-range ISO.
- */
-export function cutoffAsOfDay(bounds?: Pick<DateBounds, 'beforeDate' | 'beforeDateInclusive'>): string | undefined {
-  if (!bounds?.beforeDate || isTimezoneLessIso(bounds.beforeDate)) return undefined;
-  const ms = cutoffTimestampMs(bounds);
-  if (ms === undefined || ms < MIN_ASOF_DAY_MS || ms > MAX_POSTGRES_ISO_MS) return undefined;
-  return new Date(ms).toISOString().slice(0, 10);
 }
 
 /** Extract and validate `since`/`until` op params into resolved SQL bounds and optional cutoff policy. */

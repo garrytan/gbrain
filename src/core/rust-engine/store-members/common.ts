@@ -93,7 +93,7 @@ export function settleEffect(brain: StoreBrain, member: string, claim: EffectCla
 
 // `$n::text::timestamptz` with TimeZone UTC, for the ISO shapes: a date, or a date and time with an optional
 // fraction (up to 9 digits, rounded half-away-from-zero to microseconds like Postgres) and zone.
-const ISO_DATE = /^\s*(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?\s*(Z|z|[+-]\d{2}(?::?\d{2})?)?)?\s*$/;
+const ISO_DATE = /^\s*(\d{4})-(\d{1,2})-(\d{1,2})(?:[Tt ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?\s*(Z|z|[+-]\d{2}(?::?\d{2})?)?)?\s*$/;
 
 function isLeap(year: number): boolean {
   return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
@@ -107,7 +107,7 @@ export function dateMicros(member: string, raw: unknown): string {
   const monthDays = [31, isLeap(year) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] ?? 0;
   const fracStr = m[7] ?? '';
   const midnight = hour === 24 && minute === 0 && second === 0 && !/[1-9]/.test(fracStr);
-  if (month < 1 || month > 12 || day < 1 || day > monthDays || (hour > 23 && !midnight) || minute > 59 || second > 59) {
+  if (year < 1 || month < 1 || month > 12 || day < 1 || day > monthDays || (hour > 23 && !midnight) || minute > 59 || second > 59) {
     refuseMember(member, 'a date bound outside the calendar');
   }
   let offsetMinutes = 0;

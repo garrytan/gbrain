@@ -44,7 +44,8 @@ import { _resetFeedbackSettingsCacheForTests } from '../../src/core/feedback/set
 import { collapseResults } from '../../src/core/search/collapse.ts';
 import { structuralExactLookup } from '../../src/core/search/exact-lookup.ts';
 import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
-import { cutoffAsOfDay, cutoffTimestampMs, filterRowsByDateBounds, pageSatisfiesDateBoundsExact, resolveDateBoundary, resolveSearchDateBounds, toEpochMicros } from '../../src/core/search/date-bounds.ts';
+import { cutoffTimestampMs, filterRowsByDateBounds, isTimezoneLessIso, pageSatisfiesDateBoundsExact, resolveDateBoundary, resolveSearchDateBounds, toEpochMicros } from '../../src/core/search/date-bounds.ts';
+import { collapseFactReads } from '../../src/core/facts/capture-dedup.ts';
 import { searchFilterHint } from '../../src/core/search/filter-hint.ts';
 import { fetchTemporalDateRescue, parseQueryCalendarDate } from '../../src/core/search/temporal-date-boost.ts';
 import { applySlotEnds } from '../../src/core/search/slot-ends.ts';
@@ -1490,36 +1491,255 @@ for (const kind of testBackends()) {
         { op: 'query', p: { query: 'meeting notes with Bob', until: '2026-01-01' } },
       )).rejects.toMatchObject({ code: 'engine_capability_missing' });
     });
+
+    test('Pass 2/Step 11 Blocker 1: bare YYYY-MM-DD is timezone-less on non-UTC DB sessions (pageSatisfiesDateBoundsExact + applySlotEnds)', async () => {
+      await seedPage(engine, 'notes/bare-tz-tokyo', 'Tokyo boundary page.', {
+        type: 'note',
+        title: 'Tokyo Boundary',
+        frontmatter: { date: '2026-01-14T20:00:00.000Z' },
+      });
+      await seedPage(engine, 'notes/bare-tz-la', 'Los Angeles boundary page.', {
+        type: 'note',
+        title: 'LA Boundary',
+        frontmatter: { date: '2026-01-15T04:00:00.000Z' },
+      });
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, valid_from, created_at, source, dimension, value, value_hash, dim_status)
+         VALUES
+           ('default', 'people/bare-slot', 'Bare Slot role is Analyst', 'fact', 'world', '2026-01-10T00:00:00Z', '2026-01-10T00:00:00Z', 'cli:extract-conversation-facts:b1', 'role', 'Analyst', 'bs-h1', 'active'),
+           ('default', 'people/bare-slot', 'Bare Slot promoted to Director', 'fact', 'world', '2026-01-15T04:00:00Z', '2026-01-15T04:00:00Z', 'cli:extract-conversation-facts:b2', 'role', 'Director', 'bs-h2', 'active')`,
+      );
+      let tzEngine: BrainEngine = engine;
+      let closeTz: (() => Promise<void>) | undefined;
+      if (kind === 'postgres') {
+        const pgTz = new PostgresEngine();
+        await pgTz.connect({ database_url: pgDatabaseUrl!, poolSize: 1 });
+        tzEngine = pgTz;
+        closeTz = () => pgTz.disconnect();
+      }
+      try {
+        await tzEngine.executeRaw(`SET TIME ZONE 'Asia/Tokyo'`);
+        const tokyoOk = await pageSatisfiesDateBoundsExact(
+          tzEngine,
+          { slug: 'notes/bare-tz-tokyo', source_id: 'default', effective_date: '2026-01-14T20:00:00.000Z' },
+          { beforeDate: '2026-01-15', beforeDateInclusive: true },
+        );
+        expect(tokyoOk).toBe(false);
+
+        await tzEngine.executeRaw(`SET TIME ZONE 'America/Los_Angeles'`);
+        const laOk = await pageSatisfiesDateBoundsExact(
+          tzEngine,
+          { slug: 'notes/bare-tz-la', source_id: 'default', effective_date: '2026-01-15T04:00:00.000Z' },
+          { beforeDate: '2026-01-15', beforeDateInclusive: true },
+        );
+        expect(laOk).toBe(true);
+
+        const slotRows = await tzEngine.executeRaw<{ id: number; source_id: string; entity_slug: string; fact: string; dimension: string | null }>(
+          `SELECT id, source_id, entity_slug, fact, dimension FROM facts WHERE source_id = 'default' AND entity_slug = 'people/bare-slot' ORDER BY id ASC`,
+        );
+        const keptSlot = await applySlotEnds(
+          tzEngine,
+          { sourceId: 'default', worldOnly: true, excludePrivate: false },
+          slotRows.map(r => ({ ...r, id: Number(r.id) })),
+          { activeOnly: true, entities: [{ source_id: 'default', slugs: ['people/bare-slot'] }], beforeDate: '2026-01-15', beforeDateInclusive: true },
+        );
+        expect(keptSlot.map(r => r.fact)).toEqual(['Bare Slot promoted to Director']);
+      } finally {
+        await tzEngine.executeRaw(`SET TIME ZONE 'UTC'`);
+        await closeTz?.();
+      }
+    });
+
+    test('Pass 2/Step 11 Blocker 2: keyword-date-cursor preserves since/until on error fixes, retains wrapped d1. cursor on remote mode, and never leaks placeholder', async () => {
+      await seedPage(engine, 'notes/curfix-pre-1', 'curfixtoken pre one', { type: 'note', title: 'Curfix Pre 1', frontmatter: { date: '2025-05-01' } });
+      await seedPage(engine, 'notes/curfix-pre-2', 'curfixtoken pre two', { type: 'note', title: 'Curfix Pre 2', frontmatter: { date: '2025-05-02' } });
+      await seedPage(engine, 'notes/curfix-post', 'curfixtoken post leak', { type: 'note', title: 'Curfix Post', frontmatter: { date: '2026-06-01' } });
+      const curPage1Ctx = searchCtx(engine, false);
+      await searchOp.handler(curPage1Ctx, { query: 'curfixtoken', match: 'keyword', limit: 1, until: CUTOFF });
+      const nextObj = (curPage1Ctx.captured.retrieval as { next?: { cursor?: string } } | undefined)?.next;
+      expect(typeof nextObj?.cursor).toBe('string');
+      const d1Cursor = nextObj!.cursor!;
+
+      type CursorErrShape = { code?: string; fix?: { mcp?: { arguments?: Record<string, unknown> }; argv?: string[] } };
+      const catchOpErr = async (fn: () => Promise<unknown>): Promise<CursorErrShape | null> => {
+        try { await fn(); return null; } catch (e) { return e as CursorErrShape; }
+      };
+
+      // Non-string cursor (early-return path) preserves until in fix.mcp.arguments & fix.argv, and executing fix.mcp never returns post-cutoff pages.
+      const nonStrErr = await catchOpErr(() => searchOp.handler(searchCtx(engine, false), { query: 'curfixtoken', match: 'keyword', limit: 10, cursor: 123 as unknown as string, until: CUTOFF }));
+      expect(nonStrErr?.fix?.mcp?.arguments?.until).toBe(CUTOFF);
+      expect(nonStrErr?.fix?.argv).toContain('--until');
+      const replayRows = await searchOp.handler(searchCtx(engine, false), nonStrErr!.fix!.mcp!.arguments!) as Array<{ slug: string }>;
+      expect(replayRows.some(r => r.slug === 'notes/curfix-post')).toBe(false);
+
+      // Non-keyword match with cursor + until preserves both cursor and until in fix.mcp.arguments.
+      const hybridCurErr = await catchOpErr(() => searchOp.handler(searchCtx(engine, false), { query: 'curfixtoken', match: 'hybrid', limit: 1, cursor: d1Cursor, until: CUTOFF }));
+      expect(hybridCurErr?.fix?.mcp?.arguments?.until).toBe(CUTOFF);
+      expect(hybridCurErr?.fix?.mcp?.arguments?.cursor).toBe(d1Cursor);
+
+      const modeValidErr = await catchOpErr(() => searchOp.handler(searchCtx(engine, true), { query: 'curfixtoken', match: 'keyword', limit: 1, mode: 'tokenmax', cursor: d1Cursor, until: CUTOFF }));
+      expect(modeValidErr?.code).toBe('search_mode_local_only');
+      expect(modeValidErr?.fix?.mcp?.arguments?.cursor).toBe(d1Cursor);
+      expect(modeValidErr?.fix?.mcp?.arguments?.until).toBe(CUTOFF);
+      const modeRetryRows = await searchOp.handler(searchCtx(engine, true), modeValidErr!.fix!.mcp!.arguments!) as Array<{ slug: string }>;
+      expect(modeRetryRows.length).toBe(1);
+      expect(modeRetryRows[0]!.slug).not.toBe('notes/curfix-post');
+
+      const modeBadErr = await catchOpErr(() => searchOp.handler(searchCtx(engine, true), { query: 'curfixtoken', match: 'keyword', limit: 1, mode: 'tokenmax', cursor: 'd1.corrupt', until: CUTOFF }));
+      expect(modeBadErr?.fix?.mcp?.arguments?.cursor).not.toBe('invalid-placeholder');
+    });
+
+    test('Pass 2/Step 11 Blocker 3: capture-dedup entityNames honors beforeDate cutoff and excludePrivate', async () => {
+      await seedPage(engine, 'people/dedup-alice', 'Alice worked on Helios.', { type: 'person', title: 'Dedup Alice', frontmatter: { date: '2025-01-01' } });
+      await seedPage(engine, 'projects/dedup-helios', 'Post-cutoff Helios project page.', { type: 'project', title: 'Helios', frontmatter: { date: '2026-06-01' } });
+      await seedPage(engine, 'projects/dedup-zephyr', 'Private Zephyr project page.', { type: 'project', title: 'Zephyr', frontmatter: { date: '2025-01-01', visibility: 'private' } });
+      const dedupFactRows = [
+        { id: 910001, source_id: 'default', entity_slug: 'people/dedup-alice', fact: 'Helios launch target is Q3', visibility: 'world', attributed_to: null, created_at: '2025-04-01T00:00:00.000Z', fact_fingerprint: 'fp-helios-q3' },
+        { id: 910002, source_id: 'default', entity_slug: 'projects/dedup-helios', fact: 'Helios launch target is Q3', visibility: 'world', attributed_to: null, created_at: '2025-04-02T00:00:00.000Z', fact_fingerprint: 'fp-helios-q3' },
+      ];
+      const unbCollapsed = await collapseFactReads(engine, dedupFactRows);
+      expect(unbCollapsed.length).toBe(1);
+      const cutCollapsed = await collapseFactReads(engine, dedupFactRows, { beforeDate: CUTOFF_BOUNDS.beforeDate, beforeDateInclusive: CUTOFF_BOUNDS.beforeDateInclusive });
+      expect(cutCollapsed.length).toBe(2);
+
+      const privDedupRows = [
+        { id: 910003, source_id: 'default', entity_slug: 'people/dedup-alice', fact: 'Zephyr rollout starts Monday', visibility: 'world', attributed_to: null, created_at: '2025-04-01T00:00:00.000Z', fact_fingerprint: 'fp-zephyr-mon' },
+        { id: 910004, source_id: 'default', entity_slug: 'projects/dedup-zephyr', fact: 'Zephyr rollout starts Monday', visibility: 'world', attributed_to: null, created_at: '2025-04-02T00:00:00.000Z', fact_fingerprint: 'fp-zephyr-mon' },
+      ];
+      const privExcluded = await collapseFactReads(engine, privDedupRows, { excludePrivate: true });
+      expect(privExcluded.length).toBe(2);
+    });
+
+    test('Pass 2/Step 11 Blocker 4: post-cutoff take supersession preserves pre-cutoff salience and searchTakes hits without resurrecting pre-cutoff superseded or deactivated takes', async () => {
+      await seedPage(engine, 'companies/take-lifecycle', 'Take lifecycle company profile.', {
+        type: 'company',
+        title: 'Take Lifecycle Co',
+        frontmatter: { date: '2025-01-01' },
+      });
+      const tlPage = await engine.getPage('companies/take-lifecycle');
+      await engine.executeRaw(
+        `INSERT INTO takes (page_id, row_num, claim, kind, holder, weight, since_date, active, created_at)
+         VALUES
+           ($1, 1, 'Photonics interconnect beats copper in datacenters v1', 'take', 'analyst-a', 0.8, '2025-02-01', TRUE, '2025-02-01T00:00:00Z'),
+           ($1, 2, 'Legacy tape archive beats flash v1', 'take', 'analyst-a', 0.5, '2025-02-01', TRUE, '2025-02-01T00:00:00Z'),
+           ($1, 3, 'Withdrawn obsolete forecast never resurrected', 'take', 'analyst-a', 0.5, '2025-02-01', FALSE, '2025-02-01T00:00:00Z')`,
+        [tlPage!.id],
+      );
+      const postSup = await engine.supersedeTake(tlPage!.id, 1, {
+        claim: 'Photonics interconnect beats copper in datacenters v2',
+        kind: 'take',
+        holder: 'analyst-a',
+        weight: 0.9,
+        since_date: '2026-09-01',
+      });
+      await engine.executeRaw(
+        `UPDATE takes SET created_at = '2026-09-01T00:00:00Z' WHERE page_id = $1 AND row_num = $2`,
+        [tlPage!.id, postSup.newRow],
+      );
+      const preSup = await engine.supersedeTake(tlPage!.id, 2, {
+        claim: 'Legacy tape archive beats flash v2',
+        kind: 'take',
+        holder: 'analyst-a',
+        weight: 0.6,
+        since_date: '2025-04-01',
+      });
+      await engine.executeRaw(
+        `UPDATE takes SET created_at = '2025-04-01T00:00:00Z' WHERE page_id = $1 AND row_num = $2`,
+        [tlPage!.id, preSup.newRow],
+      );
+
+      const salAtCut = await engine.getSalienceScores(
+        [{ slug: 'companies/take-lifecycle', source_id: 'default' }],
+        { beforeDate: CUTOFF_BOUNDS.beforeDate, beforeDateInclusive: CUTOFF_BOUNDS.beforeDateInclusive },
+      );
+      expect(salAtCut.get('default::companies/take-lifecycle')).toBeCloseTo(Math.log(3), 5);
+
+      const photHits = await engine.searchTakes('Photonics interconnect beats copper', {
+        sourceId: 'default',
+        beforeDate: CUTOFF_BOUNDS.beforeDate,
+        beforeDateInclusive: CUTOFF_BOUNDS.beforeDateInclusive,
+      });
+      expect(photHits.map(t => t.claim)).toEqual(['Photonics interconnect beats copper in datacenters v1']);
+      const tapeHits = await engine.searchTakes('Legacy tape archive beats flash', {
+        sourceId: 'default',
+        beforeDate: CUTOFF_BOUNDS.beforeDate,
+        beforeDateInclusive: CUTOFF_BOUNDS.beforeDateInclusive,
+      });
+      expect(tapeHits.map(t => t.claim)).toEqual(['Legacy tape archive beats flash v2']);
+      const withdrawnHits = await engine.searchTakes('Withdrawn obsolete forecast', {
+        sourceId: 'default',
+        beforeDate: CUTOFF_BOUNDS.beforeDate,
+        beforeDateInclusive: CUTOFF_BOUNDS.beforeDateInclusive,
+      });
+      expect(withdrawnHits.length).toBe(0);
+    });
+
+    test('Pass 2/Step 11 parity cleanups: emitFanoutNotices skips mention_index under --until and crag.escalate_to_think stays unset', async () => {
+      await seedPage(engine, 'people/mention-target', 'Mention Target profile.', {
+        type: 'person',
+        title: 'Mention Target',
+        frontmatter: { date: '2025-01-01', aliases: ['MentTargAlias'] },
+      });
+      await seedPage(engine, 'notes/mention-postcut', 'Post-cutoff note for mention coverage.', {
+        type: 'note',
+        title: 'Mention Postcut',
+        frontmatter: { date: '2026-06-01' },
+      });
+      const prevAutoLink = await engine.getConfig('auto_link');
+      try {
+        await engine.setConfig('auto_link', 'true');
+        const unbNotices: Array<{ code?: string }> = [];
+        const unbMentionCtx = { ...searchCtx(engine, false), emitNotice: (n: { code?: string }) => { unbNotices.push(n); } };
+        await queryOp.handler(unbMentionCtx, { query: 'Mention Target' });
+        expect(unbNotices.some(n => n.code === 'mention_index')).toBe(true);
+        const cutNotices: Array<{ code?: string }> = [];
+        const cutMentionCtx = { ...searchCtx(engine, false), emitNotice: (n: { code?: string }) => { cutNotices.push(n); } };
+        await queryOp.handler(cutMentionCtx, { query: 'Mention Target', until: CUTOFF });
+        expect(cutNotices.some(n => n.code === 'mention_index')).toBe(false);
+      } finally {
+        if (prevAutoLink === null) await engine.executeRaw(`DELETE FROM config WHERE key = 'auto_link'`);
+        else await engine.setConfig('auto_link', prevAutoLink);
+      }
+
+      const weakCtx = searchCtx(engine, false);
+      await queryOp.handler(weakCtx, { query: 'zxqvnonexistentweakquerytoken999', until: CUTOFF });
+      const weakCrag = (weakCtx.captured.retrieval as { crag?: { escalate_to_think?: boolean } } | undefined)?.crag;
+      expect(weakCrag?.escalate_to_think).not.toBe(true);
+    });
   });
 }
 
 describe('date-bounds & Rust store-member temporal fail-closed contracts', () => {
-  test('toEpochMicros, resolveDateBoundary, cutoffTimestampMs, and cutoffAsOfDay handle sub-ms exclusive, pre-1970, and 4-digit year bounds', () => {
+  test('toEpochMicros, isTimezoneLessIso, resolveDateBoundary, cutoffTimestampMs, and dateMicros enforce exact parity', () => {
     expect(toEpochMicros('2026-04-01 00:00:00+00')).toBe(toEpochMicros('2026-04-01T00:00:00Z'));
     expect(toEpochMicros('2026-04-01 00:00:00-05')).toBe(toEpochMicros('2026-04-01T05:00:00Z'));
     expect(toEpochMicros('2026-04-01 00:00:00.000500+00')).toBe(toEpochMicros('2026-04-01T00:00:00Z')! + 500n);
-    // Specialist #1: relative durations resolving outside Postgres 4-digit years 0001..9999 reject with invalid_params.
+    // Blocker 1: bare YYYY-MM-DD and timezone-less timestamps must be recognized as timezone-less.
+    expect(isTimezoneLessIso('2026-01-15')).toBe(true);
+    expect(isTimezoneLessIso('2026-01-15T12:00:00')).toBe(true);
+    expect(isTimezoneLessIso('2026-01-15T12:00:00Z')).toBe(false);
+    expect(isTimezoneLessIso('2026-01-15T12:00:00-05')).toBe(false);
+    expect(isTimezoneLessIso('2026-01-15T12:00:00+09:00')).toBe(false);
+    // Specialist #1 + Pass 2 specialist #2: date-independent relative duration bounds outside 0001..9999 reject with invalid_params.
     expect(() => resolveDateBoundary('3000y', 'until')).toThrow(/out of range/);
-    expect(() => resolveDateBoundary('2028y', 'since')).toThrow(/out of range/);
-    // Specialist #2: sub-ms exclusive cutoff stays on same ms/day instead of shifting back a full ms, and pre-1970 floor-divides.
-    expect(cutoffAsOfDay({ beforeDate: '2026-01-01T00:00:00.000500Z', beforeDateInclusive: false })).toBe('2026-01-01');
-    expect(cutoffAsOfDay({ beforeDate: '2026-01-01T00:00:00.000000Z', beforeDateInclusive: false })).toBe('2025-12-31');
+    expect(() => resolveDateBoundary('9999y', 'since')).toThrow(/out of range/);
+    // Specialist #2: pre-1970 sub-ms exclusive cutoff floor-divides cleanly.
     expect(cutoffTimestampMs({ beforeDate: '1969-12-31T23:59:59.999500Z', beforeDateInclusive: false })).toBe(-1);
     expect(cutoffTimestampMs({ beforeDate: '1970-01-01T00:00:00.000000Z', beforeDateInclusive: false })).toBe(-1);
-    // Out-of-range UTC-shifted years return undefined so SQL derives day safely without throwing in dateLiteral.
-    expect(cutoffAsOfDay({ beforeDate: '9999-12-31T23:59:59-15:59', beforeDateInclusive: true })).toBeUndefined();
-    expect(cutoffAsOfDay({ beforeDate: '0001-01-01T00:00:00+15:59', beforeDateInclusive: true })).toBeUndefined();
-    // GBRA-1595 Finding #6: years 0001..0999 return undefined to match link-validity.ts isCalendarDate/dateLiteral (1000..9999).
-    expect(cutoffAsOfDay({ beforeDate: '0999-12-31T23:59:59.999Z', beforeDateInclusive: true })).toBeUndefined();
-    expect(cutoffAsOfDay({ beforeDate: '0001-01-01T00:00:00.000Z', beforeDateInclusive: true })).toBeUndefined();
-    expect(cutoffAsOfDay({ beforeDate: '1000-01-01T00:00:00.000Z', beforeDateInclusive: false })).toBeUndefined();
-    expect(cutoffAsOfDay({ beforeDate: '1000-01-01T00:00:00.000Z', beforeDateInclusive: true })).toBe('1000-01-01');
-    // Red-team #4: sub-ms past 24:00:00 rejects with invalid_params; 7-9 fractional digits round to microseconds on Rust dateMicros.
+    // Red-team #4 + Pass 2 parity: sub-ms past 24:00:00, lowercase t, year 0000, and 7-9 digit half-away-from-zero rounding align across TS and Rust.
     expect(() => resolveDateBoundary('2026-01-01T24:00:00.000001Z', 'until')).toThrow();
     expect(resolveDateBoundary('2026-01-01T24:00:00.000000Z', 'until')).toBe('2026-01-01T24:00:00.000000Z');
+    const roundedMicros = BigInt(Date.parse('2026-01-15T12:00:01Z')) * 1000n;
+    expect(toEpochMicros('2026-01-15T12:00:00.9999999Z')).toBe(roundedMicros);
+    expect(dateMicros('searchKeyword', '2026-01-15T12:00:00.9999999Z')).toBe(roundedMicros.toString());
     expect(dateMicros('searchKeyword', '2026-01-01T12:00:00.123456789Z')).toBe(
       (BigInt(Date.parse('2026-01-01T12:00:00Z')) * 1000n + 123457n).toString(),
     );
+    expect(dateMicros('searchKeyword', '2025-12-31t12:00:00z')).toBe(
+      (BigInt(Date.parse('2025-12-31T12:00:00Z')) * 1000n).toString(),
+    );
+    expect(toEpochMicros('0000-01-01T00:00:00Z')).toBeNull();
+    expect(() => dateMicros('searchKeyword', '0000-01-01T00:00:00Z')).toThrow();
     expect(() => dateMicros('searchKeyword', '2026-01-01T24:00:00.000001Z')).toThrow();
   });
 

@@ -218,7 +218,7 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
     const ordered = supersede ? [...admitted.filter(r => !r.fact.corrected_by),
       ...admitted.filter(r => r.fact.corrected_by && correcting.has(r.fact.id)).sort((a, b) => b.at - a.at || b.fact.id - a.fact.id),
       ...admitted.filter(r => r.fact.corrected_by && !correcting.has(r.fact.id))] : admitted;
-    const kept = (await collapseFactReads(ctx.engine, ordered.map(r => r.fact))).slice(0, 5);
+    const kept = (await collapseFactReads(ctx.engine, ordered.map(r => r.fact), { excludePrivate, ...(scope.beforeDate ? { beforeDate: scope.beforeDate, beforeDateInclusive: scope.beforeDateInclusive } : {}) })).slice(0, 5);
     if (!supersede) return { facts: kept, correctedBy: new Map() };
     // A label names the returned fact that stands for its corrector. A corrected fact whose corrector the cap or
     // the collapse left out is dropped rather than shown as current.

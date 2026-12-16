@@ -78,7 +78,7 @@ async function newestFacts(engine: BrainEngine, sourceId: string, slugs: string[
   const rawCurrent = await applySlotEnds(engine, { sourceId, worldOnly: worldOnlyFacts(opts.remote), excludePrivate: opts.remote || opts.excludePrivate, minTrust: opts.minTrust },
     rows.map(r => ({ ...r, id: Number(r.id) })), { activeOnly: true, entities: [{ source_id: sourceId, slugs }], beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive });
   const current = opts.operators?.hasExclusions ? rawCurrent.filter(r => !matchesNegativeFilter(r.fact, opts.operators!)) : rawCurrent;
-  return (await collapseFactReads(engine, current)).slice(0, limit);
+  return (await collapseFactReads(engine, current, { excludePrivate: opts.excludePrivate, ...(opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : {}) })).slice(0, limit);
 }
 
 /** The named entity's newest facts, then those of entities its facts name, with the collapse columns. Fail-soft: errors return []. */

@@ -340,6 +340,12 @@ export async function listTakes(exec: LegacyUnscopedRead, opts: TakesListOpts = 
     return rows.map((r) => takeRowToTake(r as Record<string, unknown>));
   }
 
+function takeActiveFilter(opts: Pick<SearchOpts, 'beforeDate' | 'beforeDateInclusive'>) {
+  if (!opts.beforeDate) return sqlFragment`t.active`;
+  const afterOp = opts.beforeDateInclusive ? '>' : '>=';
+  return sqlFragment`(t.active = TRUE OR (t.superseded_by IS NOT NULL AND EXISTS (SELECT 1 FROM takes sup WHERE sup.page_id = t.page_id AND sup.row_num = t.superseded_by AND ${trustedSql(takeEffectiveTimestampSql('sup'))} ${trustedSql(afterOp)} ${opts.beforeDate}::text::timestamptz)))`;
+}
+
 function takeDateBoundsFilter(opts: Pick<SearchOpts, 'afterDate' | 'afterDateInclusive' | 'beforeDate' | 'beforeDateInclusive'>) {
   const afterFrag = opts.afterDate
     ? sqlFragment` AND ${trustedSql(takeEffectiveTimestampSql('t'))} ${trustedSql(opts.afterDateInclusive ? '>=' : '>')} ${opts.afterDate}::text::timestamptz`
@@ -364,7 +370,7 @@ export async function searchTakes(exec: LegacyUnscopedRead, query: string, opts:
              word_similarity(${query}, t.claim)::real AS score
       FROM takes t
       JOIN pages p ON p.id = t.page_id
-      WHERE t.active
+      WHERE ${takeActiveFilter(opts)}
         AND ${query} <% t.claim
         ${opts.excludePrivate ? trustedSql(`AND ${privatePagesFilterForCaller('p')}${ownerOnlyTakeAllowedSql('t')}`) : sqlFragment``}
         AND (
@@ -399,7 +405,7 @@ export async function searchTakesVector(
              (1 - (t.embedding <=> ${vec}::vector))::real AS score
       FROM takes t
       JOIN pages p ON p.id = t.page_id
-      WHERE t.active
+      WHERE ${takeActiveFilter(opts)}
         AND t.embedding IS NOT NULL
         ${opts.excludePrivate ? trustedSql(`AND ${privatePagesFilterForCaller('p')}${ownerOnlyTakeAllowedSql('t')}`) : sqlFragment``}
         AND (

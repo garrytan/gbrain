@@ -89,7 +89,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/code-edges.ts", "bf2fa96042aebdc1fea98f6b4a0c1356436f960773a8a2e172ab7b211d586655"],
 
-  ["store-members/common.ts", "09abbe43ad22ce5b6b82fa12bfc0e1b429332ba3c54391cd3ea600011e5247b0"],
+  ["store-members/common.ts", "0181088916870c7dee719886ca39788e7724a080662406ad9cf7867a41e3f5dd"],
 
   ["store-members/config.ts", "c3372f2a139d828d93b0f97172ab935d38b9be2d22536040ef3a10faa646841f"],
 
