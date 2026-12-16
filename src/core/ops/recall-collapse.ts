@@ -12,7 +12,7 @@ import { chunkFenceMarker, lowestFenceTrustMarker } from '../eligibility/fence-o
 import { worldOnlyFacts } from '../search/private-visibility.ts';
 import { isHardExcludedSlug, resolveHardExcludes } from '../search/source-boost.ts';
 import { PINNED_QUESTION_MARKER } from '../questions/identity.ts';
-import { SAFE_FENCE_CHUNKER_VERSION } from '../search/safe-chunks.ts';
+import { ACTIVATION_SERVED_REVISION, SAFE_FENCE_CHUNKER_VERSION } from '../search/safe-chunks.ts';
 import { dedupResults } from '../search/dedup.ts';
 import { collapseResults } from '../search/collapse.ts';
 import { markKeywordHits } from '../search/evidence.ts';
@@ -105,7 +105,11 @@ function isPromotableTextChunk(c: { id?: number; modality?: string; chunk_source
 function isUnsealedForRemote(page: Page): boolean {
   const cv = (page as Page & { chunker_version?: number | null }).chunker_version;
   if (cv !== undefined && (cv ?? 0) < SAFE_FENCE_CHUNKER_VERSION) return true;
-  if (page.knowledge_revision != null && page.text_projection_revision !== page.knowledge_revision) return true;
+  if (
+    page.knowledge_revision != null
+    && page.text_projection_revision !== page.knowledge_revision
+    && page.text_projection_revision !== ACTIVATION_SERVED_REVISION
+  ) return true;
   return false;
 }
 
@@ -522,7 +526,8 @@ async function fetchPromotedSupersederRows(
   } catch (err) {
     pushStageOnce(stages, { stage: 'supersede_check_failed', reason: isTimeoutError(err) ? 'timeout' : 'provider_error' });
     if (ctx.remote !== false && !isEngineCapabilityRefusal(err)) {
-      stripUnpromotedCanonicals(workRows, resolvedCanon, new Set(uncachedMissing.map(p => p.id)));
+      const unpromotedIds = missingPages.filter(p => !promotedById.has(p.id)).map(p => p.id);
+      if (unpromotedIds.length > 0) stripUnpromotedCanonicals(workRows, resolvedCanon, new Set(unpromotedIds));
     }
   }
   return promotedById;
@@ -562,43 +567,57 @@ export async function promoteRecallSuperseders(
   const ineligibleChunkIds = new Set<number>();
   const chunkCache = new Map<number, ChunkLoadResult>();
   const verifyChunkPerHop = ctx.remote !== false || Boolean(searchScope.minTrust || searchScope.suppressFlagged);
-  const pageOutcome = new Map<number, { kind: 'canon'; page: Page } | { kind: 'strip' } | { kind: 'keep' }>();
+  type RowOutcome = { kind: 'canon'; page: Page } | { kind: 'strip' } | { kind: 'omit_by' } | { kind: 'keep' };
+  const pageOutcome = new Map<number, RowOutcome>();
+  const targetOutcome = new Map<string, RowOutcome>();
   let strippedAny = false;
+  const applyOutcome = (r: SearchResult, outcome: RowOutcome): void => {
+    if (outcome.kind === 'strip') {
+      stripSuperseded(r);
+      strippedAny = true;
+    } else if (outcome.kind === 'omit_by') {
+      delete r.superseded_by;
+    } else if (outcome.kind === 'canon') {
+      r.superseded_by = outcome.page.slug;
+      resolvedCanon.set(r.page_id, outcome.page);
+      const prevAnchor = anchorScores.get(outcome.page.id) ?? 0;
+      anchorScores.set(outcome.page.id, Math.max(prevAnchor, rawScoreBeforeSupersede(r), r.score + 1e-6));
+    }
+  };
 
   let lookups = 0;
   for (const r of workRows) {
     if (!r.superseded || !r.superseded_by) continue;
     const prior = pageOutcome.get(r.page_id);
     if (prior) {
-      if (prior.kind === 'strip') {
-        stripSuperseded(r);
-        strippedAny = true;
-      } else if (prior.kind === 'canon') {
-        r.superseded_by = prior.page.slug;
-        const prevAnchor = anchorScores.get(prior.page.id) ?? 0;
-        anchorScores.set(prior.page.id, Math.max(prevAnchor, rawScoreBeforeSupersede(r), r.score + 1e-6));
-      }
+      applyOutcome(r, prior);
       continue;
     }
     const rowSource = r.source_id ?? searchScope.sourceId ?? 'default';
     const isSelfEdge = r.superseded_by === r.slug;
+    const targetKey = isSelfEdge ? null : `${rowSource}\u0000${r.superseded_by}`;
+    const cachedTarget = targetKey ? targetOutcome.get(targetKey) : undefined;
+    if (cachedTarget && (cachedTarget.kind !== 'canon' || cachedTarget.page.slug !== r.slug)) {
+      pageOutcome.set(r.page_id, cachedTarget);
+      applyOutcome(r, cachedTarget);
+      continue;
+    }
     if (lookups >= MAX_PROMOTE_LOOKUPS) {
-      if (isSelfEdge || verifyChunkPerHop) {
-        if (!isSelfEdge) pushStageOnce(stages, { stage: 'supersede_check_failed', reason: 'provider_error' });
-        stripSuperseded(r);
-        strippedAny = true;
-        pageOutcome.set(r.page_id, { kind: 'strip' });
+      if (isSelfEdge) {
+        const outcome: RowOutcome = { kind: 'strip' };
+        pageOutcome.set(r.page_id, outcome);
+        applyOutcome(r, outcome);
+      } else if (verifyChunkPerHop) {
+        const outcome: RowOutcome = { kind: 'omit_by' };
+        pageOutcome.set(r.page_id, outcome);
+        applyOutcome(r, outcome);
       }
       continue;
     }
     if (!sourceAllowed(rowSource, searchScope)) {
-      if (isSelfEdge) {
-        stripSuperseded(r);
-        strippedAny = true;
-        pageOutcome.set(r.page_id, { kind: 'strip' });
-      } else {
-        pageOutcome.set(r.page_id, { kind: 'keep' });
-      }
+      const outcome: RowOutcome = isSelfEdge ? { kind: 'strip' } : { kind: 'keep' };
+      pageOutcome.set(r.page_id, outcome);
+      applyOutcome(r, outcome);
       continue;
     }
     lookups++;
@@ -608,9 +627,9 @@ export async function promoteRecallSuperseders(
       if (isSelfEdge) {
         const alts = await recoverNonSelfSuperseders(ctx, r.slug, rowSource, excludePrivate, searchScope, hardExcludes);
         if (alts.length === 0) {
-          stripSuperseded(r);
-          strippedAny = true;
-          pageOutcome.set(r.page_id, { kind: 'strip' });
+          const outcome: RowOutcome = { kind: 'strip' };
+          pageOutcome.set(r.page_id, outcome);
+          applyOutcome(r, outcome);
           continue;
         }
         initialTargets = alts.slice(0, 3);
@@ -621,31 +640,23 @@ export async function promoteRecallSuperseders(
         hardExcludes, verifyChunkPerHop, existingRowsByPageId, eligibleExistingById,
         ineligibleChunkIds, stages, chunkCache,
       );
-      if (hopZeroUnreadable || (isSelfEdge && !canonical)) {
-        stripSuperseded(r);
-        strippedAny = true;
-        pageOutcome.set(r.page_id, { kind: 'strip' });
-        continue;
-      }
-      if (canonical) {
-        r.superseded_by = canonical.slug;
-        resolvedCanon.set(r.page_id, canonical);
-        pageOutcome.set(r.page_id, { kind: 'canon', page: canonical });
-        const prevAnchor = anchorScores.get(canonical.id) ?? 0;
-        anchorScores.set(canonical.id, Math.max(prevAnchor, rawScoreBeforeSupersede(r), r.score + 1e-6));
-      } else {
-        pageOutcome.set(r.page_id, { kind: 'keep' });
-      }
+      const outcome: RowOutcome = (hopZeroUnreadable || (isSelfEdge && !canonical))
+        ? { kind: 'strip' }
+        : canonical
+          ? { kind: 'canon', page: canonical }
+          : { kind: 'keep' };
+      pageOutcome.set(r.page_id, outcome);
+      if (targetKey && (!canonical || canonical.slug !== r.slug)) targetOutcome.set(targetKey, outcome);
+      applyOutcome(r, outcome);
     // capability-refusal-ok: per-row superseder promotion degrades fail-closed on readPageSnapshot/getBacklinks errors without aborting healthy rows
     } catch (err) {
       pushStageOnce(stages, { stage: 'supersede_check_failed', reason: isTimeoutError(err) ? 'timeout' : 'provider_error' });
-      if (verifyChunkPerHop || isSelfEdge) {
-        stripSuperseded(r);
-        strippedAny = true;
-        pageOutcome.set(r.page_id, { kind: 'strip' });
-      } else {
-        pageOutcome.set(r.page_id, { kind: 'keep' });
-      }
+      const capRefusal = !isSelfEdge && isEngineCapabilityRefusal(err) && !searchScope.minTrust && !searchScope.suppressFlagged;
+      const outcome: RowOutcome = capRefusal
+        ? (verifyChunkPerHop ? { kind: 'omit_by' } : { kind: 'keep' })
+        : (verifyChunkPerHop || isSelfEdge ? { kind: 'strip' } : { kind: 'keep' });
+      pageOutcome.set(r.page_id, outcome);
+      applyOutcome(r, outcome);
     }
   }
 

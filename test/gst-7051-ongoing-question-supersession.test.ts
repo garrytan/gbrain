@@ -1574,10 +1574,11 @@ describe('GST-7051: Retrieval safety, confinement, cross-source, multi-hop, cycl
     const tailRows = out.filter(r => r.page_id === 5099);
     expect(tailRows.length).toBe(2);
     for (const r of tailRows) {
-      expect(r.superseded).toBeUndefined();
+      expect(r.superseded).toBe(true);
       expect(r.superseded_by).toBeUndefined();
+      expect(r.score).toBe(0.35);
     }
-    expect(stages.some(s => s.stage === 'supersede_check_failed')).toBe(true);
+    expect(stages.length).toBe(0);
   });
 
   test('R3-2: per-row error isolation strips failing remote/self-edge row without aborting healthy promotions, and cyclic self-edge alt is stripped', async () => {
@@ -1602,7 +1603,7 @@ describe('GST-7051: Retrieval safety, confinement, cross-source, multi-hop, cycl
     const cyclicB = { id: 6202, slug: 'decisions/r32-cyclic-b', title: 'Cyclic B', type: 'note', source_id: 'default', frontmatter: {}, chunker_version: 4 } as unknown as Page;
     const isoEngine = {
       readPageSnapshot: async (slug: string) => {
-        if (slug === 'decisions/r32-throws') throw Object.assign(new Error('withdrawal_overlay'), { code: 'engine_capability_missing' });
+        if (slug === 'decisions/r32-throws') throw new Error('simulated transient snapshot timeout');
         if (slug === healthyCanon.slug) return { page: healthyCanon };
         if (slug === cyclicB.slug) return { page: cyclicB };
         return null;
@@ -1799,18 +1800,23 @@ describe('GST-7051: Retrieval safety, confinement, cross-source, multi-hop, cycl
     expect(outRust[0]?.superseded_by).toBe('decisions/r35-rust-canon');
 
     // getChunkPage fallback rejects non-text image chunks and split unconfirmed fence chunks under suppressFlagged
+    let getChunkPageCalls = 0;
     const imgEngine = {
       readPageSnapshot: async () => ({ page: rustCanon }),
+      readPageTrustRows: async () => [{ id: rustCanon.id, source_id: 'default', slug: rustCanon.slug, trust_tier: 'agent_written', write_origin: 'agent', flagged: false, byId: true }],
       supersedingPageSlugs: async () => new Map<number, string>(),
       getChunkWindows: async () => [],
-      getChunkPage: async () => ({
-        chunks: [
-          { id: 81021, chunk_index: 0, chunk_text: 'img desc', chunk_source: 'image_asset', modality: 'image' },
-          { id: 81022, chunk_index: 1, chunk_text: '[unconfirmed, agent-written · facts-fence]\n| 1 | claim | world |', chunk_source: 'compiled_truth', modality: 'text' },
-        ],
-        total_chunks: 2,
-        max_chunk_index: 1,
-      }),
+      getChunkPage: async () => {
+        getChunkPageCalls++;
+        return {
+          chunks: [
+            { id: 81021, chunk_index: 0, chunk_text: 'img desc', chunk_source: 'image_asset', modality: 'image' },
+            { id: 81022, chunk_index: 1, chunk_text: '[unconfirmed, agent-written · facts-fence]\n| 1 | claim | world |', chunk_source: 'compiled_truth', modality: 'text' },
+          ],
+          total_chunks: 2,
+          max_chunk_index: 1,
+        };
+      },
     };
     const outImg = await promoteRecallSuperseders(
       { ...makeCtx({ remote: true }), engine: imgEngine as unknown as PGLiteEngine },
@@ -1820,6 +1826,7 @@ describe('GST-7051: Retrieval safety, confinement, cross-source, multi-hop, cycl
       { suppressFlagged: true },
       [],
     );
+    expect(getChunkPageCalls).toBe(1);
     expect(outImg.some(r => r.slug === rustCanon.slug)).toBe(false);
     expect(outImg[0]?.superseded).toBeUndefined();
   });
@@ -1916,5 +1923,130 @@ describe('GST-7051: Retrieval safety, confinement, cross-source, multi-hop, cycl
       );
       expect(cycOut[0]?.slug).toBe(valid2.slug);
     });
+  });
+
+  test('P5-1: remote recall memoizes fan-in superseders to 1 lookup, preserves 0.5x downrank while omitting superseded_by past MAX_PROMOTE_LOOKUPS, allows ACTIVATION_SERVED_REVISION, and rejects raw unsafe inputs in exactSlugCandidates', async () => {
+    const mkRow = (overrides: Partial<SearchResult>): SearchResult => ({
+      slug: 'notes/p51-base',
+      page_id: 1,
+      title: 'Base',
+      type: 'note',
+      chunk_text: 'historical body',
+      chunk_source: 'compiled_truth',
+      chunk_id: 101,
+      chunk_index: 0,
+      score: 0.35,
+      stale: false,
+      source_id: 'default',
+      superseded: true,
+      superseded_by: 'decisions/p51-shared-canon',
+      supersede_penalty: 0.35,
+      ...overrides,
+    });
+    // Case A: 12 superseded pages pointing to the SAME canonical decision -> 1 lookup, all 12 stay superseded
+    let snapshotCalls = 0;
+    const sharedCanon = {
+      id: 9900,
+      slug: 'decisions/p51-shared-canon',
+      title: 'Shared Canon',
+      type: 'note',
+      source_id: 'default',
+      frontmatter: {},
+      chunker_version: 4,
+      knowledge_revision: '11111111-1111-4111-8111-111111111111',
+      text_projection_revision: '00000000-0000-0000-0000-000000000153',
+    } as unknown as Page;
+    const fanInEngine = {
+      readPageSnapshot: async (slug: string) => {
+        snapshotCalls++;
+        return slug === sharedCanon.slug ? { page: sharedCanon } : null;
+      },
+      supersedingPageSlugs: async () => new Map<number, string>(),
+      getChunkWindows: async () => [{
+        page_id: sharedCanon.id,
+        chunks: [{ id: 99001, chunk_index: 0, chunk_text: 'shared canonical text', chunk_source: 'compiled_truth' }],
+      }],
+    };
+    const fanInRows = Array.from({ length: 12 }, (_, i) => mkRow({
+      slug: `notes/p51-hist-${i}`,
+      page_id: 9100 + i,
+      chunk_id: 91000 + i,
+      score: 0.35,
+    }));
+    const fanInStages: DegradedStageEntry[] = [];
+    const fanInOut = await promoteRecallSuperseders(
+      { ...makeCtx({ remote: true }), engine: fanInEngine as unknown as PGLiteEngine },
+      fanInRows,
+      20,
+      true,
+      {},
+      fanInStages,
+    );
+    expect(snapshotCalls).toBe(1);
+    expect(fanInStages.length).toBe(0);
+    expect(fanInOut[0]?.slug).toBe(sharedCanon.slug);
+    for (let i = 0; i < 12; i++) {
+      const r = fanInOut.find(x => x.page_id === 9100 + i);
+      expect(r?.superseded).toBe(true);
+      expect(r?.superseded_by).toBe(sharedCanon.slug);
+      expect(r?.score).toBe(0.35);
+    }
+
+    // Case B: 12 DISTINCT targets past MAX_PROMOTE_LOOKUPS on remote -> rows #11-12 omit superseded_by WITHOUT doubling score or emitting provider_error
+    const distinctEngine = {
+      readPageSnapshot: async (slug: string) => ({
+        page: { id: 9600 + Number(slug.split('-').pop()), slug, title: slug, type: 'note', source_id: 'default', frontmatter: {}, chunker_version: 4 },
+      }),
+      supersedingPageSlugs: async () => new Map<number, string>(),
+      getChunkWindows: async (reqs: Array<{ page_id: number }>) => reqs.map(q => ({
+        page_id: q.page_id,
+        chunks: [{ id: q.page_id * 10, chunk_index: 0, chunk_text: 'canon text', chunk_source: 'compiled_truth' }],
+      })),
+    };
+    const activeRow = mkRow({
+      slug: 'notes/p51-active',
+      page_id: 9299,
+      chunk_id: 92990,
+      score: 0.5,
+      superseded: undefined,
+      superseded_by: undefined,
+      supersede_penalty: undefined,
+    });
+    const distinctRows: SearchResult[] = [
+      ...Array.from({ length: 12 }, (_, i) => mkRow({
+        slug: `notes/p51-d-${i}`,
+        page_id: 9200 + i,
+        chunk_id: 92000 + i,
+        score: 0.35,
+        superseded_by: `decisions/p51-t-${i}`,
+      })),
+      activeRow,
+    ];
+    const distinctStages: DegradedStageEntry[] = [];
+    const distinctOut = await promoteRecallSuperseders(
+      { ...makeCtx({ remote: true }), engine: distinctEngine as unknown as PGLiteEngine },
+      distinctRows,
+      30,
+      true,
+      {},
+      distinctStages,
+    );
+    expect(distinctStages.length).toBe(0);
+    const tail11 = distinctOut.find(x => x.page_id === 9210);
+    const tail12 = distinctOut.find(x => x.page_id === 9211);
+    expect(tail11?.superseded).toBe(true);
+    expect(tail11?.superseded_by).toBeUndefined();
+    expect(tail11?.score).toBe(0.35);
+    expect(tail12?.superseded).toBe(true);
+    expect(tail12?.superseded_by).toBeUndefined();
+    expect(tail12?.score).toBe(0.35);
+    expect(distinctOut.findIndex(x => x.page_id === 9299)).toBeLessThan(distinctOut.findIndex(x => x.page_id === 9210));
+
+    // Case C: exactSlugCandidates rejects raw URLs, backslashes, and NUL/control chars before minting
+    const { exactSlugCandidates } = await import('../src/core/exact-slug-candidates.ts');
+    expect(exactSlugCandidates('https://example.com/docs/guide')).toEqual([]);
+    expect(exactSlugCandidates('projects/a\0b')).toEqual([]);
+    expect(exactSlugCandidates('projects\\a\\b')).toEqual([]);
+    expect(exactSlugCandidates('Projects/My Note.md')).toContain('projects/my-note');
   });
 });
