@@ -151,47 +151,46 @@ export async function keywordPlanCheck(engine: BrainEngine, probe: KeywordPlanPr
       ? ` Hybrid search's keyword arm hit this bound ${negativeCache.timeouts} time(s) (last ${negativeCache.last_timeout_at ?? 'unknown'}); ${negativeCache.skips} later search(es) skipped the timed-out statement (counted at each timeout write). `
         + (ttlSeconds > 0 ? `A serving process skips the exact statement that timed out for at most ${ttlSeconds} s (${KEYWORD_TIMEOUT_NEGATIVE_CACHE_KEY}; 0 turns it off), reporting keyword_arm_failed: skipped_after_timeout, and ends the skip once a background re-run of the statement answers.` : `The skip is off (${KEYWORD_TIMEOUT_NEGATIVE_CACHE_KEY} = 0).`)
       : '';
-    const cfStatus = probe.chunkFts ? await probe.chunkFts().catch(() => null) : null;
-    const cfWarnings: string[] = [];
-    if (cfStatus?.tableExists && cfStatus.useChunkFts === 'on') {
-      if (!cfStatus.selectable || (cfStatus.rlsActive && !cfStatus.rlsReadable)) {
-        cfWarnings.push('chunk_fts is unreadable to this database role (missing GRANT SELECT or RLS policy); keyword search falls back to content_chunks.');
-      } else if (cfStatus.state === 'ready' && !cfStatus.indexValid) {
-        cfWarnings.push('chunk_fts index idx_chunk_fts_l8b is missing or invalid; run `gbrain repair chunk-fts --apply`.');
-      } else if (cfStatus.state === 'ready' && (cfStatus.sampledDrift?.total ?? 0) > 0) {
-        cfWarnings.push(`chunk_fts has ${cfStatus.sampledDrift!.total} drifted row(s) in the latest sample; run \`gbrain repair chunk-fts --apply\`.`);
-      } else if (cfStatus.state === 'ready' && cfStatus.indexMode === 'gin_only') {
-        cfWarnings.push(cfStatus.btreeGinInstalled
-          ? 'chunk_fts uses gin_only index while btree_gin is installed; run `gbrain repair chunk-fts --apply` to upgrade idx_chunk_fts_l8b.'
-          : 'chunk_fts uses gin_only fallback (btree_gin extension unavailable); install btree_gin then run `gbrain repair chunk-fts --apply` for composite source/type pruning.');
+    const inspectCf = async () => {
+      const cfStatus = probe.chunkFts ? await probe.chunkFts().catch(() => null) : null;
+      const cfWarnings: string[] = [];
+      if (cfStatus?.tableExists && cfStatus.useChunkFts === 'on') {
+        if (!cfStatus.selectable || (cfStatus.rlsActive && !cfStatus.rlsReadable)) {
+          cfWarnings.push('chunk_fts is unreadable to this database role (missing GRANT SELECT or RLS policy); keyword search falls back to content_chunks.');
+        } else if (cfStatus.state === 'ready' && !cfStatus.indexValid) {
+          cfWarnings.push('chunk_fts index idx_chunk_fts_l8b is missing or invalid; run `gbrain repair chunk-fts --apply`.');
+        } else if (cfStatus.state === 'ready' && (cfStatus.sampledDrift?.total ?? 0) > 0) {
+          cfWarnings.push(`chunk_fts has ${cfStatus.sampledDrift!.total} drifted row(s) in the latest sample; run \`gbrain repair chunk-fts --apply\`.`);
+        } else if (cfStatus.state === 'ready' && cfStatus.indexMode === 'gin_only') {
+          cfWarnings.push(cfStatus.btreeGinInstalled
+            ? 'chunk_fts uses gin_only index while btree_gin is installed; run `gbrain repair chunk-fts --apply` to upgrade idx_chunk_fts_l8b.'
+            : 'chunk_fts uses gin_only fallback (btree_gin extension unavailable); install btree_gin then run `gbrain repair chunk-fts --apply` for composite source/type pruning.');
+        }
       }
-    }
-    const cfNote = cfWarnings.length ? ` chunk_fts: ${cfWarnings.join(' ')}` : '';
-    const base = {
-      timeout_ms: timeoutMs,
-      canary_timeout_ms: KEYWORD_PLAN_CANARY_TIMEOUT_MS,
-      docs: DOCS,
-      negative_cache: negativeCache,
-      ...(cfStatus?.tableExists ? { chunk_fts: cfStatus } : {}),
+      return { cfStatus, cfWarnings, cfNote: cfWarnings.length ? ` chunk_fts: ${cfWarnings.join(' ')}` : '' };
     };
+    const baseMeta = { timeout_ms: timeoutMs, canary_timeout_ms: KEYWORD_PLAN_CANARY_TIMEOUT_MS, docs: DOCS, negative_cache: negativeCache };
     const chunks = await probe.chunkEstimate();
     if (chunks < KEYWORD_PLAN_MIN_CHUNKS) {
+      const { cfStatus, cfWarnings, cfNote } = await inspectCf();
       return {
         name,
         status: cfWarnings.length > 0 ? 'warn' : 'ok',
         message: `Skipped: fewer than ${KEYWORD_PLAN_MIN_CHUNKS} chunks by the planner's estimate; the keyword statements finish well inside ${knob}.${recorded}${cfNote}`,
-        details: { ...base, outcome: cfWarnings.length > 0 ? 'chunk_fts_degraded' : 'skipped', reason: 'small_brain' },
+        details: { ...baseMeta, ...(cfStatus?.tableExists ? { chunk_fts: cfStatus } : {}), outcome: cfWarnings.length > 0 ? 'chunk_fts_degraded' : 'skipped', reason: 'small_brain' },
       };
     }
     const canary = await probe.canary();
     if (!canary) {
+      const { cfStatus } = await inspectCf();
       return { name, status: 'ok', message: `Skipped: the planner has no statistics for content_chunks.search_vector yet (autovacuum's analyze collects them; to do it now, run ANALYZE content_chunks(search_vector) on the brain host while no vacuum is running on the table: an ANALYZE that waits on an autovacuum cancels it); the keyword bound is ${knob}.${recorded}`,
-        details: { ...base, outcome: 'skipped', reason: 'no_statistics' } };
+        details: { ...baseMeta, ...(cfStatus?.tableExists ? { chunk_fts: cfStatus } : {}), outcome: 'skipped', reason: 'no_statistics' } };
     }
     const percent = `${(canary.share * 100).toFixed(1)}%`;
     const scans = await probe.explain(canary.term);
     const count = await probe.count(canary.term, Math.min(KEYWORD_PLAN_CANARY_TIMEOUT_MS, timeoutMs));
-    const details = { ...base, chunks_estimate: chunks, canary_term: canary.term, canary_share: canary.share, plan_scans: scans, count };
+    const { cfStatus, cfWarnings, cfNote } = await inspectCf();
+    const details = { ...baseMeta, ...(cfStatus?.tableExists ? { chunk_fts: cfStatus } : {}), chunks_estimate: chunks, canary_term: canary.term, canary_share: canary.share, plan_scans: scans, count };
     const coverage = `One canary term is not workload coverage: other common terms, source scopes and OR fallbacks are not measured here. See ${DOCS}.`;
     const contention = chunks < KEYWORD_PLAN_CACHE_CONTENTION_MAX_CHUNKS;
     const cacheHint = contention ? ` On a brain under ${KEYWORD_PLAN_CACHE_CONTENTION_MAX_CHUNKS.toLocaleString('en-US')} chunks a slow keyword statement is more often waiting on disk reads than ranking matches: other statements can push the search data out of the database cache. On the brain host, list pg_stat_statements by shared_blks_read to see which statements read the most; see ${CACHE_DOCS}.` : '';

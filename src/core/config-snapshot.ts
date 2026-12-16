@@ -113,6 +113,8 @@ interface RequestSnapshot {
   engine: object;
   open: boolean;
   rows: Promise<Map<string, string> | null> | null;
+  /** Latest synchronously resolved copy of `rows` for sync peeks inside an active request. */
+  resolvedRows: Map<string, string> | null | undefined;
   /** Other request-stable reads of the same engine (`requestSnapshotRead`), dropped with `rows`. */
   reads: Map<string, Promise<unknown>>;
 }
@@ -149,10 +151,12 @@ export async function withRequestConfigSnapshot<T>(engine: BulkConfigReader, fn:
 export interface RequestConfigSnapshot { run<T>(fn: () => Promise<T>): Promise<T>; close(): void }
 
 export function openRequestConfigSnapshot(engine: BulkConfigReader, seed?: Record<string, string>): RequestConfigSnapshot {
+  const seeded = seed ? new Map(Object.entries(seed).filter(([k]) => !isBulkConfigExcludedKey(k))) : undefined;
   const held: RequestSnapshot = {
     engine,
     open: true,
-    rows: seed ? Promise.resolve(new Map(Object.entries(seed).filter(([k]) => !isBulkConfigExcludedKey(k)))) : null,
+    rows: seeded ? Promise.resolve(seeded) : null,
+    resolvedRows: seeded,
     reads: new Map(),
   };
   return {
@@ -175,14 +179,30 @@ export async function withoutRequestConfigSnapshot<T>(fn: () => Promise<T>): Pro
     return await requestSnapshot.run({ held: store.held, live: true }, fn);
   } finally {
     store.held.rows = null;
+    store.held.resolvedRows = undefined;
     store.held.reads.clear();
   }
 }
 
 function snapshotRows(engine: BulkConfigReader, held: RequestSnapshot): Promise<Map<string, string> | null> {
   held.rows ??= requestSnapshot.run({ held, live: true }, () => loadConfigSnapshot(engine))
-    .then(rows => rows ? new Map(Object.entries(rows)) : null);
+    .then(rows => {
+      const map = rows ? new Map(Object.entries(rows)) : null;
+      held.resolvedRows = map;
+      return map;
+    });
   return held.rows;
+}
+
+/**
+ * Synchronous peek of `key` when the active request snapshot of `engine` is
+ * already resolved (seeded or previously awaited); undefined otherwise.
+ */
+export function peekRequestConfigValue(engine: object, key: string): string | null | undefined {
+  if (isBulkConfigExcludedKey(key)) return undefined;
+  const held = activeSnapshot(engine);
+  if (!held || held.resolvedRows === undefined) return undefined;
+  return held.resolvedRows ? (held.resolvedRows.get(key) ?? null) : undefined;
 }
 
 /**
@@ -228,10 +248,16 @@ export function noteRequestConfigWrite(engine: object, key: string, value: strin
   if (isBulkConfigExcludedKey(key)) return;
   const held = activeSnapshot(engine);
   if (!held?.rows) return;
+  if (held.resolvedRows) {
+    const next = new Map(held.resolvedRows);
+    if (value === null) next.delete(key); else next.set(key, value);
+    held.resolvedRows = next;
+  }
   held.rows = held.rows.then(rows => {
     if (!rows) return rows;
     const next = new Map(rows);
     if (value === null) next.delete(key); else next.set(key, value);
+    held.resolvedRows = next;
     return next;
   });
 }

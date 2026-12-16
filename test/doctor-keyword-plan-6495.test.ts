@@ -188,7 +188,7 @@ if (testBackends().includes('postgres')) {
       let locked!: () => void;
       const lockedUp = new Promise<void>(resolve => { locked = resolve; });
       const held = locker.begin(async tx => {
-        await tx.unsafe('LOCK TABLE content_chunks IN ACCESS EXCLUSIVE MODE');
+        await tx.unsafe('LOCK TABLE content_chunks, chunk_fts IN ACCESS EXCLUSIVE MODE');
         locked();
         await released;
       }).catch(() => {});

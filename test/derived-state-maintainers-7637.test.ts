@@ -65,6 +65,9 @@ async function seedPage(engine: BrainEngine): Promise<Seed> {
   await engine.executeRaw(`INSERT INTO extract_atoms_page_state(source_incarnation,page_id,content_hash)
     SELECT incarnation,$1,repeat('a',64) FROM sources WHERE id='default'`, [page!.id]);
   await engine.executeRaw(`INSERT INTO timeline_entries(page_id,date,summary,detail) VALUES($1,'2026-01-02','zebrafish sighting','')`, [page!.id]);
+  if (engine.kind === 'postgres') {
+    await engine.executeRaw(`INSERT INTO content_chunks(page_id,chunk_index,chunk_text,chunk_source) VALUES($1,0,'seeded projection token','compiled_truth')`, [page!.id]);
+  }
   return { pageId: page!.id, revision: page!.revision };
 }
 
@@ -120,9 +123,21 @@ const MAINTAINERS: Maintainer[] = [
       FROM trust_policy_state WHERE id=1`, []],
     derived: { generation_bumped: true } },
   { fn: 'gbrain_chunk_fts_sync_chunk', postgresOnly: true, hidden: 'chunk_fts',
-    op: s => [`INSERT INTO content_chunks(page_id,chunk_index,chunk_text,chunk_source) VALUES($1,0,'maintainer projection token','compiled_truth')`, [s.pageId]],
-    probe: s => [`SELECT count(*)::int AS projected FROM chunk_fts WHERE page_id=$1`, [s.pageId]],
+    op: s => [`INSERT INTO content_chunks(page_id,chunk_index,chunk_text,chunk_source) VALUES($1,1,'maintainer projection token','compiled_truth')`, [s.pageId]],
+    probe: s => [`SELECT count(*)::int AS projected FROM chunk_fts cf JOIN content_chunks cc ON cc.id = cf.chunk_id WHERE cc.page_id=$1 AND cc.chunk_index=1`, [s.pageId]],
     derived: { projected: 1 } },
+  { fn: 'gbrain_chunk_fts_sync_chunk', postgresOnly: true, hidden: 'pages',
+    op: s => [`INSERT INTO content_chunks(page_id,chunk_index,chunk_text,chunk_source) VALUES($1,1,'maintainer projection token','compiled_truth')`, [s.pageId]],
+    probe: s => [`SELECT count(*)::int AS projected FROM chunk_fts cf JOIN content_chunks cc ON cc.id = cf.chunk_id WHERE cc.page_id=$1 AND cc.chunk_index=1`, [s.pageId]],
+    derived: { projected: 1 } },
+  { fn: 'gbrain_chunk_fts_sync_page_routing', postgresOnly: true, hidden: 'chunk_fts',
+    op: s => [`UPDATE pages SET type='person' WHERE id=$1`, [s.pageId]],
+    probe: s => [`SELECT page_type FROM chunk_fts WHERE page_id=$1 LIMIT 1`, [s.pageId]],
+    derived: { page_type: 'person' } },
+  { fn: 'gbrain_chunk_fts_sync_page_routing', postgresOnly: true, hidden: 'content_chunks',
+    op: s => [`UPDATE pages SET type='person' WHERE id=$1`, [s.pageId]],
+    probe: s => [`SELECT page_type FROM chunk_fts WHERE page_id=$1 LIMIT 1`, [s.pageId]],
+    derived: { page_type: 'person' } },
 ];
 
 interface Outcome { result: string; derived?: Record<string, unknown>; error?: unknown }
@@ -156,7 +171,7 @@ async function run(engine: BrainEngine, m: Maintainer, seed: Seed, opts: { role?
 
 describe('owner behaviour is unchanged', () => {
   for (const m of MAINTAINERS) {
-    test(`${m.fn}: the owner keeps the derived state`, async () => {
+    test(`${m.fn} (guarding ${m.hidden}): the owner keeps the derived state`, async () => {
       for (const { name, engine } of engines) {
         if (m.postgresOnly && name !== 'postgres') continue;
         expect(await run(engine, m, await seedPage(engine)), `${name} ${m.fn}`).toEqual({ result: 'ok', derived: m.derived });
@@ -222,7 +237,8 @@ function docsRecipe(role: string): string {
       const outcome = await run(engine, m, await seedPage(engine), as);
       expect({ result: outcome.result, derived: outcome.derived }).toEqual({ result: expect.stringMatching(UNREADABLE), derived: undefined });
       expect(databaseRefusal(outcome.error)).toMatchObject({ code: 'writer_coordinator_required',
-        detail: { origin: 'database_guard', sqlstate: 'P0001', raiser: m.fn, branch: 'unreadable_state', relationship: 'unreadable_state' } });
+        detail: { origin: 'database_guard', sqlstate: 'P0001', raiser: m.fn, branch: 'unreadable_state', relationship: 'unreadable_state',
+          ...(m.fn.startsWith('gbrain_chunk_fts_') ? { state: m.hidden } : {}) } });
     });
   }
 
@@ -250,8 +266,22 @@ function docsRecipe(role: string): string {
     await engine.executeRaw(recipe);
     try {
       for (const m of MAINTAINERS) {
-        expect(await run(engine, m, await seedPage(engine), { ...as, settings: { 'app.scopes': 'default' } }), m.fn).toEqual({ result: 'ok', derived: m.derived });
+        expect(await run(engine, m, await seedPage(engine), { ...as, settings: { 'app.scopes': 'default' } }), `${m.fn}:${m.hidden}`).toEqual({ result: 'ok', derived: m.derived });
       }
+      // Scoped writer cannot read foreign-source chunk_fts rows under the verbatim maintainer recipe.
+      await engine.executeRaw(`INSERT INTO sources (id, name, local_path) VALUES ('foreign-scope', 'Foreign', '/tmp/foreign-scope') ON CONFLICT (id) DO NOTHING`);
+      const foreignSlug = `notes/foreign-${randomUUID().slice(0, 8)}`;
+      const [fp] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO pages(source_id,slug,type,title,compiled_truth,content_hash) VALUES('foreign-scope',$1,'note','Foreign','secret lexeme body',repeat('b',64)) RETURNING id`,
+        [foreignSlug],
+      );
+      await engine.executeRaw(`INSERT INTO content_chunks(page_id,chunk_index,chunk_text,chunk_source) VALUES($1,0,'foreignsecretlexeme','compiled_truth')`, [fp!.id]);
+      const leaked = await engine.transaction(async tx => {
+        await tx.executeRaw(`SET LOCAL ROLE ${SCOPED}`);
+        await tx.executeRaw(`SELECT set_config('app.scopes', 'default', true)`);
+        return tx.executeRaw<{ chunk_id: number }>(`SELECT chunk_id FROM chunk_fts WHERE source_id = 'foreign-scope'`);
+      });
+      expect(leaked).toEqual([]);
     } finally {
       for (const p of created) await engine.executeRaw(`DROP POLICY IF EXISTS ${p.name} ON ${p.table}`);
     }

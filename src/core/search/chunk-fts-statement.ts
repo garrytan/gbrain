@@ -87,7 +87,7 @@ export function buildChunkFtsKeywordQuery(input: ChunkFtsKeywordQueryInput): {
   // chunk-visibility-ok: joined by primary key to cf.chunk_id and filtered by visibilityClause (chunkAlias: 'cf')
   const codeJoin = hasCodeFilter ? ' JOIN content_chunks cc ON cc.id = cf.chunk_id' : '';
   const codeFilters = `${input.languageClause} ${input.symbolKindClause}`;
-  const score = `ts_rank(cf.search_vector, websearch_to_tsquery('${input.ftsLang}', $${input.rankIdx + 1})) * ${keywordPhraseFactorSql(input.ftsLang, `$${input.rankIdx + 1}`, input.keywordPhrase)} * ${input.sourceFactorCase}`;
+  const score = `ts_rank(cf.search_vector, websearch_to_tsquery('${input.ftsLang}', $${input.rankIdx + 1})) * ${keywordPhraseFactorSql(input.ftsLang, `$${input.rankIdx + 1}`, input.keywordPhrase, 'cf.search_vector')} * ${input.sourceFactorCase}`;
 
   const authoritativePageFilters = [
     input.typeClause,
@@ -189,6 +189,7 @@ export interface ChunkFtsKeywordChunksQueryInput {
   sourceFactorCase: string;
   detailLow: boolean;
   indexMode: ChunkFtsIndexMode;
+  legacyFtsIndexValid?: boolean;
   limitParam: string;
   offsetParam: string;
   pushdown: ChunkFtsPushdownParams;
@@ -243,9 +244,10 @@ export function buildChunkFtsKeywordChunksQuery(input: ChunkFtsKeywordChunksQuer
           ${authoritativePageFilters}
         LIMIT 1
       ) p`;
-  // Text chunks use idx_chunk_fts_l8b (WHERE modality = 'text'); non-text chunks
-  // (e.g. modality = 'image') run a lightweight skinny-table arm to preserve
-  // exact searchKeywordChunks parity with PGLite/Rust without touching content_chunks.
+  // Text chunks use idx_chunk_fts_l8b (WHERE modality = 'text'). Non-text chunks
+  // (e.g. modality = 'image') route through content_chunks (backed by the
+  // unpredicated idx_chunks_search_vector GIN index) so searchKeywordChunks
+  // never executes an unindexed Seq Scan over chunk_fts.
   const textArm = fenceUnscoped
     ? `SELECT p.id AS page_id, cf.chunk_id AS chunk_id, ${score} AS score
       FROM (
@@ -265,13 +267,35 @@ export function buildChunkFtsKeywordChunksQuery(input: ChunkFtsKeywordChunksQuer
         AND cf.modality = 'text'
         ${cfPushdown}
         ${codeFilters}`;
-  const nonTextArm = `SELECT p.id AS page_id, cf.chunk_id AS chunk_id, ${score} AS score
+  const ccVisibility = buildVisibilityClause('p', 's', { ...input.opts, chunkAlias: 'cc' });
+  const ccDetail = input.detailLow ? `AND cc.chunk_source = 'compiled_truth'` : '';
+  const ccNonTextFrom = fenceUnscoped
+    ? `(-- chunk-visibility-ok: joined to pages p under visibilityClause (chunkAlias: 'cc') immediately below
+        SELECT cc.id, cc.page_id, cc.search_vector, cc.body_generation FROM content_chunks cc
+        WHERE cc.search_vector @@ websearch_to_tsquery('${input.ftsLang}', $1)
+          AND cc.modality <> 'text' ${ccDetail} ${codeFilters} OFFSET 0) cc`
+    : `content_chunks cc`;
+  const nonTextArm = input.legacyFtsIndexValid === false
+    ? `SELECT p.id AS page_id, cf.chunk_id AS chunk_id, ${score} AS score
       FROM chunk_fts cf${codeJoin}
       ${lateralProbe}
       WHERE cf.modality <> 'text'
         AND cf.search_vector @@ websearch_to_tsquery('${input.ftsLang}', $1)
         ${cfPushdown}
-        ${codeFilters}`;
+        ${codeFilters}`
+    : `SELECT p.id AS page_id, cc.id AS chunk_id, ts_rank(cc.search_vector, websearch_to_tsquery('${input.ftsLang}', $1)) * ${input.sourceFactorCase} AS score
+      FROM ${ccNonTextFrom}
+      JOIN pages p ON p.id = cc.page_id
+      JOIN sources s ON s.id = p.source_id
+      WHERE ${fenceUnscoped ? '1=1' : `cc.search_vector @@ websearch_to_tsquery('${input.ftsLang}', $1) AND cc.modality <> 'text' ${ccDetail} ${codeFilters}`}
+        ${input.typeClause}
+        ${input.typesClause}
+        ${input.excludeSlugsClause}
+        ${input.afterDateClause}
+        ${input.beforeDateClause}
+        ${input.sourceClause}
+        ${input.hardExcludeClause}
+        ${ccVisibility}`;
 
   // chunk-visibility-ok: outer LATERAL page probe applies visibilityClause (buildVisibilityClause with chunkAlias: 'cf') and authoritative p.* filters before LIMIT
   const candidates = useChunkDriven

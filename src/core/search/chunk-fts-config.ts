@@ -25,6 +25,8 @@ export const CHUNK_FTS_CANDIDATE_CAP_MAX = 500_000;
 export const CHUNK_FTS_STATE_KEY = 'search.chunk_fts_state';
 export const CHUNK_FTS_VERSION_KEY = 'search.chunk_fts_version';
 export const CHUNK_FTS_BACKFILL_CURSOR_KEY = 'search.chunk_fts_backfill_cursor';
+export const CHUNK_FTS_RECONCILE_CURSOR_KEY = 'search.chunk_fts_reconcile_cursor';
+export const CHUNK_FTS_RECONCILE_PASS_KEY = 'search.chunk_fts_reconcile_pass';
 export const CHUNK_FTS_INDEX_MODE_KEY = 'search.chunk_fts_index_mode';
 
 export const CHUNK_FTS_SCHEMA_VERSION = '1';
@@ -36,6 +38,8 @@ export const CHUNK_FTS_SEED_CONFIG_KEYS: readonly string[] = [
   CHUNK_FTS_STATE_KEY,
   CHUNK_FTS_VERSION_KEY,
   CHUNK_FTS_BACKFILL_CURSOR_KEY,
+  CHUNK_FTS_RECONCILE_CURSOR_KEY,
+  CHUNK_FTS_RECONCILE_PASS_KEY,
   CHUNK_FTS_INDEX_MODE_KEY,
 ];
 
@@ -108,6 +112,7 @@ export interface ChunkFtsRouting {
   indexMode: ChunkFtsIndexMode | null;
   candidateCap: number;
   reason: string;
+  legacyFtsIndexValid?: boolean;
 }
 
 export interface ChunkFtsFileConfig {

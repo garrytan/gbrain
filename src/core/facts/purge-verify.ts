@@ -40,6 +40,21 @@ import { carriesClaimSql } from './claim-match-sql.ts';
 import { NAMED_ROW_PROBES, purgeProbeSelect, type PurgeProbe } from './purge-plan-statements.ts';
 import { holdResidueOfDeletedPageSql } from '../write-gate-binding.ts';
 
+function isPostgresEngine(engine: BrainEngine): boolean {
+  const kind = engine.kind;
+  switch (kind) {
+    case 'postgres':
+      return true;
+    case 'pglite':
+    case 'rust':
+      return false;
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
+  }
+}
+
 export type StoreCount = Record<string, number>;
 export type StoreStatus = 'deleted' | 'would_remove' | 'retained_inactive' | 'unverified' | 'out_of_reach' | 'out_of_scope' | 'not_present' | 'incomplete';
 export interface StoreReport { store: string; status: StoreStatus; removed?: number; remaining?: number; reason?: string; detail?: string; items?: unknown[]; probe?: string }
@@ -357,6 +372,7 @@ async function sweptInventoryReports(engine: BrainEngine, reported: ReadonlySet<
   const reports: StoreReport[] = [];
   for (const entry of DELETION_INVENTORY) {
     if (entry.class !== 'swept' || reported.has(entry.table)) continue;
+    if (entry.postgresOnly && !isPostgresEngine(engine)) continue;
     const planned = removed[entry.table] ?? 0;
     if (dryRun) { reports.push({ store: entry.table, status: planned ? 'would_remove' : 'not_present', removed: planned }); continue; }
     const result = await probeTable(engine, entry, sourceId, needles, deadline);
@@ -481,6 +497,26 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
     [src, needle, JSON.stringify(claim).slice(1, -1).toLowerCase(), JSON.stringify(reasonNeedle(claim)).slice(1, -1)], plan.requests.length, removed.persistence_requests);
   if (!dryRun && !await relationExists(engine, 'query_cache')) stores.push(missingCache('query_cache'));
   else await swept('query_cache', 'SELECT 1 FROM query_cache WHERE $1::text IS NOT NULL', [src], 0, removed.query_cache);
+  if (isPostgresEngine(engine)) {
+    const pageIds = plan.pages.map(p => p.page_id);
+    if (dryRun) {
+      stores.push({ store: 'chunk_fts', status: pageIds.length ? 'would_remove' : 'not_present', removed: pageIds.length });
+    } else if (!await relationExists(engine, 'chunk_fts')) {
+      stores.push(missingCache('chunk_fts'));
+    } else if (!pageIds.length) {
+      stores.push({ store: 'chunk_fts', status: 'not_present', removed: 0 });
+    } else {
+      try {
+        await swept('chunk_fts',
+          // chunk-visibility-ok: purge receipt checks all chunk_fts/content_chunks rows regardless of body_generation so no staged or retired residue survives
+          'SELECT 1 FROM content_chunks cc JOIN chunk_fts cf ON cf.chunk_id = cc.id WHERE cc.page_id = ANY($1::int[]) AND (cc.search_vector IS NULL OR cf.search_vector IS DISTINCT FROM cc.search_vector)',
+          [pageIds], pageIds.length, removed.chunks);
+      } catch (error) {
+        if (getCode(error) === '42501') stores.push({ store: 'chunk_fts', status: 'unverified', reason: 'permission_denied', removed: 0 });
+        else throw error;
+      }
+    }
+  }
   const refs = plan.factIds.map(String);
   for (const table of ['decide_review_queue', 'decide_review_proposals'] as const) {
     await swept(table, `SELECT 1 FROM ${table} WHERE source_id=$1 AND (a_ref=ANY($2::text[]) OR b_ref=ANY($2::text[]))`, [src, refs], plan.review[table], plan.review[table]);
@@ -509,6 +545,7 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
   stores.push(...await sweptInventoryReports(engine, new Set(stores.map(s => s.store)), src, [claim], removed, deadline, dryRun));
   for (const entry of DELETION_INVENTORY) {
     if (entry.class !== 'out_of_scope' || entry.reason !== 'probed_reported') continue;
+    if (entry.postgresOnly && !isPostgresEngine(engine)) continue;
     stores.push(await probeInventoryStore(engine, entry, src, [claim], deadline));
   }
   const otherScope = await engine.countFactFingerprintLeftovers(src, target.fact_hash, target.visibility, plan.subject);
@@ -591,6 +628,25 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
   await keyed('write_gate_holds', `SELECT 1 FROM write_gate_holds h WHERE h.source_id=$1 AND ${holdResidueOfDeletedPageSql('h', '$3', '$2')}`, [src, slug, context?.pageId ?? null]);
   if (!await relationExists(engine, 'query_cache')) stores.push(missingCache('query_cache'));
   else await keyed('query_cache', 'SELECT 1 FROM query_cache WHERE $1::text IS NOT NULL', [src]);
+  if (isPostgresEngine(engine)) {
+    if (!await relationExists(engine, 'chunk_fts')) {
+      stores.push(missingCache('chunk_fts'));
+    } else {
+      try {
+        const result = await boundedCount(engine,
+          // chunk-visibility-ok: purge receipt checks all chunk_fts rows regardless of body_generation so no staged or retired residue survives
+          'SELECT 1 FROM chunk_fts WHERE source_id = $1 AND (slug = $2 OR ($3::int IS NOT NULL AND page_id = $3))',
+          [src, slug, context?.pageId ?? null], deadline);
+        const n = removed.content_chunks ?? 0;
+        if ('unverified' in result) stores.push({ store: 'chunk_fts', status: 'unverified', reason: result.unverified, removed: n });
+        else if (result.count) stores.push({ store: 'chunk_fts', status: 'incomplete', remaining: result.count, removed: n });
+        else stores.push({ store: 'chunk_fts', status: n ? 'deleted' : 'not_present', removed: n });
+      } catch (error) {
+        if (getCode(error) === '42501') stores.push({ store: 'chunk_fts', status: 'unverified', reason: 'permission_denied', removed: 0 });
+        else throw error;
+      }
+    }
+  }
   // The page's own segment texts, and unreferenced texts holding one of its claims (plain or as a fence cell stores it),
   // only: a text of another page holding the same words is that page's body, never a residue of this purge (an inline
   // page with no claims referenced none, so the inventory sweep below must not probe the table).
@@ -630,6 +686,7 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
   }
   stores.push(...await sweptInventoryReports(engine, new Set(stores.map(s => s.store)), src, needles, removed, deadline, false));
   for (const entry of DELETION_INVENTORY) {
+    if (entry.postgresOnly && !isPostgresEngine(engine)) continue;
     if (entry.class === 'out_of_scope' && entry.reason === 'probed_reported') stores.push(await probeInventoryStore(engine, entry, src, needles, deadline));
   }
   if (!context) stores.push({ store: 'source_prose', status: 'unverified', reason: 'prose_probe_unavailable',

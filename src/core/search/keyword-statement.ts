@@ -145,8 +145,9 @@ export function buildKeywordMatch(
     cfPredicate = `cf.search_vector @@ ${tsq}`;
     const textParam = `$${params.length}`;
     const phraseFactor = keywordPhraseFactorSql(getFtsLanguage(), textParam, opts?.keywordPhrase === true);
+    const cfPhraseFactor = keywordPhraseFactorSql(getFtsLanguage(), textParam, opts?.keywordPhrase === true, 'cf.search_vector');
     rank = () => `ts_rank(cc.search_vector, ${tsq}) * ${phraseFactor}`;
-    cfRank = () => `ts_rank(cf.search_vector, ${tsq}) * ${phraseFactor}`;
+    cfRank = () => `ts_rank(cf.search_vector, ${tsq}) * ${cfPhraseFactor}`;
   }
   const textParts = handlesOnly ? null : keywordFilterParts(opts, params);
   const where = textParts ? predicate + textParts.full : '';

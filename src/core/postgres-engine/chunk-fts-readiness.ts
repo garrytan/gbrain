@@ -3,17 +3,21 @@
  * probe (OREGON-281393 PR D1 / GST-7032 Bucket B + GST-2558).
  *
  * Readiness state is stored directly on each engine instance via a private
- * Symbol slot (zero process-global collections) and overlaid with the active
- * AsyncLocalStorage `requestConfigValue` snapshot so `search.use_chunk_fts =
- * 'off'` takes effect in <1 ms across all request paths.
+ * Symbol slot (zero process-global collections), keyed by RLS scope so
+ * `GBRAIN_RLS_SCOPE_BINDING=1` never shares one scope's `has_source_chunks`
+ * probe across scopes, and overlaid with the active AsyncLocalStorage
+ * `requestConfigValue` / `peekRequestConfigValue` snapshot so
+ * `search.use_chunk_fts = 'off'` takes effect in <1 ms across all request paths.
  *
  * Probes use zero bound parameters (preserving pg-types cache silence on
- * read-only commands like `gbrain graduate --plan`) and separate
- * `has_table_privilege` / `pg_policy` checks from touching `chunk_fts` so
- * non-owner NOBYPASSRLS roles without SELECT degrade cleanly to `content_chunks`
- * instead of failing with SQLSTATE 42501.
+ * read-only commands like `gbrain graduate --plan`), guard in-transaction
+ * queries with `SAVEPOINT` so catalog/privilege fallbacks never leave the
+ * enclosing transaction aborted (`25P02`), and always rethrow `57014`
+ * (statement_timeout / cancel) and `55P03` (lock_timeout) so bounded callers
+ * observe timeouts honestly.
  */
-import { requestConfigValue, type BulkConfigReader } from '../config-snapshot.ts';
+import { peekRequestConfigValue, requestConfigValue, type BulkConfigReader } from '../config-snapshot.ts';
+import { getCode, isLockTimeoutError, isStatementTimeoutError } from '../retry-matcher.ts';
 import {
   CHUNK_FTS_CANDIDATE_CAP_KEY,
   CHUNK_FTS_INDEX_MODE_KEY,
@@ -38,12 +42,43 @@ export type ChunkFtsProbeExecutor =
   | { executeRaw<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]> }
   | { unsafe<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[] | { rows: T[] }> };
 
+export interface ResolveChunkFtsOpts {
+  /** True when `db` is inside an open Postgres transaction (guards probes with SAVEPOINT). */
+  inTransaction?: boolean;
+  /** RLS scope key (e.g. active `app.scopes` value when `GBRAIN_RLS_SCOPE_BINDING=1`). */
+  scopeKey?: string;
+}
+
 async function runProbeSql<T>(db: ChunkFtsProbeExecutor, sql: string): Promise<T[]> {
   if ('executeRaw' in db && typeof db.executeRaw === 'function') {
     return db.executeRaw<T>(sql);
   }
   const res = await (db as { unsafe<R>(s: string): Promise<R[] | { rows: R[] }> }).unsafe<T>(sql);
   return Array.isArray(res) ? res : res.rows;
+}
+
+function isAbortOrTimeoutError(error: unknown): boolean {
+  return isStatementTimeoutError(error) || isLockTimeoutError(error) || getCode(error) === '57014';
+}
+
+async function runProbeWithSavepoint<T>(
+  db: ChunkFtsProbeExecutor,
+  inTransaction: boolean,
+  sql: string,
+): Promise<T[]> {
+  if (!inTransaction) return runProbeSql<T>(db, sql);
+  await runProbeSql(db, 'SAVEPOINT gbrain_cf_probe');
+  try {
+    const rows = await runProbeSql<T>(db, sql);
+    await runProbeSql(db, 'RELEASE SAVEPOINT gbrain_cf_probe');
+    return rows;
+  } catch (error) {
+    if (isAbortOrTimeoutError(error)) throw error;
+    // silent-read-ok: restore savepoint so fallback query on content_chunks never hits 25P02
+    await runProbeSql(db, 'ROLLBACK TO SAVEPOINT gbrain_cf_probe').catch(() => {});
+    await runProbeSql(db, 'RELEASE SAVEPOINT gbrain_cf_probe').catch(() => {});
+    throw error;
+  }
 }
 
 interface CatalogProbeRow {
@@ -57,6 +92,7 @@ interface CatalogProbeRow {
   rls_readable: boolean;
   index_valid: boolean;
   index_is_composite: boolean;
+  legacy_fts_index_valid: boolean;
   has_source_chunks: boolean;
 }
 
@@ -67,14 +103,29 @@ interface CachedProbe {
 }
 
 const READINESS_CACHE_TTL_MS = 15_000;
+const MAX_SCOPE_CACHE_ENTRIES = 32;
 const CHUNK_FTS_READINESS_SYM = Symbol('gbrain.chunkFtsReadiness');
 
-type EngineWithReadinessSlot = object & { [CHUNK_FTS_READINESS_SYM]?: CachedProbe };
+type EngineWithReadinessSlot = object & { [CHUNK_FTS_READINESS_SYM]?: Map<string, CachedProbe> };
 
-function getOwnReadiness(engine: object): CachedProbe | undefined {
-  return Object.hasOwn(engine, CHUNK_FTS_READINESS_SYM)
-    ? (engine as EngineWithReadinessSlot)[CHUNK_FTS_READINESS_SYM]
-    : undefined;
+function getOwnReadiness(engine: object, scopeKey: string): CachedProbe | undefined {
+  if (!Object.hasOwn(engine, CHUNK_FTS_READINESS_SYM)) return undefined;
+  return (engine as EngineWithReadinessSlot)[CHUNK_FTS_READINESS_SYM]?.get(scopeKey);
+}
+
+function setOwnReadiness(engine: object, scopeKey: string, entry: CachedProbe): void {
+  const slot = engine as EngineWithReadinessSlot;
+  let map = Object.hasOwn(engine, CHUNK_FTS_READINESS_SYM) ? slot[CHUNK_FTS_READINESS_SYM] : undefined;
+  if (!map) {
+    map = new Map<string, CachedProbe>();
+    slot[CHUNK_FTS_READINESS_SYM] = map;
+  }
+  map.delete(scopeKey);
+  map.set(scopeKey, entry);
+  if (map.size > MAX_SCOPE_CACHE_ENTRIES) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
 }
 
 /** Clear the cached `chunk_fts` readiness probe for `engine` and any prototype parent (e.g. txEngine -> PostgresEngine). */
@@ -88,23 +139,37 @@ export function invalidateChunkFtsReadiness(engine: object | null | undefined): 
   }
 }
 
-/** Synchronous peek of a warm readiness cache entry (used to fold `enable_seqscan` into the opening settings statement). */
+/** Synchronous peek of a warm readiness cache entry, overlaid with any resolved request config snapshot. */
 export function peekChunkFtsRouting(
   engine: object | null | undefined,
   fileConfig?: ChunkFtsFileConfig,
+  scopeKey = '',
 ): ChunkFtsRouting | undefined {
   if (!engine) return undefined;
-  const cached = getOwnReadiness(engine);
+  if (parseUseChunkFts(fileConfig?.use_chunk_fts) === 'off') {
+    return { active: false, indexMode: null, candidateCap: KEYWORD_RANK_CANDIDATES, reason: 'disabled_by_file_config' };
+  }
+  const liveUse = peekRequestConfigValue(engine, USE_CHUNK_FTS_KEY);
+  if (parseUseChunkFts(liveUse) === 'off') {
+    return { active: false, indexMode: null, candidateCap: KEYWORD_RANK_CANDIDATES, reason: 'disabled_by_config' };
+  }
+  const liveState = peekRequestConfigValue(engine, CHUNK_FTS_STATE_KEY);
+  if (liveState !== undefined && liveState !== 'ready') {
+    return { active: false, indexMode: null, candidateCap: KEYWORD_RANK_CANDIDATES, reason: `state_${liveState ?? 'pending'}` };
+  }
+  const cached = getOwnReadiness(engine, scopeKey);
   if (!cached || (Date.now() - cached.at) > READINESS_CACHE_TTL_MS) return undefined;
-  return evaluateRouting(cached.catalog, cached.hasProjectionRows, fileConfig, undefined, undefined, undefined);
+  const liveCap = peekRequestConfigValue(engine, CHUNK_FTS_CANDIDATE_CAP_KEY);
+  return evaluateRouting(cached.catalog, cached.hasProjectionRows, fileConfig, liveUse, liveState, liveCap);
 }
 
 /** Synchronous peek of a warm readiness dialect for `keyword-pages.ts`. */
 export function peekChunkFtsDialect(
   engine: object | null | undefined,
   fileConfig?: ChunkFtsFileConfig,
+  scopeKey = '',
 ): { indexMode: ChunkFtsIndexMode } | undefined {
-  const routing = peekChunkFtsRouting(engine, fileConfig);
+  const routing = peekChunkFtsRouting(engine, fileConfig, scopeKey);
   return routing?.active && routing.indexMode ? { indexMode: routing.indexMode } : undefined;
 }
 
@@ -139,6 +204,8 @@ SELECT
              WHERE i.indexrelid = pg_catalog.to_regclass('idx_chunk_fts_l8b')), false) AS index_valid,
   COALESCE((SELECT i.indnatts >= 3 FROM pg_catalog.pg_index i
              WHERE i.indexrelid = pg_catalog.to_regclass('idx_chunk_fts_l8b')), false) AS index_is_composite,
+  COALESCE((SELECT i.indisvalid FROM pg_catalog.pg_index i
+             WHERE i.indexrelid = pg_catalog.to_regclass('idx_chunks_search_vector')), false) AS legacy_fts_index_valid,
   (EXISTS (SELECT 1 FROM content_chunks WHERE search_vector IS NOT NULL LIMIT 1)) AS has_source_chunks`;
 
 // engine-sql-ok: Postgres-only non-empty sanity probe run only after has_table_privilege('chunk_fts', 'SELECT') succeeds
@@ -182,18 +249,27 @@ function evaluateRouting(
     fileConfig?.chunk_fts_candidate_cap,
     liveCap !== undefined ? liveCap : catalog.candidate_cap,
   );
-  return { active: true, indexMode, candidateCap, reason: 'ready' };
+  return {
+    active: true,
+    indexMode,
+    candidateCap,
+    reason: 'ready',
+    legacyFtsIndexValid: catalog.legacy_fts_index_valid === true,
+  };
 }
 
 /**
  * Resolve whether Postgres keyword queries should route through `chunk_fts`
  * for this engine. Fails safely back to `content_chunks` on any missing
- * table, invalid index, unready state, empty replica, or denied privilege.
+ * table, invalid index, unready state, empty replica, or denied privilege,
+ * while propagating `57014` / `55P03` timeouts and never leaving an enclosing
+ * transaction aborted (`25P02`).
  */
 export async function resolveChunkFtsRouting(
   engine: ChunkFtsProbeReader,
   db: ChunkFtsProbeExecutor = engine,
   fileConfig?: ChunkFtsFileConfig,
+  opts?: ResolveChunkFtsOpts,
 ): Promise<ChunkFtsRouting> {
   if (engine.kind !== 'postgres') {
     return { active: false, indexMode: null, candidateCap: KEYWORD_RANK_CANDIDATES, reason: 'not_postgres' };
@@ -212,8 +288,9 @@ export async function resolveChunkFtsRouting(
   }
   const snapCap = await requestConfigValue(engine, CHUNK_FTS_CANDIDATE_CAP_KEY);
 
+  const scopeKey = opts?.scopeKey ?? '';
   const now = Date.now();
-  const cached = getOwnReadiness(engine);
+  const cached = getOwnReadiness(engine, scopeKey);
   const needsReprobe = !cached
     || (now - cached.at) > READINESS_CACHE_TTL_MS
     || (snapState === 'ready' && cached.catalog.state !== 'ready');
@@ -222,8 +299,10 @@ export async function resolveChunkFtsRouting(
     return evaluateRouting(cached.catalog, cached.hasProjectionRows, fileConfig, snapUse, snapState, snapCap);
   }
 
+  const inTransaction = opts?.inTransaction ?? (db !== engine || (engine as { _pageTransaction?: boolean })._pageTransaction === true);
+
   try {
-    const [catalog] = await runProbeSql<CatalogProbeRow>(db, CHUNK_FTS_CATALOG_PROBE_SQL);
+    const [catalog] = await runProbeWithSavepoint<CatalogProbeRow>(db, inTransaction, CHUNK_FTS_CATALOG_PROBE_SQL);
     if (!catalog) {
       return { active: false, indexMode: null, candidateCap: KEYWORD_RANK_CANDIDATES, reason: 'probe_empty' };
     }
@@ -237,13 +316,18 @@ export async function resolveChunkFtsRouting(
       && resolveUseChunkFts(fileConfig?.use_chunk_fts, snapUse !== undefined ? snapUse : catalog.use_flag) === 'on'
       && ((snapState !== undefined ? snapState : catalog.state) === 'ready')
     ) {
-      // silent-read-ok: non-empty probe failure degrades cleanly to content_chunks instead of failing search
-      const rows = await runProbeSql<{ ok: boolean }>(db, CHUNK_FTS_NONEMPTY_PROBE_SQL).catch(() => [] as { ok: boolean }[]);
-      hasProjectionRows = rows[0]?.ok === true;
+      try {
+        const rows = await runProbeWithSavepoint<{ ok: boolean }>(db, inTransaction, CHUNK_FTS_NONEMPTY_PROBE_SQL);
+        hasProjectionRows = rows[0]?.ok === true;
+      } catch (error) {
+        if (isAbortOrTimeoutError(error)) throw error;
+        hasProjectionRows = false;
+      }
     }
-    (engine as EngineWithReadinessSlot)[CHUNK_FTS_READINESS_SYM] = { at: now, catalog, hasProjectionRows };
+    setOwnReadiness(engine, scopeKey, { at: now, catalog, hasProjectionRows });
     return evaluateRouting(catalog, hasProjectionRows, fileConfig, snapUse, snapState, snapCap);
-  } catch {
+  } catch (error) {
+    if (isAbortOrTimeoutError(error)) throw error;
     return { active: false, indexMode: null, candidateCap: KEYWORD_RANK_CANDIDATES, reason: 'probe_failed' };
   }
 }
@@ -253,7 +337,8 @@ export async function resolveChunkFtsDialect(
   engine: ChunkFtsProbeReader,
   db: ChunkFtsProbeExecutor = engine,
   fileConfig?: ChunkFtsFileConfig,
+  opts?: ResolveChunkFtsOpts,
 ): Promise<{ indexMode: ChunkFtsIndexMode } | undefined> {
-  const routing = await resolveChunkFtsRouting(engine, db, fileConfig);
+  const routing = await resolveChunkFtsRouting(engine, db, fileConfig, opts);
   return routing.active && routing.indexMode ? { indexMode: routing.indexMode } : undefined;
 }

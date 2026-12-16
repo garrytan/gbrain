@@ -34,6 +34,25 @@ function parseTimeoutMs(raw: string): number {
   return m ? Number(m[1]) * (m[2]?.toLowerCase() === 's' ? 1000 : 1) : Infinity;
 }
 
+/** Toggle transaction-local `enable_seqscan` around `fn` and restore its previous value (safe inside caller transactions). */
+async function runWithSeqscanAdjustment<T>(
+  exec: ScopedRead,
+  adjust: boolean,
+  target: 'on' | 'off',
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (!adjust) return fn();
+  const prevRow = (await exec.unsafe<{ v: string | null }>(`SELECT current_setting('enable_seqscan', true) AS v`, [])).rows[0];
+  const prev = prevRow?.v ?? 'on';
+  await exec.unsafe(`SELECT set_config('enable_seqscan', $1, true)`, [target]);
+  try {
+    return await fn();
+  } finally {
+    // silent-read-ok: best-effort restore on exit; no-op when the transaction already aborted
+    await exec.unsafe(`SELECT set_config('enable_seqscan', $1, true)`, [prev]).catch(() => {});
+  }
+}
+
 /** Distinct pages matching the strict keyword query, at most KEYWORD_COUNT_CAP + 1. */
 export async function countKeywordPages(
   scoped: ScopedReadRunner, query: string, opts: SearchOpts | undefined, dialect: KeywordPagesDialect & { timeoutMs?: number },
@@ -51,10 +70,13 @@ export async function countKeywordPages(
     const cf = dialect.chunkFts ? await dialect.chunkFts(exec) : dialect.peekChunkFts;
     const statement = cf?.indexMode === dialect.peekChunkFts?.indexMode ? initial : buildKeywordCountStatement(query, opts, cf);
     if (!statement) return [];
-    if (timeout && !wantSeqscanOff && dialect.preferIndex && (statement.chunkDriven || statement.preferIndex)) {
-      await exec.unsafe(`SET LOCAL enable_seqscan = 'off'`, []);
-    }
-    return (await exec.unsafe<{ n: number }>(statement.sql, statement.params)).rows;
+    const actualSeqscanOff = Boolean(dialect.preferIndex && (statement.chunkDriven || statement.preferIndex));
+    return runWithSeqscanAdjustment(
+      exec,
+      Boolean(timeout) && actualSeqscanOff !== wantSeqscanOff,
+      actualSeqscanOff ? 'off' : 'on',
+      async () => (await exec.unsafe<{ n: number }>(statement.sql, statement.params)).rows,
+    );
   }, settings);
   return Number(rows[0]?.n ?? 0);
 }
@@ -88,10 +110,13 @@ async function readPages(
     const cf = dialect.chunkFts ? await dialect.chunkFts(exec) : dialect.peekChunkFts;
     const statement = cf?.indexMode === dialect.peekChunkFts?.indexMode ? initial : build(cf);
     if (!statement) return [];
-    if (dialect.statementTimeout && !wantSeqscanOff && dialect.preferIndex && (statement.chunkDriven || statement.preferIndex)) {
-      await exec.unsafe(`SET LOCAL enable_seqscan = 'off'`, []);
-    }
-    return (await exec.unsafe(statement.sql, statement.params)).rows;
+    const actualSeqscanOff = Boolean(dialect.preferIndex && (statement.chunkDriven || statement.preferIndex));
+    return runWithSeqscanAdjustment(
+      exec,
+      Boolean(dialect.statementTimeout) && actualSeqscanOff !== wantSeqscanOff,
+      actualSeqscanOff ? 'off' : 'on',
+      async () => (await exec.unsafe(statement.sql, statement.params)).rows,
+    );
   }, settings);
   return rows.map(rowToSearchResult);
 }

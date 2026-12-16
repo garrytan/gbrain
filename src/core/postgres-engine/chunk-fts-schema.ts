@@ -15,9 +15,10 @@
  * - Zero `AFTER DELETE` PL/pgSQL trigger (native C `ON DELETE CASCADE` FK).
  * - `SECURITY INVOKER` + `SET search_path = pg_catalog, public, pg_temp` +
  *   #7637 `requireMaintainerPoliciesSql` fail-closed RLS policy checks.
- * - `FOR KEY SHARE` on `pages` inside `gbrain_chunk_fts_sync_chunk` and
- *   deterministic `ORDER BY chunk_id FOR UPDATE` in
- *   `gbrain_chunk_fts_sync_page_routing`.
+ * - `FOR SHARE` on `pages` inside `gbrain_chunk_fts_sync_chunk` (conflicts with
+ *   `FOR NO KEY UPDATE` from `UPDATE pages SET type/slug/source_id`, while
+ *   concurrent chunk inserts share the lock) and deterministic
+ *   `ORDER BY chunk_id FOR UPDATE` in `gbrain_chunk_fts_sync_page_routing`.
  * - C-level `WHEN (OLD.col IS DISTINCT FROM NEW.col ...)` trigger clauses
  *   (catching `BEFORE UPDATE` mutations from `chunk_search_vector_trigger`
  *   while skipping embedding-only updates).
@@ -26,7 +27,11 @@ import type { BrainEngine } from '../engine.ts';
 import { requireMaintainerPoliciesSql } from '../derived-state-maintainers.ts';
 import { isLockTimeoutError } from '../retry-matcher.ts';
 import { schemaLockBlockedError } from './schema-lock-timeout.ts';
+import { invalidateChunkFtsReadiness } from './chunk-fts-readiness.ts';
 import {
+  CHUNK_FTS_BACKFILL_CURSOR_KEY,
+  CHUNK_FTS_RECONCILE_CURSOR_KEY,
+  CHUNK_FTS_RECONCILE_PASS_KEY,
   CHUNK_FTS_SCHEMA_VERSION,
   CHUNK_FTS_STATE_KEY,
   CHUNK_FTS_VERSION_KEY,
@@ -102,62 +107,209 @@ BEGIN
 END $chunk_fts_storage$;`;
 
 /**
- * Mirror `src/schema.sql:1909-1930` `has_bypass` conditional RLS enable + copy
- * non-owner `content_chunks` grants (`relacl`) and compatible `pg_policy`
- * definitions onto `chunk_fts` (#5227, #7637).
- *
- * Each policy clone runs inside its own EXCEPTION guard so policies that only
- * reference `page_id`, `current_setting(...)`, or `true` copy cleanly onto
- * upgraded installs while any exotic policy naming a `content_chunks`-only
- * column never aborts migration.
+ * Fail-closed RLS, FORCE RLS, policy, and grant bootstrap from
+ * `content_chunks` -> `chunk_fts` (#5227, #7637):
+ * 1. Enable RLS (when `content_chunks.relrowsecurity` OR caller has
+ *    BYPASSRLS/SUPERUSER) and mirror `FORCE ROW LEVEL SECURITY` FIRST,
+ *    before copying any policy or grant.
+ * 2. Clone `RESTRICTIVE` policies BEFORE `PERMISSIVE` policies.
+ * 3. If RLS / FORCE RLS could not be matched, OR if any `RESTRICTIVE` policy
+ *    on `content_chunks` failed to clone onto `chunk_fts`, fail closed:
+ *    revoke non-owner grants on `chunk_fts`, drop cloned permissive policies,
+ *    and skip grant copying so roles safely fall back to `content_chunks`.
  */
-// engine-sql-ok: Postgres-only RLS/grant bootstrap DDL for chunk_fts (absent on PGLite and Rust)
+// engine-sql-ok: Postgres-only fail-closed RLS/grant bootstrap DDL for chunk_fts (absent on PGLite and Rust)
 export const ENSURE_CHUNK_FTS_RLS_AND_GRANTS_SQL = `-- chunk-visibility-ok: DDL/grant/RLS bootstrap on chunk_fts; reads only pg_catalog, never chunk rows
 DO $chunk_fts_rls$
 DECLARE
   has_bypass BOOLEAN;
+  cc_rls BOOLEAN;
+  cc_force_rls BOOLEAN;
+  cf_rls BOOLEAN;
+  cf_force_rls BOOLEAN;
+  owns_cf BOOLEAN;
+  rls_matched BOOLEAN;
+  fail_closed BOOLEAN := false;
   acl_row RECORD;
   pol RECORD;
   cmd_sql TEXT;
   roles_sql TEXT;
   ddl TEXT;
 BEGIN
-  -- 1. Copy non-owner table grants (SELECT/INSERT/UPDATE/DELETE) from content_chunks -> chunk_fts.
-  FOR acl_row IN
-    SELECT DISTINCT
-      CASE WHEN a.grantee = 0::oid THEN 'PUBLIC' ELSE pg_catalog.quote_ident(r.rolname) END AS grantee_sql,
-      a.privilege_type
+  SELECT c.relrowsecurity, c.relforcerowsecurity
+    INTO cc_rls, cc_force_rls
     FROM pg_catalog.pg_class c
-    CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) AS a
-    LEFT JOIN pg_catalog.pg_roles r ON r.oid = a.grantee
-    WHERE c.oid = 'content_chunks'::regclass
-      AND a.privilege_type IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE')
-      AND a.grantee <> c.relowner
-      AND (a.grantee = 0::oid OR r.rolname IS NOT NULL)
-  LOOP
-    BEGIN
-      EXECUTE format('GRANT %s ON TABLE chunk_fts TO %s', acl_row.privilege_type, acl_row.grantee_sql);
-    EXCEPTION WHEN insufficient_privilege OR undefined_object THEN
-      NULL;
-    END;
-  END LOOP;
+   WHERE c.oid = 'content_chunks'::regclass;
 
-  -- 2. Best-effort copy of compatible RLS policies from content_chunks -> chunk_fts.
+  SELECT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_roles pr
+     WHERE pg_catalog.pg_has_role(current_user, pr.oid, 'USAGE')
+       AND (pr.rolbypassrls OR pr.rolsuper)
+  ) INTO has_bypass;
+
+  SELECT c.relrowsecurity, c.relforcerowsecurity,
+         pg_catalog.pg_has_role(current_user, c.relowner, 'USAGE')
+    INTO cf_rls, cf_force_rls, owns_cf
+    FROM pg_catalog.pg_class c
+   WHERE c.oid = 'chunk_fts'::regclass
+     AND c.relkind = 'r';
+
+  -- 1. Enable RLS and mirror FORCE ROW LEVEL SECURITY before any policies or grants.
+  IF (COALESCE(cc_rls, false) OR has_bypass) AND owns_cf AND NOT COALESCE(cf_rls, false) THEN
+    BEGIN
+      ALTER TABLE chunk_fts ENABLE ROW LEVEL SECURITY;
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE NOTICE 'chunk_fts: could not enable RLS (insufficient_privilege)';
+    END;
+  END IF;
+  IF COALESCE(cc_force_rls, false) AND owns_cf AND NOT COALESCE(cf_force_rls, false) THEN
+    BEGIN
+      ALTER TABLE chunk_fts FORCE ROW LEVEL SECURITY;
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE NOTICE 'chunk_fts: could not force RLS (insufficient_privilege)';
+    END;
+  END IF;
+
+  SELECT c.relrowsecurity, c.relforcerowsecurity
+    INTO cf_rls, cf_force_rls
+    FROM pg_catalog.pg_class c
+   WHERE c.oid = 'chunk_fts'::regclass;
+
+  rls_matched := (NOT COALESCE(cc_rls, false) OR COALESCE(cf_rls, false))
+    AND (NOT COALESCE(cc_force_rls, false) OR COALESCE(cf_force_rls, false));
+
+  IF NOT rls_matched THEN
+    fail_closed := true;
+    RAISE NOTICE 'chunk_fts: RLS/FORCE-RLS state does not match content_chunks; failing closed without copying grants';
+  END IF;
+
+  -- 2. Clone RESTRICTIVE policies first; any uncloned RESTRICTIVE policy fails closed.
+  IF NOT fail_closed THEN
+    FOR pol IN
+      SELECT
+        p.polname,
+        p.polpermissive,
+        p.polcmd::text AS polcmd,
+        p.polroles,
+        pg_catalog.pg_get_expr(p.polqual, p.polrelid) AS qual_expr,
+        pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid) AS check_expr
+      FROM pg_catalog.pg_policy p
+      WHERE p.polrelid = 'content_chunks'::regclass
+        AND NOT p.polpermissive
+        AND NOT EXISTS (
+          SELECT 1 FROM pg_catalog.pg_policy existing
+           WHERE existing.polrelid = 'chunk_fts'::regclass
+             AND existing.polname = p.polname
+        )
+      ORDER BY p.polname
+    LOOP
+      cmd_sql := CASE pol.polcmd
+        WHEN 'r' THEN 'SELECT'
+        WHEN 'a' THEN 'INSERT'
+        WHEN 'w' THEN 'UPDATE'
+        WHEN 'd' THEN 'DELETE'
+        ELSE 'ALL'
+      END;
+      SELECT string_agg(
+        CASE WHEN rid = 0::oid THEN 'PUBLIC' ELSE pg_catalog.quote_ident(r.rolname) END,
+        ', '
+      ) INTO roles_sql
+      FROM pg_catalog.unnest(pol.polroles) AS rid
+      LEFT JOIN pg_catalog.pg_roles r ON r.oid = rid;
+      IF roles_sql IS NULL OR roles_sql = '' THEN
+        roles_sql := 'PUBLIC';
+      END IF;
+      ddl := format(
+        'CREATE POLICY %I ON chunk_fts AS RESTRICTIVE FOR %s TO %s',
+        pol.polname, cmd_sql, roles_sql
+      );
+      IF pol.qual_expr IS NOT NULL THEN
+        ddl := ddl || format(' USING (%s)', pol.qual_expr);
+      END IF;
+      IF pol.check_expr IS NOT NULL THEN
+        ddl := ddl || format(' WITH CHECK (%s)', pol.check_expr);
+      END IF;
+      BEGIN
+        EXECUTE ddl;
+      EXCEPTION WHEN OTHERS THEN
+        fail_closed := true;
+        RAISE NOTICE 'chunk_fts: RESTRICTIVE policy % on content_chunks could not be cloned (%); failing closed', pol.polname, SQLERRM;
+      END;
+    END LOOP;
+
+    IF NOT fail_closed AND EXISTS (
+      SELECT 1 FROM pg_catalog.pg_policy cc_p
+       WHERE cc_p.polrelid = 'content_chunks'::regclass
+         AND NOT cc_p.polpermissive
+         AND NOT EXISTS (
+           SELECT 1 FROM pg_catalog.pg_policy cf_p
+            WHERE cf_p.polrelid = 'chunk_fts'::regclass
+              AND cf_p.polname = cc_p.polname
+              AND NOT cf_p.polpermissive
+         )
+    ) THEN
+      fail_closed := true;
+      RAISE NOTICE 'chunk_fts: missing RESTRICTIVE policy parity with content_chunks; failing closed';
+    END IF;
+  END IF;
+
+  IF fail_closed THEN
+    -- Fail closed: revoke non-owner grants and remove cloned permissive policies so chunk_fts never widens content_chunks RLS.
+    FOR acl_row IN
+      SELECT DISTINCT
+        CASE WHEN a.grantee = 0::oid THEN 'PUBLIC' ELSE pg_catalog.quote_ident(r.rolname) END AS grantee_sql
+      FROM pg_catalog.pg_class c
+      CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) AS a
+      LEFT JOIN pg_catalog.pg_roles r ON r.oid = a.grantee
+      WHERE c.oid = 'chunk_fts'::regclass
+        AND a.privilege_type IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE')
+        AND a.grantee <> c.relowner
+        AND (a.grantee = 0::oid OR r.rolname IS NOT NULL)
+    LOOP
+      BEGIN
+        EXECUTE format('REVOKE SELECT, INSERT, UPDATE, DELETE ON TABLE chunk_fts FROM %s', acl_row.grantee_sql);
+      EXCEPTION WHEN insufficient_privilege OR undefined_object THEN
+        NULL;
+      END;
+    END LOOP;
+    FOR pol IN
+      SELECT cf_p.polname
+        FROM pg_catalog.pg_policy cf_p
+       WHERE cf_p.polrelid = 'chunk_fts'::regclass
+         AND cf_p.polpermissive
+         AND EXISTS (
+           SELECT 1 FROM pg_catalog.pg_policy cc_p
+            WHERE cc_p.polrelid = 'content_chunks'::regclass
+              AND cc_p.polname = cf_p.polname
+              AND cc_p.polpermissive
+         )
+    LOOP
+      BEGIN
+        EXECUTE format('DROP POLICY IF EXISTS %I ON chunk_fts', pol.polname);
+      EXCEPTION WHEN insufficient_privilege THEN
+        NULL;
+      END;
+    END LOOP;
+    RETURN;
+  END IF;
+
+  -- 3. Clone compatible PERMISSIVE policies from content_chunks -> chunk_fts.
   FOR pol IN
     SELECT
       p.polname,
-      p.polpermissive,
       p.polcmd::text AS polcmd,
       p.polroles,
       pg_catalog.pg_get_expr(p.polqual, p.polrelid) AS qual_expr,
       pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid) AS check_expr
     FROM pg_catalog.pg_policy p
     WHERE p.polrelid = 'content_chunks'::regclass
+      AND p.polpermissive
       AND NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_policy existing
          WHERE existing.polrelid = 'chunk_fts'::regclass
            AND existing.polname = p.polname
       )
+    ORDER BY p.polname
   LOOP
     cmd_sql := CASE pol.polcmd
       WHEN 'r' THEN 'SELECT'
@@ -176,11 +328,8 @@ BEGIN
       roles_sql := 'PUBLIC';
     END IF;
     ddl := format(
-      'CREATE POLICY %I ON chunk_fts AS %s FOR %s TO %s',
-      pol.polname,
-      CASE WHEN pol.polpermissive THEN 'PERMISSIVE' ELSE 'RESTRICTIVE' END,
-      cmd_sql,
-      roles_sql
+      'CREATE POLICY %I ON chunk_fts AS PERMISSIVE FOR %s TO %s',
+      pol.polname, cmd_sql, roles_sql
     );
     IF pol.qual_expr IS NOT NULL THEN
       ddl := ddl || format(' USING (%s)', pol.qual_expr);
@@ -191,34 +340,37 @@ BEGIN
     BEGIN
       EXECUTE ddl;
     EXCEPTION WHEN OTHERS THEN
-      RAISE NOTICE 'chunk_fts: skipped cloning incompatible policy % from content_chunks (%)', pol.polname, SQLERRM;
+      RAISE NOTICE 'chunk_fts: skipped cloning incompatible PERMISSIVE policy % from content_chunks (%)', pol.polname, SQLERRM;
     END;
   END LOOP;
 
-  -- 3. Conditional RLS enable mirroring src/schema.sql:1909-1930 (#5227, #7637).
-  SELECT EXISTS (
-    SELECT 1 FROM pg_catalog.pg_roles pr
-     WHERE pg_catalog.pg_has_role(current_user, pr.oid, 'USAGE')
-       AND (pr.rolbypassrls OR pr.rolsuper)
-  ) INTO has_bypass;
-  IF has_bypass THEN
-    IF EXISTS (
-      SELECT 1 FROM pg_catalog.pg_class c
-       WHERE c.oid = 'chunk_fts'::regclass
-         AND c.relkind = 'r'
-         AND NOT c.relrowsecurity
-         AND pg_catalog.pg_has_role(current_user, c.relowner, 'USAGE')
-    ) THEN
-      ALTER TABLE chunk_fts ENABLE ROW LEVEL SECURITY;
-    END IF;
-  END IF;
+  -- 4. Copy non-owner table grants (SELECT/INSERT/UPDATE/DELETE) from content_chunks -> chunk_fts.
+  FOR acl_row IN
+    SELECT DISTINCT
+      CASE WHEN a.grantee = 0::oid THEN 'PUBLIC' ELSE pg_catalog.quote_ident(r.rolname) END AS grantee_sql,
+      a.privilege_type
+    FROM pg_catalog.pg_class c
+    CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) AS a
+    LEFT JOIN pg_catalog.pg_roles r ON r.oid = a.grantee
+    WHERE c.oid = 'content_chunks'::regclass
+      AND a.privilege_type IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE')
+      AND a.grantee <> c.relowner
+      AND (a.grantee = 0::oid OR r.rolname IS NOT NULL)
+  LOOP
+    BEGIN
+      EXECUTE format('GRANT %s ON TABLE chunk_fts TO %s', acl_row.privilege_type, acl_row.grantee_sql);
+    EXCEPTION WHEN insufficient_privilege OR undefined_object THEN
+      NULL;
+    END;
+  END LOOP;
 END $chunk_fts_rls$;`;
 
 /**
  * Trigger function on `content_chunks` (INSERT / UPDATE).
  * - Enforces #7637 `requireMaintainerPoliciesSql` on `chunk_fts` (and `pages` when looked up).
  * - On same-page UPDATE where a `chunk_fts` row exists, updates chunk-owned columns only.
- * - On INSERT, page move, or missing row, takes `FOR KEY SHARE` on `pages` and upserts.
+ * - On INSERT, page move, or missing row, takes `FOR SHARE` on `pages` (serializing
+ *   with `UPDATE pages SET type/slug/source_id`, which takes `FOR NO KEY UPDATE`) and upserts.
  * - When `NEW.search_vector IS NULL`, deletes the projection row.
  */
 // engine-sql-ok: Postgres-only PL/pgSQL trigger function for chunk_fts sync
@@ -247,7 +399,7 @@ BEGIN
   END IF;
   ${requireMaintainerPoliciesSql('pages', ['SELECT'], '  ')}
   SELECT source_id, type, slug INTO p_source, p_type, p_slug
-    FROM pages WHERE id = NEW.page_id FOR KEY SHARE;
+    FROM pages WHERE id = NEW.page_id FOR SHARE;
   IF NOT FOUND THEN
     DELETE FROM chunk_fts WHERE chunk_id = NEW.id;
     RETURN NEW;
@@ -386,22 +538,36 @@ export async function runShortLockBoundedDdl(
 
 /**
  * Install the `chunk_fts` table, storage/compression, conditional RLS + grants,
- * helper index, trigger functions, and parent-first triggers (`pages` then
- * `content_chunks`) in short lock-bounded transactions.
+ * optional empty-table index (before triggers attach), trigger functions, and
+ * parent-first triggers (`pages` then `content_chunks`) in short lock-bounded
+ * transactions.
  *
  * Shared by migration `v354` and `gbrain repair missing-tables`.
  */
+// engine-sql-ok: Postgres-only chunk_fts schema DDL (table, STORAGE MAIN, RLS, triggers, optional empty-table index)
 export async function installChunkFtsSchemaObjects(
   engine: BrainEngine,
-  opts: { lockTimeoutMs?: number; maxAttempts?: number } = {},
+  opts: { lockTimeoutMs?: number; maxAttempts?: number; createEmptyIndex?: boolean } = {},
 ): Promise<void> {
   if (engine.kind !== 'postgres') return;
 
-  // Step 1: table, STORAGE MAIN + lz4/pglz, conditional grants/policies/RLS (strictly 1-index: PK + idx_chunk_fts_l8b).
+  // Step 1: table, STORAGE MAIN + lz4/pglz, fail-closed RLS/policies/grants (strictly 1-index: PK + idx_chunk_fts_l8b).
   await runShortLockBoundedDdl(engine, 'chunk_fts table setup', async tx => {
     await tx.executeRaw(CREATE_CHUNK_FTS_TABLE_SQL);
     await tx.executeRaw(ENSURE_CHUNK_FTS_STORAGE_SQL);
     await tx.executeRaw(ENSURE_CHUNK_FTS_RLS_AND_GRANTS_SQL);
+    if (opts.createEmptyIndex) {
+      // Create idx_chunk_fts_l8b while the freshly recreated table is empty and before triggers attach,
+      // keeping the non-concurrent CREATE INDEX lock-bounded and contention-free.
+      const [probe] = await tx.executeRaw<{ has_rows: boolean; btree_gin: boolean }>(
+        `-- chunk-visibility-ok: empty-table check before creating idx_chunk_fts_l8b on freshly recreated chunk_fts
+         SELECT EXISTS (SELECT 1 FROM chunk_fts LIMIT 1) AS has_rows,
+                EXISTS (SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'btree_gin') AS btree_gin`,
+      );
+      if (!probe?.has_rows) {
+        await tx.executeRaw(chunkFtsIndexSql(probe?.btree_gin ? 'btree_gin' : 'gin_only', false));
+      }
+    }
   }, opts);
 
   // Step 2: 2 pinned trigger functions.
@@ -461,18 +627,26 @@ export async function applyChunkFtsMigration(engine: BrainEngine): Promise<void>
 }
 
 /**
- * Recreate `chunk_fts` table, triggers, and index for `gbrain repair missing-tables`.
+ * Recreate `chunk_fts` table, empty-table index (inside lock-bounded DDL before
+ * triggers attach), and triggers for `gbrain repair missing-tables`, resetting
+ * backfill/reconcile progress and invalidating in-process readiness caches.
  */
 // engine-sql-ok: Postgres-only missing-tables repair for chunk_fts
 export async function recreateChunkFtsTable(engine: BrainEngine): Promise<void> {
   if (engine.kind !== 'postgres') return;
-  await installChunkFtsSchemaObjects(engine);
-  const [ext] = await engine.executeRaw<{ ok: boolean }>(
-    `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'btree_gin') AS ok`,
-  );
-  await engine.executeRaw(chunkFtsIndexSql(ext?.ok ? 'btree_gin' : 'gin_only', false));
+  await installChunkFtsSchemaObjects(engine, { createEmptyIndex: true });
   await engine.executeRaw(
-    `INSERT INTO config (key, value) VALUES ($1, $2), ($3, 'pending') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
-    [CHUNK_FTS_VERSION_KEY, CHUNK_FTS_SCHEMA_VERSION, CHUNK_FTS_STATE_KEY],
+    `INSERT INTO config (key, value)
+     VALUES ($1, $2), ($3, 'pending'), ($4, '0'), ($5, '0'), ($6, '1')
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+    [
+      CHUNK_FTS_VERSION_KEY,
+      CHUNK_FTS_SCHEMA_VERSION,
+      CHUNK_FTS_STATE_KEY,
+      CHUNK_FTS_BACKFILL_CURSOR_KEY,
+      CHUNK_FTS_RECONCILE_CURSOR_KEY,
+      CHUNK_FTS_RECONCILE_PASS_KEY,
+    ],
   );
+  invalidateChunkFtsReadiness(engine);
 }

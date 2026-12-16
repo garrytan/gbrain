@@ -527,8 +527,11 @@ CREATE POLICY trust_policy_state_writer ON trust_policy_state FOR ALL TO <writer
 CREATE POLICY content_chunks_writer_scope ON content_chunks FOR ALL TO <writer-role>
   USING (EXISTS (SELECT 1 FROM pages p WHERE p.id = page_id))
   WITH CHECK (EXISTS (SELECT 1 FROM pages p WHERE p.id = page_id));
-CREATE POLICY chunk_fts_writer ON chunk_fts FOR ALL TO <writer-role>
-  USING (true) WITH CHECK (true);
+CREATE POLICY chunk_fts_writer_scope ON chunk_fts FOR ALL TO <writer-role>
+  USING (current_setting('app.scopes', true) = '*'
+         OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')))
+  WITH CHECK (current_setting('app.scopes', true) = '*'
+         OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')));
 -- Which sources are guest sources and who writes them: every row, read only.
 CREATE POLICY guest_sources_writer ON guest_sources FOR SELECT TO <writer-role>
   USING (true);

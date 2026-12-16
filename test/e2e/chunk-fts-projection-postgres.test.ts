@@ -34,11 +34,17 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { runConfig } from '../../src/commands/config.ts';
+import { parseRepairArgs } from '../../src/commands/repair.ts';
 import { runRepairChunkFtsCommand } from '../../src/commands/repair-chunk-fts.ts';
 import { engineKeywordPlanProbe, keywordPlanCheck } from '../../src/commands/doctor/checks/keyword-plan.ts';
+import { tryAcquireDbLock } from '../../src/core/db-lock.ts';
+import { withRequestConfigSnapshot } from '../../src/core/config-snapshot.ts';
 import {
+  CHUNK_FTS_BACKFILL_CURSOR_KEY,
   CHUNK_FTS_CANDIDATE_CAP_DEFAULT,
   CHUNK_FTS_CANDIDATE_CAP_KEY,
+  CHUNK_FTS_RECONCILE_CURSOR_KEY,
+  CHUNK_FTS_RECONCILE_PASS_KEY,
   CHUNK_FTS_STATE_KEY,
   USE_CHUNK_FTS_KEY,
   chunkFtsCandidateCapValueProblem,
@@ -50,14 +56,20 @@ import {
 } from '../../src/core/search/chunk-fts-config.ts';
 import {
   invalidateChunkFtsReadiness,
+  peekChunkFtsRouting,
   resolveChunkFtsRouting,
 } from '../../src/core/postgres-engine/chunk-fts-readiness.ts';
-import { buildChunkFtsProjection, inspectChunkFtsStatus } from '../../src/core/postgres-engine/chunk-fts-builder.ts';
-import { CHUNK_FTS_INDEX_NAME } from '../../src/core/postgres-engine/chunk-fts-schema.ts';
+import { CHUNK_FTS_BUILDER_LOCK_ID, buildChunkFtsProjection, inspectChunkFtsStatus } from '../../src/core/postgres-engine/chunk-fts-builder.ts';
+import {
+  CHUNK_FTS_INDEX_NAME,
+  ENSURE_CHUNK_FTS_RLS_AND_GRANTS_SQL,
+  recreateChunkFtsTable,
+} from '../../src/core/postgres-engine/chunk-fts-schema.ts';
 import { buildKeywordCountStatement, buildKeywordPagesStatement } from '../../src/core/search/keyword-statement.ts';
 import { RARE_TERM_CHUNK_CAP, rareTermPagesSql } from '../../src/core/search/keyword-or-rarity.ts';
-import { orTokenSharesSql } from '../../src/core/search/keyword-or-narrow.ts';
-import { HONOR_ALIASES_KEY, readHonorAliases, withCallerAccess } from '../../src/core/search/private-visibility.ts';
+import { orTokenSharesSql, readOrTokenShares } from '../../src/core/search/keyword-or-narrow.ts';
+import { PostgresEngine as PostgresEngineClass } from '../../src/core/postgres-engine.ts';
+import { __resetPrivateVisibilityCacheForTests, HONOR_ALIASES_KEY, readHonorAliases, withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { noteSchemaVersion } from '../../src/core/migrate-pending.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
@@ -151,6 +163,21 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     expect(cfPages.sql).toContain('cf.page_type = ANY(');
     expect(cfPages.sql).toContain('p.source_id = ANY(');
     expect(cfPages.sql).toContain('p.type = ANY(');
+
+    // keywordPhrase: true on chunk_fts must emit cf.search_vector, never cc.search_vector inside the cf CTE
+    const cfPhrase = buildKeywordPagesStatement('alpha beta', { keywordPhrase: true }, { limit: 10 }, { indexMode: 'btree_gin' })!;
+    expect(cfPhrase.sql).toContain('cf.search_vector @@ phraseto_tsquery');
+    expect(cfPhrase.sql).not.toContain('cc.search_vector @@ phraseto_tsquery');
+  });
+
+  test('parseRepairArgs validates chunk-fts --batch-size boundaries and accepts valid values', () => {
+    expect(parseRepairArgs(['chunk-fts']).kind).toBe('chunk-fts');
+    expect(parseRepairArgs(['chunk-fts', '--apply', '--batch-size', '2000'])).toMatchObject({ kind: 'chunk-fts', apply: true, batchSize: 2000 });
+    expect(parseRepairArgs(['chunk-fts', '--batch-size', '100']).batchSize).toBe(100);
+    expect(parseRepairArgs(['chunk-fts', '--batch-size', '10000']).batchSize).toBe(10_000);
+    for (const bad of ['0', '99', '10001', '-5', 'abc']) {
+      expect(() => parseRepairArgs(['chunk-fts', '--batch-size', bad])).toThrow(/between 100 and 10000/);
+    }
   });
 
   test('PGLite stays completely untouched (no chunk_fts table, no-op builder & repair)', async () => {
@@ -359,10 +386,12 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     await compare('searchKeyword detail=low', () => engine.searchKeyword('quokka', { detail: 'low', limit: 10 }));
     await compare('searchKeyword detail=high', () => engine.searchKeyword('quokka', { detail: 'high', limit: 10 }));
     await compare('searchKeyword language+symbolKind', () => engine.searchKeyword('quokka', { language: 'typescript', symbolKind: 'function', limit: 10 }));
+    await compare('searchKeyword keywordPhrase', () => engine.searchKeyword('quokka benchmark', { keywordPhrase: true, limit: 10 }));
     await compare('searchKeyword OR fallback rarity', () => engine.searchKeyword('quokka zephyrquartz', { orFallback: true, limit: 10 }));
     await compare('searchKeywordChunks', () => engine.searchKeywordChunks('quokka', { limit: 10 }));
     await compare('searchKeywordChunks sourceId', () => engine.searchKeywordChunks('quokka', { sourceId: 'src-a', limit: 10 }));
     await compare('searchKeywordPages', () => engine.searchKeywordPages('quokka', undefined, { limit: 10, offset: 0 }));
+    await compare('searchKeywordPages keywordPhrase', () => engine.searchKeywordPages('quokka benchmark', { keywordPhrase: true }, { limit: 10, offset: 0 }));
     await compare('searchKeywordPages sourceId+type', () => engine.searchKeywordPages('quokka', { sourceId: 'src-a', type: 'note' }, { limit: 10, offset: 0 }));
 
     // countKeywordPages parity
@@ -458,16 +487,21 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     expect(worldSlugs).not.toContain('notes/vis-image');
     expect(worldSlugs).not.toContain('notes/vis-staged');
     expect(worldSlugs).not.toContain('notes/vis-rederive');
-    await engine.setConfig(HONOR_ALIASES_KEY, 'true');
-    await readHonorAliases(engine);
-    const honorTrue = await assertExceptZero('world-honor-aliases-true', async () => (await engine.searchKeyword(tok, { excludePrivate: true, limit: 50 })).map(r => r.slug));
-    expect(honorTrue).not.toContain('notes/vis-alias');
-    await engine.setConfig(HONOR_ALIASES_KEY, 'false');
-    await readHonorAliases(engine);
-    const honorFalse = await assertExceptZero('world-honor-aliases-false', async () => (await engine.searchKeyword(tok, { excludePrivate: true, limit: 50 })).map(r => r.slug));
-    expect(honorFalse).toContain('notes/vis-alias');
-    await engine.setConfig(HONOR_ALIASES_KEY, 'true');
-    await readHonorAliases(engine);
+    await withEngineScope(engine, async () => {
+      __resetPrivateVisibilityCacheForTests();
+      await engine.setConfig(HONOR_ALIASES_KEY, 'true');
+      await readHonorAliases(engine);
+      const honorTrue = await assertExceptZero('world-honor-aliases-true', async () => (await engine.searchKeyword(tok, { excludePrivate: true, limit: 50 })).map(r => r.slug));
+      expect(honorTrue).not.toContain('notes/vis-alias');
+      __resetPrivateVisibilityCacheForTests();
+      await engine.setConfig(HONOR_ALIASES_KEY, 'false');
+      await readHonorAliases(engine);
+      const honorFalse = await assertExceptZero('world-honor-aliases-false', async () => (await engine.searchKeyword(tok, { excludePrivate: true, limit: 50 })).map(r => r.slug));
+      expect(honorFalse).toContain('notes/vis-alias');
+      __resetPrivateVisibilityCacheForTests();
+      await engine.setConfig(HONOR_ALIASES_KEY, 'true');
+      await readHonorAliases(engine);
+    });
 
     await assertExceptZero('world-searchKeywordPages', async () => (await engine.searchKeywordPages(tok, { excludePrivate: true }, { limit: 50 })).map(r => r.slug));
     await assertExceptZero('world-searchKeywordChunks', async () => (await engine.searchKeywordChunks(tok, { excludePrivate: true, limit: 50 })).map(r => r.slug));
@@ -654,29 +688,91 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     expect(diffCount?.n).toBe(0);
   }, 60_000);
 
-  test('(g) direct-connection CREATE INDEX CONCURRENTLY + invalid index recovery + gin_only fallback + kill switch + NOBYPASSRLS reader fallback + doctor & repair', async () => {
-    // 1. Rebuild from dropped index via direct connection
-    await engine.executeRaw(`DROP INDEX IF EXISTS ${CHUNK_FTS_INDEX_NAME}`);
-    await engine.setConfig(CHUNK_FTS_STATE_KEY, 'pending');
+  test('(g) direct-connection CREATE INDEX CONCURRENTLY + real invalid index recovery + builder_lock_held + preview dry-run + real 42501 gin_only fallback + kill switch + NOBYPASSRLS privilege/rls_unreadable fallbacks', async () => {
+    // 1. Rebuild from real invalid (indisvalid = false) leftover index via direct connection
+    await engine.executeRaw(`UPDATE pg_index SET indisvalid = false WHERE indexrelid = '${CHUNK_FTS_INDEX_NAME}'::regclass`);
+    invalidateChunkFtsReadiness(engine);
+    expect((await resolveChunkFtsRouting(engine)).reason).toBe('index_invalid');
+    const docInvalid = await keywordPlanCheck(engine, engineKeywordPlanProbe(engine));
+    expect(docInvalid.status).toBe('warn');
+    expect(docInvalid.message).toContain('missing or invalid');
+
+    // Preview (dry-run) must inspect without mutating index or state
+    const previewLogs: string[] = [];
+    const previewSpy = spyOn(console, 'log').mockImplementation((...a: unknown[]) => { previewLogs.push(a.join(' ')); });
+    try {
+      await runRepairChunkFtsCommand(engine, { apply: false, json: true });
+    } finally {
+      previewSpy.mockRestore();
+    }
+    const previewOut = JSON.parse(previewLogs.join('\n'));
+    expect(previewOut.mode).toBe('preview');
+    expect(previewOut.needs_apply).toBe(true);
+    expect(previewOut.status.indexValid).toBe(false);
+
+    // Apply drops invalid leftover index and rebuilds online via direct connection
     const rebuilt = await buildChunkFtsProjection(engine);
     expect(rebuilt.status).toBe('ready');
-    expect(rebuilt.indexOutcome).toBe('created');
+    expect(rebuilt.indexOutcome).toBe('rebuilt');
     expect(rebuilt.directConnectionUsed).toBe(true);
 
-    // 2. gin_only fallback mode + upgrade back to btree_gin
-    await engine.executeRaw(`DROP INDEX IF EXISTS ${CHUNK_FTS_INDEX_NAME}`);
-    await engine.setConfig(CHUNK_FTS_STATE_KEY, 'pending');
-    const ginOnly = await buildChunkFtsProjection(engine, { forceGinOnly: true });
-    expect(ginOnly.status).toBe('ready');
-    expect(ginOnly.indexMode).toBe('gin_only');
-    expect((await resolveChunkFtsRouting(engine)).candidateCap).toBe(CHUNK_FTS_CANDIDATE_CAP_DEFAULT);
+    // 2. builder_lock_held returns status='busy' without blocking
+    const heldLock = await tryAcquireDbLock(engine, CHUNK_FTS_BUILDER_LOCK_ID, 5);
+    expect(heldLock).not.toBeNull();
+    try {
+      const busy = await buildChunkFtsProjection(engine);
+      expect(busy.status).toBe('busy');
+      expect(busy.reason).toBe('builder_lock_held');
+    } finally {
+      await heldLock!.release();
+    }
 
-    // Doctor keyword_plan warns on gin_only while btree_gin is installed
+    // 3. Real 42501 NOSUPERUSER btree_gin fallback -> gin_only routing + doctor warning -> admin upgrade to btree_gin
+    await engine.executeRaw(`DROP INDEX IF EXISTS ${CHUNK_FTS_INDEX_NAME}`);
+    await engine.executeRaw('DROP EXTENSION IF EXISTS btree_gin');
+    const noSupRole = `gbrain_cf_nosup_${randomUUID().replaceAll('-', '').slice(0, 10)}`;
+    const noSupUrl = new URL(dbUrl);
+    const noSupDb = noSupUrl.pathname.replace(/^\//, '');
+    const noSupAuth = noSupUrl.password ? ` PASSWORD '${noSupUrl.password.replace(/'/g, "''")}'` : '';
+    await engine.executeRaw(`CREATE ROLE "${noSupRole}" LOGIN${noSupAuth} NOSUPERUSER NOBYPASSRLS`);
+    await engine.executeRaw(`GRANT CONNECT ON DATABASE "${noSupDb}" TO "${noSupRole}"`);
+    await engine.executeRaw(`GRANT USAGE, CREATE ON SCHEMA public TO "${noSupRole}"`);
+    await engine.executeRaw(`GRANT ALL ON ALL TABLES IN SCHEMA public TO "${noSupRole}"`);
+    await engine.executeRaw(`GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO "${noSupRole}"`);
+    await engine.executeRaw(`ALTER TABLE chunk_fts OWNER TO "${noSupRole}"`);
+    for (const t of ['pages', 'content_chunks', 'sources', 'config', 'chunk_fts', 'gbrain_cycle_locks', 'needs_rederive', 'access_pending_coverage']) {
+      await engine.executeRaw(`CREATE POLICY "${noSupRole}_p_${t}" ON ${t} FOR ALL TO "${noSupRole}" USING (true) WITH CHECK (true)`);
+    }
+    noSupUrl.username = noSupRole;
+    const noSupEngine = new PostgresEngineClass();
+    try {
+      await noSupEngine.connect({ database_url: noSupUrl.toString(), poolSize: 2 });
+      await noSupEngine.setConfig(CHUNK_FTS_STATE_KEY, 'pending');
+      const ginOnly = await buildChunkFtsProjection(noSupEngine);
+      expect(ginOnly.status).toBe('ready');
+      expect(ginOnly.indexMode).toBe('gin_only');
+      expect(ginOnly.warnings.some(w => w.includes('btree_gin_unavailable (42501)'))).toBe(true);
+      expect((await resolveChunkFtsRouting(noSupEngine)).candidateCap).toBe(CHUNK_FTS_CANDIDATE_CAP_DEFAULT);
+      // Exercise gin_only routing branches: unscoped, sourceId, type, and types
+      expect((await noSupEngine.searchKeyword('quokka', { limit: 5 })).length).toBeGreaterThan(0);
+      expect((await noSupEngine.searchKeyword('quokka', { sourceId: 'src-a', limit: 5 })).length).toBeGreaterThan(0);
+      expect((await noSupEngine.searchKeyword('quokka', { type: 'company', limit: 5 })).length).toBeGreaterThan(0);
+      expect((await noSupEngine.searchKeyword('quokka', { types: ['note', 'company'], limit: 5 })).length).toBeGreaterThan(0);
+    } finally {
+      await noSupEngine.disconnect().catch(() => {});
+      await engine.executeRaw('ALTER TABLE chunk_fts OWNER TO CURRENT_USER').catch(() => {});
+      for (const t of ['pages', 'content_chunks', 'sources', 'config', 'chunk_fts', 'gbrain_cycle_locks', 'needs_rederive', 'access_pending_coverage']) {
+        await engine.executeRaw(`DROP POLICY IF EXISTS "${noSupRole}_p_${t}" ON ${t}`).catch(() => {});
+      }
+      await engine.executeRaw(`DROP OWNED BY "${noSupRole}"`).catch(() => {});
+      await engine.executeRaw(`DROP ROLE IF EXISTS "${noSupRole}"`).catch(() => {});
+    }
+
+    // Doctor warns on gin_only; repair chunk-fts --apply as admin installs btree_gin and upgrades index
     const docGinOnly = await keywordPlanCheck(engine, engineKeywordPlanProbe(engine));
     expect(docGinOnly.status).toBe('warn');
     expect(docGinOnly.message).toContain('gin_only');
 
-    // Upgrade gin_only -> btree_gin via repair chunk-fts --apply
     const logs: string[] = [];
     const logSpy = spyOn(console, 'log').mockImplementation((...a: unknown[]) => { logs.push(a.join(' ')); });
     try {
@@ -688,15 +784,55 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     expect(repairOut.result.status).toBe('ready');
     expect(repairOut.result.indexMode).toBe('btree_gin');
 
-    // 3. Immediate routing kill switch (zero-DDL reversal)
-    await engine.setConfig(USE_CHUNK_FTS_KEY, 'off');
-    const offRouting = await resolveChunkFtsRouting(engine);
-    expect(offRouting.active).toBe(false);
-    expect(offRouting.reason).toBe('disabled_by_config');
-    await engine.setConfig(USE_CHUNK_FTS_KEY, 'on');
+    // 4. Immediate routing kill switch (including cross-process raw SQL + synchronous peekRequestConfigValue overlay)
     expect((await resolveChunkFtsRouting(engine)).active).toBe(true);
+    await withRequestConfigSnapshot(engine, async () => {
+      await engine.getConfig(USE_CHUNK_FTS_KEY);
+      expect(peekChunkFtsRouting(engine)?.active).toBe(true);
+      await engine.setConfig(USE_CHUNK_FTS_KEY, 'off');
+      expect(peekChunkFtsRouting(engine)?.active).toBe(false);
+      expect((await resolveChunkFtsRouting(engine)).reason).toBe('disabled_by_config');
+      await engine.setConfig(USE_CHUNK_FTS_KEY, 'on');
+      expect((await resolveChunkFtsRouting(engine)).active).toBe(true);
+    });
+    // Simulate cross-process kill-switch flip (raw SQL bypassing setConfig invalidation): fresh request snapshot overrides warm 15s cache synchronously
+    await engine.executeRaw(`UPDATE config SET value = 'off' WHERE key = $1`, [USE_CHUNK_FTS_KEY]);
+    try {
+      await withRequestConfigSnapshot(engine, async () => {
+        await engine.getConfig(USE_CHUNK_FTS_KEY);
+        expect(peekChunkFtsRouting(engine)?.active).toBe(false);
+        expect((await resolveChunkFtsRouting(engine)).reason).toBe('disabled_by_config');
+      });
+    } finally {
+      await engine.setConfig(USE_CHUNK_FTS_KEY, 'on');
+    }
 
-    // 4. Non-owner NOBYPASSRLS reader WITHOUT SELECT on chunk_fts degrades cleanly to content_chunks (zero 42501)
+    // 5. readOrTokenShares routes through chunk_fts when active
+    await engine.executeRaw('ANALYZE chunk_fts');
+    const shares = await readOrTokenShares((s, p) => engine.executeRaw(s, p), 'quokka benchmark', 'english', { table: 'chunk_fts' });
+    expect(shares.map(r => r.token)).toEqual(['quokka', 'benchmark']);
+
+    // 6. searchKeywordChunks never executes a Seq Scan on chunk_fts when idx_chunks_search_vector is valid
+    const [kwChunkPlan] = await engine.transaction(async tx => {
+      await tx.executeRaw("SET LOCAL enable_seqscan = 'off'");
+      const routing = await resolveChunkFtsRouting(engine, tx, undefined, { inTransaction: true });
+      expect(routing.active).toBe(true);
+      expect(routing.legacyFtsIndexValid).toBe(true);
+      const { buildChunkFtsKeywordChunksQuery } = await import('../../src/core/search/chunk-fts-statement.ts');
+      const stmt = buildChunkFtsKeywordChunksQuery({
+        ftsLang: 'english', sourceFactorCase: '1.0', detailLow: false, indexMode: routing.indexMode!,
+        legacyFtsIndexValid: routing.legacyFtsIndexValid, limitParam: '$2', offsetParam: '$3',
+        pushdown: { source: null, typeIdx: null, typesIdx: null },
+        typeClause: '', typesClause: '', hasFrontmatterOrDateFilter: false,
+        excludeSlugsClause: '', languageClause: '', symbolKindClause: '',
+        afterDateClause: '', beforeDateClause: '', sourceClause: '', hardExcludeClause: '',
+      });
+      return tx.executeRaw<{ 'QUERY PLAN': Array<{ Plan: PlanNode }> }>(`EXPLAIN (FORMAT JSON) ${stmt.rawQuery}`, ['quokka', 10, 0]);
+    });
+    const kwChunkNodes = flattenPlan(kwChunkPlan!['QUERY PLAN'][0]!.Plan);
+    expect(kwChunkNodes.some(n => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === 'chunk_fts')).toBe(false);
+
+    // 7. Non-owner NOBYPASSRLS reader: (a) privilege_denied (no SELECT) AND (b) rls_unreadable (SELECT granted, RLS on, no policy)
     const role = `gbrain_cf_nopr_${randomUUID().replaceAll('-', '').slice(0, 10)}`;
     await engine.executeRaw(`CREATE ROLE ${role} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
     try {
@@ -710,18 +846,31 @@ describe('chunk_fts config validation & PGLite no-op', () => {
       await engine.executeRaw(`CREATE POLICY ${role}_nr ON needs_rederive FOR SELECT TO ${role} USING (true)`);
       await engine.executeRaw(`CREATE POLICY ${role}_apc ON access_pending_coverage FOR SELECT TO ${role} USING (true)`);
 
-      const hits = await engine.transaction(async tx => {
+      const hitsDenied = await engine.transaction(async tx => {
         await tx.executeRaw(`SET LOCAL ROLE ${role}`);
         invalidateChunkFtsReadiness(tx);
-        const r = await resolveChunkFtsRouting(tx);
+        const r = await resolveChunkFtsRouting(tx, tx, undefined, { inTransaction: true });
         expect(r.active).toBe(false);
         expect(r.reason).toBe('privilege_denied');
         const kw = await tx.searchKeyword('quokka', { limit: 5 });
         const cnt = await tx.countKeywordPages('quokka');
         return { kwCount: kw.length, cnt };
       });
-      expect(hits.kwCount).toBeGreaterThan(0);
-      expect(hits.cnt).toBeGreaterThan(0);
+      expect(hitsDenied.kwCount).toBeGreaterThan(0);
+      expect(hitsDenied.cnt).toBeGreaterThan(0);
+
+      // Now grant SELECT on chunk_fts while RLS is active with NO policy for role -> rls_unreadable fallback
+      await engine.executeRaw(`GRANT SELECT ON chunk_fts TO ${role}`);
+      const hitsRls = await engine.transaction(async tx => {
+        await tx.executeRaw(`SET LOCAL ROLE ${role}`);
+        invalidateChunkFtsReadiness(tx);
+        const r = await resolveChunkFtsRouting(tx, tx, undefined, { inTransaction: true });
+        expect(r.active).toBe(false);
+        expect(r.reason).toBe('rls_unreadable');
+        const kw = await tx.searchKeyword('quokka', { limit: 5 });
+        return kw.length;
+      });
+      expect(hitsRls).toBeGreaterThan(0);
     } finally {
       for (const tbl of ['pages', 'content_chunks', 'sources', 'config', 'needs_rederive', 'access_pending_coverage']) {
         await engine.executeRaw(`DROP POLICY IF EXISTS ${role}_${tbl === 'pages' ? 'p' : tbl === 'content_chunks' ? 'cc' : tbl === 'sources' ? 's' : tbl === 'config' ? 'cfg' : tbl === 'needs_rederive' ? 'nr' : 'apc'} ON ${tbl}`).catch(() => {});
@@ -730,7 +879,84 @@ describe('chunk_fts config validation & PGLite no-op', () => {
       await engine.executeRaw(`DROP ROLE IF EXISTS ${role}`).catch(() => {});
     }
 
-    // 5. Unpopulated replica guard (chunk_fts truncated while state='ready') falls back to content_chunks cleanly
+    // 8. Concurrent UPDATE pages SET type (uncommitted) + INSERT INTO content_chunks: FOR SHARE prevents page_type drift
+    const racePageId = await seedPage({
+      sourceId: 'src-a', slug: 'notes/for-share-race', type: 'note', title: 'Race',
+      chunks: [{ text: 'initial chunk for share race' }],
+    });
+    const conn1 = postgres(dbUrl, { max: 1, prepare: false });
+    const conn2 = postgres(dbUrl, { max: 1, prepare: false });
+    try {
+      let updated!: () => void;
+      const updatedP = new Promise<void>(r => { updated = r; });
+      let commitNow!: () => void;
+      const commitP = new Promise<void>(r => { commitNow = r; });
+      const tx1 = conn1.begin(async tx => {
+        await tx.unsafe(`UPDATE pages SET type = 'person' WHERE id = $1`, [racePageId]);
+        updated();
+        await commitP;
+      });
+      await updatedP;
+      let insertFinished = false;
+      const tx2 = conn2.unsafe(
+        `INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, modality) VALUES ($1, 1, 'concurrent insert chunk', 'compiled_truth', 'text')`,
+        [racePageId],
+      ).then(() => { insertFinished = true; });
+      await new Promise(r => setTimeout(r, 150));
+      // FOR SHARE must block on the uncommitted FOR NO KEY UPDATE of pages.type
+      expect(insertFinished).toBe(false);
+      commitNow();
+      await Promise.all([tx1, tx2]);
+      const cfTypes = await engine.executeRaw<{ page_type: string }>(`SELECT DISTINCT page_type FROM chunk_fts WHERE page_id = $1`, [racePageId]);
+      expect(cfTypes.map(r => r.page_type)).toEqual(['person']);
+    } finally {
+      await conn1.end({ timeout: 5 }).catch(() => {});
+      await conn2.end({ timeout: 5 }).catch(() => {});
+    }
+
+    // 9. ENSURE_CHUNK_FTS_RLS_AND_GRANTS_SQL mirrors FORCE RLS and fails closed on incompatible RESTRICTIVE policies
+    const secRole = `gbrain_cf_sec_${randomUUID().replaceAll('-', '').slice(0, 10)}`;
+    await engine.executeRaw(`CREATE ROLE ${secRole} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
+    await engine.executeRaw(`GRANT SELECT ON content_chunks TO ${secRole}`);
+    await engine.executeRaw(`GRANT SELECT ON chunk_fts TO ${secRole}`);
+    await engine.executeRaw(`ALTER TABLE content_chunks FORCE ROW LEVEL SECURITY`);
+    await engine.executeRaw(`CREATE POLICY ${secRole}_allow ON content_chunks AS PERMISSIVE FOR SELECT TO ${secRole} USING (true)`);
+    await engine.executeRaw(`CREATE POLICY ${secRole}_restrict ON content_chunks AS RESTRICTIVE FOR SELECT TO ${secRole} USING (length(chunk_text) > 0)`);
+    try {
+      await engine.executeRaw(ENSURE_CHUNK_FTS_RLS_AND_GRANTS_SQL);
+      const [cls] = await engine.executeRaw<{ relforcerowsecurity: boolean }>(
+        `SELECT relforcerowsecurity FROM pg_class WHERE oid = 'chunk_fts'::regclass`,
+      );
+      expect(cls?.relforcerowsecurity).toBe(true);
+      const [priv] = await engine.executeRaw<{ can_sel: boolean }>(
+        `SELECT has_table_privilege($1, 'chunk_fts', 'SELECT') AS can_sel`,
+        [secRole],
+      );
+      // Incompatible RESTRICTIVE policy referencing chunk_text must fail closed: revoke SELECT from non-owner role
+      expect(priv?.can_sel).toBe(false);
+    } finally {
+      await engine.executeRaw(`DROP POLICY IF EXISTS ${secRole}_restrict ON content_chunks`).catch(() => {});
+      await engine.executeRaw(`DROP POLICY IF EXISTS ${secRole}_allow ON content_chunks`).catch(() => {});
+      await engine.executeRaw(`ALTER TABLE content_chunks NO FORCE ROW LEVEL SECURITY`).catch(() => {});
+      await engine.executeRaw(`ALTER TABLE chunk_fts NO FORCE ROW LEVEL SECURITY`).catch(() => {});
+      await engine.executeRaw(`DROP OWNED BY ${secRole}`).catch(() => {});
+      await engine.executeRaw(`DROP ROLE IF EXISTS ${secRole}`).catch(() => {});
+    }
+
+    // 10. recreateChunkFtsTable resets backfill/reconcile cursors and invalidates in-process readiness cache
+    await engine.setConfig(CHUNK_FTS_BACKFILL_CURSOR_KEY, '999999');
+    await engine.setConfig(CHUNK_FTS_RECONCILE_CURSOR_KEY, '999999');
+    await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_KEY, '3');
+    await engine.executeRaw('DROP TABLE chunk_fts');
+    await recreateChunkFtsTable(engine);
+    expect(peekChunkFtsRouting(engine)).toBeUndefined();
+    expect(await engine.getConfig(CHUNK_FTS_STATE_KEY)).toBe('pending');
+    expect(await engine.getConfig(CHUNK_FTS_BACKFILL_CURSOR_KEY)).toBe('0');
+    expect(await engine.getConfig(CHUNK_FTS_RECONCILE_CURSOR_KEY)).toBe('0');
+    expect(await engine.getConfig(CHUNK_FTS_RECONCILE_PASS_KEY)).toBe('1');
+    expect((await buildChunkFtsProjection(engine)).status).toBe('ready');
+
+    // 11. Unpopulated replica guard (chunk_fts truncated while state='ready') falls back to content_chunks cleanly
     await engine.executeRaw('TRUNCATE chunk_fts');
     invalidateChunkFtsReadiness(engine);
     const emptyReplica = await resolveChunkFtsRouting(engine);
@@ -739,5 +965,5 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     expect((await engine.searchKeyword('quokka', { limit: 5 })).length).toBeGreaterThan(0);
     // Repair restores projection cleanly
     expect((await buildChunkFtsProjection(engine)).status).toBe('ready');
-  }, 90_000);
+  }, 120_000);
 });
