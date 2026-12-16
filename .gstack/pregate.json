@@ -92,6 +92,11 @@
       "test/scripts/e2e-wiring.test.ts",
       "test/scripts/full-ci-workflow.test.ts"
     ],
+    ".github/workflows/rust-engine.yml": [
+      "test/scripts/ci-runner-routing.test.ts",
+      "test/scripts/rust-engine-tree-profile.test.ts",
+      "test/rust-engine-store-boundaries.test.ts"
+    ],
     ".claude-plugin/plugin.json": [
       "test/codex-plugin-manifest.test.ts",
       "test/mcp-registration.test.ts"
@@ -271,6 +276,23 @@
         "scripts": [".github/workflows/macos-validation.yml", "scripts/ci-macos-scope.sh", "scripts/ci-native-scope.sh"],
         "dispatch": true
       }
+    },
+    "rust-engine.yml/addon": {
+      "workflow": "rust-engine.yml",
+      "events": ["workflow_dispatch", "push"],
+      "jobs": [
+        "scope",
+        "Format, clippy, unit tests, cargo-deny",
+        "Build the Linux addon once",
+        "Addon and Bun smoke / linux-x64-glibc",
+        "Addon and Bun smoke / darwin-arm64",
+        "Shadow seed and follow with the Rust addon and PGLite",
+        "Shadow seed and follow with the Rust addon and PostgreSQL",
+        "Keyword search goldens match PostgreSQL 18.6",
+        "Builds and runs with no Rust installed",
+        "rust-engine-tree"
+      ],
+      "artifact": "rust-engine-tree"
     }
   },
   "remote_gate_runs": {

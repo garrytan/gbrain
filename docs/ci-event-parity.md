@@ -48,9 +48,10 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | `heavy-tests.yml` | Label-gated jobs on pull requests | Named exception | Nightly Heavy Tests schedule |
 | `heavy-tests.yml` | `grok-door` (label or input only) | Recorded decision: no scheduled run until the `XAI_API_KEY` secret exists | None yet, by decision |
 | `heavy-tests.yml` | `opencode-door-canary` | Named exception: schedule-only, non-gating canary | Itself |
-| `macos-validation.yml` | Label-gated on pull requests; on a dispatch, both macOS jobs run only when the `macos` input is set or `scripts/ci-macos-scope.sh` selects the open pull request's diff (a skipped `macOS 26 validation` prints `GSTACK_SKIP` for the `macos-validation.yml/macos-26` pregate profile) | Named exception | Nightly macOS validation schedule |
+| `macos-validation.yml` | Label-gated on pull requests; on a dispatch, both macOS jobs run only when the `macos` input is set or `scripts/ci-macos-scope.sh` selects the open pull request's diff — or, for a PR-less `refs/heads/gbrain-train/*` shadow branch, its `master...HEAD` compare diff (a skipped `macOS 26 validation` prints `GSTACK_SKIP` for the `macos-validation.yml/macos-26` pregate profile) | Named exception | Nightly macOS validation schedule |
 | `apple-helper.yml` | Pull requests and master pushes that touch `apple/**` or the workflow; not a required check | Named exception: the Swift helper is inert files to every other workflow | Every push to master that touches those paths |
 | `rust-addon-required.yml` | Every pull request to master and every push to master, with no path filter; not run by the merge queue or a schedule ([below](#rust-addon-required)) | Parity: pull requests and pushes to master run the same files | — |
+| `rust-engine.yml` | Path-scoped to `rust/**`, `rust/Cargo.{toml,lock}`, `rust/**/Cargo.{toml,lock}` (excluding unrelated trees such as `rust-next/**`), Rust wiring/shadow paths, and `package.json`; `scope` skips all downstream jobs on pull requests and master pushes when `package.json` changed only its top-level `version` (`scripts/ci-manifest-diff.sh`) and no other changed or renamed path matches `on.<event>.paths`; `rust-engine-tree` uploads `tree.json` for the `rust-engine.yml/addon` pregate profile strictly on `workflow_dispatch` and `push` after all eight upstream jobs succeed with full scope | Named exception | Every non-skipped push to master, `workflow_dispatch`, and the daily Rust engine schedule |
 | `rust-master-preserved.yml` | Every pull request to master, with no path filter; selects matching Rust branches, explicit Rust paths and engine wiring. Addon selection covers `src/commands/rust-*` or direct literal imports of `src/core/rust-engine/addon-loader.ts` in candidate or current-master blobs, resolving each side's committed tsconfig paths and normalizing `.ts`, `.js`, extensionless and `/index` forms. Comments between `import`/`from` and the literal path remain a named text-selector limit. Other files, including transitive-only importers, remain a named limit unless another selector matches ([details](TESTING.md#rust-master-preservation)) | Advisory PR-only repository-state check: compares the committed head tree with current master; unselected PRs report success without inspection | No push, merge-queue, schedule or dispatch trigger |
 | `rust-master-preserved-base.yml` | Every pull_request_target to master, with no path filter; same bounded branch/path/direct-import routing as the advisory workflow | Authoritative base-owned YAML and checker; candidate objects are data only ([details](TESTING.md#rust-master-preservation)) | No push, merge-queue, schedule or dispatch trigger |
 | `scale-tier.yml` | Path- or label-gated 10k on pull requests | Named exception | Nightly Scale tier schedule (10k-50k) |
@@ -131,22 +132,28 @@ is an install, platform, process, signal, socket, durability, TLS, proxy,
 security or macOS-workflow path (the `MACOS_PATHS` pattern), a file the macOS
 cells' tests name (imports, mocked modules, spawned helpers), a
 `test/helpers/` file those suites or their preloads reach, `bunfig.toml`, or when the list is empty. A
-renamed file is judged by its old path as well as its new one. Anything
-`macos-scope` cannot read (no open pull request or more than one, a head that is
-not the dispatched commit, a pull request onto another base such as a stacked
-PR or `rust-engine/main`, a head that moved while the list was read, 3,000 or
-more changed files, a failed API call) runs them.
+renamed file is judged by its old path as well as its new one. When a dispatch
+runs on a PR-less ephemeral shadow branch matching `refs/heads/gbrain-train/*`
+(zero open pull requests, matching `HEAD`), `macos-scope` (and
+`macos-validation.yml`'s `changes` job) diffs `master...$GITHUB_SHA` through
+the GitHub compare API instead of unconditionally running macOS, failing closed
+to `run` on any API error, non-ahead/empty diff, or 300-file compare cap.
+Anything else `macos-scope` cannot read (any other PR-less ref, more than one
+open pull request, a head that is not the dispatched commit, a pull request onto
+another base such as a stacked PR or `rust-engine/main`, a head that moved
+while the list was read, 3,000 or more PR changed files, a failed API call)
+runs them.
 
 To force the macOS cells on a full run, add the `macos-validation` label to
 the pull request before full-ci (full-ci then passes the dispatch input
 `macos: true`), or dispatch with `gh workflow run test.yml --ref <branch> -f
 macos=true`. The darwin `native-locks` cells are part of the
 `native-locks.yml/native` profile in `.gstack/pregate.json`, listed under
-`skippable` with `dispatch: true` (gstack 1.105.3.0 or newer): when `changes`
+`skippable` with `dispatch: true` (gstack 1.105.3.0 or newer): when `macos-scope`
 leaves them out of a dispatch it prints `GSTACK_SKIP native-locks / <target> /
 Bun <version>` for each, and `gstack-pregate clear` counts that skip only when
-`changes` passed and the workflows and every file `changes` reads match master.
-So before it skips, `changes` fetches master, compares those files and runs
+`macos-scope` passed and the workflows and every file `macos-scope` reads match master.
+So before it skips, `macos-scope` fetches master, compares those files and runs
 the cells when any of them differs, whether the branch is behind master or
 the pull request edits one (a doc the job names, say).
 A darwin cell that ran and failed, or a skip without the line, still refuses.
@@ -169,7 +176,7 @@ advisory cell still shows on the run, so read it before landing a change to
 native, lock or OpenClaw code. Every other native cell still gates. For /ship's
 pregate the darwin cells are not advisory: the `native-locks.yml/native` profile
 refuses a darwin cell that ran and failed (a darwin-x64 wedge gets its one
-rerun) and accepts one only when it passed or `changes` skipped it.
+rerun) and accepts one only when it passed or `macos-scope` skipped it.
 `test/scripts/macos-runner-events.test.ts` checks which cells are advisory.
 
 ## Unit suite gate
@@ -369,7 +376,15 @@ inventory:
   that stage runs the selected tests locally; the lane carries below don't
   need it). gstack reads the profiles
   only from `origin/<base>`, so a branch cannot loosen them. gstack accepts
-  these keys from 1.91.377.0 on.
+  these keys from 1.91.377.0 on. The `rust-engine.yml/addon` profile uses the
+  same exact-tree contract (`rust-engine.yml`, `workflow_dispatch` and
+  `push`, all ten full-suite jobs required with no `skippable` bypass,
+  artifact `rust-engine-tree`) so exact-tree merge-train runs clear the
+  platform lane without weakening workflow or job verification. Clearing
+  `rust-engine.yml/addon` therefore requires a green `workflow_dispatch`
+  (`gh workflow run rust-engine.yml --ref <branch>`) or `push` run rather
+  than a `pull_request` run, and branches predating `rust-engine-tree` must
+  merge `master` before dispatching `rust-engine.yml`.
 
 <a id="ship-lanes"></a>
 ### /ship lanes and CI carry

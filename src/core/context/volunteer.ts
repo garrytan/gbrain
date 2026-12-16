@@ -191,7 +191,8 @@ export function gateVolunteeredPointers(
     // title must not be able to forge markdown structure in the injected
     // block. synopsis is already collapse+clip sanitized (safeSynopsis);
     // rationale is template-generated from this sanitized display.
-    const display = p.display.replace(/\s+/g, ' ').trim();
+    const rawDisplay = typeof p.display === 'string' ? p.display : (typeof p.slug === 'string' ? p.slug : '');
+    const display = rawDisplay.replace(/\s+/g, ' ').trim();
     out.push({
       slug: p.slug,
       source_id: p.source_id,

@@ -30,6 +30,7 @@
  * alone where marking rewrote each row's entry.
  */
 import { randomUUID } from 'node:crypto';
+import { retryReadOnlyOnDeadlock } from '../deadlock-retry.ts';
 import type { BrainEngine } from '../engine.ts';
 import { isQuarantined } from '../quarantine.ts';
 import { faultPoint } from '../persistence/fault-points.ts';
@@ -232,10 +233,14 @@ export async function rebuildPendingSegmentedProjections(engine: BrainEngine, li
   if (opts.notAfter !== undefined) filters.push(`j.updated_at<=$${params.push(opts.notAfter)}::text::timestamptz`);
   if (opts.reasons) filters.push(`j.reason=ANY($${params.push(opts.reasons)}::text[])`);
   if (opts.exclude?.length) filters.push(`NOT (j.source_incarnation::text || '/' || j.slug)=ANY($${params.push(opts.exclude)}::text[])`);
-  const jobs = await engine.executeRaw<{ source_id: string; source_incarnation: string; slug: string; revision: string }>(`SELECT s.id AS source_id,
+  const jobs = await retryReadOnlyOnDeadlock(
+    engine,
+    () => engine.executeRaw<{ source_id: string; source_incarnation: string; slug: string; revision: string }>(`SELECT s.id AS source_id,
       j.source_incarnation::text AS source_incarnation, j.slug, j.revision::text AS revision
     FROM page_projection_jobs j ${SEGMENTED_JOB_PROBES}
-    WHERE ${filters.join(' AND ')} ORDER BY j.updated_at, j.slug LIMIT $1`, params);
+    WHERE ${filters.join(' AND ')} ORDER BY j.updated_at, j.slug LIMIT $1`, params),
+    opts.deadlineMs !== undefined ? { deadlineAt: startedAt + opts.deadlineMs, now } : { now },
+  );
   let rebuilt = 0, failed = 0;
   const listed: string[] = [];
   for (const [index, job] of jobs.entries()) {

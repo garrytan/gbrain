@@ -10,6 +10,8 @@ export interface InitSchemaRetryOpts {
   backoffMs?: number;
   /** #5227: a short bounded backoff for a lock the other session will release in a moment (default 2 s). */
   lockBackoffMs?: number;
+  ifNeeded?: boolean;
+  forceReplay?: boolean;
   log?: (line: string) => void;
   _hooks?: {
     initSchema?: () => Promise<void>;
@@ -55,7 +57,8 @@ export async function runInitSchemaWithRetry(
 ): Promise<InitSchemaRetryResult> {
   const maxAttempts = opts.maxAttempts ?? 5;
   const backoffMs = opts.backoffMs ?? 15_000;
-  const initSchema = opts._hooks?.initSchema ?? (() => engine.initSchema());
+  const initOpts = opts.ifNeeded || opts.forceReplay ? { ...(opts.ifNeeded ? { ifNeeded: true } : {}), ...(opts.forceReplay ? { forceReplay: true } : {}) } : undefined;
+  const initSchema = opts._hooks?.initSchema ?? (() => engine.initSchema(initOpts));
   const sleep = opts._hooks?.sleep ?? ((ms: number) => new Promise(r => setTimeout(r, ms)));
   const log = opts.log ?? ((line: string) => process.stderr.write(`${line}\n`));
 
