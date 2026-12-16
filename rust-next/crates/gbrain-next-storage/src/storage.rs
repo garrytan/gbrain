@@ -293,7 +293,7 @@ impl Storage {
                 sync_created_dir_hierarchy(&created_dirs)
                     .map_err(|e| io_e("sync created dirs", e))?;
             }
-            Some(OwnerLock::acquire(dir)?)
+            Some(OwnerLock::acquire_owner_only(dir)?)
         } else {
             None
         };
@@ -402,7 +402,7 @@ impl Storage {
         newly_created: bool,
         prep: OpenPrep,
         hooks: Arc<dyn StorageHooks>,
-        owner_lock: Option<OwnerLock>,
+        mut owner_lock: Option<OwnerLock>,
         options: OpenOptions,
     ) -> Res<Self> {
         if newly_created {
@@ -421,12 +421,15 @@ impl Storage {
         }
         let mut cleared_poison_marker = false;
         if options.mode == OpenMode::ReadWrite {
-            hooks.set_dirty_marker().map_err(|e| io_e("set dirty", e))?;
             if prep.had_poison || prep.had_dirty {
                 hooks
                     .bump_recovery_generation()
                     .map_err(|e| io_e("bump recovery gen", e))?;
             }
+            if let Some(ref mut lock) = owner_lock {
+                lock.mark_writer_live()?;
+            }
+            hooks.set_dirty_marker().map_err(|e| io_e("set dirty", e))?;
             if prep.had_poison {
                 hooks
                     .clear_poison_marker()
@@ -984,10 +987,7 @@ impl Storage {
         slot.as_ref().expect("set above").to_err()
     }
 
-    fn ensure_ro_writer_healthy(&self) -> Res<()> {
-        if self.mode != OpenMode::ReadOnly {
-            return Ok(());
-        }
+    fn check_ro_recovery_gen(&self) -> Res<()> {
         let cur_gen = self
             .hooks
             .recovery_generation()
@@ -999,6 +999,10 @@ impl Storage {
                 "store underwent unclean/poisoned recovery after ReadOnly handle opened; reopen required",
             ));
         }
+        Ok(())
+    }
+
+    fn check_ro_poison_marker(&self) -> Res<bool> {
         let cur_poison = self
             .hooks
             .poison_marker_fingerprint()
@@ -1018,32 +1022,73 @@ impl Storage {
                     "store poisoned by writer after ReadOnly handle opened; reopen required",
                 ));
             }
+            Ok(false)
         } else {
-            let cleared_poison = lock_m(&self.ro_baseline_poison).take().is_some();
-            if cleared_poison {
-                *lock_m(&self.ro_baseline_unclean_dirty) = None;
-            }
+            Ok(true)
         }
+    }
+
+    fn clear_ro_baseline_poison_if_absent(&self, poison_absent: bool) {
+        if poison_absent && lock_m(&self.ro_baseline_poison).take().is_some() {
+            *lock_m(&self.ro_baseline_unclean_dirty) = None;
+        }
+    }
+
+    fn ensure_ro_writer_healthy(&self) -> Res<()> {
+        if self.mode != OpenMode::ReadOnly {
+            return Ok(());
+        }
+        let poison_absent = self.check_ro_poison_marker()?;
         let cur_dirty = self
             .hooks
             .dirty_marker_fingerprint()
             .map_err(|e| io_e("dirty check", e))?;
         let Some(d1) = cur_dirty else {
+            self.check_ro_recovery_gen()?;
+            self.clear_ro_baseline_poison_if_absent(poison_absent);
             *lock_m(&self.ro_baseline_unclean_dirty) = None;
             return Ok(());
         };
-        if lock_m(&self.ro_baseline_unclean_dirty).as_deref() == Some(d1.as_str()) {
+        if !poison_absent && lock_m(&self.ro_baseline_unclean_dirty).as_deref() == Some(d1.as_str())
+        {
+            self.check_ro_recovery_gen()?;
+            return Ok(());
+        }
+        if poison_absent
+            && lock_m(&self.ro_baseline_poison).is_none()
+            && lock_m(&self.ro_baseline_unclean_dirty).as_deref() == Some(d1.as_str())
+        {
+            self.check_ro_recovery_gen()?;
             return Ok(());
         }
         if self.hooks.is_writer_lock_held() {
+            self.check_ro_recovery_gen()?;
+            self.clear_ro_baseline_poison_if_absent(poison_absent);
             *lock_m(&self.ro_baseline_unclean_dirty) = None;
             return Ok(());
         }
-        if let Some(d2) = self
+        let d2 = self
             .hooks
             .dirty_marker_fingerprint()
-            .map_err(|e| io_e("dirty recheck", e))?
-            && d1 == d2
+            .map_err(|e| io_e("dirty recheck", e))?;
+        let live_now = self.hooks.is_writer_lock_held();
+        if d2.as_deref() == Some(d1.as_str()) && !live_now {
+            return Err(self.latch_ro_poisoned(
+                "gnx-ro-unclean-writer".into(),
+                "ro_writer_unclean",
+                "writer terminated uncleanly while ReadOnly handle was open; reopen required",
+            ));
+        }
+        let poison_absent_recheck = self.check_ro_poison_marker()?;
+        self.check_ro_recovery_gen()?;
+        if let Some(ref d2_fp) = d2
+            && !live_now
+            && self
+                .hooks
+                .dirty_marker_fingerprint()
+                .map_err(|e| io_e("dirty confirm", e))?
+                .as_deref()
+                == Some(d2_fp.as_str())
             && !self.hooks.is_writer_lock_held()
         {
             return Err(self.latch_ro_poisoned(
@@ -1051,6 +1096,10 @@ impl Storage {
                 "ro_writer_unclean",
                 "writer terminated uncleanly while ReadOnly handle was open; reopen required",
             ));
+        }
+        self.clear_ro_baseline_poison_if_absent(poison_absent_recheck);
+        if live_now || d2.is_none() {
+            *lock_m(&self.ro_baseline_unclean_dirty) = None;
         }
         Ok(())
     }
@@ -1074,8 +1123,10 @@ impl Storage {
                 drop(guard);
                 return Err(self.finish_poison_persistence(slot, persist_rec));
             }
+            drop(guard);
             return Err(self.latch_ro_poisoned("gnx-ro-read-io".into(), "ro_read_io", message));
         }
+        drop(guard);
         self.ensure_not_poisoned()?;
         self.ensure_ro_writer_healthy()?;
         out
@@ -1102,8 +1153,13 @@ impl Storage {
                 return Err(self.finish_poison_persistence(slot, persist_rec));
             }
         };
-        tx.set_durability(Durability::Immediate)
-            .map_err(|e| io_e("set_durability", e))?;
+        if let Err(e) = tx.set_durability(Durability::Immediate) {
+            let _ = tx.abort();
+            let (slot, persist_rec) =
+                self.mark_poisoned_in_memory("set_durability_io", &e.to_string());
+            drop(guard);
+            return Err(self.finish_poison_persistence(slot, persist_rec));
+        }
         let res = f(&tx);
         if res.as_ref().map_or(true, |&(abort, _)| abort) {
             let abort_err = tx.abort().err();
@@ -1117,7 +1173,19 @@ impl Storage {
                 drop(guard);
                 return Err(self.finish_poison_persistence(slot, persist_rec));
             }
+            drop(guard);
+            self.ensure_not_poisoned()?;
             return res.map(|(_, v)| v);
+        }
+        if self.is_poisoned() {
+            let _ = tx.abort();
+            drop(guard);
+            self.ensure_not_poisoned()?;
+            return Err(StorageError::KernelPoisoned {
+                correlation_id: "gnx-io-poisoned".into(),
+                trace_path: None,
+                message: "storage handle poisoned".into(),
+            });
         }
         let (_, val) = res?;
         if let Err(e) = tx.commit() {
@@ -1125,6 +1193,8 @@ impl Storage {
             drop(guard);
             return Err(self.finish_poison_persistence(slot, persist_rec));
         }
+        drop(guard);
+        self.ensure_not_poisoned()?;
         Ok(val)
     }
 
@@ -1186,8 +1256,8 @@ impl Storage {
                 state.trace_path = trace_path;
                 state.persist_err = persist_err;
             }
-            if persist_failed {
-                let _ = lock_m(&self.owner_lock).take();
+            if persist_failed && let Some(ref mut lock) = *lock_m(&self.owner_lock) {
+                lock.release_writer_live();
             }
         }
         let err = slot
@@ -1197,6 +1267,7 @@ impl Storage {
         drop(slot);
         if persist_failed {
             let _ = lock_w(&self.db).take();
+            let _ = lock_m(&self.owner_lock).take();
         }
         err
     }
@@ -1253,13 +1324,6 @@ fn prepare_open(
     } else {
         false
     };
-    let ro_baseline_recovery_gen = if options.mode == OpenMode::ReadOnly {
-        hooks
-            .recovery_generation()
-            .map_err(|e| io_e("recovery gen check", e))?
-    } else {
-        0
-    };
     let ro_baseline_poison = if options.mode == OpenMode::ReadOnly {
         hooks
             .poison_marker_fingerprint()
@@ -1304,6 +1368,13 @@ fn prepare_open(
         }
     } else {
         None
+    };
+    let ro_baseline_recovery_gen = if options.mode == OpenMode::ReadOnly {
+        hooks
+            .recovery_generation()
+            .map_err(|e| io_e("recovery gen check", e))?
+    } else {
+        0
     };
     let should_evict = had_poison || unclean || options.verify_integrity_on_open;
     if should_evict {
@@ -1408,9 +1479,10 @@ fn read_counters<T: ReadableTable<&'static str, &'static [u8]>>(tbl: &T) -> Res<
 
 fn verify_format_fence(rx: &ReadTransaction) -> Res<StoreFormatMeta> {
     let miss = |m| StorageError::unreadable(StoreUnreadableReason::MissingFormatMeta, m, None);
-    let meta = rx
-        .open_table(META_SCHEMA)
-        .map_err(|_| miss("META_SCHEMA missing"))?;
+    let meta = rx.open_table(META_SCHEMA).map_err(|e| match e {
+        redb::TableError::TableDoesNotExist(_) => miss("META_SCHEMA missing"),
+        other => StorageError::from(other),
+    })?;
     let g = meta
         .get(META_KEY_FORMAT)?
         .ok_or_else(|| miss("META_SCHEMA lacks FORMAT"))?;
@@ -2522,6 +2594,17 @@ mod tests {
             ro.close().unwrap();
         }
 
+        // p7/red-team#3: while reader_thread STILL holds lock_r(&st.db), .gbrain-writer-live.lock
+        // is already released (so ReadOnly evicts), but .gbrain-owner.lock MUST stay held until
+        // self.db is closed so another ReadWrite opener fails fast with StoreLocked (never DatabaseAlreadyOpen).
+        assert!(
+            matches!(
+                Storage::open(&dir, OpenOptions::default()),
+                Err(StorageError::StoreLocked { .. })
+            ),
+            "competing ReadWrite open MUST see StoreLocked while poisoned handle still closes db"
+        );
+
         // While reader_thread STILL holds lock_r(&st.db), ensure_not_poisoned() MUST fail fast
         // without blocking on poison_detail!
         let st_probe = Arc::clone(&st);
@@ -2957,6 +3040,431 @@ mod tests {
         assert!(reader_pp.is_poisoned());
         reader_pp.close().unwrap();
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[derive(Debug)]
+    struct PauseOnEvictHooks {
+        inner: OsStorageHooks,
+        evicts: Arc<AtomicUsize>,
+        pause: Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>,
+    }
+    impl StorageHooks for PauseOnEvictHooks {
+        fn probe_full_sync(&self) -> std::io::Result<()> {
+            self.inner.probe_full_sync()
+        }
+        fn evict_page_cache(&self) -> std::io::Result<()> {
+            self.evicts.fetch_add(1, Ordering::SeqCst);
+            if let Some((ref entered, ref release)) = self.pause {
+                entered.wait();
+                release.wait();
+            }
+            self.inner.evict_page_cache()
+        }
+        fn has_poison_marker(&self) -> std::io::Result<bool> {
+            self.inner.has_poison_marker()
+        }
+        fn write_poison_artifacts(
+            &self,
+            record: &PoisonRecord,
+        ) -> std::io::Result<Option<PathBuf>> {
+            self.inner.write_poison_artifacts(record)
+        }
+        fn clear_poison_marker(&self) -> std::io::Result<()> {
+            self.inner.clear_poison_marker()
+        }
+        fn has_dirty_marker(&self) -> std::io::Result<bool> {
+            self.inner.has_dirty_marker()
+        }
+        fn set_dirty_marker(&self) -> std::io::Result<()> {
+            self.inner.set_dirty_marker()
+        }
+        fn clear_dirty_marker(&self) -> std::io::Result<()> {
+            self.inner.clear_dirty_marker()
+        }
+        fn is_writer_lock_held(&self) -> bool {
+            self.inner.is_writer_lock_held()
+        }
+        fn poison_marker_fingerprint(&self) -> std::io::Result<Option<String>> {
+            self.inner.poison_marker_fingerprint()
+        }
+        fn dirty_marker_fingerprint(&self) -> std::io::Result<Option<String>> {
+            self.inner.dirty_marker_fingerprint()
+        }
+        fn recovery_generation(&self) -> std::io::Result<u64> {
+            self.inner.recovery_generation()
+        }
+        fn bump_recovery_generation(&self) -> std::io::Result<u64> {
+            self.inner.bump_recovery_generation()
+        }
+    }
+
+    #[derive(Debug)]
+    struct PauseOnNthPoisonFpHooks {
+        inner: OsStorageHooks,
+        calls: Arc<AtomicUsize>,
+        target_call: usize,
+        entered: Arc<std::sync::Barrier>,
+        release: Arc<std::sync::Barrier>,
+    }
+    impl StorageHooks for PauseOnNthPoisonFpHooks {
+        fn probe_full_sync(&self) -> std::io::Result<()> {
+            self.inner.probe_full_sync()
+        }
+        fn evict_page_cache(&self) -> std::io::Result<()> {
+            self.inner.evict_page_cache()
+        }
+        fn has_poison_marker(&self) -> std::io::Result<bool> {
+            self.inner.has_poison_marker()
+        }
+        fn write_poison_artifacts(
+            &self,
+            record: &PoisonRecord,
+        ) -> std::io::Result<Option<PathBuf>> {
+            self.inner.write_poison_artifacts(record)
+        }
+        fn clear_poison_marker(&self) -> std::io::Result<()> {
+            self.inner.clear_poison_marker()
+        }
+        fn has_dirty_marker(&self) -> std::io::Result<bool> {
+            self.inner.has_dirty_marker()
+        }
+        fn set_dirty_marker(&self) -> std::io::Result<()> {
+            self.inner.set_dirty_marker()
+        }
+        fn clear_dirty_marker(&self) -> std::io::Result<()> {
+            self.inner.clear_dirty_marker()
+        }
+        fn is_writer_lock_held(&self) -> bool {
+            self.inner.is_writer_lock_held()
+        }
+        fn poison_marker_fingerprint(&self) -> std::io::Result<Option<String>> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == self.target_call {
+                self.entered.wait();
+                self.release.wait();
+            }
+            self.inner.poison_marker_fingerprint()
+        }
+        fn dirty_marker_fingerprint(&self) -> std::io::Result<Option<String>> {
+            self.inner.dirty_marker_fingerprint()
+        }
+        fn recovery_generation(&self) -> std::io::Result<u64> {
+            self.inner.recovery_generation()
+        }
+        fn bump_recovery_generation(&self) -> std::io::Result<u64> {
+            self.inner.bump_recovery_generation()
+        }
+    }
+
+    #[derive(Debug)]
+    struct FailOnReadBackend {
+        inner: redb::backends::InMemoryBackend,
+        fail_reads: Arc<AtomicBool>,
+    }
+    impl StorageBackend for FailOnReadBackend {
+        fn len(&self) -> Result<u64, BackendError> {
+            self.inner.len()
+        }
+        fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), BackendError> {
+            if self.fail_reads.load(Ordering::SeqCst) {
+                return Err(BackendError::Io(std::io::Error::other(
+                    "simulated pread EIO",
+                )));
+            }
+            self.inner.read(offset, out)
+        }
+        fn set_len(&self, len: u64) -> Result<(), BackendError> {
+            self.inner.set_len(len)
+        }
+        fn sync_data(&self) -> Result<(), BackendError> {
+            self.inner.sync_data()
+        }
+        fn write(&self, offset: u64, data: &[u8]) -> Result<(), BackendError> {
+            self.inner.write(offset, data)
+        }
+        fn close(&self) -> Result<(), BackendError> {
+            self.inner.close()
+        }
+        fwd_range!(try_lock_range -> bool, try_lock_shared_range -> bool, lock_range -> (), lock_shared_range -> (), unlock_range -> (), query_lock_range -> bool);
+    }
+
+    #[test]
+    fn p7_crit1_ro_evicts_and_precrash_ro_poisons_during_rw_recovery() {
+        let dir = std::env::temp_dir().join(format!(
+            "gbrain-p7-crit1-{}-{}",
+            std::process::id(),
+            now_utc_us()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let os_hooks = OsStorageHooks::new(dir.clone());
+
+        let rw1 = Storage::open(&dir, OpenOptions::default()).unwrap();
+        let ro_pre = Storage::open(
+            &dir,
+            OpenOptions {
+                mode: OpenMode::ReadOnly,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        rw1.close().unwrap();
+        // Simulate unclean writer crash: .dirty.marker remains, no live writer lock.
+        os_hooks.set_dirty_marker().unwrap();
+
+        let entered = Arc::new(std::sync::Barrier::new(2));
+        let release = Arc::new(std::sync::Barrier::new(2));
+        let rw_evicts = Arc::new(AtomicUsize::new(0));
+        let dir_rw = dir.clone();
+        let hooks_rw = Arc::new(PauseOnEvictHooks {
+            inner: os_hooks.clone(),
+            evicts: Arc::clone(&rw_evicts),
+            pause: Some((Arc::clone(&entered), Arc::clone(&release))),
+        });
+        let rw_thread = std::thread::spawn(move || {
+            Storage::open_fs_with_hooks(&dir_rw, OpenOptions::default(), hooks_rw)
+        });
+
+        entered.wait();
+        let live_during_recovery = os_hooks.is_writer_lock_held();
+        let reader_evict_count = Arc::new(AtomicUsize::new(0));
+        let ro_new = Storage::open_fs_with_hooks(
+            &dir,
+            OpenOptions {
+                mode: OpenMode::ReadOnly,
+                ..OpenOptions::default()
+            },
+            Arc::new(PauseOnEvictHooks {
+                inner: os_hooks.clone(),
+                evicts: Arc::clone(&reader_evict_count),
+                pause: None,
+            }),
+        )
+        .unwrap();
+        let ro_new_barrier = ro_new.recovery_barrier_ran;
+        let ro_pre_res = ro_pre.health();
+        ro_new.close().unwrap();
+
+        release.wait();
+        let rw2 = rw_thread.join().unwrap().unwrap();
+        assert!(
+            !live_during_recovery,
+            "writer live lock MUST NOT be held before recovery + integrity verification complete"
+        );
+        assert!(
+            reader_evict_count.load(Ordering::SeqCst) >= 1 && ro_new_barrier,
+            "ReadOnly opened during unclean RW recovery MUST still run d33 eviction & integrity verify"
+        );
+        assert!(
+            matches!(ro_pre_res, Err(StorageError::KernelPoisoned { .. })),
+            "pre-crash ReadOnly MUST latch KernelPoisoned during unclean RW recovery, got: {ro_pre_res:?}"
+        );
+        assert!(os_hooks.is_writer_lock_held());
+        assert_eq!(os_hooks.recovery_generation().unwrap(), 1);
+        ro_pre.close().unwrap();
+        rw2.close().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p7_crit2_ro_post_read_latches_poison_when_rw_recovers_between_gen_and_markers() {
+        let dir = std::env::temp_dir().join(format!(
+            "gbrain-p7-crit2-{}-{}",
+            std::process::id(),
+            now_utc_us()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let os_hooks = OsStorageHooks::new(dir.clone());
+
+        let rw1 = Storage::open(&dir, OpenOptions::default()).unwrap();
+        let entered = Arc::new(std::sync::Barrier::new(2));
+        let release = Arc::new(std::sync::Barrier::new(2));
+        let calls = Arc::new(AtomicUsize::new(0));
+        // Call 1 = prepare_open, Call 2 = finish_open, Call 3 = with_read pre-check, Call 4 = with_read post-check.
+        let ro_pre = Arc::new(
+            Storage::open_fs_with_hooks(
+                &dir,
+                OpenOptions {
+                    mode: OpenMode::ReadOnly,
+                    ..OpenOptions::default()
+                },
+                Arc::new(PauseOnNthPoisonFpHooks {
+                    inner: os_hooks.clone(),
+                    calls: Arc::clone(&calls),
+                    target_call: 4,
+                    entered: Arc::clone(&entered),
+                    release: Arc::clone(&release),
+                }),
+            )
+            .unwrap(),
+        );
+
+        let ro_bg = Arc::clone(&ro_pre);
+        let ro_thread = std::thread::spawn(move || ro_bg.health());
+        entered.wait();
+
+        // While pre-poison RO is paused right at poison_marker_fingerprint() in post-read check,
+        // RW1 crashes poisoned and RW2 recovers (bumping .recovery.gen and clearing poison.marker).
+        let _ = rw1.poison_handle("commit_error", "simulated fsync EIO");
+        rw1.close().unwrap();
+        let rw2 = Storage::open(&dir, OpenOptions::default()).unwrap();
+        assert_eq!(os_hooks.recovery_generation().unwrap(), 1);
+
+        release.wait();
+        let ro_res = ro_thread.join().unwrap();
+        assert!(
+            matches!(ro_res, Err(StorageError::KernelPoisoned { .. })),
+            "pre-poison ReadOnly MUST latch KernelPoisoned when RW recovers mid-seqlock, got: {ro_res:?}"
+        );
+        rw2.close().unwrap();
+        drop(ro_pre);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p7_crit3_rw_commit_aborts_when_concurrent_read_io_poisons_handle() {
+        let dir = std::env::temp_dir().join(format!(
+            "gbrain-p7-crit3-{}-{}",
+            std::process::id(),
+            now_utc_us()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let os_hooks = Arc::new(OsStorageHooks::new(dir.clone()));
+        let fail_reads = Arc::new(AtomicBool::new(false));
+        let backend = FailOnReadBackend {
+            inner: redb::backends::InMemoryBackend::new(),
+            fail_reads: Arc::clone(&fail_reads),
+        };
+        let st = Arc::new(
+            Storage::open_with_backend(backend, os_hooks, OpenOptions::default()).unwrap(),
+        );
+
+        // 1. Pre-commit abort when concurrent with_read() triggers IoFailure -> poison.
+        let in_tx = Arc::new(std::sync::Barrier::new(2));
+        let poison_done = Arc::new(std::sync::Barrier::new(2));
+        let st_w = Arc::clone(&st);
+        let in_tx_w = Arc::clone(&in_tx);
+        let poison_done_w = Arc::clone(&poison_done);
+        let write_thread = std::thread::spawn(move || {
+            st_w.with_write_tx(|tx| {
+                let mut meta = tx.open_table(META_SCHEMA)?;
+                meta.insert("p7_mutated", b"should_not_commit".as_slice())?;
+                in_tx_w.wait();
+                poison_done_w.wait();
+                Ok((false, ()))
+            })
+        });
+
+        in_tx.wait();
+        fail_reads.store(true, Ordering::SeqCst);
+        let read_err = st.with_read(|_| Err::<(), _>(StorageError::io("concurrent read EIO")));
+        assert!(matches!(read_err, Err(StorageError::KernelPoisoned { .. })));
+        fail_reads.store(false, Ordering::SeqCst);
+        poison_done.wait();
+
+        let write_res = write_thread.join().unwrap();
+        assert!(
+            matches!(write_res, Err(StorageError::KernelPoisoned { .. })),
+            "in-flight write_tx MUST abort and return KernelPoisoned when concurrent read poisons handle, got: {write_res:?}"
+        );
+        // Verify mutation did NOT commit to redb.
+        {
+            let guard = lock_r(&st.db);
+            let rx = guard.as_ref().unwrap().begin_read().unwrap();
+            let meta = rx.open_table(META_SCHEMA).unwrap();
+            assert!(
+                meta.get("p7_mutated").unwrap().is_none(),
+                "aborted write_tx MUST NOT have committed p7_mutated after poison"
+            );
+        }
+        drop(st);
+
+        // 2. Abort / idempotent-replay path must ALSO return KernelPoisoned when poisoned mid-tx.
+        let dir2 = dir.join("abort-path");
+        fs::create_dir_all(&dir2).unwrap();
+        let os_hooks2 = Arc::new(OsStorageHooks::new(dir2.clone()));
+        let st2 = Arc::new(
+            Storage::open_with_backend(
+                redb::backends::InMemoryBackend::new(),
+                os_hooks2,
+                OpenOptions::default(),
+            )
+            .unwrap(),
+        );
+        let abort_enter = Arc::new(std::sync::Barrier::new(2));
+        let abort_release = Arc::new(std::sync::Barrier::new(2));
+        let abort_handle = Arc::clone(&st2);
+        let abort_enter_bg = Arc::clone(&abort_enter);
+        let abort_release_bg = Arc::clone(&abort_release);
+        let abort_thread = std::thread::spawn(move || {
+            abort_handle.with_write_tx(|_tx| {
+                abort_enter_bg.wait();
+                abort_release_bg.wait();
+                Ok((true, 42_u64))
+            })
+        });
+        abort_enter.wait();
+        let _ = st2.with_read(|_| Err::<(), _>(StorageError::io("concurrent read EIO 2")));
+        abort_release.wait();
+        let abort_res = abort_thread.join().unwrap();
+        assert!(
+            matches!(abort_res, Err(StorageError::KernelPoisoned { .. })),
+            "abort/replay path in with_write_tx MUST return KernelPoisoned when poisoned mid-tx, got: {abort_res:?}"
+        );
+        drop(st2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p7_info4_verify_format_fence_preserves_io_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "gbrain-p7-info4-{}-{}",
+            std::process::id(),
+            now_utc_us()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let os_hooks = Arc::new(OsStorageHooks::new(dir.clone()));
+        let fail_reads = Arc::new(AtomicBool::new(false));
+        let backend = FailOnReadBackend {
+            inner: redb::backends::InMemoryBackend::new(),
+            fail_reads: Arc::clone(&fail_reads),
+        };
+        let st = Storage::open_with_backend(
+            backend,
+            os_hooks,
+            OpenOptions {
+                cache_size_bytes: 0,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        // Exercise verify_format_fence(&rx) directly with backend read EIO: MUST return IoFailure,
+        // NOT StoreUnreadable(MissingFormatMeta).
+        {
+            let guard = lock_r(&st.db);
+            let rx = guard.as_ref().unwrap().begin_read().unwrap();
+            fail_reads.store(true, Ordering::SeqCst);
+            let direct_err = verify_format_fence(&rx).unwrap_err();
+            fail_reads.store(false, Ordering::SeqCst);
+            assert!(
+                matches!(direct_err, StorageError::IoFailure { .. }),
+                "verify_format_fence MUST preserve TableError::Storage(Io) as IoFailure, got: {direct_err:?}"
+            );
+        }
+        // And through verify_integrity(), read EIO poisons the handle cleanly.
+        fail_reads.store(true, Ordering::SeqCst);
+        let err = st.verify_integrity().unwrap_err();
+        fail_reads.store(false, Ordering::SeqCst);
+        assert!(
+            matches!(err, StorageError::KernelPoisoned { .. }),
+            "verify_integrity read EIO MUST poison handle instead of MissingFormatMeta, got: {err:?}"
+        );
+        assert!(st.is_poisoned());
+        let _ = st.close();
         let _ = fs::remove_dir_all(&dir);
     }
 }

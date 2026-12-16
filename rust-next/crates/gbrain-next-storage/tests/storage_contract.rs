@@ -2595,11 +2595,16 @@ fn t18_pass2_crit2_readonly_and_lock_symlink_confinement() {
         "ReadOnly must refuse symlinked store.redb via O_NOFOLLOW, got: {ro_err:?}"
     );
 
-    // 2. Symlinked .gbrain-owner.lock pointing to a genuinely held lock MUST NOT spoof is_writer_lock_held()!
+    // 2. Symlinked .gbrain-owner.lock and .gbrain-writer-live.lock pointing to held locks MUST NOT spoof is_writer_lock_held()!
     let dir_lock_sym = temp_dir("p2-crit2-sym-lock");
     std::os::unix::fs::symlink(
         dir_target.join(gbrain_next_storage::OWNER_LOCK_FILE_NAME),
         dir_lock_sym.join(gbrain_next_storage::OWNER_LOCK_FILE_NAME),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        dir_target.join(gbrain_next_storage::WRITER_LIVE_LOCK_FILE_NAME),
+        dir_lock_sym.join(gbrain_next_storage::WRITER_LIVE_LOCK_FILE_NAME),
     )
     .unwrap();
     let target_hooks = gbrain_next_storage::OsStorageHooks::new(dir_target.clone());
@@ -3177,6 +3182,7 @@ fn t21_pass3_v1_backfill_pid1_tmp_and_negative_guards() {
     let dir_nonreg = temp_dir("p3-nonreg");
     std::fs::create_dir(dir_nonreg.join(STORE_FILE_NAME)).unwrap();
     std::fs::create_dir(dir_nonreg.join(gbrain_next_storage::OWNER_LOCK_FILE_NAME)).unwrap();
+    std::fs::create_dir(dir_nonreg.join(gbrain_next_storage::WRITER_LIVE_LOCK_FILE_NAME)).unwrap();
     let hooks_nr = gbrain_next_storage::OsStorageHooks::new(dir_nonreg.clone());
     assert!(!hooks_nr.is_writer_lock_held());
     assert!(hooks_nr.evict_page_cache().is_err());
@@ -3923,6 +3929,91 @@ fn t24_pass6_ro_latch_recovery_gen_marker_security_and_lock_isolation() {
             Err(StorageError::IoFailure { .. })
         ));
         let _ = std::fs::remove_dir_all(&dir_sec);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn t25_p7_recovery_gen_and_live_lock_negative_guards() {
+    use gbrain_next_storage::{
+        OsStorageHooks, RECOVERY_GEN_FILE_NAME, StorageHooks, WRITER_LIVE_LOCK_FILE_NAME,
+    };
+
+    let dir = temp_dir("p7-recovery-gen-live-lock");
+    let st = Storage::open(&dir, OpenOptions::default()).unwrap();
+
+    // 1. Unix 0600 permissions on .gbrain-writer-live.lock and .recovery.gen after recovery bump.
+    let hooks = OsStorageHooks::new(dir.clone());
+    assert_eq!(hooks.recovery_generation().unwrap(), 0);
+    assert_eq!(hooks.bump_recovery_generation().unwrap(), 1);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let live_mode = std::fs::metadata(dir.join(WRITER_LIVE_LOCK_FILE_NAME))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            live_mode, 0o600,
+            ".gbrain-writer-live.lock must be 0600, got {live_mode:o}"
+        );
+        let gen_mode = std::fs::metadata(dir.join(RECOVERY_GEN_FILE_NAME))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            gen_mode, 0o600,
+            ".recovery.gen must be 0600, got {gen_mode:o}"
+        );
+    }
+    st.close().unwrap();
+
+    // 2. Non-numeric .recovery.gen -> InvalidData; u64::MAX -> overflow InvalidData.
+    std::fs::write(dir.join(RECOVERY_GEN_FILE_NAME), b"bad\n").unwrap();
+    assert_eq!(
+        hooks.recovery_generation().unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    assert_eq!(
+        hooks.bump_recovery_generation().unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    std::fs::write(dir.join(RECOVERY_GEN_FILE_NAME), format!("{}\n", u64::MAX)).unwrap();
+    assert_eq!(hooks.recovery_generation().unwrap(), u64::MAX);
+    assert_eq!(
+        hooks.bump_recovery_generation().unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    std::fs::remove_file(dir.join(RECOVERY_GEN_FILE_NAME)).unwrap();
+
+    // 3. Directory at .recovery.gen -> error on read & bump.
+    std::fs::create_dir(dir.join(RECOVERY_GEN_FILE_NAME)).unwrap();
+    assert!(hooks.recovery_generation().is_err());
+    assert!(hooks.bump_recovery_generation().is_err());
+    std::fs::remove_dir(dir.join(RECOVERY_GEN_FILE_NAME)).unwrap();
+
+    // 4. Symlinked .recovery.gen and symlinked .gbrain-writer-live.lock refused fail-closed.
+    #[cfg(unix)]
+    {
+        let decoy = dir.join("decoy.txt");
+        std::fs::write(&decoy, b"0\n").unwrap();
+        std::os::unix::fs::symlink(&decoy, dir.join(RECOVERY_GEN_FILE_NAME)).unwrap();
+        assert!(hooks.recovery_generation().is_err());
+        assert!(hooks.bump_recovery_generation().is_err());
+        std::fs::remove_file(dir.join(RECOVERY_GEN_FILE_NAME)).unwrap();
+
+        std::fs::remove_file(dir.join(WRITER_LIVE_LOCK_FILE_NAME)).unwrap();
+        std::os::unix::fs::symlink(&decoy, dir.join(WRITER_LIVE_LOCK_FILE_NAME)).unwrap();
+        assert!(
+            matches!(
+                Storage::open(&dir, OpenOptions::default()),
+                Err(StorageError::IoFailure { .. })
+            ),
+            "ReadWrite open MUST fail closed when .gbrain-writer-live.lock is a symlink"
+        );
     }
 
     let _ = std::fs::remove_dir_all(&dir);

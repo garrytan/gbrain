@@ -141,7 +141,8 @@ pub trait StorageHooks: Send + Sync + fmt::Debug {
 /// liveness lock on `.gbrain-writer-live.lock` so `ReadOnly` probes never contest writer acquisition.
 #[derive(Debug)]
 pub struct OwnerLock {
-    _live_file: File,
+    dir: PathBuf,
+    live_file: Option<File>,
     _owner_file: File,
 }
 
@@ -149,6 +150,12 @@ impl OwnerLock {
     /// Acquires `.gbrain-owner.lock` non-blockingly (exclusive among writers), then acquires
     /// `.gbrain-writer-live.lock` exclusively for reader liveness probes.
     pub fn acquire(dir: &Path) -> Result<Self, StorageError> {
+        let mut lock = Self::acquire_owner_only(dir)?;
+        lock.mark_writer_live()?;
+        Ok(lock)
+    }
+
+    pub(crate) fn acquire_owner_only(dir: &Path) -> Result<Self, StorageError> {
         let owner_file = open_0600(&dir.join(OWNER_LOCK_FILE_NAME), false)
             .map_err(|e| StorageError::io(format!("open owner lock: {e}")))?;
         match flock(&owner_file, FlockOperation::NonBlockingLockExclusive) {
@@ -160,14 +167,36 @@ impl OwnerLock {
             }
             Err(e) => return Err(StorageError::io(format!("flock .gbrain-owner.lock: {e}"))),
         }
-        let live_file = open_0600(&dir.join(WRITER_LIVE_LOCK_FILE_NAME), false)
-            .map_err(|e| StorageError::io(format!("open writer live lock: {e}")))?;
-        flock(&live_file, FlockOperation::LockExclusive)
-            .map_err(|e| StorageError::io(format!("flock .gbrain-writer-live.lock: {e}")))?;
         Ok(Self {
-            _live_file: live_file,
+            dir: dir.to_path_buf(),
+            live_file: None,
             _owner_file: owner_file,
         })
+    }
+
+    pub(crate) fn mark_writer_live(&mut self) -> Result<(), StorageError> {
+        if self.live_file.is_some() {
+            return Ok(());
+        }
+        let live_file = open_0600(&self.dir.join(WRITER_LIVE_LOCK_FILE_NAME), false)
+            .map_err(|e| StorageError::io(format!("open writer live lock: {e}")))?;
+        loop {
+            match flock(&live_file, FlockOperation::LockExclusive) {
+                Ok(()) => break,
+                Err(Errno::INTR) => {}
+                Err(e) => {
+                    return Err(StorageError::io(format!(
+                        "flock .gbrain-writer-live.lock: {e}"
+                    )));
+                }
+            }
+        }
+        self.live_file = Some(live_file);
+        Ok(())
+    }
+
+    pub(crate) fn release_writer_live(&mut self) {
+        let _ = self.live_file.take();
     }
 }
 
