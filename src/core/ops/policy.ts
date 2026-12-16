@@ -96,7 +96,16 @@ const capabilities: Operation = {
   cliHints: { name: 'capabilities' },
   annotations: { title: 'capabilities (what this connection can call)', readOnlyHint: true },
   handler: async (ctx: OperationContext, p) => {
-    const wanted = Array.isArray(p.ops) && p.ops.length ? [...new Set(p.ops.map(String))].slice(0, MAX_PROBE_OPS) : [...AGENT_PLATFORM_OPS];
+    if (Array.isArray(p.ops) && p.ops.length > MAX_PROBE_OPS) {
+      throw invalidParam(
+        ctx,
+        'capabilities',
+        'ops',
+        `capabilities accepts at most ${MAX_PROBE_OPS} op names per call (got ${p.ops.length}). Split larger checks into batches of at most ${MAX_PROBE_OPS}.`,
+        { example: [...AGENT_PLATFORM_OPS] },
+      );
+    }
+    const wanted = Array.isArray(p.ops) && p.ops.length ? [...new Set(p.ops.map(String))] : [...AGENT_PLATFORM_OPS];
     const { operations } = await import('../operations.ts');
     const { hiddenToolRoute } = await import('../../mcp/hidden-tool-hint.ts');
     const byName = new Map(operations.map(o => [o.name, o]));
