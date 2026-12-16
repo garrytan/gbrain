@@ -20,7 +20,7 @@ function schemaQueueKey(key: object): object {
   return cm && typeof cm === 'object' ? cm : key;
 }
 
-async function awaitQueueTurn(previous: Promise<void>): Promise<void> {
+async function awaitQueueTurn(previous: Promise<void>, timeoutMs: number): Promise<void> {
   const started = Date.now();
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
@@ -34,8 +34,8 @@ async function awaitQueueTurn(previous: Promise<void>): Promise<void> {
         }, IN_PROCESS_LOCK_HEARTBEAT_MS);
         heartbeatTimer.unref?.();
         timeoutTimer = setTimeout(() => {
-          reject(new Error(`Timed out waiting ${Math.round(IN_PROCESS_LOCK_TIMEOUT_MS / 1000)}s for in-process schema migration lock`));
-        }, IN_PROCESS_LOCK_TIMEOUT_MS);
+          reject(new Error(`Timed out waiting ${Math.round(timeoutMs / 1000)}s for in-process schema migration lock`));
+        }, timeoutMs);
         timeoutTimer.unref?.();
       }),
     ]);
@@ -46,7 +46,7 @@ async function awaitQueueTurn(previous: Promise<void>): Promise<void> {
 }
 
 /** Run `fn` holding the schema migration lock; a nested call on the same engine (or wrapper) inside `fn` reuses it. */
-export async function withSchemaMigrationLock<T>(engine: BrainEngine, fn: () => Promise<T>): Promise<T> {
+export async function withSchemaMigrationLock<T>(engine: BrainEngine, fn: () => Promise<T>, opts?: { queueTimeoutMs?: number }): Promise<T> {
   const key = engineKey(engine);
   const held = schemaLockScope.getStore();
   if (held?.key === key && !held.released) return fn();
@@ -65,12 +65,14 @@ export async function withSchemaMigrationLock<T>(engine: BrainEngine, fn: () => 
   const mine = new Promise<void>(resolve => { release = resolve; });
   const tail = previous.then(() => mine);
   inProcessSchemaLocks.set(queueKey, tail);
+  void tail.then(() => {
+    if (inProcessSchemaLocks.get(queueKey) === tail) inProcessSchemaLocks.delete(queueKey);
+  });
   try {
-    await awaitQueueTurn(previous);
+    await awaitQueueTurn(previous, opts?.queueTimeoutMs ?? IN_PROCESS_LOCK_TIMEOUT_MS);
     return engine.holdSchemaMigrationLock ? await engine.holdSchemaMigrationLock(run) : await run(async () => {});
   } finally {
     release();
-    if (inProcessSchemaLocks.get(queueKey) === tail) inProcessSchemaLocks.delete(queueKey);
   }
 }
 

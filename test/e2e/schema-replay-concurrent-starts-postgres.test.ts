@@ -290,16 +290,16 @@ describeE2E('GST-7031 concurrent schema starts, fast-path skip, and zero-40P01 s
     }
   }, 30_000);
 
-  test('one_shot and short_lived directPoolSize=1 profiles still route selfContained reserved DDL and ddl transactions to the direct pool', async () => {
+  test('one_shot and short_lived profiles route DDL to the direct pool while preserving direct_pool_size=1 heartbeat reservation on dual-pool profiles', async () => {
     const prevProfile = directPoolProfile();
     const pooledUrl = process.env.GBRAIN_PGBOUNCER_URL
       ? (() => { const u = new URL(process.env.GBRAIN_PGBOUNCER_URL!); u.pathname = `/${dbName}`; return u.toString(); })()
       : pg.databaseUrl;
     try {
-      for (const profile of ['one_shot', 'short_lived'] as const) {
+      for (const [profile, directPoolSize] of [['one_shot', '1'], ['short_lived', '2']] as const) {
         setDirectPoolProfile(profile);
         const eng = new PostgresEngine();
-        await withEnv({ GBRAIN_DIRECT_DATABASE_URL: pg.databaseUrl, GBRAIN_DIRECT_POOL_SIZE: '1' }, async () => {
+        await withEnv({ GBRAIN_DIRECT_DATABASE_URL: pg.databaseUrl, GBRAIN_DIRECT_POOL_SIZE: directPoolSize }, async () => {
           await eng.connect({ database_url: pooledUrl, poolSize: 2 });
           try {
             const reservedTimeout = await eng.withReservedConnection(

@@ -21,6 +21,7 @@ import { resolveSwapLockTimeoutMs } from '../src/core/facts/fts-index.ts';
 import { tryRunPendingMigrations } from '../src/core/migrate.ts';
 import { hasPendingMigrations } from '../src/core/migrate-pending.ts';
 import { GUARDED_TABLES } from '../src/core/persistence/writer-guard-schema.ts';
+import { withSchemaMigrationLock } from '../src/core/schema-migration-lock.ts';
 import {
   readSchemaReplayState,
   schemaReplayFingerprint,
@@ -234,6 +235,41 @@ describe('GST-7031 lock-internal schema replay fast-path', () => {
     await withEnv({ GBRAIN_SCHEMA_LOCK_TIMEOUT_SECONDS: '15' }, async () => {
       expect(resolveSwapLockTimeoutMs()).toBe(15_000);
     });
+  });
+
+  test('withSchemaMigrationLock keeps mutual exclusion after a timed-out tail waiter', async () => {
+    const stubEngine = {} as BrainEngine;
+    const order: string[] = [];
+    let releaseA!: () => void;
+    let aEntered!: () => void;
+    const aReady = new Promise<void>(resolve => { aEntered = resolve; });
+
+    const pA = withSchemaMigrationLock(stubEngine, async () => {
+      order.push('A:start');
+      aEntered();
+      await new Promise<void>(resolve => { releaseA = resolve; });
+      order.push('A:end');
+    });
+    await aReady;
+
+    await expect(withSchemaMigrationLock(stubEngine, async () => {
+      order.push('B:start');
+    }, { queueTimeoutMs: 25 })).rejects.toThrow(/Timed out waiting/);
+
+    let cEntered = false;
+    const pC = withSchemaMigrationLock(stubEngine, async () => {
+      cEntered = true;
+      order.push('C:start');
+      order.push('C:end');
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(cEntered).toBe(false);
+
+    releaseA();
+    await Promise.all([pA, pC]);
+    expect(cEntered).toBe(true);
+    expect(order).toEqual(['A:start', 'A:end', 'C:start', 'C:end']);
   });
 });
 
