@@ -2,6 +2,7 @@ import { searchAnswerFeedback } from '../feedback/record.ts';
 import { recordFunnelEvent, recordRecallOutcome } from '../funnel.ts';
 import { parseRelationalPlan } from '../search/relational-plan.ts';
 import { RECALL_TELEMETRY_MODE, recordLookupTelemetry } from '../search/telemetry.ts';
+import { markSearchOutcomeCacheHit, recordSearchOutcomeRetrievalMeta, withSearchOutcome } from '../search/outcome-telemetry.ts';
 import { loadSearchModeConfig, resolveSearchMode } from '../search/mode.ts';
 import { WRITE_REQUEST_PARAM } from '../persistence/params.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
@@ -1456,8 +1457,9 @@ export function parseTtlParam(raw: unknown): Date | null {
   );
 }
 
+const meteredRecall: Operation = { ...recall, handler: (ctx, p) => withSearchOutcome('recall', ctx, p, c => recall.handler(c, p)) };
 export const factsOperations: Operation[] = [
-  extract_facts, recall, context_pack, delta, forget_fact,
+  extract_facts, meteredRecall, context_pack, delta, forget_fact,
 ];
 
 /** Why recall's page-search arm runs keyword-only, or null: the brain opted out (no query text sent), or no provider. */
@@ -1485,11 +1487,11 @@ async function recallPageRows(
       ...(operators ? {} : LITERAL_QUERY_OPERATORS),
       limit, expansion: false, excludePrivate, requireSafeChunks: ctx.remote !== false,
       takesHoldersAllowList: readHolders(ctx), ...searchScope, ...rankCutOpts,
-      onMeta: m => { stages.push(...(m.degraded ?? [])); },
+      onMeta: m => { stages.push(...(m.degraded ?? [])); if (m.cache?.status === 'hit') markSearchOutcomeCacheHit(); },
     })
     : await (await import('./recall-collapse.ts')).recallKeylessKeywordRows(ctx, queryText, limit, excludePrivate, searchScope, stages, operators);
   const opMeta = operators ? safeOperatorsMeta(operators) : undefined;
-  if (stages.length || opMeta) ctx.emitResponseMeta?.('retrieval', { ...(stages.length ? { degraded: stages } : {}), ...(opMeta ? { operators: opMeta } : {}) });
+  if (stages.length) recordSearchOutcomeRetrievalMeta({ degraded: stages }); if (stages.length || opMeta) ctx.emitResponseMeta?.('retrieval', { ...(stages.length ? { degraded: stages } : {}), ...(opMeta ? { operators: opMeta } : {}) });
   return { rows, searched, ...(keywordOnly ? { keywordOnly } : {}) };
 }
 
