@@ -11,6 +11,10 @@ import { replaceDerivedLinks, replaceDerivedLinksBatchOrReplay } from '../src/co
 import { extractStaleFromDB } from '../src/commands/extract.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { readPostgresLockTimeout } from '../src/core/engine-sql/derived-link-lock.ts';
+
+/** The prior-lock_timeout read issued once per page-guard acquisition on Postgres. */
+const LOCK_TIMEOUT_READ = "current_setting('lock_timeout') AS value";
 
 describe('lockDerivedLinkPages engine gating (#9535)', () => {
   test('never executes pg_settings or set_config SQL on pglite or rust engines', async () => {
@@ -34,7 +38,7 @@ describe('lockDerivedLinkPages engine gating (#9535)', () => {
       kind: 'postgres',
       executeRaw: async (sql: string, params?: unknown[]) => {
         calls.push({ sql, params });
-        if (sql.includes('pg_settings')) return [{ value: '500ms', ms: '500' }];
+        if (sql.includes(LOCK_TIMEOUT_READ)) return [{ value: '500ms', ms: '500' }];
         return [];
       },
       lockPageKeys: async () => {},
@@ -49,7 +53,7 @@ describe('lockDerivedLinkPages engine gating (#9535)', () => {
       kind: 'postgres',
       executeRaw: async (sql: string) => {
         busyCalls.push(sql);
-        if (sql.includes('pg_settings')) return [{ value: '0', ms: '0' }];
+        if (sql.includes(LOCK_TIMEOUT_READ)) return [{ value: '0', ms: '0' }];
         return [];
       },
       lockPageKeys: async () => { throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' }); },
@@ -78,7 +82,7 @@ describe('lockDerivedLinkPages engine gating (#9535)', () => {
     const fakeTx = {
       kind: 'postgres',
       executeRaw: async (sql: string) => {
-        if (sql.includes('pg_settings')) return [{ value: '0', ms: '0' }];
+        if (sql.includes(LOCK_TIMEOUT_READ)) return [{ value: '0', ms: '0' }];
         return [];
       },
       lockPageKeys: async (keys: Array<{ sourceId: string; slug: string }>) => {
@@ -119,8 +123,8 @@ describe('lockDerivedLinkPages engine gating (#9535)', () => {
     const fakeTx = {
       kind: 'postgres',
       executeRaw: async (sql: string, params?: unknown[]) => {
-        sqlOrder.push(sql.includes('set_config') ? `set_config:${String(params?.[0])}` : sql.includes('FOR SHARE') ? 'sources_for_share' : sql.includes('pg_settings') ? 'pg_settings' : 'other');
-        if (sql.includes('pg_settings')) return [{ value: '0', ms: '0' }];
+        sqlOrder.push(sql.includes('set_config') ? `set_config:${String(params?.[0])}` : sql.includes('FOR SHARE') ? 'sources_for_share' : sql.includes(LOCK_TIMEOUT_READ) ? 'lock_timeout_read' : 'other');
+        if (sql.includes(LOCK_TIMEOUT_READ)) return [{ value: '0', ms: '0' }];
         if (sql.includes('FROM sources')) throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
         return [];
       },
@@ -144,7 +148,7 @@ describe('lockDerivedLinkPages engine gating (#9535)', () => {
         },
       },
     )).rejects.toBeInstanceOf(DerivedLinkLockBusyError);
-    expect(sqlOrder).toEqual(['pg_settings', 'set_config:1000ms', 'sources_for_share']);
+    expect(sqlOrder).toEqual(['lock_timeout_read', 'set_config:1000ms', 'sources_for_share']);
   });
 });
 
@@ -158,6 +162,25 @@ for (const backend of testBackends()) describe(`extract lock_timeout integration
   }, 180_000);
 
   afterAll(async () => { await close?.(); }, 180_000);
+
+  test('the lock_timeout read reports the same milliseconds as pg_settings for every unit', async () => {
+    await engine.transaction(async tx => {
+      for (const set of ['0', '1', '150', '2000', '60000', '90000', '3600000', '86400000', '2147483647']) {
+        await tx.executeRaw("SELECT set_config('lock_timeout', $1, true)", [set]);
+        const [shown] = await tx.executeRaw<{ setting: string }>("SELECT setting FROM pg_settings WHERE name = 'lock_timeout'");
+        const read = await readPostgresLockTimeout(tx);
+        expect({ set, ms: read.ms }).toEqual({ set, ms: Number(shown!.setting) });
+      }
+    });
+  });
+
+  test('the lock_timeout read does not build every server setting through pg_settings', async () => {
+    const sent: string[] = [];
+    await readPostgresLockTimeout({ executeRaw: async (sql: string) => { sent.push(sql); return [{ value: '0', ms: '0' }]; } } as never);
+    expect(sent).toHaveLength(1);
+    const plan = JSON.stringify(await engine.executeRaw(`EXPLAIN (FORMAT JSON) ${sent[0]}`));
+    expect(plan).not.toContain('pg_show_all_settings');
+  });
 
   test('extractStaleFromDB runs cleanly on PGLite without pg_settings and defers locked pages on Postgres', async () => {
     await engine.putPage('companies/target', { type: 'company', title: 'Target', compiled_truth: '# Target', timeline: '', frontmatter: {} });
