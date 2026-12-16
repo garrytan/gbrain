@@ -393,9 +393,12 @@ describe('WEEK1-282641 contextual discovery after a week', () => {
     })).toBe(false);
     expect(week1DiscoveryStatus({ now: BASE_NOW, brainId: 'host', cfg: null }).shown_count).toBe(0);
 
-    // Explicit brain.audience='personal' overrides a stale cached shared audience latch.
-    syncWeek1ReceiptMetadata({ audience: 'shared', brainId: 'host', cfg: null });
+    // DB-mirrored shared audience is NOT bypassed by an auto-stamped config.json brain.audience='personal'.
     const personalCfg = { brain: { audience: 'personal' } } as any;
+    syncWeek1ReceiptMetadata({ audience: 'shared', brainId: 'host', cfg: personalCfg });
+    expect(week1DiscoveryStatus({ now: BASE_NOW, brainId: 'host', cfg: personalCfg }).reason).toBe('shared_brain');
+    // Authoritative personal sync clears the cached shared audience cleanly.
+    syncWeek1ReceiptMetadata({ audience: 'personal', brainId: 'host', cfg: personalCfg });
     expect(week1DiscoveryStatus({ now: BASE_NOW, brainId: 'host', cfg: personalCfg }).reason).not.toBe('shared_brain');
 
     // Env kill-switches reflected in week1DiscoveryStatus and --as / --jsonl / --porcelain suppressed.
@@ -405,6 +408,19 @@ describe('WEEK1-282641 contextual discovery after a week', () => {
     expect(maybeEmitWeek1Discovery('query', ['query', 'x'], {
       now: BASE_NOW, env: humanEnv(), stderrIsTTY: true, stdoutIsTTY: true, brainId: 'host', cfg: personalCfg, as: 'alice',
     })).toBe(false);
+
+    // Unconfigured machine (no config.json, no opts.cfg) never seeds first_seen_at.
+    const emptyHome = mkdtempSync(join(tmpdir(), 'gbrain-week1-empty-'));
+    try {
+      withEnv({ GBRAIN_HOME: emptyHome, HOME: emptyHome, GBRAIN_DATABASE_URL: undefined, DATABASE_URL: undefined }, () => {
+        expect(maybeEmitWeek1Discovery('query', ['query', 'x'], {
+          now: BASE_NOW, env: humanEnv({ GBRAIN_HOME: emptyHome, HOME: emptyHome }), stderrIsTTY: true, stdoutIsTTY: true, brainId: 'host',
+        })).toBe(false);
+        expect(week1DiscoveryStatus({ now: BASE_NOW, brainId: 'host' }).age_source).toBeNull();
+      });
+    } finally {
+      rmSync(emptyHome, { recursive: true, force: true });
+    }
   }));
 
   describe('firstSessionStatus metadata mirror', () => {
@@ -437,14 +453,27 @@ describe('WEEK1-282641 contextual discovery after a week', () => {
         const tmp2 = mkdtempSync(join(tmpdir(), 'gbrain-week1-shared-'));
         try {
           await withEnv({ GBRAIN_HOME: tmp2, HOME: tmp2 }, async () => {
-            // Non-owner HTTP lane never mutates host local week1 state.
-            const sHttp = await firstSessionStatus(engine, { now: new Date(BASE_NOW), lane: 'http' });
-            expect(sHttp.reason).toBe('not_personal');
+            // Remote / non-owner HTTP lane never mutates host local week1 state.
+            const sRemote = await firstSessionStatus(engine, { now: new Date(BASE_NOW), local: false });
+            expect(sRemote.reason).toBe('not_personal');
             expect(week1DiscoveryStatus({ now: BASE_NOW, brainId: 'host', cfg: null }).age_source).toBeNull();
 
             // Local owner check mirrors confirmed shared audience.
             const s2 = await firstSessionStatus(engine, { now: new Date(BASE_NOW) });
             expect(s2.reason).toBe('not_personal');
+            expect(week1DiscoveryStatus({ now: BASE_NOW, brainId: 'host', cfg: null }).reason).toBe('shared_brain');
+
+            // Existing/receipt-less shared brain still mirrors audience='shared' via quick O(1) DB check,
+            // and switching back to brain.audience='personal' clears the latch.
+            await engine.executeRaw('DELETE FROM config WHERE key = $1', [INSTALL_RECEIPT_KEY]);
+            await engine.setConfig('brain.audience', 'personal');
+            const s3 = await firstSessionStatus(engine, { now: new Date(BASE_NOW) });
+            expect(s3.reason).toBe('not_new_install');
+            expect(week1DiscoveryStatus({ now: BASE_NOW, brainId: 'host', cfg: null }).reason).not.toBe('shared_brain');
+
+            await engine.setConfig('brain.audience', 'shared');
+            const s4 = await firstSessionStatus(engine, { now: new Date(BASE_NOW) });
+            expect(s4.reason).toBe('not_new_install');
             expect(week1DiscoveryStatus({ now: BASE_NOW, brainId: 'host', cfg: null }).reason).toBe('shared_brain');
           });
         } finally {

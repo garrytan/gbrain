@@ -40,7 +40,7 @@ async function lastSession(ctx: OperationContext) {
 
 export async function onboardingStatusFor(ctx: OperationContext) {
   const { firstSessionStatus } = await import('../onboard/first-session.ts');
-  const status = await firstSessionStatus(ctx.engine);
+  const status = await firstSessionStatus(ctx.engine, { local: ctx.remote === false || ctx.transport === 'stdio' });
   const last = await lastSession(ctx);
   return { ...status, ...(last !== undefined ? { last_session: last } : {}) };
 }

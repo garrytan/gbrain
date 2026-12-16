@@ -10,7 +10,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { docsUrl } from '../agent-output.ts';
-import { gbrainPath, isThinClient, loadConfig, type GBrainConfig } from '../config.ts';
+import { effectiveEnvDatabaseUrl, gbrainPath, isThinClient, loadConfig, type GBrainConfig } from '../config.ts';
 import { behaviorBrainKey } from '../behavior-change-notice.ts';
 import { HOST_BRAIN_ID } from '../brain-registry.ts';
 import { resolveBrainId } from '../brain-resolver.ts';
@@ -372,11 +372,17 @@ export function hasMachineOutputFlag(argv: readonly string[]): boolean {
   return false;
 }
 
+function isEnvDatabaseOverride(): boolean {
+  try {
+    return Boolean(effectiveEnvDatabaseUrl());
+  } catch { // silent-read-ok: unable to inspect env database override defaults to false
+    return false;
+  }
+}
+
 function isEffectiveSharedBrain(cfg: GBrainConfig | null, state: Week1State): boolean {
-  const declared = (cfg?.brain?.audience ?? '').trim().toLowerCase();
-  if (declared === 'shared') return true;
-  if (declared === 'personal') return false;
   if (cfg) {
+    if ((cfg.brain?.audience ?? '').trim().toLowerCase() === 'shared') return true;
     const c = cfg as unknown as Record<string, unknown>;
     const access = c.access as Record<string, unknown> | undefined;
     if (access?.serves === 'several' || c.team_brain === true || c.shared_brain === true) return true;
@@ -389,8 +395,9 @@ function resolveAge(brainId: string, state: Week1State): { sinceMs: number; sour
     const t = Date.parse(state.install_created_at);
     if (Number.isFinite(t)) return { sinceMs: t, source: 'install' };
   }
-  // Host-scoped backup-status.json maturity.since applies ONLY to the host brain (never mounted brains).
-  if (brainId === HOST_BRAIN_ID) {
+  // Host-scoped backup-status.json maturity.since applies ONLY to the host file-configured brain
+  // (never mounted brains or an env-overridden GBRAIN_DATABASE_URL target).
+  if (brainId === HOST_BRAIN_ID && !isEnvDatabaseOverride()) {
     try {
       const bs = loadBackupStatus();
       if (bs?.maturity?.since) {

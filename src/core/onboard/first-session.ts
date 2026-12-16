@@ -153,7 +153,18 @@ async function brainAudienceState(engine: BrainEngine): Promise<'personal' | 'sh
  * Whether the suggestion is armed, and why not when it is off. `lane` is the binding asking (the serve's hook lane);
  * a status read with no lane (CLI, doctor, the MCP status op) describes the brain.
  */
-export async function firstSessionStatus(engine: BrainEngine, opts: { lane?: FirstSessionLane; now?: Date } = {}): Promise<FirstSessionStatus> {
+const SHARED_RECEIPT_REASONS: ReadonlySet<string> = new Set(['shared_brain', 'team_brain', 'member_bound']);
+
+async function quickDbAudience(engine: BrainEngine): Promise<'shared' | 'personal' | null> {
+  const { brainServes } = await import('../access/serves.ts');
+  if ((await brainServes(engine)).serves === 'several') return 'shared';
+  const raw = (await engine.getConfig('brain.audience'))?.trim().toLowerCase();
+  if (raw === 'shared') return 'shared';
+  if (raw === 'personal') return 'personal';
+  return null;
+}
+
+export async function firstSessionStatus(engine: BrainEngine, opts: { lane?: FirstSessionLane; now?: Date; local?: boolean } = {}): Promise<FirstSessionStatus> {
   const now = opts.now ?? new Date();
   const receipt = await readInstallReceipt(engine);
   const rec = receipt ? await readFirstSessionRecord(engine, receipt.install_id) : parse(await engine.getConfig(FIRST_SESSION_KEY));
@@ -163,10 +174,18 @@ export async function firstSessionStatus(engine: BrainEngine, opts: { lane?: Fir
     stopped: rec?.stopped ?? null, off: FIRST_SESSION_OFF,
   };
   const off = (reason: FirstSessionReason, detail?: string): FirstSessionStatus => ({ ...base, state: 'off', reason, why: `The first-session suggestion is off: ${WHY[reason]}${detail ? ` (${detail})` : ''}.` });
-  const localOwner = !opts.lane || opts.lane === 'owner';
-  if (localOwner && receipt) syncWeek1ReceiptMetadata({ installCreatedAt: receipt.created_at, ...(receipt.reason && NOT_PERSONAL_RECEIPT.has(receipt.reason) ? { audience: 'shared' as const } : {}) });
+  const localOwner = opts.local !== false && (!opts.lane || opts.lane === 'owner');
+  if (localOwner && receipt) syncWeek1ReceiptMetadata({ installCreatedAt: receipt.created_at, ...(receipt.reason && SHARED_RECEIPT_REASONS.has(receipt.reason) ? { audience: 'shared' as const } : {}) });
   if (localOwner && rec?.stopped) recordWeek1OnboardingStopped({ at: rec.stopped.at });
-  if (!receipt || receipt.reason === 'existing_brain' || receipt.reason === 'pages_present') return off('not_new_install', receipt?.reason);
+  if (!receipt || receipt.reason === 'existing_brain' || receipt.reason === 'pages_present') {
+    if (localOwner) {
+      try {
+        const quick = await quickDbAudience(engine);
+        if (quick) syncWeek1ReceiptMetadata({ audience: quick });
+      } catch { /* ignore */ }
+    }
+    return off('not_new_install', receipt?.reason);
+  }
   if (rec?.stopped) return off('stopped', `by ${rec.stopped.by} at ${rec.stopped.at}`);
   if (receipt.reason && NOT_PERSONAL_RECEIPT.has(receipt.reason)) return off('not_personal', receipt.reason);
   if (!localOwner) return off('not_personal', `${opts.lane} binding`);
