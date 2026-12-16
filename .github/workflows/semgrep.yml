@@ -8,9 +8,10 @@ name: Semgrep
 #   only, uploaded as SARIF to code scanning (Security -> Code scanning), so
 #   the findings land somewhere a reviewer reads them. Only this job holds
 #   security-events: write.
-# Installed from PyPI via checksum-verified uv + SHA-256-verified wheel instead
-# of a Docker Hub container image, avoiding anonymous pull 429 rate limits on
-# shared GitHub-hosted ubuntu-latest runners.
+# Installed from PyPI via checksum-verified uv + SHA-256-verified wheel before
+# actions/checkout (isolated from checked-out repo config) instead of a Docker
+# Hub container image, avoiding anonymous pull 429 rate limits on shared
+# GitHub-hosted ubuntu-latest runners.
 
 on:
   pull_request:
@@ -41,6 +42,31 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        timeout-minutes: 3
+        with:
+          version: "0.13.4"
+          require-checksums: true
+          enable-cache: false
+          working-directory: ${{ runner.temp }}
+          ignore-empty-workdir: true
+      - name: Install Semgrep (pinned + checksum-verified)
+        timeout-minutes: 5
+        working-directory: ${{ runner.temp }}
+        env:
+          UV_NO_CONFIG: "1"
+        run: |
+          set -euo pipefail
+          WHEEL_PATH="${RUNNER_TEMP}/$(basename "${SEMGREP_WHEEL_URL}")"
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o "${WHEEL_PATH}" "${SEMGREP_WHEEL_URL}"
+          printf '%s  %s\n' "${SEMGREP_WHEEL_SHA256}" "${WHEEL_PATH}" | sha256sum -c -
+          VENV="${RUNNER_TEMP}/semgrep-venv"
+          uv venv --no-config --python 3.12 "${VENV}"
+          uv pip install --no-config --python "${VENV}/bin/python" --no-build --exclude-newer "${SEMGREP_EXCLUDE_NEWER}" "${WHEEL_PATH}"
+          INSTALLED="$("${VENV}/bin/semgrep" --version)"
+          test "${INSTALLED}" = "${SEMGREP_VERSION}" || { echo "::error::Expected semgrep ${SEMGREP_VERSION}, got ${INSTALLED}"; exit 1; }
+          echo "${VENV}/bin" >> "${GITHUB_PATH}"
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 6
@@ -57,26 +83,6 @@ jobs:
           # Full history so --baseline-commit can diff against the PR base;
           # a shallow clone would not contain the base commit.
           fetch-depth: 0
-      - name: Set up uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-        timeout-minutes: 3
-        with:
-          version: "0.13.4"
-          require-checksums: true
-          enable-cache: false
-      - name: Install Semgrep (pinned + checksum-verified)
-        timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          WHEEL_PATH="${RUNNER_TEMP}/$(basename "${SEMGREP_WHEEL_URL}")"
-          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o "${WHEEL_PATH}" "${SEMGREP_WHEEL_URL}"
-          printf '%s  %s\n' "${SEMGREP_WHEEL_SHA256}" "${WHEEL_PATH}" | sha256sum -c -
-          VENV="${RUNNER_TEMP}/semgrep-venv"
-          uv venv --python 3.12 "${VENV}"
-          uv pip install --python "${VENV}/bin/python" --no-build --exclude-newer "${SEMGREP_EXCLUDE_NEWER}" "${WHEEL_PATH}"
-          INSTALLED="$("${VENV}/bin/semgrep" --version)"
-          test "${INSTALLED}" = "${SEMGREP_VERSION}" || { echo "::error::Expected semgrep ${SEMGREP_VERSION}, got ${INSTALLED}"; exit 1; }
-          echo "${VENV}/bin" >> "${GITHUB_PATH}"
       # Graduated from advisory: on a PR, fail only on findings NEW since the PR
       # base (semgrep --baseline-commit), so legacy findings never block an
       # unrelated PR and no full-tree triage is required.
@@ -102,6 +108,31 @@ jobs:
       contents: read
       security-events: write
     steps:
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        timeout-minutes: 3
+        with:
+          version: "0.13.4"
+          require-checksums: true
+          enable-cache: false
+          working-directory: ${{ runner.temp }}
+          ignore-empty-workdir: true
+      - name: Install Semgrep (pinned + checksum-verified)
+        timeout-minutes: 5
+        working-directory: ${{ runner.temp }}
+        env:
+          UV_NO_CONFIG: "1"
+        run: |
+          set -euo pipefail
+          WHEEL_PATH="${RUNNER_TEMP}/$(basename "${SEMGREP_WHEEL_URL}")"
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o "${WHEEL_PATH}" "${SEMGREP_WHEEL_URL}"
+          printf '%s  %s\n' "${SEMGREP_WHEEL_SHA256}" "${WHEEL_PATH}" | sha256sum -c -
+          VENV="${RUNNER_TEMP}/semgrep-venv"
+          uv venv --no-config --python 3.12 "${VENV}"
+          uv pip install --no-config --python "${VENV}/bin/python" --no-build --exclude-newer "${SEMGREP_EXCLUDE_NEWER}" "${WHEEL_PATH}"
+          INSTALLED="$("${VENV}/bin/semgrep" --version)"
+          test "${INSTALLED}" = "${SEMGREP_VERSION}" || { echo "::error::Expected semgrep ${SEMGREP_VERSION}, got ${INSTALLED}"; exit 1; }
+          echo "${VENV}/bin" >> "${GITHUB_PATH}"
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
@@ -110,26 +141,6 @@ jobs:
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 3
-      - name: Set up uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-        timeout-minutes: 3
-        with:
-          version: "0.13.4"
-          require-checksums: true
-          enable-cache: false
-      - name: Install Semgrep (pinned + checksum-verified)
-        timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          WHEEL_PATH="${RUNNER_TEMP}/$(basename "${SEMGREP_WHEEL_URL}")"
-          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o "${WHEEL_PATH}" "${SEMGREP_WHEEL_URL}"
-          printf '%s  %s\n' "${SEMGREP_WHEEL_SHA256}" "${WHEEL_PATH}" | sha256sum -c -
-          VENV="${RUNNER_TEMP}/semgrep-venv"
-          uv venv --python 3.12 "${VENV}"
-          uv pip install --python "${VENV}/bin/python" --no-build --exclude-newer "${SEMGREP_EXCLUDE_NEWER}" "${WHEEL_PATH}"
-          INSTALLED="$("${VENV}/bin/semgrep" --version)"
-          test "${INSTALLED}" = "${SEMGREP_VERSION}" || { echo "::error::Expected semgrep ${SEMGREP_VERSION}, got ${INSTALLED}"; exit 1; }
-          echo "${VENV}/bin" >> "${GITHUB_PATH}"
       - name: Semgrep full-tree scan (report-only, SARIF)
         run: |
           set -euo pipefail

@@ -10,6 +10,7 @@ type Step = {
   uses?: string;
   with?: Record<string, unknown>;
   env?: Record<string, string>;
+  'working-directory'?: string;
   run?: string;
   'timeout-minutes'?: number;
 };
@@ -58,22 +59,39 @@ describe('.github/workflows/semgrep.yml contract', () => {
     expect(raw).not.toContain('semgrep/semgrep:');
   });
 
-  test('installs pinned checksum-verified semgrep via SHA-pinned setup-uv in both jobs', () => {
+  test('installs pinned checksum-verified semgrep before checkout and isolates uv from repo config in both jobs', () => {
     for (const jobId of ['semgrep', 'semgrep-full'] as const) {
       const steps = workflow.jobs[jobId]?.steps ?? [];
-      const setupUv = steps.find(step => step.uses?.startsWith('astral-sh/setup-uv@'));
-      expect(setupUv, `${jobId} missing astral-sh/setup-uv`).toBeDefined();
-      expect(setupUv!.uses).toMatch(/^astral-sh\/setup-uv@[0-9a-f]{40}$/);
-      expect(setupUv!.with?.['require-checksums']).toBe(true);
-      expect(setupUv!.with?.['enable-cache']).toBe(false);
-      expect(typeof setupUv!.with?.version).toBe('string');
+      const setupUvIdx = steps.findIndex(step => step.uses?.startsWith('astral-sh/setup-uv@'));
+      const installIdx = steps.findIndex(step => step.run?.includes('sha256sum -c -') && step.run?.includes('uv pip install'));
+      const checkoutIdx = steps.findIndex(step => step.uses?.startsWith('actions/checkout@'));
+      const scanIdx = steps.findIndex(step => step.run?.includes('semgrep scan'));
 
-      const installStep = steps.find(step => step.run?.includes('sha256sum -c -') && step.run?.includes('uv pip install'));
-      expect(installStep, `${jobId} missing checksum-verified Semgrep install step`).toBeDefined();
-      expect(installStep!.run).toContain('--no-build');
-      expect(installStep!.run).toContain('--exclude-newer');
-      expect(installStep!.run).toContain('SEMGREP_WHEEL_SHA256');
-      expect(installStep!.run).toContain('GITHUB_PATH');
+      expect(setupUvIdx, `${jobId} missing astral-sh/setup-uv`).toBeGreaterThanOrEqual(0);
+      expect(installIdx, `${jobId} missing checksum-verified Semgrep install step`).toBeGreaterThanOrEqual(0);
+      expect(checkoutIdx, `${jobId} missing actions/checkout`).toBeGreaterThanOrEqual(0);
+      expect(scanIdx, `${jobId} missing semgrep scan`).toBeGreaterThanOrEqual(0);
+      expect(setupUvIdx, `${jobId} setup-uv must precede install`).toBeLessThan(installIdx);
+      expect(installIdx, `${jobId} semgrep install must precede checkout`).toBeLessThan(checkoutIdx);
+      expect(checkoutIdx, `${jobId} checkout must precede semgrep scan`).toBeLessThan(scanIdx);
+
+      const setupUv = steps[setupUvIdx]!;
+      expect(setupUv.uses).toMatch(/^astral-sh\/setup-uv@[0-9a-f]{40}$/);
+      expect(String(setupUv.with?.version)).toMatch(/^\d+\.\d+\.\d+$/);
+      expect(setupUv.with?.['require-checksums']).toBe(true);
+      expect(setupUv.with?.['enable-cache']).toBe(false);
+      expect(setupUv.with?.['working-directory']).toBe('${{ runner.temp }}');
+      expect(setupUv.with?.['ignore-empty-workdir']).toBe(true);
+
+      const installStep = steps[installIdx]!;
+      expect(installStep['working-directory']).toBe('${{ runner.temp }}');
+      expect(installStep.env?.UV_NO_CONFIG).toBe('1');
+      expect(installStep.run).toContain('uv venv --no-config');
+      expect(installStep.run).toContain('uv pip install --no-config');
+      expect(installStep.run).toContain('--no-build');
+      expect(installStep.run).toContain('--exclude-newer');
+      expect(installStep.run).toContain('SEMGREP_WHEEL_SHA256');
+      expect(installStep.run).toContain('GITHUB_PATH');
     }
   });
 
