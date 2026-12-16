@@ -87,6 +87,9 @@
       "context_volunteer_events.context_volunteer_events_pkey": "p PRIMARY KEY (id)",
       "conversation_parser_llm_cache.conversation_parser_llm_cache_call_shape_check": "c CHECK ((call_shape = ANY (ARRAY['polish'::text, 'fallback'::text])))",
       "conversation_parser_llm_cache.conversation_parser_llm_cache_pkey": "p PRIMARY KEY (content_sha256, model_id, call_shape)",
+      "conversation_publication_clock.conversation_publication_clock_page_id_fkey": "f FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE",
+      "conversation_publication_clock.conversation_publication_clock_pkey": "p PRIMARY KEY (page_id)",
+      "conversation_publication_clock.conversation_publication_clock_seq_check": "c CHECK ((seq > 0))",
       "core_edit_notices.core_edit_notices_pkey": "p PRIMARY KEY (id)",
       "decide_calibrations.decide_calibrations_pkey": "p PRIMARY KEY (id)",
       "decide_proposals.decide_proposals_pkey": "p PRIMARY KEY (id)",
@@ -836,6 +839,9 @@
       "conversation_parser_llm_cache": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
+      "conversation_publication_clock": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
       "core_edit_notices": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
@@ -1423,6 +1429,7 @@
       "context_volunteer_events_src_slug_idx": "CREATE INDEX context_volunteer_events_src_slug_idx ON public.context_volunteer_events USING btree (source_id, slug)",
       "context_volunteer_events_src_time_idx": "CREATE INDEX context_volunteer_events_src_time_idx ON public.context_volunteer_events USING btree (source_id, volunteered_at DESC)",
       "conversation_parser_llm_cache_pkey": "CREATE UNIQUE INDEX conversation_parser_llm_cache_pkey ON public.conversation_parser_llm_cache USING btree (content_sha256, model_id, call_shape)",
+      "conversation_publication_clock_pkey": "CREATE UNIQUE INDEX conversation_publication_clock_pkey ON public.conversation_publication_clock USING btree (page_id)",
       "core_edit_notices_pending_idx": "CREATE INDEX core_edit_notices_pending_idx ON public.core_edit_notices USING btree (source_id, slug, id) WHERE (acked_at IS NULL)",
       "core_edit_notices_pkey": "CREATE UNIQUE INDEX core_edit_notices_pkey ON public.core_edit_notices USING btree (id)",
       "decide_calibrations_lookup_idx": "CREATE INDEX decide_calibrations_lookup_idx ON public.decide_calibrations USING btree (slot, provider, model_resolved, created_at DESC)",
@@ -1547,7 +1554,7 @@
       "idx_facts_entity_active": "CREATE INDEX idx_facts_entity_active ON public.facts USING btree (source_id, entity_slug, valid_from DESC) WHERE (expired_at IS NULL)",
       "idx_facts_extract_conversation_session": "CREATE INDEX idx_facts_extract_conversation_session ON public.facts USING btree (source_id, source_session) WHERE (source ~~ 'cli:extract-conversation-facts%'::text)",
       "idx_facts_fence_key": "CREATE UNIQUE INDEX idx_facts_fence_key ON public.facts USING btree (source_id, source_markdown_slug, row_num) WHERE (row_num IS NOT NULL)",
-      "idx_facts_fts": "CREATE INDEX idx_facts_fts ON public.facts USING gin (to_tsvector('english'::regconfig, ((fact || ' '::text) || replace(COALESCE(entity_slug, ''::text), '-'::text, ' '::text)))) WHERE (expired_at IS NULL)",
+      "idx_facts_fts": "CREATE INDEX idx_facts_fts ON public.facts USING gin (((to_tsvector('english'::regconfig, ((fact || ' '::text) || replace(COALESCE(entity_slug, ''::text), '-'::text, ' '::text))) ||\nCASE\n    WHEN (length(to_tsvector('english'::regconfig, \"substring\"(entity_slug, '/([^/-]+)(?:-[^/]*)?$'::text))) = 1) THEN ts_delete(to_tsvector('english'::regconfig, \"substring\"(entity_slug, '/([^/-]+)(?:-[^/]*)?$'::text)), tsvector_to_array(to_tsvector('english'::regconfig, ((fact || ' '::text) || replace(COALESCE(entity_slug, ''::text), '-'::text, ' '::text)))))\n    ELSE ''::tsvector\nEND))) WHERE (expired_at IS NULL)",
       "idx_facts_ontology_stint_dedup": "CREATE UNIQUE INDEX idx_facts_ontology_stint_dedup ON public.facts USING btree (source_id, entity_slug, dimension, value_hash, source_markdown_slug, valid_from) WHERE (dimension IS NOT NULL)",
       "idx_facts_session": "CREATE INDEX idx_facts_session ON public.facts USING btree (source_id, source_session, created_at DESC) WHERE (expired_at IS NULL)",
       "idx_facts_since": "CREATE INDEX idx_facts_since ON public.facts USING btree (source_id, created_at DESC) WHERE (expired_at IS NULL)",
@@ -1768,6 +1775,7 @@
       "pages_safe_chunk_pending_idx": "CREATE INDEX pages_safe_chunk_pending_idx ON public.pages USING btree (source_id) WHERE (chunker_version < 4)",
       "pages_segmented_body_bytes_idx": "CREATE INDEX pages_segmented_body_bytes_idx ON public.pages USING btree (body_bytes) WHERE (body_storage = 'segmented'::text)",
       "pages_source_created_idx": "CREATE INDEX pages_source_created_idx ON public.pages USING btree (source_id, created_at) WHERE (deleted_at IS NULL)",
+      "pages_source_lower_path_idx": "CREATE INDEX pages_source_lower_path_idx ON public.pages USING btree (source_id, lower(replace(source_path, chr(92), '/'::text))) WHERE (source_path IS NOT NULL)",
       "pages_source_path_idx": "CREATE INDEX pages_source_path_idx ON public.pages USING btree (source_path) WHERE (source_path IS NOT NULL)",
       "pages_source_path_name_idx": "CREATE INDEX pages_source_path_name_idx ON public.pages USING btree (source_id, regexp_replace(replace(btrim(source_path), chr(92), '/'::text), '^.*/'::text, ''::text)) WHERE (source_path IS NOT NULL)",
       "pages_source_slug_key": "CREATE UNIQUE INDEX pages_source_slug_key ON public.pages USING btree (source_id, slug)",
@@ -2483,6 +2491,13 @@
           "3 call_shape text/text NOT NULL",
           "4 value_json jsonb/jsonb NOT NULL",
           "5 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "conversation_publication_clock": {
+        "columns": [
+          "1 page_id integer/int4 NOT NULL",
+          "2 seq bigint/int8 NOT NULL"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },

@@ -545,14 +545,16 @@ describe('cross-modal-eval/runner schema validation and single correction retry'
     expect(oneRetryHeadroom.totalCalls).toBe(4);
 
     // Unpriced slot: denied without --yes even under a large --max-usd, permitted with --yes.
-    const unpriced = 'custom:unpriced-judge-v1';
-    const runUnpriced = async (withYes: boolean) => {
+    const unpriced = 'openai:unpriced-judge-v1';
+    const runPanel = async (slotB: string, cap: number, rate?: number, withYes = false) => {
       const callsByModel = new Map<string, number>();
+      const retries: Array<number | undefined> = [];
       __setChatTransportForTests(async (opts) => {
+        retries.push(opts.maxRetries);
         const model = opts.model!;
         const n = (callsByModel.get(model) ?? 0) + 1;
         callsByModel.set(model, n);
-        if (model === unpriced && n === 1) {
+        if (model === slotB && n === 1) {
           return reply(model, JSON.stringify({ scores: 10, improvements: [] }));
         }
         return reply(
@@ -566,24 +568,31 @@ describe('cross-modal-eval/runner schema validation and single correction retry'
         '--output', summaryPath,
         '--limit', '1',
         '--cycles', '1',
-        '--max-usd', '100',
+        '--max-usd', String(cap),
         '--dimensions', PROBE_QA_DIMENSIONS.join(','),
-        '--slot-a-model', haiku,
-        '--slot-b-model', unpriced,
-        '--slot-c-model', haiku,
+        '--slot-a-model', cap === 0 ? 'ollama:local-a' : haiku,
+        '--slot-b-model', slotB,
+        '--slot-c-model', cap === 0 ? 'llama-server:local-c' : haiku,
       ];
       if (withYes) args.push('--yes');
-      const exit = await runEvalCrossModal(args, { useConfiguredGateway: true });
-      return { exit, unpricedCalls: callsByModel.get(unpriced) ?? 0 };
+      const exit = await runEvalCrossModal(args, {
+        useConfiguredGateway: true,
+        pricingOverrides: rate === undefined ? undefined : { [slotB]: { input: rate, output: rate } },
+      });
+      return { exit, slotCalls: callsByModel.get(slotB) ?? 0, retries };
     };
 
-    const unpricedDenied = await runUnpriced(false);
-    expect(unpricedDenied.exit).toBe(0);
-    expect(unpricedDenied.unpricedCalls).toBe(1);
-
-    const unpricedAllowed = await runUnpriced(true);
-    expect(unpricedAllowed.exit).toBe(0);
-    expect(unpricedAllowed.unpricedCalls).toBe(2);
+    for (const cap of [0, 100]) {
+      expect(await runPanel(unpriced, cap)).toEqual({ exit: 1, slotCalls: 0, retries: [] });
+    }
+    for (const provider of ['litellm', 'lmstudio', 'openrouter']) {
+      expect(await runPanel(`${provider}:unpriced-judge-v1`, 100)).toEqual({ exit: 1, slotCalls: 0, retries: [] });
+    }
+    const retried = { exit: 0, slotCalls: 2, retries: [0, 0, 0, 0] };
+    expect(await runPanel('ollama:local-b', 0)).toEqual(retried);
+    expect(await runPanel(unpriced, 0, 0)).toEqual(retried);
+    expect(await runPanel(unpriced, 100, 1)).toEqual(retried);
+    expect(await runPanel(unpriced, 100, undefined, true)).toEqual({ ...retried, retries: Array(4).fill(undefined) });
   });
 
   test('batch mode rejects --cycles 0 and --cycles 4 before estimation so baseline cost cannot collapse to $0', async () => {

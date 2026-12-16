@@ -42,6 +42,7 @@ import {
 } from '../../src/core/engine-sql/reflex-reads.ts';
 import {
   countDefaultSourceSplit,
+  countSourcePages,
   getSource,
   listActiveSourceConfigs,
   listLocalPathSources,
@@ -448,6 +449,10 @@ export class SlimPostgresContextEngine {
 
   async countDefaultSourceSplit() {
     return countDefaultSourceSplit(this);
+  }
+
+  async countSourcePages(sourceId: string, opts?: { includeDeleted?: boolean }) {
+    return countSourcePages(this.legacyExec('slim openclaw countSourcePages'), sourceId, opts);
   }
 
   async listAllSources(opts?: { includeArchived?: boolean; localPathOnly?: boolean }): Promise<SourceRow[]> {

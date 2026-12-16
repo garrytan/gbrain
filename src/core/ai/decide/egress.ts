@@ -19,7 +19,9 @@
  * visibility check and denied sources are refused as always.
  */
 import type { BrainEngine } from '../../engine.ts';
-import { privatePagesFilterFragment } from '../../search/private-visibility.ts';
+import { withEngineScope } from '../../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../../migrate-pending.ts';
+import { privatePagesFilterFragment, withoutCallerAccess } from '../../search/private-visibility.ts';
 import type { DecideConfig } from './config.ts';
 import { SLOT_SPECS } from './slots.ts';
 import type { DecideQuestion, DecideSlot, EvidenceItem } from './types.ts';
@@ -44,15 +46,19 @@ function provenanceMissing(item: EvidenceItem): boolean {
 async function visiblePages(engine: BrainEngine, items: EvidenceItem[]): Promise<Set<string>> {
   const pairs = items.filter((i) => i.class === 'candidates' && i.slug);
   if (pairs.length === 0) return new Set();
+  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   const sources = pairs.map((i) => i.source_id ?? 'default');
   const slugs = pairs.map((i) => i.slug!);
-  const rows = await engine.executeRaw<{ source_id: string; slug: string }>(
-    `SELECT p.source_id, p.slug FROM pages p
-       JOIN unnest($1::text[], $2::text[]) AS want(source_id, slug) ON want.source_id = p.source_id AND want.slug = p.slug
-      WHERE p.deleted_at IS NULL AND ${privatePagesFilterFragment('p')}`,
-    [sources, slugs],
-  );
-  return new Set(rows.map((r) => `${r.source_id}\u0000${r.slug}`));
+  return withEngineScope(engine, async () => {
+    const predicate = withoutCallerAccess(() => privatePagesFilterFragment('p'));
+    const rows = await engine.executeRaw<{ source_id: string; slug: string }>(
+      `SELECT p.source_id, p.slug FROM pages p
+         JOIN unnest($1::text[], $2::text[]) AS want(source_id, slug) ON want.source_id = p.source_id AND want.slug = p.slug
+        WHERE p.deleted_at IS NULL AND ${predicate}`,
+      [sources, slugs],
+    );
+    return new Set(rows.map((r) => `${r.source_id}\u0000${r.slug}`));
+  });
 }
 
 export async function checkEgress(

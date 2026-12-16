@@ -1,6 +1,6 @@
 {
   "golden": {
-    "count": 345,
+    "count": 348,
     "gaps": [
       17,
       18,
@@ -40,6 +40,7 @@
       "PAGES_RECONCILE_NAME_INDEXES": "8805e35341b22324b932b1cc05030cc8f2bfc95532bf810ec35330783f29c59a",
       "PAGES_SEGMENTED_BODY_BYTES_INDEX": "c904a4f68cf190cce6bc68c03219c7b62d05b77eeb557db946a4f58a4f965e57",
       "PAGES_SOURCE_CREATED_INDEX": "33411b4d6fc2287ee8fa37b1ebf2cc36a076101dbd3f3f6ac492aed06288513a",
+      "PAGES_SOURCE_LOWER_PATH_INDEX": "61ef929fe24aad4e6dbcf76f67e208cee261038e9d4b1569e9ea54d02d3f93e7",
       "PAGES_TITLE_SEARCH_INDEX": "27e8e1a6c9a2069ee6c6af6fa99b9a7e9e9c118c7a933ffa80ba1864bf68baa3",
       "PAGE_TIMELINE_FTS_MAX_CHARS": "f7d29264f4144976bbe2e1ded0251095b638175f8e1d711c36f1e80d2263e172",
       "PERSISTENCE_COMMITTED_SEEN_INDEX": "862acc1c7b18e7573e025d0a9f45809facb1e793b717f6b7b7f7f4df48863a8c",
@@ -82,7 +83,7 @@
       "drainConcurrency": "cc9ad7c1c52f503c765eff106f9ac06ab3cb926d2dbced37ebc9a8682cdbada7",
       "dropInvalidConcurrentIndex": "6864d844b7dfb2fbecdd0fb9c73e06248473376feb794b3fe58f036c70d2d44c",
       "enableRlsSql": "b7901b3d5231fcfacd3260ce0f59d4701d8c0bee902808ff48b1d8affbd444b6",
-      "ensureFactsFtsIndex": "be82cc360a9b0beff07d3a168be5fa202711b04d0b55f6869ba480e812e7b2a7",
+      "ensureFactsFtsIndex": "2df282654aa76f8c16b20d3248315e8a6505684dcb02d585fbe8219692829982",
       "failClosedLedgerGuards": "8a095ef92247a83e7d569c0a721facf0bb4c4213bd2ed5149a81947469bbd5e6",
       "getFtsLanguage": "0d790b4c4af1f67a2a1bbd59470beb13f434917b381931baf8404a41c5d903db",
       "grantFromRow": "5e476f2df993a1de223727c72ddad3351462a1981c9a02285a2d847f7c29188d",
@@ -121,7 +122,7 @@
       "widenIdentityIndex": "86a6176bd7637d964dbc1d3cd3b1bdfa3ca0161e1ee248c37d7380a1471282e6",
       "withSchemaLockTimeout": "95605bd3004955e11e936c7a4aa6889319b401098abf9db18ef3e48da2c3fc59"
     },
-    "latest": 350,
+    "latest": 353,
     "records": [
       {
         "handler": {
@@ -5782,6 +5783,72 @@
         "transaction": "absent",
         "verify": "absent",
         "version": 350
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "conversation_publication_clock",
+        "sql": {
+          "length": 414,
+          "sha256": "83510e4827d403d254401ce3fecf75681a2f8606b54ef40cef526dc079488534"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 351
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "ensureFactsFtsIndex",
+            "getFtsLanguage",
+            "migrationNotice",
+            "quietMigrationNotices"
+          ],
+          "sha256": "91886301b3a774bf8bfa494df1b9932bfdf2f208452c277488291bc603aa32f4"
+        },
+        "idempotent": true,
+        "name": "facts_keyword_leaf",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 352
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PAGES_SOURCE_LOWER_PATH_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "buildIndexesOnlineOrStop",
+            "dropInvalidConcurrentIndex",
+            "indexBuildingError",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "8ab3995260f11e63f0f336d3c4ca8dac037e4a73d482ba4dfd5218366c020dd7"
+        },
+        "idempotent": true,
+        "name": "pages_source_lower_path_index",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 353
       }
     ],
     "versions": [
@@ -6129,7 +6196,10 @@
       347,
       348,
       349,
-      350
+      350,
+      351,
+      352,
+      353
     ]
   },
   "normalizer": "migrations-record-v1"

@@ -387,6 +387,25 @@ export interface VectorArmsResult {
   unifiedDone: boolean;
 }
 
+type VectorPoolMeta = Parameters<NonNullable<SearchOpts['onVectorPoolMeta']>>[0];
+
+async function runVectorSearchArm(
+  engine: HybridRequest['engine'],
+  embedding: Float32Array,
+  opts: SearchOpts,
+): Promise<{ list: SearchResult[]; timedOutEmpty: boolean }> {
+  let timedOut = false;
+  const origOnMeta = opts.onVectorPoolMeta;
+  const list = await engine.searchVector(embedding, {
+    ...opts,
+    onVectorPoolMeta: (m: VectorPoolMeta) => {
+      if (m.underfilled && m.reason === 'deadline') timedOut = true;
+      origOnMeta?.(m);
+    },
+  });
+  return { list, timedOutEmpty: list.length === 0 && timedOut };
+}
+
 /** Unified multimodal, image and text vector arms (salvage mode keeps surviving embeds/arms). */
 export async function runVectorArms(
   req: HybridRequest,
@@ -430,9 +449,21 @@ export async function runVectorArms(
         ...searchOpts,
         embeddingColumn: 'embedding_multimodal',
       };
-      const unifiedList = await req.timer.stage('vector', () => engine.searchVector(unifiedEmbedding, unifiedSearchOpts));
-      // D8 fail-open: zero rows + not strict-mode → fall through to dual-column.
-      if (unifiedList.length === 0 && !resolvedMode.unified_multimodal_only) {
+      const { list: unifiedList, timedOutEmpty: unifiedTimedOutEmpty } = await req.timer.stage('vector', () =>
+        runVectorSearchArm(engine, unifiedEmbedding, unifiedSearchOpts),
+      );
+      if (unifiedTimedOutEmpty) {
+        pushDegraded(degraded, 'vector_arm_failed', 'timeout');
+        if (resolvedMode.unified_multimodal_only) {
+          unifiedDone = true;
+        } else {
+          crossModalFellOpen = true;
+          console.error(
+            `[cross-modal] unified_multimodal vector search timed out with zero rows (the search text is not logged). ` +
+            `Falling back to dual-column text path.`,
+          );
+        }
+      } else if (unifiedList.length === 0 && !resolvedMode.unified_multimodal_only) {
         console.error(
           `[cross-modal] unified_multimodal returned zero rows (the search text is not logged). ` +
           `Falling back to dual-column text path (partial coverage during reindex). ` +
@@ -468,17 +499,27 @@ export async function runVectorArms(
         throw new Error('gateway not configured for embedding — multimodal would also fail');
       }
       const imageEmbedding = await req.timer.stage('embed', () => embedQueryMultimodal(query));
-      imageQueryEmbedding = imageEmbedding;
       const imageSearchOpts: SearchOpts = {
         ...searchOpts,
         embeddingColumn: 'embedding_image',
       };
-      const imageList = await req.timer.stage('vector', () => engine.searchVector(imageEmbedding, imageSearchOpts));
-      for (const r of imageList) {
-        r.modality = r.modality ?? 'image';
+      const { list: imageList, timedOutEmpty: imageTimedOutEmpty } = await req.timer.stage('vector', () =>
+        runVectorSearchArm(engine, imageEmbedding, imageSearchOpts),
+      );
+      if (imageTimedOutEmpty) {
+        crossModalFellOpen = true;
+        pushDegraded(degraded, 'vector_arm_failed', 'timeout');
+        console.error(
+          `[cross-modal] image-side vector search timed out with zero rows for modality=${effectiveModality}; falling back to text-only.`,
+        );
+      } else {
+        imageQueryEmbedding = imageEmbedding;
+        for (const r of imageList) {
+          r.modality = r.modality ?? 'image';
+        }
+        imageVectorList = imageList;
+        req.imageArmRan = true;
       }
-      imageVectorList = imageList;
-      req.imageArmRan = true;
     } catch (err) {
       // Fail-open per behavioral invariant 2.
       const reason = isTimeoutError(err) ? 'timeout' : 'provider_error';
@@ -534,19 +575,25 @@ export async function runVectorArms(
       try {
         const embeddings = await req.timer.stage('embed', () => Promise.all(queries.map(q => embedOneQuery(q))));
         queryEmbedding = embeddings[0];
-        const textLists = await req.timer.stage('vector', () => Promise.all(
-          embeddings.map(emb => engine.searchVector(emb, searchOpts)),
+        const textOutcomes = await req.timer.stage('vector', () => Promise.all(
+          embeddings.map(emb => runVectorSearchArm(engine, emb, searchOpts)),
         ));
-        for (const list of textLists) {
-          for (const r of list) {
-            r.modality = r.modality ?? 'text';
+        const textTimedOut = textOutcomes.filter(o => o.timedOutEmpty).length;
+        if (textTimedOut > 0) {
+          pushDegraded(degraded, 'vector_arm_failed', 'timeout');
+          warnOncePerProcess('search-vector-arm-failed', `[gbrain] ${textTimedOut}/${textOutcomes.length} searchVector arms timed out empty (keyword fallback): timeout`);
+        } else {
+          for (const { list } of textOutcomes) {
+            for (const r of list) {
+              r.modality = r.modality ?? 'text';
+            }
           }
-        }
-        // queries[0] is always the caller's query (expandQuery keeps it first).
-        textLists.forEach((list, i) => pushVectorList(vectorArms, list, i === 0 ? 'original' : 'variant', subqueryIdForIndex(i)));
-        // 'both' mode: also include the image-side list as another input to RRF.
-        if (effectiveModality === 'both' && imageVectorList !== null) {
-          pushVectorList(vectorArms, imageVectorList, 'image');
+          // queries[0] is always the caller's query (expandQuery keeps it first).
+          textOutcomes.forEach(({ list }, i) => pushVectorList(vectorArms, list, i === 0 ? 'original' : 'variant', subqueryIdForIndex(i)));
+          // 'both' mode: also include the image-side list as another input to RRF.
+          if (effectiveModality === 'both' && imageVectorList !== null) {
+            pushVectorList(vectorArms, imageVectorList, 'image');
+          }
         }
       } catch (err) {
         // A refused searchVector option is not an embedding failure: pass it on rather than answer from the keyword arm alone.
@@ -594,16 +641,21 @@ export async function runVectorArms(
           queryEmbedding = null;
           pushDegraded(degraded, 'rescore_skipped', 'original_embed_failed');
         }
-        const vSettled = await req.timer.stage('vector', () => Promise.allSettled(okEmbeds.map(item => engine.searchVector(item.emb, searchOpts))));
+        const vSettled = await req.timer.stage('vector', () => Promise.allSettled(okEmbeds.map(item => runVectorSearchArm(engine, item.emb, searchOpts))));
         const okLists: SearchResult[][] = [];
         const okRoles: Array<'original' | 'variant'> = [];
         const okSubqueryIds: string[] = [];
         let vFirstErr: unknown;
         let vFailed = 0;
+        let vTimedOutEmpty = 0;
         for (let i = 0; i < vSettled.length; i++) {
           const s = vSettled[i]!;
           if (s.status === 'fulfilled') {
-            okLists.push(s.value);
+            if (s.value.timedOutEmpty) {
+              vTimedOutEmpty += 1;
+              continue;
+            }
+            okLists.push(s.value.list);
             okRoles.push(okEmbeds[i]!.isOriginal && originalOk ? 'original' : 'variant');
             okSubqueryIds.push(okEmbeds[i]!.subqueryId);
           } else {
@@ -611,11 +663,13 @@ export async function runVectorArms(
             vFailed += 1;
           }
         }
-        if (vFailed > 0) {
-          rethrowCapabilityRefusal(vFirstErr);
-          const reason = isTimeoutError(vFirstErr) ? 'timeout' : 'provider_error';
+        if (vFailed > 0 || vTimedOutEmpty > 0) {
+          for (const s of vSettled) if (s.status === 'rejected') rethrowCapabilityRefusal(s.reason);
+          const reason = vFailed > 0
+            ? (isTimeoutError(vFirstErr) ? 'timeout' : 'provider_error')
+            : 'timeout';
           pushDegraded(degraded, 'vector_arm_failed', reason);
-          warnOncePerProcess('search-vector-arm-failed', `[gbrain] ${vFailed}/${vSettled.length} searchVector arms failed (salvaging survivors): ${reason}`);
+          warnOncePerProcess('search-vector-arm-failed', `[gbrain] ${vFailed + vTimedOutEmpty}/${vSettled.length} searchVector arms failed (salvaging survivors): ${reason}`);
         }
         for (const list of okLists) {
           for (const r of list) {
