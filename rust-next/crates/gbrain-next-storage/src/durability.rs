@@ -420,13 +420,33 @@ fn open_0600(path: &Path, truncate: bool) -> io::Result<File> {
 
 /// Atomically writes `bytes` via a `0600` temp file + sync + rename + dir sync.
 pub fn atomic_write_0600(dir: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
-    let seq = CORRELATION_SEQ.fetch_add(1, Ordering::Relaxed);
     let name = target
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("artifact");
-    let tmp = dir.join(format!(".tmp-{}-{seq}-{name}", std::process::id()));
-    let mut f = open_0600_inner(&tmp, false, true)?;
+    let pid = std::process::id();
+    let ts = now_utc_us();
+    let (tmp, mut f) = {
+        let mut opened = None;
+        for _ in 0..64 {
+            let seq = CORRELATION_SEQ.fetch_add(1, Ordering::Relaxed);
+            let cand = dir.join(format!(".tmp-{pid}-{ts}-{seq}-{name}"));
+            match open_0600_inner(&cand, false, true) {
+                Ok(file) => {
+                    opened = Some((cand, file));
+                    break;
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+        opened.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "exhausted unique temp file attempts",
+            )
+        })?
+    };
     let write_res = f.write_all(bytes).and_then(|()| match f.sync_all() {
         Ok(()) => Ok(()),
         Err(e) if is_durability_unsupported(&e) => Ok(()),

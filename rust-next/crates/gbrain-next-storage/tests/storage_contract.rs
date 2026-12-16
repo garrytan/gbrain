@@ -2934,3 +2934,211 @@ fn t20_pass2_crit5_os_hooks_and_negative_guards() {
     let _ = std::fs::remove_dir_all(&dir_sd);
     let _ = std::fs::remove_dir_all(&dir_root);
 }
+
+#[test]
+fn t21_pass3_v1_backfill_pid1_tmp_and_negative_guards() {
+    // 1. p3/specialist-batched#1: pre-upgrade v1 store lacking w34_run:* in META_SCHEMA must lazily backfill!
+    let dir_v1 = temp_dir("p3-v1-backfill");
+    let s = src("crm");
+    {
+        let st = Storage::open(&dir_v1, OpenOptions::default()).unwrap();
+        st.commit(
+            &WriteBatch::new(req("v1-r1"))
+                .push(WriteOp::RecordBatchReceipt(BatchReceipt {
+                    source_id: s.clone(),
+                    run_id: txt("run-1"),
+                    batch_index: 0,
+                    expected_batches: 2,
+                    item_count: 10,
+                    status: BatchReceiptStatus::Committed,
+                    recorded_at_us: ts(100),
+                }))
+                .push(WriteOp::RecordBatchReceipt(BatchReceipt {
+                    source_id: s.clone(),
+                    run_id: txt("run-1"),
+                    batch_index: 1,
+                    expected_batches: 2,
+                    item_count: 10,
+                    status: BatchReceiptStatus::Failed,
+                    recorded_at_us: ts(110),
+                })),
+        )
+        .unwrap();
+        st.close().unwrap();
+    }
+    // Delete all w34_run:* entries from META_SCHEMA to simulate a pre-upgrade v1 store.
+    {
+        use redb::ReadableTable as _;
+        let db = redb::Database::open(dir_v1.join(STORE_FILE_NAME)).unwrap();
+        let tx = db.begin_write().unwrap();
+        {
+            let mut meta = tx.open_table(META_SCHEMA).unwrap();
+            let keys: Vec<String> = meta
+                .iter()
+                .unwrap()
+                .filter_map(|item| {
+                    let (k, _) = item.ok()?;
+                    let ks = k.value().to_owned();
+                    ks.starts_with("w34_run:").then_some(ks)
+                })
+                .collect();
+            assert_eq!(keys.len(), 1);
+            for k in keys {
+                let _ = meta.remove(k.as_str()).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+        db.close().unwrap();
+    }
+    {
+        let st = Storage::open(&dir_v1, OpenOptions::default()).unwrap();
+        // Stale older run-0 (t=50 < run-1 start 100) must NOT overwrite pre-upgrade failed run-1!
+        st.commit(
+            &WriteBatch::new(req("v1-stale")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+                source_id: s.clone(),
+                run_id: txt("run-0"),
+                batch_index: 0,
+                expected_batches: 1,
+                item_count: 5,
+                status: BatchReceiptStatus::Committed,
+                recorded_at_us: ts(50),
+            })),
+        )
+        .unwrap();
+        assert!(
+            !st.compute_completeness(std::slice::from_ref(&s))
+                .unwrap()
+                .structured_index_complete,
+            "stale run-0 must NOT overwrite pre-upgrade failed run-1"
+        );
+        // Submitting batch 0 with mismatched expected_batches=1 must return Conflict!
+        assert!(matches!(
+            st.commit(
+                &WriteBatch::new(req("v1-shrink")).push(WriteOp::RecordBatchReceipt(
+                    BatchReceipt {
+                        source_id: s.clone(),
+                        run_id: txt("run-1"),
+                        batch_index: 1,
+                        expected_batches: 3,
+                        item_count: 10,
+                        status: BatchReceiptStatus::Committed,
+                        recorded_at_us: ts(120),
+                    }
+                ))
+            ),
+            Err(StorageError::Conflict { .. })
+        ));
+        // Retrying failed batch 1 Committed must complete run-1 (2/2, not wedged at 1/2)!
+        st.commit(
+            &WriteBatch::new(req("v1-retry-b1")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+                source_id: s.clone(),
+                run_id: txt("run-1"),
+                batch_index: 1,
+                expected_batches: 2,
+                item_count: 10,
+                status: BatchReceiptStatus::Committed,
+                recorded_at_us: ts(130),
+            })),
+        )
+        .unwrap();
+        assert!(
+            st.compute_completeness(std::slice::from_ref(&s))
+                .unwrap()
+                .structured_index_complete,
+            "pre-upgrade v1 run-1 must reach 2/2 complete after retrying batch 1"
+        );
+        // p3/specialist-batched#3: cross-batch expected_batches Conflict on a different batch_index!
+        st.commit(
+            &WriteBatch::new(req("cb-b0")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+                source_id: s.clone(),
+                run_id: txt("run-cb"),
+                batch_index: 0,
+                expected_batches: 3,
+                item_count: 1,
+                status: BatchReceiptStatus::Committed,
+                recorded_at_us: ts(200),
+            })),
+        )
+        .unwrap();
+        assert!(matches!(
+            st.commit(
+                &WriteBatch::new(req("cb-b1-mismatch")).push(WriteOp::RecordBatchReceipt(
+                    BatchReceipt {
+                        source_id: s.clone(),
+                        run_id: txt("run-cb"),
+                        batch_index: 1,
+                        expected_batches: 2,
+                        item_count: 1,
+                        status: BatchReceiptStatus::Committed,
+                        recorded_at_us: ts(201),
+                    }
+                ))
+            ),
+            Err(StorageError::Conflict { .. })
+        ));
+        st.close().unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir_v1);
+
+    // 2. p3/red-team#2: atomic_write_0600 survives orphaned .tmp-<pid>-<seq>-<name> files across PID-1 restarts!
+    let dir_tmp = temp_dir("p3-pid1-tmp");
+    let cid = gbrain_next_storage::next_correlation_id();
+    let last_seq: u64 = cid.rsplit('-').next().unwrap().parse().unwrap();
+    let pid_val = std::process::id();
+    for offset in 1..=8 {
+        let orphan = dir_tmp.join(format!(
+            ".tmp-{pid_val}-{}-{}",
+            last_seq + offset,
+            gbrain_next_storage::DIRTY_MARKER_FILE_NAME
+        ));
+        std::fs::write(&orphan, b"stale").unwrap();
+    }
+    gbrain_next_storage::atomic_write_0600(
+        &dir_tmp,
+        &dir_tmp.join(gbrain_next_storage::DIRTY_MARKER_FILE_NAME),
+        b"pid=1\n",
+    )
+    .expect("atomic_write_0600 must survive orphaned .tmp-<pid>-<seq> files");
+    assert_eq!(
+        std::fs::read(dir_tmp.join(gbrain_next_storage::DIRTY_MARKER_FILE_NAME)).unwrap(),
+        b"pid=1\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir_tmp);
+
+    // 3. p3/specialist-batched#3: non-regular files (dir at store.redb / lock) and 0-byte ReadOnly -> StoreCorrupt!
+    let dir_nonreg = temp_dir("p3-nonreg");
+    std::fs::create_dir(dir_nonreg.join(STORE_FILE_NAME)).unwrap();
+    std::fs::create_dir(dir_nonreg.join(gbrain_next_storage::OWNER_LOCK_FILE_NAME)).unwrap();
+    let hooks_nr = gbrain_next_storage::OsStorageHooks::new(dir_nonreg.clone());
+    assert!(!hooks_nr.is_writer_lock_held());
+    assert!(hooks_nr.evict_page_cache().is_err());
+    assert!(matches!(
+        Storage::open(
+            &dir_nonreg,
+            OpenOptions {
+                mode: OpenMode::ReadOnly,
+                ..OpenOptions::default()
+            }
+        ),
+        Err(StorageError::IoFailure { .. })
+    ));
+    assert!(matches!(
+        Storage::open(&dir_nonreg, OpenOptions::default()),
+        Err(StorageError::IoFailure { .. })
+    ));
+    let _ = std::fs::remove_dir_all(&dir_nonreg);
+
+    let dir_zero = temp_dir("p3-zero-ro");
+    std::fs::write(dir_zero.join(STORE_FILE_NAME), b"").unwrap();
+    assert!(matches!(
+        Storage::open(
+            &dir_zero,
+            OpenOptions {
+                mode: OpenMode::ReadOnly,
+                ..OpenOptions::default()
+            }
+        ),
+        Err(StorageError::StoreCorrupt { .. })
+    ));
+    let _ = std::fs::remove_dir_all(&dir_zero);
+}

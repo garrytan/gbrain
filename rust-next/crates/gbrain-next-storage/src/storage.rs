@@ -426,13 +426,13 @@ impl Storage {
         }
         let mut cleared_poison_marker = false;
         if options.mode == OpenMode::ReadWrite {
+            hooks.set_dirty_marker().map_err(|e| io_e("set dirty", e))?;
             if had_poison {
                 hooks
                     .clear_poison_marker()
                     .map_err(|e| io_e("clear poison", e))?;
                 cleared_poison_marker = true;
             }
-            hooks.set_dirty_marker().map_err(|e| io_e("set dirty", e))?;
         }
         Ok(Self {
             mode: options.mode,
@@ -933,7 +933,8 @@ impl Storage {
     /// Cleanly closes the database, clears `.dirty.marker` (unless poisoned), and releases the lock.
     pub fn close(self) -> Res<()> {
         let was_poisoned = self.is_poisoned();
-        if let Some(h) = lock_w(&self.db).take()
+        let handle = lock_w(&self.db).take();
+        if let Some(h) = handle
             && let Err(err) = h.close()
         {
             if self.mode == OpenMode::ReadWrite {
@@ -1016,36 +1017,41 @@ impl Storage {
     }
 
     fn poison_handle(&self, reason: &str, raw_detail: &str) -> StorageError {
-        let mut slot = lock_m(&self.poison_detail);
         let mut persist_failed = false;
-        if slot.is_none() {
-            let record = PoisonRecord {
-                correlation_id: next_correlation_id(),
-                timestamp_us: now_utc_us(),
-                reason: reason.into(),
-                detail: sanitize(raw_detail),
-            };
-            self.poisoned.store(true, Ordering::Release);
-            let (trace_path, persist_err) = match self.hooks.write_poison_artifacts(&record) {
-                Ok(tp) => (tp, None),
-                Err(e) => {
-                    persist_failed = true;
-                    (None, Some(sanitize(&e.to_string())))
-                }
-            };
-            *slot = Some(PoisonState {
-                record,
-                trace_path,
-                persist_err,
-            });
-        } else {
-            self.poisoned.store(true, Ordering::Release);
-        }
+        let err = {
+            let mut slot = lock_m(&self.poison_detail);
+            if slot.is_none() {
+                let record = PoisonRecord {
+                    correlation_id: next_correlation_id(),
+                    timestamp_us: now_utc_us(),
+                    reason: reason.into(),
+                    detail: sanitize(raw_detail),
+                };
+                self.poisoned.store(true, Ordering::Release);
+                let (trace_path, persist_err) = match self.hooks.write_poison_artifacts(&record) {
+                    Ok(tp) => (tp, None),
+                    Err(e) => {
+                        persist_failed = true;
+                        (None, Some(sanitize(&e.to_string())))
+                    }
+                };
+                *slot = Some(PoisonState {
+                    record,
+                    trace_path,
+                    persist_err,
+                });
+            } else {
+                self.poisoned.store(true, Ordering::Release);
+            }
+            if persist_failed {
+                let _ = lock_m(&self.owner_lock).take();
+            }
+            slot.as_ref().expect("set above").to_err()
+        };
         if persist_failed {
-            let _ = lock_m(&self.owner_lock).take();
             let _ = lock_w(&self.db).take();
         }
-        slot.as_ref().expect("set above").to_err()
+        err
     }
 }
 
@@ -1056,7 +1062,8 @@ impl Drop for Storage {
         }
         let was_poisoned = self.is_poisoned();
         let mut close_ok = true;
-        if let Some(h) = lock_w(&self.db).take()
+        let handle = lock_w(&self.db).take();
+        if let Some(h) = handle
             && let Err(err) = h.close()
         {
             close_ok = false;
@@ -1623,6 +1630,64 @@ fn w34_run_meta_key(source_id: &str, run_id: &str) -> String {
     format!("w34_run:{}:{source_id}:{run_id}", source_id.len())
 }
 
+fn load_or_backfill_w34_run_meta(
+    source_id: &str,
+    run_id: &str,
+    counters: &mut StoreCounters,
+    meta_tbl: &mut Table<'_, &str, &[u8]>,
+    receipts: &Table<'_, &[u8], &[u8]>,
+    active_first_ts: Option<TimestampUs>,
+) -> Res<Option<W34RunMeta>> {
+    let meta_key = w34_run_meta_key(source_id, run_id);
+    if let Some(g) = meta_tbl.get(meta_key.as_str())? {
+        return Ok(Some(decode_json_row(g.value(), 512)?));
+    }
+    let mut run_pfx = make_scoped_key(source_id, run_id);
+    run_pfx.push(0);
+    let existing = scan_kv_prefix(receipts, &run_pfx)?;
+    if existing.is_empty() {
+        return Ok(None);
+    }
+    let (mut first_ts, mut expected_batches, mut committed, mut failed) =
+        (None, 0_u32, 0_u32, 0_u32);
+    for (_, vb) in existing {
+        let r = BatchReceipt::decode(&vb)?;
+        if expected_batches == 0 {
+            expected_batches = r.expected_batches;
+        } else if r.expected_batches != expected_batches {
+            return Err(StorageError::corrupt(
+                "inconsistent expected_batches in BATCH_RECEIPTS",
+            ));
+        }
+        first_ts = Some(first_ts.map_or(r.recorded_at_us, |cur: TimestampUs| {
+            cur.min(r.recorded_at_us)
+        }));
+        match r.status {
+            BatchReceiptStatus::Committed => committed = committed.saturating_add(1),
+            BatchReceiptStatus::Failed => failed = failed.saturating_add(1),
+        }
+    }
+    let first_recorded_at_us = first_ts.expect("non-empty");
+    let run_seq = if active_first_ts.is_some_and(|act_ts| first_recorded_at_us < act_ts) {
+        0
+    } else {
+        counters.next_w34_run_seq = counters
+            .next_w34_run_seq
+            .checked_add(1)
+            .ok_or_else(|| StorageError::io("w34 run seq overflow"))?;
+        counters.next_w34_run_seq
+    };
+    let meta = W34RunMeta {
+        run_seq,
+        first_recorded_at_us,
+        expected_batches,
+        committed_batches: committed,
+        failed_batches: failed,
+    };
+    meta_tbl.insert(meta_key.as_str(), encode_json_row(&meta).as_slice())?;
+    Ok(Some(meta))
+}
+
 fn apply_batch_receipt(
     receipt: &BatchReceipt,
     counters: &mut StoreCounters,
@@ -1643,9 +1708,34 @@ fn apply_batch_receipt(
         return Err(StorageError::conflict("run changed expected_batches"));
     }
 
+    let prev_cov = coverage
+        .get(receipt.source_id.as_str())?
+        .map(|g| IndexCoverageRow::decode(g.value()))
+        .transpose()?;
+    let active_meta = if let Some(ref prev) = prev_cov
+        && prev.run_id != receipt.run_id
+    {
+        load_or_backfill_w34_run_meta(
+            receipt.source_id.as_str(),
+            prev.run_id.as_str(),
+            counters,
+            meta_tbl,
+            receipts,
+            None,
+        )?
+    } else {
+        None
+    };
+
     let meta_key = w34_run_meta_key(receipt.source_id.as_str(), receipt.run_id.as_str());
-    let mut run_meta = if let Some(g) = meta_tbl.get(meta_key.as_str())? {
-        let m: W34RunMeta = decode_json_row(g.value(), 512)?;
+    let mut run_meta = if let Some(m) = load_or_backfill_w34_run_meta(
+        receipt.source_id.as_str(),
+        receipt.run_id.as_str(),
+        counters,
+        meta_tbl,
+        receipts,
+        active_meta.as_ref().map(|a| a.first_recorded_at_us),
+    )? {
         if m.expected_batches != receipt.expected_batches {
             return Err(StorageError::conflict("run changed expected_batches"));
         }
@@ -1687,25 +1777,17 @@ fn apply_batch_receipt(
     receipts.insert(full_key.as_slice(), receipt.encode().as_slice())?;
     meta_tbl.insert(meta_key.as_str(), encode_json_row(&run_meta).as_slice())?;
 
-    let prev_cov = coverage
-        .get(receipt.source_id.as_str())?
-        .map(|g| IndexCoverageRow::decode(g.value()))
-        .transpose()?;
     let should_update = match prev_cov {
         None => true,
         Some(ref prev) if prev.run_id == receipt.run_id => true,
-        Some(ref prev) => {
-            let active_key = w34_run_meta_key(receipt.source_id.as_str(), prev.run_id.as_str());
-            match meta_tbl.get(active_key.as_str())? {
-                Some(g) => {
-                    let active: W34RunMeta = decode_json_row(g.value(), 512)?;
-                    !is_retry
-                        && run_meta.run_seq > active.run_seq
-                        && receipt.recorded_at_us >= active.first_recorded_at_us
-                }
-                None => true,
+        Some(_) => match active_meta {
+            Some(ref active) => {
+                !is_retry
+                    && run_meta.run_seq > active.run_seq
+                    && receipt.recorded_at_us >= active.first_recorded_at_us
             }
-        }
+            None => true,
+        },
     };
     if should_update {
         let cov = IndexCoverageRow {
@@ -2180,6 +2262,21 @@ mod tests {
             ro.close().unwrap();
         }
 
+        // While reader_thread STILL holds lock_r(&st.db), ensure_not_poisoned() MUST fail fast
+        // without blocking on poison_detail!
+        let st_probe = Arc::clone(&st);
+        let (probe_tx, probe_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = probe_tx.send(st_probe.ensure_not_poisoned());
+        });
+        let probe_res = probe_rx
+            .recv_timeout(Duration::from_millis(500))
+            .expect("ensure_not_poisoned must not stall on poison_detail while readers drain");
+        assert!(matches!(
+            probe_res,
+            Err(StorageError::KernelPoisoned { .. })
+        ));
+
         release_read_tx.send(()).unwrap();
         reader_thread.join().unwrap();
         let err = poison_thread.join().unwrap();
@@ -2201,5 +2298,147 @@ mod tests {
 
         drop(st);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[derive(Debug)]
+    struct FailCloseBackend {
+        inner: redb::backends::InMemoryBackend,
+        fail_close: Arc<AtomicBool>,
+    }
+    impl StorageBackend for FailCloseBackend {
+        fn len(&self) -> Result<u64, BackendError> {
+            self.inner.len()
+        }
+        fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), BackendError> {
+            self.inner.read(offset, out)
+        }
+        fn set_len(&self, len: u64) -> Result<(), BackendError> {
+            self.inner.set_len(len)
+        }
+        fn sync_data(&self) -> Result<(), BackendError> {
+            if self.fail_close.load(Ordering::SeqCst) {
+                return Err(BackendError::Io(std::io::Error::other(
+                    "simulated close EIO",
+                )));
+            }
+            self.inner.sync_data()
+        }
+        fn write(&self, offset: u64, data: &[u8]) -> Result<(), BackendError> {
+            self.inner.write(offset, data)
+        }
+        fn close(&self) -> Result<(), BackendError> {
+            if self.fail_close.load(Ordering::SeqCst) {
+                return Err(BackendError::Io(std::io::Error::other(
+                    "simulated close EIO",
+                )));
+            }
+            self.inner.close()
+        }
+        fwd_range!(try_lock_range -> bool, try_lock_shared_range -> bool, lock_range -> (), lock_shared_range -> (), unlock_range -> (), query_lock_range -> bool);
+    }
+
+    #[derive(Debug)]
+    struct FailDirtyHooks {
+        cleared_poison: Arc<AtomicBool>,
+    }
+    impl StorageHooks for FailDirtyHooks {
+        fn probe_full_sync(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn evict_page_cache(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn has_poison_marker(&self) -> std::io::Result<bool> {
+            Ok(true)
+        }
+        fn write_poison_artifacts(
+            &self,
+            _record: &PoisonRecord,
+        ) -> std::io::Result<Option<PathBuf>> {
+            Err(std::io::Error::other("poison persist EIO"))
+        }
+        fn clear_poison_marker(&self) -> std::io::Result<()> {
+            self.cleared_poison.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+        fn has_dirty_marker(&self) -> std::io::Result<bool> {
+            Ok(false)
+        }
+        fn set_dirty_marker(&self) -> std::io::Result<()> {
+            Err(std::io::Error::other("set_dirty_marker EEXIST"))
+        }
+        fn clear_dirty_marker(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn is_writer_lock_held(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn close_and_drop_do_not_deadlock_and_dirty_fail_keeps_poison_marker() {
+        // 1. p3/red-team#1: correlated close() + poison persist failure must NOT self-deadlock!
+        for via_close in [true, false] {
+            let dir = std::env::temp_dir().join(format!(
+                "gbrain-p3-close-deadlock-{via_close}-{}-{}",
+                std::process::id(),
+                now_utc_us()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            let fail_close = Arc::new(AtomicBool::new(false));
+            let backend = FailCloseBackend {
+                inner: redb::backends::InMemoryBackend::new(),
+                fail_close: Arc::clone(&fail_close),
+            };
+            let hooks = Arc::new(FailPoisonWrap {
+                inner: OsStorageHooks::new(dir.clone()),
+                evicts: Arc::new(AtomicUsize::new(0)),
+            });
+            let st = Storage::open_with_backend(backend, hooks, OpenOptions::default()).unwrap();
+            fail_close.store(true, Ordering::SeqCst);
+            let (done_tx, done_rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let res = if via_close {
+                    st.close()
+                } else {
+                    drop(st);
+                    Ok(())
+                };
+                let _ = done_tx.send(res);
+            });
+            let outcome = done_rx.recv_timeout(Duration::from_secs(2)).expect(
+                "close()/Drop must NOT self-deadlock on correlated close + poison persist failure",
+            );
+            if via_close {
+                assert!(matches!(outcome, Err(StorageError::KernelPoisoned { .. })));
+            }
+            let _ = fs::remove_dir_all(&dir);
+        }
+
+        // 2. p3/red-team#2: finish_open must NOT clear poison.marker when set_dirty_marker fails!
+        let dir_fd = std::env::temp_dir().join(format!(
+            "gbrain-p3-dirty-poison-{}-{}",
+            std::process::id(),
+            now_utc_us()
+        ));
+        let _ = fs::remove_dir_all(&dir_fd);
+        fs::create_dir_all(&dir_fd).unwrap();
+        let st_init = Storage::open(&dir_fd, OpenOptions::default()).unwrap();
+        st_init.close().unwrap();
+        let cleared = Arc::new(AtomicBool::new(false));
+        let res = Storage::open_fs_with_hooks(
+            &dir_fd,
+            OpenOptions::default(),
+            Arc::new(FailDirtyHooks {
+                cleared_poison: Arc::clone(&cleared),
+            }),
+        );
+        assert!(res.is_err());
+        assert!(
+            !cleared.load(Ordering::SeqCst),
+            "poison.marker must NOT be cleared when set_dirty_marker fails"
+        );
+        let _ = fs::remove_dir_all(&dir_fd);
     }
 }
