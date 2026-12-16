@@ -2,7 +2,7 @@
 important: regression
 ---
 
-**Recall now captures frontmatter `supersedes` links on the default schema pack, promotes live canonical superseding pages ahead of stale records, and surfaces supersession metadata in structured results.**
+**Recall now captures frontmatter `supersedes` links on the `gbrain-base` schema pack and packs that extend it, promotes live canonical superseding pages ahead of stale records, and surfaces supersession metadata in structured results.**
 
 ### Fixed
 - Declare `supersedes` in the bundled `gbrain-base` schema pack so `add_link` accepts `link_type: "supersedes"` on default brains without custom pack overrides.

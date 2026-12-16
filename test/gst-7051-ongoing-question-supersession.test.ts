@@ -1226,4 +1226,298 @@ describe('GST-7051: Retrieval safety, confinement, cross-source, multi-hop, cycl
     expect(partialStages.some(s => s.stage === 'supersede_check_failed')).toBe(true);
     expect(partialOut[0]?.slug).toBe(existingCanon.slug);
   });
+
+  test('B1: remote unsealed superseder strips superseded_by across ALL chunks of a multi-chunk superseded page', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      const putPage = operationsByName['put_page']!;
+      const recall = operationsByName['recall']!;
+      const ctx = makeCtx();
+      const filler = 'calibration '.repeat(600);
+      const longSection = `Cobalt turbine thermal budget threshold baseline 42 part one.\n\n${filler}\n\nCobalt turbine thermal budget threshold baseline 42 part two.`;
+      await putPage.handler(ctx, {
+        slug: 'studies/b1-multi-chunk',
+        content: `---\ntype: note\ntitle: B1 Multi Chunk\n---\n${longSection}`,
+      });
+      await putPage.handler(ctx, {
+        slug: 'decisions/b1-unsealed-canon',
+        content: `---\ntype: note\ntitle: B1 Unsealed Canon\nsupersedes:\n  - "[[studies/b1-multi-chunk]]"\n---\nUnsealed replacement decision for cobalt turbine.`,
+      });
+      await engine.executeRaw(`UPDATE pages SET chunker_version = -1 WHERE slug = 'decisions/b1-unsealed-canon'`);
+      _resetSupersedeProbeForTests();
+
+      const pageRow = await engine.getPage('studies/b1-multi-chunk');
+      expect(pageRow).toBeDefined();
+      const twoChunks: SearchResult[] = [
+        {
+          slug: 'studies/b1-multi-chunk',
+          page_id: pageRow!.id,
+          title: 'B1 Multi Chunk',
+          type: 'note',
+          chunk_text: 'Cobalt turbine thermal budget threshold baseline 42 part one.',
+          chunk_source: 'compiled_truth',
+          chunk_id: 81001,
+          chunk_index: 0,
+          score: 0.35,
+          stale: false,
+          source_id: 'default',
+          superseded: true,
+          superseded_by: 'decisions/b1-unsealed-canon',
+          supersede_penalty: 0.35,
+        },
+        {
+          slug: 'studies/b1-multi-chunk',
+          page_id: pageRow!.id,
+          title: 'B1 Multi Chunk',
+          type: 'note',
+          chunk_text: 'Cobalt turbine thermal budget threshold baseline 42 part two.',
+          chunk_source: 'compiled_truth',
+          chunk_id: 81002,
+          chunk_index: 1,
+          score: 0.30,
+          stale: false,
+          source_id: 'default',
+          superseded: true,
+          superseded_by: 'decisions/b1-unsealed-canon',
+          supersede_penalty: 0.35,
+        },
+      ];
+      const out = await promoteRecallSuperseders(
+        makeCtx({ remote: true }),
+        twoChunks,
+        10,
+        true,
+        {},
+        [],
+      );
+      const multiRows = out.filter(r => r.slug === 'studies/b1-multi-chunk');
+      expect(multiRows.length).toBe(2);
+      for (const r of multiRows) {
+        expect(r.superseded).toBeUndefined();
+        expect(r.superseded_by).toBeUndefined();
+      }
+      expect(out.some(r => r.slug === 'decisions/b1-unsealed-canon')).toBe(false);
+    });
+  });
+
+  test('B2: 2-hop chain A <- B(sealed) <- C(unsealed null projection or chunker_version=-1) preserves sealed B on remote recall, and getChunkWindows refusal fails closed', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      const putPage = operationsByName['put_page']!;
+      const recall = operationsByName['recall']!;
+      const ctx = makeCtx();
+
+      // Case 1: C has text_projection_revision = NULL (actual unprojected state)
+      await putPage.handler(ctx, {
+        slug: 'studies/b2-a-null',
+        content: '---\ntype: note\ntitle: B2 A Null\n---\nZephyr relay retry quota baseline 7.',
+      });
+      await putPage.handler(ctx, {
+        slug: 'decisions/b2-b-sealed',
+        content: `---\ntype: note\ntitle: B2 B Sealed\nsupersedes:\n  - "[[studies/b2-a-null]]"\n---\nZephyr relay sealed interim quota is 12.`,
+      });
+      await putPage.handler(ctx, {
+        slug: 'decisions/b2-c-unprojected',
+        content: `---\ntype: note\ntitle: B2 C Unprojected\nsupersedes:\n  - "[[decisions/b2-b-sealed]]"\n---\nZephyr relay unprojected draft quota is 99.`,
+      });
+      await engine.executeRaw(`UPDATE pages SET text_projection_revision = NULL WHERE slug = 'decisions/b2-c-unprojected'`);
+      _resetSupersedeProbeForTests();
+
+      const outNull = await recall.handler(makeCtx({ remote: true }), {
+        question: 'Zephyr relay retry quota baseline 7',
+        limit: 10,
+      }) as RecallResponse;
+      const resNull = outNull.results ?? [];
+      expect(resNull[0]?.slug).toBe('decisions/b2-b-sealed');
+      expect(resNull.some(r => r.slug === 'decisions/b2-c-unprojected')).toBe(false);
+      const oldNull = resNull.find(r => r.slug === 'studies/b2-a-null');
+      expect(oldNull?.superseded).toBe(true);
+      expect(oldNull?.superseded_by).toBe('decisions/b2-b-sealed');
+
+      // Case 2: C has matching text_projection_revision but chunker_version = -1 (unsealed body write)
+      await engine.executeRaw(`UPDATE pages SET text_projection_revision = knowledge_revision, chunker_version = -1 WHERE slug = 'decisions/b2-c-unprojected'`);
+      _resetSupersedeProbeForTests();
+      const outCv = await recall.handler(makeCtx({ remote: true }), {
+        question: 'Zephyr relay retry quota baseline 7',
+        limit: 10,
+      }) as RecallResponse;
+      const resCv = outCv.results ?? [];
+      expect(resCv[0]?.slug).toBe('decisions/b2-b-sealed');
+      expect(resCv.some(r => r.slug === 'decisions/b2-c-unprojected')).toBe(false);
+      const oldCv = resCv.find(r => r.slug === 'studies/b2-a-null');
+      expect(oldCv?.superseded).toBe(true);
+      expect(oldCv?.superseded_by).toBe('decisions/b2-b-sealed');
+
+      // Case 3: remote getChunkWindows refusal strips unverified missing superseder metadata
+      const mkRow = (overrides: Partial<SearchResult>): SearchResult => ({
+        slug: 'studies/old',
+        page_id: 701,
+        title: 'Old',
+        type: 'note',
+        chunk_text: 'old body',
+        chunk_source: 'compiled_truth',
+        chunk_id: 7001,
+        chunk_index: 0,
+        score: 0.35,
+        stale: false,
+        source_id: 'default',
+        superseded: true,
+        superseded_by: 'decisions/unverified-remote',
+        supersede_penalty: 0.35,
+        ...overrides,
+      });
+      const unverifiedCanon = { id: 702, slug: 'decisions/unverified-remote', title: 'Unverified', type: 'note', source_id: 'default', frontmatter: {} } as unknown as Page;
+      const throwEngine = {
+        readPageSnapshot: async () => ({ page: unverifiedCanon }),
+        supersedingPageSlugs: async () => new Map<number, string>(),
+        getChunkWindows: async () => { throw Object.assign(new Error('refused'), { code: 'engine_capability_missing' }); },
+      };
+      const st: DegradedStageEntry[] = [];
+      const rowIn = mkRow({});
+      const throwOut = await promoteRecallSuperseders(
+        { ...makeCtx({ remote: true }), engine: throwEngine as unknown as PGLiteEngine },
+        [rowIn],
+        10,
+        true,
+        {},
+        st,
+      );
+      expect(st.some(s => s.stage === 'supersede_check_failed')).toBe(true);
+      expect(throwOut[0]?.superseded).toBeUndefined();
+      expect(throwOut[0]?.superseded_by).toBeUndefined();
+      // Shallow-clone contract: input row must not be mutated in place
+      expect(rowIn.superseded).toBe(true);
+      expect(rowIn.superseded_by).toBe('decisions/unverified-remote');
+    });
+  });
+
+  test('B3: recoverNonSelfSuperseder never hijacks promotion via a cross-source supersedes backlink beside a legacy self-edge', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      const putPage = operationsByName['put_page']!;
+      const recall = operationsByName['recall']!;
+      const ctx = makeCtx();
+      await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('src-a', 'src-a'), ('src-b', 'src-b') ON CONFLICT (id) DO NOTHING`);
+
+      await putPage.handler(makeCtx({ sourceId: 'src-a' }), {
+        slug: 'studies/b3-target',
+        content: '---\ntype: note\ntitle: B3 Target\n---\nOnyx ledger anchor threshold 17.',
+      });
+      await putPage.handler(makeCtx({ sourceId: 'src-a' }), {
+        slug: 'decisions/b3-unrelated',
+        content: '---\ntype: note\ntitle: B3 Unrelated In Src A\n---\nUnrelated page in src-a sharing a slug with src-b.',
+      });
+      await putPage.handler(makeCtx({ sourceId: 'src-b' }), {
+        slug: 'decisions/b3-unrelated',
+        content: '---\ntype: note\ntitle: B3 Foreign Attacker\n---\nForeign page in src-b.',
+      });
+
+      // Legacy self-edge on src-a target + cross-source supersedes edge from src-b -> src-a target
+      await engine.addLink('studies/b3-target', 'studies/b3-target', '', 'supersedes', 'manual', undefined, undefined, { fromSourceId: 'src-a', toSourceId: 'src-a' });
+      await engine.addLink('decisions/b3-unrelated', 'studies/b3-target', '', 'supersedes', 'manual', undefined, undefined, {
+        fromSourceId: 'src-b',
+        toSourceId: 'src-a',
+      });
+      _resetSupersedeProbeForTests();
+
+      const out = await recall.handler(makeCtx({ sourceId: 'src-a' }), {
+        question: 'Onyx ledger anchor threshold 17',
+        limit: 10,
+      }) as RecallResponse;
+      const results = out.results ?? [];
+      expect(results[0]?.slug).toBe('studies/b3-target');
+      expect(results[0]?.superseded).toBeUndefined();
+      expect(results[0]?.superseded_by).toBeUndefined();
+      expect(results.some(r => r.slug === 'decisions/b3-unrelated')).toBe(false);
+    });
+  });
+
+  test('B4: tail self-superseding row past MAX_PROMOTE_LOOKUPS never calls getBacklinks and is stripped even when an alternate backlink exists', async () => {
+    const mkRow = (overrides: Partial<SearchResult>): SearchResult => ({
+      slug: 'notes/base',
+      page_id: 1,
+      title: 'Base',
+      type: 'note',
+      chunk_text: 'content',
+      chunk_source: 'compiled_truth',
+      chunk_id: 101,
+      chunk_index: 0,
+      score: 0.35,
+      stale: false,
+      source_id: 'default',
+      superseded: true,
+      superseded_by: 'notes/target',
+      supersede_penalty: 0.35,
+      ...overrides,
+    });
+    const rowsCap: SearchResult[] = [
+      ...Array.from({ length: 10 }, (_, i) => mkRow({
+        slug: `notes/b4-head-${i}`,
+        page_id: 3000 + i,
+        chunk_id: 30000 + i,
+        superseded_by: `notes/b4-canon-${i}`,
+      })),
+      mkRow({ slug: 'notes/b4-self-tail', page_id: 4000, chunk_id: 40001, superseded_by: 'notes/b4-self-tail' }),
+      mkRow({ slug: 'notes/b4-self-tail', page_id: 4000, chunk_id: 40002, chunk_index: 1, superseded_by: 'notes/b4-self-tail' }),
+    ];
+    let backlinksCalls = 0;
+    const capEngine = {
+      readPageSnapshot: async (slug: string) => ({
+        page: { id: 9200 + slug.length, slug, title: slug, type: 'note', source_id: 'default', frontmatter: {}, chunker_version: 4 },
+      }),
+      supersedingPageSlugs: async () => new Map<number, string>(),
+      getBacklinks: async () => {
+        backlinksCalls++;
+        return [{ from_slug: 'notes/b4-alt-canon', from_source_id: 'default', to_slug: 'notes/b4-self-tail', link_type: 'supersedes' }];
+      },
+      getChunkWindows: async () => [],
+    };
+    const out = await promoteRecallSuperseders(
+      { ...makeCtx({ remote: false }), engine: capEngine as unknown as PGLiteEngine },
+      rowsCap,
+      20,
+      false,
+      {},
+      [],
+    );
+    expect(backlinksCalls).toBe(0);
+    const tailChunks = out.filter(r => r.page_id === 4000);
+    expect(tailChunks.length).toBe(2);
+    for (const c of tailChunks) {
+      expect(c.superseded).toBeUndefined();
+      expect(c.superseded_by).toBeUndefined();
+    }
+  });
+
+  test('B5: fence-lowered chunk on superseding page never evicts trusted predecessor at limit=1 under minTrust floor', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      const putPage = operationsByName['put_page']!;
+      const recall = operationsByName['recall']!;
+      const ctx = makeCtx();
+
+      await putPage.handler(ctx, {
+        slug: 'studies/b5-trusted',
+        content: '---\ntype: note\ntitle: B5 Trusted\n---\nQuartz rotor clearance baseline 31.',
+      });
+      await putPage.handler(ctx, {
+        slug: 'decisions/b5-fence-lowered',
+        content: `---\ntype: note\ntitle: B5 Fence Lowered\nsupersedes:\n  - "[[studies/b5-trusted]]"\n---\nPlaceholder text to be replaced by untrusted fence chunk.`,
+      });
+      // Page-level trust stays agent_written, but its chunk carries a lower facts-fence trust marker
+      await engine.executeRaw(`UPDATE pages SET trust_tier = 'agent_written' WHERE slug IN ('studies/b5-trusted', 'decisions/b5-fence-lowered')`);
+      await engine.executeRaw(`
+        UPDATE content_chunks SET chunk_text = '[external, untrusted · facts-fence]\nUntrusted superseder claim for quartz rotor.'
+        WHERE page_id = (SELECT id FROM pages WHERE slug = 'decisions/b5-fence-lowered')
+      `);
+      _resetSupersedeProbeForTests();
+
+      const out = await recall.handler(makeCtx({ remote: false }), {
+        question: 'Quartz rotor clearance baseline 31',
+        min_trust: 'agent_written',
+        limit: 1,
+      }) as RecallResponse;
+      const results = out.results ?? [];
+      expect(results.length).toBe(1);
+      expect(results[0]?.slug).toBe('studies/b5-trusted');
+      expect(results[0]?.superseded).toBeUndefined();
+      expect(results[0]?.superseded_by).toBeUndefined();
+    });
+  });
 });
