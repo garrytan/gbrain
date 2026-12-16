@@ -80,7 +80,12 @@ function watchLiveJit(match: RegExp): { seen: string[]; restore: () => void } {
     stalePageId = Number(stale!.id);
   }, 120_000);
 
-  afterAll(async () => { await teardownDB(); });
+  afterAll(async () => {
+    if (engine) {
+      await engine.executeRaw("DELETE FROM slug_aliases WHERE source_id = 'default' AND alias_slug = 'notes/old-canon-example'");
+    }
+    await teardownDB();
+  });
 
   test('readIdentitySiblings, siblingCanonical, and readOrTokenShares disable JIT per statement with exact result parity', async () => {
     const jitOn = await oneConnection(['SET jit = on', 'SET jit_above_cost = 0']);

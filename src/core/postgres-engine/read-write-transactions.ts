@@ -39,7 +39,7 @@ function isPool(conn: unknown): conn is Sql {
   return typeof (conn as { reserve?: unknown }).reserve === 'function' && typeof (conn as { begin?: unknown }).begin === 'function';
 }
 
-function standbyRefusal(error: unknown): boolean {
+export function standbyRefusal(error: unknown): boolean {
   return codeOf(error) === '0A000' && /read-write mode during recovery/i.test(String((error as { message?: unknown }).message ?? ''));
 }
 

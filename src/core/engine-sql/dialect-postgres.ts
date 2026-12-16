@@ -30,6 +30,7 @@ import { requestSignal } from '../request-signal.ts';
 import { holdSearchConnection } from '../search/connection-budget.ts';
 import {
   isJsonbParam,
+  throwIfAborted,
   type DialectCapabilities,
   type ExecResult,
   type QueryOpts,
@@ -82,6 +83,7 @@ export function postgresExecutor(conn: PgConn, deps: PostgresExecutorDeps): SqlE
       return query<R>(text, params, opts);
     },
     async executeRaw<R = Row>(sql: string, params?: unknown[], opts?: RawQueryOpts): Promise<R[]> {
+      throwIfAborted(opts);
       deps.gauge.acquire('raw');
       try {
         if (opts?.jitOff) {

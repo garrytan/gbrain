@@ -222,4 +222,136 @@ describe('statement-local jitOff on hot search reads', () => {
       "SELECT set_config('jit', $1, true)",
     ]);
   });
+
+  test('postgresExecutor.executeRaw with jitOff rejects pre-aborted signal before sending SQL', async () => {
+    const ac = new AbortController();
+    ac.abort();
+    for (const inTransaction of [false, true]) {
+      const sent: string[] = [];
+      const conn = {
+        unsafe: (q: string) => {
+          sent.push(q);
+          const p = Promise.resolve([{ jit: 'on' }]);
+          return Object.assign(p, { execute: () => p });
+        },
+        reserve: async () => { throw new Error('must not reserve'); },
+      };
+      const exec = postgresExecutor(conn as never, {
+        runUnsafe: (async () => { throw new Error('must not runUnsafe'); }) as never,
+        gauge: new CheckoutGauge(),
+        inTransaction,
+      });
+      await expect(exec.executeRaw('SELECT 1', [], { jitOff: true, signal: ac.signal })).rejects.toMatchObject({ name: 'AbortError' });
+      expect(sent).toEqual([]);
+    }
+  });
+
+  test('postgresExecutor.transaction propagates inTransaction: true to executeRaw({ jitOff: true })', async () => {
+    const sent: string[] = [];
+    const txConn = {
+      unsafe: (q: string) => {
+        sent.push(q);
+        const p = Promise.resolve(q.includes("current_setting('jit')") ? [{ jit: 'on' }] : [{ ok: 1 }]);
+        return Object.assign(p, { execute: () => p });
+      },
+    };
+    const pool = {
+      begin: (_mode: unknown, fn: (tx: unknown) => Promise<unknown>) => fn(txConn),
+      reserve: async () => { throw new Error('must not reserve inside transaction'); },
+    };
+    const exec = postgresExecutor(pool as never, {
+      runUnsafe: (async () => { throw new Error('unexpected'); }) as never,
+      gauge: new CheckoutGauge(),
+    });
+    expect(await exec.transaction((tx) => tx.executeRaw('SELECT 1', [], { jitOff: true }))).toEqual([{ ok: 1 }]);
+    expect(sent).toEqual([
+      "SELECT current_setting('jit') AS jit",
+      'SET LOCAL jit = off',
+      'SELECT 1',
+      "SELECT set_config('jit', $1, true)",
+    ]);
+  });
+
+  test('postgresExecutor.executeRaw({ jitOff: true }) falls back to BEGIN on hot-standby 0A000 and caches per pool', async () => {
+    const sent: string[] = [];
+    let standby = true;
+    const standbyErr = Object.assign(new Error('cannot set transaction read-write mode during recovery'), { code: '0A000' });
+    const roErr = Object.assign(new Error('cannot execute INSERT in a read-only transaction'), { code: '25006' });
+    let failWritesInPlainBegin = false;
+    let inReadWrite = false;
+    const pool = {
+      unsafe: (q: string) => {
+        sent.push(q);
+        const p = Promise.resolve([{ jit: 'on' }]);
+        return Object.assign(p, { execute: () => p });
+      },
+      reserve: async () => ({
+        unsafe: (q: string) => {
+          sent.push(q);
+          const run = () => {
+            if (q.startsWith('BEGIN READ WRITE')) {
+              inReadWrite = !standby;
+              return standby ? Promise.reject(standbyErr) : Promise.resolve([]);
+            }
+            if (q.startsWith('BEGIN')) {
+              inReadWrite = false;
+              return Promise.resolve([]);
+            }
+            if (q.startsWith('INSERT') && (standby || (failWritesInPlainBegin && !inReadWrite))) return Promise.reject(roErr);
+            return Promise.resolve([{ ok: 1 }]);
+          };
+          const query = {
+            simple: () => ({ execute: run }),
+            execute: run,
+          };
+          return query;
+        },
+        release: () => {},
+        discard: () => {},
+      }),
+    };
+    const exec = postgresExecutor(pool as never, {
+      runUnsafe: (async () => { throw new Error('unexpected'); }) as never,
+      gauge: new CheckoutGauge(),
+    });
+
+    // Call 1 on hot standby: BEGIN READ WRITE fails 0A000 -> retries inside BEGIN; SET LOCAL jit = off
+    expect(await exec.executeRaw('SELECT 1', [], { jitOff: true })).toEqual([{ ok: 1 }]);
+    expect(sent).toEqual([
+      "SELECT current_setting('jit') AS jit",
+      'BEGIN READ WRITE; SET LOCAL jit = off',
+      'SELECT 1',
+      'COMMIT',
+      'BEGIN; SET LOCAL jit = off',
+      'SELECT 1',
+      'COMMIT',
+    ]);
+
+    // Call 2 on same hot-standby pool: skips BEGIN READ WRITE directly
+    sent.length = 0;
+    expect(await exec.executeRaw('SELECT 2', [], { jitOff: true })).toEqual([{ ok: 1 }]);
+    expect(sent).toEqual([
+      'BEGIN; SET LOCAL jit = off',
+      'SELECT 2',
+      'COMMIT',
+    ]);
+
+    // Write on hot standby still reports 25006 (not 0A000) and keeps pool marked standby
+    sent.length = 0;
+    await expect(exec.executeRaw('INSERT INTO pages VALUES (1)', [], { jitOff: true })).rejects.toMatchObject({ code: '25006' });
+    sent.length = 0;
+    expect(await exec.executeRaw('SELECT 3', [], { jitOff: true })).toEqual([{ ok: 1 }]);
+    expect(sent[0]).toBe('BEGIN; SET LOCAL jit = off');
+
+    // After promotion to primary with inherited default_transaction_read_only = on, 25006 self-heals back to BEGIN READ WRITE
+    standby = false;
+    failWritesInPlainBegin = true;
+    sent.length = 0;
+    expect(await exec.executeRaw('INSERT INTO pages VALUES (2)', [], { jitOff: true })).toEqual([{ ok: 1 }]);
+    expect(sent[0]).toBe('BEGIN; SET LOCAL jit = off');
+    expect(sent).toContain('BEGIN READ WRITE; SET LOCAL jit = off');
+    sent.length = 0;
+    expect(await exec.executeRaw('SELECT 4', [], { jitOff: true })).toEqual([{ ok: 1 }]);
+    expect(sent[0]).toBe('BEGIN READ WRITE; SET LOCAL jit = off');
+  });
 });

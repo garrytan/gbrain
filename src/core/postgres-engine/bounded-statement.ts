@@ -25,7 +25,7 @@
  */
 import type postgres from '#postgres';
 import { reserveWithCancellation } from './cancellation.ts';
-import { READ_WRITE_BEGIN } from './read-write-transactions.ts';
+import { isReadOnlyTransactionError, READ_WRITE_BEGIN, standbyRefusal } from './read-write-transactions.ts';
 import type { CheckoutGauge } from '../pool-gauge.ts';
 import { ReadDeadlineError } from '../read-deadline.ts';
 import { holdSearchConnection } from '../search/connection-budget.ts';
@@ -33,21 +33,27 @@ import { holdSearchConnection } from '../search/connection-budget.ts';
 type Sql = ReturnType<typeof postgres>;
 export type RunStatement = <T>(conn: Sql, sql: string, params: unknown[] | undefined, opts: { signal?: AbortSignal; prepare?: boolean }) => Promise<T[]>;
 
+const STANDBY_POOL = Symbol('gbrain.postgres.standbyPool');
+const isStandbyPool = (conn: object): boolean => Boolean((conn as Record<symbol, boolean>)[STANDBY_POOL]);
+const setStandbyPool = (conn: object, standby: boolean): void => {
+  try { (conn as Record<symbol, boolean>)[STANDBY_POOL] = standby; } catch { /* non-extensible pool handle */ }
+};
+
 // engine-sql-ok: transaction control around a caller's statement (BEGIN / SET LOCAL statement_timeout / SET LOCAL jit / COMMIT), no storage-domain SQL
 export async function runBoundedStatement<T>(conn: Sql, sql: string, params: unknown[] | undefined,
   opts: { timeoutMs?: number; deadlineAt?: number; signal?: AbortSignal; jitOff?: boolean; prepare?: boolean }, onReserved: () => void, run?: RunStatement): Promise<T[]> {
   const reserved = opts.signal ? await reserveWithCancellation(reserve => conn.reserve(reserve), opts.signal) : await conn.reserve();
   onReserved();
-  const settings = opts.jitOff ? ['SET LOCAL jit = off'] : [];
-  if (opts.timeoutMs !== undefined) {
-    // #6696 B1: an absolute deadline is re-read after the pool wait, so time spent waiting for a connection is not granted again.
-    const ms = Math.max(1, Math.ceil(opts.deadlineAt !== undefined ? Math.min(opts.timeoutMs, opts.deadlineAt - Date.now()) : opts.timeoutMs));
-    settings.push(`SET LOCAL statement_timeout = ${ms}`);
-  }
   let discarded = false;
   let onAbort: (() => void) | undefined;
-  try {
-    const open = reserved.unsafe([READ_WRITE_BEGIN, ...settings].join('; ')).simple().execute();
+  const runOnce = async (begin: string): Promise<PromiseSettledResult<unknown>[]> => {
+    const settings = opts.jitOff ? ['SET LOCAL jit = off'] : [];
+    if (opts.timeoutMs !== undefined) {
+      // #6696 B1: an absolute deadline is re-read after the pool wait, so time spent waiting for a connection is not granted again.
+      const ms = Math.max(1, Math.ceil(opts.deadlineAt !== undefined ? Math.min(opts.timeoutMs, opts.deadlineAt - Date.now()) : opts.timeoutMs));
+      settings.push(`SET LOCAL statement_timeout = ${ms}`);
+    }
+    const open = reserved.unsafe([begin, ...settings].join('; ')).simple().execute();
     // A cancellable statement is issued through `run`, which awaits the query and so enqueues it a microtask
     // later than `execute()` would: COMMIT then waits for it to settle instead of being pipelined ahead of it.
     const cancellable = opts.timeoutMs === undefined && opts.signal && run;
@@ -57,18 +63,44 @@ export async function runBoundedStatement<T>(conn: Sql, sql: string, params: unk
     const commit = () => reserved.unsafe('COMMIT').execute();
     const close = cancellable ? read.then(commit, commit) : commit();
     const statement = Promise.allSettled([open, read, close]);
-    const settled = opts.signal && !cancellable
-      ? await Promise.race([statement, new Promise<never>((_, reject) => {
-        onAbort = () => {
-          discarded = true;
-          try { void Promise.resolve((read as { cancel?: () => unknown }).cancel?.()).catch(() => {}); } catch { /* the discard below still retires it */ }
-          reserved.discard();
-          reject(new DOMException('aborted', 'AbortError'));
-        };
-        if (opts.signal!.aborted) onAbort();
-        else opts.signal!.addEventListener('abort', onAbort, { once: true });
-      })])
-      : await statement;
+    try {
+      return opts.signal && !cancellable
+        ? await Promise.race([statement, new Promise<never>((_, reject) => {
+          onAbort = () => {
+            discarded = true;
+            try { void Promise.resolve((read as { cancel?: () => unknown }).cancel?.()).catch(() => {}); } catch { /* the discard below still retires it */ }
+            reserved.discard();
+            reject(new DOMException('aborted', 'AbortError'));
+          };
+          if (opts.signal!.aborted) onAbort();
+          else opts.signal!.addEventListener('abort', onAbort, { once: true });
+        })])
+        : await statement;
+    } finally {
+      if (onAbort) {
+        opts.signal?.removeEventListener('abort', onAbort);
+        onAbort = undefined;
+      }
+    }
+  };
+  try {
+    const begin = isStandbyPool(conn) ? 'BEGIN' : READ_WRITE_BEGIN;
+    let settled = await runOnce(begin);
+    if (begin === READ_WRITE_BEGIN && settled[0].status === 'rejected' && standbyRefusal(settled[0].reason)) {
+      setStandbyPool(conn, true);
+      if (opts.signal?.aborted) throw new DOMException('aborted', 'AbortError');
+      settled = await runOnce('BEGIN');
+    } else if (begin === 'BEGIN' && settled[1].status === 'rejected' && isReadOnlyTransactionError(settled[1].reason)) {
+      setStandbyPool(conn, false);
+      if (opts.signal?.aborted) throw new DOMException('aborted', 'AbortError');
+      const original = settled[1].reason;
+      const retried = await runOnce(READ_WRITE_BEGIN);
+      if (retried[0].status === 'rejected' && standbyRefusal(retried[0].reason)) {
+        setStandbyPool(conn, true);
+        throw original;
+      }
+      settled = retried;
+    }
     for (const outcome of settled) if (outcome.status === 'rejected') throw outcome.reason;
     return (settled[1] as PromiseFulfilledResult<unknown>).value as T[];
   } finally {
