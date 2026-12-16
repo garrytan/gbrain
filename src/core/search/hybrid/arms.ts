@@ -26,6 +26,7 @@ import { isDatetimeInputError, warnOncePerProcess } from '../../utils.ts';
 import { withUrgentSearchConnections } from '../connection-budget.ts';
 import { hasCJK } from '../../cjk.ts';
 import { compileVariantWebsearchQuery, filterExcludedRows } from '../query-operators.ts';
+import { recordSearchArmAttempt, recordSearchArmStatus, trackSearchArm } from '../outcome-telemetry.ts';
 
 export interface LexicalArms {
   earlyModality: ModalityMode;
@@ -91,7 +92,7 @@ export async function runLexicalArms(
     earlyModality === 'image'
       ? [[], []]
       : await Promise.all([
-          req.timer.overlap('keyword_arm', engine.searchKeyword(lexicalQuery, kwOpts)).catch((err: unknown) => {
+          req.timer.overlap('keyword_arm', trackSearchArm('keyword', () => engine.searchKeyword(lexicalQuery, kwOpts))).catch((err: unknown) => {
             if (isDatetimeInputError(err)) throw err;
             // An engine that refuses an option (the Rust engine's engine_capability_missing) must not read as an empty arm.
             rethrowCapabilityRefusal(err);
@@ -107,7 +108,7 @@ export async function runLexicalArms(
             warnOncePerProcess('search-keyword-arm-failed', `[gbrain] searchKeyword arm failed (fail-open, keyword candidates skipped): ${reason}`);
             return [] as SearchResult[];
           }),
-          req.timer.overlap('title_arm', engine.searchTitles(lexicalQuery, searchOpts)).catch((err: unknown) => {
+          req.timer.overlap('title_arm', trackSearchArm('title', () => engine.searchTitles(lexicalQuery, searchOpts))).catch((err: unknown) => {
             if (isDatetimeInputError(err)) throw err;
             rethrowCapabilityRefusal(err);
             if (isDbAccessFailure(err)) titleAccessError = err;
@@ -128,7 +129,7 @@ export async function runLexicalArms(
     const orFallback = operators.compiledOrFallbackQuery;
     const [kwOr, titleOr] = await Promise.all([
       keywordResults.length === 0
-        ? engine.searchKeyword(orFallback, { ...kwOpts, orFallback: false })
+        ? trackSearchArm('keyword', () => engine.searchKeyword(orFallback, { ...kwOpts, orFallback: false }))
             .then(rows => filterExcludedRows(rows, operators).map(r => ({ ...r, keyword_relaxed: true as const })))
             .catch((err: unknown) => {
               if (isDatetimeInputError(err)) throw err;
@@ -139,7 +140,7 @@ export async function runLexicalArms(
             })
         : Promise.resolve(keywordResults),
       titleResults.length === 0
-        ? engine.searchTitles(orFallback, { ...searchOpts, orFallback: false })
+        ? trackSearchArm('title', () => engine.searchTitles(orFallback, { ...searchOpts, orFallback: false }))
             .then(rows => filterExcludedRows(rows, operators).map(r => ({ ...r, keyword_relaxed: true as const })))
             .catch((err: unknown) => {
               if (isDatetimeInputError(err)) throw err;
@@ -255,6 +256,10 @@ export async function buildRelationalList(req: HybridRequest): Promise<SearchRes
       planner: resolvedMode.relational_planner,
       orientOneHop: resolvedMode.relational_orient_onehop ?? resolvedMode.relational_planner,
       onMeta: (m) => {
+        if (m.kind !== null && m.plan?.status !== 'unsupported') {
+          recordSearchArmAttempt('relational');
+          recordSearchArmStatus('relational', m.errored ? (m.timed_out ? 'timeout' : 'error') : 'ok');
+        }
         if (m.plan) req.relationalPlan = m.plan;
         opts?.onRelationalMeta?.(m);
       },
@@ -398,13 +403,14 @@ async function runVectorSearchArm(
 ): Promise<{ list: SearchResult[]; timedOutEmpty: boolean }> {
   let timedOut = false;
   const origOnMeta = opts.onVectorPoolMeta;
-  const list = await engine.searchVector(embedding, {
+  const list = await trackSearchArm('vector', () => engine.searchVector(embedding, {
     ...opts,
     onVectorPoolMeta: (m: VectorPoolMeta) => {
       if (m.underfilled && m.reason === 'deadline') timedOut = true;
       origOnMeta?.(m);
     },
-  });
+  }));
+  if (timedOut) recordSearchArmStatus('vector', 'timeout');
   return { list, timedOutEmpty: list.length === 0 && timedOut };
 }
 

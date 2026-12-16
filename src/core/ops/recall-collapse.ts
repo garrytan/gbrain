@@ -23,6 +23,7 @@ import { isKeywordStatementTimeout, keywordOnlyBounds } from '../search/keyword-
 import { searchLimitCap } from '../search/eval-pool-depth.ts';
 import { filterExcludedRows, sanitizeLiteralWebsearchQuery, type ParsedQueryOperators } from '../search/query-operators.ts';
 import { QUARANTINE_KEY } from '../quarantine.ts';
+import { trackSearchArm } from '../search/outcome-telemetry.ts';
 import { isDatetimeInputError } from '../utils.ts';
 
 const MAX_SUPERSEDE_HOPS = 5;
@@ -433,7 +434,7 @@ export async function recallKeylessKeywordRows(
   };
   const runKeyword = async (query: string, opts: SearchOpts): Promise<{ rows: SearchResult[]; timedOut: boolean }> => {
     try {
-      return { rows: await ctx.engine.searchKeyword(query, opts), timedOut: false };
+      return { rows: await trackSearchArm('keyword', () => ctx.engine.searchKeyword(query, opts)), timedOut: false };
     } catch (err) {
       rethrowCapabilityRefusal(err);
       if (err instanceof OperationError || isDatetimeInputError(err)) throw err;
