@@ -42,7 +42,7 @@ TMPOUT="$(mktemp -t gbrain-doctor-XXXXXXXX)"
 # shellcheck disable=SC2064
 trap "rm -f \"$TMPOUT\"" EXIT
 
-GBRAIN_SKILLS_DIR="$SKILLS_ROOT/skills" bun run src/cli.ts doctor --fast --json >"$TMPOUT" 2>/dev/null || true
+GBRAIN_SKILLS_DIR="$SKILLS_ROOT/skills" bun src/cli.ts doctor --fast --json >"$TMPOUT" 2>/dev/null || true
 
 # Extract the skill_brain_first check status. Use python3 (already a
 # repo-wide dependency via image-decoders + admin tooling) so we don't

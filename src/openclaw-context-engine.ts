@@ -193,7 +193,17 @@ function addBounded(set: Set<string>, value: string | undefined): void {
 
 function estimatePassThroughTokens(messages: readonly { content?: unknown }[]): number {
   return messages.reduce((sum, message) => {
-    const text = typeof message?.content === 'string' ? message.content : JSON.stringify(message?.content);
+    if (!message || typeof message !== 'object') return sum;
+    let text: string | undefined;
+    if (typeof message.content === 'string') {
+      text = message.content;
+    } else if (message.content !== undefined) {
+      try {
+        text = JSON.stringify(message.content);
+      } catch { // silent-read-ok: circular or non-serializable message content counts as 0 tokens
+        text = '';
+      }
+    }
     return sum + (typeof text === 'string' ? Math.ceil(text.length / 4) : 0);
   }, 0);
 }
