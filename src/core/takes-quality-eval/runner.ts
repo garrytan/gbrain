@@ -228,6 +228,7 @@ type JudgeSlot = SlotResult & { _usage?: ChatCallUsage; _unknownUsage?: boolean;
 async function callOneModel(
   modelId: string,
   systemPrompt: string,
+  budgetUsd: number | null,
   abortSignal?: AbortSignal,
 ): Promise<JudgeSlot> {
   try {
@@ -237,6 +238,7 @@ async function callOneModel(
       system: TAKES_JUDGE_SYSTEM_PROMPT,
       messages: [{ role: 'user', content: systemPrompt }],
       maxTokens: callOpts.maxTokens,
+      ...(budgetUsd !== null ? { maxRetries: 0 } : {}),
       abortSignal,
       allowFallback: false,
       ...(callOpts.thinking ? { thinking: callOpts.thinking } : {}),
@@ -440,7 +442,7 @@ export async function runEval(engine: BrainEngine, opts: RunOpts = {}): Promise<
               modelId: m,
               error: `provider_unavailable: ${formatUnavailableJudgeHint(m)}`,
             })
-          : callOneModel(m, prompt, opts.abortSignal),
+          : callOneModel(m, prompt, budgetUsd, opts.abortSignal),
       ),
     );
     const slots: JudgeSlot[] = [];
@@ -478,7 +480,7 @@ export async function runEval(engine: BrainEngine, opts: RunOpts = {}): Promise<
         corrections.push({ cycle, modelId: m, first_error: firstError, corrected: null, skipped_reason: skipped });
         continue;
       }
-      const retry = await callOneModel(m, corrPrompt, opts.abortSignal);
+      const retry = await callOneModel(m, corrPrompt, budgetUsd, opts.abortSignal);
       settle(retry, corrProjected, corrInputTokens, true, corrKey);
       const retryError = retry.ok ? slotFormatFailure(retry) : retry.error;
       corrections.push({
