@@ -353,7 +353,8 @@ export class RelayStore {
       const byId = typeof revokedRow.grant_id === 'string' && revokedRow.grant_id.length > 0
         ? (this.prepare('SELECT * FROM relay_l1_grants WHERE grant_id = ? LIMIT 1').get(revokedRow.grant_id) as Record<string, unknown> | null)
         : null;
-      const clampedRevokedAt = Math.min(revokedRow.revoked_at_ms, this.nowFn());
+      const now = this.nowFn();
+      const clampedRevokedAt = revokedRow.revoked_at_ms <= now ? revokedRow.revoked_at_ms : 0;
       if (byId) {
         const rotated = rowToScopedGrant(byId);
         rotated.token_sha256 = normalized;
@@ -690,7 +691,10 @@ export class RelayStore {
       let effectiveRevoked: number | null = copy.revoked_at_ms != null
         ? (Number.isFinite(copy.revoked_at_ms) ? copy.revoked_at_ms : nowMs)
         : null;
-      for (const candidate of [floorRow?.revoked_at_ms, existingByToken?.revoked_at_ms, existingByIdRevoked]) {
+      const clampedFloor = !existingByToken && typeof floorRow?.revoked_at_ms === 'number' && Number.isFinite(floorRow.revoked_at_ms)
+        ? Math.min(floorRow.revoked_at_ms, nowMs)
+        : floorRow?.revoked_at_ms;
+      for (const candidate of [clampedFloor, existingByToken?.revoked_at_ms, existingByIdRevoked]) {
         if (typeof candidate === 'number' && Number.isFinite(candidate)) {
           effectiveRevoked = effectiveRevoked === null ? candidate : Math.min(effectiveRevoked, candidate);
         }

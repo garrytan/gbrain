@@ -594,9 +594,23 @@ describe('Fail-closed L1 secret scanning (B1a) and sanitized SECRET_BLOCKED audi
 
     const lookedUp = await store.grantStore.lookupByTokenSha256(expiredSha);
     expect(lookedUp).not.toBeNull();
-    expect(lookedUp!.revoked_at_ms!).toBeLessThanOrEqual(nowMs);
-    expect(lookedUp!.expires_at_ms).toBeLessThanOrEqual(nowMs);
+    expect(lookedUp!.revoked_at_ms).toBe(nowMs - 1_000);
+    expect(lookedUp!.expires_at_ms).toBe(nowMs - 1_000);
     expect(lookedUp!.allowed_tools).toEqual([]);
     expect(lookedUp!.allowed_source_ids).toEqual([]);
+    expect((await store.grantStore.lookupByTokenSha256(liveSha))!.revoked_at_ms).toBe(nowMs + 30_000);
+
+    // Backward clock skew after rotation: dead token present only in relay_l1_revoked_tokens with floor > nowMs must NOT resurrect via putGrant
+    const rotatedSha = '9'.repeat(64);
+    store.putGrant({ ...liveGrant, token_sha256: rotatedSha, expires_at_ms: nowMs + 120_000, revoked_at_ms: null });
+    nowMs -= 10_000; // simulate backward clock skew so liveSha's revoked_at_ms in relay_l1_revoked_tokens is > nowMs
+    store.putGrant({ ...liveGrant, token_sha256: liveSha, expires_at_ms: nowMs + 120_000, revoked_at_ms: null });
+    const afterSkewLive = await store.grantStore.lookupByTokenSha256(rotatedSha);
+    expect(afterSkewLive?.revoked_at_ms).toBe(1_750_000_030_000);
+    const afterSkewDead = await store.grantStore.lookupByTokenSha256(liveSha);
+    expect(afterSkewDead).not.toBeNull();
+    expect(afterSkewDead!.revoked_at_ms!).toBeLessThanOrEqual(nowMs);
+    expect(afterSkewDead!.expires_at_ms).toBeLessThanOrEqual(nowMs);
+    expect(afterSkewDead!.allowed_tools).toEqual([]);
   });
 });
