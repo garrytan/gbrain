@@ -41,7 +41,7 @@ import { hasReadPolicy, pageReadFilter } from './read-policy-sql.ts';
 import { boundedProjectedPrefix } from '../page-window/document.ts';
 import { boundedBodyPrefixSql, overlaidBoundedRows } from '../page-window/bounded-lead.ts';
 import { parseRelationalQuery, type RelationalQuery, type RelationVocab } from './relational-intent.ts';
-import { edgeValidityEnabled, normalizeStrictUtcTimestamp, strictUtcCutoffDay, temporalRelationshipFilterSql, type EdgeTemporalOpts } from '../link-validity.ts';
+import { edgeValidityEnabled, normalizeStrictUtcTimestamp, parseStrictUtcMicros, strictUtcCutoffDay, temporalRelationshipFilterSql, type EdgeTemporalOpts } from '../link-validity.ts';
 import { stampEvidence, type EvidenceOpts } from './evidence.ts';
 import { parseRelationalPlan } from './relational-plan.ts';
 import { chainStoredEdge, LINK_SIGNATURES, presentEdgeContext, resolveChainAnchors, runRelationalChain, type ChainAnchor, type ChainDiagnostics, type ChainStatus, type RelationalChainRow } from './relational-chain.ts';
@@ -163,8 +163,13 @@ function execRelationalRaw<T = Record<string, unknown>>(
   return engine.executeRaw<T>(sql, params);
 }
 
+const MIN_UTC_MICROS = parseStrictUtcMicros('0001-01-01T00:00:00Z', 'min').micros;
+const MAX_UTC_MICROS = parseStrictUtcMicros('9999-12-31T23:59:59.999999Z', 'max').micros;
+
 function cutoffAsOfDay(opts: Pick<RelationalArmOpts, 'beforeDate' | 'beforeDateInclusive'>): string | undefined {
   if (opts.beforeDate === undefined) return undefined;
+  const { micros } = parseStrictUtcMicros(opts.beforeDate, 'beforeDate');
+  if (!opts.beforeDateInclusive && micros <= MIN_UTC_MICROS) return undefined;
   return strictUtcCutoffDay(opts.beforeDate, opts.beforeDateInclusive, 'beforeDate');
 }
 
@@ -1037,6 +1042,13 @@ export async function searchTakesWithTemporalBounds(
     throw capabilityMissing('raw_sql', mode.kind === 'vector' ? 'searchTakesVector' : 'searchTakes');
   }
   const bounds = normalizedTemporalBounds(opts);
+  if (bounds.afterDate && bounds.beforeDate) {
+    const afterUs = parseStrictUtcMicros(bounds.afterDate, 'afterDate').micros;
+    const beforeUs = parseStrictUtcMicros(bounds.beforeDate, 'beforeDate').micros;
+    if (afterUs > beforeUs || (afterUs === beforeUs && !(bounds.afterDateInclusive && bounds.beforeDateInclusive))) {
+      return [];
+    }
+  }
   const limit = clampSearchLimit(opts.limit, 30, 100);
   const params: unknown[] = [
     mode.kind === 'keyword' ? mode.query : `[${Array.from(mode.embedding).join(',')}]`,
@@ -1080,6 +1092,103 @@ export async function searchTakesWithTemporalBounds(
     ${orderSql}
     LIMIT $3`, params);
   return rows.map(r => takeHitRowToHit(r));
+}
+
+export interface WindowFloorPageRow {
+  id: number;
+  slug: string;
+  source_id: string;
+  title: string;
+  type: string;
+  effective_date: string | null;
+  effective_date_source: string | null;
+  lead: string | null;
+}
+
+/** Microsecond-exact ::text::timestamptz window floor query for gather.ts (avoids postgres.js OID 1184 ms truncation). */
+export async function listWindowFloorPagesWithTemporalBounds(
+  engine: BrainEngine,
+  opts: PageReadPolicy & TemporalBounds & {
+    windowStartMs?: number | null;
+    windowEndMs?: number | null;
+    limit?: number;
+    excludeSlugPrefixes?: string[];
+  },
+): Promise<WindowFloorPageRow[]> {
+  if (lacksRawSql(engine)) {
+    throw capabilityMissing('raw_sql', 'runGather');
+  }
+  const bounds = normalizedTemporalBounds(opts);
+  const limit = clampSearchLimit(opts.limit, 50, 200);
+  let lower: { iso: string; inclusive: boolean; micros: bigint } | null = bounds.afterDate
+    ? { iso: bounds.afterDate, inclusive: bounds.afterDateInclusive === true, micros: parseStrictUtcMicros(bounds.afterDate, 'afterDate').micros }
+    : null;
+  if (opts.windowStartMs !== undefined && opts.windowStartMs !== null && Number.isFinite(opts.windowStartMs)) {
+    const startMs = Math.trunc(opts.windowStartMs);
+    const startUs = BigInt(startMs) * 1000n;
+    if (startUs > MAX_UTC_MICROS) return [];
+    if (startUs >= MIN_UTC_MICROS) {
+      const wIso = normalizeStrictUtcTimestamp(new Date(startMs).toISOString(), 'window.startMs');
+      if (!lower || startUs > lower.micros) lower = { iso: wIso, inclusive: true, micros: startUs };
+    }
+  }
+  let upper: { iso: string; inclusive: boolean; micros: bigint } | null = bounds.beforeDate
+    ? { iso: bounds.beforeDate, inclusive: bounds.beforeDateInclusive === true, micros: parseStrictUtcMicros(bounds.beforeDate, 'beforeDate').micros }
+    : null;
+  if (opts.windowEndMs !== undefined && opts.windowEndMs !== null && Number.isFinite(opts.windowEndMs)) {
+    const endMs = Math.trunc(opts.windowEndMs);
+    const endUs = BigInt(endMs) * 1000n;
+    if (endUs < MIN_UTC_MICROS) return [];
+    const nextMsUs = endUs + 1000n;
+    if (nextMsUs <= MAX_UTC_MICROS) {
+      const wIso = normalizeStrictUtcTimestamp(new Date(endMs + 1).toISOString(), 'window.endMs');
+      if (!upper || nextMsUs < upper.micros || (nextMsUs === upper.micros && upper.inclusive)) {
+        upper = { iso: wIso, inclusive: false, micros: nextMsUs };
+      }
+    } else if (endUs <= MAX_UTC_MICROS && !upper) {
+      upper = { iso: '9999-12-31T23:59:59.999999Z', inclusive: true, micros: MAX_UTC_MICROS };
+    }
+  }
+  if (lower && upper && (lower.micros > upper.micros || (lower.micros === upper.micros && !(lower.inclusive && upper.inclusive)))) {
+    return [];
+  }
+  const params: unknown[] = [limit];
+  const filter = pageReadFilter('p', opts, params, true);
+  const hardExclude = buildHardExcludeClause('p.slug', opts.excludeSlugPrefixes ?? []);
+  let timeFilter = 'AND p.effective_date IS NOT NULL';
+  if (lower) {
+    params.push(lower.iso);
+    timeFilter += ` AND p.effective_date ${lower.inclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
+  }
+  if (upper) {
+    params.push(upper.iso);
+    timeFilter += ` AND p.effective_date ${upper.inclusive ? '<=' : '<'} $${params.length}::text::timestamptz`;
+  }
+  const rows = await execRelationalRaw<{
+    id: number; slug: string; source_id: string; title: string; type: string;
+    effective_date_iso: string | null; effective_date_source: string | null; lead: string | null;
+  }>(
+    engine,
+    `SELECT p.id, p.slug, p.source_id, p.title, p.type,
+            to_char(p.effective_date AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS effective_date_iso,
+            p.effective_date_source,
+            ${boundedBodyPrefixSql('p')} AS lead
+     FROM pages p
+     WHERE ${filter} ${timeFilter} ${hardExclude}
+     ORDER BY p.updated_at DESC, p.slug DESC, p.source_id DESC, p.id DESC
+     LIMIT $1`,
+    params,
+  );
+  return rows.map(r => ({
+    id: Number(r.id),
+    slug: r.slug,
+    source_id: r.source_id,
+    title: r.title,
+    type: r.type,
+    effective_date: r.effective_date_iso ?? null,
+    effective_date_source: r.effective_date_source ?? null,
+    lead: r.lead ?? null,
+  }));
 }
 
 /** Microsecond-exact SQL temporal + read-policy filter over candidate (source_id, slug) page refs for gather.ts. */

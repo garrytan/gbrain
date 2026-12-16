@@ -19,7 +19,7 @@ import type { BrainEngine, TakeHit, Take } from '../engine.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { EXTERNAL_DATA_RULE, needsDataEnvelope, trustAttributes } from '../eligibility/labels.ts';
 import { hybridSearch } from '../search/hybrid.ts';
-import { filterPageRefsByTemporalBounds, resolveAnchorSourceWithTemporalBounds, searchTakesWithTemporalBounds, traversePathsWithTemporalBounds } from '../search/relational-recall.ts';
+import { filterPageRefsByTemporalBounds, listWindowFloorPagesWithTemporalBounds, resolveAnchorSourceWithTemporalBounds, searchTakesWithTemporalBounds, traversePathsWithTemporalBounds } from '../search/relational-recall.ts';
 import { normalizeStrictUtcTimestamp, parseStrictUtcMicros, resolvePartialUtcBound, resolveTighterLowerBound, resolveTighterUpperBound, type UtcDateBound } from '../link-validity.ts';
 import { withLiteralQueryOperators } from '../search/query-operators.ts';
 import { INTERNAL_BREADTH_SEARCH_OPTS } from '../search/internal-breadth.ts';
@@ -151,20 +151,6 @@ interface GatherDateBounds {
 const MIN_UTC_MICROS = parseStrictUtcMicros('0001-01-01T00:00:00Z', 'min').micros;
 const MAX_UTC_MICROS = parseStrictUtcMicros('9999-12-31T23:59:59.999999Z', 'max').micros;
 
-function formatUtcMicros(totalUs: bigint): string {
-  const msBig = totalUs >= 0n ? totalUs / 1000n : (totalUs - 999n) / 1000n;
-  const subMsUs = Number(totalUs - msBig * 1000n);
-  const d = new Date(Number(msBig));
-  const y = String(d.getUTCFullYear()).padStart(4, '0');
-  const mo = String(d.getUTCMonth() + 1).padStart(2, '0');
-  const da = String(d.getUTCDate()).padStart(2, '0');
-  const h = String(d.getUTCHours()).padStart(2, '0');
-  const mi = String(d.getUTCMinutes()).padStart(2, '0');
-  const s = String(d.getUTCSeconds()).padStart(2, '0');
-  const frac = `${String(d.getUTCMilliseconds()).padStart(3, '0')}${String(subMsUs).padStart(3, '0')}`.replace(/0+$/, '');
-  return frac ? `${y}-${mo}-${da}T${h}:${mi}:${s}.${frac}Z` : `${y}-${mo}-${da}T${h}:${mi}:${s}Z`;
-}
-
 function resolvePartialOrSearchBound(raw: string, boundary: 'since' | 'until'): UtcDateBound {
   const s = raw.trim();
   const partial = resolvePartialUtcBound(s, boundary);
@@ -196,12 +182,25 @@ function resolveGatherDateBounds(opts: ThinkGatherOpts): GatherDateBounds {
   if (opts.window && opts.windowSource === 'caller') {
     if (opts.window.startMs !== null) {
       if (!Number.isFinite(opts.window.startMs)) throw new TypeError(`invalid window.startMs value: ${String(opts.window.startMs)}`);
-      const wLower: UtcDateBound = { iso: normalizeStrictUtcTimestamp(new Date(opts.window.startMs).toISOString(), 'window.startMs'), inclusive: true };
+      const startMs = Math.trunc(opts.window.startMs);
+      const startUs = BigInt(startMs) * 1000n;
+      if (startUs < MIN_UTC_MICROS || startUs > MAX_UTC_MICROS) {
+        throw new TypeError(`window.startMs year out of range: ${String(opts.window.startMs)}`);
+      }
+      const wLower: UtcDateBound = { iso: normalizeStrictUtcTimestamp(new Date(startMs).toISOString(), 'window.startMs'), inclusive: true };
       lower = lower ? resolveTighterLowerBound(lower, wLower) : wLower;
     }
     if (opts.window.endMs !== null) {
       if (!Number.isFinite(opts.window.endMs)) throw new TypeError(`invalid window.endMs value: ${String(opts.window.endMs)}`);
-      const wUpper: UtcDateBound = { iso: normalizeStrictUtcTimestamp(new Date(opts.window.endMs).toISOString(), 'window.endMs'), inclusive: true };
+      const endMs = Math.trunc(opts.window.endMs);
+      const endUs = BigInt(endMs) * 1000n;
+      if (endUs < MIN_UTC_MICROS || endUs > MAX_UTC_MICROS) {
+        throw new TypeError(`window.endMs year out of range: ${String(opts.window.endMs)}`);
+      }
+      const nextMsUs = endUs + 1000n;
+      const wUpper: UtcDateBound = nextMsUs > MAX_UTC_MICROS
+        ? { iso: '9999-12-31T23:59:59.999999Z', inclusive: true }
+        : { iso: normalizeStrictUtcTimestamp(new Date(endMs + 1).toISOString(), 'window.endMs'), inclusive: false };
       upper = upper ? resolveTighterUpperBound(upper, wUpper) : wUpper;
     }
   }
@@ -209,40 +208,6 @@ function resolveGatherDateBounds(opts: ThinkGatherOpts): GatherDateBounds {
     ...(lower ? { afterDate: lower.iso, afterDateInclusive: lower.inclusive } : {}),
     ...(upper ? { beforeDate: upper.iso, beforeDateInclusive: upper.inclusive } : {}),
   };
-}
-
-function clampWindowFloorRange(
-  window: TemporalWindow,
-  resolvedBounds: GatherDateBounds,
-): { empty: true } | { empty: false; effective_after?: string; effective_before?: string } {
-  let effAfterUs: bigint | null = null;
-  if (resolvedBounds.afterDate) {
-    const raw = parseStrictUtcMicros(resolvedBounds.afterDate, 'afterDate').micros;
-    effAfterUs = resolvedBounds.afterDateInclusive === true ? raw : raw + 1n;
-  }
-  if (window.startMs !== null && Number.isFinite(window.startMs)) {
-    const winStartUs = BigInt(Math.trunc(window.startMs)) * 1000n;
-    effAfterUs = effAfterUs !== null && effAfterUs >= winStartUs ? effAfterUs : winStartUs;
-  }
-  let effBeforeUs: bigint | null = null;
-  if (resolvedBounds.beforeDate) {
-    const raw = parseStrictUtcMicros(resolvedBounds.beforeDate, 'beforeDate').micros;
-    effBeforeUs = resolvedBounds.beforeDateInclusive === true ? raw : raw - 1n;
-  }
-  if (window.endMs !== null && Number.isFinite(window.endMs)) {
-    const winEndUs = BigInt(Math.trunc(window.endMs)) * 1000n;
-    effBeforeUs = effBeforeUs !== null && effBeforeUs <= winEndUs ? effBeforeUs : winEndUs;
-  }
-  if (
-    (effAfterUs !== null && effAfterUs > MAX_UTC_MICROS)
-    || (effBeforeUs !== null && effBeforeUs < MIN_UTC_MICROS)
-    || (effAfterUs !== null && effBeforeUs !== null && effAfterUs > effBeforeUs)
-  ) {
-    return { empty: true };
-  }
-  const effective_after = effAfterUs !== null && effAfterUs >= MIN_UTC_MICROS ? formatUtcMicros(effAfterUs) : undefined;
-  const effective_before = effBeforeUs !== null && effBeforeUs <= MAX_UTC_MICROS ? formatUtcMicros(effBeforeUs) : undefined;
-  return { empty: false, ...(effective_after ? { effective_after } : {}), ...(effective_before ? { effective_before } : {}) };
 }
 
 export async function runGather(
@@ -316,28 +281,31 @@ export async function runGather(
       decide,
       onMeta,
     })).then(filterSearchHitsByBounds),
-    (() => {
-      const range = clampWindowFloorRange(window, resolvedBounds);
-      if (range.empty) return Promise.resolve([] as Page[]);
-      return engine.listPages({
-        ...(range.effective_after ? { effective_after: range.effective_after } : {}),
-        ...(range.effective_before ? { effective_before: range.effective_before } : {}),
-        limit: 50, ...pageScope,
-        excludeSlugPrefixes: resolveHardExcludes(),
-      });
-    })().then(async pages => {
-      let checked = pages;
-      if (hasDateBounds && pages.length > 0) {
-        const ok = await filterPageRefsByTemporalBounds(
-          engine,
-          pages.map(p => ({ slug: p.slug, source_id: p.source_id ?? opts.sourceId ?? 'default' })),
-          { ...pageScope, ...resolvedBounds },
-        );
-        checked = pages.filter(p => ok.has(`${p.source_id ?? opts.sourceId ?? 'default'}::${p.slug}`));
-      }
-      const leads = await visibleLeads(checked);
-      return checked.map((page, rank) => toSearchResult(page, rank, leads[rank]!));
-    }).catch((e) => {
+    (hasDateBounds
+      ? listWindowFloorPagesWithTemporalBounds(engine, {
+          ...pageScope, ...resolvedBounds,
+          windowStartMs: window.startMs, windowEndMs: window.endMs,
+          limit: 50, excludeSlugPrefixes: resolveHardExcludes(),
+        }).then(async rows => {
+          const leads = (await overlaidBoundedRows(engine, rows.map(r => ({ slug: r.slug, source_id: r.source_id, compiled_truth: r.lead ?? '' }))))
+            .map(r => opts.remote === false ? r.compiled_truth ?? '' : boundedProjectedPrefix(r.compiled_truth));
+          return rows.map((row, rank): SearchResult => ({
+            slug: row.slug, page_id: row.id, title: row.title, type: row.type,
+            chunk_text: leads[rank]!, chunk_source: 'compiled_truth',
+            chunk_id: 0, chunk_index: 0, score: 1 / (51 + rank), stale: false,
+            source_id: row.source_id, effective_date: row.effective_date,
+            effective_date_source: row.effective_date_source,
+          }));
+        })
+      : engine.listPages({
+          ...(window.startMs !== null ? { effective_after: new Date(window.startMs).toISOString() } : {}),
+          ...(window.endMs !== null ? { effective_before: new Date(window.endMs).toISOString() } : {}),
+          limit: 50, ...pageScope, excludeSlugPrefixes: resolveHardExcludes(),
+        }).then(async pages => {
+          const leads = await visibleLeads(pages);
+          return pages.map((page, rank) => toSearchResult(page, rank, leads[rank]!));
+        })
+    ).catch((e) => {
       rethrowCapabilityRefusal(e);
       warnings.push('GATHER_WINDOW_FLOOR_FAILED');
       process.stderr.write(`[think.gather] window floor failed: ${(e as Error).message}\n`);
