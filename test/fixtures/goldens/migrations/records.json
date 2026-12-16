@@ -764,8 +764,8 @@
         "idempotent": true,
         "name": "mcp_request_log_params_jsonb_normalize",
         "sql": {
-          "length": 167,
-          "sha256": "24813662043f237199a8d6ed52bfc8c78170ce7ce8a31b76c4b79086a24e4d39"
+          "length": 510,
+          "sha256": "63116a66746e6c49c1211ced18d9f9efa071d6c550ef5f13e423f559b8264c2f"
         },
         "sqlFor": "absent",
         "transaction": "absent",

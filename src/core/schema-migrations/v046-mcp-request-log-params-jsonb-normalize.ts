@@ -23,10 +23,24 @@ export const v046: Migration = {
   // running on already-object rows AND limits the unwrap to strings that
   // start with `{` (object-shaped) so a malformed legacy string can't
   // abort the migration.
+  // Row-by-row so one string PostgreSQL cannot cast (e.g. an escaped
+  // U+0000, SQLSTATE 22P05) is left verbatim instead of aborting the batch.
   sql: `
-      UPDATE mcp_request_log
-        SET params = (params #>> '{}')::jsonb
-        WHERE jsonb_typeof(params) = 'string'
-          AND params #>> '{}' LIKE '{%';
+      DO $normalize$
+      DECLARE
+        item RECORD;
+        parsed jsonb;
+      BEGIN
+        FOR item IN SELECT id, params FROM mcp_request_log
+          WHERE jsonb_typeof(params) = 'string' AND params #>> '{}' LIKE '{%'
+        LOOP
+          BEGIN
+            parsed := (item.params #>> '{}')::jsonb;
+          EXCEPTION WHEN data_exception THEN
+            CONTINUE;
+          END;
+          UPDATE mcp_request_log SET params = parsed WHERE id = item.id;
+        END LOOP;
+      END $normalize$;
     `,
 };
