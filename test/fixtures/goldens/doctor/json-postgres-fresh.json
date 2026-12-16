@@ -4586,7 +4586,7 @@
         {
           "category": "ops",
           "elapsed_ms": "<volatile>",
-          "message": "Mode: conservative with 3 per-key override(s) (search.chunk_fts_index_mode, search.chunk_fts_state, search.chunk_fts_version). To consolidate to the pure mode bundle: gbrain search modes --reset",
+          "message": "Mode: conservative (no per-key overrides — mode bundle is canonical).",
           "name": "search_mode",
           "priority": "hygiene",
           "status": "ok"
@@ -4625,7 +4625,7 @@
         {
           "category": "brain",
           "elapsed_ms": "<volatile>",
-          "message": "3 retrieval-affecting file(s) changed since HEAD: src/core/search/keyword-or-narrow.ts, src/core/search/keyword-or-rarity.ts, src/core/search/keyword-statement.ts. Re-run `gbrain eval run-all` after committing these changes.",
+          "message": "No retrieval-affecting files changed in working tree.",
           "name": "eval_drift",
           "priority": "hygiene",
           "status": "ok"
