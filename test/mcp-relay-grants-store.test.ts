@@ -566,4 +566,37 @@ describe('Fail-closed L1 secret scanning (B1a) and sanitized SECRET_BLOCKED audi
       expect(statSync(target).mode & 0o777).toBe(0o644);
     }
   });
+
+  test('expired putGrant replay against grant with future scheduled revocation never resurrects expired token', async () => {
+    let nowMs = 1_750_000_000_000;
+    const store = trackStore(createRelayStore({ dbPath: ':memory:', now: () => nowMs }));
+    const ns = generateOpaqueId128();
+    const issued = store.issueGrant({
+      namespace_id: ns,
+      agent_id: 'w-future-rev',
+      allowed_source_ids: ['src-a'],
+      ttl_ms: 60_000,
+    });
+    const liveSha = hashBearerToken(issued.token!);
+    const liveGrant = (await store.grantStore.lookupByTokenSha256(liveSha))!;
+
+    // Schedule a future revocation on the live grant
+    store.revokeGrant(issued.grant.grant_id, { revokedAtMs: nowMs + 30_000 });
+
+    // Replay an already-expired token under the same grant_id
+    const expiredSha = '8'.repeat(64);
+    store.putGrant({
+      ...liveGrant,
+      token_sha256: expiredSha,
+      expires_at_ms: nowMs - 1_000,
+      revoked_at_ms: null,
+    });
+
+    const lookedUp = await store.grantStore.lookupByTokenSha256(expiredSha);
+    expect(lookedUp).not.toBeNull();
+    expect(lookedUp!.revoked_at_ms!).toBeLessThanOrEqual(nowMs);
+    expect(lookedUp!.expires_at_ms).toBeLessThanOrEqual(nowMs);
+    expect(lookedUp!.allowed_tools).toEqual([]);
+    expect(lookedUp!.allowed_source_ids).toEqual([]);
+  });
 });

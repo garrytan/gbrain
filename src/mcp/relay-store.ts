@@ -353,10 +353,14 @@ export class RelayStore {
       const byId = typeof revokedRow.grant_id === 'string' && revokedRow.grant_id.length > 0
         ? (this.prepare('SELECT * FROM relay_l1_grants WHERE grant_id = ? LIMIT 1').get(revokedRow.grant_id) as Record<string, unknown> | null)
         : null;
+      const clampedRevokedAt = Math.min(revokedRow.revoked_at_ms, this.nowFn());
       if (byId) {
         const rotated = rowToScopedGrant(byId);
         rotated.token_sha256 = normalized;
-        rotated.revoked_at_ms = revokedRow.revoked_at_ms;
+        rotated.allowed_tools = [];
+        rotated.allowed_source_ids = [];
+        rotated.revoked_at_ms = clampedRevokedAt;
+        rotated.expires_at_ms = Math.min(rotated.expires_at_ms, clampedRevokedAt);
         return cloneScopedGrant(rotated);
       }
       return {
@@ -369,8 +373,8 @@ export class RelayStore {
         allowed_source_ids: [],
         read_only: true,
         allow_owner_only: false,
-        expires_at_ms: revokedRow.revoked_at_ms,
-        revoked_at_ms: revokedRow.revoked_at_ms,
+        expires_at_ms: clampedRevokedAt,
+        revoked_at_ms: clampedRevokedAt,
         max_reads: 1,
         read_timeout_ms: SCOPED_READ_TIMEOUT_MS,
         max_result_bytes: SCOPED_MAX_RESULT_BYTES,
@@ -694,7 +698,7 @@ export class RelayStore {
 
       const incomingActive = copy.expires_at_ms > nowMs && (effectiveRevoked === null || effectiveRevoked > nowMs);
       if (existingById && existingByIdToken && existingByIdToken !== copy.token_sha256 && !incomingActive) {
-        const incomingFloorMs = effectiveRevoked ?? Math.min(copy.expires_at_ms, nowMs);
+        const incomingFloorMs = Math.min(effectiveRevoked ?? nowMs, copy.expires_at_ms, nowMs);
         this.prepare(`
           INSERT INTO relay_l1_revoked_tokens (token_sha256, grant_id, revoked_at_ms)
           VALUES (?, ?, ?)
