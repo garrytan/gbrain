@@ -38,7 +38,10 @@ name: Rust engine
 #              three golden fixtures are recomputed on PGLite 0.5.16 and compared (check mode, no
 #              files are written). Needs network: npm for PGLite 0.5.16, raw.githubusercontent.com for
 #              PostgreSQL's wparser_def.c. Third-party notices: third-party/postgresql/NOTICE.md.
-#   scope      reads a pull request's changed files and picks the checks job, the advisory check and addon cells.
+#   scope      reads a pull request's or push's changed files, skips pure package.json version-only bumps when no
+#              other trigger path matched, and picks the checks job, the advisory check and addon cells.
+#   rust-engine-tree  records the verified tree.json artifact for gstack-pregate's `rust-engine.yml/addon` profile,
+#              strictly on workflow_dispatch or push to master after every job in the full Rust suite succeeds.
 #
 # Compiler cache: a build of the addon (linux-addon, the macOS cell) runs rustc through sccache 0.19.0 (a pinned
 # prebuilt binary checked against its SHA-256), with its cache directory saved under Cargo.lock and the toolchain.
@@ -59,11 +62,16 @@ name: Rust engine
 #     that change rust/**, the loader files (src/core/rust-engine.ts, src/core/rust-engine/**) or
 #     this workflow file (a change to the cell's own steps is tested on macOS before it lands).
 #     macOS runners are the landing line's bottleneck. Covered by every push to master.
-#   - The checks job runs on a pull request only when it changes a file the job reads: rust/**,
-#     a Cargo.toml or Cargo.lock, this workflow file, the two files outside rust/ that cargo tests
-#     read, or the scripts, tests and design document its other steps run (the list is in the
-#     scope job). A skipped job counts as passed. Every other event (push to master,
+#   - The checks job runs on a pull request only when it changes a file the job reads: rust/**
+#     (including rust/Cargo.{toml,lock} and rust/**/Cargo.{toml,lock}, excluding unrelated directories
+#     such as rust-next/), this workflow file, the two files outside rust/ that cargo tests read,
+#     or the scripts, tests and design document its other steps run (the list is in the scope job).
+#     A skipped job counts as passed. Every other event that runs (non-skipped push to master,
 #     workflow_dispatch, the daily schedule, merge_group if it is ever added) always runs it.
+#   - Pure package.json version-only bumps (classified fail-closed by scripts/ci-manifest-diff.sh)
+#     skip all downstream jobs on pull_request and push to master when no other changed or renamed
+#     path matches on.<event>.paths. Covered by workflow_dispatch, the daily schedule, and any
+#     non-version or Rust-touching push/PR.
 #   - The cargo-deny advisory check runs on a pull request only when it changes rust/** (which
 #     holds rust/Cargo.lock), so a new RustSec advisory cannot turn an unrelated pull request red.
 #     Covered by every push to master and the daily Rust engine schedule, which runs only `checks`.
@@ -84,8 +92,10 @@ on:
       - 'scripts/ci-bun-install.ts'
       - 'scripts/ci-bounded-run.ts'
       - 'bunfig.toml'
-      - '**/Cargo.toml'
-      - '**/Cargo.lock'
+      - 'rust/Cargo.toml'
+      - 'rust/Cargo.lock'
+      - 'rust/**/Cargo.toml'
+      - 'rust/**/Cargo.lock'
       - 'rustfmt.toml'
       - '.rustfmt.toml'
       - 'clippy.toml'
@@ -95,6 +105,7 @@ on:
       - '.cargo/**'
       - 'scripts/ci-rust-*'
       - 'scripts/ci-full-suite-tree.sh'
+      - 'scripts/ci-manifest-diff.sh'
       - 'scripts/ci-manifest.ts'
       - 'scripts/ci-executed-counts.ts'
       - 'test/scripts/rust-ci-evidence.test.ts'
@@ -145,8 +156,10 @@ on:
       - 'scripts/ci-bun-install.ts'
       - 'scripts/ci-bounded-run.ts'
       - 'bunfig.toml'
-      - '**/Cargo.toml'
-      - '**/Cargo.lock'
+      - 'rust/Cargo.toml'
+      - 'rust/Cargo.lock'
+      - 'rust/**/Cargo.toml'
+      - 'rust/**/Cargo.lock'
       - 'rustfmt.toml'
       - '.rustfmt.toml'
       - 'clippy.toml'
@@ -156,6 +169,7 @@ on:
       - '.cargo/**'
       - 'scripts/ci-rust-*'
       - 'scripts/ci-full-suite-tree.sh'
+      - 'scripts/ci-manifest-diff.sh'
       - 'scripts/ci-manifest.ts'
       - 'scripts/ci-executed-counts.ts'
       - 'test/scripts/rust-ci-evidence.test.ts'
@@ -210,63 +224,184 @@ jobs:
   # (the API stops at 3000 files, or the call fails), everything runs.
   scope:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     permissions:
       contents: read
       pull-requests: read
     outputs:
+      run: ${{ steps.scope.outputs.run }}
       rust: ${{ steps.scope.outputs.rust }}
+      macos: ${{ steps.scope.outputs.macos }}
       checks: ${{ steps.scope.outputs.checks }}
       targets: ${{ steps.scope.outputs.targets }}
     steps:
+      - id: checkout
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/workflows/rust-engine.yml
+            scripts/ci-manifest-diff.sh
+          sparse-checkout-cone-mode: false
+      - name: Check out again after a stalled first attempt
+        if: (github.event_name == 'pull_request' || github.event_name == 'push') && steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/workflows/rust-engine.yml
+            scripts/ci-manifest-diff.sh
+          sparse-checkout-cone-mode: false
       - id: scope
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           REPO: ${{ github.repository }}
           CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
         run: |
           set -euo pipefail
+          run=true
           rust=true
           macos=true
           checks=true
-          # What the checks job reads: rust/ (with every Cargo.toml and Cargo.lock), this workflow, the two files
-          # outside rust/ that cargo tests read (gbrain-store/tests/keys_registry.rs and src/seed/format_tests.rs),
+          # What the checks job reads: rust/ (including rust/Cargo.{toml,lock} and rust/**/Cargo.{toml,lock},
+          # excluding unrelated directories such as rust-next/), this workflow, the two files outside rust/
+          # that cargo tests read (gbrain-store/tests/keys_registry.rs and src/seed/format_tests.rs),
           # and the dependency manifests, scripts, tests and design document its non-cargo steps install, run or read.
           # The Bun test preloads and the source they load are not listed: test.yml runs both Bun test files here
           # on every pull request.
-          checks_paths='^(rust/|(.*/)?Cargo\.(toml|lock)$|\.github/workflows/rust-engine\.yml$|package\.json$|bun\.lock$'
+          checks_paths='^(rust/|\.github/workflows/rust-engine\.yml$|package\.json$|bun\.lock$|scripts/ci-manifest-diff\.sh$'
           checks_paths+='|internal/docs/designs/RUST_ENGINE_INTERFACES\.md$|test/fixtures/shadow-seed-without-format-record/'
           checks_paths+='|docs/designs/RUST_STORE_CRATE_BOUNDARIES\.md$|test/rust-engine-store-boundaries\.test\.ts$'
           checks_paths+='|test/scripts/rust-ci-evidence\.test\.ts$|scripts/ci-rust-|scripts/ci-(manifest|executed-counts|bun-install)\.ts$'
           checks_paths+='|scripts/ci-full-suite-tree\.sh$|scripts/ci-bounded-run\.ts$|bunfig\.toml$'
           # Rust tool configuration at the repository root: cargo, rustfmt, clippy and rustup also read it from rust/.
           checks_paths+='|\.?(rustfmt|clippy)\.toml$|rust-toolchain(\.toml)?$|\.cargo/)'
+          # Prints "skip" to stdout (and exits 0) ONLY when on.<event>.paths in .github/workflows/rust-engine.yml
+          # parses cleanly with >= 1 supported pattern and zero stdin paths match. Any match, parse error, missing file,
+          # missing node binary, exception, or non-zero exit prints "run" or empty string, so callers fail closed.
+          trigger_path_verdict() {
+            local ev="$1"
+            node -e '
+              try {
+                const fs = require("node:fs");
+                const ev = process.argv[1];
+                if (ev !== "pull_request" && ev !== "push") { console.log("run"); process.exit(0); }
+                if (!fs.existsSync(".github/workflows/rust-engine.yml")) { console.log("run"); process.exit(0); }
+                const lines = fs.readFileSync(".github/workflows/rust-engine.yml", "utf8").split(/\r?\n/);
+                let inOn = false, inEv = false, inPaths = false;
+                const patterns = [];
+                for (const line of lines) {
+                  if (/^\s*(?:#.*)?$/.test(line)) continue;
+                  if (/^on:\s*(?:#.*)?$/.test(line)) { inOn = true; inEv = false; inPaths = false; continue; }
+                  if (inOn && /^\S/.test(line)) { inOn = false; inEv = false; inPaths = false; }
+                  if (!inOn) continue;
+                  if (new RegExp("^  " + ev + ":\\s*(?:#.*)?$").test(line)) { inEv = true; inPaths = false; continue; }
+                  if (inEv && /^  \S/.test(line)) { inEv = false; inPaths = false; }
+                  if (!inEv) continue;
+                  if (/^    paths:\s*(?:#.*)?$/.test(line)) { inPaths = true; continue; }
+                  if (inPaths && /^    \S/.test(line)) { inPaths = false; continue; }
+                  if (!inPaths) continue;
+                  const m = /^      -\s+(?:\x27([^\x27]*)\x27|"([^"]*)"|([^#\s]+))\s*(?:#.*)?$/.exec(line);
+                  if (!m) { console.log("run"); process.exit(0); }
+                  const p = m[1] ?? m[2] ?? m[3] ?? "";
+                  if (!p || /[!?[\]{}\\]/.test(p)) { console.log("run"); process.exit(0); }
+                  patterns.push(p);
+                }
+                if (patterns.length === 0) { console.log("run"); process.exit(0); }
+                const regexes = patterns.map((p) => {
+                  let re = "^";
+                  for (let i = 0; i < p.length;) {
+                    if (p.startsWith("/**/", i)) { re += "/(?:.*/)?"; i += 4; }
+                    else if (p.startsWith("**/", i)) { re += "(?:.*/)?"; i += 3; }
+                    else if (p.startsWith("/**", i)) { re += "/.*"; i += 3; }
+                    else if (p.startsWith("**", i)) { re += ".*"; i += 2; }
+                    else if (p[i] === "*") { re += "[^/]*"; i += 1; }
+                    else { const ch = p[i]; re += ("().+^|\\$".includes(ch) ? "\\" + ch : ch); i += 1; }
+                  }
+                  return new RegExp(re + "$");
+                });
+                const candidates = fs.readFileSync(0, "utf8").split(/\r?\n/).filter(Boolean);
+                for (const c of candidates) {
+                  if (regexes.some((re) => re.test(c))) { console.log("run"); process.exit(0); }
+                }
+                console.log("skip");
+              } catch {
+                console.log("run");
+              }
+            ' "$ev" 2>/dev/null || printf 'run\n'
+          }
+          drop_version_only_package_json() {
+            local files_list="$1" prev_list="$2" kept
+            if grep -Fxq 'package.json' <<< "$files_list" && ! grep -Fxq 'package.json' <<< "$prev_list"; then
+              if kept=$(printf 'package.json\n' | REPO="$REPO" BASE_SHA="$BASE_SHA" HEAD_SHA="$HEAD_SHA" bash scripts/ci-manifest-diff.sh drop-version-only) && [ -z "$kept" ]; then
+                return 0
+              fi
+            fi
+            return 1
+          }
           if [ "$EVENT" = pull_request ]; then
             pr_state() { gh api "repos/$REPO/pulls/$PR" --jq '"\(.head.sha) \(.base.sha) \(.base.ref)"'; }
             before=$(pr_state) || before=unread
             # One read of the file list: "F <name>" per changed file, then "P <old name>" for a renamed one. A line
             # break inside a name becomes a space, so each file is exactly one F line.
-            if [[ "$CHANGED_FILES" =~ ^[0-9]{1,4}$ ]] && [ "$CHANGED_FILES" -lt 3000 ] \
+            if [[ "$CHANGED_FILES" =~ ^[0-9]{1,4}$ ]] && [ "$CHANGED_FILES" -gt 0 ] && [ "$CHANGED_FILES" -lt 3000 ] \
               && records=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" \
                 --jq '.[] | "F \(.filename | gsub("\n"; " "))", (.previous_filename // empty | "P \(gsub("\n"; " "))")'); then
               files=$(sed -n 's/^F //p' <<< "$records")
+              prev_files=$(sed -n 's/^P //p' <<< "$records")
               grep -Eq '^rust/' <<< "$files" || rust=false
               grep -Eq '^(rust/|src/core/rust-engine(\.ts$|/)|\.github/workflows/rust-engine\.yml$)' <<< "$files" || macos=false
-              # checks narrows only on a complete list (one record per changed file) read while the pull
-              # request's head and base stayed this run's head and base; anything else runs it.
+              # checks and version-only package.json skip narrow only on a complete list (one record per changed file)
+              # read while the pull request's head and base stayed this run's head and base; anything else runs in full.
               if [ "$before" = "$HEAD_SHA $BASE_SHA $BASE_REF" ] && [ "$(pr_state)" = "$before" ] \
                 && [ "$(grep -c '^F ' <<< "$records")" = "$CHANGED_FILES" ]; then
-                # Only grep's no-match status (1) skips checks; an error (2) keeps it.
                 names=$(cut -c3- <<< "$records")
-                matched=0
-                grep -Eq "$checks_paths" <<< "$names" || matched=$?
-                if [ "$matched" -eq 1 ]; then checks=false; fi
+                if drop_version_only_package_json "$files" "$prev_files"; then
+                  names=$(grep -Fxv 'package.json' <<< "$names" || true)
+                  if [ -z "$names" ] || [ "$(trigger_path_verdict pull_request <<< "$names")" = skip ]; then
+                    run=false
+                    rust=false
+                    macos=false
+                    checks=false
+                  fi
+                fi
+                if [ "$run" = true ]; then
+                  # Only grep's no-match status (1) skips checks; an error (2) keeps it.
+                  matched=0
+                  grep -Eq "$checks_paths" <<< "$names" || matched=$?
+                  if [ "$matched" -eq 1 ]; then checks=false; fi
+                fi
+              fi
+            fi
+          elif [ "$EVENT" = push ]; then
+            # Event parity (docs/TESTING.md#event-parity): named exception, see the header. A push to master
+            # skips only when its complete compare diff (<300 files, non-zero base SHA) touched package.json
+            # strictly in its top-level "version" field and no other changed or renamed path matches on.push.paths.
+            if [[ "${BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
+              && [ "$BASE_SHA" != "0000000000000000000000000000000000000000" ] \
+              && [[ "${HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
+              && records=$(gh api "repos/$REPO/compare/$BASE_SHA...$HEAD_SHA?per_page=1" \
+                --jq 'if (.status == "ahead") and ((.behind_by // 1) == 0) and (.ahead_by > 0) and ((.files | length) > 0) and ((.files | length) < 300) then (.files[] | "F \(.filename | gsub("\n"; " "))", (.previous_filename // empty | "P \(gsub("\n"; " "))")) else error("incomplete_compare") end'); then
+              files=$(sed -n 's/^F //p' <<< "$records")
+              prev_files=$(sed -n 's/^P //p' <<< "$records")
+              if drop_version_only_package_json "$files" "$prev_files"; then
+                names=$(cut -c3- <<< "$records" | grep -Fxv 'package.json' || true)
+                if [ -z "$names" ] || [ "$(trigger_path_verdict push <<< "$names")" = skip ]; then
+                  run=false
+                  rust=false
+                  macos=false
+                  checks=false
+                fi
               fi
             fi
           fi
@@ -275,8 +410,8 @@ jobs:
           # loading an unsigned .node with process.dlopen.
           darwin='{"target":"darwin-arm64"}'
           if [ "$macos" = true ]; then targets="[$linux,$darwin]"; else targets="[$linux]"; fi
-          echo "scope: event=$EVENT rust=$rust macos=$macos checks=$checks"
-          { echo "rust=$rust"; echo "checks=$checks"; echo "targets=$targets"; } >> "$GITHUB_OUTPUT"
+          echo "scope: event=$EVENT run=$run rust=$rust macos=$macos checks=$checks"
+          { echo "run=$run"; echo "rust=$rust"; echo "macos=$macos"; echo "checks=$checks"; echo "targets=$targets"; } >> "$GITHUB_OUTPUT"
 
   checks:
     name: Format, clippy, unit tests, cargo-deny
@@ -408,11 +543,12 @@ jobs:
         run: cargo deny --locked check advisories
 
   # The Linux x64 addon, built once per run. Every Linux job that loads it (the addon job's Linux cell and the two
-  # shadow seed and follow jobs) downloads this run's artifact instead of building it again. It needs no scope
-  # output, so it starts with the scope job.
+  # shadow seed and follow jobs) downloads this run's artifact instead of building it again. Skips when scope
+  # determines the run was triggered solely by a version-only package.json bump; a failed scope leaves output empty and runs it.
   linux-addon:
     name: Build the Linux addon once
-    if: github.event_name != 'schedule'
+    needs: scope
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.scope.outputs.run != 'false' }}
     # Pinned to Ubuntu 24.04 (free GitHub-hosted) so the dynamically linked .node cdylib matches the
     # glibc 2.39 floor of ubicloud-standard-8-ubuntu-2404 while remaining forward-compatible with newer ubuntu-latest forks.
     runs-on: ubuntu-24.04
@@ -644,7 +780,7 @@ jobs:
   addon:
     name: Addon and Bun smoke / ${{ matrix.target }}
     needs: [scope, linux-addon]
-    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.scope.result == 'success' }}
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.scope.result == 'success' && needs.scope.outputs.run != 'false' }}
     # Trusted garrytan/gbrain runs (push, workflow_dispatch, same-repo pull_request) route linux-x64-glibc
     # onto ubicloud-standard-8-ubuntu-2404; external fork PRs, deleted forks, fork repos and unknown events
     # fail closed onto free ubuntu-latest. The Darwin cell stays on macos-26.
@@ -1272,7 +1408,8 @@ jobs:
 
   without-rust:
     name: Builds and runs with no Rust installed
-    if: github.event_name != 'schedule'
+    needs: scope
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.scope.outputs.run != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -1330,3 +1467,146 @@ jobs:
             exit 1
           fi
           grep -q 'cargo was not found' rust-build.log
+
+  # Event parity (docs/TESTING.md#event-parity): named exception, see the header. Exact-tree receipt for
+  # gstack-pregate's `rust-engine.yml/addon` run profile. Runs strictly on workflow_dispatch or push to master
+  # after every job in the full Rust suite succeeds with full scope (Linux + macOS addon cells, checks,
+  # shadow-follow, shadow-follow-pg, keyword-goldens, without-rust). Never emitted on partial, skipped,
+  # pull_request, schedule, or failed runs.
+  rust-engine-tree:
+    name: rust-engine-tree
+    needs:
+      - scope
+      - checks
+      - linux-addon
+      - addon
+      - shadow-follow
+      - shadow-follow-pg
+      - keyword-goldens
+      - without-rust
+    if: >-
+      ${{ !cancelled()
+      && (github.event_name == 'workflow_dispatch' || github.event_name == 'push')
+      && needs.scope.result == 'success'
+      && needs.scope.outputs.run == 'true'
+      && needs.scope.outputs.rust == 'true'
+      && needs.scope.outputs.macos == 'true'
+      && needs.scope.outputs.checks == 'true'
+      && needs.checks.result == 'success'
+      && needs.linux-addon.result == 'success'
+      && needs.addon.result == 'success'
+      && needs.shadow-follow.result == 'success'
+      && needs.shadow-follow-pg.result == 'success'
+      && needs.keyword-goldens.result == 'success'
+      && needs.without-rust.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+      - name: Record rust-engine-tree
+        shell: bash
+        env:
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          EVENT: ${{ github.event_name }}
+          WORKFLOW: ${{ github.workflow }}
+          HEAD_SHA: ${{ github.sha }}
+          TARGETS: ${{ needs.scope.outputs.targets }}
+        run: |
+          set -euo pipefail
+          if [ "$TARGETS" != '[{"target":"linux-x64-glibc"},{"target":"darwin-arm64"}]' ]; then
+            echo "::error::rust-engine-tree requires full Linux + macOS addon targets (got $TARGETS)."
+            exit 1
+          fi
+          if ! [[ "$RUN_ID" =~ ^[1-9][0-9]*$ ]] || ! [[ "$RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::RUN_ID ($RUN_ID) and RUN_ATTEMPT ($RUN_ATTEMPT) must be positive integers."
+            exit 1
+          fi
+          out="$RUNNER_TEMP/rust-engine-tree"
+          mkdir -p "$out"
+          sha="$(git rev-parse HEAD)"
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          if [ "$sha" != "$HEAD_SHA" ]; then
+            echo "::error::Checked-out HEAD ($sha) does not match github.sha ($HEAD_SHA)."
+            exit 1
+          fi
+          files_file="$out/files.txt"
+          {
+            printf '%s\n' \
+              test/shadow-write-compare.test.ts \
+              test/rust-cli-parity.serial.test.ts \
+              test/rust-engine-private-reads.test.ts \
+              test/rust-remote-mcp-access.test.ts \
+              test/rust-engine-transaction-gate.test.ts \
+              test/rust-engine-transaction-lifetime.test.ts \
+              test/consumer-registry-refusal.test.ts \
+              test/embedding-held-pages-refusal.test.ts \
+              test/rust-engine-store.test.ts \
+              test/rust-engine-shell.test.ts \
+              test/rust-engine-differential.test.ts \
+              test/rust-engine-store-snapshot.test.ts \
+              test/shadow-drill-addon.test.ts \
+              test/rust-cli-source-target.test.ts \
+              test/shadow-writer-seed.test.ts \
+              test/rust-engine-withdrawn-lead.test.ts \
+              test/rust-engine-write-drain.test.ts \
+              test/rust-engine-addon-install.test.ts
+            for parity_file in test/engine-parity/*.test.ts; do
+              [ -f "$parity_file" ] || continue
+              printf '%s\n' "$parity_file"
+            done
+          } | LC_ALL=C sort -u > "$files_file"
+          if ! grep -q '^test/engine-parity/' "$files_file"; then
+            echo "::error::No test/engine-parity/*.test.ts file found for rust-engine-tree."
+            exit 1
+          fi
+          while IFS= read -r f; do
+            if [ ! -f "$f" ]; then
+              echo "::error::rust-engine-tree lists missing test file: $f"
+              exit 1
+            fi
+          done < "$files_file"
+          jq -n \
+            --arg profile "rust-engine.yml/addon" \
+            --argjson run_id "$RUN_ID" \
+            --argjson run_attempt "$RUN_ATTEMPT" \
+            --arg sha "$sha" \
+            --arg head_sha "$HEAD_SHA" \
+            --arg tree "$tree" \
+            --arg event "$EVENT" \
+            --arg workflow "$WORKFLOW" \
+            --argjson os '["Linux","macOS"]' \
+            --rawfile raw_files "$files_file" \
+            '{
+              profile: $profile,
+              run_id: $run_id,
+              run_attempt: $run_attempt,
+              sha: $sha,
+              head_sha: $head_sha,
+              tree: $tree,
+              event: $event,
+              workflow: $workflow,
+              os: $os,
+              files: ($raw_files | split("\n") | map(select(length > 0)))
+            }' > "$out/tree.json"
+          rm -f "$files_file"
+          cat "$out/tree.json"
+      - name: Upload rust-engine-tree
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: rust-engine-tree
+          path: ${{ runner.temp }}/rust-engine-tree/tree.json
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
