@@ -251,13 +251,19 @@ async function startDockerPg16(onStarted?: (name: string | null) => void): Promi
   throw new Error('Timed out waiting for PG16 container readiness');
 }
 
+async function captureDockerLogs(name: string | null): Promise<string | null> {
+  if (!name) return null;
+  const res = await runCmd(['docker', 'logs', name]);
+  return res.code === 0 ? res.stderr : null;
+}
+
 async function sampleDockerStats(containerName: string): Promise<{ cpu_pct: number; mem_mib: number } | null> {
   const res = await runCmd([
     'docker', 'stats', '--no-stream', '--format', '{{.CPUPerc}}|{{.MemUsage}}', containerName,
   ]);
   if (res.code !== 0) return null;
   const [cpuRaw, memRaw] = res.stdout.trim().split('|');
-  const cpu_pct = parseFloat((cpuRaw ?? '').replace('%', '')) || 0;
+  const cpu_pct = parseFloat((cpuRaw ?? '').replace(/%/g, '')) || 0;
   const memToken = (memRaw ?? '').split('/')[0]?.trim() ?? '';
   let mem_mib = 0;
   if (memToken.endsWith('GiB')) mem_mib = parseFloat(memToken) * 1024;
@@ -588,8 +594,8 @@ try {
   _resetTelemetryWriterForTest();
   await controlEngine.executeRaw('DELETE FROM search_telemetry');
 
-  // Capture PG16 log baseline length before measured workload
-  const preLogs = containerName ? (await runCmd(['docker', 'logs', containerName])).stderr : '';
+  // Capture PG16 log baseline length before measured workload (null when running against an external URL without Docker logs)
+  const preLogs = await captureDockerLogs(containerName);
 
   // -------------------------------------------------------------------------
   // Phase 3: Concurrent Search Workload + Process-Isolated Background Indexing
@@ -682,9 +688,10 @@ try {
   const dbSearchStats = await readSearchStats(controlEngine, { days: 1 });
 
   // Capture Phase 3 PG16 logs before Phase 4 Track B probe
-  const postPhase3Logs = containerName ? (await runCmd(['docker', 'logs', containerName])).stderr : '';
-  const phase3DeltaLog = postPhase3Logs.slice(preLogs.length);
-  const phase3PgCancellations = parsePgTimeoutLog(phase3DeltaLog);
+  const postPhase3Logs = preLogs !== null ? await captureDockerLogs(containerName) : null;
+  const phase3PgCancellations = preLogs !== null && postPhase3Logs !== null
+    ? parsePgTimeoutLog(postPhase3Logs.slice(preLogs.length))
+    : null;
 
   // -------------------------------------------------------------------------
   // Phase 4: Track B Coordination Probe (postgres-engine.ts:1658 ranked_chunks)
@@ -732,11 +739,13 @@ try {
   await samplerPromise;
 
   // Capture Phase 4 PG16 logs + PG buffer cache stats
-  const finalLogs = containerName ? (await runCmd(['docker', 'logs', containerName])).stderr : '';
-  const phase4DeltaLog = finalLogs.slice(postPhase3Logs.length);
-  const phase4PgCancellations = parsePgTimeoutLog(phase4DeltaLog);
-  const totalDeltaLog = finalLogs.slice(preLogs.length);
-  const totalPgCancellations = parsePgTimeoutLog(totalDeltaLog);
+  const finalLogs = postPhase3Logs !== null ? await captureDockerLogs(containerName) : null;
+  const phase4PgCancellations = postPhase3Logs !== null && finalLogs !== null
+    ? parsePgTimeoutLog(finalLogs.slice(postPhase3Logs.length))
+    : null;
+  const totalPgCancellations = preLogs !== null && finalLogs !== null
+    ? parsePgTimeoutLog(finalLogs.slice(preLogs.length))
+    : null;
 
   const pgStatRow = await controlEngine.executeRaw<{ blks_hit: string; blks_read: string; max_conn: string }>(
     "SELECT blks_hit::text, blks_read::text, current_setting('max_connections') AS max_conn FROM pg_stat_database WHERE datname = current_database()",
@@ -746,9 +755,13 @@ try {
   const cacheHitRatio = blksHit + blksRead > 0 ? Math.round((blksHit / (blksHit + blksRead)) * 10000) / 10000 : 1;
 
   const observedSummary = summarizeObservedOutcomes(observedRecords);
-  const phase3Rates = computeDualDenominatorRates(phase3PgCancellations, observedSummary.total);
+  const phase3Rates = phase3PgCancellations
+    ? computeDualDenominatorRates(phase3PgCancellations, observedSummary.total)
+    : null;
   const combinedComparable = observedSummary.total + RANKED_CHUNKS_PROBES;
-  const combinedRates = computeDualDenominatorRates(totalPgCancellations, combinedComparable);
+  const combinedRates = totalPgCancellations
+    ? computeDualDenominatorRates(totalPgCancellations, combinedComparable)
+    : null;
 
   const cpuValues = resourceSamples.map(s => s.cpu_pct);
   const memValues = resourceSamples.map(s => s.mem_mib);
@@ -797,6 +810,7 @@ try {
       db_telemetry_outcomes: dbSearchStats.outcomes,
       telemetry_db_parity: observedSummary.total === dbSearchStats.outcomes.total_requests &&
         observedSummary.speculative_index_walk_timeouts === dbSearchStats.outcomes.speculative_index_walk_timeouts,
+      server_logs_collected: phase3PgCancellations !== null,
       pg_server_cancellations: phase3PgCancellations,
       dual_denominator_rates_per_1k: phase3Rates,
     },
@@ -806,9 +820,11 @@ try {
       bounded_rows_incomplete: rkIncomplete,
       other_errors: rkErrors,
       latency: summarizeLatencies(rkLatencies),
+      server_logs_collected: phase4PgCancellations !== null,
       pg_server_cancellations: phase4PgCancellations,
     },
     combined_cancellations: {
+      server_logs_collected: totalPgCancellations !== null,
       pg_server_cancellations: totalPgCancellations,
       dual_denominator_rates_per_1k: combinedRates,
     },

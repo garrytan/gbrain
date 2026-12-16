@@ -31,6 +31,7 @@ import {
 } from '../../src/core/search/telemetry.ts';
 import { operations } from '../../src/core/operations.ts';
 import { withRequestSignal } from '../../src/core/request-signal.ts';
+import { __resetProjectionReadinessCacheForTests } from '../../src/core/search/projection-readiness.ts';
 import {
   classifyOutcomeErrorCode,
   classifyQueryFamily,
@@ -525,6 +526,7 @@ describe('end-to-end dispatchToolCall, zero-DDL search_telemetry rollup, value c
     expect(isRuntimeDegradedStage({ stage: 'keyword_count_unavailable', reason: 'timeout' })).toBe(true);
     expect(isRuntimeDegradedStage({ stage: 'keyword_count_unavailable', reason: 'no_provider' })).toBe(false);
     expect(isRuntimeDegradedStage({ stage: 'facts_history_unavailable', reason: 'provider_error' })).toBe(true);
+    expect(isRuntimeDegradedStage({ stage: 'projection_status_unknown' })).toBe(true);
 
     // Isolated speculative re-search (CRAG escalation) adopts only on adopt(), plus non-deadline underfill & recall ctx.includeMeta
     const cragSeen: SearchOutcomeRecord[] = [];
@@ -607,5 +609,24 @@ describe('end-to-end dispatchToolCall, zero-DDL search_telemetry rollup, value c
     }
     const stats = await readSearchStats(engine, { days: 1 });
     expect(stats.outcomes.latency_buckets_ms.le_500).toBeGreaterThanOrEqual(1);
+  });
+
+  test('failed projection readiness probe classifies as partial_degraded with projection_status_unknown', async () => {
+    __resetProjectionReadinessCacheForTests();
+    const observed: SearchOutcomeRecord[] = [];
+    const readinessSpy = spyOn(engine, 'readProjectionReadiness').mockImplementation(async () => {
+      throw pgTimeoutError();
+    });
+    try {
+      await withSearchOutcomeObserver(r => observed.push(r), async () => {
+        await dispatchToolCall(engine, 'search', { query: 'aurora', include_meta: true }, { remote: true, sourceId: 'default' });
+      });
+    } finally {
+      readinessSpy.mockRestore();
+      __resetProjectionReadinessCacheForTests();
+    }
+    expect(observed).toHaveLength(1);
+    expect(observed[0]!.degraded_stages).toContain('projection_status_unknown');
+    expect(observed[0]!.outcome).toBe('partial_degraded');
   });
 });

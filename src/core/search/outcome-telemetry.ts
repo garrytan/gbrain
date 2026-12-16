@@ -146,6 +146,7 @@ const RUNTIME_DEGRADED_STAGES: ReadonlySet<string> = new Set([
   'contested_unavailable',
   'fact_observed_date_unavailable',
   'facts_history_unavailable',
+  'projection_status_unknown',
   'budget_dropped_all',
 ]);
 
