@@ -3882,6 +3882,7 @@
           "abortSignal?: AbortSignal | undefined",
           "allowFallback?: boolean | undefined",
           "cacheSystem?: boolean | undefined",
+          "maxRetries?: number | undefined",
           "maxTokens?: number | undefined",
           "messages: ChatMessage[]",
           "model?: string | undefined",
