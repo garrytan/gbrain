@@ -11,7 +11,8 @@ import { parseFrontmatter } from '../../../core/backfill-effective-date.ts';
 import { computeEffectiveDate } from '../../../core/effective-date.ts';
 import { zeroTotalContradictionsCheck } from '../../../core/eval-contradictions/run-health.ts';
 import type { Check } from '../../doctor.ts';
-import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { connectedEngine, doctorSourceIds, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { inspectManagedFactsBatchRefusals, type ManagedFactsDestinationRefusal } from '../../../core/persistence/facts-maintenance.ts';
 import { agentFix, checkError, doctorVerify } from '../check-fix.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 
@@ -193,7 +194,9 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
     // composite index v50 added (idx_ingest_log_source_type_created on
     // source_id, source_type, created_at DESC) covers this query's
     // filter + sort path.
-    const rows = await engine.executeRaw<{
+    const remote = ctx.remote === true;
+    const sourceIds = doctorSourceIds(ctx) ?? null;
+    const rows = sourceIds !== null && sourceIds.length === 0 ? [] : await engine.executeRaw<{
       source_id: string;
       reason: string;
       n: string | number;
@@ -207,20 +210,21 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
        FROM ingest_log
        WHERE source_type = 'facts:absorb'
          AND created_at >= now() - INTERVAL '24 hours'
+         ${sourceIds !== null ? 'AND source_id = ANY($1::text[])' : ''}
        GROUP BY source_id, split_part(summary, ':', 1)
        ORDER BY source_id, COUNT(*) DESC`,
+      sourceIds !== null ? [sourceIds] : undefined,
     );
     // #6778: an accepted write still committing and a retry after writer contention before admission are not
     // failures, so they never count toward the threshold; contention that persists warns on its own.
     const { WRITE_PENDING_ACCEPTED, WRITE_DEFERRED_UNADMITTED } = await import('../../../core/facts/absorb-log.ts');
     const notFailures = [WRITE_PENDING_ACCEPTED, WRITE_DEFERRED_UNADMITTED];
-    // #6761: the incident count is history (a rolling window); the facts-absorb jobs still dead are the current state.
+    // #6761 / GST-6991: the incident count is history (a rolling window); unresolved dead facts-absorb jobs are current state.
     const failures = rows.filter(r => !notFailures.includes(r.reason));
     const incidents = failures.reduce((sum, r) => sum + (Number(r.n) || 0), 0);
     const agesOutAt = incidents ? new Date(Math.max(...failures.map(r => new Date(r.newest).getTime())) + 24 * 3600_000).toISOString() : null;
-    const dead = await factsAbsorbJobsStillDead(engine);
-    const deadSentence = dead.total === 0 ? '' : `${dead.total} job${dead.total === 1 ? '' : 's'} still dead (${dead.jobs.map(j => `job ${j.id} for ${j.slug ?? 'an unknown page'}`).join(', ')}): ` +
-      `fix the cause in its error (\`gbrain jobs get <id>\`), then ${dead.jobs.map(j => `\`gbrain jobs retry ${j.id}\``).join(', ')}.`;
+    const dead = await factsAbsorbJobsStillDead(engine, sourceIds);
+    const deadSentence = formatDeadFactsAbsorbSentence(dead, remote);
 
     if (rows.length === 0) {
       // Zero failure rows is only "healthy" when extraction is actually
@@ -284,12 +288,12 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
         reasons.has(WRITE_PENDING_ACCEPTED) ? `${WRITE_PENDING_ACCEPTED} rows are accepted facts writes still committing when the job stopped waiting; they are not failures.` : '',
         reasons.has(WRITE_DEFERRED_UNADMITTED) ? `${WRITE_DEFERRED_UNADMITTED} rows found the canonical writer busy before anything was admitted; the job retries.` : '',
       ].filter(Boolean).join(' ');
-      const contention = reasons.has(WRITE_DEFERRED_UNADMITTED) ? await persistentWriterContention(engine, WRITE_DEFERRED_UNADMITTED) : [];
+      const contention = reasons.has(WRITE_DEFERRED_UNADMITTED) ? await persistentWriterContention(engine, WRITE_DEFERRED_UNADMITTED, sourceIds) : [];
       const contended = contention.map(c =>
         `source ${c.source_id}: ${c.n} facts write(s) deferred before admission with no later completed facts-absorb job, oldest ${new Date(c.oldest).toISOString()}`).join('; ');
       checks.push({
         name: 'facts_extraction_health',
-        status: anyOverThreshold || contention.length ? 'warn' : 'ok',
+        status: anyOverThreshold || contention.length || dead.total > 0 ? 'warn' : 'ok',
         message: [
           anyOverThreshold
             ? `Facts:absorb failures over the threshold (${threshold}) in the last 24h: ${summary}. ` +
@@ -309,25 +313,39 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
     }
     const check = checks[checks.length - 1];
     if (check && (rows.length > 0 || dead.total > 0)) {
+      if (dead.total > 0) check.status = 'warn';
       if (deadSentence) check.message = `${check.message} ${deadSentence}`;
       check.details = { ...(check.details ?? {}),
-        facts_absorb: { incidents_24h: incidents, ages_out_at: agesOutAt, jobs_still_dead: dead.total, dead_jobs: dead.jobs } };
+        facts_absorb: {
+          incidents_24h: incidents,
+          ages_out_at: agesOutAt,
+          jobs_still_dead: dead.total,
+          ...(dead.truncated ? { truncated: true } : {}),
+          dead_jobs: serializeDeadJobs(dead.jobs, remote),
+        } };
       const newestDead = dead.jobs[0];
       if (newestDead && !check.fix) {
-        check.fix = agentFix(['gbrain', 'jobs', 'retry', String(newestDead.id)],
-          `Re-queues dead facts-absorb job ${newestDead.id}, which extracts ${newestDead.slug ?? 'its page'} again with a paid model call. Fix the cause in the job's error first (gbrain jobs get ${newestDead.id}).`,
-          'facts_extraction_health', { consent: ['paid'], mcp: { tool: 'retry_job', arguments: { id: newestDead.id } },
-            user_message: `Facts extraction for ${newestDead.slug ?? 'a page'} failed and its job is dead. Retrying job ${newestDead.id} makes one paid model call. Should I retry it?` });
+        check.fix = buildDeadFactsAbsorbFix(newestDead, remote);
       }
     }
     // C-9: the dead page-write facts-absorb retry set, whatever the 24 h window holds.
     const { readDeadFactsAbsorbRetry, factsRetryDeadCommand } = await import('../../../core/facts/dead-absorb-retry.ts');
-    const retry = await readDeadFactsAbsorbRetry(engine).catch(() => null);
+    const rawRetry = sourceIds !== null ? null : await readDeadFactsAbsorbRetry(engine).catch(() => null);
+    const retry = rawRetry ? {
+      ...rawRetry,
+      not_retryable: dead.truncated ? rawRetry.not_retryable : rawRetry.not_retryable.filter(n => dead.unresolvedIds.has(n.job_id)),
+      exhausted: sourceIds !== null && !dead.truncated ? rawRetry.exhausted.filter(e => dead.unresolvedIds.has(e.job_id)) : rawRetry.exhausted,
+    } : null;
     if (check && retry && (retry.pending || retry.exhausted.length || retry.not_retryable.length)) {
+      const retryDetails = remote ? {
+        ...retry,
+        exhausted: retry.exhausted.map(({ slug: _slug, ...rest }) => rest),
+        not_retryable: retry.not_retryable.map(({ slug: _slug, ...rest }) => rest),
+      } : retry;
       check.message = `${check.message} Dead facts-absorb retry set: ${retry.pending} pending (the next maintenance pass re-submits them once extraction is servable), ` +
         `${retry.exhausted.length} exhausted after ${retry.max_resubmits} re-submit(s), ${retry.not_retryable.length} not retryable (a deterministic failure; fix its cause, then gbrain jobs retry <id>). ` +
-        `See ${factsRetryDeadCommand('--list')}${retry.exhausted[0] ? `; re-enable one with ${factsRetryDeadCommand('--reset', retry.exhausted[0].key)}` : ''}.`;
-      check.details = { ...(check.details ?? {}), facts_absorb_retry: retry };
+        `See ${factsRetryDeadCommand('--list')}${!remote && retry.exhausted[0] ? `; re-enable one with ${factsRetryDeadCommand('--reset', retry.exhausted[0].key)}` : ''}.`;
+      check.details = { ...(check.details ?? {}), facts_absorb_retry: retryDetails };
       if (retry.exhausted.length) {
         check.status = 'warn';
         check.fix ??= agentFix(['gbrain', 'facts', 'retry-dead', '--list', '--json'],
@@ -363,28 +381,170 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
   return checks;
 }
 
+interface DeadFactsAbsorbJob {
+  id: number;
+  slug: string | null;
+  source_id: string;
+  status: string;
+  original_request_id?: string;
+  destinations?: ManagedFactsDestinationRefusal[];
+}
+
+interface DeadFactsAbsorbSummary {
+  total: number;
+  jobs: DeadFactsAbsorbJob[];
+  unresolvedIds: Set<number>;
+  truncated?: boolean;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DEAD_FACTS_ABSORB_SCAN_LIMIT = 100;
+
+function destinationsFromJobResult(rawResult: unknown, sourceId: string, originSlug: string | null, originalRequestId: string | null): ManagedFactsDestinationRefusal[] {
+  const refusal = (rawResult as { refusal?: Record<string, unknown> } | null | undefined)?.refusal;
+  if (!refusal || typeof refusal !== 'object') return [];
+  const list = Array.isArray(refusal.destinations) ? refusal.destinations as Array<Record<string, unknown>> : null;
+  if (list?.length) {
+    return list.filter(d => typeof d?.target_slug === 'string' && typeof d?.target_request_id === 'string').map(d => ({
+      source_id: sourceId,
+      origin_slug: typeof refusal.origin_slug === 'string' ? refusal.origin_slug : originSlug,
+      original_request_id: typeof refusal.original_request_id === 'string' ? refusal.original_request_id : originalRequestId,
+      target_slug: d.target_slug as string,
+      target_request_id: d.target_request_id as string,
+      state: 'failed',
+      error_code: typeof d.error_code === 'string' ? d.error_code : (typeof refusal.code === 'string' ? refusal.code : null),
+      reason: typeof d.reason === 'string' ? d.reason : (typeof refusal.reason === 'string' ? refusal.reason : null),
+      error_message: typeof refusal.message === 'string' ? refusal.message : null,
+    }));
+  }
+  if (typeof refusal.target_slug === 'string' && typeof refusal.target_request_id === 'string') {
+    return [{
+      source_id: sourceId,
+      origin_slug: typeof refusal.origin_slug === 'string' ? refusal.origin_slug : originSlug,
+      original_request_id: typeof refusal.original_request_id === 'string' ? refusal.original_request_id : originalRequestId,
+      target_slug: refusal.target_slug,
+      target_request_id: refusal.target_request_id,
+      state: 'failed',
+      error_code: typeof refusal.code === 'string' ? refusal.code : null,
+      reason: typeof refusal.reason === 'string' ? refusal.reason : (typeof refusal.detail === 'string' ? refusal.detail : null),
+      error_message: typeof refusal.message === 'string' ? refusal.message : null,
+    }];
+  }
+  return [];
+}
+
+function formatDeadFactsAbsorbSentence(dead: DeadFactsAbsorbSummary, remote: boolean): string {
+  if (dead.total === 0) return '';
+  if (remote) {
+    const list = dead.jobs.map(j => {
+      const reasons = [...new Set((j.destinations ?? []).map(d => d.reason ?? d.error_code).filter((r): r is string => !!r))];
+      return `job ${j.id} in source ${j.source_id}${reasons.length ? ` (${reasons.join(', ')})` : ''}`;
+    }).join(', ');
+    return `${dead.total} job${dead.total === 1 ? '' : 's'} still dead (${list}): run \`gbrain doctor --only facts_extraction_health --json\` on the brain host to inspect destination targets and refusal details.`;
+  }
+  const list = dead.jobs.map(j => {
+    const dests = j.destinations?.length
+      ? ` -> target ${j.destinations.map(d => `${d.target_slug} (${d.reason ?? d.error_code ?? 'refused'}${d.original_request_id ? `, original_request_id ${d.original_request_id}` : ''})`).join('; ')}`
+      : '';
+    return `job ${j.id} for ${j.slug ?? 'an unknown page'}${dests}`;
+  }).join(', ');
+  return `${dead.total} job${dead.total === 1 ? '' : 's'} still dead (${list}): fix the cause in its error (\`gbrain jobs get <id>\`), then ${dead.jobs.map(j => `\`gbrain jobs retry ${j.id}\``).join(', ')}.`;
+}
+
+function serializeDeadJobs(jobs: DeadFactsAbsorbJob[], remote: boolean) {
+  if (!remote) return jobs;
+  return jobs.map(({ slug: _slug, destinations, ...rest }) => ({
+    ...rest,
+    ...(destinations?.length ? {
+      destinations: destinations.map(({ origin_slug: _o, target_slug: _t, error_message: _m, ...safe }) => safe),
+    } : {}),
+  }));
+}
+
+function buildDeadFactsAbsorbFix(newestDead: DeadFactsAbsorbJob, remote: boolean) {
+  if (remote) {
+    return agentFix(
+      ['gbrain', 'doctor', '--only', 'facts_extraction_health', '--json'],
+      'Read-only: run on the brain host to inspect destination targets, refusal details, and retry commands for dead facts-absorb jobs.',
+      'facts_extraction_health',
+      { actor: 'user' },
+    );
+  }
+  const targetNote = newestDead.destinations?.length
+    ? ` (destination ${newestDead.destinations.map(d => `${d.target_slug}: ${d.reason ?? d.error_code ?? 'refused'}`).join(', ')})`
+    : '';
+  return agentFix(['gbrain', 'jobs', 'retry', String(newestDead.id)],
+    `Re-queues dead facts-absorb job ${newestDead.id}, which extracts ${newestDead.slug ?? 'its page'} again with a paid model call${targetNote}. Fix the cause in the job's error first (gbrain jobs get ${newestDead.id}).`,
+    'facts_extraction_health', { consent: ['paid'], mcp: { tool: 'retry_job', arguments: { id: newestDead.id } },
+      user_message: `Facts extraction for ${newestDead.slug ?? 'a page'} failed${targetNote} and its job is dead. Retrying job ${newestDead.id} makes one paid model call. Should I retry it?` });
+}
+
 /**
- * #6761: facts-absorb jobs that went dead or failed in the last 24 h and are still in that state, newest first (at
- * most 5 listed): a job a later facts-absorb job for the same page (source and slug: the backstop queue path sets no
- * `page_id`) completed after is not counted.
+ * #6761 / GST-6991: unresolved dead or failed facts-absorb jobs across all ages, newest first (at most 5 listed).
+ * A job is superseded only by a later non-skipped, non-partially-refused completed facts-absorb job for the same
+ * page, or when its managed-facts batch and follow-ups in persistence_requests have committed every destination.
  */
-async function factsAbsorbJobsStillDead(engine: ReturnType<typeof connectedEngine>) {
+async function factsAbsorbJobsStillDead(engine: ReturnType<typeof connectedEngine>, sourceIds: string[] | null): Promise<DeadFactsAbsorbSummary> {
+  if (sourceIds !== null && sourceIds.length === 0) return { total: 0, jobs: [], unresolvedIds: new Set() };
   try {
-    const rows = await engine.executeRaw<{ id: number; slug: string | null; source_id: string; status: string; total: string | number }>(
-      `SELECT j.id, j.data->>'slug' AS slug, COALESCE(j.data->>'sourceId', 'default') AS source_id, j.status, COUNT(*) OVER () AS total
+    const rows = await engine.executeRaw<{
+      id: number;
+      slug: string | null;
+      source_id: string;
+      status: string;
+      persistence_request_id: string | null;
+      result: unknown;
+    }>(
+      `SELECT j.id,
+              j.data->>'slug' AS slug,
+              COALESCE(j.data->>'sourceId', 'default') AS source_id,
+              j.status,
+              j.data->>'persistence_request_id' AS persistence_request_id,
+              j.result
          FROM minion_jobs j
         WHERE j.name = 'facts-absorb' AND j.status IN ('dead', 'failed')
-          AND COALESCE(j.finished_at, j.updated_at) >= now() - INTERVAL '24 hours'
+          ${sourceIds !== null ? "AND COALESCE(j.data->>'sourceId', 'default') = ANY($1::text[])" : ''}
           AND NOT EXISTS (
             SELECT 1 FROM minion_jobs k
-             WHERE k.name = 'facts-absorb' AND k.status = 'completed' AND k.id > j.id
-               AND k.data->>'slug' = j.data->>'slug' AND COALESCE(k.data->>'sourceId', 'default') = COALESCE(j.data->>'sourceId', 'default'))
+             WHERE k.name = 'facts-absorb' AND k.status = 'completed'
+               AND COALESCE(k.result->>'skipped', '') = ''
+               AND CASE WHEN jsonb_typeof(k.result->'refused') = 'array' THEN jsonb_array_length(k.result->'refused') = 0 ELSE true END
+               AND k.id > j.id
+               AND k.data->>'slug' = j.data->>'slug'
+               AND COALESCE(k.data->>'sourceId', 'default') = COALESCE(j.data->>'sourceId', 'default'))
         ORDER BY j.id DESC
-        LIMIT 5`,
+        LIMIT ${DEAD_FACTS_ABSORB_SCAN_LIMIT}`,
+      sourceIds !== null ? [sourceIds] : undefined,
     );
-    return { total: Number(rows[0]?.total ?? 0), jobs: rows.map(({ total: _total, ...job }) => ({ ...job, id: Number(job.id) })) };
+    const unresolved: DeadFactsAbsorbJob[] = [];
+    for (const row of rows) {
+      const originalRequestId = row.persistence_request_id && UUID_RE.test(row.persistence_request_id) ? row.persistence_request_id : null;
+      let destinations: ManagedFactsDestinationRefusal[] = [];
+      if (originalRequestId) {
+        const batch = await inspectManagedFactsBatchRefusals(engine, originalRequestId);
+        if (batch?.resolved) continue;
+        if (batch?.destinations.length) destinations = batch.destinations;
+      }
+      if (destinations.length === 0) {
+        destinations = destinationsFromJobResult(row.result, row.source_id, row.slug, originalRequestId);
+      }
+      unresolved.push({
+        id: Number(row.id),
+        slug: row.slug,
+        source_id: row.source_id,
+        status: row.status,
+        ...(originalRequestId ? { original_request_id: originalRequestId } : {}),
+        ...(destinations.length ? { destinations } : {}),
+      });
+    }
+    return {
+      total: unresolved.length,
+      jobs: unresolved.slice(0, 5),
+      unresolvedIds: new Set(unresolved.map(j => j.id)),
+      ...(rows.length >= DEAD_FACTS_ABSORB_SCAN_LIMIT ? { truncated: true } : {}),
+    };
   } catch (err) {
-    if (isMissingSchemaObject(err, 'table', 'minion_jobs')) return { total: 0, jobs: [] };
+    if (isMissingSchemaObject(err, 'table', 'minion_jobs') || isMissingSchemaObject(err, 'table', 'persistence_requests')) return { total: 0, jobs: [], unresolvedIds: new Set() };
     throw err;
   }
 }
@@ -393,7 +553,8 @@ async function factsAbsorbJobsStillDead(engine: ReturnType<typeof connectedEngin
  * #6778: per source, the facts writes deferred before admission (writer_lock_unavailable) in the last 24 h that no
  * facts-absorb job for the same page completed after, when they persist: more than 10, or the oldest over an hour old.
  */
-async function persistentWriterContention(engine: ReturnType<typeof connectedEngine>, reason: string) {
+async function persistentWriterContention(engine: ReturnType<typeof connectedEngine>, reason: string, sourceIds: string[] | null) {
+  if (sourceIds !== null && sourceIds.length === 0) return [];
   try {
     return await engine.executeRaw<{ source_id: string; n: number; oldest: string | Date }>(
       `SELECT l.source_id, COUNT(*)::int AS n, MIN(l.created_at) AS oldest
@@ -401,14 +562,16 @@ async function persistentWriterContention(engine: ReturnType<typeof connectedEng
         WHERE l.source_type = 'facts:absorb'
           AND l.created_at >= now() - INTERVAL '24 hours'
           AND split_part(l.summary, ':', 1) = $1
+          ${sourceIds !== null ? 'AND l.source_id = ANY($2::text[])' : ''}
           AND NOT EXISTS (
             SELECT 1 FROM minion_jobs j
              WHERE j.name = 'facts-absorb' AND j.status = 'completed' AND j.finished_at >= l.created_at
+               AND COALESCE(j.result->>'skipped', '') = ''
                AND j.data->>'slug' = l.source_ref AND COALESCE(j.data->>'sourceId', 'default') = l.source_id)
         GROUP BY l.source_id
        HAVING COUNT(*) > 10 OR MIN(l.created_at) < now() - INTERVAL '1 hour'
         ORDER BY l.source_id`,
-      [reason],
+      sourceIds !== null ? [reason, sourceIds] : [reason],
     );
   } catch (err) {
     if (isMissingSchemaObject(err, 'table', 'minion_jobs')) return [];

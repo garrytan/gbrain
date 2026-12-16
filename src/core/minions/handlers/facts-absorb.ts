@@ -67,6 +67,21 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
         throw new UnrecoverableError(`facts_absorb_write_refused (${refusal}): ${(err as Error).message} Not retried. ` +
           `Fix the cause (gbrain sources writer status ${sourceId}), then gbrain jobs retry ${job.id}. See ${ERROR_CATALOGUE.facts_absorb_write_refused.docs}`);
       }
+      const attr = err instanceof Error ? (err as unknown as Record<symbol, unknown>)[Symbol.for('gbrain.factsRefusalAttribution')] as {
+        target_slug?: string;
+        target_request_id?: string;
+        original_request_id?: string | null;
+        reason?: string | null;
+      } | undefined : undefined;
+      if (attr?.target_slug && err instanceof Error && !err.message.includes(`target=${attr.target_slug}`)) {
+        const parts = [
+          `target=${attr.target_slug}`,
+          ...(attr.reason ? [`reason=${attr.reason}`] : []),
+          ...(attr.target_request_id ? [`request_id=${attr.target_request_id}`] : []),
+          ...(attr.original_request_id ? [`original_request_id=${attr.original_request_id}`] : []),
+        ];
+        err.message = `${err.message} (${parts.join(', ')})`;
+      }
       throw err;
     };
     // #5362: before activation the legacy fence writer refuses every file in a claimed

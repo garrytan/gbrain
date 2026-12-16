@@ -189,7 +189,16 @@ export async function writeFactsAbsorbFailure(
       await writeFactsAbsorbLog(engine, ref, WRITE_DEFERRED_UNADMITTED, `${refusal} (${errorType}): ${message}`, sourceId);
       return;
     }
-    await writeFactsAbsorbLog(engine, ref, 'write_refused', `${refusal} (${errorType}): ${message}`, sourceId);
+    const attr = (err as Record<symbol, unknown>)[Symbol.for('gbrain.factsRefusalAttribution')] as {
+      target_slug?: string;
+      target_request_id?: string;
+      original_request_id?: string | null;
+      reason?: string | null;
+    } | undefined;
+    const targetDetail = attr?.target_slug
+      ? ` target=${attr.target_slug}${attr.reason ? ` reason=${attr.reason}` : ''}${attr.target_request_id ? ` request_id=${attr.target_request_id}` : ''}${attr.original_request_id ? ` original_request_id=${attr.original_request_id}` : ''}`
+      : '';
+    await writeFactsAbsorbLog(engine, ref, 'write_refused', `${refusal} (${errorType})${targetDetail}: ${message}`, sourceId);
     return;
   }
   const globalClass = classifyGlobalLlmError(err);
