@@ -246,7 +246,7 @@ async function derivationSweep(fn: () => Promise<void>, factId: number, sourceId
 }
 
 /** Pages with a pending recovery record or an unfinished mirror refuse a purge, as effects refuse other writes. */
-async function assertNoPendingPublication(tx: BrainEngine, sourceId: string, pages: PurgePlan['pages'], ownRequest: string): Promise<void> {
+export async function assertNoPendingPublication(tx: BrainEngine, sourceId: string, pages: readonly { slug: string }[], ownRequest: string): Promise<void> {
   if (!pages.length) return;
   const [blocked] = await tx.executeRaw<{ request_id: string; slug: string; state: string }>(`SELECT r.request_id::text,r.slug,r.state FROM persistence_requests r
       WHERE r.source_id=$1 AND r.id<>$3::uuid AND r.slug=ANY($2::text[]) AND (r.recovery IS NOT NULL OR r.state IN ('queued','deferred','running','recovering'))

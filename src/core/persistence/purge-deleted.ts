@@ -11,7 +11,9 @@ import { isWriteCapacityWait } from './admission-retry.ts';
 import { readBackgroundPauseShare, resolveAdmissionOrigin } from './admission-origin.ts';
 import { withBeliefBatch } from '../belief/ledger.ts';
 import { markBeliefCommits } from '../belief/append.ts';
-import { linkStreamSlugs, redactExpiredPageJournal } from './page-purge.ts';
+import { linkStreamSlugs, readPurgeClaims, redactExpiredPageJournal } from './page-purge.ts';
+import { derivedRowsFrom, hideDerivedRows, type DerivationRef } from '../facts/derivation-inputs.ts';
+import { listDerivedFactTargetSlugs, rebuildScrubbedDerivedPages, scrubDerivedPageFacts } from '../facts/derived-page-purge.ts';
 import { identityDowngradePurgeHold } from '../engine-sql/identity-downgrade-purge-hold.ts';
 import { atomRetirementPurgeHold } from './atom-retirement-hold.ts';
 import { derivedRetirementPurgeHold } from './derived-retirement-hold.ts';
@@ -322,13 +324,44 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
     if (breakerAllowed && !breakerAllowed.has(`${row.source_id}/${row.slug}`)) { out.exclude.push(row.id); continue; }
     try {
       const publicationId = randomUUID(), report = { appended: 0 };
+      const rebuiltTargets: { slugs: string[]; unsealed: string[] } = { slugs: [], unsealed: [] };
       const deleted = await maintenanceTransaction(engine, async tx => {
         await declarePersistenceProtocol(tx);
-        const slugs = [...new Set([row.slug, ...await linkStreamSlugs(tx, row.source_id, row.id)])].sort();
+        const { factRows: preFacts, takeRows: preTakes } = await readPurgeClaims(tx, row.source_id, row.slug, row.id);
+        const preInputs: DerivationRef[] = [{ table: 'pages', id: row.id }, ...preFacts.map(f => ({ table: 'facts', id: f.id })), ...preTakes.map(t => ({ table: 'takes', id: t.id }))];
+        const derivedTargets = await listDerivedFactTargetSlugs(tx, row.source_id, preInputs, new Set([row.slug]));
+        const slugs = [...new Set([row.slug, ...await linkStreamSlugs(tx, row.source_id, row.id), ...derivedTargets])].sort();
         await tx.lockPageKeys(slugs.map(slug => ({ sourceId: row.source_id, slug })));
         return withBeliefBatch(tx, { sourceId: row.source_id, slugs, publicationId, op: 'purge_deleted_pages', hardDeleteEvent: 'page.expired', report },
           async () => {
             out.reparked.push(...await parkUncarriedInPurge(tx, [row.id]));
+            const eligible = await tx.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE id = $1 AND deleted_at IS NOT NULL AND deleted_at < now() - ($2 || ' hours')::interval AND ${identityDowngradePurgeHold('pages')} AND ${atomRetirementPurgeHold('pages')} AND ${derivedRetirementPurgeHold('pages')} AND ${derivedOriginPurgeHold('pages')}
+              AND ($3::text IS NULL OR floor(extract(epoch FROM deleted_at)*1000000)::bigint::text = $3) FOR UPDATE`,
+              [row.id, hours, only ? row.deleted_us : null]);
+            if (!eligible.length) return false;
+            const { factRows, takeRows } = await readPurgeClaims(tx, row.source_id, row.slug, row.id);
+            const factIds = factRows.map(f => Number(f.id)), takeIds = takeRows.map(t => Number(t.id));
+            const purgedInputs: DerivationRef[] = [{ table: 'pages', id: row.id }, ...factIds.map(id => ({ table: 'facts', id })), ...takeIds.map(id => ({ table: 'takes', id }))];
+            const purgedHere = new Set([...factIds.map(id => `facts:${id}`), ...takeIds.map(id => `takes:${id}`)]);
+            const derivedRows = (await derivedRowsFrom(tx, purgedInputs)).rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
+            if (derivedRows.length) {
+              await hideDerivedRows(tx, derivedRows, { sourceId: row.source_id, requestId: null, reason: 'retention purge' });
+              const scrub = await scrubDerivedPageFacts(tx, {
+                sourceId: row.source_id,
+                excludeSlugs: new Set([row.slug]),
+                purgedInputs,
+                derivedRows,
+                requestId: null,
+                actor: 'system:retention_purge',
+                reason: 'retention purge',
+                redactVersions: false,
+                createVersion: true,
+                checkPendingPublication: false,
+                requireHeldPageKeys: false,
+              });
+              rebuiltTargets.slugs.push(...scrub.rewrittenSlugs);
+              rebuiltTargets.unsealed.push(...scrub.unsealedSlugs);
+            }
             const secrets = await pageSecretOccurrences(tx, [row.id]);
             const gone = await tx.executeRaw<{ source_id: string; slug: string; deleted_at: string }>(`DELETE FROM pages WHERE id = $1 AND deleted_at IS NOT NULL AND deleted_at < now() - ($2 || ' hours')::interval AND ${identityDowngradePurgeHold('pages')} AND ${atomRetirementPurgeHold('pages')} AND ${derivedRetirementPurgeHold('pages')} AND ${derivedOriginPurgeHold('pages')}
               AND ($3::text IS NULL OR floor(extract(epoch FROM deleted_at)*1000000)::bigint::text = $3) RETURNING source_id, slug, deleted_at::text AS deleted_at`,
@@ -345,6 +378,9 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
           });
       });
       run.succeed();
+      if (rebuiltTargets.slugs.length || rebuiltTargets.unsealed.length) {
+        await rebuildScrubbedDerivedPages(engine, row.source_id, [...new Set(rebuiltTargets.slugs)], [...new Set(rebuiltTargets.unsealed)]);
+      }
       if (report.appended) await markBeliefCommits(engine, [publicationId]).catch(() => undefined);
       if (deleted) out.slugs.push(row.slug);
       if (row.park) await clearPurgePark(engine, row.key);
@@ -684,24 +720,86 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
     const recorded = await expireRecordedTombstones(engine, olderThanHours, opts.retryParked === true, new Set([...kept.map(row => row.id), ...owed, ...rederive]), opts.only, opts.breakerAllowed);
     const exclude = [...recorded.exclude, ...kept.map(row => row.id), ...owed, ...rederive];
     const reparked = [...recorded.reparked];
+    const rebuiltBySource = new Map<string, { slugs: Set<string>; unsealed: Set<string> }>();
     const result = await maintenanceTransaction(engine, async tx => {
       await declarePersistenceProtocol(tx);
       // FOR UPDATE: a page restored (and deleted again) while this runs waits, and the delete is limited to the locked pages
       // the filter approved, so a page soft-deleted after this read is never purged under the approval.
+      const hoursStr = String(Math.max(0, Math.floor(olderThanHours)));
       const approved = deleteOnly ? (await tx.executeRaw<{ id: number; source_id: string; slug: string; deleted_us: string }>(
         `SELECT id, source_id, slug, floor(extract(epoch FROM deleted_at)*1000000)::bigint::text AS deleted_us FROM pages WHERE deleted_at IS NOT NULL AND deleted_at < now() - ($1 || ' hours')::interval FOR UPDATE`,
-        [String(Math.max(0, Math.floor(olderThanHours)))])).filter(page => deleteOnly(page)).map(page => Number(page.id)) : undefined;
+        [hoursStr])).filter(page => deleteOnly(page)).map(page => Number(page.id)) : undefined;
       const skip = new Set(exclude);
       const expiring = approved ?? (await tx.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE deleted_at IS NOT NULL AND deleted_at < now() - ($1 || ' hours')::interval`,
-        [String(Math.max(0, Math.floor(olderThanHours)))])).map(page => Number(page.id));
+        [hoursStr])).map(page => Number(page.id));
       // GST-2689: the recheck parks, in this transaction, each origin a page written after the carry still depends on; the delete's hold skips it.
       reparked.push(...await parkUncarriedInPurge(tx, expiring.filter(id => !skip.has(id))));
-      const purged = await tx.purgeDeletedPages(olderThanHours, { ...(exclude.length ? { excludeIds: exclude } : {}), ...(approved ? { onlyIds: approved } : {}) });
+      // #12022: lock and scrub derived facts on other entity pages for the exact doomed page set before CASCADE deletes them.
+      const doomed = await tx.executeRaw<{ id: number; source_id: string; slug: string }>(
+        `SELECT id, source_id, slug FROM pages
+          WHERE deleted_at IS NOT NULL
+            AND deleted_at < now() - ($1 || ' hours')::interval
+            AND ${identityDowngradePurgeHold('pages')}
+            AND ${atomRetirementPurgeHold('pages')}
+            AND ${derivedRetirementPurgeHold('pages')}
+            AND ${derivedOriginPurgeHold('pages')}
+            AND NOT (id = ANY($2::int[]))
+            AND ($3::int[] IS NULL OR id = ANY($3::int[]))
+          ORDER BY source_id, slug
+          FOR UPDATE`,
+        [hoursStr, exclude, approved ?? null],
+      );
+      const doomedBySource = new Map<string, Array<{ id: number; slug: string }>>();
+      for (const d of doomed) {
+        const list = doomedBySource.get(d.source_id) ?? [];
+        list.push({ id: Number(d.id), slug: d.slug });
+        doomedBySource.set(d.source_id, list);
+      }
+      for (const [sourceId, pagesInSource] of doomedBySource) {
+        const purgedInputs: DerivationRef[] = [];
+        const purgedHere = new Set<string>();
+        const excludeSlugs = new Set<string>();
+        for (const p of pagesInSource) {
+          excludeSlugs.add(p.slug);
+          purgedInputs.push({ table: 'pages', id: p.id });
+          const { factRows, takeRows } = await readPurgeClaims(tx, sourceId, p.slug, p.id);
+          for (const f of factRows) { purgedInputs.push({ table: 'facts', id: Number(f.id) }); purgedHere.add(`facts:${f.id}`); }
+          for (const t of takeRows) { purgedInputs.push({ table: 'takes', id: Number(t.id) }); purgedHere.add(`takes:${t.id}`); }
+        }
+        const derivedRows = (await derivedRowsFrom(tx, purgedInputs)).rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
+        if (!derivedRows.length) continue;
+        await hideDerivedRows(tx, derivedRows, { sourceId, requestId: null, reason: 'retention purge' });
+        const scrub = await scrubDerivedPageFacts(tx, {
+          sourceId,
+          excludeSlugs,
+          purgedInputs,
+          derivedRows,
+          requestId: null,
+          actor: 'system:retention_purge',
+          reason: 'retention purge',
+          redactVersions: false,
+          createVersion: false,
+          checkPendingPublication: false,
+          requireHeldPageKeys: false,
+        });
+        if (scrub.rewrittenSlugs.length || scrub.unsealedSlugs.length) {
+          const entry = rebuiltBySource.get(sourceId) ?? { slugs: new Set<string>(), unsealed: new Set<string>() };
+          for (const s of scrub.rewrittenSlugs) entry.slugs.add(s);
+          for (const s of scrub.unsealedSlugs) entry.unsealed.add(s);
+          rebuiltBySource.set(sourceId, entry);
+        }
+      }
+      const purged = doomed.length
+        ? await tx.purgeDeletedPages(olderThanHours, { onlyIds: doomed.map(d => Number(d.id)) })
+        : { slugs: [], count: 0, pages: [] };
       const bySource = new Map<string, string[]>();
       for (const page of purged.pages ?? []) bySource.set(page.source_id, [...bySource.get(page.source_id) ?? [], page.slug]);
       for (const [sourceId, slugs] of bySource) await redactExpiredPageJournal(tx, sourceId, slugs);
       return purged;
     });
+    for (const [sourceId, entry] of rebuiltBySource) {
+      await rebuildScrubbedDerivedPages(engine, sourceId, [...entry.slugs], [...entry.unsealed]);
+    }
     const owner = await purgeOwedPages(engine, config, olderThanHours, owed, deleteOnly);
     reparked.push(...owner.reparked);
     const held = kept.filter(row => row.expired);

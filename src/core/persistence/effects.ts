@@ -6,7 +6,7 @@ import { targetedWithdrawalEffect, upgradeWithdrawalEffect } from './effect-targ
 import { existsSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
-import { isPersistenceDeclaration, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
+import { declarePersistenceProtocol, isPersistenceDeclaration, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -492,6 +492,19 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
     await (await import('../git/redact-finish.ts')).settleIfRedacted(engine, root, outcome);
     await completeEffect(engine, effect, commits.has(target) ? { ...outcome, commit: commits.get(target) } : outcome);
     return;
+  }
+  // #12022: a page purge that both removed page A's file and rewrote derived target pages B commits page A's removal first.
+  if (effect.data.deleted_target && !effect.data.deleted_target_done) {
+    const dt = effect.data.deleted_target;
+    if (!dt.push_only) {
+      const headPin = isGitHeadPin(dt.head_pin) ? dt.head_pin : undefined;
+      await publishGitEffect(root, dt.relative_path, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, dt.expected_hash, undefined, headPin);
+    }
+    await engine.transaction(async tx => {
+      await declarePersistenceProtocol(tx);
+      await tx.executeRaw(`UPDATE persistence_effects SET data = data || '{"deleted_target_done":true}'::jsonb, updated_at = now() WHERE id = $1 AND execution_token = $2::uuid`, [effect.id, effect.execution_token]);
+    });
+    effect = { ...effect, data: { ...effect.data, deleted_target_done: true } };
   }
   // Only a page walk reads snapshots; a single-file effect completes by its recorded hash.
   const snapshot = await selectedEffectPage(engine, effect);

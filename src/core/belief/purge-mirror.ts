@@ -31,6 +31,7 @@ import { COVERAGE_KEY, factKey, pageKey, slugRef } from './keys.ts';
 import { appendBeliefEvents, type BeliefEventDraft } from './append.ts';
 import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, pageLifetimesOf, pagePurgeClaims, redactCarryingFields, redactPurgedKeys, registerLiveCarriers } from './purge.ts';
 import { derivedRowsFrom, hideDerivedRows, type DerivationRef } from '../facts/derivation-inputs.ts';
+import { scrubDerivedPageFacts } from '../facts/derived-page-purge.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { pageChangeReasons } from '../facts/purge-reasons.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -234,6 +235,23 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   const derivedRows = walk.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
   const targets = ledger && derivedRows.length ? await derivedBeliefTargets(tx, src, derivedRows, { allSources: true }) : [];
   await hideDerivedRows(tx, derivedRows, { sourceId: src, requestId: intent.request, reason: 'restore replay' });
+  if (intent.scope === 'page' && derivedRows.length) {
+    const scrub = await scrubDerivedPageFacts(tx, {
+      sourceId: src,
+      excludeSlugs: new Set(intent.slug ? [intent.slug] : []),
+      purgedInputs: inputs,
+      derivedRows,
+      requestId: intent.request,
+      actor,
+      reason: 'restore replay',
+      redactVersions: true,
+      createVersion: true,
+      checkPendingPublication: false,
+      requireHeldPageKeys: false,
+    });
+    for (const claim of scrub.tombstonedClaims) if (!claims.includes(claim)) claims.push(claim);
+    for (const f of scrub.tombstonedFacts) if (!fps.includes(f.fact_hash)) fps.push(f.fact_hash);
+  }
   if (derivedRows.length) await clearRebuildableCache(tx, 'query_cache');
   await removeRows();
   const outcome: ReplayOutcome = (claims.length || replayFault === 'always_complete') && walkable && !walk.truncated ? 'complete' : 'partial';
