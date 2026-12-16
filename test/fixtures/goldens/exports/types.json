@@ -367,7 +367,7 @@
           "heldTargetPageLive: (sourceId: string, slug: string) => Promise<boolean>",
           "holdPageEmbedding: (pageId: number, reason: string) => Promise<void>",
           "holdSchemaMigrationLock?: (<T>(fn: (assertHeld: () => Promise<void>) => Promise<T>) => Promise<T>) | undefined",
-          "initSchema: () => Promise<void>",
+          "initSchema: (opts?: InitSchemaOptions) => Promise<void>",
           "insertAccessMember: (spec: AccessMemberInsert) => Promise<{ groupsCreated: string[]; }>",
           "insertAccessPolicyRevision: (row: AccessRevisionInsert) => Promise<void>",
           "insertAccessToken: (row: AccessTokenInsert) => Promise<{ id: string; }>",
@@ -2418,7 +2418,7 @@
           "heldTargetPageLive: (sourceId: string, slug: string) => Promise<boolean>",
           "holdPageEmbedding: (pageId: number, reason: string) => Promise<void>",
           "holdSchemaMigrationLock: <T>(fn: (assertHeld: () => Promise<void>) => Promise<T>) => Promise<T>",
-          "initSchema: (opts?: { embedding?: { dimensions: number; model: string; }; }) => Promise<void>",
+          "initSchema: (opts?: InitSchemaOptions) => Promise<void>",
           "insertAccessMember: (spec: AccessMemberInsert) => Promise<{ groupsCreated: string[]; }>",
           "insertAccessPolicyRevision: (row: AccessRevisionInsert) => Promise<void>",
           "insertAccessToken: (row: AccessTokenInsert) => Promise<{ id: string; }>",
@@ -6100,7 +6100,7 @@
           "heldTargetPageLive: (sourceId: string, slug: string) => Promise<boolean>",
           "holdPageEmbedding: (pageId: number, reason: string) => Promise<void>",
           "holdSchemaMigrationLock?: (<T>(fn: (assertHeld: () => Promise<void>) => Promise<T>) => Promise<T>) | undefined",
-          "initSchema: () => Promise<void>",
+          "initSchema: (opts?: InitSchemaOptions) => Promise<void>",
           "insertAccessMember: (spec: AccessMembersSql.AccessMemberInsert) => Promise<{ groupsCreated: string[]; }>",
           "insertAccessPolicyRevision: (row: AccessRevisionInsert) => Promise<void>",
           "insertAccessToken: (row: AccessTokenInsert) => Promise<{ id: string; }>",
@@ -7289,6 +7289,15 @@
       {
         "kind": "interface",
         "members": [
+          "embedding?: { dimensions: number; model: string; } | undefined",
+          "forceReplay?: boolean | undefined",
+          "ifNeeded?: boolean | undefined"
+        ],
+        "name": "InitSchemaOptions"
+      },
+      {
+        "kind": "interface",
+        "members": [
           "context?: string | undefined",
           "from_slug: string",
           "from_source_id?: string | undefined",
@@ -7855,6 +7864,7 @@
       {
         "kind": "interface",
         "members": [
+          "ddl?: boolean | undefined",
           "pipelineEarly?: ((statement: string) => boolean) | undefined",
           "pipelineFirst?: ((statement: string) => boolean) | undefined",
           "readOnly?: boolean | undefined",
@@ -10900,7 +10910,7 @@
           "holdPageEmbedding: (pageId: number, reason: string) => Promise<void>",
           "holdSchemaMigrationLock?: (<T>(fn: (assertHeld: () => Promise<void>) => Promise<T>) => Promise<T>) | undefined",
           "holdsDatastoreLock: () => boolean",
-          "initSchema: (opts?: { embedding?: { dimensions: number; model: string; }; }) => Promise<void>",
+          "initSchema: (opts?: InitSchemaOptions) => Promise<void>",
           "insertAccessMember: (spec: AccessMembersSql.AccessMemberInsert) => Promise<{ groupsCreated: string[]; }>",
           "insertAccessPolicyRevision: (row: accessPolicyImpl.AccessRevisionInsert) => Promise<void>",
           "insertAccessToken: (row: accessTokens.AccessTokenInsert) => Promise<{ id: string; }>",
