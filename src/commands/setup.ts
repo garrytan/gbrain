@@ -138,6 +138,7 @@ import {
   type BrainFirstOutcome,
 } from '../core/setup/brain-first.ts';
 import { ownerCardLine, ownerCardStep, removeOwnerCard } from './setup-owner-card.ts';
+import { describeVoiceHintOutcome, inspectVoiceHint, isVoiceHintCapableHarness, voiceHintDamagedRefusal, voiceHintSetupStep, voiceHintUnsupportedRefusal } from '../core/setup/voice-hint-block.ts';
 import { HARNESS_ADAPTERS } from '../core/harness/registry.ts';
 import { HISTORY_VALUE_FLAGS, historyFor, parseHistoryFlags, recordHistoryReceipt, withHistoryDecision, type HistoryFlags, type HistoryOutcome } from './setup-history.ts';
 import { parseSuggestionFlag, suggestionFor, type SuggestionMarker } from './setup-suggestion.ts';
@@ -168,6 +169,7 @@ interface SetupFlags {
   instructions?: boolean;
   /** GST-3216 A1: --owner-card / --no-owner-card, the owner card beside the brain-first block. */
   ownerCard?: boolean;
+  voiceHint?: boolean;
   instructionsOnly: boolean;
   skillsIndexOnly: boolean;
   /** GST-4377: gbrain setup openclaw --status [--json], read-only (setup-openclaw-status.ts). */
@@ -245,6 +247,7 @@ function parseFlags(args: string[]): SetupFlags | string {
   if (args.includes('--providers') && args.includes('--no-providers')) return 'pass --providers or --no-providers, not both';
   if (args.includes('--instructions') && args.includes('--no-instructions')) return 'pass --instructions or --no-instructions, not both';
   if (args.includes('--owner-card') && args.includes('--no-owner-card')) return 'pass --owner-card or --no-owner-card, not both';
+  if (args.includes('--voice-hint') && args.includes('--no-voice-hint')) return 'pass --voice-hint or --no-voice-hint, not both';
   const template = value('--template');
   if (template !== undefined && template !== 'team') return `unknown --template '${template}'; pass team (a brand-new brain for a team)`;
   const team = template === 'team';
@@ -369,6 +372,7 @@ function parseFlags(args: string[]): SetupFlags | string {
     gbrainBin: value('--gbrain-bin'),
     instructions: args.includes('--instructions') ? true : args.includes('--no-instructions') ? false : undefined,
     ...(args.includes('--owner-card') ? { ownerCard: true } : args.includes('--no-owner-card') ? { ownerCard: false } : {}),
+    ...(args.includes('--voice-hint') ? { voiceHint: true } : args.includes('--no-voice-hint') ? { voiceHint: false } : {}),
     instructionsOnly: args.includes('--instructions-only'),
     skillsIndexOnly: args.includes('--skills-index-only'),
     ...(openclaw && args.includes('--status') ? { openclawStatus: true } : {}),
@@ -504,6 +508,7 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     return 2;
   }
   const flags = parsed;
+  if (flags.voiceHint === true && !isVoiceHintCapableHarness(flags.harness)) return refuse(voiceHintUnsupportedRefusal(flags.harness), out);
   const adapter = HARNESS_ADAPTERS.find((a) => a.id === flags.harness);
   const mcpWired = flags.harness === 'claude-code' || flags.harness === 'codex';
   if (flags.harness === 'pi') return runPiSetup(flags, out);
@@ -1280,6 +1285,7 @@ async function runInstructionsOnly(flags: SetupFlags, out: Out): Promise<number>
   if ('error' in target) {
     return refuse(opError('invalid_params', target.error, 'Pass --workspace <absolute dir> for the agent whose AGENTS.md should carry the block.'), out);
   }
+  if ((flags.voiceHint !== undefined || flags.remove) && inspectVoiceHint(target.path).state === 'damaged') return refuse(voiceHintDamagedRefusal({ harness, path: target.path, role: target.role, decision: { value: flags.voiceHint === true ? 'accepted' : 'declined', source: 'flag' }, action: 'preserve', state_before: 'damaged', detail: `the voice-hint markers in ${target.path} were hand-edited (duplicate, orphan or out of order)` }), out);
   const earlyOff = harness === 'openclaw' && !flags.remove && flags.skillResolver === 'off' ? await openclawSkillFor(flags) : null; if (earlyOff?.error) return refuse(openclawSkillRefusal(earlyOff), out);
   let instructions: BrainFirstOutcome | null, skills: SkillsBlockOutcome | null;
   if (flags.remove) {
@@ -1291,6 +1297,7 @@ async function runInstructionsOnly(flags: SetupFlags, out: Out): Promise<number>
     instructions = ownerCardStep(syncBrainFirst({ target, access, decision, writer: `gbrain setup ${harness}`, dryRun: flags.dryRun }), target, access, flags);
     skills = skillsFor(harness, flags, flags.gbrainBin ?? indexLauncher() ?? 'gbrain', where, instructions);
   }
+  const voiceHint = voiceHintSetupStep({ harness, target, voiceHint: flags.voiceHint, remove: flags.remove, dryRun: flags.dryRun, workspace: flags.workspace });
   const off = flags.remove || instructions?.decision.value === 'declined';
   const rerun = ['gbrain', 'setup', harness, '--instructions-only', ...(flags.name !== 'gbrain' ? ['--name', flags.name] : []), ...(flags.workspace ? ['--workspace', flags.workspace] : []), ...(projectDir && harness === 'claude-code' ? ['--scope', 'project'] : [])];
   // The hook carries the block's rule, so it follows the block: none while no block could be placed (Hermes without a SOUL.md).
@@ -1307,13 +1314,14 @@ async function runInstructionsOnly(flags: SetupFlags, out: Out): Promise<number>
   const skillPlugin = earlyOff ?? (harness === 'openclaw' ? await openclawSkillFor(flags) : null);
   const openclawMcp = harness === 'openclaw' && !flags.remove ? openclawStarterEntry(flags.name) : null;
   const cursorPins = harness === 'cursor' && projectDir ? await cursorPinsFor(flags, projectDir) : null;
-  const code = instructions?.action === 'preserve' || hermesMcp?.action === 'error' || skillsFailed(skills) || (check && !check.ok) || resolver?.error || cursorPins?.error ? 1 : 0;
+  const code = instructions?.action === 'preserve' || voiceHint?.action === 'preserve' || hermesMcp?.action === 'error' || skillsFailed(skills) || (check && !check.ok) || resolver?.error || cursorPins?.error ? 1 : 0;
   if (out.json) {
-    await writeJsonDocument(`${JSON.stringify({ harness, dry_run: flags.dryRun, remove: flags.remove, instructions_only: true, instructions, ...(turnHook ? { turn_hook: turnHook } : {}), ...(check ? { turn_hook_check: check } : {}), skills, ...(resolver ? { skill_resolver: resolver } : {}), ...(skillPlugin ? { skill_resolver: skillPlugin } : {}), ...(cursorPins ? { skill_pins: cursorPins } : {}), mcp: openclawMcp ? { ...mcp, replace: openclawMcp } : mcp, notices }, null, 2)}\n`, (t) => process.stdout.write(t));
+    await writeJsonDocument(`${JSON.stringify({ harness, dry_run: flags.dryRun, remove: flags.remove, instructions_only: true, instructions, ...(voiceHint ? { voice_hint: voiceHint } : {}), ...(turnHook ? { turn_hook: turnHook } : {}), ...(check ? { turn_hook_check: check } : {}), skills, ...(resolver ? { skill_resolver: resolver } : {}), ...(skillPlugin ? { skill_resolver: skillPlugin } : {}), ...(cursorPins ? { skill_pins: cursorPins } : {}), mcp: openclawMcp ? { ...mcp, replace: openclawMcp } : mcp, notices }, null, 2)}\n`, (t) => process.stdout.write(t));
     return skillPlugin?.error ? exitCodeForCode(skillPlugin.error.code) : code;
   }
   writeExposureNotice(exposure);
   if (instructions) say(out, flags.remove ? [describeBrainFirstOutcome(instructions, flags.dryRun), ...ownerCardLine(instructions, flags.dryRun)].join('\n') : describeInstructions(instructions, flags.dryRun));
+  if (voiceHint) say(out, describeVoiceHintOutcome(voiceHint, flags.dryRun));
   if (turnHook) say(out, `  ${(flags.dryRun && (turnHook.action === 'write' || turnHook.action === 'remove') ? `would ${turnHook.action}` : turnHook.action).padEnd(8)} ${'turn hook'.padEnd(7)} ${turnHook.detail}${'snippet' in turnHook && turnHook.snippet ? `:\n${turnHook.snippet.replace(/^/gm, '    ')}` : ''}${'commands' in turnHook && turnHook.commands ? `:\n${turnHook.commands.map((c) => `    ${c}`).join('\n')}` : ''}${'next' in turnHook && turnHook.next ? `; wire it with: ${turnHook.next}` : ''}`);
   else if (!off && placed) say(out, `  note     ${'turn hook'.padEnd(7)} ${adapter.label} has no per-turn hook gbrain can install; the rule reaches it through ${target.path} only.`);
   if (skills && skillsOutcomeShown(skills)) say(out, describeSkillsBlockOutcome(skills, flags.dryRun));
