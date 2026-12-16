@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
 import { load as loadYaml } from 'js-yaml';
 
-type Step = { id?: string; name?: string; uses?: string; if?: string; run?: string; env?: Record<string, string>; with?: Record<string, unknown> };
+type Step = { id?: string; name?: string; uses?: string; if?: string; run?: string; env?: Record<string, string>; with?: Record<string, unknown>; 'continue-on-error'?: boolean; 'timeout-minutes'?: number };
 type Job = { name?: string; needs?: string | string[]; if?: string; 'runs-on'?: string; 'timeout-minutes'?: number; outputs?: Record<string, string>; steps?: Step[] };
 type Workflow = {
   name?: string;
