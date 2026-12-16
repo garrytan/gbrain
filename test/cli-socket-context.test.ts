@@ -83,7 +83,7 @@ describe('cliRequestContext mirrors makeContext', () => {
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
     // Source resolution reads `sources` through typed members: the proxy hands them out bound to the real engine, so a gate on executeRaw alone no longer holds them. They wait on the gate too.
-    const gatedSourceReads = ['listLocalPathSources', 'listSourceRoutingRows', 'listAllSources', 'listSourceRecords', 'listActiveSourceConfigs', 'readSourceRow', 'countDefaultSourceSplit', 'getSource'];
+    const gatedSourceReads = ['listLocalPathSources', 'listSourceRoutingRows', 'listAllSources', 'listSourceRecords', 'listActiveSourceConfigs', 'readSourceRow', 'countDefaultSourceSplit', 'countSourcePages', 'getSource'];
     const gated = new Proxy(engine, {
       get(target, key) {
         const value = Reflect.get(target, key, target);

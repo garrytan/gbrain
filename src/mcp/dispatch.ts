@@ -1091,7 +1091,7 @@ export async function dispatchToolCall(
       // anything is admitted; anything else keeps the caller's own error path.
       if (!(e instanceof OperationError) || !/^(on_behalf_of_|actor_|requester_scope_(required|unknown)$)/.test(String(e.code))) {
         if (actorNamed) return withStructuredError(errorResult(e, opts, { op: name }));
-        if (e instanceof OperationError) return errorResult(e, opts, { op: name });
+        if (e instanceof OperationError || (e as { code?: unknown } | null)?.code === 'GBRAIN_RECOVERED_RETRY') return errorResult(e, opts, { op: name });
         throw e;
       }
       assertion(e.code as AudienceAuditEvent['outcome'], e.reason);

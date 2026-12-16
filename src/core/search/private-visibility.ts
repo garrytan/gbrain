@@ -22,6 +22,8 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
+import { isEngineDegraded, onEngineRecovered } from '../degraded-marker.ts';
+import { engineKey } from '../engine-key.ts';
 import { embeddedKey, embeddedKeyInScope, engineScopeStore, unscopedWithOpenEmbeddedEngines } from '../engine-scope-store.ts';
 import { noteSchemaVersion, schemaVersionSeen } from '../migrate-pending.ts';
 import { requestConfigRows } from '../config-snapshot.ts';
@@ -872,15 +874,71 @@ export function privacyAliasSql(alias: string): string {
     `COALESCE(${asciiLowerSql(edgeTrimSql(`${alias}.frontmatter->>'${key}'`))} IN (${values.map(v => `'${v}'`).join(',')}), false)`).join(' OR ')})`;
 }
 
+class WeakObjectSet<T extends object> {
+  private readonly refs = new Set<WeakRef<T>>();
+  private readonly byTarget = new WeakMap<T, WeakRef<T>>();
+  private readonly registry = new FinalizationRegistry<WeakRef<T>>(ref => { this.refs.delete(ref); });
+  add(target: T): this {
+    if (this.byTarget.has(target)) return this;
+    const ref = new WeakRef(target);
+    this.byTarget.set(target, ref); this.refs.add(ref); this.registry.register(target, ref, ref);
+    return this;
+  }
+  delete(target: T): boolean {
+    const ref = this.byTarget.get(target);
+    if (!ref) return false;
+    this.byTarget.delete(target); this.refs.delete(ref); this.registry.unregister(ref);
+    return true;
+  }
+  has(target: T): boolean { return this.byTarget.has(target); }
+  hasAny(): boolean {
+    for (const ref of this.refs) { if (ref.deref() !== undefined) return true; this.refs.delete(ref); this.registry.unregister(ref); }
+    return false;
+  }
+  get size(): number { let n = 0; for (const _ of this) n++; return n; }
+  clear(): void {
+    for (const ref of this.refs) { const t = ref.deref(); if (t !== undefined) this.byTarget.delete(t); this.registry.unregister(ref); }
+    this.refs.clear();
+  }
+  *[Symbol.iterator](): IterableIterator<T> {
+    for (const ref of this.refs) { const t = ref.deref(); if (t === undefined) { this.refs.delete(ref); this.registry.unregister(ref); } else yield t; }
+  }
+}
+
 /**
- * `visibility.honor_aliases` per brain in this process, as last read by
- * resolveExcludePrivatePages (the resolver every remote read runs before it builds
- * SQL). The fragments are synchronous, so the setting is process-wide and leans
- * private: the aliases are honored unless a brain turned them off and no brain in
- * the process keeps them on. Unset means on.
+ * `visibility.honor_aliases` per brain in this process, as last read by resolveExcludePrivatePages.
+ * Synchronous fragments lean private; entries are keyed by engineKey and held weakly until GC.
  */
-const honorAliasEngines = new Set<BrainEngine>();
-const aliasOptOutEngines = new Set<BrainEngine>();
+const honorAliasEngines = new WeakObjectSet<object>();
+const aliasOptOutEngines = new WeakObjectSet<object>();
+const degradedRecoveryWatched = new WeakSet<object>();
+const isRecoveredRetryError = (err: unknown): boolean =>
+  typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'GBRAIN_RECOVERED_RETRY';
+function recordFailClosed(engine: BrainEngine, includeExpose: boolean): object | undefined {
+  const key = engineKey(engine); cache.delete(key);
+  const embedded = embeddedKey(engine);
+  if (embedded) { const p = embeddedPolicyOf(embedded); p.honorAliases = true; if (includeExpose) p.expose = false; return undefined; }
+  aliasOptOutEngines.delete(key); honorAliasEngines.add(key);
+  if (includeExpose) { exposeEngines.delete(key); strictEngines.add(key); }
+  return key;
+}
+function watchDegradedRecovery(key: object): void {
+  if (!isEngineDegraded(key) || degradedRecoveryWatched.has(key)) return;
+  degradedRecoveryWatched.add(key);
+  const ref = new WeakRef(key);
+  onEngineRecovered(key, () => {
+    const degraded = ref.deref();
+    if (!degraded) return;
+    cache.delete(degraded);
+    const liveRoot = engineKey(degraded);
+    if (liveRoot === degraded) return;
+    const movedHonor = honorAliasEngines.delete(degraded), movedStrict = strictEngines.delete(degraded);
+    if (embeddedKey(liveRoot)) return;
+    if (movedHonor) { aliasOptOutEngines.delete(liveRoot); honorAliasEngines.add(liveRoot); }
+    if (movedStrict) { exposeEngines.delete(liveRoot); strictEngines.add(liveRoot); cache.delete(liveRoot); }
+  });
+}
+
 /**
  * An engine opened from settings keeps its own policy here instead (keyed by engineKey, so it goes with the engine and a
  * per-call engine is never retained): inside its scope its own setting decides, and it never sways the process sets.
@@ -896,7 +954,7 @@ function honorAliases(): boolean {
   const scoped = embeddedKeyInScope();
   if (scoped) return embeddedPolicy.get(scoped)?.honorAliases ?? true;
   if (unscopedWithOpenEmbeddedEngines()) return true;
-  return honorAliasEngines.size > 0 || aliasOptOutEngines.size === 0;
+  return honorAliasEngines.hasAny() || !aliasOptOutEngines.hasAny();
 }
 
 /**
@@ -914,22 +972,16 @@ export async function readHonorAliases(
       : await engine.getConfig(HONOR_ALIASES_KEY);
     const optOut = ALIAS_OPT_OUT_VALUES.includes(raw?.trim().toLowerCase() ?? '');
     const embedded = embeddedKey(engine);
-    if (embedded) {
-      embeddedPolicyOf(embedded).honorAliases = !optOut;
-      return !optOut;
-    }
-    (optOut ? aliasOptOutEngines : honorAliasEngines).add(engine);
-    (optOut ? honorAliasEngines : aliasOptOutEngines).delete(engine);
+    if (embedded) { embeddedPolicyOf(embedded).honorAliases = !optOut; return !optOut; }
+    const key = engineKey(engine);
+    (optOut ? aliasOptOutEngines : honorAliasEngines).add(key);
+    (optOut ? honorAliasEngines : aliasOptOutEngines).delete(key);
     return !optOut;
   } catch (error) {
+    if (isRecoveredRetryError(error)) { recordFailClosed(engine, false); throw error; }
     if (opts?.onError !== 'fail_closed') throw error;
-    const embedded = embeddedKey(engine);
-    if (embedded) {
-      embeddedPolicyOf(embedded).honorAliases = true;
-      return true;
-    }
-    aliasOptOutEngines.delete(engine);
-    honorAliasEngines.add(engine);
+    const key = recordFailClosed(engine, false);
+    if (key) watchDegradedRecovery(key);
     return true;
   }
 }
@@ -1251,9 +1303,9 @@ export async function findPrivateOnlySlugs(
 }
 
 const CACHE_TTL_MS = 30_000;
-let cache = new WeakMap<BrainEngine, { at: number; expose: boolean }>();
-const exposeEngines = new Set<BrainEngine>();
-const strictEngines = new Set<BrainEngine>();
+let cache = new WeakMap<object, { at: number; expose: boolean }>();
+const exposeEngines = new WeakObjectSet<object>();
+const strictEngines = new WeakObjectSet<object>();
 
 /** GBRA-218: set once a page names readers or a member exists (sticky; a trigger and `gbrain access` write it). */
 export const ACCESS_RESTRICTIONS_KEY = 'access.restrictions_present';
@@ -1298,7 +1350,7 @@ function processPrivacyRelaxed(): boolean {
   const scoped = embeddedKeyInScope();
   if (scoped) return embeddedPolicy.get(scoped)?.expose === true;
   if (unscopedWithOpenEmbeddedEngines()) return false;
-  return exposeEngines.size > 0 && strictEngines.size === 0;
+  return exposeEngines.hasAny() && !strictEngines.hasAny();
 }
 
 /**
@@ -1310,24 +1362,28 @@ function processPrivacyRelaxed(): boolean {
  */
 export async function remotePrivacyRelaxed(engine: BrainEngine): Promise<boolean> {
   if (process.env.GBRAIN_REMOTE_PRIVATE_PAGES === '1') return true; // incident escape hatch
-  const hit = cache.get(engine);
+  const hit = cache.get(engineKey(engine));
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.expose;
-  let expose: boolean;
+  let expose = false;
+  let readOk = false;
   try {
     const v = await engine.getConfig(REMOTE_PRIVATE_PAGES_KEY);
     expose = v === 'visible' || v === 'true' || v === '1';
-  } catch {
+    readOk = true;
+  } catch (error) {
+    if (isRecoveredRetryError(error)) { recordFailClosed(engine, true); throw error; }
     expose = false; // config unreadable → enforce (fail-closed)
   }
-  await readHonorAliases(engine, { onError: 'fail_closed' });
-  cache.set(engine, { at: Date.now(), expose });
+  try { await readHonorAliases(engine, { onError: 'fail_closed' }); }
+  catch (error) { if (isRecoveredRetryError(error)) recordFailClosed(engine, true); throw error; }
+  const key = engineKey(engine);
+  if (readOk) cache.set(key, { at: Date.now(), expose });
+  else cache.delete(key);
   const embedded = embeddedKey(engine);
-  if (embedded) {
-    embeddedPolicyOf(embedded).expose = expose;
-    return expose;
-  }
-  (expose ? exposeEngines : strictEngines).add(engine);
-  (expose ? strictEngines : exposeEngines).delete(engine);
+  if (embedded) { embeddedPolicyOf(embedded).expose = expose; return expose; }
+  (expose ? exposeEngines : strictEngines).add(key);
+  (expose ? strictEngines : exposeEngines).delete(key);
+  if (!expose) watchDegradedRecovery(key);
   return expose;
 }
 

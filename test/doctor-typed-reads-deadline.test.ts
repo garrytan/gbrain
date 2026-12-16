@@ -63,6 +63,7 @@ const CASES: Case[] = [
   { member: 'listLocalPathSources', table: 'sources', call: (e) => e.listLocalPathSources() },
   { member: 'listSourceRoutingRows', table: 'sources', call: (e) => e.listSourceRoutingRows() },
   { member: 'countDefaultSourceSplit', table: 'pages', call: (e) => e.countDefaultSourceSplit() },
+  { member: 'countSourcePages', table: 'pages', call: (e) => e.countSourcePages('default', { includeDeleted: true }) },
   { member: 'readSourceRow', table: 'sources', call: (e) => e.readSourceRow('default') },
   { member: 'listActiveSourceConfigs', table: 'sources', call: (e) => e.listActiveSourceConfigs() },
   { member: 'listSourceRecords', table: 'sources', call: (e) => e.listSourceRecords() },
@@ -125,7 +126,7 @@ for (const kind of testBackends()) {
       // The two bounds, asserted apart: under the doctor's deadline each Part A source read must reach the engine's read path
       // with the statement timeout (the scope's deadline, which the engine turns into a server statement_timeout) AND the abort
       // signal (which discards the connection at the deadline), as master's executeRaw call received both.
-      const PART_A_MEMBERS = CASES.filter((c) => ['listLocalPathSources', 'listSourceRoutingRows', 'countDefaultSourceSplit', 'readSourceRow', 'listActiveSourceConfigs', 'listSourceRecords'].includes(c.member));
+      const PART_A_MEMBERS = CASES.filter((c) => ['listLocalPathSources', 'listSourceRoutingRows', 'countDefaultSourceSplit', 'countSourcePages', 'readSourceRow', 'listActiveSourceConfigs', 'listSourceRecords'].includes(c.member));
       for (const { member, call } of PART_A_MEMBERS) {
         test(`${member} reaches the engine with the doctor's statement timeout`, async () => {
           const seen: Array<{ deadlineAt: number | undefined }> = [];
