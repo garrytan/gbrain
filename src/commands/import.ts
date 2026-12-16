@@ -696,8 +696,7 @@ export async function runImport(
   let chunksCreated = 0;
   let recoveredFrontmatter = 0;
   const resealed = { pages: 0, pendingChunks: 0, pendingChars: 0 };
-  const importedSlugs: string[] = [];
-  const unchangedSlugs: string[] = [];
+  const importedSlugs: string[] = []; const unchangedSlugs: string[] = [];
   const errorCounts: Record<string, number> = {};
   const errorSamples: Record<string, string> = {};
   const failures: Array<{ path: string; error: string }> = []; // Bug 9
@@ -778,8 +777,7 @@ export async function runImport(
         completed.add(relativePath);
         succeededPaths.push(importRelPath); // #3839
       } else {
-        skipped++;
-        if ('parsedPage' in result && result.parsedPage) unchangedSlugs.push(result.slug);
+        skipped++; if ('parsedPage' in result && result.parsedPage) unchangedSlugs.push(result.slug);
         if ('resealed' in result && result.resealed) {
           resealed.pages++;
           resealed.pendingChunks += result.resealed.pendingChunks;
