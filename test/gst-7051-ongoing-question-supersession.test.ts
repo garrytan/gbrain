@@ -2049,4 +2049,57 @@ describe('GST-7051: Retrieval safety, confinement, cross-source, multi-hop, cycl
     expect(exactSlugCandidates('projects\\a\\b')).toEqual([]);
     expect(exactSlugCandidates('Projects/My Note.md')).toContain('projects/my-note');
   });
+
+  test('P6-1: frontmatter supersedes resolves #6898-retired targets by exact slug/alias and never hijacks unrelated live pages via fuzzy title or keyword search', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      const putPage = operationsByName['put_page']!;
+      const ctx = makeCtx();
+
+      // Half 1: target page already carries #6898 retirement frontmatter (canonical: false + superseded_by pointing to new page)
+      await putPage.handler(ctx, {
+        slug: 'studies/p61-retired-old',
+        content: `---
+type: note
+title: P61 Retired Old Study
+canonical: false
+superseded_by: decisions/p61-new-decision
+---
+Historical study retired via #6898 frontmatter.`,
+      });
+      await putPage.handler(ctx, {
+        slug: 'decisions/p61-new-decision',
+        content: `---
+type: note
+title: P61 New Decision
+supersedes:
+  - "[[studies/p61-retired-old]]"
+---
+New canonical decision superseding the retired study.`,
+      });
+      const backlinks = await engine.getBacklinks('studies/p61-retired-old');
+      expect(backlinks.some(b => b.from_slug === 'decisions/p61-new-decision' && b.link_type === 'supersedes')).toBe(true);
+
+      // Half 2: misspelled / missing bare name must NOT fuzzy- or keyword-match an unrelated live sibling
+      await putPage.handler(ctx, {
+        slug: 'notes/p61-plan-v2',
+        content: `---
+type: note
+title: Orion Launch Plan v2
+---
+Orion Launch Plan v2 active document body.`,
+      });
+      await putPage.handler(ctx, {
+        slug: 'notes/p61-typo-writer',
+        content: `---
+type: note
+title: P61 Typo Writer
+supersedes:
+  - "Orion Launch Plan v1"
+---
+Attempting to supersede missing Orion Launch Plan v1.`,
+      });
+      const hijacked = await engine.getBacklinks('notes/p61-plan-v2');
+      expect(hijacked.some(b => b.from_slug === 'notes/p61-typo-writer' && b.link_type === 'supersedes')).toBe(false);
+    });
+  });
 });

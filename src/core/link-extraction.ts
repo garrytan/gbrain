@@ -1645,6 +1645,8 @@ export interface ResolveOptions {
 
 export interface SlugResolver {
   resolveAttendance?(name: string, dirHint?: string | string[]): Promise<string | null>;
+  /** Exact slug or same-source rename alias lookup without retirement-following, fuzzy title, or keyword fallbacks. */
+  resolveExact?(name: string): Promise<string | null>;
   /**
    * Resolve a display name to a canonical slug.
    * Returns null when no match meets confidence threshold — callers should
@@ -1862,6 +1864,31 @@ export function makeResolver(
     resolveQualified(targetSourceId: string, targetSlug: string): Promise<string | null> {
       return resolveQualifiedSlug(engine, cache, exactSlugCandidates, targetSourceId, targetSlug, loader.get);
     },
+    async resolveExact(name: string): Promise<string | null> {
+      if (!name || typeof name !== 'string') return null;
+      const trimmed = name.trim();
+      if (!trimmed) return null;
+      const exactKey = `\u0000exact:\u0000${trimmed}`;
+      if (cache.has(exactKey)) return cache.get(exactKey)!;
+      const candidates = trimmed.includes('/')
+        ? exactSlugCandidates(trimmed)
+        : /[:\\\s\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(trimmed) || trimmed === '.' || trimmed === '..'
+          ? []
+          : [...new Set([normalizeSlug(trimmed.replace(/\.md$/i, '')), slugifySegment(trimmed.replace(/\.md$/i, ''))].filter(s => Boolean(s) && s !== '.' && s !== '..'))];
+      for (const candidate of candidates) {
+        const page = await loader.get(candidate, opts.sourceId);
+        if (page) { cache.set(exactKey, candidate); return candidate; }
+        if (typeof engine.resolveSlugWithAlias === 'function') {
+          const canonical = await engine.resolveSlugWithAlias(candidate, opts.sourceId ?? 'default');
+          if (canonical !== candidate && await loader.get(canonical, opts.sourceId ?? 'default')) {
+            cache.set(exactKey, canonical);
+            return canonical;
+          }
+        }
+      }
+      cache.set(exactKey, null);
+      return null;
+    },
 
     async resolve(name: string, dirHint?: string | string[], resolveOpts?: ResolveOptions): Promise<string | null> {
       if (!name || typeof name !== 'string') return null;
@@ -2071,12 +2098,14 @@ export async function extractFrontmatterLinks(
         ? await resolver.resolveQualified(qualified.sourceId, qualified.slug)
         : await resolver.resolve(linkTarget, mapping.dirHint);
     } else {
-      resolved = await (canonicalAttendance && resolver.resolveAttendance
-        ? resolver.resolveAttendance(linkTarget, mapping.dirHint)
-        : parsedAttendance?.sourcePrefix
-          ? Promise.resolve(null)
-          : resolver.resolve(linkTarget, mapping.dirHint, allowBasename ? { globalBasename: true, selfSlug: slug } : undefined));
-      if (!resolved && allowBasename && typeof resolver.resolveBasenameMatches === 'function'
+      resolved = await (mapping.type === 'supersedes' && resolver.resolveExact
+        ? resolver.resolveExact(linkTarget)
+        : canonicalAttendance && resolver.resolveAttendance
+          ? resolver.resolveAttendance(linkTarget, mapping.dirHint)
+          : parsedAttendance?.sourcePrefix
+            ? Promise.resolve(null)
+            : resolver.resolve(linkTarget, mapping.dirHint, allowBasename ? { globalBasename: true, selfSlug: slug } : undefined));
+      if (!resolved && mapping.type !== 'supersedes' && allowBasename && typeof resolver.resolveBasenameMatches === 'function'
         && (!(canonicalAttendance && resolver.resolveAttendance) || (lookupValue.trim().startsWith('[[') && !linkTarget.includes('/')))) {
         const rawMatches = (await resolver.resolveBasenameMatches(linkTarget)).filter((s) => s !== slug);
         if (canonicalAttendance && !targetType && onResolvedTarget) for (const m of rawMatches) onResolvedTarget(m);
