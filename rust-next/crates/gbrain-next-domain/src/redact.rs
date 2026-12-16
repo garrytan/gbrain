@@ -48,9 +48,10 @@ fn normalize_before_redact(input: &str) -> Cow<'_, str> {
     if !may_need_norm {
         return Cow::Borrowed(input);
     }
-    let needs_norm = input
-        .chars()
-        .any(|ch| is_stripped_control_or_invisible(ch) || matches!(ch, '\u{2028}' | '\u{2029}'));
+    let needs_norm = input.chars().any(|ch| {
+        is_stripped_control_or_invisible(ch)
+            || matches!(ch, '\u{2028}' | '\u{2029}' | '\u{FF3B}' | '\u{FF3D}')
+    });
     if !needs_norm {
         return Cow::Borrowed(input);
     }
@@ -61,6 +62,8 @@ fn normalize_before_redact(input: &str) -> Cow<'_, str> {
         }
         match ch {
             '\u{2028}' | '\u{2029}' => cleaned.push(' '),
+            '\u{FF3B}' => cleaned.push('['),
+            '\u{FF3D}' => cleaned.push(']'),
             c => cleaned.push(c),
         }
     }
@@ -723,7 +726,21 @@ fn redact_basic_auth_tokens(input: &str) -> Cow<'_, str> {
 const fn is_inline_secret_delim(c: char) -> bool {
     matches!(
         c,
-        '{' | '}' | '[' | ']' | '&' | '?' | ':' | '=' | '"' | '\'' | '(' | ')' | ',' | ';' | '\\'
+        '{' | '}'
+            | '['
+            | ']'
+            | '&'
+            | '?'
+            | ':'
+            | '='
+            | '"'
+            | '\''
+            | '('
+            | ')'
+            | ','
+            | ';'
+            | '\\'
+            | '/'
     )
 }
 

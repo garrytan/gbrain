@@ -23,7 +23,8 @@ use gbrain_next_domain::{
     canonicalize_json, check_withdrawal_fence, compare_timestamp_tie_bytes, compute_salience_score,
     default_recency_decay_map, exact_cosine_f64, fnv1a_64_hex, inert_text, is_valid_at,
     normalize_alias, normalize_claim_fingerprint, redact_secrets_and_urls, resolve_active_facts,
-    should_exclude_briefing, validate_supersession_dag, wire_schema_fingerprint,
+    resolve_active_facts_with_chain, should_exclude_briefing, validate_supersession_dag,
+    wire_schema_fingerprint,
 };
 
 #[test]
@@ -1310,7 +1311,7 @@ fn defect2_redaction_dos_timing_regression() {
         elapsed_ctrl.as_millis()
     );
 
-    // In optimized release builds enforce strict < 50 ms ceiling on 480 KB & 1 MiB payloads.
+    // gstack-timing-ok: RUST-280467 M0 release DoS bound (<50 ms on 480 KB / 1 MiB / 300 KB payloads)
     if !cfg!(debug_assertions) {
         assert!(
             elapsed_480.as_millis() < 50,
@@ -2062,4 +2063,153 @@ fn pass2_redaction_normalize_first_urls_escaped_json_and_keys() {
         !r_voyage.contains("voyage1234567890abcdef"),
         "Voyage pa- prefix leaked: {r_voyage}"
     );
+
+    // Red Team #2: fullwidth brackets U+FF3B/U+FF3D normalized BEFORE redaction + '/' path delimiter.
+    let fw_cases = [
+        (
+            "\u{FF3B}Bearer fw_secret_123456\u{FF3D}",
+            "fw_secret_123456",
+        ),
+        (
+            "\u{FF3B}sk-fwsecret1234567890\u{FF3D}",
+            "fwsecret1234567890",
+        ),
+        (
+            "\u{FF3B}pa-fwvoyage1234567890\u{FF3D}",
+            "fwvoyage1234567890",
+        ),
+        (
+            "https://example.com/v1/sk-pathsecret123456/status",
+            "pathsecret123456",
+        ),
+        ("/var/log/pa-pathvoyage123456/out.txt", "pathvoyage123456"),
+    ];
+    for (raw, secret) in fw_cases {
+        let out = inert_text(&redact_secrets_and_urls(raw));
+        assert!(
+            !out.contains(secret),
+            "fullwidth bracket or '/' path delimiter bypassed redaction for {secret:?}: {out:?}"
+        );
+    }
+    let path_redacted =
+        redact_secrets_and_urls("https://example.com/v1/sk-pathsecret123456/status");
+    assert_eq!(path_redacted, "https://example.com/v1/***/status");
+}
+
+#[test]
+fn redteam3_supersession_chain_linear_time_and_cycle_parity() {
+    let as_of = TimestampUs::new(10_000_000).unwrap();
+
+    // 1. 5,000-node linear supersession chain resolves in O(N) to the single tip.
+    let n = 5_000_u64;
+    let mut chain = Vec::with_capacity(n as usize);
+    for i in 1..=n {
+        chain.push(FactRecord {
+            id: FactId::new(i).unwrap(),
+            entity_slug: None,
+            claim: SafeText::new(format!("claim-{i}")).unwrap(),
+            supersedes: (i > 1).then(|| FactId::new(i - 1).unwrap()),
+            recorded_at: TimestampUs::new(i64::try_from(i * 10).unwrap()).unwrap(),
+            valid_from: None,
+            valid_until: None,
+            withdrawn: false,
+        });
+    }
+    let active = resolve_active_facts_with_chain(&chain, &[], as_of);
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].id, FactId::new(n).unwrap());
+
+    // 2. Legacy 2-cycle (A -> B -> A): both superseded.
+    let f_a = FactRecord {
+        id: FactId::new(10).unwrap(),
+        entity_slug: None,
+        claim: SafeText::new("a").unwrap(),
+        supersedes: Some(FactId::new(11).unwrap()),
+        recorded_at: TimestampUs::new(100).unwrap(),
+        valid_from: None,
+        valid_until: None,
+        withdrawn: false,
+    };
+    let f_b = FactRecord {
+        id: FactId::new(11).unwrap(),
+        entity_slug: None,
+        claim: SafeText::new("b").unwrap(),
+        supersedes: Some(FactId::new(10).unwrap()),
+        recorded_at: TimestampUs::new(200).unwrap(),
+        valid_from: None,
+        valid_until: None,
+        withdrawn: false,
+    };
+    assert_eq!(
+        resolve_active_facts_with_chain(&[f_a, f_b], &[], as_of),
+        Vec::new()
+    );
+
+    // 3. 3-cycle with hidden intermediate (A -> B -> C -> A, only A and B authorized): both superseded.
+    let c_a = FactRecord {
+        id: FactId::new(20).unwrap(),
+        entity_slug: None,
+        claim: SafeText::new("ca").unwrap(),
+        supersedes: Some(FactId::new(21).unwrap()),
+        recorded_at: TimestampUs::new(100).unwrap(),
+        valid_from: None,
+        valid_until: None,
+        withdrawn: false,
+    };
+    let c_b = FactRecord {
+        id: FactId::new(21).unwrap(),
+        entity_slug: None,
+        claim: SafeText::new("cb").unwrap(),
+        supersedes: Some(FactId::new(22).unwrap()),
+        recorded_at: TimestampUs::new(200).unwrap(),
+        valid_from: None,
+        valid_until: None,
+        withdrawn: false,
+    };
+    let links = vec![(FactId::new(22).unwrap(), FactId::new(20).unwrap())];
+    assert_eq!(
+        resolve_active_facts_with_chain(&[c_a, c_b], &links, as_of),
+        Vec::new()
+    );
+
+    // 4. Self-loop (S -> S): does not self-supersede.
+    let f_self = FactRecord {
+        id: FactId::new(30).unwrap(),
+        entity_slug: None,
+        claim: SafeText::new("self").unwrap(),
+        supersedes: Some(FactId::new(30).unwrap()),
+        recorded_at: TimestampUs::new(100).unwrap(),
+        valid_from: None,
+        valid_until: None,
+        withdrawn: false,
+    };
+    let self_active = resolve_active_facts_with_chain(&[f_self], &[], as_of);
+    assert_eq!(self_active.len(), 1);
+    assert_eq!(self_active[0].id, FactId::new(30).unwrap());
+
+    // 5. Lasso (A -> B -> C -> B, A and C authorized, B hidden): A remains active, C is superseded.
+    let l_a = FactRecord {
+        id: FactId::new(40).unwrap(),
+        entity_slug: None,
+        claim: SafeText::new("la").unwrap(),
+        supersedes: Some(FactId::new(41).unwrap()),
+        recorded_at: TimestampUs::new(100).unwrap(),
+        valid_from: None,
+        valid_until: None,
+        withdrawn: false,
+    };
+    let l_c = FactRecord {
+        id: FactId::new(42).unwrap(),
+        entity_slug: None,
+        claim: SafeText::new("lc").unwrap(),
+        supersedes: Some(FactId::new(41).unwrap()),
+        recorded_at: TimestampUs::new(200).unwrap(),
+        valid_from: None,
+        valid_until: None,
+        withdrawn: false,
+    };
+    let lasso_links = vec![(FactId::new(41).unwrap(), FactId::new(42).unwrap())];
+    let lasso_active = resolve_active_facts_with_chain(&[l_a, l_c], &lasso_links, as_of);
+    assert_eq!(lasso_active.len(), 1);
+    assert_eq!(lasso_active[0].id, FactId::new(40).unwrap());
 }

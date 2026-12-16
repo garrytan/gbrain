@@ -201,7 +201,9 @@ impl StandaloneKernel {
     }
 
     /// Deterministically closes this kernel, rejecting new work atomically and
-    /// sleeping on a condition variable until all other-thread in-flight executions drain.
+    /// sleeping on a condition variable until all in-flight executions drain.
+    /// Re-entrant calls from inside an active execution mark the handle closed
+    /// immediately without waiting so concurrent re-entrant closers cannot deadlock.
     pub fn close(&self) {
         let self_key = std::ptr::from_ref(self) as usize;
         let local_depth =
@@ -211,7 +213,10 @@ impl StandaloneKernel {
             Err(poisoned) => poisoned.into_inner(),
         };
         state.closed = true;
-        while state.in_flight > local_depth {
+        if local_depth > 0 {
+            return;
+        }
+        while state.in_flight > 0 {
             state = match self.drained.wait(state) {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
@@ -962,8 +967,8 @@ impl StandaloneKernel {
                 policy_blocked = true;
                 continue;
             };
-            // Record indexed source presence BEFORE skipping soft-deleted rows so an
-            // indexed source whose rows are all soft-deleted is not misclassified as unindexed.
+            // Record indexed source presence BEFORE skipping soft-deleted or post-as_of_us rows
+            // so an indexed source is not misclassified as unindexed.
             indexed_sources.insert(meta.source_id.clone());
             if meta.is_deleted && !include_deleted {
                 continue;
@@ -973,17 +978,21 @@ impl StandaloneKernel {
             {
                 continue;
             }
+            // Enforce ACL BEFORE temporal cutoff so callers cannot binary-search as_of_us
+            // to discover the recorded_at timestamp of an unauthorized private row.
             if !table.allows(row.acl_ref, &scope) {
                 policy_blocked = true;
+                continue;
+            }
+            // Apply temporal cutoff BEFORE scanned and visible_per_source so authorized future
+            // rows never inflate rows_scanned or bypass remote zero-visible-source fail-closed opacity.
+            if row.recorded_at > as_of_us {
                 continue;
             }
             scanned += 1;
             *visible_per_source
                 .entry(meta.source_id.clone())
                 .or_insert(0) += 1;
-            if row.recorded_at > as_of_us {
-                continue;
-            }
             let entry = per_entity
                 .entry(row.entity_id.clone())
                 .or_insert_with(|| (row.state, Vec::new()));

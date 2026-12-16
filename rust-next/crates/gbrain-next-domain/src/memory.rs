@@ -244,16 +244,29 @@ pub fn resolve_active_facts_with_chain(
         }
     }
 
+    // O(N) supersession walk: track whether each target was visited by one active
+    // root (Some(root)) or two+ distinct roots (None). Once two distinct roots have
+    // walked through a node, every reachable node downstream is already marked
+    // superseded, capping total edge traversals at <= 2N even on arbitrary cycles.
     let mut superseded_ids: HashSet<FactId> = HashSet::new();
+    let mut visited_by: HashMap<FactId, Option<FactId>> = HashMap::new();
     for fact in by_id.values() {
         if fact.withdrawn || !is_valid_at(fact.valid_from, fact.valid_until, as_of) {
             continue;
         }
-        let mut visited = HashSet::from([fact.id]);
         let mut cursor = fact.supersedes;
         while let Some(target) = cursor {
-            if !visited.insert(target) {
+            if target == fact.id {
                 break;
+            }
+            match visited_by.get_mut(&target) {
+                None => {
+                    visited_by.insert(target, Some(fact.id));
+                }
+                Some(slot @ Some(_)) if *slot != Some(fact.id) => {
+                    *slot = None;
+                }
+                Some(_) => break,
             }
             superseded_ids.insert(target);
             cursor = next_edge.get(&target).copied();

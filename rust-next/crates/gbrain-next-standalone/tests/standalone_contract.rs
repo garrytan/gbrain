@@ -1830,3 +1830,202 @@ fn pass2_defect9_single_in_flight_guard_never_emits_not_sent_with_engine_execute
         "concurrent close stress loop must exercise at least one valid outcome"
     );
 }
+
+#[test]
+fn redteam1_and_4_temporal_as_of_cutoff_and_concurrent_reentrant_close() {
+    let as_of_past = TimestampUs::from_secs(1_700_000_000).unwrap();
+    let future_ts = TimestampUs::from_secs(1_800_000_000).unwrap();
+    let past_src = SourceNamespace::new("past-work").unwrap();
+    let future_only = SourceNamespace::new("future-only").unwrap();
+    let alice = Principal::parse_strict("member:alice-example").unwrap();
+
+    // Red Team #1: future hidden/private rows MUST NOT pollute historical as_of_us completeness,
+    // and future authorized rows MUST NOT inflate visible_per_source or rows_scanned.
+    let kernel = StandaloneKernel::open_remote_only().unwrap();
+    let pub_past_acl = kernel
+        .seed_policy_entry(ChunkPolicyMeta::public_world(
+            past_src.clone(),
+            PageSlug::new("past-work/past").unwrap(),
+        ))
+        .unwrap();
+    let mut priv_future_meta = ChunkPolicyMeta::public_world(
+        past_src.clone(),
+        PageSlug::new("past-work/future-secret").unwrap(),
+    );
+    priv_future_meta.is_private = true;
+    let priv_future_acl = kernel.seed_policy_entry(priv_future_meta).unwrap();
+
+    let future_only_acl = kernel
+        .seed_policy_entry(ChunkPolicyMeta::public_world(
+            future_only.clone(),
+            PageSlug::new("future/item").unwrap(),
+        ))
+        .unwrap();
+
+    kernel
+        .seed_universe_row(
+            "complete_positive",
+            pub_past_acl,
+            as_of_past,
+            SafeText::new("entity-past").unwrap(),
+            PredicateState::ExplicitlyFalsified,
+            None,
+        )
+        .unwrap();
+    // Hidden row recorded AFTER as_of_past in the same source.
+    kernel
+        .seed_universe_row(
+            "complete_positive",
+            priv_future_acl,
+            future_ts,
+            SafeText::new("entity-future-secret").unwrap(),
+            PredicateState::ExplicitlyFalsified,
+            None,
+        )
+        .unwrap();
+    // Authorized row recorded AFTER as_of_past in future-only source (zero rows <= as_of_past).
+    kernel
+        .seed_universe_row(
+            "complete_positive",
+            future_only_acl,
+            future_ts,
+            SafeText::new("entity-future-pub").unwrap(),
+            PredicateState::ExplicitPositive,
+            None,
+        )
+        .unwrap();
+
+    let alice_caller = WireCallerAccess {
+        identity: vec![alice],
+        ..WireCallerAccess::default()
+    };
+    // Anti-timestamp-oracle: an unauthorized private row in the same queried source MUST keep
+    // complete/incomplete_reasons/rows_scanned byte-identical before vs after future_ts so a
+    // caller cannot binary-search as_of_us to discover the hidden row's recorded_at timestamp.
+    let past_out = kernel
+        .execute_with_bound_caller(
+            KernelCommand::ExhaustiveSetQuery {
+                scope: WireAccessScope {
+                    source_filter: Some(NonEmptyVec::singleton(past_src.clone())),
+                    ..WireAccessScope::default()
+                },
+                as_of_us: as_of_past,
+                universe: SafeText::new("complete_positive").unwrap(),
+            },
+            &alice_caller,
+        )
+        .unwrap();
+    let after_out = kernel
+        .execute_with_bound_caller(
+            KernelCommand::ExhaustiveSetQuery {
+                scope: WireAccessScope {
+                    source_filter: Some(NonEmptyVec::singleton(past_src)),
+                    ..WireAccessScope::default()
+                },
+                as_of_us: future_ts,
+                universe: SafeText::new("complete_positive").unwrap(),
+            },
+            &alice_caller,
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::to_vec(&past_out).unwrap(),
+        serde_json::to_vec(&after_out).unwrap(),
+        "before vs after future hidden row must remain byte-identical (no timestamp oracle)"
+    );
+    let KernelResponse::ExhaustiveSet(past_report) = past_out else {
+        panic!("expected ExhaustiveSet");
+    };
+    assert!(
+        !past_report.complete
+            && past_report.rows_scanned == 1
+            && past_report.incomplete_reasons == vec![IncompleteReason::PolicyFailClosed],
+        "unauthorized row in queried source must fail closed without leaking count: {past_report:?}"
+    );
+
+    // Remote probe of future-only source at as_of_past must see 0 visible rows -> opaque PolicyFailClosed
+    // with rows_scanned == 0 (never leaking future authorized rows).
+    let future_out = kernel
+        .execute_with_bound_caller(
+            KernelCommand::ExhaustiveSetQuery {
+                scope: WireAccessScope {
+                    source_filter: Some(NonEmptyVec::singleton(future_only.clone())),
+                    ..WireAccessScope::default()
+                },
+                as_of_us: as_of_past,
+                universe: SafeText::new("complete_positive").unwrap(),
+            },
+            &alice_caller,
+        )
+        .unwrap();
+    let KernelResponse::ExhaustiveSet(future_report) = future_out else {
+        panic!("expected ExhaustiveSet");
+    };
+    assert!(
+        !future_report.complete
+            && future_report.rows_scanned == 0
+            && future_report.incomplete_reasons == vec![IncompleteReason::PolicyFailClosed],
+        "remote future-only source at as_of_past must fail closed with 0 rows_scanned: {future_report:?}"
+    );
+
+    // Local probe of the same future-only source at as_of_past sees Exact(0) with rows_scanned == 0
+    // (indexed source, zero rows at as_of_past — not false UnindexedSource).
+    let local_kernel = StandaloneKernel::open_local().unwrap();
+    let local_future_acl = local_kernel
+        .seed_policy_entry(ChunkPolicyMeta::public_world(
+            future_only.clone(),
+            PageSlug::new("future/local").unwrap(),
+        ))
+        .unwrap();
+    local_kernel
+        .seed_universe_row(
+            "complete_positive",
+            local_future_acl,
+            future_ts,
+            SafeText::new("entity-future-local").unwrap(),
+            PredicateState::ExplicitPositive,
+            None,
+        )
+        .unwrap();
+    let local_out = local_kernel
+        .execute(KernelCommand::ExhaustiveSetQuery {
+            scope: WireAccessScope {
+                remote: false,
+                exclude_private: false,
+                source_filter: Some(NonEmptyVec::singleton(future_only)),
+                ..WireAccessScope::default()
+            },
+            as_of_us: as_of_past,
+            universe: SafeText::new("complete_positive").unwrap(),
+        })
+        .unwrap();
+    let KernelResponse::ExhaustiveSet(local_report) = local_out else {
+        panic!("expected ExhaustiveSet");
+    };
+    assert!(
+        local_report.complete && local_report.count == Some(0) && local_report.rows_scanned == 0,
+        "local indexed source with only post-as_of_us rows must report Exact(0) and rows_scanned=0: {local_report:?}"
+    );
+
+    // Red Team #4: two concurrent threads holding in-flight guards both calling close() re-entrantly
+    // must complete cleanly without mutual deadlock.
+    let shared = Arc::new(StandaloneKernel::open_local().unwrap());
+    let barrier = Arc::new(Barrier::new(2));
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let k = Arc::clone(&shared);
+        let b = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            k.execute_isolated(false, || {
+                b.wait();
+                k.close();
+                Ok(())
+            })
+            .unwrap();
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    assert!(shared.is_closed());
+}
