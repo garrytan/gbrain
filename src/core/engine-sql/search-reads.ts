@@ -82,8 +82,8 @@ function originLinkVisible(policy: PageReadPolicy | undefined, fromAlias: 'pf', 
   const gtOp = trustedSql(policy.beforeDateInclusive ? '>' : '>=');
   const fa = trustedSql(POLICY_ALIASES[fromAlias]);
   const ta = trustedSql(POLICY_ALIASES[toAlias]);
-  // Unconditionally gate non-derived originless links on l.created_at; allow archive-import window only for legacy originless derived links.
-  return sqlFragment`((l.origin_page_id IS NULL AND (l.created_at ${op} ${policy.beforeDate}::text::timestamptz OR (l.link_source IN ('markdown', 'wikilink-resolved', 'frontmatter', 'mentions') AND GREATEST(${fa}.created_at, ${ta}.created_at) ${gtOp} ${policy.beforeDate}::text::timestamptz AND l.created_at <= GREATEST(${fa}.created_at, ${ta}.created_at) + INTERVAL '5 minutes'))) OR ${originExists})`;
+  // Gate non-derived / links_fence links on l.created_at on both originless and origin-backed rows; derived rows follow origin effective_date or import window.
+  return sqlFragment`((l.origin_page_id IS NULL AND (l.created_at ${op} ${policy.beforeDate}::text::timestamptz OR (l.link_source IN ('markdown', 'wikilink-resolved', 'frontmatter', 'mentions', 'mcp-remote-mention') AND GREATEST(${fa}.created_at, ${ta}.created_at) ${gtOp} ${policy.beforeDate}::text::timestamptz AND l.created_at <= GREATEST(${fa}.created_at, ${ta}.created_at) + INTERVAL '5 minutes'))) OR (${originExists} AND ((l.origin_field IS DISTINCT FROM 'links_fence' AND l.link_source IN ('markdown', 'wikilink-resolved', 'frontmatter', 'mentions', 'mcp-remote-mention')) OR l.created_at ${op} ${policy.beforeDate}::text::timestamptz)))`;
 }
 
 export async function supersedingPageSlugs(exec: LegacyUnscopedRead, pageIds: number[], policy?: PageReadPolicy): Promise<Map<number, string>> {

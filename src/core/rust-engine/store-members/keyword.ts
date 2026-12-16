@@ -169,6 +169,14 @@ function wholeCount(member: Member, value: unknown, what: string): number | unde
   return value;
 }
 
+/** Rust computes `stale` from unbounded `latest_entry_micros`; under `beforeDate`, `stale: false` is exact while `stale: true` must fail closed. */
+function guardBeforeDateStale(member: Member, opts: SearchOpts | undefined, rows: SearchResult[]): SearchResult[] {
+  if (opts?.beforeDate && rows.some(r => r.stale === true)) {
+    refuseMember(member, 'beforeDate timeline stale probe');
+  }
+  return rows;
+}
+
 export const searchKeywordChunks: StoreMember<[query: string, opts?: SearchOpts], SearchResult[]> = async (brain, query, opts) => {
   const options = await keywordOptions(brain, 'searchKeywordChunks', query, opts);
   const cap = searchLimitCap();
@@ -179,7 +187,7 @@ export const searchKeywordChunks: StoreMember<[query: string, opts?: SearchOpts]
   options.offset = wholeCount('searchKeywordChunks', opts?.offset || 0, 'an offset');
   const rows: Record<string, unknown>[] = await storeCall({ member: 'searchKeywordChunks' },
     () => brain.searchKeywordChunks(collapseWebsearchDashRuns(query), options));
-  return rows.map(rowToSearchResult);
+  return guardBeforeDateStale('searchKeywordChunks', opts, rows.map(rowToSearchResult));
 };
 
 export const countKeywordPages: StoreMember<[query: string, opts?: SearchOpts & { timeoutMs?: number }], number> = async (brain, query, opts) => {
@@ -215,7 +223,7 @@ export const searchKeywordPages: StoreMember<[query: string, opts: SearchOpts | 
       options.after = { score, pageId: page_id };
     }
     const rows: Record<string, unknown>[] = await storeCall({ member: 'searchKeywordPages' }, () => brain.searchKeywordPages(query, options));
-    return rows.map(rowToSearchResult);
+    return guardBeforeDateStale('searchKeywordPages', opts, rows.map(rowToSearchResult));
   };
 
 type Row = Record<string, unknown>;
@@ -247,7 +255,7 @@ export const searchKeyword: StoreMember<[query: string, opts?: SearchOpts], Sear
   // PGLite's `run`: the match replaces `$1`; the rank is the caller's rankQuery, else (orFallback) the retry's rank,
   // else `$1` itself.
   const run = (match: string, rank: string) => call(match, rankQuery ?? (opts?.orFallback || opts?.recallProbes ? rank : match));
-  return keywordArmRows({
+  return guardBeforeDateStale('searchKeyword', opts, await keywordArmRows({
     query, strict, orFallback: opts?.orFallback, recallProbes: opts?.recallProbes, orFill: opts?.orFill, limit, offset, toResult: rowToSearchResult,
     runProbe: run, onIncomplete: opts?.onKeywordIncomplete,
     runHandles: async handles => {
@@ -265,7 +273,7 @@ export const searchKeyword: StoreMember<[query: string, opts?: SearchOpts], Sear
           () => brain.keywordRareTermPages(terms, RARE_TERM_CHUNK_CAP))) as RareTermPages[];
       },
     }),
-  });
+  }));
 };
 
 type TitleKind = 'whole' | 'title' | 'complete';
@@ -307,9 +315,9 @@ export const searchTitles: StoreMember<[query: string, opts?: SearchOpts], Searc
     opts?.onKeywordIncomplete?.('candidate_budget');
     const [title] = await run([{ text: strictQuery, kind: 'title', limit: top, offset: 0 }]);
     const titled = new Set(title.rows.map(r => r.page_id));
-    return [...title.rows, ...strict.rows.filter(r => !titled.has(r.page_id))].slice(offset, offset + limit).map(rowToSearchResult);
+    return guardBeforeDateStale('searchTitles', opts, [...title.rows, ...strict.rows.filter(r => !titled.has(r.page_id))].slice(offset, offset + limit).map(rowToSearchResult));
   }
-  if (strict.rows.length > offset) return strict.rows.slice(offset).map(rowToSearchResult);
+  if (strict.rows.length > offset) return guardBeforeDateStale('searchTitles', opts, strict.rows.slice(offset).map(rowToSearchResult));
   const orQuery = buildOrFallbackWebsearchQuery(strictQuery);
   if (!orQuery) return [];
   const terms = orFallbackTokens(strictQuery);
@@ -321,5 +329,5 @@ export const searchTitles: StoreMember<[query: string, opts?: SearchOpts], Searc
   const relaxedRows = (rarity ? rankByRarity(orRows, words.map(w => w.rows), limit) : orRows).map(rowToSearchResult);
   const idents = identifierTokens(query);
   const named = idents ? relaxedRows.filter(r => holdsIdentifiers(r.title, idents)) : [];
-  return [...named, ...relaxedRows.filter(r => !named.includes(r)).map(r => ({ ...r, keyword_relaxed: true as const }))];
+  return guardBeforeDateStale('searchTitles', opts, [...named, ...relaxedRows.filter(r => !named.includes(r)).map(r => ({ ...r, keyword_relaxed: true as const }))]);
 };

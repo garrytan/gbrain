@@ -1,7 +1,7 @@
 import type { PageReadScope, PageReadPolicy, AdjacencyRow, RelationalFanoutOpts, RelationalFanoutRow, ChainHopOpts, ChainHopEdge } from '../types.ts';
 import { unverifiedExtractionFragment } from '../extraction-review.ts';
 import { chunkGenerationProbe, currentTextProjectionFilter, protectedBodyFilter, protectedTakesFilter, requiresSafeChunks, safeChunksFilter } from './safe-chunks.ts';
-import { hasReadPolicy, originlessLinkVisibleAtCutoffSql, pageReadFilter, takeActiveAtCutoffSql, takeEffectiveTimestampSql } from './read-policy-sql.ts';
+import { hasReadPolicy, originBackedLinkCutoffSql, originlessLinkVisibleAtCutoffSql, pageReadFilter, takeActiveAtCutoffSql, takeEffectiveTimestampSql } from './read-policy-sql.ts';
 import { ownerWidened } from './private-visibility.ts';
 import { relationshipFilterSql } from '../link-validity.ts';
 import { pageHasMarkedTakeSql, rederiveHiddenSql } from '../eligibility/sql.ts';
@@ -27,12 +27,19 @@ function originlessLinkCutoffSql(
   return originlessLinkVisibleAtCutoffSql(linkAlias, fromAlias, toAlias, `$${params.length}::text::timestamptz`, scope.beforeDateInclusive);
 }
 
+function originBackedCutoffSql(linkAlias: string, scope: PageReadScope | undefined, params: unknown[]): string {
+  if (!scope?.beforeDate) return '';
+  params.push(scope.beforeDate);
+  return ` AND ${originBackedLinkCutoffSql(linkAlias, `$${params.length}::text::timestamptz`, scope.beforeDateInclusive)}`;
+}
+
 function originFilter(scope: PageReadScope | undefined, params: unknown[], fromAlias?: string, toAlias?: string): string {
   const filter = enrichmentPageFilter('origin', scope, params);
   const originless = fromAlias && toAlias
     ? originlessLinkCutoffSql('l', fromAlias, toAlias, scope, params)
     : 'l.origin_page_id IS NULL';
-  return `(${originless} OR EXISTS (SELECT 1 FROM pages origin WHERE origin.id = l.origin_page_id AND ${filter}))`;
+  const originBacked = originBackedCutoffSql('l', scope, params);
+  return `(${originless} OR (EXISTS (SELECT 1 FROM pages origin WHERE origin.id = l.origin_page_id AND ${filter})${originBacked}))`;
 }
 
 /** Authorize graph seeds, hops and edge origins before ranking or emitting paths. */
@@ -148,7 +155,8 @@ export async function readChainHop(query: ReadQuery, frontier: number[], opts: C
     const pt = pageReadFilter(`${a}t`, policy, params, true);
     const og = pageReadFilter(`${a}g`, policy, params, true);
     const originless = originlessLinkCutoffSql(`${a}l`, `${a}f`, `${a}t`, policy, params);
-    const origin = `(${originless} OR EXISTS (SELECT 1 FROM ${byId(`${a}l.origin_page_id`)} ${a}g WHERE ${og}))`;
+    const originBacked = originBackedCutoffSql(`${a}l`, policy, params);
+    const origin = `(${originless} OR (EXISTS (SELECT 1 FROM ${byId(`${a}l.origin_page_id`)} ${a}g WHERE ${og})${originBacked}))`;
     const live = opts.temporal ? `AND ${relationshipFilterSql(`${a}l`, { ...opts.temporal, excludePrivate: opts.excludePrivate })}` : '';
     return `SELECT f.id AS fid, ${a}l.id AS lid, ${a}l.link_type, ${a}l.from_page_id, ${a}l.to_page_id, ${a}l.origin_page_id,
         ${a}l.link_source, ${a}f.type AS from_type, ${a}t.type AS to_type, ${a}f.source_id
@@ -168,6 +176,7 @@ export async function readChainHop(query: ReadQuery, frontier: number[], opts: C
   const nb = pageReadFilter('nb', policy, params, true);
   const dg = pageReadFilter('dg', policy, params, true);
   const degOriginless = originlessLinkCutoffSql('dn', 'f', 'nb', policy, params);
+  const degOriginBacked = originBackedCutoffSql('dn', policy, params);
   const degreeLive = opts.temporal ? `AND ${relationshipFilterSql('dl', { ...opts.temporal, excludePrivate: opts.excludePrivate })}` : '';
   const ev = pageReadFilter('ev', policy, params, true);
   // GST-3058: the owner's own direct remote call reads the stored context (ownerWidened); one whose credential names a holders list still skips takes-bearing evidence.
@@ -217,14 +226,14 @@ export async function readChainHop(query: ReadQuery, frontier: number[], opts: C
     deg_rows AS (
       SELECT f.id AS fid, d.nb_id FROM f CROSS JOIN LATERAL (
         SELECT dn.nb_id FROM (
-          SELECT CASE WHEN dl.from_page_id = f.id THEN dl.to_page_id ELSE dl.from_page_id END AS nb_id, dl.id AS lid, dl.origin_page_id, dl.created_at, dl.link_source
+          SELECT CASE WHEN dl.from_page_id = f.id THEN dl.to_page_id ELSE dl.from_page_id END AS nb_id, dl.id AS lid, dl.origin_page_id, dl.origin_field, dl.created_at, dl.link_source
           FROM links dl
           WHERE (dl.from_page_id = f.id OR dl.to_page_id = f.id) AND dl.from_page_id <> dl.to_page_id
             AND dl.link_type = ANY($4::text[]) AND dl.link_source IS DISTINCT FROM 'mentions' AND ${rankingLinkSql('dl')} ${degreeLive}
           OFFSET 0
         ) dn
         CROSS JOIN LATERAL ${byId('dn.nb_id')} nb
-        WHERE ${nb} AND (${degOriginless} OR EXISTS (SELECT 1 FROM ${byId('dn.origin_page_id')} dg WHERE ${dg}))
+        WHERE ${nb} AND (${degOriginless} OR (EXISTS (SELECT 1 FROM ${byId('dn.origin_page_id')} dg WHERE ${dg})${degOriginBacked}))
         ORDER BY dn.lid LIMIT ${CHAIN_DEGREE_SATURATION}
       ) d
     ),

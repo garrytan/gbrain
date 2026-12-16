@@ -2221,31 +2221,37 @@ for (const kind of testBackends()) {
         const idPerson = idOf('people/v4-arch-a'), idCorp = idOf('companies/v4-arch-b');
         const idOld = idOf('notes/v4-arch-old'), idNew = idOf('notes/v4-arch-new');
 
-        // Post-cutoff manual links (origin_page_id IS NULL, link_source='manual', created_at = 2026-03-15) MUST be excluded under CUTOFF_BOUNDS.
-        // Legacy originless derived link (link_source='markdown', created_at = 2026-03-01T00:00:02Z within import window) MUST remain visible.
+        // Test BOTH conjuncts of originlessLinkVisibleAtCutoffSql AND managed links_fence (origin_page_id NOT NULL):
+        // - post-cutoff manual (+14d AND +2s inside 5m window) MUST be excluded
+        // - post-cutoff markdown past 5m window (+6m) MUST be excluded
+        // - post-cutoff managed links_fence (origin_page_id=from, origin_field='links_fence', link_source='manual', created_at > cutoff) MUST be excluded
+        // - legacy originless markdown within 5m import window (+2s) MUST remain visible
+        // - pre-cutoff managed links_fence (origin_page_id=from, origin_field='links_fence', created_at < cutoff) MUST remain visible
         await engine.executeRaw(
-          `INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id, created_at)
+          `INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id, origin_field, created_at)
            VALUES
-             ($1, $2, 'supersedes', 'post-cutoff manual supersede on archive pages', 'manual', NULL, '2026-03-15T00:00:00Z'),
-             ($1, $2, 'references', 'post-cutoff manual ref on archive pages', 'manual', NULL, '2026-03-15T00:00:00Z'),
-             ($3, $4, 'works_at', 'post-cutoff manual works_at on archive pages', 'manual', NULL, '2026-03-15T00:00:00Z'),
-             ($3, $2, 'references', 'archive-import legacy markdown link', 'markdown', NULL, '2026-03-01T00:00:02Z')`,
+             ($1, $2, 'supersedes', 'post-cutoff manual supersede on archive pages', 'manual', NULL, NULL, '2026-03-15T00:00:00Z'),
+             ($1, $2, 'references', 'post-cutoff manual ref inside 5m import window', 'manual', NULL, NULL, '2026-03-01T00:00:02Z'),
+             ($1, $2, 'references', 'post-cutoff markdown ref past 5m import window', 'markdown', NULL, NULL, '2026-03-01T00:06:00Z'),
+             ($1, $2, 'supersedes', 'post-cutoff managed links_fence supersede', 'manual', $1, 'links_fence', '2026-03-15T00:00:00Z'),
+             ($3, $4, 'works_at', 'post-cutoff managed links_fence works_at', 'manual', $3, 'links_fence', '2026-03-15T00:00:00Z'),
+             ($3, $2, 'references', 'archive-import legacy markdown link', 'markdown', NULL, NULL, '2026-03-01T00:00:02Z')`,
           [idNew, idOld, idPerson, idCorp],
         );
 
         const sup = await engine.supersedingPageSlugs([idOld], CUTOFF_BOUNDS);
         expect(sup.has(idOld)).toBe(false);
         const bl = await engine.getBacklinkCounts([idOld], CUTOFF_BOUNDS);
-        expect(bl.get(idOld)).toBe(1); // Only the legacy markdown link imported with the archive counts, NOT the manual 2026-03-15 link.
+        expect(bl.get(idOld)).toBe(1); // Only idPerson's archive-import legacy markdown link counts.
         const adj = await engine.getAdjacencyBoosts([idOld, idNew, idPerson], CUTOFF_BOUNDS);
         expect(adj.get(idOld)?.hits).toBe(1);
         const linked = await engine.pagesLinkingTo([idNew, idPerson], [idOld], CUTOFF_BOUNDS);
         expect(linked).toEqual([idPerson]);
 
-        // Direct relationalFanout & relationalChainHop under CUTOFF_BOUNDS must exclude the post-cutoff manual works_at link.
+        // Direct relationalFanout & relationalChainHop under CUTOFF_BOUNDS must exclude post-cutoff managed links_fence works_at.
         const fanout = await engine.relationalFanout(['people/v4-arch-a'], { ...CUTOFF_BOUNDS, sourceId: 'default', linkTypes: ['works_at'] });
         expect(fanout).toEqual([]);
-        const hop = await engine.relationalChainHop([idPerson], {
+        const hopEmpty = await engine.relationalChainHop([idPerson], {
           ...CUTOFF_BOUNDS,
           sourceId: 'default',
           linkTypes: ['works_at'],
@@ -2255,7 +2261,30 @@ for (const kind of testBackends()) {
           degreeLinkTypes: ['works_at'],
           neighborCap: 10,
         });
-        expect(hop).toEqual([]);
+        expect(hopEmpty).toEqual([]);
+
+        // Positive control for readChainHop deg_rows: add pre-cutoff links_fence works_at (origin_page_id NOT NULL, created_at < cutoff)
+        // plus a post-cutoff links_fence references edge to idNew; from_degree must count only the 2 visible neighbors (idCorp + idOld), NOT idNew.
+        await engine.executeRaw(
+          `INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id, origin_field, created_at)
+           VALUES
+             ($1, $2, 'works_at', 'pre-cutoff managed links_fence works_at', 'custom-hr', $1, 'links_fence', '2025-05-01T00:00:00Z'),
+             ($1, $3, 'references', 'post-cutoff managed links_fence ref', 'manual', $1, 'links_fence', '2026-03-15T00:00:00Z')`,
+          [idPerson, idCorp, idNew],
+        );
+        const hops = await engine.relationalChainHop([idPerson], {
+          ...CUTOFF_BOUNDS,
+          sourceId: 'default',
+          linkTypes: ['works_at'],
+          toward: 'object',
+          subjectTypes: ['person'],
+          objectTypes: ['company'],
+          degreeLinkTypes: ['works_at', 'references'],
+          neighborCap: 10,
+        });
+        expect(hops).toHaveLength(1);
+        expect(hops[0]?.to_slug).toBe('companies/v4-arch-b');
+        expect(hops[0]?.from_degree).toBe(2);
 
         // End-to-end hybridSearch under --until must not mark notes/v4-arch-old superseded.
         _resetSupersedeProbeForTests();
@@ -2321,19 +2350,31 @@ for (const kind of testBackends()) {
         expect(titleCut.find(r => r.slug === slug)?.stale).toBe(false);
         const cjkCut = await engine.searchKeyword('東京時間陳腐化検査', { ...CUTOFF_BOUNDS, sourceId: 'default', limit: 5 });
         expect(cjkCut.find(r => r.slug === cjkSlug)?.stale).toBe(false);
+        const cjkChunkCut = await engine.searchKeywordChunks('東京時間陳腐化検査', { ...CUTOFF_BOUNDS, sourceId: 'default', limit: 5 });
+        expect(cjkChunkCut.find(r => r.slug === cjkSlug)?.stale).toBe(false);
         const vecCut = await engine.searchVector(vec, { ...CUTOFF_BOUNDS, sourceId: 'default', limit: 5 });
         expect(vecCut.find(r => r.slug === slug)?.stale).toBe(false);
         const hybCut = await hybridSearch(engine, 'v4staleuniquekey', { until: CUTOFF, sourceId: 'default', limit: 5, expansion: false });
         expect(hybCut.find(r => r.slug === slug)?.stale).toBe(false);
 
-        // Control: adding a pre-cutoff timeline_entries row (after updated_at, before cutoff) still flips stale=true on CJK (both engines) and keyword (PGLite).
+        // Control: adding a pre-cutoff timeline_entries row (after updated_at, before cutoff) still flips stale=true on CJK (both engines) and keyword/chunks/titles/vector (PGLite).
         await engine.executeRaw(
           `INSERT INTO timeline_entries (page_id, date, summary, created_at)
-           VALUES ($1, '2025-06-01', 'Pre-cutoff timeline entry', '2025-06-01T00:00:00Z')`,
-          [cjkPageId],
+           VALUES
+             ($1, '2025-06-01', 'Pre-cutoff CJK timeline entry', '2025-06-01T00:00:00Z'),
+             ($2, '2025-06-01', 'Pre-cutoff ASCII timeline entry', '2025-06-01T00:00:00Z')`,
+          [cjkPageId, pageId],
         );
         const cjkPreStale = await engine.searchKeyword('東京時間陳腐化検査', { ...CUTOFF_BOUNDS, sourceId: 'default', limit: 5 });
         expect(cjkPreStale.find(r => r.slug === cjkSlug)?.stale).toBe(true);
+        const cjkChunkPreStale = await engine.searchKeywordChunks('東京時間陳腐化検査', { ...CUTOFF_BOUNDS, sourceId: 'default', limit: 5 });
+        expect(cjkChunkPreStale.find(r => r.slug === cjkSlug)?.stale).toBe(true);
+        if (kind === 'pglite') {
+          expect((await engine.searchKeyword('v4staleuniquekey', { ...CUTOFF_BOUNDS, sourceId: 'default', limit: 5 })).find(r => r.slug === slug)?.stale).toBe(true);
+          expect((await engine.searchKeywordChunks('v4staleuniquekey', { ...CUTOFF_BOUNDS, sourceId: 'default', limit: 5 })).find(r => r.slug === slug)?.stale).toBe(true);
+          expect((await engine.searchTitles('V4 Stale Probe Alpha', { ...CUTOFF_BOUNDS, sourceId: 'default', limit: 5 })).find(r => r.slug === slug)?.stale).toBe(true);
+          expect((await engine.searchVector(vec, { ...CUTOFF_BOUNDS, sourceId: 'default', limit: 5 })).find(r => r.slug === slug)?.stale).toBe(true);
+        }
       } finally {
         await engine.executeRaw(`DELETE FROM pages WHERE source_id = 'default' AND slug = ANY($1::text[])`, [[slug, cjkSlug]]);
       }
@@ -2400,7 +2441,7 @@ for (const kind of testBackends()) {
           slug: 'notes/v4-rar-pub',
           title: 'V4 Rarity Public',
           type: 'note',
-          body: 'v4rarcommon v4rarprivateonly visible note.',
+          body: 'Unique v4rarprivateonly visible note.',
           effectiveDate: '2025-01-10T00:00:00Z',
         });
         defaultSlugs.push('notes/v4-rar-pub');
@@ -2449,6 +2490,7 @@ for (const kind of testBackends()) {
           sourceId: 'default',
         });
         expect(rowsBySource[0]?.slug).toBe('notes/v4-rar-pub');
+        expect(rowsBySource[0]?.keyword_relaxed).toBe(true);
         const rowsBySourceIds = await engine.searchKeyword('v4rarcommon v4rarprivateonly', {
           limit: 5,
           orFallback: true,
@@ -2458,6 +2500,7 @@ for (const kind of testBackends()) {
           sourceIds: ['default'],
         });
         expect(rowsBySourceIds[0]?.slug).toBe('notes/v4-rar-pub');
+        expect(rowsBySourceIds[0]?.keyword_relaxed).toBe(true);
       } finally {
         await engine.executeRaw(`DELETE FROM pages WHERE source_id = 'default' AND slug = ANY($1::text[])`, [defaultSlugs]);
         await engine.executeRaw(`DELETE FROM pages WHERE source_id = $1`, [foreignSource]);
@@ -2536,6 +2579,41 @@ describe('date-bounds & Rust store-member temporal fail-closed contracts', () =>
       offset: 5,
       beforeDate: CUTOFF_BOUNDS.beforeDate,
     })).resolves.toEqual([]);
+
+    // v4 Pass 2 specialist #1 (CRITICAL): Rust keyword/title/page store-members compute stale from unbounded latest_entry_micros;
+    // must fail closed when beforeDate is set and any returned row has stale === true, while preserving exact stale === false rows.
+    const staleRow = {
+      page_id: 1, slug: 'notes/a', title: 'A', type: 'note', source_id: 'default',
+      chunk_id: 1, chunk_index: 0, chunk_text: 'alpha', chunk_source: 'compiled_truth', score: 1, stale: true,
+    };
+    const freshRow = { ...staleRow, stale: false };
+    const staleBrainBase = {
+      getAllConfig: async () => [],
+      getConfig: async () => null,
+      listAllSources: async () => [{ id: 'default', archived: false }],
+      searchKeywordArm: async () => [staleRow],
+      searchKeywordChunks: async () => [staleRow],
+      searchKeywordPages: async () => [staleRow],
+      searchTitlesAttempts: async () => [{ rows: [staleRow], cut: false }],
+    };
+    const staleBrain = staleBrainBase as never;
+    const freshBrain = {
+      ...staleBrainBase,
+      searchKeywordArm: async () => [freshRow],
+      searchKeywordChunks: async () => [freshRow],
+      searchKeywordPages: async () => [freshRow],
+      searchTitlesAttempts: async () => [{ rows: [freshRow], cut: false }],
+    } as never;
+    const beforeOpts = { beforeDate: CUTOFF_BOUNDS.beforeDate, beforeDateInclusive: false };
+    await expect(STORE_MEMBERS.searchKeyword(staleBrain, 'alpha', beforeOpts)).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(STORE_MEMBERS.searchKeywordChunks(staleBrain, 'alpha', beforeOpts)).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(STORE_MEMBERS.searchKeywordPages(staleBrain, 'alpha', beforeOpts, { limit: 5, offset: 0 })).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(STORE_MEMBERS.searchTitles(staleBrain, 'A', beforeOpts)).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    // Exact stale === false rows under beforeDate stay admitted without refusing.
+    expect((await STORE_MEMBERS.searchKeyword(freshBrain, 'alpha', beforeOpts))[0]?.stale).toBe(false);
+    expect((await STORE_MEMBERS.searchKeywordChunks(freshBrain, 'alpha', beforeOpts))[0]?.stale).toBe(false);
+    expect((await STORE_MEMBERS.searchKeywordPages(freshBrain, 'alpha', beforeOpts, { limit: 5, offset: 0 }))[0]?.stale).toBe(false);
+    expect((await STORE_MEMBERS.searchTitles(freshBrain, 'A', beforeOpts))[0]?.stale).toBe(false);
   });
 
   test('Pass 1 specialist #2: --since-only never passes beforeDate to Rust getEffectiveDates and fails closed on missing rows', async () => {

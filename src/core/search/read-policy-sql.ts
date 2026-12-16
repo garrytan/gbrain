@@ -72,9 +72,19 @@ export function originlessLinkVisibleAtCutoffSql(
 ): string {
   const op = inclusive ? '<=' : '<';
   const gtOp = inclusive ? '>' : '>=';
-  const derived = `${linkAlias}.link_source IN ('markdown', 'wikilink-resolved', 'frontmatter', 'mentions')`;
+  const derived = `${linkAlias}.link_source IN ('markdown', 'wikilink-resolved', 'frontmatter', 'mentions', 'mcp-remote-mention')`;
   const importWindow = `(GREATEST(${fromAlias}.created_at, ${toAlias}.created_at) ${gtOp} ${cutoffExpr} AND ${linkAlias}.created_at <= GREATEST(${fromAlias}.created_at, ${toAlias}.created_at) + INTERVAL '5 minutes')`;
   return `(${linkAlias}.origin_page_id IS NULL AND (${linkAlias}.created_at ${op} ${cutoffExpr} OR (${derived} AND ${importWindow})))`;
+}
+
+/**
+ * Cutoff guard for `links` rows with `origin_page_id IS NOT NULL`.
+ * Document-derived edges (`markdown`, `wikilink-resolved`, `frontmatter`, `mentions`, `mcp-remote-mention` outside `links_fence`)
+ * follow their origin page's effective date; managed `links_fence` and manual/custom edges additionally require `created_at <= / < cutoff`.
+ */
+export function originBackedLinkCutoffSql(linkAlias: string, cutoffExpr: string, inclusive = false): string {
+  const op = inclusive ? '<=' : '<';
+  return `((${linkAlias}.origin_field IS DISTINCT FROM 'links_fence' AND ${linkAlias}.link_source IN ('markdown', 'wikilink-resolved', 'frontmatter', 'mentions', 'mcp-remote-mention')) OR ${linkAlias}.created_at ${op} ${cutoffExpr})`;
 }
 
 /** Cutoff-aware `timeline_entries` stale probe so post-cutoff timeline writes never flip `stale: true` under `--until`. */
