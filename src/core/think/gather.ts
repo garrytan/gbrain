@@ -19,7 +19,8 @@ import type { BrainEngine, TakeHit, Take } from '../engine.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { EXTERNAL_DATA_RULE, needsDataEnvelope, trustAttributes } from '../eligibility/labels.ts';
 import { hybridSearch } from '../search/hybrid.ts';
-import { searchTakesWithTemporalBounds, traversePathsWithTemporalBounds } from '../search/relational-recall.ts';
+import { resolveAnchorSourceWithTemporalBounds, searchTakesWithTemporalBounds, traversePathsWithTemporalBounds } from '../search/relational-recall.ts';
+import { normalizeStrictUtcTimestamp, parseStrictUtcMicros } from '../link-validity.ts';
 import { withLiteralQueryOperators } from '../search/query-operators.ts';
 import { INTERNAL_BREADTH_SEARCH_OPTS } from '../search/internal-breadth.ts';
 import { resolveHardExcludes } from '../search/source-boost.ts';
@@ -30,7 +31,7 @@ import { GATHER_DEGRADED_PREFIX } from '../degraded-stamp.ts';
 import { DEFAULT_PAGES_BUDGET, PAGES_BLOCK_EXCERPT_FLOOR_CHARS, type PagesBudget } from './pages-budget.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { resolveSearchDateBounds } from '../search/date-bounds.ts';
-import { filterPagesToWindow, type TemporalWindow } from './temporal-window.ts';
+import { filterPagesToWindow, parseTemporalWindow, type TemporalWindow } from './temporal-window.ts';
 import { pageContentDate } from './temporal-context.ts';
 import { sanitizeQueryForPrompt } from '../search/expansion.ts';
 import { evidenceTitle } from '../search/evidence-date.ts';
@@ -147,81 +148,90 @@ interface GatherDateBounds {
   beforeDateInclusive?: boolean;
 }
 
-function normalizeIsoString(raw: string): string {
-  const s = raw.trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return `${s}T00:00:00Z`;
-  return s.replace(/^(\d{4}-\d{2}-\d{2}) /, '$1T').replace(/([+-]\d{2})$/, '$1:00');
-}
-
-function parseIsoMs(raw: string | Date | null | undefined): number | null {
+function parseIsoMicros(raw: string | Date | null | undefined): bigint | null {
   if (raw == null) return null;
-  if (raw instanceof Date) return Number.isFinite(raw.getTime()) ? raw.getTime() : null;
+  if (raw instanceof Date) return Number.isFinite(raw.getTime()) ? BigInt(raw.getTime()) * 1000n : null;
   const s = String(raw).trim();
   if (!s) return null;
-  const ms = Date.parse(normalizeIsoString(s));
-  return Number.isFinite(ms) ? ms : null;
+  try {
+    return parseStrictUtcMicros(s).micros;
+  } catch {
+    return null;
+  }
 }
 
-function validateExplicitBound(raw: string, field: string): string {
-  const normalized = normalizeIsoString(raw);
-  if (parseIsoMs(normalized) === null) {
-    throw new TypeError(`invalid ${field} timestamp: ${JSON.stringify(raw)}`);
+function resolvePartialOrSearchBound(raw: string, boundary: 'since' | 'until'): { iso: string; inclusive: boolean } {
+  const s = raw.trim();
+  if (boundary === 'until' && s === '9999-12-31') {
+    return { iso: '9999-12-31T23:59:59.999999Z', inclusive: true };
   }
-  return normalized;
+  if (/^\d{4}(?:-\d{2})?$/.test(s)) {
+    const win = parseTemporalWindow(boundary === 'since' ? s : undefined, boundary === 'until' ? s : undefined);
+    const ms = boundary === 'since' ? win?.startMs : win?.endMs;
+    if (ms === null || ms === undefined || !Number.isFinite(ms)) {
+      throw new TypeError(`invalid ${boundary} value: ${JSON.stringify(raw)}`);
+    }
+    return { iso: normalizeStrictUtcTimestamp(new Date(ms).toISOString(), boundary), inclusive: true };
+  }
+  const resolved = resolveSearchDateBounds(boundary === 'since' ? { since: s } : { until: s });
+  const bound = boundary === 'since' ? resolved.afterDate : resolved.beforeDate;
+  const inclusive = boundary === 'since' ? resolved.afterDateInclusive === true : resolved.beforeDateInclusive === true;
+  if (!bound) throw new TypeError(`invalid ${boundary} value: ${JSON.stringify(raw)}`);
+  return { iso: normalizeStrictUtcTimestamp(bound, boundary), inclusive };
 }
 
 function resolveGatherDateBounds(opts: ThinkGatherOpts): GatherDateBounds {
   const out: GatherDateBounds = {};
-  if (opts.since || opts.until) {
-    const base = opts.until?.trim() === '9999-12-31'
-      ? {
-          ...(opts.since ? resolveSearchDateBounds({ since: opts.since }) : {}),
-          beforeDate: '9999-12-31T23:59:59.999999Z',
-          beforeDateInclusive: true,
-        }
-      : resolveSearchDateBounds({ since: opts.since, until: opts.until });
-    Object.assign(out, base);
-  }
   if (opts.afterDate !== undefined) {
-    out.afterDate = validateExplicitBound(opts.afterDate, 'afterDate');
+    out.afterDate = normalizeStrictUtcTimestamp(opts.afterDate, 'afterDate');
     out.afterDateInclusive = opts.afterDateInclusive;
   }
   if (opts.beforeDate !== undefined) {
-    out.beforeDate = validateExplicitBound(opts.beforeDate, 'beforeDate');
+    out.beforeDate = normalizeStrictUtcTimestamp(opts.beforeDate, 'beforeDate');
     out.beforeDateInclusive = opts.beforeDateInclusive;
+  }
+  if (opts.since !== undefined && opts.since.trim() !== '') {
+    const r = resolvePartialOrSearchBound(opts.since, 'since');
+    out.afterDate = r.iso;
+    out.afterDateInclusive = r.inclusive;
+  }
+  if (opts.until !== undefined && opts.until.trim() !== '') {
+    const r = resolvePartialOrSearchBound(opts.until, 'until');
+    out.beforeDate = r.iso;
+    out.beforeDateInclusive = r.inclusive;
   }
   if (opts.window && opts.windowSource === 'caller') {
     if (!out.afterDate && opts.window.startMs !== null) {
-      out.afterDate = new Date(opts.window.startMs).toISOString();
+      out.afterDate = normalizeStrictUtcTimestamp(new Date(opts.window.startMs).toISOString(), 'window.startMs');
       out.afterDateInclusive = true;
     }
     if (!out.beforeDate && opts.window.endMs !== null) {
-      out.beforeDate = new Date(opts.window.endMs).toISOString();
+      out.beforeDate = normalizeStrictUtcTimestamp(new Date(opts.window.endMs).toISOString(), 'window.endMs');
       out.beforeDateInclusive = true;
     }
   }
   return out;
 }
 
-function timestampInBounds(ms: number | null, bounds: GatherDateBounds): boolean {
+function timestampInBounds(micros: bigint | null, bounds: GatherDateBounds): boolean {
   if (!bounds.afterDate && !bounds.beforeDate) return true;
-  if (ms === null || !Number.isFinite(ms)) return false;
+  if (micros === null) return false;
   if (bounds.afterDate) {
-    const afterMs = parseIsoMs(bounds.afterDate);
-    if (afterMs === null) return false;
-    if (bounds.afterDateInclusive ? ms < afterMs : ms <= afterMs) return false;
+    const afterUs = parseIsoMicros(bounds.afterDate);
+    if (afterUs === null) return false;
+    if (bounds.afterDateInclusive ? micros < afterUs : micros <= afterUs) return false;
   }
   if (bounds.beforeDate) {
-    const beforeMs = parseIsoMs(bounds.beforeDate);
-    if (beforeMs === null) return false;
-    if (bounds.beforeDateInclusive ? ms > beforeMs : ms >= beforeMs) return false;
+    const beforeUs = parseIsoMicros(bounds.beforeDate);
+    if (beforeUs === null) return false;
+    if (bounds.beforeDateInclusive ? micros > beforeUs : micros >= beforeUs) return false;
   }
   return true;
 }
 
 function pageRowInBounds(page: Pick<Page, 'effective_date' | 'updated_at' | 'created_at'>, bounds: GatherDateBounds): boolean {
-  const ms = parseIsoMs(page.effective_date) ?? parseIsoMs(page.updated_at) ?? parseIsoMs(page.created_at);
-  return timestampInBounds(ms, bounds);
+  const micros = parseIsoMicros(page.effective_date) ?? parseIsoMicros(page.updated_at) ?? parseIsoMicros(page.created_at);
+  return timestampInBounds(micros, bounds);
 }
 
 async function eligibleRefKeys(
@@ -236,7 +246,7 @@ async function eligibleRefKeys(
   const dates = await engine.getEffectiveDates([...dedup.values()], scope);
   const ok = new Set<string>();
   for (const [key, dt] of dates) {
-    if (timestampInBounds(parseIsoMs(dt), bounds)) ok.add(key);
+    if (timestampInBounds(parseIsoMicros(dt), bounds)) ok.add(key);
   }
   return ok;
 }
@@ -308,12 +318,21 @@ export async function runGather(
       decide,
       onMeta,
     })).then(filterSearchHitsByBounds),
-    engine.listPages({
-      ...(window.startMs !== null ? { effective_after: new Date(window.startMs).toISOString() } : {}),
-      ...(window.endMs !== null ? { effective_before: new Date(window.endMs).toISOString() } : {}),
-      limit: 50, ...pageScope,
-      excludeSlugPrefixes: resolveHardExcludes(),
-    }).then(async pages => {
+    (() => {
+      const boundAfterMs = resolvedBounds.afterDate ? parseStrictUtcMicros(resolvedBounds.afterDate, 'afterDate').ms : null;
+      const boundBeforeMs = resolvedBounds.beforeDate ? parseStrictUtcMicros(resolvedBounds.beforeDate, 'beforeDate').ms : null;
+      const effAfterMs = window.startMs !== null && boundAfterMs !== null ? Math.max(window.startMs, boundAfterMs) : (window.startMs ?? boundAfterMs);
+      const effBeforeMs = window.endMs !== null && boundBeforeMs !== null ? Math.min(window.endMs, boundBeforeMs) : (window.endMs ?? boundBeforeMs);
+      if (effAfterMs !== null && effBeforeMs !== null && effAfterMs > effBeforeMs) {
+        return Promise.resolve([] as Page[]);
+      }
+      return engine.listPages({
+        ...(effAfterMs !== null ? { effective_after: new Date(effAfterMs).toISOString() } : {}),
+        ...(effBeforeMs !== null ? { effective_before: new Date(effBeforeMs).toISOString() } : {}),
+        limit: 50, ...pageScope,
+        excludeSlugPrefixes: resolveHardExcludes(),
+      });
+    })().then(async pages => {
       const checked = hasDateBounds ? pages.filter(p => pageRowInBounds(p, resolvedBounds)) : pages;
       const leads = await visibleLeads(checked);
       return checked.map((page, rank) => toSearchResult(page, rank, leads[rank]!));
@@ -422,20 +441,10 @@ export async function runGather(
     if (!hasDateBounds) {
       return engine.getPage(slug, pageScope);
     }
-    const sources = opts.sourceIds && opts.sourceIds.length > 0
-      ? [...opts.sourceIds].sort()
-      : opts.sourceId
-        ? [opts.sourceId]
-        : (await engine.listSourceIds()).sort();
-    if (sources.length <= 1) {
-      const page = await engine.getPage(slug, { ...pageScope, ...resolvedBounds });
-      return page && pageRowInBounds(page, resolvedBounds) ? page : null;
-    }
-    for (const sid of sources) {
-      const page = await engine.getPage(slug, { ...pageScope, sourceId: sid, sourceIds: undefined, ...resolvedBounds });
-      if (page && pageRowInBounds(page, resolvedBounds)) return page;
-    }
-    return null;
+    const winnerSource = await resolveAnchorSourceWithTemporalBounds(engine, slug, { ...pageScope, ...resolvedBounds });
+    if (!winnerSource) return null;
+    const page = await engine.getPage(slug, { ...pageScope, sourceId: winnerSource, sourceIds: undefined });
+    return page && pageRowInBounds(page, resolvedBounds) ? page : null;
   };
   const anchorPagePromise: Promise<Page | null> = opts.anchor
     ? resolveAnchorPage().catch((e) => {
@@ -486,12 +495,25 @@ export async function runGather(
   ).slice(0, takesLimit);
 
   for (const stage of searchDegraded) warnings.push(`${GATHER_DEGRADED_PREFIX}${stage}`);
-  const finalGraphSlugs = opts.anchor && !graphFailed && anchorEligible
-    ? (graphSlugs.includes(opts.anchor) ? graphSlugs : [opts.anchor, ...graphSlugs])
-    : (hasDateBounds ? [] : graphSlugs);
-  const finalGraphRefs = opts.anchor && anchorEligible
-    ? [{ slug: opts.anchor, sourceId: anchorPage!.source_id ?? opts.sourceId ?? 'default' }, ...graphRefs]
-    : (hasDateBounds ? [] : graphRefs);
+  const includeAnchorInGraph = Boolean(opts.anchor && !graphFailed && (!hasDateBounds || anchorEligible));
+  const finalGraphSlugs = graphFailed
+    ? []
+    : includeAnchorInGraph
+      ? (graphSlugs.includes(opts.anchor!) ? graphSlugs : [opts.anchor!, ...graphSlugs])
+      : (hasDateBounds ? [] : graphSlugs);
+  const anchorSourceId = anchorPage?.source_id ?? opts.sourceId ?? 'default';
+  const rawGraphRefs = graphFailed
+    ? []
+    : includeAnchorInGraph
+      ? [{ slug: opts.anchor!, sourceId: anchorSourceId }, ...graphRefs]
+      : (hasDateBounds ? [] : graphRefs);
+  const seenGraphRefs = new Set<string>();
+  const finalGraphRefs = rawGraphRefs.filter(ref => {
+    const key = `${ref.sourceId}:${ref.slug}`;
+    if (seenGraphRefs.has(key)) return false;
+    seenGraphRefs.add(key);
+    return true;
+  });
   return {
     pages: pages.slice(0, gatherLimit),
     takes: fusedTakes,

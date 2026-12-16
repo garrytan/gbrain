@@ -41,15 +41,15 @@ import { hasReadPolicy, pageReadFilter } from './read-policy-sql.ts';
 import { boundedProjectedPrefix } from '../page-window/document.ts';
 import { boundedBodyPrefixSql, overlaidBoundedRows } from '../page-window/bounded-lead.ts';
 import { parseRelationalQuery, type RelationalQuery, type RelationVocab } from './relational-intent.ts';
-import { edgeValidityEnabled, temporalRelationshipFilterSql, type EdgeTemporalOpts } from '../link-validity.ts';
+import { edgeValidityEnabled, normalizeStrictUtcTimestamp, strictUtcCutoffDay, temporalRelationshipFilterSql, type EdgeTemporalOpts } from '../link-validity.ts';
 import { stampEvidence, type EvidenceOpts } from './evidence.ts';
 import { parseRelationalPlan } from './relational-plan.ts';
 import { chainStoredEdge, LINK_SIGNATURES, presentEdgeContext, resolveChainAnchors, runRelationalChain, type ChainAnchor, type ChainDiagnostics, type ChainStatus, type RelationalChainRow } from './relational-chain.ts';
 import { worldLinkContexts } from '../eligibility/fence-overlay.ts';
-import { chunkGenerationProbe, protectedBodyFilter, protectedTakesFilter, requiresSafeChunks, safeChunksFilter } from './safe-chunks.ts';
+import { chunkGenerationProbe, chunkManifestReads, protectedBodyFilter, protectedTakesFilter, requiresSafeChunks, safeChunksFilter } from './safe-chunks.ts';
 import { ownerOnlyTakeAllowedSql, ownerWidened, privatePagesFilterForCaller } from './private-visibility.ts';
 import { rankingLinkSql } from '../link-ranking-policy.ts';
-import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { takeHitRowToHit } from '../utils.ts';
 
 export interface RelationalArmOpts extends PageReadPolicy {
@@ -163,26 +163,9 @@ function execRelationalRaw<T = Record<string, unknown>>(
   return engine.executeRaw<T>(sql, params);
 }
 
-function normalizeTemporalBound(raw: string, field: string): string {
-  const s = raw.trim();
-  if (!s) throw new TypeError(`${field} must not be empty`);
-  const iso = /^\d{4}-\d{2}-\d{2}$/.test(s)
-    ? `${s}T00:00:00Z`
-    : s.replace(/^(\d{4}-\d{2}-\d{2}) /, '$1T').replace(/([+-]\d{2})$/, '$1:00');
-  if (!Number.isFinite(Date.parse(iso))) {
-    throw new TypeError(`invalid ${field} timestamp: ${JSON.stringify(raw)}`);
-  }
-  return iso;
-}
-
 function cutoffAsOfDay(opts: Pick<RelationalArmOpts, 'beforeDate' | 'beforeDateInclusive'>): string | undefined {
-  if (!opts.beforeDate) return undefined;
-  const iso = normalizeTemporalBound(opts.beforeDate, 'beforeDate');
-  const parsed = Date.parse(iso);
-  const d = new Date(opts.beforeDateInclusive ? parsed : parsed - 1);
-  const y = d.getUTCFullYear();
-  if (y < 1 || y > 9999) throw new TypeError(`beforeDate year out of range: ${JSON.stringify(opts.beforeDate)}`);
-  return `${String(y).padStart(4, '0')}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+  if (opts.beforeDate === undefined) return undefined;
+  return strictUtcCutoffDay(opts.beforeDate, opts.beforeDateInclusive, 'beforeDate');
 }
 
 function temporalBoundsClause(
@@ -479,7 +462,8 @@ export async function buildRelationalArm(
     return list;
   };
 
-  if (!opts.beforeDate && !opts.afterDate && lacksRawSql(engine)) return finish([]);
+  const bounds = normalizedTemporalBounds(opts);
+  const hasBounds = Boolean(bounds.beforeDate || bounds.afterDate);
 
   if (opts.planner) {
     const planned = await planChain(engine, query, opts, meta);
@@ -490,13 +474,11 @@ export async function buildRelationalArm(
   const parsed = parseRelationalQuery(query, opts.vocab);
   if (!parsed) return finish([]);
   meta.kind = parsed.kind;
-  if ((opts.beforeDate || opts.afterDate) && lacksRawSql(engine)) {
+  if (hasBounds && lacksRawSql(engine)) {
     throw capabilityMissing('raw_sql', 'buildRelationalArm');
   }
 
   try {
-    const bounds = normalizedTemporalBounds(opts);
-    const hasBounds = Boolean(bounds.beforeDate || bounds.afterDate);
     const scopedOpts: RelationalArmOpts = hasBounds ? { ...opts, ...bounds } : opts;
     const sources = await scopeSources(engine, scopedOpts);
     const asOf = cutoffAsOfDay(scopedOpts);
@@ -568,7 +550,7 @@ export async function buildRelationalArm(
     meta.fired = list.length > 0;
     return finish(list);
   } catch (err) {
-    rethrowCapabilityRefusal(err);
+    rethrowCapabilityRefusal(hasBounds ? err : null);
     const msg = err instanceof Error ? err.message : String(err);
     failureWriter.log({ error_summary: truncate(msg), query_kind: parsed.kind });
     meta.errored = true;
@@ -598,12 +580,12 @@ async function planChain(
     return 'unsupported';
   }
   const { plan } = result;
-  if ((opts.beforeDate || opts.afterDate) && lacksRawSql(engine)) {
+  const bounds = normalizedTemporalBounds(opts);
+  const hasBounds = Boolean(bounds.beforeDate || bounds.afterDate);
+  if (hasBounds && lacksRawSql(engine)) {
     throw capabilityMissing('raw_sql', 'buildRelationalArm');
   }
   try {
-    const bounds = normalizedTemporalBounds(opts);
-    const hasBounds = Boolean(bounds.beforeDate || bounds.afterDate);
     const scopedOpts: RelationalArmOpts = hasBounds ? { ...opts, ...bounds } : opts;
     const sources = await scopeSources(engine, scopedOpts);
     const refs = await resolveSeedScoped(engine, sources, plan.anchor, scopedOpts);
@@ -629,7 +611,7 @@ async function planChain(
     meta.fired = list.length > 0;
     return list.length > 0 ? list : null;
   } catch (err) {
-    rethrowCapabilityRefusal(err);
+    rethrowCapabilityRefusal(hasBounds ? err : null);
     const msg = err instanceof Error ? err.message : String(err);
     failureWriter.log({ error_summary: truncate(msg), query_kind: 'chain' });
     meta.errored = true;
@@ -722,9 +704,13 @@ interface TemporalBounds {
 
 function normalizedTemporalBounds(opts: TemporalBounds): TemporalBounds {
   return {
-    ...(opts.beforeDate ? { beforeDate: normalizeTemporalBound(opts.beforeDate, 'beforeDate'), beforeDateInclusive: opts.beforeDateInclusive } : {}),
-    ...(opts.afterDate ? { afterDate: normalizeTemporalBound(opts.afterDate, 'afterDate'), afterDateInclusive: opts.afterDateInclusive } : {}),
+    ...(opts.beforeDate !== undefined ? { beforeDate: normalizeStrictUtcTimestamp(opts.beforeDate, 'beforeDate'), beforeDateInclusive: opts.beforeDateInclusive } : {}),
+    ...(opts.afterDate !== undefined ? { afterDate: normalizeStrictUtcTimestamp(opts.afterDate, 'afterDate'), afterDateInclusive: opts.afterDateInclusive } : {}),
   };
+}
+
+function upperOnlyBounds(bounds: TemporalBounds): TemporalBounds {
+  return bounds.beforeDate ? { beforeDate: bounds.beforeDate, beforeDateInclusive: bounds.beforeDateInclusive } : {};
 }
 
 function originCutoffFilterSql(
@@ -735,8 +721,8 @@ function originCutoffFilterSql(
   params: unknown[],
 ): string {
   const filter = pageReadFilter(originAlias, policy, params, true);
-  const boundSql = temporalBoundsClause(originAlias, bounds, params);
-  return `EXISTS (SELECT 1 FROM pages ${originAlias} WHERE ${originAlias}.id = COALESCE(${linkAlias}.origin_page_id, ${linkAlias}.from_page_id) AND ${filter}${boundSql})`;
+  const boundSql = temporalBoundsClause(originAlias, upperOnlyBounds(bounds), params);
+  return `EXISTS (SELECT 1 FROM (SELECT id, source_id, slug, type, title, deleted_at, frontmatter, trust_tier, effective_date, updated_at, created_at, page_readers, folder_rule_ids, body_storage, body_generation, text_projection_revision, knowledge_revision, chunker_version, body_flags FROM pages WHERE id = COALESCE(${linkAlias}.origin_page_id, ${linkAlias}.from_page_id) OFFSET 0) ${originAlias} WHERE ${filter}${boundSql})`;
 }
 
 function linkTemporalSql(
@@ -746,9 +732,9 @@ function linkTemporalSql(
   excludePrivate: boolean | undefined,
   params: unknown[],
 ): string {
-  if (!temporal && !bounds.beforeDate) return '';
+  if (!temporal) return '';
   const pred = temporalRelationshipFilterSql(linkAlias, {
-    ...(temporal ?? { status: 'live' }),
+    ...temporal,
     beforeDate: bounds.beforeDate,
     beforeDateInclusive: bounds.beforeDateInclusive,
     excludePrivate,
@@ -767,9 +753,10 @@ async function cutoffRelationalFanout(
   const depth = Math.min(Math.max(1, opts.depth ?? 2), 3);
   const direction = opts.direction ?? 'both';
   const limit = Math.min(Math.max(1, opts.limit ?? 50), 200);
+  const chunkManifest = await chunkManifestReads(engine);
   const params: unknown[] = [seeds, depth, limit];
   const policy = hasReadPolicy(opts) ? opts : undefined;
-  const seed = pageReadFilter('p', policy, params, true) + temporalBoundsClause('p', bounds, params);
+  const seed = pageReadFilter('p', policy, params, true) + temporalBoundsClause('p', upperOnlyBounds(bounds), params);
   const step = pageReadFilter('p2', policy, params, true) + temporalBoundsClause('p2', bounds, params);
   const origin = originCutoffFilterSql('l', 'orig', policy, bounds, params);
   let seedIdentities = '';
@@ -817,7 +804,7 @@ async function cutoffRelationalFanout(
         array_length(n.path, 1) ASC, array_to_string(n.path, chr(9)) ASC))[1] AS path_str,
       (array_agg(array_to_string(n.edges, chr(9)) ORDER BY n.depth ASC,
         array_length(n.path, 1) ASC, array_to_string(n.path, chr(9)) ASC))[1] AS edges_str,
-      (SELECT cc.id FROM content_chunks cc WHERE cc.page_id = n.id AND ${chunkGenerationProbe('cc', true)}
+      (SELECT cc.id FROM content_chunks cc WHERE cc.page_id = n.id AND ${chunkGenerationProbe('cc', chunkManifest)}
         ${requiresSafeChunks(opts) ? `AND EXISTS (SELECT 1 FROM pages cp WHERE cp.id = n.id AND ${safeChunksFilter('cp')})` : ''}
         ORDER BY cc.chunk_index ASC LIMIT 1) AS canonical_chunk_id
     FROM walk n WHERE n.depth > 0 GROUP BY n.source_id, n.slug, n.id
@@ -841,7 +828,7 @@ async function resolveCutoffChainAnchors(
   if (!refs.length) return [];
   const params: unknown[] = [refs.map(r => r.source_id), refs.map(r => r.slug)];
   const filter = pageReadFilter('p', policy, params, true);
-  const boundSql = temporalBoundsClause('p', bounds, params);
+  const boundSql = temporalBoundsClause('p', upperOnlyBounds(bounds), params);
   const rows = await execRelationalRaw<{ page_id: number; slug: string; source_id: string }>(
     engine,
     `SELECT p.id AS page_id, p.slug, p.source_id
@@ -866,28 +853,33 @@ async function cutoffChainHop(
     if (!Number.isSafeInteger(id)) throw new TypeError(`cutoffChainHop: page id ${String(id)} is not an integer`);
     return id;
   });
+  const chunkManifest = await chunkManifestReads(engine);
+  const byId = (idExpr: string) => `(SELECT id, source_id, slug, type, title, deleted_at, frontmatter, trust_tier, effective_date, updated_at, created_at, page_readers, folder_rule_ids, body_storage, body_generation, text_projection_revision, knowledge_revision, chunker_version, body_flags FROM pages WHERE id = ${idExpr} OFFSET 0)`;
+  const upperBounds = upperOnlyBounds(bounds);
   const policy: PageReadPolicy = opts;
   const params: unknown[] = [opts.linkTypes, opts.subjectTypes, opts.objectTypes, opts.degreeLinkTypes, Math.max(1, Math.min(opts.neighborCap, 1000)), ids];
   const branch = (frontierCol: 'from_page_id' | 'to_page_id', a: string) => {
-    const pf = pageReadFilter(`${a}f`, policy, params, true) + temporalBoundsClause(`${a}f`, bounds, params);
-    const pt = pageReadFilter(`${a}t`, policy, params, true) + temporalBoundsClause(`${a}t`, bounds, params);
+    const pf = pageReadFilter(`${a}f`, policy, params, true) + temporalBoundsClause(`${a}f`, upperBounds, params);
+    const pt = pageReadFilter(`${a}t`, policy, params, true) + temporalBoundsClause(`${a}t`, upperBounds, params);
     const origin = originCutoffFilterSql(`${a}l`, `${a}g`, policy, bounds, params);
     const live = linkTemporalSql(`${a}l`, opts.temporal, bounds, opts.excludePrivate, params);
     return `SELECT f.id AS fid, ${a}l.id AS lid, ${a}l.link_type, ${a}l.from_page_id, ${a}l.to_page_id, ${a}l.origin_page_id,
         ${a}l.link_source, ${a}f.type AS from_type, ${a}t.type AS to_type, ${a}f.source_id
-      FROM f
-      JOIN links ${a}l ON ${a}l.${frontierCol} = f.id AND ${a}l.link_type = ANY($1::text[])
-        AND ${a}l.from_page_id <> ${a}l.to_page_id AND ${a}l.link_source IS DISTINCT FROM 'mentions' AND ${rankingLinkSql(`${a}l`)}
-      JOIN pages ${a}f ON ${a}f.id = ${a}l.from_page_id
-      JOIN pages ${a}t ON ${a}t.id = ${a}l.to_page_id
+      FROM f CROSS JOIN LATERAL (
+        SELECT x.* FROM links x WHERE x.${frontierCol} = f.id AND x.link_type = ANY($1::text[])
+          AND x.from_page_id <> x.to_page_id AND x.link_source IS DISTINCT FROM 'mentions' AND ${rankingLinkSql('x')}
+        OFFSET 0
+      ) ${a}l
+      CROSS JOIN LATERAL ${byId(`${a}l.from_page_id`)} ${a}f
+      CROSS JOIN LATERAL ${byId(`${a}l.to_page_id`)} ${a}t
       WHERE ${a}f.source_id = ${a}t.source_id AND ${pf} AND ${pt} AND ${origin} ${live}`;
   };
   const outBranch = branch('from_page_id', 'o');
   const inBranch = branch('to_page_id', 'i');
-  const nb = pageReadFilter('nb', policy, params, true) + temporalBoundsClause('nb', bounds, params);
-  const dgOrigin = originCutoffFilterSql('dl', 'dg', policy, bounds, params);
+  const nb = pageReadFilter('nb', policy, params, true) + temporalBoundsClause('nb', upperBounds, params);
+  const dgOrigin = originCutoffFilterSql('dn', 'dg', policy, bounds, params);
   const degreeLive = linkTemporalSql('dl', opts.temporal, bounds, opts.excludePrivate, params);
-  const ev = pageReadFilter('ev', policy, params, true) + temporalBoundsClause('ev', bounds, params);
+  const ev = pageReadFilter('ev', policy, params, true) + temporalBoundsClause('ev', upperBounds, params);
   const textGate = !requiresSafeChunks(policy) ? ''
     : !ownerWidened() ? `AND ${safeChunksFilter('ev')} AND NOT ${protectedBodyFilter('ev')}`
     : policy.takesHoldersAllowList === undefined ? '' : `AND ${safeChunksFilter('ev')} AND NOT ${protectedTakesFilter('ev')}`;
@@ -933,13 +925,17 @@ async function cutoffChainHop(
     ),
     deg_rows AS (
       SELECT f.id AS fid, d.nb_id FROM f CROSS JOIN LATERAL (
-        SELECT CASE WHEN dl.from_page_id = f.id THEN dl.to_page_id ELSE dl.from_page_id END AS nb_id
-        FROM links dl
-        JOIN pages nb ON nb.id = CASE WHEN dl.from_page_id = f.id THEN dl.to_page_id ELSE dl.from_page_id END
-        WHERE (dl.from_page_id = f.id OR dl.to_page_id = f.id) AND dl.from_page_id <> dl.to_page_id
-          AND dl.link_type = ANY($4::text[]) AND dl.link_source IS DISTINCT FROM 'mentions' AND ${rankingLinkSql('dl')}
-          AND ${nb} AND ${dgOrigin} ${degreeLive}
-        ORDER BY dl.id LIMIT ${CUTOFF_DEGREE_SATURATION}
+        SELECT dn.nb_id FROM (
+          SELECT CASE WHEN dl.from_page_id = f.id THEN dl.to_page_id ELSE dl.from_page_id END AS nb_id,
+                 dl.id AS lid, dl.from_page_id, dl.origin_page_id
+          FROM links dl
+          WHERE (dl.from_page_id = f.id OR dl.to_page_id = f.id) AND dl.from_page_id <> dl.to_page_id
+            AND dl.link_type = ANY($4::text[]) AND dl.link_source IS DISTINCT FROM 'mentions' AND ${rankingLinkSql('dl')} ${degreeLive}
+          OFFSET 0
+        ) dn
+        CROSS JOIN LATERAL ${byId('dn.nb_id')} nb
+        WHERE ${nb} AND ${dgOrigin}
+        ORDER BY dn.lid LIMIT ${CUTOFF_DEGREE_SATURATION}
       ) d
     ),
     deg AS (
@@ -952,7 +948,7 @@ async function cutoffChainHop(
       r.link_ids, sf.slug AS stored_from_slug, st.slug AS stored_to_slug,
       CASE WHEN ev.id IS NOT NULL ${textGate} THEN el.context END AS context,
       el.origin_page_id, op.slug AS origin_slug, deg.degree AS from_degree, (r.per_frontier > $5) AS cap_hit,
-      (SELECT cc.id FROM content_chunks cc WHERE cc.page_id = r.next_id AND ${chunkGenerationProbe('cc', true)}
+      (SELECT cc.id FROM content_chunks cc WHERE cc.page_id = r.next_id AND ${chunkGenerationProbe('cc', chunkManifest)}
         ${requiresSafeChunks(policy) ? `AND EXISTS (SELECT 1 FROM pages cp WHERE cp.id = r.next_id AND ${safeChunksFilter('cp')})` : ''}
         ORDER BY cc.chunk_index ASC LIMIT 1) AS canonical_chunk_id
     FROM ranked r
@@ -979,21 +975,38 @@ async function cutoffChainHop(
   }));
 }
 
-const TAKE_START_SQL = `(CASE
-  WHEN t.since_date ~ '^\\d{4}-\\d{2}-\\d{2}$' THEN (t.since_date || 'T00:00:00Z')::timestamptz
-  WHEN t.since_date ~ '^\\d{4}-\\d{2}-\\d{2}[T ]' THEN t.since_date::timestamptz
-  WHEN t.since_date ~ '^\\d{4}-\\d{2}$' THEN (t.since_date || '-01T00:00:00Z')::timestamptz
-  WHEN t.since_date ~ '^\\d{4}$' THEN (t.since_date || '-01-01T00:00:00Z')::timestamptz
-  ELSE t.created_at
-END)`;
+const LEAP_YEAR_SQL_RE = '^([0-9]{2}(0[48]|[2468][048]|[13579][26])|([02468][048]|[13579][26])00)$';
 
-const TAKE_END_SQL = `(CASE
-  WHEN t.until_date ~ '^\\d{4}-\\d{2}-\\d{2}$' THEN (t.until_date || 'T23:59:59.999999Z')::timestamptz
-  WHEN t.until_date ~ '^\\d{4}-\\d{2}-\\d{2}[T ]' THEN t.until_date::timestamptz
-  WHEN t.until_date ~ '^\\d{4}-\\d{2}$' THEN ((t.until_date || '-01')::date + interval '1 month' - interval '1 microsecond')::timestamptz
-  WHEN t.until_date ~ '^\\d{4}$' THEN ((t.until_date || '-12-31T23:59:59.999999Z'))::timestamptz
-  ELSE NULL
-END)`;
+function validTakeYmdSql(col: string): string {
+  return `(substr(${col}, 1, 4) <> '0000' AND (
+    (substr(${col}, 6, 2) IN ('01','03','05','07','08','10','12') AND substr(${col}, 9, 2) BETWEEN '01' AND '31')
+    OR (substr(${col}, 6, 2) IN ('04','06','09','11') AND substr(${col}, 9, 2) BETWEEN '01' AND '30')
+    OR (substr(${col}, 6, 2) = '02' AND (substr(${col}, 9, 2) BETWEEN '01' AND '28' OR (substr(${col}, 9, 2) = '29' AND substr(${col}, 1, 4) ~ '${LEAP_YEAR_SQL_RE}')))
+  ))`;
+}
+
+function safeTakeTimestampSql(col: string, mode: 'start' | 'end'): string {
+  const validYmd = validTakeYmdSql(col);
+  const ymdCast = mode === 'start' ? `(${col} || 'T00:00:00Z')::timestamptz` : `(${col} || 'T23:59:59.999999Z')::timestamptz`;
+  const ymCast = mode === 'start'
+    ? `(${col} || '-01T00:00:00Z')::timestamptz`
+    : `((((${col} || '-01')::date + interval '1 month') - interval '1 microsecond') AT TIME ZONE 'UTC')`;
+  const yCast = mode === 'start' ? `(${col} || '-01-01T00:00:00Z')::timestamptz` : `(${col} || '-12-31T23:59:59.999999Z')::timestamptz`;
+  const fallback = mode === 'start' ? 't.created_at' : 'NULL';
+  return `(CASE
+    WHEN ${col} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN CASE WHEN ${validYmd} THEN ${ymdCast} ELSE ${fallback} END
+    WHEN ${col} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9](\.[0-9]{1,9})?)?([Zz]|[+-]([01][0-9]|2[0-3])(:?[0-5][0-9])?)$'
+      THEN CASE WHEN ${validYmd} THEN (${col})::timestamptz ELSE ${fallback} END
+    WHEN ${col} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9](\.[0-9]{1,9})?)?$'
+      THEN CASE WHEN ${validYmd} THEN (${col} || 'Z')::timestamptz ELSE ${fallback} END
+    WHEN ${col} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$' THEN CASE WHEN substr(${col}, 1, 4) <> '0000' THEN ${ymCast} ELSE ${fallback} END
+    WHEN ${col} ~ '^[0-9]{4}$' THEN CASE WHEN ${col} <> '0000' THEN ${yCast} ELSE ${fallback} END
+    ELSE ${fallback}
+  END)`;
+}
+
+const TAKE_START_SQL = safeTakeTimestampSql('t.since_date', 'start');
+const TAKE_END_SQL = safeTakeTimestampSql('t.until_date', 'end');
 
 /** Pre-LIMIT cutoff-aware takes search (keyword or vector) for gather.ts; fails closed on engines without raw SQL. */
 export async function searchTakesWithTemporalBounds(
@@ -1011,7 +1024,7 @@ export async function searchTakesWithTemporalBounds(
     opts.takesHoldersAllowList ?? null,
     limit,
   ];
-  const pageFilter = pageReadFilter('p', opts, params, true) + temporalBoundsClause('p', bounds, params);
+  const pageFilter = pageReadFilter('p', opts, params, true) + temporalBoundsClause('p', upperOnlyBounds(bounds), params);
   let takeTimeFilter = '';
   if (bounds.beforeDate) {
     params.push(bounds.beforeDate);
@@ -1022,7 +1035,7 @@ export async function searchTakesWithTemporalBounds(
     takeTimeFilter += ` AND (t.until_date IS NULL OR ${TAKE_END_SQL} IS NULL OR ${TAKE_END_SQL} ${bounds.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz)`;
   }
   const ownerOnlyTake = opts.excludePrivate ? ownerOnlyTakeAllowedSql('t') : '';
-  const rederiveTake = `AND ${rederiveHiddenSql('takes', 't')}`;
+  const takeElig = `AND ${projectionEligibleSql('takes', 't', { floor: opts.minTrust, suppressFlagged: opts.suppressFlagged })}`;
   const matchSql = mode.kind === 'keyword'
     ? 'AND $1::text <% t.claim'
     : 'AND t.embedding IS NOT NULL';
@@ -1042,7 +1055,7 @@ export async function searchTakesWithTemporalBounds(
       ${matchSql}
       AND ${pageFilter}
       ${ownerOnlyTake}
-      ${rederiveTake}
+      ${takeElig}
       ${takeTimeFilter}
       AND ($2::text[] IS NULL OR t.holder = ANY($2::text[]))
     ${orderSql}
@@ -1050,7 +1063,30 @@ export async function searchTakesWithTemporalBounds(
   return rows.map(r => takeHitRowToHit(r));
 }
 
-/** Cutoff-aware BFS graph traversal for gather.ts: filters seed, every hop endpoint, link origins, and relationship validity in SQL. */
+/** Policy- and cutoff-enforcing anchor source lookup for gather.ts (excludes archived, quarantined, needs_rederive, private, out-of-bounds). */
+export async function resolveAnchorSourceWithTemporalBounds(
+  engine: BrainEngine,
+  slug: string,
+  opts: PageReadPolicy & TemporalBounds,
+): Promise<string | null> {
+  if (lacksRawSql(engine)) {
+    throw capabilityMissing('raw_sql', 'resolveAnchorPage');
+  }
+  const bounds = normalizedTemporalBounds(opts);
+  const params: unknown[] = [slug];
+  const filter = pageReadFilter('p', opts, params, true) + temporalBoundsClause('p', bounds, params);
+  const rows = await execRelationalRaw<{ source_id: string }>(
+    engine,
+    `SELECT p.source_id FROM pages p
+     WHERE p.slug = $1 AND ${filter}
+     ORDER BY CASE WHEN p.source_id = 'default' THEN 0 ELSE 1 END, p.source_id ASC
+     LIMIT 1`,
+    params,
+  );
+  return rows[0]?.source_id ?? null;
+}
+
+/** Frontier-deduplicated cutoff-aware BFS graph traversal for gather.ts (matches engine-sql/links.ts bfsWalkCtes semantics). */
 export async function traversePathsWithTemporalBounds(
   engine: BrainEngine,
   slug: string,
@@ -1064,57 +1100,97 @@ export async function traversePathsWithTemporalBounds(
   const validityOn = await edgeValidityEnabled(engine);
   const params: unknown[] = [slug, depth];
   const seedFilter = pageReadFilter('p', opts, params, true) + temporalBoundsClause('p', bounds, params);
-  const hopFilter = pageReadFilter('p2', opts, params, true) + temporalBoundsClause('p2', bounds, params);
-  const hopOrigin = originCutoffFilterSql('l', 'lo', opts, bounds, params);
-  const hopTemporal = validityOn && bounds.beforeDate
+  const stepPage = pageReadFilter('p2', opts, params, true) + temporalBoundsClause('p2', bounds, params);
+  const stepOrigin = originCutoffFilterSql('l', 'lo', opts, bounds, params);
+  const stepTemporal = validityOn && bounds.beforeDate
+    ? linkTemporalSql('l', { status: 'live' }, bounds, opts.excludePrivate, params)
+    : '';
+  const stepPred = `${stepPage} AND ${stepOrigin} ${stepTemporal}`;
+  const edgePf = pageReadFilter('pf', opts, params, true) + temporalBoundsClause('pf', bounds, params);
+  const edgePt = pageReadFilter('pt', opts, params, true) + temporalBoundsClause('pt', bounds, params);
+  const edgeOrigin = originCutoffFilterSql('l', 'eo', opts, bounds, params);
+  const edgeTemporal = validityOn && bounds.beforeDate
     ? linkTemporalSql('l', { status: 'live' }, bounds, opts.excludePrivate, params)
     : '';
   const rows = await execRelationalRaw<Record<string, unknown>>(engine, `
-    WITH RECURSIVE walk AS (
-      SELECT p.id, p.slug, p.source_id, 0::int AS depth, ARRAY[p.id] AS visited,
-             NULL::int AS from_id, NULL::text AS from_slug, NULL::text AS from_source_id,
-             NULL::int AS to_id, NULL::text AS to_slug, NULL::text AS to_source_id,
-             NULL::text AS link_type, NULL::text AS context
+    WITH RECURSIVE bfs(depth, frontier, visited) AS (
+      SELECT 0, array_agg(p.id ORDER BY p.slug, p.id), array_agg(p.id ORDER BY p.slug, p.id)
       FROM pages p
       WHERE p.slug = $1 AND ${seedFilter}
+      HAVING count(*) > 0
       UNION ALL
-      SELECT p2.id, p2.slug, p2.source_id, w.depth + 1, w.visited || p2.id,
-             CASE WHEN l.from_page_id = w.id THEN w.id ELSE p2.id END AS from_id,
-             CASE WHEN l.from_page_id = w.id THEN w.slug ELSE p2.slug END AS from_slug,
-             CASE WHEN l.from_page_id = w.id THEN w.source_id ELSE p2.source_id END AS from_source_id,
-             CASE WHEN l.from_page_id = w.id THEN p2.id ELSE w.id END AS to_id,
-             CASE WHEN l.from_page_id = w.id THEN p2.slug ELSE w.slug END AS to_slug,
-             CASE WHEN l.from_page_id = w.id THEN p2.source_id ELSE w.source_id END AS to_source_id,
-             l.link_type, l.context
-      FROM walk w
-      JOIN links l ON (l.from_page_id = w.id OR l.to_page_id = w.id) AND l.from_page_id <> l.to_page_id
-      JOIN pages p2 ON p2.id = CASE WHEN l.from_page_id = w.id THEN l.to_page_id ELSE l.from_page_id END
-      WHERE w.depth < $2
-        AND NOT (p2.id = ANY(w.visited))
-        AND ${hopFilter}
-        AND ${hopOrigin}
-        AND ${rankingLinkSql('l')}
-        ${hopTemporal}
+      SELECT bfs.depth + 1, n.next, bfs.visited || n.next
+      FROM bfs CROSS JOIN LATERAL (
+        SELECT array_agg(c.id ORDER BY c.slug, c.id) AS next
+        FROM (
+          SELECT DISTINCT nb.id, nb.slug FROM (
+            SELECT p2.id, p2.slug FROM unnest(bfs.frontier) f(id)
+            JOIN links l ON l.from_page_id = f.id
+            JOIN pages p2 ON p2.id = l.to_page_id
+            WHERE ${stepPred}
+            UNION ALL
+            SELECT p2.id, p2.slug FROM unnest(bfs.frontier) f(id)
+            JOIN links l ON l.to_page_id = f.id
+            JOIN pages p2 ON p2.id = l.from_page_id
+            WHERE ${stepPred}
+          ) nb
+          WHERE NOT EXISTS (SELECT 1 FROM unnest(bfs.visited) v(id) WHERE v.id = nb.id)
+          ORDER BY nb.slug, nb.id
+          LIMIT greatest(0, ${CUTOFF_TRAVERSE_WALK_CAP + 1}::int - cardinality(bfs.visited))
+        ) c
+      ) n
+      WHERE bfs.depth < ($2 - 1) AND n.next IS NOT NULL
     ),
-    bounded AS (SELECT * FROM walk LIMIT ${CUTOFF_TRAVERSE_WALK_CAP})
-    SELECT from_id, from_slug, from_source_id, to_id, to_slug, to_source_id, link_type, context, depth
+    walk AS (
+      SELECT u.id, b.depth, row_number() OVER (ORDER BY b.depth, u.ord) AS pos
+      FROM bfs b CROSS JOIN LATERAL unnest(b.frontier) WITH ORDINALITY u(id, ord)
+    ),
+    nodes AS (
+      SELECT p.id, p.slug, p.source_id, w.depth
+      FROM walk w JOIN pages p ON p.id = w.id
+      WHERE w.pos <= ${CUTOFF_TRAVERSE_WALK_CAP}::int
+    )
+    SELECT pf.id AS from_id, pf.slug AS from_slug, pf.source_id AS from_source_id,
+           pt.id AS to_id, pt.slug AS to_slug, pt.source_id AS to_source_id,
+           l.link_type, l.context, e.depth + 1 AS depth
     FROM (
-      SELECT DISTINCT ON (from_id, to_id, link_type, depth)
-             from_id, from_slug, from_source_id, to_id, to_slug, to_source_id, link_type, context, depth
-      FROM bounded
-      WHERE depth > 0
-      ORDER BY from_id, to_id, link_type, depth
-    ) dedup
+      SELECT l.id AS link_id, wf.depth FROM nodes wf
+      JOIN links l ON l.from_page_id = wf.id
+      LEFT JOIN nodes wt ON wt.id = l.to_page_id
+      WHERE wt.id IS NULL OR wf.depth <= wt.depth
+      UNION ALL
+      SELECT l.id AS link_id, wt.depth FROM nodes wt
+      JOIN links l ON l.to_page_id = wt.id
+      LEFT JOIN nodes wf ON wf.id = l.from_page_id
+      WHERE wf.id IS NULL OR wt.depth < wf.depth
+    ) e
+    JOIN links l ON l.id = e.link_id
+    JOIN pages pf ON pf.id = l.from_page_id
+    JOIN pages pt ON pt.id = l.to_page_id
+    WHERE e.depth < $2
+      AND ${edgePf}
+      AND ${edgePt}
+      AND ${edgeOrigin}
+      ${edgeTemporal}
     ORDER BY depth, from_slug, to_slug, from_source_id, to_source_id
-    LIMIT ${CUTOFF_TRAVERSE_PATH_CAP}`, params);
-  return rows.map(r => ({
-    from_slug: r.from_slug as string,
-    from_source_id: r.from_source_id as string,
-    to_slug: r.to_slug as string,
-    to_source_id: r.to_source_id as string,
-    link_type: r.link_type as string,
-    context: (r.context as string) || '',
-    depth: Number(r.depth),
-  }));
+    LIMIT ${CUTOFF_TRAVERSE_PATH_CAP + 1}`, params);
+  const bounded = rows.slice(0, CUTOFF_TRAVERSE_PATH_CAP);
+  const seen = new Set<string>();
+  const out: GraphPath[] = [];
+  for (const r of bounded) {
+    const key = `${r.from_id}|${r.to_id}|${r.link_type}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      from_slug: r.from_slug as string,
+      from_source_id: r.from_source_id as string,
+      to_slug: r.to_slug as string,
+      to_source_id: r.to_source_id as string,
+      link_type: r.link_type as string,
+      context: (r.context as string) || '',
+      depth: Number(r.depth),
+    });
+  }
+  return out;
 }
 

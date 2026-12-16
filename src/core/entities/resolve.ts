@@ -30,6 +30,7 @@ import { slugifySegment } from '../sync.ts';
 import { pageEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { resolveSearchDateBounds } from '../search/date-bounds.ts';
+import { normalizeStrictUtcTimestamp } from '../link-validity.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import { capabilityMissing } from '../rust-engine/errors.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -68,12 +69,19 @@ interface NormalizedResolveCtx {
 }
 
 function normalizeCutoff(opts?: Pick<EntityResolveOpts, 'beforeDate' | 'beforeDateInclusive' | 'until'>): { beforeDate?: string; beforeDateInclusive?: boolean } {
-  if (opts?.beforeDate) return { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive };
+  if (opts?.beforeDate !== undefined) {
+    return {
+      beforeDate: normalizeStrictUtcTimestamp(opts.beforeDate, 'beforeDate'),
+      beforeDateInclusive: opts.beforeDateInclusive,
+    };
+  }
   const untilTrimmed = opts?.until?.trim();
   if (!untilTrimmed) return {};
   if (untilTrimmed === '9999-12-31') return { beforeDate: '9999-12-31T23:59:59.999999Z', beforeDateInclusive: true };
   const bounds = resolveSearchDateBounds({ until: untilTrimmed });
-  return bounds.beforeDate ? { beforeDate: bounds.beforeDate, beforeDateInclusive: bounds.beforeDateInclusive } : {};
+  return bounds.beforeDate
+    ? { beforeDate: normalizeStrictUtcTimestamp(bounds.beforeDate, 'until'), beforeDateInclusive: bounds.beforeDateInclusive }
+    : {};
 }
 
 function normalizeResolveOpts(opts?: EntityResolveOpts, defaultForCaller = true): NormalizedResolveCtx {
@@ -523,8 +531,9 @@ async function readAliasesWithPolicy(
   if (!aliases.length) return out;
   const params: unknown[] = [aliases, source_id];
   const aliasCtx: NormalizedResolveCtx = { ...ctx, liveReadPolicy: true, hasPolicy: true };
+  const titleShadowCtx: NormalizedResolveCtx = ctx.forCaller ? aliasCtx : { ...aliasCtx, excludePrivate: false };
   const policyP = resolvePagePolicySql('p', aliasCtx, params);
-  const policyT = resolvePagePolicySql('t', aliasCtx, params);
+  const policyT = resolvePagePolicySql('t', titleShadowCtx, params);
   const rows = await engine.executeRaw<{ alias_norm: string; slug: string; source_id: string; rank: number }>(
     `WITH a AS MATERIALIZED (
         SELECT m.alias_norm, m.slug, m.source_id,
@@ -533,7 +542,7 @@ async function readAliasesWithPolicy(
         WHERE m.alias_norm = ANY($1::text[]) AND m.source_id = $2
       )
       SELECT a.alias_norm, a.slug, a.source_id, a.rank FROM a
-      JOIN pages p ON p.source_id = a.source_id AND p.slug = a.slug
+      CROSS JOIN LATERAL (SELECT id, source_id, slug, type, title, deleted_at, frontmatter, trust_tier, effective_date, updated_at, created_at, page_readers, folder_rule_ids, body_storage, body_generation, text_projection_revision, knowledge_revision, chunker_version, body_flags FROM pages WHERE source_id = a.source_id AND slug = a.slug OFFSET 0) p
       WHERE p.deleted_at IS NULL${policyP}
         AND (a.rank = 0 OR NOT EXISTS (
           SELECT 1 FROM pages t

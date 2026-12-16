@@ -12,12 +12,12 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import * as entitiesResolve from '../../src/core/entities/resolve.ts';
 import * as linkValidity from '../../src/core/link-validity.ts';
 import {
-  buildRelationshipState, edgeMatchesTemporal, parseDuring, relationSemantics, setPackRelationSemantics, statusAt,
+  buildRelationshipState, edgeMatchesTemporal, parseDuring, parseStrictUtcMicros, relationSemantics, setPackRelationSemantics, statusAt, strictUtcCutoffDay,
   type AssertionEvidence, type EdgeStatusFilter, type TransitionEvidence, type TransitionProducer,
 } from '../../src/core/link-validity.ts';
 import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
 import { refreshRelationships } from '../../src/core/link-relationships.ts';
-import { buildRelationalArm } from '../../src/core/search/relational-recall.ts';
+import { buildRelationalArm, searchTakesWithTemporalBounds, traversePathsWithTemporalBounds } from '../../src/core/search/relational-recall.ts';
 import { runGather } from '../../src/core/think/gather.ts';
 import { parseTemporalWindow } from '../../src/core/think/temporal-window.ts';
 import { readHeldCoverage, readHeldPages, stampHeldHits } from '../../src/core/persistence/held-reads.ts';
@@ -322,6 +322,36 @@ export async function scenarioB2EntityResolverCutoffAndPrivacy(engine: BrainEngi
   await engine.executeRaw('UPDATE sources SET archived = true WHERE id = $1', [archSrc]);
   expect(await followRet(engine, archSrc, 'people/arch-person', 'none', { liveReadPolicy: true })).toBeNull();
   expect((await entitiesResolve.resolveStrictEntityReference(engine, archSrc, 'people/arch-person', { liveReadPolicy: true })).slug).toBeNull();
+
+  // p2/specialist-batched#7 + adversarial-native#6: malformed beforeDate throws TypeError up front; bare YYYY-MM-DD stays UTC under non-UTC session TZ
+  for (const bad of ['not-a-date', '2026-02-30', '0000-01-01']) {
+    await expect(resolveWithOpts(engine, src, 'Carol', { beforeDate: bad })).rejects.toThrow(TypeError);
+  }
+  await seedPage(engine, 'people/tz-early-b2', { sourceId: src, type: 'person', title: 'Tz Early B2', effectiveDate: '2026-01-15T02:00:00Z' });
+  await engine.executeRaw("SET TIME ZONE 'America/Los_Angeles'");
+  try {
+    const bareRes = await resolveWithOpts(engine, src, 'Tz Early B2', { beforeDate: '2026-01-15', beforeDateInclusive: false });
+    expect(bareRes?.source).toBe('fallback_slugify');
+  } finally {
+    await engine.executeRaw("SET TIME ZONE 'UTC'");
+  }
+
+  // outside-voice#2: internal world-visibility strict resolution (forCaller=false) keeps private title shadowing so facts never misattach to a CRM alias
+  await seedPage(engine, 'companies/shadow-vault-priv', {
+    sourceId: src, type: 'company', title: 'Shadow Vault Co', effectiveDate: PRE_DATE,
+    frontmatter: { visibility: 'private' },
+  });
+  await seedPage(engine, 'companies/crm-shadow-vault', {
+    sourceId: src, type: 'company', title: 'CRM Record Shadow Vault', effectiveDate: PRE_DATE,
+  });
+  await engine.executeRaw(
+    `INSERT INTO page_aliases (source_id, slug, alias_norm, alias_text, origin) VALUES ($1, 'companies/crm-shadow-vault', 'shadow vault co', 'Shadow Vault Co', 'declared') ON CONFLICT DO NOTHING`,
+    [src],
+  );
+  const worldStrict = await entitiesResolve.resolveStrictEntityReference(engine, src, 'Shadow Vault Co', { excludePrivate: true });
+  expect(worldStrict.slug).toBeNull();
+  const callerRemote = await resolveWithOpts(engine, src, 'Shadow Vault Co', { excludePrivate: true, forCaller: true, beforeDate: CUTOFF, beforeDateInclusive: true });
+  expect(callerRemote?.slug).toBe('companies/crm-shadow-vault');
 }
 
 export async function scenarioLinkValidityFinding1AclAndYear0001(engine: BrainEngine): Promise<void> {
@@ -556,6 +586,50 @@ export async function scenarioLinkValidityFinding1AclAndYear0001(engine: BrainEn
     d9999Params,
   );
   expect(d9999Rows.length).toBe(1);
+
+  // p2/specialist-batched#4: event link ('founded') with dream end + later explicit end stays invariant across post-cutoff writes
+  const evTargetId = await seedPage(engine, 'companies/founded-dream-co', { sourceId: src, type: 'company', title: 'Founded Dream Co', effectiveDate: PRE_DATE });
+  await engine.executeRaw(
+    `INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id, assertion_tense)
+     VALUES ($1, $2, 'founded', 'founded company', 'markdown', $1, 'present')`,
+    [fromId, evTargetId],
+  );
+  await engine.executeRaw(
+    `INSERT INTO link_transitions (source_id, from_page_id, to_page_id, link_type, kind, occurred_on, producer, origin_page_id, created_at)
+     VALUES ($1, $2, $3, 'founded', 'end', DATE '2021-01-01', 'dream', $2, $4::timestamptz),
+            ($1, $2, $3, 'founded', 'end', DATE '2024-01-01', 'explicit', $2, $4::timestamptz)`,
+    [src, fromId, evTargetId, PRE_DATE],
+  );
+  await refreshRelationships(engine, [{ from_page_id: fromId, to_page_id: evTargetId, link_type: 'founded' }]);
+  const evalEv = async () => {
+    const p: unknown[] = [fromId, evTargetId];
+    const pred = temporalFilterSql('l', { status: 'live', asOf: '2022-01-01', beforeDate: CUTOFF, beforeDateInclusive: true }, p);
+    const r = await engine.executeRaw<{ ok: boolean }>(`SELECT (${pred}) AS ok FROM links l WHERE l.from_page_id = $1 AND l.to_page_id = $2 AND l.link_type = 'founded' AND l.origin_page_id = $1 LIMIT 1`, p);
+    return r[0]?.ok === true;
+  };
+  expect(await evalEv()).toBe(true);
+  await engine.executeRaw(
+    `INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id, assertion_tense)
+     VALUES ($1, $2, 'founded', 'post note', 'markdown', $3, 'present')`,
+    [fromId, evTargetId, postPubOriginId],
+  );
+  await refreshRelationships(engine, [{ from_page_id: fromId, to_page_id: evTargetId, link_type: 'founded' }]);
+  expect(await evalEv()).toBe(true);
+
+  // adversarial-native#6 & #7: bare YYYY-MM-DD stays UTC under America/Los_Angeles; sub-ms exclusive cutoff day matches Postgres
+  expect(strictUtcCutoffDay('2025-06-02T00:00:00.000500Z', false)).toBe('2025-06-02');
+  expect(strictUtcCutoffDay('2025-06-02T00:00:00Z', false)).toBe('2025-06-01');
+  expect(parseStrictUtcMicros('0400-02-29').iso).toBe('0400-02-29T00:00:00Z');
+  expect(() => parseStrictUtcMicros('2026-02-30')).toThrow(TypeError);
+  await engine.executeRaw("SET TIME ZONE 'America/Los_Angeles'");
+  try {
+    const p: unknown[] = [fromId, midTargetId];
+    const pred = temporalFilterSql('l', { status: 'live', beforeDate: '2026-01-16', beforeDateInclusive: false }, p);
+    const r = await engine.executeRaw<{ ok: boolean }>(`SELECT (${pred}) AS ok FROM links l WHERE l.from_page_id = $1 AND l.to_page_id = $2 AND l.link_type = 'works_at' AND l.origin_page_id = $1 LIMIT 1`, p);
+    expect(r[0]?.ok).toBe(true);
+  } finally {
+    await engine.executeRaw("SET TIME ZONE 'UTC'");
+  }
 }
 
 export async function scenarioLinkValidityDifferentialFuzz360(engine: BrainEngine): Promise<void> {
@@ -848,8 +922,134 @@ export async function scenarioRelationalRecallFindings4And5(engine: BrainEngine)
   });
   expect(afterFiltered).toEqual([]);
 
-  // Rust fail-closed on cutoff (single-hop AND planChain)
-  const rustLikeEngine = { capabilities: new Set(['pages', 'links']) } as unknown as BrainEngine;
+  // p2/specialist-batched#5 & outside-voice#6: graph.edge_validity='off' preserves ended links under beforeDate
+  await seedPage(engine, 'people/evoff-alice', { sourceId: src, type: 'person', title: 'Evoff Alice', effectiveDate: PRE_DATE });
+  const evoffCoId = await seedPage(engine, 'companies/evoff-co', { sourceId: src, type: 'company', title: 'Evoff Co', effectiveDate: PRE_DATE });
+  const [{ id: evoffAliceId }] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE source_id = $1 AND slug = 'people/evoff-alice'`, [src]);
+  await engine.executeRaw(
+    `INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id, assertion_tense)
+     VALUES ($1, $2, 'works_at', 'formerly worked', 'markdown', $1, 'past')`,
+    [evoffAliceId, evoffCoId],
+  );
+  await refreshRelationships(engine, [{ from_page_id: evoffAliceId, to_page_id: evoffCoId, link_type: 'works_at' }]);
+  await engine.setConfig('graph.edge_validity', 'off');
+  try {
+    const evOffCutoff = await buildRelationalArm(engine, 'Who works at evoff-co?', rrOpts);
+    expect(evOffCutoff.map(r => r.slug)).toContain('people/evoff-alice');
+  } finally {
+    await engine.setConfig('graph.edge_validity', 'on');
+  }
+
+  // p2/specialist-batched#3: restricted Postgres role without SELECT on page_body_manifest succeeds via chunkManifestReads(engine)
+  const restrictedManifestEngine = new Proxy(engine, {
+    get(target, prop, receiver) {
+      if (prop === 'kind') return 'postgres';
+      if (prop === 'executeRaw') {
+        return async (sql: string, params?: unknown[]) => {
+          if (sql.includes('has_table_privilege') && sql.includes('page_body_manifest')) {
+            return [{ readable: false, segmented: false }];
+          }
+          if (sql.includes('page_body_manifest')) {
+            const e = new Error('permission denied for table page_body_manifest') as Error & { code: string };
+            e.code = '42501';
+            throw e;
+          }
+          return target.executeRaw(sql, params);
+        };
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  expect((await buildRelationalArm(restrictedManifestEngine, 'Who works at widget-co?', rrOpts)).map(r => r.slug)).toContain('people/alice-example');
+  expect((await buildRelationalArm(restrictedManifestEngine, 'Who founded the companies that Clara Pre invested in?', { ...rrOpts, planner: true })).map(r => r.slug)).toContain('people/elena-pre');
+
+  // p2/specialist-batched#9: older seed (2024) still returns in-window neighbor (2026-01-13) under afterDate
+  await seedPage(engine, 'companies/early-seed-co', { sourceId: src, type: 'company', title: 'Early Seed Co', effectiveDate: '2024-01-01T00:00:00Z' });
+  await seedPage(engine, 'people/new-hire-win', { sourceId: src, type: 'person', title: 'New Hire Win', effectiveDate: '2026-01-13T12:00:00Z' });
+  await engine.addLink('people/new-hire-win', 'companies/early-seed-co', 'joined Jan 13', 'works_at', 'markdown', 'people/new-hire-win', undefined, { fromSourceId: src, toSourceId: src, originSourceId: src });
+  const earlySeedRes = await buildRelationalArm(engine, 'Who works at early-seed-co?', {
+    ...rrOpts, afterDate: '2026-01-12T00:00:00Z', afterDateInclusive: true,
+  });
+  expect(earlySeedRes.map(r => r.slug)).toContain('people/new-hire-win');
+
+  // p2/specialist-batched#8: invalid calendar date rejects up front with TypeError
+  await expect(buildRelationalArm(engine, 'Who works at widget-co?', { sourceId: src, beforeDate: '2026-02-30' })).rejects.toThrow(TypeError);
+
+  // p2/specialist-batched#1 & #2: free-form/invalid takes dates never crash SQL, YYYY-MM stays UTC under LA TZ, and take minTrust/suppressFlagged apply
+  const takeSrc = 'rr-takes-policy-src';
+  await ensureSource(engine, takeSrc);
+  const takePageId = await seedPage(engine, 'notes/take-policy-page', { sourceId: takeSrc, type: 'note', title: 'Take Policy Page', effectiveDate: PRE_DATE });
+  await engine.addTakesBatch([
+    { page_id: takePageId, row_num: 1, claim: 'zephyr valid enduring claim', kind: 'take', holder: 'world', weight: 0.9, since_date: '2025-06-01', until_date: '2026-01' },
+    { page_id: takePageId, row_num: 2, claim: 'zephyr freeform approx date claim', kind: 'take', holder: 'world', weight: 0.8, since_date: '2026-01-05 approx' },
+    { page_id: takePageId, row_num: 3, claim: 'zephyr impossible feb30 claim', kind: 'take', holder: 'world', weight: 0.8, since_date: '2026-02-30', until_date: '2026-13' },
+    { page_id: takePageId, row_num: 4, claim: 'zephyr untrusted low tier take', kind: 'take', holder: 'world', weight: 0.9, since_date: '2025-06-01' },
+    { page_id: takePageId, row_num: 5, claim: 'zephyr flagged suppressed take', kind: 'take', holder: 'world', weight: 0.9, since_date: '2025-06-01' },
+  ]);
+  await engine.executeRaw(`UPDATE takes SET created_at = $2::timestamptz WHERE page_id = $1 AND row_num IN (2, 3)`, [takePageId, PRE_DATE]);
+  await engine.executeRaw(`UPDATE takes SET trust_tier = 'external_untrusted' WHERE page_id = $1 AND row_num = 4`, [takePageId]);
+  const [{ id: flaggedTakeId }] = await engine.executeRaw<{ id: number }>(`SELECT id FROM takes WHERE page_id = $1 AND row_num = 5`, [takePageId]);
+  await engine.executeRaw(
+    `INSERT INTO write_gate_receipts (target_table, target_id, source_id, content_hash, tier, detector_version, verdict, reason_families) VALUES ('takes', $1, $2, 'h', 'unknown', '1', 'flag', ARRAY['exfiltration'])`,
+    [String(flaggedTakeId), takeSrc],
+  );
+  await engine.executeRaw("SET TIME ZONE 'America/Los_Angeles'");
+  try {
+    const safeTakes = await searchTakesWithTemporalBounds(engine, { kind: 'keyword', query: 'zephyr' }, {
+      sourceId: takeSrc, beforeDate: CUTOFF, beforeDateInclusive: true, minTrust: 'unknown', suppressFlagged: true,
+    });
+    expect(safeTakes.map(t => t.claim)).toContain('zephyr valid enduring claim');
+    expect(safeTakes.map(t => t.claim)).toContain('zephyr freeform approx date claim');
+    expect(safeTakes.map(t => t.claim)).toContain('zephyr impossible feb30 claim');
+    expect(safeTakes.map(t => t.claim)).not.toContain('zephyr untrusted low tier take');
+    expect(safeTakes.map(t => t.claim)).not.toContain('zephyr flagged suppressed take');
+    // Under LA TZ, 2026-01 ends at 2026-01-31T23:59:59.999999Z (included at 23:59:59Z, excluded at Feb 01 01:00Z)
+    const atJanEnd = await searchTakesWithTemporalBounds(engine, { kind: 'keyword', query: 'zephyr valid' }, {
+      sourceId: takeSrc, beforeDate: '2026-02-05T00:00:00Z', beforeDateInclusive: true, afterDate: '2026-01-31T23:59:59Z', afterDateInclusive: true,
+    });
+    expect(atJanEnd.map(t => t.claim)).toContain('zephyr valid enduring claim');
+    const afterJan = await searchTakesWithTemporalBounds(engine, { kind: 'keyword', query: 'zephyr valid' }, {
+      sourceId: takeSrc, beforeDate: '2026-02-05T00:00:00Z', beforeDateInclusive: true, afterDate: '2026-02-01T01:00:00Z', afterDateInclusive: true,
+    });
+    expect(afterJan.map(t => t.claim)).not.toContain('zephyr valid enduring claim');
+  } finally {
+    await engine.executeRaw("SET TIME ZONE 'UTC'");
+  }
+
+  // p2/red-team#4 & adversarial-native#9: dense 22-node clique + 2-hop tail + amends edge in frontier-dedup BFS
+  const bfsSrc = 'rr-bfs-clique-src';
+  await ensureSource(engine, bfsSrc);
+  const anchorId = await seedPage(engine, 'g4/anchor', { sourceId: bfsSrc, type: 'note', title: 'G4 Anchor', effectiveDate: PRE_DATE });
+  const cliqueIds: number[] = [];
+  for (let i = 0; i < 22; i++) {
+    cliqueIds.push(await seedPage(engine, `g4/c-${i}`, { sourceId: bfsSrc, type: 'note', title: `C ${i}`, effectiveDate: PRE_DATE }));
+  }
+  const midZId = await seedPage(engine, 'g4/mid-z', { sourceId: bfsSrc, type: 'note', title: 'Mid Z', effectiveDate: PRE_DATE });
+  const targetZId = await seedPage(engine, 'g4/target-z', { sourceId: bfsSrc, type: 'note', title: 'Target Z', effectiveDate: PRE_DATE });
+  const amendId = await seedPage(engine, 'g4/amend-target', { sourceId: bfsSrc, type: 'note', title: 'Amend Target', effectiveDate: PRE_DATE });
+  const linkValues: string[] = [];
+  for (const cid of cliqueIds) linkValues.push(`(${anchorId},${cid},'related','c','markdown',${anchorId})`);
+  for (let i = 0; i < cliqueIds.length; i++) {
+    for (let j = i + 1; j < cliqueIds.length; j++) {
+      linkValues.push(`(${cliqueIds[i]},${cliqueIds[j]},'related','k','markdown',${cliqueIds[i]})`);
+    }
+  }
+  linkValues.push(`(${cliqueIds[21]},${midZId},'related','m','markdown',${cliqueIds[21]})`);
+  linkValues.push(`(${midZId},${targetZId},'related','t','markdown',${midZId})`);
+  linkValues.push(`(${anchorId},${amendId},'amends','a','markdown',${anchorId})`);
+  await engine.executeRaw(`INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id) VALUES ${linkValues.join(',')}`);
+  const bfsPaths = await traversePathsWithTemporalBounds(engine, 'g4/anchor', { sourceId: bfsSrc, depth: 3, beforeDate: CUTOFF, beforeDateInclusive: true });
+  expect(bfsPaths.some(p => p.to_slug === 'g4/target-z' || p.from_slug === 'g4/target-z')).toBe(true);
+  expect(bfsPaths.some(p => p.link_type === 'amends' && p.to_slug === 'g4/amend-target')).toBe(true);
+
+  // Rust fail-closed on cutoff (single-hop AND planChain) + outside-voice#9 observable unbounded errored meta
+  const rustLikeEngine = {
+    capabilities: new Set(['pages', 'links']),
+    executeRaw: async () => { throw capabilityMissing('raw_sql', 'executeRaw'); },
+  } as unknown as BrainEngine;
+  let unboundedMeta: { errored: boolean } | undefined;
+  await buildRelationalArm(rustLikeEngine, 'Who works at widget-co?', { sourceId: src, onMeta: m => { unboundedMeta = m; } });
+  expect(unboundedMeta?.errored).toBe(true);
   for (const q of ['Who works at widget-co?', 'Who founded the companies that Clara Pre invested in?']) {
     let rustErr: unknown;
     try {
@@ -1027,11 +1227,74 @@ export async function scenarioThinkGatherUntilPropagation(engine: BrainEngine): 
   expect(combinedGather.pages.map(p => p.slug)).not.toContain('notes/quasar-pre');
   expect(combinedGather.pages.map(p => p.slug)).not.toContain('notes/quasar-post');
 
-  // specialist-batched#9: Rust capability refusal propagates from cutoff takes & graph streams
+  // p2/specialist-batched#6: wider question window (2026) + 55 post-cutoff pages MUST NOT starve pre-cutoff page under until
+  const wfSrc = 'gather-wf-clamp-src';
+  await ensureSource(engine, wfSrc);
+  await seedPage(engine, 'notes/wf-pre', { sourceId: wfSrc, type: 'note', title: 'WF Pre Jan', body: 'january floor note', effectiveDate: '2026-01-05T12:00:00Z' });
+  for (let i = 0; i < 55; i++) {
+    await seedPage(engine, `notes/wf-post-${i}`, { sourceId: wfSrc, type: 'note', title: `WF Post ${i}`, body: 'march flood', effectiveDate: '2026-03-10T12:00:00Z' });
+  }
+  const qWin2026 = parseTemporalWindow('2026-01-01', '2026-12-31')!;
+  const wfRes = await runGather(engine, {
+    question: 'unrelated floor token', sourceId: wfSrc, window: qWin2026, windowSource: 'question', until: '2026-01-15', remote: false,
+  });
+  expect(wfRes.pages.map(p => p.slug)).toContain('notes/wf-pre');
+
+  // p2/red-team#3: resolveAnchorPage blocks archived, quarantined, and needs_rederive anchors & stops archived from shadowing live
+  const archAncSrc = 'a-gather-archived';
+  const liveAncSrc = 'b-gather-live';
+  await ensureSource(engine, archAncSrc);
+  await ensureSource(engine, liveAncSrc);
+  await seedPage(engine, 'people/anc-archived-only', { sourceId: archAncSrc, type: 'person', title: 'Archived Only', effectiveDate: PRE_DATE });
+  await seedPage(engine, 'people/anc-shadow', { sourceId: archAncSrc, type: 'person', title: 'Archived Shadow', effectiveDate: PRE_DATE });
+  await seedPage(engine, 'people/anc-shadow', { sourceId: liveAncSrc, type: 'person', title: 'Live Winner', effectiveDate: PRE_DATE });
+  await seedPage(engine, 'people/anc-quar', { sourceId: liveAncSrc, type: 'person', title: 'Quar Anchor', effectiveDate: PRE_DATE, frontmatter: { quarantine: true } });
+  const redirAncId = await seedPage(engine, 'people/anc-rederive', { sourceId: liveAncSrc, type: 'person', title: 'Rederive Anchor', effectiveDate: PRE_DATE });
+  await engine.executeRaw('UPDATE sources SET archived = true WHERE id = $1', [archAncSrc]);
+  await engine.executeRaw(`INSERT INTO needs_rederive (derived_table, derived_id, reason) VALUES ('pages', $1, 'test') ON CONFLICT DO NOTHING`, [String(redirAncId)]);
+  for (const badSlug of ['people/anc-archived-only', 'people/anc-quar', 'people/anc-rederive']) {
+    const r = await runGather(engine, { question: 'check anchor', anchor: badSlug, sourceIds: [archAncSrc, liveAncSrc], beforeDate: CUTOFF, beforeDateInclusive: true, remote: false });
+    expect(r.warnings).toContain('ANCHOR_PAGE_NOT_FOUND');
+    expect(r.pages.map(p => p.slug)).not.toContain(badSlug);
+    expect(r.graphSlugs).not.toContain(badSlug);
+  }
+  const shadowRes = await runGather(engine, { question: 'check shadow', anchor: 'people/anc-shadow', sourceIds: [archAncSrc, liveAncSrc], beforeDate: CUTOFF, beforeDateInclusive: true, remote: false });
+  expect(shadowRes.pages.find(p => p.slug === 'people/anc-shadow')?.source_id).toBe(liveAncSrc);
+
+  // p2/red-team#5, adversarial-native#7, specialist-batched#8: non-UTC process TZ invariance, YYYY-MM since/until, impossible calendar date TypeError, since/until precedence
+  await seedPage(engine, 'people/tz-mid-page', { sourceId: src, type: 'person', title: 'Tz Mid Page', effectiveDate: '2026-01-15T15:00:00Z' });
+  const prevTz = process.env.TZ;
+  try {
+    process.env.TZ = 'America/Los_Angeles';
+    const naiveLa = await runGather(engine, { question: 'Tz Mid Page', anchor: 'people/tz-mid-page', sourceId: src, beforeDate: '2026-01-15T12:00:00', beforeDateInclusive: true, remote: false });
+    expect(naiveLa.pages.map(p => p.slug)).not.toContain('people/tz-mid-page');
+    process.env.TZ = 'Asia/Tokyo';
+    const naiveTyo = await runGather(engine, { question: 'quasar', sourceId: src, beforeDate: '2026-01-15T12:00:00', beforeDateInclusive: true, remote: false });
+    expect(naiveTyo.pages.map(p => p.slug)).toContain('notes/quasar-pre');
+  } finally {
+    if (prevTz === undefined) delete process.env.TZ; else process.env.TZ = prevTz;
+  }
+  const ymGather = await runGather(engine, { question: 'quasar', sourceId: src, since: '2025-01', until: '2026-01', remote: false });
+  expect(ymGather.pages.map(p => p.slug)).toContain('notes/quasar-pre');
+  await expect(runGather(engine, { question: 'quasar', sourceId: src, beforeDate: '2026-02-30', remote: false })).rejects.toThrow(TypeError);
+
+  // outside-voice#7 & p2/red-team#8: graph failure clears BOTH graphSlugs and graphRefs; no-bounds keeps anchor in graphRefs
+  const failGraphEngine = new Proxy(engine, {
+    get(target, prop, receiver) {
+      if (prop === 'traversePaths') return async () => { throw new Error('graph down'); };
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  const fgRes = await runGather(failGraphEngine, { question: 'quasar', anchor: 'notes/quasar-pre', sourceId: src, remote: false });
+  expect(fgRes.graphSlugs).toEqual([]);
+  expect(fgRes.graphRefs).toEqual([]);
+
+  // specialist-batched#9 + outside-voice#8: Rust capability refusal with searchTitles stubbed cleanly
   const rustGatherEngine = {
     capabilities: new Set(['pages', 'links']),
     searchKeyword: async () => [],
     searchVector: async () => [],
+    searchTitles: async () => [],
     getPage: async () => null,
     listSourceIds: async () => [src],
     getEffectiveDates: async () => new Map(),
@@ -1171,4 +1434,21 @@ export async function scenarioHeldReadsCutoffIsolation(engine: BrainEngine): Pro
     await stampHeldHits(failingStampEngine, [{ page_id: pagePre }], { sourceId: srcPreAndPost, beforeDate: CUTOFF, beforeDateInclusive: true }, rel);
   } catch (e) { stampCapErr = e; }
   expect(isEngineCapabilityRefusal(stampCapErr)).toBe(true);
+
+  // p2/red-team#6: bare YYYY-MM-DD stays UTC under SET TIME ZONE 'America/Los_Angeles' and shares cache key with T00:00:00Z
+  const srcTz = 'held-cutoff-tz-la';
+  await ensureSource(engine, srcTz);
+  const [{ inc: incTz }] = await engine.executeRaw<{ inc: string }>('SELECT incarnation::text AS inc FROM sources WHERE id = $1', [srcTz]);
+  await insertHold(srcTz, incTz, makeHold(srcTz, incTz, 'notes/tz-hold.md', null, null, '2026-01-15T02:00:00Z'));
+  await insertSummary(srcTz, incTz, { count: 1, stale: 0, fences: 0, images: 0, concurrent: 0, stalled: 0, dirty: 0, drift: 0 });
+  await engine.executeRaw("SET TIME ZONE 'America/Los_Angeles'");
+  try {
+    const tzReq = {};
+    const bareCov = await readHeldCoverage(engine, { sourceId: srcTz, beforeDate: '2026-01-15', beforeDateInclusive: false }, tzReq);
+    expect(bareCov).toEqual([]);
+    const utcCov = await readHeldCoverage(engine, { sourceId: srcTz, beforeDate: '2026-01-15T00:00:00Z', beforeDateInclusive: false }, tzReq);
+    expect(utcCov).toEqual([]);
+  } finally {
+    await engine.executeRaw("SET TIME ZONE 'UTC'");
+  }
 }

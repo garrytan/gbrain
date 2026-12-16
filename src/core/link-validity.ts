@@ -482,7 +482,10 @@ export function temporalRelationshipFilterSql(
   params: unknown[],
 ): string {
   const status = opts.status ?? 'live';
-  const hasCutoff = Boolean(opts.beforeDate);
+  const normalizedBeforeDate = opts.beforeDate !== undefined
+    ? normalizeStrictUtcTimestamp(opts.beforeDate, 'beforeDate')
+    : undefined;
+  const hasCutoff = normalizedBeforeDate !== undefined;
   const originPublic = opts.originPublicFilter ?? worldOriginFilterSql;
   const customOriginPolicy = Boolean(
     opts.excludePrivate && opts.originPublicFilter !== undefined && opts.originPublicFilter('o') !== worldOriginFilterSql('o'),
@@ -492,7 +495,7 @@ export function temporalRelationshipFilterSql(
   let cutoffParam = '';
   let op = '<';
   if (hasCutoff) {
-    params.push(opts.beforeDate);
+    params.push(normalizedBeforeDate);
     cutoffParam = `$${params.length}::text::timestamptz`;
     op = opts.beforeDateInclusive ? '<=' : '<';
   }
@@ -622,6 +625,7 @@ export function temporalRelationshipFilterSql(
       JOIN pages cao ON cao.id = COALESCE(ca.origin_page_id, ca.from_page_id)
       WHERE ${relMatch('ca')} AND cao.deleted_at IS NULL AND cao.source_id = caf.source_id${priv('cao')}
     ),
+    sem AS MATERIALIZED (SELECT ${effectiveSemanticsSql} AS kind),
     all_t AS MATERIALIZED (
       SELECT ct.kind, ct.producer, ct.occurred_on,
              COALESCE(${preTransTime}, false) AS is_pre
@@ -636,7 +640,8 @@ export function temporalRelationshipFilterSql(
       FROM all_t t
       WHERE t.is_pre
         AND NOT (
-          t.kind = 'end' AND COALESCE(t.producer, '') = 'dream'
+          (SELECT kind FROM sem) = 'state'
+          AND t.kind = 'end' AND COALESCE(t.producer, '') = 'dream'
           AND EXISTS (
             SELECT 1 FROM all_t ex
             WHERE ex.is_pre AND ex.kind = 'end' AND COALESCE(ex.producer, '') <> 'dream'
@@ -648,8 +653,7 @@ export function temporalRelationshipFilterSql(
               )
           )
         )
-    ),
-    sem AS MATERIALIZED (SELECT ${effectiveSemanticsSql} AS kind)
+    )
     SELECT 1 FROM sem WHERE ${evalPred}
   ))`;
 }
@@ -798,4 +802,78 @@ export function relationQueryStatus(query: string): EdgeStatusFilter {
   if (/\b(?:former|ex-|previous(?:ly)?|past|old)\b/i.test(query) && !/\b(?:current(?:ly)?|now)\b/i.test(query)) return 'ended';
   if (/\b(?:worked|used\s+to|did\s+\S+\s+work|was\s+(?:an?\s+)?(?:employee|advisor|partner)|have\s+(?:ever\s+)?worked|ever)\b/i.test(query)) return 'all';
   return 'live';
+}
+
+const STRICT_UTC_ISO_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:(Z)|([+-])(\d{2})(?::?(\d{2}))?)?)?$/i;
+
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+function daysInCalendarMonth(year: number, month: number): number {
+  if (month === 2) return isLeapYear(year) ? 29 : 28;
+  return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
+}
+
+function formatUtcFromMicros(totalUs: bigint, field: string, raw: string): { iso: string; day: string; ms: number } {
+  const msBig = totalUs >= 0n ? totalUs / 1000n : (totalUs - 999n) / 1000n;
+  const subMsUs = Number(totalUs - msBig * 1000n);
+  const ms = Number(msBig);
+  const d = new Date(ms);
+  const y = d.getUTCFullYear();
+  if (!Number.isFinite(ms) || y < 1 || y > 9999) {
+    throw new TypeError(`${field} year out of range: ${JSON.stringify(raw)}`);
+  }
+  const day = `${String(y).padStart(4, '0')}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+  const hms = `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}:${String(d.getUTCSeconds()).padStart(2, '0')}`;
+  const frac = `${String(d.getUTCMilliseconds()).padStart(3, '0')}${String(subMsUs).padStart(3, '0')}`.replace(/0+$/, '');
+  return { iso: frac ? `${day}T${hms}.${frac}Z` : `${day}T${hms}Z`, day, ms };
+}
+
+/**
+ * Strictly validate an ISO-8601 date or timestamp (real calendar date in years 0001..9999,
+ * valid clock time and offset) and convert to canonical UTC microseconds + ISO string.
+ * Bare YYYY-MM-DD and timezone-naive ISO timestamps normalize to UTC so JS and Postgres
+ * never disagree across process or session timezones.
+ */
+export function parseStrictUtcMicros(raw: string, field = 'timestamp'): { iso: string; day: string; micros: bigint; ms: number } {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  const m = STRICT_UTC_ISO_RE.exec(s);
+  if (!m) throw new TypeError(`invalid ${field} timestamp: ${JSON.stringify(raw)}`);
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = m[4] ? Number(m[4]) : 0;
+  const minute = m[5] ? Number(m[5]) : 0;
+  const second = m[6] ? Number(m[6]) : 0;
+  const fracRaw = m[7] ?? '';
+  const offSign = m[9];
+  const offHour = m[10] ? Number(m[10]) : 0;
+  const offMin = m[11] ? Number(m[11]) : 0;
+  if (
+    year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > daysInCalendarMonth(year, month)
+    || hour > 23 || minute > 59 || second > 59 || offHour > 23 || offMin > 59
+  ) {
+    throw new TypeError(`invalid ${field} timestamp: ${JSON.stringify(raw)}`);
+  }
+  const microsPart = fracRaw ? Number(fracRaw.padEnd(6, '0').slice(0, 6)) : 0;
+  const d = new Date(0);
+  d.setUTCFullYear(year, month - 1, day);
+  d.setUTCHours(hour, minute, second, 0);
+  const offsetMinutes = offSign ? (offSign === '+' ? 1 : -1) * (offHour * 60 + offMin) : 0;
+  const totalUs = BigInt(d.getTime() - offsetMinutes * 60_000) * 1000n + BigInt(microsPart);
+  const formatted = formatUtcFromMicros(totalUs, field, raw);
+  return { ...formatted, micros: totalUs };
+}
+
+/** Strict ISO-8601 UTC normalizer shared across temporal cutoff readers. */
+export function normalizeStrictUtcTimestamp(raw: string, field = 'timestamp'): string {
+  return parseStrictUtcMicros(raw, field).iso;
+}
+
+/** Exact UTC calendar day (YYYY-MM-DD) for a temporal cutoff, matching Postgres 1-microsecond exclusive semantics. */
+export function strictUtcCutoffDay(raw: string, inclusive?: boolean, field = 'beforeDate'): string {
+  const { micros } = parseStrictUtcMicros(raw, field);
+  const adj = inclusive ? micros : micros - 1n;
+  return formatUtcFromMicros(adj, field, raw).day;
 }
