@@ -33,6 +33,7 @@ import { opError, type OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { readTrustLoweringDetail } from '../persistence/publication-failure.ts';
+import { isOpPageSlug } from '../page-slug-grammar.ts';
 import { queuePageProjection } from '../page-state/projections.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import { frontmatterTrustCaps, requestChannelTrust, stampTrustMarker } from './channel.ts';
@@ -134,7 +135,7 @@ export function trustLoweringRefusalCopy(opts: {
     : `This write ran with refuse_lowering enabled and would lower ${target}'s trust_tier. Use add_timeline_entry for dated logs or remember for facts to keep the page's trust tier intact, or write mutable automated status to a linked companion page (${companion}) after checking it first.`;
   const suggestion = `Nothing was written. Keep ${target} at ${tierLabel}: use add_timeline_entry for dated logs or remember for facts (both preserve ${tierLabel}). If recording mutable automated status for a curated tracker, write to a linked companion page such as ${companion} (check with get_page and get_backlinks before creating or overwriting so you never clobber an unrelated page). Only intentional full-page rewrites should omit refuse_lowering, because doing so downgrades the page's trust_tier.`;
   const detail = opts.storedTier && opts.writerTier ? JSON.stringify({ stored_tier: opts.storedTier, writer_tier: opts.writerTier }) : undefined;
-  const fix = SAFE_TRUST_FIX_SLUG.test(opts.slug) && SAFE_TRUST_FIX_SOURCE.test(opts.sourceId)
+  const fix = (SAFE_TRUST_FIX_SLUG.test(opts.slug) || isOpPageSlug(opts.slug)) && SAFE_TRUST_FIX_SOURCE.test(opts.sourceId)
     ? readFix(TRUST_LOWERING_FIX_WHY, {
       argv: ['gbrain', 'get', '--source', opts.sourceId, '--json', '--', opts.slug],
       mcp: { tool: 'get_page', arguments: { slug: opts.slug, source_id: opts.sourceId } },

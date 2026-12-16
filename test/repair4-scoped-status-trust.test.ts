@@ -29,6 +29,9 @@ import { parseMarkdown } from '../src/core/markdown.ts';
 import { renderCliError } from '../src/core/agent-output.ts';
 import { LATEST_VERSION, runMigrations } from '../src/core/migrate.ts';
 import { readTerminalFailures } from '../src/core/persistence/terminal-failures.ts';
+import { publicFailureDetail, readTrustLoweringDetail, trustLoweringFailureDetail } from '../src/core/persistence/publication-failure.ts';
+import { companionStatusSlug, trustLoweringRefusalCopy } from '../src/core/trust/page-write.ts';
+import { writeFailureDiagnostic } from '../src/core/persistence/verb-errors.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { addMember, bindCredential } from '../src/core/access/members.ts';
@@ -116,7 +119,7 @@ async function callDispatch(
   home: string,
   op: string,
   params: Record<string, unknown>,
-  opts: { remote: boolean; surface?: McpSurface; transport?: 'stdio' | 'http'; auth?: AuthInfo; sourceId?: string },
+  opts: { remote: boolean; surface?: McpSurface; transport?: 'stdio' | 'http'; auth?: AuthInfo; sourceId?: string; allowedOps?: string[] },
 ): Promise<{ isError: boolean; body: Record<string, any>; raw: ToolResult }> {
   return withEnv({ GBRAIN_HOME: home }, async () => {
     const sourceId = opts.sourceId ?? 'default';
@@ -133,7 +136,7 @@ async function callDispatch(
       return { isError: out.isError === true, body, raw: out };
     }
     const surface = opts.surface ?? 'full';
-    const allowedOps = allowedOpNames(operations, surface);
+    const allowedOps = opts.allowedOps ? new Set(opts.allowedOps) : allowedOpNames(operations, surface);
     if (opts.auth) {
       const out = await dispatchToolCall(engine, op, params, {
         remote: true,
@@ -185,6 +188,73 @@ async function waitForLinksEffect(engine: BrainEngine, requestId: string, timeou
   }
   return null;
 }
+
+describe('Closed-enum trust_lowering_refused helpers, companionStatusSlug, and Unicode slug fixes', () => {
+  test('trustLoweringFailureDetail, readTrustLoweringDetail, publicFailureDetail, and writeFailureDiagnostic reject invalid tiers and strip attempt', () => {
+    expect(trustLoweringFailureDetail({ code: 'trust_lowering_refused', detail: 'stored_tier=operator_curated, writer_tier=agent_written' })).toEqual({
+      origin: 'trust_lowering_refused',
+      stored_tier: 'operator_curated',
+      writer_tier: 'agent_written',
+    });
+    expect(trustLoweringFailureDetail({ code: 'trust_lowering_refused', detail: JSON.stringify({ stored_tier: 'user_confirmed', writer_tier: 'external_untrusted' }) })).toEqual({
+      origin: 'trust_lowering_refused',
+      stored_tier: 'user_confirmed',
+      writer_tier: 'external_untrusted',
+    });
+    expect(trustLoweringFailureDetail({ code: 'trust_lowering_refused', detail: '{malformed' })).toBeUndefined();
+    expect(trustLoweringFailureDetail({ code: 'trust_lowering_refused', detail: JSON.stringify({ stored_tier: 'bogus', writer_tier: 'agent_written' }) })).toBeUndefined();
+    expect(trustLoweringFailureDetail({ code: 'storage_error', detail: 'stored_tier=operator_curated, writer_tier=agent_written' })).toBeUndefined();
+
+    expect(readTrustLoweringDetail({ origin: 'trust_lowering_refused', stored_tier: 'operator_curated', writer_tier: 'agent_written' })).toEqual({
+      stored_tier: 'operator_curated',
+      writer_tier: 'agent_written',
+    });
+    expect(readTrustLoweringDetail({ origin: 'other', stored_tier: 'operator_curated', writer_tier: 'agent_written' })).toBeUndefined();
+    expect(readTrustLoweringDetail({ origin: 'trust_lowering_refused', stored_tier: 'bogus', writer_tier: 'agent_written' })).toBeUndefined();
+    expect(readTrustLoweringDetail(null)).toBeUndefined();
+
+    expect(publicFailureDetail({
+      origin: 'trust_lowering_refused',
+      stored_tier: 'bogus',
+      writer_tier: 'agent_written',
+      attempt: { consumer_version: '0.60.852.0' },
+    })).toEqual({
+      origin: 'trust_lowering_refused',
+      writer_tier: 'agent_written',
+    });
+
+    const diag = writeFailureDiagnostic('trust_lowering_refused', null);
+    expect(diag.reason).toBe('trust_lowering_refused');
+    expect(diag.suggestion).toContain('add_timeline_entry');
+    expect(diag.suggestion).toContain('companion');
+  });
+
+  test('companionStatusSlug avoids double -status and Unicode slugs retain read-only fix while unsafe/empty slugs omit fix', () => {
+    expect(companionStatusSlug('projects/tracker-example')).toBe('projects/tracker-example-status');
+    expect(companionStatusSlug('projects/api-status')).toBe('projects/api-status-updates');
+
+    const unicodeCopy = trustLoweringRefusalCopy({
+      slug: 'projects/café',
+      sourceId: 'default',
+      storedTier: 'operator_curated',
+      writerTier: 'agent_written',
+    });
+    expect(unicodeCopy.fix?.mcp).toEqual({ tool: 'get_page', arguments: { slug: 'projects/café', source_id: 'default' } });
+
+    const unsafeCopy = trustLoweringRefusalCopy({
+      slug: 'projects/bad slug; rm -rf',
+      sourceId: 'default',
+      storedTier: 'operator_curated',
+      writerTier: 'agent_written',
+    });
+    expect(unsafeCopy.fix).toBeUndefined();
+    assertNoDowngradeNudge(unsafeCopy.suggestion);
+
+    const emptyCopy = trustLoweringRefusalCopy({ slug: '', sourceId: 'default' });
+    expect(emptyCopy.fix).toBeUndefined();
+    assertNoDowngradeNudge(emptyCopy.suggestion);
+  });
+});
 
 describe('Case 3 (F3): CLI large-file --refuse-lowering refusal guidance', () => {
   let dir: string;
@@ -323,6 +393,23 @@ for (const backend of testBackends()) {
           expect(failures.rows?.some(r => r.request_id === putReqId && r.code === 'trust_lowering_refused' && r.category === 'caller_refusal')).toBe(true);
         }
 
+        // Verify get_write_request receipt read preserves trust_lowering_refused diagnosis & guidance
+        const wrRes = await callDispatch(engine, home, 'get_write_request', { request_id: putReqId }, { remote, surface: 'full' });
+        expect(wrRes.isError).toBe(false);
+        expect(wrRes.body.state).toBe('failed');
+        expect(wrRes.body.write_error).toBe('trust_lowering_refused');
+        expect(wrRes.body.write_error_reason).toBe('trust_lowering_refused');
+        expect(wrRes.body.diagnosis?.category).toBe('caller_refusal');
+        expect(wrRes.body.diagnosis?.code).toBe('trust_lowering_refused');
+        assertNoDowngradeNudge(wrRes.body.suggestion ?? '');
+        if (!remote) {
+          expect(wrRes.body.error_detail).toMatchObject({
+            origin: 'trust_lowering_refused',
+            stored_tier: 'operator_curated',
+            writer_tier: 'agent_written',
+          });
+        }
+
         // Verify non-JSON CLI stderr shows Fix + Why + Docs without downgrade nudge
         const [fullRow] = await engine.executeRaw<Record<string, unknown>>(
           'SELECT * FROM persistence_requests WHERE request_id = $1::uuid', [putReqId],
@@ -422,7 +509,7 @@ for (const backend of testBackends()) {
 
       const trackerSlug = `projects/private-tracker-example-${randomUUID().slice(0, 8)}`;
       const statusSlug = `${trackerSlug}-status`;
-      await seedCuratedPage(
+      const trackerSnap = await seedCuratedPage(
         engine,
         trackerSlug,
         `Private owner roadmap. See [[${statusSlug}]].`,
@@ -445,6 +532,47 @@ for (const backend of testBackends()) {
       }, { remote: true, transport: 'http', surface: 'starter', auth: bobAuth });
       expect(bobRead.isError).toBe(true);
       expect(JSON.stringify(bobRead.body)).not.toContain('build-alpha');
+
+      // Unauthorized remote writer (bob-example) is denied before trust_lowering_refused (no existence or stored_tier disclosure)
+      const bobPut = await callDispatch(engine, home, 'put_page', {
+        slug: trackerSlug,
+        content: trackerMd('Private Tracker', 'Unauthorized probe.'),
+        request_id: randomUUID(),
+        refuse_lowering: true,
+      }, { remote: true, transport: 'http', surface: 'starter', auth: bobAuth });
+      expect(bobPut.isError).toBe(true);
+      expect(['permission_denied', 'page_not_found']).toContain(bobPut.body.code);
+      expect(bobPut.body.code).not.toBe('trust_lowering_refused');
+      expect(JSON.stringify(bobPut.body)).not.toContain('operator_curated');
+
+      // HTTP write-only client (get_page uncallable) on put_pages drops mcp and sets actor='host_admin'
+      const woClient = await provider.registerClientManual(`repair4-wo-${randomUUID().slice(0, 8)}`, ['client_credentials'], 'write', [], 'default');
+      await bindCredential(engine, { kind: 'client', id: woClient.clientId }, { member: 'bot-example' });
+      const woTok = await provider.exchangeClientCredentials(woClient.clientId, woClient.clientSecret ?? '');
+      const woAuth = await provider.verifyAccessToken(woTok.access_token) as unknown as AuthInfo;
+      const woBatch = await callDispatch(engine, home, 'put_pages', {
+        request_id: randomUUID(),
+        pages: [{ slug: trackerSlug, content: trackerMd('Private Tracker', 'Write-only batch.'), expected_revision: trackerSnap.revision, refuse_lowering: true }],
+      }, { remote: true, transport: 'http', surface: 'full', auth: woAuth, allowedOps: ['put_pages'] });
+      expect(woBatch.isError).toBe(false);
+      const woItemErr = woBatch.body.pages[0]?.error;
+      expect(woItemErr?.code).toBe('trust_lowering_refused');
+      expect(woItemErr?.fix?.mcp).toBeUndefined();
+      expect(woItemErr?.fix?.actor).toBe('host_admin');
+
+      // Local label-widening-only lower-tier write with refuse_lowering: true refuses with 0 lower_page proposals
+      const beforeProps = await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM trust_proposals WHERE target_table = 'pages' AND target_id = $1 AND action = 'lower_page'", [beforeTracker.id]);
+      const widenRes = await callDispatch(engine, home, 'put_page', {
+        slug: trackerSlug,
+        content: trackerMd('Tracker Example', `Private owner roadmap. See [[${statusSlug}]].`),
+        expected_revision: trackerSnap.revision,
+        request_id: randomUUID(),
+        refuse_lowering: true,
+      }, { remote: false, surface: 'full' });
+      expect(widenRes.isError).toBe(true);
+      expect(widenRes.body.code).toBe('trust_lowering_refused');
+      const afterProps = await engine.executeRaw<{ n: number }>("SELECT count(*)::int AS n FROM trust_proposals WHERE target_table = 'pages' AND target_id = $1 AND action = 'lower_page'", [beforeTracker.id]);
+      expect(afterProps[0]?.n).toBe(beforeProps[0]?.n);
 
       // Authorized bot updates companion cleanly
       const botRead = await callDispatch(engine, home, 'get_page', {
@@ -513,7 +641,7 @@ for (const backend of testBackends()) {
     test('Case 6: fresh-install (v353) ENG-1 add_timeline_entry/remember preserve operator_curated & SQL trigger blocks unauthorized trust raises', async () => {
       const versionStr = await engine.getConfig('version');
       expect(Number(versionStr)).toBe(LATEST_VERSION);
-      expect(LATEST_VERSION).toBe(353);
+      expect(LATEST_VERSION).toBeGreaterThanOrEqual(353);
 
       const slug = `projects/tracker-eng1-${randomUUID().slice(0, 8)}`;
       await seedCuratedPage(engine, slug, 'Owner curated summary for acme-example.');
@@ -616,11 +744,12 @@ for (const backend of testBackends()) {
         error_detail: null, outcome: null, created_at: new Date(), updated_at: new Date(),
       };
 
-      // 3. Run real upgrade migrations v352 -> v353
+      // 3. Run real upgrade migrations from v351 to LATEST_VERSION
+      expect(LATEST_VERSION).toBeGreaterThanOrEqual(353);
       const mig = await runMigrations(engine);
-      expect(mig.applied).toBe(2);
-      expect(mig.current).toBe(353);
-      expect(await engine.getConfig('version')).toBe('353');
+      expect(mig.applied).toBe(LATEST_VERSION - 351);
+      expect(mig.current).toBe(LATEST_VERSION);
+      expect(await engine.getConfig('version')).toBe(String(LATEST_VERSION));
 
       // (a) Existing curated tracker preserves operator_curated and exact bytes with zero silent rewrites
       expect(await readTrackerRow(engine, trackerSlug)).toEqual(beforeTracker);

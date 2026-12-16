@@ -15,7 +15,7 @@ import { scanText } from '../secret-scan.ts';
 import { stripNul } from '../batch-rows.ts';
 import { randomUUID } from 'node:crypto';
 import { pageQuarantinedNotice } from '../quarantine.ts';
-import { cliRenderContext, renderAction, type RenderContext } from '../agent-output.ts';
+import { cliRenderContext, redactForTransport, renderAction, renderNotice, type RenderContext } from '../agent-output.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { fenceNormalizedNotice, mergeFencesNormalized, type FencesNormalized } from '../fence-repair/report.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -133,11 +133,15 @@ async function readBatch(ctx: OperationContext, batchId: string): Promise<WriteR
 }
 
 function batchItemError(error: OperationError, ctx: OperationContext): Record<string, unknown> {
-  const json = error.toJSON() as Record<string, unknown>;
-  if (!error.fix) return json;
   const render: RenderContext = ctx.remote === false ? cliRenderContext()
-    : { transport: ctx.transport ?? 'stdio', isCallable: ctx.isCallable ?? (() => false), preapproved: () => false };
-  return { ...json, fix: renderAction(error.fix, render) };
+    : { transport: ctx.transport === 'stdio' ? 'stdio' : 'http', isCallable: ctx.isCallable ?? (() => false), preapproved: () => false };
+  const json = error.toJSON() as Record<string, unknown>;
+  const out: Record<string, unknown> = {
+    ...json,
+    ...(error.fix ? { fix: renderAction(error.fix, render) } : {}),
+    ...(error.notices?.length ? { notices: error.notices.map(notice => renderNotice(notice, render)) } : {}),
+  };
+  return redactForTransport(out, render.transport);
 }
 
 function pageEntry(result: PageResult, ctx: OperationContext): Record<string, unknown> {
