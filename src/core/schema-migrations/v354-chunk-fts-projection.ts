@@ -8,7 +8,6 @@ import {
   CHUNK_FTS_INLINE_THRESHOLD,
   installChunkFtsSchemaObjects,
 } from '../search/chunk-fts-schema.ts';
-import { buildChunkFtsProjection } from '../search/chunk-fts-builder.ts';
 
 // Applied by src/core/migrate.ts on the next initSchema(); see docs/ENGINES.md
 // ("Canonical schema sources") for when schema.sql or a TS fragment also changes.
@@ -66,6 +65,7 @@ export const v354: Migration = {
       [CHUNK_FTS_INLINE_THRESHOLD + 1],
     );
     if (Number(probe?.n ?? 0) <= CHUNK_FTS_INLINE_THRESHOLD) {
+      const { buildChunkFtsProjection } = await import('../search/chunk-fts-builder.ts');
       await buildChunkFtsProjection(engine, { skipLock: true });
     }
   },
