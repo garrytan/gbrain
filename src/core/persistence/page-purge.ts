@@ -841,7 +841,7 @@ export function deletePagePurgeHooks(engine: BrainEngine, row: WriteRequest, pre
         if (preparedPurge.scrubbedDerived?.rewrittenSlugs.length || preparedPurge.scrubbedDerived?.unsealedSlugs.length) {
           await rebuildScrubbedDerivedPages(engine, row.source_id, preparedPurge.scrubbedDerived.rewrittenSlugs, preparedPurge.scrubbedDerived.unsealedSlugs);
         }
-        if (!row.worktree_id && row.authority.databaseOnlyReason !== 'disabled_by_config' && preparedPurge.scrubbedDerived?.rewrittenPages.length) {
+        if (!row.worktree_id && !row.authority.databaseOnlyReason && preparedPurge.scrubbedDerived?.rewrittenPages.length) {
           if (!(await sourceMirrorReadOnly(engine, row.source_id))) {
             await mirrorScrubbedDerivedPagesToDisk(
               engine,

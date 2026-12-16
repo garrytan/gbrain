@@ -2567,6 +2567,73 @@ for (const backend of testBackends()) {
       }
     }, 120_000);
 
+    test('Review R4: database-only delete_page --purge (connector_database/unbound_source) never overwrites files in an unowned checkout', () => managedBrain(async ({ engine, ctx }) => {
+      const unownedRoot = mkdtempSync(join(tmpdir(), 'gbrain-12022-unowned-'));
+      try {
+        const UNBOUND_SRC = 'unbound-db-12022';
+        await engine.transaction(async tx => {
+          await tx.executeRaw("SELECT set_config('gbrain.topology_change', 'on', true)");
+          await tx.executeRaw(
+            `INSERT INTO sources(id, name, local_path, config) VALUES ($1, $1, NULL, '{"kind":"slack"}'::jsonb)`,
+            [UNBOUND_SRC],
+          );
+        });
+        await engine.setConfig('sync.repo_path', unownedRoot);
+
+        const unownedCtx: OperationContext = { ...ctx, sourceId: UNBOUND_SRC };
+        await submitPageMutation(unownedCtx, {
+          operation: 'put_page',
+          params: {
+            slug: SOURCE_A,
+            source_id: UNBOUND_SRC,
+            request_id: randomUUID(),
+            content: pageWithFacts('Q4 Review', 'meeting', 'Confidential connector source A.', []),
+          },
+        });
+
+        const bodyB = pageWithFacts('Acme Example', 'company', 'Overview in unowned checkout.', [
+          fenceRow(1, DERIVED_CLAIM, { context: SOURCE_A }),
+          fenceRow(2, DIRECT_CLAIM, { context: 'owner note' }),
+        ]);
+        await submitPageMutation(unownedCtx, {
+          operation: 'put_page',
+          params: {
+            slug: TARGET_B,
+            source_id: UNBOUND_SRC,
+            request_id: randomUUID(),
+            content: bodyB,
+          },
+        });
+        await runExtractFacts(engine, { sourceId: UNBOUND_SRC, slugs: [TARGET_B], deferEmbedding: true });
+
+        // Seed a synced file for page B inside unownedRoot (reachable via sync.repo_path fallback).
+        const wpt = await writePageThrough(engine, TARGET_B, { sourceId: UNBOUND_SRC });
+        expect(wpt.written).toBe(true);
+        const diskPathB = wpt.path!;
+        const diskBefore = readFileSync(diskPathB, 'utf8');
+        expect(diskBefore).toContain(DERIVED_CLAIM);
+
+        const srcAId = await pageId(engine, SOURCE_A, UNBOUND_SRC);
+        const [fDerived] = await factByClaim(engine, TARGET_B, DERIVED_CLAIM, UNBOUND_SRC);
+        await linkFactToPages(engine, Number(fDerived!.id), [srcAId], UNBOUND_SRC);
+
+        const snapA = await engine.readPageSnapshot(SOURCE_A, { sourceId: UNBOUND_SRC });
+        await submitPageMutation(unownedCtx, {
+          operation: 'delete_page',
+          params: { slug: SOURCE_A, source_id: UNBOUND_SRC, purge: true, request_id: randomUUID(), expected_revision: snapA!.revision },
+        });
+
+        // DB state IS scrubbed and tombstoned...
+        const pageBAfter = await engine.readPageSnapshot(TARGET_B, { sourceId: UNBOUND_SRC });
+        expect(pageBAfter!.page.compiled_truth).not.toContain(DERIVED_CLAIM);
+        expect(pageBAfter!.page.compiled_truth).toContain(DIRECT_CLAIM);
+        // ...while the unowned checkout file on disk MUST remain untouched!
+        expect(readFileSync(diskPathB, 'utf8')).toBe(diskBefore);
+      } finally {
+        rmSync(unownedRoot, { recursive: true, force: true });
+      }
+    }, dbOpts), 120_000);
+
     if (backend === 'postgres') {
       test('restricted NOBYPASSRLS role without needs_rederive SELECT policy fails closed in extract_facts reconciliation and works once policy is granted', async () => {
         const { engine, close } = await isolatedSharedSkillsEngine(process.env.DATABASE_URL);
