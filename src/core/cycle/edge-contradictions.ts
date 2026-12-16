@@ -27,8 +27,8 @@ import { applyRedaction, planRedaction } from '../secret-scan.ts';
 import { LINK_EXTRACTION_GENERATION_KEY } from '../line-grammar.ts';
 import { linkExtractorWatermarkFor } from '../link-extraction-watermark.ts';
 import { NON_EMPLOYER_PREFIXES, NON_EMPLOYER_TYPES } from '../link-target-roles.ts';
-import { entityTypePredicateSql, resolvePersonTypes } from '../schema-pack/entity-types.ts';
-import { renderFragment, sqlFragment } from '../engine-sql/fragment.ts';
+import { entityTypePredicateSql, resolvePersonTypes, type EntityTypeFilter } from '../schema-pack/entity-types.ts';
+import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from '../engine-sql/fragment.ts';
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { PhaseResult } from '../cycle.ts';
@@ -179,6 +179,34 @@ export async function defaultEdgeJudge(input: Parameters<EdgeJudgeFn>[0]): Promi
   return parseEdgeJudgeOutput(result.text, input.relationships.length);
 }
 
+/**
+ * #6953: the works_at admission over a subject page and a target page (plain SQL aliases): the subject person-like by
+ * its source's pack, the target neither person-like nor a non-employer type (an untyped target by slug directory).
+ * The phase admits a works_at relationship only when it holds; #7074 lists pending proposals it no longer holds for.
+ */
+export function worksAtAdmittedSql(personTypes: EntityTypeFilter, subject: string, target: string): SqlFragment {
+  if (!/^[a-z_][a-z0-9_]*$/.test(target)) throw new Error(`worksAtAdmittedSql: target alias must be a plain identifier, got ${JSON.stringify(target)}`);
+  const type = trustedSql(`${target}.type`), slug = trustedSql(`${target}.slug`);
+  return sqlFragment`(${entityTypePredicateSql(subject, personTypes)} AND NOT ${entityTypePredicateSql(target, personTypes)} AND
+            CASE WHEN NULLIF(${type}, '') IS NOT NULL THEN NOT (${type} = ANY(${[...NON_EMPLOYER_TYPES]}::text[]))
+              ELSE NOT EXISTS (SELECT 1 FROM unnest(${[...NON_EMPLOYER_PREFIXES]}::text[]) AS prefix(value)
+                WHERE starts_with(${slug}, prefix.value)) END)`;
+}
+
+/**
+ * #7074: the pending works_at proposals (proposed or undated) the current admission would not make, because their
+ * subject or either target fails worksAtAdmittedSql: proposals written before #6953 (0.60.312.0) changed the rule.
+ */
+export async function listInadmissibleWorksAtProposals(engine: BrainEngine): Promise<number[]> {
+  const personTypes = await resolvePersonTypes(engine, null);
+  const q = renderFragment(sqlFragment`SELECT p.id FROM link_edge_proposals p
+      JOIN pages f ON f.id = p.from_page_id JOIN pages ta ON ta.id = p.a_to_page_id JOIN pages tb ON tb.id = p.b_to_page_id
+     WHERE p.link_type = 'works_at' AND p.status IN ('proposed', 'undated_unresolved')
+       AND NOT (${worksAtAdmittedSql(personTypes.filter, 'f', 'ta')} AND ${worksAtAdmittedSql(personTypes.filter, 'f', 'tb')})
+     ORDER BY p.id`);
+  return (await engine.executeRaw<{ id: number | string }>(q.text, q.params)).map(row => Number(row.id));
+}
+
 interface CandidateRow {
   source_id: string; from_page_id: number; to_page_id: number; link_type: string;
   valid_ranges: string; last_start: unknown; recorded_at: unknown; evidence_hash: string;
@@ -197,16 +225,12 @@ async function findCandidateGroups(engine: BrainEngine, maxSubjects: number): Pr
   // ones: the subject must be person-like by its source's pack (resolvePersonTypes; a pack that does not load admits
   // no works_at subject), and the target neither person-like nor a non-employer type (untyped: by slug directory).
   const personTypes = await resolvePersonTypes(engine, null);
-  const isPerson = (alias: 'f' | 't') => entityTypePredicateSql(alias, personTypes.filter);
   const sql = renderFragment(sqlFragment`WITH live AS (
        SELECT lr.* FROM link_relationships lr
          JOIN pages f ON f.id = lr.from_page_id AND f.deleted_at IS NULL
          JOIN pages t ON t.id = lr.to_page_id AND t.deleted_at IS NULL
         WHERE lr.scope = 'all' AND lr.semantics = 'state' AND lr.valid_ranges @> ${today}::date
-          AND (lr.link_type <> 'works_at' OR (${isPerson('f')} AND NOT ${isPerson('t')} AND
-            CASE WHEN NULLIF(t.type, '') IS NOT NULL THEN NOT (t.type = ANY(${[...NON_EMPLOYER_TYPES]}::text[]))
-              ELSE NOT EXISTS (SELECT 1 FROM unnest(${[...NON_EMPLOYER_PREFIXES]}::text[]) AS prefix(value)
-                WHERE starts_with(t.slug, prefix.value)) END))
+          AND (lr.link_type <> 'works_at' OR ${worksAtAdmittedSql(personTypes.filter, 'f', 't')})
      ), multi AS (
        SELECT source_id, from_page_id, link_type FROM live
         GROUP BY 1, 2, 3 HAVING count(DISTINCT to_page_id) >= 2

@@ -252,7 +252,15 @@ gbrain edge-proposals undo --all-applied
 gbrain edge-proposals date 14 2024-05-01   # record when the newer relationship started
 gbrain edge-proposals list --status error  # pairs the judge failed on
 gbrain edge-proposals retry --all-held     # judge held pairs again on the next cycle
+gbrain edge-proposals list --inadmissible   # works_at proposals the current admission would not make
+gbrain edge-proposals reject --inadmissible --yes
 ```
+
+Since 0.60.312.0 a `works_at` group is judged only when its subject is person-like and
+its targets can employ someone. Proposals an earlier release made for other pairs stay
+open; `list --inadmissible` lists the pending ones (proposed or undated) whose subject
+or either target fails that rule, and `reject --inadmissible --yes` rejects exactly
+those, leaving both relationships as they are (#7074).
 
 When the judge call fails or its answer is unreadable, the pair gets an `error` row
 with the error class and a redacted message (at most 200 characters). The next cycle

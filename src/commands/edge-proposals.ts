@@ -3,9 +3,10 @@
  * proposals from the edge_contradictions dream phase (host-local).
  *
  *   gbrain edge-proposals list [--status proposed|applied|...|all] [--limit N] [--json]
+ *   gbrain edge-proposals list --inadmissible [--json]   pending works_at proposals the current admission would not make (#7074)
  *   gbrain edge-proposals show <id> [--json]
  *   gbrain edge-proposals accept <id>     append the closure line and re-derive
- *   gbrain edge-proposals reject <id>
+ *   gbrain edge-proposals reject <id> | --inadmissible --yes
  *   gbrain edge-proposals undo <id> | --all-applied
  *   gbrain edge-proposals date <id> <YYYY-MM-DD>   date an undated pair: writes "Started <type> [[target]]"
  *   gbrain edge-proposals retry <id> | --all-held  clear a judge error so the next cycle judges the pair again
@@ -15,7 +16,7 @@
  * date: undated pairs wait for `date`.
  */
 import type { BrainEngine } from '../core/engine.ts';
-import { applyEdgeProposal, rejectEdgeProposal, undoEdgeProposal, DREAM_TIMELINE_SOURCE } from '../core/cycle/edge-contradictions.ts';
+import { applyEdgeProposal, rejectEdgeProposal, undoEdgeProposal, DREAM_TIMELINE_SOURCE, listInadmissibleWorksAtProposals } from '../core/cycle/edge-contradictions.ts';
 import { isCalendarDate, dateKey } from '../core/link-validity.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { intFlagValue } from '../cli/flag-values.ts';
@@ -33,9 +34,11 @@ function usage(): string {
   return [
     'Usage: gbrain edge-proposals <list|show|accept|reject|undo|date|retry> [args]',
     '  list [--status <status|all>] [--limit N] [--json]   default status: proposed + undated_unresolved',
+    '  list --inadmissible [--json]   pending works_at proposals the current admission rule would not make (made before 0.60.312.0)',
     '  show <id> [--json]',
     '  accept <id>             write the closure line on the subject page and re-derive its links',
     '  reject <id>             keep both relationships',
+    '  reject --inadmissible --yes   reject every proposal list --inadmissible shows',
     '  undo <id> | --all-applied   remove the closure line(s) this phase wrote',
     '  date <id> <YYYY-MM-DD>  record when the newer relationship started (undated pairs), then re-run the dream cycle',
     '  retry <id> | --all-held clear a judge error (held after 3 attempts) so the next dream cycle judges the pair again',
@@ -87,6 +90,13 @@ export async function runEdgeProposals(engine: BrainEngine, args: string[]): Pro
   const out = (value: unknown, text: string) => console.log(json ? JSON.stringify(value, bigintToStringReplacer, 2) : text);
 
   if (!sub) { printUsage(); return; }
+  if (sub === 'list' && rest.includes('--inadmissible')) {
+    const ids = await listInadmissibleWorksAtProposals(engine);
+    const list = ids.length ? await rows(engine, 'p.id = ANY($1::bigint[])', [ids], 1000) : [];
+    out(list, list.length ? list.map(describe).join('\n') + `\n\n${list.length} pending works_at proposal(s) the current admission rule would not make (subject not person-like, or a target that cannot employ anyone).`
+      + '\nNext: gbrain edge-proposals reject --inadmissible --yes  (or reject <id> one by one)' : 'No pending works_at proposal fails the current admission rule.');
+    return;
+  }
   if (sub === 'list') {
     const status = flag('--status');
     if (status && status !== 'all' && !STATUSES.includes(status)) { console.error(`Unknown status ${status}. One of: ${STATUSES.join(', ')}, all`); setCliExitVerdict(2); return; }
@@ -95,6 +105,18 @@ export async function runEdgeProposals(engine: BrainEngine, args: string[]): Pro
     const list = status === 'all' ? await rows(engine, 'TRUE', [], limit)
       : await rows(engine, 'p.status = ANY($1::text[])', [status ? [status] : ['proposed', 'undated_unresolved']], limit);
     out(list, list.length ? list.map(describe).join('\n') + '\n\nNext: gbrain edge-proposals accept <id> | reject <id>' : 'No open relationship proposals.');
+    return;
+  }
+  if (sub === 'reject' && rest.includes('--inadmissible')) {
+    const ids = await listInadmissibleWorksAtProposals(engine);
+    if (!rest.includes('--yes')) {
+      out({ would_reject: ids }, `${ids.length} proposal(s) would be rejected: gbrain edge-proposals list --inadmissible shows them; add --yes to reject.`);
+      return;
+    }
+    const rejected: Array<number | string> = [];
+    for (const proposal of ids) if ((await rejectEdgeProposal(engine, proposal)).status === 'rejected') rejected.push(normalizeId(proposal));
+    out({ rejected }, `${rejected.length} of ${ids.length} inadmissible works_at proposal(s) rejected; both relationships stay as they are.`);
+    if (rejected.length !== ids.length) setCliExitVerdict(1);
     return;
   }
   if (sub === 'retry' && rest.includes('--all-held')) {
