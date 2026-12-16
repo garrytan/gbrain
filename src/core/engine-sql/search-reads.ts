@@ -58,9 +58,9 @@ export async function hasSupersedeEdges(exec: LegacyUnscopedRead): Promise<boole
 }
 
 /**
- * Superseded page id → the slug of a live page in the same source that
- * supersedes it, for `pageIds`. Under a policy both pages and the link's
- * origin page must be readable. The first row per id wins.
+ * Superseded page id → the slug of a distinct live page in the same source
+ * that supersedes it, for `pageIds`. Under a policy both pages and the link's
+ * origin page must be readable. Self-edges are ignored. The first row per id wins.
  */
 export async function supersedingPageSlugs(exec: LegacyUnscopedRead, pageIds: number[], policy?: PageReadPolicy): Promise<Map<number, string>> {
   const result = new Map<number, string>();
@@ -73,6 +73,7 @@ export async function supersedingPageSlugs(exec: LegacyUnscopedRead, pageIds: nu
          JOIN pages pf ON pf.id = l.from_page_id
          JOIN pages pt ON pt.id = l.to_page_id
         WHERE l.link_type = 'supersedes'
+          AND l.from_page_id <> l.to_page_id
           AND pf.deleted_at IS NULL
           AND pf.source_id = pt.source_id
           AND l.to_page_id = ANY(${pageIds}::bigint[])
