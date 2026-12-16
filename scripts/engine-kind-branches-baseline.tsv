@@ -73,7 +73,6 @@ src/commands/migrations/v0_11_0.ts	kind_compare	1
 src/commands/migrations/v0_18_0.ts	kind_compare	1
 src/commands/mounts.ts	kind_compare	2
 src/commands/pglite-repair.ts	kind_compare	1
-src/commands/reindex-vectors.ts	kind_compare	1
 src/commands/reinit-pglite.ts	kind_compare	1
 src/commands/repair-jsonb.ts	kind_compare	2
 src/commands/serve-status.ts	kind_compare	1
