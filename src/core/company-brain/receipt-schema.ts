@@ -31,3 +31,19 @@ CREATE INDEX IF NOT EXISTS source_ingestion_receipts_retention
 CREATE INDEX IF NOT EXISTS source_ingestion_receipts_active
   ON source_ingestion_receipts(id) WHERE outcome = 'incomplete';
 `;
+
+/**
+ * Postgres schema.sql variant: guards the policy_fingerprint ALTER TABLE behind
+ * a catalog check so warm schema replays never acquire AccessExclusiveLock on
+ * source_ingestion_receipts (GST-7031). SOURCE_INGESTION_RECEIPTS_SCHEMA_SQL
+ * stays semicolon-splittable for existing migration/test helpers.
+ */
+export const SOURCE_INGESTION_RECEIPTS_SCHEMA_PG_SQL = SOURCE_INGESTION_RECEIPTS_SCHEMA_SQL.replace(
+  `ALTER TABLE source_ingestion_receipts ADD COLUMN IF NOT EXISTS policy_fingerprint text\n  CHECK (policy_fingerprint ~ '^[a-f0-9]{64}$');`,
+  () => `DO $do$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'source_ingestion_receipts' AND column_name = 'policy_fingerprint') THEN
+    ALTER TABLE source_ingestion_receipts ADD COLUMN IF NOT EXISTS policy_fingerprint text
+      CHECK (policy_fingerprint ~ '^[a-f0-9]{64}$');
+  END IF;
+END $do$;`,
+);

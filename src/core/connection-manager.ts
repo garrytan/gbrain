@@ -226,6 +226,9 @@ export class ConnectionManager {
     return directPoolProfile() !== 'one_shot' && this.isDirectRouteConfigured();
   }
 
+  /** Direct DDL route is available (even on one-shot commands whose regular queries stay on the read pool). */
+  hasDirectDdlRoute(): boolean { return this.isDirectRouteConfigured(); }
+
   private isDirectRouteConfigured(): boolean {
     if (this._killSwitch || !this._directUrl) return false;
     if (this._isSupabase) return true;
