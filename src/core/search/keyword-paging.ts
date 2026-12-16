@@ -35,6 +35,7 @@ import { parseFrontmatterWhere, type FrontmatterValue } from './frontmatter-wher
 import { ALL_SOURCES, isValidSourceId } from '../source-id.ts';
 import { isTrustTier, type TrustTier } from '../trust/tier.ts';
 import { hasCJK } from '../cjk.ts';
+import { trackSearchArm } from './outcome-telemetry.ts';
 import { loadConfigWithEngine } from '../config.ts';
 import { resolveCjkKeywordDeadlineMs } from './cjk-keyword-deadline.ts';
 import { resolveSearchDateBounds } from './date-bounds.ts';
@@ -504,7 +505,7 @@ export interface KeywordPage {
 export async function readKeywordPage(engine: BrainEngine, p: Record<string, unknown>, opts: SearchOpts, paging: SearchPaging, limit: number, names: string[] | null = null): Promise<KeywordPage> {
   const queryText = String(p.query);
   let bound: DegradedStageEntry | undefined;
-  const rowsRead = engine.searchKeywordPages(queryText, opts, { limit: limit + 1, ...(paging.cursor ? { after: paging.cursor } : { offset: paging.offset }) })
+  const rowsRead = trackSearchArm('keyword', () => engine.searchKeywordPages(queryText, opts, { limit: limit + 1, ...(paging.cursor ? { after: paging.cursor } : { offset: paging.offset }) }))
     .catch((e: unknown): SearchResult[] => {
       if (!hasCJK(queryText) || !isTimeout(e)) throw e;
       bound = { stage: 'keyword_candidates_incomplete', reason: 'timeout' };

@@ -26,6 +26,7 @@ import { isDatetimeInputError, warnOncePerProcess } from '../../utils.ts';
 import { withUrgentSearchConnections } from '../connection-budget.ts';
 import { hasCJK } from '../../cjk.ts';
 import { compileVariantWebsearchQuery, filterExcludedRows } from '../query-operators.ts';
+import { trackSearchArm } from '../outcome-telemetry.ts';
 
 export interface LexicalArms {
   earlyModality: ModalityMode;
@@ -91,7 +92,7 @@ export async function runLexicalArms(
     earlyModality === 'image'
       ? [[], []]
       : await Promise.all([
-          req.timer.overlap('keyword_arm', engine.searchKeyword(lexicalQuery, kwOpts)).catch((err: unknown) => {
+          req.timer.overlap('keyword_arm', trackSearchArm('keyword', () => engine.searchKeyword(lexicalQuery, kwOpts))).catch((err: unknown) => {
             if (isDatetimeInputError(err)) throw err;
             // An engine that refuses an option (the Rust engine's engine_capability_missing) must not read as an empty arm.
             rethrowCapabilityRefusal(err);
@@ -107,7 +108,7 @@ export async function runLexicalArms(
             warnOncePerProcess('search-keyword-arm-failed', `[gbrain] searchKeyword arm failed (fail-open, keyword candidates skipped): ${reason}`);
             return [] as SearchResult[];
           }),
-          req.timer.overlap('title_arm', engine.searchTitles(lexicalQuery, searchOpts)).catch((err: unknown) => {
+          req.timer.overlap('title_arm', trackSearchArm('title', () => engine.searchTitles(lexicalQuery, searchOpts))).catch((err: unknown) => {
             if (isDatetimeInputError(err)) throw err;
             rethrowCapabilityRefusal(err);
             if (isDbAccessFailure(err)) titleAccessError = err;
@@ -128,7 +129,7 @@ export async function runLexicalArms(
     const orFallback = operators.compiledOrFallbackQuery;
     const [kwOr, titleOr] = await Promise.all([
       keywordResults.length === 0
-        ? engine.searchKeyword(orFallback, { ...kwOpts, orFallback: false })
+        ? trackSearchArm('keyword', () => engine.searchKeyword(orFallback, { ...kwOpts, orFallback: false }))
             .then(rows => filterExcludedRows(rows, operators).map(r => ({ ...r, keyword_relaxed: true as const })))
             .catch((err: unknown) => {
               if (isDatetimeInputError(err)) throw err;
@@ -139,7 +140,7 @@ export async function runLexicalArms(
             })
         : Promise.resolve(keywordResults),
       titleResults.length === 0
-        ? engine.searchTitles(orFallback, { ...searchOpts, orFallback: false })
+        ? trackSearchArm('title', () => engine.searchTitles(orFallback, { ...searchOpts, orFallback: false }))
             .then(rows => filterExcludedRows(rows, operators).map(r => ({ ...r, keyword_relaxed: true as const })))
             .catch((err: unknown) => {
               if (isDatetimeInputError(err)) throw err;
@@ -235,7 +236,7 @@ export async function buildRelationalList(req: HybridRequest): Promise<SearchRes
   // path; the parser only matches text-shaped relational queries anyway.)
   let relationalList: SearchResult[] = [];
   if (resolvedMode.relationalRetrieval) {
-    relationalList = await buildRelationalArm(engine, query, {
+    relationalList = await trackSearchArm('relational', () => buildRelationalArm(engine, query, {
       sourceId: opts?.sourceId,
       sourceIds: opts?.sourceIds,
       depth: resolvedMode.relational_retrieval_depth,
@@ -256,7 +257,7 @@ export async function buildRelationalList(req: HybridRequest): Promise<SearchRes
         if (m.plan) req.relationalPlan = m.plan;
         opts?.onRelationalMeta?.(m);
       },
-    });
+    }));
   }
   return filterExcludedRows(relationalList, req.operators);
 }
@@ -430,7 +431,7 @@ export async function runVectorArms(
         ...searchOpts,
         embeddingColumn: 'embedding_multimodal',
       };
-      const unifiedList = await req.timer.stage('vector', () => engine.searchVector(unifiedEmbedding, unifiedSearchOpts));
+      const unifiedList = await req.timer.stage('vector', () => trackSearchArm('vector', () => engine.searchVector(unifiedEmbedding, unifiedSearchOpts)));
       // D8 fail-open: zero rows + not strict-mode → fall through to dual-column.
       if (unifiedList.length === 0 && !resolvedMode.unified_multimodal_only) {
         console.error(
@@ -473,7 +474,7 @@ export async function runVectorArms(
         ...searchOpts,
         embeddingColumn: 'embedding_image',
       };
-      const imageList = await req.timer.stage('vector', () => engine.searchVector(imageEmbedding, imageSearchOpts));
+      const imageList = await req.timer.stage('vector', () => trackSearchArm('vector', () => engine.searchVector(imageEmbedding, imageSearchOpts)));
       for (const r of imageList) {
         r.modality = r.modality ?? 'image';
       }
@@ -535,7 +536,7 @@ export async function runVectorArms(
         const embeddings = await req.timer.stage('embed', () => Promise.all(queries.map(q => embedOneQuery(q))));
         queryEmbedding = embeddings[0];
         const textLists = await req.timer.stage('vector', () => Promise.all(
-          embeddings.map(emb => engine.searchVector(emb, searchOpts)),
+          embeddings.map(emb => trackSearchArm('vector', () => engine.searchVector(emb, searchOpts))),
         ));
         for (const list of textLists) {
           for (const r of list) {
@@ -594,7 +595,7 @@ export async function runVectorArms(
           queryEmbedding = null;
           pushDegraded(degraded, 'rescore_skipped', 'original_embed_failed');
         }
-        const vSettled = await req.timer.stage('vector', () => Promise.allSettled(okEmbeds.map(item => engine.searchVector(item.emb, searchOpts))));
+        const vSettled = await req.timer.stage('vector', () => Promise.allSettled(okEmbeds.map(item => trackSearchArm('vector', () => engine.searchVector(item.emb, searchOpts)))));
         const okLists: SearchResult[][] = [];
         const okRoles: Array<'original' | 'variant'> = [];
         const okSubqueryIds: string[] = [];

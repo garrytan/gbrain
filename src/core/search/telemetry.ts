@@ -41,6 +41,16 @@ import type { BrainEngine } from '../engine.ts';
 import type { HybridSearchMeta } from '../types.ts';
 import { registerBackgroundWorkDrainer, type BackgroundWorkDrainMode } from '../background-work.ts';
 import { engineKey } from '../engine-key.ts';
+import {
+  addSearchOutcomeTelemetryRow,
+  createSearchOutcomeStatsAccumulator,
+  emptySearchOutcomeStats,
+  encodeSearchOutcomeTelemetryRows,
+  finalizeSearchOutcomeStats,
+  type SearchOutcomeRecord,
+  type SearchOutcomeStats,
+  type SearchOutcomeTelemetryRow,
+} from './outcome-telemetry.ts';
 
 interface Bucket {
   date: string;
@@ -94,6 +104,19 @@ export const RERANK_GATE_TELEMETRY_MODE = 'rerank_gate';
  */
 export const RECALL_TELEMETRY_MODE = 'recall';
 export const KEYWORD_SEARCH_TELEMETRY_MODE = 'keyword_search';
+/** OREGON-281393 PR A — reserved mode for privacy-safe per-request search-outcome rollups (zero new DDL). */
+export const SEARCH_OUTCOME_TELEMETRY_MODE = 'search_outcome';
+
+export const SEARCH_STATS_METRIC_GLOSSARY = {
+  cache_hit_rate: 'cache_hits / (cache_hits + cache_misses) — fraction of searches that reused a recent answer instead of running fresh',
+  avg_results: 'mean number of result rows returned per search call',
+  avg_tokens: 'mean estimated tokens in the returned chunk text (char/4 heuristic)',
+  total_budget_dropped: 'sum of results dropped because the call exceeded its tokenBudget',
+  graph_signals_enabled: 'whether graph_signals is on for the active mode (or via search.graph_signals override)',
+  graph_signals_failures_count: 'count of fail-open events in the JSONL audit over the window',
+  rerank_gate_would_skip_rate: 'rerank_gate.would_skip / rerank_gate.graded — fraction of graded searches whose pre-rerank grade was strong for a skip reason (search.reranker.gate shadow)',
+  outcomes: 'per-request search/query/recall outcomes across 5 independent buckets (normal, recovered, partial_degraded, empty_legitimate, failed), query families, speculative 2s index-walk timeout recoveries, per-arm attempts/statuses, and sanitized hard-error codes (zero raw query text)',
+} as const;
 
 /** The rerank gate counter rows one search contributes (intent slot of the reserved rows). */
 export function rerankGateCounters(gate: NonNullable<HybridSearchMeta['rerank_gate']>): string[] {
@@ -229,12 +252,26 @@ class TelemetryWriter {
     }
   }
 
+  /** Record bounded privacy-safe outcome rollup rows for one search/query/recall request. Sync, like record(). */
+  recordOutcome(rows: SearchOutcomeTelemetryRow[]): void {
+    const date = nowDate();
+    for (const row of rows) {
+      if (row.count <= 0) continue;
+      this.bumpReserved(date, SEARCH_OUTCOME_TELEMETRY_MODE, row.intent, row.count, row.sumMs ?? 0);
+    }
+    this.pendingCount += 1;
+    if (this.pendingCount >= FLUSH_THRESHOLD_CALLS) {
+      void this.flush().catch(() => { /* swallow */ });
+    }
+  }
+
   /**
    * Bump a reserved (date, mode, intent) counter bucket (EMPTY_RESULT_MODE,
-   * RERANK_GATE_TELEMETRY_MODE). Only `count` carries signal on these rows —
-   * every other column stays 0 and the flush SQL is unchanged (zero new DDL).
+   * RERANK_GATE_TELEMETRY_MODE, SEARCH_OUTCOME_TELEMETRY_MODE). `count` carries
+   * the counter and optional `floatSumDelta` carries float8 sum (e.g. latency_ms
+   * on outcome:<family>:<outcome> rows) on the existing flush SQL (zero new DDL).
    */
-  private bumpReserved(date: string, mode: string, intent: string): void {
+  private bumpReserved(date: string, mode: string, intent: string, countDelta = 1, floatSumDelta = 0): void {
     const key = `${date}::${mode}::${intent}`;
     let b = this.buckets.get(key);
     if (!b) {
@@ -256,7 +293,8 @@ class TelemetryWriter {
       };
       this.buckets.set(key, b);
     }
-    b.count += 1;
+    b.count += countDelta;
+    if (floatSumDelta > 0) b.sum_rank1_score += floatSumDelta;
   }
 
   /**
@@ -544,6 +582,15 @@ export function recordLookupTelemetry(engine: BrainEngine, mode: typeof RECALL_T
   }
 }
 
+/** Record bounded privacy-safe per-request search-outcome rollup rows. Never throws. */
+export function recordSearchOutcomeTelemetry(engine: BrainEngine, record: SearchOutcomeRecord): void {
+  try {
+    getTelemetryWriter(engine).recordOutcome(encodeSearchOutcomeTelemetryRows(record));
+  } catch { // silent-read-ok: best-effort search outcome rollup must never disrupt search execution
+    // swallow — telemetry is best-effort.
+  }
+}
+
 /**
  * Read aggregated stats over a window. Read-time derives averages from
  * sums + counts so writers can ON CONFLICT-add freely.
@@ -574,6 +621,9 @@ export interface StatsWindow {
   // W3 — rerank gate counters, diverted from the reserved
   // RERANK_GATE_TELEMETRY_MODE rows (never counted in total_calls).
   rerank_gate: RerankGateStats;
+  // OREGON-281393 PR A — privacy-safe per-request outcome rollups, diverted
+  // from reserved SEARCH_OUTCOME_TELEMETRY_MODE rows (never counted in total_calls).
+  outcomes: SearchOutcomeStats;
 }
 
 export interface RerankGateStats {
@@ -670,6 +720,7 @@ export async function readSearchStats(
     let empty_total = 0;
     const empty_by_cause: Record<string, number> = {};
     const rerank_gate = emptyRerankGateStats();
+    const outcomesAcc = createSearchOutcomeStatsAccumulator();
 
     for (const r of rows) {
       // WP2/T3 — reserved empty-result rows carry cause in the intent slot;
@@ -681,6 +732,10 @@ export async function readSearchStats(
       }
       if (r.mode === RERANK_GATE_TELEMETRY_MODE) {
         addRerankGateRow(rerank_gate, r.intent, r.count);
+        continue;
+      }
+      if (r.mode === SEARCH_OUTCOME_TELEMETRY_MODE) {
+        addSearchOutcomeTelemetryRow(outcomesAcc, r.intent, r.count, r.sum_rank1_score);
         continue;
       }
       if (r.mode === RECALL_TELEMETRY_MODE || r.mode === KEYWORD_SEARCH_TELEMETRY_MODE) continue;
@@ -720,6 +775,7 @@ export async function readSearchStats(
       rank1_distribution: { lt_solid: r1_lt, solid: r1_solid, high: r1_high },
       empty_results: { total: empty_total, by_cause: empty_by_cause },
       rerank_gate: { ...rerank_gate, would_skip_rate: rerank_gate.graded > 0 ? rerank_gate.would_skip / rerank_gate.graded : 0 },
+      outcomes: finalizeSearchOutcomeStats(outcomesAcc),
     };
   } catch {
     // Best-effort by design: a pre-v0.32.3 brain WITHOUT the search_telemetry
@@ -746,6 +802,7 @@ export async function readSearchStats(
       rank1_distribution: { lt_solid: 0, solid: 0, high: 0 },
       empty_results: { total: 0, by_cause: {} },
       rerank_gate: emptyRerankGateStats(),
+      outcomes: emptySearchOutcomeStats(),
     };
   }
 }

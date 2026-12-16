@@ -16,6 +16,7 @@ import { loadSearchModeConfig, resolveSearchMode } from '../search/mode.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { searchLimitCap } from '../search/eval-pool-depth.ts';
 import { filterExcludedRows, sanitizeLiteralWebsearchQuery, type ParsedQueryOperators } from '../search/query-operators.ts';
+import { trackSearchArm } from '../search/outcome-telemetry.ts';
 
 function hasCrossSourceDuplicateSlug(rows: SearchResult[]): boolean {
   const seen = new Map<string, string>();
@@ -54,7 +55,7 @@ export async function recallKeylessKeywordRows(
   let rawRows: SearchResult[];
   if (!operators) {
     try {
-      rawRows = await ctx.engine.searchKeyword(lexicalQuery, kwOpts);
+      rawRows = await trackSearchArm('keyword', () => ctx.engine.searchKeyword(lexicalQuery, kwOpts));
     } catch (err) {
       rethrowCapabilityRefusal(err);
       if (err instanceof OperationError) throw err;
@@ -69,12 +70,12 @@ export async function recallKeylessKeywordRows(
       throw err;
     }
   } else {
-    rawRows = await ctx.engine.searchKeyword(lexicalQuery, kwOpts);
+    rawRows = await trackSearchArm('keyword', () => ctx.engine.searchKeyword(lexicalQuery, kwOpts));
   }
   let rows = filterExcludedRows(dedupResults(rawRows), operators ?? { hasExclusions: false, excludeTerms: [], excludePhrases: [] } as unknown as ParsedQueryOperators);
   if (rows.length === 0 && operators?.hasExclusions && operators.compiledOrFallbackQuery) {
     rows = filterExcludedRows(
-      dedupResults(await ctx.engine.searchKeyword(operators.compiledOrFallbackQuery, { ...kwOpts, orFallback: false })),
+      dedupResults(await trackSearchArm('keyword', () => ctx.engine.searchKeyword(operators.compiledOrFallbackQuery!, { ...kwOpts, orFallback: false }))),
       operators,
     ).map(r => ({ ...r, keyword_relaxed: true as const }));
   }
