@@ -978,15 +978,9 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
     report.warnings.push(`apply-migrations failed: ${msg}`);
   }
 
-  // v0.28.5 (X1): explicitly apply pending schema migrations.
-  // Since #3085, apply-migrations --yes applies schema-version drift itself
-  // (it previously only WARNed), so the in-process call above may have
-  // already run these — runMigrations is idempotent, making this hook a
-  // harmless second pass. It stays because it also covers paths where the
-  // preflight was skipped. We've shipped 11 wedge incidents asking users to
-  // read warnings; keep the loop closed here.
-  // A1's hasPendingMigrations probe in connectEngine is belt-and-suspenders
-  // for any path that bypasses upgrade (autopilot, direct CLI on stale brain).
+  // v0.28.5 (X1) + GST-7031: ensure pending schema migrations are applied
+  // without replaying DDL a second time when apply-migrations already brought
+  // the schema to head.
   try {
     const { loadConfig: lcSchema, toEngineConfig: toCfgSchema, isThinClient: isThinSchema } = await import('../core/config.ts');
     const { createEngine } = await import('../core/engine-factory.ts');
@@ -997,7 +991,7 @@ export async function runPostUpgrade(args: string[] = []): Promise<void> {
       const engine = await createEngine(toCfgSchema(cfgSchema));
       try {
         await engine.connect(toCfgSchema(cfgSchema));
-        await engine.initSchema();
+        await engine.initSchema({ ifNeeded: true });
         console.log('  Schema up to date.');
         report.schema = 'up_to_date';
 
