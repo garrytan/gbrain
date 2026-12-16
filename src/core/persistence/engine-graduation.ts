@@ -135,7 +135,7 @@ export function defaultGraduationDeps(): GraduationDeps {
       if (opts.migrate) {
         try {
           const { hasPendingMigrations } = await import('../migrate.ts');
-          if (await hasPendingMigrations(engine)) await engine.initSchema();
+          if (await hasPendingMigrations(engine)) await engine.initSchema({ ifNeeded: true });
         } catch (error) { await engine.disconnect(); throw error; }
       }
       return engine;
@@ -426,7 +426,7 @@ function probeTargetEmpty(probe: TargetProbe): boolean { return probe.empty; }
 /** initSchema writes these config keys (plus the copier's deferred-index marker); any other key is user data. */
 // The trust migrations seed two bookkeeping keys on an empty brain (v226 backfill completion, v227 scan baseline).
 const SEED_CONFIG_KEYS = new Set(['chunk_strategy', 'embedding_dimensions', 'embedding_model', 'engine', 'version', 'graduation.deferred_indexes',
-  TRUST_BACKFILL_COMPLETED_KEY, WRITE_GATE_SCAN_BASELINE_KEY, ...CHUNK_FTS_SEED_CONFIG_KEYS]);
+  'schema.replay_fingerprint', TRUST_BACKFILL_COMPLETED_KEY, WRITE_GATE_SCAN_BASELINE_KEY, ...CHUNK_FTS_SEED_CONFIG_KEYS]);
 async function userConfigKeys(main: BrainEngine): Promise<string[]> {
   const rows = await main.executeRaw<{ key: string }>('SELECT key FROM config ORDER BY key COLLATE "C"');
   return rows.map(r => r.key).filter(key => !SEED_CONFIG_KEYS.has(key));

@@ -1,4 +1,6 @@
 import type { BrainEngine } from './engine.ts';
+import { isDeadlockError } from './deadlock-retry.ts';
+import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import type { Migration } from './schema-migrations/types.ts';
 import { isLockTimeoutError } from './retry-matcher.ts';
 import { resolveSchemaLockTimeoutMs, schemaLockBlockedError } from './postgres-engine/schema-lock-timeout.ts';
@@ -308,13 +310,24 @@ export async function tryRunPendingMigrations(
   const deadlineMs = opts.deadlineMs ?? 5000;
   const pollIntervalMs = opts.pollIntervalMs ?? 250;
   const retryBackoffMs = opts.retryBackoffMs ?? 250;
-  const initSchema = opts._hooks?.initSchema ?? (() => engine.initSchema());
+  const initSchema = opts._hooks?.initSchema ?? (() => engine.initSchema({ ifNeeded: true }));
   const hasPending = opts._hooks?.hasPending ?? (() => hasPendingMigrations(engine));
   const sleep = opts._hooks?.sleep ?? ((ms: number) => new Promise(r => setTimeout(r, ms)));
   const now = opts._hooks?.now ?? (() => Date.now());
 
   // Quick early-exit: if no migrations are actually pending, skip entirely.
-  if (!await hasPending()) return { status: 'not_needed' };
+  // Transient probe failures return { status: 'error' } (or fall through on 40P01
+  // so the deadlock retry/poll loop handles contention) rather than throwing raw.
+  let pending: boolean;
+  try {
+    pending = await hasPending();
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    const probeErr = err instanceof Error ? err : new Error(String(err));
+    if (!isDeadlockError(probeErr)) return { status: 'error', error: probeErr };
+    pending = true;
+  }
+  if (!pending) return { status: 'not_needed' };
 
   let attempts = 0;
   let lastErr: Error | null = null;
@@ -356,20 +369,7 @@ export async function tryRunPendingMigrations(
   };
 }
 
-/**
- * Detect Postgres SQLSTATE 40P01 (deadlock_detected) from arbitrary
- * thrown values. Pattern-matches on:
- *   - postgres.js `.code === '40P01'`
- *   - error message containing `40P01` or `deadlock detected`
- * The text-fallback covers cases where the driver doesn't expose `.code`.
- */
-export function isDeadlockError(err: unknown): boolean {
-  if (!err) return false;
-  const maybe = err as { code?: string; sqlState?: string; message?: string };
-  if (maybe.code === '40P01' || maybe.sqlState === '40P01') return true;
-  const msg = String(maybe.message ?? err);
-  return /40P01|deadlock detected/i.test(msg);
-}
+export { isDeadlockError };
 
 export { withSchemaMigrationLock };
 

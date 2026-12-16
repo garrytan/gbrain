@@ -32,6 +32,7 @@ import { loadConfigSnapshot } from '../config-snapshot.ts';
 import { readDecideConfig } from '../ai/decide/config.ts';
 import { hasTypesafeKey } from '../ai/decide/index.ts';
 import { isEngineDegraded } from '../degraded-marker.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { hasPendingMigrations } from '../migrate-pending.ts';
 import { tryAcquireDbLock } from '../db-lock.ts';
 import { resolveArchiveEnabled } from '../transcripts/archive-default.ts';
@@ -255,7 +256,15 @@ async function preflight(engine: BrainEngine, opts: UpkeepOpts, now: Date): Prom
     return skip('engine_degraded', 'The brain database is unreachable right now (degraded engine), so upkeep skipped this run.',
       { consent: [], actor: 'agent', requires_exclusive: false, why: 'Upkeep waits for the database to come back; doctor names the connection problem.', verify: { argv: ['gbrain', 'doctor', '--json'] } });
   }
-  if (await hasPendingMigrations(engine)) {
+  let migrationsPending = false;
+  try {
+    migrationsPending = await hasPendingMigrations(engine);
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    return skip('engine_degraded', 'The brain database could not be probed for schema version right now, so upkeep skipped this run.',
+      { consent: [], actor: 'agent', requires_exclusive: false, why: 'Upkeep waits for the database to answer cleanly; doctor names the connection problem.', verify: { argv: ['gbrain', 'doctor', '--json'] } });
+  }
+  if (migrationsPending) {
     return skip('migrations_pending', 'Schema migrations are pending on this brain, so upkeep skipped this run.',
       { argv: ['gbrain', 'apply-migrations', '--yes'], consent: [], actor: 'agent', requires_exclusive: true,
         why: 'Applies the pending schema migrations (the same ones every command applies on connect); upkeep runs on its next turn.', verify: STATUS_VERIFY });

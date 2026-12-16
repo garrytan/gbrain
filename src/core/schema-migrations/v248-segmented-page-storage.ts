@@ -75,7 +75,6 @@ const COMMON_SQL = `
       END IF;
     END $do$;
     ${PAGE_GENERATION_BUMP_FN_SQL}
-    DROP TRIGGER IF EXISTS trg_pages_search_vector ON pages;
     ${PAGE_SEARCH_VECTOR_TRIGGER_SQL};
 `;
 

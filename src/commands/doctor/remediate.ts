@@ -163,7 +163,16 @@ export async function pendingMigrationsNotice(engine: BrainEngine): Promise<Noti
   const { resolveBrainId } = await import('../../core/brain-resolver.ts');
   const { getCliOptions } = await import('../../core/cli-options.ts');
   try { if (resolveBrainId(getCliOptions().brain) !== 'host') return null; } catch { return null; }
-  if (!(await hasPendingMigrations(engine))) return null;
+  const { rethrowCapabilityRefusal } = await import('../../core/engine-capability-refusal.ts');
+  let pending = false;
+  try {
+    pending = await hasPendingMigrations(engine);
+  // silent-read-ok: probe-only doctor remediation plan skips the pending-migrations notice on transient config-read errors
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    return null;
+  }
+  if (!pending) return null;
   const current = await engine.getConfig('version').catch(() => null);
   return {
     code: 'migrations_pending', kind: 'safety',
