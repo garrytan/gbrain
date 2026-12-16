@@ -31,8 +31,7 @@ import { pageEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { resolveSearchDateBounds } from '../search/date-bounds.ts';
 import { normalizeStrictUtcTimestamp, resolvePartialUtcBound, resolveTighterUpperBound, type UtcDateBound } from '../link-validity.ts';
-import { lacksRawSql } from '../engine-capabilities.ts';
-import { capabilityMissing } from '../rust-engine/errors.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 /** Lazy: the mentions graph stays out of the OpenClaw plugin's static import graph. */
@@ -120,9 +119,7 @@ function isNormalizedCtx(v: unknown): v is NormalizedResolveCtx {
 }
 
 function assertCutoffSqlCapable(engine: BrainEngine, beforeDate?: string): void {
-  if (beforeDate && lacksRawSql(engine)) {
-    throw capabilityMissing('raw_sql', 'resolveEntitySlug');
-  }
+  if (beforeDate) requireLegacyPart5Sql(engine, 'resolveEntitySlug');
 }
 
 function resolvePagePolicySql(alias: string, ctx: NormalizedResolveCtx, params: unknown[]): string {
@@ -429,7 +426,7 @@ export async function followRetirement(
   const suppressFlagged = opts?.suppressFlagged === true;
   const liveReadPolicy = opts?.liveReadPolicy ?? Boolean(beforeDate || minTrust || suppressFlagged);
   const needsPolicyQuery = Boolean(beforeDate || minTrust || suppressFlagged || liveReadPolicy);
-  if (needsPolicyQuery && lacksRawSql(engine)) throw capabilityMissing('raw_sql', 'followRetirement');
+  if (needsPolicyQuery) requireLegacyPart5Sql(engine, 'followRetirement');
   const seen = new Set<string>();
   let current: string | null = slug;
   while (current && !seen.has(current) && seen.size <= MAX_RETIREMENT_HOPS) {

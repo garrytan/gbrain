@@ -24,9 +24,8 @@
  * Tested in test/relational-recall.test.ts.
  */
 
-import { lacksRawSql } from '../engine-capabilities.ts';
+import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { capabilityMissing } from '../rust-engine/errors.ts';
 import type { BrainEngine, TakeHit } from '../engine.ts';
 import { clampSearchLimit } from '../engine.ts';
 import type { SearchResult, PageType, RelationalFanoutRow, RelationalFanoutOpts, ChainHopOpts, ChainHopEdge, PageReadPolicy, GraphPath } from '../types.ts';
@@ -479,9 +478,7 @@ export async function buildRelationalArm(
   const parsed = parseRelationalQuery(query, opts.vocab);
   if (!parsed) return finish([]);
   meta.kind = parsed.kind;
-  if (hasBounds && lacksRawSql(engine)) {
-    throw capabilityMissing('raw_sql', 'buildRelationalArm');
-  }
+  if (hasBounds) requireLegacyPart5Sql(engine, 'buildRelationalArm');
 
   try {
     const scopedOpts: RelationalArmOpts = hasBounds ? { ...opts, ...bounds } : opts;
@@ -587,9 +584,7 @@ async function planChain(
   const { plan } = result;
   const bounds = normalizedTemporalBounds(opts);
   const hasBounds = Boolean(bounds.beforeDate || bounds.afterDate);
-  if (hasBounds && lacksRawSql(engine)) {
-    throw capabilityMissing('raw_sql', 'buildRelationalArm');
-  }
+  if (hasBounds) requireLegacyPart5Sql(engine, 'buildRelationalArm');
   try {
     const scopedOpts: RelationalArmOpts = hasBounds ? { ...opts, ...bounds } : opts;
     const sources = await scopeSources(engine, scopedOpts);
@@ -1038,9 +1033,7 @@ export async function searchTakesWithTemporalBounds(
   mode: { kind: 'keyword'; query: string } | { kind: 'vector'; embedding: Float32Array },
   opts: PageReadPolicy & TemporalBounds & { limit?: number },
 ): Promise<TakeHit[]> {
-  if (lacksRawSql(engine)) {
-    throw capabilityMissing('raw_sql', mode.kind === 'vector' ? 'searchTakesVector' : 'searchTakes');
-  }
+  requireLegacyPart5Sql(engine, mode.kind === 'vector' ? 'searchTakesVector' : 'searchTakes');
   const bounds = normalizedTemporalBounds(opts);
   if (bounds.afterDate && bounds.beforeDate) {
     const afterUs = parseStrictUtcMicros(bounds.afterDate, 'afterDate').micros;
@@ -1115,9 +1108,7 @@ export async function listWindowFloorPagesWithTemporalBounds(
     excludeSlugPrefixes?: string[];
   },
 ): Promise<WindowFloorPageRow[]> {
-  if (lacksRawSql(engine)) {
-    throw capabilityMissing('raw_sql', 'runGather');
-  }
+  requireLegacyPart5Sql(engine, 'runGather');
   const bounds = normalizedTemporalBounds(opts);
   const limit = clampSearchLimit(opts.limit, 50, 200);
   let lower: { iso: string; inclusive: boolean; micros: bigint } | null = bounds.afterDate
@@ -1197,9 +1188,7 @@ export async function filterPageRefsByTemporalBounds(
   refs: Array<{ source_id: string; slug: string }>,
   opts: PageReadPolicy & TemporalBounds,
 ): Promise<Set<string>> {
-  if (lacksRawSql(engine)) {
-    throw capabilityMissing('raw_sql', 'runGather');
-  }
+  requireLegacyPart5Sql(engine, 'runGather');
   const dedup = new Map<string, { source_id: string; slug: string }>();
   for (const r of refs) dedup.set(`${r.source_id}::${r.slug}`, r);
   if (dedup.size === 0) return new Set();
@@ -1225,9 +1214,7 @@ export async function resolveAnchorSourceWithTemporalBounds(
   slug: string,
   opts: PageReadPolicy & TemporalBounds,
 ): Promise<string | null> {
-  if (lacksRawSql(engine)) {
-    throw capabilityMissing('raw_sql', 'resolveAnchorPage');
-  }
+  requireLegacyPart5Sql(engine, 'resolveAnchorPage');
   const bounds = normalizedTemporalBounds(opts);
   const params: unknown[] = [slug];
   const filter = pageReadFilter('p', opts, params, true) + temporalBoundsClause('p', bounds, params);
@@ -1248,9 +1235,7 @@ export async function traversePathsWithTemporalBounds(
   slug: string,
   opts: PageReadPolicy & TemporalBounds & { depth?: number },
 ): Promise<GraphPath[]> {
-  if (lacksRawSql(engine)) {
-    throw capabilityMissing('raw_sql', 'traversePaths');
-  }
+  requireLegacyPart5Sql(engine, 'traversePaths');
   const bounds = normalizedTemporalBounds(opts);
   const depth = Math.min(Math.max(1, opts.depth ?? 2), 5);
   const validityOn = await edgeValidityEnabled(engine);
