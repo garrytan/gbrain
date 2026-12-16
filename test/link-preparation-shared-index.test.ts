@@ -23,6 +23,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import * as reconciliation from '../src/core/link-reconciliation.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { prepareAutomaticLinks } from '../src/core/persistence/links-preparation.ts';
+import { registerEngineView } from '../src/core/persistence/switches.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -107,12 +108,12 @@ const POLICIES = [
 ];
 
 /** Basename-resolved targets of a page whose body is `body`, and how many full slug reads the preparation issued. */
-async function basenameTargets(engine: BrainEngine, slug: string, body: string) {
+async function basenameTargets(engine: BrainEngine, slug: string, body: string, view: (engine: BrainEngine) => BrainEngine = e => e) {
   await engine.executeRaw(`UPDATE pages SET compiled_truth=$2 WHERE source_id='default' AND slug=$1`, [slug, body]);
   const reads = spyOn(engine, 'executeRaw');
   try {
     const snapshot = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
-    const prepared = await prepareAutomaticLinks(engine, slug, { ...snapshot.page, frontmatter: snapshot.page.frontmatter ?? {} }, 'default');
+    const prepared = await prepareAutomaticLinks(view(engine), slug, { ...snapshot.page, frontmatter: snapshot.page.frontmatter ?? {} }, 'default');
     return { targets: prepared.pageKeys.map(key => key.slug).filter(key => key !== slug).sort(),
       fullReads: reads.mock.calls.filter(([sql]) => String(sql).includes('AS slugs FROM pages')).length };
   } finally { reads.mockRestore(); }
@@ -147,6 +148,17 @@ for (const backend of testBackends()) {
       expect(await basenameTargets(engine, 'notes/second', 'See [[known]].')).toEqual({ targets: ['topics/known'], fullReads: 0 });
       await importFromContent(engine, 'ideas/later-target', '---\ntitle: Later target\n---\nWritten after the index.\n', { noEmbed: true });
       expect(await basenameTargets(engine, 'notes/third', 'See [[later-target]].')).toEqual({ targets: ['ideas/later-target'], fullReads: 0 });
+    }), 60_000);
+
+    test('preparations that each read through their own engine view share the index', () => withEnv(ENV, async () => {
+      // What boundedReads hands every write preparation on Postgres: a new forwarding proxy over the same engine.
+      const view = (target: BrainEngine) => registerEngineView(new Proxy(target, { get(t, key) {
+        const value = Reflect.get(t, key, t);
+        return typeof value === 'function' ? value.bind(t) : value;
+      } }), target);
+      await basenameTargets(engine, 'notes/first', 'See [[known]].', view);
+      expect(await basenameTargets(engine, 'notes/second', 'See [[known]].', view)).toEqual({ targets: ['topics/known'], fullReads: 0 });
+      expect(await basenameTargets(engine, 'notes/third', 'See [[known]].', view)).toEqual({ targets: ['topics/known'], fullReads: 0 });
     }), 60_000);
 
     test('a write outside the page write paths, a rename and a hard delete are seen too', () => withEnv(ENV, async () => {
