@@ -17,6 +17,7 @@
  * Raw queries, slugs, titles, chunk text, and raw error messages never enter
  * this module, search_telemetry rows, or search_stats output.
  */
+import type { BrainEngine } from '../engine.ts';
 import type { DegradedStageEntry, DegradedStage } from '../types.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { RANKING_ONLY_DEGRADED_STAGES } from '../types.ts';
@@ -29,7 +30,19 @@ import {
   runWithSearchOutcomeObserverSlot,
   runWithSearchOutcomeSlot,
 } from './search-cost.ts';
-import { recordSearchOutcomeTelemetry } from './telemetry.ts';
+
+export type SearchOutcomeSink = (
+  engine: BrainEngine,
+  record: SearchOutcomeRecord,
+  opts?: { countCall?: boolean },
+) => void;
+
+let registeredOutcomeSink: SearchOutcomeSink | null = null;
+
+/** Register the DB-backed search-outcome telemetry writer without a static cycle into search/telemetry.ts. */
+export function registerSearchOutcomeSink(sink: SearchOutcomeSink): void {
+  registeredOutcomeSink = sink;
+}
 
 export const SEARCH_OUTCOME_KINDS = [
   'normal',
@@ -576,8 +589,19 @@ export async function withSearchOutcome<T>(
       }
     : ctx;
 
-  const publish = (record: SearchOutcomeRecord, countCall: boolean): void => {
-    if (ctx.engine) recordSearchOutcomeTelemetry(ctx.engine, record, countCall ? { countCall: true } : undefined);
+  const publish = async (record: SearchOutcomeRecord, countCall: boolean): Promise<void> => {
+    if (ctx.engine) {
+      let sink = registeredOutcomeSink;
+      if (!sink) {
+        try {
+          const mod = await import('./telemetry.ts');
+          sink = registeredOutcomeSink ?? mod.recordSearchOutcomeTelemetry;
+        } catch { // silent-read-ok: best-effort search outcome rollup must never disrupt search execution
+          sink = null;
+        }
+      }
+      if (sink) sink(ctx.engine, record, countCall ? { countCall: true } : undefined);
+    }
     const observer = currentSearchOutcomeObserver();
     if (observer) {
       try {
@@ -606,7 +630,7 @@ export async function withSearchOutcome<T>(
       if (origEmit && (lastRetrievalMeta !== undefined || (op === 'recall' && (ctx.includeMeta === true || params.include_meta === true)))) {
         origEmit('retrieval', { ...(lastRetrievalMeta ?? {}), outcome: record });
       }
-      publish(record, lastRetrievalMeta === undefined && op !== 'recall');
+      await publish(record, lastRetrievalMeta === undefined && op !== 'recall');
       return result;
     } catch (err) {
       if (origEmit && lastRetrievalMeta !== undefined) {
@@ -622,7 +646,7 @@ export async function withSearchOutcome<T>(
           vectorPoolUnderfilled: tracker.vectorPoolUnderfilled,
           cacheHit: false,
         });
-        publish(record, true);
+        await publish(record, true);
       }
       throw err;
     }

@@ -51,6 +51,7 @@ import {
   emptySearchOutcomeStats,
   encodeSearchOutcomeTelemetryRows,
   finalizeSearchOutcomeStats,
+  registerSearchOutcomeSink,
   type SearchOutcomeRecord,
   type SearchOutcomeStats,
   type SearchOutcomeTelemetryRow,
@@ -655,6 +656,8 @@ export function recordSearchOutcomeTelemetry(
     // swallow — telemetry is best-effort.
   }
 }
+
+registerSearchOutcomeSink(recordSearchOutcomeTelemetry);
 
 /**
  * Read aggregated stats over a window. Read-time derives averages from
