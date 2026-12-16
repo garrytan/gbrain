@@ -210,6 +210,7 @@ for (const backend of testBackends()) describe(`[${backend}] GST-7048 fresh-inst
 
     // 1. Local CLI write preflight from secondary sparse clone refuses mutating ops while reads and explicit --source succeed.
     const prevCwd = process.cwd();
+    const prevExitCode = process.exitCode;
     try {
       process.chdir(secondary);
       const putOp = operations.find(o => o.name === 'put_page')!;
@@ -239,12 +240,15 @@ for (const backend of testBackends()) describe(`[${backend}] GST-7048 fresh-inst
       const mutCallOut: string[] = [];
       await runCall(engine, ['sync_brain', JSON.stringify({ repo: secondary, dry_run: true })], async s => { mutCallOut.push(s); });
       expect(mutCallOut.join('')).toContain('non-canonical checkout');
+      expect(process.exitCode).not.toBe(0);
+      process.exitCode = prevExitCode;
       // Cold gbrain append CLI path (pageWriteCaller) refuses from non-canonical sparse checkout.
       await withEnv({ GBRAIN_HOME: home }, async () => {
         const caller = pageWriteCaller(async () => engine, null, { teardown: false });
         await expect(caller.call('append_page', { slug, text: 'from sparse', request_id: randomUUID() })).rejects.toMatchObject({ code: 'invalid_params' });
       });
     } finally {
+      process.exitCode = prevExitCode;
       process.chdir(prevCwd);
     }
     // R2: sync_brain with explicit repo=<secondary> from neutral cwd refuses non-canonical duplicate checkout before syncing.
