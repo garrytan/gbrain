@@ -704,7 +704,40 @@ describe('end-to-end dispatchToolCall, zero-DDL search_telemetry rollup, value c
     expect(multiVecRecords[2]!.attempts.vector_pool).toBe(1);
     expect(multiVecRecords[2]!.arm_statuses.vector).toBe('timeout');
 
-    // 3. Invalid-date 22007 and 22008 errors (direct and wrapped in cause) are excluded as client rejections
+    // 2b. Mixed real searchVectorPool + concurrent non-pool trackSearchArm counts each once without double-counting or untracked bleed
+    const mixedVecRecords: SearchOutcomeRecord[] = [];
+    await withSearchOutcomeObserver(r => mixedVecRecords.push(r), async () => {
+      await withSearchOutcome('query', dummyCtx, { query: 'beta-mixed' }, async () => {
+        await Promise.all([
+          trackSearchArm('vector', async () =>
+            searchVectorPool(
+              1, 10, true, true, 'pglite',
+              async () => ({ rows: [{ page_id: 1 }], candidatePool: 1 }),
+              async () => false,
+              undefined,
+              false,
+            ),
+          ),
+          trackSearchArm('vector', async () => {
+            await withoutSearchOutcomeTracking(async () => {
+              await searchVectorPool(
+                1, 10, true, true, 'pglite',
+                async () => ({ rows: [{ page_id: 99 }], candidatePool: 1 }),
+                async () => false,
+                undefined,
+                false,
+              );
+            });
+            return [{ page_id: 2 }];
+          }),
+        ]);
+        return { results: [{ page_id: 1 }, { page_id: 2 }] };
+      });
+    });
+    expect(mixedVecRecords).toHaveLength(1);
+    expect(mixedVecRecords[0]!.attempts.vector_pool).toBe(2);
+
+    // 3. Invalid-date 22007/22008 errors are excluded ONLY when caller passed date bounds; server-side 22007 without date params still records failed
     const dateRecords: SearchOutcomeRecord[] = [];
     await withSearchOutcomeObserver(r => dateRecords.push(r), async () => {
       const err22007 = Object.assign(new Error('invalid input syntax for type timestamp with time zone'), { code: '22007' });
@@ -713,8 +746,11 @@ describe('end-to-end dispatchToolCall, zero-DDL search_telemetry rollup, value c
       });
       await expect(withSearchOutcome('search', dummyCtx, { query: 'gamma', since: 'not-a-date' }, async () => { throw err22007; })).rejects.toThrow();
       await expect(withSearchOutcome('search', dummyCtx, { query: 'gamma', until: '2026-99-99' }, async () => { throw err22008Wrapped; })).rejects.toThrow();
+      await expect(withSearchOutcome('search', dummyCtx, { query: 'gamma-no-date-param' }, async () => { throw err22007; })).rejects.toThrow();
     });
-    expect(dateRecords).toHaveLength(0);
+    expect(dateRecords).toHaveLength(1);
+    expect(dateRecords[0]!.outcome).toBe('failed');
+    expect(dateRecords[0]!.hard_error_code).toBe('22007');
 
     // 4. addSearchOutcomeTelemetryRow guards prototype keys via Object.hasOwn and validates hard_error codes via regex
     const acc = createSearchOutcomeStatsAccumulator();

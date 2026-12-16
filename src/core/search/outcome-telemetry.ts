@@ -177,6 +177,9 @@ const CLIENT_REJECTION_CODES: ReadonlySet<string> = new Set([
   'search_mode_local_only',
   'search_offset_over_cap',
   'search_cursor_requires_keyword',
+]);
+
+const CLIENT_DATE_REJECTION_CODES: ReadonlySet<string> = new Set([
   '22007',
   '22008',
 ]);
@@ -302,15 +305,26 @@ export function classifyOutcomeErrorCode(err: unknown, depth = 0): string {
   return 'error';
 }
 
-function isClientRejectionError(err: unknown, depth = 0): boolean {
+function hasCallerDateBounds(params: Record<string, unknown>): boolean {
+  return (
+    hasNonEmptyArrayOrString(params.since) ||
+    hasNonEmptyArrayOrString(params.until) ||
+    hasNonEmptyArrayOrString(params.afterDate) ||
+    hasNonEmptyArrayOrString(params.beforeDate)
+  );
+}
+
+function isClientRejectionError(err: unknown, hasDateBounds = false, depth = 0): boolean {
   if (!err || typeof err !== 'object') return false;
   const code = (err as { code?: unknown }).code;
-  if (typeof code === 'string' && CLIENT_REJECTION_CODES.has(code)) return true;
+  if (typeof code === 'string' && (CLIENT_REJECTION_CODES.has(code) || (hasDateBounds && CLIENT_DATE_REJECTION_CODES.has(code)))) {
+    return true;
+  }
   const name = (err as { name?: unknown }).name;
   if (name === 'EmbeddingColumnNotRegisteredError' || name === 'EmbeddingDisabledError') return true;
   if (depth < 2) {
     const cause = (err as { cause?: unknown }).cause;
-    if (cause && cause !== err && isClientRejectionError(cause, depth + 1)) return true;
+    if (cause && cause !== err && isClientRejectionError(cause, hasDateBounds, depth + 1)) return true;
   }
   return false;
 }
@@ -428,18 +442,20 @@ class SearchOutcomeTracker {
   }
 }
 
-const vectorArmAttemptSlot = new AsyncLocalStorage<{ recorded: boolean }>();
+const vectorArmAttemptSlot = new AsyncLocalStorage<{ tracker: SearchOutcomeTracker; recorded: boolean }>();
 
 function activeTracker(): SearchOutcomeTracker | undefined {
   return currentSearchOutcomeSlot<SearchOutcomeTracker>();
 }
 
 export function recordSearchArmAttempt(kind: SearchAttemptKind): void {
-  if (kind !== 'keyword') {
+  const tracker = activeTracker();
+  if (!tracker) return;
+  if (kind.startsWith('vector_')) {
     const slot = vectorArmAttemptSlot.getStore();
-    if (slot) slot.recorded = true;
+    if (slot && slot.tracker === tracker) slot.recorded = true;
   }
-  activeTracker()?.bumpAttempt(kind);
+  tracker.bumpAttempt(kind);
 }
 
 function totalVectorAttempts(tracker: SearchOutcomeTracker): number {
@@ -455,7 +471,7 @@ export function recordSearchArmSuccess(arm: SearchArmName): void {
   const tracker = activeTracker();
   if (!tracker) return;
   if (arm === 'vector' && totalVectorAttempts(tracker) === 0) {
-    tracker.bumpAttempt('vector_pool');
+    recordSearchArmAttempt('vector_pool');
   }
   tracker.markArmSuccess(arm);
 }
@@ -526,7 +542,7 @@ export async function trackSearchArm<T>(arm: SearchArmName, work: () => Promise<
   const tracker = activeTracker();
   if (!tracker) return work();
   if (arm !== 'vector') tracker.bumpAttempt(arm);
-  const vectorSlot = arm === 'vector' ? { recorded: false } : undefined;
+  const vectorSlot = arm === 'vector' ? { tracker, recorded: false } : undefined;
   const runWork = () => (vectorSlot ? vectorArmAttemptSlot.run(vectorSlot, work) : work());
   try {
     const res = await runWork();
@@ -663,7 +679,7 @@ export async function withSearchOutcome<T>(
       if (origEmit && lastRetrievalMeta !== undefined) {
         origEmit('retrieval', lastRetrievalMeta);
       }
-      if (!isClientRejectionError(err)) {
+      if (!isClientRejectionError(err, hasCallerDateBounds(params))) {
         const degraded = [...tracker.capturedDegraded, ...extractDegraded(lastRetrievalMeta)];
         const record = tracker.finalize({
           resultsCount: 0,

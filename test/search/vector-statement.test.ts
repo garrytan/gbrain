@@ -124,8 +124,8 @@ describe('vector index walk statement', () => {
     expect(walkHits).toContain('AND p.source_id = ANY($4::text[])');
     expect(walkHits).toContain(`COALESCE(p.frontmatter->>'visibility'`);
     expect(walkHits).toContain('ann.body_generation');
-    expect(walkHits).not.toContain('ORDER BY ann.distance');
-    expect(walkHits).toContain(`LIMIT $${stmt.innerLimitIdx + 1}::int`);
+    expect(walkHits).toContain('ORDER BY ann.distance, ann.id');
+    expect(walkHits.indexOf('ORDER BY ann.distance, ann.id')).toBeLessThan(walkHits.indexOf(`LIMIT $${stmt.innerLimitIdx + 1}::int`));
     const candidates = walk.slice(walk.indexOf('hnsw_candidates AS ('), walk.indexOf('scored AS ('));
     expect(candidates).toContain(`CROSS JOIN LATERAL (SELECT ${INDEX_WALK_CHUNK_COLUMNS.map(c => `c.${c}`).join(', ')} FROM content_chunks c WHERE c.id = p.walk_chunk_id OFFSET 0) cc`);
     expect(candidates).not.toContain('SELECT * FROM content_chunks');

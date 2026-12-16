@@ -524,16 +524,16 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
           p.*
         FROM ann
         -- Key probes behind OFFSET 0 fences: one page and source lookup per
-        -- streamed ANN row, stopping as soon as innerLimit eligible rows pass
-        -- page filters and visibility (#6728, GST-7032). A plain join let the
-        -- planner materialize the whole scope's chunk-page join under the ANN
-        -- loop and rescan it per row, spilling past work_mem on large scopes.
+        -- streamed ANN row, then sort surviving (distance, id) hits to
+        -- innerLimit so relaxed_order and equal-distance ties keep exact
+        -- window cut order before probing content_chunks (#6728, GST-7032).
         CROSS JOIN LATERAL (SELECT ${INDEX_WALK_PAGE_COLUMNS.map(c => `pg.${c}`).join(', ')} FROM pages pg WHERE pg.id = ann.page_id OFFSET 0) p
         CROSS JOIN LATERAL (SELECT src.archived FROM sources src WHERE src.id = p.source_id OFFSET 0) s
         WHERE true
           ${pageFilters.join('\n          ')}
           ${hardExcludeClause}
           ${walkVisibilityClause}
+        ORDER BY ann.distance, ann.id
         LIMIT ${innerLimitParam}::int
       ),
       hnsw_candidates AS (
