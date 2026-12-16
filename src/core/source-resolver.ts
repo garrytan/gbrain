@@ -13,13 +13,13 @@
  * commands (Steps 4/5), and the operation layer (Step 2+).
  */
 
-import { readFileSync, lstatSync, type Stats } from 'fs';
+import { existsSync, readFileSync, lstatSync, type Stats } from 'fs';
 import { syncDispatchRow } from './sync-dispatch-read.ts';
 import { join, dirname, isAbsolute, resolve } from 'path';
 import type { BrainEngine } from './engine.ts';
 import { requestSnapshotRead } from './config-snapshot.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
-import type { ExplicitReadBinding } from './ops/contract.ts';
+import { opError, type ExplicitReadBinding, type OperationError } from './ops/contract.ts';
 import { isSourceFederated, parseSourceConfig } from './sources-load.ts';
 import { SOURCE_ID_RE, isValidSourceId, ALL_SOURCES } from './source-id.ts';
 import { isTrustedDotfile, realpathOrResolve, realpathOrResolveAsync } from './path-confine.ts';
@@ -1211,6 +1211,118 @@ export async function sourceGuardBlocksWrite(
 /** Test seam: reset the cached sources-query shape (module-level memo). */
 export function __resetSourceGuardQueryShape(): void {
   sourcesQueryShape = null;
+}
+
+export interface NonCanonicalCheckoutConflict {
+  cwdRoot: string;
+  canonicalSourceId: string;
+  canonicalRoot: string;
+  origin: string;
+  sparse: boolean;
+}
+
+function hasGitAncestor(startDir: string): boolean {
+  let cur = resolve(startDir);
+  for (;;) {
+    if (existsSync(join(cur, '.git'))) return true;
+    const parent = dirname(cur);
+    if (parent === cur) return false;
+    cur = parent;
+  }
+}
+
+/**
+ * GST-7048: detects when a local CLI write runs from a non-canonical Git clone
+ * (often a sparse checkout) that shares its normalized `origin` URL with an active
+ * registered source's canonical `local_path` (or legacy `sync.repo_path`).
+ * Fast-exits with zero git spawns when `cwd` is not inside any Git checkout.
+ */
+export async function detectNonCanonicalDuplicateCheckout(
+  engine: BrainEngine,
+  cwd: string = hookSessionCwd(),
+): Promise<NonCanonicalCheckoutConflict | null> {
+  if (!hasGitAncestor(cwd)) return null;
+  let registered: RegisteredSource[];
+  try {
+    registered = (await listRegisteredLocalPathSources(engine)).filter(r => r.archived !== true && isAbsolute(r.local_path));
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    if (isAbortOrDeadlineError(err)) throw err;
+    return null;
+  }
+  const candidates: Array<{ root: string; source_id: string }> = registered.map(r => ({ root: r.local_path, source_id: r.id }));
+  try {
+    const legacyRoot = await engine.getConfig('sync.repo_path');
+    if (legacyRoot && isAbsolute(legacyRoot) && !candidates.some(c => c.root === legacyRoot)) {
+      candidates.push({ root: legacyRoot, source_id: 'default' });
+    }
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    if (isAbortOrDeadlineError(err)) throw err;
+  }
+  if (!candidates.length) return null;
+  const { findCanonicalDuplicateOrigin, gitWorktreeTopLevel } = await import('./git/remote-origin.ts');
+  const top = gitWorktreeTopLevel(cwd);
+  if (!top) return null;
+  const match = findCanonicalDuplicateOrigin(top, candidates);
+  if (!match) return null;
+  return {
+    cwdRoot: realpathOrResolve(top),
+    canonicalSourceId: match.source_id ?? 'default',
+    canonicalRoot: match.root,
+    origin: match.origin,
+    sparse: match.sparse,
+  };
+}
+
+/**
+ * GST-7048: structured preflight refusal when a local mutating CLI command runs
+ * from a non-canonical duplicate-origin checkout. Callers with a command-specific
+ * override flag pass it in as `overrideFlag` (never spell non-universal flags in
+ * this module: scripts/generate-flag-registry.ts scans it one level deep).
+ */
+export function nonCanonicalCheckoutError(
+  command: string,
+  conflict: NonCanonicalCheckoutConflict,
+  overrideFlag?: string,
+): OperationError {
+  return opError(
+    'invalid_params',
+    `Refusing ${command} from non-canonical checkout ${conflict.cwdRoot}${conflict.sparse ? ' (sparse checkout)' : ''}: it shares Git origin ${conflict.origin} with registered canonical source '${conflict.canonicalSourceId}' at ${conflict.canonicalRoot}.`,
+    `Run from the canonical checkout ${conflict.canonicalRoot}, or target the source explicitly with --source ${conflict.canonicalSourceId}${overrideFlag ? ` (or pass ${overrideFlag} to override deliberately)` : ''}.`,
+    {
+      detail: JSON.stringify({
+        reason: conflict.sparse ? 'noncanonical_sparse_checkout' : 'noncanonical_duplicate_checkout',
+        cwd_root: conflict.cwdRoot,
+        canonical_source_id: conflict.canonicalSourceId,
+        canonical_root: conflict.canonicalRoot,
+        origin: conflict.origin,
+        sparse: conflict.sparse,
+      }),
+      why: `This checkout is a separate clone of ${conflict.origin}, not the registered canonical checkout ${conflict.canonicalRoot}${conflict.sparse ? ', and Git sparse-checkout is enabled here' : ''}; writing from here risks misrouted source selection or uncommitted out-of-cone files.`,
+      fix: {
+        argv: ['gbrain', 'sources', 'status', conflict.canonicalSourceId, '--json'],
+        consent: [],
+        actor: 'agent',
+        requires_exclusive: false,
+        why: 'Read-only: inspects the canonical source checkout and sync state.',
+        verify: { argv: ['gbrain', 'sources', 'status', conflict.canonicalSourceId, '--json'] },
+      },
+    },
+  );
+}
+
+/** GST-7048: preflight guard for CLI mutating ops when source resolution fell through to an ambient tier. */
+export async function assertCanonicalCheckoutForWrite(
+  engine: BrainEngine,
+  op: { name?: string; mutating?: boolean; cliHints?: { name?: string } } | undefined,
+  params: Record<string, unknown>,
+  sourceImplicit: boolean,
+  sourceFromCheckout: boolean,
+): Promise<void> {
+  if (op?.mutating !== true || !sourceImplicit || sourceFromCheckout || params.source_id !== undefined) return;
+  const conflict = await detectNonCanonicalDuplicateCheckout(engine);
+  if (conflict) throw nonCanonicalCheckoutError(op.cliHints?.name ?? op.name ?? 'write', conflict);
 }
 
 /** Exposed for tests. */

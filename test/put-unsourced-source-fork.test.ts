@@ -150,6 +150,81 @@ describe('an unsourced local put does not fork a page that lives in another sour
     expect(out.body?.source_id).toBe('default');
     expect(lines).toContain("[gbrain] sole non-default source 'vault' exists, but 'default' is non-empty — routing to 'default' (#3070 emptiness guard). Pass --source vault or set sources.default to target it.");
   }, 120_000);
+
+  test('GST-7048: unsourced local edit_page and append_page refuse with canonical-source redirect naming --source-id vault, while remote=true leaks nothing', async () => {
+    const snap = (await engine.readPageSnapshot(SLUG, { sourceId: 'vault' }))!;
+    // Trusted local unsourced edit_page (real + dry_run)
+    for (const dryRun of [false, true]) {
+      const out = await dispatchToolCall(engine, 'edit_page', {
+        slug: SLUG,
+        expected_revision: snap.revision,
+        edits: [{ old_text: 'acme-example', new_text: 'widget-co' }],
+        ...(dryRun ? { dry_run: true } : { request_id: randomUUID() }),
+      }, { remote: false, sourceId: 'default', localSourceImplicit: true, takesHoldersAllowList: ['world'] });
+      expect(out.isError).toBe(true);
+      const err = JSON.parse(out.content.map(c => c.text).join('\n')) as { code?: string; error?: string; detail?: string; message: string };
+      expect(err.error ?? err.code).toBe('invalid_params');
+      expect(err.detail).toBe('slug_in_other_source');
+      expect(err.message).toContain('--source-id vault');
+    }
+    // Trusted local unsourced append_page (real + dry_run)
+    for (const dryRun of [false, true]) {
+      const out = await dispatchToolCall(engine, 'append_page', {
+        slug: SLUG,
+        text: 'Appended line.',
+        request_id: randomUUID(),
+        ...(dryRun ? { dry_run: true } : {}),
+      }, { remote: false, sourceId: 'default', localSourceImplicit: true, takesHoldersAllowList: ['world'] });
+      expect(out.isError).toBe(true);
+      const err = JSON.parse(out.content.map(c => c.text).join('\n')) as { code?: string; error?: string; detail?: string; message: string };
+      expect(err.error ?? err.code).toBe('invalid_params');
+      expect(err.detail).toBe('slug_in_other_source');
+      expect(err.message).toContain('--source-id vault');
+    }
+    // Explicit source_id succeeds for both edit_page and append_page
+    const edited = await dispatchToolCall(engine, 'edit_page', {
+      slug: SLUG,
+      source_id: 'vault',
+      expected_revision: snap.revision,
+      edits: [{ old_text: 'acme-example', new_text: 'acme-example (verified)' }],
+      request_id: randomUUID(),
+    }, { remote: false, sourceId: 'default', localSourceImplicit: true, takesHoldersAllowList: ['world'] });
+    expect(edited.isError, edited.content.map(c => c.text).join('\n')).not.toBe(true);
+    const appended = await dispatchToolCall(engine, 'append_page', {
+      slug: SLUG,
+      source_id: 'vault',
+      text: 'Verified append.',
+      request_id: randomUUID(),
+    }, { remote: false, sourceId: 'default', localSourceImplicit: true, takesHoldersAllowList: ['world'] });
+    expect(appended.isError, appended.content.map(c => c.text).join('\n')).not.toBe(true);
+
+    // CRITICAL SECURITY INVARIANT: remote=true MUST NEVER leak cross-source existence!
+    const remoteEdit = await dispatchToolCall(engine, 'edit_page', {
+      slug: SLUG,
+      expected_revision: snap.revision,
+      edits: [{ old_text: 'acme-example', new_text: 'probe' }],
+      request_id: randomUUID(),
+    }, { remote: true, sourceId: 'default', localSourceImplicit: true, takesHoldersAllowList: ['world'] });
+    expect(remoteEdit.isError).toBe(true);
+    const remoteEditText = remoteEdit.content.map(c => c.text).join('\n');
+    expect(remoteEditText).not.toContain('vault');
+    expect(remoteEditText).not.toContain('slug_in_other_source');
+    expect(remoteEditText).not.toContain('--source-id');
+
+    const remoteAppend = await dispatchToolCall(engine, 'append_page', {
+      slug: SLUG,
+      text: 'Probe line.',
+      request_id: randomUUID(),
+    }, { remote: true, sourceId: 'default', localSourceImplicit: true, takesHoldersAllowList: ['world'] });
+    expect(remoteAppend.isError).toBe(true);
+    const remoteAppendText = remoteAppend.content.map(c => c.text).join('\n');
+    expect(remoteAppendText).not.toContain('vault');
+    expect(remoteAppendText).not.toContain('slug_in_other_source');
+    expect(remoteAppendText).not.toContain('--source-id');
+
+    // Default still holds no shadow copy.
+    expect(await engine.readPageSnapshot(SLUG, { sourceId: 'default', includeDeleted: true })).toBeNull();
+  }, 120_000);
 });
 
 describe('a restricted local writer is not told about pages in sources its grant does not cover (PGLite)', () => {

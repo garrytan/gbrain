@@ -78,7 +78,7 @@ export function pageWriteCaller(connect: () => Promise<BrainEngine>, source: str
     };
   }
   let engine: BrainEngine | undefined;
-  let sourceId: string | undefined;
+  let resolvedSource: { sourceId: string; localSourceImplicit: boolean; localSourceFromCheckout: boolean } | undefined;
   return {
     thin: false,
     call: async (tool, args) => {
@@ -86,12 +86,24 @@ export function pageWriteCaller(connect: () => Promise<BrainEngine>, source: str
       const delegated = await maybeDelegateLocalOperation(tool, wire, cfg, { brain: cli.brain, source, timeoutMs: cli.timeoutMs ?? undefined, writeWaitMs });
       if (delegated.handled) return delegated.result as Record<string, unknown>;
       engine ??= await connect();
-      if (sourceId === undefined) {
-        const { resolveSourceWithTier } = await import('../../core/source-resolver.ts');
-        sourceId = (await resolveSourceWithTier(engine, source)).source_id;
+      if (resolvedSource === undefined) {
+        const { resolveSourceWithTier, detectNonCanonicalDuplicateCheckout, nonCanonicalCheckoutError } = await import('../../core/source-resolver.ts');
+        const resolved = await resolveSourceWithTier(engine, source);
+        const localSourceImplicit = resolved.tier !== 'flag' && resolved.tier !== 'env' && resolved.tier !== 'dotfile';
+        const localSourceFromCheckout = resolved.tier === 'local_path';
+        if (localSourceImplicit && !localSourceFromCheckout && wire.source_id === undefined) {
+          const conflict = await detectNonCanonicalDuplicateCheckout(engine);
+          if (conflict) throw nonCanonicalCheckoutError(tool, conflict);
+        }
+        resolvedSource = { sourceId: resolved.source_id, localSourceImplicit, localSourceFromCheckout };
       }
       const { handleToolCall } = await import('../../mcp/server.ts');
-      return await replayWhilePending(() => handleToolCall(engine!, tool, wire, { sourceId, writeWaitMs }) as Promise<Record<string, unknown>>, writeWaitMs);
+      return await replayWhilePending(() => handleToolCall(engine!, tool, wire, {
+        sourceId: resolvedSource!.sourceId,
+        writeWaitMs,
+        ...(resolvedSource!.localSourceImplicit ? { localSourceImplicit: true } : {}),
+        ...(resolvedSource!.localSourceFromCheckout ? { localSourceFromCheckout: true } : {}),
+      }) as Promise<Record<string, unknown>>, writeWaitMs);
     },
     transient: () => false,
     close: async () => { if (engine && opts.teardown !== false) await finishCliTeardown({ engine, drainTimeoutMs: 1000 }); },

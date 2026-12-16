@@ -31,3 +31,13 @@ export function ownedFolderImportRefusal(dir: string): OperationError | null {
     return e;
   }
 }
+
+/** GST-7048: refuses importing from a non-canonical duplicate-origin clone unless `--allow-noncanonical-root` is set. */
+export async function duplicateOriginImportRefusal(engine: BrainEngine, importRoot: string): Promise<OperationError | null> {
+  const { detectNonCanonicalDuplicateCheckout, nonCanonicalCheckoutError } = await import('../core/source-resolver.ts');
+  const duplicate = await detectNonCanonicalDuplicateCheckout(engine, importRoot);
+  if (!duplicate) return null;
+  const err = nonCanonicalCheckoutError('import', duplicate, '--allow-noncanonical-root');
+  console.error(`Error [${err.code}]: ${err.message}\nFix: ${err.suggestion}`);
+  return err;
+}

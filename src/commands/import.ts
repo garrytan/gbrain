@@ -558,15 +558,13 @@ export async function runImport(
   }
 
   if (!allowNoncanonicalRoot) {
+    if (!opts.managedBookmark) { const dup = await (await import('./import-source-refusal.ts')).duplicateOriginImportRefusal(engine, importRoot); if (dup) throw new ImportAbortError(dup.message, 1, undefined, dup); }
     try {
       const strictRoot = (await engine.getConfig('import.require_configured_root')) === 'true';
       if (strictRoot) {
         const configuredRoots = await listConfiguredRoots(engine, sourceId ?? 'default');
         if (configuredRoots.length === 0) {
-          console.error(
-            'import.require_configured_root is enabled but the destination source has no configured root. ' +
-            'Configure its local_path or pass --allow-noncanonical-root deliberately.',
-          );
+          console.error('import.require_configured_root is enabled but the destination source has no configured root. Configure its local_path or pass --allow-noncanonical-root deliberately.');
           throw new ImportAbortError('configured-root admission has no destination root');
         }
         const refusal = configuredRootImportError(dir, configuredRoots);

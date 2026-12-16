@@ -13,14 +13,21 @@
  */
 
 import { describe, test, expect } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   assessDefaultWriteGuard,
   defaultWriteAllowedByEnv,
+  detectNonCanonicalDuplicateCheckout,
   formatDefaultWriteRefusal,
   formatDefaultWriteWarning,
   assessUnscopedDefaultWrite,
+  nonCanonicalCheckoutError,
   GBRAIN_ALLOW_DEFAULT_WRITE_ENV,
 } from '../src/core/source-resolver.ts';
+import { normalizeGitRemoteUrl } from '../src/core/git/remote-origin.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 type Dist = { defaultPages: number; nonDefaultPages: number; nonDefaultSources: number };
@@ -200,5 +207,69 @@ describe('assessUnscopedDefaultWrite warning (stdio MCP lane, keyed on the RESOL
     await withEnv({ [GBRAIN_ALLOW_DEFAULT_WRITE_ENV]: '1' }, async () => {
       expect((await assessUnscopedDefaultWrite(makeStub(BULK_NON_DEFAULT), 'seed_default', true)).warning).toBeNull();
     });
+  });
+});
+
+describe('GST-7048: normalizeGitRemoteUrl and detectNonCanonicalDuplicateCheckout', () => {
+  test('normalizes SSH SCP, HTTPS with credentials, trailing slash, and .git identically', () => {
+    expect(normalizeGitRemoteUrl('git@example.com:org-example/brain-example.git')).toBe('example.com/org-example/brain-example');
+    expect(normalizeGitRemoteUrl('https://token@EXAMPLE.COM/org-example/brain-example/')).toBe('example.com/org-example/brain-example');
+    expect(normalizeGitRemoteUrl('ssh://git@example.com/org-example/brain-example.git')).toBe('example.com/org-example/brain-example');
+  });
+
+  test('detects a secondary full or sparse clone sharing origin with a registered source and ignores canonical or unrelated clones', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'gst7048-sr-'));
+    try {
+      const bare = join(tmp, 'remote.git');
+      const otherBare = join(tmp, 'other.git');
+      const canonical = join(tmp, 'canonical');
+      const secondarySparse = join(tmp, 'secondary-sparse');
+      const unrelated = join(tmp, 'unrelated');
+      const plainDir = join(tmp, 'plain');
+      mkdirSync(plainDir, { recursive: true });
+      const gitEnv = { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.com' };
+      execFileSync('git', ['init', '-q', '--bare', '-b', 'main', bare]);
+      execFileSync('git', ['init', '-q', '--bare', '-b', 'main', otherBare]);
+      execFileSync('git', ['clone', '-q', bare, canonical], { stdio: 'ignore' });
+      execFileSync('git', ['-C', canonical, 'checkout', '-q', '-b', 'main']);
+      mkdirSync(join(canonical, 'docs'), { recursive: true });
+      mkdirSync(join(canonical, 'people'), { recursive: true });
+      writeFileSync(join(canonical, 'docs', 'index.md'), 'docs\n');
+      writeFileSync(join(canonical, 'people', 'alice-example.md'), 'alice\n');
+      execFileSync('git', ['-C', canonical, 'add', '.']);
+      execFileSync('git', ['-C', canonical, 'commit', '-qm', 'init'], { env: gitEnv });
+      execFileSync('git', ['-C', canonical, 'push', '-q', '-u', 'origin', 'main']);
+
+      execFileSync('git', ['clone', '-q', '--sparse', bare, secondarySparse], { stdio: 'ignore' });
+      execFileSync('git', ['-C', secondarySparse, 'sparse-checkout', 'set', '--cone', 'docs']);
+      execFileSync('git', ['clone', '-q', otherBare, unrelated], { stdio: 'ignore' });
+
+      const stubEngine = {
+        kind: 'pglite' as const,
+        async listLocalPathSources() { return [{ id: 'vault', local_path: canonical, archived: false }]; },
+        async getConfig() { return null; },
+      } as unknown as Parameters<typeof detectNonCanonicalDuplicateCheckout>[0];
+
+      expect(await detectNonCanonicalDuplicateCheckout(stubEngine, plainDir)).toBeNull();
+      expect(await detectNonCanonicalDuplicateCheckout(stubEngine, canonical)).toBeNull();
+      expect(await detectNonCanonicalDuplicateCheckout(stubEngine, join(canonical, 'people'))).toBeNull();
+      expect(await detectNonCanonicalDuplicateCheckout(stubEngine, unrelated)).toBeNull();
+
+      const conflict = await detectNonCanonicalDuplicateCheckout(stubEngine, secondarySparse);
+      expect(conflict).not.toBeNull();
+      expect(conflict!.canonicalSourceId).toBe('vault');
+      expect(conflict!.canonicalRoot).toBe(realpathSync(canonical));
+      expect(conflict!.cwdRoot).toBe(realpathSync(secondarySparse));
+      expect(conflict!.sparse).toBe(true);
+
+      const err = nonCanonicalCheckoutError('put', conflict!);
+      expect(err.code).toBe('invalid_params');
+      expect(err.message).toContain(realpathSync(canonical));
+      expect(err.message).toContain('sparse checkout');
+      expect(err.suggestion).toContain('--source vault');
+      expect(JSON.parse(err.detail!)).toMatchObject({ reason: 'noncanonical_sparse_checkout', canonical_source_id: 'vault', sparse: true });
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
