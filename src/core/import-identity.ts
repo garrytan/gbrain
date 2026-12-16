@@ -52,10 +52,15 @@ export async function decideImportIdentity(engine: BrainEngine, input: ImportIde
   try {
     dup = await engine.findDuplicatePage(input.sourceId, { hash: input.hash, frontmatterId: input.frontmatterId, excludeSlug: input.slug });
   } catch (err) {
-    throw new Error(
+    // The driver's code stays on the error (and the error is its cause): a lost connection or contention is then
+    // released and prepared again like anywhere else in a write's preparation, instead of failing it terminally as an
+    // unexpected owner exception (coordinator.ts transientDatabaseFailure reads the code).
+    const code = (err as { code?: unknown } | null)?.code;
+    throw Object.assign(new Error(
       `[import] dedup pre-check failed for ${input.sourcePath ?? input.slug}: ` +
-      `${(err as Error).message}. Re-run import after DB recovery.`
-    );
+      `${(err as Error).message}. Re-run import after DB recovery.`,
+      { cause: err },
+    ), typeof code === 'string' ? { code } : {});
   }
   if (!dup) return { kind: 'none' };
   const dupPage = await engine.getPage(dup.slug, { sourceId: input.sourceId });
