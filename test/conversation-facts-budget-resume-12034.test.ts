@@ -35,12 +35,14 @@ import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { setRowTier } from '../src/core/trust/page-handlers.ts';
 import { __setConversationBatchCapsForTests, countConversationFactsOutside, publishConversationFacts } from '../src/core/facts/conversation-publication.ts';
+import { derivationNeedles } from '../src/core/page-body/segment-derive.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import {
   countPriorFactsForWholePageSnapshot,
   formatBudgetCutSummaryLines,
   isValidWholePageProgressOutput,
   mergeBudgetCutResultCounts,
+  sourceWindowKey,
   validateManagedSegmentsPublication,
   validateManagedWholePageProgress,
   WHOLE_PAGE_OCCURRENCE_ID,
@@ -1930,6 +1932,200 @@ for (const backend of testBackends()) {
         expect(afterHoldManaged.every((r) => r.fact.includes(' v2 '))).toBe(true);
         expect(await progressRowsForSlug(brain.engine, stgSlug)).toHaveLength(0);
       }, { open: managedOpen() });
+    }, 120_000);
+
+    test('v2-p3 purge tombstones, active derivation purge sweep, and gate-blocked segmented dedup (red-team#1 + red-team#2)', async () => {
+      await withUnmanagedBrain(async (engine) => {
+        // Case 1 (red-team#1 unmanaged): fact_purges tombstone filtered before staging, and active derivation purge sweep never crashes
+        const slug = 'conversations/v2p3-purge-staged';
+        await engine.putPage(slug, { type: 'conversation', title: 'V2P3 Purge Staged', compiled_truth: multiSegmentConversation(4, { prefix: 'PRG' }), timeline: '', frontmatter: {} });
+        let gen = 'v1'; let outTok = 1_000;
+        __setChatTransportForTests(async ({ messages }) => {
+          const prompt = messages.map((m) => m.content).join('\n');
+          const m = prompt.match(/\b(PRG-\d{2})\b/);
+          const tag = m ? m[1]! : 'PRG-00';
+          const fact = tag === 'PRG-01'
+            ? `Acme Example ${gen} ${tag} secret-tombstone-claim`
+            : `Acme Example ${gen} ${tag} normal-claim`;
+          return { text: JSON.stringify({ facts: [{ fact, kind: 'event', entity: null, confidence: 0.9, notability: 'high' }] }), blocks: [], stopReason: 'end', model: MODEL, providerId: 'anthropic', usage: { input_tokens: 1_000, output_tokens: outTok, cache_read_tokens: 0, cache_creation_tokens: 0 } };
+        });
+        await runExtractConversationFactsCore(engine, { sourceId: 'default', slug, sleepMs: 0, maxCostUsd: 5.0, noEmbed: true });
+
+        // Insert a fact_purges tombstone matching PRG-01's v2 fact text
+        const purgedFact = 'Acme Example v2 PRG-01 secret-tombstone-claim';
+        await engine.executeRaw(
+          `INSERT INTO fact_purges (source_id, subject, fact_hash, visibility, request_id)
+           VALUES ('default', '*', gbrain_fact_fingerprint($1), 'private', $2::uuid)`,
+          [purgedFact, randomUUID()],
+        );
+        gen = 'v2'; outTok = 32_000;
+        const cut1 = await runExtractConversationFactsCore(engine, { sourceId: 'default', slug, sleepMs: 0, force: true, maxCostUsd: 1.0, noEmbed: true });
+        expect(cut1.pages_partial).toBe(1);
+        expect(cut1.facts_skipped_purged).toBe(1);
+        const staged1 = await stagedRowsForSlug(engine, slug);
+        const stagedJson1 = JSON.stringify(staged1.map((r) => r.output));
+        expect(stagedJson1).not.toContain('secret-tombstone-claim');
+        expect(stagedJson1).toContain('PRG-02 normal-claim');
+
+        // Active page_segment_derivation_purges sweep covering this page refuses staging via DerivationWriteRefused -> caught cleanly
+        const pageRow = (await engine.getPage(slug, { sourceId: 'default' }))!;
+        const dn1 = await derivationNeedles(engine, ['normal-claim']);
+        await engine.executeRaw(
+          `INSERT INTO page_segment_derivation_purges (request_id, source_id, needles, patterns, page_ids)
+           VALUES ($1::uuid, 'default', $2::text[], $3::text[], ARRAY[$4::int])`,
+          [randomUUID(), dn1.needles, dn1.patterns, pageRow.id],
+        );
+        const cut2 = await runExtractConversationFactsCore(engine, { sourceId: 'default', slug, sleepMs: 0, force: true, maxCostUsd: 1.0, noEmbed: true });
+        expect(cut2.pages_failed).toBe(0);
+        expect(cut2.pages_partial ?? 0).toBe(0);
+        expect(await stagedRowsForSlug(engine, slug)).toHaveLength(0);
+        // Standing v1 facts remain completely intact
+        const standing = (await activeFactsForSlug(engine, slug)).filter((r) => r.source !== TERMINAL_AUDIT_SOURCE);
+        expect(standing).toHaveLength(4);
+        expect(standing.every((r) => r.fact.includes(' v1 '))).toBe(true);
+
+        // Case 2 (red-team#2): publishConversationFacts deduplicates against retained rows when effectiveGateBlocked is true on segmented publish
+        const dedupSlug = 'conversations/v2p3-gate-dedup';
+        await engine.putPage(dedupSlug, { type: 'conversation', title: 'V2P3 Gate Dedup', compiled_truth: multiSegmentConversation(2, { prefix: 'GDD' }), timeline: '', frontmatter: {} });
+        const win = { occurrence_id: 0, window_ordinal: 0, window_text_sha: bytesToHex(sha256Bytes('gdd-w1')) };
+        const winKey = sourceWindowKey(win);
+        const row = {
+          fact: 'Acme Example retained GDD-01 milestone led by Alice Example',
+          kind: 'event' as const,
+          entity_slug: null,
+          source: 'cli:extract-conversation-facts',
+          source_session: 'cli:extract-conversation-facts:test',
+          confidence: 0.9,
+          notability: 'high' as const,
+          visibility: 'private' as const,
+          valid_from: new Date('2026-04-10T00:30:00.000Z'),
+          valid_until: null,
+        };
+        const firstPub = await publishConversationFacts(engine, 'default', dedupSlug, [row], {
+          scope: 'full',
+          segments: { replace: [winKey], live: [winKey], moves: [], windows: [win], relink_carry_all: true, dedup_same_page: false },
+        });
+        expect(firstPub.facts_inserted).toBe(1);
+        const blockedPub = await publishConversationFacts(engine, 'default', dedupSlug, [row], {
+          scope: 'full',
+          priorGateBlocked: true,
+          segments: { replace: [winKey], live: [winKey], moves: [], windows: [win], relink_carry_all: true, dedup_same_page: false, prior_gate_blocked: true },
+        });
+        expect(blockedPub.facts_inserted).toBe(0);
+        expect(blockedPub.duplicates_skipped).toBe(1);
+        expect(await activeFactsForSlug(engine, dedupSlug)).toHaveLength(1);
+      });
+
+      // Case 3 (red-team#1 managed): active derivation purge sweep on one page never rolls back sibling page in the SAME managed batch
+      await managedBrain(async (brain) => {
+        await seedConfig(brain.engine);
+        const slugB = 'conversations/01-v2p3-mgd-sibling-b';
+        const slugA = 'conversations/02-v2p3-mgd-sweep-a';
+        await putManagedPage(brain, slugB, multiSegmentConversation(2, { prefix: 'MPB', includeFrontmatter: true, title: 'V2P3 Mgd B' }));
+        await putManagedPage(brain, slugA, multiSegmentConversation(4, { prefix: 'MPA', includeFrontmatter: true, title: 'V2P3 Mgd A' }));
+        let gen = 'v1'; let outTokForA = 1_000;
+        __setChatTransportForTests(async ({ messages }) => {
+          const prompt = messages.map((m) => m.content).join('\n');
+          const m = prompt.match(/\b(MP[AB]-\d{2})\b/);
+          const tag = m ? m[1]! : 'MPA-00';
+          const outTok = tag.startsWith('MPA-') ? outTokForA : 1_000;
+          return { text: JSON.stringify({ facts: [{ fact: `Acme Example ${gen} ${tag} sweep-needle-text`, kind: 'event', entity: null, confidence: 0.9, notability: 'high' }] }), blocks: [], stopReason: 'end', model: MODEL, providerId: 'anthropic', usage: { input_tokens: 1_000, output_tokens: outTok, cache_read_tokens: 0, cache_creation_tokens: 0 } };
+        });
+        await runExtractConversationFactsCore(brain.engine, { sourceId: 'default', slug: slugA, sleepMs: 0, maxCostUsd: 5.0, noEmbed: true });
+        const pageA = (await brain.engine.getPage(slugA, { sourceId: 'default' }))!;
+        const dnA = await derivationNeedles(brain.engine, ['sweep-needle-text']);
+        await brain.engine.executeRaw(
+          `INSERT INTO page_segment_derivation_purges (request_id, source_id, needles, patterns, page_ids)
+           VALUES ($1::uuid, 'default', $2::text[], $3::text[], ARRAY[$4::int])`,
+          [randomUUID(), dnA.needles, dnA.patterns, pageA.id],
+        );
+        // Single multi-page --force run puts sibling slugB (2/2 clean) + slugA (2/4 cut, staged derivation refused by sweep) in ONE batch
+        gen = 'v2'; outTokForA = 32_000;
+        const batchRes = await runExtractConversationFactsCore(brain.engine, { sourceId: 'default', sleepMs: 0, force: true, maxCostUsd: 1.0, noEmbed: true });
+        expect(batchRes.pages_failed).toBe(0);
+        expect(batchRes.pages_processed).toBe(1);
+        expect((await activeFactsForSlug(brain.engine, slugB)).filter((r) => r.source !== TERMINAL_AUDIT_SOURCE)).toHaveLength(2);
+        expect(await stagedRowsForSlug(brain.engine, slugA)).toHaveLength(0);
+        const stillV1 = (await activeFactsForSlug(brain.engine, slugA)).filter((r) => r.source !== TERMINAL_AUDIT_SOURCE);
+        expect(stillV1).toHaveLength(4);
+        expect(stillV1.every((r) => r.fact.includes(' v1 '))).toBe(true);
+      }, { open: managedOpen() });
+    }, 120_000);
+
+    test('v2-p3 staged --segment-limit resume, validator negative paths, and missing staged-row recovery (specialist-batched#1–#4)', async () => {
+      // Case 1 (specialist-batched#2 + #4): negative validator coverage for progress output, managed progress, and segments publication
+      const shaHex = bytesToHex(sha256Bytes('seg-0'));
+      const goodCompleted = [{ ordinal: 0, sha: shaHex, facts: 1, read: true }];
+      expect(isValidWholePageProgressOutput({ v: 1, segment_count: 1, completed: goodCompleted, newest_end: '2026-04-10T01:00:00.000Z' })).toBe(false); // completed.length >= segment_count
+      expect(isValidWholePageProgressOutput({ v: 1, segment_count: 4, completed: goodCompleted, newest_end: null })).toBe(false); // completed > 0 with null newest_end
+      expect(validateManagedWholePageProgress({ action: 'upsert', segment_sha256_hex: 'not-hex', context_hash_hex: shaHex, output: { v: 1, segment_count: 2, completed: goodCompleted, newest_end: '2026-04-10T01:00:00.000Z' } }, false)).not.toBeNull();
+      expect(validateManagedWholePageProgress({
+        action: 'upsert', segment_sha256_hex: shaHex, context_hash_hex: shaHex,
+        output: { v: 1, segment_count: 2, completed: goodCompleted, newest_end: '2026-04-10T01:00:00.000Z', staged: false },
+        staged_segments: [{ ordinal: 0, sha: shaHex, rows: [] }],
+      }, false)).not.toBeNull();
+      expect(validateManagedWholePageProgress({
+        action: 'upsert', segment_sha256_hex: shaHex, context_hash_hex: shaHex,
+        output: { v: 1, segment_count: 2, completed: goodCompleted, newest_end: '2026-04-10T01:00:00.000Z', staged: true },
+        staged_segments: [{ ordinal: 0, sha: shaHex, rows: [] }], // row count mismatch: completed.facts=1 vs rows.length=0
+      }, false)).not.toBeNull();
+      expect(validateManagedSegmentsPublication({
+        replace: ['0:not-an-iso:2026-04-10T01:00:00.000Z:' + shaHex],
+        live: null, moves: [], windows: [], relink_carry_all: false,
+      }, 0)).not.toBeNull();
+      expect(validateManagedSegmentsPublication({
+        replace: [], live: null, moves: [], windows: [], relink_carry_all: false,
+      }, 1)).not.toBeNull(); // windows.length !== rowCount
+
+      await withUnmanagedBrain(async (engine) => {
+        // Case 2 (specialist-batched#1 + #3): resuming a staged checkpoint with --segment-limit advances incrementally and completes cleanly
+        const limSlug = 'conversations/v2p3-staged-seglimit';
+        await engine.putPage(limSlug, { type: 'conversation', title: 'V2P3 Staged SegLimit', compiled_truth: multiSegmentConversation(4, { prefix: 'SLM' }), timeline: '', frontmatter: {} });
+        let gen = 'v1'; let outTok = 1_000;
+        __setChatTransportForTests(async ({ messages }) => {
+          const prompt = messages.map((m) => m.content).join('\n');
+          const m = prompt.match(/\b(SLM-\d{2})\b/);
+          const tag = m ? m[1]! : 'SLM-00';
+          return { text: JSON.stringify({ facts: [{ fact: `Acme Example ${gen} ${tag} led by Alice Example`, kind: 'event', entity: null, confidence: 0.9, notability: 'high' }] }), blocks: [], stopReason: 'end', model: MODEL, providerId: 'anthropic', usage: { input_tokens: 1_000, output_tokens: outTok, cache_read_tokens: 0, cache_creation_tokens: 0 } };
+        });
+        await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: limSlug, sleepMs: 0, maxCostUsd: 5.0, noEmbed: true });
+        gen = 'v2'; outTok = 32_000;
+        const step1 = await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: limSlug, sleepMs: 0, force: true, maxCostUsd: 1.0, noEmbed: true });
+        expect(step1.pages_partial).toBe(1);
+        expect(await stagedRowsForSlug(engine, limSlug)).toHaveLength(2);
+        // Resume with --segment-limit 1: processes seg 3 into staging, keeps segs 1+2 staged, standing v1 still live
+        outTok = 1_000;
+        const step2 = await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: limSlug, sleepMs: 0, segmentLimit: 1, maxCostUsd: 5.0, noEmbed: true });
+        expect(step2.pages_partial).toBe(1);
+        expect(await stagedRowsForSlug(engine, limSlug)).toHaveLength(3);
+        expect((await activeFactsForSlug(engine, limSlug)).filter((r) => r.source !== TERMINAL_AUDIT_SOURCE).every((r) => r.fact.includes(' v1 '))).toBe(true);
+        // Final resume completes all 4 v2 facts atomically
+        const step3 = await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: limSlug, sleepMs: 0, maxCostUsd: 5.0, noEmbed: true });
+        expect(step3.pages_processed).toBe(1);
+        const finalLim = (await activeFactsForSlug(engine, limSlug)).filter((r) => r.source !== TERMINAL_AUDIT_SOURCE);
+        expect(finalLim).toHaveLength(4);
+        expect(finalLim.every((r) => r.fact.includes(' v2 '))).toBe(true);
+        expect(await stagedRowsForSlug(engine, limSlug)).toHaveLength(0);
+
+        // Case 3 (specialist-batched#4): missing staged row (occurrence_id < 0 deleted) triggers clean fallback re-extraction
+        gen = 'v3'; outTok = 32_000;
+        const cut3 = await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: limSlug, sleepMs: 0, force: true, maxCostUsd: 1.0, noEmbed: true });
+        expect(cut3.pages_partial).toBe(1);
+        expect(await stagedRowsForSlug(engine, limSlug)).toHaveLength(2);
+        const limPage = (await engine.getPage(limSlug, { sourceId: 'default' }))!;
+        // Delete one staged segment row (occurrence_id = -1) to simulate incomplete staging
+        await engine.executeRaw(
+          `DELETE FROM page_segment_derivations WHERE page_id = $1 AND pipeline = $2 AND occurrence_id = -1`,
+          [limPage.id, WHOLE_PAGE_PROGRESS_KIND],
+        );
+        outTok = 1_000;
+        const recovered = await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: limSlug, sleepMs: 0, maxCostUsd: 5.0, noEmbed: true });
+        expect(recovered.pages_processed).toBe(1);
+        const finalV3 = (await activeFactsForSlug(engine, limSlug)).filter((r) => r.source !== TERMINAL_AUDIT_SOURCE);
+        expect(finalV3).toHaveLength(4);
+        expect(finalV3.every((r) => r.fact.includes(' v3 '))).toBe(true);
+        expect(await stagedRowsForSlug(engine, limSlug)).toHaveLength(0);
+      });
     }, 120_000);
   });
 }

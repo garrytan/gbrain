@@ -1020,7 +1020,8 @@ async function processPage(
 
   let prior = state.force ? null : await readWholePageProgress(state.engine, progressCtx);
   const remainingSegments = Math.max(0, segments.length - (prior?.completed.length ?? 0));
-  const managed = state.managed ? await startManagedPage(state, snapshot, sinceIso, remainingSegments) : null;
+  const plannedManagedSegments = prior?.staged === true && (state.segmentLimit === 0 || state.segmentLimit >= remainingSegments) ? segments.length : remainingSegments;
+  const managed = state.managed ? await startManagedPage(state, snapshot, sinceIso, plannedManagedSegments) : null;
   if (managed && 'done' in managed) return managed.done;
   if (managed && !state.force) {
     const freshOut = (await findFreshExtractionOutcomes(state.engine, state.sourceId, [page], { allowSidecar: !state.disableSidecarRead, scrubberMode: state.scrubberMode })).get(page.slug);
@@ -1078,14 +1079,14 @@ async function processPage(
     return { newEndIso: null };
   }
 
-  const assembled = await assembleWholePagePublication({ engine: state.engine, slug: page.slug, factVisibility, segmentsLen: segments.length, loop, progressCtx, scope, relinkCarryAll, fullyProcessed });
-  if (managed && loop.newestEnd !== null) {
-    await enqueueManagedPage(state, snapshot, managed.start, assembled.rows, assembled.partialProgressOut ? null : loop.newestEnd, scope, { segments: assembled.segments, progress: assembled.managedProgress });
+  const assembled = await assembleWholePagePublication({ engine: state.engine, sourceId: state.sourceId, slug: page.slug, factVisibility, segmentsLen: segments.length, loop, progressCtx, scope, relinkCarryAll, fullyProcessed });
+  if (managed) {
+    if (loop.newestEnd !== null) await enqueueManagedPage(state, snapshot, managed.start, assembled.rows, assembled.partialProgressOut ? null : loop.newestEnd, scope, { segments: assembled.segments, progress: assembled.managedProgress });
     return { newEndIso: null };
   }
   if (assembled.partialProgressOut && loop.staging) {
-    await persistUnmanagedStagedPartial({ engine: state.engine, sourceId: state.sourceId, page, progressCtx, segmentsLen: segments.length, loop, assembled });
-    state.result.pages_partial = (state.result.pages_partial ?? 0) + 1; return { newEndIso: null };
+    if (await persistUnmanagedStagedPartial({ engine: state.engine, sourceId: state.sourceId, page, progressCtx, segmentsLen: segments.length, loop, assembled })) state.result.pages_partial = (state.result.pages_partial ?? 0) + 1;
+    return { newEndIso: null };
   }
 
   const published = await publishPageFacts(state, page.slug, assembled.rows, scope, {

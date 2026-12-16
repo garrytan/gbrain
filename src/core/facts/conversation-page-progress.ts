@@ -34,6 +34,7 @@ import {
   TERMINAL_AUDIT_SOURCE,
 } from './audit-sources.ts';
 import {
+  DerivationWriteRefused,
   parseSourceWindow,
   segmentDerivationContextHash,
   sourceWindowFor,
@@ -311,7 +312,8 @@ export function isValidWholePageProgressOutput(value: unknown): value is WholePa
   if (value.gate_blocked !== undefined && typeof value.gate_blocked !== 'boolean') return false;
   if (value.had_prior_facts !== undefined && typeof value.had_prior_facts !== 'boolean') return false;
   if (value.staged !== undefined && typeof value.staged !== 'boolean') return false;
-  if (!Array.isArray(value.completed) || value.completed.length > segCount) return false;
+  if (!Array.isArray(value.completed) || value.completed.length >= segCount) return false;
+  if (value.completed.length > 0 && value.newest_end === null) return false;
   const seen = new Set<number>();
   for (const item of value.completed) {
     if (!isPlainObject(item) || !hasOnlyKeys(item, WINDOW_KEYS)) return false;
@@ -748,6 +750,28 @@ export async function filterDryRunRemainingSegments(
   if (!prior || prior.completed.length === 0) return segments;
   const done = new Set(prior.completed.map((c) => c.ordinal));
   return segments.filter((_, ordinal) => !done.has(ordinal));
+}
+
+/**
+ * Upsert whole-page progress/staged derivation rows, treating an active derivation
+ * purge sweep refusal (`DerivationWriteRefused`) as a clean skip after clearing any
+ * partial `occurrence_id <= 0` rows so sibling pages in a batch never roll back.
+ */
+export async function upsertWholePageDerivationsSafe(
+  tx: BrainEngine,
+  pageId: number,
+  inputs: readonly SegmentDerivationInput[],
+): Promise<boolean> {
+  try {
+    await tx.upsertSegmentDerivations([...inputs]);
+    return true;
+  } catch (err) {
+    if (err instanceof DerivationWriteRefused) {
+      await clearWholePageProgress(tx, pageId);
+      return false;
+    }
+    throw err;
+  }
 }
 
 /** Re-export sourceWindowKey for whole-page orchestration callers. */
