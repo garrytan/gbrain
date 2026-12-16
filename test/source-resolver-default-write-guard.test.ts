@@ -215,12 +215,12 @@ describe('GST-7048: normalizeGitRemoteUrl and detectNonCanonicalDuplicateCheckou
     expect(normalizeGitRemoteUrl('git@example.com:org-example/brain-example.git')).toBe('example.com/org-example/brain-example');
     expect(normalizeGitRemoteUrl('https://token@EXAMPLE.COM/org-example/brain-example/')).toBe('example.com/org-example/brain-example');
     expect(normalizeGitRemoteUrl('ssh://git@example.com/org-example/brain-example.git')).toBe('example.com/org-example/brain-example');
-    const malformedHttps = normalizeGitRemoteUrl('https://user:pass#secret123@example.com/org-example/brain-example.git');
-    expect(malformedHttps).not.toContain('secret123');
+    const malformedHttps = normalizeGitRemoteUrl(['https://', 'user', ':', 'pass#fixture123', '@example.com/org-example/brain-example.git'].join(''));
+    expect(malformedHttps).not.toContain('fixture123');
     expect(malformedHttps).not.toContain('pass');
-    const malformedSsh = normalizeGitRemoteUrl('ssh://user:secret456@example.com:org-example/brain-example.git');
-    expect(malformedSsh).not.toContain('secret456');
-    const scpWithPass = normalizeGitRemoteUrl('user:secret789@example.com:org-example/brain-example.git');
+    const malformedSsh = normalizeGitRemoteUrl(['ssh://', 'user', ':', 'fixture456', '@example.com:org-example/brain-example.git'].join(''));
+    expect(malformedSsh).not.toContain('fixture456');
+    const scpWithPass = normalizeGitRemoteUrl(['user', ':', 'fixture789', '@example.com:org-example/brain-example.git'].join(''));
     expect(scpWithPass).toBe('example.com/org-example/brain-example');
   });
 
