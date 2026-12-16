@@ -591,22 +591,45 @@ export async function scrubDerivedPageFacts(
     }
   }
 
+  const survivingSupportKeys = new Set<string>();
+  const survivingWildcardKeys = new Set<string>();
+  for (const f of facts) {
+    const id = Number(f.id);
+    if (!hasSurvivingInput.has(id) && !collidingIds.has(id)) continue;
+    survivingWildcardKeys.add(`${f.visibility}\u0000${f.fact_hash}`);
+    for (const subject of subjectsForDerivedFact(f)) {
+      survivingSupportKeys.add(`${f.visibility}\u0000${subject}\u0000${f.fact_hash}`);
+    }
+  }
+  const hasSurvivingSupport = (visibility: string, subject: string, factHash: string): boolean =>
+    survivingSupportKeys.has(`${visibility}\u0000${subject}\u0000${factHash}`)
+    || survivingSupportKeys.has(`${visibility}\u0000*\u0000${factHash}`)
+    || (subject === '*' && survivingWildcardKeys.has(`${visibility}\u0000${factHash}`));
+
   const tombstonedKeySet = new Set<string>();
   const tombstonedFacts: DerivedTombstoneEntry[] = [];
   const tombstonedFactIds: number[] = [];
+  const suppressedBySurvivingSupport = new Set<number>();
   const tombstonedClaimsSet = new Set<string>();
   const tombstonedBySlug = new Map<string, Set<string>>();
   for (const f of facts) {
     const id = Number(f.id);
     if (hasSurvivingInput.has(id) || collidingIds.has(id)) continue;
+    const unsuppressedSubjects = subjectsForDerivedFact(f).filter(
+      subject => !hasSurvivingSupport(f.visibility, subject, f.fact_hash),
+    );
+    if (!unsuppressedSubjects.length) {
+      suppressedBySurvivingSupport.add(id);
+      continue;
+    }
     tombstonedFactIds.push(id);
     tombstonedClaimsSet.add(f.fact);
-    if (f.source_markdown_slug) {
+    if (f.source_markdown_slug && unsuppressedSubjects.includes(f.source_markdown_slug)) {
       let claims = tombstonedBySlug.get(f.source_markdown_slug);
       if (!claims) { claims = new Set(); tombstonedBySlug.set(f.source_markdown_slug, claims); }
       claims.add(f.fact);
     }
-    for (const subject of subjectsForDerivedFact(f)) {
+    for (const subject of unsuppressedSubjects) {
       const k = `${f.visibility}\u0000${subject}\u0000${f.fact_hash}`;
       if (tombstonedKeySet.has(k)) continue;
       tombstonedKeySet.add(k);
@@ -698,6 +721,7 @@ export async function scrubDerivedPageFacts(
       if (widenedColliding.has(id)) continue;
       for (const visibility of visibilities) {
         for (const subject of subjectsForDerivedFact(df)) {
+          if (hasSurvivingSupport(visibility, subject, df.fact_hash)) continue;
           const k = `${visibility}\u0000${subject}\u0000${df.fact_hash}`;
           if (tombstonedKeySet.has(k)) continue;
           tombstonedKeySet.add(k);
@@ -717,7 +741,7 @@ export async function scrubDerivedPageFacts(
   const scrubbedRederivableIds = facts
     .filter(f => {
       const id = Number(f.id);
-      return (hasSurvivingInput.has(id) || collidingIds.has(id))
+      return (hasSurvivingInput.has(id) || collidingIds.has(id) || suppressedBySurvivingSupport.has(id))
         && !!f.source_markdown_slug
         && rewrittenSlugSet.has(f.source_markdown_slug);
     })

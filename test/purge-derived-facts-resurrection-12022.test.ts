@@ -2634,6 +2634,110 @@ for (const backend of testBackends()) {
       }
     }, dbOpts), 120_000);
 
+    test('Capy R1: duplicate claims on page B where one has surviving multi-input support never write a shared tombstone blocking re-derivation', () => managedBrain(async ({ engine, ctx }) => {
+      const SOURCE_C = 'meetings/q4-live-c-example';
+      const EXCLUSIVE_A_CLAIM = 'Source A exclusive confidential revenue figure 42M.';
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: {
+          slug: SOURCE_A,
+          request_id: randomUUID(),
+          content: pageWithFacts('Q4 Review', 'meeting', 'Confidential meeting A.', []),
+        },
+      });
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: {
+          slug: SOURCE_C,
+          request_id: randomUUID(),
+          content: pageWithFacts('Q4 Live C', 'meeting', 'Live corroborating meeting C.', []),
+        },
+      });
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: {
+          slug: TARGET_B,
+          request_id: randomUUID(),
+          content: pageWithFacts('Acme Example', 'company', 'Overview.', [
+            fenceRow(1, DERIVED_CLAIM, { context: `${SOURCE_A} + ${SOURCE_C}` }),
+            fenceRow(2, DERIVED_CLAIM, { context: SOURCE_A }),
+            fenceRow(3, EXCLUSIVE_A_CLAIM, { context: SOURCE_A }),
+            fenceRow(4, DIRECT_CLAIM, { context: 'owner note' }),
+          ]),
+        },
+      });
+      await runExtractFacts(engine, { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+
+      const srcAId = await pageId(engine, SOURCE_A);
+      const srcCId = await pageId(engine, SOURCE_C);
+      const dupRows = (await factByClaim(engine, TARGET_B, DERIVED_CLAIM)).sort((a, b) => Number(a.row_num) - Number(b.row_num));
+      expect(dupRows.length).toBe(2);
+      const [exclusiveRow] = await factByClaim(engine, TARGET_B, EXCLUSIVE_A_CLAIM);
+      expect(exclusiveRow).toBeDefined();
+
+      // Row 1 derives from A + live C; row 2 derives ONLY from A (same claim/visibility/subject, different source cell).
+      await linkFactToPages(engine, Number(dupRows[0]!.id), [srcAId, srcCId]);
+      await linkFactToPages(engine, Number(dupRows[1]!.id), [srcAId]);
+      await linkFactToPages(engine, Number(exclusiveRow!.id), [srcAId]);
+
+      const snapA = await engine.readPageSnapshot(SOURCE_A, { sourceId: 'default' });
+      await submitPageMutation(ctx, {
+        operation: 'delete_page',
+        params: { slug: SOURCE_A, purge: true, request_id: randomUUID(), expected_revision: snapA!.revision },
+      });
+
+      // Shared claim with surviving C support must NOT have a fact_purges tombstone,
+      // while the A-exclusive claim MUST be tombstoned.
+      const purgesForShared = await engine.executeRaw<{ fact_hash: string }>(
+        `SELECT fact_hash FROM fact_purges WHERE source_id = 'default' AND fact_hash = gbrain_fact_fingerprint($1)`,
+        [DERIVED_CLAIM],
+      );
+      expect(purgesForShared.length).toBe(0);
+
+      const purgesForExclusive = await engine.executeRaw<{ fact_hash: string }>(
+        `SELECT fact_hash FROM fact_purges WHERE source_id = 'default' AND fact_hash = gbrain_fact_fingerprint($1)`,
+        [EXCLUSIVE_A_CLAIM],
+      );
+      expect(purgesForExclusive.length).toBeGreaterThan(0);
+
+      // Re-deriving DERIVED_CLAIM from live C onto a new revision of page B must succeed,
+      // while attempting to re-insert EXCLUSIVE_A_CLAIM must stay blocked.
+      await engine.executeRaw(
+        `UPDATE needs_rederive SET marked_at = marked_at - interval '1 second' WHERE source_id = 'default' AND derived_table = 'facts'`,
+      );
+      const snapB = await engine.readPageSnapshot(TARGET_B, { sourceId: 'default' });
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: {
+          slug: TARGET_B,
+          request_id: randomUUID(),
+          expected_revision: snapB!.revision,
+          content: pageWithFacts('Acme Example', 'company', 'Overview re-derived from live C.', [
+            fenceRow(1, DERIVED_CLAIM, { context: SOURCE_C }),
+            fenceRow(2, EXCLUSIVE_A_CLAIM, { context: 'stale replay' }),
+            fenceRow(3, DIRECT_CLAIM, { context: 'owner note' }),
+          ]),
+        },
+      });
+      await runExtractFacts(engine, { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+
+      const activeShared = await engine.executeRaw<{ id: number }>(
+        `SELECT id FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND fact = $2 AND expired_at IS NULL`,
+        [TARGET_B, DERIVED_CLAIM],
+      );
+      expect(activeShared.length).toBe(1);
+
+      const activeExclusive = await engine.executeRaw<{ id: number }>(
+        `SELECT id FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND fact = $2 AND expired_at IS NULL`,
+        [TARGET_B, EXCLUSIVE_A_CLAIM],
+      );
+      expect(activeExclusive.length).toBe(0);
+
+      const gotB = await getPageOp.handler(remoteCtx(ctx), { slug: TARGET_B, source_id: 'default' }) as { compiled_truth?: string };
+      expect(gotB.compiled_truth ?? '').toContain(DERIVED_CLAIM);
+      expect(gotB.compiled_truth ?? '').not.toContain(EXCLUSIVE_A_CLAIM);
+    }, dbOpts), 120_000);
+
     if (backend === 'postgres') {
       test('restricted NOBYPASSRLS role without needs_rederive SELECT policy fails closed in extract_facts reconciliation and works once policy is granted', async () => {
         const { engine, close } = await isolatedSharedSkillsEngine(process.env.DATABASE_URL);
