@@ -36,7 +36,8 @@ use crate::Store;
 use crate::env::iso;
 use crate::error::Result;
 use crate::keyword::{
-    FtsConfig, or_of_lexemes, plainto_tsquery_in, to_tsvector_in, ts_matches, ts_rank_cd,
+    FtsConfig, TsVector, concat, or_of_lexemes, plainto_tsquery_in, to_tsvector_in, ts_matches,
+    ts_rank_cd,
 };
 use crate::kv::KvRead;
 use crate::links::no_nul;
@@ -282,6 +283,21 @@ fn uncomparable_declared(row: &FactRecord, model: &str) -> bool {
         || row.embedding_model.as_deref() != Some(model)
 }
 
+pub(super) fn fact_keyword_vector(config: FtsConfig, fact: &str, slug: &str) -> Result<TsVector> {
+    let base = to_tsvector_in(config, &format!("{} {}", fact, slug.replace('-', " ")))?;
+    let Some((_, leaf)) = slug.rsplit_once('/') else {
+        return Ok(base);
+    };
+    let head = leaf.split_once('-').map_or(leaf, |(head, _)| head);
+    let extra = to_tsvector_in(config, head)?;
+    if let [entry] = extra.entries.as_slice()
+        && base.find(&entry.lexeme).is_none()
+    {
+        return concat(&base, &extra);
+    }
+    Ok(base)
+}
+
 impl Store {
     /// `listFactsForRelevance` (keyword and entity arms): the pool's rows of one arm, with each
     /// row's cosine to the query vector when it is comparable. The keyword arm keeps the rows
@@ -346,12 +362,11 @@ impl Store {
             }
             let (full, rank) = match &query {
                 Some(query) => {
-                    let document = format!(
-                        "{} {}",
-                        row.fact,
-                        row.entity_slug.as_deref().unwrap_or("").replace('-', " ")
-                    );
-                    let vector = to_tsvector_in(config, &document)?;
+                    let vector = fact_keyword_vector(
+                        config,
+                        &row.fact,
+                        row.entity_slug.as_deref().unwrap_or(""),
+                    )?;
                     if !ts_matches(&vector, query) {
                         continue;
                     }

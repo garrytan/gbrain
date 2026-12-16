@@ -3071,6 +3071,7 @@ export interface ChatOpts {
   messages: ChatMessage[];
   tools?: ChatToolDef[];
   maxTokens?: number;
+  maxRetries?: number;
   /**
    * Sampling temperature, threaded verbatim to the AI SDK call. Left unset
    * the provider's default applies; eval judges pin `0` (the official
@@ -3697,11 +3698,7 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
   // would reject the schema is never sent one; a declared backend that
   // ignores it just returns unconstrained text, which the caller's parse
   // lane already handles. Native + claude-cli lanes never see the field.
-  // A declared backend that REJECTS it at call time (older Ollama build,
-  // strict proxy) gets one schemaless retry below and is remembered in
-  // `structuredOutputRejected` on the gateway state — the same memory
-  // expand() keeps — so the caller's own retry lanes don't re-pay the
-  // rejection and turn every call into a permanent provider_error.
+  // Remember schema rejection even when the caller must reserve its own retry.
   const output = opts.responseSchema
     && recipe.implementation === 'openai-compatible'
     && recipeSupportsStructuredOutputs(recipe)
@@ -3709,6 +3706,7 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
     ? jsonSchemaOutput(opts.responseSchema)
     : undefined;
 
+  const effectiveMaxRetries = hasAIInvocationGuard() || tracker?.cap !== undefined ? 0 : opts.maxRetries ?? tracker?.providerRetries;
   const generate = (out: typeof output) => (lane
     ? (args: any) => _generateTextTransport({ ...args, maxRetries: 0 })
     : (args: any) => guardedGeneration(modelStr, _generateTextTransport, args, cacheWriteTtl))({
@@ -3726,8 +3724,7 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
     abortSignal: withDefaultTimeout(opts.abortSignal, opts.timeoutMs ?? AI_CHAT_TIMEOUT_MS),
     providerOptions: Object.keys(providerOptions).length > 0 ? providerOptions : undefined,
     ...(requestHeaders ? { headers: requestHeaders } : {}),
-    // PR 4 (Wave B incremental derivation, transcripts): a metered page step sees every attempt it pays for.
-    ...(tracker?.providerRetries !== undefined ? { maxRetries: tracker.providerRetries } : {}),
+    ...(effectiveMaxRetries !== undefined ? { maxRetries: effectiveMaxRetries } : {}),
   });
 
   try {
@@ -3737,6 +3734,7 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
     } catch (err) {
       if (!output || isAIInvocationPolicyError(err) || !isStructuredOutputRejection(err)) throw err;
       gw().structuredOutputRejected.add(recipe.id);
+      if (effectiveMaxRetries === 0) throw err;
       // Failure class only: a provider's error text can echo the request URL or a key.
       console.warn(
         `[ai.gateway] ${recipe.id} rejected response_format json_schema; retrying without a schema ` +
