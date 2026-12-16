@@ -731,7 +731,7 @@ export async function listStaleChunks(exec: ScopedRead, column: string, opts?: {
           return isFirstPage ? read(sqlFragment`
             SELECT p.slug, cc.chunk_index, cc.chunk_text, cc.chunk_source,
                    cc.model, cc.token_count, p.source_id, cc.page_id,
-                   p.updated_at
+                   p.updated_at, to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso
             FROM content_chunks cc
             JOIN pages p ON p.id = cc.page_id
             WHERE cc.${staleColId} IS NULL AND p.deleted_at IS NULL
@@ -742,16 +742,16 @@ export async function listStaleChunks(exec: ScopedRead, column: string, opts?: {
           `) : read(sqlFragment`
             SELECT p.slug, cc.chunk_index, cc.chunk_text, cc.chunk_source,
                    cc.model, cc.token_count, p.source_id, cc.page_id,
-                   p.updated_at
+                   p.updated_at, to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso
             FROM content_chunks cc
             JOIN pages p ON p.id = cc.page_id
             WHERE cc.${staleColId} IS NULL AND p.deleted_at IS NULL
               AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip') AND NOT ${budgetLimited}
               AND ${generation}
               AND (
-                p.updated_at < ${afterUpdated}::timestamptz
-                OR (p.updated_at = ${afterUpdated}::timestamptz AND p.id > ${afterPid})
-                OR (p.updated_at = ${afterUpdated}::timestamptz AND p.id = ${afterPid} AND cc.chunk_index > ${afterIdx})
+                p.updated_at < ${afterUpdated}::text::timestamptz
+                OR (p.updated_at = ${afterUpdated}::text::timestamptz AND p.id > ${afterPid})
+                OR (p.updated_at = ${afterUpdated}::text::timestamptz AND p.id = ${afterPid} AND cc.chunk_index > ${afterIdx})
               )
             ORDER BY p.updated_at DESC NULLS LAST, p.id ASC, cc.chunk_index ASC
             LIMIT ${limit}
@@ -760,7 +760,7 @@ export async function listStaleChunks(exec: ScopedRead, column: string, opts?: {
         return isFirstPage ? read(sqlFragment`
           SELECT p.slug, cc.chunk_index, cc.chunk_text, cc.chunk_source,
                  cc.model, cc.token_count, p.source_id, cc.page_id,
-                 p.updated_at
+                 p.updated_at, to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso
           FROM content_chunks cc
           JOIN pages p ON p.id = cc.page_id
           WHERE cc.${staleColId} IS NULL AND p.deleted_at IS NULL
@@ -772,7 +772,7 @@ export async function listStaleChunks(exec: ScopedRead, column: string, opts?: {
         `) : read(sqlFragment`
           SELECT p.slug, cc.chunk_index, cc.chunk_text, cc.chunk_source,
                  cc.model, cc.token_count, p.source_id, cc.page_id,
-                 p.updated_at
+                 p.updated_at, to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_iso
           FROM content_chunks cc
           JOIN pages p ON p.id = cc.page_id
           WHERE cc.${staleColId} IS NULL AND p.deleted_at IS NULL
@@ -780,9 +780,9 @@ export async function listStaleChunks(exec: ScopedRead, column: string, opts?: {
             AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip') AND NOT ${budgetLimited}
               AND ${generation}
             AND (
-              p.updated_at < ${afterUpdated}::timestamptz
-              OR (p.updated_at = ${afterUpdated}::timestamptz AND p.id > ${afterPid})
-              OR (p.updated_at = ${afterUpdated}::timestamptz AND p.id = ${afterPid} AND cc.chunk_index > ${afterIdx})
+              p.updated_at < ${afterUpdated}::text::timestamptz
+              OR (p.updated_at = ${afterUpdated}::text::timestamptz AND p.id > ${afterPid})
+              OR (p.updated_at = ${afterUpdated}::text::timestamptz AND p.id = ${afterPid} AND cc.chunk_index > ${afterIdx})
             )
           ORDER BY p.updated_at DESC NULLS LAST, p.id ASC, cc.chunk_index ASC
           LIMIT ${limit}
