@@ -54,6 +54,7 @@ export interface PostgresExecutorDeps {
   readonly runUnsafe: RunUnsafe;
   readonly gauge: Pick<CheckoutGauge, 'acquire' | 'release'> & Partial<Pick<CheckoutGauge, 'checkedOut'>>;
   readonly inTransaction?: boolean;
+  readonly settleMs?: () => number;
 }
 
 export const POSTGRES_CAPABILITIES: DialectCapabilities = {
@@ -90,9 +91,9 @@ export function postgresExecutor(conn: PgConn, deps: PostgresExecutorDeps): SqlE
         if (opts?.jitOff) {
           const nested = Boolean(deps.inTransaction) || typeof (conn as { reserve?: unknown }).reserve !== 'function';
           const signal = nested ? opts.signal : combineRequestSignal(opts.signal);
-          const callOpts = signal === opts.signal ? opts : { ...opts, signal };
+          const callOpts = signal === opts.signal ? opts : { ...opts, signal, pipeline: !opts.signal };
           return await holdSearchConnection(async () => {
-            if (await needsJitOff(conn, nested, signal)) return await runJitOffStatement<R>(conn, nested, sql, params, callOpts, (c, s, p, o) => deps.runUnsafe(c, s, p, o), () => deps.gauge.checkedOut?.());
+            if (await needsJitOff(conn, nested, signal)) return await runJitOffStatement<R>(conn, nested, sql, params, callOpts, (c, s, p, o) => deps.runUnsafe(c, s, p, o), () => deps.gauge.checkedOut?.(), deps.settleMs?.());
             if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
             return await deps.runUnsafe<R>(conn, sql, params, opts);
           }, signal);

@@ -368,8 +368,8 @@ describe('statement-local jitOff on hot search reads', () => {
     ]);
   });
 
-  test('needsJitOff cancels and evicts a stalled probe on last waiter abort and bounds unsignalled probes without poisoning cache', async () => {
-    // 1. Stalled probe evicted on abort so subsequent healthy caller does not block on it
+  test('needsJitOff evicts stalled probes without unfenced cancel (#5466), supports partial multi-waiter abort, and caches late valid answers', async () => {
+    // 1. Stalled probe evicted on last waiter abort without calling unfenced cancel(), so next caller succeeds on a fresh probe
     let calls = 0;
     let cancelled = 0;
     const pool = {
@@ -386,43 +386,62 @@ describe('statement-local jitOff on hot search reads', () => {
     const pending = needsJitOff(pool as never, false, ac.signal);
     ac.abort();
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
-    expect(cancelled).toBe(1);
+    expect(cancelled).toBe(0);
     expect(await needsJitOff(pool as never, false)).toBe(false);
     expect(calls).toBe(2);
     // Settled result is cached (no 3rd probe)
     expect(await needsJitOff(pool as never, false)).toBe(false);
     expect(calls).toBe(2);
 
-    // 2. Unsignalled caller on stalled probe times out, fails safe to true, and does not poison cache
+    // 2. Unsignalled caller on slow probe times out fail-safe to true without unfenced cancel(); late valid response populates cache
     let calls2 = 0;
     let cancelled2 = 0;
+    let resolveSlow!: (rows: Array<{ jit: string }>) => void;
     const pool2 = {
       unsafe: () => {
         calls2++;
-        if (calls2 === 1) {
-          const p = new Promise<Array<{ jit: string }>>(() => {});
-          return Object.assign(p, { cancel: () => { cancelled2++; return Promise.resolve(); } });
-        }
-        return Promise.resolve([{ jit: 'off' }]);
+        const p = new Promise<Array<{ jit: string }>>((resolve) => { resolveSlow = resolve; });
+        return Object.assign(p, { cancel: () => { cancelled2++; return Promise.resolve(); } });
       },
     };
     expect(await needsJitOff(pool2 as never, false, undefined, 25)).toBe(true);
-    expect(cancelled2).toBe(1);
+    expect(cancelled2).toBe(0);
+    resolveSlow([{ jit: 'off' }]);
+    await Promise.resolve();
     expect(await needsJitOff(pool2 as never, false)).toBe(false);
-    expect(calls2).toBe(2);
+    expect(calls2).toBe(1);
 
-    // 3. Rejected probe evicts without poisoning cache
+    // 3. Multi-waiter partial abort keeps probe alive for remaining waiter and caches its settled result
     let calls3 = 0;
+    let resolveShared!: (rows: Array<{ jit: string }>) => void;
     const pool3 = {
       unsafe: () => {
         calls3++;
-        if (calls3 === 1) return Promise.reject(new Error('transient'));
+        return new Promise<Array<{ jit: string }>>((resolve) => { resolveShared = resolve; });
+      },
+    };
+    const acW1 = new AbortController();
+    const w1 = needsJitOff(pool3 as never, false, acW1.signal);
+    const w2 = needsJitOff(pool3 as never, false);
+    acW1.abort();
+    await expect(w1).rejects.toMatchObject({ name: 'AbortError' });
+    resolveShared([{ jit: 'off' }]);
+    expect(await w2).toBe(false);
+    expect(await needsJitOff(pool3 as never, false)).toBe(false);
+    expect(calls3).toBe(1);
+
+    // 4. Rejected probe evicts without poisoning cache
+    let calls4 = 0;
+    const pool4 = {
+      unsafe: () => {
+        calls4++;
+        if (calls4 === 1) return Promise.reject(new Error('transient'));
         return Promise.resolve([{ jit: 'off' }]);
       },
     };
-    expect(await needsJitOff(pool3 as never, false)).toBe(true);
-    expect(await needsJitOff(pool3 as never, false)).toBe(false);
-    expect(calls3).toBe(2);
+    expect(await needsJitOff(pool4 as never, false)).toBe(true);
+    expect(await needsJitOff(pool4 as never, false)).toBe(false);
+    expect(calls4).toBe(2);
   });
 
   test('executeRaw forwards opts.signal and ambient requestSignal() through budget, JIT probe, and pool reservation', async () => {
@@ -440,7 +459,7 @@ describe('statement-local jitOff on hot search reads', () => {
     const pProbe = execProbe.executeRaw('SELECT 1', [], { jitOff: true, signal: acProbe.signal });
     acProbe.abort();
     await expect(pProbe).rejects.toMatchObject({ name: 'AbortError' });
-    expect(stalledCancel).toBe(1);
+    expect(stalledCancel).toBe(0);
 
     // 2. PostgresEngine.executeRaw aborts stalled JIT probe via explicit opts.signal
     const pgProbe = new PostgresEngine() as unknown as Record<string, unknown>;
@@ -520,6 +539,63 @@ describe('statement-local jitOff on hot search reads', () => {
       for (const r of releasers) r();
       await Promise.all(holders);
     });
+
+    // 5. Ambient requestSignal() preserves 1-RTT pipelining (does NOT route through runUnsafe cancelFence), and discards reserved connection on mid-flight abort
+    const pipeSent: string[] = [];
+    let runUnsafeCalls = 0;
+    const pipePool = {
+      unsafe: () => Promise.resolve([{ jit: 'on' }]),
+      reserve: async () => ({
+        unsafe: (q: string) => {
+          pipeSent.push(q);
+          const p = Promise.resolve([{ ok: 9 }]);
+          return Object.assign(p, { execute: () => p, simple: () => ({ execute: () => p }) });
+        },
+        release: () => {},
+        discard: () => {},
+      }),
+    };
+    const pipeExec = postgresExecutor(pipePool as never, {
+      runUnsafe: (async () => { runUnsafeCalls++; return [{ ok: 9 }]; }) as never,
+      gauge: new CheckoutGauge(),
+    });
+    const liveReq = new AbortController();
+    expect(await withRequestSignal(liveReq.signal, () => pipeExec.executeRaw('SELECT 9', [], { jitOff: true }))).toEqual([{ ok: 9 }]);
+    expect(runUnsafeCalls).toBe(0);
+    expect(pipeSent).toEqual(['BEGIN READ ONLY; SET LOCAL jit = off', 'SELECT 9', 'COMMIT']);
+
+    // Mid-flight ambient abort retires reserved connection synchronously without hanging
+    let midDiscarded = 0;
+    let midReadCancelled = 0;
+    let markReadSent!: () => void;
+    const readSent = new Promise<void>((r) => { markReadSent = r; });
+    const midPool = {
+      unsafe: () => Promise.resolve([{ jit: 'on' }]),
+      reserve: async () => ({
+        unsafe: (q: string) => {
+          if (q === 'SELECT pg_sleep(5)') {
+            markReadSent();
+            const never = new Promise(() => {});
+            return Object.assign(never, { execute: () => Object.assign(never, { cancel: () => { midReadCancelled++; return Promise.resolve(); } }) });
+          }
+          const p = Promise.resolve([]);
+          return Object.assign(p, { execute: () => p, simple: () => ({ execute: () => p }) });
+        },
+        release: () => {},
+        discard: () => { midDiscarded++; },
+      }),
+    };
+    const midExec = postgresExecutor(midPool as never, {
+      runUnsafe: (async () => { throw new Error('ambient path must pipeline'); }) as never,
+      gauge: new CheckoutGauge(),
+    });
+    const midAc = new AbortController();
+    const midPending = withRequestSignal(midAc.signal, () => midExec.executeRaw('SELECT pg_sleep(5)', [], { jitOff: true }));
+    await readSent;
+    midAc.abort();
+    await expect(midPending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(midReadCancelled).toBe(1);
+    expect(midDiscarded).toBe(1);
   });
 
   test('runBoundedStatement discards a stalled open/COMMIT connection on cancellable abort and retries 25006 under BEGIN READ WRITE', async () => {
@@ -573,6 +649,36 @@ describe('statement-local jitOff on hot search reads', () => {
       .toEqual([{ refreshed: true }]);
     expect(retrySent.filter(s => s.startsWith('BEGIN'))).toEqual([
       'BEGIN READ ONLY; SET LOCAL jit = off',
+      'BEGIN READ WRITE; SET LOCAL jit = off',
+    ]);
+
+    // 3. Hot standby: 25006 retry rejects BEGIN READ WRITE with 0A000 -> rethrows original 25006 without running sql a second time
+    const standbySent: string[] = [];
+    const standbyPool = {
+      reserve: async () => ({
+        unsafe: (q: string) => {
+          standbySent.push(q);
+          if (q.startsWith('BEGIN READ WRITE')) {
+            const p = Promise.reject(Object.assign(new Error('cannot set transaction read-write mode during recovery'), { code: '0A000' }));
+            return Object.assign(p, { execute: () => p, simple: () => ({ execute: () => p }) });
+          }
+          if (q === 'SELECT app.refresh_cache()') {
+            const p = Promise.reject(Object.assign(new Error('cannot execute UPDATE in a read-only transaction'), { code: '25006' }));
+            return Object.assign(p, { execute: () => p });
+          }
+          const p = Promise.resolve([]);
+          return Object.assign(p, { execute: () => p, simple: () => ({ execute: () => p }) });
+        },
+        release: () => {},
+        discard: () => {},
+      }),
+    };
+    await expect(runBoundedStatement(standbyPool as never, 'SELECT app.refresh_cache()', [], { jitOff: true }, () => {}))
+      .rejects.toMatchObject({ code: '25006' });
+    expect(standbySent).toEqual([
+      'BEGIN READ ONLY; SET LOCAL jit = off',
+      'SELECT app.refresh_cache()',
+      'COMMIT',
       'BEGIN READ WRITE; SET LOCAL jit = off',
     ]);
   });
@@ -714,5 +820,59 @@ describe('statement-local jitOff on hot search reads', () => {
       'run:SELECT 3',
       "unsafe:SELECT set_config('jit', $1, true)",
     ]);
+  });
+
+  test('nested runJitOffStatement aborts queued waiter on nestedTurn without sending SQL and discards stalled SET LOCAL/set_config past settleMs', async () => {
+    // 1. Queued waiter aborts while blocked on nestedTurn -> rejects AbortError and never sends SQL
+    let releaseFirst!: () => void;
+    let markFirstEntered!: () => void;
+    const firstEntered = new Promise<void>((r) => { markFirstEntered = r; });
+    const sent: string[] = [];
+    const txConn = {
+      unsafe: (q: string) => {
+        sent.push(q);
+        const p = Promise.resolve([{ jit: 'on' }]);
+        return Object.assign(p, { execute: () => p });
+      },
+    };
+    const ac1 = new AbortController();
+    const ac2 = new AbortController();
+    const run = async (_c: unknown, q: string) => {
+      sent.push('run:' + q);
+      if (q === 'SELECT 1') await new Promise<void>((r) => { releaseFirst = r; markFirstEntered(); });
+      if (q.includes("current_setting('jit')")) return [{ jit: 'on' }];
+      return [{ q }];
+    };
+    const p1 = runJitOffStatement(txConn as never, true, 'SELECT 1', [], { signal: ac1.signal }, run as never, () => {});
+    const p2 = runJitOffStatement(txConn as never, true, 'SELECT 2', [], { signal: ac2.signal }, run as never, () => {});
+    await firstEntered;
+    ac2.abort();
+    await expect(p2).rejects.toMatchObject({ name: 'AbortError' });
+    releaseFirst();
+    expect(await p1).toEqual([{ q: 'SELECT 1' }]);
+    expect(sent.filter(s => s.includes('SELECT 2'))).toEqual([]);
+
+    // 2. Stalled nested set_config after abort triggers conn.discard() and rejects AbortError past settleMs
+    let discarded = 0;
+    const stalledTx = {
+      unsafe: (q: string) => {
+        if (q.includes('set_config')) {
+          const never = new Promise(() => {});
+          return Object.assign(never, { execute: () => never });
+        }
+        const p = Promise.resolve([]);
+        return Object.assign(p, { execute: () => p });
+      },
+      discard: () => { discarded++; },
+    };
+    const acStall = new AbortController();
+    const runStall = async (_c: unknown, q: string) => {
+      if (q.includes("current_setting('jit')")) return [{ jit: 'on' }];
+      acStall.abort();
+      throw new DOMException('aborted', 'AbortError');
+    };
+    await expect(runJitOffStatement(stalledTx as never, true, 'SELECT 9', [], { signal: acStall.signal }, runStall as never, () => {}, 25))
+      .rejects.toMatchObject({ name: 'AbortError' });
+    expect(discarded).toBe(1);
   });
 });

@@ -8,13 +8,14 @@
  *
  * - Outside a transaction, the server's `jit` setting is read once per pool.
  *   Only a settled probe result is cached; an in-flight probe is bounded by a
- *   short timeout and evicted/cancelled if all waiters abort, failing safe to
- *   `true` so a stalled connection never blocks healthy reads on the pool.
- *   With JIT off the statement runs as a plain `executeRaw`; with JIT on it
- *   runs in the pipelined envelope of bounded-statement.ts (`BEGIN READ ONLY;
- *   SET LOCAL jit = off` for plain reads, the statement, `COMMIT`), which keeps
- *   `timeoutMs`/`deadlineAt`, the reservation's abort signal (including ambient
- *   request cancellation), and the checkout gauge.
+ *   short timeout and evicted from `inflight` if all waiters abort (never
+ *   sending an unfenced `CancelRequest` on the shared pool, preserving #5466),
+ *   failing safe to `true` while still caching a late valid answer so a slow
+ *   cold pool converges without re-probing. With JIT off the statement runs as
+ *   a plain `executeRaw`; with JIT on it runs in the pipelined 1-RTT envelope
+ *   of bounded-statement.ts (`BEGIN READ ONLY; SET LOCAL jit = off` for plain
+ *   reads, the statement, `COMMIT`), keeping `timeoutMs`/`deadlineAt`, ambient
+ *   request cancellation, explicit abort signals, and the checkout gauge.
  * - Inside a caller's transaction, concurrent `jitOff` calls on the same handle
  *   serialize so `SET LOCAL jit = off` and its restore cannot interleave. The
  *   caller's own value is read, and when it is on, `SET LOCAL jit = off`, the
@@ -37,7 +38,6 @@ interface InflightJitProbe {
   readonly promise: Promise<boolean>;
   waiters: number;
   settled: boolean;
-  evicted: boolean;
   evict: () => void;
 }
 
@@ -79,31 +79,32 @@ export function needsJitOff(pool: Sql, nested: boolean, signal?: AbortSignal, pr
     let resolveEntry!: (value: boolean) => void;
     const promise = new Promise<boolean>((resolve) => { resolveEntry = resolve; });
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let raw: unknown;
     const finish = (value: boolean, cache: boolean) => {
+      if (cache && state.settled === undefined) state.settled = value;
       if (created.settled) return;
       created.settled = true;
       if (timer) { clearTimeout(timer); timer = undefined; }
       if (state.inflight === created) state.inflight = undefined;
-      if (cache) state.settled = value;
       resolveEntry(value);
     };
     const evict = () => {
-      if (created.settled) return;
-      created.evicted = true;
-      // silent-read-ok: best-effort probe cancel before evicting stalled in-flight probe
-      try { void Promise.resolve((raw as { cancel?: () => unknown } | undefined)?.cancel?.()).catch(() => {}); } catch { /* best-effort cancel */ }
+      // Never call raw.cancel() on an unreserved pool.unsafe query (#5466/#5560): ReadyForQuery returns
+      // the connection immediately to the LIFO pool, so a late out-of-band CancelRequest could kill a successor query.
       finish(true, false);
     };
-    const created: InflightJitProbe = { promise, waiters: 0, settled: false, evicted: false, evict };
+    const created: InflightJitProbe = { promise, waiters: 0, settled: false, evict };
     entry = created;
     state.inflight = created;
     timer = setTimeout(evict, probeTimeoutMs);
     (timer as { unref?: () => void }).unref?.();
     try {
-      raw = pool.unsafe(`SELECT current_setting('jit') AS jit`);
+      const raw = pool.unsafe(`SELECT current_setting('jit') AS jit`);
       void Promise.resolve(raw).then(
-        (rows) => finish(((rows as Array<{ jit?: string }>)[0])?.jit !== 'off', !created.evicted),
+        (rows) => {
+          const jit = ((rows as Array<{ jit?: string }>)[0])?.jit;
+          if (jit === 'on' || jit === 'off') finish(jit !== 'off', true);
+          else finish(true, false);
+        },
         () => finish(true, false),
       );
     } catch {
@@ -156,7 +157,7 @@ function awaitWithSignal(wait: Promise<void>, signal?: AbortSignal): Promise<voi
 
 // engine-sql-ok: jit is a Postgres server setting; PGLite has no JIT provider
 export async function runJitOffStatement<T>(conn: Sql, nested: boolean, sql: string, params: unknown[] | undefined,
-  opts: { signal?: AbortSignal; timeoutMs?: number; deadlineAt?: number; prepare?: boolean }, run: RunStatement, onReserved: () => void, settleMs = DEFAULT_NESTED_SETTLE_MS): Promise<T[]> {
+  opts: { signal?: AbortSignal; timeoutMs?: number; deadlineAt?: number; prepare?: boolean; pipeline?: boolean }, run: RunStatement, onReserved: () => void, settleMs = DEFAULT_NESTED_SETTLE_MS): Promise<T[]> {
   if (!nested) return runBoundedStatement<T>(conn, sql, params, { ...opts, jitOff: true }, onReserved, run, settleMs);
   if (opts.signal?.aborted) throw new DOMException('aborted', 'AbortError');
   const state = stateFor(conn);
@@ -189,7 +190,7 @@ export async function runJitOffStatement<T>(conn: Sql, nested: boolean, sql: str
           onAbort = () => {
             if (settleTimer) return;
             settleTimer = setTimeout(() => {
-              // silent-read-ok: best-effort connection discard after abort settle timeout before rejecting AbortError
+              // silent-read-ok: best-effort connection discard after full cancel settle window before rejecting AbortError
               try { (conn as { discard?: () => void }).discard?.(); } catch { /* best-effort discard */ }
               reject(new DOMException('aborted', 'AbortError'));
             }, settleMs);

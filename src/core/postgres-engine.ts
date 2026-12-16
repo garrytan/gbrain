@@ -520,14 +520,14 @@ export class PostgresEngine implements BrainEngine {
   private get autocommitSql(): SqlExecutor {
     return postgresExecutor(this.sql, {
       runUnsafe: (c, sql, params, opts) => retryReadOnlyAutocommit(c, cc => this.runUnsafe(cc, sql, params, opts)),
-      gauge: this.checkoutGauge, inTransaction: this._pageTransaction,
+      gauge: this.checkoutGauge, inTransaction: this._pageTransaction, settleMs: cancelSettleMs,
     });
   }
   /** Executor over a handle the engine yielded (e.g. `withScopedReadTransaction`'s `tx`). */
   private engineSqlOn(conn: ReturnType<typeof postgres>): SqlExecutor {
     return postgresExecutor(conn, {
       runUnsafe: (c, sql, params, opts) => this.runUnsafe(c, sql, params, opts),
-      gauge: this.checkoutGauge, inTransaction: this._pageTransaction || typeof (conn as { reserve?: unknown }).reserve !== 'function',
+      gauge: this.checkoutGauge, inTransaction: this._pageTransaction || typeof (conn as { reserve?: unknown }).reserve !== 'function', settleMs: cancelSettleMs,
     });
   }
   // Source-scope binding for Postgres RLS — opt-in via env var.
@@ -3626,7 +3626,7 @@ export class PostgresEngine implements BrainEngine {
       if (opts?.jitOff || (opts?.timeoutMs !== undefined && !this._pageTransaction)) return await holdSearchConnection(async () => {
         // #6278/#11243: pipeline SET LOCAL jit = off + statement_timeout directly under timeoutMs without an unbounded needsJitOff probe.
         if (opts.timeoutMs !== undefined && !this._pageTransaction) return await runBoundedStatement<T>(this.sql, sql, params, { ...opts, timeoutMs: opts.timeoutMs }, () => this.checkoutGauge.checkedOut());
-        if (opts.jitOff && await needsJitOff(this.sql, this._pageTransaction, signal)) return await runJitOffStatement<T>(this.sql, this._pageTransaction, sql, params, signal === opts.signal ? opts : { ...opts, signal }, (c, s, p, o) => this.runUnsafe(c, s, p, o), () => this.checkoutGauge.checkedOut());
+        if (opts.jitOff && await needsJitOff(this.sql, this._pageTransaction, signal)) return await runJitOffStatement<T>(this.sql, this._pageTransaction, sql, params, signal === opts.signal ? opts : { ...opts, signal, pipeline: !opts.signal }, (c, s, p, o) => this.runUnsafe(c, s, p, o), () => this.checkoutGauge.checkedOut(), cancelSettleMs());
         if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
         return await retryReadOnlyAutocommit(this.sql, c => this.runUnsafe<T>(c, sql, params, opts));
       }, signal);

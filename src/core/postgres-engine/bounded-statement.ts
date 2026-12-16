@@ -180,7 +180,7 @@ function isPlainReadStatement(sql: string): boolean {
 
 // engine-sql-ok: transaction control around a caller's statement (BEGIN / SET LOCAL statement_timeout / SET LOCAL jit / COMMIT), no storage-domain SQL
 export async function runBoundedStatement<T>(conn: Sql, sql: string, params: unknown[] | undefined,
-  opts: { timeoutMs?: number; deadlineAt?: number; signal?: AbortSignal; jitOff?: boolean; prepare?: boolean }, onReserved: () => void, run?: RunStatement, settleMs?: number): Promise<T[]> {
+  opts: { timeoutMs?: number; deadlineAt?: number; signal?: AbortSignal; jitOff?: boolean; prepare?: boolean; pipeline?: boolean }, onReserved: () => void, run?: RunStatement, settleMs?: number): Promise<T[]> {
   const reserved = opts.signal ? await reserveWithCancellation(reserve => conn.reserve(reserve), opts.signal) : await conn.reserve();
   onReserved();
   const settings = opts.jitOff ? ['SET LOCAL jit = off'] : [];
@@ -190,30 +190,34 @@ export async function runBoundedStatement<T>(conn: Sql, sql: string, params: unk
     settings.push(`SET LOCAL statement_timeout = ${ms}`);
   }
   let discarded = false;
-  const retire = () => {
-    if (discarded) return;
-    discarded = true;
-    const cancelAndDiscard = (reserved as { cancelAndDiscard?: (o?: { timeout?: number }) => Promise<void> }).cancelAndDiscard;
-    if (typeof cancelAndDiscard === 'function') {
-      void cancelAndDiscard({ timeout: boundedSettleMs(settleMs) }).catch(() => { try { reserved.discard(); } catch { /* best-effort */ } });
-    } else {
-      reserved.discard();
-    }
-  };
-  const runOnce = async (readOnly: boolean): Promise<PromiseSettledResult<unknown>[]> => {
+  const runOnce = async (readOnly: boolean, verifyOpenFirst = false): Promise<PromiseSettledResult<unknown>[]> => {
     let onAbort: (() => void) | undefined;
     let settleTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       const open = reserved.unsafe([readOnly ? 'BEGIN READ ONLY' : READ_WRITE_BEGIN, ...settings].join('; ')).simple().execute();
-      // A cancellable statement is issued through `run`, which awaits the query and so enqueues it a microtask
-      // later than `execute()` would: COMMIT then waits for it to settle instead of being pipelined ahead of it.
-      const cancellable = opts.timeoutMs === undefined && opts.signal && run;
+      if (verifyOpenFirst) {
+        const openDone = Promise.resolve(open).then(() => null, (e: unknown) => e);
+        const openErr = opts.signal
+          ? await Promise.race([openDone, new Promise<never>((_, reject) => {
+            const abortOpen = () => { discarded = true; reserved.discard(); reject(new DOMException('aborted', 'AbortError')); };
+            if (opts.signal!.aborted) abortOpen();
+            else { onAbort = abortOpen; opts.signal!.addEventListener('abort', abortOpen, { once: true }); }
+          })])
+          : await openDone;
+        if (onAbort) { opts.signal?.removeEventListener('abort', onAbort); onAbort = undefined; }
+        if (openErr) return [{ status: 'rejected', reason: openErr }, { status: 'fulfilled', value: [] }, { status: 'fulfilled', value: [] }];
+      }
+      // An explicit-signal statement (pipeline !== true) is issued through `run` (cancelFence), which awaits the query
+      // and so enqueues it a microtask later than `execute()` would: COMMIT then waits for it to settle instead of
+      // riding in the same round trip. Ambient requestSignal() callers set pipeline: true to keep 1-RTT pipelining
+      // while retiring the exclusively reserved connection on abort (#8155).
+      const cancellable = opts.timeoutMs === undefined && Boolean(opts.signal) && !opts.pipeline && Boolean(run);
       const read = cancellable
-        ? (async () => run<T>(reserved as unknown as Sql, sql, params, { signal: opts.signal, prepare: opts.prepare }))()
+        ? (async () => run!<T>(reserved as unknown as Sql, sql, params, { signal: opts.signal, prepare: opts.prepare }))()
         : reserved.unsafe(sql, params as Parameters<typeof reserved.unsafe>[1], { prepare: opts.prepare ?? true }).execute();
       const commit = (): Promise<unknown> => (discarded ? Promise.resolve() : reserved.unsafe('COMMIT').execute() as unknown as Promise<unknown>);
       const close = cancellable ? read.then(commit, commit) : commit();
-      const statement = Promise.allSettled([open, read, close]);
+      const statement = Promise.allSettled([verifyOpenFirst ? Promise.resolve() : open, read, close]);
       if (!opts.signal) return await statement;
       if (!cancellable) {
         return await Promise.race([statement, new Promise<never>((_, reject) => {
@@ -232,7 +236,8 @@ export async function runBoundedStatement<T>(conn: Sql, sql: string, params: unk
         onAbort = () => {
           if (settleTimer) return;
           settleTimer = setTimeout(() => {
-            retire();
+            discarded = true;
+            reserved.discard();
             reject(new DOMException('aborted', 'AbortError'));
           }, ms);
           (settleTimer as { unref?: () => void }).unref?.();
@@ -250,7 +255,7 @@ export async function runBoundedStatement<T>(conn: Sql, sql: string, params: unk
     const settled = await runOnce(readOnly);
     if (readOnly && settled[0]!.status === 'fulfilled' && settled[1]!.status === 'rejected' && settled[2]!.status === 'fulfilled' && !discarded && !opts.signal?.aborted && isReadOnlyTransactionError(settled[1]!.reason)) {
       const firstErr = settled[1]!.reason;
-      const retried = await runOnce(false);
+      const retried = await runOnce(false, true);
       if (retried[0]!.status === 'rejected' && (retried[0]!.reason as { code?: unknown } | null)?.code === '0A000') throw firstErr;
       for (const outcome of retried) if (outcome.status === 'rejected') throw outcome.reason;
       return (retried[1] as PromiseFulfilledResult<unknown>).value as T[];
