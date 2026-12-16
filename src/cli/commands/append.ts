@@ -490,7 +490,7 @@ async function streamLocalPage(connect: () => Promise<BrainEngine>, path: string
   }
   const { assertUnsourcedPutKeepsSource } = await import('../../core/persistence/unsourced-put-fork.ts');
   await assertUnsourcedPutKeepsSource(
-    { engine, config: loadConfig(), remote: false, ...(localSourceImplicit ? { localSourceImplicit: true } : {}), ...(localSourceFromCheckout ? { localSourceFromCheckout: true } : {}), ...(enforced ? { enforcedMember: true } : {}) } as import('../../core/ops/contract.ts').OperationContext,
+    { engine, config: loadConfig(), remote: false, ...(localSourceImplicit && !enforced ? { localSourceImplicit: true } : {}), ...(localSourceFromCheckout && !enforced ? { localSourceFromCheckout: true } : {}) } as import('../../core/ops/contract.ts').OperationContext,
     sourceId, { ...params, slug }, { operation: 'put_page' },
   );
   assertPageRevision(await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true }), engineMutationPrecondition(parseMutationPrecondition(params)));

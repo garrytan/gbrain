@@ -149,7 +149,7 @@ export async function localWriterAllowedSourceIds(engine: BrainEngine): Promise<
  */
 export async function assertUnsourcedPutKeepsSource(ctx: OperationContext, target: string, p: Record<string, unknown>,
   admitted?: { targetHasRow?: boolean; uploadCommit?: true; operation?: UnsourcedWriteOp }): Promise<void> {
-  if (ctx.enforcedMember || !isUnsourcedLocalPut(ctx, p, admitted?.uploadCommit === true) || typeof p.slug !== 'string') return;
+  if (process.env.GBRAIN_ENFORCED_MEMBER?.trim() || !isUnsourcedLocalPut(ctx, p, admitted?.uploadCommit === true) || typeof p.slug !== 'string') return;
   let slug: string;
   try { slug = validateSlug(p.slug); } catch { return; } // the write path refuses a bad slug with its own message
   const operation = admitted?.operation ?? 'put_page';
