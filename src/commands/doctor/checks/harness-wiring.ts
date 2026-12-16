@@ -51,7 +51,7 @@ import { launcherLaneFindings, setupRerunArgv } from '../../../core/setup/launch
 import { readSetupReceipt } from '../../../core/setup/claude-code.ts';
 import { readCodexSetupReceipt } from '../../../core/setup/codex.ts';
 import { brainFirstTarget, inspectBrainFirst, isBrainFirstHarness, readBrainFirstLedger, renderBrainFirstBlock, type BrainFirstAccess } from '../../../core/setup/brain-first.ts';
-import { voiceHintViews, type VoiceHintView } from '../../../core/setup/voice-hint-block.ts';
+import { voiceHintViews, type VoiceHintView } from '../../setup-voice-hint.ts';
 
 export const HARNESS_SMOKE_TIMEOUT_MS = 15_000;
 export const HARNESS_HTTP_PROBE_TIMEOUT_MS = 3_000;
@@ -643,6 +643,7 @@ const VOICE_HINT_PROBLEM: Record<Exclude<VoiceHintView['state'], 'current'>, str
   missing: 'is missing from the instruction file',
   damaged: 'has hand-edited markers',
   orphan_present: 'is still present in the instruction file while opted out',
+  ledger_unreadable: 'has an unreadable ledger',
 };
 
 /**
@@ -659,10 +660,14 @@ export function withVoiceHintBlocks(check: Check, views: VoiceHintView[]): Check
   const message = `${check.message} Voice hints: ${notes.join('; ')}.`;
   const first = bad[0];
   if (check.status !== 'ok') return { ...check, message, details };
-  const fix: Action = first.state === 'damaged'
+  const fix: Action = first.state === 'ledger_unreadable'
     ? { consent: [], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME),
-      why: `The voice-hint markers in ${first.path} were hand-edited; gbrain will not guess which lines are its own.`,
-      user_message: `Fix or delete the damaged <!-- gbrain:voice-hint:* --> markers in ${first.path}, then run: ${first.refresh}` }
+      why: `The voice-hint ledger at ${first.path} cannot be read; gbrain will not guess which voice-hint blocks it owns.`,
+      user_message: `Fix or restore the unreadable voice-hint ledger: ${first.refresh}` }
+    : first.state === 'damaged'
+      ? { consent: [], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME),
+        why: `The voice-hint markers in ${first.path} were hand-edited; gbrain will not guess which lines are its own.`,
+        user_message: `Fix or delete the damaged <!-- gbrain:voice-hint:* --> markers in ${first.path}, then run: ${first.refresh}` }
     : { argv: first.refresh_argv, consent: ['persistent_install'], actor: 'agent', requires_exclusive: false, verify: doctorVerify(NAME),
       why: `Updates or removes only the marked voice-hint block in ${first.path}; surrounding text stays unchanged.` };
   return { name: NAME, status: 'warn', message, details, fix };

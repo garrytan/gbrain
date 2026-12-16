@@ -24,13 +24,15 @@ import {
   VOICE_HINT_BEGIN,
   VOICE_HINT_END,
   renderVoiceHintBlock,
+} from '../src/core/setup/voice-hint-block.ts';
+import {
   syncVoiceHint,
   voiceHintLedgerPath,
   voiceHintViews,
-} from '../src/core/setup/voice-hint-block.ts';
+} from '../src/commands/setup-voice-hint.ts';
 import { withVoiceHintBlocks } from '../src/commands/doctor/checks/harness-wiring.ts';
 import { GBRAIN_MCP_INSTRUCTIONS } from '../src/mcp/instructions.ts';
-import type { Check } from '../src/commands/doctor/types.ts';
+import type { Check } from '../src/commands/doctor.ts';
 
 const REPO = resolve(import.meta.dir, '..');
 const CLI = resolve(REPO, 'src', 'cli.ts');
@@ -133,7 +135,7 @@ describe('voice-hint dual activation gate & lifecycle', () => {
       expect(r.exitCode).not.toBe(0);
       expect(r.doc?.code).toBe('setup_harness_unsupported');
       expect(r.doc?.reason).toBe('voice_hint_unsupported_host');
-      expect(r.doc?.detail?.side_effects).toBe('none');
+      expect(r.doc?.detail).toBe('side_effects: none');
       expect(r.doc?.docs).toContain('docs/guides/voice-hint.md');
     }
     expect(existsSync(join(b.home, '.claude', 'CLAUDE.md'))).toBe(false);
@@ -283,7 +285,7 @@ describe('voice-hint dual activation gate & lifecycle', () => {
     const rJson = await setup(b, ['openclaw', '--instructions-only', '--voice-hint']);
     expect(rJson.exitCode).not.toBe(0);
     expect(rJson.doc?.reason).toBe('voice_hint_markers_damaged');
-    expect(rJson.doc?.detail?.side_effects).toBe('none');
+    expect(rJson.doc?.detail).toBe('side_effects: none');
     expect(read(agentsPath)).toBe(broken);
 
     const rCli = await setup(b, ['openclaw', '--instructions-only', '--no-voice-hint'], false);

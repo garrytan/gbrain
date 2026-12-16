@@ -138,7 +138,7 @@ import {
   type BrainFirstOutcome,
 } from '../core/setup/brain-first.ts';
 import { ownerCardLine, ownerCardStep, removeOwnerCard } from './setup-owner-card.ts';
-import { describeVoiceHintOutcome, inspectVoiceHint, isVoiceHintCapableHarness, voiceHintDamagedRefusal, voiceHintSetupStep, voiceHintUnsupportedRefusal } from '../core/setup/voice-hint-block.ts';
+import { describeVoiceHintOutcome, inspectVoiceHint, isVoiceHintCapableHarness, voiceHintDamagedRefusal, voiceHintSetupStep, voiceHintUnsupportedRefusal } from './setup-voice-hint.ts';
 import { HARNESS_ADAPTERS } from '../core/harness/registry.ts';
 import { HISTORY_VALUE_FLAGS, historyFor, parseHistoryFlags, recordHistoryReceipt, withHistoryDecision, type HistoryFlags, type HistoryOutcome } from './setup-history.ts';
 import { parseSuggestionFlag, suggestionFor, type SuggestionMarker } from './setup-suggestion.ts';
