@@ -39,8 +39,8 @@ import { isStatementTimeoutError } from '../../../core/retry-matcher.ts';
 import { searchSettingsStatement } from '../../../core/postgres-engine/search-settings.ts';
 import { KEYWORD_STATEMENT_SETTINGS } from '../../../core/search/keyword-chunk-match.ts';
 import { buildKeywordCountStatement } from '../../../core/search/keyword-statement.ts';
-import { resolveChunkFtsDialect } from '../../../core/search/chunk-fts-config.ts';
-import { inspectChunkFtsStatus, type ChunkFtsStatus } from '../../../core/search/chunk-fts-builder.ts';
+import { resolveChunkFtsDialect } from '../../../core/postgres-engine/chunk-fts-readiness.ts';
+import { inspectChunkFtsStatus, type ChunkFtsStatus } from '../../../core/postgres-engine/chunk-fts-builder.ts';
 
 const name = 'keyword_plan';
 const DOCS = 'docs/guides/troubleshooting.md#keyword-search-times-out-on-a-large-postgres-brain';
@@ -88,7 +88,7 @@ export function engineKeywordPlanProbe(engine: BrainEngine): KeywordPlanProbe {
       return Number(row?.reltuples ?? -1);
     },
     async canary() {
-      const cf = await resolveChunkFtsDialect(engine).catch(() => undefined);
+      const cf = await resolveChunkFtsDialect(engine);
       const tables = cf ? ['chunk_fts', 'content_chunks'] : ['content_chunks'];
       for (const tablename of tables) {
         const [row] = await engine.executeRaw<{ term: string | null; share: number | null }>(
@@ -106,7 +106,7 @@ export function engineKeywordPlanProbe(engine: BrainEngine): KeywordPlanProbe {
       return null;
     },
     async explain(term) {
-      const cf = await resolveChunkFtsDialect(engine).catch(() => undefined);
+      const cf = await resolveChunkFtsDialect(engine);
       const statement = buildKeywordCountStatement(term, undefined, cf);
       if (!statement) return [];
       const settings = searchSettingsStatement({ ...KEYWORD_STATEMENT_SETTINGS, ...(statement.chunkDriven ? { enable_seqscan: 'off' } : {}) });

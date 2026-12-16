@@ -15,16 +15,16 @@
  *   row were ever mis-routed.
  */
 import type { SearchOpts } from '../types.ts';
-import type { ChunkFtsIndexMode } from '../search/chunk-fts-config.ts';
+import type { ChunkFtsIndexMode } from './chunk-fts-config.ts';
 import {
   buildBestPerPagePoolCte,
   buildVisibilityClause,
   keywordPhraseFactorSql,
-} from '../search/sql-ranking.ts';
+} from './sql-ranking.ts';
 import {
   KEYWORD_RANKED_ROWS_CTE,
   keywordChunksQuerySql,
-} from '../search/keyword-chunk-match.ts';
+} from './keyword-chunk-match.ts';
 
 export interface ChunkFtsPushdownParams {
   source: { idx: number; many: boolean } | null;

@@ -42,16 +42,18 @@ import {
   CHUNK_FTS_STATE_KEY,
   USE_CHUNK_FTS_KEY,
   chunkFtsCandidateCapValueProblem,
-  invalidateChunkFtsReadiness,
   parseChunkFtsCandidateCap,
   parseUseChunkFts,
   resolveChunkFtsCandidateCap,
-  resolveChunkFtsRouting,
   resolveUseChunkFts,
   useChunkFtsValueProblem,
 } from '../../src/core/search/chunk-fts-config.ts';
-import { buildChunkFtsProjection, inspectChunkFtsStatus } from '../../src/core/search/chunk-fts-builder.ts';
-import { CHUNK_FTS_INDEX_NAME } from '../../src/core/search/chunk-fts-schema.ts';
+import {
+  invalidateChunkFtsReadiness,
+  resolveChunkFtsRouting,
+} from '../../src/core/postgres-engine/chunk-fts-readiness.ts';
+import { buildChunkFtsProjection, inspectChunkFtsStatus } from '../../src/core/postgres-engine/chunk-fts-builder.ts';
+import { CHUNK_FTS_INDEX_NAME } from '../../src/core/postgres-engine/chunk-fts-schema.ts';
 import { buildKeywordCountStatement, buildKeywordPagesStatement } from '../../src/core/search/keyword-statement.ts';
 import { RARE_TERM_CHUNK_CAP, rareTermPagesSql } from '../../src/core/search/keyword-or-rarity.ts';
 import { orTokenSharesSql } from '../../src/core/search/keyword-or-narrow.ts';

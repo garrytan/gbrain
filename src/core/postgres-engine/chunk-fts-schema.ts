@@ -25,8 +25,13 @@
 import type { BrainEngine } from '../engine.ts';
 import { requireMaintainerPoliciesSql } from '../derived-state-maintainers.ts';
 import { isLockTimeoutError } from '../retry-matcher.ts';
-import { schemaLockBlockedError } from '../postgres-engine/schema-lock-timeout.ts';
-import type { ChunkFtsIndexMode } from './chunk-fts-config.ts';
+import { schemaLockBlockedError } from './schema-lock-timeout.ts';
+import {
+  CHUNK_FTS_SCHEMA_VERSION,
+  CHUNK_FTS_STATE_KEY,
+  CHUNK_FTS_VERSION_KEY,
+  type ChunkFtsIndexMode,
+} from '../search/chunk-fts-config.ts';
 
 export const CHUNK_FTS_TABLE = 'chunk_fts';
 export const CHUNK_FTS_INDEX_NAME = 'idx_chunk_fts_l8b';
@@ -49,6 +54,7 @@ const LOCK_RETRY_ATTEMPTS = 3;
  * Guarded table creation: skips touching `content_chunks` completely on re-runs
  * when `chunk_fts` already exists (zero ShareRowExclusiveLock on re-run).
  */
+// engine-sql-ok: Postgres-only chunk_fts projection DDL (absent on PGLite and Rust)
 export const CREATE_CHUNK_FTS_TABLE_SQL = `DO $chunk_fts_tbl$
 BEGIN
   IF pg_catalog.to_regclass('chunk_fts') IS NULL THEN
@@ -71,6 +77,7 @@ END $chunk_fts_tbl$;`;
  * `COMPRESSION lz4` with `pglz` fallback) only when not already applied,
  * avoiding `AccessExclusiveLock` on populated re-runs (#5227).
  */
+// engine-sql-ok: Postgres-only STORAGE MAIN / lz4 compression DDL (absent on PGLite and Rust)
 export const ENSURE_CHUNK_FTS_STORAGE_SQL = `DO $chunk_fts_storage$
 DECLARE
   cur_storage "char";
@@ -104,8 +111,9 @@ END $chunk_fts_storage$;`;
  * upgraded installs while any exotic policy naming a `content_chunks`-only
  * column never aborts migration.
  */
-// chunk-visibility-ok: DDL/grant/RLS bootstrap on chunk_fts; reads only pg_catalog, never chunk rows
-export const ENSURE_CHUNK_FTS_RLS_AND_GRANTS_SQL = `DO $chunk_fts_rls$
+// engine-sql-ok: Postgres-only RLS/grant bootstrap DDL for chunk_fts (absent on PGLite and Rust)
+export const ENSURE_CHUNK_FTS_RLS_AND_GRANTS_SQL = `-- chunk-visibility-ok: DDL/grant/RLS bootstrap on chunk_fts; reads only pg_catalog, never chunk rows
+DO $chunk_fts_rls$
 DECLARE
   has_bypass BOOLEAN;
   acl_row RECORD;
@@ -213,6 +221,7 @@ END $chunk_fts_rls$;`;
  * - On INSERT, page move, or missing row, takes `FOR KEY SHARE` on `pages` and upserts.
  * - When `NEW.search_vector IS NULL`, deletes the projection row.
  */
+// engine-sql-ok: Postgres-only PL/pgSQL trigger function for chunk_fts sync
 export const CHUNK_FTS_SYNC_CHUNK_FN_SQL = `CREATE OR REPLACE FUNCTION gbrain_chunk_fts_sync_chunk() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
 DECLARE
@@ -262,6 +271,7 @@ END $fn$;`;
  * Locks matching `chunk_fts` rows in deterministic `ORDER BY chunk_id` to
  * prevent deadlocks under concurrent routing updates.
  */
+// engine-sql-ok: Postgres-only PL/pgSQL trigger function for chunk_fts page routing sync
 export const CHUNK_FTS_SYNC_PAGE_ROUTING_FN_SQL = `CREATE OR REPLACE FUNCTION gbrain_chunk_fts_sync_page_routing() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $fn$
 DECLARE
@@ -293,6 +303,7 @@ BEGIN
   RETURN NEW;
 END $fn$;`;
 
+// engine-sql-ok: Postgres-only trigger attachment DDL for chunk_fts
 export const ATTACH_CHUNK_FTS_PAGES_TRIGGER_SQL = `CREATE OR REPLACE TRIGGER ${CHUNK_FTS_PAGES_ROUTING_TRG}
   AFTER UPDATE ON pages
   FOR EACH ROW
@@ -303,6 +314,7 @@ export const ATTACH_CHUNK_FTS_PAGES_TRIGGER_SQL = `CREATE OR REPLACE TRIGGER ${C
   )
   EXECUTE FUNCTION ${CHUNK_FTS_SYNC_PAGE_ROUTING_FN}();`;
 
+// engine-sql-ok: Postgres-only trigger attachment DDL for chunk_fts
 export const ATTACH_CHUNK_FTS_CHUNKS_TRIGGERS_SQL = `CREATE OR REPLACE TRIGGER ${CHUNK_FTS_CHUNKS_INS_TRG}
   AFTER INSERT ON content_chunks
   FOR EACH ROW
@@ -320,6 +332,7 @@ CREATE OR REPLACE TRIGGER ${CHUNK_FTS_CHUNKS_UPD_TRG}
   EXECUTE FUNCTION ${CHUNK_FTS_SYNC_CHUNK_FN}();`;
 
 /** Exact composite partial GIN index DDL for `idx_chunk_fts_l8b`. */
+// engine-sql-ok: Postgres-only GIN / btree_gin index DDL for chunk_fts
 export function chunkFtsIndexSql(mode: ChunkFtsIndexMode, concurrent = true): string {
   const conc = concurrent ? 'CONCURRENTLY ' : '';
   if (mode === 'btree_gin') {
@@ -339,6 +352,7 @@ export function chunkFtsIndexSql(mode: ChunkFtsIndexMode, concurrent = true): st
  * on SQLSTATE 55P03, translating persistent lock contention into the typed
  * `schema_lock_blocked` error (#5227).
  */
+// engine-sql-ok: Postgres-only SET LOCAL lock_timeout DDL wrapper for chunk_fts
 export async function runShortLockBoundedDdl(
   engine: BrainEngine,
   step: string,
@@ -404,4 +418,61 @@ export async function installChunkFtsSchemaObjects(
   await runShortLockBoundedDdl(engine, 'chunk_fts content_chunks triggers', async tx => {
     await tx.executeRaw(ATTACH_CHUNK_FTS_CHUNKS_TRIGGERS_SQL);
   }, opts);
+}
+
+/**
+ * Migration v354 Postgres handler body (kept inside `src/core/postgres-engine/`
+ * so `v354-chunk-fts-projection.ts` holds zero raw SQL or engine-kind branches).
+ */
+// engine-sql-ok: Postgres-only migration v354 catalog probe and config seeding
+export async function applyChunkFtsMigration(engine: BrainEngine): Promise<void> {
+  if (engine.kind !== 'postgres') return;
+
+  await installChunkFtsSchemaObjects(engine);
+
+  await engine.executeRaw(
+    `INSERT INTO config (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING`,
+    [CHUNK_FTS_VERSION_KEY, CHUNK_FTS_SCHEMA_VERSION],
+  );
+  await engine.executeRaw(
+    `INSERT INTO config (key, value) VALUES ($1, 'pending') ON CONFLICT (key) DO NOTHING`,
+    [CHUNK_FTS_STATE_KEY],
+  );
+
+  const currentState = await engine.getConfig(CHUNK_FTS_STATE_KEY);
+  if (currentState === 'ready') {
+    const [valid] = await engine.executeRaw<{ ok: boolean }>(
+      `SELECT COALESCE((SELECT indisvalid FROM pg_catalog.pg_index WHERE indexrelid = pg_catalog.to_regclass('idx_chunk_fts_l8b')), false) AS ok`,
+    );
+    if (valid?.ok) return;
+  }
+
+  const [probe] = await engine.executeRaw<{ n: number }>(
+    // chunk-visibility-ok: bounded count check for inline-vs-async migration threshold; no rows returned
+    `SELECT count(*)::int AS n FROM (
+       SELECT 1 FROM content_chunks WHERE search_vector IS NOT NULL LIMIT $1::int
+     ) c`,
+    [CHUNK_FTS_INLINE_THRESHOLD + 1],
+  );
+  if (Number(probe?.n ?? 0) <= CHUNK_FTS_INLINE_THRESHOLD) {
+    const { buildChunkFtsProjection } = await import('./chunk-fts-builder.ts'); // engine-dynamic-import-ok: Postgres-only inline builder; lazy-loaded so PGLite snapshot closure never pulls db-lock.ts
+    await buildChunkFtsProjection(engine, { skipLock: true });
+  }
+}
+
+/**
+ * Recreate `chunk_fts` table, triggers, and index for `gbrain repair missing-tables`.
+ */
+// engine-sql-ok: Postgres-only missing-tables repair for chunk_fts
+export async function recreateChunkFtsTable(engine: BrainEngine): Promise<void> {
+  if (engine.kind !== 'postgres') return;
+  await installChunkFtsSchemaObjects(engine);
+  const [ext] = await engine.executeRaw<{ ok: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'btree_gin') AS ok`,
+  );
+  await engine.executeRaw(chunkFtsIndexSql(ext?.ok ? 'btree_gin' : 'gin_only', false));
+  await engine.executeRaw(
+    `INSERT INTO config (key, value) VALUES ($1, $2), ($3, 'pending') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+    [CHUNK_FTS_VERSION_KEY, CHUNK_FTS_SCHEMA_VERSION, CHUNK_FTS_STATE_KEY],
+  );
 }

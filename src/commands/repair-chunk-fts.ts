@@ -8,12 +8,13 @@
  */
 import type { BrainEngine } from '../core/engine.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
+import { isPostgresChunkFtsEngine } from '../core/search/chunk-fts-config.ts';
 import {
   CHUNK_FTS_DEFAULT_BATCH_SIZE,
   CHUNK_FTS_MAX_BATCH_SIZE,
   buildChunkFtsProjection,
   inspectChunkFtsStatus,
-} from '../core/search/chunk-fts-builder.ts';
+} from '../core/postgres-engine/chunk-fts-builder.ts';
 
 export interface RepairChunkFtsOpts {
   apply: boolean;
@@ -28,7 +29,7 @@ function fmtBytes(bytes: number): string {
 }
 
 export async function runRepairChunkFtsCommand(engine: BrainEngine, opts: RepairChunkFtsOpts): Promise<void> {
-  if (engine.kind !== 'postgres') {
+  if (!isPostgresChunkFtsEngine(engine)) {
     const out = {
       kind: 'chunk-fts',
       mode: opts.apply ? 'apply' : 'preview',

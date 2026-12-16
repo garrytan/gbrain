@@ -13,10 +13,6 @@
       "BELIEF_FACTS_STREAM_INDEX": "9e4491eb9e0b94924a58deea3feff1b315ec0efd25a77a4e6515b362beffbc92",
       "BOUNDED_TIMELINE_CHECKPOINT": "385c4da3e28732343148795d6e9a86670813a7a7cfa1e52f8a5bb494680a3c0d",
       "CHECKPOINT": "3c6ff909363c4ba1c9d730e748654ab90aa07549ddf4bf36b8f93c5f4ea3680b",
-      "CHUNK_FTS_INLINE_THRESHOLD": "32ea8a9249fe008a20722d5acbcff960159886f7a98f994c292b10a16a90658a",
-      "CHUNK_FTS_SCHEMA_VERSION": "ccbc3c9becaad621a839eaf296792737400903800c353939b63f2946ebf3c101",
-      "CHUNK_FTS_STATE_KEY": "a1e7fce7496a6da108bc31b67c7923f3a57b3db33947ea54361fb544b335534e",
-      "CHUNK_FTS_VERSION_KEY": "8275f96cc01fbb9dd55160aecc38a463c4d5b21c91d38112e5de99a27c176fd5",
       "CONTENT_CHUNKS_GENERATION_INDEX": "c434b3a4acdad499cf3b9f170d9f9967b8e3e8218c829db99f3ecba3b53c8b5d",
       "CONTENT_CHUNKS_OCCURRENCE_GENERATION_INDEX": "b4f73db97ad878ef7256128ddef83fd11e2e08fd215e389d9e921a0daf04853d",
       "CONTENT_CHUNKS_OCCURRENCE_INDEX": "7b692ba777b30399ab5a3b100eb40b3b9d1b3fb2322dc4dc808ba8a4d667912c",
@@ -74,6 +70,7 @@
       "analyzeAfterIndexBuild": "8d627df6b496e1c197a244f8519aeaf3aebcd23e3f7cf514576d453a4270e33a",
       "analyzeDeferred": "e627ca5e77ce0b79cf5eae7c749a0c9275f04bc186704e3f3a6e05121bb78442",
       "analyzeYieldingToVacuum": "edba1beff1547ea5c2e9f902efe44ab24e8d7016b2253603dcbba92d4137ca9a",
+      "applyChunkFtsMigration": "630e2265efd78946070d669a213f785f9c538b640e0655382974b764f97f316d",
       "backfillChunkVectors": "1c8cc09a28aa3e906fe2f112b71cd3aa61f750a99984e35a029cff9458272aa1",
       "backfillPageVectors": "a325a5eee3bab49723af311f21b38a1ee4a0eaff1fb3c7e1539aa4dcb287ed66",
       "buildHashIndex": "c34dfce66c3ac9d323ba298220dcad7c507a9481c663053f4833dbe158dfabe5",
@@ -95,7 +92,6 @@
       "hnswMaxDimsForType": "a187cdcc520f813b7c39da97ce53da58509232ed9f851627ef41abfe1b68bd26",
       "identityIndexHasSource": "ab7e4cad64ebf233f3a884816c114b0c582f4f2166c3bcf19ed8d92bcfcf3807",
       "indexBuildingError": "c144a24126430db28ea0d5944a9c4babde42fc77f8063931c43109985b891d1c",
-      "installChunkFtsSchemaObjects": "a51a8d9aa4c10763f0b2f30908780ae671a63c8890e4a82aca07de5000a2bf05",
       "isLockTimeoutError": "52a3720e1ffb74ce381cc3269f78130c38a89c807e308283ec3d557bae2b89b1",
       "lockTableForAnalyze": "b6e4f173cffd877d2cfd85af813aa694a6d2c32907eaea613c6879800d3a7b44",
       "measuredRoundTripMs": "8a51ca0f3fe1b930929b64efe81541160bfc3fedc24f90c2af35dfd74ab1687d",
@@ -5859,13 +5855,9 @@
         "handler": {
           "form": "arrow",
           "helpers": [
-            "CHUNK_FTS_INLINE_THRESHOLD",
-            "CHUNK_FTS_SCHEMA_VERSION",
-            "CHUNK_FTS_STATE_KEY",
-            "CHUNK_FTS_VERSION_KEY",
-            "installChunkFtsSchemaObjects"
+            "applyChunkFtsMigration"
           ],
-          "sha256": "9dffcedec1a25957e11071f8c34e1c695440a903c8c9597f474cc0ca81d59be9"
+          "sha256": "6e8ffc5f534957678b23664417bea1e63ea4897af03dd7c460a6f5b40f40cd5f"
         },
         "idempotent": true,
         "name": "chunk_fts_projection",

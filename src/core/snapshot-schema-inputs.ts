@@ -67,7 +67,7 @@ export const SNAPSHOT_DYNAMIC_IMPORTS_NOT_HASHED: Readonly<Record<string, string
   'mentions/siblings.ts': 'entities/resolve.ts request-time entity resolution (identity-sibling names)',
   'mentions/policy.ts': 'entities/resolve.ts request-time entity resolution (pack linkable types)',
   '../version.ts': 'backfill-base.ts skip-ledger producer stamp, read when a backfill runs (never shapes the schema)',
-  'search/chunk-fts-builder.ts': 'v354-chunk-fts-projection.ts Postgres-only inline builder (v354 returns immediately on PGLite; never shapes the PGLite snapshot)',
+  'postgres-engine/chunk-fts-builder.ts': 'postgres-engine/chunk-fts-schema.ts Postgres-only v354 inline builder (returns immediately on PGLite; never shapes the PGLite snapshot)',
 };
 
 const STATIC_SPECIFIER =

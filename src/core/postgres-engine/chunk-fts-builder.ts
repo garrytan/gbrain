@@ -31,10 +31,10 @@ import {
   CHUNK_FTS_STATE_KEY,
   CHUNK_FTS_VERSION_KEY,
   USE_CHUNK_FTS_KEY,
-  invalidateChunkFtsReadiness,
   resolveUseChunkFts,
   type ChunkFtsIndexMode,
-} from './chunk-fts-config.ts';
+} from '../search/chunk-fts-config.ts';
+import { invalidateChunkFtsReadiness } from './chunk-fts-readiness.ts';
 import {
   CHUNK_FTS_INDEX_NAME,
   CHUNK_FTS_TABLE,
@@ -168,6 +168,7 @@ function isBudgetExhausted(startedAt: number, budgetMs: number | undefined, sign
  * (restored on release). Never sends session `SET` over a transaction-mode
  * PgBouncer pooler.
  */
+// engine-sql-ok: Postgres-only direct-connection CREATE INDEX CONCURRENTLY runner
 async function runDirectConcurrentDdl(
   engine: BrainEngine,
   sql: string,
@@ -206,12 +207,14 @@ async function runDirectConcurrentDdl(
     return { directConnectionUsed: true };
   } finally {
     if (timeoutSet) {
+      // silent-read-ok: best-effort RESET statement_timeout cleanup before returning reserved connection
       await conn.unsafe('RESET statement_timeout').catch(() => {});
     }
     conn.release();
   }
 }
 
+// engine-sql-ok: Postgres-only btree_gin extension probe and installation
 async function resolveDesiredIndexMode(
   engine: BrainEngine,
   forceGinOnly: boolean,
@@ -235,6 +238,7 @@ async function resolveDesiredIndexMode(
   }
 }
 
+// engine-sql-ok: Postgres-only pg_catalog index validity probe for idx_chunk_fts_l8b
 async function readIndexCatalogState(engine: BrainEngine): Promise<{
   exists: boolean;
   valid: boolean;
@@ -272,6 +276,7 @@ async function readIndexCatalogState(engine: BrainEngine): Promise<{
  * `FOR SHARE` locks, zero multixact WAL debt), persisting progress in
  * `search.chunk_fts_backfill_cursor`.
  */
+// engine-sql-ok: Postgres-only keyset backfill into chunk_fts
 async function runLockFreeBackfill(
   engine: BrainEngine,
   opts: { batchSize: number; startedAt: number; budgetMs?: number; signal?: AbortSignal; onProgress?: (msg: string) => void },
@@ -343,6 +348,7 @@ interface DiffBatch {
   scanned: number;
 }
 
+// engine-sql-ok: Postgres-only reconciliation scan between content_chunks and chunk_fts
 async function scanReconcileWindow(engine: BrainEngine, afterId: number, hi: number): Promise<DiffBatch> {
   const rows = await engine.executeRaw<{
     id: string | number;
@@ -414,6 +420,7 @@ function chunkSlices<T>(items: readonly T[], size: number): T[][] {
   return out;
 }
 
+// engine-sql-ok: Postgres-only parent-first reconciliation upsert batch for chunk_fts
 async function applyReconcileUpserts(engine: BrainEngine, ids: readonly number[]): Promise<number> {
   if (ids.length === 0) return 0;
   let affected = 0;
@@ -450,6 +457,7 @@ async function applyReconcileUpserts(engine: BrainEngine, ids: readonly number[]
   return affected;
 }
 
+// engine-sql-ok: Postgres-only stale-row reconciliation delete batch for chunk_fts
 async function applyReconcileDeletes(engine: BrainEngine, ids: readonly number[]): Promise<number> {
   if (ids.length === 0) return 0;
   let affected = 0;
@@ -469,12 +477,14 @@ async function applyReconcileDeletes(engine: BrainEngine, ids: readonly number[]
   return affected;
 }
 
+// engine-sql-ok: Postgres-only pg_snapshot_xmin MVCC settle wait
 async function waitForSnapshotXminPast(engine: BrainEngine, targetXid: bigint, signal?: AbortSignal): Promise<void> {
   if (targetXid <= 0n) return;
   const deadline = Date.now() + MAX_XMIN_WAIT_MS;
   while (Date.now() < deadline && !signal?.aborted) {
     const [row] = await engine.executeRaw<{ xmin: string }>(
       `SELECT pg_catalog.pg_snapshot_xmin(pg_catalog.pg_current_snapshot())::text AS xmin`,
+    // silent-read-ok: pg_snapshot_xmin wait is an optimization before mandatory pass-2 verification
     ).catch(() => [] as { xmin: string }[]);
     if (!row?.xmin) return;
     try {
@@ -491,6 +501,7 @@ async function waitForSnapshotXminPast(engine: BrainEngine, targetXid: bigint, s
  * closes the `READ COMMITTED` MVCC race between lock-free backfill and live
  * triggers without taking `FOR SHARE` locks during backfill.
  */
+// engine-sql-ok: Postgres-only two-pass reconciliation coordinator for chunk_fts
 async function runTwoPassReconciliation(
   engine: BrainEngine,
   opts: { startedAt: number; budgetMs?: number; signal?: AbortSignal; onProgress?: (msg: string) => void },
@@ -514,6 +525,7 @@ async function runTwoPassReconciliation(
     }
     const [snap] = await engine.executeRaw<{ xmax: string }>(
       `SELECT pg_catalog.pg_snapshot_xmax(pg_catalog.pg_current_snapshot())::text AS xmax`,
+    // silent-read-ok: pg_snapshot_xmax is an optional MVCC wait target; pass-2 scan still runs
     ).catch(() => [] as { xmax: string }[]);
     const passXmax = snap?.xmax ? BigInt(snap.xmax) : 0n;
 
@@ -567,6 +579,7 @@ async function runTwoPassReconciliation(
  * Inspect the current `chunk_fts` projection status, index validity, privileges,
  * storage footprint, and bounded drift sample without mutating any data.
  */
+// engine-sql-ok: Postgres-only catalog, privilege, size, and drift status inspector for chunk_fts
 export async function inspectChunkFtsStatus(
   engine: BrainEngine,
   opts: { sampleLimit?: number } = {},
@@ -661,6 +674,7 @@ export async function inspectChunkFtsStatus(
          (pg_catalog.pg_table_size('chunk_fts'::regclass) - pg_catalog.pg_relation_size('chunk_fts'::regclass))::bigint AS toast_bytes,
          pg_catalog.pg_indexes_size('chunk_fts'::regclass)::bigint AS index_bytes,
          pg_catalog.pg_total_relation_size('chunk_fts'::regclass)::bigint AS total_bytes`,
+    // silent-read-ok: optional relation size diagnostic stays null when role lacks stats access
     ).catch(() => [] as never[]);
     if (sz) {
       storageBytes = {
@@ -675,6 +689,7 @@ export async function inspectChunkFtsStatus(
       const [cnt] = await engine.executeRaw<{ n: string | number }>(
         // chunk-visibility-ok: read-only status count over chunk_fts
         `SELECT count(*)::bigint AS n FROM chunk_fts`,
+      // silent-read-ok: optional projection row count stays null when role cannot scan chunk_fts
       ).catch(() => [] as { n: string | number }[]);
       projectionRowsCount = cnt ? Number(cnt.n) : null;
 
@@ -705,6 +720,7 @@ export async function inspectChunkFtsStatus(
          FROM sample_cc s
          LEFT JOIN chunk_fts cf ON cf.chunk_id = s.id`,
         [sampleLimit],
+      // silent-read-ok: optional drift sample stays null when role cannot join content_chunks and chunk_fts
       ).catch(() => [] as { missing: number; drifted: number; null_vector: number }[]);
       if (drift) {
         const missing = Number(drift.missing ?? 0);
@@ -750,6 +766,7 @@ export async function inspectChunkFtsStatus(
  * chunk-fts --apply`, `gbrain maintain --safe`, resident idle upkeep, and
  * PGLite -> Postgres graduation post-copy.
  */
+// engine-sql-ok: Postgres-only online builder and index creator for chunk_fts
 export async function buildChunkFtsProjection(
   engine: BrainEngine,
   opts: ChunkFtsBuildOpts = {},
@@ -1002,5 +1019,28 @@ export async function buildChunkFtsProjection(
     };
   } finally {
     if (lock) await lock.release().catch(() => {});
+  }
+}
+
+/** Reset `chunk_fts` build state on a graduation target after trigger-disabled copy. */
+// engine-sql-ok: Postgres-only graduation state reset for chunk_fts
+export async function resetChunkFtsStateForGraduation(
+  tx: Pick<BrainEngine, 'executeRaw'>,
+): Promise<void> {
+  await tx.executeRaw(
+    `INSERT INTO config (key, value) VALUES ($1, 'pending'), ($2, '0') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+    [CHUNK_FTS_STATE_KEY, CHUNK_FTS_BACKFILL_CURSOR_KEY],
+  );
+}
+
+/** Best-effort post-cutover rebuild kickoff on a graduated Postgres target (large brains finish via maintain/repair). */
+export async function kickoffPostGraduationChunkFtsBuild(
+  ddl: BrainEngine,
+  budgetMs = 30_000,
+): Promise<void> {
+  try {
+    await buildChunkFtsProjection(ddl, { budgetMs });
+  } catch {
+    // silent-read-ok: post-cutover kickoff is non-fatal; pending state keeps legacy fallback until repair/maintain finishes
   }
 }

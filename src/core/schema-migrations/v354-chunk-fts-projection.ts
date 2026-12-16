@@ -1,13 +1,5 @@
 import type { Migration } from './types.ts';
-import {
-  CHUNK_FTS_SCHEMA_VERSION,
-  CHUNK_FTS_STATE_KEY,
-  CHUNK_FTS_VERSION_KEY,
-} from '../search/chunk-fts-config.ts';
-import {
-  CHUNK_FTS_INLINE_THRESHOLD,
-  installChunkFtsSchemaObjects,
-} from '../search/chunk-fts-schema.ts';
+import { applyChunkFtsMigration } from '../postgres-engine/chunk-fts-schema.ts';
 
 // Applied by src/core/migrate.ts on the next initSchema(); see docs/ENGINES.md
 // ("Canonical schema sources") for when schema.sql or a TS fragment also changes.
@@ -33,40 +25,6 @@ export const v354: Migration = {
   transaction: false,
   sql: '',
   handler: async (engine) => {
-    if (engine.kind !== 'postgres') return;
-
-    await installChunkFtsSchemaObjects(engine);
-
-    // Seed projection version & initial state without clobbering an already-ready install.
-    await engine.executeRaw(
-      `INSERT INTO config (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING`,
-      [CHUNK_FTS_VERSION_KEY, CHUNK_FTS_SCHEMA_VERSION],
-    );
-    await engine.executeRaw(
-      `INSERT INTO config (key, value) VALUES ($1, 'pending') ON CONFLICT (key) DO NOTHING`,
-      [CHUNK_FTS_STATE_KEY],
-    );
-
-    const currentState = await engine.getConfig(CHUNK_FTS_STATE_KEY);
-    if (currentState === 'ready') {
-      const [valid] = await engine.executeRaw<{ ok: boolean }>(
-        `SELECT COALESCE((SELECT indisvalid FROM pg_catalog.pg_index WHERE indexrelid = pg_catalog.to_regclass('idx_chunk_fts_l8b')), false) AS ok`,
-      );
-      if (valid?.ok) return;
-    }
-
-    // Small and fresh brains (<= 25,000 indexed chunks) complete inline; large brains stay
-    // 'pending' so initSchema finishes in <150 ms and never hits the migration statement timeout.
-    const [probe] = await engine.executeRaw<{ n: number }>(
-      // chunk-visibility-ok: bounded count check for inline-vs-async migration threshold; no rows returned
-      `SELECT count(*)::int AS n FROM (
-         SELECT 1 FROM content_chunks WHERE search_vector IS NOT NULL LIMIT $1::int
-       ) c`,
-      [CHUNK_FTS_INLINE_THRESHOLD + 1],
-    );
-    if (Number(probe?.n ?? 0) <= CHUNK_FTS_INLINE_THRESHOLD) {
-      const { buildChunkFtsProjection } = await import('../search/chunk-fts-builder.ts');
-      await buildChunkFtsProjection(engine, { skipLock: true });
-    }
+    await applyChunkFtsMigration(engine);
   },
 };

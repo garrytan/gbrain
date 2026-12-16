@@ -53,8 +53,8 @@ import {
   withGraduationRun,
 } from './graduation-schema.ts';
 import { assertRelationSet, copyOrder, fkClosure, GRADUATION_INVENTORY } from './graduation-inventory.ts';
-import { CHUNK_FTS_BACKFILL_CURSOR_KEY, CHUNK_FTS_SEED_CONFIG_KEYS, CHUNK_FTS_STATE_KEY } from '../search/chunk-fts-config.ts';
-import { buildChunkFtsProjection } from '../search/chunk-fts-builder.ts';
+import { CHUNK_FTS_SEED_CONFIG_KEYS } from '../search/chunk-fts-config.ts';
+import { kickoffPostGraduationChunkFtsBuild, resetChunkFtsStateForGraduation } from '../postgres-engine/chunk-fts-builder.ts';
 import { digestTable } from './graduation-digest.ts';
 import { verifyGraduation } from './graduation-verify.ts';
 import {
@@ -797,7 +797,7 @@ async function wipeUncopiedTables(run: Run): Promise<void> {
     const present = await tx.executeRaw<{ q: string }>(`SELECT quote_ident(c.relname) AS q FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname = current_schema() AND c.relkind = 'r' AND c.relname = ANY($1::text[])`, [relations]);
     if (present.length) await tx.executeRaw(`TRUNCATE ${present.map(r => r.q).join(', ')}`);
-    await tx.executeRaw(`INSERT INTO config (key, value) VALUES ($1, 'pending'), ($2, '0') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [CHUNK_FTS_STATE_KEY, CHUNK_FTS_BACKFILL_CURSOR_KEY]);
+    await resetChunkFtsStateForGraduation(tx);
   });
 }
 
@@ -863,7 +863,7 @@ async function stepCopy(run: Run): Promise<void> {
   await run.main!.ownerOnlyMarkTriggers({ ensure: true });
   // OREGON-281393 PR D1: content_chunks copied with triggers disabled; reset chunk_fts state to pending until post-cutover rebuild completes.
   await withGraduationRun(run.main!, run.m.runId, async tx => {
-    await tx.executeRaw(`INSERT INTO config (key, value) VALUES ($1, 'pending'), ($2, '0') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [CHUNK_FTS_STATE_KEY, CHUNK_FTS_BACKFILL_CURSOR_KEY]);
+    await resetChunkFtsStateForGraduation(tx);
   });
   run.m.timings = { ...run.m.timings, copy_ms: (run.m.timings.copy_ms ?? 0) + Date.now() - started };
   save(run);
@@ -977,7 +977,7 @@ async function stepAuthority(run: Run): Promise<void> {
     await setTargetState(tx, run.m.runId, 'authoritative', { cutoverSequence: run.m.cutoverSequence ?? '0', graduatedAt: 'now', timings: run.m.timings });
   });
   // OREGON-281393 PR D1: kick off chunk_fts rebuild on the authoritative Postgres target (bounded; large brains continue via maintain/repair).
-  if (run.ddl) await buildChunkFtsProjection(run.ddl, { budgetMs: 30_000 }).catch(() => {});
+  if (run.ddl) await kickoffPostGraduationChunkFtsBuild(run.ddl, 30_000);
   advance(run, 'authoritative');
   await boundary(run, 'authoritative');
 }

@@ -513,20 +513,23 @@ export async function runUnattendedMaintenance(engine: BrainEngine, opts: Upkeep
       }
     }
     if (finished && engine.kind === 'pglite' && !opts.signal?.aborted) steps.push(await checkpointStep(engine));
-    if (finished && engine.kind === 'postgres' && !opts.signal?.aborted) {
-      const cfState = await engine.getConfig('search.chunk_fts_state').catch(() => null);
-      if (cfState === 'pending' || cfState === 'building') {
-        const remaining = Number.isFinite(deadline) ? Math.max(0, deadline - Date.now()) : 30_000;
-        if (remaining < 1_000) {
-          steps.push({ name: 'chunk_fts', scope: 'global', status: 'skipped', reason: 'budget_exhausted' });
-        } else {
-          const { buildChunkFtsProjection } = await import('../search/chunk-fts-builder.ts');
-          try {
-            const res = await buildChunkFtsProjection(engine, { budgetMs: Math.min(30_000, remaining), signal: opts.signal });
-            steps.push({ name: 'chunk_fts', scope: 'global', status: res.status === 'ready' ? 'ok' : 'skipped', ...(res.reason ? { reason: res.reason } : {}) });
-          } catch (error) {
-            steps.push({ name: 'chunk_fts', scope: 'global', status: 'warn', code: (error as { code?: string } | null)?.code ?? 'chunk_fts_build_failed' });
+    if (finished && !opts.signal?.aborted) {
+      const { isPostgresChunkFtsEngine } = await import('../search/chunk-fts-config.ts');
+      if (isPostgresChunkFtsEngine(engine)) {
+        try {
+          const cfState = await engine.getConfig('search.chunk_fts_state');
+          if (cfState === 'pending' || cfState === 'building') {
+            const remaining = Number.isFinite(deadline) ? Math.max(0, deadline - Date.now()) : 30_000;
+            if (remaining < 1_000) {
+              steps.push({ name: 'chunk_fts', scope: 'global', status: 'skipped', reason: 'budget_exhausted' });
+            } else {
+              const { buildChunkFtsProjection } = await import('../postgres-engine/chunk-fts-builder.ts');
+              const res = await buildChunkFtsProjection(engine, { budgetMs: Math.min(30_000, remaining), signal: opts.signal });
+              steps.push({ name: 'chunk_fts', scope: 'global', status: res.status === 'ready' ? 'ok' : 'skipped', ...(res.reason ? { reason: res.reason } : {}) });
+            }
           }
+        } catch (error) {
+          steps.push({ name: 'chunk_fts', scope: 'global', status: 'warn', code: (error as { code?: string } | null)?.code ?? 'chunk_fts_build_failed' });
         }
       }
     }
