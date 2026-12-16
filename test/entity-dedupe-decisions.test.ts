@@ -376,7 +376,7 @@ describe('without a repository', () => {
     expect(await rows()).toEqual({ decisions: [], identities: [] });
   });
 
-  test('#12053: confirm --join promotes the newer decision canonical over an older dedupe:confirm canonical, keeps manual canonicals intact, and prints the effective canonical', async () => {
+  test('#12053: confirm --join prefers default and non-connector canonicals on repo-less brains, keeps manual canonicals intact, and preserves live canonicals when a higher-priority page is pending', async () => {
     await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('mail-a', 'mail-a', '{"kind":"google"}'::jsonb) ON CONFLICT DO NOTHING`);
     await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('cal-a', 'cal-a', '{}'::jsonb) ON CONFLICT DO NOTHING");
     await page('people/alice-example', 'Alice Example', { email: 'alice@example.com' }, 'mail-a');
@@ -384,23 +384,60 @@ describe('without a repository', () => {
     await engine.executeRaw("UPDATE pages SET created_at = now() - interval '10 days' WHERE source_id = 'mail-a' AND slug = 'people/alice-example'");
     await engine.executeRaw("UPDATE pages SET created_at = now() - interval '5 days' WHERE source_id = 'cal-a' AND slug = 'contacts/alice-example'");
 
+    // Non-connector cal-a wins over older connector mail-a on initial confirm
     const firstGroup = (await preview()).find(g => g.members.some(m => m.source_id === 'mail-a') && g.members.some(m => m.source_id === 'cal-a'))!;
     await cli(['confirm', firstGroup.id]);
-    expect((await rows()).identities.filter(r => r.canonical).map(r => `${r.source_id}:${r.slug}`)).toEqual(['mail-a:people/alice-example']);
+    expect((await rows()).identities.filter(r => r.canonical).map(r => `${r.source_id}:${r.slug}`)).toEqual(['cal-a:contacts/alice-example']);
 
-    // Add default page older than mail-a so canonicalOf chooses default on --join, and make sure decided_at advances
+    // Add default page NEWER than both mail-a and cal-a: --join still promotes default on repo-less brain
     await page('people/alice-example', 'Alice Example', { email: 'alice@example.com' }, 'default');
-    await engine.executeRaw("UPDATE pages SET created_at = now() - interval '20 days' WHERE source_id = 'default' AND slug = 'people/alice-example'");
     await engine.executeRaw("UPDATE entity_identity_reviews SET decided_at = now() - interval '1 hour'");
     const wider = (await preview()).find(g => g.members.length === 3)!;
     const joinedJson = await cliJson(['confirm', wider.id, '--join', firstGroup.id]);
     expect(joinedJson.confirmed[0].canonical).toEqual({ source_id: 'default', slug: 'people/alice-example' });
     expect((await rows()).identities.filter(r => r.canonical).map(r => `${r.source_id}:${r.slug}`)).toEqual(['default:people/alice-example']);
 
+    // A later non-default/connector decision on a repo-less brain never demotes default (both incremental and rebuild)
+    await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('work-a', 'work-a', '{}'::jsonb) ON CONFLICT DO NOTHING");
+    await page('people/alice-work', 'Alice Example', { email: 'alice@example.com' }, 'work-a');
+    const extraMembers = [{ source_id: 'mail-a', slug: 'people/alice-example' }, { source_id: 'work-a', slug: 'people/alice-work' }];
+    await engine.applyIdentityDecisions({
+      upsert: [{
+        decision_id: decisionId(extraMembers), verdict: 'same', members: extraMembers, group_id: firstGroup.id, entity_id: firstGroup.id,
+        canonical: { source_id: 'mail-a', slug: 'people/alice-example' }, decided_by: 'owner', decided_at: new Date(Date.now() + 60_000).toISOString(),
+        origin: 'database', home_source_id: null, git_blob: null,
+      }],
+    });
+    expect((await rows()).identities.filter(r => r.entity_id === firstGroup.id && r.canonical).map(r => `${r.source_id}:${r.slug}`)).toEqual(['default:people/alice-example']);
+
     // Rebuild produces the same canonical
     await engine.executeRaw('DELETE FROM entity_identities');
     await engine.applyIdentityDecisions({});
-    expect((await rows()).identities.filter(r => r.canonical).map(r => `${r.source_id}:${r.slug}`)).toEqual(['default:people/alice-example']);
+    expect((await rows()).identities.filter(r => r.entity_id === firstGroup.id && r.canonical).map(r => `${r.source_id}:${r.slug}`)).toEqual(['default:people/alice-example']);
+
+    // Pending higher-priority default canonical keeps existing live canonical until the default page arrives
+    await page('people/carol-example', 'Carol Example', { email: 'carol@example.com' }, 'cal-a');
+    await page('people/carol-example', 'Carol Example', { email: 'carol@example.com' }, 'mail-a');
+    const carolPair = [{ source_id: 'cal-a', slug: 'people/carol-example' }, { source_id: 'mail-a', slug: 'people/carol-example' }];
+    const carolPending = [{ source_id: 'cal-a', slug: 'people/carol-example' }, { source_id: 'default', slug: 'people/carol-example' }];
+    await engine.applyIdentityDecisions({
+      upsert: [
+        {
+          decision_id: decisionId(carolPair), verdict: 'same', members: carolPair, group_id: 'carol-pending', entity_id: 'carol-pending',
+          canonical: { source_id: 'cal-a', slug: 'people/carol-example' }, decided_by: 'owner', decided_at: '2026-12-15T10:00:00.000Z',
+          origin: 'database', home_source_id: null, git_blob: null,
+        },
+        {
+          decision_id: decisionId(carolPending), verdict: 'same', members: carolPending, group_id: 'carol-pending', entity_id: 'carol-pending',
+          canonical: { source_id: 'default', slug: 'people/carol-example' }, decided_by: 'owner', decided_at: '2026-12-15T11:00:00.000Z',
+          origin: 'database', home_source_id: null, git_blob: null,
+        },
+      ],
+    });
+    expect((await rows()).identities.filter(r => r.entity_id === 'carol-pending' && r.canonical).map(r => `${r.source_id}:${r.slug}`)).toEqual(['cal-a:people/carol-example']);
+    await page('people/carol-example', 'Carol Example', { email: 'carol@example.com' }, 'default');
+    await engine.applyIdentityDecisions({});
+    expect((await rows()).identities.filter(r => r.entity_id === 'carol-pending' && r.canonical).map(r => `${r.source_id}:${r.slug}`)).toEqual(['default:people/carol-example']);
 
     // Joining a manual-canonical group never demotes the manual canonical and prints the effective canonical
     await page('people/bob-sample', 'Bob Sample', { email: 'bob@example.com' }, 'default');
@@ -764,7 +801,7 @@ describe('with a repository', () => {
       await engine.applyIdentityDecisions({
         upsert: [
           {
-            decision_id: '0000000000000000', verdict: 'same',
+            decision_id: '000000000000000a', verdict: 'same',
             members: [{ source_id: 'cal-a', slug: 'contacts/erin-example' }, { source_id: 'mail-a', slug: 'people/erin-example' }],
             group_id: 'erin-work', entity_id: 'erin-work',
             canonical: { source_id: 'mail-a', slug: 'people/erin-example' }, decided_by: 'owner', decided_at: '2026-12-15T11:00:00.000Z',

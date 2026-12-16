@@ -5,9 +5,9 @@
  * inside the engine's transaction, so the decision rows and the identity rows change together or not at all.
  *
  * Materializing: every member page that exists (live) and belongs to no identity group gets a row in the decision's
- * entity_id; across a group's "same" decisions, the desired canonical prefers a decision whose canonical sits in its
- * home_source_id, else the newest decision (decided_at, then decision_id), replacing a stale 'dedupe:confirm'
- * canonical while leaving canonical rows written by other actors untouched. A
+ * entity_id; across a group's "same" decisions, the desired canonical prefers a decision whose canonical sits in the
+ * home/default source, then non-connector sources over connector sources, then the newest decision (decided_at, then
+ * decision_id), replacing a stale 'dedupe:confirm' canonical while leaving canonical rows written by other actors untouched. A
  * 'dedupe:confirm' row with no "same" decision behind it (the decision was removed or turned into "different") is
  * deleted. Rows any other actor wrote (a hand link) are never touched. A member whose page is missing, or sits in
  * another group, is pending: listIdentityDecisions names it, and the next apply retries it.
@@ -25,6 +25,7 @@ import { jsonbParam, type SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
+import { CONNECTOR_KIND_LIST_SQL } from '../persistence/connector-kinds.ts';
 
 export interface IdentityMemberRef { source_id: string; slug: string }
 export type IdentityVerdict = 'same' | 'different';
@@ -234,10 +235,12 @@ export async function applyIdentityDecisions(exec: SqlExecutor, input: ApplyIden
     SELECT DISTINCT ON (r.entity_id) r.entity_id, p.source_id, p.id AS page_id
       FROM ${MEMBER_PAGES}
       JOIN entity_identities ei ON ei.entity_id = r.entity_id AND ei.source_id = p.source_id AND ei.page_id = p.id
+      LEFT JOIN sources s ON s.id = p.source_id
      WHERE r.verdict = 'same' AND r.entity_id IS NOT NULL AND p.id IS NOT NULL
        AND p.source_id = r.canonical_source_id AND p.slug = r.canonical_slug
      ORDER BY r.entity_id,
-              COALESCE(p.source_id = r.home_source_id, false) DESC,
+              (p.source_id = COALESCE(r.home_source_id, 'default')) DESC,
+              (COALESCE(s.config->>'kind', '') NOT IN ${CONNECTOR_KIND_LIST_SQL}) DESC,
               r.decided_at DESC,
               r.decision_id`;
   await exec.query(`

@@ -29,6 +29,7 @@ import type { IdentityDecisionsRead, IdentityMemberRef } from '../core/engine-sq
 import { identityIdsForPages, isEntityId, listEntityIdentities, validateEntityId } from '../core/entity-identity.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
 import { parseSourceConfig } from '../core/sources-load.ts';
+import { DEFAULT_SOURCE_ID } from '../core/sync-failure-ledger.ts';
 import { APPLE_CONTACTS_LINK_ORIGIN, unlinkContact } from '../core/apple-contacts/identity-match.ts';
 import { GOOGLE_CONTACTS_LINK_ORIGIN, IDENTITY_LINKS_CONFIG_KEY, identityLinksOn, linkGoogleContacts, unlinkGoogleContacts } from '../core/google/contact-identity.ts';
 import { syncLockId, withRefreshingLock } from '../core/db-lock.ts';
@@ -414,7 +415,7 @@ async function runConfirm(engine: BrainEngine, args: string[]): Promise<void> {
   if (!chosen.length) { if (f.json) console.log(JSON.stringify({ confirmed: [] })); else console.log('Nothing to confirm.'); return; }
   const decisions: DecisionInput[] = [];
   for (const g of chosen) {
-    decisions.push({ verdict: 'same', members: g.members, group_id: g.id, entity_id: entityFor(g), canonical: await canonicalOf(engine, g.members, home?.sourceId ?? null), decided_by: DECIDED_BY });
+    decisions.push({ verdict: 'same', members: g.members, group_id: g.id, entity_id: entityFor(g), canonical: await canonicalOf(engine, g.members, home?.sourceId ?? DEFAULT_SOURCE_ID), decided_by: DECIDED_BY });
   }
   const r = await recordDecisions(engine, decisions, `dedupe: confirm ${decisions.length} duplicate group(s) as one person or company`);
   const pending = (await engine.listIdentityDecisions()).pending;
