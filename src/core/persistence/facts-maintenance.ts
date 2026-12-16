@@ -427,7 +427,7 @@ function throwAttributedWriteResponse(
         for (const candidate of [primary, ...uncommittedEntities]) {
           if (seen.has(candidate.request_id)) continue;
           seen.add(candidate.request_id);
-          destinations.push(toDestinationRefusal(candidate, originSlug, originalRequestId, candidate === primary ? error : undefined));
+          destinations.push(toDestinationRefusal(candidate, originSlug, originalRequestId, candidate === row ? error : undefined));
         }
         const first = destinations[0]!;
         const attribution: ManagedFactsRefusalAttribution = {

@@ -67,7 +67,7 @@ export function stripFactsAttributionSuffix(text: string): string {
   if (idx === -1) return text;
   const suffix = text.slice(idx);
   if (suffix.includes('\n')) return text;
-  return /^ \(target=[^\n]+?(?:, reason=[^,\n)]+)?(?:, request_id=[0-9a-f-]+)?(?:, original_request_id=[0-9a-f-]+)?\)$/.test(suffix)
+  return /^ \(target=(?:[^,\n()]|\([^,\n()]*\))+(?:, reason=[^,\n)]+)?(?:, request_id=[0-9a-f-]+)?(?:, original_request_id=[0-9a-f-]+)?\)$/.test(suffix)
     ? text.slice(0, idx)
     : text;
 }

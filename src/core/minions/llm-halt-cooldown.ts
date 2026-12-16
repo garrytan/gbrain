@@ -199,7 +199,7 @@ export function withGlobalLlmHaltCooldown(
         || jobRefusal(err) !== null;
       const strippedMsg = err instanceof Error ? stripFactsAttributionSuffix(err.message) : null;
       const observeErr = err instanceof Error && strippedMsg !== null && strippedMsg !== err.message
-        ? Object.assign(new Error(strippedMsg, { cause: err.cause }), { name: err.name })
+        ? Object.assign(Object.create(Object.getPrototypeOf(err)), err, { name: err.name, message: strippedMsg, cause: err.cause })
         : err;
       const cls = isWriteRefusal ? null : haltedClassOf(trackerFor(key).observe(observeErr));
       if (cls) {

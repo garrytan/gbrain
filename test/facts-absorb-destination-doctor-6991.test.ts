@@ -1105,8 +1105,9 @@ describe('GST-6991 Pass 1 & Pass 2 unit regressions: attribution suffix never ca
     expect(classifyJobError(errWithParensInSlug)).toBe('unknown');
     expect(classifyDeadFactsAbsorb(errWithParensInSlug)).toBe('not_retryable');
     expect(classifyDeadFactsAbsorb('429 too many requests', { job_outcome: 'refused', refusal: { code: 'source_changed' } })).toBe('not_retryable');
-    // Genuine provider/config errors without refusal metadata still classify accurately.
+    // Genuine provider/config errors (including messages with non-attribution (target=...) clauses) still classify accurately.
     expect(classifyJobError('HTTP 429 rate limit exceeded')).toBe('rate_limit');
+    expect(classifyJobError('API error (target=chat) failed with HTTP 401 (unauthorized)')).toBe('auth');
     expect(classifyDeadFactsAbsorb('[facts-extract] provider_error (model=x) (cause=rate_limit)')).toBe('provider');
   });
 
@@ -1139,6 +1140,12 @@ describe('GST-6991 Pass 1 & Pass 2 unit regressions: attribution suffix never ca
       // An unrelated facts-absorb job for the same provider MUST NOT be deferred by a false cooldown.
       expect(await wrapped(fakeJob('notes/unrelated-origin'))).toEqual({ ok: true });
       expect(calls).toBe(3);
+
+      // A genuine provider error carrying structured status still arms cooldown even if its message ends with (target=...).
+      const providerErr = Object.assign(new Error('provider rejected (target=chat)'), { status: 401 });
+      const wrappedProvider = withFactsAbsorbHaltCooldown(async () => { throw providerErr; });
+      await expect(wrappedProvider(fakeJob('notes/provider-401'))).rejects.toBe(providerErr);
+      expect(llmHaltCooldownRemainingMs('anthropic')).toBeGreaterThan(0);
     } finally {
       _resetLlmHaltCooldownsForTests();
     }
