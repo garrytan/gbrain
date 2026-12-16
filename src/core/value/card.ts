@@ -16,7 +16,7 @@ import { withdrawalCoversFactSql } from '../access/member-facts.ts';
 import { isWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { deletedPageProjectionHiddenSql, rederiveHiddenSql } from '../eligibility/sql.ts';
-import { EMPTY_RESULT_MODE, RECALL_TELEMETRY_MODE, RERANK_GATE_TELEMETRY_MODE } from '../search/telemetry.ts';
+import { EMPTY_RESULT_MODE, RECALL_TELEMETRY_MODE, RERANK_GATE_TELEMETRY_MODE, SEARCH_OUTCOME_TELEMETRY_MODE } from '../search/telemetry.ts';
 
 export const VALUE_SCHEMA = 'gbrain.value';
 export const VALUE_SCHEMA_VERSION = 1;
@@ -116,8 +116,8 @@ async function conversationsRow(r: Reader): Promise<Measure> {
 
 async function lookupsRow(r: Reader): Promise<Measure> {
   const rows = await r.ctx.engine.executeRaw<{ mode: string; n: number | string }>(
-    'SELECT mode, SUM(count)::int AS n FROM search_telemetry WHERE date >= $1 AND mode NOT IN ($2, $3) GROUP BY mode',
-    [r.since.toISOString().slice(0, 10), EMPTY_RESULT_MODE, RERANK_GATE_TELEMETRY_MODE]);
+    'SELECT mode, SUM(count)::int AS n FROM search_telemetry WHERE date >= $1 AND mode NOT IN ($2, $3, $4) GROUP BY mode',
+    [r.since.toISOString().slice(0, 10), EMPTY_RESULT_MODE, RERANK_GATE_TELEMETRY_MODE, SEARCH_OUTCOME_TELEMETRY_MODE]);
   const recalls = rows.filter(x => x.mode === RECALL_TELEMETRY_MODE).reduce((a, x) => a + n(x.n), 0);
   const searches = rows.filter(x => x.mode !== RECALL_TELEMETRY_MODE).reduce((a, x) => a + n(x.n), 0);
   return measured({ total: searches + recalls, searches, recalls }, { window_days: VALUE_WINDOW_DAYS, note: BEST_EFFORT_NOTE });
