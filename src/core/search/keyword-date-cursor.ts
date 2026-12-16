@@ -41,10 +41,11 @@ function enrichRestartFix(fix: Action | undefined, since: string | null, until: 
   }
   let argv = fix.argv ? [...fix.argv] : undefined;
   if (argv) {
-    const sep = argv.lastIndexOf('--');
+    const sep = argv.indexOf('--');
+    const flagSlice = sep >= 0 ? argv.slice(0, sep) : argv;
     const extra: string[] = [];
-    if (since !== null && !argv.includes('--since')) extra.push('--since', since);
-    if (until !== null && !argv.includes('--until')) extra.push('--until', until);
+    if (since !== null && !flagSlice.includes('--since')) extra.push('--since', since);
+    if (until !== null && !flagSlice.includes('--until')) extra.push('--until', until);
     if (sep >= 0) argv.splice(sep, 0, ...extra);
     else argv.push(...extra);
   }

@@ -46,7 +46,8 @@ import { structuralExactLookup } from '../../src/core/search/exact-lookup.ts';
 import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
 import { cutoffTimestampMs, filterRowsByDateBounds, isTimezoneLessIso, pageSatisfiesDateBoundsExact, resolveDateBoundary, resolveSearchDateBounds, toEpochMicros } from '../../src/core/search/date-bounds.ts';
 import { collapseFactReads } from '../../src/core/facts/capture-dedup.ts';
-import { searchFilterHint } from '../../src/core/search/filter-hint.ts';
+import { filterHint, searchFilterHint } from '../../src/core/search/filter-hint.ts';
+import { parseSearchPagingWithDates } from '../../src/core/search/keyword-date-cursor.ts';
 import { fetchTemporalDateRescue, parseQueryCalendarDate } from '../../src/core/search/temporal-date-boost.ts';
 import { applySlotEnds } from '../../src/core/search/slot-ends.ts';
 import { __resetProjectionReadinessCacheForTests } from '../../src/core/search/projection-readiness.ts';
@@ -706,9 +707,13 @@ for (const kind of testBackends()) {
       const qRows = await queryOp.handler(searchCtx(engine, false), { query: 'March 2026 nebulaalpha roadmap', until: '2026-01-01T12:00:00+00' }) as Array<Record<string, unknown>>;
       const sRows = await searchOp.handler(searchCtx(engine, false), { query: 'March 2026 nebulaalpha roadmap', until: '2026-01-01T12:00:00-05' }) as Array<Record<string, unknown>>;
       const mcpRes = await dispatchToolCall(engine, 'search', { query: 'March 2026 nebulaalpha roadmap', until: '2026-01-01T12:00:00+00', fields: 'full' }, mcpOpts('full'));
+      expect(qRows.map(r => r.slug)).toContain('notes/roadmap-2025');
       expect(qRows.map(r => r.slug)).not.toContain('notes/roadmap-march-2026');
+      expect(sRows.map(r => r.slug)).toContain('notes/roadmap-2025');
       expect(sRows.map(r => r.slug)).not.toContain('notes/roadmap-march-2026');
-      expect(parseMcpRows(mcpRes).map(r => r.slug)).not.toContain('notes/roadmap-march-2026');
+      const mcpSlugs = parseMcpRows(mcpRes).map(r => r.slug);
+      expect(mcpSlugs).toContain('notes/roadmap-2025');
+      expect(mcpSlugs).not.toContain('notes/roadmap-march-2026');
     });
 
     test('Pass 2 #2: timezone-less ISO cutoff parity on non-UTC DB session (exact-lookup + slot-ends)', async () => {
@@ -1109,7 +1114,6 @@ for (const kind of testBackends()) {
 
     test('Pass 1 red-team #1: withdrawn (forget) and deleted/purged-page facts are never resurrected via --until (local & remote MCP)', async () => {
       const localCtx = searchCtx(engine, false);
-      const remoteCtx = searchCtx(engine, true);
       // 1) Forgotten fact via remember + backdate + forget
       const rem = await rememberOp.handler(localCtx, {
         fact: 'Alice Example holds cobaltpassphrasevault token',
@@ -1154,14 +1158,14 @@ for (const kind of testBackends()) {
           }
         }
       }
-      // Also verify entitySavedFacts directly does not resurrect them.
+      // Also verify entitySavedFacts directly keeps Alice's pre-cutoff active fact while never resurrecting withdrawn/purged facts.
       const alice = await resolveQueryEntities(engine, 'Alice Example', { sourceId: 'default', excludePrivate: true, beforeDate: '2025-06-02T00:00:00.000Z', beforeDateInclusive: false });
-      if (alice.length > 0) {
-        const ef = await entitySavedFacts(engine, alice[0]!, { remote: true, excludePrivate: true, beforeDate: '2025-06-02T00:00:00.000Z', beforeDateInclusive: false });
-        const joined = ef.map(f => f.fact).join(' ');
-        expect(joined).not.toContain('cobaltpassphrasevault');
-        expect(joined).not.toContain('nebulabriefingvault');
-      }
+      expect(alice.length).toBeGreaterThan(0);
+      const ef = await entitySavedFacts(engine, alice[0]!, { remote: true, excludePrivate: true, beforeDate: '2025-06-02T00:00:00.000Z', beforeDateInclusive: false });
+      const joined = ef.map(f => f.fact).join(' ');
+      expect(joined).toContain('Director of Ops');
+      expect(joined).not.toContain('cobaltpassphrasevault');
+      expect(joined).not.toContain('nebulabriefingvault');
     });
 
     test('Pass 1 red-team #2: query --until does not escalate to crag.think when search.crag_think=true', async () => {
@@ -1587,6 +1591,26 @@ for (const kind of testBackends()) {
 
       const modeBadErr = await catchOpErr(() => searchOp.handler(searchCtx(engine, true), { query: 'curfixtoken', match: 'keyword', limit: 1, mode: 'tokenmax', cursor: 'd1.corrupt', until: CUTOFF }));
       expect(modeBadErr?.fix?.mcp?.arguments?.cursor).not.toBe('invalid-placeholder');
+
+      // Specialist #3: local corrupt d1. cursor without mode, date-less cursor reused with until, and valid d1. cursor reused with changed query.
+      const localCorruptErr = await catchOpErr(() => searchOp.handler(searchCtx(engine, false), { query: 'curfixtoken', match: 'keyword', limit: 1, cursor: 'd1.corrupt', until: CUTOFF }));
+      expect(localCorruptErr?.code).toBe('invalid_params');
+      expect(localCorruptErr?.fix?.mcp?.arguments?.until).toBe(CUTOFF);
+      expect(localCorruptErr?.fix?.mcp?.arguments?.cursor).toBeUndefined();
+
+      const datelessPage1Ctx = searchCtx(engine, false);
+      await searchOp.handler(datelessPage1Ctx, { query: 'curfixtoken', match: 'keyword', limit: 1 });
+      const datelessCursor = (datelessPage1Ctx.captured.retrieval as { next?: { cursor?: string } } | undefined)?.next?.cursor;
+      expect(typeof datelessCursor).toBe('string');
+      const datelessErr = await catchOpErr(() => searchOp.handler(searchCtx(engine, false), { query: 'curfixtoken', match: 'keyword', limit: 1, cursor: datelessCursor!, until: CUTOFF }));
+      expect(datelessErr?.code).toBe('invalid_params');
+      expect(datelessErr?.fix?.mcp?.arguments?.until).toBe(CUTOFF);
+      expect(datelessErr?.fix?.mcp?.arguments?.cursor).toBeUndefined();
+
+      const diffQueryErr = await catchOpErr(() => searchOp.handler(searchCtx(engine, false), { query: 'othercurfixtoken', match: 'keyword', limit: 1, cursor: d1Cursor, until: CUTOFF }));
+      expect(diffQueryErr?.code).toBe('invalid_params');
+      expect(diffQueryErr?.fix?.mcp?.arguments?.until).toBe(CUTOFF);
+      expect(diffQueryErr?.fix?.mcp?.arguments?.cursor).toBeUndefined();
     });
 
     test('Pass 2/Step 11 Blocker 3: capture-dedup entityNames honors beforeDate cutoff and excludePrivate', async () => {
@@ -1705,6 +1729,214 @@ for (const kind of testBackends()) {
       await queryOp.handler(weakCtx, { query: 'zxqvnonexistentweakquerytoken999', until: CUTOFF });
       const weakCrag = (weakCtx.captured.retrieval as { crag?: { escalate_to_think?: boolean } } | undefined)?.crag;
       expect(weakCrag?.escalate_to_think).not.toBe(true);
+    });
+
+    test('v2 Pass 1 red-team #1 (CRITICAL): retrospective post-cutoff supersession via expireFact and mergeOntologyFact preserves pre-cutoff fact under --until without resurrecting independent pre-cutoff valid_until', async () => {
+      await seedDated({
+        slug: 'people/retro-alice',
+        title: 'Retro Alice',
+        type: 'person',
+        body: 'Retro Alice profile page.',
+        effectiveDate: '2025-01-01T00:00:00Z',
+      });
+      await seedDated({
+        slug: 'notes/retro-2025-doc',
+        title: 'Retro 2025 Doc',
+        type: 'note',
+        body: 'Retro Alice led Helios division in 2025.',
+        effectiveDate: '2025-01-15T00:00:00Z',
+      });
+      await seedDated({
+        slug: 'notes/retro-june-2026-doc',
+        title: 'Retro June 2026 Doc',
+        type: 'note',
+        body: 'Retrospective June 2026 update revising Retro Alice history back to Feb 2026.',
+        effectiveDate: '2026-06-01T00:00:00Z',
+      });
+
+      // 1) expireFact path: old fact active in 2025, superseded on 2026-06-01 by a retrospective fact (valid_from 2026-02-01, provenance page 2026-06-01).
+      const [oldExp] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, valid_from, created_at, source, source_markdown_slug, confidence, trust_tier)
+         VALUES ('default', 'people/retro-alice', 'Retro Alice led retroheliosprecut division', 'fact', 'world',
+           '2025-01-15T00:00:00Z', '2025-01-15T00:00:00Z', 'extract_facts', 'notes/retro-2025-doc', 0.95, 'trusted')
+         RETURNING id`,
+      );
+      const [newExp] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, valid_from, created_at, source, source_markdown_slug, confidence, trust_tier)
+         VALUES ('default', 'people/retro-alice', 'Retro Alice led retroheliospostcut division', 'fact', 'world',
+           '2026-02-01T00:00:00Z', '2026-06-01T00:00:00Z', 'extract_facts', 'notes/retro-june-2026-doc', 0.95, 'trusted')
+         RETURNING id`,
+      );
+      await engine.expireFact(Number(oldExp!.id), {
+        supersededBy: Number(newExp!.id),
+        at: new Date('2026-06-01T00:00:00Z'),
+        successorFrom: new Date('2026-02-01T00:00:00Z'),
+      });
+
+      // 2) mergeOntologyFact path: old ontology fact active in 2025, superseded by retrospective 2026-06-01 provenance observation with valid_from 2026-02-01.
+      const ont1 = await engine.mergeOntologyFact({
+        sourceId: 'default',
+        entitySlug: 'people/retro-alice',
+        dimension: 'role',
+        value: 'retroontprecut',
+        status: 'active',
+        confidence: 0.95,
+        source: 'notes/retro-2025-doc',
+        validFrom: '2025-01-15T00:00:00Z',
+        visibility: 'world',
+      });
+      expect(ont1.action).toBe('inserted');
+      const ont2 = await engine.mergeOntologyFact({
+        sourceId: 'default',
+        entitySlug: 'people/retro-alice',
+        dimension: 'role',
+        value: 'retroontpostcut',
+        status: 'active',
+        confidence: 0.95,
+        source: 'notes/retro-june-2026-doc',
+        validFrom: '2026-02-01T00:00:00Z',
+        visibility: 'world',
+      });
+      expect(ont2.action).toBe('superseded_prior');
+
+      // 3) Negative control: independent pre-cutoff valid_until (2025-06-01) later superseded on 2026-06-01 must stay excluded at 2026-03-01.
+      const [indOld] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, valid_from, valid_until, created_at, source, source_markdown_slug, confidence, trust_tier)
+         VALUES ('default', 'people/retro-alice', 'Retro Alice held retroindexpired interim post', 'fact', 'world',
+           '2025-01-15T00:00:00Z', '2025-06-01T00:00:00Z', '2025-01-15T00:00:00Z', 'extract_facts', 'notes/retro-2025-doc', 0.95, 'trusted')
+         RETURNING id`,
+      );
+      await engine.expireFact(Number(indOld!.id), {
+        supersededBy: Number(newExp!.id),
+        at: new Date('2026-06-01T00:00:00Z'),
+        successorFrom: new Date('2026-02-01T00:00:00Z'),
+      });
+
+      const retroCutoff = { beforeDate: '2026-03-01T00:00:00.000Z', beforeDateInclusive: true };
+      const entities = await resolveQueryEntities(engine, 'Retro Alice', { sourceId: 'default', excludePrivate: false, ...retroCutoff });
+      expect(entities.length).toBeGreaterThan(0);
+      const ef = await entitySavedFacts(engine, entities[0]!, { remote: false, excludePrivate: false, ...retroCutoff });
+      const efText = ef.map(f => f.fact).join(' | ');
+      expect(efText).toContain('retroheliosprecut');
+      expect(efText).toContain('retroontprecut');
+      expect(efText).not.toContain('retroheliospostcut');
+      expect(efText).not.toContain('retroontpostcut');
+      expect(efText).not.toContain('retroindexpired');
+
+      const matchedExp = await matchingSavedFacts(searchCtx(engine, false), { sourceId: 'default', ...retroCutoff }, 'Retro Alice retroheliosprecut division');
+      expect(matchedExp.facts.map(f => f.fact).join(' ')).toContain('retroheliosprecut');
+      const matchedOnt = await matchingSavedFacts(searchCtx(engine, false), { sourceId: 'default', ...retroCutoff }, 'Retro Alice retroontprecut');
+      expect(matchedOnt.facts.map(f => f.fact).join(' ')).toContain('retroontprecut');
+      const matchedInd = await matchingSavedFacts(searchCtx(engine, false), { sourceId: 'default', ...retroCutoff }, 'Retro Alice retroindexpired interim');
+      expect(matchedInd.facts.map(f => f.fact).join(' ')).not.toContain('retroindexpired');
+    });
+
+    test('v2 Pass 1 red-team #2: searchFilterHint preserves active since/until bounds in fix.argv and fix.mcp.arguments', async () => {
+      await seedDated({
+        slug: 'meetings/hint-2025-sync',
+        title: 'Hint 2025 Sync',
+        type: 'meeting',
+        body: 'meeting hintpreservetoken agenda.',
+        effectiveDate: '2025-05-01T00:00:00Z',
+      });
+      const hint = await filterHint({
+        op: 'query',
+        query: 'meeting hintpreservetoken',
+        rows: [{ type: 'note' }],
+        packTypes: ['meeting', 'note'],
+        hasPages: async () => true,
+        filtered: { types: false, dates: true },
+        activeDates: { since: '2025-01-01', until: '2025-12-31' },
+      });
+      expect(hint?.code).toBe('search_filter_hint');
+      expect(hint?.fix?.argv).toEqual(['gbrain', 'query', 'meeting hintpreservetoken', '--types', 'meeting', '--since', '2025-01-01', '--until', '2025-12-31']);
+      expect(hint?.fix?.mcp?.arguments).toEqual({ query: 'meeting hintpreservetoken', types: ['meeting'], since: '2025-01-01', until: '2025-12-31' });
+
+      const notice = await searchFilterHint(
+        { engine, sourceId: 'default' },
+        { sourceId: 'default', beforeDate: '2026-01-01T00:00:00.000Z', beforeDateInclusive: false },
+        false,
+        'meeting hintpreservetoken',
+        [{ type: 'note' }],
+        undefined,
+        { op: 'search', p: { query: 'meeting hintpreservetoken', since: '2025-01-01', until: '2025-12-31' } },
+      );
+      if (notice) {
+        expect(notice.fix?.argv).toContain('--since');
+        expect(notice.fix?.argv).toContain('2025-01-01');
+        expect(notice.fix?.argv).toContain('--until');
+        expect(notice.fix?.argv).toContain('2025-12-31');
+        expect(notice.fix?.mcp?.arguments?.since).toBe('2025-01-01');
+        expect(notice.fix?.mcp?.arguments?.until).toBe('2025-12-31');
+      }
+    });
+
+    test('v2 Pass 1 specialist #1: enrichRestartFix preserves --since/--until when query is --until, --since, or --', () => {
+      const ctx = searchCtx(engine, false);
+      for (const query of ['--until', '--since', '--']) {
+        let caught: { fix?: { argv?: string[] } } | null = null;
+        try {
+          parseSearchPagingWithDates(ctx, { query, match: 'keyword', cursor: 'd1.corrupt', since: '2025-01-01', until: '2026-01-01' });
+        } catch (e) {
+          caught = e as { fix?: { argv?: string[] } };
+        }
+        expect(caught).not.toBeNull();
+        const argv = caught!.fix!.argv!;
+        const sep = argv.indexOf('--');
+        expect(sep).toBeGreaterThan(0);
+        const flags = argv.slice(0, sep);
+        expect(flags).toContain('--since');
+        expect(flags).toContain('2025-01-01');
+        expect(flags).toContain('--until');
+        expect(flags).toContain('2026-01-01');
+        expect(argv[sep + 1]).toBe(query);
+      }
+    });
+
+    test('v2 Pass 1 specialist #2: applySlotEnds timezone-less exclusive sub-ms cutoff under Asia/Tokyo drops superseded stint', async () => {
+      let tzEngine: BrainEngine = engine;
+      let closeTz: (() => Promise<void>) | undefined;
+      if (kind === 'postgres') {
+        const pgTz = new PostgresEngine();
+        await pgTz.connect({ database_url: pgDatabaseUrl!, poolSize: 1 });
+        tzEngine = pgTz;
+        closeTz = () => pgTz.disconnect();
+      }
+      try {
+        await seedDated({
+          slug: 'people/subms-slot-alice',
+          title: 'Subms Slot Alice',
+          type: 'person',
+          body: 'Subms Slot Alice profile.',
+          effectiveDate: '2025-01-01T00:00:00Z',
+        });
+        await tzEngine.executeRaw(
+          `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, valid_from, created_at, source, dimension, value, value_hash, dim_status)
+           VALUES
+             ('default', 'people/subms-slot-alice', 'Subms Slot was Manager', 'fact', 'world', '2025-06-01T00:00:00Z', '2025-06-01T00:00:00Z', 'cli:extract-conversation-facts', 'role', 'Manager', 'subms-h1', 'active'),
+             ('default', 'people/subms-slot-alice', 'Subms Slot promoted to VP', 'fact', 'world', '2026-01-15T03:00:00.000Z', '2026-01-15T03:00:00.000Z', 'cli:extract-conversation-facts', 'role', 'VP', 'subms-h2', 'active')`,
+        );
+        const slotRows = await tzEngine.executeRaw<{ id: number; source_id: string; entity_slug: string; fact: string; dimension: string }>(
+          `SELECT id, source_id, entity_slug, fact, dimension FROM facts WHERE entity_slug = 'people/subms-slot-alice' ORDER BY valid_from`,
+        );
+        await tzEngine.executeRaw(`SET TIME ZONE 'Asia/Tokyo'`);
+        // 2026-01-15T12:00:00.000500 Asia/Tokyo == 2026-01-15T03:00:00.000500Z (strictly after 03:00:00.000Z stint end).
+        const kept = await applySlotEnds(
+          tzEngine,
+          { sourceId: 'default', worldOnly: false, excludePrivate: false },
+          slotRows.map(r => ({ ...r, id: Number(r.id) })),
+          {
+            activeOnly: true,
+            entities: [{ source_id: 'default', slugs: ['people/subms-slot-alice'] }],
+            beforeDate: '2026-01-15T12:00:00.000500',
+            beforeDateInclusive: false,
+          },
+        );
+        expect(kept.map(r => r.fact)).toEqual(['Subms Slot promoted to VP']);
+      } finally {
+        await tzEngine.executeRaw(`SET TIME ZONE 'UTC'`);
+        await closeTz?.();
+      }
     });
   });
 }

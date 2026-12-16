@@ -240,12 +240,13 @@ export function cutoffFactLifecycleSql(
 ): string {
   const op = opts.inclusive ? '<=' : '<';
   const gtOp = opts.inclusive ? '>' : '>=';
+  const supActiveAtCutoff = `COALESCE(sup.valid_from, sup.created_at) ${op} ${cutoffParam} AND ${factProvenanceCutoffSql('sup', cutoffParam, op, gtOp)}`;
   const validUntilSql = opts.includeValidUntil
-    ? ` AND (f.valid_until IS NULL OR f.valid_until ${gtOp} LEAST(now(), ${cutoffParam}))`
+    ? ` AND (f.valid_until IS NULL OR f.valid_until ${gtOp} LEAST(now(), ${cutoffParam}) OR (f.superseded_by IS NOT NULL AND EXISTS (SELECT 1 FROM facts sup WHERE sup.id = f.superseded_by AND f.valid_until = COALESCE(sup.valid_from, f.expired_at) AND NOT (${supActiveAtCutoff}))))`
     : '';
   return `COALESCE(f.valid_from, f.created_at) ${op} ${cutoffParam}
   AND (f.expired_at IS NULL OR (f.superseded_by IS NOT NULL AND f.expired_at ${gtOp} ${cutoffParam}))
-  AND (f.superseded_by IS NULL OR NOT EXISTS (SELECT 1 FROM facts sup WHERE sup.id = f.superseded_by AND COALESCE(sup.valid_from, sup.created_at) ${op} ${cutoffParam} AND ${factProvenanceCutoffSql('sup', cutoffParam, op, gtOp)}))
+  AND (f.superseded_by IS NULL OR NOT EXISTS (SELECT 1 FROM facts sup WHERE sup.id = f.superseded_by AND ${supActiveAtCutoff}))
   AND ${notWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), keyMatch: 'equal' })}
   AND ${factProvenanceCutoffSql('f', cutoffParam, op, gtOp)}${validUntilSql}`;
 }
@@ -451,7 +452,7 @@ export async function readSlotRows(
   scope: FactPoolScope,
   slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>,
   opts?: { includeScoped?: boolean; beforeDate?: string; beforeDateInclusive?: boolean },
-): Promise<Array<SlotRow & Omit<FactCandidate, 'entity'> & { cutoff_ms?: number | string | null }>> {
+): Promise<Array<SlotRow & Omit<FactCandidate, 'entity'> & { cutoff_us?: string | null }>> {
   if (!slots.length) return [];
   const allowedSources = new Set(scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default']);
   const scopedSlots = slots.filter(s => allowedSources.has(s.source_id));
@@ -485,9 +486,9 @@ export async function readSlotRows(
     args.push(opts.beforeDate);
     const p = `$${args.length}::text::timestamptz`;
     lifecycleSql = `AND ${cutoffFactLifecycleSql(p, { inclusive: opts.beforeDateInclusive })}`;
-    cutoffSelectSql = `, (EXTRACT(EPOCH FROM ${p}) * 1000)::double precision AS cutoff_ms`;
+    cutoffSelectSql = `, ROUND(EXTRACT(EPOCH FROM ${p}) * 1000000)::bigint::text AS cutoff_us`;
   }
-  const rows = await engine.executeRaw<SlotRow & Omit<FactCandidate, 'entity'> & { cutoff_ms?: number | string | null }>(
+  const rows = await engine.executeRaw<SlotRow & Omit<FactCandidate, 'entity'> & { cutoff_us?: string | null }>(
     `WITH cand AS MATERIALIZED (
        SELECT f.* FROM facts f
        WHERE f.source_id = ANY($${n + 4}::text[]) AND f.entity_slug = ANY($${n + 5}::text[])

@@ -29,6 +29,7 @@ export interface FilterHintInput {
   /** Whether the brain holds a page of this type. */
   hasPages: (type: string) => Promise<boolean>;
   filtered: { types: boolean; dates: boolean };
+  activeDates?: { since?: string; until?: string };
 }
 
 const DATE_WORDS = /\b((19|20)\d{2}|q[1-4]|jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?|sept?(ember)?|oct(ober)?|nov(ember)?|dec(ember)?|spring|summer|autumn|fall|winter|today|yesterday|recent(ly)?|latest|ago|(last|this|past|next) (week|month|quarter|year))\b/i;
@@ -54,10 +55,18 @@ export async function filterHint(input: FilterHintInput): Promise<Notice | null>
   if (!input.filtered.types) {
     for (const type of named) {
       if (share(input.rows, type) >= 0.8 || !await input.hasPages(type).catch(err => { rethrowCapabilityRefusal(err); return false; })) continue;
+      const dateArgv = [
+        ...(input.activeDates?.since ? ['--since', input.activeDates.since] : []),
+        ...(input.activeDates?.until ? ['--until', input.activeDates.until] : []),
+      ];
+      const dateMcp = {
+        ...(input.activeDates?.since ? { since: input.activeDates.since } : {}),
+        ...(input.activeDates?.until ? { until: input.activeDates.until } : {}),
+      };
       return {
         code: 'search_filter_hint', kind: 'info', dedupe_key: `types:${type}`,
         why: `The query names the page type "${type}"; types: ["${type}"] (CLI --types ${type}) returns only ${type} pages.`,
-        fix: readFix(`Repeat the ${input.op} restricted to ${type} pages.`, { argv: cli(['--types', type]), mcp: { tool: input.op, arguments: { query: input.query, types: [type] } } }),
+        fix: readFix(`Repeat the ${input.op} restricted to ${type} pages.`, { argv: cli(['--types', type, ...dateArgv]), mcp: { tool: input.op, arguments: { query: input.query, types: [type], ...dateMcp } } }),
       };
     }
   }
@@ -101,12 +110,15 @@ export async function callerHasType(engine: BrainEngine, type: string, scope: { 
 export async function searchFilterHint(ctx: { engine: BrainEngine; sourceId?: string }, scope: { sourceId?: string; sourceIds?: string[]; beforeDate?: string; beforeDateInclusive?: boolean }, excludePrivate: boolean,
   query: string, rows: ReadonlyArray<{ type?: string | null }>, types: string[] | undefined, call: { op: 'search' | 'query'; p: Record<string, unknown> }): Promise<Notice | null> {
   if (!query.trim() || Number(call.p.offset ?? 0) > 0 || call.p.cursor !== undefined) return null;
+  const since = typeof call.p.since === 'string' && call.p.since.trim() !== '' ? call.p.since.trim() : undefined;
+  const until = typeof call.p.until === 'string' && call.p.until.trim() !== '' ? call.p.until.trim() : undefined;
   try {
     return await filterHint({
       op: call.op, query, rows,
       packTypes: await packTypeNames(ctx.engine, scope.sourceId ?? scope.sourceIds?.[0] ?? ctx.sourceId),
       hasPages: type => callerHasType(ctx.engine, type, { ...scope, excludePrivate }),
-      filtered: { types: (types?.length ?? 0) > 0, dates: (typeof call.p.since === 'string' && call.p.since.trim() !== '') || (typeof call.p.until === 'string' && call.p.until.trim() !== '') },
+      filtered: { types: (types?.length ?? 0) > 0, dates: Boolean(since || until) },
+      ...(since || until ? { activeDates: { ...(since ? { since } : {}), ...(until ? { until } : {}) } } : {}),
     });
   } catch (err) {
     rethrowCapabilityRefusal(err);

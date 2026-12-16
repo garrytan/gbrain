@@ -112,10 +112,11 @@ export async function applySlotEnds<T extends { id: number; source_id: string; e
   if (!ends.size) return rows;
   let effectiveCutoffMs = cutoffMs;
   if (hasCutoff && isTimezoneLessIso(opts.beforeDate!)) {
-    const rawCut = slotRows[0]?.cutoff_ms;
-    const parsedMs = rawCut != null ? Number(rawCut) : Number.NaN;
-    if (Number.isFinite(parsedMs)) {
-      effectiveCutoffMs = opts.beforeDateInclusive ? Math.floor(parsedMs) : Math.floor(parsedMs) - 1;
+    const rawCut = slotRows[0]?.cutoff_us;
+    if (typeof rawCut === 'string' && /^-?\d+$/.test(rawCut.trim())) {
+      const us = BigInt(rawCut.trim());
+      const effectiveUs = opts.beforeDateInclusive ? us : us - 1n;
+      effectiveCutoffMs = Number(effectiveUs >= 0n ? effectiveUs / 1000n : -((-effectiveUs + 999n) / 1000n));
     }
   }
   const now = effectiveCutoffMs !== undefined ? Math.min(Date.now(), effectiveCutoffMs) : Date.now();
