@@ -2299,7 +2299,7 @@ export class PGLiteEngine implements BrainEngine {
     return pagesImpl.getPageTimestamps(unscopedExecutor(this.engineSql, 'pages: unscoped on master (EO4 inventory)'), slugs);
   }
 
-  async getEffectiveDates(refs: Array<{slug: string; source_id: string}>, opts?: PageReadScope): Promise<Map<string, Date>> {
+  async getEffectiveDates(refs: Array<{slug: string; source_id: string}>, opts?: PageReadScope & { afterDate?: string; afterDateInclusive?: boolean }): Promise<Map<string, Date>> {
     return readEffectiveDates(this.executeRaw.bind(this), refs, opts);
   }
 

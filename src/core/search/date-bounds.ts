@@ -1,7 +1,8 @@
 import type { BrainEngine } from '../engine.ts';
-import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { isEngineCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { opError } from '../ops/contract.ts';
 import type { SearchOpts } from '../types.ts';
+import { isDatetimeInputError } from '../utils.ts';
 
 const RELATIVE_DURATION_RE = /^(\d+)\s*([dwmy])$/i;
 const ISO_TS_RE = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2})?)(?:\.(\d{1,9}))?(Z|[+-]\d{2}(?::?\d{2})?)?)?$/i;
@@ -88,6 +89,13 @@ export function resolveDateBoundary(raw: string | undefined, boundary: 'since' |
       'invalid_params',
       `Invalid ${boundary} timezone offset in "${s}" — expected Z or +/-HH:MM within +/-15:59.`,
       `Pass ${boundary} with a valid timezone offset (e.g. 'Z', '+00:00', '-05:00').`,
+    );
+  }
+  if (iso[2] && iso[2].startsWith('24:') && ((iso[2] !== '24:00' && iso[2] !== '24:00:00') || /[1-9]/.test(iso[3] ?? ''))) {
+    throw opError(
+      'invalid_params',
+      `Invalid ${boundary} value "${s}" — expected ISO-8601 (YYYY-MM-DD or timestamp) or a relative duration like '7d', '2w', '1y'.`,
+      `Pass ${boundary} as an ISO-8601 date/timestamp or relative duration like '7d'.`,
     );
   }
   const normTz = iso[4] ? normalizeTzOffset(iso[4]) : '';
@@ -224,13 +232,18 @@ export async function pageSatisfiesDateBoundsExact(
     if (needsSql) {
       if (typeof engine.getEffectiveDates !== 'function') return false;
       try {
-        const below = await engine.getEffectiveDates(ref, {
+        const dates = await engine.getEffectiveDates(ref, {
           sourceId,
           excludePrivate: bounds.excludePrivate,
-          beforeDate: bounds.afterDate,
-          beforeDateInclusive: !bounds.afterDateInclusive,
+          afterDate: bounds.afterDate,
+          afterDateInclusive: bounds.afterDateInclusive,
         });
-        if (below.has(key)) return false;
+        const d = dates.get(key);
+        if (!d) return false;
+        if (!tzLess) {
+          const dUs = toEpochMicros(d);
+          if (dUs === null || dUs + 1000n < afterUs) return false;
+        }
       } catch (err) { // silent-read-ok: fail closed on sub-ms/session-tz boundary lookup error so an unreadable boundary never leaks a post-cutoff page
         rethrowCapabilityRefusal(err);
         return false;
@@ -253,23 +266,54 @@ export async function filterRowsByDateBounds<T extends { slug: string; source_id
   const refs = Array.from(
     new Map(rows.map(r => [`${r.source_id ?? 'default'}::${r.slug}`, { slug: r.slug, source_id: r.source_id ?? 'default' }])).values(),
   );
-  const baseScope = { sourceId: bounds.sourceId, sourceIds: bounds.sourceIds, excludePrivate: bounds.excludePrivate };
-  let allowedBefore: Set<string> | null = null;
-  let excludedBeforeAfter: Set<string> | null = null;
-  if (bounds.beforeDate) {
-    const dates = await engine.getEffectiveDates(refs, { ...baseScope, beforeDate: bounds.beforeDate, beforeDateInclusive: bounds.beforeDateInclusive });
-    allowedBefore = new Set(dates.keys());
-  }
-  if (bounds.afterDate) {
-    const below = await engine.getEffectiveDates(refs, { ...baseScope, beforeDate: bounds.afterDate, beforeDateInclusive: !bounds.afterDateInclusive });
-    excludedBeforeAfter = new Set(below.keys());
-  }
+  const dates = await engine.getEffectiveDates(refs, {
+    sourceId: bounds.sourceId,
+    sourceIds: bounds.sourceIds,
+    excludePrivate: bounds.excludePrivate,
+    ...(bounds.beforeDate ? { beforeDate: bounds.beforeDate, beforeDateInclusive: bounds.beforeDateInclusive } : {}),
+    ...(bounds.afterDate ? { afterDate: bounds.afterDate, afterDateInclusive: bounds.afterDateInclusive } : {}),
+  });
+  const beforeUs = bounds.beforeDate && !isTimezoneLessIso(bounds.beforeDate) ? toEpochMicros(bounds.beforeDate) : null;
+  const afterUs = bounds.afterDate && !isTimezoneLessIso(bounds.afterDate) ? toEpochMicros(bounds.afterDate) : null;
   return rows.filter(r => {
     const key = `${r.source_id ?? 'default'}::${r.slug}`;
-    if (allowedBefore && !allowedBefore.has(key)) return false;
-    if (excludedBeforeAfter && excludedBeforeAfter.has(key)) return false;
+    const d = dates.get(key);
+    if (!d) return false;
+    const dUs = toEpochMicros(d);
+    if (dUs === null) return false;
+    if (beforeUs !== null && dUs - 1000n > beforeUs) return false;
+    if (afterUs !== null && dUs + 1000n < afterUs) return false;
     return true;
   });
+}
+
+/**
+ * Guard searchVector calls when date bounds are active so capability refusals or SQLSTATE datetime errors
+ * caught by fail-open vector arms (unifiedRouting, image/both, salvage fan-out) are never silently swallowed.
+ */
+export function withVectorCutoffGuard<E extends Pick<BrainEngine, 'searchVector'>>(
+  engine: E,
+  enabled: boolean,
+): { engine: E; rethrowFatal: () => void } {
+  if (!enabled) return { engine, rethrowFatal: () => {} };
+  let fatalErr: unknown;
+  const guarded = new Proxy(engine, {
+    get(target, prop, receiver) {
+      if (prop === 'searchVector') {
+        return async (...args: Parameters<BrainEngine['searchVector']>) => {
+          try {
+            return await target.searchVector(...args);
+          } catch (err) {
+            if (fatalErr === undefined && (isEngineCapabilityRefusal(err) || isDatetimeInputError(err))) fatalErr = err;
+            throw err;
+          }
+        };
+      }
+      const val = Reflect.get(target, prop, receiver);
+      return typeof val === 'function' ? val.bind(target) : val;
+    },
+  });
+  return { engine: guarded, rethrowFatal: () => { if (fatalErr !== undefined) throw fatalErr; } };
 }
 
 /** Effective reference timestamp (ms) for temporal cutoff computations; floor-divides (us - 1) for exclusive boundaries. */

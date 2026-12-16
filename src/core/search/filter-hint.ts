@@ -16,6 +16,7 @@
  */
 import type { Notice } from '../agent-output.ts';
 import type { BrainEngine } from '../engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
 
@@ -52,7 +53,7 @@ export async function filterHint(input: FilterHintInput): Promise<Notice | null>
   const cli = (args: string[]) => ['gbrain', input.op, input.query, ...args];
   if (!input.filtered.types) {
     for (const type of named) {
-      if (share(input.rows, type) >= 0.8 || !await input.hasPages(type).catch(() => false)) continue;
+      if (share(input.rows, type) >= 0.8 || !await input.hasPages(type).catch(err => { rethrowCapabilityRefusal(err); return false; })) continue;
       return {
         code: 'search_filter_hint', kind: 'info', dedupe_key: `types:${type}`,
         why: `The query names the page type "${type}"; types: ["${type}"] (CLI --types ${type}) returns only ${type} pages.`,
@@ -107,7 +108,8 @@ export async function searchFilterHint(ctx: { engine: BrainEngine; sourceId?: st
       hasPages: type => callerHasType(ctx.engine, type, { ...scope, excludePrivate }),
       filtered: { types: (types?.length ?? 0) > 0, dates: (typeof call.p.since === 'string' && call.p.since.trim() !== '') || (typeof call.p.until === 'string' && call.p.until.trim() !== '') },
     });
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
     return null;
   }
 }

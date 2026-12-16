@@ -44,11 +44,15 @@ import { _resetFeedbackSettingsCacheForTests } from '../../src/core/feedback/set
 import { collapseResults } from '../../src/core/search/collapse.ts';
 import { structuralExactLookup } from '../../src/core/search/exact-lookup.ts';
 import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
-import { cutoffAsOfDay, cutoffTimestampMs, resolveDateBoundary, resolveSearchDateBounds, toEpochMicros } from '../../src/core/search/date-bounds.ts';
+import { cutoffAsOfDay, cutoffTimestampMs, filterRowsByDateBounds, pageSatisfiesDateBoundsExact, resolveDateBoundary, resolveSearchDateBounds, toEpochMicros } from '../../src/core/search/date-bounds.ts';
+import { searchFilterHint } from '../../src/core/search/filter-hint.ts';
 import { fetchTemporalDateRescue, parseQueryCalendarDate } from '../../src/core/search/temporal-date-boost.ts';
 import { applySlotEnds } from '../../src/core/search/slot-ends.ts';
 import { __resetProjectionReadinessCacheForTests } from '../../src/core/search/projection-readiness.ts';
+import { writeGitHold, GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP } from '../../src/core/persistence/sync-holds.ts';
+import { writeCoverage } from '../../src/core/notifier/store.ts';
 import { STORE_MEMBERS } from '../../src/core/rust-engine/store-members/index.ts';
+import { dateMicros } from '../../src/core/rust-engine/store-members/common.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { searchCtx, seedPage } from '../helpers/keyword-paging-fixture.ts';
@@ -596,6 +600,14 @@ for (const kind of testBackends()) {
       const stubRow = exactStubRows.find(r => r.slug === 'notes/redirect-stub-pre');
       expect(stubRow).toBeDefined();
       expect(stubRow!.redirect_to).toBeUndefined();
+
+      // 4. Relational recall fails closed under --until (no post-cutoff duplicate-title leak, origin_page_id leak, 2-hop intermediate leak, or relational_plan leak).
+      const summitCtx = searchCtx(engine, false);
+      const summitRows = await queryOp.handler(summitCtx, { query: 'Who attended Shared Summit?', until: CUTOFF }) as Array<Record<string, unknown>>;
+      expect(summitRows.map(r => r.slug)).not.toContain('people/carol-postcut');
+      expect(summitRows.map(r => r.slug)).not.toContain('events/summit-2026');
+      expect(summitRows.some(r => Array.isArray(r.relational_path) && (r.relational_path as string[]).some(s => s.includes('2026') || s.includes('postcut')))).toBe(false);
+      expect(((summitCtx.captured.retrieval ?? {}) as { relational_plan?: unknown }).relational_plan).toBeUndefined();
 
       // 5. Provenance demotion ignores links authored by post-cutoff origin_page_id under --until (positive control without --until demotes).
       const demoteControl = await queryOp.handler(searchCtx(engine, false), { query: 'Zeta Corp zetalinktoken' }) as Array<Record<string, unknown>>;
@@ -1337,9 +1349,146 @@ for (const kind of testBackends()) {
 
     test('Pass 1 specialist #1 & #4: extreme relative durations reject with invalid_params and whitespace until preserves query parity', async () => {
       await expect(searchOp.handler(searchCtx(engine, false), { query: TOKEN, match: 'keyword', until: '3000y' })).rejects.toMatchObject({ code: 'invalid_params' });
+      await expect(searchOp.handler(searchCtx(engine, false), { query: TOKEN, match: 'keyword', until: '2026-01-01T24:00:00.000001Z' })).rejects.toMatchObject({ code: 'invalid_params' });
       const plain = await queryOp.handler(searchCtx(engine, false), { query: TOKEN }) as Array<{ slug: string }>;
       const ws = await queryOp.handler(searchCtx(engine, false), { query: TOKEN, until: '   ', since: '   ' }) as Array<{ slug: string }>;
       expect(ws.map(r => r.slug)).toEqual(plain.map(r => r.slug));
+    });
+
+    test('Pass 1 review fixes: relational fail-closed under --until, held/freshness omission, getEffectiveDates afterDate, and takes afterDate on evergreen pages', async () => {
+      // 1. Relational 2-hop through post-cutoff intermediate node & post-cutoff origin_page_id must not leak rows, paths, or relational_plan under --until.
+      await seedPage(engine, 'people/bob-founder', 'Bob Founder started companies in 2025.', { type: 'person', title: 'Bob Founder', frontmatter: { date: '2025-05-01', status: 'active' } });
+      await seedPage(engine, 'companies/mid-postcut', 'Mid Postcut launched in April 2026.', { type: 'company', title: 'Mid Postcut', frontmatter: { date: '2026-04-01', status: 'active' } });
+      await seedPage(engine, 'people/carol-precut', 'Carol Precut profile from 2025.', { type: 'person', title: 'Carol Precut', frontmatter: { date: '2025-05-15', status: 'active' } });
+      await engine.addLink('people/bob-founder', 'companies/mid-postcut', 'founded in 2026', 'founded', 'manual', 'companies/mid-postcut');
+      await engine.addLink('people/carol-precut', 'companies/mid-postcut', 'joined in 2026', 'works_at', 'manual', 'companies/mid-postcut');
+      let relMeta: Record<string, unknown> | null = null;
+      const relBounded = await hybridSearch(engine, 'Who works at companies founded by Bob Founder?', {
+        until: CUTOFF,
+        relationalRetrieval: true,
+        relationalPlanner: true,
+        onMeta: m => { relMeta = m as unknown as Record<string, unknown>; },
+      });
+      expect(relBounded.some(r => r.relational_path?.includes('companies/mid-postcut'))).toBe(false);
+      expect((relMeta as Record<string, unknown> | null)?.relational_plan).toBeUndefined();
+
+      // 2. getEffectiveDates with afterDate filters live pages in SQL and fails closed on missing/deleted rows without needing beforeDate.
+      const afterDates = await engine.getEffectiveDates([
+        { slug: 'notes/ev-cf-v1', source_id: 'default' },
+        { slug: 'notes/ev-postcut-v3', source_id: 'default' },
+        { slug: 'notes/nonexistent-page', source_id: 'default' },
+      ], { sourceId: 'default', afterDate: '2026-01-01T00:00:00.000Z', afterDateInclusive: true });
+      expect(afterDates.has('default::notes/ev-postcut-v3')).toBe(true);
+      expect(afterDates.has('default::notes/ev-cf-v1')).toBe(false);
+      expect(afterDates.has('default::notes/nonexistent-page')).toBe(false);
+
+      // 3. Post-cutoff sync holds and live notifier freshness must NOT leak hit.stale, held_files, query-word oracle, or freshness under --until.
+      const prePage = await engine.getPage('notes/ev-cf-v1');
+      const [srcRow] = await engine.executeRaw<{ incarnation: string }>(`SELECT incarnation::text AS incarnation FROM sources WHERE id = 'default'`);
+      const incarnation = srcRow!.incarnation;
+      try {
+        await writeGitHold(engine, {
+          source_id: 'default',
+          incarnation,
+          path: 'notes/ev-cf-v1.md',
+          source_path: 'notes/ev-cf-v1.md',
+          slug: 'notes/ev-cf-v1',
+          page_id: prePage!.id,
+          code: 'invalid_frontmatter',
+          message: 'yaml parse error at line 2',
+          upstream_version: 'postcut-rev-2026',
+          observed_at: '2026-06-01T10:00:00.000Z',
+          run_id: 'run-postcut-1',
+          mode: 'legacy',
+          meta: { recovery_version: 1 },
+        });
+        await writeGitHold(engine, {
+          source_id: 'default',
+          incarnation,
+          path: 'notes/secret-mergerspy-2026.md',
+          source_path: 'notes/secret-mergerspy-2026.md',
+          slug: 'notes/secret-mergerspy-2026',
+          page_id: null,
+          code: 'invalid_frontmatter',
+          message: 'yaml parse error at line 2',
+          upstream_version: 'postcut-missing-2026',
+          observed_at: '2026-06-01T12:00:00.000Z',
+          run_id: 'run-postcut-2',
+          mode: 'legacy',
+          meta: { recovery_version: 1 },
+        });
+        await writeCoverage(engine, 'default', {
+          head: 'deadbeef2026postcutoff',
+          mode: 'poll',
+          ownerHostId: 'test-host',
+          ownerKind: 'serve',
+          ownerPid: 1,
+        });
+        // Positive control without --until sees held_files, hit.stale, and freshness.
+        const unbCtx = searchCtx(engine, false);
+        const unbRows = await searchOp.handler(unbCtx, { query: `${TOKEN} OR mergerspy`, match: 'keyword' }) as Array<Record<string, unknown>>;
+        expect(unbRows.find(r => r.slug === 'notes/ev-cf-v1')?.stale).toBeTruthy();
+        expect((((unbCtx.captured.retrieval ?? {}) as { held_files?: unknown[] }).held_files ?? []).length).toBeGreaterThan(0);
+        expect((((unbCtx.captured.retrieval ?? {}) as { freshness?: Array<{ observed_head?: string }> }).freshness ?? []).some(f => f.observed_head === 'deadbeef2026postcutoff')).toBe(true);
+
+        // Under --until: neither search nor query leaks stale hold, held_files, query-word oracle, or observed_head.
+        for (const [op, params] of [
+          [searchOp, { query: `${TOKEN} OR mergerspy`, match: 'keyword', until: CUTOFF }],
+          [queryOp, { query: `${TOKEN} mergerspy`, until: CUTOFF }],
+        ] as const) {
+          const bCtx = searchCtx(engine, false);
+          const bRows = await op.handler(bCtx, params) as Array<Record<string, unknown>>;
+          const preHit = bRows.find(r => r.slug === 'notes/ev-cf-v1');
+          expect(preHit?.stale).not.toBeInstanceOf(Object);
+          const ret = (bCtx.captured.retrieval ?? {}) as { held_files?: unknown[]; freshness?: unknown[]; degraded?: Array<{ stage?: string }> };
+          expect(ret.held_files).toBeUndefined();
+          expect(ret.freshness).toBeUndefined();
+          expect((ret.degraded ?? []).some(d => d.stage === 'held_files')).toBe(false);
+        }
+      } finally {
+        await engine.executeRaw(`DELETE FROM op_checkpoints WHERE op IN ($1, $2)`, [GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP]);
+        await engine.executeRaw(`DELETE FROM sync_notifier_sources WHERE source_id = 'default'`);
+      }
+
+      // 4. searchTakes with afterDate keeps recent takes written onto older evergreen pages while beforeDate still excludes post-cutoff pages.
+      await seedPage(engine, 'people/evergreen-take-holder', 'Evergreen entity profile created in 2024.', {
+        type: 'person',
+        title: 'Evergreen Take Holder',
+        frontmatter: { date: '2024-01-01', status: 'active' },
+      });
+      const evergreen = await engine.getPage('people/evergreen-take-holder');
+      await engine.executeRaw(
+        `INSERT INTO takes (page_id, row_num, claim, kind, holder, weight, since_date, active)
+         VALUES ($1, 1, 'Quantum flywheel batteries beat lithium in 2026', 'take', 'evergreen-holder', 0.8, '2026-05-01', TRUE)`,
+        [evergreen!.id],
+      );
+      const afterTakes = await engine.searchTakes('Quantum flywheel batteries', {
+        sourceId: 'default',
+        afterDate: '2026-01-01T00:00:00.000Z',
+        afterDateInclusive: true,
+      });
+      expect(afterTakes.some(t => t.page_slug === 'people/evergreen-take-holder')).toBe(true);
+      const beforeTakes = await engine.searchTakes('Quantum flywheel batteries', {
+        sourceId: 'default',
+        beforeDate: '2026-01-01T00:00:00.000Z',
+        beforeDateInclusive: true,
+      });
+      expect(beforeTakes.some(t => t.page_slug === 'people/evergreen-take-holder')).toBe(false);
+
+      // 5. searchFilterHint rethrows engine_capability_missing under beforeDate instead of swallowing it.
+      const capErr = capabilityMissing('pages', 'probePageTypes (option beforeDate)');
+      const wrappedHint = Object.assign(Object.create(Object.getPrototypeOf(engine)), engine, {
+        probePageTypes: async () => { throw capErr; },
+      }) as BrainEngine;
+      await expect(searchFilterHint(
+        { engine: wrappedHint },
+        { sourceId: 'default', beforeDate: '2026-01-02T00:00:00.000Z', beforeDateInclusive: false },
+        false,
+        'meeting notes with Bob',
+        [],
+        undefined,
+        { op: 'query', p: { query: 'meeting notes with Bob', until: '2026-01-01' } },
+      )).rejects.toMatchObject({ code: 'engine_capability_missing' });
     });
   });
 }
@@ -1365,6 +1514,104 @@ describe('date-bounds & Rust store-member temporal fail-closed contracts', () =>
     expect(cutoffAsOfDay({ beforeDate: '0001-01-01T00:00:00.000Z', beforeDateInclusive: true })).toBeUndefined();
     expect(cutoffAsOfDay({ beforeDate: '1000-01-01T00:00:00.000Z', beforeDateInclusive: false })).toBeUndefined();
     expect(cutoffAsOfDay({ beforeDate: '1000-01-01T00:00:00.000Z', beforeDateInclusive: true })).toBe('1000-01-01');
+    // Red-team #4: sub-ms past 24:00:00 rejects with invalid_params; 7-9 fractional digits round to microseconds on Rust dateMicros.
+    expect(() => resolveDateBoundary('2026-01-01T24:00:00.000001Z', 'until')).toThrow();
+    expect(resolveDateBoundary('2026-01-01T24:00:00.000000Z', 'until')).toBe('2026-01-01T24:00:00.000000Z');
+    expect(dateMicros('searchKeyword', '2026-01-01T12:00:00.123456789Z')).toBe(
+      (BigInt(Date.parse('2026-01-01T12:00:00Z')) * 1000n + 123457n).toString(),
+    );
+    expect(() => dateMicros('searchKeyword', '2026-01-01T24:00:00.000001Z')).toThrow();
+  });
+
+  test('Pass 1 specialist #2: --since-only never passes beforeDate to Rust getEffectiveDates and fails closed on missing rows', async () => {
+    const rustMock = {
+      getEffectiveDates: async (_refs: unknown, opts?: { beforeDate?: string }) => {
+        if (opts?.beforeDate) throw capabilityMissing('pages', 'getEffectiveDates (option beforeDate)');
+        return new Map([['default::people/alice', new Date('2026-01-01T00:00:00.000Z')]]);
+      },
+    } as unknown as BrainEngine;
+    await expect(pageSatisfiesDateBoundsExact(
+      rustMock,
+      { slug: 'people/alice', source_id: 'default', effective_date: new Date('2026-01-01T00:00:00.000Z') },
+      { afterDate: '2026-01-01T00:00:00.000Z', afterDateInclusive: true },
+    )).resolves.toBe(true);
+    await expect(filterRowsByDateBounds(
+      rustMock,
+      [{ slug: 'people/alice', source_id: 'default' }, { slug: 'people/missing', source_id: 'default' }],
+      { afterDate: '2026-01-01T00:00:00.000Z', afterDateInclusive: true },
+    )).resolves.toEqual([{ slug: 'people/alice', source_id: 'default' }]);
+
+    // Rust STORE_MEMBERS.getEffectiveDates honors afterDate at microsecond precision without refusing, while still refusing beforeDate.
+    const stubBrain = {
+      getEffectiveDates: async () => [
+        { slug: 'notes/before', source_id: 'default', ts: '2025-12-31T23:59:59.999999Z' },
+        { slug: 'notes/exact', source_id: 'default', ts: '2026-01-01T00:00:00.000000Z' },
+        { slug: 'notes/after', source_id: 'default', ts: '2026-01-01T00:00:00.000001Z' },
+      ],
+    } as never;
+    const inclusive = await STORE_MEMBERS.getEffectiveDates(
+      stubBrain,
+      [{ slug: 'notes/before', source_id: 'default' }, { slug: 'notes/exact', source_id: 'default' }, { slug: 'notes/after', source_id: 'default' }],
+      { afterDate: '2026-01-01T00:00:00.000000Z', afterDateInclusive: true },
+    );
+    expect([...inclusive.keys()].sort()).toEqual(['default::notes/after', 'default::notes/exact']);
+    const exclusive = await STORE_MEMBERS.getEffectiveDates(
+      stubBrain,
+      [{ slug: 'notes/before', source_id: 'default' }, { slug: 'notes/exact', source_id: 'default' }, { slug: 'notes/after', source_id: 'default' }],
+      { afterDate: '2026-01-01T00:00:00.000000Z', afterDateInclusive: false },
+    );
+    expect([...exclusive.keys()]).toEqual(['default::notes/after']);
+  });
+
+  test('Pass 1 red-team #2 & #6: hybridSearch propagates searchVector capability/datetime errors across salvage arms, and filter-hint/explain_target rethrow capability refusals', async () => {
+    const capErr = capabilityMissing('vector_search', 'searchVector (option beforeDate)');
+    const dtErr = Object.assign(new Error('date/time field value out of range'), { code: '22008' });
+    for (const fatal of [capErr, dtErr]) {
+      let vecCalls = 0;
+      const stubEngine = {
+        getConfig: async () => null,
+        getAllConfig: async () => ({}),
+        listAllSources: async () => [{ id: 'default' }],
+        searchKeyword: async () => [],
+        searchTitles: async () => [],
+        searchVector: async () => {
+          vecCalls += 1;
+          if (vecCalls === 1) throw new Error('statement timeout');
+          throw fatal;
+        },
+        getEffectiveDates: async () => new Map(),
+        getBacklinkCounts: async () => new Map(),
+        getSalienceScores: async () => new Map(),
+        getAdjacencyBoosts: async () => new Map(),
+        aliasCanonicalRefs: async () => new Set(),
+        supersedingPageSlugs: async () => new Map(),
+        hasSupersedeEdges: async () => false,
+        getContentFlagsByPageIds: async () => new Map(),
+        getUnverifiedExtractionPageIds: async () => new Map(),
+        resolveAliases: async () => new Map(),
+        executeRaw: async () => [{ present: false }],
+      } as unknown as BrainEngine;
+      await expect(hybridSearch(stubEngine, 'test query', {
+        until: '2026-01-01',
+        expansion: true,
+        expandFn: async () => ['variant query'],
+        queryEmbedFn: async () => new Float32Array([1, 0, 0, 0]),
+      })).rejects.toBe(fatal);
+    }
+
+    // Red-team #6: prepareExplainTarget rethrows capability refusals instead of swallowing.
+
+    const expStub = {
+      getConfig: async () => null,
+      getAllConfig: async () => ({}),
+      listAllSources: async () => [{ id: 'default' }],
+      probeTargetRows: async () => { throw capErr; },
+    } as unknown as BrainEngine;
+    await expect(queryOp.handler(searchCtx(expStub, false), {
+      query: 'test',
+      until: '2026-01-01',
+      explain_target: 'notes/a',
+    })).rejects.toMatchObject({ code: 'engine_capability_missing' });
   });
 
   test('applySlotEnds fails closed on unparseable beforeDate', async () => {

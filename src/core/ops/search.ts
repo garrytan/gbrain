@@ -18,6 +18,7 @@ import { anchorOpResults } from '../search/entity-anchor.ts';
 import { applyQueryArms } from '../search/query-arms.ts';
 import { factRowOutput } from '../search/facts-arm.ts';
 import { resolveOpDateBounds, type DateBounds } from '../search/date-bounds.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { bindKeywordNextDateBounds, parseSearchPagingWithDates } from '../search/keyword-date-cursor.ts';
 import { loadSearchModeConfig, parseBoolKnob, resolveSearchMode, SOURCE_BOOSTS_KEY } from '../search/mode.ts';
 import { looksConceptShaped, classifyQueryShape } from '../search/query-intent.ts';
@@ -435,9 +436,9 @@ async function buildRetrievalResponseMeta(
     // Facts saved about the entity the query names come first (newest first, one hop through entities they name).
     timed('entity_facts', opts.entity && ctx.emitResponseMeta ? entitySavedFacts(ctx.engine, opts.entity, { remote: ctx.remote !== false, excludePrivate, minTrust: scope.minTrust, operators: opts.operators, ...(opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : {}) }) : []),
     timed('saved_facts', matchingSavedFacts(ctx, scoped, queryText, aliases.flatMap(a => [a.name, a.alias]), opts.operators)),
-    timed('held', stampHeldHits(ctx.engine, results as SearchResult[], scope, relevance, ctx).catch(() => ({ coverage: [], couldAffect: 0 }))),
+    timed('held', opts.beforeDate ? { coverage: [], couldAffect: 0 } : stampHeldHits(ctx.engine, results as SearchResult[], scope, relevance, ctx).catch(() => ({ coverage: [], couldAffect: 0 }))),
     // GBRA-133 PR 2a.5: per-source freshness from the notifier's cached coverage record (no git call).
-    timed('freshness', readSourceFreshness(ctx.engine, scope)),
+    timed('freshness', opts.beforeDate ? [] : readSourceFreshness(ctx.engine, scope)),
     timed('embedding_held', countEmbeddingHeld(ctx.engine, readinessScope, relevance)),
     timed('filter_hint', opts.filterHintFor ? searchFilterHint(ctx, scoped, excludePrivate, queryText, results as SearchResult[], opts.types, opts.filterHintFor) : null),
   ]);
@@ -623,9 +624,7 @@ async function prepareExplainTarget(
   try {
     probe = await probeTarget(ctx.engine, slug,
       { ...scope, excludePrivate, requireSafeChunks: ctx.remote !== false }, await chunkManifestReads(ctx.engine));
-  } catch {
-    return { trace: new TargetTrace({ slug, sourceId }) };
-  }
+  } catch (err) { rethrowCapabilityRefusal(err); return { trace: new TargetTrace({ slug, sourceId }) }; }
   const early = diagnoseProbe({ slug, sourceId }, probe, { requireSafeChunks: ctx.remote !== false, retry });
   if (early && (early.code === 'target_not_found_or_not_visible' || early.code === 'target_ambiguous')) return { early };
   const resolvedSource = sourceId ?? (probe.length === 1 ? probe[0].source_id : undefined);

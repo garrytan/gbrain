@@ -32,7 +32,7 @@ import { titleNameVariants } from '../../search/title-match.ts';
 import { titleWholeVectorCandidates } from '../../search/title-statement.ts';
 import type { SearchOpts, SearchResult } from '../../types.ts';
 import { rowToSearchResult } from '../../utils.ts';
-import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { dateMicros, refuseMember, storeCall, type StoreMember } from './common.ts';
 import type { StoreBrain } from '../store.ts';
 import { CALLER_RECORD, PAGE_ROWS_CALLER, callerTiers, refuseSeededCopyRead, refuseUnmodelledLineage, storePagePolicy, type PagePolicyOpts, type StorePrivacyPolicy } from './private-provenance.ts';
 
@@ -160,39 +160,7 @@ function whereFields(member: Member, where: unknown): [string, unknown[]][] {
   });
 }
 
-// `$n::text::timestamptz` with TimeZone UTC, for the ISO shapes: a date, or a date and time with an optional
-// fraction and zone. Postgres reads many more shapes; those refuse.
-const ISO_DATE = /^\s*(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?\s*(Z|z|[+-]\d{2}(?::?\d{2})?)?)?\s*$/;
 
-/** A date bound as UTC microseconds (decimal text), or a refusal for a shape the store does not parse. */
-function dateMicros(member: Member, raw: unknown): string {
-  const m = typeof raw === 'string' ? ISO_DATE.exec(raw) : null;
-  if (!m) refuseMember(member, 'a date bound that is not an ISO date or date-time');
-  const [year, month, day, hour = 0, minute = 0, second = 0] = [m[1], m[2], m[3], m[4], m[5], m[6]].map(v => (v === undefined ? undefined : Number(v))) as number[];
-  const monthDays = [31, isLeap(year) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] ?? 0;
-  const midnight = hour === 24 && minute === 0 && second === 0 && !Number(m[7] ?? 0);
-  if (month < 1 || month > 12 || day < 1 || day > monthDays || (hour > 23 && !midnight) || minute > 59 || second > 59) {
-    refuseMember(member, 'a date bound outside the calendar');
-  }
-  let offsetMinutes = 0;
-  const zone = m[8];
-  if (zone && zone !== 'Z' && zone !== 'z') {
-    const digits = zone.slice(1).replace(':', '');
-    const hh = Number(digits.slice(0, 2));
-    const mm = digits.length > 2 ? Number(digits.slice(2)) : 0;
-    if (hh > 15 || mm > 59) refuseMember(member, 'a date bound with an offset outside ±15:59');
-    offsetMinutes = (zone[0] === '-' ? -1 : 1) * (hh * 60 + mm);
-  }
-  const date = new Date(0);
-  date.setUTCFullYear(year, month - 1, day);
-  date.setUTCHours(hour, minute - offsetMinutes, second, 0);
-  const fraction = BigInt((m[7] ?? '').padEnd(6, '0') || '0');
-  return (BigInt(date.getTime()) * 1000n + fraction).toString();
-}
-
-function isLeap(year: number): boolean {
-  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-}
 
 /** A row count the SQL engines bind as a bigint: refuse what Postgres would reject (fractions, negatives). */
 function wholeCount(member: Member, value: unknown, what: string): number | undefined {

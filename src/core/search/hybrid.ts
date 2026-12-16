@@ -15,7 +15,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { ResolveSearchModeInput } from './mode.ts';
 import type { SearchResult, PageReadPolicy, SearchOpts, HybridSearchMeta, DegradedStageEntry, RrfAttribution } from '../types.ts';
 import { affectsRecall } from '../types.ts';
-import { cutoffTimestampMs, filterRowsByDateBounds } from './date-bounds.ts';
+import { cutoffTimestampMs, filterRowsByDateBounds, withVectorCutoffGuard } from './date-bounds.ts';
 export { resolveDateBoundary, resolveSearchDateBounds } from './date-bounds.ts';
 import { hasReadPolicy } from './read-policy-sql.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -1100,6 +1100,7 @@ async function runHybridSearch(engine: BrainEngine, query: string, opts: HybridS
   // + pin -> identity tiers + return sizing -> main return. The vector side
   // runs alongside the lexical arms; joinVectorSide merges it in sequential order.
   const req = await timer.stage('setup', () => resolveHybridRequest(engine, query, opts, parsedOps));
+  if (req.searchOpts.beforeDate) req.resolvedMode = { ...req.resolvedMode, relationalRetrieval: false };
   const { resolvedMode, resolvedCol, cfgForColumn } = req;
   const earlyModality = await timer.stage('setup', () => resolveEarlyModality(req));
 
@@ -1135,7 +1136,8 @@ async function runHybridSearch(engine: BrainEngine, query: string, opts: HybridS
   const mmProbe = multimodalProviderProbe ?? cfgForColumn?.embedding_multimodal_model ?? 'voyage:voyage-multimodal-3';
   const preModality = !keywordOnly && resolvedMode.subquery_fusion === 'max_rrf' && resolvedMode.expansion && Boolean(opts?.expandFn) && earlyModality !== 'image'
     ? await resolveModalityAndQueries(req) : undefined;
-  const vectorSide = keywordOnly ? null : startVectorSide(req, mmProbe, preModality);
+  const vecGuard = withVectorCutoffGuard(engine, Boolean(req.searchOpts.beforeDate || req.searchOpts.afterDate));
+  const vectorSide = keywordOnly ? null : startVectorSide(vecGuard.engine === engine ? req : { ...req, engine: vecGuard.engine }, mmProbe, preModality);
   const { lexical, relationalList: rawRelationalList, temporalBase } = await runLexicalAndRelational(req, earlyModality, vectorSide, preModality?.queries);
   const relationalList = await filterRowsByDateBounds(engine, rawRelationalList, req.searchOpts);
   const postFusionOpts = { ...buildPostFusionOpts(req), ...(req.searchOpts.beforeDate ? { beforeDate: req.searchOpts.beforeDate, beforeDateInclusive: req.searchOpts.beforeDateInclusive } : {}) };
@@ -1144,6 +1146,7 @@ async function runHybridSearch(engine: BrainEngine, query: string, opts: HybridS
   }
 
   const { effectiveModality, vectorArms, queryEmbedding, imageQueryEmbedding, unifiedDone } = await joinVectorSide(req, vectorSide);
+  vecGuard.rethrowFatal();
   if (queryEmbedding) opts?.onQueryEmbedding?.(queryEmbedding);
   if (vectorArms.length === 0) {
     return timer.stage('post_fusion', () => searchVectorFallback(req, lexical, relationalList, postFusionOpts, temporalBase));

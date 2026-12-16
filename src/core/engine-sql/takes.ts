@@ -342,7 +342,7 @@ export async function listTakes(exec: LegacyUnscopedRead, opts: TakesListOpts = 
 
 function takeDateBoundsFilter(opts: Pick<SearchOpts, 'afterDate' | 'afterDateInclusive' | 'beforeDate' | 'beforeDateInclusive'>) {
   const afterFrag = opts.afterDate
-    ? sqlFragment` AND ${trustedSql(takeEffectiveTimestampSql('t'))} ${trustedSql(opts.afterDateInclusive ? '>=' : '>')} ${opts.afterDate}::text::timestamptz AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${trustedSql(opts.afterDateInclusive ? '>=' : '>')} ${opts.afterDate}::text::timestamptz`
+    ? sqlFragment` AND ${trustedSql(takeEffectiveTimestampSql('t'))} ${trustedSql(opts.afterDateInclusive ? '>=' : '>')} ${opts.afterDate}::text::timestamptz`
     : sqlFragment``;
   const beforeFrag = opts.beforeDate
     ? sqlFragment` AND ${trustedSql(takeEffectiveTimestampSql('t'))} ${trustedSql(opts.beforeDateInclusive ? '<=' : '<')} ${opts.beforeDate}::text::timestamptz AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${trustedSql(opts.beforeDateInclusive ? '<=' : '<')} ${opts.beforeDate}::text::timestamptz`

@@ -316,10 +316,14 @@ export async function readExtractionStates(query: ReadQuery, ids: number[], scop
   return new Map(rows.map(row => [Number(row.id), { unverified: row.unverified === true, status: row.status }]));
 }
 
-export async function readEffectiveDates(query: ReadQuery, refs: PageRef[], scope?: PageReadScope): Promise<Map<string, Date>> {
+export async function readEffectiveDates(query: ReadQuery, refs: PageRef[], scope?: PageReadScope & { afterDate?: string; afterDateInclusive?: boolean }): Promise<Map<string, Date>> {
   if (!refs.length) return new Map();
   const params: unknown[] = [refs.map(r => r.slug), refs.map(r => r.source_id)];
-  const filter = enrichmentPageFilter('p', scope, params);
+  let filter = enrichmentPageFilter('p', scope, params);
+  if (scope?.afterDate) {
+    params.push(scope.afterDate);
+    filter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${scope.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
+  }
   const rows = await query<{ slug: string; source_id: string; ts: string | Date }>(`
     SELECT p.slug, p.source_id, COALESCE(p.effective_date, p.updated_at, p.created_at) AS ts
     FROM pages p JOIN unnest($1::text[], $2::text[]) AS u(slug, source_id)
