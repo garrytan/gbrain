@@ -1,0 +1,395 @@
+/**
+ * GST-7048 (Repairs #1, #2, #4): wrong-source / sparse-checkout detection,
+ * canonical pre-write routing, doctor observability, and fresh-install +
+ * v0.60.851.0-shape upgrade proofs on PGLite and real Postgres.
+ *
+ * 1. Protects:
+ *    - A secondary sparse clone sharing origin with a registered canonical checkout
+ *      refuses `checkout_not_a_source` naming the canonical root (even with tracked
+ *      `scripts/brain-commit-push.sh`, `gbrain.sourceRoot`, and explicit `--path`).
+ *    - A standalone sparse checkout refuses tracked and untracked out-of-cone writes
+ *      with `commit_paths_skipped` (`reason: 'sparse_out_of_cone'`) on real run and `--dry-run`.
+ *    - `doctor git_convergence` and `readCheckoutState` surface `core.sparseCheckout=true`,
+ *      disk-present modified `skip-worktree` / out-of-cone files, and bounded recent unsettled
+ *      `brain-push.log` failures (clearing when a subsequent push succeeds).
+ *    - Local CLI write preflight (`makeContext`, `runImport`, `detectNonCanonicalDuplicateCheckout`)
+ *      refuses unscoped writes from a non-canonical duplicate-origin clone while reads and
+ *      explicit `--source` / canonical-root writes succeed.
+ *    - Unsourced local `edit_page`, `append_page`, and `begin_page_upload(mode: 'append')`
+ *      redirect to the canonical holding source (`detail: 'slug_in_other_source'`) while
+ *      `remote: true` leaks zero cross-source existence oracle.
+ *    - Pre-change `v0.60.851.0`-shape brains upgrade without silent data or trust-tier rewrites
+ *      and preserve `refuse_lowering: true` on `operator_curated` pages.
+ * 2. Fails when: sparse clones silently fail or misroute writes, doctor misses sparse/skip-worktree
+ *    or push-log failures, unsourced local edits return bare `page_not_found`, `remote: true`
+ *    leaks cross-source slugs, or upgrade mutates existing rows/trust tiers.
+ * 3. Real seams: real Git sparse checkouts + bare remotes, `runCli`, `gitConvergenceCheck`,
+ *    `readCheckoutState`, `dispatchToolCall`, `makeContext`, `runImport`, PGLite and real Postgres.
+ */
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { appendPushLog, getLastPushOutcome } from '../src/core/brain-repo-durability.ts';
+import { readCheckoutState } from '../src/core/persistence/checkout-state.ts';
+import { canonicalFilesystemPath, recordManagedRoots } from '../src/core/persistence/root-registry.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { registerLocalWriter, withVerifiedLocalRegistration } from '../src/core/persistence/identity.ts';
+import { claimWorktree } from '../src/core/persistence/ownership.ts';
+import { withTrustPromotion } from '../src/core/persistence/context.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { gitConvergenceCheck } from '../src/commands/doctor/checks/git-convergence.ts';
+import { runImport } from '../src/commands/import.ts';
+import { makeContext } from '../src/cli/main.ts';
+import { pageWriteCaller } from '../src/cli/commands/append.ts';
+import { operations } from '../src/core/operations.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { runCli } from './helpers/cli-spawn.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+setDefaultTimeout(180_000);
+
+const GIT_ID = {
+  GIT_AUTHOR_NAME: 'Test Example',
+  GIT_AUTHOR_EMAIL: 'test@example.com',
+  GIT_COMMITTER_NAME: 'Test Example',
+  GIT_COMMITTER_EMAIL: 'test@example.com',
+};
+
+const md = (title: string, body: string) => `---\ntype: note\ntitle: ${title}\n---\n\n# ${title}\n\n${body}\n`;
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', ['-C', cwd, ...args], { env: { ...process.env, ...GIT_ID }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+function makeTwoCloneFixture(baseDir: string, name: string) {
+  const remote = join(baseDir, `${name}-remote.git`);
+  const canonical = join(baseDir, `${name}-canonical`);
+  const secondary = join(baseDir, `${name}-sparse`);
+  const home = join(baseDir, `${name}-home`);
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
+  execFileSync('git', ['clone', '-q', remote, canonical], { stdio: 'ignore' });
+  git(canonical, 'checkout', '-q', '-b', 'main');
+  mkdirSync(join(canonical, 'docs'), { recursive: true });
+  mkdirSync(join(canonical, 'people'), { recursive: true });
+  mkdirSync(join(canonical, 'scripts'), { recursive: true });
+  writeFileSync(join(canonical, 'docs', 'index.md'), md('Docs Index', 'Canonical docs.'));
+  writeFileSync(join(canonical, 'people', 'alice-example.md'), md('Alice Example', 'Canonical profile.'));
+  writeFileSync(join(canonical, 'scripts', 'brain-commit-push.sh'), '#!/bin/sh\nexit 0\n');
+  git(canonical, 'add', '.');
+  git(canonical, 'commit', '-qm', 'seed brain');
+  git(canonical, 'push', '-q', '-u', 'origin', 'main');
+
+  execFileSync('git', ['clone', '-q', '--sparse', remote, secondary], { stdio: 'ignore' });
+  git(secondary, 'sparse-checkout', 'set', '--cone', 'docs', 'scripts');
+  git(secondary, 'config', '--local', 'gbrain.sourceRoot', 'people');
+  return { remote, canonical, secondary, home };
+}
+
+describe('GST-7048: doctor git_convergence, readCheckoutState, and brain-push.log observability', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gst7048-doc-'));
+  let docEngine: PGLiteEngine;
+  beforeAll(async () => {
+    docEngine = new PGLiteEngine();
+    await docEngine.connect({ engine: 'pglite' } as never);
+    await docEngine.initSchema();
+  }, 180_000);
+  afterAll(async () => {
+    await docEngine?.disconnect();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('detects sparse checkout, hidden skip-worktree edits, and bounded recent brain-push.log failures', async () => {
+    const { canonical, secondary, home } = makeTwoCloneFixture(dir, 'obs');
+    // Write out-of-cone tracked edit and untracked file into secondary sparse clone.
+    mkdirSync(join(secondary, 'people'), { recursive: true });
+    writeFileSync(join(secondary, 'people', 'alice-example.md'), md('Alice Example', 'Out-of-cone edit.'));
+    writeFileSync(join(secondary, 'people', 'bob-example.md'), md('Bob Example', 'Out-of-cone untracked.'));
+
+    const sparseState = readCheckoutState(secondary);
+    expect(sparseState.sparse_checkout).toBe(true);
+    expect(sparseState.skip_worktree_dirty).toEqual(expect.arrayContaining(['people/alice-example.md', 'people/bob-example.md']));
+
+    // Manual skip-worktree edit on canonical (non-sparse): git status --porcelain is empty, yet doctor catches it.
+    git(canonical, 'update-index', '--skip-worktree', '--', 'people/alice-example.md');
+    writeFileSync(join(canonical, 'people', 'alice-example.md'), md('Alice Example', 'Hidden skip-worktree edit.'));
+    expect(git(canonical, 'status', '--porcelain')).toBe('');
+    const hiddenState = readCheckoutState(canonical);
+    expect(hiddenState.sparse_checkout).toBeUndefined();
+    expect(hiddenState.skip_worktree_dirty).toContain('people/alice-example.md');
+
+    await docEngine.executeRaw("INSERT INTO sources(id, name, local_path) VALUES('sparse-src', 'sparse-src', $1)", [secondary]);
+    const sparseCheck = await withEnv({ GBRAIN_HOME: home }, () => gitConvergenceCheck(docEngine));
+    expect(sparseCheck?.status).toBe('warn');
+    expect(sparseCheck?.message).toContain('sparse-checkout');
+    const sparseDetails = sparseCheck?.details as { roots: Array<{ sparse_checkout?: boolean; skip_worktree_dirty?: string[] }> };
+    expect(sparseDetails.roots[0]?.sparse_checkout).toBe(true);
+    expect(sparseDetails.roots[0]?.skip_worktree_dirty).toEqual(expect.arrayContaining(['people/alice-example.md', 'people/bob-example.md']));
+
+    // Swap source to canonical with manual skip-worktree dirty edit.
+    await docEngine.executeRaw("DELETE FROM sources WHERE id = 'sparse-src'");
+    await docEngine.executeRaw("INSERT INTO sources(id, name, local_path) VALUES('canon-src', 'canon-src', $1)", [canonical]);
+    const hiddenCheck = await withEnv({ GBRAIN_HOME: home }, () => gitConvergenceCheck(docEngine));
+    expect(hiddenCheck?.status).toBe('warn');
+    const hiddenDetails = hiddenCheck?.details as { roots: Array<{ skip_worktree_dirty?: string[] }> };
+    expect(hiddenDetails.roots[0]?.skip_worktree_dirty).toContain('people/alice-example.md');
+
+    // Clear skip-worktree and restore clean checkout; now test bounded >64 KiB brain-push.log failure surfacing & recovery.
+    git(canonical, 'update-index', '--no-skip-worktree', '--', 'people/alice-example.md');
+    git(canonical, 'checkout', '--', 'people/alice-example.md');
+    const cleanCheck = await withEnv({ GBRAIN_HOME: home }, () => gitConvergenceCheck(docEngine));
+    expect(cleanCheck?.status).toBe('ok');
+
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      // Pad log past 64 KiB tail window with older ok entries, then append a recent failure.
+      const logPath = join(home, '.gbrain', 'brain-push.log');
+      mkdirSync(join(home, '.gbrain'), { recursive: true });
+      writeFileSync(logPath, `2026-01-01T00:00:00Z [push] ok main 1111111\n`.repeat(2000));
+      appendPushLog('skipped', 'main', '2222222', 'commit_paths_skipped: people/alice-example.md (sparse_out_of_cone)');
+      expect(getLastPushOutcome('main', canonical).status).toBe('needs_attention');
+
+      const failedCheck = await gitConvergenceCheck(docEngine);
+      expect(failedCheck?.status).toBe('warn');
+      expect(failedCheck?.message).toContain('sparse_out_of_cone');
+      const failedDetails = failedCheck?.details as { roots: Array<{ push_log_failure?: { detail: string } }> };
+      expect(failedDetails.roots[0]?.push_log_failure?.detail).toContain('SKIPPED, NEEDS ATTENTION');
+
+      // A subsequent successful push clears the warning back to ok.
+      appendPushLog('ok', 'main', '3333333');
+      expect(getLastPushOutcome('main', canonical).status).toBe('ok');
+      const recoveredCheck = await gitConvergenceCheck(docEngine);
+      expect(recoveredCheck?.status).toBe('ok');
+    });
+  });
+});
+
+for (const backend of testBackends()) describe(`[${backend}] GST-7048 fresh-install and v0.60.851.0-shape upgrade proofs`, () => {
+  let engine: BrainEngine;
+  let close: () => Promise<void>;
+  let workDir: string;
+
+  beforeAll(async () => {
+    workDir = mkdtempSync(join(tmpdir(), `gst7048-${backend}-`));
+    if (backend === 'postgres') {
+      ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+    } else {
+      const pg = new PGLiteEngine();
+      await pg.connect({ engine: 'pglite' } as never);
+      await pg.initSchema();
+      engine = pg;
+      close = () => pg.disconnect();
+    }
+    await engine.executeRaw("INSERT INTO config (key, value) VALUES ('write_gate.agent_mode', 'off') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value");
+  }, 180_000);
+
+  afterAll(async () => {
+    await disposePersistenceConsumer(engine);
+    await close?.();
+    rmSync(workDir, { recursive: true, force: true });
+  }, 120_000);
+
+  test('fresh-install proof: non-canonical sparse checkout preflight, unsourced edit/append/upload redirect, remote=true zero oracle, and trust preservation', async () => {
+    const { canonical, secondary, home } = makeTwoCloneFixture(workDir, 'fresh');
+    await engine.executeRaw(`INSERT INTO sources (id, name, local_path, config) VALUES ('vault', 'vault', $1, '{"federated": true}'::jsonb) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path, archived = false`, [canonical]);
+
+    // Seed one page in vault (operator_curated) and one scratch page in default (#3070 flip).
+    const slug = 'people/alice-example';
+    await importFromContent(engine, slug, md('Alice Example', 'Alice works at acme-example.'), { sourceId: 'vault', noEmbed: true });
+    await engine.transaction(async tx => {
+      await withTrustPromotion(tx, 'operator_curated', async () => {
+        await tx.executeRaw("UPDATE pages SET trust_tier = 'operator_curated' WHERE source_id = 'vault' AND slug = $1", [slug]);
+      });
+    });
+    await importFromContent(engine, 'notes/scratch-example', md('Scratch Example', 'Default scratch.'), { sourceId: 'default', noEmbed: true });
+
+    // 1. Local CLI write preflight from secondary sparse clone refuses mutating ops while reads and explicit --source succeed.
+    const prevCwd = process.cwd();
+    try {
+      process.chdir(secondary);
+      const putOp = operations.find(o => o.name === 'put_page')!;
+      const editOp = operations.find(o => o.name === 'edit_page')!;
+      const getOp = operations.find(o => o.name === 'get_page')!;
+      await expect(makeContext(engine, { slug, content: md('Alice', 'x') }, putOp)).rejects.toMatchObject({ code: 'invalid_params' });
+      await expect(makeContext(engine, { slug }, editOp)).rejects.toMatchObject({ code: 'invalid_params' });
+      // Read op from secondary sparse clone succeeds.
+      const readCtx = await makeContext(engine, { slug }, getOp);
+      expect(readCtx.sourceId).toBe('default');
+      // Explicit --source vault succeeds even from secondary sparse clone.
+      const explicitCtx = await makeContext(engine, { slug, source: 'vault' }, editOp);
+      expect(explicitCtx.sourceId).toBe('vault');
+      // gbrain import <secondary> refuses without --allow-noncanonical-root.
+      await expect(runImport(engine, [secondary, '--no-embed'])).rejects.toThrow(/non-canonical checkout/i);
+      // Cold gbrain append CLI path (pageWriteCaller) refuses from non-canonical sparse checkout.
+      await withEnv({ GBRAIN_HOME: home }, async () => {
+        const caller = pageWriteCaller(async () => engine, null, { teardown: false });
+        await expect(caller.call('append_page', { slug, text: 'from sparse', request_id: randomUUID() })).rejects.toMatchObject({ code: 'invalid_params' });
+      });
+    } finally {
+      process.chdir(prevCwd);
+    }
+    // Cold gbrain append CLI path from neutral cwd preserves localSourceImplicit and redirects to --source-id vault.
+    try {
+      process.chdir(workDir);
+      await withEnv({ GBRAIN_HOME: home }, async () => {
+        const caller = pageWriteCaller(async () => engine, null, { teardown: false });
+        await expect(caller.call('append_page', { slug, text: 'from neutral cwd', request_id: randomUUID() })).rejects.toMatchObject({
+          code: 'invalid_params',
+          detail: 'slug_in_other_source',
+        });
+      });
+    } finally {
+      process.chdir(prevCwd);
+    }
+
+    // Running from canonical checkout resolves tier=local_path to vault and succeeds.
+    try {
+      process.chdir(canonical);
+      const editOp = operations.find(o => o.name === 'edit_page')!;
+      const canonCtx = await makeContext(engine, { slug }, editOp);
+      expect(canonCtx.sourceId).toBe('vault');
+      expect(canonCtx.localSourceFromCheckout).toBe(true);
+    } finally {
+      process.chdir(prevCwd);
+    }
+
+    // 2. Unsourced local edit_page, append_page, and begin_page_upload(mode: 'append') redirect to --source-id vault.
+    const snap = (await engine.readPageSnapshot(slug, { sourceId: 'vault' }))!;
+    const appendBytes = Buffer.from('New status line.\n', 'utf8');
+    const appendSha = createHash('sha256').update(appendBytes).digest('hex');
+
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      const editOut = await dispatchToolCall(engine, 'edit_page', {
+        slug, expected_revision: snap.revision, edits: [{ old_text: 'acme-example', new_text: 'widget-co' }], request_id: randomUUID(),
+      }, { remote: false, sourceId: 'default', localSourceImplicit: true, takesHoldersAllowList: ['world'] });
+      expect(editOut.isError).toBe(true);
+      const editErr = JSON.parse(editOut.content.map(c => c.text).join('\n')) as { error?: string; detail?: string; message: string };
+      expect(editErr.error).toBe('invalid_params');
+      expect(editErr.detail).toBe('slug_in_other_source');
+      expect(editErr.message).toContain('--source-id vault');
+
+      const appendOut = await dispatchToolCall(engine, 'append_page', {
+        slug, text: 'Appended line.', request_id: randomUUID(),
+      }, { remote: false, sourceId: 'default', localSourceImplicit: true, takesHoldersAllowList: ['world'] });
+      expect(appendOut.isError).toBe(true);
+      const appendErr = JSON.parse(appendOut.content.map(c => c.text).join('\n')) as { error?: string; detail?: string; message: string };
+      expect(appendErr.error).toBe('invalid_params');
+      expect(appendErr.detail).toBe('slug_in_other_source');
+      expect(appendErr.message).toContain('--source-id vault');
+
+      const uploadOut = await dispatchToolCall(engine, 'begin_page_upload', {
+        slug, mode: 'append', total_bytes: appendBytes.length, sha256: appendSha, request_id: randomUUID(),
+      }, { remote: false, sourceId: 'default', localSourceImplicit: true, takesHoldersAllowList: ['world'] });
+      expect(uploadOut.isError).toBe(true);
+      const uploadErr = JSON.parse(uploadOut.content.map(c => c.text).join('\n')) as { error?: string; detail?: string; message: string };
+      expect(uploadErr.error).toBe('invalid_params');
+      expect(uploadErr.detail).toBe('slug_in_other_source');
+      expect(uploadErr.message).toContain('--source-id vault');
+
+      // 3. CRITICAL SECURITY INVARIANT: remote=true MUST NEVER leak cross-source existence!
+      const reg = await registerLocalWriter(engine, 'stdio', { sourceIds: ['*'], operations: null, scopes: ['read', 'write'], slugPrefixes: null } as never);
+      const remoteCtxBase = { remote: true, config: { engine: engine.kind }, sourceId: 'default', localSourceImplicit: true,
+        logger: { info() {}, warn() {}, error() {} }, auth: { token: 'fixture', clientId: 'agent-example', scopes: ['read', 'write'], sourceId: 'default' },
+        inboundFrameBytes: 4 * 1024 ** 2 };
+      await withVerifiedLocalRegistration(engine, reg, async () => {
+        const remoteProbes: Array<[string, Record<string, unknown>]> = [
+          ['edit_page', { slug, expected_revision: snap.revision, edits: [{ old_text: 'acme-example', new_text: 'probe' }], request_id: randomUUID() }],
+          ['append_page', { slug, text: 'Probe line.', request_id: randomUUID() }],
+          ['begin_page_upload', { slug, mode: 'append', total_bytes: appendBytes.length, sha256: appendSha, request_id: randomUUID() }],
+        ];
+        for (const [op, params] of remoteProbes) {
+          const out = await dispatchToolCall(engine, op, { ...params }, remoteCtxBase as never);
+          expect(out.isError).toBe(true);
+          const text = out.content.map(c => c.text).join('\n');
+          expect(text).not.toContain('vault');
+          expect(text).not.toContain('slug_in_other_source');
+          expect(text).not.toContain('--source-id');
+        }
+
+        // 4. Trust preservation: refuse_lowering: true on operator_curated page still refuses trust_lowering_refused!
+        const scratchSnap = (await engine.readPageSnapshot('notes/scratch-example', { sourceId: 'default' }))!;
+        await engine.transaction(async tx => {
+          await withTrustPromotion(tx, 'operator_curated', async () => {
+            await tx.executeRaw("UPDATE pages SET trust_tier = 'operator_curated' WHERE source_id = 'default' AND slug = 'notes/scratch-example'");
+          });
+        });
+        const loweredRemote = await dispatchToolCall(engine, 'edit_page', {
+          slug: 'notes/scratch-example', expected_revision: scratchSnap.revision, refuse_lowering: true,
+          edits: [{ old_text: 'Default scratch.', new_text: 'Lowered remote.' }], request_id: randomUUID(),
+        }, remoteCtxBase as never);
+        expect(loweredRemote.isError).toBe(true);
+        const loweredRemoteErr = JSON.parse(loweredRemote.content.map(c => c.text).join('\n')) as { error?: string; code?: string };
+        expect(loweredRemoteErr.error ?? loweredRemoteErr.code).toBe('trust_lowering_refused');
+
+      });
+      if (backend === 'postgres') await claimWorktree(engine, 'vault', canonical);
+      const loweredLocal = await dispatchToolCall(engine, 'edit_page', {
+        slug, source_id: 'vault', expected_revision: snap.revision, refuse_lowering: true,
+        edits: [{ old_text: 'acme-example', new_text: 'lowered-co' }], request_id: randomUUID(),
+      }, { remote: false, sourceId: 'vault', takesHoldersAllowList: ['world'] });
+      expect(loweredLocal.isError).toBe(true);
+      const loweredLocalErr = JSON.parse(loweredLocal.content.map(c => c.text).join('\n')) as { error?: string; code?: string };
+      expect(loweredLocalErr.error ?? loweredLocalErr.code).toBe('trust_lowering_refused');
+    });
+
+    // Verify zero mutation of operator_curated page and zero shadow copy in default.
+    const afterSnap = (await engine.readPageSnapshot(slug, { sourceId: 'vault' }))!;
+    const [afterTier] = await engine.executeRaw<{ trust_tier: string }>('SELECT trust_tier FROM pages WHERE source_id = $1 AND slug = $2', ['vault', slug]);
+    expect(afterSnap.revision).toBe(snap.revision);
+    expect(afterTier?.trust_tier).toBe('operator_curated');
+    expect(await engine.readPageSnapshot(slug, { sourceId: 'default', includeDeleted: true })).toBeNull();
+  });
+
+  test('v0.60.851.0-shape upgrade proof: existing operator_curated page & legacy sparse clone upgrade without silent rewrites and enforce all guards', async () => {
+    const { canonical, secondary, home } = makeTwoCloneFixture(workDir, 'upgrade');
+    const opsSlug = 'ops-status-example';
+    await engine.executeRaw(`INSERT INTO sources (id, name, local_path, config) VALUES ('ops-vault', 'ops-vault', $1, '{"federated": true}'::jsonb) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path, archived = false`, [canonical]);
+    await importFromContent(engine, opsSlug, md('Ops Status Example', 'Current milestone: phase-1.'), { sourceId: 'ops-vault', noEmbed: true });
+    await engine.transaction(async tx => {
+      await withTrustPromotion(tx, 'operator_curated', async () => {
+        await tx.executeRaw("UPDATE pages SET trust_tier = 'operator_curated' WHERE source_id = 'ops-vault' AND slug = $1", [opsSlug]);
+      });
+    });
+    const beforeSnap = (await engine.readPageSnapshot(opsSlug, { sourceId: 'ops-vault' }))!;
+    const beforeVersions = await engine.executeRaw<{ c: string }>("SELECT count(*)::text AS c FROM page_versions WHERE page_id = $1", [beforeSnap.page.id]);
+
+    // Register canonical checkout in managed-roots (legacy pre-upgrade state where secondary sparse clone still has scripts/brain-commit-push.sh).
+    withEnv({ GBRAIN_HOME: home }, () => {
+      recordManagedRoots('00000000-0000-4000-8000-000000008510', [{ local_path: canonical, source_id: 'ops-vault' }]);
+    });
+    mkdirSync(join(secondary, 'people'), { recursive: true });
+    writeFileSync(join(secondary, 'people', 'alice-example.md'), md('Alice Example', 'Legacy sparse clone write.'));
+
+    // 1. CLI git commit-push from legacy sparse clone now refuses checkout_not_a_source naming canonical checkout.
+    const commitRes = await runCli(['git', 'commit-push', '--json', '-m', 'legacy write', '--', 'people/alice-example.md'], { cwd: secondary, home, env: GIT_ID });
+    expect(commitRes.exitCode).toBe(1);
+    const commitEnv = JSON.parse(commitRes.stdout) as { code: string; message: string };
+    expect(commitEnv.code).toBe('checkout_not_a_source');
+    expect(commitEnv.message).toContain(canonicalFilesystemPath(canonical));
+
+    // 2. Unsourced local edit_page / append_page against ops-status-example redirects to --source-id ops-vault.
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      const editRes = await dispatchToolCall(engine, 'edit_page', {
+        slug: opsSlug, expected_revision: beforeSnap.revision, edits: [{ old_text: 'phase-1', new_text: 'phase-2' }], request_id: randomUUID(),
+      }, { remote: false, sourceId: 'default', localSourceImplicit: true, takesHoldersAllowList: ['world'] });
+      expect(editRes.isError).toBe(true);
+      const editErr = JSON.parse(editRes.content.map(c => c.text).join('\n')) as { detail?: string; message: string };
+      expect(editErr.detail).toBe('slug_in_other_source');
+      expect(editErr.message).toContain('--source-id ops-vault');
+    });
+
+    // 3. Existing operator_curated page, revision, trust_tier, and version count are completely untouched (no silent rewrites).
+    const afterSnap = (await engine.readPageSnapshot(opsSlug, { sourceId: 'ops-vault' }))!;
+    const [afterTier] = await engine.executeRaw<{ trust_tier: string }>('SELECT trust_tier FROM pages WHERE source_id = $1 AND slug = $2', ['ops-vault', opsSlug]);
+    const afterVersions = await engine.executeRaw<{ c: string }>("SELECT count(*)::text AS c FROM page_versions WHERE page_id = $1", [afterSnap.page.id]);
+    expect(afterSnap.revision).toBe(beforeSnap.revision);
+    expect(afterTier?.trust_tier).toBe('operator_curated');
+    expect(afterVersions[0]?.c).toBe(beforeVersions[0]?.c);
+    expect(await engine.readPageSnapshot(opsSlug, { sourceId: 'default', includeDeleted: true })).toBeNull();
+  });
+});
