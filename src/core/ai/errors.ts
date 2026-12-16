@@ -1,5 +1,4 @@
 import { splitProviderModelId } from '../model-id.ts';
-import { stripFactsAttributionSuffix } from '../minions/error-classify.ts';
 /**
  * AI service error hierarchy. Three classes mapping to caller decisions:
  *
@@ -442,9 +441,9 @@ export function classifyGlobalLlmError(err: unknown): GlobalLlmErrorClass | null
   let cur: unknown = err;
   for (let depth = 0; depth < 3 && cur != null; depth++) {
     if (status === undefined) status = numericStatusOf(cur);
-    if (typeof cur === 'string') messages.push(stripFactsAttributionSuffix(cur));
+    if (typeof cur === 'string') messages.push(cur);
     else if (typeof (cur as { message?: unknown }).message === 'string') {
-      messages.push(stripFactsAttributionSuffix((cur as { message: string }).message));
+      messages.push((cur as { message: string }).message);
     }
     const next = cur as { cause?: unknown; lastError?: unknown };
     cur = next.cause ?? next.lastError;
