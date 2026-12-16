@@ -15,6 +15,7 @@
 import { describe, expect, test } from 'bun:test';
 import { splitBody } from '../../src/core/markdown.ts';
 import { findLineOutsideFencedCode } from '../../src/core/fence-scan.ts';
+import { stepFence } from '../../src/core/fence-lines.ts';
 import { mulberry32 } from '../helpers/seeded-random.ts';
 
 // ---- Oracle: splitBody as it was before the incremental prefix check. ----
@@ -56,14 +57,14 @@ function oracleIsSentinel(lines: string[], i: number): boolean {
 const ORACLE_DATED_BULLET_RE = /^\s*[-*+]\s+\**\d{4}\b/;
 
 function oracleBareSection(lines: string[]): { start: number; end: number } | null {
-  let inFence = false;
+  let open: string | null = null;
   for (let i = 0; i < lines.length; i++) {
-    const fence = /^\s*(`{3,}|~{3,})/.exec(lines[i]!);
-    if (fence) {
-      inFence = !inFence;
+    const next = stepFence(open, lines[i]!);
+    if (next !== undefined) {
+      open = next;
       continue;
     }
-    if (inFence) continue;
+    if (open !== null) continue;
     if (!/^##\s+(timeline|history)\b/i.test(lines[i]!.trim())) continue;
     const beforeContent = lines.slice(0, i).join('\n').trim();
     if (beforeContent.length === 0) continue;
