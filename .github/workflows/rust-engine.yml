@@ -326,7 +326,7 @@ jobs:
                     else if (p.startsWith("/**", i)) { re += "/.*"; i += 3; }
                     else if (p.startsWith("**", i)) { re += ".*"; i += 2; }
                     else if (p[i] === "*") { re += "[^/]*"; i += 1; }
-                    else { re += p[i].replace(/[.+^$()|\\]/g, "\\$&"); i += 1; }
+                    else { const ch = p[i]; re += ("().+^|\\$".includes(ch) ? "\\" + ch : ch); i += 1; }
                   }
                   return new RegExp(re + "$");
                 });
