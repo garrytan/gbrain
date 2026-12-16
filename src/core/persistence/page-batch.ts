@@ -21,6 +21,7 @@ import { OperationError, opError } from '../ops/contract.ts';
 import { admitChangeReason } from './change-reason.ts';
 import { admitWriteGroupInTransaction, type WriteAdmission } from './journal.ts';
 import { retryWriteAdmission, waitOutRefreshFence, withRefreshFenceBudget } from './admission-retry.ts';
+import { contentOriginTier } from '../trust/tier.ts';
 import { resolveAdmissionOrigin } from './admission-origin.ts';
 import { declareDurablePersistence } from './protocol.ts';
 import { digest } from './digest.ts';
@@ -48,8 +49,8 @@ export const PAGE_BATCH_DEFAULT_WAIT_MS = 25_000;
 const PREPARE_CONCURRENCY = 8;
 /** Batch admission is one transaction over every page; it gets more than a single write's budget. */
 const BATCH_ADMISSION_BUDGET_MS = 30_000;
-const PAGE_KEYS = new Set(['slug', 'content', 'expected_revision', 'allow_empty', 'allow_shrink', 'drop_timeline', 'refuse_lowering', 'reason']);
-interface BatchPage { slug: string; content: string; expected_revision?: unknown; allow_empty?: unknown; allow_shrink?: unknown; drop_timeline?: unknown; refuse_lowering?: unknown; reason?: string }
+const PAGE_KEYS = new Set(['slug', 'content', 'expected_revision', 'allow_empty', 'allow_shrink', 'drop_timeline', 'refuse_lowering', 'content_origin', 'reason']);
+interface BatchPage { slug: string; content: string; expected_revision?: unknown; allow_empty?: unknown; allow_shrink?: unknown; drop_timeline?: unknown; refuse_lowering?: unknown; content_origin?: unknown; reason?: string }
 interface PageResult { index: number; slug: string; row?: WriteRequest; refusal?: OperationError; typeWarning?: PageTypeWarning | null; secretsRedacted?: SecretsRedacted | null; repeatOf?: number }
 interface BatchMarker { id: string; index: number; size: number; repeats?: number[] }
 
@@ -65,7 +66,7 @@ function parsePages(value: unknown): BatchPage[] {
     if (!page || typeof page !== 'object' || Array.isArray(page)) throw invalid(`pages[${index}] must be an object {slug, content}; nothing was written.`, 'Pass each page as {slug, content} with optional expected_revision, allow_empty, allow_shrink and drop_timeline.');
     const record = page as Record<string, unknown>;
     const extra = Object.keys(record).filter(key => !PAGE_KEYS.has(key));
-    if (extra.length) throw invalid(`pages[${index}] has unsupported fields (${extra.join(', ')}); nothing was written.`, 'Each page accepts only slug, content, expected_revision, allow_empty, allow_shrink, drop_timeline, refuse_lowering and reason; put frontmatter inside content.');
+    if (extra.length) throw invalid(`pages[${index}] has unsupported fields (${extra.join(', ')}); nothing was written.`, 'Each page accepts only slug, content, expected_revision, allow_empty, allow_shrink, drop_timeline, refuse_lowering, content_origin and reason; put frontmatter inside content.');
     if (record.refuse_lowering !== undefined && typeof record.refuse_lowering !== 'boolean') throw invalid(`pages[${index}].refuse_lowering must be a boolean; nothing was written.`, 'Pass refuse_lowering: true to refuse writes that would lower a page trust tier, or omit it.');
     if (typeof record.slug !== 'string' || !record.slug) throw invalid(`pages[${index}].slug must be a non-empty string; nothing was written.`, 'Give every page its slug, for example "notes/topic-name".');
     if (typeof record.content !== 'string') throw invalid(`pages[${index}].content must be a string; nothing was written.`, 'Pass the complete markdown page, frontmatter included, as content.');
@@ -103,7 +104,7 @@ function findRepeats(pages: BatchPage[]): Repeats {
   pages.forEach((page, index) => bySlug.set(normalizeSlug(page.slug), [...(bySlug.get(normalizeSlug(page.slug)) ?? []), index]));
   const repeatOf: (number | undefined)[] = new Array(pages.length);
   const refusals = new Map<number, OperationError>();
-  const same = (a: BatchPage, b: BatchPage) => a.slug === b.slug && a.content === b.content && a.expected_revision === b.expected_revision && a.allow_empty === b.allow_empty && a.allow_shrink === b.allow_shrink && a.drop_timeline === b.drop_timeline && a.refuse_lowering === b.refuse_lowering && a.reason === b.reason;
+  const same = (a: BatchPage, b: BatchPage) => a.slug === b.slug && a.content === b.content && a.expected_revision === b.expected_revision && a.allow_empty === b.allow_empty && a.allow_shrink === b.allow_shrink && a.drop_timeline === b.drop_timeline && a.refuse_lowering === b.refuse_lowering && a.content_origin === b.content_origin && a.reason === b.reason;
   for (const indexes of bySlug.values()) {
     if (indexes.length < 2) continue;
     const first = pages[indexes[0]!]!;
@@ -265,6 +266,7 @@ async function preparePages(own: OperationContext, shared: OperationContext, bat
     if (page.allow_shrink !== undefined) params.allow_shrink = page.allow_shrink;
     if (page.drop_timeline !== undefined) params.drop_timeline = page.drop_timeline;
     if (page.refuse_lowering !== undefined) params.refuse_lowering = page.refuse_lowering;
+    if (page.content_origin !== undefined) params.content_origin = page.content_origin;
     if (page.reason !== undefined) params.reason = page.reason;
     try {
       // pages-02: a local batch that named no source refuses, page by page, a page that lives only in another source.
@@ -315,7 +317,12 @@ export async function submitPageBatch(ctx: OperationContext, params: Record<stri
     throw invalid('refuse_lowering must be a boolean; nothing was written.', 'Pass refuse_lowering: true to refuse writes that would lower a page trust tier, or omit it.');
   }
   const batchRefuseLowering = params.refuse_lowering === true ? true : undefined;
-  const pages = parsePages(params.pages).map(page => batchRefuseLowering !== undefined && page.refuse_lowering === undefined ? { ...page, refuse_lowering: batchRefuseLowering } : page);
+  if (params.content_origin !== undefined) contentOriginTier(params.content_origin);
+  const batchOrigin = params.content_origin;
+  const pages = parsePages(params.pages).map(page => {
+    const withLowering = batchRefuseLowering !== undefined && page.refuse_lowering === undefined ? { ...page, refuse_lowering: batchRefuseLowering } : page;
+    return batchOrigin !== undefined && withLowering.content_origin === undefined ? { ...withLowering, content_origin: batchOrigin } : withLowering;
+  });
   const existing = await readBatch(ctx, batchId);
   const resized = existing.find(row => markerOf(row)!.size !== pages.length);
   if (resized) {
