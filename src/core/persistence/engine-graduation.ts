@@ -53,6 +53,8 @@ import {
   withGraduationRun,
 } from './graduation-schema.ts';
 import { assertRelationSet, copyOrder, fkClosure, GRADUATION_INVENTORY } from './graduation-inventory.ts';
+import { CHUNK_FTS_BACKFILL_CURSOR_KEY, CHUNK_FTS_SEED_CONFIG_KEYS, CHUNK_FTS_STATE_KEY } from '../search/chunk-fts-config.ts';
+import { buildChunkFtsProjection } from '../search/chunk-fts-builder.ts';
 import { digestTable } from './graduation-digest.ts';
 import { verifyGraduation } from './graduation-verify.ts';
 import {
@@ -424,7 +426,7 @@ function probeTargetEmpty(probe: TargetProbe): boolean { return probe.empty; }
 /** initSchema writes these config keys (plus the copier's deferred-index marker); any other key is user data. */
 // The trust migrations seed two bookkeeping keys on an empty brain (v226 backfill completion, v227 scan baseline).
 const SEED_CONFIG_KEYS = new Set(['chunk_strategy', 'embedding_dimensions', 'embedding_model', 'engine', 'version', 'graduation.deferred_indexes',
-  TRUST_BACKFILL_COMPLETED_KEY, WRITE_GATE_SCAN_BASELINE_KEY]);
+  TRUST_BACKFILL_COMPLETED_KEY, WRITE_GATE_SCAN_BASELINE_KEY, ...CHUNK_FTS_SEED_CONFIG_KEYS]);
 async function userConfigKeys(main: BrainEngine): Promise<string[]> {
   const rows = await main.executeRaw<{ key: string }>('SELECT key FROM config ORDER BY key COLLATE "C"');
   return rows.map(r => r.key).filter(key => !SEED_CONFIG_KEYS.has(key));
@@ -795,6 +797,7 @@ async function wipeUncopiedTables(run: Run): Promise<void> {
     const present = await tx.executeRaw<{ q: string }>(`SELECT quote_ident(c.relname) AS q FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname = current_schema() AND c.relkind = 'r' AND c.relname = ANY($1::text[])`, [relations]);
     if (present.length) await tx.executeRaw(`TRUNCATE ${present.map(r => r.q).join(', ')}`);
+    await tx.executeRaw(`INSERT INTO config (key, value) VALUES ($1, 'pending'), ($2, '0') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [CHUNK_FTS_STATE_KEY, CHUNK_FTS_BACKFILL_CURSOR_KEY]);
   });
 }
 
@@ -858,6 +861,10 @@ async function stepCopy(run: Run): Promise<void> {
   }
   // GST-3032: copied owner_only_marks rows carry no held flag (a catalog comment); set it before verify reads the target.
   await run.main!.ownerOnlyMarkTriggers({ ensure: true });
+  // OREGON-281393 PR D1: content_chunks copied with triggers disabled; reset chunk_fts state to pending until post-cutover rebuild completes.
+  await withGraduationRun(run.main!, run.m.runId, async tx => {
+    await tx.executeRaw(`INSERT INTO config (key, value) VALUES ($1, 'pending'), ($2, '0') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [CHUNK_FTS_STATE_KEY, CHUNK_FTS_BACKFILL_CURSOR_KEY]);
+  });
   run.m.timings = { ...run.m.timings, copy_ms: (run.m.timings.copy_ms ?? 0) + Date.now() - started };
   save(run);
   await boundary(run, 'copied');
@@ -969,6 +976,8 @@ async function stepAuthority(run: Run): Promise<void> {
     await dropGraduationFence(tx);
     await setTargetState(tx, run.m.runId, 'authoritative', { cutoverSequence: run.m.cutoverSequence ?? '0', graduatedAt: 'now', timings: run.m.timings });
   });
+  // OREGON-281393 PR D1: kick off chunk_fts rebuild on the authoritative Postgres target (bounded; large brains continue via maintain/repair).
+  if (run.ddl) await buildChunkFtsProjection(run.ddl, { budgetMs: 30_000 }).catch(() => {});
   advance(run, 'authoritative');
   await boundary(run, 'authoritative');
 }

@@ -15,6 +15,8 @@ import { v055 } from './schema-migrations/v055-query-cache-search-lite.ts';
 import { v056 } from './schema-migrations/v056-query-cache-knobs-hash.ts';
 import { v059 } from './schema-migrations/v059-code-traversal-cache-v0-34.ts';
 import { protectTables } from './schema-migrations/v275-rls-backfill-unguarded-tables.ts';
+import { CHUNK_FTS_SCHEMA_VERSION, CHUNK_FTS_STATE_KEY, CHUNK_FTS_VERSION_KEY } from './search/chunk-fts-config.ts';
+import { chunkFtsIndexSql, installChunkFtsSchemaObjects } from './search/chunk-fts-schema.ts';
 import { hnswIndexExpected, readExistingEmbeddingShape } from './vector-index.ts';
 import type { LossKind } from './persistence/engine-graduation.types.ts';
 
@@ -55,10 +57,17 @@ const RECREATE: Readonly<Record<string, (engine: BrainEngine) => Promise<void>>>
     await engine.runMigration(91, 'ALTER TABLE query_cache ADD COLUMN IF NOT EXISTS max_generation_at_store BIGINT NOT NULL DEFAULT 0;');
   },
   code_traversal_cache: async engine => { await engine.runMigration(59, v059.sql); },
+  chunk_fts: async engine => {
+    if (engine.kind !== 'postgres') return;
+    await installChunkFtsSchemaObjects(engine);
+    const [ext] = await engine.executeRaw<{ ok: boolean }>(`SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'btree_gin') AS ok`);
+    await engine.executeRaw(chunkFtsIndexSql(ext?.ok ? 'btree_gin' : 'gin_only', false));
+    await engine.executeRaw(`INSERT INTO config (key, value) VALUES ($1, $2), ($3, 'pending') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, [CHUNK_FTS_VERSION_KEY, CHUNK_FTS_SCHEMA_VERSION, CHUNK_FTS_STATE_KEY]);
+  },
 };
 
 /** The migration that first creates each recreatable cache; below it the table is not expected yet. */
-const CREATED_BY: Readonly<Record<string, number>> = { query_cache: 55, code_traversal_cache: 59 };
+const CREATED_BY: Readonly<Record<string, number>> = { query_cache: 55, code_traversal_cache: 59, chunk_fts: 354 };
 
 /** The recreate step for a rebuildable cache, or undefined for any other name. On Postgres the table comes back with RLS on (v275's gate; a role that cannot is named on stderr). */
 export function recreateStep(table: string): ((engine: BrainEngine) => Promise<void>) | undefined {

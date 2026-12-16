@@ -41,14 +41,15 @@ export const RARE_TERM_CHUNK_CAP = 400;
  * One bounded read per word, its tsquery built once; a word with no lexemes (a stopword) reads nothing: its
  * empty query matches no row, but the scan visited every chunk (about 55 ms per stopword on a 3,200-chunk PGLite).
  */
-export function rareTermPagesSql(ftsLang: string): string {
+export function rareTermPagesSql(ftsLang: string, useChunkFts = false): string {
+  const table = useChunkFts ? 'chunk_fts' : 'content_chunks';
   // chunk-visibility-ok: the LATERAL page probe applies deleted_at, rederiveHiddenSql and chunkVisibleFilter to every candidate chunk before LIMIT.
   return `SELECT u.term, m.chunks, COALESCE(m.page_ids, '{}') AS page_ids
     FROM unnest($1::text[]) WITH ORDINALITY AS u(term, ord)
     CROSS JOIN LATERAL (SELECT websearch_to_tsquery('${ftsLang}', u.term) AS q) t
     CROSS JOIN LATERAL (SELECT count(*)::int AS chunks, array_agg(DISTINCT x.page_id) AS page_ids FROM (
       SELECT cc.page_id FROM (
-        SELECT cc.page_id, cc.body_generation FROM content_chunks cc
+        SELECT cc.page_id, cc.body_generation FROM ${table} cc
         WHERE numnode(t.q) > 0 AND cc.search_vector @@ t.q AND cc.modality = 'text'
         OFFSET 0
       ) cc

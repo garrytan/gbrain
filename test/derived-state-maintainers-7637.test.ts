@@ -34,7 +34,7 @@ const BYPASS = `gbrain_maint_bypass_7637_${suffix}`;
 const UNREADABLE = /writer_coordinator_required: writer state is unreadable to this database role/;
 const ROLLBACK = 'maintainer-probe-rollback';
 /** The tables the maintainers read or write besides the one being written. */
-const MAINTAINER_TABLES = ['page_retrievals', 'extract_atoms_page_state', 'page_projection_jobs', 'trust_policy_state', 'timeline_entries', 'pages', 'sources', 'guest_sources'];
+const MAINTAINER_TABLES = ['page_retrievals', 'extract_atoms_page_state', 'page_projection_jobs', 'trust_policy_state', 'timeline_entries', 'pages', 'sources', 'guest_sources', 'content_chunks', 'chunk_fts'];
 
 beforeAll(async () => {
   configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: {} });
@@ -70,6 +70,8 @@ async function seedPage(engine: BrainEngine): Promise<Seed> {
 
 interface Maintainer {
   fn: string;
+  /** Postgres-only maintainer (table does not exist on PGLite). */
+  postgresOnly?: boolean;
   /** The maintainer table a scoped role holds no policy on in the refusal case. */
   hidden: string;
   op: (seed: Seed) => [string, unknown[]];
@@ -117,6 +119,10 @@ const MAINTAINERS: Maintainer[] = [
     probe: () => [`SELECT generation > COALESCE(NULLIF(current_setting('gbrain.probe_generation', true), ''), '0')::bigint AS generation_bumped
       FROM trust_policy_state WHERE id=1`, []],
     derived: { generation_bumped: true } },
+  { fn: 'gbrain_chunk_fts_sync_chunk', postgresOnly: true, hidden: 'chunk_fts',
+    op: s => [`INSERT INTO content_chunks(page_id,chunk_index,chunk_text,chunk_source) VALUES($1,0,'maintainer projection token','compiled_truth')`, [s.pageId]],
+    probe: s => [`SELECT count(*)::int AS projected FROM chunk_fts WHERE page_id=$1`, [s.pageId]],
+    derived: { projected: 1 } },
 ];
 
 interface Outcome { result: string; derived?: Record<string, unknown>; error?: unknown }
@@ -152,6 +158,7 @@ describe('owner behaviour is unchanged', () => {
   for (const m of MAINTAINERS) {
     test(`${m.fn}: the owner keeps the derived state`, async () => {
       for (const { name, engine } of engines) {
+        if (m.postgresOnly && name !== 'postgres') continue;
         expect(await run(engine, m, await seedPage(engine)), `${name} ${m.fn}`).toEqual({ result: 'ok', derived: m.derived });
       }
     });

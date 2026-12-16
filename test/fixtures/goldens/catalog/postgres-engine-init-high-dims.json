@@ -68,6 +68,8 @@
       "chronicle_page_state.chronicle_page_state_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
       "chronicle_page_state.chronicle_page_state_state_check": "c CHECK ((state = ANY (ARRAY['pending'::text, 'skipped'::text, 'extracted'::text, 'failed'::text])))",
       "chronicle_page_state.chronicle_page_state_trigger_check": "c CHECK ((trigger = ANY (ARRAY['auto'::text, 'backfill'::text])))",
+      "chunk_fts.chunk_fts_chunk_id_fkey": "f FOREIGN KEY (chunk_id) REFERENCES content_chunks(id) ON DELETE CASCADE",
+      "chunk_fts.chunk_fts_pkey": "p PRIMARY KEY (chunk_id)",
       "code_edges_chunk.code_edges_chunk_from_chunk_id_fkey": "f FOREIGN KEY (from_chunk_id) REFERENCES content_chunks(id) ON DELETE CASCADE",
       "code_edges_chunk.code_edges_chunk_pkey": "p PRIMARY KEY (id)",
       "code_edges_chunk.code_edges_chunk_source_id_fkey": "f FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE",
@@ -664,6 +666,7 @@
       "write_gate_receipts.write_gate_receipts_verdict_check": "c CHECK ((verdict = ANY (ARRAY['flag'::text, 'quarantine'::text])))"
     },
     "extensions": [
+      "btree_gin",
       "pg_trgm",
       "pgcrypto",
       "plpgsql",
@@ -694,6 +697,8 @@
       "gbrain_advance_page_revision()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=2a431195dc4c4150e3428251d0dec0a685cdc2992525c1b4b54dff103d5d99c9",
       "gbrain_advance_tag_revision()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=810fecb358043c1c5490f7074955f3543a0af4c8e5b3cacb489232bfea6c980a",
       "gbrain_bump_trust_generation()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=eb43f514d9784dabdae32a80d97116a9a49f1eeb1dc7a67e832e714ed7fa0a14",
+      "gbrain_chunk_fts_sync_chunk()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=0754fcf8bd360c6b5285f92ca4b7ee49ff34f4e2d01d999c0b677a409c73bb57",
+      "gbrain_chunk_fts_sync_page_routing()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=aa360cb74be1e8d0939007f659e36c3d48caf81c88187c07ed18ca28e565e045",
       "gbrain_clear_atom_page_state()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=08198894f9191d7b652d5523fe9dfbfd626a9128c982a4908fae2d09711a644b",
       "gbrain_concept_inputs_private(p_id integer)": "RETURNS boolean kind=f lang=sql volatility=s secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=f1bd55db7cff1a79fdea6013080166864784c80747e6f1d5478e2ddd68703e40",
       "gbrain_count_git_canonical_sources()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=c8d77fd08f3b8f8e04a9928428cc854a36b6c05979291d2835cd741c305be80b",
@@ -816,6 +821,9 @@
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
       "chronicle_page_state": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "chunk_fts": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
       "code_edges_chunk": [
@@ -1412,6 +1420,7 @@
       "chronicle_page_state_page_idx": "CREATE INDEX chronicle_page_state_page_idx ON public.chronicle_page_state USING btree (page_id)",
       "chronicle_page_state_pkey": "CREATE UNIQUE INDEX chronicle_page_state_pkey ON public.chronicle_page_state USING btree (source_id, page_id, content_hash, extractor_version)",
       "chronicle_page_state_work_idx": "CREATE INDEX chronicle_page_state_work_idx ON public.chronicle_page_state USING btree (source_id, state, next_attempt_at)",
+      "chunk_fts_pkey": "CREATE UNIQUE INDEX chunk_fts_pkey ON public.chunk_fts USING btree (chunk_id)",
       "code_edges_chunk_pkey": "CREATE UNIQUE INDEX code_edges_chunk_pkey ON public.code_edges_chunk USING btree (id)",
       "code_edges_chunk_unique": "CREATE UNIQUE INDEX code_edges_chunk_unique ON public.code_edges_chunk USING btree (from_chunk_id, to_chunk_id, edge_type)",
       "code_edges_symbol_pkey": "CREATE UNIQUE INDEX code_edges_symbol_pkey ON public.code_edges_symbol USING btree (id)",
@@ -1518,6 +1527,7 @@
       "idx_budget_reservations_expires": "CREATE INDEX idx_budget_reservations_expires ON public.budget_reservations USING btree (expires_at) WHERE (status = 'held'::text)",
       "idx_chat_usage_log_created": "CREATE INDEX idx_chat_usage_log_created ON public.chat_usage_log USING btree (created_at)",
       "idx_chat_usage_log_model": "CREATE INDEX idx_chat_usage_log_model ON public.chat_usage_log USING btree (model, created_at)",
+      "idx_chunk_fts_l8b": "CREATE INDEX idx_chunk_fts_l8b ON public.chunk_fts USING gin (source_id, page_type, search_vector) WITH (fastupdate='on', gin_pending_list_limit='128') WHERE (modality = 'text'::text)",
       "idx_chunks_embedding_image": "CREATE INDEX idx_chunks_embedding_image ON public.content_chunks USING hnsw (embedding_image vector_cosine_ops) WHERE (embedding_image IS NOT NULL)",
       "idx_chunks_language": "CREATE INDEX idx_chunks_language ON public.content_chunks USING btree (language) WHERE (language IS NOT NULL)",
       "idx_chunks_page": "CREATE INDEX idx_chunks_page ON public.content_chunks USING btree (page_id)",
@@ -2379,6 +2389,20 @@
           "28 judge_window_chars integer/int4 NULL",
           "29 judge_window_hash text/text NULL",
           "30 judge_input_failures integer/int4 NOT NULL DEFAULT 0"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "chunk_fts": {
+        "columns": [
+          "1 chunk_id bigint/int8 NOT NULL",
+          "2 page_id integer/int4 NOT NULL",
+          "3 source_id text/text NOT NULL",
+          "4 page_type text/text NOT NULL",
+          "5 slug text/text NOT NULL",
+          "6 chunk_source text/text NOT NULL DEFAULT 'compiled_truth'::text",
+          "7 modality text/text NOT NULL DEFAULT 'text'::text",
+          "8 body_generation bigint/int8 NULL",
+          "9 search_vector tsvector/tsvector NOT NULL"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },
@@ -5311,6 +5335,8 @@
       "config.trust_generation_insert": "CREATE CONSTRAINT TRIGGER trust_generation_insert AFTER INSERT ON public.config DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((new.key ~~ 'trust.%'::text)) EXECUTE FUNCTION gbrain_bump_trust_generation()",
       "config.trust_generation_update": "CREATE CONSTRAINT TRIGGER trust_generation_update AFTER UPDATE ON public.config DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((((old.key ~~ 'trust.%'::text) OR (new.key ~~ 'trust.%'::text)) AND ((old.key IS DISTINCT FROM new.key) OR (old.value IS DISTINCT FROM new.value)))) EXECUTE FUNCTION gbrain_bump_trust_generation()",
       "content_chunks.chunk_search_vector_trigger": "CREATE TRIGGER chunk_search_vector_trigger BEFORE INSERT OR UPDATE OF chunk_text, doc_comment, symbol_name_qualified ON public.content_chunks FOR EACH ROW EXECUTE FUNCTION update_chunk_search_vector()",
+      "content_chunks.gbrain_chunk_fts_chunks_ins_trg": "CREATE TRIGGER gbrain_chunk_fts_chunks_ins_trg AFTER INSERT ON public.content_chunks FOR EACH ROW EXECUTE FUNCTION gbrain_chunk_fts_sync_chunk()",
+      "content_chunks.gbrain_chunk_fts_chunks_upd_trg": "CREATE TRIGGER gbrain_chunk_fts_chunks_upd_trg AFTER UPDATE ON public.content_chunks FOR EACH ROW WHEN (((old.search_vector IS DISTINCT FROM new.search_vector) OR (old.modality IS DISTINCT FROM new.modality) OR (old.chunk_source IS DISTINCT FROM new.chunk_source) OR (old.body_generation IS DISTINCT FROM new.body_generation) OR (old.page_id IS DISTINCT FROM new.page_id))) EXECUTE FUNCTION gbrain_chunk_fts_sync_chunk()",
       "fact_purges.trust_generation_insert": "CREATE CONSTRAINT TRIGGER trust_generation_insert AFTER INSERT ON public.fact_purges DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (true) EXECUTE FUNCTION gbrain_bump_trust_generation()",
       "facts.facts_guard_inserted": "CREATE TRIGGER facts_guard_inserted AFTER INSERT ON public.facts REFERENCING NEW TABLE AS inserted_facts FOR EACH STATEMENT EXECUTE FUNCTION gbrain_guard_inserted_facts()",
       "facts.facts_preserve_withdrawal": "CREATE TRIGGER facts_preserve_withdrawal BEFORE UPDATE OF fact, source_id, visibility, entity_slug, expired_at ON public.facts FOR EACH ROW EXECUTE FUNCTION gbrain_preserve_fact_withdrawal()",
@@ -5338,6 +5364,7 @@
       "page_versions.page_versions_write_attribution": "CREATE TRIGGER page_versions_write_attribution BEFORE INSERT ON public.page_versions FOR EACH ROW EXECUTE FUNCTION gbrain_stamp_version_attribution()",
       "pages.bump_page_generation_clock_trg": "CREATE TRIGGER bump_page_generation_clock_trg AFTER INSERT OR DELETE OR UPDATE ON public.pages FOR EACH STATEMENT EXECUTE FUNCTION bump_page_generation_clock_fn()",
       "pages.bump_page_generation_trg": "CREATE TRIGGER bump_page_generation_trg BEFORE INSERT OR UPDATE ON public.pages FOR EACH ROW EXECUTE FUNCTION bump_page_generation_fn()",
+      "pages.gbrain_chunk_fts_pages_routing_trg": "CREATE TRIGGER gbrain_chunk_fts_pages_routing_trg AFTER UPDATE ON public.pages FOR EACH ROW WHEN (((old.source_id IS DISTINCT FROM new.source_id) OR (old.type IS DISTINCT FROM new.type) OR (old.slug IS DISTINCT FROM new.slug))) EXECUTE FUNCTION gbrain_chunk_fts_sync_page_routing()",
       "pages.gbrain_owner_only_row_deleted_trg": "CREATE TRIGGER gbrain_owner_only_row_deleted_trg BEFORE DELETE ON public.pages FOR EACH ROW EXECUTE FUNCTION gbrain_owner_only_row_deleted()",
       "pages.managed_writer_guard": "CREATE TRIGGER managed_writer_guard BEFORE INSERT OR DELETE OR UPDATE ON public.pages FOR EACH ROW EXECUTE FUNCTION gbrain_require_managed_writer()",
       "pages.pages_access_derive_readers": "CREATE TRIGGER pages_access_derive_readers BEFORE INSERT OR UPDATE OF frontmatter, page_readers ON public.pages FOR EACH ROW EXECUTE FUNCTION gbrain_access_derive_page_readers()",

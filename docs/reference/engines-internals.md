@@ -223,6 +223,9 @@ CREATE POLICY page_segment_derivations_scope_filter ON page_segment_derivations
 CREATE POLICY content_chunks_scope_filter ON content_chunks
   USING (current_setting('app.scopes', true) = '*'
          OR EXISTS (SELECT 1 FROM pages p WHERE p.id = page_id));
+CREATE POLICY chunk_fts_scope_filter ON chunk_fts
+  USING (current_setting('app.scopes', true) = '*'
+         OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')));
 -- A write role books segmented derivation spend and records derivation purges
 -- here; without a policy those writes are refused.
 CREATE POLICY page_derivation_spend_scope_filter ON page_derivation_spend
@@ -237,7 +240,7 @@ CREATE POLICY page_segment_derivation_purge_pages_scope_filter ON page_segment_d
 
 -- A read role that searches and reads pages. The other tables it reads
 -- (config, timeline_entries, facts, ...) need policies of their own.
-GRANT SELECT ON pages, content_chunks, page_body_manifest, page_segment_texts,
+GRANT SELECT ON pages, content_chunks, chunk_fts, page_body_manifest, page_segment_texts,
   page_view_digests, sources, needs_rederive TO <reader-role>;
 
 -- If the runtime role OWNS these tables, as for pages:
@@ -252,6 +255,7 @@ ALTER TABLE page_derivation_spend FORCE ROW LEVEL SECURITY;
 ALTER TABLE page_segment_derivation_purges FORCE ROW LEVEL SECURITY;
 ALTER TABLE page_segment_derivation_purge_pages FORCE ROW LEVEL SECURITY;
 ALTER TABLE content_chunks FORCE ROW LEVEL SECURITY;
+ALTER TABLE chunk_fts FORCE ROW LEVEL SECURITY;
 ALTER TABLE needs_rederive FORCE ROW LEVEL SECURITY;
 ```
 <!-- gbrain:segmented-rls-recipe:end -->
@@ -518,6 +522,12 @@ CREATE POLICY extract_atoms_page_state_writer ON extract_atoms_page_state FOR AL
 CREATE POLICY page_projection_jobs_writer ON page_projection_jobs FOR ALL TO <writer-role>
   USING (true) WITH CHECK (true);
 CREATE POLICY trust_policy_state_writer ON trust_policy_state FOR ALL TO <writer-role>
+  USING (true) WITH CHECK (true);
+-- Skinny Postgres keyword FTS projection (v354); kept in sync by triggers on content_chunks and pages.
+CREATE POLICY content_chunks_writer_scope ON content_chunks FOR ALL TO <writer-role>
+  USING (EXISTS (SELECT 1 FROM pages p WHERE p.id = page_id))
+  WITH CHECK (EXISTS (SELECT 1 FROM pages p WHERE p.id = page_id));
+CREATE POLICY chunk_fts_writer ON chunk_fts FOR ALL TO <writer-role>
   USING (true) WITH CHECK (true);
 -- Which sources are guest sources and who writes them: every row, read only.
 CREATE POLICY guest_sources_writer ON guest_sources FOR SELECT TO <writer-role>
