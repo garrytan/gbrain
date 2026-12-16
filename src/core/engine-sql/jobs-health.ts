@@ -260,18 +260,17 @@ export async function readWedgeSignals(tx: Raw, queue: string, handlerNames: rea
     stalled: string; active_healthy: string; waiting: string; waiting_claimable: string;
     last_completed: string | null; last_completed_claimable: string | null;
   }>(
+    // One read per status on the (queue, status, updated_at) index: completed rows are never pruned automatically,
+    // so a single aggregate over the queue reads every job it ever ran, on every submit-time probe.
     `SELECT
-       count(*) FILTER (WHERE status = 'active' AND lock_until < now())::text AS stalled,
-       count(*) FILTER (WHERE status = 'active' AND lock_until > now())::text AS active_healthy,
-       count(*) FILTER (WHERE status = 'waiting')::text AS waiting,
-       count(*) FILTER (WHERE (status = 'waiting'
-                          OR (status = 'delayed' AND delay_until <= now()))
-                         AND name = ANY($2::text[]))::text AS waiting_claimable,
-       max(updated_at) FILTER (WHERE status = 'completed')::text AS last_completed,
-       max(updated_at) FILTER (WHERE status = 'completed'
-                               AND name = ANY($2::text[]))::text AS last_completed_claimable
-     FROM minion_jobs
-     WHERE queue = $1`,
+       (SELECT count(*) FROM minion_jobs WHERE queue = $1 AND status = 'active' AND lock_until < now())::text AS stalled,
+       (SELECT count(*) FROM minion_jobs WHERE queue = $1 AND status = 'active' AND lock_until > now())::text AS active_healthy,
+       (SELECT count(*) FROM minion_jobs WHERE queue = $1 AND status = 'waiting')::text AS waiting,
+       (SELECT count(*) FROM minion_jobs WHERE queue = $1 AND status IN ('waiting', 'delayed')
+          AND (status = 'waiting' OR delay_until <= now()) AND name = ANY($2::text[]))::text AS waiting_claimable,
+       (SELECT max(updated_at) FROM minion_jobs WHERE queue = $1 AND status = 'completed')::text AS last_completed,
+       (SELECT max(updated_at) FROM minion_jobs WHERE queue = $1 AND status = 'completed'
+          AND name = ANY($2::text[]))::text AS last_completed_claimable`,
     [queue, [...handlerNames]],
     opts,
   );
