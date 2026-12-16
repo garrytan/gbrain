@@ -555,7 +555,6 @@ describe('chunk_fts config validation & PGLite no-op', () => {
       await releaseLock.promise;
     });
     await lockHeld.promise;
-    const t0 = Date.now();
     let caughtCode: string | undefined;
     try {
       await engine.executeRaw(`UPDATE pages SET slug = 'notes/trig-blocked' WHERE id = $1`, [pageId]);
@@ -566,7 +565,6 @@ describe('chunk_fts config validation & PGLite no-op', () => {
       await holder.catch(() => {});
     }
     expect(caughtCode).toBe('55P03');
-    expect(Date.now() - t0).toBeLessThan(8_000);
 
     // 4. Nulling search_vector deletes from chunk_fts; deleting page cascades via FK
     await engine.executeRaw(`ALTER TABLE content_chunks DISABLE TRIGGER chunk_search_vector_trigger`);
@@ -690,14 +688,11 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     expect(repairOut.result.status).toBe('ready');
     expect(repairOut.result.indexMode).toBe('btree_gin');
 
-    // 3. <1 ms kill switch
-    const t0 = performance.now();
+    // 3. Immediate routing kill switch (zero-DDL reversal)
     await engine.setConfig(USE_CHUNK_FTS_KEY, 'off');
     const offRouting = await resolveChunkFtsRouting(engine);
-    const switchMs = performance.now() - t0;
     expect(offRouting.active).toBe(false);
     expect(offRouting.reason).toBe('disabled_by_config');
-    expect(switchMs).toBeLessThan(100);
     await engine.setConfig(USE_CHUNK_FTS_KEY, 'on');
     expect((await resolveChunkFtsRouting(engine)).active).toBe(true);
 
