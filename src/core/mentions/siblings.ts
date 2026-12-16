@@ -79,10 +79,13 @@ export async function readIdentitySiblings(engine: BrainEngine, sourceId: string
       + (opts.excludeQuarantined ? ` AND ${quarantineFilterFragment('pages')}` : '');
     const like = `%: ${subject.replace(/[\\%_]/g, m => `\\${m}`)}`;
     const rows = await engine.executeRaw<{ slug: string; title: string | null; type: string | null; identity: unknown }>(
-      `SELECT slug, title, type, frontmatter->>'identity' AS identity FROM pages
-        WHERE source_id = $1 AND deleted_at IS NULL AND type = ANY($2::text[])
-          AND (lower(title) = $3 OR lower(title) LIKE $4)${privacy}
-        ORDER BY slug LIMIT ${SIBLING_GROUP_CAP + 2}`,
+      // ILIKE, not lower(title) LIKE: idx_pages_trgm serves the suffix arm, so the OR is two index reads instead of every
+      // page. MATERIALIZED keeps a generic plan from walking the slug index for the ORDER BY ... LIMIT instead.
+      `WITH candidates AS MATERIALIZED (
+         SELECT slug, title, type, frontmatter->>'identity' AS identity FROM pages
+          WHERE source_id = $1 AND deleted_at IS NULL AND type = ANY($2::text[])
+            AND (lower(title) = $3 OR title ILIKE $4)${privacy})
+       SELECT * FROM candidates ORDER BY slug LIMIT ${SIBLING_GROUP_CAP + 2}`,
       [sourceId, types, subject, like]);
     const members = rows.filter(r => normalizeAlias(titleName(r.title ?? '')) === subject);
     if (!members.some(r => r.slug === page.slug) || members.length < 2) return { pages: [], capped: false };
