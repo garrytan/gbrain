@@ -781,3 +781,121 @@ fn s06_compact_close_drop_eio_and_init_crash_and_barrier_backend() {
         stu.close().unwrap();
     }
 }
+
+#[test]
+fn s07_mid_init_crash_recovery_barrier_unsupported_and_verify_on_open() {
+    // (a) Mid-init crash + reopen on Barrier backend whose raw sync_data returns Unsupported/ENOTSUP.
+    for fail_kind in [0_u8, 1_u8] {
+        for crash_op in 1_u64..=6 {
+            let disk = SimDisk::new(
+                300 + u64::from(fail_kind) * 20 + crash_op,
+                FaultPlan {
+                    crash_at_op: Some(crash_op),
+                    probe_returns_enotsup: true,
+                    ..FaultPlan::none()
+                },
+            );
+            let opts = OpenOptions {
+                durability: DurabilityMode::Barrier,
+                ..OpenOptions::default()
+            };
+            let _ = Storage::open_with_backend(
+                UnsupportedSyncBackend {
+                    inner: disk.open_backend(STORE_FILE_NAME),
+                    fail_kind,
+                },
+                disk.storage_hooks(STORE_FILE_NAME),
+                opts,
+            );
+            if !disk.is_crashed() {
+                disk.crash_power_loss();
+            }
+            disk.reboot();
+            let mut recover_plan = FaultPlan::none();
+            recover_plan.probe_returns_enotsup = true;
+            disk.set_plan(recover_plan);
+            let recovered = Storage::open_with_backend(
+                UnsupportedSyncBackend {
+                    inner: disk.open_backend(STORE_FILE_NAME),
+                    fail_kind,
+                },
+                disk.storage_hooks(STORE_FILE_NAME),
+                opts,
+            )
+            .expect(
+                "Barrier mid-init crash must recover even when raw sync_data returns Unsupported",
+            );
+            let rc = recovered
+                .commit(&WriteBatch::new(req("post-bar-init")).push(mk_page(1, 1, "recovered")))
+                .unwrap();
+            assert!(!rc.durable);
+            recovered.verify_integrity().unwrap();
+            recovered.close().unwrap();
+        }
+    }
+}
+
+#[test]
+fn s07b_mid_init_crash_verify_integrity_on_open_recovers() {
+    // (b) Mid-init crash + reopen with verify_integrity_on_open=true must still recover cleanly!
+    for crash_op in 1_u64..=6 {
+        let disk = SimDisk::new(
+            400 + crash_op,
+            FaultPlan {
+                crash_at_op: Some(crash_op),
+                ..FaultPlan::none()
+            },
+        );
+        let _ = Storage::open_with_backend(
+            disk.open_backend(STORE_FILE_NAME),
+            disk.storage_hooks(STORE_FILE_NAME),
+            OpenOptions::default(),
+        );
+        if !disk.is_crashed() {
+            disk.crash_power_loss();
+        }
+        disk.reboot();
+        let recovered = Storage::open_with_backend(
+            disk.open_backend(STORE_FILE_NAME),
+            disk.storage_hooks(STORE_FILE_NAME),
+            OpenOptions {
+                verify_integrity_on_open: true,
+                ..OpenOptions::default()
+            },
+        )
+        .expect("mid-init crash must recover even when verify_integrity_on_open=true");
+        recovered
+            .commit(&WriteBatch::new(req("post-verify-init")).push(mk_page(1, 1, "ok")))
+            .unwrap();
+        recovered.verify_integrity().unwrap();
+        recovered.close().unwrap();
+    }
+
+    // (c) Negative control: FullSync mode must NOT suppress Unsupported sync_data during had_init recovery.
+    let disk_fs = SimDisk::new(
+        450,
+        FaultPlan {
+            crash_at_op: Some(2),
+            ..FaultPlan::none()
+        },
+    );
+    let _ = Storage::open_with_backend(
+        disk_fs.open_backend(STORE_FILE_NAME),
+        disk_fs.storage_hooks(STORE_FILE_NAME),
+        OpenOptions::default(),
+    );
+    if !disk_fs.is_crashed() {
+        disk_fs.crash_power_loss();
+    }
+    disk_fs.reboot();
+    let fs_err = Storage::open_with_backend(
+        UnsupportedSyncBackend {
+            inner: disk_fs.open_backend(STORE_FILE_NAME),
+            fail_kind: 0,
+        },
+        disk_fs.storage_hooks(STORE_FILE_NAME),
+        OpenOptions::default(),
+    )
+    .unwrap_err();
+    assert!(matches!(fs_err, StorageError::IoFailure { .. }));
+}

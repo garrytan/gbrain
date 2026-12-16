@@ -27,8 +27,8 @@ use crate::codec::{
 };
 use crate::durability::{
     DurabilityMode, OpenMode, OsStorageHooks, OwnerLock, STORE_FILE_NAME, StorageHooks,
-    is_durability_unsupported, next_correlation_id, now_utc_us, run_open_durability_probe,
-    sync_dir,
+    create_store_dir_0700, is_durability_unsupported, next_correlation_id, now_utc_us,
+    run_open_durability_probe, sync_dir,
 };
 use crate::error::{PoisonRecord, StorageError, StoreUnreadableReason, sanitize};
 use crate::overlay::{
@@ -253,16 +253,29 @@ impl Storage {
     ) -> Res<Self> {
         let (dir, store_path) = (dir.as_ref(), dir.as_ref().join(STORE_FILE_NAME));
         let owner_lock = if options.mode == OpenMode::ReadWrite {
-            fs::create_dir_all(dir).map_err(|e| io_e("create_dir_all", e))?;
+            if !options.create_if_missing
+                && !dir.try_exists().map_err(|e| io_e("exists store dir", e))?
+            {
+                return Err(StorageError::unreadable(
+                    StoreUnreadableReason::StoreMissing,
+                    "store does not exist",
+                    None,
+                ));
+            }
+            create_store_dir_0700(dir).map_err(|e| io_e("create_store_dir", e))?;
             Some(OwnerLock::acquire(dir)?)
         } else {
             None
         };
-        let (probe_ok, had_poison, must_verify) =
-            prepare_open(&*hooks, options, || store_path.exists())?;
+        let (probe_ok, had_poison, _, must_verify) = prepare_open(&*hooks, options, || {
+            store_path.try_exists().map_err(|e| io_e("exists store", e))
+        })?;
         let staging = dir.join(".store.redb.init");
-        if options.mode == OpenMode::ReadWrite {
-            let _ = fs::remove_file(&staging);
+        if options.mode == OpenMode::ReadWrite
+            && let Err(e) = fs::remove_file(&staging)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(io_e("remove stale init", e));
         }
         if options.mode == OpenMode::ReadWrite && !store_path.exists() {
             let init_db = open_fs_rw_db(&staging, true, options, false)?;
@@ -298,23 +311,37 @@ impl Storage {
         hooks: Arc<dyn StorageHooks>,
         options: OpenOptions,
     ) -> Res<Self> {
-        let (probe_ok, had_poison, must_verify) =
-            prepare_open(&*hooks, options, || backend.len().unwrap_or(0) > 0)?;
+        let (probe_ok, had_poison, had_dirty, must_verify) =
+            prepare_open(&*hooks, options, || {
+                backend
+                    .len()
+                    .map(|n| n > 0)
+                    .map_err(|e| io_e("backend len", e))
+            })?;
         let had_init = hooks.has_init_marker().map_err(|e| io_e("init check", e))?;
-        if had_init
+        let can_recover_init = had_init
             && options.mode == OpenMode::ReadWrite
             && options.create_if_missing
             && !had_poison
-            && !must_verify
-        {
+            && !had_dirty;
+        if can_recover_init {
             backend.set_len(0).map_err(|e| io_e("reset init", e))?;
-            backend.sync_data().map_err(|e| io_e("sync init", e))?;
+            if let Err(e) = backend.sync_data()
+                && !(options.durability == DurabilityMode::Barrier
+                    && is_backend_durability_unsupported(&e))
+            {
+                return Err(io_e("sync init", e));
+            }
         }
         let exists = backend.len().map_err(|e| io_e("backend len", e))? > 0;
         if !exists && options.mode == OpenMode::ReadWrite {
             hooks.set_init_marker().map_err(|e| io_e("set init", e))?;
         }
-        let builder = make_builder(options, ConcurrencyMode::ExclusiveWriter, must_verify);
+        let builder = make_builder(
+            options,
+            ConcurrencyMode::ExclusiveWriter,
+            exists && must_verify,
+        );
         let (handle, mut newly_created) = match (options.mode, options.durability) {
             (OpenMode::ReadWrite, DurabilityMode::Barrier) => (
                 DbHandle::ReadWrite(
@@ -337,14 +364,7 @@ impl Storage {
                 false,
             ),
         };
-        if !newly_created
-            && had_init
-            && !had_poison
-            && !must_verify
-            && options.mode == OpenMode::ReadWrite
-            && options.create_if_missing
-            && is_uninitialized_empty_db(&handle)?
-        {
+        if !newly_created && can_recover_init && is_uninitialized_empty_db(&handle)? {
             newly_created = true;
         }
         Self::finish_open(
@@ -703,7 +723,7 @@ impl Storage {
     pub fn read_index_log_since(&self, after_epoch: u64) -> Res<Vec<IndexLogEntry>> {
         self.with_read(|rx| {
             rx.open_table(INDEX_LOG)?
-                .range(after_epoch.saturating_add(1)..)?
+                .range((Bound::Excluded(after_epoch), Bound::Unbounded))?
                 .map(|r| IndexLogEntry::decode(r?.1.value()))
                 .collect()
         })
@@ -975,8 +995,8 @@ impl Drop for Storage {
 fn prepare_open(
     hooks: &dyn StorageHooks,
     options: OpenOptions,
-    check_exists: impl Fn() -> bool,
-) -> Res<(bool, bool, bool)> {
+    check_exists: impl Fn() -> Res<bool>,
+) -> Res<(bool, bool, bool, bool)> {
     let probe_ok = if options.mode == OpenMode::ReadWrite {
         run_open_durability_probe(hooks, options.durability)?
     } else {
@@ -996,7 +1016,7 @@ fn prepare_open(
             .evict_page_cache()
             .map_err(|e| io_e("fadvise(DontNeed)", e))?;
     }
-    let exists = check_exists();
+    let exists = check_exists()?;
     if !exists && (had_poison || had_dirty) {
         return Err(StorageError::unreadable(
             StoreUnreadableReason::IntegrityFailed,
@@ -1011,7 +1031,7 @@ fn prepare_open(
             None,
         ));
     }
-    Ok((probe_ok, had_poison, exists && should_evict))
+    Ok((probe_ok, had_poison, had_dirty, exists && should_evict))
 }
 
 fn make_builder(
@@ -1131,6 +1151,10 @@ fn verify_structural_integrity(rx: &ReadTransaction) -> Res<IntegritySummary> {
             )));
         }
         live_slots.insert(slot);
+    }
+    let live_n = live_slots.len() as u64;
+    if pb.len()? != live_n || p2s.len()? != live_n || si.len()? != live_n {
+        return Err(StorageError::corrupt("orphan page index entry"));
     }
     let mut chunk_count = 0_u64;
     for item in ch.iter()? {
@@ -1480,7 +1504,14 @@ fn apply_validated_batch(
     };
     ik.insert(batch.request_id.as_str(), idem.encode().as_slice())?;
     io_ord.insert(c.next_idem_seq, batch.request_id.as_str())?;
-    evict_idempotency_keys(&mut ik, &mut io_ord, max_idem, now_us, min_ret_us)?;
+    evict_idempotency_keys(
+        &mut ik,
+        &mut io_ord,
+        max_idem,
+        c.next_idem_seq,
+        now_us,
+        min_ret_us,
+    )?;
     meta_tbl.insert(META_KEY_COUNTERS, encode_json_row(&c).as_slice())?;
     Ok(BatchTxOutcome::Applied {
         epoch: c.epoch,
@@ -1536,25 +1567,33 @@ fn evict_idempotency_keys(
     ik: &mut Table<'_, &str, &[u8]>,
     io_ord: &mut Table<'_, u64, &str>,
     max_keys: usize,
+    current_seq: u64,
     now_us: i64,
     min_ret_us: i64,
 ) -> Res<()> {
     let over_cap = (ik.len()? as usize).saturating_sub(max_keys);
-    let expire_before = now_us.saturating_sub(min_ret_us.max(0));
+    let expire_before = (min_ret_us > 0).then(|| now_us.saturating_sub(min_ret_us));
     let (mut victims, mut expired_pruned) = (Vec::new(), 0_usize);
     for item in io_ord.iter()? {
         let (k, v) = item?;
         let (seq, req_id) = (k.value(), v.value().to_owned());
+        if seq == current_seq {
+            continue;
+        }
         if victims.len() < over_cap {
             victims.push((seq, req_id));
             continue;
         }
+        let Some(cutoff) = expire_before else {
+            break;
+        };
         if expired_pruned >= 64 {
             break;
         }
-        let expired = ik.get(req_id.as_str())?.is_none_or(|g| {
-            IdempotencyRecord::decode(g.value()).map_or(true, |r| r.created_at_us <= expire_before)
-        });
+        let expired = match ik.get(req_id.as_str())? {
+            Some(g) => IdempotencyRecord::decode(g.value())?.created_at_us < cutoff,
+            None => true,
+        };
         if expired {
             victims.push((seq, req_id));
             expired_pruned += 1;
@@ -1757,33 +1796,24 @@ fn open_fs_rw_db(
     options: OpenOptions,
     must_verify: bool,
 ) -> Res<Database> {
-    let builder = make_builder(options, ConcurrencyMode::SingleWriter, must_verify);
-    if options.durability == DurabilityMode::Barrier {
-        let f = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(create)
-            .truncate(create)
-            .open(path)
-            .map_err(|e| io_e("open barrier store", e))?;
-        if !create
-            && f.metadata()
-                .map_err(|e| io_e("stat barrier store", e))?
-                .len()
-                == 0
-        {
-            return Err(StorageError::corrupt("store.redb is 0 bytes"));
-        }
-        return builder
-            .create_with_backend(BarrierBackend {
-                inner: FileBackend::new(f),
-            })
-            .map_err(map_db_err);
-    }
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true).write(true);
     if create {
-        builder.create(path)
-    } else {
-        builder.open(path)
+        opts.create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    }
+    let f = opts.open(path).map_err(|e| io_e("open store", e))?;
+    #[cfg(unix)]
+    crate::durability::tighten_fd_mode(&f, 0o600).map_err(|e| io_e("chmod store", e))?;
+    if !create && f.metadata().map_err(|e| io_e("stat store", e))?.len() == 0 {
+        return Err(StorageError::corrupt("store.redb is 0 bytes"));
+    }
+    let builder = make_builder(options, ConcurrencyMode::SingleWriter, must_verify);
+    let backend = FileBackend::new(f);
+    match options.durability {
+        DurabilityMode::Barrier => builder.create_with_backend(BarrierBackend { inner: backend }),
+        DurabilityMode::FullSync => builder.create_with_backend(backend),
     }
     .map_err(map_db_err)
 }
@@ -1798,6 +1828,11 @@ macro_rules! fwd_range {
         fn $name(&self, s: Bound<u64>, e: Bound<u64>) -> Result<$ret, BackendError> { self.inner.$name(s, e) }
     )+ };
 }
+fn is_backend_durability_unsupported(err: &BackendError) -> bool {
+    matches!(err, BackendError::Unsupported)
+        || matches!(err, BackendError::Io(e) if is_durability_unsupported(e))
+}
+
 #[derive(Debug)]
 struct BarrierBackend<B: StorageBackend> {
     inner: B,
@@ -1811,8 +1846,8 @@ impl<B: StorageBackend> StorageBackend for BarrierBackend<B> {
     fwd_op!(len() -> u64, read(o: u64, out: &mut [u8]) -> (), set_len(l: u64) -> (), write(o: u64, d: &[u8]) -> (), close() -> ());
     fn sync_data(&self) -> Result<(), BackendError> {
         match self.inner.sync_data() {
-            Ok(()) | Err(BackendError::Unsupported) => Ok(()),
-            Err(BackendError::Io(ref e)) if is_durability_unsupported(e) => Ok(()),
+            Ok(()) => Ok(()),
+            Err(ref e) if is_backend_durability_unsupported(e) => Ok(()),
             Err(e) => Err(e),
         }
     }

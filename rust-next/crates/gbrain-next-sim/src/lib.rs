@@ -1,5 +1,7 @@
 //! `gbrain-next-sim`: deterministic crash, `fsyncgate` shared page-cache, and linearizability harness.
 
+#![forbid(unsafe_code)]
+
 pub mod check;
 pub mod disk;
 pub mod rng;

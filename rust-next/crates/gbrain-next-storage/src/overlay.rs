@@ -214,35 +214,63 @@ fn check_row_cap(label: &str, len: usize, cap: usize) -> Res<()> {
     Ok(())
 }
 
+fn sat_sum(ns: &[usize]) -> usize {
+    ns.iter().copied().fold(0, usize::saturating_add)
+}
+
 fn precheck_raw_op_bytes(op: &WriteOp) -> Res<usize> {
     match op {
         WriteOp::UpsertPage(p) => {
+            let (sl, tl, pt) = (
+                p.slug.as_str().len(),
+                p.title.as_str().len(),
+                p.page_type.as_str().len(),
+            );
             check_row_cap("body", p.body.len(), MAX_DECODE_BLOB_BYTES)?;
-            check_row_cap("title", p.title.as_str().len(), MAX_DECODE_STRING_BYTES)?;
-            check_row_cap("slug", p.slug.as_str().len(), MAX_DECODE_STRING_BYTES)?;
-            let pol_n = p.policy.folder_rule_ids.len().saturating_mul(16)
-                + match &p.policy.page_readers {
-                    gbrain_next_domain::PageReaders::AllowList(ps) => {
-                        ps.iter().map(|r| r.as_str().len() + 4).sum::<usize>()
-                    }
-                    _ => 0,
-                };
+            for (lbl, len) in [("title", tl), ("slug", sl), ("page_type", pt)] {
+                check_row_cap(lbl, len, MAX_DECODE_STRING_BYTES)?;
+            }
+            let mo = p.member_owner_id.as_ref().map_or(0, |m| m.as_str().len());
+            let meta_raw = sat_sum(&[p.source_id.as_str().len(), sl, tl, pt, mo]);
+            check_row_cap("PAGE_META", meta_raw, MAX_DECODE_STRING_BYTES)?;
+            let sum_ps = |ps: &[gbrain_next_domain::Principal]| {
+                ps.iter().fold(0_usize, |a, r| {
+                    a.saturating_add(r.as_str().len().saturating_add(4))
+                })
+            };
+            let rules_n = p.policy.folder_rule_ids.iter().fold(0_usize, |a, r| {
+                a.saturating_add(r.as_str().len().saturating_add(4))
+            });
+            let readers_n = match &p.policy.page_readers {
+                gbrain_next_domain::PageReaders::AllowList(ps) => sum_ps(ps),
+                _ => 0,
+            };
+            let pol_n = sat_sum(&[
+                p.policy.source_id.as_str().len(),
+                rules_n,
+                readers_n,
+                sum_ps(&p.policy.derived_origin_labelled_for),
+            ]);
             check_row_cap("policy", pol_n, MAX_DECODE_STRING_BYTES)?;
-            let mut n = 64_usize
-                .saturating_add(
-                    pol_n + p.body.len() + p.slug.as_str().len() + p.title.as_str().len(),
-                )
-                .saturating_add(p.chunks.len().saturating_mul(24))
-                .saturating_add(p.sections.len().saturating_mul(32));
+            let mut n = sat_sum(&[
+                64,
+                pol_n,
+                p.body.len(),
+                meta_raw,
+                p.chunks.len().saturating_mul(24),
+                p.sections.len().saturating_mul(32),
+            ]);
             for a in &p.aliases {
                 check_row_cap("alias", a.as_str().len(), MAX_DECODE_STRING_BYTES)?;
-                n = n.saturating_add(a.as_str().len() + 8);
+                n = n.saturating_add(a.as_str().len().saturating_add(8));
             }
             for l in &p.links {
-                let lb = l.link_type.as_str().len()
-                    + l.to_source.as_str().len()
-                    + l.to_slug.as_str().len()
-                    + 32;
+                let lb = sat_sum(&[
+                    l.link_type.as_str().len(),
+                    l.to_source.as_str().len(),
+                    l.to_slug.as_str().len(),
+                    32,
+                ]);
                 check_row_cap("LinkRow", lb, MAX_DECODE_STRING_BYTES)?;
                 n = n.saturating_add(lb);
             }
@@ -250,11 +278,21 @@ fn precheck_raw_op_bytes(op: &WriteOp) -> Res<usize> {
         }
         WriteOp::SoftDeletePage { .. } | WriteOp::PurgePage { .. } => Ok(32),
         WriteOp::RecordBatchReceipt(r) => {
-            Ok(64 + r.run_id.as_str().len() + r.source_id.as_str().len())
+            let rl = r.run_id.as_str().len();
+            check_row_cap("run_id", rl, MAX_DECODE_STRING_BYTES)?;
+            Ok(sat_sum(&[64, rl, r.source_id.as_str().len()]))
         }
-        WriteOp::UpdateSourceManifest(m) => Ok(48 + m.source_id.as_str().len()),
+        WriteOp::UpdateSourceManifest(m) => Ok(48_usize.saturating_add(m.source_id.as_str().len())),
         WriteOp::RecordExtractionStatus(e) => {
-            Ok(64 + e.detail.as_ref().map_or(0, |d| d.as_str().len()))
+            let (dl, det) = (
+                e.doc_id.as_str().len(),
+                e.detail.as_ref().map_or(0, |d| d.as_str().len()),
+            );
+            check_row_cap("doc_id", dl, MAX_DECODE_STRING_BYTES)?;
+            check_row_cap("detail", det, MAX_DECODE_STRING_BYTES)?;
+            let row_raw = sat_sum(&[e.source_id.as_str().len(), dl, det]);
+            check_row_cap("ExtractionLedgerRow", row_raw, MAX_DECODE_STRING_BYTES)?;
+            Ok(64_usize.saturating_add(row_raw))
         }
     }
 }
@@ -449,4 +487,83 @@ fn resolve_member_owner(slug: &PageSlug, explicit: Option<&MemberId>) -> Res<Opt
         return Ok(Some(inferred));
     }
     Ok(explicit.cloned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::{BatchReceiptStatus, ExtractionStatus};
+    use gbrain_next_domain::{Principal, TimestampUs};
+
+    fn sample_page() -> PageWriteInput {
+        let s = SourceNamespace::new("notes").unwrap();
+        PageWriteInput {
+            page_id: PageId::new(1).unwrap(),
+            source_id: s.clone(),
+            slug: PageSlug::new("p/1").unwrap(),
+            title: SafeText::new("t").unwrap(),
+            member_owner_id: None,
+            page_type: SafeText::new("note").unwrap(),
+            policy: PolicyKey::public_world(s),
+            effective_date_us: TimestampUs::new(1).unwrap(),
+            body: "b".into(),
+            sections: Vec::new(),
+            chunks: Vec::new(),
+            links: Vec::new(),
+            aliases: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn precheck_raw_op_bytes_rejects_oversized_fields_before_encode() {
+        let huge = SafeText::new("x".repeat(MAX_DECODE_STRING_BYTES + 1)).unwrap();
+        let mut p1 = sample_page();
+        p1.page_type = huge.clone();
+        assert!(matches!(
+            precheck_raw_op_bytes(&WriteOp::UpsertPage(Box::new(p1))),
+            Err(StorageError::BatchLimitExceeded { .. })
+        ));
+        let mut p2 = sample_page();
+        p2.policy.derived_origin_labelled_for =
+            vec![Principal::new("member:alice").unwrap(); 20_000];
+        assert!(matches!(
+            precheck_raw_op_bytes(&WriteOp::UpsertPage(Box::new(p2))),
+            Err(StorageError::BatchLimitExceeded { .. })
+        ));
+        let ext_doc = ExtractionLedgerRow {
+            source_id: SourceNamespace::new("notes").unwrap(),
+            doc_id: huge.clone(),
+            status: ExtractionStatus::Extracted,
+            updated_at_us: TimestampUs::new(1).unwrap(),
+            detail: None,
+        };
+        assert!(matches!(
+            precheck_raw_op_bytes(&WriteOp::RecordExtractionStatus(ext_doc)),
+            Err(StorageError::BatchLimitExceeded { .. })
+        ));
+        let ext_det = ExtractionLedgerRow {
+            source_id: SourceNamespace::new("notes").unwrap(),
+            doc_id: SafeText::new("d1").unwrap(),
+            status: ExtractionStatus::Failed,
+            updated_at_us: TimestampUs::new(1).unwrap(),
+            detail: Some(huge.clone()),
+        };
+        assert!(matches!(
+            precheck_raw_op_bytes(&WriteOp::RecordExtractionStatus(ext_det)),
+            Err(StorageError::BatchLimitExceeded { .. })
+        ));
+        let rec = BatchReceipt {
+            source_id: SourceNamespace::new("notes").unwrap(),
+            run_id: huge,
+            batch_index: 0,
+            expected_batches: 1,
+            item_count: 1,
+            status: BatchReceiptStatus::Committed,
+            recorded_at_us: TimestampUs::new(1).unwrap(),
+        };
+        assert!(matches!(
+            precheck_raw_op_bytes(&WriteOp::RecordBatchReceipt(rec)),
+            Err(StorageError::BatchLimitExceeded { .. })
+        ));
+    }
 }

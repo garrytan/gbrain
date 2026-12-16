@@ -256,15 +256,45 @@ pub fn run_open_durability_probe(
     }
 }
 
+#[cfg(unix)]
+pub(crate) fn tighten_fd_mode(file: &File, expected: u32) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if (file.metadata()?.permissions().mode() & 0o777) != expected {
+        file.set_permissions(fs::Permissions::from_mode(expected))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn create_store_dir_0700(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{Mode, OFlags};
+        use std::os::unix::fs::DirBuilderExt;
+        let existed = dir.try_exists()?;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        if !existed {
+            let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let fd = rustix::fs::open(dir, flags, Mode::empty()).map_err(io::Error::from)?;
+            tighten_fd_mode(&File::from(fd), 0o700)?;
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    fs::create_dir_all(dir)
+}
+
 fn open_0600(path: &Path, truncate: bool) -> io::Result<File> {
     let mut opts = OpenOptions::new();
     opts.read(true).write(true).create(true).truncate(truncate);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    opts.open(path)
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let f = opts.open(path)?;
+    #[cfg(unix)]
+    tighten_fd_mode(&f, 0o600)?;
+    Ok(f)
 }
 
 /// Atomically writes `bytes` via a `0600` temp file + sync + rename + dir sync.

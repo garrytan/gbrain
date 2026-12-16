@@ -1,5 +1,7 @@
 //! `gbrain-next-storage`: pure-Rust persistent embedded ACID storage on `redb 5.0.1`.
 
+#![forbid(unsafe_code)]
+
 pub mod codec;
 pub mod durability;
 pub mod error;

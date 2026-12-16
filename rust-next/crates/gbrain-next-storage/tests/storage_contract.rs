@@ -1301,3 +1301,384 @@ fn t11_pass2_review_regressions() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn t12_unix_store_permissions_0700_dir_and_0600_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp_dir("unix-perms-root");
+    for (label, durability) in [
+        ("fullsync", DurabilityMode::FullSync),
+        ("barrier", DurabilityMode::Barrier),
+    ] {
+        let dir = root.join(format!("fresh-{label}"));
+        assert!(!dir.exists());
+        let opts = OpenOptions {
+            durability,
+            ..OpenOptions::default()
+        };
+        let st = Storage::open(&dir, opts).unwrap();
+        let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            dir_mode, 0o700,
+            "{label}: newly created store dir must be 0700"
+        );
+        let store_path = dir.join(STORE_FILE_NAME);
+        let store_mode = std::fs::metadata(&store_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(store_mode, 0o600, "{label}: store.redb must be 0600");
+        assert!(
+            !dir.join(".store.redb.init").exists(),
+            "{label}: no residual .store.redb.init"
+        );
+        let lock_mode = std::fs::metadata(dir.join(gbrain_next_storage::OWNER_LOCK_FILE_NAME))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(lock_mode, 0o600, "{label}: owner lock must be 0600");
+        let dirty_mode = std::fs::metadata(dir.join(gbrain_next_storage::DIRTY_MARKER_FILE_NAME))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dirty_mode, 0o600, "{label}: dirty marker must be 0600");
+        st.commit(
+            &WriteBatch::new(req("perm-1")).push(WriteOp::UpsertPage(Box::new(page_input(
+                1,
+                "notes",
+                "p/1",
+                "secret",
+                PolicyKey::public_world(src("notes")),
+            )))),
+        )
+        .unwrap();
+        st.close().unwrap();
+
+        // Reopening an existing store with overly broad 0644 permissions tightens it back to 0600.
+        std::fs::set_permissions(&store_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let st2 = Storage::open(&dir, opts).unwrap();
+        let tightened = std::fs::metadata(&store_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            tightened, 0o600,
+            "{label}: reopened store.redb must be tightened to 0600"
+        );
+        st2.close().unwrap();
+    }
+
+    // create_if_missing=false on nonexistent path must not create the directory.
+    let missing_dir = root.join("never-created");
+    let miss_err = Storage::open(
+        &missing_dir,
+        OpenOptions {
+            create_if_missing: false,
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(
+        miss_err,
+        StorageError::StoreUnreadable {
+            reason: StoreUnreadableReason::StoreMissing,
+            ..
+        }
+    ));
+    assert!(!missing_dir.exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn t13_idempotency_non_positive_and_extreme_retention() {
+    let s = src("notes");
+    for (idx, min_ret_us) in [0_i64, -1_i64, i64::MIN, i64::MAX].into_iter().enumerate() {
+        let dir = temp_dir(&format!("idem-ret-{idx}"));
+        let st = Storage::open(
+            &dir,
+            OpenOptions {
+                max_idempotency_keys: 3,
+                idempotency_min_retention_us: min_ret_us,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        let b1 = WriteBatch::new(req("k-ret-1")).push(WriteOp::UpsertPage(Box::new(page_input(
+            1,
+            "notes",
+            "p/1",
+            "original-body",
+            PolicyKey::public_world(s.clone()),
+        ))));
+        let r1 = st.commit(&b1).unwrap();
+        assert!(!r1.replayed && r1.epoch == 1);
+        assert!(
+            st.get_idempotency_record("k-ret-1").unwrap().is_some(),
+            "min_ret_us={min_ret_us}: just-committed request_id must not self-evict"
+        );
+        let r1_replay = st.commit(&b1).unwrap();
+        assert!(
+            r1_replay.replayed && r1_replay.epoch == 1 && r1_replay.op_count == 1,
+            "min_ret_us={min_ret_us}: immediate replay must return cached receipt"
+        );
+        let b1_conflict =
+            WriteBatch::new(req("k-ret-1")).push(WriteOp::UpsertPage(Box::new(page_input(
+                1,
+                "notes",
+                "p/1",
+                "mutated-body",
+                PolicyKey::public_world(s.clone()),
+            ))));
+        assert!(
+            matches!(st.commit(&b1_conflict), Err(StorageError::Conflict { .. })),
+            "min_ret_us={min_ret_us}: reused request_id with different payload must conflict"
+        );
+        // Second commit under cap must keep k-ret-1 retained too.
+        let b2 = WriteBatch::new(req("k-ret-2")).push(WriteOp::UpsertPage(Box::new(page_input(
+            2,
+            "notes",
+            "p/2",
+            "second",
+            PolicyKey::public_world(s.clone()),
+        ))));
+        let r2 = st.commit(&b2).unwrap();
+        assert!(!r2.replayed && r2.epoch == 2);
+        assert!(st.commit(&b1).unwrap().replayed);
+        // Exceeding max_idempotency_keys=3 still enforces FIFO cap while preserving newest key.
+        for i in 3_u64..=5 {
+            let bi = WriteBatch::new(req(&format!("k-ret-{i}"))).push(WriteOp::UpsertPage(
+                Box::new(page_input(
+                    i,
+                    "notes",
+                    &format!("p/{i}"),
+                    "fill",
+                    PolicyKey::public_world(s.clone()),
+                )),
+            ));
+            st.commit(&bi).unwrap();
+        }
+        assert_eq!(st.health().unwrap().idempotency_count, 3);
+        assert!(st.get_idempotency_record("k-ret-1").unwrap().is_none());
+        assert!(st.get_idempotency_record("k-ret-5").unwrap().is_some());
+        st.close().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Even with max_idempotency_keys=1 and min_ret_us=0, current tx must remain replayable.
+    let dir1 = temp_dir("idem-cap-1");
+    let st1 = Storage::open(
+        &dir1,
+        OpenOptions {
+            max_idempotency_keys: 1,
+            idempotency_min_retention_us: 0,
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap();
+    let b = WriteBatch::new(req("solo-1")).push(WriteOp::UpsertPage(Box::new(page_input(
+        1,
+        "notes",
+        "p/1",
+        "solo",
+        PolicyKey::public_world(s),
+    ))));
+    assert!(!st1.commit(&b).unwrap().replayed);
+    assert!(st1.commit(&b).unwrap().replayed);
+    st1.close().unwrap();
+    let _ = std::fs::remove_dir_all(&dir1);
+
+    // Positive min_ret_us still expires strictly older keys while retaining the current tx.
+    let dir_ttl = temp_dir("idem-pos-ttl");
+    let st_ttl = Storage::open(
+        &dir_ttl,
+        OpenOptions {
+            max_idempotency_keys: 16,
+            idempotency_min_retention_us: 1,
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap();
+    let bt1 = WriteBatch::new(req("ttl-1")).push(WriteOp::UpsertPage(Box::new(page_input(
+        1,
+        "notes",
+        "p/ttl1",
+        "v1",
+        PolicyKey::public_world(src("notes")),
+    ))));
+    st_ttl.commit(&bt1).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    let bt2 = WriteBatch::new(req("ttl-2")).push(WriteOp::UpsertPage(Box::new(page_input(
+        2,
+        "notes",
+        "p/ttl2",
+        "v2",
+        PolicyKey::public_world(src("notes")),
+    ))));
+    st_ttl.commit(&bt2).unwrap();
+    assert!(st_ttl.get_idempotency_record("ttl-1").unwrap().is_none());
+    assert!(st_ttl.get_idempotency_record("ttl-2").unwrap().is_some());
+    assert!(st_ttl.commit(&bt2).unwrap().replayed);
+    st_ttl.close().unwrap();
+    let _ = std::fs::remove_dir_all(&dir_ttl);
+}
+
+#[test]
+fn t14_negative_acl_and_malformed_folder_coverage_hydration_and_aliases() {
+    let dir = temp_dir("acl-hydrate-alias");
+    let st = Storage::open(&dir, OpenOptions::default()).unwrap();
+    let s = src("notes");
+    let body = "sec0-text|sec1-secret-payload";
+    let sections = vec![
+        SectionSpan {
+            section_id: 0,
+            byte_start: 0,
+            byte_end: 10,
+        },
+        SectionSpan {
+            section_id: 1,
+            byte_start: 10,
+            byte_end: body.len() as u32,
+        },
+    ];
+
+    let mut pub_p = page_input(
+        101,
+        "notes",
+        "pub/shared",
+        body,
+        PolicyKey::public_world(s.clone()),
+    );
+    pub_p.sections = sections.clone();
+    pub_p.chunks = vec![ChunkWriteInput {
+        chunk_id: cid(9101),
+        section_id: 1,
+        byte_start: 10,
+        byte_end: body.len() as u32,
+        doc_len: 3,
+    }];
+    pub_p.aliases = vec![txt("Café Alpha")];
+
+    let mut priv_pol = PolicyKey::public_world(s.clone());
+    priv_pol.is_private = true;
+    let mut priv_p = page_input(102, "notes", "secret/shared", body, priv_pol);
+    priv_p.sections = sections;
+    priv_p.chunks = vec![ChunkWriteInput {
+        chunk_id: cid(9102),
+        section_id: 1,
+        byte_start: 10,
+        byte_end: body.len() as u32,
+        doc_len: 3,
+    }];
+    let nfd_alias = format!("cafe{}  ALPHA", '́');
+    priv_p.aliases = vec![txt(&nfd_alias)];
+    priv_p.links = vec![LinkWriteInput {
+        link_type: txt("cites"),
+        to_source: s.clone(),
+        to_slug: slug("pub/shared"),
+        created_at_us: ts(50),
+    }];
+
+    st.commit(
+        &WriteBatch::new(req("acl-seed"))
+            .push(WriteOp::UpsertPage(Box::new(pub_p)))
+            .push(WriteOp::UpsertPage(Box::new(priv_p))),
+    )
+    .unwrap();
+
+    // Positive control: local scope sees both pages and the alias collision.
+    assert!(st.hydrate_section(pid(102), 1, &local_scope()).is_ok());
+    assert!(st.hydrate_chunk(cid(9102), &local_scope()).is_ok());
+    let local_alias = st.resolve_alias("Café Alpha", &local_scope()).unwrap();
+    assert_eq!(local_alias.matches.len(), 2);
+    assert!(local_alias.has_collision);
+
+    // Remote guest: denied private hydrate_section/hydrate_chunk, and private alias NEVER leaks has_collision!
+    let guest = remote_scope(WireCallerAccess {
+        identity: vec![Principal::new("member:guest").unwrap()],
+        ..WireCallerAccess::default()
+    });
+    assert_eq!(
+        st.hydrate_section(pid(102), 1, &guest),
+        Err(StorageError::NotFound)
+    );
+    assert_eq!(
+        st.hydrate_chunk(cid(9102), &guest),
+        Err(StorageError::NotFound)
+    );
+    let guest_alias = st.resolve_alias("Café Alpha", &guest).unwrap();
+    assert_eq!(guest_alias.matches.len(), 1);
+    assert!(
+        !guest_alias.has_collision,
+        "private alias must never leak has_collision"
+    );
+
+    // Valid folder_coverage covering pub/ denies hydrate_section, hydrate_chunk, and resolve_alias.
+    let cov_pub = remote_scope(WireCallerAccess {
+        identity: vec![Principal::new("member:guest").unwrap()],
+        folder_coverage: vec![FolderCoverage {
+            source_id: txt("notes"),
+            prefix: txt("pub/"),
+        }],
+        ..WireCallerAccess::default()
+    });
+    assert_eq!(
+        st.hydrate_section(pid(101), 1, &cov_pub),
+        Err(StorageError::NotFound)
+    );
+    assert_eq!(
+        st.hydrate_chunk(cid(9101), &cov_pub),
+        Err(StorageError::NotFound)
+    );
+    let cov_alias = st.resolve_alias("Café Alpha", &cov_pub).unwrap();
+    assert!(cov_alias.matches.is_empty() && !cov_alias.has_collision);
+
+    // Malformed folder_coverage (invalid source_id OR invalid prefix) fails closed (deny_all)!
+    for bad_cov in [
+        FolderCoverage {
+            source_id: txt("BAD/SOURCE"),
+            prefix: txt("pub/"),
+        },
+        FolderCoverage {
+            source_id: txt("notes"),
+            prefix: txt("../escape"),
+        },
+    ] {
+        let bad_scope = remote_scope(WireCallerAccess {
+            identity: vec![Principal::new("member:guest").unwrap()],
+            folder_coverage: vec![bad_cov],
+            ..WireCallerAccess::default()
+        });
+        assert_eq!(
+            st.hydrate_section(pid(101), 1, &bad_scope),
+            Err(StorageError::NotFound)
+        );
+        assert_eq!(
+            st.hydrate_chunk(cid(9101), &bad_scope),
+            Err(StorageError::NotFound)
+        );
+        let bad_alias = st.resolve_alias("Café Alpha", &bad_scope).unwrap();
+        assert!(bad_alias.matches.is_empty() && !bad_alias.has_collision);
+        assert_eq!(st.scan_page_meta(&bad_scope, None, None).unwrap().len(), 0);
+        assert_eq!(
+            st.backlinks_to(&s, &slug("pub/shared"), &bad_scope)
+                .unwrap()
+                .len(),
+            0
+        );
+    }
+
+    // Oversized overlay precheck integration (Info #2).
+    let huge = "x".repeat(gbrain_next_storage::MAX_DECODE_STRING_BYTES + 1);
+    let mut bad_type = page_input(
+        103,
+        "notes",
+        "pub/bigtype",
+        "ok",
+        PolicyKey::public_world(s.clone()),
+    );
+    bad_type.page_type = txt(&huge);
+    assert!(matches!(
+        st.commit(&WriteBatch::new(req("big-type")).push(WriteOp::UpsertPage(Box::new(bad_type)))),
+        Err(StorageError::BatchLimitExceeded { .. })
+    ));
+
+    st.close().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
