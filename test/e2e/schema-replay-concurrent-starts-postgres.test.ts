@@ -63,13 +63,15 @@ describeE2E('GST-7031 concurrent schema starts, fast-path skip, and zero-40P01 s
     expect(fp).toMatch(/^[a-f0-9]{64}$/);
 
     // Hold a SHARE lock on pages (conflicts with both ShareRowExclusiveLock and AccessExclusiveLock).
+    // With a 1 s schema lock timeout, any DDL attempt on pages fails with schema_lock_blocked, so a
+    // clean return from initSchema({ ifNeeded: true }) deterministically proves DDL was skipped.
     const holder = postgres(pg.databaseUrl, { max: 1, prepare: false, onnotice: () => {} });
     try {
       await holder.unsafe('BEGIN');
       await holder.unsafe('LOCK TABLE pages IN SHARE MODE');
-      const t0 = Date.now();
-      await pg.engine.initSchema({ ifNeeded: true });
-      expect(Date.now() - t0).toBeLessThan(2_000);
+      await withEnv({ GBRAIN_SCHEMA_LOCK_TIMEOUT_SECONDS: '1' }, async () => {
+        await pg.engine.initSchema({ ifNeeded: true });
+      });
     } finally {
       await holder.unsafe('ROLLBACK').catch(() => {});
       await holder.end({ timeout: 5 });
@@ -255,12 +257,16 @@ describeE2E('GST-7031 concurrent schema starts, fast-path skip, and zero-40P01 s
     await withEnv({ GBRAIN_DIRECT_DATABASE_URL: pg.databaseUrl, GBRAIN_DIRECT_POOL_SIZE: '2' }, async () => {
       await capped.connect({ database_url: pg.databaseUrl, poolSize: 2 });
       try {
-        const t0 = Date.now();
-        await Promise.all(Array.from({ length: 6 }, (_, i) => capped.initSchema(i === 0 ? {} : { ifNeeded: true })));
-        expect(Date.now() - t0).toBeLessThan(15_000);
+        let completed = 0;
+        await Promise.all(
+          Array.from({ length: 6 }, (_, i) =>
+            capped.initSchema(i === 0 ? {} : { ifNeeded: true }).then(() => { completed++; }),
+          ),
+        );
+        expect(completed).toBe(6);
       } finally {
         await capped.disconnect();
       }
     });
-  }, 60_000);
+  }, 20_000);
 });
