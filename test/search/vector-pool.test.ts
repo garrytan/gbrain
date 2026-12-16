@@ -255,6 +255,15 @@ describe('first attempts: index walk, then scope scan', () => {
     });
     expect(result).toHaveLength(50);
     expect(seenMaxTuples).toEqual([12_500, POOL_MAX_SCAN_TUPLES, POOL_MAX_SCAN_TUPLES]);
+
+    // Deep-offset walks clamp widened innerLimit at POOL_MAX_SCAN_TUPLES and stop once capped.
+    const deepWindows: number[] = [];
+    const deepRes = await searchIndexWalk({ indexWalkSql: 'w', innerLimit: 6_000, indexWalkOverfetch: 2 }, 50, async attempt => {
+      deepWindows.push(attempt.innerLimit);
+      return { rows: rows(20), candidatePool: attempt.innerLimit, eligiblePool: attempt.innerLimit };
+    });
+    expect(deepRes).toBeNull();
+    expect(deepWindows).toEqual([6_000, POOL_MAX_SCAN_TUPLES]);
   });
 
   test('a slow walk attempt hands off instead of launching a doomed 4x escalation into the 2 s budget (GST-7032)', async () => {

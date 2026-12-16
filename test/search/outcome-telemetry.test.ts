@@ -668,18 +668,41 @@ describe('end-to-end dispatchToolCall, zero-DDL search_telemetry rollup, value c
     expect(abortRecords[0]!.arm_statuses.vector).toBe('timeout');
     expect(abortRecords[0]!.hard_error_code).toBe('timeout');
 
-    // 2. Non-pool multi-call vector arm tracks every call accurately without double-counting real pool attempts
+    // 2. Non-pool sequential, concurrent Promise.all, and throwing vector calls each track attempts independently
     const multiVecRecords: SearchOutcomeRecord[] = [];
     await withSearchOutcomeObserver(r => multiVecRecords.push(r), async () => {
       await withSearchOutcome('query', dummyCtx, { query: 'beta' }, async () => {
-        await trackSearchArm('vector', async () => [{ page_id: 1 }]);
-        await trackSearchArm('vector', async () => [{ page_id: 2 }]);
-        return { results: [{ page_id: 1 }, { page_id: 2 }] };
+        await Promise.all([
+          trackSearchArm('vector', async () => {
+            await Bun.sleep(5);
+            return [{ page_id: 1 }];
+          }),
+          trackSearchArm('vector', async () => {
+            await Bun.sleep(10);
+            return [{ page_id: 2 }];
+          }),
+          trackSearchArm('vector', async () => [{ page_id: 3 }]),
+        ]);
+        return { results: [{ page_id: 1 }, { page_id: 2 }, { page_id: 3 }] };
       });
+      await expect(withSearchOutcome('query', dummyCtx, { query: 'beta-fail' }, async () => {
+        await trackSearchArm('vector', async () => { throw new Error('non-pool vector error'); });
+        return { results: [] };
+      })).rejects.toThrow('non-pool vector error');
+      await expect(withSearchOutcome('query', dummyCtx, { query: 'beta-timeout' }, async () => {
+        await trackSearchArm('vector', async () => {
+          throw Object.assign(new Error('non-pool vector timeout'), { name: 'TimeoutError' });
+        });
+        return { results: [] };
+      })).rejects.toThrow('non-pool vector timeout');
     });
-    expect(multiVecRecords).toHaveLength(1);
-    expect(multiVecRecords[0]!.attempts.vector_pool).toBe(2);
+    expect(multiVecRecords).toHaveLength(3);
+    expect(multiVecRecords[0]!.attempts.vector_pool).toBe(3);
     expect(multiVecRecords[0]!.arm_statuses.vector).toBe('ok');
+    expect(multiVecRecords[1]!.attempts.vector_pool).toBe(1);
+    expect(multiVecRecords[1]!.arm_statuses.vector).toBe('error');
+    expect(multiVecRecords[2]!.attempts.vector_pool).toBe(1);
+    expect(multiVecRecords[2]!.arm_statuses.vector).toBe('timeout');
 
     // 3. Invalid-date 22007 and 22008 errors (direct and wrapped in cause) are excluded as client rejections
     const dateRecords: SearchOutcomeRecord[] = [];

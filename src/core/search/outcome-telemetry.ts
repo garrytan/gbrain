@@ -17,6 +17,7 @@
  * Raw queries, slugs, titles, chunk text, and raw error messages never enter
  * this module, search_telemetry rows, or search_stats output.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
 import type { DegradedStageEntry, DegradedStage } from '../types.ts';
 import type { OperationContext } from '../ops/contract.ts';
@@ -427,11 +428,17 @@ class SearchOutcomeTracker {
   }
 }
 
+const vectorArmAttemptSlot = new AsyncLocalStorage<{ recorded: boolean }>();
+
 function activeTracker(): SearchOutcomeTracker | undefined {
   return currentSearchOutcomeSlot<SearchOutcomeTracker>();
 }
 
 export function recordSearchArmAttempt(kind: SearchAttemptKind): void {
+  if (kind !== 'keyword') {
+    const slot = vectorArmAttemptSlot.getStore();
+    if (slot) slot.recorded = true;
+  }
   activeTracker()?.bumpAttempt(kind);
 }
 
@@ -518,17 +525,18 @@ export function recordSearchOutcomeScope(scope: { sourceId?: string; sourceIds?:
 export async function trackSearchArm<T>(arm: SearchArmName, work: () => Promise<T>): Promise<T> {
   const tracker = activeTracker();
   if (!tracker) return work();
-  const vectorAttemptsBefore = arm === 'vector' ? totalVectorAttempts(tracker) : 0;
   if (arm !== 'vector') tracker.bumpAttempt(arm);
+  const vectorSlot = arm === 'vector' ? { recorded: false } : undefined;
+  const runWork = () => (vectorSlot ? vectorArmAttemptSlot.run(vectorSlot, work) : work());
   try {
-    const res = await work();
-    if (arm === 'vector' && totalVectorAttempts(tracker) === vectorAttemptsBefore) {
+    const res = await runWork();
+    if (vectorSlot && !vectorSlot.recorded) {
       tracker.bumpAttempt('vector_pool');
     }
     tracker.markArmSuccess(arm);
     return res;
   } catch (err) {
-    if (arm === 'vector' && totalVectorAttempts(tracker) === vectorAttemptsBefore) {
+    if (vectorSlot && !vectorSlot.recorded) {
       tracker.bumpAttempt('vector_pool');
     }
     if (arm === 'keyword' && isKeywordSkippedAfterTimeout(err)) {

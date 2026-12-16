@@ -93,7 +93,7 @@ export async function searchIndexWalk(
     }
   };
   if (stmt.indexWalkSql) {
-    for (let innerLimit = stmt.innerLimit, escalations = 0; ; innerLimit *= INDEX_WALK_WIDEN_FACTOR, escalations++) {
+    for (let innerLimit = stmt.innerLimit, escalations = 0; ; escalations++) {
       const startedAt = performance.now();
       const batch = await attempt({ indexWalk: true }, innerLimit);
       const elapsedMs = performance.now() - startedAt;
@@ -102,11 +102,14 @@ export async function searchIndexWalk(
         recordSearchArmSuccess('vector');
         return batch.rows;
       }
+      const nextInnerLimit = Math.min(innerLimit * INDEX_WALK_WIDEN_FACTOR, POOL_MAX_SCAN_TUPLES);
       if (
         (batch.eligiblePool ?? batch.candidatePool) < limit ||
         escalations >= INDEX_WALK_ESCALATIONS ||
-        elapsedMs >= INDEX_WALK_ESCALATION_MAX_ATTEMPT_MS
+        elapsedMs >= INDEX_WALK_ESCALATION_MAX_ATTEMPT_MS ||
+        nextInnerLimit <= innerLimit
       ) break;
+      innerLimit = nextInnerLimit;
     }
   }
   if (stmt.scopeScanSql) {
