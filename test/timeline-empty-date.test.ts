@@ -28,4 +28,14 @@ test('explicit empty window dates are invalid_params, not a dropped filter', asy
     }
     expect({ name, code, returned: result === undefined }).toEqual({ name, code: 'invalid_params', returned: true });
   }
+  // An empty primary bound must not mask its populated alias (before/until pair).
+  for (const [primary, alias] of [['after', 'since'], ['before', 'until']]) {
+    let code: unknown;
+    try {
+      await read(ctx, { slug, [primary]: '', [alias]: '2026-04-03' });
+    } catch (error) {
+      code = (error as { code?: string }).code;
+    }
+    expect({ primary, code }).toEqual({ primary, code: 'invalid_params' });
+  }
 });

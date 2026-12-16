@@ -121,8 +121,8 @@ const get_timeline: Operation = {
     const eligibility = await resolveReadEligibility(ctx, { minTrust: p.min_trust });
     const entries = await ctx.engine.getTimeline(p.slug as string, {
       ...scope,
-      ...(after ? { after } : {}),
-      ...(before ? { before } : {}),
+      ...(after !== undefined ? { after } : {}),
+      ...(before !== undefined ? { before } : {}),
       ...(limit !== undefined ? { limit } : {}),
       eligibility,
     });
