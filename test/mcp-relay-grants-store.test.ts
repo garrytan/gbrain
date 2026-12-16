@@ -476,11 +476,12 @@ describe('Fail-closed L1 secret scanning (B1a) and sanitized SECRET_BLOCKED audi
     const store = trackStore(createRelayStore({ dbPath: ':memory:', now: () => nowMs }));
     const ns = generateOpaqueId128();
 
+    const rotateIdem = 'idem-rot-1';
     const issued = store.issueGrant({
       namespace_id: ns,
       agent_id: 'w-rotate',
       allowed_source_ids: ['src-a'],
-      idempotency_key: 'idem-rotate-1',
+      idempotency_key: rotateIdem,
       ttl_ms: 120_000,
     });
     const t1Sha = hashBearerToken(issued.token!);
@@ -504,12 +505,12 @@ describe('Fail-closed L1 secret scanning (B1a) and sanitized SECRET_BLOCKED audi
     expect((await store.grantStore.lookupByTokenSha256(t2Sha))?.revoked_at_ms).toBeNull();
     expect((await store.grantStore.lookupByTokenSha256(t3ExpiredSha))?.revoked_at_ms).not.toBeNull();
 
-    // Because putGrant cleared idempotency_key/request_hash on conflict, reusing idem-rotate-1 mints a fresh grant instead of returning mutated G1
+    // Because putGrant cleared idempotency_key/request_hash on conflict, reusing rotateIdem mints a fresh grant instead of returning mutated G1
     const freshWithSameKey = store.issueGrant({
       namespace_id: ns,
       agent_id: 'w-rotate',
       allowed_source_ids: ['src-a'],
-      idempotency_key: 'idem-rotate-1',
+      idempotency_key: rotateIdem,
       ttl_ms: 120_000,
     });
     expect(freshWithSameKey.idempotent_replay).toBe(false);
