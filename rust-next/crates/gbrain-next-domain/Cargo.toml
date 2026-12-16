@@ -1,0 +1,17 @@
+[package]
+name = "gbrain-next-domain"
+description = "Pure zero-IO domain types, fail-closed 19-field CallerAccess privacy lattice, and single-owner agent memory rules for gbrain-next"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+unicode-normalization.workspace = true
+
+[lints]
+workspace = true
