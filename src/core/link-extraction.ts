@@ -1640,6 +1640,8 @@ export const FRONTMATTER_LINK_MAP: FrontmatterFieldMapping[] = [
 export interface ResolveOptions {
   globalBasename?: boolean;
   selfSlug?: string;
+  /** The name is an explicit historical target (a `supersedes` link): keep its own slug instead of following its retirement to the live page. */
+  historical?: boolean;
 }
 
 export interface SlugResolver {
@@ -1867,7 +1869,7 @@ export function makeResolver(
       const trimmed = name.trim();
       if (!trimmed) return null;
 
-      const basenameKey = resolveOpts?.globalBasename ? `\u0000basename:${resolveOpts.selfSlug ?? ''}` : '';
+      const basenameKey = (resolveOpts?.globalBasename ? `\u0000basename:${resolveOpts.selfSlug ?? ''}` : '') + (resolveOpts?.historical ? '\u0000historical' : '');
       const cacheKey = `${trimmed}\u0000${Array.isArray(dirHint) ? dirHint.join(',') : (dirHint || '')}${basenameKey}`;
       if (cache.has(cacheKey)) return cache.get(cacheKey)!;
 
@@ -1882,7 +1884,7 @@ export function makeResolver(
         // source A must not resolve to a same-slug page in source B.
         const page = await loader.get(candidate, opts.sourceId);
         if (page) {
-          const live = await loader.resolveLive(candidate, page, opts.sourceId);
+          const live = resolveOpts?.historical ? candidate : await loader.resolveLive(candidate, page, opts.sourceId);
           if (live) { cache.set(cacheKey, live); return live; }
           continue;
         }
@@ -1903,7 +1905,7 @@ export function makeResolver(
       // slug. Exact lookups only, so trying both can never false-positive.
       for (const candidate of hintedSlugCandidates(trimmed, hints, normalizeBasename)) {
         const page = await loader.get(candidate, opts.sourceId);
-        const live = page ? await loader.resolveLive(candidate, page, opts.sourceId) : null;
+        const live = page ? (resolveOpts?.historical ? candidate : await loader.resolveLive(candidate, page, opts.sourceId)) : null;
         if (live) { cache.set(cacheKey, live); return live; }
       }
 
@@ -2074,7 +2076,8 @@ export async function extractFrontmatterLinks(
         ? resolver.resolveAttendance(linkTarget, mapping.dirHint)
         : parsedAttendance?.sourcePrefix
           ? Promise.resolve(null)
-          : resolver.resolve(linkTarget, mapping.dirHint, allowBasename ? { globalBasename: true, selfSlug: slug } : undefined));
+          : resolver.resolve(linkTarget, mapping.dirHint, allowBasename || mapping.type === 'supersedes'
+            ? { ...(allowBasename ? { globalBasename: true, selfSlug: slug } : {}), ...(mapping.type === 'supersedes' ? { historical: true } : {}) } : undefined));
       if (!resolved && allowBasename && typeof resolver.resolveBasenameMatches === 'function'
         && (!(canonicalAttendance && resolver.resolveAttendance) || (lookupValue.trim().startsWith('[[') && !linkTarget.includes('/')))) {
         const rawMatches = (await resolver.resolveBasenameMatches(linkTarget)).filter((s) => s !== slug);
