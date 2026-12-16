@@ -60,47 +60,53 @@ export const RECOVERABLE_CLUSTERS = new Set<ErrorCluster>([
  * than guess; lets D3 surface "unknown: N jobs" as a real signal that
  * the classifier set needs widening.
  */
+/** Strip trailing destination-refusal attribution `(target=..., ...)` before error-text heuristics. */
+export function stripFactsAttributionSuffix(text: string): string {
+  return text.replace(/ \(target=[^)]+\)$/, '');
+}
+
 export function classifyJobError(lastError: string | null | undefined): ErrorCluster {
   if (!lastError) return 'unknown';
-  const msg = lastError.toLowerCase();
+  const stripped = stripFactsAttributionSuffix(lastError);
+  const msg = stripped.toLowerCase();
 
   // gbrain-internal errors first (most specific).
-  if (/rate lease ".*" full/i.test(lastError)) return 'rate_lease_full';
+  if (/rate lease ".*" full/i.test(stripped)) return 'rate_lease_full';
 
   // Anthropic 400 prompt too long.
-  if (/prompt is too long/i.test(lastError) || /context.*length/i.test(lastError)) {
+  if (/prompt is too long/i.test(stripped) || /context.*length/i.test(stripped)) {
     return 'prompt_too_long';
   }
 
   // Tool error sub-types. Order matters: more-specific patterns first.
-  if (/tool ".*" is not (in the registry|available)/i.test(lastError)) {
+  if (/tool ".*" is not (in the registry|available)/i.test(stripped)) {
     return 'tool_unavailable';
   }
-  if (/tool ".*" (permission|forbidden|denied|not allowed)/i.test(lastError)) {
+  if (/tool ".*" (permission|forbidden|denied|not allowed)/i.test(stripped)) {
     return 'tool_permission';
   }
-  if (/(invalid|malformed|missing) (input|argument|param|schema|field)/i.test(lastError) ||
-      /tool_use validation/i.test(lastError) ||
-      /required.*missing/i.test(lastError)) {
+  if (/(invalid|malformed|missing) (input|argument|param|schema|field)/i.test(stripped) ||
+      /tool_use validation/i.test(stripped) ||
+      /required.*missing/i.test(stripped)) {
     return 'tool_schema_mismatch';
   }
-  if (/tool ".*" (failed|crashed|threw)/i.test(lastError) ||
-      /tool.execute.*error/i.test(lastError)) {
+  if (/tool ".*" (failed|crashed|threw)/i.test(stripped) ||
+      /tool.execute.*error/i.test(stripped)) {
     return 'tool_crash';
   }
 
   // JSON shape errors.
-  if (/(parse|invalid|malformed).*json/i.test(lastError) ||
-      /expected json/i.test(lastError) ||
-      /unexpected token.*in json/i.test(lastError)) {
+  if (/(parse|invalid|malformed).*json/i.test(stripped) ||
+      /expected json/i.test(stripped) ||
+      /unexpected token.*in json/i.test(stripped)) {
     return 'malformed_json';
   }
 
   // HTTP / upstream errors.
-  if (msg.includes('401') || msg.includes('unauthorized') || /api[- _]?key.*invalid/i.test(lastError)) {
+  if (msg.includes('401') || msg.includes('unauthorized') || /api[- _]?key.*invalid/i.test(stripped)) {
     return 'auth';
   }
-  if (msg.includes('429') || /rate[- _]?limit/i.test(lastError) || /too many requests/i.test(lastError)) {
+  if (msg.includes('429') || /rate[- _]?limit/i.test(stripped) || /too many requests/i.test(stripped)) {
     return 'rate_limit';
   }
   if (/\b50[0-9]\b/.test(msg) || msg.includes('bad gateway') || msg.includes('service unavailable') ||

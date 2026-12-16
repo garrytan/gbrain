@@ -571,6 +571,55 @@ const FOLLOW_UP_RETRY_LABELS = ['file-refusal-retry', 'embedding-retry', 'withdr
  * no managed-facts batch was admitted for that original write; otherwise returns whether every
  * destination entity page has committed in its latest batch and the unresolved destinations.
  */
+type BatchLabel = 'root' | typeof FOLLOW_UP_RETRY_LABELS[number];
+
+function partIndexOf(row: WriteRequest): number | null {
+  const p = (row.intent as ManagedFactIntent | null)?.part?.index
+    ?? (row.outcome as { part?: { index?: unknown } } | null)?.part?.index;
+  return typeof p === 'number' && Number.isInteger(p) && p > 0 ? p : null;
+}
+
+function applyBatchToUnresolved(
+  unresolvedBySlug: Map<string, WriteRequest[]>,
+  label: BatchLabel,
+  entities: WriteRequest[],
+): void {
+  const grouped = new Map<string, WriteRequest[]>();
+  for (const row of entities) {
+    if (!isEntityRequest(row)) continue;
+    const list = grouped.get(row.slug) ?? [];
+    list.push(row);
+    grouped.set(row.slug, list);
+  }
+  for (const [slug, rows] of grouped) {
+    rows.sort((a, b) => Number(a.sequence) - Number(b.sequence));
+    const nextUnresolved = rows.filter(r => r.state !== 'committed');
+    if (label !== 'entity-moved-retry') {
+      if (nextUnresolved.length > 0) unresolvedBySlug.set(slug, nextUnresolved);
+      else unresolvedBySlug.delete(slug);
+      continue;
+    }
+    const prev = unresolvedBySlug.get(slug) ?? [];
+    const carried = prev.filter(r => !isEntityMovedRefusal(r));
+    const followedPrev = prev.filter(r => isEntityMovedRefusal(r));
+    if (followedPrev.length > 1) {
+      const coveredParts = new Set(rows.map(partIndexOf).filter((p): p is number => p !== null));
+      const nextFacts = rows.reduce((sum, r) => sum + ((r.intent as ManagedFactIntent | null)?.facts?.length ?? 0), 0);
+      const prevFacts = followedPrev.reduce((sum, r) => sum + ((r.intent as ManagedFactIntent | null)?.facts?.length ?? 0), 0);
+      const coveredAllByFacts = prevFacts > 0 && nextFacts >= prevFacts;
+      if (!coveredAllByFacts) {
+        for (const oldRow of followedPrev) {
+          const oldPart = partIndexOf(oldRow);
+          if (oldPart !== null && !coveredParts.has(oldPart)) carried.push(oldRow);
+        }
+      }
+    }
+    const combined = [...carried, ...nextUnresolved];
+    if (combined.length > 0) unresolvedBySlug.set(slug, combined);
+    else unresolvedBySlug.delete(slug);
+  }
+}
+
 export async function inspectManagedFactsBatchRefusals(
   engine: BrainEngine,
   originalRequestId: string,
@@ -584,50 +633,70 @@ export async function inspectManagedFactsBatchRefusals(
     principal,
   };
   const rootBatchKey = digest(['managed-facts-v1', principal, original.source_incarnation, original.id]);
-  const readOne = async (batchKey: string): Promise<{ completion: WriteRequest; entities: WriteRequest[] } | null> => {
-    const completionRequestId = managedFactRequestId(batchKey, '__managed_facts_complete__');
-    const [completion] = await queryFactsJournal(engine, scope, 'request_id=$5::uuid', [completionRequestId]);
-    if (!completion) return null;
-    const entities = await readBatchEntities(engine, scope, completion, batchKey);
-    return { completion, entities };
-  };
-  const root = await readOne(rootBatchKey);
-  if (!root) return null;
-  const batches: Array<{ batchKey: string; entities: WriteRequest[] }> = [{ batchKey: rootBatchKey, entities: root.entities }];
+  const rootCompletionId = managedFactRequestId(rootBatchKey, '__managed_facts_complete__');
+  const candidates: Array<{ label: BatchLabel; batchKey: string; completionRequestId: string }> = [
+    { label: 'root', batchKey: rootBatchKey, completionRequestId: rootCompletionId },
+  ];
   for (const label of FOLLOW_UP_RETRY_LABELS) {
     for (let retry = 1; retry <= MAX_FILE_REFUSAL_RETRIES; retry++) {
       const followUpKey = digest([rootBatchKey, label, retry]);
-      const found = await readOne(followUpKey);
-      if (!found) break;
-      batches.push({ batchKey: followUpKey, entities: found.entities });
+      candidates.push({ label, batchKey: followUpKey, completionRequestId: managedFactRequestId(followUpKey, '__managed_facts_complete__') });
     }
   }
-  const bySlug = new Map<string, { latestBatchKey: string; latestSeq: number; rowsByBatch: Map<string, WriteRequest[]> }>();
-  for (const batch of batches) {
-    for (const row of batch.entities) {
-      if (!isEntityRequest(row)) continue;
-      const seq = Number(row.sequence);
-      let entry = bySlug.get(row.slug);
-      if (!entry) {
-        entry = { latestBatchKey: batch.batchKey, latestSeq: seq, rowsByBatch: new Map() };
-        bySlug.set(row.slug, entry);
-      } else if (seq >= entry.latestSeq) {
-        entry.latestSeq = seq;
-        entry.latestBatchKey = batch.batchKey;
+  const completions = await queryFactsJournal(
+    engine,
+    scope,
+    'request_id=ANY($5::uuid[]) ORDER BY sequence ASC',
+    [candidates.map(c => c.completionRequestId)],
+  );
+  const byReqId = new Map(completions.map(c => [c.request_id, c]));
+  const rootCompletion = byReqId.get(rootCompletionId);
+  if (!rootCompletion) return null;
+
+  const metaByReqId = new Map(candidates.map(c => [c.completionRequestId, c]));
+  const orderedBatches = completions
+    .map(c => ({ completion: c, meta: metaByReqId.get(c.request_id)! }))
+    .filter(entry => entry.meta !== undefined);
+
+  const allChildIds: string[] = [];
+  for (const { completion } of orderedBatches) {
+    const children = (completion.intent as ManagedFactIntent | null)?.children;
+    if (Array.isArray(children) && children.length > 0) allChildIds.push(...children);
+  }
+  const childRows = allChildIds.length > 0
+    ? await queryFactsJournal(engine, scope, 'id=ANY($5::uuid[])', [[...new Set(allChildIds)]])
+    : [];
+  const childById = new Map(childRows.map(r => [r.id, r]));
+
+  const unresolvedBySlug = new Map<string, WriteRequest[]>();
+  let hasUninspectableUncommitted = false;
+  let sawAnyEntity = false;
+
+  for (const { completion, meta } of orderedBatches) {
+    const children = (completion.intent as ManagedFactIntent | null)?.children;
+    let entities: WriteRequest[] | null = null;
+    if (Array.isArray(children) && children.length > 0) {
+      entities = children.map(id => childById.get(id)).filter((r): r is WriteRequest => r !== undefined);
+    } else if (!completion.compacted) {
+      const count = Number(completion.outcome?.entity_requests);
+      if (Number.isInteger(count) && count > 0) {
+        entities = await readBatchEntities(engine, scope, completion, meta.batchKey);
       }
-      const list = entry.rowsByBatch.get(batch.batchKey) ?? [];
-      list.push(row);
-      entry.rowsByBatch.set(batch.batchKey, list);
     }
+    if (!entities) {
+      if (completion.state !== 'committed') hasUninspectableUncommitted = true;
+      continue;
+    }
+    if (entities.some(isEntityRequest)) sawAnyEntity = true;
+    applyBatchToUnresolved(unresolvedBySlug, meta.label, entities);
   }
+
   const destinations: ManagedFactsDestinationRefusal[] = [];
-  for (const entry of bySlug.values()) {
-    const latestRows = (entry.rowsByBatch.get(entry.latestBatchKey) ?? []).sort((a, b) => Number(a.sequence) - Number(b.sequence));
-    const unresolved = latestRows.filter(r => r.state !== 'committed');
-    if (unresolved.length === 0) continue;
-    destinations.push(toDestinationRefusal(unresolved[unresolved.length - 1]!, original.slug, original.id));
+  for (const rows of unresolvedBySlug.values()) {
+    rows.sort((a, b) => Number(a.sequence) - Number(b.sequence));
+    destinations.push(toDestinationRefusal(rows[rows.length - 1]!, original.slug, original.id));
   }
-  if (destinations.length === 0 && bySlug.size === 0 && root.completion.state !== 'committed') {
+  if (destinations.length === 0 && (hasUninspectableUncommitted || (!sawAnyEntity && rootCompletion.state !== 'committed'))) {
     return null;
   }
   return { resolved: destinations.length === 0, destinations };

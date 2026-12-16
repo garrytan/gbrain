@@ -18,7 +18,12 @@ import { MinionQueue } from '../src/core/minions/queue.ts';
 import { MinionWorker } from '../src/core/minions/worker.ts';
 import { makeFactsAbsorbHandler } from '../src/core/minions/handlers/facts-absorb.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
-import { factsAbsorbWriteKey } from '../src/core/facts/dead-absorb-retry.ts';
+import { classifyDeadFactsAbsorb, factsAbsorbWriteKey, FACTS_ABSORB_RETRY_STATE_KEY } from '../src/core/facts/dead-absorb-retry.ts';
+import { classifyJobError } from '../src/core/minions/error-classify.ts';
+import { writeFactsAbsorbFailure } from '../src/core/facts/absorb-log.ts';
+import { inspectManagedFactsBatchRefusals } from '../src/core/persistence/facts-maintenance.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { OperationError } from '../src/core/ops/contract.ts';
 import { factsExtractionEntry } from '../src/commands/doctor/checks/knowledge-health.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import type { Check } from '../src/commands/doctor.ts';
@@ -34,26 +39,27 @@ const CHAT_MODEL = 'anthropic:claude-sonnet-4-6';
 
 async function runDoctorCheck(
   engine: ManagedBrain['engine'],
-  opts: { remote?: boolean; sourceIds?: string[] } = {},
+  opts: { remote?: boolean; sourceIds?: string[]; entryDeadlineAt?: number } = {},
 ): Promise<Check> {
   const checks = await factsExtractionEntry.run({
     engine,
     progress: { heartbeat() {} },
     remote: opts.remote,
     sourceIds: opts.sourceIds,
+    entryDeadlineAt: opts.entryDeadlineAt,
   } as unknown as DoctorContext) as Check[];
   expect(checks).toHaveLength(1);
   return checks[0]!;
 }
 
-async function createPage(brain: ManagedBrain, slug: string, type: string, title: string, body: string): Promise<{ requestId: string; rowId: string; pageId: number; revision: string }> {
+async function createPage(brain: ManagedBrain, slug: string, type: string, title: string, body: string, extraFm = ''): Promise<{ requestId: string; rowId: string; pageId: number; revision: string }> {
   const requestId = randomUUID();
   await submitPageMutation(brain.ctx, {
     operation: 'put_page',
     params: {
       slug,
       request_id: requestId,
-      content: `---\ntitle: ${title}\ntype: ${type}\n---\n# ${title}\n\n${body}\n`,
+      content: `---\ntitle: ${title}\ntype: ${type}${extraFm ? `\n${extraFm}` : ''}\n---\n# ${title}\n\n${body}\n`,
     },
   });
   const [req] = await brain.engine.executeRaw<{ id: string }>('SELECT id::text FROM persistence_requests WHERE request_id=$1::uuid', [requestId]);
@@ -84,6 +90,7 @@ async function runDeadFactsAbsorbJob(
   }));
   __setEmbedTransportForTests((async ({ values }: { values: string[] }) => ({ embeddings: values.map(() => Array(1536).fill(0.01)) })) as never);
 
+  await brain.engine.executeRaw("DELETE FROM minion_jobs WHERE name='facts-absorb' AND status='waiting'");
   const queue = new MinionQueue(brain.engine);
   const job = await queue.add('facts-absorb', {
     slug: origin.slug,
@@ -95,9 +102,9 @@ async function runDeadFactsAbsorbJob(
     persistence_request_id: origin.rowId,
     page_id: origin.pageId,
     revision: origin.revision,
-  }, { queue: 'default', idempotency_key: factsAbsorbWriteKey(origin.rowId), max_attempts: 5, backoff_delay: 1_000 });
+  }, { queue: 'gst-6991-test', idempotency_key: factsAbsorbWriteKey(origin.rowId), max_attempts: 5, backoff_delay: 1_000 });
 
-  const worker = new MinionWorker(brain.engine, { pollInterval: 25, queue: 'default' });
+  const worker = new MinionWorker(brain.engine, { pollInterval: 25, queue: 'gst-6991-test' });
   worker.register('facts-absorb', makeFactsAbsorbHandler(brain.engine));
   const loop = worker.start();
   try {
@@ -350,8 +357,280 @@ for (const backend of testBackends()) {
       expect((afterSettleB.details as Record<string, any>).facts_absorb.jobs_still_dead).toBe(1);
       expect((afterSettleB.details as Record<string, any>).facts_absorb.dead_jobs[0].id).toBe(jobA.id);
     }, { databaseUrl }), 120_000);
+
+    test('Pass 1 regressions: skipped_reason/fence_refused non-supersession, exhausted retry clear, conversation sourceIds isolation, retryJob clears stale result, and entryDeadlineAt truncation', () => managedBrain(async (brain) => {
+      const { engine } = brain;
+      const queue = new MinionQueue(engine);
+
+      // (a) skipped_reason and fence_refused completions do NOT supersede an earlier dead job.
+      const deadJob = await queue.add('facts-absorb', { slug: 'notes/origin-skip-reason', sourceId: 'default' }, { queue: 'default' });
+      await engine.executeRaw(
+        "UPDATE minion_jobs SET status='dead', error_text='source_changed', result=$2::jsonb, finished_at=now()-INTERVAL '30 hours', updated_at=now()-INTERVAL '30 hours' WHERE id=$1",
+        [deadJob.id, {
+          job_outcome: 'refused',
+          refusal: {
+            code: 'source_changed',
+            origin_slug: 'notes/origin-skip-reason',
+            target_slug: 'entities/stale-target',
+            target_request_id: randomUUID(),
+            reason: 'canonical_file_missing',
+          },
+        }],
+      );
+      const skippedReasonJob = await queue.add('facts-absorb', { slug: 'notes/origin-skip-reason', sourceId: 'default' }, { queue: 'default' });
+      await engine.executeRaw(
+        "UPDATE minion_jobs SET status='completed', result=$2::jsonb, finished_at=now(), updated_at=now() WHERE id=$1",
+        [skippedReasonJob.id, { mode: 'inline', inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped_reason: 'malformed_output' }],
+      );
+      const fenceRefusedJob = await queue.add('facts-absorb', { slug: 'notes/origin-skip-reason', sourceId: 'default' }, { queue: 'default' });
+      await engine.executeRaw(
+        "UPDATE minion_jobs SET status='completed', result=$2::jsonb, finished_at=now(), updated_at=now() WHERE id=$1",
+        [fenceRefusedJob.id, { mode: 'inline', inserted: 0, fence_refused: 1 }],
+      );
+      const afterNonClean = await runDoctorCheck(engine);
+      expect(afterNonClean.status).toBe('warn');
+      expect((afterNonClean.details as Record<string, any>).facts_absorb.jobs_still_dead).toBe(1);
+
+      // (b) entryDeadlineAt already elapsed -> fail-closed truncated: true and status='warn'.
+      const timedOut = await runDoctorCheck(engine, { entryDeadlineAt: Date.now() - 1000 });
+      expect(timedOut.status).toBe('warn');
+      expect((timedOut.details as Record<string, any>).facts_absorb.truncated).toBe(true);
+
+      // (c) retryJob clears stale result so a later non-refusal failure does not inherit stale target attribution.
+      const retried = await queue.retryJob(deadJob.id);
+      expect(retried?.status).toBe('waiting');
+      expect(retried?.result).toBeNull();
+      await engine.executeRaw(
+        "UPDATE minion_jobs SET status='dead', error_text='transient failure without refusal', finished_at=now(), updated_at=now() WHERE id=$1",
+        [deadJob.id],
+      );
+      const afterNonRefusal = await runDoctorCheck(engine);
+      expect((afterNonRefusal.details as Record<string, any>).facts_absorb.dead_jobs[0].destinations).toBeUndefined();
+
+      // (d) Exhausted retry entry cleared when a newer clean completed job lands.
+      const reqId = randomUUID();
+      const exKey = factsAbsorbWriteKey(reqId);
+      const exJob = await queue.add('facts-absorb', { slug: 'notes/exhausted-origin', sourceId: 'default', persistence_request_id: reqId }, { queue: 'default', idempotency_key: exKey });
+      await engine.executeRaw(
+        "UPDATE minion_jobs SET status='dead', error_text='[facts-extract] provider_error (model=test) (cause=network)', finished_at=now()-INTERVAL '48 hours', updated_at=now()-INTERVAL '48 hours' WHERE id=$1",
+        [exJob.id],
+      );
+      await engine.setConfig(FACTS_ABSORB_RETRY_STATE_KEY, JSON.stringify({
+        version: 1,
+        keys: {
+          [exKey]: {
+            job_id: exJob.id, slug: 'notes/exhausted-origin', source_id: 'default',
+            class: 'provider', first_dead_at: new Date(Date.now() - 48 * 3600_000).toISOString(),
+            resubmits: 3, last_resubmit_at: new Date(Date.now() - 2 * 3600_000).toISOString(), cleared_at: null,
+          },
+        },
+      }));
+      // Resolve both deadJob and exJob with newer clean completed jobs.
+      const clean1 = await queue.add('facts-absorb', { slug: 'notes/origin-skip-reason', sourceId: 'default' }, { queue: 'default' });
+      const clean2 = await queue.add('facts-absorb', { slug: 'notes/exhausted-origin', sourceId: 'default' }, { queue: 'default' });
+      await engine.executeRaw(
+        "UPDATE minion_jobs SET status='completed', result=$2::jsonb, finished_at=now(), updated_at=now() WHERE id=ANY($1::int[])",
+        [[clean1.id, clean2.id], { mode: 'inline', inserted: 1, duplicate: 0, superseded: 0, fact_ids: [] }],
+      );
+      const afterExhaustedResolved = await runDoctorCheck(engine);
+      expect(afterExhaustedResolved.status).toBe('ok');
+      expect((afterExhaustedResolved.details as Record<string, any>)?.facts_absorb_retry?.exhausted ?? []).toHaveLength(0);
+
+      // (e) conversationPipelineNote enforces sourceIds confinement for remote callers.
+      await createPage(brain, 'conversations/private-default-chat', 'conversation', 'Private Default Chat', 'Conversation text.');
+      const localCheck = await runDoctorCheck(engine, { remote: false });
+      expect((localCheck.details as Record<string, any>)?.conversation_pipeline?.pages).toBe(1);
+      const scopedOther = await runDoctorCheck(engine, { remote: true, sourceIds: ['other-source'] });
+      expect(scopedOther.message).not.toContain('conversation_pipeline');
+      expect((scopedOther.details as Record<string, any>)?.conversation_pipeline).toBeUndefined();
+      const scopedEmpty = await runDoctorCheck(engine, { remote: true, sourceIds: [] });
+      expect((scopedEmpty.details as Record<string, any>)?.conversation_pipeline).toBeUndefined();
+    }, { databaseUrl }), 120_000);
+
+    test('Pass 1 regressions: compacted multi-entity batch fails closed, partial entity-moved-retry preserves unfollowed multi-part refusal, and 101-row scan cap sets truncated', () => managedBrain(async (brain) => {
+      const { engine } = brain;
+      const { digest } = await import('../src/core/persistence/digest.ts');
+      const reqIdOf = (batchKey: string, slug: string, part = 1): string => {
+        const hex = digest(part === 1 ? [batchKey, slug] : [batchKey, slug, part]);
+        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+      };
+
+      const destA = 'entities/entity-alpha';
+      const destB = 'entities/entity-beta';
+      for (const [slug, title] of [[destA, 'Alpha'], [destB, 'Beta']]) {
+        await createPage(brain, slug, 'entity', title, 'Entity page.');
+      }
+      const origRes = await createPage(brain, 'notes/compacted-origin', 'note', 'Compacted Origin', 'Mentions Alpha and Beta.');
+      const origReqId = origRes.rowId;
+      const [origRow] = await engine.executeRaw<Record<string, any>>('SELECT * FROM persistence_requests WHERE id=$1::uuid', [origReqId]);
+      const principal = { kind: origRow.principal_kind, id: origRow.principal_id };
+      const rootBatchKey = digest(['managed-facts-v1', principal, origRow.source_incarnation, origRow.id]);
+
+      // (a) Compacted multi-entity batch: entity A committed (outcome.batch_key set), entity B failed (outcome={}),
+      // completion compacted (intent=NULL, compacted=true, state='conflict').
+      const entAId = randomUUID();
+      const entBId = randomUUID();
+      const compId = randomUUID();
+      await engine.transaction(async tx => {
+        await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
+        await tx.executeRaw(
+          `INSERT INTO persistence_requests (id, request_id, digest, authority, intent_bytes, terminal_reservation, operation, source_id, source_incarnation, principal_kind, principal_id, slug, state, intent, outcome, compacted, error_code)
+           VALUES
+             ($1::uuid, $2::uuid, 'd-a', $14::jsonb, 0, 0, 'extract_facts', $8, $9::uuid, $10, $11, $12, 'committed', NULL, $3::jsonb, true, NULL),
+             ($4::uuid, $5::uuid, 'd-b', $14::jsonb, 0, 0, 'extract_facts', $8, $9::uuid, $10, $11, $13, 'conflict', NULL, '{}'::jsonb, true, 'source_changed'),
+             ($6::uuid, $7::uuid, 'd-c', $14::jsonb, 0, 0, 'extract_facts', $8, $9::uuid, $10, $11, '__managed_facts_complete__', 'conflict', NULL, '{}'::jsonb, true, 'source_changed')`,
+          [
+            entAId, reqIdOf(rootBatchKey, destA), { kind: 'managed_facts_entity', batch_key: rootBatchKey },
+            entBId, reqIdOf(rootBatchKey, destB),
+            compId, reqIdOf(rootBatchKey, '__managed_facts_complete__'),
+            origRow.source_id, origRow.source_incarnation, origRow.principal_kind, origRow.principal_id, destA, destB, origRow.authority,
+          ],
+        );
+      });
+      // Must fail closed (return null, NEVER { resolved: true }) and perform zero unindexed TOAST scan!
+      const compactedCheck = await inspectManagedFactsBatchRefusals(engine, origReqId);
+      expect(compactedCheck).toBeNull();
+
+      // (b) Multi-part entity: root has part 1 (revision_conflict) + part 2 (source_changed);
+      // entity-moved-retry commits ONLY part 1 -> must remain unresolved with part 2!
+      const origRes2 = await createPage(brain, 'notes/multipart-origin', 'note', 'Multipart Origin', 'Content.');
+      const origReqId2 = origRes2.rowId;
+      const [origRow2] = await engine.executeRaw<Record<string, any>>('SELECT * FROM persistence_requests WHERE id=$1::uuid', [origReqId2]);
+      const rootKey2 = digest(['managed-facts-v1', principal, origRow2.source_incarnation, origRow2.id]);
+      const followKey2 = digest([rootKey2, 'entity-moved-retry', 1]);
+      const p1Id = randomUUID();
+      const p2Id = randomUUID();
+      const rCompId = randomUUID();
+      const f1Id = randomUUID();
+      const fCompId = randomUUID();
+      await engine.transaction(async tx => {
+        await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
+        await tx.executeRaw(
+          `INSERT INTO persistence_requests (id, request_id, digest, authority, intent_bytes, terminal_reservation, operation, source_id, source_incarnation, principal_kind, principal_id, slug, state, intent, outcome, error_code, error_detail)
+           VALUES
+             ($1::uuid, $2::uuid, 'd-p1', $16::jsonb, 0, 0, 'extract_facts', $11, $12::uuid, $13, $14, $15, 'conflict', $3::jsonb, '{}'::jsonb, 'revision_conflict', '{}'::jsonb),
+             ($4::uuid, $5::uuid, 'd-p2', $16::jsonb, 0, 0, 'extract_facts', $11, $12::uuid, $13, $14, $15, 'conflict', $6::jsonb, '{}'::jsonb, 'source_changed', $7::jsonb),
+             ($8::uuid, $9::uuid, 'd-rc', $16::jsonb, 0, 0, 'extract_facts', $11, $12::uuid, $13, $14, '__managed_facts_complete__', 'conflict', $10::jsonb, '{}'::jsonb, 'source_changed', '{}'::jsonb)`,
+          [
+            p1Id, reqIdOf(rootKey2, destA, 1), { kind: 'managed_facts_entity', batchKey: rootKey2, part: { index: 1, of: 2, deferred_facts: 1, follow_up: [reqIdOf(rootKey2, destA, 2)] }, facts: [{ claim: 'p1' }] },
+            p2Id, reqIdOf(rootKey2, destA, 2), { kind: 'managed_facts_entity', batchKey: rootKey2, part: { index: 2, of: 2, deferred_facts: 0, follow_up: [] }, facts: [{ claim: 'p2' }] },
+            { reason: 'canonical_file_missing' },
+            rCompId, reqIdOf(rootKey2, '__managed_facts_complete__'), { kind: 'managed_facts_complete', batchKey: rootKey2, children: [p1Id, p2Id] },
+            origRow2.source_id, origRow2.source_incarnation, origRow2.principal_kind, origRow2.principal_id, destA, origRow2.authority,
+          ],
+        );
+        await tx.executeRaw(
+          `INSERT INTO persistence_requests (id, request_id, digest, authority, intent_bytes, terminal_reservation, operation, source_id, source_incarnation, principal_kind, principal_id, slug, state, intent, outcome)
+           VALUES
+             ($1::uuid, $2::uuid, 'd-f1', $14::jsonb, 0, 0, 'extract_facts', $7, $8::uuid, $9, $10, $11, 'committed', $3::jsonb, $4::jsonb),
+             ($5::uuid, $6::uuid, 'd-fc', $14::jsonb, 0, 0, 'extract_facts', $7, $8::uuid, $9, $10, '__managed_facts_complete__', 'committed', $12::jsonb, $13::jsonb)`,
+          [
+            f1Id, reqIdOf(followKey2, destA), { kind: 'managed_facts_entity', batchKey: followKey2, facts: [{ claim: 'p1' }] }, { kind: 'managed_facts_entity', batch_key: followKey2 },
+            fCompId, reqIdOf(followKey2, '__managed_facts_complete__'),
+            origRow2.source_id, origRow2.source_incarnation, origRow2.principal_kind, origRow2.principal_id, destA,
+            { kind: 'managed_facts_complete', batchKey: followKey2, children: [f1Id] }, { kind: 'managed_facts_complete', batch_key: followKey2, entity_requests: 1 }, origRow2.authority,
+          ],
+        );
+      });
+      const multipartCheck = await inspectManagedFactsBatchRefusals(engine, origReqId2);
+      expect(multipartCheck).not.toBeNull();
+      expect(multipartCheck!.resolved).toBe(false);
+      expect(multipartCheck!.destinations).toHaveLength(1);
+      expect(multipartCheck!.destinations[0]!.target_slug).toBe(destA);
+      expect(multipartCheck!.destinations[0]!.target_request_id).toBe(reqIdOf(rootKey2, destA, 2));
+      expect(multipartCheck!.destinations[0]!.reason).toBe('canonical_file_missing');
+
+      // (c) 101 dead rows hitting DEAD_FACTS_ABSORB_SCAN_LIMIT (100) surfaces truncated: true and status='warn'
+      // even when every scanned row resolved via a committed follow-up batch.
+      const resolvedOrig = await createPage(brain, 'notes/resolved-cap-origin', 'note', 'Resolved Cap', 'Resolved Cap body.');
+      const resolvedOrigId = resolvedOrig.rowId;
+      const [resOrigRow] = await engine.executeRaw<Record<string, any>>('SELECT * FROM persistence_requests WHERE id=$1::uuid', [resolvedOrigId]);
+      const resRootKey = digest(['managed-facts-v1', principal, resOrigRow.source_incarnation, resOrigRow.id]);
+      const resEntId = randomUUID();
+      const resCompId = randomUUID();
+      await engine.transaction(async tx => {
+        await tx.executeRaw("SELECT set_config('gbrain.persistence_protocol','2',true)");
+        await tx.executeRaw(
+          `INSERT INTO persistence_requests (id, request_id, digest, authority, intent_bytes, terminal_reservation, operation, source_id, source_incarnation, principal_kind, principal_id, slug, state, intent, outcome)
+           VALUES
+             ($1::uuid, $2::uuid, 'd-r1', $14::jsonb, 0, 0, 'extract_facts', $7, $8::uuid, $9, $10, $11, 'committed', $3::jsonb, $4::jsonb),
+             ($5::uuid, $6::uuid, 'd-rc', $14::jsonb, 0, 0, 'extract_facts', $7, $8::uuid, $9, $10, '__managed_facts_complete__', 'committed', $12::jsonb, $13::jsonb)`,
+          [
+            resEntId, reqIdOf(resRootKey, destA), { kind: 'managed_facts_entity', batchKey: resRootKey, facts: [{ claim: 'ok' }] }, { kind: 'managed_facts_entity', batch_key: resRootKey },
+            resCompId, reqIdOf(resRootKey, '__managed_facts_complete__'),
+            resOrigRow.source_id, resOrigRow.source_incarnation, resOrigRow.principal_kind, resOrigRow.principal_id, destA,
+            { kind: 'managed_facts_complete', batchKey: resRootKey, children: [resEntId] }, { kind: 'managed_facts_complete', batch_key: resRootKey, entity_requests: 1 }, resOrigRow.authority,
+          ],
+        );
+      });
+      const queue = new MinionQueue(engine);
+      // Oldest row (#1): genuinely unresolved dead job (falls past the 100-row cap).
+      const oldestUnresolved = await queue.add('facts-absorb', { slug: 'notes/oldest-unresolved', sourceId: 'default' }, { queue: 'default' });
+      await engine.executeRaw("UPDATE minion_jobs SET status='dead', error_text='oldest unresolved', finished_at=now()-INTERVAL '48 hours' WHERE id=$1", [oldestUnresolved.id]);
+      // Newest 100 rows: dead jobs whose managed-facts batch already committed (all 100 resolve during scan).
+      for (let i = 0; i < 100; i++) {
+        const j = await queue.add('facts-absorb', { slug: `notes/resolved-cap-${i}`, sourceId: 'default', persistence_request_id: resolvedOrigId }, { queue: 'default' });
+        await engine.executeRaw("UPDATE minion_jobs SET status='dead', error_text='resolved later', finished_at=now()-INTERVAL '48 hours' WHERE id=$1", [j.id]);
+      }
+      const capCheck = await runDoctorCheck(engine);
+      expect(capCheck.status).toBe('warn');
+      expect((capCheck.details as Record<string, any>).facts_absorb.truncated).toBe(true);
+      expect(capCheck.message).toContain('cap');
+    }, { databaseUrl }), 120_000);
+
+    test('Pass 1 regressions: get_ingest_log blocks remote leak of restricted destination slug & write_refused preserves long attribution', () => managedBrain(async (brain) => {
+      const { engine } = brain;
+      const originSlug = 'notes/public-origin-log';
+      const secretDest = 'entities/private-restricted-destination-entity-with-long-name-0123456789';
+      await createPage(brain, originSlug, 'note', 'Public Origin', 'Public origin content.');
+      await createPage(brain, secretDest, 'entity', 'Private Secret Dest', 'Secret destination content.', 'visibility: private');
+      const targetReqId = randomUUID();
+      const origReqId = randomUUID();
+      const err = new OperationError('source_changed', 'The canonical file was modified externally outside coordinated publication.');
+      (err as unknown as Record<symbol, unknown>)[Symbol.for('gbrain.factsRefusalAttribution')] = {
+        target_slug: secretDest,
+        target_request_id: targetReqId,
+        original_request_id: origReqId,
+        reason: 'file_database_drift',
+      };
+      await writeFactsAbsorbFailure(engine, originSlug, err, 'default');
+
+      // Local caller sees full attribution without 240-char truncation clipping original_request_id or message.
+      const localRes = await dispatchToolCall(engine, 'get_ingest_log', { limit: 10 }, { remote: false });
+      const localLog = JSON.parse(localRes.content[0]!.text) as Array<Record<string, any>>;
+      const localRow = localLog.find(r => r.source_ref === originSlug && r.source_type === 'facts:absorb');
+      expect(localRow).toBeDefined();
+      expect(localRow!.pages_updated).toEqual([secretDest]);
+      expect(localRow!.summary).toContain(`target=${secretDest}`);
+      expect(localRow!.summary).toContain(`request_id=${targetReqId}`);
+      expect(localRow!.summary).toContain(`original_request_id=${origReqId}`);
+      expect(localRow!.summary).toContain('modified externally');
+
+      // Remote world-only reader (no private-pages grant) can read originSlug but NOT private secretDest -> row MUST be hidden!
+      const remoteRes = await dispatchToolCall(engine, 'get_ingest_log', { limit: 10 }, {
+        remote: true,
+        sourceId: 'default',
+      });
+      const remoteLog = JSON.parse(remoteRes.content[0]!.text) as Array<Record<string, any>>;
+      expect(remoteLog.some(r => r.source_ref === originSlug || String(r.summary ?? '').includes(secretDest))).toBe(false);
+    }, { databaseUrl }), 120_000);
   });
 }
+
+describe('GST-6991 Pass 1 unit regressions: attribution suffix never causes error misclassification', () => {
+  test('classifyDeadFactsAbsorb and classifyJobError ignore destination slug keywords and 401/429/500 UUID fragments', () => {
+    const errWithCreditSlugAnd401Uuid =
+      'The canonical file was removed outside coordinated publication. ' +
+      '(target=companies/credit-billing-500-timeout, reason=canonical_file_missing, ' +
+      'request_id=40100000-4290-4012-8000-500000000503, original_request_id=42900000-4010-4000-8000-000000000401)';
+    expect(classifyJobError(errWithCreditSlugAnd401Uuid)).toBe('unknown');
+    expect(classifyDeadFactsAbsorb(errWithCreditSlugAnd401Uuid)).toBe('not_retryable');
+    expect(classifyDeadFactsAbsorb('429 too many requests', { job_outcome: 'refused', refusal: { code: 'source_changed' } })).toBe('not_retryable');
+    // Genuine provider/config errors without refusal metadata still classify accurately.
+    expect(classifyJobError('HTTP 429 rate limit exceeded')).toBe('rate_limit');
+    expect(classifyDeadFactsAbsorb('[facts-extract] provider_error (model=x) (cause=rate_limit)')).toBe('provider');
+  });
+});
 
 describe('GST-6991 PR 1 fresh-install CLI journey: aged dead job warns and retry clears', () => {
   let home: string;

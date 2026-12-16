@@ -117,14 +117,16 @@ export async function writeFactsAbsorbLog(
   reason: FactsAbsorbReason,
   detail: string,
   sourceId: string = 'default',
+  pagesUpdated: string[] = [],
 ): Promise<void> {
   try {
-    const cleanedDetail = (detail ?? '').toString().slice(0, 240);
+    const maxDetail = reason === 'write_refused' ? 480 : 240;
+    const cleanedDetail = (detail ?? '').toString().slice(0, maxDetail);
     await engine.logIngest({
       source_id: sourceId,
       source_type: 'facts:absorb',
       source_ref: ref,
-      pages_updated: [],
+      pages_updated: pagesUpdated,
       summary: `${reason}: ${cleanedDetail}`,
     });
   } catch (e) {
@@ -194,11 +196,15 @@ export async function writeFactsAbsorbFailure(
       target_request_id?: string;
       original_request_id?: string | null;
       reason?: string | null;
+      destinations?: Array<{ target_slug?: string }>;
     } | undefined;
     const targetDetail = attr?.target_slug
       ? ` target=${attr.target_slug}${attr.reason ? ` reason=${attr.reason}` : ''}${attr.target_request_id ? ` request_id=${attr.target_request_id}` : ''}${attr.original_request_id ? ` original_request_id=${attr.original_request_id}` : ''}`
       : '';
-    await writeFactsAbsorbLog(engine, ref, 'write_refused', `${refusal} (${errorType})${targetDetail}: ${message}`, sourceId);
+    const pagesUpdated = attr?.target_slug
+      ? [...new Set([attr.target_slug, ...(attr.destinations ?? []).map(d => d.target_slug).filter((s): s is string => typeof s === 'string' && s.length > 0)])]
+      : [];
+    await writeFactsAbsorbLog(engine, ref, 'write_refused', `${refusal} (${errorType})${targetDetail}: ${message}`, sourceId, pagesUpdated);
     return;
   }
   const globalClass = classifyGlobalLlmError(err);

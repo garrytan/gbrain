@@ -223,8 +223,12 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
     const failures = rows.filter(r => !notFailures.includes(r.reason));
     const incidents = failures.reduce((sum, r) => sum + (Number(r.n) || 0), 0);
     const agesOutAt = incidents ? new Date(Math.max(...failures.map(r => new Date(r.newest).getTime())) + 24 * 3600_000).toISOString() : null;
-    const dead = await factsAbsorbJobsStillDead(engine, sourceIds);
-    const deadSentence = formatDeadFactsAbsorbSentence(dead, remote);
+    const dead = await factsAbsorbJobsStillDead(engine, sourceIds, ctx.entryDeadlineAt);
+    const deadSentence = dead.total > 0
+      ? formatDeadFactsAbsorbSentence(dead, remote) + (dead.truncated ? ' (scan cap reached; older dead jobs may remain unresolved).' : '')
+      : dead.truncated
+        ? 'Dead facts-absorb scan hit its cap before inspecting older rows; older dead facts-absorb jobs may remain unresolved.'
+        : '';
 
     if (rows.length === 0) {
       // Zero failure rows is only "healthy" when extraction is actually
@@ -312,8 +316,8 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
       });
     }
     const check = checks[checks.length - 1];
-    if (check && (rows.length > 0 || dead.total > 0)) {
-      if (dead.total > 0) check.status = 'warn';
+    if (check && (rows.length > 0 || dead.total > 0 || dead.truncated)) {
+      if (dead.total > 0 || dead.truncated) check.status = 'warn';
       if (deadSentence) check.message = `${check.message} ${deadSentence}`;
       check.details = { ...(check.details ?? {}),
         facts_absorb: {
@@ -334,7 +338,7 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
     const retry = rawRetry ? {
       ...rawRetry,
       not_retryable: dead.truncated ? rawRetry.not_retryable : rawRetry.not_retryable.filter(n => dead.unresolvedIds.has(n.job_id)),
-      exhausted: sourceIds !== null && !dead.truncated ? rawRetry.exhausted.filter(e => dead.unresolvedIds.has(e.job_id)) : rawRetry.exhausted,
+      exhausted: dead.truncated ? rawRetry.exhausted : rawRetry.exhausted.filter(e => dead.unresolvedIds.has(e.job_id)),
     } : null;
     if (check && retry && (retry.pending || retry.exhausted.length || retry.not_retryable.length)) {
       const retryDetails = remote ? {
@@ -352,7 +356,7 @@ async function runFactsExtraction(ctx: DoctorContext): Promise<Check[]> {
           'Read-only: lists the dead facts-absorb jobs the maintenance pass stopped re-submitting, each with its reset command.', 'facts_extraction_health');
       }
     }
-    const note = await conversationPipelineNote(engine);
+    const note = await conversationPipelineNote(engine, sourceIds);
     if (note && check) {
       check.message = `${check.message} ${note.message}`;
       check.details = { ...(check.details ?? {}), conversation_pipeline: note.details };
@@ -484,7 +488,7 @@ function buildDeadFactsAbsorbFix(newestDead: DeadFactsAbsorbJob, remote: boolean
  * A job is superseded only by a later non-skipped, non-partially-refused completed facts-absorb job for the same
  * page, or when its managed-facts batch and follow-ups in persistence_requests have committed every destination.
  */
-async function factsAbsorbJobsStillDead(engine: ReturnType<typeof connectedEngine>, sourceIds: string[] | null): Promise<DeadFactsAbsorbSummary> {
+async function factsAbsorbJobsStillDead(engine: ReturnType<typeof connectedEngine>, sourceIds: string[] | null, deadlineAt?: number): Promise<DeadFactsAbsorbSummary> {
   if (sourceIds !== null && sourceIds.length === 0) return { total: 0, jobs: [], unresolvedIds: new Set() };
   try {
     const rows = await engine.executeRaw<{
@@ -508,7 +512,9 @@ async function factsAbsorbJobsStillDead(engine: ReturnType<typeof connectedEngin
             SELECT 1 FROM minion_jobs k
              WHERE k.name = 'facts-absorb' AND k.status = 'completed'
                AND COALESCE(k.result->>'skipped', '') = ''
+               AND COALESCE(k.result->>'skipped_reason', '') = ''
                AND CASE WHEN jsonb_typeof(k.result->'refused') = 'array' THEN jsonb_array_length(k.result->'refused') = 0 ELSE true END
+               AND CASE WHEN jsonb_typeof(k.result->'fence_refused') = 'number' THEN (k.result->>'fence_refused')::numeric = 0 ELSE true END
                AND k.id > j.id
                AND k.data->>'slug' = j.data->>'slug'
                AND COALESCE(k.data->>'sourceId', 'default') = COALESCE(j.data->>'sourceId', 'default'))
@@ -517,7 +523,12 @@ async function factsAbsorbJobsStillDead(engine: ReturnType<typeof connectedEngin
       sourceIds !== null ? [sourceIds] : undefined,
     );
     const unresolved: DeadFactsAbsorbJob[] = [];
+    let truncated = rows.length >= DEAD_FACTS_ABSORB_SCAN_LIMIT;
     for (const row of rows) {
+      if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+        truncated = true;
+        break;
+      }
       const originalRequestId = row.persistence_request_id && UUID_RE.test(row.persistence_request_id) ? row.persistence_request_id : null;
       let destinations: ManagedFactsDestinationRefusal[] = [];
       if (originalRequestId) {
@@ -541,7 +552,7 @@ async function factsAbsorbJobsStillDead(engine: ReturnType<typeof connectedEngin
       total: unresolved.length,
       jobs: unresolved.slice(0, 5),
       unresolvedIds: new Set(unresolved.map(j => j.id)),
-      ...(rows.length >= DEAD_FACTS_ABSORB_SCAN_LIMIT ? { truncated: true } : {}),
+      ...(truncated ? { truncated: true } : {}),
     };
   } catch (err) {
     if (isMissingSchemaObject(err, 'table', 'minion_jobs') || isMissingSchemaObject(err, 'table', 'persistence_requests')) return { total: 0, jobs: [], unresolvedIds: new Set() };
@@ -567,6 +578,9 @@ async function persistentWriterContention(engine: ReturnType<typeof connectedEng
             SELECT 1 FROM minion_jobs j
              WHERE j.name = 'facts-absorb' AND j.status = 'completed' AND j.finished_at >= l.created_at
                AND COALESCE(j.result->>'skipped', '') = ''
+               AND COALESCE(j.result->>'skipped_reason', '') = ''
+               AND CASE WHEN jsonb_typeof(j.result->'refused') = 'array' THEN jsonb_array_length(j.result->'refused') = 0 ELSE true END
+               AND CASE WHEN jsonb_typeof(j.result->'fence_refused') = 'number' THEN (j.result->>'fence_refused')::numeric = 0 ELSE true END
                AND j.data->>'slug' = l.source_ref AND COALESCE(j.data->>'sourceId', 'default') = l.source_id)
         GROUP BY l.source_id
        HAVING COUNT(*) > 10 OR MIN(l.created_at) < now() - INTERVAL '1 hour'
@@ -585,7 +599,8 @@ async function persistentWriterContention(engine: ReturnType<typeof connectedEng
  * facts backfill. When such pages exist and the backfill is off, name the
  * opt-in and its spend caps; enabling it is the user's call.
  */
-async function conversationPipelineNote(engine: ReturnType<typeof connectedEngine>) {
+async function conversationPipelineNote(engine: ReturnType<typeof connectedEngine>, sourceIds: string[] | null) {
+  if (sourceIds !== null && sourceIds.length === 0) return null;
   const { CONVERSATION_PIPELINE_TYPES, CONVERSATION_PIPELINE_ENABLE_KEY, BACKSTOP_RESCUE_SLUG_PREFIXES } =
     await import('../../../core/facts/eligibility.ts');
   const { loadCfg } = await import('../../../core/cycle/conversation-facts-backfill.ts');
@@ -593,8 +608,11 @@ async function conversationPipelineNote(engine: ReturnType<typeof connectedEngin
   if (cfg.enabled) return null;
   const [row] = await engine.executeRaw<{ n: number }>(
     `SELECT count(*)::int AS n FROM pages
-      WHERE deleted_at IS NULL AND type = ANY($1::text[]) AND NOT (slug LIKE ANY($2::text[]))`,
-    [CONVERSATION_PIPELINE_TYPES, BACKSTOP_RESCUE_SLUG_PREFIXES.map(p => `${p}%`)]);
+      WHERE deleted_at IS NULL AND type = ANY($1::text[]) AND NOT (slug LIKE ANY($2::text[]))
+        ${sourceIds !== null ? 'AND source_id = ANY($3::text[])' : ''}`,
+    sourceIds !== null
+      ? [CONVERSATION_PIPELINE_TYPES, BACKSTOP_RESCUE_SLUG_PREFIXES.map(p => `${p}%`), sourceIds]
+      : [CONVERSATION_PIPELINE_TYPES, BACKSTOP_RESCUE_SLUG_PREFIXES.map(p => `${p}%`)]);
   const pages = Number(row?.n ?? 0);
   if (pages === 0) return null;
   const caps = `$${cfg.maxCostUsd.toFixed(2)} per source and $${cfg.maxTotalCostUsd.toFixed(2)} per cycle, ` +
