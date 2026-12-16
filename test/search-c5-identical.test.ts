@@ -100,6 +100,7 @@ async function capture(engine: PGLiteEngine): Promise<Record<string, unknown>> {
     // verify both arrived, then compare every non-telemetry retrieval field fail-closed.
     expect(rawRetrieval.timings).toBeDefined();
     expect(rawRetrieval.outcome).toBeDefined();
+    expect(rawRetrieval.cost).toBeUndefined();
     out[`${name} ${args.query}`] = { content: res.content.map(c => c.text), retrieval: stripNonDeterministicTelemetry(rawRetrieval) };
   }
   return out;
@@ -141,8 +142,6 @@ describe('byte-identical results before and after C5', () => {
     expect(w['search Numbat Labs payment terms'].content[0]).toContain('contracts/amendment-one');
     expect(JSON.stringify(got.without)).not.toContain('Saved facts');
   });
-
-
 });
 
 describe('declaration keyword precheck', () => {
