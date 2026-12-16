@@ -4,7 +4,7 @@
  * local owner's mutes and week-1 discovery controls run engine-free so they
  * never contend with a resident PGLite `gbrain serve`.
  */
-import { writeStdoutFinal, setCliExitVerdict } from '../../core/cli-force-exit.ts';
+import { jsonRequested, writeStdoutFinal, setCliExitVerdict } from '../../core/cli-force-exit.ts';
 import { mutedNoticeCodes, setNoticeMuted, unmuteNoticeForOwner } from '../../core/notice-ledger.ts';
 import { MUTEABLE_NOTICE_CODES } from '../../core/ops/notices.ts';
 import { opError } from '../../core/ops/contract.ts';
@@ -29,7 +29,7 @@ Muteable codes: ${MUTEABLE_NOTICE_CODES.join(', ')}
 
 export async function run(args: string[]): Promise<void> {
   const [sub, arg2] = args.filter(a => !a.startsWith('-'));
-  const json = args.includes('--json');
+  const json = jsonRequested(args);
   if (!sub || args.includes('--help') || args.includes('-h')) {
     await writeStdoutFinal(HELP);
     if (!sub && !args.includes('--help') && !args.includes('-h')) setCliExitVerdict(2);

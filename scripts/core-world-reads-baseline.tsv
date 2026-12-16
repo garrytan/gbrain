@@ -1334,3 +1334,4 @@ src/core/usage-ledger/spool.ts	fs_import	1	GST-5756 standalone local usage.sqlit
 src/core/rust-engine/relationship-refresh.ts	module_collection	2	Approved per-StoreBrain WeakMap retains fail-soft pack semantics without cross-brain process state or extending store lifetime.
 src/core/rust-engine/store-members/private-provenance.ts	module_collection	2	per-process unforgeable stamp of comparison-only shadow stores and the owner-IPC dispatch signals; holds only weak references, no settings or machine state
 src/core/onboard/week1-snapshot.ts	fs_import	1	WEEK1-282641 engine-free leaf writer for 14d local feature-ID snapshot under GBRAIN_HOME (split from week1-discovery.ts so features.ts avoids CLI flag-registry pollution)
+src/core/onboard/week1-discovery.ts	load_config	1	WEEK1-282641 engine-free CLI startup check uses env-merged loadConfig() to isolate brainKey across GBRAIN_DATABASE_URL / config.json brains

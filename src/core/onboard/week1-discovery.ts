@@ -10,7 +10,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { docsUrl } from '../agent-output.ts';
-import { gbrainPath, isThinClient, loadConfigFileOnly, type GBrainConfig } from '../config.ts';
+import { gbrainPath, isThinClient, loadConfig, type GBrainConfig } from '../config.ts';
 import { behaviorBrainKey } from '../behavior-change-notice.ts';
 import { HOST_BRAIN_ID } from '../brain-registry.ts';
 import { resolveBrainId } from '../brain-resolver.ts';
@@ -104,6 +104,13 @@ export const WEEK1_CLI_SKIP: ReadonlySet<string> = new Set([
   'version',
   'completion',
   'completions',
+  'skill-resolver',
+  'skills-loop',
+  'telemetry',
+  'usage',
+  'bundled-skill',
+  'git',
+  'trust',
 ]);
 
 export interface Week1State {
@@ -131,6 +138,7 @@ export interface Week1EmitOpts {
   quiet?: boolean;
   progressJson?: boolean;
   backupNagEmitted?: boolean;
+  as?: string;
   now?: number;
   env?: NodeJS.ProcessEnv;
   stderrIsTTY?: boolean;
@@ -254,7 +262,7 @@ function resolveCurrentBrain(opts?: { brainId?: string; cfg?: GBrainConfig | nul
   let cfg = opts?.cfg;
   if (cfg === undefined) {
     try {
-      cfg = loadConfigFileOnly();
+      cfg = loadConfig();
     } catch { // silent-read-ok: missing or unreadable config file fails open to null
       cfg = null;
     }
@@ -351,7 +359,7 @@ export function hasMachineOutputFlag(argv: readonly string[]): boolean {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === '--') return false;
-    if (a === '--tools-json' || a === '--progress-json' || a === '--raw' || a === '--ndjson') return true;
+    if (a === '--tools-json' || a === '--progress-json' || a === '--raw' || a === '--ndjson' || a === '--jsonl' || a === '--porcelain') return true;
     const eq = a.indexOf('=');
     if (eq > 0 && a.slice(0, eq) === '--format') {
       const val = a.slice(eq + 1).toLowerCase();
@@ -364,14 +372,16 @@ export function hasMachineOutputFlag(argv: readonly string[]): boolean {
   return false;
 }
 
-function isSharedBrainConfig(cfg: GBrainConfig | null): boolean {
-  if (!cfg) return false;
-  if ((cfg.brain?.audience ?? '').trim().toLowerCase() === 'shared') return true;
-  const c = cfg as unknown as Record<string, unknown>;
-  const access = c.access as Record<string, unknown> | undefined;
-  if (access?.serves === 'several') return true;
-  if (c.team_brain === true || c.shared_brain === true) return true;
-  return false;
+function isEffectiveSharedBrain(cfg: GBrainConfig | null, state: Week1State): boolean {
+  const declared = (cfg?.brain?.audience ?? '').trim().toLowerCase();
+  if (declared === 'shared') return true;
+  if (declared === 'personal') return false;
+  if (cfg) {
+    const c = cfg as unknown as Record<string, unknown>;
+    const access = c.access as Record<string, unknown> | undefined;
+    if (access?.serves === 'several' || c.team_brain === true || c.shared_brain === true) return true;
+  }
+  return state.audience === 'shared';
 }
 
 function resolveAge(brainId: string, state: Week1State): { sinceMs: number; source: Week1AgeSource } | null {
@@ -472,8 +482,8 @@ export function snoozeWeek1Discovery(opts: { now?: number; brainId?: string; cfg
       exitCode: 2,
       message: 'The week-one discovery tip was already dismissed and cannot be snoozed.',
       why: 'Once dismissed, the tip is permanently off for this brain.',
-      suggestion: 'Run `gbrain features` anytime to inspect unused features on demand.',
-      fix_command: 'gbrain features',
+      suggestion: 'Run `gbrain notices week1 status` to inspect state, or `gbrain features` on demand.',
+      fix_command: 'gbrain notices week1 status',
       side_effect: 'none',
     };
   }
@@ -511,9 +521,10 @@ export function week1DiscoveryStatus(opts: { now?: number; brainId?: string; cfg
 
   let reason = 'eligible';
   if (env.GBRAIN_ENFORCED_MEMBER !== undefined) reason = 'enforced_member';
+  else if (isOnboardNudgeMuted(env) || env.GBRAIN_NO_BANNER === '1' || Boolean(env.GBRAIN_SKIP_STARTUP_HOOKS)) reason = 'env_muted';
   else if (brainId !== HOST_BRAIN_ID) reason = 'non_host_brain';
   else if (isThinClient(cfg)) reason = 'thin_client';
-  else if (state.audience === 'shared' || isSharedBrainConfig(cfg)) reason = 'shared_brain';
+  else if (isEffectiveSharedBrain(cfg, state)) reason = 'shared_brain';
   else if (muted) reason = 'muted';
   else if (onboarding_stopped) reason = 'onboarding_off';
   else if (state.dismissed_at) reason = 'dismissed';
@@ -556,7 +567,7 @@ export function maybeEmitWeek1Discovery(
     // Test guard: silent in NODE_ENV=test unless explicitly opted in inside a test.
     if (env.NODE_ENV === 'test' && env.GBRAIN_FORCE_WEEK1_DISCOVERY !== '1') return false;
     if (env.GBRAIN_SKIP_STARTUP_HOOKS) return false;
-    if (opts.quiet || opts.progressJson || opts.backupNagEmitted) return false;
+    if (opts.quiet || opts.progressJson || opts.backupNagEmitted || opts.as !== undefined) return false;
     if (env.GBRAIN_NO_BANNER === '1') return false;
     if (isOnboardNudgeMuted(env)) return false;
     if (!command || WEEK1_CLI_SKIP.has(command)) return false;
@@ -573,14 +584,16 @@ export function maybeEmitWeek1Discovery(
     if (isThinClient(cfg)) return false;
 
     const state = readState(brainKey);
-    if (state.audience === 'shared' || isSharedBrainConfig(cfg)) return false;
+    if (isEffectiveSharedBrain(cfg, state)) return false;
     if (state.dismissed_at || state.onboarding_stopped_at) return false;
     if (isWeek1Muted()) return false;
 
-    // Seed first_seen_at once lazily on the first eligible interactive CLI run.
+    // Seed first_seen_at once lazily on the first eligible interactive CLI run for a configured brain.
     let age = resolveAge(brainId, state);
     if (!age) {
-      writeState(brainKey, { ...state, first_seen_at: new Date(now).toISOString() });
+      if (opts.cfg !== undefined || cfg !== null) {
+        writeState(brainKey, { ...state, first_seen_at: new Date(now).toISOString() });
+      }
       return false;
     }
     if (now - age.sinceMs < WEEK1_MIN_AGE_DAYS * DAY_MS) return false;

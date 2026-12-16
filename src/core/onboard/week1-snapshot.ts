@@ -3,7 +3,7 @@
  * Kept separate from week1-discovery.ts so src/commands/features.ts never
  * transitively imports CLI output-flag literals into CLI_FLAG_REGISTRY['features'].
  */
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { gbrainPath } from '../config.ts';
 import { HOST_BRAIN_ID } from '../brain-registry.ts';
@@ -35,13 +35,14 @@ export function featureSnapshotPath(brainId: string): string {
 }
 
 export function atomicWriteJson(filePath: string, value: unknown): boolean {
+  const tmp = `${filePath}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
   try {
-    mkdirSync(dirname(filePath), { recursive: true });
-    const tmp = `${filePath}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+    mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
+    writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
     renameSync(tmp, filePath);
     return true;
   } catch {
+    try { unlinkSync(tmp); } catch { /* ignore */ }
     return false;
   }
 }

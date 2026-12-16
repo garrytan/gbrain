@@ -141,11 +141,12 @@ const windowEnd = (r: InstallReceipt) => new Date(Date.parse(r.created_at) + FIR
  * Personal and proven by the conversation archive's own test (two enabled members make it shared), and not declared to
  * serve several people (access.serves); unknown reads as not personal.
  */
-async function personalBrain(engine: BrainEngine): Promise<boolean> {
+async function brainAudienceState(engine: BrainEngine): Promise<'personal' | 'shared' | 'unproven'> {
   const [{ resolvePrivacy }, { brainServes }] = await Promise.all([import('../transcripts/archive.ts'), import('../access/serves.ts')]);
-  if ((await brainServes(engine)).serves === 'several') return false;
+  if ((await brainServes(engine)).serves === 'several') return 'shared';
   const p = await resolvePrivacy(engine);
-  return !p.shared && !p.unproven;
+  if (p.shared) return 'shared';
+  return p.unproven ? 'unproven' : 'personal';
 }
 
 /**
@@ -162,19 +163,19 @@ export async function firstSessionStatus(engine: BrainEngine, opts: { lane?: Fir
     stopped: rec?.stopped ?? null, off: FIRST_SESSION_OFF,
   };
   const off = (reason: FirstSessionReason, detail?: string): FirstSessionStatus => ({ ...base, state: 'off', reason, why: `The first-session suggestion is off: ${WHY[reason]}${detail ? ` (${detail})` : ''}.` });
-  if (receipt) syncWeek1ReceiptMetadata({ installCreatedAt: receipt.created_at, ...(receipt.reason && NOT_PERSONAL_RECEIPT.has(receipt.reason) ? { audience: 'shared' as const } : {}) });
-  if (rec?.stopped) recordWeek1OnboardingStopped({ at: rec.stopped.at });
-  if (!receipt || receipt.reason === 'existing_brain' || receipt.reason === 'pages_present') {
-    try { if (!await personalBrain(engine)) syncWeek1ReceiptMetadata({ audience: 'shared' }); } catch { /* ignore */ }
-    return off('not_new_install', receipt?.reason);
-  }
+  const localOwner = !opts.lane || opts.lane === 'owner';
+  if (localOwner && receipt) syncWeek1ReceiptMetadata({ installCreatedAt: receipt.created_at, ...(receipt.reason && NOT_PERSONAL_RECEIPT.has(receipt.reason) ? { audience: 'shared' as const } : {}) });
+  if (localOwner && rec?.stopped) recordWeek1OnboardingStopped({ at: rec.stopped.at });
+  if (!receipt || receipt.reason === 'existing_brain' || receipt.reason === 'pages_present') return off('not_new_install', receipt?.reason);
   if (rec?.stopped) return off('stopped', `by ${rec.stopped.by} at ${rec.stopped.at}`);
   if (receipt.reason && NOT_PERSONAL_RECEIPT.has(receipt.reason)) return off('not_personal', receipt.reason);
-  if (opts.lane && opts.lane !== 'owner') return off('not_personal', `${opts.lane} binding`);
-  if (!await personalBrain(engine)) {
-    syncWeek1ReceiptMetadata({ audience: 'shared' });
+  if (!localOwner) return off('not_personal', `${opts.lane} binding`);
+  const audience = await brainAudienceState(engine);
+  if (audience !== 'personal') {
+    if (audience === 'shared') syncWeek1ReceiptMetadata({ audience: 'shared' });
     return off('not_personal', 'brain audience');
   }
+  syncWeek1ReceiptMetadata({ audience: 'personal' });
   if (now.getTime() > windowEnd(receipt).getTime()) return off('window_expired');
   if ((rec?.delivered.length ?? 0) >= FIRST_SESSION_MAX_SESSIONS) return off('sessions_exhausted');
   return { ...base, state: 'armed', why: `The first-session suggestion is armed: shown in ${base.delivered_sessions} of ${FIRST_SESSION_MAX_SESSIONS} sessions so far, until ${base.window_ends_at}.` };
