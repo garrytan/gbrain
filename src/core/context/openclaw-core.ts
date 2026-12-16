@@ -126,25 +126,33 @@ export async function atRiskLineFromEngine(engine: BrainEngine, sourceId: string
  * and on a cold miss core settings) execute concurrently to cut remote pooler
  * round-trips (#12048). The serve's coreOnly arm follows the same trust order.
  */
-export async function refreshCoreFromEngine(engine: BrainEngine, sourceId: string, memoIdentity: string | null): Promise<CoreRefresh> {
-  const coreModPromise = loadContextModule('src/core/core-memory.ts', () => import('../core-memory.ts'));
+export async function refreshCoreFromEngine(
+  engine: BrainEngine,
+  sourceId: string,
+  memoIdentity: string | null,
+  opts?: { deadlineHit?: () => boolean },
+): Promise<CoreRefresh> {
   const coldMiss = !isV2CoreIdentity(memoIdentity);
+  const coreModPromise = coldMiss
+    ? loadContextModule('src/core/core-memory.ts', () => import('../core-memory.ts'))
+    : null;
   const [trust, pressure, learned, prefetchedSettings] = await Promise.all([
     coreTrustIdentityWithPolicy(engine, sourceId),
     // silent-read-ok: pressure notice is optional; failed read never drops core memory
     readPressureGate(engine, true).catch(() => null),
     learnedLineFromEngine(engine, sourceId),
-    coldMiss
+    coreModPromise
       // silent-read-ok: fallback lets loadCoreBlock read core settings directly
       ? coreModPromise.then((m) => m.readCoreSettings(engine)).catch(() => undefined)
       : Promise.resolve(undefined),
   ]);
-  if (trust === null) return null;
+  if (trust === null || opts?.deadlineHit?.()) return null;
   const { identity, policy } = trust;
   if (isV2CoreIdentity(identity) && identity === memoIdentity) {
     return { kind: 'unchanged', identity, pressure, learned };
   }
-  const { loadCoreBlock } = await coreModPromise;
+  const { loadCoreBlock } = await (coreModPromise ?? loadContextModule('src/core/core-memory.ts', () => import('../core-memory.ts')));
+  if (opts?.deadlineHit?.()) return null;
   const block = await loadCoreBlock(engine, {
     sessionSourceId: sourceId,
     excludePrivate: true,
@@ -268,6 +276,8 @@ function buildOpenClawCoreLane(opts: OpenClawCoreLaneOptions): InternalOpenClawC
 
   async function fetchCore(sessionId: string | null, memoIdentity: string | null): Promise<CoreRefresh> {
     const wantAtRisk = !atRiskShown.has(sessionId ?? 'default');
+    let timedOut = false;
+    const deadlineHit = () => timedOut;
     const work = opts.fetcher ? opts.fetcher(sessionId, memoIdentity).catch(() => null) : (async (): Promise<CoreRefresh> => {
       try {
         const { loadConfig } = await loadContextModule('src/core/config.ts', () => import('../config.ts'));
@@ -275,7 +285,7 @@ function buildOpenClawCoreLane(opts: OpenClawCoreLaneOptions): InternalOpenClawC
         if (cfg?.engine === 'pglite' && cfg.database_path) {
           const ipc = await loadContextModule('src/core/context/resolve-ipc.ts', () => import('./resolve-ipc.ts'));
           const secret = ipc.readIpcSecret(cfg.database_path);
-          if (!secret) return null;
+          if (!secret || timedOut) return null;
           // bankOnly rides along for version skew: an older serve without the
           // coreOnly arm takes the no-op banking arm instead of assembling.
           // Give the IPC socket slightly more than opts.timeoutMs so the lane's
@@ -291,7 +301,12 @@ function buildOpenClawCoreLane(opts: OpenClawCoreLaneOptions): InternalOpenClawC
             },
             { timeoutMs: opts.timeoutMs + 50 },
           );
-          if (res === ipc.IPC_UNAVAILABLE || !('ok' in res) || !res.ok || !res.block) return null;
+          if (res === ipc.IPC_UNAVAILABLE || !('ok' in res) || !res.ok || !res.block) {
+            if (!timedOut && res !== ipc.IPC_UNAVAILABLE && 'ok' in res && res.ok && !res.block && res.degradedReason === 'server_budget') {
+              warnTimeout();
+            }
+            return null;
+          }
           const trust = res.block.coreTrust;
           const pressure = res.block.pressure ?? null;
           const learned = res.block.learned ?? null;
@@ -307,16 +322,21 @@ function buildOpenClawCoreLane(opts: OpenClawCoreLaneOptions): InternalOpenClawC
         const { getDirectPostgresEngine, isPostgres } = await loadContextModule('src/core/context/reflex.ts', () => import('./reflex.ts'));
         if (!isPostgres(cfg)) return { kind: 'fresh', value: { text: '', pressure: null }, identity: null };
         const pg = await getDirectPostgresEngine(cfg);
-        if (!pg) return null;
+        if (!pg || timedOut) return null;
         const { resolveSourceId } = await loadContextModule('src/core/source-resolver.ts', () => import('../source-resolver.ts'));
-        return await refreshCoreFromEngine(pg, await resolveSourceId(pg, null, opts.workspaceDir), memoIdentity);
+        const sourceId = await resolveSourceId(pg, null, opts.workspaceDir);
+        if (timedOut) return null;
+        return await refreshCoreFromEngine(pg, sourceId, memoIdentity, { deadlineHit });
       } catch { // silent-read-ok: fail-open core lane drops core block on error so assemble() never throws
         return null;
       }
     })();
     const timerRef: { cancel?: () => void } = {};
     const deadline = new Promise<typeof CORE_FETCH_TIMEOUT>((resolve) => {
-      const stop = (opts.later ?? realLater)(opts.timeoutMs, () => resolve(CORE_FETCH_TIMEOUT));
+      const stop = (opts.later ?? realLater)(opts.timeoutMs, () => {
+        timedOut = true;
+        resolve(CORE_FETCH_TIMEOUT);
+      });
       if (typeof stop === 'function') timerRef.cancel = stop;
     });
     let res: CoreRefresh | typeof CORE_FETCH_TIMEOUT;

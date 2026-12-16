@@ -162,6 +162,14 @@ describe('OpenClaw core lane timeout and parallel fetch (#12048)', () => {
     expect(warmRefresh?.kind).toBe('unchanged');
     expect(warm.stats.corePagesStartedAt).toBeNull();
     expect(warm.stats.peakInFlight).toBeGreaterThan(1);
+
+    // If deadlineHit() fires during Phase 1, refreshCoreFromEngine bails before starting Phase 2 loadCoreBlock.
+    const aborted = wrapWithPoolerLatency(db, 10);
+    const abortedRefresh = await openclawCore.refreshCoreFromEngine(aborted.engine, 'default', null, {
+      deadlineHit: () => true,
+    });
+    expect(abortedRefresh).toBeNull();
+    expect(aborted.stats.corePagesStartedAt).toBeNull();
   });
 
   test('genuine over-ceiling timeout fails open, clears memo, and emits rate-limited sanitized warnings', async () => {
@@ -315,4 +323,50 @@ describe('OpenClaw core lane timeout and parallel fetch (#12048)', () => {
       rmSync(root, { recursive: true, force: true });
     }
   }, 15_000);
+
+  test('server_budget IPC degradation from serve also surfaces rate-limited timeout warning', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-oc-core-budget-'));
+    const wsDir = join(root, 'workspace');
+    const dataDir = join(root, 'pglite-data');
+    const homeDir = join(root, 'gbrain-home');
+    mkdirSync(wsDir, { recursive: true });
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(join(homeDir, '.gbrain'), { recursive: true });
+
+    const sockPath = resolveSocketPath(dataDir);
+    writeFileSync(ipcSecretPath(dataDir), 'synthetic-test-ipc-secret', { mode: 0o600 });
+    writeFileSync(
+      join(homeDir, '.gbrain', 'config.json'),
+      JSON.stringify({ engine: 'pglite', database_path: dataDir, retrieval_reflex: false }),
+    );
+
+    const server = createServer((socket) => {
+      socket.once('data', () => {
+        socket.end(JSON.stringify({ ok: true, protocol: 2, block: null, degradedReason: 'server_budget' }) + '\n');
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(sockPath, () => resolve());
+    });
+
+    try {
+      await withEnv({ GBRAIN_HOME: homeDir }, async () => {
+        const warnings: string[] = [];
+        const lane = openclawCore.createOpenClawCoreLane({
+          workspaceDir: wsDir,
+          timeoutMs: openclawCore.CORE_FETCH_TIMEOUT_MS,
+          logger: { warn: (msg: string) => warnings.push(msg) },
+        });
+        const res = await lane.parts({ sessionId: 'sess-budget-1', messages: [] });
+        expect(res.failed).toBe(true);
+        expect(res.coreText).toBe('');
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]).toMatch(/core memory fetch timed out/i);
+      });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
