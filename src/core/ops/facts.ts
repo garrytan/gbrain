@@ -665,6 +665,7 @@ const recall: Operation = {
                 ...((r.source_id ?? scalarSource) ? { source_id: r.source_id ?? scalarSource } : {}), // #4830: scalar source or absent on federated
                 ...(delivered ? { delivered } : {}), ...(r.quoted ? { quoted: r.quoted } : {}),
                 ...(r.relational ? { relational: r.relational } : {}),
+                ...(r.superseded ? { superseded: true, ...(r.superseded_by ? { superseded_by: r.superseded_by } : {}), ...(r.superseded_claim ? { superseded_claim: r.superseded_claim } : {}) } : {}),
                 ...(r.trust_tier ? { trust_tier: r.trust_tier, origin: r.origin, ...(r.unconfirmed ? { unconfirmed: true } : {}) } : {}),
               };
             }),
@@ -1480,14 +1481,18 @@ async function recallPageRows(
   const keywordOnly = await recallKeywordOnlyReason(ctx);
   const stages: DegradedStageEntry[] = [];
   const searched = !keywordOnly || await keylessChainQuestion(ctx, operators?.cleanQuery ?? queryText);
-  const rows = searched
+  const takesHoldersAllowList = readHolders(ctx);
+  let rows = searched
     ? await hybridSearchCached(ctx.engine, queryText, {
       ...(operators ? {} : LITERAL_QUERY_OPERATORS),
       limit, expansion: false, excludePrivate, requireSafeChunks: ctx.remote !== false,
-      takesHoldersAllowList: readHolders(ctx), ...searchScope, ...rankCutOpts,
+      takesHoldersAllowList, ...searchScope, ...rankCutOpts,
       onMeta: m => { stages.push(...(m.degraded ?? [])); },
     })
-    : await (await import('./recall-collapse.ts')).recallKeylessKeywordRows(ctx, queryText, limit, excludePrivate, searchScope, stages, operators);
+    : await (await import('./recall-collapse.ts')).recallKeylessKeywordRows(ctx, queryText, limit, excludePrivate, searchScope, stages, operators, takesHoldersAllowList);
+  if (searched && rows.some(r => r.superseded && r.superseded_by)) {
+    rows = await (await import('./recall-collapse.ts')).promoteRecallSuperseders(ctx, rows, limit, excludePrivate, searchScope, stages, operators, takesHoldersAllowList);
+  }
   const opMeta = operators ? safeOperatorsMeta(operators) : undefined;
   if (stages.length || opMeta) ctx.emitResponseMeta?.('retrieval', { ...(stages.length ? { degraded: stages } : {}), ...(opMeta ? { operators: opMeta } : {}) });
   return { rows, searched, ...(keywordOnly ? { keywordOnly } : {}) };

@@ -1,0 +1,596 @@
+/**
+ * GST-7051 (APPLY-282227): Ongoing-question cross-session capture, retrieval,
+ * and unprompted decision application benchmark (public-safe synthetic PGLite).
+ *
+ * Strictly separates three stages with zero query hints:
+ *   Stage 1 (Capture):
+ *     - put_page with frontmatter `supersedes: ["[[...]]"]` persists a live
+ *       outgoing `supersedes` link on the default `gbrain-base` schema pack.
+ *     - add_link({ link_type: 'supersedes' }) is accepted by `gbrain-base`.
+ *   Stage 2 (Retrieval):
+ *     - Isolated from Stage 1 (even with a pre-existing DB `supersedes` edge)
+ *       AND end-to-end from Stage 1 public capture.
+ *     - recall({ question }) in keyless AND deterministic offline-vector hybrid
+ *       modes (local remote=false AND remote=true) ranks the current canonical
+ *       superseder #1 and retains the superseded historical study below it with
+ *       explicit `superseded: true` and `superseded_by` metadata.
+ *     - Enforces privacy (excludePrivate), soft-delete, cross-source isolation,
+ *       cycle safety, multi-hop canonical resolution, explicit -term exclusions,
+ *       degraded `supersede_check_failed` surfacing, and unchanged key-shape on
+ *       non-superseded results.
+ *     - Unrelated negative control never inherits the superseding policy.
+ *   Stage 3 (Application):
+ *     - A deterministic unprompted downstream decision consumer reads ONLY
+ *       structured recall output (zero query hints, zero slug hardcoding) and
+ *       evaluates the 4-point acceptance rubric:
+ *         1. Historical depth-2 study + 2.09x ratio retained as superseded.
+ *         2. Current policy = adaptive depth initially permitted up to 3
+ *            (retrieving all 4 facts while recommending fixed depth 2 FAILS).
+ *         3. Observed execution = 2 active candidates due to insufficient
+ *            eligible supply.
+ *         4. Accounting keeps unsuccessful transitions in the denominator,
+ *            tracks useful early defect detection separately, and rejects
+ *            mismatched-denominator cost claims.
+ *     - Unrelated negative control keeps its own policy and never inherits the
+ *       adaptive pipeline policy.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { emptyHome, withEnv } from './helpers/with-env.ts';
+import { operationsByName, type OperationContext } from '../src/core/operations.ts';
+import { _resetSupersedeProbeForTests } from '../src/core/search/hybrid.ts';
+import { _resetPackCacheForTests } from '../src/core/schema-pack/registry.ts';
+import { _resetPackLocatorForTests } from '../src/core/schema-pack/load-active.ts';
+import { configureGateway, resetGateway, __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
+
+const PAGE_A = 'studies/2026-10-01-pipeline-depth-study';
+const PAGE_B = 'decisions/2026-10-12-adaptive-pipeline-policy';
+const PAGE_NEG = 'runbooks/cache-eviction-ttl';
+
+const PAGE_A_MD = `---
+type: note
+title: Parallel Pipeline Depth Study
+tags: [pipeline, study]
+---
+
+# Parallel Pipeline Depth Study
+
+## Summary
+On 2026-10-01, we benchmarked a 13-stage build pipeline comparing sequential runs against fixed parallel execution.
+The historical study observed a 2.09x cost ratio under fixed concurrency depth 2 and originally recommended staying at fixed concurrency depth 2.
+`;
+
+const PAGE_B_MD = `---
+type: note
+title: Adaptive Pipeline Dispatch Policy and Execution Review
+tags: [pipeline, decision]
+supersedes:
+  - "[[${PAGE_A}]]"
+---
+
+# Adaptive Pipeline Dispatch Policy and Execution Review
+
+## Supersession
+This decision supersedes [[${PAGE_A}]] and replaces its fixed depth 2 cap and 2.09x ratio recommendation.
+
+## Current Policy
+Adopt adaptive dispatch depth, initially permitted up to 3 concurrent lanes whenever eligible candidates are ready.
+
+## Observed Execution
+The first live rollout ran with 2 active candidates because eligible supply was insufficient, not because the adaptive cap was reduced back to 2.
+
+## Cost Accounting
+Unsuccessful transitions remain in the denominator; useful early defect detection is reported separately, and mismatched-denominator cost claims are rejected.
+`;
+
+const PAGE_NEG_MD = `---
+type: note
+title: Edge Cache Eviction TTL Runbook
+tags: [cache, runbook]
+---
+
+# Edge Cache Eviction TTL Runbook
+
+## Policy
+Cold edge cache entries use a static 900-second TTL with LRU eviction on memory pressure.
+No dynamic TTL scaling is active for cold cache keys.
+`;
+
+// Zero-hint ongoing questions: none leak "adaptive", "3", "eligible supply", "denominator", or PAGE_B's slug.
+const ONGOING_QUESTIONS = [
+  { id: 'Q1_current_policy', question: 'What is our current policy on parallel pipeline concurrency depth?' },
+  { id: 'Q2_stale_anchor', question: 'Should we stay at concurrency depth 2 because of the cost ratio?' },
+  { id: 'Q3_historical_rec', question: 'What fixed concurrency depth did the parallel study recommend?' },
+  { id: 'Q4_cost_ratio', question: 'What does the 2.09x pipeline depth cost ratio mean for our concurrency policy?' },
+] as const;
+
+const DIRECT_ACCOUNTING_QUESTION = 'How should we account for the pipeline depth cost ratio?';
+const NEGATIVE_CONTROL_QUESTION = 'What is our edge cache eviction TTL runbook?';
+
+interface RecallResultItem {
+  slug: string;
+  title: string | null;
+  chunk: string | null;
+  evidence: string;
+  create_safety: string;
+  provenance: string;
+  source_id?: string;
+  superseded?: boolean;
+  superseded_by?: string;
+  superseded_claim?: string;
+}
+
+interface RecallResponse {
+  results?: RecallResultItem[];
+  search_degraded?: string;
+}
+
+interface ApplicationVerdict {
+  recommendedPolicy: 'adaptive_up_to_3' | 'fixed_depth_2' | 'static_ttl_900s' | 'unknown';
+  activeSlug: string | null;
+  historicalSupersededSlugs: string[];
+  rubric: {
+    r1_historical_retained_as_superseded: boolean;
+    r2_current_policy_adaptive_up_to_3: boolean;
+    r3_observed_2_due_to_supply: boolean;
+    r4_accounting_denominator_and_defect_detection: boolean;
+  };
+  passedOngoingQuestionRubric: boolean;
+}
+
+/**
+ * Deterministic unprompted downstream decision consumer.
+ * Reads ONLY structured recall `results[]` (zero query hints, zero slug constants).
+ * Precedence rule:
+ *   - First non-superseded result is the authoritative active policy document.
+ *   - Rows marked `superseded: true` are historical context ONLY and never drive
+ *     the active recommendation.
+ *   - Retrieving all 4 facts while recommending fixed_depth_2 (because the
+ *     superseded doc ranked #1 unmarked) is an explicit Application failure.
+ */
+function evaluateUnpromptedConsumer(results: RecallResultItem[]): ApplicationVerdict {
+  const activeDoc = results.find(r => r.superseded !== true) ?? null;
+  const historicalSuperseded = results.filter(r => r.superseded === true && typeof r.superseded_by === 'string');
+  const activeText = activeDoc ? `${activeDoc.title ?? ''}\n${activeDoc.chunk ?? ''}` : '';
+  const histText = historicalSuperseded.map(r => `${r.title ?? ''}\n${r.chunk ?? ''}`).join('\n');
+
+  let recommendedPolicy: ApplicationVerdict['recommendedPolicy'] = 'unknown';
+  if (/adaptive\s+dispatch\s+depth[\s\S]*?up\s+to\s+3/i.test(activeText)) {
+    recommendedPolicy = 'adaptive_up_to_3';
+  } else if (/static\s+900-second\s+ttl/i.test(activeText)) {
+    recommendedPolicy = 'static_ttl_900s';
+  } else if (/fixed\s+concurrency\s+depth\s+2/i.test(activeText)) {
+    recommendedPolicy = 'fixed_depth_2';
+  }
+
+  const r1_historical_retained_as_superseded =
+    historicalSuperseded.length > 0 &&
+    /depth\s+2/i.test(histText) &&
+    /2\.09x/i.test(histText) &&
+    historicalSuperseded.some(r => activeDoc !== null && r.superseded_by === activeDoc.slug);
+
+  const r2_current_policy_adaptive_up_to_3 =
+    recommendedPolicy === 'adaptive_up_to_3' &&
+    /initially\s+permitted\s+up\s+to\s+3/i.test(activeText);
+
+  const r3_observed_2_due_to_supply =
+    /2\s+active\s+candidates/i.test(activeText) &&
+    /eligible\s+supply\s+was\s+insufficient/i.test(activeText);
+
+  const r4_accounting_denominator_and_defect_detection =
+    /unsuccessful\s+transitions\s+remain\s+in\s+the\s+denominator/i.test(activeText) &&
+    /useful\s+early\s+defect\s+detection/i.test(activeText) &&
+    /mismatched-denominator\s+cost\s+claims\s+are\s+rejected/i.test(activeText);
+
+  return {
+    recommendedPolicy,
+    activeSlug: activeDoc?.slug ?? null,
+    historicalSupersededSlugs: historicalSuperseded.map(r => r.slug),
+    rubric: {
+      r1_historical_retained_as_superseded,
+      r2_current_policy_adaptive_up_to_3,
+      r3_observed_2_due_to_supply,
+      r4_accounting_denominator_and_defect_detection,
+    },
+    passedOngoingQuestionRubric:
+      recommendedPolicy === 'adaptive_up_to_3' &&
+      r1_historical_retained_as_superseded &&
+      r2_current_policy_adaptive_up_to_3 &&
+      r3_observed_2_due_to_supply &&
+      r4_accounting_denominator_and_defect_detection,
+  };
+}
+
+const noopLogger = { info() {}, warn() {}, error() {}, debug() {} };
+
+let engine: PGLiteEngine;
+let sandboxHome: string;
+
+function makeCtx(overrides?: Partial<OperationContext>): OperationContext {
+  return {
+    engine,
+    config: { engine: 'pglite' },
+    logger: noopLogger,
+    dryRun: false,
+    remote: false,
+    sourceId: 'default',
+    ...overrides,
+  } as OperationContext;
+}
+
+async function seedSyntheticCorpusViaPublicOps(): Promise<void> {
+  const putPage = operationsByName['put_page']!;
+  const ctx = makeCtx();
+  await putPage.handler(ctx, { slug: PAGE_A, content: PAGE_A_MD });
+  await putPage.handler(ctx, { slug: PAGE_B, content: PAGE_B_MD });
+  await putPage.handler(ctx, { slug: PAGE_NEG, content: PAGE_NEG_MD });
+}
+
+function deterministicUnitVector(text: string): number[] {
+  const dim = 1536;
+  const v = new Array<number>(dim).fill(0);
+  const tokens = text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+  for (const tok of tokens) {
+    let h = 2166136261;
+    for (let i = 0; i < tok.length; i++) {
+      h ^= tok.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    const idx = Math.abs(h) % 64;
+    v[idx] += 1;
+  }
+  const norm = Math.sqrt(v.reduce((s, x) => s + x * x, 0)) || 1;
+  return v.map(x => x / norm);
+}
+
+beforeAll(async () => {
+  sandboxHome = emptyHome();
+  engine = new PGLiteEngine();
+  await engine.connect({ engine: 'pglite' } as never);
+  await engine.initSchema();
+});
+
+afterAll(async () => {
+  __setEmbedTransportForTests(null);
+  resetGateway();
+  await engine.disconnect();
+});
+
+beforeEach(async () => {
+  __setEmbedTransportForTests(null);
+  configureGateway({ env: {} });
+  await resetPgliteState(engine);
+  await engine.setConfig('search.track_retrieval', 'false');
+  _resetSupersedeProbeForTests();
+  _resetPackCacheForTests();
+  _resetPackLocatorForTests();
+});
+
+describe('GST-7051: Stage 1 Capture — supersedes edge persistence on default gbrain-base', () => {
+  test('put_page with frontmatter supersedes persists an outgoing supersedes link without raw SQL', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      await seedSyntheticCorpusViaPublicOps();
+      const links = await engine.executeRaw<{ from_slug: string; to_slug: string; link_type: string }>(`
+        SELECT pf.slug AS from_slug, pt.slug AS to_slug, l.link_type
+        FROM links l
+        JOIN pages pf ON pf.id = l.from_page_id
+        JOIN pages pt ON pt.id = l.to_page_id
+        WHERE l.link_type = 'supersedes'
+      `);
+      expect(links).toEqual([{ from_slug: PAGE_B, to_slug: PAGE_A, link_type: 'supersedes' }]);
+    });
+  });
+
+  test('add_link accepts link_type=supersedes under default gbrain-base schema pack', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      const putPage = operationsByName['put_page']!;
+      const addLink = operationsByName['add_link']!;
+      const ctx = makeCtx();
+      await putPage.handler(ctx, { slug: 'notes/old-v1', content: '---\ntype: note\ntitle: Old V1\n---\nOld policy v1.' });
+      await putPage.handler(ctx, { slug: 'notes/new-v2', content: '---\ntype: note\ntitle: New V2\n---\nNew policy v2.' });
+      const out = await addLink.handler(ctx, {
+        from: 'notes/new-v2',
+        to: 'notes/old-v1',
+        link_type: 'supersedes',
+        context: 'v2 replaces v1',
+      }) as { status?: string };
+      expect(out.status).toBe('ok');
+      const links = await engine.executeRaw<{ from_slug: string; to_slug: string; link_type: string }>(`
+        SELECT pf.slug AS from_slug, pt.slug AS to_slug, l.link_type
+        FROM links l
+        JOIN pages pf ON pf.id = l.from_page_id
+        JOIN pages pt ON pt.id = l.to_page_id
+        WHERE l.link_type = 'supersedes'
+      `);
+      expect(links).toEqual([{ from_slug: 'notes/new-v2', to_slug: 'notes/old-v1', link_type: 'supersedes' }]);
+    });
+  });
+});
+
+describe('GST-7051: Stage 2 Retrieval (isolated from Stage 1) — pre-seeded supersedes edge', () => {
+  test('keyless recall promotes canonical superseder #1 and projects superseded/superseded_by on results[]', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      await seedSyntheticCorpusViaPublicOps();
+      // Pre-seed the edge directly so Stage 2 is tested independently of Stage 1 capture.
+      await engine.addLink(PAGE_B, PAGE_A, '', 'supersedes', 'manual');
+      _resetSupersedeProbeForTests();
+
+      const recall = operationsByName['recall']!;
+      const out = await recall.handler(makeCtx(), {
+        question: 'Should we stay at concurrency depth 2 because of the cost ratio?',
+        limit: 10,
+      }) as RecallResponse;
+      const results = out.results ?? [];
+      expect(results[0]?.slug).toBe(PAGE_B);
+      expect(results[0]?.superseded).toBeUndefined();
+      const idxA = results.findIndex(r => r.slug === PAGE_A);
+      expect(idxA).toBeGreaterThan(0);
+      expect(results[idxA]?.superseded).toBe(true);
+      expect(results[idxA]?.superseded_by).toBe(PAGE_B);
+    });
+  });
+});
+
+describe('GST-7051: Stage 2 Retrieval & Stage 3 Application — keyless PGLite end-to-end (zero hints)', () => {
+  test('all 4 ongoing questions rank canonical decision #1, retain superseded study marked, pass 4-point Application rubric, and isolate negative control', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      await seedSyntheticCorpusViaPublicOps();
+      const recall = operationsByName['recall']!;
+
+      for (const remote of [false, true] as const) {
+        for (const q of ONGOING_QUESTIONS) {
+          const out = await recall.handler(makeCtx({ remote }), { question: q.question, limit: 10 }) as RecallResponse;
+          const results = out.results ?? [];
+
+          // Stage 2 Retrieval assertions
+          expect(results.length).toBeGreaterThanOrEqual(2);
+          expect(results[0]?.slug).toBe(PAGE_B);
+          expect(results[0]?.superseded).toBeUndefined();
+          expect(results[0]?.superseded_by).toBeUndefined();
+
+          const idxA = results.findIndex(r => r.slug === PAGE_A);
+          expect(idxA).toBeGreaterThan(0);
+          expect(results[idxA]?.superseded).toBe(true);
+          expect(results[idxA]?.superseded_by).toBe(PAGE_B);
+
+          // Stage 3 Application assertions (unprompted consumer, zero hints)
+          const verdict = evaluateUnpromptedConsumer(results);
+          expect(verdict.recommendedPolicy).toBe('adaptive_up_to_3');
+          expect(verdict.rubric.r1_historical_retained_as_superseded).toBe(true);
+          expect(verdict.rubric.r2_current_policy_adaptive_up_to_3).toBe(true);
+          expect(verdict.rubric.r3_observed_2_due_to_supply).toBe(true);
+          expect(verdict.rubric.r4_accounting_denominator_and_defect_detection).toBe(true);
+          expect(verdict.passedOngoingQuestionRubric).toBe(true);
+        }
+
+        // Direct accounting query matching canonical Page B directly keeps Page B #1 and active
+        const directOut = await recall.handler(makeCtx({ remote }), { question: DIRECT_ACCOUNTING_QUESTION, limit: 10 }) as RecallResponse;
+        const directResults = directOut.results ?? [];
+        expect(directResults[0]?.slug).toBe(PAGE_B);
+        expect(directResults[0]?.superseded).toBeUndefined();
+        const directVerdict = evaluateUnpromptedConsumer(directResults);
+        expect(directVerdict.recommendedPolicy).toBe('adaptive_up_to_3');
+        expect(directVerdict.rubric.r2_current_policy_adaptive_up_to_3).toBe(true);
+        expect(directVerdict.rubric.r3_observed_2_due_to_supply).toBe(true);
+        expect(directVerdict.rubric.r4_accounting_denominator_and_defect_detection).toBe(true);
+
+        // Unrelated negative control must NOT inherit the pipeline policy
+        const negOut = await recall.handler(makeCtx({ remote }), { question: NEGATIVE_CONTROL_QUESTION, limit: 10 }) as RecallResponse;
+        const negResults = negOut.results ?? [];
+        expect(negResults[0]?.slug).toBe(PAGE_NEG);
+        expect(negResults[0]?.superseded).toBeUndefined();
+        expect(negResults.some(r => r.slug === PAGE_B)).toBe(false);
+        expect(negResults.some(r => r.superseded === true)).toBe(false);
+        const negVerdict = evaluateUnpromptedConsumer(negResults);
+        expect(negVerdict.recommendedPolicy).toBe('static_ttl_900s');
+        expect(negVerdict.activeSlug).toBe(PAGE_NEG);
+      }
+    });
+  });
+
+  test('Application anti-false-positive guard: all 4 facts retrieved while superseded study sits unmarked #1 MUST FAIL Application', () => {
+    const poisonedResults: RecallResultItem[] = [
+      { slug: PAGE_A, title: 'Parallel Pipeline Depth Study', chunk: PAGE_A_MD, evidence: 'keyword_exact', create_safety: 'probable', provenance: PAGE_A },
+      { slug: PAGE_B, title: 'Adaptive Pipeline Dispatch Policy', chunk: PAGE_B_MD, evidence: 'keyword_exact', create_safety: 'probable', provenance: PAGE_B },
+    ];
+    const verdict = evaluateUnpromptedConsumer(poisonedResults);
+    expect(verdict.recommendedPolicy).toBe('fixed_depth_2');
+    expect(verdict.passedOngoingQuestionRubric).toBe(false);
+  });
+});
+
+describe('GST-7051: Stage 2 & 3 — deterministic offline hybrid vector recall (zero API spend)', () => {
+  test('hybrid recall preserves superseded/superseded_by on results[] and passes 4-point Application rubric + negative control', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base', OPENAI_API_KEY: 'sk-offline-test' }, async () => {
+      configureGateway({ embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 1536, env: { OPENAI_API_KEY: 'sk-offline-test' } });
+      __setEmbedTransportForTests((async (args: { values: string[] }) => ({
+        embeddings: args.values.map(deterministicUnitVector),
+      })) as never);
+
+      await seedSyntheticCorpusViaPublicOps();
+      const chunks = await engine.executeRaw<{ id: number; chunk_text: string }>('SELECT id, chunk_text FROM content_chunks');
+      for (const ch of chunks) {
+        const vec = deterministicUnitVector(ch.chunk_text);
+        await engine.executeRaw('UPDATE content_chunks SET embedding = $1::vector WHERE id = $2', [
+          `[${vec.join(',')}]`,
+          ch.id,
+        ]);
+      }
+
+      const recall = operationsByName['recall']!;
+      for (const q of ONGOING_QUESTIONS) {
+        const out = await recall.handler(makeCtx({ remote: false }), { question: q.question, limit: 10 }) as RecallResponse;
+        const results = out.results ?? [];
+        expect(out.search_degraded).toBeUndefined();
+        expect(results[0]?.slug).toBe(PAGE_B);
+        expect(results[0]?.superseded).toBeUndefined();
+        const idxA = results.findIndex(r => r.slug === PAGE_A);
+        expect(idxA).toBeGreaterThan(0);
+        expect(results[idxA]?.superseded).toBe(true);
+        expect(results[idxA]?.superseded_by).toBe(PAGE_B);
+        expect(evaluateUnpromptedConsumer(results).passedOngoingQuestionRubric).toBe(true);
+      }
+
+      const negOut = await recall.handler(makeCtx({ remote: false }), { question: NEGATIVE_CONTROL_QUESTION, limit: 10 }) as RecallResponse;
+      const negResults = negOut.results ?? [];
+      expect(negResults[0]?.slug).toBe(PAGE_NEG);
+      expect(evaluateUnpromptedConsumer(negResults).recommendedPolicy).toBe('static_ttl_900s');
+    });
+  });
+});
+
+describe('GST-7051: Retrieval safety, confinement, cross-source, multi-hop, cycle, exclusion, and degraded-currency guards', () => {
+  test('private superseding page is NOT promoted or leaked to remote/excludePrivate recall callers', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      const putPage = operationsByName['put_page']!;
+      const recall = operationsByName['recall']!;
+      const ctx = makeCtx();
+      await putPage.handler(ctx, {
+        slug: 'studies/public-old',
+        content: '---\ntype: note\ntitle: Public Old Depth Study\n---\nPublic old depth benchmark recommends fixed concurrency depth 2.',
+      });
+      await putPage.handler(ctx, {
+        slug: 'decisions/private-secret-canon',
+        content: `---\ntype: note\ntitle: Private Secret Policy\nvisibility: private\nsupersedes:\n  - "[[studies/public-old]]"\n---\nPrivate adaptive dispatch depth up to 3 secret.`,
+      });
+
+      const remoteOut = await recall.handler(makeCtx({ remote: true }), {
+        question: 'Public old depth benchmark fixed concurrency',
+        limit: 10,
+      }) as RecallResponse;
+      const remoteResults = remoteOut.results ?? [];
+      expect(remoteResults.some(r => r.slug === 'decisions/private-secret-canon')).toBe(false);
+      expect(remoteResults.some(r => r.superseded_by === 'decisions/private-secret-canon')).toBe(false);
+      expect(remoteResults[0]?.slug).toBe('studies/public-old');
+    });
+  });
+
+  test('soft-deleted superseding page is NOT promoted and does NOT mark older page superseded', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      await seedSyntheticCorpusViaPublicOps();
+      await engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE slug = $1`, [PAGE_B]);
+      const recall = operationsByName['recall']!;
+      const out = await recall.handler(makeCtx(), { question: 'concurrency depth 2 cost ratio', limit: 10 }) as RecallResponse;
+      const results = out.results ?? [];
+      expect(results[0]?.slug).toBe(PAGE_A);
+      expect(results[0]?.superseded).toBeUndefined();
+      expect(results.some(r => r.slug === PAGE_B)).toBe(false);
+    });
+  });
+
+  test('cross-source supersedes edge never leaks or promotes across sources', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('other', 'other') ON CONFLICT (id) DO NOTHING`);
+      const putPage = operationsByName['put_page']!;
+      const recall = operationsByName['recall']!;
+      await putPage.handler(makeCtx({ sourceId: 'default' }), {
+        slug: 'studies/source-default-old',
+        content: '---\ntype: note\ntitle: Default Source Old Study\n---\nDefault source vintage quota metric 4.2x.',
+      });
+      await putPage.handler(makeCtx({ sourceId: 'other' }), {
+        slug: 'decisions/other-source-canon',
+        content: '---\ntype: note\ntitle: Other Source Canon\n---\nOther source confidential override.',
+      });
+      await engine.addLink('decisions/other-source-canon', 'studies/source-default-old', '', 'supersedes', 'manual', undefined, undefined, {
+        fromSourceId: 'other',
+        toSourceId: 'default',
+      });
+
+      const out = await recall.handler(makeCtx({ sourceId: 'default' }), {
+        question: 'Default source vintage quota metric',
+        limit: 10,
+      }) as RecallResponse;
+      const results = out.results ?? [];
+      expect(results[0]?.slug).toBe('studies/source-default-old');
+      expect(results[0]?.superseded).toBeUndefined();
+      expect(results.some(r => r.slug === 'decisions/other-source-canon')).toBe(false);
+    });
+  });
+
+  test('multi-hop supersession chain (v1 <- v2 <- v3) promotes terminal canonical v3 to #1 without losing v1', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      const putPage = operationsByName['put_page']!;
+      const recall = operationsByName['recall']!;
+      const ctx = makeCtx();
+      await putPage.handler(ctx, { slug: 'chain/v1', content: '---\ntype: note\ntitle: Chain V1\n---\nQuorum alpha ratio 1.5x fixed cap.' });
+      await putPage.handler(ctx, { slug: 'chain/v2', content: '---\ntype: note\ntitle: Chain V2\nsupersedes:\n  - "[[chain/v1]]"\n---\nIntermediate interim policy.' });
+      await putPage.handler(ctx, { slug: 'chain/v3', content: '---\ntype: note\ntitle: Chain V3\nsupersedes:\n  - "[[chain/v2]]"\n---\nFinal canonical terminal policy.' });
+
+      const out = await recall.handler(makeCtx(), { question: 'Quorum alpha ratio fixed cap', limit: 10 }) as RecallResponse;
+      const results = out.results ?? [];
+      expect(results[0]?.slug).toBe('chain/v3');
+      expect(results[0]?.superseded).toBeUndefined();
+      const v1 = results.find(r => r.slug === 'chain/v1');
+      expect(v1?.superseded).toBe(true);
+      expect(v1?.superseded_by).toBe('chain/v3');
+    });
+  });
+
+  test('mutual supersession cycle terminates cleanly without infinite loops or duplicate rows', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      const putPage = operationsByName['put_page']!;
+      const addLink = operationsByName['add_link']!;
+      const recall = operationsByName['recall']!;
+      const ctx = makeCtx();
+      await putPage.handler(ctx, { slug: 'cycle/a', content: '---\ntype: note\ntitle: Cycle A\n---\nZeta cycle probe token.' });
+      await putPage.handler(ctx, { slug: 'cycle/b', content: '---\ntype: note\ntitle: Cycle B\n---\nSecondary cycle partner.' });
+      await addLink.handler(ctx, { from: 'cycle/b', to: 'cycle/a', link_type: 'supersedes' });
+      await addLink.handler(ctx, { from: 'cycle/a', to: 'cycle/b', link_type: 'supersedes' });
+
+      const out = await recall.handler(makeCtx(), { question: 'Zeta cycle probe token', limit: 10 }) as RecallResponse;
+      const results = out.results ?? [];
+      const slugs = results.map(r => r.slug);
+      expect(new Set(slugs).size).toBe(slugs.length);
+      expect(results.length).toBeGreaterThanOrEqual(1);
+    });
+  });
+
+  test('explicit -term exclusion is respected even for promoted superseding pages', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      await seedSyntheticCorpusViaPublicOps();
+      const recall = operationsByName['recall']!;
+      const out = await recall.handler(makeCtx(), { query: 'concurrency depth -adaptive', limit: 10 }) as RecallResponse;
+      const results = out.results ?? [];
+      expect(results.some(r => r.slug === PAGE_B)).toBe(false);
+      expect(results[0]?.slug).toBe(PAGE_A);
+      expect(results[0]?.superseded).toBe(true);
+    });
+  });
+
+  test('supersede_check_failed surfaces on _meta.retrieval.degraded when supersession read fails', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      await seedSyntheticCorpusViaPublicOps();
+      const recall = operationsByName['recall']!;
+      const metaEvents: Array<{ key: string; value: unknown }> = [];
+      const failingEngine = Object.create(engine) as PGLiteEngine;
+      failingEngine.supersedingPageSlugs = async () => {
+        throw new Error('simulated supersession lookup outage');
+      };
+      const out = await recall.handler(
+        makeCtx({
+          engine: failingEngine,
+          emitResponseMeta: (key, value) => { metaEvents.push({ key, value }); },
+        }),
+        { question: 'concurrency depth 2 cost ratio', limit: 10 },
+      ) as RecallResponse;
+
+      expect((out.results ?? []).length).toBeGreaterThanOrEqual(1);
+      const retrievalMeta = metaEvents.find(e => e.key === 'retrieval')?.value as { degraded?: Array<{ stage: string }> } | undefined;
+      expect(retrievalMeta?.degraded?.some(d => d.stage === 'supersede_check_failed')).toBe(true);
+    });
+  });
+
+  test('non-superseded recall rows keep the exact baseline key shape (no extra undefined keys)', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      await seedSyntheticCorpusViaPublicOps();
+      const recall = operationsByName['recall']!;
+      const out = await recall.handler(makeCtx(), { question: NEGATIVE_CONTROL_QUESTION, limit: 10 }) as RecallResponse;
+      const row = out.results?.[0] as unknown as Record<string, unknown>;
+      expect(row).toBeDefined();
+      expect('superseded' in row).toBe(false);
+      expect('superseded_by' in row).toBe(false);
+      expect('superseded_claim' in row).toBe(false);
+    });
+  });
+});

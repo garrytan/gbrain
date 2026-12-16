@@ -1633,6 +1633,7 @@ export const FRONTMATTER_LINK_MAP: FrontmatterFieldMapping[] = [
   { fields: ['sources'], type: 'discussed_in', direction: 'incoming', dirHint: ['source', 'media'] },
   { fields: ['source'], type: 'source', direction: 'outgoing', dirHint: '' /* already slug-shaped */ },
   { fields: ['related', 'see_also'], type: 'related_to', direction: 'outgoing', dirHint: '' },
+  { fields: ['supersedes'], type: 'supersedes', direction: 'outgoing', dirHint: '' },
 ];
 
 // ─── Slug resolver ──────────────────────────────────────────────
