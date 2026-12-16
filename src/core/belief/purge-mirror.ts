@@ -31,7 +31,7 @@ import { COVERAGE_KEY, factKey, pageKey, slugRef } from './keys.ts';
 import { appendBeliefEvents, type BeliefEventDraft } from './append.ts';
 import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, pageLifetimesOf, pagePurgeClaims, redactCarryingFields, redactPurgedKeys, registerLiveCarriers } from './purge.ts';
 import { derivedRowsFrom, hideDerivedRows, type DerivationRef } from '../facts/derivation-inputs.ts';
-import { readDerivedPurgeClaims, readPageTimelineIds, rebuildScrubbedDerivedPages, scrubDerivedPageFacts } from '../facts/derived-page-purge.ts';
+import { readDerivedPurgeClaims, readReferencedPageDerivationInputs, rebuildScrubbedDerivedPages, scrubDerivedPageFacts } from '../facts/derived-page-purge.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { pageChangeReasons } from '../facts/purge-reasons.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -151,13 +151,11 @@ async function replayRun(tx: BrainEngine, intents: readonly PurgeMirrorIntent[],
     const page = await replayedPage(tx, intent, ledger);
     if (!page) continue;
     const read = await readPurgeClaims(tx, intent.source_id, page.slug, page.id);
-    const tl = await readPageTimelineIds(tx, page.id);
+    const refInputs = walkable ? await readReferencedPageDerivationInputs(tx, intent.source_id, page.slug, page.id) : { inputs: [], truncated: false };
     const derivedClaims = walkable
       ? (await readDerivedPurgeClaims(tx, intent.source_id, [
           { table: 'pages', id: page.id },
-          ...read.factRows.map(f => ({ table: 'facts', id: Number(f.id) })),
-          ...read.takeRows.map(t => ({ table: 'takes', id: Number(t.id) })),
-          ...tl.ids.map(id => ({ table: 'timeline_entries', id })),
+          ...refInputs.inputs,
         ], new Set([intent.slug, page.slug].filter(Boolean)), { uncapped: true })).claims
       : [];
     const claims = [...new Set([...read.needles, ...derivedClaims])];
@@ -204,6 +202,7 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   let restoredPage: { id: number; slug: string; source_path: string | null } | null = null;
   let lifetimes = intent.lifetimes;
   let inputs: DerivationRef[] = [];
+  let inputsTruncated = false;
   let removeRows = async () => {};
   if (intent.scope === 'page' && intent.slug) {
     const restored = await replayedPage(tx, intent, ledger);
@@ -217,13 +216,11 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
       pageReplaySegmentClaims = await readSegmentClaims(tx, src, restored.slug, restored.id);
       const reasons = run.reasons && run.present.has('persistence_requests') ? await pageChangeReasons(tx, src, restored.slug, restored.id) : [];
       const factIds = factRows.map(f => Number(f.id)), takeIds = takeRows.map(t => Number(t.id));
-      const timelineIds = (await readPageTimelineIds(tx, restored.id)).ids;
-      inputs = [
-        { table: 'pages', id: restored.id },
-        ...factIds.map(id => ({ table: 'facts', id })),
-        ...takeIds.map(id => ({ table: 'takes', id })),
-        ...timelineIds.map(id => ({ table: 'timeline_entries', id })),
-      ];
+      const refInputs = run.present.has('derivation_inputs')
+        ? await readReferencedPageDerivationInputs(tx, src, restored.slug, restored.id)
+        : { inputs: [], truncated: false };
+      inputsTruncated = refInputs.truncated;
+      inputs = [{ table: 'pages', id: restored.id }, ...refInputs.inputs];
       // #9469: the live purge's sweep and row removal, shared, so the replay leaves no more of the page than the purge did.
       removeRows = async () => {
         const swept = await sweepPurgedPage(tx, { sourceId: src, slug: restored.slug, pageId: restored.id, requestId: intent.request, factIds, takeIds, needles: pageReplayNeedles, reasons,
@@ -306,14 +303,15 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   }
   if (derivedRows.length) await clearRebuildableCache(tx, 'query_cache');
   await removeRows();
-  const outcome: ReplayOutcome = (claims.length || replayFault === 'always_complete') && walkable && !walk.truncated ? 'complete' : 'partial';
+  const truncated = inputsTruncated || walk.truncated;
+  const outcome: ReplayOutcome = (claims.length || replayFault === 'always_complete') && walkable && !truncated ? 'complete' : 'partial';
   if (!ledger) return outcome;
   await redactPurgedKeys(tx, { sourceId: src, claimFps: fps, lifetimes });
   if (claims.length) {
     await redactCarryingFields(tx, { sourceId: src, request: intent.request, claims });
     await registerLiveCarriers(tx, { sourceId: src, request: intent.request, claims });
   }
-  await appendDerivedHidden(tx, { sourceId: src, request: intent.request, publicationId, op: 'restore_replay', targets, truncated: walk.truncated,
+  await appendDerivedHidden(tx, { sourceId: src, request: intent.request, publicationId, op: 'restore_replay', targets, truncated,
     cause: { cause: 'restore_replay' } });
   await appendBeliefEvents(tx, [await replayDraft(tx, intent, lifetimes, outcome)], { publicationId, origin: 'live', purgesPossible: true });
   return outcome;

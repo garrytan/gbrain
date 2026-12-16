@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
+import { readFreshGitHeadPins } from '../facts/derived-page-purge.ts';
 import { ENGINE_ROOT } from '../engine-root.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { opError } from '../ops/contract.ts';
@@ -415,12 +416,34 @@ export async function retryBusyEffect(engine: Pick<BrainEngine, 'retryBusyEffect
   const busy = { busy_retries: streak, busy_since: streak > 1 && effect.data.busy_since ? effect.data.busy_since : new Date(now).toISOString(), busy_at: new Date(now).toISOString() };
   await engine.retryBusyEffectRow({ id: effect.id, token: effect.execution_token, dataJson: JSON.stringify(busy), delayMs: Math.min(BUSY_RETRY_MAX_MS, 250 * 2 ** Math.min(streak - 1, 8)) });
 }
-/** Release a claim with replacement bookkeeping; parking never applies while recovery is recorded. */
-export async function requeueEffect(engine: Pick<BrainEngine, 'requeueEffectRow'>, effect: PersistenceEffect, data: PersistenceEffect['data'], reason: string | null, delayMs: number): Promise<void> {
-  await engine.requeueEffectRow({ id: effect.id, token: effect.execution_token, dataJson: JSON.stringify(data), reason, delayMs });
+/** Merge any DB-side `head_pins` stamped concurrently by `withdrawal-mirror` under a row lock so full-data requeue/park never clobbers them. */
+async function withFreshGitHeadPins(
+  engine: Partial<Pick<BrainEngine, 'transaction' | 'executeRaw'>>,
+  effect: PersistenceEffect,
+  data: PersistenceEffect['data'],
+  write: (target: Partial<BrainEngine>, mergedData: PersistenceEffect['data']) => Promise<void>,
+): Promise<void> {
+  if (effect.kind === 'git' && effect.data.targets?.length && typeof engine.transaction === 'function' && typeof engine.executeRaw === 'function') {
+    await engine.transaction(async tx => {
+      const dbPins = await readFreshGitHeadPins(tx, effect.id, true);
+      const merged = dbPins ? { ...data, head_pins: { ...(data.head_pins ?? {}), ...dbPins } } : data;
+      await write(tx, merged);
+    });
+    return;
+  }
+  await write(engine, data);
 }
-export async function parkEffect(engine: Pick<BrainEngine, 'parkEffectRow'>, effect: PersistenceEffect, data: PersistenceEffect['data']): Promise<void> {
-  await engine.parkEffectRow({ id: effect.id, token: effect.execution_token, dataJson: JSON.stringify(data) });
+
+/** Release a claim with replacement bookkeeping; parking never applies while recovery is recorded. */
+export async function requeueEffect(engine: Pick<BrainEngine, 'requeueEffectRow'> & Partial<Pick<BrainEngine, 'transaction' | 'executeRaw'>>, effect: PersistenceEffect, data: PersistenceEffect['data'], reason: string | null, delayMs: number): Promise<void> {
+  await withFreshGitHeadPins(engine, effect, data, async (target, merged) => {
+    await (target as Pick<BrainEngine, 'requeueEffectRow'>).requeueEffectRow({ id: effect.id, token: effect.execution_token, dataJson: JSON.stringify(merged), reason, delayMs });
+  });
+}
+export async function parkEffect(engine: Pick<BrainEngine, 'parkEffectRow'> & Partial<Pick<BrainEngine, 'transaction' | 'executeRaw'>>, effect: PersistenceEffect, data: PersistenceEffect['data']): Promise<void> {
+  await withFreshGitHeadPins(engine, effect, data, async (target, merged) => {
+    await (target as Pick<BrainEngine, 'parkEffectRow'>).parkEffectRow({ id: effect.id, token: effect.execution_token, dataJson: JSON.stringify(merged) });
+  });
 }
 export async function failEffect(engine: Pick<BrainEngine, 'failEffectRow'>, effect: PersistenceEffect, reason: string): Promise<void> {
   await engine.failEffectRow({ id: effect.id, token: effect.execution_token, reason });

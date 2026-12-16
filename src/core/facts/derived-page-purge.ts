@@ -39,6 +39,7 @@ import { assertHeldPageKeys } from '../page-state/guards.ts';
 import { bumpWithdrawalVersion } from '../context/withdrawal-version.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
 import { derivedRowsFrom, type DerivationRef, type DerivedRow } from './derivation-inputs.ts';
+import { extractedFromPageSql } from './gone-page-facts.ts';
 import { replaceableFile } from './file-body-guard.ts';
 import { dropFactFenceRowsByNumber, dropPurgedFenceRows } from './purge-overlay.ts';
 import { assertNoPendingPublication, purgeSegmentStorage, redactPageVersions, rewritePageBodies, stagingsHoldingClaim } from './purge.ts';
@@ -126,16 +127,46 @@ interface TargetPageRef {
   deleted: boolean;
 }
 
-/** Timeline entry ids belonging to `pageId` (FK-cascaded when the page is deleted), flagging truncation past 1000 rows. */
-export async function readPageTimelineIds(
+/**
+ * Page-owned facts, takes, and timeline entries that actually appear as inputs
+ * in `derivation_inputs`, bounded at 1000 rows. Filtering by `derivation_inputs`
+ * prevents high-activity pages with >1000 historical facts or timeline entries
+ * and zero derived references from hitting `withdrawal_capacity`.
+ */
+export async function readReferencedPageDerivationInputs(
   engine: Pick<BrainEngine, 'executeRaw'>,
+  sourceId: string,
+  slug: string,
   pageId: number,
-): Promise<{ ids: number[]; truncated: boolean }> {
-  const rows = await engine.executeRaw<{ id: number }>(
-    'SELECT id FROM timeline_entries WHERE page_id = $1 ORDER BY id LIMIT 1001',
-    [pageId],
+): Promise<{ inputs: DerivationRef[]; truncated: boolean }> {
+  const rows = await engine.executeRaw<{ input_table: string; input_id: string }>(
+    `SELECT input_table, input_id FROM (
+       SELECT 'facts'::text AS input_table, f.id::text AS input_id
+         FROM facts f
+        WHERE f.source_id = $1
+          AND (f.source_markdown_slug = $2 OR ${extractedFromPageSql('f', '$2')})
+          AND EXISTS (SELECT 1 FROM derivation_inputs d WHERE d.input_table = 'facts' AND d.input_id = f.id::text)
+       UNION ALL
+       SELECT 'takes'::text AS input_table, t.id::text AS input_id
+         FROM takes t
+        WHERE t.page_id = $3
+          AND EXISTS (SELECT 1 FROM derivation_inputs d WHERE d.input_table = 'takes' AND d.input_id = t.id::text)
+       UNION ALL
+       SELECT 'timeline_entries'::text AS input_table, te.id::text AS input_id
+         FROM timeline_entries te
+        WHERE te.page_id = $3
+          AND EXISTS (SELECT 1 FROM derivation_inputs d WHERE d.input_table = 'timeline_entries' AND d.input_id = te.id::text)
+     ) refs
+     ORDER BY input_table, input_id
+     LIMIT 1001`,
+    [sourceId, slug, pageId],
   );
-  return { ids: rows.slice(0, 1000).map(r => Number(r.id)), truncated: rows.length > 1000 };
+  const truncated = rows.length > 1000;
+  const inputs: DerivationRef[] = rows.slice(0, 1000).map(r => ({
+    table: r.input_table,
+    id: Number(r.input_id),
+  }));
+  return { inputs, truncated };
 }
 
 async function readDerivedFactSummariesFromRows(
@@ -323,6 +354,21 @@ async function findSurvivingMultiInputFactIds(
  * copy on a live non-hidden page under the same subject. Fails closed when
  * `needs_rederive` cannot be read.
  */
+async function insertDerivedFactPurges(
+  tx: BrainEngine,
+  opts: Pick<ScrubDerivedPageFactsOpts, 'sourceId' | 'requestId' | 'actor' | 'reason'>,
+  entries: readonly DerivedTombstoneEntry[],
+): Promise<void> {
+  if (!entries.length) return;
+  await tx.executeRaw(
+    `INSERT INTO fact_purges(source_id, visibility, subject, fact_hash, request_id, actor, reason)
+     SELECT $1, r.visibility, r.subject, r.fact_hash, $2::uuid, $3, $4
+       FROM jsonb_to_recordset($5::text::jsonb) AS r(visibility text, subject text, fact_hash text)
+     ON CONFLICT DO NOTHING`,
+    [opts.sourceId, opts.requestId, opts.actor, opts.reason, JSON.stringify(entries)],
+  );
+}
+
 async function findCollidingClaimFactIds(
   tx: BrainEngine,
   sourceId: string,
@@ -330,15 +376,22 @@ async function findCollidingClaimFactIds(
   hasSurvivingInput: ReadonlySet<number>,
   excludedFactIds: readonly number[],
   excludeSlugs: readonly string[],
+  visibilityOverride?: ReadonlyMap<number, readonly string[]>,
 ): Promise<Set<number>> {
   const candidateEntries = facts
     .filter(f => !hasSurvivingInput.has(Number(f.id)))
-    .flatMap(f => subjectsForDerivedFact(f).map(subject => ({
-      id: Number(f.id),
-      visibility: f.visibility,
-      subject,
-      fact_hash: f.fact_hash,
-    })));
+    .flatMap(f => {
+      const id = Number(f.id);
+      const visibilities = visibilityOverride?.get(id) ?? [f.visibility];
+      return visibilities.flatMap(visibility =>
+        subjectsForDerivedFact(f).map(subject => ({
+          id,
+          visibility,
+          subject,
+          fact_hash: f.fact_hash,
+        })),
+      );
+    });
   const collidingIds = new Set<number>();
   if (!candidateEntries.length) return collidingIds;
   const collisions = await tx.executeRaw<{ id: number }>(
@@ -550,15 +603,7 @@ export async function scrubDerivedPageFacts(
       tombstonedFacts.push({ fact_hash: f.fact_hash, visibility: f.visibility, subject });
     }
   }
-  if (tombstonedFacts.length) {
-    await tx.executeRaw(
-      `INSERT INTO fact_purges(source_id, visibility, subject, fact_hash, request_id, actor, reason)
-       SELECT $1, r.visibility, r.subject, r.fact_hash, $2::uuid, $3, $4
-         FROM jsonb_to_recordset($5::text::jsonb) AS r(visibility text, subject text, fact_hash text)
-       ON CONFLICT DO NOTHING`,
-      [opts.sourceId, opts.requestId, opts.actor, opts.reason, JSON.stringify(tombstonedFacts)],
-    );
-  }
+  await insertDerivedFactPurges(tx, opts, tombstonedFacts);
 
   const detachedRows = await tx.executeRaw<{ id: number }>(
     `UPDATE facts
@@ -591,6 +636,9 @@ export async function scrubDerivedPageFacts(
     }
   }
 
+  // GST-2511: if a stripped fence row had a widened visibility (e.g. fence 'world', DB 'private'),
+  // record it so we also tombstone that visibility when uncollided before redacting page_versions.
+  const widenedByFactId = new Map<number, { fact: DerivedFactRow; visibilities: Set<string> }>();
   const stripPageText = async (slug: string, text: string): Promise<string> => {
     const pageFacts = factsBySlug.get(slug) ?? [];
     const dropByNum = new Map<number, DerivedFactRow[]>();
@@ -605,7 +653,15 @@ export async function scrubDerivedPageFacts(
       ? dropFactFenceRowsByNumber(text, row => {
           const candidates = dropByNum.get(row.rowNum);
           if (!candidates) return true;
-          return !candidates.some(df => df.fact === row.claim);
+          const matched = candidates.find(df => df.fact === row.claim);
+          if (!matched) return true;
+          const id = Number(matched.id);
+          if (tombstonedIdSet.has(id) && row.visibility && row.visibility !== matched.visibility) {
+            let rec = widenedByFactId.get(id);
+            if (!rec) { rec = { fact: matched, visibilities: new Set() }; widenedByFactId.set(id, rec); }
+            rec.visibilities.add(row.visibility);
+          }
+          return false;
         })
       : text;
     if (tombstonedBySlug.has(slug)) {
@@ -618,6 +674,31 @@ export async function scrubDerivedPageFacts(
     strip: stripPageText,
     createVersion: opts.createVersion,
   });
+
+  if (widenedByFactId.size) {
+    const widenedFacts = [...widenedByFactId.values()].map(v => v.fact);
+    const visMap = new Map<number, readonly string[]>(
+      [...widenedByFactId.entries()].map(([id, v]) => [id, [...v.visibilities]]),
+    );
+    const widenedColliding = await findCollidingClaimFactIds(
+      tx, opts.sourceId, widenedFacts, hasSurvivingInput, excludedFactIds, excludeSlugList, visMap,
+    );
+    const extraTombstones: DerivedTombstoneEntry[] = [];
+    for (const [id, { fact: df, visibilities }] of widenedByFactId) {
+      if (widenedColliding.has(id)) continue;
+      for (const visibility of visibilities) {
+        for (const subject of subjectsForDerivedFact(df)) {
+          const k = `${visibility}\u0000${subject}\u0000${df.fact_hash}`;
+          if (tombstonedKeySet.has(k)) continue;
+          tombstonedKeySet.add(k);
+          const entry: DerivedTombstoneEntry = { fact_hash: df.fact_hash, visibility, subject };
+          tombstonedFacts.push(entry);
+          extraTombstones.push(entry);
+        }
+      }
+    }
+    await insertDerivedFactPurges(tx, opts, extraTombstones);
+  }
 
   // Mark cleanly scrubbed multi-input / colliding derived facts so extract_facts allows
   // legitimate post-purge re-derivation onto a later revision of page B, while legacy or
@@ -732,7 +813,7 @@ export async function assertDerivedPurgeGitConsumers(
 }
 
 /** Build ordered v2 effect payloads and enforce `WITHDRAWAL_LIMITS` before any Git door commit. */
-export function buildDerivedPurgeEffectPayloads(
+function buildDerivedPurgeEffectPayloads(
   targets: readonly RewrittenDerivedPage[],
   retention: boolean,
   strippedRows?: Readonly<Record<string, readonly StrippedFenceRow[]>>,
@@ -798,6 +879,28 @@ export function assertDerivedPurgeEffectsFit(
  * Record the pre-mirror Git HEAD pin for target page `relPath` on the sibling
  * `git` effect if absent, preserving the oldest pre-mirror pin across retries.
  */
+/**
+ * Read current DB-side `data->'head_pins'` for a v2 Git effect (optionally locking
+ * the row with `FOR UPDATE` inside a transaction) so a claimed Git effect never
+ * misses or clobbers pins stamped concurrently by `withdrawal-mirror`.
+ */
+export async function readFreshGitHeadPins(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  effectId: number | string,
+  forUpdate = false,
+): Promise<Record<string, GitHeadPin> | undefined> {
+  const [row] = await engine.executeRaw<{ head_pins: Record<string, unknown> | null }>(
+    `SELECT data->'head_pins' AS head_pins FROM persistence_effects WHERE id = $1${forUpdate ? ' FOR UPDATE' : ''}`,
+    [effectId],
+  );
+  if (!row?.head_pins || typeof row.head_pins !== 'object' || Array.isArray(row.head_pins)) return undefined;
+  const out: Record<string, GitHeadPin> = {};
+  for (const [k, v] of Object.entries(row.head_pins)) {
+    if (isGitHeadPin(v)) out[k] = v;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 export async function stampGitEffectHeadPin(
   engine: BrainEngine,
   requestId: string,
@@ -818,7 +921,7 @@ export async function stampGitEffectHeadPin(
               updated_at = now()
         WHERE request_id = $1::uuid
           AND kind = 'git'
-          AND NOT (jsonb_typeof(data->'head_pins') = 'object' AND (data->'head_pins' ? $2))`,
+          AND NOT COALESCE(jsonb_typeof(data->'head_pins') = 'object' AND (data->'head_pins' ? $2), false)`,
       [requestId, relPath, JSON.stringify(pin)],
     );
   });

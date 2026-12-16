@@ -51,7 +51,8 @@ import { carryingNeedles, findRequestsCarrying, findRequestsForSlugs, JOURNAL_SW
 import { dropPurgedFenceRows } from '../facts/purge-overlay.ts';
 import { isOutcomeMarker, outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { derivedRowsFrom, hideDerivedRows } from '../facts/derivation-inputs.ts';
-import { assertDerivedPurgeEffectsFit, assertDerivedPurgeGitConsumers, DERIVED_PURGE_NEEDLE_CAP, listDerivedFactTargetSlugs, queueDerivedPurgeEffects, readDerivedPurgeClaims, readPageTimelineIds, rebuildScrubbedDerivedPages, scrubDerivedPageFacts, scrubDerivedPurgeSecondaryStores, type DerivedPageScrubResult } from '../facts/derived-page-purge.ts';
+import { assertDerivedPurgeEffectsFit, assertDerivedPurgeGitConsumers, DERIVED_PURGE_NEEDLE_CAP, listDerivedFactTargetSlugs, mirrorScrubbedDerivedPagesToDisk, queueDerivedPurgeEffects, readDerivedPurgeClaims, readReferencedPageDerivationInputs, rebuildScrubbedDerivedPages, scrubDerivedPageFacts, scrubDerivedPurgeSecondaryStores, type DerivedPageScrubResult } from '../facts/derived-page-purge.ts';
+import { sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { continueDerivationPurges } from '../page-body/segment-derive.ts';
 import { appendPurgeCommitted } from '../belief/purge-mirror.ts';
 import { markBeliefCommits } from '../belief/append.ts';
@@ -104,13 +105,10 @@ const PAGE_FACTS = `(source_markdown_slug=$2 OR ${extractedFromPageSql('facts', 
 
 /** The page's claims (facts filed on it, its takes) that the journal sweep searches for, bounded, trimmed, deduplicated. */
 export async function readPurgeClaims(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, slug: string, pageId: number) {
-  const rawFacts = await engine.executeRaw<{ id: number; fact: string; source: string | null }>(`SELECT id,fact,source FROM facts WHERE source_id=$1 AND ${PAGE_FACTS} ORDER BY id LIMIT 1001`, [sourceId, slug]);
-  const rawTakes = await engine.executeRaw<{ id: number; claim: string }>('SELECT id,claim FROM takes WHERE page_id=$1 ORDER BY id LIMIT 1001', [pageId]);
-  const truncated = rawFacts.length > 1000 || rawTakes.length > 1000;
-  const factRows = rawFacts.slice(0, 1000);
-  const takeRows = rawTakes.slice(0, 1000);
+  const factRows = await engine.executeRaw<{ id: number; fact: string; source: string | null }>(`SELECT id,fact,source FROM facts WHERE source_id=$1 AND ${PAGE_FACTS} ORDER BY id LIMIT 1000`, [sourceId, slug]);
+  const takeRows = await engine.executeRaw<{ id: number; claim: string }>('SELECT id,claim FROM takes WHERE page_id=$1 ORDER BY id LIMIT 1000', [pageId]);
   const needles = [...new Set([...factRows.filter(f => !isOutcomeMarker(f)).map(f => f.fact), ...takeRows.map(t => t.claim)].map(t => t.trim()).filter(t => t.length >= 8))].slice(0, 32);
-  return { factRows, takeRows, needles, truncated };
+  return { factRows, takeRows, needles };
 }
 
 /** Every claim of the page (its facts, withdrawn ones included, and its takes), trimmed and deduplicated, unbounded: the segment-text sweep's needles. */
@@ -162,12 +160,10 @@ async function sweepForPurge(engine: BrainEngine, row: WriteRequest, claims: str
     const [page] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND slug=$2', [row.source_id, member.slug]);
     if (!page) continue;
     const memberRead = await readPurgeClaims(engine, row.source_id, member.slug, Number(page.id));
-    const memberTimeline = await readPageTimelineIds(engine, Number(page.id));
+    const memberRefInputs = await readReferencedPageDerivationInputs(engine, row.source_id, member.slug, Number(page.id));
     const memberDerived = await readDerivedPurgeClaims(engine, row.source_id, [
       { table: 'pages', id: Number(page.id) },
-      ...memberRead.factRows.map(f => ({ table: 'facts', id: Number(f.id) })),
-      ...memberRead.takeRows.map(t => ({ table: 'takes', id: Number(t.id) })),
-      ...memberTimeline.ids.map(id => ({ table: 'timeline_entries', id })),
+      ...memberRefInputs.inputs,
     ], new Set([member.slug]));
     const memberClaims = [...new Set([...memberRead.needles, ...memberDerived.claims])];
     const memberNeedles = carryingNeedles(memberClaims);
@@ -225,15 +221,13 @@ export async function linkStreamSlugs(engine: Pick<BrainEngine, 'executeRaw'>, s
  */
 export async function preparePagePurge(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot, clock: ClaimPhaseClock | undefined): Promise<PreparedPagePurge> {
   enterClaimStep(clock, 'purge_claims', undefined, 'db');
-  const { needles: directNeedles, factRows, takeRows, truncated: claimsTruncated } = await readPurgeClaims(engine, row.source_id, snapshot.page.slug, snapshot.page.id);
-  const timeline = await readPageTimelineIds(engine, snapshot.page.id);
-  if (claimsTruncated || timeline.truncated) {
-    throw opError('withdrawal_capacity', 'This page holds too many facts, takes, or timeline entries to walk derived references in one pass.',
-      `Page ${snapshot.page.slug} in source ${row.source_id} exceeded the 1000-row input bound, so nothing was purged. Reduce its derived references or purge derived facts first.`);
+  const { needles: directNeedles } = await readPurgeClaims(engine, row.source_id, snapshot.page.slug, snapshot.page.id);
+  const refInputs = await readReferencedPageDerivationInputs(engine, row.source_id, snapshot.page.slug, snapshot.page.id);
+  if (refInputs.truncated) {
+    throw opError('withdrawal_capacity', 'This page has too many derivation-referenced facts, takes, or timeline entries to walk in one pass.',
+      `Page ${snapshot.page.slug} in source ${row.source_id} exceeded the 1000-row referenced derivation input bound, so nothing was purged. Reduce its derived references or purge derived facts first.`);
   }
-  const purgeInputs = [{ table: 'pages', id: snapshot.page.id },
-    ...factRows.map(f => ({ table: 'facts', id: f.id })), ...takeRows.map(t => ({ table: 'takes', id: t.id })),
-    ...timeline.ids.map(id => ({ table: 'timeline_entries', id }))];
+  const purgeInputs = [{ table: 'pages', id: snapshot.page.id }, ...refInputs.inputs];
   const derivedWalk = await derivedRowsFrom(engine, purgeInputs);
   if (derivedWalk.truncated) {
     throw opError('withdrawal_capacity', 'Derived facts referencing this page exceed the single-pass walk cap, so nothing was purged.',
@@ -544,22 +538,16 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   const mirrorTakes = retention ? [] : (await tx.executeRaw<{ claim_hash: string }>('SELECT DISTINCT gbrain_fact_fingerprint(claim) AS claim_hash FROM takes WHERE page_id=$1', [page.id])).map(t => t.claim_hash);
   const hashes = new Set<string>();
   if (!retention) await tombstonePage(tx, sourceId, slug, page.id, snapshot, row.id, actor, { hash: storedHash, generation: Number(stored?.body_generation) }, hashes);
-  const { factRows, takeRows, needles, truncated: claimsTruncated } = await readPurgeClaims(tx, sourceId, slug, page.id);
+  const { factRows, takeRows, needles } = await readPurgeClaims(tx, sourceId, slug, page.id);
   const reasons = await pageChangeReasons(tx, sourceId, slug, page.id);
   const segmentClaims = await readSegmentClaims(tx, sourceId, slug, page.id);
   const factIds = factRows.map(f => Number(f.id)), takeIds = takeRows.map(t => Number(t.id));
-  const timeline = await readPageTimelineIds(tx, page.id);
-  if (claimsTruncated || timeline.truncated) {
-    throw opError('withdrawal_capacity', 'This page holds too many facts, takes, or timeline entries to walk derived references in one pass.',
-      `Page ${slug} in source ${sourceId} exceeded the 1000-row input bound, so nothing was purged. Reduce its derived references or purge derived facts first.`);
+  const refInputs = await readReferencedPageDerivationInputs(tx, sourceId, slug, page.id);
+  if (refInputs.truncated) {
+    throw opError('withdrawal_capacity', 'This page has too many derivation-referenced facts, takes, or timeline entries to walk in one pass.',
+      `Page ${slug} in source ${sourceId} exceeded the 1000-row referenced derivation input bound, so nothing was purged. Reduce its derived references or purge derived facts first.`);
   }
-  const timelineIds = timeline.ids;
-  const purgedInputs = [
-    { table: 'pages', id: page.id },
-    ...factIds.map(id => ({ table: 'facts', id })),
-    ...takeIds.map(id => ({ table: 'takes', id })),
-    ...timelineIds.map(id => ({ table: 'timeline_entries', id })),
-  ];
+  const purgedInputs = [{ table: 'pages', id: page.id }, ...refInputs.inputs];
   const derivedFrom = await derivedRowsFrom(tx, purgedInputs);
   if (derivedFrom.truncated) {
     throw opError('withdrawal_capacity', 'Derived facts referencing this page exceed the single-pass walk cap, so nothing was purged.',
@@ -568,7 +556,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   const purgedHere = new Set([
     ...factIds.map(id => `facts:${id}`),
     ...takeIds.map(id => `takes:${id}`),
-    ...timelineIds.map(id => `timeline_entries:${id}`),
+    ...refInputs.inputs.map(i => `${i.table}:${i.id}`),
   ]);
   const derivedRows = derivedFrom.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
   const targets = !retention && derivedRows.length ? await lookup('ledger_redaction', () => derivedBeliefTargets(tx, sourceId, derivedRows, { allSources: true })) : [];
@@ -852,6 +840,16 @@ export function deletePagePurgeHooks(engine: BrainEngine, row: WriteRequest, pre
         }
         if (preparedPurge.scrubbedDerived?.rewrittenSlugs.length || preparedPurge.scrubbedDerived?.unsealedSlugs.length) {
           await rebuildScrubbedDerivedPages(engine, row.source_id, preparedPurge.scrubbedDerived.rewrittenSlugs, preparedPurge.scrubbedDerived.unsealedSlugs);
+        }
+        if (!row.worktree_id && row.authority.databaseOnlyReason !== 'disabled_by_config' && preparedPurge.scrubbedDerived?.rewrittenPages.length) {
+          if (!(await sourceMirrorReadOnly(engine, row.source_id))) {
+            await mirrorScrubbedDerivedPagesToDisk(
+              engine,
+              row.source_id,
+              preparedPurge.scrubbedDerived.rewrittenPages,
+              preparedPurge.scrubbedDerived.scrubbedBySlug,
+            ).catch(() => undefined);
+          }
         }
       },
     } : {}),

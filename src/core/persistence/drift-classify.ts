@@ -412,8 +412,17 @@ export async function hasUnexportedDbMutation(
        AND (e.recovery IS NOT NULL OR (e.state <> 'committed' AND NOT (e.data ? 'settled')))
        AND (e.data->>'relative_path' = $6 OR right(COALESCE(e.data->>'relative_path',''), length($6)+1) = '/' || $6
             OR (
-              COALESCE(e.data->>'deleted_target_done', 'false') <> 'true'
+              e.data ? 'deleted_target'
               AND COALESCE(e.data->'deleted_target'->>'push_only', 'false') <> 'true'
+              AND (
+                COALESCE(e.data->>'deleted_target_done', 'false') <> 'true'
+                OR (e.data ? 'retry_slugs' AND jsonb_typeof(e.data->'retry_slugs') = 'array'
+                    AND e.data->'retry_slugs' @> to_jsonb(COALESCE(e.data->'deleted_target'->>'slug', e.data->'deleted_target'->>'relative_path')))
+                OR (e.data ? 'parked' AND jsonb_typeof(e.data->'parked') = 'array' AND EXISTS (
+                    SELECT 1 FROM jsonb_array_elements(e.data->'parked') p
+                    WHERE COALESCE(p->>'slug', '') = '' OR p->>'slug' = COALESCE(e.data->'deleted_target'->>'slug', e.data->'deleted_target'->>'relative_path')
+                ))
+              )
               AND (r.slug = $4 OR ($5::int IS NOT NULL AND r.page_id = $5::int)
                 OR e.data->'deleted_target'->>'relative_path' = $6 OR right(COALESCE(e.data->'deleted_target'->>'relative_path',''), length($6)+1) = '/' || $6)
             )

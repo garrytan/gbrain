@@ -21,7 +21,9 @@ import { recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
 import { renderFactsTable, type ParsedFact } from '../src/core/facts-fence.ts';
 import { requestPrincipalForContext, submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { admitWrite, compactReceipt, completeWrite } from '../src/core/persistence/journal.ts';
-import { findOldestUnresolvedGitEffectPin } from '../src/core/persistence/effect-journal.ts';
+import { findOldestUnresolvedGitEffectPin, requeueEffect } from '../src/core/persistence/effect-journal.ts';
+import { hasUnexportedDbMutation } from '../src/core/persistence/drift-classify.ts';
+import { retryParkedEffects } from '../src/core/persistence/effect-retry.ts';
 import { resetWriteSwitches } from '../src/core/persistence/switches.ts';
 import { submissionAuthority } from '../src/core/persistence/authority.ts';
 import { finishPagePurge, unpurgePage } from '../src/core/persistence/page-purge.ts';
@@ -33,7 +35,7 @@ import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts'
 import { CONSUMER_CAPABILITIES } from '../src/core/persistence/consumer-heartbeat.ts';
 
 import { submitPurgeFactMutation } from '../src/core/facts/purge.ts';
-import { buildDerivedPurgeEffectPayloads, scrubDerivedPageFacts } from '../src/core/facts/derived-page-purge.ts';
+import { scrubDerivedPageFacts, stampGitEffectHeadPin } from '../src/core/facts/derived-page-purge.ts';
 import { purgeMirrorPath, readPurgeMirror, replayPurges } from '../src/core/belief/purge-mirror.ts';
 import { writePageThrough } from '../src/core/write-through.ts';
 import { derivationSweepCoversPage } from '../src/core/page-body/segment-derive.ts';
@@ -1431,9 +1433,10 @@ for (const backend of testBackends()) {
 
       const purged = await purgeManaged(ctx, engine, SOURCE_A);
       const finished = await finishPagePurge(ctx, purged);
-      const stores = ((finished.verification as { stores?: Array<{ store: string; status: string }> })?.stores) ?? [];
+      const stores = ((finished.receipt as { stores?: Array<{ store: string; status: string }> })?.stores) ?? [];
       const reqStore = stores.find(s => s.store === 'persistence_requests');
-      expect(reqStore?.status).not.toBe('incomplete');
+      expect(reqStore).toBeDefined();
+      expect(reqStore!.status).not.toBe('incomplete');
       const leaked = await engine.executeRaw(
         `SELECT id FROM persistence_requests WHERE source_id = 'default' AND slug = $1 AND strpos(lower(COALESCE(intent::text, '') || COALESCE(outcome::text, '')), lower($2)) > 0`,
         [TARGET_B, PROSE_DERIVED],
@@ -1521,9 +1524,6 @@ for (const backend of testBackends()) {
     }, dbOpts), 120_000);
 
     test('Review R1: refused withdrawal_capacity purge writes zero uncommitted purge-mirror intents, and unheld keys refuse revision_conflict', () => managedBrain(async ({ engine, ctx }) => {
-      // Pure >256 targets capacity check on buildDerivedPurgeEffectPayloads
-      const tooMany = Array.from({ length: 257 }, (_, i) => ({ page_id: i + 1, slug: `companies/t-${String(i).padStart(3, '0')}-example`, revision: '1', deleted: false }));
-      expect(() => buildDerivedPurgeEffectPayloads(tooMany, false)).toThrow(/more than 256 derived target pages/i);
 
       const CAP_CLAIM = 'Acme capacity gate sentinel 522k';
       await putManaged(ctx, SOURCE_A, pageWithFacts('Q4 Review', 'meeting', 'Notes.', []));
@@ -1584,8 +1584,8 @@ for (const backend of testBackends()) {
         operation: 'delete_page',
         params: { slug: SOURCE_A, source_id: 'default', purge: true, request_id: refusedReqId, expected_revision: snapA!.revision },
       }).catch((e: unknown) => e);
-      const code = (res as { code?: string; error?: string; state?: string })?.code ?? (res as { error?: string })?.error;
-      expect(code === 'withdrawal_capacity' || (res as { state?: string })?.state === 'failed').toBe(true);
+      const code = (res as { code?: string; error?: string; write_error?: string })?.code ?? (res as { error?: string })?.error ?? (res as { write_error?: string })?.write_error;
+      expect(code).toBe('withdrawal_capacity');
       const afterLines = readPurgeMirror(purgeMirrorPath()) ?? [];
       expect(afterLines.length).toBe(beforeLines);
       expect(afterLines.some(l => l.kind === 'intent' && l.request_id === refusedReqId)).toBe(false);
@@ -1753,8 +1753,8 @@ for (const backend of testBackends()) {
         operation: 'delete_page',
         params: { slug: SOURCE_A, source_id: 'default', purge: true, request_id: randomUUID(), expected_revision: snapA!.revision },
       }).catch((e: unknown) => e);
-      const code = (res as { code?: string; error?: string; state?: string })?.code ?? (res as { error?: string })?.error;
-      expect(code === 'withdrawal_capacity' || (res as { state?: string })?.state === 'failed').toBe(true);
+      const code = (res as { code?: string; error?: string; write_error?: string })?.code ?? (res as { error?: string })?.error ?? (res as { write_error?: string })?.write_error;
+      expect(code).toBe('withdrawal_capacity');
       expect(await engine.readPageSnapshot(SOURCE_A, { sourceId: 'default' })).not.toBeNull();
     }, dbOpts), 120_000);
 
@@ -1937,6 +1937,281 @@ for (const backend of testBackends()) {
         await close();
       }
     }, 120_000);
+
+    test('Review R2: delete_page --purge and purge-deleted succeed on a page with >1000 historical timeline_entries and 0 derivation_inputs', () => managedBrain(async ({ engine, ctx }) => {
+      await putManaged(ctx, SOURCE_A, pageWithFacts('Q4 Review', 'meeting', 'High-activity page with zero derivations.', []));
+      await putManaged(ctx, TARGET_B, pageWithFacts('Acme Example', 'company', 'Overview.', [fenceRow(1, DIRECT_CLAIM, { context: 'owner note' })]));
+      await drainEffects(engine);
+      const srcId = await pageId(engine, SOURCE_A);
+      await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+        await tx.executeRaw(
+          `INSERT INTO timeline_entries(page_id, date, summary)
+           SELECT $1, '2026-01-01'::date, 'Activity log entry ' || g
+             FROM generate_series(1, 1005) AS g`,
+          [srcId],
+        );
+      }, TEST_WRITE_ATTRIBUTION));
+      const snapA = await engine.readPageSnapshot(SOURCE_A, { sourceId: 'default' });
+      const res = await submitPageMutation(ctx, {
+        operation: 'delete_page',
+        params: { slug: SOURCE_A, source_id: 'default', purge: true, request_id: randomUUID(), expected_revision: snapA!.revision },
+      });
+      expect(res.state).toBe('committed');
+      expect(await engine.readPageSnapshot(SOURCE_A, { sourceId: 'default' })).toBeNull();
+
+      // Also verify unmanaged purgeDeletedPagesCoordinated succeeds on >1000 timeline_entries with 0 derivation_inputs
+      const { engine: unEngine, close } = await isolatedSharedSkillsEngine(backend === 'postgres' ? process.env.DATABASE_URL : undefined);
+      try {
+        await unEngine.putPage(SOURCE_C, { type: 'meeting', title: 'High Activity', compiled_truth: 'Body.', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+        const cId = await pageId(unEngine, SOURCE_C);
+        await unEngine.executeRaw(
+          `INSERT INTO timeline_entries(page_id, date, summary)
+           SELECT $1, '2026-01-01'::date, 'Unmanaged log entry ' || g
+             FROM generate_series(1, 1005) AS g`,
+          [cId],
+        );
+        await unEngine.softDeletePage(SOURCE_C, { sourceId: 'default' });
+        await unEngine.executeRaw(`UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE source_id = 'default' AND slug = $1`, [SOURCE_C]);
+        const purged = await purgeDeletedPagesCoordinated(unEngine, 0);
+        expect(purged.slugs).toContain(SOURCE_C);
+      } finally {
+        await close();
+      }
+    }, dbOpts), 120_000);
+
+    test('Review R2: retryParkedEffects retries parked deleted_target instead of marking git effect committed, and drift-classify sees it unexported', () => managedBrain(async ({ engine, ctx, root }) => {
+      await engine.setConfig('persistence.three_way_head_fence', 'true');
+      resetWriteSwitches();
+      try {
+        await putManaged(ctx, SOURCE_A, pageWithFacts('Q4 Review', 'meeting', 'Source A notes.', []));
+        await putManaged(ctx, TARGET_B, pageWithFacts('Acme Example', 'company', 'Overview.', [
+          fenceRow(1, DERIVED_CLAIM, { context: SOURCE_A }),
+          fenceRow(2, DIRECT_CLAIM, { context: 'owner note' }),
+        ]));
+        await settleManagedGitEffects(engine, 'default');
+        await runExtractFacts(engine, { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+        const srcId = await pageId(engine, SOURCE_A);
+        const [fDerived] = await factByClaim(engine, TARGET_B, DERIVED_CLAIM);
+        await linkFactToPages(engine, Number(fDerived!.id), [srcId]);
+
+        const snapA = await engine.readPageSnapshot(SOURCE_A, { sourceId: 'default' });
+        const reqId = randomUUID();
+        await submitPageMutation(ctx, {
+          operation: 'delete_page',
+          params: { slug: SOURCE_A, source_id: 'default', purge: true, request_id: reqId, expected_revision: snapA!.revision },
+        });
+
+        const [gitRowBefore] = await engine.executeRaw<{ id: number; data: Record<string, unknown>; worktree_id: string; source_incarnation: string }>(
+          `SELECT id, data, worktree_id::text, source_incarnation::text FROM persistence_effects WHERE kind = 'git' AND data ? 'deleted_target' ORDER BY id DESC LIMIT 1`,
+        );
+        expect(gitRowBefore).toBeDefined();
+        // Simulate external commit on SOURCE_A.md while working tree has SOURCE_A.md removed so head_pin mismatches.
+        writeFileSync(join(root, `${SOURCE_A}.md`), '# Conflicting external edit\n', 'utf8');
+        git(root, 'add', `${SOURCE_A}.md`);
+        git(root, 'commit', '-m', 'external conflicting commit on page A');
+        const headBlobNow = git(root, 'rev-parse', `HEAD:${SOURCE_A}.md`).trim();
+        rmSync(join(root, `${SOURCE_A}.md`), { force: true });
+        await engine.transaction(async tx => {
+          await declarePersistenceProtocol(tx);
+          await tx.executeRaw(
+            `UPDATE persistence_effects
+                SET data = jsonb_set(
+                  jsonb_set(data, '{deleted_target,head_pin}', '{"mode":"100644","head_blob_before":"1111111111111111111111111111111111111111"}'::jsonb, true),
+                  '{deleted_target,push_only}', 'false'::jsonb, true
+                )
+              WHERE id = $1`,
+            [gitRowBefore!.id],
+          );
+        });
+
+        await drainEffects(engine);
+        const [parkedRow] = await engine.executeRaw<{ state: string; error_code: string | null; request_id: string; data: { parked?: Array<{ slug?: string }> } }>(
+          `SELECT state, error_code, request_id::text, data FROM persistence_effects WHERE id = $1`,
+          [gitRowBefore!.id],
+        );
+        expect(parkedRow!.state).toBe('failed');
+        expect(parkedRow!.error_code).toBe('targets_parked');
+
+        // While deleted_target is parked, drift-classify must treat SOURCE_A as having an unexported DB mutation.
+        const unexportedWhileParked = await hasUnexportedDbMutation(engine, {
+          sourceId: 'default',
+          worktreeId: gitRowBefore!.worktree_id,
+          sourceIncarnation: gitRowBefore!.source_incarnation,
+          slug: SOURCE_A,
+          pageId: srcId,
+          sourcePath: `${SOURCE_A}.md`,
+        });
+        expect(unexportedWhileParked).toBe(true);
+
+        // Update head_pin to current HEAD blob (operator resolved conflict), call retryParkedEffects, and drain!
+        await engine.transaction(async tx => {
+          await declarePersistenceProtocol(tx);
+          await tx.executeRaw(
+            `UPDATE persistence_effects
+                SET data = jsonb_set(data, '{deleted_target,head_pin}', $2::text::jsonb, true)
+              WHERE id = $1`,
+            [gitRowBefore!.id, JSON.stringify({ mode: '100644', head_blob_before: headBlobNow })],
+          );
+        });
+        await retryParkedEffects(engine, 'default', reqId, false);
+        await drainEffects(engine);
+
+        const [finalRow] = await engine.executeRaw<{ state: string; data: { deleted_target_done?: boolean; retry_slugs?: string[] } }>(
+          `SELECT state, data FROM persistence_effects WHERE id = $1`,
+          [gitRowBefore!.id],
+        );
+        expect(finalRow!.state).toBe('committed');
+        // SOURCE_A.md MUST actually be deleted from Git HEAD!
+        const inHead = git(root, 'ls-tree', '--name-only', 'HEAD', `${SOURCE_A}.md`).trim();
+        expect(inHead).toBe('');
+      } finally {
+        await engine.setConfig('persistence.three_way_head_fence', 'false');
+        resetWriteSwitches();
+      }
+    }, { ...dbOpts, setup: ({ root }) => { writeFileSync(join(root, '.gitignore'), '\n'); durableGitRepo(root, ['.gitignore']); } }), 180_000);
+
+    test('Review R2: GST-2511 held visibility widening redacts page_versions and blocks stale world re-import', () => managedBrain(async ({ engine, ctx }) => {
+      const WIDENED_CLAIM = 'Acme GST2511 version leak secret 883k';
+      await putManaged(ctx, SOURCE_A, pageWithFacts('Q4 Review', 'meeting', 'Private source notes.', []));
+      await putManaged(ctx, TARGET_B, pageWithFacts('Acme Example', 'company', 'Overview.', [
+        fenceRow(1, WIDENED_CLAIM, { context: SOURCE_A, visibility: 'world' }),
+        fenceRow(2, DIRECT_CLAIM, { context: 'owner note', visibility: 'world' }),
+      ]));
+      await drainEffects(engine);
+      await runExtractFacts(engine, { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+      const srcId = await pageId(engine, SOURCE_A);
+      const [fWide] = await factByClaim(engine, TARGET_B, WIDENED_CLAIM);
+      await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+        await tx.executeRaw(`UPDATE facts SET visibility = 'private' WHERE id = $1`, [Number(fWide!.id)]);
+      }, TEST_WRITE_ATTRIBUTION));
+      await linkFactToPages(engine, Number(fWide!.id), [srcId]);
+
+      await purgeManaged(ctx, engine, SOURCE_A);
+
+      // Zero retained page_versions rows may carry WIDENED_CLAIM!
+      const leakedVersions = await engine.executeRaw<{ id: number }>(
+        `SELECT v.id FROM page_versions v JOIN pages p ON p.id = v.page_id
+          WHERE p.source_id = 'default' AND p.slug = $1
+            AND strpos(lower(COALESCE(v.compiled_truth, '') || COALESCE(v.timeline, '')), lower($2)) > 0`,
+        [TARGET_B, WIDENED_CLAIM],
+      );
+      expect(leakedVersions).toHaveLength(0);
+
+      // Re-putting a stale world fence containing WIDENED_CLAIM must drop it!
+      await putManaged(ctx, TARGET_B, pageWithFacts('Acme Example', 'company', 'Stale re-import.', [
+        fenceRow(1, WIDENED_CLAIM, { context: SOURCE_A, visibility: 'world' }),
+        fenceRow(2, DIRECT_CLAIM, { context: 'owner note', visibility: 'world' }),
+      ]));
+      const afterStale = await engine.readPageSnapshot(TARGET_B, { sourceId: 'default' });
+      expect(afterStale!.page.compiled_truth).not.toContain(WIDENED_CLAIM);
+      expect(afterStale!.page.compiled_truth).toContain(DIRECT_CLAIM);
+    }, dbOpts), 120_000);
+
+    test('Review R2: replayPurges reports partial when restored page exceeds 1000 referenced derivation inputs', async () => {
+      const { engine, close } = await isolatedSharedSkillsEngine(backend === 'postgres' ? process.env.DATABASE_URL : undefined);
+      try {
+        await engine.putPage(SOURCE_A, { type: 'meeting', title: 'Q4', compiled_truth: 'Dense source.', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+        await engine.putPage(TARGET_B, {
+          type: 'company',
+          title: 'Acme',
+          compiled_truth: pageWithFacts('Acme', 'company', 'Overview.', [
+            fenceRow(1, DERIVED_CLAIM, { context: SOURCE_A }),
+            fenceRow(2, DIRECT_CLAIM, { context: 'owner note' }),
+          ]),
+          timeline: '',
+          frontmatter: {},
+        }, { sourceId: 'default' });
+        await runExtractFacts(engine, { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+        const srcSnap = await engine.readPageSnapshot(SOURCE_A, { sourceId: 'default' });
+        const [fDerived] = await factByClaim(engine, TARGET_B, DERIVED_CLAIM);
+        const insertedTe = await engine.executeRaw<{ id: number }>(
+          `INSERT INTO timeline_entries(page_id, date, summary)
+           SELECT $1, '2026-01-01'::date, 'Referenced entry ' || g
+             FROM generate_series(1, 1005) AS g
+           RETURNING id`,
+          [srcSnap!.page.id],
+        );
+        await engine.executeRaw(
+          `INSERT INTO derivation_inputs(source_id, derived_table, derived_id, input_table, input_id)
+           SELECT 'default', 'facts', $1, 'timeline_entries', unnest($2::text[])`,
+          [String(fDerived!.id), insertedTe.map(r => String(r.id))],
+        );
+        const [srcRow] = await engine.executeRaw<{ incarnation: string }>(`SELECT incarnation::text AS incarnation FROM sources WHERE id = 'default'`);
+        const reqUuid = randomUUID();
+        const replay = await replayPurges(engine, {
+          archivedAt: new Date(Date.now() - 60_000).toISOString(),
+          apply: true,
+          lines: [
+            {
+              kind: 'intent',
+              request: reqUuid,
+              request_id: reqUuid,
+              source_id: 'default',
+              source_incarnation: srcRow!.incarnation,
+              scope: 'page',
+              slug: SOURCE_A,
+              recorded_at: new Date().toISOString(),
+              purge_epoch: 1,
+              content_hashes: [srcSnap!.page.content_hash!],
+              facts: [],
+              takes: [],
+              lifetimes: [],
+            },
+            { kind: 'committed', request: reqUuid, recorded_at: new Date().toISOString() },
+          ],
+        });
+        expect(replay.state).toBe('partial');
+      } finally {
+        await close();
+      }
+    }, 120_000);
+
+    test('Review R2: requeueing a claimed v2 git effect preserves concurrently stamped head_pins', () => managedBrain(async ({ engine, ctx }) => {
+      await putManaged(ctx, SOURCE_A, pageWithFacts('Q4 Review', 'meeting', 'Source A notes.', []));
+      await putManaged(ctx, TARGET_B, pageWithFacts('Acme Example', 'company', 'Overview.', [
+        fenceRow(1, DERIVED_CLAIM, { context: SOURCE_A }),
+        fenceRow(2, DIRECT_CLAIM, { context: 'owner note' }),
+      ]));
+      await settleManagedGitEffects(engine, 'default');
+      await runExtractFacts(engine, { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+      const srcId = await pageId(engine, SOURCE_A);
+      const [fDerived] = await factByClaim(engine, TARGET_B, DERIVED_CLAIM);
+      await linkFactToPages(engine, Number(fDerived!.id), [srcId]);
+
+      const snapA = await engine.readPageSnapshot(SOURCE_A, { sourceId: 'default' });
+      const reqId = randomUUID();
+      await submitPageMutation(ctx, {
+        operation: 'delete_page',
+        params: { slug: SOURCE_A, source_id: 'default', purge: true, request_id: reqId, expected_revision: snapA!.revision },
+      });
+
+      // Simulate claiming the v2 git effect into memory BEFORE withdrawal-mirror stamps head_pins['companies/acme-example.md'].
+      const token = randomUUID();
+      const claimed = await engine.transaction(async tx => {
+        await declarePersistenceProtocol(tx);
+        const [r] = await tx.executeRaw<import('../src/core/persistence/effect-model.ts').PersistenceEffect>(
+          `UPDATE persistence_effects
+              SET state = 'running', execution_token = $1::uuid, claim_expires_at = now() + interval '2 minutes'
+            WHERE kind = 'git' AND data ? 'deleted_target'
+            RETURNING *`,
+          [token],
+        );
+        return r;
+      });
+      expect(claimed).toBeDefined();
+      const staleData = structuredClone(claimed!.data);
+      const concurrentPin = { mode: '100644' as const, head_blob_before: 'a'.repeat(40) };
+      await stampGitEffectHeadPin(engine, claimed!.request_id, `${TARGET_B}.md`, concurrentPin);
+
+      // Now requeue the claimed git effect with stale in-memory data — DB-stamped head_pins MUST survive!
+      await requeueEffect(engine, claimed!, { ...staleData, target_failures: 1 }, 'effect_unavailable', 0);
+
+      const [after] = await engine.executeRaw<{ head_pins: Record<string, { mode: string; head_blob_before: string }> | null }>(
+        `SELECT data->'head_pins' AS head_pins FROM persistence_effects WHERE id = $1`,
+        [claimed!.id],
+      );
+      expect(after?.head_pins?.[`${TARGET_B}.md`]).toEqual(concurrentPin);
+    }, dbOpts), 120_000);
 
     if (backend === 'postgres') {
       test('restricted NOBYPASSRLS role without needs_rederive SELECT policy fails closed in extract_facts reconciliation and works once policy is granted', async () => {
