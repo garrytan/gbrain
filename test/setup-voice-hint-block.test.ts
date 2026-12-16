@@ -707,7 +707,7 @@ describe('voice-hint Pass 2 hardening: concurrency, doctor quoting/preservation,
         { harness: 'codex', path: codexAgents, status: 'installed', block_version: 1, writer: 'new', created_file: false, updated_at: '2026-01-02T00:00:00Z' },
       ],
     }));
-    withEnv({ HOME: b2.home, GBRAIN_HOME: b2.home }, () => {
+    withEnv(b2.env, () => {
       const views = voiceHintViews();
       // Inspects codexAgents even when AGENTS.override.md is active, flags unsupported installed as orphan_present
       const v = views.find((x) => x.path === codexAgents);
@@ -820,7 +820,7 @@ describe('voice-hint Pass 2 hardening: concurrency, doctor quoting/preservation,
         { harness: 'openclaw', path: agentsPath, status: 'declined', block_version: 1, writer: 'old', created_file: false, updated_at: '2026-01-01T00:00:00Z' },
       ],
     }));
-    withEnv({ HOME: b.home, GBRAIN_HOME: b.home }, () => {
+    withEnv(b.env, () => {
       expect(voiceHintViews()[0]?.state).toBe('current');
       // Non-boolean created_file or non-BrainFirstHarness or relative path triggers ledger_unreadable
       writeFileSync(voiceHintLedgerPath(), JSON.stringify({ version: 1, entries: [{ harness: 'openclaw', path: agentsPath, status: 'installed', block_version: 1, writer: 't', created_file: 'false', updated_at: '2026-01-01T00:00:00Z' }] }));
@@ -840,5 +840,50 @@ describe('voice-hint Pass 2 hardening: concurrency, doctor quoting/preservation,
     mkdirSync(join(b3.home, '.openclaw', 'workspace', 'AGENTS.md'), { recursive: true });
     const plainDir = await setup(b3, ['openclaw', '--instructions-only']);
     expect(plainDir.doc?.voice_hint).toBeUndefined();
+  });
+
+  test('cross-workspace brain-first decline never leaks --no-instructions to another workspace, and --remove ignores unrecorded unreadable secondary paths', async () => {
+    const b = box();
+    const wsA = join(b.home, 'ws-a');
+    const wsB = join(b.home, 'ws-b');
+    mkdirSync(wsA, { recursive: true });
+    mkdirSync(wsB, { recursive: true });
+    const agentsA = join(wsA, 'AGENTS.md');
+    const agentsB = join(wsB, 'AGENTS.md');
+    writeFileSync(agentsA, '# Workspace A\n');
+    writeFileSync(agentsB, '# Workspace B\n');
+    // Workspace A explicitly declines brain-first; Workspace B has brain-first + stale voice-hint without a brain-first ledger entry
+    expect((await setup(b, ['openclaw', '--instructions-only', '--no-instructions', '--workspace', wsA])).exitCode).toBe(0);
+    expect((await setup(b, ['openclaw', '--instructions-only', '--instructions', '--voice-hint', '--workspace', wsB])).exitCode).toBe(0);
+    expect(read(agentsB)).toContain(BRAIN_FIRST_BEGIN);
+    const bfLedgerPath = join(b.home, '.gbrain', 'agent-instructions.json');
+    const bfDoc = JSON.parse(read(bfLedgerPath)) as { version: number; entries: Array<{ path: string }> };
+    bfDoc.entries = bfDoc.entries.filter((e) => e.path !== agentsB);
+    writeFileSync(bfLedgerPath, JSON.stringify(bfDoc, null, 2));
+    writeFileSync(agentsB, read(agentsB).replace(/<!-- gbrain voice-hint v\d+/, '<!-- gbrain voice-hint v0'));
+    withEnv(b.env, () => {
+      const views = voiceHintViews();
+      const vb = views.find((v) => v.path === agentsB);
+      expect(vb?.state).toBe('stale');
+      expect(vb?.refresh_argv).not.toContain('--no-instructions');
+    });
+
+    // Plain Codex --remove still removes active AGENTS.override.md even when an unrecorded secondary AGENTS.md is EISDIR
+    const b2 = box();
+    const codexDir = join(b2.home, '.codex');
+    mkdirSync(join(codexDir, 'AGENTS.md'), { recursive: true });
+    const overridePath = join(codexDir, 'AGENTS.override.md');
+    writeFileSync(overridePath, '# Active override\n');
+    expect((await setup(b2, ['codex', '--instructions-only'])).exitCode).toBe(0);
+    expect(read(overridePath)).toContain(BRAIN_FIRST_BEGIN);
+    // Seed brain-first ledger with secondary unreadable AGENTS.md (no voice-hint ledger exists at all)
+    const bf2Path = join(b2.home, '.gbrain', 'agent-instructions.json');
+    const bf2 = JSON.parse(read(bf2Path)) as { version: number; entries: Array<Record<string, unknown>> };
+    bf2.entries.push({ harness: 'codex', path: join(codexDir, 'AGENTS.md'), status: 'installed', block_version: 1, access: { kind: 'mcp', server: 'gbrain' }, writer: 'test', created_file: false, updated_at: '2026-01-01T00:00:00Z' });
+    writeFileSync(bf2Path, JSON.stringify(bf2, null, 2));
+    const rm2 = await setup(b2, ['codex', '--instructions-only', '--remove']);
+    expect(rm2.doc.voice_hint).toBeUndefined();
+    expect(rm2.doc.instructions).not.toBeNull();
+    expect(read(overridePath)).not.toContain(BRAIN_FIRST_BEGIN);
   });
 });

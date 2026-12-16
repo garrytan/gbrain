@@ -4,7 +4,7 @@
  * hint managed block (pure contract lives in src/core/setup/voice-hint-block.ts).
  */
 import { lstatSync, readFileSync, unlinkSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { shellQuote } from '../core/agent-output.ts';
 import { atomicWriteTextFile } from '../core/bootstrap/atomic-write.ts';
 import { configDir } from '../core/config.ts';
@@ -19,7 +19,6 @@ import {
   isBrainFirstHarness,
   isProjectSurface,
   latestLedgerMatch,
-  priorBrainFirst,
   readBrainFirstLedger,
   sameLedgerPath,
   underInstructionLedgerLock,
@@ -130,8 +129,9 @@ function writeVoiceHintLedger(entries: VoiceHintLedgerEntry[]): void {
 }
 
 function upsertVoiceHintLedger(entry: VoiceHintLedgerEntry): void {
-  const rest = readVoiceHintLedger().filter((e) => !(e.harness === entry.harness && sameLedgerPath(e.path, entry.path)));
-  writeVoiceHintLedger([...rest, entry]);
+  const normalized: VoiceHintLedgerEntry = { ...entry, path: resolve(entry.path) };
+  const rest = readVoiceHintLedger().filter((e) => !(e.harness === normalized.harness && sameLedgerPath(e.path, normalized.path)));
+  writeVoiceHintLedger([...rest, normalized]);
 }
 
 function dropVoiceHintLedger(harness: string, path: string): void {
@@ -500,20 +500,25 @@ export function voiceHintSetupStep(opts: {
           const paths = [opts.target.path, ...secondaryGlobalPaths(ledger, opts.harness, opts.target.path, opts.target.project)];
           for (const p of paths) {
             const st = inspectVoiceHint(p);
+            const priorP = latestLedgerMatch(ledger, opts.harness, p);
+            if (st.state === 'unreadable' && opts.voiceHint === undefined && !priorP) continue;
             if (st.state === 'damaged' || st.state === 'unreadable') {
-              return preserveErr(
-                st.state === 'damaged'
-                  ? `the voice-hint markers in ${p} were hand-edited; remove the block by hand`
-                  : `${p} could not be read (${st.error ?? 'unreadable'}); nothing was changed`,
-                st.state,
-              );
+              return {
+                ...preserveErr(
+                  st.state === 'damaged'
+                    ? `the voice-hint markers in ${p} were hand-edited; remove the block by hand`
+                    : `${p} could not be read (${st.error ?? 'unreadable'}); nothing was changed`,
+                  st.state,
+                ),
+                path: p,
+              };
             }
           }
           let last: VoiceHintOutcome | null = null;
           for (const p of paths) {
             const prior = latestLedgerMatch(ledger, opts.harness, p);
             const st = inspectVoiceHint(p).state;
-            if (!prior && (st === 'no_file' || st === 'absent')) continue;
+            if (!prior && (st === 'no_file' || st === 'absent' || (st === 'unreadable' && opts.voiceHint === undefined))) continue;
             const r = removeVoiceHintLocked({ harness: opts.harness, path: p, dryRun: opts.dryRun });
             if (r.action === 'preserve') return r;
             if (r.action === 'remove' || !last) last = r;
@@ -599,11 +604,11 @@ export function voiceHintViews(): VoiceHintView[] {
       return;
     }
     const flag = state === 'orphan_present' || forceOptOut || !isVoiceHintCapableHarness(harness) ? '--no-voice-hint' : '--voice-hint';
-    const bf = isBrainFirstHarness(harness) ? priorBrainFirst(harness, path) : undefined;
+    const bf = isBrainFirstHarness(harness) ? latestLedgerMatch(readBrainFirstLedger(), harness, path) : undefined;
     const access = bf?.status === 'installed' ? bf.access : undefined;
-    // Only pass --no-instructions when brain-first is explicitly declined or confirmed absent on disk (never strip an unrecorded live brain-first block).
+    // Only pass --no-instructions when this exact surface declined brain-first or no brain-first block is present on disk.
     const bfOnDisk = bf?.status === 'installed' ? 'present' : inspectBrainFirst(path).state;
-    const skipInstructions = bf?.status === 'declined' || (bf === undefined && (bfOnDisk === 'no_file' || bfOnDisk === 'absent'));
+    const skipInstructions = (bf?.status === 'declined' && bfOnDisk !== 'current' && bfOnDisk !== 'stale') || (bf === undefined && (bfOnDisk === 'no_file' || bfOnDisk === 'absent'));
     const refresh_argv = [
       'gbrain', 'setup', harness, '--instructions-only',
       ...(access?.kind === 'mcp' && access.server !== 'gbrain' ? ['--name', access.server] : []),
