@@ -685,7 +685,7 @@ export function withVoiceHintBlocks(check: Check, views: VoiceHintView[]): Check
       ? { consent: [], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME),
         why: `Refreshes or removes the marked voice-hint block in ${first.path} while preserving existing brain-first wiring settings.`,
         user_message: `The voice-hint block in ${first.path} needs attention. From ${projectDir}, run: ${first.refresh}` }
-    : first.harness === 'codex'
+    : first.harness === 'codex' || !isBrainFirstHarness(first.harness)
       ? { consent: [], actor: 'user', requires_exclusive: false, verify: doctorVerify(NAME),
         why: `Codex setup can touch Codex instruction and hook files, so run the voice-hint remediation yourself.`,
         user_message: `The Codex voice-hint block in ${first.path} needs attention. Run: ${first.refresh}` }

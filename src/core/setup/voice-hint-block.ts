@@ -6,6 +6,8 @@
  * Filesystem splicing and locked-ledger persistence live in
  * src/commands/setup-voice-hint.ts (keeping src/core free of direct fs reads).
  */
+import { basename, dirname } from 'node:path';
+import { shellQuote } from '../agent-output.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import type { BlockMarkers } from '../managed-block.ts';
 
@@ -121,9 +123,13 @@ export function voiceHintUnsupportedRefusal(harness: string | undefined): Operat
 
 /** Agent-ready refusal when hand-edited voice-hint markers block an update or removal. */
 export function voiceHintDamagedRefusal(o: VoiceHintOutcome): OperationError {
-  const cmd = o.decision.value === 'accepted'
-    ? `gbrain setup ${o.harness} --instructions-only --voice-hint`
-    : `gbrain setup ${o.harness} --instructions-only --no-voice-hint`;
+  const flag = o.decision.value === 'accepted' && isVoiceHintCapableHarness(o.harness) ? '--voice-hint' : '--no-voice-hint';
+  const argv = [
+    'gbrain', 'setup', o.harness, '--instructions-only', flag,
+    ...(o.harness === 'openclaw' ? ['--workspace', dirname(o.path)] : []),
+    ...(o.harness === 'claude-code' && basename(o.path) === 'CLAUDE.local.md' ? ['--scope', 'project'] : []),
+  ];
+  const cmd = shellQuote(argv);
   return opError(
     'invalid_params',
     `${o.detail}; nothing was written.`,
