@@ -113,12 +113,19 @@ export function currentSearchOutcomeSlot<T>(): T | undefined {
 export function runWithSearchOutcomeObserverSlot<T>(observer: (record: unknown) => void, run: () => Promise<T>): Promise<T> {
   const parent = current.getStore();
   const prev = parent?.outcomeObserver;
+  const safeCall = (fn: (record: unknown) => void, record: unknown) => {
+    try {
+      fn(record);
+    } catch { // silent-read-ok: outcome telemetry observers must never break search execution or sibling observers
+      // swallow
+    }
+  };
   const combined = prev
     ? (record: unknown) => {
-        prev(record);
-        observer(record);
+        safeCall(prev, record);
+        safeCall(observer, record);
       }
-    : observer;
+    : (record: unknown) => safeCall(observer, record);
   return current.run({ ...parent, outcomeObserver: combined }, run);
 }
 

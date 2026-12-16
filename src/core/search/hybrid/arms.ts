@@ -26,7 +26,7 @@ import { isDatetimeInputError, warnOncePerProcess } from '../../utils.ts';
 import { withUrgentSearchConnections } from '../connection-budget.ts';
 import { hasCJK } from '../../cjk.ts';
 import { compileVariantWebsearchQuery, filterExcludedRows } from '../query-operators.ts';
-import { trackSearchArm } from '../outcome-telemetry.ts';
+import { recordSearchArmAttempt, recordSearchArmStatus, trackSearchArm } from '../outcome-telemetry.ts';
 
 export interface LexicalArms {
   earlyModality: ModalityMode;
@@ -236,7 +236,7 @@ export async function buildRelationalList(req: HybridRequest): Promise<SearchRes
   // path; the parser only matches text-shaped relational queries anyway.)
   let relationalList: SearchResult[] = [];
   if (resolvedMode.relationalRetrieval) {
-    relationalList = await trackSearchArm('relational', () => buildRelationalArm(engine, query, {
+    relationalList = await buildRelationalArm(engine, query, {
       sourceId: opts?.sourceId,
       sourceIds: opts?.sourceIds,
       depth: resolvedMode.relational_retrieval_depth,
@@ -254,10 +254,14 @@ export async function buildRelationalList(req: HybridRequest): Promise<SearchRes
       planner: resolvedMode.relational_planner,
       orientOneHop: resolvedMode.relational_orient_onehop ?? resolvedMode.relational_planner,
       onMeta: (m) => {
+        if (m.kind !== null) {
+          recordSearchArmAttempt('relational');
+          recordSearchArmStatus('relational', m.errored ? (m.timed_out ? 'timeout' : 'error') : 'ok');
+        }
         if (m.plan) req.relationalPlan = m.plan;
         opts?.onRelationalMeta?.(m);
       },
-    }));
+    });
   }
   return filterExcludedRows(relationalList, req.operators);
 }

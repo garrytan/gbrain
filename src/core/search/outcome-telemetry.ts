@@ -136,9 +136,15 @@ const RUNTIME_DEGRADED_STAGES: ReadonlySet<string> = new Set([
   'keyword_candidates_incomplete',
   'embed_timeout',
   'expansion_partial',
+  'expansion_failed',
+  'supersede_check_failed',
+  'rerank_failed',
+  'rerank_passthrough',
   'rescore_skipped',
   'entity_lookup_failed',
   'saved_facts_withheld',
+  'contested_unavailable',
+  'fact_observed_date_unavailable',
   'budget_dropped_all',
 ]);
 
@@ -146,11 +152,15 @@ const RUNTIME_DEGRADED_STAGES: ReadonlySet<string> = new Set([
 const CLIENT_REJECTION_CODES: ReadonlySet<string> = new Set([
   'invalid_params',
   'permission_denied',
+  'scope_denied',
   'missing_source_scope',
   'unknown_source',
   'not_found',
   'engine_capability_missing',
   'embedding_column_not_registered',
+  'search_mode_local_only',
+  'search_offset_over_cap',
+  'search_cursor_requires_keyword',
 ]);
 
 const VALID_OUTCOMES: ReadonlySet<string> = new Set(SEARCH_OUTCOME_KINDS);
@@ -207,9 +217,13 @@ export function classifyQueryFamily(
 
 export function isRuntimeDegradedStage(entry: DegradedStageEntry): boolean {
   if (!entry || typeof entry.stage !== 'string') return false;
+  if (entry.stage === 'keyword_count_unavailable') {
+    return entry.reason === 'timeout';
+  }
   if (RANKING_ONLY_DEGRADED_STAGES.has(entry.stage as DegradedStage)) return false;
   if (entry.stage === 'embed_unavailable') {
-    return entry.reason !== 'embedding_disabled' && entry.reason !== 'no_provider';
+    const r = String(entry.reason ?? '');
+    return r !== 'embedding_disabled' && r !== 'no_provider' && r !== 'keyword_only_no_embedding_provider';
   }
   return RUNTIME_DEGRADED_STAGES.has(entry.stage);
 }
@@ -248,11 +262,23 @@ export function classifySearchOutcome(input: ClassifySearchOutcomeInput): Search
  * Extract a strictly sanitized error class or 5-char SQLSTATE from a thrown error.
  * Never returns raw error messages, queries, URLs, or customer data.
  */
-export function classifyOutcomeErrorCode(err: unknown): string {
+export function classifyOutcomeErrorCode(err: unknown, depth = 0): string {
   const code = (err as { code?: unknown } | null)?.code;
   if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) return code;
   if (isTimeoutError(err)) return 'timeout';
   if (isDbAccessFailure(err)) return 'db_access';
+  if (depth < 2 && err && typeof err === 'object') {
+    const cause = (err as { cause?: unknown }).cause;
+    if (cause && cause !== err) {
+      const inner = classifyOutcomeErrorCode(cause, depth + 1);
+      if (inner !== 'error') return inner;
+    }
+    const why = (err as { why?: unknown }).why;
+    if (typeof why === 'string') {
+      if (/\b57014\b/.test(why)) return '57014';
+      if (/statement timeout|canceling statement|timed out|deadline/i.test(why)) return 'timeout';
+    }
+  }
   return 'error';
 }
 
@@ -261,7 +287,7 @@ function isClientRejectionError(err: unknown): boolean {
   const code = (err as { code?: unknown }).code;
   if (typeof code === 'string' && CLIENT_REJECTION_CODES.has(code)) return true;
   const name = (err as { name?: unknown }).name;
-  return name === 'EmbeddingColumnNotRegisteredError';
+  return name === 'EmbeddingColumnNotRegisteredError' || name === 'EmbeddingDisabledError';
 }
 
 function latencyBucket(ms: number): 'le_100' | 'le_500' | 'le_2000' | 'le_8000' | 'gt_8000' {
@@ -279,6 +305,8 @@ class SearchOutcomeTracker {
   queryFamily: SearchQueryFamily;
   speculativeIndexWalkTimedOut = false;
   speculativeScopeScanTimedOut = false;
+  vectorPoolUnderfilled = false;
+  cacheHit = false;
   readonly attempts: Record<SearchAttemptKind, number> = {
     vector_index_walk: 0,
     vector_scope_scan: 0,
@@ -323,6 +351,15 @@ class SearchOutcomeTracker {
   markSpeculativeTimeout(kind: 'index_walk' | 'scope_scan'): void {
     if (kind === 'index_walk') this.speculativeIndexWalkTimedOut = true;
     else this.speculativeScopeScanTimedOut = true;
+  }
+
+  adoptFrom(child: SearchOutcomeTracker): void {
+    if (child.speculativeIndexWalkTimedOut) this.speculativeIndexWalkTimedOut = true;
+    if (child.speculativeScopeScanTimedOut) this.speculativeScopeScanTimedOut = true;
+    if (child.vectorPoolUnderfilled) this.vectorPoolUnderfilled = true;
+    if (child.cacheHit) this.cacheHit = true;
+    for (const kind of SEARCH_ATTEMPT_KINDS) this.attempts[kind] += child.attempts[kind];
+    for (const arm of SEARCH_ARM_NAMES) this.setArmStatus(arm, child.armStatuses[arm]);
   }
 
   finalize(input: {
@@ -395,6 +432,31 @@ export function recordSpeculativeVectorTimeout(kind: 'index_walk' | 'scope_scan'
   activeTracker()?.markSpeculativeTimeout(kind);
 }
 
+export function recordVectorPoolUnderfilled(): void {
+  const tracker = activeTracker();
+  if (tracker) tracker.vectorPoolUnderfilled = true;
+}
+
+export function markSearchOutcomeCacheHit(): void {
+  const tracker = activeTracker();
+  if (tracker) tracker.cacheHit = true;
+}
+
+/** Run auxiliary/best-effort work isolated from the parent request's outcome tracker. */
+export function withoutSearchOutcomeTracking<T>(run: () => Promise<T>): Promise<T> {
+  return runWithSearchOutcomeSlot(undefined, run);
+}
+
+/** Run a speculative re-search (e.g. CRAG escalation) in a child tracker; call adopt() only if its results win. */
+export async function runIsolatedSearchOutcome<T>(run: () => Promise<T>): Promise<{ value: T; adopt: () => void }> {
+  const parent = activeTracker();
+  if (!parent) return { value: await run(), adopt: () => {} };
+  const child = new SearchOutcomeTracker(parent.op, parent.params);
+  child.queryFamily = parent.queryFamily;
+  const value = await runWithSearchOutcomeSlot(child, run);
+  return { value, adopt: () => parent.adoptFrom(child) };
+}
+
 export function setSearchOutcomeQueryFamily(family: SearchQueryFamily): void {
   const tracker = activeTracker();
   if (tracker) tracker.queryFamily = family;
@@ -445,17 +507,31 @@ function countOpResults(op: 'search' | 'query' | 'recall', result: unknown): num
   return Array.isArray(obj.results) ? obj.results.length : 0;
 }
 
-function extractDegraded(meta: Record<string, unknown> | undefined): DegradedStageEntry[] {
-  if (!meta || !Array.isArray(meta.degraded)) return [];
-  return meta.degraded.filter(
-    (entry): entry is DegradedStageEntry => !!entry && typeof entry === 'object' && typeof (entry as { stage?: unknown }).stage === 'string',
-  );
+function extractDegraded(meta: Record<string, unknown> | undefined, op?: 'search' | 'query' | 'recall', result?: unknown): DegradedStageEntry[] {
+  const out: DegradedStageEntry[] = [];
+  if (meta && Array.isArray(meta.degraded)) {
+    for (const entry of meta.degraded) {
+      if (entry && typeof entry === 'object' && typeof (entry as { stage?: unknown }).stage === 'string') {
+        out.push(entry as DegradedStageEntry);
+      }
+    }
+  }
+  if (op === 'recall' && result && typeof result === 'object') {
+    const fd = (result as { facts_degraded?: unknown }).facts_degraded;
+    if (fd && typeof fd === 'object') {
+      const reason = (fd as { reason?: unknown }).reason;
+      if (typeof reason === 'string' && reason !== 'keyword_only_no_embedding_provider') {
+        out.push({ stage: reason as DegradedStage, reason: reason as DegradedStageEntry['reason'] });
+      }
+    }
+  }
+  return out;
 }
 
 /**
  * Wrap one search / query / recall operation execution with per-request
  * privacy-safe outcome tracking, zero-DDL search_telemetry rollup emission,
- * and full _meta.retrieval.outcome attachment.
+ * and single-emit _meta.retrieval.outcome attachment.
  */
 export async function withSearchOutcome<T>(
   op: 'search' | 'query' | 'recall',
@@ -466,20 +542,19 @@ export async function withSearchOutcome<T>(
   const tracker = new SearchOutcomeTracker(op, params);
   let lastRetrievalMeta: Record<string, unknown> | undefined;
   const origEmit = ctx.emitResponseMeta;
-  const wrappedCtx: OperationContext = origEmit
-    ? {
-        ...ctx,
-        emitResponseMeta: (key, value) => {
-          if (key === 'retrieval' && value && typeof value === 'object') {
-            lastRetrievalMeta = value as Record<string, unknown>;
-          }
-          origEmit(key, value);
-        },
+  const wrappedCtx: OperationContext = {
+    ...ctx,
+    emitResponseMeta: (key, value) => {
+      if (key === 'retrieval' && value && typeof value === 'object') {
+        lastRetrievalMeta = value as Record<string, unknown>;
+        return;
       }
-    : ctx;
+      origEmit?.(key, value);
+    },
+  };
 
-  const publish = (record: SearchOutcomeRecord): void => {
-    if (ctx.engine) recordSearchOutcomeTelemetry(ctx.engine, record);
+  const publish = (record: SearchOutcomeRecord, countCall: boolean): void => {
+    if (ctx.engine) recordSearchOutcomeTelemetry(ctx.engine, record, countCall ? { countCall: true } : undefined);
     const observer = currentSearchOutcomeObserver();
     if (observer) {
       try {
@@ -493,10 +568,11 @@ export async function withSearchOutcome<T>(
   return runWithSearchOutcomeSlot(tracker, async () => {
     try {
       const result = await run(wrappedCtx);
-      const degraded = extractDegraded(lastRetrievalMeta);
+      const degraded = extractDegraded(lastRetrievalMeta, op, result);
       const underfilled =
+        tracker.vectorPoolUnderfilled ||
         (lastRetrievalMeta?.vector_pool_underfilled as { incomplete?: unknown } | undefined)?.incomplete === true;
-      const cacheHit = lastRetrievalMeta?.cache === 'hit';
+      const cacheHit = tracker.cacheHit || lastRetrievalMeta?.cache === 'hit';
       const record = tracker.finalize({
         resultsCount: countOpResults(op, result),
         hardError: false,
@@ -504,12 +580,15 @@ export async function withSearchOutcome<T>(
         vectorPoolUnderfilled: underfilled,
         cacheHit,
       });
-      if (origEmit) {
+      if (origEmit && (lastRetrievalMeta !== undefined || (op === 'recall' && params.include_meta === true))) {
         origEmit('retrieval', { ...(lastRetrievalMeta ?? {}), outcome: record });
       }
-      publish(record);
+      publish(record, lastRetrievalMeta === undefined && op !== 'recall');
       return result;
     } catch (err) {
+      if (origEmit && lastRetrievalMeta !== undefined) {
+        origEmit('retrieval', lastRetrievalMeta);
+      }
       if (!isClientRejectionError(err)) {
         const degraded = extractDegraded(lastRetrievalMeta);
         const record = tracker.finalize({
@@ -517,10 +596,10 @@ export async function withSearchOutcome<T>(
           hardError: true,
           hardErrorCode: classifyOutcomeErrorCode(err),
           degraded,
-          vectorPoolUnderfilled: false,
+          vectorPoolUnderfilled: tracker.vectorPoolUnderfilled,
           cacheHit: false,
         });
-        publish(record);
+        publish(record, true);
       }
       throw err;
     }

@@ -40,7 +40,7 @@ import { buildScoreDetails } from '../search/explain-formatter.ts';
 import { computeTermEvidence } from '../search/term-evidence.ts';
 import { SearchTimings } from '../search/stage-timings.ts';
 import { searchCostSnapshot, withSearchCost } from '../search/search-cost.ts';
-import { recordSearchOutcomeScope, setSearchOutcomeQueryFamily, trackSearchArm, withSearchOutcome } from '../search/outcome-telemetry.ts';
+import { recordSearchOutcomeScope, runIsolatedSearchOutcome, setSearchOutcomeQueryFamily, trackSearchArm, withoutSearchOutcomeTracking, withSearchOutcome } from '../search/outcome-telemetry.ts';
 import { withSearchConnectionBudget } from '../search/connection-budget.ts';
 import { keepFrontmatterMatches } from '../search/frontmatter-where.ts';
 import { WHERE_PARAM, whereOpParam } from './where-param.ts';
@@ -1168,7 +1168,7 @@ const query: Operation = {
           // the config reads only run on the rare escalation path.
           const effectiveLimit = await resolveEffectiveLimit(ctx, p);
           let escalatedMeta: HybridSearchMeta | null = null;
-          const escalated = await hybridSearchCached(ctx.engine, queryText, {
+          const { value: escalated, adopt: adoptEscalatedOutcome } = await runIsolatedSearchOutcome(() => hybridSearchCached(ctx.engine, queryText, {
             excludePrivate,
             requireSafeChunks: ctx.remote !== false,
             takesHoldersAllowList: readHolders(ctx),
@@ -1195,12 +1195,12 @@ const query: Operation = {
             crossModal: p.cross_modal as 'text' | 'image' | 'both' | 'auto' | undefined,
             embeddingColumn: embeddingColumnParam,
             onMeta: (m) => { escalatedMeta = m; }, _timings: timings,
-          });
+          }));
           const regraded = gradeRetrievalConfidence(escalated, { query: ops.cleanQuery });
           crag.escalated = true;
           crag.escalated_confidence = regraded.level;
           if (confidenceRank(regraded.level) > confidenceRank(grade.level)) {
-            ({ rows: results, meta: pageCapMeta } = capVectorOnlyPages(escalated.slice(0, effectiveLimit), pageCap));
+            adoptEscalatedOutcome(); ({ rows: results, meta: pageCapMeta } = capVectorOnlyPages(escalated.slice(0, effectiveLimit), pageCap));
             capturedMeta = escalatedMeta;
             grade = regraded;
             crag.confidence = regraded.level;
@@ -1220,7 +1220,7 @@ const query: Operation = {
             const { runThink } = await import('../think/index.ts');
             const { embedQueryWithPrefix } = await import('../search/query-prefix.ts');
             const thinkScope = thinkScopeFromQueryScope(querySourceScope);
-            const t = await runThink(ctx.engine, {
+            const t = await withoutSearchOutcomeTracking(() => runThink(ctx.engine, {
               question: queryText,
               since: typeof p.since === 'string' ? p.since : undefined,
               until: typeof p.until === 'string' ? p.until : undefined,
@@ -1228,7 +1228,7 @@ const query: Operation = {
               remote: false,
               // #3734: activate takes' vector retrieval arm for CRAG think escalation.
               embedQuestion: (q) => embedQueryWithPrefix(ctx.engine, q),
-            });
+            }));
             crag.think = {
               answer: t.answer,
               citations: t.citations.length,

@@ -11,6 +11,7 @@ import {
   embedSyntheticQueryText,
   parsePgTimeoutLog,
   summarizeLatencies,
+  summarizeObservedOutcomes,
   syntheticEmbedding,
 } from '../../scripts/bench/search-outcome-baseline-lib.ts';
 
@@ -90,5 +91,48 @@ describe('search-outcome-baseline-lib', () => {
     expect(lat.p50_ms).toBe(50);
     expect(lat.p95_ms).toBe(100);
     expect(lat.mean_ms).toBe(55);
+  });
+
+  test('parsePgTimeoutLog correlates interleaved concurrent PIDs and ignores background worker writes', () => {
+    const interleaved = [
+      '2026-12-16 05:00:01.000 UTC [42] [psql] ERROR:  canceling statement due to statement timeout',
+      '2026-12-16 05:00:01.001 UTC [43] [psql] ERROR:  canceling statement due to statement timeout',
+      '2026-12-16 05:00:01.002 UTC [44] [gbrain_bench_worker] ERROR:  canceling statement due to statement timeout',
+      '2026-12-16 05:00:01.003 UTC [44] [gbrain_bench_worker] STATEMENT:  INSERT INTO content_chunks VALUES (1)',
+      '2026-12-16 05:00:01.004 UTC [43] [psql] STATEMENT:  WITH ann AS MATERIALIZED (SELECT id FROM content_chunks)',
+      '2026-12-16 05:00:01.005 UTC [42] [psql] STATEMENT:  WITH ranked_chunks AS (SELECT score, bounded_rows FROM bounded)',
+    ].join('\n');
+
+    expect(parsePgTimeoutLog(interleaved)).toEqual({
+      total_57014: 2,
+      ann_materialized: 1,
+      scope_scan: 0,
+      hnsw_candidates: 0,
+      ranked_chunks: 1,
+      other_search: 0,
+    });
+  });
+
+  test('summarizeObservedOutcomes aggregates 5 buckets, speculative timeouts, and per-family latencies', () => {
+    const summary = summarizeObservedOutcomes([
+      {
+        op: 'search', outcome: 'normal', query_family: 'broad_unfiltered', latency_ms: 40, results_count: 5,
+        speculative_index_walk_timed_out: false, speculative_scope_scan_timed_out: false, hard_error: false,
+        attempts: { vector_index_walk: 1, vector_scope_scan: 0, vector_pool: 0, vector_exact: 0, keyword: 1, title: 1, relational: 0 },
+        arm_statuses: { vector: 'ok', keyword: 'ok', title: 'ok', relational: 'not_run' }, degraded_stages: [], cache_hit: false,
+      },
+      {
+        op: 'search', outcome: 'recovered', query_family: 'broad_unfiltered', latency_ms: 2150, results_count: 5,
+        speculative_index_walk_timed_out: true, speculative_scope_scan_timed_out: false, hard_error: false,
+        attempts: { vector_index_walk: 1, vector_scope_scan: 0, vector_pool: 1, vector_exact: 0, keyword: 1, title: 1, relational: 0 },
+        arm_statuses: { vector: 'recovered_timeout', keyword: 'ok', title: 'ok', relational: 'not_run' }, degraded_stages: [], cache_hit: false,
+      },
+    ]);
+    expect(summary.total).toBe(2);
+    expect(summary.by_outcome.normal).toBe(1);
+    expect(summary.by_outcome.recovered).toBe(1);
+    expect(summary.speculative_index_walk_timeouts).toBe(1);
+    expect(summary.by_family.broad_unfiltered?.total).toBe(2);
+    expect(summary.latency_overall.max_ms).toBe(2150);
   });
 });

@@ -5,6 +5,7 @@ import {
   recordSearchArmStatus,
   recordSearchArmSuccess,
   recordSpeculativeVectorTimeout,
+  recordVectorPoolUnderfilled,
 } from './outcome-telemetry.ts';
 
 export interface VectorPoolBatch {
@@ -177,6 +178,7 @@ export async function searchVectorPool(
     reason = 'deadline';
   }
   if (reason === 'deadline') recordSearchArmStatus('vector', 'timeout');
+  recordVectorPoolUnderfilled();
   onMeta?.({ underfilled: true, incomplete: true, reason, escalations, innerLimit, candidatePool: batch.candidatePool, exactFallback });
   return batch.rows;
 }

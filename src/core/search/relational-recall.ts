@@ -44,6 +44,7 @@ import { parseRelationalPlan } from './relational-plan.ts';
 import { chainStoredEdge, LINK_SIGNATURES, presentEdgeContext, resolveChainAnchors, runRelationalChain, type ChainAnchor, type ChainDiagnostics, type ChainStatus, type RelationalChainRow } from './relational-chain.ts';
 import { worldLinkContexts } from '../eligibility/fence-overlay.ts';
 import { requiresSafeChunks } from './safe-chunks.ts';
+import { isTimeoutError } from './hybrid/degraded.ts';
 
 export interface RelationalArmOpts extends PageReadPolicy {
   sourceId?: string;
@@ -73,6 +74,7 @@ export interface RelationalArmMeta {
   seeds_resolved: number;
   candidates: number;
   errored: boolean;
+  timed_out?: boolean;
   duration_ms: number;
   /** Multi-relation plan outcome, when the planner ran on a 2-3 relation question. */
   plan?: RelationalPlanMeta;
@@ -483,6 +485,7 @@ export async function buildRelationalArm(
     const msg = err instanceof Error ? err.message : String(err);
     failureWriter.log({ error_summary: truncate(msg), query_kind: parsed.kind });
     meta.errored = true;
+    if (isTimeoutError(err)) meta.timed_out = true;
     return finish([]);
   }
 }
@@ -532,6 +535,7 @@ async function planChain(
     const msg = err instanceof Error ? err.message : String(err);
     failureWriter.log({ error_summary: truncate(msg), query_kind: 'chain' });
     meta.errored = true;
+    if (isTimeoutError(err)) meta.timed_out = true;
     return null;
   }
 }

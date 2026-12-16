@@ -29,9 +29,13 @@ import {
   getTelemetryWriter,
   readSearchStats,
 } from '../../src/core/search/telemetry.ts';
+import { operations } from '../../src/core/operations.ts';
 import {
+  classifyOutcomeErrorCode,
   classifyQueryFamily,
   classifySearchOutcome,
+  isRuntimeDegradedStage,
+  withoutSearchOutcomeTracking,
   withSearchOutcome,
   withSearchOutcomeObserver,
   type SearchOutcomeRecord,
@@ -399,14 +403,131 @@ describe('end-to-end dispatchToolCall, zero-DDL search_telemetry rollup, value c
     expect(serialized).not.toContain('synthetic-aurora-plan');
   });
 
-  test('client validation errors (invalid_params) do not pollute search outcome counts', async () => {
+  test('client validation/paging/scope refusals do not pollute search outcome counts', async () => {
     const observed: SearchOutcomeRecord[] = [];
     await withSearchOutcomeObserver(r => observed.push(r), async () => {
-      const res = await dispatchToolCall(engine, 'search', { query: 'aurora', source_id: 'INVALID SOURCE ID!!' }, {
+      const badSource = await dispatchToolCall(engine, 'search', { query: 'aurora', source_id: 'INVALID SOURCE ID!!' }, {
         remote: true, sourceId: 'default',
       });
-      expect(res.isError).toBe(true);
+      expect(badSource.isError).toBe(true);
+
+      const badOffset = await dispatchToolCall(engine, 'search', { query: 'aurora', offset: 1_000_000 }, {
+        remote: false, sourceId: 'default',
+      });
+      expect(badOffset.isError).toBe(true);
+
+      const badCursor = await dispatchToolCall(engine, 'search', { query: 'aurora', cursor: 'opaque-cursor' }, {
+        remote: false, sourceId: 'default',
+      });
+      expect(badCursor.isError).toBe(true);
     });
     expect(observed).toHaveLength(0);
+  });
+
+  test('single retrieval emit per search, zero spurious empty_retrieval on disjoint scope, and non-relational queries skip relational arm', async () => {
+    const searchOp = operations.find(o => o.name === 'search')!;
+    const queryOp = operations.find(o => o.name === 'query')!;
+    const retrievalEmits: unknown[] = [];
+    const observed: SearchOutcomeRecord[] = [];
+    await withSearchOutcomeObserver(r => observed.push(r), async () => {
+      await queryOp.handler({
+        engine: engine as never,
+        config: {} as never,
+        logger: console as never,
+        dryRun: false,
+        remote: false,
+        sourceId: 'default',
+        emitResponseMeta: (key: string, value: unknown) => {
+          if (key === 'retrieval') retrievalEmits.push(value);
+        },
+      } as never, { query: 'aurora migration roadmap', expand: false });
+
+      // Disjoint registered source_id vs source_ids early-returns [] without retrieval meta or empty_retrieval notice
+      await engine.executeRaw("INSERT INTO sources (id, name, local_path) VALUES ('alpha', 'Alpha', '/tmp/a'), ('beta', 'Beta', '/tmp/b') ON CONFLICT (id) DO NOTHING");
+      const disjoint = await dispatchToolCall(engine, 'search', {
+        query: 'aurora',
+        source_id: 'alpha',
+        source_ids: ['beta'],
+      }, { remote: false, sourceId: 'default' });
+      expect(disjoint.isError).toBeUndefined();
+      expect((disjoint._meta as { retrieval?: unknown } | undefined)?.retrieval).toBeUndefined();
+      const notices = (disjoint._meta as { gbrain_notices?: Array<{ code: string; why?: string }> } | undefined)?.gbrain_notices ?? [];
+      expect(notices.filter(n => n.code === 'empty_retrieval').every(n => n.why?.includes('source_ids does not include'))).toBe(true);
+
+      // Search with emitResponseMeta omitted still captures degraded/underfilled state cleanly
+      await searchOp.handler({
+        engine: engine as never,
+        config: {} as never,
+        logger: console as never,
+        dryRun: false,
+        remote: false,
+        sourceId: 'default',
+      } as never, { query: 'aurora migration roadmap' });
+    });
+
+    expect(retrievalEmits).toHaveLength(1);
+    expect(observed[0]!.attempts.relational).toBe(0);
+    expect(observed[0]!.arm_statuses.relational).toBe('not_run');
+  });
+
+  test('withoutSearchOutcomeTracking isolates auxiliary vector queries, nested/throwing observers stay isolated, and cause/stage classifiers handle runtime faults', async () => {
+    const seen: SearchOutcomeRecord[] = [];
+    const baseCtx = {
+      engine: engine as never,
+      config: {} as never,
+      logger: console as never,
+      dryRun: false,
+      remote: false,
+      sourceId: 'default',
+    } as never;
+
+    await withSearchOutcomeObserver(() => { throw new Error('observer boom'); }, async () => {
+      await withSearchOutcomeObserver(r => seen.push(r), async () => {
+        await withSearchOutcome('search', baseCtx, { query: 'isolated' }, async () => {
+          await withoutSearchOutcomeTracking(async () => {
+            await searchIndexWalk(
+              { innerLimit: 10, indexWalkSql: 'SELECT 1', indexWalkOverfetch: 4 },
+              10,
+              async () => { throw pgTimeoutError(); },
+            );
+          });
+          return [{ slug: 'notes/a' }];
+        });
+      });
+    });
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.outcome).toBe('normal');
+    expect(seen[0]!.speculative_index_walk_timed_out).toBe(false);
+    expect(seen[0]!.attempts.vector_index_walk).toBe(0);
+
+    // Cause + why inspection for wrapped 57014 recall errors
+    const pg57014 = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+    const wrapped = Object.assign(new Error('recall could not rank facts'), { code: 'unavailable', cause: pg57014 });
+    expect(classifyOutcomeErrorCode(wrapped)).toBe('57014');
+    const whyTimeout = Object.assign(new Error('recall unavailable'), { code: 'unavailable', why: 'canceling statement due to statement timeout' });
+    expect(classifyOutcomeErrorCode(whyTimeout)).toBe('timeout');
+
+    // Runtime degraded stages include expansion_failed, supersede_check_failed, rerank_failed, and timeout keyword_count_unavailable
+    expect(isRuntimeDegradedStage({ stage: 'expansion_failed', reason: 'timeout' })).toBe(true);
+    expect(isRuntimeDegradedStage({ stage: 'supersede_check_failed', reason: 'provider_error' })).toBe(true);
+    expect(isRuntimeDegradedStage({ stage: 'rerank_failed', reason: 'timeout' })).toBe(true);
+    expect(isRuntimeDegradedStage({ stage: 'keyword_count_unavailable', reason: 'timeout' })).toBe(true);
+    expect(isRuntimeDegradedStage({ stage: 'keyword_count_unavailable', reason: 'no_provider' })).toBe(false);
+  });
+
+  test('TelemetryWriter.flush batches outcome buckets in one SQL round-trip and drain() empties residual buckets', async () => {
+    const w = getTelemetryWriter(engine);
+    const execSpy = spyOn(engine, 'executeRaw');
+    try {
+      await dispatchToolCall(engine, 'search', { query: 'aurora' }, { remote: false, sourceId: 'default' });
+      const beforeCalls = execSpy.mock.calls.filter(c => String(c[0]).includes('INSERT INTO search_telemetry')).length;
+      await w.drain();
+      const afterCalls = execSpy.mock.calls.filter(c => String(c[0]).includes('INSERT INTO search_telemetry')).length;
+      expect(afterCalls - beforeCalls).toBe(1);
+      expect(w.hasBuffered()).toBe(false);
+    } finally {
+      execSpy.mockRestore();
+    }
   });
 });

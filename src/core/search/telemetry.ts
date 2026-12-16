@@ -253,15 +253,17 @@ class TelemetryWriter {
   }
 
   /** Record bounded privacy-safe outcome rollup rows for one search/query/recall request. Sync, like record(). */
-  recordOutcome(rows: SearchOutcomeTelemetryRow[]): void {
+  recordOutcome(rows: SearchOutcomeTelemetryRow[], opts?: { countCall?: boolean }): void {
     const date = nowDate();
     for (const row of rows) {
       if (row.count <= 0) continue;
       this.bumpReserved(date, SEARCH_OUTCOME_TELEMETRY_MODE, row.intent, row.count, row.sumMs ?? 0);
     }
-    this.pendingCount += 1;
-    if (this.pendingCount >= FLUSH_THRESHOLD_CALLS) {
-      void this.flush().catch(() => { /* swallow */ });
+    if (opts?.countCall) {
+      this.pendingCount += 1;
+      if (this.pendingCount >= FLUSH_THRESHOLD_CALLS) {
+        void this.flush().catch(() => { /* swallow */ });
+      }
     }
   }
 
@@ -319,34 +321,24 @@ class TelemetryWriter {
     this.buckets = new Map();
     this.pendingCount = 0;
 
+    const allBuckets = [...snapshot.values()];
+    const MAX_BATCH_BUCKETS = 200;
     this.flushInFlight = (async () => {
       try {
-        for (const b of snapshot.values()) {
+        for (let offset = 0; offset < allBuckets.length; offset += MAX_BATCH_BUCKETS) {
+          const chunk = allBuckets.slice(offset, offset + MAX_BATCH_BUCKETS);
           try {
-            await engine.executeRaw(
-              `INSERT INTO search_telemetry
-                 (date, mode, intent, count, sum_results, sum_tokens, sum_budget_dropped, cache_hit, cache_miss,
-                  sum_rank1_score, count_rank1, rank1_lt_solid, rank1_solid, rank1_high, first_seen, last_seen)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now(), now())
-               ON CONFLICT (date, mode, intent) DO UPDATE SET
-                 count = search_telemetry.count + EXCLUDED.count,
-                 sum_results = search_telemetry.sum_results + EXCLUDED.sum_results,
-                 sum_tokens = search_telemetry.sum_tokens + EXCLUDED.sum_tokens,
-                 sum_budget_dropped = search_telemetry.sum_budget_dropped + EXCLUDED.sum_budget_dropped,
-                 cache_hit = search_telemetry.cache_hit + EXCLUDED.cache_hit,
-                 cache_miss = search_telemetry.cache_miss + EXCLUDED.cache_miss,
-                 sum_rank1_score = search_telemetry.sum_rank1_score + EXCLUDED.sum_rank1_score,
-                 count_rank1 = search_telemetry.count_rank1 + EXCLUDED.count_rank1,
-                 rank1_lt_solid = search_telemetry.rank1_lt_solid + EXCLUDED.rank1_lt_solid,
-                 rank1_solid = search_telemetry.rank1_solid + EXCLUDED.rank1_solid,
-                 rank1_high = search_telemetry.rank1_high + EXCLUDED.rank1_high,
-                 last_seen = now()`,
-              [b.date, b.mode, b.intent, b.count, b.sum_results, b.sum_tokens, b.sum_budget_dropped, b.cache_hit, b.cache_miss,
-               b.sum_rank1_score, b.count_rank1, b.rank1_lt_solid, b.rank1_solid, b.rank1_high],
-            );
+            await this.upsertBuckets(engine, chunk);
           } catch {
-            // swallow — telemetry write must never break the hot path.
-            // Per-bucket isolation: one bad row doesn't lose the others.
+            // Fall back to per-bucket upsert so one bad row never drops the rest.
+            for (const b of chunk) {
+              try {
+                await this.upsertBuckets(engine, [b]);
+              } catch {
+                // swallow — telemetry write must never break the hot path.
+                // Per-bucket isolation: one bad row doesn't lose the others.
+              }
+            }
           }
         }
       } finally {
@@ -354,6 +346,44 @@ class TelemetryWriter {
       }
     })();
     return this.flushInFlight;
+  }
+
+  private async upsertBuckets(engine: BrainEngine, batch: Bucket[]): Promise<void> {
+    const COLS = 14;
+    const valuesSql: string[] = [];
+    const params: unknown[] = [];
+    for (let i = 0; i < batch.length; i++) {
+      const b = batch[i]!;
+      const base = i * COLS;
+      valuesSql.push(
+        `(${Array.from({ length: COLS }, (_, c) => `$${base + c + 1}`).join(', ')}, now(), now())`,
+      );
+      params.push(
+        b.date, b.mode, b.intent, b.count, b.sum_results, b.sum_tokens, b.sum_budget_dropped,
+        b.cache_hit, b.cache_miss, b.sum_rank1_score, b.count_rank1, b.rank1_lt_solid,
+        b.rank1_solid, b.rank1_high,
+      );
+    }
+    await engine.executeRaw(
+      `INSERT INTO search_telemetry
+         (date, mode, intent, count, sum_results, sum_tokens, sum_budget_dropped, cache_hit, cache_miss,
+          sum_rank1_score, count_rank1, rank1_lt_solid, rank1_solid, rank1_high, first_seen, last_seen)
+       VALUES ${valuesSql.join(', ')}
+       ON CONFLICT (date, mode, intent) DO UPDATE SET
+         count = search_telemetry.count + EXCLUDED.count,
+         sum_results = search_telemetry.sum_results + EXCLUDED.sum_results,
+         sum_tokens = search_telemetry.sum_tokens + EXCLUDED.sum_tokens,
+         sum_budget_dropped = search_telemetry.sum_budget_dropped + EXCLUDED.sum_budget_dropped,
+         cache_hit = search_telemetry.cache_hit + EXCLUDED.cache_hit,
+         cache_miss = search_telemetry.cache_miss + EXCLUDED.cache_miss,
+         sum_rank1_score = search_telemetry.sum_rank1_score + EXCLUDED.sum_rank1_score,
+         count_rank1 = search_telemetry.count_rank1 + EXCLUDED.count_rank1,
+         rank1_lt_solid = search_telemetry.rank1_lt_solid + EXCLUDED.rank1_lt_solid,
+         rank1_solid = search_telemetry.rank1_solid + EXCLUDED.rank1_solid,
+         rank1_high = search_telemetry.rank1_high + EXCLUDED.rank1_high,
+         last_seen = now()`,
+      params,
+    );
   }
 
   /** Stops the timer and keeps the buffer, for an engine that disconnected and may reconnect (PGLite's reconnect). */
@@ -394,6 +424,13 @@ class TelemetryWriter {
   /** #4143 — whether any bucket is buffered (drain path fast-check). */
   hasBuffered(): boolean {
     return this.buckets.size > 0;
+  }
+
+  /** Drain all in-flight and residual buffered buckets to the database. */
+  async drain(): Promise<void> {
+    while (this.flushInFlight || this.buckets.size > 0) {
+      await (this.flushInFlight ?? this.flush());
+    }
   }
 
   /** Test-only — read the current bucket count without draining. */
@@ -583,9 +620,13 @@ export function recordLookupTelemetry(engine: BrainEngine, mode: typeof RECALL_T
 }
 
 /** Record bounded privacy-safe per-request search-outcome rollup rows. Never throws. */
-export function recordSearchOutcomeTelemetry(engine: BrainEngine, record: SearchOutcomeRecord): void {
+export function recordSearchOutcomeTelemetry(
+  engine: BrainEngine,
+  record: SearchOutcomeRecord,
+  opts?: { countCall?: boolean },
+): void {
   try {
-    getTelemetryWriter(engine).recordOutcome(encodeSearchOutcomeTelemetryRows(record));
+    getTelemetryWriter(engine).recordOutcome(encodeSearchOutcomeTelemetryRows(record), opts);
   } catch { // silent-read-ok: best-effort search outcome rollup must never disrupt search execution
     // swallow — telemetry is best-effort.
   }

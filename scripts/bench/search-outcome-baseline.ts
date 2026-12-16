@@ -79,18 +79,20 @@ function boolFlag(name: string): boolean {
 // Process-isolated background indexing worker mode (--job-worker)
 // ---------------------------------------------------------------------------
 async function runJobWorkerMode(): Promise<void> {
-  const dbUrl = strFlag('worker-db-url', '');
+  const dbUrl = process.env.GBRAIN_BENCH_WORKER_DB_URL ?? '';
   const workerId = numFlag('worker-id', 0);
   const dims = numFlag('dims', 1536);
   const seed = numFlag('seed', 281393);
   const stopFile = strFlag('stop-file', '');
   const sourceId = strFlag('worker-source', 'synth-src-0');
   const pauseMs = numFlag('worker-pause-ms', 35);
-  if (!dbUrl || !stopFile) throw new Error('--job-worker requires --worker-db-url and --stop-file');
+  if (!dbUrl || !stopFile) throw new Error('--job-worker requires GBRAIN_BENCH_WORKER_DB_URL env and --stop-file');
 
   configureGateway({ embedding_model: MODEL, embedding_dimensions: dims, env: { OPENAI_API_KEY: 'synthetic-bench-no-network' } });
+  const workerUrl = new URL(dbUrl);
+  workerUrl.searchParams.set('application_name', 'gbrain_bench_worker');
   const engine = new PostgresEngine();
-  await engine.connect({ database_url: dbUrl, poolSize: 1 });
+  await engine.connect({ database_url: workerUrl.toString(), poolSize: 1 });
   const rng = new SeededRng(hashSeed(404, seed, workerId));
   const latencies: number[] = [];
   let completed = 0;
@@ -208,7 +210,7 @@ async function startDockerPg16(): Promise<{ containerName: string; adminUrl: str
     '-c', 'max_connections=80',
     '-c', 'log_min_error_statement=error',
     '-c', 'log_statement=none',
-    '-c', "log_line_prefix=%m [%p] ",
+    '-c', "log_line_prefix=%m [%p] [%a] ",
   ]);
   if (start.code !== 0) {
     throw new Error('Failed to start Docker PG16: ' + start.stderr.trim());
@@ -272,7 +274,43 @@ let admin: ReturnType<typeof postgres> | null = null;
 let dbName = '';
 let controlEngine: PostgresEngine | null = null;
 let searchEngine: PostgresEngine | null = null;
+const workerProcs: Array<ReturnType<typeof Bun.spawn>> = [];
 const stopFilePath = '/tmp/gbrain-baseline-stop-' + randomBytes(6).toString('hex');
+let cleaningUp = false;
+
+async function cleanupResources(): Promise<void> {
+  if (cleaningUp) return;
+  cleaningUp = true;
+  try { writeFileSync(stopFilePath, 'stop'); } catch { /* ignore */ }
+  for (const proc of workerProcs) {
+    try { proc.kill(); } catch { /* ignore */ }
+  }
+  await Promise.all(workerProcs.map(proc => proc.exited.catch(() => 0)));
+  try {
+    if (existsSync(stopFilePath)) {
+      const { unlinkSync } = await import('node:fs');
+      unlinkSync(stopFilePath);
+    }
+  } catch { /* ignore */ }
+  await searchEngine?.disconnect().catch(() => {});
+  await controlEngine?.disconnect().catch(() => {});
+  if (admin && dbName && !KEEP_DB && !containerName) {
+    await admin.unsafe('DROP DATABASE IF EXISTS ' + dbName + ' WITH (FORCE)').catch(() => {});
+  }
+  await admin?.end().catch(() => {});
+  if (containerName) {
+    const target = containerName;
+    containerName = null;
+    log('tearing down isolated PG16 container ' + target);
+    await runCmd(['docker', 'rm', '-f', target]);
+  }
+}
+
+for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(sig, () => {
+    void cleanupResources().finally(() => process.exit(130));
+  });
+}
 
 try {
   let adminUrl = strFlag('postgres-url', process.env.DATABASE_URL ?? '');
@@ -366,51 +404,50 @@ try {
   // giving realistic HNSW graph traversal depth and tie-free exact-oracle Recall@10).
   const BANK_SIZE = 64;
   const NOISE_BANK_SIZE = 32;
-  await controlEngine.executeRaw('CREATE TEMP TABLE _synth_vec_bank (k int PRIMARY KEY, v vector(' + DIMS + '))');
-  for (let k = 0; k < BANK_SIZE; k++) {
-    const tIdx = k % SYNTHETIC_TOPICS.length;
-    const sIdx = Math.floor(k / SYNTHETIC_TOPICS.length) % SYNTHETIC_SUBTOPICS.length;
-    const vec = syntheticEmbedding(DIMS, tIdx, sIdx, hashSeed(808, SEED, k), 0.14);
-    const vecLiteral = '[' + Array.from(vec, x => x.toFixed(5)).join(',') + ']';
-    await controlEngine.executeRaw('INSERT INTO _synth_vec_bank (k, v) VALUES ($1, $2::vector)', [k, vecLiteral]);
-  }
-  await controlEngine.executeRaw('CREATE TEMP TABLE _synth_noise_a (k int PRIMARY KEY, v vector(' + DIMS + '))');
-  await controlEngine.executeRaw('CREATE TEMP TABLE _synth_noise_b (k int PRIMARY KEY, v vector(' + DIMS + '))');
-  for (let k = 0; k < NOISE_BANK_SIZE; k++) {
-    const rngA = new SeededRng(hashSeed(1101, SEED, k));
-    const rngB = new SeededRng(hashSeed(2202, SEED, k));
-    const arrA = Array.from({ length: DIMS }, () => (rngA.gaussian() * 0.008).toFixed(5));
-    const arrB = Array.from({ length: DIMS }, () => (rngB.gaussian() * 0.006).toFixed(5));
-    await controlEngine.executeRaw('INSERT INTO _synth_noise_a (k, v) VALUES ($1, $2::vector)', [k, '[' + arrA.join(',') + ']']);
-    await controlEngine.executeRaw('INSERT INTO _synth_noise_b (k, v) VALUES ($1, $2::vector)', [k, '[' + arrB.join(',') + ']']);
-  }
-
-  // Insert variable-length chunks per page (1..maxLong chunks) with deterministic prose and unique vectors.
   const maxLong = Math.max(CHUNKS_PER_PAGE * 2, 12);
-  await controlEngine.executeRaw(
-    "INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, model, embedded_at, embedded_text_hash, embedding) " +
-    "SELECT p.id, c, txt, 'compiled_truth', $1, now(), md5(txt), b.v + na.v + nb.v " +
-    "FROM pages p " +
-    "CROSS JOIN LATERAL generate_series(0, CASE WHEN p.id % 10 = 0 THEN " + (maxLong - 1) + " ELSE " + Math.max(1, CHUNKS_PER_PAGE - 1) + " END) c " +
-    "CROSS JOIN LATERAL (SELECT " +
-    "'Synthetic ' || (" + topicArrSql + ")[1 + (p.id % " + SYNTHETIC_TOPICS.length + ")] || ' ' || " +
-    "(" + subtopicArrSql + ")[1 + (((p.id / 3) + c) % " + SYNTHETIC_SUBTOPICS.length + ")] || ' ' || " +
-    "(" + commonArrSql + ")[1 + ((p.id + c) % " + COMMON_CORPUS_TERMS.length + ")] || ' ' || " +
-    "(" + commonArrSql + ")[1 + ((p.id * 3 + c * 5) % " + COMMON_CORPUS_TERMS.length + ")] || ' ' || " +
-    "(" + commonArrSql + ")[1 + ((p.id * 7 + c * 11) % " + COMMON_CORPUS_TERMS.length + ")] || ' ' || " +
-    "'record for doc-' || p.id || ' segment-' || c || '. Weekly ' || " +
-    "(" + commonArrSql + ")[1 + ((p.id * 13 + c) % " + COMMON_CORPUS_TERMS.length + ")] || ' and ' || " +
-    "(" + commonArrSql + ")[1 + ((p.id * 17 + c * 3) % " + COMMON_CORPUS_TERMS.length + ")] || ' verify ' || " +
-    "(" + topicArrSql + ")[1 + (p.id % " + SYNTHETIC_TOPICS.length + ")] || ' ' || " +
-    "(" + subtopicArrSql + ")[1 + (((p.id / 3) + c) % " + SYNTHETIC_SUBTOPICS.length + ")] || ' throughput across shard-' || (p.id % 17) || '.' AS txt) t " +
-    "JOIN _synth_vec_bank b ON b.k = ((p.id % " + SYNTHETIC_TOPICS.length + ") + (((p.id / 3) % 2) * " + SYNTHETIC_TOPICS.length + ")) % " + BANK_SIZE + " " +
-    "JOIN _synth_noise_a na ON na.k = ((p.id * 7 + c * 13) % " + NOISE_BANK_SIZE + ") " +
-    "JOIN _synth_noise_b nb ON nb.k = ((p.id * 19 + c * 29 + (p.id / 32)) % " + NOISE_BANK_SIZE + ")",
-    [MODEL],
-  );
-  await controlEngine.executeRaw('DROP TABLE _synth_vec_bank');
-  await controlEngine.executeRaw('DROP TABLE _synth_noise_a');
-  await controlEngine.executeRaw('DROP TABLE _synth_noise_b');
+  await controlEngine.transaction(async (tx) => {
+    await tx.executeRaw('CREATE TEMP TABLE _synth_vec_bank (k int PRIMARY KEY, v vector(' + DIMS + ')) ON COMMIT DROP');
+    for (let k = 0; k < BANK_SIZE; k++) {
+      const tIdx = k % SYNTHETIC_TOPICS.length;
+      const sIdx = Math.floor(k / SYNTHETIC_TOPICS.length) % SYNTHETIC_SUBTOPICS.length;
+      const vec = syntheticEmbedding(DIMS, tIdx, sIdx, hashSeed(808, SEED, k), 0.14);
+      const vecLiteral = '[' + Array.from(vec, x => x.toFixed(5)).join(',') + ']';
+      await tx.executeRaw('INSERT INTO _synth_vec_bank (k, v) VALUES ($1, $2::vector)', [k, vecLiteral]);
+    }
+    await tx.executeRaw('CREATE TEMP TABLE _synth_noise_a (k int PRIMARY KEY, v vector(' + DIMS + ')) ON COMMIT DROP');
+    await tx.executeRaw('CREATE TEMP TABLE _synth_noise_b (k int PRIMARY KEY, v vector(' + DIMS + ')) ON COMMIT DROP');
+    for (let k = 0; k < NOISE_BANK_SIZE; k++) {
+      const rngA = new SeededRng(hashSeed(1101, SEED, k));
+      const rngB = new SeededRng(hashSeed(2202, SEED, k));
+      const arrA = Array.from({ length: DIMS }, () => (rngA.gaussian() * 0.008).toFixed(5));
+      const arrB = Array.from({ length: DIMS }, () => (rngB.gaussian() * 0.006).toFixed(5));
+      await tx.executeRaw('INSERT INTO _synth_noise_a (k, v) VALUES ($1, $2::vector)', [k, '[' + arrA.join(',') + ']']);
+      await tx.executeRaw('INSERT INTO _synth_noise_b (k, v) VALUES ($1, $2::vector)', [k, '[' + arrB.join(',') + ']']);
+    }
+
+    // Insert variable-length chunks per page (1..maxLong chunks) with deterministic prose and unique vectors.
+    await tx.executeRaw(
+      "INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, model, embedded_at, embedded_text_hash, embedding) " +
+      "SELECT p.id, c, txt, 'compiled_truth', $1, now(), md5(txt), b.v + na.v + nb.v " +
+      "FROM pages p " +
+      "CROSS JOIN LATERAL generate_series(0, CASE WHEN p.id % 10 = 0 THEN " + (maxLong - 1) + " ELSE " + Math.max(1, CHUNKS_PER_PAGE - 1) + " END) c " +
+      "CROSS JOIN LATERAL (SELECT " +
+      "'Synthetic ' || (" + topicArrSql + ")[1 + (p.id % " + SYNTHETIC_TOPICS.length + ")] || ' ' || " +
+      "(" + subtopicArrSql + ")[1 + (((p.id / 3) + c) % " + SYNTHETIC_SUBTOPICS.length + ")] || ' ' || " +
+      "(" + commonArrSql + ")[1 + ((p.id + c) % " + COMMON_CORPUS_TERMS.length + ")] || ' ' || " +
+      "(" + commonArrSql + ")[1 + ((p.id * 3 + c * 5) % " + COMMON_CORPUS_TERMS.length + ")] || ' ' || " +
+      "(" + commonArrSql + ")[1 + ((p.id * 7 + c * 11) % " + COMMON_CORPUS_TERMS.length + ")] || ' ' || " +
+      "'record for doc-' || p.id || ' segment-' || c || '. Weekly ' || " +
+      "(" + commonArrSql + ")[1 + ((p.id * 13 + c) % " + COMMON_CORPUS_TERMS.length + ")] || ' and ' || " +
+      "(" + commonArrSql + ")[1 + ((p.id * 17 + c * 3) % " + COMMON_CORPUS_TERMS.length + ")] || ' verify ' || " +
+      "(" + topicArrSql + ")[1 + (p.id % " + SYNTHETIC_TOPICS.length + ")] || ' ' || " +
+      "(" + subtopicArrSql + ")[1 + (((p.id / 3) + c) % " + SYNTHETIC_SUBTOPICS.length + ")] || ' throughput across shard-' || (p.id % 17) || '.' AS txt) t " +
+      "JOIN _synth_vec_bank b ON b.k = ((p.id % " + SYNTHETIC_TOPICS.length + ") + (((p.id / 3) % 2) * " + SYNTHETIC_TOPICS.length + ")) % " + BANK_SIZE + " " +
+      "JOIN _synth_noise_a na ON na.k = ((p.id * 7 + c * 13) % " + NOISE_BANK_SIZE + ") " +
+      "JOIN _synth_noise_b nb ON nb.k = ((p.id * 19 + c * 29 + (p.id / 32)) % " + NOISE_BANK_SIZE + ")",
+      [MODEL],
+    );
+  });
 
   // Seed ACL & visibility canary pages (private + cross-source)
   const privateCanaryToken = 'synth_private_canary_9901';
@@ -555,21 +592,19 @@ try {
   log('Phase 3: running ' + QUERIES + ' queries (concurrency=' + SEARCH_CONCURRENCY + ', tx_pool=' + TX_POOL_MAX + ', direct_pool=' + DIRECT_POOL_MAX + ', job_workers=' + JOB_WORKERS + ')...');
   const workload = buildQueryWorkload(QUERIES, sourceIds, QUERY_MIX, SEED);
 
-  // Spawn process-isolated background indexing workers
-  const workerProcs: Array<ReturnType<typeof Bun.spawn>> = [];
+  // Spawn process-isolated background indexing workers (DB URL via env, never CLI argv)
   // diff-guard-ok: bounded fan-out spawns JOB_WORKERS process-isolated background indexing workers
   for (let w = 0; w < JOB_WORKERS; w++) {
     workerProcs.push(Bun.spawn([
       process.execPath,
       import.meta.path,
       '--job-worker',
-      '--worker-db-url', directUrl,
       '--worker-id', String(w),
       '--dims', String(DIMS),
       '--seed', String(SEED),
       '--stop-file', stopFilePath,
       '--worker-source', sourceIds[w % sourceIds.length]!,
-    ], { stdout: 'pipe', stderr: 'pipe' }));
+    ], { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, GBRAIN_BENCH_WORKER_DB_URL: directUrl } }));
   }
 
   // Start periodic Docker resource sampler
@@ -637,8 +672,8 @@ try {
     }
   }
 
-  // Flush PR A search_telemetry and read back persistent DB rollup
-  await getTelemetryWriter(searchEngine).flush();
+  // Drain all in-flight and residual PR A search_telemetry buckets before reading DB rollup
+  await getTelemetryWriter(searchEngine).drain();
   const dbSearchStats = await readSearchStats(controlEngine, { days: 1 });
 
   // Capture Phase 3 PG16 logs before Phase 4 Track B probe
@@ -794,20 +829,5 @@ try {
   }
   console.log(JSON.stringify(report, null, 2));
 } finally {
-  try {
-    if (existsSync(stopFilePath)) {
-      const { unlinkSync } = await import('node:fs');
-      unlinkSync(stopFilePath);
-    }
-  } catch { /* ignore */ }
-  await searchEngine?.disconnect().catch(() => {});
-  await controlEngine?.disconnect().catch(() => {});
-  if (admin && dbName && !KEEP_DB && !containerName) {
-    await admin.unsafe('DROP DATABASE IF EXISTS ' + dbName + ' WITH (FORCE)').catch(() => {});
-  }
-  await admin?.end().catch(() => {});
-  if (containerName) {
-    log('tearing down isolated PG16 container ' + containerName);
-    await runCmd(['docker', 'rm', '-f', containerName]);
-  }
+  await cleanupResources();
 }

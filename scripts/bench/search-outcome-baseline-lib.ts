@@ -316,17 +316,34 @@ export function parsePgTimeoutLog(logText: string): PgCancellationCounts {
     ranked_chunks: 0,
     other_search: 0,
   };
+  const parsePrefix = (line: string): { pid: string | null; app: string | null } => {
+    const m = /^[^\[]*\[(\d+)\](?:\s+\[([^\]]*)\])?/.exec(line);
+    return { pid: m?.[1] ?? null, app: m?.[2] ?? null };
+  };
   const lines = logText.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
     if (!line.includes('canceling statement due to statement timeout')) continue;
-    counts.total_57014 += 1;
-    let stmtBuf = "";
-    for (let j = i + 1; j < Math.min(lines.length, i + 45); j++) {
+    const { pid, app } = parsePrefix(line);
+    if (app === 'gbrain_bench_worker') continue;
+    let stmtBuf = '';
+    let seenStatement = false;
+    for (let j = i + 1; j < Math.min(lines.length, i + 80); j++) {
       const next = lines[j]!;
-      if (j > i + 1 && /\b(ERROR|FATAL|PANIC):/.test(next)) break;
-      stmtBuf += next + "\n";
+      const nextMeta = parsePrefix(next);
+      if (pid !== null && nextMeta.pid !== null && nextMeta.pid !== pid) continue;
+      if (/\b(ERROR|FATAL|PANIC):/.test(next)) break;
+      if (/\bSTATEMENT:/.test(next)) {
+        seenStatement = true;
+        stmtBuf += next + '\n';
+      } else if (seenStatement) {
+        if (nextMeta.pid !== null && /\b(LOG|WARNING|DETAIL|HINT|NOTICE):/.test(next)) break;
+        stmtBuf += next + '\n';
+      }
     }
+    // Exclude non-search background write statements (INSERT/UPDATE/DELETE) if logged without worker app prefix.
+    if (/STATEMENT:\s*(INSERT|UPDATE|DELETE)\b/i.test(stmtBuf) && !stmtBuf.includes('WITH ')) continue;
+    counts.total_57014 += 1;
     if (stmtBuf.includes('WITH ann AS MATERIALIZED')) {
       counts.ann_materialized += 1;
     } else if (stmtBuf.includes('WITH scope_scan AS MATERIALIZED')) {
