@@ -31,6 +31,7 @@ import {
   CHUNK_FTS_BACKFILL_CURSOR_KEY,
   CHUNK_FTS_INDEX_MODE_KEY,
   CHUNK_FTS_RECONCILE_CURSOR_KEY,
+  CHUNK_FTS_RECONCILE_DIRTY_KEY,
   CHUNK_FTS_RECONCILE_PASS_KEY,
   CHUNK_FTS_SCHEMA_VERSION,
   CHUNK_FTS_STATE_KEY,
@@ -593,6 +594,7 @@ async function runTwoPassReconciliation(
 }> {
   const savedPassRaw = Number(await engine.getConfig(CHUNK_FTS_RECONCILE_PASS_KEY));
   const savedCursorRaw = Number(await engine.getConfig(CHUNK_FTS_RECONCILE_CURSOR_KEY));
+  let savedDirty = (await engine.getConfig(CHUNK_FTS_RECONCILE_DIRTY_KEY)) === '1';
   let startPass = Number.isInteger(savedPassRaw) && savedPassRaw >= 1 && savedPassRaw <= MAX_RECONCILE_PASSES ? savedPassRaw : 1;
   let resumeCursor = Number.isFinite(savedCursorRaw) && savedCursorRaw > 0 ? Math.floor(savedCursorRaw) : 0;
 
@@ -601,11 +603,13 @@ async function runTwoPassReconciliation(
   let updated = 0;
   let deleted = 0;
   let remainingDrift = 0;
+  let verifiedFullCleanPass = false;
 
   for (let pass = startPass; pass <= MAX_RECONCILE_PASSES; pass++) {
     if (isBudgetExhausted(opts.startedAt, opts.budgetMs, opts.signal)) {
       await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_KEY, String(pass));
       await engine.setConfig(CHUNK_FTS_RECONCILE_CURSOR_KEY, String(resumeCursor));
+      await engine.setConfig(CHUNK_FTS_RECONCILE_DIRTY_KEY, savedDirty ? '1' : '0');
       return { passes, inserted, updated, deleted, remainingDrift: Math.max(remainingDrift, 1), finished: false };
     }
     const [snap] = await engine.executeRaw<{ xmax: string }>(
@@ -621,13 +625,15 @@ async function runTwoPassReconciliation(
     const hi = Number(bound?.hi ?? 0);
     const startedFromZero = resumeCursor === 0;
     let cursor = resumeCursor;
+    let passDiffs = startedFromZero ? 0 : (savedDirty ? 1 : 0);
     resumeCursor = 0;
-    let passDiffs = 0;
+    savedDirty = false;
 
     while (cursor < hi) {
       if (isBudgetExhausted(opts.startedAt, opts.budgetMs, opts.signal)) {
         await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_KEY, String(pass));
         await engine.setConfig(CHUNK_FTS_RECONCILE_CURSOR_KEY, String(cursor));
+        await engine.setConfig(CHUNK_FTS_RECONCILE_DIRTY_KEY, passDiffs > 0 ? '1' : '0');
         return { passes, inserted, updated, deleted, remainingDrift: Math.max(passDiffs, 1), finished: false };
       }
       const batch = await scanReconcileWindow(engine, cursor, hi);
@@ -645,6 +651,7 @@ async function runTwoPassReconciliation(
       cursor = batch.lastId;
       await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_KEY, String(pass));
       await engine.setConfig(CHUNK_FTS_RECONCILE_CURSOR_KEY, String(cursor));
+      await engine.setConfig(CHUNK_FTS_RECONCILE_DIRTY_KEY, passDiffs > 0 ? '1' : '0');
     }
 
     passes += 1;
@@ -655,18 +662,29 @@ async function runTwoPassReconciliation(
       await waitForSnapshotXminPast(engine, passXmax, opts.signal);
     }
     if (passDiffs === 0 && pass >= 2 && startedFromZero) {
+      verifiedFullCleanPass = true;
       await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_KEY, '1');
       await engine.setConfig(CHUNK_FTS_RECONCILE_CURSOR_KEY, '0');
+      await engine.setConfig(CHUNK_FTS_RECONCILE_DIRTY_KEY, '0');
       break;
+    }
+    // Never claim 0 drift after a resumed partial pass (startedFromZero=false) without a full clean [0, hi] verification pass.
+    if (pass === MAX_RECONCILE_PASSES && !startedFromZero) {
+      remainingDrift = Math.max(passDiffs, 1);
     }
     // Advance to the next pass starting from id=0 so a resumed partial pass always gets a full clean verification pass.
     await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_KEY, String(Math.min(pass + 1, MAX_RECONCILE_PASSES)));
     await engine.setConfig(CHUNK_FTS_RECONCILE_CURSOR_KEY, '0');
+    await engine.setConfig(CHUNK_FTS_RECONCILE_DIRTY_KEY, '0');
   }
 
-  // Clear persisted pass/cursor when the 3-pass reconciliation cycle terminates so the next run starts cleanly from pass 1.
+  // Clear persisted pass/cursor/dirty when the 3-pass reconciliation cycle terminates so the next run starts cleanly from pass 1.
   await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_KEY, '1');
   await engine.setConfig(CHUNK_FTS_RECONCILE_CURSOR_KEY, '0');
+  await engine.setConfig(CHUNK_FTS_RECONCILE_DIRTY_KEY, '0');
+  if (!verifiedFullCleanPass) {
+    remainingDrift = Math.max(remainingDrift, 1);
+  }
   return { passes, inserted, updated, deleted, remainingDrift, finished: true };
 }
 
@@ -980,16 +998,18 @@ async function ensureChunkFtsIndexAndPublish(
       });
     }
 
+    // Atomic non-resumable CONCURRENTLY DDL must never be cancelled mid-build by a short 30s tick budgetMs
+    // (which leaves an INVALID index and livelocks large brains); honor AbortSignal cleanly with unbounded statement_timeout='0'.
     if (needsUpgradeFromGinOnly || (idxBefore.exists && !idxBefore.valid)) {
       if (needsUpgradeFromGinOnly) {
-        await engine.setConfig(CHUNK_FTS_STATE_KEY, 'building');
+        await engine.setConfig(CHUNK_FTS_STATE_KEY, 'indexing');
         invalidateChunkFtsReadiness(engine);
       }
       const dropRes = await runDirectConcurrentDdl(
         engine,
         `DROP INDEX CONCURRENTLY IF EXISTS ${CHUNK_FTS_INDEX_NAME}`,
         warnings,
-        { remainingMs: remainingBudgetMs(startedAt, budgetMs), signal },
+        { signal },
       );
       directConnectionUsed = directConnectionUsed || dropRes.directConnectionUsed;
       if (dropRes.timedOut) {
@@ -1009,7 +1029,7 @@ async function ensureChunkFtsIndexAndPublish(
       engine,
       chunkFtsIndexSql(desiredMode, true),
       warnings,
-      { remainingMs: remainingBudgetMs(startedAt, budgetMs), signal },
+      { signal },
     );
     directConnectionUsed = directConnectionUsed || createRes.directConnectionUsed;
     if (createRes.timedOut) {
@@ -1124,64 +1144,76 @@ export async function buildChunkFtsProjection(
     }
 
     const prevState = await engine.getConfig(CHUNK_FTS_STATE_KEY);
-    if (prevState !== 'ready') {
-      await engine.setConfig(CHUNK_FTS_STATE_KEY, 'building');
-    }
+    // When a previous bounded tick already converged backfill + 2-pass reconciliation (state='indexing'),
+    // live triggers keep chunk_fts in sync, so resume directly at index creation without re-scanning content_chunks.
+    const skipToIndexing = prevState === 'indexing' && opts.budgetMs !== undefined;
+    let backfill = { batches: 0, inserted: 0, cursor: Number(await engine.getConfig(CHUNK_FTS_BACKFILL_CURSOR_KEY)) || 0, finished: true };
+    let reconcile = { passes: 0, inserted: 0, updated: 0, deleted: 0, remainingDrift: 0, finished: true };
 
-    const batchSize = Math.max(100, Math.min(CHUNK_FTS_MAX_BATCH_SIZE, opts.batchSize ?? CHUNK_FTS_DEFAULT_BATCH_SIZE));
-    const backfill = await runLockFreeBackfill(engine, {
-      batchSize,
-      startedAt,
-      budgetMs: opts.budgetMs,
-      signal: effectiveSignal,
-      onProgress: opts.onProgress,
-    });
-    if (!backfill.finished) {
-      return {
-        status: 'in_progress',
-        reason: effectiveSignal?.aborted ? 'aborted' : 'budget_exhausted',
-        indexMode: null,
-        indexOutcome: 'skipped',
-        backfillBatches: backfill.batches,
-        backfillInserted: backfill.inserted,
-        backfillCursor: backfill.cursor,
-        reconcilePasses: 0,
-        reconcileInserted: 0,
-        reconcileUpdated: 0,
-        reconcileDeleted: 0,
-        remainingDrift: 0,
-        analyzed: false,
-        directConnectionUsed: false,
-        warnings,
-        durationMs: Date.now() - startedAt,
-      };
-    }
+    if (!skipToIndexing) {
+      if (prevState !== 'ready' && prevState !== 'indexing') {
+        await engine.setConfig(CHUNK_FTS_STATE_KEY, 'building');
+      }
 
-    const reconcile = await runTwoPassReconciliation(engine, {
-      startedAt,
-      budgetMs: opts.budgetMs,
-      signal: effectiveSignal,
-      onProgress: opts.onProgress,
-    });
-    if (!reconcile.finished) {
-      return {
-        status: 'in_progress',
-        reason: effectiveSignal?.aborted ? 'aborted' : 'budget_exhausted',
-        indexMode: null,
-        indexOutcome: 'skipped',
-        backfillBatches: backfill.batches,
-        backfillInserted: backfill.inserted,
-        backfillCursor: backfill.cursor,
-        reconcilePasses: reconcile.passes,
-        reconcileInserted: reconcile.inserted,
-        reconcileUpdated: reconcile.updated,
-        reconcileDeleted: reconcile.deleted,
-        remainingDrift: reconcile.remainingDrift,
-        analyzed: false,
-        directConnectionUsed: false,
-        warnings,
-        durationMs: Date.now() - startedAt,
-      };
+      const batchSize = Math.max(100, Math.min(CHUNK_FTS_MAX_BATCH_SIZE, opts.batchSize ?? CHUNK_FTS_DEFAULT_BATCH_SIZE));
+      backfill = await runLockFreeBackfill(engine, {
+        batchSize,
+        startedAt,
+        budgetMs: opts.budgetMs,
+        signal: effectiveSignal,
+        onProgress: opts.onProgress,
+      });
+      if (!backfill.finished) {
+        return {
+          status: 'in_progress',
+          reason: effectiveSignal?.aborted ? 'aborted' : 'budget_exhausted',
+          indexMode: null,
+          indexOutcome: 'skipped',
+          backfillBatches: backfill.batches,
+          backfillInserted: backfill.inserted,
+          backfillCursor: backfill.cursor,
+          reconcilePasses: 0,
+          reconcileInserted: 0,
+          reconcileUpdated: 0,
+          reconcileDeleted: 0,
+          remainingDrift: 0,
+          analyzed: false,
+          directConnectionUsed: false,
+          warnings,
+          durationMs: Date.now() - startedAt,
+        };
+      }
+
+      reconcile = await runTwoPassReconciliation(engine, {
+        startedAt,
+        budgetMs: opts.budgetMs,
+        signal: effectiveSignal,
+        onProgress: opts.onProgress,
+      });
+      if (!reconcile.finished) {
+        return {
+          status: 'in_progress',
+          reason: effectiveSignal?.aborted ? 'aborted' : 'budget_exhausted',
+          indexMode: null,
+          indexOutcome: 'skipped',
+          backfillBatches: backfill.batches,
+          backfillInserted: backfill.inserted,
+          backfillCursor: backfill.cursor,
+          reconcilePasses: reconcile.passes,
+          reconcileInserted: reconcile.inserted,
+          reconcileUpdated: reconcile.updated,
+          reconcileDeleted: reconcile.deleted,
+          remainingDrift: reconcile.remainingDrift,
+          analyzed: false,
+          directConnectionUsed: false,
+          warnings,
+          durationMs: Date.now() - startedAt,
+        };
+      }
+
+      if (reconcile.remainingDrift === 0 && prevState !== 'ready') {
+        await engine.setConfig(CHUNK_FTS_STATE_KEY, 'indexing');
+      }
     }
 
     return ensureChunkFtsIndexAndPublish(engine, {
@@ -1242,9 +1274,9 @@ export async function resetChunkFtsStateForGraduation(
 ): Promise<void> {
   await tx.executeRaw(
     `INSERT INTO config (key, value)
-     VALUES ($1, 'pending'), ($2, '0'), ($3, '0'), ($4, '1')
+     VALUES ($1, 'pending'), ($2, '0'), ($3, '0'), ($4, '1'), ($5, '0')
      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
-    [CHUNK_FTS_STATE_KEY, CHUNK_FTS_BACKFILL_CURSOR_KEY, CHUNK_FTS_RECONCILE_CURSOR_KEY, CHUNK_FTS_RECONCILE_PASS_KEY],
+    [CHUNK_FTS_STATE_KEY, CHUNK_FTS_BACKFILL_CURSOR_KEY, CHUNK_FTS_RECONCILE_CURSOR_KEY, CHUNK_FTS_RECONCILE_PASS_KEY, CHUNK_FTS_RECONCILE_DIRTY_KEY],
   );
 }
 

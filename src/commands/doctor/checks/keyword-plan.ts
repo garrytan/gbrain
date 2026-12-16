@@ -182,9 +182,9 @@ export async function keywordPlanCheck(engine: BrainEngine, probe: KeywordPlanPr
     }
     const canary = await probe.canary();
     if (!canary) {
-      const { cfStatus } = await inspectCf();
-      return { name, status: 'ok', message: `Skipped: the planner has no statistics for content_chunks.search_vector yet (autovacuum's analyze collects them; to do it now, run ANALYZE content_chunks(search_vector) on the brain host while no vacuum is running on the table: an ANALYZE that waits on an autovacuum cancels it); the keyword bound is ${knob}.${recorded}`,
-        details: { ...baseMeta, ...(cfStatus?.tableExists ? { chunk_fts: cfStatus } : {}), outcome: 'skipped', reason: 'no_statistics' } };
+      const { cfStatus, cfWarnings, cfNote } = await inspectCf();
+      return { name, status: cfWarnings.length > 0 ? 'warn' : 'ok', message: `Skipped: the planner has no statistics for content_chunks.search_vector yet (autovacuum's analyze collects them; to do it now, run ANALYZE content_chunks(search_vector) on the brain host while no vacuum is running on the table: an ANALYZE that waits on an autovacuum cancels it); the keyword bound is ${knob}.${recorded}${cfNote}`,
+        details: { ...baseMeta, ...(cfStatus?.tableExists ? { chunk_fts: cfStatus } : {}), outcome: cfWarnings.length > 0 ? 'chunk_fts_degraded' : 'skipped', reason: 'no_statistics' } };
     }
     const percent = `${(canary.share * 100).toFixed(1)}%`;
     const scans = await probe.explain(canary.term);

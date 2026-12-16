@@ -67,6 +67,18 @@ async function runProbeWithSavepoint<T>(
   sql: string,
 ): Promise<T[]> {
   if (!inTransaction) return runProbeSql<T>(db, sql);
+  // Prefer postgres.js native savepoint() or nested engine.transaction() so a caught probe error
+  // never taints the outer postgres.js begin() scope's uncaughtError tracker at COMMIT time.
+  if ('savepoint' in db && typeof (db as { savepoint?: unknown }).savepoint === 'function') {
+    return (db as { savepoint<R>(fn: (sp: ChunkFtsProbeExecutor) => Promise<R>): Promise<R> }).savepoint(
+      sp => runProbeSql<T>(sp, sql),
+    );
+  }
+  if ('transaction' in db && typeof (db as { transaction?: unknown }).transaction === 'function') {
+    return (db as { transaction<R>(fn: (sp: ChunkFtsProbeExecutor) => Promise<R>): Promise<R> }).transaction(
+      sp => runProbeSql<T>(sp, sql),
+    );
+  }
   await runProbeSql(db, 'SAVEPOINT gbrain_cf_probe');
   try {
     const rows = await runProbeSql<T>(db, sql);
@@ -330,6 +342,37 @@ export async function resolveChunkFtsRouting(
     if (isAbortOrTimeoutError(error)) throw error;
     return { active: false, indexMode: null, candidateCap: KEYWORD_RANK_CANDIDATES, reason: 'probe_failed' };
   }
+}
+
+/**
+ * Check whether the current Postgres role can both SELECT from `chunk_fts` and
+ * pass any active RLS policy (returning `rls_unreadable` rather than falsely
+ * certifying 0 rows when RLS hides rows from a NOBYPASSRLS role).
+ */
+// engine-sql-ok: Postgres-only catalog/RLS readability probe for purge verification of chunk_fts
+export async function checkChunkFtsReadability(
+  engine: Pick<ChunkFtsProbeReader, 'executeRaw'>,
+): Promise<'ok' | 'permission_denied' | 'rls_unreadable'> {
+  const [row] = await engine.executeRaw<{ selectable: boolean; rls_active: boolean; rls_readable: boolean }>(
+    `SELECT
+       pg_catalog.has_table_privilege(pg_catalog.to_regclass('chunk_fts'), 'SELECT') AS selectable,
+       pg_catalog.row_security_active(pg_catalog.to_regclass('chunk_fts')) AS rls_active,
+       CASE WHEN pg_catalog.row_security_active(pg_catalog.to_regclass('chunk_fts'))
+            THEN EXISTS (
+              SELECT 1 FROM pg_catalog.pg_policy p
+               WHERE p.polrelid = pg_catalog.to_regclass('chunk_fts')
+                 AND p.polpermissive
+                 AND p.polcmd::text IN ('*', 'r')
+                 AND EXISTS (
+                   SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id)
+                    WHERE CASE WHEN r.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(r.id, 'USAGE') END
+                 )
+            )
+            ELSE true END AS rls_readable`,
+  );
+  if (!row?.selectable) return 'permission_denied';
+  if (row.rls_active && !row.rls_readable) return 'rls_unreadable';
+  return 'ok';
 }
 
 /** Convenience wrapper returning the `KeywordChunkFtsDialect` when active, else undefined. */

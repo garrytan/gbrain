@@ -39,6 +39,7 @@ import { outcomeMarkerSql } from './audit-sources.ts';
 import { carriesClaimSql } from './claim-match-sql.ts';
 import { NAMED_ROW_PROBES, purgeProbeSelect, type PurgeProbe } from './purge-plan-statements.ts';
 import { holdResidueOfDeletedPageSql } from '../write-gate-binding.ts';
+import { checkChunkFtsReadability } from '../postgres-engine/chunk-fts-readiness.ts';
 
 function isPostgresEngine(engine: BrainEngine): boolean {
   const kind = engine.kind;
@@ -506,14 +507,19 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
     } else if (!pageIds.length) {
       stores.push({ store: 'chunk_fts', status: 'not_present', removed: 0 });
     } else {
-      try {
-        await swept('chunk_fts',
-          // chunk-visibility-ok: purge receipt checks all chunk_fts/content_chunks rows regardless of body_generation so no staged or retired residue survives
-          'SELECT 1 FROM content_chunks cc JOIN chunk_fts cf ON cf.chunk_id = cc.id WHERE cc.page_id = ANY($1::int[]) AND (cc.search_vector IS NULL OR cf.search_vector IS DISTINCT FROM cc.search_vector)',
-          [pageIds], pageIds.length, removed.chunks);
-      } catch (error) {
-        if (getCode(error) === '42501') stores.push({ store: 'chunk_fts', status: 'unverified', reason: 'permission_denied', removed: 0 });
-        else throw error;
+      const access = await checkChunkFtsReadability(engine);
+      if (access !== 'ok') {
+        stores.push({ store: 'chunk_fts', status: 'unverified', reason: access, removed: 0 });
+      } else {
+        try {
+          await swept('chunk_fts',
+            // chunk-visibility-ok: purge receipt checks all chunk_fts/content_chunks rows regardless of body_generation so no staged or retired residue survives
+            'SELECT 1 FROM content_chunks cc JOIN chunk_fts cf ON cf.chunk_id = cc.id WHERE cc.page_id = ANY($1::int[]) AND (cc.search_vector IS NULL OR cf.search_vector IS DISTINCT FROM cc.search_vector)',
+            [pageIds], pageIds.length, removed.chunks);
+        } catch (error) {
+          if (getCode(error) === '42501') stores.push({ store: 'chunk_fts', status: 'unverified', reason: 'permission_denied', removed: 0 });
+          else throw error;
+        }
       }
     }
   }
@@ -578,7 +584,7 @@ export async function verifyFactPurge(engine: BrainEngine, input: { target: Purg
       : 'Removed from live stores. Residuals below are copies purge cannot reach; this is not physical erasure.',
     fact_id: target.id, fact_hash: target.fact_hash, hash8: target.fact_hash.slice(0, 8), source_id: src, subject: plan.subject, visibility: target.visibility,
     residuals, stores, vector_probe: await vectorProbe(engine, target), next,
-    ...(engine.kind === 'postgres' && !dryRun ? { tell_user_to_run: { argv: ['psql', '-c', 'VACUUM (VERBOSE) facts, takes, pages, content_chunks, page_versions, persistence_requests'],
+    ...(engine.kind === 'postgres' && !dryRun ? { tell_user_to_run: { argv: ['psql', '-c', 'VACUUM (VERBOSE) facts, takes, pages, content_chunks, chunk_fts, page_versions, persistence_requests'],
       why: 'Deleted rows stay in Postgres table pages and WAL until VACUUM and WAL recycling; the operator runs it (gbrain does not on Postgres).' } } : {}),
   };
 }
@@ -632,18 +638,23 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
     if (!await relationExists(engine, 'chunk_fts')) {
       stores.push(missingCache('chunk_fts'));
     } else {
-      try {
-        const result = await boundedCount(engine,
-          // chunk-visibility-ok: purge receipt checks all chunk_fts rows regardless of body_generation so no staged or retired residue survives
-          'SELECT 1 FROM chunk_fts WHERE source_id = $1 AND (slug = $2 OR ($3::int IS NOT NULL AND page_id = $3))',
-          [src, slug, context?.pageId ?? null], deadline);
-        const n = removed.content_chunks ?? 0;
-        if ('unverified' in result) stores.push({ store: 'chunk_fts', status: 'unverified', reason: result.unverified, removed: n });
-        else if (result.count) stores.push({ store: 'chunk_fts', status: 'incomplete', remaining: result.count, removed: n });
-        else stores.push({ store: 'chunk_fts', status: n ? 'deleted' : 'not_present', removed: n });
-      } catch (error) {
-        if (getCode(error) === '42501') stores.push({ store: 'chunk_fts', status: 'unverified', reason: 'permission_denied', removed: 0 });
-        else throw error;
+      const access = await checkChunkFtsReadability(engine);
+      if (access !== 'ok') {
+        stores.push({ store: 'chunk_fts', status: 'unverified', reason: access, removed: 0 });
+      } else {
+        try {
+          const result = await boundedCount(engine,
+            // chunk-visibility-ok: purge receipt checks all chunk_fts rows regardless of body_generation so no staged or retired residue survives
+            'SELECT 1 FROM chunk_fts WHERE ($3::int IS NOT NULL AND page_id = $3) OR (source_id = $1 AND slug = $2)',
+            [src, slug, context?.pageId ?? null], deadline);
+          const n = removed.content_chunks ?? 0;
+          if ('unverified' in result) stores.push({ store: 'chunk_fts', status: 'unverified', reason: result.unverified, removed: n });
+          else if (result.count) stores.push({ store: 'chunk_fts', status: 'incomplete', remaining: result.count, removed: n });
+          else stores.push({ store: 'chunk_fts', status: n ? 'deleted' : 'not_present', removed: n });
+        } catch (error) {
+          if (getCode(error) === '42501') stores.push({ store: 'chunk_fts', status: 'unverified', reason: 'permission_denied', removed: 0 });
+          else throw error;
+        }
       }
     }
   }
@@ -732,7 +743,7 @@ export async function verifyPagePurge(engine: BrainEngine, input: { sourceId: st
     residuals, stores, page_tombstones: tombstones,
     ...(row ? await purgeCompletion(engine, row, { stores }) : {}),
     next: ['Other pages listed under source_prose still state the purged claims; edit or purge them. gbrain pages purges list shows the tombstones.'],
-    ...(engine.kind === 'postgres' ? { tell_user_to_run: { argv: ['psql', '-c', 'VACUUM (VERBOSE) pages, content_chunks, page_versions, facts, takes, persistence_requests'],
+    ...(engine.kind === 'postgres' ? { tell_user_to_run: { argv: ['psql', '-c', 'VACUUM (VERBOSE) pages, content_chunks, chunk_fts, page_versions, facts, takes, persistence_requests'],
       why: 'Deleted rows stay in Postgres table pages and WAL until VACUUM and WAL recycling; the operator runs it (gbrain does not on Postgres).' } } : {}) };
 }
 

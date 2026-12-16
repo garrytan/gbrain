@@ -39,11 +39,13 @@ import { runRepairChunkFtsCommand } from '../../src/commands/repair-chunk-fts.ts
 import { engineKeywordPlanProbe, keywordPlanCheck } from '../../src/commands/doctor/checks/keyword-plan.ts';
 import { tryAcquireDbLock } from '../../src/core/db-lock.ts';
 import { withRequestConfigSnapshot } from '../../src/core/config-snapshot.ts';
+import { verifyPagePurge } from '../../src/core/facts/purge-verify.ts';
 import {
   CHUNK_FTS_BACKFILL_CURSOR_KEY,
   CHUNK_FTS_CANDIDATE_CAP_DEFAULT,
   CHUNK_FTS_CANDIDATE_CAP_KEY,
   CHUNK_FTS_RECONCILE_CURSOR_KEY,
+  CHUNK_FTS_RECONCILE_DIRTY_KEY,
   CHUNK_FTS_RECONCILE_PASS_KEY,
   CHUNK_FTS_STATE_KEY,
   USE_CHUNK_FTS_KEY,
@@ -965,5 +967,197 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     expect((await engine.searchKeyword('quokka', { limit: 5 })).length).toBeGreaterThan(0);
     // Repair restores projection cleanly
     expect((await buildChunkFtsProjection(engine)).status).toBe('ready');
+
+    // 12. Verbatim cloning of documented correlated content_chunks RLS policies (docs/reference/engines-internals.md)
+    const writerRole = `gbrain_cf_writer_${randomUUID().replaceAll('-', '').slice(0, 10)}`;
+    await engine.executeRaw(`CREATE ROLE ${writerRole} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
+    await engine.executeRaw(`GRANT USAGE ON SCHEMA public TO ${writerRole}`);
+    await engine.executeRaw(`GRANT SELECT, INSERT, UPDATE, DELETE ON pages TO ${writerRole}`);
+    await engine.executeRaw(`GRANT SELECT, INSERT, UPDATE, DELETE ON content_chunks TO ${writerRole}`);
+    await engine.executeRaw(`GRANT USAGE, SELECT ON SEQUENCE content_chunks_id_seq TO ${writerRole}`);
+    await engine.executeRaw(`ALTER TABLE pages ENABLE ROW LEVEL SECURITY`);
+    await engine.executeRaw(`CREATE POLICY ${writerRole}_pages ON pages FOR ALL TO ${writerRole} USING (current_setting('app.scopes', true) = '*' OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ','))) WITH CHECK (current_setting('app.scopes', true) = '*' OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')))`);
+    await engine.executeRaw(`CREATE POLICY ${writerRole}_cc_scope ON content_chunks FOR ALL TO ${writerRole} USING (EXISTS (SELECT 1 FROM pages p WHERE p.id = page_id)) WITH CHECK (EXISTS (SELECT 1 FROM pages p WHERE p.id = page_id))`);
+    try {
+      await engine.executeRaw(ENSURE_CHUNK_FTS_RLS_AND_GRANTS_SQL);
+      const [pol] = await engine.executeRaw<{ polname: string; qual: string }>(
+        `SELECT polname, pg_catalog.pg_get_expr(polqual, polrelid) AS qual FROM pg_catalog.pg_policy WHERE polrelid = 'chunk_fts'::regclass AND polname = $1`,
+        [`${writerRole}_cc_scope`],
+      );
+      expect(pol?.polname).toBe(`${writerRole}_cc_scope`);
+      expect(pol?.qual).toContain('chunk_fts.page_id');
+      // Scoped NOBYPASSRLS writer must succeed on INSERT INTO content_chunks and populate chunk_fts via trigger
+      const [pageRow] = await engine.executeRaw<{ id: number; source_id: string }>(`SELECT id, source_id FROM pages WHERE deleted_at IS NULL LIMIT 1`);
+      await engine.transaction(async tx => {
+        await tx.executeRaw(`SET LOCAL app.scopes = '${pageRow!.source_id}'`);
+        await tx.executeRaw(`SET LOCAL ROLE ${writerRole}`);
+        const [ins] = await tx.executeRaw<{ id: number }>(
+          `INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, modality, search_vector) VALUES ($1, 9991, 'scoped writer cloned policy chunk', 'compiled_truth', 'text', to_tsvector('english', 'scoped writer cloned policy chunk')) RETURNING id`,
+          [pageRow!.id],
+        );
+        const [cfRow] = await tx.executeRaw<{ chunk_id: number }>(`SELECT chunk_id FROM chunk_fts WHERE chunk_id = $1`, [ins!.id]);
+        expect(Number(cfRow?.chunk_id)).toBe(Number(ins!.id));
+        await tx.executeRaw(`DELETE FROM content_chunks WHERE id = $1`, [ins!.id]);
+      });
+    } finally {
+      await engine.executeRaw(`DROP POLICY IF EXISTS ${writerRole}_cc_scope ON chunk_fts`).catch(() => {});
+      await engine.executeRaw(`DROP POLICY IF EXISTS ${writerRole}_cc_scope ON content_chunks`).catch(() => {});
+      await engine.executeRaw(`DROP POLICY IF EXISTS ${writerRole}_pages ON pages`).catch(() => {});
+      await engine.executeRaw(`DROP OWNED BY ${writerRole}`).catch(() => {});
+      await engine.executeRaw(`DROP ROLE IF EXISTS ${writerRole}`).catch(() => {});
+    }
+
+    // 13. State-machine safety: (a) state='indexing' resumes index build without re-running reconciliation under bounded tick;
+    // (b) resumed pass-3 partial scan with dirty flag never promotes state='ready' with remainingDrift=0
+    await engine.setConfig(CHUNK_FTS_STATE_KEY, 'indexing');
+    await engine.executeRaw(`DROP INDEX CONCURRENTLY IF EXISTS ${CHUNK_FTS_INDEX_NAME}`);
+    const indexedTick = await buildChunkFtsProjection(engine, { budgetMs: 30_000 });
+    expect(indexedTick.status).toBe('ready');
+    expect(indexedTick.reconcilePasses).toBe(0);
+    expect(indexedTick.indexOutcome).toBe('created');
+
+    const [midRow] = await engine.executeRaw<{ mid: number }>(`SELECT COALESCE(max(id), 1)::int AS mid FROM content_chunks`);
+    await engine.setConfig(CHUNK_FTS_STATE_KEY, 'building');
+    await engine.setConfig(CHUNK_FTS_RECONCILE_PASS_KEY, '3');
+    await engine.setConfig(CHUNK_FTS_RECONCILE_CURSOR_KEY, String(midRow!.mid));
+    await engine.setConfig(CHUNK_FTS_RECONCILE_DIRTY_KEY, '1');
+    const pass3Resumed = await buildChunkFtsProjection(engine);
+    expect(pass3Resumed.status).toBe('in_progress');
+    expect(pass3Resumed.reason).toBe('remaining_drift');
+    expect(pass3Resumed.remainingDrift).toBeGreaterThan(0);
+    expect(await engine.getConfig(CHUNK_FTS_STATE_KEY)).toBe('building');
+    // Subsequent full run converges cleanly to ready
+    expect((await buildChunkFtsProjection(engine)).status).toBe('ready');
+
+    // 14. verifyPagePurge checks chunk_fts residue across drifted source_id, detects rls_unreadable, and lists chunk_fts in VACUUM hint
+    const [pTarget] = await engine.executeRaw<{ id: number; slug: string; source_id: string }>(`SELECT id, slug, source_id FROM pages WHERE deleted_at IS NULL LIMIT 1`);
+    const receiptWithResidue = await verifyPagePurge(engine, {
+      sourceId: 'other-source-for-drift-check',
+      slug: 'nonexistent-slug',
+      requestId: randomUUID(),
+      removed: { content_chunks: 1 },
+      blobsRemaining: [],
+      context: { needles: [], factIds: [], pageId: pTarget!.id, paths: [], segmentShas: [] },
+    });
+    const cfStore = (receiptWithResidue.stores as Array<{ store: string; status: string; remaining?: number }>).find(s => s.store === 'chunk_fts');
+    expect(cfStore?.status).toBe('incomplete');
+    expect((cfStore?.remaining ?? 0)).toBeGreaterThan(0);
+    const vacArgv = (receiptWithResidue.tell_user_to_run as { argv?: string[] } | undefined)?.argv?.join(' ') ?? '';
+    expect(vacArgv).toContain('chunk_fts');
+
+    // rls_unreadable check on verifyPagePurge: role with GRANT SELECT but RLS enabled & zero policy must report unverified(rls_unreadable), never deleted
+    const rlsBlindRole = `gbrain_cf_blind_${randomUUID().replaceAll('-', '').slice(0, 10)}`;
+    await engine.executeRaw(`CREATE ROLE ${rlsBlindRole} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
+    await engine.executeRaw(`GRANT USAGE ON SCHEMA public TO ${rlsBlindRole}`);
+    await engine.executeRaw(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO ${rlsBlindRole}`);
+    try {
+      await engine.transaction(async tx => {
+        await tx.executeRaw(`SET LOCAL ROLE ${rlsBlindRole}`);
+        const blindReceipt = await verifyPagePurge(tx, {
+          sourceId: pTarget!.source_id,
+          slug: pTarget!.slug,
+          requestId: randomUUID(),
+          removed: { content_chunks: 1 },
+          blobsRemaining: [],
+          context: { needles: [], factIds: [], pageId: pTarget!.id, paths: [], segmentShas: [] },
+        });
+        const blindCf = (blindReceipt.stores as Array<{ store: string; status: string; reason?: string }>).find(s => s.store === 'chunk_fts');
+        expect(blindCf?.status).toBe('unverified');
+        expect(blindCf?.reason).toBe('rls_unreadable');
+      });
+    } finally {
+      await engine.executeRaw(`DROP OWNED BY ${rlsBlindRole}`).catch(() => {});
+      await engine.executeRaw(`DROP ROLE IF EXISTS ${rlsBlindRole}`).catch(() => {});
+    }
+
+    // 15. resolveChunkFtsRouting native SAVEPOINT recovery inside open postgres.js tx (no 25P02 or outer uncaughtError),
+    // 57014 timeout propagation, and GBRAIN_RLS_SCOPE_BINDING scopeKey isolation
+    const pgSql = (engine as unknown as { sql: ReturnType<typeof postgres> }).sql;
+    await pgSql.begin(async tx => {
+      let failOnce = true;
+      const wrappedTx = {
+        savepoint: <R>(fn: (sp: { unsafe<T>(s: string): Promise<T[]> }) => Promise<R>) =>
+          tx.savepoint(sp =>
+            fn({
+              unsafe: <T>(s: string) => {
+                if (failOnce && s.includes('chunk_fts')) {
+                  failOnce = false;
+                  return sp.unsafe('SELECT * FROM nonexistent_relation_savepoint_probe_d1') as unknown as Promise<T[]>;
+                }
+                return sp.unsafe(s) as unknown as Promise<T[]>;
+              },
+            }),
+          ),
+        unsafe: <T>(s: string) => tx.unsafe(s) as unknown as Promise<T[]>,
+      };
+      invalidateChunkFtsReadiness(engine);
+      const res = await resolveChunkFtsRouting(engine, wrappedTx, undefined, { inTransaction: true, scopeKey: 'sp-test' });
+      expect(res.active).toBe(false);
+      expect(res.reason).toBe('probe_failed');
+      // Outer postgres.js transaction must remain healthy (not 25P02, and COMMIT must succeed without uncaughtError)
+      const [alive] = await tx.unsafe<{ ok: number }[]>('SELECT 1 AS ok');
+      expect(alive?.ok).toBe(1);
+    });
+
+    await pgSql.begin(async tx => {
+      const timeoutTx = {
+        savepoint: <R>(fn: (sp: { unsafe<T>(s: string): Promise<T[]> }) => Promise<R>) =>
+          tx.savepoint(sp =>
+            fn({
+              unsafe: <T>(s: string) => {
+                if (s.includes('chunk_fts')) {
+                  return Promise.reject(Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }));
+                }
+                return sp.unsafe(s) as unknown as Promise<T[]>;
+              },
+            }),
+          ),
+        unsafe: <T>(s: string) => tx.unsafe(s) as unknown as Promise<T[]>,
+      };
+      invalidateChunkFtsReadiness(engine);
+      await expect(resolveChunkFtsRouting(engine, timeoutTx, undefined, { inTransaction: true, scopeKey: 'timeout-test' })).rejects.toThrow('statement timeout');
+    });
+
+    // scopeKey isolation: two distinct scope keys maintain independent readiness cache entries
+    invalidateChunkFtsReadiness(engine);
+    const scopeA = await resolveChunkFtsRouting(engine, engine, undefined, { scopeKey: 'source-a' });
+    const scopeB = await resolveChunkFtsRouting(engine, engine, undefined, { scopeKey: 'source-b' });
+    expect(scopeA.active).toBe(true);
+    expect(scopeB.active).toBe(true);
+    expect(peekChunkFtsRouting(engine, undefined, 'source-a')?.active).toBe(true);
+    expect(peekChunkFtsRouting(engine, undefined, 'source-b')?.active).toBe(true);
+    expect(peekChunkFtsRouting(engine, undefined, 'unprobed-scope')).toBeUndefined();
+
+    // Doctor keyword_plan no_statistics branch still surfaces chunk_fts degradation warnings
+    const noStatsCheck = await keywordPlanCheck(engine, {
+      chunkEstimate: async () => 50_000,
+      canary: async () => null,
+      explain: async () => [],
+      count: async () => ({ outcome: 'counted', pages: 0, ms: 1 }),
+      chunkFts: async () => ({
+        engineKind: 'postgres',
+        tableExists: true,
+        useChunkFts: 'on',
+        state: 'ready',
+        version: '1',
+        indexMode: 'btree_gin',
+        indexExists: true,
+        indexValid: false,
+        indexBuilding: false,
+        indexIsComposite: true,
+        btreeGinInstalled: true,
+        selectable: true,
+        rlsActive: false,
+        rlsReadable: true,
+        sourceChunksCount: 50_000,
+        projectionRowsCount: 50_000,
+        backfillCursor: 50_000,
+        sampledDrift: null,
+        storageBytes: null,
+      }),
+    });
+    expect(noStatsCheck.status).toBe('warn');
+    expect(noStatsCheck.message).toContain('chunk_fts:');
+    expect(noStatsCheck.details?.outcome).toBe('chunk_fts_degraded');
   }, 120_000);
 });

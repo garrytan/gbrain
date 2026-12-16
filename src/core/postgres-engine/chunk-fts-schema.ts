@@ -31,6 +31,7 @@ import { invalidateChunkFtsReadiness } from './chunk-fts-readiness.ts';
 import {
   CHUNK_FTS_BACKFILL_CURSOR_KEY,
   CHUNK_FTS_RECONCILE_CURSOR_KEY,
+  CHUNK_FTS_RECONCILE_DIRTY_KEY,
   CHUNK_FTS_RECONCILE_PASS_KEY,
   CHUNK_FTS_SCHEMA_VERSION,
   CHUNK_FTS_STATE_KEY,
@@ -134,6 +135,8 @@ DECLARE
   pol RECORD;
   cmd_sql TEXT;
   roles_sql TEXT;
+  v_qual TEXT;
+  v_check TEXT;
   ddl TEXT;
 BEGIN
   SELECT c.relrowsecurity, c.relforcerowsecurity
@@ -219,15 +222,37 @@ BEGIN
       IF roles_sql IS NULL OR roles_sql = '' THEN
         roles_sql := 'PUBLIC';
       END IF;
+      v_qual := CASE WHEN pol.qual_expr IS NULL THEN NULL ELSE pg_catalog.regexp_replace(
+        pg_catalog.regexp_replace(
+          pol.qual_expr,
+          E'(?:(?:"?public"?\\.)?"?content_chunks"?)\\.(?="?(?:page_id|chunk_source|modality|body_generation|search_vector)"?(?![a-z0-9_]))',
+          'chunk_fts.',
+          'gi'
+        ),
+        E'(?:(?:"?public"?\\.)?"?content_chunks"?)\\."?id"?(?![a-z0-9_])',
+        'chunk_fts.chunk_id',
+        'gi'
+      ) END;
+      v_check := CASE WHEN pol.check_expr IS NULL THEN NULL ELSE pg_catalog.regexp_replace(
+        pg_catalog.regexp_replace(
+          pol.check_expr,
+          E'(?:(?:"?public"?\\.)?"?content_chunks"?)\\.(?="?(?:page_id|chunk_source|modality|body_generation|search_vector)"?(?![a-z0-9_]))',
+          'chunk_fts.',
+          'gi'
+        ),
+        E'(?:(?:"?public"?\\.)?"?content_chunks"?)\\."?id"?(?![a-z0-9_])',
+        'chunk_fts.chunk_id',
+        'gi'
+      ) END;
       ddl := format(
         'CREATE POLICY %I ON chunk_fts AS RESTRICTIVE FOR %s TO %s',
         pol.polname, cmd_sql, roles_sql
       );
-      IF pol.qual_expr IS NOT NULL THEN
-        ddl := ddl || format(' USING (%s)', pol.qual_expr);
+      IF v_qual IS NOT NULL THEN
+        ddl := ddl || format(' USING (%s)', v_qual);
       END IF;
-      IF pol.check_expr IS NOT NULL THEN
-        ddl := ddl || format(' WITH CHECK (%s)', pol.check_expr);
+      IF v_check IS NOT NULL THEN
+        ddl := ddl || format(' WITH CHECK (%s)', v_check);
       END IF;
       BEGIN
         EXECUTE ddl;
@@ -327,15 +352,37 @@ BEGIN
     IF roles_sql IS NULL OR roles_sql = '' THEN
       roles_sql := 'PUBLIC';
     END IF;
+    v_qual := CASE WHEN pol.qual_expr IS NULL THEN NULL ELSE pg_catalog.regexp_replace(
+      pg_catalog.regexp_replace(
+        pol.qual_expr,
+        E'(?:(?:"?public"?\\.)?"?content_chunks"?)\\.(?="?(?:page_id|chunk_source|modality|body_generation|search_vector)"?(?![a-z0-9_]))',
+        'chunk_fts.',
+        'gi'
+      ),
+      E'(?:(?:"?public"?\\.)?"?content_chunks"?)\\."?id"?(?![a-z0-9_])',
+      'chunk_fts.chunk_id',
+      'gi'
+    ) END;
+    v_check := CASE WHEN pol.check_expr IS NULL THEN NULL ELSE pg_catalog.regexp_replace(
+      pg_catalog.regexp_replace(
+        pol.check_expr,
+        E'(?:(?:"?public"?\\.)?"?content_chunks"?)\\.(?="?(?:page_id|chunk_source|modality|body_generation|search_vector)"?(?![a-z0-9_]))',
+        'chunk_fts.',
+        'gi'
+      ),
+      E'(?:(?:"?public"?\\.)?"?content_chunks"?)\\."?id"?(?![a-z0-9_])',
+      'chunk_fts.chunk_id',
+      'gi'
+    ) END;
     ddl := format(
       'CREATE POLICY %I ON chunk_fts AS PERMISSIVE FOR %s TO %s',
       pol.polname, cmd_sql, roles_sql
     );
-    IF pol.qual_expr IS NOT NULL THEN
-      ddl := ddl || format(' USING (%s)', pol.qual_expr);
+    IF v_qual IS NOT NULL THEN
+      ddl := ddl || format(' USING (%s)', v_qual);
     END IF;
-    IF pol.check_expr IS NOT NULL THEN
-      ddl := ddl || format(' WITH CHECK (%s)', pol.check_expr);
+    IF v_check IS NOT NULL THEN
+      ddl := ddl || format(' WITH CHECK (%s)', v_check);
     END IF;
     BEGIN
       EXECUTE ddl;
@@ -637,7 +684,7 @@ export async function recreateChunkFtsTable(engine: BrainEngine): Promise<void> 
   await installChunkFtsSchemaObjects(engine, { createEmptyIndex: true });
   await engine.executeRaw(
     `INSERT INTO config (key, value)
-     VALUES ($1, $2), ($3, 'pending'), ($4, '0'), ($5, '0'), ($6, '1')
+     VALUES ($1, $2), ($3, 'pending'), ($4, '0'), ($5, '0'), ($6, '1'), ($7, '0')
      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
     [
       CHUNK_FTS_VERSION_KEY,
@@ -646,6 +693,7 @@ export async function recreateChunkFtsTable(engine: BrainEngine): Promise<void> 
       CHUNK_FTS_BACKFILL_CURSOR_KEY,
       CHUNK_FTS_RECONCILE_CURSOR_KEY,
       CHUNK_FTS_RECONCILE_PASS_KEY,
+      CHUNK_FTS_RECONCILE_DIRTY_KEY,
     ],
   );
   invalidateChunkFtsReadiness(engine);
