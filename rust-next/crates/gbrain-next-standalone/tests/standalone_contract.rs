@@ -2029,3 +2029,51 @@ fn redteam1_and_4_temporal_as_of_cutoff_and_concurrent_reentrant_close() {
     }
     assert!(shared.is_closed());
 }
+
+#[test]
+fn adv1_live_serde_deny_unknown_fields_and_evaluate_facts_as_of_rows_scanned() {
+    // Adversarial-native #1 live E2E proof: sending a prefixed API key or Bearer token as an
+    // unknown JSON field hits serde #[serde(deny_unknown_fields)], which wraps the field name in
+    // backticks inside err.to_string() before passing into safe_redact_inert.
+    let kernel = StandaloneKernel::open_remote_only().unwrap();
+    let payloads = [
+        (
+            r#"{"op":"ping","params":{"echo":"ok","sk-liveleak1234567890":1}}"#,
+            "liveleak1234567890",
+        ),
+        (
+            r#"{"op":"ping","params":{"echo":"ok","Bearer live_bearer_leak99":1}}"#,
+            "live_bearer_leak99",
+        ),
+    ];
+    for (payload, secret) in payloads {
+        let resp_bytes = kernel.execute_json(payload);
+        let resp_str = String::from_utf8(resp_bytes).unwrap();
+        assert!(
+            !resp_str.contains(secret),
+            "live serde_json deny_unknown_fields error leaked {secret:?}: {resp_str}"
+        );
+    }
+
+    // Pass 2 red-team #3: EvaluateFacts at historical as_of_us=0 must not count future facts in rows_scanned.
+    let local = StandaloneKernel::open_local().unwrap();
+    let eval_out = local
+        .execute(KernelCommand::EvaluateFacts {
+            scope: WireAccessScope {
+                remote: false,
+                exclude_private: false,
+                ..WireAccessScope::default()
+            },
+            as_of_us: TimestampUs::new(0).unwrap(),
+            query_aliases: Vec::new(),
+        })
+        .unwrap();
+    let KernelResponse::FactEvaluation(res) = eval_out else {
+        panic!("expected FactEvaluation");
+    };
+    assert_eq!(res.active_facts.len(), 0);
+    assert_eq!(
+        res.rows_scanned, 0,
+        "historical EvaluateFacts at as_of_us=0 must not count future facts in rows_scanned"
+    );
+}

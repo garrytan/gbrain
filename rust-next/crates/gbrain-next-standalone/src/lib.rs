@@ -854,7 +854,10 @@ impl StandaloneKernel {
 
         let authorized_facts: Vec<FactRecord> = facts
             .iter()
-            .filter(|row| table.allows_fact(row.acl_ref, &scope))
+            .filter(|row| {
+                table.allows_fact(row.acl_ref, &scope)
+                    && row.fact.recorded_at.get() <= as_of_us.get()
+            })
             .map(|row| row.fact.clone())
             .collect();
 

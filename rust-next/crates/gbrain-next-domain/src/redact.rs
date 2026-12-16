@@ -484,7 +484,7 @@ fn redact_kv_passwords(input: &str) -> Cow<'_, str> {
         };
 
         let mut key_end = skip_whitespace_backward(input, sep_idx, scan_pos);
-        if key_end > scan_pos && matches!(bytes[key_end - 1], b'"' | b'\'') {
+        if key_end > scan_pos && matches!(bytes[key_end - 1], b'"' | b'\'' | b'`') {
             key_end -= 1;
             while key_end > scan_pos && bytes[key_end - 1] == b'\\' {
                 key_end -= 1;
@@ -519,7 +519,7 @@ fn redact_kv_passwords(input: &str) -> Cow<'_, str> {
         }
 
         let val_end = scan_quoted_or_escaped_token(input, val_start, |c: char| {
-            c.is_whitespace() || matches!(c, ',' | ';' | ')' | '}' | ']' | '&')
+            c.is_whitespace() || matches!(c, ',' | ';' | ')' | '}' | ']' | '&' | '`' | '>' | '|')
         });
         if val_end == val_start {
             scan_pos = sep_idx + 1;
@@ -572,7 +572,7 @@ fn redact_bearer_tokens(input: &str) -> Cow<'_, str> {
         let boundary_ok = pos == 0
             || matches!(
                 bytes[pos - 1],
-                b'=' | b'"' | b'\'' | b':' | b'(' | b'{' | b'['
+                b'=' | b'"' | b'\'' | b':' | b'(' | b'{' | b'[' | b'`' | b'<' | b'|'
             )
             || input[..pos]
                 .chars()
@@ -596,7 +596,11 @@ fn redact_bearer_tokens(input: &str) -> Cow<'_, str> {
         }
 
         let tok_end = scan_quoted_or_escaped_token(input, tok_start, |c: char| {
-            c.is_whitespace() || matches!(c, '"' | '\'' | ')' | '}' | ']' | ',' | ';' | '\\')
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '"' | '\'' | ')' | '}' | ']' | ',' | ';' | '\\' | '`' | '>' | '|'
+                )
         });
         if tok_end == tok_start {
             scan_pos = tok_start + 1;
@@ -656,7 +660,7 @@ fn redact_basic_auth_tokens(input: &str) -> Cow<'_, str> {
         }
 
         let mut cur = pos + AUTH_LEN;
-        while cur < bytes.len() && matches!(bytes[cur], b'\\' | b'"' | b'\'') {
+        while cur < bytes.len() && matches!(bytes[cur], b'\\' | b'"' | b'\'' | b'`') {
             cur += 1;
         }
         cur = skip_whitespace_forward(input, cur);
@@ -667,7 +671,7 @@ fn redact_basic_auth_tokens(input: &str) -> Cow<'_, str> {
         cur += 1;
         loop {
             cur = skip_whitespace_forward(input, cur);
-            if cur < bytes.len() && matches!(bytes[cur], b'\\' | b'"' | b'\'') {
+            if cur < bytes.len() && matches!(bytes[cur], b'\\' | b'"' | b'\'' | b'`') {
                 cur += 1;
             } else {
                 break;
@@ -700,7 +704,11 @@ fn redact_basic_auth_tokens(input: &str) -> Cow<'_, str> {
             continue;
         }
         let tok_end = scan_quoted_or_escaped_token(input, tok_start, |c: char| {
-            c.is_whitespace() || matches!(c, '"' | '\'' | ')' | '}' | ']' | ',' | ';' | '\\')
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '"' | '\'' | ')' | '}' | ']' | ',' | ';' | '\\' | '`' | '>' | '|'
+                )
         });
         if tok_end == tok_start {
             scan_pos = tok_start + 1;
@@ -741,6 +749,10 @@ const fn is_inline_secret_delim(c: char) -> bool {
             | ';'
             | '\\'
             | '/'
+            | '`'
+            | '<'
+            | '>'
+            | '|'
     )
 }
 
@@ -813,8 +825,11 @@ fn redact_prefixed_secrets(input: &str) -> Cow<'_, str> {
             continue;
         }
 
+        let is_eyj = bytes[pos..].starts_with(b"eyJ");
         let tok_end = input[pos + prefix_len..]
-            .find(|c: char| c.is_whitespace() || is_inline_secret_delim(c))
+            .find(|c: char| {
+                c.is_whitespace() || (is_inline_secret_delim(c) && !(is_eyj && c == '/'))
+            })
             .map_or(bytes.len(), |off| pos + prefix_len + off);
 
         if tok_end - pos < 12 {

@@ -2213,3 +2213,56 @@ fn redteam3_supersession_chain_linear_time_and_cycle_parity() {
     assert_eq!(lasso_active.len(), 1);
     assert_eq!(lasso_active[0].id, FactId::new(40).unwrap());
 }
+
+#[test]
+fn adv1_backtick_angle_pipe_delimiters_and_base64_eyj_slash() {
+    // Adversarial-native #1: serde_json deny_unknown_fields wraps rejected keys/variants in backticks;
+    // angle brackets and pipes also appear in diagnostic logs.
+    let cases = [
+        (
+            "unknown field `sk-proj-secret1234567890`, expected one of ...",
+            "secret1234567890",
+        ),
+        (
+            "unknown variant `ghp_backtickpat123456789`, expected ...",
+            "backtickpat123456789",
+        ),
+        (
+            "unknown field `pa-backtickvoyage123456`, expected ...",
+            "backtickvoyage123456",
+        ),
+        (
+            "unknown field `Bearer backtick_bearer_tok99`, expected ...",
+            "backtick_bearer_tok99",
+        ),
+        (
+            "header <sk-anglekey1234567890> | <Bearer angle_bearer_88> | `Authorization`: Basic angle_basic_77",
+            "anglekey1234567890",
+        ),
+        (
+            "header <sk-anglekey1234567890> | <Bearer angle_bearer_88> | `Authorization`: Basic angle_basic_77",
+            "angle_bearer_88",
+        ),
+        (
+            "header <sk-anglekey1234567890> | <Bearer angle_bearer_88> | `Authorization`: Basic angle_basic_77",
+            "angle_basic_77",
+        ),
+        (
+            "kv `password`: backtick_kv_secret_55|next",
+            "backtick_kv_secret_55",
+        ),
+        // Pass 2 red-team #2: standard RFC 4648 base64 JSON starting with 'eyJ' containing '/'
+        // before offset 12 must not truncate or skip redaction.
+        (
+            "blob eyJrZXkiOiI/Pz9zdXBlcl9zZWNyZXRfdG9rZW5fMTIzNDUifQ",
+            "Pz9zdXBlcl9zZWNyZXRfdG9rZW5fMTIzNDUifQ",
+        ),
+    ];
+    for (raw, leaked) in cases {
+        let out = inert_text(&redact_secrets_and_urls(raw));
+        assert!(
+            !out.contains(leaked),
+            "delimiter/eyJ bypass leaked {leaked:?} in: {out:?}"
+        );
+    }
+}
