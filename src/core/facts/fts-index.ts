@@ -69,6 +69,10 @@ export async function ensureFactsFtsIndex(
   await engine.transaction(async tx => {
     await tx.executeRaw(`ALTER INDEX IF EXISTS ${FACTS_FTS_INDEX} RENAME TO ${OLD}`);
     await tx.executeRaw(`ALTER INDEX ${NEXT} RENAME TO ${FACTS_FTS_INDEX}`);
+    // A competing rebuild can replace NEXT after the check above; refuse (rolling back) if the renamed index is not ours.
+    if (await indexState(tx, FACTS_FTS_INDEX, lang) !== 'current') {
+      throw new Error(`The staged facts index changed before the swap. Retry the rebuild for ${lang}.`);
+    }
   });
   await opts.onStep?.('renamed');
   await dropIndex(engine, version, OLD);
