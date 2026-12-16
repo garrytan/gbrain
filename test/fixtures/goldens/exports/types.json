@@ -9000,6 +9000,7 @@
         "kind": "interface",
         "members": [
           "globalBasename?: boolean | undefined",
+          "historical?: boolean | undefined",
           "selfSlug?: string | undefined"
         ],
         "name": "ResolveOptions"
@@ -9009,7 +9010,7 @@
         "members": [
           "resolve: (name: string, dirHint?: string | string[], opts?: ResolveOptions) => Promise<string | null>",
           "resolveAttendance?: ((name: string, dirHint?: string | string[]) => Promise<string | null>) | undefined",
-          "resolveBasenameMatches?: ((name: string) => Promise<string[]>) | undefined",
+          "resolveBasenameMatches?: ((name: string, opts?: Pick<ResolveOptions, \"historical\">) => Promise<string[]>) | undefined",
           "resolveQualified?: ((sourceId: string, slug: string) => Promise<string | null>) | undefined"
         ],
         "name": "SlugResolver"
