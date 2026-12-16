@@ -299,8 +299,9 @@ describe('OpenClaw core lane timeout and parallel fetch (#12048)', () => {
         });
         const elapsedMs = performance.now() - t0;
 
-        // Must wait for the dedicated 2500ms ceiling (+ 600ms checkpoint poll) without bumping checkpoint poll to 2500ms.
+        // gstack-timing-ok: verifies dedicated 2500ms core-lane timeout ceiling vs 600ms checkpoint poll on stalling IPC
         expect(elapsedMs).toBeGreaterThanOrEqual(2400);
+        // gstack-timing-ok: confirms checkpoint poll stayed at 600ms rather than inheriting 2500ms
         expect(elapsedMs).toBeLessThan(4500);
         expect(res.messages).toHaveLength(1);
         expect(warnings).toHaveLength(1);
