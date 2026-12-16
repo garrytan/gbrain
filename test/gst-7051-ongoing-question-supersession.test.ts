@@ -1676,10 +1676,25 @@ describe('GST-7051: Retrieval safety, confinement, cross-source, multi-hop, cycl
       expect(outA.results?.[0]?.superseded).toBeUndefined();
       expect((outA.results ?? []).some(r => r.slug === 'atoms/_culled/r33-retired')).toBe(false);
 
+      await putPage.handler(ctx, {
+        slug: 'studies/r33-live-c',
+        content: '---\ntype: note\ntitle: R33 Live C\n---\nCobalt piston stroke constant 95.',
+      });
+      await putPage.handler(ctx, {
+        slug: 'archive/hidden/r33-env-excluded',
+        content: `---\ntype: note\ntitle: R33 Env Excluded\nsupersedes:\n  - "[[studies/r33-live-c]]"\n---\nEnv-excluded superseder page.`,
+      });
+      _resetSupersedeProbeForTests();
+
       const outB = await recall.handler(makeCtx({ remote: false }), { question: 'Indigo valve aperture constant 91', limit: 10 }) as RecallResponse;
       expect(outB.results?.[0]?.slug).toBe('studies/r33-live-b');
       expect(outB.results?.[0]?.superseded).toBeUndefined();
       expect((outB.results ?? []).some(r => r.slug === 'notes/r33-pinned-override')).toBe(false);
+
+      const outC = await recall.handler(makeCtx({ remote: false }), { question: 'Cobalt piston stroke constant 95', limit: 10 }) as RecallResponse;
+      expect(outC.results?.[0]?.slug).toBe('studies/r33-live-c');
+      expect(outC.results?.[0]?.superseded).toBeUndefined();
+      expect((outC.results ?? []).some(r => r.slug === 'archive/hidden/r33-env-excluded')).toBe(false);
     });
   });
 
@@ -1807,5 +1822,99 @@ describe('GST-7051: Retrieval safety, confinement, cross-source, multi-hop, cycl
     );
     expect(outImg.some(r => r.slug === rustCanon.slug)).toBe(false);
     expect(outImg[0]?.superseded).toBeUndefined();
+  });
+
+  test('P4-1: exactSlugCandidates rejects NUL bytes, control chars, colons/URLs, backslashes, and path traversal segments while preserving valid NFC slugs', async () => {
+    const { exactSlugCandidates } = await import('../src/core/exact-slug-candidates.ts');
+    expect(exactSlugCandidates('notes/a\0b').some(c => c.includes('\0'))).toBe(false);
+    expect(exactSlugCandidates('notes/a\x1fb').some(c => /[\x00-\x1f\x7f]/.test(c))).toBe(false);
+    expect(exactSlugCandidates('https://example.com/path').some(c => c.includes(':'))).toBe(false);
+    expect(exactSlugCandidates('notes/../secret').some(c => c.includes('..'))).toBe(false);
+    expect(exactSlugCandidates('studies/cafe\u0301-depth-study')).toContain('studies/caf\u00e9-depth-study');
+  });
+
+  test('P4-2: recoverNonSelfSuperseders rejects alternate supersedes edge from quarantined or untrusted origin beside legacy self-edge, and continues past cyclic first alt to valid second alt', async () => {
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      const putPage = operationsByName['put_page']!;
+      const recall = operationsByName['recall']!;
+      const ctx = makeCtx();
+
+      await putPage.handler(ctx, {
+        slug: 'studies/p42-target',
+        content: '---\ntype: note\ntitle: P42 Target\n---\nAmber solenoid calibration factor 64.',
+      });
+      await putPage.handler(ctx, {
+        slug: 'decisions/p42-trusted-canon',
+        content: '---\ntype: note\ntitle: P42 Trusted Canon\n---\nTrusted page B without its own supersedes.',
+      });
+      await putPage.handler(ctx, {
+        slug: 'notes/p42-quarantined-origin',
+        content: '---\ntype: note\ntitle: P42 Quarantined Origin\n---\nQuarantined origin page.',
+      });
+      await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || $1::jsonb WHERE slug = 'notes/p42-quarantined-origin'`, [JSON.stringify({ [QUARANTINE_KEY]: true })]);
+      // Legacy self-edge on A + B->A supersedes edge authored by quarantined origin O
+      await engine.addLink('studies/p42-target', 'studies/p42-target', '', 'supersedes', 'manual');
+      await engine.executeRaw(`
+        INSERT INTO links (from_page_id, to_page_id, link_type, link_source, origin_page_id)
+        SELECT f.id, t.id, 'supersedes', 'manual', o.id
+        FROM pages f, pages t, pages o
+        WHERE f.slug = 'decisions/p42-trusted-canon'
+          AND t.slug = 'studies/p42-target'
+          AND o.slug = 'notes/p42-quarantined-origin'
+      `);
+      _resetSupersedeProbeForTests();
+
+      const outQ = await recall.handler(makeCtx({ remote: false }), {
+        question: 'Amber solenoid calibration factor 64',
+        limit: 10,
+      }) as RecallResponse;
+      expect(outQ.results?.[0]?.slug).toBe('studies/p42-target');
+      expect(outQ.results?.[0]?.superseded).toBeUndefined();
+      expect((outQ.results ?? []).some(r => r.slug === 'decisions/p42-trusted-canon')).toBe(false);
+
+      // Cycle-continue: self-edge recovery tries 2nd candidate when 1st candidate cycles back to self
+      const cyclic1 = { id: 8801, slug: 'decisions/p42-cyc1', title: 'Cyc1', type: 'note', source_id: 'default', frontmatter: {}, chunker_version: 4 } as unknown as Page;
+      const valid2 = { id: 8802, slug: 'decisions/p42-valid2', title: 'Valid2', type: 'note', source_id: 'default', frontmatter: {}, chunker_version: 4 } as unknown as Page;
+      const cycEngine = {
+        readPageSnapshot: async (slug: string) => {
+          if (slug === cyclic1.slug) return { page: cyclic1 };
+          if (slug === valid2.slug) return { page: valid2 };
+          return null;
+        },
+        supersedingPageSlugs: async (ids: number[]) => (ids.includes(cyclic1.id) ? new Map([[cyclic1.id, 'studies/p42-self']]) : new Map()),
+        getBacklinks: async () => [
+          { from_slug: cyclic1.slug, from_source_id: 'default', to_slug: 'studies/p42-self', link_type: 'supersedes' },
+          { from_slug: valid2.slug, from_source_id: 'default', to_slug: 'studies/p42-self', link_type: 'supersedes' },
+        ],
+        getChunkWindows: async (reqs: Array<{ page_id: number }>) => reqs.map(q => ({
+          page_id: q.page_id,
+          chunks: [{ id: q.page_id * 10, chunk_index: 0, chunk_text: 'valid second canon', chunk_source: 'compiled_truth' }],
+        })),
+      };
+      const cycOut = await promoteRecallSuperseders(
+        { ...makeCtx({ remote: false }), engine: cycEngine as unknown as PGLiteEngine },
+        [{
+          slug: 'studies/p42-self',
+          page_id: 8800,
+          title: 'Self',
+          type: 'note',
+          chunk_text: 'self body',
+          chunk_source: 'compiled_truth',
+          chunk_id: 88000,
+          chunk_index: 0,
+          score: 0.35,
+          stale: false,
+          source_id: 'default',
+          superseded: true,
+          superseded_by: 'studies/p42-self',
+          supersede_penalty: 0.35,
+        }],
+        10,
+        false,
+        {},
+        [],
+      );
+      expect(cycOut[0]?.slug).toBe(valid2.slug);
+    });
   });
 });

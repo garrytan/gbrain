@@ -125,6 +125,7 @@ async function resolvePageTrustScope(
     return { ok: true, tier: fields.trust_tier };
   }
   if (scope.minTrust && !admitsTrust(fallbackTier, scope.minTrust)) return { ok: false, tier: fallbackTier };
+  if (scope.suppressFlagged) return { ok: false, tier: fallbackTier };
   return { ok: true, tier: fallbackTier };
 }
 
@@ -227,15 +228,44 @@ async function recoverNonSelfSuperseders(
   slug: string,
   sourceId: string,
   excludePrivate: boolean,
+  searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier; suppressFlagged?: boolean },
+  hardExcludes: readonly string[],
 ): Promise<string[]> {
   if (typeof ctx.engine.getBacklinks !== 'function') return [];
   const backlinks = await ctx.engine.getBacklinks(slug, { sourceIds: [sourceId], excludePrivate });
   const out: string[] = [];
   const seen = new Set<string>();
+  const originOkCache = new Map<string, boolean>();
   for (const l of backlinks) {
     if (l.link_type !== 'supersedes' || !l.from_slug || l.from_slug === slug) continue;
     if ((l.from_source_id ?? sourceId) !== sourceId) continue;
     if (l.origin_source_id && l.origin_source_id !== sourceId) continue;
+    if (l.origin_slug && l.origin_slug !== l.from_slug) {
+      let originOk = originOkCache.get(l.origin_slug);
+      if (originOk === undefined) {
+        try {
+          const originSnap = await ctx.engine.readPageSnapshot(l.origin_slug, {
+            sourceId,
+            excludePrivate,
+            requireSafeChunks: ctx.remote !== false,
+            requireLiveSource: true,
+          });
+          const originPage = originSnap?.page ?? null;
+          originOk = Boolean(
+            originPage
+            && !Object.hasOwn(originPage.frontmatter ?? {}, QUARANTINE_KEY)
+            && !Object.hasOwn(originPage.frontmatter ?? {}, PINNED_QUESTION_MARKER)
+            && !isHardExcludedSlug(originPage.slug, hardExcludes)
+            && (await resolvePageTrustScope(ctx, originPage, searchScope)).ok,
+          );
+        // silent-read-ok: unreadable or refused origin fails closed to originOk=false
+        } catch {
+          originOk = false;
+        }
+        originOkCache.set(l.origin_slug, originOk);
+      }
+      if (!originOk) continue;
+    }
     if (!seen.has(l.from_slug)) {
       seen.add(l.from_slug);
       out.push(l.from_slug);
@@ -281,7 +311,9 @@ async function resolveCanonicalSuperseder(
   chunkCache: Map<number, ChunkLoadResult>,
 ): Promise<{ canonical: Page | null; hopZeroUnreadable: boolean }> {
   let canonical: Page | null = null;
-  let hopZeroUnreadable = false;
+  let sawUnreadable = false;
+  let sawCycle = false;
+  let sawCapRefusal = false;
 
   for (const firstTarget of initialTargets) {
     const visitedIds = new Set<number>([row.page_id]);
@@ -355,7 +387,7 @@ async function resolveCanonicalSuperseder(
       const nextMap = await ctx.engine.supersedingPageSlugs([page.id], readPolicy);
       let nextSlug = nextMap.get(page.id);
       if (nextSlug === page.slug) {
-        const nextAlts = await recoverNonSelfSuperseders(ctx, page.slug, rowSource, excludePrivate);
+        const nextAlts = await recoverNonSelfSuperseders(ctx, page.slug, rowSource, excludePrivate, searchScope, hardExcludes);
         nextSlug = nextAlts[0];
       }
       if (!nextSlug || nextSlug === page.slug) break;
@@ -368,22 +400,20 @@ async function resolveCanonicalSuperseder(
 
     if (candidateCanon) {
       canonical = candidateCanon;
-      hopZeroUnreadable = false;
       break;
     }
     if (firstHopCapabilityRefused) {
-      hopZeroUnreadable = false;
+      sawCapRefusal = true;
       break;
     }
     if (firstHopFailed) {
-      hopZeroUnreadable = true;
+      sawUnreadable = true;
     } else {
-      hopZeroUnreadable = false;
-      break;
+      sawCycle = true;
     }
   }
 
-  return { canonical, hopZeroUnreadable };
+  return { canonical, hopZeroUnreadable: !canonical && !sawCapRefusal && sawUnreadable && !sawCycle };
 }
 
 async function fetchPromotedSupersederRows(
@@ -576,7 +606,7 @@ export async function promoteRecallSuperseders(
     try {
       let initialTargets: string[] = [r.superseded_by];
       if (isSelfEdge) {
-        const alts = await recoverNonSelfSuperseders(ctx, r.slug, rowSource, excludePrivate);
+        const alts = await recoverNonSelfSuperseders(ctx, r.slug, rowSource, excludePrivate, searchScope, hardExcludes);
         if (alts.length === 0) {
           stripSuperseded(r);
           strippedAny = true;

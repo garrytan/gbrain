@@ -17,12 +17,20 @@ export const EXACT_SLUG_SHAPE_RE = /^[a-z0-9][a-z0-9/_.-]*$/;
  * `sources/voice/2030-01-01-1200-call-with-mira`; strips `.md`). Values
  * without `/` get none: bare names go through the dir-hint and fuzzy steps.
  */
+const UNSAFE_NFC_CANDIDATE_RE = /[\s:\\\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/;
+
+function isSafeNfcSlugCandidate(nfc: string): boolean {
+  if (!nfc || nfc.startsWith('/') || nfc.endsWith('/') || !nfc.includes('/')) return false;
+  if (UNSAFE_NFC_CANDIDATE_RE.test(nfc)) return false;
+  return !nfc.split('/').some(seg => !seg || seg === '.' || seg === '..');
+}
+
 export function exactSlugCandidates(value: string): string[] {
   if (!value.includes('/')) return [];
-  const candidates = EXACT_SLUG_SHAPE_RE.test(value) ? [value] : [];
+  const candidates = EXACT_SLUG_SHAPE_RE.test(value) && isSafeNfcSlugCandidate(value) ? [value] : [];
   const nfc = normalizeSlug(value.replace(/\.md$/i, ''));
-  if (nfc.includes('/') && !/\s/.test(nfc) && !candidates.includes(nfc)) candidates.push(nfc);
+  if (isSafeNfcSlugCandidate(nfc) && !candidates.includes(nfc)) candidates.push(nfc);
   const minted = slugifyPath(value);
-  if (minted.includes('/') && !candidates.includes(minted)) candidates.push(minted);
+  if (isSafeNfcSlugCandidate(minted) && !candidates.includes(minted)) candidates.push(minted);
   return candidates;
 }
