@@ -18,7 +18,7 @@
  * Pure module except the SQL fragment builders; no engine imports.
  */
 import type { PageReadScope } from './types.ts';
-import { remoteReadFloorSql, withoutCallerAccess } from './search/private-visibility.ts';
+import { currentCallerAccess, privatePagesFilterForCaller, remoteReadFloorSql, withoutCallerAccess } from './search/private-visibility.ts';
 
 export type RelationSemantics = 'state' | 'event' | 'reference';
 export type TransitionKind = 'start' | 'end';
@@ -487,9 +487,21 @@ export function temporalRelationshipFilterSql(
     : undefined;
   const hasCutoff = normalizedBeforeDate !== undefined;
   const originPublic = opts.originPublicFilter ?? worldOriginFilterSql;
-  const customOriginPolicy = Boolean(
-    opts.excludePrivate && opts.originPublicFilter !== undefined && opts.originPublicFilter('o') !== worldOriginFilterSql('o'),
-  );
+  const isWorldEquivalent = (fn: ((alias: string) => string) | undefined): boolean => {
+    if (fn === undefined || fn === worldOriginFilterSql) return true;
+    if (fn === privatePagesFilterForCaller) {
+      const access = currentCallerAccess();
+      return !access.owner && !access.lineage && !access.labelledOnly
+        && !access.ownerReadsRestricted && !access.ownerReads
+        && access.hidePrivate
+        && access.identity.length === 0
+        && access.audienceIdentities.length === 0
+        && access.privateReadableSources.length === 0
+        && access.folderCoverage.length === 0;
+    }
+    return fn('o') === worldOriginFilterSql('o');
+  };
+  const customOriginPolicy = Boolean(opts.excludePrivate && !isWorldEquivalent(opts.originPublicFilter));
   const priv = (a: string) => opts.excludePrivate ? ` AND ${originPublic(a)}` : '';
 
   let cutoffParam = '';
@@ -507,8 +519,7 @@ export function temporalRelationshipFilterSql(
     JOIN pages l_orig ON l_orig.id = COALESCE(${linkAlias}.origin_page_id, ${linkAlias}.from_page_id)
     WHERE l_from.id = ${linkAlias}.from_page_id
       AND l_from.deleted_at IS NULL
-      AND l_orig.deleted_at IS NULL
-      AND l_orig.source_id = l_from.source_id${priv('l_orig')}
+      AND l_orig.deleted_at IS NULL${priv('l_orig')}
       AND ${preOriginTime('l_orig')}
   )`;
 
@@ -876,4 +887,60 @@ export function strictUtcCutoffDay(raw: string, inclusive?: boolean, field = 'be
   const { micros } = parseStrictUtcMicros(raw, field);
   const adj = inclusive ? micros : micros - 1n;
   return formatUtcFromMicros(adj, field, raw).day;
+}
+
+export interface UtcDateBound {
+  iso: string;
+  inclusive: boolean;
+}
+
+/** Resolve partial UTC calendar bounds (YYYY, YYYY-MM) and 9999-12-31 with exact microsecond semantics; returns null for other shapes. */
+export function resolvePartialUtcBound(raw: string, boundary: 'since' | 'until'): UtcDateBound | null {
+  const s = raw.trim();
+  if (boundary === 'until' && s === '9999-12-31') {
+    return { iso: '9999-12-31T23:59:59.999999Z', inclusive: true };
+  }
+  const yMatch = /^(\d{4})$/.exec(s);
+  if (yMatch) {
+    const year = Number(yMatch[1]);
+    if (year < 1 || year > 9999) throw new TypeError(`invalid ${boundary} value: ${JSON.stringify(raw)}`);
+    if (boundary === 'since') return { iso: `${yMatch[1]}-01-01T00:00:00Z`, inclusive: true };
+    return year < 9999
+      ? { iso: `${String(year + 1).padStart(4, '0')}-01-01T00:00:00Z`, inclusive: false }
+      : { iso: '9999-12-31T23:59:59.999999Z', inclusive: true };
+  }
+  const ymMatch = /^(\d{4})-(\d{2})$/.exec(s);
+  if (ymMatch) {
+    const year = Number(ymMatch[1]);
+    const month = Number(ymMatch[2]);
+    if (year < 1 || year > 9999 || month < 1 || month > 12) {
+      throw new TypeError(`invalid ${boundary} value: ${JSON.stringify(raw)}`);
+    }
+    if (boundary === 'since') return { iso: `${ymMatch[1]}-${ymMatch[2]}-01T00:00:00Z`, inclusive: true };
+    if (month < 12) {
+      return { iso: `${ymMatch[1]}-${String(month + 1).padStart(2, '0')}-01T00:00:00Z`, inclusive: false };
+    }
+    return year < 9999
+      ? { iso: `${String(year + 1).padStart(4, '0')}-01-01T00:00:00Z`, inclusive: false }
+      : { iso: '9999-12-31T23:59:59.999999Z', inclusive: true };
+  }
+  return null;
+}
+
+/** Return the tighter (earlier, or strict over inclusive at ties) of two UTC upper bounds. */
+export function resolveTighterUpperBound(a: UtcDateBound, b: UtcDateBound): UtcDateBound {
+  const aUs = parseStrictUtcMicros(a.iso, 'beforeDate').micros;
+  const bUs = parseStrictUtcMicros(b.iso, 'until').micros;
+  if (aUs < bUs) return a;
+  if (bUs < aUs) return b;
+  return { iso: a.iso, inclusive: a.inclusive && b.inclusive };
+}
+
+/** Return the tighter (later, or strict over inclusive at ties) of two UTC lower bounds. */
+export function resolveTighterLowerBound(a: UtcDateBound, b: UtcDateBound): UtcDateBound {
+  const aUs = parseStrictUtcMicros(a.iso, 'afterDate').micros;
+  const bUs = parseStrictUtcMicros(b.iso, 'since').micros;
+  if (aUs > bUs) return a;
+  if (bUs > aUs) return b;
+  return { iso: a.iso, inclusive: a.inclusive && b.inclusive };
 }

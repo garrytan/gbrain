@@ -59,18 +59,21 @@ async function seedPage(
   if (opts.effectiveDate === null) {
     const ts = opts.updatedAt ?? PRE_DATE;
     await engine.executeRaw(
-      'UPDATE pages SET effective_date = NULL, effective_date_source = NULL, updated_at = $3::timestamptz, created_at = $3::timestamptz, text_projection_revision = knowledge_revision WHERE source_id = $1 AND slug = $2',
+      'UPDATE pages SET effective_date = NULL, effective_date_source = NULL, updated_at = $3::text::timestamptz, created_at = $3::text::timestamptz, text_projection_revision = knowledge_revision WHERE source_id = $1 AND slug = $2',
       [sourceId, slug, ts],
     );
   } else {
     const ts = opts.effectiveDate ?? PRE_DATE;
     await engine.executeRaw(
-      'UPDATE pages SET effective_date = $3::timestamptz, updated_at = $3::timestamptz, created_at = $3::timestamptz, text_projection_revision = knowledge_revision WHERE source_id = $1 AND slug = $2',
+      'UPDATE pages SET effective_date = $3::text::timestamptz, updated_at = $3::text::timestamptz, created_at = $3::text::timestamptz, text_projection_revision = knowledge_revision WHERE source_id = $1 AND slug = $2',
       [sourceId, slug, ts],
     );
   }
   return page.id;
 }
+
+const withSessionTz = <T>(engine: BrainEngine, tz: string, fn: (tx: BrainEngine) => Promise<T>): Promise<T> =>
+  engine.transaction(async tx => { await tx.executeRaw(`SET LOCAL TIME ZONE '${tz}'`); return fn(tx); });
 
 async function ensureSource(engine: BrainEngine, id: string): Promise<void> {
   await engine.executeRaw(
@@ -328,13 +331,10 @@ export async function scenarioB2EntityResolverCutoffAndPrivacy(engine: BrainEngi
     await expect(resolveWithOpts(engine, src, 'Carol', { beforeDate: bad })).rejects.toThrow(TypeError);
   }
   await seedPage(engine, 'people/tz-early-b2', { sourceId: src, type: 'person', title: 'Tz Early B2', effectiveDate: '2026-01-15T02:00:00Z' });
-  await engine.executeRaw("SET TIME ZONE 'America/Los_Angeles'");
-  try {
-    const bareRes = await resolveWithOpts(engine, src, 'Tz Early B2', { beforeDate: '2026-01-15', beforeDateInclusive: false });
-    expect(bareRes?.source).toBe('fallback_slugify');
-  } finally {
-    await engine.executeRaw("SET TIME ZONE 'UTC'");
-  }
+  await withSessionTz(engine, 'America/Los_Angeles', async tx => {
+    expect((await resolveWithOpts(tx, src, 'Tz Early B2', { beforeDate: '2026-01-15', beforeDateInclusive: false }))?.source).toBe('fallback_slugify');
+  });
+  expect((await resolveWithOpts(engine, src, 'Tz Early B2', { beforeDate: '2026-01-14T00:00:00Z', beforeDateInclusive: true, until: '2026-12-31' }))?.source).toBe('fallback_slugify');
 
   // outside-voice#2: internal world-visibility strict resolution (forCaller=false) keeps private title shadowing so facts never misattach to a CRM alias
   await seedPage(engine, 'companies/shadow-vault-priv', {
@@ -621,15 +621,24 @@ export async function scenarioLinkValidityFinding1AclAndYear0001(engine: BrainEn
   expect(strictUtcCutoffDay('2025-06-02T00:00:00Z', false)).toBe('2025-06-01');
   expect(parseStrictUtcMicros('0400-02-29').iso).toBe('0400-02-29T00:00:00Z');
   expect(() => parseStrictUtcMicros('2026-02-30')).toThrow(TypeError);
-  await engine.executeRaw("SET TIME ZONE 'America/Los_Angeles'");
-  try {
+  await withSessionTz(engine, 'America/Los_Angeles', async tx => {
     const p: unknown[] = [fromId, midTargetId];
     const pred = temporalFilterSql('l', { status: 'live', beforeDate: '2026-01-16', beforeDateInclusive: false }, p);
-    const r = await engine.executeRaw<{ ok: boolean }>(`SELECT (${pred}) AS ok FROM links l WHERE l.from_page_id = $1 AND l.to_page_id = $2 AND l.link_type = 'works_at' AND l.origin_page_id = $1 LIMIT 1`, p);
+    const r = await tx.executeRaw<{ ok: boolean }>(`SELECT (${pred}) AS ok FROM links l WHERE l.from_page_id = $1 AND l.to_page_id = $2 AND l.link_type = 'works_at' AND l.origin_page_id = $1 LIMIT 1`, p);
     expect(r[0]?.ok).toBe(true);
-  } finally {
-    await engine.executeRaw("SET TIME ZONE 'UTC'");
+  });
+  // red-team#2 (cross-source origin) & red-team#4 (anonymous withCallerAccess fast path)
+  await ensureSource(engine, 'lv-xsrc-a');
+  await ensureSource(engine, 'lv-xsrc-b');
+  const xFrom = await seedPage(engine, 'people/x-alice', { sourceId: 'lv-xsrc-a', type: 'person', title: 'X Alice', effectiveDate: PRE_DATE });
+  const xMeet = await seedPage(engine, 'meetings/x-sync', { sourceId: 'lv-xsrc-b', type: 'meeting', title: 'X Sync', effectiveDate: PRE_DATE });
+  await engine.executeRaw(`INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id, assertion_tense) VALUES ($1, $2, 'attended', 'met', 'markdown', $2, 'present')`, [xFrom, xMeet]);
+  for (const o of [{ status: 'live' as const }, { status: 'all' as const }, { disabled: true }]) {
+    const xp: unknown[] = [xFrom, xMeet];
+    const r = await engine.executeRaw<{ ok: boolean }>(`SELECT (${temporalFilterSql('l', { ...o, beforeDate: CUTOFF, beforeDateInclusive: true }, xp)}) AS ok FROM links l WHERE l.from_page_id = $1 AND l.to_page_id = $2 AND l.link_type = 'attended'`, xp);
+    expect(r[0]?.ok).toBe(true);
   }
+  expect(withCallerAccess({}, () => temporalFilterSql('l', { status: 'live', beforeDate: CUTOFF, beforeDateInclusive: true, excludePrivate: true, originPublicFilter: privatePagesFilterForCaller }, []))).toContain('FROM link_relationships lr');
 }
 
 export async function scenarioLinkValidityDifferentialFuzz360(engine: BrainEngine): Promise<void> {
@@ -985,36 +994,30 @@ export async function scenarioRelationalRecallFindings4And5(engine: BrainEngine)
     { page_id: takePageId, row_num: 3, claim: 'zephyr impossible feb30 claim', kind: 'take', holder: 'world', weight: 0.8, since_date: '2026-02-30', until_date: '2026-13' },
     { page_id: takePageId, row_num: 4, claim: 'zephyr untrusted low tier take', kind: 'take', holder: 'world', weight: 0.9, since_date: '2025-06-01' },
     { page_id: takePageId, row_num: 5, claim: 'zephyr flagged suppressed take', kind: 'take', holder: 'world', weight: 0.9, since_date: '2025-06-01' },
+    { page_id: takePageId, row_num: 6, claim: 'zephyr comma decimal bad tz', kind: 'take', holder: 'world', weight: 0.8, since_date: '2026-01-10T12:00:00,5Z', until_date: '2026-01-10T12:00:00+20:00' },
+    { page_id: takePageId, row_num: 7, claim: 'zephyr overrange tz offset', kind: 'take', holder: 'world', weight: 0.8, since_date: '2026-01-10T12:00:00+16:00', until_date: '2026-01-10T12:00:00+99999' },
   ]);
-  await engine.executeRaw(`UPDATE takes SET created_at = $2::timestamptz WHERE page_id = $1 AND row_num IN (2, 3)`, [takePageId, PRE_DATE]);
+  await engine.executeRaw(`UPDATE takes SET created_at = $2::timestamptz WHERE page_id = $1 AND row_num IN (2, 3, 6, 7)`, [takePageId, PRE_DATE]);
   await engine.executeRaw(`UPDATE takes SET trust_tier = 'external_untrusted' WHERE page_id = $1 AND row_num = 4`, [takePageId]);
   const [{ id: flaggedTakeId }] = await engine.executeRaw<{ id: number }>(`SELECT id FROM takes WHERE page_id = $1 AND row_num = 5`, [takePageId]);
-  await engine.executeRaw(
-    `INSERT INTO write_gate_receipts (target_table, target_id, source_id, content_hash, tier, detector_version, verdict, reason_families) VALUES ('takes', $1, $2, 'h', 'unknown', '1', 'flag', ARRAY['exfiltration'])`,
-    [String(flaggedTakeId), takeSrc],
-  );
-  await engine.executeRaw("SET TIME ZONE 'America/Los_Angeles'");
-  try {
-    const safeTakes = await searchTakesWithTemporalBounds(engine, { kind: 'keyword', query: 'zephyr' }, {
-      sourceId: takeSrc, beforeDate: CUTOFF, beforeDateInclusive: true, minTrust: 'unknown', suppressFlagged: true,
-    });
-    expect(safeTakes.map(t => t.claim)).toContain('zephyr valid enduring claim');
-    expect(safeTakes.map(t => t.claim)).toContain('zephyr freeform approx date claim');
-    expect(safeTakes.map(t => t.claim)).toContain('zephyr impossible feb30 claim');
-    expect(safeTakes.map(t => t.claim)).not.toContain('zephyr untrusted low tier take');
-    expect(safeTakes.map(t => t.claim)).not.toContain('zephyr flagged suppressed take');
-    // Under LA TZ, 2026-01 ends at 2026-01-31T23:59:59.999999Z (included at 23:59:59Z, excluded at Feb 01 01:00Z)
-    const atJanEnd = await searchTakesWithTemporalBounds(engine, { kind: 'keyword', query: 'zephyr valid' }, {
-      sourceId: takeSrc, beforeDate: '2026-02-05T00:00:00Z', beforeDateInclusive: true, afterDate: '2026-01-31T23:59:59Z', afterDateInclusive: true,
-    });
-    expect(atJanEnd.map(t => t.claim)).toContain('zephyr valid enduring claim');
-    const afterJan = await searchTakesWithTemporalBounds(engine, { kind: 'keyword', query: 'zephyr valid' }, {
-      sourceId: takeSrc, beforeDate: '2026-02-05T00:00:00Z', beforeDateInclusive: true, afterDate: '2026-02-01T01:00:00Z', afterDateInclusive: true,
-    });
-    expect(afterJan.map(t => t.claim)).not.toContain('zephyr valid enduring claim');
-  } finally {
-    await engine.executeRaw("SET TIME ZONE 'UTC'");
-  }
+  await engine.executeRaw(`INSERT INTO write_gate_receipts (target_table, target_id, source_id, content_hash, tier, detector_version, verdict, reason_families) VALUES ('takes', $1, $2, 'h', 'unknown', '1', 'flag', ARRAY['exfiltration'])`, [String(flaggedTakeId), takeSrc]);
+  await withSessionTz(engine, 'America/Los_Angeles', async tx => {
+    const safeTakes = (await searchTakesWithTemporalBounds(tx, { kind: 'keyword', query: 'zephyr' }, { sourceId: takeSrc, beforeDate: CUTOFF, beforeDateInclusive: true, afterDate: '2025-01-01T00:00:00Z', afterDateInclusive: true, minTrust: 'unknown', suppressFlagged: true })).map(t => t.claim);
+    expect(safeTakes).toContain('zephyr valid enduring claim');
+    expect(safeTakes).toContain('zephyr comma decimal bad tz');
+    expect(safeTakes).toContain('zephyr overrange tz offset');
+    expect(safeTakes).not.toContain('zephyr untrusted low tier take');
+    expect(safeTakes).not.toContain('zephyr flagged suppressed take');
+    expect((await searchTakesWithTemporalBounds(tx, { kind: 'keyword', query: 'zephyr valid' }, { sourceId: takeSrc, beforeDate: '2026-02-05T00:00:00Z', beforeDateInclusive: true, afterDate: '2026-01-31T23:59:59Z', afterDateInclusive: true })).map(t => t.claim)).toContain('zephyr valid enduring claim');
+    expect((await searchTakesWithTemporalBounds(tx, { kind: 'keyword', query: 'zephyr valid' }, { sourceId: takeSrc, beforeDate: '2026-02-05T00:00:00Z', beforeDateInclusive: true, afterDate: '2026-02-01T01:00:00Z', afterDateInclusive: true })).map(t => t.claim)).not.toContain('zephyr valid enduring claim');
+  });
+  // red-team#3: final-hop afterDate applies before neighborCap & limit slice
+  await seedPage(engine, 'people/founder-win-late', { sourceId: src, type: 'person', title: 'Founder Win Late', effectiveDate: '2026-01-13T12:00:00Z' });
+  await engine.addLink('people/founder-win-late', 'companies/startup-pre', 'co-founded', 'founded', 'markdown', 'people/founder-win-late', undefined, { fromSourceId: src, toSourceId: src, originSourceId: src });
+  let chainWinMeta: { plan?: { answers?: number } } | undefined;
+  const chainWin = await buildRelationalArm(engine, 'Who founded the companies that Clara Pre invested in?', { ...rrOpts, planner: true, limit: 1, afterDate: '2026-01-12T00:00:00Z', afterDateInclusive: true, onMeta: m => { chainWinMeta = m; } });
+  expect(chainWin.map(r => r.slug)).toEqual(['people/founder-win-late']);
+  expect(chainWinMeta?.plan?.answers).toBe(1);
 
   // p2/red-team#4 & adversarial-native#9: dense 22-node clique + 2-hop tail + amends edge in frontier-dedup BFS
   const bfsSrc = 'rr-bfs-clique-src';
@@ -1070,12 +1073,12 @@ export async function scenarioThinkGatherUntilPropagation(engine: BrainEngine): 
     await importFromContent(engine, slug, `---\n${fm}\n---\n\n${body}\n`, { noEmbed: true, sourceId: src });
     if (effective === null) {
       await engine.executeRaw(
-        'UPDATE pages SET effective_date = NULL, effective_date_source = NULL, updated_at = $3::timestamptz, created_at = $3::timestamptz WHERE source_id = $1 AND slug = $2',
+        'UPDATE pages SET effective_date = NULL, effective_date_source = NULL, updated_at = $3::text::timestamptz, created_at = $3::text::timestamptz WHERE source_id = $1 AND slug = $2',
         [src, slug, updatedAt],
       );
     } else {
       await engine.executeRaw(
-        'UPDATE pages SET effective_date = $3::timestamptz, updated_at = $3::timestamptz, created_at = $3::timestamptz WHERE source_id = $1 AND slug = $2',
+        'UPDATE pages SET effective_date = $3::text::timestamptz, updated_at = $3::text::timestamptz, created_at = $3::text::timestamptz WHERE source_id = $1 AND slug = $2',
         [src, slug, effective],
       );
     }
@@ -1262,21 +1265,33 @@ export async function scenarioThinkGatherUntilPropagation(engine: BrainEngine): 
   expect(shadowRes.pages.find(p => p.slug === 'people/anc-shadow')?.source_id).toBe(liveAncSrc);
 
   // p2/red-team#5, adversarial-native#7, specialist-batched#8: non-UTC process TZ invariance, YYYY-MM since/until, impossible calendar date TypeError, since/until precedence
-  await seedPage(engine, 'people/tz-mid-page', { sourceId: src, type: 'person', title: 'Tz Mid Page', effectiveDate: '2026-01-15T15:00:00Z' });
+  await imp('people/tz-mid-page', 'Tz Mid Page', 'tzmidpage body', '2026-01-15T15:00:00Z');
+  await imp('notes/tz-tokyo-08z', 'Tz Tokyo 08Z', 'tokyo08z marker', '2026-01-15T08:00:00Z');
   const prevTz = process.env.TZ;
   try {
     process.env.TZ = 'America/Los_Angeles';
-    const naiveLa = await runGather(engine, { question: 'Tz Mid Page', anchor: 'people/tz-mid-page', sourceId: src, beforeDate: '2026-01-15T12:00:00', beforeDateInclusive: true, remote: false });
-    expect(naiveLa.pages.map(p => p.slug)).not.toContain('people/tz-mid-page');
+    expect((await runGather(engine, { question: 'tzmidpage', anchor: 'people/tz-mid-page', sourceId: src, beforeDate: '2026-01-15T12:00:00', beforeDateInclusive: true, remote: false })).pages.map(p => p.slug)).not.toContain('people/tz-mid-page');
     process.env.TZ = 'Asia/Tokyo';
-    const naiveTyo = await runGather(engine, { question: 'quasar', sourceId: src, beforeDate: '2026-01-15T12:00:00', beforeDateInclusive: true, remote: false });
-    expect(naiveTyo.pages.map(p => p.slug)).toContain('notes/quasar-pre');
+    expect((await runGather(engine, { question: 'tokyo08z', sourceId: src, beforeDate: '2026-01-15T12:00:00', beforeDateInclusive: true, remote: false })).pages.map(p => p.slug)).toContain('notes/tz-tokyo-08z');
   } finally {
     if (prevTz === undefined) delete process.env.TZ; else process.env.TZ = prevTz;
   }
-  const ymGather = await runGather(engine, { question: 'quasar', sourceId: src, since: '2025-01', until: '2026-01', remote: false });
-  expect(ymGather.pages.map(p => p.slug)).toContain('notes/quasar-pre');
+  // specialist-batched#2 (YYYY / 0050-01 / 0000-01 / .999500Z) + red-team#1 (sub-ms SQL) + red-team#5 (tighter bound)
+  await imp('notes/mid-year-2026', 'Mid Year 2026', 'midyear2026 body', '2026-06-15T12:00:00Z');
+  await imp('notes/year-0500', 'Year 0500', 'year0500tok body', '0500-06-15T12:00:00Z');
+  await imp('notes/jan-end-subms', 'Jan End Subms', 'janendsubms body', '2026-01-31T23:59:59.999500Z');
+  await imp('notes/subms-anchor', 'Subms Anchor', 'submsanchor body', '2026-01-15T12:00:00.000500Z');
+  expect((await runGather(engine, { question: 'midyear2026', sourceId: src, until: '2026', remote: false })).pages.map(p => p.slug)).toContain('notes/mid-year-2026');
+  expect((await runGather(engine, { question: 'year0500tok', sourceId: src, since: '0050-01', remote: false })).pages.map(p => p.slug)).toContain('notes/year-0500');
+  expect((await runGather(engine, { question: 'janendsubms', sourceId: src, until: '2026-01', remote: false })).pages.map(p => p.slug)).toContain('notes/jan-end-subms');
+  await expect(runGather(engine, { question: 'quasar', sourceId: src, since: '0000-01', remote: false })).rejects.toThrow(TypeError);
   await expect(runGather(engine, { question: 'quasar', sourceId: src, beforeDate: '2026-02-30', remote: false })).rejects.toThrow(TypeError);
+  expect((await runGather(engine, { question: 'submsanchor', anchor: 'notes/subms-anchor', sourceId: src, beforeDate: '2026-01-15T12:00:00.000000Z', beforeDateInclusive: true, remote: false })).pages.map(p => p.slug)).not.toContain('notes/subms-anchor');
+  const submsIn = await runGather(engine, { question: 'submsanchor', anchor: 'notes/subms-anchor', sourceId: src, afterDate: '2026-01-15T12:00:00.000500Z', afterDateInclusive: true, beforeDate: '2026-01-15T12:00:01Z', beforeDateInclusive: true, remote: false });
+  expect(submsIn.warnings).not.toContain('ANCHOR_PAGE_NOT_FOUND');
+  expect(submsIn.pages.map(p => p.slug)).toContain('notes/subms-anchor');
+  expect(submsIn.graphSlugs).toContain('notes/subms-anchor');
+  expect((await runGather(engine, { question: 'midyear2026', sourceId: src, beforeDate: '2026-02-01T00:00:00Z', beforeDateInclusive: true, until: '2026-12-31', remote: false })).pages.map(p => p.slug)).not.toContain('notes/mid-year-2026');
 
   // outside-voice#7 & p2/red-team#8: graph failure clears BOTH graphSlugs and graphRefs; no-bounds keeps anchor in graphRefs
   const failGraphEngine = new Proxy(engine, {
@@ -1441,14 +1456,9 @@ export async function scenarioHeldReadsCutoffIsolation(engine: BrainEngine): Pro
   const [{ inc: incTz }] = await engine.executeRaw<{ inc: string }>('SELECT incarnation::text AS inc FROM sources WHERE id = $1', [srcTz]);
   await insertHold(srcTz, incTz, makeHold(srcTz, incTz, 'notes/tz-hold.md', null, null, '2026-01-15T02:00:00Z'));
   await insertSummary(srcTz, incTz, { count: 1, stale: 0, fences: 0, images: 0, concurrent: 0, stalled: 0, dirty: 0, drift: 0 });
-  await engine.executeRaw("SET TIME ZONE 'America/Los_Angeles'");
-  try {
+  await withSessionTz(engine, 'America/Los_Angeles', async tx => {
     const tzReq = {};
-    const bareCov = await readHeldCoverage(engine, { sourceId: srcTz, beforeDate: '2026-01-15', beforeDateInclusive: false }, tzReq);
-    expect(bareCov).toEqual([]);
-    const utcCov = await readHeldCoverage(engine, { sourceId: srcTz, beforeDate: '2026-01-15T00:00:00Z', beforeDateInclusive: false }, tzReq);
-    expect(utcCov).toEqual([]);
-  } finally {
-    await engine.executeRaw("SET TIME ZONE 'UTC'");
-  }
+    expect(await readHeldCoverage(tx, { sourceId: srcTz, beforeDate: '2026-01-15', beforeDateInclusive: false }, tzReq)).toEqual([]);
+    expect(await readHeldCoverage(tx, { sourceId: srcTz, beforeDate: '2026-01-15T00:00:00Z', beforeDateInclusive: false }, tzReq)).toEqual([]);
+  });
 }

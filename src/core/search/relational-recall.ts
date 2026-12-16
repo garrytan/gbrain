@@ -596,8 +596,9 @@ async function planChain(
     // Live relationships by default; a tense marker on one relation ("formerly advised") sets that hop's status.
     const asOf = cutoffAsOfDay(scopedOpts);
     const temporal = await edgeValidityEnabled(engine) ? { status: 'live' as const, ...(asOf ? { asOf } : {}) } : undefined;
+    let hopIndex = 0;
     const chainEngine = hasBounds
-      ? { relationalChainHop: (frontier: number[], hopOpts: ChainHopOpts) => cutoffChainHop(engine, frontier, hopOpts, bounds) }
+      ? { relationalChainHop: (frontier: number[], hopOpts: ChainHopOpts) => cutoffChainHop(engine, frontier, hopOpts, bounds, ++hopIndex === plan.hops.length) }
       : engine;
     const { rows, diagnostics } = await runRelationalChain(chainEngine, anchors, { hops: plan.hops, excludeAnchor: plan.excludeAnchor }, temporal ? { ...scopedOpts, temporal } : scopedOpts);
     meta.plan = {
@@ -676,7 +677,7 @@ async function withOrientedOneHop(
     : (await Promise.all(seeds.map(s => resolveChainAnchors(engine, s.slug, { ...opts, sourceIds: undefined, sourceId: s.source_id })))).flat();
   const toward = parsed.direction === 'in' ? 'subject' : 'object';
   const chainEngine = hasBounds
-    ? { relationalChainHop: (frontier: number[], hopOpts: ChainHopOpts) => cutoffChainHop(engine, frontier, hopOpts, bounds) }
+    ? { relationalChainHop: (frontier: number[], hopOpts: ChainHopOpts) => cutoffChainHop(engine, frontier, hopOpts, bounds, true) }
     : engine;
   const { rows: chain } = await runRelationalChain(chainEngine, anchors, { hops: [{ linkTypes: parsed.linkTypes!, toward }], excludeAnchor: true }, opts);
   const have = new Set(rows.map(r => `${r.source_id}:${r.slug}`));
@@ -847,6 +848,7 @@ async function cutoffChainHop(
   frontier: number[],
   opts: ChainHopOpts,
   bounds: TemporalBounds,
+  applyLowerBoundToTarget = false,
 ): Promise<ChainHopEdge[]> {
   if (!frontier.length || !opts.linkTypes.length) return [];
   const ids = [...new Set(frontier)].map(id => {
@@ -864,7 +866,9 @@ async function cutoffChainHop(
     const origin = originCutoffFilterSql(`${a}l`, `${a}g`, policy, bounds, params);
     const live = linkTemporalSql(`${a}l`, opts.temporal, bounds, opts.excludePrivate, params);
     return `SELECT f.id AS fid, ${a}l.id AS lid, ${a}l.link_type, ${a}l.from_page_id, ${a}l.to_page_id, ${a}l.origin_page_id,
-        ${a}l.link_source, ${a}f.type AS from_type, ${a}t.type AS to_type, ${a}f.source_id
+        ${a}l.link_source, ${a}f.type AS from_type, ${a}t.type AS to_type, ${a}f.source_id,
+        COALESCE(${a}f.effective_date, ${a}f.updated_at, ${a}f.created_at) AS from_ts,
+        COALESCE(${a}t.effective_date, ${a}t.updated_at, ${a}t.created_at) AS to_ts
       FROM f CROSS JOIN LATERAL (
         SELECT x.* FROM links x WHERE x.${frontierCol} = f.id AND x.link_type = ANY($1::text[])
           AND x.from_page_id <> x.to_page_id AND x.link_source IS DISTINCT FROM 'mentions' AND ${rankingLinkSql('x')}
@@ -885,6 +889,11 @@ async function cutoffChainHop(
     : policy.takesHoldersAllowList === undefined ? '' : `AND ${safeChunksFilter('ev')} AND NOT ${protectedTakesFilter('ev')}`;
   params.push(opts.toward);
   const toward = `$${params.length}`;
+  let targetAfterSql = '';
+  if (applyLowerBoundToTarget && bounds.afterDate) {
+    params.push(bounds.afterDate);
+    targetAfterSql = ` AND (CASE WHEN ${toward} = 'object' THEN s.object_ts ELSE s.subject_ts END) ${bounds.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
+  }
   const rows = await execRelationalRaw<Record<string, unknown>>(engine, `
     WITH f AS (SELECT DISTINCT unnest($6::int[]) AS id),
     cand AS (${outBranch} UNION ${inBranch}),
@@ -902,14 +911,16 @@ async function cutoffChainHop(
     semantic AS (
       SELECT k.*,
         CASE WHEN k.orientation = 'flipped' THEN k.to_page_id ELSE k.from_page_id END AS subject_id,
-        CASE WHEN k.orientation = 'flipped' THEN k.from_page_id ELSE k.to_page_id END AS object_id
+        CASE WHEN k.orientation = 'flipped' THEN k.from_page_id ELSE k.to_page_id END AS object_id,
+        CASE WHEN k.orientation = 'flipped' THEN k.to_ts ELSE k.from_ts END AS subject_ts,
+        CASE WHEN k.orientation = 'flipped' THEN k.from_ts ELSE k.to_ts END AS object_ts
       FROM classified k WHERE k.orientation IS NOT NULL
     ),
     stepped AS (
       SELECT s.*, CASE WHEN ${toward} = 'object' THEN s.object_id ELSE s.subject_id END AS next_id,
         CASE s.orientation WHEN 'canonical' THEN 0 WHEN 'stored' THEN 1 WHEN 'flipped' THEN 2 ELSE 3 END AS orient_rank
       FROM semantic s
-      WHERE (CASE WHEN ${toward} = 'object' THEN s.subject_id ELSE s.object_id END) = s.fid
+      WHERE (CASE WHEN ${toward} = 'object' THEN s.subject_id ELSE s.object_id END) = s.fid${targetAfterSql}
     ),
     logical AS (
       SELECT fid, next_id, MIN(source_id) AS source_id, MIN(lid) AS min_lid,
@@ -995,9 +1006,9 @@ function safeTakeTimestampSql(col: string, mode: 'start' | 'end'): string {
   const fallback = mode === 'start' ? 't.created_at' : 'NULL';
   return `(CASE
     WHEN ${col} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN CASE WHEN ${validYmd} THEN ${ymdCast} ELSE ${fallback} END
-    WHEN ${col} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9](\.[0-9]{1,9})?)?([Zz]|[+-]([01][0-9]|2[0-3])(:?[0-5][0-9])?)$'
+    WHEN ${col} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9]([.][0-9]{1,9})?)?([Zz]|[+-](0[0-9]|1[0-5])(:?[0-5][0-9])?)$'
       THEN CASE WHEN ${validYmd} THEN (${col})::timestamptz ELSE ${fallback} END
-    WHEN ${col} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9](\.[0-9]{1,9})?)?$'
+    WHEN ${col} ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9]([.][0-9]{1,9})?)?$'
       THEN CASE WHEN ${validYmd} THEN (${col} || 'Z')::timestamptz ELSE ${fallback} END
     WHEN ${col} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$' THEN CASE WHEN substr(${col}, 1, 4) <> '0000' THEN ${ymCast} ELSE ${fallback} END
     WHEN ${col} ~ '^[0-9]{4}$' THEN CASE WHEN ${col} <> '0000' THEN ${yCast} ELSE ${fallback} END
@@ -1061,6 +1072,34 @@ export async function searchTakesWithTemporalBounds(
     ${orderSql}
     LIMIT $3`, params);
   return rows.map(r => takeHitRowToHit(r));
+}
+
+/** Microsecond-exact SQL temporal + read-policy filter over candidate (source_id, slug) page refs for gather.ts. */
+export async function filterPageRefsByTemporalBounds(
+  engine: BrainEngine,
+  refs: Array<{ source_id: string; slug: string }>,
+  opts: PageReadPolicy & TemporalBounds,
+): Promise<Set<string>> {
+  if (lacksRawSql(engine)) {
+    throw capabilityMissing('raw_sql', 'runGather');
+  }
+  const dedup = new Map<string, { source_id: string; slug: string }>();
+  for (const r of refs) dedup.set(`${r.source_id}::${r.slug}`, r);
+  if (dedup.size === 0) return new Set();
+  const bounds = normalizedTemporalBounds(opts);
+  const items = [...dedup.values()];
+  const params: unknown[] = [items.map(r => r.source_id), items.map(r => r.slug)];
+  const filter = pageReadFilter('p', opts, params, true) + temporalBoundsClause('p', bounds, params);
+  const rows = await execRelationalRaw<{ source_id: string; slug: string }>(
+    engine,
+    `SELECT p.source_id, p.slug
+     FROM pages p
+     JOIN unnest($1::text[], $2::text[]) AS refs(source_id, slug)
+       ON p.source_id = refs.source_id AND p.slug = refs.slug
+     WHERE ${filter}`,
+    params,
+  );
+  return new Set(rows.map(r => `${r.source_id}::${r.slug}`));
 }
 
 /** Policy- and cutoff-enforcing anchor source lookup for gather.ts (excludes archived, quarantined, needs_rederive, private, out-of-bounds). */

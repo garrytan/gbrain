@@ -30,7 +30,7 @@ import { slugifySegment } from '../sync.ts';
 import { pageEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { resolveSearchDateBounds } from '../search/date-bounds.ts';
-import { normalizeStrictUtcTimestamp } from '../link-validity.ts';
+import { normalizeStrictUtcTimestamp, resolvePartialUtcBound, resolveTighterUpperBound, type UtcDateBound } from '../link-validity.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import { capabilityMissing } from '../rust-engine/errors.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -69,19 +69,30 @@ interface NormalizedResolveCtx {
 }
 
 function normalizeCutoff(opts?: Pick<EntityResolveOpts, 'beforeDate' | 'beforeDateInclusive' | 'until'>): { beforeDate?: string; beforeDateInclusive?: boolean } {
+  let bound: UtcDateBound | undefined;
   if (opts?.beforeDate !== undefined) {
-    return {
-      beforeDate: normalizeStrictUtcTimestamp(opts.beforeDate, 'beforeDate'),
-      beforeDateInclusive: opts.beforeDateInclusive,
+    bound = {
+      iso: normalizeStrictUtcTimestamp(opts.beforeDate, 'beforeDate'),
+      inclusive: opts.beforeDateInclusive === true,
     };
   }
   const untilTrimmed = opts?.until?.trim();
-  if (!untilTrimmed) return {};
-  if (untilTrimmed === '9999-12-31') return { beforeDate: '9999-12-31T23:59:59.999999Z', beforeDateInclusive: true };
-  const bounds = resolveSearchDateBounds({ until: untilTrimmed });
-  return bounds.beforeDate
-    ? { beforeDate: normalizeStrictUtcTimestamp(bounds.beforeDate, 'until'), beforeDateInclusive: bounds.beforeDateInclusive }
-    : {};
+  if (untilTrimmed) {
+    const partial = resolvePartialUtcBound(untilTrimmed, 'until');
+    let untilBound: UtcDateBound;
+    if (partial) {
+      untilBound = partial;
+    } else {
+      const resolved = resolveSearchDateBounds({ until: untilTrimmed });
+      if (!resolved.beforeDate) throw new TypeError(`invalid until value: ${JSON.stringify(opts?.until)}`);
+      untilBound = {
+        iso: normalizeStrictUtcTimestamp(resolved.beforeDate, 'until'),
+        inclusive: resolved.beforeDateInclusive === true,
+      };
+    }
+    bound = bound ? resolveTighterUpperBound(bound, untilBound) : untilBound;
+  }
+  return bound ? { beforeDate: bound.iso, beforeDateInclusive: bound.inclusive } : {};
 }
 
 function normalizeResolveOpts(opts?: EntityResolveOpts, defaultForCaller = true): NormalizedResolveCtx {

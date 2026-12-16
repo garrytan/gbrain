@@ -19,8 +19,8 @@ import type { BrainEngine, TakeHit, Take } from '../engine.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { EXTERNAL_DATA_RULE, needsDataEnvelope, trustAttributes } from '../eligibility/labels.ts';
 import { hybridSearch } from '../search/hybrid.ts';
-import { resolveAnchorSourceWithTemporalBounds, searchTakesWithTemporalBounds, traversePathsWithTemporalBounds } from '../search/relational-recall.ts';
-import { normalizeStrictUtcTimestamp, parseStrictUtcMicros } from '../link-validity.ts';
+import { filterPageRefsByTemporalBounds, resolveAnchorSourceWithTemporalBounds, searchTakesWithTemporalBounds, traversePathsWithTemporalBounds } from '../search/relational-recall.ts';
+import { normalizeStrictUtcTimestamp, parseStrictUtcMicros, resolvePartialUtcBound, resolveTighterLowerBound, resolveTighterUpperBound, type UtcDateBound } from '../link-validity.ts';
 import { withLiteralQueryOperators } from '../search/query-operators.ts';
 import { INTERNAL_BREADTH_SEARCH_OPTS } from '../search/internal-breadth.ts';
 import { resolveHardExcludes } from '../search/source-boost.ts';
@@ -31,7 +31,7 @@ import { GATHER_DEGRADED_PREFIX } from '../degraded-stamp.ts';
 import { DEFAULT_PAGES_BUDGET, PAGES_BLOCK_EXCERPT_FLOOR_CHARS, type PagesBudget } from './pages-budget.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { resolveSearchDateBounds } from '../search/date-bounds.ts';
-import { filterPagesToWindow, parseTemporalWindow, type TemporalWindow } from './temporal-window.ts';
+import { filterPagesToWindow, type TemporalWindow } from './temporal-window.ts';
 import { pageContentDate } from './temporal-context.ts';
 import { sanitizeQueryForPrompt } from '../search/expansion.ts';
 import { evidenceTitle } from '../search/evidence-date.ts';
@@ -148,31 +148,10 @@ interface GatherDateBounds {
   beforeDateInclusive?: boolean;
 }
 
-function parseIsoMicros(raw: string | Date | null | undefined): bigint | null {
-  if (raw == null) return null;
-  if (raw instanceof Date) return Number.isFinite(raw.getTime()) ? BigInt(raw.getTime()) * 1000n : null;
-  const s = String(raw).trim();
-  if (!s) return null;
-  try {
-    return parseStrictUtcMicros(s).micros;
-  } catch {
-    return null;
-  }
-}
-
-function resolvePartialOrSearchBound(raw: string, boundary: 'since' | 'until'): { iso: string; inclusive: boolean } {
+function resolvePartialOrSearchBound(raw: string, boundary: 'since' | 'until'): UtcDateBound {
   const s = raw.trim();
-  if (boundary === 'until' && s === '9999-12-31') {
-    return { iso: '9999-12-31T23:59:59.999999Z', inclusive: true };
-  }
-  if (/^\d{4}(?:-\d{2})?$/.test(s)) {
-    const win = parseTemporalWindow(boundary === 'since' ? s : undefined, boundary === 'until' ? s : undefined);
-    const ms = boundary === 'since' ? win?.startMs : win?.endMs;
-    if (ms === null || ms === undefined || !Number.isFinite(ms)) {
-      throw new TypeError(`invalid ${boundary} value: ${JSON.stringify(raw)}`);
-    }
-    return { iso: normalizeStrictUtcTimestamp(new Date(ms).toISOString(), boundary), inclusive: true };
-  }
+  const partial = resolvePartialUtcBound(s, boundary);
+  if (partial) return partial;
   const resolved = resolveSearchDateBounds(boundary === 'since' ? { since: s } : { until: s });
   const bound = boundary === 'since' ? resolved.afterDate : resolved.beforeDate;
   const inclusive = boundary === 'since' ? resolved.afterDateInclusive === true : resolved.beforeDateInclusive === true;
@@ -181,74 +160,34 @@ function resolvePartialOrSearchBound(raw: string, boundary: 'since' | 'until'): 
 }
 
 function resolveGatherDateBounds(opts: ThinkGatherOpts): GatherDateBounds {
-  const out: GatherDateBounds = {};
+  let lower: UtcDateBound | undefined;
+  let upper: UtcDateBound | undefined;
   if (opts.afterDate !== undefined) {
-    out.afterDate = normalizeStrictUtcTimestamp(opts.afterDate, 'afterDate');
-    out.afterDateInclusive = opts.afterDateInclusive;
+    lower = { iso: normalizeStrictUtcTimestamp(opts.afterDate, 'afterDate'), inclusive: opts.afterDateInclusive === true };
   }
   if (opts.beforeDate !== undefined) {
-    out.beforeDate = normalizeStrictUtcTimestamp(opts.beforeDate, 'beforeDate');
-    out.beforeDateInclusive = opts.beforeDateInclusive;
+    upper = { iso: normalizeStrictUtcTimestamp(opts.beforeDate, 'beforeDate'), inclusive: opts.beforeDateInclusive === true };
   }
   if (opts.since !== undefined && opts.since.trim() !== '') {
     const r = resolvePartialOrSearchBound(opts.since, 'since');
-    out.afterDate = r.iso;
-    out.afterDateInclusive = r.inclusive;
+    lower = lower ? resolveTighterLowerBound(lower, r) : r;
   }
   if (opts.until !== undefined && opts.until.trim() !== '') {
     const r = resolvePartialOrSearchBound(opts.until, 'until');
-    out.beforeDate = r.iso;
-    out.beforeDateInclusive = r.inclusive;
+    upper = upper ? resolveTighterUpperBound(upper, r) : r;
   }
   if (opts.window && opts.windowSource === 'caller') {
-    if (!out.afterDate && opts.window.startMs !== null) {
-      out.afterDate = normalizeStrictUtcTimestamp(new Date(opts.window.startMs).toISOString(), 'window.startMs');
-      out.afterDateInclusive = true;
+    if (!lower && opts.window.startMs !== null) {
+      lower = { iso: normalizeStrictUtcTimestamp(new Date(opts.window.startMs).toISOString(), 'window.startMs'), inclusive: true };
     }
-    if (!out.beforeDate && opts.window.endMs !== null) {
-      out.beforeDate = normalizeStrictUtcTimestamp(new Date(opts.window.endMs).toISOString(), 'window.endMs');
-      out.beforeDateInclusive = true;
+    if (!upper && opts.window.endMs !== null) {
+      upper = { iso: normalizeStrictUtcTimestamp(new Date(opts.window.endMs).toISOString(), 'window.endMs'), inclusive: true };
     }
   }
-  return out;
-}
-
-function timestampInBounds(micros: bigint | null, bounds: GatherDateBounds): boolean {
-  if (!bounds.afterDate && !bounds.beforeDate) return true;
-  if (micros === null) return false;
-  if (bounds.afterDate) {
-    const afterUs = parseIsoMicros(bounds.afterDate);
-    if (afterUs === null) return false;
-    if (bounds.afterDateInclusive ? micros < afterUs : micros <= afterUs) return false;
-  }
-  if (bounds.beforeDate) {
-    const beforeUs = parseIsoMicros(bounds.beforeDate);
-    if (beforeUs === null) return false;
-    if (bounds.beforeDateInclusive ? micros > beforeUs : micros >= beforeUs) return false;
-  }
-  return true;
-}
-
-function pageRowInBounds(page: Pick<Page, 'effective_date' | 'updated_at' | 'created_at'>, bounds: GatherDateBounds): boolean {
-  const micros = parseIsoMicros(page.effective_date) ?? parseIsoMicros(page.updated_at) ?? parseIsoMicros(page.created_at);
-  return timestampInBounds(micros, bounds);
-}
-
-async function eligibleRefKeys(
-  engine: BrainEngine,
-  refs: Array<{ slug: string; source_id: string }>,
-  bounds: GatherDateBounds,
-  scope: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean },
-): Promise<Set<string>> {
-  const dedup = new Map<string, { slug: string; source_id: string }>();
-  for (const r of refs) dedup.set(`${r.source_id}::${r.slug}`, r);
-  if (dedup.size === 0) return new Set();
-  const dates = await engine.getEffectiveDates([...dedup.values()], scope);
-  const ok = new Set<string>();
-  for (const [key, dt] of dates) {
-    if (timestampInBounds(parseIsoMicros(dt), bounds)) ok.add(key);
-  }
-  return ok;
+  return {
+    ...(lower ? { afterDate: lower.iso, afterDateInclusive: lower.inclusive } : {}),
+    ...(upper ? { beforeDate: upper.iso, beforeDateInclusive: upper.inclusive } : {}),
+  };
 }
 
 export async function runGather(
@@ -299,7 +238,11 @@ export async function runGather(
 
   const filterSearchHitsByBounds = async (hits: SearchResult[]): Promise<SearchResult[]> => {
     if (!hasDateBounds || hits.length === 0) return hits;
-    const ok = await eligibleRefKeys(engine, hits.map(h => ({ slug: h.slug, source_id: h.source_id ?? opts.sourceId ?? 'default' })), resolvedBounds, pageScope);
+    const ok = await filterPageRefsByTemporalBounds(
+      engine,
+      hits.map(h => ({ slug: h.slug, source_id: h.source_id ?? opts.sourceId ?? 'default' })),
+      { ...pageScope, ...resolvedBounds },
+    );
     return hits.filter(h => ok.has(`${h.source_id ?? opts.sourceId ?? 'default'}::${h.slug}`));
   };
 
@@ -319,21 +262,33 @@ export async function runGather(
       onMeta,
     })).then(filterSearchHitsByBounds),
     (() => {
-      const boundAfterMs = resolvedBounds.afterDate ? parseStrictUtcMicros(resolvedBounds.afterDate, 'afterDate').ms : null;
-      const boundBeforeMs = resolvedBounds.beforeDate ? parseStrictUtcMicros(resolvedBounds.beforeDate, 'beforeDate').ms : null;
-      const effAfterMs = window.startMs !== null && boundAfterMs !== null ? Math.max(window.startMs, boundAfterMs) : (window.startMs ?? boundAfterMs);
-      const effBeforeMs = window.endMs !== null && boundBeforeMs !== null ? Math.min(window.endMs, boundBeforeMs) : (window.endMs ?? boundBeforeMs);
-      if (effAfterMs !== null && effBeforeMs !== null && effAfterMs > effBeforeMs) {
+      const boundAfter = resolvedBounds.afterDate ? parseStrictUtcMicros(resolvedBounds.afterDate, 'afterDate') : null;
+      const boundBefore = resolvedBounds.beforeDate ? parseStrictUtcMicros(resolvedBounds.beforeDate, 'beforeDate') : null;
+      const effAfterIso = window.startMs !== null && boundAfter !== null
+        ? (boundAfter.micros >= BigInt(window.startMs) * 1000n ? resolvedBounds.afterDate! : new Date(window.startMs).toISOString())
+        : (resolvedBounds.afterDate ?? (window.startMs !== null ? new Date(window.startMs).toISOString() : undefined));
+      const effBeforeIso = window.endMs !== null && boundBefore !== null
+        ? (boundBefore.micros <= BigInt(window.endMs) * 1000n ? resolvedBounds.beforeDate! : new Date(window.endMs).toISOString())
+        : (resolvedBounds.beforeDate ?? (window.endMs !== null ? new Date(window.endMs).toISOString() : undefined));
+      if (effAfterIso && effBeforeIso && parseStrictUtcMicros(effAfterIso, 'afterDate').micros > parseStrictUtcMicros(effBeforeIso, 'beforeDate').micros) {
         return Promise.resolve([] as Page[]);
       }
       return engine.listPages({
-        ...(effAfterMs !== null ? { effective_after: new Date(effAfterMs).toISOString() } : {}),
-        ...(effBeforeMs !== null ? { effective_before: new Date(effBeforeMs).toISOString() } : {}),
+        ...(effAfterIso ? { effective_after: effAfterIso } : {}),
+        ...(effBeforeIso ? { effective_before: effBeforeIso } : {}),
         limit: 50, ...pageScope,
         excludeSlugPrefixes: resolveHardExcludes(),
       });
     })().then(async pages => {
-      const checked = hasDateBounds ? pages.filter(p => pageRowInBounds(p, resolvedBounds)) : pages;
+      let checked = pages;
+      if (hasDateBounds && pages.length > 0) {
+        const ok = await filterPageRefsByTemporalBounds(
+          engine,
+          pages.map(p => ({ slug: p.slug, source_id: p.source_id ?? opts.sourceId ?? 'default' })),
+          { ...pageScope, ...resolvedBounds },
+        );
+        checked = pages.filter(p => ok.has(`${p.source_id ?? opts.sourceId ?? 'default'}::${p.slug}`));
+      }
       const leads = await visibleLeads(checked);
       return checked.map((page, rank) => toSearchResult(page, rank, leads[rank]!));
     }).catch((e) => {
@@ -443,8 +398,7 @@ export async function runGather(
     }
     const winnerSource = await resolveAnchorSourceWithTemporalBounds(engine, slug, { ...pageScope, ...resolvedBounds });
     if (!winnerSource) return null;
-    const page = await engine.getPage(slug, { ...pageScope, sourceId: winnerSource, sourceIds: undefined });
-    return page && pageRowInBounds(page, resolvedBounds) ? page : null;
+    return engine.getPage(slug, { ...pageScope, sourceId: winnerSource, sourceIds: undefined });
   };
   const anchorPagePromise: Promise<Page | null> = opts.anchor
     ? resolveAnchorPage().catch((e) => {
@@ -463,7 +417,7 @@ export async function runGather(
   // Diagnostics honesty: count hybrid's own hits BEFORE the synthetic
   // anchor row is (possibly) unshifted below.
   const pagesFromHybrid = pages.length;
-  const anchorEligible = Boolean(anchorPage && (!hasDateBounds || pageRowInBounds(anchorPage, resolvedBounds)));
+  const anchorEligible = Boolean(anchorPage);
 
   if (opts.anchor && !anchorEligible && !anchorHydrateFailed) {
     // The anchor slug resolves to no eligible page (typo, wrong source scope,
