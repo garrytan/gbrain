@@ -119,6 +119,13 @@ export interface VectorSearchStatement {
 export const INDEX_WALK_PAGE_COLUMNS = ['id', 'slug', 'source_id', 'title', 'type', 'frontmatter', 'deleted_at', 'updated_at', 'effective_date',
   'effective_date_source', 'trust_tier', 'body_generation', 'chunker_version', 'knowledge_revision', 'text_projection_revision', 'page_readers', 'folder_rule_ids'] as const;
 
+/**
+ * The chunk columns the index walk reads for the surviving <= innerLimit hits,
+ * probed by key after page/source/visibility filtering. Named, never `*`:
+ * vectors and tsvectors stay out of the probe, and rejected rows never touch it.
+ */
+export const INDEX_WALK_CHUNK_COLUMNS = ['id', 'chunk_index', 'chunk_text', 'chunk_source', 'embedded_text_hash'] as const;
+
 /** Raw rows the index walk orders per window slot, so page filters can drop some and still fill the window. */
 export const INDEX_WALK_OVERFETCH = 2;
 
@@ -465,6 +472,7 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
     : resolvedCol.name === 'embedding_multimodal' ? '' : `AND cc.modality = 'text'`;
   // v0.26.5: visibility in the inner CTE so hidden rows never take candidate slots.
   const visibilityClause = buildVisibilityClause('p', 's', { ...opts, chunkAlias: 'cc' });
+  const walkVisibilityClause = buildVisibilityClause('p', 's', { ...opts, chunkAlias: 'ann' });
   const pageVisibilityClause = buildVisibilityClause('p', 's', opts);
   const candidateFrom = (generation: string) => `FROM content_chunks cc
         JOIN pages p ON p.id = cc.page_id
@@ -500,8 +508,8 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
   };
 
   const indexWalkCandidates = `
-      WITH ann AS MATERIALIZED (
-        SELECT cc.id, cc.${col} <=> ${castSql} AS distance
+      WITH ann AS NOT MATERIALIZED (
+        SELECT cc.id, cc.page_id, cc.body_generation, cc.${col} <=> ${castSql} AS distance
         FROM content_chunks cc
         WHERE cc.${col} IS NOT NULL ${modalityFilter}
           ${chunkFilters.join('\n          ')}
@@ -509,26 +517,32 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
         ORDER BY cc.${col} <=> ${castSql}
         LIMIT ${innerLimitParam}::int * ${overfetch}
       ),
-      hnsw_candidates AS (
+      walk_hits AS NOT MATERIALIZED (
         SELECT
-          ${candidateColumns}
-          ${hashCurrent} AS hash_current,
-          1 - ann.distance AS raw_score
+          ann.id AS walk_chunk_id,
+          ann.distance AS walk_distance,
+          p.*
         FROM ann
-        -- Key probes behind OFFSET 0 fences: one chunk and one page lookup per
-        -- ANN row, so the plan is bounded by the window whatever the scope
-        -- size or page-filter estimate. A plain join let the planner
-        -- materialize the whole scope's chunk-page join under the ANN loop
-        -- and rescan it per row, spilling past work_mem on large scopes (#6728).
-        CROSS JOIN LATERAL (SELECT * FROM content_chunks c WHERE c.id = ann.id OFFSET 0) cc
-        CROSS JOIN LATERAL (SELECT ${INDEX_WALK_PAGE_COLUMNS.map(c => `pg.${c}`).join(', ')} FROM pages pg WHERE pg.id = cc.page_id OFFSET 0) p
+        -- Key probes behind OFFSET 0 fences: one page and source lookup per
+        -- streamed ANN row, stopping as soon as innerLimit eligible rows pass
+        -- page filters and visibility (#6728, GST-7032). A plain join let the
+        -- planner materialize the whole scope's chunk-page join under the ANN
+        -- loop and rescan it per row, spilling past work_mem on large scopes.
+        CROSS JOIN LATERAL (SELECT ${INDEX_WALK_PAGE_COLUMNS.map(c => `pg.${c}`).join(', ')} FROM pages pg WHERE pg.id = ann.page_id OFFSET 0) p
         CROSS JOIN LATERAL (SELECT src.archived FROM sources src WHERE src.id = p.source_id OFFSET 0) s
         WHERE true
           ${pageFilters.join('\n          ')}
           ${hardExcludeClause}
-          ${visibilityClause}
-        ORDER BY ann.distance, ann.id
+          ${walkVisibilityClause}
         LIMIT ${innerLimitParam}::int
+      ),
+      hnsw_candidates AS (
+        SELECT
+          ${candidateColumns}
+          ${hashCurrent} AS hash_current,
+          1 - p.walk_distance AS raw_score
+        FROM walk_hits p
+        CROSS JOIN LATERAL (SELECT ${INDEX_WALK_CHUNK_COLUMNS.map(c => `c.${c}`).join(', ')} FROM content_chunks c WHERE c.id = p.walk_chunk_id OFFSET 0) cc
       ),`;
 
   const scopeScanCandidates = `
