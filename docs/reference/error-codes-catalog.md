@@ -8260,14 +8260,14 @@ More: [docs/guides/wakeshift.md#troubleshooting](../../docs/guides/wakeshift.md#
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The week-one discovery tip was already dismissed and cannot be snoozed; nothing changed. | Once dismissed, the tip is permanently off for this brain. | Run gbrain features anytime to scan unused features on demand, or gbrain notices week1 status to inspect its state. | user | `repeat the read that failed` | 1 | no |
+| The week-one discovery tip was already dismissed and cannot be snoozed; nothing changed. | Once dismissed, the tip is permanently off for this brain. | Run gbrain features anytime to scan unused features on demand, or gbrain notices week1 status to inspect its state. | user | `repeat the read that failed` | 2 | no |
 
 <a id="week1_snooze_exhausted"></a>
 ### week1_snooze_exhausted
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The week-one discovery tip has already been snoozed once; nothing changed. | Snoozing is capped at one +7 day deferral to prevent recurring nags. | Run gbrain notices week1 dismiss to dismiss the tip or gbrain notices mute week1_discovery to turn discovery tips off. | user | `repeat the read that failed` | 1 | no |
+| The week-one discovery tip has already been snoozed once; nothing changed. | Snoozing is capped at one +7 day deferral to prevent recurring nags. | Run gbrain notices week1 dismiss to dismiss the tip or gbrain notices mute week1_discovery to turn discovery tips off. | user | `repeat the read that failed` | 2 | no |
 
 <a id="whole_class_prefer_unsupported"></a>
 ### whole_class_prefer_unsupported

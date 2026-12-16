@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { withEnv } from './helpers/with-env.ts';
 import {
+  WEEK1_FEATURE_GUIDES,
   WEEK1_NOTICE_CODE,
   dismissWeek1Discovery,
   hasMachineOutputFlag,
@@ -16,6 +17,10 @@ import {
   syncWeek1ReceiptMetadata,
   week1DiscoveryStatus,
 } from '../src/core/onboard/week1-discovery.ts';
+import { CLI_FLAG_REGISTRY } from '../src/core/cli-flag-registry.generated.ts';
+import { FIRST_SESSION_KEY, firstSessionStatus } from '../src/core/onboard/first-session.ts';
+import { INSTALL_RECEIPT_KEY } from '../src/core/onboard/setup-history.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { setNoticeMuted } from '../src/core/notice-ledger.ts';
 import { MUTEABLE_NOTICE_CODES } from '../src/core/ops/notices.ts';
 import { NOTICE_CODES, CODES } from '../src/core/error-registry.ts';
@@ -97,7 +102,7 @@ describe('WEEK1-282641 contextual discovery after a week', () => {
     const out = chunks[0]!;
     expect(out).toContain("You've been using GBrain for a week — 3 unused features that fit your setup:");
     expect(out).toContain('gbrain extract links');
-    expect(out).toContain('https://github.com/garrytan/gbrain/blob/main/docs/guides/graph-ranking.md');
+    expect(out).toContain('https://github.com/garrytan/gbrain/blob/master/docs/guides/graph-ranking.md');
     expect(out).toContain('gbrain extract timeline');
     expect(out).toContain('gbrain sources add <id> --path <path> && gbrain sync --source <id>');
     expect(out).toContain('gbrain notices week1 dismiss');
@@ -169,6 +174,14 @@ describe('WEEK1-282641 contextual discovery after a week', () => {
     expect(readWeek1CachedFeatureIds('host', BASE_NOW)).toEqual(['zero-links', 'zero-timeline']);
 
     expect(readWeek1CachedFeatureIds('host', BASE_NOW + 5 * DAY_MS)).toBeNull();
+
+    // MCP cache fallback (onboard-counts-host.json) when no fresh dedicated snapshot exists.
+    writeFileSync(
+      join(tmpHome, '.gbrain', 'onboard-counts-host.json'),
+      JSON.stringify({ at: BASE_NOW + 5 * DAY_MS, features: [{ id: 'zero-links' }, { id: 'no-sync' }, { id: 'low-coverage' }] }),
+    );
+    expect(readWeek1CachedFeatureIds('host', BASE_NOW + 5 * DAY_MS)).toEqual(['zero-links', 'low-coverage']);
+    expect(readWeek1CachedFeatureIds('host', BASE_NOW + 20 * DAY_MS)).toBeNull();
   }));
 
   test('fresh cache with <2 unused features stays silent (already adopted)', () => inTmpHome(() => {
@@ -326,7 +339,7 @@ describe('WEEK1-282641 contextual discovery after a week', () => {
     }
   }));
 
-  test('unwritable notice directory fails silent and emits zero times (F4)', () => inTmpHome(() => {
+  test('unwritable notice directory fails silent on emit and reports config_error on dismiss/later (F4)', () => inTmpHome(() => {
     syncWeek1ReceiptMetadata({ installCreatedAt: new Date(BASE_NOW - 10 * DAY_MS).toISOString(), brainId: 'host', cfg: null });
     seedUnusedFeatures(BASE_NOW);
     const dir = join(tmpHome, '.gbrain', 'notices', 'week1-discovery');
@@ -336,7 +349,98 @@ describe('WEEK1-282641 contextual discovery after a week', () => {
       now: BASE_NOW, env: humanEnv(), stderrIsTTY: true, stdoutIsTTY: true, brainId: 'host', cfg: null, write: () => { wrote = true; },
     })).toBe(false);
     expect(wrote).toBe(false);
+
+    const dErr = dismissWeek1Discovery({ now: BASE_NOW, brainId: 'host', cfg: null });
+    expect(dErr.ok).toBe(false);
+    if (!dErr.ok) expect(dErr.code).toBe('config_error');
+    const lErr = snoozeWeek1Discovery({ now: BASE_NOW, brainId: 'host', cfg: null });
+    expect(lErr.ok).toBe(false);
+    if (!lErr.ok) expect(lErr.code).toBe('config_error');
   }));
+
+  test('guide URLs use master/docsUrl (never 404 blob/main/) and honor LLMS_REPO_BASE', () => inTmpHome(() => {
+    for (const guide of Object.values(WEEK1_FEATURE_GUIDES)) {
+      expect(guide.guide).not.toContain('/blob/main/');
+      expect(guide.guide).toContain('/docs/guides/');
+    }
+    syncWeek1ReceiptMetadata({ installCreatedAt: new Date(BASE_NOW - 10 * DAY_MS).toISOString(), brainId: 'host', cfg: null });
+    seedUnusedFeatures(BASE_NOW, ['zero-links', 'no-sync']);
+    const chunks: string[] = [];
+    withEnv({ LLMS_REPO_BASE: 'https://example.com/fork/gbrain/blob/custom' }, () => {
+      expect(maybeEmitWeek1Discovery('query', ['query', 'hi'], {
+        now: BASE_NOW, env: humanEnv(), stderrIsTTY: true, stdoutIsTTY: true, brainId: 'host', cfg: null, write: c => chunks.push(c),
+      })).toBe(true);
+    });
+    expect(chunks[0]).toContain('https://example.com/fork/gbrain/blob/custom/docs/guides/graph-ranking.md');
+    expect(chunks[0]).toContain('https://example.com/fork/gbrain/blob/custom/docs/guides/live-sync.md');
+  }));
+
+  test('shared brain via config.json brain.audience=shared and GBRAIN_ENFORCED_MEMBER stay silent and write no claim', () => inTmpHome(() => {
+    const sharedCfg = { brain: { audience: 'shared' } } as any;
+    syncWeek1ReceiptMetadata({ installCreatedAt: new Date(BASE_NOW - 10 * DAY_MS).toISOString(), brainId: 'host', cfg: sharedCfg });
+    seedUnusedFeatures(BASE_NOW);
+    expect(week1DiscoveryStatus({ now: BASE_NOW, brainId: 'host', cfg: sharedCfg }).reason).toBe('shared_brain');
+    expect(maybeEmitWeek1Discovery('query', ['query', 'x'], {
+      now: BASE_NOW, env: humanEnv(), stderrIsTTY: true, stdoutIsTTY: true, brainId: 'host', cfg: sharedCfg,
+    })).toBe(false);
+
+    // Enforced-member shell must never emit or burn owner's .shown-1 claim.
+    syncWeek1ReceiptMetadata({ installCreatedAt: new Date(BASE_NOW - 10 * DAY_MS).toISOString(), brainId: 'host', cfg: null });
+    const enforcedEnv = humanEnv({ GBRAIN_ENFORCED_MEMBER: 'member-1' });
+    expect(week1DiscoveryStatus({ now: BASE_NOW, brainId: 'host', cfg: null, env: enforcedEnv }).reason).toBe('enforced_member');
+    expect(maybeEmitWeek1Discovery('query', ['query', 'x'], {
+      now: BASE_NOW, env: enforcedEnv, stderrIsTTY: true, stdoutIsTTY: true, brainId: 'host', cfg: null,
+    })).toBe(false);
+    expect(week1DiscoveryStatus({ now: BASE_NOW, brainId: 'host', cfg: null }).shown_count).toBe(0);
+  }));
+
+  describe('firstSessionStatus metadata mirror', () => {
+    let engine: PGLiteEngine;
+    beforeAll(async () => {
+      engine = new PGLiteEngine();
+      await engine.connect({ engine: 'pglite' } as never);
+      await engine.initSchema();
+    });
+    afterAll(async () => {
+      await engine.disconnect();
+    });
+
+    test('mirrors pre-existing onboarding stop and shared audience into week1 metadata', async () => {
+      await withEnv({ GBRAIN_HOME: tmpHome, HOME: tmpHome }, async () => {
+        const createdAt = new Date(BASE_NOW - 10 * DAY_MS).toISOString();
+        await engine.setConfig(INSTALL_RECEIPT_KEY, JSON.stringify({
+          version: 1, install_id: 'inst-1', created_at: createdAt, created_by: 'setup', harness: 'claude-code', eligible: true, stages: {},
+        }));
+        await engine.setConfig(FIRST_SESSION_KEY, JSON.stringify({
+          version: 1, install_id: 'inst-1', delivered: [], reservations: [],
+          stopped: { at: new Date(BASE_NOW - 8 * DAY_MS).toISOString(), by: 'cli' },
+        }));
+        const s1 = await firstSessionStatus(engine, { now: new Date(BASE_NOW) });
+        expect(s1.reason).toBe('stopped');
+        expect(week1DiscoveryStatus({ now: BASE_NOW, brainId: 'host', cfg: null }).reason).toBe('onboarding_off');
+
+        await engine.executeRaw('DELETE FROM config WHERE key = $1', [FIRST_SESSION_KEY]);
+        await engine.setConfig('brain.audience', 'shared');
+        const tmp2 = mkdtempSync(join(tmpdir(), 'gbrain-week1-shared-'));
+        try {
+          await withEnv({ GBRAIN_HOME: tmp2, HOME: tmp2 }, async () => {
+            const s2 = await firstSessionStatus(engine, { now: new Date(BASE_NOW) });
+            expect(s2.reason).toBe('not_personal');
+            expect(week1DiscoveryStatus({ now: BASE_NOW, brainId: 'host', cfg: null }).reason).toBe('shared_brain');
+          });
+        } finally {
+          rmSync(tmp2, { recursive: true, force: true });
+        }
+      });
+    });
+  });
+
+  test('features flag registry is not polluted with week1-discovery output flags', () => {
+    const flags = CLI_FLAG_REGISTRY.features ?? [];
+    for (const bad of ['--tools-json', '--progress-json', '--ndjson', '--raw', '--format']) {
+      expect(flags).not.toContain(bad);
+    }
+  });
 
   test('CLI subprocess: engine-free notices week1 controls & mute succeed even with unusable DB path, and --json stdout stays clean (F1/F3/F5)', () => inTmpHome(() => {
     mkdirSync(join(tmpHome, '.gbrain'), { recursive: true });
@@ -361,7 +465,7 @@ describe('WEEK1-282641 contextual discovery after a week', () => {
     expect(JSON.parse(l1.stdout).snooze_count).toBe(1);
 
     const l2 = runCli(['notices', 'week1', 'later', '--json']);
-    expect(l2.status).toBe(2);
+    expect(l2.status).toBe(CODES.week1_snooze_exhausted.exit ?? 1);
     const l2Doc = JSON.parse(l2.stdout);
     expect(l2Doc.code).toBe('week1_snooze_exhausted');
     expect(l2Doc.side_effect).toBe('none');
@@ -372,6 +476,13 @@ describe('WEEK1-282641 contextual discovery after a week', () => {
     const d2 = runCli(['notices', 'week1', 'dismiss', '--json']);
     expect(d2.status).toBe(0);
     expect(JSON.parse(d2.stdout).already).toBe(true);
+
+    const afterDismiss = runCli(['notices', 'week1', 'later', '--json']);
+    expect(afterDismiss.status).toBe(CODES.week1_already_dismissed.exit ?? 1);
+    expect(JSON.parse(afterDismiss.stdout).code).toBe('week1_already_dismissed');
+
+    const invalid = runCli(['notices', 'week1', 'bogus']);
+    expect(invalid.status).toBe(2);
 
     const m = runCli(['notices', 'mute', 'week1_discovery', '--json']);
     expect(m.status).toBe(0);

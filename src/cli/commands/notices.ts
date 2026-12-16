@@ -59,19 +59,25 @@ export async function run(args: string[]): Promise<void> {
     }
     if (arg2 === 'dismiss') {
       const r = dismissWeek1Discovery();
+      if (!r.ok) {
+        setCliExitVerdict(writeCliError(opError(r.code, r.message, r.suggestion, {
+          why: r.why,
+          fix: { argv: r.fix_command.split(' '), consent: [], actor: 'user', requires_exclusive: false, why: r.why },
+        }), 'notices', { json, extra: { side_effect: r.side_effect, recovery: r.fix_command } }));
+        return;
+      }
       await writeStdoutFinal(json
         ? `${JSON.stringify(r, null, 2)}\n`
-        : `Week-one discovery tip dismissed${r.ok && r.action === 'dismiss' && r.already ? ' (already dismissed)' : ''}.\n`);
+        : `Week-one discovery tip dismissed${r.already ? ' (already dismissed)' : ''}.\n`);
       return;
     }
     if (arg2 === 'later') {
       const r = snoozeWeek1Discovery();
       if (!r.ok) {
-        writeCliError(opError(r.code, r.message, r.suggestion, {
+        setCliExitVerdict(writeCliError(opError(r.code, r.message, r.suggestion, {
           why: r.why,
           fix: { argv: r.fix_command.split(' '), consent: [], actor: 'user', requires_exclusive: false, why: r.why },
-        }), 'notices', { json, extra: { side_effect: r.side_effect, recovery: r.fix_command } });
-        setCliExitVerdict(r.exitCode);
+        }), 'notices', { json, extra: { side_effect: r.side_effect, recovery: r.fix_command } }));
         return;
       }
       await writeStdoutFinal(json

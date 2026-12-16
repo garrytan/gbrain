@@ -348,13 +348,11 @@ async function main() {
   // v0.42 self-upgrade: ride this invocation as an update heartbeat. Cache-read-
   // only, fail-open, never blocks. Skips the update path's own commands + sets
   // GBRAIN_SKIP_STARTUP_HOOKS for their children. Runs for every real command.
+  let backupNagEmitted = false;
   if (!helpRequested) {
     maybeEmitUpdateMarker(command, args);
-
-    // Monthly backup-coverage nag + one-time week-1 discovery tip (engine-free, fail-open).
     const { maybeEmitBackupNag } = await import('../core/backup/status-file.ts');
-    const backupNagEmitted = maybeEmitBackupNag(command, { quiet: getCliOptions().quiet === true });
-    if (process.stderr.isTTY && process.stdout.isTTY) (await import('../core/onboard/week1-discovery.ts')).maybeEmitWeek1Discovery(command, rawArgs, { quiet: cliOpts.quiet, progressJson: cliOpts.progressJson, backupNagEmitted });
+    backupNagEmitted = maybeEmitBackupNag(command, { quiet: getCliOptions().quiet === true });
     // #5137: once per process, when an env key shadows a different config key; never from hook commands.
     if (command !== 'hook') (await import('../core/ai/key-warnings.ts')).warnShadowedProviderKeys();
   }
@@ -511,6 +509,7 @@ async function main() {
     const curated = await curatedFlagError(command, subArgs);
     if (curated) exitCliError(curated, command);
   }
+  if (!helpRequested && process.stderr.isTTY && process.stdout.isTTY && (cliOps.has(command) || cliAliases.has(command) || CLI_ONLY.has(command))) (await import('../core/onboard/week1-discovery.ts')).maybeEmitWeek1Discovery(command, rawArgs, { quiet: cliOpts.quiet, progressJson: cliOpts.progressJson, backupNagEmitted });
 
   // DB-free durability pull (v0.42.44 D2): the harden cron calls
   // `gbrain sources pull --path <dir>` every ~30 min. It must NOT open PGLite

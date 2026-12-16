@@ -7,8 +7,9 @@
  * content, never sends telemetry, never auto-enables anything, never registers
  * cron, and leaves --json / piped / non-TTY / agent / MCP output byte-identical.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { docsUrl } from '../agent-output.ts';
 import { gbrainPath, isThinClient, loadConfigFileOnly, type GBrainConfig } from '../config.ts';
 import { behaviorBrainKey } from '../behavior-change-notice.ts';
 import { HOST_BRAIN_ID } from '../brain-registry.ts';
@@ -19,60 +20,75 @@ import { isHumanTerminal } from '../interaction.ts';
 import { mutedNoticeCodes } from '../notice-ledger.ts';
 import { BACKUP_CLI_NAG_SKIP, loadBackupStatus } from '../backup/status-file.ts';
 import { isOnboardNudgeMuted } from './mcp-onboarding.ts';
+import {
+  atomicWriteJson,
+  featureSnapshotPath,
+  recordWeek1FeatureSnapshot,
+  safeWeek1Id,
+  week1Dir,
+  type Week1FeatureSnapshot,
+} from './week1-snapshot.ts';
+
+export { recordWeek1FeatureSnapshot, type Week1FeatureSnapshot };
 
 export const WEEK1_NOTICE_CODE = 'week1_discovery' as const;
 export const WEEK1_MIN_AGE_DAYS = 7;
 export const WEEK1_SNOOZE_DAYS = 7;
 export const WEEK1_CACHE_MAX_AGE_DAYS = 14;
-export const WEEK1_GUIDE_BASE = 'https://github.com/garrytan/gbrain/blob/main/docs/guides';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const defaultEnv = (): NodeJS.ProcessEnv => process.env;
 
 export interface Week1FeatureGuide {
   id: string;
   title: string;
   detail: string;
   example: string;
+  guidePath: string;
   guide: string;
 }
 
-export const WEEK1_FEATURE_GUIDES: Readonly<Record<string, Week1FeatureGuide>> = {
-  'zero-links': {
+const GUIDE_SPECS: ReadonlyArray<Omit<Week1FeatureGuide, 'guide'>> = [
+  {
     id: 'zero-links',
     title: 'Link graph & entity ranking',
     detail: 'connect pages into a navigable knowledge graph',
     example: 'gbrain extract links',
-    guide: `${WEEK1_GUIDE_BASE}/graph-ranking.md`,
+    guidePath: 'docs/guides/graph-ranking.md',
   },
-  'zero-timeline': {
+  {
     id: 'zero-timeline',
     title: 'Time-aware recall & timeline',
     detail: 'extract structured dated events for "when did X happen?"',
     example: 'gbrain extract timeline',
-    guide: `${WEEK1_GUIDE_BASE}/time-aware-recall.md`,
+    guidePath: 'docs/guides/time-aware-recall.md',
   },
-  'no-sync': {
+  {
     id: 'no-sync',
     title: 'Live git sync',
     detail: 'wire a local repo source so edits stay indexed automatically',
     example: 'gbrain sources add <id> --path <path> && gbrain sync --source <id>',
-    guide: `${WEEK1_GUIDE_BASE}/live-sync.md`,
+    guidePath: 'docs/guides/live-sync.md',
   },
-  'no-integrations': {
+  {
     id: 'no-integrations',
     title: 'Chat & source integrations',
     detail: 'connect email, calendar, or chat history recipes',
     example: 'gbrain integrations list',
-    guide: `${WEEK1_GUIDE_BASE}/chat-connectors.md`,
+    guidePath: 'docs/guides/chat-connectors.md',
   },
-  'low-coverage': {
+  {
     id: 'low-coverage',
     title: 'Full semantic search coverage',
     detail: 'embed remaining chunks for hybrid semantic recall',
     example: 'gbrain embed --stale',
-    guide: `${WEEK1_GUIDE_BASE}/search-modes.md`,
+    guidePath: 'docs/guides/search-modes.md',
   },
-};
+];
+
+export const WEEK1_FEATURE_GUIDES: Readonly<Record<string, Week1FeatureGuide>> = Object.fromEntries(
+  GUIDE_SPECS.map(spec => [spec.id, { ...spec, guide: docsUrl(spec.guidePath) }]),
+);
 
 export const WEEK1_CLI_SKIP: ReadonlySet<string> = new Set([
   ...BACKUP_CLI_NAG_SKIP,
@@ -99,12 +115,6 @@ export interface Week1State {
   dismissed_at?: string;
   snoozed_until?: string;
   snooze_count?: number;
-}
-
-export interface Week1FeatureSnapshot {
-  version: 1;
-  at: number;
-  ids: string[];
 }
 
 export interface Week1FeatureCardItem {
@@ -147,13 +157,27 @@ export interface Week1Status {
   cached_feature_ids: string[] | null;
 }
 
-export interface Week1DismissResult {
-  ok: true;
-  action: 'dismiss';
-  already: boolean;
-  dismissed_at: string;
-  brain_key: string;
+export interface Week1ControlError {
+  ok: false;
+  action: 'dismiss' | 'later';
+  code: 'week1_snooze_exhausted' | 'week1_already_dismissed' | 'config_error';
+  exitCode: 1 | 2;
+  message: string;
+  why: string;
+  suggestion: string;
+  fix_command: string;
+  side_effect: 'none';
 }
+
+export type Week1DismissResult =
+  | {
+      ok: true;
+      action: 'dismiss';
+      already: boolean;
+      dismissed_at: string;
+      brain_key: string;
+    }
+  | Week1ControlError;
 
 export type Week1SnoozeResult =
   | {
@@ -163,48 +187,16 @@ export type Week1SnoozeResult =
       snooze_count: number;
       brain_key: string;
     }
-  | {
-      ok: false;
-      action: 'later';
-      code: 'week1_snooze_exhausted' | 'week1_already_dismissed';
-      exitCode: 2;
-      message: string;
-      why: string;
-      suggestion: string;
-      fix_command: string;
-      side_effect: 'none';
-    };
+  | Week1ControlError;
 
 export type Week1ControlResult = Week1DismissResult | Week1SnoozeResult;
 
-const safeId = (s: string) => s.replace(/[^A-Za-z0-9_.-]/g, '_');
-
-function week1Dir(): string {
-  return gbrainPath('notices', 'week1-discovery');
-}
-
 function statePath(brainKey: string): string {
-  return join(week1Dir(), `${safeId(brainKey)}.json`);
+  return join(week1Dir(), `${safeWeek1Id(brainKey)}.json`);
 }
 
 function claimPath(brainKey: string, slot: 1 | 2): string {
-  return join(week1Dir(), `${safeId(brainKey)}.shown-${slot}`);
-}
-
-function featureSnapshotPath(brainId: string): string {
-  return join(week1Dir(), `features-${safeId(brainId)}.json`);
-}
-
-function atomicWriteJson(filePath: string, value: unknown): boolean {
-  try {
-    mkdirSync(dirname(filePath), { recursive: true });
-    const tmp = `${filePath}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-    writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-    renameSync(tmp, filePath);
-    return true;
-  } catch {
-    return false;
-  }
+  return join(week1Dir(), `${safeWeek1Id(brainKey)}.shown-${slot}`);
 }
 
 function readState(brainKey: string): Week1State {
@@ -279,20 +271,6 @@ function loadDeclinedFeatureIds(): ReadonlySet<string> {
   }
 }
 
-/** Persist non-content unused-feature IDs whenever gbrain features or pitchableFeatures runs. Fail-open. */
-export function recordWeek1FeatureSnapshot(
-  recommendations: ReadonlyArray<{ id: string }>,
-  opts: { brainId?: string; now?: number } = {},
-): void {
-  try {
-    const { brainId } = resolveCurrentBrain({ brainId: opts.brainId, cfg: null });
-    const ids = [...new Set(recommendations.map(r => r.id).filter(id => Object.hasOwn(WEEK1_FEATURE_GUIDES, id)))];
-    const snap: Week1FeatureSnapshot = { version: 1, at: opts.now ?? Date.now(), ids };
-    atomicWriteJson(featureSnapshotPath(brainId), snap);
-  } catch { // silent-read-ok: local feature snapshot is best-effort and never blocks gbrain features
-  }
-}
-
 /** Sync local non-content install receipt timestamp and audience (called from first-session). Fail-open. */
 export function syncWeek1ReceiptMetadata(opts: {
   installCreatedAt?: string | null;
@@ -329,28 +307,34 @@ export function recordWeek1OnboardingStopped(opts: { at?: string; brainId?: stri
   }
 }
 
-/** Read cached unused-feature IDs (<=14d freshness) from week1 snapshot or mcp-onboarding cache; null when cold/stale. */
-export function readWeek1CachedFeatureIds(brainId: string, now: number = Date.now()): string[] | null {
+/**
+ * Read fresh (<14d) unused feature IDs from local caches (dedicated snapshot or
+ * mcp-onboarding cache). Returns null if no fresh cache is available (triggers
+ * the clean 1-line fallback). Filters out declined offers.
+ */
+export function readWeek1CachedFeatureIds(brainId: string, now = Date.now()): string[] | null {
   const maxAgeMs = WEEK1_CACHE_MAX_AGE_DAYS * DAY_MS;
   const declined = loadDeclinedFeatureIds();
 
-  // 1. Dedicated per-brain snapshot written by gbrain features / pitchableFeatures.
+  // 1. Dedicated snapshot written by gbrain features.
   try {
     const raw = JSON.parse(readFileSync(featureSnapshotPath(brainId), 'utf8')) as Partial<Week1FeatureSnapshot>;
-    if (raw && raw.version === 1 && typeof raw.at === 'number' && now - raw.at <= maxAgeMs && Array.isArray(raw.ids)) {
+    if (raw && raw.version === 1 && typeof raw.at === 'number' && Number.isFinite(raw.at) && now - raw.at >= 0 && now - raw.at <= maxAgeMs && Array.isArray(raw.ids)) {
       return raw.ids
         .filter((id): id is string => typeof id === 'string' && Object.hasOwn(WEEK1_FEATURE_GUIDES, id) && !declined.has(id))
         .slice(0, 3);
     }
-  } catch { // silent-read-ok: missing dedicated week1 feature snapshot falls back to mcp-onboarding cache
+  } catch { // silent-read-ok: missing or corrupt feature snapshot falls through to mcp-onboarding cache
   }
 
-  // 2. Fallback to existing stdio MCP onboarding cache (accept <=14d freshness for CLI discovery).
+  // 2. Fallback to existing mcp-onboarding cache file if fresh (<14d).
   try {
-    const mcpPath = gbrainPath(`onboard-counts-${brainId.replace(/[^A-Za-z0-9_-]/g, '_')}.json`);
-    const raw = JSON.parse(readFileSync(mcpPath, 'utf8')) as { at?: unknown; features?: Array<{ id?: unknown }> };
-    if (typeof raw?.at === 'number' && now - raw.at <= maxAgeMs && Array.isArray(raw.features)) {
-      return raw.features
+    const mcpCache = JSON.parse(readFileSync(gbrainPath(`onboard-counts-${safeWeek1Id(brainId)}.json`), 'utf8')) as {
+      at?: number;
+      features?: Array<{ id?: string }>;
+    };
+    if (mcpCache && typeof mcpCache.at === 'number' && Number.isFinite(mcpCache.at) && now - mcpCache.at >= 0 && now - mcpCache.at <= maxAgeMs && Array.isArray(mcpCache.features)) {
+      return mcpCache.features
         .map(f => f?.id)
         .filter((id): id is string => typeof id === 'string' && Object.hasOwn(WEEK1_FEATURE_GUIDES, id) && !declined.has(id))
         .slice(0, 3);
@@ -381,8 +365,9 @@ export function hasMachineOutputFlag(argv: readonly string[]): boolean {
 }
 
 function isSharedBrainConfig(cfg: GBrainConfig | null): boolean {
-  const c = cfg as Record<string, unknown> | null;
-  if (!c) return false;
+  if (!cfg) return false;
+  if ((cfg.brain?.audience ?? '').trim().toLowerCase() === 'shared') return true;
+  const c = cfg as unknown as Record<string, unknown>;
   const access = c.access as Record<string, unknown> | undefined;
   if (access?.serves === 'several') return true;
   if (c.team_brain === true || c.shared_brain === true) return true;
@@ -450,6 +435,20 @@ export function formatWeek1DiscoveryCard(items: readonly Week1FeatureCardItem[] 
   return lines.join('\n');
 }
 
+function stateUnwritableError(action: 'dismiss' | 'later'): Week1ControlError {
+  return {
+    ok: false,
+    action,
+    code: 'config_error',
+    exitCode: 1,
+    message: `Could not save week-one discovery state under ${week1Dir()}.`,
+    why: 'The local notices directory is not writable, so the state change could not be persisted.',
+    suggestion: `Check permissions on ${week1Dir()} or set GBRAIN_NO_ONBOARD_NUDGE=1.`,
+    fix_command: 'gbrain notices week1 status',
+    side_effect: 'none',
+  };
+}
+
 export function dismissWeek1Discovery(opts: { now?: number; brainId?: string; cfg?: GBrainConfig | null } = {}): Week1DismissResult {
   const { brainKey } = resolveCurrentBrain(opts);
   const cur = readState(brainKey);
@@ -457,7 +456,7 @@ export function dismissWeek1Discovery(opts: { now?: number; brainId?: string; cf
     return { ok: true, action: 'dismiss', already: true, dismissed_at: cur.dismissed_at, brain_key: brainKey };
   }
   const dismissed_at = new Date(opts.now ?? Date.now()).toISOString();
-  writeState(brainKey, { ...cur, dismissed_at });
+  if (!writeState(brainKey, { ...cur, dismissed_at })) return stateUnwritableError('dismiss');
   return { ok: true, action: 'dismiss', already: false, dismissed_at, brain_key: brainKey };
 }
 
@@ -492,12 +491,13 @@ export function snoozeWeek1Discovery(opts: { now?: number; brainId?: string; cfg
     };
   }
   const snoozed_until = new Date(now + WEEK1_SNOOZE_DAYS * DAY_MS).toISOString();
-  writeState(brainKey, { ...cur, snoozed_until, snooze_count: 1 });
+  if (!writeState(brainKey, { ...cur, snoozed_until, snooze_count: 1 })) return stateUnwritableError('later');
   return { ok: true, action: 'later', snoozed_until, snooze_count: 1, brain_key: brainKey };
 }
 
-export function week1DiscoveryStatus(opts: { now?: number; brainId?: string; cfg?: GBrainConfig | null } = {}): Week1Status {
+export function week1DiscoveryStatus(opts: { now?: number; brainId?: string; cfg?: GBrainConfig | null; env?: NodeJS.ProcessEnv } = {}): Week1Status {
   const now = opts.now ?? Date.now();
+  const env = opts.env ?? defaultEnv();
   const { brainId, cfg, brainKey } = resolveCurrentBrain(opts);
   const state = readState(brainKey);
   const muted = isWeek1Muted();
@@ -510,7 +510,8 @@ export function week1DiscoveryStatus(opts: { now?: number; brainId?: string; cfg
   const cachedIds = readWeek1CachedFeatureIds(brainId, now);
 
   let reason = 'eligible';
-  if (brainId !== HOST_BRAIN_ID) reason = 'non_host_brain';
+  if (env.GBRAIN_ENFORCED_MEMBER !== undefined) reason = 'enforced_member';
+  else if (brainId !== HOST_BRAIN_ID) reason = 'non_host_brain';
   else if (isThinClient(cfg)) reason = 'thin_client';
   else if (state.audience === 'shared' || isSharedBrainConfig(cfg)) reason = 'shared_brain';
   else if (muted) reason = 'muted';
@@ -550,7 +551,8 @@ export function maybeEmitWeek1Discovery(
   opts: Week1EmitOpts = {},
 ): boolean {
   try {
-    const env = opts.env ?? process.env;
+    const env = opts.env ?? defaultEnv();
+    if (env.GBRAIN_ENFORCED_MEMBER !== undefined) return false;
     // Test guard: silent in NODE_ENV=test unless explicitly opted in inside a test.
     if (env.NODE_ENV === 'test' && env.GBRAIN_FORCE_WEEK1_DISCOVERY !== '1') return false;
     if (env.GBRAIN_SKIP_STARTUP_HOOKS) return false;
@@ -599,7 +601,10 @@ export function maybeEmitWeek1Discovery(
     // Fresh cache with <2 unused features means user already adopted them: stay silent.
     if (cachedIds !== null && cachedIds.length < 2) return false;
     const items: Week1FeatureCardItem[] | null = cachedIds
-      ? cachedIds.map(id => WEEK1_FEATURE_GUIDES[id]!).slice(0, 3)
+      ? cachedIds.map(id => {
+          const spec = WEEK1_FEATURE_GUIDES[id]!;
+          return { id: spec.id, title: spec.title, detail: spec.detail, example: spec.example, guide: docsUrl(spec.guidePath) };
+        }).slice(0, 3)
       : null;
 
     // Atomic O_CREAT|O_EXCL claim BEFORE writing: concurrent terminals cannot double-emit,
@@ -612,17 +617,4 @@ export function maybeEmitWeek1Discovery(
   } catch { // silent-read-ok: cosmetic CLI discovery tip fails open and never breaks a command
     return false;
   }
-}
-
-/** Test-only cleanup helper. */
-export function __resetWeek1DiscoveryStateForTests(brainKey?: string): void {
-  try {
-    if (brainKey) {
-      rmSync(statePath(brainKey), { force: true });
-      rmSync(claimPath(brainKey, 1), { force: true });
-      rmSync(claimPath(brainKey, 2), { force: true });
-    } else {
-      rmSync(week1Dir(), { recursive: true, force: true });
-    }
-  } catch { /* ignore */ }
 }

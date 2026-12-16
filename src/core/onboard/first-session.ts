@@ -163,11 +163,18 @@ export async function firstSessionStatus(engine: BrainEngine, opts: { lane?: Fir
   };
   const off = (reason: FirstSessionReason, detail?: string): FirstSessionStatus => ({ ...base, state: 'off', reason, why: `The first-session suggestion is off: ${WHY[reason]}${detail ? ` (${detail})` : ''}.` });
   if (receipt) syncWeek1ReceiptMetadata({ installCreatedAt: receipt.created_at, ...(receipt.reason && NOT_PERSONAL_RECEIPT.has(receipt.reason) ? { audience: 'shared' as const } : {}) });
-  if (!receipt || receipt.reason === 'existing_brain' || receipt.reason === 'pages_present') return off('not_new_install', receipt?.reason);
+  if (rec?.stopped) recordWeek1OnboardingStopped({ at: rec.stopped.at });
+  if (!receipt || receipt.reason === 'existing_brain' || receipt.reason === 'pages_present') {
+    try { if (!await personalBrain(engine)) syncWeek1ReceiptMetadata({ audience: 'shared' }); } catch { /* ignore */ }
+    return off('not_new_install', receipt?.reason);
+  }
   if (rec?.stopped) return off('stopped', `by ${rec.stopped.by} at ${rec.stopped.at}`);
   if (receipt.reason && NOT_PERSONAL_RECEIPT.has(receipt.reason)) return off('not_personal', receipt.reason);
   if (opts.lane && opts.lane !== 'owner') return off('not_personal', `${opts.lane} binding`);
-  if (!await personalBrain(engine)) return off('not_personal', 'brain audience');
+  if (!await personalBrain(engine)) {
+    syncWeek1ReceiptMetadata({ audience: 'shared' });
+    return off('not_personal', 'brain audience');
+  }
   if (now.getTime() > windowEnd(receipt).getTime()) return off('window_expired');
   if ((rec?.delivered.length ?? 0) >= FIRST_SESSION_MAX_SESSIONS) return off('sessions_exhausted');
   return { ...base, state: 'armed', why: `The first-session suggestion is armed: shown in ${base.delivered_sessions} of ${FIRST_SESSION_MAX_SESSIONS} sessions so far, until ${base.window_ends_at}.` };
