@@ -179,7 +179,7 @@ describe('an unsourced local put does not fork a page that lives in another sour
       const err = JSON.parse(out.content.map(c => c.text).join('\n')) as { code?: string; error?: string; detail?: string; message: string };
       expect(err.error ?? err.code).toBe('invalid_params');
       expect(err.detail).toBe('slug_in_other_source');
-      expect(err.message).toContain('--source-id vault');
+      expect(err.message).toContain('--source vault');
     }
     // S7: mutate a dedicated slug so shared fixture SLUG stays untouched regardless of test order.
     const dedicated = 'people/dedicated-edit-example';

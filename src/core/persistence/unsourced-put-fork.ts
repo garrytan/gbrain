@@ -96,10 +96,11 @@ export function unsourcedForkRefusal(slug: string, holder: string, target: strin
       });
   }
   const verb = op === 'edit_page' ? 'edit' : 'append';
+  const flag = op === 'append_page' ? '--source' : '--source-id';
   return opError('invalid_params',
     `Page ${slug} lives in source ${holder}, not in source ${target}. This ${verb} names no source, so it resolved to source ${target} where ${slug} does not exist. `
-      + `To update the canonical page in ${holder}, run the same ${verb} with --source-id ${holder} (or --source ${holder}).`,
-    `Read the page in source ${holder} with gbrain get --source ${holder} -- ${slug}, then rerun ${verb} with --source-id ${holder}.`, {
+      + `To update the canonical page in ${holder}, run the same ${verb} with ${flag} ${holder}.`,
+    `Read the page in source ${holder} with gbrain get --source ${holder} -- ${slug}, then rerun ${verb} with ${flag} ${holder}.`, {
       detail: 'slug_in_other_source',
       why: `An unsourced ${verb} targets the implicit source (${target}), where ${slug} does not exist, while ${slug} lives in source ${holder}.`,
       fix,
@@ -108,10 +109,11 @@ export function unsourcedForkRefusal(slug: string, holder: string, target: strin
 
 function unsourcedAmbiguousSourceRefusal(slug: string, holders: string[], target: string, op: 'edit_page' | 'append_page') {
   const verb = op === 'edit_page' ? 'edit' : 'append';
+  const flag = op === 'append_page' ? '--source' : '--source-id';
   const listed = holders.join(', ');
   return opError('invalid_params',
-    `Page ${slug} does not exist in source ${target}; it lives in multiple other sources (${listed}). This ${verb} names no source, so specify which canonical source to update with --source-id.`,
-    `Choose one of ${listed} and pass --source-id (for example gbrain get --source ${holders[0]} -- ${slug}).`, {
+    `Page ${slug} does not exist in source ${target}; it lives in multiple other sources (${listed}). This ${verb} names no source, so specify which canonical source to update with ${flag}.`,
+    `Choose one of ${listed} and pass ${flag} (for example gbrain get --source ${holders[0]} -- ${slug}).`, {
       detail: 'slug_in_other_source',
       why: `An unsourced ${verb} resolved to implicit source ${target}, where ${slug} does not exist, while multiple other sources hold live copies.`,
       fix: {

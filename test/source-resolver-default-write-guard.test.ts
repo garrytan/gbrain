@@ -224,9 +224,9 @@ describe('GST-7048: normalizeGitRemoteUrl and detectNonCanonicalDuplicateCheckou
     expect(scpWithPass).toBe('example.com/org-example/brain-example');
   });
 
-  test('B2 regression: never leaks credentials containing slashes, fragments, queries, @, or git:: remote-helper prefixes', () => {
+  test('B2 regression: never leaks credentials containing slashes, fragments, queries, @, or non-transparent remote-helper prefixes and blocks query/path @ spoofing', () => {
     const slashPass = normalizeGitRemoteUrl(['https://', 'user:abc/def', '@example.com/o/r.git'].join(''));
-    expect(slashPass).toBe('example.com/o/r');
+    expect(slashPass).toBe('');
     expect(slashPass).not.toContain('abc');
     expect(slashPass).not.toContain('def');
     expect(slashPass).not.toContain('@');
@@ -241,22 +241,31 @@ describe('GST-7048: normalizeGitRemoteUrl and detectNonCanonicalDuplicateCheckou
     expect(scpAtPass).not.toContain('p@ss');
     expect(scpAtPass).not.toContain('@');
 
+    const scpLeadingSlash = normalizeGitRemoteUrl('git@example.com:/o/r.git');
+    expect(scpLeadingSlash).toBe('example.com/o/r');
+
     const hashPass = normalizeGitRemoteUrl(['https://', 'user:1234#sec', '@example.com/o/r'].join(''));
-    expect(hashPass).toBe('example.com/o/r');
+    expect(hashPass).toBe('');
     expect(hashPass).not.toContain('1234');
     expect(hashPass).not.toContain('sec');
     expect(hashPass).not.toContain('@');
 
     const queryPass = normalizeGitRemoteUrl(['https://', 'user:5678?sec', '@example.com/o/r'].join(''));
-    expect(queryPass).toBe('example.com/o/r');
+    expect(queryPass).toBe('');
     expect(queryPass).not.toContain('5678');
     expect(queryPass).not.toContain('sec');
     expect(queryPass).not.toContain('@');
 
-    const extHelper = normalizeGitRemoteUrl(['ext::ssh -i /tmp/key-sec ', 'user@example.com'].join(''));
-    expect(extHelper).toBe('');
-    expect(extHelper).not.toContain('key-sec');
-    expect(extHelper).not.toContain('@');
+    // Pass 1 security regressions: ext::/fd:: helpers, whitespace, and path/query/fragment '@' fail closed.
+    expect(normalizeGitRemoteUrl(['ext::ssh -i /tmp/key-sec ', 'user@example.com'].join(''))).toBe('');
+    expect(normalizeGitRemoteUrl(['ext::/usr/bin/ssh -i /tmp/key-sec ', 'user@example.com'].join(''))).toBe('');
+    expect(normalizeGitRemoteUrl(['ext::./helper --token=sec ', 'user@example.com'].join(''))).toBe('');
+    expect(normalizeGitRemoteUrl(['ext::my-helper --auth ', 'user@example.com:MY_SECRET_TOKEN'].join(''))).toBe('');
+    expect(normalizeGitRemoteUrl(['ext::ssh ', 'user@example.com:repo --token=SECRET'].join(''))).toBe('');
+    expect(normalizeGitRemoteUrl('fd::3 user@example.com:repo')).toBe('');
+    expect(normalizeGitRemoteUrl('https://github.com/org/@team/brain.git')).not.toBe('team/brain');
+    expect(normalizeGitRemoteUrl('https://attacker.example/repo.git?x=1@github.com/org/brain.git')).toBe('');
+    expect(normalizeGitRemoteUrl('https://attacker.example/repo.git#a@github.com/org/brain.git')).toBe('');
   });
 
   test('detects a secondary full or sparse clone sharing origin with a registered source and ignores canonical or unrelated clones', async () => {

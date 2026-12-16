@@ -568,7 +568,7 @@ function stagePaths(root: string, rel: string[], before: string[], flagged: stri
   const deleted = listed(['diff', '--cached', '--no-renames', '--name-only', '--diff-filter=D']);
   const matching = (paths: string[]) => live.filter(spec => paths.some(p => covers(spec, p)));
   const matched = new Set(matching([...tracked, ...sparseTracked, ...untracked, ...deleted])), unmatched = live.filter(spec => !matched.has(spec));
-  for (const [mode, specs] of [['-u', expandSparseSpecs(matching(tracked), sparse, tracked, covers)], ['-A', expandSparseSpecs(matching(untracked), excludedDir, untracked, covers)], ['-A', unmatched]] as const) {
+  for (const [mode, specs] of [['-u', expandSparseSpecs(matching(tracked), sparse, tracked, covers)], ['-A', expandSparseSpecs(matching(untracked), sparse, untracked, covers)], ['-A', unmatched]] as const) {
     if (!specs.length) continue;
     const args = ['add', mode, '--', ...literalPathspecs(specs)];
     const add = indexCopy ? git(root, args, { env }) : withIndexRetry(root, args, 'git add', env);

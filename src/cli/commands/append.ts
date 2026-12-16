@@ -79,6 +79,7 @@ export function pageWriteCaller(connect: () => Promise<BrainEngine>, source: str
   }
   let engine: BrainEngine | undefined;
   let resolvedSource: { sourceId: string; localSourceImplicit: boolean; localSourceFromCheckout: boolean } | undefined;
+  let canonicalChecked = false;
   return {
     thin: false,
     call: async (tool, args) => {
@@ -94,11 +95,12 @@ export function pageWriteCaller(connect: () => Promise<BrainEngine>, source: str
         const localSourceFromCheckout = resolved.tier === 'local_path';
         resolvedSource = { sourceId: resolved.source_id, localSourceImplicit, localSourceFromCheckout };
       }
-      if (!enforced && resolvedSource.localSourceImplicit && !resolvedSource.localSourceFromCheckout && wire.source_id === undefined) {
+      if (!canonicalChecked && !enforced && resolvedSource.localSourceImplicit && !resolvedSource.localSourceFromCheckout && wire.source_id === undefined) {
         const [{ detectNonCanonicalDuplicateCheckout, nonCanonicalCheckoutError }, { localWriterAllowedSourceIds }] = await Promise.all([
           import('../../core/source-resolver.ts'), import('../../core/persistence/unsourced-put-fork.ts')]);
         const conflict = await detectNonCanonicalDuplicateCheckout(engine, undefined, { allowedSourceIds: await localWriterAllowedSourceIds(engine) });
         if (conflict) throw nonCanonicalCheckoutError(tool, conflict);
+        canonicalChecked = true;
       }
       const { handleToolCall } = await import('../../mcp/server.ts');
       return await replayWhilePending(() => handleToolCall(engine!, tool, wire, {

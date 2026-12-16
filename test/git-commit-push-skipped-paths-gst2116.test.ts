@@ -458,6 +458,30 @@ test('GST-7048: standalone sparse checkout refuses tracked out-of-cone with spar
     expect(caught?.fix?.argv).toContain(realpathSync(canonical));
   });
 
+  // Pass 1 regression (targeted#3): parent dir covering in-cone untracked file + modified out-of-cone tracked file
+  // (with NO out-of-cone untracked files) commits the in-cone untracked file without staging the out-of-cone tracked file.
+  const f3 = fixture('sparse-mixed-untracked-tracked', 'classic');
+  mkdirSync(join(f3.brain, 'parent', 'in'), { recursive: true });
+  mkdirSync(join(f3.brain, 'parent', 'out'), { recursive: true });
+  writeFileSync(join(f3.brain, 'parent', 'in', 'a.md'), page('A', 'In cone.'));
+  writeFileSync(join(f3.brain, 'parent', 'out', 'b.md'), page('B', 'Out of cone.'));
+  git(f3.brain, 'add', 'parent');
+  git(f3.brain, 'commit', '-qm', 'init parent');
+  git(f3.brain, 'push', '-q', 'origin', 'main');
+  git(f3.brain, 'sparse-checkout', 'set', '--cone', 'parent/in');
+  writeFileSync(join(f3.brain, 'parent', 'in', 'new.md'), page('New', 'Untracked in cone.'));
+  mkdirSync(join(f3.brain, 'parent', 'out'), { recursive: true });
+  writeFileSync(join(f3.brain, 'parent', 'out', 'b.md'), page('B', 'Modified out of cone tracked.'));
+  const mix3 = await commitPush(f3, 'parent');
+  expect(mix3.exitCode).toBe(1);
+  const m3e = JSON.parse(mix3.stdout) as { code: string; reason?: string; detail?: string };
+  expect(m3e.code).toBe('commit_paths_skipped');
+  expect(m3e.reason).toBe('sparse_out_of_cone');
+  expect(JSON.parse(m3e.detail!).skipped).toEqual([expect.objectContaining({ path: 'parent/out/b.md', reason: 'sparse_out_of_cone' })]);
+  expect(headBlob(f3, 'parent/in/new.md')).toContain('Untracked in cone.');
+  expect(headBlob(f3, 'parent/out/b.md')).not.toContain('Modified out of cone tracked.');
+  expect(git(f3.brain, 'diff', '--cached', '--name-only')).toBe('');
+
   // Managed canonical worktree with core.sparseCheckout=true still returns writer_coordinator_required for out-of-cone pages.
   const mf = fixture('sparse-managed', 'managed');
   mkdirSync(join(mf.brain, 'docs'), { recursive: true });

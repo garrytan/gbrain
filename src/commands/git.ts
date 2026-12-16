@@ -203,7 +203,7 @@ function assertSourceCheckout(repo: string, opts: { explicitPath?: boolean } = {
   if (registered.some(record => {
     const recTop = existsSync(record.root) ? canonicalFilesystemPath(record.root) : record.root;
     if (recTop === top) return true;
-    return metadata !== null && existsSync(record.root) && checkoutGitMetadata(record.root) === metadata && (within(recTop, top) || within(top, recTop));
+    return metadata !== null && existsSync(record.root) && checkoutGitMetadata(recTop) === metadata && (within(recTop, top) || within(top, recTop));
   })) return;
   // GST-7048: a secondary clone or linked worktree sharing origin with a registered canonical checkout (even sparse,
   // nested under a canonical root, or carrying tracked markers/helpers, and even with explicit --path) refuses before staging.

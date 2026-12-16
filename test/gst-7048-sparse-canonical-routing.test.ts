@@ -306,7 +306,7 @@ for (const backend of testBackends()) describe(`[${backend}] GST-7048 fresh-inst
       const appendErr = JSON.parse(appendOut.content.map(c => c.text).join('\n')) as { error?: string; detail?: string; message: string };
       expect(appendErr.error).toBe('invalid_params');
       expect(appendErr.detail).toBe('slug_in_other_source');
-      expect(appendErr.message).toContain('--source-id vault');
+      expect(appendErr.message).toContain('--source vault');
 
       const uploadOut = await dispatchToolCall(engine, 'begin_page_upload', {
         slug, mode: 'append', total_bytes: appendBytes.length, sha256: appendSha, request_id: randomUUID(),
@@ -315,7 +315,7 @@ for (const backend of testBackends()) describe(`[${backend}] GST-7048 fresh-inst
       const uploadErr = JSON.parse(uploadOut.content.map(c => c.text).join('\n')) as { error?: string; detail?: string; message: string };
       expect(uploadErr.error).toBe('invalid_params');
       expect(uploadErr.detail).toBe('slug_in_other_source');
-      expect(uploadErr.message).toContain('--source-id vault');
+      expect(uploadErr.message).toContain('--source vault');
 
       // 3. CRITICAL SECURITY INVARIANT: remote=true MUST NEVER leak cross-source existence!
       const reg = await registerLocalWriter(engine, 'stdio', { sourceIds: ['*'], operations: null, scopes: ['read', 'write'], slugPrefixes: null } as never);
@@ -480,6 +480,22 @@ for (const backend of testBackends()) describe(`[${backend}] GST-7048 fresh-inst
       const mirrorCtx = await makeContext(engine, { slug: 'notes/unrelated-mirror', content: md('Mirror', 'From mirror clone.') }, putOp);
       expect(mirrorCtx.sourceId).toBe('default');
 
+      // Pass 1 (adversarial-native#3): managed_clone source on unmanaged brain still refuses a sparse secondary clone.
+      const mcRemote = join(workDir, 'mc-b1-remote.git');
+      const mcMain = join(workDir, 'mc-b1-main');
+      const mcSparse = join(workDir, 'mc-b1-sparse');
+      execFileSync('git', ['init', '-q', '--bare', '-b', 'main', mcRemote]);
+      execFileSync('git', ['clone', '-q', mcRemote, mcMain], { stdio: 'ignore' });
+      git(mcMain, 'checkout', '-q', '-b', 'main');
+      writeFileSync(join(mcMain, 'README.md'), '# Managed Clone\n');
+      git(mcMain, 'add', '.');
+      git(mcMain, 'commit', '-qm', 'init mc');
+      git(mcMain, 'push', '-q', '-u', 'origin', 'main');
+      execFileSync('git', ['clone', '-q', '--sparse', mcRemote, mcSparse], { stdio: 'ignore' });
+      await engine.executeRaw("INSERT INTO sources (id, name, local_path, config) VALUES ('mc-source', 'mc-source', $1, '{\"managed_clone\": true}'::jsonb) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path, archived = false", [mcMain]);
+      process.chdir(mcSparse);
+      await expect(makeContext(engine, { slug: 'notes/from-mc-sparse', content: md('MC', 'Should refuse sparse managed_clone.') }, putOp)).rejects.toMatchObject({ code: 'invalid_params' });
+
       // Companion issue: opOwnsSource op (add_timeline_entry) from sparse brain clone suggests GBRAIN_SOURCE=vault-b1,
       // not --source vault-b1, and GBRAIN_SOURCE=vault-b1 escapes cleanly.
       process.chdir(vaultSparse);
@@ -515,9 +531,9 @@ for (const backend of testBackends()) describe(`[${backend}] GST-7048 fresh-inst
     });
   });
 
-  test('B4 regression: sync_brain does not leak out-of-scope canonical sources to single-source grants', async () => {
+  test('B4 regression: sync_brain enforces scoping across remote grants, legacy no-grant tokens, unrestricted IPC, and unbound stdio', async () => {
     const { canonical: vaultCanon, secondary: vaultSparse } = makeTwoCloneFixture(workDir, 'b4');
-    await engine.executeRaw("INSERT INTO sources (id, name, local_path, config) VALUES ('vault-b4', 'vault-b4', $1, '{\"federated\": true}'::jsonb) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path, archived = false", [vaultCanon]);
+    await engine.executeRaw("INSERT INTO sources (id, name, local_path, config) VALUES ('vault-b4', 'vault-b4', $1, '{}'::jsonb) ON CONFLICT (id) DO UPDATE SET local_path = EXCLUDED.local_path, archived = false", [vaultCanon]);
     const out = await dispatchToolCall(engine, 'sync_brain', { repo: vaultSparse, dry_run: true }, {
       remote: true,
       transport: 'stdio',
@@ -527,6 +543,36 @@ for (const backend of testBackends()) describe(`[${backend}] GST-7048 fresh-inst
     const text = out.content.map(c => c.text).join('\n');
     expect(text).not.toContain('vault-b4');
     expect(text).not.toContain(canonicalFilesystemPath(vaultCanon));
+
+    // Pass 1 (specialist-batched#2): remote legacy no-grant token (hasSourceGrant: false) does not widen to non-federated vault-b4.
+    const legacyOut = await dispatchToolCall(engine, 'sync_brain', { repo: vaultSparse, dry_run: true }, {
+      remote: true,
+      transport: 'stdio',
+      sourceId: 'default',
+      auth: { token: '', clientId: 'legacy-no-grant', scopes: ['admin'], sourceId: 'default', hasSourceGrant: false },
+    });
+    const legacyText = legacyOut.content.map(c => c.text).join('\n');
+    expect(legacyText).not.toContain('vault-b4');
+    expect(legacyText).not.toContain(canonicalFilesystemPath(vaultCanon));
+
+    // Pass 1 (targeted#1 / adversarial-native#1): unrestricted IPC local_cli (remote: false, auth without allowedSources) DOES refuse non-default vault-b4.
+    const ipcOut = await dispatchToolCall(engine, 'sync_brain', { repo: vaultSparse, dry_run: true }, {
+      remote: false,
+      transport: 'stdio',
+      sourceId: 'default',
+      auth: { token: '', clientId: 'local-cli-ipc', scopes: ['admin'], sourceId: 'default' },
+    });
+    expect(ipcOut.isError).toBe(true);
+    expect(ipcOut.content.map(c => c.text).join('\n')).toContain('noncanonical_sparse_checkout');
+
+    // Pass 1 (targeted#1): direct unbound stdio MCP with explicit source_id: 'vault-b4' DOES refuse vaultSparse.
+    const stdioOut = await dispatchToolCall(engine, 'sync_brain', { repo: vaultSparse, source_id: 'vault-b4', dry_run: true }, {
+      remote: true,
+      transport: 'stdio',
+      sourceId: 'default',
+    });
+    expect(stdioOut.isError).toBe(true);
+    expect(stdioOut.content.map(c => c.text).join('\n')).toContain('noncanonical_sparse_checkout');
 
     // Also verify restricted local_cli writer (remote=false, no ctx.auth) does not leak ungranted 'vault-b4'.
     const b4Home = join(workDir, 'b4-restricted-home');

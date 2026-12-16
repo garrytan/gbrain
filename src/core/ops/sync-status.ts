@@ -94,22 +94,42 @@ const sync_brain: Operation = {
       }
     }
     if (repo) {
-      const { detectNonCanonicalDuplicateCheckout, nonCanonicalCheckoutError } = await import('../source-resolver.ts');
+      const [{ ALL_SOURCES, detectNonCanonicalDuplicateCheckout, nonCanonicalCheckoutError, noGrantFederatedScope }, { localWriterAllowedSourceIds }, { currentVerifiedLocalWriter }] = await Promise.all([
+        import('../source-resolver.ts'),
+        import('../persistence/unsourced-put-fork.ts'),
+        import('../persistence/identity.ts'),
+      ]);
+      const validIds = (ids: Array<string | undefined>) => new Set(ids.filter((id): id is string => Boolean(id) && id !== ALL_SOURCES));
       let allowedSourceIds: ReadonlySet<string> | null;
-      if (ctx.auth) {
+      if (ctx.remote === false) {
+        allowedSourceIds = ctx.auth?.allowedSources !== undefined
+          ? (ctx.auth.allowedSources.includes('*') ? null : new Set(ctx.auth.allowedSources))
+          : await localWriterAllowedSourceIds(ctx.engine);
+      } else if (ctx.auth) {
         if (ctx.auth.allowedSources !== undefined) {
           allowedSourceIds = ctx.auth.allowedSources.includes('*') ? null : new Set(ctx.auth.allowedSources);
-        } else if (ctx.auth.hasSourceGrant !== false) {
-          allowedSourceIds = ctx.auth.sourceId !== undefined ? new Set([ctx.auth.sourceId]) : new Set<string>();
+        } else if (ctx.auth.hasSourceGrant === false) {
+          const verified = currentVerifiedLocalWriter();
+          if (verified?.grant.sourceIds.includes('*')) {
+            allowedSourceIds = null;
+          } else {
+            const fed = ctx.localFederatedSourceIds ?? (await noGrantFederatedScope(ctx.engine, false, ctx.auth.sourceId ?? ctx.sourceId ?? 'default')) ?? [];
+            allowedSourceIds = validIds([...fed, ctx.auth.sourceId, ctx.sourceId]);
+          }
         } else {
-          allowedSourceIds = ctx.remote === false
-            ? await (await import('../persistence/unsourced-put-fork.ts')).localWriterAllowedSourceIds(ctx.engine)
-            : null;
+          const verified = currentVerifiedLocalWriter();
+          allowedSourceIds = verified?.grant.sourceIds.includes('*')
+            ? null
+            : validIds([ctx.auth.sourceId]);
         }
-      } else if (ctx.remote === false) {
-        allowedSourceIds = await (await import('../persistence/unsourced-put-fork.ts')).localWriterAllowedSourceIds(ctx.engine);
       } else {
-        allowedSourceIds = ctx.sourceId ? new Set([ctx.sourceId]) : new Set<string>();
+        const verified = currentVerifiedLocalWriter();
+        if (verified) {
+          allowedSourceIds = verified.grant.sourceIds.includes('*') ? null : new Set(verified.grant.sourceIds);
+        } else {
+          const fed = ctx.localFederatedSourceIds ?? (await noGrantFederatedScope(ctx.engine, false, ctx.sourceId ?? 'default')) ?? [];
+          allowedSourceIds = validIds([...fed, ctx.sourceId, sourceId]);
+        }
       }
       const conflict = await detectNonCanonicalDuplicateCheckout(ctx.engine, repo, { allowedSourceIds, async: true, mode: 'explicit_checkout' });
       if (conflict) throw nonCanonicalCheckoutError('sync', conflict, undefined, { suggestSourceFlag: false });

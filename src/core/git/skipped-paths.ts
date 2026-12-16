@@ -32,14 +32,19 @@ function fallbackSparseExcluded(root: string, rel: string[], runGit: BoundedGitR
     const absRules = isAbsolute(rulesPath) ? rulesPath : resolve(root, rulesPath);
     try {
       const lines = readFileSync(absRules, 'utf8').split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#'));
-      const isCone = lines.includes('/*') && lines.includes('!/*/') && lines.every(l => l === '/*' || l === '!/*/' || /^\/[^*?!]+\/$/.test(l));
+      const isCone = lines.includes('/*') && lines.includes('!/*/')
+        && lines.every(l => l === '/*' || l === '!/*/' || /^\/[^*?!]+\/$/.test(l) || /^!\/(?:[^*?!]+\/)+\*\/$/.test(l));
       if (isCone) {
-        const prefixes = lines.filter(l => l.startsWith('/') && l.endsWith('/') && l !== '/*').map(l => l.slice(1));
+        const negDirs = new Set(lines.filter(l => /^!\/(?:[^*?!]+\/)+\*\/$/.test(l)).map(l => l.slice(2, -2)));
+        const leafPrefixes = lines.filter(l => l.startsWith('/') && l.endsWith('/') && l !== '/*').map(l => l.slice(1)).filter(p => !negDirs.has(p));
+        const parentPrefixes = [...negDirs];
         for (const p of rel) {
           const clean = p.replace(/^\/+/, '');
           const probe = isDirOnDisk(join(root, clean)) && !clean.endsWith('/') ? `${clean}/` : clean;
           if (!probe.includes('/')) continue;
-          if (!prefixes.some(prefix => probe === prefix || probe.startsWith(prefix))) excluded.add(p);
+          if (leafPrefixes.some(prefix => probe === prefix || probe.startsWith(prefix))) continue;
+          const isDirectChildOfParent = parentPrefixes.some(par => probe.startsWith(par) && !probe.slice(par.length).includes('/'));
+          if (!isDirectChildOfParent) excluded.add(p);
         }
       }
     } catch { // silent-read-ok: older git without check-rules falls back to ls-files when info/sparse-checkout is absent or unreadable
@@ -209,14 +214,6 @@ export function expandSparseSpecs(
     }
   }
   return out;
-}
-
-/** GST-7048: named paths that exist on disk in a sparse checkout outside the active sparse-checkout cone (tracked or untracked). */
-export function sparseSkippedPaths(root: string, rel: string[]): SkippedPath[] {
-  const excluded = sparseExcludedPaths(root, rel);
-  if (!excluded.length) return [];
-  return excluded.filter(path => { try { lstatSync(join(root, path)); return true; } catch { return false; } })
-    .map(path => ({ path, reason: 'sparse_out_of_cone' as const, why: SPARSE_OUT_OF_CONE_WHY }));
 }
 
 /** GST-7048: structured `commit_paths_skipped` error when one or more named paths sit outside a sparse-checkout cone. */

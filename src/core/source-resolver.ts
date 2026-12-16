@@ -1237,8 +1237,7 @@ function isNonWritableCodeOrMirrorSource(config: unknown): boolean {
   return cfg.mirror_read_only === true
     || cfg.mirror_read_only === 'true'
     || cfg.role === 'storage_manifest'
-    || cfg.strategy === 'code'
-    || cfg.managed_clone === true;
+    || cfg.strategy === 'code';
 }
 
 async function listLocalPathSourcesWithConfig(
@@ -1291,9 +1290,9 @@ export async function detectNonCanonicalDuplicateCheckout(
   }
   const allowed = opts.allowedSourceIds ?? null;
   const allowSource = (id: string) => allowed === null || allowed.has('*') || allowed.has(id);
-  const candidates: Array<{ root: string; source_id: string; isLegacySyncRepo?: boolean }> = registered
+  const candidates: Array<{ root: string; source_id: string; isLegacySyncRepo?: boolean; isManagedClone?: boolean }> = registered
     .filter(r => allowSource(r.id) && existsSync(r.local_path) && (mode === 'explicit_checkout' || !isNonWritableCodeOrMirrorSource(r.config)))
-    .map(r => ({ root: r.local_path, source_id: r.id }));
+    .map(r => ({ root: r.local_path, source_id: r.id, isManagedClone: Boolean(r.config && parseSourceConfig(r.config).managed_clone === true) }));
   try {
     const legacyRoot = await engine.getConfig('sync.repo_path');
     if (legacyRoot && isAbsolute(legacyRoot) && allowSource('default') && existsSync(legacyRoot) && !candidates.some(c => c.root === legacyRoot)) {
@@ -1314,6 +1313,11 @@ export async function detectNonCanonicalDuplicateCheckout(
     if (!match) return null;
     if (mode === 'ambient_cwd' && !match.sparse) {
       if (match.linkedWorktree) return null;
+      const matchedCandidate = candidates.find(c => realpathOrResolve(c.root) === match.root);
+      if (matchedCandidate?.isManagedClone) {
+        const { readManagedMode } = await import('./persistence/managed-mode.ts');
+        if (!await readManagedMode(engine)) return null;
+      }
       const isLegacySyncRepo = candidates.some(c => c.isLegacySyncRepo && realpathOrResolve(c.root) === match.root);
       const hasFsMarker = (dir: string) => existsSync(join(dir, 'scripts', 'brain-commit-push.sh')) || existsSync(join(dir, '.gbrain-source'));
       let isBrain = isLegacySyncRepo || hasFsMarker(match.root) || hasFsMarker(top);

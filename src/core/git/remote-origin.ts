@@ -24,10 +24,11 @@ export type BoundedGitRunner = (args: string[], input?: string) => string | null
 const PROBE_TIMEOUT_MS = 5_000;
 const ASYNC_PROBE_TIMEOUT_MS = 2_000;
 
+const TRANSPARENT_HELPER_RE = /^git::/i;
 const REMOTE_HELPER_RE = /^[a-z][a-z0-9+.-]*::/i;
 const SCHEME_RE = /^([a-z][a-z0-9+.-]*):\/\//i;
-const SCP_AFTER_AT_RE = /^([^@/\s:]+):(.+)$/;
-const SCP_NO_AT_RE = /^([^@/\s:]+):(?!\/\/)(.+)$/;
+const SCP_AFTER_AT_RE = /^([^@/\s:]+):([^@?\s#]+)$/;
+const SCP_NO_AT_RE = /^([^@/\s:]+):(?!\/\/)([^@?\s#]+)$/;
 const SAFE_HOST_RE = /^(?:\[[0-9a-f:]+\]|[a-z0-9.-]+)(?::\d+)?$/i;
 const BRAIN_CONFIG_RE = '^gbrain\\.(sourceroot|clipath)$';
 
@@ -48,14 +49,12 @@ function normalizeParsedHostPath(host: string, pathname: string): string {
   return `${host.toLowerCase()}${pathname.replace(/\/+$/, '').replace(/\.git$/, '')}`;
 }
 
-function stripRemoteHelpers(raw: string): { value: string; stripped: boolean } {
+function stripTransparentHelpers(raw: string): string {
   let value = raw;
-  let stripped = false;
-  while (REMOTE_HELPER_RE.test(value)) {
-    value = value.replace(REMOTE_HELPER_RE, '');
-    stripped = true;
-  }
-  return { value: stripped ? value.trim() : value, stripped };
+  while (TRANSPARENT_HELPER_RE.test(value)) value = value.replace(TRANSPARENT_HELPER_RE, '');
+  // Non-transparent remote helpers (ext::, fd::, hg::, etc.) may carry arbitrary command-line tokens or secrets; fail closed.
+  if (REMOTE_HELPER_RE.test(value)) return '';
+  return value;
 }
 
 function parseSchemeUrl(u: string, scheme: string, rest: string): string {
@@ -69,19 +68,20 @@ function parseSchemeUrl(u: string, scheme: string, rest: string): string {
       return '';
     }
   }
-  const lastAt = rest.lastIndexOf('@');
-  const hostAndPath = lastAt === -1 ? rest : rest.slice(lastAt + 1);
-  if (!hostAndPath) return '';
+  if (/\s/.test(u)) return '';
   try {
-    const parsed = new URL(`${scheme}://${hostAndPath}`);
-    if (parsed.username || parsed.password) return '';
+    const parsed = new URL(u);
+    if (parsed.pathname.includes('@') || parsed.search.includes('@') || parsed.hash.includes('@')) return '';
     return normalizeParsedHostPath(parsed.host, parsed.pathname);
   } catch {
-    // Only SSH URLs support SCP-style host:path after userinfo up to the last '@' has been stripped.
+    // Only SSH URLs support SCP-style host:path after authority userinfo; fail closed on any other unparseable URL.
     if (scheme.toLowerCase() === 'ssh') {
+      const lastAt = rest.lastIndexOf('@');
+      if (lastAt !== -1 && /[?#]/.test(rest.slice(0, lastAt))) return '';
+      const hostAndPath = lastAt === -1 ? rest : rest.slice(lastAt + 1);
       const scpLike = SCP_AFTER_AT_RE.exec(hostAndPath);
-      if (scpLike && SAFE_HOST_RE.test(scpLike[1]!) && !scpLike[2]!.includes('@')) {
-        const cleanPath = scpLike[2]!.replace(/[?#][\s\S]*$/, '').replace(/^\/+/, '');
+      if (scpLike && SAFE_HOST_RE.test(scpLike[1]!)) {
+        const cleanPath = scpLike[2]!.replace(/^\/+/, '');
         return normalizeParsedHostPath(scpLike[1]!, `/${cleanPath}`);
       }
     }
@@ -90,33 +90,36 @@ function parseSchemeUrl(u: string, scheme: string, rest: string): string {
 }
 
 /**
- * Normalize a Git remote URL for cross-checkout equality: strip remote-helper
- * prefixes (<transport>::), credentials (including passwords containing /, ?, #,
- * or @), and query/hash; fold SCP SSH syntax (git@host:org/repo.git) and
- * https/ssh URLs onto host/path without trailing slash or .git; canonicalize
- * file:// or local-path remotes (handling macOS /var -> /private/var aliases).
- * Fails closed to '' whenever credentials or authority cannot be parsed safely.
+ * Normalize a Git remote URL for cross-checkout equality: strip transparent
+ * `git::` wrapper prefixes, credentials, and query/hash; fold SCP SSH syntax
+ * (git@host:org/repo.git or git@host:/org/repo.git) and https/ssh URLs onto
+ * host/path without trailing slash or .git; canonicalize file:// or local-path
+ * remotes (handling macOS /var -> /private/var aliases). Fails closed to ''
+ * on non-transparent remote helpers (ext::, fd::), whitespace, or unparseable
+ * authority/userinfo so credentials never leak and query/path '@' cannot spoof.
  */
 export function normalizeGitRemoteUrl(url: string, repoRoot?: string): string {
   const trimmed = url.trim();
   if (!trimmed) return '';
-  const { value: u, stripped: hadHelper } = stripRemoteHelpers(trimmed);
+  const u = stripTransparentHelpers(trimmed);
   if (!u) return '';
   if (u.startsWith('/') || u.startsWith('./') || u.startsWith('../')) return canonicalLocalRemote(u, repoRoot);
   const schemeMatch = SCHEME_RE.exec(u);
   if (schemeMatch) return parseSchemeUrl(u, schemeMatch[1]!, u.slice(schemeMatch[0].length));
-  if (u.includes('://') || /^[a-z]:[\\/]/i.test(u)) return '';
+  if (/\s/.test(u) || u.includes('://') || /^[a-z]:[\\/]/i.test(u)) return '';
   const lastAt = u.lastIndexOf('@');
   if (lastAt !== -1) {
+    if (/[?#]/.test(u.slice(0, lastAt))) return '';
     const afterAt = u.slice(lastAt + 1);
     const scp = SCP_AFTER_AT_RE.exec(afterAt);
     if (!scp || !SAFE_HOST_RE.test(scp[1]!)) return '';
-    return parseSchemeUrl(`ssh://${scp[1]}/${scp[2]}`, 'ssh', `${scp[1]}/${scp[2]}`);
+    const cleanPath = scp[2]!.replace(/^\/+/, '');
+    return parseSchemeUrl(`ssh://${scp[1]}/${cleanPath}`, 'ssh', `${scp[1]}/${cleanPath}`);
   }
-  if (hadHelper) return '';
   const scp = SCP_NO_AT_RE.exec(u);
   if (!scp || !SAFE_HOST_RE.test(scp[1]!)) return '';
-  return parseSchemeUrl(`ssh://${scp[1]}/${scp[2]}`, 'ssh', `${scp[1]}/${scp[2]}`);
+  const cleanPath = scp[2]!.replace(/^\/+/, '');
+  return parseSchemeUrl(`ssh://${scp[1]}/${cleanPath}`, 'ssh', `${scp[1]}/${cleanPath}`);
 }
 
 function safeGit(root: string, args: string[], runGit?: BoundedGitRunner): string | null {
