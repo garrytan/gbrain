@@ -324,7 +324,7 @@ async function runEmbedStep(engine: BrainEngine, now: Date, signal: AbortSignal 
   }
 }
 
-/** Reserves the rest of the day's cap in the ledger before any spend and settles it to the actual spend afterwards, so a run killed mid-step cannot spend the cap again. */
+/** Reserves each provider call's worst-case cost in the daily ledger before dispatch and settles it to actual spend afterwards, so a crash mid-step never bypasses the daily cap or locks out the rest of the UTC day. */
 async function embedWithinDailyCap(engine: BrainEngine, now: Date, signal: AbortSignal | undefined): Promise<{ step: UpkeepStep; embed: { spent_today_usd: number; cap_usd: number } }> {
   const cap = await readEmbedDailyCapUsd(engine);
   const spentBefore = await readEmbedSpentToday(engine, now);
@@ -335,44 +335,94 @@ async function embedWithinDailyCap(engine: BrainEngine, now: Date, signal: Abort
   }
   const remaining = cap - spentBefore;
   if (remaining <= 0) return { step: { name: 'embed', scope: 'global', status: 'skipped', reason: 'daily_cap_reached' }, embed: embed(spentBefore) };
-  const [{ embedCostCap }, { loadPricingOverrides }, { runEmbedCore }, { embedStaleFacts }] = await Promise.all([
-    import('../embed-cost-cap.ts'), import('../budget/budget-tracker.ts'), import('../../commands/embed.ts'), import('../embed-facts.ts')]);
-  const costCap = embedCostCap(remaining, 'user', await loadPricingOverrides(engine).catch(() => undefined))!;
-  await engine.setConfig(MAINTENANCE_EMBED_SPEND_KEY, JSON.stringify({ day: utcDay(now), usd: cap }));
+  const [{ embedCostCap }, { BudgetExhausted, loadPricingOverrides }, { priceChatUsage, reservationCostUsd, usageCostUsd }, { withAIInvocationGuard }, { runEmbedCore }, { embedStaleFacts }] = await Promise.all([
+    import('../embed-cost-cap.ts'), import('../budget/budget-tracker.ts'), import('../budget/reservation-cost.ts'),
+    import('../ai/invocation-guard.ts'), import('../../commands/embed.ts'), import('../embed-facts.ts')]);
+  const pricingOverrides = await loadPricingOverrides(engine).catch(() => undefined);
+  const costCap = embedCostCap(remaining, 'user', pricingOverrides)!;
+  const day = utcDay(now);
   const combined = anyAbortSignal(signal ? [costCap.signal, signal] : [costCap.signal]);
   let spent = 0;
+  let settled = 0;
+  let inflight = 0;
+  let guardCapHit = false;
+  let writeQueue: Promise<void> = Promise.resolve();
+  const persistLedger = (): Promise<void> => {
+    const write = writeQueue.then(
+      () => engine.setConfig(MAINTENANCE_EMBED_SPEND_KEY, JSON.stringify({ day, usd: spentBefore + settled + inflight })),
+      () => engine.setConfig(MAINTENANCE_EMBED_SPEND_KEY, JSON.stringify({ day, usd: spentBefore + settled + inflight })),
+    );
+    writeQueue = write.catch(() => {});
+    return write;
+  };
   let status: UpkeepStepStatus = 'ok';
   let code: string | undefined;
   try {
-    const result = await costCap.metered(() => runEmbedCore(engine, { stale: true, quiet: true, signal: combined.signal }));
-    if (result.failures > 0 && !result.lock_skipped) status = 'warn';
-    spent = costCap.spent();
-    if (!costCap.hit() && !combined.signal.aborted) {
-      for (const source of await engine.listAllSources()) {
-        const left = remaining - spent;
-        if (left <= 0 || combined.signal.aborted) break;
-        try {
-          const facts = await embedStaleFacts(engine, { sourceId: source.id, yes: true, maxCostUsd: left, signal: combined.signal });
-          spent += facts.cost_usd;
-          if (facts.failures > 0) status = 'warn';
-        } catch (error) {
-          status = 'warn';
-          code ??= (error as { code?: string } | null)?.code ?? 'facts_embed_refused';
+    await withAIInvocationGuard(async (call) => {
+      const budgetKind = call.kind === 'embedding' || call.kind === 'multimodal' ? 'embed'
+        : call.kind === 'rerank' ? 'rerank' : call.kind === 'decide' ? 'decide' : 'chat';
+      const rawProjected = reservationCostUsd(call.model, budgetKind, call.maxInputTokens ?? call.estimatedInputTokens ?? 0, call.maxOutputTokens ?? 0, pricingOverrides);
+      const projected = rawProjected ?? Math.max(0, remaining - settled - inflight);
+      if (rawProjected !== null && settled + inflight + projected > remaining + 1e-9) {
+        guardCapHit = true;
+        throw new BudgetExhausted(`embed daily cap reached ($${cap.toFixed(2)})`, { reason: 'cost', spent: spentBefore + settled, cap, modelId: call.model, capSource: 'user' });
+      }
+      inflight += projected;
+      try {
+        await persistLedger();
+      } catch (err) {
+        inflight = Math.max(0, inflight - projected);
+        throw err;
+      }
+      let callSettled = false;
+      return {
+        settle: async (usage) => {
+          if (callSettled) return;
+          callSettled = true;
+          const actual = usage === null ? projected
+            : usage.inputTokens === 0 && usage.outputTokens === 0 && !usage.cacheReadTokens && !usage.cacheWriteTokens ? 0
+            : budgetKind === 'chat'
+              ? (priceChatUsage({ modelId: call.model, uncachedInputTokens: usage.inputTokens, outputTokens: usage.outputTokens,
+                  cacheReadTokens: usage.cacheReadTokens, cacheWriteTokens: usage.cacheWriteTokens,
+                  cacheWrite5mTokens: usage.cacheWrite5mTokens, cacheWrite1hTokens: usage.cacheWrite1hTokens, overrides: pricingOverrides }) ?? projected)
+              : (usageCostUsd(call.model, usage.inputTokens, usage.outputTokens, budgetKind, pricingOverrides) ?? projected);
+          inflight = Math.max(0, inflight - projected);
+          settled += actual;
+          await persistLedger().catch(() => {});
+        },
+      };
+    }, async () => {
+      const result = await costCap.metered(() => runEmbedCore(engine, { stale: true, quiet: true, signal: combined.signal }));
+      if (result.failures > 0 && !result.lock_skipped) status = 'warn';
+      spent = Math.max(costCap.spent(), settled);
+      if (!costCap.hit() && !guardCapHit && !combined.signal.aborted) {
+        for (const source of await engine.listAllSources()) {
+          const left = remaining - Math.max(spent, settled);
+          if (left <= 0 || combined.signal.aborted) break;
+          try {
+            const facts = await embedStaleFacts(engine, { sourceId: source.id, yes: true, maxCostUsd: left, signal: combined.signal });
+            spent += facts.cost_usd;
+            if (facts.failures > 0) status = 'warn';
+          } catch (error) {
+            status = 'warn';
+            code ??= (error as { code?: string } | null)?.code ?? 'facts_embed_refused';
+          }
         }
       }
-    }
+    }, { inherit: true });
   } catch (error) {
-    spent = Math.max(spent, costCap.spent());
-    if (!costCap.hit() && !combined.signal.aborted) {
+    spent = Math.max(spent, costCap.spent(), settled);
+    if (!costCap.hit() && !guardCapHit && !combined.signal.aborted) {
       status = 'fail';
       code = (error as { code?: string } | null)?.code ?? 'embed_failed';
     }
   } finally {
     combined.dispose();
+    await writeQueue;
   }
-  const total = spentBefore + spent;
-  await engine.setConfig(MAINTENANCE_EMBED_SPEND_KEY, JSON.stringify({ day: utcDay(now), usd: total }));
-  const reason = costCap.hit() ? 'daily_cap_reached' : undefined;
+  const total = spentBefore + Math.max(spent, settled);
+  await engine.setConfig(MAINTENANCE_EMBED_SPEND_KEY, JSON.stringify({ day, usd: total }));
+  const reason = costCap.hit() || guardCapHit ? 'daily_cap_reached' : undefined;
   return { step: { name: 'embed', scope: 'global', status, ...(code ? { code } : {}), ...(reason ? { reason } : {}) }, embed: embed(total) };
 }
 
