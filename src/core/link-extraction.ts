@@ -26,7 +26,7 @@ import { attachResolverBatch, bodyLookup, createLinkTargetMetadataLoader, frontm
 import { isDatedTimelineLine, parseInlineCitationTimelineEntries, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from './timeline-citations.ts';
 import { isMaterializedMarkerLine } from './timeline-marker.ts';
 import { slugifyPath, slugifySegment } from './sync.ts';
-import { exactSlugCandidates } from './exact-slug-candidates.ts';
+import { exactSlugCandidates, RESOLVER_EXACT_SUPERSEDES, resolveExactSupersedesTarget, type ExactSupersedesFn } from './exact-slug-candidates.ts';
 export { EXACT_SLUG_SHAPE_RE, exactSlugCandidates } from './exact-slug-candidates.ts';
 import { SLUG_WORD_CHARS, SLUG_VARIATION_SELECTORS_RE } from './cjk.ts';
 import { foldNonDecomposingLatin } from './latin-fold.ts';
@@ -1979,6 +1979,9 @@ export function makeResolver(
       return null;
     },
   };
+  const resolveAlias = typeof engine.resolveSlugWithAlias === 'function' ? engine.resolveSlugWithAlias.bind(engine) : undefined;
+  const resolveExactSupersedes: ExactSupersedesFn = name => resolveExactSupersedesTarget(name, cache, opts.sourceId, loader.get, resolveAlias);
+  Object.defineProperty(resolver, RESOLVER_EXACT_SUPERSEDES, { value: resolveExactSupersedes, configurable: true });
   const sourceId = opts.sourceId;
   if (sourceId) attachResolverBatch(resolver, { sourceId, basenameCandidates,
     preloadSlugs: (slugs, targetSourceId = sourceId) => loader.preload(targetSourceId, slugs),
@@ -2080,6 +2083,10 @@ export async function extractFrontmatterLinks(
   for (const { mapping, field, name, lookupValue, contextExtra, hasExplicitSlugField,
     canonicalAttendance, parsedAttendance, linkTarget, qualified, allowBasename } of entries) {
     const historical = HISTORICAL_FRONTMATTER_LINK_TYPES.has(mapping.type);
+    const exactOnlySupersedes = mapping.type === 'supersedes' && !packMappings.includes(mapping);
+    const resolveExact = exactOnlySupersedes
+      ? (Object.getOwnPropertyDescriptor(resolver, RESOLVER_EXACT_SUPERSEDES)?.value as ExactSupersedesFn | undefined)
+      : undefined;
     let resolved: string | null = null;
     if (qualified) {
       resolved = resolver.resolveQualified
@@ -2089,12 +2096,14 @@ export async function extractFrontmatterLinks(
       const resolveOpts: ResolveOptions | undefined = allowBasename || historical
         ? { ...(allowBasename ? { globalBasename: true, selfSlug: slug } : {}), ...(historical ? { historical: true } : {}) }
         : undefined;
-      resolved = await (canonicalAttendance && resolver.resolveAttendance
-        ? resolver.resolveAttendance(linkTarget, mapping.dirHint)
-        : parsedAttendance?.sourcePrefix
-          ? Promise.resolve(null)
-          : resolver.resolve(linkTarget, mapping.dirHint, resolveOpts));
-      if (!resolved && allowBasename && typeof resolver.resolveBasenameMatches === 'function'
+      resolved = await (resolveExact
+        ? resolveExact(linkTarget)
+        : canonicalAttendance && resolver.resolveAttendance
+          ? resolver.resolveAttendance(linkTarget, mapping.dirHint)
+          : parsedAttendance?.sourcePrefix
+            ? Promise.resolve(null)
+            : resolver.resolve(linkTarget, mapping.dirHint, resolveOpts));
+      if (!resolved && !exactOnlySupersedes && allowBasename && typeof resolver.resolveBasenameMatches === 'function'
         && (!(canonicalAttendance && resolver.resolveAttendance) || (lookupValue.trim().startsWith('[[') && !linkTarget.includes('/')))) {
         const rawMatches = (await resolver.resolveBasenameMatches(linkTarget, historical ? { historical: true } : undefined)).filter((s) => s !== slug);
         if (canonicalAttendance && !targetType && onResolvedTarget) for (const m of rawMatches) onResolvedTarget(m);

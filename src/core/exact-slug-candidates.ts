@@ -3,7 +3,7 @@
  * #6623), shared by `makeResolver` step 1 (link-extraction.ts) and the
  * `extract --source fs` resolver so the two gates cannot drift.
  */
-import { slugifyPath } from './sync.ts';
+import { slugifyPath, slugifySegment } from './sync.ts';
 import { normalizeSlug } from './utils.ts';
 
 /** A value already in page-slug shape: lowercase alnum start, then alnum, `/`, `_`, `.`, `-`. */
@@ -34,4 +34,43 @@ export function exactSlugCandidates(value: string): string[] {
   const minted = slugifyPath(value);
   if (isSafeNfcSlugCandidate(minted) && !candidates.includes(minted)) candidates.push(minted);
   return candidates;
+}
+
+export const RESOLVER_EXACT_SUPERSEDES = Symbol.for('gbrain.resolverExactSupersedes');
+export type ExactSupersedesFn = (name: string) => Promise<string | null>;
+
+/** Exact slug candidates (including single-segment root slugs) for default supersedes resolution. */
+export function exactSupersedesCandidates(value: string): string[] {
+  const trimmed = value.trim();
+  if (!trimmed || UNSAFE_RAW_INPUT_RE.test(trimmed)) return [];
+  if (trimmed.includes('/')) return exactSlugCandidates(trimmed);
+  if (/\s/.test(trimmed) || trimmed === '.' || trimmed === '..') return [];
+  const stripped = trimmed.replace(/\.md$/i, '');
+  return [...new Set([normalizeSlug(stripped), slugifySegment(stripped)].filter(s => Boolean(s) && s !== '.' && s !== '..'))];
+}
+
+export async function resolveExactSupersedesTarget(
+  name: string,
+  cache: Map<string, string | null>,
+  sourceId: string | undefined,
+  getPage: (slug: string, src?: string) => Promise<unknown>,
+  resolveSlugWithAlias?: (slug: string, src: string) => Promise<string>,
+): Promise<string | null> {
+  if (!name || typeof name !== 'string') return null;
+  const trimmed = name.trim();
+  if (!trimmed) return null;
+  const exactKey = `\u0000exact:\u0000${trimmed}`;
+  if (cache.has(exactKey)) return cache.get(exactKey)!;
+  for (const candidate of exactSupersedesCandidates(trimmed)) {
+    if (await getPage(candidate, sourceId)) { cache.set(exactKey, candidate); return candidate; }
+    if (resolveSlugWithAlias) {
+      const canonical = await resolveSlugWithAlias(candidate, sourceId ?? 'default');
+      if (canonical !== candidate && await getPage(canonical, sourceId ?? 'default')) {
+        cache.set(exactKey, canonical);
+        return canonical;
+      }
+    }
+  }
+  cache.set(exactKey, null);
+  return null;
 }

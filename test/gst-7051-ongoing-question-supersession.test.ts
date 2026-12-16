@@ -2050,7 +2050,7 @@ describe('GST-7051: Retrieval safety, confinement, cross-source, multi-hop, cycl
     expect(exactSlugCandidates('Projects/My Note.md')).toContain('projects/my-note');
   });
 
-  test('P6-1: frontmatter supersedes preserves #6898-retired historical targets without self-linking via #12038 historical resolution', async () => {
+  test('P6-1: default gbrain-base frontmatter supersedes resolves #6898-retired targets by exact slug/alias and never hijacks unrelated live pages via fuzzy title or keyword search', async () => {
     await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
       const putPage = operationsByName['put_page']!;
       const ctx = makeCtx();
@@ -2079,6 +2079,27 @@ New canonical decision superseding the retired study.`,
       expect(backlinks.some(b => b.from_slug === 'decisions/p61-new-decision' && b.link_type === 'supersedes')).toBe(true);
       const selfBacklinks = await engine.getBacklinks('decisions/p61-new-decision');
       expect(selfBacklinks.some(b => b.from_slug === 'decisions/p61-new-decision' && b.link_type === 'supersedes')).toBe(false);
+
+      await putPage.handler(ctx, {
+        slug: 'notes/p61-plan-v2',
+        content: `---
+type: note
+title: Orion Launch Plan v2
+---
+Orion Launch Plan v2 active document body.`,
+      });
+      await putPage.handler(ctx, {
+        slug: 'notes/p61-typo-writer',
+        content: `---
+type: note
+title: P61 Typo Writer
+supersedes:
+  - "Orion Launch Plan v1"
+---
+Attempting to supersede missing Orion Launch Plan v1.`,
+      });
+      const hijacked = await engine.getBacklinks('notes/p61-plan-v2');
+      expect(hijacked.some(b => b.from_slug === 'notes/p61-typo-writer' && b.link_type === 'supersedes')).toBe(false);
     });
   });
 });

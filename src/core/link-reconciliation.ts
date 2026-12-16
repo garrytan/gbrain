@@ -6,6 +6,7 @@ import { extractPageLinks, extractMarkdownLinks, stripCodeBlocks, buildBasenameI
 import { fetchSource, isSourceFederated, parseSourceConfig } from './sources-load.ts';
 import { parseMarkdownHead } from './markdown.ts';
 import { isValidSourceId } from './source-id.ts';
+import { exactSupersedesCandidates, RESOLVER_EXACT_SUPERSEDES } from './exact-slug-candidates.ts';
 import { slugifyPath } from './sync.ts';
 import { buildSourceLocalReferenceIndex } from './source-local-reference-index.ts';
 import { collectWantedLinks, isWantedPagesEnabled, wantedReadAt } from './wanted-links.ts';
@@ -77,7 +78,8 @@ export function makeIndexedLinkResolver(pages: readonly LinkPageMetadata[], sour
     emails: page.emails,
   }));
   const attendanceIndex = buildPersonAttendanceIndex(people);
-  return {
+  const inSourceSlugs = slugsBySource.get(sourceId) ?? new Set<string>();
+  const resolver: SlugResolver = {
     async resolveAttendance(name, dirHint) {
       if (!name) return null;
       const res = attendanceIndex.resolve(name, dirHint, sourceId);
@@ -111,6 +113,11 @@ export function makeIndexedLinkResolver(pages: readonly LinkPageMetadata[], sour
     },
     async resolveBasenameMatches(name) { return index.basenameMatches(name); },
   };
+  Object.defineProperty(resolver, RESOLVER_EXACT_SUPERSEDES, {
+    value: async (name: string): Promise<string | null> => exactSupersedesCandidates(name).find(c => inSourceSlugs.has(c)) ?? null,
+    configurable: true,
+  });
+  return resolver;
 }
 
 export interface SourceLinkReconciliationResult {
