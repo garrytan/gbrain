@@ -110,6 +110,9 @@ describe('test.yml dependency-audit scope', () => {
     expect(scope({ EVENT: 'pull_request' }, ['patches/postgres@3.4.9.patch']).blocking).toBe('true');
     expect(scope({ EVENT: 'pull_request' }, ['package.json'], { 'package.json@base': base, 'package.json@head': { ...base, version: '2' } }).blocking).toBe('false');
     expect(scope({ EVENT: 'pull_request' }, ['package.json'], { 'package.json@base': base, 'package.json@head': { ...base, dependencies: { a: '2' } } }).blocking).toBe('true');
+    expect(scope({ EVENT: 'pull_request' }, ['packages/openclaw-plugin/bun.lock']).blocking).toBe('true');
+    expect(scope({ EVENT: 'pull_request' }, ['packages/openclaw-plugin/package.json'], { 'packages/openclaw-plugin/package.json@base': { name: 'gbrain', version: '0.1.0' }, 'packages/openclaw-plugin/package.json@head': { name: 'gbrain', version: '0.1.1' } }).blocking).toBe('false');
+    expect(scope({ EVENT: 'pull_request' }, ['packages/openclaw-plugin/package.json'], { 'packages/openclaw-plugin/package.json@base': { name: 'gbrain', version: '0.1.0' }, 'packages/openclaw-plugin/package.json@head': { name: 'gbrain', version: '0.1.0', dependencies: { foo: '1.0.0' } } }).blocking).toBe('true');
     expect(scope({ EVENT: 'pull_request' }, 'error').blocking).toBe('true');
   });
 });
@@ -135,4 +138,21 @@ describe('ci-dependency-audit.sh', () => {
     expect(advisory.stdout).toContain('add the dependency-audit label');
     expect(audit('false', 0).status).toBe(0);
   });
+
+  test('fails closed as audit_incomplete if packages/openclaw-plugin/package.json declares dependencies without bun.lock', () => withDir(dir => {
+    const fakeRepo = join(dir, 'repo');
+    const pluginDir = join(fakeRepo, 'packages', 'openclaw-plugin');
+    const adminDir = join(fakeRepo, 'admin');
+    const binDir = join(dir, 'bin');
+    spawnSync('mkdir', ['-p', pluginDir, adminDir, binDir]);
+    writeFileSync(join(pluginDir, 'package.json'), JSON.stringify({ name: 'gbrain', version: '0.1.0', dependencies: { lodash: '4.17.21' } }));
+    writeFileSync(join(binDir, 'bun'), '#!/usr/bin/env bash\nexit 0\n');
+    chmodSync(join(binDir, 'bun'), 0o755);
+    const r = spawnSync('bash', [join(root, 'scripts/ci-dependency-audit.sh')], {
+      cwd: fakeRepo, encoding: 'utf8', env: { PATH: `${binDir}:${process.env.PATH}`, BLOCKING: 'true', REASON: 'r' },
+    });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('audit_incomplete');
+    expect(r.stdout).toContain('packages/openclaw-plugin');
+  }));
 });

@@ -163,8 +163,6 @@
     "check:getpage-scope": "node scripts/check-getpage-scoped-write.mjs",
     "check:relative-dotdot": "node scripts/check-relative-dotdot.mjs",
     "check:origin-assignment": "node scripts/check-origin-assignment.mjs",
-    "prepublish:clawhub": "bun run build:all",
-    "publish:clawhub": "clawhub package publish . --family bundle-plugin",
     "check:skill-refs": "bun scripts/check-skill-refs.mjs",
     "gate:skills": "bash scripts/skills-commit-gate.sh",
     "check:guard-self-test": "bash scripts/guard-self-test.sh",

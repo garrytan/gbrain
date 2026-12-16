@@ -1,0 +1,57 @@
+{
+  "id": "gbrain",
+  "name": "GBrain",
+  "version": "0.1.0",
+  "description": "Local keyless GBrain memory for OpenClaw over supervised loopback HTTP MCP (zero Bun, zero API keys).",
+  "categories": [
+    "memory",
+    "research"
+  ],
+  "activation": {
+    "onStartup": true
+  },
+  "contracts": {
+    "conversationAccess": [
+      "read"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "port": {
+        "type": "integer",
+        "minimum": 1024,
+        "maximum": 65535,
+        "default": 8787,
+        "description": "Loopback HTTP port for the supervised local GBrain MCP server."
+      },
+      "binaryPath": {
+        "type": "string",
+        "description": "Optional explicit path to a pre-installed gbrain binary (skips download)."
+      },
+      "brainFirstHook": {
+        "type": "boolean",
+        "default": true,
+        "description": "Inject the per-turn brain-first reminder on owner sessions via before_prompt_build."
+      }
+    }
+  },
+  "uiHints": {
+    "port": {
+      "label": "Local MCP Port",
+      "placeholder": "8787",
+      "help": "Loopback port (127.0.0.1) for the supervised GBrain HTTP MCP server."
+    },
+    "binaryPath": {
+      "label": "GBrain Binary Path",
+      "placeholder": "/opt/homebrew/bin/gbrain",
+      "help": "Leave empty to locate gbrain automatically or download the attested release binary.",
+      "advanced": true
+    },
+    "brainFirstHook": {
+      "label": "Brain-First Turn Rule",
+      "help": "Remind the agent to check GBrain before answering on owner sessions."
+    }
+  }
+}

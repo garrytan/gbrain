@@ -5,19 +5,77 @@
 > [INSTALL_FOR_AGENTS.md](../../INSTALL_FOR_AGENTS.md); the README covers the
 > bootstrap and connect paths.
 
-Connect with [Option 2](#option-2-openclaw-mcp-add) (stdio) when the brain runs on
-the gateway's machine, or with
-[OpenClaw's own MCP client](#remote-brain-openclaws-mcp-client-over-https) when it
-runs elsewhere. Option 1's ClawHub bundle is not available yet.
-A bot that several people DM connects over HTTP as well: see
-[One bot for several people, in DMs](#one-bot-for-several-people-in-dms).
+OpenClaw `>= 2026.12.1` connects to GBrain through OpenClaw's generic MCP
+support (upstream OpenClaw removed its bundled GBrain adapter in `#207922`;
+GBrain's own plugins and `openclaw mcp` registration are the supported path).
 
-## Option 1: ClawHub bundle plugin (not available yet)
+Choose the tier that matches your setup:
 
-This project publishes no ClawHub package yet. The package named `gbrain` on
-ClawHub is an unofficial upload of an old 0.10.1 build whose manifest has no
-`id`, so `openclaw plugins install clawhub:gbrain` stops with
-`plugin manifest requires id`. Don't install it; use Option 2.
+- **Tier 1 — [Option 1: ClawHub plugin (Preview)](#option-1-clawhub-plugin-preview):**
+  standalone zero-dependency, zero-Bun OpenClaw code plugin in
+  [`packages/openclaw-plugin/`](../../packages/openclaw-plugin/README.md)
+  (plugin ID `gbrain`). Runs one supervised local HTTP MCP server
+  (`--surface core`, 25 memory tools) so concurrent OpenClaw sessions,
+  subagents, and crons never hit PGLite `lock_held` errors. Marked **Preview**
+  until the official ClawHub slug publish and 3-arm recall eval complete.
+- **Tier 2 — [Power / Context Engine (`plugins/gbrain-context-engine`)](#tier-2-power-tier-pluginsgbrain-context-engine):**
+  slim standalone context-engine plugin (plugin ID `gbrain-context-engine`)
+  adding deterministic context folding (`unfold`) and `tail_ephemeral`
+  prompt-cache optimization. Coexists cleanly with Tier 1 over the same local
+  HTTP server.
+- **Fallback — [Option 2: `openclaw mcp add`](#option-2-openclaw-mcp-add):**
+  manual local stdio registration plus `gbrain setup openclaw` when you already
+  have `gbrain` installed locally.
+- **Remote — [OpenClaw's MCP client over HTTPS](#remote-brain-openclaws-mcp-client-over-https):**
+  when the brain runs on another machine or at `gbrain.io`. A bot that several
+  people DM connects over HTTP as well: see
+  [One bot for several people, in DMs](#one-bot-for-several-people-in-dms).
+
+## Option 1: ClawHub plugin (Preview)
+
+The official standalone OpenClaw code plugin lives in
+[`packages/openclaw-plugin/`](../../packages/openclaw-plugin/openclaw.plugin.json)
+(plugin ID `gbrain`, requires OpenClaw `>= 2026.12.1` and Node `>= 22`, zero
+runtime dependencies, zero Bun requirement).
+
+> **Preview notice:** Until the official ClawHub slug transfer and publish
+> complete, do **not** install the unofficial legacy `0.10.1` upload on
+> ClawHub (its manifest lacks `id` and fails with `plugin manifest requires id`).
+> You can test the official plugin from a local tarball built from this repo:
+>
+> ```bash
+> bun run --cwd packages/openclaw-plugin build
+> (cd packages/openclaw-plugin && npm pack)
+> openclaw plugins install ./packages/openclaw-plugin/gbrain-0.1.0.tgz --force --accept-capabilities
+> ```
+
+At gateway startup (with zero steady-state `/mcp` polling so idle upkeep is
+never starved), the plugin:
+
+1. Finds an existing `gbrain` binary or downloads the SLSA-attested raw
+   `stable` release binary into `~/.gbrain/bin/gbrain`.
+2. Creates a keyless local PGLite brain if none exists (refusing when
+   `DATABASE_URL`/`GBRAIN_DATABASE_URL` is set or on a thin client).
+3. Adopts an existing local HTTP daemon (never restarting it) or starts one
+   supervised loopback `gbrain serve --http --surface core` service (25 core
+   memory tools; uses a plugin-managed child process on headless/container hosts
+   lacking `launchd`/`systemd`).
+4. Verifies loopback listener ownership, mints one least-privilege
+   `read,write` bearer key per OpenClaw profile (never auto-re-minting on
+   `401`/`403` revocation; like any standard HTTP `read,write` key, pages
+   marked `visibility: private` stay withheld from MCP callers), and
+   transactionally writes `mcp.servers.gbrain` via `mutateConfigFile`
+   without touching remote URLs, OAuth entries, `${ENV}` templates,
+   `$include` blocks, or sibling servers.
+5. Registers a fail-closed `before_prompt_build` brain-first reminder on owner
+   sessions (yielding automatically if `gbrain-turn-rule` is already actively
+   loaded, and skipping groups, channels, relays, webhooks, non-owner senders,
+   and workspaces with `.gbrain-context-disabled`).
+
+Only three config knobs exist under `plugins.entries.gbrain.config`:
+`port` (default `8787`), `binaryPath`, and `brainFirstHook` (default `true`).
+
+## Tier 2 (Power tier): `plugins/gbrain-context-engine`
 
 GBrain ships a slim standalone context-engine plugin at
 [`plugins/gbrain-context-engine/`](../../plugins/gbrain-context-engine/openclaw.plugin.json)
@@ -260,9 +318,19 @@ so it does not certify paid-model recall or provenance.
 
 ## Option 2: `openclaw mcp add`
 
+> **Concurrent sessions on PGLite:** stdio spawns a separate `gbrain serve`
+> process per OpenClaw session. PGLite is single-writer, so concurrent sessions,
+> subagents, or crons on stdio can hit `lock_held` / `serve_status_only`. Use
+> [Option 1](#option-1-clawhub-plugin-preview) (local HTTP MCP), run
+> `gbrain serve --http`, or move to Postgres when multiple sessions share one
+> brain.
+
 OpenClaw keeps MCP servers under `mcp.servers` in `~/.openclaw/openclaw.json`
-(`openclaw config schema` shows the key path). Register gbrain with the CLI,
-then run `gbrain setup openclaw` so a new session knows to use it:
+(`openclaw config schema` shows the key path). On OpenClaw `>= 2026.12.1`,
+generic MCP registration works directly without any bundled OpenClaw adapter
+(pass `--no-probe` to `openclaw mcp add` or use `openclaw mcp set` when saving
+config offline). Register gbrain with the CLI, then run `gbrain setup openclaw`
+so a new session knows to use it:
 
 ```bash
 openclaw mcp add gbrain --command "$(command -v gbrain)" --arg serve --arg --surface --arg full --env GBRAIN_HOME=$HOME
@@ -695,6 +763,10 @@ brain can do (gated by `mcp.publish_skills` on the host).
 
 ## Remove
 
-Delete `mcp.servers.gbrain` from `~/.openclaw/openclaw.json` (or run
-`openclaw mcp remove gbrain` if your version has it), or uninstall the bundle
-plugin.
+Run `openclaw mcp unset gbrain` (or delete `mcp.servers.gbrain` from
+`~/.openclaw/openclaw.json`), and remove whichever plugin you installed:
+`openclaw plugins uninstall gbrain --force` for Tier 1, remove
+`plugins/gbrain-context-engine` from `plugins.load.paths` (and delete
+`plugins.entries.gbrain-context-engine`) for Tier 2, or
+`openclaw plugins uninstall gbrain-turn-rule --force` for Option 2's
+standalone turn-rule hook.

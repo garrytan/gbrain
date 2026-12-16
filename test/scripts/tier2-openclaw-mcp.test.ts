@@ -72,6 +72,28 @@ describe('Tier 2 OpenClaw MCP wiring (#8002)', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  test('the script tolerates OpenClaw >= 2026.12 stderr compile-cache notices and __OPENCLAW_REDACTED__ env values', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-oc-mcp-redacted-'));
+    try {
+      const bin = join(dir, 'openclaw');
+      writeFileSync(bin, `#!/usr/bin/env bash
+store="${dir}/saved.json"
+case "$1 $2" in
+  "mcp set") printf '%s' "$4" > "$store" ;;
+  "mcp show")
+    echo "[openclaw] Compile cache unavailable; continuing without it." >&2
+    bun -e 'const fs = require("node:fs"); const d = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); d.env.DATABASE_URL = "__OPENCLAW_REDACTED__"; console.log(JSON.stringify(d));' "$store"
+    ;;
+  *) exit 64 ;;
+esac
+`);
+      chmodSync(bin, 0o755);
+      const tap = join(dir, 'tap.jsonl');
+      const r = configure({ OPENCLAW: bin, DATABASE_URL: 'postgresql://u@localhost:5432/db', GBRAIN_TEST_TIER2_MCP_TAP_LOG: tap });
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test('the script fails when OpenClaw does not report the saved server, or an input is missing', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-oc-mcp-'));
     try {

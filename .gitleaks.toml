@@ -183,3 +183,11 @@ condition = "AND"
 paths = ['''^src/relay-session/drivers/acp-stdio\.ts$''']
 regexTarget = "secret"
 regexes = ['''^GBRAIN_RELAY_V2_(ANTIGRAVITY|HERMES)_BIN$''']
+
+[[allowlists]]
+description = "Exact nonfunctional mock admin tokens used in OpenClaw plugin provisioning tests"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^test/openclaw-plugin/provision\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^(adm_secret_r29_12345|adm_nosup_secret_67890|adm_pending_revoke_secret_99)$''']
