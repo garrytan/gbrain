@@ -19,6 +19,9 @@ import { dirname, join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import { bigintToStringReplacer } from '../core/utils.ts';
 import { loadActivePackBestEffort } from '../core/schema-pack/best-effort.ts';
+import { engineSchemaInput } from '../core/schema-pack/engine-resolution.ts';
+import { loadActivePack, resolveActivePackNameOnly } from '../core/schema-pack/load-active.ts';
+import { UnknownPackError } from '../core/schema-pack/registry.ts';
 import { getExtractableSpec, extractableSpecsFromPack } from '../core/schema-pack/extractable.ts';
 import { locateMutablePackFile } from '../core/schema-pack/mutate.ts';
 
@@ -47,6 +50,22 @@ export async function runExtractExplain(
   } as unknown as Parameters<typeof loadActivePackBestEffort>[0]);
 
   if (!pack) {
+    // An unavailable selection must name the pack and the tier that selected it,
+    // so the operator corrects the tier that actually wins.
+    const input = await engineSchemaInput(engine, { remote: false }).catch(() => null);
+    const unknown = input ? await loadActivePack(input).then(() => null, (e) => (e instanceof UnknownPackError ? e : null)) : null;
+    if (input && unknown) {
+      const { source } = resolveActivePackNameOnly(input);
+      const message = `Schema pack "${unknown.name_}" selected by ${source} is unavailable. ` +
+        'Run gbrain schema list to see available packs, then correct the schema_pack setting where it was set.';
+      if (json) {
+        console.log(JSON.stringify({ schema_version: 1, kind: kindArg, status: 'pack_unavailable', message }, null, 2));
+      } else {
+        console.log(`Kind: ${kindArg}`);
+        console.log(message);
+      }
+      return;
+    }
     if (json) {
       console.log(JSON.stringify({
         schema_version: 1,
