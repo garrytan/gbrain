@@ -142,6 +142,14 @@ d('GST-7051: Ongoing-question capture, retrieval, confinement & application (Pos
         slug: 'decisions/restricted-pg-v2',
         content: `---\ntype: note\ntitle: Restricted PG V2\nreadable_by:\n  - "member:alice-example"\nsupersedes:\n  - "[[studies/open-pg-v1]]"\n---\nRestricted Postgres override.`,
       });
+      await putPage.handler(ctx, {
+        slug: 'decisions/private-pg-v2',
+        content: `---\ntype: note\ntitle: Private PG V2\nvisibility: private\nsupersedes:\n  - "[[studies/open-pg-v1]]"\n---\nPrivate Postgres override.`,
+      });
+      await putPage.handler(ctx, {
+        slug: 'questions/owner-pg-v2',
+        content: `---\ntype: question\ntitle: Owner Private Question PG V2\nsupersedes:\n  - "[[studies/open-pg-v1]]"\n---\nOwner-private question override.`,
+      });
       const remoteOut = await recall.handler(makeCtx({ remote: true }), {
         question: 'Open Postgres baseline concurrency depth 2',
         limit: 10,
@@ -151,6 +159,8 @@ d('GST-7051: Ongoing-question capture, retrieval, confinement & application (Pos
       expect(remoteResults[0]?.superseded).toBeUndefined();
       expect(remoteResults[0]?.superseded_by).toBeUndefined();
       expect(remoteResults.some(r => r.slug === 'decisions/restricted-pg-v2')).toBe(false);
+      expect(remoteResults.some(r => r.slug === 'decisions/private-pg-v2')).toBe(false);
+      expect(remoteResults.some(r => r.slug === 'questions/owner-pg-v2')).toBe(false);
 
       // Self-edge + NFC Unicode
       await putPage.handler(ctx, {

@@ -17,7 +17,7 @@ import type { TemporalBody } from './link-temporal-apply.ts';
 import { buildPersonAttendanceIndex, isAttendanceOriginPage, parseAttendanceEntry } from './attendance-extraction.ts';
 import { isRetiredPageFrontmatter } from './entities/resolve.ts';
 import { loadSourceSlugAliasesSql } from './engine-sql/meeting-timeline-eligibility.ts';
-import { isMissingSchemaObject } from './utils.ts';
+import { isMissingSchemaObject, normalizeSlug } from './utils.ts';
 
 export interface LinkPageMetadata {
   slug: string;
@@ -190,7 +190,7 @@ export async function reconcileSourceLinks(
       const rows: LinkBatchInput[] = [];
       for (const candidate of extracted.candidates) {
         const admitted = sourcesOf.admit(candidate);
-        if (admitted.ok) { rows.push(admitted.row); continue; }
+        if (admitted.ok) { if (!isSelfSupersedesLinkRow(admitted.row)) rows.push(admitted.row); continue; }
         const crossSource = admitted.reason === 'cross_source';
         result.unresolved.push({ originSlug, reason: crossSource ? 'cross_source' : 'missing_target',
           target: crossSource && candidate.targetSourceId ? `${candidate.targetSourceId}:${candidate.targetSlug}` : candidate.targetSlug });
@@ -454,6 +454,12 @@ export async function loadLinkSourcePolicy(engine: BrainEngine, sourceId: string
 }
 
 export type LinkCandidateAdmission = { ok: true; row: LinkBatchInput } | Exclude<CandidateSourceResolution, { ok: true }>;
+
+export function isSelfSupersedesLinkRow(row: Pick<LinkBatchInput, 'from_slug' | 'to_slug' | 'from_source_id' | 'to_source_id' | 'link_type'>): boolean {
+  return row.link_type === 'supersedes'
+    && (row.from_source_id ?? 'default') === (row.to_source_id ?? 'default')
+    && normalizeSlug(row.from_slug) === normalizeSlug(row.to_slug);
+}
 
 /**
  * #4680: the one source-policy resolver for one origin page, shared by put_page's link

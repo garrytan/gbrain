@@ -6,7 +6,9 @@
  */
 import type { DegradedStageEntry, Page, PageReadPolicy, SearchOpts, SearchResult } from '../types.ts';
 import { OperationError, type OperationContext } from './contract.ts';
-import type { TrustTier } from '../trust/tier.ts';
+import { admitsTrust, storedTrustTier, type TrustTier } from '../trust/tier.ts';
+import { loadPageTrust } from '../eligibility/stamp.ts';
+import { SAFE_FENCE_CHUNKER_VERSION } from '../search/safe-chunks.ts';
 import { dedupResults } from '../search/dedup.ts';
 import { collapseResults } from '../search/collapse.ts';
 import { markKeywordHits } from '../search/evidence.ts';
@@ -70,18 +72,69 @@ function sortByScorePreferringActive(rows: SearchResult[]): SearchResult[] {
   });
 }
 
+function hasOrderSensitiveSignals(rows: readonly SearchResult[]): boolean {
+  return rows.some(r =>
+    r.rerank_score !== undefined
+    || r.rank_score !== undefined
+    || Boolean(r.relational_pinned)
+    || Boolean(r.exact_lookup)
+    || Boolean(r.alias_hit)
+    || Boolean(r.qualified_alias_hit),
+  );
+}
+
+function isUnsealedForRemote(page: Page): boolean {
+  const cv = (page as Page & { chunker_version?: number | null }).chunker_version;
+  if (cv !== undefined && (cv ?? 0) < SAFE_FENCE_CHUNKER_VERSION) return true;
+  if (page.text_projection_revision != null && page.knowledge_revision != null
+    && page.text_projection_revision !== page.knowledge_revision) return true;
+  return false;
+}
+
+async function pagePassesTrustScope(
+  ctx: OperationContext,
+  page: Page,
+  scope: { minTrust?: TrustTier; suppressFlagged?: boolean },
+): Promise<boolean> {
+  if (!scope.minTrust && !scope.suppressFlagged) return true;
+  if (typeof ctx.engine.readPageTrustRows === 'function') {
+    const loaded = await loadPageTrust(ctx.engine, [{ page_id: page.id, slug: page.slug, source_id: page.source_id }]);
+    const fields = loaded.byId.get(page.id) ?? loaded.byKey.get(`${page.source_id ?? 'default'}\u0000${page.slug}`);
+    if (!fields) return false;
+    if (scope.minTrust && !admitsTrust(fields.trust_tier, scope.minTrust)) return false;
+    if (scope.suppressFlagged && fields.unconfirmed) return false;
+    return true;
+  }
+  const tier = (page as Page & { trust_tier?: string | null }).trust_tier;
+  if (scope.minTrust && !admitsTrust(storedTrustTier(tier), scope.minTrust)) return false;
+  return true;
+}
+
+async function recoverNonSelfSuperseder(
+  ctx: OperationContext,
+  slug: string,
+  sourceId: string,
+  excludePrivate: boolean,
+): Promise<string | undefined> {
+  if (typeof ctx.engine.getBacklinks !== 'function') return undefined;
+  const backlinks = await ctx.engine.getBacklinks(slug, { sourceId, excludePrivate });
+  const match = backlinks.find(l => l.link_type === 'supersedes' && l.from_slug && l.from_slug !== slug);
+  return match?.from_slug;
+}
+
 export async function promoteRecallSuperseders(
   ctx: OperationContext,
   rows: SearchResult[],
   limit: number,
   excludePrivate: boolean,
-  searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier },
+  searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier; suppressFlagged?: boolean },
   stages: DegradedStageEntry[],
   operators?: ParsedQueryOperators,
   takesHoldersAllowList?: string[],
 ): Promise<SearchResult[]> {
   if (rows.length === 0 || !rows.some(r => r.superseded && r.superseded_by)) return rows;
 
+  const preserveOrder = hasOrderSensitiveSignals(rows);
   const readPolicy: PageReadPolicy = {
     ...searchScope,
     excludePrivate,
@@ -114,14 +167,21 @@ export async function promoteRecallSuperseders(
         }
         continue;
       }
-      if (r.superseded_by === r.slug) {
-        stripSuperseded(r);
-        strippedAny = true;
-        pageOutcome.set(r.page_id, { kind: 'strip' });
-        continue;
-      }
-      if (lookups >= MAX_PROMOTE_LOOKUPS) break;
       const rowSource = r.source_id ?? searchScope.sourceId ?? 'default';
+      let initialTarget: string | undefined = r.superseded_by;
+      if (initialTarget === r.slug) {
+        const alt = sourceAllowed(rowSource, searchScope)
+          ? await recoverNonSelfSuperseder(ctx, r.slug, rowSource, excludePrivate)
+          : undefined;
+        if (!alt) {
+          stripSuperseded(r);
+          strippedAny = true;
+          pageOutcome.set(r.page_id, { kind: 'strip' });
+          continue;
+        }
+        initialTarget = alt;
+      }
+      if (lookups >= MAX_PROMOTE_LOOKUPS) continue;
       if (!sourceAllowed(rowSource, searchScope)) {
         pageOutcome.set(r.page_id, { kind: 'keep' });
         continue;
@@ -130,7 +190,7 @@ export async function promoteRecallSuperseders(
 
       const visitedIds = new Set<number>([r.page_id]);
       const visitedSlugs = new Set<string>([r.slug]);
-      let targetSlug: string | undefined = r.superseded_by;
+      let targetSlug: string | undefined = initialTarget;
       let canonical: Page | null = null;
       let hopZeroUnreadable = false;
 
@@ -147,7 +207,11 @@ export async function promoteRecallSuperseders(
           requireLiveSource: true,
         });
         const page = snap?.page ?? null;
-        if (!page || Object.hasOwn(page.frontmatter ?? {}, QUARANTINE_KEY)) {
+        const unreadable = !page
+          || Object.hasOwn(page.frontmatter ?? {}, QUARANTINE_KEY)
+          || (ctx.remote !== false && isUnsealedForRemote(page))
+          || !(await pagePassesTrustScope(ctx, page, searchScope));
+        if (unreadable) {
           if (hop === 0) hopZeroUnreadable = true;
           break;
         }
@@ -159,7 +223,8 @@ export async function promoteRecallSuperseders(
         canonical = page;
 
         const nextMap = await ctx.engine.supersedingPageSlugs([page.id], readPolicy);
-        const nextSlug = nextMap.get(page.id);
+        let nextSlug = nextMap.get(page.id);
+        if (nextSlug === page.slug) nextSlug = await recoverNonSelfSuperseder(ctx, page.slug, rowSource, excludePrivate);
         if (!nextSlug || nextSlug === page.slug) break;
         if (visitedSlugs.has(nextSlug)) {
           canonical = null;
@@ -187,10 +252,10 @@ export async function promoteRecallSuperseders(
   // capability-refusal-ok: optional superseder promotion degrades fail-closed to already-authorized rows when an engine refuses withdrawal_overlay or policy options on readPageSnapshot
   } catch (err) {
     pushStageOnce(stages, { stage: 'supersede_check_failed', reason: isTimeoutError(err) ? 'timeout' : 'provider_error' });
-    return strippedAny ? sortByScorePreferringActive([...rows]) : rows;
+    return strippedAny && !preserveOrder ? sortByScorePreferringActive([...rows]) : rows;
   }
 
-  if (resolvedCanon.size === 0) return strippedAny ? sortByScorePreferringActive([...rows]) : rows;
+  if (resolvedCanon.size === 0) return strippedAny && !preserveOrder ? sortByScorePreferringActive([...rows]) : rows;
 
   const missingPages: Page[] = [];
   const seenMissing = new Set<number>();
@@ -214,10 +279,48 @@ export async function promoteRecallSuperseders(
           maxRows: missingPages.length * 3,
         },
       );
-      const chunkByPageId = new Map<number, (typeof chunkPages)[number]['chunks'][number]>();
+      const chunkByPageId = new Map<number, { id: number; chunk_index: number; chunk_text: string; chunk_source?: string }>();
       for (const cp of chunkPages) {
         const best = cp.chunks.find(c => c.chunk_source === 'compiled_truth') ?? cp.chunks[0];
         if (best) chunkByPageId.set(cp.page_id, best);
+      }
+      if (typeof ctx.engine.getChunkPage === 'function') {
+        for (const page of missingPages) {
+          if (chunkByPageId.has(page.id)) continue;
+          const fallback = await ctx.engine.getChunkPage(page.slug, {
+            sourceId: page.source_id,
+            fromIndex: 0,
+            limit: 3,
+            excludePrivate,
+            requireSafeChunks: ctx.remote !== false,
+          });
+          const best = fallback.chunks.find(c => c.chunk_source === 'compiled_truth') ?? fallback.chunks[0];
+          if (best && best.id !== undefined) {
+            chunkByPageId.set(page.id, {
+              id: best.id,
+              chunk_index: best.chunk_index,
+              chunk_text: best.chunk_text,
+              chunk_source: best.chunk_source,
+            });
+          }
+        }
+      }
+
+      if (ctx.remote !== false) {
+        const unchunkedRemoteCanonIds = new Set<number>();
+        for (const page of missingPages) {
+          if (!chunkByPageId.has(page.id)) unchunkedRemoteCanonIds.add(page.id);
+        }
+        if (unchunkedRemoteCanonIds.size > 0) {
+          for (const r of rows) {
+            const canon = resolvedCanon.get(r.page_id);
+            if (canon && unchunkedRemoteCanonIds.has(canon.id)) {
+              stripSuperseded(r);
+              strippedAny = true;
+              resolvedCanon.delete(r.page_id);
+            }
+          }
+        }
       }
 
       let promoted: SearchResult[] = [];
@@ -249,11 +352,34 @@ export async function promoteRecallSuperseders(
         await stampContentFlags(ctx.engine, promoted, { ...searchScope, excludePrivate });
         for (const p of promoted) promotedById.set(p.page_id, p);
       }
-    // capability-refusal-ok: optional superseder chunk fetch degrades fail-closed to already-authorized rows when Rust engine refuses excludePrivate/requireSafeChunks on getChunkWindows
+    // capability-refusal-ok: optional superseder chunk fetch degrades fail-closed while still allowing already-present canonical rows in existingById to promote
     } catch (err) {
       pushStageOnce(stages, { stage: 'supersede_check_failed', reason: isTimeoutError(err) ? 'timeout' : 'provider_error' });
-      return strippedAny ? sortByScorePreferringActive([...rows]) : rows;
     }
+  }
+
+  if (preserveOrder) {
+    const ordered: SearchResult[] = [];
+    const placedRows = new Set<SearchResult>();
+    const placedCanonIds = new Set<number>();
+    for (const r of rows) {
+      if (placedRows.has(r)) continue;
+      const canonPage = resolvedCanon.get(r.page_id);
+      if (canonPage && !placedCanonIds.has(canonPage.id)) {
+        const canonRow = existingById.get(canonPage.id) ?? promotedById.get(canonPage.id);
+        if (canonRow && canonRow.superseded !== true && !placedRows.has(canonRow)) {
+          ordered.push(canonRow);
+          placedRows.add(canonRow);
+          placedCanonIds.add(canonPage.id);
+        }
+      }
+      if (!placedRows.has(r)) {
+        ordered.push(r);
+        placedRows.add(r);
+        if (r.superseded !== true) placedCanonIds.add(r.page_id);
+      }
+    }
+    return ordered.length > limit ? ordered.slice(0, limit) : ordered;
   }
 
   const extraPromoted: SearchResult[] = [];
@@ -285,7 +411,7 @@ export async function recallKeylessKeywordRows(
   queryText: string,
   limit: number,
   excludePrivate: boolean,
-  searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier },
+  searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier; suppressFlagged?: boolean },
   stages: DegradedStageEntry[],
   operators?: ParsedQueryOperators,
   takesHoldersAllowList?: string[],
