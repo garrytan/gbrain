@@ -35,9 +35,11 @@ describe('DB-path link candidates for spaced or accented file names', () => {
     expect(new Set(forAlice.map(c => c.authoredRef?.key)).size).toBe(1);
   });
 
-  test('an already slug-shaped target gets no extra candidate', async () => {
-    const out = await targets('companies/acme-example', 'See [Bob](../people/bob-example.md) and [[people/carol-example]].');
-    expect(out.filter(t => t.startsWith('people/'))).toEqual(['people/bob-example', 'people/carol-example']);
+  test('an already slug-shaped target gets no extra candidate, accented ones included', async () => {
+    const out = await targets('companies/acme-example', 'See [Bob](../people/bob-example.md), [[people/carol-example]] and [[people/zoë-example]].');
+    expect(out.filter(t => t.startsWith('people/'))).toEqual(['people/bob-example', 'people/carol-example', 'people/zoë-example']);
+    const { targets: checked } = extractInternalLinkTargets('companies/acme-example', 'See [Zoë](../people/zoë-example.md).');
+    expect(checked.flatMap(t => t.candidates)).not.toContain('people/zoe-example');
   });
 });
 

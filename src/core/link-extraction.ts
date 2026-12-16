@@ -1052,7 +1052,9 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
     }, idx);
     // `../people/Alice%20Smith.md` or `[[people/Zoé Durand]]` names a file import stored under its slugified path
     // (`people/alice-smith`): offer that form as an alternative resolution of the same reference, after the written one.
-    const slugified = slugifyPath(targetSlug);
+    // Only for a target with whitespace, which no imported slug has: an accented slug (`people/zoë-example`) is a page's
+    // own spelling, and every existing candidate becomes an edge.
+    const slugified = /\s/.test(targetSlug) ? slugifyPath(targetSlug) : '';
     if (slugified && slugified !== targetSlug) {
       candidates.push({
         targetSlug: slugified,
