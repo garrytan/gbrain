@@ -248,9 +248,11 @@ async function mirrorPage(engine: BrainEngine, effect: PersistenceEffect, bindin
   const keep = effectClaimKeeper(engine, effect, effectRenewalIntervalMs);
   let file: Awaited<ReturnType<typeof prepareFileTarget>>;
   let content: string | StreamedFileContent;
+  const targetEntry = effect.data.targets?.find(t => t.slug === snapshot.page.slug);
+  const mirrorPreRevision = targetEntry?.revision === snapshot.revision ? effect.data.pre_revisions?.[snapshot.page.slug] : undefined;
   try {
     file = binding?.local_path ? await prepareFileTarget(engine, { ...effect, slug: snapshot.page.slug }, snapshot,
-      segmented ? null : serializePageToMarkdown(snapshot.page, snapshot.tags), opts.hostId, { allowMissing: true, between: keep }) : undefined;
+      segmented ? null : serializePageToMarkdown(snapshot.page, snapshot.tags), opts.hostId, { allowMissing: true, between: keep, ...(mirrorPreRevision ? { mirrorPreRevision } : {}) }) : undefined;
     if (!file || snapshot.page.deleted_at || !existsSync(file.path)) {
       // A withdrawal cannot resurrect a deleted or missing physical page.
       await materializeAndAdvance(engine, effect, snapshot, opts.hostId);
@@ -497,14 +499,25 @@ async function publishGitPage(engine: BrainEngine, effect: PersistenceEffect, bi
   if (effect.data.deleted_target && !effect.data.deleted_target_done) {
     const dt = effect.data.deleted_target;
     if (!dt.push_only) {
-      const headPin = isGitHeadPin(dt.head_pin) ? dt.head_pin : undefined;
-      await publishGitEffect(root, dt.relative_path, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, dt.expected_hash, undefined, headPin);
+      const sourceRoot = join(root, binding.relative_path);
+      let dtPath = join(root, dt.relative_path);
+      if (!isWriteTargetContained(dtPath, sourceRoot)) throw gitTargetEscaped(effect);
+      dtPath = nativeFileTarget(root, dtPath, 'git_target_unsafe');
+      if (!isWriteTargetContained(dtPath, sourceRoot)) throw gitTargetEscaped(effect);
+      const dtExpected = dt.expected_hash ?? null;
+      const dtDbOnly = typeof dt.slug === 'string' && isSourceDbOnlySlug(sourceRoot, dt.slug, 'not_db_only');
+      if (!dtDbOnly && persistenceFileHash(dtPath) === dtExpected) {
+        const dtTarget = relative(root, dtPath).split(sep).join('/');
+        const headPin = isGitHeadPin(dt.head_pin) ? dt.head_pin : undefined;
+        await publishGitEffect(root, dtTarget, opts.signal, hardened, await gitCommitNote(engine, effect), undefined, owner, dtExpected, undefined, headPin);
+      }
     }
     await engine.transaction(async tx => {
       await declarePersistenceProtocol(tx);
       await tx.executeRaw(`UPDATE persistence_effects SET data = data || '{"deleted_target_done":true}'::jsonb, updated_at = now() WHERE id = $1 AND execution_token = $2::uuid`, [effect.id, effect.execution_token]);
     });
-    effect = { ...effect, data: { ...effect.data, deleted_target_done: true } };
+    // Mutate in place so run()'s catch -> recordFailure preserves deleted_target_done on requeue/park.
+    effect.data.deleted_target_done = true;
   }
   // Only a page walk reads snapshots; a single-file effect completes by its recorded hash.
   const snapshot = await selectedEffectPage(engine, effect);

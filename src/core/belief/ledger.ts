@@ -277,6 +277,7 @@ function subjectDrafts(d: DiffContext, slug: string, before: Subject[], after: S
       subjectKind: s.kind, subjectKey: s.key, eventType, trustTier: link ? writerTier : s.tier, writerTier: link ? null : writerTier,
       tierBasis: link ? 'writer' : 'row', visibility: s.visibility, value, priorHash: prior?.vhash ?? null, stateHash: d.streamHash(slug),
       claimFp: s.claimFp, validFrom: s.validFrom, validUntil: s.validUntil,
+      ...(eventType.endsWith('.purged') ? { purged: true } : {}),
       cause: d.cause({ ...(s.rowNum != null ? { row: s.rowNum } : {}), label: s.label, ...(stillMarked ? { needs_rederive: true } : {}), ...extra }) });
   };
   const transferOf = (s: Subject) => s.rowIds.map(id => d.transfers.get(`${s.kind}:${id}`)).find(t => t && t.from.key !== s.key);

@@ -1,5 +1,4 @@
 import { isEmbedSkipped } from '../embed-skip.ts';
-
 import { sizeStateField } from '../page-embedding-budget.ts';
 import { enterClaimStep, waitingOnWhile, type ClaimPhaseClock } from './claim-phase.ts';
 import { boundedReads } from './bounded-reads.ts';
@@ -493,7 +492,8 @@ export async function prepareFileTarget(engine: BrainEngine, row: Pick<WriteRequ
     /** GST-2468: a label-only maintenance write edits only the label lines of the file it matches (labelEditFile). */
     labelEdit?: LabelEdit;
     /** GST-5715 (Loop 3 #5): true when this publication touches companion pages in addition to row.slug (disables single-page fast-import). */
-    multiPageTargets?: boolean } = {}): Promise<PreparedMutation['file']> {
+    multiPageTargets?: boolean;
+    mirrorPreRevision?: string } = {}): Promise<PreparedMutation['file']> {
   if (!row.worktree_id) return undefined;
   // An in-memory canonical file over the 25 MiB push-scan cap is refused (only a page over the 24 MiB single-string
   // ceiling renders one). That page's file is streamed instead (restore_page of a page whose body was not read back,
@@ -623,8 +623,13 @@ async function compareFileTarget(engine: BrainEngine, row: Parameters<typeof pre
   if (before && snapshot) {
     const importPath = async () => scannerSourcePath(root, path, mode ?? await scannerSlugRootMode(engine, row.source_id, root));
     // An inline page's file over the push-scan cap cannot hold its body (at most 24 MiB): drift, never read whole.
-    const matches = bodyUnread(snapshot.page) ? await segmentedFileMatches(engine, row.slug, before, snapshot, importPath, options.activePack, options.between)
-      : before.length <= PUSH_SCAN_MAX_FILE_BYTES && await fileMatchesSnapshot(engine, row.slug, (before instanceof FileBytes ? Buffer.from(before.subarray()) : before).toString('utf8'), snapshot, importPath, options.activePack);
+    const beforeUtf8 = !bodyUnread(snapshot.page) && before.length <= PUSH_SCAN_MAX_FILE_BYTES
+      ? (before instanceof FileBytes ? Buffer.from(before.subarray()) : before).toString('utf8') : null;
+    let matches = bodyUnread(snapshot.page) ? await segmentedFileMatches(engine, row.slug, before, snapshot, importPath, options.activePack, options.between)
+      : beforeUtf8 !== null && await fileMatchesSnapshot(engine, row.slug, beforeUtf8, snapshot, importPath, options.activePack);
+    if (!matches && beforeUtf8 !== null && options.mirrorPreRevision && !snapshot.page.deleted_at) {
+      matches = (await replaceableFile(engine, row.source_id, row.slug, path, undefined, { onlyRevision: options.mirrorPreRevision, expectedBytes: beforeUtf8 })).ok;
+    }
     // #6986: a declared db_only page or a never-filed derive-phase page (atoms/, ...) is canonical in the database, so the
     // file at its path is a cache. A cache that holds a state the database already had (the live page or a recent
     // version), left behind by a writer that skipped it, is refreshed by this write under the bytes compared; a cache

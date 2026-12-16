@@ -450,6 +450,7 @@ export async function findOldestUnresolvedGitEffectPin(
        AND COALESCE(e.data->>'push_only', 'false') <> 'true'
        AND (
          e.data->>'relative_path' = $4
+         OR e.data->'deleted_target'->>'relative_path' = $4
          OR (e.data ? 'head_pins' AND jsonb_typeof(e.data->'head_pins') = 'object' AND (e.data->'head_pins' ? $4))
          OR r.slug = $5
          OR ($6::int IS NOT NULL AND r.page_id = $6::int)
@@ -465,7 +466,8 @@ export async function findOldestUnresolvedGitEffectPin(
   if (!rows.length) return { status: 'none' };
   const data = rows[0]!.data;
   if (data.version === 2) {
-    const pin = data.head_pins && typeof data.head_pins === 'object' ? data.head_pins[relPath] : undefined;
+    const pin = (data.head_pins && typeof data.head_pins === 'object' ? data.head_pins[relPath] : undefined)
+      ?? (data.deleted_target?.relative_path === relPath ? data.deleted_target.head_pin : undefined);
     return isGitHeadPin(pin) ? { status: 'pinned', pin } : { status: 'unproven' };
   }
   return isGitHeadPin(data.head_pin) ? { status: 'pinned', pin: data.head_pin } : { status: 'unproven' };

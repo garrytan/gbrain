@@ -51,7 +51,8 @@ import { carryingNeedles, findRequestsForSlugs, JOURNAL_SWEEP_MATCH_CAP, recheck
 import { dropPurgedFenceRows } from '../facts/purge-overlay.ts';
 import { isOutcomeMarker, outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { derivedRowsFrom, hideDerivedRows } from '../facts/derivation-inputs.ts';
-import { listDerivedFactTargetSlugs, queueDerivedPurgeEffects, rebuildScrubbedDerivedPages, scrubDerivedPageFacts, type DerivedPageScrubResult } from '../facts/derived-page-purge.ts';
+import { listDerivedFactTargetSlugs, queueDerivedPurgeEffects, readPageTimelineIds, rebuildScrubbedDerivedPages, scrubDerivedPageFacts, type DerivedPageScrubResult } from '../facts/derived-page-purge.ts';
+import { continueDerivationPurges } from '../page-body/segment-derive.ts';
 import { appendPurgeCommitted } from '../belief/purge-mirror.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
@@ -214,8 +215,10 @@ export async function preparePagePurge(engine: BrainEngine, row: WriteRequest, s
   const sweep = await sweepForPurge(engine, row, needles, clock);
   const retention = row.intent?.retention === true;
   const ledger = await sourceHasBeliefEvents(engine, row.source_id);
+  const timelineIds = await readPageTimelineIds(engine, snapshot.page.id);
   const purgeInputs = [{ table: 'pages', id: snapshot.page.id },
-    ...factRows.map(f => ({ table: 'facts', id: f.id })), ...takeRows.map(t => ({ table: 'takes', id: t.id }))];
+    ...factRows.map(f => ({ table: 'facts', id: f.id })), ...takeRows.map(t => ({ table: 'takes', id: t.id })),
+    ...timelineIds.map(id => ({ table: 'timeline_entries', id }))];
   const derivedLocated = !retention ? await derivedStreamRows(engine, (await derivedRowsFrom(engine, purgeInputs)).rows) : [];
   const ledgerBySource = new Map<string, boolean>([[row.source_id, ledger]]);
   const hasLedger = async (src: string) => {
@@ -497,19 +500,30 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   const reasons = await pageChangeReasons(tx, sourceId, slug, page.id);
   const segmentClaims = await readSegmentClaims(tx, sourceId, slug, page.id);
   const factIds = factRows.map(f => Number(f.id)), takeIds = takeRows.map(t => Number(t.id));
-  const purgedInputs = [{ table: 'pages', id: page.id }, ...factIds.map(id => ({ table: 'facts', id })), ...takeIds.map(id => ({ table: 'takes', id }))];
+  const timelineIds = await readPageTimelineIds(tx, page.id);
+  const purgedInputs = [
+    { table: 'pages', id: page.id },
+    ...factIds.map(id => ({ table: 'facts', id })),
+    ...takeIds.map(id => ({ table: 'takes', id })),
+    ...timelineIds.map(id => ({ table: 'timeline_entries', id })),
+  ];
   const derivedFrom = await derivedRowsFrom(tx, purgedInputs);
-  const purgedHere = new Set([...factIds.map(id => `facts:${id}`), ...takeIds.map(id => `takes:${id}`)]);
+  const purgedHere = new Set([
+    ...factIds.map(id => `facts:${id}`),
+    ...takeIds.map(id => `takes:${id}`),
+    ...timelineIds.map(id => `timeline_entries:${id}`),
+  ]);
   const derivedRows = derivedFrom.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
   const targets = !retention && derivedRows.length ? await lookup('ledger_redaction', () => derivedBeliefTargets(tx, sourceId, derivedRows, { allSources: true })) : [];
   const heldTargets = targets.filter(t => { try { assertHeldPageKeys(tx, [{ sourceId: t.draft.sourceId, slug: t.slug }]); return true; } catch { return false; } });
   const walk = derivedFrom.truncated || heldTargets.length < targets.length ? 'truncated' as const : 'complete' as const;
   if (!retention) noteBelief({ kind: 'purged', table: 'pages', ids: [page.id], request: row.id, ...(walk === 'truncated' ? { derivedWalk: walk } : {}) });
   const derived = await hideDerivedRows(tx, derivedRows, { sourceId, requestId: row.id, reason: 'page purge' });
-  const derivedScrub = await scrubDerivedPageFacts(tx, {
+  const derivedScrub = await lookup('ledger_redaction', () => scrubDerivedPageFacts(tx, {
     sourceId,
     excludeSlugs: new Set([slug]),
     purgedInputs,
+    purgedPageIds: [page.id],
     derivedRows,
     requestId: row.id,
     actor,
@@ -518,8 +532,22 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
     createVersion: true,
     checkPendingPublication: true,
     requireHeldPageKeys: true,
-  });
+  }));
   prepared.scrubbedDerived = derivedScrub;
+  if (!retention && derivedScrub.tombstonedFactIds.length) {
+    noteBelief({ kind: 'purged', table: 'facts', ids: derivedScrub.tombstonedFactIds, request: row.id });
+  }
+  for (const f of derivedScrub.tombstonedFacts) {
+    if (!inventory.fps.includes(f.fact_hash)) inventory.fps.push(f.fact_hash);
+  }
+  for (const claim of derivedScrub.tombstonedClaims) {
+    if (!inventory.claims.includes(claim)) inventory.claims.push(claim);
+    const trimmed = claim.trim();
+    if (trimmed.length >= 8) {
+      if (!segmentClaims.includes(trimmed)) segmentClaims.push(trimmed);
+      if (needles.length < 32 && !needles.includes(trimmed)) needles.push(trimmed);
+    }
+  }
   let recheck: JournalRecheck = { targets: [], tail: 0, pendingRechecked: 0, complete: true };
   const { removed, blobs, missingCaches, complete } = await sweepPurgedPage(tx, { sourceId, slug, pageId: page.id, requestId: row.id, factIds, takeIds, needles, reasons, lookup,
     // #6511 [R2]: the preparation sweep's targets, plus the tail past its ceiling and the rows pending at scan time, re-tested here.
@@ -652,7 +680,8 @@ export async function unpurgePage(ctx: OperationContext, p: Record<string, unkno
     const requests = [...new Set(cleared.filter(r => !scoped || r.by_request).map(r => r.request_id).filter((id): id is string => !!id))];
     const facts = requests.length ? (await tx.executeRaw('DELETE FROM fact_purges WHERE source_id=$1 AND request_id=ANY($2::uuid[]) RETURNING 1', [sourceId, requests])).length : 0;
     const takes = requests.length ? (await tx.executeRaw('DELETE FROM take_purges WHERE source_id=$1 AND request_id=ANY($2::uuid[]) RETURNING 1', [sourceId, requests])).length : 0;
-    return { slug, source_id: sourceId, cleared: cleared.length, fact_tombstones_cleared: facts, take_tombstones_cleared: takes,
+    const rederive = requests.length ? (await tx.executeRaw("DELETE FROM needs_rederive WHERE source_id=$1 AND derived_table='facts' AND request_id=ANY($2::uuid[]) RETURNING 1", [sourceId, requests])).length : 0;
+    return { slug, source_id: sourceId, cleared: cleared.length, fact_tombstones_cleared: facts, take_tombstones_cleared: takes, rederive_marks_cleared: rederive,
       next: cleared.length ? `The next import of ${slug} with its old content is accepted (gbrain sync --source ${sourceId} --no-pull). Nothing was restored.` : `No purge tombstone is recorded for ${slug} in source ${sourceId}.` };
   });
 }
@@ -719,13 +748,16 @@ export function deletePagePurgeHooks(engine: BrainEngine, row: WriteRequest, pre
   return {
     ...(preparedPurge.derivedSlugs.length ? {
       afterEffects: (tx: BrainEngine) =>
-        queueDerivedPurgeEffects(tx, row, preparedPurge.scrubbedDerived?.rewrittenPages ?? [], preparedPurge.retention),
+        queueDerivedPurgeEffects(tx, row, preparedPurge.scrubbedDerived?.rewrittenPages ?? [], preparedPurge.retention, preparedPurge.scrubbedDerived?.preRevisions),
     } : {}),
     ...(!preparedPurge.retention || preparedPurge.derivedSlugs.length > 0 ? {
       afterCommit: async () => {
         if (!preparedPurge.retention) {
           appendPurgeCommitted(row.id);
           if (preparedPurge.crossDerivedKeys?.length) await markBeliefCommits(engine, [row.id]).catch(() => undefined);
+        }
+        if (preparedPurge.scrubbedDerived?.hasDerivationSweep) {
+          await continueDerivationPurges(engine, row.source_id, { first: row.id, inline: true }).catch(() => undefined);
         }
         if (preparedPurge.scrubbedDerived?.rewrittenSlugs.length || preparedPurge.scrubbedDerived?.unsealedSlugs.length) {
           await rebuildScrubbedDerivedPages(engine, row.source_id, preparedPurge.scrubbedDerived.rewrittenSlugs, preparedPurge.scrubbedDerived.unsealedSlugs);

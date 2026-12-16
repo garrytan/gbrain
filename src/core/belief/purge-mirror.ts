@@ -31,7 +31,7 @@ import { COVERAGE_KEY, factKey, pageKey, slugRef } from './keys.ts';
 import { appendBeliefEvents, type BeliefEventDraft } from './append.ts';
 import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, pageLifetimesOf, pagePurgeClaims, redactCarryingFields, redactPurgedKeys, registerLiveCarriers } from './purge.ts';
 import { derivedRowsFrom, hideDerivedRows, type DerivationRef } from '../facts/derivation-inputs.ts';
-import { scrubDerivedPageFacts } from '../facts/derived-page-purge.ts';
+import { readPageTimelineIds, scrubDerivedPageFacts } from '../facts/derived-page-purge.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { pageChangeReasons } from '../facts/purge-reasons.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -192,7 +192,13 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
       const segmentClaims = await readSegmentClaims(tx, src, restored.slug, restored.id);
       const reasons = run.reasons && run.present.has('persistence_requests') ? await pageChangeReasons(tx, src, restored.slug, restored.id) : [];
       const factIds = factRows.map(f => Number(f.id)), takeIds = takeRows.map(t => Number(t.id));
-      inputs = [{ table: 'pages', id: restored.id }, ...factIds.map(id => ({ table: 'facts', id })), ...takeIds.map(id => ({ table: 'takes', id }))];
+      const timelineIds = await readPageTimelineIds(tx, restored.id);
+      inputs = [
+        { table: 'pages', id: restored.id },
+        ...factIds.map(id => ({ table: 'facts', id })),
+        ...takeIds.map(id => ({ table: 'takes', id })),
+        ...timelineIds.map(id => ({ table: 'timeline_entries', id })),
+      ];
       // #9469: the live purge's sweep and row removal, shared, so the replay leaves no more of the page than the purge did.
       removeRows = async () => {
         const swept = await sweepPurgedPage(tx, { sourceId: src, slug: restored.slug, pageId: restored.id, requestId: intent.request, factIds, takeIds, needles, reasons,
@@ -245,6 +251,7 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
       actor,
       reason: 'restore replay',
       redactVersions: true,
+      recordDerivationSweep: false,
       createVersion: true,
       checkPendingPublication: false,
       requireHeldPageKeys: false,

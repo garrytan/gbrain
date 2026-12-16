@@ -470,9 +470,12 @@ async function filterPurgedExtractedFacts(
 }
 
 /**
- * #12022: skip unmatched insert candidates that match an expired `needs_rederive`
- * fact row on this page (for instance a detached multi-input derived fact whose
- * stale fence row reappeared) so `extract_facts` never resurrects it as live.
+ * #12022: skip unmatched insert candidates that match a purge-hidden `needs_rederive`
+ * fact row on this page (across any visibility, blocking both private->world widening
+ * and world->private narrowing) while allowing legitimate post-purge re-derivation of
+ * detached multi-input facts onto a page updated after `nr.marked_at` when no
+ * `fact_purges` tombstone covers the hidden row. Fails closed without raw_sql or
+ * SELECT privilege on `needs_rederive`.
  */
 async function filterRederiveHiddenInserts(
   db: BrainEngine,
@@ -480,7 +483,8 @@ async function filterRederiveHiddenInserts(
   slug: string,
   rows: readonly FenceExtractedFact[],
 ): Promise<FenceExtractedFact[]> {
-  if (!rows.length || db.capabilities?.has('raw_sql') === false) return [...rows];
+  if (!rows.length) return [];
+  if (db.capabilities?.has('raw_sql') === false) return [];
   const payload = rows.map(r => ({
     row_num: r.row_num,
     claim: r.fact,
@@ -496,13 +500,29 @@ async function filterRederiveHiddenInserts(
       JOIN facts f
         ON f.source_id = $1
        AND f.source_markdown_slug = $2
-       AND (f.visibility = incoming.visibility OR f.visibility = 'private')
        AND gbrain_fact_fingerprint(f.fact) = incoming.fp
+      LEFT JOIN pages p
+        ON p.source_id = $1
+       AND p.slug = $2
      WHERE (NOT ${REDERIVE_READABLE_SQL} OR EXISTS (
         SELECT 1 FROM needs_rederive nr
          WHERE nr.derived_table = 'facts'
            AND nr.derived_id = f.id::text
            AND nr.reason <> 'input_lowered'
+           AND (
+             nr.reason NOT LIKE '%:scrubbed'
+             OR f.row_num IS NOT NULL
+             OR f.expired_at IS NULL
+             OR p.updated_at IS NULL
+             OR p.updated_at <= nr.marked_at
+             OR EXISTS (
+               SELECT 1 FROM fact_purges fp
+                WHERE fp.source_id = f.source_id
+                  AND fp.visibility = f.visibility
+                  AND fp.fact_hash = gbrain_fact_fingerprint(f.fact)
+                  AND (fp.subject IN ('*', $2::text) OR (f.entity_slug IS NOT NULL AND fp.subject = f.entity_slug))
+             )
+           )
       ))
        AND NOT EXISTS (
         SELECT 1 FROM facts live
@@ -715,7 +735,9 @@ async function writeFenceReconcile(tx: BrainEngine, sourceId: string, slug: stri
   // #12022: re-check updates and inserts under the page lock BEFORE detaching stale rows so a concurrent purge
   // cannot be undone and a renumbered live non-hidden duplicate copy is preserved.
   const blockedUpdateIds = new Set<number>();
-  if (plan.updates.length && tx.capabilities?.has('raw_sql') !== false) {
+  if (plan.updates.length && tx.capabilities?.has('raw_sql') === false) {
+    for (const f of plan.updates) blockedUpdateIds.add(Number(plan.matched.get(f.row_num)!.id));
+  } else if (plan.updates.length) {
     const updateIds = plan.updates.map(f => Number(plan.matched.get(f.row_num)!.id));
     const blocked = await tx.executeRaw<{ id: number }>(
       `SELECT f.id
