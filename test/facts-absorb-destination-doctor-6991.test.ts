@@ -1050,36 +1050,42 @@ describe('GST-6991 Pass 3 PGLite-specific regressions (red-team#2 & red-team#3)'
     expect(check.message).toContain(destSlug);
   }), 120_000);
 
-  test('red-team#3: missing persistence_requests table falls back per-row to destinationsFromJobResult instead of suppressing dead jobs', async () => {
-    const db = new PGLiteEngine();
+});
+
+describe('GST-6991 Pass 3 red-team#3: missing persistence_requests table per-row fallback', () => {
+  let db: PGLiteEngine;
+  beforeAll(async () => {
+    db = new PGLiteEngine();
     await db.connect({});
     await db.initSchema();
-    try {
-      const origReqId = randomUUID();
-      const targetReqId = randomUUID();
-      const queue = new MinionQueue(db);
-      const j1 = await queue.add('facts-absorb', { slug: 'notes/no-pr-table-1', sourceId: 'default', persistence_request_id: origReqId }, { queue: 'default' });
-      const j2 = await queue.add('facts-absorb', { slug: 'notes/no-pr-table-2', sourceId: 'default' }, { queue: 'default' });
-      await db.executeRaw(
-        "UPDATE minion_jobs SET status='dead', error_text='file missing', result=$2::jsonb, finished_at=now() WHERE id=$1",
-        [j1.id, { job_outcome: 'refused', refusal: { code: 'source_changed', reason: 'canonical_file_missing', target_slug: 'entities/fallback-dest', target_request_id: targetReqId, original_request_id: origReqId, message: 'file missing' } }],
-      );
-      await db.executeRaw(
-        "UPDATE minion_jobs SET status='dead', error_text='other dead failure', finished_at=now() WHERE id=$1",
-        [j2.id],
-      );
-      // Drop persistence_requests to simulate a legacy v5 DB that has minion_jobs without persistence_requests.
-      await db.executeRaw('DROP TABLE IF EXISTS persistence_requests CASCADE');
+  }, 60_000);
+  afterAll(async () => {
+    if (db) await db.disconnect();
+  });
 
-      const check = await runDoctorCheck(db);
-      expect(check.status).toBe('warn');
-      const details = (check.details as Record<string, any>).facts_absorb;
-      expect(details.jobs_still_dead).toBe(2);
-      const row1 = (details.dead_jobs as Array<Record<string, any>>).find(j => j.id === j1.id);
-      expect(row1?.destinations?.[0]?.target_slug).toBe('entities/fallback-dest');
-    } finally {
-      await db.disconnect();
-    }
+  test('falls back per-row to destinationsFromJobResult instead of suppressing dead jobs', async () => {
+    const origReqId = randomUUID();
+    const targetReqId = randomUUID();
+    const queue = new MinionQueue(db);
+    const j1 = await queue.add('facts-absorb', { slug: 'notes/no-pr-table-1', sourceId: 'default', persistence_request_id: origReqId }, { queue: 'default' });
+    const j2 = await queue.add('facts-absorb', { slug: 'notes/no-pr-table-2', sourceId: 'default' }, { queue: 'default' });
+    await db.executeRaw(
+      "UPDATE minion_jobs SET status='dead', error_text='file missing', result=$2::jsonb, finished_at=now() WHERE id=$1",
+      [j1.id, { job_outcome: 'refused', refusal: { code: 'source_changed', reason: 'canonical_file_missing', target_slug: 'entities/fallback-dest', target_request_id: targetReqId, original_request_id: origReqId, message: 'file missing' } }],
+    );
+    await db.executeRaw(
+      "UPDATE minion_jobs SET status='dead', error_text='other dead failure', finished_at=now() WHERE id=$1",
+      [j2.id],
+    );
+    // Drop persistence_requests to simulate a legacy v5 DB that has minion_jobs without persistence_requests.
+    await db.executeRaw('DROP TABLE IF EXISTS persistence_requests CASCADE');
+
+    const check = await runDoctorCheck(db);
+    expect(check.status).toBe('warn');
+    const details = (check.details as Record<string, any>).facts_absorb;
+    expect(details.jobs_still_dead).toBe(2);
+    const row1 = (details.dead_jobs as Array<Record<string, any>>).find(j => j.id === j1.id);
+    expect(row1?.destinations?.[0]?.target_slug).toBe('entities/fallback-dest');
   }, 60_000);
 });
 
