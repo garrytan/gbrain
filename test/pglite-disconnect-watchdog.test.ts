@@ -115,6 +115,7 @@ function expectedFloor(stdout: string): number {
 describe('pglite disconnect watchdog vs a wedged event loop (#4284, Bun-pinned)', () => {
   test('wedge-watchdog: the out-of-band watchdog SIGKILLs a loop-starved close at deadline+grace', async () => {
     const r = await runFixture('wedge-watchdog', {
+      GBRAIN_PGLITE_SNAPSHOT: undefined, // prove cold connect() does not import unrelated registry sinks
       GBRAIN_PGLITE_CLOSE_TIMEOUT_MS: String(CLOSE_TIMEOUT_MS),
       GBRAIN_PGLITE_CLOSE_WATCHDOG_MS: String(WATCHDOG_DEADLINE_MS),
       GBRAIN_PGLITE_CLOSE_WATCHDOG_GRACE_MS: String(WATCHDOG_GRACE_MS),
@@ -156,6 +157,7 @@ describe('pglite disconnect watchdog vs a wedged event loop (#4284, Bun-pinned)'
 
   test('wedge-control: WITHOUT the watchdog, nothing in-process fires — the #4284 regression pin', async () => {
     const r = await runFixture('wedge-control', {
+      GBRAIN_PGLITE_SNAPSHOT: undefined, // prove cold connect() does not import unrelated registry sinks
       GBRAIN_PGLITE_CLOSE_TIMEOUT_MS: String(CLOSE_TIMEOUT_MS),
       GBRAIN_PGLITE_CLOSE_WATCHDOG_MS: undefined,
       GBRAIN_PGLITE_CLOSE_WATCHDOG_GRACE_MS: undefined,
