@@ -520,14 +520,14 @@ export class PostgresEngine implements BrainEngine {
   private get autocommitSql(): SqlExecutor {
     return postgresExecutor(this.sql, {
       runUnsafe: (c, sql, params, opts) => retryReadOnlyAutocommit(c, cc => this.runUnsafe(cc, sql, params, opts)),
-      gauge: this.checkoutGauge,
+      gauge: this.checkoutGauge, inTransaction: this._pageTransaction,
     });
   }
   /** Executor over a handle the engine yielded (e.g. `withScopedReadTransaction`'s `tx`). */
   private engineSqlOn(conn: ReturnType<typeof postgres>): SqlExecutor {
     return postgresExecutor(conn, {
       runUnsafe: (c, sql, params, opts) => this.runUnsafe(c, sql, params, opts),
-      gauge: this.checkoutGauge,
+      gauge: this.checkoutGauge, inTransaction: this._pageTransaction || conn !== this.sql,
     });
   }
   // Source-scope binding for Postgres RLS — opt-in via env var.
@@ -1700,7 +1700,7 @@ export class PostgresEngine implements BrainEngine {
       runProbe: (match, rank) => runKeyword(match, true, rank),
       runHandles: handles => keywordPagesImpl.searchHandlePages((read, settings) => runScoped(tx => read(scopedRead(this.engineSqlOn(tx))), settings), query, handles, opts, limit, { statementTimeout, statementSettings: KEYWORD_STATEMENT_SETTINGS }),
       runRelaxed: async (orQuery) => {
-        const shares = await readOrTokenShares((sql, p) => this.executeRaw(sql, p), query, ftsLang);
+        const shares = await readOrTokenShares((sql, p) => this.executeRaw(sql, p, { jitOff: true }), query, ftsLang);
         const narrowed = narrowedOrFallbackText(shares), common = commonOrTokens(shares, RARE_TERM_CHUNK_CAP);
         const rareTerms = this._pageTransaction ? null : rareTermsToRead(query, offset, common);
         let rarityRows: RareTermPages[] | undefined;

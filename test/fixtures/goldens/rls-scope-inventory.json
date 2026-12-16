@@ -3421,12 +3421,14 @@
       "searchKeyword#fts+orFallback": {
         "flagOffLanes": [
           "pool",
+          "reserved",
           "tx"
         ],
         "flagOffOpensTransaction": true,
         "flagOn": "scoped",
         "flagOnLanes": [
           "pool",
+          "reserved",
           "tx"
         ],
         "flagOnScopes": [
