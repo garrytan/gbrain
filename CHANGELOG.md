@@ -10,6 +10,71 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.852.0] - 2026-12-16
+
+**Move the three longest Rust engine Linux CI jobs onto 8-core Ubicloud runners with fail-closed fork fallback.**
+
+**Added the read-only 4-tool scoped MCP capability middleware, grant store, server-side retrieval audit receipts, and HTTP pre-auth transport wiring.**
+
+**Upgrade the admin dashboard's transitive `semver` dependency to `6.3.2` to clear advisory `GHSA-rfgr-cjwv-66j6`.**
+
+**Context assembly no longer crashes when calendar caches, heartbeat files, or prompt helpers contain non-string values.**
+
+**Keyword recall now finds facts by the first word of a name filed in a folder.**
+
+**Older release retries no longer move current version pointers backwards.**
+
+**Long prompts on priced models now apply long-context tiers in daily repair and evaluation cap checks.**
+
+**Budget-capped model calls now run one attempt per reservation and keep failed-call spend on the books.**
+
+**Capped-attempt tests now restore the shared embedding baseline during teardown so later tests in the same shard do not fail.**
+
+**Typed preparation reads now report `preparation_deadline` instead of a raw Postgres 55P03 when a short session `lock_timeout` fires.**
+
+**Let closed local PGLite databases release their memory, spread heavy test suites across CI runners, and stop relay clock tests from expiring after seven days.**
+
+### Changed
+- Route trusted `garrytan/gbrain` runs of `shadow-follow`, `shadow-follow-pg`, and the Linux `addon` cell in `.github/workflows/rust-engine.yml` onto `ubicloud-standard-8-ubuntu-2404` while keeping external fork pull requests, fork repositories, and unknown events on free `ubuntu-latest`.
+- Pin `linux-addon` to free `ubuntu-24.04` for glibc ABI parity with `ubicloud-standard-8-ubuntu-2404`, smoke-test and save its GitHub reuse cache co-located on `linux-addon`, and check each backend with `lookup-only` before saving in `addon` so Ubicloud backfills on miss and forks avoid duplicate saves.
+- Keep `scope`, `checks`, `keyword-goldens`, `without-rust`, and `darwin-arm64` on their existing runners, and add fork-safety, ABI-pinning, and cache-backfill regression tests.
+
+### Added
+- Added strict Level 1 read-only scoped MCP capability enforcement restricted exclusively to `search`, `query`, `get_page`, and `fetch` with a fixed 5-step zero-oracle authorization pipeline, pre-budget surface confinement, live DB visibility checks, and pre-dispatch `expected_sha256` and `expected_revision` drift guards in `src/mcp/scope-middleware.ts` and `src/mcp/scope-db-targets.ts` (Refs GST-6802).
+- Added monotonic grant revocation, token-rotation eviction, and exact token-scoped attempt budgets in `src/mcp/scope-grant-store.ts`.
+- Added unexposed server-side retrieval audit receipts bound to `run_id`, `assignment_id`, `question_id`, and `worker_id` with NDJSON and SQLite writers in `src/mcp/audit-receipts.ts`.
+- Wired opt-in header-only scoped bearer pre-auth, bounded chunked stream body caps, fail-closed timeout guards, and shared attempt budgets onto `POST /mcp` in `src/commands/serve-http.ts`, `src/commands/serve-http-mcp.ts`, and `src/mcp/dispatch.ts`.
+
+### Fixed
+- Add a `"semver": "^6.3.2"` override in `admin/package.json` and update `admin/bun.lock` so `@babel/core` and `@babel/helper-compilation-targets` resolve `semver@6.3.2` instead of `6.3.1`, unblocking the `dependency-audit` CI job without changing root dependencies or admin build output.
+
+- Guarded prompt sanitization, calendar event time and attendee formatting, heartbeat and flight location resolution, checkpoint manifest sanitization, and sibling context formatting helpers so malformed objects, numbers, nulls, or circular message payloads degrade cleanly instead of throwing uncaught type errors during turn assembly.
+- Structured Google Calendar event times and attendee objects now render readable sanitized summaries, dates, and display names or emails in live context instead of aborting context assembly.
+- Rebuilt the bundled OpenClaw context engine plugin and added synthetic regression tests covering both legacy and tail-ephemeral assembly modes.
+
+- Searching for `quartz` finds a fact saved under `catalog/quartz-beacon` even when the fact itself never mentions quartz. The folder name alone does not become a new keyword.
+- PGLite and Postgres rebuild the fact keyword index once without rewriting facts. Allow space for both indexes during the rebuild and upgrade clients together.
+- Reported by [@ArashNasrEsfahani](https://github.com/garrytan/gbrain/issues/11735).
+
+- Added a monotonic release-pointer guard (`scripts/release-pointer-guard.ts`) checked live before advancing `latest-stable`, updating the template repository `main` branch, and updating the `codex-plugin` branch in `.github/workflows/release.yml` using observed-OID `--force-with-lease` pushes with no unconditional fallback.
+- Retrying an incomplete or never-published older release still repairs its `v<VERSION>` assets while skipping pointer updates whenever the target version is behind `max(latest-stable, stable, destination-branch)`, preserving same-version retries, forward promotion, verified bootstrap, and fail-closed API or branch-state error handling.
+
+- Daily spend ledgers, LongMemEval judging, takes-quality evaluation, and cross-modal evaluation batches now apply existing long-prompt pricing tiers for priced models before dispatch, during measured correction admission, and when settling known or partial usage.
+- Oversized prompts on priced models that exceed the configured cap are refused before dispatch, while short prompts, cache-read pricing, daily model aliases, and explicit per-model price overrides preserve their existing pricing semantics.
+
+- Capped chat calls and evaluation judges no longer issue hidden SDK retries or unreserved schema-fallback retries behind a single budget reservation, while uncapped calls preserve their default retry behavior.
+- Failed calls across content repair, fence repair, people synthesis, and metered daily-ledger callers now preserve sanitized reported token usage and long-prompt floors instead of dropping usage or clearing holds on HTTP status alone.
+- Capped cross-modal evaluation batches without `--yes` now refuse unpriced paid or router-backed judge models and unreadable configured pricing overrides before dispatching, while continuing to allow truly local zero-cost models and valid price overrides.
+- LongMemEval judge rows, QA accuracy summaries, and recorded run summaries now keep known numeric spend intact while exposing optional unknown-bill attempt counts and conservative holds whenever an attempt fails without usable billing data.
+
+- Restored the shared embedding gateway baseline inside `afterEach` in `test/gst6693-capped-attempts-and-accounting.test.ts` so subsequent test files in the same shard keep the expected embedding dimensions instead of inheriting a 1024-dimension default.
+
+- On Postgres, a typed write preparation read that waited on a locked table and hit a session `lock_timeout` shorter than its budget raised the raw error `canceling statement due to lock timeout` (SQLSTATE 55P03). Before, that error released the write as uncounted `database_contention`, and the write retried with no limit. It now ends as the write's `preparation_deadline`, the same as a raw preparation statement already did. Each retry counts against the preparation limit, so a write under long lock contention can end as `preparation_stalled` instead of retrying forever. A statement timeout (57014) that ends a read before its budget is unchanged. (#11727)
+
+- Hold engine privacy registrations weakly in `src/core/search/private-visibility.ts` (including recovered degraded engines before retry and `RustEngine` root lookup) and clear PGLite transaction handles when a transaction closes so finished databases can be garbage-collected without weakening privacy checks.
+- Spread memory-heavy unit test files evenly across paired CI runners in `scripts/sharding.ts` so heavy suites do not cluster on the same worker.
+- Pass explicit simulated timestamps in `test/relay-v1-1.test.ts` so relay delivery tests stay deterministic regardless of the current calendar date.
+
 ## [0.60.851.0] - 2026-12-15
 
 **Deduplicate fact-purge target selection by routing `planFactPurge` through `engine.planFactPurgeIds`.**
