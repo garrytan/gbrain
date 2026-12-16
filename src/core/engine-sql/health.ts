@@ -201,10 +201,12 @@ export async function getHealth(
       SELECT e.id, e.slug, 0 AS hit FROM entity_pages e
       UNION ALL
       SELECT e.id, e.slug, 1 AS hit FROM entity_pages e
-        JOIN links l ON l.from_page_id = e.id AND ${liveTgt}
+        JOIN links l ON l.from_page_id = e.id
+        JOIN pages tgt ON tgt.id = l.to_page_id AND tgt.deleted_at IS NULL ${inScope.tgt}
       UNION ALL
       SELECT e.id, e.slug, 1 AS hit FROM entity_pages e
-        JOIN links l ON l.to_page_id = e.id AND l.from_page_id <> l.to_page_id AND ${liveSrc}
+        JOIN links l ON l.to_page_id = e.id AND l.from_page_id <> l.to_page_id
+        JOIN pages src ON src.id = l.from_page_id AND src.deleted_at IS NULL ${inScope.src}
     )
     SELECT slug, sum(hit)::int AS link_count
       FROM endpoints
