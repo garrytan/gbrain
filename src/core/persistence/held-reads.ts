@@ -24,10 +24,12 @@ import type { BrainEngine } from '../engine.ts';
 import type { Action, Notice } from '../agent-output.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import { ALL_SOURCES } from '../source-id.ts';
-import { outOfAttemptsHold, GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP, contentRepairArgv, fenceAutoRepairFor, gitHoldDocs, gitHoldFix, holdRepairSteps, type GitHoldCode, type GitHoldReason, type GitHoldRecord, type HoldRepairRoute } from './sync-holds.ts';
+import { outOfAttemptsHold, OUT_OF_ATTEMPTS_HOLDS, GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP, contentRepairArgv, fenceAutoRepairFor, gitHoldDocs, gitHoldFix, holdRepairSteps, type GitHoldCode, type GitHoldReason, type GitHoldRecord, type HoldRepairRoute } from './sync-holds.ts';
+import { normalizeStrictUtcTimestamp } from '../link-validity.ts';
 import { fenceHoldLocation, fenceHoldRelay, type FenceAutoRepair, type FenceHoldLocation } from '../fence-repair/hold-fix.ts';
 import { COVERAGE_COUNT_CAP, type CoverageRelevance } from '../search/retrieval-coverage.ts';
 import { READERS_FIX_EFFECT } from './readers-request.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
 
@@ -75,17 +77,53 @@ function cached<T>(request: object | undefined, key: string, read: () => Promise
   return entries.get(key) as Promise<T>;
 }
 
+/** Temporal upper bound for cutoff-isolated hold reads (p1/red-team#6). */
+export interface HeldReadCutoff {
+  beforeDate?: string;
+  beforeDateInclusive?: boolean;
+}
+
+export interface HeldReadScope extends HeldReadCutoff {
+  sourceId?: string;
+  sourceIds?: string[];
+}
+
+function normalizeHeldCutoff(cutoff?: HeldReadCutoff): { beforeDate?: string; beforeDateInclusive?: boolean } {
+  if (cutoff?.beforeDate === undefined) return {};
+  return {
+    beforeDate: normalizeStrictUtcTimestamp(cutoff.beforeDate, 'beforeDate'),
+    beforeDateInclusive: cutoff.beforeDateInclusive,
+  };
+}
+
+function cutoffCacheKey(cutoff?: { beforeDate?: string; beforeDateInclusive?: boolean }): string {
+  if (!cutoff?.beforeDate) return '';
+  return `|before:${cutoff.beforeDateInclusive ? '<=' : '<'}${cutoff.beforeDate}`;
+}
+
+function holdTimeCutoffSql(alias: string, paramIndex: number, inclusive?: boolean): string {
+  const op = inclusive ? '<=' : '<';
+  return `COALESCE(NULLIF(${alias}.completed_keys->0->>'held_at','')::timestamptz, NULLIF(${alias}.completed_keys->0->>'observed_at','')::timestamptz, ${alias}.updated_at) ${op} $${paramIndex}::text::timestamptz`;
+}
+
 /** The current-incarnation holds naming these pages, with each page's revision: one indexed read. */
-export function readHeldPages(engine: Exec, pageIds: number[], request?: object): Promise<Map<number, HeldPage>> {
+export function readHeldPages(engine: Exec, pageIds: number[], request?: object, cutoff?: HeldReadCutoff): Promise<Map<number, HeldPage>> {
+  const normCutoff = normalizeHeldCutoff(cutoff);
   const ids = [...new Set(pageIds.filter(id => Number.isInteger(id)))].sort((a, b) => a - b);
   if (!ids.length) return Promise.resolve(new Map());
-  return cached(request, `pages:${ids.join(',')}`, async () => {
+  return cached(request, `pages:${ids.join(',')}${cutoffCacheKey(normCutoff)}`, async () => {
+    const params: unknown[] = [GIT_HOLD_OP, ids.map(String)];
+    let cutoffClause = '';
+    if (normCutoff.beforeDate) {
+      params.push(normCutoff.beforeDate);
+      cutoffClause = ` AND ${holdTimeCutoffSql('h', params.length, normCutoff.beforeDateInclusive)}`;
+    }
     const rows = await engine.executeRaw<{ record: GitHoldRecord; revision: string | null }>(`SELECT h.completed_keys->0 AS record, p.knowledge_revision::text AS revision
       FROM op_checkpoints h
       JOIN sources s ON s.id=h.completed_keys->0->>'source_id' AND s.incarnation::text=h.completed_keys->0->>'incarnation'
       LEFT JOIN pages p ON p.id=(h.completed_keys->0->>'page_id')::int
-      WHERE h.op=$1 AND (h.completed_keys->0->>'page_id')=ANY($2::text[])
-      ORDER BY h.fingerprint`, [GIT_HOLD_OP, ids.map(String)]);
+      WHERE h.op=$1 AND (h.completed_keys->0->>'page_id')=ANY($2::text[])${cutoffClause}
+      ORDER BY h.fingerprint`, params);
     const out = new Map<number, HeldPage>();
     const fenceAuto = await fenceAutoRepairFor(engine, rows.map(row => row.record));
     for (const row of rows) {
@@ -96,20 +134,39 @@ export function readHeldPages(engine: Exec, pageIds: number[], request?: object)
   });
 }
 
-/** Per-source held-file counts in a read scope (sources with none are absent): one read of the summary rows. */
-export function readHeldCoverage(engine: Exec, scope: { sourceId?: string; sourceIds?: string[] }, request?: object): Promise<HeldCoverage[]> {
+/** Per-source held-file counts in a read scope (sources with none are absent): one read of the summary rows (or cutoff-filtered hold rows). */
+export function readHeldCoverage(engine: Exec, scope: HeldReadScope, request?: object): Promise<HeldCoverage[]> {
+  const normCutoff = normalizeHeldCutoff(scope);
   const ids = scope.sourceIds ?? (scope.sourceId !== undefined && scope.sourceId !== ALL_SOURCES ? [scope.sourceId] : null);
   if (ids && !ids.length) return Promise.resolve([]);
-  return cached(request, `coverage:${ids ? [...ids].sort().join(',') : '*'}`, async () => {
-    const rows = await engine.executeRaw<{ source_id: string; count: number | string; stale: number | string; fences: number | string; concurrent: number | string; stalled: number | string; dirty: number | string; drift: number | string }>(`SELECT s.id AS source_id,
-        COALESCE((h.completed_keys->0->>'count')::int,0) AS count, COALESCE((h.completed_keys->0->>'stale')::int,0) AS stale,
-        COALESCE((h.completed_keys->0->>'fences')::int,0) AS fences, COALESCE((h.completed_keys->0->>'concurrent')::int,0) AS concurrent,
-        COALESCE((h.completed_keys->0->>'stalled')::int,0) AS stalled, COALESCE((h.completed_keys->0->>'dirty')::int,0) AS dirty,
-        COALESCE((h.completed_keys->0->>'drift')::int,0) AS drift
-      FROM op_checkpoints h JOIN sources s ON h.fingerprint=s.id||':'||s.incarnation::text
-      WHERE h.op=$1 AND s.archived IS NOT TRUE AND ($2::text[] IS NULL OR s.id=ANY($2::text[]))
-        AND COALESCE((h.completed_keys->0->>'count')::int,0)>0
-      ORDER BY s.id`, [GIT_HOLD_SUMMARY_OP, ids]);
+  return cached(request, `coverage:${ids ? [...ids].sort().join(',') : '*'}${cutoffCacheKey(normCutoff)}`, async () => {
+    const sql = normCutoff.beforeDate
+      ? `SELECT s.id AS source_id,
+          count(*)::int AS count,
+          count(*) FILTER (WHERE NULLIF(h.completed_keys->0->>'page_id','') IS NOT NULL)::int AS stale,
+          count(*) FILTER (WHERE h.completed_keys->0->>'code'='invalid_fence')::int AS fences,
+          count(*) FILTER (WHERE h.completed_keys->0->>'code'='concurrent_write')::int AS concurrent,
+          count(*) FILTER (WHERE h.completed_keys->0->>'code'=ANY($4::text[]))::int AS stalled,
+          count(*) FILTER (WHERE h.completed_keys->0->>'code'='worktree_dirty')::int AS dirty,
+          count(*) FILTER (WHERE h.completed_keys->0->>'code'='file_drift')::int AS drift
+        FROM op_checkpoints h JOIN sources s ON s.id=h.completed_keys->0->>'source_id' AND s.incarnation::text=h.completed_keys->0->>'incarnation'
+        WHERE h.op=$1 AND s.archived IS NOT TRUE AND ($2::text[] IS NULL OR s.id=ANY($2::text[]))
+          AND ${holdTimeCutoffSql('h', 3, normCutoff.beforeDateInclusive)}
+        GROUP BY s.id
+        ORDER BY s.id`
+      : `SELECT s.id AS source_id,
+          COALESCE((h.completed_keys->0->>'count')::int,0) AS count, COALESCE((h.completed_keys->0->>'stale')::int,0) AS stale,
+          COALESCE((h.completed_keys->0->>'fences')::int,0) AS fences, COALESCE((h.completed_keys->0->>'concurrent')::int,0) AS concurrent,
+          COALESCE((h.completed_keys->0->>'stalled')::int,0) AS stalled, COALESCE((h.completed_keys->0->>'dirty')::int,0) AS dirty,
+          COALESCE((h.completed_keys->0->>'drift')::int,0) AS drift
+        FROM op_checkpoints h JOIN sources s ON h.fingerprint=s.id||':'||s.incarnation::text
+        WHERE h.op=$1 AND s.archived IS NOT TRUE AND ($2::text[] IS NULL OR s.id=ANY($2::text[]))
+          AND COALESCE((h.completed_keys->0->>'count')::int,0)>0
+        ORDER BY s.id`;
+    const params: unknown[] = normCutoff.beforeDate
+      ? [GIT_HOLD_OP, ids, normCutoff.beforeDate, [...OUT_OF_ATTEMPTS_HOLDS]]
+      : [GIT_HOLD_SUMMARY_OP, ids];
+    const rows = await engine.executeRaw<{ source_id: string; count: number | string; stale: number | string; fences: number | string; concurrent: number | string; stalled: number | string; dirty: number | string; drift: number | string }>(sql, params);
     return rows.map(row => {
       const count = Number(row.count), stale = Math.min(Number(row.stale), count), fences = Math.min(Number(row.fences), count);
       const concurrent = Math.min(Number(row.concurrent), count - fences);
@@ -200,26 +257,34 @@ const HOLD_PAGE_JOIN = `FROM op_checkpoints h
  * COVERAGE_COUNT_CAP). `couldAffect` is null when that read fails: unknown,
  * never zero. Hits are mutated in place; callers pass their own copies.
  */
-export async function stampHeldHits(engine: Exec, hits: Array<{ page_id?: number; stale?: boolean | StaleHit }>, scope: { sourceId?: string; sourceIds?: string[] },
+export async function stampHeldHits(engine: Exec, hits: Array<{ page_id?: number; stale?: boolean | StaleHit }>, scope: HeldReadScope,
   relevance: CoverageRelevance, request?: object): Promise<{ coverage: HeldCoverage[]; couldAffect: number | null }> {
+  const normCutoff = normalizeHeldCutoff(scope);
   if (lacksRawSql(engine) && !((engine as { capabilities?: ReadonlySet<string> }).capabilities?.has('managed_persistence'))) {
     return { coverage: [], couldAffect: 0 };
   }
-  const coverage = await readHeldCoverage(engine, scope, request);
+  const normScope: HeldReadScope = normCutoff.beforeDate ? { ...scope, ...normCutoff } : scope;
+  const coverage = await readHeldCoverage(engine, normScope, request);
   if (!coverage.length || relevance.all || !hits.length) return { coverage, couldAffect: coverage.reduce((sum, source) => sum + source.missing + source.stale, 0) };
   const ids = [...new Set(hits.flatMap(hit => typeof hit.page_id === 'number' ? [String(hit.page_id)] : []))];
+  const params: unknown[] = [GIT_HOLD_OP, ids, coverage.map(source => source.source_id), relevance.types, relevance.patterns];
+  let cutoffClause = '';
+  if (normCutoff.beforeDate) {
+    params.push(normCutoff.beforeDate);
+    cutoffClause = ` AND ${holdTimeCutoffSql('h', params.length, normCutoff.beforeDateInclusive)}`;
+  }
   let rows: Array<{ record: GitHoldRecord | null; revision: string | null; could_affect: number | null }>;
   try {
     rows = await engine.executeRaw(`(SELECT h.completed_keys->0 AS record, p.knowledge_revision::text AS revision, NULL::int AS could_affect ${HOLD_PAGE_JOIN}
-        WHERE h.op=$1 AND (h.completed_keys->0->>'page_id')=ANY($2::text[]) ORDER BY h.fingerprint)
+        WHERE h.op=$1 AND (h.completed_keys->0->>'page_id')=ANY($2::text[])${cutoffClause} ORDER BY h.fingerprint)
       UNION ALL
       SELECT NULL, NULL, (SELECT count(*)::int FROM (SELECT 1 ${HOLD_PAGE_JOIN}
-        WHERE h.op=$1 AND s.archived IS NOT TRUE AND s.id=ANY($3::text[])
+        WHERE h.op=$1 AND s.archived IS NOT TRUE AND s.id=ANY($3::text[])${cutoffClause}
           AND ((h.completed_keys->0->>'page_id')=ANY($2::text[]) OR p.type=ANY($4::text[])
             OR lower(concat_ws(' ', h.completed_keys->0->>'path', h.completed_keys->0->>'slug', p.title)) ~ ANY($5::text[]))
-        LIMIT ${COVERAGE_COUNT_CAP}) x)`,
-    [GIT_HOLD_OP, ids, coverage.map(source => source.source_id), relevance.types, relevance.patterns]);
-  } catch {
+        LIMIT ${COVERAGE_COUNT_CAP}) x)`, params);
+  } catch (err) {
+    if (scope.beforeDate) rethrowCapabilityRefusal(err);
     return { coverage, couldAffect: null };
   }
   let couldAffect: number | null = null;
