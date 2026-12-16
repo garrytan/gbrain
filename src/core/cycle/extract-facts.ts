@@ -124,6 +124,8 @@ interface ExistingPageFact {
   row_num: number | string | null;
   superseded_by: number | string | null;
   expired_at: Date | string | null;
+  /** The row is struck and holds an open needs_rederive mark: a purge hid it. */
+  purge_hidden?: boolean;
   kind: string;
   visibility: string;
   notability: string;
@@ -407,7 +409,8 @@ async function listExistingFactsForPage(
   return engine.executeRaw<ExistingPageFact>(
     `SELECT id, fact, source, row_num, superseded_by, expired_at, kind, visibility, notability, context,
             valid_from, valid_until, confidence, claim_metric, claim_value, claim_unit, claim_period,
-            embedding IS NOT NULL AS has_embedding
+            embedding IS NOT NULL AS has_embedding,
+            (expired_at IS NOT NULL AND EXISTS (SELECT 1 FROM needs_rederive nr WHERE nr.derived_table = 'facts' AND nr.derived_id = facts.id::text)) AS purge_hidden
        FROM facts
       WHERE source_id = $1
         AND source_markdown_slug = $2
@@ -521,11 +524,14 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
     `SELECT related_id AS id FROM trust_proposals WHERE source_id = $1 AND action IN ('supersede_fact', 'confirm') AND related_table = 'facts'
       AND related_id = ANY($2::bigint[]) AND status IN ('pending', 'rejected', 'undone') AND before_state->'visibility' IS NOT NULL`,
     [sourceId, widening])).map(r => Number(r.id)) : []);
+  // A struck row a purge hid because its input was purged (hideDerivedRows marks it needs_rederive) stays hidden while the
+  // fence still states it: the reconcile must not bring it back as current.
   const updates = extracted.map((f): FenceExtractedFact => {
     const fact = matched.get(f.row_num);
     return fact && heldWidening.has(Number(fact.id)) ? { ...f, visibility: fact.visibility as FenceExtractedFact['visibility'] } : f;
   }).filter(f => {
     const fact = matched.get(f.row_num);
+    if (fact?.purge_hidden && f.expired_at == null) return false;
     return fact !== undefined && factCellsDiffer(fact, f);
   });
   const toInsert = extracted.filter(f => !matched.has(f.row_num));
