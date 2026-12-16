@@ -42,11 +42,11 @@ import {
 } from '../src/core/search/supersession-chain.ts';
 import type { SearchResult, SupersedingEdgeRow } from '../src/core/types.ts';
 
-const EMBED_DIM = 256;
+let embedDim = 1536;
 
-/** Deterministic offline feature-hash embedding (zero network, zero keys). */
+/** Deterministic offline feature-hash embedding sized to the live schema's vector column (zero network, zero keys). */
 function deterministicEmbed(text: string): Float32Array {
-  const vec = new Float32Array(EMBED_DIM);
+  const vec = new Float32Array(embedDim);
   const tokens = text
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, ' ')
@@ -61,7 +61,7 @@ function deterministicEmbed(text: string): Float32Array {
       h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
       h2 = Math.imul(h2 ^ (c + i * 31), 0x85ebca6b) >>> 0;
     }
-    const idx = h1 % EMBED_DIM;
+    const idx = h1 % embedDim;
     vec[idx] = vec[idx]! + ((h2 & 1) === 0 ? w : -w);
   };
   for (let i = 0; i < tokens.length; i++) {
@@ -70,10 +70,10 @@ function deterministicEmbed(text: string): Float32Array {
     if (i + 1 < tokens.length) hashAdd(`${t}_${tokens[i + 1]}`, 0.7);
   }
   let norm = 0;
-  for (let i = 0; i < EMBED_DIM; i++) norm += vec[i]! * vec[i]!;
+  for (let i = 0; i < embedDim; i++) norm += vec[i]! * vec[i]!;
   norm = Math.sqrt(norm);
   if (norm > 0) {
-    for (let i = 0; i < EMBED_DIM; i++) vec[i] = vec[i]! / norm;
+    for (let i = 0; i < embedDim; i++) vec[i] = vec[i]! / norm;
   } else {
     vec[0] = 1;
   }
@@ -98,7 +98,13 @@ let engine: PGLiteEngine;
 beforeAll(async () => {
   engine = new PGLiteEngine();
   await engine.connect({});
-  await engine.initSchema({ embedding: { dimensions: EMBED_DIM, model: 'test-deterministic' } });
+  await engine.initSchema();
+  const [dimRow] = await engine.executeRaw<{ dim: number }>(
+    `SELECT atttypmod AS dim FROM pg_attribute WHERE attrelid = 'content_chunks'::regclass AND attname = 'embedding'`,
+  );
+  if (dimRow && Number.isFinite(dimRow.dim) && dimRow.dim > 0) {
+    embedDim = dimRow.dim;
+  }
 }, 60_000);
 
 afterAll(async () => {
@@ -112,7 +118,7 @@ beforeEach(async () => {
   await engine.setConfig('search.reranker.enabled', 'false');
   await engine.setConfig('search.supersession_promote', 'true');
   await engine.setConfig('embedding_model', 'test-deterministic');
-  await engine.setConfig('embedding_dimensions', String(EMBED_DIM));
+  await engine.setConfig('embedding_dimensions', String(embedDim));
 });
 
 async function putSealedPage(
