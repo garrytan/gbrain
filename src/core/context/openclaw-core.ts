@@ -108,10 +108,34 @@ export async function refreshCoreFromEngine(engine: BrainEngine, sourceId: strin
   return { kind: 'fresh', value: { text: (await loadCoreBlock(engine, { sessionSourceId: sourceId, excludePrivate: true })).text, pressure, learned }, identity };
 }
 
+export function normalizeAvailableTools(raw: unknown): Set<string> | undefined {
+  if (raw == null || typeof raw === 'string') return undefined;
+  try {
+    if (typeof (raw as Iterable<unknown>)[Symbol.iterator] !== 'function') return undefined;
+    const out = new Set<string>();
+    for (const item of raw as Iterable<unknown>) {
+      if (typeof item === 'string') out.add(item);
+    }
+    return out;
+  } catch { // silent-read-ok: malformed availableTools iterator must not abort assemble()
+    return undefined;
+  }
+}
+
 /** The engine's token estimate for a message list (chars / 4 per message; content-less messages count 0, #2880). */
 export function estimateMessageTokens(msgs: ReadonlyArray<{ content?: unknown }>): number {
   return msgs.reduce((sum, m) => {
-    const text = typeof m.content === 'string' ? m.content : JSON.stringify(m.content);
+    if (!m || typeof m !== 'object') return sum;
+    let text: string | undefined;
+    if (typeof m.content === 'string') {
+      text = m.content;
+    } else if (m.content !== undefined) {
+      try {
+        text = JSON.stringify(m.content);
+      } catch { // silent-read-ok: circular or non-serializable message content counts as 0 tokens
+        text = '';
+      }
+    }
     return sum + (typeof text === 'string' ? Math.ceil(text.length / 4) : 0);
   }, 0);
 }
@@ -250,7 +274,8 @@ export function createOpenClawCoreLane(opts: OpenClawCoreLaneOptions): OpenClawC
       atRiskShown.add(key);
       dynamicNotices.push(core.atRisk);
     }
-    const rememberTool = [...(availableTools ?? [])].some((t) => /(^|[_.:-])remember$/.test(t));
+    const safeTools = normalizeAvailableTools(availableTools);
+    const rememberTool = safeTools ? [...safeTools].some((t) => /(^|[_.:-])remember$/.test(t)) : false;
     const growth = Math.max(0, estimatedTokens - (lastTokens.get(key) ?? estimatedTokens));
     lastTokens.set(key, estimatedTokens);
     if (gate?.enabled && rememberTool && window > 0 && !warned.has(key) && process.env.GBRAIN_PRESSURE !== '0'
