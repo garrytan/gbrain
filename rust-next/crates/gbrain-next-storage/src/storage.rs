@@ -1497,6 +1497,11 @@ fn apply_batch_receipt(
     run_pfx.push(0);
     let mut full_key = run_pfx.clone();
     full_key.extend_from_slice(&receipt.batch_index.to_be_bytes());
+    if let Some(prev) = receipts.get(full_key.as_slice())?
+        && BatchReceipt::decode(prev.value())?.expected_batches != receipt.expected_batches
+    {
+        return Err(StorageError::conflict("run changed expected_batches"));
+    }
     receipts.insert(full_key.as_slice(), receipt.encode().as_slice())?;
     let (mut committed, mut failed) = (HashSet::new(), HashSet::new());
     for (_, vb) in scan_kv_prefix(receipts, &run_pfx)? {

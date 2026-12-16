@@ -210,7 +210,7 @@ impl StorageHooks for OsStorageHooks {
         let p = self.dir.join(DIRTY_MARKER_FILE_NAME);
         if p.exists() {
             fs::remove_file(&p)?;
-            let _ = sync_dir(&self.dir);
+            sync_dir(&self.dir)?;
         }
         Ok(())
     }
@@ -277,11 +277,15 @@ pub fn atomic_write_0600(dir: &Path, target: &Path, bytes: &[u8]) -> io::Result<
     let tmp = dir.join(format!(".tmp-{}-{seq}-{name}", std::process::id()));
     let mut f = open_0600(&tmp, true)?;
     f.write_all(bytes)?;
-    let _ = f.sync_all();
+    if let Err(e) = f.sync_all()
+        && !is_durability_unsupported(&e)
+    {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
     drop(f);
     fs::rename(&tmp, target)?;
-    let _ = sync_dir(dir);
-    Ok(())
+    sync_dir(dir)
 }
 
 /// Syncs directory metadata (ignoring `ENOTSUP`/`EINVAL` on filesystems that disallow dir sync).

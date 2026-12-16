@@ -1018,6 +1018,41 @@ fn t10_review_fixes_purge_nul_alias_limits_and_error_alignment() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[derive(Debug)]
+struct DirtyEioHooks(gbrain_next_storage::OsStorageHooks);
+impl StorageHooks for DirtyEioHooks {
+    fn probe_full_sync(&self) -> std::io::Result<()> {
+        self.0.probe_full_sync()
+    }
+    fn evict_page_cache(&self) -> std::io::Result<()> {
+        self.0.evict_page_cache()
+    }
+    fn has_poison_marker(&self) -> std::io::Result<bool> {
+        self.0.has_poison_marker()
+    }
+    fn write_poison_artifacts(
+        &self,
+        r: &gbrain_next_storage::PoisonRecord,
+    ) -> std::io::Result<Option<PathBuf>> {
+        self.0.write_poison_artifacts(r)
+    }
+    fn clear_poison_marker(&self) -> std::io::Result<()> {
+        self.0.clear_poison_marker()
+    }
+    fn has_dirty_marker(&self) -> std::io::Result<bool> {
+        self.0.has_dirty_marker()
+    }
+    fn set_dirty_marker(&self) -> std::io::Result<()> {
+        Err(std::io::Error::from_raw_os_error(5))
+    }
+    fn clear_dirty_marker(&self) -> std::io::Result<()> {
+        self.0.clear_dirty_marker()
+    }
+    fn is_writer_lock_held(&self) -> bool {
+        self.0.is_writer_lock_held()
+    }
+}
+
 #[test]
 fn t11_pass2_review_regressions() {
     let dir = temp_dir("pass2-regressions");
@@ -1209,6 +1244,60 @@ fn t11_pass2_review_regressions() {
     });
     assert!(!kp.to_string().contains("[AGENT]"));
     assert!(!kp.to_string().contains("1234567890abcdef"));
+
+    // 8. Replacing a single batch receipt with smaller expected_batches MUST fail Conflict (W34)!
+    let st3 = Storage::open(&dir, OpenOptions::default()).unwrap();
+    st3.commit(
+        &WriteBatch::new(req("w34-r1-b0")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+            source_id: s.clone(),
+            run_id: txt("w34-r1"),
+            batch_index: 0,
+            expected_batches: 3,
+            item_count: 10,
+            status: BatchReceiptStatus::Committed,
+            recorded_at_us: ts(100),
+        })),
+    )
+    .unwrap();
+    assert!(
+        !st3.compute_completeness(std::slice::from_ref(&s))
+            .unwrap()
+            .structured_index_complete
+    );
+    let shrink_err = st3
+        .commit(
+            &WriteBatch::new(req("w34-r1-b0-shrink")).push(WriteOp::RecordBatchReceipt(
+                BatchReceipt {
+                    source_id: s.clone(),
+                    run_id: txt("w34-r1"),
+                    batch_index: 0,
+                    expected_batches: 1,
+                    item_count: 10,
+                    status: BatchReceiptStatus::Committed,
+                    recorded_at_us: ts(101),
+                },
+            )),
+        )
+        .unwrap_err();
+    assert!(matches!(shrink_err, StorageError::Conflict { .. }));
+    assert!(
+        !st3.compute_completeness(std::slice::from_ref(&s))
+            .unwrap()
+            .structured_index_complete
+    );
+    st3.close().unwrap();
+
+    // 9. atomic_write_0600 and open_fs_with_hooks propagate non-unsupported sync/marker EIO!
+    let dir_eio = temp_dir("dirty-marker-eio");
+    let eio_res = Storage::open_fs_with_hooks(
+        &dir_eio,
+        OpenOptions::default(),
+        std::sync::Arc::new(DirtyEioHooks(gbrain_next_storage::OsStorageHooks::new(
+            dir_eio.clone(),
+        ))),
+    );
+    assert!(matches!(eio_res, Err(StorageError::IoFailure { .. })));
+    let _ = std::fs::remove_dir_all(&dir_eio);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
