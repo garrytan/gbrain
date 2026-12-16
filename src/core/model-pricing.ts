@@ -230,7 +230,7 @@ export const CANONICAL_PRICING: Record<string, ModelPricing> = {
   // without a canonical entry estimateCost silently drops slot A from the
   // --max-usd pre-flight and est_cost_usd audit rows.
   'openai:gpt-5.2':                       { input:  1.75, output: 14.00, cache_read: 0.175 },
-  'openai:gpt-5.5':                       { input:  4.00, output: 16.00 },
+  'openai:gpt-5.5':                       { input:  5.00, output: 30.00, cache_read: 0.50 },
   // gpt-5.6 family (GA 2026-07-09; rates cross-checked 2026-08-17 across
   // aggregator trackers — re-verify against platform.openai.com/pricing at
   // next release). The bare `gpt-5.6` id is OpenAI's rolling alias for the

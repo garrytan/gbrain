@@ -58,6 +58,6 @@ describe('#11302 — OpenAI gpt-5 and gpt-5.2 standard rates', () => {
   test('sibling OpenAI entries remain unchanged', () => {
     expect(CANONICAL_PRICING['openai:gpt-4o']).toEqual({ input: 2.5, output: 10.0 });
     expect(CANONICAL_PRICING['openai:gpt-4o-mini']).toEqual({ input: 0.15, output: 0.6 });
-    expect(CANONICAL_PRICING['openai:gpt-5.5']).toEqual({ input: 4.0, output: 16.0 });
+    expect(CANONICAL_PRICING['openai:gpt-5.5']).toEqual({ input: 5.0, output: 30.0, cache_read: 0.5 });
   });
 });
