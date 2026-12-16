@@ -136,6 +136,39 @@ export async function withHnswBuildMemory<T>(
   try { return await build(); } finally { await engine.executeRaw('RESET maintenance_work_mem'); }
 }
 
+/** The maintenance_work_mem (a Postgres size, such as `8GB`) a Postgres HNSW build may raise its own session to. */
+export const HNSW_BUILD_MEMORY_ENV = 'GBRAIN_HNSW_BUILD_MEMORY';
+
+/**
+ * Postgres HNSW builds (#11912): pgvector keeps the graph in maintenance_work_mem only while it fits and inserts the
+ * rest into the on-disk index, about 4x slower per vector, and gbrain's pools drop the NOTICE that says so. Before the
+ * build, on the session that runs it: raise maintenance_work_mem to what the graph needs, up to the budget the operator
+ * grants in GBRAIN_HNSW_BUILD_MEMORY, and say what the build needs when the session still falls short. The session is
+ * never raised without that budget: more maintenance_work_mem than the server can back (RAM, or /dev/shm for a parallel
+ * build in a container) fails the build instead of slowing it. Returns the step that restores the session.
+ */
+export async function sizePostgresHnswBuild(
+  conn: Pick<BrainEngine, 'executeRaw'>, table: string, column: string, log: (line: string) => void,
+): Promise<() => Promise<void>> {
+  const need = await hnswBuildNeed(conn, table, column);
+  if (!need) return async () => {};
+  const [session] = await conn.executeRaw<{ mb: number; budget_mb: number | null }>(
+    `SELECT (pg_size_bytes(current_setting('maintenance_work_mem')) / 1048576)::int AS mb,
+            (pg_size_bytes(NULLIF($1, '')) / 1048576)::int AS budget_mb`, [process.env[HNSW_BUILD_MEMORY_ENV] ?? '']);
+  const have = Number(session?.mb ?? 0);
+  const budget = session?.budget_mb == null ? null : Number(session.budget_mb);
+  const target = budget === null ? have : Math.max(have, Math.min(need.mb, budget));
+  if (target < need.mb) {
+    log(`[hnsw] ${table}.${column}: the graph of ${need.rows} vectors needs about ${need.mb} MB of maintenance_work_mem `
+      + `and the build has ${target} MB, so pgvector builds the rest on disk, several times slower. `
+      + `${HNSW_BUILD_MEMORY_ENV}=${Math.ceil(need.mb / 1024)}GB lets the build use that much if the server has it free `
+      + '(a Postgres in Docker also needs --shm-size at least as large for a parallel build).');
+  }
+  if (target <= have) return async () => {};
+  await conn.executeRaw(`SET maintenance_work_mem = '${target}MB'`);
+  return async () => { await conn.executeRaw('RESET maintenance_work_mem'); };
+}
+
 /** pgvector defaults hnsw.ef_search to 40; the GUC's hard ceiling is 1000. */
 export const HNSW_EF_SEARCH_DEFAULT = 40;
 export const HNSW_EF_SEARCH_MAX = 1000;

@@ -1262,6 +1262,7 @@ src/core/url-clone.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/url-source-origin.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/url-source-origin.ts	spawn_import	1	W7: process-wide effects move to src/cli (git config --file writes the clone lock-down into an existing checkout)
 src/core/utils.ts	module_collection	1	W6: per-engine state, or mark as a constant table
+src/core/vector-index.ts	process_env	1	W6: settings plane out of the core (#11912: GBRAIN_HNSW_BUILD_MEMORY, the operator's opt-in budget for a Postgres HNSW build, read where the build sizes its session)
 src/core/verbs/usage-log.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/wakeshift/config.ts	fs_import	1	stays: the Wakeshift key and HMAC secret are host files (0600) by design, never engine settings (docs/guides/wakeshift.md#the-key)
 src/core/wakeshift/config.ts	load_config	1	stays: wakeshift.enabled is read from the host file plane only, so no DB-plane or remote writer can turn reporting back on
