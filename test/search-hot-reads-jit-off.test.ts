@@ -3,7 +3,7 @@
  *  - src/core/mentions/siblings.ts (readIdentitySiblings, siblingCanonical when excludePrivate)
  *  - src/core/postgres-engine.ts (readOrTokenShares in searchKeyword's OR-fallback / orFill arm)
  *  - src/core/engine-sql/search-reads.ts + alias-fanout-reads.ts (rows() forwarding opts,
- *    private-filtered hot search reads passing { jitOff: true, readOnly: true }, and
+ *    private-filtered hot search reads passing { jitOff: true }, and
  *    postgresExecutor honoring it via BEGIN READ ONLY; SET LOCAL jit = off at top-level
  *    and SET LOCAL jit = off / set_config inside an open transaction / read-deadline connection).
  */
@@ -32,7 +32,7 @@ const POLICY: MentionPolicy = {
 };
 
 describe('statement-local jitOff on hot search reads', () => {
-  test('readIdentitySiblings passes { jitOff: true, readOnly: true } on the pages lookup', async () => {
+  test('readIdentitySiblings passes { jitOff: true } on the pages lookup', async () => {
     const calls: Array<{ sql: string; params?: unknown[]; opts?: Record<string, unknown> }> = [];
     const engine = {
       executeRaw: async (sql: string, params?: unknown[], opts?: Record<string, unknown>) => {
@@ -62,11 +62,11 @@ describe('statement-local jitOff on hot search reads', () => {
 
     expect(calls.length).toBe(2);
     expect(calls[0]!.sql).toContain('FROM pages');
-    expect(calls[0]!.opts).toEqual({ jitOff: true, readOnly: true });
-    expect(calls[1]!.opts).toEqual({ jitOff: true, readOnly: true });
+    expect(calls[0]!.opts).toEqual({ jitOff: true });
+    expect(calls[1]!.opts).toEqual({ jitOff: true });
   });
 
-  test('siblingCanonical passes { jitOff: true, readOnly: true } when excludePrivate is true and omits it otherwise', async () => {
+  test('siblingCanonical passes { jitOff: true } when excludePrivate is true and omits it otherwise', async () => {
     const calls: Array<{ sql: string; opts?: Record<string, unknown> }> = [];
     const engine = {
       getConfigValues: async () => [],
@@ -88,11 +88,11 @@ describe('statement-local jitOff on hot search reads', () => {
 
     const pagesCalls = calls.filter(c => c.sql.includes('FROM pages'));
     expect(pagesCalls.length).toBe(2);
-    expect(pagesCalls[0]!.opts).toEqual({ jitOff: true, readOnly: true });
+    expect(pagesCalls[0]!.opts).toEqual({ jitOff: true });
     expect(pagesCalls[1]!.opts).toBeUndefined();
   });
 
-  test('PostgresEngine.searchKeyword passes { jitOff: true, readOnly: true } to executeRaw for readOrTokenShares', async () => {
+  test('PostgresEngine.searchKeyword passes { jitOff: true } to executeRaw for readOrTokenShares', async () => {
     const fake = makeFakeSql(() => []);
     const engine = new PostgresEngine() as unknown as Record<string, unknown>;
     engine._sql = fake.sql;
@@ -108,10 +108,10 @@ describe('statement-local jitOff on hot search reads', () => {
     await (engine as unknown as PostgresEngine).searchKeyword('quarterly widget roadmap', { orFallback: true, orFill: true });
     const tokenShareCalls = rawCalls.filter(c => c.sql.includes('most_common_elems'));
     expect(tokenShareCalls.length).toBe(1);
-    expect(tokenShareCalls[0]!.opts).toEqual({ jitOff: true, readOnly: true });
+    expect(tokenShareCalls[0]!.opts).toEqual({ jitOff: true });
   });
 
-  test('search-reads and alias-fanout-reads pass { jitOff: true, readOnly: true } on private-filtered hot search reads only', async () => {
+  test('search-reads and alias-fanout-reads pass { jitOff: true } on private-filtered hot search reads only', async () => {
     const calls: Array<{ sql: string; opts?: Record<string, unknown> }> = [];
     const exec = unscopedExecutor({
       dialect: 'postgres',
@@ -137,13 +137,13 @@ describe('statement-local jitOff on hot search reads', () => {
     await searchReadsImpl.pageCollapseFacts(exec, [1, 2], [1]);
 
     expect(calls.map(c => c.opts)).toEqual([
-      { jitOff: true, readOnly: true },
+      { jitOff: true },
       undefined,
-      { jitOff: true, readOnly: true },
+      { jitOff: true },
       undefined,
-      { jitOff: true, readOnly: true },
+      { jitOff: true },
       undefined,
-      { jitOff: true, readOnly: true },
+      { jitOff: true },
       undefined,
       undefined,
     ]);
@@ -177,7 +177,7 @@ describe('statement-local jitOff on hot search reads', () => {
       runUnsafe: (async () => { throw new Error('should run inside jitOff envelope when jit=on'); }) as never,
       gauge: new CheckoutGauge(),
     });
-    expect(await execRo.executeRaw('SELECT 1', [], { jitOff: true, readOnly: true })).toEqual([{ ok: 1 }]);
+    expect(await execRo.executeRaw('SELECT 1', [], { jitOff: true })).toEqual([{ ok: 1 }]);
     expect(roReserved).toBe(1);
     expect(sentRo).toEqual([
       "SELECT current_setting('jit') AS jit",
@@ -186,7 +186,7 @@ describe('statement-local jitOff on hot search reads', () => {
       'COMMIT',
     ]);
 
-    // 2. Without readOnly, default jitOff keeps BEGIN READ WRITE; SET LOCAL jit = off
+    // 2. Writes and locking SELECTs with jitOff keep BEGIN READ WRITE; SET LOCAL jit = off
     const sentRw: string[] = [];
     const poolRw = {
       unsafe: (text: string) => {
@@ -208,11 +208,15 @@ describe('statement-local jitOff on hot search reads', () => {
       runUnsafe: (async () => { throw new Error('should run inside jitOff envelope when jit=on'); }) as never,
       gauge: new CheckoutGauge(),
     });
-    expect(await execRw.executeRaw('SELECT 1', [], { jitOff: true })).toEqual([{ ok: 1 }]);
+    expect(await execRw.executeRaw('SELECT 1 FOR UPDATE', [], { jitOff: true })).toEqual([{ ok: 1 }]);
+    expect(await execRw.executeRaw('INSERT INTO pages VALUES (1)', [], { jitOff: true })).toEqual([{ ok: 1 }]);
     expect(sentRw).toEqual([
       "SELECT current_setting('jit') AS jit",
       'BEGIN READ WRITE; SET LOCAL jit = off',
-      'SELECT 1',
+      'SELECT 1 FOR UPDATE',
+      'COMMIT',
+      'BEGIN READ WRITE; SET LOCAL jit = off',
+      'INSERT INTO pages VALUES (1)',
       'COMMIT',
     ]);
 
@@ -231,8 +235,8 @@ describe('statement-local jitOff on hot search reads', () => {
       runUnsafe: (async () => { runUnsafeCount++; return [{ ok: 2 }]; }) as never,
       gauge: new CheckoutGauge(),
     });
-    expect(await execOff.executeRaw('SELECT 2', [], { jitOff: true, readOnly: true })).toEqual([{ ok: 2 }]);
-    expect(await execOff.executeRaw('SELECT 3', [], { jitOff: true, readOnly: true })).toEqual([{ ok: 2 }]);
+    expect(await execOff.executeRaw('SELECT 2', [], { jitOff: true })).toEqual([{ ok: 2 }]);
+    expect(await execOff.executeRaw('SELECT 3', [], { jitOff: true })).toEqual([{ ok: 2 }]);
     expect(sentOff).toEqual(["SELECT current_setting('jit') AS jit"]);
     expect(runUnsafeCount).toBe(2);
 
@@ -251,7 +255,7 @@ describe('statement-local jitOff on hot search reads', () => {
         gauge: new CheckoutGauge(),
         ...(inTransaction ? { inTransaction } : {}),
       });
-      expect(await execNested.executeRaw('SELECT 3', [], { jitOff: true, readOnly: true })).toEqual([{ ok: 3 }]);
+      expect(await execNested.executeRaw('SELECT 3', [], { jitOff: true })).toEqual([{ ok: 3 }]);
       expect(sentNested).toEqual([
         "SELECT current_setting('jit') AS jit",
         'SET LOCAL jit = off',
@@ -279,7 +283,7 @@ describe('statement-local jitOff on hot search reads', () => {
         gauge: new CheckoutGauge(),
         inTransaction,
       });
-      await expect(exec.executeRaw('SELECT 1', [], { jitOff: true, readOnly: true, signal: ac.signal })).rejects.toMatchObject({ name: 'AbortError' });
+      await expect(exec.executeRaw('SELECT 1', [], { jitOff: true, signal: ac.signal })).rejects.toMatchObject({ name: 'AbortError' });
       expect(sent).toEqual([]);
     }
 
@@ -289,7 +293,7 @@ describe('statement-local jitOff on hot search reads', () => {
       unsafe: (q: string) => { pgSent.push(q); return Promise.resolve([{ jit: 'on' }]); },
       reserve: async () => { throw new Error('must not reserve'); },
     };
-    await expect((pgEngine as unknown as PostgresEngine).executeRaw('SELECT 1', [], { jitOff: true, readOnly: true, signal: ac.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    await expect((pgEngine as unknown as PostgresEngine).executeRaw('SELECT 1', [], { jitOff: true, signal: ac.signal })).rejects.toMatchObject({ name: 'AbortError' });
     expect(pgSent).toEqual([]);
   });
 
@@ -309,7 +313,7 @@ describe('statement-local jitOff on hot search reads', () => {
     expect(sent).toEqual(["SELECT current_setting('jit') AS jit"]);
   });
 
-  test('postgresExecutor.transaction propagates inTransaction: true to executeRaw({ jitOff: true, readOnly: true })', async () => {
+  test('postgresExecutor.transaction propagates inTransaction: true to executeRaw({ jitOff: true })', async () => {
     const sent: string[] = [];
     const txConn = {
       unsafe: (q: string) => {
@@ -326,7 +330,7 @@ describe('statement-local jitOff on hot search reads', () => {
       runUnsafe: (async () => { throw new Error('unexpected'); }) as never,
       gauge: new CheckoutGauge(),
     });
-    expect(await exec.transaction((tx) => tx.executeRaw('SELECT 1', [], { jitOff: true, readOnly: true }))).toEqual([{ ok: 1 }]);
+    expect(await exec.transaction((tx) => tx.executeRaw('SELECT 1', [], { jitOff: true }))).toEqual([{ ok: 1 }]);
     expect(sent).toEqual([
       "SELECT current_setting('jit') AS jit",
       'SET LOCAL jit = off',

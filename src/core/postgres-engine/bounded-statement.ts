@@ -18,7 +18,9 @@
  * bound is the time left after the connection was reserved (#6696 B1).
  *
  * `jitOff` adds `SET LOCAL jit = off` to the same envelope (see
- * jit-off-statement.ts). Without `timeoutMs` there is no bound, and a
+ * jit-off-statement.ts). A non-locking read-only `jitOff` statement without
+ * `timeoutMs` opens `BEGIN READ ONLY` so hot standbys and read replicas work
+ * without 0A000 recovery refusals. Without `timeoutMs` there is no bound, and a
  * signalled statement runs through `run` (the engine's `runUnsafe`), so
  * `signal` still cancels it in flight as it would a plain `executeRaw`; its
  * `COMMIT` follows the statement instead of riding in the same round trip.
@@ -28,14 +30,17 @@ import { reserveWithCancellation } from './cancellation.ts';
 import { READ_WRITE_BEGIN } from './read-write-transactions.ts';
 import type { CheckoutGauge } from '../pool-gauge.ts';
 import { ReadDeadlineError } from '../read-deadline.ts';
+import { isWriteStatement } from '../engine-sql/read-route-guard.ts';
 import { holdSearchConnection } from '../search/connection-budget.ts';
 
 type Sql = ReturnType<typeof postgres>;
 export type RunStatement = <T>(conn: Sql, sql: string, params: unknown[] | undefined, opts: { signal?: AbortSignal; prepare?: boolean }) => Promise<T[]>;
 
+const LOCKING_SELECT = /\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b|\bFOR\s+(?:KEY\s+)?SHARE\b/i;
+
 // engine-sql-ok: transaction control around a caller's statement (BEGIN / SET LOCAL statement_timeout / SET LOCAL jit / COMMIT), no storage-domain SQL
 export async function runBoundedStatement<T>(conn: Sql, sql: string, params: unknown[] | undefined,
-  opts: { timeoutMs?: number; deadlineAt?: number; signal?: AbortSignal; jitOff?: boolean; readOnly?: boolean; prepare?: boolean }, onReserved: () => void, run?: RunStatement): Promise<T[]> {
+  opts: { timeoutMs?: number; deadlineAt?: number; signal?: AbortSignal; jitOff?: boolean; prepare?: boolean }, onReserved: () => void, run?: RunStatement): Promise<T[]> {
   const reserved = opts.signal ? await reserveWithCancellation(reserve => conn.reserve(reserve), opts.signal) : await conn.reserve();
   onReserved();
   const settings = opts.jitOff ? ['SET LOCAL jit = off'] : [];
@@ -47,7 +52,8 @@ export async function runBoundedStatement<T>(conn: Sql, sql: string, params: unk
   let discarded = false;
   let onAbort: (() => void) | undefined;
   try {
-    const open = reserved.unsafe([opts.readOnly ? 'BEGIN READ ONLY' : READ_WRITE_BEGIN, ...settings].join('; ')).simple().execute();
+    const readOnly = Boolean(opts.jitOff && opts.timeoutMs === undefined && !isWriteStatement(sql) && !LOCKING_SELECT.test(sql));
+    const open = reserved.unsafe([readOnly ? 'BEGIN READ ONLY' : READ_WRITE_BEGIN, ...settings].join('; ')).simple().execute();
     // A cancellable statement is issued through `run`, which awaits the query and so enqueues it a microtask
     // later than `execute()` would: COMMIT then waits for it to settle instead of being pipelined ahead of it.
     const cancellable = opts.timeoutMs === undefined && opts.signal && run;

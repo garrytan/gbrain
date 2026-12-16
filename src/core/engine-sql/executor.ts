@@ -54,7 +54,6 @@ export interface QueryOpts {
 
 export interface RawQueryOpts extends QueryOpts {
   jitOff?: boolean;
-  readOnly?: boolean;
 }
 
 /**

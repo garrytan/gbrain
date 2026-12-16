@@ -23,7 +23,7 @@ import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { withReadDeadline } from '../../src/core/read-deadline.ts';
 
 const url = process.env.DATABASE_URL!;
-type Raw = { sql: string; params: unknown[]; opts?: { jitOff?: boolean; readOnly?: boolean; prepare?: boolean } };
+type Raw = { sql: string; params: unknown[]; opts?: { jitOff?: boolean; prepare?: boolean } };
 
 async function oneConnection(settings: string[]): Promise<PostgresEngine> {
   const engine = new PostgresEngine();
@@ -32,7 +32,7 @@ async function oneConnection(settings: string[]): Promise<PostgresEngine> {
   return engine;
 }
 
-async function explainHasJit(engine: PostgresEngine, raw: Raw, opts?: { jitOff?: boolean; readOnly?: boolean }): Promise<boolean> {
+async function explainHasJit(engine: PostgresEngine, raw: Raw, opts?: { jitOff?: boolean }): Promise<boolean> {
   const [row] = await engine.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${raw.sql}`, raw.params, opts);
   return JSON.stringify(row!['QUERY PLAN']).includes('"JIT"');
 }
@@ -123,12 +123,12 @@ function watchLiveJit(match: RegExp): { seen: string[]; restore: () => void } {
       const sibStmt = captured.find(c => c.sql.includes('lower(title) LIKE'));
       const canonStmt = captured.find(c => c.sql.includes('slug = ANY($2::text[])'));
       const sharesStmt = captured.find(c => c.sql.includes('most_common_elems'));
-      expect(sibStmt?.opts).toEqual({ jitOff: true, readOnly: true });
-      expect(canonStmt?.opts).toEqual({ jitOff: true, readOnly: true });
-      expect(sharesStmt?.opts).toEqual({ jitOff: true, readOnly: true });
+      expect(sibStmt?.opts).toEqual({ jitOff: true });
+      expect(canonStmt?.opts).toEqual({ jitOff: true });
+      expect(sharesStmt?.opts).toEqual({ jitOff: true });
 
       for (const stmt of [sibStmt!, canonStmt!, sharesStmt!]) {
-        expect(await explainHasJit(jitOn, stmt, { jitOff: true, readOnly: true })).toBe(false);
+        expect(await explainHasJit(jitOn, stmt, { jitOff: true })).toBe(false);
         expect(await explainHasJit(jitOn, stmt)).toBe(true);
       }
 
@@ -234,7 +234,7 @@ function watchLiveJit(match: RegExp): { seen: string[]; restore: () => void } {
       ]);
       expect(capturedSearchReads.length).toBe(4);
       for (const stmt of capturedSearchReads) {
-        expect(await explainHasJit(jitOn, stmt, { jitOff: true, readOnly: true })).toBe(false);
+        expect(await explainHasJit(jitOn, stmt, { jitOff: true })).toBe(false);
         expect(await explainHasJit(jitOn, stmt)).toBe(true);
       }
 
