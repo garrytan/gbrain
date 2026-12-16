@@ -9,7 +9,7 @@ import type { BrainEngine, LinkBatchInput } from '../engine.ts';
 import { isAvailable } from '../ai/gateway.ts';
 import { ATOM_KIND, atomGenerationAdapter, atomOwnerKey, atomPagePin, readAtomInput, TRANSCRIPT_KEY_PREFIX, type AtomGenerationContext } from '../generations/adapters/atoms.ts';
 import { publishManagedAtomGeneration, type AtomOrigin, type ManagedAtomSession } from '../persistence/atom-maintenance.ts';
-import { isExtractorOwnedAtom, isUserDeletedTombstone, matchesTranscriptGeneration } from '../persistence/atom-preservation.ts';
+import { isExtractorOwnedAtom, isUserDeletedTombstone, readTranscriptGenerationOwnership } from '../persistence/atom-preservation.ts';
 import type { Visibility } from '../search/private-visibility.ts';
 import { OperationError } from '../ops/contract.ts';
 import { ATOM_RETIRED_BY_EXTRACT, type DerivedRetiredBy } from '../persistence/derived-retirement-hold.ts';
@@ -221,9 +221,17 @@ export async function resolveTranscriptAtomSlug(engine: BrainEngine, sourceId: s
   if (!held) return legacy;
   const fm = typeof held.frontmatter === 'string' ? JSON.parse(held.frontmatter) as Record<string, unknown> : (held.frontmatter ?? {});
   const sourcePath = typeof fm.source_path === 'string' ? fm.source_path : null;
-  const sameTranscript = async (): Promise<boolean> =>
-    sourcePath === item.filePath || (sourcePath !== null && matchesTranscriptGeneration(
-      engine, sourceId, legacy, sourcePath, { sourceId, kind: ATOM_KIND, ownerKey: atomOwnerKey({ kind: 'transcript', transcriptKey: item.transcriptKey ?? item.filePath }) }));
+  const sameTranscript = async (): Promise<boolean> => {
+    if (sourcePath === null) return false;
+    const owned = await readTranscriptGenerationOwnership(
+      engine,
+      { sourceId, kind: ATOM_KIND, ownerKey: atomOwnerKey({ kind: 'transcript', transcriptKey: item.transcriptKey ?? item.filePath }) },
+      undefined,
+      [legacy],
+    );
+    if (owned.foreignLiveItemKeys.has(legacy)) return false;
+    return sourcePath === item.filePath || owned.locators.includes(sourcePath) || owned.itemKeys.has(legacy);
+  };
   if (isUserDeletedTombstone({ deleted_at: held.deleted_at, frontmatter: fm })) {
     if (held.type === 'atom' && fm.source_slug == null && isExtractorOwnedAtom(legacy, fm) && (await sameTranscript() || !sourcePath)) {
       return legacy;

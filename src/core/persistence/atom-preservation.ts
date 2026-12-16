@@ -498,19 +498,23 @@ export interface SerializeExtractedAtomInput {
 export interface TranscriptGenerationOwnership {
   locators: readonly string[];
   itemKeys: ReadonlySet<string>;
+  foreignLiveItemKeys: ReadonlySet<string>;
 }
 
-/** Loads the recorded locators and owned item keys (including retired items) across live and superseded generations of a transcript. */
+/** Loads recorded locators, owned item keys (including retired items), and foreign live item vetoes across live and superseded generations of a transcript. */
 export async function readTranscriptGenerationOwnership(
   db: BrainEngine,
   generationKey: GenerationKey,
   activationId?: string | null,
+  candidateSlugs?: readonly string[],
 ): Promise<TranscriptGenerationOwnership> {
   const gens = await db.executeRaw<{ id: number; locator: string | null }>(
     `SELECT g.id,
             CASE WHEN g.locator IS NOT NULL AND EXISTS (
               SELECT 1 FROM derived_generations og
-               WHERE og.source_id=$1 AND og.kind=$2 AND og.owner_key<>$3 AND og.state='live' AND og.locator=g.locator
+               WHERE og.source_id=$1 AND og.kind=$2 AND og.owner_key<>$3
+                 AND og.state IN ('live','superseded') AND og.locator=g.locator
+                 AND (og.state='live' OR og.id > g.id)
             ) THEN NULL ELSE g.locator END AS locator
        FROM derived_generations g
       WHERE g.source_id=$1 AND g.kind=$2 AND g.owner_key=$3 AND g.state IN ('live','superseded')
@@ -518,7 +522,9 @@ export async function readTranscriptGenerationOwnership(
      SELECT prev.id,
             CASE WHEN prev.locator IS NOT NULL AND EXISTS (
               SELECT 1 FROM derived_generations og
-               WHERE og.source_id=$1 AND og.kind=$2 AND og.owner_key<>$3 AND og.state='live' AND og.locator=prev.locator
+               WHERE og.source_id=$1 AND og.kind=$2 AND og.owner_key<>$3
+                 AND og.state IN ('live','superseded') AND og.locator=prev.locator
+                 AND (og.state='live' OR og.id > prev.id)
             ) THEN NULL ELSE prev.locator END AS locator
        FROM derived_generations cur
        JOIN derived_generations prev ON prev.superseded_by = cur.id
@@ -526,9 +532,12 @@ export async function readTranscriptGenerationOwnership(
     [generationKey.sourceId, generationKey.kind, generationKey.ownerKey, activationId ?? null],
   );
   const locators = [...new Set(gens.map(g => g.locator).filter((v): v is string => typeof v === 'string' && v.length > 0))];
-  if (!gens.length) return { locators, itemKeys: new Set() };
-  const items = await db.executeRaw<{ item_key: string }>(
-    `SELECT DISTINCT i.item_key FROM derived_generation_items i
+  const genIds = gens.map(g => Number(g.id));
+  const slugs = candidateSlugs ? [...new Set(candidateSlugs)] : [];
+  if (!genIds.length && !slugs.length) return { locators, itemKeys: new Set(), foreignLiveItemKeys: new Set() };
+  const rows = await db.executeRaw<{ item_key: string; foreign_live: boolean }>(
+    `SELECT DISTINCT i.item_key, false AS foreign_live
+       FROM derived_generation_items i
       WHERE i.generation_id = ANY($1::bigint[])
         AND i.action IN ('published','kept','adopted','revived','retired')
         AND NOT EXISTS (
@@ -536,10 +545,23 @@ export async function readTranscriptGenerationOwnership(
             JOIN derived_generation_items oi ON oi.generation_id = og.id
            WHERE og.source_id=$2 AND og.kind=$3 AND og.owner_key<>$4 AND og.state='live'
              AND oi.item_key=i.item_key AND oi.action IN ('published','kept','adopted','revived')
-        )`,
-    [gens.map(g => Number(g.id)), generationKey.sourceId, generationKey.kind, generationKey.ownerKey],
+        )
+     UNION ALL
+     SELECT DISTINCT oi.item_key, true AS foreign_live
+       FROM derived_generations og
+       JOIN derived_generation_items oi ON oi.generation_id = og.id
+      WHERE og.source_id=$2 AND og.kind=$3 AND og.owner_key<>$4 AND og.state='live'
+        AND oi.item_key = ANY($5::text[])
+        AND oi.action IN ('published','kept','adopted','revived')`,
+    [genIds, generationKey.sourceId, generationKey.kind, generationKey.ownerKey, slugs],
   );
-  return { locators, itemKeys: new Set(items.map(r => r.item_key)) };
+  const itemKeys = new Set<string>();
+  const foreignLiveItemKeys = new Set<string>();
+  for (const r of rows) {
+    if (r.foreign_live) foreignLiveItemKeys.add(r.item_key);
+    else itemKeys.add(r.item_key);
+  }
+  return { locators, itemKeys, foreignLiveItemKeys };
 }
 
 export async function matchesTranscriptGeneration(
@@ -550,7 +572,8 @@ export async function matchesTranscriptGeneration(
   generationKey: GenerationKey,
   activationId?: string | null,
 ): Promise<boolean> {
-  const owned = await readTranscriptGenerationOwnership(db, { ...generationKey, sourceId }, activationId);
+  const owned = await readTranscriptGenerationOwnership(db, { ...generationKey, sourceId }, activationId, [slug]);
+  if (owned.foreignLiveItemKeys.has(slug)) return false;
   return (sourcePath !== null && owned.locators.includes(sourcePath)) || owned.itemKeys.has(slug);
 }
 
@@ -570,11 +593,14 @@ export async function matchesManagedAtomOrigin(
       && (frontmatter.source_slug === origin.locator || frontmatter.source_slug == null);
   }
   if (frontmatter.source_slug != null) return false;
-  if (frontmatter.source_path == null || frontmatter.source_path === origin.locator) return true;
+  if (frontmatter.source_path == null) return true;
   if (typeof frontmatter.source_path !== 'string') return false;
-  if (preloaded) return preloaded.locators.includes(frontmatter.source_path) || preloaded.itemKeys.has(slug);
-  if (!generationKey) return false;
-  return matchesTranscriptGeneration(db, sourceId, slug, frontmatter.source_path, generationKey, activationId);
+  const owned = preloaded ?? (generationKey
+    ? await readTranscriptGenerationOwnership(db, { ...generationKey, sourceId }, activationId, [slug])
+    : undefined);
+  if (owned?.foreignLiveItemKeys.has(slug)) return false;
+  if (frontmatter.source_path === origin.locator) return true;
+  return Boolean(owned && (owned.locators.includes(frontmatter.source_path) || owned.itemKeys.has(slug)));
 }
 
 /** Asserts an existing managed atom target belongs to atom extraction and this origin; throws `page_identity_changed` otherwise. */
@@ -615,15 +641,16 @@ export async function shouldSkipUserDeletedAtom(
     return fm.source_slug === origin.slug || (fm.source_slug == null && fm.source_path == null);
   }
   if (fm.source_slug != null) return false;
-  if (fm.source_path == null || fm.source_path === origin.filePath) return true;
+  if (fm.source_path == null) return true;
   if (typeof fm.source_path !== 'string') return false;
-  return matchesTranscriptGeneration(
+  const owned = await readTranscriptGenerationOwnership(
     engine,
-    sourceId,
-    slug,
-    fm.source_path,
     { kind: 'atom', sourceId, ownerKey: `transcript:${origin.transcriptKey ?? origin.filePath}` },
+    undefined,
+    [slug],
   );
+  if (owned.foreignLiveItemKeys.has(slug)) return false;
+  return fm.source_path === origin.filePath || owned.locators.includes(fm.source_path) || owned.itemKeys.has(slug);
 }
 
 export async function buildExtractedAtomFrontmatter(

@@ -87,24 +87,14 @@ function readTranscriptFile(path: string): InputState | null {
   return { pin: sha256(bytes), size: bytes.length };
 }
 
-interface TranscriptOwnership {
-  locators: readonly string[];
-  itemKeys: ReadonlySet<string>;
-}
-
 async function resolveTranscriptOwnership(
   db: BrainEngine,
   key: GenerationKey,
   origin: Origin,
-  opts?: { liveLocator?: string | null; liveItemKeys?: ReadonlySet<string> },
-): Promise<TranscriptOwnership | undefined> {
+  candidateSlugs: readonly string[],
+): Promise<Awaited<ReturnType<typeof readTranscriptGenerationOwnership>> | undefined> {
   if (origin.field !== 'source_path') return undefined;
-  const owned = await readTranscriptGenerationOwnership(db, key);
-  const locators = [...new Set([...owned.locators, ...(opts?.liveLocator ? [opts.liveLocator] : [])])];
-  const itemKeys = opts?.liveItemKeys?.size
-    ? new Set([...owned.itemKeys, ...opts.liveItemKeys])
-    : owned.itemKeys;
-  return { locators, itemKeys };
+  return readTranscriptGenerationOwnership(db, key, undefined, candidateSlugs);
 }
 
 function extractMarkdownSourcePath(content: string): string | null {
@@ -116,7 +106,7 @@ function assertAtomTargetWritable(
   slug: string,
   page: { type: string; deleted_at?: Date | string | null; frontmatter: Record<string, unknown> },
   origin: Origin,
-  transcriptOwnership?: TranscriptOwnership,
+  transcriptOwnership?: Awaited<ReturnType<typeof readTranscriptGenerationOwnership>>,
   releaseSourcePath?: string | null,
 ): void {
   if (isUserDeletedTombstone(page)) {
@@ -135,6 +125,10 @@ function assertAtomTargetWritable(
     return;
   }
   if (page.frontmatter.source_slug != null) {
+    throw opError('page_identity_changed', `atom identity conflict for ${slug}: existing page is bound to a different source; refusing to overwrite it`,
+      `Page ${slug} is bound to a different source; nothing was overwritten.`);
+  }
+  if (transcriptOwnership?.foreignLiveItemKeys.has(slug)) {
     throw opError('page_identity_changed', `atom identity conflict for ${slug}: existing page is bound to a different source; refusing to overwrite it`,
       `Page ${slug} is bound to a different source; nothing was overwritten.`);
   }
@@ -174,7 +168,7 @@ export const atomGenerationAdapter: GenerationAdapter<AtomGenerationContext> = {
   },
   async prepareItems(db, key, items, context, opts) {
     const origin = originOf(key, context);
-    const transcriptOwnership = await resolveTranscriptOwnership(db, key, origin, opts);
+    const transcriptOwnership = await resolveTranscriptOwnership(db, key, origin, items.map(item => item.key));
     const taint = items.length
       ? await deriveTrust(db, origin.field === 'source_slug' && origin.value ? [{ table: 'pages', sourceId: key.sourceId, slug: origin.value }] : [], { channel: 'derive:atoms' })
       : null;
@@ -203,7 +197,7 @@ export const atomGenerationAdapter: GenerationAdapter<AtomGenerationContext> = {
   },
   async publishItems(tx, key, items, context, opts) {
     const origin = originOf(key, context);
-    const transcriptOwnership = await resolveTranscriptOwnership(tx, key, origin, opts);
+    const transcriptOwnership = await resolveTranscriptOwnership(tx, key, origin, items.map(item => item.key));
     const taint = await deriveTrust(tx, origin.field === 'source_slug' && origin.value ? [{ table: 'pages', sourceId: key.sourceId, slug: origin.value }] : [], { channel: 'derive:atoms' });
     await withWriteTrust(tx, taint.trust, async () => {
       for (const item of items) {

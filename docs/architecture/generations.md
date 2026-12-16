@@ -56,7 +56,7 @@ and `planManagedGeneration`) so monotonic ACL/metadata preservation and owner pr
 `item_set_hash` and per-item `identity_hash` with the live row across replays, holds, and revivals. `adapters/atoms.ts`
 runs unmanaged writes under `withWriteTrust` and `completeItems` `source_hash` stamps under `withTrustKeep`, persisting
 any guard-tier lowering or held widening via `persistAtomGuardLowering` so later passes never lose guard state, and
-honors relocated transcript locators recorded on the live generation while refusing foreign transcripts. An atom's
+honors relocated transcript locators and owned/retired item keys across live and superseded generations via `readTranscriptGenerationOwnership` while vetoing slugs actively owned by another live generation and locators claimed by newer foreign generations. An atom's
 identity leaves out the provenance a managed writer stamps (`source_kind`, `ingested_via`, `ingested_at`, `trust_tier`
 and the other content-hash ephemeral keys), so a managed write never reads as an edit.
 

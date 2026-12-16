@@ -374,7 +374,7 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
     ? (await deriveTrust(engine, origin.kind === 'page' && origin.pageId !== null ? [{ table: 'pages', id: origin.pageId }] : [], { channel: 'derive:atoms' })).trust
     : undefined;
   const transcriptOwnership = origin.kind === 'transcript' && atoms.length
-    ? await readTranscriptGenerationOwnership(engine, generation.key) : undefined;
+    ? await readTranscriptGenerationOwnership(engine, generation.key, undefined, atoms.map(a => a.slug)) : undefined;
   const preparedAtoms: Array<{ slug: string; content: string; links: LinkBatchInput[]; requestedVisibility?: string }> = [];
   for (const atom of atoms) {
     const snapshot = await engine.readPageSnapshot(atom.slug, { sourceId: session.sourceId, includeDeleted: true });

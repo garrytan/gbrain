@@ -2993,6 +2993,76 @@ for (const backend of testBackends()) {
         expect(revivedManaged).not.toBeNull();
         expect(revivedManaged!.compiled_truth).toContain('Managed revived after relocation v3.');
         expect(await engine.getPage(mRetDisambSlug, { sourceId: SRC })).toBeNull();
+
+        // 4. Stale superseded locator veto: Transcript A leaves path L (superseded), Transcript B publishes atom-b at L and moves away unmodified -> A cannot steal B's live atom-b
+        await setManagedMode(engine, false);
+        const sharedPath = join(oldDir, '2026-07-14-shared.txt');
+        const aFinalPath = join(newDir, '2026-07-14-a-final.txt');
+        const bFinalPath = join(newDir, '2026-07-14-b-final.txt');
+        const aC1 = 'Transcript A gen 1 at shared path before moving away. '.repeat(4);
+        writeFileSync(sharedPath, aC1);
+        const aKey = 'sessions/2026-07-14-a.txt';
+        const bKey = 'sessions/2026-07-14-b.txt';
+        const aOnlyTitle = 'Transcript A Own Atom';
+        const bStealTitle = 'Transcript B Protected Live Atom';
+        const bLegacySlug = deterministicSlug(bStealTitle, date);
+
+        const aKeyObj = { sourceId: SRC, kind: ATOM_KIND, ownerKey: atomOwnerKey({ kind: 'transcript', transcriptKey: aKey }) };
+        const aSlug = deterministicSlug(aOnlyTitle, date);
+        const a1Input = { pin: createHash('sha256').update(aC1).digest('hex'), size: Buffer.byteLength(aC1) };
+        const a1 = await publishGeneration(engine, atomGenerationAdapter, {
+          key: aKeyObj,
+          input: a1Input,
+          items: [markdownItem(aSlug, atomMarkdown({ title: aOnlyTitle, sourcePath: sharedPath, extraFrontmatter: [`date: ${date}`], body: 'A v1.', visibility: 'private', extractedBy: 'extract_atoms-v0.41.2.1', dreamGenerated: true }))],
+          locator: sharedPath,
+          context: { locator: sharedPath, transcriptInput: a1Input, postCommit: [] },
+        });
+        expect(a1.state).toBe('published');
+
+        const aC2 = 'Transcript A gen 2 moved to a-final leaving shared path behind. '.repeat(4);
+        writeFileSync(aFinalPath, aC2);
+        const a2Input = { pin: createHash('sha256').update(aC2).digest('hex'), size: Buffer.byteLength(aC2) };
+        const a2 = await publishGeneration(engine, atomGenerationAdapter, {
+          key: aKeyObj,
+          input: a2Input,
+          items: [markdownItem(aSlug, atomMarkdown({ title: aOnlyTitle, sourcePath: aFinalPath, extraFrontmatter: [`date: ${date}`], body: 'A v2.', visibility: 'private', extractedBy: 'extract_atoms-v0.41.2.1', dreamGenerated: true }))],
+          locator: aFinalPath,
+          context: { locator: aFinalPath, transcriptInput: a2Input, postCommit: [] },
+        });
+        expect(a2.state).toBe('published');
+
+        const bC1 = 'Transcript B gen 1 at reused shared path owning atom-b. '.repeat(4);
+        writeFileSync(sharedPath, bC1);
+        const bKeyObj = { sourceId: SRC, kind: ATOM_KIND, ownerKey: atomOwnerKey({ kind: 'transcript', transcriptKey: bKey }) };
+        const b1Input = { pin: createHash('sha256').update(bC1).digest('hex'), size: Buffer.byteLength(bC1) };
+        const b1 = await publishGeneration(engine, atomGenerationAdapter, {
+          key: bKeyObj,
+          input: b1Input,
+          items: [markdownItem(bLegacySlug, atomMarkdown({ title: bStealTitle, sourcePath: sharedPath, extraFrontmatter: [`date: ${date}`], body: 'B protected live body.', visibility: 'private', extractedBy: 'extract_atoms-v0.41.2.1', dreamGenerated: true }))],
+          locator: sharedPath,
+          context: { locator: sharedPath, transcriptInput: b1Input, postCommit: [] },
+        });
+        expect(b1.state).toBe('published');
+        writeFileSync(bFinalPath, bC1);
+        await engine.executeRaw(
+          `UPDATE derived_generations SET locator = $2 WHERE source_id = $1 AND kind = $3 AND owner_key = $4 AND state = 'live'`,
+          [SRC, bFinalPath, ATOM_KIND, bKeyObj.ownerKey],
+        );
+
+        const aResolvedB = await resolveTranscriptAtomSlug(
+          engine, SRC, bStealTitle, { filePath: aFinalPath, transcriptKey: aKey }, date,
+          (t, _src, scope, d) => deterministicSlug(t, d, scope),
+        );
+        expect(aResolvedB).toBe(deterministicSlug(bStealTitle, date, aKey));
+        const aStealInput = { pin: createHash('sha256').update('A steal attempt').digest('hex'), size: 15 };
+        await expect(publishGeneration(engine, atomGenerationAdapter, {
+          key: aKeyObj,
+          input: aStealInput,
+          items: [markdownItem(bLegacySlug, atomMarkdown({ title: bStealTitle, sourcePath: aFinalPath, extraFrontmatter: [`date: ${date}`], body: 'A steal attempt.', visibility: 'world', extractedBy: 'extract_atoms-v0.41.2.1', dreamGenerated: true }))],
+          locator: aFinalPath,
+          context: { locator: aFinalPath, transcriptInput: aStealInput, postCommit: [] },
+        })).rejects.toThrow(/different source/i);
+        expect((await engine.getPage(bLegacySlug, { sourceId: SRC }))!.compiled_truth).toContain('B protected live body.');
       } finally {
         rmSync(tmp, { recursive: true, force: true });
       }
