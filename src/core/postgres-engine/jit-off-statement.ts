@@ -30,22 +30,34 @@ const serverJit = new WeakMap<object, Promise<boolean>>();
 
 /** Whether a statement on this pool needs the JIT-off envelope; a failed read counts as on, since the envelope is always correct. */
 // engine-sql-ok: jit is a Postgres server setting; PGLite has no JIT provider
-export function needsJitOff(pool: Sql, nested: boolean): Promise<boolean> {
+export function needsJitOff(pool: Sql, nested: boolean, signal?: AbortSignal): Promise<boolean> {
   if (nested) return Promise.resolve(true);
+  if (signal?.aborted) return Promise.reject(new DOMException('aborted', 'AbortError'));
   let known = serverJit.get(pool);
   if (!known) {
     known = pool.unsafe(`SELECT current_setting('jit') AS jit`).then(rows => (rows[0] as { jit?: string } | undefined)?.jit !== 'off');
     serverJit.set(pool, known);
     known.catch(() => { if (serverJit.get(pool) === known) serverJit.delete(pool); });
   }
-  return known.catch(() => true);
+  const resolved = known.catch(() => true);
+  if (!signal) return resolved;
+  return new Promise<boolean>((resolve, reject) => {
+    const onAbort = () => reject(new DOMException('aborted', 'AbortError'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    resolved.then(
+      v => { signal.removeEventListener('abort', onAbort); resolve(v); },
+      e => { signal.removeEventListener('abort', onAbort); reject(e); },
+    );
+  });
 }
 
 // engine-sql-ok: jit is a Postgres server setting; PGLite has no JIT provider
 export async function runJitOffStatement<T>(conn: Sql, nested: boolean, sql: string, params: unknown[] | undefined,
   opts: { signal?: AbortSignal; timeoutMs?: number; deadlineAt?: number; prepare?: boolean }, run: RunStatement, onReserved: () => void): Promise<T[]> {
   if (!nested) return runBoundedStatement<T>(conn, sql, params, { ...opts, jitOff: true }, onReserved, run);
-  const [current] = await conn.unsafe(`SELECT current_setting('jit') AS jit`) as unknown as Array<{ jit: string }>;
+  const [current] = opts.signal
+    ? await run<{ jit: string }>(conn, `SELECT current_setting('jit') AS jit`, undefined, { signal: opts.signal })
+    : await conn.unsafe(`SELECT current_setting('jit') AS jit`) as unknown as Array<{ jit: string }>;
   if (opts.signal?.aborted) throw new DOMException('aborted', 'AbortError');
   if (current?.jit === 'off') return run<T>(conn, sql, params, { signal: opts.signal, prepare: opts.prepare });
   const set = conn.unsafe('SET LOCAL jit = off').execute();

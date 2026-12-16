@@ -238,9 +238,28 @@ function watchLiveJit(match: RegExp): { seen: string[]; restore: () => void } {
         expect(await explainHasJit(jitOn, stmt)).toBe(true);
       }
 
-      // 5. Read-only session (default_transaction_read_only = on, simulating read-only replica / leaked pooler session):
-      //    all 7 hot reads succeed cleanly inside BEGIN READ ONLY; SET LOCAL jit = off with exact parity.
+      // 5. Hot-standby simulation (default_transaction_read_only = on + rejecting BEGIN READ WRITE with SQLSTATE 0A000):
+      //    all 7 hot reads (readIdentitySiblings, siblingCanonical, readOrTokenShares, findPagesByTitles,
+      //    supersedingPageSlugs, aliasCanonicalRefs, readPageTwinCandidates) open BEGIN READ ONLY; SET LOCAL jit = off
+      //    with zero 0A000 refusals and exact result parity.
       const roOn = await oneConnection(['SET default_transaction_read_only = on', 'SET jit = on', 'SET jit_above_cost = 0']);
+      const roEnvelopes: string[] = [];
+      const roPool = (roOn as unknown as { _sql: { reserve: () => Promise<Record<string, unknown>> } })._sql;
+      const origRoReserve = roPool.reserve.bind(roPool);
+      roPool.reserve = async () => {
+        const res = await origRoReserve();
+        const origUnsafe = (res.unsafe as (...a: unknown[]) => unknown).bind(res);
+        res.unsafe = (q: string, p?: unknown[], o?: unknown) => {
+          if (q.startsWith('BEGIN READ WRITE')) {
+            const err = Object.assign(new Error('cannot set transaction read-write mode during recovery'), { code: '0A000' });
+            const rej = Promise.reject(err);
+            return Object.assign(rej, { execute: () => rej, simple: () => ({ execute: () => rej }) });
+          }
+          if (q.includes('SET LOCAL jit = off')) roEnvelopes.push(q);
+          return origUnsafe(q, p, o);
+        };
+        return res;
+      };
       try {
         await withCallerAccess(remoteAccess, async () => {
           const sib = await readIdentitySiblings(roOn, 'default', { slug: 'accounts/widget-co', title: 'Account sheet: Widget Co' }, { excludePrivate: true });
@@ -253,8 +272,10 @@ function watchLiveJit(match: RegExp): { seen: string[]; restore: () => void } {
           expect(await roOn.aliasCanonicalRefs([{ source_id: 'default', slug: 'notes/canon-example' }], { excludePrivate: true })).toEqual([{ source_id: 'default', canonical_slug: 'notes/canon-example' }]);
           expect((await roOn.readPageTwinCandidates('accounts/widget-co', { excludePrivate: true })).length).toBe(1);
         });
+        expect(roEnvelopes).toEqual(Array(7).fill('BEGIN READ ONLY; SET LOCAL jit = off'));
         expect(await roOn.executeRaw("SELECT current_setting('jit') AS jit")).toEqual([{ jit: 'on' }]);
       } finally {
+        roPool.reserve = origRoReserve;
         await roOn.disconnect();
       }
 

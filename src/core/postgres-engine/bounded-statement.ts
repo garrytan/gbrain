@@ -30,13 +30,98 @@ import { reserveWithCancellation } from './cancellation.ts';
 import { READ_WRITE_BEGIN } from './read-write-transactions.ts';
 import type { CheckoutGauge } from '../pool-gauge.ts';
 import { ReadDeadlineError } from '../read-deadline.ts';
-import { isWriteStatement } from '../engine-sql/read-route-guard.ts';
 import { holdSearchConnection } from '../search/connection-budget.ts';
 
 type Sql = ReturnType<typeof postgres>;
 export type RunStatement = <T>(conn: Sql, sql: string, params: unknown[] | undefined, opts: { signal?: AbortSignal; prepare?: boolean }) => Promise<T[]>;
 
-const LOCKING_SELECT = /\bFOR\s+(?:NO\s+KEY\s+)?UPDATE\b|\bFOR\s+(?:KEY\s+)?SHARE\b/i;
+const PLAIN_READ_START = /^\s*(?:\(\s*)*(?:SELECT|WITH|VALUES|TABLE|SHOW)\b/i;
+const UNSAFE_FOR_READ_ONLY = /\b(?:INSERT|UPDATE|DELETE|MERGE|INTO|TRUNCATE|COPY|LOCK|CALL|DO|CREATE|ALTER|DROP|GRANT|REVOKE|VACUUM|ANALYZE|CLUSTER|REINDEX|REFRESH|LISTEN|NOTIFY|UNLISTEN|PREPARE|EXECUTE|DEALLOCATE|SET|RESET|DISCARD|CHECKPOINT|COMMENT|SECURITY|IMPORT|LOAD|FOR\s+(?:NO\s+KEY\s+|KEY\s+)?(?:UPDATE|SHARE)|NEXTVAL|SETVAL|CURRVAL|LASTVAL|SET_CONFIG|PG_NOTIFY|PG_ADVISORY\w*|PG_TRY_ADVISORY\w*|PG_RELOAD_CONF|PG_ROTATE_LOGFILE|PG_TERMINATE_BACKEND|PG_CANCEL_BACKEND|TXID_CURRENT|PG_CURRENT_XACT_ID|LO_\w+|DBLINK\w*|PG_STAT_RESET\w*|PG_SWITCH_WAL|PG_CREATE_\w+|PG_DROP_\w+|PG_LOGICAL_\w+|PG_REPLICATION_\w+)\b/i;
+
+function stripSqlCommentsAndLiterals(sql: string): string | null {
+  let out = '';
+  for (let i = 0; i < sql.length;) {
+    const ch = sql[i]!;
+    const next = sql[i + 1];
+    if (ch === '-' && next === '-') {
+      i += 2;
+      while (i < sql.length && sql[i] !== '\n') i++;
+      out += ' ';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      let depth = 1;
+      i += 2;
+      while (i < sql.length && depth > 0) {
+        if (sql[i] === '/' && sql[i + 1] === '*') { depth++; i += 2; }
+        else if (sql[i] === '*' && sql[i + 1] === '/') { depth--; i += 2; }
+        else i++;
+      }
+      if (depth > 0) return null;
+      out += ' ';
+      continue;
+    }
+    if (ch === "'") {
+      const prev = i > 0 ? sql[i - 1]! : '';
+      const prev2 = i > 1 ? sql[i - 2]! : '';
+      const escaped = (prev === 'e' || prev === 'E') && !/[A-Za-z0-9_$]/.test(prev2);
+      if (escaped && out.length > 0) out = out.slice(0, -1);
+      i++;
+      let closed = false;
+      while (i < sql.length) {
+        if (escaped && sql[i] === '\\' && i + 1 < sql.length) { i += 2; continue; }
+        if (sql[i] === "'") {
+          if (sql[i + 1] === "'") { i += 2; continue; }
+          i++;
+          closed = true;
+          break;
+        }
+        i++;
+      }
+      if (!closed) return null;
+      out += ' ';
+      continue;
+    }
+    if (ch === '"') {
+      let end = i + 1;
+      let closed = false;
+      while (end < sql.length) {
+        if (sql[end] === '"') {
+          if (sql[end + 1] === '"') { end += 2; continue; }
+          end++;
+          closed = true;
+          break;
+        }
+        end++;
+      }
+      if (!closed) return null;
+      out += sql.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === '$') {
+      const tagMatch = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i));
+      if (tagMatch) {
+        const tag = tagMatch[0];
+        const end = sql.indexOf(tag, i + tag.length);
+        if (end < 0) return null;
+        i = end + tag.length;
+        out += ' ';
+        continue;
+      }
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+/** Conservative fail-closed classifier: true only for a single plain read statement safe inside BEGIN READ ONLY. */
+export function isPlainReadStatement(sql: string): boolean {
+  const stripped = stripSqlCommentsAndLiterals(sql);
+  if (stripped === null || stripped.includes(';')) return false;
+  return PLAIN_READ_START.test(stripped) && !UNSAFE_FOR_READ_ONLY.test(stripped);
+}
 
 // engine-sql-ok: transaction control around a caller's statement (BEGIN / SET LOCAL statement_timeout / SET LOCAL jit / COMMIT), no storage-domain SQL
 export async function runBoundedStatement<T>(conn: Sql, sql: string, params: unknown[] | undefined,
@@ -52,7 +137,7 @@ export async function runBoundedStatement<T>(conn: Sql, sql: string, params: unk
   let discarded = false;
   let onAbort: (() => void) | undefined;
   try {
-    const readOnly = Boolean(opts.jitOff && opts.timeoutMs === undefined && !isWriteStatement(sql) && !LOCKING_SELECT.test(sql));
+    const readOnly = Boolean(opts.jitOff && opts.timeoutMs === undefined && isPlainReadStatement(sql));
     const open = reserved.unsafe([readOnly ? 'BEGIN READ ONLY' : READ_WRITE_BEGIN, ...settings].join('; ')).simple().execute();
     // A cancellable statement is issued through `run`, which awaits the query and so enqueues it a microtask
     // later than `execute()` would: COMMIT then waits for it to settle instead of being pipelined ahead of it.

@@ -14,7 +14,8 @@ import { postgresExecutor } from '../src/core/engine-sql/dialect-postgres.ts';
 import { unscopedExecutor } from '../src/core/engine-sql/brands.ts';
 import * as searchReadsImpl from '../src/core/engine-sql/search-reads.ts';
 import * as aliasFanoutReadsImpl from '../src/core/engine-sql/alias-fanout-reads.ts';
-import { runJitOffStatement } from '../src/core/postgres-engine/jit-off-statement.ts';
+import { needsJitOff, runJitOffStatement } from '../src/core/postgres-engine/jit-off-statement.ts';
+import { isPlainReadStatement, runBoundedStatement } from '../src/core/postgres-engine/bounded-statement.ts';
 import { CheckoutGauge } from '../src/core/pool-gauge.ts';
 import { makeFakeSql } from './helpers/fake-postgres-sql.ts';
 import type { MentionPolicy } from '../src/core/mentions/policy.ts';
@@ -240,7 +241,8 @@ describe('statement-local jitOff on hot search reads', () => {
     expect(sentOff).toEqual(["SELECT current_setting('jit') AS jit"]);
     expect(runUnsafeCount).toBe(2);
 
-    // 4. Inside an open transaction (inTransaction: true OR handle without reserve()) -> never calls reserve()
+    // 4. Inside an open transaction: inTransaction: true prevents reserve() even on a handle that exposes reserve(),
+    //    and a handle lacking reserve() also takes the nested path as defense-in-depth.
     for (const inTransaction of [true, undefined] as const) {
       const sentNested: string[] = [];
       const txConn = {
@@ -249,6 +251,7 @@ describe('statement-local jitOff on hot search reads', () => {
           const p = Promise.resolve(text.includes("current_setting('jit')") ? [{ jit: 'on' }] : [{ ok: 3 }]);
           return Object.assign(p, { execute: () => p });
         },
+        ...(inTransaction ? { reserve: async () => { throw new Error('must not reserve when inTransaction is true'); } } : {}),
       };
       const execNested = postgresExecutor(txConn as never, {
         runUnsafe: (async () => { throw new Error('nested jit=on pipelines directly'); }) as never,
@@ -297,23 +300,98 @@ describe('statement-local jitOff on hot search reads', () => {
     expect(pgSent).toEqual([]);
   });
 
-  test('runJitOffStatement nested path aborts after current_setting probe without issuing SET LOCAL', async () => {
+  test('runJitOffStatement nested path routes signalled current_setting probe through run() and aborts before SET LOCAL', async () => {
     const ac = new AbortController();
     const sent: string[] = [];
     const txConn = {
       unsafe: (q: string) => {
-        sent.push(q);
-        if (q.includes("current_setting('jit')")) ac.abort();
+        sent.push('unsafe:' + q);
         const p = Promise.resolve([{ jit: 'on' }]);
         return Object.assign(p, { execute: () => p });
       },
     };
-    await expect(runJitOffStatement(txConn as never, true, 'SELECT 1', [], { signal: ac.signal }, (async () => []) as never, () => {}))
+    const run = async (_c: unknown, q: string) => {
+      sent.push('run:' + q);
+      ac.abort();
+      return [{ jit: 'on' }];
+    };
+    await expect(runJitOffStatement(txConn as never, true, 'SELECT 1', [], { signal: ac.signal }, run as never, () => {}))
       .rejects.toMatchObject({ name: 'AbortError' });
-    expect(sent).toEqual(["SELECT current_setting('jit') AS jit"]);
+    expect(sent).toEqual(["run:SELECT current_setting('jit') AS jit"]);
   });
 
-  test('postgresExecutor.transaction propagates inTransaction: true to executeRaw({ jitOff: true })', async () => {
+  test('needsJitOff races a stalled server jit probe against AbortSignal without poisoning the cache', async () => {
+    let resolveProbe!: (rows: Array<{ jit: string }>) => void;
+    const pool = {
+      unsafe: () => new Promise<Array<{ jit: string }>>((resolve) => { resolveProbe = resolve; }),
+    };
+    const ac = new AbortController();
+    const pending = needsJitOff(pool as never, false, ac.signal);
+    ac.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    resolveProbe([{ jit: 'off' }]);
+    expect(await needsJitOff(pool as never, false)).toBe(false);
+  });
+
+  test('isPlainReadStatement and runBoundedStatement fail closed to BEGIN READ WRITE for writes, CTE DML, locking, and timeoutMs', async () => {
+    // Plain reads (including WITH CTEs and literals/comments containing write/locking tokens) -> true
+    const plainReads = [
+      'SELECT 1',
+      'WITH s AS (SELECT 1 AS n) SELECT * FROM s',
+      "SELECT slug FROM pages WHERE title = 'plan for update; delete from pages'",
+      '/* for update */ SELECT slug FROM pages -- delete from pages\nWHERE id = $1',
+      'SELECT slug FROM pages WHERE body = $q$insert into t; for share$q$',
+      "SELECT E'it\\'s for update' AS s",
+      `SELECT /* outer /* inner for update */ still comment */ "col's" FROM pages`,
+    ];
+    for (const q of plainReads) expect(isPlainReadStatement(q)).toBe(true);
+
+    // Every mutating, CTE-DML, locking, multi-statement, EXPLAIN, or sequence-advancing query -> false
+    const nonPlain = [
+      'WITH s AS (SELECT id FROM pages) UPDATE pages SET title = $1 FROM s WHERE pages.id = s.id',
+      'WITH s AS (SELECT id FROM pages) DELETE FROM pages USING s WHERE pages.id = s.id',
+      'WITH s AS (SELECT 1 AS x) INSERT INTO t(x) SELECT x FROM s',
+      'WITH d AS (/* note */ DELETE FROM pages RETURNING id) SELECT * FROM d',
+      'SELECT * INTO temp_copy FROM pages',
+      '/* diag */ EXPLAIN ANALYZE DELETE FROM pages',
+      'EXPLAIN SELECT 1',
+      'SELECT 1; DELETE FROM pages WHERE id = 1',
+      "SELECT nextval('pages_id_seq')",
+      'SELECT 1 FROM pages FOR UPDATE',
+      'SELECT 1 FROM pages FOR SHARE',
+      'SELECT 1 FROM pages FOR /* c */ NO KEY UPDATE',
+      'SELECT /* unterminated',
+      "SELECT 'unterminated",
+      'SELECT $tag$unterminated',
+    ];
+    for (const q of nonPlain) expect(isPlainReadStatement(q)).toBe(false);
+
+    // Verify runBoundedStatement envelopes directly: WITH CTE read -> BEGIN READ ONLY; modifying WITH CTE, FOR SHARE, and timeoutMs+jitOff -> BEGIN READ WRITE
+    const sent: string[] = [];
+    const pool = {
+      reserve: async () => ({
+        unsafe: (q: string) => {
+          sent.push(q);
+          const p = Promise.resolve([{ ok: 1 }]);
+          return Object.assign(p, { execute: () => p, simple: () => ({ execute: () => p }) });
+        },
+        release: () => {},
+        discard: () => {},
+      }),
+    };
+    await runBoundedStatement(pool as never, 'WITH s AS (SELECT 1) SELECT * FROM s', [], { jitOff: true }, () => {});
+    await runBoundedStatement(pool as never, 'WITH d AS (DELETE FROM pages RETURNING id) SELECT * FROM d', [], { jitOff: true }, () => {});
+    await runBoundedStatement(pool as never, 'SELECT 1 FROM pages FOR SHARE', [], { jitOff: true }, () => {});
+    await runBoundedStatement(pool as never, 'SELECT 1', [], { jitOff: true, timeoutMs: 5_000 }, () => {});
+    expect(sent.filter(s => s.startsWith('BEGIN'))).toEqual([
+      'BEGIN READ ONLY; SET LOCAL jit = off',
+      'BEGIN READ WRITE; SET LOCAL jit = off',
+      'BEGIN READ WRITE; SET LOCAL jit = off',
+      'BEGIN READ WRITE; SET LOCAL jit = off; SET LOCAL statement_timeout = 5000',
+    ]);
+  });
+
+  test('postgresExecutor.transaction propagates inTransaction: true even when txConn exposes reserve()', async () => {
     const sent: string[] = [];
     const txConn = {
       unsafe: (q: string) => {
@@ -321,6 +399,7 @@ describe('statement-local jitOff on hot search reads', () => {
         const p = Promise.resolve(q.includes("current_setting('jit')") ? [{ jit: 'on' }] : [{ ok: 1 }]);
         return Object.assign(p, { execute: () => p });
       },
+      reserve: async () => { throw new Error('must not reserve when transaction propagated inTransaction: true'); },
     };
     const pool = {
       begin: (_mode: unknown, fn: (tx: unknown) => Promise<unknown>) => fn(txConn),
