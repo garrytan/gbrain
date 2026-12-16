@@ -25,7 +25,7 @@ import { jsonbParam, type SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
-import { CONNECTOR_KIND_LIST_SQL } from '../persistence/connector-kinds.ts';
+import { CONNECTOR_SOURCE_KINDS } from '../persistence/connector-kinds.ts';
 
 export interface IdentityMemberRef { source_id: string; slug: string }
 export type IdentityVerdict = 'same' | 'different';
@@ -97,6 +97,19 @@ interface DecisionRow {
 const MEMBER_PAGES = `entity_identity_reviews r
   CROSS JOIN LATERAL jsonb_array_elements(r.members) m(member)
   LEFT JOIN pages p ON p.source_id = m.member->>'source_id' AND p.slug = m.member->>'slug' AND p.deleted_at IS NULL`;
+
+const desiredCanonicalFragment = () => sqlFragment`SELECT DISTINCT ON (r.entity_id) r.entity_id, p.source_id, p.id AS page_id
+  FROM ${trustedSql(MEMBER_PAGES)}
+  JOIN entity_identities ei ON ei.entity_id = r.entity_id AND ei.source_id = p.source_id AND ei.page_id = p.id
+   AND ei.established_by IN ('dedupe:confirm', 'manual')
+  LEFT JOIN sources s ON s.id = p.source_id
+ WHERE r.verdict = 'same' AND r.entity_id IS NOT NULL AND p.id IS NOT NULL
+   AND p.source_id = r.canonical_source_id AND p.slug = r.canonical_slug
+ ORDER BY r.entity_id,
+          (p.source_id = COALESCE(r.home_source_id, 'default')) DESC,
+          (NOT (COALESCE(s.config->>'kind', '') = ANY(${[...CONNECTOR_SOURCE_KINDS]}::text[]))) DESC,
+          r.decided_at DESC,
+          r.decision_id`;
 
 export async function listIdentityDecisions(exec: LegacyUnscopedRead): Promise<IdentityDecisionsRead> {
   const { rows } = await exec.run<DecisionRow>(sqlFragment`
@@ -231,28 +244,17 @@ export async function applyIdentityDecisions(exec: SqlExecutor, input: ApplyIden
      ORDER BY p.source_id, p.id, r.decided_at DESC, r.decision_id
     ON CONFLICT (source_id, page_id) DO NOTHING
     RETURNING 1`)).rows.length;
-  const desiredCanonical = `
-    SELECT DISTINCT ON (r.entity_id) r.entity_id, p.source_id, p.id AS page_id
-      FROM ${MEMBER_PAGES}
-      JOIN entity_identities ei ON ei.entity_id = r.entity_id AND ei.source_id = p.source_id AND ei.page_id = p.id
-      LEFT JOIN sources s ON s.id = p.source_id
-     WHERE r.verdict = 'same' AND r.entity_id IS NOT NULL AND p.id IS NOT NULL
-       AND p.source_id = r.canonical_source_id AND p.slug = r.canonical_slug
-     ORDER BY r.entity_id,
-              (p.source_id = COALESCE(r.home_source_id, 'default')) DESC,
-              (COALESCE(s.config->>'kind', '') NOT IN ${CONNECTOR_KIND_LIST_SQL}) DESC,
-              r.decided_at DESC,
-              r.decision_id`;
-  await exec.query(`
+  const desiredCanonical = desiredCanonicalFragment();
+  await exec.run(sqlFragment`
     UPDATE entity_identities ei SET canonical = false
       FROM (${desiredCanonical}) c
      WHERE ei.entity_id = c.entity_id AND ei.canonical AND ei.established_by = 'dedupe:confirm'
        AND (ei.source_id <> c.source_id OR ei.page_id <> c.page_id)`);
-  await exec.query(`
+  await exec.run(sqlFragment`
     UPDATE entity_identities ei SET canonical = true
       FROM (${desiredCanonical}) c
      WHERE ei.entity_id = c.entity_id AND ei.source_id = c.source_id AND ei.page_id = c.page_id
-       AND NOT ei.canonical
+       AND ei.established_by IN ('dedupe:confirm', 'manual') AND NOT ei.canonical
        AND NOT EXISTS (SELECT 1 FROM entity_identities x WHERE x.entity_id = c.entity_id AND x.canonical)`);
   return { upserted: input.upsert?.length ?? 0, removed, linked, unlinked, ...(input.auto ? { auto: { linked: autoLinked, unlinked: autoUnlinked, skipped: autoSkipped } } : {}) };
 }
