@@ -17,7 +17,7 @@ import { getImportOriginUri, tagImportOriginUri } from './duplicate-import-check
 import { realpathOrResolve } from './path-confine.ts';
 import { createHash } from 'crypto';
 import type { BrainEngine, FileSpec } from './engine.ts';
-import { classifyImportHold, parseMarkdown, trimBodySection, resolveParsedSubtype, type ParseOpts, type ParsedMarkdown } from './markdown.ts';
+import { classifyImportHold, parseMarkdown, resolveParsedSubtype, type ParseOpts, type ParsedMarkdown } from './markdown.ts';
 import { alignWithStored } from './persistence/align-stored.ts';
 import { CODE_FILE_MAX_BYTES, isLargePageBytes } from './page-size-policy.ts';
 import { importSizeLimit, MAX_FILE_SIZE, screenImportContent, settleContentDisposition, stripGateOwnedMarkers, type ContentRefusal, type FenceScreen } from './import-screen.ts';
@@ -197,6 +197,9 @@ async function refreshSourcePath(engine: BrainEngine, slug: string, sourceId: st
 }
 
 /** #6188 (E8): `importFromContent`'s fence options. */
+/** Trim without losing the first line's indentation: only leading blank lines and trailing whitespace go. */
+const trimBodySection = (text: string): string => text.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();
+
 interface ImportFenceOptions {
   /** A residual fence refuses typed (`coordinated`) or is stored with a warning (`lenient`, default); a fixable one is normalized. */
   fences?: 'coordinated' | 'lenient';

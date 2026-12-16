@@ -316,7 +316,7 @@ export function embeddedTitleLineValue(line: string): string | null {
 }
 
 /** Trim a body section without losing the first line's indentation (structure in markdown): only leading blank lines and trailing whitespace go. */
-export function trimBodySection(text: string): string {
+function trimBodySection(text: string): string {
   return text.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();
 }
 
