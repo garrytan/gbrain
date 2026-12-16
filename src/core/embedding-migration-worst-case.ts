@@ -97,9 +97,11 @@ async function eachStalePage(engine: BrainEngine, plan: EmbeddingMigrationPlan, 
     : null;
   // #5289: without a column rebuild, invalidation keeps a vector already in the target space and the drain never sends it.
   const kept = (c: string) => plan.dim_change ? 'false' : currentSpaceChunkPredicate(column!, 2, 5, c);
-  const staleChunk = (c: string) => column === null ? 'true' : `((${c}.${column} IS NULL OR p.embedding_signature IS NULL OR p.embedding_signature <> $1
+  // falseStamp: the page-level false-stamp test, inline or (in the scan below) as a column of the page subquery.
+  const falseStampPage = column === null ? 'false' : falseStampPageWhere(column, 1, 2);
+  const staleChunk = (c: string, falseStamp = falseStampPage) => column === null ? 'true' : `((${c}.${column} IS NULL OR p.embedding_signature IS NULL OR p.embedding_signature <> $1
       OR (${c}.embedded_text_hash IS NOT NULL AND ${c}.embedded_text_hash <> md5(${c}.chunk_text))
-      OR (${c}.${column} IS NOT NULL AND ${falseStampPageWhere(column, 1, 2)})) AND NOT ${kept(c)})`;
+      OR (${c}.${column} IS NOT NULL AND ${falseStamp})) AND NOT ${kept(c)})`;
   const livePage = column === null ? 'true' : `p.deleted_at IS NULL AND NOT (COALESCE(p.frontmatter,'{}'::jsonb) ? 'embed_skip')`;
   let page: ChunkRow[] = [];
   const flush = () => {
@@ -110,12 +112,18 @@ async function eachStalePage(engine: BrainEngine, plan: EmbeddingMigrationPlan, 
   };
   let after = { page: 0, chunk: -1 };
   for (;;) {
+    // The page predicates sit in a lateral subquery fenced by OFFSET 0 that depends on cc.page_id alone, so the scan
+    // walks the chunk keyset from the cursor and evaluates each page once; written as a join, the planner scanned and
+    // sorted the chunk table per batch.
     const rows = await engine.executeRaw<ChunkRow>(`SELECT cc.page_id, cc.chunk_index, cc.chunk_text, cc.chunk_source,
-        p.title, p.contextual_retrieval_mode, ${staleChunk('cc')} AS stale
-      FROM content_chunks cc JOIN pages p ON p.id=cc.page_id
-      WHERE ($1::text IS NOT NULL AND $2::text IS NOT NULL) AND ${livePage} AND NOT ${REPROJECTED_PAGE}
-        AND EXISTS (SELECT 1 FROM content_chunks cs WHERE cs.page_id=p.id AND ${staleChunk('cs')})
-        AND (cc.page_id > $3 OR (cc.page_id = $3 AND cc.chunk_index > $4))
+        p.title, p.contextual_retrieval_mode, ${staleChunk('cc', 'p.false_stamp')} AS stale
+      FROM content_chunks cc CROSS JOIN LATERAL (SELECT p.title, p.contextual_retrieval_mode, p.embedding_signature,
+          ${falseStampPage} AS false_stamp
+        FROM pages p
+        WHERE p.id=cc.page_id AND ${livePage} AND NOT ${REPROJECTED_PAGE}
+          AND EXISTS (SELECT 1 FROM content_chunks cs WHERE cs.page_id=p.id AND ${staleChunk('cs')})
+        OFFSET 0) p
+      WHERE ($1::text IS NOT NULL AND $2::text IS NOT NULL) AND (cc.page_id, cc.chunk_index) > ($3, $4)
       ORDER BY cc.page_id, cc.chunk_index LIMIT ${SCAN_PAGE}`,
     [`${plan.to_model}:${plan.to_dims}`, plan.to_model, after.page, after.chunk, ...(column === null || plan.dim_change ? [] : [plan.to_dims])]);
     for (const row of rows) {
