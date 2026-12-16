@@ -17,13 +17,25 @@ import { parseDataFrontmatter } from '../src/core/data-frontmatter.ts';
 
 const ZONE = 'America/Los_Angeles';
 
-async function brain(): Promise<PGLiteEngine> {
-  const engine = new PGLiteEngine();
+// The brain pages are imported into, and a second brain an export is re-imported into; both in the same zone.
+let engine: PGLiteEngine;
+let target: PGLiteEngine;
+
+beforeAll(async () => {
+  engine = new PGLiteEngine();
   await engine.connect({});
   await engine.initSchema();
   await engine.setConfig('brain.timezone', ZONE);
-  return engine;
-}
+  target = new PGLiteEngine();
+  await target.connect({});
+  await target.initSchema();
+  await target.setConfig('brain.timezone', ZONE);
+}, 120_000);
+
+afterAll(async () => {
+  await engine.disconnect();
+  await target.disconnect();
+}, 30_000);
 
 const page = (field: string, value: string) => `---\ntype: note\ntitle: Meeting\n${field}: ${value}\n---\nNotes.\n`;
 
@@ -34,10 +46,6 @@ async function effective(engine: PGLiteEngine, slug: string): Promise<string> {
 }
 
 describe('a datetime written without a zone keeps its wall-clock reading', () => {
-  let engine: PGLiteEngine;
-  beforeAll(async () => { engine = await brain(); }, 60_000);
-  afterAll(async () => { await engine.disconnect(); }, 30_000);
-
   const cases: Array<[slug: string, field: string, value: string, utc: string]> = [
     ['notes/space-example', 'date', '2026-03-01 01:00:00', '2026-03-01T09:00:00.000'],
     ['notes/t-example', 'event_date', '2026-03-01T01:00:00', '2026-03-01T09:00:00.000'],
@@ -57,17 +65,14 @@ describe('a datetime written without a zone keeps its wall-clock reading', () =>
   });
 
   test('an export re-imported into a brain with the same zone gives the same date', async () => {
-    const target = await brain();
-    try {
-      for (const [slug, , , utc] of cases) {
-        const [key] = await engine.executeRaw<{ id: string; source_id: string; slug: string }>(
-          `SELECT id, source_id, slug FROM pages WHERE slug = $1`, [slug]);
-        const markdown = inlineExportMarkdown(await readExportPage(engine, key, []));
-        expect(markdown).not.toContain('.000Z');
-        await importFromContent(target, slug, markdown, { noEmbed: true });
-        expect(await effective(target, slug)).toBe(utc);
-      }
-    } finally { await target.disconnect(); }
+    for (const [slug, , , utc] of cases) {
+      const [key] = await engine.executeRaw<{ id: string; source_id: string; slug: string }>(
+        `SELECT id, source_id, slug FROM pages WHERE slug = $1`, [slug]);
+      const markdown = inlineExportMarkdown(await readExportPage(engine, key, []));
+      expect(markdown).not.toContain('.000Z');
+      await importFromContent(target, slug, markdown, { noEmbed: true });
+      expect(await effective(target, slug)).toBe(utc);
+    }
   }, 60_000);
 
   test('a datetime with a zone, and a date with no time, are unchanged', async () => {
