@@ -233,8 +233,10 @@ const UPLOAD_ONLY_FLAGS = { expected_tail_sha256: '--expect-tail', region: '--re
 function refuseUploadFlags(parsed: AppendArgs, cap: number, size: string): void {
   const flags = (Object.keys(UPLOAD_ONLY_FLAGS) as Array<keyof typeof UPLOAD_ONLY_FLAGS>).filter(key => parsed[key] !== undefined).map(key => UPLOAD_ONLY_FLAGS[key]);
   if (!flags.length) return;
-  throw usageError(`${flags.join(', ')} apply only to an append whose call fits this connection's ${cap}-byte part cap; this one is ${size}.`,
-    'A larger append goes through an upload session, which appends at the end with region and separator auto and cannot check the tail. Drop those flags, or split the text into smaller appends.');
+  const suggestion = parsed.refuse_lowering === true
+    ? "A larger append goes through an upload session, which cannot enforce --refuse-lowering (and appends at the end with region and separator auto). Check the page's trust_tier with `gbrain get <slug> --json`, split the text into smaller appends under the cap, use `gbrain edit --refuse-lowering`, or write automated status to a linked companion page."
+    : 'A larger append goes through an upload session, which appends at the end with region and separator auto and cannot check the tail. Drop those flags, or split the text into smaller appends.';
+  throw usageError(`${flags.join(', ')} apply only to an append whose call fits this connection's ${cap}-byte part cap; this one is ${size}.`, suggestion);
 }
 
 /**
@@ -392,7 +394,10 @@ export async function runPutFile(op: { name: string; cliHints?: { stdin?: string
     }
     const flags = ONE_REQUEST_ONLY.filter(key => params[key] !== undefined && params[key] !== false);
     if (flags.length) {
-      throw usageError(`${flags.map(key => `--${key.replace(/_/g, '-')}`).join(', ')} apply only to a page that fits one put_page request.`, `${path} is larger than one request. Drop those flags.`);
+      const suggestion = flags.includes('refuse_lowering')
+        ? `${path} is larger than one put_page request, and streamed uploads cannot enforce --refuse-lowering. Check the page's trust_tier with \`gbrain get <slug> --json\`, split the update under the one-request cap, use \`gbrain edit --refuse-lowering\`, or write automated status to a linked companion page.`
+        : `${path} is larger than one request. Drop those flags.`;
+      throw usageError(`${flags.map(key => `--${key.replace(/_/g, '-')}`).join(', ')} apply only to a page that fits one put_page request.`, suggestion);
     }
     if (!thin && params.content_origin !== undefined) {
       const originFlag = `--${'content_origin'.replace(/_/g, '-')}`;

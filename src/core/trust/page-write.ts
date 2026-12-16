@@ -29,7 +29,10 @@
  *   applies them (trust/page-handlers.ts).
  */
 import type { BrainEngine } from '../engine.ts';
-import { opError } from '../ops/contract.ts';
+import { opError, type OperationError } from '../ops/contract.ts';
+import { readFix } from '../ops/op-fix.ts';
+import type { Action } from '../agent-output.ts';
+import { readTrustLoweringDetail } from '../persistence/publication-failure.ts';
 import { queuePageProjection } from '../page-state/projections.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import { frontmatterTrustCaps, requestChannelTrust, stampTrustMarker } from './channel.ts';
@@ -92,6 +95,67 @@ export async function storedPageTier(engine: BrainEngine, sourceId: string, slug
  * Checked inside the publication transaction under the page lock (and early during preparation) so a concurrent
  * confirm that does not bump knowledge_revision still refuses before any version, file or trust proposal is written.
  */
+export const TRUST_LOWERING_DOCS = 'docs/guides/memory-trust.md#scoped-status-updates';
+const TRUST_LOWERING_FIX_WHY = "Read-only: inspects the page's trust_tier, type, and content or outgoing links so you can choose add_timeline_entry, remember, or a linked companion status page without lowering trust.";
+const SAFE_TRUST_FIX_SLUG = /^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,511}$/;
+const SAFE_TRUST_FIX_SOURCE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
+
+/** Companion status slug for a curated tracker, avoiding double -status suffixes. */
+export function companionStatusSlug(slug: string): string {
+  return slug.endsWith('-status') ? `${slug}-updates` : `${slug}-status`;
+}
+
+/** Structured tier metadata carried on a trust_lowering_refused OperationError. */
+export function trustLoweringTiersOf(error: OperationError): { stored_tier: TrustTier; writer_tier: TrustTier } | undefined {
+  if (error.code !== 'trust_lowering_refused' || typeof error.detail !== 'string' || !error.detail.startsWith('{')) return undefined;
+  try {
+    const parsed = JSON.parse(error.detail) as Record<string, unknown> | null;
+    if (parsed && isTrustTier(parsed.stored_tier) && isTrustTier(parsed.writer_tier)) {
+      return { stored_tier: parsed.stored_tier, writer_tier: parsed.writer_tier };
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+/** Shared non-downgrading refusal copy and read-only get_page fix for live throws and receipt replays. */
+export function trustLoweringRefusalCopy(opts: {
+  slug: string;
+  sourceId: string;
+  storedTier?: TrustTier;
+  writerTier?: TrustTier;
+}): { suggestion: string; why: string; detail?: string; docs: string; fix?: Action } {
+  const target = opts.slug || 'this page';
+  const companion = opts.slug ? companionStatusSlug(opts.slug) : '<slug>-status';
+  const tierLabel = opts.storedTier ?? 'its stored trust tier';
+  const why = opts.storedTier && opts.writerTier
+    ? `This write ran at ${opts.writerTier} with refuse_lowering enabled, and ${target} is ${opts.storedTier}; replacing or editing it directly would lower its trust_tier. Use add_timeline_entry for dated logs or remember for facts to keep ${opts.storedTier} intact, or write mutable automated status to a linked companion page (${companion}) after checking it first.`
+    : `This write ran with refuse_lowering enabled and would lower ${target}'s trust_tier. Use add_timeline_entry for dated logs or remember for facts to keep the page's trust tier intact, or write mutable automated status to a linked companion page (${companion}) after checking it first.`;
+  const suggestion = `Nothing was written. Keep ${target} at ${tierLabel}: use add_timeline_entry for dated logs or remember for facts (both preserve ${tierLabel}). If recording mutable automated status for a curated tracker, write to a linked companion page such as ${companion} (check with get_page and get_backlinks before creating or overwriting so you never clobber an unrelated page). Only intentional full-page rewrites should omit refuse_lowering, because doing so downgrades the page's trust_tier.`;
+  const detail = opts.storedTier && opts.writerTier ? JSON.stringify({ stored_tier: opts.storedTier, writer_tier: opts.writerTier }) : undefined;
+  const fix = SAFE_TRUST_FIX_SLUG.test(opts.slug) && SAFE_TRUST_FIX_SOURCE.test(opts.sourceId)
+    ? readFix(TRUST_LOWERING_FIX_WHY, {
+      argv: ['gbrain', 'get', '--source', opts.sourceId, '--json', '--', opts.slug],
+      mcp: { tool: 'get_page', arguments: { slug: opts.slug, source_id: opts.sourceId } },
+    })
+    : undefined;
+  return { suggestion, why, ...(detail ? { detail } : {}), docs: TRUST_LOWERING_DOCS, ...(fix ? { fix } : {}) };
+}
+
+/** Reconstruct non-downgrading guidance, tier detail, docs, and read-only fix from a stored trust_lowering_refused receipt. */
+export function storedTrustLoweringRefusal(
+  row: Pick<WriteRequest, 'slug' | 'source_id' | 'error_detail'>,
+): { suggestion: string; why: string; detail?: string; docs: string; fix?: Action } {
+  const tiers = readTrustLoweringDetail(row.error_detail);
+  return trustLoweringRefusalCopy({
+    slug: row.slug ?? '',
+    sourceId: row.source_id,
+    storedTier: tiers?.stored_tier,
+    writerTier: tiers?.writer_tier,
+  });
+}
+
 export function assertNotLoweringTrust(
   row: Pick<WriteRequest, 'operation' | 'slug' | 'source_id' | 'intent'>,
   trust: WriteTrust | undefined,
@@ -100,11 +164,12 @@ export function assertNotLoweringTrust(
   if (row.intent?.refuse_lowering !== true || isFenceEditWrite(row) || stored === null || !trust) return;
   const writerTier: TrustTier = trust.tier;
   if (compareTrust(writerTier, stored) >= 0) return;
+  const copy = trustLoweringRefusalCopy({ slug: row.slug, sourceId: row.source_id, storedTier: stored, writerTier });
   throw opError(
     'trust_lowering_refused',
     `Refused ${row.operation} on ${row.slug}: refuse_lowering is set and this write (${writerTier}) would lower the page's trust tier from ${stored}. Nothing was written.`,
-    `Leave ${row.slug} untouched, or ask the user before overwriting a ${stored} page without refuse_lowering.`,
-    { detail: `stored_tier=${stored}, writer_tier=${writerTier}` },
+    copy.suggestion,
+    { detail: copy.detail, why: copy.why, docs: copy.docs, ...(copy.fix ? { fix: copy.fix } : {}) },
   );
 }
 
