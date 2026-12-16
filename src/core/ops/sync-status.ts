@@ -94,7 +94,7 @@ const sync_brain: Operation = {
       }
     }
     if (repo) {
-      const [{ ALL_SOURCES, detectNonCanonicalDuplicateCheckout, nonCanonicalCheckoutError, noGrantFederatedScope }, { localWriterAllowedSourceIds }, { currentVerifiedLocalWriter }] = await Promise.all([
+      const [{ ALL_SOURCES, detectNonCanonicalDuplicateCheckout, nonCanonicalCheckoutError, noGrantFederatedScope }, { localWriterAllowedSourceIds, stdioWriterAllowedSourceIds }, { currentVerifiedLocalWriter }] = await Promise.all([
         import('../source-resolver.ts'),
         import('../persistence/unsourced-put-fork.ts'),
         import('../persistence/identity.ts'),
@@ -123,9 +123,9 @@ const sync_brain: Operation = {
             : validIds([ctx.auth.sourceId]);
         }
       } else {
-        const verified = currentVerifiedLocalWriter();
-        if (verified) {
-          allowedSourceIds = verified.grant.sourceIds.includes('*') ? null : new Set(verified.grant.sourceIds);
+        const stdioScope = await stdioWriterAllowedSourceIds(ctx.engine);
+        if (stdioScope !== 'unregistered') {
+          allowedSourceIds = stdioScope;
         } else {
           const fed = ctx.localFederatedSourceIds ?? (await noGrantFederatedScope(ctx.engine, false, ctx.sourceId ?? 'default')) ?? [];
           allowedSourceIds = validIds([...fed, ctx.sourceId, sourceId]);

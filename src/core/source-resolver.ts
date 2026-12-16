@@ -1295,8 +1295,11 @@ export async function detectNonCanonicalDuplicateCheckout(
     .map(r => ({ root: r.local_path, source_id: r.id, isManagedClone: Boolean(r.config && parseSourceConfig(r.config).managed_clone === true) }));
   try {
     const legacyRoot = await engine.getConfig('sync.repo_path');
-    if (legacyRoot && isAbsolute(legacyRoot) && allowSource('default') && existsSync(legacyRoot) && !candidates.some(c => c.root === legacyRoot)) {
-      candidates.push({ root: legacyRoot, source_id: 'default', isLegacySyncRepo: true });
+    if (legacyRoot && isAbsolute(legacyRoot) && allowSource('default') && existsSync(legacyRoot)) {
+      const canonicalLegacy = realpathOrResolve(legacyRoot);
+      const existing = candidates.find(c => realpathOrResolve(c.root) === canonicalLegacy);
+      if (existing) existing.isLegacySyncRepo = true;
+      else candidates.push({ root: legacyRoot, source_id: 'default', isLegacySyncRepo: true });
     }
   } catch (err) {
     rethrowCapabilityRefusal(err);

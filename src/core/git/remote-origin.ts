@@ -25,10 +25,10 @@ const PROBE_TIMEOUT_MS = 5_000;
 const ASYNC_PROBE_TIMEOUT_MS = 2_000;
 
 const TRANSPARENT_HELPER_RE = /^git::/i;
-const REMOTE_HELPER_RE = /^[a-z][a-z0-9+.-]*::/i;
+const REMOTE_HELPER_RE = /^[^/\s:]+::/i;
 const SCHEME_RE = /^([a-z][a-z0-9+.-]*):\/\//i;
 const SCP_AFTER_AT_RE = /^([^@/\s:]+):([^@?\s#]+)$/;
-const SCP_NO_AT_RE = /^([^@/\s:]+):(?!\/\/)([^@?\s#]+)$/;
+const SCP_NO_AT_RE = /^([^@/\s:]+):(?!\/\/|:)([^@?\s#]+)$/;
 const SAFE_HOST_RE = /^(?:\[[0-9a-f:]+\]|[a-z0-9.-]+)(?::\d+)?$/i;
 const BRAIN_CONFIG_RE = '^gbrain\\.(sourceroot|clipath)$';
 
@@ -191,11 +191,11 @@ async function isSparseCheckoutAsync(root: string): Promise<boolean> {
   return ((await safeGitAsync(root, ['config', '--get', 'core.sparseCheckout']))?.trim().toLowerCase() ?? '') === 'true';
 }
 
-function isSameCanonicalCheckout(top: string, metadata: string | null, recCanonical: string): boolean {
+function isSameCanonicalCheckout(top: string, metadata: string | null, recCanonical: string, recMeta: string | null): boolean {
   if (recCanonical === top) return true;
-  if (metadata === null) return false;
+  if (metadata === null || recMeta === null) return false;
   if (!within(recCanonical, top) && !within(top, recCanonical)) return false;
-  return checkoutGitMetadata(recCanonical) === metadata;
+  return recMeta === metadata;
 }
 
 /**
@@ -204,7 +204,9 @@ function isSameCanonicalCheckout(top: string, metadata: string | null, recCanoni
  * the same repository), returns the first registered canonical checkout whose
  * normalized Git `origin` URL matches `candidateRoot`'s; null otherwise.
  * Nested secondary clones and linked Git worktrees inside a canonical root carry
- * distinct git metadata and are detected as non-canonical duplicates.
+ * distinct git metadata and are detected as non-canonical duplicates; plain non-Git
+ * directories or untracked subdirectories (`recMeta === null`) never borrow an
+ * enclosing repository's origin.
  */
 export function findCanonicalDuplicateOrigin(
   candidateRoot: string,
@@ -217,13 +219,14 @@ export function findCanonicalDuplicateOrigin(
   const canonicals = registered.map(rec => {
     let root: string;
     try { root = canonicalFilesystemPath(rec.root); } catch { root = resolve(rec.root); }
-    return { root, source_id: rec.source_id ?? null };
+    return { root, source_id: rec.source_id ?? null, meta: checkoutGitMetadata(root) };
   });
-  if (canonicals.some(rec => isSameCanonicalCheckout(top, metadata, rec.root))) return null;
+  if (canonicals.some(rec => isSameCanonicalCheckout(top, metadata, rec.root, rec.meta))) return null;
   const origin = gitOriginUrl(top);
   if (!origin) return null;
   // diff-guard-ok: bounded loop over distinct registered source roots; each worktree requires its own git -C directory
   for (const rec of canonicals) {
+    if (rec.meta === null) continue;
     const recOrigin = gitOriginUrl(rec.root);
     if (recOrigin && recOrigin === origin) {
       return { root: rec.root, source_id: rec.source_id, origin, sparse: isSparseCheckout(top), linkedWorktree: isLinkedGitWorktree(top) };
@@ -244,12 +247,13 @@ export async function findCanonicalDuplicateOriginAsync(
   const canonicals = registered.map(rec => {
     let root: string;
     try { root = canonicalFilesystemPath(rec.root); } catch { root = resolve(rec.root); }
-    return { root, source_id: rec.source_id ?? null };
+    return { root, source_id: rec.source_id ?? null, meta: checkoutGitMetadata(root) };
   });
-  if (canonicals.some(rec => isSameCanonicalCheckout(top, metadata, rec.root))) return null;
+  if (canonicals.some(rec => isSameCanonicalCheckout(top, metadata, rec.root, rec.meta))) return null;
   const origin = await gitOriginUrlAsync(top);
   if (!origin) return null;
-  const origins = await Promise.all(canonicals.map(async rec => ({ rec, origin: await gitOriginUrlAsync(rec.root) })));
+  const gitCanonicals = canonicals.filter(rec => rec.meta !== null);
+  const origins = await Promise.all(gitCanonicals.map(async rec => ({ rec, origin: await gitOriginUrlAsync(rec.root) })));
   const hit = origins.find(o => o.origin !== null && o.origin === origin);
   if (!hit) return null;
   return { root: hit.rec.root, source_id: hit.rec.source_id, origin, sparse: await isSparseCheckoutAsync(top), linkedWorktree: isLinkedGitWorktree(top) };

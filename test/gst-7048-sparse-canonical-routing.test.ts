@@ -565,14 +565,47 @@ for (const backend of testBackends()) describe(`[${backend}] GST-7048 fresh-inst
     expect(ipcOut.isError).toBe(true);
     expect(ipcOut.content.map(c => c.text).join('\n')).toContain('noncanonical_sparse_checkout');
 
-    // Pass 1 (targeted#1): direct unbound stdio MCP with explicit source_id: 'vault-b4' DOES refuse vaultSparse.
-    const stdioOut = await dispatchToolCall(engine, 'sync_brain', { repo: vaultSparse, source_id: 'vault-b4', dry_run: true }, {
-      remote: true,
-      transport: 'stdio',
-      sourceId: 'default',
+    // Pass 1 (targeted#1): direct unbound stdio MCP (no stdio writer registered) with explicit source_id: 'vault-b4' DOES refuse vaultSparse.
+    const unboundHome = join(workDir, 'b4-unbound-stdio-home');
+    await withEnv({ GBRAIN_HOME: unboundHome }, async () => {
+      const stdioOut = await dispatchToolCall(engine, 'sync_brain', { repo: vaultSparse, source_id: 'vault-b4', dry_run: true }, {
+        remote: true,
+        transport: 'stdio',
+        sourceId: 'default',
+      });
+      expect(stdioOut.isError).toBe(true);
+      expect(stdioOut.content.map(c => c.text).join('\n')).toContain('noncanonical_sparse_checkout');
     });
-    expect(stdioOut.isError).toBe(true);
-    expect(stdioOut.content.map(c => c.text).join('\n')).toContain('noncanonical_sparse_checkout');
+
+    // Pass 2 (specialist-batched#1): restricted or revoked persisted 'stdio' writer NEVER discloses ungranted 'vault-b4' via sync_brain.
+    const stdioHome = join(workDir, 'b4-restricted-stdio-home');
+    await withEnv({ GBRAIN_HOME: stdioHome }, async () => {
+      const stdioReg = await registerLocalWriter(engine, 'stdio', {
+        sourceIds: ['default'],
+        operations: null,
+        scopes: ['read', 'write', 'admin'],
+        slugPrefixes: null,
+        replace: true,
+      } as never);
+      const restrictedStdioOut = await dispatchToolCall(engine, 'sync_brain', { repo: vaultSparse, source_id: 'vault-b4', dry_run: true }, {
+        remote: true,
+        transport: 'stdio',
+        sourceId: 'default',
+      });
+      const restrictedStdioText = restrictedStdioOut.content.map(c => c.text).join('\n');
+      expect(restrictedStdioText).not.toContain('vault-b4');
+      expect(restrictedStdioText).not.toContain(canonicalFilesystemPath(vaultCanon));
+
+      await revokeLocalWriter(engine, stdioReg.id);
+      const revokedStdioOut = await dispatchToolCall(engine, 'sync_brain', { repo: vaultSparse, source_id: 'vault-b4', dry_run: true }, {
+        remote: true,
+        transport: 'stdio',
+        sourceId: 'default',
+      });
+      const revokedStdioText = revokedStdioOut.content.map(c => c.text).join('\n');
+      expect(revokedStdioText).not.toContain('vault-b4');
+      expect(revokedStdioText).not.toContain(canonicalFilesystemPath(vaultCanon));
+    });
 
     // Also verify restricted local_cli writer (remote=false, no ctx.auth) does not leak ungranted 'vault-b4'.
     const b4Home = join(workDir, 'b4-restricted-home');

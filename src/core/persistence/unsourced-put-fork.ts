@@ -144,6 +144,20 @@ export async function localWriterAllowedSourceIds(engine: BrainEngine): Promise<
   }
 }
 
+/** Restricted source set for a direct stdio local writer; returns 'unregistered' when no stdio writer is registered yet, null when unrestricted, or empty set on verification failure. */
+export async function stdioWriterAllowedSourceIds(engine: BrainEngine): Promise<ReadonlySet<string> | null | 'unregistered'> {
+  const verified = currentVerifiedLocalWriter();
+  if (verified) return verified.grant.sourceIds.includes('*') ? null : new Set(verified.grant.sourceIds);
+  if (!hasCapability(engine, 'persistence_journal')) return 'unregistered';
+  try {
+    const grant = (await verifyLocalWriter(engine, await readLocalWriter(engine, 'stdio'))).grant;
+    return grant.sourceIds.includes('*') ? null : new Set(grant.sourceIds);
+  } catch (error) {
+    if (error instanceof OperationError && error.code === 'writer_registration_required') return 'unregistered';
+    return new Set<string>();
+  }
+}
+
 /**
  * Refuses an unsourced local put that would fork a page living in exactly one other source.
  * `admitted` comes from the durable write path, after the write authority and the replay check, with whether the

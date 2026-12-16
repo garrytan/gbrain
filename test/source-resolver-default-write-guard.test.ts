@@ -263,6 +263,8 @@ describe('GST-7048: normalizeGitRemoteUrl and detectNonCanonicalDuplicateCheckou
     expect(normalizeGitRemoteUrl(['ext::my-helper --auth ', 'user@example.com:MY_SECRET_TOKEN'].join(''))).toBe('');
     expect(normalizeGitRemoteUrl(['ext::ssh ', 'user@example.com:repo --token=SECRET'].join(''))).toBe('');
     expect(normalizeGitRemoteUrl('fd::3 user@example.com:repo')).toBe('');
+    expect(normalizeGitRemoteUrl('1helper::secret/repo')).toBe('');
+    expect(normalizeGitRemoteUrl('git::1helper::secret/repo')).toBe('');
     expect(normalizeGitRemoteUrl('https://github.com/org/@team/brain.git')).not.toBe('team/brain');
     expect(normalizeGitRemoteUrl('https://attacker.example/repo.git?x=1@github.com/org/brain.git')).toBe('');
     expect(normalizeGitRemoteUrl('https://attacker.example/repo.git#a@github.com/org/brain.git')).toBe('');
@@ -313,6 +315,14 @@ describe('GST-7048: normalizeGitRemoteUrl and detectNonCanonicalDuplicateCheckou
       const { readSkipWorktreeDirty } = await import('../src/core/git/skipped-paths.ts');
       execFileSync('git', ['-C', secondarySparse, 'mv', 'docs/index.md', 'docs/renamed.md'], { env: gitEnv });
       expect(readSkipWorktreeDirty(secondarySparse)).toEqual([]);
+
+      // Pass 2 regression (red-team#1): an enclosing Git repo MUST NOT falsely match an untracked subdirectory
+      // (plain non-Git source dir inside the repo) by borrowing the enclosing repo's own origin URL.
+      const { findCanonicalDuplicateOrigin, findCanonicalDuplicateOriginAsync } = await import('../src/core/git/remote-origin.ts');
+      const untrackedSub = join(unrelated, 'untracked-brain-dir');
+      mkdirSync(untrackedSub, { recursive: true });
+      expect(findCanonicalDuplicateOrigin(unrelated, [{ root: untrackedSub, source_id: 'plain-sub' }])).toBeNull();
+      expect(await findCanonicalDuplicateOriginAsync(unrelated, [{ root: untrackedSub, source_id: 'plain-sub' }])).toBeNull();
 
       const conflict = await detectNonCanonicalDuplicateCheckout(stubEngine, secondarySparse);
       expect(conflict).not.toBeNull();
