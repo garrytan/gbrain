@@ -14,6 +14,7 @@ import { VERSION } from '../version.ts';
 import { cliRenderContext, renderNotice, type Notice } from '../core/agent-output.ts';
 import { writeCliNotices } from '../core/interop-notices.ts';
 import { embeddingsDisabled } from '../core/embedding-disabled.ts';
+import { recordWeek1FeatureSnapshot } from '../core/onboard/week1-discovery.ts';
 
 // --- Types ---
 
@@ -232,7 +233,9 @@ export async function scanFeatures(engine: BrainEngine): Promise<FeatureScanResu
 export async function pitchableFeatures(engine: BrainEngine): Promise<FeatureRecommendation[]> {
   const scan = await scanFeatures(engine);
   const offers = loadOffers();
-  return scan.recommendations.filter(r => shouldPitch(r, offers, scan.version));
+  const pitchable = scan.recommendations.filter(r => shouldPitch(r, offers, scan.version));
+  recordWeek1FeatureSnapshot(pitchable);
+  return pitchable;
 }
 
 // --- Auto-fix ---
@@ -285,6 +288,7 @@ export async function runFeatures(engine: BrainEngine, args: string[]) {
   const scan = await scanFeatures(engine);
   const offers = loadOffers();
   const pitchable = scan.recommendations.filter(r => shouldPitch(r, offers, scan.version));
+  recordWeek1FeatureSnapshot(pitchable);
 
   if (pitchable.length === 0) {
     if (jsonMode) {

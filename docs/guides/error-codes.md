@@ -5,7 +5,7 @@ Every gbrain error carries a stable `code`. Read `code` first and fall back to `
 (older servers send only `error`); then follow `fix.next` as described in
 [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md). Exit codes are in [exit codes](exit-codes.md).
 Offline, `gbrain errors <code>` prints the full row and `gbrain errors --changed` lists legacy pairs.
-For all 1008 codes with full `why`, `next step`, `verify`, and override details, see the
+For all 1010 codes with full `why`, `next step`, `verify`, and override details, see the
 [Error codes catalog](../reference/error-codes-catalog.md).
 
 **Say to your agent:** *"gbrain returned an error code I don't recognize. Look it up and tell me what to do."*
@@ -408,6 +408,8 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="usage_ledger_unavailable"></a>[`usage_ledger_unavailable`](../reference/error-codes-catalog.md#usage_ledger_unavailable) | unavailable | 1 | The local usage ledger sidecar (~/.gbrain/usage.sqlite) could not be opened or read, or the requested route is restricted to loopback. |
 | <a id="usage_schema_too_new"></a>[`usage_schema_too_new`](../reference/error-codes-catalog.md#usage_schema_too_new) | unavailable | 1 | The local usage.sqlite database has a schema version newer than this gbrain binary supports. |
 | <a id="verification_failed"></a>[`verification_failed`](../reference/error-codes-catalog.md#verification_failed) | server | 1 | Source content or relationships changed during verification. |
+| <a id="week1_already_dismissed"></a>[`week1_already_dismissed`](../reference/error-codes-catalog.md#week1_already_dismissed) | caller | 1 | The week-one discovery tip was already dismissed and cannot be snoozed; nothing changed. |
+| <a id="week1_snooze_exhausted"></a>[`week1_snooze_exhausted`](../reference/error-codes-catalog.md#week1_snooze_exhausted) | caller | 1 | The week-one discovery tip has already been snoozed once; nothing changed. |
 | <a id="withdrawal_capacity"></a>[`withdrawal_capacity`](../reference/error-codes-catalog.md#withdrawal_capacity) | caller | 1 | Withdrawal capacity. |
 | <a id="withdrawal_mirror_failed"></a>[`withdrawal_mirror_failed`](../reference/error-codes-catalog.md#withdrawal_mirror_failed) | unavailable | 1 | A page's Git or embedding work is withheld because its withdrawal mirror failed before rewriting the page's file; the file may still hold the withdrawn text. |
 | <a id="withdrawal_mirror_pending"></a>[`withdrawal_mirror_pending`](../reference/error-codes-catalog.md#withdrawal_mirror_pending) | retryable | 1 | A page's Git or embedding work is waiting because its withdrawal mirror is queued or running again (for example after retry-effects). |

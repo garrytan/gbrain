@@ -19,6 +19,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { Estimate } from './propose-estimate.ts';
 import { readInstallReceipt, type InstallReceipt } from './setup-history.ts';
+import { recordWeek1OnboardingStopped, syncWeek1ReceiptMetadata } from './week1-discovery.ts';
 import { remoteReadFloorSql } from '../search/private-visibility.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { localFederatedSourceIds } from '../source-resolver.ts';
@@ -161,6 +162,7 @@ export async function firstSessionStatus(engine: BrainEngine, opts: { lane?: Fir
     stopped: rec?.stopped ?? null, off: FIRST_SESSION_OFF,
   };
   const off = (reason: FirstSessionReason, detail?: string): FirstSessionStatus => ({ ...base, state: 'off', reason, why: `The first-session suggestion is off: ${WHY[reason]}${detail ? ` (${detail})` : ''}.` });
+  if (receipt) syncWeek1ReceiptMetadata({ installCreatedAt: receipt.created_at, ...(receipt.reason && NOT_PERSONAL_RECEIPT.has(receipt.reason) ? { audience: 'shared' as const } : {}) });
   if (!receipt || receipt.reason === 'existing_brain' || receipt.reason === 'pages_present') return off('not_new_install', receipt?.reason);
   if (rec?.stopped) return off('stopped', `by ${rec.stopped.by} at ${rec.stopped.at}`);
   if (receipt.reason && NOT_PERSONAL_RECEIPT.has(receipt.reason)) return off('not_personal', receipt.reason);
@@ -233,6 +235,7 @@ export async function stopFirstSession(engine: BrainEngine, opts: { by: StoppedB
     : { next: { ...r, reservations: [], stopped: { at, by: opts.by } }, result: false });
   const stored = parse(await engine.getConfig(FIRST_SESSION_KEY));
   const verified = !!stored?.stopped && stored.install_id === installId;
+  if (verified) recordWeek1OnboardingStopped({ at: stored?.stopped?.at ?? at });
   return { stopped: verified, verified, already: already === true, status: await firstSessionStatus(engine, { now: opts.now }) };
 }
 

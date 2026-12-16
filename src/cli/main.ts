@@ -351,10 +351,10 @@ async function main() {
   if (!helpRequested) {
     maybeEmitUpdateMarker(command, args);
 
-    // Monthly backup-coverage nag (cache-read-only, bounded by the nag gate;
-    // guards + skip set live inside the helper — one place, every call site).
+    // Monthly backup-coverage nag + one-time week-1 discovery tip (engine-free, fail-open).
     const { maybeEmitBackupNag } = await import('../core/backup/status-file.ts');
-    maybeEmitBackupNag(command, { quiet: getCliOptions().quiet === true });
+    const backupNagEmitted = maybeEmitBackupNag(command, { quiet: getCliOptions().quiet === true });
+    if (process.stderr.isTTY && process.stdout.isTTY) (await import('../core/onboard/week1-discovery.ts')).maybeEmitWeek1Discovery(command, rawArgs, { quiet: cliOpts.quiet, progressJson: cliOpts.progressJson, backupNagEmitted });
     // #5137: once per process, when an env key shadows a different config key; never from hook commands.
     if (command !== 'hook') (await import('../core/ai/key-warnings.ts')).warnShadowedProviderKeys();
   }

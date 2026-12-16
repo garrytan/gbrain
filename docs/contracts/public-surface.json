@@ -3857,6 +3857,8 @@
     "wakeshift_refused": 1,
     "wakeshift_shared_brain": 1,
     "wakeshift_unavailable": 1,
+    "week1_already_dismissed": 1,
+    "week1_snooze_exhausted": 1,
     "whole_class_prefer_unsupported": 1,
     "withdrawal_capacity": 1,
     "withdrawal_mirror_failed": 1,
