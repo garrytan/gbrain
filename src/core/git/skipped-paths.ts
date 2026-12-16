@@ -6,21 +6,28 @@ import { literalPathspecs } from '../git-env.ts';
 import { canonicalFilesystemPath, registeredManagedRootRecords } from '../persistence/root-registry.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { git, gitOk } from './git-run.ts';
-import { findCanonicalDuplicateOrigin, isSparseCheckout } from './remote-origin.ts';
+import { findCanonicalDuplicateOrigin, isSparseCheckout, type BoundedGitRunner } from './remote-origin.ts';
 
 function isDirOnDisk(abs: string): boolean {
   try { return lstatSync(abs).isDirectory(); } catch { return false; }
 }
 
-function fallbackSparseExcluded(root: string, rel: string[]): string[] {
+function defaultBoundedGit(root: string): BoundedGitRunner {
+  return (args, input) => {
+    const r = git(root, args, { timeoutMs: 5_000, returnStopped: true, ...(input !== undefined ? { input } : {}) });
+    return r.code === 0 ? r.stdout : null;
+  };
+}
+
+function fallbackSparseExcluded(root: string, rel: string[], runGit: BoundedGitRunner): string[] {
   const excluded = new Set<string>();
-  const listed = git(root, ['ls-files', '-v', '-z', '--', ...literalPathspecs(rel)]);
-  if (listed.code === 0) {
-    for (const entry of listed.stdout.split('\0')) {
+  const listed = runGit(['ls-files', '-v', '-z', '--', ...literalPathspecs(rel)]);
+  if (listed) {
+    for (const entry of listed.split('\0')) {
       if (/^[sS] /.test(entry)) excluded.add(entry.slice(2));
     }
   }
-  const rulesPath = git(root, ['rev-parse', '--git-path', 'info/sparse-checkout']).stdout.trim();
+  const rulesPath = (runGit(['rev-parse', '--git-path', 'info/sparse-checkout']) ?? '').trim();
   if (rulesPath) {
     const absRules = isAbsolute(rulesPath) ? rulesPath : resolve(root, rulesPath);
     try {
@@ -45,16 +52,47 @@ function fallbackSparseExcluded(root: string, rel: string[]): string[] {
  * GST-7048: paths in `rel` (repo-relative) that lie outside `root`'s active sparse-checkout
  * rules. Returns [] immediately when `core.sparseCheckout` is not enabled.
  */
-export function sparseExcludedPaths(root: string, rel: string[]): string[] {
-  if (!rel.length || !isSparseCheckout(root)) return [];
+export function sparseExcludedPaths(root: string, rel: string[], opts: { runGit?: BoundedGitRunner; assumeSparse?: boolean } = {}): string[] {
+  if (!rel.length) return [];
+  const run = opts.runGit ?? defaultBoundedGit(root);
+  if (!opts.assumeSparse && !isSparseCheckout(root, { runGit: run })) return [];
   const probes = rel.map(p => {
     const clean = p.replace(/^\/+/, '');
     return isDirOnDisk(join(root, clean)) && !clean.endsWith('/') ? `${clean}/` : clean;
   });
-  const checked = git(root, ['sparse-checkout', 'check-rules', '-z'], { input: `${probes.join('\0')}\0` });
-  if (checked.code !== 0) return fallbackSparseExcluded(root, rel);
-  const included = new Set(checked.stdout.split('\0').filter(Boolean));
+  const checked = run(['sparse-checkout', 'check-rules', '-z'], `${probes.join('\0')}\0`);
+  if (checked === null) return fallbackSparseExcluded(root, rel, run);
+  const included = new Set(checked.split('\0').filter(Boolean));
   return rel.filter((_, i) => !included.has(probes[i]!));
+}
+
+function parseStatusPorcelainZPaths(stdout: string): string[] {
+  const entries = stdout.split('\0');
+  const out: string[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i] ?? '';
+    if (entry.length < 4) continue;
+    out.push(entry.slice(3));
+    if (/^[RC]/.test(entry)) i++;
+  }
+  return out;
+}
+
+function hashRegularFilesBounded(regularFiles: string[], run: BoundedGitRunner, deadline: number): Map<string, string | null> {
+  const fileOids = new Map<string, string | null>();
+  if (!regularFiles.length) return fileOids;
+  const hashed = run(['hash-object', '--', ...regularFiles]);
+  const lines = hashed ? hashed.trim().split(/\r?\n/) : [];
+  if (lines.length === regularFiles.length) {
+    regularFiles.forEach((p, i) => fileOids.set(p, lines[i]?.trim() || null));
+    return fileOids;
+  }
+  // diff-guard-ok: bounded fallback only when a batch hash-object fails (e.g. one vanished/unreadable file) so clean siblings stay accurate
+  for (const p of regularFiles) {
+    if (Date.now() >= deadline) break;
+    fileOids.set(p, run(['hash-object', '--', p])?.trim() || null);
+  }
+  return fileOids;
 }
 
 const SKIP_WORKTREE_BUDGET_MS = 2_000;
@@ -69,19 +107,18 @@ const SKIP_WORKTREE_MAX_HASH_PROBES = 64;
  */
 export function readSkipWorktreeDirty(
   root: string,
-  opts: { sparse?: boolean; changedPaths?: readonly string[]; max?: number; budgetMs?: number; maxStatProbes?: number; maxHashProbes?: number; runGit?: (args: string[]) => string | null } = {},
+  opts: { sparse?: boolean; changedPaths?: readonly string[]; max?: number; budgetMs?: number; maxStatProbes?: number; maxHashProbes?: number; runGit?: BoundedGitRunner } = {},
 ): string[] {
-  const run = opts.runGit ?? (args => { const r = git(root, args); return r.code === 0 ? r.stdout : null; });
+  const run = opts.runGit ?? defaultBoundedGit(root);
   const max = opts.max ?? 20;
   const deadline = Date.now() + (opts.budgetMs ?? SKIP_WORKTREE_BUDGET_MS);
   const maxStatProbes = opts.maxStatProbes ?? SKIP_WORKTREE_MAX_STAT_PROBES;
   const maxHashProbes = opts.maxHashProbes ?? SKIP_WORKTREE_MAX_HASH_PROBES;
   const dirty = new Set<string>();
-  const sparse = opts.sparse ?? isSparseCheckout(root);
-  // Check sparse-excluded changed/untracked working-tree paths first: one check-rules call is O(changed), not O(repo).
+  const sparse = opts.sparse ?? isSparseCheckout(root, { runGit: run });
   if (sparse && dirty.size < max && Date.now() < deadline) {
-    const candidates = opts.changedPaths ?? (run(['status', '--porcelain', '-z', '--untracked-files=all']) ?? '').split('\0').filter(e => e.length >= 4).map(e => e.slice(3));
-    for (const path of sparseExcludedPaths(root, [...candidates].slice(0, max * 4))) {
+    const candidates = opts.changedPaths ?? parseStatusPorcelainZPaths(run(['status', '--porcelain', '-z', '--untracked-files=all']) ?? '');
+    for (const path of sparseExcludedPaths(root, [...candidates].slice(0, max * 4), { runGit: run, assumeSparse: true })) {
       if (dirty.size >= max) break;
       dirty.add(path);
     }
@@ -103,13 +140,12 @@ export function readSkipWorktreeDirty(
         try { stat = lstatSync(abs); } catch { // silent-read-ok: sparse skip-worktree files absent from disk are expected, not dirty
           continue;
         }
-        if (stat.isDirectory()) continue;
         if (stat.isSymbolicLink()) {
           try {
             const target = Buffer.from(readlinkSync(abs), 'utf8');
             symlinkOids.set(path, createHash('sha1').update(`blob ${target.length}\0`).update(target).digest('hex'));
           } catch { symlinkOids.set(path, null); }
-        } else {
+        } else if (stat.isFile()) {
           regularFiles.push(path);
         }
       }
@@ -123,12 +159,7 @@ export function readSkipWorktreeDirty(
           const oid = rec.slice(0, tab).split(' ')[2];
           if (oid) committed.set(rec.slice(tab + 1), oid);
         }
-        const fileOids = new Map<string, string | null>();
-        if (regularFiles.length) {
-          const hashed = run(['hash-object', '--', ...regularFiles]);
-          const lines = hashed ? hashed.trim().split(/\r?\n/) : [];
-          regularFiles.forEach((p, i) => fileOids.set(p, lines.length === regularFiles.length ? (lines[i]?.trim() || null) : null));
-        }
+        const fileOids = hashRegularFilesBounded(regularFiles, run, deadline);
         for (const path of probePaths) {
           if (dirty.size >= max) break;
           const disk = symlinkOids.has(path) ? symlinkOids.get(path)! : (fileOids.get(path) ?? null);
@@ -160,7 +191,7 @@ export function buildSparseSkippedError(
   meta: { list: string; rest: string; committed: string | null; pushed?: string; branch: string; failed?: { code?: string; detail?: string }; dryRun: boolean; docs: string },
 ): OperationError {
   let peer: ReturnType<typeof findCanonicalDuplicateOrigin> = null;
-  try { peer = findCanonicalDuplicateOrigin(root, registeredManagedRootRecords()); } catch { // silent-read-ok: unreadable managed-roots registry keeps standalone sparse-checkout refusal intact
+  try { peer = findCanonicalDuplicateOrigin(root, registeredManagedRootRecords().filter(r => existsSync(r.root))); } catch { // silent-read-ok: unreadable managed-roots registry keeps standalone sparse-checkout refusal intact
   }
   const sparsePaths = skipped.filter(s => s.reason === 'sparse_out_of_cone').map(s => s.path);
   const detail = JSON.stringify({
@@ -173,10 +204,15 @@ export function buildSparseSkippedError(
     branch: meta.branch,
     ...(meta.failed ? { publish: { code: meta.failed.code ?? null, detail: meta.failed.detail ?? null } } : {}),
   });
-  const coneDirs = [...new Set(sparsePaths.map(p => (p.includes('/') ? p.slice(0, p.indexOf('/')) : '')).filter(Boolean))].sort();
+  const coneDirs = [...new Set(sparsePaths.map(p => {
+    const clean = p.replace(/\/+$/, '');
+    if (isDirOnDisk(join(root, clean))) return clean;
+    const d = dirname(clean);
+    return d === '.' ? '' : d;
+  }).filter(Boolean))].sort();
   const argv = peer
     ? ['gbrain', 'git', 'commit-push', '--dry-run', '--path', peer.root]
-    : coneDirs.length ? ['git', '-C', root, 'sparse-checkout', 'add', ...coneDirs] : ['git', '-C', root, 'sparse-checkout', 'disable'];
+    : coneDirs.length ? ['git', '-C', root, 'sparse-checkout', 'add', '--', ...coneDirs] : ['git', '-C', root, 'sparse-checkout', 'disable'];
   const verifyArgv = peer ? ['gbrain', 'git', 'commit-push', '--dry-run', '--path', peer.root] : ['git', '-C', root, 'sparse-checkout', 'list'];
   const canonicalNote = peer
     ? ' This checkout shares Git origin ' + peer.origin + ' with registered canonical checkout ' + peer.root + (peer.source_id ? ' (' + peer.source_id + ')' : '') + '.'
@@ -255,7 +291,8 @@ export function flaggedChanges(root: string, listed: string[], sparseExcluded?: 
  * directory are left out as git leaves them; a named ignored file is refused by `git add` itself.
  */
 export function unstagedPaths(root: string, rel: string[], listed: string[], dirtyBefore: Map<string, string>, sha: string | null, sparseSkipped: SkippedPath[] = []): SkippedPath[] {
-  const sparseSet = new Set(sparseSkipped.map(s => s.path));
+  const sparseFlagged = sparseExcludedPaths(root, listed.filter(l => /^[sS] /.test(l)).map(l => l.slice(2)));
+  const sparseSet = new Set([...sparseSkipped.map(s => s.path), ...sparseFlagged]);
   const skipped = new Map<string, SkippedPath>(sparseSkipped.map(s => [s.path, s]));
   for (const s of flaggedChanges(root, listed, sparseSet)) if (!skipped.has(s.path)) skipped.set(s.path, s);
   const notStaged = (path: string, why: string) => { if (!skipped.has(path)) skipped.set(path, { path, reason: 'not_staged', why }); };

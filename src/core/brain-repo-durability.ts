@@ -731,6 +731,8 @@ export interface PushLogOutcome {
   detail: string;
   /** UTC timestamp parsed from the log line, when found. */
   at?: string;
+  /** Where the outcome came from; integrate_conflict is per-repo and never expires by push-log recency. */
+  source?: 'integrate_conflict' | 'credential_refused' | 'push_log';
 }
 
 const PUSH_LOG_OK = /^(\S+) \[push\] (?:ok|ok-after-rebase|ok-after-merge|ok-already-on-remote) (\S+)\b/;
@@ -783,7 +785,7 @@ const PUSH_LOG_TAIL_BYTES = 64 * 1024;
 export function getLastPushOutcome(branch: string, repo?: string): PushLogOutcome {
   const conflict = repo ? readIntegrateConflict(repo) : null;
   if (conflict && conflict.branch === branch) {
-    return { status: 'needs_attention', at: conflict.at,
+    return { status: 'needs_attention', at: conflict.at, source: 'integrate_conflict',
       detail: `unresolved integrate_conflict on ${branch} (${conflict.paths.join(', ')}): run gbrain git commit-push --push-only --expect-remote ${String(conflict.remote).slice(0, 12)} --resolve <path>=ours|theirs` };
   }
   const refused = repo ? readCredentialRefusal(repo) : null;

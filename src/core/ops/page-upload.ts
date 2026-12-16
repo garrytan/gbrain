@@ -201,7 +201,7 @@ const begin_page_upload: Operation = {
     if (mode === 'create' || !snapshot || snapshot.page.deleted_at) {
       await (await import('../persistence/unsourced-put-fork.ts')).assertUnsourcedPutKeepsSource(ctx, sourceId, p, {
         targetHasRow: mode === 'create' ? !!snapshot : Boolean(snapshot && !snapshot.page.deleted_at),
-        operation: mode === 'append' ? 'append_page' : 'put_page',
+        operation: mode === 'append' ? 'append_page' : mode === 'replace' ? 'edit_page' : 'put_page',
       });
     }
     if (mode !== 'create' && (!snapshot || snapshot.page.deleted_at)) {

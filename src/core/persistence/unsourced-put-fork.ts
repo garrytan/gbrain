@@ -131,6 +131,17 @@ async function localGrant(engine: BrainEngine): Promise<LocalGrant | null> {
   }
 }
 
+/** Restricted source set for the host local_cli writer grant; null when unrestricted or unregistered. */
+export async function localWriterAllowedSourceIds(engine: BrainEngine): Promise<ReadonlySet<string> | null> {
+  if (!hasCapability(engine, 'persistence_journal')) return null;
+  try {
+    const grant = await localGrant(engine);
+    return grant && !grant.sourceIds.includes('*') ? new Set(grant.sourceIds) : null;
+  } catch { // silent-read-ok: unreadable local writer registration falls back to unscoped check
+    return null;
+  }
+}
+
 /**
  * Refuses an unsourced local put that would fork a page living in exactly one other source.
  * `admitted` comes from the durable write path, after the write authority and the replay check, with whether the
@@ -138,7 +149,7 @@ async function localGrant(engine: BrainEngine): Promise<LocalGrant | null> {
  */
 export async function assertUnsourcedPutKeepsSource(ctx: OperationContext, target: string, p: Record<string, unknown>,
   admitted?: { targetHasRow?: boolean; uploadCommit?: true; operation?: UnsourcedWriteOp }): Promise<void> {
-  if (!isUnsourcedLocalPut(ctx, p, admitted?.uploadCommit === true) || typeof p.slug !== 'string') return;
+  if (ctx.enforcedMember || !isUnsourcedLocalPut(ctx, p, admitted?.uploadCommit === true) || typeof p.slug !== 'string') return;
   let slug: string;
   try { slug = validateSlug(p.slug); } catch { return; } // the write path refuses a bad slug with its own message
   const operation = admitted?.operation ?? 'put_page';

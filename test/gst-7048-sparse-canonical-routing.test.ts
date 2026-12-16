@@ -223,8 +223,22 @@ for (const backend of testBackends()) describe(`[${backend}] GST-7048 fresh-inst
       // Explicit --source vault succeeds even from secondary sparse clone.
       const explicitCtx = await makeContext(engine, { slug, source: 'vault' }, editOp);
       expect(explicitCtx.sourceId).toBe('vault');
-      // gbrain import <secondary> refuses without --allow-noncanonical-root.
+      // gbrain import <secondary> and --calls refuse without --allow-noncanonical-root (and suggestion does not claim --source overrides import).
       await expect(runImport(engine, [secondary, '--no-embed'])).rejects.toThrow(/non-canonical checkout/i);
+      await expect(runImport(engine, [secondary, '--calls', '--no-embed'])).rejects.toThrow(/non-canonical checkout/i);
+      const { duplicateOriginImportRefusal } = await import('../src/commands/import-source-refusal.ts');
+      const impErr = await duplicateOriginImportRefusal(engine, secondary);
+      expect(impErr?.suggestion).toContain('--allow-noncanonical-root');
+      expect(impErr?.suggestion).not.toContain('--source vault');
+
+      // S5: gbrain call blocks mutating admin ops (sync_brain) from sparse clone while allowing read-only write-scoped ops (list_write_requests).
+      const { runCall } = await import('../src/commands/call.ts');
+      const readCallOut: string[] = [];
+      await runCall(engine, ['list_write_requests', '{}'], async s => { readCallOut.push(s); });
+      expect(readCallOut.join('')).not.toContain('non-canonical checkout');
+      const mutCallOut: string[] = [];
+      await runCall(engine, ['sync_brain', JSON.stringify({ repo: secondary, dry_run: true })], async s => { mutCallOut.push(s); });
+      expect(mutCallOut.join('')).toContain('non-canonical checkout');
       // Cold gbrain append CLI path (pageWriteCaller) refuses from non-canonical sparse checkout.
       await withEnv({ GBRAIN_HOME: home }, async () => {
         const caller = pageWriteCaller(async () => engine, null, { teardown: false });
@@ -233,6 +247,11 @@ for (const backend of testBackends()) describe(`[${backend}] GST-7048 fresh-inst
     } finally {
       process.chdir(prevCwd);
     }
+    // R2: sync_brain with explicit repo=<secondary> from neutral cwd refuses non-canonical duplicate checkout before syncing.
+    const syncRepoOut = await dispatchToolCall(engine, 'sync_brain', { repo: secondary, dry_run: true }, { remote: false, transport: 'stdio', sourceId: 'default', takesHoldersAllowList: ['world'] });
+    expect(syncRepoOut.isError).toBe(true);
+    expect(syncRepoOut.content.map(c => c.text).join('\n')).toContain('non-canonical checkout');
+
     // Cold gbrain append CLI path from neutral cwd preserves localSourceImplicit and redirects to --source-id vault.
     try {
       process.chdir(workDir);

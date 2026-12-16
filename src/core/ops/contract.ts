@@ -830,6 +830,8 @@ export interface OperationContext {
    * source as a flag does: an unsourced put there is not a silent fork. Set only with `localSourceImplicit`.
    */
   localSourceFromCheckout?: boolean;
+  /** GST-7048 / GST-2476: true when CLI runs under GBRAIN_ENFORCED_MEMBER (never probe other sources or hidden personal checkouts). */
+  enforcedMember?: true;
   /**
    * #5081 — explicit-read admission for a stdio connection bound by an
    * explicit tier (`GBRAIN_SOURCE` or a `.gbrain-source` pin). Set ONLY by

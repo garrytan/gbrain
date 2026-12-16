@@ -197,15 +197,17 @@ function parseResolutions(specs: string[]): Map<string, Resolution> {
 function assertSourceCheckout(repo: string, opts: { explicitPath?: boolean } = {}): void {
   const registered = registeredManagedRootRecords();
   if (!registered.length) return;
-  const marker = managedRootMarkerFor(repo);
-  if (marker && !staleEnclosingMarker({ root: marker.root, evidence: marker.marker })) return;
   const top = canonicalFilesystemPath(repo);
   const within = (root: string, path: string) => { const rel = relative(root, path); return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`); };
   const metadata = checkoutGitMetadata(top);
-  if (registered.some(record => within(record.root, top) || (within(top, record.root) && metadata !== null && existsSync(record.root) && checkoutGitMetadata(record.root) === metadata))) return;
-  // GST-7048: a secondary clone sharing origin with a registered canonical checkout (even sparse or carrying tracked
-  // scripts/brain-commit-push.sh / gbrain.sourceRoot, and even with explicit --path) must refuse before staging.
-  const duplicate = findCanonicalDuplicateOrigin(top, registered);
+  if (registered.some(record => {
+    const recTop = existsSync(record.root) ? canonicalFilesystemPath(record.root) : record.root;
+    if (recTop === top) return true;
+    return metadata !== null && existsSync(record.root) && checkoutGitMetadata(record.root) === metadata && (within(recTop, top) || within(top, recTop));
+  })) return;
+  // GST-7048: a secondary clone or linked worktree sharing origin with a registered canonical checkout (even sparse,
+  // nested under a canonical root, or carrying tracked markers/helpers, and even with explicit --path) refuses before staging.
+  const duplicate = findCanonicalDuplicateOrigin(top, registered.filter(record => existsSync(record.root)));
   if (duplicate) {
     throw opError('checkout_not_a_source',
       `${repo} is not the canonical source checkout of this brain: it shares Git origin ${duplicate.origin} with registered canonical checkout ${duplicate.root}${duplicate.source_id ? ` (${duplicate.source_id})` : ''}${duplicate.sparse ? ' and is a sparse checkout' : ''}. Nothing was staged.`,
@@ -217,6 +219,8 @@ function assertSourceCheckout(repo: string, opts: { explicitPath?: boolean } = {
           verify: { argv: ['gbrain', 'git', 'commit-push', '--dry-run', '--path', duplicate.root] },
           docs: 'docs/guides/shared-checkout-git.md#outcomes' } });
   }
+  const marker = managedRootMarkerFor(repo);
+  if (marker && !staleEnclosingMarker({ root: marker.root, evidence: marker.marker })) return;
   if (opts.explicitPath) return;
   if (existsSync(join(repo, 'scripts', 'brain-commit-push.sh'))) return;
   try {

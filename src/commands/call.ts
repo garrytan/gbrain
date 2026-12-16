@@ -114,10 +114,10 @@ export async function runCall(
   const localSourceImplicit = resolved.tier !== 'flag' && resolved.tier !== 'env' && resolved.tier !== 'dotfile';
   const localSourceFromCheckout = resolved.tier === 'local_path';
   const manifestOp = OPERATION_MANIFEST.find(op => op.name === tool);
-  if (manifestOp?.scope === 'write' && localSourceImplicit && !localSourceFromCheckout && params.source_id === undefined) {
-    const { detectNonCanonicalDuplicateCheckout, nonCanonicalCheckoutError } = await import('../core/source-resolver.ts');
-    const conflict = await detectNonCanonicalDuplicateCheckout(connected);
-    if (conflict) throw nonCanonicalCheckoutError(tool, conflict);
+  if (manifestOp?.mutating === true && localSourceImplicit && !localSourceFromCheckout && params.source_id === undefined) {
+    const [{ assertCanonicalCheckoutForWrite }, { localWriterAllowedSourceIds }] = await Promise.all([
+      import('../core/source-resolver.ts'), import('../core/persistence/unsourced-put-fork.ts')]);
+    await assertCanonicalCheckoutForWrite(connected, manifestOp, params, localSourceImplicit, localSourceFromCheckout, false, await localWriterAllowedSourceIds(connected));
   }
   const localFederated = await localFederatedSourceIds(connected, resolved.source_id, resolved.tier);
   const result = await handleToolCall(connected, tool, params, {

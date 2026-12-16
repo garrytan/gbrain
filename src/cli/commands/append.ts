@@ -478,7 +478,21 @@ async function streamLocalPage(connect: () => Promise<BrainEngine>, path: string
   if (!slug || slugifyPath(relativePath) !== slug) {
     throw usageError(`'${slug}' is not a canonical page slug.`, `A page over the single-string ceiling is written under its canonical slug; use '${slugifyPath(relativePath)}'.`);
   }
-  const { source_id: sourceId } = await resolveSourceWithTier(engine, source);
+  const resolved = await resolveSourceWithTier(engine, source);
+  const sourceId = resolved.source_id;
+  const enforced = process.env.GBRAIN_ENFORCED_MEMBER !== undefined;
+  const localSourceImplicit = resolved.tier !== 'flag' && resolved.tier !== 'env' && resolved.tier !== 'dotfile';
+  const localSourceFromCheckout = resolved.tier === 'local_path';
+  if (!enforced && localSourceImplicit && !localSourceFromCheckout) {
+    const { detectNonCanonicalDuplicateCheckout, nonCanonicalCheckoutError } = await import('../../core/source-resolver.ts');
+    const conflict = await detectNonCanonicalDuplicateCheckout(engine);
+    if (conflict) throw nonCanonicalCheckoutError('put', conflict);
+  }
+  const { assertUnsourcedPutKeepsSource } = await import('../../core/persistence/unsourced-put-fork.ts');
+  await assertUnsourcedPutKeepsSource(
+    { engine, config: loadConfig(), remote: false, ...(localSourceImplicit ? { localSourceImplicit: true } : {}), ...(localSourceFromCheckout ? { localSourceFromCheckout: true } : {}), ...(enforced ? { enforcedMember: true } : {}) } as import('../../core/ops/contract.ts').OperationContext,
+    sourceId, { ...params, slug }, { operation: 'put_page' },
+  );
   assertPageRevision(await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true }), engineMutationPrecondition(parseMutationPrecondition(params)));
   const result = await importStreamedMarkdownFile(engine, resolve(path), relativePath, { sourceId, inferFrontmatter: false, content }, stat, policy);
   if (result.status === 'skipped' && result.error) {

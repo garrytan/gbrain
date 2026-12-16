@@ -37,7 +37,7 @@ export async function duplicateOriginImportRefusal(engine: BrainEngine, importRo
   const { detectNonCanonicalDuplicateCheckout, nonCanonicalCheckoutError } = await import('../core/source-resolver.ts');
   const duplicate = await detectNonCanonicalDuplicateCheckout(engine, importRoot);
   if (!duplicate) return null;
-  const err = nonCanonicalCheckoutError('import', duplicate, '--allow-noncanonical-root');
+  const err = nonCanonicalCheckoutError('import', duplicate, '--allow-noncanonical-root', { suggestSourceFlag: false });
   console.error(`Error [${err.code}]: ${err.message}\nFix: ${err.suggestion}`);
   return err;
 }

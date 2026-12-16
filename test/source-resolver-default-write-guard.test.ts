@@ -211,10 +211,17 @@ describe('assessUnscopedDefaultWrite warning (stdio MCP lane, keyed on the RESOL
 });
 
 describe('GST-7048: normalizeGitRemoteUrl and detectNonCanonicalDuplicateCheckout', () => {
-  test('normalizes SSH SCP, HTTPS with credentials, trailing slash, and .git identically', () => {
+  test('normalizes SSH SCP, HTTPS with credentials, trailing slash, .git, and malformed fallback URLs without leaking credentials', () => {
     expect(normalizeGitRemoteUrl('git@example.com:org-example/brain-example.git')).toBe('example.com/org-example/brain-example');
     expect(normalizeGitRemoteUrl('https://token@EXAMPLE.COM/org-example/brain-example/')).toBe('example.com/org-example/brain-example');
     expect(normalizeGitRemoteUrl('ssh://git@example.com/org-example/brain-example.git')).toBe('example.com/org-example/brain-example');
+    const malformedHttps = normalizeGitRemoteUrl('https://user:pass#secret123@example.com/org-example/brain-example.git');
+    expect(malformedHttps).not.toContain('secret123');
+    expect(malformedHttps).not.toContain('pass');
+    const malformedSsh = normalizeGitRemoteUrl('ssh://user:secret456@example.com:org-example/brain-example.git');
+    expect(malformedSsh).not.toContain('secret456');
+    const scpWithPass = normalizeGitRemoteUrl('user:secret789@example.com:org-example/brain-example.git');
+    expect(scpWithPass).toBe('example.com/org-example/brain-example');
   });
 
   test('detects a secondary full or sparse clone sharing origin with a registered source and ignores canonical or unrelated clones', async () => {
@@ -254,6 +261,14 @@ describe('GST-7048: normalizeGitRemoteUrl and detectNonCanonicalDuplicateCheckou
       expect(await detectNonCanonicalDuplicateCheckout(stubEngine, canonical)).toBeNull();
       expect(await detectNonCanonicalDuplicateCheckout(stubEngine, join(canonical, 'people'))).toBeNull();
       expect(await detectNonCanonicalDuplicateCheckout(stubEngine, unrelated)).toBeNull();
+
+      // S4: restricted grant excluding 'vault' never discloses or blocks on vault.
+      expect(await detectNonCanonicalDuplicateCheckout(stubEngine, secondarySparse, { allowedSourceIds: new Set(['default']) })).toBeNull();
+
+      // S6: in-cone git mv rename inside sparse checkout does not produce a false skip_worktree_dirty path.
+      const { readSkipWorktreeDirty } = await import('../src/core/git/skipped-paths.ts');
+      execFileSync('git', ['-C', secondarySparse, 'mv', 'docs/index.md', 'docs/renamed.md'], { env: gitEnv });
+      expect(readSkipWorktreeDirty(secondarySparse)).toEqual([]);
 
       const conflict = await detectNonCanonicalDuplicateCheckout(stubEngine, secondarySparse);
       expect(conflict).not.toBeNull();

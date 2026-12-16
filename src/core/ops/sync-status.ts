@@ -93,6 +93,12 @@ const sync_brain: Operation = {
         sourceId = derived.source_id;
       }
     }
+    if (repo) {
+      const { detectNonCanonicalDuplicateCheckout, nonCanonicalCheckoutError } = await import('../source-resolver.ts');
+      const allowedSourceIds = ctx.remote !== false && ctx.auth?.allowedSources ? new Set(ctx.auth.allowedSources) : null;
+      const conflict = await detectNonCanonicalDuplicateCheckout(ctx.engine, repo, { allowedSourceIds });
+      if (conflict) throw nonCanonicalCheckoutError('sync', conflict, undefined, { suggestSourceFlag: false });
+    }
     const sourceOpts = sourceId ? { sourceId } : {};
     return performSync(ctx.engine, {
       repoPath: repo,

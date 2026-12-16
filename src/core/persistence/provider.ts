@@ -104,7 +104,10 @@ export async function createPersistenceIpcProvider(engine: BrainEngine, config: 
     if (unsourcedLocal && verified.principal.kind === 'local_cli' && params.source_id === undefined && !fromCheckout) {
       const targetOp = operations.find(o => o.name === request.operation);
       if (targetOp?.mutating === true && await resolveRegisteredLocalPathSource(engine, request.routing.cwd) === null) {
-        const conflict = await detectNonCanonicalDuplicateCheckout(engine, request.routing.cwd);
+        const conflict = await detectNonCanonicalDuplicateCheckout(engine, request.routing.cwd, {
+          allowedSourceIds: unrestricted ? null : new Set(verified.grant.sourceIds),
+          async: true,
+        });
         if (conflict) throw nonCanonicalCheckoutError(targetOp.cliHints?.name ?? targetOp.name, conflict);
       }
     }

@@ -384,47 +384,65 @@ test('classic: a file another writer adds or edits under a named directory just 
   expect(remoteTip(f)).toBe(head(f));
 }, 60_000);
 
-test('GST-7048: standalone sparse checkout refuses both tracked out-of-cone and untracked out-of-cone writes with reason sparse_out_of_cone on real run and --dry-run', async () => {
+test('GST-7048: standalone sparse checkout refuses tracked out-of-cone with sparse_out_of_cone, preserves #7752 for direct untracked, expands parent dirs, and guards coneDirs with --', async () => {
   const f = fixture('sparse-out-of-cone', 'classic');
-  mkdirSync(join(f.brain, 'docs'), { recursive: true });
-  writeFileSync(join(f.brain, 'docs', 'in-cone.md'), page('Docs', 'Inside cone.'));
-  git(f.brain, 'add', 'docs/in-cone.md');
-  git(f.brain, 'commit', '-qm', 'add docs');
+  mkdirSync(join(f.brain, 'brain', 'allowed'), { recursive: true });
+  writeFileSync(join(f.brain, 'brain', 'allowed', 'in-cone.md'), page('Docs', 'Inside cone.'));
+  git(f.brain, 'add', 'brain/allowed/in-cone.md');
+  git(f.brain, 'commit', '-qm', 'add brain/allowed');
   git(f.brain, 'push', '-q', 'origin', 'main');
 
-  git(f.brain, 'sparse-checkout', 'set', '--cone', 'docs');
+  git(f.brain, 'sparse-checkout', 'set', '--cone', 'brain/allowed');
   mkdirSync(join(f.brain, 'people'), { recursive: true });
   writeFileSync(join(f.brain, 'people', 'alice-example.md'), page('Alice', 'Out-of-cone tracked edit.'));
   writeFileSync(join(f.brain, 'people', 'new-sparse-example.md'), page('New', 'Out-of-cone untracked write.'));
   const before = head(f);
 
-  for (const target of ['people/alice-example.md', 'people/new-sparse-example.md']) {
-    for (const dryRun of [false, true]) {
-      const args = ['git', 'commit-push', '--json', ...(dryRun ? ['--dry-run'] : []), '--path', f.brain, '-m', 'write sparse', '--', target];
-      const r = await runCli(args, { cwd: dir, home: f.home, env: identity });
-      expect(r.exitCode, `target=${target} dryRun=${dryRun}`).toBe(1);
-      const e = JSON.parse(r.stdout) as { code: string; reason?: string; detail?: string; fix?: { argv?: string[] } };
-      expect(e.code).toBe('commit_paths_skipped');
-      expect(e.reason).toBe('sparse_out_of_cone');
-      const detail = JSON.parse(e.detail!) as { sparse_checkout?: boolean; skipped: Array<{ path: string; reason: string }> };
-      expect(detail.sparse_checkout).toBe(true);
-      expect(detail.skipped).toEqual([expect.objectContaining({ path: target, reason: 'sparse_out_of_cone' })]);
-      expect(e.fix?.argv).toBeDefined();
-    }
+  // Tracked out-of-cone skip-worktree write refuses with sparse_out_of_cone on both real run and --dry-run, with '--' before coneDirs.
+  for (const dryRun of [false, true]) {
+    const args = ['git', 'commit-push', '--json', ...(dryRun ? ['--dry-run'] : []), '--path', f.brain, '-m', 'write sparse', '--', 'people/alice-example.md'];
+    const r = await runCli(args, { cwd: dir, home: f.home, env: identity });
+    expect(r.exitCode, `tracked dryRun=${dryRun}`).toBe(1);
+    const e = JSON.parse(r.stdout) as { code: string; reason?: string; detail?: string; fix?: { argv?: string[] } };
+    expect(e.code).toBe('commit_paths_skipped');
+    expect(e.reason).toBe('sparse_out_of_cone');
+    const detail = JSON.parse(e.detail!) as { sparse_checkout?: boolean; skipped: Array<{ path: string; reason: string }> };
+    expect(detail.sparse_checkout).toBe(true);
+    expect(detail.skipped).toEqual([expect.objectContaining({ path: 'people/alice-example.md', reason: 'sparse_out_of_cone' })]);
+    expect(e.fix?.argv).toEqual(['git', '-C', f.brain, 'sparse-checkout', 'add', '--', 'people']);
+  }
+  // Direct untracked out-of-cone write keeps #7752 commit_paths_invalid parity on both real run and --dry-run.
+  for (const dryRun of [false, true]) {
+    const args = ['git', 'commit-push', '--json', ...(dryRun ? ['--dry-run'] : []), '--path', f.brain, '-m', 'write sparse', '--', 'people/new-sparse-example.md'];
+    const r = await runCli(args, { cwd: dir, home: f.home, env: identity });
+    expect(r.exitCode, `untracked dryRun=${dryRun}`).toBe(1);
+    const e = JSON.parse(r.stdout) as { code: string; suggestion?: string };
+    expect(e.code).toBe('commit_paths_invalid');
+    expect(e.suggestion).toContain('outside of your sparse-checkout definition');
   }
   expect(head(f)).toBe(before);
   expect(remoteTip(f)).toBe(before);
 
-  // Mixed in-cone + out-of-cone: in-cone commits & pushes while run still fails with sparse_out_of_cone naming only the out-of-cone path.
-  writeFileSync(join(f.brain, 'docs', 'in-cone.md'), page('Docs', 'Updated inside cone.'));
-  const mixed = await commitPush(f, 'docs/in-cone.md', 'people/new-sparse-example.md');
+  // Parent directory enclosing cone: commits in-cone edit and reports out-of-cone untracked file with dirname coneDir and '--'.
+  writeFileSync(join(f.brain, 'brain', 'allowed', 'in-cone.md'), page('Docs', 'Updated inside cone.'));
+  mkdirSync(join(f.brain, 'brain', 'excluded'), { recursive: true });
+  writeFileSync(join(f.brain, 'brain', 'excluded', 'outside.md'), page('Outside', 'Untracked outside cone.'));
+  const mixed = await commitPush(f, 'brain');
   expect(mixed.exitCode).toBe(1);
-  const me = JSON.parse(mixed.stdout) as { code: string; reason?: string; detail?: string };
+  const me = JSON.parse(mixed.stdout) as { code: string; reason?: string; detail?: string; fix?: { argv?: string[] } };
   expect(me.code).toBe('commit_paths_skipped');
   expect(me.reason).toBe('sparse_out_of_cone');
-  expect(JSON.parse(me.detail!).skipped).toEqual([expect.objectContaining({ path: 'people/new-sparse-example.md', reason: 'sparse_out_of_cone' })]);
-  expect(headBlob(f, 'docs/in-cone.md')).toContain('Updated inside cone.');
+  expect(JSON.parse(me.detail!).skipped).toEqual([expect.objectContaining({ path: 'brain/excluded/outside.md', reason: 'sparse_out_of_cone' })]);
+  expect(me.fix?.argv).toEqual(['git', '-C', f.brain, 'sparse-checkout', 'add', '--', 'brain/excluded']);
+  expect(headBlob(f, 'brain/allowed/in-cone.md')).toContain('Updated inside cone.');
   expect(remoteTip(f)).toBe(head(f));
+
+  // Leading-dash directory name is separated by '--' in sparse-checkout add argv (no Git option injection).
+  const { buildSparseSkippedError } = await import('../src/core/git/skipped-paths.ts');
+  const dashErr = buildSparseSkippedError(f.brain, [{ path: '--stdin/note.md', reason: 'sparse_out_of_cone', why: 'out' }], {
+    list: '--stdin/note.md', rest: '', committed: null, branch: 'main', dryRun: true, docs: 'docs/guides/shared-checkout-git.md',
+  });
+  expect(dashErr.fix?.argv).toEqual(['git', '-C', f.brain, 'sparse-checkout', 'add', '--', '--stdin']);
 
   // Direct previewPaths parity check on sparse clone when a canonical checkout is registered for the same origin.
   const canonical = join(dir, 'sparse-canonical-peer');
@@ -439,4 +457,18 @@ test('GST-7048: standalone sparse checkout refuses both tracked out-of-cone and 
     expect(JSON.parse(caught!.detail!).canonical_root).toBe(realpathSync(canonical));
     expect(caught?.fix?.argv).toContain(realpathSync(canonical));
   });
+
+  // Managed canonical worktree with core.sparseCheckout=true still returns writer_coordinator_required for out-of-cone pages.
+  const mf = fixture('sparse-managed', 'managed');
+  mkdirSync(join(mf.brain, 'docs'), { recursive: true });
+  writeFileSync(join(mf.brain, 'docs', 'in-cone.md'), page('Docs', 'Inside managed cone.'));
+  git(mf.brain, 'add', 'docs/in-cone.md');
+  git(mf.brain, 'commit', '-qm', 'add managed docs');
+  git(mf.brain, 'push', '-q', 'origin', 'main');
+  git(mf.brain, 'sparse-checkout', 'set', '--cone', 'docs');
+  mkdirSync(join(mf.brain, 'people'), { recursive: true });
+  writeFileSync(join(mf.brain, 'people', 'alice-example.md'), page('Alice', 'Out-of-cone managed edit.'));
+  const mr = await commitPush(mf, 'people/alice-example.md');
+  expect(mr.exitCode).toBe(1);
+  expect(JSON.parse(mr.stdout).code).toBe('writer_coordinator_required');
 }, 60_000);

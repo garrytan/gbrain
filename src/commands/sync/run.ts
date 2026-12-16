@@ -400,12 +400,13 @@ async function resolveCliSyncSource(
   // runs and the guard only WARNS that a real run would be refused). Escape:
   // `--source default` (tier 'flag', never seed_default) or
   // GBRAIN_ALLOW_DEFAULT_WRITE=1. Fail-open: a query error never blocks a sync.
-  // GST-7048: refuse unscoped single-source sync invoked from a non-canonical duplicate-origin clone (e.g. sparse checkout).
-  if (!syncAll && resolved.tier !== 'flag' && resolved.tier !== 'env' && resolved.tier !== 'dotfile' && resolved.tier !== 'local_path') {
+  // GST-7048: refuse single-source sync targeting a non-canonical duplicate-origin clone (via --repo or ambient cwd).
+  const checkAmbientCwd = !syncAll && !repoPath && resolved.tier !== 'flag' && resolved.tier !== 'env' && resolved.tier !== 'dotfile' && resolved.tier !== 'local_path';
+  if (!syncAll && (repoPath || checkAmbientCwd)) {
     const { detectNonCanonicalDuplicateCheckout, nonCanonicalCheckoutError } = await import('../../core/source-resolver.ts');
-    const conflict = await detectNonCanonicalDuplicateCheckout(engine);
+    const conflict = await detectNonCanonicalDuplicateCheckout(engine, repoPath);
     if (conflict) {
-      const err = nonCanonicalCheckoutError('sync', conflict);
+      const err = nonCanonicalCheckoutError('sync', conflict, undefined, { suggestSourceFlag: !repoPath });
       console.error((dryRun ? '[dry-run] a real run would be refused:\n' : '') + `Error [${err.code}]: ${err.message}\nFix: ${err.suggestion}`);
       if (!dryRun) process.exit(1);
     }

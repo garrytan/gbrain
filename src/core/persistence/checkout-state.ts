@@ -25,9 +25,14 @@ export interface CheckoutState {
   sparse_checkout?: boolean; skip_worktree_dirty?: string[];
 }
 
-function git(root: string, args: string[]): string | null {
-  try { return execFileSync('git', ['-C', root, ...args], { stdio: ['ignore', 'pipe', 'ignore'], timeout: GIT_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024, env: gitChildEnv() }).toString(); }
-  catch { return null; }
+function git(root: string, args: string[], input?: string): string | null {
+  try {
+    return execFileSync('git', ['-C', root, ...args], {
+      stdio: [input !== undefined ? 'pipe' : 'ignore', 'pipe', 'ignore'],
+      ...(input !== undefined ? { input } : {}),
+      timeout: GIT_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024, env: gitChildEnv(),
+    }).toString();
+  } catch { return null; }
 }
 
 /** Each commit on HEAD that `@{upstream}` lacks, newest first, at most CHECKOUT_COMMITS_MAX of them. */
@@ -67,8 +72,9 @@ export function readCheckoutState(root: string): CheckoutState {
   if (!top) return { root, ...empty, problem: 'not a readable git checkout' };
   const branch = git(top, ['branch', '--show-current'])?.trim() || null;
   const porcelain = readPorcelain(top);
-  const sparse = isSparseCheckout(top);
-  const skipDirty = readSkipWorktreeDirty(top, { sparse, max: CHECKOUT_COMMIT_PATHS_MAX, runGit: args => git(top, args) });
+  const runGit = (args: string[], input?: string) => git(top, args, input);
+  const sparse = isSparseCheckout(top, { runGit });
+  const skipDirty = readSkipWorktreeDirty(top, { sparse, max: CHECKOUT_COMMIT_PATHS_MAX, runGit });
   const sparseExtra = { ...(sparse ? { sparse_checkout: true } : {}), ...(skipDirty.length ? { skip_worktree_dirty: skipDirty } : {}) };
   const upstream = git(top, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}'])?.trim() || null;
   const counts = upstream ? git(top, ['rev-list', '--left-right', '--count', '@{upstream}...HEAD'])?.trim().split(/\s+/).map(Number) : undefined;

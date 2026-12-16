@@ -209,5 +209,21 @@ test('GST-7048: secondary sparse clone sharing origin with a registered canonica
   }
   expect(git(secondary, 'rev-parse', 'HEAD')).toBe(beforeHead);
   expect(git(remote, 'rev-parse', 'refs/heads/main')).toBe(beforeRemote);
+
+  // R4: linked Git worktree and nested sparse clone INSIDE the registered canonical checkout must also refuse checkout_not_a_source.
+  const nestedClone = join(canonical, 'tmp-nested-sparse');
+  execFileSync('git', ['clone', '-q', '--sparse', remote, nestedClone], { stdio: 'ignore' });
+  git(nestedClone, 'sparse-checkout', 'set', '--cone', 'docs');
+  writeFileSync(join(nestedClone, 'docs', 'index.md'), 'nested edit\n');
+  const nestedRes = await commitPush(nestedClone, home, '--', 'docs/index.md');
+  expect(nestedRes.exitCode).toBe(1);
+  expect(JSON.parse(nestedRes.stdout).code).toBe('checkout_not_a_source');
+
+  const linkedWt = join(canonical, '.worktrees', 'wt-example');
+  git(canonical, 'worktree', 'add', '-q', '-b', 'wt-branch', linkedWt);
+  writeFileSync(join(linkedWt, 'docs', 'index.md'), 'worktree edit\n');
+  const wtRes = await commitPush(linkedWt, home, '--', 'docs/index.md');
+  expect(wtRes.exitCode).toBe(1);
+  expect(JSON.parse(wtRes.stdout).code).toBe('checkout_not_a_source');
 }, 60_000);
 

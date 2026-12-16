@@ -1240,6 +1240,7 @@ function hasGitAncestor(startDir: string): boolean {
 export async function detectNonCanonicalDuplicateCheckout(
   engine: BrainEngine,
   cwd: string = hookSessionCwd(),
+  opts: { allowedSourceIds?: ReadonlySet<string> | null; async?: boolean } = {},
 ): Promise<NonCanonicalCheckoutConflict | null> {
   if (!hasGitAncestor(cwd)) return null;
   let registered: RegisteredSource[];
@@ -1250,10 +1251,14 @@ export async function detectNonCanonicalDuplicateCheckout(
     if (isAbortOrDeadlineError(err)) throw err;
     return null;
   }
-  const candidates: Array<{ root: string; source_id: string }> = registered.map(r => ({ root: r.local_path, source_id: r.id }));
+  const allowed = opts.allowedSourceIds ?? null;
+  const allowSource = (id: string) => allowed === null || allowed.has('*') || allowed.has(id);
+  const candidates: Array<{ root: string; source_id: string }> = registered
+    .filter(r => allowSource(r.id) && existsSync(r.local_path))
+    .map(r => ({ root: r.local_path, source_id: r.id }));
   try {
     const legacyRoot = await engine.getConfig('sync.repo_path');
-    if (legacyRoot && isAbsolute(legacyRoot) && !candidates.some(c => c.root === legacyRoot)) {
+    if (legacyRoot && isAbsolute(legacyRoot) && allowSource('default') && existsSync(legacyRoot) && !candidates.some(c => c.root === legacyRoot)) {
       candidates.push({ root: legacyRoot, source_id: 'default' });
     }
   } catch (err) {
@@ -1261,18 +1266,24 @@ export async function detectNonCanonicalDuplicateCheckout(
     if (isAbortOrDeadlineError(err)) throw err;
   }
   if (!candidates.length) return null;
-  const { findCanonicalDuplicateOrigin, gitWorktreeTopLevel } = await import('./git/remote-origin.ts');
-  const top = gitWorktreeTopLevel(cwd);
-  if (!top) return null;
-  const match = findCanonicalDuplicateOrigin(top, candidates);
-  if (!match) return null;
-  return {
-    cwdRoot: realpathOrResolve(top),
-    canonicalSourceId: match.source_id ?? 'default',
-    canonicalRoot: match.root,
-    origin: match.origin,
-    sparse: match.sparse,
-  };
+  try {
+    const remoteOrigin = await import('./git/remote-origin.ts');
+    const top = opts.async ? await remoteOrigin.gitWorktreeTopLevelAsync(cwd) : remoteOrigin.gitWorktreeTopLevel(cwd);
+    if (!top) return null;
+    const match = opts.async
+      ? await remoteOrigin.findCanonicalDuplicateOriginAsync(top, candidates)
+      : remoteOrigin.findCanonicalDuplicateOrigin(top, candidates);
+    if (!match) return null;
+    return {
+      cwdRoot: realpathOrResolve(top),
+      canonicalSourceId: match.source_id ?? 'default',
+      canonicalRoot: match.root,
+      origin: match.origin,
+      sparse: match.sparse,
+    };
+  } catch { // silent-read-ok: fail-open if git probe times out or is unavailable (#4091)
+    return null;
+  }
 }
 
 /**
@@ -1285,11 +1296,16 @@ export function nonCanonicalCheckoutError(
   command: string,
   conflict: NonCanonicalCheckoutConflict,
   overrideFlag?: string,
+  opts: { suggestSourceFlag?: boolean } = {},
 ): OperationError {
+  const suggestSource = opts.suggestSourceFlag !== false;
+  const fixText = suggestSource
+    ? `Run from the canonical checkout ${conflict.canonicalRoot}, or target the source explicitly with --source ${conflict.canonicalSourceId}${overrideFlag ? ` (or pass ${overrideFlag} to override deliberately)` : ''}.`
+    : `Run from the canonical checkout ${conflict.canonicalRoot}${overrideFlag ? `, or pass ${overrideFlag} to override deliberately` : ''}.`;
   return opError(
     'invalid_params',
     `Refusing ${command} from non-canonical checkout ${conflict.cwdRoot}${conflict.sparse ? ' (sparse checkout)' : ''}: it shares Git origin ${conflict.origin} with registered canonical source '${conflict.canonicalSourceId}' at ${conflict.canonicalRoot}.`,
-    `Run from the canonical checkout ${conflict.canonicalRoot}, or target the source explicitly with --source ${conflict.canonicalSourceId}${overrideFlag ? ` (or pass ${overrideFlag} to override deliberately)` : ''}.`,
+    fixText,
     {
       detail: JSON.stringify({
         reason: conflict.sparse ? 'noncanonical_sparse_checkout' : 'noncanonical_duplicate_checkout',
@@ -1319,9 +1335,11 @@ export async function assertCanonicalCheckoutForWrite(
   params: Record<string, unknown>,
   sourceImplicit: boolean,
   sourceFromCheckout: boolean,
+  enforced = false,
+  allowedSourceIds: ReadonlySet<string> | null = null,
 ): Promise<void> {
-  if (op?.mutating !== true || !sourceImplicit || sourceFromCheckout || params.source_id !== undefined) return;
-  const conflict = await detectNonCanonicalDuplicateCheckout(engine);
+  if (enforced || op?.mutating !== true || !sourceImplicit || sourceFromCheckout || params.source_id !== undefined) return;
+  const conflict = await detectNonCanonicalDuplicateCheckout(engine, undefined, { allowedSourceIds });
   if (conflict) throw nonCanonicalCheckoutError(op.cliHints?.name ?? op.name ?? 'write', conflict);
 }
 

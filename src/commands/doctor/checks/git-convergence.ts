@@ -270,14 +270,20 @@ async function markReadOnlyMirrors(engine: BrainEngine, reports: RootReport[], n
     const paths = git(report.root, ['diff', '--name-only', '--no-renames', '@{u}...HEAD']);
     if (paths === null || !paths.split('\n').filter(Boolean).every(path => policyPaths.has(path))) continue;
     report.policy_only_mirror = true;
-    report.status = report.oldest_dirty_at && now - Date.parse(report.oldest_dirty_at) > GIT_CONVERGENCE_WARN_MS ? 'warn' : 'ok';
+    const hasSparseIssue = Boolean(report.sparse_checkout || report.skip_worktree_dirty?.length);
+    report.status = (hasSparseIssue || (report.oldest_dirty_at && now - Date.parse(report.oldest_dirty_at) > GIT_CONVERGENCE_WARN_MS)) ? 'warn' : 'ok';
   }
 }
 
 /** `timedOut` collects the roots where a git call ran past GIT_TIMEOUT_MS (#7145: a timeout is not an empty answer). */
-function git(root: string, args: string[], timedOut?: Set<string>): string | null {
-  try { return execFileSync('git', ['-C', root, ...args], { stdio: ['ignore', 'pipe', 'ignore'], timeout: GIT_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024 }).toString(); }
-  catch (error) {
+function git(root: string, args: string[], timedOut?: Set<string>, input?: string): string | null {
+  try {
+    return execFileSync('git', ['-C', root, ...args], {
+      stdio: [input !== undefined ? 'pipe' : 'ignore', 'pipe', 'ignore'],
+      ...(input !== undefined ? { input } : {}),
+      timeout: GIT_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024,
+    }).toString();
+  } catch (error) {
     if ((error as { code?: string }).code === 'ETIMEDOUT') timedOut?.add(root);
     return null;
   }
@@ -309,9 +315,10 @@ function probe(root: string, sourceIds: string[], now: number, tracked: Map<stri
     if (/^[RC]/.test(entries[i])) i++;
   }
   const mtimes = changed.slice(0, MAX_DIRTY_PATHS).flatMap(path => { try { return [statSync(join(top, path)).mtimeMs]; } catch { return []; } });
-  const sparse = git(top, ['config', '--get', 'core.sparseCheckout'], timedOut)?.trim().toLowerCase() === 'true';
+  const sparseBool = git(top, ['config', '--type', 'bool', '--get', 'core.sparseCheckout'], timedOut);
+  const sparse = sparseBool !== null ? sparseBool.trim() === 'true' : git(top, ['config', '--get', 'core.sparseCheckout'], timedOut)?.trim().toLowerCase() === 'true';
   // GST-7048: only scan ls-files / sparse rules when status did not already time out (#7145 preserves bounded probe latency).
-  const skipDirty = timedOut.has(top) ? [] : readSkipWorktreeDirty(top, { sparse, changedPaths: changed, max: MAX_DIRTY_PATHS, runGit: args => git(top, args, timedOut) });
+  const skipDirty = timedOut.has(top) ? [] : readSkipWorktreeDirty(top, { sparse, changedPaths: changed, max: MAX_DIRTY_PATHS, runGit: (args, input) => git(top, args, timedOut, input) });
   const oldestDirty = mtimes.length ? Math.min(...mtimes) : NaN;
   const unpushedAge = Number.isFinite(oldestUnpushed) ? now - oldestUnpushed : 0;
   const dirtyAge = Number.isFinite(oldestDirty) ? now - oldestDirty : 0;
@@ -390,8 +397,11 @@ export async function gitConvergenceCheck(engine: BrainEngine, now = Date.now())
     if (!report.branch || report.mirror_read_only) continue;
     const outcome = getLastPushOutcome(report.branch, report.root);
     if (outcome.status !== 'needs_attention') continue;
-    const atMs = outcome.at ? Date.parse(outcome.at) : NaN;
-    if (Number.isFinite(atMs) && (now - atMs < -60_000 || now - atMs > PUSH_LOG_RECENCY_MS)) continue;
+    if (outcome.source !== 'integrate_conflict') {
+      if (report.managed) continue;
+      const atMs = outcome.at ? Date.parse(outcome.at) : NaN;
+      if (Number.isFinite(atMs) && (now - atMs < -60_000 || now - atMs > PUSH_LOG_RECENCY_MS)) continue;
+    }
     report.push_log_failure = { ...(outcome.at ? { at: outcome.at } : {}), detail: outcome.detail };
     if (report.status === 'ok') report.status = 'warn';
   }
