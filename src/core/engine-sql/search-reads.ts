@@ -73,12 +73,25 @@ export async function hasSupersedeEdges(exec: LegacyUnscopedRead): Promise<boole
  * supersedes it, for `pageIds`. Under a policy both pages and the link's
  * origin page must be readable. The first row per id wins.
  */
+function originLinkVisible(policy: PageReadPolicy | undefined, fromAlias: 'pf', toAlias: 'pt'): SqlFragment {
+  const visible = (alias: keyof typeof POLICY_ALIASES) => policy
+    ? readFilter(alias, policy, true) : trustedSql(rederiveHiddenSql('pages', POLICY_ALIASES[alias]));
+  const originExists = sqlFragment`EXISTS (SELECT 1 FROM pages origin WHERE origin.id = l.origin_page_id AND ${visible('origin')})`;
+  if (!policy?.beforeDate) return sqlFragment`(l.origin_page_id IS NULL OR ${originExists})`;
+  const op = trustedSql(policy.beforeDateInclusive ? '<=' : '<');
+  const gtOp = trustedSql(policy.beforeDateInclusive ? '>' : '>=');
+  const fa = trustedSql(POLICY_ALIASES[fromAlias]);
+  const ta = trustedSql(POLICY_ALIASES[toAlias]);
+  // Gate originless manual links created after cutoff on pages that already existed before cutoff, without dropping backdated archive imports.
+  return sqlFragment`((l.origin_page_id IS NULL AND NOT (${fa}.created_at ${op} ${policy.beforeDate}::text::timestamptz AND ${ta}.created_at ${op} ${policy.beforeDate}::text::timestamptz AND l.created_at ${gtOp} ${policy.beforeDate}::text::timestamptz)) OR ${originExists})`;
+}
+
 export async function supersedingPageSlugs(exec: LegacyUnscopedRead, pageIds: number[], policy?: PageReadPolicy): Promise<Map<number, string>> {
   const result = new Map<number, string>();
   if (pageIds.length === 0) return result;
   const visible = (alias: keyof typeof POLICY_ALIASES) => policy
     ? readFilter(alias, policy, true) : trustedSql(rederiveHiddenSql('pages', POLICY_ALIASES[alias]));
-  const origin = sqlFragment`(l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages origin WHERE origin.id = l.origin_page_id AND ${visible('origin')}))`;
+  const origin = originLinkVisible(policy, 'pf', 'pt');
   const found = await rows<{ to_page_id: number; by_slug: string }>(exec, sqlFragment`SELECT DISTINCT l.to_page_id, pf.slug AS by_slug
          FROM links l
          JOIN pages pf ON pf.id = l.from_page_id
@@ -160,10 +173,11 @@ export async function livePageIdsAt(exec: LegacyUnscopedRead, refs: Array<{ slug
 export async function pagesLinkingTo(exec: LegacyUnscopedRead, fromIds: number[], toIds: number[], policy?: PageReadPolicy): Promise<number[]> {
   const visible = (alias: keyof typeof POLICY_ALIASES) => policy
     ? readFilter(alias, policy, true) : trustedSql(rederiveHiddenSql('pages', POLICY_ALIASES[alias]));
+  const origin = originLinkVisible(policy, 'pf', 'pt');
   const found = await rows<{ id: number }>(exec, sqlFragment`SELECT DISTINCT l.from_page_id AS id FROM links l
        JOIN pages pf ON pf.id = l.from_page_id AND ${visible('pf')}
        JOIN pages pt ON pt.id = l.to_page_id AND ${visible('pt')}
-       WHERE (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages origin WHERE origin.id = l.origin_page_id AND ${visible('origin')}))
+       WHERE ${origin}
          AND l.from_page_id = ANY(${fromIds}::int[]) AND l.to_page_id = ANY(${toIds}::int[]) AND ${trustedSql(rankingLinkSql('l'))}`);
   return found.map(r => Number(r.id));
 }

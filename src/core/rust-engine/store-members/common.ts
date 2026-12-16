@@ -122,7 +122,13 @@ export function dateMicros(member: string, raw: unknown): string {
   const date = new Date(0);
   date.setUTCFullYear(year, month - 1, day);
   date.setUTCHours(hour, minute - offsetMinutes, second, 0);
-  const baseFrac = BigInt(fracStr.slice(0, 6).padEnd(6, '0') || '0');
-  const roundUp = fracStr.length > 6 && Number(fracStr[6]) >= 5 ? 1n : 0n;
-  return (BigInt(date.getTime()) * 1000n + baseFrac + roundUp).toString();
+  let fracMicros = BigInt(fracStr.slice(0, 6).padEnd(6, '0') || '0');
+  if (fracStr.length > 6) {
+    const seventh = Number(fracStr[6]);
+    const hasTrailingNonZero = /[1-9]/.test(fracStr.slice(7));
+    if (seventh > 5 || (seventh === 5 && (hasTrailingNonZero || (fracMicros & 1n) === 1n))) {
+      fracMicros += 1n;
+    }
+  }
+  return (BigInt(date.getTime()) * 1000n + fracMicros).toString();
 }

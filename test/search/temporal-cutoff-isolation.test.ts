@@ -44,8 +44,13 @@ import { _resetFeedbackSettingsCacheForTests } from '../../src/core/feedback/set
 import { collapseResults } from '../../src/core/search/collapse.ts';
 import { structuralExactLookup } from '../../src/core/search/exact-lookup.ts';
 import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
-import { cutoffTimestampMs, filterRowsByDateBounds, isTimezoneLessIso, pageSatisfiesDateBoundsExact, resolveDateBoundary, resolveSearchDateBounds, toEpochMicros } from '../../src/core/search/date-bounds.ts';
+import { cutoffTimestampMs, filterRowsByDateBounds, isTimezoneLessIso, pageSatisfiesDateBoundsExact, resolveDateBoundary, resolveSearchDateBounds, toEpochMicros, withVectorCutoffGuard } from '../../src/core/search/date-bounds.ts';
 import { collapseFactReads } from '../../src/core/facts/capture-dedup.ts';
+import { expireSuperseded } from '../../src/core/facts/write-single.ts';
+import { applyAliasMentionBoost } from '../../src/core/search/intent-weights.ts';
+import { applyGeneratedDemotion } from '../../src/core/search/provenance-demotion.ts';
+import { brainHasImageVectors, forgetImageVectorPresence } from '../../src/core/search/image-vector-presence.ts';
+import { factEntitySlugs } from '../../src/core/mentions/siblings.ts';
 import { filterHint, searchFilterHint } from '../../src/core/search/filter-hint.ts';
 import { parseSearchPagingWithDates } from '../../src/core/search/keyword-date-cursor.ts';
 import { fetchTemporalDateRescue, parseQueryCalendarDate } from '../../src/core/search/temporal-date-boost.ts';
@@ -1182,8 +1187,9 @@ for (const kind of testBackends()) {
           until: '2025-06-01',
         }) as Array<{ slug: string }>;
         expect(rows.map(r => r.slug)).not.toContain('notes/undated-crag-leak');
-        const crag = ((cragCtx.captured.retrieval ?? {}) as { crag?: { think?: unknown } }).crag;
+        const crag = ((cragCtx.captured.retrieval ?? {}) as { crag?: { think?: unknown; escalate_to_think?: boolean } }).crag;
         expect(crag?.think).toBeUndefined();
+        expect(crag?.escalate_to_think).not.toBe(true);
       } finally {
         await engine.setConfig('search.crag_think', 'false');
       }
@@ -1839,35 +1845,38 @@ for (const kind of testBackends()) {
         body: 'meeting hintpreservetoken agenda.',
         effectiveDate: '2025-05-01T00:00:00Z',
       });
-      const hint = await filterHint({
-        op: 'query',
-        query: 'meeting hintpreservetoken',
-        rows: [{ type: 'note' }],
-        packTypes: ['meeting', 'note'],
-        hasPages: async () => true,
-        filtered: { types: false, dates: true },
-        activeDates: { since: '2025-01-01', until: '2025-12-31' },
-      });
-      expect(hint?.code).toBe('search_filter_hint');
-      expect(hint?.fix?.argv).toEqual(['gbrain', 'query', 'meeting hintpreservetoken', '--types', 'meeting', '--since', '2025-01-01', '--until', '2025-12-31']);
-      expect(hint?.fix?.mcp?.arguments).toEqual({ query: 'meeting hintpreservetoken', types: ['meeting'], since: '2025-01-01', until: '2025-12-31' });
+      try {
+        const hint = await filterHint({
+          op: 'query',
+          query: 'meeting hintpreservetoken',
+          rows: [{ type: 'note' }],
+          packTypes: ['meeting', 'note'],
+          hasPages: async () => true,
+          filtered: { types: false, dates: true },
+          activeDates: { since: '2025-01-01', until: '2025-12-31' },
+        });
+        expect(hint?.code).toBe('search_filter_hint');
+        expect(hint?.fix?.argv).toEqual(['gbrain', 'query', 'meeting hintpreservetoken', '--types', 'meeting', '--since', '2025-01-01', '--until', '2025-12-31']);
+        expect(hint?.fix?.mcp?.arguments).toEqual({ query: 'meeting hintpreservetoken', types: ['meeting'], since: '2025-01-01', until: '2025-12-31' });
 
-      const notice = await searchFilterHint(
-        { engine, sourceId: 'default' },
-        { sourceId: 'default', beforeDate: '2026-01-01T00:00:00.000Z', beforeDateInclusive: false },
-        false,
-        'meeting hintpreservetoken',
-        [{ type: 'note' }],
-        undefined,
-        { op: 'search', p: { query: 'meeting hintpreservetoken', since: '2025-01-01', until: '2025-12-31' } },
-      );
-      if (notice) {
-        expect(notice.fix?.argv).toContain('--since');
-        expect(notice.fix?.argv).toContain('2025-01-01');
-        expect(notice.fix?.argv).toContain('--until');
-        expect(notice.fix?.argv).toContain('2025-12-31');
-        expect(notice.fix?.mcp?.arguments?.since).toBe('2025-01-01');
-        expect(notice.fix?.mcp?.arguments?.until).toBe('2025-12-31');
+        const notice = await searchFilterHint(
+          { engine, sourceId: 'default' },
+          { sourceId: 'default', beforeDate: '2026-01-01T00:00:00.000Z', beforeDateInclusive: false },
+          false,
+          'meeting hintpreservetoken',
+          [{ type: 'note' }],
+          undefined,
+          { op: 'search', p: { query: 'meeting hintpreservetoken', since: '2025-01-01', until: '2025-12-31' } },
+        );
+        expect(notice).not.toBeNull();
+        expect(notice!.fix?.argv).toContain('--since');
+        expect(notice!.fix?.argv).toContain('2025-01-01');
+        expect(notice!.fix?.argv).toContain('--until');
+        expect(notice!.fix?.argv).toContain('2025-12-31');
+        expect(notice!.fix?.mcp?.arguments?.since).toBe('2025-01-01');
+        expect(notice!.fix?.mcp?.arguments?.until).toBe('2025-12-31');
+      } finally {
+        await engine.executeRaw(`DELETE FROM pages WHERE source_id = 'default' AND slug = 'meetings/hint-2025-sync'`);
       }
     });
 
@@ -1937,6 +1946,251 @@ for (const kind of testBackends()) {
         await tzEngine.executeRaw(`SET TIME ZONE 'UTC'`);
         await closeTz?.();
       }
+    });
+
+    test('v3 Step 11 adversarial-native #1: OR-fallback rarity probe ignores post-cutoff pages under --until', async () => {
+      const created: string[] = [];
+      try {
+        await seedDated({
+          slug: 'notes/jan-quokka-r1',
+          title: 'Jan Quokka Target',
+          type: 'note',
+          body: 'Unique rarequokkav3term memo.',
+          effectiveDate: '2025-01-10T00:00:00Z',
+        });
+        created.push('notes/jan-quokka-r1');
+        for (let i = 1; i <= 15; i++) {
+          const slug = `notes/jan-acme-noise-${i}`;
+          await seedDated({
+            slug,
+            title: `Jan Acme Noise ${i}`,
+            type: 'note',
+            body: 'commonacmev3term commonacmev3term commonacmev3term commonacmev3term note.',
+            effectiveDate: '2025-01-11T00:00:00Z',
+          });
+          created.push(slug);
+        }
+        for (let i = 1; i <= 8; i++) {
+          const slug = `notes/mar-quokka-post-${i}`;
+          await seedDated({
+            slug,
+            title: `Mar Quokka Post ${i}`,
+            type: 'note',
+            body: 'Post-cutoff rarequokkav3term mention.',
+            effectiveDate: '2026-03-10T00:00:00Z',
+          });
+          created.push(slug);
+        }
+        const rows = await engine.searchKeyword('commonacmev3term rarequokkav3term', {
+          limit: 5,
+          orFallback: true,
+          beforeDate: '2026-02-02T00:00:00.000Z',
+          beforeDateInclusive: false,
+        });
+        expect(rows.map(r => r.slug)).not.toContain('notes/mar-quokka-post-1');
+        expect(rows[0]?.slug).toBe('notes/jan-quokka-r1');
+      } finally {
+        await engine.executeRaw(`DELETE FROM pages WHERE source_id = 'default' AND slug = ANY($1::text[])`, [created]);
+      }
+    });
+
+    test('v3 Step 11 adversarial-native #2: cutoffFactLifecycleSql preserves retrospective superseded facts across JS Date and fence second truncation', async () => {
+      const cleanupSlugs = ['people/trunc-alice', 'notes/trunc-pre', 'notes/trunc-post'];
+      try {
+        await seedDated({ slug: 'people/trunc-alice', title: 'Trunc Alice', type: 'person', body: 'Trunc Alice profile.', effectiveDate: '2025-01-01T00:00:00Z' });
+        await seedDated({ slug: 'notes/trunc-pre', title: 'Trunc Pre', type: 'note', body: 'Pre-cutoff note.', effectiveDate: '2025-01-05T00:00:00Z' });
+        await seedDated({ slug: 'notes/trunc-post', title: 'Trunc Post', type: 'note', body: 'Post-cutoff retrospective correction.', effectiveDate: '2026-03-01T00:00:00Z' });
+
+        // Case A: JS Date millisecond truncation via expireSuperseded (microseconds stripped: .123456Z -> .123000Z).
+        const [f1] = await engine.executeRaw<{ id: number }>(
+          `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, valid_from, created_at, source, source_markdown_slug)
+           VALUES ('default', 'people/trunc-alice', 'Trunc Alice led truncmsalpha team', 'fact', 'world', '2025-01-05T00:00:00Z', '2025-01-05T00:00:00Z', 'remember', 'notes/trunc-pre')
+           RETURNING id`,
+        );
+        const [f2] = await engine.executeRaw<{ id: number }>(
+          `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, valid_from, created_at, source, source_markdown_slug)
+           VALUES ('default', 'people/trunc-alice', 'Trunc Alice actually led truncmsbeta team', 'fact', 'world', '2025-06-15T10:20:30.123456Z', '2026-03-01T00:00:00Z', 'remember', 'notes/trunc-post')
+           RETURNING id`,
+        );
+        await expireSuperseded(engine, Number(f1.id), Number(f2.id));
+
+        // Case B: Fence formatFenceDate whole-second truncation (.123456Z -> .000000Z).
+        const [f3] = await engine.executeRaw<{ id: number }>(
+          `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, valid_from, created_at, source, source_markdown_slug)
+           VALUES ('default', 'people/trunc-alice', 'Trunc Alice owned truncsecgamma budget', 'fact', 'world', '2025-01-05T00:00:00Z', '2025-01-05T00:00:00Z', 'remember', 'notes/trunc-pre')
+           RETURNING id`,
+        );
+        const [f4] = await engine.executeRaw<{ id: number }>(
+          `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, valid_from, created_at, source, source_markdown_slug)
+           VALUES ('default', 'people/trunc-alice', 'Trunc Alice owned truncsecdelta budget', 'fact', 'world', '2025-07-20T08:15:45.654321Z', '2026-03-01T00:00:00Z', 'remember', 'notes/trunc-post')
+           RETURNING id`,
+        );
+        await engine.executeRaw(
+          `UPDATE facts SET expired_at = '2026-03-01T00:00:00Z', superseded_by = $2, valid_until = '2025-07-20T08:15:45Z' WHERE id = $1`,
+          [Number(f3.id), Number(f4.id)],
+        );
+
+        const cutoff = { beforeDate: '2026-01-02T00:00:00.000Z', beforeDateInclusive: false };
+        const entities = await resolveQueryEntities(engine, 'Trunc Alice', { sourceId: 'default', excludePrivate: false, ...cutoff });
+        expect(entities.length).toBeGreaterThan(0);
+        const ef = await entitySavedFacts(engine, entities[0]!, { remote: false, excludePrivate: false, ...cutoff });
+        const efText = ef.map(f => f.fact).join(' | ');
+        expect(efText).toContain('truncmsalpha');
+        expect(efText).toContain('truncsecgamma');
+        expect(efText).not.toContain('truncmsbeta');
+        expect(efText).not.toContain('truncsecdelta');
+
+        const mf1 = await matchingSavedFacts(searchCtx(engine, false), { sourceId: 'default', ...cutoff }, 'Trunc Alice truncmsalpha');
+        expect(mf1.facts.map(f => f.fact).join(' ')).toContain('truncmsalpha');
+        const mf3 = await matchingSavedFacts(searchCtx(engine, false), { sourceId: 'default', ...cutoff }, 'Trunc Alice truncsecgamma');
+        expect(mf3.facts.map(f => f.fact).join(' ')).toContain('truncsecgamma');
+      } finally {
+        await engine.executeRaw(`DELETE FROM facts WHERE source_id = 'default' AND entity_slug = 'people/trunc-alice'`);
+        await engine.executeRaw(`DELETE FROM pages WHERE source_id = 'default' AND slug = ANY($1::text[])`, [cleanupSlugs]);
+      }
+    });
+
+    test('v3 Step 11 outside-voice #3: post-cutoff originless manual links on existing pre-cutoff pages are excluded without breaking backdated imports', async () => {
+      const cleanupSlugs = ['notes/live-sup-a', 'notes/live-sup-b', 'notes/live-sup-c'];
+      try {
+        await seedDated({ slug: 'notes/live-sup-a', title: 'Live Sup A', type: 'note', body: 'Live A content.', effectiveDate: '2025-02-01T00:00:00Z' });
+        await seedDated({ slug: 'notes/live-sup-b', title: 'Live Sup B', type: 'note', body: 'Live B content.', effectiveDate: '2025-03-01T00:00:00Z' });
+        await seedDated({ slug: 'notes/live-sup-c', title: 'Live Sup C', type: 'note', body: 'Live C content.', effectiveDate: '2025-04-01T00:00:00Z' });
+        // Simulate a live brain where all three pages existed in the DB before cutoff (created_at in 2025).
+        await engine.executeRaw(
+          `UPDATE pages SET created_at = effective_date, updated_at = effective_date WHERE source_id = 'default' AND slug = ANY($1::text[])`,
+          [cleanupSlugs],
+        );
+        const pageRows = await engine.executeRaw<{ id: number; slug: string }>(
+          `SELECT id, slug FROM pages WHERE source_id = 'default' AND slug = ANY($1::text[])`,
+          [cleanupSlugs],
+        );
+        const idOf = (s: string) => Number(pageRows.find(r => r.slug === s)!.id);
+        const idA = idOf('notes/live-sup-a'), idB = idOf('notes/live-sup-b'), idC = idOf('notes/live-sup-c');
+
+        // Post-cutoff manual supersedes & references links (origin_page_id IS NULL, created_at = 2026-06-01).
+        await engine.executeRaw(
+          `INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id, created_at)
+           VALUES
+             ($1, $2, 'supersedes', 'manual post-cutoff supersede', 'manual', NULL, '2026-06-01T00:00:00Z'),
+             ($1, $2, 'references', 'manual post-cutoff ref', 'manual', NULL, '2026-06-01T00:00:00Z'),
+             ($3, $2, 'references', 'manual pre-cutoff ref', 'manual', NULL, '2025-05-01T00:00:00Z')`,
+          [idB, idA, idC],
+        );
+
+        const sup = await engine.supersedingPageSlugs([idA], CUTOFF_BOUNDS);
+        expect(sup.has(idA)).toBe(false);
+        const bl = await engine.getBacklinkCounts([idA], CUTOFF_BOUNDS);
+        expect(bl.get(idA)).toBe(1); // Only idC's 2025-05-01 link counts, NOT idB's 2026-06-01 manual link.
+        const adj = await engine.getAdjacencyBoosts([idA, idB, idC], CUTOFF_BOUNDS);
+        expect(adj.get(idA)?.hits).toBe(1);
+        const linked = await engine.pagesLinkingTo([idB, idC], [idA], CUTOFF_BOUNDS);
+        expect(linked).toEqual([idC]);
+      } finally {
+        await engine.executeRaw(`DELETE FROM pages WHERE source_id = 'default' AND slug = ANY($1::text[])`, [cleanupSlugs]);
+      }
+    });
+
+    test('v3 Step 11 outside-voice #4: live SQL round-half-to-even matches toEpochMicros and Rust dateMicros', async () => {
+      const cases = [
+        '2025-01-01T00:00:00.1234565Z',
+        '2025-01-01T00:00:00.1234575Z',
+        '2025-01-01T00:00:00.123456501Z',
+        '2025-01-01T00:00:00.9999985Z',
+        '2025-01-01T00:00:00.9999995Z',
+        '1969-12-31T23:59:59.1234565Z',
+        '1969-12-31T23:59:59.1234575Z',
+        '1969-12-31T23:59:59.9999985Z',
+        '1969-12-31T23:59:59.9999995Z',
+      ];
+      for (const ts of cases) {
+        const [row] = await engine.executeRaw<{ us: string }>(
+          `SELECT (EXTRACT(EPOCH FROM $1::text::timestamptz) * 1000000)::bigint::text AS us`,
+          [ts],
+        );
+        expect(toEpochMicros(ts)?.toString(), `toEpochMicros(${ts})`).toBe(row.us);
+        expect(dateMicros('searchKeyword', ts), `dateMicros(${ts})`).toBe(row.us);
+      }
+    });
+
+    test('v3 Step 11 hardening: provenance-demotion source scope, collapse skipRedirectReads on exact slug, siblings fail-closed, intent-weights refusal, WeakMap cache, and capture-dedup cutoff', async () => {
+      // 1. applyAliasMentionBoost rethrows capability refusals.
+      const capErr = capabilityMissing('entity_identities', 'resolveAliases (option beforeDate)');
+      await expect(applyAliasMentionBoost(
+        [{ page_id: 1, slug: 'people/alice', title: 'Alice', type: 'person', source_id: 'default', chunk_text: 'x', chunk_source: 'compiled_truth', chunk_id: 1, chunk_index: 0, score: 1, stale: false }],
+        'Alice',
+        { keywordWeight: 1, vectorWeight: 1, suggestedRecency: null, exactMatchBoost: 1.5 },
+        async () => { throw capErr; },
+      )).rejects.toBe(capErr);
+
+      // 2. brainHasImageVectors reuses WeakMap cache through withVectorCutoffGuard proxies.
+      let probeCount = 0;
+      const rawStub = {
+        searchVector: async () => [],
+        executeRaw: async () => { probeCount += 1; return [{ present: false }]; },
+      } as unknown as BrainEngine;
+      forgetImageVectorPresence(rawStub);
+      const g1 = withVectorCutoffGuard(rawStub, true).engine;
+      const g2 = withVectorCutoffGuard(rawStub, true).engine;
+      await brainHasImageVectors(rawStub);
+      await brainHasImageVectors(g1);
+      await brainHasImageVectors(g2);
+      expect(probeCount).toBe(1);
+
+      // 3. unheldFoldedSlug fails closed (returns only original slug, not folded slug) when getEffectiveDates errors.
+      const errStub = {
+        getPage: async (slug: string) => ({ id: 9, slug, source_id: 'default', title: 'Unal', type: 'person', effective_date: new Date('2025-12-31T23:59:59.999Z') }),
+        getEffectiveDates: async () => { throw new Error('transient db blip'); },
+        executeRaw: async () => [],
+      } as unknown as BrainEngine;
+      const slugs = await factEntitySlugs(errStub, 'default', 'people/ünal-example', { beforeDate: '2026-01-01T00:00:00.000Z', beforeDateInclusive: false });
+      expect(slugs).not.toContain('people/unal-example');
+
+      // 4. collapseResults honors skipRedirectReads on exact_lookup='slug' under date bounds.
+      let getPageCalls = 0;
+      const redirectStub = {
+        pageCollapseFacts: async () => [{ id: 42, target: 'notes/future-target', body: null, body_chars: 20, lead: null }],
+        slugsEndingIn: async () => [],
+        getPage: async () => { getPageCalls += 1; return null; },
+      } as unknown as BrainEngine;
+      const collapsed = await collapseResults(redirectStub, [{
+        page_id: 42, slug: 'notes/old-stub', title: 'Old Stub', type: 'note', source_id: 'default',
+        chunk_text: 'Redirecting', chunk_source: 'compiled_truth', chunk_id: 1, chunk_index: 0,
+        score: 1, stale: false, exact_lookup: 'slug',
+      }], { ...CUTOFF_BOUNDS, skipRedirectReads: true });
+      expect(getPageCalls).toBe(0);
+      expect(collapsed[0]?.redirect_to).toBeUndefined();
+
+      // 5. collapseFactReads collapses rows expired strictly after cutoff when scope.beforeDate is active.
+      const dedupRows = await collapseFactReads(engine, [
+        { id: 99001, source_id: 'default', visibility: 'world', fact: 'Shared cutoff fact text', entity_slug: 'people/a', attributed_to: null, created_at: '2025-05-01T00:00:00Z', expired_at: '2026-06-01T00:00:00Z', valid_until: '2026-06-01T00:00:00Z' },
+        { id: 99002, source_id: 'default', visibility: 'world', fact: 'Shared cutoff fact text', entity_slug: 'people/a', attributed_to: null, created_at: '2025-06-01T00:00:00Z', expired_at: '2026-06-01T00:00:00Z', valid_until: '2026-06-01T00:00:00Z' },
+      ], { excludePrivate: false, ...CUTOFF_BOUNDS });
+      expect(dedupRows.length).toBe(1);
+      expect(dedupRows[0]?.collapsed_count).toBe(2);
+
+      // 6. applyGeneratedDemotion passes sourceId into linkPolicy under beforeDate.
+      let seenLinkPolicy: Record<string, unknown> | undefined;
+      const demoteStub = {
+        getConfig: async () => 'on',
+        livePageIdsAt: async () => [200],
+        pagesLinkingTo: async (_from: number[], _to: number[], policy?: Record<string, unknown>) => { seenLinkPolicy = policy; return []; },
+        findPagesByTitles: async () => [{ slug: 'companies/zeta', source_id: 'default', t: 'zeta' }],
+        resolveAliases: async () => new Map(),
+        resolveCaseSensitiveAliases: async () => [],
+        getEffectiveDates: async () => new Map([['default::companies/zeta', new Date('2025-01-01T00:00:00Z')]]),
+        readPageTitle: async () => 'Zeta',
+        executeRaw: async () => [],
+      } as unknown as BrainEngine;
+      await applyGeneratedDemotion(
+        demoteStub,
+        [{ page_id: 100, slug: 'notes/dream', title: 'Dream', type: 'note', source_id: 'default', chunk_text: 'x', chunk_source: 'compiled_truth', chunk_id: 1, chunk_index: 0, score: 1, stale: false }],
+        'Zeta',
+        { sourceId: 'default', excludePrivate: true, ...CUTOFF_BOUNDS },
+        Promise.resolve([{ id: 100, frontmatter: { dream_generated: true }, compiled_truth: 'summary' }]),
+      );
+      expect(seenLinkPolicy?.sourceId).toBe('default');
+      expect(seenLinkPolicy?.beforeDate).toBe(CUTOFF_BOUNDS.beforeDate);
     });
   });
 }
@@ -2103,6 +2357,23 @@ describe('date-bounds & Rust store-member temporal fail-closed contracts', () =>
     for (const [name, fn] of checks) {
       await expect(fn(), `Rust store-member ${name} must fail closed on beforeDate`).rejects.toMatchObject({ code: 'engine_capability_missing' });
     }
+
+    // adversarial-native #3: beforeDateInclusive without beforeDate must be ignored (no capability refusal).
+    const noopBrain = {
+      getEffectiveDates: async () => [],
+      getBacklinkCounts: async () => [],
+      getAdjacencyBoosts: async () => [],
+      supersedingPageSlugs: async () => [],
+      resolveAliases: async () => [],
+      getSalienceScores: async () => [],
+    } as never;
+    const noCutoff = { beforeDateInclusive: true };
+    await expect(STORE_MEMBERS.getEffectiveDates(noopBrain, [{ slug: 'notes/a', source_id: 'default' }], noCutoff)).resolves.toBeInstanceOf(Map);
+    await expect(STORE_MEMBERS.getBacklinkCounts(noopBrain, [1], noCutoff)).resolves.toBeInstanceOf(Map);
+    await expect(STORE_MEMBERS.getAdjacencyBoosts(noopBrain, [1], noCutoff)).resolves.toBeInstanceOf(Map);
+    await expect(STORE_MEMBERS.supersedingPageSlugs(noopBrain, [1], noCutoff)).resolves.toBeInstanceOf(Map);
+    await expect(STORE_MEMBERS.resolveAliases(noopBrain, ['acme'], noCutoff)).resolves.toBeInstanceOf(Map);
+    await expect(STORE_MEMBERS.getSalienceScores(noopBrain, [{ slug: 'notes/a', source_id: 'default' }], noCutoff)).resolves.toBeInstanceOf(Map);
   });
 
   test('Pass 2 #10: fail-soft catch blocks rethrow CapabilityRefusalError instead of swallowing', async () => {

@@ -32,6 +32,7 @@
 
 import type { QueryIntent } from './query-intent.ts';
 import type { SearchResult } from '../types.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { containsTokenRun, contentTokenCount, isTitleMentionedInQuery, isTitlePhraseMatch, titleAsQuerySubject, titleNameVariants, tokenizeTitle } from './title-match.ts';
 import { isIdentityEntity } from '../entities/resolve.ts';
 
@@ -253,7 +254,8 @@ export async function applyAliasMentionBoost(
   let refs: Map<string, Array<{ slug: string; source_id: string }>>;
   try {
     refs = await resolveAliases(candidates);
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
     return;
   }
   const pages = new Set<string>();

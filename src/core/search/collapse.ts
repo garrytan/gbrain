@@ -186,8 +186,8 @@ async function readPageFacts(engine: Pick<BrainEngine, 'pageCollapseFacts'>, all
 async function resolveBareTarget(engine: Pick<BrainEngine, 'slugsEndingIn'>, sourceId: string, word: string, pages: Map<string, SearchResult[]>, opts?: IdentityTierOpts): Promise<string | null> {
   const inPool = [...pages.values()].map(rows => rows[0]).filter(r => (r.source_id ?? 'default') === sourceId && leaf(r.slug) === word.toLowerCase());
   if (inPool.length === 1) return inPool[0].slug;
-  const policy = opts?.beforeDate
-    ? { sourceId, excludePrivate: opts.excludePrivate, beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive }
+  const policy = (opts?.beforeDate || opts?.excludePrivate)
+    ? { sourceId, excludePrivate: opts.excludePrivate, ...(opts?.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : {}) }
     : undefined;
   try {
     const slugs = await engine.slugsEndingIn(sourceId, word, policy);
@@ -298,6 +298,7 @@ export async function collapseResults(
         if (!target || target === r.slug) continue;
         const targetKey = pageKey({ source_id: r.source_id, slug: target });
         if (!pages.has(targetKey)) {
+          if (opts.skipRedirectReads) continue;
           const probe = await readTarget(engine, r.source_id ?? 'default', target, r.score, opts);
           if (probe === 'excluded_by_date' || probe === null) continue;
         }

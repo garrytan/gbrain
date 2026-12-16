@@ -241,8 +241,11 @@ export function cutoffFactLifecycleSql(
   const op = opts.inclusive ? '<=' : '<';
   const gtOp = opts.inclusive ? '>' : '>=';
   const supActiveAtCutoff = `COALESCE(sup.valid_from, sup.created_at) ${op} ${cutoffParam} AND ${factProvenanceCutoffSql('sup', cutoffParam, op, gtOp)}`;
+  // Match supersession-stamped valid_until across microsecond, JS-Date millisecond (expireSuperseded), and whole-second fence (formatFenceDate) truncation,
+  // as well as JS-vs-SQL clock skew when valid_until was stamped at supersession time (f.expired_at).
+  const supersededStampSql = `((sup.valid_from IS NOT NULL AND f.valid_until <= sup.valid_from AND date_trunc('second', f.valid_until) = date_trunc('second', sup.valid_from)) OR (f.valid_until <= f.expired_at + INTERVAL '5 seconds' AND f.expired_at - f.valid_until <= INTERVAL '5 seconds'))`;
   const validUntilSql = opts.includeValidUntil
-    ? ` AND (f.valid_until IS NULL OR f.valid_until ${gtOp} LEAST(now(), ${cutoffParam}) OR (f.superseded_by IS NOT NULL AND EXISTS (SELECT 1 FROM facts sup WHERE sup.id = f.superseded_by AND f.valid_until = COALESCE(sup.valid_from, f.expired_at) AND NOT (${supActiveAtCutoff}))))`
+    ? ` AND (f.valid_until IS NULL OR f.valid_until ${gtOp} LEAST(now(), ${cutoffParam}) OR (f.superseded_by IS NOT NULL AND EXISTS (SELECT 1 FROM facts sup WHERE sup.id = f.superseded_by AND ${supersededStampSql} AND NOT (${supActiveAtCutoff}))))`
     : '';
   return `COALESCE(f.valid_from, f.created_at) ${op} ${cutoffParam}
   AND (f.expired_at IS NULL OR (f.superseded_by IS NOT NULL AND f.expired_at ${gtOp} ${cutoffParam}))

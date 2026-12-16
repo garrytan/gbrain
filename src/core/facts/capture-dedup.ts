@@ -36,6 +36,7 @@ import { writeHeartbeat } from '../context/hook-heartbeat.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { cutoffTimestampMs } from '../search/date-bounds.ts';
 import { cosineSimilarity } from './classify.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import {
@@ -422,7 +423,15 @@ export type CollapsedFactRead<R> = R & { entity_slugs?: string[]; collapsed_coun
  */
 export async function collapseFactReads<R extends FactReadRow>(engine: BrainEngine, rows: R[], scope?: CollapseReadScope): Promise<CollapsedFactRead<R>[]> {
   const now = Date.now();
-  const active = rows.filter(r => !r.expired_at && (!r.valid_until || new Date(r.valid_until).getTime() > now));
+  const refMs = scope?.beforeDate ? Math.min(now, cutoffTimestampMs(scope) ?? now) : now;
+  const active = rows.filter(r => {
+    const expiredAtMs = r.expired_at ? new Date(r.expired_at).getTime() : null;
+    const validUntilMs = r.valid_until ? new Date(r.valid_until).getTime() : null;
+    const activeAtRef = scope?.beforeDate
+      ? (expiredAtMs === null || expiredAtMs > refMs)
+      : expiredAtMs === null;
+    return activeAtRef && (validUntilMs === null || validUntilMs > refMs);
+  });
   if (active.length < 2) return rows;
   const missing = active.filter(r => !r.fact_fingerprint);
   let computed: string[] = [];

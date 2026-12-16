@@ -21,7 +21,6 @@ import type { BrainEngine } from '../engine.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
-import { pageSatisfiesDateBoundsExact } from '../search/date-bounds.ts';
 import { canonicalTypeOf, linkableTypesFor, loadSourcePack, readMentionPolicy, type MentionPolicy, type PackTypes } from './policy.ts';
 import { titleName } from './aliases.ts';
 
@@ -175,7 +174,13 @@ async function unheldFoldedSlug(engine: BrainEngine, sourceId: string, slug: str
   try {
     const holder = await engine.getPage(folded, { sourceId });
     if (holder === null) return folded;
-    if (cutoff?.beforeDate && !(await pageSatisfiesDateBoundsExact(engine, holder, cutoff))) return folded;
+    if (cutoff?.beforeDate) {
+      const dates = await engine.getEffectiveDates(
+        [{ slug: folded, source_id: sourceId }],
+        { sourceId, beforeDate: cutoff.beforeDate, beforeDateInclusive: cutoff.beforeDateInclusive },
+      );
+      if (!dates.has(`${sourceId}::${folded}`)) return folded;
+    }
     return null;
   } catch (err) { // silent-read-ok: a folded slug whose holder cannot be read is not offered, so another entity's facts never show
     rethrowCapabilityRefusal(err);

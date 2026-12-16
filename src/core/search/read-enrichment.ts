@@ -15,9 +15,27 @@ function enrichmentPageFilter(alias: string, scope: PageReadScope | undefined, p
   return scope ? pageReadFilter(alias, scope, params, true) : rederiveHiddenSql('pages', alias);
 }
 
-function originFilter(scope: PageReadScope | undefined, params: unknown[]): string {
+function originlessLinkCutoffSql(
+  linkAlias: string,
+  fromAlias: string,
+  toAlias: string,
+  scope: PageReadScope | undefined,
+  params: unknown[],
+): string {
+  if (!scope?.beforeDate) return `${linkAlias}.origin_page_id IS NULL`;
+  params.push(scope.beforeDate);
+  const cutoff = `$${params.length}::text::timestamptz`;
+  const op = scope.beforeDateInclusive ? '<=' : '<';
+  const gtOp = scope.beforeDateInclusive ? '>' : '>=';
+  return `(${linkAlias}.origin_page_id IS NULL AND NOT (${fromAlias}.created_at ${op} ${cutoff} AND ${toAlias}.created_at ${op} ${cutoff} AND ${linkAlias}.created_at ${gtOp} ${cutoff}))`;
+}
+
+function originFilter(scope: PageReadScope | undefined, params: unknown[], fromAlias?: string, toAlias?: string): string {
   const filter = enrichmentPageFilter('origin', scope, params);
-  return `(l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages origin WHERE origin.id = l.origin_page_id AND ${filter}))`;
+  const originless = fromAlias && toAlias
+    ? originlessLinkCutoffSql('l', fromAlias, toAlias, scope, params)
+    : 'l.origin_page_id IS NULL';
+  return `(${originless} OR EXISTS (SELECT 1 FROM pages origin WHERE origin.id = l.origin_page_id AND ${filter}))`;
 }
 
 /** Authorize graph seeds, hops and edge origins before ranking or emitting paths. */
@@ -30,7 +48,7 @@ export async function readRelationalFanout(query: ReadQuery, seeds: string[], op
   const policy = hasReadPolicy(opts) ? opts : undefined;
   const seed = enrichmentPageFilter('p', policy, params);
   const step = enrichmentPageFilter('p2', policy, params);
-  const origin = originFilter(policy, params);
+  const origin = originFilter(policy, params, 'w', 'p2');
   let seedIdentities = '';
   if (opts?.seedRefs !== undefined) {
     params.push(opts.seedRefs.map(ref => ref.source_id), opts.seedRefs.map(ref => ref.slug));
@@ -57,12 +75,12 @@ export async function readRelationalFanout(query: ReadQuery, seeds: string[], op
          JOIN pages p2 ON p2.id = CASE WHEN l.from_page_id = w.id THEN l.to_page_id ELSE l.from_page_id END`;
   const rows = await query<Record<string, unknown>>(`
     WITH RECURSIVE walk AS (
-      SELECT p.id, p.slug, p.source_id, 0::int AS depth,
+      SELECT p.id, p.slug, p.source_id, p.created_at, 0::int AS depth,
         ARRAY[p.id] AS visited, ARRAY[p.slug] AS path,
         p.source_id AS seed_source, NULL::text AS last_link_type, ARRAY[]::text[] AS edges
       FROM pages p WHERE p.slug = ANY($1::text[]) AND p.deleted_at IS NULL AND ${seed} ${seedIdentities}
       UNION ALL
-      SELECT p2.id, p2.slug, p2.source_id, w.depth + 1,
+      SELECT p2.id, p2.slug, p2.source_id, p2.created_at, w.depth + 1,
         w.visited || p2.id, w.path || p2.slug, w.seed_source, l.link_type, w.edges || (${edgeExpr})
       FROM walk w ${recurStep}
       WHERE w.depth < $2 AND NOT (p2.id = ANY(w.visited))
@@ -132,7 +150,8 @@ export async function readChainHop(query: ReadQuery, frontier: number[], opts: C
     const pf = pageReadFilter(`${a}f`, policy, params, true);
     const pt = pageReadFilter(`${a}t`, policy, params, true);
     const og = pageReadFilter(`${a}g`, policy, params, true);
-    const origin = `(${a}l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM ${byId(`${a}l.origin_page_id`)} ${a}g WHERE ${og}))`;
+    const originless = originlessLinkCutoffSql(`${a}l`, `${a}f`, `${a}t`, policy, params);
+    const origin = `(${originless} OR EXISTS (SELECT 1 FROM ${byId(`${a}l.origin_page_id`)} ${a}g WHERE ${og}))`;
     const live = opts.temporal ? `AND ${relationshipFilterSql(`${a}l`, { ...opts.temporal, excludePrivate: opts.excludePrivate })}` : '';
     return `SELECT f.id AS fid, ${a}l.id AS lid, ${a}l.link_type, ${a}l.from_page_id, ${a}l.to_page_id, ${a}l.origin_page_id,
         ${a}l.link_source, ${a}f.type AS from_type, ${a}t.type AS to_type, ${a}f.source_id
@@ -151,6 +170,7 @@ export async function readChainHop(query: ReadQuery, frontier: number[], opts: C
   const inBranch = branch('to_page_id', 'i');
   const nb = pageReadFilter('nb', policy, params, true);
   const dg = pageReadFilter('dg', policy, params, true);
+  const degOriginless = originlessLinkCutoffSql('dn', 'f', 'nb', policy, params);
   const degreeLive = opts.temporal ? `AND ${relationshipFilterSql('dl', { ...opts.temporal, excludePrivate: opts.excludePrivate })}` : '';
   const ev = pageReadFilter('ev', policy, params, true);
   // GST-3058: the owner's own direct remote call reads the stored context (ownerWidened); one whose credential names a holders list still skips takes-bearing evidence.
@@ -160,7 +180,7 @@ export async function readChainHop(query: ReadQuery, frontier: number[], opts: C
   params.push(opts.toward);
   const toward = `$${params.length}`;
   const rows = await query<Record<string, unknown>>(`
-    WITH f AS (SELECT DISTINCT unnest(${ids}) AS id),
+    WITH f AS (SELECT p.id, p.created_at FROM pages p WHERE p.id = ANY(${ids})),
     cand AS (${outBranch} UNION ${inBranch}),
     classified AS (
       SELECT c.*, CASE
@@ -200,14 +220,14 @@ export async function readChainHop(query: ReadQuery, frontier: number[], opts: C
     deg_rows AS (
       SELECT f.id AS fid, d.nb_id FROM f CROSS JOIN LATERAL (
         SELECT dn.nb_id FROM (
-          SELECT CASE WHEN dl.from_page_id = f.id THEN dl.to_page_id ELSE dl.from_page_id END AS nb_id, dl.id AS lid, dl.origin_page_id
+          SELECT CASE WHEN dl.from_page_id = f.id THEN dl.to_page_id ELSE dl.from_page_id END AS nb_id, dl.id AS lid, dl.origin_page_id, dl.created_at
           FROM links dl
           WHERE (dl.from_page_id = f.id OR dl.to_page_id = f.id) AND dl.from_page_id <> dl.to_page_id
             AND dl.link_type = ANY($4::text[]) AND dl.link_source IS DISTINCT FROM 'mentions' AND ${rankingLinkSql('dl')} ${degreeLive}
           OFFSET 0
         ) dn
         CROSS JOIN LATERAL ${byId('dn.nb_id')} nb
-        WHERE ${nb} AND (dn.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM ${byId('dn.origin_page_id')} dg WHERE ${dg}))
+        WHERE ${nb} AND (${degOriginless} OR EXISTS (SELECT 1 FROM ${byId('dn.origin_page_id')} dg WHERE ${dg}))
         ORDER BY dn.lid LIMIT ${CHAIN_DEGREE_SATURATION}
       ) d
     ),
@@ -254,7 +274,7 @@ export async function readBacklinkCounts(query: ReadQuery, ids: number[], scope?
   const params: unknown[] = [ids];
   const target = enrichmentPageFilter('p', scope, params);
   const contributor = enrichmentPageFilter('contributor', scope, params);
-  const origin = originFilter(scope, params);
+  const origin = originFilter(scope, params, 'contributor', 'p');
   // Distinct linking pages, not link rows: duplicate edges (several link
   // types between one pair) and self-links would inflate the boost
   // (adjacency's COUNT(DISTINCT) shape). A policy additionally requires live,
@@ -264,7 +284,7 @@ export async function readBacklinkCounts(query: ReadQuery, ids: number[], scope?
     FROM pages p LEFT JOIN links l ON l.to_page_id = p.id
       AND l.from_page_id <> p.id
       AND l.link_source IS DISTINCT FROM 'mentions' AND ${rankingLinkSql('l')}
-      AND EXISTS (SELECT 1 FROM pages contributor WHERE contributor.id = l.from_page_id AND ${contributor}) AND ${origin}
+      AND EXISTS (SELECT 1 FROM pages contributor WHERE contributor.id = l.from_page_id AND ${contributor} AND ${origin})
     WHERE p.id = ANY($1::int[]) AND ${target} GROUP BY p.id`, params);
   for (const row of rows) result.set(Number(row.page_id), Number(row.cnt));
   return result;
@@ -283,7 +303,7 @@ export async function readAdjacencyBoosts(query: ReadQuery, ids: number[], scope
   const params: unknown[] = [];
   const from = enrichmentPageFilter('p', scope, params);
   const to = enrichmentPageFilter('t', scope, params);
-  const origin = originFilter(scope, params);
+  const origin = originFilter(scope, params, 'p', 't');
   const rows = await query<{ to_page_id: number; hits: number; cross_source_hits: number }>(`
     SELECT l.to_page_id, COUNT(DISTINCT l.from_page_id)::int AS hits,
       COUNT(DISTINCT CASE WHEN p.source_id <> t.source_id THEN p.source_id END)::int AS cross_source_hits

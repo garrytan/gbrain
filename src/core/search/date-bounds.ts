@@ -173,9 +173,16 @@ export function toEpochMicros(value: Date | string): bigint | null {
     const baseMs = Date.parse(base);
     if (!Number.isFinite(baseMs)) return null;
     const fracStr = iso[3] ?? '';
-    const baseFrac = BigInt(fracStr.slice(0, 6).padEnd(6, '0') || '0');
-    const roundUp = fracStr.length > 6 && Number(fracStr[6]) >= 5 ? 1n : 0n;
-    return BigInt(Math.trunc(baseMs)) * 1000n + baseFrac + roundUp;
+    let fracMicros = BigInt(fracStr.slice(0, 6).padEnd(6, '0') || '0');
+    if (fracStr.length > 6) {
+      const seventh = Number(fracStr[6]);
+      const hasTrailingNonZero = /[1-9]/.test(fracStr.slice(7));
+      // Match PostgreSQL/PGLite rint() round-half-to-even on fractional microseconds.
+      if (seventh > 5 || (seventh === 5 && (hasTrailingNonZero || (fracMicros & 1n) === 1n))) {
+        fracMicros += 1n;
+      }
+    }
+    return BigInt(Math.trunc(baseMs)) * 1000n + fracMicros;
   }
   const ms = Date.parse(s);
   return Number.isFinite(ms) ? BigInt(Math.trunc(ms)) * 1000n : null;
@@ -292,6 +299,8 @@ export async function filterRowsByDateBounds<T extends { slug: string; source_id
  * Guard searchVector calls when date bounds are active so capability refusals or SQLSTATE datetime errors
  * caught by fail-open vector arms (unifiedRouting, image/both, salvage fan-out) are never silently swallowed.
  */
+export const VECTOR_CUTOFF_GUARD_TARGET = Symbol.for('gbrain.vectorCutoffGuardTarget');
+
 export function withVectorCutoffGuard<E extends Pick<BrainEngine, 'searchVector'>>(
   engine: E,
   enabled: boolean,
@@ -300,6 +309,7 @@ export function withVectorCutoffGuard<E extends Pick<BrainEngine, 'searchVector'
   let fatalErr: unknown;
   const guarded = new Proxy(engine, {
     get(target, prop, receiver) {
+      if (prop === VECTOR_CUTOFF_GUARD_TARGET) return target;
       if (prop === 'searchVector') {
         return async (...args: Parameters<BrainEngine['searchVector']>) => {
           try {

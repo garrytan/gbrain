@@ -257,11 +257,14 @@ export const searchKeyword: StoreMember<[query: string, opts?: SearchOpts], Sear
       const rows: Row[] = await storeCall({ member: 'searchKeyword' }, () => brain.searchKeywordPages(query, handleOptions));
       return rows.map(rowToSearchResult);
     },
-    runRelaxed: async orQuery => rankOrFallbackByRarity({
-      query, rows: await run(orQuery, orQuery), limit, offset, runRare: q => run(q, orQuery),
-      readTermPages: async terms => (await storeCall({ member: 'searchKeyword' },
-        () => brain.keywordRareTermPages(terms, RARE_TERM_CHUNK_CAP))) as RareTermPages[],
-    }),
+    runRelaxed: async orQuery => {
+      if (opts?.beforeDate || opts?.afterDate) refuseMember('searchKeyword', 'date-bounded OR fallback rarity');
+      return rankOrFallbackByRarity({
+        query, rows: await run(orQuery, orQuery), limit, offset, runRare: q => run(q, orQuery),
+        readTermPages: async terms => (await storeCall({ member: 'searchKeyword' },
+          () => brain.keywordRareTermPages(terms, RARE_TERM_CHUNK_CAP))) as RareTermPages[],
+      });
+    },
   });
 };
 
