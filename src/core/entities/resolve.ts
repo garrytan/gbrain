@@ -533,7 +533,7 @@ async function readAliasesWithPolicy(
         WHERE m.alias_norm = ANY($1::text[]) AND m.source_id = $2
       )
       SELECT a.alias_norm, a.slug, a.source_id, a.rank FROM a
-      CROSS JOIN LATERAL (SELECT * FROM pages WHERE source_id = a.source_id AND slug = a.slug OFFSET 0) p
+      JOIN pages p ON p.source_id = a.source_id AND p.slug = a.slug
       WHERE p.deleted_at IS NULL${policyP}
         AND (a.rank = 0 OR NOT EXISTS (
           SELECT 1 FROM pages t
