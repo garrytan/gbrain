@@ -1945,14 +1945,14 @@ for (const backend of testBackends()) {
           const m = prompt.match(/\b(PRG-\d{2})\b/);
           const tag = m ? m[1]! : 'PRG-00';
           const fact = tag === 'PRG-01'
-            ? `Acme Example ${gen} ${tag} secret-tombstone-claim`
+            ? `Acme Example ${gen} ${tag} purged-tombstone-claim`
             : `Acme Example ${gen} ${tag} normal-claim`;
           return { text: JSON.stringify({ facts: [{ fact, kind: 'event', entity: null, confidence: 0.9, notability: 'high' }] }), blocks: [], stopReason: 'end', model: MODEL, providerId: 'anthropic', usage: { input_tokens: 1_000, output_tokens: outTok, cache_read_tokens: 0, cache_creation_tokens: 0 } };
         });
         await runExtractConversationFactsCore(engine, { sourceId: 'default', slug, sleepMs: 0, maxCostUsd: 5.0, noEmbed: true });
 
         // Insert a fact_purges tombstone matching PRG-01's v2 fact text
-        const purgedFact = 'Acme Example v2 PRG-01 secret-tombstone-claim';
+        const purgedFact = 'Acme Example v2 PRG-01 purged-tombstone-claim';
         await engine.executeRaw(
           `INSERT INTO fact_purges (source_id, subject, fact_hash, visibility, request_id)
            VALUES ('default', '*', gbrain_fact_fingerprint($1), 'private', $2::uuid)`,
@@ -1964,7 +1964,7 @@ for (const backend of testBackends()) {
         expect(cut1.facts_skipped_purged).toBe(1);
         const staged1 = await stagedRowsForSlug(engine, slug);
         const stagedJson1 = JSON.stringify(staged1.map((r) => r.output));
-        expect(stagedJson1).not.toContain('secret-tombstone-claim');
+        expect(stagedJson1).not.toContain('purged-tombstone-claim');
         expect(stagedJson1).toContain('PRG-02 normal-claim');
 
         // Active page_segment_derivation_purges sweep covering this page refuses staging via DerivationWriteRefused -> caught cleanly
@@ -1994,7 +1994,6 @@ for (const backend of testBackends()) {
           kind: 'event' as const,
           entity_slug: null,
           source: 'cli:extract-conversation-facts',
-          source_session: 'cli:extract-conversation-facts:test',
           confidence: 0.9,
           notability: 'high' as const,
           visibility: 'private' as const,
