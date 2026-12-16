@@ -315,6 +315,11 @@ export function embeddedTitleLineValue(line: string): string | null {
   return value.trim();
 }
 
+/** Trim a body section without losing the first line's indentation (structure in markdown): only leading blank lines and trailing whitespace go. */
+function trimBodySection(text: string): string {
+  return text.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();
+}
+
 export function parseMarkdown(
   content: string,
   filePath?: string,
@@ -324,8 +329,8 @@ export function parseMarkdown(
   const { compiled_truth, timeline } = splitBody(head.body);
   return {
     frontmatter: comparableFrontmatter(head.frontmatter),
-    compiled_truth: compiled_truth.trim(),
-    timeline: timeline.trim(),
+    compiled_truth: trimBodySection(compiled_truth),
+    timeline: trimBodySection(timeline),
     ...parsedMarkdownFields(head, () => inferTitleFromBody(head.body) || inferTitleFromEmbeddedFrontmatter(head.body), filePath, opts),
   };
 }

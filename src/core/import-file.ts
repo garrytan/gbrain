@@ -197,6 +197,9 @@ async function refreshSourcePath(engine: BrainEngine, slug: string, sourceId: st
 }
 
 /** #6188 (E8): `importFromContent`'s fence options. */
+/** Trim without losing the first line's indentation: only leading blank lines and trailing whitespace go. */
+const trimBodySection = (text: string): string => text.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();
+
 interface ImportFenceOptions {
   /** A residual fence refuses typed (`coordinated`) or is stored with a warning (`lenient`, default); a fixable one is normalized. */
   fences?: 'coordinated' | 'lenient';
@@ -467,8 +470,8 @@ export async function importFromContent(
       ? await mergeHiddenFactRows(engine, slug, parsed, existing, opts.restoreHeldRows) : null;
     const fenceFields = { ...fences.fields, ...(kept?.count ? { privateRowsKept: kept } : {}) };
     const { assertPreparedFactWithdrawals, preserveWithdrawnFenceRows } = await import('./facts/withdrawal.ts');
-    parsed.compiled_truth = (await preserveWithdrawnFenceRows(engine, sourceId ?? 'default', parsed.compiled_truth, slug)).trim();
-    parsed.timeline = (await preserveWithdrawnFenceRows(engine, sourceId ?? 'default', parsed.timeline, slug)).trim();
+    parsed.compiled_truth = trimBodySection(await preserveWithdrawnFenceRows(engine, sourceId ?? 'default', parsed.compiled_truth, slug));
+    parsed.timeline = trimBodySection(await preserveWithdrawnFenceRows(engine, sourceId ?? 'default', parsed.timeline, slug));
 
     // #1035: absence of an explicit frontmatter `type:` on an EXISTING page
     // means "preserve the stored type", not "re-infer". Pre-fix, a round-trip
