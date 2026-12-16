@@ -1209,6 +1209,9 @@ export function resolveCodeIntelScope(
   allSourcesParam = false,
   opName = 'code_callers',
 ): { allSources: boolean; sourceId?: string } {
+  if (typeof sourceIdParam === 'string' && sourceIdParam.trim() === '') {
+    throw invalidParam(ctx, opName, 'source_id', `${opName}: pass a non-blank source_id or omit it.`, { example: 'default' });
+  }
   const scope = resolveRequestedScope(ctx, sourceIdParam, allSourcesParam);
   if (scope.sourceId) return { allSources: false, sourceId: scope.sourceId };
   if (scope.sourceIds && scope.sourceIds.length === 1) {

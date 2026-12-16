@@ -37,6 +37,7 @@
  */
 
 import { estimateTokens } from '../../core/search/token-budget.ts';
+import type { PricingOverrides } from '../../core/budget/reservation-cost.ts';
 import { isAbstentionQuestion } from './metrics.ts';
 import { redactSecrets, sha256Hex, stableStringify } from './run-config.ts';
 import {
@@ -244,10 +245,11 @@ export function estimateJudgePromptTokens(q: { question: string; answer: string 
 export function estimateJudgeRunUsd(
   model: string,
   items: ReadonlyArray<{ question: string; answer: string; hypothesisTokens: number }>,
+  overrides?: PricingOverrides,
 ): number | null {
   let total = 0;
   for (const it of items) {
-    const usd = estimateJudgeCallUsd(model, estimateJudgePromptTokens(it, it.hypothesisTokens), JUDGE_MAX_TOKENS);
+    const usd = estimateJudgeCallUsd(model, estimateJudgePromptTokens(it, it.hypothesisTokens), JUDGE_MAX_TOKENS, overrides);
     if (usd === null) return null;
     total += usd;
   }
@@ -260,6 +262,7 @@ export function estimateJudgeRunUsd(
 
 export interface JudgeLaneContext {
   client: JudgeChatFn;
+  overrides?: PricingOverrides;
   model: string;
   ledger: BudgetLedger;
   /** The `judge_config_hash` to stamp on a row (per-row reader pins may differ on a backfill). */
@@ -282,6 +285,8 @@ export interface JudgeRowFields {
   /** First 200 chars of the completion. */
   judge_raw: string;
   judge_cost_usd: number | null;
+  judge_unknown_attempts?: number;
+  judge_unknown_hold_usd?: number;
   judge_attempts: number;
   judge_prompt_kind: JudgePromptKind;
   judge_prompt_version: string;
@@ -302,6 +307,8 @@ export interface JudgeErrorTelemetry {
   response_model: string | null;
   raw: string;
   cost_usd: number | null;
+  judge_unknown_attempts?: number;
+  judge_unknown_hold_usd?: number;
   attempts: number;
 }
 
@@ -334,6 +341,8 @@ export function errorJudgeFields(
     judge_model_snapshot: telemetry?.response_model ?? null,
     judge_raw: telemetry ? telemetry.raw.slice(0, JUDGE_RAW_MAX_CHARS) : '',
     judge_cost_usd: telemetry?.cost_usd ?? null,
+    ...(telemetry?.judge_unknown_attempts ? { judge_unknown_attempts: telemetry.judge_unknown_attempts } : {}),
+    ...(telemetry?.judge_unknown_hold_usd ? { judge_unknown_hold_usd: telemetry.judge_unknown_hold_usd } : {}),
     judge_attempts: telemetry?.attempts ?? 1,
     judge_prompt_kind: kind,
     judge_prompt_version: JUDGE_PROMPT_VERSION,
@@ -365,30 +374,68 @@ export async function judgeRow(
     judge_prompt_version: JUDGE_PROMPT_VERSION,
     judge_config_hash: configHash,
   };
-  const projected = estimateJudgeCallUsd(ctx.model, estimateTokens(prompt), JUDGE_MAX_TOKENS);
-  if (!ctx.ledger.canAfford(projected)) {
+  const promptTokens = estimateTokens(prompt);
+  const projected = estimateJudgeCallUsd(ctx.model, promptTokens, JUDGE_MAX_TOKENS, ctx.overrides);
+  let retryProjected = projected;
+  let activeHold = ctx.ledger.reserve(projected);
+  if (activeHold === null) {
     ctx.ledger.markSkipped();
     return { judge_skipped: 'budget', judge_model_snapshot: null, judge_raw: '', judge_cost_usd: null, judge_attempts: 0, ...common };
   }
-  const outcome = await runJudge({
-    client: ctx.client,
-    model: ctx.model,
-    prompt,
-    maxTokens: JUDGE_MAX_TOKENS,
-    temperature: JUDGE_TEMPERATURE,
-    parse: classifyJudgeResponse,
-    retries: ctx.retries,
-    backoffMs: ctx.backoffMs,
-    sleep: ctx.sleep,
-  });
-  ctx.ledger.record(outcome.cost_usd);
-  if (outcome.kind === 'error') return errorJudgeFields(ctx, kind, configHash, outcome, outcome);
+  let settledAny = false;
+  let outcome;
+  try {
+    outcome = await runJudge({
+      client: ctx.client,
+      model: ctx.model,
+      overrides: ctx.overrides,
+      prompt,
+      estimatedInputTokens: promptTokens,
+      maxTokens: JUDGE_MAX_TOKENS,
+      ...(ctx.ledger.maxUsd !== null ? { maxRetries: 0 } : {}),
+      temperature: JUDGE_TEMPERATURE,
+      parse: classifyJudgeResponse,
+      retries: ctx.retries,
+      backoffMs: ctx.backoffMs,
+      sleep: ctx.sleep,
+      initialHoldUsd: activeHold,
+      reserveRetry: () => {
+        const nextHold = ctx.ledger.reserve(retryProjected);
+        if (nextHold !== null) activeHold = nextHold;
+        return nextHold;
+      },
+      onAttemptSettled: (_idx, holdUsd, s) => {
+        settledAny = true;
+        activeHold = null;
+        if (s.reportedInputTokens > promptTokens) {
+          const measuredProj = estimateJudgeCallUsd(ctx.model, s.reportedInputTokens, JUDGE_MAX_TOKENS, ctx.overrides);
+          if (measuredProj !== null && (retryProjected === null || measuredProj > retryProjected)) retryProjected = measuredProj;
+        }
+        const unknownFloor = s.unbilled ? 0
+          : s.unknownHoldUsd > 0 ? Math.max(s.knownCostUsd === null ? (holdUsd ?? 0) : 0, s.unknownHoldUsd)
+          : (s.knownCostUsd === null ? (holdUsd ?? 0) : 0);
+        ctx.ledger.settleAttempt(holdUsd ?? 0, s.knownCostUsd, unknownFloor, s.unknownAttempts);
+      },
+    });
+  } finally {
+    if (activeHold !== null) {
+      ctx.ledger.settleAttempt(activeHold, null, Math.max(activeHold, projected ?? 0));
+      activeHold = null;
+    }
+    if (settledAny || outcome) ctx.ledger.recordRow(outcome?.cost_usd ?? null);
+  }
+  const unknown = {
+    ...(outcome.unknown_attempts ? { judge_unknown_attempts: outcome.unknown_attempts } : {}),
+    ...(outcome.unknown_hold_usd ? { judge_unknown_hold_usd: outcome.unknown_hold_usd } : {}),
+  };
+  if (outcome.kind === 'error') return errorJudgeFields(ctx, kind, configHash, outcome, { ...outcome, ...unknown });
   return {
     judge_correct: outcome.verdict === 'correct',
     judge_model_snapshot: outcome.response_model,
     judge_raw: outcome.raw.slice(0, JUDGE_RAW_MAX_CHARS),
     judge_cost_usd: outcome.cost_usd,
     judge_attempts: outcome.attempts,
+    ...unknown,
     ...common,
   };
 }
