@@ -21,7 +21,7 @@ export interface StubSourceRow {
 }
 
 export interface StubSourceMemberOptions {
-  /** Whether `default` holds a live page (listSourceRoutingRows' `default_has_pages`, countDefaultSourceSplit). */
+  /** Whether `default` holds a page (listSourceRoutingRows' `default_has_pages`, countDefaultSourceSplit). */
   defaultHasPages?: boolean | (() => boolean);
   /** Throw this from a member (by name) to simulate a failed read; return undefined to answer normally. */
   fail?: (member: string) => Error | undefined;
