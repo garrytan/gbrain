@@ -70,10 +70,12 @@ export async function readIdentitySiblingCandidates(exec: LegacyUnscopedRead, so
   const quarantined = q.excludeQuarantined ? sqlFragment` AND ${trustedSql(quarantineFilterFragment('pages'))}` : sqlFragment``;
   const like = `%: ${q.subject.replace(/[\\%_]/g, m => `\\${m}`)}`;
   const limit = Math.max(0, Math.floor(q.limit));
-  const { text, params } = renderFragment(sqlFragment`SELECT slug, title, type, frontmatter->>'identity' AS identity FROM pages
+  // Same shape as mentions/siblings.ts: both title arms indexed (idx_pages_title_lower_hash, idx_pages_trgm), sorted after.
+  const { text, params } = renderFragment(sqlFragment`WITH candidates AS MATERIALIZED (
+      SELECT slug, title, type, frontmatter->>'identity' AS identity FROM pages
       WHERE source_id = ${sourceId} AND deleted_at IS NULL AND type = ANY(${[...q.types]}::text[])
-        AND (lower(title) = ${q.subject} OR lower(title) LIKE ${like})${priv}${quarantined}
-      ORDER BY slug COLLATE "C" LIMIT ${limit}`);
+        AND (lower(title) = ${q.subject} OR title ILIKE ${like})${priv}${quarantined})
+    SELECT * FROM candidates ORDER BY slug COLLATE "C" LIMIT ${limit}`);
   return exec.executeRaw<SiblingCandidateRow>(text, params);
 }
 
