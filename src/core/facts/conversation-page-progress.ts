@@ -45,17 +45,21 @@ import type { FactVisibility } from './visibility.ts';
 
 /** Sentinel occurrence_id for whole-page progress; manifest occurrences start at 1. */
 export const WHOLE_PAGE_OCCURRENCE_ID = 0;
+/** Sentinel occurrence_id for in-flight whole-page replacement facts staged over standing prior facts (#7013, #12034). */
+export const WHOLE_PAGE_STAGING_OCCURRENCE_ID = -1;
 export const WHOLE_PAGE_PROGRESS_KIND = 'conversation_facts' as const;
 export const WHOLE_PAGE_PROGRESS_VERSION = CONVERSATION_EXTRACTOR_VERSION;
 
 const HEX_64_RE = /^[0-9a-f]{64}$/;
+const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/;
+const STAGING_KEY_RE = /^-1:\d+:[0-9a-f]{64}$/;
 const DECLINED_REASONS = new Set(['refusal', 'content_filter']);
-const OUTPUT_KEYS = new Set(['v', 'segment_count', 'completed', 'gate_blocked', 'newest_end']);
+const OUTPUT_KEYS = new Set(['v', 'segment_count', 'completed', 'gate_blocked', 'had_prior_facts', 'newest_end']);
 const WINDOW_KEYS = new Set(['ordinal', 'sha', 'facts', 'read', 'noise_skipped', 'noise_scrubbed', 'declined']);
 const DECLINED_KEYS = new Set(['start', 'end', 'reason']);
 const PROGRESS_UPSERT_KEYS = new Set(['action', 'segment_sha256_hex', 'context_hash_hex', 'output']);
 const PROGRESS_CLEAR_KEYS = new Set(['action']);
-const SEGMENTS_KEYS = new Set(['windows', 'moves', 'replace', 'live', 'relink_carry_all', 'prior_gate_blocked', 'dedup_same_page']);
+const SEGMENTS_KEYS = new Set(['windows', 'moves', 'replace', 'live', 'relink_carry_all', 'prior_gate_blocked', 'dedup_same_page', 'preserve_standing', 'rollback', 'rollback_on_gate_block', 'promote_after_live']);
 const SOURCE_WINDOW_KEYS = new Set(['occurrence_id', 'window_ordinal', 'window_text_sha']);
 
 function hasOnlyKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
@@ -66,7 +70,19 @@ function hasOnlyKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>)
 }
 
 function isIsoTimestamp(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && Number.isFinite(Date.parse(value));
+  return typeof value === 'string' && ISO_TIMESTAMP_RE.test(value) && Number.isFinite(Date.parse(value));
+}
+
+export function wholePageStagingWindow(window: SourceWindow): SourceWindow {
+  return { ...window, occurrence_id: WHOLE_PAGE_STAGING_OCCURRENCE_ID };
+}
+
+export function wholePageStagingKey(window: SourceWindow): string {
+  return sourceWindowKey(wholePageStagingWindow(window));
+}
+
+export function sha256Hex(text: string): string {
+  return bytesToHex(sha256Bytes(text));
 }
 
 /** One page whose extraction stopped mid-page due to a budget or abort cap (#12034). */
@@ -96,6 +112,7 @@ export interface WholePageProgressOutput {
   segment_count: number;
   completed: WholePageCompletedWindow[];
   gate_blocked?: boolean;
+  had_prior_facts?: boolean;
   newest_end: string | null;
 }
 
@@ -148,6 +165,7 @@ export function isValidWholePageProgressOutput(value: unknown): value is WholePa
   if (typeof segCount !== 'number' || !Number.isSafeInteger(segCount) || segCount < 1) return false;
   if (value.newest_end !== null && !isIsoTimestamp(value.newest_end)) return false;
   if (value.gate_blocked !== undefined && typeof value.gate_blocked !== 'boolean') return false;
+  if (value.had_prior_facts !== undefined && typeof value.had_prior_facts !== 'boolean') return false;
   if (!Array.isArray(value.completed) || value.completed.length > segCount) return false;
   const seen = new Set<number>();
   for (const item of value.completed) {
@@ -228,6 +246,18 @@ export function validateManagedSegmentsPublication(
   }
   if (value.dedup_same_page !== undefined && typeof value.dedup_same_page !== 'boolean') {
     return 'it carries malformed segment dedup flag';
+  }
+  if (value.preserve_standing !== undefined && typeof value.preserve_standing !== 'boolean') {
+    return 'it carries malformed segment preserve standing flag';
+  }
+  if (value.promote_after_live !== undefined && typeof value.promote_after_live !== 'boolean') {
+    return 'it carries malformed segment promote flag';
+  }
+  if (value.rollback !== undefined && (!Array.isArray(value.rollback) || value.rollback.some((k) => typeof k !== 'string' || !STAGING_KEY_RE.test(k)))) {
+    return 'it carries malformed segment rollback keys';
+  }
+  if (value.rollback_on_gate_block !== undefined && (!Array.isArray(value.rollback_on_gate_block) || value.rollback_on_gate_block.some((k) => typeof k !== 'string' || !STAGING_KEY_RE.test(k)))) {
+    return 'it carries malformed segment gate rollback keys';
   }
   if (!Array.isArray(value.moves)) return 'it carries malformed segment move entries';
   for (const m of value.moves) {
@@ -352,6 +382,7 @@ export function mergeWholePageProgressOutput(
   completedByOrdinal: ReadonlyMap<number, WholePageCompletedWindow>,
   gateBlocked: boolean,
   newestEnd: string | null,
+  hadPriorFacts?: boolean,
 ): WholePageProgressOutput {
   const completed = [...completedByOrdinal.values()].sort((a, b) => a.ordinal - b.ordinal);
   return {
@@ -359,43 +390,9 @@ export function mergeWholePageProgressOutput(
     segment_count: segmentCount,
     completed,
     ...(gateBlocked ? { gate_blocked: true } : {}),
+    ...(hadPriorFacts !== undefined ? { had_prior_facts: hadPriorFacts } : {}),
     newest_end: newestEnd,
   };
-}
-
-/**
- * Slugs among `pages` that hold a live in-flight whole-page progress row
- * (`occurrence_id = 0`, `state = 'partial'`) matching their current parser
- * version token (e.g. a `--force` run on a completed page that hit budget
- * mid-page). Excluded from `findFreshExtractionOutcomes` so a plain re-run
- * resumes and completes replacement instead of stranding partial progress.
- */
-export async function findInFlightWholePageProgressSlugs(
-  engine: BrainEngine,
-  pages: readonly Page[],
-  expectedTokens: ReadonlyMap<string, string>,
-): Promise<Set<string>> {
-  if (pages.length === 0) return new Set();
-  const inFlight = new Set<string>();
-  for (const page of pages) {
-    const token = expectedTokens.get(page.slug);
-    if (!token) continue;
-    const rows = await engine.readSegmentDerivations(page.id, {
-      kind: WHOLE_PAGE_PROGRESS_KIND,
-      occurrenceIds: [WHOLE_PAGE_OCCURRENCE_ID],
-    });
-    const row = rows.find((r) => r.occurrenceId === WHOLE_PAGE_OCCURRENCE_ID);
-    if (
-      row &&
-      row.version === WHOLE_PAGE_PROGRESS_VERSION &&
-      row.state === 'partial' &&
-      sameBytes(row.segmentSha256, sha256Bytes(token)) &&
-      isValidWholePageProgressOutput(row.output)
-    ) {
-      inFlight.add(page.slug);
-    }
-  }
-  return inFlight;
 }
 
 /**
@@ -427,7 +424,8 @@ export async function countPriorFactsForWholePageSnapshot(
   ) {
     return total;
   }
-  const inFlightKeys = row.output.completed.map((c) => `${WHOLE_PAGE_OCCURRENCE_ID}:${c.ordinal}:${c.sha}`);
+  const occId = row.output.had_prior_facts === true ? WHOLE_PAGE_STAGING_OCCURRENCE_ID : WHOLE_PAGE_OCCURRENCE_ID;
+  const inFlightKeys = row.output.completed.map((c) => `${occId}:${c.ordinal}:${c.sha}`);
   if (inFlightKeys.length === 0) return total;
   return countOutside(inFlightKeys);
 }

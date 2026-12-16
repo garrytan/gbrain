@@ -550,6 +550,14 @@ export interface ConversationSegmentsPublication {
   prior_gate_blocked?: boolean;
   /** Keep same-page capture deduplication active when prior unanchored rows of this page are not being retired (#12034). */
   dedup_same_page?: boolean;
+  /** Whole-page replacement over pre-existing standing prior facts (#7013): withhold non-outcome rows if gate-blocked. */
+  preserve_standing?: boolean;
+  /** In-flight whole-page staging keys (`-1:*`) to expire unconditionally on rollback/abort without touching standing rows. */
+  rollback?: readonly string[];
+  /** In-flight whole-page staging keys (`-1:*`) to expire if write-gate blocks this publication. */
+  rollback_on_gate_block?: readonly string[];
+  /** Retire standing facts via `live` BEFORE promoting staging keys via `moves` (atomic `-1:*` -> `0:*` swap). */
+  promote_after_live?: boolean;
 }
 
 const STAMP_BATCH_ROWS = 1000;
@@ -635,8 +643,8 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
     AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.expired_at IS NULL AND NOT (f.source = ANY($3::text[]))`, [sourceId, slug, [...AUDIT_ROW_SOURCES]]);
   const hasActive = Number(active?.n ?? 0) > 0;
   const retire = !segments && (!hasActive || (opts.scope === 'full' && !gateBlocked && kept.some(({ row }) => !OUTCOME_SOURCES.has(row.source))));
-  const segGateBlocked = !!segments && effectiveGateBlocked && hasActive;
-  const replacingPage = retire || (!!segments && !effectiveGateBlocked && !segments.dedup_same_page);
+  const segGateBlocked = !!segments?.preserve_standing && effectiveGateBlocked && hasActive;
+  const replacingPage = retire || (!!segments && !segGateBlocked && !segments.dedup_same_page);
   // Only bypass same-page capture dedup when this publication is retiring prior rows of slug; gate-blocked and window-only batches deduplicate against retained rows.
   const scope = { engine: tx, sourceId, lane: CONVERSATION_FACTS_SOURCE_PREFIX, sessionId: null, anchor: null, ...(replacingPage ? { replacingPage: slug } : {}) };
   const published: typeof kept = [];
@@ -658,9 +666,19 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
     if (retire) return replaceConversationFacts(tx, sourceId, slug, published.map(({ row }) => row), { skipRelinkCarry: true });
     let retiredWindows = 0;
     if (segments) {
-      retiredWindows += await moveSourceWindows(tx, sourceId, slug, segments.moves);
-      if (segments.replace.length && !effectiveGateBlocked) retiredWindows += await clearConversationFacts(tx, sourceId, slug, { keys: segments.replace, keep: false, unanchored: false });
-      if (segments.live && !effectiveGateBlocked) retiredWindows += await clearConversationFacts(tx, sourceId, slug, { keys: segments.live, keep: true, unanchored: true });
+      const rollbackKeys = effectiveGateBlocked
+        ? [...(segments.rollback ?? []), ...(segments.rollback_on_gate_block ?? [])]
+        : [...(segments.rollback ?? [])];
+      if (rollbackKeys.length) retiredWindows += await clearConversationFacts(tx, sourceId, slug, { keys: rollbackKeys, keep: false, unanchored: false });
+      if (segments.promote_after_live) {
+        if (segments.live && !effectiveGateBlocked) retiredWindows += await clearConversationFacts(tx, sourceId, slug, { keys: segments.live, keep: true, unanchored: true });
+        if (segments.moves.length && !effectiveGateBlocked) retiredWindows += await moveSourceWindows(tx, sourceId, slug, segments.moves);
+        if (segments.replace.length && !effectiveGateBlocked) retiredWindows += await clearConversationFacts(tx, sourceId, slug, { keys: segments.replace, keep: false, unanchored: false });
+      } else {
+        if (segments.moves.length && !(segments.preserve_standing && effectiveGateBlocked)) retiredWindows += await moveSourceWindows(tx, sourceId, slug, segments.moves);
+        if (segments.replace.length && !effectiveGateBlocked) retiredWindows += await clearConversationFacts(tx, sourceId, slug, { keys: segments.replace, keep: false, unanchored: false });
+        if (segments.live && !effectiveGateBlocked) retiredWindows += await clearConversationFacts(tx, sourceId, slug, { keys: segments.live, keep: true, unanchored: true });
+      }
     }
     const outcomes = published.some(({ row }) => OUTCOME_SOURCES.has(row.source))
       ? await tx.deleteConversationOutcomeRows(sourceId, slug) : [];

@@ -77,8 +77,8 @@ import { configureGatewayIfUninitialized, isAvailable, withBudgetTracker } from 
 import { writeDerivedFacts } from '../core/persistence/derived-facts.ts';
 import { managedPersistenceEnabled } from '../core/persistence/ownership.ts';
 import { countConversationFacts, countConversationFactsOutside, enqueueManagedPage, flushManagedBatch, managedConversationPublisher, notePurgedSkips, publishConversationFacts, startManagedPage, stopsRun, type ConversationScope, type ConversationSegmentsPublication, type ManagedConversationPublisher } from '../core/facts/conversation-publication.ts';
-import { buildWholePageProgressContext, clearWholePageProgress, countPriorFactsForWholePageSnapshot, filterDryRunRemainingSegments, findInFlightWholePageProgressSlugs, formatBudgetCutSummaryLines, mergeBudgetCutResultCounts, mergeWholePageProgressOutput, readWholePageProgress, sourceWindowKey, wholePageProgressDerivationInput, type BudgetCutPage, type ManagedWholePageProgress, type WholePageProgressOutput } from '../core/facts/conversation-page-progress.ts';
-import { runWholePageSegmentLoop } from '../core/facts/conversation-page-runner.ts';
+import { buildWholePageProgressContext, clearWholePageProgress, countPriorFactsForWholePageSnapshot, filterDryRunRemainingSegments, formatBudgetCutSummaryLines, isValidWholePageProgressOutput, mergeBudgetCutResultCounts, mergeWholePageProgressOutput, readWholePageProgress, sha256Hex, wholePageProgressDerivationInput, WHOLE_PAGE_OCCURRENCE_ID, WHOLE_PAGE_PROGRESS_KIND, WHOLE_PAGE_PROGRESS_VERSION, type BudgetCutPage, type ManagedWholePageProgress, type WholePageProgressOutput } from '../core/facts/conversation-page-progress.ts';
+import { buildFinalWholePageSegments, runWholePageSegmentLoop } from '../core/facts/conversation-page-runner.ts';
 import { ConversationRunClaims, listConversationPagesBySlug } from '../core/facts/conversation-enumeration.ts';
 import { BudgetTracker, BudgetExhausted, loadPricingOverrides, type BudgetReason, type NoPricingGuidance } from '../core/budget/budget-tracker.ts';
 import { noPricingMessage } from '../core/budget/no-pricing.ts';
@@ -792,13 +792,11 @@ export async function findFreshExtractionOutcomes(
 ): Promise<Map<string, DurableExtractionOutcome>> {
   if (pages.length === 0) return new Map();
   const expected = new Map<string, string>();
-  const refreshed: Page[] = [];
   for (const page of pages) {
     // Batch enumeration can already be stale. Refresh before deciding to skip
     // so an edit between listPages and this check cannot match an old marker.
     const current = await engine.getPage(page.slug, { sourceId });
     if (!current) continue;
-    refreshed.push(current);
     const token = hasRawTranscriptSidecar(current)
       ? (await preparePageSnapshot(engine, current, { allowSidecar: opts.allowSidecar })).versionToken
       : regularPageVersionToken(current);
@@ -809,19 +807,28 @@ export async function findFreshExtractionOutcomes(
     source: string;
     source_session: string | null;
     context: string | null;
+    progress_sha: string | null;
+    progress_output: unknown;
   }>(
-    `SELECT source_markdown_slug AS slug, source, source_session, context
-       FROM facts
-      WHERE source_id = $1
-        AND source_markdown_slug = ANY($2::text[])
-        AND source = ANY($3::text[]) AND expired_at IS NULL
-      ORDER BY source_markdown_slug,
-        CASE WHEN source = $4 THEN 0 ELSE 1 END`,
+    `SELECT f.source_markdown_slug AS slug, f.source, f.source_session, f.context,
+            encode(d.segment_sha256, 'hex') AS progress_sha, d.output AS progress_output
+       FROM facts f
+       LEFT JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NULL
+       LEFT JOIN page_segment_derivations d ON d.page_id = p.id
+         AND d.pipeline = $5 AND d.occurrence_id = $6 AND d.pipeline_version = $7 AND d.state = 'partial'
+      WHERE f.source_id = $1
+        AND f.source_markdown_slug = ANY($2::text[])
+        AND f.source = ANY($3::text[]) AND f.expired_at IS NULL
+      ORDER BY f.source_markdown_slug,
+        CASE WHEN f.source = $4 THEN 0 ELSE 1 END`,
     [
       sourceId,
       pages.map((page) => page.slug),
       [TERMINAL_AUDIT_SOURCE, NON_EXTRACTABLE_AUDIT_SOURCE],
       TERMINAL_AUDIT_SOURCE,
+      WHOLE_PAGE_PROGRESS_KIND,
+      WHOLE_PAGE_OCCURRENCE_ID,
+      WHOLE_PAGE_PROGRESS_VERSION,
     ],
   );
   const outcomes = new Map<string, DurableExtractionOutcome>();
@@ -829,14 +836,12 @@ export async function findFreshExtractionOutcomes(
     if (outcomes.has(row.slug)) continue;
     const token = expected.get(row.slug);
     if (!token || row.source_session !== outcomeSession(row.source, row.slug, token) || shouldReopenNoiseOutcome(row.context, opts.scrubberMode)) continue;
+    const progOut = typeof row.progress_output === 'string' ? (() => { try { return JSON.parse(row.progress_output); } catch { return null; } })() : row.progress_output;
+    if (row.progress_sha && row.progress_sha === sha256Hex(token) && isValidWholePageProgressOutput(progOut)) continue;
     outcomes.set(
       row.slug,
       row.source === TERMINAL_AUDIT_SOURCE ? 'complete' : 'non_extractable',
     );
-  }
-  if (outcomes.size > 0) {
-    const inFlight = await findInFlightWholePageProgressSlugs(engine, refreshed.filter((p) => outcomes.has(p.slug)), expected);
-    for (const slug of inFlight) outcomes.delete(slug);
   }
   return outcomes;
 }
@@ -1024,9 +1029,10 @@ async function processPage(
   }
   const inScope = (list: typeof segments) => list.reduce((n, seg) => n + seg.messages.length, 0);
   const relinkCarryAll = inScope(segments) === inScope(allSegments);
+  const hadPriorFacts = prior ? prior.had_prior_facts === true : (await countConversationFacts(state.engine, state.sourceId, page.slug)) > 0;
   const entityHints = await conversationEntityHints(state.engine, state.sourceId, page.slug, factVisibility); // #6731
   const loop = await runWholePageSegmentLoop({
-    state, snapshot, segments, progressCtx, prior, managedStart: managed?.start ?? null, relinkCarryAll, entityHints,
+    state, snapshot, segments, progressCtx, prior, managedStart: managed?.start ?? null, relinkCarryAll, hadPriorFacts, entityHints,
     checkCurrent: (db) => snapshotIsCurrent(db, state.sourceId, snapshot, { allowSidecar: !state.disableSidecarRead }),
   });
   if (loop.abortedChanged) return { newEndIso: null };
@@ -1077,14 +1083,9 @@ async function processPage(
     return { newEndIso: null };
   }
 
-  const canCollect = scope === 'full' && loop.totalExtractedFacts > 0 && !loop.gateBlocked;
-  const liveKeys = fullyProcessed && canCollect
-    ? progressCtx.windows.filter((_, i) => (loop.completedByOrdinal.get(i)?.facts ?? 0) > 0).map(sourceWindowKey) : null;
-  const windowOnlyFinal = !relinkCarryAll || scope === 'window' || loop.gateBlocked;
-  const segmentsPub: ConversationSegmentsPublication | undefined = loop.windowedMode
-    ? { windows: loop.pendingWindows, moves: [], replace: windowOnlyFinal ? [] : loop.pendingReplace, live: liveKeys, ...(relinkCarryAll && !windowOnlyFinal ? { relink_carry_all: true } : {}), ...(loop.gateBlocked ? { prior_gate_blocked: true } : {}), ...(windowOnlyFinal ? { dedup_same_page: true } : {}) } : undefined;
+  const segmentsPub = buildFinalWholePageSegments({ loop, progressCtx, scope, relinkCarryAll, fullyProcessed });
   const partialProgressOut = !fullyProcessed && loop.windowedMode
-    ? mergeWholePageProgressOutput(segments.length, loop.completedByOrdinal, loop.gateBlocked, loop.newestEnd) : null;
+    ? mergeWholePageProgressOutput(segments.length, loop.completedByOrdinal, loop.gateBlocked, loop.newestEnd, loop.hadPriorFacts) : null;
   const managedProgress: ManagedWholePageProgress | undefined = partialProgressOut
     ? { action: 'upsert', segment_sha256_hex: progressCtx.segmentSha256Hex, context_hash_hex: progressCtx.contextHashHex, output: partialProgressOut }
     : fullyProcessed ? { action: 'clear' } : undefined;
