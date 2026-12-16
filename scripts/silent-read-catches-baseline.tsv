@@ -1094,7 +1094,6 @@ src/core/friction.ts#readTranscriptAt	catch_empty	1
 src/core/function-search-path.ts#pinTempLast	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/funnel.ts#recordFunnelEvent	catch_empty	1
 src/core/generations/config.ts#readGenerationsConfig>read	promise_catch_empty	1
-src/core/generations/publish.ts#publishGeneration	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/git-first-commit.ts#gitFirstCommitDates	catch_empty	1
 src/core/git-remote.ts#gitStateExists	catch_empty	1
 src/core/git/background-publish.ts#backgroundPublish	catch_empty	1
@@ -1768,7 +1767,6 @@ src/core/search/keyword-paging.ts#keywordOnlyBounds<anon@2>	promise_catch_empty	
 src/core/search/mode.ts#loadSearchModeConfig>safeGet	catch_empty	1
 src/core/search/modes-report.ts#buildModesReport	catch_empty	1
 src/core/search/page-rank-cut.ts#readConfig	catch_empty	1
-src/core/search/private-visibility.ts#remotePrivacyRelaxed	catch_empty	1
 src/core/search/projection-statistics.ts#analyzeChunkColumns	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/search/projection-statistics.ts#chunkStatisticsStillCurrent	catch_empty	1
 src/core/search/projection-statistics.ts#refreshChunkStatistics	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
@@ -1912,7 +1910,6 @@ src/core/source-health.ts#jobCountsBySource	catch_empty	1
 src/core/source-health.ts#loadSyncFreshnessSources	capability_refusal_swallowed	2
 src/core/source-resolver.ts#nearestSourceId	catch_empty	1
 src/core/source-resolver.ts#readDotfileWalk	catch_empty	1
-src/core/source-resolver.ts#requestSourceRows<anon@1>	promise_catch_empty	1
 src/core/source-resolver.ts#resolveSourceIdChain	promise_catch_empty	1
 src/core/source-resolver.ts#resolveSourceWithTierChain	promise_catch_empty	1
 src/core/source-resolver.ts#refusedSourceTarget	promise_catch_empty	1	fail-closed, not an empty answer: a failed listAllSources returns null, which refusedSourceTarget turns into true (refuse the command), so a read failure never falls back to the cross-source view (Rust engine CLI connect, #9946)
@@ -2069,7 +2066,6 @@ src/shadow/follow-status.ts#readFollowerFile	catch_empty	1	added on the shadow f
 src/shadow/reconcile.ts#Reconciler.tick	catch_empty	1	added on the shadow follow branch (rust-engine/shadow-follow) before it merged this guard; known debt, fix by a typed degraded marker
 src/shadow/seed.ts#readSeedRecord	catch_empty	1	added on the shadow seed branch (rust-engine/shadow-s3) before it merged this guard; known debt, fix by a typed degraded marker
 src/shadow/state.ts#readShadowState	catch_empty	1	shadow mode code written before master added this guard; known debt, fix by a typed degraded marker
-src/core/source-resolver.ts#pickSoleNonDefaultSource	catch_empty	1	the sole-source read is a typed engine member now; the handler is unchanged from the raw read it replaced (it rethrows a capability refusal first)
 src/core/rust-engine.ts#RustEngine._forceEnd	promise_catch_empty	2	Rust landing part B (transactions): Rust engine cleanup after a failure, where the original error is rethrown next; a failed rollback or close must not hide it
 src/core/rust-engine.ts#RustEngine._openGatedTransaction	promise_catch_empty	4	Rust landing part B (transactions): Rust engine cleanup after a failure, where the original error is rethrown next; a failed rollback or close must not hide it
 src/core/page-window/segmented.ts#writePageViewDigest	capability_refusal_swallowed	1

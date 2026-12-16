@@ -42,7 +42,7 @@ export const help: CliHelpSpec = {
     { name: '--max-cost', type: 'number', desc: 'Alias of --max-usd.', consent: ['paid'] },
     { name: '--target-score', type: 'number', desc: 'Brain score the job steps aim for (default 90).' },
     { name: '--max-jobs', type: 'number', desc: 'Submit at most this many job steps.' },
-    { name: '--no-embed', type: 'boolean', desc: 'Repair steps re-seal or stamp text only (no paid embeddings).' },
+    { name: '--no-embed', type: 'boolean', desc: 'Repair steps skip their own inline embedding. Repairs that republish pages (timeline, visibility and the other effect kinds) still re-embed what they publish, and the plan marks them paid.' },
     { name: '--resume', type: 'string', desc: 'Resume a budget-stopped --remediate run (optionally naming its plan_hash).' },
   ],
   examples: [

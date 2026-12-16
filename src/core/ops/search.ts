@@ -61,7 +61,7 @@ import { entitySavedFacts, stripCollapseColumns } from '../search/entity-facts.t
 import { FACT_MATCH_STOPWORDS, matchingSavedFacts } from '../search/saved-facts-match.ts';
 import { collapseFactReads } from '../facts/capture-dedup.ts';
 import { mentionCoverageNotice, readMentionCoverage } from '../mentions/coverage.ts';
-import { keepEnumeratedRows, keywordCountMeta, keywordOnlyBounds, parseSearchPaging, queryKeywordCountFilters, queryUnlistedCountFilters, readKeywordPage, startKeywordCount, withCountMeta } from '../search/keyword-paging.ts';
+import { keepEnumeratedRows, keywordCountMeta, keywordOnlyBounds, parseSearchPaging, queryKeywordCountFilters, queryUnlistedCountFilters, readKeywordPage, runKeywordOnlySearch, startKeywordCount, withCountMeta } from '../search/keyword-paging.ts';
 import { searchLimitCap } from '../search/eval-pool-depth.ts';
 import { heldFilesNotice, stampHeldHits } from '../persistence/held-reads.ts';
 import { opError } from './contract.ts';
@@ -808,15 +808,17 @@ const search: Operation = {
       }
       const lexicalDone = Promise.withResolvers<void>();
       const keywordCount = page || ops.ftsExclusionsOmitted ? null : timings.overlap('keyword_count', startKeywordCount(ctx.engine, ops.compiledWebsearchQuery, undefined, keywordOpts, lexicalDone.promise));
-      let keywordBound: DegradedStageEntry | undefined;
-      const bounds = page ? {} : await keywordOnlyBounds(ctx.engine, ops.compiledWebsearchQuery, bound => { keywordBound = bound; }, setup);
+      const keywordDegraded: DegradedStageEntry[] = [];
+      const addKeywordDegraded = (entry: DegradedStageEntry) => { if (!keywordDegraded.some(d => d.stage === entry.stage)) keywordDegraded.push(entry); };
+      const bounds = page ? {} : await keywordOnlyBounds(ctx.engine, ops.compiledWebsearchQuery, addKeywordDegraded, setup);
       const kwLimit = !page && ops.hasExclusions ? Math.min(limit * 2, searchLimitCap()) : limit;
-      const rawKw = page ? page.rows : filterExcludedRows(dedupResults(await timings.stage('lexical', () => ctx.engine.searchKeyword(ops.compiledWebsearchQuery, { limit: kwLimit, offset, ...keywordOpts, ...bounds })).finally(lexicalDone.resolve)), ops).slice(0, limit);
+      const rawKw = page ? page.rows : filterExcludedRows(dedupResults(await timings.stage('lexical', () => runKeywordOnlySearch(ctx.engine, ops.compiledWebsearchQuery, { limit: kwLimit, offset, ...keywordOpts, ...bounds }, addKeywordDegraded)).finally(lexicalDone.resolve)), ops).slice(0, limit);
+      if (page?.bound) addKeywordDegraded(page.bound);
       const results = await keepFrontmatterMatches(ctx.engine, rawKw.map(r => ({ ...r })), where);
       await stampKeywordRows(ctx, results, { ...scope, excludePrivate }, queryText, startedAt, timings, paging.match === 'keyword' && !names);
       return evidenceOutput(ctx, p, results, plan, { ...scope, excludePrivate }, null, snippetCap, timings,
         async (rows, operatorMeetings) => withCountMeta(withCountMeta(await buildRetrievalResponseMeta(ctx, scope, ops.cleanQuery, rows, null, { conceptHint: true, types, typeFilterNotice: typeFilter.notice, filterHintFor: { op: 'search', p }, timings, operatorMeetings, operators: ops }),
-          page ?? (keywordCount ? keywordCountMeta(await timings.part('response', 'keyword_count', () => keywordCount), offset + limit) : { meta: {} })), { meta: {}, degraded: keywordBound ?? page?.bound }), page !== null, undefined, ops);
+          page ?? (keywordCount ? keywordCountMeta(await timings.part('response', 'keyword_count', () => keywordCount), offset + limit) : { meta: {} })), { meta: {}, degraded: keywordDegraded }), page !== null, undefined, ops);
     }
 
     let capturedMeta: HybridSearchMeta | null = null;
