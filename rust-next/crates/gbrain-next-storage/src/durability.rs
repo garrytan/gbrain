@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -121,6 +121,22 @@ pub trait StorageHooks: Send + Sync + fmt::Debug {
     /// Clears init-in-progress marker once initial store tables are committed.
     fn clear_init_marker(&self) -> io::Result<()> {
         Ok(())
+    }
+    /// Returns a bounded content fingerprint of `poison.marker` when present, or `None` when absent.
+    fn poison_marker_fingerprint(&self) -> io::Result<Option<String>> {
+        Ok(if self.has_poison_marker()? {
+            Some("present".into())
+        } else {
+            None
+        })
+    }
+    /// Returns a bounded content fingerprint of `.dirty.marker` when present, or `None` when absent.
+    fn dirty_marker_fingerprint(&self) -> io::Result<Option<String>> {
+        Ok(if self.has_dirty_marker()? {
+            Some("present".into())
+        } else {
+            None
+        })
     }
 }
 
@@ -243,12 +259,19 @@ impl StorageHooks for OsStorageHooks {
         path_entry_exists(&self.dir.join(DIRTY_MARKER_FILE_NAME))
     }
     fn set_dirty_marker(&self) -> io::Result<()> {
-        let b = format!("pid={}\n", std::process::id());
+        let seq = CORRELATION_SEQ.fetch_add(1, Ordering::Relaxed);
+        let b = format!("pid={} seq={seq}\n", std::process::id());
         atomic_write_0600(
             &self.dir,
             &self.dir.join(DIRTY_MARKER_FILE_NAME),
             b.as_bytes(),
         )
+    }
+    fn poison_marker_fingerprint(&self) -> io::Result<Option<String>> {
+        read_marker_fingerprint(&self.dir.join(POISON_MARKER_FILE_NAME))
+    }
+    fn dirty_marker_fingerprint(&self) -> io::Result<Option<String>> {
+        read_marker_fingerprint(&self.dir.join(DIRTY_MARKER_FILE_NAME))
     }
     fn clear_dirty_marker(&self) -> io::Result<()> {
         match fs::remove_file(self.dir.join(DIRTY_MARKER_FILE_NAME)) {
@@ -293,13 +316,11 @@ pub fn run_open_durability_probe(
     match hooks.probe_full_sync() {
         Ok(()) => Ok(true),
         Err(e) if is_durability_unsupported(&e) => match requested {
-            DurabilityMode::FullSync => Err(StorageError::StoreUnreadable {
-                reason: StoreUnreadableReason::DurabilityUnsupported,
-                message: format!("open-time full-sync probe unsupported ({e}); refusing downgrade"),
-                remediation: Some(
-                    "opt in explicitly with DurabilityMode::Barrier (durable=false)".into(),
-                ),
-            }),
+            DurabilityMode::FullSync => Err(StorageError::unreadable(
+                StoreUnreadableReason::DurabilityUnsupported,
+                format!("open-time full-sync probe unsupported ({e}); refusing downgrade"),
+                Some("opt in explicitly with DurabilityMode::Barrier (durable=false)"),
+            )),
             DurabilityMode::Barrier => Ok(false),
         },
         Err(e) => Err(StorageError::io(format!(
@@ -315,6 +336,32 @@ pub(crate) fn tighten_fd_mode(file: &File, expected: u32) -> io::Result<()> {
         file.set_permissions(fs::Permissions::from_mode(expected))?;
     }
     Ok(())
+}
+
+fn read_marker_fingerprint(path: &Path) -> io::Result<Option<String>> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut opts,
+        (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
+            .bits()
+            .cast_signed(),
+    );
+    let f = match opts.open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !f.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "marker path is not a regular file",
+        ));
+    }
+    let mut buf = Vec::new();
+    f.take(512).read_to_end(&mut buf)?;
+    Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
 }
 
 pub(crate) fn path_entry_exists(path: &Path) -> io::Result<bool> {

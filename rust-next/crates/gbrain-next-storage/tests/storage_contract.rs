@@ -3321,6 +3321,319 @@ fn t22_pass4_pre_upgrade_same_ts_and_backfill_corruption() {
         );
         st.close().unwrap();
     }
+
+    // 3. p5/specialist-batched#2: out-of-range batch_index (>= expected_batches > 0),
+    //    multi-row expected_batches=0 + valid row, and mismatched non-zero expected_batches!
+    let corrupt_cases: [(&str, Vec<BatchReceipt>); 3] = [
+        (
+            "run-oob",
+            vec![BatchReceipt {
+                source_id: s.clone(),
+                run_id: txt("run-oob"),
+                batch_index: 2,
+                expected_batches: 2,
+                item_count: 1,
+                status: BatchReceiptStatus::Committed,
+                recorded_at_us: ts(100),
+            }],
+        ),
+        (
+            "run-zero-plus-valid",
+            vec![
+                BatchReceipt {
+                    source_id: s.clone(),
+                    run_id: txt("run-zero-plus-valid"),
+                    batch_index: 0,
+                    expected_batches: 0,
+                    item_count: 1,
+                    status: BatchReceiptStatus::Committed,
+                    recorded_at_us: ts(100),
+                },
+                BatchReceipt {
+                    source_id: s.clone(),
+                    run_id: txt("run-zero-plus-valid"),
+                    batch_index: 1,
+                    expected_batches: 2,
+                    item_count: 1,
+                    status: BatchReceiptStatus::Committed,
+                    recorded_at_us: ts(101),
+                },
+            ],
+        ),
+        (
+            "run-mismatch-nonzero",
+            vec![
+                BatchReceipt {
+                    source_id: s.clone(),
+                    run_id: txt("run-mismatch-nonzero"),
+                    batch_index: 0,
+                    expected_batches: 2,
+                    item_count: 1,
+                    status: BatchReceiptStatus::Committed,
+                    recorded_at_us: ts(100),
+                },
+                BatchReceipt {
+                    source_id: s.clone(),
+                    run_id: txt("run-mismatch-nonzero"),
+                    batch_index: 1,
+                    expected_batches: 3,
+                    item_count: 1,
+                    status: BatchReceiptStatus::Committed,
+                    recorded_at_us: ts(101),
+                },
+            ],
+        ),
+    ];
+    for (run_name, rows) in corrupt_cases {
+        let dir_case = temp_dir(&format!("p5-corrupt-{run_name}"));
+        let st_init = Storage::open(&dir_case, OpenOptions::default()).unwrap();
+        st_init.close().unwrap();
+        {
+            let db = redb::Database::open(dir_case.join(STORE_FILE_NAME)).unwrap();
+            let tx = db.begin_write().unwrap();
+            {
+                let mut br = tx.open_table(gbrain_next_storage::BATCH_RECEIPTS).unwrap();
+                for row in &rows {
+                    let mut k = format!("crm\0{run_name}\0").into_bytes();
+                    k.extend_from_slice(&row.batch_index.to_be_bytes());
+                    br.insert(k.as_slice(), row.encode().as_slice()).unwrap();
+                }
+            }
+            tx.commit().unwrap();
+            db.close().unwrap();
+        }
+        let st = Storage::open(&dir_case, OpenOptions::default()).unwrap();
+        let err = st
+            .commit(&WriteBatch::new(req(&format!("trig-{run_name}"))).push(
+                WriteOp::RecordBatchReceipt(BatchReceipt {
+                    source_id: s.clone(),
+                    run_id: txt(run_name),
+                    batch_index: 3,
+                    expected_batches: 4,
+                    item_count: 1,
+                    status: BatchReceiptStatus::Committed,
+                    recorded_at_us: ts(105),
+                }),
+            ))
+            .unwrap_err();
+        assert!(
+            matches!(err, StorageError::StoreCorrupt { .. }),
+            "case {run_name} must trigger StoreCorrupt during W34 backfill, got: {err:?}"
+        );
+        st.close().unwrap();
+        let _ = std::fs::remove_dir_all(&dir_case);
+    }
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&dir_corrupt);
+}
+
+#[test]
+fn t23_step11_w34_stale_run_and_readonly_poison_barrier() {
+    let dir = temp_dir("step11-w34-ro");
+    let s = src("crm");
+
+    // 1. adversarial-native#1: newer active failed run-2 (t=2000) MUST NOT be hijacked by delayed
+    //    older run-1 arriving with batch 0 at t=1000 and batch 1 at t=2500!
+    {
+        let st = Storage::open(&dir, OpenOptions::default()).unwrap();
+        st.commit(
+            &WriteBatch::new(req("r2-b0-fail")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+                source_id: s.clone(),
+                run_id: txt("run-2"),
+                batch_index: 0,
+                expected_batches: 2,
+                item_count: 10,
+                status: BatchReceiptStatus::Failed,
+                recorded_at_us: ts(2000),
+            })),
+        )
+        .unwrap();
+        st.commit(
+            &WriteBatch::new(req("r1-b0-stale")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+                source_id: s.clone(),
+                run_id: txt("run-1"),
+                batch_index: 0,
+                expected_batches: 2,
+                item_count: 10,
+                status: BatchReceiptStatus::Committed,
+                recorded_at_us: ts(1000),
+            })),
+        )
+        .unwrap();
+        st.commit(
+            &WriteBatch::new(req("r1-b1-late")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+                source_id: s.clone(),
+                run_id: txt("run-1"),
+                batch_index: 1,
+                expected_batches: 2,
+                item_count: 10,
+                status: BatchReceiptStatus::Committed,
+                recorded_at_us: ts(2500),
+            })),
+        )
+        .unwrap();
+        assert!(
+            !st.compute_completeness(std::slice::from_ref(&s))
+                .unwrap()
+                .structured_index_complete,
+            "stale run-1 (first_ts=1000) delivering b1 at t=2500 must NOT hijack active failed run-2 (t=2000)"
+        );
+
+        // Out-of-order single-run arrival lowers first_recorded_at_us via min():
+        // run-3 b1 at t=5000, then b0 at t=3000 -> run-3.first_ts becomes 3000,
+        // so newer run-4 starting at t=4000 (Failed) supersedes run-3!
+        st.commit(
+            &WriteBatch::new(req("r3-b1")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+                source_id: s.clone(),
+                run_id: txt("run-3"),
+                batch_index: 1,
+                expected_batches: 2,
+                item_count: 10,
+                status: BatchReceiptStatus::Committed,
+                recorded_at_us: ts(5000),
+            })),
+        )
+        .unwrap();
+        st.commit(
+            &WriteBatch::new(req("r3-b0")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+                source_id: s.clone(),
+                run_id: txt("run-3"),
+                batch_index: 0,
+                expected_batches: 2,
+                item_count: 10,
+                status: BatchReceiptStatus::Committed,
+                recorded_at_us: ts(3000),
+            })),
+        )
+        .unwrap();
+        assert!(
+            st.compute_completeness(std::slice::from_ref(&s))
+                .unwrap()
+                .structured_index_complete
+        );
+        st.commit(
+            &WriteBatch::new(req("r4-b0-fail")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+                source_id: s.clone(),
+                run_id: txt("run-4"),
+                batch_index: 0,
+                expected_batches: 1,
+                item_count: 10,
+                status: BatchReceiptStatus::Failed,
+                recorded_at_us: ts(4000),
+            })),
+        )
+        .unwrap();
+        assert!(
+            !st.compute_completeness(std::slice::from_ref(&s))
+                .unwrap()
+                .structured_index_complete,
+            "run-4 (t=4000) must supersede run-3 whose lowered first_recorded_at_us is 3000"
+        );
+        st.close().unwrap();
+    }
+
+    // 2. adversarial-native#2 + #6: ReadOnly handle must NOT over-claim durable=true, and MUST fail
+    //    closed when poison.marker appears or live writer terminates uncleanly after ReadOnly open!
+    let dir_ro = temp_dir("step11-ro-poison");
+    {
+        let rw = Storage::open(&dir_ro, OpenOptions::default()).unwrap();
+        rw.commit(
+            &WriteBatch::new(req("p1")).push(WriteOp::UpsertPage(Box::new(page_input(
+                1,
+                "crm",
+                "p1",
+                "ro-visible",
+                PolicyKey::public_world(src("crm")),
+            )))),
+        )
+        .unwrap();
+        let ro = Storage::open(
+            &dir_ro,
+            OpenOptions {
+                mode: OpenMode::ReadOnly,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        // adversarial-native#6 / outside-voice#9: ReadOnly does not probe full-sync -> durable=false
+        assert!(
+            !ro.is_durable(),
+            "ReadOnly handle must not claim durable=true without probing"
+        );
+        assert!(
+            !ro.health().unwrap().durable,
+            "ReadOnly health().durable must be false"
+        );
+        assert!(ro.get_page_meta(pid(1), &local_scope()).is_ok());
+
+        // Scenario B1: writer hits fsync EIO and writes poison.marker -> already-open ReadOnly MUST fail closed!
+        std::fs::write(
+            dir_ro.join(gbrain_next_storage::POISON_MARKER_FILE_NAME),
+            b"gnx-io-sim-1\n",
+        )
+        .unwrap();
+        let err = ro.get_page_meta(pid(1), &local_scope()).unwrap_err();
+        assert!(
+            matches!(err, StorageError::KernelPoisoned { .. }),
+            "already-open ReadOnly must fail closed with KernelPoisoned when poison.marker appears, got: {err:?}"
+        );
+        ro.close().unwrap();
+
+        // Scenario B3: a fresh ReadOnly opened AFTER poison.marker (runs d33 + integrity check) works,
+        // until a NEW poison.marker replaces it!
+        let ro_after = Storage::open(
+            &dir_ro,
+            OpenOptions {
+                mode: OpenMode::ReadOnly,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(ro_after.health().unwrap().recovery_barrier_ran);
+        assert!(ro_after.get_page_meta(pid(1), &local_scope()).is_ok());
+        std::fs::write(
+            dir_ro.join(gbrain_next_storage::POISON_MARKER_FILE_NAME),
+            b"gnx-io-sim-2\n",
+        )
+        .unwrap();
+        let err2 = ro_after.get_page_meta(pid(1), &local_scope()).unwrap_err();
+        assert!(
+            matches!(err2, StorageError::KernelPoisoned { .. }),
+            "ReadOnly must fail closed when a newer poison.marker appears, got: {err2:?}"
+        );
+        ro_after.close().unwrap();
+        std::fs::remove_file(dir_ro.join(gbrain_next_storage::POISON_MARKER_FILE_NAME)).unwrap();
+
+        // Scenario B2: clean close of rw does NOT break ro, whereas unclean writer death (dirty marker
+        // left without owner lock) DOES fail closed!
+        let ro_clean = Storage::open(
+            &dir_ro,
+            OpenOptions {
+                mode: OpenMode::ReadOnly,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(ro_clean.get_page_meta(pid(1), &local_scope()).is_ok());
+        rw.close().unwrap();
+        assert!(
+            ro_clean.get_page_meta(pid(1), &local_scope()).is_ok(),
+            "clean writer close must NOT break already-open ReadOnly handle"
+        );
+        // Simulate a crashed / persist-failed writer leaving .dirty.marker without holding owner lock:
+        std::fs::write(
+            dir_ro.join(gbrain_next_storage::DIRTY_MARKER_FILE_NAME),
+            b"pid=99999 seq=42\n",
+        )
+        .unwrap();
+        let err3 = ro_clean.get_page_meta(pid(1), &local_scope()).unwrap_err();
+        assert!(
+            matches!(err3, StorageError::KernelPoisoned { .. }),
+            "ReadOnly must fail closed on unclean writer death (.dirty.marker without lock), got: {err3:?}"
+        );
+        ro_clean.close().unwrap();
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir_ro);
 }

@@ -228,6 +228,8 @@ pub struct Storage {
     probe_full_sync_ok: bool,
     recovery_barrier_ran: bool,
     cleared_poison_marker: bool,
+    ro_baseline_poison: Option<String>,
+    ro_baseline_unclean_dirty: Option<String>,
     max_idempotency_keys: usize,
     idempotency_min_retention_us: i64,
     hooks: Arc<dyn StorageHooks>,
@@ -294,7 +296,7 @@ impl Storage {
         } else {
             None
         };
-        let (probe_ok, had_poison, _, must_verify) = prepare_open(&*hooks, options, || {
+        let prep = prepare_open(&*hooks, options, || {
             path_entry_exists(&store_path).map_err(|e| io_e("exists store", e))
         })?;
         let staging = dir.join(".store.redb.init");
@@ -305,6 +307,7 @@ impl Storage {
             return Err(io_e("remove stale init", e));
         }
         if options.mode == OpenMode::ReadWrite
+            && options.create_if_missing
             && !path_entry_exists(&store_path).map_err(|e| io_e("exists store", e))?
         {
             let init_db = open_fs_rw_db(&staging, true, options, false)?;
@@ -316,20 +319,17 @@ impl Storage {
             }
         }
         let handle = match options.mode {
-            OpenMode::ReadWrite => {
-                DbHandle::ReadWrite(open_fs_rw_db(&store_path, false, options, must_verify)?)
-            }
+            OpenMode::ReadWrite => DbHandle::ReadWrite(open_fs_rw_db(
+                &store_path,
+                false,
+                options,
+                prep.must_verify,
+            )?),
             OpenMode::ReadOnly => {
-                DbHandle::ReadOnly(open_fs_ro_db(&store_path, options, must_verify)?)
+                DbHandle::ReadOnly(open_fs_ro_db(&store_path, options, prep.must_verify)?)
             }
         };
-        Self::finish_open(
-            handle,
-            (false, had_poison, must_verify, probe_ok),
-            hooks,
-            owner_lock,
-            options,
-        )
+        Self::finish_open(handle, false, prep, hooks, owner_lock, options)
     }
 
     /// Opens or creates a `Storage` store on any `redb::StorageBackend` (used by `SimDisk`).
@@ -338,19 +338,18 @@ impl Storage {
         hooks: Arc<dyn StorageHooks>,
         options: OpenOptions,
     ) -> Res<Self> {
-        let (probe_ok, had_poison, had_dirty, must_verify) =
-            prepare_open(&*hooks, options, || {
-                backend
-                    .len()
-                    .map(|n| n > 0)
-                    .map_err(|e| io_e("backend len", e))
-            })?;
+        let prep = prepare_open(&*hooks, options, || {
+            backend
+                .len()
+                .map(|n| n > 0)
+                .map_err(|e| io_e("backend len", e))
+        })?;
         let had_init = hooks.has_init_marker().map_err(|e| io_e("init check", e))?;
         let can_recover_init = had_init
             && options.mode == OpenMode::ReadWrite
             && options.create_if_missing
-            && !had_poison
-            && !had_dirty;
+            && !prep.had_poison
+            && !prep.had_dirty;
         if can_recover_init {
             backend.set_len(0).map_err(|e| io_e("reset init", e))?;
             if let Err(e) = backend.sync_data()
@@ -367,7 +366,7 @@ impl Storage {
         let builder = make_builder(
             options,
             ConcurrencyMode::ExclusiveWriter,
-            exists && must_verify,
+            exists && prep.must_verify,
         );
         let (handle, mut newly_created) = match (options.mode, options.durability) {
             (OpenMode::ReadWrite, DurabilityMode::Barrier) => (
@@ -394,18 +393,13 @@ impl Storage {
         if !newly_created && can_recover_init && is_uninitialized_empty_db(&handle)? {
             newly_created = true;
         }
-        Self::finish_open(
-            handle,
-            (newly_created, had_poison, must_verify, probe_ok),
-            hooks,
-            None,
-            options,
-        )
+        Self::finish_open(handle, newly_created, prep, hooks, None, options)
     }
 
     fn finish_open(
         handle: DbHandle,
-        (newly_created, had_poison, must_verify, probe_full_sync_ok): (bool, bool, bool, bool),
+        newly_created: bool,
+        prep: OpenPrep,
         hooks: Arc<dyn StorageHooks>,
         owner_lock: Option<OwnerLock>,
         options: OpenOptions,
@@ -420,14 +414,14 @@ impl Storage {
         } else {
             let rx = handle.begin_read()?;
             verify_format_fence(&rx)?;
-            if must_verify {
+            if prep.must_verify {
                 verify_structural_integrity(&rx)?;
             }
         }
         let mut cleared_poison_marker = false;
         if options.mode == OpenMode::ReadWrite {
             hooks.set_dirty_marker().map_err(|e| io_e("set dirty", e))?;
-            if had_poison {
+            if prep.had_poison {
                 hooks
                     .clear_poison_marker()
                     .map_err(|e| io_e("clear poison", e))?;
@@ -437,9 +431,11 @@ impl Storage {
         Ok(Self {
             mode: options.mode,
             durability_mode: options.durability,
-            probe_full_sync_ok,
-            recovery_barrier_ran: must_verify,
+            probe_full_sync_ok: prep.probe_full_sync_ok,
+            recovery_barrier_ran: prep.must_verify,
             cleared_poison_marker,
+            ro_baseline_poison: prep.ro_baseline_poison,
+            ro_baseline_unclean_dirty: prep.ro_baseline_unclean_dirty,
             max_idempotency_keys: options.max_idempotency_keys.max(1),
             idempotency_min_retention_us: options.idempotency_min_retention_us,
             hooks,
@@ -923,8 +919,9 @@ impl Storage {
         match db.compact(CompactionMode::Balanced) {
             Ok(v) => Ok(v),
             Err(CompactionError::Storage(e)) => {
+                let persist_rec = self.mark_poisoned_in_memory("compact_error", &e.to_string());
                 drop(guard);
-                Err(self.poison_handle("compact_error", &e.to_string()))
+                Err(self.finish_poison_persistence(persist_rec))
             }
             Err(_) => Ok(false),
         }
@@ -951,15 +948,65 @@ impl Storage {
         Ok(())
     }
 
+    fn ensure_ro_writer_healthy(&self) -> Res<()> {
+        if self.mode != OpenMode::ReadOnly {
+            return Ok(());
+        }
+        let cur_poison = self
+            .hooks
+            .poison_marker_fingerprint()
+            .map_err(|e| io_e("poison check", e))?;
+        if let Some(ref fp) = cur_poison
+            && self.ro_baseline_poison.as_ref() != Some(fp)
+        {
+            let corr = sanitize(fp.trim());
+            return Err(StorageError::KernelPoisoned {
+                correlation_id: if corr.is_empty() {
+                    "gnx-ro-poisoned".into()
+                } else {
+                    corr
+                },
+                trace_path: None,
+                message: "store poisoned by writer after ReadOnly handle opened; reopen required"
+                    .into(),
+            });
+        }
+        if let Some(d1) = self
+            .hooks
+            .dirty_marker_fingerprint()
+            .map_err(|e| io_e("dirty check", e))?
+            && !self.hooks.is_writer_lock_held()
+            && let Some(d2) = self
+                .hooks
+                .dirty_marker_fingerprint()
+                .map_err(|e| io_e("dirty recheck", e))?
+            && d1 == d2
+            && !self.hooks.is_writer_lock_held()
+            && self.ro_baseline_unclean_dirty.as_ref() != Some(&d2)
+        {
+            return Err(StorageError::KernelPoisoned {
+                correlation_id: "gnx-ro-unclean-writer".into(),
+                trace_path: None,
+                message:
+                    "writer terminated uncleanly while ReadOnly handle was open; reopen required"
+                        .into(),
+            });
+        }
+        Ok(())
+    }
+
     fn with_read<R>(&self, f: impl FnOnce(ReadTransaction) -> Res<R>) -> Res<R> {
         self.ensure_not_poisoned()?;
         let guard = lock_r(&self.db);
         self.ensure_not_poisoned()?;
+        self.ensure_ro_writer_healthy()?;
         let rx = guard
             .as_ref()
             .ok_or_else(|| StorageError::io("handle closed"))?
             .begin_read()?;
-        f(rx)
+        let out = f(rx)?;
+        self.ensure_ro_writer_healthy()?;
+        Ok(out)
     }
 
     fn with_write_tx<R>(&self, f: impl FnOnce(&WriteTransaction) -> Res<(bool, R)>) -> Res<R> {
@@ -976,8 +1023,9 @@ impl Storage {
         let mut tx = match db.begin_write() {
             Ok(tx) => tx,
             Err(e) => {
+                let persist_rec = self.mark_poisoned_in_memory("begin_write_io", &e.to_string());
                 drop(guard);
-                return Err(self.poison_handle("begin_write_io", &e.to_string()));
+                return Err(self.finish_poison_persistence(persist_rec));
             }
         };
         tx.set_durability(Durability::Immediate)
@@ -986,19 +1034,22 @@ impl Storage {
         if res.as_ref().map_or(true, |&(abort, _)| abort) {
             let abort_err = tx.abort().err();
             if let Err(StorageError::IoFailure { message }) = res {
+                let persist_rec = self.mark_poisoned_in_memory("write_tx_io", &message);
                 drop(guard);
-                return Err(self.poison_handle("write_tx_io", &message));
+                return Err(self.finish_poison_persistence(persist_rec));
             }
             if let Some(e) = abort_err {
+                let persist_rec = self.mark_poisoned_in_memory("abort_io", &e.to_string());
                 drop(guard);
-                return Err(self.poison_handle("abort_io", &e.to_string()));
+                return Err(self.finish_poison_persistence(persist_rec));
             }
             return res.map(|(_, v)| v);
         }
         let (_, val) = res?;
         if let Err(e) = tx.commit() {
+            let persist_rec = self.mark_poisoned_in_memory("commit_error", &e.to_string());
             drop(guard);
-            return Err(self.poison_handle("commit_error", &e.to_string()));
+            return Err(self.finish_poison_persistence(persist_rec));
         }
         Ok(val)
     }
@@ -1017,42 +1068,59 @@ impl Storage {
         ))
     }
 
-    fn poison_handle(&self, reason: &str, raw_detail: &str) -> StorageError {
+    fn mark_poisoned_in_memory(&self, reason: &str, raw_detail: &str) -> Option<PoisonRecord> {
+        let mut slot = lock_m(&self.poison_detail);
+        let persist_rec = if slot.is_none() {
+            let record = PoisonRecord {
+                correlation_id: next_correlation_id(),
+                timestamp_us: now_utc_us(),
+                reason: reason.into(),
+                detail: sanitize(raw_detail),
+            };
+            *slot = Some(PoisonState {
+                record: record.clone(),
+                trace_path: None,
+                persist_err: None,
+            });
+            Some(record)
+        } else {
+            None
+        };
+        self.poisoned.store(true, Ordering::Release);
+        persist_rec
+    }
+
+    fn finish_poison_persistence(&self, persist_rec: Option<PoisonRecord>) -> StorageError {
         let mut persist_failed = false;
-        let err = {
+        if let Some(record) = persist_rec {
+            let (trace_path, persist_err) = match self.hooks.write_poison_artifacts(&record) {
+                Ok(tp) => (tp, None),
+                Err(e) => {
+                    persist_failed = true;
+                    (None, Some(sanitize(&e.to_string())))
+                }
+            };
             let mut slot = lock_m(&self.poison_detail);
-            if slot.is_none() {
-                let record = PoisonRecord {
-                    correlation_id: next_correlation_id(),
-                    timestamp_us: now_utc_us(),
-                    reason: reason.into(),
-                    detail: sanitize(raw_detail),
-                };
-                self.poisoned.store(true, Ordering::Release);
-                let (trace_path, persist_err) = match self.hooks.write_poison_artifacts(&record) {
-                    Ok(tp) => (tp, None),
-                    Err(e) => {
-                        persist_failed = true;
-                        (None, Some(sanitize(&e.to_string())))
-                    }
-                };
-                *slot = Some(PoisonState {
-                    record,
-                    trace_path,
-                    persist_err,
-                });
-            } else {
-                self.poisoned.store(true, Ordering::Release);
+            if let Some(state) = slot.as_mut() {
+                state.trace_path = trace_path;
+                state.persist_err = persist_err;
             }
             if persist_failed {
                 let _ = lock_m(&self.owner_lock).take();
             }
-            slot.as_ref().expect("set above").to_err()
-        };
+        }
         if persist_failed {
             let _ = lock_w(&self.db).take();
         }
-        err
+        lock_m(&self.poison_detail)
+            .as_ref()
+            .expect("poison_detail set before finish_poison_persistence")
+            .to_err()
+    }
+
+    fn poison_handle(&self, reason: &str, raw_detail: &str) -> StorageError {
+        let persist_rec = self.mark_poisoned_in_memory(reason, raw_detail);
+        self.finish_poison_persistence(persist_rec)
     }
 }
 
@@ -1082,24 +1150,51 @@ impl Drop for Storage {
     }
 }
 
+struct OpenPrep {
+    probe_full_sync_ok: bool,
+    had_poison: bool,
+    had_dirty: bool,
+    must_verify: bool,
+    ro_baseline_poison: Option<String>,
+    ro_baseline_unclean_dirty: Option<String>,
+}
+
 fn prepare_open(
     hooks: &dyn StorageHooks,
     options: OpenOptions,
     check_exists: impl Fn() -> Res<bool>,
-) -> Res<(bool, bool, bool, bool)> {
-    let probe_ok = if options.mode == OpenMode::ReadWrite {
+) -> Res<OpenPrep> {
+    let probe_full_sync_ok = if options.mode == OpenMode::ReadWrite {
         run_open_durability_probe(hooks, options.durability)?
     } else {
-        options.durability == DurabilityMode::FullSync
+        false
     };
-    let had_poison = hooks
-        .has_poison_marker()
-        .map_err(|e| io_e("poison check", e))?;
+    let ro_baseline_poison = if options.mode == OpenMode::ReadOnly {
+        hooks
+            .poison_marker_fingerprint()
+            .map_err(|e| io_e("poison check", e))?
+    } else {
+        None
+    };
+    let had_poison = if options.mode == OpenMode::ReadOnly {
+        ro_baseline_poison.is_some()
+    } else {
+        hooks
+            .has_poison_marker()
+            .map_err(|e| io_e("poison check", e))?
+    };
     let had_dirty = hooks
         .has_dirty_marker()
         .map_err(|e| io_e("dirty check", e))?;
     let unclean =
         had_dirty && (options.mode == OpenMode::ReadWrite || !hooks.is_writer_lock_held());
+    let ro_baseline_unclean_dirty = if options.mode == OpenMode::ReadOnly && unclean {
+        hooks
+            .dirty_marker_fingerprint()
+            .map_err(|e| io_e("dirty check", e))?
+    } else {
+        None
+    };
     let should_evict = had_poison || unclean || options.verify_integrity_on_open;
     if should_evict {
         hooks
@@ -1121,7 +1216,14 @@ fn prepare_open(
             None,
         ));
     }
-    Ok((probe_ok, had_poison, had_dirty, exists && should_evict))
+    Ok(OpenPrep {
+        probe_full_sync_ok,
+        had_poison,
+        had_dirty,
+        must_verify: exists && should_evict,
+        ro_baseline_poison,
+        ro_baseline_unclean_dirty,
+    })
 }
 
 fn make_builder(
@@ -1710,10 +1812,15 @@ fn apply_batch_receipt(
         .get(full_key.as_slice())?
         .map(|g| BatchReceipt::decode(g.value()))
         .transpose()?;
-    if let Some(ref prev) = prev_batch
-        && prev.expected_batches != receipt.expected_batches
-    {
-        return Err(StorageError::conflict("run changed expected_batches"));
+    if let Some(ref prev) = prev_batch {
+        if prev.expected_batches == 0 || prev.batch_index >= prev.expected_batches {
+            return Err(StorageError::corrupt(
+                "invalid expected_batches or batch_index in BATCH_RECEIPTS",
+            ));
+        }
+        if prev.expected_batches != receipt.expected_batches {
+            return Err(StorageError::conflict("run changed expected_batches"));
+        }
     }
 
     let prev_cov = coverage
@@ -1763,6 +1870,9 @@ fn apply_batch_receipt(
     };
 
     let is_retry = prev_batch.is_some();
+    if !is_retry {
+        run_meta.first_recorded_at_us = run_meta.first_recorded_at_us.min(receipt.recorded_at_us);
+    }
     if let Some(prev) = prev_batch {
         match prev.status {
             BatchReceiptStatus::Committed => {
@@ -1788,11 +1898,14 @@ fn apply_batch_receipt(
     let should_update = match prev_cov {
         None => true,
         Some(ref prev) if prev.run_id == receipt.run_id => true,
-        Some(_) => match active_meta {
+        Some(ref prev) => match active_meta {
             Some(ref active) => {
                 !is_retry
                     && run_meta.run_seq > active.run_seq
-                    && receipt.recorded_at_us >= active.first_recorded_at_us
+                    && (run_meta.first_recorded_at_us >= active.first_recorded_at_us
+                        || (receipt.recorded_at_us >= active.first_recorded_at_us
+                            && prev.checkpoint_complete
+                            && run_meta.failed_batches > 0))
             }
             None => true,
         },
@@ -2448,5 +2561,50 @@ mod tests {
             "poison.marker must NOT be cleared when set_dirty_marker fails"
         );
         let _ = fs::remove_dir_all(&dir_fd);
+    }
+
+    #[test]
+    fn with_read_post_lock_poison_returns_kernel_poisoned() {
+        use std::sync::{Arc, mpsc};
+        use std::time::Duration;
+
+        let dir = std::env::temp_dir().join(format!(
+            "gbrain-p5-read-poison-{}-{}",
+            std::process::id(),
+            now_utc_us()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let st = Arc::new(Storage::open(&dir, OpenOptions::default()).unwrap());
+
+        // Hold write lock on self.db (as compact() does) and park a reader past the pre-lock check.
+        let mut db_guard = lock_w(&st.db);
+        let st_r = Arc::clone(&st);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (res_tx, res_rx) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let _ = entered_tx.send(());
+            let r = st_r.with_read(|_| Ok(()));
+            let _ = res_tx.send(r);
+        });
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        std::thread::sleep(Duration::from_millis(25));
+
+        // Poison in-memory BEFORE releasing db_guard (matching compact()/with_write_tx() fix)
+        // and also clear db_guard to verify KernelPoisoned wins over "handle closed".
+        let persist_rec = st.mark_poisoned_in_memory("compact_error", "simulated fsync EIO");
+        *db_guard = None;
+        drop(db_guard);
+        let _ = st.finish_poison_persistence(persist_rec);
+
+        let reader_res = res_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("parked reader must unblock and return KernelPoisoned");
+        reader.join().unwrap();
+        assert!(
+            matches!(reader_res, Err(StorageError::KernelPoisoned { .. })),
+            "parked reader must get KernelPoisoned (not Ok or IoFailure(handle closed)), got: {reader_res:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

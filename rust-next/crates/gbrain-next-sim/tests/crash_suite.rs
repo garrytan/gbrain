@@ -385,6 +385,20 @@ fn s04_fsyncgate_eio_poisoning_never_exits_and_d33_page_cache_eviction() {
     st2.close().unwrap();
 }
 
+#[cfg(target_os = "linux")]
+struct SigkillChildGuard(Option<std::process::Child>);
+
+#[cfg(target_os = "linux")]
+impl Drop for SigkillChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.0.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn s05_linux_real_sigkill_five_boundaries() {
     if let Ok(boundary) = std::env::var("GBRAIN_SIGKILL_BOUNDARY") {
@@ -455,7 +469,8 @@ fn s05_linux_real_sigkill_five_boundaries() {
             }
             _ => unreachable!(),
         }
-        println!("READY");
+        println!("\nGBRAIN_SIGKILL_READY");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
         loop {
             std::thread::sleep(std::time::Duration::from_secs(60));
         }
@@ -467,31 +482,49 @@ fn s05_linux_real_sigkill_five_boundaries() {
     let exe = std::env::current_exe().unwrap();
 
     for boundary in ["1", "2", "3", "4"] {
-        let mut child = Command::new(&exe)
-            .args([
-                "--exact",
-                "s05_linux_real_sigkill_five_boundaries",
-                "--nocapture",
-            ])
-            .env("GBRAIN_SIGKILL_BOUNDARY", boundary)
-            .env("GBRAIN_SIGKILL_DIR", &dir)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn sigkill worker");
-        let mut reader = BufReader::new(child.stdout.take().unwrap());
-        let mut line = String::new();
-        loop {
-            line.clear();
-            let n = reader.read_line(&mut line).unwrap();
-            assert!(n > 0, "worker exited before READY on boundary {boundary}");
-            if line.trim() == "READY" {
-                break;
+        let mut guard = SigkillChildGuard(Some(
+            Command::new(&exe)
+                .args([
+                    "--exact",
+                    "s05_linux_real_sigkill_five_boundaries",
+                    "--nocapture",
+                ])
+                .env("GBRAIN_SIGKILL_BOUNDARY", boundary)
+                .env("GBRAIN_SIGKILL_DIR", &dir)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn sigkill worker"),
+        ));
+        let stdout = guard.0.as_mut().unwrap().stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader_handle = std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => {
+                        let _ = tx.send(false);
+                        break;
+                    }
+                    Ok(_) if line.contains("GBRAIN_SIGKILL_READY") => {
+                        let _ = tx.send(true);
+                        break;
+                    }
+                    Ok(_) => {}
+                }
             }
-        }
+        });
+        let ready = rx
+            .recv_timeout(std::time::Duration::from_secs(15))
+            .unwrap_or_else(|_| panic!("worker timed out before READY on boundary {boundary}"));
+        assert!(ready, "worker exited before READY on boundary {boundary}");
         // Send real OS SIGKILL!
+        let mut child = guard.0.take().unwrap();
         child.kill().unwrap();
         let status = child.wait().unwrap();
+        let _ = reader_handle.join();
         assert!(
             !status.success(),
             "child must terminate via SIGKILL on boundary {boundary}"
