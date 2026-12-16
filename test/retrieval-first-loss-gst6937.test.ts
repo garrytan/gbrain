@@ -54,12 +54,12 @@ function deterministicEmbed(text: string): Float32Array {
     .split(/\s+/)
     .filter((t) => t.length >= 2);
   const hashAdd = (feat: string, w: number) => {
-    let h1 = 2166136261 >>> 0;
+    let h1 = 0x811c9dc5;
     let h2 = 0x811c9dc5 ^ 0x9e3779b9;
     for (let i = 0; i < feat.length; i++) {
       const c = feat.charCodeAt(i);
-      h1 = Math.imul(h1 ^ c, 16777619) >>> 0;
-      h2 = Math.imul(h2 ^ (c + i * 31), 2246822519) >>> 0;
+      h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+      h2 = Math.imul(h2 ^ (c + i * 31), 0x85ebca6b) >>> 0;
     }
     const idx = h1 % EMBED_DIM;
     vec[idx] = vec[idx]! + ((h2 & 1) === 0 ? w : -w);
