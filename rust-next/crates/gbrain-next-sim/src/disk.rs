@@ -116,6 +116,7 @@ struct Inner {
     poison_marker: Option<String>,
     poison_records: Vec<PoisonRecord>,
     dirty_marker: bool,
+    init_marker: bool,
 }
 
 /// Deterministic in-memory block device modeling physical `durable` storage and OS `page_cache`.
@@ -145,6 +146,7 @@ impl SimDisk {
             poison_marker: None,
             poison_records: Vec::new(),
             dirty_marker: false,
+            init_marker: false,
         })))
     }
 
@@ -164,12 +166,10 @@ impl SimDisk {
             epoch: g.epoch,
         }
     }
-
     /// Opens a `redb::StorageBackend` adapter for `name`.
     pub fn open_backend(&self, name: &str) -> SimStorageBackend {
         SimStorageBackend(self.open(name))
     }
-
     /// Creates `StorageHooks` wired to this `SimDisk` for `name`.
     pub fn storage_hooks(&self, name: &str) -> Arc<SimStorageHooks> {
         Arc::new(SimStorageHooks {
@@ -198,21 +198,20 @@ impl SimDisk {
     pub fn poison_records(&self) -> Vec<PoisonRecord> {
         self.lock().poison_records.clone()
     }
-    /// Returns physical `durable` bytes for `name`.
-    pub fn durable_bytes(&self, name: &str) -> Vec<u8> {
+    fn file_bytes(&self, name: &str, durable: bool) -> Vec<u8> {
         self.lock()
             .files
             .get(name)
-            .map(|f| f.durable.clone())
+            .map(|f| if durable { &f.durable } else { &f.page_cache }.clone())
             .unwrap_or_default()
+    }
+    /// Returns physical `durable` bytes for `name`.
+    pub fn durable_bytes(&self, name: &str) -> Vec<u8> {
+        self.file_bytes(name, true)
     }
     /// Returns current OS `page_cache` bytes for `name`.
     pub fn page_cache_bytes(&self, name: &str) -> Vec<u8> {
-        self.lock()
-            .files
-            .get(name)
-            .map(|f| f.page_cache.clone())
-            .unwrap_or_default()
+        self.file_bytes(name, false)
     }
 
     /// Triggers a sudden power-loss crash using the active `FaultPlan::crash_mode`.
@@ -442,22 +441,13 @@ impl SimFile {
 #[derive(Debug)]
 pub struct SimStorageBackend(pub SimFile);
 
+macro_rules! sim_io {
+    ($($fn:ident($($a:ident: $t:ty),*) -> $r:ty => $m:ident),+ $(,)?) => { $(
+        fn $fn(&self, $($a: $t),*) -> Result<$r, BackendError> { self.0.$m($($a),*).map_err(BackendError::Io) }
+    )+ };
+}
 impl StorageBackend for SimStorageBackend {
-    fn len(&self) -> Result<u64, BackendError> {
-        self.0.len().map_err(BackendError::Io)
-    }
-    fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), BackendError> {
-        self.0.read_at(offset, out).map_err(BackendError::Io)
-    }
-    fn set_len(&self, len: u64) -> Result<(), BackendError> {
-        self.0.set_len(len).map_err(BackendError::Io)
-    }
-    fn sync_data(&self) -> Result<(), BackendError> {
-        self.0.sync().map_err(BackendError::Io)
-    }
-    fn write(&self, offset: u64, data: &[u8]) -> Result<(), BackendError> {
-        self.0.write_at(offset, data).map_err(BackendError::Io)
-    }
+    sim_io!(len() -> u64 => len, read(o: u64, out: &mut [u8]) -> () => read_at, set_len(l: u64) -> () => set_len, sync_data() -> () => sync, write(o: u64, d: &[u8]) -> () => write_at);
 }
 
 /// `StorageHooks` implementation wired to `SimDisk`.
@@ -467,6 +457,21 @@ pub struct SimStorageHooks {
     file_name: String,
 }
 
+macro_rules! sim_flag {
+    ($f:ident => $has:ident, $set:ident, $clr:ident) => {
+        fn $has(&self) -> io::Result<bool> {
+            Ok(self.disk.lock().$f)
+        }
+        fn $set(&self) -> io::Result<()> {
+            self.disk.lock().$f = true;
+            Ok(())
+        }
+        fn $clr(&self) -> io::Result<()> {
+            self.disk.lock().$f = false;
+            Ok(())
+        }
+    };
+}
 impl StorageHooks for SimStorageHooks {
     fn probe_full_sync(&self) -> io::Result<()> {
         if self.disk.lock().plan.probe_returns_enotsup {
@@ -498,18 +503,9 @@ impl StorageHooks for SimStorageHooks {
         self.disk.lock().poison_marker = None;
         Ok(())
     }
-    fn has_dirty_marker(&self) -> io::Result<bool> {
-        Ok(self.disk.lock().dirty_marker)
-    }
-    fn set_dirty_marker(&self) -> io::Result<()> {
-        self.disk.lock().dirty_marker = true;
-        Ok(())
-    }
-    fn clear_dirty_marker(&self) -> io::Result<()> {
-        self.disk.lock().dirty_marker = false;
-        Ok(())
-    }
     fn is_writer_lock_held(&self) -> bool {
         false
     }
+    sim_flag!(dirty_marker => has_dirty_marker, set_dirty_marker, clear_dirty_marker);
+    sim_flag!(init_marker => has_init_marker, set_init_marker, clear_init_marker);
 }

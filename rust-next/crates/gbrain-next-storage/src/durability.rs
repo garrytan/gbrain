@@ -92,6 +92,18 @@ pub trait StorageHooks: Send + Sync + fmt::Debug {
     fn clear_dirty_marker(&self) -> io::Result<()>;
     /// Whether a live writer currently holds `.gbrain-owner.lock`.
     fn is_writer_lock_held(&self) -> bool;
+    /// Reads/sets/clears explicit init-in-progress marker for single-file backends.
+    fn has_init_marker(&self) -> io::Result<bool> {
+        Ok(false)
+    }
+    /// Sets init-in-progress marker before creating a brand-new backend store.
+    fn set_init_marker(&self) -> io::Result<()> {
+        Ok(())
+    }
+    /// Clears init-in-progress marker once initial store tables are committed.
+    fn clear_init_marker(&self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Non-blocking exclusive `flock` guard on `.gbrain-owner.lock`.
@@ -162,21 +174,19 @@ impl StorageHooks for OsStorageHooks {
     }
 
     fn write_poison_artifacts(&self, record: &PoisonRecord) -> io::Result<Option<PathBuf>> {
-        let json_path = self
+        let jp = self
             .dir
             .join(format!("poison-{}.json", record.correlation_id));
-        let json =
-            serde_json::to_vec_pretty(record).map_err(|e| io::Error::other(e.to_string()))?;
-        atomic_write_0600(&self.dir, &json_path, &json)?;
-        let marker = format!("{}\n", record.correlation_id);
+        let json = serde_json::to_vec_pretty(record).map_err(io::Error::other)?;
+        atomic_write_0600(&self.dir, &jp, &json)?;
+        let m = format!("{}\n", record.correlation_id);
         atomic_write_0600(
             &self.dir,
             &self.dir.join(POISON_MARKER_FILE_NAME),
-            marker.as_bytes(),
+            m.as_bytes(),
         )?;
-        Ok(Some(json_path))
+        Ok(Some(jp))
     }
-
     fn clear_poison_marker(&self) -> io::Result<()> {
         let p = self.dir.join(POISON_MARKER_FILE_NAME);
         if p.exists() {
@@ -185,20 +195,17 @@ impl StorageHooks for OsStorageHooks {
         }
         Ok(())
     }
-
     fn has_dirty_marker(&self) -> io::Result<bool> {
         Ok(self.dir.join(DIRTY_MARKER_FILE_NAME).exists())
     }
-
     fn set_dirty_marker(&self) -> io::Result<()> {
-        let body = format!("pid={}\n", std::process::id());
+        let b = format!("pid={}\n", std::process::id());
         atomic_write_0600(
             &self.dir,
             &self.dir.join(DIRTY_MARKER_FILE_NAME),
-            body.as_bytes(),
+            b.as_bytes(),
         )
     }
-
     fn clear_dirty_marker(&self) -> io::Result<()> {
         let p = self.dir.join(DIRTY_MARKER_FILE_NAME);
         if p.exists() {

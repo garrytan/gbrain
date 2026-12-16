@@ -57,17 +57,11 @@ impl Encoder {
     pub(crate) fn u8(&mut self, v: u8) {
         self.0.push(v);
     }
-    pub(crate) fn u16(&mut self, v: u16) {
-        self.0.extend_from_slice(&v.to_le_bytes());
-    }
-    pub(crate) fn u32(&mut self, v: u32) {
-        self.0.extend_from_slice(&v.to_le_bytes());
-    }
-    pub(crate) fn i64(&mut self, v: i64) {
-        self.0.extend_from_slice(&v.to_le_bytes());
-    }
     pub(crate) fn raw(&mut self, bytes: &[u8]) {
         self.0.extend_from_slice(bytes);
+    }
+    pub(crate) fn le<const N: usize>(&mut self, b: [u8; N]) {
+        self.raw(&b);
     }
 
     pub(crate) fn var_u64(&mut self, mut v: u64) {
@@ -88,6 +82,12 @@ impl Encoder {
     }
 }
 
+macro_rules! read_le {
+    ($($fn:ident => $ty:ty),+ $(,)?) => { $(
+        /// Reads little-endian integer.
+        pub fn $fn(&mut self) -> Res<$ty> { Ok(<$ty>::from_le_bytes(self.arr()?)) }
+    )+ };
+}
 /// Bounded zero-panic decoder refusing corrupt varints and OOM length prefixes before allocating.
 #[derive(Debug)]
 pub struct Decoder<'a> {
@@ -132,22 +132,7 @@ impl<'a> Decoder<'a> {
     pub fn read_u8(&mut self) -> Res<u8> {
         Ok(self.read_exact(1)?[0])
     }
-    /// Reads little-endian `u16`.
-    pub fn read_u16(&mut self) -> Res<u16> {
-        Ok(u16::from_le_bytes(self.arr()?))
-    }
-    /// Reads little-endian `u32`.
-    pub fn read_u32(&mut self) -> Res<u32> {
-        Ok(u32::from_le_bytes(self.arr()?))
-    }
-    /// Reads little-endian `u64`.
-    pub fn read_u64(&mut self) -> Res<u64> {
-        Ok(u64::from_le_bytes(self.arr()?))
-    }
-    /// Reads little-endian `i64`.
-    pub fn read_i64(&mut self) -> Res<i64> {
-        Ok(i64::from_le_bytes(self.arr()?))
-    }
+    read_le!(read_u16 => u16, read_u32 => u32, read_u64 => u64, read_i64 => i64);
 
     /// Reads a bounded LEB128 `u64`, rejecting overlong or overflowing varints.
     pub fn read_var_u64(&mut self) -> Res<u64> {
@@ -257,7 +242,7 @@ pub fn encode_body_blob(body: &str, sections: &[SectionSpan]) -> Res<Vec<u8>> {
     for (s, c) in spans.iter().zip(&blocks) {
         let clen = u32::try_from(c.len())
             .map_err(|_| StorageError::invalid_argument("body", "section too large"))?;
-        enc.u16(s.section_id);
+        enc.le(s.section_id.to_le_bytes());
         enc.var_u32(s.byte_start);
         enc.var_u32(s.byte_end);
         enc.var_u32(off);
@@ -403,20 +388,20 @@ pub(crate) fn join_nul(parts: &[&[u8]]) -> Vec<u8> {
 pub fn make_slug_key(src: &str, slug: &str) -> Vec<u8> {
     join_nul(&[src.as_bytes(), slug.as_bytes()])
 }
-pub(crate) fn make_link_key(slot: u32, kind: &str, src: &str, slug: &str) -> Vec<u8> {
+pub(crate) fn make_link_key(s: u32, k: &str, src: &str, sl: &str) -> Vec<u8> {
     join_nul(&[
-        &slot.to_be_bytes(),
-        kind.as_bytes(),
+        &s.to_be_bytes(),
+        k.as_bytes(),
         src.as_bytes(),
-        slug.as_bytes(),
+        sl.as_bytes(),
     ])
 }
-pub(crate) fn make_backlink_key(src: &str, slug: &str, slot: u32, kind: &str) -> Vec<u8> {
+pub(crate) fn make_backlink_key(src: &str, sl: &str, s: u32, k: &str) -> Vec<u8> {
     join_nul(&[
         src.as_bytes(),
-        slug.as_bytes(),
-        &slot.to_be_bytes(),
-        kind.as_bytes(),
+        sl.as_bytes(),
+        &s.to_be_bytes(),
+        k.as_bytes(),
     ])
 }
 pub(crate) fn make_alias_key(norm: &str, slot: u32) -> Vec<u8> {

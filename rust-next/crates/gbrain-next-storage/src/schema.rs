@@ -83,8 +83,8 @@ impl StoreFormatMeta {
     pub fn encode(self) -> Vec<u8> {
         let mut e = Encoder::with_capacity(STORE_FORMAT_MAGIC.len() + 12);
         e.raw(STORE_FORMAT_MAGIC);
-        e.u32(self.format_version);
-        e.i64(self.created_at_us);
+        e.le(self.format_version.to_le_bytes());
+        e.le(self.created_at_us.to_le_bytes());
         e.into_vec()
     }
     /// Decodes format metadata, validating magic header and exact length.
@@ -283,13 +283,13 @@ pub struct ChunkRow {
 impl ChunkRow {
     /// Fixed 18-byte encoding (zero text duplication).
     pub fn encode(self) -> [u8; 18] {
-        let mut b = [0_u8; 18];
-        b[0..4].copy_from_slice(&self.dense_slot.to_le_bytes());
-        b[4..6].copy_from_slice(&self.section_id.to_le_bytes());
-        b[6..10].copy_from_slice(&self.byte_start.to_le_bytes());
-        b[10..14].copy_from_slice(&self.byte_end.to_le_bytes());
-        b[14..18].copy_from_slice(&self.doc_len.to_le_bytes());
-        b
+        let mut e = Encoder::with_capacity(18);
+        e.le(self.dense_slot.to_le_bytes());
+        e.le(self.section_id.to_le_bytes());
+        e.le(self.byte_start.to_le_bytes());
+        e.le(self.byte_end.to_le_bytes());
+        e.le(self.doc_len.to_le_bytes());
+        e.into_vec().try_into().expect("18B")
     }
     /// Decodes a fixed 18-byte `ChunkRow`.
     pub fn decode(b: &[u8]) -> Result<Self, StorageError> {
@@ -385,13 +385,13 @@ pub struct IdempotencyRecord {
 impl IdempotencyRecord {
     /// Fixed 60-byte encoding.
     pub fn encode(&self) -> [u8; 60] {
-        let mut b = [0_u8; 60];
-        b[0..32].copy_from_slice(&self.request_sha256);
-        b[32..40].copy_from_slice(&self.committed_epoch.to_le_bytes());
-        b[40..48].copy_from_slice(&self.seq.to_le_bytes());
-        b[48..56].copy_from_slice(&self.created_at_us.to_le_bytes());
-        b[56..60].copy_from_slice(&self.op_count.to_le_bytes());
-        b
+        let mut e = Encoder::with_capacity(60);
+        e.raw(&self.request_sha256);
+        e.raw(&self.committed_epoch.to_le_bytes());
+        e.raw(&self.seq.to_le_bytes());
+        e.le(self.created_at_us.to_le_bytes());
+        e.le(self.op_count.to_le_bytes());
+        e.into_vec().try_into().expect("60B")
     }
     /// Decodes a fixed 60-byte `IdempotencyRecord`.
     pub fn decode(b: &[u8]) -> Result<Self, StorageError> {

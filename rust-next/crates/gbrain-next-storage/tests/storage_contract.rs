@@ -1017,3 +1017,198 @@ fn t10_review_fixes_purge_nul_alias_limits_and_error_alignment() {
     st.close().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn t11_pass2_review_regressions() {
+    let dir = temp_dir("pass2-regressions");
+    let st = Storage::open(&dir, OpenOptions::default()).unwrap();
+    let s = src("notes");
+
+    let mut priv_pol = PolicyKey::public_world(s.clone());
+    priv_pol.is_private = true;
+    let mut p = page_input(20, "notes", "pub/doc", "secret body", priv_pol);
+    p.links = vec![LinkWriteInput {
+        link_type: txt("cites"),
+        to_source: s.clone(),
+        to_slug: slug("other/doc"),
+        created_at_us: ts(10),
+    }];
+    st.commit(&WriteBatch::new(req("p20-add")).push(WriteOp::UpsertPage(Box::new(p))))
+        .unwrap();
+
+    // 1. authorize_slot denies unauthorized remote guest AND folder_coverage on single-page reads!
+    let guest = remote_scope(WireCallerAccess {
+        identity: vec![Principal::new("member:guest").unwrap()],
+        ..WireCallerAccess::default()
+    });
+    assert_eq!(
+        st.get_page_meta(pid(20), &guest),
+        Err(StorageError::NotFound)
+    );
+    assert_eq!(
+        st.get_page_meta_by_slug(&s, &slug("pub/doc"), &guest),
+        Err(StorageError::NotFound)
+    );
+    assert_eq!(
+        st.read_full_body(pid(20), &guest),
+        Err(StorageError::NotFound)
+    );
+    assert_eq!(st.links_from(pid(20), &guest), Err(StorageError::NotFound));
+
+    let cov_caller = remote_scope(WireCallerAccess {
+        identity: vec![Principal::new("member:alice").unwrap()],
+        owner: true,
+        owner_reads_restricted: true,
+        remote_policy: Some(RemotePolicy {
+            owner_member: Some(MemberId::new("alice").unwrap()),
+            owner_reads_restricted: true,
+            ..RemotePolicy::default()
+        }),
+        folder_coverage: vec![FolderCoverage {
+            source_id: txt("notes"),
+            prefix: txt("pub/"),
+        }],
+        ..WireCallerAccess::default()
+    });
+    assert_eq!(
+        st.get_page_meta(pid(20), &cov_caller),
+        Err(StorageError::NotFound)
+    );
+    assert_eq!(
+        st.get_page_meta_by_slug(&s, &slug("pub/doc"), &cov_caller),
+        Err(StorageError::NotFound)
+    );
+    assert_eq!(
+        st.read_full_body(pid(20), &cov_caller),
+        Err(StorageError::NotFound)
+    );
+    assert_eq!(
+        st.links_from(pid(20), &cov_caller),
+        Err(StorageError::NotFound)
+    );
+
+    // 2. Padded raw alias and duplicate raw aliases respect MAX_DECODE_STRING_BYTES / MAX_BATCH_BYTES!
+    let mut padded = page_input(
+        21,
+        "notes",
+        "p/pad",
+        "ok",
+        PolicyKey::public_world(s.clone()),
+    );
+    padded.aliases = vec![txt(&format!("a{}", " ".repeat(300_000)))];
+    assert!(matches!(
+        st.commit(&WriteBatch::new(req("pad-alias")).push(WriteOp::UpsertPage(Box::new(padded)))),
+        Err(StorageError::BatchLimitExceeded { .. })
+    ));
+    let mut dup_aliases = page_input(
+        22,
+        "notes",
+        "p/dup-a",
+        "ok",
+        PolicyKey::public_world(s.clone()),
+    );
+    dup_aliases.aliases = vec![txt("a"); 2_200_000];
+    assert!(matches!(
+        st.commit(
+            &WriteBatch::new(req("dup-alias")).push(WriteOp::UpsertPage(Box::new(dup_aliases)))
+        ),
+        Err(StorageError::BatchLimitExceeded { .. })
+    ));
+
+    // 3. compact() during concurrent ReadOnly handle never poisons the ReadWrite handle!
+    let ro = Storage::open(
+        &dir,
+        OpenOptions {
+            mode: OpenMode::ReadOnly,
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap();
+    let _ = ro.health().unwrap();
+    assert!(st.compact().is_ok());
+    assert!(!st.is_poisoned());
+    assert!(
+        !dir.join(gbrain_next_storage::POISON_MARKER_FILE_NAME)
+            .exists()
+    );
+    st.commit(
+        &WriteBatch::new(req("after-compact")).push(WriteOp::UpsertPage(Box::new(page_input(
+            23,
+            "notes",
+            "p/after",
+            "still writable",
+            PolicyKey::public_world(s.clone()),
+        )))),
+    )
+    .unwrap();
+    ro.close().unwrap();
+    st.close().unwrap();
+
+    // 4. Stale .store.redb.init is cleaned up on next ReadWrite open!
+    let staging = dir.join(".store.redb.init");
+    std::fs::write(&staging, b"stale staging").unwrap();
+    let st2 = Storage::open(&dir, OpenOptions::default()).unwrap();
+    assert!(!staging.exists());
+    assert_eq!(
+        st2.get_page_meta(pid(23), &local_scope()).unwrap().page_id,
+        pid(23)
+    );
+    st2.close().unwrap();
+
+    // 5. Missing store.redb with poison.marker refuses to reinitialize or clear poison.marker!
+    let dir_poison = temp_dir("missing-with-poison");
+    let pm = dir_poison.join(gbrain_next_storage::POISON_MARKER_FILE_NAME);
+    std::fs::write(&pm, b"gnx-io-prior\n").unwrap();
+    let err = Storage::open(&dir_poison, OpenOptions::default()).unwrap_err();
+    assert!(matches!(
+        err,
+        StorageError::StoreUnreadable {
+            reason: StoreUnreadableReason::IntegrityFailed,
+            ..
+        }
+    ));
+    assert!(!dir_poison.join(STORE_FILE_NAME).exists());
+    assert!(pm.exists());
+    let _ = std::fs::remove_dir_all(&dir_poison);
+
+    // 6. Barrier open with create_if_missing=false does NOT mutate a 0-byte store.redb!
+    let dir_zero = temp_dir("zero-byte-barrier");
+    let zpath = dir_zero.join(STORE_FILE_NAME);
+    std::fs::write(&zpath, b"").unwrap();
+    let zerr = Storage::open(
+        &dir_zero,
+        OpenOptions {
+            durability: DurabilityMode::Barrier,
+            create_if_missing: false,
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(zerr, StorageError::StoreCorrupt { .. }));
+    assert_eq!(std::fs::metadata(&zpath).unwrap().len(), 0);
+    let _ = std::fs::remove_dir_all(&dir_zero);
+
+    // 7. to_kernel_error / From<KernelError> preserves DurabilityUnsupported & sanitizes KernelPoisoned!
+    let dur_err = StorageError::StoreUnreadable {
+        reason: StoreUnreadableReason::DurabilityUnsupported,
+        message: "probe failed".into(),
+        remediation: Some("opt in explicitly with DurabilityMode::Barrier (durable=false)".into()),
+    };
+    let ke = dur_err.to_kernel_error();
+    assert!(ke.to_string().contains("DurabilityMode::Barrier"));
+    assert!(matches!(
+        StorageError::from(ke),
+        StorageError::StoreUnreadable {
+            reason: StoreUnreadableReason::DurabilityUnsupported,
+            ..
+        }
+    ));
+    let synthetic_tok = format!("[AGENT] {}1234567890abcdef", "sk-ant-api03-");
+    let kp = StorageError::from(KernelError::KernelPoisoned {
+        correlation_id: synthetic_tok,
+    });
+    assert!(!kp.to_string().contains("[AGENT]"));
+    assert!(!kp.to_string().contains("1234567890abcdef"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

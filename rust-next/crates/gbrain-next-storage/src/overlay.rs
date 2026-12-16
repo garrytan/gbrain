@@ -149,9 +149,16 @@ impl WriteBatch {
                 message: format!("{} ops > MAX_BATCH_OPS ({MAX_BATCH_OPS})", self.ops.len()),
             });
         }
-        let mut total_bytes = self.request_id.as_str().len();
-        let mut staged = Vec::with_capacity(self.ops.len());
-        let mut hasher = Sha256::new();
+        let mut raw_total = self.request_id.as_str().len();
+        for op in &self.ops {
+            raw_total = raw_total.saturating_add(precheck_raw_op_bytes(op)?);
+            check_row_cap("MAX_BATCH_BYTES", raw_total, MAX_BATCH_BYTES)?;
+        }
+        let (mut total_bytes, mut staged, mut hasher) = (
+            self.request_id.as_str().len(),
+            Vec::with_capacity(self.ops.len()),
+            Sha256::new(),
+        );
         hasher.update(b"gbrain-next-batch-v1\n");
         hasher.update((self.ops.len() as u32).to_le_bytes());
 
@@ -205,6 +212,51 @@ fn check_row_cap(label: &str, len: usize, cap: usize) -> Res<()> {
         });
     }
     Ok(())
+}
+
+fn precheck_raw_op_bytes(op: &WriteOp) -> Res<usize> {
+    match op {
+        WriteOp::UpsertPage(p) => {
+            check_row_cap("body", p.body.len(), MAX_DECODE_BLOB_BYTES)?;
+            check_row_cap("title", p.title.as_str().len(), MAX_DECODE_STRING_BYTES)?;
+            check_row_cap("slug", p.slug.as_str().len(), MAX_DECODE_STRING_BYTES)?;
+            let pol_n = p.policy.folder_rule_ids.len().saturating_mul(16)
+                + match &p.policy.page_readers {
+                    gbrain_next_domain::PageReaders::AllowList(ps) => {
+                        ps.iter().map(|r| r.as_str().len() + 4).sum::<usize>()
+                    }
+                    _ => 0,
+                };
+            check_row_cap("policy", pol_n, MAX_DECODE_STRING_BYTES)?;
+            let mut n = 64_usize
+                .saturating_add(
+                    pol_n + p.body.len() + p.slug.as_str().len() + p.title.as_str().len(),
+                )
+                .saturating_add(p.chunks.len().saturating_mul(24))
+                .saturating_add(p.sections.len().saturating_mul(32));
+            for a in &p.aliases {
+                check_row_cap("alias", a.as_str().len(), MAX_DECODE_STRING_BYTES)?;
+                n = n.saturating_add(a.as_str().len() + 8);
+            }
+            for l in &p.links {
+                let lb = l.link_type.as_str().len()
+                    + l.to_source.as_str().len()
+                    + l.to_slug.as_str().len()
+                    + 32;
+                check_row_cap("LinkRow", lb, MAX_DECODE_STRING_BYTES)?;
+                n = n.saturating_add(lb);
+            }
+            Ok(n)
+        }
+        WriteOp::SoftDeletePage { .. } | WriteOp::PurgePage { .. } => Ok(32),
+        WriteOp::RecordBatchReceipt(r) => {
+            Ok(64 + r.run_id.as_str().len() + r.source_id.as_str().len())
+        }
+        WriteOp::UpdateSourceManifest(m) => Ok(48 + m.source_id.as_str().len()),
+        WriteOp::RecordExtractionStatus(e) => {
+            Ok(64 + e.detail.as_ref().map_or(0, |d| d.as_str().len()))
+        }
+    }
 }
 
 fn validate_single_op<'a>(op: &'a WriteOp, hasher: &mut Sha256) -> Res<(StagedOp<'a>, usize)> {
@@ -286,17 +338,25 @@ fn validate_single_op<'a>(op: &'a WriteOp, hasher: &mut Sha256) -> Res<(StagedOp
                 check_row_cap("LinkRow", lb, MAX_DECODE_STRING_BYTES)?;
                 links_bytes = links_bytes.saturating_add(lb);
             }
-            let norms: Vec<String> = normalized_aliases.iter().map(|(n, _)| n.clone()).collect();
+            let norms: Vec<&str> = normalized_aliases.iter().map(|(n, _)| n.as_str()).collect();
             let norm_bytes = encode_json_row(&norms).len();
             check_row_cap("PAGE_ALIASES", norm_bytes, MAX_DECODE_BLOB_BYTES)?;
-            let op_bytes = 64
-                + meta_len
-                + policy_bytes.len()
-                + p.body.len()
-                + p.chunks.len() * 24
-                + links_bytes
-                + norm_bytes;
+            let raw_ab = p
+                .aliases
+                .iter()
+                .fold(0_usize, |a, s| a.saturating_add(s.as_str().len() + 8));
+            let op_bytes = 64_usize
+                .saturating_add(
+                    meta_len
+                        + policy_bytes.len()
+                        + p.body.len()
+                        + links_bytes
+                        + norm_bytes.max(raw_ab),
+                )
+                .saturating_add(p.chunks.len().saturating_mul(24));
             hasher.update([1_u8]);
+            hasher.update((compressed_body_blob.len() as u64).to_le_bytes());
+            hasher.update(&compressed_body_blob);
             hasher.update(encode_json_row(&(
                 p.page_id,
                 &p.source_id,
@@ -306,7 +366,6 @@ fn validate_single_op<'a>(op: &'a WriteOp, hasher: &mut Sha256) -> Res<(StagedOp
                 &p.page_type,
                 &policy_bytes,
                 p.effective_date_us,
-                &compressed_body_blob,
                 &p.chunks,
                 &p.links,
                 &normalized_aliases,

@@ -123,24 +123,6 @@ pub(crate) fn sanitize(raw: &str) -> String {
     inert_text(&redact_secrets_and_urls(raw))
 }
 
-fn map_err(
-    code: &str,
-    reason: Option<&str>,
-    class: ErrorClass,
-    exit_code: u8,
-) -> AgentErrorMapping {
-    AgentErrorMapping {
-        code: code.into(),
-        reason: reason.map(str::to_owned),
-        class,
-        retryable: false,
-        side_effects: SideEffects::None,
-        max_retries: 0,
-        exit_code,
-        sqlstate: None,
-    }
-}
-
 impl StorageError {
     /// Constructs a sanitized `InvalidArgument` error.
     pub fn invalid_argument(field: impl Into<String>, msg: impl Into<String>) -> Self {
@@ -232,19 +214,21 @@ impl StorageError {
             | Self::StoreCorrupt { .. }
             | Self::KernelPoisoned { .. } => (ErrorClass::HostOnly, 1),
         };
-        let mut m = map_err(self.code(), self.reason(), class, exit_code);
-        match self {
-            Self::StoreLocked { .. } => {
-                m.retryable = true;
-                m.max_retries = 3;
-            }
-            Self::IoFailure { .. } | Self::KernelPoisoned { .. } => {
-                m.side_effects = SideEffects::Unknown;
-            }
-            Self::ReadOnly { .. } => m.sqlstate = Some("25006".into()),
-            _ => {}
+        let locked = matches!(self, Self::StoreLocked { .. });
+        AgentErrorMapping {
+            code: self.code().into(),
+            reason: self.reason().map(str::to_owned),
+            class,
+            retryable: locked,
+            side_effects: if matches!(self, Self::IoFailure { .. } | Self::KernelPoisoned { .. }) {
+                SideEffects::Unknown
+            } else {
+                SideEffects::None
+            },
+            max_retries: if locked { 3 } else { 0 },
+            exit_code,
+            sqlstate: matches!(self, Self::ReadOnly { .. }).then(|| "25006".into()),
         }
-        m
     }
 
     /// Converts into M0's canonical `KernelError`.
@@ -270,10 +254,13 @@ impl StorageError {
             Self::StoreUnreadable {
                 reason: StoreUnreadableReason::DurabilityUnsupported,
                 message,
-                ..
+                remediation,
             } => KernelError::CapabilityUnsupported {
                 capability: "full_sync_durability".into(),
-                message: sanitize(message),
+                message: sanitize(&match remediation {
+                    Some(rem) => format!("{message}; remediation: {rem}"),
+                    None => message.clone(),
+                }),
             },
             Self::StoreUnreadable {
                 reason, message, ..
@@ -326,10 +313,18 @@ impl From<KernelError> for StorageError {
                 message: sanitize(&message),
             },
             KernelError::KernelPoisoned { correlation_id } => Self::KernelPoisoned {
-                correlation_id,
+                correlation_id: sanitize(&correlation_id),
                 trace_path: None,
                 message: "kernel poisoned".into(),
             },
+            KernelError::CapabilityUnsupported {
+                capability,
+                message,
+            } if capability == "full_sync_durability" => Self::unreadable(
+                StoreUnreadableReason::DurabilityUnsupported,
+                message,
+                Some("opt in explicitly with DurabilityMode::Barrier (durable=false)"),
+            ),
             KernelError::IoFailure { message } => Self::io(message),
             other => Self::io(other.to_string()),
         }
@@ -340,26 +335,27 @@ impl From<redb::StorageError> for StorageError {
     fn from(err: redb::StorageError) -> Self {
         match err {
             redb::StorageError::Corrupted(m) => Self::corrupt(m),
+            redb::StorageError::Io(ref e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                Self::corrupt(e.to_string())
+            }
             other => Self::io(other.to_string()),
         }
     }
 }
-impl From<redb::TableError> for StorageError {
-    fn from(err: redb::TableError) -> Self {
-        match err {
-            redb::TableError::Storage(s) => Self::from(s),
-            other => Self::corrupt(other.to_string()),
+macro_rules! from_redb {
+    ($ty:ident => $fallback:ident) => {
+        impl From<redb::$ty> for StorageError {
+            fn from(err: redb::$ty) -> Self {
+                match err {
+                    redb::$ty::Storage(s) => Self::from(s),
+                    o => Self::$fallback(o.to_string()),
+                }
+            }
         }
-    }
+    };
 }
-impl From<redb::TransactionError> for StorageError {
-    fn from(err: redb::TransactionError) -> Self {
-        match err {
-            redb::TransactionError::Storage(s) => Self::from(s),
-            other => Self::io(other.to_string()),
-        }
-    }
-}
+from_redb!(TableError => corrupt);
+from_redb!(TransactionError => io);
 
 impl fmt::Display for StorageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

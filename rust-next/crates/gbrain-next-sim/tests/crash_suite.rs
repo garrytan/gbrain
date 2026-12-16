@@ -533,9 +533,38 @@ fn s05_linux_real_sigkill_five_boundaries() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[derive(Debug)]
+struct UnsupportedSyncBackend {
+    inner: gbrain_next_sim::SimStorageBackend,
+    fail_kind: u8,
+}
+impl redb::StorageBackend for UnsupportedSyncBackend {
+    fn len(&self) -> Result<u64, redb::BackendError> {
+        self.inner.len()
+    }
+    fn read(&self, o: u64, out: &mut [u8]) -> Result<(), redb::BackendError> {
+        self.inner.read(o, out)
+    }
+    fn set_len(&self, l: u64) -> Result<(), redb::BackendError> {
+        self.inner.set_len(l)
+    }
+    fn write(&self, o: u64, d: &[u8]) -> Result<(), redb::BackendError> {
+        self.inner.write(o, d)
+    }
+    fn sync_data(&self) -> Result<(), redb::BackendError> {
+        match self.fail_kind {
+            0 => Err(redb::BackendError::Unsupported),
+            _ => Err(redb::BackendError::Io(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "ENOTSUP",
+            ))),
+        }
+    }
+}
+
 #[test]
 fn s06_compact_close_drop_eio_and_init_crash_and_barrier_backend() {
-    // 1. compact() EIO poisons handle and triggers d33 barrier on reopen!
+    // 1. compact() EIO unconditionally poisons handle and triggers d33 barrier on reopen!
     let disk = SimDisk::new(201, FaultPlan::none());
     let st = Storage::open_with_backend(
         disk.open_backend(STORE_FILE_NAME),
@@ -543,27 +572,41 @@ fn s06_compact_close_drop_eio_and_init_crash_and_barrier_backend() {
         OpenOptions::default(),
     )
     .unwrap();
-    for i in 1_u64..=10 {
-        st.commit(&WriteBatch::new(req(&format!("cm-{i}"))).push(mk_page(
-            i,
-            1,
-            &"abc ".repeat(200),
-        )))
-        .unwrap();
+    let mut prng = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut make_incompressible = |len: usize| -> String {
+        (0..len)
+            .map(|_| {
+                prng ^= prng << 13;
+                prng ^= prng >> 7;
+                prng ^= prng << 17;
+                (b'!' + (prng % 90) as u8) as char
+            })
+            .collect()
+    };
+    for i in 1_u64..=24 {
+        let body = make_incompressible(8192);
+        st.commit(&WriteBatch::new(req(&format!("cm-{i}"))).push(mk_page(i, 1, &body)))
+            .unwrap();
     }
-    st.commit(&WriteBatch::new(req("cm-purge")).push(WriteOp::PurgePage { page_id: pid(1) }))
-        .unwrap();
+    let mut purge_batch = WriteBatch::new(req("cm-purge"));
+    for i in 1_u64..=20 {
+        purge_batch = purge_batch.push(WriteOp::PurgePage { page_id: pid(i) });
+    }
+    st.commit(&purge_batch).unwrap();
     disk.set_plan(FaultPlan {
         fsync_error_pm: 1000,
         fsyncgate_clear_dirty_on_eio: true,
         ..FaultPlan::none()
     });
-    if let Err(err) = st.compact() {
-        assert!(matches!(err, StorageError::KernelPoisoned { .. }));
-        assert!(st.is_poisoned());
-        assert!(disk.has_poison_marker());
-    }
+    let err = st.compact().unwrap_err();
+    assert!(matches!(err, StorageError::KernelPoisoned { .. }));
+    assert!(st.is_poisoned());
+    assert!(disk.has_poison_marker());
+    let records_before_drop = disk.poison_records().len();
+    assert_eq!(records_before_drop, 1);
     drop(st);
+    // Drop on already-poisoned handle preserves original poison correlation ID!
+    assert_eq!(disk.poison_records().len(), 1);
     disk.crash_process_keep_page_cache();
     let st2 = Storage::open_with_backend(
         disk.open_backend(STORE_FILE_NAME),
@@ -571,6 +614,8 @@ fn s06_compact_close_drop_eio_and_init_crash_and_barrier_backend() {
         OpenOptions::default(),
     )
     .unwrap();
+    assert!(st2.health().unwrap().recovery_barrier_ran);
+    assert!(st2.health().unwrap().cleared_poison_marker);
     st2.verify_integrity().unwrap();
     st2.close().unwrap();
 
@@ -684,4 +729,55 @@ fn s06_compact_close_drop_eio_and_init_crash_and_barrier_backend() {
         Err(StorageError::KernelPoisoned { .. })
     ));
     assert!(stb.is_poisoned());
+    drop(stb);
+
+    // 6. Zeroing the first 9 magic bytes of a populated store returns StoreCorrupt (NEVER wipes!).
+    let disk_z = SimDisk::new(221, FaultPlan::none());
+    let stz = Storage::open_with_backend(
+        disk_z.open_backend(STORE_FILE_NAME),
+        disk_z.storage_hooks(STORE_FILE_NAME),
+        OpenOptions::default(),
+    )
+    .unwrap();
+    stz.commit(&WriteBatch::new(req("z-1")).push(mk_page(1, 1, "precious data")))
+        .unwrap();
+    stz.close().unwrap();
+    let f = disk_z.open(STORE_FILE_NAME);
+    f.write_at(0, &[0_u8; 9]).unwrap();
+    f.sync().unwrap();
+    let z_err = Storage::open_with_backend(
+        disk_z.open_backend(STORE_FILE_NAME),
+        disk_z.storage_hooks(STORE_FILE_NAME),
+        OpenOptions::default(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(z_err, StorageError::StoreCorrupt { .. }),
+        "expected StoreCorrupt, got {z_err:?}"
+    );
+    // Durable file must NOT have been truncated to 0!
+    assert!(disk_z.durable_bytes(STORE_FILE_NAME).len() > 9);
+
+    // 7. BarrierBackend suppresses BackendError::Unsupported and ENOTSUP while propagating EIO!
+    for fail_kind in [0_u8, 1_u8] {
+        let du = SimDisk::new(230 + u64::from(fail_kind), FaultPlan::none());
+        let stu = Storage::open_with_backend(
+            UnsupportedSyncBackend {
+                inner: du.open_backend(STORE_FILE_NAME),
+                fail_kind,
+            },
+            du.storage_hooks(STORE_FILE_NAME),
+            OpenOptions {
+                durability: DurabilityMode::Barrier,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap();
+        let rc = stu
+            .commit(&WriteBatch::new(req("unsup-1")).push(mk_page(1, 1, "barrier ok")))
+            .unwrap();
+        assert!(!rc.durable);
+        assert!(!stu.is_poisoned());
+        stu.close().unwrap();
+    }
 }

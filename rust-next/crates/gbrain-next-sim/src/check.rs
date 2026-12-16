@@ -34,10 +34,6 @@ pub struct Violation {
     pub message: String,
 }
 
-fn violation(class: Class, message: String) -> Violation {
-    Violation { class, message }
-}
-
 /// One committed transaction in the reference history.
 #[derive(Clone, Debug)]
 pub struct Committed {
@@ -52,13 +48,10 @@ pub struct Committed {
 /// Applies `writes` to `model`.
 pub fn apply_writes(model: &mut Model, writes: &WriteSet) {
     for (k, v) in writes {
-        match v {
-            Some(val) => {
-                model.insert(k.clone(), val.clone());
-            }
-            None => {
-                model.remove(k);
-            }
+        if let Some(val) = v {
+            model.insert(k.clone(), val.clone());
+        } else {
+            model.remove(k);
         }
     }
 }
@@ -85,10 +78,10 @@ pub fn check_snapshot(
     if &replay_to(committed, version) == state {
         Ok(())
     } else {
-        Err(violation(
-            Class::Torn,
-            format!("snapshot at version {version} does not match any committed prefix"),
-        ))
+        Err(Violation {
+            class: Class::Torn,
+            message: format!("snapshot at version {version} does not match committed prefix"),
+        })
     }
 }
 
@@ -133,52 +126,45 @@ pub fn check_recovery(
         .map(|c| c.version)
         .max()
         .unwrap_or(acked_max);
+    let mut fail = |class, message| v.violations.push(Violation { class, message });
     match reopen {
-        Reopen::Panicked(msg) => v
-            .violations
-            .push(violation(Class::Corrupt, format!("reopen panicked: {msg}"))),
+        Reopen::Panicked(msg) => fail(Class::Corrupt, format!("reopen panicked: {msg}")),
         Reopen::Refused(msg) => {
             v.refused = true;
             if !lied {
-                v.violations.push(violation(
+                fail(
                     Class::Corrupt,
-                    format!("refused to reopen after honest-fsync crash: {msg}"),
-                ));
+                    format!("refused reopen after honest crash: {msg}"),
+                );
             }
         }
         Reopen::Opened { version, state } => {
             let all: Vec<Committed> = acked.iter().chain(in_doubt).cloned().collect();
             let known = *version == 0 || all.iter().any(|c| c.version == *version);
             if !known || *version > doubt_max {
-                v.violations.push(violation(
+                fail(
                     Class::Corrupt,
-                    format!(
-                        "recovered at unknown version {version} (acked={acked_max}, doubt={doubt_max})"
-                    ),
-                ));
+                    format!("unknown version {version} (acked={acked_max}, doubt={doubt_max})"),
+                );
             } else if &replay_to(&all, *version) != state {
-                v.violations.push(violation(
+                fail(
                     Class::Torn,
-                    format!("recovered state at version {version} does not match commit prefix"),
-                ));
+                    format!("recovered state at v{version} mismatches prefix"),
+                );
             } else if *version < acked_max {
                 if lied {
                     v.lost_after_lie = true;
                 } else {
-                    v.violations.push(violation(
+                    fail(
                         Class::Lost,
-                        format!(
-                            "acknowledged commit(s) lost: recovered version {version} < acked {acked_max}"
-                        ),
-                    ));
+                        format!("acked commit lost: v{version} < {acked_max}"),
+                    );
                 }
             } else if *version > acked_max && *version < doubt_max {
-                v.violations.push(violation(
+                fail(
                     Class::Torn,
-                    format!(
-                        "in-doubt batch half applied: recovered version {version} in ({acked_max}, {doubt_max})"
-                    ),
-                ));
+                    format!("in-doubt half applied: v{version} in ({acked_max}, {doubt_max})"),
+                );
             }
         }
     }
