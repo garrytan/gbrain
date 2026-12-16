@@ -899,3 +899,211 @@ fn s07b_mid_init_crash_verify_integrity_on_open_recovers() {
     .unwrap_err();
     assert!(matches!(fs_err, StorageError::IoFailure { .. }));
 }
+
+#[test]
+fn s08_pass1_poison_persist_failure_surfaces_and_evicts_ro() {
+    use gbrain_next_storage::StorageHooks;
+    use std::io;
+    use std::sync::Arc;
+
+    #[derive(Debug)]
+    struct FailPoisonHooks {
+        inner: Arc<dyn StorageHooks>,
+        evicts: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    impl StorageHooks for FailPoisonHooks {
+        fn probe_full_sync(&self) -> io::Result<()> {
+            self.inner.probe_full_sync()
+        }
+        fn evict_page_cache(&self) -> io::Result<()> {
+            self.evicts
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.inner.evict_page_cache()
+        }
+        fn has_poison_marker(&self) -> io::Result<bool> {
+            self.inner.has_poison_marker()
+        }
+        fn write_poison_artifacts(
+            &self,
+            _: &gbrain_next_storage::PoisonRecord,
+        ) -> io::Result<Option<std::path::PathBuf>> {
+            Err(io::Error::new(
+                io::ErrorKind::StorageFull,
+                "enospc writing poison marker",
+            ))
+        }
+        fn clear_poison_marker(&self) -> io::Result<()> {
+            self.inner.clear_poison_marker()
+        }
+        fn has_dirty_marker(&self) -> io::Result<bool> {
+            self.inner.has_dirty_marker()
+        }
+        fn set_dirty_marker(&self) -> io::Result<()> {
+            self.inner.set_dirty_marker()
+        }
+        fn clear_dirty_marker(&self) -> io::Result<()> {
+            self.inner.clear_dirty_marker()
+        }
+        fn is_writer_lock_held(&self) -> bool {
+            self.inner.is_writer_lock_held()
+        }
+        fn has_init_marker(&self) -> io::Result<bool> {
+            self.inner.has_init_marker()
+        }
+        fn set_init_marker(&self) -> io::Result<()> {
+            self.inner.set_init_marker()
+        }
+        fn clear_init_marker(&self) -> io::Result<()> {
+            self.inner.clear_init_marker()
+        }
+    }
+
+    let disk = SimDisk::new(908, FaultPlan::none());
+    let evicts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hooks = Arc::new(FailPoisonHooks {
+        inner: disk.storage_hooks(STORE_FILE_NAME),
+        evicts: evicts.clone(),
+    });
+    let st = Storage::open_with_backend(
+        disk.open_backend(STORE_FILE_NAME),
+        hooks.clone(),
+        OpenOptions::default(),
+    )
+    .unwrap();
+    st.commit(&WriteBatch::new(req("s08-seed")).push(mk_page(1, 1, "seed")))
+        .unwrap();
+
+    // Inject persistent sync EIO so next commit triggers poison_handle AND poison artifact write fails!
+    disk.set_plan(FaultPlan {
+        fsync_error_pm: 1000,
+        ..FaultPlan::none()
+    });
+    let err = st
+        .commit(&WriteBatch::new(req("s08-eio")).push(mk_page(2, 2, "fail")))
+        .unwrap_err();
+    match &err {
+        StorageError::KernelPoisoned {
+            message,
+            trace_path,
+            ..
+        } => {
+            assert!(trace_path.is_none());
+            assert!(
+                message.contains("enospc") || message.contains("poison_marker_persist_failed"),
+                "KernelPoisoned must surface poison-marker persistence failure, got: {message}"
+            );
+        }
+        other => panic!("expected KernelPoisoned, got {other:?}"),
+    }
+    // Even while st is still alive, a concurrent ReadOnly open must run evict_page_cache
+    // because poison persistence failed and writer lock was released while .dirty.marker remains.
+    assert!(st.is_poisoned());
+    let before_evicts = evicts.load(std::sync::atomic::Ordering::Relaxed);
+    let ro_err = Storage::open_with_backend(
+        disk.open_backend(STORE_FILE_NAME),
+        hooks,
+        OpenOptions {
+            mode: gbrain_next_storage::OpenMode::ReadOnly,
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(
+        ro_err,
+        StorageError::StoreUnreadable {
+            reason: gbrain_next_storage::StoreUnreadableReason::IntegrityFailed,
+            ..
+        }
+    ));
+    assert!(
+        evicts.load(std::sync::atomic::Ordering::Relaxed) > before_evicts,
+        "concurrent ReadOnly open must trigger evict_page_cache after poison persistence failure"
+    );
+    drop(st);
+}
+
+#[test]
+fn s09_check_snapshot_and_recovery_negative_controls() {
+    use gbrain_next_sim::check::{Class, Committed, Model, Reopen, check_recovery, check_snapshot};
+
+    let c1 = Committed {
+        snapshot: 0,
+        version: 1,
+        writes: vec![(b"k1".to_vec(), Some(b"v1".to_vec()))],
+    };
+    let c2 = Committed {
+        snapshot: 1,
+        version: 2,
+        writes: vec![(b"k2".to_vec(), Some(b"v2".to_vec()))],
+    };
+    let c3 = Committed {
+        snapshot: 2,
+        version: 3,
+        writes: vec![(b"k3".to_vec(), Some(b"v3".to_vec()))],
+    };
+
+    // check_snapshot positive & negative control (Class::Torn)
+    let mut m1 = Model::new();
+    m1.insert(b"k1".to_vec(), b"v1".to_vec());
+    assert!(check_snapshot(&m1, &[c1.clone(), c2.clone()], 1).is_ok());
+    let mut torn = m1.clone();
+    torn.insert(b"k2".to_vec(), b"corrupt".to_vec());
+    assert_eq!(
+        check_snapshot(&torn, &[c1.clone(), c2.clone()], 1)
+            .unwrap_err()
+            .class,
+        Class::Torn
+    );
+
+    let one = std::slice::from_ref(&c1);
+    // Reopen::Panicked -> Class::Corrupt
+    let v_panic = check_recovery(one, &[], false, &Reopen::Panicked("boom".into()));
+    assert_eq!(v_panic.violations.len(), 1);
+    assert_eq!(v_panic.violations[0].class, Class::Corrupt);
+
+    // Reopen::Refused after honest crash -> Class::Corrupt; after lie -> refused=true, 0 violations
+    let v_ref_honest = check_recovery(one, &[], false, &Reopen::Refused("corrupt".into()));
+    assert!(v_ref_honest.refused);
+    assert_eq!(v_ref_honest.violations[0].class, Class::Corrupt);
+    let v_ref_lie = check_recovery(one, &[], true, &Reopen::Refused("corrupt".into()));
+    assert!(v_ref_lie.refused);
+    assert_eq!(v_ref_lie.violations.len(), 0);
+
+    // Unknown version -> Class::Corrupt
+    let v_unk = check_recovery(
+        one,
+        &[],
+        false,
+        &Reopen::Opened {
+            version: 99,
+            state: m1.clone(),
+        },
+    );
+    assert_eq!(v_unk.violations[0].class, Class::Corrupt);
+
+    // State prefix mismatch -> Class::Torn
+    let v_mismatch = check_recovery(
+        one,
+        &[],
+        false,
+        &Reopen::Opened {
+            version: 1,
+            state: torn,
+        },
+    );
+    assert_eq!(v_mismatch.violations[0].class, Class::Torn);
+
+    // Half-applied in_doubt (v2 between acked=1 and doubt_max=3) -> Class::Torn
+    let mut m2 = m1.clone();
+    m2.insert(b"k2".to_vec(), b"v2".to_vec());
+    let v_half = check_recovery(
+        &[c1],
+        &[c2, c3],
+        false,
+        &Reopen::Opened {
+            version: 2,
+            state: m2,
+        },
+    );
+    assert_eq!(v_half.violations[0].class, Class::Torn);
+}

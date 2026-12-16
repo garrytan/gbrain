@@ -244,13 +244,7 @@ impl StorageError {
                 reason: OwnerUnavailableReason::NotSent,
                 message: sanitize(message),
             },
-            Self::StoreUnreadable {
-                reason: StoreUnreadableReason::StoreMissing,
-                message,
-                ..
-            } => KernelError::NotFound {
-                message: sanitize(message),
-            },
+
             Self::StoreUnreadable {
                 reason: StoreUnreadableReason::DurabilityUnsupported,
                 message,

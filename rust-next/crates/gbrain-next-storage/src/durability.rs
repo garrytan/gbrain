@@ -64,11 +64,29 @@ pub fn now_utc_us() -> i64 {
     i64::try_from(dur.as_micros()).unwrap_or(i64::MAX)
 }
 
-/// Returns true iff `err` is `ENOTSUP`/`EOPNOTSUPP`/`EINVAL`/`Unsupported`.
+/// Returns true iff `err` is `ENOTSUP`/`EOPNOTSUPP`/`EINVAL`/`ENOTTY`/`Unsupported`.
 pub fn is_durability_unsupported(err: &io::Error) -> bool {
     err.kind() == io::ErrorKind::Unsupported
-        || Errno::from_io_error(err)
-            .is_some_and(|e| e == Errno::NOTSUP || e == Errno::OPNOTSUPP || e == Errno::INVAL)
+        || Errno::from_io_error(err).is_some_and(|e| {
+            e == Errno::NOTSUP || e == Errno::OPNOTSUPP || e == Errno::INVAL || e == Errno::NOTTY
+        })
+}
+
+/// Performs a strict no-fallback durability flush: `F_FULLFSYNC` on Apple targets,
+/// `fdatasync` on other Unix targets, and `sync_all` elsewhere.
+pub(crate) fn full_sync_file(file: &File) -> io::Result<()> {
+    #[cfg(target_vendor = "apple")]
+    {
+        rustix::fs::fcntl_fullfsync(file).map_err(io::Error::from)
+    }
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    {
+        rustix::fs::fdatasync(file).map_err(io::Error::from)
+    }
+    #[cfg(not(unix))]
+    {
+        file.sync_all()
+    }
 }
 
 /// Open-time durability probe, `d33` cache-drop barrier, and poison-marker lifecycle hooks.
@@ -146,10 +164,10 @@ impl StorageHooks for OsStorageHooks {
     fn probe_full_sync(&self) -> io::Result<()> {
         let p = self.dir.join(DURABILITY_PROBE_FILE_NAME);
         let mut f = open_0600(&p, true)?;
-        f.write_all(b"p")?;
-        f.sync_all()?;
+        let res = f.write_all(b"p").and_then(|()| full_sync_file(&f));
         drop(f);
         let _ = fs::remove_file(&p);
+        res?;
         sync_dir(&self.dir)
     }
 
@@ -160,7 +178,13 @@ impl StorageHooks for OsStorageHooks {
         }
         #[cfg(target_os = "linux")]
         {
-            let f = OpenOptions::new().read(true).open(&p)?;
+            let mut opts = OpenOptions::new();
+            opts.read(true);
+            std::os::unix::fs::OpenOptionsExt::custom_flags(
+                &mut opts,
+                rustix::fs::OFlags::NOFOLLOW.bits().cast_signed(),
+            );
+            let f = opts.open(&p)?;
             rustix::fs::fadvise(&f, 0, None, rustix::fs::Advice::DontNeed).map_err(io::Error::from)
         }
         #[cfg(not(target_os = "linux"))]
@@ -174,18 +198,22 @@ impl StorageHooks for OsStorageHooks {
     }
 
     fn write_poison_artifacts(&self, record: &PoisonRecord) -> io::Result<Option<PathBuf>> {
-        let jp = self
-            .dir
-            .join(format!("poison-{}.json", record.correlation_id));
-        let json = serde_json::to_vec_pretty(record).map_err(io::Error::other)?;
-        atomic_write_0600(&self.dir, &jp, &json)?;
         let m = format!("{}\n", record.correlation_id);
         atomic_write_0600(
             &self.dir,
             &self.dir.join(POISON_MARKER_FILE_NAME),
             m.as_bytes(),
         )?;
-        Ok(Some(jp))
+        let jp = self
+            .dir
+            .join(format!("poison-{}.json", record.correlation_id));
+        match serde_json::to_vec_pretty(record)
+            .map_err(io::Error::other)
+            .and_then(|json| atomic_write_0600(&self.dir, &jp, &json))
+        {
+            Ok(()) => Ok(Some(jp)),
+            Err(_) => Ok(None),
+        }
     }
     fn clear_poison_marker(&self) -> io::Result<()> {
         let p = self.dir.join(POISON_MARKER_FILE_NAME);
@@ -265,32 +293,74 @@ pub(crate) fn tighten_fd_mode(file: &File, expected: u32) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn create_store_dir_0700(dir: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use rustix::fs::{Mode, OFlags};
-        use std::os::unix::fs::DirBuilderExt;
-        let existed = dir.try_exists()?;
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
-        if !existed {
-            let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-            let fd = rustix::fs::open(dir, flags, Mode::empty()).map_err(io::Error::from)?;
-            tighten_fd_mode(&File::from(fd), 0o700)?;
-        }
-        Ok(())
+pub(crate) fn create_store_dir_0700(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    if dir.try_exists()? {
+        return Ok(Vec::new());
     }
-    #[cfg(not(unix))]
-    fs::create_dir_all(dir)
+    let mut missing = Vec::new();
+    let mut cur = dir;
+    while !cur.try_exists()? {
+        missing.push(cur.to_path_buf());
+        let Some(p) = cur.parent() else {
+            break;
+        };
+        if p.as_os_str().is_empty() {
+            break;
+        }
+        cur = p;
+    }
+    missing.reverse();
+    let mut created = Vec::new();
+    for d in missing {
+        let mut b = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+        match b.create(&d) {
+            Ok(()) => {
+                #[cfg(unix)]
+                {
+                    use rustix::fs::{Mode, OFlags};
+                    let flags =
+                        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+                    let fd = rustix::fs::open(&d, flags, Mode::empty()).map_err(io::Error::from)?;
+                    tighten_fd_mode(&File::from(fd), 0o700)?;
+                }
+                created.push(d);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && d.is_dir() => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(created)
+}
+
+pub(crate) fn sync_created_dir_hierarchy(created: &[PathBuf]) -> io::Result<()> {
+    let Some(first) = created.first() else {
+        return Ok(());
+    };
+    if let Some(p) = first.parent() {
+        let anchor = if p.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            p
+        };
+        sync_dir(anchor)?;
+    }
+    for d in created {
+        sync_dir(d)?;
+    }
+    Ok(())
 }
 
 fn open_0600(path: &Path, truncate: bool) -> io::Result<File> {
     let mut opts = OpenOptions::new();
     opts.read(true).write(true).create(true).truncate(truncate);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+        opts.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed());
+    }
     let f = opts.open(path)?;
     #[cfg(unix)]
     tighten_fd_mode(&f, 0o600)?;

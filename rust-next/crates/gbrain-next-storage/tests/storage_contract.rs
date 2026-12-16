@@ -1682,3 +1682,718 @@ fn t14_negative_acl_and_malformed_folder_coverage_hydration_and_aliases() {
     st.close().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn t14_pass1_security_links_backlinks_and_error_boundary() {
+    let dir = temp_dir("p1-sec-links");
+    let st = Storage::open(&dir, OpenOptions::default()).unwrap();
+    let s_pub = src("public");
+    let s_priv = src("secret");
+
+    let mut p_pub = page_input(
+        1,
+        "public",
+        "pub/index",
+        "hello",
+        PolicyKey::public_world(s_pub.clone()),
+    );
+    let mut priv_pol = PolicyKey::public_world(s_pub.clone());
+    priv_pol.is_private = true;
+    let p_priv = page_input(2, "public", "pub/private", "secret", priv_pol);
+    let p_del = page_input(
+        3,
+        "public",
+        "pub/deleted",
+        "gone",
+        PolicyKey::public_world(s_pub.clone()),
+    );
+    let p_other = page_input(
+        4,
+        "secret",
+        "sec/doc",
+        "other-src",
+        PolicyKey::public_world(s_priv.clone()),
+    );
+    let p_cov = page_input(
+        5,
+        "public",
+        "covered/doc",
+        "cov",
+        PolicyKey::public_world(s_pub.clone()),
+    );
+    let p_ok = page_input(
+        6,
+        "public",
+        "pub/ok",
+        "ok",
+        PolicyKey::public_world(s_pub.clone()),
+    );
+
+    p_pub.links = vec![
+        LinkWriteInput {
+            link_type: txt("ref"),
+            to_source: s_pub.clone(),
+            to_slug: slug("pub/private"),
+            created_at_us: ts(1),
+        },
+        LinkWriteInput {
+            link_type: txt("ref"),
+            to_source: s_pub.clone(),
+            to_slug: slug("pub/deleted"),
+            created_at_us: ts(2),
+        },
+        LinkWriteInput {
+            link_type: txt("ref"),
+            to_source: s_priv.clone(),
+            to_slug: slug("sec/doc"),
+            created_at_us: ts(3),
+        },
+        LinkWriteInput {
+            link_type: txt("ref"),
+            to_source: s_pub.clone(),
+            to_slug: slug("covered/doc"),
+            created_at_us: ts(4),
+        },
+        LinkWriteInput {
+            link_type: txt("ref"),
+            to_source: s_priv.clone(),
+            to_slug: slug("sec/dangling"),
+            created_at_us: ts(5),
+        },
+        LinkWriteInput {
+            link_type: txt("ref"),
+            to_source: s_pub.clone(),
+            to_slug: slug("pub/ok"),
+            created_at_us: ts(6),
+        },
+    ];
+    st.commit(
+        &WriteBatch::new(req("seed-links"))
+            .push(WriteOp::UpsertPage(Box::new(p_pub)))
+            .push(WriteOp::UpsertPage(Box::new(p_priv)))
+            .push(WriteOp::UpsertPage(Box::new(p_del)))
+            .push(WriteOp::UpsertPage(Box::new(p_other)))
+            .push(WriteOp::UpsertPage(Box::new(p_cov)))
+            .push(WriteOp::UpsertPage(Box::new(p_ok)))
+            .push(WriteOp::SoftDeletePage {
+                page_id: pid(3),
+                deleted_at_us: ts(99),
+            }),
+    )
+    .unwrap();
+
+    let guest_caller = gbrain_next_domain::CallerAccess::from_wire(WireCallerAccess {
+        identity: vec![Principal::new("member:guest").unwrap()],
+        folder_coverage: vec![FolderCoverage {
+            source_id: txt("public"),
+            prefix: txt("covered/"),
+        }],
+        ..WireCallerAccess::default()
+    })
+    .unwrap();
+    let guest_scope = AccessScope::remote(
+        guest_caller,
+        Some(gbrain_next_domain::NonEmptyVec::new(vec![s_pub.clone()]).unwrap()),
+        PolicyCaps::all_supported(),
+    );
+
+    // specialist-batched#1: links_from MUST only expose authorized target endpoints!
+    let links = st.links_from(pid(1), &guest_scope).unwrap();
+    assert_eq!(
+        links.len(),
+        1,
+        "guest must only see authorized pub/ok link, got: {links:?}"
+    );
+    assert_eq!(links[0].to_slug.as_str(), "pub/ok");
+
+    // specialist-batched#1: backlinks_to MUST authorize the queried target endpoint!
+    for (tsrc, tslug) in [
+        (&s_pub, "pub/private"),
+        (&s_pub, "pub/deleted"),
+        (&s_priv, "sec/doc"),
+        (&s_pub, "covered/doc"),
+        (&s_priv, "sec/dangling"),
+    ] {
+        assert_eq!(
+            st.backlinks_to(tsrc, &slug(tslug), &guest_scope)
+                .unwrap()
+                .len(),
+            0
+        );
+    }
+    assert_eq!(
+        st.backlinks_to(&s_pub, &slug("pub/ok"), &guest_scope)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Positive control: local_scope with include_deleted sees all 6 links & backlinks.
+    let local_auth = LocalAuthority::from_ceiling(HandleTrustCeiling::LocalFull).unwrap();
+    let local_all =
+        AccessScope::trusted_local(&local_auth, false, true, None, PolicyCaps::all_supported());
+    assert_eq!(st.links_from(pid(1), &local_all).unwrap().len(), 6);
+    assert_eq!(
+        st.backlinks_to(&s_pub, &slug("pub/private"), &local_all)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // red-team#3: StorageError::to_kernel_error() MUST preserve ErrorClass, exit_code, SideEffects, retryable!
+    let all_errs = vec![
+        StorageError::invalid_argument("f", "bad"),
+        StorageError::BatchLimitExceeded {
+            message: "too big".into(),
+        },
+        StorageError::Conflict {
+            message: "dup".into(),
+        },
+        StorageError::ReadOnly {
+            message: "ro".into(),
+        },
+        StorageError::NotFound,
+        StorageError::StoreLocked {
+            message: "locked".into(),
+        },
+        StorageError::io("disk err"),
+        StorageError::StoreUnreadable {
+            reason: StoreUnreadableReason::DurabilityUnsupported,
+            message: "enotsup".into(),
+            remediation: Some("opt in".into()),
+        },
+        StorageError::StoreUnreadable {
+            reason: StoreUnreadableReason::StoreMissing,
+            message: "missing".into(),
+            remediation: None,
+        },
+        StorageError::StoreUnreadable {
+            reason: StoreUnreadableReason::IntegrityFailed,
+            message: "bad".into(),
+            remediation: None,
+        },
+        StorageError::UnauthorizedScope {
+            message: "denied".into(),
+        },
+        StorageError::corrupt("corrupt"),
+        StorageError::KernelPoisoned {
+            correlation_id: "c1".into(),
+            trace_path: None,
+            message: "poisoned".into(),
+        },
+    ];
+    for se in &all_errs {
+        let sm = se.error_mapping();
+        let km = se.to_kernel_error().error_mapping();
+        assert_eq!(km.class, sm.class, "class mismatch for {se:?}");
+        assert_eq!(km.exit_code, sm.exit_code, "exit_code mismatch for {se:?}");
+        assert_eq!(
+            km.side_effects, sm.side_effects,
+            "side_effects mismatch for {se:?}"
+        );
+        assert_eq!(km.retryable, sm.retryable, "retryable mismatch for {se:?}");
+    }
+    st.close().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn t15_pass1_durability_poison_w34_and_open_hygiene() {
+    // 1. red-team#1: ENOTTY recognized as durability unsupported.
+    let enotty = io::Error::from_raw_os_error(rustix::io::Errno::NOTTY.raw_os_error());
+    assert!(gbrain_next_storage::is_durability_unsupported(&enotty));
+
+    // 2. red-team#2: OsStorageHooks writes poison.marker even if JSON artifact path is blocked!
+    let dir_p = temp_dir("p1-poison-order");
+    let hooks = gbrain_next_storage::OsStorageHooks::new(dir_p.clone());
+    let rec = PoisonRecord {
+        correlation_id: "cid-order-1".into(),
+        timestamp_us: 1,
+        reason: "commit_error".into(),
+        detail: "eio".into(),
+    };
+    std::fs::create_dir(dir_p.join("poison-cid-order-1.json")).unwrap();
+    let jp = hooks
+        .write_poison_artifacts(&rec)
+        .expect("marker must succeed even if json fails");
+    assert!(jp.is_none());
+    assert!(hooks.has_poison_marker().unwrap());
+    let _ = std::fs::remove_dir_all(&dir_p);
+
+    // 3. red-team#8: create_if_missing=false in existing empty dir creates NO .gbrain-owner.lock / .durability-probe!
+    let dir_empty = temp_dir("p1-empty-nomut");
+    let err = Storage::open(
+        &dir_empty,
+        OpenOptions {
+            create_if_missing: false,
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        StorageError::StoreUnreadable {
+            reason: StoreUnreadableReason::StoreMissing,
+            ..
+        }
+    ));
+    assert!(
+        !dir_empty
+            .join(gbrain_next_storage::OWNER_LOCK_FILE_NAME)
+            .exists()
+    );
+    assert!(!dir_empty.join(".durability-probe").exists());
+    let _ = std::fs::remove_dir_all(&dir_empty);
+
+    // 4. red-team#8: O_NOFOLLOW refuses symlinked .gbrain-owner.lock!
+    #[cfg(unix)]
+    {
+        let dir_sym = temp_dir("p1-symlink");
+        let victim = dir_sym.join("victim.txt");
+        std::fs::write(&victim, b"untouched").unwrap();
+        std::os::unix::fs::symlink(
+            &victim,
+            dir_sym.join(gbrain_next_storage::OWNER_LOCK_FILE_NAME),
+        )
+        .unwrap();
+        assert!(Storage::open(&dir_sym, OpenOptions::default()).is_err());
+        assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
+        let _ = std::fs::remove_dir_all(&dir_sym);
+    }
+
+    // 5. Capy 01MA03EJ6JSS9VN92DAT6M8SEK + red-team#4: older run MUST NOT overwrite newer incomplete run!
+    let dir_w34 = temp_dir("p1-w34-overlap");
+    let st = Storage::open(&dir_w34, OpenOptions::default()).unwrap();
+    let s = src("crm");
+    st.commit(
+        &WriteBatch::new(req("rA-b0")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+            source_id: s.clone(),
+            run_id: txt("run-A"),
+            batch_index: 0,
+            expected_batches: 2,
+            item_count: 10,
+            status: BatchReceiptStatus::Committed,
+            recorded_at_us: ts(100),
+        })),
+    )
+    .unwrap();
+    st.commit(
+        &WriteBatch::new(req("rB-b0-fail")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+            source_id: s.clone(),
+            run_id: txt("run-B"),
+            batch_index: 0,
+            expected_batches: 2,
+            item_count: 10,
+            status: BatchReceiptStatus::Failed,
+            recorded_at_us: ts(200),
+        })),
+    )
+    .unwrap();
+    // Late final batch of older run-A arrives with higher wall-clock ts(300)!
+    st.commit(
+        &WriteBatch::new(req("rA-b1-late")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+            source_id: s.clone(),
+            run_id: txt("run-A"),
+            batch_index: 1,
+            expected_batches: 2,
+            item_count: 10,
+            status: BatchReceiptStatus::Committed,
+            recorded_at_us: ts(300),
+        })),
+    )
+    .unwrap();
+    let comp = st.compute_completeness(std::slice::from_ref(&s)).unwrap();
+    assert!(
+        !comp.structured_index_complete,
+        "older run-A must NOT overwrite newer failed run-B"
+    );
+    // Delayed first receipt of older run-C (ts=50 < 200) must also NOT overwrite run-B!
+    st.commit(
+        &WriteBatch::new(req("rC-b0-old")).push(WriteOp::RecordBatchReceipt(BatchReceipt {
+            source_id: s.clone(),
+            run_id: txt("run-C"),
+            batch_index: 0,
+            expected_batches: 1,
+            item_count: 5,
+            status: BatchReceiptStatus::Committed,
+            recorded_at_us: ts(50),
+        })),
+    )
+    .unwrap();
+    assert!(
+        !st.compute_completeness(std::slice::from_ref(&s))
+            .unwrap()
+            .structured_index_complete
+    );
+    // Recover run-B -> now complete!
+    st.commit(
+        &WriteBatch::new(req("rB-recover"))
+            .push(WriteOp::RecordBatchReceipt(BatchReceipt {
+                source_id: s.clone(),
+                run_id: txt("run-B"),
+                batch_index: 0,
+                expected_batches: 2,
+                item_count: 10,
+                status: BatchReceiptStatus::Committed,
+                recorded_at_us: ts(400),
+            }))
+            .push(WriteOp::RecordBatchReceipt(BatchReceipt {
+                source_id: s.clone(),
+                run_id: txt("run-B"),
+                batch_index: 1,
+                expected_batches: 2,
+                item_count: 10,
+                status: BatchReceiptStatus::Committed,
+                recorded_at_us: ts(401),
+            })),
+    )
+    .unwrap();
+    assert!(
+        st.compute_completeness(std::slice::from_ref(&s))
+            .unwrap()
+            .structured_index_complete
+    );
+
+    // 6. red-team#7: page right near 256 KiB metadata cap with effective_date_us=0 must not corrupt on SoftDeletePage(MIN_SAFE_I64)!
+    let mut near_cap = page_input(
+        90,
+        "crm",
+        "p/near-cap",
+        "body",
+        PolicyKey::public_world(s.clone()),
+    );
+    near_cap.effective_date_us = ts(0);
+    let mut lo = 250_000_usize;
+    let mut hi = gbrain_next_storage::MAX_DECODE_STRING_BYTES;
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let mut cand = near_cap.clone();
+        cand.title = txt(&"a".repeat(mid));
+        let ok = st
+            .commit(
+                &WriteBatch::new(req(&format!("probe-{mid}")))
+                    .push(WriteOp::UpsertPage(Box::new(cand))),
+            )
+            .is_ok();
+        if ok {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    st.commit(
+        &WriteBatch::new(req("soft-del-min-safe")).push(WriteOp::SoftDeletePage {
+            page_id: pid(90),
+            deleted_at_us: TimestampUs::new(gbrain_next_domain::MIN_SAFE_I64).unwrap(),
+        }),
+    )
+    .unwrap();
+    st.verify_integrity()
+        .expect("SoftDeletePage with MIN_SAFE_I64 must never corrupt PAGE_META");
+
+    st.close().unwrap();
+    let _ = std::fs::remove_dir_all(&dir_w34);
+
+    // 7. Capy 01MA03EJ6JSS9VN92DAT6M8SEJ: recursive nested store dir created with 0700 on every newly created component!
+    let base_nested = temp_dir("p1-nested-base");
+    let nested = base_nested.join("lvl1").join("lvl2");
+    let st_nested = Storage::open(&nested, OpenOptions::default()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        for d in [base_nested.join("lvl1"), nested.clone()] {
+            assert_eq!(
+                std::fs::metadata(&d).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+    }
+    st_nested.close().unwrap();
+    let _ = std::fs::remove_dir_all(&base_nested);
+}
+
+#[test]
+fn t16_pass1_specialist_testing_guards_and_boundaries() {
+    let dir = temp_dir("p1-testing-guards");
+    let st = Storage::open(&dir, OpenOptions::default()).unwrap();
+    let s = src("notes");
+
+    // 1. specialist-batched#2: allows_fact_for_page positive controls, missing page, and member-owner guards!
+    let mut priv_pol = PolicyKey::public_world(s.clone());
+    priv_pol.is_private = true;
+    let p_priv = page_input(1, "notes", "priv/fact-page", "secret", priv_pol);
+
+    let mut alice_pol = PolicyKey::public_world(s.clone());
+    alice_pol.page_readers = PageReaders::AllowList(vec![Principal::new("member:alice").unwrap()]);
+    let mut p_alice = page_input(2, "notes", "memory/members/alice", "alice diary", alice_pol);
+    p_alice.member_owner_id = Some(MemberId::new("alice").unwrap());
+
+    let mut p_pub = page_input(
+        3,
+        "notes",
+        "pub/alpha",
+        "alpha body",
+        PolicyKey::public_world(s.clone()),
+    );
+    p_pub.chunks = vec![ChunkWriteInput {
+        chunk_id: cid(501),
+        doc_len: 1,
+        section_id: 0,
+        byte_start: 0,
+        byte_end: 5,
+    }];
+    let p_pub_beta = page_input(
+        4,
+        "notes",
+        "pub/beta",
+        "beta body",
+        PolicyKey::public_world(s.clone()),
+    );
+    let p_other = page_input(
+        5,
+        "notes",
+        "other/gamma",
+        "gamma body",
+        PolicyKey::public_world(s.clone()),
+    );
+
+    st.commit(
+        &WriteBatch::new(req("seed-t16"))
+            .push(WriteOp::UpsertPage(Box::new(p_priv)))
+            .push(WriteOp::UpsertPage(Box::new(p_alice)))
+            .push(WriteOp::UpsertPage(Box::new(p_pub)))
+            .push(WriteOp::UpsertPage(Box::new(p_pub_beta)))
+            .push(WriteOp::UpsertPage(Box::new(p_other))),
+    )
+    .unwrap();
+
+    // Positive controls for allows_fact_for_page
+    assert!(st.allows_fact_for_page(pid(1), &local_scope()).unwrap());
+    let owner_scope = remote_scope(WireCallerAccess {
+        identity: vec![Principal::new("member:owner").unwrap()],
+        owner: true,
+        remote_policy: Some(RemotePolicy {
+            owner_member: Some(MemberId::new("owner").unwrap()),
+            ..RemotePolicy::default()
+        }),
+        ..WireCallerAccess::default()
+    });
+    assert!(st.allows_fact_for_page(pid(1), &owner_scope).unwrap());
+    let priv_fact_scope = remote_scope(WireCallerAccess {
+        identity: vec![Principal::new("member:bob").unwrap()],
+        private_fact_sources: vec![s.clone()],
+        ..WireCallerAccess::default()
+    });
+    assert!(st.allows_fact_for_page(pid(1), &priv_fact_scope).unwrap());
+    // Missing page -> Ok(false)
+    assert!(!st.allows_fact_for_page(pid(9999), &local_scope()).unwrap());
+    // owner_reads_restricted MUST NOT bypass member_owner_id for another member's facts!
+    let bob_owner_restricted = remote_scope(WireCallerAccess {
+        identity: vec![Principal::new("member:bob").unwrap()],
+        owner: true,
+        owner_reads_restricted: true,
+        remote_policy: Some(RemotePolicy {
+            owner_member: Some(MemberId::new("bob").unwrap()),
+            owner_reads_restricted: true,
+            ..RemotePolicy::default()
+        }),
+        ..WireCallerAccess::default()
+    });
+    assert!(
+        !st.allows_fact_for_page(pid(2), &bob_owner_restricted)
+            .unwrap()
+    );
+    // labelled_only without lineage on another member's member_owner_id page -> Ok(false), while alice -> Ok(true)!
+    let bob_labelled = remote_scope(WireCallerAccess {
+        identity: vec![Principal::new("member:bob").unwrap()],
+        labelled_only: true,
+        lineage: false,
+        ..WireCallerAccess::default()
+    });
+    assert!(!st.allows_fact_for_page(pid(2), &bob_labelled).unwrap());
+    let alice_labelled = remote_scope(WireCallerAccess {
+        identity: vec![Principal::new("member:alice").unwrap()],
+        labelled_only: true,
+        lineage: false,
+        ..WireCallerAccess::default()
+    });
+    assert!(st.allows_fact_for_page(pid(2), &alice_labelled).unwrap());
+
+    // 2. specialist-batched#3: negative guard clauses & boundary paths!
+    // Cross-page chunk_id conflict
+    let mut conflict_chunk = page_input(
+        6,
+        "notes",
+        "pub/conflict",
+        "hello",
+        PolicyKey::public_world(s.clone()),
+    );
+    conflict_chunk.chunks = vec![ChunkWriteInput {
+        chunk_id: cid(501),
+        doc_len: 1,
+        section_id: 0,
+        byte_start: 0,
+        byte_end: 5,
+    }];
+    assert!(matches!(
+        st.commit(
+            &WriteBatch::new(req("cross-chunk"))
+                .push(WriteOp::UpsertPage(Box::new(conflict_chunk)))
+        ),
+        Err(StorageError::Conflict { .. })
+    ));
+
+    // Slug rename on upsert removes old slug cleanly
+    let renamed = page_input(
+        4,
+        "notes",
+        "pub/beta-renamed",
+        "beta body 2",
+        PolicyKey::public_world(s.clone()),
+    );
+    st.commit(&WriteBatch::new(req("rename-4")).push(WriteOp::UpsertPage(Box::new(renamed))))
+        .unwrap();
+    assert_eq!(
+        st.get_page_meta_by_slug(&s, &slug("pub/beta"), &local_scope()),
+        Err(StorageError::NotFound)
+    );
+    assert_eq!(
+        st.get_page_meta_by_slug(&s, &slug("pub/beta-renamed"), &local_scope())
+            .unwrap()
+            .page_id,
+        pid(4)
+    );
+
+    // SoftDeletePage on missing page_id -> NotFound
+    assert_eq!(
+        st.commit(
+            &WriteBatch::new(req("del-miss")).push(WriteOp::SoftDeletePage {
+                page_id: pid(8888),
+                deleted_at_us: ts(50),
+            })
+        ),
+        Err(StorageError::NotFound)
+    );
+
+    // member_owner_id mismatch with memory/members/<slug> -> InvalidArgument
+    let mut bad_member = page_input(
+        7,
+        "notes",
+        "memory/members/alice",
+        "bad",
+        PolicyKey::public_world(s.clone()),
+    );
+    bad_member.member_owner_id = Some(MemberId::new("bob").unwrap());
+    assert!(matches!(
+        st.commit(
+            &WriteBatch::new(req("bad-member")).push(WriteOp::UpsertPage(Box::new(bad_member)))
+        ),
+        Err(StorageError::InvalidArgument { .. })
+    ));
+
+    // Invalid chunk span (byte_start >= byte_end) and empty-normalizing alias -> InvalidArgument
+    let mut bad_span = page_input(
+        8,
+        "notes",
+        "pub/badspan",
+        "hello",
+        PolicyKey::public_world(s.clone()),
+    );
+    bad_span.chunks = vec![ChunkWriteInput {
+        chunk_id: cid(508),
+        doc_len: 1,
+        section_id: 0,
+        byte_start: 4,
+        byte_end: 2,
+    }];
+    assert!(matches!(
+        st.commit(&WriteBatch::new(req("bad-span")).push(WriteOp::UpsertPage(Box::new(bad_span)))),
+        Err(StorageError::InvalidArgument { .. })
+    ));
+    let mut bad_alias = page_input(
+        9,
+        "notes",
+        "pub/badalias",
+        "hello",
+        PolicyKey::public_world(s.clone()),
+    );
+    bad_alias.aliases = vec![txt("\u{0301}")];
+    assert!(matches!(
+        st.commit(
+            &WriteBatch::new(req("bad-alias")).push(WriteOp::UpsertPage(Box::new(bad_alias)))
+        ),
+        Err(StorageError::InvalidArgument { .. })
+    ));
+
+    // compute_completeness empty sources -> InvalidArgument; unindexed source -> incomplete!
+    assert!(matches!(
+        st.compute_completeness(&[]),
+        Err(StorageError::InvalidArgument { .. })
+    ));
+    let unindexed = st.compute_completeness(&[src("never-seen")]).unwrap();
+    assert!(!unindexed.structured_index_complete && !unindexed.originating_corpus_complete);
+
+    // scan_page_meta with slug_prefix (with and without source)
+    let pub_only = st
+        .scan_page_meta(&local_scope(), Some(&s), Some("pub/"))
+        .unwrap();
+    assert_eq!(pub_only.len(), 2);
+    let other_only = st
+        .scan_page_meta(&local_scope(), None, Some("other/"))
+        .unwrap();
+    assert_eq!(other_only.len(), 1);
+
+    // exact-slug and empty-prefix (whole-source) folder_coverage
+    let exact_cov = remote_scope(WireCallerAccess {
+        identity: vec![Principal::new("member:guest").unwrap()],
+        folder_coverage: vec![FolderCoverage {
+            source_id: txt("notes"),
+            prefix: txt("pub/alpha"),
+        }],
+        ..WireCallerAccess::default()
+    });
+    assert_eq!(
+        st.get_page_meta(pid(3), &exact_cov),
+        Err(StorageError::NotFound)
+    );
+    assert!(st.get_page_meta(pid(4), &exact_cov).is_ok());
+
+    let whole_src_cov = remote_scope(WireCallerAccess {
+        identity: vec![Principal::new("member:guest").unwrap()],
+        folder_coverage: vec![FolderCoverage {
+            source_id: txt("notes"),
+            prefix: txt(""),
+        }],
+        ..WireCallerAccess::default()
+    });
+    assert_eq!(
+        st.scan_page_meta(&whole_src_cov, None, None).unwrap().len(),
+        0
+    );
+
+    st.verify_integrity().unwrap();
+    st.close().unwrap();
+
+    // MissingFormatMeta: raw redb store without META_SCHEMA["format"] is refused fail-closed!
+    let dir_mf = temp_dir("p1-missing-fmt");
+    {
+        let raw_db = redb::Database::create(dir_mf.join(STORE_FILE_NAME)).unwrap();
+        let tx = raw_db.begin_write().unwrap();
+        {
+            let _ = tx.open_table(META_SCHEMA).unwrap();
+        }
+        tx.commit().unwrap();
+        raw_db.close().unwrap();
+    }
+    let mf_err = Storage::open(&dir_mf, OpenOptions::default()).unwrap_err();
+    assert!(matches!(
+        mf_err,
+        StorageError::StoreUnreadable {
+            reason: StoreUnreadableReason::MissingFormatMeta,
+            ..
+        }
+    ));
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir_mf);
+}

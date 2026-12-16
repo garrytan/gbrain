@@ -354,7 +354,9 @@ fn validate_single_op<'a>(op: &'a WriteOp, hasher: &mut Sha256) -> Res<(StagedOp
                 page_type: p.page_type.clone(),
                 acl_ref: gbrain_next_domain::AclRef(u32::MAX),
                 effective_date_us: p.effective_date_us,
-                deleted_at_us: Some(p.effective_date_us),
+                deleted_at_us: Some(
+                    TimestampUs::new(gbrain_next_domain::MIN_SAFE_I64).expect("min safe"),
+                ),
                 revision: u64::MAX,
                 body_len,
                 chunk_count: p.chunks.len() as u32,

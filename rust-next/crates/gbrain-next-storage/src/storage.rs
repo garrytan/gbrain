@@ -10,9 +10,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use gbrain_next_domain::{
-    AccessScope, AclRef, CallerAccess, ChunkId, CompletenessAxes, IncompleteReason, PageId,
-    PageSlug, Principal, SafeText, SourceNamespace, TrustCaller, WireCallerAccess,
-    is_valid_folder_prefix, normalize_alias,
+    AccessScope, AclRef, CallerAccess, ChunkId, ChunkPolicyMeta, CompletenessAxes,
+    IncompleteReason, PageId, PageSlug, Principal, SafeText, SourceNamespace, TrustCaller,
+    WireCallerAccess, is_valid_folder_prefix, normalize_alias,
 };
 use redb::{
     BackendError, Builder, CompactionError, CompactionMode, ConcurrencyMode, Database,
@@ -21,14 +21,14 @@ use redb::{
 };
 
 use crate::codec::{
-    MAX_DECODE_BLOB_BYTES, SectionSpan, decode_full_body, decode_json_row, encode_json_row,
-    hydrate_body_range, hydrate_body_section, make_alias_key, make_backlink_key, make_link_key,
-    make_scoped_key, make_slug_key, prefix_upper_bound,
+    MAX_DECODE_BLOB_BYTES, MAX_DECODE_STRING_BYTES, SectionSpan, decode_full_body, decode_json_row,
+    encode_json_row, hydrate_body_range, hydrate_body_section, make_alias_key, make_backlink_key,
+    make_link_key, make_scoped_key, make_slug_key, prefix_upper_bound,
 };
 use crate::durability::{
     DurabilityMode, OpenMode, OsStorageHooks, OwnerLock, STORE_FILE_NAME, StorageHooks,
     create_store_dir_0700, is_durability_unsupported, next_correlation_id, now_utc_us,
-    run_open_durability_probe, sync_dir,
+    run_open_durability_probe, sync_created_dir_hierarchy, sync_dir,
 };
 use crate::error::{PoisonRecord, StorageError, StoreUnreadableReason, sanitize};
 use crate::overlay::{
@@ -201,13 +201,21 @@ impl DbHandle {
 struct PoisonState {
     record: PoisonRecord,
     trace_path: Option<PathBuf>,
+    persist_err: Option<String>,
 }
 impl PoisonState {
     fn to_err(&self) -> StorageError {
+        let message = match &self.persist_err {
+            Some(pe) => format!(
+                "{} [poison_marker_persist_failed: {pe}]",
+                self.record.detail
+            ),
+            None => self.record.detail.clone(),
+        };
         StorageError::KernelPoisoned {
             correlation_id: self.record.correlation_id.clone(),
             trace_path: self.trace_path.clone(),
-            message: self.record.detail.clone(),
+            message,
         }
     }
 }
@@ -223,7 +231,7 @@ pub struct Storage {
     max_idempotency_keys: usize,
     idempotency_min_retention_us: i64,
     hooks: Arc<dyn StorageHooks>,
-    _owner_lock: Option<OwnerLock>,
+    owner_lock: Mutex<Option<OwnerLock>>,
     write_gate: Mutex<()>,
     db: RwLock<Option<DbHandle>>,
     closed_cleanly: AtomicBool,
@@ -254,15 +262,36 @@ impl Storage {
         let (dir, store_path) = (dir.as_ref(), dir.as_ref().join(STORE_FILE_NAME));
         let owner_lock = if options.mode == OpenMode::ReadWrite {
             if !options.create_if_missing
-                && !dir.try_exists().map_err(|e| io_e("exists store dir", e))?
+                && !store_path
+                    .try_exists()
+                    .map_err(|e| io_e("exists store", e))?
             {
-                return Err(StorageError::unreadable(
-                    StoreUnreadableReason::StoreMissing,
-                    "store does not exist",
-                    None,
-                ));
+                let has_markers = hooks
+                    .has_poison_marker()
+                    .map_err(|e| io_e("poison check", e))?
+                    || hooks
+                        .has_dirty_marker()
+                        .map_err(|e| io_e("dirty check", e))?;
+                return Err(if has_markers {
+                    StorageError::unreadable(
+                        StoreUnreadableReason::IntegrityFailed,
+                        "store missing while poison or dirty marker exists",
+                        None,
+                    )
+                } else {
+                    StorageError::unreadable(
+                        StoreUnreadableReason::StoreMissing,
+                        "store does not exist",
+                        None,
+                    )
+                });
             }
-            create_store_dir_0700(dir).map_err(|e| io_e("create_store_dir", e))?;
+            let created_dirs =
+                create_store_dir_0700(dir).map_err(|e| io_e("create_store_dir", e))?;
+            if options.durability == DurabilityMode::FullSync && !created_dirs.is_empty() {
+                sync_created_dir_hierarchy(&created_dirs)
+                    .map_err(|e| io_e("sync created dirs", e))?;
+            }
             Some(OwnerLock::acquire(dir)?)
         } else {
             None
@@ -416,7 +445,7 @@ impl Storage {
             max_idempotency_keys: options.max_idempotency_keys.max(1),
             idempotency_min_retention_us: options.idempotency_min_retention_us,
             hooks,
-            _owner_lock: owner_lock,
+            owner_lock: Mutex::new(owner_lock),
             write_gate: Mutex::new(()),
             db: RwLock::new(Some(handle)),
             closed_cleanly: AtomicBool::new(false),
@@ -508,14 +537,13 @@ impl Storage {
     ) -> Res<Vec<PageMetaRow>> {
         self.with_read(|rx| {
             self.io_counters[0].fetch_add(1, Ordering::Relaxed);
-            let ex = compute_excluded_slots(&rx, scope)?;
-            if ex.deny_all {
+            if scope_has_invalid_folder_coverage(scope) {
                 return Ok(Vec::new());
             }
-            let (policies, slug_tbl, meta_tbl) = (
-                load_policy_map(&rx)?,
+            let (slug_tbl, meta_tbl, ps_tbl) = (
                 rx.open_table(SLUG_INDEX)?,
                 rx.open_table(PAGE_META)?,
+                rx.open_table(POLICY_SETS)?,
             );
             let slots: Vec<u32> = if let Some(s) = src {
                 scan_u32_prefix(
@@ -528,9 +556,9 @@ impl Storage {
                     .map(|r| r.map(|(_, v)| v.value()))
                     .collect::<Result<_, _>>()?
             };
-            let mut out = Vec::new();
-            for slot in slots.into_iter().filter(|s| !ex.slots.contains(s)) {
-                let row = check_slot_access(&meta_tbl, &policies, slot, scope, false)?;
+            let (mut policies, mut out) = (HashMap::new(), Vec::new());
+            for slot in slots {
+                let row = check_slot_access(&meta_tbl, &ps_tbl, &mut policies, slot, scope, false)?;
                 if let Some(r) = row.filter(|r| {
                     src.is_some() || slug_prefix.is_none_or(|p| r.slug.as_str().starts_with(p))
                 }) {
@@ -632,18 +660,38 @@ impl Storage {
         })
     }
 
-    /// Reads outgoing links for an authorized `page_id`.
+    /// Reads outgoing links for an authorized `page_id`, authorizing every target endpoint fail-closed.
     pub fn links_from(&self, page_id: PageId, scope: &AccessScope) -> Res<Vec<LinkRow>> {
         self.with_read(|rx| {
             let meta = resolve_authorized_page(&rx, page_id, scope)?;
-            scan_kv_prefix(&rx.open_table(LINKS)?, &slot_pfx(meta.dense_slot))?
-                .into_iter()
-                .map(|(_, v)| LinkRow::decode(&v))
-                .collect()
+            if scope_has_invalid_folder_coverage(scope) {
+                return Ok(Vec::new());
+            }
+            let (slug_tbl, meta_tbl, ps_tbl) = (
+                rx.open_table(SLUG_INDEX)?,
+                rx.open_table(PAGE_META)?,
+                rx.open_table(POLICY_SETS)?,
+            );
+            let (mut policies, mut out) = (HashMap::new(), Vec::new());
+            for (_, v) in scan_kv_prefix(&rx.open_table(LINKS)?, &slot_pfx(meta.dense_slot))? {
+                let link = LinkRow::decode(&v)?;
+                if authorize_link_target(
+                    &slug_tbl,
+                    &meta_tbl,
+                    &ps_tbl,
+                    &mut policies,
+                    &link.to_source,
+                    &link.to_slug,
+                    scope,
+                )? {
+                    out.push(link);
+                }
+            }
+            Ok(out)
         })
     }
 
-    /// Reads incoming backlinks pointing to `(to_source, to_slug)`, filtered fail-closed by `scope`.
+    /// Reads incoming backlinks pointing to `(to_source, to_slug)`, authorizing both endpoints fail-closed.
     pub fn backlinks_to(
         &self,
         to_src: &SourceNamespace,
@@ -651,19 +699,40 @@ impl Storage {
         scope: &AccessScope,
     ) -> Res<Vec<LinkRow>> {
         self.with_read(|rx| {
-            let ex = compute_excluded_slots(&rx, scope)?;
-            if ex.deny_all {
+            if scope_has_invalid_folder_coverage(scope) {
                 return Ok(Vec::new());
             }
-            let (policies, meta_tbl) = (load_policy_map(&rx)?, rx.open_table(PAGE_META)?);
+            let (slug_tbl, meta_tbl, ps_tbl) = (
+                rx.open_table(SLUG_INDEX)?,
+                rx.open_table(PAGE_META)?,
+                rx.open_table(POLICY_SETS)?,
+            );
+            let mut policies = HashMap::new();
+            if !authorize_link_target(
+                &slug_tbl,
+                &meta_tbl,
+                &ps_tbl,
+                &mut policies,
+                to_src,
+                to_slug,
+                scope,
+            )? {
+                return Ok(Vec::new());
+            }
             let mut pfx = make_slug_key(to_src.as_str(), to_slug.as_str());
             pfx.push(0);
             let mut out = Vec::new();
             for (_, v) in scan_kv_prefix(&rx.open_table(BACKLINKS)?, &pfx)? {
                 let link = LinkRow::decode(&v)?;
-                if !ex.slots.contains(&link.from_slot)
-                    && check_slot_access(&meta_tbl, &policies, link.from_slot, scope, false)?
-                        .is_some()
+                if check_slot_access(
+                    &meta_tbl,
+                    &ps_tbl,
+                    &mut policies,
+                    link.from_slot,
+                    scope,
+                    false,
+                )?
+                .is_some()
                 {
                     out.push(link);
                 }
@@ -682,15 +751,15 @@ impl Storage {
         }
         self.with_read(|rx| {
             let normalized = normalize_alias(raw_alias);
-            let ex = compute_excluded_slots(&rx, scope)?;
-            if normalized.is_empty() || ex.deny_all {
+            if normalized.is_empty() || scope_has_invalid_folder_coverage(scope) {
                 return Ok(AliasLookup {
                     normalized,
                     matches: Vec::new(),
                     has_collision: false,
                 });
             }
-            let (policies, meta_tbl) = (load_policy_map(&rx)?, rx.open_table(PAGE_META)?);
+            let (meta_tbl, ps_tbl) = (rx.open_table(PAGE_META)?, rx.open_table(POLICY_SETS)?);
+            let mut policies = HashMap::new();
             let mut pfx = normalized.as_bytes().to_vec();
             pfx.push(0);
             let mut matches = Vec::new();
@@ -699,8 +768,8 @@ impl Storage {
                     return Err(StorageError::corrupt("corrupt ALIASES key len"));
                 }
                 let slot = u32::from_be_bytes(kb[pfx.len()..pfx.len() + 4].try_into().expect("4B"));
-                if !ex.slots.contains(&slot)
-                    && check_slot_access(&meta_tbl, &policies, slot, scope, false)?.is_some()
+                if check_slot_access(&meta_tbl, &ps_tbl, &mut policies, slot, scope, false)?
+                    .is_some()
                 {
                     let raw = std::str::from_utf8(&vb)
                         .map_err(|e| StorageError::corrupt(format!("alias utf8: {e}")))?;
@@ -949,21 +1018,39 @@ impl Storage {
     }
 
     fn poison_handle(&self, reason: &str, raw_detail: &str) -> StorageError {
-        let mut slot = lock_m(&self.poison_detail);
-        if slot.is_none() {
-            let record = PoisonRecord {
-                correlation_id: next_correlation_id(),
-                timestamp_us: now_utc_us(),
-                reason: reason.into(),
-                detail: sanitize(raw_detail),
-            };
-            self.poisoned.store(true, Ordering::Release);
-            let trace_path = self.hooks.write_poison_artifacts(&record).ok().flatten();
-            *slot = Some(PoisonState { record, trace_path });
-        } else {
-            self.poisoned.store(true, Ordering::Release);
+        let mut persist_failed = false;
+        let err = {
+            let mut slot = lock_m(&self.poison_detail);
+            if slot.is_none() {
+                let record = PoisonRecord {
+                    correlation_id: next_correlation_id(),
+                    timestamp_us: now_utc_us(),
+                    reason: reason.into(),
+                    detail: sanitize(raw_detail),
+                };
+                self.poisoned.store(true, Ordering::Release);
+                let (trace_path, persist_err) = match self.hooks.write_poison_artifacts(&record) {
+                    Ok(tp) => (tp, None),
+                    Err(e) => {
+                        persist_failed = true;
+                        (None, Some(sanitize(&e.to_string())))
+                    }
+                };
+                *slot = Some(PoisonState {
+                    record,
+                    trace_path,
+                    persist_err,
+                });
+            } else {
+                self.poisoned.store(true, Ordering::Release);
+            }
+            slot.as_ref().expect("set above").to_err()
+        };
+        if persist_failed {
+            let _ = lock_w(&self.db).take();
+            let _ = lock_m(&self.owner_lock).take();
         }
-        slot.as_ref().expect("set above").to_err()
+        err
     }
 }
 
@@ -1439,7 +1526,16 @@ fn apply_validated_batch(
                 let mut row = decode_meta(wt.pm.get(slot)?)?;
                 row.deleted_at_us = Some(*deleted_at_us);
                 row.revision = row.revision.saturating_add(1);
-                wt.pm.insert(slot, row.encode().as_slice())?;
+                let encoded = row.encode();
+                if encoded.len() > MAX_DECODE_STRING_BYTES {
+                    return Err(StorageError::BatchLimitExceeded {
+                        message: format!(
+                            "PAGE_META exceeds cap ({} > {MAX_DECODE_STRING_BYTES})",
+                            encoded.len()
+                        ),
+                    });
+                }
+                wt.pm.insert(slot, encoded.as_slice())?;
                 log_mutations.push(IndexLogMutation {
                     kind: IndexLogOpKind::SoftDeletePage,
                     dense_slot: slot,
@@ -1526,6 +1622,7 @@ fn apply_batch_receipt(
 ) -> Res<()> {
     let mut run_pfx = make_scoped_key(receipt.source_id.as_str(), receipt.run_id.as_str());
     run_pfx.push(0);
+    let run_already_existed = !scan_kv_prefix(receipts, &run_pfx)?.is_empty();
     let mut full_key = run_pfx.clone();
     full_key.extend_from_slice(&receipt.batch_index.to_be_bytes());
     if let Some(prev) = receipts.get(full_key.as_slice())?
@@ -1549,17 +1646,44 @@ fn apply_batch_receipt(
             }
         }
     }
-    let (committed_batches, failed_batches) = (committed.len() as u32, failed.len() as u32);
-    let cov = IndexCoverageRow {
-        run_id: receipt.run_id.clone(),
-        expected_batches: receipt.expected_batches,
-        committed_batches,
-        failed_batches,
-        checkpoint_complete: failed_batches == 0
-            && receipt.expected_batches > 0
-            && committed_batches == receipt.expected_batches,
+    let prev_cov = coverage
+        .get(receipt.source_id.as_str())?
+        .map(|g| IndexCoverageRow::decode(g.value()))
+        .transpose()?;
+    let should_update = match prev_cov {
+        None => true,
+        Some(ref prev) if prev.run_id == receipt.run_id => true,
+        Some(ref prev) => {
+            if run_already_existed {
+                false
+            } else {
+                let mut prev_pfx =
+                    make_scoped_key(receipt.source_id.as_str(), prev.run_id.as_str());
+                prev_pfx.push(0);
+                let mut prev_earliest = None;
+                for (_, vb) in scan_kv_prefix(receipts, &prev_pfx)? {
+                    let t = BatchReceipt::decode(&vb)?.recorded_at_us;
+                    prev_earliest = Some(
+                        prev_earliest.map_or(t, |cur: gbrain_next_domain::TimestampUs| cur.min(t)),
+                    );
+                }
+                prev_earliest.is_none_or(|t| receipt.recorded_at_us >= t)
+            }
+        }
     };
-    coverage.insert(receipt.source_id.as_str(), cov.encode().as_slice())?;
+    if should_update {
+        let (committed_batches, failed_batches) = (committed.len() as u32, failed.len() as u32);
+        let cov = IndexCoverageRow {
+            run_id: receipt.run_id.clone(),
+            expected_batches: receipt.expected_batches,
+            committed_batches,
+            failed_batches,
+            checkpoint_complete: failed_batches == 0
+                && receipt.expected_batches > 0
+                && committed_batches == receipt.expected_batches,
+        };
+        coverage.insert(receipt.source_id.as_str(), cov.encode().as_slice())?;
+    }
     Ok(())
 }
 
@@ -1608,46 +1732,31 @@ fn evict_idempotency_keys(
     Ok(())
 }
 
-struct ExcludedSlots {
-    deny_all: bool,
-    slots: HashSet<u32>,
-}
-
-fn compute_excluded_slots(rx: &ReadTransaction, scope: &AccessScope) -> Res<ExcludedSlots> {
-    let mut out = ExcludedSlots {
-        deny_all: false,
-        slots: HashSet::new(),
-    };
+fn scope_has_invalid_folder_coverage(scope: &AccessScope) -> bool {
     let TrustCaller::Remote(access) = scope.caller() else {
-        return Ok(out);
+        return false;
     };
-    if access.folder_coverage.is_empty() {
-        return Ok(out);
-    }
-    let slug_tbl = rx.open_table(SLUG_INDEX)?;
-    for entry in &access.folder_coverage {
+    access.folder_coverage.iter().any(|entry| {
         let (src, pfx) = (entry.source_id.as_str(), entry.prefix.as_str());
-        if !SourceNamespace::is_valid(src) || (!pfx.is_empty() && !is_valid_folder_prefix(pfx)) {
-            out.deny_all = true;
-            return Ok(out);
-        }
-        let key = make_slug_key(src, pfx);
-        if pfx.is_empty() || pfx.ends_with('/') {
-            out.slots.extend(scan_u32_prefix(&slug_tbl, &key)?);
-        } else if let Some(g) = slug_tbl.get(key.as_slice())? {
-            out.slots.insert(g.value());
-        }
-    }
-    Ok(out)
+        !SourceNamespace::is_valid(src) || (!pfx.is_empty() && !is_valid_folder_prefix(pfx))
+    })
 }
 
-fn load_policy_map(rx: &ReadTransaction) -> Res<HashMap<AclRef, PolicyKey>> {
-    let mut map = HashMap::new();
-    for item in rx.open_table(POLICY_SETS)?.iter()? {
-        let (k, v) = item?;
-        map.insert(AclRef(k.value()), PolicyKey::decode(v.value())?);
+fn authorize_link_target(
+    slug_tbl: &redb::ReadOnlyTable<&[u8], u32>,
+    meta_tbl: &redb::ReadOnlyTable<u32, &[u8]>,
+    ps_tbl: &redb::ReadOnlyTable<u32, &[u8]>,
+    policies: &mut HashMap<AclRef, PolicyKey>,
+    to_src: &SourceNamespace,
+    to_slug: &PageSlug,
+    scope: &AccessScope,
+) -> Res<bool> {
+    if let Some(g) = slug_tbl.get(make_slug_key(to_src.as_str(), to_slug.as_str()).as_slice())? {
+        return Ok(
+            check_slot_access(meta_tbl, ps_tbl, policies, g.value(), scope, false)?.is_some(),
+        );
     }
-    Ok(map)
+    Ok(ChunkPolicyMeta::public_world(to_src.clone(), to_slug.clone()).allows(scope))
 }
 
 fn read_body_blob(rx: &ReadTransaction, slot: u32) -> Res<Vec<u8>> {
@@ -1711,7 +1820,8 @@ fn resolve_authorized_page(
 
 fn check_slot_access(
     meta_tbl: &redb::ReadOnlyTable<u32, &[u8]>,
-    policies: &HashMap<AclRef, PolicyKey>,
+    ps_tbl: &redb::ReadOnlyTable<u32, &[u8]>,
+    policies: &mut HashMap<AclRef, PolicyKey>,
     slot: u32,
     scope: &AccessScope,
     for_fact: bool,
@@ -1720,6 +1830,12 @@ fn check_slot_access(
         return Ok(None);
     };
     let meta = PageMetaRow::decode(mg.value())?;
+    if let std::collections::hash_map::Entry::Vacant(e) = policies.entry(meta.acl_ref) {
+        let Some(pg) = ps_tbl.get(meta.acl_ref.0)? else {
+            return Ok(None);
+        };
+        e.insert(PolicyKey::decode(pg.value())?);
+    }
     Ok(policies
         .get(&meta.acl_ref)
         .and_then(|p| eval_meta_policy(meta, p, scope, for_fact)))
@@ -1798,6 +1914,11 @@ fn open_fs_rw_db(
 ) -> Res<Database> {
     let mut opts = fs::OpenOptions::new();
     opts.read(true).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut opts,
+        rustix::fs::OFlags::NOFOLLOW.bits().cast_signed(),
+    );
     if create {
         opts.create_new(true);
         #[cfg(unix)]
@@ -1810,10 +1931,17 @@ fn open_fs_rw_db(
         return Err(StorageError::corrupt("store.redb is 0 bytes"));
     }
     let builder = make_builder(options, ConcurrencyMode::SingleWriter, must_verify);
-    let backend = FileBackend::new(f);
     match options.durability {
-        DurabilityMode::Barrier => builder.create_with_backend(BarrierBackend { inner: backend }),
-        DurabilityMode::FullSync => builder.create_with_backend(backend),
+        DurabilityMode::Barrier => builder.create_with_backend(BarrierBackend {
+            inner: FileBackend::new(f),
+        }),
+        DurabilityMode::FullSync => {
+            let sync_fd = f.try_clone().map_err(|e| io_e("clone store fd", e))?;
+            builder.create_with_backend(FullSyncBackend {
+                inner: FileBackend::new(f),
+                sync_fd,
+            })
+        }
     }
     .map_err(map_db_err)
 }
@@ -1834,6 +1962,12 @@ fn is_backend_durability_unsupported(err: &BackendError) -> bool {
 }
 
 #[derive(Debug)]
+struct FullSyncBackend {
+    inner: FileBackend,
+    sync_fd: fs::File,
+}
+
+#[derive(Debug)]
 struct BarrierBackend<B: StorageBackend> {
     inner: B,
 }
@@ -1842,6 +1976,14 @@ macro_rules! fwd_op {
         fn $name(&self, $($a: $t),*) -> Result<$ret, BackendError> { self.inner.$name($($a),*) }
     )+ };
 }
+impl StorageBackend for FullSyncBackend {
+    fwd_op!(len() -> u64, read(o: u64, out: &mut [u8]) -> (), set_len(l: u64) -> (), write(o: u64, d: &[u8]) -> (), close() -> ());
+    fn sync_data(&self) -> Result<(), BackendError> {
+        crate::durability::full_sync_file(&self.sync_fd).map_err(BackendError::Io)
+    }
+    fwd_range!(try_lock_range -> bool, try_lock_shared_range -> bool, lock_range -> (), lock_shared_range -> (), unlock_range -> (), query_lock_range -> bool);
+}
+
 impl<B: StorageBackend> StorageBackend for BarrierBackend<B> {
     fwd_op!(len() -> u64, read(o: u64, out: &mut [u8]) -> (), set_len(l: u64) -> (), write(o: u64, d: &[u8]) -> (), close() -> ());
     fn sync_data(&self) -> Result<(), BackendError> {
