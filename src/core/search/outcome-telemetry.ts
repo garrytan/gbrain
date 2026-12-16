@@ -17,7 +17,6 @@
  * Raw queries, slugs, titles, chunk text, and raw error messages never enter
  * this module, search_telemetry rows, or search_stats output.
  */
-import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
 import type { DegradedStageEntry, DegradedStage } from '../types.ts';
 import type { OperationContext } from '../ops/contract.ts';
@@ -28,8 +27,10 @@ import { isTimeoutError } from './hybrid/degraded.ts';
 import {
   currentSearchOutcomeObserver,
   currentSearchOutcomeSlot,
+  currentVectorArmSlot,
   runWithSearchOutcomeObserverSlot,
   runWithSearchOutcomeSlot,
+  runWithVectorArmSlot,
 } from './search-cost.ts';
 
 export type SearchOutcomeSink = (
@@ -442,8 +443,6 @@ class SearchOutcomeTracker {
   }
 }
 
-const vectorArmAttemptSlot = new AsyncLocalStorage<{ tracker: SearchOutcomeTracker; recorded: boolean }>();
-
 function activeTracker(): SearchOutcomeTracker | undefined {
   return currentSearchOutcomeSlot<SearchOutcomeTracker>();
 }
@@ -452,7 +451,7 @@ export function recordSearchArmAttempt(kind: SearchAttemptKind): void {
   const tracker = activeTracker();
   if (!tracker) return;
   if (kind.startsWith('vector_')) {
-    const slot = vectorArmAttemptSlot.getStore();
+    const slot = currentVectorArmSlot<{ tracker: SearchOutcomeTracker; recorded: boolean }>();
     if (slot && slot.tracker === tracker) slot.recorded = true;
   }
   tracker.bumpAttempt(kind);
@@ -543,7 +542,7 @@ export async function trackSearchArm<T>(arm: SearchArmName, work: () => Promise<
   if (!tracker) return work();
   if (arm !== 'vector') tracker.bumpAttempt(arm);
   const vectorSlot = arm === 'vector' ? { tracker, recorded: false } : undefined;
-  const runWork = () => (vectorSlot ? vectorArmAttemptSlot.run(vectorSlot, work) : work());
+  const runWork = () => (vectorSlot ? runWithVectorArmSlot(vectorSlot, work) : work());
   try {
     const res = await runWork();
     if (vectorSlot && !vectorSlot.recorded) {
