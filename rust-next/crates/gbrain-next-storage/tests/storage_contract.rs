@@ -1,0 +1,821 @@
+//! Integration contract suite for `gbrain-next-storage`.
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Barrier};
+use std::thread;
+
+use gbrain_next_domain::{
+    AccessScope, CallerAccess, ChunkId, ErrorClass, FolderCoverage, HandleTrustCeiling,
+    IncompleteReason, LocalAuthority, MemberId, PageId, PageReaders, PageSlug, PolicyCaps,
+    Principal, RequestId, SafeText, SourceNamespace, TimestampUs, WireCallerAccess,
+};
+use gbrain_next_storage::{
+    BatchReceipt, BatchReceiptStatus, ChunkWriteInput, Decoder, DurabilityMode,
+    ExtractionLedgerRow, ExtractionStatus, LinkWriteInput, MAX_BATCH_OPS, META_KEY_FORMAT,
+    META_SCHEMA, OpenMode, OpenOptions, PageWriteInput, PoisonRecord, PolicyKey, STORE_FILE_NAME,
+    SectionSpan, SourceManifestRow, Storage, StorageError, StorageHooks, StoreFormatMeta,
+    StoreUnreadableReason, WriteBatch, WriteOp, hydrate_body_section,
+};
+
+fn src(s: &str) -> SourceNamespace {
+    SourceNamespace::new(s).unwrap()
+}
+fn slug(s: &str) -> PageSlug {
+    PageSlug::new(s).unwrap()
+}
+fn txt(s: &str) -> SafeText {
+    SafeText::new(s).unwrap()
+}
+fn pid(n: u64) -> PageId {
+    PageId::new(n).unwrap()
+}
+fn cid(n: u64) -> ChunkId {
+    ChunkId::new(n).unwrap()
+}
+fn req(s: &str) -> RequestId {
+    RequestId::new(s).unwrap()
+}
+fn ts(n: i64) -> TimestampUs {
+    TimestampUs::new(n).unwrap()
+}
+fn local_scope() -> AccessScope {
+    let auth = LocalAuthority::from_ceiling(HandleTrustCeiling::LocalFull).unwrap();
+    AccessScope::trusted_local(&auth, false, false, None, PolicyCaps::default())
+}
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "gbrain-next-storage-{name}-{}-{}",
+        std::process::id(),
+        gbrain_next_storage::now_utc_us()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn page_input(id: u64, source: &str, sl: &str, body: &str, policy: PolicyKey) -> PageWriteInput {
+    PageWriteInput {
+        page_id: pid(id),
+        source_id: src(source),
+        slug: slug(sl),
+        title: txt(&format!("Title {id}")),
+        member_owner_id: None,
+        page_type: txt("note"),
+        policy,
+        effective_date_us: ts(1_700_000_000_000_000 + id.cast_signed()),
+        body: body.to_owned(),
+        sections: Vec::new(),
+        chunks: Vec::new(),
+        links: Vec::new(),
+        aliases: Vec::new(),
+    }
+}
+
+fn remote_scope(wire: WireCallerAccess) -> AccessScope {
+    AccessScope::remote(
+        CallerAccess::from_wire(wire).unwrap(),
+        None,
+        PolicyCaps::default(),
+    )
+}
+
+#[test]
+fn t01_split_page_meta_cold_open_zero_decompression_and_h4_single_section() {
+    let dir = temp_dir("split-h4");
+    let st = Storage::open(&dir, OpenOptions::default()).unwrap();
+    let s = src("notes");
+
+    // Build 20 pages, including an H4 >= 26 KiB multi-section page with buried needle in section 6.
+    let mut sections = Vec::new();
+    let mut body = String::new();
+    for sec in 0_u16..8 {
+        let start = body.len() as u32;
+        if sec == 6 {
+            body.push_str(
+                "## Buried Section 6
+needle-h4-token-9911-exact ",
+            );
+            body.push_str(&"padding-text-".repeat(300));
+        } else {
+            let _ = writeln!(body, "## Section {sec}");
+            body.push_str(&"filler-paragraph-content ".repeat(160));
+        }
+        sections.push(SectionSpan {
+            section_id: sec,
+            byte_start: start,
+            byte_end: body.len() as u32,
+        });
+    }
+    assert!(
+        body.len() >= 26_000,
+        "H4 body must be >= 26 KiB, got {}",
+        body.len()
+    );
+    let needle_off = body.find("needle-h4-token-9911-exact").unwrap() as u32;
+    let mut batch = WriteBatch::new(req("req-h4-seed"));
+    for i in 1_u64..=20 {
+        let mut p = page_input(
+            i,
+            "notes",
+            &format!("doc/{i:02}"),
+            &body,
+            PolicyKey::public_world(s.clone()),
+        );
+        p.sections = sections.clone();
+        if i == 7 {
+            p.chunks = vec![ChunkWriteInput {
+                chunk_id: cid(7001),
+                section_id: 6,
+                byte_start: needle_off,
+                byte_end: needle_off + "needle-h4-token-9911-exact".len() as u32,
+                doc_len: 4,
+            }];
+        }
+        batch = batch.push(WriteOp::UpsertPage(Box::new(p)));
+    }
+    let receipt = st.commit(&batch).unwrap();
+    assert_eq!(receipt.epoch, 1);
+    assert!(receipt.durable);
+    st.close().unwrap();
+
+    // Cold reopen: PAGE_META scan MUST perform ZERO PAGE_BODIES reads or decompressions.
+    let st = Storage::open(&dir, OpenOptions::default()).unwrap();
+    let rows = st.scan_page_meta(&local_scope(), Some(&s), None).unwrap();
+    assert_eq!(rows.len(), 20);
+    let stats = st.io_stats();
+    assert_eq!(stats.page_meta_scans, 1);
+    assert_eq!(
+        stats.body_reads, 0,
+        "PAGE_META scan must never read PAGE_BODIES"
+    );
+    assert_eq!(
+        stats.body_sections_decompressed, 0,
+        "PAGE_META scan must decompress 0 sections"
+    );
+
+    // H4 single-section hydration: ONLY section 6 is decompressed out of 8 sections.
+    let (span, text) = st.hydrate_section(pid(7), 6, &local_scope()).unwrap();
+    assert_eq!(span.section_id, 6);
+    assert!(text.contains("needle-h4-token-9911-exact"));
+    let stats = st.io_stats();
+    assert_eq!(stats.body_reads, 1);
+    assert_eq!(
+        stats.body_sections_decompressed, 1,
+        "H4 must decompress only 1 section"
+    );
+
+    // Chunk hydration slices exact bytes from section 6 with 1 section decode.
+    st.reset_io_stats();
+    let (meta, chunk, slice) = st.hydrate_chunk(cid(7001), &local_scope()).unwrap();
+    assert_eq!(meta.page_id, pid(7));
+    assert_eq!(chunk.section_id, 6);
+    assert_eq!(slice, "needle-h4-token-9911-exact");
+    assert_eq!(st.io_stats().body_sections_decompressed, 1);
+
+    st.close().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn t02_policy_sets_dedup_and_full_19_field_caller_access_and_gbra575() {
+    let dir = temp_dir("acl-policy");
+    let st = Storage::open(&dir, OpenOptions::default()).unwrap();
+    let s = src("work");
+    let p_public = PolicyKey::public_world(s.clone());
+    let mut p_private = PolicyKey::public_world(s.clone());
+    p_private.is_private = true;
+    let mut p_alice = PolicyKey::public_world(s.clone());
+    p_alice.page_readers = PageReaders::AllowList(vec![Principal::new("member:alice").unwrap()]);
+
+    let mut batch = WriteBatch::new(req("req-acl-1"));
+    for i in 1_u64..=30 {
+        batch = batch.push(WriteOp::UpsertPage(Box::new(page_input(
+            i,
+            "work",
+            &format!("pub/p-{i:02}"),
+            "public body",
+            p_public.clone(),
+        ))));
+    }
+    let mut priv_page = page_input(40, "work", "secret/plan", "private body", p_private.clone());
+    priv_page.links = vec![LinkWriteInput {
+        link_type: txt("references"),
+        to_source: s.clone(),
+        to_slug: slug("pub/p-01"),
+        created_at_us: ts(100),
+    }];
+    batch = batch.push(WriteOp::UpsertPage(Box::new(priv_page)));
+
+    let alice_member = page_input(
+        41,
+        "work",
+        "people/members/alice",
+        "alice profile",
+        p_alice.clone(),
+    );
+    batch = batch.push(WriteOp::UpsertPage(Box::new(alice_member)));
+
+    let mut alice_owned = page_input(
+        42,
+        "work",
+        "notes/alice-diary",
+        "alice private note",
+        p_alice.clone(),
+    );
+    alice_owned.member_owner_id = Some(MemberId::new("alice").unwrap());
+    batch = batch.push(WriteOp::UpsertPage(Box::new(alice_owned)));
+    st.commit(&batch).unwrap();
+
+    // O(unique policies): 33 pages share only 3 deduplicated POLICY_SETS entries!
+    assert_eq!(st.health().unwrap().policy_count, 3);
+
+    // Bob with private_readable_sources=["work"] but NOT private_fact_sources (GBRA-575!)
+    // AND folder_coverage excluding "pub/p-0" prefix via SLUG_INDEX!
+    let bob_wire = WireCallerAccess {
+        identity: vec![Principal::new("member:bob").unwrap()],
+        lineage: true,
+        owner_reads_restricted: true,
+        private_readable_sources: vec![s.clone()],
+        folder_coverage: vec![FolderCoverage {
+            source_id: txt("work"),
+            prefix: txt("pub/"),
+        }],
+        ..WireCallerAccess::default()
+    };
+    let bob = remote_scope(bob_wire);
+
+    // SLUG_INDEX prefix exclusion hides all 30 "pub/*" pages!
+    let bob_pages = st.scan_page_meta(&bob, Some(&s), None).unwrap();
+    let bob_ids: BTreeSet<u64> = bob_pages.iter().map(|r| r.page_id.get()).collect();
+    assert!(
+        bob_ids.contains(&40),
+        "bob has private_readable_sources for page 40"
+    );
+    assert!(
+        !bob_ids.contains(&1),
+        "folder_coverage pub/ must exclude page 1"
+    );
+    assert!(
+        !bob_ids.contains(&41),
+        "member page isolation blocks bob from alice member page"
+    );
+    assert!(
+        !bob_ids.contains(&42),
+        "member_owner_id guard blocks bob owner_reads_restricted on alice-owned page"
+    );
+
+    // GBRA-575: bob can read page 40, MUST NOT read facts from page 40 without private_fact_sources!
+    assert!(st.get_page_meta(pid(40), &bob).is_ok());
+    assert!(!st.allows_fact_for_page(pid(40), &bob).unwrap());
+
+    // Hidden pages return opaque NotFound identical to nonexistent pages (no existence oracle).
+    assert_eq!(st.get_page_meta(pid(42), &bob), Err(StorageError::NotFound));
+    assert_eq!(
+        st.get_page_meta(pid(999_999), &bob),
+        Err(StorageError::NotFound)
+    );
+
+    // Unprivileged remote caller sees ZERO backlinks from private page 40 to pub/p-01.
+    let guest_wire = WireCallerAccess {
+        identity: vec![Principal::new("member:guest").unwrap()],
+        ..WireCallerAccess::default()
+    };
+    let guest = remote_scope(guest_wire);
+    assert_eq!(
+        st.backlinks_to(&s, &slug("pub/p-01"), &guest)
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        st.backlinks_to(&s, &slug("pub/p-01"), &local_scope())
+            .unwrap()
+            .len(),
+        1
+    );
+
+    st.close().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn t03_w32_byte_order_slugs_and_w186_unicode_alias_collisions() {
+    let dir = temp_dir("w32-w186");
+    let st = Storage::open(&dir, OpenOptions::default()).unwrap();
+    let s = src("kb");
+    let slugs = ["b/item", "a_item", "a-item", "a/é", "a/z", "ab/item"];
+    let mut batch = WriteBatch::new(req("req-w32"));
+    for (idx, sl) in slugs.iter().enumerate() {
+        let mut p = page_input(
+            (idx + 1) as u64,
+            "kb",
+            sl,
+            "body",
+            PolicyKey::public_world(s.clone()),
+        );
+        if idx == 0 {
+            p.aliases = vec![txt("Café  Alpha"), txt("Unique-Handle")];
+        }
+        if idx == 1 {
+            let nfd = format!("cafe{} alpha", '\u{0301}');
+            p.aliases = vec![txt(&nfd)];
+        }
+        batch = batch.push(WriteOp::UpsertPage(Box::new(p)));
+    }
+    st.commit(&batch).unwrap();
+
+    // W32: deterministic UTF-8 byte order regardless of ICU/en_US locale!
+    let got: Vec<String> = st
+        .scan_page_meta(&local_scope(), Some(&s), None)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.slug.as_str().to_owned())
+        .collect();
+    let mut expected: Vec<String> = slugs.iter().map(|s| (*s).to_owned()).collect();
+    expected.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+    assert_eq!(got, expected);
+
+    // W186: Unicode alias normalization flags collisions explicitly.
+    let coll = st.resolve_alias("  CAFÉ alpha ", &local_scope()).unwrap();
+    assert!(
+        coll.has_collision,
+        "W186 must flag multi-page normalized alias collision"
+    );
+    assert_eq!(coll.matches.len(), 2);
+
+    let uniq = st.resolve_alias("unique-handle", &local_scope()).unwrap();
+    assert!(!uniq.has_collision);
+    assert_eq!(uniq.matches.len(), 1);
+
+    st.close().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn t04_w34_interrupted_multibatch_and_axis2_two_axis_completeness() {
+    let dir = temp_dir("w34-axes");
+    let st = Storage::open(&dir, OpenOptions::default()).unwrap();
+    let s = src("crm");
+
+    // W34: 101-mention source split into 3 batches; batch 1 FAILS while batch 0 & 2 commit.
+    let mk_rec = |idx, status| {
+        WriteOp::RecordBatchReceipt(BatchReceipt {
+            source_id: s.clone(),
+            run_id: txt("run-101"),
+            batch_index: idx,
+            expected_batches: 3,
+            item_count: if idx == 2 { 1 } else { 50 },
+            status,
+            recorded_at_us: ts(1000 + i64::from(idx)),
+        })
+    };
+    let b1 = WriteBatch::new(req("req-w34-1"))
+        .push(mk_rec(0, BatchReceiptStatus::Committed))
+        .push(mk_rec(1, BatchReceiptStatus::Failed))
+        .push(mk_rec(2, BatchReceiptStatus::Committed))
+        .push(WriteOp::UpdateSourceManifest(SourceManifestRow {
+            source_id: s.clone(),
+            expected_docs: 2,
+            updated_at_us: ts(1000),
+        }))
+        .push(WriteOp::RecordExtractionStatus(ExtractionLedgerRow {
+            source_id: s.clone(),
+            doc_id: txt("d1"),
+            status: ExtractionStatus::Extracted,
+            updated_at_us: ts(1001),
+            detail: None,
+        }))
+        .push(WriteOp::RecordExtractionStatus(ExtractionLedgerRow {
+            source_id: s.clone(),
+            doc_id: txt("d2"),
+            status: ExtractionStatus::Extracted,
+            updated_at_us: ts(1002),
+            detail: None,
+        }));
+    st.commit(&b1).unwrap();
+
+    let axes = st.compute_completeness(std::slice::from_ref(&s)).unwrap();
+    assert!(
+        !axes.structured_index_complete,
+        "W34: failed batch MUST keep Axis 1 incomplete"
+    );
+    assert!(
+        axes.originating_corpus_complete,
+        "Axis 2 is complete independently"
+    );
+    assert!(
+        axes.incomplete_reasons
+            .contains(&IncompleteReason::InterruptedPagination)
+    );
+
+    // Recover batch 1 -> Axis 1 becomes complete; mark doc d2 Failed -> Axis 2 becomes incomplete!
+    let b2 = WriteBatch::new(req("req-w34-2"))
+        .push(mk_rec(1, BatchReceiptStatus::Committed))
+        .push(WriteOp::RecordExtractionStatus(ExtractionLedgerRow {
+            source_id: s.clone(),
+            doc_id: txt("d2"),
+            status: ExtractionStatus::Failed,
+            updated_at_us: ts(2000),
+            detail: Some(txt("parse error")),
+        }));
+    st.commit(&b2).unwrap();
+
+    let axes = st.compute_completeness(std::slice::from_ref(&s)).unwrap();
+    assert!(axes.structured_index_complete);
+    assert!(!axes.originating_corpus_complete);
+    assert!(
+        axes.incomplete_reasons
+            .contains(&IncompleteReason::IncompleteCorpusExtraction)
+    );
+
+    // Fix doc d2 -> both axes complete!
+    let b3 = WriteBatch::new(req("req-w34-3")).push(WriteOp::RecordExtractionStatus(
+        ExtractionLedgerRow {
+            source_id: s.clone(),
+            doc_id: txt("d2"),
+            status: ExtractionStatus::Extracted,
+            updated_at_us: ts(3000),
+            detail: None,
+        },
+    ));
+    st.commit(&b3).unwrap();
+    assert!(
+        st.compute_completeness(std::slice::from_ref(&s))
+            .unwrap()
+            .is_complete()
+    );
+
+    st.close().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn t05_write_overlay_caps_atomic_idempotency_and_index_log() {
+    let dir = temp_dir("overlay-idem");
+    let opts = OpenOptions {
+        max_idempotency_keys: 3,
+        ..OpenOptions::default()
+    };
+    let st = Storage::open(&dir, opts).unwrap();
+    let s = src("notes");
+
+    // Empty batch & > MAX_BATCH_OPS rejected fail-closed.
+    assert!(matches!(
+        st.commit(&WriteBatch::new(req("empty"))),
+        Err(StorageError::InvalidArgument { .. })
+    ));
+    let mut too_many = WriteBatch::new(req("over-64"));
+    for i in 1..=(MAX_BATCH_OPS as u64 + 1) {
+        too_many = too_many.push(WriteOp::UpsertPage(Box::new(page_input(
+            i,
+            "notes",
+            &format!("p/{i}"),
+            "x",
+            PolicyKey::public_world(s.clone()),
+        ))));
+    }
+    assert!(matches!(
+        st.commit(&too_many),
+        Err(StorageError::BatchLimitExceeded { .. })
+    ));
+
+    // Atomic same-tx idempotency replay vs payload conflict!
+    let b1 = WriteBatch::new(req("k-1")).push(WriteOp::UpsertPage(Box::new(page_input(
+        1,
+        "notes",
+        "p/1",
+        "hello",
+        PolicyKey::public_world(s.clone()),
+    ))));
+    let r1 = st.commit(&b1).unwrap();
+    assert!(!r1.replayed && r1.epoch == 1);
+    let r1_replay = st.commit(&b1).unwrap();
+    assert!(r1_replay.replayed && r1_replay.epoch == 1);
+
+    let b1_diff = WriteBatch::new(req("k-1")).push(WriteOp::UpsertPage(Box::new(page_input(
+        1,
+        "notes",
+        "p/1",
+        "DIFFERENT",
+        PolicyKey::public_world(s.clone()),
+    ))));
+    assert!(matches!(
+        st.commit(&b1_diff),
+        Err(StorageError::Conflict { .. })
+    ));
+
+    // Bounded FIFO retention (cap = 3) + INDEX_LOG monotonic progression + prune.
+    for i in 2_u64..=5 {
+        let b = WriteBatch::new(req(&format!("k-{i}"))).push(WriteOp::UpsertPage(Box::new(
+            page_input(
+                i,
+                "notes",
+                &format!("p/{i}"),
+                "body",
+                PolicyKey::public_world(s.clone()),
+            ),
+        )));
+        st.commit(&b).unwrap();
+    }
+    assert_eq!(st.health().unwrap().idempotency_count, 3);
+    assert!(st.get_idempotency_record("k-1").unwrap().is_none());
+    assert!(st.get_idempotency_record("k-5").unwrap().is_some());
+
+    let log = st.read_index_log_since(0).unwrap();
+    assert_eq!(log.len(), 5);
+    assert_eq!(st.prune_index_log_up_to(3).unwrap(), 3);
+    assert_eq!(st.read_index_log_since(0).unwrap().len(), 2);
+
+    st.close().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn t06_format_v1_fence_flock_lock_and_readonly_snapshot() {
+    let dir = temp_dir("fence-lock");
+    let writer = Storage::open(&dir, OpenOptions::default()).unwrap();
+    let s = src("notes");
+    writer
+        .commit(
+            &WriteBatch::new(req("r1")).push(WriteOp::UpsertPage(Box::new(page_input(
+                1,
+                "notes",
+                "p/1",
+                "v1",
+                PolicyKey::public_world(s.clone()),
+            )))),
+        )
+        .unwrap();
+
+    // Second ReadWrite fails immediately with rust_store_locked!
+    let lock_err = Storage::open(&dir, OpenOptions::default()).unwrap_err();
+    assert_eq!(lock_err.code(), "rust_store_locked");
+    assert!(lock_err.error_mapping().retryable);
+
+    // Concurrent ReadOnly succeeds and refuses writes with sqlstate 25006.
+    let ro = Storage::open(
+        &dir,
+        OpenOptions {
+            mode: OpenMode::ReadOnly,
+            ..OpenOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        ro.get_page_meta(pid(1), &local_scope())
+            .unwrap()
+            .slug
+            .as_str(),
+        "p/1"
+    );
+    let ro_err = ro
+        .commit(&WriteBatch::new(req("r2")).push(WriteOp::PurgePage { page_id: pid(1) }))
+        .unwrap_err();
+    assert_eq!(ro_err.error_mapping().sqlstate.as_deref(), Some("25006"));
+    ro.close().unwrap();
+    writer.close().unwrap();
+
+    // Tamper META_SCHEMA["format"] to v99 -> Storage::open fails closed!
+    {
+        let db = redb::Database::open(dir.join(STORE_FILE_NAME)).unwrap();
+        let tx = db.begin_write().unwrap();
+        {
+            let mut m = tx.open_table(META_SCHEMA).unwrap();
+            let v99 = StoreFormatMeta {
+                format_version: 99,
+                created_at_us: 1,
+            }
+            .encode();
+            m.insert(META_KEY_FORMAT, v99.as_slice()).unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    let err = Storage::open(&dir, OpenOptions::default()).unwrap_err();
+    assert!(matches!(
+        err,
+        StorageError::StoreUnreadable {
+            reason: StoreUnreadableReason::UnsupportedFormatVersion,
+            ..
+        }
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[derive(Debug)]
+struct EnotsupHooks {
+    inner: gbrain_next_storage::OsStorageHooks,
+    reject_probe: AtomicBool,
+}
+impl StorageHooks for EnotsupHooks {
+    fn probe_full_sync(&self) -> io::Result<()> {
+        if self.reject_probe.load(Ordering::Relaxed) {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "simulated ENOTSUP",
+            ))
+        } else {
+            self.inner.probe_full_sync()
+        }
+    }
+    fn barrier_sync(&self) -> io::Result<()> {
+        self.inner.barrier_sync()
+    }
+    fn evict_page_cache(&self) -> io::Result<()> {
+        self.inner.evict_page_cache()
+    }
+    fn has_poison_marker(&self) -> io::Result<bool> {
+        self.inner.has_poison_marker()
+    }
+    fn write_poison_artifacts(&self, r: &PoisonRecord) -> io::Result<Option<PathBuf>> {
+        self.inner.write_poison_artifacts(r)
+    }
+    fn clear_poison_marker(&self) -> io::Result<()> {
+        self.inner.clear_poison_marker()
+    }
+    fn has_dirty_marker(&self) -> io::Result<bool> {
+        self.inner.has_dirty_marker()
+    }
+    fn set_dirty_marker(&self) -> io::Result<()> {
+        self.inner.set_dirty_marker()
+    }
+    fn clear_dirty_marker(&self) -> io::Result<()> {
+        self.inner.clear_dirty_marker()
+    }
+    fn is_writer_lock_held(&self) -> bool {
+        self.inner.is_writer_lock_held()
+    }
+}
+
+#[test]
+fn t07_open_durability_probe_enotsup_and_barrier_stamps_durable_false() {
+    let dir = temp_dir("durability-probe");
+    let hooks = Arc::new(EnotsupHooks {
+        inner: gbrain_next_storage::OsStorageHooks::new(dir.clone()),
+        reject_probe: AtomicBool::new(true),
+    });
+
+    // FullSync fails closed on ENOTSUP with exit_code=3 Consent (never silent downgrade!).
+    let err = Storage::open_fs_with_hooks(&dir, OpenOptions::default(), hooks.clone()).unwrap_err();
+    assert!(matches!(
+        err,
+        StorageError::StoreUnreadable {
+            reason: StoreUnreadableReason::DurabilityUnsupported,
+            ..
+        }
+    ));
+    let m = err.error_mapping();
+    assert_eq!(m.class, ErrorClass::Consent);
+    assert_eq!(m.exit_code, 3);
+
+    // Explicit opt-in Barrier opens cleanly and ALWAYS stamps durable=false.
+    let barrier_opts = OpenOptions {
+        durability: DurabilityMode::Barrier,
+        ..OpenOptions::default()
+    };
+    let st = Storage::open_fs_with_hooks(&dir, barrier_opts, hooks).unwrap();
+    let rec = st
+        .commit(
+            &WriteBatch::new(req("b1")).push(WriteOp::UpsertPage(Box::new(page_input(
+                1,
+                "notes",
+                "p/1",
+                "barrier body",
+                PolicyKey::public_world(src("notes")),
+            )))),
+        )
+        .unwrap();
+    assert!(!rec.durable);
+    assert_eq!(rec.durability_mode, DurabilityMode::Barrier);
+    assert!(!st.health().unwrap().durable);
+    st.close().unwrap();
+
+    // Even on FullSync-capable FS, Barrier mode STILL stamps durable=false!
+    let st2 = Storage::open(&dir, barrier_opts).unwrap();
+    assert!(!st2.is_durable());
+    assert!(!st2.health().unwrap().durable);
+    st2.close().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn t08_corrupt_varint_oom_guards_and_error_redaction() {
+    // Malicious overlong/overflowing varints & giant length prefixes rejected with zero OOM/panic.
+    assert!(matches!(
+        Decoder::new(&[0xff; 16]).read_var_u64(),
+        Err(StorageError::StoreCorrupt { .. })
+    ));
+    assert!(matches!(
+        Decoder::new(&[0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02]).read_var_u64(),
+        Err(StorageError::StoreCorrupt { .. })
+    ));
+    // Claim length 2^60 with only 2 trailing bytes:
+    assert!(matches!(
+        Decoder::new(&[
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x10, 0x41, 0x42
+        ])
+        .read_bytes_slice(1024 * 1024),
+        Err(StorageError::StoreCorrupt { .. })
+    ));
+    // Corrupt PAGE_BODIES claiming 1 GiB raw size:
+    assert!(matches!(
+        hydrate_body_section(&[1, 0x80, 0x80, 0x80, 0x80, 0x04, 1], 0),
+        Err(StorageError::StoreCorrupt { .. })
+    ));
+
+    // Secret + URL + [AGENT] marker redaction on StorageError:
+    let synthetic = format!(
+        "[AGENT] failed {}://{}:{}@db.example/prod {}-{}-{}",
+        "postgres", "alice", "hunter99", "sk", "ant", "api03-1234567890abcdef"
+    );
+    let err = StorageError::io(synthetic);
+    let rendered = err.to_string();
+    assert!(!rendered.contains("hunter99"));
+    assert!(!rendered.contains("1234567890abcdef"));
+    assert!(!rendered.contains("[AGENT]"));
+}
+
+#[test]
+fn t09_concurrent_readers_writer_linearizability_and_cow_budget() {
+    let dir = temp_dir("concurrency-cow");
+    let writer = Storage::open(&dir, OpenOptions::default()).unwrap();
+    let s = src("notes");
+    let body = "steady-state corpus body line ".repeat(64);
+    let mut seed = WriteBatch::new(req("seed-0"));
+    for i in 1_u64..=32 {
+        seed = seed.push(WriteOp::UpsertPage(Box::new(page_input(
+            i,
+            "notes",
+            &format!("p/{i:02}"),
+            &body,
+            PolicyKey::public_world(s.clone()),
+        ))));
+    }
+    writer.commit(&seed).unwrap();
+
+    let start = Arc::new(Barrier::new(9));
+    let done = Arc::new(AtomicBool::new(false));
+    let mut readers = Vec::new();
+    for _ in 0..8 {
+        let (d, bar, fin) = (dir.clone(), start.clone(), done.clone());
+        readers.push(thread::spawn(move || {
+            let ro = Storage::open(
+                &d,
+                OpenOptions {
+                    mode: OpenMode::ReadOnly,
+                    ..OpenOptions::default()
+                },
+            )
+            .unwrap();
+            let scope = local_scope();
+            bar.wait();
+            let mut last_epoch = 0_u64;
+            let mut reads = 0_u64;
+            while !fin.load(Ordering::Acquire) || reads < 5 {
+                let (ep, snap) = ro.snapshot_page_state().unwrap();
+                assert!(ep >= last_epoch, "non-monotonic epoch {ep} < {last_epoch}");
+                assert!(snap.len() >= 32);
+                let _ = ro.scan_page_meta(&scope, None, None).unwrap();
+                last_epoch = ep;
+                reads += 1;
+            }
+            ro.close().unwrap();
+        }));
+    }
+
+    start.wait();
+    for round in 1_u64..=30 {
+        let mut b = WriteBatch::new(req(&format!("w-{round}")));
+        let target = ((round - 1) % 32) + 1;
+        b = b.push(WriteOp::UpsertPage(Box::new(page_input(
+            target,
+            "notes",
+            &format!("p/{target:02}"),
+            &format!("{body} round-{round}"),
+            PolicyKey::public_world(s.clone()),
+        ))));
+        writer.commit(&b).unwrap();
+    }
+    done.store(true, Ordering::Release);
+    for h in readers {
+        h.join().expect("reader thread panicked");
+    }
+
+    // CoW budget check after overwrites + compact(): store.redb stays compact and structurally valid.
+    let _ = writer.compact().unwrap();
+    let summary = writer.verify_integrity().unwrap();
+    assert_eq!(summary.epoch, 31);
+    assert_eq!(summary.page_count, 32);
+    let file_bytes = std::fs::metadata(dir.join(STORE_FILE_NAME)).unwrap().len();
+    assert!(
+        file_bytes < 4 * 1024 * 1024,
+        "store.redb grew unexpectedly large: {file_bytes}B"
+    );
+
+    writer.close().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
