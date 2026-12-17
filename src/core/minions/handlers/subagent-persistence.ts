@@ -58,6 +58,8 @@ export interface PersistToolExecFailedResult {
 
 export interface PriorToolV2Row {
   stableKey: string;
+  message_idx: number;
+  ordinal: number | null;
   status: 'pending' | 'complete' | 'failed';
   output: unknown;
   error: string | null;
@@ -128,8 +130,10 @@ export async function loadPriorToolsV2(engine: BrainEngine, jobId: number): Prom
       : `legacy:${jobId}:${r.message_idx}:${r.tool_use_id}:${r.tool_name}`;
     return {
       stableKey,
+      message_idx: r.message_idx as number,
+      ordinal: (r.ordinal as number | null) ?? null,
       status: r.status as 'pending' | 'complete' | 'failed',
-      output: r.output,
+      output: r.output == null ? null : parseJsonbColumn(r.output),
       error: (r.error as string | null) ?? null,
     };
   });

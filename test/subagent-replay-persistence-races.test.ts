@@ -32,7 +32,14 @@ import {
   type OneshotArgs,
 } from '../src/core/minions/handlers/subagent-oneshot.ts';
 import type { ContentBlock, MinionJobContext, SubagentHandlerData, ToolDef } from '../src/core/minions/types.ts';
-import type { ChatResult } from '../src/core/ai/gateway.ts';
+import {
+  __setChatTransportForTests,
+  configureGateway,
+  resetGateway,
+  type ChatBlock,
+  type ChatResult,
+} from '../src/core/ai/gateway.ts';
+import { makeSubagentHandler } from '../src/core/minions/handlers/subagent.ts';
 import { freshBrainFactory } from './helpers/persistence-request-fixture.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
@@ -681,6 +688,229 @@ for (const backend of testBackends()) {
       expect(saved.content).toBe(JSON.stringify(committedOutput));
     });
 
+    test('#12092: resuming idempotent pending row adopts complete/failed outcome settled before claim without re-executing', async () => {
+      for (const settleTo of ['complete', 'failed'] as const) {
+        const ctx = await makeJobCtx(engine, { prompt: `adopt-${settleTo}` });
+        await persistMessage(engine, ctx.id, {
+          message_idx: 0,
+          role: 'user',
+          content_blocks: [{ type: 'text', text: `adopt ${settleTo}` } as ContentBlock],
+          tokens_in: null, tokens_out: null, tokens_cache_read: null, tokens_cache_create: null, model: null,
+        });
+        await persistMessage(engine, ctx.id, {
+          message_idx: 1,
+          role: 'assistant',
+          content_blocks: [{
+            type: 'tool-call',
+            toolCallId: `call_adopt_${settleTo}`,
+            toolName: 'search_notes',
+            input: { q: 'acme-example' },
+          } as unknown as ContentBlock],
+          tokens_in: 10, tokens_out: 5, tokens_cache_read: null, tokens_cache_create: null, model: 'anthropic:claude-sonnet-4-6',
+        });
+        await persistToolExecPending(engine, ctx.id, 1, 0, `call_adopt_${settleTo}`, 'search_notes', { q: 'acme-example' });
+
+        const staleMessages = await loadPriorMessages(engine, ctx.id);
+        const staleTools = await loadPriorTools(engine, ctx.id);
+
+        if (settleTo === 'complete') {
+          await persistToolExecComplete(engine, ctx.id, 1, 0, `call_adopt_${settleTo}`, { hits: ['adopted'] });
+        } else {
+          await persistToolExecFailed(engine, ctx.id, 1, 0, `call_adopt_${settleTo}`, 'search_notes', { q: 'acme-example' }, 'adopted-error');
+        }
+
+        let runs = 0;
+        const res = await reconcileGatewayReplay({
+          engine,
+          jobId: ctx.id,
+          priorMessages: staleMessages,
+          priorTools: staleTools,
+          toolDefs: [{
+            name: 'search_notes',
+            description: 'Idempotent search',
+            input_schema: { type: 'object' },
+            idempotent: true,
+            async execute() { runs += 1; return { hits: ['should-not-run'] }; },
+          }],
+          signal: new AbortController().signal,
+          jobDeadlineAtMs: Date.now() + 30_000,
+          tracker: new DoomLoopTracker(DEFAULT_DOOM_LOOP_CONFIG),
+        });
+
+        expect(runs).toBe(0);
+        const blocks = res.chatMessages[2]!.content as Array<Record<string, unknown>>;
+        if (settleTo === 'complete') {
+          expect(blocks[0]!.output).toEqual({ hits: ['adopted'] });
+          expect(blocks[0]!.isError).toBeUndefined();
+        } else {
+          expect(blocks[0]!.output).toBe('adopted-error');
+          expect(blocks[0]!.isError).toBe(true);
+        }
+      }
+    });
+
+    test('#12092: concurrent oneshot skip rejects when another attempt already banked ordinal 0', async () => {
+      const suffix = 'skip01';
+      const data: SubagentHandlerData = {
+        prompt: 'Synthesize notes for acme-example',
+        allowed_slug_prefixes: ['wiki/personal/reflections/*'],
+        oneshot_slug_suffix: suffix,
+        mode: 'oneshot',
+        require_writes: true,
+      };
+      const ctx = await makeJobCtx(engine, data as unknown as Record<string, unknown>);
+      const slug = `wiki/personal/reflections/2026-12-17-note-${suffix}`;
+      const planJson = JSON.stringify({
+        pages: [{ slug, title: 'Note', type: 'note', body: 'About [[alice-example]].' }],
+        skipped: false,
+        skip_reason: null,
+      });
+      const skipJson = JSON.stringify({ pages: [], skipped: true, skip_reason: 'nothing notable' });
+
+      const putPageTool: ToolDef = {
+        name: 'brain_put_page',
+        description: 'Put page stub',
+        input_schema: { type: 'object' },
+        idempotent: true,
+        async execute(input: unknown) {
+          return { slug: String((input as Record<string, unknown>).slug ?? ''), ok: true };
+        },
+      };
+
+      const barrier = makeBarrier(2);
+      const makeArgs = (text: string): OneshotArgs => ({
+        engine,
+        ctx,
+        data,
+        model: 'anthropic:claude-sonnet-4-6',
+        maxOutputTokens: 4096,
+        putPageTool,
+        leaseKey: 'anthropic:messages',
+        maxConcurrent: 32,
+        leaseTtlMs: 120_000,
+        _chat: makeOneshotChatStub(text, barrier),
+      });
+
+      const settled = await Promise.allSettled([
+        runSubagentOneshot(makeArgs(planJson)),
+        runSubagentOneshot(makeArgs(skipJson)),
+      ]);
+      expect(settled.filter(s => s.status === 'fulfilled')).toHaveLength(1);
+      expect(settled.filter(s => s.status === 'rejected')).toHaveLength(1);
+
+      const ledger = await loadPriorTools(engine, ctx.id);
+      expect(ledger).toHaveLength(1);
+      expect(ledger[0]!.status).toBe('complete');
+    });
+
+    test('#12092 + #12094: live gateway tool callbacks stop on concurrent claim and honor settled completion on failure', async () => {
+      await engine.setConfig('agent.use_gateway_loop', 'true');
+      configureGateway({
+        chat_model: 'anthropic:claude-sonnet-4-6',
+        embedding_model: 'openai:text-embedding-3-large',
+        embedding_dimensions: 1536,
+        expansion_model: 'anthropic:claude-haiku-4-5',
+        env: { ANTHROPIC_API_KEY: 'stub', OPENAI_API_KEY: 'stub' },
+      });
+      try {
+        // (a) Concurrent claim by reconcileGatewayReplay (gbrain_tool_use_id=NULL) blocks live worker before dispatch.
+        const ctx1 = await makeJobCtx(engine, { prompt: 'live-vs-replay-claim', model: 'anthropic:claude-sonnet-4-6' });
+        let countRuns = 0;
+        let turn1Calls = 0;
+        __setChatTransportForTests(async () => {
+          turn1Calls += 1;
+          if (turn1Calls === 1) {
+            // Simulate a reclaiming replay worker claiming ordinal 0 right before onToolCallStart runs.
+            await persistToolExecPending(engine, ctx1.id, 1, 0, 'tc_live_1', 'count_once', { x: 1 });
+            return {
+              text: '',
+              blocks: [{ type: 'tool-call', toolCallId: 'tc_live_1', toolName: 'count_once', input: { x: 1 } } as ChatBlock],
+              stopReason: 'tool_calls',
+              usage: { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_creation_tokens: 0 },
+              model: 'anthropic:claude-sonnet-4-6',
+              providerId: 'anthropic',
+            };
+          }
+          return {
+            text: 'done',
+            blocks: [{ type: 'text', text: 'done' } as ChatBlock],
+            stopReason: 'end',
+            usage: { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_creation_tokens: 0 },
+            model: 'anthropic:claude-sonnet-4-6',
+            providerId: 'anthropic',
+          };
+        });
+        const handler1 = makeSubagentHandler({
+          engine,
+          config: {} as any,
+          toolRegistry: [{
+            name: 'count_once',
+            description: 'Non-idempotent counter',
+            input_schema: { type: 'object' },
+            idempotent: false,
+            async execute() { countRuns += 1; return { ran: countRuns }; },
+          }],
+          makeAnthropic: () => ({ messages: { create: async () => { throw new Error('unused'); } } }) as any,
+        });
+        await expect(handler1(ctx1)).rejects.toThrow(/concurrent tool execution conflict/);
+        expect(countRuns).toBe(0);
+
+        // (b) Live worker fails after another worker settled complete: ledger stays complete & transcript has committed output.
+        const ctx2 = await makeJobCtx(engine, { prompt: 'live-stale-fail', model: 'anthropic:claude-sonnet-4-6' });
+        let turn2Calls = 0;
+        const committed = { ok: true, winner: 'replay-worker' };
+        __setChatTransportForTests(async () => {
+          turn2Calls += 1;
+          if (turn2Calls === 1) {
+            return {
+              text: '',
+              blocks: [{ type: 'tool-call', toolCallId: 'tc_live_2', toolName: 'probe', input: { q: 'a' } } as ChatBlock],
+              stopReason: 'tool_calls',
+              usage: { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_creation_tokens: 0 },
+              model: 'anthropic:claude-sonnet-4-6',
+              providerId: 'anthropic',
+            };
+          }
+          return {
+            text: 'final answer',
+            blocks: [{ type: 'text', text: 'final answer' } as ChatBlock],
+            stopReason: 'end',
+            usage: { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_creation_tokens: 0 },
+            model: 'anthropic:claude-sonnet-4-6',
+            providerId: 'anthropic',
+          };
+        });
+        const handler2 = makeSubagentHandler({
+          engine,
+          config: {} as any,
+          toolRegistry: [{
+            name: 'probe',
+            description: 'Idempotent probe',
+            input_schema: { type: 'object' },
+            idempotent: true,
+            async execute() {
+              await persistToolExecComplete(engine, ctx2.id, 1, 0, 'tc_live_2', committed);
+              throw new Error('stale live worker failure');
+            },
+          }],
+          makeAnthropic: () => ({ messages: { create: async () => { throw new Error('unused'); } } }) as any,
+        });
+        const out = await handler2(ctx2);
+        expect(out.stop_reason).toBe('end_turn');
+        const ledger2 = await loadPriorTools(engine, ctx2.id);
+        expect(ledger2[0]!.status).toBe('complete');
+        expect(ledger2[0]!.output).toEqual(committed);
+        expect(ledger2[0]!.error).toBeNull();
+        const msgs2 = await loadPriorMessages(engine, ctx2.id);
+        const toolResultBlock = msgs2[2]!.content_blocks[0] as unknown as Record<string, unknown>;
+        expect(toolResultBlock.output).toEqual(committed);
+        expect(toolResultBlock.isError).toBeUndefined();
+      } finally {
+        __setChatTransportForTests(null);
+        resetGateway();
+      }
+    });
+
     if (backend === 'postgres') {
       test('#12094 (PG16 Read Committed EPQ): concurrent complete vs failed never downgrades settled row', async () => {
         const ctx = await makeJobCtx(engine);
@@ -700,8 +930,20 @@ for (const backend of testBackends()) {
         await lockedReady;
         // Start persistToolExecFailed while completeTx holds the uncommitted row lock.
         const failedPromise = persistToolExecFailed(engine, ctx.id, 1, 0, 'epq_id', 'probe', { q: 'epq' }, 'late-epq-error');
-        // Give PG time to evaluate the inner subquery snapshot and block on the row lock.
-        await new Promise(r => setTimeout(r, 80));
+        // Deterministically wait until Postgres reports the second session blocked on completeTx's lock.
+        const waitDeadline = Date.now() + 5_000;
+        let sawLockWait = false;
+        while (Date.now() < waitDeadline) {
+          const waiting = await engine.executeRaw<{ n: number }>(
+            `SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted AND locktype IN ('transactionid', 'tuple')`,
+          );
+          if ((waiting[0]?.n ?? 0) > 0) {
+            sawLockWait = true;
+            break;
+          }
+          await new Promise(r => setTimeout(r, 10));
+        }
+        expect(sawLockWait).toBe(true);
         releaseComplete();
 
         const [, failedRes] = await Promise.all([completeTx, failedPromise]);
