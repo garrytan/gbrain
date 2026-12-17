@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/gbrain-next-domain",
     "crates/gbrain-next-storage",
+    "crates/gbrain-next-index",
     "crates/gbrain-next-sim",
     "crates/gbrain-next-standalone",
 ]
@@ -35,6 +36,7 @@ too_many_lines = "allow"
 [workspace.dependencies]
 gbrain-next-domain = { path = "crates/gbrain-next-domain" }
 gbrain-next-storage = { path = "crates/gbrain-next-storage" }
+gbrain-next-index = { path = "crates/gbrain-next-index" }
 gbrain-next-sim = { path = "crates/gbrain-next-sim" }
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 redb = "5.0.1"
