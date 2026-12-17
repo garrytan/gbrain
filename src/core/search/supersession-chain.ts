@@ -33,7 +33,7 @@ import type {
 } from '../types.ts';
 import { isMissingSchemaObject, warnOncePerProcess } from '../utils.ts';
 import { pageSatisfiesDateBounds, toEpochMicros, type DateBounds } from './date-bounds.ts';
-import { isQuotedPageType, neutralizeToolCalls } from './transcript-quote.ts';
+import { isQuotedPageType, neutralizeToolCalls, quotesTier } from './transcript-quote.ts';
 import type { TargetTrace } from './explain-target.ts';
 import { keepFrontmatterMatches, type FrontmatterValue, type FrontmatterWhere } from './frontmatter-where.ts';
 export { RELAXED_TITLE_RRF_WEIGHT, splitTitleFusionEntries } from './fusion-lists.ts';
@@ -152,6 +152,8 @@ function compareEdgesByRecencyDesc(a: SupersedingEdgeRow, b: SupersedingEdgeRow)
 
 export interface PromotedCanonicalTarget {
   anchorRow: SearchResult;
+  /** Stored trust tier of the superseded anchor page (from hop-1 edge `to_trust_tier`), used to fail-closed ancestor header content on multi-hop chains. */
+  anchorTrustTier?: string | null;
   prePenaltyScore: number;
   edge: SupersedingEdgeRow;
   fork: boolean;
@@ -506,6 +508,7 @@ export async function resolveSupersessionGraph(
         const isFork = promLeaves.length >= 2;
         const kept = promLeaves.slice(0, maxForkLeaves);
         const anchorRow = rowByPageId.get(anchorId)!;
+        const anchorTrustTier = anchorEdges.find((e) => e.to_trust_tier !== null)?.to_trust_tier ?? null;
         const prePenaltyScore = Number.isFinite(anchorRow.score) ? anchorRow.score : 0;
         for (const leaf of kept) {
           if (promotions.length >= maxPromotions) break;
@@ -513,6 +516,7 @@ export async function resolveSupersessionGraph(
           promotedPageIds.add(leaf.from_page_id);
           promotions.push({
             anchorRow,
+            anchorTrustTier,
             prePenaltyScore,
             edge: leaf,
             fork: isFork,
@@ -554,7 +558,7 @@ export function usesLegacySupersedingSlugs(engine: BrainEngine): boolean {
   if (typeof engine.supersedingPageEdges !== 'function') return true;
   const proto = Object.getPrototypeOf(engine) as { supersedingPageSlugs?: unknown } | null;
   return typeof proto?.supersedingPageSlugs === 'function'
-    && engine.supersedingPageSlugs !== proto.supersedingPageSlugs;
+    && Object.prototype.hasOwnProperty.call(engine, 'supersedingPageSlugs');
 }
 
 /**
@@ -601,40 +605,41 @@ function cleanSingleLine(text: string): string {
  * capped <= 160 chars. Returns null on clean non-superseded control pages
  * (zero token overhead). Never emits a 4th `lineage_score` field.
  */
-function safeAncestorTitle(anchor: SearchResult): string {
-  return neutralizeToolCalls(anchor.title || anchor.slug, true);
+function isRestrictedAncestor(anchor: SearchResult, anchorTrustTier?: string | null): boolean {
+  return (
+    isQuotedPageType(anchor.type) ||
+    Boolean(anchor.quoted) ||
+    Boolean(anchor.unverified) ||
+    Boolean(anchor.content_flag) ||
+    quotesTier(anchorTrustTier ?? anchor.trust_tier)
+  );
 }
 
-function safeAncestorLead(anchor: SearchResult): string | undefined {
-  if (isQuotedPageType(anchor.type) || anchor.quoted) return undefined;
-  return neutralizeToolCalls(anchor.chunk_text || '');
-}
-
-function attachTransientAncestor(row: SearchResult, anchor: SearchResult): void {
-  Object.defineProperty(row, 'supersession_ancestor_title', {
-    value: safeAncestorTitle(anchor),
-    enumerable: false,
-    writable: true,
-    configurable: true,
-  });
-  Object.defineProperty(row, 'supersession_ancestor_lead', {
-    value: safeAncestorLead(anchor),
-    enumerable: false,
-    writable: true,
-    configurable: true,
-  });
-}
-
-export function formatSupersessionHeader(row: SearchResult): string | null {
-  if (!row.supersession_promoted_from) return null;
-  const title = cleanSingleLine(neutralizeToolCalls(row.supersession_ancestor_title || row.supersession_promoted_from, true));
-  if (!title) return null;
-  const lead = cleanSingleLine(neutralizeToolCalls(row.supersession_ancestor_lead || ''));
-  const full = lead ? `[ACTIVE, supersedes ${title} — ${lead}]` : `[ACTIVE, supersedes ${title}]`;
+function capHeader(full: string): string {
   if (full.length <= MAX_RERANK_HEADER_CHARS) return full;
   const innerMax = MAX_RERANK_HEADER_CHARS - 2; // '[' + ']'
   const inner = truncateUtf8(full.slice(1, -1), innerMax).trimEnd();
   return `[${inner}]`;
+}
+
+function buildSupersessionHeader(anchor: SearchResult, anchorTrustTier?: string | null): string | null {
+  const restricted = isRestrictedAncestor(anchor, anchorTrustTier);
+  const rawTitle = restricted ? anchor.slug : (anchor.title || anchor.slug);
+  const title = cleanSingleLine(neutralizeToolCalls(rawTitle, true));
+  if (!title) return null;
+  const lead = restricted ? '' : cleanSingleLine(neutralizeToolCalls(anchor.chunk_text || ''));
+  return capHeader(lead ? `[ACTIVE, supersedes ${title} — ${lead}]` : `[ACTIVE, supersedes ${title}]`);
+}
+
+export function formatSupersessionHeader(row: SearchResult): string | null {
+  if (!row.supersession_promoted_from) return null;
+  if (typeof row.supersession_tag === 'string' && row.supersession_tag.length > 0) {
+    return row.supersession_tag;
+  }
+  const title = cleanSingleLine(neutralizeToolCalls(row.supersession_ancestor_title || row.supersession_promoted_from, true));
+  if (!title) return null;
+  const lead = cleanSingleLine(neutralizeToolCalls(row.supersession_ancestor_lead || ''));
+  return capHeader(lead ? `[ACTIVE, supersedes ${title} — ${lead}]` : `[ACTIVE, supersedes ${title}]`);
 }
 
 
@@ -753,10 +758,12 @@ export async function hydrateAndInsertPromotions(
       for (const row of existing) {
         if (!row.supersession_promoted_from) {
           row.supersession_promoted_from = target.anchorRow.slug;
-          attachTransientAncestor(row, target.anchorRow);
+          const tag = buildSupersessionHeader(target.anchorRow, target.anchorTrustTier ?? target.edge.to_trust_tier);
+          if (tag) row.supersession_tag = tag;
+        } else if (!row.supersession_tag) {
+          const tag = formatSupersessionHeader(row);
+          if (tag) row.supersession_tag = tag;
         }
-        const tag = formatSupersessionHeader(row);
-        if (tag) row.supersession_tag = tag;
         if (target.fork) row.supersession_fork = true;
         if (Number.isFinite(boostScore) && row.score < boostScore) {
           row.score = boostScore;
@@ -867,8 +874,7 @@ export async function hydrateAndInsertPromotions(
       supersession_promoted_from: item.target.anchorRow.slug,
       ...(item.target.fork ? { supersession_fork: true as const } : {}),
     };
-    attachTransientAncestor(builtRow, item.target.anchorRow);
-    const tag = formatSupersessionHeader(builtRow);
+    const tag = buildSupersessionHeader(item.target.anchorRow, item.target.anchorTrustTier ?? item.target.edge.to_trust_tier);
     if (tag) builtRow.supersession_tag = tag;
     built.push(builtRow);
   }

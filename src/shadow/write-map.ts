@@ -260,7 +260,7 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'edgeValidityCounts', 'linkRelationshipKeysForPages', 'probePageTypes', 'staleLinkRelationshipKeys',
   'probePurgeDerivations', 'lockLivePagesByKey', 'pickValidTimeEdition', 'pageAwaitsRederive',
   'activeEmbeddingColId', 'aliasCanonicalRefs', 'generatedPagesIn', 'livePageIdsAt', 'pageCollapseFacts', 'pagesLinkingTo',
-  'slugsEndingIn', 'supersedingPageSlugs',
+  'slugsEndingIn', 'supersedingPageSlugs', 'supersedingPageEdges',
   'dailyDecideSpend', 'decideConflictNoEntityCounts', 'decideSlotUsage',
   'normalizeFenceLines', 'hasNotifierCoverage', 'sampleDefaultHashTwinSlugs', 'sampleEffectiveDates', 'sampleEffectiveDateSources', 'sampleImportedDirSlugs', 'sharedSkillPackTablePresent',
   'storedTimelineRowsByPageIds',

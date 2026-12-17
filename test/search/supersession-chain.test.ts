@@ -257,6 +257,32 @@ describe('GST-6937 Track B: pure BFS adversarial graph stress suite (5/5)', () =
     expect(out.supersededBy.get(relaxedTailId)).toBe('notes/relaxed-v2');
   });
 
+  test('demotionTruncated (>64 unpromotable demotion edges) never aborts valid authored promotion chain', async () => {
+    const poisonEdges: SupersedingEdgeRow[] = [];
+    for (let i = 0; i < MAX_VISITED_NODES + 10; i++) {
+      poisonEdges.push(makeEdge(2, 7000 + i, `notes/poison-${i}`, {
+        link_source: 'manual',
+        origin_page_id: null,
+        from_trust_tier: 'external_untrusted',
+        to_trust_tier: 'operator_curated',
+      }));
+    }
+    const graph = new Map<number, SupersedingEdgeRow[]>([
+      [1, [makeEdge(1, 8001, 'notes/valid-v2')]],
+      [8001, [makeEdge(8001, 8002, 'notes/valid-canon')]],
+      [2, poisonEdges],
+    ]);
+    const out = await resolveSupersessionGraph({
+      results: [makeRow(1, 'notes/valid-v1', 1.0), makeRow(2, 'notes/poison-target', 0.9)],
+      promoteEnabled: true,
+      fetchEdges: async (ids) => ids.flatMap((id) => graph.get(id) ?? []),
+    });
+    expect(out.truncated).toBe(true);
+    expect(out.visitedDemotionCount).toBeGreaterThan(MAX_VISITED_NODES);
+    expect(out.visitedPromotionCount).toBeLessThanOrEqual(MAX_VISITED_NODES);
+    expect(out.promotions.map((p) => p.edge.by_slug)).toEqual(['notes/valid-canon']);
+  });
+
   test('narrow historical-version-state predicate does not falsely block modern queries containing "before" or "changes"', () => {
     expect(isExplicitPriorVersionQuery('What is the current billing policy after the Q3 pricing changes?')).toBe(false);
     expect(isExplicitPriorVersionQuery('Check timeout before deploying to us-east-1')).toBe(false);

@@ -32,7 +32,13 @@ import { formatSupersessionHeader } from './supersession-chain.ts';
 export function candidateItem(r: SearchResult): EvidenceItem {
   const supHeader = formatSupersessionHeader(r);
   const text = capRerankDoc([supHeader, r.title, r.chunk_text].filter(Boolean).join('\n'));
-  return { text, class: 'candidates', slug: r.slug, source_id: r.source_id ?? 'default' };
+  return {
+    text,
+    class: 'candidates',
+    slug: r.slug,
+    source_id: r.source_id ?? 'default',
+    ...(supHeader && r.supersession_promoted_from ? { extra_slugs: [r.supersession_promoted_from] } : {}),
+  };
 }
 
 const fmt = (n: number): string => n.toFixed(2);

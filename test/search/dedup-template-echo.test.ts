@@ -201,5 +201,16 @@ describe('XMEMORY-283180 Arm 3: veto-guarded cross-page repeated-template echo c
     const out = collapseRepeatedTemplateEchoes([quotedExt, sameSourceOtherType, canon]);
     expect(out.map((r) => r.slug)).toEqual(['chat/ext', 'chat/internal', 'ops/policy']);
     expect(out.every((r) => r.collapsed === undefined)).toBe(true);
+
+    // Single-field-difference isolation: identical source_id & type, differing on only one security/provenance field
+    const base = { ...mkRow(210, 'ops/base', text, 0.95), type: 'note', source_id: 'wiki' };
+    const onlyQuoted = { ...base, page_id: 211, chunk_id: 211, slug: 'ops/only-quoted', score: 0.9, quoted: 'transcript' as const };
+    const onlyUnverified = { ...base, page_id: 212, chunk_id: 212, slug: 'ops/only-unverified', score: 0.89, unverified: true };
+    const onlyGenerated = { ...base, page_id: 213, chunk_id: 213, slug: 'ops/only-generated', score: 0.88, provenance: 'generated' as const };
+    for (const variant of [onlyQuoted, onlyUnverified, onlyGenerated]) {
+      const pair = collapseRepeatedTemplateEchoes([base, variant]);
+      expect(pair.length, `single-field pair ${variant.slug} must not collapse`).toBe(2);
+      expect(pair[0]?.collapsed).toBeUndefined();
+    }
   });
 });

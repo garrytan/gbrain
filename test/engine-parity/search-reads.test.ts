@@ -130,7 +130,7 @@ describe('engine parity: search reads', () => {
   // refuses unknown options (the Rust arm) answers the healthy read and the replaced page stays out of the identity slot.
   parityTest(
     'structuralExactLookup: a replaced page never takes the identity slot, on every arm, and a healthy read reports no degraded stage',
-    { methods: ['putPage', 'addLink', 'supersedingPageSlugs'] },
+    { methods: ['putPage', 'addLink', 'supersedingPageEdges'] },
     async (engine) => {
       await put(engine, 'notes/canon');
       await put(engine, 'notes/stale');
@@ -153,7 +153,7 @@ describe('engine parity: search reads', () => {
   // and a brain without links costs one probe per search. Counted on each arm's own `hasSupersedeEdges` member, one query.
   parityTest(
     'hybridSearch: on a brain with a supersedes link the existence probe runs once, then every search reuses the answer; with none it runs on every search',
-    { methods: ['putPage', 'sealChunks', 'addLink', 'searchKeyword', 'hasSupersedeEdges', 'supersedingPageSlugs'] },
+    { methods: ['putPage', 'sealChunks', 'addLink', 'searchKeyword', 'hasSupersedeEdges', 'supersedingPageEdges'] },
     async (engine) => {
       for (const slug of ['notes/canon', 'notes/stale']) {
         await seedPage(engine, { slug, input: { type: 'note', title: slug, compiled_truth: `Page ${slug}.`, timeline: '' } as never, chunks: [chunk(0, `The tapirword fee for ${slug} is stated here.`)] });

@@ -122,12 +122,18 @@ async function keylessRowStages(
     await runPostFusionStages(engine, noEmbedResults, held.length > 0 ? { ...postFusionOpts, supersessionHeldCount: held.length } : postFusionOpts, req.degraded);
     if (tiers) {
       for (const r of noEmbedResults) {
-        if (tiers.has(r) || !r.supersession_promoted_from) continue;
+        if (!r.supersession_promoted_from) continue;
         const inherited = anchorTierBySlug.get(`${r.source_id ?? 'default'}:${r.supersession_promoted_from}`);
         if (!inherited) continue;
-        tiers.set(r, inherited.tier);
-        block.set(r, inherited.block);
-        if (pageBlock && !pageBlock.has(pagesOf(r)[0]!)) pageBlock.set(pagesOf(r)[0]!, inherited.block);
+        const curTier = tiers.get(r);
+        tiers.set(r, curTier === undefined ? inherited.tier : Math.max(curTier, inherited.tier));
+        const curBlock = block.get(r);
+        block.set(r, curBlock === undefined ? inherited.block : Math.min(curBlock, inherited.block));
+        if (pageBlock) {
+          const pk = pagesOf(r)[0]!;
+          const curPageBlock = pageBlock.get(pk);
+          pageBlock.set(pk, curPageBlock === undefined ? inherited.block : Math.min(curPageBlock, inherited.block));
+        }
       }
     }
     await applyIdentityBoosts(req, noEmbedResults, generatedRead);
