@@ -676,6 +676,7 @@ export async function applyChunkFtsMigration(engine: BrainEngine): Promise<void>
     const { buildChunkFtsProjection } = await import('./chunk-fts-builder.ts'); // engine-dynamic-import-ok: Postgres-only inline builder; lazy-loaded so PGLite snapshot closure never pulls db-lock.ts
     await buildChunkFtsProjection(engine, { skipLock: true });
   }
+  invalidateChunkFtsReadiness(engine);
 }
 
 /** Reset `chunk_fts` state and backfill/reconcile cursors to pending and invalidate readiness cache. */

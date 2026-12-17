@@ -127,10 +127,11 @@ type EngineWithReadinessSlot = object & {
 };
 
 /**
- * Pure pg_catalog + config columns folded into db.ts `checkPoolAndLoadSharedTypes`
- * so cold CLI read startup seeds `chunk_fts` readiness in 0 extra SQL round trips.
- * Never references `chunk_fts` or `content_chunks` as SQL tables, so pre-v354
- * databases and restricted NOBYPASSRLS roles never hit 42P01 or 42501.
+ * Pure lock-free pg_catalog + config columns folded into db.ts `checkPoolAndLoadSharedTypes`
+ * so cold CLI read startup seeds `chunk_fts` readiness in 0 extra SQL round trips and
+ * 0 table locks (never calls `pg_relation_size` or references `chunk_fts`/`content_chunks`
+ * as SQL tables, so DDL holding AccessExclusiveLock never stalls connect and pre-v354 or
+ * restricted NOBYPASSRLS roles never hit 42P01/42501).
  */
 // engine-sql-ok: Postgres-only startup catalog columns folded into checkPoolAndLoadSharedTypes
 export const CHUNK_FTS_STARTUP_CATALOG_COLUMNS_SQL = `
@@ -165,15 +166,15 @@ export const CHUNK_FTS_STARTUP_CATALOG_COLUMNS_SQL = `
   COALESCE((SELECT i.indisvalid FROM pg_catalog.pg_index i
              WHERE i.indexrelid = pg_catalog.to_regclass('idx_chunks_search_vector')), false) AS cf_legacy_fts_index_valid,
   COALESCE((CASE WHEN pg_catalog.to_regclass('content_chunks') IS NOT NULL
-                 THEN pg_catalog.pg_relation_size(pg_catalog.to_regclass('content_chunks')) > 0
-                 ELSE false END), false) AS cf_has_source_bytes,
+                 THEN pg_catalog.pg_stat_get_live_tuples(pg_catalog.to_regclass('content_chunks')) > 0
+                      OR COALESCE((SELECT c.relpages > 0 FROM pg_catalog.pg_class c
+                                    WHERE c.oid = pg_catalog.to_regclass('content_chunks')), false)
+                 ELSE false END), false) AS cf_has_source_chunks,
   COALESCE((CASE WHEN pg_catalog.to_regclass('chunk_fts') IS NOT NULL
-                 THEN pg_catalog.pg_relation_size(pg_catalog.to_regclass('chunk_fts')) > 0
-                      AND (pg_catalog.pg_stat_get_live_tuples(pg_catalog.to_regclass('chunk_fts')) > 0
-                           OR pg_catalog.pg_stat_get_dead_tuples(pg_catalog.to_regclass('chunk_fts')) = 0)
-                 ELSE false END), false) AS cf_has_projection_bytes`;
+                 THEN pg_catalog.pg_stat_get_live_tuples(pg_catalog.to_regclass('chunk_fts')) > 0
+                 ELSE false END), false) AS cf_has_projection_rows`;
 
-/** Record the startup catalog probe result onto `pool` (0 extra round trips on cold CLI reads). */
+/** Record the startup catalog probe result onto `pool` (0 extra round trips and 0 table locks on cold CLI reads). */
 export function seedChunkFtsReadinessFromPool(
   pool: object | null | undefined,
   row: Record<string, unknown> | null | undefined,
@@ -191,12 +192,12 @@ export function seedChunkFtsReadinessFromPool(
     index_valid: row.cf_index_valid === true,
     index_is_composite: row.cf_index_is_composite === true,
     legacy_fts_index_valid: row.cf_legacy_fts_index_valid === true,
-    has_source_chunks: row.cf_has_source_bytes === true,
+    has_source_chunks: row.cf_has_source_chunks === true,
   };
   (pool as PoolWithStartupSeed)[POOL_STARTUP_SEED_SYM] = {
     at: Date.now(),
     catalog,
-    hasProjectionRows: row.cf_has_projection_bytes === true,
+    hasProjectionRows: row.cf_has_projection_rows === true,
   };
 }
 

@@ -960,8 +960,8 @@ export class PostgresEngine implements BrainEngine {
           if (pinned) { (conn as postgres.ReservedSql).release(); this.checkoutGauge.release('reserved'); }
         }
 
-        // Run any pending migrations automatically
-        const { applied } = await runMigrations(this);
+        // Run any pending migrations automatically, then drop any pre-migration startup pool seed.
+        const { applied } = await runMigrations(this); invalidateChunkFtsReadiness(this);
         if (applied > 0) {
           process.stderr.write(`  ${applied} migration(s) applied\n`);
         }

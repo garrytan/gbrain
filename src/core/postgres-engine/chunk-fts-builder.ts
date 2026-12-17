@@ -1389,6 +1389,7 @@ export async function resetChunkFtsStateForGraduation(
      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
     [CHUNK_FTS_STATE_KEY, CHUNK_FTS_BACKFILL_CURSOR_KEY, CHUNK_FTS_RECONCILE_CURSOR_KEY, CHUNK_FTS_RECONCILE_PASS_KEY, CHUNK_FTS_RECONCILE_DIRTY_KEY, CHUNK_FTS_RECONCILE_PASS_CLEAN_KEY],
   );
+  invalidateChunkFtsReadiness(tx);
 }
 
 /** Best-effort post-cutover rebuild kickoff on a graduated Postgres target (large brains finish via maintain/repair). */

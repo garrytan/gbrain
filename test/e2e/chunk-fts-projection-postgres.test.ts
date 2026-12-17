@@ -317,8 +317,8 @@ describe('chunk_fts config validation & PGLite no-op', () => {
       cf_index_valid: true,
       cf_index_is_composite: true,
       cf_legacy_fts_index_valid: true,
-      cf_has_source_bytes: true,
-      cf_has_projection_bytes: true,
+      cf_has_source_chunks: true,
+      cf_has_projection_rows: true,
     });
     const seededSqls: string[] = [];
     const seededEngine = {
@@ -1483,6 +1483,27 @@ describe('chunk_fts config validation & PGLite no-op', () => {
       }
       // Once lock clears, build completes cleanly
       expect((await buildChunkFtsProjection(engine, { budgetMs: 30_000 })).status).toBe('ready');
+
+      // 24. Opus p5 #1: startup catalog seed in checkPoolAndLoadSharedTypes must be 100% lock-free even when
+      //     AccessExclusiveLock is held on both content_chunks and chunk_fts (e.g. runSchemaTransition / ALTER TABLE).
+      const { checkPoolAndLoadSharedTypes } = await import('../../src/core/db.ts');
+      const ddlLockHolder = await rawSql.reserve();
+      const probePool = postgres(dbUrl, { max: 1, connection: { statement_timeout: 2_000 } });
+      let ddlLockOpen = false;
+      try {
+        await ddlLockHolder.unsafe('BEGIN');
+        ddlLockOpen = true;
+        await ddlLockHolder.unsafe('LOCK TABLE content_chunks, chunk_fts IN ACCESS EXCLUSIVE MODE');
+        const t0 = Date.now();
+        await checkPoolAndLoadSharedTypes(probePool, dbUrl, { persisted: false });
+        expect(Date.now() - t0).toBeLessThan(1_500);
+        await ddlLockHolder.unsafe('ROLLBACK');
+        ddlLockOpen = false;
+      } finally {
+        if (ddlLockOpen) await ddlLockHolder.unsafe('ROLLBACK').catch(() => {});
+        ddlLockHolder.release();
+        await probePool.end({ timeout: 5 }).catch(() => {});
+      }
     } finally {
       await rawSql.end({ timeout: 5 }).catch(() => {});
     }

@@ -17,7 +17,16 @@ import { parseMarkdown } from '../../src/core/markdown.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { TRUST_BACKFILL_COMPLETED_KEY } from '../../src/core/trust/schema.ts';
 import { WRITE_GATE_SCAN_BASELINE_KEY } from '../../src/core/write-gate-schema.ts';
-import { CHUNK_FTS_SEED_CONFIG_KEYS } from '../../src/core/search/chunk-fts-config.ts';
+import {
+  CHUNK_FTS_INDEX_MODE_KEY,
+  CHUNK_FTS_RECONCILE_CURSOR_KEY,
+  CHUNK_FTS_RECONCILE_DIRTY_KEY,
+  CHUNK_FTS_RECONCILE_PASS_CLEAN_KEY,
+  CHUNK_FTS_RECONCILE_PASS_KEY,
+  CHUNK_FTS_SCHEMA_VERSION,
+  CHUNK_FTS_STATE_KEY,
+  CHUNK_FTS_VERSION_KEY,
+} from '../../src/core/search/chunk-fts-config.ts';
 import { configureGateway } from '../../src/core/ai/gateway.ts';
 import { runSchemaTransition } from '../../src/core/embedding-migration.ts';
 import { buildDeferredAnnIndexes } from '../../src/core/embedding-ann-build.ts';
@@ -138,8 +147,39 @@ export async function setupDB(options: { replayMigrations?: boolean } = {}): Pro
 
   // A warm reset keeps what the migrations seeded on the empty brain: the version and the trust bookkeeping
   // (v226 backfill completion, v227 scan baseline), both still true of the emptied tables.
-  if (options.replayMigrations) await conn.unsafe('TRUNCATE config');
-  else await conn.unsafe('DELETE FROM config WHERE key <> ALL($1::text[])', [['version', TRUST_BACKFILL_COMPLETED_KEY, WRITE_GATE_SCAN_BASELINE_KEY, ...CHUNK_FTS_SEED_CONFIG_KEYS]]);
+  if (options.replayMigrations) {
+    await conn.unsafe('TRUNCATE config');
+  } else {
+    await conn.unsafe('DELETE FROM config WHERE key <> ALL($1::text[])', [['version', TRUST_BACKFILL_COMPLETED_KEY, WRITE_GATE_SCAN_BASELINE_KEY]]);
+    // Restore the exact v354 empty-brain seeded defaults so mutated chunk_fts state/cursors from a prior test never leak.
+    await conn.unsafe(
+      `INSERT INTO config (key, value)
+       SELECT v.k, v.val
+         FROM (VALUES
+           ($1::text, $2::text),
+           ($3::text, 'ready'),
+           ($4::text, CASE WHEN COALESCE((SELECT i.indnatts >= 3 FROM pg_catalog.pg_index i
+                                           WHERE i.indexrelid = pg_catalog.to_regclass('idx_chunk_fts_l8b')), false)
+                           THEN 'btree_gin' ELSE 'gin_only' END),
+           ($5::text, '1'),
+           ($6::text, '0'),
+           ($7::text, '0'),
+           ($8::text, '0')
+         ) AS v(k, val)
+        WHERE pg_catalog.to_regclass('chunk_fts') IS NOT NULL
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+      [
+        CHUNK_FTS_VERSION_KEY,
+        CHUNK_FTS_SCHEMA_VERSION,
+        CHUNK_FTS_STATE_KEY,
+        CHUNK_FTS_INDEX_MODE_KEY,
+        CHUNK_FTS_RECONCILE_PASS_KEY,
+        CHUNK_FTS_RECONCILE_CURSOR_KEY,
+        CHUNK_FTS_RECONCILE_DIRTY_KEY,
+        CHUNK_FTS_RECONCILE_PASS_CLEAN_KEY,
+      ],
+    );
+  }
 
   // Re-seed config (initSchema inserts default config rows)
   await conn.unsafe(`
