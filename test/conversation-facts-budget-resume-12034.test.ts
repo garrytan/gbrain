@@ -2376,6 +2376,7 @@ for (const backend of testBackends()) {
         await recordRenameAlias(engine, 'default', oldEntity, newEntity);
         await moveSlugBindings(engine, 'default', oldEntity, newEntity);
 
+        const gateWindowSource = 'cli:extract-conversation-facts:2026-04-10T08:00:00Z..2026-04-10T08:04:00Z';
         const stagedHydrated = hydrateStagedFactRow({
           fact: poison,
           kind: 'event',
@@ -2383,8 +2384,8 @@ for (const backend of testBackends()) {
           context: null,
           valid_from: '2026-04-10T08:00:00.000Z',
           valid_until: null,
-          source: 'cli:extract-conversation-facts:2026-04-10T08:00:00Z..2026-04-10T08:04:00Z',
-          source_session: 'cli:extract-conversation-facts:2026-04-10T08:00:00Z..2026-04-10T08:04:00Z',
+          source: gateWindowSource,
+          source_session: gateWindowSource,
           confidence: 0.9,
           notability: 'high',
           visibility: 'world',
@@ -2410,8 +2411,8 @@ for (const backend of testBackends()) {
           context: null,
           valid_from: '2026-04-10T08:00:00.000Z',
           valid_until: null,
-          source: 'cli:extract-conversation-facts:2026-04-10T08:00:00Z..2026-04-10T08:04:00Z',
-          source_session: 'cli:extract-conversation-facts:2026-04-10T08:00:00Z..2026-04-10T08:04:00Z',
+          source: gateWindowSource,
+          source_session: gateWindowSource,
           confidence: 0.9,
           notability: 'high',
           visibility: 'world',
@@ -2455,6 +2456,7 @@ for (const backend of testBackends()) {
           await recordRenameAlias(tx, 'default', mOld, mNew);
         });
 
+        const managedGateSource = 'cli:extract-conversation-facts:2026-04-10T08:00:00Z..2026-04-10T08:04:00Z';
         const hydrated = hydrateStagedFactRow({
           fact: poison,
           kind: 'event',
@@ -2462,8 +2464,8 @@ for (const backend of testBackends()) {
           context: null,
           valid_from: '2026-04-10T08:00:00.000Z',
           valid_until: null,
-          source: 'cli:extract-conversation-facts:2026-04-10T08:00:00Z..2026-04-10T08:04:00Z',
-          source_session: 'cli:extract-conversation-facts:2026-04-10T08:00:00Z..2026-04-10T08:04:00Z',
+          source: managedGateSource,
+          source_session: managedGateSource,
           confidence: 0.9,
           notability: 'high',
           visibility: 'world',
@@ -2761,12 +2763,13 @@ for (const backend of testBackends()) {
         await engine.executeRaw(`UPDATE facts SET expired_at = NOW() WHERE source_id = 'default' AND source_markdown_slug = $1`, [slug]);
 
         // Prong 1 (direct publishConversationFacts guard): concurrent purge with priorGateBlocked=true must NEVER publish tail rows or seal EXTRACTION_COMPLETE
+        const tailWindowSource = 'cli:extract-conversation-facts:2026-04-10T14:00:00Z..2026-04-10T14:04:00Z';
         const tailRow = {
           fact: 'Tail-only fact after concurrent purge',
           kind: 'event' as const,
           entity_slug: null,
-          source: 'cli:extract-conversation-facts:2026-04-10T14:00:00Z..2026-04-10T14:04:00Z',
-          source_session: 'cli:extract-conversation-facts:2026-04-10T14:00:00Z..2026-04-10T14:04:00Z',
+          source: tailWindowSource,
+          source_session: tailWindowSource,
           confidence: 0.9,
           notability: 'high' as const,
           visibility: 'private' as const,
