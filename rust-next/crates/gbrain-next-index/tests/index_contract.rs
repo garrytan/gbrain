@@ -4126,3 +4126,126 @@ fn t18_pass6_review_fixes() {
         let _ = fs::remove_dir_all(d);
     }
 }
+
+#[test]
+fn t19_pass7_review_fixes() {
+    let s = ns("p7");
+    let pub_p = pub_policy("p7");
+
+    // 1. Pre-opener bare CR / NEL / LS / PS / NBSP blank lines and %YAML with bare CR MUST fail closed
+    for doc in [
+        "%YAML 1.2\r---\rvisibility: private\r---\rsecret1",
+        "\r\r\n---\nvisibility: private\n---\nsecret2",
+        "\u{0085}\n---\nprivate: true\n---\nsecret3",
+        "\u{00A0}\n---\nprivate: true\n---\nsecret4",
+    ] {
+        let p = gbrain_next_index::parse_document("pre.md", doc, &s, &pub_p, 350, ts(1)).unwrap();
+        assert!(
+            p.policy.is_private && p.policy.page_readers == PageReaders::Nobody,
+            "pre-opener bad char/directive must fail closed: {:?}",
+            p.policy
+        );
+    }
+
+    // 2. Space+tab indentation, non-ASCII whitespace in YAML values/lists, quoted newline in visibility,
+    //    and 1-digit YAML dates in readable_by MUST fail closed; unquoted apostrophe in flow aliases stays public
+    for doc in [
+        "---\nreadable_by:\n  - member:alice-example\n  \t- member:bob-example\n---\nsecret",
+        "---\nreadable_by:\n  \t- member:alice-example\n---\nsecret",
+        "---\nreadable_by: [member:alice-example, \u{00A0}member:bob-example]\n---\nsecret",
+        "---\nreadable_by:\n  - \u{00A0}member:alice-example\n---\nsecret",
+        "---\nreadable_by: [member:alice-example, 2024-1-5]\n---\nsecret",
+    ] {
+        let p = gbrain_next_index::parse_document("tab.md", doc, &s, &pub_p, 350, ts(1)).unwrap();
+        assert_eq!(
+            p.policy.page_readers,
+            PageReaders::Nobody,
+            "space+tab / NBSP / 1-digit date in readable_by must fail closed"
+        );
+    }
+    for doc in [
+        "---\nprivate: \u{00A0}false\n---\nsecret",
+        "---\nowner_only: \u{00A0}false\n---\nsecret",
+        "---\nvisibility: \"public\\n\"\n---\nsecret",
+        "---\nvisibility: \"public\"\u{00A0}\n---\nsecret",
+        "---\nreadable_by:\n  - member:alice-example\n  private: true\n---\nsecret",
+        "---\nmeta:\n  \tfoo: bar\n---\nsecret",
+    ] {
+        let p = gbrain_next_index::parse_document("priv.md", doc, &s, &pub_p, 350, ts(1)).unwrap();
+        assert!(
+            p.policy.is_private,
+            "NBSP / quoted-newline / space+tab / malformed readable_by must set is_private: {:?}",
+            p.policy
+        );
+    }
+    let apo = gbrain_next_index::parse_document(
+        "apo.md",
+        "---\naliases: [Bob's Place, Team Note]\n---\n# Apo\nbody",
+        &s,
+        &pub_p,
+        350,
+        ts(1),
+    )
+    .unwrap();
+    assert!(!apo.policy.is_private);
+    assert_eq!(apo.aliases.len(), 2);
+
+    // 3. CamelCase exact-phrase AND MatchMode::And queries (plus separator-adjacent MatchMode::And)
+    let dir = temp_dir("t19-pass7");
+    let (st, idx) = open_pair(
+        &dir,
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            ..IndexOptions::default()
+        },
+    );
+    commit_ops(
+        &idx,
+        "p7-camel-1",
+        vec![make_page_op(
+            1,
+            "p7",
+            "camel-doc",
+            "gbrain setup guide",
+            "Running gbrain with postgresql and https://docs.example.com/v1 details in rust-next/src/myfile.ts:42",
+            pub_policy("p7"),
+            vec![],
+            None,
+        )],
+    );
+    idx.compact().unwrap();
+    for (q, mode) in [
+        (r#""GBrain""#, MatchMode::Or),
+        (r#""PostgreSQL""#, MatchMode::Or),
+        (r#""src/myFile.ts""#, MatchMode::Or),
+        (r#""src/myFile.ts" details"#, MatchMode::And),
+        (r#""example.com" details"#, MatchMode::And),
+        ("GBrain setup", MatchMode::And),
+        ("PostgreSQL details", MatchMode::And),
+    ] {
+        let mut req = SearchRequest::new(q, 5);
+        req.match_mode = mode;
+        let res = idx.search(&req, &local_scope()).unwrap();
+        assert_eq!(res.hits.len(), 1, "query {q} ({mode:?}) must hit");
+    }
+    // Negative control under MatchMode::And
+    let mut neg = SearchRequest::new(r#""example.com" missingterm99"#, 5);
+    neg.match_mode = MatchMode::And;
+    assert_eq!(idx.search(&neg, &local_scope()).unwrap().hits.len(), 0);
+
+    // 4. Retry / resume of ingest_markdown_dir with the SAME (source_id, run_id) must succeed without Conflict
+    let src_retry = temp_dir("t19-retry-src");
+    fs::write(src_retry.join("r1.md"), "# R1\nretrytoken1").unwrap();
+    fs::write(src_retry.join("r2.md"), "# R2\nretrytoken2").unwrap();
+    let r_opts = IngestOptions::new(ns("retry"), SafeText::new("same-run-1").unwrap());
+    let first = ingest_markdown_dir(&idx, &src_retry, &r_opts).unwrap();
+    assert_eq!(first.extracted_docs, 2);
+    let second = ingest_markdown_dir(&idx, &src_retry, &r_opts)
+        .expect("retrying ingest_markdown_dir with same (source_id, run_id) must be idempotent");
+    assert_eq!(second.extracted_docs, 2);
+
+    drop((idx, st));
+    for d in [&dir, &src_retry] {
+        let _ = fs::remove_dir_all(d);
+    }
+}

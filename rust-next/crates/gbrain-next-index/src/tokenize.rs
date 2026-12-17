@@ -286,6 +286,29 @@ pub fn parse_query(raw: &str) -> ParsedQuery {
     }
 }
 
+pub(crate) fn extract_unquoted_atomic_terms(raw: &str) -> Vec<String> {
+    let (mut buf, mut chars) = (String::with_capacity(raw.len()), raw.chars());
+    while let Some(c) = chars.next() {
+        if c == '"' && chars.as_str().contains('"') {
+            for pc in chars.by_ref() {
+                if pc == '"' {
+                    break;
+                }
+            }
+            buf.push(' ');
+        } else if c == '"' {
+            buf.push(' ');
+        } else {
+            buf.push(c);
+        }
+    }
+    let low = to_lower(&buf);
+    tokenize_query(&low)
+        .into_iter()
+        .filter(|t| !t.chars().any(is_sep))
+        .collect()
+}
+
 fn split_phrase_words(s: &str) -> Vec<String> {
     normalize_nfc(s)
         .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')

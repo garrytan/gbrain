@@ -666,11 +666,7 @@ fn score_field(
         return Ok((Vec::new(), 0));
     }
     let fi = f.idx();
-    let req_n = if inp.req.match_mode == MatchMode::And {
-        terms.len()
-    } else {
-        required_prefix.min(terms.len())
-    };
+    let req_n = required_prefix.min(terms.len());
     let cap = cap.max(1);
     let dead = &inp.tombstones.dead[fi];
     let (bn, bl) = inp
@@ -856,16 +852,28 @@ pub(crate) fn execute_pinned_search(inp: PinnedSearchInput<'_>) -> Res<SearchRes
         inp.req.mode == SearchMode::KeylessHybrid,
     );
     let eff_limit = inp.req.limit.clamp(1, MAX_SEARCH_LIMIT);
-    let (mut seen_q, mut qterms, mut phrase_boosts) = (HashSet::new(), Vec::new(), Vec::new());
-    for tok in phrases.iter().flat_map(|p| tokenize_text(p)) {
-        if tok.chars().any(crate::tokenize::is_sep) {
-            phrase_boosts.push(tok);
-        } else if qterms.len() < MAX_QUERY_TERMS && seen_q.insert(tok.clone()) {
-            qterms.push(tok);
+    let is_and = inp.req.match_mode == MatchMode::And;
+    let (mut seen_q, mut qterms, mut boosts) = (HashSet::new(), Vec::new(), Vec::new());
+    for p in &phrases {
+        for tok in tokenize_text(&p.to_lowercase()) {
+            if !tok.chars().any(crate::tokenize::is_sep)
+                && qterms.len() < MAX_QUERY_TERMS
+                && seen_q.insert(tok.clone())
+            {
+                qterms.push(tok);
+            }
+        }
+        boosts.extend(tokenize_text(p));
+    }
+    if is_and {
+        for tok in crate::tokenize::extract_unquoted_atomic_terms(&inp.req.query) {
+            if qterms.len() < MAX_QUERY_TERMS && seen_q.insert(tok.clone()) {
+                qterms.push(tok);
+            }
         }
     }
-    let req_phrase_terms = qterms.len();
-    for tok in phrase_boosts.into_iter().chain(parsed.unique_terms) {
+    let req_terms = qterms.len();
+    for tok in boosts.into_iter().chain(parsed.unique_terms) {
         if qterms.len() < MAX_QUERY_TERMS && seen_q.insert(tok.clone()) {
             qterms.push(tok);
         }
@@ -879,16 +887,9 @@ pub(crate) fn execute_pinned_search(inp: PinnedSearchInput<'_>) -> Res<SearchRes
             .clamp(32, MAX_POOL.max(eff_limit))
     };
     let phrase_hyd_cap = MAX_PHRASE_HYD.max(pool);
-    let (body, skipped) = score_field(
-        &inp,
-        FieldKind::Body,
-        &qterms,
-        pool,
-        pub_idf,
-        req_phrase_terms,
-    )?;
+    let (body, skipped) = score_field(&inp, FieldKind::Body, &qterms, pool, pub_idf, req_terms)?;
     let (titles, aliases, alias_col) = if hybrid && !has_phrases {
-        let tc = score_field(&inp, FieldKind::Title, &qterms, pool, pub_idf, 0)?.0;
+        let tc = score_field(&inp, FieldKind::Title, &qterms, pool, pub_idf, req_terms)?.0;
         let (asl, acol) = lookup_aliases(&inp)?;
         (tc, asl, acol)
     } else {

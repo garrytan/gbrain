@@ -11,9 +11,9 @@ use std::thread::{self, JoinHandle};
 
 use gbrain_next_domain::{AccessScope, AclRef, PageId, SourceNamespace};
 use gbrain_next_storage::{
-    CHUNKS, ChunkRow, CommitReceipt, INDEX_LOG, IndexLogEntry, IndexLogOpKind, META_SCHEMA,
-    OpenMode, PAGE_BODIES, PAGE_META, POLICY_SETS, PageMetaRow, PolicyKey, STORE_FILE_NAME,
-    Storage, StorageError, WriteBatch, hydrate_body_range,
+    BATCH_RECEIPTS, BatchReceipt, BatchReceiptStatus, CHUNKS, ChunkRow, CommitReceipt, INDEX_LOG,
+    IndexLogEntry, IndexLogOpKind, META_SCHEMA, OpenMode, PAGE_BODIES, PAGE_META, POLICY_SETS,
+    PageMetaRow, PolicyKey, STORE_FILE_NAME, Storage, StorageError, WriteBatch, hydrate_body_range,
 };
 use redb::{
     Builder, ConcurrencyMode, ReadOnlyDatabase, ReadTransaction, ReadableDatabase, ReadableTable,
@@ -35,6 +35,7 @@ use crate::segment::{
     sweep_orphan_files,
 };
 
+pub(crate) type IngestInspectState = (u64, u64, HashMap<String, PageId>, HashMap<u32, u32>);
 /// Default automatic compaction trigger: 25,000 chunks in `INDEX_LOG` (Draft 3 `a12 F2`).
 pub const DEFAULT_COMPACT_CHUNK_THRESHOLD: u64 = 25_000;
 /// Default automatic compaction trigger: 64 MiB in `INDEX_LOG` (Draft 3 `a12 F2`).
@@ -500,7 +501,8 @@ impl LexicalIndex {
     pub(crate) fn inspect_ingest_state(
         &self,
         src: &SourceNamespace,
-    ) -> Res<(u64, u64, HashMap<String, PageId>)> {
+        run_id: &str,
+    ) -> Res<IngestInspectState> {
         let rx = self.core.ro_db.begin_read()?;
         let top_chunk = rx
             .open_table(CHUNKS)?
@@ -518,7 +520,17 @@ impl LexicalIndex {
                 own.insert(row.slug.as_str().to_owned(), row.page_id);
             }
         }
-        Ok((top_page, top_chunk, own))
+        let mut committed = HashMap::new();
+        for item in rx.open_table(BATCH_RECEIPTS)?.iter()? {
+            let r = BatchReceipt::decode(item?.1.value())?;
+            if r.source_id == *src
+                && r.run_id.as_str() == run_id
+                && r.status == BatchReceiptStatus::Committed
+            {
+                committed.insert(r.batch_index, r.expected_batches);
+            }
+        }
+        Ok((top_page, top_chunk, own, committed))
     }
     /// Executes an authorized search on a pinned epoch-matched (`ReadTransaction`, `SnapshotBundle`).
     pub fn search(&self, req: &SearchRequest, scope: &AccessScope) -> Res<SearchResponse> {

@@ -453,7 +453,8 @@ pub fn ingest_markdown_dir(
     let pack_b = ((MAX_BATCH_BYTES * 3) / 4).min(hard_max_b);
     let max_ops = MAX_BATCH_OPS - 2;
     let _ingest_guard = index.lock_ingest();
-    let (top_page, top_chunk, mut existing) = index.inspect_ingest_state(&src)?;
+    let (top_page, top_chunk, mut existing, committed_batches) =
+        index.inspect_ingest_state(&src, opts.run_id.as_str())?;
     let (mut next_p, mut next_c) = (
         opts.starting_page_id.max(top_page + 1),
         opts.starting_chunk_id.max(top_chunk + 1).max(1),
@@ -510,6 +511,27 @@ pub fn ingest_markdown_dir(
     };
     for (bi, range) in batches.into_iter().enumerate() {
         let batch_slice = &files[range];
+        if committed_batches.get(&(bi as u32)) == Some(&expected_batches) {
+            for (rel, abs) in batch_slice {
+                let led_b = ledger_row_bytes(&src, rel, ts).unwrap_or(512);
+                match load_and_parse(rel, abs, &src, &base_pol, opts, ts) {
+                    Ok((body, p)) if seen.insert(p.slug.as_str().to_owned()) => {
+                        if check_and_size_page(&body, &p, &src, ts)
+                            .is_some_and(|pb| pb.saturating_add(led_b) <= hard_max_b)
+                        {
+                            total_chunks += p.chunks.len() as u64;
+                            total_links += p.links.len() as u64;
+                            extracted_docs += 1;
+                            prose_facts.extend(p.prose_facts);
+                        } else {
+                            failed_docs += 1;
+                        }
+                    }
+                    _ => failed_docs += 1,
+                }
+            }
+            continue;
+        }
         let head_extra = usize::from(bi == 0);
         let max_batch_ops_here = max_ops.saturating_sub(head_extra);
         let led_costs: Vec<usize> = batch_slice
@@ -1045,13 +1067,13 @@ fn parse_yaml_scalar(s: &str, trim_quoted: bool) -> Result<(String, bool), ()> {
         if !closed || esc {
             return Err(());
         }
-        let rt = tail.trim_start();
+        let rt = tail.trim_start_matches([' ', '\t']);
         if !(rt.is_empty() || tail.starts_with([' ', '\t']) && rt.starts_with('#')) {
             return Err(());
         }
         return Ok((
             if trim_quoted {
-                out.trim().to_owned()
+                trim_ascii_ws(&out).to_owned()
             } else {
                 out
             },
@@ -1078,13 +1100,13 @@ fn parse_yaml_scalar(s: &str, trim_quoted: bool) -> Result<(String, bool), ()> {
         if !closed {
             return Err(());
         }
-        let rt = tail.trim_start();
+        let rt = tail.trim_start_matches([' ', '\t']);
         if !(rt.is_empty() || tail.starts_with([' ', '\t']) && rt.starts_with('#')) {
             return Err(());
         }
         return Ok((
             if trim_quoted {
-                out.trim().to_owned()
+                trim_ascii_ws(&out).to_owned()
             } else {
                 out
             },
@@ -1093,9 +1115,26 @@ fn parse_yaml_scalar(s: &str, trim_quoted: bool) -> Result<(String, bool), ()> {
     }
     let b = t.as_bytes();
     let end = (0..b.len())
-        .find(|&i| b[i] == b'#' && (i == 0 || b[i - 1].is_ascii_whitespace()))
+        .find(|&i| b[i] == b'#' && (i == 0 || matches!(b[i - 1], b' ' | b'\t')))
         .unwrap_or(b.len());
-    Ok((t[..end].trim().to_owned(), false))
+    Ok((trim_ascii_ws(&t[..end]).to_owned(), false))
+}
+fn is_yaml_iso_date(val: &str) -> bool {
+    let b = val.as_bytes();
+    if b.len() < 8 || !b[0..4].iter().all(u8::is_ascii_digit) || b[4] != b'-' {
+        return false;
+    }
+    let m_len = b[5..].iter().take_while(|c| c.is_ascii_digit()).count();
+    if !(1..=2).contains(&m_len) || b.get(5 + m_len) != Some(&b'-') {
+        return false;
+    }
+    let d_off = 6 + m_len;
+    let d_len = b[d_off..].iter().take_while(|c| c.is_ascii_digit()).count();
+    if !(1..=2).contains(&d_len) {
+        return false;
+    }
+    let end = d_off + d_len;
+    end == b.len() || matches!(b[end], b'T' | b't' | b' ')
 }
 fn is_yaml_unquoted_non_string(val: &str) -> bool {
     if val.is_empty() || val.starts_with(['[', '{', '!', '&', '*', '|', '>', '?', '%', '@', '\x60'])
@@ -1123,18 +1162,7 @@ fn is_yaml_unquoted_non_string(val: &str) -> bool {
     if low.starts_with("0x") || low.starts_with("0o") || low.starts_with("0b") {
         return true;
     }
-    let b = val.as_bytes();
-    if b.len() >= 10
-        && b[0..4].iter().all(u8::is_ascii_digit)
-        && b[4] == b'-'
-        && b[5..7].iter().all(u8::is_ascii_digit)
-        && b[7] == b'-'
-        && b[8..10].iter().all(u8::is_ascii_digit)
-        && (b.len() == 10 || matches!(b[10], b'T' | b't' | b' '))
-    {
-        return true;
-    }
-    val.parse::<f64>().is_ok()
+    is_yaml_iso_date(val) || val.parse::<f64>().is_ok()
 }
 fn parse_reader_item(raw: &str) -> Option<String> {
     let (val, quoted) = parse_yaml_scalar(raw, false).ok()?;
@@ -1157,17 +1185,19 @@ fn split_yaml_flow_list(inner: &str) -> Option<Vec<&str>> {
         }
         match ch {
             b'\\' if in_d => esc = true,
-            b'"' if !in_s => in_d = !in_d,
-            b'\'' if !in_d => {
-                if in_s && b.get(i + 1) == Some(&b'\'') {
+            b'"' if in_d => in_d = false,
+            b'"' if !in_s && trim_ascii_ws(&inner[start..i]).is_empty() => in_d = true,
+            b'\'' if in_s => {
+                if b.get(i + 1) == Some(&b'\'') {
                     i += 1;
                 } else {
-                    in_s = !in_s;
+                    in_s = false;
                 }
             }
+            b'\'' if !in_d && trim_ascii_ws(&inner[start..i]).is_empty() => in_s = true,
             b'[' | b']' | b'{' | b'}' if !in_s && !in_d => return None,
             b',' if !in_s && !in_d => {
-                let piece = inner[start..i].trim();
+                let piece = trim_ascii_ws(&inner[start..i]);
                 if piece.is_empty() {
                     return None;
                 }
@@ -1181,7 +1211,7 @@ fn split_yaml_flow_list(inner: &str) -> Option<Vec<&str>> {
     if in_s || in_d || esc {
         return None;
     }
-    let last = inner[start..].trim();
+    let last = trim_ascii_ws(&inner[start..]);
     if last.is_empty() {
         return None;
     }
@@ -1262,7 +1292,7 @@ fn fail_closed_fm() -> Frontmatter {
 fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
     let body = body.strip_prefix('\u{feff}').unwrap_or(body);
     let mut it = body.split_inclusive('\n');
-    let (mut off, mut saw_directive) = (0_usize, false);
+    let (mut off, mut saw_directive, mut saw_bad_leading) = (0_usize, false, false);
     let first = loop {
         let Some(line) = it.next() else {
             return if saw_directive {
@@ -1273,39 +1303,50 @@ fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
         };
         off += line.len();
         let raw_line = strip_one_eol(line);
-        let tr = trim_ascii_ws(raw_line);
-        if tr.is_empty() {
-            if has_bad_yaml_char(raw_line) {
-                return (Some(fail_closed_fm()), body);
+        let u_tr = raw_line.trim();
+        if u_tr.is_empty() {
+            if has_bad_yaml_char(raw_line) || !trim_ascii_ws(raw_line).is_empty() {
+                saw_bad_leading = true;
             }
             continue;
         }
-        if !raw_line.starts_with([' ', '\t'])
-            && !has_bad_yaml_char(raw_line)
-            && (tr.starts_with("%YAML") || tr.starts_with("%TAG"))
-            && tr
+        let is_dir = (u_tr.starts_with("%YAML")
+            && u_tr
                 .as_bytes()
-                .get(if tr.starts_with("%YAML") { 5 } else { 4 })
-                .is_none_or(|&b| b == b' ' || b == b'\t')
-        {
+                .get(5)
+                .is_none_or(|&b| b == b' ' || b == b'\t' || b == b'\r'))
+            || (u_tr.starts_with("%TAG")
+                && u_tr
+                    .as_bytes()
+                    .get(4)
+                    .is_none_or(|&b| b == b' ' || b == b'\t' || b == b'\r'));
+        if is_dir {
+            if saw_bad_leading
+                || raw_line.starts_with(char::is_whitespace)
+                || has_bad_yaml_char(raw_line)
+            {
+                return (Some(fail_closed_fm()), body);
+            }
             saw_directive = true;
             continue;
         }
         break raw_line;
     };
     let ftr = trim_ascii_ws(first);
-    if first.trim().starts_with("---") && !ftr.starts_with("---") {
-        return (Some(fail_closed_fm()), body);
-    }
-    if first.starts_with([' ', '\t']) || !ftr.starts_with("---") {
+    if first.trim().starts_with("---") {
+        if saw_bad_leading
+            || first.starts_with([' ', '\t'])
+            || !ftr.starts_with("---")
+            || has_bad_yaml_char(first)
+        {
+            return (Some(fail_closed_fm()), body);
+        }
+    } else {
         return if saw_directive {
             (Some(fail_closed_fm()), body)
         } else {
             (None, body)
         };
-    }
-    if has_bad_yaml_char(first) {
-        return (Some(fail_closed_fm()), body);
     }
     let after = &ftr[3..];
     if after.starts_with('-') && !saw_directive {
@@ -1366,6 +1407,10 @@ fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
         let raw_line = strip_one_eol(line);
         let tr = trim_ascii_ws(raw_line);
         let ind = raw_line.starts_with([' ', '\t']);
+        let ind_has_tab = raw_line
+            .bytes()
+            .take_while(|&b| matches!(b, b' ' | b'\t'))
+            .any(|b| b == b'\t');
         let bad_char = has_bad_yaml_char(raw_line)
             || raw_line
                 .chars()
@@ -1392,16 +1437,12 @@ fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
         }
         if list != 0 {
             if let Some(item) = tr.strip_prefix("- ") {
-                let has_tab = raw_line.starts_with('\t');
                 let sp = raw_line.bytes().take_while(|&b| b == b' ').count();
-                let indent_ok = !has_tab && *list_indent.get_or_insert(sp) == sp;
+                let indent_ok = !ind_has_tab && *list_indent.get_or_insert(sp) == sp;
                 if !indent_ok {
-                    if list == 2 {
-                        bad_r = true;
-                    } else {
-                        fm.is_private = true;
-                        fm.readers = Some(PageReaders::Nobody);
-                    }
+                    fm.is_private = true;
+                    fm.readers = Some(PageReaders::Nobody);
+                    bad_r |= list == 2;
                     continue;
                 }
                 if list == 1 {
@@ -1422,13 +1463,10 @@ fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
                 continue;
             }
             if ind {
-                if raw_line.starts_with('\t') || list != 3 {
-                    if list == 2 {
-                        bad_r = true;
-                    } else {
-                        fm.is_private = true;
-                        fm.readers = Some(PageReaders::Nobody);
-                    }
+                if ind_has_tab || list != 3 {
+                    fm.is_private = true;
+                    fm.readers = Some(PageReaders::Nobody);
+                    bad_r |= list == 2;
                 } else if split_yaml_kv(tr).is_some_and(|(rk, _)| {
                     parse_yaml_scalar(rk, false)
                         .map_or(true, |(k, _)| is_ind_priv_key(&k.to_ascii_lowercase()))
@@ -1446,12 +1484,7 @@ fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
                 parse_yaml_scalar(rk, false)
                     .map_or(true, |(k, _)| is_ind_priv_key(&k.to_ascii_lowercase()))
             });
-            if raw_line.starts_with('\t')
-                || !saw_key
-                || last_sensitive
-                || last_scalar_nonempty
-                || ind_priv
-            {
+            if ind_has_tab || !saw_key || last_sensitive || last_scalar_nonempty || ind_priv {
                 fm.is_private = true;
                 fm.readers = Some(PageReaders::Nobody);
             }
@@ -1548,7 +1581,7 @@ fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
             }
             continue;
         }
-        let Ok((val, v_quoted)) = parse_yaml_scalar(v, true) else {
+        let Ok((val, v_quoted)) = parse_yaml_scalar(v, false) else {
             fm.is_private = true;
             fm.readers = Some(PageReaders::Nobody);
             continue;
@@ -1562,7 +1595,12 @@ fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
                 fm.is_private = true;
                 fm.readers = Some(PageReaders::Nobody);
             }
-            "title" if !val.is_empty() => fm.title = Some(val),
+            "title" => {
+                let t = trim_ascii_ws(&val);
+                if !t.is_empty() {
+                    fm.title = Some(t.to_owned());
+                }
+            }
             "type" => {
                 if special || matches!(low.as_str(), "atom" | "question" | "concept" | "event") {
                     fm.is_derived = true;
@@ -1570,8 +1608,9 @@ fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
                     fm.is_private = true;
                     fm.owner_only |= special || low == "question";
                 }
-                if !val.is_empty() {
-                    fm.page_type = Some(val);
+                let t = trim_ascii_ws(&val);
+                if !t.is_empty() {
+                    fm.page_type = Some(t.to_owned());
                 }
             }
             "private" => fm.is_private |= nf,

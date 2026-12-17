@@ -1071,6 +1071,12 @@ impl SegmentBuilder {
     }
     /// Streams one page title into the title field (keyed directly by `dense_slot`).
     pub fn add_title(&mut self, dense_slot: u32, is_public: bool, title: &str) -> Res<u32> {
+        if dense_slot >= PUBLIC_BIT {
+            return Err(IndexError::invalid_argument(
+                "dense_slot",
+                "exceeds 31-bit segment doc limit",
+            ));
+        }
         let dl = self
             .acc
             .add_doc(FieldKind::Title, dense_slot, is_public, title)?;
@@ -1087,6 +1093,12 @@ impl SegmentBuilder {
         text: &str,
     ) -> Res<u32> {
         let doc_id = self.body_counts.docs;
+        if doc_id >= PUBLIC_BIT {
+            return Err(IndexError::invalid_argument(
+                "doc_id",
+                "exceeds 31-bit segment doc limit",
+            ));
+        }
         let dl = self.acc.add_doc(FieldKind::Body, doc_id, is_public, text)?;
         self.docs_buf.extend_from_slice(&chunk_id.to_le_bytes());
         for v in [dense_slot, dl | if is_public { PUBLIC_BIT } else { 0 }] {
