@@ -670,6 +670,11 @@ Reported by @andreineacsu and @mmakunas in #11598. Contributed by @Masashi-Ono06
 
 **Return relevant pages in context packs on code and topic brains, quiet noisy setup notices, and keep local repo excludes out of tracked .gitignore.**
 
+**Remote MCP callers can use a Rust brain with the same access rules as Postgres (#11378).**
+
+### Added
+- Remote MCP callers (stdio or HTTP) can now query and access a Rust brain under the same access-control rules as PGLite and Postgres, with the Rust engine answering the remaining eleven access-control engine reads and advertising the `access_control` capability while staying opt-in (#11378).
+
 ### Fixed
 - Managed `gbrain sync` from the trusted local CLI now automatically rebinds physical checkout ownership markers for persisted read-only `strategy: code` indexing sources when a container or worktree rebuild recreates the directory at the exact registered `local_path` with effective Git durability disabled, zero prior file or Git writes on that worktree, and verified `last_commit` ancestry.
 - Added explicit local-only `gbrain sync --rebind-checkout` for writable managed sources to re-stamp a recreated checkout at the same registered path after verifying worktree ownership, zero pending persistence requests or unsettled Git and withdrawal-mirror effects, pinned `HEAD` ancestry of every authored commit and source bookmark, and bounded streaming SHA-256 parity of uncommitted local file writes while failing closed on unverifiable multi-page, withdrawal-mirror, skill-bundle, or settled-failed local writes.
