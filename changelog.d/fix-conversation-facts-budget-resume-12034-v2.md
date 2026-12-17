@@ -1,6 +1,0 @@
-**`gbrain extract-conversation-facts` and the `conversation_facts_backfill` cycle phase now persist per-segment facts and resumable progress when hitting `--max-cost-usd` or walltime mid-page.**
-
-### Fixed
-- Persisted completed segments' extracted facts anchored to `facts.source_window` alongside text-free resumable segment progress in `page_segment_derivations` (`occurrence_id = 0`) whenever `gbrain extract-conversation-facts` hits `--max-cost-usd` or an abort signal mid-page across inline-body, managed persistence (keyless/repo-less and Git-backed), and raw-sidecar pages, plus periodic unmanaged checkpoints every 8 segments (Fixes #12034, contributed by @Marvin-He).
-- Resumed interrupted pages from their remaining uncompleted segments with zero duplicate facts and zero re-extraction of saved segments, clearing the whole-page progress row atomically upon full completion while preserving prior facts until full replacement succeeds (`#7013`) and invalidating stale progress when the page body, sidecar, visibility, or extraction context changes.
-- Surfaced partial-progress counts and cut-page progress (`pages_partial` and `budget_cut_pages`) in CLI summaries, JSON envelopes, and `gbrain dream --phase conversation_facts_backfill` phase details, and made `--dry-run` estimate only remaining uncompleted segments without mutating state.
