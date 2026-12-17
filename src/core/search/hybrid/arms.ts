@@ -345,10 +345,17 @@ export function startVectorSide(
   req: HybridRequest,
   multimodalProviderProbe: string,
   preResolvedModality?: Awaited<ReturnType<typeof resolveModalityAndQueries>>,
+  engineOverride?: HybridRequest['engine'],
 ): VectorSide {
   const timer = req.timer.branch();
   const degraded: HybridRequest['degraded'] = [];
-  const side: HybridRequest = { ...req, timer, degraded, searchOpts: { ...req.searchOpts, onVectorPoolMeta: vectorPoolMetaSink(req, degraded) } };
+  const side: HybridRequest = {
+    ...req,
+    ...(engineOverride ? { engine: engineOverride } : {}),
+    timer,
+    degraded,
+    searchOpts: { ...req.searchOpts, onVectorPoolMeta: vectorPoolMetaSink(req, degraded) },
+  };
   const work = withUrgentSearchConnections(async () => {
     const modality = preResolvedModality ?? await resolveModalityAndQueries(side);
     return { ...modality, ...await runVectorArms(side, { ...modality, multimodalProviderProbe }) };

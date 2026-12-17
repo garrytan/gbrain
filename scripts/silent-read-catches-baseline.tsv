@@ -1044,7 +1044,6 @@ src/core/facts/absorb-log.ts#pendingReceipt	capability_refusal_swallowed	1
 src/core/facts/absorb-log.ts#pendingReceipt	catch_empty	1
 src/core/facts/capture-dedup.ts#collapseFactReads	capability_refusal_swallowed	1
 src/core/facts/capture-dedup.ts#entityNames	capability_refusal_swallowed	1
-src/core/facts/capture-dedup.ts#entityNames	catch_empty	1
 src/core/facts/contested-claims.ts#withDecideContested	capability_refusal_swallowed	1
 src/core/facts/dead-absorb-retry.ts#loadMaxResubmits	promise_catch_empty	1
 src/core/facts/dead-absorb-retry.ts#readState	catch_empty	1
@@ -1206,12 +1205,10 @@ src/core/mentions/referrers.ts#readRecordMetadata	capability_refusal_swallowed	1
 src/core/mentions/referrers.ts#readRecordMetadata	promise_catch_empty	1
 src/core/mentions/referrers.ts#targetPages	catch_empty	1
 src/core/mentions/siblings.ts#factEntitySlugs	capability_refusal_swallowed	1
-src/core/mentions/siblings.ts#factEntitySlugs	promise_catch_empty	1
 src/core/mentions/siblings.ts#readIdentitySiblings	capability_refusal_swallowed	1
 src/core/mentions/siblings.ts#siblingCanonical	capability_refusal_swallowed	1
 src/core/mentions/siblings.ts#siblingCanonical	catch_empty	1
 src/core/mentions/siblings.ts#unclaimedBasename	capability_refusal_swallowed	1
-src/core/mentions/siblings.ts#unclaimedBasename	promise_catch_empty	1
 src/core/migrate.ts#getIdleBlockers	catch_empty	1
 src/core/migrate.ts#runMigrationSQL<anon@1>	catch_empty	1
 src/core/migrate.ts#tryRunPendingMigrations	catch_empty	1
@@ -1702,18 +1699,10 @@ src/core/schema-pack/stats.ts#fetchCountRows	capability_refusal_swallowed	1
 src/core/schema-pack/sync.ts#probePrefix	capability_refusal_swallowed	1
 src/core/schema-pack/write-vocabulary.ts#loadActivePackForWriteVocabulary	catch_empty	1
 src/core/search/alias-fanout.ts#aliasFanoutMax	promise_catch_empty	1
-src/core/search/alias-fanout.ts#namesOf	promise_catch_empty	1
-src/core/search/alias-fanout.ts#resolveQueryEntities	promise_catch_empty	2
-src/core/search/alias-fanout.ts#resolveQueryEntities<anon@2>	promise_catch_empty	1
 src/core/search/alias-fanout.ts#titleOf	promise_catch_empty	1
-src/core/search/alias-fanout.ts#withAliasFanOut	promise_catch_empty	1
-src/core/search/alias-fanout.ts#withAliasFanOut<anon@10>	promise_catch_empty	1
 src/core/search/alias-hop.ts#fetchAliasCanonical	catch_empty	1
-src/core/search/alias-hop.ts#lookupAliasHop	catch_empty	1
 src/core/search/collapse.ts#prefetchPageFacts	promise_catch_empty	2
 src/core/search/collapse.ts#readPageFacts	catch_empty	1
-src/core/search/collapse.ts#readTarget	catch_empty	1
-src/core/search/collapse.ts#resolveBareTarget	catch_empty	1
 src/core/search/decide-stage.ts#calibrationState	promise_catch_empty	1
 src/core/search/dedup.ts#segmentRegions	catch_empty	1
 src/core/search/embedding-column.ts#getEmbeddingColumnRegistry	catch_empty	1
@@ -1722,7 +1711,6 @@ src/core/search/embedding-column.ts#resolveActiveEmbeddingColumnFromEngine	capab
 src/core/search/embedding-column.ts#resolveActiveEmbeddingColumnFromEngine	catch_empty	1
 src/core/search/entity-anchor.ts#applyEntityAnchoring	capability_refusal_swallowed	1
 src/core/search/entity-anchor.ts#entityAnchoringEnabled	catch_empty	1
-src/core/search/entity-facts.ts#entitySavedFacts	catch_empty	1
 src/core/search/eval.ts#runQuery	promise_catch_empty	1
 src/core/search/evidence-date.ts#evidenceDateHeaderEnabled	catch_empty	1
 src/core/search/evidence-date.ts#evidenceTitlesEnabled	catch_empty	1
@@ -1735,7 +1723,6 @@ src/core/search/evidence-delivery.ts#withLongPagePolicy	promise_catch_empty	1
 src/core/search/evidence-packing.ts#configPacking	catch_empty	1
 src/core/search/evidence-packing.ts#queryBudgetUsesAuto	catch_empty	1
 src/core/search/evidence-tail-trim.ts#evidenceTailTrimEnabled	catch_empty	1
-src/core/search/exact-lookup.ts#structuralExactLookup	catch_empty	2
 src/core/search/exact-scan.ts#runExactScan	capability_refusal_swallowed	1
 src/core/search/fact-relevance.ts#wordStems	capability_refusal_swallowed	1
 src/core/search/fact-relevance.ts#wordStems	catch_empty	1
@@ -1745,20 +1732,13 @@ src/core/search/facts-arm.ts#observedDates	promise_catch_empty	1
 src/core/search/facts-arm.ts#queryFactsArmEnabled	catch_empty	1
 src/core/search/facts-arm.ts#queryFactsBlockEnabled	catch_empty	1
 src/core/search/facts-arm.ts#temporalFactReserveEnabled	catch_empty	1
-src/core/search/filter-hint.ts#filterHint	promise_catch_empty	1
 src/core/search/filter-hint.ts#packTypeNames	catch_empty	1
-src/core/search/hybrid.ts#runPostFusionStages	catch_empty	1
-src/core/search/hybrid.ts#stampContentFlags	catch_empty	1
-src/core/search/hybrid.ts#stampUnverifiedExtractions	catch_empty	1
 src/core/search/hybrid/alias-resolved.ts#readAliasCanonicals	catch_empty	1
 src/core/search/hybrid/cache-stages.ts#prepareSemanticCache	promise_catch_empty	2
-src/core/search/hybrid/keyword-only.ts#anyWordFill	catch_empty	1
-src/core/search/hybrid/rank.ts#expandStructuralNeighbors	catch_empty	1
 src/core/search/hybrid/request.ts#resolveHybridRequest	promise_catch_empty	2
 src/core/search/ignored-privacy-labels.ts#ignoredPrivacyLabelRunNotice	catch_empty	1
 src/core/search/ignored-privacy-labels.ts#withIgnoredPrivacyLabelNotice	catch_empty	1
 src/core/search/image-vector-presence.ts#brainHasImageVectors	capability_refusal_swallowed	1
-src/core/search/intent-weights.ts#applyAliasMentionBoost	catch_empty	1
 src/core/search/keyword-or-rarity.ts#rankOrFallbackByRarity	promise_catch_empty	1
 src/core/search/keyword-paging.ts#keywordOnlyBounds<anon@2>	promise_catch_empty	1	landed on master (#9981) after this guard was written; known debt, fix by a typed degraded marker
 src/core/search/mode.ts#loadSearchModeConfig>safeGet	catch_empty	1

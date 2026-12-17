@@ -50,7 +50,8 @@ export function __resetProjectionReadinessCacheForTests(): void { readinessCache
 function scopeKey(scope: ProjectionReadinessScope): string {
   const sorted = (values?: string[]) => values === undefined ? null : [...new Set(values)].sort();
   return JSON.stringify([scope.sourceId ?? null, sorted(scope.sourceIds), scope.excludePrivate === true, scope.requireSafeChunks === true,
-    scope.minTrust ?? null, scope.suppressFlagged === true, scope.pageKind ?? null, sorted(scope.types), sorted(scope.excludeSlugPrefixes)]);
+    scope.minTrust ?? null, scope.suppressFlagged === true, scope.beforeDate ?? null, scope.beforeDateInclusive === true,
+    scope.pageKind ?? null, sorted(scope.types), sorted(scope.excludeSlugPrefixes)]);
 }
 
 /**

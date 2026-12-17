@@ -34,6 +34,10 @@ import type { BrainEngine, FactAttribution, FactRow, FactVisibility } from '../e
 import { corpusFileSessionId } from '../context/corpus-segments.ts';
 import { writeHeartbeat } from '../context/hook-heartbeat.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
+import { pageReadFilter } from '../search/read-policy-sql.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { cutoffTimestampMs } from '../search/date-bounds.ts';
 import { cosineSimilarity } from './classify.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
@@ -185,22 +189,36 @@ export function claimNamesEntity(claim: string, names: readonly string[]): boole
   });
 }
 
+export interface CollapseReadScope {
+  excludePrivate?: boolean;
+  beforeDate?: string;
+  beforeDateInclusive?: boolean;
+}
+
 /** Title + aliases of each live entity page, keyed by slug. */
-export async function entityNames(engine: BrainEngine, sourceId: string, slugs: string[]): Promise<Map<string, string[]>> {
+export async function entityNames(engine: BrainEngine, sourceId: string, slugs: string[], scope?: CollapseReadScope): Promise<Map<string, string[]>> {
   const names = new Map<string, string[]>();
   const wanted = [...new Set(slugs)];
-  if (!wanted.length) return names;
+  if (!wanted.length || (!scope?.beforeDate && lacksRawSql(engine))) return names;
   const add = (slug: string, name: string | null) => {
     if (name) names.set(slug, [...(names.get(slug) ?? []), name]);
   };
+  const params: unknown[] = [sourceId, wanted];
+  const filter = scope?.excludePrivate || scope?.beforeDate
+    ? pageReadFilter('p', { excludePrivate: scope.excludePrivate, beforeDate: scope.beforeDate, beforeDateInclusive: scope.beforeDateInclusive }, params, true)
+    : 'p.deleted_at IS NULL';
   const pages = await engine.executeRaw<{ slug: string; title: string | null }>(
-    'SELECT slug,title FROM pages WHERE source_id=$1 AND slug=ANY($2::text[]) AND deleted_at IS NULL', [sourceId, wanted]);
+    `SELECT p.slug, p.title FROM pages p WHERE p.source_id=$1 AND p.slug=ANY($2::text[]) AND ${filter}`, params);
   for (const page of pages) add(page.slug, page.title);
+  if (!pages.length) return names;
   try {
     const aliases = await engine.executeRaw<{ slug: string; alias_norm: string }>(
       'SELECT slug,alias_norm FROM page_aliases WHERE source_id=$1 AND slug=ANY($2::text[])', [sourceId, pages.map(p => p.slug)]);
     for (const alias of aliases) add(alias.slug, alias.alias_norm);
-  } catch { /* pre-v110 brain: titles only */ }
+  } catch (err) {
+    if (scope?.beforeDate) rethrowCapabilityRefusal(err);
+    /* pre-v110 brain: titles only */
+  }
   return names;
 }
 
@@ -351,15 +369,16 @@ export type CollapsedHotFact<R extends CollapsibleFact> = R & { entity_slugs?: s
  * assistant) also splits by speaker, so one never hides the other.
  */
 /** `members` (optional) receives raw row id -> emitted representative id, so delta can advance its facts keyset through raw rows. */
-export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainEngine, sourceId: string, rows: R[], members?: Map<number, number>): Promise<CollapsedHotFact<R>[]> {
+export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainEngine, sourceId: string, rows: R[], members?: Map<number, number>, scope?: CollapseReadScope): Promise<CollapsedHotFact<R>[]> {
   const byFingerprint = new Map<string, R[]>();
   for (const row of rows) {
     const key = row.fact_fingerprint ?? `id:${row.id}`;
     byFingerprint.set(key, [...(byFingerprint.get(key) ?? []), row]);
   }
   const multiEntity = [...byFingerprint.values()].filter(group => new Set(group.map(r => r.entity_slug)).size > 1);
-  const names = multiEntity.length
-    ? await entityNames(engine, sourceId, multiEntity.flatMap(group => group.flatMap(r => r.entity_slug ? [r.entity_slug] : []))).catch(() => new Map<string, string[]>())
+  const names = multiEntity.length && (scope?.beforeDate || !lacksRawSql(engine))
+    ? await entityNames(engine, sourceId, multiEntity.flatMap(group => group.flatMap(r => r.entity_slug ? [r.entity_slug] : [])), scope)
+        .catch(err => { if (scope?.beforeDate) rethrowCapabilityRefusal(err); return new Map<string, string[]>(); })
     : new Map<string, string[]>();
   const clusterOf = new Map<R, R[]>();
   for (const group of byFingerprint.values()) {
@@ -405,16 +424,26 @@ export type CollapsedFactRead<R> = R & { entity_slugs?: string[]; collapsed_coun
  * rows it stands for, so collapsing a merged list of two collapsed reads
  * counts each row once. A failed fingerprint read returns the rows unchanged.
  */
-export async function collapseFactReads<R extends FactReadRow>(engine: BrainEngine, rows: R[]): Promise<CollapsedFactRead<R>[]> {
+export async function collapseFactReads<R extends FactReadRow>(engine: BrainEngine, rows: R[], scope?: CollapseReadScope): Promise<CollapsedFactRead<R>[]> {
   const now = Date.now();
-  const active = rows.filter(r => !r.expired_at && (!r.valid_until || new Date(r.valid_until).getTime() > now));
+  const refMs = scope?.beforeDate ? Math.min(now, cutoffTimestampMs(scope) ?? now) : now;
+  const active = rows.filter(r => {
+    const expiredAtMs = r.expired_at ? new Date(r.expired_at).getTime() : null;
+    const validUntilMs = r.valid_until ? new Date(r.valid_until).getTime() : null;
+    const activeAtRef = scope?.beforeDate
+      ? (expiredAtMs === null || expiredAtMs > refMs)
+      : expiredAtMs === null;
+    return activeAtRef && (validUntilMs === null || validUntilMs > refMs);
+  });
   if (active.length < 2) return rows;
   const missing = active.filter(r => !r.fact_fingerprint);
+  if (missing.length && !scope?.beforeDate && lacksRawSql(engine)) return rows;
   let computed: string[] = [];
   try {
     if (missing.length) computed = (await engine.executeRaw<{ fp: string }>(
       'SELECT gbrain_fact_fingerprint(c) AS fp FROM unnest($1::text[]) WITH ORDINALITY AS t(c, n) ORDER BY n', [missing.map(r => r.fact)])).map(r => r.fp);
-  } catch {
+  } catch (err) {
+    if (scope?.beforeDate) rethrowCapabilityRefusal(err);
     return rows;
   }
   const fingerprints = new Map(missing.map((r, i) => [r.id, computed[i]]));
@@ -425,7 +454,7 @@ export async function collapseFactReads<R extends FactReadRow>(engine: BrainEngi
       created_at: new Date(r.created_at), fact_fingerprint: r.fact_fingerprint ?? fingerprints.get(r.id) ?? null }]);
   }
   const members = new Map<number, number>();
-  for (const [key, part] of partitions) await collapseHotFacts(engine, key.slice(0, key.indexOf('\u0000')), part, members);
+  for (const [key, part] of partitions) await collapseHotFacts(engine, key.slice(0, key.indexOf('\u0000')), part, members, scope);
   const byId = new Map(rows.map(r => [r.id, r]));
   const groups = new Map<number, R[]>();
   for (const [id, rep] of members) groups.set(rep, [...(groups.get(rep) ?? []), byId.get(id)!]);
