@@ -774,10 +774,13 @@ section in [`docs/eval-bench.md`](./docs/eval-bench.md).
 Releases go through the `/ship` skill, never hand-rolled. The full release +
 contributor process (CHANGELOG voice, version-locations sync, PR conventions,
 community-PR-wave workflow) lives in [`docs/RELEASING.md`](docs/RELEASING.md).
-Accepted community fixes are re-implemented and verified internally through our
-full test, evaluation, security, and signed-release pipeline rather than merged
-directly from external branches; contributor attribution stays attached via
-`Contributed by @handle`, `Co-Authored-By:` trailers, and `CHANGELOG.md` credit.
+Accepted outside contributions (code, tests, documentation, and typo corrections
+alike) are independently implemented and verified internally through our full
+test, evaluation, and security checks rather than merged directly from outside
+branches; contributor attribution stays attached via `Contributed by @handle`,
+`Co-Authored-By:` trailers, and `CHANGELOG.md` credit, with `master` landings
+reported separately from prereleases, verified release attestation, and `stable`
+promotion.
 
 ### gstack repo config (`.gstack/`)
 
@@ -841,38 +844,38 @@ high-signal **reference implementations, repros, and design proposals**—not
 guaranteed direct merges.
 
 **Why we work this way.** External branches do not run through our full
-verification, evaluation, soak-testing, security, and signed-release pipeline,
-and directly merging unvetted external code increases regression and
-supply-chain risk. Re-implementing accepted fixes inside our verified pipeline
-lets us respond rapidly to real user problems while keeping every release
-independently tested, evaluated, and attested.
+verification, evaluation, soak-testing, and security checks, and directly
+merging unvetted external branches increases regression and supply-chain risk.
+Independently implementing accepted changes on trusted `master` lets us respond
+rapidly to real user problems while keeping `master` landings verified
+(reported separately from prerelease cuts, verified release attestation, and
+promotion to `stable`).
 
 **What happens to an outside pull request:**
 
-- **Code, tests, scripts, workflows, dependencies, and agent-loaded Markdown**
-  (`SKILL.md`, `AGENTS.md`, `CLAUDE.md`, prompts): we read your diff as a
-  high-signal reference implementation, repro, or design spec. When we accept
-  the fix, we re-implement and verify it from scratch on current `master`
-  through our full test, evaluation, security, and signed-release pipeline,
-  credit you in full, and close your PR cleanly with a link to the verified
-  fix. We do not cherry-pick or directly merge external code branches, and we
+- **Every accepted outside contribution is independently implemented and reviewed
+  internally:** when we accept a bug fix, improvement, or documentation/typo
+  correction surfaced by an outside issue or pull request, maintainers own
+  reproduction and implementation—rebuilding and verifying the change from
+  scratch on current `master` through our full test, evaluation, and security
+  checks, crediting you in full, and closing your PR cleanly with a link to the
+  verified commit. We do not execute, import, copy, cherry-pick, or directly
+  merge outside branches (including documentation and typo corrections), and we
   do not promise a fixed external-PR merge SLA.
-- **Rare direct-merge exceptions:** direct external merges are limited to
-  narrowly scoped, mechanically verified typo or human-readable documentation
-  fixes (README, guides, and `docs/` pages—never Markdown that agents load) or
-  changes from explicitly trusted maintainers, after full internal review and
-  CI.
+- **Honest release status:** when a verified fix lands on `master`, we report it
+  as merged on `master` (separate from prerelease cuts, verified release
+  attestation, and promotion to `stable`).
 
 **How you are credited.** Every pull request lands on `master` as one squashed
-commit. When your report or reference implementation drives a fix, the verified
-commit includes `Contributed by @handle` and a `Co-Authored-By:` trailer with
-your name, our PR lists yours on a `Supersedes #N` line (which closes your PR
-with a thank-you comment linking the verified fix), and every accepted
-contribution is credited in `CHANGELOG.md`. For external code PRs, **"closed,
-not merged" is the normal happy outcome**—it means your fix landed through the
-verified pipeline, not that your work was turned down. When we do not take a
-change, we close the PR with a short note explaining why and what would change
-our answer.
+commit. When your report or reference implementation drives a change, the
+verified commit includes `Contributed by @handle` and a `Co-Authored-By:`
+trailer with your name, our PR lists yours on a `Supersedes #N` line (which
+closes your PR with a thank-you comment linking the verified commit), and every
+accepted contribution is credited in `CHANGELOG.md`. For outside PRs, **"closed,
+not merged" is the normal happy outcome**—it means your contribution landed
+through an independent internal implementation, not that your work was turned
+down. When we do not take a change, we close the PR with a short note explaining
+why and what would change our answer.
 
 **What makes a bug report or reference PR easy to act on:**
 
@@ -915,14 +918,11 @@ comment explaining this process when the PR opens. A red gate on an outside PR
 is expected by design and is not a negative judgment of the work. Branches
 pushed directly to `garrytan/gbrain` by maintainers pass.
 
-`maintainer-override` label: a human on the maintainer allowlist in
-`scripts/fix-wave-gate.ts` may apply it to pass the gate only for an approved
-direct-merge exception (a narrowly scoped, mechanically verified typo or
-human-readable documentation fix, or a PR opened from a trusted maintainer's
-fork); record the reason in a PR comment. Bots never count, and the label only
-counts when the most recent `labeled` event was made by an allowlisted human.
-Every override is written to the check's run log and step summary with who
-applied it and when. Process and settings:
+Because outside contributions land through independent internal implementation
+on `master`, the Fix-wave gate stays red on outside pull requests by design and
+does not indicate a rejected contribution. Once the verified internal fix lands
+on `master`, we credit you and close the reference pull request with a link to
+the landed commit. Process and settings:
 [docs/RELEASING.md](docs/RELEASING.md#fix-wave-gate).
 
 ## Welcome PRs
@@ -944,11 +944,11 @@ We use two labels to make scoping clear at a glance:
 
 - **Bug reports with minimal repros and failing tests**: concrete failure cases
   on current `master` anywhere in GBrain.
-- **Documentation and guides**: README, `docs/`, examples, and install steps.
-  Narrowly scoped, mechanically verified typo and human-readable doc fixes are
-  eligible for direct merge after full review and CI; Markdown that agents load
-  (`skills/`, `AGENTS.md`, `CLAUDE.md`, prompts) is welcomed as a suggestion
-  and always rebuilt internally.
+- **Documentation and guides**: README, `docs/`, examples, install steps, and
+  agent-loaded Markdown (`skills/`, `AGENTS.md`, `CLAUDE.md`, prompts). Clear
+  typo reports, broken links, doc improvements, and reference PRs are warmly
+  welcomed; accepted changes are independently implemented, reviewed, and
+  verified internally with full attribution.
 - **CLI ergonomics and error messages**: clearer output, `--help` text, and
   actionable errors with before-and-after examples.
 - **Importers, exporters, collectors, and enrichment adapters**: reference
