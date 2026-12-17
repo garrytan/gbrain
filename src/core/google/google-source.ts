@@ -295,6 +295,20 @@ async function forgetRefusedPurgedThreads(deps: GoogleSyncDeps, managed: Managed
 
 const BACKFILL_BATCH_THREADS = 25;
 
+async function findSourceEmailPages(
+  deps: GoogleSyncDeps,
+  opts: { slug?: string; threadId?: string } = {},
+): Promise<Array<{ slug: string; source_path: string | null; frontmatter: unknown }>> {
+  return deps.engine.executeRaw<{ slug: string; source_path: string | null; frontmatter: unknown }>(
+    `SELECT slug, source_path, frontmatter FROM pages
+      WHERE source_id = $1 AND deleted_at IS NULL
+        AND ($2::text IS NULL OR slug = $2)
+        AND ($3::text IS NULL OR (slug LIKE 'emails/%' AND frontmatter->>'thread_id' = $3))
+        AND ($2::text IS NOT NULL OR $3::text IS NOT NULL OR slug LIKE 'emails/%')`,
+    [deps.sourceId, opts.slug ?? null, opts.threadId ?? null],
+  );
+}
+
 async function processThread(
   deps: GoogleSyncDeps,
   gmail: GmailReader,
@@ -302,7 +316,7 @@ async function processThread(
   activePack: ActivePack,
   summary: GoogleSyncSummary,
   countedSlugs: Set<string>,
-  seen: { thread?: GmailThreadData; tier?: IngestTier; slug?: string | null } = {},
+  seen: { thread?: GmailThreadData; tier?: IngestTier; slug?: string | null; excludedSettled?: boolean } = {},
   cutoffMs?: number,
 ): Promise<GmailThreadData | null> {
   const fetched = await gmail.getThread(threadId, deps.cfg.account, {
@@ -313,6 +327,15 @@ async function processThread(
   summary.threadsSeen++;
   const settleExcluded = async (): Promise<void> => {
     if ((thread.excludedMessageCount ?? 0) <= 0) return;
+    const stalePages = await findSourceEmailPages(deps, { threadId: thread.threadId });
+    if (stalePages.length > 0) {
+      const removed = await deleteEmailPages(deps, stalePages);
+      summary.deleted += removed;
+      if (removed < stalePages.length) {
+        throw new Error(`failed to remove ${stalePages.length - removed} excluded thread page(s) for ${thread.threadId}`);
+      }
+    }
+    seen.excludedSettled = true;
     deps.processedThreads.add(thread.threadId);
     delete deps.loopState?.loop_grace_holds?.[thread.threadId];
     try {
@@ -328,8 +351,7 @@ async function processThread(
   const newestMs = thread.messages[thread.messages.length - 1]?.internalDateMs ?? 0;
   // #8482: the change feed and held retries name threads of any age; the history window keeps a thread with no page out, as the backfill does.
   if (cutoffMs !== undefined && newestMs < cutoffMs) {
-    const [page] = await deps.engine.executeRaw('SELECT 1 FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL',
-      [deps.sourceId, slugifyPath(threadRelPath(thread))]);
+    const [page] = await findSourceEmailPages(deps, { slug: slugifyPath(threadRelPath(thread)) });
     if (!page) return null;
   }
   const ownerStamp = await sourceSpeakerOwnerStamp(deps.engine, deps.sourceId);
@@ -823,7 +845,7 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
   let unsettled = 0;
   for (const [tid, threadPages] of [...byThread].slice(0, RETIER_MAX_THREADS)) {
     if (deps.opts.signal?.aborted) return 'aborted';
-    const seen: { thread?: GmailThreadData; tier?: IngestTier; slug?: string | null } = {};
+    const seen: { thread?: GmailThreadData; tier?: IngestTier; slug?: string | null; excludedSettled?: boolean } = {};
     try {
       await processThread(deps, g.gmail, tid, g.activePack, g.summary, g.countedSlugs, seen);
     } catch (e) {
@@ -840,15 +862,8 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
       continue;
     }
     if (typeof seen.slug !== 'string') {
-      if (seen.slug === undefined && seen.thread && (seen.thread.excludedMessageCount ?? 0) > 0) {
-        const removed = await deleteEmailPages(deps, threadPages);
-        g.summary.deleted += removed;
-        if (removed < threadPages.length) {
-          unsettled++;
-          deps.log(`[google] excluded thread ${tid} could not remove all page(s) while re-tiering; it is retried next sweep`);
-          continue;
-        }
-        deps.log(`[google] thread ${tid} no longer renders after excluding draft/trash/spam; removed ${removed} page(s) while re-tiering as private`);
+      if (seen.excludedSettled) {
+        deps.log(`[google] thread ${tid} no longer renders after excluding draft/trash/spam; removed stale page(s) while re-tiering as private`);
         continue;
       }
       unsettled++;

@@ -11,7 +11,7 @@
  * Synthetic mailbox only: example.invalid / example.com addresses, no network.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GmailClient } from '../src/core/google/google-clients.ts';
@@ -23,7 +23,7 @@ import { classifyThreadTier } from '../src/core/google/ingest-tiers.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import type { GmailMessageMeta, GmailThreadData } from '../src/core/google/types.ts';
 import { CredentialError } from '../src/core/creds/errors.ts';
-import { MUTE_RECHECK, UNMUTED, upsertOpenLoop } from '../src/core/loops/loops-store.ts';
+import { MUTE_RECHECK, UNMUTED, closeOpenLoop, upsertOpenLoop } from '../src/core/loops/loops-store.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { createConnectorFixture, googleConfig, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
@@ -824,6 +824,298 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
       }
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }), 120_000);
+
+
+  test('excluded-only re-sync removes stale pages & backing files (REST & gbrainio) while genuinely empty upstream payloads fail closed', async () => withEnv(env, async () => {
+    for (const engine of engines) {
+      // 1. Unmanaged OAuth REST: synced thread becomes all-TRASH on incremental delta -> stale page & backing file deleted;
+      //    sibling thread returning genuinely empty messages: [] fails closed and keeps its page & file.
+      {
+        const config = { ...googleConfig, g_account: OWNER, g_services: 'gmail', g_history_days: 30 };
+        const f = await source(engine, config);
+        await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        const cfg = parseGoogleSourceConfig(config, f.dir);
+        const T_TRASHED = '17ff700000000001';
+        const T_EMPTY_ERR = '17ff700000000002';
+        let phase: 'initial' | 'after_trash' = 'initial';
+        let currentHistoryId = '900';
+
+        const restFetch: typeof fetch = (async (input) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          if (url.includes('/profile')) return json({ emailAddress: OWNER, historyId: currentHistoryId });
+          if (url.includes('/settings/sendAs')) return json({ sendAs: [{ sendAsEmail: OWNER, isPrimary: true }] });
+          if (url.includes('/labels')) return json({ labels: [{ id: 'INBOX', name: 'INBOX' }] });
+          if (url.includes('/history')) {
+            return json({
+              historyId: currentHistoryId,
+              history: phase === 'after_trash'
+                ? [
+                    { id: '901', labelsAdded: [{ message: { id: '18ff700000000001', threadId: T_TRASHED }, labelIds: ['TRASH'] }] },
+                    { id: '902', messagesAdded: [{ message: { id: '18ff700000000002', threadId: T_EMPTY_ERR } }] },
+                  ]
+                : [],
+            });
+          }
+          if (url.includes('/messages?')) {
+            return json({
+              messages: [
+                { id: '18ff700000000001', threadId: T_TRASHED },
+                { id: '18ff700000000002', threadId: T_EMPTY_ERR },
+              ],
+            });
+          }
+          if (url.includes(`/threads/${T_TRASHED}`)) {
+            return json({
+              id: T_TRASHED,
+              messages: [
+                rawMsg({
+                  id: '18ff700000000001',
+                  threadId: T_TRASHED,
+                  from: ALICE,
+                  to: OWNER,
+                  subject: 'Sensitive thread later trashed',
+                  body: 'Can you confirm the wire details?',
+                  ms: NOW_MS - 3 * DAY,
+                  labelIds: phase === 'initial' ? ['INBOX'] : ['TRASH'],
+                }),
+              ],
+            });
+          }
+          if (url.includes(`/threads/${T_EMPTY_ERR}`)) {
+            return json({
+              id: T_EMPTY_ERR,
+              messages: phase === 'initial'
+                ? [
+                    rawMsg({
+                      id: '18ff700000000002',
+                      threadId: T_EMPTY_ERR,
+                      from: BOB,
+                      to: OWNER,
+                      subject: 'Kept on empty upstream payload',
+                      body: 'Please keep this page if upstream glitches.',
+                      ms: NOW_MS - 3 * DAY,
+                      labelIds: ['INBOX'],
+                    }),
+                  ]
+                : [],
+            });
+          }
+          return json({ error: { message: `unexpected: ${url}` } }, 404);
+        }) as typeof fetch;
+
+        await runGoogleSync(engine, f.id, cfg, options, withGoogleAccount(restFetch, OWNER));
+
+        const initialPages = await engine.executeRaw<{ slug: string; source_path: string | null; tid: string }>(
+          "SELECT slug, source_path, frontmatter->>'thread_id' AS tid FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE 'emails/%'",
+          [f.id],
+        );
+        const trashedPage = initialPages.find((p) => p.tid === T_TRASHED);
+        const emptyErrPage = initialPages.find((p) => p.tid === T_EMPTY_ERR);
+        expect(trashedPage).toBeTruthy();
+        expect(emptyErrPage).toBeTruthy();
+        expect(existsSync(join(cfg.dir, trashedPage!.source_path!))).toBe(true);
+        expect(existsSync(join(cfg.dir, emptyErrPage!.source_path!))).toBe(true);
+        const beforeTrashLoops = await engine.executeRaw<{ status: string }>(
+          'SELECT status FROM open_loops WHERE source_id = $1 AND thread_id = $2',
+          [f.id, T_TRASHED],
+        );
+        expect(beforeTrashLoops).toEqual([{ status: 'open' }]);
+
+        // Phase 2: incremental history delta delivers both threads.
+        phase = 'after_trash';
+        currentHistoryId = '905';
+        const res2 = await runGoogleSync(engine, f.id, cfg, options, withGoogleAccount(restFetch, OWNER));
+        expect(res2.deleted).toBeGreaterThanOrEqual(1);
+
+        // Trashed thread's page, backing file, and open loops are removed (unmanaged deletePages scrubs page_slug stores).
+        expect(await engine.getPage(trashedPage!.slug, { sourceId: f.id })).toBeNull();
+        expect(existsSync(join(cfg.dir, trashedPage!.source_path!))).toBe(false);
+        const trashedLoops = await engine.executeRaw<{ status: string; closed_by: string | null }>(
+          'SELECT status, closed_by FROM open_loops WHERE source_id = $1 AND thread_id = $2',
+          [f.id, T_TRASHED],
+        );
+        expect(trashedLoops).toEqual([]);
+
+        // Genuinely empty upstream payload fails closed: existing page and file survive.
+        expect(await engine.getPage(emptyErrPage!.slug, { sourceId: f.id })).not.toBeNull();
+        expect(existsSync(join(cfg.dir, emptyErrPage!.source_path!))).toBe(true);
+      }
+
+      // 2. gbrainio: synced thread re-fetched as trashed deletes stale page & file and evicts window cache.
+      {
+        const config = { kind: 'google', g_account: OWNER, g_access: 'gbrainio', g_history_days: 30, g_ingest_tiers: false };
+        const f = await source(engine, config);
+        const cfg = parseGoogleSourceConfig(config, f.dir);
+        const T_GB_TRASH = '17ff700000000009';
+        let phase: 'live' | 'trashed' = 'live';
+        const prevRun = gbrainioRunner.run;
+        gbrainioRunner.run = async (_cmd, args): Promise<GbrainioRunResult> => {
+          const account = args[args.indexOf('-a') + 1]!;
+          const out = (body: Record<string, unknown>): GbrainioRunResult => ({ exitCode: 0, stdout: JSON.stringify({ account, ...body }), stderr: '' });
+          const [, , verb, sub] = args;
+          if (verb === 'label' && sub === 'ls') return out({ labels: [{ id: 'INBOX', name: 'INBOX', type: 'system' }] });
+          if (verb === 'send-as' && sub === 'ls') return out({ send_as: [{ email: account }] });
+          if (verb === 'message' && sub === 'search') {
+            const q = args[4]!;
+            const tag = q.replace(/after:\d+|before:\d+/g, '').trim();
+            const hits = tag
+              ? []
+              : [{ account, id: phase === 'live' ? '18ff700000000010' : '18ff700000000011', thread_id: T_GB_TRASH, received_at: new Date(NOW_MS - 3 * DAY).toISOString(), from: ALICE, to: OWNER, cc: '', subject: 'Hosted thread', state: phase === 'live' ? 'received' : 'trash' }];
+            return out({ count: hits.length, more: false, next_cursor: null, messages: hits });
+          }
+          if (verb === 'thread' && sub === 'show' && args[4] === T_GB_TRASH) {
+            return out({
+              thread_id: T_GB_TRASH,
+              count: 1,
+              messages: [{ account, id: '18ff700000000010', thread_id: T_GB_TRASH, received_at: new Date(NOW_MS - 3 * DAY).toISOString(), from: ALICE, to: OWNER, subject: 'Hosted thread', body: 'Can you review?', state: phase === 'live' ? 'received' : 'trash', attachments: [] }],
+            });
+          }
+          return { exitCode: 2, stdout: '', stderr: 'unexpected' };
+        };
+        try {
+          await runGoogleSync(engine, f.id, cfg, options);
+          const livePages = await engine.executeRaw<{ slug: string; source_path: string | null }>(
+            "SELECT slug, source_path FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND frontmatter->>'thread_id' = $2",
+            [f.id, T_GB_TRASH],
+          );
+          expect(livePages).toHaveLength(1);
+
+          const gbLoopsBefore = await engine.executeRaw<{ status: string }>(
+            'SELECT status FROM open_loops WHERE source_id = $1 AND thread_id = $2',
+            [f.id, T_GB_TRASH],
+          );
+          expect(gbLoopsBefore).toEqual([{ status: 'open' }]);
+
+          phase = 'trashed';
+          const res2 = await runGoogleSync(engine, f.id, cfg, options);
+          expect(res2.deleted).toBeGreaterThanOrEqual(1);
+          expect(await engine.getPage(livePages[0]!.slug, { sourceId: f.id })).toBeNull();
+          const gbLoopsAfter = await engine.executeRaw<{ status: string; closed_by: string | null }>(
+            'SELECT status, closed_by FROM open_loops WHERE source_id = $1 AND thread_id = $2',
+            [f.id, T_GB_TRASH],
+          );
+          expect(gbLoopsAfter).toEqual([{ status: 'dropped', closed_by: 'excluded_thread' }]);
+        } finally {
+          gbrainioRunner.run = prevRun;
+        }
+      }
+
+      await disposePersistenceConsumer(engine);
+    }
+  }), 120_000);
+
+  test('excluding a closing reply reopens its reply_detected auto-closed loop without reopening manual closes', async () => withEnv(env, async () => {
+    for (const engine of engines) {
+      const config = { ...googleConfig, g_account: OWNER, g_services: 'gmail', g_history_days: 30 };
+      const f = await source(engine, config);
+      const cfg = parseGoogleSourceConfig(config, f.dir);
+      const T_REOPEN = '17ff800000000001';
+      const T_MANUAL = '17ff800000000002';
+      const tAsk = NOW_MS - 3 * DAY;
+      const tReply = NOW_MS - 2 * DAY;
+      let phase: 'ask' | 'replied' | 'reply_trashed' | 'manual_plus_draft' = 'ask';
+      let historyId = '1000';
+
+      const fetchImpl: typeof fetch = (async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/profile')) return json({ emailAddress: OWNER, historyId });
+        if (url.includes('/settings/sendAs')) return json({ sendAs: [{ sendAsEmail: OWNER, isPrimary: true }] });
+        if (url.includes('/labels')) return json({ labels: [{ id: 'INBOX', name: 'INBOX' }] });
+        if (url.includes('/history')) {
+          return json({
+            historyId,
+            history: phase === 'ask'
+              ? []
+              : [
+                  { id: historyId, messagesAdded: [{ message: { id: `h-${historyId}-1`, threadId: T_REOPEN } }] },
+                  { id: String(Number(historyId) + 1), messagesAdded: [{ message: { id: `h-${historyId}-2`, threadId: T_MANUAL } }] },
+                ],
+          });
+        }
+        if (url.includes('/messages?')) {
+          return json({
+            messages: [
+              { id: '18ff800000000001', threadId: T_REOPEN },
+              { id: '18ff800000000002', threadId: T_MANUAL },
+            ],
+          });
+        }
+        if (url.includes(`/threads/${T_REOPEN}`)) {
+          const messages = [
+            rawMsg({ id: '18ff800000000001', threadId: T_REOPEN, from: ALICE, to: OWNER, subject: 'Contract approval', body: 'Can you approve the contract today?', ms: tAsk, labelIds: ['INBOX'] }),
+          ];
+          if (phase === 'replied') {
+            messages.push(rawMsg({ id: '18ff800000000003', threadId: T_REOPEN, from: OWNER, to: ALICE, subject: 'Re: Contract approval', body: 'Approved and signed.', ms: tReply, labelIds: ['SENT'] }));
+          } else if (phase === 'reply_trashed' || phase === 'manual_plus_draft') {
+            messages.push(rawMsg({ id: '18ff800000000003', threadId: T_REOPEN, from: OWNER, to: ALICE, subject: 'Re: Contract approval', body: 'Approved and signed.', ms: tReply, labelIds: ['SENT', 'TRASH'] }));
+          }
+          return json({ id: T_REOPEN, messages });
+        }
+        if (url.includes(`/threads/${T_MANUAL}`)) {
+          const messages = [
+            rawMsg({ id: '18ff800000000002', threadId: T_MANUAL, from: BOB, to: OWNER, subject: 'Manual close check', body: 'Do you want to meet Thursday?', ms: tAsk, labelIds: ['INBOX'] }),
+          ];
+          if (phase === 'manual_plus_draft') {
+            messages.push(rawMsg({ id: '18ff800000000004', threadId: T_MANUAL, from: OWNER, to: BOB, subject: 'Re: Manual close check', body: 'Drafting notes.', ms: tReply, labelIds: ['DRAFT'] }));
+          }
+          return json({ id: T_MANUAL, messages });
+        }
+        return json({ error: { message: `unexpected: ${url}` } }, 404);
+      }) as typeof fetch;
+
+      // 1. Initial sync opens unanswered_inbound on both threads at tAsk.
+      await runGoogleSync(engine, f.id, cfg, options, withGoogleAccount(fetchImpl, OWNER));
+      const open1 = await engine.executeRaw<{ id: number; thread_id: string; status: string }>(
+        'SELECT id, thread_id, status FROM open_loops WHERE source_id = $1 AND thread_id IN ($2, $3) ORDER BY thread_id',
+        [f.id, T_REOPEN, T_MANUAL],
+      );
+      expect(open1.map((r) => [r.thread_id, r.status])).toEqual([
+        [T_REOPEN, 'open'],
+        [T_MANUAL, 'open'],
+      ]);
+
+      // Manually close T_MANUAL's loop as user.
+      const manualId = open1.find((r) => r.thread_id === T_MANUAL)!.id;
+      expect(await closeOpenLoop(engine, f.id, manualId, 'done', 'user')).not.toBeNull();
+
+      // 2. Sent reply on T_REOPEN auto-closes its unanswered_inbound loop as reply_detected.
+      phase = 'replied';
+      historyId = '1010';
+      await runGoogleSync(engine, f.id, cfg, options, withGoogleAccount(fetchImpl, OWNER));
+      const afterReply = await engine.executeRaw<{ status: string; closed_by: string | null }>(
+        'SELECT status, closed_by FROM open_loops WHERE source_id = $1 AND thread_id = $2',
+        [f.id, T_REOPEN],
+      );
+      expect(afterReply).toHaveLength(1);
+      expect(afterReply[0]).toEqual({ status: 'done', closed_by: 'reply_detected' });
+
+      // 3. Trash ONLY the sent reply on T_REOPEN and re-sync -> loop MUST reopen at tAsk!
+      phase = 'reply_trashed';
+      historyId = '1020';
+      await runGoogleSync(engine, f.id, cfg, options, withGoogleAccount(fetchImpl, OWNER));
+      const afterTrash = await engine.executeRaw<{ status: string; closed_by: string | null; last_activity_at: Date | string }>(
+        'SELECT status, closed_by, last_activity_at FROM open_loops WHERE source_id = $1 AND thread_id = $2',
+        [f.id, T_REOPEN],
+      );
+      expect(afterTrash).toHaveLength(1);
+      expect(afterTrash[0]!.status).toBe('open');
+      expect(afterTrash[0]!.closed_by).toBeNull();
+      expect(new Date(afterTrash[0]!.last_activity_at).getTime()).toBe(tAsk);
+
+      // 4. Add an unsent DRAFT to T_MANUAL and re-sync -> manually closed loop MUST stay closed!
+      phase = 'manual_plus_draft';
+      historyId = '1030';
+      await runGoogleSync(engine, f.id, cfg, options, withGoogleAccount(fetchImpl, OWNER));
+      const manualAfter = await engine.executeRaw<{ status: string; closed_by: string | null }>(
+        'SELECT status, closed_by FROM open_loops WHERE source_id = $1 AND thread_id = $2',
+        [f.id, T_MANUAL],
+      );
+      expect(manualAfter).toHaveLength(1);
+      expect(manualAfter[0]).toEqual({ status: 'done', closed_by: 'user' });
+
+      await disposePersistenceConsumer(engine);
     }
   }), 120_000);
 });

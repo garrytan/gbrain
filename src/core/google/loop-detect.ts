@@ -43,6 +43,7 @@
 import type { BrainEngine } from '../engine.ts';
 import {
   closeThreadLoops,
+  rewindReplyClosedThreadLoop,
   loadSuppressions,
   settleMuteRecheck,
   upsertOpenLoop,
@@ -341,13 +342,30 @@ export async function applyThreadLoopVerdict(
   const verdict = withLabelExclusion(detectThreadLoop(thread, myAddresses, now, suppressions, policy), exclusion,
     thread.messages.filter((m) => !isExcludedGmailMessage(m.labelIds)).flatMap((m) => m.labelIds));
 
+  const hasExcluded =
+    (thread.excludedMessageCount ?? 0) > 0 || thread.messages.some((m) => isExcludedGmailMessage(m.labelIds));
+
   const desired = new Set(verdict.open.map((s) => s.loopType));
   const toClose = verdict.close.filter((t) => !desired.has(t));
   if (toClose.length > 0) {
     await closeThreadLoops(engine, sourceId, thread.threadId, 'reply_detected', toClose);
   }
 
-  for (const spec of verdict.open) await upsertThreadLoop(engine, sourceId, thread.threadId, spec, pageSlug);
+  for (const spec of verdict.open) {
+    if (hasExcluded) {
+      await rewindReplyClosedThreadLoop(engine, sourceId, thread.threadId, spec.loopType, new Date(spec.lastActivityMs).toISOString());
+    }
+    await upsertThreadLoop(engine, sourceId, thread.threadId, spec, pageSlug);
+  }
+  if (hasExcluded && verdict.held) {
+    await rewindReplyClosedThreadLoop(
+      engine,
+      sourceId,
+      thread.threadId,
+      verdict.held.spec.loopType,
+      new Date(verdict.held.spec.lastActivityMs).toISOString(),
+    );
+  }
   // #5012: an unmute's re-check that neither reopened nor answered the queued loop leaves it closed;
   // a grace hold keeps it queued until the hold settles.
   if (!verdict.held && suppressions.recheckThreads?.has(thread.threadId)) {

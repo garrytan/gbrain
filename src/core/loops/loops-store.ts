@@ -156,24 +156,49 @@ export async function closeThreadLoops(
   threadId: string,
   closedBy: string,
   only?: LoopType[],
-  opts?: { status?: 'done' | 'dropped'; includeMuteRecheck?: boolean; rewindActivityForReopen?: boolean },
+  opts?: {
+    status?: 'done' | 'dropped';
+    includeMuteRecheck?: boolean;
+    rewindActivityForReopen?: boolean;
+    onlyReplyClosed?: boolean;
+    rewindBeforeIso?: string | null;
+  },
 ): Promise<number> {
   const status = opts?.status ?? 'done';
   const includeMuteRecheck = opts?.includeMuteRecheck ?? true;
   const rewind = opts?.rewindActivityForReopen ?? false;
+  const onlyReplyClosed = opts?.onlyReplyClosed ?? false;
+  const rewindBeforeIso = opts?.rewindBeforeIso ?? null;
   const rows = await engine.executeRaw<{ id: number }>(
     `UPDATE open_loops
-       SET status = $5,
-           closed_at = now(),
-           closed_by = $1,
-           last_activity_at = CASE WHEN $7::boolean THEN last_activity_at - interval '1 millisecond' ELSE last_activity_at END,
+       SET status = CASE WHEN $8::boolean THEN status ELSE $5 END,
+           closed_at = CASE WHEN $8::boolean THEN closed_at ELSE now() END,
+           closed_by = CASE WHEN $8::boolean THEN closed_by ELSE $1 END,
+           last_activity_at = CASE
+             WHEN $7::boolean AND $9::timestamptz IS NOT NULL THEN LEAST(last_activity_at, $9::timestamptz) - interval '1 millisecond'
+             WHEN $7::boolean THEN last_activity_at - interval '1 millisecond'
+             ELSE last_activity_at
+           END,
            updated_at = now()
      WHERE source_id = $2 AND thread_id = $3
-       AND (status = 'open' OR ($6::boolean AND closed_by = '${MUTE_RECHECK}'))
+       AND (
+         ($8::boolean AND status = 'done' AND closed_by = 'reply_detected')
+         OR (NOT $8::boolean AND (status = 'open' OR ($6::boolean AND closed_by = '${MUTE_RECHECK}')))
+       )
        AND detector = 'deterministic_thread'
        AND ($4::text IS NULL OR loop_type = ANY(string_to_array($4, ',')))
      RETURNING id`,
-    [closedBy, sourceId, threadId, only && only.length > 0 ? only.join(',') : null, status, includeMuteRecheck, rewind],
+    [
+      closedBy,
+      sourceId,
+      threadId,
+      only && only.length > 0 ? only.join(',') : null,
+      status,
+      includeMuteRecheck,
+      rewind,
+      onlyReplyClosed,
+      rewindBeforeIso,
+    ],
   );
   return rows.length;
 }
@@ -194,6 +219,27 @@ export async function dropExcludedThreadLoops(
   });
   await settleMuteRecheck(engine, sourceId, threadId);
   return dropped;
+}
+
+/**
+ * Rewind `last_activity_at` on `reply_detected` auto-closed deterministic loops
+ * when an excluded message (DRAFT/TRASH/SPAM) was filtered from the thread so
+ * `upsertOpenLoop` can reopen the invalidated auto-closure without touching
+ * manual closes or mutes.
+ */
+export async function rewindReplyClosedThreadLoop(
+  engine: BrainEngine,
+  sourceId: string,
+  threadId: string,
+  loopType: LoopType,
+  incomingActivityIso: string,
+): Promise<number> {
+  return closeThreadLoops(engine, sourceId, threadId, 'reply_detected', [loopType], {
+    includeMuteRecheck: false,
+    rewindActivityForReopen: true,
+    onlyReplyClosed: true,
+    rewindBeforeIso: incomingActivityIso,
+  });
 }
 
 export interface ListLoopsOpts {
