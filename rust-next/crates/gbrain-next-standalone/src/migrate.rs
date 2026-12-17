@@ -672,6 +672,53 @@ fn build_policy(
     Ok((pol, p.member_owner_id))
 }
 
+fn strip_unquoted_yaml_comment(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i] == b'#' && (i == 0 || matches!(bytes[i - 1], b' ' | b'\t')) {
+            return s[..i].trim_end();
+        }
+    }
+    s.trim_end()
+}
+
+fn parse_yaml_scalar_value(raw_v: &str) -> String {
+    let t = raw_v.trim();
+    if let Some(rest) = t.strip_prefix('"') {
+        let mut esc = false;
+        for (i, c) in rest.char_indices() {
+            if esc {
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                let quoted = &t[..=i + 1];
+                return serde_json::from_str::<String>(quoted)
+                    .unwrap_or_else(|_| rest[..i].to_owned());
+            }
+        }
+        return strip_unquoted_yaml_comment(t).trim_matches('"').to_owned();
+    }
+    if let Some(rest) = t.strip_prefix('\'') {
+        let mut out = String::new();
+        let mut chars = rest.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\'' {
+                if chars.peek() == Some(&'\'') {
+                    let _ = chars.next();
+                    out.push('\'');
+                } else {
+                    return out;
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        return strip_unquoted_yaml_comment(t).trim_matches('\'').to_owned();
+    }
+    strip_unquoted_yaml_comment(t).to_owned()
+}
+
 fn parse_md_fm_scalars(body: &str) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     let Some(raw_fm) = split_frontmatter(body).0 else {
@@ -692,8 +739,7 @@ fn parse_md_fm_scalars(body: &str) -> BTreeMap<String, String> {
             if raw_v.is_empty() || raw_v.starts_with('[') {
                 continue;
             }
-            let val = serde_json::from_str::<String>(raw_v)
-                .unwrap_or_else(|_| raw_v.trim_matches(['"', '\'']).to_owned());
+            let val = parse_yaml_scalar_value(raw_v);
             if !val.is_empty() {
                 map.insert(key, val);
             }
@@ -714,22 +760,37 @@ fn parse_md_fm_links(body: &str) -> Result<Vec<Value>, Error> {
         if tr.is_empty() || tr.starts_with('#') {
             continue;
         }
-        let is_seq = rl.starts_with('-')
+        let is_col0_seq = rl.starts_with('-')
             && rl
                 .as_bytes()
                 .get(1)
                 .is_none_or(|b| matches!(b, b' ' | b'\t'));
-        if !rl.starts_with([' ', '\t']) && !is_seq {
-            in_links = tr.split_once(':').is_some_and(|(k, _)| {
+        if in_links && is_col0_seq {
+            return Err(Error::invalid_argument(
+                "gbrain_links",
+                "0-indented gbrain_links items are not supported; indent with spaces",
+            ));
+        }
+        if in_links && rl.starts_with('\t') {
+            return Err(Error::invalid_argument(
+                "gbrain_links",
+                "tab-indented gbrain_links items are not supported; indent with spaces",
+            ));
+        }
+        if !rl.starts_with([' ', '\t']) {
+            in_links = rl.split_once(':').is_some_and(|(k, v)| {
                 k.trim()
                     .trim_matches(['"', '\''])
                     .eq_ignore_ascii_case("gbrain_links")
+                    && strip_unquoted_yaml_comment(v.trim()).is_empty()
             });
             continue;
         }
-        if in_links && let Some(item) = tr.strip_prefix("- ").or_else(|| tr.strip_prefix("-\t")) {
-            let raw_s: String = serde_json::from_str(item.trim())
-                .unwrap_or_else(|_| item.trim().trim_matches(['"', '\'']).to_owned());
+        if in_links
+            && rl.starts_with(' ')
+            && let Some(item) = tr.strip_prefix("- ")
+        {
+            let raw_s = parse_yaml_scalar_value(item);
             let val: Value = serde_json::from_str(&raw_s).map_err(|e| {
                 Error::invalid_argument("gbrain_links", format!("invalid link entry: {e}"))
             })?;

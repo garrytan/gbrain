@@ -726,6 +726,7 @@ fn spawn_uds_listener(
                                                 "JSON-RPC frame exceeds size limit",
                                             ),
                                         );
+                                        let _ = w.shutdown(std::net::Shutdown::Write);
                                         break;
                                     }
                                     Ok(LineRead::InvalidUtf8) => {
@@ -1052,4 +1053,28 @@ fn serve_as_uds_client<R: BufRead, W: Write>(
             ),
         }
     })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn pass9_uds_listener_refuses_symlink_staging_dir() {
+        let root = std::env::temp_dir().join(format!("gbrain-p9-uds-sym-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let brain_dir = root.join("brain");
+        let ext_dir = root.join("ext");
+        std::fs::create_dir_all(&brain_dir).unwrap();
+        std::fs::create_dir_all(&ext_dir).unwrap();
+        let brain = Arc::new(Brain::open(&brain_dir, OpenOptions::default()).unwrap());
+        let staging = brain_dir.join(format!(".gbrain-s.{}", std::process::id()));
+        symlink(&ext_dir, &staging).unwrap();
+        let err = spawn_uds_listener(brain, Arc::new(AtomicBool::new(false)))
+            .err()
+            .expect("symlink staging dir must fail");
+        assert_eq!(err.code(), "permission_denied");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

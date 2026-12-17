@@ -2879,9 +2879,129 @@ title: Alice Double
         br.read_line(&mut resp).unwrap();
         let rv: Value = serde_json::from_str(resp.trim()).expect("oversize json error");
         assert_eq!(rv["error"]["code"], -32600);
-        // Stream must close (EOF on next read, not hang waiting for a newline).
+        // Stream must close (EOF or ECONNRESET after -32600 frame, never hang waiting for a newline).
         let mut next = String::new();
-        assert_eq!(br.read_line(&mut next).unwrap(), 0);
+        assert!(match br.read_line(&mut next) {
+            Ok(0) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => true,
+            _ => false,
+        });
         drop(srv.0.as_mut().unwrap().stdin.take());
     }
+}
+
+#[test]
+fn pass9_migrate_custom_seq_roundtrip_strict_links_and_inline_comments() {
+    use gbrain_next::PutPageRequest;
+    use gbrain_next_domain::PageReaders;
+    use gbrain_next_storage::PolicyKey;
+
+    // 1. Export -> migrate round-trip of 0-indented custom YAML sequence preserves original AllowList (not Nobody) (p9/specialist-batched#2).
+    let src_b = tempdir().unwrap();
+    let exp_b = tempdir().unwrap();
+    let dst_b = tempdir().unwrap();
+    let b = Brain::open(src_b.path(), OpenOptions::default()).unwrap();
+    let mut pol = PolicyKey::public_world(SourceNamespace::new("notes").unwrap());
+    pol.page_readers = PageReaders::AllowList(vec![
+        Principal::parse_strict("member:alice-example").unwrap(),
+    ]);
+    let mut req = PutPageRequest::new(
+        SourceNamespace::new("notes").unwrap(),
+        PageSlug::new("custom-seq").unwrap(),
+        "Custom Seq",
+        "---\ncustom_tags:\n- keep-alpha\n---\n# Custom Seq\n",
+    );
+    req.policy_key = Some(pol.clone());
+    req.ignore_body_frontmatter = true;
+    b.local().put_page(req).unwrap();
+    let exp_out = exp_b.path().join("exported");
+    b.local().export_dir(&exp_out, None).unwrap();
+    drop(b);
+    let (mc, mv, _) = run_cli_json(&[
+        "migrate",
+        "--from-pglite",
+        exp_out.to_str().unwrap(),
+        "--brain",
+        dst_b.path().to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(mc, 0, "mv={mv}");
+    let rb = Brain::open(dst_b.path(), OpenOptions::read_only()).unwrap();
+    let got_pol = rb
+        .local()
+        .page_policy(
+            &SourceNamespace::new("notes").unwrap(),
+            &PageSlug::new("custom-seq").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(got_pol.canonicalized(), pol.canonicalized());
+
+    // 2. 0-indented and tab-indented gbrain_links MUST be rejected instead of silently migrating as Nobody (p9/red-team#1).
+    let link_json = r#"{\"link_type\":\"cites\",\"to_source\":\"notes\",\"to_slug\":\"target\",\"created_at_us\":1700000000000000}"#;
+    for bad_links in [
+        format!(
+            "---\nsource: notes\nslug: bad-col0\ntitle: Bad\ngbrain_links:\n- \"{link_json}\"\n---\n# Body\n"
+        ),
+        format!(
+            "---\nsource: notes\nslug: bad-tab\ntitle: Bad\ngbrain_links:\n\t- \"{link_json}\"\n---\n# Body\n"
+        ),
+    ] {
+        let sdir = tempdir().unwrap();
+        let ddir = tempdir().unwrap();
+        fs::write(sdir.path().join("bad.md"), bad_links).unwrap();
+        let (ec, ev, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            sdir.path().to_str().unwrap(),
+            "--brain",
+            ddir.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_ne!(ec, 0, "malformed gbrain_links must fail: {ev}");
+    }
+
+    // 3. Inline gbrain_links: [] + BOM/%YAML/---yaml space-indented gbrain_links + inline # comments + '' single-quote unescaping (p9/red-team#1, #3, specialist-batched#4).
+    let ok_src = tempdir().unwrap();
+    let ok_dst = tempdir().unwrap();
+    fs::write(
+        ok_src.path().join("a.md"),
+        format!(
+            "\u{feff}\n%YAML 1.2\n---yaml\nsource: notes # inline comment\nslug: a\ntitle: 'Alice''s Note' # heading\neffective_date_us: 1700000000000000 # utc\ngbrain_links:\n  - \"{link_json}\"\n...\n# Body\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        ok_src.path().join("b.md"),
+        "---\nsource: notes\nslug: b\ntitle: \"Quoted Title\" # comment\ngbrain_links: []\n---\n# B\n",
+    )
+    .unwrap();
+    let (oc, ov, _) = run_cli_json(&[
+        "migrate",
+        "--from-pglite",
+        ok_src.path().to_str().unwrap(),
+        "--brain",
+        ok_dst.path().to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(oc, 0, "ov={ov}");
+    assert_eq!(ov["links_verified"], 1);
+    let ob = Brain::open(ok_dst.path(), OpenOptions::read_only()).unwrap();
+    let doc_a = ob
+        .local()
+        .get_page(
+            &SourceNamespace::new("notes").unwrap(),
+            &PageSlug::new("a").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(doc_a.meta.title.as_str(), "Alice's Note");
+    assert_eq!(doc_a.meta.effective_date_us.get(), 1_700_000_000_000_000);
+    assert!(doc_a.links.iter().any(|l| l.link_type.as_str() == "cites"));
+    let doc_b = ob
+        .local()
+        .get_page(
+            &SourceNamespace::new("notes").unwrap(),
+            &PageSlug::new("b").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(doc_b.meta.title.as_str(), "Quoted Title");
 }

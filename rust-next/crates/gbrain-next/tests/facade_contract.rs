@@ -3143,3 +3143,117 @@ options",
         );
     }
 }
+
+#[test]
+fn pass9_dot_slug_guard_custom_fm_roundtrip_and_eloop_rulebook() {
+    use gbrain_next_storage::{PageWriteInput, WriteBatch, WriteOp};
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    let remote = brain.remote_anonymous();
+
+    // 1. Dot-prefixed slug segments (.gbrain/access/poison, .hidden/note) rejected at put_page for both local and remote (p9/red-team#2).
+    for bad in [".gbrain/access/poison", ".hidden/note", "sub/.secret"] {
+        assert_eq!(
+            remote
+                .put_page(PutPageRequest::new(src("notes"), slug(bad), "Bad", "# Bad"))
+                .unwrap_err()
+                .code(),
+            "invalid_params"
+        );
+        assert_eq!(
+            local
+                .put_page(PutPageRequest::new(src("notes"), slug(bad), "Bad", "# Bad"))
+                .unwrap_err()
+                .code(),
+            "invalid_params"
+        );
+    }
+
+    // Even if a dot-prefixed slug is injected via raw commit_batch, export_dir preflight refuses it before creating dest.
+    let d_dot = tempdir().unwrap();
+    let b_dot = Brain::open(d_dot.path(), OpenOptions::default()).unwrap();
+    let l_dot = b_dot.local();
+    l_dot
+        .commit_batch(&WriteBatch {
+            request_id: gbrain_next_domain::RequestId::new("raw-dot-slug").unwrap(),
+            ops: vec![WriteOp::UpsertPage(Box::new(PageWriteInput {
+                page_id: gbrain_next_domain::PageId::new(1).unwrap(),
+                source_id: src("notes"),
+                slug: slug(".gbrain/access/poison"),
+                page_type: gbrain_next_domain::SafeText::new("note").unwrap(),
+                title: gbrain_next_domain::SafeText::new("Poison").unwrap(),
+                member_owner_id: None,
+                policy: PolicyKey::public_world(src("notes")),
+                effective_date_us: gbrain_next_domain::TimestampUs::new(1_700_000_000_000_000)
+                    .unwrap(),
+                body: "# Raw".into(),
+                sections: vec![],
+                chunks: vec![],
+                links: vec![],
+                aliases: vec![],
+            }))],
+        })
+        .unwrap();
+    let exp_dot = tempdir().unwrap();
+    let dest_dot = exp_dot.path().join("out");
+    assert_eq!(
+        l_dot.export_dir(&dest_dot, None).unwrap_err().code(),
+        "engine_capability_missing"
+    );
+    assert!(!dest_dot.exists());
+
+    // 2. Custom frontmatter containing U+2028 or un-roundtrippable tab indentation is refused in export_dir preflight (p9/specialist-batched#2, #4).
+    for bad_fm in [
+        "---\ncustom_key: \"bad\u{2028}sep\"\n---\n# Body\n",
+        "---\ncustom_key:\n\t- tab-indented\n---\n# Body\n",
+    ] {
+        let db = tempdir().unwrap();
+        let br = Brain::open(db.path(), OpenOptions::default()).unwrap();
+        let lo = br.local();
+        let mut req = PutPageRequest::new(src("notes"), slug("bad-fm"), "Bad FM", bad_fm);
+        req.ignore_body_frontmatter = true;
+        lo.put_page(req).unwrap();
+        let ex = tempdir().unwrap();
+        let de = ex.path().join("out");
+        assert_eq!(
+            lo.export_dir(&de, None).unwrap_err().code(),
+            "engine_capability_missing"
+        );
+        assert!(!de.exists());
+    }
+
+    // 3. Preserved 0-indented custom YAML sequence is indented by 2 spaces so export_dir passes round-trip parse_document preflight with original PolicyKey (p9/specialist-batched#2).
+    let d_seq = tempdir().unwrap();
+    let b_seq = Brain::open(d_seq.path(), OpenOptions::default()).unwrap();
+    let l_seq = b_seq.local();
+    let mut seq_req = PutPageRequest::new(
+        src("notes"),
+        slug("seq-rt"),
+        "Seq RT",
+        "---\n- orphan-before-key\ncustom_tags:\n- keep-alpha\n- keep-beta\n---\n# Public Body\n",
+    );
+    seq_req.ignore_body_frontmatter = true;
+    l_seq.put_page(seq_req).unwrap();
+    let ex_seq = tempdir().unwrap();
+    let out_seq = ex_seq.path().join("out");
+    l_seq.export_dir(&out_seq, None).unwrap();
+    let md_seq = fs::read_to_string(out_seq.join("notes/seq-rt.md")).unwrap();
+    assert!(!md_seq.contains("orphan-before-key"));
+    assert!(md_seq.contains("  - keep-alpha"), "md_seq={md_seq}");
+
+    // 4. Deterministic ELOOP symlink-loop checks for has_folder_access_rulebook regardless of UID (p9/specialist-batched#4, #5).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let loop_root = tempdir().unwrap();
+        let gbrain_sym = loop_root.path().join(".gbrain");
+        symlink(&gbrain_sym, &gbrain_sym).unwrap();
+        assert!(gbrain_next::has_folder_access_rulebook(loop_root.path()).is_err());
+
+        let top_loop = tempdir().unwrap();
+        let self_dir = top_loop.path().join("self");
+        symlink(&self_dir, &self_dir).unwrap();
+        assert!(gbrain_next::has_folder_access_rulebook(&self_dir).is_err());
+    }
+}
