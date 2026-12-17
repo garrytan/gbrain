@@ -47,7 +47,7 @@ let replayFault: PurgeReplayFault | null = null;
 /** Forced-probe seam (section 11): a deliberately broken replay the restore probes must catch. Null restores it. */
 export function __setPurgeReplayFaultForTests(fault: PurgeReplayFault | null): void { replayFault = fault; }
 
-export interface PurgeMirrorFact { fact_hash: string; visibility: string; subject: string }
+export interface PurgeMirrorFact { fact_hash: string; visibility: string; subject: string; partial?: true }
 export interface PurgeMirrorIntent {
   kind: 'intent'; request: string; request_id: string; source_id: string; source_incarnation: string; scope: 'fact' | 'page';
   recorded_at: string; purge_epoch: number; slug?: string; content_hashes?: string[]; facts: PurgeMirrorFact[]; takes: string[]; lifetimes: string[];
@@ -192,10 +192,7 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   if (intent.content_hashes?.length) {
     await tx.replayPagePurges({ source_id: src, content_hashes: intent.content_hashes, slug: intent.slug, request: intent.request });
   }
-  const ownIntentFacts = intent.scope === 'page' && intent.slug
-    ? intent.facts.filter(f => f.subject === intent.slug || f.subject === '*')
-    : intent.facts;
-  const fps = [...new Set([...ownIntentFacts.map(f => f.fact_hash), ...intent.takes])];
+  const fps = [...new Set([...intent.facts.filter(f => !f.partial).map(f => f.fact_hash), ...intent.takes])];
   let claims: string[] = [];
   let pageReplayNeedles: string[] = [];
   let pageReplaySegmentClaims: string[] = [];
@@ -212,7 +209,9 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
     restoredPage = restored;
     if (restored) {
       if (ledger) lifetimes = [...new Set([...lifetimes, ...await pageLifetimesOf(tx, src, restored.slug, restored.id)])];
-      claims = (await pagePurgeClaims(tx, { sourceId: src, slug: restored.slug, pageId: restored.id, lifetimes: ledger ? lifetimes : [] })).claims;
+      const pageClaims = await pagePurgeClaims(tx, { sourceId: src, slug: restored.slug, pageId: restored.id, lifetimes: ledger ? lifetimes : [] });
+      claims = pageClaims.claims;
+      for (const fp of pageClaims.fps) if (!fps.includes(fp)) fps.push(fp);
       const { deletePurgedPage, readPurgeClaims, readSegmentClaims, sweepPurgedPage } = await import('../persistence/page-purge.ts');
       const { factRows, takeRows, needles: pageNeedles } = await readPurgeClaims(tx, src, restored.slug, restored.id);
       pageReplayNeedles = pageNeedles;

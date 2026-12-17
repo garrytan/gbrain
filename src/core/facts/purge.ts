@@ -47,7 +47,7 @@ import { cancelRequestsHoldingStagings, findRequestsCarrying, findRequestsHoldin
 import { withPageTierKept } from '../trust/fence-append.ts';
 import { rebuildPendingPageProjections } from '../page-state/projections.ts';
 import { buildSegmentedProjection } from '../page-body/projection.ts';
-import { liveStagingSql } from '../page-body/schema.ts';
+import { liveStagingSql, stagingNeedsTextSql } from '../page-body/schema.ts';
 import { escapeFenceCell } from '../fence-shared.ts';
 import { holdingSlugSql } from '../facts-fence.ts';
 import { carriesClaimSql, claimNeedles, purgeCompletion, reasonNeedle, verifyFactPurge, type PurgeReceipt, type StoreCount } from './purge-verify.ts';
@@ -361,12 +361,15 @@ export async function redactPageVersions(
 ): Promise<{ redacted: number; prose: Array<{ slug: string; version_id: number }>; segmentedPages: number[]; replaced: Uint8Array[] }> {
   const [needle, escaped] = claimNeedles(claim);
   const scopedOnly = opts.scopedOnly === true;
-  // GBRA-217 (A7): a change reason quoting the claim, on inline and segmented snapshots alike, wherever its page is.
-  const reasons = scopedOnly
-    ? new Set<number>()
-    : new Set((await tx.executeRaw<{ id: number }>(`UPDATE page_versions v SET change_reason = '[purged]' FROM pages p
+  // GBRA-217 (A7): a change reason quoting the claim, on inline and segmented snapshots alike, wherever its page is (scoped to pageIds when scopedOnly).
+  const reasons = new Set((await tx.executeRaw<{ id: number }>(
+    scopedOnly
+      ? `UPDATE page_versions v SET change_reason = '[purged]' FROM pages p
+    WHERE p.id = v.page_id AND p.source_id = $1 AND v.page_id = ANY($4::int[]) AND (strpos(lower(v.change_reason), $2) > 0 OR strpos(lower(v.change_reason), $3) > 0) RETURNING v.id`
+      : `UPDATE page_versions v SET change_reason = '[purged]' FROM pages p
     WHERE p.id = v.page_id AND p.source_id = $1 AND (strpos(lower(v.change_reason), $2) > 0 OR strpos(lower(v.change_reason), $3) > 0) RETURNING v.id`,
-  [sourceId, needle, reasonNeedle(claim)])).map(row => Number(row.id)));
+    scopedOnly ? [sourceId, needle, reasonNeedle(claim), pageIds] : [sourceId, needle, reasonNeedle(claim)],
+  )).map(row => Number(row.id)));
   let redacted = reasons.size;
   const prose: Array<{ slug: string; version_id: number }> = [];
   await rewriteVersionBodies<{ metadata: boolean }>(tx, {
@@ -424,8 +427,9 @@ export async function redactPageVersions(
  * by the plan (`stagingsHoldingClaim`), so no write in flight still needs it. The restore-time purge replay runs it too.
  */
 export async function purgeSegmentStorage(tx: BrainEngine, sourceId: string, claim: string, plan: Pick<PurgePlan, 'stagings' | 'held'>, pageIds: number[],
-  replaced: Uint8Array[], ownRequest: string):
+  replaced: Uint8Array[], ownRequest: string, opts: { scopedOnly?: boolean } = {}):
   Promise<{ texts: number; stagings: number; parts: number; cancelled: number }> {
+  const scopedOnly = opts.scopedOnly === true;
   const cancelled = await cancelRequestsHoldingStagings(tx, plan.held, ownRequest);
   let parts = 0;
   const staged: number[] = [];
@@ -437,11 +441,21 @@ export async function purgeSegmentStorage(tx: BrainEngine, sourceId: string, cla
   for (const pageId of new Set([...pageIds, ...staged])) await tx.sweepSegments({ pageId });
   // The cached view digests (sizes and sha256 of a read view) of the rewritten bodies describe pre-purge text.
   if (pageIds.length) await tx.executeRaw('DELETE FROM page_view_digests WHERE page_id=ANY($1::int[])', [pageIds]);
-  const texts = (await tx.executeRaw(`DELETE FROM page_segment_texts d WHERE (d.source_id,d.sha256) IN (SELECT t.source_id,t.sha256 FROM page_segment_texts t
-      WHERE t.source_id=$1 AND NOT EXISTS (SELECT 1 FROM page_body_manifest m WHERE m.source_id=t.source_id AND m.sha256=t.sha256) OFFSET 0)
-    AND (d.sha256=ANY(SELECT decode(h,'hex') FROM unnest($2::text[]) AS h) OR strpos(lower(convert_from(d.body,'UTF8')),$3)>0
-      OR strpos(lower(convert_from(d.body,'UTF8')),$4)>0) RETURNING 1`,
-  [sourceId, replaced.map(sha => Buffer.from(sha).toString('hex')), claim.toLowerCase(), escapeFenceCell(claim).toLowerCase()])).length;
+  const replacedHex = replaced.map(sha => Buffer.from(sha).toString('hex'));
+  const texts = scopedOnly && !replacedHex.length
+    ? 0
+    : (await tx.executeRaw(
+      scopedOnly
+        ? `DELETE FROM page_segment_texts d WHERE (d.source_id,d.sha256) IN (SELECT t.source_id,t.sha256 FROM page_segment_texts t
+          WHERE t.source_id=$1 AND NOT EXISTS (SELECT 1 FROM page_body_manifest m WHERE m.source_id=t.source_id AND m.sha256=t.sha256)
+            AND NOT ${stagingNeedsTextSql('t')} OFFSET 0)
+        AND d.sha256=ANY(SELECT decode(h,'hex') FROM unnest($2::text[]) AS h) RETURNING 1`
+        : `DELETE FROM page_segment_texts d WHERE (d.source_id,d.sha256) IN (SELECT t.source_id,t.sha256 FROM page_segment_texts t
+        WHERE t.source_id=$1 AND NOT EXISTS (SELECT 1 FROM page_body_manifest m WHERE m.source_id=t.source_id AND m.sha256=t.sha256) OFFSET 0)
+      AND (d.sha256=ANY(SELECT decode(h,'hex') FROM unnest($2::text[]) AS h) OR strpos(lower(convert_from(d.body,'UTF8')),$3)>0
+        OR strpos(lower(convert_from(d.body,'UTF8')),$4)>0) RETURNING 1`,
+      scopedOnly ? [sourceId, replacedHex] : [sourceId, replacedHex, claim.toLowerCase(), escapeFenceCell(claim).toLowerCase()],
+    )).length;
   return { texts, stagings: plan.stagings.length, parts, cancelled };
 }
 

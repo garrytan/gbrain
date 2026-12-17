@@ -8,7 +8,7 @@
  * is set (listed in test/postgres-unit-arms.txt).
  */
 import { describe, expect, test } from 'bun:test';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -3009,6 +3009,103 @@ for (const backend of testBackends()) {
       expect(leakingVersions.length).toBe(0);
     }, dbOpts), 120_000);
 
+    test('Review R10: disjoint-subject surviving copy preserves write_gate_holds, and scoped segment cleanup preserves live staging text', () => managedBrain(async ({ engine, ctx }) => {
+      const MEMBER_PAGE = 'memory/members/alice-r10-example';
+      const SOURCE_C = 'meetings/q4-live-c-r10-example';
+      const DISJOINT_CLAIM = 'Disjoint-subject claim surviving on member page but purged on target B.';
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: { slug: SOURCE_A, request_id: randomUUID(), content: pageWithFacts('Q4 Review', 'meeting', 'Confidential A.', []) },
+      });
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: { slug: SOURCE_C, request_id: randomUUID(), content: pageWithFacts('Q4 Live C', 'meeting', 'Live C.', []) },
+      });
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: {
+          slug: MEMBER_PAGE,
+          request_id: randomUUID(),
+          content: pageWithFacts('Alice R10', 'person', 'Member page.', [
+            fenceRow(1, DISJOINT_CLAIM, { context: `${SOURCE_A} + ${SOURCE_C}` }),
+            fenceRow(2, DIRECT_CLAIM, { context: 'owner note' }),
+          ]),
+        },
+      });
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: {
+          slug: TARGET_B,
+          request_id: randomUUID(),
+          content: pageWithFacts('Acme Example', 'company', 'Target B.', [
+            fenceRow(1, DISJOINT_CLAIM, { context: SOURCE_A }),
+            fenceRow(2, DIRECT_CLAIM, { context: 'owner note' }),
+          ]),
+        },
+      });
+      await runExtractFacts(engine, { sourceId: 'default', slugs: [MEMBER_PAGE, TARGET_B], deferEmbedding: true });
+
+      const srcAId = await pageId(engine, SOURCE_A);
+      const srcCId = await pageId(engine, SOURCE_C);
+      const [fMember] = await factByClaim(engine, MEMBER_PAGE, DISJOINT_CLAIM);
+      const [fTarget] = await factByClaim(engine, TARGET_B, DISJOINT_CLAIM);
+      await linkFactToPages(engine, Number(fMember!.id), [srcAId, srcCId]);
+      await linkFactToPages(engine, Number(fTarget!.id), [srcAId]);
+
+      // Seed a live write_gate_hold on MEMBER_PAGE and an open live staging pinning DISJOINT_CLAIM in page_segment_texts.
+      await engine.executeRaw(
+        `INSERT INTO write_gate_holds(kind, source_id, slug, fingerprint, detector_version, tier, payload)
+         VALUES ('fact', 'default', $1, gbrain_fact_fingerprint($2), 1, 'untrusted', $3::text::jsonb)`,
+        [MEMBER_PAGE, DISJOINT_CLAIM, JSON.stringify({ fact: DISJOINT_CLAIM })],
+      );
+      const stagingId = randomUUID();
+      const segBody = Buffer.from(`Live staged text carrying ${DISJOINT_CLAIM}\n`, 'utf8');
+      const segShaHex = createHash('sha256').update(segBody).digest('hex');
+      const memberPageId = await pageId(engine, MEMBER_PAGE);
+      const incarnation = randomUUID();
+      const snapMember = await engine.readPageSnapshot(MEMBER_PAGE, { sourceId: 'default' });
+      await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+        await tx.executeRaw(
+          `INSERT INTO page_segment_texts(source_id, sha256, byte_len, line_count, body) VALUES ('default', decode($1, 'hex'), $2, 1, $3) ON CONFLICT DO NOTHING`,
+          [segShaHex, segBody.length, segBody],
+        );
+        await tx.executeRaw(
+          `INSERT INTO page_body_stagings(id, kind, principal_kind, principal_id, client_request_id, source_id, source_incarnation, slug, page_id, mode, base_revision, base_generation, declared_bytes, declared_sha256, reserved_bytes, state, idle_expires_at, hard_expires_at)
+           VALUES ($1::uuid, 'upload', 'local_cli', $2, $3::uuid, 'default', $4::uuid, $5, $6, 'replace', $7::uuid, 0, $8, decode($9, 'hex'), $8, 'open', now() + interval '1 hour', now() + interval '2 hours')`,
+          [stagingId, randomUUID(), randomUUID(), incarnation, MEMBER_PAGE, memberPageId, snapMember!.revision, segBody.length, segShaHex],
+        );
+        await tx.executeRaw(
+          `INSERT INTO page_body_staging_texts(staging_id, source_id, sha256) VALUES ($1::uuid, 'default', decode($2, 'hex'))`,
+          [stagingId, segShaHex],
+        );
+      }, TEST_WRITE_ATTRIBUTION));
+
+      const snapA = await engine.readPageSnapshot(SOURCE_A, { sourceId: 'default' });
+      await submitPageMutation(ctx, {
+        operation: 'delete_page',
+        params: { slug: SOURCE_A, purge: true, request_id: randomUUID(), expected_revision: snapA!.revision },
+      });
+
+      // TARGET_B is tombstoned & redacted, while MEMBER_PAGE's live write_gate_hold and live staging text survive.
+      const purges = await engine.executeRaw<{ subject: string }>(
+        `SELECT subject FROM fact_purges WHERE source_id = 'default' AND fact_hash = gbrain_fact_fingerprint($1) ORDER BY subject`,
+        [DISJOINT_CLAIM],
+      );
+      expect(purges.map(r => r.subject)).toEqual([TARGET_B]);
+
+      const holds = await engine.executeRaw<{ id: number }>(
+        `SELECT id FROM write_gate_holds WHERE source_id = 'default' AND slug = $1 AND fingerprint = gbrain_fact_fingerprint($2)`,
+        [MEMBER_PAGE, DISJOINT_CLAIM],
+      );
+      expect(holds.length).toBe(1);
+
+      const segStillExists = await engine.executeRaw<{ n: string }>(
+        `SELECT count(*)::text AS n FROM page_segment_texts WHERE source_id = 'default' AND sha256 = decode($1, 'hex')`,
+        [segShaHex],
+      );
+      expect(Number(segStillExists[0]?.n ?? 0)).toBe(1);
+    }, dbOpts), 120_000);
+
     if (backend === 'postgres') {
       test('restricted NOBYPASSRLS role without needs_rederive SELECT policy fails closed in extract_facts reconciliation and works once policy is granted', async () => {
         const { engine, close } = await isolatedSharedSkillsEngine(process.env.DATABASE_URL);
@@ -3100,11 +3197,16 @@ for (const backend of testBackends()) {
 describe('#12022 restore replay of page purge scrubs derived target page B (pglite)', () => {
   test('restoring a pre-purge backup replays page purge onto page B fence and blocks extract_facts resurrection', async () => {
     const restoreSource = 'purge-restore-12022';
+    const CROSS_ENTITY_OWN_CLAIM = 'Cross-entity meeting claim owned by SOURCE_A about TARGET_B.';
     await withFileBeliefBrain(restoreSource, async fb => {
       await fb.open(async b => {
-        await b.put(SOURCE_A, beliefPage({ prose: 'Confidential Q4 meeting notes.' }));
+        await b.put(SOURCE_A, beliefPage({ facts: [CROSS_ENTITY_OWN_CLAIM], prose: 'Confidential Q4 meeting notes.' }));
         await b.put(TARGET_B, beliefPage({ facts: [DERIVED_CLAIM, DIRECT_CLAIM], prose: 'Acme overview.' }));
         const srcId = await pageId(b.engine, SOURCE_A, b.sourceId);
+        const [fOwn] = await factByClaim(b.engine, SOURCE_A, CROSS_ENTITY_OWN_CLAIM, b.sourceId);
+        await b.engine.transaction(tx => withCoordinatedWrite(tx, [b.sourceId], async () => {
+          await tx.executeRaw(`UPDATE facts SET entity_slug = $1 WHERE id = $2`, [TARGET_B, Number(fOwn!.id)]);
+        }, TEST_WRITE_ATTRIBUTION));
         const [fDerived] = await factByClaim(b.engine, TARGET_B, DERIVED_CLAIM, b.sourceId);
         await linkFactToPages(b.engine, Number(fDerived!.id), [srcId], b.sourceId);
       });
@@ -3135,6 +3237,11 @@ describe('#12022 restore replay of page purge scrubs derived target page B (pgli
         );
         expect(restoredChunks.length).toBeGreaterThan(0);
         expect(restoredChunks.map(c => c.chunk_text).join('\n')).toContain(DIRECT_CLAIM);
+        const unredactedOwnBelief = await restoredBrain.engine.executeRaw<{ id: number }>(
+          `SELECT id FROM belief_events WHERE source_id = $1 AND claim_fp = gbrain_fact_fingerprint($2) AND (purged = FALSE OR value IS NOT NULL)`,
+          [restoreSource, CROSS_ENTITY_OWN_CLAIM],
+        );
+        expect(unredactedOwnBelief.length).toBe(0);
         expect(restoredChunks.map(c => c.chunk_text).join('\n')).not.toContain(DERIVED_CLAIM);
         await runExtractFacts(restoredBrain.engine, { sourceId: restoreSource, slugs: [TARGET_B], deferEmbedding: true });
         expect(await liveClaimsOn(restoredBrain.engine, TARGET_B, restoreSource)).toEqual([DIRECT_CLAIM]);

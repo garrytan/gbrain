@@ -67,7 +67,7 @@ import { pageChangeReasons, requestsRecordingReasons, stripPageGitNotes } from '
 import { assertHeldPageKeys } from '../page-state/guards.ts';
 import { clearOwedPurges, recordOwedPurge } from './derived-origin-hold.ts';
 import { noteBelief } from '../belief/ledger.ts';
-import { appendPurgeIntent } from '../belief/purge-mirror.ts';
+import { appendPurgeIntent, type PurgeMirrorFact } from '../belief/purge-mirror.ts';
 import { scrubPurgedSlugs } from '../feedback/store.ts';
 import { scrubPurgedNameStores } from './purge-name-stores.ts';
 import { scrubPurgedSlugStores } from './purge-slug-stores.ts';
@@ -660,12 +660,13 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   }
   if (!retention) {
     const mirrorFactSeen = new Set(mirrorFacts.map(f => `${f.visibility}\u0000${f.subject}\u0000${f.fact_hash}`));
-    const allMirrorFacts = [...mirrorFacts];
+    const derivedFullHashes = new Set(derivedScrub.tombstonedHashes);
+    const allMirrorFacts: PurgeMirrorFact[] = [...mirrorFacts];
     for (const f of derivedScrub.tombstonedFacts) {
       const k = `${f.visibility}\u0000${f.subject}\u0000${f.fact_hash}`;
       if (mirrorFactSeen.has(k)) continue;
       mirrorFactSeen.add(k);
-      allMirrorFacts.push(f);
+      allMirrorFacts.push(derivedFullHashes.has(f.fact_hash) ? f : { ...f, partial: true });
     }
     appendPurgeIntent({ request: row.id, request_id: row.request_id, source_id: sourceId, source_incarnation: row.source_incarnation,
       scope: 'page', slug, purge_epoch: epoch, content_hashes: [...hashes], facts: allMirrorFacts, takes: mirrorTakes, lifetimes });

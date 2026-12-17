@@ -490,7 +490,7 @@ async function redactDerivedTargetVersions(
       const staged = fullClaimSet.has(claim)
         ? await stagingsHoldingClaim(tx, opts.sourceId, claim)
         : { stagings: [], held: [] };
-      await purgeSegmentStorage(tx, opts.sourceId, claim, staged, segList, replaced, opts.requestId);
+      await purgeSegmentStorage(tx, opts.sourceId, claim, staged, segList, replaced, opts.requestId, { scopedOnly: !fullClaimSet.has(claim) });
     }
     if (segSet.size && opts.recordDerivationSweep !== false && allClaimPageIds.size && allDerivationClaims.size) {
       await recordDerivationPurge(tx, opts.requestId, opts.sourceId, [...allClaimPageIds], [...allDerivationClaims]);
@@ -516,12 +516,69 @@ export interface ScrubDerivedPageFactsOpts {
   requireHeldPageKeys?: boolean;
 }
 
+async function findSurvivingFactHashes(
+  tx: BrainEngine,
+  sourceId: string,
+  facts: readonly DerivedFactRow[],
+  hasSurvivingInput: ReadonlySet<number>,
+  collidingIds: ReadonlySet<number>,
+  excludedFactIds: readonly number[],
+  excludeSlugs: ReadonlySet<string>,
+  deletedTargetSlugs: ReadonlySet<string>,
+): Promise<Set<string>> {
+  const surviving = new Set<string>();
+  const candidates = new Set<string>();
+  for (const f of facts) {
+    const id = Number(f.id);
+    if (hasSurvivingInput.has(id) || collidingIds.has(id)) {
+      if (!f.source_markdown_slug || (!excludeSlugs.has(f.source_markdown_slug) && !deletedTargetSlugs.has(f.source_markdown_slug))) {
+        surviving.add(f.fact_hash);
+      }
+    } else {
+      candidates.add(f.fact_hash);
+    }
+  }
+  const toCheck = [...candidates].filter(h => !surviving.has(h));
+  if (!toCheck.length) return surviving;
+  const excludeSlugList = [...excludeSlugs].sort(byCodepoint);
+  const rows = await tx.executeRaw<{ fact_hash: string }>(
+    `SELECT DISTINCT gbrain_fact_fingerprint(other.fact) AS fact_hash
+       FROM facts other
+       LEFT JOIN pages op
+         ON other.source_markdown_slug IS NOT NULL
+        AND op.source_id = other.source_id
+        AND op.slug = other.source_markdown_slug
+      WHERE other.source_id = $1
+        AND gbrain_fact_fingerprint(other.fact) = ANY($2::text[])
+        AND other.expired_at IS NULL
+        AND NOT (other.id = ANY($3::bigint[]))
+        AND (${notExcludedSlugSql('other', '$4')})
+        AND NOT EXISTS (
+          SELECT 1 FROM unnest($4::text[]) AS ex(slug)
+           WHERE ${extractedFromPageSql('other', 'ex.slug')}
+        )
+        AND NOT ${outcomeMarkerSql('other')}
+        AND (other.source_markdown_slug IS NULL OR (op.id IS NOT NULL AND op.deleted_at IS NULL))
+        AND ${REDERIVE_READABLE_SQL}
+        AND NOT EXISTS (
+          SELECT 1 FROM needs_rederive nr
+           WHERE nr.derived_table = 'facts'
+             AND nr.derived_id = other.id::text
+             AND nr.reason <> 'input_lowered'
+        )`,
+    [sourceId, toCheck, excludedFactIds, excludeSlugList],
+  );
+  for (const r of rows) surviving.add(r.fact_hash);
+  return surviving;
+}
+
 function planDerivedFactTombstones(
   facts: readonly DerivedFactRow[],
   hasSurvivingInput: ReadonlySet<number>,
   collidingIds: ReadonlySet<number>,
   excludeSlugs: ReadonlySet<string>,
   deletedTargetSlugs: ReadonlySet<string>,
+  survivingFactHashes: ReadonlySet<string>,
 ) {
   const survivingSupportKeys = new Set<string>();
   const survivingWildcardKeys = new Set<string>();
@@ -562,8 +619,10 @@ function planDerivedFactTombstones(
     tombstonedAnySubjectIds.add(id);
     if (unsuppressedSubjects.length === subjects.length) {
       tombstonedFactIds.push(id);
-      tombstonedClaimsSet.add(f.fact);
-      tombstonedHashesSet.add(f.fact_hash);
+      if (!survivingFactHashes.has(f.fact_hash)) {
+        tombstonedClaimsSet.add(f.fact);
+        tombstonedHashesSet.add(f.fact_hash);
+      }
     }
     if (f.source_markdown_slug && unsuppressedSubjects.includes(f.source_markdown_slug)) {
       let claims = tombstonedBySlug.get(f.source_markdown_slug);
@@ -676,6 +735,9 @@ export async function scrubDerivedPageFacts(
     }
   }
 
+  const survivingFactHashes = await findSurvivingFactHashes(
+    tx, opts.sourceId, facts, hasSurvivingInput, collidingIds, excludedFactIds, opts.excludeSlugs, deletedTargetSlugs,
+  );
   const {
     hasSurvivingSupport,
     tombstonedKeySet,
@@ -686,7 +748,7 @@ export async function scrubDerivedPageFacts(
     tombstonedClaimsSet,
     tombstonedHashesSet,
     tombstonedBySlug,
-  } = planDerivedFactTombstones(facts, hasSurvivingInput, collidingIds, opts.excludeSlugs, deletedTargetSlugs);
+  } = planDerivedFactTombstones(facts, hasSurvivingInput, collidingIds, opts.excludeSlugs, deletedTargetSlugs, survivingFactHashes);
   await insertDerivedFactPurges(tx, opts, tombstonedFacts);
 
   const detachedRows = await tx.executeRaw<{ id: number }>(
