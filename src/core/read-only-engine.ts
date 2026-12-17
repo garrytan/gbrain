@@ -211,7 +211,12 @@ const ALLOWED_READ_SQL_LEADS: ReadonlySet<string> = new Set([
   'SHOW',
   'EXPLAIN',
   'SET',
+  'DECLARE',
+  'FETCH',
+  'CLOSE',
 ]);
+
+const ALLOWED_CURSOR_QUERY_LEADS: ReadonlySet<string> = new Set(['SELECT', 'WITH', 'VALUES', 'TABLE']);
 
 const ALLOWED_SET_LOCAL_GUCS: ReadonlySet<string> = new Set([
   'statement_timeout',
@@ -383,6 +388,50 @@ function isAllowedReadOnlySet(toks: readonly SqlToken[]): boolean {
   return remaining.every(t => !t.quoted && /^[0-9.+-]+$/.test(t.text));
 }
 
+function isSqlIdentToken(t: SqlToken | undefined): boolean {
+  return Boolean(t && (t.quoted || /^[A-Za-z_][A-Za-z0-9_$]*$/.test(t.text)));
+}
+
+function isAllowedReadOnlyDeclare(toks: readonly SqlToken[]): boolean {
+  if (tokKw(toks[0]) !== 'DECLARE' || !isSqlIdentToken(toks[1])) return false;
+  let i = 2;
+  if (tokKw(toks[i]) === 'BINARY') i++;
+  if (tokKw(toks[i]) === 'ASENSITIVE' || tokKw(toks[i]) === 'INSENSITIVE') i++;
+  if (tokKw(toks[i]) === 'NO' && tokKw(toks[i + 1]) === 'SCROLL') i += 2;
+  else if (tokKw(toks[i]) === 'SCROLL') i++;
+  if (tokKw(toks[i]) !== 'CURSOR') return false;
+  i++;
+  if (tokKw(toks[i]) === 'WITHOUT' && tokKw(toks[i + 1]) === 'HOLD') i += 2;
+  if (tokKw(toks[i]) !== 'FOR') return false;
+  const qFirst = toks[i + 1];
+  return Boolean(qFirst && (qFirst.text === '(' || ALLOWED_CURSOR_QUERY_LEADS.has(tokKw(qFirst))));
+}
+
+function isAllowedReadOnlyFetch(toks: readonly SqlToken[]): boolean {
+  if (tokKw(toks[0]) !== 'FETCH') return false;
+  let i = 1;
+  const d1 = tokKw(toks[i]);
+  if (d1 === 'NEXT' || d1 === 'PRIOR' || d1 === 'FIRST' || d1 === 'LAST' || d1 === 'ALL') {
+    i++;
+  } else if (d1 === 'FORWARD' || d1 === 'BACKWARD') {
+    i++;
+    if (tokKw(toks[i]) === 'ALL' || (toks[i] && !toks[i]!.quoted && /^[0-9]+$/.test(toks[i]!.text))) i++;
+  } else if (d1 === 'ABSOLUTE' || d1 === 'RELATIVE') {
+    i++;
+    if (toks[i]?.text === '-' && !toks[i]!.quoted) i++;
+    if (!toks[i] || toks[i]!.quoted || !/^[0-9]+$/.test(toks[i]!.text)) return false;
+    i++;
+  } else if (toks[i] && !toks[i]!.quoted && /^[0-9]+$/.test(toks[i]!.text)) {
+    i++;
+  }
+  if (tokKw(toks[i]) === 'FROM' || tokKw(toks[i]) === 'IN') i++;
+  return i === toks.length - 1 && isSqlIdentToken(toks[i]);
+}
+
+function isAllowedReadOnlyClose(toks: readonly SqlToken[]): boolean {
+  return tokKw(toks[0]) === 'CLOSE' && toks.length === 2 && isSqlIdentToken(toks[1]);
+}
+
 function hasRowLockClause(toks: readonly SqlToken[]): boolean {
   for (let i = 0; i < toks.length; i++) {
     if (tokKw(toks[i]) !== 'FOR') continue;
@@ -425,6 +474,15 @@ export function assertReadOnlySql(sql: string, member: string, reason: string, p
     }
     if (lead === 'SET' && !isAllowedReadOnlySet(toks)) {
       throw new ReadOnlyEngineViolationError(member, reason, 'disallowed SET statement in read-only mode');
+    }
+    if (lead === 'DECLARE' && !isAllowedReadOnlyDeclare(toks)) {
+      throw new ReadOnlyEngineViolationError(member, reason, 'disallowed DECLARE cursor statement in read-only mode');
+    }
+    if (lead === 'FETCH' && !isAllowedReadOnlyFetch(toks)) {
+      throw new ReadOnlyEngineViolationError(member, reason, 'disallowed FETCH statement in read-only mode');
+    }
+    if (lead === 'CLOSE' && !isAllowedReadOnlyClose(toks)) {
+      throw new ReadOnlyEngineViolationError(member, reason, 'disallowed CLOSE statement in read-only mode');
     }
     if (hasRowLockClause(toks)) {
       throw new ReadOnlyEngineViolationError(member, reason, 'row-locking SELECT clause disallowed in read-only mode');
@@ -644,7 +702,7 @@ export function createReadOnlyEngine(
   const base = unwrapReadOnlyEngine(engine);
   const outerOnViolation = existingMeta?.opts?.onViolation;
   const innerOnViolation = opts?.onViolation;
-  const onViolation = outerOnViolation && innerOnViolation
+  const onViolation = outerOnViolation && innerOnViolation && outerOnViolation !== innerOnViolation
     ? (err: ReadOnlyEngineViolationError) => { outerOnViolation(err); innerOnViolation(err); }
     : innerOnViolation ?? outerOnViolation;
   const normalizedOpts: ReadOnlyEngineOptions | undefined = (onViolation || allowApproval || allowAudit || noDisconnect)

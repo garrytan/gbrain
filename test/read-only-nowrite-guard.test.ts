@@ -350,8 +350,8 @@ describe('shared read-only engine member & SQL classification', () => {
       "SELECT pg_logical_slot_get_changes('slot', NULL, NULL)",
       "SELECT currval('pages_id_seq')",
       'SELECT lastval()',
-      "SELECT 1; DELETE FROM pages WHERE slug = 'a'",
-      'SELECT 1 /* unterminated',
+      "SELECT 1; DELETE FROM pages WHERE slug = 'a'", 'SELECT 1 /* unterminated',
+      'DECLARE c CURSOR WITH HOLD FOR SELECT 1', 'DECLARE c NO SCROLL CURSOR FOR SELECT 1 FROM pages FOR UPDATE', 'FETCH 1 FROM c; DELETE FROM pages',
     ];
     for (const sql of blocked) {
       expect(() => assertReadOnlySql(sql, 'executeRaw', 'unit')).toThrow(ReadOnlyEngineViolationError);
@@ -383,7 +383,7 @@ describe('shared read-only engine member & SQL classification', () => {
       'SET LOCAL jit = off',
       "SELECT set_config('statement_timeout', '5000ms', true)",
       "SELECT set_config('plan_cache_mode', 'force_generic_plan', true)",
-      'SHOW server_version',
+      'SHOW server_version', 'DECLARE sync_pass_pages NO SCROLL CURSOR FOR SELECT 1', 'FETCH 2000 FROM sync_pass_pages', 'CLOSE sync_pass_pages',
     ];
     for (const sql of allowed) {
       expect(() => assertReadOnlySql(sql, 'executeRaw', 'unit')).not.toThrow();

@@ -97,6 +97,11 @@ describe.skipIf(!hasDatabase())('shared read-only / preview / dry-run no-write g
         await tx.executeRaw('SELECT 1');
         const snap = await readProjectionSnapshot(tx, 'notes/pg-seed', seeded!.source_id, { allowUnsealed: true });
         expect(snap?.snapshot.page.slug).toBe('notes/pg-seed');
+        await tx.executeRaw('SET LOCAL cursor_tuple_fraction = 1');
+        await tx.executeRaw("DECLARE sync_pass_pages NO SCROLL CURSOR FOR SELECT slug FROM pages WHERE slug = $1", ['notes/pg-seed']);
+        const fetched = await tx.executeRaw<{ slug: string }>('FETCH 10 FROM sync_pass_pages');
+        expect(fetched.map(r => r.slug)).toEqual(['notes/pg-seed']);
+        await tx.executeRaw('CLOSE sync_pass_pages');
       });
       const settled = await settleEmbeddingEffect(guarded, { effect_id: '999999', state: 'failed', attempts: 1 }, { dryRun: true, config: null, hostId: 'host-example' });
       expect(settled).toEqual({ outcome: 'changed_since_preview' });
