@@ -1,0 +1,5 @@
+**Scoped keyword search and counts stay fast on PGLite and Postgres when one source holds the brain's pages.**
+
+### Fixed
+- Short-circuited source-only broad-scope detection in keyword page and count statements when no soft-deleted tombstones exist and every other registered source has zero rows in `pages` (guarded so row-level security and narrow `app.scopes` sessions remain fail-closed, while source-plus-type scopes continue to evaluate live type share), skipping the 1,000-row offset scan and 64-point primary-key probe.
+- Materialized the broad-scope check once per statement and shared a single `CROSS JOIN LATERAL` visibility probe across candidate arms in `buildKeywordCountStatement` and `buildKeywordPagesStatement`, and collapsed positive-boost narrow page candidates per `(page_id, body_generation)` before visibility probing in `buildKeywordPagesStatement` (narrow counts already select one earliest generation per page), cutting cold query planning overhead and per-chunk visibility lookups while keeping every GIN candidate fence, bulk-delete guard, and `body_generation` filter intact.
