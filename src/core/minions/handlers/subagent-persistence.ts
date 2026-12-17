@@ -60,6 +60,7 @@ export interface PriorToolV2Row {
   stableKey: string;
   message_idx: number;
   ordinal: number | null;
+  tool_name: string;
   status: 'pending' | 'complete' | 'failed';
   output: unknown;
   error: string | null;
@@ -132,6 +133,7 @@ export async function loadPriorToolsV2(engine: BrainEngine, jobId: number): Prom
       stableKey,
       message_idx: r.message_idx as number,
       ordinal: (r.ordinal as number | null) ?? null,
+      tool_name: r.tool_name as string,
       status: r.status as 'pending' | 'complete' | 'failed',
       output: r.output == null ? null : parseJsonbColumn(r.output),
       error: (r.error as string | null) ?? null,

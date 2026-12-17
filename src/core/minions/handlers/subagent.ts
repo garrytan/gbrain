@@ -72,6 +72,7 @@ import {
   finalizeWriteAccounting,
 } from './subagent-persistence.ts';
 import {
+  buildPersistedExecIndex,
   DoomLoopTracker,
   doomLoopStopToDiagnostic,
   extractFrozenDoomLoopConfig,
@@ -625,9 +626,9 @@ export function makeSubagentHandler(deps: SubagentDeps) {
       });
     }
 
-    // ── Load prior state (replay) ───────────────────────────
-    const priorMessages = await loadPriorMessages(engine, ctx.id);
+    // ── Load prior state (replay) — tools BEFORE messages (reverse D11 write order) ──
     const priorTools = await loadPriorTools(engine, ctx.id);
+    const priorMessages = await loadPriorMessages(engine, ctx.id);
 
     // Token rollup.
     const tokenTotals = { in: 0, out: 0, cache_read: 0, cache_create: 0 };
@@ -991,7 +992,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
         turnIdx,
         toolUses,
         toolDefs,
-        execIndex: replay.execIndex,
+        execIndex: buildPersistedExecIndex([]),
         tracker: doomTracker,
         emitToolHeartbeats: true,
       });
@@ -1121,9 +1122,10 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
     });
   }
 
-  // Load prior state (replay support via D5 shim for legacy v1 rows).
-  const priorMessages = await loadPriorMessages(engine, ctx.id);
+  // Load prior state (tools BEFORE messages, reversing D11 write order so a
+  // concurrent worker's new tool row cannot land in priorTools without its turn).
   const priorTools = await loadPriorToolsV2(engine, ctx.id);
+  const priorMessages = await loadPriorMessages(engine, ctx.id);
   const priorToolsByStableKey = new Map<string, { status: 'pending' | 'complete' | 'failed'; output?: unknown; error?: string }>();
   for (const row of priorTools) {
     priorToolsByStableKey.set(row.stableKey, {
@@ -1319,7 +1321,10 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
       );
       if (rows.length === 0) {
         const prior = (await loadPriorToolsV2(engine, ctx.id)).find(r => r.message_idx === messageIdx && r.ordinal === ordinal);
-        if (prior && priorToolsByStableKey.has(prior.stableKey)) return { gbrainToolUseId: prior.stableKey };
+        if (prior && prior.tool_name === toolName && priorToolsByStableKey.has(prior.stableKey) && !(prior.status === 'pending' && prior.stableKey.startsWith('legacy:'))) {
+          priorToolsByStableKey.set(prior.stableKey, { status: prior.status, output: prior.output, error: prior.error ?? undefined });
+          return { gbrainToolUseId: prior.stableKey };
+        }
         throw new Error(`concurrent tool execution conflict for "${toolName}" at message ${messageIdx} ordinal ${ordinal} (status=${prior?.status ?? 'unknown'}); reload and retry`);
       }
       heartbeat('tool_called', { turn_idx: turnIdx, tool_name: toolName });
@@ -1329,8 +1334,8 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
       await engine.executeRaw(
         `UPDATE subagent_tool_executions
            SET status = 'complete', output = $1::text::jsonb, ended_at = now()
-         WHERE gbrain_tool_use_id::text = $2 AND status <> 'complete'`,
-        [JSON.stringify(output ?? null), gbrainToolUseId],
+         WHERE job_id = $3 AND gbrain_tool_use_id::text = $2 AND status <> 'complete'`,
+        [JSON.stringify(output ?? null), gbrainToolUseId, ctx.id],
       );
     },
     onToolCallFailed: async (gbrainToolUseId, errorMsg) => {
@@ -1338,9 +1343,9 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
       const updated = await engine.executeRaw<{ id: number }>(
         `UPDATE subagent_tool_executions
            SET status = 'failed', error = $1, ended_at = now()
-         WHERE gbrain_tool_use_id::text = $2 AND status <> 'complete'
+         WHERE job_id = $3 AND gbrain_tool_use_id::text = $2 AND status <> 'complete'
          RETURNING id`,
-        [errorMsg, gbrainToolUseId],
+        [errorMsg, gbrainToolUseId, ctx.id],
       );
       if (updated.length > 0) return { applied: true };
       const settled = (await loadPriorToolsV2(engine, ctx.id)).find(r => r.stableKey === gbrainToolUseId);
