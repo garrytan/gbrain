@@ -214,15 +214,19 @@ describe('XMEMORY-283180 Arm 3: veto-guarded cross-page repeated-template echo c
     }
   });
 
-  test('heading envelope stripping stays strictly linear on whitespace-padded headings (no ReDoS)', () => {
-    const adversarial = `# - run${' '.repeat(10_000)}x\n\nProduction database backups run daily at 03:00 UTC with 30 day retention.`;
+  test('heading and body envelope stripping stay strictly linear on adversarial whitespace padding (no ReDoS)', () => {
+    const cases = [
+      `# - run${' '.repeat(220)}x\n\nProduction database backups run daily at 03:00 UTC with 30 day retention.`,
+      `# ${' '.repeat(5900)}Production database backups run daily at 03:00 UTC with 30 day retention.`,
+      `run${' '.repeat(10_000)}Production database backups run daily at 03:00 UTC with 30 day retention.`,
+    ];
     const t0 = performance.now();
-    const out = collapseRepeatedTemplateEchoes([
-      mkRow(301, 'notes/ws-a', adversarial, 0.9),
-      mkRow(302, 'notes/ws-b', adversarial, 0.85),
-    ]);
-    const elapsedMs = performance.now() - t0;
-    expect(elapsedMs).toBeLessThan(100);
-    expect(out.length).toBe(1);
+    for (let c = 0; c < cases.length; c++) {
+      const s = cases[c]!;
+      const rows = Array.from({ length: 20 }, (_, i) => mkRow(300 + c * 50 + i, `notes/ws-${c}-${i}`, s, 0.9 - i * 0.001));
+      const out = collapseRepeatedTemplateEchoes(rows);
+      expect(out.length).toBe(1);
+    }
+    expect(performance.now() - t0).toBeLessThan(150);
   });
 });

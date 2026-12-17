@@ -1572,7 +1572,7 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
     expect(qRows.some((r) => r.slug === 'ops/q-live')).toBe(false);
 
     // Part C: engine lacking raw SQL (RustEngine shape) keeps relationalRetrieval disabled under --since even when supersessionPromote=true
-    const rustShaped = Object.assign(Object.create(engine), { kind: 'rust' as const, executeRaw: undefined });
+    const rustShaped = Object.assign(Object.create(engine), { kind: 'rust' as const, capabilities: new Set<string>(), executeRaw: undefined });
     let meta: unknown = null;
     await hybridSearch(rustShaped, 'Where does Alice Example work?', {
       limit: 5,
@@ -1585,5 +1585,15 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
       onRelationalMeta: (m) => { meta = m; },
     });
     expect(meta).toBeNull();
+
+    // Part D: valid ISO 24:00:00Z --until bound never throws TypeError with supersessionPromote=true
+    const midnightRows = await hybridSearch(engine, 'refund policy', {
+      limit: 5,
+      until: '2026-01-15T24:00:00Z',
+      useCache: false,
+      supersessionPromote: true,
+      _embeddingOptedOut: true,
+    });
+    expect(Array.isArray(midnightRows)).toBe(true);
   });
 });

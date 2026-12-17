@@ -318,26 +318,27 @@ const ECHO_TOKEN_RE = /[\p{L}\p{N}%$€£¥+._/-]+/gu;
 const EDGE_PUNCT_RE = /^[._/-]+|[._/-]+$/g;
 
 const LOG_ENVELOPE_ISO_CORE =
-  '\\d{4}-\\d{2}-\\d{2}(?:[T\\s]\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?(?:\\s*(?:Z|[+-]\\d{2}:?\\d{2}|UTC))?)?';
+  '\\d{4}-\\d{2}-\\d{2}(?:[T ]\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,9})?)?(?: {0,4}(?:Z|[+-]\\d{2}:?\\d{2}|UTC))?)?';
 const LOG_ENVELOPE_WORD =
   '(?:seq|sequence|run|entry|log|sample|heartbeat|tick|check|digest|sync|snapshot|poll|probe|cycle|iter|iteration|event|msg|message|echo|note|report|record|day|week|session|turn)';
+const ENVELOPE_TRAIL = '(?:[ \\t]{0,4}[-–—:|•,][ \\t]{0,4}|[ \\t]{0,4}\\r?\\n[ \\t]{0,4}|[ \\t]{1,4})';
 const LEADING_ENVELOPE_PATTERNS: readonly RegExp[] = [
   // Labeled metadata timestamp line/prefix: "Date: 2026-01-02...", "Timestamp: ..."
-  new RegExp(`^\\s*(?:date|timestamp|time|logged|recorded|at)\\s*:\\s*${LOG_ENVELOPE_ISO_CORE}(?:\\s*[-–—:|•,]\\s*|\\s*\\r?\\n\\s*|\\s+)`, 'i'),
+  new RegExp(`^(?:date|timestamp|time|logged|recorded|at)[ \\t]{0,4}:[ \\t]{0,4}${LOG_ENVELOPE_ISO_CORE}${ENVELOPE_TRAIL}`, 'i'),
   // Bracketed or parenthesized ISO date/timestamp: "[2026-01-02T09:00:00Z]", "(2026-01-02)"
-  new RegExp(`^\\s*[\\[\\(]\\s*${LOG_ENVELOPE_ISO_CORE}\\s*[\\]\\)](?:\\s*[-–—:|•,]\\s*|\\s*\\r?\\n\\s*|\\s+)`, 'i'),
+  new RegExp(`^[\\[\\(][ \\t]{0,4}${LOG_ENVELOPE_ISO_CORE}[ \\t]{0,4}[\\]\\)]${ENVELOPE_TRAIL}`, 'i'),
   // Bare full ISO datetime with time component: "2026-01-02T09:00:00Z ..."
-  new RegExp(`^\\s*\\d{4}-\\d{2}-\\d{2}[T\\s]\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?(?:\\s*(?:Z|[+-]\\d{2}:?\\d{2}|UTC))?(?:\\s*[-–—:|•,]\\s*|\\s*\\r?\\n\\s*|\\s+)`, 'i'),
+  new RegExp(`^\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,9})?)?(?: {0,4}(?:Z|[+-]\\d{2}:?\\d{2}|UTC))?${ENVELOPE_TRAIL}`, 'i'),
   // Bare ISO date ONLY when followed by an explicit log-envelope delimiter (never plain prose like "2026-01-14 is ...")
-  new RegExp(`^\\s*\\d{4}-\\d{2}-\\d{2}(?:\\s*[-–—:|•]\\s*|\\s*\\r?\\n\\s*)`),
+  new RegExp(`^\\d{4}-\\d{2}-\\d{2}(?:[ \\t]{0,4}[-–—:|•][ \\t]{0,4}|[ \\t]{0,4}\\r?\\n[ \\t]{0,4})`),
   // Bracketed/parenthesized or bare leading sequence counter: "[#12]", "Log #12:", "Run #3 —", "Entry 14 |"
-  new RegExp(`^\\s*(?:[\\[\\(]\\s*)?(?:#\\s*\\d+|${LOG_ENVELOPE_WORD}\\s*(?:#|[:=_-]\\s*|\\s+#?)\\d+)(?:\\s*[\\]\\)])?(?:\\s*[-–—:|•,]\\s*|\\s*\\r?\\n\\s*|\\s+)`, 'i'),
+  new RegExp(`^(?:[\\[\\(][ \\t]{0,4})?(?:#[ \\t]{0,4}\\d+|${LOG_ENVELOPE_WORD}(?:[ \\t]{0,4}[#:=_-][ \\t]{0,4}|[ \\t]{1,4}#?)\\d+)(?:[ \\t]{0,4}[\\]\\)])?${ENVELOPE_TRAIL}`, 'i'),
 ];
-const HEADING_LINE_RE = /^(\s*#{1,3}\s+)([^\r\n]+)(\r?\n[\s\S]+)$/;
+const HEADING_FIRST_LINE_RE = /^(#{1,3}[ \t]+)([^\s].*)$/;
 const HEADING_ENVELOPE_WORD_RE = new RegExp(`\\b${LOG_ENVELOPE_WORD}\\b`, 'i');
-const HEADING_DATE_RE = new RegExp(`(?:\\s{0,4}[-–—:|•]\\s{0,4})?[\\[\\(]?\\s{0,4}${LOG_ENVELOPE_ISO_CORE}\\s{0,4}[\\]\\)]?`, 'gi');
-const HEADING_DELIM_SEQ_RE = new RegExp(`(?:\\s{0,4}[-–—:|•]\\s{0,4}|[\\[\\(]\\s{0,4})${LOG_ENVELOPE_WORD}\\s{0,4}(?:(?:#|[:=_-])\\s{0,4})?\\d+\\s{0,4}[\\]\\)]?`, 'gi');
-const HEADING_SEQ_RE = new RegExp(`(?:\\s{0,4}[-–—:|•]\\s{0,4})?[\\[\\(]?\\s{0,4}(?:#\\s{0,4}\\d+|(${LOG_ENVELOPE_WORD})\\s{0,4}(?:(?:#|[:=_-])\\s{0,4})?\\d+)\\s{0,4}[\\]\\)]?`, 'gi');
+const HEADING_DATE_RE = new RegExp(`(?:[ \\t]{0,4}[-–—:|•][ \\t]{0,4})?[\\[\\(]?[ \\t]{0,4}${LOG_ENVELOPE_ISO_CORE}[ \\t]{0,4}[\\]\\)]?`, 'gi');
+const HEADING_DELIM_SEQ_RE = new RegExp(`(?:[ \\t]{0,4}[-–—:|•][ \\t]{0,4}|[\\[\\(][ \\t]{0,4})${LOG_ENVELOPE_WORD}(?:[ \\t]{0,4}[#:=_-][ \\t]{0,4}|[ \\t]{1,4}#?)\\d+[ \\t]{0,4}[\\]\\)]?`, 'gi');
+const HEADING_SEQ_RE = new RegExp(`(?:[ \\t]{0,4}[-–—:|•][ \\t]{0,4})?[\\[\\(]?[ \\t]{0,4}(?:#[ \\t]{0,4}\\d+|(${LOG_ENVELOPE_WORD})(?:[ \\t]{0,4}[#:=_-][ \\t]{0,4}|[ \\t]{1,4}#?)\\d+)[ \\t]{0,4}[\\]\\)]?`, 'gi');
 
 /**
  * Strip ONLY generic leading log-envelope timestamp/sequence metadata before
@@ -346,18 +347,22 @@ const HEADING_SEQ_RE = new RegExp(`(?:\\s{0,4}[-–—:|•]\\s{0,4})?[\\[\\(]?\
  */
 function stripLeadingLogEnvelope(text: string): string {
   if (!text) return '';
-  let cur = text.normalize('NFKC');
-  const hMatch = HEADING_LINE_RE.exec(cur);
-  if (hMatch && hMatch[2]!.length <= 256 && HEADING_ENVELOPE_WORD_RE.test(hMatch[2]!)) {
-    const cleanedTitle = hMatch[2]!
-      .replace(HEADING_DATE_RE, ' ')
-      .replace(HEADING_DELIM_SEQ_RE, ' ')
-      .replace(HEADING_SEQ_RE, (_m, word?: string) => (word ? ` ${word} ` : ' '))
-      .replace(/[-–—:|•]+$/g, '')
-      .replace(/\s{2,}/g, ' ')
-      .trim();
-    if (cleanedTitle) {
-      cur = `${hMatch[1]}${cleanedTitle}${hMatch[3]}`;
+  let cur = text.normalize('NFKC').trimStart();
+  const nlIdx = cur.indexOf('\n');
+  if (nlIdx > 0 && nlIdx <= 264) {
+    const firstLine = cur.slice(0, nlIdx).replace(/\r$/, '');
+    const hMatch = HEADING_FIRST_LINE_RE.exec(firstLine);
+    if (hMatch && HEADING_ENVELOPE_WORD_RE.test(hMatch[2]!)) {
+      const cleanedTitle = hMatch[2]!
+        .replace(HEADING_DATE_RE, ' ')
+        .replace(HEADING_DELIM_SEQ_RE, ' ')
+        .replace(HEADING_SEQ_RE, (_m, word?: string) => (word ? ` ${word} ` : ' '))
+        .replace(/[-–—:|•]+$/g, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+      if (cleanedTitle) {
+        cur = `${hMatch[1]}${cleanedTitle}${cur.slice(nlIdx)}`;
+      }
     }
   }
   for (let i = 0; i < 6; i++) {
@@ -365,7 +370,7 @@ function stripLeadingLogEnvelope(text: string): string {
     for (const re of LEADING_ENVELOPE_PATTERNS) {
       const next = cur.replace(re, '');
       if (next !== cur) {
-        cur = next;
+        cur = next.trimStart();
         matched = true;
         break;
       }

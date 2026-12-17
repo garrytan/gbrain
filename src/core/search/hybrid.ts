@@ -25,6 +25,7 @@ import {
   resolveSupersessionGraph,
   usesLegacySupersedingSlugs,
 } from './supersession-chain.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isTimeoutError, pushDegraded } from './hybrid/degraded.ts';
 import { isMissingSchemaObject, warnOncePerProcess } from '../utils.ts';
@@ -1127,7 +1128,7 @@ async function runHybridSearch(engine: BrainEngine, query: string, opts: HybridS
   // + pin -> identity tiers + return sizing -> main return. The vector side
   // runs alongside the lexical arms; joinVectorSide merges it in sequential order.
   const req = await timer.stage('setup', () => resolveHybridRequest(engine, query, opts, parsedOps));
-  if ((req.searchOpts.beforeDate || req.searchOpts.afterDate) && (!req.resolvedMode.supersession_promote || engine.kind === 'rust' || typeof engine.executeRaw !== 'function')) req.resolvedMode = { ...req.resolvedMode, relationalRetrieval: false };
+  if ((req.searchOpts.beforeDate || req.searchOpts.afterDate) && (!req.resolvedMode.supersession_promote || lacksRawSql(engine))) req.resolvedMode = { ...req.resolvedMode, relationalRetrieval: false };
   const { resolvedMode, resolvedCol, cfgForColumn } = req;
   const earlyModality = await timer.stage('setup', () => resolveEarlyModality(req));
 

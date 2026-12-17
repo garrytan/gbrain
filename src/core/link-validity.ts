@@ -861,9 +861,10 @@ export function parseStrictUtcMicros(raw: string, field = 'timestamp'): { iso: s
   const offSign = m[9];
   const offHour = m[10] ? Number(m[10]) : 0;
   const offMin = m[11] ? Number(m[11]) : 0;
+  const midnight = hour === 24 && minute === 0 && second === 0 && !/[1-9]/.test(fracRaw);
   if (
     year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > daysInCalendarMonth(year, month)
-    || hour > 23 || minute > 59 || second > 59 || offHour > 23 || offMin > 59
+    || (hour > 23 && !midnight) || minute > 59 || second > 59 || offHour > 23 || offMin > 59
   ) {
     throw new TypeError(`invalid ${field} timestamp: ${JSON.stringify(raw)}`);
   }
