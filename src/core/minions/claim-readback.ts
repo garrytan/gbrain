@@ -3,6 +3,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isRetryableConnError, isServerRefusingConnections, isVanishedSocketError } from '../retry-matcher.ts';
 import { isLocalConfigurationError } from './configuration-error.ts';
 import { rowToMinionJob, type MinionJob } from './types.ts';
+import { clampLockDurationMs } from './handler-timeouts.ts';
 
 function isWatchdogStuckError(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === 'CONNECTION_STUCK';
@@ -64,4 +65,32 @@ export async function recoverClaimAfterError(
     ? `[worker] claim hit a connection error; recovered committed job ${recovered.id} (${recovered.name}): ${msg}`
     : `[worker] claim hit a connection error; no committed claim found, retry on next tick: ${msg}`);
   return recovered;
+}
+
+/**
+ * Records a finished job's outcome (completeJob, or failJob for a failed verdict) across a lost connection. The handler
+ * has finished, so a connection lost on this write is not the handler's failure: the worker's catch would charge the job
+ * an attempt (dead-lettering it on its last one) and run it again. The write is token-fenced, so it is sent again after
+ * a reconnect until it lands or the job's lock would have lapsed (undefined: the stall detector requeues it). A write
+ * that committed before its reply was lost matches no active row and returns null, as a reclaimed job's does.
+ */
+export async function recordFinishedOutcome(
+  job: Pick<MinionJob, 'id' | 'name' | 'lock_duration_ms'>, defaultLockMs: number, reconnect: (error: unknown) => Promise<void>,
+  record: () => Promise<MinionJob | null>, sleep: (ms: number) => Promise<void> = ms => new Promise<void>(resolve => setTimeout(resolve, ms)),
+): Promise<MinionJob | null | undefined> {
+  const until = Date.now() + (job.lock_duration_ms != null ? clampLockDurationMs(job.lock_duration_ms) : defaultLockMs);
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await record();
+    } catch (error) {
+      if (!isClaimConnectionError(error)) throw error;
+      if (Date.now() >= until) {
+        console.error(`Job ${job.id} (${job.name}) finished, but recording its outcome kept losing the connection ` +
+          `(${error instanceof Error ? error.message : String(error)}); the stall detector requeues it after lock expiry`);
+        return undefined;
+      }
+      await reconnect(error);
+      await sleep(Math.min(250 * attempt, 2_000));
+    }
+  }
 }

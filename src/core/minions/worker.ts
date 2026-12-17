@@ -60,7 +60,7 @@ import {
 import { lockRenewalAudit } from '../audit/lock-renewal-audit.ts';
 import { loadavg, cpus } from 'os';
 import { monitorEventLoopDelay } from 'perf_hooks';
-import { recoverClaimAfterError } from './claim-readback.ts';
+import { recordFinishedOutcome, recoverClaimAfterError } from './claim-readback.ts';
 import { isRetryableConnError, isServerRefusingConnections, isVanishedSocketError } from '../retry-matcher.ts';
 import { reconnectAfterConnectionError as reconnectEngineAfterConnError } from './reconnect.ts';
 import { LocalConfigurationError, isLocalConfigurationError } from './configuration-error.ts';
@@ -1564,14 +1564,14 @@ export class MinionWorker extends EventEmitter {
 
       const stored = result != null ? (typeof result === 'object' ? result as Record<string, unknown> : { value: result }) : undefined;
       const verdict = jobResultOutcome(stored);
-      const completed = verdict.outcome === 'failed'
-        ? await this.queue.failJob(job.id, lockToken, verdict.reason!, 'failed', 0, jobOutcomeResult(stored, verdict))
-        : await this.queue.completeJob(job.id, lockToken, jobOutcomeResult(stored, verdict));
+      const completed = await recordFinishedOutcome(job, this.opts.lockDuration, error => this.reconnectAfterConnectionError('completeJob', error), () => verdict.outcome === 'failed'
+        ? this.queue.failJob(job.id, lockToken, verdict.reason!, 'failed', 0, jobOutcomeResult(stored, verdict))
+        : this.queue.completeJob(job.id, lockToken, jobOutcomeResult(stored, verdict)));
       const execution = this.executions.get(lockToken);
       if (execution) execution.stopped = true;
 
       if (!completed) {
-        console.warn(`Job ${job.id} completion dropped (lock token mismatch, job was reclaimed)`);
+        if (completed === null) console.warn(`Job ${job.id} completion dropped (lock token mismatch, job was reclaimed)`);
         return;
       }
       if (verdict.outcome === 'failed') console.log(`Job ${job.id} (${job.name}) finished failed: ${verdict.reason}`);
