@@ -26,7 +26,7 @@ import type { GBrainConfig } from './config.ts';
 import { toEngineConfig } from './config.ts';
 import { createEngine } from './engine-factory.ts';
 import type { BrainEngine } from './engine.ts';
-import { inspectLock, tryAcquireDbLock } from './db-lock.ts';
+import { HOLDER_TAKEOVER_GRACE_MS, classifyHolderLiveness, inspectLock, tryAcquireDbLock, type LockSnapshot } from './db-lock.ts';
 import { getPgliteMigrationLockPath } from './pglite-lock.ts';
 import { tryAcquireNativeLock } from './persistence/native-lock.ts';
 
@@ -41,6 +41,19 @@ const LEASE_REFRESH_MS = 60_000;
 export interface MigrationLockHolder {
   host: string | null;
   pid: number | null;
+  /** Postgres lease at the refusal; absent for a PGLite kernel lock or an unreadable row. */
+  lease?: { holderGone: boolean; freesInSeconds: number; renewedSecondsAgo: number | null };
+}
+
+function leaseHolder(snapshot: LockSnapshot): MigrationLockHolder {
+  const liveness = classifyHolderLiveness(snapshot.holder_pid, snapshot.holder_host, snapshot.age_ms);
+  const holderGone = liveness === 'too_young' || liveness === 'dead_eligible';
+  const waitMs = holderGone ? HOLDER_TAKEOVER_GRACE_MS - snapshot.age_ms : snapshot.ttl_expires_at.getTime() - snapshot.db_now.getTime();
+  return { host: snapshot.holder_host, pid: snapshot.holder_pid, lease: {
+    holderGone,
+    freesInSeconds: Math.max(1, Math.ceil(waitMs / 1000)),
+    renewedSecondsAgo: snapshot.ms_since_last_refresh === null ? null : Math.max(0, Math.round(snapshot.ms_since_last_refresh / 1000)),
+  } };
 }
 
 export class MigrationsRunningError extends Error {
@@ -85,10 +98,20 @@ export interface MigrationOrchestrationLock {
   release(): Promise<void>;
 }
 
+const duration = (seconds: number): string => seconds < 120 ? `${seconds} s` : `${Math.round(seconds / 60)} min`;
+
 export function formatMigrationsRunning(holder: MigrationLockHolder | null): string {
-  return `another apply-migrations is running (host ${holder?.host ?? 'unknown'}, pid ${holder?.pid ?? 'unknown'}). `
-    + 'Wait for it to finish; `gbrain doctor` shows migration progress. '
-    + 'See docs/guides/write-refusals.md#migrations_running';
+  const who = `host ${holder?.host ?? 'unknown'}, pid ${holder?.pid ?? 'unknown'}`;
+  const docs = 'See docs/guides/write-refusals.md#migrations_running';
+  const lease = holder?.lease;
+  if (lease?.holderGone) {
+    return `the previous apply-migrations (${who}) stopped before it finished, and its lock can't be taken over yet. `
+      + `Run this command again in ${duration(lease.freesInSeconds)}; migrations it completed are kept. ${docs}`;
+  }
+  const renewal = lease && lease.renewedSecondsAgo !== null
+    ? `Its lock was last renewed ${duration(lease.renewedSecondsAgo)} ago; if that process was killed, the lock frees itself in ${duration(lease.freesInSeconds)}. ` : '';
+  return `another apply-migrations is running (${who}). `
+    + `Wait for it to finish; \`gbrain doctor\` shows migration progress. ${renewal}${docs}`;
 }
 
 function metadataPath(lockPath: string): string {
@@ -146,7 +169,7 @@ async function acquirePostgres(config: GBrainConfig): Promise<MigrationOrchestra
   if (!handle) {
     const snapshot = await inspectLock(engine, MIGRATION_ORCHESTRATION_LOCK_ID).catch(() => null);
     await engine.disconnect();
-    throw new MigrationsRunningError({ host: snapshot?.holder_host ?? null, pid: snapshot?.holder_pid ?? null });
+    throw new MigrationsRunningError(snapshot ? leaseHolder(snapshot) : { host: null, pid: null });
   }
   const timer = setInterval(() => {
     handle.refresh().then((owned) => {
