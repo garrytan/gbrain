@@ -517,27 +517,40 @@ async function factsAbsorbJobsStillDead(engine: ReturnType<typeof connectedEngin
       persistence_request_id: string | null;
       result: unknown;
     }>(
-      `SELECT j.id,
+      // One pass and a window per (page, source). As a NOT EXISTS this planned a nested loop (the completed rows are
+      // estimated at one) that re-read every completed job for each dead one: 20+ s once old failures had been redone.
+      // Only completed jobs newer than the oldest failure can supersede one; with no failure they are not read at all.
+      `WITH oldest AS (
+         SELECT min(id) AS id FROM minion_jobs
+          WHERE name = 'facts-absorb' AND status IN ('dead', 'failed')
+            ${sourceIds !== null ? "AND COALESCE(data->>'sourceId', 'default') = ANY($1::text[])" : ''}),
+       keyed AS (
+         SELECT k.id, k.status, k.data->>'slug' AS slug, COALESCE(k.data->>'sourceId', 'default') AS source_id,
+                (k.status = 'completed'
+                 AND COALESCE(k.result->>'skipped', '') = ''
+                 AND COALESCE(k.result->>'skipped_reason', '') = ''
+                 AND CASE WHEN jsonb_typeof(k.result->'refused') = 'array' THEN jsonb_array_length(k.result->'refused') = 0 ELSE true END
+                 AND CASE WHEN jsonb_typeof(k.result->'fence_refused') = 'number' THEN (k.result->>'fence_refused')::numeric = 0 ELSE true END) AS done
+           FROM minion_jobs k
+          WHERE k.name = 'facts-absorb' AND k.status IN ('dead', 'failed', 'completed')
+            AND (SELECT id FROM oldest) IS NOT NULL AND (k.status <> 'completed' OR k.id > (SELECT id FROM oldest))
+            ${sourceIds !== null ? "AND COALESCE(k.data->>'sourceId', 'default') = ANY($1::text[])" : ''}),
+       latest AS (
+         SELECT id, status, slug, max(id) FILTER (WHERE done) OVER (PARTITION BY slug COLLATE "C", source_id COLLATE "C") AS last_done FROM keyed),
+       unresolved AS (
+         SELECT id FROM latest
+          WHERE status IN ('dead', 'failed') AND (slug IS NULL OR last_done IS NULL OR last_done < id)
+          ORDER BY id DESC
+          LIMIT ${DEAD_FACTS_ABSORB_SCAN_LIMIT + 1})
+       SELECT j.id,
               j.data->>'slug' AS slug,
               COALESCE(j.data->>'sourceId', 'default') AS source_id,
               j.status,
               j.data->>'persistence_request_id' AS persistence_request_id,
               j.result
          FROM minion_jobs j
-        WHERE j.name = 'facts-absorb' AND j.status IN ('dead', 'failed')
-          ${sourceIds !== null ? "AND COALESCE(j.data->>'sourceId', 'default') = ANY($1::text[])" : ''}
-          AND NOT EXISTS (
-            SELECT 1 FROM minion_jobs k
-             WHERE k.name = 'facts-absorb' AND k.status = 'completed'
-               AND COALESCE(k.result->>'skipped', '') = ''
-               AND COALESCE(k.result->>'skipped_reason', '') = ''
-               AND CASE WHEN jsonb_typeof(k.result->'refused') = 'array' THEN jsonb_array_length(k.result->'refused') = 0 ELSE true END
-               AND CASE WHEN jsonb_typeof(k.result->'fence_refused') = 'number' THEN (k.result->>'fence_refused')::numeric = 0 ELSE true END
-               AND k.id > j.id
-               AND k.data->>'slug' = j.data->>'slug'
-               AND COALESCE(k.data->>'sourceId', 'default') = COALESCE(j.data->>'sourceId', 'default'))
-        ORDER BY j.id DESC
-        LIMIT ${DEAD_FACTS_ABSORB_SCAN_LIMIT + 1}`,
+        WHERE j.id IN (SELECT id FROM unresolved)
+        ORDER BY j.id DESC`,
       sourceIds !== null ? [sourceIds] : undefined,
     );
     const unresolved: DeadFactsAbsorbJob[] = [];
