@@ -32,6 +32,7 @@ import { withEnv } from './helpers/with-env.ts';
 const REPO_ROOT = resolve(import.meta.dir, '..');
 const isPosix = process.platform !== 'win32';
 const testPosix = isPosix ? test : test.skip;
+const testLinux = process.platform === 'linux' ? test : test.skip;
 
 let workDir: string;
 let engine: PGLiteEngine;
@@ -254,43 +255,20 @@ describe('#12105: page-lock safe cleanup on EFBIG / ENOSPC', () => {
     await handle!.release();
   }, 30_000);
 
-  testPosix('refresh() under EFBIG preserves existing lock content and token so release() still unlocks cleanly', async () => {
+  testLinux('refresh() under EFBIG preserves existing lock content and token so release() still unlocks cleanly', async () => {
     const lockRoot = join(workDir, 'locks-refresh');
     mkdirSync(lockRoot, { recursive: true });
     const slug = 'people/bob-example';
     const sha = createHash('sha256').update(slug).digest('hex');
     const lockPath = join(lockRoot, `${sha}.lock`);
 
-    // Acquire normally, then run refresh() under ulimit -f 0 in a child holding the same lock,
-    // or acquire inside a child before raising limit? We cannot lower ulimit back up in the same
-    // process, so we simulate the exact holder by acquiring in parent, then testing refresh in a
-    // child with ulimit -f 0 after pre-seeding isn't needed — wait: we can acquire in a parent,
-    // verify the file, and run refresh() in a child that acquires before? No, ulimit -f 0 applies
-    // to child from start. Instead, test via a tiny helper script that acquires with normal ulimit,
-    // forks? Better: check refresh() with EFBIG using a child where we read the lock token?
-    // Even cleaner: acquire in parent, then check refresh() directly when lockPath already exists
-    // by spawning a child under ulimit -f 0 that creates a handle? No, handle holds the token in closure!
-    // Let's verify using POSIX prlimit / shell subshell? Actually, a child process can lower its OWN
-    // soft RLIMIT_FSIZE to 0? Node/Bun has no setrlimit builtin, so use python3 resource.setrlimit
-    // or test via _setPageLockFsForTests once added — here we verify with python3/sh? Wait:
-    // `sh -c 'bun -e "...acquire..." && ulimit -f 0 && ...'` can't share closure.
-    // Let's verify in-process by spying on node:fs writeFileSync? Wait — Bun's ESM bindings for
-    // imported functions may not intercept direct named imports; testing via `ulimit -f 0` works
-    // for `tryAcquireOnce` above, and for `refresh()` we can check using `ulimit -f 0` in a child
-    // after acquiring via `ulimit -S -f unlimited`? No, hard limit isn't needed — python3 can
-    // NOT lower another process's limit, wait: a parent can lower child's limit via prlimit!
-    // Even simpler: test `refresh()` directly in-process using the lock file size invariant after
-    // calling `lock.refresh()` when the lock dir is made read-only (chmod 555 -> EACCES on temp create
-    // OR EFBIG on write). Wait: chmod 555 on dir still lets in-place O_TRUNC writeFileSync SUCCEED!
-    // We want to prove in-place O_TRUNC fails on EFBIG!
-    // Linux has `prlimit --fsize=0 --pid=$$`! Let's check if prlimit works on Linux, or test both!
     const handle = await acquirePageLock(slug, { lockRoot });
     expect(handle).not.toBeNull();
     const beforeContent = readFileSync(lockPath, 'utf-8');
     expect(beforeContent.trim().split('\n')).toHaveLength(3);
 
-    // Run a single child that acquires normally, lowers its OWN soft RLIMIT_FSIZE to 0 via prlimit,
-    // calls lock.refresh(), verifies lockPath is NOT truncated to 0 bytes, and calls lock.release()!
+    // Spawn a child that acquires normally, lowers its own RLIMIT_FSIZE to 0 via Linux prlimit,
+    // calls refresh(), verifies lockPath is untouched, and verifies release() unlinks it cleanly.
     const refreshScript = `
       import { execFileSync } from 'node:child_process';
       import { existsSync, readFileSync } from 'node:fs';

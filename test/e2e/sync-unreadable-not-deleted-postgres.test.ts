@@ -109,10 +109,11 @@ describeIfDB('#12104 (Postgres 16 E2E): unreadable dir preserves pages in full a
     try {
       const fullRes = await f.sync({ full: true });
       expect(fullRes.deleted).toBe(0);
+      expect(fullRes.status).toBe('partial');
+      expect(fullRes.reason).toBe('unreadable_paths');
+      expect(await f.lastCommit()).toBe(f.initialCommit);
       for (const p of before) expect(await f.livePaths()).toContain(p);
 
-      // Reset anchor to initialCommit so working-tree sync tests non-advancing bookmark on PG16.
-      await engine.executeRaw(`UPDATE sources SET last_commit = $1 WHERE id = $2`, [f.initialCommit, f.sourceId]);
       const wtRes = await f.sync({ workingTree: true });
       expect(wtRes.deleted).toBe(0);
       expect(wtRes.status).toBe('partial');

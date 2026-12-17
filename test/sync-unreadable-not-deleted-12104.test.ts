@@ -23,6 +23,8 @@ import { join, sep } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { isFailedPartial } from '../src/commands/sync/report.ts';
+import { syncOutcome } from '../src/core/persistence/sync-drain.ts';
+import { buildDetachedWorkingTreeManifest } from '../src/core/sync-delta.ts';
 import {
   _setUncheckableLstatForTests,
   filterUncheckableWorkingTreeManifest,
@@ -344,4 +346,58 @@ describe('#12104: unreadable directory does not soft-delete live pages', () => {
       _setUncheckableLstatForTests(null);
     }
   });
+
+  test('syncOutcome treats unreadable_paths as blocked and non-syncable/excluded unreadable dirs do not wedge working-tree sync', async () => {
+    expect(syncOutcome({ status: 'partial', reason: 'unreadable_paths' })).toBe('blocked');
+    if (!isNonRootPosix) return;
+    const f = await createFixture();
+    // Add a tracked non-syncable binary/key file in a restricted dir and an excluded markdown dir.
+    const secretsDir = join(f.repoPath, 'bin-only');
+    const excludedDir = join(f.repoPath, 'ignored-dir');
+    mkdirSync(secretsDir, { recursive: true });
+    mkdirSync(excludedDir, { recursive: true });
+    writeFileSync(join(secretsDir, 'app.key'), 'synthetic-key-placeholder\n');
+    writeFileSync(join(excludedDir, 'skip.md'), '---\ntype: note\ntitle: Skip\n---\n\nExcluded.\n');
+    const c2 = commitAll(f.repoPath, 'add non-syncable and excluded files');
+    await f.sync({ exclude: ['ignored-dir/**'] });
+    expect((await f.sourceState()).last_commit).toBe(c2);
+
+    chmodSync(secretsDir, 0o000);
+    chmodSync(excludedDir, 0o000);
+    try {
+      const wtRes = await f.sync({ workingTree: true, exclude: ['ignored-dir/**'] });
+      expect(wtRes.status).toBe('up_to_date');
+      expect(wtRes.deleted).toBe(0);
+      // Detached/managed manifest builder also drops unreadable tracked files from deleted.
+      const detached = buildDetachedWorkingTreeManifest(f.repoPath);
+      expect(detached.deleted).not.toContain('ignored-dir/skip.md');
+    } finally {
+      chmodSync(secretsDir, 0o755);
+      chmodSync(excludedDir, 0o755);
+    }
+  }, 120_000);
+
+  testChmod('sync --full holds last_commit on unreadable dir (including first sync) and reconciles once permissions return', async () => {
+    const f = await createFixture();
+    const stateBefore = await f.sourceState();
+    writeFileSync(join(f.repoPath, 'locked', 'note-new.md'), '---\ntype: note\ntitle: Locked New\n---\n\nAdded in locked.\n');
+    const secondCommit = commitAll(f.repoPath, 'add note inside locked');
+
+    chmodSync(f.lockedDir, 0o000);
+    try {
+      const { result, stderr } = await captureStderr(() => f.sync({ full: true }));
+      expect(result.status).toBe('partial');
+      expect(result.reason).toBe('unreadable_paths');
+      expect(result.deleted).toBe(0);
+      expect(stderr).toContain('EACCES');
+      expect((await f.sourceState()).last_commit).toBe(stateBefore.last_commit);
+    } finally {
+      chmodSync(f.lockedDir, 0o755);
+    }
+
+    const reconciled = await f.sync({});
+    expect(reconciled.status).toBe('synced');
+    expect((await f.sourceState()).last_commit).toBe(secondCommit);
+    expect(await f.livePaths()).toContain('locked/note-new.md');
+  }, 120_000);
 });

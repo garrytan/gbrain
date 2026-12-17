@@ -1003,7 +1003,9 @@ async function resolveWorkingTreeScope(
         workingTreeManifest.renamed.length > 0)
     : wtSyncableTotal > 0;
 
-  const workingTreeUncheckable = rawWorkingTreeUncheckable.filter(u => inScope(u.path));
+  const workingTreeUncheckable = rawWorkingTreeUncheckable.filter(
+    u => inScope(u.path) && !excluded(u.path) && (isSelectedForRun(u.path, syncOpts) || unsyncableReason(u.path, syncOpts) === 'malformed-path'),
+  );
   if (importWorkingTree && workingTreeUncheckable.length > 0) {
     serr(formatUncheckableWarning(workingTreeUncheckable, 'working-tree sync'));
   }
