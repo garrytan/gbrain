@@ -239,7 +239,7 @@ test('nested wrapper clears inherited perf receipt dir', () => {
   expect(process.env.GBRAIN_TEST_PERF_RECEIPT_DIR).toBeUndefined();
 });`,
       );
-      const nestedEnv = { ...process.env, GBRAIN_NO_SNAPSHOT: '1', GBRAIN_TEST_PERF_RECEIPT_DIR: nestedReceipts };
+      const nestedEnv: NodeJS.ProcessEnv = { ...process.env, GBRAIN_NO_SNAPSHOT: '1', GBRAIN_TEST_PERF_RECEIPT_DIR: nestedReceipts };
       delete nestedEnv.GBRAIN_TEST_RECEIPT_DIR;
       const nested = spawnSync(
         'bash',
