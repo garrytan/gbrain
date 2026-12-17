@@ -176,6 +176,17 @@ interface BaseOptions<T extends Record<string, postgres.PostgresType>> {
    */
   array_types: { rows: Array<[number, number]> | null } | null;
   /**
+   * GBrain: how long, in ms, a queued sql.begin or sql.reserve waits before busy connections stop taking new
+   * statements until they have answered what they have, so the claim gets a connection under steady traffic.
+   * @default 50
+   */
+  claim_patience: number;
+  /**
+   * GBrain: a statement is not pipelined behind one that has already run this many ms; 0 turns this off.
+   * @default 250
+   */
+  pipeline_stall: number;
+  /**
    * GBrain (#6930): the pipeline depth on a connection its owner holds (sql.begin, sql.reserve) while every statement
    * in flight leaves it inside a transaction; used when above max_pipeline (a transaction-mode pooler's 0).
    * @default 0

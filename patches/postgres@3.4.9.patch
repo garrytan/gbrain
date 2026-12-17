@@ -1,8 +1,8 @@
 diff --git a/cjs/src/connection.js b/cjs/src/connection.js
-index 07f6716..3dd8474 100644
+index 07f6716..6190141 100644
 --- a/cjs/src/connection.js
 +++ b/cjs/src/connection.js
-@@ -20,6 +20,7 @@ const Sync = b().S().end()
+@@ -20,6 +20,7 @@
      , SSLRequest = b().i32(8).i32(80877103).end(8)
      , ExecuteUnnamed = Buffer.concat([b().E().str(b.N).i32(0).end(), Sync])
      , DescribeUnnamed = b().D().str('S').str(b.N).end()
@@ -10,7 +10,7 @@ index 07f6716..3dd8474 100644
      , noop = () => { /* noop */ }
  
  const retryRoutines = new Set([
-@@ -28,6 +29,16 @@ const retryRoutines = new Set([
+@@ -28,6 +29,16 @@
    'transformAssignedExpr'
  ])
  
@@ -27,7 +27,7 @@ index 07f6716..3dd8474 100644
  const errorFields = {
    83  : 'severity_local',    // S
    86  : 'severity',          // V
-@@ -49,10 +60,14 @@ const errorFields = {
+@@ -49,10 +60,14 @@
    82  : 'routine'            // R
  }
  
@@ -43,7 +43,7 @@ index 07f6716..3dd8474 100644
      max,
      user,
      host,
-@@ -64,6 +79,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -64,6 +79,7 @@
      onnotify,
      onparameter,
      max_pipeline,
@@ -51,7 +51,7 @@ index 07f6716..3dd8474 100644
      keep_alive,
      backoff,
      target_session_attrs
-@@ -75,9 +91,14 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -75,9 +91,14 @@
        , idleTimer = timer(end, options.idle_timeout)
        , lifeTimer = timer(end, options.max_lifetime)
        , connectTimer = timer(connectTimedOut, options.connect_timeout)
@@ -66,7 +66,7 @@ index 07f6716..3dd8474 100644
      , errorResponse = null
      , result = new Result()
      , incoming = Buffer.alloc(0)
-@@ -86,6 +107,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -86,6 +107,7 @@
      , statements = {}
      , statementId = Math.random().toString(36).slice(2)
      , statementCount = 1
@@ -74,7 +74,7 @@ index 07f6716..3dd8474 100644
      , closedTime = 0
      , remaining = 0
      , hostIndex = 0
-@@ -93,8 +115,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -93,8 +115,12 @@
      , length = 0
      , delay = 0
      , rows = 0
@@ -88,7 +88,7 @@ index 07f6716..3dd8474 100644
      , terminated = false
      , incomings = null
      , results = null
-@@ -103,15 +129,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -103,15 +129,24 @@
      , stream = null
      , chunk = null
      , ended = null
@@ -106,6 +106,7 @@ index 07f6716..3dd8474 100644
      queue: queues.closed,
      idleTimer,
 +    inflightSince: 0,
++    behind: () => sent.length,
 +    inflightCap: 0,
      connect(query) {
        initial = query
@@ -113,7 +114,7 @@ index 07f6716..3dd8474 100644
        reconnect()
      },
      terminate,
-@@ -119,7 +153,9 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -119,7 +154,9 @@
      cancel,
      end,
      count: 0,
@@ -124,7 +125,7 @@ index 07f6716..3dd8474 100644
    }
  
    queues.closed && queues.closed.push(connection)
-@@ -143,11 +179,13 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -143,11 +180,13 @@
    }
  
    async function cancel({ pid, secret }, resolve, reject) {
@@ -140,7 +141,7 @@ index 07f6716..3dd8474 100644
      } catch (error) {
        reject(error)
      }
-@@ -163,22 +201,174 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -163,22 +202,174 @@
      if (q.cancelled)
        return
  
@@ -321,7 +322,7 @@ index 07f6716..3dd8474 100644
      }
    }
  
-@@ -232,13 +422,20 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -232,13 +423,20 @@
      q.prepare = options.prepare && ('prepare' in q.options ? q.options.prepare : true)
      q.string = string
      q.signature = q.prepare && types + string
@@ -344,7 +345,7 @@ index 07f6716..3dd8474 100644
  
      typeof options.debug === 'function' && options.debug(id, string, parameters, types)
    }
-@@ -266,27 +463,51 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -266,27 +464,51 @@
    async function secure() {
      if (sslnegotiation !== 'direct') {
        write(SSLRequest)
@@ -372,13 +373,12 @@ index 07f6716..3dd8474 100644
  
      if (sslnegotiation === 'direct')
 -      options.ALPNProtocols = ['postgresql']
--
++      tlsOptions.ALPNProtocols = ['postgresql']
+ 
 -    if (ssl === 'require' || ssl === 'allow' || ssl === 'prefer')
 -      options.rejectUnauthorized = false
 -    else if (typeof ssl === 'object')
 -      Object.assign(options, ssl)
-+      tlsOptions.ALPNProtocols = ['postgresql']
-+
 +    if (hostSsl && typeof hostSsl === 'object') {
 +      Object.assign(tlsOptions, hostSsl)
 +      tlsOptions.minVersion ??= ssl_min_protocol_version || 'TLSv1.3'
@@ -408,7 +408,7 @@ index 07f6716..3dd8474 100644
      socket.on('secureConnect', connected)
      socket.on('error', error)
      socket.on('close', closed)
-@@ -295,10 +516,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -295,10 +517,11 @@
  
    /* c8 ignore next 3 */
    function drain() {
@@ -421,7 +421,7 @@ index 07f6716..3dd8474 100644
      if (incomings) {
        incomings.push(x)
        remaining -= x.length
-@@ -322,6 +544,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -322,6 +545,7 @@
  
        try {
          handle(incoming.subarray(0, length + 1))
@@ -429,7 +429,7 @@ index 07f6716..3dd8474 100644
        } catch (e) {
          query && (query.cursorFn || query.describeFirst) && write(Sync)
          errored(e)
-@@ -330,9 +553,13 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -330,9 +554,13 @@
        remaining = 0
        incomings = null
      }
@@ -443,7 +443,7 @@ index 07f6716..3dd8474 100644
      terminated = false
      backendParameters = {}
      socket || (socket = await createSocket())
-@@ -342,15 +569,24 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -342,15 +570,24 @@
  
      connectTimer.start()
  
@@ -471,7 +471,7 @@ index 07f6716..3dd8474 100644
      socket.connect(port[hostIndex], host[hostIndex])
      socket.host = host[hostIndex]
      socket.port = port[hostIndex]
-@@ -366,6 +602,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -366,6 +603,7 @@
      try {
        statements = {}
        needsTypes = options.fetch_types
@@ -479,7 +479,7 @@ index 07f6716..3dd8474 100644
        statementId = Math.random().toString(36).slice(2)
        statementCount = 1
        lifeTimer.start()
-@@ -379,20 +616,35 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -379,20 +617,35 @@
    }
  
    function error(err) {
@@ -515,7 +515,7 @@ index 07f6716..3dd8474 100644
    function queryError(query, err) {
      if (query.reserve)
        return query.reject(err)
-@@ -428,29 +680,71 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -428,29 +681,71 @@
      if (socket) {
        socket.removeListener('data', data)
        socket.removeListener('connect', connected)
@@ -590,7 +590,7 @@ index 07f6716..3dd8474 100644
      closedTime = performance.now()
      hadError && options.shared.retries++
      delay = (typeof backoff === 'function' ? backoff(options.shared.retries) : backoff) * 1000
-@@ -459,6 +753,10 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -459,6 +754,10 @@
  
    /* Handlers */
    function handle(xs, x = xs[0]) {
@@ -601,7 +601,7 @@ index 07f6716..3dd8474 100644
      (
        x === 68 ? DataRow :                   // D
        x === 100 ? CopyData :                 // d
-@@ -489,6 +787,39 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -489,6 +788,39 @@
      )(xs)
    }
  
@@ -641,7 +641,7 @@ index 07f6716..3dd8474 100644
    function DataRow(x) {
      let index = 7
      let length
-@@ -533,13 +864,28 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -533,13 +865,28 @@
    }
  
    function ReadyForQuery(x) {
@@ -671,7 +671,7 @@ index 07f6716..3dd8474 100644
        } else {
          query.resolve(results || result)
        }
-@@ -547,9 +893,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -547,9 +894,16 @@
        errored(errorResponse)
      }
  
@@ -688,7 +688,7 @@ index 07f6716..3dd8474 100644
  
      if (initial) {
        if (target_session_attrs) {
-@@ -559,28 +912,54 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -559,28 +913,54 @@
            return terminate()
        }
  
@@ -718,8 +718,10 @@ index 07f6716..3dd8474 100644
 +      }
 +      if (!reserving && (query || terminated))
 +        return
-+    }
-+
+     }
+ 
+-    while (sent.length && (query = sent.shift()) && (query.active = true, query.cancelled))
+-      Connection(options).cancel(query.state, query.cancelled.resolve, query.cancelled.reject)
 +    // GBrain: the stock loop skipped a query cancelled while it waited behind another one, so the answer the
 +    // server still sent for it was read for the next query (the next query resolved with another statement's
 +    // rows, and the cancelled one never settled). The cancelled query stays current and absorbs its own answer.
@@ -730,10 +732,8 @@ index 07f6716..3dd8474 100644
 +      query.cancelled && (sent.length
 +        ? query.cancelled.resolve()
 +        : Connection(options).cancel(query.state, query.cancelled.resolve, query.cancelled.reject))
-     }
- 
--    while (sent.length && (query = sent.shift()) && (query.active = true, query.cancelled))
--      Connection(options).cancel(query.state, query.cancelled.resolve, query.cancelled.reject)
++    }
++
 +    flushRetries()
  
      if (query)
@@ -749,7 +749,7 @@ index 07f6716..3dd8474 100644
          : connection.reserved()
        : ending
          ? terminate()
-@@ -629,8 +1008,13 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -629,8 +1009,13 @@
      for (let i = 0; i < length; ++i)
        !query.statement.types[i] && (query.statement.types[i] = x.readUInt32BE(7 + i * 4))
  
@@ -764,7 +764,7 @@ index 07f6716..3dd8474 100644
    }
  
    function RowDescription(x) {
-@@ -670,27 +1054,59 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -670,27 +1055,59 @@
        return (query.resolve(query.statement), write(Sync))
    }
  
@@ -836,7 +836,7 @@ index 07f6716..3dd8474 100644
      const payload = 'md5' + (
        await md5(
          Buffer.concat([
-@@ -699,51 +1115,64 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -699,51 +1116,64 @@
          ])
        )
      )
@@ -850,8 +850,10 @@ index 07f6716..3dd8474 100644
 -    b().p().str('SCRAM-SHA-256' + b.N)
 -    const i = b.i
 -    write(b.inc(4).str('n,,n=*,r=' + nonce).i32(b.i - i - 4, i).end())
--  }
--
++    if (socket === peer && !peer.destroyed)
++      write(b().p().str(payload).z(1).end())
+   }
+ 
 -  async function SASLContinue(x) {
 -    const res = x.toString('utf8', 9).split(',').reduce((acc, x) => (acc[x[0]] = x.slice(2), acc), {})
 -
@@ -862,10 +864,6 @@ index 07f6716..3dd8474 100644
 -      'sha256'
 -    )
 -
-+    if (socket === peer && !peer.destroyed)
-+      write(b().p().str(payload).z(1).end())
-+  }
-+
 +  async function SASL(x, type, peer) {
 +    const mechanisms = x.toString('utf8', 9).split(b.N).filter(Boolean)
 +    const offersPlus = mechanisms.includes('SCRAM-SHA-256-PLUS')
@@ -940,7 +938,7 @@ index 07f6716..3dd8474 100644
    }
  
    function Pass() {
-@@ -767,15 +1196,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -767,15 +1197,23 @@
  
    async function fetchArrayTypes() {
      needsTypes = false
@@ -972,7 +970,7 @@ index 07f6716..3dd8474 100644
    }
  
    function addArrayType(oid, typarray) {
-@@ -821,7 +1258,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -821,7 +1259,16 @@
    function retry(q, error) {
      delete statements[q.signature]
      q.retried = error
@@ -990,7 +988,7 @@ index 07f6716..3dd8474 100644
    }
  
    function NotificationResponse(x) {
-@@ -1019,6 +1465,83 @@ function parseError(x) {
+@@ -1019,6 +1466,83 @@
    return error
  }
  
@@ -1074,7 +1072,7 @@ index 07f6716..3dd8474 100644
  function md5(x) {
    return crypto.createHash('md5').update(x).digest('hex')
  }
-@@ -1039,6 +1562,59 @@ function xor(a, b) {
+@@ -1039,6 +1563,59 @@
    return buffer
  }
  
@@ -1135,10 +1133,10 @@ index 07f6716..3dd8474 100644
    seconds = typeof seconds === 'function' ? seconds() : seconds
    if (!seconds)
 diff --git a/cjs/src/index.js b/cjs/src/index.js
-index f09c61c..af06d9f 100644
+index f09c61c..bb812fa 100644
 --- a/cjs/src/index.js
 +++ b/cjs/src/index.js
-@@ -27,6 +27,7 @@ const largeObject = require('./large.js')
+@@ -27,6 +27,7 @@
  
  Object.assign(Postgres, {
    PostgresError,
@@ -1146,7 +1144,16 @@ index f09c61c..af06d9f 100644
    toPascal,
    pascal,
    toCamel,
-@@ -62,10 +63,47 @@ function Postgres(a, b) {
+@@ -52,7 +53,7 @@
+ 
+   let ending = false
+ 
+-  const queries = Queue()
++  const queries = waitQueue()
+       , connecting = Queue()
+       , reserved = Queue()
+       , closed = Queue()
+@@ -62,10 +63,47 @@
        , full = Queue()
        , queues = { connecting, reserved, closed, ended, open, busy, full }
  
@@ -1195,7 +1202,7 @@ index f09c61c..af06d9f 100644
    Object.assign(sql, {
      get parameters() { return options.parameters },
      largeObject: largeObject.bind(null, sql),
-@@ -200,58 +238,269 @@ function Postgres(a, b) {
+@@ -200,58 +238,269 @@
      return await sql`select pg_notify(${ channel }, ${ '' + payload })`
    }
  
@@ -1490,7 +1497,7 @@ index f09c61c..af06d9f 100644
        let uncaughtError
          , result
  
-@@ -281,6 +530,8 @@ function Postgres(a, b) {
+@@ -281,6 +530,8 @@
        return result
  
        function savepoint(name, fn) {
@@ -1499,7 +1506,7 @@ index f09c61c..af06d9f 100644
          if (name && Array.isArray(name.raw))
            return savepoint(sql => sql.apply(sql, arguments))
  
-@@ -290,18 +541,33 @@ function Postgres(a, b) {
+@@ -290,18 +541,33 @@
  
        function handler(q) {
          q.catch(e => uncaughtError || (uncaughtError = e))
@@ -1539,7 +1546,7 @@ index f09c61c..af06d9f 100644
      }
    }
  
-@@ -330,13 +596,18 @@ function Postgres(a, b) {
+@@ -330,17 +596,69 @@
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
  
@@ -1556,11 +1563,63 @@ index f09c61c..af06d9f 100644
        return connect(closed.shift(), query)
  
 -    busy.length
-+    busy.length && !(query.options && query.options.onexecute)
-       ? go(busy.shift(), query)
+-      ? go(busy.shift(), query)
++    const c = !claimsConnection(query) && pipelineTarget()
++    c
++      ? go(c, query)
        : queries.push(query)
    }
-@@ -351,7 +622,7 @@ function Postgres(a, b) {
+ 
++  // GBrain: which busy connection, if any, a new statement is pipelined behind: the one with the fewest statements
++  // waiting behind its current one, so a connection that has stopped answering stops being given more.
++  //
++  // Not one whose current statement has already run for `pipeline_stall` ms: a statement sent behind it waits until
++  // it ends, while every other connection may free up in milliseconds.
++  //
++  // And not one that is draining. A queued BEGIN or reserve() needs a connection with nothing in flight, and so does
++  // a statement queued because every connection was stalled; a connection that keeps taking statements behind the
++  // ones it has never gets there. So one busy connection per waiting claim, and one for any waiting statements, takes
++  // nothing new until it has answered what it has. Claims drain at most half the busy connections at a time, or a
++  // long queue of them would funnel every other statement into one, and never the last one while a transaction or a
++  // reservation holds a connection, because the holder may be waiting on a pooled statement.
++  function pipelineTarget() {
++    if (queries.length) {
++      const overdue = queries.waited(performance.now()) >= options.claim_patience ? queries.claims : 0
++      const claims = Math.min(overdue, Math.ceil(busy.length / 2), busy.length - (reserved.length ? 1 : 0))
++      markDraining(claims + (queries.length > queries.claims ? 1 : 0))
++    }
++
++    const now = performance.now()
++    let best = null
++    for (let left = busy.length; left > 0; left--) {
++      const c = busy.shift()
++      busy.push(c)
++      if (!c.draining && !stalled(c, now) && (!best || c.behind() < best.behind()))
++        best = c
++    }
++    return best && busy.remove(best)
++  }
++
++  function markDraining(wanted) {
++    let draining = connections.reduce((n, c) => n + (c.queue === busy && c.draining ? 1 : 0), 0)
++    connections.forEach(c => {
++      if (c.queue !== busy)
++        return
++      if (!c.draining && draining < wanted)
++        c.draining = true, draining++
++      else if (c.draining && draining > wanted)
++        c.draining = false, draining--
++    })
++  }
++
++  function stalled(c, now) {
++    return options.pipeline_stall > 0 && c.inflightSince > 0 && now - c.inflightSince > options.pipeline_stall
++  }
++
+   function go(c, query) {
+     return c.execute(query)
+       ? move(c, busy)
+@@ -351,7 +669,7 @@
      return new Promise((resolve, reject) => {
        query.state
          ? query.active
@@ -1569,7 +1628,7 @@ index f09c61c..af06d9f 100644
            : query.cancelled = { resolve, reject }
          : (
            queries.remove(query),
-@@ -362,6 +633,25 @@ function Postgres(a, b) {
+@@ -362,6 +680,25 @@
      })
    }
  
@@ -1595,12 +1654,13 @@ index f09c61c..af06d9f 100644
    async function end({ timeout = null } = {}) {
      if (ending)
        return ending
-@@ -398,35 +688,143 @@ function Postgres(a, b) {
+@@ -398,33 +735,142 @@
      move(c, ended)
    }
  
 -  function onopen(c) {
 +  function onopen(c, released) {
++    c.draining = false
 +    if (c.status && c.status !== 73 && (released || options.max !== 1)) // not I
 +      return poisoned(c)
 +    if (ending) {
@@ -1683,9 +1743,9 @@ index f09c61c..af06d9f 100644
 +      const query = queries.peek()
 +      connect(c, query.reserve ? query : queries.shift())
 +    }
-   }
- }
- 
++  }
++}
++
 +const clientSecurityOptions = new Set([
 +  'ssl', 'sslmode', 'sslrootcert',
 +  'ssl_min_protocol_version', 'sslminprotocolversion',
@@ -1722,7 +1782,7 @@ index f09c61c..af06d9f 100644
 +    } else if (ssl === undefined || ['require', 'allow', 'prefer'].includes(ssl)) {
 +      ssl = 'verify-ca'
 +    }
-+  }
+   }
 +
 +  const minVersion = nonEmpty(o.ssl_min_protocol_version) ?? nonEmpty(o.sslminprotocolversion)
 +    ?? nonEmpty(query.ssl_min_protocol_version) ?? nonEmpty(query.sslminprotocolversion) ?? nonEmpty(env.PGSSLMINPROTOCOLVERSION)
@@ -1736,12 +1796,10 @@ index f09c61c..af06d9f 100644
 +  if (![true, false, 'true', 'false', '1', '0'].includes(md5))
 +    throw new Error('allow_md5_auth must be true, false, 1, or 0')
 +  return { source, ssl_explicit, ssl, sslrootcert, ssl_min_protocol_version, channel_binding, allow_md5_auth: [true, 'true', '1'].includes(md5) }
-+}
-+
+ }
+ 
  function parseOptions(a, b) {
-   if (a && a.shared)
-     return a
-@@ -440,19 +838,29 @@ function parseOptions(a, b) {
+@@ -440,19 +886,31 @@
        , user = o.user || o.username || url.username || env.PGUSERNAME || env.PGUSER || osUsername()
  
    o.no_prepare && (o.prepare = false)
@@ -1759,7 +1817,7 @@ index f09c61c..af06d9f 100644
 +  }
  
 -  const ints = ['idle_timeout', 'connect_timeout', 'max_lifetime', 'max_pipeline', 'backoff', 'keep_alive']
-+  const ints = ['idle_timeout', 'connect_timeout', 'max_lifetime', 'max_pipeline', 'transaction_pipeline', 'backoff', 'keep_alive', 'inflight_timeout', 'inflight_max', 'inflight_grace']
++  const ints = ['idle_timeout', 'connect_timeout', 'max_lifetime', 'max_pipeline', 'transaction_pipeline', 'claim_patience', 'pipeline_stall', 'backoff', 'keep_alive', 'inflight_timeout', 'inflight_max', 'inflight_grace']
    const defaults = {
      max             : globalThis.Cloudflare ? 3 : 10,
 -    ssl             : false,
@@ -1769,13 +1827,15 @@ index f09c61c..af06d9f 100644
      max_lifetime    : max_lifetime,
      max_pipeline    : 100,
 +    transaction_pipeline: 0,
++    claim_patience  : 50,
++    pipeline_stall  : 250,
 +    inflight_timeout: null,
 +    inflight_max    : null,
 +    inflight_grace  : null,
      backoff         : backoff,
      keep_alive      : 60,
      prepare         : true,
-@@ -468,6 +876,9 @@ function parseOptions(a, b) {
+@@ -468,6 +926,9 @@
      path            : o.path || host.indexOf('/') > -1 && host + '/.s.PGSQL.' + port,
      database        : o.database || o.db || (url.pathname || '').slice(1) || env.PGDATABASE || user,
      user            : user,
@@ -1785,7 +1845,7 @@ index f09c61c..af06d9f 100644
      pass            : o.pass || o.password || url.password || env.PGPASSWORD || '',
      ...Object.entries(defaults).reduce(
        (acc, [k, d]) => {
-@@ -484,18 +895,26 @@ function parseOptions(a, b) {
+@@ -484,18 +945,26 @@
      connection      : {
        application_name: env.PGAPPNAME || 'postgres.js',
        ...o.connection,
@@ -1814,6 +1874,39 @@ index f09c61c..af06d9f 100644
      ...mergeUserTypes(o.types)
    }
  }
+@@ -558,6 +1027,32 @@
+   }
+ }
+ 
++function claimsConnection(query) {
++  return !!(query.reserve || query.options && query.options.onexecute)
++}
++
++// GBrain: the pool's wait queue, with a count of the queued BEGINs and reserve()s in it.
++function waitQueue() {
++  const q = Queue()
++  const since = new Map()
++  return {
++    get length() { return q.length },
++    get claims() { return since.size },
++    waited: now => since.size ? now - since.values().next().value : -1,
++    peek: q.peek,
++    push: x => (claimsConnection(x) && since.set(x, performance.now()), q.push(x)),
++    shift: () => {
++      const x = q.shift()
++      since.delete(x)
++      return x
++    },
++    remove: x => {
++      since.delete(x)
++      return q.remove(x)
++    }
++  }
++}
++
+ function osUsername() {
+   try {
+     return os.userInfo().username // eslint-disable-line
 diff --git a/cjs/src/query.js b/cjs/src/query.js
 index 45327f2..1d09250 100644
 --- a/cjs/src/query.js
@@ -1897,10 +1990,10 @@ index 0578284..e80a868 100644
  
    return '$' + (types.push(
 diff --git a/src/connection.js b/src/connection.js
-index 1b1cccd..b4eb1c5 100644
+index 1b1cccd..9e4bd79 100644
 --- a/src/connection.js
 +++ b/src/connection.js
-@@ -20,6 +20,7 @@ const Sync = b().S().end()
+@@ -20,6 +20,7 @@
      , SSLRequest = b().i32(8).i32(80877103).end(8)
      , ExecuteUnnamed = Buffer.concat([b().E().str(b.N).i32(0).end(), Sync])
      , DescribeUnnamed = b().D().str('S').str(b.N).end()
@@ -1908,7 +2001,7 @@ index 1b1cccd..b4eb1c5 100644
      , noop = () => { /* noop */ }
  
  const retryRoutines = new Set([
-@@ -28,6 +29,16 @@ const retryRoutines = new Set([
+@@ -28,6 +29,16 @@
    'transformAssignedExpr'
  ])
  
@@ -1925,7 +2018,7 @@ index 1b1cccd..b4eb1c5 100644
  const errorFields = {
    83  : 'severity_local',    // S
    86  : 'severity',          // V
-@@ -49,10 +60,14 @@ const errorFields = {
+@@ -49,10 +60,14 @@
    82  : 'routine'            // R
  }
  
@@ -1941,7 +2034,7 @@ index 1b1cccd..b4eb1c5 100644
      max,
      user,
      host,
-@@ -64,6 +79,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -64,6 +79,7 @@
      onnotify,
      onparameter,
      max_pipeline,
@@ -1949,7 +2042,7 @@ index 1b1cccd..b4eb1c5 100644
      keep_alive,
      backoff,
      target_session_attrs
-@@ -75,9 +91,14 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -75,9 +91,14 @@
        , idleTimer = timer(end, options.idle_timeout)
        , lifeTimer = timer(end, options.max_lifetime)
        , connectTimer = timer(connectTimedOut, options.connect_timeout)
@@ -1964,7 +2057,7 @@ index 1b1cccd..b4eb1c5 100644
      , errorResponse = null
      , result = new Result()
      , incoming = Buffer.alloc(0)
-@@ -86,6 +107,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -86,6 +107,7 @@
      , statements = {}
      , statementId = Math.random().toString(36).slice(2)
      , statementCount = 1
@@ -1972,7 +2065,7 @@ index 1b1cccd..b4eb1c5 100644
      , closedTime = 0
      , remaining = 0
      , hostIndex = 0
-@@ -93,8 +115,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -93,8 +115,12 @@
      , length = 0
      , delay = 0
      , rows = 0
@@ -1986,7 +2079,7 @@ index 1b1cccd..b4eb1c5 100644
      , terminated = false
      , incomings = null
      , results = null
-@@ -103,15 +129,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -103,15 +129,24 @@
      , stream = null
      , chunk = null
      , ended = null
@@ -2004,6 +2097,7 @@ index 1b1cccd..b4eb1c5 100644
      queue: queues.closed,
      idleTimer,
 +    inflightSince: 0,
++    behind: () => sent.length,
 +    inflightCap: 0,
      connect(query) {
        initial = query
@@ -2011,7 +2105,7 @@ index 1b1cccd..b4eb1c5 100644
        reconnect()
      },
      terminate,
-@@ -119,7 +153,9 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -119,7 +154,9 @@
      cancel,
      end,
      count: 0,
@@ -2022,7 +2116,7 @@ index 1b1cccd..b4eb1c5 100644
    }
  
    queues.closed && queues.closed.push(connection)
-@@ -143,11 +179,13 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -143,11 +180,13 @@
    }
  
    async function cancel({ pid, secret }, resolve, reject) {
@@ -2038,7 +2132,7 @@ index 1b1cccd..b4eb1c5 100644
      } catch (error) {
        reject(error)
      }
-@@ -163,22 +201,174 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -163,22 +202,174 @@
      if (q.cancelled)
        return
  
@@ -2219,7 +2313,7 @@ index 1b1cccd..b4eb1c5 100644
      }
    }
  
-@@ -232,13 +422,20 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -232,13 +423,20 @@
      q.prepare = options.prepare && ('prepare' in q.options ? q.options.prepare : true)
      q.string = string
      q.signature = q.prepare && types + string
@@ -2242,7 +2336,7 @@ index 1b1cccd..b4eb1c5 100644
  
      typeof options.debug === 'function' && options.debug(id, string, parameters, types)
    }
-@@ -266,27 +463,51 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -266,27 +464,51 @@
    async function secure() {
      if (sslnegotiation !== 'direct') {
        write(SSLRequest)
@@ -2270,13 +2364,12 @@ index 1b1cccd..b4eb1c5 100644
  
      if (sslnegotiation === 'direct')
 -      options.ALPNProtocols = ['postgresql']
--
++      tlsOptions.ALPNProtocols = ['postgresql']
+ 
 -    if (ssl === 'require' || ssl === 'allow' || ssl === 'prefer')
 -      options.rejectUnauthorized = false
 -    else if (typeof ssl === 'object')
 -      Object.assign(options, ssl)
-+      tlsOptions.ALPNProtocols = ['postgresql']
-+
 +    if (hostSsl && typeof hostSsl === 'object') {
 +      Object.assign(tlsOptions, hostSsl)
 +      tlsOptions.minVersion ??= ssl_min_protocol_version || 'TLSv1.3'
@@ -2306,7 +2399,7 @@ index 1b1cccd..b4eb1c5 100644
      socket.on('secureConnect', connected)
      socket.on('error', error)
      socket.on('close', closed)
-@@ -295,10 +516,11 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -295,10 +517,11 @@
  
    /* c8 ignore next 3 */
    function drain() {
@@ -2319,7 +2412,7 @@ index 1b1cccd..b4eb1c5 100644
      if (incomings) {
        incomings.push(x)
        remaining -= x.length
-@@ -322,6 +544,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -322,6 +545,7 @@
  
        try {
          handle(incoming.subarray(0, length + 1))
@@ -2327,7 +2420,7 @@ index 1b1cccd..b4eb1c5 100644
        } catch (e) {
          query && (query.cursorFn || query.describeFirst) && write(Sync)
          errored(e)
-@@ -330,9 +553,13 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -330,9 +554,13 @@
        remaining = 0
        incomings = null
      }
@@ -2341,7 +2434,7 @@ index 1b1cccd..b4eb1c5 100644
      terminated = false
      backendParameters = {}
      socket || (socket = await createSocket())
-@@ -342,15 +569,24 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -342,15 +570,24 @@
  
      connectTimer.start()
  
@@ -2369,7 +2462,7 @@ index 1b1cccd..b4eb1c5 100644
      socket.connect(port[hostIndex], host[hostIndex])
      socket.host = host[hostIndex]
      socket.port = port[hostIndex]
-@@ -366,6 +602,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -366,6 +603,7 @@
      try {
        statements = {}
        needsTypes = options.fetch_types
@@ -2377,7 +2470,7 @@ index 1b1cccd..b4eb1c5 100644
        statementId = Math.random().toString(36).slice(2)
        statementCount = 1
        lifeTimer.start()
-@@ -379,20 +616,35 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -379,20 +617,35 @@
    }
  
    function error(err) {
@@ -2413,7 +2506,7 @@ index 1b1cccd..b4eb1c5 100644
    function queryError(query, err) {
      if (query.reserve)
        return query.reject(err)
-@@ -428,29 +680,71 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -428,29 +681,71 @@
      if (socket) {
        socket.removeListener('data', data)
        socket.removeListener('connect', connected)
@@ -2488,7 +2581,7 @@ index 1b1cccd..b4eb1c5 100644
      closedTime = performance.now()
      hadError && options.shared.retries++
      delay = (typeof backoff === 'function' ? backoff(options.shared.retries) : backoff) * 1000
-@@ -459,6 +753,10 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -459,6 +754,10 @@
  
    /* Handlers */
    function handle(xs, x = xs[0]) {
@@ -2499,7 +2592,7 @@ index 1b1cccd..b4eb1c5 100644
      (
        x === 68 ? DataRow :                   // D
        x === 100 ? CopyData :                 // d
-@@ -489,6 +787,39 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -489,6 +788,39 @@
      )(xs)
    }
  
@@ -2539,7 +2632,7 @@ index 1b1cccd..b4eb1c5 100644
    function DataRow(x) {
      let index = 7
      let length
-@@ -533,13 +864,28 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -533,13 +865,28 @@
    }
  
    function ReadyForQuery(x) {
@@ -2569,7 +2662,7 @@ index 1b1cccd..b4eb1c5 100644
        } else {
          query.resolve(results || result)
        }
-@@ -547,9 +893,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -547,9 +894,16 @@
        errored(errorResponse)
      }
  
@@ -2586,7 +2679,7 @@ index 1b1cccd..b4eb1c5 100644
  
      if (initial) {
        if (target_session_attrs) {
-@@ -559,28 +912,54 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -559,28 +913,54 @@
            return terminate()
        }
  
@@ -2616,8 +2709,10 @@ index 1b1cccd..b4eb1c5 100644
 +      }
 +      if (!reserving && (query || terminated))
 +        return
-+    }
-+
+     }
+ 
+-    while (sent.length && (query = sent.shift()) && (query.active = true, query.cancelled))
+-      Connection(options).cancel(query.state, query.cancelled.resolve, query.cancelled.reject)
 +    // GBrain: the stock loop skipped a query cancelled while it waited behind another one, so the answer the
 +    // server still sent for it was read for the next query (the next query resolved with another statement's
 +    // rows, and the cancelled one never settled). The cancelled query stays current and absorbs its own answer.
@@ -2628,10 +2723,8 @@ index 1b1cccd..b4eb1c5 100644
 +      query.cancelled && (sent.length
 +        ? query.cancelled.resolve()
 +        : Connection(options).cancel(query.state, query.cancelled.resolve, query.cancelled.reject))
-     }
- 
--    while (sent.length && (query = sent.shift()) && (query.active = true, query.cancelled))
--      Connection(options).cancel(query.state, query.cancelled.resolve, query.cancelled.reject)
++    }
++
 +    flushRetries()
  
      if (query)
@@ -2647,7 +2740,7 @@ index 1b1cccd..b4eb1c5 100644
          : connection.reserved()
        : ending
          ? terminate()
-@@ -629,8 +1008,13 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -629,8 +1009,13 @@
      for (let i = 0; i < length; ++i)
        !query.statement.types[i] && (query.statement.types[i] = x.readUInt32BE(7 + i * 4))
  
@@ -2662,7 +2755,7 @@ index 1b1cccd..b4eb1c5 100644
    }
  
    function RowDescription(x) {
-@@ -670,27 +1054,59 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -670,27 +1055,59 @@
        return (query.resolve(query.statement), write(Sync))
    }
  
@@ -2734,7 +2827,7 @@ index 1b1cccd..b4eb1c5 100644
      const payload = 'md5' + (
        await md5(
          Buffer.concat([
-@@ -699,51 +1115,64 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -699,51 +1116,64 @@
          ])
        )
      )
@@ -2748,8 +2841,10 @@ index 1b1cccd..b4eb1c5 100644
 -    b().p().str('SCRAM-SHA-256' + b.N)
 -    const i = b.i
 -    write(b.inc(4).str('n,,n=*,r=' + nonce).i32(b.i - i - 4, i).end())
--  }
--
++    if (socket === peer && !peer.destroyed)
++      write(b().p().str(payload).z(1).end())
+   }
+ 
 -  async function SASLContinue(x) {
 -    const res = x.toString('utf8', 9).split(',').reduce((acc, x) => (acc[x[0]] = x.slice(2), acc), {})
 -
@@ -2760,10 +2855,6 @@ index 1b1cccd..b4eb1c5 100644
 -      'sha256'
 -    )
 -
-+    if (socket === peer && !peer.destroyed)
-+      write(b().p().str(payload).z(1).end())
-+  }
-+
 +  async function SASL(x, type, peer) {
 +    const mechanisms = x.toString('utf8', 9).split(b.N).filter(Boolean)
 +    const offersPlus = mechanisms.includes('SCRAM-SHA-256-PLUS')
@@ -2838,7 +2929,7 @@ index 1b1cccd..b4eb1c5 100644
    }
  
    function Pass() {
-@@ -767,15 +1196,23 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -767,15 +1197,23 @@
  
    async function fetchArrayTypes() {
      needsTypes = false
@@ -2870,7 +2961,7 @@ index 1b1cccd..b4eb1c5 100644
    }
  
    function addArrayType(oid, typarray) {
-@@ -821,7 +1258,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+@@ -821,7 +1259,16 @@
    function retry(q, error) {
      delete statements[q.signature]
      q.retried = error
@@ -2888,7 +2979,7 @@ index 1b1cccd..b4eb1c5 100644
    }
  
    function NotificationResponse(x) {
-@@ -1019,6 +1465,83 @@ function parseError(x) {
+@@ -1019,6 +1466,83 @@
    return error
  }
  
@@ -2972,7 +3063,7 @@ index 1b1cccd..b4eb1c5 100644
  function md5(x) {
    return crypto.createHash('md5').update(x).digest('hex')
  }
-@@ -1039,6 +1562,59 @@ function xor(a, b) {
+@@ -1039,6 +1563,59 @@
    return buffer
  }
  
@@ -3033,10 +3124,10 @@ index 1b1cccd..b4eb1c5 100644
    seconds = typeof seconds === 'function' ? seconds() : seconds
    if (!seconds)
 diff --git a/src/index.js b/src/index.js
-index c7fba3d..a22b137 100644
+index c7fba3d..5b286be 100644
 --- a/src/index.js
 +++ b/src/index.js
-@@ -27,6 +27,7 @@ import largeObject from './large.js'
+@@ -27,6 +27,7 @@
  
  Object.assign(Postgres, {
    PostgresError,
@@ -3044,7 +3135,16 @@ index c7fba3d..a22b137 100644
    toPascal,
    pascal,
    toCamel,
-@@ -62,10 +63,47 @@ function Postgres(a, b) {
+@@ -52,7 +53,7 @@
+ 
+   let ending = false
+ 
+-  const queries = Queue()
++  const queries = waitQueue()
+       , connecting = Queue()
+       , reserved = Queue()
+       , closed = Queue()
+@@ -62,10 +63,47 @@
        , full = Queue()
        , queues = { connecting, reserved, closed, ended, open, busy, full }
  
@@ -3093,7 +3193,7 @@ index c7fba3d..a22b137 100644
    Object.assign(sql, {
      get parameters() { return options.parameters },
      largeObject: largeObject.bind(null, sql),
-@@ -200,58 +238,269 @@ function Postgres(a, b) {
+@@ -200,58 +238,269 @@
      return await sql`select pg_notify(${ channel }, ${ '' + payload })`
    }
  
@@ -3388,7 +3488,7 @@ index c7fba3d..a22b137 100644
        let uncaughtError
          , result
  
-@@ -281,6 +530,8 @@ function Postgres(a, b) {
+@@ -281,6 +530,8 @@
        return result
  
        function savepoint(name, fn) {
@@ -3397,7 +3497,7 @@ index c7fba3d..a22b137 100644
          if (name && Array.isArray(name.raw))
            return savepoint(sql => sql.apply(sql, arguments))
  
-@@ -290,18 +541,33 @@ function Postgres(a, b) {
+@@ -290,18 +541,33 @@
  
        function handler(q) {
          q.catch(e => uncaughtError || (uncaughtError = e))
@@ -3437,7 +3537,7 @@ index c7fba3d..a22b137 100644
      }
    }
  
-@@ -330,13 +596,18 @@ function Postgres(a, b) {
+@@ -330,17 +596,69 @@
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
  
@@ -3454,11 +3554,63 @@ index c7fba3d..a22b137 100644
        return connect(closed.shift(), query)
  
 -    busy.length
-+    busy.length && !(query.options && query.options.onexecute)
-       ? go(busy.shift(), query)
+-      ? go(busy.shift(), query)
++    const c = !claimsConnection(query) && pipelineTarget()
++    c
++      ? go(c, query)
        : queries.push(query)
    }
-@@ -351,7 +622,7 @@ function Postgres(a, b) {
+ 
++  // GBrain: which busy connection, if any, a new statement is pipelined behind: the one with the fewest statements
++  // waiting behind its current one, so a connection that has stopped answering stops being given more.
++  //
++  // Not one whose current statement has already run for `pipeline_stall` ms: a statement sent behind it waits until
++  // it ends, while every other connection may free up in milliseconds.
++  //
++  // And not one that is draining. A queued BEGIN or reserve() needs a connection with nothing in flight, and so does
++  // a statement queued because every connection was stalled; a connection that keeps taking statements behind the
++  // ones it has never gets there. So one busy connection per waiting claim, and one for any waiting statements, takes
++  // nothing new until it has answered what it has. Claims drain at most half the busy connections at a time, or a
++  // long queue of them would funnel every other statement into one, and never the last one while a transaction or a
++  // reservation holds a connection, because the holder may be waiting on a pooled statement.
++  function pipelineTarget() {
++    if (queries.length) {
++      const overdue = queries.waited(performance.now()) >= options.claim_patience ? queries.claims : 0
++      const claims = Math.min(overdue, Math.ceil(busy.length / 2), busy.length - (reserved.length ? 1 : 0))
++      markDraining(claims + (queries.length > queries.claims ? 1 : 0))
++    }
++
++    const now = performance.now()
++    let best = null
++    for (let left = busy.length; left > 0; left--) {
++      const c = busy.shift()
++      busy.push(c)
++      if (!c.draining && !stalled(c, now) && (!best || c.behind() < best.behind()))
++        best = c
++    }
++    return best && busy.remove(best)
++  }
++
++  function markDraining(wanted) {
++    let draining = connections.reduce((n, c) => n + (c.queue === busy && c.draining ? 1 : 0), 0)
++    connections.forEach(c => {
++      if (c.queue !== busy)
++        return
++      if (!c.draining && draining < wanted)
++        c.draining = true, draining++
++      else if (c.draining && draining > wanted)
++        c.draining = false, draining--
++    })
++  }
++
++  function stalled(c, now) {
++    return options.pipeline_stall > 0 && c.inflightSince > 0 && now - c.inflightSince > options.pipeline_stall
++  }
++
+   function go(c, query) {
+     return c.execute(query)
+       ? move(c, busy)
+@@ -351,7 +669,7 @@
      return new Promise((resolve, reject) => {
        query.state
          ? query.active
@@ -3467,7 +3619,7 @@ index c7fba3d..a22b137 100644
            : query.cancelled = { resolve, reject }
          : (
            queries.remove(query),
-@@ -362,6 +633,25 @@ function Postgres(a, b) {
+@@ -362,6 +680,25 @@
      })
    }
  
@@ -3493,12 +3645,13 @@ index c7fba3d..a22b137 100644
    async function end({ timeout = null } = {}) {
      if (ending)
        return ending
-@@ -398,35 +688,143 @@ function Postgres(a, b) {
+@@ -398,33 +735,142 @@
      move(c, ended)
    }
  
 -  function onopen(c) {
 +  function onopen(c, released) {
++    c.draining = false
 +    if (c.status && c.status !== 73 && (released || options.max !== 1)) // not I
 +      return poisoned(c)
 +    if (ending) {
@@ -3581,9 +3734,9 @@ index c7fba3d..a22b137 100644
 +      const query = queries.peek()
 +      connect(c, query.reserve ? query : queries.shift())
 +    }
-   }
- }
- 
++  }
++}
++
 +const clientSecurityOptions = new Set([
 +  'ssl', 'sslmode', 'sslrootcert',
 +  'ssl_min_protocol_version', 'sslminprotocolversion',
@@ -3620,7 +3773,7 @@ index c7fba3d..a22b137 100644
 +    } else if (ssl === undefined || ['require', 'allow', 'prefer'].includes(ssl)) {
 +      ssl = 'verify-ca'
 +    }
-+  }
+   }
 +
 +  const minVersion = nonEmpty(o.ssl_min_protocol_version) ?? nonEmpty(o.sslminprotocolversion)
 +    ?? nonEmpty(query.ssl_min_protocol_version) ?? nonEmpty(query.sslminprotocolversion) ?? nonEmpty(env.PGSSLMINPROTOCOLVERSION)
@@ -3634,12 +3787,10 @@ index c7fba3d..a22b137 100644
 +  if (![true, false, 'true', 'false', '1', '0'].includes(md5))
 +    throw new Error('allow_md5_auth must be true, false, 1, or 0')
 +  return { source, ssl_explicit, ssl, sslrootcert, ssl_min_protocol_version, channel_binding, allow_md5_auth: [true, 'true', '1'].includes(md5) }
-+}
-+
+ }
+ 
  function parseOptions(a, b) {
-   if (a && a.shared)
-     return a
-@@ -440,19 +838,29 @@ function parseOptions(a, b) {
+@@ -440,19 +886,31 @@
        , user = o.user || o.username || url.username || env.PGUSERNAME || env.PGUSER || osUsername()
  
    o.no_prepare && (o.prepare = false)
@@ -3657,7 +3808,7 @@ index c7fba3d..a22b137 100644
 +  }
  
 -  const ints = ['idle_timeout', 'connect_timeout', 'max_lifetime', 'max_pipeline', 'backoff', 'keep_alive']
-+  const ints = ['idle_timeout', 'connect_timeout', 'max_lifetime', 'max_pipeline', 'transaction_pipeline', 'backoff', 'keep_alive', 'inflight_timeout', 'inflight_max', 'inflight_grace']
++  const ints = ['idle_timeout', 'connect_timeout', 'max_lifetime', 'max_pipeline', 'transaction_pipeline', 'claim_patience', 'pipeline_stall', 'backoff', 'keep_alive', 'inflight_timeout', 'inflight_max', 'inflight_grace']
    const defaults = {
      max             : globalThis.Cloudflare ? 3 : 10,
 -    ssl             : false,
@@ -3667,13 +3818,15 @@ index c7fba3d..a22b137 100644
      max_lifetime    : max_lifetime,
      max_pipeline    : 100,
 +    transaction_pipeline: 0,
++    claim_patience  : 50,
++    pipeline_stall  : 250,
 +    inflight_timeout: null,
 +    inflight_max    : null,
 +    inflight_grace  : null,
      backoff         : backoff,
      keep_alive      : 60,
      prepare         : true,
-@@ -468,6 +876,9 @@ function parseOptions(a, b) {
+@@ -468,6 +926,9 @@
      path            : o.path || host.indexOf('/') > -1 && host + '/.s.PGSQL.' + port,
      database        : o.database || o.db || (url.pathname || '').slice(1) || env.PGDATABASE || user,
      user            : user,
@@ -3683,7 +3836,7 @@ index c7fba3d..a22b137 100644
      pass            : o.pass || o.password || url.password || env.PGPASSWORD || '',
      ...Object.entries(defaults).reduce(
        (acc, [k, d]) => {
-@@ -484,18 +895,26 @@ function parseOptions(a, b) {
+@@ -484,18 +945,26 @@
      connection      : {
        application_name: env.PGAPPNAME || 'postgres.js',
        ...o.connection,
@@ -3712,6 +3865,39 @@ index c7fba3d..a22b137 100644
      ...mergeUserTypes(o.types)
    }
  }
+@@ -558,6 +1027,32 @@
+   }
+ }
+ 
++function claimsConnection(query) {
++  return !!(query.reserve || query.options && query.options.onexecute)
++}
++
++// GBrain: the pool's wait queue, with a count of the queued BEGINs and reserve()s in it.
++function waitQueue() {
++  const q = Queue()
++  const since = new Map()
++  return {
++    get length() { return q.length },
++    get claims() { return since.size },
++    waited: now => since.size ? now - since.values().next().value : -1,
++    peek: q.peek,
++    push: x => (claimsConnection(x) && since.set(x, performance.now()), q.push(x)),
++    shift: () => {
++      const x = q.shift()
++      since.delete(x)
++      return x
++    },
++    remove: x => {
++      since.delete(x)
++      return q.remove(x)
++    }
++  }
++}
++
+ function osUsername() {
+   try {
+     return os.userInfo().username // eslint-disable-line
 diff --git a/src/query.js b/src/query.js
 index 0d44a15..9696778 100644
 --- a/src/query.js
@@ -3795,7 +3981,7 @@ index 7c7c2b9..d462498 100644
  
    return '$' + (types.push(
 diff --git a/types/index.d.ts b/types/index.d.ts
-index 13c3432..bd3824a 100644
+index 13c3432..e5a3c92 100644
 --- a/types/index.d.ts
 +++ b/types/index.d.ts
 @@ -44,7 +44,12 @@ interface BaseOptions<T extends Record<string, postgres.PostgresType>> {
@@ -3812,7 +3998,7 @@ index 13c3432..bd3824a 100644
    /**
     * Max number of connections
     * @default 10
-@@ -119,6 +124,63 @@ interface BaseOptions<T extends Record<string, postgres.PostgresType>> {
+@@ -119,6 +124,74 @@ interface BaseOptions<T extends Record<string, postgres.PostgresType>> {
     */
    publications: string
    onclose: (connId: number) => void;
@@ -3868,6 +4054,17 @@ index 13c3432..bd3824a 100644
 +   */
 +  array_types: { rows: Array<[number, number]> | null } | null;
 +  /**
++   * GBrain: how long, in ms, a queued sql.begin or sql.reserve waits before busy connections stop taking new
++   * statements until they have answered what they have, so the claim gets a connection under steady traffic.
++   * @default 50
++   */
++  claim_patience: number;
++  /**
++   * GBrain: a statement is not pipelined behind one that has already run this many ms; 0 turns this off.
++   * @default 250
++   */
++  pipeline_stall: number;
++  /**
 +   * GBrain (#6930): the pipeline depth on a connection its owner holds (sql.begin, sql.reserve) while every statement
 +   * in flight leaves it inside a transaction; used when above max_pipeline (a transaction-mode pooler's 0).
 +   * @default 0
@@ -3876,7 +4073,7 @@ index 13c3432..bd3824a 100644
    backoff: boolean | ((attemptNum: number) => number);
    max_lifetime: number | null;
    keep_alive: number | null;
-@@ -198,6 +260,15 @@ type Return<T, K extends readonly any[]> =
+@@ -198,6 +271,15 @@ type Return<T, K extends readonly any[]> =
    postgres.Helper<T, K>
  
  declare namespace postgres {
@@ -3892,7 +4089,7 @@ index 13c3432..bd3824a 100644
    class PostgresError extends Error {
      name: 'PostgresError';
      severity_local: string;
-@@ -605,7 +676,7 @@ declare namespace postgres {
+@@ -605,7 +687,7 @@ declare namespace postgres {
      writable(): Promise<Writable>;
  
      execute(): this;
@@ -3901,7 +4098,7 @@ index 13c3432..bd3824a 100644
  
      /**
       * @deprecated `.stream` has been renamed to `.forEach`
-@@ -659,6 +730,7 @@ declare namespace postgres {
+@@ -659,6 +741,7 @@ declare namespace postgres {
    | Fragment[]
  
    interface UnsafeQueryOptions {
@@ -3909,7 +4106,7 @@ index 13c3432..bd3824a 100644
      /**
       * When executes query as prepared statement.
       * @default false
-@@ -705,6 +777,8 @@ declare namespace postgres {
+@@ -705,6 +788,8 @@ declare namespace postgres {
  
      options: ParsedOptions<TTypes>;
      parameters: ConnectionParameters;
@@ -3918,7 +4115,7 @@ index 13c3432..bd3824a 100644
  
      end(options?: { timeout?: number | undefined } | undefined): Promise<void>;
  
-@@ -716,11 +790,21 @@ declare namespace postgres {
+@@ -716,11 +801,21 @@ declare namespace postgres {
  
      begin<T>(cb: (sql: TransactionSql<TTypes>) => T | Promise<T>): Promise<UnwrapPromiseArray<T>>;
      begin<T>(options: string, cb: (sql: TransactionSql<TTypes>) => T | Promise<T>): Promise<UnwrapPromiseArray<T>>;
@@ -3941,7 +4138,7 @@ index 13c3432..bd3824a 100644
      savepoint<T>(cb: (sql: TransactionSql<TTypes>) => T | Promise<T>): Promise<UnwrapPromiseArray<T>>;
      savepoint<T>(name: string, cb: (sql: TransactionSql<TTypes>) => T | Promise<T>): Promise<UnwrapPromiseArray<T>>;
  
-@@ -728,6 +812,8 @@ declare namespace postgres {
+@@ -728,6 +823,8 @@ declare namespace postgres {
    }
  
    interface ReservedSql<TTypes extends Record<string, unknown> = {}> extends Sql<TTypes> {

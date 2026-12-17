@@ -16,7 +16,7 @@ describe('vendored Postgres driver #6930 patch', () => {
       expect(connection).toMatch(/&& sent\.length < pipelineLimit\(\)\n\s+&& mayPipeline/);
       expect(connection).toContain('return transaction_pipeline > max_pipeline && inTransactionAfterSent && connection.reserved');
       const index = readFileSync(new URL('../vendor/postgres/' + path + '/index.js', import.meta.url), 'utf8');
-      expect(index).toContain("'max_pipeline', 'transaction_pipeline', 'backoff'");
+      expect(index).toContain("'max_pipeline', 'transaction_pipeline', 'claim_patience', 'pipeline_stall', 'backoff'");
       expect(index).toContain('array_types     : o.array_types || null,');
       // GBRA-156: only an opted-in first statement its test accepts goes out before BEGIN's answer, and only with transaction_pipeline on.
       expect(index).toContain("const first = typeof options === 'object' && options.first && sql.options.transaction_pipeline > sql.options.max_pipeline");

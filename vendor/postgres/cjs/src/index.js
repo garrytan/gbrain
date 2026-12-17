@@ -53,7 +53,7 @@ function Postgres(a, b) {
 
   let ending = false
 
-  const queries = Queue()
+  const queries = waitQueue()
       , connecting = Queue()
       , reserved = Queue()
       , closed = Queue()
@@ -607,9 +607,56 @@ function Postgres(a, b) {
     if (closed.length)
       return connect(closed.shift(), query)
 
-    busy.length && !(query.options && query.options.onexecute)
-      ? go(busy.shift(), query)
+    const c = !claimsConnection(query) && pipelineTarget()
+    c
+      ? go(c, query)
       : queries.push(query)
+  }
+
+  // GBrain: which busy connection, if any, a new statement is pipelined behind: the one with the fewest statements
+  // waiting behind its current one, so a connection that has stopped answering stops being given more.
+  //
+  // Not one whose current statement has already run for `pipeline_stall` ms: a statement sent behind it waits until
+  // it ends, while every other connection may free up in milliseconds.
+  //
+  // And not one that is draining. A queued BEGIN or reserve() needs a connection with nothing in flight, and so does
+  // a statement queued because every connection was stalled; a connection that keeps taking statements behind the
+  // ones it has never gets there. So one busy connection per waiting claim, and one for any waiting statements, takes
+  // nothing new until it has answered what it has. Claims drain at most half the busy connections at a time, or a
+  // long queue of them would funnel every other statement into one, and never the last one while a transaction or a
+  // reservation holds a connection, because the holder may be waiting on a pooled statement.
+  function pipelineTarget() {
+    if (queries.length) {
+      const overdue = queries.waited(performance.now()) >= options.claim_patience ? queries.claims : 0
+      const claims = Math.min(overdue, Math.ceil(busy.length / 2), busy.length - (reserved.length ? 1 : 0))
+      markDraining(claims + (queries.length > queries.claims ? 1 : 0))
+    }
+
+    const now = performance.now()
+    let best = null
+    for (let left = busy.length; left > 0; left--) {
+      const c = busy.shift()
+      busy.push(c)
+      if (!c.draining && !stalled(c, now) && (!best || c.behind() < best.behind()))
+        best = c
+    }
+    return best && busy.remove(best)
+  }
+
+  function markDraining(wanted) {
+    let draining = connections.reduce((n, c) => n + (c.queue === busy && c.draining ? 1 : 0), 0)
+    connections.forEach(c => {
+      if (c.queue !== busy)
+        return
+      if (!c.draining && draining < wanted)
+        c.draining = true, draining++
+      else if (c.draining && draining > wanted)
+        c.draining = false, draining--
+    })
+  }
+
+  function stalled(c, now) {
+    return options.pipeline_stall > 0 && c.inflightSince > 0 && now - c.inflightSince > options.pipeline_stall
   }
 
   function go(c, query) {
@@ -689,6 +736,7 @@ function Postgres(a, b) {
   }
 
   function onopen(c, released) {
+    c.draining = false
     if (c.status && c.status !== 73 && (released || options.max !== 1)) // not I
       return poisoned(c)
     if (ending) {
@@ -849,7 +897,7 @@ function parseOptions(a, b) {
       throw new Error('sslrootcert must contain a PEM certificate')
   }
 
-  const ints = ['idle_timeout', 'connect_timeout', 'max_lifetime', 'max_pipeline', 'transaction_pipeline', 'backoff', 'keep_alive', 'inflight_timeout', 'inflight_max', 'inflight_grace']
+  const ints = ['idle_timeout', 'connect_timeout', 'max_lifetime', 'max_pipeline', 'transaction_pipeline', 'claim_patience', 'pipeline_stall', 'backoff', 'keep_alive', 'inflight_timeout', 'inflight_max', 'inflight_grace']
   const defaults = {
     max             : globalThis.Cloudflare ? 3 : 10,
     sslnegotiation  : null,
@@ -858,6 +906,8 @@ function parseOptions(a, b) {
     max_lifetime    : max_lifetime,
     max_pipeline    : 100,
     transaction_pipeline: 0,
+    claim_patience  : 50,
+    pipeline_stall  : 250,
     inflight_timeout: null,
     inflight_max    : null,
     inflight_grace  : null,
@@ -974,6 +1024,32 @@ function parseUrl(url) {
       searchParams: urlObj.searchParams
     },
     multihost: host.indexOf(',') > -1 && host
+  }
+}
+
+function claimsConnection(query) {
+  return !!(query.reserve || query.options && query.options.onexecute)
+}
+
+// GBrain: the pool's wait queue, with a count of the queued BEGINs and reserve()s in it.
+function waitQueue() {
+  const q = Queue()
+  const since = new Map()
+  return {
+    get length() { return q.length },
+    get claims() { return since.size },
+    waited: now => since.size ? now - since.values().next().value : -1,
+    peek: q.peek,
+    push: x => (claimsConnection(x) && since.set(x, performance.now()), q.push(x)),
+    shift: () => {
+      const x = q.shift()
+      since.delete(x)
+      return x
+    },
+    remove: x => {
+      since.delete(x)
+      return q.remove(x)
+    }
   }
 }
 
