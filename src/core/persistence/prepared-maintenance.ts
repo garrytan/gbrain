@@ -27,6 +27,7 @@ import { admitWrite, admitWriteInTransaction, assertReplayIntent, getWriteReques
 import { assertRefusalBreakerClosed } from './refusal-breaker.ts';
 import { retryWriteAdmission, waitOutRefreshFence } from './admission-retry.ts';
 import { outstandingAdmissionWindow } from './limits.ts';
+import { receiptReservation } from './receipt-bytes.ts';
 import { resolveAdmissionOrigin } from './admission-origin.ts';
 import { declareDurablePersistence } from './protocol.ts';
 import { CANONICAL_FILE_MISSING } from './publication-failure.ts';
@@ -231,6 +232,9 @@ async function prepareMaintenanceAdmission(engine: BrainEngine, authority: Maint
   return { admission: { principal: authority.writer.principal, requestId, operation: 'submit_job',
     sourceId: authority.writer.sourceId, sourceIncarnation: authority.writer.sourceIncarnation, slug,
     pageId: snapshot?.page.id ?? null, authority: authority.writer, callerIntent: intent, intent,
+    ...(intent.kind === 'managed_maintenance_concept_purge' && intent.purge === true
+      ? { terminalReservation: receiptReservation({ intent, authority: authority.writer }, (await import('./page-purge.ts')).DELETE_PAGE_PURGE_RECEIPT_RESERVE) }
+      : {}),
     worktreeId: file ? authority.binding?.worktree_id : null, topologyGeneration: file ? authority.binding?.topology_generation : null } };
 }
 
