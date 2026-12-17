@@ -293,16 +293,21 @@ const code_traversal_cache_clear: Operation = {
     // admin/destructive op with its own D8 all_sources guard. The read-side
     // trust+grant resolver does not apply here (no remote caller reaches it).
     const { clearTraversalCache } = await import('../code-intel/traversal-cache.ts');
-    const sourceId = (p.source_id as string | undefined) ?? ctx.sourceId;
-    const allSources = (p.all_sources as boolean) ?? false;
-    if (ctx.dryRun) {
-      return { dry_run: true, action: 'code_traversal_cache_clear', source_id: sourceId, all_sources: allSources };
+    // The implicit context source never authorizes a delete: the target is
+    // either an explicit valid source_id or an explicit all_sources=true.
+    const allSources = p.all_sources === true;
+    const sourceId = allSources ? null : p.source_id;
+    if (!allSources && !(typeof sourceId === 'string' && isValidSourceId(sourceId))) {
+      throw opError('invalid_params', 'A source is required to clear the traversal cache.',
+        'Specify source_id or explicitly set all_sources=true.');
     }
+    const target = { source_id: sourceId as string | null, all_sources: allSources };
+    if (ctx.dryRun) return { dry_run: true, action: 'code_traversal_cache_clear', ...target };
     const deleted = await clearTraversalCache(ctx.engine, {
-      sourceId: allSources ? undefined : sourceId,
+      sourceId: allSources ? undefined : (sourceId as string),
       allSources,
     });
-    return { deleted, source_id: allSources ? null : sourceId, all_sources: allSources };
+    return { deleted, ...target };
   },
   cliHints: { name: 'code_traversal_cache_clear', hidden: true },
 };
