@@ -517,27 +517,46 @@ async function factsAbsorbJobsStillDead(engine: ReturnType<typeof connectedEngin
       persistence_request_id: string | null;
       result: unknown;
     }>(
-      `SELECT j.id,
-              j.data->>'slug' AS slug,
-              COALESCE(j.data->>'sourceId', 'default') AS source_id,
-              j.status,
-              j.data->>'persistence_request_id' AS persistence_request_id,
-              j.result
-         FROM minion_jobs j
-        WHERE j.name = 'facts-absorb' AND j.status IN ('dead', 'failed')
-          ${sourceIds !== null ? "AND COALESCE(j.data->>'sourceId', 'default') = ANY($1::text[])" : ''}
-          AND NOT EXISTS (
-            SELECT 1 FROM minion_jobs k
-             WHERE k.name = 'facts-absorb' AND k.status = 'completed'
-               AND COALESCE(k.result->>'skipped', '') = ''
-               AND COALESCE(k.result->>'skipped_reason', '') = ''
-               AND CASE WHEN jsonb_typeof(k.result->'refused') = 'array' THEN jsonb_array_length(k.result->'refused') = 0 ELSE true END
-               AND CASE WHEN jsonb_typeof(k.result->'fence_refused') = 'number' THEN (k.result->>'fence_refused')::numeric = 0 ELSE true END
-               AND k.id > j.id
-               AND k.data->>'slug' = j.data->>'slug'
-               AND COALESCE(k.data->>'sourceId', 'default') = COALESCE(j.data->>'sourceId', 'default'))
-        ORDER BY j.id DESC
-        LIMIT ${DEAD_FACTS_ABSORB_SCAN_LIMIT + 1}`,
+      `WITH dead AS (
+              SELECT j.id,
+                     j.data->>'slug' AS slug,
+                     COALESCE(j.data->>'sourceId', 'default') AS source_id,
+                     j.status,
+                     j.data->>'persistence_request_id' AS persistence_request_id,
+                     j.result
+                FROM minion_jobs j
+               WHERE j.name = 'facts-absorb' AND j.status IN ('dead', 'failed')
+                 ${sourceIds !== null ? "AND COALESCE(j.data->>'sourceId', 'default') = ANY($1::text[])" : ''}
+       ),
+       -- The newest usable completion per page and source, over the completions
+       -- newer than the oldest failure: a job can only be superseded by one of
+       -- those, so the healthy-queue case skips the scan of every completed job
+       -- that the per-row NOT EXISTS planned as a dead x completed nested loop.
+       superseder AS (
+              SELECT DISTINCT ON (k.data->>'slug', COALESCE(k.data->>'sourceId', 'default'))
+                     k.data->>'slug' AS slug,
+                     COALESCE(k.data->>'sourceId', 'default') AS source_id,
+                     k.id
+                FROM minion_jobs k
+               WHERE k.name = 'facts-absorb' AND k.status = 'completed'
+                 AND k.id > (SELECT MIN(d.id) FROM dead d)
+                 AND COALESCE(k.result->>'skipped', '') = ''
+                 AND COALESCE(k.result->>'skipped_reason', '') = ''
+                 AND CASE WHEN jsonb_typeof(k.result->'refused') = 'array' THEN jsonb_array_length(k.result->'refused') = 0 ELSE true END
+                 AND CASE WHEN jsonb_typeof(k.result->'fence_refused') = 'number' THEN (k.result->>'fence_refused')::numeric = 0 ELSE true END
+               ORDER BY k.data->>'slug', COALESCE(k.data->>'sourceId', 'default'), k.id DESC
+       )
+         SELECT d.id,
+                d.slug,
+                d.source_id,
+                d.status,
+                d.persistence_request_id,
+                d.result
+           FROM dead d LEFT JOIN superseder s
+             ON s.slug = d.slug AND s.source_id = d.source_id
+          WHERE s.id IS NULL OR s.id < d.id
+          ORDER BY d.id DESC
+          LIMIT ${DEAD_FACTS_ABSORB_SCAN_LIMIT + 1}`,
       sourceIds !== null ? [sourceIds] : undefined,
     );
     const unresolved: DeadFactsAbsorbJob[] = [];
@@ -597,23 +616,38 @@ async function persistentWriterContention(engine: ReturnType<typeof connectedEng
   if (sourceIds !== null && sourceIds.length === 0) return [];
   try {
     return await engine.executeRaw<{ source_id: string; n: number; oldest: string | Date }>(
-      `SELECT l.source_id, COUNT(*)::int AS n, MIN(l.created_at) AS oldest
-         FROM ingest_log l
-        WHERE l.source_type = 'facts:absorb'
-          AND l.created_at >= now() - INTERVAL '24 hours'
-          AND split_part(l.summary, ':', 1) = $1
-          ${sourceIds !== null ? 'AND l.source_id = ANY($2::text[])' : ''}
-          AND NOT EXISTS (
-            SELECT 1 FROM minion_jobs j
-             WHERE j.name = 'facts-absorb' AND j.status = 'completed' AND j.finished_at >= l.created_at
-               AND COALESCE(j.result->>'skipped', '') = ''
-               AND COALESCE(j.result->>'skipped_reason', '') = ''
-               AND CASE WHEN jsonb_typeof(j.result->'refused') = 'array' THEN jsonb_array_length(j.result->'refused') = 0 ELSE true END
-               AND CASE WHEN jsonb_typeof(j.result->'fence_refused') = 'number' THEN (j.result->>'fence_refused')::numeric = 0 ELSE true END
-               AND j.data->>'slug' = l.source_ref AND COALESCE(j.data->>'sourceId', 'default') = l.source_id)
-        GROUP BY l.source_id
-       HAVING COUNT(*) > 10 OR MIN(l.created_at) < now() - INTERVAL '1 hour'
-        ORDER BY l.source_id`,
+      `WITH deferred AS (
+              SELECT l.source_id, l.source_ref, l.created_at
+                FROM ingest_log l
+               WHERE l.source_type = 'facts:absorb'
+                 AND l.created_at >= now() - INTERVAL '24 hours'
+                 AND split_part(l.summary, ':', 1) = $1
+                 ${sourceIds !== null ? 'AND l.source_id = ANY($2::text[])' : ''}
+       ),
+       -- The last usable completion per page and source, over the completions
+       -- finished after the oldest deferred write: only those can cover one of
+       -- these rows, so a quiet queue skips the scan of every completed job
+       -- that the per-row NOT EXISTS planned as a deferred x completed nested loop.
+       cover AS (
+              SELECT c.data->>'slug' AS slug,
+                     COALESCE(c.data->>'sourceId', 'default') AS source_id,
+                     MAX(c.finished_at) AS finished_at
+                FROM minion_jobs c
+               WHERE c.name = 'facts-absorb' AND c.status = 'completed'
+                 AND c.finished_at >= (SELECT MIN(d.created_at) FROM deferred d)
+                 AND COALESCE(c.result->>'skipped', '') = ''
+                 AND COALESCE(c.result->>'skipped_reason', '') = ''
+                 AND CASE WHEN jsonb_typeof(c.result->'refused') = 'array' THEN jsonb_array_length(c.result->'refused') = 0 ELSE true END
+                 AND CASE WHEN jsonb_typeof(c.result->'fence_refused') = 'number' THEN (c.result->>'fence_refused')::numeric = 0 ELSE true END
+               GROUP BY c.data->>'slug', COALESCE(c.data->>'sourceId', 'default')
+       )
+         SELECT d.source_id, COUNT(*)::int AS n, MIN(d.created_at) AS oldest
+           FROM deferred d LEFT JOIN cover c
+             ON c.slug = d.source_ref AND c.source_id = d.source_id
+          WHERE c.finished_at IS NULL OR c.finished_at < d.created_at
+          GROUP BY d.source_id
+         HAVING COUNT(*) > 10 OR MIN(d.created_at) < now() - INTERVAL '1 hour'
+          ORDER BY d.source_id`,
       sourceIds !== null ? [reason, sourceIds] : [reason],
     );
   } catch (err) {
