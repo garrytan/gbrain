@@ -13,7 +13,8 @@
 import type { BrainEngine } from '../engine.ts';
 import { opError, OperationError, type OperationContext } from '../ops/contract.ts';
 import { folderHoldingSlug, holdingSlugSql, isHoldingSlug, UNATTRIBUTED_MEMORY_SLUG } from '../facts-fence.ts';
-import { maintenancePreflight, planHeldRowDrop, submitMaintenanceIntent, submitPlannedFactFenceAdoption, type HeldDrop } from '../persistence/prepared-maintenance.ts';
+import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { maintenancePreflight, planHeldRowDrop, readFacts, submitMaintenanceIntent, submitPlannedFactFenceAdoption, type HeldDrop } from '../persistence/prepared-maintenance.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
 import { getWorktreeBinding } from '../persistence/ownership.ts';
 import { assertStrictGitHome } from '../persistence/git-declared.ts';
@@ -170,7 +171,7 @@ export async function planHeldMoves(engine: BrainEngine, sourceId: string, opts:
   const rows = await engine.executeRaw<HeldRow>(
     `SELECT id, source_id, entity_slug, fact, kind, visibility, notability, context, valid_from, valid_until, source, confidence,
             claim_metric, claim_value, claim_unit, claim_period, attributed_to, true AS page_exists, source_markdown_slug AS from_slug
-       FROM facts f WHERE ${onHolding} AND f.expired_at IS NULL ORDER BY f.source_markdown_slug, f.entity_slug, f.id`, [sourceId]);
+       FROM facts f WHERE ${onHolding} AND f.expired_at IS NULL AND ${projectionEligibleSql('facts', 'f', undefined)} ORDER BY f.source_markdown_slug, f.entity_slug, f.id`, [sourceId]);
   // A struck row keeps its facts row (expired) at its row number; one an active fact reuses is not struck.
   const struck = await engine.executeRaw<{ from_slug: string; entity_slug: string; row_num: number; fact: string }>(
     `SELECT DISTINCT ON (f.source_markdown_slug, f.row_num) f.source_markdown_slug AS from_slug, f.entity_slug, f.row_num, f.fact FROM facts f
@@ -189,12 +190,17 @@ export async function planHeldMoves(engine: BrainEngine, sourceId: string, opts:
       if (group.length) plan.unmovable.push({ code: 'held_fact_unmovable', slug: key, fact_ids: group.map(r => Number(r.id)), reason: dest.unmovable });
       continue;
     }
+    let movable = group;
+    if (movable.length && dest.kind === 'page') {
+      const allowed = new Set((await readFacts(engine, sourceId, movable.map(r => Number(r.id)), false, 'target', dest.slug)).map(f => f.id));
+      movable = movable.filter(r => allowed.has(Number(r.id)));
+    }
     // A fact moved into a page not every reader of the source can read, or off a folder's holding page, leaves the
     // holding page with no trace of where it went.
     const [page] = dest.kind === 'page' && from === UNATTRIBUTED_MEMORY_SLUG && !opts.hidden?.(dest.slug) ? await engine.executeRaw<{ visible: boolean }>(
       `SELECT ${privatePagesFilterFragment('p')} AS visible FROM pages p WHERE p.source_id=$1 AND p.slug=$2 AND p.deleted_at IS NULL`, [sourceId, dest.slug]) : [];
     const note = page?.visible === true ? `moved to ${dest.slug}` : 'moved';
-    if (group.length) plan.groups.push({ slug: dest.slug, kind: dest.kind, from, key, group, note, struck: note === 'moved' ? withdrawn : [] });
+    if (movable.length) plan.groups.push({ slug: dest.slug, kind: dest.kind, from, key, group: movable, note, struck: note === 'moved' ? withdrawn : [] });
     else if (note === 'moved') plan.groups.push({ slug: from, kind: 'drop', from, key, group, note, struck: withdrawn });
   }
   return plan;

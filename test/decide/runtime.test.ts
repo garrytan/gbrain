@@ -135,10 +135,39 @@ describe('egress gate', () => {
       source: 'mcp:remember',
       visibility: 'world',
     }, { source_id: 'default' });
+    await engine.putPage('notes/quarantined-origin', {
+      title: 'Quarantined Origin',
+      type: 'note',
+      compiled_truth: 'body of notes/quarantined-origin',
+      timeline: '',
+      frontmatter: { visibility: 'world', quarantine: { reason: 'junk_pattern', detail: 'test', assessed_at: '2026-01-01T00:00:00Z' } },
+    }, { sourceId: 'default' });
+    await page('notes/deleted-origin', 'note', { visibility: 'world' });
+    await engine.softDeletePage('notes/deleted-origin', { sourceId: 'default' });
+    const quarantinedOriginFact = await engine.insertFact({
+      entity_slug: 'notes/world',
+      fact: 'World fact from quarantined origin',
+      source: 'mcp:put_page',
+      source_session: 'put_page:notes/quarantined-origin',
+      visibility: 'world',
+    }, { source_id: 'default' });
+    const deletedOriginFact = await engine.insertFact({
+      entity_slug: 'notes/world',
+      fact: 'World fact from soft-deleted origin',
+      source: 'mcp:put_page',
+      source_session: 'put_page:notes/deleted-origin',
+      visibility: 'world',
+    }, { source_id: 'default' });
     const vPrivEnt = await checkEgress(engine, cfg, 'typesafe:jev-1.13.0', STATE, [
       q('pe', fact('world', Number(privateEntityFact.id))),
+      q('qo', fact('world', Number(quarantinedOriginFact.id))),
+      q('do', fact('world', Number(deletedOriginFact.id))),
     ]);
-    expect(vPrivEnt.refused).toEqual({ pe: 'egress_private_denied' });
+    expect(vPrivEnt.refused).toEqual({
+      pe: 'egress_private_denied',
+      qo: 'egress_private_denied',
+      do: 'egress_private_denied',
+    });
     expect((await checkEgress(null, cfg, 'typesafe:jev-1.13.0', STATE, [q('f2', fact('world'))])).refused).toEqual({ f2: 'egress_private_denied' });
     const brokenEngine = { executeRaw: async () => { throw new Error('db down'); }, getConfig: async () => '351' } as unknown as BrainEngine;
     expect((await checkEgress(brokenEngine, cfg, 'typesafe:jev-1.13.0', STATE, [q('f2', fact('world'))])).refused).toEqual({ f2: 'egress_private_denied' });

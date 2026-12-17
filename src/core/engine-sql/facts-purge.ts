@@ -7,7 +7,7 @@
 import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { ownedMemorySubjectSql, unbackedEntitySql } from '../facts/withdrawal-schema.ts';
-import { onOwnedMemoryPageSql, readersSourcedFactSql } from '../access/member-facts.ts';
+import { factOriginAllowedOnTargetSql, onOwnedMemoryPageSql, readersSourcedFactSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { privateProvenanceFilterFragment, privateProvenanceFilterUnderPolicy, privatePagesFilterFragment, remoteProvenanceFloorSql, withoutCallerAccess } from '../search/private-visibility.ts';
 import type { BrainEngine, FactAttribution, FactRow } from '../engine.ts';
@@ -252,8 +252,7 @@ export async function countUnfencedFactGroups(raw: EngineRawRead, opts: { source
        FROM (SELECT f.source_id, f.entity_slug IS NOT NULL AS has_entity, ${LIVE_ENTITY_PAGE} AS page_exists
                FROM facts f WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL
                  AND ${trustedSql(projectionEligibleSql('facts', 'f', undefined))}
-                 AND NOT ${trustedSql(readersSourcedFactSql('f'))}
-                 AND ${trustedSql(privateProvenanceFilterFragment('f'))}${opts.sourceId !== undefined ? sqlFragment` AND source_id = ${opts.sourceId}` : sqlFragment``}) c
+                 AND (NOT ${LIVE_ENTITY_PAGE} OR EXISTS (SELECT 1 FROM pages target_p WHERE target_p.source_id = f.source_id AND target_p.slug = f.entity_slug AND target_p.deleted_at IS NULL AND ${trustedSql(factOriginAllowedOnTargetSql('f', 'target_p'))}))${opts.sourceId !== undefined ? sqlFragment` AND source_id = ${opts.sourceId}` : sqlFragment``}) c
       GROUP BY source_id, has_entity, page_exists`));
   return (await raw<{ source_id: string; has_entity: boolean; page_exists: boolean; n: number | string }>(text, params))
     .map(row => ({ ...row, n: Number(row.n) }));
@@ -274,8 +273,7 @@ export async function listUnfencedFactRows(raw: EngineRawRead, opts: { sourceId?
        FROM facts f
       WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL
         AND ${trustedSql(projectionEligibleSql('facts', 'f', undefined))}
-        AND NOT ${trustedSql(readersSourcedFactSql('f'))}
-        AND ${trustedSql(privateProvenanceFilterFragment('f'))}
+        AND (NOT ${LIVE_ENTITY_PAGE} OR EXISTS (SELECT 1 FROM pages target_p WHERE target_p.source_id = f.source_id AND target_p.slug = f.entity_slug AND target_p.deleted_at IS NULL AND ${trustedSql(factOriginAllowedOnTargetSql('f', 'target_p'))}))
         ${opts.sourceId !== undefined ? sqlFragment`AND source_id = ${opts.sourceId}` : sqlFragment``}
         ${fenceable !== undefined ? sqlFragment`AND source_id = ANY(${fenceable}::text[]) AND entity_slug IS NOT NULL AND ${LIVE_ENTITY_PAGE}` : sqlFragment``}
       ORDER BY source_id COLLATE "C", entity_slug COLLATE "C", id`));
@@ -484,7 +482,7 @@ export async function heldTargetPageLive(raw: EngineRawRead, sourceId: string, s
 export async function listHeldMoveRows(raw: EngineRawRead, sourceId: string): Promise<HeldFactRow[]> {
   const { text } = renderFragment(sqlFragment`SELECT id, source_id, entity_slug, fact, kind, visibility, notability, context, valid_from, valid_until, source, confidence,
             claim_metric, claim_value, claim_unit, claim_period, attributed_to, true AS page_exists, source_markdown_slug AS from_slug
-       FROM facts f WHERE ${onHolding} AND f.expired_at IS NULL ORDER BY f.source_markdown_slug COLLATE "C", f.entity_slug COLLATE "C", f.id`);
+       FROM facts f WHERE ${onHolding} AND f.expired_at IS NULL AND ${trustedSql(projectionEligibleSql('facts', 'f', undefined))} ORDER BY f.source_markdown_slug COLLATE "C", f.entity_slug COLLATE "C", f.id`);
   return raw<HeldFactRow>(text, [sourceId]);
 }
 

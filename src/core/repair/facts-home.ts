@@ -55,14 +55,31 @@ const DETAIL: Record<FactsHomeRow['group'], (row: FactsHomeRow) => string> = {
   ontology_observation: row => `an ontology observation (${row.reason}) of ${row.entity_slug}; it has no row on any page's Facts table, so it stays`,
 };
 
-const hashParts = (scope: RepairScope, scan: FactsHomeScan, approved: ApprovedFact[]) =>
+const hashParts = (scope: RepairScope, scan: FactsHomeScan, approved: ApprovedFact[], rows: readonly FactsHomeRow[] = scan.rows) =>
   ({ kind: 'facts-home-v1', brain_id: scope.brain_id, source_id: scan.source_id, approved: approved.map(f => [f.id, f.value]),
-    listed: scan.rows.map(row => [row.id, row.group, row.reason ?? null, row.nearest ?? null, row.home ?? null]) });
+    listed: rows.map(row => [row.id, row.group, row.reason ?? null, row.nearest ?? null, row.home ?? null]) });
+
+/** All eligible homeable facts across the scan (filtered before slicing MAX_PER_APPLY so blocked-origin rows never starve homing). */
+async function eligibleHomeableFacts(engine: BrainEngine, scan: FactsHomeScan): Promise<ApprovedFact[]> {
+  if (!scan.homeable.length) return [];
+  const homes = new Map(scan.homeable.map(row => [Number(row.id), row.home]));
+  const eligibleById = new Map<number, ApprovedFact>();
+  const CHUNK = 1000;
+  for (let i = 0; i < scan.homeable.length; i += CHUNK) {
+    const ids = scan.homeable.slice(i, i + CHUNK).map(row => Number(row.id));
+    for (const fact of await readFacts(engine, scan.source_id, ids, false, true)) {
+      eligibleById.set(fact.id, { id: fact.id, value: digest(fact.value), home: homes.get(fact.id)! });
+    }
+  }
+  return scan.homeable.flatMap(row => {
+    const f = eligibleById.get(Number(row.id));
+    return f ? [f] : [];
+  });
+}
 
 /** The previewed facts with the digest of each stored row, as the apply re-checks them. */
 async function approvedFacts(engine: BrainEngine, scan: FactsHomeScan): Promise<ApprovedFact[]> {
-  const homes = new Map(scan.homeable.slice(0, MAX_PER_APPLY).map(row => [Number(row.id), row.home]));
-  return (await readFacts(engine, scan.source_id, [...homes.keys()], false, true)).map(fact => ({ id: fact.id, value: digest(fact.value), home: homes.get(fact.id)! })).sort((a, b) => a.id - b.id);
+  return (await eligibleHomeableFacts(engine, scan)).slice(0, MAX_PER_APPLY).sort((a, b) => a.id - b.id);
 }
 
 export const factsHomeRepair: RepairHandler = {
@@ -81,8 +98,16 @@ export const factsHomeRepair: RepairHandler = {
         warnings: [`Source ${sourceId} is not strict (its pages are not canonical in Git), so the database keeps its facts by design and none is a gap; nothing is listed.`],
         details: { docs: FACTS_HOME_DOCS, strict: false, verify: gitGapArgv(sourceId).join(' ') } };
     }
-    const approved = await approvedFacts(engine, scan);
-    const hash = previewHash(hashParts(scope, scan, approved));
+    const eligible = await eligibleHomeableFacts(engine, scan);
+    const eligibleIds = new Set(eligible.map(f => f.id));
+    const blockedHomeableIds = new Set(scan.homeable.map(r => Number(r.id)).filter(id => !eligibleIds.has(id)));
+    const visibleRows = blockedHomeableIds.size ? scan.rows.filter(row => !blockedHomeableIds.has(Number(row.id))) : scan.rows;
+    const visibleCounts = blockedHomeableIds.size ? visibleRows.reduce<Record<string, number>>((acc, row) => {
+      acc[row.group] = (acc[row.group] ?? 0) + 1;
+      return acc;
+    }, {}) : { ...scan.counts };
+    const approved = eligible.slice(0, MAX_PER_APPLY).sort((a, b) => a.id - b.id);
+    const hash = previewHash(hashParts(scope, scan, approved, visibleRows));
     const item = (facts: ApprovedFact[], key: string): HomeItem[] => facts.length
       ? [{ cursor: { phase: 0, id: 1 }, source_id: sourceId, slug: UNATTRIBUTED_MEMORY_SLUG, chars: 0,
         action: `hold ${facts.length} fact(s) on ${[...new Set(facts.map(fact => fact.home))].sort().join(', ')}`, facts, hash: key }] : [];
@@ -94,14 +119,14 @@ export const factsHomeRepair: RepairHandler = {
       }
       const saved = await loadApprovedSet<ApprovedFact>(engine, { command: 'facts-home', hash: opts.expect, previewCommand: factsHomePreviewCommand(sourceId),
         emptyHash: async () => approved.length ? '' : hash }).catch(error => { throw error instanceof OperationError && error.code === 'preview_changed' ? previewChanged(opts.expect!, sourceId) : error; });
-      return { items: item(saved.items, opts.expect), preview_hash: opts.expect, residuals: { ...scan.counts } };
+      return { items: item(saved.items, opts.expect), preview_hash: opts.expect, residuals: visibleCounts };
     }
     if (approved.length) await saveApprovedSet<ApprovedFact>(engine, { command: 'facts-home', hash }, approved);
-    const more = scan.homeable.length - approved.length;
-    return { items: item(approved, hash), preview_hash: hash, residuals: { ...scan.counts },
+    const more = eligible.length - approved.length;
+    return { items: item(approved, hash), preview_hash: hash, residuals: visibleCounts,
       ...(more > 0 ? { warnings: [`${more} more fact(s) can be written than one apply takes (${MAX_PER_APPLY}); apply this set, then preview again for the rest.`] } : {}),
-      listing: scan.rows.map(row => ({ item: `${sourceId}:fact ${row.id}`, class: row.group, detail: DETAIL[row.group](row) })),
-      details: { docs: FACTS_HOME_DOCS, counts: scan.counts, verify: gitGapArgv(sourceId).join(' ') } };
+      listing: visibleRows.map(row => ({ item: `${sourceId}:fact ${row.id}`, class: row.group, detail: DETAIL[row.group](row) })),
+      details: { docs: FACTS_HOME_DOCS, counts: visibleCounts, verify: gitGapArgv(sourceId).join(' ') } };
   },
   async apply(ctx, entry): Promise<RepairItemOutcome> {
     const { facts, hash, source_id: sourceId } = entry as HomeItem;

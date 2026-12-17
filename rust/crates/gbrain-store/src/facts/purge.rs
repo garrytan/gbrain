@@ -559,13 +559,6 @@ impl Store {
         };
         let mut owner_only = OwnerOnlyCache::default();
         let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
-        let prov_policy = PrivacyPolicy {
-            honor_aliases: true,
-            entity_privacy: true,
-            provenance_only: true,
-            owner_only: crate::owner_only::OwnerOnlyForm::Fn,
-            ..Default::default()
-        };
         let mut rows: Vec<FactRecord> = Vec::new();
         for r in candidates {
             if r.row_num.is_none()
@@ -575,15 +568,24 @@ impl Store {
                 && !hidden_by_quarantine(&*read, &r)?
                 && !super::hidden_by_rederive(&*read, &r)?
                 && !super::hidden_by_withdrawal(&*read, &r, &mut withdrawals)?
-                && !is_readers_sourced_fact(&*read, &r)?
-                && !super::privacy::hidden_by_private_provenance_with(
-                    &*read,
-                    &r,
-                    &prov_policy,
-                    &mut owner_only,
-                )?
             {
-                rows.push(r);
+                let target_ok = match &r.entity_slug {
+                    Some(slug) => match read_page(&*read, &r.source_id, slug)? {
+                        Some(target) if target.deleted_at_us.is_none() => {
+                            super::privacy::fact_origin_allowed_on_target(
+                                &*read,
+                                &r,
+                                &target,
+                                &mut owner_only,
+                            )?
+                        }
+                        _ => true,
+                    },
+                    None => true,
+                };
+                if target_ok {
+                    rows.push(r);
+                }
             }
         }
         rows.sort_by(|a, b| {

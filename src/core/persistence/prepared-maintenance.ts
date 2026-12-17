@@ -1,5 +1,5 @@
 import { realpathSync } from 'node:fs';
-import { readersSourcedFactSql } from '../access/member-facts.ts';
+import { factOriginAllowedOnTargetSql, readersSourcedFactSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
@@ -447,12 +447,24 @@ function fenceCloseInstant(at: string): string {
 interface EvidencePage { slug: string; revision: string; id: number; }
 
 /** Whole fact rows as comparable snapshots; `lock` takes FOR UPDATE inside a transaction. */
-export async function readFacts(engine: BrainEngine, sourceId: string, ids: number[], lock = false, excludeBlockedOrigin = false): Promise<FactSnapshot[]> {
-  if (excludeBlockedOrigin && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+export type ReadFactsOriginMode = boolean | 'eligible_only' | 'target';
+
+export async function readFacts(engine: BrainEngine, sourceId: string, ids: number[], lock = false, excludeBlockedOrigin: ReadFactsOriginMode = false, targetSlug?: string): Promise<FactSnapshot[]> {
+  if (!ids.length) return [];
+  const guarded = excludeBlockedOrigin !== false;
+  if (guarded && schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   const runQuery = () => {
-    const originFilter = excludeBlockedOrigin
-      ? ` AND ${projectionEligibleSql('facts', 'f', undefined)} AND NOT ${readersSourcedFactSql('f')} AND ${privateProvenanceFilterFragment('f')}`
-      : '';
+    const params: unknown[] = [sourceId, ids];
+    let originFilter = '';
+    if (excludeBlockedOrigin === true) {
+      originFilter = ` AND ${projectionEligibleSql('facts', 'f', undefined)} AND NOT ${readersSourcedFactSql('f')} AND ${privateProvenanceFilterFragment('f')}`;
+    } else if (excludeBlockedOrigin === 'eligible_only') {
+      originFilter = ` AND ${projectionEligibleSql('facts', 'f', undefined)}`;
+    } else if (excludeBlockedOrigin === 'target') {
+      if (!targetSlug) throw new Error('readFacts: target mode requires targetSlug');
+      params.push(targetSlug);
+      originFilter = ` AND ${projectionEligibleSql('facts', 'f', undefined)} AND EXISTS (SELECT 1 FROM pages t WHERE t.source_id = f.source_id AND t.slug = $3 AND t.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql('f', 't')})`;
+    }
     return engine.executeRaw<FactSnapshot>(`SELECT f.id,jsonb_build_object(
       'source_id',f.source_id,'entity_slug',f.entity_slug,'source_markdown_slug',f.source_markdown_slug,'row_num',f.row_num,
       'fact',f.fact,'kind',f.kind,'visibility',f.visibility,'notability',f.notability,'context',f.context,
@@ -462,9 +474,9 @@ export async function readFacts(engine: BrainEngine, sourceId: string, ids: numb
       'claim_metric',f.claim_metric,'claim_value',f.claim_value,'claim_unit',f.claim_unit,'claim_period',f.claim_period,
       'event_type',f.event_type,'dimension',f.dimension,'value',f.value,'dim_status',f.dim_status,'attributed_to',f.attributed_to
     ) AS value,f.trust_tier,${activationSuppressedSql('facts', 'f')} AS flagged FROM facts f
-    WHERE f.source_id=$1 AND f.id=ANY($2::bigint[])${originFilter} ORDER BY f.id${lock ? ' FOR UPDATE' : ''}`, [sourceId, ids]);
+    WHERE f.source_id=$1 AND f.id=ANY($2::bigint[])${originFilter} ORDER BY f.id${lock ? ' FOR UPDATE' : ''}`, params);
   };
-  const rows = excludeBlockedOrigin
+  const rows = guarded
     ? await withoutCallerAccess(() => withEngineScope(engine, runQuery))
     : await runQuery();
   return rows.map(row => ({ ...row, id: Number(row.id), flagged: row.flagged === true }));
@@ -655,7 +667,10 @@ async function prepareFactFenceAdoption(unbounded: BrainEngine, row: WriteReques
   // `lock` is the publication transaction's re-check: the claim's clock stamps only the preparation's reads.
   const check = async (db: BrainEngine, lock: boolean) => {
     if (!lock) enterClaimStep(clock, 'adoption_read_facts', undefined, 'db');
-    const current = await readFacts(db, row.source_id, facts.map(f => f.id), lock, !held);
+    const originMode: ReadFactsOriginMode = !holdingAdoption
+      ? 'target'
+      : (!held || row.slug === UNATTRIBUTED_MEMORY_SLUG ? true : 'eligible_only');
+    const current = await readFacts(db, row.source_id, facts.map(f => f.id), lock, originMode, !holdingAdoption ? row.slug : undefined);
     for (const assignment of facts) {
       const fact = current.find(f => f.id === assignment.id);
       if (!fact || pinnedFactHash(fact.value) !== assignment.hash || !ownsRow(fact.value, assignment.row_num) || fact.value.expired_at !== null

@@ -538,27 +538,30 @@ fn origin_slug_ruled_hidden(
     if slug.starts_with(super::MEMBER_PAGE_PREFIX) && !own_member {
         return Ok(true);
     }
+    let satisfied: &[String] = if policy.provenance_only || !policy.audience.is_empty() {
+        &[]
+    } else if own_member || policy.provenance_lineage == Some(true) || policy.owner_lineage {
+        &policy.satisfied_rule_ids
+    } else {
+        &[]
+    };
+    let folders = FolderAccess {
+        satisfied,
+        coverage: &policy.folder_coverage,
+        record: policy.caller_record,
+    };
+    let pending = if folders.record {
+        folders.covers_slug(source_id, slug)
+    } else {
+        pending_covers(read, source_id, slug)?
+    };
+    if pending {
+        return Ok(true);
+    }
     if policy.provenance_only || !policy.open || restrictions_present(read)? {
-        let satisfied: &[String] = if policy.provenance_only || !policy.audience.is_empty() {
-            &[]
-        } else if own_member || policy.provenance_lineage == Some(true) || policy.owner_lineage {
-            &policy.satisfied_rule_ids
-        } else {
-            &[]
-        };
-        let folders = FolderAccess {
-            satisfied,
-            coverage: &policy.folder_coverage,
-            record: policy.caller_record,
-        };
         let rules = folder_rules(read, source_id, slug)?;
         let unsatisfied = !folders.satisfies_all(rules.iter().filter(|r| r.covers_derived));
-        let pending = if folders.record {
-            folders.covers_slug(source_id, slug)
-        } else {
-            pending_covers(read, source_id, slug)?
-        };
-        if unsatisfied || pending {
+        if unsatisfied {
             return Ok(true);
         }
     }
@@ -651,6 +654,106 @@ pub(crate) fn is_readers_sourced_fact(read: &dyn KvRead, row: &FactRecord) -> Re
         }
     }
     Ok(false)
+}
+
+/// `factOriginAllowedOnTargetSql(f, t)`: whether fencing or moving `row` onto target page `target`
+/// does not widen visibility beyond the fact's origin. Mirrors SQL `factOriginAllowedOnTargetSql`.
+pub(crate) fn fact_origin_allowed_on_target(
+    read: &dyn KvRead,
+    row: &FactRecord,
+    target: &PageRecord,
+    owner_only: &mut OwnerOnlyCache,
+) -> Result<bool> {
+    let oo = owner_only.sources(read)?;
+    if oo.fact_hidden(read, crate::owner_only::OwnerOnlyForm::Fn, row.id, &row.source_id)?
+        && !oo.page_hidden(read, target, crate::owner_only::OwnerOnlyForm::Fn)?
+    {
+        return Ok(false);
+    }
+    let target_readers = access_readers(&target.frontmatter);
+    let target_rules: std::collections::BTreeSet<String> = folder_rules(read, &target.source_id, &target.slug)?
+        .into_iter()
+        .map(|r| format!("{}:{}", r.source_id, r.rule_id))
+        .collect();
+    let origin_page_ok = |p: &PageRecord| -> Result<bool> {
+        if p.id == target.id {
+            return Ok(true);
+        }
+        if !privacy_allows(read, p, true)? {
+            return Ok(false);
+        }
+        if origin_restricted_by(read, p, &|o| origin_closed(read, o))? {
+            return Ok(false);
+        }
+        let p_readers = access_readers(&p.frontmatter);
+        let p_names_readers = p.frontmatter.contains_key("readable_by");
+        if p_readers.is_some() || p_names_readers {
+            let Some(pr) = p_readers.as_ref() else {
+                return Ok(false);
+            };
+            let Some(tr) = target_readers.as_ref() else {
+                return Ok(false);
+            };
+            if !tr.iter().all(|r| pr.contains(r)) {
+                return Ok(false);
+            }
+        }
+        let p_rules = folder_rules(read, &p.source_id, &p.slug)?;
+        if !p_rules
+            .iter()
+            .all(|r| target_rules.contains(&format!("{}:{}", r.source_id, r.rule_id)))
+        {
+            return Ok(false);
+        }
+        if pending_covers(read, &p.source_id, &p.slug)? {
+            return Ok(false);
+        }
+        if oo.page_hidden(read, p, crate::owner_only::OwnerOnlyForm::Fn)?
+            && !oo.page_hidden(read, target, crate::owner_only::OwnerOnlyForm::Fn)?
+        {
+            return Ok(false);
+        }
+        Ok(true)
+    };
+    let purged_slug_closed = |slug: &str| -> Result<bool> {
+        if read_page(read, &row.source_id, slug)?.is_some() {
+            return Ok(false);
+        }
+        if slug.starts_with(super::MEMBER_PAGE_PREFIX) && target.slug != slug {
+            return Ok(true);
+        }
+        let lineage_unsatisfied = folder_rules(read, &row.source_id, slug)?
+            .iter()
+            .filter(|r| r.covers_derived)
+            .any(|r| !target_rules.contains(&format!("{}:{}", row.source_id, r.rule_id)));
+        Ok(lineage_unsatisfied || pending_covers(read, &row.source_id, slug)?)
+    };
+    if let Some(slug) = &row.source_markdown_slug {
+        if let Some(p) = read_page(read, &row.source_id, slug)? {
+            if !origin_page_ok(&p)? {
+                return Ok(false);
+            }
+        } else if purged_slug_closed(slug)? {
+            return Ok(false);
+        }
+    }
+    for prov in fact_provenance_slugs(read, row)? {
+        if row.source_markdown_slug.as_deref() != Some(prov.as_str()) {
+            if let Some(p) = read_page(read, &row.source_id, &prov)? {
+                if !origin_page_ok(&p)? {
+                    return Ok(false);
+                }
+            } else if purged_slug_closed(&prov)? {
+                return Ok(false);
+            }
+        }
+    }
+    for page in fact_derivation_input_pages(read, row.id)? {
+        if !origin_page_ok(&page)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The identity and origin test the provenance page at `slug` is judged by. Without lineage

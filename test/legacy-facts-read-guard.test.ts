@@ -28,7 +28,18 @@ import { findCaptureDuplicate } from '../src/core/facts/capture-dedup.ts';
 import { loadRelinkCandidates } from '../src/core/facts/relink.ts';
 import { readFacts } from '../src/core/persistence/prepared-maintenance.ts';
 import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { planUnfencedFacts } from '../src/core/facts/unfenced-facts.ts';
+import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
+import { planHeldMoves } from '../src/core/facts/held-fact-move.ts';
+import { factsHomeRepair } from '../src/core/repair/facts-home.ts';
+import { guardFenceRows } from '../src/core/trust/fence-guard.ts';
+import { withWriteTrust } from '../src/core/persistence/context.ts';
+import { DEFAULT_WRITE_GATE_CONFIG } from '../src/core/write-gate.ts';
+import { renderFactsTable, replaceOrInsertFactsFence } from '../src/core/facts-fence.ts';
+import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { restatedPrivateCopy } from '../src/core/trust/supersede-handlers.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 import { testBackends, requirePostgresTestDatabase } from './helpers/test-backends.ts';
@@ -1433,7 +1444,246 @@ for (const backend of testBackends()) {
         }, { source_id: sourceId });
         const restated = await restatedPrivateCopy(engine, sourceId, 'PASS6_RESTATED_PRIVATE_CLAIM', 'people/target-example', 'external_untrusted');
         expect(restated).not.toBeNull();
+
+        // Pass 7 regressions:
+        // (a) guardFenceRows and engine.listTrustedPrivateCopies keep widening guard active when existing world copy is private-origin
+        const restateRow = {
+          row_num: 1,
+          fact: 'PASS6_RESTATED_PRIVATE_CLAIM',
+          entity_slug: 'people/target-example',
+          visibility: 'world' as 'world' | 'private',
+          source: 'manual',
+        };
+        const guarded = await engine.transaction(tx => withWriteTrust(tx, { tier: 'external_untrusted', origin: { channel: 'test' } }, async () => {
+          const g = await guardFenceRows(tx, {
+            sourceId,
+            slug: 'people/target-example',
+            incoming: JSON.stringify([{ row_num: 1, fact: restateRow.fact, visibility: 'world' }]),
+            rows: [restateRow],
+            cfg: async () => DEFAULT_WRITE_GATE_CONFIG,
+          }, async () => {});
+          const trusted = await tx.listTrustedPrivateCopies(sourceId, 'people/target-example', [{
+            row_num: 1,
+            fact: restateRow.fact,
+            entity: 'people/target-example',
+          }]);
+          return { rows: g.rows, trusted };
+        }));
+        expect(guarded.rows[0]?.visibility).toBe('private');
+        expect(guarded.trusted.length).toBe(1);
+
+        // (b) Doctor check preserves fail-closed lineage count for stale folder_rule_ids when access_rules is empty
+        await engine.executeRaw(
+          `INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT DO NOTHING`,
+          [sourceId],
+        );
+        await engine.executeRaw(
+          `INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision, covers_derived) VALUES ($1, 'stale-rule', 'notes/stale/', ARRAY['member:alice-example']::text[], 1, true) ON CONFLICT DO NOTHING`,
+          [sourceId],
+        );
+        await engine.putPage('notes/stale/rule-origin', {
+          title: 'Stale Rule Origin',
+          type: 'note',
+          compiled_truth: 'Has stale folder rule stamp.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId });
+        await engine.executeRaw(`DELETE FROM access_rules`);
+        const beforeStale = await countLegacyGuardedFacts(engine, [sourceId]);
+        await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'PASS7_STALE_FOLDER_RULE_FANNED',
+          source: 'mcp:put_page',
+          source_session: 'put_page:notes/stale/rule-origin',
+          visibility: 'private',
+        }, { source_id: sourceId });
+        const afterStale = await countLegacyGuardedFacts(engine, [sourceId]);
+        expect(afterStale.restricted_origin_fanned).toBe(beforeStale.restricted_origin_fanned + 1);
+
+        // (c) planHeldMoves skips withdrawn, suppressed-origin, and restricted-origin held rows targeting an open page
+        await engine.putPage('memory/unattributed', {
+          title: 'Unattributed Memory',
+          type: 'note',
+          compiled_truth: 'Holding page.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId });
+        const heldClean = await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'PASS7_HELD_CLEAN',
+          source: 'mcp:remember',
+          visibility: 'world',
+        }, { source_id: sourceId });
+        const heldWithdrawn = await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'PASS7_HELD_WITHDRAWN',
+          source: 'mcp:remember',
+          visibility: 'world',
+        }, { source_id: sourceId });
+        const heldRestricted = await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'PASS7_HELD_RESTRICTED',
+          source: 'mcp:put_page',
+          source_session: 'put_page:notes/renamed-restricted',
+          visibility: 'world',
+        }, { source_id: sourceId });
+        await engine.executeRaw(
+          `UPDATE facts SET source_markdown_slug = 'memory/unattributed', row_num = CASE id WHEN $1 THEN 101 WHEN $2 THEN 102 ELSE 103 END WHERE id IN ($1, $2, $3)`,
+          [Number(heldClean.id), Number(heldWithdrawn.id), Number(heldRestricted.id)],
+        );
+        await engine.executeRaw(
+          `INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash)
+           VALUES ($1, 'world', 'people/target-example', gbrain_fact_fingerprint('PASS7_HELD_WITHDRAWN'))`,
+          [sourceId],
+        );
+        const heldPlan = await planHeldMoves(engine, sourceId);
+        const movedIds = heldPlan.groups.flatMap(g => g.group.map(r => Number(r.id)));
+        expect(movedIds).toContain(Number(heldClean.id));
+        expect(movedIds).not.toContain(Number(heldWithdrawn.id));
+        expect(movedIds).not.toContain(Number(heldRestricted.id));
       } finally {
+        await close();
+      }
+    });
+
+    test('extract_facts reconciles pages with fanned private-origin unfenced rows and fences same-source owner-only and same-origin rows', async () => {
+      const { engine, close } = await openBackend(backend);
+      const tmp = mkdtempSync(join(tmpdir(), 'gbrain-p7-unfenced-'));
+      try {
+        const pubDir = join(tmp, 'pub');
+        const ooDir = join(tmp, 'oo');
+        mkdirSync(join(pubDir, 'people'), { recursive: true });
+        mkdirSync(join(pubDir, 'notes'), { recursive: true });
+        mkdirSync(join(ooDir, 'people'), { recursive: true });
+
+        await engine.executeRaw(`UPDATE sources SET local_path = $1 WHERE id = 'default'`, [pubDir]);
+        await engine.executeRaw(
+          `INSERT INTO sources (id, name, local_path, config) VALUES ('oo-src', 'Owner Only', $1, jsonb_build_object('owner_only', true))`,
+          [ooDir],
+        );
+
+        const aliceTruth = replaceOrInsertFactsFence('Alice profile.', renderFactsTable([{
+          rowNum: 1,
+          claim: 'Alice lives in Boston',
+          kind: 'fact',
+          visibility: 'world',
+          notability: 'medium',
+          validFrom: '2026-01-01',
+          source: 'manual',
+          confidence: 1,
+          active: true,
+        }]));
+        const aliceFile = '---\ntitle: Alice Example\ntype: person\nvisibility: world\n---\n\n' + aliceTruth + '\n';
+        writeFileSync(join(pubDir, 'people/alice-example.md'), aliceFile, 'utf-8');
+        await engine.putPage('people/alice-example', {
+          title: 'Alice Example',
+          type: 'person',
+          compiled_truth: aliceTruth,
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+          source_path: 'people/alice-example.md',
+        }, { sourceId: 'default' });
+
+        const privTruth = 'Private body.';
+        const privFile = '---\ntitle: Private Note\ntype: note\nvisibility: private\n---\n\n' + privTruth + '\n';
+        writeFileSync(join(pubDir, 'notes/private-note.md'), privFile, 'utf-8');
+        await engine.putPage('notes/private-note', {
+          title: 'Private Note',
+          type: 'note',
+          compiled_truth: privTruth,
+          timeline: '',
+          frontmatter: { visibility: 'private' },
+          source_path: 'notes/private-note.md',
+        }, { sourceId: 'default' });
+
+        const bobTruth = 'Bob owner-only profile.';
+        const bobFile = '---\ntitle: Bob Example\ntype: person\nvisibility: world\n---\n\n' + bobTruth + '\n';
+        writeFileSync(join(ooDir, 'people/bob-example.md'), bobFile, 'utf-8');
+        await engine.putPage('people/bob-example', {
+          title: 'Bob Example',
+          type: 'person',
+          compiled_truth: bobTruth,
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+          source_path: 'people/bob-example.md',
+        }, { sourceId: 'oo-src' });
+
+        // 1. Fanned private-origin unfenced row on public people/alice-example -> guarded, NOT adopted, NOT blocking reconcile
+        const fannedPriv = await engine.insertFact({
+          entity_slug: 'people/alice-example',
+          fact: 'PASS7_FANNED_PRIVATE_MUST_NOT_ADOPT',
+          source: 'mcp:put_page',
+          source_session: 'put_page:notes/private-note',
+          visibility: 'world',
+        }, { source_id: 'default' });
+
+        // 2. Same-origin unfenced row on notes/private-note -> widens nothing, MUST adopt cleanly
+        const sameOrigin = await engine.insertFact({
+          entity_slug: 'notes/private-note',
+          fact: 'PASS7_SAME_ORIGIN_PRIVATE_ADOPTS',
+          source: 'mcp:put_page',
+          source_session: 'put_page:notes/private-note',
+          visibility: 'private',
+        }, { source_id: 'default' });
+
+        // 3. Same-source owner-only unfenced row on oo-src people/bob-example -> widens nothing, MUST adopt cleanly
+        const ooFact = await engine.insertFact({
+          entity_slug: 'people/bob-example',
+          fact: 'PASS7_OWNER_ONLY_SAME_SOURCE_ADOPTS',
+          source: 'mcp:remember',
+          visibility: 'world',
+        }, { source_id: 'oo-src' });
+
+        // Check planUnfencedFacts includes sameOrigin and ooFact, excludes fannedPriv
+        const planPub = await planUnfencedFacts(engine, { sourceId: 'default' });
+        const pubIds = [...planPub.groups.values()].flat().map(r => Number(r.id));
+        expect(pubIds).toContain(Number(sameOrigin.id));
+        expect(pubIds).not.toContain(Number(fannedPriv.id));
+
+        const planOo = await planUnfencedFacts(engine, { sourceId: 'oo-src' });
+        const ooIds = [...planOo.groups.values()].flat().map(r => Number(r.id));
+        expect(ooIds).toContain(Number(ooFact.id));
+
+        // Run extract_facts on default: alice-example MUST still reconcile (not trapped in legacySlugs!) and fannedPriv stays active untouched
+        const resPub = await runExtractFacts(engine, { sourceId: 'default', deferEmbedding: true });
+        expect(resPub.guardTriggered).toBe(false);
+        expect(resPub.legacyPages).not.toContain('people/alice-example');
+        const aliceRows = await engine.executeRaw<{ id: number; fact: string; row_num: number | null; expired_at: unknown }>(
+          `SELECT id, fact, row_num, expired_at FROM facts WHERE source_id = 'default' AND entity_slug = 'people/alice-example' ORDER BY id`,
+        );
+        expect(aliceRows.some(r => r.fact === 'Alice lives in Boston' && r.row_num === 1 && r.expired_at === null)).toBe(true);
+        const fannedRow = aliceRows.find(r => Number(r.id) === Number(fannedPriv.id));
+        expect(fannedRow?.row_num).toBeNull();
+        expect(fannedRow?.expired_at).toBeNull();
+
+        // Run extract_facts on oo-src: bob-example adopts ooFact with guardTriggered=false
+        const resOo = await runExtractFacts(engine, { sourceId: 'oo-src', deferEmbedding: true });
+        expect(resOo.guardTriggered).toBe(false);
+        expect(resOo.unfencedRowsFenced).toBeGreaterThanOrEqual(1);
+
+        // Also check facts-home repair filters blocked-origin homeable rows out of preview listing and more count
+        await claimWorktree(engine, 'default', pubDir);
+        await engine.executeRaw(`UPDATE sources SET config = jsonb_build_object('canonical', 'git') WHERE id = 'default'`);
+        const blockedHomeable = await engine.insertFact({
+          entity_slug: 'people/nonexistent-example',
+          fact: 'PASS7_BLOCKED_HOMEABLE_PRIVATE_ORIGIN',
+          source: 'mcp:put_page',
+          source_session: 'put_page:notes/private-note',
+          visibility: 'world',
+        }, { source_id: 'default' });
+        const cleanHomeable = await engine.insertFact({
+          entity_slug: 'people/nonexistent-example',
+          fact: 'PASS7_CLEAN_HOMEABLE',
+          source: 'mcp:remember',
+          visibility: 'world',
+        }, { source_id: 'default' });
+        const homePlan = await factsHomeRepair.plan(engine, { brain_id: 'test', source_ids: ['default'] }, null, { apply: false });
+        const listedItems = (homePlan.listing ?? []).map(l => l.item);
+        expect(listedItems).toContain(`default:fact ${Number(cleanHomeable.id)}`);
+        expect(listedItems).not.toContain(`default:fact ${Number(blockedHomeable.id)}`);
+        expect(homePlan.warnings ?? []).toEqual([]);
+      } finally {
+        rmSync(tmp, { recursive: true, force: true });
         await close();
       }
     });

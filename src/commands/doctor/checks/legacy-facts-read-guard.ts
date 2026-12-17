@@ -96,7 +96,7 @@ export async function countLegacyGuardedFacts(
   ];
   const purgedAccessExpr = `(${slugAccessExpr(provSlug)} OR ${slugAccessExpr('f.source_markdown_slug')} OR EXISTS (${renamedPurgedAccessArms.join(' UNION ALL ')}))`;
   const pageMemberAccessExpr = (p: string) =>
-    `(${p}.page_readers IS NOT NULL OR ${p}.frontmatter ? 'readable_by' OR (${folderRestrictedSql(p)} AND ((EXISTS (SELECT 1 FROM access_rules LIMIT 1) AND cardinality(COALESCE(gbrain_access_lineage_rules(${p}.source_id, ${p}.folder_rule_ids), ARRAY[]::text[])) > 0) OR (EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) AND gbrain_access_pending_covers(${p}.source_id, ${p}.slug)))))`;
+    `(${p}.page_readers IS NOT NULL OR ${p}.frontmatter ? 'readable_by' OR (${folderRestrictedSql(p)} AND ((${p}.folder_rule_ids IS NOT NULL AND cardinality(COALESCE(gbrain_access_lineage_rules(${p}.source_id, ${p}.folder_rule_ids), ARRAY[]::text[])) > 0) OR (EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) AND gbrain_access_pending_covers(${p}.source_id, ${p}.slug)))))`;
   const renamedAnyPrivateArms = factRenamedOriginPageArmsSql('f', 'rp', derivationPrivateSql('rp'), 'drp_rn');
   const renamedMemberAccessArms = factRenamedOriginPageArmsSql('f', 'rp', pageMemberAccessExpr('rp'), 'dma_rn');
   const originAnyPrivateExpr = `(`

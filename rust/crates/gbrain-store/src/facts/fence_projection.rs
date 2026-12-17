@@ -12,10 +12,11 @@
 //! projection's statements".
 
 use super::fence::{cells, in_play, opened};
+use super::privacy::PrivacyPolicy;
 use super::withdrawal_guard::preserve_withdrawal;
 use super::{
-    FactRecord, FenceContext, UNDATED_US, bigint, check_row, entity_rows, invalid, page_rows,
-    read_fact, write_fact,
+    FactRecord, FenceContext, OwnerOnlyCache, UNDATED_US, bigint, check_row, entity_rows,
+    hidden_by_deleted_page, hidden_by_quarantine, invalid, page_rows, read_fact, write_fact,
 };
 use crate::Store;
 use crate::dream::int4;
@@ -445,6 +446,17 @@ impl Store {
         restated: &str,
         ctx: &FenceContext,
     ) -> Result<Vec<Value>> {
+        self.list_trusted_private_copies_with_policy(source_id, slug, restated, ctx, None)
+    }
+
+    pub fn list_trusted_private_copies_with_policy(
+        &self,
+        source_id: &str,
+        slug: &str,
+        restated: &str,
+        ctx: &FenceContext,
+        policy: Option<&PrivacyPolicy>,
+    ) -> Result<Vec<Value>> {
         const OP: &str = "listTrustedPrivateCopies";
         no_nul(OP, &[("sourceId", source_id), ("slug", slug)])?;
         let mut wanted: Vec<(i32, String, Option<String>)> = Vec::new();
@@ -462,11 +474,16 @@ impl Store {
         let read = self.read()?;
         let live = |row: &FactRecord| row.expired_at_us.is_none();
         let valid = |row: &FactRecord| row.valid_until_us.is_none_or(|until| until > now);
+        let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
+        let mut prov_policy = policy.cloned().unwrap_or_else(|| PrivacyPolicy {
+            honor_aliases: true,
+            entity_privacy: true,
+            owner_only: crate::owner_only::OwnerOnlyForm::Fn,
+            ..Default::default()
+        });
+        prov_policy.provenance_only = true;
         let page = page_rows(&*read, source_id, slug)?;
-        let page_world = |fact: &str| {
-            page.iter()
-                .any(|w| live(w) && w.visibility == "world" && w.fact == fact)
-        };
         let mut best: BTreeMap<i32, (bool, u64, Value)> = BTreeMap::new();
         for (n, fact, entity) in &wanted {
             let mut pool: BTreeMap<u64, FactRecord> = BTreeMap::new();
@@ -480,11 +497,47 @@ impl Store {
             for row in &entity_pool {
                 pool.insert(row.id, row.clone());
             }
-            let entity_world = |fact: &str| {
-                entity_pool
-                    .iter()
-                    .any(|w| live(w) && w.visibility == "world" && w.fact == fact && valid(w))
-            };
+            let mut has_page_world = false;
+            for w in &page {
+                if live(w)
+                    && w.visibility == "world"
+                    && w.fact == *fact
+                    && !hidden_by_deleted_page(&*read, w)?
+                    && !hidden_by_quarantine(&*read, w)?
+                    && !super::hidden_by_rederive(&*read, w)?
+                    && !super::hidden_by_withdrawal(&*read, w, &mut withdrawals)?
+                    && !super::privacy::hidden_by_private_provenance_with(
+                        &*read,
+                        w,
+                        &prov_policy,
+                        &mut owner_only,
+                    )?
+                {
+                    has_page_world = true;
+                    break;
+                }
+            }
+            let mut has_entity_world = false;
+            for w in &entity_pool {
+                if live(w)
+                    && w.visibility == "world"
+                    && w.fact == *fact
+                    && valid(w)
+                    && !hidden_by_deleted_page(&*read, w)?
+                    && !hidden_by_quarantine(&*read, w)?
+                    && !super::hidden_by_rederive(&*read, w)?
+                    && !super::hidden_by_withdrawal(&*read, w, &mut withdrawals)?
+                    && !super::privacy::hidden_by_private_provenance_with(
+                        &*read,
+                        w,
+                        &prov_policy,
+                        &mut owner_only,
+                    )?
+                {
+                    has_entity_world = true;
+                    break;
+                }
+            }
             for f in pool.values() {
                 let on_page = f.source_markdown_slug.as_deref() == Some(slug);
                 let of_entity = entity.is_some() && f.entity_slug == *entity;
@@ -493,11 +546,15 @@ impl Store {
                     || f.fact != *fact
                     || f.visibility == "world"
                     || f.tier().rank() <= writer
+                    || hidden_by_deleted_page(&*read, f)?
+                    || hidden_by_quarantine(&*read, f)?
+                    || super::hidden_by_rederive(&*read, f)?
+                    || super::hidden_by_withdrawal(&*read, f, &mut withdrawals)?
                 {
                     continue;
                 }
-                let keep = (on_page && !page_world(&f.fact))
-                    || (of_entity && !on_page && valid(f) && !entity_world(&f.fact));
+                let keep = (on_page && !has_page_world)
+                    || (of_entity && !on_page && valid(f) && !has_entity_world);
                 if !keep {
                     continue;
                 }

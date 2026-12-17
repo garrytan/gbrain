@@ -221,17 +221,18 @@ async function withdrawAnchor(engine: BrainEngine, row: QueueRow, cfg: DecideCon
   // A forgotten private claim (or legacy world claim from a private/restricted/owner-only origin or entity)
   // is sent only when the owner explicitly allows private egress (not by key default).
   if ((anchor.visibility === 'private' || anchor.is_private_origin) && cfg.egressPrivate !== 'allow') return { skip: 'egress_private_denied' };
-  const rows = await engine.executeRaw<{ id: number | string; fact: string; visibility: 'private' | 'world'; text_hash: string }>(
+  const rows = await withoutCallerAccess(() => withEngineScope(engine, () => engine.executeRaw<{ id: number | string; fact: string; visibility: 'private' | 'world'; text_hash: string }>(
     `SELECT c.id, c.fact, c.visibility, md5(c.fact) AS text_hash
        FROM facts n JOIN facts c
          ON c.source_id = n.source_id AND c.entity_slug IS NOT DISTINCT FROM n.entity_slug AND c.visibility = n.visibility AND c.id <> n.id
       WHERE n.id = $1 AND n.source_id = $2
         AND c.expired_at IS NULL AND (c.valid_until IS NULL OR c.valid_until > now())
         AND ${projectionEligibleSql('facts', 'c', undefined)}
+        ${cfg.egressPrivate !== 'allow' ? `AND ${privateFactFilterForCaller('c')}` : ''}
         AND c.embedding IS NOT NULL AND c.embedding_model = n.embedding_model
         AND gbrain_fact_fingerprint(c.fact) <> gbrain_fact_fingerprint(n.fact)
         AND (1 - (c.embedding <=> n.embedding)) >= $3
-      ORDER BY c.embedding <=> n.embedding, c.id LIMIT $4`, [anchorId, row.source_id, CONFLICT_MIN_COSINE, CONFLICT_NEIGHBOURS]);
+      ORDER BY c.embedding <=> n.embedding, c.id LIMIT $4`, [anchorId, row.source_id, CONFLICT_MIN_COSINE, CONFLICT_NEIGHBOURS])));
   const subject = anchor.entity_slug ?? '*';
   return {
     a_ref: row.a_ref, subject, visibility: anchor.visibility,

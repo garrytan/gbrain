@@ -1024,14 +1024,14 @@ export function folderRestrictedSql(alias: string): string {
  * `t`'s. Anything it cannot tell (readers not yet derived, unreadable access tables, owner-only lineage on a read with
  * no schema version) fails closed.
  */
-export function pageReadsToReadersOfSql(p: string, t: string): string {
+export function pageReadsToReadersOfSql(p: string, t: string, requireLabelledMatch = true): string {
   const unlabelled = (a: string) => `(${a}.page_readers IS NULL AND NOT ${namesReadersSql(a)} AND ${a}.folder_rule_ids IS NULL)`;
   const readersWithin = `(${p}.page_readers IS NOT NULL AND ${t}.page_readers IS NOT NULL AND ${t}.page_readers <@ ${p}.page_readers)`;
   const rulesWithin = `(${p}.folder_rule_ids IS NOT NULL AND ${t}.folder_rule_ids IS NOT NULL AND ${p}.folder_rule_ids <@ ${t}.folder_rule_ids)`;
+  const labelled = requireLabelledMatch ? ` AND (${unlabelled(t)} OR (${t}.page_readers IS NOT NULL AND ${readersWithin}) OR (${t}.page_readers IS NULL AND NOT ${namesReadersSql(t)} AND ${rulesWithin}))` : '';
   return `(${p}.id = ${t}.id OR (${privacyPartSql(p)} AND ${originAllowedSql(p)}
     AND ((${p}.page_readers IS NULL AND NOT ${namesReadersSql(p)}) OR ${readersWithin})
-    AND (${p}.folder_rule_ids IS NULL OR ${rulesWithin})
-    AND (${unlabelled(t)} OR (${t}.page_readers IS NOT NULL AND ${readersWithin}) OR (${t}.page_readers IS NULL AND NOT ${namesReadersSql(t)} AND ${rulesWithin}))
+    AND (${p}.folder_rule_ids IS NULL OR ${rulesWithin})${labelled}
     AND NOT gbrain_access_pending_covers(${p}.source_id, ${p}.slug) AND NOT (SELECT gbrain_access_state_unreadable())
     AND ${ownerOnlyWithinSql(ownerOnlyPageSql, p, t)}))`;
 }
@@ -1053,9 +1053,9 @@ export function pageAdmitsLabelledOnlySql(t: string): string {
  * reads a fact only through a page labelled for it (labelledOnlyFactSql), so a fact with no holding page never fills such a
  * `t`. The holding page itself is judged by pageReadsToReadersOfSql.
  */
-export function factWithinPageReadersSql(f: string, t: string): string {
-  return `(${ownerOnlyWithinSql(ownerOnlyFactSql, f, t)} AND (NOT ${pageAdmitsLabelledOnlySql(t)} OR EXISTS (SELECT 1 FROM pages held_page
-    WHERE held_page.source_id = ${f}.source_id AND held_page.slug = ${f}.source_markdown_slug AND held_page.deleted_at IS NULL)))`;
+export function factWithinPageReadersSql(f: string, t: string, requireHeldForLabelled = true): string {
+  return requireHeldForLabelled ? `(${ownerOnlyWithinSql(ownerOnlyFactSql, f, t)} AND (NOT ${pageAdmitsLabelledOnlySql(t)} OR EXISTS (SELECT 1 FROM pages held_page
+    WHERE held_page.source_id = ${f}.source_id AND held_page.slug = ${f}.source_markdown_slug AND held_page.deleted_at IS NULL)))` : ownerOnlyWithinSql(ownerOnlyFactSql, f, t);
 }
 
 /**

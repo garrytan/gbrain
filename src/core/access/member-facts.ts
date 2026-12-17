@@ -304,6 +304,34 @@ export function factReadsToReadersOfSql(f: string, t: string): string {
 }
 
 /**
+ * Fact `f`'s origin reads to everyone who reads target page `t`, for fencing unfenced rows or moving held rows onto `t`.
+ * Allows `f.visibility = 'private'` (fenced as private on `t`) and narrowing from an unlabelled page onto a labelled
+ * target page `t`, while blocking any origin that is private, narrower in `page_readers`/`folder_rule_ids`, pending-covered,
+ * owner-only when `t` is not, or purged under a covering member/folder/pending rule.
+ */
+export function factOriginAllowedOnTargetSql(f: string, t: string): string {
+  const prov = factProvenanceSlugSql(f);
+  const purgedSlugClosed = (slugExpr: string) =>
+    `(${slugExpr} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pages fact_page WHERE fact_page.source_id = ${f}.source_id AND fact_page.slug = ${slugExpr})`
+    + ` AND ((starts_with(${slugExpr}, '${MEMBER_PAGE_PREFIX}') AND ${t}.slug IS DISTINCT FROM ${slugExpr})`
+    + ` OR (EXISTS (SELECT 1 FROM access_rules LIMIT 1) AND NOT COALESCE(gbrain_access_lineage_rules(${f}.source_id, gbrain_access_folder_rules(${f}.source_id, ${slugExpr})) <@ COALESCE(${t}.folder_rule_ids, ARRAY[]::text[]), true))`
+    + ` OR (EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) AND gbrain_access_pending_covers(${f}.source_id, ${slugExpr}))))`;
+  const pageOk = (p: string) => pageReadsToReadersOfSql(p, t, false);
+  const renamedPageArms = factRenamedOriginPageArmsSql(f, 'fact_page', `NOT ${pageOk('fact_page')}`, 'fo_rn');
+  const renamedPurgedArms = [
+    `SELECT 1 FROM slug_aliases fo_rna WHERE EXISTS (SELECT 1 FROM slug_aliases fo_rna_any LIMIT 1) AND fo_rna.source_id = ${f}.source_id AND fo_rna.alias_slug = ${prov} AND ${purgedSlugClosed('fo_rna.canonical_slug')}`,
+    `SELECT 1 FROM slug_rename_history fo_rnh WHERE EXISTS (SELECT 1 FROM slug_rename_history fo_rnh_any LIMIT 1) AND fo_rnh.source_id = ${f}.source_id AND fo_rnh.old_slug = ${prov} AND ${purgedSlugClosed('fo_rnh.new_slug')}`,
+  ];
+  return `(NOT (SELECT gbrain_access_state_unreadable()) AND ${factWithinPageReadersSql(f, t, false)} AND NOT EXISTS (SELECT 1 FROM pages fact_page
+    WHERE fact_page.source_id = ${f}.source_id AND fact_page.slug IN (${f}.source_markdown_slug, ${prov})
+      AND NOT ${pageOk('fact_page')})`
+    + ` AND NOT EXISTS (${[...renamedPageArms, ...renamedPurgedArms].join(' UNION ALL ')})`
+    + ` AND ${factDerivationInputGuardSql(f, 'fo_di_any', 'fo_di', 'fact_page', `NOT ${pageOk('fact_page')}`)}`
+    + ` AND NOT ${purgedSlugClosed(prov)}`
+    + ` AND NOT ${purgedSlugClosed(`${f}.source_markdown_slug`)})`;
+}
+
+/**
  * A short hash of everything about the current caller that changes what a read returns (the attested actor, the
  * member identity, an audience), or '' outside a member or audience record. Cache and session-state keys append it.
  */
