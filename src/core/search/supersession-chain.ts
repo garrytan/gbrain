@@ -33,6 +33,7 @@ import type {
 } from '../types.ts';
 import { isMissingSchemaObject, warnOncePerProcess } from '../utils.ts';
 import { pageSatisfiesDateBounds, toEpochMicros, type DateBounds } from './date-bounds.ts';
+import { isQuotedPageType, neutralizeToolCalls } from './transcript-quote.ts';
 import type { TargetTrace } from './explain-target.ts';
 import { keepFrontmatterMatches, type FrontmatterValue, type FrontmatterWhere } from './frontmatter-where.ts';
 export { RELAXED_TITLE_RRF_WEIGHT, splitTitleFusionEntries } from './fusion-lists.ts';
@@ -88,25 +89,14 @@ export function isChangeHistoryQuery(query: string | undefined): boolean {
  * cutoffs, which stay eligible for bounded promotion/demotion whenever
  * `beforeDate`/`--until` constrains the temporal horizon).
  */
-function isExplicitPriorVersionQuery(query: string | undefined): boolean {
+export function isExplicitPriorVersionQuery(query: string | undefined): boolean {
   if (!query) return false;
   const q = query.trim();
   if (!q) return false;
   return HISTORICAL_ARTIFACT_RE.test(q) || HISTORICAL_STATE_RE.test(q);
 }
 
-/**
- * Narrow historical-version-state predicate replacing broad `hasHistoryCue`.
- * Returns true ONLY when the query explicitly asks for an older/superseded
- * version or past point-in-time state — never on ordinary current queries
- * containing words like "changes", "before", or "first".
- */
-export function isHistoricalVersionQuery(query: string | undefined): boolean {
-  if (!query) return false;
-  const q = query.trim();
-  if (!q) return false;
-  return HISTORICAL_ARTIFACT_RE.test(q) || HISTORICAL_STATE_RE.test(q) || HISTORICAL_AS_OF_RE.test(q);
-}
+
 
 function normalizedTier(raw: string | null | undefined): TrustTier {
   return raw && isTrustTier(raw) ? raw : 'unknown';
@@ -390,7 +380,8 @@ export async function resolveSupersessionGraph(
   const visitedPromotion = new Set<number>();
   let demotionFrontier = new Set<number>();
   let promotionFrontier = new Set<number>();
-  let truncated = false;
+  let demotionTruncated = false;
+  let promotionTruncated = false;
   let hops = 0;
 
   // Seed hop-1 edge-traversed nodes strictly from top-MAX_SUPERSESSION_ANCHORS.
@@ -412,13 +403,18 @@ export async function resolveSupersessionGraph(
   }
 
   if (visitedDemotion.size > 0 || visitedPromotion.size > 0) hops = 1;
-  if (visitedDemotion.size > maxVisited || visitedPromotion.size > maxVisited) {
-    truncated = true;
+  if (visitedDemotion.size > maxVisited) {
+    demotionTruncated = true;
+    demotionFrontier.clear();
+  }
+  if (visitedPromotion.size > maxVisited) {
+    promotionTruncated = true;
+    promotionFrontier.clear();
   }
 
   // Multi-hop BFS up to maxHops, plus terminal-leaf verification at hop === maxHops.
   let currentDepth = 1;
-  while (!truncated && (demotionFrontier.size > 0 || promotionFrontier.size > 0)) {
+  while (demotionFrontier.size > 0 || promotionFrontier.size > 0) {
     const toFetch = new Set<number>();
     for (const id of demotionFrontier) if (!queried.has(id)) toFetch.add(id);
     for (const id of promotionFrontier) if (!queried.has(id)) toFetch.add(id);
@@ -458,21 +454,24 @@ export async function resolveSupersessionGraph(
 
     if (!sawNextEdge) break;
     if (currentDepth >= maxHops) {
-      // Frontier reached at hop === maxHops STILL has outgoing superseding edges (depth > maxHops).
-      // Only mark truncated if an outgoing edge does not close an already-visited cycle.
-      const hasUncycledExtension = nextDem.size > 0 || nextProm.size > 0;
-      if (hasUncycledExtension) truncated = true;
+      if (nextDem.size > 0) demotionTruncated = true;
+      if (nextProm.size > 0) promotionTruncated = true;
       break;
     }
     currentDepth++;
     hops = currentDepth;
-    if (visitedDemotion.size > maxVisited || visitedPromotion.size > maxVisited) {
-      truncated = true;
-      break;
+    if (visitedDemotion.size > maxVisited) {
+      demotionTruncated = true;
+      nextDem.clear();
+    }
+    if (visitedPromotion.size > maxVisited) {
+      promotionTruncated = true;
+      nextProm.clear();
     }
     demotionFrontier = nextDem;
     promotionFrontier = nextProm;
   }
+  const truncated = demotionTruncated || promotionTruncated;
 
   // Detect all cycle nodes in the discovered graph.
   const cycleNodes = new Set<number>();
@@ -500,7 +499,7 @@ export async function resolveSupersessionGraph(
       }
     }
 
-    if (input.promoteEnabled && !truncated && promotions.length < maxPromotions) {
+    if (input.promoteEnabled && !promotionTruncated && promotions.length < maxPromotions) {
       const promLeaves = collectTerminalLeaves(anchorId, promAdj, cycleNodes)
         .filter((e) => e.from_page_id > 0 && e.from_page_id !== anchorId);
       if (promLeaves.length > 0) {
@@ -602,11 +601,35 @@ function cleanSingleLine(text: string): string {
  * capped <= 160 chars. Returns null on clean non-superseded control pages
  * (zero token overhead). Never emits a 4th `lineage_score` field.
  */
+function safeAncestorTitle(anchor: SearchResult): string {
+  return neutralizeToolCalls(anchor.title || anchor.slug, true);
+}
+
+function safeAncestorLead(anchor: SearchResult): string | undefined {
+  if (isQuotedPageType(anchor.type) || anchor.quoted) return undefined;
+  return neutralizeToolCalls(anchor.chunk_text || '');
+}
+
+function attachTransientAncestor(row: SearchResult, anchor: SearchResult): void {
+  Object.defineProperty(row, 'supersession_ancestor_title', {
+    value: safeAncestorTitle(anchor),
+    enumerable: false,
+    writable: true,
+    configurable: true,
+  });
+  Object.defineProperty(row, 'supersession_ancestor_lead', {
+    value: safeAncestorLead(anchor),
+    enumerable: false,
+    writable: true,
+    configurable: true,
+  });
+}
+
 export function formatSupersessionHeader(row: SearchResult): string | null {
   if (!row.supersession_promoted_from) return null;
-  const title = cleanSingleLine(row.supersession_ancestor_title || row.supersession_promoted_from);
+  const title = cleanSingleLine(neutralizeToolCalls(row.supersession_ancestor_title || row.supersession_promoted_from, true));
   if (!title) return null;
-  const lead = cleanSingleLine(row.supersession_ancestor_lead || '');
+  const lead = cleanSingleLine(neutralizeToolCalls(row.supersession_ancestor_lead || ''));
   const full = lead ? `[ACTIVE, supersedes ${title} — ${lead}]` : `[ACTIVE, supersedes ${title}]`;
   if (full.length <= MAX_RERANK_HEADER_CHARS) return full;
   const innerMax = MAX_RERANK_HEADER_CHARS - 2; // '[' + ']'
@@ -730,8 +753,7 @@ export async function hydrateAndInsertPromotions(
       for (const row of existing) {
         if (!row.supersession_promoted_from) {
           row.supersession_promoted_from = target.anchorRow.slug;
-          row.supersession_ancestor_title = target.anchorRow.title;
-          row.supersession_ancestor_lead = target.anchorRow.chunk_text;
+          attachTransientAncestor(row, target.anchorRow);
         }
         const tag = formatSupersessionHeader(row);
         if (tag) row.supersession_tag = tag;
@@ -843,10 +865,9 @@ export async function hydrateAndInsertPromotions(
       ...(item.target.anchorRow.keyword_hit ? { keyword_hit: true } : {}),
       ...(item.target.anchorRow.keyword_relaxed ? { keyword_relaxed: true as const } : {}),
       supersession_promoted_from: item.target.anchorRow.slug,
-      supersession_ancestor_title: item.target.anchorRow.title,
-      supersession_ancestor_lead: item.target.anchorRow.chunk_text,
       ...(item.target.fork ? { supersession_fork: true as const } : {}),
     };
+    attachTransientAncestor(builtRow, item.target.anchorRow);
     const tag = formatSupersessionHeader(builtRow);
     if (tag) builtRow.supersession_tag = tag;
     built.push(builtRow);
@@ -1077,12 +1098,4 @@ export async function applyPreparedSupersession(
   }
 }
 
-/** Combined read + apply wrapper (convenience for callers outside `runPostFusionStages`). */
-export async function runSupersessionPostFusionStage(
-  engine: BrainEngine,
-  results: SearchResult[],
-  opts: RunSupersessionStageOpts,
-): Promise<void> {
-  const prepared = await readSupersessionForPostFusion(engine, results, opts);
-  await applyPreparedSupersession(engine, results, prepared, opts);
-}
+

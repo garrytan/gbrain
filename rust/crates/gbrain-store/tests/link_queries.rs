@@ -863,7 +863,10 @@ fn search_reads_supersede_probe_and_slugs() {
         .unwrap();
     assert!(elsewhere.is_empty());
 
-    // GST-6937: superseding_page_edges returns typed edges with provenance, before_date, and safe-chunks enforcement.
+    // GST-6937: superseding_page_edges returns typed edges with distinct (link_source, origin_page_id) rows,
+    // excludes self-edges, and enforces require_safe_chunks.
+    b.link("stale", "stale", "supersedes", "manual");
+    b.link("canon-a", "stale", "supersedes", "frontmatter");
     let edges_open = b
         .store
         .superseding_page_edges(
@@ -874,22 +877,14 @@ fn search_reads_supersede_probe_and_slugs() {
             },
         )
         .unwrap();
-    assert_eq!(strings(&edges_open, "by_slug"), vec!["canon-a", "canon-z"]);
+    assert_eq!(
+        strings(&edges_open, "by_slug"),
+        vec!["canon-a", "canon-a", "canon-z"]
+    );
     assert_eq!(
         strings(&edges_open, "link_source"),
-        vec!["manual", "manual"]
+        vec!["frontmatter", "manual", "manual"]
     );
-
-    let before_epoch_scope: GraphScope = serde_json::from_value(json!({
-        "scoped": true,
-        "beforeDate": { "micros": (915_148_800_i64 * 1_000_000).to_string(), "inclusive": false }
-    }))
-    .unwrap();
-    let edges_before_epoch = b
-        .store
-        .superseding_page_edges(&[stale], &before_epoch_scope)
-        .unwrap();
-    assert!(edges_before_epoch.is_empty());
 
     let edges_safe = b
         .store

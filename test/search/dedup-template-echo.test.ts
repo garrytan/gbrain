@@ -178,4 +178,28 @@ describe('XMEMORY-283180 Arm 3: veto-guarded cross-page repeated-template echo c
       expect(out[0]?.collapsed, `NC-2 pair '${label}' must have no collapsed ref`).toBeUndefined();
     }
   });
+
+  test('never collapses across source_id, page type/quoted boundary, unverified status, or provenance', () => {
+    const text = 'Production database backups run daily at 03:00 UTC with 30 day retention.';
+    const quotedExt = {
+      ...mkRow(201, 'chat/ext', '[2026-01-10T09:00:00Z] ' + text, 0.95),
+      type: 'conversation',
+      source_id: 'external',
+      quoted: 'transcript' as const,
+      unverified: true,
+    };
+    const canon = {
+      ...mkRow(202, 'ops/policy', text, 0.9),
+      type: 'note',
+      source_id: 'wiki',
+    };
+    const sameSourceOtherType = {
+      ...mkRow(203, 'chat/internal', '[2026-01-10T09:05:00Z] ' + text, 0.92),
+      type: 'conversation',
+      source_id: 'wiki',
+    };
+    const out = collapseRepeatedTemplateEchoes([quotedExt, sameSourceOtherType, canon]);
+    expect(out.map((r) => r.slug)).toEqual(['chat/ext', 'chat/internal', 'ops/policy']);
+    expect(out.every((r) => r.collapsed === undefined)).toBe(true);
+  });
 });

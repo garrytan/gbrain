@@ -253,7 +253,7 @@ function buildSubqueryBuckets(input: SubqueryFusionInput): {
   if (titleFusionList.length > 0) {
     const q0 = getOrCreateBucket(subqueryIdForIndex(0), 'original');
     const q0KeywordRows = subqueryKeywordArms?.find((a) => a.role === 'original')?.list ?? keywordFusionList;
-    const splitRelaxed = !textArmsPresent(arms) && knobs.supersessionPromote !== false;
+    const splitRelaxed = !textArmsPresent(arms) && knobs.supersessionPromote === true;
     for (const entry of splitTitleFusionEntries(titleFusionList, q0KeywordRows, ks.keywordK, splitRelaxed, lexical.weight)) {
       q0?.lists.push(entry);
     }

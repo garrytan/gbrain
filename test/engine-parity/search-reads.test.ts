@@ -643,7 +643,7 @@ describe('engine parity: search reads', () => {
   );
 
   parityTest(
-    'supersedingPageEdges: returns typed same-source edges with provenance, beforeDate cutoff, and safe-chunk enforcement',
+    'supersedingPageEdges: returns distinct same-source provenance edges, excludes self-edges, and enforces safe-chunks',
     { methods: ['putPage', 'sealChunks', 'upsertChunks', 'addLink', 'supersedingPageEdges'] },
     async (engine, backend) => {
       await createSource(engine, backend, 'other');
@@ -656,7 +656,11 @@ describe('engine parity: search reads', () => {
       await engine.sealChunks('notes/e-v2', [{ chunk_index: 0, chunk_text: 'v2 text', chunk_source: 'compiled_truth' }]);
       await engine.sealChunks('notes/e-v3', [{ chunk_index: 0, chunk_text: 'v3 text', chunk_source: 'compiled_truth' }]);
       await engine.upsertChunks('notes/e-unsealed', [{ chunk_index: 0, chunk_text: 'unsealed text', chunk_source: 'compiled_truth' }]);
+      // Earlier unpromotable manual edge + later authored frontmatter edge on same pair MUST both survive (no shadowing).
+      await engine.addLink('notes/e-v2', 'notes/e-v1', '', 'supersedes', 'manual');
       await engine.addLink('notes/e-v2', 'notes/e-v1', '', 'supersedes', 'frontmatter', 'notes/e-v2');
+      // Self-edge MUST be excluded across every backend.
+      await engine.addLink('notes/e-v1', 'notes/e-v1', '', 'supersedes', 'manual');
       await engine.addLink('notes/e-v3', 'notes/e-v2', '', 'supersedes', 'frontmatter', 'notes/e-v3');
       await engine.addLink('notes/e-unsealed', 'notes/e-v1', '', 'supersedes', 'frontmatter', 'notes/e-unsealed');
       await engine.addLink('notes/e-cross', 'notes/e-v1', '', 'supersedes', 'manual', undefined, undefined, { fromSourceId: 'other', toSourceId: 'default' });
@@ -666,24 +670,22 @@ describe('engine parity: search reads', () => {
         sorted(rows.map((r) => name([r.to_page_id])[0] + '<' + r.by_slug + '[' + r.link_source + ',selfOrigin=' + (r.origin_page_id === r.from_page_id) + ']'));
 
       const all = view(await engine.supersedingPageEdges([v1.id, v2.id], {}));
-      const beforeDay10 = view(await engine.supersedingPageEdges([v1.id, v2.id], { beforeDate: '2026-01-11T00:00:00.000Z', beforeDateInclusive: false }));
-      const safeOnly = view(await engine.supersedingPageEdges([v1.id, v2.id], { requireSafeChunks: true, beforeDate: '2026-01-11T00:00:00.000Z', beforeDateInclusive: false }));
+      const safeOnly = view(await engine.supersedingPageEdges([v1.id, v2.id], { requireSafeChunks: true }));
       const empty = await engine.supersedingPageEdges([]);
 
       expect(all).toEqual([
         'notes/e-v1<notes/e-unsealed[frontmatter,selfOrigin=true]',
         'notes/e-v1<notes/e-v2[frontmatter,selfOrigin=true]',
+        'notes/e-v1<notes/e-v2[manual,selfOrigin=false]',
         'notes/e-v2<notes/e-v3[frontmatter,selfOrigin=true]',
-      ]);
-      expect(beforeDay10).toEqual([
-        'notes/e-v1<notes/e-unsealed[frontmatter,selfOrigin=true]',
-        'notes/e-v1<notes/e-v2[frontmatter,selfOrigin=true]',
       ]);
       expect(safeOnly).toEqual([
         'notes/e-v1<notes/e-v2[frontmatter,selfOrigin=true]',
+        'notes/e-v1<notes/e-v2[manual,selfOrigin=false]',
+        'notes/e-v2<notes/e-v3[frontmatter,selfOrigin=true]',
       ]);
       expect(empty).toEqual([]);
-      return { all, beforeDay10, safeOnly };
+      return { all, safeOnly };
     },
   );
 

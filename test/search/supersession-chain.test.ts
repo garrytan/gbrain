@@ -39,7 +39,7 @@ import {
   RELAXED_TITLE_RRF_WEIGHT,
   formatSupersessionHeader,
   isChangeHistoryQuery,
-  isHistoricalVersionQuery,
+  isExplicitPriorVersionQuery,
   isPromotableEdge,
   resolveSupersessionGraph,
 } from '../../src/core/search/supersession-chain.ts';
@@ -258,12 +258,12 @@ describe('GST-6937 Track B: pure BFS adversarial graph stress suite (5/5)', () =
   });
 
   test('narrow historical-version-state predicate does not falsely block modern queries containing "before" or "changes"', () => {
-    expect(isHistoricalVersionQuery('What is the current billing policy after the Q3 pricing changes?')).toBe(false);
-    expect(isHistoricalVersionQuery('Check timeout before deploying to us-east-1')).toBe(false);
-    expect(isHistoricalVersionQuery('First responder runbook for latency spikes')).toBe(false);
-    expect(isHistoricalVersionQuery('What was the previous version of the pricing policy?')).toBe(true);
-    expect(isHistoricalVersionQuery('Show the original policy as of 2024')).toBe(true);
-    expect(isHistoricalVersionQuery('What did the retention limit used to be?')).toBe(true);
+    expect(isExplicitPriorVersionQuery('What is the current billing policy after the Q3 pricing changes?')).toBe(false);
+    expect(isExplicitPriorVersionQuery('Check timeout before deploying to us-east-1')).toBe(false);
+    expect(isExplicitPriorVersionQuery('First responder runbook for latency spikes')).toBe(false);
+    expect(isExplicitPriorVersionQuery('What was the previous version of the pricing policy?')).toBe(true);
+    expect(isExplicitPriorVersionQuery('Show the original policy as of 2024')).toBe(true);
+    expect(isExplicitPriorVersionQuery('What did the retention limit used to be?')).toBe(true);
     expect(isChangeHistoryQuery('Show the version history of the billing spec')).toBe(true);
     expect(isChangeHistoryQuery('How did the payout rate change?')).toBe(true);
     expect(isChangeHistoryQuery('What is the current billing policy after the Q3 pricing changes?')).toBe(false);

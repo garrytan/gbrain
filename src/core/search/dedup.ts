@@ -398,6 +398,11 @@ function substantiveEchoFingerprint(text: string): string | null {
 
 function echoStatesCompatible(a: SearchResult, b: SearchResult): boolean {
   return (
+    (a.source_id ?? 'default') === (b.source_id ?? 'default') &&
+    a.type === b.type &&
+    Boolean(a.quoted) === Boolean(b.quoted) &&
+    Boolean(a.unverified) === Boolean(b.unverified) &&
+    (a.provenance ?? null) === (b.provenance ?? null) &&
     Boolean(a.superseded) === Boolean(b.superseded) &&
     (a.superseded_by ?? null) === (b.superseded_by ?? null) &&
     (a.supersession_promoted_from ?? null) === (b.supersession_promoted_from ?? null) &&

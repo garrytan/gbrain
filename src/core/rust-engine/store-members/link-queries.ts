@@ -31,7 +31,7 @@ import type {
 import { TrustFloorError } from '../../engine-errors.ts';
 import { mapStoreError, storeErrorCode } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
-import { dateBoundForStore, refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
+import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 import { HYBRID_BAG_KEYS, refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
 import { ownerWidened } from '../../search/private-visibility.ts';
 import { requiresSafeChunks } from '../../search/safe-chunks.ts';
@@ -86,27 +86,22 @@ async function rankingScope(
   brain: StoreBrain,
   member: string,
   opts: PageReadPolicy | undefined,
-  extra?: { modelTrust?: boolean; modelBeforeDate?: boolean; modelSafeChunks?: boolean },
+  extra?: { modelTrust?: boolean; modelSafeChunks?: boolean },
 ): Promise<Record<string, unknown>> {
   const supported: string[] = [...SCOPE_KEYS];
   if (extra?.modelTrust) supported.push('minTrust', 'suppressFlagged');
-  if (extra?.modelBeforeDate) supported.push('beforeDate', 'beforeDateInclusive');
   const options = takeOptions(member, opts, supported, [...UNREAD_BY_FILTER, 'excludePrivate', ...HYBRID_BAG_KEYS]);
   if (extra?.modelTrust && options.minTrust && typeof options.minTrust !== 'string') {
     throw new TrustFloorError(options.minTrust);
   }
   const excludePrivate = await storePagePolicy(brain, member, opts?.excludePrivate);
   await refuseUnmodelledLineage(brain, member, excludePrivate);
-  const beforeDate = extra?.modelBeforeDate && options.beforeDate
-    ? dateBoundForStore(member, options.beforeDate, Boolean(options.beforeDateInclusive))
-    : undefined;
   return {
     ...scopeOf(options),
     scoped: !!opts,
     ...(excludePrivate ? { excludePrivate } : {}),
     ...(extra?.modelTrust && options.minTrust ? { minTrust: options.minTrust } : {}),
     ...(extra?.modelTrust && options.suppressFlagged === true ? { suppressFlagged: true } : {}),
-    ...(beforeDate ? { beforeDate } : {}),
     ...(extra?.modelSafeChunks ? { requireSafeChunks: requiresSafeChunks(opts) } : {}),
   };
 }

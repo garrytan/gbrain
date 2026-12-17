@@ -269,7 +269,7 @@ export function composeFusionLists(input: ComposeFusionListsInput): FusionListEn
       titleFusionList,
       keywordFusionList,
       ks.keywordK,
-      !textArmsNonEmpty(arms) && knobs.supersessionPromote !== false,
+      !textArmsNonEmpty(arms) && knobs.supersessionPromote === true,
       lexical.weight,
     ));
   }

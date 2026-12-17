@@ -109,18 +109,34 @@ async function keylessRowStages(
     const blockRows = Math.max(PRE_FUSION_POOL_FLOOR, resolvedMode.diverse_pool_depth);
     const block = new Map(tiers ? noEmbedResults.map((r, i) => [r, Math.floor(i / blockRows)]) : []);
     const blockOf = (r: SearchResult) => block.get(r) ?? 0;
+    const anchorTierBySlug = new Map<string, { tier: number; block: number }>();
     if (tiers) {
       pageBlock = new Map();
-      for (const [r, b] of block) if (!pageBlock.has(pagesOf(r)[0]!)) pageBlock.set(pagesOf(r)[0]!, b);
+      for (const [r, b] of block) {
+        if (!pageBlock.has(pagesOf(r)[0]!)) pageBlock.set(pagesOf(r)[0]!, b);
+        const slugKey = `${r.source_id ?? 'default'}:${r.slug}`;
+        const t = tiers.get(r);
+        if (t !== undefined && !anchorTierBySlug.has(slugKey)) anchorTierBySlug.set(slugKey, { tier: t, block: b });
+      }
     }
     await runPostFusionStages(engine, noEmbedResults, held.length > 0 ? { ...postFusionOpts, supersessionHeldCount: held.length } : postFusionOpts, req.degraded);
+    if (tiers) {
+      for (const r of noEmbedResults) {
+        if (tiers.has(r) || !r.supersession_promoted_from) continue;
+        const inherited = anchorTierBySlug.get(`${r.source_id ?? 'default'}:${r.supersession_promoted_from}`);
+        if (!inherited) continue;
+        tiers.set(r, inherited.tier);
+        block.set(r, inherited.block);
+        if (pageBlock && !pageBlock.has(pagesOf(r)[0]!)) pageBlock.set(pagesOf(r)[0]!, inherited.block);
+      }
+    }
     await applyIdentityBoosts(req, noEmbedResults, generatedRead);
     noEmbedResults.sort((a, b) => blockOf(a) - blockOf(b) || b.score - a.score);
     noEmbedResults = await applyFeedbackStage(engine, noEmbedResults, { reranked: false, ...(req.searchOpts.beforeDate ? { beforeDate: req.searchOpts.beforeDate } : {}) });
     if (tiers) {
       for (const r of noEmbedResults) r.score = rejoinKeywordTier(r, tiers.get(r));
       // Stable: the feedback order holds within each tier of each block.
-      noEmbedResults.sort((a, b) => blockOf(a) - blockOf(b) || tiers.get(b)! - tiers.get(a)!);
+      noEmbedResults.sort((a, b) => blockOf(a) - blockOf(b) || (tiers.get(b) ?? 0) - (tiers.get(a) ?? 0));
     }
   }
   // T3/T4 — alias hop + evidence stamp even without an embedding provider

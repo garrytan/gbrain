@@ -159,7 +159,7 @@ export async function supersedingPageEdges(
         AND pf.source_id = pt.source_id
         AND l.to_page_id = ANY(${pageIds}::bigint[])
         AND ${visible('pf')} AND ${visible('pt')} AND ${origin} ${safe}
-      ORDER BY l.to_page_id, pf.slug, l.from_page_id`);
+      ORDER BY l.to_page_id, pf.slug, l.from_page_id`, policy?.excludePrivate ? { jitOff: true } : undefined);
   return found.map((row) => ({
     to_page_id: Number(row.to_page_id),
     from_page_id: Number(row.from_page_id),
