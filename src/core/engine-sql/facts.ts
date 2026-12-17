@@ -25,7 +25,7 @@ import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
 import { resolveSupersededByRow, isInt4RowRef, supersessionChainOf, type SupersedeTarget } from '../facts/supersede-resolve.ts';
 import { escapeLikePattern } from '../cjk.ts';
 import { getFtsLanguage } from '../fts-language.ts';
-import type { SqlExecutor } from './executor.ts';
+import type { SqlExecutor, QueryOpts } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
 import { compileRowNormalizer } from './normalize.ts';
@@ -139,7 +139,7 @@ export async function insertFact(
             ${embedLit === null ? null : trustedSql(vectorLiteralSql(embedLit, castSuffix))}, ${embeddedAt}, ${embedding ? input.embedding_model ?? null : null}, ${embedding && input.embedding_model ? sqlFragment`md5(${input.fact})` : null},
             ${claimMetric}, ${claimValue}, ${claimUnit}, ${claimPeriod}, ${input.attributed_to ?? null}
           ) RETURNING id
-        `)).rows;
+        `, unpreparedWithVector(embedLit))).rows;
         const id = Number(ins[0].id);
         (await tx.run(sqlFragment`UPDATE facts SET expired_at = now(), superseded_by = ${id},
                    valid_until = CASE WHEN (valid_from IS NULL OR valid_from < ${validFrom}::timestamptz) AND ${validFrom}::timestamptz < COALESCE(valid_until, now()) THEN ${validFrom}::timestamptz ELSE GREATEST(valid_from, LEAST(COALESCE(valid_until, now()), now())) END
@@ -168,7 +168,7 @@ export async function insertFact(
           ${embedLit === null ? null : trustedSql(vectorLiteralSql(embedLit, castSuffix))}, ${embeddedAt}, ${embedding ? input.embedding_model ?? null : null}, ${embedding && input.embedding_model ? sqlFragment`md5(${input.fact})` : null},
           ${claimMetric}, ${claimValue}, ${claimUnit}, ${claimPeriod}, ${input.attributed_to ?? null}
         ) RETURNING id
-      `)).rows;
+      `, unpreparedWithVector(embedLit))).rows;
       return Number(ins[0].id);
     };
     const id = exec.capabilities.transactionAdvisoryLocks
@@ -634,7 +634,7 @@ export async function findCandidateDuplicates(
           ${speaker}${members}
         ORDER BY embedding <=> ${trustedSql(vectorLiteralSql(lit, '::vector'))}
         LIMIT ${k}
-      `)).rows;
+      `, unpreparedWithVector(lit))).rows;
       return rows.map(rowToFact);
     }
     const rows = (await exec.run<FactRowSqlShape>(sqlFragment`
@@ -922,6 +922,11 @@ export function rowToFact(raw: FactRowSqlShape): FactRow {
  */
 function vectorLiteralSql(literal: string, cast: EmbeddingCast): string {
   return `'${literal}'${cast}`;
+}
+
+/** A statement carrying an inlined vector literal has a new text per call, so it must not become a prepared statement. */
+function unpreparedWithVector(literal: string | null): QueryOpts | undefined {
+  return literal === null ? undefined : { prepare: false };
 }
 
 function toPgVectorLiteral(v: Float32Array | number[]): string {
