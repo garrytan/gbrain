@@ -91,10 +91,12 @@ describe.skipIf(!hasDatabase())('shared read-only / preview / dry-run no-write g
       // and dry-run settleEmbeddingEffect must not run declarePersistenceProtocol or FOR UPDATE/FOR SHARE.
       const { readProjectionSnapshot } = await import('../../src/core/page-state/projections.ts');
       const { settleEmbeddingEffect } = await import('../../src/core/persistence/embedding-settlement.ts');
+      const seeded = await engine.getPage('notes/pg-seed');
+      expect(seeded?.slug).toBe('notes/pg-seed');
       await guarded.transaction(async tx => {
         await tx.executeRaw('SELECT 1');
-        const snap = await readProjectionSnapshot(tx, 'notes/pg-guard', 'default');
-        expect(snap?.snapshot.page.slug).toBe('notes/pg-guard');
+        const snap = await readProjectionSnapshot(tx, 'notes/pg-seed', seeded!.source_id, { allowUnsealed: true });
+        expect(snap?.snapshot.page.slug).toBe('notes/pg-seed');
       });
       const settled = await settleEmbeddingEffect(guarded, { effect_id: '999999', state: 'failed', attempts: 1 }, { dryRun: true, config: null, hostId: 'host-example' });
       expect(settled).toEqual({ outcome: 'changed_since_preview' });
