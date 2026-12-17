@@ -5,7 +5,7 @@
  * but not dictionary-reversible. Writes are buffered and fire-and-forget.
  */
 import type { BrainEngine } from '../../engine.ts';
-import { hmacRef, receiptSalt, recordReceipts, type ReceiptRow } from './store.ts';
+import { hmacRef, queueReceiptBuild, receiptSalt, type ReceiptRow } from './store.ts';
 import type { SlotPolicy } from './policy.ts';
 import { thresholdValue, type DecideLane, type DecidePartial, type DecideQuestion, type DecideResult, type DecideSlot, type EvidenceItem } from './types.ts';
 
@@ -81,7 +81,5 @@ export async function buildReceiptRows(engine: BrainEngine, input: ReceiptInput)
 /** Fire-and-forget receipt write; never throws into the caller. */
 export function writeReceipts(engine: BrainEngine | null | undefined, input: ReceiptInput): Promise<void> {
   if (!engine) return Promise.resolve();
-  return buildReceiptRows(engine, input).then((rows) => recordReceipts(engine, rows)).catch(() => {
-    // Receipts never break the caller (a vocabulary violation is pinned by unit tests on recordReceipts).
-  });
+  return queueReceiptBuild(engine, buildReceiptRows(engine, input));
 }
