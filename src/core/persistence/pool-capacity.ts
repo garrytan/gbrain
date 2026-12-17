@@ -1,5 +1,6 @@
 import type { BrainEngine } from '../engine.ts';
 import { physicalPool, poolLongHoldCapacity, tryAcquirePoolLongHold, type BudgetPool } from '../pool-budget.ts';
+import { unwrapReadOnlyEngine } from '../read-only-engine.ts';
 
 const embedded = new WeakSet<BrainEngine>();
 const publishing = new WeakMap<object, number>();
@@ -7,7 +8,8 @@ function ordinaryPool(engine: BrainEngine): BudgetPool {
   return (engine as BrainEngine & { sql: BudgetPool }).sql;
 }
 export function publicationConcurrency(engine: BrainEngine): number {
-  return engine.kind === 'pglite' ? 1 : Math.min(2, poolLongHoldCapacity(ordinaryPool(engine)));
+  const target = unwrapReadOnlyEngine(engine);
+  return target.kind === 'pglite' ? 1 : Math.min(2, poolLongHoldCapacity(ordinaryPool(target)));
 }
 /**
  * Acquire before checking out a connection; there is no asynchronous wait here. #5984 lanes pass a higher
