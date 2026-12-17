@@ -1258,7 +1258,7 @@ src/core/transcripts/discover.ts	fs_import	1	W7: filesystem boundary moves to th
 src/core/transcripts/export-json.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/transcripts/gemini-cli.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/transcripts/grok.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/transcripts/hermes.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/transcripts/hermes-snapshot.ts	fs_import	1	W7: filesystem boundary moves to the local app (moved from hermes.ts)
 src/core/transcripts/openclaw.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/transcripts/openclaw-gateway.ts	process_env	2	W6: settings plane out of the core (Gateway URL and token env, passed to the openclaw child)
 src/core/transcripts/recover.ts	fs_import	1	W7: filesystem boundary moves to the local app

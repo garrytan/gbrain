@@ -2905,6 +2905,7 @@
     "transcripts.archive.backfill_days_per_run",
     "transcripts.archive.enabled",
     "transcripts.archive.maintenance_floor_min",
+    "transcripts.archive.max_bytes",
     "transcripts.archive.quiet_minutes",
     "transcripts.archive.run_window_days",
     "transcripts.archive.source",
