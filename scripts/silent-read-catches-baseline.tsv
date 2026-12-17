@@ -839,9 +839,6 @@ src/core/context/hook-heartbeat.ts#readJsonlTailLines	catch_empty	1
 src/core/context/hook-heartbeat.ts#readMemorableConsent	catch_empty	1
 src/core/context/hook-heartbeat.ts#recordAndRelayReceipt	catch_empty	1
 src/core/context/hook-heartbeat.ts#writeHeartbeat	catch_empty	1
-src/core/context/openclaw-core.ts#coreTrustIdentity	catch_empty	1
-src/core/context/openclaw-core.ts#createOpenClawCoreLane>fetchCore<anon@2>	catch_empty	1
-src/core/context/openclaw-core.ts#refreshCoreFromEngine	promise_catch_empty	1
 src/core/context/pressure.ts#readPressureGate	promise_catch_empty	3
 src/core/context/pressure.ts#readState	catch_empty	1
 src/core/context/pressure.ts#readTranscriptPressure	catch_empty	1

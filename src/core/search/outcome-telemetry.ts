@@ -27,8 +27,10 @@ import { isTimeoutError } from './hybrid/degraded.ts';
 import {
   currentSearchOutcomeObserver,
   currentSearchOutcomeSlot,
+  currentVectorArmSlot,
   runWithSearchOutcomeObserverSlot,
   runWithSearchOutcomeSlot,
+  runWithVectorArmSlot,
 } from './search-cost.ts';
 
 export type SearchOutcomeSink = (
@@ -178,6 +180,13 @@ const CLIENT_REJECTION_CODES: ReadonlySet<string> = new Set([
   'search_cursor_requires_keyword',
 ]);
 
+const CLIENT_DATE_REJECTION_CODES: ReadonlySet<string> = new Set([
+  '22007',
+  '22008',
+]);
+
+const SAFE_HARD_ERROR_CODE_RE = /^(?:[0-9A-Z]{5}|timeout|db_access|error)$/;
+
 const VALID_OUTCOMES: ReadonlySet<string> = new Set(SEARCH_OUTCOME_KINDS);
 const VALID_FAMILIES: ReadonlySet<string> = new Set(SEARCH_QUERY_FAMILIES);
 const VALID_ARMS: ReadonlySet<string> = new Set(SEARCH_ARM_NAMES);
@@ -297,12 +306,28 @@ export function classifyOutcomeErrorCode(err: unknown, depth = 0): string {
   return 'error';
 }
 
-function isClientRejectionError(err: unknown): boolean {
+function hasCallerDateBounds(params: Record<string, unknown>): boolean {
+  return (
+    hasNonEmptyArrayOrString(params.since) ||
+    hasNonEmptyArrayOrString(params.until) ||
+    hasNonEmptyArrayOrString(params.afterDate) ||
+    hasNonEmptyArrayOrString(params.beforeDate)
+  );
+}
+
+function isClientRejectionError(err: unknown, hasDateBounds = false, depth = 0): boolean {
   if (!err || typeof err !== 'object') return false;
   const code = (err as { code?: unknown }).code;
-  if (typeof code === 'string' && CLIENT_REJECTION_CODES.has(code)) return true;
+  if (typeof code === 'string' && (CLIENT_REJECTION_CODES.has(code) || (hasDateBounds && CLIENT_DATE_REJECTION_CODES.has(code)))) {
+    return true;
+  }
   const name = (err as { name?: unknown }).name;
-  return name === 'EmbeddingColumnNotRegisteredError' || name === 'EmbeddingDisabledError';
+  if (name === 'EmbeddingColumnNotRegisteredError' || name === 'EmbeddingDisabledError') return true;
+  if (depth < 2) {
+    const cause = (err as { cause?: unknown }).cause;
+    if (cause && cause !== err && isClientRejectionError(cause, hasDateBounds, depth + 1)) return true;
+  }
+  return false;
 }
 
 function latencyBucket(ms: number): 'le_100' | 'le_500' | 'le_2000' | 'le_8000' | 'gt_8000' {
@@ -423,20 +448,29 @@ function activeTracker(): SearchOutcomeTracker | undefined {
 }
 
 export function recordSearchArmAttempt(kind: SearchAttemptKind): void {
-  activeTracker()?.bumpAttempt(kind);
+  const tracker = activeTracker();
+  if (!tracker) return;
+  if (kind.startsWith('vector_')) {
+    const slot = currentVectorArmSlot<{ tracker: SearchOutcomeTracker; recorded: boolean }>();
+    if (slot && slot.tracker === tracker) slot.recorded = true;
+  }
+  tracker.bumpAttempt(kind);
+}
+
+function totalVectorAttempts(tracker: SearchOutcomeTracker): number {
+  return (
+    tracker.attempts.vector_index_walk +
+    tracker.attempts.vector_scope_scan +
+    tracker.attempts.vector_pool +
+    tracker.attempts.vector_exact
+  );
 }
 
 export function recordSearchArmSuccess(arm: SearchArmName): void {
   const tracker = activeTracker();
   if (!tracker) return;
-  if (
-    arm === 'vector' &&
-    tracker.attempts.vector_index_walk +
-      tracker.attempts.vector_scope_scan +
-      tracker.attempts.vector_pool +
-      tracker.attempts.vector_exact === 0
-  ) {
-    tracker.bumpAttempt('vector_pool');
+  if (arm === 'vector' && totalVectorAttempts(tracker) === 0) {
+    recordSearchArmAttempt('vector_pool');
   }
   tracker.markArmSuccess(arm);
 }
@@ -507,11 +541,19 @@ export async function trackSearchArm<T>(arm: SearchArmName, work: () => Promise<
   const tracker = activeTracker();
   if (!tracker) return work();
   if (arm !== 'vector') tracker.bumpAttempt(arm);
+  const vectorSlot = arm === 'vector' ? { tracker, recorded: false } : undefined;
+  const runWork = () => (vectorSlot ? runWithVectorArmSlot(vectorSlot, work) : work());
   try {
-    const res = await work();
-    recordSearchArmSuccess(arm);
+    const res = await runWork();
+    if (vectorSlot && !vectorSlot.recorded) {
+      tracker.bumpAttempt('vector_pool');
+    }
+    tracker.markArmSuccess(arm);
     return res;
   } catch (err) {
+    if (vectorSlot && !vectorSlot.recorded) {
+      tracker.bumpAttempt('vector_pool');
+    }
     if (arm === 'keyword' && isKeywordSkippedAfterTimeout(err)) {
       tracker.setArmStatus('keyword', 'skipped_after_timeout');
     } else {
@@ -636,7 +678,7 @@ export async function withSearchOutcome<T>(
       if (origEmit && lastRetrievalMeta !== undefined) {
         origEmit('retrieval', lastRetrievalMeta);
       }
-      if (!isClientRejectionError(err)) {
+      if (!isClientRejectionError(err, hasCallerDateBounds(params))) {
         const degraded = [...tracker.capturedDegraded, ...extractDegraded(lastRetrievalMeta)];
         const record = tracker.finalize({
           resultsCount: 0,
@@ -739,7 +781,7 @@ export function addSearchOutcomeTelemetryRow(
   }
   if (intent.startsWith('latency_ms:')) {
     const b = intent.slice('latency_ms:'.length) as keyof SearchOutcomeStats['latency_buckets_ms'];
-    if (b in s.latency_buckets_ms) s.latency_buckets_ms[b] += count;
+    if (Object.hasOwn(s.latency_buckets_ms, b)) s.latency_buckets_ms[b] += count;
     return;
   }
   if (intent === 'speculative_timeout:index_walk') {
@@ -773,7 +815,10 @@ export function addSearchOutcomeTelemetryRow(
   }
   if (intent.startsWith('hard_error:')) {
     const code = intent.slice('hard_error:'.length);
-    if (code) s.hard_errors_by_code[code] = (s.hard_errors_by_code[code] ?? 0) + count;
+    if (SAFE_HARD_ERROR_CODE_RE.test(code)) {
+      const prev = Object.hasOwn(s.hard_errors_by_code, code) ? s.hard_errors_by_code[code]! : 0;
+      s.hard_errors_by_code[code] = prev + count;
+    }
   }
 }
 

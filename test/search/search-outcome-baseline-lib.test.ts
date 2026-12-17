@@ -130,6 +130,23 @@ describe('search-outcome-baseline-lib', () => {
       ranked_chunks: 0,
       other_search: 1,
     });
+
+    // Streaming WITH ann AS NOT MATERIALIZED (GST-7032 PR C) still classifies under ann_materialized
+    // (zero error hiding), and >80 interleaved foreign-PID lines do not truncate PID correlation.
+    const filler = Array.from({ length: 120 }, (_, idx) => `2026-12-16 05:00:02 UTC [99] [psql] LOG:  interleaved foreign line ${idx}`);
+    const deepInterleaved = [
+      '2026-12-16 05:00:01 UTC [51] [psql] ERROR:  canceling statement due to statement timeout',
+      ...filler,
+      '2026-12-16 05:00:03 UTC [51] [psql] STATEMENT:  WITH ann AS NOT MATERIALIZED (SELECT cc.id, cc.page_id, cc.body_generation FROM content_chunks cc)',
+    ].join('\n');
+    expect(parsePgTimeoutLog(deepInterleaved)).toEqual({
+      total_57014: 1,
+      ann_materialized: 1,
+      scope_scan: 0,
+      hnsw_candidates: 0,
+      ranked_chunks: 0,
+      other_search: 0,
+    });
   });
 
   test('summarizeObservedOutcomes aggregates 5 buckets, speculative timeouts, and per-family latencies', () => {
