@@ -767,13 +767,16 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
   const hasActive = (await countConversationFacts(tx, sourceId, slug)) > 0;
   const holdRetainsPriorSegments = !!segments && (segments.relink_carry_all === true || segments.dedup_same_page === true || opts.priorGateBlocked === true || segments.prior_gate_blocked === true);
   const blockSegmentRetire = holdRetainsPriorSegments && effectiveGateBlocked;
-  const retire = !segments && (!hasActive || (opts.scope === 'full' && !effectiveGateBlocked && kept.some(({ row }) => !OUTCOME_SOURCES.has(row.source))));
+  const priorBlockedFull = !segments && opts.priorGateBlocked === true;
+  const retire = !segments && !priorBlockedFull && (!hasActive || (opts.scope === 'full' && !effectiveGateBlocked && kept.some(({ row }) => !OUTCOME_SOURCES.has(row.source))));
   const replacingPage = retire || (!!segments && !segments.dedup_same_page && !blockSegmentRetire);
   // Only bypass same-page capture dedup when this publication is retiring prior rows of slug; gate-blocked and window-only batches deduplicate against retained rows.
   const scope = { engine: tx, sourceId, lane: CONVERSATION_FACTS_SOURCE_PREFIX, sessionId: null, anchor: null, ...(replacingPage ? { replacingPage: slug } : {}) };
   const published: typeof kept = [];
   let duplicates = 0;
-  const candidates = retire || opts.scope === 'window' || segments ? kept : kept.filter(({ row }) => OUTCOME_SOURCES.has(row.source));
+  const candidates = priorBlockedFull
+    ? (hasActive ? kept.filter(({ row }) => OUTCOME_SOURCES.has(row.source)) : [])
+    : (retire || opts.scope === 'window' || segments ? kept : kept.filter(({ row }) => OUTCOME_SOURCES.has(row.source)));
   for (const entry of candidates) {
     const { row } = entry;
     const [prior] = row.dimension && row.value && row.entity_slug ? await tx.executeRaw<{ value_hash: string }>(`SELECT value_hash FROM facts

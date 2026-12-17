@@ -343,7 +343,7 @@ export async function runWholePageSegmentLoop(opts: {
       ]);
       return { saved: persisted, changed: false as const, published, nextGateBlocked, keptOrdinals: [] as number[], purged: 0 };
     });
-    if (txResult.changed) return { saved: false, changed: true };
+    if (txResult.changed) { persistedSegmentsThisRun = 0; persistedTotalCompleted = 0; return { saved: false, changed: true }; }
     gateBlocked = txResult.nextGateBlocked;
     if (txResult.purged) notePurgedSkips(state.result, page.slug, txResult.purged);
     if (txResult.published) {

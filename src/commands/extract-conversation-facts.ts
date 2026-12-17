@@ -1019,7 +1019,8 @@ async function processPage(
     return { newEndIso: null };
   }
 
-  let prior = state.force ? null : await readWholePageProgress(state.engine, progressCtx);
+  const validGatePrior = async (p: Awaited<ReturnType<typeof readWholePageProgress>>) => (p?.had_prior_facts === true && p.gate_blocked === true && (await countConversationFacts(state.engine, state.sourceId, page.slug)) === 0) ? null : p;
+  let prior = state.force ? null : await validGatePrior(await readWholePageProgress(state.engine, progressCtx));
   const remainingSegments = Math.max(0, segments.length - (prior?.completed.length ?? 0));
   const completingStaged = prior?.staged === true && (state.segmentLimit === 0 || state.segmentLimit >= remainingSegments);
   const managed = state.managed ? await startManagedPage(state, snapshot, sinceIso, completingStaged ? segments.length : remainingSegments, { clampToSegmentLimit: !completingStaged }) : null;
@@ -1027,7 +1028,7 @@ async function processPage(
   if (managed && !state.force) {
     const freshOut = (await findFreshExtractionOutcomes(state.engine, state.sourceId, [page], { allowSidecar: !state.disableSidecarRead, scrubberMode: state.scrubberMode })).get(page.slug);
     if (freshOut) { if (freshOut === 'complete') state.result.pages_skipped_completed++; else state.result.pages_skipped_non_extractable++; return { newEndIso: null }; }
-    prior = await readWholePageProgress(state.engine, progressCtx);
+    prior = await validGatePrior(await readWholePageProgress(state.engine, progressCtx));
   }
   const inScope = (list: typeof segments) => list.reduce((n, seg) => n + seg.messages.length, 0);
   const relinkCarryAll = !sinceIso && inScope(segments) === inScope(allSegments);
