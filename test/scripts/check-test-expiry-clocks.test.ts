@@ -72,6 +72,30 @@ describe('check-test-expiry-clocks', () => {
     expect(scanSource('test/relative.test.ts', src)).toEqual([]);
   });
 
+  test('does not let a fixed clock, as_of param, or bare numeric now in one test exempt a sibling test', () => {
+    const src = `
+      test('clocked', () => {
+        const now = Date.parse('2026-12-07T20:00:00.000Z');
+        check({ expires_at: '2026-12-08T00:00:00.000Z' }, now);
+      });
+      test('as_of query', () => {
+        readPage({ slug: 'a', as_of: '2026-07-01' });
+      });
+      test('numeric zero now', () => {
+        const opts = { now: 0 };
+        openWakeWatch({ expiresAt: '2027-01-01T00:00:00.000Z' });
+      });
+      test('unguarded sibling', () => {
+        openWakeWatch({ expires_at: '2026-12-21T22:40:00.000Z' });
+      });
+    `;
+    const hits = scanSource('test/sibling.test.ts', src);
+    expect(hits.map(h => [h.field, h.literal])).toEqual([
+      ['expiresAt', '2027-01-01T00:00:00.000Z'],
+      ['expires_at', '2026-12-21T22:40:00.000Z'],
+    ]);
+  });
+
   test('allows hardcoded expiry fixtures when paired with an injected fixed clock', () => {
     const src = `
       const deps = { now: () => new Date('2026-12-07T20:00:00.000Z') };

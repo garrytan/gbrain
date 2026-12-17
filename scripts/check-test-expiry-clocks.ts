@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
 /**
  * Guard against hardcoded 2026-/2027- calendar literals on expiry/cutoff fields
- * in test/ when not paired with an injected fixed clock or an explicit
- * `expiry-clock-ok: <reason>` annotation.
+ * in test/ when not paired with an injected fixed clock in an enclosing scope or
+ * an explicit `expiry-clock-ok: <reason>` annotation.
  *
  * Hardcoded near-future expiry dates silently invert or expire against live
  * Date.now() / SQL NOW(). Prefer relative offsets (`Date.now() + ...`) or an
@@ -21,6 +21,7 @@ const HARDCODED_DATE_RE = /^202[67]-\d{2}-\d{2}/;
 const PREFILTER_DATE_RE = /202[67]-\d{2}-\d{2}/;
 const ALLOW_RE = /\bexpiry-clock-ok:\s*\S+/;
 const SKIP_DIRS = new Set(['node_modules', 'guards']);
+const TEST_BLOCK_RE = /^(?:describe|test|it)(?:\.(?:only|skip|todo|each|if|skipIf|serial|concurrent))*$/;
 
 export interface ExpiryClockViolation {
   file: string;
@@ -123,48 +124,60 @@ function extractHardcodedDateLiterals(expr: ts.Expression): ts.StringLiteralLike
   return [];
 }
 
-/** Whether an AST subtree establishes an injected deterministic clock (not live Date.now() / new Date()). */
-function subtreeHasInjectedClock(root: ts.Node): boolean {
-  let found = false;
-  const containsLiveDateNow = (node: ts.Node): boolean => {
-    let live = false;
-    const scan = (n: ts.Node) => {
-      if (live) return;
-      if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression)
-        && ts.isIdentifier(n.expression.expression) && n.expression.expression.text === 'Date' && n.expression.name.text === 'now') {
-        live = true;
-        return;
-      }
-      ts.forEachChild(n, scan);
-    };
-    scan(node);
-    return live;
+function containsLiveDateNow(node: ts.Node): boolean {
+  let live = false;
+  const scan = (n: ts.Node) => {
+    if (live) return;
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression)
+      && ts.isIdentifier(n.expression.expression) && n.expression.expression.text === 'Date' && n.expression.name.text === 'now') {
+      live = true;
+      return;
+    }
+    ts.forEachChild(n, scan);
   };
-  const isFixedDateExpr = (e: ts.Expression): boolean => {
-    if (ts.isStringLiteralLike(e)) return /^\d{4}-\d{2}-\d{2}/.test(e.text);
-    if (ts.isNumericLiteral(e)) return true;
-    if (ts.isIdentifier(e)) return /fixed|base_?now|as_?of|clock|now_?ms/i.test(e.text);
-    if (ts.isNewExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === 'Date') {
-      return (e.arguments?.length ?? 0) > 0 && e.arguments!.every(a => !containsLiveDateNow(a));
-    }
-    if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression)
-      && ts.isIdentifier(e.expression.expression) && e.expression.expression.text === 'Date'
-      && (e.expression.name.text === 'parse' || e.expression.name.text === 'UTC')) {
-      return true;
-    }
-    if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) {
-      if (ts.isBlock(e.body)) {
-        return e.body.statements.some(s => ts.isReturnStatement(s) && !!s.expression && isFixedDateExpr(s.expression));
-      }
-      return isFixedDateExpr(e.body);
-    }
-    return false;
-  };
+  scan(node);
+  return live;
+}
 
+function isFixedDateExpr(e: ts.Expression): boolean {
+  if (ts.isStringLiteralLike(e)) return /^\d{4}-\d{2}-\d{2}/.test(e.text);
+  if (ts.isIdentifier(e)) return /^(?:fixedNow|FIXED_NOW|FIXED_NOW_MS|BASE_NOW|fixedTsSec|clockNow|fixedClock)$/i.test(e.text);
+  if (ts.isNewExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === 'Date') {
+    return (e.arguments?.length ?? 0) > 0 && e.arguments!.every(a => !containsLiveDateNow(a) && !ts.isNumericLiteral(a));
+  }
+  if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression)
+    && ts.isIdentifier(e.expression.expression) && e.expression.expression.text === 'Date'
+    && (e.expression.name.text === 'parse' || e.expression.name.text === 'UTC')) {
+    return true;
+  }
+  if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) {
+    if (ts.isBlock(e.body)) {
+      return e.body.statements.some(s => ts.isReturnStatement(s) && !!s.expression && isFixedDateExpr(s.expression));
+    }
+    return isFixedDateExpr(e.body);
+  }
+  return false;
+}
+
+function isTestRegistrationCall(node: ts.Node, sf: ts.SourceFile): boolean {
+  if (!ts.isCallExpression(node)) return false;
+  let callee: ts.Expression = node.expression;
+  while (ts.isCallExpression(callee)) callee = callee.expression;
+  return TEST_BLOCK_RE.test(callee.getText(sf));
+}
+
+/**
+ * Whether a single statement establishes an injected deterministic clock
+ * (ignoring nested describe/test/it bodies so a clock in one test never exempts
+ * a sibling test).
+ */
+function statementEstablishesInjectedClock(stmt: ts.Statement, sf: ts.SourceFile): boolean {
+  let found = false;
   const visit = (node: ts.Node) => {
     if (found) return;
+    if (isTestRegistrationCall(node, sf)) return;
     if (ts.isCallExpression(node)) {
-      const text = node.expression.getText();
+      const text = node.expression.getText(sf);
       if (/(^|\.)(setSystemTime|useFakeTimers)$/.test(text)) {
         found = true;
         return;
@@ -172,28 +185,51 @@ function subtreeHasInjectedClock(root: ts.Node): boolean {
     }
     if (ts.isPropertyAssignment(node)) {
       const name = propName(node.name);
-      if (name && /^(now|nowMs|clock|getNow|as_of|asOf|AUDIT_TODAY)$/.test(name) && isFixedDateExpr(node.initializer)) {
+      if (name && /^(now|nowMs|clock|getNow|AUDIT_TODAY)$/.test(name) && isFixedDateExpr(node.initializer)) {
         found = true;
         return;
       }
     }
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-      if (/^(now|nowMs|fixedNow|FIXED_NOW|FIXED_NOW_MS|BASE_NOW|AS_OF|asOf|fixedTsSec)$/.test(node.name.text) && isFixedDateExpr(node.initializer)) {
+      if (/^(now|nowMs|fixedNow|FIXED_NOW|FIXED_NOW_MS|BASE_NOW|fixedTsSec)$/.test(node.name.text) && isFixedDateExpr(node.initializer)) {
         found = true;
         return;
       }
     }
     ts.forEachChild(node, visit);
   };
-  visit(root);
+  visit(stmt);
   return found;
+}
+
+/**
+ * True when any enclosing scope block (from the candidate node up to the
+ * SourceFile) establishes an injected deterministic clock outside sibling
+ * test()/it()/describe() blocks.
+ */
+function hasEnclosingInjectedClock(
+  node: ts.Node,
+  sf: ts.SourceFile,
+  cache: Map<ts.Node, boolean>,
+): boolean {
+  for (let cur: ts.Node | undefined = node.parent; cur; cur = cur.parent) {
+    if (ts.isBlock(cur) || ts.isSourceFile(cur)) {
+      let has = cache.get(cur);
+      if (has === undefined) {
+        has = cur.statements.some(stmt => statementEstablishesInjectedClock(stmt, sf));
+        cache.set(cur, has);
+      }
+      if (has) return true;
+    }
+  }
+  return false;
 }
 
 export function scanSource(filePath: string, content: string): ExpiryClockViolation[] {
   if (!PREFILTER_FIELD_RE.test(content) || !PREFILTER_DATE_RE.test(content)) return [];
   const sf = ts.createSourceFile(filePath, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const lines = content.split(/\r?\n/);
-  const fileHasClock = subtreeHasInjectedClock(sf);
+  const scopeClockCache = new Map<ts.Node, boolean>();
   const violations: ExpiryClockViolation[] = [];
 
   const visit = (node: ts.Node) => {
@@ -201,7 +237,7 @@ export function scanSource(filePath: string, content: string): ExpiryClockViolat
       const field = propName(node.name);
       if (field && EXPIRY_FIELDS.has(field) && !isInsideExpectedAssertion(node)) {
         const lits = extractHardcodedDateLiterals(node.initializer);
-        if (lits.length > 0 && !fileHasClock) {
+        if (lits.length > 0 && !hasEnclosingInjectedClock(node, sf, scopeClockCache)) {
           const stmtLine = enclosingStatementLine(sf, node);
           for (const lit of lits) {
             const line = sf.getLineAndCharacterOfPosition(lit.getStart(sf)).line + 1;

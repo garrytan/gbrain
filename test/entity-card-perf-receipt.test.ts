@@ -113,6 +113,50 @@ describe('entity-card-perf JSON receipt emission', () => {
     }
   });
 
+  test('computeAttemptMetrics sorts numerically on unsorted/empty inputs and sequential writes replace atomically', () => {
+    const unsorted = computeAttemptMetrics(1, [
+      { cpu: 100, wall: 120 },
+      { cpu: 9, wall: 12 },
+      { cpu: 25, wall: 30 },
+    ]);
+    expect(unsorted.sample_count).toBe(3);
+    expect(unsorted.cpu_p50_ms).toBe(25);
+    expect(unsorted.cpu_p99_ms).toBe(100);
+    expect(unsorted.wall_p50_ms).toBe(30);
+    expect(unsorted.wall_p99_ms).toBe(120);
+
+    const empty = computeAttemptMetrics(2, []);
+    expect(empty).toEqual({
+      attempt: 2,
+      sample_count: 0,
+      cpu_p50_ms: 0,
+      cpu_p95_ms: 0,
+      cpu_p99_ms: 0,
+      wall_p50_ms: 0,
+      wall_p95_ms: 0,
+      wall_p99_ms: 0,
+    });
+
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-perf-overwrite-'));
+    try {
+      const first = sampleReceipt();
+      delete first.gates.context_pack;
+      writeEntityCardPerfReceipt(first, { GBRAIN_TEST_RECEIPT_DIR: dir });
+      expect(Object.keys(JSON.parse(readFileSync(join(dir, ENTITY_CARD_PERF_RECEIPT_FILENAME), 'utf8')).gates)).toEqual([
+        'entity_recall_ordinary',
+      ]);
+
+      const second = sampleReceipt();
+      writeEntityCardPerfReceipt(second, { GBRAIN_TEST_RECEIPT_DIR: dir });
+      expect(readdirSync(dir)).toEqual([ENTITY_CARD_PERF_RECEIPT_FILENAME]);
+      expect(
+        Object.keys(JSON.parse(readFileSync(join(dir, ENTITY_CARD_PERF_RECEIPT_FILENAME), 'utf8')).gates).sort(),
+      ).toEqual(['context_pack', 'entity_recall_ordinary']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('skips cleanly and writes nothing when receipt env vars are unset', () => {
     expect(resolvePerfReceiptDir({})).toBeNull();
     expect(resolvePerfReceiptDir({ GBRAIN_TEST_RECEIPT_DIR: '   ' })).toBeNull();
@@ -184,6 +228,26 @@ test('writes perf json receipt while keeping GBRAIN_TEST_RECEIPT_DIR hidden', ()
       const side = buildSide('local', loadReceiptDir(receipts));
       expect(side.issues).toEqual([]);
       expect([...side.identities.values()].map(i => [i.file, i.status])).toEqual([['test/perf-probe.test.ts', 'pass']]);
+
+      // Nested invocation without GBRAIN_TEST_RECEIPT_DIR must clear any inherited GBRAIN_TEST_PERF_RECEIPT_DIR.
+      const nestedReceipts = join(root, 'nested-should-not-exist');
+      writeFileSync(
+        join(root, 'test/nested-probe.test.ts'),
+        `import { expect, test } from 'bun:test';
+test('nested wrapper clears inherited perf receipt dir', () => {
+  expect(process.env.GBRAIN_TEST_RECEIPT_DIR).toBeUndefined();
+  expect(process.env.GBRAIN_TEST_PERF_RECEIPT_DIR).toBeUndefined();
+});`,
+      );
+      const nestedEnv = { ...process.env, GBRAIN_NO_SNAPSHOT: '1', GBRAIN_TEST_PERF_RECEIPT_DIR: nestedReceipts };
+      delete nestedEnv.GBRAIN_TEST_RECEIPT_DIR;
+      const nested = spawnSync(
+        'bash',
+        ['scripts/run-with-receipt.sh', 'slow', 'nested', '--', 'bun', 'test', '--timeout=60000', 'test/nested-probe.test.ts'],
+        { cwd: root, encoding: 'utf8', env: nestedEnv },
+      );
+      expect(nested.status, nested.stdout + nested.stderr).toBe(0);
+      expect(existsSync(nestedReceipts)).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
