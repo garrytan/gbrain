@@ -17,6 +17,7 @@ import {
 } from '../src/core/ai/gateway.ts';
 import { wrapEmbeddingResponseOrderFetch } from '../src/core/ai/embedding-response-order.ts';
 import { BudgetTracker } from '../src/core/budget/budget-tracker.ts';
+import { withAIInvocationGuard } from '../src/core/ai/invocation-guard.ts';
 import { AIConfigError, AITransientError } from '../src/core/ai/errors.ts';
 
 type Responder = (req: Request, body: any) => Response | Promise<Response>;
@@ -603,7 +604,7 @@ describe('embedding response data[].index ordering (#12106)', () => {
     responder = () =>
       new Response(JSON.stringify({
         data: [{ index: 5, embedding: vecFor(1, 1024) }],
-        usage: { total_tokens: 1000 },
+        usage: { total_tokens: 1_000_000 },
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
 
     const tracker = new BudgetTracker({ label: 'test-multimodal-budget', maxCostUsd: 10 });
@@ -612,7 +613,30 @@ describe('embedding response data[].index ordering (#12106)', () => {
     ).rejects.toBeInstanceOf(AIConfigError);
 
     expect(tracker.snapshot().callsRecorded).toBe(1);
-    expect(tracker.totalSpent).toBeGreaterThan(0);
+    // 1_000_000 reported tokens on voyage-multimodal-3 ($0.12 / 1M tokens) — proves reported usage beats the 3-token estimate.
+    expect(tracker.totalSpent).toBeGreaterThan(0.05);
+  });
+
+  test('embedMultimodal releases BudgetTracker reservation when invocation guard blocks before fetch', async () => {
+    configureGateway({
+      embedding_model: 'openai:text-embedding-3-small',
+      embedding_multimodal_model: 'voyage:voyage-multimodal-3',
+      embedding_dimensions: 1536,
+      env: { OPENAI_API_KEY: 'test-openai-key', VOYAGE_API_KEY: 'test-voyage-key' },
+      base_urls: { voyage: baseUrl },
+    });
+
+    const tracker = new BudgetTracker({ label: 'test-multimodal-guard', maxCostUsd: 10 });
+    const guardRefusal = Object.assign(new Error('blocked by guard'), { code: 'ai_invocation_denied' });
+    await expect(
+      withBudgetTracker(tracker, () =>
+        withAIInvocationGuard(async () => { throw guardRefusal; }, () =>
+          embedMultimodal([{ kind: 'text', text: 'blocked' }])),
+      ),
+    ).rejects.toBe(guardRefusal);
+
+    expect(tracker.snapshot().callsRecorded).toBe(0);
+    expect(tracker.totalSpent).toBe(0);
   });
 
   test('embedMultimodal (OpenAI-compat) charges BudgetTracker when post-HTTP orderEmbeddingRowsByIndex throws AIConfigError', async () => {

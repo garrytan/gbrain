@@ -20,6 +20,7 @@ import {
   isVanishedSocketError,
   quotesPath,
 } from './retry-matcher.ts';
+import { isAbortedTransaction } from './rust-engine/store-errors.ts';
 import { slugifyPath, slugifySegment } from './sync.ts';
 import { isMissingSchemaObject, normalizeSlug } from './utils.ts';
 
@@ -70,6 +71,10 @@ function isInterruptedLinkReadError(candidate: unknown, includeStatementTimeout:
     || err?.code === 'writer_pool_capacity'
     || err?.code === 'owner_unavailable'
     || err?.code === 'owner_busy'
+    || err?.code === 'engine_closed'
+    || err?.code === 'rust_store_locked'
+    || err?.code === 'rust_store_unreadable'
+    || err?.code === 'pglite_busy'
     || err?.code === 'pglite_closing'
     || err?.name === 'AbortError'
     || err?.name === 'PreparationDeadlineError'
@@ -87,6 +92,7 @@ function isInterruptedLinkReadError(candidate: unknown, includeStatementTimeout:
     || isConnectTimeoutError(candidate)
     || isLockTimeoutError(candidate)
     || isStalePlanError(candidate)
+    || isAbortedTransaction(candidate)
     || (includeStatementTimeout && isStatementTimeoutError(candidate))
   ) {
     return true;
