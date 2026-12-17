@@ -255,6 +255,54 @@ function collectTerminalLeaves(
   return [...leaves.values()].sort(compareEdgesByRecencyDesc);
 }
 
+function selectSupersessionAnchors(
+  orderedIds: readonly number[],
+  rowByPageId: ReadonlyMap<number, SearchResult>,
+  allAdj: ReadonlyMap<number, SupersedingEdgeRow[]>,
+  promAdj: ReadonlyMap<number, SupersedingEdgeRow[]>,
+  maxAnchors: number,
+  maxKeywordAnchors: number,
+): Set<number> {
+  const anchorIdSet = new Set<number>();
+  // Distinct-template anchor budget: identical repeated-template echoes share
+  // one template slot so 10+ stale echoes cannot starve a superseded anchor,
+  // and an edge-bearing duplicate upgrades an unlinked echo slot holder while
+  // preserving strict descending rank order when deriving anchorIds below.
+  const edgeRank = (id: number) => (promAdj.has(id) ? 2 : allAdj.has(id) ? 1 : 0);
+  const seenTemplates = new Map<string, number>();
+  let uniqueTemplates = 0;
+  for (const id of orderedIds) {
+    const row = rowByPageId.get(id);
+    const norm = row?.chunk_text ? stripLeadingLogEnvelope(row.chunk_text).normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim() : '';
+    const holderId = norm.length >= 20 ? seenTemplates.get(norm) : undefined;
+    if (holderId !== undefined) {
+      if (edgeRank(id) > edgeRank(holderId)) {
+        anchorIdSet.delete(holderId);
+        anchorIdSet.add(id);
+        seenTemplates.set(norm, id);
+      }
+      continue;
+    }
+    if (uniqueTemplates >= maxAnchors) continue;
+    if (norm.length >= 20) seenTemplates.set(norm, id);
+    uniqueTemplates++;
+    anchorIdSet.add(id);
+  }
+  let kwExtra = 0;
+  for (const preferEdges of [true, false]) {
+    for (const id of orderedIds) {
+      if (anchorIdSet.has(id)) continue;
+      if (kwExtra >= maxKeywordAnchors) break;
+      const row = rowByPageId.get(id);
+      if (row?.keyword_hit !== true || row.keyword_relaxed === true) continue;
+      if (preferEdges && edgeRank(id) === 0) continue;
+      anchorIdSet.add(id);
+      kwExtra++;
+    }
+  }
+  return anchorIdSet;
+}
+
 /**
  * Pure, deterministic, node-deduplicated hop-by-hop BFS over visible same-source
  * `supersedes` edges. Counts ONLY edge-traversed nodes against `maxVisited`
@@ -334,45 +382,9 @@ export async function resolveSupersessionGraph(
   const hop1Edges = await input.fetchEdges(orderedIds);
   recordEdges(hop1Edges);
 
-  const anchorIdSet = new Set<number>();
-  if (multiHop) {
-    // Distinct-template anchor budget: identical repeated-template echoes share
-    // one template slot so 10+ stale echoes cannot starve a superseded anchor,
-    // and an edge-bearing duplicate upgrades an unlinked echo slot holder while
-    // preserving strict descending rank order when deriving anchorIds below.
-    const edgeRank = (id: number) => (promAdj.has(id) ? 2 : allAdj.has(id) ? 1 : 0);
-    const seenTemplates = new Map<string, number>();
-    let uniqueTemplates = 0;
-    for (const id of orderedIds) {
-      const row = rowByPageId.get(id);
-      const norm = row?.chunk_text ? stripLeadingLogEnvelope(row.chunk_text).normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim() : '';
-      const holderId = norm.length >= 20 ? seenTemplates.get(norm) : undefined;
-      if (holderId !== undefined) {
-        if (edgeRank(id) > edgeRank(holderId)) {
-          anchorIdSet.delete(holderId);
-          anchorIdSet.add(id);
-          seenTemplates.set(norm, id);
-        }
-        continue;
-      }
-      if (uniqueTemplates >= maxAnchors) continue;
-      if (norm.length >= 20) seenTemplates.set(norm, id);
-      uniqueTemplates++;
-      anchorIdSet.add(id);
-    }
-    let kwExtra = 0;
-    for (const preferEdges of [true, false]) {
-      for (const id of orderedIds) {
-        if (anchorIdSet.has(id)) continue;
-        if (kwExtra >= maxKeywordAnchors) break;
-        const row = rowByPageId.get(id);
-        if (row?.keyword_hit !== true || row.keyword_relaxed === true) continue;
-        if (preferEdges && edgeRank(id) === 0) continue;
-        anchorIdSet.add(id);
-        kwExtra++;
-      }
-    }
-  }
+  const anchorIdSet = multiHop
+    ? selectSupersessionAnchors(orderedIds, rowByPageId, allAdj, promAdj, maxAnchors, maxKeywordAnchors)
+    : new Set<number>();
   const anchorIds = multiHop ? orderedIds.filter((id) => anchorIdSet.has(id)) : [];
   const tailIds = multiHop ? orderedIds.filter((id) => !anchorIdSet.has(id)) : orderedIds;
 
