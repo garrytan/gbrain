@@ -557,8 +557,10 @@ export async function resolveSupersessionGraph(
 export function usesLegacySupersedingSlugs(engine: BrainEngine): boolean {
   if (typeof engine.supersedingPageEdges !== 'function') return true;
   const proto = Object.getPrototypeOf(engine) as { supersedingPageSlugs?: unknown } | null;
-  return typeof proto?.supersedingPageSlugs === 'function'
-    && Object.prototype.hasOwnProperty.call(engine, 'supersedingPageSlugs');
+  if (typeof proto?.supersedingPageSlugs !== 'function') return false;
+  if (Object.prototype.hasOwnProperty.call(engine, 'supersedingPageEdges')) return false;
+  const ownSlugs = Object.getOwnPropertyDescriptor(engine, 'supersedingPageSlugs');
+  return ownSlugs !== undefined && ownSlugs.value !== proto.supersedingPageSlugs;
 }
 
 /**
@@ -605,14 +607,20 @@ function cleanSingleLine(text: string): string {
  * capped <= 160 chars. Returns null on clean non-superseded control pages
  * (zero token overhead). Never emits a 4th `lineage_score` field.
  */
-function isRestrictedAncestor(anchor: SearchResult, anchorTrustTier?: string | null): boolean {
+function isRestrictedAncestor(anchor: SearchResult, anchorTrustTier?: string | null, anchorFlagged = false): boolean {
   return (
+    anchorFlagged ||
     isQuotedPageType(anchor.type) ||
     Boolean(anchor.quoted) ||
     Boolean(anchor.unverified) ||
     Boolean(anchor.content_flag) ||
     quotesTier(anchorTrustTier ?? anchor.trust_tier)
   );
+}
+
+function resolvedAnchorTrustTier(target: PromotedCanonicalTarget): string | null {
+  if (target.anchorTrustTier !== undefined) return target.anchorTrustTier;
+  return target.edge.to_page_id === target.anchorRow.page_id ? target.edge.to_trust_tier : null;
 }
 
 function capHeader(full: string): string {
@@ -622,8 +630,8 @@ function capHeader(full: string): string {
   return `[${inner}]`;
 }
 
-function buildSupersessionHeader(anchor: SearchResult, anchorTrustTier?: string | null): string | null {
-  const restricted = isRestrictedAncestor(anchor, anchorTrustTier);
+function buildSupersessionHeader(anchor: SearchResult, anchorTrustTier?: string | null, anchorFlagged = false): string | null {
+  const restricted = isRestrictedAncestor(anchor, anchorTrustTier, anchorFlagged);
   const rawTitle = restricted ? anchor.slug : (anchor.title || anchor.slug);
   const title = cleanSingleLine(neutralizeToolCalls(rawTitle, true));
   if (!title) return null;
@@ -748,6 +756,35 @@ export async function hydrateAndInsertPromotions(
         }
       : undefined;
 
+  const anchorFlaggedIds = new Set<number>();
+  let contentFlagsFailed = false;
+  if (typeof engine.getContentFlagsByPageIds === 'function') {
+    const anchorIds = [...new Set(
+      promotions
+        .map((t) => t.anchorRow.page_id)
+        .filter((id): id is number => typeof id === 'number' && Number.isFinite(id)),
+    )];
+    if (anchorIds.length > 0) {
+      const flagScope = opts.policy
+        ? {
+            ...(opts.policy.sourceId ? { sourceId: opts.policy.sourceId } : {}),
+            ...(opts.policy.sourceIds?.length ? { sourceIds: opts.policy.sourceIds } : {}),
+            ...(opts.policy.excludePrivate ? { excludePrivate: opts.policy.excludePrivate } : {}),
+          }
+        : undefined;
+      try {
+        const flags = await engine.getContentFlagsByPageIds(
+          anchorIds,
+          flagScope && Object.keys(flagScope).length > 0 ? flagScope : undefined,
+        );
+        for (const id of flags.keys()) anchorFlaggedIds.add(id);
+      } catch (err) {
+        rethrowCapabilityRefusal(err);
+        contentFlagsFailed = true;
+      }
+    }
+  }
+
   const toHydrate: Array<{ ord: number; target: PromotedCanonicalTarget; key: FrozenHitKey }> = [];
   const promotedRows: SearchResult[] = [];
 
@@ -758,7 +795,8 @@ export async function hydrateAndInsertPromotions(
       for (const row of existing) {
         if (!row.supersession_promoted_from) {
           row.supersession_promoted_from = target.anchorRow.slug;
-          const tag = buildSupersessionHeader(target.anchorRow, target.anchorTrustTier ?? target.edge.to_trust_tier);
+          const anchorFlagged = contentFlagsFailed || anchorFlaggedIds.has(target.anchorRow.page_id);
+          const tag = buildSupersessionHeader(target.anchorRow, resolvedAnchorTrustTier(target), anchorFlagged);
           if (tag) row.supersession_tag = tag;
         } else if (!row.supersession_tag) {
           const tag = formatSupersessionHeader(row);
@@ -874,7 +912,8 @@ export async function hydrateAndInsertPromotions(
       supersession_promoted_from: item.target.anchorRow.slug,
       ...(item.target.fork ? { supersession_fork: true as const } : {}),
     };
-    const tag = buildSupersessionHeader(item.target.anchorRow, item.target.anchorTrustTier ?? item.target.edge.to_trust_tier);
+    const anchorFlagged = contentFlagsFailed || anchorFlaggedIds.has(item.target.anchorRow.page_id);
+    const tag = buildSupersessionHeader(item.target.anchorRow, resolvedAnchorTrustTier(item.target), anchorFlagged);
     if (tag) builtRow.supersession_tag = tag;
     built.push(builtRow);
   }

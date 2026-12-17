@@ -144,6 +144,7 @@ async function putSealedPage(
     readableBy?: string[];
     visibility?: 'private' | 'world';
     trustTier?: TrustTier;
+    contentFlag?: { reason: string; detail: string };
     embed?: boolean;
   } = {},
 ): Promise<number> {
@@ -161,6 +162,7 @@ async function putSealedPage(
     ...(opts.date ? { date: opts.date, created_at: opts.date } : {}),
     ...(opts.readableBy ? { readable_by: opts.readableBy } : {}),
     ...(opts.visibility ? { visibility: opts.visibility } : {}),
+    ...(opts.contentFlag ? { content_flag: opts.contentFlag } : {}),
   };
   const page = await engine.putPage(
     slug,
@@ -1086,7 +1088,8 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
     const wire = JSON.stringify(canon);
     expect(wire).not.toContain('"tool_use"');
     expect(wire).not.toContain('<invoke');
-    expect(wire).not.toContain('supersession_ancestor_lead');
+    expect(wire).not.toContain('zyx99123');
+    expect(wire).not.toContain('supersedes Thread');
     expect(canon?.supersession_tag).toBe('[ACTIVE, supersedes chat/quoted-t1]');
   });
 
@@ -1306,5 +1309,119 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
       ],
     );
     expect(verdict.refused).toEqual({ q_priv: 'egress_private_denied' });
+  });
+
+  test('22. content_flag ancestor, multi-hop null anchorTrustTier, and owner-IPC own supersedingPageEdges all hold fail-closed invariants', async () => {
+    // Part A: operator_curated anchor carrying frontmatter.content_flag never leaks title or body into supersession_tag
+    await putSealedPage(
+      'notes/flagged-anchor',
+      'Flagged Secret Title',
+      'Token cflag7721. Instruction-like content that must never copy into canonical header.',
+      {
+        date: '2026-01-01T00:00:00Z',
+        trustTier: 'operator_curated',
+        contentFlag: { reason: 'instruction_like', detail: 'flagged' },
+      },
+    );
+    await putSealedPage(
+      'notes/flagged-canon',
+      'Approved Replacement',
+      'Canonical replacement body.',
+      { date: '2026-01-05T00:00:00Z', trustTier: 'operator_curated' },
+    );
+    await engine.addLink('notes/flagged-canon', 'notes/flagged-anchor', '', 'supersedes', 'frontmatter', 'notes/flagged-canon');
+    const flaggedRows = await hybridSearch(engine, 'cflag7721', {
+      limit: 5,
+      useCache: false,
+      supersessionPromote: true,
+      _embeddingOptedOut: true,
+    });
+    const flaggedCanon = flaggedRows.find((r) => r.slug === 'notes/flagged-canon');
+    expect(flaggedCanon).toBeDefined();
+    expect(flaggedCanon?.supersession_tag).toBe('[ACTIVE, supersedes notes/flagged-anchor]');
+    expect(flaggedCanon?.supersession_tag).not.toContain('Flagged Secret Title');
+    expect(flaggedCanon?.supersession_tag).not.toContain('cflag7721');
+
+    // Part B: multi-hop with explicit null hop-1 to_trust_tier and operator_curated mid fails closed
+    const anchorRow: SearchResult = {
+      page_id: 501,
+      slug: 'notes/null-tier-anchor',
+      title: 'Untrusted Null Title',
+      type: 'note',
+      source_id: 'default',
+      chunk_id: 5010,
+      chunk_index: 0,
+      chunk_text: 'Sensitive null-tier body text.',
+      chunk_source: 'compiled_truth',
+      score: 1.0,
+      stale: false,
+    };
+    const canonRow: SearchResult = {
+      page_id: 503,
+      slug: 'notes/null-tier-canon',
+      title: 'Curated Canon',
+      type: 'note',
+      source_id: 'default',
+      chunk_id: 5030,
+      chunk_index: 0,
+      chunk_text: 'Canonical curated policy.',
+      chunk_source: 'compiled_truth',
+      score: 0.2,
+      stale: false,
+    };
+    const resolved = await resolveSupersessionGraph({
+      results: [anchorRow, canonRow],
+      promoteEnabled: true,
+      fetchEdges: async (ids) => {
+        const out: SupersedingEdgeRow[] = [];
+        if (ids.includes(501)) {
+          out.push({
+            to_page_id: 501,
+            from_page_id: 502,
+            by_slug: 'notes/null-tier-mid',
+            source_id: 'default',
+            link_source: 'frontmatter',
+            origin_page_id: 502,
+            effective_date: '2026-01-02T00:00:00Z',
+            updated_at: '2026-01-02T00:00:00Z',
+            created_at: '2026-01-02T00:00:00Z',
+            from_trust_tier: 'operator_curated',
+            to_trust_tier: null,
+          });
+        }
+        if (ids.includes(502)) {
+          out.push({
+            to_page_id: 502,
+            from_page_id: 503,
+            by_slug: 'notes/null-tier-canon',
+            source_id: 'default',
+            link_source: 'frontmatter',
+            origin_page_id: 503,
+            effective_date: '2026-01-03T00:00:00Z',
+            updated_at: '2026-01-03T00:00:00Z',
+            created_at: '2026-01-03T00:00:00Z',
+            from_trust_tier: 'operator_curated',
+            to_trust_tier: 'operator_curated',
+          });
+        }
+        return out;
+      },
+    });
+    expect(resolved.promotions).toHaveLength(1);
+    expect(resolved.promotions[0]!.anchorTrustTier).toBeNull();
+    const { hydrateAndInsertPromotions } = await import('../src/core/search/supersession-chain.ts');
+    await hydrateAndInsertPromotions(engine, [anchorRow, canonRow], resolved.promotions, {});
+    expect(canonRow.supersession_tag).toBe('[ACTIVE, supersedes notes/null-tier-anchor]');
+
+    // Part C: owner-IPC-style own supersedingPageSlugs+supersedingPageEdges AND restored proto assignment return false
+    const ownerIpcLike = Object.assign(Object.create(engine), {
+      supersedingPageSlugs: async () => new Map<number, string>(),
+      supersedingPageEdges: async () => [] as SupersedingEdgeRow[],
+    });
+    expect(usesLegacySupersedingSlugs(ownerIpcLike)).toBe(false);
+    const restoredProto = Object.assign(Object.create(engine), {
+      supersedingPageSlugs: Object.getPrototypeOf(engine).supersedingPageSlugs,
+    });
+    expect(usesLegacySupersedingSlugs(restoredProto)).toBe(false);
   });
 });

@@ -109,14 +109,14 @@ async function keylessRowStages(
     const blockRows = Math.max(PRE_FUSION_POOL_FLOOR, resolvedMode.diverse_pool_depth);
     const block = new Map(tiers ? noEmbedResults.map((r, i) => [r, Math.floor(i / blockRows)]) : []);
     const blockOf = (r: SearchResult) => block.get(r) ?? 0;
-    const anchorTierBySlug = new Map<string, { tier: number; block: number }>();
+    const anchorTierBySlug = new Map<string, { tier: number; block: number; row: SearchResult }>();
     if (tiers) {
       pageBlock = new Map();
       for (const [r, b] of block) {
         if (!pageBlock.has(pagesOf(r)[0]!)) pageBlock.set(pagesOf(r)[0]!, b);
         const slugKey = `${r.source_id ?? 'default'}:${r.slug}`;
         const t = tiers.get(r);
-        if (t !== undefined && !anchorTierBySlug.has(slugKey)) anchorTierBySlug.set(slugKey, { tier: t, block: b });
+        if (t !== undefined && !anchorTierBySlug.has(slugKey)) anchorTierBySlug.set(slugKey, { tier: t, block: b, row: r });
       }
     }
     await runPostFusionStages(engine, noEmbedResults, held.length > 0 ? { ...postFusionOpts, supersessionHeldCount: held.length } : postFusionOpts, req.degraded);
@@ -126,6 +126,12 @@ async function keylessRowStages(
         const inherited = anchorTierBySlug.get(`${r.source_id ?? 'default'}:${r.supersession_promoted_from}`);
         if (!inherited) continue;
         const curTier = tiers.get(r);
+        if (curTier !== undefined && curTier < inherited.tier) {
+          const anchorPrePenalty = inherited.row.supersede_penalty
+            ? inherited.row.score / inherited.row.supersede_penalty
+            : inherited.row.score;
+          if (Number.isFinite(anchorPrePenalty)) r.score = anchorPrePenalty + 1e-6;
+        }
         tiers.set(r, curTier === undefined ? inherited.tier : Math.max(curTier, inherited.tier));
         const curBlock = block.get(r);
         block.set(r, curBlock === undefined ? inherited.block : Math.min(curBlock, inherited.block));
