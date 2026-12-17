@@ -2778,3 +2778,193 @@ fn pass6_degraded_index_propagates_store_corrupt_and_rw_ignores_flag() {
     .unwrap_err();
     assert_eq!(err.code(), "rust_next_store_corrupt");
 }
+
+#[test]
+fn pass7_forget_ambiguity_noop_crlf_lossless_export_and_guards() {
+    // 1. forget refuses ambiguous matches (writing nothing), skips no-op writes without epoch bump, and preserves CRLF.
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    let crlf_body = "# Alice\r\n\r\n## Facts\r\n\r\n<!-- gbrain:facts:begin -->\r\n| # | Claim | Kind | Confidence | Visibility | Importance | Valid From | Valid To | Source | Notes |\r\n| 1 | Alice prefers Rust | preference | high | shared | notable |  |  | chat | origin=user_said |\r\n| 2 | Alice drinks green tea | preference | high | shared | notable |  |  | chat | origin=user_said |\r\n| 3 | Alice works at Acme | fact | high | shared | notable |  |  | chat | origin=user_said |\r\n<!-- gbrain:facts:end -->\r\n";
+    local
+        .put_page(PutPageRequest::new(
+            src("people"),
+            slug("alice-example"),
+            "Alice",
+            crlf_body,
+        ))
+        .unwrap();
+    let ep_before = brain.doctor().unwrap().epoch;
+
+    for ambig in ["a", "Alice"] {
+        let err = local
+            .forget(&src("people"), &slug("alice-example"), ambig, "test", None)
+            .unwrap_err();
+        assert_eq!(err.code(), "invalid_params");
+        assert!(err.to_string().contains("matches multiple"));
+    }
+    assert_eq!(brain.doctor().unwrap().epoch, ep_before);
+
+    let noop = local
+        .forget(
+            &src("people"),
+            &slug("alice-example"),
+            "nonexistent claim",
+            "test",
+            None,
+        )
+        .unwrap();
+    assert_eq!(noop.withdrawn_count, 0);
+    assert_eq!(brain.doctor().unwrap().epoch, ep_before);
+    assert!(
+        local
+            .get_page(&src("people"), &slug("alice-example"))
+            .unwrap()
+            .body
+            .contains("\r\n")
+    );
+
+    let hit = local
+        .forget(
+            &src("people"),
+            &slug("alice-example"),
+            "drinks green tea",
+            "changed",
+            None,
+        )
+        .unwrap();
+    assert_eq!(hit.withdrawn_count, 1);
+    let after = local
+        .get_page(&src("people"), &slug("alice-example"))
+        .unwrap();
+    assert!(after.body.contains("\r\n"));
+    assert!(after.body.contains("Alice prefers Rust"));
+    assert!(after.body.contains("Alice works at Acme"));
+    assert!(!after.body.contains("drinks green tea"));
+
+    // 2. export_dir preserves custom frontmatter, effective_date_us, explicit typed links, creates 0700 dirs, and catches NFC/NFD collisions.
+    let mut custom = PutPageRequest::new(
+        src("notes"),
+        slug("meta-doc"),
+        "Meta Doc",
+        "---\ntags: [alpha, beta]\ndate: 2024-05-01\ncustom_key: keep-me\n---\n# Meta Doc\nBody.",
+    );
+    custom.updated_at_us =
+        Some(gbrain_next_domain::TimestampUs::new(1_714_521_600_000_000).unwrap());
+    local.put_page(custom).unwrap();
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("cited-doc"),
+            "Cited Doc",
+            "# Cited Doc",
+        ))
+        .unwrap();
+    local
+        .add_link(
+            &src("notes"),
+            &slug("meta-doc"),
+            None,
+            &slug("cited-doc"),
+            "cites",
+            None,
+        )
+        .unwrap();
+    let meta_ts = local
+        .get_page(&src("notes"), &slug("meta-doc"))
+        .unwrap()
+        .meta
+        .effective_date_us
+        .get();
+    let exp_root = tempdir().unwrap();
+    let exp_dir = exp_root.path().join("out");
+    local.export_dir(&exp_dir, Some(&src("notes"))).unwrap();
+    let exported = fs::read_to_string(exp_dir.join("notes/meta-doc.md")).unwrap();
+    assert!(exported.contains(&format!("effective_date_us: {meta_ts}")));
+    assert!(exported.contains("tags: [alpha, beta]"));
+    assert!(exported.contains("date: 2024-05-01"));
+    assert!(exported.contains("custom_key: keep-me"));
+    assert!(exported.contains("gbrain_links:"));
+    assert!(exported.contains("cites"));
+    assert_eq!(exported.matches("---\n").count(), 2);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dmode = fs::metadata(exp_dir.join("notes"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dmode, 0o700);
+    }
+
+    // NFC vs NFD slug collision caught before creating dest.
+    let cdir = tempdir().unwrap();
+    let cb = Brain::open(cdir.path(), OpenOptions::default()).unwrap();
+    cb.local()
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("caf\u{00e9}"),
+            "NFC",
+            "# NFC",
+        ))
+        .unwrap();
+    cb.local()
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("cafe\u{0301}"),
+            "NFD",
+            "# NFD",
+        ))
+        .unwrap();
+    let col_root = tempdir().unwrap();
+    let col_dest = col_root.path().join("col");
+    assert_eq!(
+        cb.export_dir(&col_dest, None).unwrap_err().code(),
+        "invalid_params"
+    );
+    assert!(!col_dest.exists());
+
+    // 3. is_sole_member_caller refuses remote caller when audience is Some([member:alice-example]).
+    let shared_aud = brain
+        .remote_from_wire(WireCallerAccess {
+            identity: vec![Principal::parse_strict("member:alice-example").unwrap()],
+            audience: Some(vec![gbrain_next_domain::AudienceEntry::Principal(
+                Principal::parse_strict("member:alice-example").unwrap(),
+            )]),
+            ..WireCallerAccess::default()
+        })
+        .unwrap();
+    assert_eq!(
+        shared_aud
+            .put_page(PutPageRequest::new(
+                src("team"),
+                slug("memory/members/alice-example"),
+                "Alice",
+                "# Alice",
+            ))
+            .unwrap_err()
+            .code(),
+        "permission_denied"
+    );
+
+    // 4. has_folder_access_rulebook detects symlinked .gbrain dir and broken symlink access.yml.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let real_rules = tempdir().unwrap();
+        fs::write(real_rules.path().join("access.yml"), "rules: []\n").unwrap();
+        let sym_tree = tempdir().unwrap();
+        symlink(real_rules.path(), sym_tree.path().join(".gbrain")).unwrap();
+        assert!(gbrain_next::has_folder_access_rulebook(sym_tree.path()).unwrap());
+
+        let broken_tree = tempdir().unwrap();
+        fs::create_dir_all(broken_tree.path().join(".gbrain")).unwrap();
+        symlink(
+            "/nonexistent/rulebook.yml",
+            broken_tree.path().join(".gbrain/access.yml"),
+        )
+        .unwrap();
+        assert!(gbrain_next::has_folder_access_rulebook(broken_tree.path()).unwrap());
+    }
+}

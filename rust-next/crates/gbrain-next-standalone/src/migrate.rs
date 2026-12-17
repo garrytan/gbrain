@@ -681,6 +681,9 @@ fn parse_md_fm_scalars(body: &str) -> BTreeMap<String, String> {
         return map;
     };
     for line in rest.lines() {
+        if line.starts_with([' ', '\t']) {
+            continue;
+        }
         let tr = line.trim();
         if matches!(tr, "---" | "...") {
             return map;
@@ -699,6 +702,41 @@ fn parse_md_fm_scalars(body: &str) -> BTreeMap<String, String> {
         }
     }
     BTreeMap::new()
+}
+
+fn parse_md_fm_links(body: &str) -> Result<Vec<Value>, Error> {
+    let Some(rest) = body
+        .strip_prefix("---\n")
+        .or_else(|| body.strip_prefix("---\r\n"))
+    else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    let mut in_links = false;
+    for line in rest.lines() {
+        if !line.starts_with([' ', '\t']) {
+            let tr = line.trim();
+            if matches!(tr, "---" | "...") {
+                return Ok(out);
+            }
+            in_links = tr
+                .split_once(':')
+                .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("gbrain_links"));
+            continue;
+        }
+        if in_links {
+            let tr = line.trim();
+            if let Some(item) = tr.strip_prefix("- ") {
+                let raw_s: String = serde_json::from_str(item.trim())
+                    .unwrap_or_else(|_| item.trim().trim_matches(['"', '\'']).to_owned());
+                let val: Value = serde_json::from_str(&raw_s).map_err(|e| {
+                    Error::invalid_argument("gbrain_links", format!("invalid link entry: {e}"))
+                })?;
+                out.push(val);
+            }
+        }
+    }
+    Ok(Vec::new())
 }
 
 fn read_jsonl(p: &Path) -> Result<Vec<Value>, Error> {
@@ -790,13 +828,21 @@ fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>, bool), Error> {
                 })
                 .unwrap_or_else(|| slug.clone());
             let page_type = fm.get("type").cloned().unwrap_or_else(|| "note".into());
+            let effective_date_us = match fm.get("effective_date_us") {
+                Some(raw) => raw.parse::<i64>().map_err(|_| {
+                    Error::invalid_argument("effective_date_us", format!("invalid integer '{raw}'"))
+                })?,
+                None => DEFAULT_MD_TS_US,
+            };
+            let links = parse_md_fm_links(&body)?;
             pages.push(json!({
                 "source": source,
                 "slug": slug,
                 "title": title,
                 "page_type": page_type,
                 "body": body,
-                "effective_date_us": DEFAULT_MD_TS_US
+                "effective_date_us": effective_date_us,
+                "links": links
             }));
         }
         return Ok((pages, Vec::new(), true));

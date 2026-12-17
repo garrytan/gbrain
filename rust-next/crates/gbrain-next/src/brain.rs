@@ -19,11 +19,11 @@ use gbrain_next_domain::{
 use gbrain_next_index::{
     CompactionReceipt, CorruptRecoveryPolicy, DEFAULT_TARGET_CHUNK_WORDS, IndexError, IndexStats,
     IngestOptions, IngestReport, LexicalIndex, SearchRequest, SearchResponse, ingest_markdown_dir,
-    parse_document, parse_facts_fence, tokenize_text,
+    parse_document, parse_facts_fence,
 };
 use gbrain_next_storage::{
     ALIASES, CHUNKS, ChunkWriteInput, CommitReceipt, DEFAULT_MAX_IDEMPOTENCY_KEYS,
-    DIRTY_MARKER_FILE_NAME, DurabilityMode, IndexLogOpKind, IntegritySummary, LinkRow,
+    DIRTY_MARKER_FILE_NAME, DurabilityMode, IndexLogOpKind, IntegritySummary, LINKS, LinkRow,
     LinkWriteInput, OpenMode, PAGE_BODIES, PAGE_ID_TO_SLOT, PAGE_META, POISON_MARKER_FILE_NAME,
     POLICY_SETS, PageMetaRow, PageWriteInput, PolicyKey, STORE_FILE_NAME, Storage, StorageError,
     StorageHealth, WRITER_LIVE_LOCK_FILE_NAME, WriteBatch, WriteOp, decode_full_body, now_utc_us,
@@ -34,6 +34,7 @@ use redb::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
+use unicode_normalization::UnicodeNormalization as _;
 
 use crate::error::Error;
 use crate::options::OpenOptions;
@@ -381,7 +382,7 @@ fn is_sole_member_caller(sc: &AccessScope, mp: &Principal) -> bool {
     let TrustCaller::Remote(caller) = sc.caller() else {
         return false;
     };
-    if !caller.audience_identities.is_empty() {
+    if caller.audience.is_some() || !caller.audience_identities.is_empty() {
         return false;
     }
     let mut mems = caller.identity.iter().filter(|p| p.member_id().is_some());
@@ -416,7 +417,7 @@ pub fn has_folder_access_rulebook(dir: &Path) -> Res<bool> {
     for ent in fs::read_dir(dir)? {
         let ent = ent?;
         let (p, ft) = (ent.path(), ent.file_type()?);
-        if ent.file_name() == ".gbrain" && ft.is_dir() {
+        if ent.file_name() == ".gbrain" && (ft.is_dir() || (ft.is_symlink() && p.is_dir())) {
             for cand in [
                 "access",
                 "access.yml",
@@ -424,7 +425,7 @@ pub fn has_folder_access_rulebook(dir: &Path) -> Res<bool> {
                 "access.json",
                 "access.approved",
             ] {
-                if p.join(cand).exists() {
+                if fs::symlink_metadata(p.join(cand)).is_ok() {
                     return Ok(true);
                 }
             }
@@ -761,6 +762,20 @@ impl BrainInner {
         }
         out.sort();
         out.dedup();
+        Ok(out)
+    }
+    fn links_for_slot_in_rx(rx: &ReadTransaction, slot: u32) -> Res<Vec<LinkRow>> {
+        let tbl = rx.open_table(LINKS)?;
+        let b = slot.to_be_bytes();
+        let pfx = [b[0], b[1], b[2], b[3], 0];
+        let mut out = Vec::new();
+        for entry in tbl.range(pfx.as_slice()..)? {
+            let (k, v) = entry?;
+            if !k.value().starts_with(&pfx) {
+                break;
+            }
+            out.push(LinkRow::decode(v.value())?);
+        }
         Ok(out)
     }
     fn meta_map(&self, slots: impl IntoIterator<Item = u32>) -> Res<HashMap<u32, PageMetaRow>> {
@@ -1958,6 +1973,11 @@ impl<T: TrustBoundary> ScopedBrain<T> {
             return Err(Error::invalid_argument("pattern", "must not be empty"));
         }
         let glob = pat.contains('*') || pat.contains('?');
+        let pat_chars: Vec<char> = if glob {
+            pat.chars().collect()
+        } else {
+            Vec::new()
+        };
         let mut sc = Vec::new();
         for r in self.inner.st.scan_page_meta(&self.scope(), src, None)? {
             if pt.is_some_and(|p| r.page_type.as_str() != p) {
@@ -1968,7 +1988,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 r.title.as_str().to_lowercase(),
             );
             let rk = if glob {
-                (glob_match(&pat, &sl) || glob_match(&pat, &tl)).then_some(1_u8)
+                (glob_match(&pat_chars, &sl) || glob_match(&pat_chars, &tl)).then_some(1_u8)
             } else if sl == pat || tl == pat {
                 Some(0)
             } else if sl.starts_with(&pat) || tl.starts_with(&pat) {
@@ -2322,6 +2342,8 @@ impl<T: TrustBoundary> ScopedBrain<T> {
         reason: &str,
         rid: Rid,
     ) -> Res<ForgetReceipt> {
+        let _ = self.inner.check_healthy()?;
+        self.inner.require_writable()?;
         let tgt = claim.trim();
         if tgt.is_empty() {
             return Err(Error::invalid_argument("claim", "must not be empty"));
@@ -2329,9 +2351,41 @@ impl<T: TrustBoundary> ScopedBrain<T> {
         let idem = self.idem_req(rid, || {
             sha_hex(&["forget", src.as_str(), slug.as_str(), tgt, reason])
         })?;
+        let sc = self.scope();
+        {
+            let _g = self.inner.lock();
+            if let Some((r, withdrawn_count)) =
+                self.inner
+                    .replay_put(&idem, src, slug, &sc, self.trust.is_remote(), None)?
+            {
+                return Ok(ForgetReceipt {
+                    request_id: r.request_id,
+                    entity_slug: slug.as_str().into(),
+                    withdrawn_count,
+                    epoch: r.epoch,
+                    erasure_note: ERASURE_NOTE.into(),
+                });
+            }
+            let doc = self.inner.get_inner(&sc, src, slug)?;
+            if self.trust.is_remote()
+                && !self.inner.st.allows_fact_for_page(doc.meta.page_id, &sc)?
+            {
+                return Err(Error::not_found(None));
+            }
+            let (_, n) = strike_facts(&doc.body, tgt, reason)?;
+            if n == 0 {
+                return Ok(ForgetReceipt {
+                    request_id: idem.orig.unwrap_or_else(|| "noop".into()),
+                    entity_slug: slug.as_str().into(),
+                    withdrawn_count: 0,
+                    epoch: self.inner.check_healthy()?.epoch,
+                    erasure_note: ERASURE_NOTE.into(),
+                });
+            }
+        }
         let (r, withdrawn_count) =
             self.update_doc_locked(src, slug, idem, true, true, |body, _, _| {
-                let (nb, n) = strike_facts(body, tgt, reason);
+                let (nb, n) = strike_facts(body, tgt, reason)?;
                 *body = nb;
                 Ok(n)
             })?;
@@ -2471,11 +2525,12 @@ impl LocalHandle {
                 }
                 let pol = BrainInner::policy_in_rx(rx, &row)?;
                 let aliases = BrainInner::aliases_for_slot_in_rx(rx, slot)?;
+                let links = BrainInner::links_for_slot_in_rx(rx, slot)?;
                 let blob = pb
                     .get(slot)?
                     .ok_or_else(|| Error::corrupt(format!("missing body blob for slot {slot}")))?;
                 let (body, _, _) = decode_full_body(blob.value())?;
-                items.push((row, pol, aliases, body));
+                items.push((row, pol, aliases, links, body));
             }
             items.sort_by(|a, b| {
                 a.0.source_id
@@ -2487,10 +2542,10 @@ impl LocalHandle {
         })?;
         let _ = self.inner.check_healthy()?;
         // Read-only preflight: validate all rows and render before creating directories or writing any file.
-        let mut seen_files: HashSet<PathBuf> = HashSet::with_capacity(snapshot.len());
-        let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
+        let mut seen_files: HashSet<String> = HashSet::with_capacity(snapshot.len());
+        let mut seen_dirs: HashSet<String> = HashSet::new();
         let mut planned: Vec<(PathBuf, String)> = Vec::with_capacity(snapshot.len());
-        for (row, pol, aliases, body) in snapshot {
+        for (row, pol, aliases, links, body) in snapshot {
             if !pol.folder_rule_ids.is_empty()
                 || pol.derived_from_other_member_memory
                 || !pol.is_safe_chunk
@@ -2518,7 +2573,8 @@ impl LocalHandle {
                 rel.push(seg);
             }
             rel.as_mut_os_string().push(".md");
-            if seen_dirs.contains(&rel) || !seen_files.insert(rel.clone()) {
+            let rel_fold = fold_nfc_path(&rel);
+            if seen_dirs.contains(&rel_fold) || !seen_files.insert(rel_fold) {
                 return Err(Error::invalid_argument(
                     "slug",
                     format!("export collision '{}'", rel.display()),
@@ -2529,24 +2585,31 @@ impl LocalHandle {
                 if dir.as_os_str().is_empty() {
                     break;
                 }
-                if seen_files.contains(dir) {
+                let df = fold_nfc_path(dir);
+                if seen_files.contains(&df) {
                     return Err(Error::invalid_argument(
                         "slug",
                         format!("export collision '{}'", rel.display()),
                     ));
                 }
-                seen_dirs.insert(dir.to_path_buf());
+                seen_dirs.insert(df);
                 anc = dir.parent();
             }
-            let md = render_md(&row, &body, &aliases, &pol)?;
+            let md = render_md(&row, &body, &aliases, &pol, &links)?;
             planned.push((rel, md));
         }
-        fs::create_dir_all(dest)?;
+        create_dir_all_0700(dest)?;
         let (mut pages, mut bytes) = (0_u64, 0_u64);
         for (rel, md) in planned {
             let full = dest.join(rel);
             if let Some(p) = full.parent() {
-                fs::create_dir_all(p)?;
+                create_dir_all_0700(p)?;
+            }
+            if fs::symlink_metadata(&full).is_ok() {
+                return Err(Error::invalid_argument(
+                    "slug",
+                    format!("export collision '{}'", full.display()),
+                ));
             }
             write_0600(&full, md.as_bytes(), true, self.inner.opts.durability)?;
             pages += 1;
@@ -2603,8 +2666,8 @@ fn parse_line_frag(spec: &str) -> Res<(&str, Option<(usize, usize)>)> {
     };
     Ok((slug, Some((pn(a)?, pn(b)?))))
 }
-fn glob_match(pat: &str, text: &str) -> bool {
-    let (p, t): (Vec<char>, Vec<char>) = (pat.chars().collect(), text.chars().collect());
+fn glob_match(p: &[char], text: &str) -> bool {
+    let t: Vec<char> = text.chars().collect();
     let (mut pi, mut ti, mut star, mut m) = (0_usize, 0, None::<usize>, 0);
     while ti < t.len() {
         if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
@@ -2620,40 +2683,50 @@ fn glob_match(pat: &str, text: &str) -> bool {
     p[pi..].iter().all(|&c| c == '*')
 }
 fn append_fact(body: &str, row: &str) -> String {
-    let (mut f, mut in_f, mut out, mut ins) = (None, false, Vec::new(), false);
-    for line in body.lines() {
+    let eol = if body.contains("\r\n") { "\r\n" } else { "\n" };
+    let (mut f, mut in_f, mut out, mut ins) = (
+        None,
+        false,
+        String::with_capacity(body.len() + row.len() + 64),
+        false,
+    );
+    for line in body.split_inclusive('\n') {
         let tr = line.trim();
         if !step_fence(tr, &mut f) && f.is_none() {
             if tr.ends_with("gbrain:facts:begin -->") {
                 in_f = true;
             } else if in_f && tr.ends_with("gbrain:facts:end -->") && !ins {
-                out.push(row.to_owned());
+                out.push_str(row);
+                out.push_str(eol);
                 (ins, in_f) = (true, false);
             }
         }
-        out.push(line.to_owned());
+        out.push_str(line);
     }
     if ins {
-        format!("{}\n", out.join("\n"))
+        if !out.ends_with('\n') {
+            out.push_str(eol);
+        }
+        out
     } else {
         format!(
-            "{}\n\n## Facts\n\n{F_BEGIN}\n{F_HDR}\n{row}\n{F_END}\n",
+            "{}{eol}{eol}## Facts{eol}{eol}{F_BEGIN}{eol}{F_HDR}{eol}{row}{eol}{F_END}{eol}",
             body.trim_end()
         )
     }
 }
-fn strike_facts(body: &str, target: &str, reason: &str) -> (String, u32) {
-    let (tfp, ttoks) = (
-        normalize_claim_fingerprint(target),
-        tokenize_text(target).into_iter().collect::<HashSet<_>>(),
-    );
+fn strike_facts(body: &str, target: &str, reason: &str) -> Res<(String, u32)> {
+    let tfp = normalize_claim_fingerprint(target);
     let why = if reason.trim().is_empty() {
         "user_requested".into()
     } else {
         sanitize_fact_cell(reason)
     };
-    let (mut f, mut in_f, mut count, mut out) = (None, false, 0_u32, Vec::new());
-    for line in body.lines() {
+    let lines: Vec<&str> = body.split_inclusive('\n').collect();
+    let (mut f, mut in_f) = (None, false);
+    let mut exact_hits: Vec<(usize, Vec<String>)> = Vec::new();
+    let mut sub_hits: Vec<(usize, Vec<String>)> = Vec::new();
+    for (idx, line) in lines.iter().enumerate() {
         let tr = line.trim();
         if !step_fence(tr, &mut f) && f.is_none() {
             if tr.ends_with("gbrain:facts:begin -->") {
@@ -2663,39 +2736,60 @@ fn strike_facts(body: &str, target: &str, reason: &str) -> (String, u32) {
             } else if in_f
                 && let Some(inner) = tr.strip_prefix('|').and_then(|s| s.strip_suffix('|'))
             {
-                let mut c: Vec<String> = inner.split('|').map(|s| s.trim().into()).collect();
-                let hit = c.len() >= 10
-                    && c[0].parse::<u32>().is_ok()
-                    && !c[1].starts_with("~~")
-                    && (c[1].contains(target)
-                        || (!tfp.is_empty() && normalize_claim_fingerprint(&c[1]).contains(&tfp))
-                        || (!ttoks.is_empty()
-                            && ttoks.is_subset(&tokenize_text(&c[1]).into_iter().collect())));
-                if hit {
-                    count += 1;
-                    let h = format!(
-                        "{:x}",
-                        Sha256::digest(normalize_claim_fingerprint(&c[1]).as_bytes())
-                    );
-                    (c[1], c[9]) = (
-                        format!("~~[withdrawn:{}]~~", &h[..16]),
-                        format!("forgotten: {why}"),
-                    );
-                    out.push(format!("| {} |", c.join(" | ")));
-                    continue;
+                let c: Vec<String> = inner.split('|').map(|s| s.trim().into()).collect();
+                if c.len() >= 10 && c[0].parse::<u32>().is_ok() && !c[1].starts_with("~~") {
+                    let cfp = normalize_claim_fingerprint(&c[1]);
+                    if c[1].trim() == target.trim() || (!tfp.is_empty() && cfp == tfp) {
+                        exact_hits.push((idx, c));
+                    } else if c[1].contains(target) || (!tfp.is_empty() && cfp.contains(&tfp)) {
+                        sub_hits.push((idx, c));
+                    }
                 }
             }
         }
-        out.push(line.into());
     }
-    (
-        format!(
-            "{}{}",
-            out.join("\n"),
-            if body.ends_with('\n') { "\n" } else { "" }
-        ),
-        count,
-    )
+    let chosen = if exact_hits.is_empty() {
+        sub_hits
+    } else {
+        exact_hits
+    };
+    if chosen.is_empty() {
+        return Ok((body.to_owned(), 0));
+    }
+    if chosen.len() > 1 {
+        return Err(Error::invalid_argument(
+            "claim",
+            format!(
+                "claim matches multiple ({}) active facts; pass a more specific claim",
+                chosen.len()
+            ),
+        ));
+    }
+    let (hit_idx, mut c) = chosen.into_iter().next().expect("checked len == 1");
+    let h = format!(
+        "{:x}",
+        Sha256::digest(normalize_claim_fingerprint(&c[1]).as_bytes())
+    );
+    (c[1], c[9]) = (
+        format!("~~[withdrawn:{}]~~", &h[..16]),
+        format!("forgotten: {why}"),
+    );
+    let mut out = String::with_capacity(body.len() + 64);
+    for (idx, line) in lines.into_iter().enumerate() {
+        if idx == hit_idx {
+            let eol = if line.ends_with("\r\n") {
+                "\r\n"
+            } else if line.ends_with('\n') {
+                "\n"
+            } else {
+                ""
+            };
+            let _ = write!(out, "| {} |{eol}", c.join(" | "));
+        } else {
+            out.push_str(line);
+        }
+    }
+    Ok((out, 1))
 }
 fn strip_md_ext_ci(s: &str) -> &str {
     if Path::new(s)
@@ -2769,7 +2863,87 @@ fn unlink_wikilinks(body: &str, fsrc: &Ns, tsrc: &Ns, tslug: &Sl) -> String {
 fn ystr(s: &str) -> Res<String> {
     serde_json::to_string(s).map_err(|e| Error::io("yaml quote", e.to_string()))
 }
-fn render_md(m: &PageMetaRow, body: &str, aliases: &[String], pol: &PolicyKey) -> Res<String> {
+fn fold_nfc_path(p: &Path) -> String {
+    p.to_string_lossy()
+        .nfc()
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+fn create_dir_all_0700(dir: &Path) -> Res<()> {
+    let mut missing = Vec::new();
+    let mut cur = dir;
+    while !cur.exists() {
+        missing.push(cur.to_path_buf());
+        match cur.parent() {
+            Some(p) if !p.as_os_str().is_empty() => cur = p,
+            _ => break,
+        }
+    }
+    for p in missing.into_iter().rev() {
+        match fs::create_dir(&p) {
+            Ok(()) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    fs::set_permissions(&p, fs::Permissions::from_mode(0o700))?;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+const MANAGED_FM_KEYS: &[&str] = &[
+    "slug",
+    "source",
+    "type",
+    "title",
+    "aliases",
+    "effective_date_us",
+    "gbrain_links",
+    "private",
+    "owner_only",
+    "visibility",
+    "access",
+    "confidentiality",
+    "privacy",
+    "derived_from",
+    "pinned_question",
+    "readable_by",
+    "readable-by",
+    "readableby",
+    "readable by",
+    "readers",
+    "<<",
+];
+fn split_frontmatter(body: &str) -> (Option<&str>, &str) {
+    let Some(r) = body
+        .strip_prefix("---\n")
+        .or_else(|| body.strip_prefix("---\r\n"))
+    else {
+        return (None, body);
+    };
+    let mut off = 0;
+    for line in r.split_inclusive('\n') {
+        let next_off = off + line.len();
+        if !line.starts_with([' ', '\t']) && matches!(line.trim(), "---" | "...") {
+            return (
+                Some(&r[..off]),
+                r[next_off..].trim_start_matches(['\r', '\n']),
+            );
+        }
+        off = next_off;
+    }
+    (None, body)
+}
+fn render_md(
+    m: &PageMetaRow,
+    body: &str,
+    aliases: &[String],
+    pol: &PolicyKey,
+    links: &[LinkRow],
+) -> Res<String> {
     let mut fm = String::from("---\n");
     for (k, v) in [
         ("slug", m.slug.as_str()),
@@ -2779,6 +2953,7 @@ fn render_md(m: &PageMetaRow, body: &str, aliases: &[String], pol: &PolicyKey) -
     ] {
         let _ = writeln!(fm, "{k}: {}", ystr(v)?);
     }
+    let _ = writeln!(fm, "effective_date_us: {}", m.effective_date_us.get());
     if !aliases.is_empty() {
         let qa = aliases.iter().map(|a| ystr(a)).collect::<Res<Vec<_>>>()?;
         let _ = writeln!(fm, "aliases: [{}]", qa.join(", "));
@@ -2805,20 +2980,81 @@ fn render_md(m: &PageMetaRow, body: &str, aliases: &[String], pol: &PolicyKey) -
             let _ = writeln!(fm, "readable_by: [{}]", qr.join(", "));
         }
     }
-    let stripped = body
-        .strip_prefix("---\n")
-        .or_else(|| body.strip_prefix("---\r\n"))
-        .and_then(|r| {
-            let mut off = 0;
-            for line in r.split_inclusive('\n') {
-                off += line.len();
-                if matches!(line.trim(), "---" | "...") {
-                    return Some(r[off..].trim_start_matches(['\r', '\n']));
-                }
-            }
-            None
+    let body_wiki: HashSet<(String, String, String)> = parse_document(
+        &format!("{}.md", m.slug.as_str()),
+        body,
+        &m.source_id,
+        pol,
+        DEFAULT_TARGET_CHUNK_WORDS,
+        m.effective_date_us,
+    )
+    .map(|p| {
+        p.links
+            .into_iter()
+            .map(|l| {
+                (
+                    l.link_type.as_str().to_owned(),
+                    l.to_source.as_str().to_owned(),
+                    l.to_slug.as_str().to_owned(),
+                )
+            })
+            .collect()
+    })
+    .unwrap_or_default();
+    let mut explicit: Vec<&LinkRow> = links
+        .iter()
+        .filter(|l| {
+            !body_wiki.contains(&(
+                l.link_type.as_str().to_owned(),
+                l.to_source.as_str().to_owned(),
+                l.to_slug.as_str().to_owned(),
+            ))
         })
-        .unwrap_or(body);
+        .collect();
+    explicit.sort_by(|a, b| {
+        a.link_type
+            .as_str()
+            .cmp(b.link_type.as_str())
+            .then_with(|| a.to_source.as_str().cmp(b.to_source.as_str()))
+            .then_with(|| a.to_slug.as_str().cmp(b.to_slug.as_str()))
+            .then_with(|| a.created_at_us.cmp(&b.created_at_us))
+    });
+    if !explicit.is_empty() {
+        let _ = writeln!(fm, "gbrain_links:");
+        for l in explicit {
+            let enc = serde_json::json!({
+                "link_type": l.link_type.as_str(),
+                "to_source": l.to_source.as_str(),
+                "to_slug": l.to_slug.as_str(),
+                "created_at_us": l.created_at_us.get(),
+            })
+            .to_string();
+            let _ = writeln!(fm, "  - {}", ystr(&enc)?);
+        }
+    }
+    let (orig_fm, stripped) = split_frontmatter(body);
+    if let Some(raw_fm) = orig_fm {
+        let mut skip_block = false;
+        for line in raw_fm.lines() {
+            if line.starts_with([' ', '\t']) {
+                if !skip_block {
+                    let _ = writeln!(fm, "{line}");
+                }
+                continue;
+            }
+            if let Some((k, _)) = line.split_once(':') {
+                let key = k.trim().trim_matches(['"', '\'']).to_ascii_lowercase();
+                if MANAGED_FM_KEYS.contains(&key.as_str()) {
+                    skip_block = true;
+                    continue;
+                }
+                skip_block = false;
+                let _ = writeln!(fm, "{line}");
+            } else if !skip_block && !line.trim().is_empty() {
+                let _ = writeln!(fm, "{line}");
+            }
+        }
+    }
     let _ = writeln!(fm, "---\n\n{}", stripped.trim_end_matches('\n'));
     Ok(fm)
 }

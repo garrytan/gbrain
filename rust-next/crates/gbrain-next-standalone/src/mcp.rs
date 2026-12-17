@@ -406,7 +406,11 @@ enum LineRead {
 fn read_line_capped<R: BufRead>(r: &mut R, max_bytes: usize) -> Result<LineRead, Error> {
     let (mut raw, mut over) = (Vec::new(), false);
     loop {
-        let buf = r.fill_buf()?;
+        let buf = match r.fill_buf() {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        };
         if buf.is_empty() {
             break;
         }
@@ -522,7 +526,18 @@ fn read_uds_line_shutdown<R: BufRead>(
     let mut raw = Vec::new();
     let mut over = false;
     let mut idle_start = std::time::Instant::now();
+    let mut shutdown_seen_at: Option<std::time::Instant> = None;
     loop {
+        if shutdown.load(Ordering::Acquire) {
+            let started = *shutdown_seen_at.get_or_insert_with(std::time::Instant::now);
+            if started.elapsed() >= Duration::from_secs(2) {
+                return Ok(if raw.is_empty() {
+                    LineRead::ShutdownBeforeRequest
+                } else {
+                    LineRead::Eof
+                });
+            }
+        }
         match r.fill_buf() {
             Ok([]) => break,
             Ok(buf) => {
@@ -546,11 +561,16 @@ fn read_uds_line_shutdown<R: BufRead>(
                     || e.kind() == std::io::ErrorKind::TimedOut =>
             {
                 let shutting_down = shutdown.load(Ordering::Acquire);
-                let elapsed = idle_start.elapsed();
-                if shutting_down && raw.is_empty() {
-                    return Ok(LineRead::ShutdownBeforeRequest);
+                if shutting_down {
+                    let started = *shutdown_seen_at.get_or_insert_with(std::time::Instant::now);
+                    if raw.is_empty() {
+                        return Ok(LineRead::ShutdownBeforeRequest);
+                    }
+                    if started.elapsed() >= Duration::from_secs(2) {
+                        return Ok(LineRead::Eof);
+                    }
                 }
-                if (shutting_down && elapsed >= Duration::from_secs(2)) || elapsed >= idle_limit {
+                if idle_start.elapsed() >= idle_limit {
                     return Ok(LineRead::Eof);
                 }
             }
@@ -581,7 +601,6 @@ fn spawn_uds_listener(
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     use std::os::unix::net::UnixListener;
     let dir = brain.dir();
-    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     let sp = dir.join(OWNER_SOCK_FILE);
     check_sock(&sp)?;
     let tmp = dir.join(format!(".gbrain-o.{}.s", std::process::id()));

@@ -2578,3 +2578,129 @@ fn pass6_uds_sock_inode_shutdown_before_req_busy_write_fallback_and_migrate_poli
         assert_eq!(resp["result"]["structuredContent"]["retryable"], true);
     }
 }
+
+#[test]
+fn pass7_export_migrate_lossless_roundtrip_and_nested_yaml_guard() {
+    use gbrain_next::{Brain, OpenOptions, PutPageRequest};
+    use gbrain_next_domain::{PageSlug, SourceNamespace, TimestampUs};
+
+    // 1. Export -> migrate roundtrip preserves custom frontmatter keys, effective_date_us, and explicit typed links.
+    let src_dir = tempdir().unwrap();
+    let orig_ts = TimestampUs::new(1_714_521_600_000_000).unwrap();
+    let post_link_ts;
+    {
+        let b = Brain::open(src_dir.path(), OpenOptions::default()).unwrap();
+        let l = b.local();
+        let mut p1 = PutPageRequest::new(
+            SourceNamespace::new("notes").unwrap(),
+            PageSlug::new("meta-doc").unwrap(),
+            "Meta Doc",
+            "---\ntags: [alpha, beta]\ndate: 2024-05-01\ncustom_key: keep-me\n---\n# Meta Doc\nBody.",
+        );
+        p1.updated_at_us = Some(orig_ts);
+        l.put_page(p1).unwrap();
+        let mut p2 = PutPageRequest::new(
+            SourceNamespace::new("notes").unwrap(),
+            PageSlug::new("ref-doc").unwrap(),
+            "Ref Doc",
+            "# Ref Doc",
+        );
+        p2.updated_at_us = Some(orig_ts);
+        l.put_page(p2).unwrap();
+        l.add_link(
+            &SourceNamespace::new("notes").unwrap(),
+            &PageSlug::new("meta-doc").unwrap(),
+            None,
+            &PageSlug::new("ref-doc").unwrap(),
+            "cites",
+            None,
+        )
+        .unwrap();
+        post_link_ts = l
+            .get_page(
+                &SourceNamespace::new("notes").unwrap(),
+                &PageSlug::new("meta-doc").unwrap(),
+            )
+            .unwrap()
+            .meta
+            .effective_date_us;
+    }
+    let exp_parent = tempdir().unwrap();
+    let exp_dir = exp_parent.path().join("exported");
+    let (ec, ev, _) = run_cli_json(&[
+        "export",
+        "--dir",
+        exp_dir.to_str().unwrap(),
+        "--brain",
+        src_dir.path().to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(ec, 0);
+    assert_eq!(ev["pages_exported"], 2);
+
+    let restored_dir = tempdir().unwrap();
+    let (mc, mv, _) = run_cli_json(&[
+        "migrate",
+        "--from-pglite",
+        exp_dir.to_str().unwrap(),
+        "--brain",
+        restored_dir.path().to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(mc, 0, "mv={mv}");
+    assert_eq!(mv["parity_100_percent"], true);
+    assert_eq!(mv["links_verified"], 1);
+
+    let rb = Brain::open(restored_dir.path(), OpenOptions::read_only()).unwrap();
+    let doc = rb
+        .local()
+        .get_page(
+            &SourceNamespace::new("notes").unwrap(),
+            &PageSlug::new("meta-doc").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(doc.meta.effective_date_us, post_link_ts);
+    let rdoc = rb
+        .local()
+        .get_page(
+            &SourceNamespace::new("notes").unwrap(),
+            &PageSlug::new("ref-doc").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(rdoc.meta.effective_date_us, orig_ts);
+    assert!(doc.body.contains("tags: [alpha, beta]"));
+    assert!(doc.body.contains("date: 2024-05-01"));
+    assert!(doc.body.contains("custom_key: keep-me"));
+    assert!(
+        doc.links
+            .iter()
+            .any(|l| l.link_type.as_str() == "cites" && l.to_slug.as_str() == "ref-doc")
+    );
+
+    // 2. Indented nested YAML keys inside Markdown frontmatter must NOT shadow top-level slug/source/title.
+    let nested_src = tempdir().unwrap();
+    let nested_dst = tempdir().unwrap();
+    fs::write(
+        nested_src.path().join("real-note.md"),
+        "---\nsource: notes\nslug: real-note\ntitle: Real Title\nmeta:\n  slug: shadowed\n  source: shadowed\n  title: Shadowed\n---\n# Real Title\nBody.\n",
+    )
+    .unwrap();
+    let (nc, nv, _) = run_cli_json(&[
+        "migrate",
+        "--from-pglite",
+        nested_src.path().to_str().unwrap(),
+        "--brain",
+        nested_dst.path().to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(nc, 0, "nv={nv}");
+    let nb = Brain::open(nested_dst.path(), OpenOptions::read_only()).unwrap();
+    let ndoc = nb
+        .local()
+        .get_page(
+            &SourceNamespace::new("notes").unwrap(),
+            &PageSlug::new("real-note").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(ndoc.meta.title.as_str(), "Real Title");
+}
