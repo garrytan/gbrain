@@ -1,6 +1,0 @@
-**Honor `GBRAIN_SWEEP=0` in the facts drain scheduler and harden embedding spend accounting against zero-token responses and mid-run crashes.**
-
-### Fixed
-- Both HTTP `gbrain serve --http` and stdio `gbrain serve` now skip starting the PGLite facts drain scheduler when `GBRAIN_SWEEP=0` is set, and `startFactsDrainScheduler` also honors an explicit `env` option with `GBRAIN_SWEEP=0` so background drains stay off on query-only servers (Fixes #12057, contributed by @vadimcomanescu).
-- Embedding calls through the AI gateway now treat provider responses with zero or non-positive token counts as missing usage for invocation guards and observers, so spend caps fall back to estimated or ceiling token costs instead of recording `$0` while still settling `$0` for proven unbilled rejections (Fixes #12058, contributed by @vadimcomanescu).
-- Unattended maintenance embedding now persists per-call worst-case spend reservations to `maintenance.embed_spend` before each provider call and settles actual spend afterwards instead of pre-writing the full daily cap, so a crash or `SIGKILL` mid-embed no longer locks out embedding for the rest of the UTC day while still preventing single or repeated crashes from exceeding `maintenance.embed_daily_usd` (Fixes #12058, contributed by @vadimcomanescu).
