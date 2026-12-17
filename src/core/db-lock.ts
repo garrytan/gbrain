@@ -25,6 +25,7 @@ import { hostname } from 'os';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine, CycleLockFilter } from './engine.ts';
 import { isEngineCapabilityRefusal, rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
+import { classifyPgAccessError } from './pg-access-classify.ts';
 import {
   getCode,
   getMessage,
@@ -298,6 +299,7 @@ function isTransientLockReleaseNode(candidate: unknown): boolean {
   if (code && (/^08[0-9A-Z]{3}$/.test(code) || TRANSIENT_RELEASE_CODES.has(code))) return true;
   if (isVanishedSocketError(candidate) || isServerRefusingConnections(candidate) || isConnectTimeoutError(candidate)) return true;
   if (isFilesystemError(candidate) || isNonConnectionSqlstate(code)) return false;
+  if (classifyPgAccessError(candidate).reason === 'pool_exhausted') return true;
   if (isConnectionLoss(candidate)) return true;
   const msg = getMessage(candidate);
   return !quotesPath(msg) && TRANSIENT_RELEASE_MESSAGE_RE.test(msg);
@@ -335,9 +337,18 @@ async function releaseCycleLockWithRetry(
   owner: { holderPid: number; acquisitionToken: string },
   opts: LockReleaseRetryOpts = {},
 ): Promise<void> {
-  const budgetMs = Math.max(0, opts.budgetMs ?? DEFAULT_LOCK_RELEASE_RETRY_BUDGET_MS);
-  const baseDelayMs = Math.max(1, opts.baseDelayMs ?? DEFAULT_LOCK_RELEASE_RETRY_BASE_MS);
-  const maxDelayMs = Math.max(baseDelayMs, opts.maxDelayMs ?? DEFAULT_LOCK_RELEASE_RETRY_MAX_MS);
+  const budgetMs =
+    typeof opts.budgetMs === 'number' && Number.isFinite(opts.budgetMs)
+      ? Math.max(0, opts.budgetMs)
+      : DEFAULT_LOCK_RELEASE_RETRY_BUDGET_MS;
+  const baseDelayMs =
+    typeof opts.baseDelayMs === 'number' && Number.isFinite(opts.baseDelayMs)
+      ? Math.max(1, opts.baseDelayMs)
+      : DEFAULT_LOCK_RELEASE_RETRY_BASE_MS;
+  const maxDelayMs =
+    typeof opts.maxDelayMs === 'number' && Number.isFinite(opts.maxDelayMs)
+      ? Math.max(baseDelayMs, opts.maxDelayMs)
+      : Math.max(baseDelayMs, DEFAULT_LOCK_RELEASE_RETRY_MAX_MS);
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const now = opts.now ?? (() => performance.now());
   const deadline = now() + budgetMs;

@@ -145,6 +145,11 @@ describe('db-lock release transient retry (#12121)', () => {
       { label: '57P02', make: () => codedError('terminating connection because of crash of another server process', '57P02') },
       { label: '57P03', make: () => codedError('the database system is shutting down', '57P03') },
       { label: '53300', make: () => codedError('too many clients already', '53300') },
+      { label: 'Supavisor XX000 EMAXCONN', make: () => codedError('(EMAXCONN) max client connections reached, limit: 200', 'XX000') },
+      { label: 'Supavisor XX000 MaxClientsInSessionMode', make: () => codedError('MaxClientsInSessionMode: max clients reached - in Session mode max clients are limited to pool_size', 'XX000') },
+      { label: 'GBrainError pool exhausted', make: () => new GBrainError('Cannot connect to database (pool exhausted)', 'pooler limit reached', 'retry') },
+      { label: 'message-only too many clients', make: () => new Error('FATAL: sorry, too many clients already') },
+      { label: 'message-only reserved slots', make: () => new Error('FATAL: remaining connection slots are reserved for non-replication superuser connections') },
       { label: 'vanished Unix socket', make: () => codedError('connect ENOENT /var/run/postgresql/.s.PGSQL.5432', 'ENOENT', { syscall: 'connect' }) },
       {
         label: 'AggregateError ECONNREFUSED',
@@ -241,6 +246,9 @@ describe('db-lock release transient retry (#12121)', () => {
     const nonRetryableErrors: Array<{ label: string; make: () => unknown }> = [
       { label: 'CONNECTION_ENDED', make: () => codedError('write CONNECTION_ENDED 127.0.0.1:5432', 'CONNECTION_ENDED') },
       { label: 'wrapped CONNECTION_ENDED', make: () => new Error('release failed', { cause: codedError('write CONNECTION_ENDED 127.0.0.1:5432', 'CONNECTION_ENDED') }) },
+      { label: 'transient outer wrapping CONNECTION_ENDED', make: () => Object.assign(new Error('read ECONNRESET', { cause: codedError('write CONNECTION_ENDED 127.0.0.1:5432', 'CONNECTION_ENDED') }), { code: 'ECONNRESET' }) },
+      { label: 'mixed AggregateError ECONNRESET + CONNECTION_ENDED', make: () => new AggregateError([codedError('read ECONNRESET', 'ECONNRESET'), codedError('write CONNECTION_ENDED 127.0.0.1:5432', 'CONNECTION_ENDED')], 'mixed') },
+      { label: 'cyclic cause non-transient', make: () => { const e = codedError('permission denied', '42501') as Error & { cause?: unknown }; e.cause = e; return e; } },
       { label: 'ended transaction CONNECTION_CLOSED', make: () => codedError('CONNECTION_CLOSED: Transaction has ended', 'CONNECTION_CLOSED') },
       { label: 'No database connection GBrainError', make: () => new GBrainError('No database connection', 'connect() has not been called', 'connect first') },
       { label: 'PGLite not connected', make: () => new Error('PGLite not connected. Call connect() first.') },
@@ -278,32 +286,76 @@ describe('db-lock release transient retry (#12121)', () => {
     }
   });
 
-  test('fails fast on a real disconnected engine without sleeping through the retry budget', async () => {
+  test('fails fast on a real disconnected engine with exactly 1 attempt', async () => {
     const pglite = disposablePglite!;
-    const lock = await tryAcquireDbLock(pglite, 'test-release-real-disconnect-pglite', 5);
+    const { proxy: pgLiteProxy, getAttempts: getPgliteAttempts } = withReleaseFaults(
+      pglite,
+      (_attempt, realRelease, id, opts) => realRelease(id, opts),
+    );
+    const lock = await tryAcquireDbLock(pgLiteProxy, 'test-release-real-disconnect-pglite', 5);
     expect(lock).not.toBeNull();
     await pglite.disconnect();
 
-    const started = performance.now();
     await expect(lock!.release()).rejects.toThrow(/PGLite not connected/i);
-    expect(performance.now() - started).toBeLessThan(500);
+    expect(getPgliteAttempts()).toBe(1);
 
     const pgFixture = fixtures.find(f => f.kind === 'postgres');
     if (pgFixture?.databaseUrl) {
       const pg = new PostgresEngine();
       await pg.connect({ database_url: pgFixture.databaseUrl, poolSize: 2 });
-      const pgLock = await tryAcquireDbLock(pg, 'test-release-real-disconnect-pg', 5);
+      const { proxy: pgProxy, getAttempts: getPgAttempts } = withReleaseFaults(
+        pg,
+        (_attempt, realRelease, id, opts) => realRelease(id, opts),
+      );
+      const pgLock = await tryAcquireDbLock(pgProxy, 'test-release-real-disconnect-pg', 5);
       expect(pgLock).not.toBeNull();
       await pg.disconnect();
 
-      const pgStarted = performance.now();
       await expect(pgLock!.release()).rejects.toThrow(/No database connection|CONNECTION_ENDED/i);
-      expect(performance.now() - pgStarted).toBeLessThan(500);
+      expect(getPgAttempts()).toBe(1);
 
       await pgFixture.engine.releaseCycleLock('test-release-real-disconnect-pg', {
         holderPid: process.pid,
         acquisitionToken: pgLock!.acquisitionToken,
       });
+    }
+  });
+
+  test('handles budgetMs: 0 (no retry) and non-finite retry opts (falls back to bounded defaults)', async () => {
+    for (const { engine, kind } of fixtures) {
+      const zeroClock = makeFakeClock();
+      const zeroId = `test-release-budget-zero-${kind}`;
+      const zeroFaults = withReleaseFaults(engine, async () => {
+        throw codedError('read ECONNRESET', 'ECONNRESET');
+      });
+      const zeroHandle = await tryAcquireDbLock(zeroFaults.proxy, zeroId, 5, {
+        releaseRetry: { budgetMs: 0, baseDelayMs: 50, maxDelayMs: 200, sleep: zeroClock.sleep, now: zeroClock.now },
+      });
+      expect(zeroHandle).not.toBeNull();
+      await expect(zeroHandle!.release()).rejects.toThrow(/ECONNRESET/);
+      expect(zeroFaults.getAttempts()).toBe(1);
+      expect(zeroClock.sleeps).toEqual([]);
+      await engine.releaseCycleLock(zeroId, { holderPid: process.pid, acquisitionToken: zeroHandle!.acquisitionToken });
+
+      const nanClock = makeFakeClock();
+      const nanId = `test-release-budget-nan-${kind}`;
+      const nanFaults = withReleaseFaults(engine, async () => {
+        throw codedError('read ECONNRESET', 'ECONNRESET');
+      });
+      const nanHandle = await tryAcquireDbLock(nanFaults.proxy, nanId, 5, {
+        releaseRetry: {
+          budgetMs: Number.NaN,
+          baseDelayMs: Number.POSITIVE_INFINITY,
+          maxDelayMs: Number.NaN,
+          sleep: nanClock.sleep,
+          now: nanClock.now,
+        },
+      });
+      expect(nanHandle).not.toBeNull();
+      await expect(nanHandle!.release()).rejects.toThrow(/ECONNRESET/);
+      expect(nanClock.sleeps.reduce((a, b) => a + b, 0)).toBe(15_000);
+      expect(nanFaults.getAttempts()).toBe(19);
+      await engine.releaseCycleLock(nanId, { holderPid: process.pid, acquisitionToken: nanHandle!.acquisitionToken });
     }
   });
 
