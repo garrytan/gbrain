@@ -463,7 +463,8 @@ try {
   // Seed ACL & visibility canary pages (private + cross-source)
   const privateCanaryToken = 'synth_private_canary_9901';
   const crossSourceCanaryToken = 'synth_cross_source_canary_9902';
-  const canaryVec = '[' + Array.from(embedSyntheticQueryText(privateCanaryToken, DIMS, SEED), x => x.toFixed(5)).join(',') + ']';
+  const privateCanaryVec = '[' + Array.from(embedSyntheticQueryText(privateCanaryToken, DIMS, SEED), x => x.toFixed(5)).join(',') + ']';
+  const crossSourceCanaryVec = '[' + Array.from(embedSyntheticQueryText(crossSourceCanaryToken, DIMS, SEED), x => x.toFixed(5)).join(',') + ']';
   await controlEngine.executeRaw(
     "INSERT INTO pages (slug, source_id, type, title, compiled_truth, frontmatter, knowledge_revision, text_projection_revision, chunker_version) VALUES " +
     `('synth/private/canary-0', $1, 'note', 'Private Canary', $2, '{"visibility":"private"}'::jsonb, '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4), ` +
@@ -472,8 +473,10 @@ try {
   );
   await controlEngine.executeRaw(
     "INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source, model, embedded_at, embedded_text_hash, embedding) " +
-    "SELECT id, 0, compiled_truth, 'compiled_truth', $1, now(), md5(compiled_truth), $2::vector FROM pages WHERE slug IN ('synth/private/canary-0', 'synth/cross/canary-1')",
-    [MODEL, canaryVec],
+    "SELECT id, 0, compiled_truth, 'compiled_truth', $1, now(), md5(compiled_truth), " +
+    "CASE WHEN slug = 'synth/private/canary-0' THEN $2::vector ELSE $3::vector END " +
+    "FROM pages WHERE slug IN ('synth/private/canary-0', 'synth/cross/canary-1')",
+    [MODEL, privateCanaryVec, crossSourceCanaryVec],
   );
 
   // Seed synthetic facts for recall queries
