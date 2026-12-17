@@ -53,9 +53,11 @@ import { readFileSync } from 'node:fs';
 /** The content-repair lane's command word (#6377): parsed like a kind, dispatched to repair-content.ts, never a RepairKind. */
 export const CONTENT_LANE = 'content';
 export const BACKFILL_ATTENDED_LANE = 'backfill-attended';
+export const CHUNK_FTS_LANE = 'chunk-fts';
 const REPAIR_CONTENT_HELP = `       gbrain repair content [--source <id>] [--only <path>]... [--skip <path>]... [--no-llm] [--max-usd <n>] [--diff]
                              [--apply [--expect <hash>[,<hash>]]] [--json]`;
 const REPAIR_BACKFILL_ATTENDED_HELP = '       gbrain repair backfill-attended [--source <id>] [--batch-size <n>] [--limit <n>] [--after <page-id>] [--apply] [--json]';
+const REPAIR_CHUNK_FTS_HELP = '       gbrain repair chunk-fts [--batch-size <n>] [--apply | --dry-run] [--json]';
 const REPAIR_BACKFILL_ATTENDED_SUMMARY = `  backfill-attended
                Deterministic, zero-LLM backfill of missing person --attended--> meeting/transcript edges from
                frontmatter (attendees, participants, people, speakers) and Markdown headers/speakers. Dry-run by default;
@@ -130,6 +132,7 @@ ${REPAIR_CONTACTS_HELP}
        gbrain repair prune-noisy-mentions [--source <id>] [--batch-size <n>] [--limit <n>] [--dry-run | --apply] [--json]
 ${REPAIR_CONTENT_HELP}
 ${REPAIR_BACKFILL_ATTENDED_HELP}
+${REPAIR_CHUNK_FTS_HELP}
 
 Repair residual damage that \`gbrain doctor\` reports. Dry run unless --apply.
 
@@ -272,7 +275,7 @@ const KIND_FLAGS: Record<string, readonly string[]> = {
   '--kind': ['generations'], '--mode': ['generations'], '--run': ['generations'], '--key': ['generations'], '--generation': ['generations'], '--day': ['fact-claim-dates'], '--rules': ['secret-spans'],
   '--cwd': ['agent-session-facts'], '--session': ['agent-session-facts'], '--principal': ['agent-session-facts'],
   '--readers': ['visibility'], '--slugs-file': ['visibility'], '--allow-without-owner': ['visibility'], '--propose': ['visibility'], '--out': ['visibility'],
-  '--batch-size': ['prune-noisy-mentions', BACKFILL_ATTENDED_LANE],
+  '--batch-size': ['prune-noisy-mentions', BACKFILL_ATTENDED_LANE, CHUNK_FTS_LANE],
 };
 const VALUE_EXAMPLES: Record<string, string> = { '--source': 'default', '--limit': '50', '--expect': 'PLAN_HASH', '--only': 'notes/a.md', '--skip': 'notes/a.md',
   '--slug': 'notes/a', '--max-usd': '0.50', '--prefer': 'file', '--request': 'REQUEST_UUID', '--class': 'review_required', '--since': '7d', '--side': 'deleted', '--state': 'tombstone_edited', '--keep': 'prior',
@@ -523,6 +526,13 @@ export function parseRepairArgs(args: string[]): RepairArgs {
           'Pass --batch-size as a positive whole number up to 500, e.g. --batch-size 100.');
       }
       parsed.batchSize = Number(batchSizeText);
+    } else if (parsed.kind === CHUNK_FTS_LANE) {
+      const n = Number(batchSizeText);
+      if (!/^[1-9]\d{0,4}$/.test(batchSizeText) || !Number.isSafeInteger(n) || n < 100 || n > 10_000) {
+        throw opError('invalid_params', `--batch-size must be an integer between 100 and 10000 (got "${batchSizeText}").`,
+          'Pass --batch-size as an integer between 100 and 10000, e.g. --batch-size 2000.');
+      }
+      parsed.batchSize = n;
     } else {
       const parsedBatch = Number(batchSizeText);
       if (!/^[1-9]\d{0,6}$/.test(batchSizeText) || !Number.isSafeInteger(parsedBatch) || parsedBatch < 1 || parsedBatch > MAX_PRUNE_BATCH_SIZE) {
@@ -719,8 +729,14 @@ export async function runRepairCommand(engine: BrainEngine, args: string[]): Pro
     await runRepairBackfillAttendedCommand(engine, { apply, json, source, batchSize, limit, afterPage });
     return;
   }
+  if (kind === CHUNK_FTS_LANE) {
+    if (all) throw opError('invalid_params', 'Pass either chunk-fts or --all, not both.', 'Drop --all to run chunk-fts, or drop chunk-fts to run every automatic kind.');
+    const { runRepairChunkFtsCommand } = await import('./repair-chunk-fts.ts');
+    await runRepairChunkFtsCommand(engine, { apply, json, batchSize });
+    return;
+  }
   if (kind && !REPAIR_KINDS.includes(kind as RepairKind)) {
-    throw new OperationError('invalid_params', `Unknown repair kind '${kind}'.`, `Kinds: ${REPAIR_KINDS.join(', ')}; lanes: ${CONTENT_LANE}, ${BACKFILL_ATTENDED_LANE}.`);
+    throw new OperationError('invalid_params', `Unknown repair kind '${kind}'.`, `Kinds: ${REPAIR_KINDS.join(', ')}; lanes: ${CONTENT_LANE}, ${BACKFILL_ATTENDED_LANE}, ${CHUNK_FTS_LANE}.`);
   }
   if (kind && all) throw invalid('Pass either a kind or --all, not both.', `Drop --all to repair only ${kind}, or drop ${kind} to run every automatic kind.`,
     ['gbrain', 'repair', kind, ...(source ? ['--source', source] : []), '--json']);
