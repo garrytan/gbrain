@@ -3341,3 +3341,28 @@ fn pass10_derived_page_type_acl_private_nobody_custom_fm_and_merge_key() {
     );
     assert!(!dest_nb.exists());
 }
+
+#[test]
+fn pass11_poison_external_ro_latches_in_memory_without_mutating_disk_or_writer() {
+    use gbrain_next_storage::{
+        OpenMode, OpenOptions as StorageOpenOptions, POISON_MARKER_FILE_NAME, Storage, StorageError,
+    };
+    let dir = tempdir().unwrap();
+    let rw = Storage::open(dir.path(), StorageOpenOptions::default()).unwrap();
+    let ro_opts = StorageOpenOptions {
+        mode: OpenMode::ReadOnly,
+        ..StorageOpenOptions::default()
+    };
+    let ro = Storage::open(dir.path(), ro_opts).unwrap();
+
+    let err = ro.poison_external("ro_read_io", "simulated ro pread EIO");
+    assert!(matches!(err, StorageError::KernelPoisoned { .. }));
+    assert!(ro.is_poisoned());
+    assert!(matches!(
+        ro.health(),
+        Err(StorageError::KernelPoisoned { .. })
+    ));
+    assert!(!dir.path().join(POISON_MARKER_FILE_NAME).exists());
+    assert!(!rw.is_poisoned());
+    assert!(rw.health().is_ok());
+}
