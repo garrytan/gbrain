@@ -10,21 +10,21 @@ use gbrain_next_storage::{DurabilityMode, OpenMode, OpenOptions as StorageOpenOp
 #[must_use]
 #[derive(Debug, Clone)]
 pub struct OpenOptions {
-    /// Read-write (default) or read-only open mode.
+    /// `mode`.
     pub mode: OpenMode,
-    /// Durability contract (`FullSync` by default; `Barrier` requires explicit opt-in).
+    /// `durability`.
     pub durability: DurabilityMode,
-    /// Create `store.redb` when absent in read-write mode.
+    /// `create_if_missing`.
     pub create_if_missing: bool,
-    /// Read cache budget for `redb` (default 8 MiB).
+    /// `redb_read_cache_bytes`.
     pub redb_read_cache_bytes: usize,
-    /// Auto-compact after buffered delta chunks reach this threshold (`0` disables).
+    /// `auto_compact_chunk_threshold`.
     pub auto_compact_chunk_threshold: u64,
-    /// Auto-compact after buffered delta bytes reach this threshold (`0` disables).
+    /// `auto_compact_bytes_threshold`.
     pub auto_compact_bytes_threshold: u64,
-    /// Corrupt segment recovery policy.
+    /// `corrupt_recovery`.
     pub corrupt_recovery: CorruptRecoveryPolicy,
-    /// Catch up derived lexical index on open.
+    /// `sync_on_open`.
     pub sync_on_open: bool,
 }
 
@@ -44,7 +44,7 @@ impl Default for OpenOptions {
 }
 
 impl OpenOptions {
-    /// Read-only options (never takes `.gbrain-owner.lock` and never creates files).
+    /// `read_only`.
     pub fn read_only() -> Self {
         Self {
             mode: OpenMode::ReadOnly,
@@ -52,13 +52,12 @@ impl OpenOptions {
             ..Self::default()
         }
     }
-    /// Sets durability mode (`FullSync` or `Barrier`).
+    /// `with_durability`.
     pub const fn with_durability(mut self, durability: DurabilityMode) -> Self {
         self.durability = durability;
         self
     }
-
-    /// Sets auto-compaction thresholds (`0` disables automatic compaction).
+    /// `with_auto_compact`.
     pub const fn with_auto_compact(mut self, chunks: u64, bytes: u64) -> Self {
         self.auto_compact_chunk_threshold = chunks;
         self.auto_compact_bytes_threshold = bytes;
@@ -74,10 +73,16 @@ impl OpenOptions {
         }
     }
     pub(crate) fn to_index_options(&self) -> IndexOptions {
+        let manual =
+            self.auto_compact_chunk_threshold == 0 && self.auto_compact_bytes_threshold == 0;
         IndexOptions {
             compact_chunk_threshold: self.auto_compact_chunk_threshold.max(1),
             compact_bytes_threshold: self.auto_compact_bytes_threshold.max(1),
-            compaction_mode: CompactionMode::Manual,
+            compaction_mode: if manual {
+                CompactionMode::Manual
+            } else {
+                CompactionMode::OpportunisticInline
+            },
             corrupt_recovery: self.corrupt_recovery,
             redb_read_cache_bytes: self.redb_read_cache_bytes,
             ..IndexOptions::default()

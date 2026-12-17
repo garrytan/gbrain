@@ -229,7 +229,7 @@ fn crud_slice_links_timeline_w32_and_alias_w186() {
     let dir = tempdir().unwrap();
     let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
     let local = brain.local();
-    let ts = TimestampUs::new(1_700_000_000_000_000).unwrap();
+    let ts = TimestampUs::new(1_700_000_000 * 1_000_000).unwrap();
 
     let mut p1 = PutPageRequest::new(
         src("notes"),
@@ -513,4 +513,464 @@ fn remote_envelope_scrubs_paths_and_poison_never_exits() {
     assert!(!remote_env.message.contains("/home/alice"));
     assert!(!remote_env.message.contains("poison-99.json"));
     assert_eq!(remote_env.correlation_id.as_deref(), Some("corr-99"));
+}
+
+#[test]
+fn frontmatter_acl_preserved_and_remote_cannot_overwrite_hidden_pages() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+
+    // Frontmatter is_private: true must be preserved (not overwritten by public default)
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("fm-secret"),
+            "FM Secret",
+            "---\nprivate: true\n---\n# Secret\n\nConfidential fm_secret_tok99.",
+        ))
+        .unwrap();
+
+    let anon = brain.remote_anonymous();
+    assert_eq!(
+        anon.get_page(&src("notes"), &slug("fm-secret"))
+            .unwrap_err()
+            .code(),
+        "not_found"
+    );
+    assert_eq!(
+        anon.search(&SearchRequest::new("fm_secret_tok99", 5))
+            .unwrap()
+            .hits
+            .len(),
+        0
+    );
+
+    // Remote caller attempting to overwrite hidden slug gets permission_denied and leaves body intact
+    let err = anon
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("fm-secret"),
+            "Hijacked",
+            "# Hijacked\n\nPublic overwrite attempt.",
+        ))
+        .unwrap_err();
+    assert_eq!(err.code(), "permission_denied");
+    assert!(
+        local
+            .get_page(&src("notes"), &slug("fm-secret"))
+            .unwrap()
+            .body
+            .contains("fm_secret_tok99")
+    );
+
+    // Remote caller attempting remember on hidden slug is also refused
+    let rerr = anon
+        .remember(
+            (&src("notes"), &slug("fm-secret")),
+            "Injected claim",
+            "fact",
+            "user_said",
+            "mcp",
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(rerr.code(), "permission_denied");
+
+    // Remote caller attempting to supply policy_key or member_owner_id is refused
+    let mut bad = PutPageRequest::new(src("notes"), slug("pub-try"), "Pub", "# Pub");
+    bad.member_owner_id = Some("member:mallory".into());
+    assert_eq!(anon.put_page(bad).unwrap_err().code(), "permission_denied");
+}
+
+#[test]
+fn idempotency_conflict_and_caller_isolation() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    let rid = RequestId::new("shared-req-1").unwrap();
+
+    let mut req1 = PutPageRequest::new(src("notes"), slug("idem-a"), "A", "# A\nFirst body.");
+    req1.request_id = Some(rid.clone());
+    let first = local.put_page(req1.clone()).unwrap();
+    assert!(!first.idempotent_replay);
+
+    // Exact replay returns original page_id and epoch
+    let rep = local.put_page(req1).unwrap();
+    assert!(rep.idempotent_replay);
+    assert_eq!(rep.page_id, first.page_id);
+    assert_eq!(rep.epoch, first.epoch);
+
+    // Conflicting payload with same request_id MUST return invalid_params (conflict), never fake replay
+    let mut conflict_req =
+        PutPageRequest::new(src("notes"), slug("idem-a"), "A", "# A\nDifferent body.");
+    conflict_req.request_id = Some(rid.clone());
+    let cerr = local.put_page(conflict_req).unwrap_err();
+    assert_eq!(cerr.code(), "invalid_params");
+    assert_eq!(cerr.reason(), Some("conflict"));
+
+    // Local cannot use reserved rmt: prefix
+    let mut bad_pfx = PutPageRequest::new(src("notes"), slug("idem-b"), "B", "# B");
+    bad_pfx.request_id = Some(RequestId::new("rmt:forged").unwrap());
+    assert_eq!(
+        local.put_page(bad_pfx).unwrap_err().code(),
+        "invalid_params"
+    );
+
+    // Caller isolation: remote Alice's request_id is invisible to remote Bob and omits payload_sha256
+    let alice = brain
+        .remote_from_wire(WireCallerAccess {
+            identity: vec![Principal::parse_strict("member:alice-example").unwrap()],
+            ..WireCallerAccess::default()
+        })
+        .unwrap();
+    let bob = brain
+        .remote_from_wire(WireCallerAccess {
+            identity: vec![Principal::parse_strict("member:bob-example").unwrap()],
+            ..WireCallerAccess::default()
+        })
+        .unwrap();
+    let mut areq = PutPageRequest::new(src("notes"), slug("alice-pub"), "Alice", "# Alice");
+    areq.request_id = Some(RequestId::new("caller-req-1").unwrap());
+    alice.put_page(areq).unwrap();
+
+    let awr = alice.write_request("caller-req-1").unwrap();
+    assert_eq!(awr.status, "committed");
+    assert!(awr.payload_sha256.is_none());
+    assert_eq!(
+        bob.write_request("caller-req-1").unwrap().status,
+        "not_found"
+    );
+}
+
+#[test]
+fn concurrent_rmw_and_commit_batch_watermarks() {
+    use gbrain_next_domain::{ChunkId, PageId};
+    use gbrain_next_storage::{ChunkWriteInput, PageWriteInput, SectionSpan, WriteBatch, WriteOp};
+
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("hub"),
+            "Hub",
+            "# Hub\n\nCentral page.",
+        ))
+        .unwrap();
+
+    // 4 concurrent threads adding distinct aliases and links must not lose updates
+    let mut handles = Vec::new();
+    for i in 0..4 {
+        let b = brain.clone();
+        handles.push(std::thread::spawn(move || {
+            let l = b.local();
+            l.add_alias(&src("notes"), &slug("hub"), &format!("Hub Alias {i}"), None)
+                .unwrap();
+            l.add_link(
+                &src("notes"),
+                &slug("hub"),
+                None,
+                &slug(&format!("target-{i}")),
+                "references",
+                None,
+            )
+            .unwrap();
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    let doc = local.get_page(&src("notes"), &slug("hub")).unwrap();
+    assert_eq!(doc.aliases.len(), 4);
+    assert_eq!(doc.links.len(), 4);
+
+    // commit_batch with high page_id/chunk_id must advance watermarks so next put_page never collides
+    let body = "# High\n\nHigh id page.".to_owned();
+    let up = PageWriteInput {
+        page_id: PageId::new(500).unwrap(),
+        source_id: src("notes"),
+        slug: slug("high-id"),
+        title: SafeText::new("High").unwrap(),
+        member_owner_id: None,
+        page_type: SafeText::new("note").unwrap(),
+        policy: PolicyKey::public_world(src("notes")),
+        effective_date_us: TimestampUs::new(1_700_000_000 * 1_000_000).unwrap(),
+        sections: vec![SectionSpan {
+            section_id: 0,
+            byte_start: 0,
+            byte_end: body.len() as u32,
+        }],
+        chunks: vec![ChunkWriteInput {
+            chunk_id: ChunkId::new(900).unwrap(),
+            section_id: 0,
+            byte_start: 0,
+            byte_end: body.len() as u32,
+            doc_len: 4,
+        }],
+        body,
+        links: Vec::new(),
+        aliases: Vec::new(),
+    };
+    local
+        .commit_batch(&WriteBatch {
+            request_id: RequestId::new("raw-high-1").unwrap(),
+            ops: vec![WriteOp::UpsertPage(Box::new(up))],
+        })
+        .unwrap();
+
+    let next_put = local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("after-batch"),
+            "After",
+            "# After\n\nNo id collision.",
+        ))
+        .unwrap();
+    assert!(next_put.page_id.get() > 500);
+}
+
+#[test]
+fn edit_drops_removed_wikilinks_and_remove_link_mentions_unlinks_body() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("src-doc"),
+            "Src",
+            "# Src\n\nMentions [[beta-doc]] and [[gamma-doc]].",
+        ))
+        .unwrap();
+    local
+        .add_link(
+            &src("notes"),
+            &slug("src-doc"),
+            None,
+            &slug("explicit-doc"),
+            "references",
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        local
+            .links_from(&src("notes"), &slug("src-doc"))
+            .unwrap()
+            .len(),
+        3
+    );
+
+    // Editing body to remove [[gamma-doc]] must drop gamma-doc link while keeping explicit-doc
+    local
+        .edit_page(
+            &src("notes"),
+            &slug("src-doc"),
+            Some("and [[gamma-doc]]"),
+            "only",
+            None,
+        )
+        .unwrap();
+    let links = local.links_from(&src("notes"), &slug("src-doc")).unwrap();
+    assert_eq!(links.len(), 2);
+    assert!(!links.iter().any(|l| l.to_slug.as_str() == "gamma-doc"));
+    assert!(links.iter().any(|l| l.to_slug.as_str() == "explicit-doc"));
+
+    // remove_link(..., "mentions") must unlink [[beta-doc]] in body so it does not resurrect
+    local
+        .remove_link(
+            &src("notes"),
+            &slug("src-doc"),
+            None,
+            &slug("beta-doc"),
+            "mentions",
+            None,
+        )
+        .unwrap();
+    let links_after = local.links_from(&src("notes"), &slug("src-doc")).unwrap();
+    assert_eq!(links_after.len(), 1);
+    assert_eq!(links_after[0].to_slug.as_str(), "explicit-doc");
+    assert!(
+        !local
+            .get_page(&src("notes"), &slug("src-doc"))
+            .unwrap()
+            .body
+            .contains("[[beta-doc]]")
+    );
+}
+
+#[test]
+fn forget_redacts_claim_from_recall_sanitizes_cells_and_soft_delete_can_purge() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+
+    local
+        .remember(
+            (&src("people"), &slug("alice-example")),
+            "Secret unicorn_tok_7731 | pipe\nnewline ~~strike~~",
+            "fact",
+            "user_said",
+            "chat | 1",
+            None,
+        )
+        .unwrap();
+    assert_ne!(
+        local
+            .search(&SearchRequest::new("unicorn_tok_7731", 5))
+            .unwrap()
+            .hits
+            .len(),
+        0
+    );
+
+    // Forget must redact claim text so BM25 recall no longer returns forgotten token
+    let fgt = local
+        .forget(
+            &src("people"),
+            &slug("alice-example"),
+            "unicorn_tok_7731",
+            "retracted",
+            None,
+        )
+        .unwrap();
+    assert_eq!(fgt.withdrawn_count, 1);
+    assert_eq!(
+        local
+            .search(&SearchRequest::new("unicorn_tok_7731", 5))
+            .unwrap()
+            .hits
+            .len(),
+        0
+    );
+    // Re-remembering same sanitized claim must still fail with fact_withdrawn
+    assert_eq!(
+        local
+            .remember(
+                (&src("people"), &slug("alice-example")),
+                "Secret unicorn_tok_7731 | pipe\nnewline ~~strike~~",
+                "fact",
+                "user_said",
+                "chat | 1",
+                None,
+            )
+            .unwrap_err()
+            .code(),
+        "fact_withdrawn"
+    );
+
+    // Soft-deleted page MUST still be purgeable with confirm_purge: true
+    local
+        .delete_page(
+            &src("people"),
+            &slug("alice-example"),
+            DeleteMode::Soft,
+            None,
+        )
+        .unwrap();
+    let purged = local
+        .delete_page(
+            &src("people"),
+            &slug("alice-example"),
+            DeleteMode::Purge {
+                confirm_purge: true,
+            },
+            None,
+        )
+        .unwrap();
+    assert!(purged.purged);
+}
+
+#[test]
+fn export_preserves_acl_dotted_slugs_strips_frontmatter_and_rejects_folder_rules() {
+    use gbrain_next_domain::QualifiedRuleId;
+
+    let dir = tempdir().unwrap();
+    let exp_dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+
+    let mut p1 = PutPageRequest::new(
+        src("notes"),
+        slug("v1.2"),
+        "Release 1.2",
+        "---\nslug: old\n---\n# Release 1.2\n\nBody 1.2.",
+    );
+    let mut pol = PolicyKey::public_world(src("notes"));
+    pol.is_private = true;
+    pol.page_readers = PageReaders::AllowList(vec![
+        Principal::parse_strict("member:alice-example").unwrap(),
+    ]);
+    p1.policy_key = Some(pol);
+    local.put_page(p1).unwrap();
+
+    local
+        .put_page(PutPageRequest::new(
+            src("notes"),
+            slug("v1.3"),
+            "Release 1.3",
+            "# Release 1.3\n\nBody 1.3.",
+        ))
+        .unwrap();
+
+    let rep = local.export_dir(exp_dir.path(), None).unwrap();
+    assert_eq!(rep.pages_exported, 2);
+    let md12 = fs::read_to_string(exp_dir.path().join("notes/v1.2.md")).unwrap();
+    let md13 = fs::read_to_string(exp_dir.path().join("notes/v1.3.md")).unwrap();
+    assert!(md12.contains("private: true"));
+    assert!(md12.contains("member:alice-example"));
+    assert_eq!(
+        md12.matches("---\n").count(),
+        2,
+        "must not duplicate frontmatter: {md12}"
+    );
+    assert!(md13.contains("Body 1.3."));
+    // Re-importing exported Markdown into a fresh brain must preserve private: true + readable_by
+    let reimp_dir = tempdir().unwrap();
+    let reimp_brain = Brain::open(reimp_dir.path(), OpenOptions::default()).unwrap();
+    reimp_brain
+        .import_dir(
+            &exp_dir.path().join("notes"),
+            &IngestOptions::new(src("notes"), SafeText::new("reimp-1").unwrap()),
+        )
+        .unwrap();
+    assert_eq!(
+        reimp_brain
+            .remote_anonymous()
+            .get_page(&src("notes"), &slug("v1.2"))
+            .unwrap_err()
+            .code(),
+        "not_found"
+    );
+    assert!(
+        reimp_brain
+            .remote_anonymous()
+            .get_page(&src("notes"), &slug("v1.3"))
+            .is_ok()
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = fs::metadata(exp_dir.path().join("notes/v1.2.md"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    // Pages with folder_rule_ids must be refused explicitly rather than silently dropping folder ACLs
+    let mut fpage = PutPageRequest::new(src("notes"), slug("folder-acl"), "Folder", "# Folder");
+    let mut fpol = PolicyKey::public_world(src("notes"));
+    fpol.folder_rule_ids
+        .push(QualifiedRuleId::new("notes:rule-1").unwrap());
+    fpage.policy_key = Some(fpol);
+    local.put_page(fpage).unwrap();
+
+    let exp_dir2 = tempdir().unwrap();
+    let err = local.export_dir(exp_dir2.path(), None).unwrap_err();
+    assert_eq!(err.code(), "engine_capability_missing");
+    assert_eq!(err.reason(), Some("folder_acl_export"));
 }

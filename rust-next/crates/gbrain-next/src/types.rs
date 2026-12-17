@@ -12,25 +12,27 @@ use serde::{Deserialize, Serialize};
 /// Input payload for upserting a page (`put_page`).
 #[derive(Debug, Clone)]
 pub struct PutPageRequest {
-    /// Source namespace.
+    /// `source`.
     pub source: SourceNamespace,
-    /// Page slug.
+    /// `slug`.
     pub slug: PageSlug,
-    /// Page type tag.
+    /// `page_type`.
     pub page_type: String,
-    /// Display title.
+    /// `title`.
     pub title: String,
-    /// Markdown body.
+    /// `body`.
     pub body: String,
-    /// Explicit policy key (defaults to public workspace policy).
+    /// `policy_key`.
     pub policy_key: Option<PolicyKey>,
-    /// Explicit aliases.
+    /// `member_owner_id`.
+    pub member_owner_id: Option<String>,
+    /// `aliases`.
     pub aliases: Vec<String>,
-    /// Explicit outbound links.
+    /// `extra_links`.
     pub extra_links: Vec<LinkWriteInput>,
-    /// Explicit idempotency `request_id`.
+    /// `request_id`.
     pub request_id: Option<RequestId>,
-    /// Explicit effective timestamp (UTC us).
+    /// `updated_at_us`.
     pub updated_at_us: Option<TimestampUs>,
 }
 
@@ -49,6 +51,7 @@ impl PutPageRequest {
             title: title.into(),
             body: body.into(),
             policy_key: None,
+            member_owner_id: None,
             aliases: Vec::new(),
             extra_links: Vec::new(),
             request_id: None,
@@ -60,57 +63,57 @@ impl PutPageRequest {
 /// Receipt returned by `put_page`, `edit_page`, `add_link`, `remove_link`, and `add_alias`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PutPageReceipt {
-    /// Committed `request_id`.
+    /// `request_id`.
     pub request_id: String,
-    /// Storage page id.
+    /// `page_id`.
     pub page_id: PageId,
-    /// Source namespace.
+    /// `source`.
     pub source: String,
-    /// Page slug.
+    /// `slug`.
     pub slug: String,
-    /// Committed epoch.
+    /// `epoch`.
     pub epoch: u64,
-    /// True iff replayed from an identical `request_id`.
+    /// `idempotent_replay`.
     pub idempotent_replay: bool,
-    /// True iff full-sync durable.
+    /// `durable`.
     pub durable: bool,
-    /// Indexed chunk count.
+    /// `chunk_count`.
     pub chunk_count: u32,
-    /// Outbound link count.
+    /// `link_count`.
     pub link_count: u32,
-    /// True iff automatic compaction ran.
+    /// `auto_compacted`.
     pub auto_compacted: bool,
 }
 
 /// Hydrated page document returned by `get_page`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageDocument {
-    /// Page metadata row.
+    /// `meta`.
     pub meta: PageMetaRow,
-    /// Markdown body.
+    /// `body`.
     pub body: String,
-    /// Visible outbound links.
+    /// `links`.
     pub links: Vec<LinkRow>,
-    /// Aliases bound to this page.
+    /// `aliases`.
     pub aliases: Vec<String>,
 }
 
 /// Bounded slice of a page (`#line=A-B` or `section_id`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PageSlice {
-    /// Page metadata row.
+    /// `meta`.
     pub meta: PageMetaRow,
-    /// 1-based inclusive line range.
+    /// `line_range`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line_range: Option<(usize, usize)>,
-    /// Total lines in body.
+    /// `total_lines`.
     pub total_lines: usize,
-    /// Hydrated section id.
+    /// `section_id`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub section_id: Option<u16>,
-    /// Sliced UTF-8 content.
+    /// `content`.
     pub content: String,
-    /// True iff shorter than full body.
+    /// `truncated`.
     pub truncated: bool,
 }
 
@@ -118,11 +121,11 @@ pub struct PageSlice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeleteMode {
-    /// Reversible soft-delete tombstone.
+    /// `Soft`.
     Soft,
-    /// Irreversible purge (requires `confirm_purge == true`).
+    /// Irreversible purge.
     Purge {
-        /// Explicit caller confirmation flag.
+        /// Explicit confirmation.
         confirm_purge: bool,
     },
 }
@@ -130,75 +133,75 @@ pub enum DeleteMode {
 /// Receipt returned by `delete_page`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteReceipt {
-    /// Committed `request_id`.
+    /// `request_id`.
     pub request_id: String,
-    /// Storage page id.
+    /// `page_id`.
     pub page_id: PageId,
-    /// Source namespace.
+    /// `source`.
     pub source: String,
-    /// Page slug.
+    /// `slug`.
     pub slug: String,
-    /// True iff purged.
+    /// `purged`.
     pub purged: bool,
-    /// Committed epoch.
+    /// `epoch`.
     pub epoch: u64,
-    /// True iff replayed.
+    /// `idempotent_replay`.
     pub idempotent_replay: bool,
-    /// True iff durable.
+    /// `durable`.
     pub durable: bool,
 }
 
 /// Inbound backlink entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BacklinkEntry {
-    /// Referencing page metadata.
+    /// `from`.
     pub from: PageMetaRow,
-    /// Outbound link row.
+    /// `link`.
     pub link: LinkRow,
 }
 
 /// One resolved alias target row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AliasMatch {
-    /// Storage page id.
+    /// `page_id`.
     pub page_id: PageId,
-    /// Source namespace.
+    /// `source`.
     pub source: String,
-    /// Page slug.
+    /// `slug`.
     pub slug: String,
-    /// Page title.
+    /// `title`.
     pub title: String,
-    /// Raw alias string.
+    /// `raw_alias`.
     pub raw_alias: String,
 }
 
 /// Unicode-normalized alias resolution result (`W186`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedAlias {
-    /// Raw input alias.
+    /// `raw_alias`.
     pub raw_alias: String,
-    /// Normalized alias key.
+    /// `normalized_alias`.
     pub normalized_alias: String,
-    /// Matching visible pages.
+    /// `matches`.
     pub matches: Vec<AliasMatch>,
-    /// True iff two or more pages share this alias.
+    /// `collision`.
     pub collision: bool,
 }
 
 /// Durable idempotency receipt returned by `write_request`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WriteRequestReceipt {
-    /// Queried `request_id`.
+    /// `request_id`.
     pub request_id: String,
-    /// `"committed"` or `"not_found"`.
+    /// `status`.
     pub status: String,
-    /// Committed epoch.
+    /// `epoch`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub epoch: Option<u64>,
-    /// Canonical payload SHA-256 hex.
+    /// `payload_sha256`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub payload_sha256: Option<String>,
-    /// Commit timestamp (UTC us).
+    /// `committed_at_us`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub committed_at_us: Option<TimestampUs>,
 }
@@ -206,69 +209,69 @@ pub struct WriteRequestReceipt {
 /// Summary returned by `export_dir`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportReport {
-    /// Live pages exported.
+    /// `pages_exported`.
     pub pages_exported: u64,
-    /// UTF-8 bytes written.
+    /// `bytes_written`.
     pub bytes_written: u64,
 }
 
 /// Diagnostic report returned by `doctor`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrainDoctorReport {
-    /// Overall health flag.
+    /// `ok`.
     pub ok: bool,
-    /// Open mode.
+    /// `mode`.
     pub mode: OpenMode,
-    /// Durability mode.
+    /// `durability_mode`.
     pub durability_mode: DurabilityMode,
-    /// True iff full-sync durable.
+    /// `durable`.
     pub durable: bool,
-    /// Current committed epoch.
+    /// `epoch`.
     pub epoch: u64,
-    /// Total `PAGE_META` rows.
+    /// `page_count`.
     pub page_count: u64,
-    /// Total `CHUNKS` rows.
+    /// `chunk_count`.
     pub chunk_count: u64,
-    /// True iff handle poisoned.
+    /// `poisoned`.
     pub poisoned: bool,
-    /// ABI and schema fingerprint metadata.
+    /// `abi`.
     pub abi: AbiInfo,
-    /// Lexical index stats.
+    /// `index`.
     pub index: IndexStats,
-    /// Structured diagnostic checks.
+    /// `checks`.
     pub checks: Vec<DoctorCheck>,
 }
 
 /// Receipt returned by `remember`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RememberReceipt {
-    /// Committed `request_id`.
+    /// `request_id`.
     pub request_id: String,
-    /// Entity page id.
+    /// `page_id`.
     pub page_id: PageId,
-    /// Entity slug.
+    /// `entity_slug`.
     pub entity_slug: String,
-    /// Canonical claim fingerprint.
+    /// `claim_fingerprint`.
     pub claim_fingerprint: String,
-    /// Fact kind stored.
+    /// `kind`.
     pub kind: String,
-    /// True iff already active.
+    /// `already_present`.
     pub already_present: bool,
-    /// Committed epoch.
+    /// `epoch`.
     pub epoch: u64,
 }
 
 /// Receipt returned by `forget`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForgetReceipt {
-    /// Committed `request_id`.
+    /// `request_id`.
     pub request_id: String,
-    /// Entity slug.
+    /// `entity_slug`.
     pub entity_slug: String,
-    /// Active rows withdrawn.
+    /// `withdrawn_count`.
     pub withdrawn_count: u32,
-    /// Committed epoch.
+    /// `epoch`.
     pub epoch: u64,
-    /// Explicit non-erasure note.
+    /// `erasure_note`.
     pub erasure_note: String,
 }

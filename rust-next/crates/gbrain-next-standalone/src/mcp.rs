@@ -1,17 +1,18 @@
 //! Keyless MCP JSON-RPC 2.0 stdio server (`gbrain-next serve`) and `.gbrain-owner.sock` UDS forwarding.
 
-use std::io::{BufRead, BufReader, Read as _, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use gbrain_next::{
     Brain, DeleteMode, Error, OpenOptions, PutPageRequest, ScopedBrain, TrustBoundary,
 };
 use gbrain_next_domain::{
-    CallerAccess, EXPECTED_SCHEMA_FINGERPRINT_FNV1A, PageSlug, RequestId, SourceNamespace,
-    WireCallerAccess,
+    CallerAccess, EXPECTED_SCHEMA_FINGERPRINT_FNV1A, PageSlug, RequestId, SafeText,
+    SourceNamespace, TimestampUs,
 };
 use gbrain_next_index::SearchRequest;
 use gbrain_next_storage::DurabilityMode;
@@ -20,17 +21,20 @@ use serde_json::{Value, json};
 
 use crate::stdio_rpc::{MAX_STDIO_LINE_BYTES, MCP_PROTOCOL_VERSION as MCP_SPEC_VERSION};
 
-/// Filename of the single-owner UDS forwarding socket inside the brain directory.
+/// Single-owner UDS socket filename.
 pub const OWNER_SOCK_FILE: &str = ".gbrain-owner.sock";
 /// Pinned MCP contract protocol version.
 pub const MCP_PROTOCOL_VERSION: u32 = 1;
+const MAX_UDS_REQ_BYTES: usize = MAX_STDIO_LINE_BYTES + 4096;
+const MAX_UDS_RESP_BYTES: usize = 32 * 1024 * 1024;
+const MAX_UDS_WORKERS: usize = 32;
+const MAX_LIST_LIMIT: usize = 10_000;
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct UdsForwardRequest {
     binary_version: String,
     ceiling: String,
-    #[serde(default)]
-    caller: Option<WireCallerAccess>,
     rpc: Value,
 }
 
@@ -46,10 +50,11 @@ pub fn pinned_mcp_tools() -> Vec<Value> {
         "add_link" => "Add a typed outbound link edge." ["from_slug", "to_slug", "kind"];
         "delete_page" => "Soft-delete a visible page (purge is CLI-only)." ["slug"];
         "edit_page" => "Edit a visible page body via unique replace or overwrite." ["slug", "new_text"];
-        "entity" => "MEMORY_VERBS v1: read entity page, links, backlinks, aliases." ["slug"];
+        "entity" => "MEMORY_VERBS v1: read entity page (default source 'people'), links, backlinks, aliases." ["slug"];
         "find_pages" => "Find visible pages by name, prefix, substring, or glob." ["pattern"];
-        "forget" => "MEMORY_VERBS v1: withdraw a matching active fact from an entity." ["entity_slug", "claim"];
+        "forget" => "MEMORY_VERBS v1: withdraw a matching active fact from an entity (optional 'source', default 'people')." ["entity_slug", "claim"];
         "get_backlinks" => "List visible inbound backlinks to a page." ["slug"];
+        "get_links" => "List visible outbound links from a page." ["slug"];
         "get_page" => "Read a visible page or bounded slice (#line=A-B or section_id)." ["slug"];
         "get_page_versions" => "Page revision metadata (history diff unavailable in keyless M2a)." ["slug"];
         "get_timeline" => "List visible pages newest-first with deterministic W32 byte ties." [];
@@ -58,7 +63,7 @@ pub fn pinned_mcp_tools() -> Vec<Value> {
         "put_page" => "Upsert a visible page with Markdown body and wiki-link extraction." ["slug", "title", "body"];
         "query" => "Query the brain with keyless BM25 lexical ranking." ["query"];
         "recall" => "MEMORY_VERBS v1: recall relevant visible chunks via keyless BM25." ["query"];
-        "remember" => "MEMORY_VERBS v1: save a provenance-tagged fact on an entity." ["entity_slug", "fact"];
+        "remember" => "MEMORY_VERBS v1: save a provenance-tagged fact on an entity (optional 'source', default 'people')." ["entity_slug", "fact"];
         "remove_link" => "Remove a typed outbound link edge." ["from_slug", "to_slug", "kind"];
         "resolve_alias" => "Resolve Unicode-normalized alias with W186 collision flags." ["alias"];
         "search" => "Search visible pages using keyless BM25 lexical scoring." ["query"];
@@ -69,32 +74,39 @@ pub fn pinned_mcp_tools() -> Vec<Value> {
 pub fn run_serve<R: BufRead, W: Write>(
     dir: &Path,
     dur: DurabilityMode,
-    reader: R,
-    mut writer: W,
+    mut r: R,
+    mut w: W,
 ) -> Result<(), Error> {
     match Brain::open(dir, OpenOptions::default().with_durability(dur)) {
-        Ok(brain) => {
-            let brain = Arc::new(brain);
-            let shutdown = Arc::new(AtomicBool::new(false));
-            #[cfg(unix)]
-            let _uds = spawn_uds_listener(Arc::clone(&brain), Arc::clone(&shutdown))?;
-            let res = feed_lines(reader, |line| {
-                let resp = match serde_json::from_str::<Value>(line) {
-                    Ok(r) => handle_mcp_request(&brain, CallerAccess::fail_closed_remote(), &r),
-                    Err(e) => Some(rpc_err(&Value::Null, -32700, &format!("parse error: {e}"))),
-                };
-                if let Some(v) = resp {
-                    write_json(&mut writer, &v)?;
-                }
-                Ok(true)
-            });
-            shutdown.store(true, Ordering::Release);
-            res
-        }
+        Ok(brain) => serve_as_owner(brain, &mut r, &mut w),
         #[cfg(unix)]
-        Err(err) if err.code() == "rust_store_locked" => serve_as_uds_client(dir, reader, writer),
+        Err(err) if err.code() == "rust_store_locked" => {
+            serve_as_uds_client(dir, dur, &mut r, &mut w)
+        }
         Err(err) => Err(err),
     }
+}
+
+fn serve_as_owner<R: BufRead, W: Write>(
+    brain: Brain,
+    reader: &mut R,
+    writer: &mut W,
+) -> Result<(), Error> {
+    let (brain, shutdown) = (Arc::new(brain), Arc::new(AtomicBool::new(false)));
+    #[cfg(unix)]
+    let _uds = spawn_uds_listener(Arc::clone(&brain), Arc::clone(&shutdown))?;
+    let res = feed_lines_recover(reader, MAX_STDIO_LINE_BYTES, writer, |line, w| {
+        let resp = serde_json::from_str::<Value>(line).map_or_else(
+            |e| Some(rpc_err(&Value::Null, -32700, &format!("parse error: {e}"))),
+            |r| handle_mcp_request(&brain, CallerAccess::fail_closed_remote(), &r),
+        );
+        if let Some(v) = resp {
+            write_json(w, &v)?;
+        }
+        Ok(true)
+    });
+    shutdown.store(true, Ordering::Release);
+    res
 }
 
 fn mcp_res(id: &Value, err: bool, p: &Value) -> Value {
@@ -162,6 +174,15 @@ fn req_s<'a>(v: &'a Value, k: &str) -> Result<&'a str, Error> {
 fn to_v<T: Serialize>(r: T) -> Result<Value, Error> {
     serde_json::to_value(r).map_err(|e| Error::io("json", e.to_string()))
 }
+fn opt_u64(a: &Value, k: &str) -> Result<Option<u64>, Error> {
+    match a.get(k).filter(|v| !v.is_null()) {
+        None => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| Error::invalid_argument(k, "invalid integer")),
+    }
+}
 
 /// Shared scoped operation dispatcher reused by both CLI (`LocalHandle`) and MCP (`RemoteHandle`).
 pub fn dispatch_scoped<T: TrustBoundary>(
@@ -174,8 +195,8 @@ pub fn dispatch_scoped<T: TrustBoundary>(
     let rid = || gs(a, "request_id").map(RequestId::new).transpose();
     let sl = |k| -> Result<PageSlug, Error> { Ok(PageSlug::new(req_s(a, k)?)?) };
     let fl = |k| a.get(k).and_then(Value::as_bool).unwrap_or(false);
-    let num = |k| a.get(k).and_then(Value::as_u64);
-    let lim = |d| num("limit").unwrap_or(d) as usize;
+    let lim =
+        |d| (a.get("limit").and_then(Value::as_u64).unwrap_or(d) as usize).clamp(1, MAX_LIST_LIMIT);
     let pt = || gs(a, "page_type").map(str::to_owned);
     match name {
         "put_page" => {
@@ -189,9 +210,8 @@ pub fn dispatch_scoped<T: TrustBoundary>(
                 p.clone_into(&mut r.page_type);
             }
             if let Some(xs) = a.get("aliases").and_then(Value::as_array) {
-                for x in xs.iter().filter_map(Value::as_str) {
-                    r.aliases.push(x.to_owned());
-                }
+                r.aliases
+                    .extend(xs.iter().filter_map(Value::as_str).map(str::to_owned));
             }
             r.request_id = rid()?;
             to_v(h.put_page(r)?)
@@ -215,10 +235,22 @@ pub fn dispatch_scoped<T: TrustBoundary>(
         }
         "get_page" => {
             let (spec, s) = (req_s(a, "slug")?, ns("notes")?);
-            let sid = num("section_id").and_then(|v| u16::try_from(v).ok());
-            let lr = num("line_from")
-                .zip(num("line_to"))
-                .map(|(x, y)| (x as usize, y as usize));
+            let sid = opt_u64(a, "section_id")?
+                .map(|n| {
+                    u16::try_from(n)
+                        .map_err(|_| Error::invalid_argument("section_id", "must be 0..=65535"))
+                })
+                .transpose()?;
+            let lr = match (opt_u64(a, "line_from")?, opt_u64(a, "line_to")?) {
+                (None, None) => None,
+                (Some(lo), Some(hi)) => Some((lo as usize, hi as usize)),
+                _ => {
+                    return Err(Error::invalid_argument(
+                        "line_range",
+                        "specify both line_from and line_to",
+                    ));
+                }
+            };
             if spec.contains('#') || sid.is_some() || lr.is_some() {
                 to_v(h.get_page_slice(&s, spec, lr, sid)?)
             } else {
@@ -234,6 +266,7 @@ pub fn dispatch_scoped<T: TrustBoundary>(
             }
             let mut q = SearchRequest::new(req_s(a, "query")?, lim(10).clamp(1, 200));
             q.source_filter = opt_ns()?;
+            q.type_filter = pt().map(SafeText::new).transpose()?;
             Ok(json!({ "search_mode": "bm25_lexical_keyless", "response": h.search(&q)? }))
         }
         "list_pages" => to_v(h.list_pages(
@@ -249,7 +282,7 @@ pub fn dispatch_scoped<T: TrustBoundary>(
             lim(50),
         )?),
         "entity" => {
-            let (src, slug) = (ns("notes")?, sl("slug")?);
+            let (src, slug) = (ns("people")?, sl("slug")?);
             Ok(
                 json!({ "memory_verbs_version": 1, "entity": h.get_page(&src, &slug)?, "backlinks": h.backlinks_to(&src, &slug)? }),
             )
@@ -265,13 +298,25 @@ pub fn dispatch_scoped<T: TrustBoundary>(
                 req_s(a, "kind")?,
                 rid()?,
             );
-            to_v(if name == "add_link" {
+            let res = if name == "add_link" {
                 h.add_link(&fs, &fsl, to_src.as_ref(), &tsl, k, r)?
             } else {
                 h.remove_link(&fs, &fsl, to_src.as_ref(), &tsl, k, r)?
-            })
+            };
+            to_v(res)
         }
-        "get_timeline" => to_v(h.timeline(opt_ns()?.as_ref(), None, lim(50))?),
+        "get_timeline" => {
+            let since = a
+                .get("since")
+                .filter(|v| !v.is_null())
+                .map(|v| {
+                    v.as_i64()
+                        .ok_or_else(|| Error::invalid_argument("since", "invalid timestamp_us"))
+                        .and_then(|n| Ok(TimestampUs::new(n)?))
+                })
+                .transpose()?;
+            to_v(h.timeline(opt_ns()?.as_ref(), since, lim(50))?)
+        }
         "resolve_alias" => to_v(h.resolve_alias(req_s(a, "alias")?)?),
         "remember" => to_v(h.remember(
             (&ns("people")?, &sl("entity_slug")?),
@@ -303,51 +348,90 @@ pub fn dispatch_scoped<T: TrustBoundary>(
             "gst7000_assertions_m2a4",
             "Persistent GST-7000 tables ship in M2a-4.",
         )),
-        other => Err(Error::invalid_argument(
-            "tool",
-            format!("unknown_tool: '{other}'"),
-        )),
+        other => Err(Error::unknown_tool(other)),
     }
 }
 
-fn read_capped<R: BufRead>(r: &mut R, buf: &mut String) -> Result<usize, Error> {
-    buf.clear();
-    let n = r
-        .by_ref()
-        .take(MAX_STDIO_LINE_BYTES as u64 + 1)
-        .read_line(buf)?;
-    if n > MAX_STDIO_LINE_BYTES {
-        return Err(Error::invalid_argument(
-            "frame",
-            "JSON-RPC line exceeds 1 MiB",
-        ));
-    }
-    Ok(n)
+enum LineRead {
+    Eof,
+    Line(String),
+    TooLarge,
+    InvalidUtf8,
 }
-fn feed_lines<R: BufRead>(
-    mut r: R,
-    mut f: impl FnMut(&str) -> Result<bool, Error>,
-) -> Result<(), Error> {
-    let mut s = String::new();
-    while read_capped(&mut r, &mut s)? > 0 {
-        if !s.trim().is_empty() && !f(s.trim())? {
+
+fn read_line_capped<R: BufRead>(r: &mut R, max_bytes: usize) -> Result<LineRead, Error> {
+    let (mut raw, mut over) = (Vec::new(), false);
+    loop {
+        let buf = r.fill_buf()?;
+        if buf.is_empty() {
             break;
+        }
+        let (take, done) = buf
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or((buf.len(), false), |p| (p + 1, true));
+        if !over && raw.len().saturating_add(take) <= max_bytes {
+            raw.extend_from_slice(&buf[..take]);
+        } else {
+            over = true;
+        }
+        r.consume(take);
+        if done {
+            break;
+        }
+    }
+    if over {
+        return Ok(LineRead::TooLarge);
+    }
+    if raw.is_empty() {
+        return Ok(LineRead::Eof);
+    }
+    Ok(String::from_utf8(raw).map_or(LineRead::InvalidUtf8, LineRead::Line))
+}
+
+fn feed_lines_recover<R: BufRead, W: Write>(
+    r: &mut R,
+    cap: usize,
+    w: &mut W,
+    mut f: impl FnMut(&str, &mut W) -> Result<bool, Error>,
+) -> Result<(), Error> {
+    loop {
+        match read_line_capped(r, cap)? {
+            LineRead::Eof => break,
+            LineRead::TooLarge => write_json(
+                w,
+                &rpc_err(&Value::Null, -32600, "JSON-RPC frame exceeds size limit"),
+            )?,
+            LineRead::InvalidUtf8 => write_json(
+                w,
+                &rpc_err(&Value::Null, -32700, "invalid UTF-8 JSON-RPC frame"),
+            )?,
+            LineRead::Line(s) if !s.trim().is_empty() && !f(s.trim(), w)? => break,
+            LineRead::Line(_) => {}
         }
     }
     Ok(())
 }
+
 fn write_json<W: Write>(w: &mut W, val: &Value) -> Result<(), Error> {
     writeln!(w, "{}", serde_json::to_string(val).unwrap_or_default())?;
     Ok(w.flush()?)
 }
 
 #[cfg(unix)]
-struct UdsOwnerGuard(std::path::PathBuf, Arc<AtomicBool>);
+struct UdsOwnerGuard {
+    path: std::path::PathBuf,
+    shutdown: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
 #[cfg(unix)]
 impl Drop for UdsOwnerGuard {
     fn drop(&mut self) {
-        self.1.store(true, Ordering::Release);
-        let _ = std::fs::remove_file(&self.0);
+        self.shutdown.store(true, Ordering::Release);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 #[cfg(unix)]
@@ -364,33 +448,42 @@ fn spawn_uds_listener(
 ) -> Result<UdsOwnerGuard, Error> {
     use std::os::unix::fs::PermissionsExt as _;
     use std::os::unix::net::UnixListener;
-    let sp = brain.dir().join(OWNER_SOCK_FILE);
+    let dir = brain.dir();
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    let sp = dir.join(OWNER_SOCK_FILE);
     check_sock(&sp)?;
     let _ = std::fs::remove_file(&sp);
     let lis = UnixListener::bind(&sp).map_err(|e| Error::io("uds bind", e.to_string()))?;
     std::fs::set_permissions(&sp, std::fs::Permissions::from_mode(0o600))?;
     lis.set_nonblocking(true)?;
-    let sh = Arc::clone(&shutdown);
-    std::thread::spawn(move || {
+    let (sh, active) = (Arc::clone(&shutdown), Arc::new(AtomicUsize::new(0)));
+    let handle = std::thread::spawn(move || {
         while !sh.load(Ordering::Acquire) {
             match lis.accept() {
-                Ok((st, _)) => {
-                    let b = Arc::clone(&brain);
+                Ok((st, _)) if active.load(Ordering::Acquire) < MAX_UDS_WORKERS => {
+                    let (b, act) = (Arc::clone(&brain), Arc::clone(&active));
+                    act.fetch_add(1, Ordering::AcqRel);
                     std::thread::spawn(move || {
-                        if st.set_nonblocking(false).is_ok()
-                            && let Ok(mut w) = st.try_clone()
-                        {
-                            let _ = feed_lines(BufReader::new(st), |l| {
-                                let out = serde_json::from_str::<UdsForwardRequest>(l).map_or_else(
-                                    |e| Some(rpc_err(&Value::Null, -32700, &e.to_string())),
-                                    |f| handle_uds_frame(&b, f),
-                                );
-                                write_json(&mut w, &out.unwrap_or(Value::Null))?;
-                                Ok(true)
-                            });
+                        let _ = st.set_nonblocking(false);
+                        let _ = st.set_read_timeout(Some(Duration::from_secs(30)));
+                        let _ = st.set_write_timeout(Some(Duration::from_secs(30)));
+                        if let Ok(mut w) = st.try_clone() {
+                            let mut br = BufReader::new(st);
+                            let _ =
+                                feed_lines_recover(&mut br, MAX_UDS_REQ_BYTES, &mut w, |l, wr| {
+                                    let out = serde_json::from_str::<UdsForwardRequest>(l)
+                                        .map_or_else(
+                                            |e| Some(rpc_err(&Value::Null, -32700, &e.to_string())),
+                                            |f| handle_uds_frame(&b, &f),
+                                        );
+                                    write_json(wr, &out.unwrap_or(Value::Null))?;
+                                    Ok(true)
+                                });
                         }
+                        act.fetch_sub(1, Ordering::AcqRel);
                     });
                 }
+                Ok((st, _)) => drop(st),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(15));
                 }
@@ -398,10 +491,14 @@ fn spawn_uds_listener(
             }
         }
     });
-    Ok(UdsOwnerGuard(sp, shutdown))
+    Ok(UdsOwnerGuard {
+        path: sp,
+        shutdown,
+        handle: Some(handle),
+    })
 }
 #[cfg(unix)]
-fn handle_uds_frame(brain: &Brain, fwd: UdsForwardRequest) -> Option<Value> {
+fn handle_uds_frame(brain: &Brain, fwd: &UdsForwardRequest) -> Option<Value> {
     let id = fwd.rpc.get("id").cloned().unwrap_or(Value::Null);
     if fwd.binary_version != env!("CARGO_PKG_VERSION") {
         let msg = format!(
@@ -420,20 +517,14 @@ fn handle_uds_frame(brain: &Brain, fwd: UdsForwardRequest) -> Option<Value> {
             &Error::permission_denied("UDS forwarding is downgrade-only: ceiling must be 'remote'"),
         ));
     }
-    let caller = match fwd.caller {
-        Some(w) => match CallerAccess::from_wire(w) {
-            Ok(c) => c,
-            Err(e) => return Some(mcp_err(&id, &Error::from(e))),
-        },
-        None => CallerAccess::fail_closed_remote(),
-    };
-    handle_mcp_request(brain, caller, &fwd.rpc)
+    handle_mcp_request(brain, CallerAccess::fail_closed_remote(), &fwd.rpc)
 }
 #[cfg(unix)]
 fn serve_as_uds_client<R: BufRead, W: Write>(
     dir: &Path,
-    reader: R,
-    mut writer: W,
+    dur: DurabilityMode,
+    reader: &mut R,
+    writer: &mut W,
 ) -> Result<(), Error> {
     use std::os::unix::net::UnixStream;
     let sp = dir.join(OWNER_SOCK_FILE);
@@ -447,35 +538,45 @@ fn serve_as_uds_client<R: BufRead, W: Write>(
         std::thread::sleep(Duration::from_millis(25));
     }
     let Some(mut sw) = sock else {
-        return Err(Error::io(
-            "owner_unavailable",
-            "writer locked and owner socket unreachable",
-        ));
+        return match Brain::open(dir, OpenOptions::default().with_durability(dur)) {
+            Ok(brain) => serve_as_owner(brain, reader, writer),
+            Err(_) => Err(Error::owner_unavailable(
+                "writer locked and owner socket unreachable",
+                false,
+            )),
+        };
     };
-    let (mut sr, mut resp) = (BufReader::new(sw.try_clone()?), String::new());
-    feed_lines(reader, |line| {
+    let _ = sw.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = sw.set_write_timeout(Some(Duration::from_secs(30)));
+    let mut sr = BufReader::new(sw.try_clone()?);
+    let fail = |wr: &mut W, id: &Value, msg: &str| -> Result<bool, Error> {
+        write_json(wr, &mcp_err(id, &Error::owner_unavailable(msg, true)))?;
+        Ok(false)
+    };
+    feed_lines_recover(reader, MAX_STDIO_LINE_BYTES, writer, |line, wr| {
         let Ok(rpc) = serde_json::from_str::<Value>(line) else {
-            write_json(
-                &mut writer,
-                &rpc_err(&Value::Null, -32700, "invalid JSON-RPC"),
-            )?;
+            write_json(wr, &rpc_err(&Value::Null, -32700, "invalid JSON-RPC"))?;
             return Ok(true);
         };
+        let id = rpc.get("id").cloned().unwrap_or(Value::Null);
         let fwd = UdsForwardRequest {
             binary_version: env!("CARGO_PKG_VERSION").into(),
             ceiling: "remote".into(),
-            caller: None,
             rpc,
         };
-        write_json(&mut sw, &serde_json::to_value(fwd).unwrap_or(Value::Null))?;
-        if read_capped(&mut sr, &mut resp)? == 0 {
-            return Ok(false);
+        if write_json(&mut sw, &serde_json::to_value(fwd).unwrap_or(Value::Null)).is_err() {
+            return fail(wr, &id, "owner socket write failed");
         }
-        if let Ok(v) = serde_json::from_str::<Value>(&resp)
-            && !v.is_null()
-        {
-            write_json(&mut writer, &v)?;
+        match read_line_capped(&mut sr, MAX_UDS_RESP_BYTES)? {
+            LineRead::Line(resp) => match serde_json::from_str::<Value>(resp.trim()) {
+                Ok(Value::Null) => Ok(true),
+                Ok(v) => {
+                    write_json(wr, &v)?;
+                    Ok(true)
+                }
+                Err(_) => fail(wr, &id, "corrupt owner socket response"),
+            },
+            _ => fail(wr, &id, "owner socket disconnected mid-request"),
         }
-        Ok(true)
     })
 }

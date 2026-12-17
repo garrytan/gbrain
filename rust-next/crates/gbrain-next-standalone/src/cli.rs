@@ -20,31 +20,9 @@ use crate::mcp::{dispatch_scoped, run_serve};
 use crate::migrate::migrate_from_pglite;
 use crate::setup::{SetupOptions, run_setup};
 
-const BOOLS: &[&str] = &[
-    "--json",
-    "--readonly",
-    "--stdin",
-    "--private",
-    "--purge",
-    "--confirm-purge",
-    "--include-deleted",
-    "--takeover",
-    "--confirm-takeover",
-    "--skip-smoke",
-    "--dry-run",
-];
-const STR_MAP: &[(&str, &str)] = &[
-    ("--source", "source"),
-    ("--type", "page_type"),
-    ("--kind", "kind"),
-    ("--match", "match"),
-    ("--old", "old_text"),
-    ("--to-source", "to_source"),
-    ("--reason", "reason"),
-    ("--content-origin", "content_origin"),
-    ("--provenance", "provenance"),
-    ("--request-id", "request_id"),
-];
+const BOOLS: &str = "--json --readonly --stdin --private --purge --confirm-purge --include-deleted --takeover --confirm-takeover --skip-smoke --dry-run";
+const KV_FLAGS: &str = "--brain --durability --source --type --kind --match --old --new --to-source --reason --content-origin --provenance --request-id --limit --section --since --title --body --file --alias --entity --dir --name --config-dir --from-pglite --tier";
+const STR_MAP: &str = "--source:source --type:page_type --kind:kind --match:match --old:old_text --to-source:to_source --reason:reason --content-origin:content_origin --provenance:provenance --request-id:request_id";
 
 struct Cli {
     pos: Vec<String>,
@@ -54,24 +32,27 @@ struct Cli {
 
 impl Cli {
     fn parse(args: &[String]) -> Result<Self, Error> {
-        let (mut pos, mut kv, mut flags, mut i) = (
+        let (mut pos, mut kv, mut flags, mut i, mut end) = (
             Vec::new(),
             BTreeMap::<String, Vec<String>>::new(),
             BTreeSet::new(),
             0,
+            false,
         );
         while i < args.len() {
             let t = args[i].as_str();
-            if BOOLS.contains(&t) {
+            if !end && t == "--" {
+                (end, i) = (true, i + 1);
+            } else if !end && BOOLS.split_whitespace().any(|f| f == t) {
                 flags.insert(t.into());
                 i += 1;
-            } else if t.starts_with("--") {
+            } else if !end && KV_FLAGS.split_whitespace().any(|f| f == t) {
                 let v = args
                     .get(i + 1)
                     .ok_or_else(|| Error::invalid_argument(t, "missing value"))?;
                 kv.entry(t.into()).or_default().push(v.clone());
                 i += 2;
-            } else if t.starts_with('-') {
+            } else if !end && t.starts_with('-') {
                 return Err(Error::invalid_argument(
                     "flag",
                     format!("unknown flag '{t}'"),
@@ -114,11 +95,11 @@ impl Cli {
     }
     fn durability(&self) -> Result<DurabilityMode, Error> {
         match self.get("--durability").unwrap_or("full-sync") {
-            "full-sync" | "full_sync" => Ok(DurabilityMode::FullSync),
+            "full" | "full-sync" | "full_sync" => Ok(DurabilityMode::FullSync),
             "barrier" => Ok(DurabilityMode::Barrier),
             o => Err(Error::invalid_argument(
                 "--durability",
-                format!("expected full-sync|barrier, got '{o}'"),
+                format!("expected full|full-sync|barrier, got '{o}'"),
             )),
         }
     }
@@ -141,20 +122,23 @@ impl Cli {
     }
     fn params(&self, extra: &[(&str, Value)]) -> Result<Value, Error> {
         let mut m = Map::new();
-        for &(fl, key) in STR_MAP {
-            if let Some(v) = self.get(fl) {
+        for pair in STR_MAP.split_whitespace() {
+            if let Some((fl, key)) = pair.split_once(':')
+                && let Some(v) = self.get(fl)
+            {
                 m.insert(key.into(), Value::String(v.into()));
             }
         }
-        for &(fl, key) in &[("--limit", "limit"), ("--section", "section_id")] {
+        for &(fl, key) in &[
+            ("--limit", "limit"),
+            ("--section", "section_id"),
+            ("--since", "since"),
+        ] {
             if let Some(v) = self.get(fl) {
-                m.insert(
-                    key.into(),
-                    json!(
-                        v.parse::<u64>()
-                            .map_err(|_| Error::invalid_argument(fl, "invalid integer"))?
-                    ),
-                );
+                let n = v
+                    .parse::<u64>()
+                    .map_err(|_| Error::invalid_argument(fl, "invalid integer"))?;
+                m.insert(key.into(), json!(n));
             }
         }
         for (k, v) in extra {
@@ -175,21 +159,21 @@ pub fn try_dispatch(args: &[String]) -> Option<ExitCode> {
     ) {
         return None;
     }
-    let json_flag = args.iter().any(|a| a == "--json");
+    let jf = args.iter().any(|a| a == "--json");
     let cli = match Cli::parse(args) {
         Ok(c) => c,
-        Err(e) => return Some(emit_error(&e, json_flag)),
+        Err(e) => return Some(emit_error(&e, jf)),
     };
     let cmd = cli.pos.first().map(String::as_str)?;
     if cmd == "serve" {
         let dur = match cli.durability() {
             Ok(d) => d,
-            Err(e) => return Some(emit_error(&e, json_flag)),
+            Err(e) => return Some(emit_error(&e, jf)),
         };
         if cli.pos.len() > 1 {
             return Some(emit_error(
                 &Error::invalid_argument("serve", format!("unexpected '{}'", cli.pos[1])),
-                json_flag,
+                jf,
             ));
         }
         if dur == DurabilityMode::Barrier {
@@ -198,23 +182,24 @@ pub fn try_dispatch(args: &[String]) -> Option<ExitCode> {
         let (si, so) = (io::stdin(), io::stdout());
         return Some(
             run_serve(&cli.brain_dir(), dur, si.lock(), so.lock())
-                .map_or_else(|e| emit_error(&e, json_flag), |()| ExitCode::SUCCESS),
+                .map_or_else(|e| emit_error(&e, jf), |()| ExitCode::SUCCESS),
         );
     }
     exec(&cli, cmd).map(|res| match res {
         Ok(v) => {
-            println!(
-                "{}",
-                if json_flag {
-                    serde_json::to_string(&v)
-                } else {
-                    serde_json::to_string_pretty(&v)
-                }
-                .unwrap_or_default()
-            );
-            ExitCode::SUCCESS
+            let s = if jf {
+                serde_json::to_string(&v)
+            } else {
+                serde_json::to_string_pretty(&v)
+            };
+            println!("{}", s.unwrap_or_default());
+            if v.get("ok").and_then(Value::as_bool) == Some(false) {
+                ExitCode::from(1)
+            } else {
+                ExitCode::SUCCESS
+            }
         }
-        Err(e) => emit_error(&e, json_flag),
+        Err(e) => emit_error(&e, jf),
     })
 }
 
@@ -245,20 +230,28 @@ fn stdin_s() -> Result<String, Error> {
 }
 
 fn exec(a: &Cli, cmd: &str) -> Option<Result<Value, Error>> {
-    let ro = || Brain::open(a.brain_dir(), OpenOptions::read_only());
-    let rw = |c| Brain::open(a.brain_dir(), a.open_opts(c)?);
-    let rd = |t, kv: &[(&str, Value)]| dispatch_scoped(&ro()?.local(), t, &a.params(kv)?);
-    let wr = |c, t, kv: &[(&str, Value)]| dispatch_scoped(&rw(c)?.local(), t, &a.params(kv)?);
+    let dir = a.brain_dir();
+    let ro = || Brain::open(&dir, OpenOptions::read_only());
+    let rw = |c| Brain::open(&dir, a.open_opts(c)?);
+    let rd = |op, ex: &[(&str, Value)]| dispatch_scoped(&ro()?.local(), op, &a.params(ex)?);
+    let wr = |c, op, ex: &[(&str, Value)]| dispatch_scoped(&rw(c)?.local(), op, &a.params(ex)?);
     let tail = || a.pos[1..].join(" ");
     Some(match cmd {
-        "doctor" if a.get("--brain").is_some() || a.brain_dir().join(STORE_FILE_NAME).is_file() => ro().and_then(|b| to_v(b.doctor()?)),
         "init" => rw(true).and_then(|b| {
-            let d = b.doctor()?;
-            Ok(json!({ "ok": true, "brain_dir": a.brain_dir().display().to_string(), "durable": d.durable, "durability_mode": d.durability_mode, "epoch": d.epoch, "schema_fingerprint_fnv1a": EXPECTED_SCHEMA_FINGERPRINT_FNV1A }))
+            let doc = b.doctor()?;
+            Ok(json!({ "ok": doc.ok, "brain_dir": dir.display().to_string(), "durable": doc.durable, "durability_mode": doc.durability_mode, "schema_fingerprint_fnv1a": EXPECTED_SCHEMA_FINGERPRINT_FNV1A, "search_mode": "bm25_lexical_keyless" }))
         }),
+        "doctor" if a.get("--brain").is_none() && !dir.join(STORE_FILE_NAME).exists() => return None,
+        "doctor" => (|| {
+            if !dir.join(STORE_FILE_NAME).exists() { return to_v(rw(false)?.doctor()?); }
+            let mut v = to_v(ro()?.doctor()?)?;
+            let ig = ro()?.verify_integrity()?; if let Some(o) = v.as_object_mut() { o.insert("integrity".into(), json!({ "epoch": ig.epoch, "page_count": ig.page_count, "chunk_count": ig.chunk_count, "policy_count": ig.policy_count })); }
+            Ok(v)
+        })(),
         "import" => (|| {
             let id = a.get("--request-id").map_or_else(|| format!("imp-{}", gbrain_next_storage::now_utc_us()), str::to_owned);
-            let r = rw(true)?.import_dir(Path::new(a.arg(0, "dir")?), &IngestOptions::new(SourceNamespace::new(a.get("--source").unwrap_or("notes"))?, SafeText::new(id)?))?;
+            let opts = IngestOptions::new(SourceNamespace::new(a.get("--source").unwrap_or("notes"))?, SafeText::new(id)?);
+            let r = rw(true)?.import_dir(Path::new(a.arg(0, "dir")?), &opts)?;
             Ok(json!({ "source_id": r.source_id.as_str(), "expected_docs": r.expected_docs, "extracted_docs": r.extracted_docs, "failed_docs": r.failed_docs, "total_chunks": r.total_chunks }))
         })(),
         "put" => (|| {
@@ -289,7 +282,8 @@ fn exec(a: &Cli, cmd: &str) -> Option<Result<Value, Error>> {
         "timeline" => rd("get_timeline", &[]),
         "alias" => (|| {
             if a.arg(0, "subcommand")? != "add" { return Err(Error::invalid_argument("alias", "supported: alias add <slug> <alias>")); }
-            to_v(rw(false)?.local().add_alias(&SourceNamespace::new(a.get("--source").unwrap_or("notes"))?, &PageSlug::new(a.arg(1, "slug")?)?, a.arg(2, "alias")?, a.get("--request-id").map(RequestId::new).transpose()?)?)
+            let (src, rid) = (SourceNamespace::new(a.get("--source").unwrap_or("notes"))?, a.get("--request-id").map(RequestId::new).transpose()?);
+            to_v(rw(false)?.local().add_alias(&src, &PageSlug::new(a.arg(1, "slug")?)?, a.arg(2, "alias")?, rid)?)
         })(),
         "resolve-alias" => rd("resolve_alias", &[("alias", json!(tail()))]),
         "remember" => a.req("--entity").and_then(|e| wr(true, "remember", &[("entity_slug", json!(e)), ("fact", json!(tail()))])),
@@ -298,15 +292,15 @@ fn exec(a: &Cli, cmd: &str) -> Option<Result<Value, Error>> {
         "write-request" => a.arg(0, "request_id").and_then(|id| rd("get_write_request", &[("request_id", json!(id))])),
         "export" => (|| to_v(ro()?.export_dir(Path::new(a.req("--dir")?), a.get("--source").map(SourceNamespace::new).transpose()?.as_ref())?))(),
         "errors" => match a.pos.get(1).map(String::as_str) {
-            Some(c) => lookup_error_code(c).ok_or_else(|| Error::not_found(Some(format!("unknown error code '{c}'")))).and_then(to_v),
+            Some(c) => lookup_error_code(c).ok_or_else(|| Error::not_found(Some(format!("unknown error '{c}'")))).and_then(to_v),
             None => to_v(all_error_codes()),
         },
         "setup" => a.arg(0, "harness").and_then(|h| run_setup(&SetupOptions {
-            harness: h.into(), brain_dir: a.brain_dir(), server_name: a.get("--name").unwrap_or("gbrain-next").into(),
+            harness: h.into(), brain_dir: dir.clone(), server_name: a.get("--name").unwrap_or("gbrain-next").into(),
             takeover: a.has("--takeover"), confirm_takeover: a.has("--confirm-takeover"),
             config_dir: a.get("--config-dir").map(PathBuf::from), skip_smoke: a.has("--skip-smoke"),
         })),
-        "migrate" => a.req("--from-pglite").and_then(|s| migrate_from_pglite(Path::new(s), &a.brain_dir(), a.has("--dry-run"))),
+        "migrate" => a.req("--from-pglite").and_then(|s| migrate_from_pglite(Path::new(s), &dir, a.has("--dry-run"))),
         "bench" => a.arg(0, "subcommand").and_then(|s| if s == "ledger" { run_ledger(a.get("--tier").unwrap_or("1k")) } else { Err(Error::invalid_argument("bench", "supported: bench ledger --tier 1k|10k|200k")) }),
         _ => return None,
     })

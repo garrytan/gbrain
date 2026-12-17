@@ -20,18 +20,19 @@ use serde_json::{Value, json};
 
 use crate::migrate::{directory_tree_digest, migrate_from_pglite};
 
-const MIG_JSON: &str = r##"{"pages":[{"source":"work","slug":"acme-example","page_type":"company","title":"Acme","body":"# Acme\n\nLinks [[alice-example]].","effective_date_us":1700000001000000,"aliases":["Acme Corp"],"links":[{"to_slug":"alice-example","link_type":"employs"}]},{"source":"work","slug":"alice-example","page_type":"person","title":"Alice","body":"# Alice\n\nLead Rust engineer.","effective_date_us":1700000002000000,"aliases":["Alice E."],"policy":{"is_private":true,"readable_by":["member:alice-example"]}}]}"##;
+const BASE_TS: i64 = 1_710_000_000 * 1_000_000;
+const MIG_JSON: &str = r##"{"pages":[{"source":"work","slug":"acme-example","page_type":"company","title":"Acme","body":"# Acme\n\nLinks [[alice-example]].","effective_date_us":1700000001,"aliases":["Acme Corp"],"links":[{"to_slug":"alice-example","link_type":"employs"}]},{"source":"work","slug":"alice-example","page_type":"person","title":"Alice","body":"# Alice\n\nLead Rust engineer.","effective_date_us":1700000002,"aliases":["Alice E."],"policy":{"is_private":true,"readable_by":["member:alice-example"]}}]}"##;
 const H4_BODY: &str = "# Long Doc\n\nOverview.\n\n## Section 1\n\nT1.\n\n## Section 2\n\nT2.\n\n## Section 3\n\nT3.\n\n## Section 4\n\nT4.\n\n## Section 5\n\nT5.\n\n## Section 6\n\nT6.\n\n## Section 7\n\nT7.\n\n## Section 8\n\nT8.\n\n## Section 9\n\nCritical token __TOK__ in section nine.\n\n## Section 10\n\nT10.\n\n## Section 11\n\nT11.\n\n## Section 12\n\nT12.\n";
 
 fn with_tmp<T>(tag: &str, f: impl FnOnce(&Path) -> Result<T, Error>) -> Result<T, Error> {
-    let p = std::env::temp_dir().join(format!(
+    let dir = std::env::temp_dir().join(format!(
         "gb-{tag}-{}-{}",
         std::process::id(),
         gbrain_next_storage::now_utc_us()
     ));
-    fs::create_dir_all(&p)?;
-    let r = f(&p);
-    let _ = fs::remove_dir_all(&p);
+    fs::create_dir_all(&dir)?;
+    let r = f(&dir);
+    let _ = fs::remove_dir_all(&dir);
     r
 }
 fn timed<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<(T, f64), Error> {
@@ -61,19 +62,20 @@ pub fn run_ledger(tier: &str) -> Result<Value, Error> {
             ));
         }
     };
-    let a1 = run_axis1()?;
-    let a2 = run_axis2()?;
+    let (a1, a2) = (run_axis1()?, run_axis2()?);
     let (a3, a4, a5) = run_axes_3_4_5(total, tier)?;
-    let ok = a1["cold_first_use_p95_ms"].as_f64().unwrap_or(9e9) <= 500.0
-        && a1["pglite_migration_parity_100"].as_bool() == Some(true)
-        && a1["pglite_source_untouched"].as_bool() == Some(true)
-        && a1["binary_under_25mb_hard_cap"].as_bool() == Some(true)
-        && a2["all_controls_passed"].as_bool() == Some(true)
-        && a3["hit_at_1"].as_f64().unwrap_or(0.0) >= 0.95
-        && a3["recall_at_10"].as_f64().unwrap_or(0.0) >= 0.98
-        && a3["h4_long_doc_section_precision"].as_f64().unwrap_or(0.0) >= 0.98
+    let f64v = |v: &Value, k: &str, d: f64| v[k].as_f64().unwrap_or(d);
+    let bv = |v: &Value, k: &str| v[k].as_bool() == Some(true);
+    let ok = f64v(&a1, "cold_first_use_p95_ms", 9e9) <= 500.0
+        && bv(&a1, "pglite_migration_parity_100")
+        && bv(&a1, "pglite_source_untouched")
+        && bv(&a1, "binary_under_25mb_hard_cap")
+        && bv(&a2, "all_controls_passed")
+        && f64v(&a3, "hit_at_1", 0.0) >= 0.95
+        && f64v(&a3, "recall_at_10", 0.0) >= 0.98
+        && f64v(&a3, "h4_long_doc_section_precision", 0.0) >= 0.98
         && a4["disk_total_bytes"].as_u64().unwrap_or(0) > 0
-        && a5["warm_bm25_search_p95_ms"].as_f64().unwrap_or(9e9) < 250.0;
+        && f64v(&a5, "warm_bm25_search_p95_ms", 9e9) < 250.0;
     let plat = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
     Ok(json!({
         "spec_id": "GBEV-316", "plan_sha256_prefix": "a04a1d48f904",
@@ -92,16 +94,16 @@ fn run_axis1() -> Result<Value, Error> {
     let src = SourceNamespace::new("notes")?;
     with_tmp("a1", |root| {
         let (p50, p95) = bench_n(5, |t| {
-            let d = root.join(format!("c{t}"));
-            let l = Brain::open(&d, OpenOptions::default())?.local();
+            let l = Brain::open(root.join(format!("c{t}")), OpenOptions::default())?.local();
             for i in 0..10 {
-                let req = PutPageRequest::new(
+                let sl = PageSlug::new(format!("cold-{i}"))?;
+                let body = format!("# Cold {i}\n\nKeyless canary alpha{i}.");
+                l.put_page(PutPageRequest::new(
                     src.clone(),
-                    PageSlug::new(format!("cold-{i}"))?,
+                    sl,
                     format!("Cold {i}"),
-                    format!("# Cold {i}\n\nKeyless canary alpha{i}."),
-                );
-                l.put_page(req)?;
+                    body,
+                ))?;
             }
             if l.search(&SearchRequest::new("canary alpha7", 5))?
                 .hits
@@ -116,13 +118,14 @@ fn run_axis1() -> Result<Value, Error> {
         fs::write(msrc.join("export.json"), MIG_JSON)?;
         let before = directory_tree_digest(&msrc)?;
         let rep = migrate_from_pglite(&msrc, &mdst, false)?;
-        let after = directory_tree_digest(&msrc)?;
+        let untouched = before == directory_tree_digest(&msrc)?
+            && rep["source_digest_before"] == rep["source_digest_after"];
         Ok(json!({
             "binary_bytes": bin, "binary_mib": r2(bin as f64 / 1_048_576.0),
             "binary_under_8mib_target": bin <= 8 * 1024 * 1024, "binary_under_25mb_hard_cap": bin <= 25 * 1024 * 1024,
             "cold_first_use_p50_ms": p50, "cold_first_use_p95_ms": p95,
             "pglite_migration_parity_100": rep["parity_100_percent"],
-            "pglite_source_untouched": before == after && rep["source_digest_before"] == rep["source_digest_after"],
+            "pglite_source_untouched": untouched,
             "pglite_acl_policies_preserved": rep["acl_policies_preserved"],
         }))
     })
@@ -134,25 +137,26 @@ fn run_axis2() -> Result<Value, Error> {
         let (l, src, ts) = (
             b.local(),
             SourceNamespace::new("work")?,
-            TimestampUs::new(1_710_000_000_000_000)?,
+            TimestampUs::new(BASE_TS)?,
         );
         let mk =
             |sl, body| PutPageRequest::new(src.clone(), PageSlug::new(sl).expect("s"), sl, body);
         let mut p1 = mk("a-public", "# A\n\nQuarterly metrics omega.");
-        p1.updated_at_us = Some(ts);
-        p1.aliases = vec!["Caf\u{00e9} Shared".into()];
-        p1.request_id = Some(RequestId::new("a2-idem-1")?);
+        (p1.updated_at_us, p1.aliases, p1.request_id) = (
+            Some(ts),
+            vec!["Caf\u{00e9} Shared".into()],
+            Some(RequestId::new("a2-idem-1")?),
+        );
         let (r1, r1b) = (l.put_page(p1.clone())?, l.put_page(p1)?);
         let acid = !r1.idempotent_replay && r1b.idempotent_replay && r1.epoch == r1b.epoch;
         let mut p2 = mk("b-public", "# B\n\nTie.");
-        p2.updated_at_us = Some(ts);
-        p2.aliases = vec!["Cafe\u{0301} Shared".into()];
+        (p2.updated_at_us, p2.aliases) = (Some(ts), vec!["Cafe\u{0301} Shared".into()]);
         l.put_page(p2)?;
         let mut pr = mk("c-private", "# C\n\nSalary xylophone.");
-        pr.updated_at_us = Some(TimestampUs::new(1_709_000_000_000_000)?);
         let mut pol = PolicyKey::public_world(src.clone());
         pol.is_private = true;
-        pr.policy_key = Some(pol);
+        (pr.updated_at_us, pr.policy_key) =
+            (Some(TimestampUs::new(BASE_TS - 1_000_000_000)?), Some(pol));
         l.put_page(pr)?;
         let anon = b.remote_anonymous();
         let w1p = !anon
@@ -198,88 +202,106 @@ fn run_axis2() -> Result<Value, Error> {
     })
 }
 
+fn seed_corpus(
+    dir: &Path,
+    src: &SourceNamespace,
+    total: usize,
+) -> Result<Vec<(String, String, Option<u16>)>, Error> {
+    let pol = PolicyKey::public_world(src.clone());
+    let cfg = OpenOptions::default()
+        .with_durability(DurabilityMode::Barrier)
+        .with_auto_compact(0, 0);
+    let brain = Brain::open(dir, cfg)?;
+    let (local, mut ops, mut bi, mut cid, mut probes) = (
+        brain.local(),
+        Vec::with_capacity(64),
+        0_u64,
+        1_u64,
+        Vec::new(),
+    );
+    for idx in 0..total {
+        let (sl, body) = if idx < 25 {
+            let (sl, tok) = (
+                format!("long-doc-{idx:04}"),
+                format!("h4needle{idx:04}zeta"),
+            );
+            probes.push((sl.clone(), tok.clone(), Some(9_u16)));
+            (sl, H4_BODY.replace("__TOK__", &tok))
+        } else if idx < 50 {
+            let (sl, tok) = (
+                format!("doc-{idx:06}"),
+                format!("entityneedle{idx:04}omega"),
+            );
+            probes.push((sl.clone(), tok.clone(), None));
+            (
+                sl,
+                format!("# Entity {idx}\n\nIdentifier {tok} links to [[long-doc-0000]]."),
+            )
+        } else {
+            (
+                format!("doc-{idx:06}"),
+                format!("# Routine {idx}\n\nNote {idx} cycle {}.", idx % 37),
+            )
+        };
+        let ts = TimestampUs::new(BASE_TS + 10_000_000_000 + i64::try_from(idx).unwrap_or(0))?;
+        let p = parse_document(
+            &format!("{sl}.md"),
+            &body,
+            src,
+            &pol,
+            DEFAULT_TARGET_CHUNK_WORDS,
+            ts,
+        )?;
+        let chunks = p
+            .chunks
+            .into_iter()
+            .map(|(section_id, byte_start, byte_end, doc_len)| {
+                let chk = ChunkWriteInput {
+                    chunk_id: ChunkId::new(cid)?,
+                    section_id,
+                    byte_start,
+                    byte_end,
+                    doc_len,
+                };
+                cid += 1;
+                Ok(chk)
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        ops.push(WriteOp::UpsertPage(Box::new(PageWriteInput {
+            page_id: PageId::new((idx + 1) as u64)?,
+            source_id: src.clone(),
+            slug: p.slug,
+            title: SafeText::new(format!("Document {idx}"))?,
+            member_owner_id: None,
+            page_type: SafeText::new("note")?,
+            policy: pol.clone(),
+            effective_date_us: ts,
+            body,
+            sections: p.sections,
+            chunks,
+            links: p.links,
+            aliases: Vec::new(),
+        })));
+        if ops.len() == 64 || idx + 1 == total {
+            bi += 1;
+            let req = WriteBatch {
+                request_id: RequestId::new(format!("s-{bi}"))?,
+                ops: std::mem::take(&mut ops),
+            };
+            local.commit_batch(&req)?;
+            if total > 2048 && bi.is_multiple_of(32) {
+                let _ = brain.compact()?;
+            }
+        }
+    }
+    let _ = brain.compact()?;
+    Ok(probes)
+}
+
 fn run_axes_3_4_5(total: usize, label: &str) -> Result<(Value, Value, Value), Error> {
     with_tmp(&format!("t-{label}"), |d| {
         let src = SourceNamespace::new("corpus")?;
-        let pol = PolicyKey::public_world(src.clone());
-        let t0 = Instant::now();
-        let (mut cid, mut probes) = (1_u64, Vec::new());
-        {
-            let cfg = OpenOptions::default()
-                .with_durability(DurabilityMode::Barrier)
-                .with_auto_compact(0, 0);
-            let b = Brain::open(d, cfg)?;
-            let (l, mut ops, mut bi) = (b.local(), Vec::with_capacity(64), 0_u64);
-            for idx in 0..total {
-                let (sl, body) = if idx < 25 {
-                    let (sl, tok) = (
-                        format!("long-doc-{idx:04}"),
-                        format!("h4needle{idx:04}zeta"),
-                    );
-                    probes.push((sl.clone(), tok.clone(), Some(9_u16)));
-                    (sl, H4_BODY.replace("__TOK__", &tok))
-                } else if idx < 50 {
-                    let (sl, tok) = (
-                        format!("doc-{idx:06}"),
-                        format!("entityneedle{idx:04}omega"),
-                    );
-                    probes.push((sl.clone(), tok.clone(), None));
-                    (
-                        sl,
-                        format!("# Entity {idx}\n\nIdentifier {tok} links to [[long-doc-0000]]."),
-                    )
-                } else {
-                    (
-                        format!("doc-{idx:06}"),
-                        format!("# Routine {idx}\n\nNote {idx} cycle {}.", idx % 37),
-                    )
-                };
-                let ts = TimestampUs::new(1_720_000_000_000_000 + i64::try_from(idx).unwrap_or(0))?;
-                let parsed = parse_document(
-                    &format!("{sl}.md"),
-                    &body,
-                    &src,
-                    &pol,
-                    DEFAULT_TARGET_CHUNK_WORDS,
-                    ts,
-                )?;
-                let mut chunks = Vec::with_capacity(parsed.chunks.len());
-                for (section_id, byte_start, byte_end, doc_len) in parsed.chunks {
-                    chunks.push(ChunkWriteInput {
-                        chunk_id: ChunkId::new(cid)?,
-                        section_id,
-                        byte_start,
-                        byte_end,
-                        doc_len,
-                    });
-                    cid += 1;
-                }
-                ops.push(WriteOp::UpsertPage(Box::new(PageWriteInput {
-                    page_id: PageId::new((idx + 1) as u64)?,
-                    source_id: src.clone(),
-                    slug: parsed.slug,
-                    title: SafeText::new(format!("Document {idx}"))?,
-                    member_owner_id: None,
-                    page_type: SafeText::new("note")?,
-                    policy: pol.clone(),
-                    effective_date_us: ts,
-                    body,
-                    sections: parsed.sections,
-                    chunks,
-                    links: parsed.links,
-                    aliases: Vec::new(),
-                })));
-                if ops.len() == 64 || idx + 1 == total {
-                    bi += 1;
-                    l.commit_batch(&WriteBatch {
-                        request_id: RequestId::new(format!("s-{bi}"))?,
-                        ops: std::mem::take(&mut ops),
-                    })?;
-                }
-            }
-            let _ = b.compact()?;
-        }
-        let seed_s = t0.elapsed().as_secs_f64();
+        let (probes, seed_ms) = timed(|| seed_corpus(d, &src, total))?;
         let (b, cold_open) = timed(|| Brain::open(d, OpenOptions::default()))?;
         let l = b.local();
         let (mut h1, mut r10, mut nq, mut h4_ok, mut nh4) =
@@ -319,9 +341,10 @@ fn run_axes_3_4_5(total: usize, label: &str) -> Result<(Value, Value, Value), Er
         let put_ms = bench_n(10, |i| {
             let body = format!("# Inc {i}\n\nFresh payload {i} for write amplification.");
             raw_d += body.len() as u64;
+            let sl = PageSlug::new(format!("inc-{i}"))?;
             l.put_page(PutPageRequest::new(
                 src.clone(),
-                PageSlug::new(format!("inc-{i}"))?,
+                sl,
                 format!("Inc {i}"),
                 body,
             ))
@@ -333,8 +356,8 @@ fn run_axes_3_4_5(total: usize, label: &str) -> Result<(Value, Value, Value), Er
             read_linux_pss_kb(),
         );
         Ok((
-            json!({ "corpus_pages": total, "seed_seconds": r2(seed_s), "queries_evaluated": nq, "h4_queries_evaluated": nh4, "hit_at_1": r4(h1 as f64 / nq.max(1) as f64), "recall_at_10": r4(r10 as f64 / nq.max(1) as f64), "h4_long_doc_section_precision": r4(h4_ok as f64 / nh4.max(1) as f64), "dense_hybrid_m2b": "not_in_m2a3" }),
-            json!({ "linux_pss_kb": pss, "linux_pss_mib": pss.map(|k| r2(k as f64 / 1024.0)), "macos_pss": "not_measured (linux-x86_64)", "store_redb_bytes": sb, "index_bytes": db1.saturating_sub(sb), "disk_total_bytes": db1, "bytes_per_page": db1 / (total as u64).max(1), "incremental_raw_bytes": raw_d, "incremental_disk_delta_bytes": db1.saturating_sub(db0), "incremental_write_amplification": r2(db1.saturating_sub(db0) as f64 / raw_d.max(1) as f64) }),
+            json!({ "corpus_pages": total, "seed_seconds": r2(seed_ms / 1000.0), "queries_evaluated": nq, "h4_queries_evaluated": nh4, "hit_at_1": r4(h1 as f64 / nq.max(1) as f64), "recall_at_10": r4(r10 as f64 / nq.max(1) as f64), "h4_long_doc_section_precision": r4(h4_ok as f64 / nh4.max(1) as f64), "dense_hybrid_m2b": "not_in_m2a3" }),
+            json!({ "linux_pss_kb": pss, "linux_pss_mib": pss.map(|k| r2(k as f64 / 1024.0)), "macos_pss": format!("not_measured ({}-{})", std::env::consts::ARCH, std::env::consts::OS), "store_redb_bytes": sb, "index_bytes": db1.saturating_sub(sb), "disk_total_bytes": db1, "bytes_per_page": db1 / (total as u64).max(1), "incremental_raw_bytes": raw_d, "incremental_disk_delta_bytes": db1.saturating_sub(db0), "incremental_write_amplification": r2(db1.saturating_sub(db0) as f64 / raw_d.max(1) as f64) }),
             json!({ "cold_open_ms": r2(cold_open), "cold_point_get_ms": r2(cold_get), "cold_bm25_search_ms": r2(cold_srch), "warm_point_get_p50_ms": get_ms.0, "warm_point_get_p95_ms": get_ms.1, "warm_section_slice_p50_ms": slice_ms.0, "warm_section_slice_p95_ms": slice_ms.1, "warm_bm25_search_p50_ms": search_ms.0, "warm_bm25_search_p95_ms": search_ms.1, "warm_backlinks_p50_ms": backlink_ms.0, "warm_backlinks_p95_ms": backlink_ms.1, "warm_put_fullsync_p50_ms": put_ms.0, "warm_put_fullsync_p95_ms": put_ms.1 }),
         ))
     })
