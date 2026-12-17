@@ -2302,7 +2302,7 @@ Keyless by default on local PGLite (keyword search + typed knowledge graph); syn
 
 MIT-licensed and free to self-host, or managed at [gbrain.io](https://gbrain.io).
 
-[Quickstart](#quickstart) · [Where gbrain wins](#where-gbrain-wins) · [Where gbrain still loses](#where-gbrain-still-loses) · [Full proof & 4-model tables](docs/proof.md)
+[Quickstart](#quickstart) · [Rust engine roadmap](docs/architecture/rust-roadmap.md) · [Where gbrain wins](#where-gbrain-wins) · [Where gbrain still loses](#where-gbrain-still-loses) · [Full proof & 4-model tables](docs/proof.md)
 
 ## What it looks like
 
@@ -2431,7 +2431,7 @@ Cursor and other HTTP MCP clients connect to `https://gbrain.io/mcp` ([client co
 
 ### Release status
 
-`0.x` with frequent releases; `#stable` tracks soaked builds with a 14-day / 2-release deprecation window for documented CLI, MCP, and page contracts ([stability](docs/STABILITY.md)). The opt-in Rust engine is experimental and off by default.
+`0.x` with frequent releases; `#stable` tracks soaked builds with a 14-day / 2-release deprecation window for documented CLI, MCP, and page contracts ([stability](docs/STABILITY.md)). PostgreSQL and PGLite are the supported engines today; the legacy [`rust/`](rust/README.md) addon is experimental and off by default, and the standalone [`rust-next/`](rust-next/README.md) engine is under active development ([Rust engine roadmap](docs/architecture/rust-roadmap.md)).
 
 ## Where gbrain wins
 
@@ -2488,6 +2488,14 @@ flowchart LR
 - **Markdown on disk, index in Postgres/PGLite:** Plain Markdown files rebuild the index and Git-backed writes commit back to disk; database-only pages need a DB backup ([memory boundaries](docs/guides/memory-boundaries.md)). Local PGLite is single-writer; use Postgres or a shared HTTP server for concurrent clients ([engines](docs/ENGINES.md)).
 - **Permissions:** HTTP MCP enforces per-member permissions on remote callers ([sharing boundaries](docs/architecture/brains-and-sources.md#what-confines-remote-callers-and-what-does-not)).
 
+### Storage engines and the Rust roadmap
+
+GBrain runs on PostgreSQL or PGLite today. Both remain supported. We’re building a standalone Rust engine so you can embed memory in an app or run it as one executable. The goal is local keyword search without a database server, JavaScript runtime or API key.
+
+- **Why we shelved a PostgreSQL Rust accelerator:** Tuning native PostgreSQL 16 + `pgvector` (`halfvec`, date-filtered and streaming visibility-filtered vector queries, and a zero-Rust skinny `chunk_fts` keyword projection) beat adding a Postgres-attached Rust sidecar on operational complexity versus end-to-end benefit.
+- **Active standalone Rust engine (`rust-next/`) vs. legacy addon (`rust/`):** Active development happens in the isolated standalone workspace [`rust-next/`](rust-next/README.md), distinct from the older experimental off-by-default Node-API addon in [`rust/`](rust/README.md). No cutover date is set yet.
+- **Full roadmap, merged milestones, reproducible benchmarks, and contributing:** Read the **[Rust Engine Roadmap](docs/architecture/rust-roadmap.md)**.
+
 ## Privacy
 
 Usage telemetry is **off unless you opt in**: gbrain asks once on setup, and `gbrain telemetry off` or `GBRAIN_TELEMETRY=off` disables it anytime ([docs/guides/telemetry.md](docs/guides/telemetry.md)). Background release checks run in `notify` mode (`gbrain config set self_upgrade.mode off` disables them). Keyless local retrieval makes zero model calls (a connected agent still receives retrieved passages over MCP); adding an embedding or chat key sends indexed or source text (including the default local conversation archive, disabled via `gbrain transcripts archive off`) to your configured provider ([memory boundaries](docs/guides/memory-boundaries.md), [conversation archive](docs/guides/conversation-archive.md)).
@@ -2496,7 +2504,7 @@ Usage telemetry is **off unless you opt in**: gbrain asks once on setup, and `gb
 
 - **Install & operations:** [Install & upgrades](docs/INSTALL.md) · [Engines & Postgres migration](docs/ENGINES.md) · [Release stability](docs/STABILITY.md) · [Authorization upgrade](docs/guides/authorization-upgrade.md) · [Troubleshooting](docs/guides/troubleshooting.md)
 - **Clients, data & teams:** [MCP client guides](docs/mcp/README.md) · [Remote MCP over Tailscale](docs/guides/remote-mcp.md) · [OAuth & admin](docs/mcp/ADMIN.md) · [Data ingestion](docs/guides/data-ingestion.md) · [Company brain tutorial](docs/tutorials/company-brain.md)
-- **Search, proof & architecture:** [Verified benchmarks & proof](docs/proof.md) · [Brains & sources](docs/architecture/brains-and-sources.md) · [Schemas](docs/architecture/schema-packs.md) · [Retrieval & benchmarks](docs/architecture/RETRIEVAL.md) · [Capabilities & search modes](docs/guides/capabilities.md) · [Topologies](docs/architecture/topologies.md) · [Agent install](INSTALL_FOR_AGENTS.md) · [LLM index](llms.txt)
+- **Search, proof & architecture:** [Rust engine roadmap](docs/architecture/rust-roadmap.md) · [Verified benchmarks & proof](docs/proof.md) · [Brains & sources](docs/architecture/brains-and-sources.md) · [Schemas](docs/architecture/schema-packs.md) · [Retrieval & benchmarks](docs/architecture/RETRIEVAL.md) · [Capabilities & search modes](docs/guides/capabilities.md) · [Topologies](docs/architecture/topologies.md) · [Agent install](INSTALL_FOR_AGENTS.md) · [LLM index](llms.txt)
 
 ## Disclosures
 

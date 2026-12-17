@@ -10,6 +10,47 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.855.0] - 2026-12-17
+
+<!-- behavior-change: postgres_chunk_fts_projection_gst7032 -->
+**Postgres keyword search now routes through a skinny visibility-free `chunk_fts` projection with one composite partial GIN index (`idx_chunk_fts_l8b`) to eliminate TOAST heap-fetch timeouts while keeping legacy `idx_chunks_search_vector` intact for sub-millisecond rollback.**
+
+**Clear superseded coordinator push refusals on relocated managed worktrees and retire stale managed-root registry records (#12084).**
+
+**Dream synthesis postprocessing now settles unmatched child outputs and pre-admission canonical file refusals as per-output conflicts instead of failing the whole phase every cycle.**
+
+**Prevent PostgreSQL deadlocks when installing, repairing, or removing shadow write-capture triggers and side tables alongside concurrent page locks or purge sweeps.**
+
+**Enforce a shared fail-closed read-only engine and dry-run operation guard across CLI, core operations, and MCP so preview, dry-run, and read-only calls can never mutate database state, apply startup migrations, or trigger side effects.**
+
+**Prevent concurrent subagent replays and live gateway workers from executing non-idempotent tools twice or publishing stale tool failures over completed ledger rows.**
+
+### Added
+- Added Postgres-only migration `v354` (`chunk_fts_projection`) creating the skinny `chunk_fts` table (`STORAGE MAIN` with `lz4` compression and `pglz` fallback, native `ON DELETE CASCADE` FK to `content_chunks`) and two `SECURITY INVOKER` sync triggers with C-level `WHEN` guards, deterministic parent-first lock ordering, and `#7637` maintainer RLS checks (Refs GST-7032, GST-2558).
+- Added online resumable direct-connection builder and two-pass reconciler wired into `gbrain repair chunk-fts [--batch-size <n>] [--apply | --dry-run] [--json]`, `gbrain maintain --safe`, unattended maintenance, and PGLite-to-Postgres graduation post-copy.
+- Added `search.use_chunk_fts` (`on` | `off`, default `on`) for sub-millisecond routing reversal and opt-in `search.chunk_fts_candidate_cap` (`50000`..`500000`, default `50000`), plus read-only `chunk_fts` status, index validity, privilege, and sampled drift diagnostics in `gbrain doctor --only keyword_plan`.
+- Routed all six Postgres chunk-FTS search sites (`searchKeyword`, `searchKeywordChunks`, `countKeywordPages`, `searchKeywordPages`, `rareTermPagesSql`, and `orTokenSharesSql`) through `chunk_fts` when ready while enforcing authoritative `pages` filters and live canonical `buildVisibilityClause` before `LIMIT`.
+
+### Fixed
+- Retired obsolete `persistence/managed-roots/*.json` records in `relocatePhysicalRoot` (writing the relocated target record before unlinking the old one) and in `cleanupRetiredManagedMarkers` for hosts upgraded after an earlier relocation so an enclosing parent repository is no longer fenced as a managed canonical worktree.
+- Updated `gbrain doctor`'s `bootstrap_push_health` check to recognize when a historical `writer_coordinator_required` refusal on a dirty parent repository has been superseded by a live healthy writer on the relocated canonical worktree matching its origin branch, while keeping the `#6083` fail-closed warning for active, non-coordinator, offline, or out-of-sync failures.
+
+- Settle unmatched or retitled re-run synthesis child outputs in `postprocessManagedSynthesis` into a once-reported `recovery_required` `PostprocessConflict` (preserving the read-only writer-status fix) so sibling outputs, Dream summary pages, generation activation, and cooldown stamps still complete (#12095).
+- Settle pre-admission `source_changed` refusals for missing canonical files (`canonical_file_missing`) and drifted files (`file_database_drift`) in `postprocessManagedSynthesis` into a once-reported `PostprocessConflict` carrying the refusal's read-only reconcile fix while keeping genuine run-scoped `source_changed`, checkout-missing, and database errors fatal (#12095).
+
+- Ordered `CAPTURED_RELATIONS` and `PRESENT_SQL` in `src/shadow/capture-hooks.ts` to canonical parent-before-child lock order (`sources`, `pages`, `links`, `page_projection_jobs`, `fact_withdrawals`, `fact_purges`) matching `lockPageKeys`, used `CREATE OR REPLACE TRIGGER` on PostgreSQL 14+ to avoid `ACCESS EXCLUSIVE` locks during install and repair, and added bounded retries on PostgreSQL deadlock (`40P01`) while keeping `lock_timeout` (`55P03`) fail-fast (Fixes #12076).
+- Changed `removeCaptureHooks` in `src/shadow/capture-hooks.ts` to drop triggers one relation per short transaction in canonical order and drop each capture side object (`engine_shadow_row_images`, `engine_shadow_capture_state`, `engine_shadow_capture_gaps`, `engine_shadow_capture_lost`) in its own short transaction while rechecking under `HOOKS_LOCK` that capture hooks have not concurrently reappeared so teardown never holds `ACCESS EXCLUSIVE` on two tables at once and cannot deadlock with concurrent `lockPageKeys` or `scrubCapturedPages` sweeps (Fixes #12076).
+- Added deterministic PostgreSQL concurrency regression tests in `test/e2e/shadow-pg-capture-final.test.ts` proving `removeCaptureHooks`, `installCaptureHooks`, and `ensureCaptureHooks` complete without `40P01` deadlocks against concurrent forward and reverse page locks, multi-table DML, and capture side-table purge sweeps.
+
+- Added `createReadOnlyEngine` in `src/core/read-only-engine.ts` backed by the engine write-member map and SQL write parser to fail closed on any write, delete, migration, lock, raw driver handle escape, non-read-only SQL statement, or unclassified engine method while forcing `BEGIN TRANSACTION READ ONLY` inside nested transactions.
+- Added exhaustive `OP_DRY_RUN_POLICY` and `withDryRunGuard` in `src/core/ops/dry-run.ts` wired into `finalizeOperation` so every mutating operation either runs against a read-only engine with `ctx.dryRun = true` or refuses `dry_run: true` before side effects, closing dry-run mutation leaks across 15 operations and `ctx.dryRun` forwarding gaps in `run_skillopt`, `connector_sync`, and `chronicle_backfill`.
+- Added shared CLI read-only/preview/dry-run detection in `src/core/cli-read-only.ts` wired into `engine-connect`, `cli/main`, `cli/commands/embed`, `commands/call`, `commands/sync/perform`, `core/page-state/projections`, `core/persistence/local-client`, `mcp/server`, and read-side telemetry/feedback/retrieval sinks so behind-schema preview and dry-run runs stay `probeOnly` with zero startup migrations, cycle locks, or background writes.
+- Added automated throwing-store regression suites across PGLite and PostgreSQL (`test/read-only-nowrite-guard.test.ts` and `test/e2e/read-only-nowrite-guard-postgres.test.ts`) verifying all 100 mutating operations under `dry_run: true`, read-only operations, `remote=true` HTTP callers, and behind-schema CLI preview/dry-run immutability across database, filesystem, and git state.
+
+- Returned atomic claim ownership from `persistToolExecPending` using `RETURNING id` with slot inspection so concurrent gateway replay, direct replay, live gateway tool callbacks, and oneshot plan or skip banking stop before dispatch on conflict while keeping previously recorded idempotent pending work resumable (#12092).
+- Returned authoritative settled row status and committed output from `persistToolExecFailed` and live gateway `onToolCallFailed` (with outer Read Committed `status <> 'complete'` guards on completion and failure updates) so stale replay workers, live gateway workers, and oneshot recovery render the committed result without an error flag instead of contradicting the ledger in `subagent_messages` or `written_refs` (#12094).
+- Added dual-topology PGLite and Postgres regression tests covering concurrent non-idempotent replay, live gateway versus replay races, different-length oneshot plan and skip banking, stale failure after completion, and deterministic Postgres Read Committed row-lock interleaving.
+
 ## [0.60.854.0] - 2026-12-17
 
 <!-- readme-edit: Update proof tables with verified eval results, shipped defaults, and Postgres quickstart link -->
