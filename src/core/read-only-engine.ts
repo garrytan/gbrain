@@ -407,6 +407,12 @@ function isAllowedReadOnlyDeclare(toks: readonly SqlToken[]): boolean {
   return Boolean(qFirst && (qFirst.text === '(' || ALLOWED_CURSOR_QUERY_LEADS.has(tokKw(qFirst))));
 }
 
+function consumeDigits(toks: readonly SqlToken[], start: number): number {
+  let i = start;
+  while (toks[i] && !toks[i]!.quoted && /^[0-9]+$/.test(toks[i]!.text)) i++;
+  return i;
+}
+
 function isAllowedReadOnlyFetch(toks: readonly SqlToken[]): boolean {
   if (tokKw(toks[0]) !== 'FETCH') return false;
   let i = 1;
@@ -415,14 +421,19 @@ function isAllowedReadOnlyFetch(toks: readonly SqlToken[]): boolean {
     i++;
   } else if (d1 === 'FORWARD' || d1 === 'BACKWARD') {
     i++;
-    if (tokKw(toks[i]) === 'ALL' || (toks[i] && !toks[i]!.quoted && /^[0-9]+$/.test(toks[i]!.text))) i++;
+    if (tokKw(toks[i]) === 'ALL') i++;
+    else i = consumeDigits(toks, i);
   } else if (d1 === 'ABSOLUTE' || d1 === 'RELATIVE') {
     i++;
-    if (toks[i]?.text === '-' && !toks[i]!.quoted) i++;
-    if (!toks[i] || toks[i]!.quoted || !/^[0-9]+$/.test(toks[i]!.text)) return false;
-    i++;
-  } else if (toks[i] && !toks[i]!.quoted && /^[0-9]+$/.test(toks[i]!.text)) {
-    i++;
+    if ((toks[i]?.text === '-' || toks[i]?.text === '+') && !toks[i]!.quoted) i++;
+    const next = consumeDigits(toks, i);
+    if (next === i) return false;
+    i = next;
+  } else {
+    const sign = (toks[i]?.text === '-' || toks[i]?.text === '+') && !toks[i]!.quoted;
+    const next = consumeDigits(toks, sign ? i + 1 : i);
+    if (sign && next === i + 1) return false;
+    if (next > i) i = next;
   }
   if (tokKw(toks[i]) === 'FROM' || tokKw(toks[i]) === 'IN') i++;
   return i === toks.length - 1 && isSqlIdentToken(toks[i]);
