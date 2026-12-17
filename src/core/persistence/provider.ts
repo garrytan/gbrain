@@ -3,7 +3,7 @@ import type { GBrainConfig } from '../config.ts';
 import { operations } from '../operations.ts';
 import { opError, OperationError, type AuthInfo } from '../ops/contract.ts';
 import { hasScope, operationScopesAllowed } from '../scope.ts';
-import { localFederatedSourceIds, resolveSourceId } from '../source-resolver.ts';
+import { detectNonCanonicalDuplicateCheckout, localFederatedSourceIds, nonCanonicalCheckoutError, resolveRegisteredLocalPathSource, resolveSourceId } from '../source-resolver.ts';
 import { dispatchToolCall } from '../../mcp/dispatch.ts';
 import { registerLocalWriter, withVerifiedLocalRegistration } from './identity.ts';
 import { rustOwnerServesPersistence } from '../rust-engine/owner-ipc/client.ts';
@@ -102,6 +102,17 @@ export async function createPersistenceIpcProvider(engine: BrainEngine, config: 
     const localCliLocalOnly = !verified.remote && verified.principal.kind === 'local_cli' && LOCAL_CLI_LOCAL_ONLY_OPS.has(request.operation);
     const writeWaitMs = boundedWriteWaitMs(request.write_wait_ms);
     const unsourcedLocal = request.routing.source === null && !verified.remote;
+    const fromCheckout = unsourcedLocal && await sourceNamedByCheckout(engine, request.operation, request.routing.cwd, sourceId);
+    if (unsourcedLocal && verified.principal.kind === 'local_cli' && params.source_id === undefined && !fromCheckout) {
+      const targetOp = operations.find(o => o.name === request.operation);
+      if (targetOp?.mutating === true && await resolveRegisteredLocalPathSource(engine, request.routing.cwd) === null) {
+        const conflict = await detectNonCanonicalDuplicateCheckout(engine, request.routing.cwd, {
+          allowedSourceIds: unrestricted ? null : new Set(verified.grant.sourceIds),
+          async: true,
+        });
+        if (conflict) throw nonCanonicalCheckoutError(targetOp.cliHints?.name ?? targetOp.name, conflict, undefined, { sourceScopeViaEnv: Boolean(targetOp.params && 'source' in targetOp.params) });
+      }
+    }
     // G8: an unpinned read from the trusted local CLI spans the source's federated set, as the same read does with no serve.
     const federated = unrestricted && unsourcedLocal && verified.principal.kind === 'local_cli' ? await localFederatedSourceIds(engine, sourceId, 'local_path') : undefined;
     // G8: the trusted local CLI's read comes back as a cold CLI run prints it: a fresh notice ledger per call, as per process.
@@ -115,7 +126,7 @@ export async function createPersistenceIpcProvider(engine: BrainEngine, config: 
       ...(withMeta ? { noticeLedger: new NoticeLedger() } : {}),
       ...(unrestricted ? (federated ? { localFederatedSourceIds: federated } : {}) : { localFederatedSourceIds: verified.grant.sourceIds }),
       ...(unsourcedLocal ? { localSourceImplicit: true } : {}),
-      ...(unsourcedLocal && await sourceNamedByCheckout(engine, request.operation, request.routing.cwd, sourceId) ? { localSourceFromCheckout: true } : {}),
+      ...(fromCheckout ? { localSourceFromCheckout: true } : {}),
     }));
     const body = JSON.parse(result.content[0].text) as Record<string, unknown>;
     // GBRA-498: the trusted local CLI's --room is marked here, where the brain is; any other lane's answer goes back

@@ -1362,7 +1362,7 @@ export const __testing = {
   main,
 };
 
-export async function makeContext(engine: BrainEngine, params: Record<string, unknown>, op?: Pick<Operation, 'params'>): Promise<OperationContext> {
+export async function makeContext(engine: BrainEngine, params: Record<string, unknown>, op?: Pick<Operation, 'params'> & { name?: string; mutating?: boolean; cliHints?: { name?: string } }): Promise<OperationContext> {
   // v0.31.8 (D11): resolve sourceId via the canonical 6-tier chain. Honors
   // --source / GBRAIN_SOURCE / .gbrain-source / path-match / brain default /
   // 'default'. Wrapped in try/catch so a doctor / single-source brain that
@@ -1380,7 +1380,7 @@ export async function makeContext(engine: BrainEngine, params: Record<string, un
   // CLI ops don't take --source). Falls through to env/dotfile/path-match.
   // An op that owns `source` (opOwnsSource) receives it as its own param.
   const explicit = op && opOwnsSource(op) ? null : (params.source as string | undefined) ?? null;
-  const { resolveSourceWithTier, localFederatedSourceIds, SourceTargetError, refusedSourceTarget } = await import('../core/source-resolver.ts');
+  const { resolveSourceWithTier, localFederatedSourceIds, SourceTargetError, refusedSourceTarget, assertCanonicalCheckoutForWrite } = await import('../core/source-resolver.ts');
   try {
     // GBRA-156: the source resolution reads config through the table the connect-time merge already read.
     const { commandStartupConfig, withRequestConfigSnapshot } = await import('../core/config-snapshot.ts');
@@ -1404,6 +1404,7 @@ export async function makeContext(engine: BrainEngine, params: Record<string, un
     // to the cross-source view (D16 back-compat path).
     sourceId = undefined;
   }
+  if (!enforcedClass && process.env.GBRAIN_ENFORCED_MEMBER === undefined && op?.mutating === true && sourceImplicit && !sourceFromCheckout && params.source_id === undefined) await assertCanonicalCheckoutForWrite(engine, op, params, sourceImplicit, sourceFromCheckout, false, await (await import('../core/persistence/unsourced-put-fork.ts')).localWriterAllowedSourceIds(engine));
   // #1475 — the operation context must carry the DB plane, not just file/env.
   // `gbrain config set` writes DB-plane keys and `gbrain config get` reads
   // them back, but every op-side gate reads `ctx.config` — so building this
@@ -1471,7 +1472,7 @@ export async function makeContext(engine: BrainEngine, params: Record<string, un
     // brain (that would be an untrusted-caller cross-brain hole over MCP).
     brainId: activeBrainId,
     ...(localFederated ? { localFederatedSourceIds: localFederated } : {}),
-    ...(sourceImplicit ? { localSourceImplicit: true, ...(sourceFromCheckout ? { localSourceFromCheckout: true } : {}) } : {}),
+    ...(sourceImplicit && !enforcedClass && process.env.GBRAIN_ENFORCED_MEMBER === undefined ? { localSourceImplicit: true, ...(sourceFromCheckout ? { localSourceFromCheckout: true } : {}) } : {}),
     // T15/FOV-1: capture the retrieval meta for formatResult's empty-result
     // render (the local-engine twin of the MCP _meta.retrieval channel).
     emitResponseMeta: captureRetrievalMeta,
