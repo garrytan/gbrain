@@ -998,8 +998,8 @@ getEmbeddingsByChunkIds	search	yes	1	no	yes	yes	serves
 searchKeywordChunks	search	yes	7	yes	yes	yes	serves
 cosinesByChunkIds	search_reads	yes	1	no	yes	yes	serves
 hasSupersedeEdges	search_reads	yes	3	no	yes	yes	serves
-supersedingPageSlugs	search_reads	yes	11	no	yes	yes	serves
-supersedingPageEdges	search_reads	yes	6	no	yes	yes	serves
+supersedingPageSlugs	search_reads	yes	9	no	yes	yes	serves
+supersedingPageEdges	search_reads	yes	8	no	yes	yes	serves
 aliasCanonicalRefs	search_reads	yes	9	no	yes	yes	serves
 pageCollapseFacts	search_reads	yes	8	no	yes	yes	serves
 readPageTwinCandidates	search_reads	yes	3	no	yes	yes	serves
