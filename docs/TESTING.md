@@ -177,10 +177,11 @@ captured at registration so hooks retain it after the import environment restore
 Every backend's assertions remain in the shared suites; engine-specific cases run
 in their owning lane.
 
-Ordinary PostgreSQL `setupDB()` clears fixture data, operator configuration and
-source sync identity while retaining `config.version` and the stored embedding
-identity, avoiding historical migration
-replay against an already-current schema. Migration-focused fixtures use
+Ordinary PostgreSQL `setupDB()` dynamically truncates non-preserved `public`
+tables via `pg_tables` (`PRESERVED_PUBLIC_TABLES`) and clears operator config
+and source sync identity while retaining `config.version`, stored embedding
+identity, `trust_policy_state`, and the `v2-cutoff` `op_checkpoints` row,
+avoiding historical migration replay against an already-current schema. Migration-focused fixtures use
 `setupDB({ replayMigrations: true })`; an absent ledger also runs the cold chain.
 `test/e2e/fixture-reset-postgres.test.ts` checks both paths, cleanup and vector-shape
 preservation, including the deliberate legacy-width restoration helper. That
@@ -202,7 +203,10 @@ pass, `run-serial-tests.sh` pooled runs and rescues, `run-slow-tests.sh`,
 run attempt, exit code), `<id>.files` (the assigned files) and Bun's native
 JUnit report. `GBRAIN_TEST_RECEIPT_LANE` overrides the runner's lane name.
 `scripts/lib/test-env.sh` (`receipts_init`) reads both variables and unsets
-them, so tests and nested runners never inherit them. `run-with-receipt.sh`
+them plus `GBRAIN_TEST_PERF_RECEIPT_DIR` so nested runners never inherit them;
+`run-slow-tests.sh` and `run-with-receipt.sh` forward
+`GBRAIN_TEST_PERF_RECEIPT_DIR` to `bun test` so `entity-card-perf.slow.test.ts`
+writes `entity-card-perf-p99.json`. `run-with-receipt.sh`
 also reads and unsets `GBRAIN_TEST_RECEIPT_ARM`, the receipt's arm, so matrix
 cells that run one lane and file (the OpenClaw versions) stay separate
 identities. `bun run test` writes receipts to `.context/test-receipts/` by
