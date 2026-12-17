@@ -3719,3 +3719,155 @@ fn step11_soft_deleted_put_drops_stale_metadata_and_ro_open_faults_poison_or_cor
         );
     }
 }
+
+#[test]
+fn pass15_soft_deleted_put_drops_stale_acl_owner_and_remember_recreates_preserving_tombstones() {
+    // 1. Local put_page onto a soft-deleted slug drops stale ACL (readable_by/is_private) and stale member_owner_id (p15/specialist-batched#1).
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        let mut old = PutPageRequest::new(
+            src("notes"),
+            slug("acl-recycle"),
+            "Old",
+            "---\nprivate: true\nreadable_by: [member:alice-example]\n---\n# Old",
+        );
+        old.member_owner_id = Some("alice-example".into());
+        local.put_page(old).unwrap();
+        local
+            .delete_page(&src("notes"), &slug("acl-recycle"), DeleteMode::Soft, None)
+            .unwrap();
+
+        let fresh = PutPageRequest::new(
+            src("notes"),
+            slug("acl-recycle"),
+            "Fresh",
+            "---\nreadable_by: [member:bob-example]\n---\n# Fresh",
+        );
+        local.put_page(fresh).unwrap();
+        let doc = local.get_page(&src("notes"), &slug("acl-recycle")).unwrap();
+        assert!(
+            doc.meta.member_owner_id.is_none(),
+            "stale member_owner_id must not survive soft-delete recreation"
+        );
+        let pol = local
+            .page_policy(&src("notes"), &slug("acl-recycle"))
+            .unwrap();
+        assert!(
+            !pol.is_private,
+            "stale is_private must not survive recreation"
+        );
+        assert_eq!(
+            pol.page_readers,
+            PageReaders::AllowList(vec![Principal::parse_strict("member:bob-example").unwrap()])
+        );
+        let exp = tempdir().unwrap();
+        brain.export_dir(exp.path(), None).unwrap();
+    }
+
+    // 2. Local remember onto a soft-deleted entity recreates the page cleanly (no stale prose/facts/aliases/links, no no-op on deleted active fact) while preserving withdrawn tombstones (p15/adversarial-native#1).
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        let mut seed = PutPageRequest::new(
+            src("people"),
+            slug("alice-example"),
+            "Alice",
+            "# Alice\n\nDeleted secret prose.",
+        );
+        seed.aliases = vec!["StaleNick".into()];
+        local.put_page(seed).unwrap();
+        local
+            .add_link(
+                &src("people"),
+                &slug("alice-example"),
+                None,
+                &slug("old-target"),
+                "cites",
+                None,
+            )
+            .unwrap();
+        local
+            .remember(
+                (&src("people"), &slug("alice-example")),
+                "Alice uses redb",
+                "fact",
+                "user_said",
+                "chat",
+                None,
+            )
+            .unwrap();
+        local
+            .remember(
+                (&src("people"), &slug("alice-example")),
+                "Alice withdrew secret claim",
+                "fact",
+                "user_said",
+                "chat",
+                None,
+            )
+            .unwrap();
+        local
+            .forget(
+                &src("people"),
+                &slug("alice-example"),
+                "Alice withdrew secret claim",
+                "retracted",
+                None,
+            )
+            .unwrap();
+        local
+            .delete_page(
+                &src("people"),
+                &slug("alice-example"),
+                DeleteMode::Soft,
+                None,
+            )
+            .unwrap();
+
+        // Re-remembering a previously-active fact on a soft-deleted entity MUST NOT no-op; it must recreate the live page cleanly.
+        let rec = local
+            .remember(
+                (&src("people"), &slug("alice-example")),
+                "Alice uses redb",
+                "fact",
+                "user_said",
+                "chat",
+                None,
+            )
+            .unwrap();
+        assert!(
+            !rec.already_present,
+            "re-remembering onto soft-deleted page must write, not no-op"
+        );
+        let doc = local
+            .get_page(&src("people"), &slug("alice-example"))
+            .unwrap();
+        assert!(doc.body.contains("Alice uses redb"));
+        assert!(!doc.body.contains("Deleted secret prose"));
+        assert!(
+            doc.aliases.is_empty(),
+            "stale aliases must not survive remember over soft-deleted slug: {:?}",
+            doc.aliases
+        );
+        assert!(
+            doc.links.is_empty(),
+            "stale links must not survive remember over soft-deleted slug: {:?}",
+            doc.links
+        );
+        // Withdrawn tombstone MUST still block re-remembering even after soft-delete + remember!
+        let err = local
+            .remember(
+                (&src("people"), &slug("alice-example")),
+                "Alice withdrew secret claim",
+                "fact",
+                "user_said",
+                "chat",
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(err.code(), "fact_withdrawn");
+    }
+}

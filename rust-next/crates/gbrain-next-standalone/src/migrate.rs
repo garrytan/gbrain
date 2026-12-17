@@ -51,7 +51,7 @@ struct PreparedPage {
     member_owner_id: Option<MemberId>,
     aliases: Vec<String>,
     links: Vec<LinkWriteInput>,
-    from_markdown: bool,
+    parse_body_acl: bool,
 }
 
 const fn default_true() -> bool {
@@ -70,7 +70,9 @@ fn opt_str<'a>(v: &'a Value, k: &str) -> Result<Option<&'a str>, Error> {
 /// Computes a deterministic SHA-256 digest over all file paths and contents under `root`.
 pub fn directory_tree_digest(root: &Path) -> Result<String, Error> {
     if root.is_file() {
-        return Ok(format!("{:x}", Sha256::digest(fs::read(root)?)));
+        let mut h = Sha256::new();
+        std::io::copy(&mut fs::File::open(root)?, &mut h)?;
+        return Ok(format!("{:x}", h.finalize()));
     }
     let mut files = Vec::new();
     walk(root, root, &mut files)?;
@@ -79,7 +81,7 @@ pub fn directory_tree_digest(root: &Path) -> Result<String, Error> {
     for (rel, abs) in files {
         h.update(rel.as_bytes());
         h.update([0u8]);
-        h.update(fs::read(&abs)?);
+        std::io::copy(&mut fs::File::open(&abs)?, &mut h)?;
         h.update([0xffu8]);
     }
     Ok(format!("{:x}", h.finalize()))
@@ -136,6 +138,18 @@ fn parse_strict_ts(raw: Option<&Value>, field: &str, fallback: i64) -> Result<Ti
     }
 }
 
+fn apply_derived_page_type_policy(ptype: &str, pol: &mut PolicyKey) {
+    let t_low = ptype.trim().to_ascii_lowercase();
+    if matches!(t_low.as_str(), "atom" | "question" | "concept" | "event") {
+        pol.is_derived = true;
+        pol.derived_origin_restricted = true;
+        pol.is_private = true;
+        if t_low == "question" {
+            pol.owner_only = true;
+        }
+    }
+}
+
 fn derive_member_owner(slug: &PageSlug) -> Option<MemberId> {
     slug.as_str()
         .strip_prefix(MEMBER_PAGE_PREFIX)
@@ -164,6 +178,10 @@ pub fn migrate_from_pglite(
                 "target overlaps --from-pglite source",
             ));
         }
+    }
+    if src_path.is_dir() && src_path.join("PG_VERSION").is_file() {
+        let msg = "Export first ('gbrain export --dir <out>' then 'gbrain-next migrate --from-pglite <out>'); source untouched.";
+        return Err(Error::capability_unsupported("raw_pglite_heap", msg));
     }
     let d0 = directory_tree_digest(src_path)?;
     let (raw_pages, top_links, from_markdown) = load_source(src_path)?;
@@ -252,7 +270,7 @@ pub fn migrate_from_pglite(
         } else {
             raw_pt.to_owned()
         };
-        let page_type_safe = SafeText::new(page_type.clone())?;
+        let _ = SafeText::new(page_type.clone())?;
         let body = opt_str(p, "body")?.unwrap_or("").to_owned();
         if body.len() > MAX_BATCH_BYTES {
             return Err(Error::invalid_argument(
@@ -284,6 +302,8 @@ pub fn migrate_from_pglite(
                 ));
             }
         };
+        let has_explicit_policy = p.get("policy").is_some_and(|v| !v.is_null());
+        let parse_body_acl = from_markdown || !has_explicit_policy;
         let (policy, raw_owner) = build_policy(&source, p.get("policy"))?;
         let owner_s = opt_str(p, "member_owner_id")?
             .map(str::to_owned)
@@ -336,11 +356,24 @@ pub fn migrate_from_pglite(
             DEFAULT_TARGET_CHUNK_WORDS,
             effective_date_us,
         )?;
-        let mut expected_policy = if from_markdown {
+        let pp = parsed_doc.page_type.as_str();
+        let effective_page_type = if !parse_body_acl {
+            if page_type.trim().is_empty() {
+                "note".to_owned()
+            } else {
+                page_type
+            }
+        } else if page_type.trim().is_empty() || (page_type == "note" && pp != "note") {
+            pp.to_owned()
+        } else {
+            page_type
+        };
+        let mut expected_policy = if parse_body_acl {
             parsed_doc.policy.clone()
         } else {
             policy
         };
+        apply_derived_page_type_policy(&effective_page_type, &mut expected_policy);
         expected_policy.page_readers =
             clamp_member_page_readers(&slug, &expected_policy.page_readers);
         let expected_policy = expected_policy.canonicalized();
@@ -383,7 +416,7 @@ pub fn migrate_from_pglite(
             slug: slug.clone(),
             title: title_safe,
             member_owner_id: member_owner_id.clone(),
-            page_type: page_type_safe,
+            page_type: SafeText::new(effective_page_type.clone())?,
             acl_ref: AclRef(u32::MAX),
             effective_date_us,
             deleted_at_us: Some(TimestampUs::new(MIN_SAFE_I64)?),
@@ -399,7 +432,7 @@ pub fn migrate_from_pglite(
             ));
         }
         let mut all_aliases = aliases.clone();
-        if from_markdown {
+        if parse_body_acl {
             all_aliases.extend(parsed_doc.aliases.iter().map(|a| a.as_str().to_owned()));
         }
         let mut alias_bytes = 0_usize;
@@ -459,14 +492,14 @@ pub fn migrate_from_pglite(
             source,
             slug,
             title,
-            page_type,
+            page_type: effective_page_type,
             body,
             effective_date_us,
             policy: expected_policy,
             member_owner_id,
             aliases,
             links,
-            from_markdown,
+            parse_body_acl,
         });
     }
 
@@ -512,8 +545,8 @@ pub fn migrate_from_pglite(
         req.aliases.clone_from(&pg.aliases);
         req.extra_links.clone_from(&pg.links);
         req.updated_at_us = Some(pg.effective_date_us);
-        req.policy_key = Some(pg.policy.clone());
-        req.ignore_body_frontmatter = !pg.from_markdown;
+        req.policy_key = (!pg.parse_body_acl).then(|| pg.policy.clone());
+        req.ignore_body_frontmatter = !pg.parse_body_acl;
         req.member_owner_id = pg.member_owner_id.as_ref().map(|m| m.as_str().to_owned());
         local.put_page(req)?;
     }
@@ -555,7 +588,7 @@ pub fn migrate_from_pglite(
         let owner_ok = doc.meta.member_owner_id == pg.member_owner_id;
         let fields_ok = doc.body == pg.body
             && doc.meta.title.as_str() == pg.title
-            && (pg.from_markdown || doc.meta.page_type.as_str() == pg.page_type)
+            && doc.meta.page_type.as_str() == pg.page_type
             && doc.meta.effective_date_us == pg.effective_date_us
             && policy_ok
             && owner_ok

@@ -1108,15 +1108,12 @@ impl BrainInner {
         };
         let ts = req.updated_at_us.unwrap_or_else(now_ts);
         let cur_live = cur.as_ref().is_some_and(|m| m.deleted_at_us.is_none());
-        let (cur_pol, cur_al) = match &cur {
+        let (cur_pol, cur_al) = match cur.as_ref().filter(|_| cur_live) {
             Some(m) => self.ro(|rx| {
-                let pol = Self::policy_in_rx(rx, m)?;
-                let al = if cur_live {
-                    Self::aliases_for_slot_in_rx(rx, m.dense_slot)?
-                } else {
-                    Vec::new()
-                };
-                Ok((Some(pol), al))
+                Ok((
+                    Some(Self::policy_in_rx(rx, m)?),
+                    Self::aliases_for_slot_in_rx(rx, m.dense_slot)?,
+                ))
             })?,
             None => (None, Vec::new()),
         };
@@ -1128,9 +1125,7 @@ impl BrainInner {
         if req.mark_private {
             expected_pol.is_private = true;
         }
-        if cur.is_none()
-            && let Some(mp) = member_default_pol
-        {
+        if !cur_live && let Some(mp) = member_default_pol {
             expected_pol.page_readers = PageReaders::AllowList(vec![mp]);
         }
         let p = parse_document(
@@ -1158,10 +1153,9 @@ impl BrainInner {
         let mut final_policy = if keep_pol {
             expected_pol.clone()
         } else {
-            let mut fp = p.policy.clone();
-            apply_derived_page_type_policy(ptype_safe.as_str(), &mut fp);
-            fp
+            p.policy.clone()
         };
+        apply_derived_page_type_policy(ptype_safe.as_str(), &mut final_policy);
         final_policy.page_readers =
             clamp_member_page_readers(&req.slug, &final_policy.page_readers);
         if ctx.rmt {
@@ -1310,7 +1304,7 @@ impl BrainInner {
         };
         let (cc, lc) = (chunks.len() as u32, links.len() as u32);
         let owner = explicit_owner
-            .or_else(|| cur.and_then(|m| m.member_owner_id))
+            .or_else(|| cur.filter(|_| cur_live).and_then(|m| m.member_owner_id))
             .or(derived_owner);
         let up = PageWriteInput {
             page_id: pid,
@@ -1405,9 +1399,11 @@ impl BrainInner {
                 Ok(Some(Self::aliases_for_slot_in_rx(rx, meta.dense_slot)?))
             })?;
             // Verify per-page revision/acl_ref parity instead of global store epoch so concurrent writes to other pages never livelock.
-            let page_unchanged = st
-                .get_page_meta(meta.page_id, sc)
-                .is_ok_and(|m2| m2.revision == meta.revision && m2.acl_ref == meta.acl_ref);
+            let page_unchanged = match st.get_page_meta(meta.page_id, sc) {
+                Ok(m2) => m2.revision == meta.revision && m2.acl_ref == meta.acl_ref,
+                Err(StorageError::NotFound) => false,
+                Err(e) => return Err(e.into()),
+            };
             if page_unchanged && let Some(aliases) = al {
                 return Ok(PageDocument {
                     meta: bm,
@@ -1941,10 +1937,12 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                     }
                     Err(e) => return Err(e.into()),
                 };
-                if st
-                    .get_page_meta_by_slug(src, &slug, &sc)
-                    .is_ok_and(|m2| m2.revision == meta.revision)
-                {
+                let unchanged = match st.get_page_meta_by_slug(src, &slug, &sc) {
+                    Ok(m2) => m2.revision == meta.revision,
+                    Err(StorageError::NotFound) => false,
+                    Err(e) => return Err(e.into()),
+                };
+                if unchanged {
                     let truncated = sp.byte_end - sp.byte_start < meta.body_len;
                     return Ok(PageSlice {
                         total_lines: content.lines().count(),
@@ -2326,7 +2324,9 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 _ => {}
             }
         }
+        let cur_live = cur.as_ref().is_some_and(|d| d.meta.deleted_at_us.is_none());
         let mut next_n = 1_u32;
+        let mut kept_withdrawn = Vec::new();
         if let Some(d) = &cur {
             for row in parse_facts_fence(&d.body, slug) {
                 next_n = next_n.max(row.row_num.saturating_add(1));
@@ -2337,12 +2337,27 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                     }
                     .into());
                 }
-                if row.active && rfp == fp {
+                if cur_live && row.active && rfp == fp {
                     return Ok(mk_rcpt(
                         idem.orig.unwrap_or_else(|| "noop".into()),
                         d.meta.page_id,
                         true,
                         self.inner.check_healthy()?.epoch,
+                    ));
+                }
+                if !cur_live && row.forgotten {
+                    kept_withdrawn.push(format!(
+                        "| {} | ~~{}~~ | {} | {} | {} | {} | {} | {} | {} | {} |",
+                        row.row_num,
+                        sanitize_fact_cell(&row.claim),
+                        sanitize_fact_cell(&row.kind),
+                        sanitize_fact_cell(&row.confidence),
+                        sanitize_fact_cell(&row.visibility),
+                        sanitize_fact_cell(&row.notability),
+                        sanitize_fact_cell(row.valid_from.as_deref().unwrap_or("")),
+                        sanitize_fact_cell(row.valid_until.as_deref().unwrap_or("")),
+                        sanitize_fact_cell(&row.source),
+                        sanitize_fact_cell(&row.context),
                     ));
                 }
             }
@@ -2352,8 +2367,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
             sanitize_fact_cell(prov),
             sanitize_fact_cell(origin)
         );
-        let is_update = cur.is_some();
-        let mut put = if let Some(d) = cur {
+        let mut put = if cur_live && let Some(d) = cur {
             let pol = self.inner.ro(|rx| BrainInner::policy_in_rx(rx, &d.meta))?;
             let ls = st
                 .links_from(d.meta.page_id, &local_scope(true))?
@@ -2374,11 +2388,16 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 .next()
                 .unwrap_or(slug.as_str())
                 .replace('-', " ");
+            let rows_block = if kept_withdrawn.is_empty() {
+                row
+            } else {
+                format!("{}\n{row}", kept_withdrawn.join("\n"))
+            };
             let mut p = PutPageRequest::new(
                 src.clone(),
                 slug.clone(),
                 t.clone(),
-                format!("# {t}\n\n## Facts\n\n{F_BEGIN}\n{F_HDR}\n{row}\n{F_END}\n"),
+                format!("# {t}\n\n## Facts\n\n{F_BEGIN}\n{F_HDR}\n{rows_block}\n{F_END}\n"),
             );
             p.page_type = "entity".into();
             p
@@ -2391,9 +2410,9 @@ impl<T: TrustBoundary> ScopedBrain<T> {
             sc: &sc,
             rmt: self.trust.is_remote(),
             caller_key: &ck,
-            replace_explicit_links: is_update,
+            replace_explicit_links: cur_live,
             fact_gate: true,
-            preserve_existing_policy: is_update,
+            preserve_existing_policy: cur_live,
         };
         let r = self.inner.put_locked(&ctx, put, idem)?;
         Ok(mk_rcpt(r.request_id, r.page_id, false, r.epoch))

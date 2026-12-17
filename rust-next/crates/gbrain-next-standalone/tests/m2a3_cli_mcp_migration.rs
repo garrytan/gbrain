@@ -1356,7 +1356,8 @@ fn pass2_migration_nobody_negative_ts_duplicate_nonempty_jsonl_md_and_dry_run_gu
                 "slug": "public-hr",
                 "title": "Public HR",
                 "body": "---\nprivate: true\n---\n# Still public",
-                "effective_date_us": 1_700_000_000_000_000_i64
+                "effective_date_us": 1_700_000_000_000_000_i64,
+                "policy": {}
             }
         ]
     });
@@ -3175,15 +3176,19 @@ Hello.
 ",
         )
         .unwrap();
-        // Initialize an empty target brain, then corrupt its derived lexical index file.
+        // Initialize an empty target brain, write corrupt CURRENT so standard ReadOnly fails with rust_next_index_corrupt (p15/specialist-batched#2).
         let _ = Brain::open(dst_dir.path(), OpenOptions::default()).unwrap();
-        for ent in fs::read_dir(dst_dir.path()).unwrap().flatten() {
-            let name = ent.file_name();
-            let s = name.to_string_lossy();
-            if s.starts_with("bm25") || s == "CURRENT" {
-                let _ = fs::write(ent.path(), b"CORRUPT_DERIVED_INDEX_BYTES");
-            }
-        }
+        fs::write(
+            dst_dir.path().join("CURRENT"),
+            b"CORRUPT_DERIVED_INDEX_BYTES",
+        )
+        .unwrap();
+        assert_eq!(
+            Brain::open(dst_dir.path(), OpenOptions::read_only())
+                .unwrap_err()
+                .code(),
+            "rust_next_index_corrupt"
+        );
         let (ec, mv, _) = run_cli_json(&[
             "migrate",
             "--from-pglite",
@@ -3197,9 +3202,36 @@ Hello.
             "migration into empty target with corrupt index must succeed: {mv}"
         );
         assert_eq!(mv["pages_migrated"], 1);
+        let (sc, sv, _) = run_cli_json(&[
+            "search",
+            "Hello",
+            "--brain",
+            dst_dir.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(sc, 0, "search after degraded-index migration failed: {sv}");
+        assert_ne!(sv["response"]["hits"].as_array().unwrap().len(), 0);
+        fs::write(
+            dst_dir.path().join("CURRENT"),
+            b"CORRUPT_DERIVED_INDEX_BYTES",
+        )
+        .unwrap();
+        let (nc, nv, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            src_dir.path().to_str().unwrap(),
+            "--brain",
+            dst_dir.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_ne!(
+            nc, 0,
+            "non-empty target with corrupt CURRENT must fail: {nv}"
+        );
+        assert_eq!(nv["code"], "invalid_params");
     }
 
-    // 4. CLI --since accepts negative pre-1970 timestamps matching MCP i64 TimestampUs (adversarial-native#8).
+    // 4. CLI timeline --since accepts valid negative pre-1970 i64 timestamps and rejects out-of-range i64::MIN (adversarial-native#8, p15/specialist-batched#3).
     {
         let bdir = tempdir().unwrap();
         let (pc, pv, _) = run_cli_json(&[
@@ -3210,28 +3242,197 @@ Hello.
             "--title",
             "Hist",
             "--body",
-            "# Hist
-
-Apollo telemetry",
+            "# Hist\n\nApollo telemetry",
             "--brain",
             bdir.path().to_str().unwrap(),
             "--json",
         ]);
         assert_eq!(pc, 0, "put failed: {pv}");
-        let (sc, sv, _) = run_cli_json(&[
-            "search",
-            "Apollo",
+        let (tc, tv, _) = run_cli_json(&[
+            "timeline",
             "--since",
             "-86400000000",
             "--brain",
             bdir.path().to_str().unwrap(),
             "--json",
         ]);
-        assert_eq!(sc, 0, "CLI search with negative --since must succeed: {sv}");
+        assert_eq!(
+            tc, 0,
+            "CLI timeline with negative --since must succeed: {tv}"
+        );
+        assert_eq!(tv.as_array().map(Vec::len), Some(1));
+        let (bc, bv, _) = run_cli_json(&[
+            "timeline",
+            "--since",
+            "-9223372036854775808",
+            "--brain",
+            bdir.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_ne!(bc, 0, "CLI timeline with i64::MIN --since must fail: {bv}");
+        assert_eq!(bv["code"], "invalid_params");
+    }
+}
+
+#[test]
+fn pass15_jsonl_migration_enforces_frontmatter_and_derived_acl_and_mcp_rejects_acl_and_caller_access()
+ {
+    // 1. JSONL migration without policy key MUST enforce body frontmatter ACL & derived page_type policy (p15/outside-voice#1).
+    {
+        let src_dir = tempdir().unwrap();
+        let dst_dir = tempdir().unwrap();
+        let rows = [
+            json!({
+                "source": "notes",
+                "slug": "diary",
+                "title": "Secret Diary",
+                "body": "---\nprivate: true\nreadable_by: [member:alice-example]\n---\n# Diary\n\nTop secret diary token."
+            }),
+            json!({
+                "source": "notes",
+                "slug": "open-q",
+                "title": "Owner Question",
+                "page_type": "question",
+                "body": "# Question\n\nPrivate owner question token."
+            }),
+            json!({
+                "source": "notes",
+                "slug": "public-note",
+                "title": "Public",
+                "body": "# Public\n\nPublic visible token."
+            }),
+        ];
+        let jsonl = rows
+            .iter()
+            .map(serde_json::to_string)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .join("\n");
+        fs::write(src_dir.path().join("pages.jsonl"), jsonl).unwrap();
+        let (mc, mv, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            src_dir.path().to_str().unwrap(),
+            "--brain",
+            dst_dir.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(mc, 0, "jsonl migration failed: {mv}");
+        assert_eq!(mv["parity_100_percent"], true);
+        assert_eq!(
+            mv["acl_policies_preserved"], 2,
+            "both diary and question ACLs must be preserved: {mv}"
+        );
+
+        let brain = Brain::open(dst_dir.path(), OpenOptions::read_only()).unwrap();
+        let rmt = brain.remote_anonymous();
+        assert_eq!(
+            rmt.get_page(
+                &SourceNamespace::new("notes").unwrap(),
+                &PageSlug::new("diary").unwrap()
+            )
+            .unwrap_err()
+            .code(),
+            "not_found"
+        );
+        assert_eq!(
+            rmt.get_page(
+                &SourceNamespace::new("notes").unwrap(),
+                &PageSlug::new("open-q").unwrap()
+            )
+            .unwrap_err()
+            .code(),
+            "not_found"
+        );
         assert!(
-            sv["response"]["hits"]
-                .as_array()
-                .is_some_and(|a| !a.is_empty())
+            rmt.get_page(
+                &SourceNamespace::new("notes").unwrap(),
+                &PageSlug::new("public-note").unwrap()
+            )
+            .is_ok()
+        );
+    }
+
+    // 2. MCP put_page rejects ACL/privacy fields, handle_mcp_request rejects caller_access & non-object arguments, and CLI remember defaults provenance to "cli" (p15/adversarial-native#2/#4, p15/outside-voice#6).
+    {
+        let bdir = tempdir().unwrap();
+        let brain = Brain::open(bdir.path(), OpenOptions::default()).unwrap();
+        let anon = gbrain_next_domain::CallerAccess::fail_closed_remote();
+        for key in [
+            "private",
+            "mark_private",
+            "policy_key",
+            "policy",
+            "owner_only",
+            "visibility",
+            "readable_by",
+            "member_owner_id",
+            "ignore_body_frontmatter",
+        ] {
+            let mut args = json!({"slug": "no-leak", "title": "T", "body": "# Body"});
+            args[key] = json!(true);
+            let req = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "put_page", "arguments": args}});
+            let resp = gbrain_next_standalone::mcp::handle_mcp_request(&brain, anon.clone(), &req)
+                .unwrap();
+            assert_eq!(
+                resp["result"]["isError"], true,
+                "key {key} must fail closed"
+            );
+            assert_eq!(
+                resp["result"]["structuredContent"]["code"], "permission_denied",
+                "key {key}: {resp}"
+            );
+        }
+        assert_eq!(
+            brain
+                .local()
+                .get_page(
+                    &SourceNamespace::new("notes").unwrap(),
+                    &PageSlug::new("no-leak").unwrap()
+                )
+                .unwrap_err()
+                .code(),
+            "not_found"
+        );
+        let ca_req = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "list_pages", "arguments": {"caller_access": {"remote": false}}}});
+        let ca_resp =
+            gbrain_next_standalone::mcp::handle_mcp_request(&brain, anon.clone(), &ca_req).unwrap();
+        assert_eq!(
+            ca_resp["result"]["structuredContent"]["code"],
+            "permission_denied"
+        );
+        let bad_args = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "list_pages", "arguments": ["not-an-object"]}});
+        let bad_resp =
+            gbrain_next_standalone::mcp::handle_mcp_request(&brain, anon, &bad_args).unwrap();
+        assert_eq!(
+            bad_resp["result"]["structuredContent"]["code"],
+            "invalid_params"
+        );
+        drop(brain);
+
+        let (rc, rv, _) = run_cli_json(&[
+            "remember",
+            "--entity",
+            "cli-prov-entity",
+            "CLI saved this fact",
+            "--brain",
+            bdir.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(rc, 0, "cli remember failed: {rv}");
+        let (gc, gv, _) = run_cli_json(&[
+            "get",
+            "cli-prov-entity",
+            "--source",
+            "people",
+            "--brain",
+            bdir.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(gc, 0, "cli get failed: {gv}");
+        assert!(
+            gv["body"].as_str().is_some_and(|b| b.contains("| cli |")),
+            "expected CLI default provenance 'cli' in facts table: {gv}"
         );
     }
 }

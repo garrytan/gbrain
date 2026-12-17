@@ -6,7 +6,7 @@
 
 All crates live in this isolated workspace with zero changes to the production TypeScript runtime, PostgreSQL/PGLite engines, or the legacy `rust/` Node-API addon. Release binary size, compile time, cold startup, and memory footprint depend on target platform, Rust toolchain, and feature scope; reproduce local measurements on your machine using the commands below rather than extrapolating local harness timings to full production workloads.
 
-On Linux `x86_64` with Rust `1.99.0`, the release binary compiles to **5.42 MiB** stripped (libc-only, zero Bun/Node/Tokio/NAPI dependencies), completes cold first-use (`init -> put -> search -> exit`) in **22.86 ms p50 / 24.80 ms p95** (1k) and **15.21 ms p50 / 15.66 ms p95** (10k), searches 10,000 pages in **0.08 ms warm p95**, and uses **8.16 MiB Linux PSS** at 1k pages (**24.90 MiB** at 10k pages; macOS PSS not measured on Linux).
+On Linux `x86_64` with Rust `1.99.0`, the release binary compiles to **5.42 MiB** stripped (libc-only, zero Bun/Node/Tokio/NAPI dependencies), completes cold first-use (`init -> put -> search -> exit`) in **18.63 ms p50 / 28.00 ms p95** (1k) and **16.57 ms p50 / 17.90 ms p95** (10k), searches 10,000 pages in **0.08 ms warm p95**, and uses **8.11 MiB Linux PSS** at 1k pages (**25.05 MiB** at 10k pages; macOS PSS not measured on Linux).
 
 ## Workspace Architecture
 

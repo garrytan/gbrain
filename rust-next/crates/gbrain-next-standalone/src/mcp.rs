@@ -153,6 +153,18 @@ pub fn handle_mcp_request(brain: &Brain, caller: CallerAccess, req: &Value) -> O
                 ));
             };
             let args = p.get("arguments").unwrap_or(&Value::Null);
+            if !args.is_null() && !args.is_object() {
+                return Some(mcp_err(
+                    &id_v,
+                    &Error::invalid_argument("arguments", "expected JSON object"),
+                ));
+            }
+            if args.get("caller_access").is_some_and(|v| !v.is_null()) {
+                return Some(mcp_err(
+                    &id_v,
+                    &Error::permission_denied("remote MCP cannot supply caller_access"),
+                ));
+            }
             match opt_s(args, "ceiling") {
                 Ok(Some(c)) if c != "remote" => {
                     return Some(mcp_err(
@@ -243,6 +255,23 @@ pub fn dispatch_scoped<T: TrustBoundary>(
     let pt = || -> Result<Option<String>, Error> { Ok(opt_s(a, "page_type")?.map(str::to_owned)) };
     match name {
         "put_page" => {
+            for k in [
+                "policy_key",
+                "policy",
+                "mark_private",
+                "private",
+                "owner_only",
+                "visibility",
+                "readable_by",
+                "member_owner_id",
+                "ignore_body_frontmatter",
+            ] {
+                if a.get(k).is_some_and(|v| !v.is_null()) {
+                    return Err(Error::permission_denied(
+                        "remote callers cannot set ACL or privacy fields via MCP put_page",
+                    ));
+                }
+            }
             let mut r = PutPageRequest::new(
                 ns("notes")?,
                 sl("slug")?,
