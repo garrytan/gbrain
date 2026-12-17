@@ -64,11 +64,11 @@ export const readReplacementTarget: Member<'readReplacementTarget'> = async (bra
         identity: [],
         audienceIdentities: [],
         satisfiedRuleIds: [],
-        folderCoverage: policy.folderCoverage ?? [],
+        folderCoverage: policy?.folderCoverage ?? [],
         owner: false,
         hidePrivate: true,
         privateReadableSources: [],
-        restricted: !policy.open,
+        restricted: !policy?.open,
         labelledOnly: false,
       }, () => remoteProvenanceFloorSql('facts'))));
       if (actualFloor !== canonicalFloor) {
@@ -76,8 +76,8 @@ export const readReplacementTarget: Member<'readReplacementTarget'> = async (bra
       }
       excludePrivate = {
         ...withoutCallerAccess(() => storeFloorPolicy('readReplacementTarget')),
-        ...(policy.callerRecord ? { callerRecord: true, folderCoverage: policy.folderCoverage ?? [] } : {}),
-        ...(policy.open ? { open: true } : {}),
+        ...(policy?.callerRecord ? { callerRecord: true, folderCoverage: policy.folderCoverage ?? [] } : {}),
+        ...(policy?.open ? { open: true } : {}),
       };
       await refuseUnmodelledLineage(brain, 'readReplacementTarget', excludePrivate);
     } else {
