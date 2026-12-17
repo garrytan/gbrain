@@ -12,8 +12,11 @@ import {
   embed,
   embedMultimodal,
   resetGateway,
+  withBudgetTracker,
   __setEmbedTransportForTests,
 } from '../src/core/ai/gateway.ts';
+import { wrapEmbeddingResponseOrderFetch } from '../src/core/ai/embedding-response-order.ts';
+import { BudgetTracker } from '../src/core/budget/budget-tracker.ts';
 import { AIConfigError, AITransientError } from '../src/core/ai/errors.ts';
 
 type Responder = (req: Request, body: any) => Response | Promise<Response>;
@@ -586,5 +589,108 @@ describe('embedding response data[].index ordering (#12106)', () => {
       caught = err;
     }
     expect(caught).toBeInstanceOf(AIConfigError);
+  });
+
+  test('embedMultimodal charges BudgetTracker when post-HTTP orderEmbeddingRowsByIndex throws AIConfigError', async () => {
+    configureGateway({
+      embedding_model: 'openai:text-embedding-3-small',
+      embedding_multimodal_model: 'voyage:voyage-multimodal-3',
+      embedding_dimensions: 1536,
+      env: { OPENAI_API_KEY: 'test-openai-key', VOYAGE_API_KEY: 'test-voyage-key' },
+      base_urls: { voyage: baseUrl },
+    });
+
+    responder = () =>
+      new Response(JSON.stringify({
+        data: [{ index: 5, embedding: vecFor(1, 1024) }],
+        usage: { total_tokens: 1000 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+    const tracker = new BudgetTracker({ label: 'test-multimodal-budget', maxCostUsd: 10 });
+    await expect(
+      withBudgetTracker(tracker, () => embedMultimodal([{ kind: 'text', text: 'bad-index' }])),
+    ).rejects.toBeInstanceOf(AIConfigError);
+
+    expect(tracker.snapshot().callsRecorded).toBe(1);
+    expect(tracker.totalSpent).toBeGreaterThan(0);
+  });
+
+  test('embedMultimodal (OpenAI-compat) charges BudgetTracker when post-HTTP orderEmbeddingRowsByIndex throws AIConfigError', async () => {
+    configureGateway({
+      embedding_model: 'litellm:gpt-4o-multimodal',
+      embedding_dimensions: 1024,
+      env: { LITELLM_API_KEY: 'test-litellm-key', LITELLM_BASE_URL: baseUrl },
+      base_urls: { litellm: baseUrl },
+    });
+
+    responder = () =>
+      new Response(JSON.stringify({
+        data: [{ index: 5, embedding: vecFor(1, 1024) }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+    const tracker = new BudgetTracker({ label: 'test-multimodal-compat-budget' });
+    await expect(
+      withBudgetTracker(tracker, () => embedMultimodal([{ kind: 'text', text: 'bad-index' }])),
+    ).rejects.toBeInstanceOf(AIConfigError);
+
+    expect(tracker.snapshot().callsRecorded).toBe(1);
+  });
+
+  test('embedMultimodal releases BudgetTracker reservation when pre-flight AIConfigError occurs before fetch', async () => {
+    configureGateway({
+      embedding_model: 'openai:text-embedding-3-small',
+      embedding_multimodal_model: 'voyage:voyage-multimodal-3',
+      embedding_dimensions: 1536,
+      env: { OPENAI_API_KEY: 'test-openai-key' },
+      base_urls: { voyage: baseUrl },
+    });
+
+    const tracker = new BudgetTracker({ label: 'test-multimodal-budget', maxCostUsd: 10 });
+    await expect(
+      withBudgetTracker(tracker, () => embedMultimodal([{ kind: 'text', text: 'missing-key' }])),
+    ).rejects.toBeInstanceOf(AIConfigError);
+
+    expect(tracker.snapshot().callsRecorded).toBe(0);
+    expect(tracker.totalSpent).toBe(0);
+  });
+
+  test('wrapEmbeddingResponseOrderFetch cancels unused original body stream on reorder and error', async () => {
+    for (const payload of [
+      { data: [{ index: 1, embedding: [2] }, { index: 0, embedding: [1] }] },
+      { data: [{ index: 9, embedding: [1] }] },
+    ]) {
+      let cancelCalls = 0;
+      const wrapped = wrapEmbeddingResponseOrderFetch((async () => ({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        headers: new Headers({ 'Content-Type': 'application/json' }),
+        body: {
+          cancel: () => {
+            cancelCalls++;
+            return Promise.resolve();
+          },
+        },
+        clone: () => new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      })) as unknown as typeof fetch);
+
+      if (payload.data.length === 2) {
+        const res = await wrapped('http://example.test/embeddings', {
+          method: 'POST',
+          body: JSON.stringify({ input: ['a', 'b'] }),
+        });
+        const body = await res.json() as { data: Array<{ index: number }> };
+        expect(body.data.map(r => r.index)).toEqual([0, 1]);
+      } else {
+        await expect(wrapped('http://example.test/embeddings', {
+          method: 'POST',
+          body: JSON.stringify({ input: ['a'] }),
+        })).rejects.toBeInstanceOf(AIConfigError);
+      }
+      expect(cancelCalls).toBe(1);
+    }
   });
 });

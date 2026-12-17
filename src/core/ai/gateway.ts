@@ -1912,16 +1912,16 @@ export async function embedMultimodal(
   const charsPerToken = Math.max(recipe.touchpoints.embedding?.chars_per_token ?? DEFAULT_CHARS_PER_TOKEN, 1);
   const estimatedInputTokens = inputs.reduce((n, input) => n + (input.kind === 'text' ? Math.ceil(input.text.length / charsPerToken) : MULTIMODAL_IMAGE_TOKEN_CEILING), 0);
   const reservation = await admitSingleEmbedReservation(tracker, { modelId: mmModelId, estimatedInputTokens, maxOutputTokens: 0, kind: 'embed', label: 'gateway.multimodal' }, opts.abortSignal);
-  const usage: { tokens: number | null } = { tokens: 0 };
+  const usage: { tokens: number | null; sent: boolean } = { tokens: 0, sent: false };
   try {
     const out = await embedMultimodalUnmetered(inputs, opts, usage);
     recordOnTracker(tracker, { modelId: mmModelId, reservation, requestedModelId: modelStr, kind: 'embed', label: 'gateway.multimodal',
       inputTokens: usage.tokens || estimatedInputTokens, outputTokens: 0, estimated: !usage.tokens });
     return out;
   } catch (err) {
-    if (err instanceof AIConfigError) tracker.release(reservation);
+    if (err instanceof AIConfigError && !usage.sent) tracker.release(reservation);
     else recordOnTracker(tracker, { modelId: mmModelId, reservation, requestedModelId: modelStr, kind: 'embed', label: 'gateway.multimodal.failed',
-      inputTokens: estimatedInputTokens, outputTokens: 0, failed: true, estimated: true });
+      inputTokens: Math.max(usage.tokens ?? 0, estimatedInputTokens), outputTokens: 0, failed: true, estimated: true });
     throw err;
   }
 }
@@ -1929,7 +1929,7 @@ export async function embedMultimodal(
 async function embedMultimodalUnmetered(
   inputs: MultimodalInput[],
   opts: EmbedMultimodalOpts,
-  usage: { tokens: number | null } = { tokens: null },
+  usage: { tokens: number | null; sent?: boolean } = { tokens: null },
 ): Promise<Float32Array[]> {
 
   const cfg = requireConfig();
@@ -1966,7 +1966,7 @@ async function embedMultimodalUnmetered(
   // path, so we still branch on recipe.id for that one.
   if (recipe.id !== 'voyage' && recipe.implementation === 'openai-compatible') {
     usage.tokens = null;
-    return embedMultimodalOpenAICompat(inputs, recipe, parsed.modelId, cfg, opts);
+    return embedMultimodalOpenAICompat(inputs, recipe, parsed.modelId, cfg, opts, usage);
   }
   if (recipe.id !== 'voyage') {
     throw new AIConfigError(
@@ -2027,7 +2027,7 @@ async function embedMultimodalUnmetered(
 
     let res: Response;
     try {
-      res = await invokeAI({ operation: 'gateway.multimodal', kind: 'multimodal', model: `${recipe.id}:${parsed.modelId}` }, () => fetch(`${baseUrl}/multimodalembeddings`, {
+      res = await invokeAI({ operation: 'gateway.multimodal', kind: 'multimodal', model: `${recipe.id}:${parsed.modelId}` }, () => (usage.sent = true, fetch(`${baseUrl}/multimodalembeddings`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -2037,7 +2037,7 @@ async function embedMultimodalUnmetered(
         // v0.42.20.0 (codex #4) — per-request multimodal timeout (direct fetch
         // bypasses the SDK abortSignal).
         signal: AbortSignal.timeout(AI_MULTIMODAL_TIMEOUT_MS),
-      }), responseInvocationUsage);
+      })), responseInvocationUsage);
     } catch (err) {
       if (isAIInvocationPolicyError(err)) throw err;
       throw normalizeAIError(err, `embedMultimodal(${recipe.id}:${parsed.modelId})`, redactKeys);
@@ -2118,6 +2118,7 @@ async function embedMultimodalOpenAICompat(
   modelId: string,
   cfg: AIGatewayConfig,
   opts: EmbedMultimodalOpts = {},
+  usage?: { tokens: number | null; sent?: boolean },
 ): Promise<Float32Array[]> {
   // Auth resolution via the gateway's canonical helper so LiteLLM-style
   // optional-auth recipes (Authorization: Bearer LITELLM_API_KEY) and
@@ -2177,7 +2178,7 @@ async function embedMultimodalOpenAICompat(
 
     let res: Response;
     try {
-      res = await invokeAI({ operation: 'gateway.multimodal', kind: 'multimodal', model: `${recipe.id}:${modelId}` }, () => fetch(`${baseUrl}/embeddings`, {
+      res = await invokeAI({ operation: 'gateway.multimodal', kind: 'multimodal', model: `${recipe.id}:${modelId}` }, () => ((usage && (usage.sent = true)), fetch(`${baseUrl}/embeddings`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -2186,7 +2187,7 @@ async function embedMultimodalOpenAICompat(
         body: JSON.stringify(body),
         // v0.42.20.0 (codex #4) — per-request multimodal timeout (direct fetch).
         signal: AbortSignal.timeout(AI_MULTIMODAL_TIMEOUT_MS),
-      }), responseInvocationUsage);
+      })), responseInvocationUsage);
     } catch (err) {
       if (isAIInvocationPolicyError(err)) throw err;
       throw normalizeAIError(err, `embedMultimodal(${recipe.id}:${modelId})`, redactKeys);

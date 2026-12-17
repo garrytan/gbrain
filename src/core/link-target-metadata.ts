@@ -15,6 +15,7 @@ import {
   isNonConnectionSqlstate,
   isRetryableConnError,
   isServerRefusingConnections,
+  isStalePlanError,
   isStatementTimeoutError,
   isVanishedSocketError,
   quotesPath,
@@ -65,10 +66,16 @@ function isInterruptedLinkReadError(candidate: unknown, includeStatementTimeout:
   if (
     err?.code === 'preparation_deadline'
     || err?.code === 'read_deadline'
+    || err?.code === 'statement_deadline'
     || err?.code === 'writer_pool_capacity'
+    || err?.code === 'owner_unavailable'
+    || err?.code === 'owner_busy'
+    || err?.code === 'pglite_closing'
     || err?.name === 'AbortError'
     || err?.name === 'PreparationDeadlineError'
     || err?.name === 'ReadDeadlineError'
+    || err?.name === 'StatementDeadlineError'
+    || err?.name === 'PgliteClosingError'
   ) {
     return true;
   }
@@ -79,6 +86,7 @@ function isInterruptedLinkReadError(candidate: unknown, includeStatementTimeout:
     || isVanishedSocketError(candidate)
     || isConnectTimeoutError(candidate)
     || isLockTimeoutError(candidate)
+    || isStalePlanError(candidate)
     || (includeStatementTimeout && isStatementTimeoutError(candidate))
   ) {
     return true;
@@ -88,7 +96,7 @@ function isInterruptedLinkReadError(candidate: unknown, includeStatementTimeout:
   if (code !== undefined && TRANSIENT_NETWORK_CODES.has(code)) return true;
   if (!isFilesystemError(candidate) && !isNonConnectionSqlstate(code)) {
     const msg = getMessage(candidate);
-    if (!quotesPath(msg) && (TRANSIENT_NETWORK_RE.test(msg) || /\bPGlite is closed\b/i.test(msg))) return true;
+    if (!quotesPath(msg) && (TRANSIENT_NETWORK_RE.test(msg) || /\b(?:PGlite is closed|PGLite not connected)\b/i.test(msg))) return true;
   }
   return false;
 }

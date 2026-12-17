@@ -97,9 +97,17 @@ export function wrapEmbeddingResponseOrderFetch(baseFetch?: typeof fetch): typeo
 
     const data = (json as { data: unknown[] }).data;
     const targetCount = expectedCount ?? data.length;
-    const { rows: ordered, reordered } = orderEmbeddingRowsByIndex(data, targetCount, 'Embedding provider');
+    let ordered: unknown[];
+    let reordered: boolean;
+    try {
+      ({ rows: ordered, reordered } = orderEmbeddingRowsByIndex(data, targetCount, 'Embedding provider'));
+    } catch (err) {
+      void resp.body?.cancel?.().catch(() => {});
+      throw err;
+    }
     if (!reordered) return resp;
 
+    void resp.body?.cancel?.().catch(() => {});
     const headers = new Headers(resp.headers);
     headers.delete('content-length');
     headers.delete('content-encoding');
