@@ -158,8 +158,9 @@ async function runModesSubcommand(engine: BrainEngine, args: string[]): Promise<
       console.error(`Invalid --mode value: ${dryRunSource}. Expected one of: ${SEARCH_MODES.join(', ')}`);
       process.exit(1);
     }
+    const { CHUNK_FTS_NON_MODE_CONFIG_KEYS } = await import('../core/search/chunk-fts-config.ts');
     const overrides = await engine.listConfigKeys('search.');
-    const toRemove = overrides.filter((k) => k !== SEARCH_MODE_KEY && k !== 'search.mode_upgrade_notice_shown' && k !== 'search.mode_source');
+    const toRemove = overrides.filter((k) => k !== SEARCH_MODE_KEY && k !== 'search.mode_upgrade_notice_shown' && k !== 'search.mode_source' && !CHUNK_FTS_NON_MODE_CONFIG_KEYS.has(k));
     if (toRemove.length === 0) {
       console.log('No search.* overrides set. Mode bundle is the only voice.');
       return;
