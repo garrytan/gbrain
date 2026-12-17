@@ -1,4 +1,4 @@
-//! Comprehensive M2a-2 contract & Wintermute Conditions 2–3 verification suite.
+//! Comprehensive M2a-2 contract & BM25 parity/multilingual Conditions 2–3 verification suite.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;

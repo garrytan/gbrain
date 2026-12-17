@@ -1,4 +1,4 @@
-//! Wintermute Condition 1 executable benchmark:
+//! Condition 1 streaming-memory & latency executable benchmark:
 //! Measures actual Linux `VmHWM` + /`proc/self/smaps_rollup` PSS, build latency, disk size,
 //! cold open, warm latency, and fadvise(DontNeed) disk-cold latency at 200k and 1M chunks.
 
