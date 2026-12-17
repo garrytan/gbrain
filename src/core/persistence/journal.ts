@@ -1380,16 +1380,17 @@ export async function compactReceipt(engine: BrainEngine, row: Pick<WriteRequest
     await tx.executeRaw("SET LOCAL statement_timeout = '15s'");
     const keys = ['brain', principalKey(requestPrincipal(row as WriteRequest))];
     await lockCounters(tx, keys);
-    const [current] = await tx.executeRaw<WriteRequest & { eligible_age: boolean; open_cursor: boolean; open_pass: boolean }>(`SELECT r.*,
+    const [current] = await tx.executeRaw<WriteRequest & { eligible_age: boolean; open_cursor: boolean; open_pass: boolean; open_derivation_purge: boolean }>(`SELECT r.*,
         ($2::timestamptz IS NULL OR r.completed_at < $2::timestamptz) AS eligible_age,
         EXISTS (SELECT 1 FROM op_checkpoints c WHERE r.intent ? 'runId' AND c.op='managed-sync' AND c.completed_keys->0->>'runId'=r.intent->>'runId'
           AND COALESCE(c.completed_keys->0->>'done','false')<>'true') AS open_cursor,
-        COALESCE(${OPEN_SYNC_PASS_SQL('r')}, false) AS open_pass
+        COALESCE(${OPEN_SYNC_PASS_SQL('r')}, false) AS open_pass,
+        EXISTS (SELECT 1 FROM page_segment_derivation_purges sp WHERE sp.request_id=r.id) AS open_derivation_purge
       FROM persistence_requests r WHERE r.id=$1::uuid FOR UPDATE OF r`, [row.id, opts.completedBefore ?? null]);
     if (!current || current.compacted || current.recovery || !isTerminal(current)) return { skipped: 'changed' };
     if (!(opts.states ?? COMPACTABLE_STATES).includes(current.state) || !current.eligible_age) return { skipped: 'changed' };
     const unfinished = await tx.executeRaw("SELECT 1 FROM persistence_effects WHERE request_id=$1::uuid AND state<>'committed' LIMIT 1", [row.id]);
-    if (unfinished.length) return { skipped: 'unfinished_effect' };
+    if (unfinished.length || current.open_derivation_purge) return { skipped: 'unfinished_effect' };
     if (current.open_cursor) return { skipped: 'open_sync_cursor' };
     if (current.open_pass) return { skipped: 'open_sync_pass' };
     if (await newestSyncReceipt(tx, current)) return { skipped: 'newest_sync_receipt' };
