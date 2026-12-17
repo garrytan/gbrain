@@ -35,7 +35,7 @@ pub const DEFAULT_RUN_BUDGET_BYTES: usize = 12 * 1024 * 1024;
 pub const CURRENT_MANIFEST_FILE: &str = "CURRENT";
 const FOOTER_TAIL: usize = 12;
 const DOC_REC_LEN: usize = 16;
-const SLOT_REC_LEN: usize = 20;
+const SLOT_REC_LEN: usize = 28;
 const BLOCK_DIR_LEN: usize = 14;
 const PUBLIC_BIT: u32 = 1 << 31;
 const LEN_MASK: u32 = !PUBLIC_BIT;
@@ -199,6 +199,10 @@ pub struct SlotSummary {
     pub total_doc_len: u64,
     /// Title token length in the base segment.
     pub title_doc_len: u32,
+    /// First body `doc_id` owned by this slot (valid when `chunk_count > 0`).
+    pub min_doc_id: u32,
+    /// Last body `doc_id` owned by this slot (valid when `chunk_count > 0`).
+    pub max_doc_id: u32,
     /// True iff indexed as static public-world.
     pub is_public_world: bool,
 }
@@ -391,6 +395,9 @@ impl Bm25Segment {
             return Err(IndexError::rebuilding("seg epoch mismatch"));
         }
         let (fo, fl) = header.regions[REG_FENCE];
+        if fl > MAX_LZ4_DECODE_BYTES as u64 {
+            return Err(IndexError::rebuilding("fence OOB"));
+        }
         let fence: Vec<FenceEntry> = open_lz4(
             &read_at_vec(&file, fo, fl as usize)?,
             "corrupt fence CRC32C",
@@ -446,6 +453,8 @@ impl Bm25Segment {
                 chunk_count: u32_le(&r, 4),
                 total_doc_len: u64_le(&r, 8),
                 title_doc_len: tp & LEN_MASK,
+                min_doc_id: u32_le(&r, 20),
+                max_doc_id: u32_le(&r, 24),
                 is_public_world: (tp & PUBLIC_BIT) != 0,
             };
             match row.dense_slot.cmp(&dense_slot) {
@@ -515,6 +524,9 @@ impl Bm25Segment {
         let ((poff, plen), n) = (self.header.regions[REG_POST], meta.block_count as usize);
         let pend = poff + plen;
         let bad = || IndexError::rebuilding("block_dir OOB");
+        if meta.block_count != meta.df_total.div_ceil(POSTINGS_BLOCK_DOCS as u32) {
+            return Err(bad());
+        }
         let dir_bytes = n
             .checked_mul(BLOCK_DIR_LEN)
             .and_then(|x| x.checked_add(4))
@@ -602,11 +614,16 @@ impl Bm25Segment {
                 (p, blocks_verified) = (p + raw.len() as u64, blocks_verified + 1);
             }
         }
-        let (doff, mut tmp) = (
-            self.header.regions[REG_DICT].0,
+        let ((doff, dlen), mut tmp) = (
+            self.header.regions[REG_DICT],
             Vec::with_capacity(POSTINGS_BLOCK_DOCS),
         );
         for fe in &self.fence {
+            if fe.1.checked_add(u64::from(fe.2)).is_none_or(|e| e > dlen)
+                || (fe.2 as usize) > MAX_LZ4_DECODE_BYTES
+            {
+                return Err(IndexError::corrupt("dict block OOB"));
+            }
             let raw = read_at_vec(&self.file, doff + fe.1, fe.2 as usize).map_err(fatal)?;
             let blk: TermBlock = open_lz4(&raw, "dict CRC32C").map_err(fatal)?;
             blocks_verified += 1;
@@ -1030,9 +1047,8 @@ impl SegmentBuilder {
         is_public: bool,
         text: &str,
     ) -> Res<u32> {
-        let dl = self
-            .acc
-            .add_doc(FieldKind::Body, self.body_counts.docs, is_public, text)?;
+        let doc_id = self.body_counts.docs;
+        let dl = self.acc.add_doc(FieldKind::Body, doc_id, is_public, text)?;
         self.docs_buf.extend_from_slice(&chunk_id.to_le_bytes());
         for v in [dense_slot, dl | if is_public { PUBLIC_BIT } else { 0 }] {
             self.docs_buf.extend_from_slice(&v.to_le_bytes());
@@ -1042,6 +1058,11 @@ impl SegmentBuilder {
         }
         self.body_counts.add(1, u64::from(dl), is_public);
         let s = self.slot_mut(dense_slot, is_public);
+        if s.chunk_count == 0 {
+            (s.min_doc_id, s.max_doc_id) = (doc_id, doc_id);
+        } else {
+            (s.min_doc_id, s.max_doc_id) = (s.min_doc_id.min(doc_id), s.max_doc_id.max(doc_id));
+        }
         (s.chunk_count, s.total_doc_len) = (s.chunk_count + 1, s.total_doc_len + u64::from(dl));
         Ok(dl)
     }
@@ -1061,7 +1082,9 @@ impl SegmentBuilder {
                 sbuf.extend_from_slice(&v.to_le_bytes());
             }
             sbuf.extend_from_slice(&s.total_doc_len.to_le_bytes());
-            sbuf.extend_from_slice(&tp.to_le_bytes());
+            for v in [tp, s.min_doc_id, s.max_doc_id] {
+                sbuf.extend_from_slice(&v.to_le_bytes());
+            }
             if sbuf.len() >= DOC_PAGE_ENTRIES * SLOT_REC_LEN {
                 flush_paged(&mut self.hw, &mut sbuf)?;
             }
@@ -1102,8 +1125,11 @@ impl SegmentBuilder {
             .into_inner()
             .map_err(|e| IndexError::io(e.to_string()))?
             .sync_all()?;
+        let ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
         let seq = BUILD_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
-        let segment_file = format!("bm25-{epoch:020}-{seq}.seg");
+        let segment_file = format!("bm25-{epoch:020}-{}-{ns}-{seq}.seg", std::process::id());
         fs::rename(&self.seg_p, self.out_dir.join(&segment_file))?;
         sync_dir(&self.out_dir)?;
         let manifest = CurrentManifest {

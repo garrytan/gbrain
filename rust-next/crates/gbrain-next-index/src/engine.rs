@@ -194,6 +194,7 @@ struct EngineCore {
     read_only: bool,
     ro_db: ReadOnlyDatabase,
     options: IndexOptions,
+    ingest_lock: Mutex<()>,
     write_gate: Mutex<()>,
     compact_gate: Mutex<()>,
     publish_lock: RwLock<()>,
@@ -202,6 +203,9 @@ struct EngineCore {
     bg_notify: (Mutex<bool>, Condvar),
     shutting_down: AtomicBool,
     counters: [AtomicU64; 4],
+    max_alloc_page: AtomicU64,
+    max_alloc_chunk: AtomicU64,
+    failed_compact_chunks: AtomicU64,
     inject_rebuild_failure: AtomicBool,
 }
 
@@ -233,31 +237,42 @@ impl LexicalIndex {
             .set_concurrency_mode(ConcurrencyMode::SingleWriter)
             .open_read_only(dir.join(STORE_FILE_NAME))
             .map_err(|e| IndexError::io(format!("open redb ro: {e}")))?;
-        let open_cur = || -> Res<BasePair> {
-            let Some(m) = Bm25Segment::read_current_manifest(&dir)? else {
-                return Ok(None);
+        let (base, mut corrupt, rx, ep, pols, acls, deltas);
+        let mut attempts = 0_u8;
+        loop {
+            attempts += 1;
+            let (mut cur_base, mut cur_corrupt) = match open_current_seg(&dir) {
+                Ok(found) => (found, None),
+                Err(IndexError::Rebuilding { message, .. }) => (None, Some(message)),
+                Err(err) => return Err(err),
             };
-            let seg = Bm25Segment::open(&dir.join(&m.segment_file), Some(m.epoch))?;
-            if seg.header.file_len != m.file_len {
-                return Err(IndexError::rebuilding("seg length mismatch"));
+            let cur_rx = ro_db.begin_read()?;
+            let (cur_ep, (cur_pols, cur_acls)) =
+                (read_epoch(&cur_rx)?, load_live_acls_and_policies(&cur_rx)?);
+            let (cur_pols, cur_acls) = (Arc::new(cur_pols), Arc::new(cur_acls));
+            let mut base_ep = cur_base.as_ref().map_or(0, |(_, s)| s.header.epoch);
+            if cur_base.is_some() && base_ep > cur_ep {
+                (cur_base, base_ep, cur_corrupt) =
+                    (None, 0, Some("CURRENT epoch ahead of store".into()));
             }
-            Ok(Some((m, Arc::new(seg))))
-        };
-        let (mut base, mut corrupt) = match open_cur() {
-            Ok(b) => (b, None),
-            Err(IndexError::Rebuilding { message, .. }) => (None, Some(message)),
-            Err(e) => return Err(e),
-        };
-        let rx = ro_db.begin_read()?;
-        let (ep, (pols, acls)) = (read_epoch(&rx)?, load_live_acls_and_policies(&rx)?);
-        let (pols, acls) = (Arc::new(pols), Arc::new(acls));
-        let mut base_ep = base.as_ref().map_or(0, |(_, s)| s.header.epoch);
-        if base.is_some() && base_ep > ep {
-            (base, base_ep, corrupt) = (None, 0, Some("CURRENT epoch ahead of store".into()));
-        }
-        let (deltas, contiguous) = load_deltas(&rx, base_ep, ep, &acls)?;
-        if base.is_some() && !contiguous {
-            (base, corrupt) = (None, Some("INDEX_LOG gap after CURRENT".into()));
+            let (cur_deltas, contiguous) = load_deltas(&cur_rx, base_ep, cur_ep, &cur_acls)?;
+            if cur_base.is_some() && !contiguous {
+                (cur_base, cur_corrupt) = (None, Some("INDEX_LOG gap after CURRENT".into()));
+            }
+            if read_only && cur_corrupt.is_some() && attempts == 1 {
+                thread::yield_now();
+                continue;
+            }
+            (base, corrupt, rx, ep, pols, acls, deltas) = (
+                cur_base,
+                cur_corrupt,
+                cur_rx,
+                cur_ep,
+                cur_pols,
+                cur_acls,
+                cur_deltas,
+            );
+            break;
         }
         let micro: Vec<_> = if corrupt.is_some() {
             Vec::new()
@@ -293,6 +308,7 @@ impl LexicalIndex {
             read_only,
             ro_db,
             options,
+            ingest_lock: Mutex::new(()),
             write_gate: Mutex::new(()),
             compact_gate: Mutex::new(()),
             publish_lock: RwLock::new(()),
@@ -301,6 +317,9 @@ impl LexicalIndex {
             bg_notify: (Mutex::new(false), Condvar::new()),
             shutting_down: AtomicBool::new(false),
             counters: std::array::from_fn(|_| AtomicU64::new(0)),
+            max_alloc_page: AtomicU64::new(0),
+            max_alloc_chunk: AtomicU64::new(0),
+            failed_compact_chunks: AtomicU64::new(0),
             inject_rebuild_failure: AtomicBool::new(false),
         });
         let bg_compact = (!read_only && options.compaction_mode == CompactionMode::Background)
@@ -406,22 +425,54 @@ impl LexicalIndex {
         }
         Ok(r)
     }
+    fn map_rebuilding<T>(&self, r: Res<T>) -> Res<T> {
+        match r {
+            Err(IndexError::Rebuilding { message, .. }) if self.core.read_only => {
+                Err(IndexError::corrupt(message))
+            }
+            Err(IndexError::Rebuilding { message, .. }) => {
+                self.spawn_rebuild(&message);
+                Err(IndexError::rebuilding(message))
+            }
+            other => other,
+        }
+    }
     /// Catches up `SnapshotBundle` with any direct `Storage::commit()` writes in `INDEX_LOG`.
     pub fn sync_from_storage(&self) -> Res<u64> {
+        if self.core.read_only || self.core.storage.is_poisoned() {
+            let _ = self.core.storage.health()?;
+        }
         let ep = {
             let (_wg, _pw) = (lm(&self.core.write_gate), lw(&self.core.publish_lock));
-            self.core.sync_locked()?.1.epoch
+            self.map_rebuilding(self.core.sync_locked())?.1.epoch
         };
+        if self.core.read_only || self.core.storage.is_poisoned() {
+            let _ = self.core.storage.health()?;
+        }
         let _ = self.maybe_compact();
         Ok(ep)
+    }
+    pub(crate) fn lock_ingest(&self) -> std::sync::MutexGuard<'_, ()> {
+        lm(&self.core.ingest_lock)
+    }
+    pub(crate) fn record_allocated_ids(&self, max_p: u64, max_c: u64) {
+        self.core.max_alloc_page.fetch_max(max_p, Ordering::AcqRel);
+        self.core.max_alloc_chunk.fetch_max(max_c, Ordering::AcqRel);
     }
     pub(crate) fn inspect_ingest_state(
         &self,
         src: &SourceNamespace,
     ) -> Res<(u64, u64, HashMap<String, PageId>)> {
         let rx = self.core.ro_db.begin_read()?;
-        let top_chunk = rx.open_table(CHUNKS)?.last()?.map_or(0, |(k, _)| k.value());
-        let (mut top_page, mut own) = (0_u64, HashMap::new());
+        let top_chunk = rx
+            .open_table(CHUNKS)?
+            .last()?
+            .map_or(0, |(k, _)| k.value())
+            .max(self.core.max_alloc_chunk.load(Ordering::Acquire));
+        let (mut top_page, mut own) = (
+            self.core.max_alloc_page.load(Ordering::Acquire),
+            HashMap::new(),
+        );
         for item in rx.open_table(PAGE_META)?.iter()? {
             let row = PageMetaRow::decode(item?.1.value())?;
             top_page = top_page.max(row.page_id.get());
@@ -433,7 +484,7 @@ impl LexicalIndex {
     }
     /// Executes an authorized search on a pinned epoch-matched (`ReadTransaction`, `SnapshotBundle`).
     pub fn search(&self, req: &SearchRequest, scope: &AccessScope) -> Res<SearchResponse> {
-        let (rx, b) = self.core.pin_snapshot()?;
+        let (rx, b) = self.map_rebuilding(self.core.pin_snapshot())?;
         let acl = QueryAclFilter::build(&rx, scope, &b.policy_sets, &b.live_page_acls)?;
         let inp = PinnedSearchInput {
             rx: &rx,
@@ -446,17 +497,8 @@ impl LexicalIndex {
             scope,
             degraded_notice: None,
         };
-        let out = match execute_pinned_search(inp) {
-            Err(IndexError::Rebuilding { message, .. }) if self.core.read_only => {
-                Err(IndexError::corrupt(message))
-            }
-            Err(IndexError::Rebuilding { message, .. }) => {
-                self.spawn_rebuild(&message);
-                Err(IndexError::rebuilding(message))
-            }
-            other => other,
-        };
-        if self.core.read_only {
+        let out = self.map_rebuilding(execute_pinned_search(inp));
+        if self.core.read_only || self.core.storage.is_poisoned() {
             let _ = self.core.storage.health()?;
         }
         out
@@ -510,9 +552,21 @@ impl LexicalIndex {
         if self.core.read_only || !self.core.above_compact_threshold() {
             return Ok(());
         }
+        let pending = lr(&self.core.snapshot).pending_index_log_chunks;
+        let last_fail = self.core.failed_compact_chunks.load(Ordering::Acquire);
+        if last_fail > 0
+            && pending < last_fail.saturating_add(self.core.options.compact_chunk_threshold)
+        {
+            return Ok(());
+        }
         match self.core.options.compaction_mode {
             CompactionMode::OpportunisticInline => {
-                let _ = self.core.compact_inner(None, true)?;
+                if let Err(e) = self.core.compact_inner(None, true) {
+                    self.core
+                        .failed_compact_chunks
+                        .store(pending.max(1), Ordering::Release);
+                    return Err(e);
+                }
             }
             CompactionMode::Background => {
                 *lm(&self.core.bg_notify.0) = true;
@@ -526,6 +580,7 @@ impl LexicalIndex {
         if self.core.read_only {
             return;
         }
+        let mut slot = lm(&self.bg_rebuild);
         {
             let mut st = lm(&self.core.rebuild_status);
             if matches!(
@@ -539,13 +594,14 @@ impl LexicalIndex {
         if self.core.options.emit_stderr_progress {
             eprintln!("[gbrain-next-index] rust_index_rebuilding: {reason}");
         }
-        self.wait_for_rebuild();
+        if let Some(prev) = slot.take() {
+            let _ = prev.join();
+        }
         let core = self.core.clone();
         match thread::Builder::new()
             .name("gbrain-bm25-rebuild".into())
             .spawn(move || match core.compact_inner(None, false) {
                 Ok(_) => {
-                    *lm(&core.rebuild_status) = RebuildStatus::Ready;
                     core.counters[3].fetch_add(1, Ordering::Relaxed);
                 }
                 Err(e) => {
@@ -553,7 +609,7 @@ impl LexicalIndex {
                         RebuildStatus::FatalCorrupt(format!("index rebuild failed: {e}"));
                 }
             }) {
-            Ok(h) => *lm(&self.bg_rebuild) = Some(h),
+            Ok(h) => *slot = Some(h),
             Err(e) => {
                 *lm(&self.core.rebuild_status) =
                     RebuildStatus::FatalCorrupt(format!("rebuild spawn failed: {e}"));
@@ -654,16 +710,38 @@ impl EngineCore {
                 Arc::new(pols),
             ))
         } else {
-            let (pols, acls) = load_live_acls_and_policies(&rx)?;
-            let (deltas, _) = load_deltas(&rx, prev.base_epoch, ep, &acls)?;
-            let micro = deltas.into_iter().map(Arc::new).collect();
-            Arc::new(assemble_bundle(
-                ep,
-                base,
-                micro,
-                Arc::new(acls),
-                Arc::new(pols),
-            )?)
+            let mut cur_rx = rx;
+            let mut cur_ep = ep;
+            let mut tries = 0_u8;
+            let built = loop {
+                tries += 1;
+                let (pols, acls) = load_live_acls_and_policies(&cur_rx)?;
+                if let Ok(Some((m, seg))) = open_current_seg(&self.dir) {
+                    let new_ep = seg.header.epoch;
+                    if new_ep <= cur_ep {
+                        let (deltas, ok) = load_deltas(&cur_rx, new_ep, cur_ep, &acls)?;
+                        if ok {
+                            let micro = deltas.into_iter().map(Arc::new).collect();
+                            break Arc::new(assemble_bundle(
+                                cur_ep,
+                                Some((m, seg)),
+                                micro,
+                                Arc::new(acls),
+                                Arc::new(pols),
+                            )?);
+                        }
+                    } else if self.read_only && tries == 1 {
+                        cur_rx = self.ro_db.begin_read()?;
+                        cur_ep = read_epoch(&cur_rx)?;
+                        continue;
+                    }
+                }
+                return Err(IndexError::rebuilding(
+                    "INDEX_LOG gap after CURRENT; reload/rebuild required",
+                ));
+            };
+            *lw(&self.snapshot) = Arc::clone(&built);
+            return Ok((cur_rx, built));
         };
         *lw(&self.snapshot) = Arc::clone(&next);
         Ok((rx, next))
@@ -703,6 +781,9 @@ impl EngineCore {
         if let Some(hook) = before_publish {
             hook(cutoff);
         }
+        if self.storage.is_poisoned() {
+            let _ = self.storage.health()?;
+        }
         let (latest_epoch, preserved_micro_epochs, old_file) = {
             let (_wg, _pw) = (lm(&self.write_gate), lw(&self.publish_lock));
             let old = lr(&self.snapshot)
@@ -710,13 +791,20 @@ impl EngineCore {
                 .as_ref()
                 .map(|m| m.segment_file.clone());
             let rx = self.ro_db.begin_read()?;
-            let latest = read_epoch(&rx)?.max(cutoff);
+            let latest = read_epoch(&rx)?;
+            if latest < cutoff {
+                return Err(IndexError::rebuilding(
+                    "store epoch behind compaction cutoff",
+                ));
+            }
             let (pols, acls) = load_live_acls_and_policies(&rx)?;
-            let retained: Vec<_> = load_deltas(&rx, cutoff, latest, &acls)?
-                .0
-                .into_iter()
-                .map(Arc::new)
-                .collect();
+            let (raw_ret, ok) = load_deltas(&rx, cutoff, latest, &acls)?;
+            if !ok {
+                return Err(IndexError::rebuilding(
+                    "INDEX_LOG gap after compaction cutoff",
+                ));
+            }
+            let retained: Vec<_> = raw_ret.into_iter().map(Arc::new).collect();
             let preserved = retained.iter().map(|m| m.epoch).collect();
             let next = assemble_bundle(
                 latest,
@@ -726,10 +814,11 @@ impl EngineCore {
                 Arc::new(pols),
             )?;
             *lw(&self.snapshot) = Arc::new(next);
-            *lm(&self.rebuild_status) = RebuildStatus::Ready;
             (latest, preserved, old)
         };
         let pruned_index_log_entries = self.storage.prune_index_log_up_to(cutoff)?;
+        *lm(&self.rebuild_status) = RebuildStatus::Ready;
+        self.failed_compact_chunks.store(0, Ordering::Release);
         if old_file
             .as_deref()
             .is_some_and(|o| o != build.manifest.segment_file)
@@ -745,6 +834,16 @@ impl EngineCore {
             build,
         }))
     }
+}
+fn open_current_seg(dir: &Path) -> Res<BasePair> {
+    let Some(m) = Bm25Segment::read_current_manifest(dir)? else {
+        return Ok(None);
+    };
+    let seg = Bm25Segment::open(&dir.join(&m.segment_file), Some(m.epoch))?;
+    if seg.header.file_len != m.file_len {
+        return Err(IndexError::rebuilding("seg length mismatch"));
+    }
+    Ok(Some((m, Arc::new(seg))))
 }
 fn build_bundle(
     epoch: u64,
@@ -828,10 +927,18 @@ fn hydrate_deltas(
         Vec::with_capacity(entries.len()),
     );
     for (entry, approx_log_bytes) in entries {
-        let (mut mutated_slots, mut upserted_pages, mut chunk_count) =
-            (Vec::with_capacity(entry.mutations.len()), Vec::new(), 0_u64);
-        for m in entry.mutations {
-            mutated_slots.push(m.dense_slot);
+        let mut last_idx: HashMap<u32, usize> = HashMap::with_capacity(entry.mutations.len());
+        let mut mutated_slots = Vec::with_capacity(entry.mutations.len());
+        for (i, m) in entry.mutations.iter().enumerate() {
+            if last_idx.insert(m.dense_slot, i).is_none() {
+                mutated_slots.push(m.dense_slot);
+            }
+        }
+        let (mut upserted_pages, mut chunk_count) = (Vec::new(), 0_u64);
+        for (i, m) in entry.mutations.into_iter().enumerate() {
+            if last_idx.get(&m.dense_slot) != Some(&i) {
+                continue;
+            }
             let Some(meta) = (m.kind == IndexLogOpKind::UpsertPage)
                 .then(|| live.get(&m.dense_slot).filter(|x| !x.deleted))
                 .flatten()

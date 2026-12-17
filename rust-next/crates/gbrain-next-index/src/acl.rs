@@ -65,11 +65,11 @@ impl LivePageMeta {
 
 /// Returns true iff `policy` belongs strictly to the static unauthenticated `visible_world`.
 pub fn is_policy_public_world(p: &PolicyKey) -> bool {
+    let derived_ok = !p.is_derived || !p.derived_origin_restricted;
     !p.is_private
         && !p.owner_only
         && p.is_safe_chunk
-        && !p.is_derived
-        && !p.derived_origin_restricted
+        && derived_ok
         && !p.derived_from_other_member_memory
         && matches!(p.page_readers, PageReaders::Unrestricted)
         && p.folder_rule_ids.is_empty()

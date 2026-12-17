@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::acl::QueryAclFilter;
 use crate::error::IndexError;
 use crate::segment::{BlockDirEntry, Bm25Segment, FieldCounts, FieldKind, TermMeta};
-use crate::tokenize::{contains_exact_phrase, parse_query, tokenize_text};
+use crate::tokenize::{matches_all_phrases, parse_query, tokenize_text};
 
 /// Standard Okapi BM25 term-frequency saturation parameter.
 pub const BM25_K1: f64 = 1.2;
@@ -217,7 +217,14 @@ impl MicroShard {
             epoch: d.epoch,
             ..Self::default()
         };
-        for p in &d.upserted_pages {
+        let mut last_idx: HashMap<u32, usize> = HashMap::with_capacity(d.upserted_pages.len());
+        for (i, p) in d.upserted_pages.iter().enumerate() {
+            last_idx.insert(p.dense_slot, i);
+        }
+        for (i, p) in d.upserted_pages.iter().enumerate() {
+            if last_idx.get(&p.dense_slot) != Some(&i) {
+                continue;
+            }
             let (s, ip) = (p.dense_slot, p.is_public_world);
             let tdl = sh.add(1, u64::from(s), s, ip, &p.title);
             let bdl: u64 = p
@@ -293,6 +300,8 @@ impl MicroOverlay {
 pub(crate) struct BaseTombstoneStats {
     pub tombstoned_slots: HashSet<u32>,
     pub dead: [FieldCounts; 2],
+    body_ranges: Vec<(u32, u32)>,
+    slots_sorted: Vec<u32>,
 }
 impl BaseTombstoneStats {
     fn add_slot(&mut self, seg: &Bm25Segment, slot: u32) -> Res<()> {
@@ -302,8 +311,27 @@ impl BaseTombstoneStats {
             self.tombstoned_slots.insert(slot);
             self.dead[0].add(s.chunk_count, s.total_doc_len, s.is_public_world);
             self.dead[1].add(1, u64::from(s.title_doc_len), s.is_public_world);
+            self.slots_sorted.push(slot);
+            if s.chunk_count > 0 {
+                self.body_ranges.push((s.min_doc_id, s.max_doc_id));
+            }
         }
         Ok(())
+    }
+    fn normalize_ranges(&mut self) {
+        self.slots_sorted.sort_unstable();
+        self.body_ranges.sort_unstable();
+        let mut merged: Vec<(u32, u32)> = Vec::with_capacity(self.body_ranges.len());
+        for (lo, hi) in self.body_ranges.drain(..) {
+            if let Some(last) = merged.last_mut()
+                && lo <= last.1.saturating_add(1)
+            {
+                last.1 = last.1.max(hi);
+            } else {
+                merged.push((lo, hi));
+            }
+        }
+        self.body_ranges = merged;
     }
     pub fn compute(base: Option<&Bm25Segment>, candidates: HashSet<u32>) -> Res<Self> {
         let mut out = Self::default();
@@ -311,6 +339,7 @@ impl BaseTombstoneStats {
             for slot in candidates {
                 out.add_slot(seg, slot)?;
             }
+            out.normalize_ranges();
         }
         Ok(out)
     }
@@ -319,14 +348,30 @@ impl BaseTombstoneStats {
             return Ok(Self::default());
         };
         let mut out = self.clone();
+        let before = out.tombstoned_slots.len();
         for &slot in slots {
             out.add_slot(seg, slot)?;
+        }
+        if out.tombstoned_slots.len() > before {
+            out.normalize_ranges();
         }
         Ok(out)
     }
     #[inline]
     pub fn is_tombstoned(&self, slot: u32) -> bool {
         self.tombstoned_slots.contains(&slot)
+    }
+    fn overlaps_block(&self, f: FieldKind, lo: u32, hi: u32) -> bool {
+        match f {
+            FieldKind::Body => {
+                let i = self.body_ranges.partition_point(|&(_, r_hi)| r_hi < lo);
+                self.body_ranges.get(i).is_some_and(|&(r_lo, _)| r_lo <= hi)
+            }
+            FieldKind::Title => {
+                let i = self.slots_sorted.partition_point(|&s| s < lo);
+                self.slots_sorted.get(i).is_some_and(|&s| s <= hi)
+            }
+        }
     }
 }
 
@@ -380,20 +425,23 @@ impl<'a> Cursor<'a> {
         c.load(0)?;
         Ok(c)
     }
-    fn load(&mut self, bi: usize) -> Res<()> {
-        if bi >= self.dirs.len() {
-            self.doc = u32::MAX;
-            return Ok(());
+    fn load(&mut self, mut bi: usize) -> Res<()> {
+        while bi < self.dirs.len() {
+            self.bi = bi;
+            self.seg
+                .decode_postings_block(&self.dirs[bi], &mut self.dec)?;
+            if let Some(&(d, t, l)) = self.dec.first() {
+                (self.ii, self.doc, self.tf, self.dl) = (0, d, t, l);
+                return Ok(());
+            }
+            bi += 1;
         }
-        self.bi = bi;
-        self.seg
-            .decode_postings_block(&self.dirs[bi], &mut self.dec)?;
-        self.at(0)
+        self.doc = u32::MAX;
+        Ok(())
     }
     fn at(&mut self, ii: usize) -> Res<()> {
-        self.ii = ii;
         if let Some(&(d, t, l)) = self.dec.get(ii) {
-            (self.doc, self.tf, self.dl) = (d, t, l);
+            (self.ii, self.doc, self.tf, self.dl) = (ii, d, t, l);
             Ok(())
         } else {
             self.load(self.bi + 1)
@@ -509,24 +557,37 @@ impl Scorer<'_> {
         }
         Ok(())
     }
-    fn run_and(&mut self, seg: &Bm25Segment, cs: &mut [Cursor<'_>]) -> Res<()> {
-        cs.sort_by_key(|c| c.dirs.len());
-        while cs.iter().all(|c| c.doc != u32::MAX) {
+    fn run_and(
+        &mut self,
+        seg: &Bm25Segment,
+        req_cs: &mut [Cursor<'_>],
+        opt_cs: &mut [Cursor<'_>],
+    ) -> Res<()> {
+        req_cs.sort_by_key(|c| c.dirs.len());
+        while req_cs.iter().all(|c| c.doc != u32::MAX) {
             let (lo, hi) = (
-                cs.iter().map(|c| c.doc).min().unwrap(),
-                cs.iter().map(|c| c.doc).max().unwrap(),
+                req_cs.iter().map(|c| c.doc).min().unwrap(),
+                req_cs.iter().map(|c| c.doc).max().unwrap(),
             );
             if lo == hi {
-                let s: f64 = cs
+                let mut s: f64 = req_cs
                     .iter()
                     .map(|c| bm25_term_score(c.idf, c.tf, c.dl, self.avg))
                     .sum();
+                for oc in opt_cs.iter_mut() {
+                    if oc.doc < hi {
+                        oc.seek(hi)?;
+                    }
+                    if oc.doc == hi {
+                        s += bm25_term_score(oc.idf, oc.tf, oc.dl, self.avg);
+                    }
+                }
                 self.accept_base(seg, hi, s)?;
-                for c in cs.iter_mut() {
+                for c in req_cs.iter_mut() {
                     c.next()?;
                 }
             } else {
-                for c in cs.iter_mut().filter(|c| c.doc < hi) {
+                for c in req_cs.iter_mut().filter(|c| c.doc < hi) {
                     c.seek(hi)?;
                 }
             }
@@ -599,16 +660,18 @@ fn score_field(
     terms: &[String],
     cap: usize,
     pub_idf: bool,
-    force_and: bool,
+    required_prefix: usize,
 ) -> Res<(Vec<Scored>, u64)> {
     if terms.is_empty() {
         return Ok((Vec::new(), 0));
     }
-    let (fi, is_and, cap) = (
-        f.idx(),
-        force_and || inp.req.match_mode == MatchMode::And,
-        cap.max(1),
-    );
+    let fi = f.idx();
+    let req_n = if inp.req.match_mode == MatchMode::And {
+        terms.len()
+    } else {
+        required_prefix.min(terms.len())
+    };
+    let cap = cap.max(1);
     let dead = &inp.tombstones.dead[fi];
     let (bn, bl) = inp
         .base_seg
@@ -618,7 +681,8 @@ fn score_field(
     let avg = (bl.saturating_sub(dl).saturating_add(ml) as f64 / n_docs).max(1.0);
     let can_priv = inp.acl_filter.can_ever_read_private();
     let mut specs = Vec::with_capacity(terms.len());
-    for term in terms {
+    for (ti, term) in terms.iter().enumerate() {
+        let is_req = ti < req_n;
         let bm = inp
             .base_seg
             .map(|s| s.lookup_term(f, term))
@@ -636,13 +700,18 @@ fn score_field(
             .map_or(0, |m| m.df_public.saturating_sub(dp))
             .saturating_add(mp);
         if total_df == 0 || (pub_idf && world_df == 0 && !can_priv) {
-            if is_and {
+            if is_req {
                 return Ok((Vec::new(), 0));
             }
             continue;
         }
         let df = if pub_idf { world_df } else { total_df };
-        specs.push((term.as_str(), bm, bm25_idf(n_docs, f64::from(df.max(1)))));
+        specs.push((
+            term.as_str(),
+            bm,
+            bm25_idf(n_docs, f64::from(df.max(1))),
+            is_req,
+        ));
     }
     if specs.is_empty() {
         return Ok((Vec::new(), 0));
@@ -658,10 +727,10 @@ fn score_field(
         0_u64,
     );
     if let Some(seg) = inp.base_seg {
-        let (mut cs, mut ok) = (Vec::with_capacity(specs.len()), true);
-        for &(_, bm, idf) in &specs {
+        let (mut req_cs, mut opt_cs, mut ok) = (Vec::new(), Vec::new(), true);
+        for &(_, bm, idf, is_req) in &specs {
             let Some(m) = bm else {
-                if is_and {
+                if is_req {
                     ok = false;
                     break;
                 }
@@ -669,39 +738,45 @@ fn score_field(
             };
             let c = Cursor::open(seg, f, &m, idf, avg)?;
             if c.doc != u32::MAX {
-                cs.push(c);
-            } else if is_and {
+                if is_req {
+                    req_cs.push(c);
+                } else {
+                    opt_cs.push(c);
+                }
+            } else if is_req {
                 ok = false;
                 break;
             }
         }
-        if ok && !cs.is_empty() {
-            if is_and {
-                sc.run_and(seg, &mut cs)?;
+        if ok && (!req_cs.is_empty() || !opt_cs.is_empty()) {
+            if req_n > 0 {
+                sc.run_and(seg, &mut req_cs, &mut opt_cs)?;
             } else {
-                sc.run_wand(seg, &mut cs)?;
+                sc.run_wand(seg, &mut opt_cs)?;
             }
-            skipped = cs.iter().map(|c| c.skipped).sum();
+            skipped = req_cs.iter().chain(opt_cs.iter()).map(|c| c.skipped).sum();
         }
     }
     if !inp.micro.shards.is_empty() {
-        let need = if is_and { specs.len() } else { 1 };
         let mut acc: HashMap<(u64, u32), (f64, usize)> = HashMap::new();
-        for &(term, _, idf) in &specs {
+        for &(term, _, idf, is_req) in &specs {
             for sh in &inp.micro.shards {
                 if let Some(list) = sh.post[fi].get(term) {
                     for &(did, tf) in list {
                         let (cid, slot, dl, _) = sh.docs[fi][did as usize];
                         if inp.micro.is_live(slot, sh.epoch) && ok_slot(inp, slot) {
                             let e = acc.entry((cid, slot)).or_insert((0.0, 0));
-                            (e.0, e.1) = (e.0 + bm25_term_score(idf, tf, dl, avg), e.1 + 1);
+                            e.0 += bm25_term_score(idf, tf, dl, avg);
+                            if is_req {
+                                e.1 += 1;
+                            }
                         }
                     }
                 }
             }
         }
-        for ((cid, slot), (score, hits)) in acc {
-            if hits >= need {
+        for ((cid, slot), (score, req_hits)) in acc {
+            if req_n == 0 || req_hits >= req_n {
                 sc.push((cid, slot, score));
             }
         }
@@ -717,8 +792,18 @@ fn count_tomb_df(
     if tombs.tombstoned_slots.is_empty() {
         return Ok((0, 0));
     }
-    let (mut dec, mut dt, mut dp) = (Vec::with_capacity(128), 0_u32, 0_u32);
-    for d in &seg.read_block_dir(f, meta)? {
+    let dirs = seg.read_block_dir(f, meta)?;
+    let (mut dec, mut dt, mut dp, mut prev_max) = (Vec::with_capacity(128), 0_u32, 0_u32, 0_u32);
+    for (bi, d) in dirs.iter().enumerate() {
+        let block_lo = if bi == 0 {
+            0
+        } else {
+            prev_max.saturating_add(1)
+        };
+        prev_max = d.max_doc_id;
+        if !tombs.overlaps_block(f, block_lo, d.max_doc_id) {
+            continue;
+        }
         seg.decode_postings_block(d, &mut dec)?;
         for &(doc_id, _, _) in &dec {
             let is_pub = match f {
@@ -762,7 +847,7 @@ pub(crate) fn execute_pinned_search(inp: PinnedSearchInput<'_>) -> Res<SearchRes
     let mut phrases = parsed.phrases;
     for p in &inp.req.exact_phrases {
         let t = p.trim();
-        if !t.is_empty() && !phrases.iter().any(|x| x == t) {
+        if phrases.len() < 16 && !t.is_empty() && !phrases.iter().any(|x| x == t) {
             phrases.push(t.to_owned());
         }
     }
@@ -771,14 +856,18 @@ pub(crate) fn execute_pinned_search(inp: PinnedSearchInput<'_>) -> Res<SearchRes
         inp.req.mode == SearchMode::KeylessHybrid,
     );
     let eff_limit = inp.req.limit.clamp(1, MAX_SEARCH_LIMIT);
-    let mut seen_q: HashSet<String> = parsed.unique_terms.iter().cloned().collect();
-    let mut qterms = parsed.unique_terms;
+    let (mut seen_q, mut qterms) = (HashSet::new(), Vec::new());
     for tok in phrases.iter().flat_map(|p| tokenize_text(p)) {
-        if seen_q.insert(tok.clone()) {
+        if qterms.len() < MAX_QUERY_TERMS && seen_q.insert(tok.clone()) {
             qterms.push(tok);
         }
     }
-    qterms.truncate(MAX_QUERY_TERMS);
+    let req_phrase_terms = qterms.len();
+    for tok in parsed.unique_terms {
+        if qterms.len() < MAX_QUERY_TERMS && seen_q.insert(tok.clone()) {
+            qterms.push(tok);
+        }
+    }
     let has_phrases = !phrases.is_empty();
     let pool = if !hybrid && !has_phrases {
         eff_limit
@@ -788,9 +877,16 @@ pub(crate) fn execute_pinned_search(inp: PinnedSearchInput<'_>) -> Res<SearchRes
             .clamp(32, MAX_POOL.max(eff_limit))
     };
     let phrase_hyd_cap = MAX_PHRASE_HYD.max(pool);
-    let (body, skipped) = score_field(&inp, FieldKind::Body, &qterms, pool, pub_idf, has_phrases)?;
+    let (body, skipped) = score_field(
+        &inp,
+        FieldKind::Body,
+        &qterms,
+        pool,
+        pub_idf,
+        req_phrase_terms,
+    )?;
     let (titles, aliases, alias_col) = if hybrid && !has_phrases {
-        let tc = score_field(&inp, FieldKind::Title, &qterms, pool, pub_idf, false)?.0;
+        let tc = score_field(&inp, FieldKind::Title, &qterms, pool, pub_idf, 0)?.0;
         let (asl, acol) = lookup_aliases(&inp)?;
         (tc, asl, acol)
     } else {
@@ -827,7 +923,7 @@ pub(crate) fn execute_pinned_search(inp: PinnedSearchInput<'_>) -> Res<SearchRes
         let ok_p = has_phrases
             && hyd
                 .as_ref()
-                .is_some_and(|(_, t)| phrases.iter().all(|p| contains_exact_phrase(t, p)));
+                .is_some_and(|(_, t)| matches_all_phrases(t, &phrases));
         if (has_phrases && !ok_p) || (hybrid && fused.contains_key(&slot)) {
             continue;
         }
@@ -949,6 +1045,7 @@ fn lookup_aliases(inp: &PinnedSearchInput<'_>) -> Res<(Vec<u32>, bool)> {
         .collect();
     cands.sort_unstable();
     cands.dedup();
+    cands.truncate(MAX_QUERY_TERMS);
     let (tbl, mut matched, mut col) = (inp.rx.open_table(ALIASES)?, Vec::new(), false);
     for a in cands {
         let (pfx, end, mut per) = (

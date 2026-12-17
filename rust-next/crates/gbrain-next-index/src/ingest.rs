@@ -222,6 +222,7 @@ pub fn ingest_markdown_dir(
         batches.push(cur);
     }
     let expected_batches = batches.len() as u32;
+    let _ingest_guard = index.lock_ingest();
     let (top_page, top_chunk, mut existing) = index.inspect_ingest_state(&src)?;
     let (mut seen, mut next_p, mut next_c) = (
         HashSet::new(),
@@ -299,6 +300,7 @@ pub fn ingest_markdown_dir(
                 .slug
                 .as_str()
                 .strip_prefix(MEMBER_PAGE_PREFIX)
+                .and_then(|rest| rest.split('/').next())
                 .and_then(|id| MemberId::new(id).ok());
             batch_ops.push(WriteOp::UpsertPage(Box::new(PageWriteInput {
                 page_id,
@@ -333,6 +335,7 @@ pub fn ingest_markdown_dir(
                 ops: batch_ops,
             })?
             .epoch;
+        index.record_allocated_ids(next_p.saturating_sub(1), next_c.saturating_sub(1));
     }
     Ok(IngestReport {
         source_id: src,
@@ -380,10 +383,9 @@ pub fn parse_document(
         policy.is_private |= fm.is_private;
         policy.owner_only |= fm.owner_only;
         policy.is_derived |= fm.is_derived;
-        if let Some(readers) = fm.readers
-            && !matches!(policy.page_readers, PageReaders::Nobody)
-        {
-            policy.page_readers = readers;
+        policy.derived_origin_restricted |= fm.derived_origin_restricted;
+        if let Some(readers) = fm.readers {
+            policy.page_readers = intersect_readers(policy.page_readers, readers);
         }
         aliases.extend(
             fm.aliases
@@ -392,11 +394,11 @@ pub fn parse_document(
                 .filter_map(|a| SafeText::new(a).ok()),
         );
     }
-    if let Some(mem) = slug.as_str().strip_prefix(MEMBER_PAGE_PREFIX)
-        && matches!(policy.page_readers, PageReaders::Unrestricted)
-    {
-        policy.page_readers = Principal::normalize(&format!("member:{mem}"))
+    if let Some(mem) = slug.as_str().strip_prefix(MEMBER_PAGE_PREFIX) {
+        let mem_id = mem.split('/').next().unwrap_or(mem);
+        let mem_r = Principal::normalize(&format!("member:{mem_id}"))
             .map_or(PageReaders::Nobody, |p| PageReaders::AllowList(vec![p]));
+        policy.page_readers = intersect_readers(policy.page_readers, mem_r);
     }
     let fallback = || {
         slug.as_str()
@@ -624,7 +626,22 @@ struct Frontmatter {
     is_private: bool,
     owner_only: bool,
     is_derived: bool,
+    derived_origin_restricted: bool,
     readers: Option<PageReaders>,
+}
+fn intersect_readers(base: PageReaders, narrow: PageReaders) -> PageReaders {
+    match (base, narrow) {
+        (PageReaders::Nobody, _) | (_, PageReaders::Nobody) => PageReaders::Nobody,
+        (PageReaders::Unrestricted, other) | (other, PageReaders::Unrestricted) => other,
+        (PageReaders::AllowList(a), PageReaders::AllowList(b)) => {
+            let kept: Vec<_> = a.into_iter().filter(|p| b.contains(p)).collect();
+            if kept.is_empty() {
+                PageReaders::Nobody
+            } else {
+                PageReaders::AllowList(kept)
+            }
+        }
+    }
 }
 fn load_and_parse(
     rel: &str,
@@ -636,10 +653,12 @@ fn load_and_parse(
 ) -> Result<(String, ParsedDocument), &'static str> {
     let mut oo = OpenOptions::new();
     oo.read(true);
-    #[cfg(target_os = "linux")]
-    oo.custom_flags(0x20000);
-    #[cfg(target_os = "macos")]
-    oo.custom_flags(0x0100);
+    #[cfg(unix)]
+    oo.custom_flags(
+        (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
+            .bits()
+            .cast_signed(),
+    );
     let f = oo.open(abs).map_err(|_| "io_read_failed")?;
     let meta = f.metadata().map_err(|_| "io_read_failed")?;
     if !meta.is_file() {
@@ -714,16 +733,20 @@ fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
     for line in it {
         off += line.len();
         let tr = line.trim();
-        if tr == "---" || tr == "..." {
+        let ind = line.starts_with([' ', '\t']);
+        if !ind && (tr == "---" || tr == "...") {
             if saw_r {
-                fm.readers = Some(parse_readers(&raw_r, bad_r));
+                let parsed_r = parse_readers(&raw_r, bad_r);
+                fm.readers = Some(match fm.readers.take() {
+                    Some(prev) => intersect_readers(prev, parsed_r),
+                    None => parsed_r,
+                });
             }
             return (Some(fm), &body[off..]);
         }
         if tr.is_empty() || tr.starts_with('#') {
             continue;
         }
-        let ind = line.starts_with([' ', '\t']);
         if list != 0 {
             if let Some(item) = tr.strip_prefix("- ") {
                 let c = yaml_scalar(item);
@@ -743,6 +766,11 @@ fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
         if ind {
             continue;
         }
+        if tr.starts_with('{') || tr.starts_with("<<:") {
+            fm.is_private = true;
+            fm.readers = Some(PageReaders::Nobody);
+            continue;
+        }
         let Some((rk, v)) = tr.split_once(':') else {
             continue;
         };
@@ -753,7 +781,12 @@ fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
         match key.as_str() {
             "title" if !val.is_empty() => fm.title = Some(val),
             "type" if !val.is_empty() => {
-                fm.is_derived |= matches!(low.as_str(), "atom" | "question" | "concept" | "event");
+                if matches!(low.as_str(), "atom" | "question" | "concept" | "event") {
+                    fm.is_derived = true;
+                    fm.derived_origin_restricted = true;
+                    fm.is_private = true;
+                    fm.owner_only |= low == "question";
+                }
                 fm.page_type = Some(val);
             }
             "private" => fm.is_private |= nf,
@@ -763,9 +796,21 @@ fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
                 fm.owner_only |= matches!(low.as_str(), "owner" | "owner_only");
             }
             "access" | "confidentiality" | "privacy" if !is_pub => fm.is_private = true,
-            "derived_from" => fm.is_derived = true,
-            "pinned_question" => (fm.is_derived, fm.is_private) = (true, true),
+            "derived_from" => {
+                fm.is_derived = true;
+                fm.derived_origin_restricted = true;
+                fm.is_private = true;
+            }
+            "pinned_question" => {
+                fm.is_derived = true;
+                fm.derived_origin_restricted = true;
+                fm.is_private = true;
+                fm.owner_only = true;
+            }
             "readable_by" => {
+                if saw_r {
+                    bad_r = true;
+                }
                 saw_r = true;
                 let tv = v.trim();
                 if val.is_empty() {

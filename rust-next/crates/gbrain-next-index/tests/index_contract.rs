@@ -2319,3 +2319,573 @@ fn t13_ship_r1_security_recovery_ingest_and_wand_fixes() {
         let _ = fs::remove_dir_all(d);
     }
 }
+
+// Pass 2 gstack-ship contract suite covering ReadOnly compaction reload, concurrent ingest,
+// derived-page ACL fail-closed parity, YAML block-scalar & reader-intersection guards,
+// same-epoch duplicate upsert coalescing, mixed phrase+OR queries, and lazy REG_SLOTS recovery.
+#[test]
+fn t14_ship_r2_recovery_acl_concurrency_and_wand_fixes() {
+    use gbrain_next_storage::{OpenMode, OpenOptions, StorageError};
+    let ingest_opts = |source: &str, run: &str, _when: i64| {
+        IngestOptions::new(ns(source), SafeText::new(run).unwrap())
+    };
+    // 1. ReadOnly LexicalIndex open across writer compaction + INDEX_LOG prune
+    let dir_ro = temp_dir("t14-ro-compact");
+    let (st_w, idx_w) = open_pair(
+        &dir_ro,
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            ..IndexOptions::default()
+        },
+    );
+    commit_ops(
+        &idx_w,
+        "ro-1",
+        vec![make_page_op(
+            1,
+            "ops",
+            "alpha",
+            "Alpha",
+            "oldredactedtoken sharedword",
+            pub_policy("ops"),
+            vec![],
+            None,
+        )],
+    );
+    idx_w.compact().unwrap();
+
+    let st_ro = Arc::new(
+        Storage::open(
+            &dir_ro,
+            OpenOptions {
+                mode: OpenMode::ReadOnly,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap(),
+    );
+    let idx_ro = LexicalIndex::open(&dir_ro, st_ro.clone(), IndexOptions::default()).unwrap();
+    assert_eq!(
+        idx_ro
+            .search(&SearchRequest::bm25("oldredactedtoken", 5), &local_scope())
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
+
+    commit_ops(
+        &idx_w,
+        "ro-2",
+        vec![
+            make_page_op(
+                1,
+                "ops",
+                "alpha",
+                "Alpha",
+                "freshreplacetoken sharedword",
+                pub_policy("ops"),
+                vec![],
+                None,
+            ),
+            make_page_op(
+                2,
+                "ops",
+                "bravo",
+                "Bravo",
+                "bravonewpage sharedword",
+                pub_policy("ops"),
+                vec![],
+                None,
+            ),
+        ],
+    );
+    idx_w.compact().unwrap();
+    commit_ops(
+        &idx_w,
+        "ro-3",
+        vec![make_page_op(
+            3,
+            "ops",
+            "charlie",
+            "Charlie",
+            "charlieaftercompact",
+            pub_policy("ops"),
+            vec![],
+            None,
+        )],
+    );
+
+    let ro_old = idx_ro
+        .search(&SearchRequest::bm25("oldredactedtoken", 5), &local_scope())
+        .unwrap();
+    assert_eq!(
+        ro_old.hits.len(),
+        0,
+        "ReadOnly handle must stop returning redacted terms after writer compaction"
+    );
+    assert_eq!(ro_old.meta.epoch, idx_w.epoch());
+    assert_eq!(
+        idx_ro
+            .search(&SearchRequest::bm25("freshreplacetoken", 5), &local_scope())
+            .unwrap()
+            .hits
+            .len(),
+        1,
+        "ReadOnly handle must pick up updated page from reloaded CURRENT"
+    );
+    assert_eq!(
+        idx_ro
+            .search(&SearchRequest::bm25("bravonewpage", 5), &local_scope())
+            .unwrap()
+            .hits
+            .len(),
+        1,
+        "ReadOnly handle must not lose pages committed in pruned window"
+    );
+    assert_eq!(
+        idx_ro
+            .search(
+                &SearchRequest::bm25("charlieaftercompact", 5),
+                &local_scope()
+            )
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
+
+    // 2. Concurrent ingest_markdown_dir from two threads on Arc<LexicalIndex>
+    let dir_conc = temp_dir("t14-conc-ingest");
+    let src_a = temp_dir("t14-src-a");
+    let src_b = temp_dir("t14-src-b");
+    for i in 0..40_u32 {
+        fs::write(
+            src_a.join(format!("a-{i:02}.md")),
+            format!("# Doc A{i}\nconctokena{i} sharedconca"),
+        )
+        .unwrap();
+        fs::write(
+            src_b.join(format!("b-{i:02}.md")),
+            format!("# Doc B{i}\nconctokenb{i} sharedconcb"),
+        )
+        .unwrap();
+    }
+    let (st_c, idx_c) = open_pair(
+        &dir_conc,
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            ..IndexOptions::default()
+        },
+    );
+    let idx_c = Arc::new(idx_c);
+    let (ic1, ic2, sa, sb) = (idx_c.clone(), idx_c.clone(), src_a.clone(), src_b.clone());
+    let oa = ingest_opts("srca", "conc-a", 1000);
+    let ob = ingest_opts("srcb", "conc-b", 1000);
+    let t1 = thread::spawn(move || ingest_markdown_dir(&ic1, &sa, &oa).unwrap());
+    let t2 = thread::spawn(move || ingest_markdown_dir(&ic2, &sb, &ob).unwrap());
+    let (r1, r2) = (t1.join().unwrap(), t2.join().unwrap());
+    assert_eq!((r1.extracted_docs, r2.extracted_docs), (40, 40));
+    let (mut a_hits, mut b_hits) = (0_u32, 0_u32);
+    for i in 0..40_u32 {
+        if !idx_c
+            .search(
+                &SearchRequest::bm25(format!("conctokena{i}"), 5),
+                &local_scope(),
+            )
+            .unwrap()
+            .hits
+            .is_empty()
+        {
+            a_hits += 1;
+        }
+        if !idx_c
+            .search(
+                &SearchRequest::bm25(format!("conctokenb{i}"), 5),
+                &local_scope(),
+            )
+            .unwrap()
+            .hits
+            .is_empty()
+        {
+            b_hits += 1;
+        }
+    }
+    assert_eq!(
+        (a_hits, b_hits),
+        (40, 40),
+        "concurrent ingests must keep all 80/80 pages"
+    );
+
+    // 3 & 4. Derived ACL fail-closed + YAML indented --- + duplicate readable_by +
+    //        readable_by intersection with default_policy + memory/members/<id> + symlink refusal
+    let dir_sec = temp_dir("t14-sec");
+    let src_sec = temp_dir("t14-sec-src");
+    let src_narrow = temp_dir("t14-sec-narrow");
+    let outside_secret = temp_dir("t14-outside-secret");
+    fs::write(outside_secret.join("secret.txt"), "outsidesymlinksecret").unwrap();
+    fs::create_dir_all(src_sec.join("memory/members/alice")).unwrap();
+    fs::write(
+        src_sec.join("public_base.md"),
+        "---\ntitle: Public Base\n---\nsharedpubword pubonlytoken",
+    )
+    .unwrap();
+    fs::write(
+        src_sec.join("derived_atom.md"),
+        "---\ntype: atom\n---\nsharedpubword derivedatomsecret",
+    )
+    .unwrap();
+    fs::write(
+        src_sec.join("derived_from.md"),
+        "---\nderived_from: private-note\n---\nsharedpubword derivedfromsecret",
+    )
+    .unwrap();
+    fs::write(
+        src_sec.join("block_scalar.md"),
+        "---\nsummary: |\n  part one\n  ---\n  part two\nvisibility: private\n---\nsharedpubword indenteddashsecret",
+    )
+    .unwrap();
+    fs::write(
+        src_sec.join("dup_readers.md"),
+        "---\nreadable_by: [member:alice]\nreadable_by: [member:bob]\n---\nsharedpubword dupreaderssecret",
+    )
+    .unwrap();
+    fs::write(
+        src_sec.join("memory/members/alice/diary.md"),
+        "# Alice Diary\nsharedpubword alicememberdirsecret",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside_secret.join("secret.txt"), src_sec.join("escape.md"))
+        .unwrap();
+    fs::write(
+        src_narrow.join("try_widen.md"),
+        "---\nreadable_by: [member:mallory]\n---\nwideningattempttoken",
+    )
+    .unwrap();
+
+    let (st_s, idx_s) = open_pair(
+        &dir_sec,
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            ..IndexOptions::default()
+        },
+    );
+    ingest_markdown_dir(&idx_s, &src_sec, &ingest_opts("sec", "sec-1", 2000)).unwrap();
+    let mut narrow_opts = ingest_opts("narrow", "sec-2", 2001);
+    let mut narrow_pol = pub_policy("narrow");
+    narrow_pol.page_readers =
+        PageReaders::AllowList(vec![Principal::normalize("member:alice").unwrap()]);
+    narrow_opts.default_policy = Some(narrow_pol);
+    ingest_markdown_dir(&idx_s, &src_narrow, &narrow_opts).unwrap();
+
+    let mut open_derived = pub_policy("sec");
+    open_derived.is_derived = true;
+    open_derived.derived_origin_restricted = false;
+    commit_ops(
+        &idx_s,
+        "prog-derived",
+        vec![make_page_op(
+            900,
+            "sec",
+            "prog-open-derived",
+            "Open Derived",
+            "programmaticopenderivedtoken",
+            open_derived,
+            vec![],
+            None,
+        )],
+    );
+    idx_s.compact().unwrap();
+
+    let unauth = remote_scope(WireCallerAccess::default());
+    let shared_unauth = idx_s
+        .search(&SearchRequest::bm25("sharedpubword", 20), &unauth)
+        .unwrap();
+    let slugs: Vec<&str> = shared_unauth.hits.iter().map(|h| h.slug.as_str()).collect();
+    assert_eq!(
+        slugs,
+        vec!["public_base"],
+        "only public_base may be visible on shared public term; leaked: {slugs:?}"
+    );
+    let bob = remote_scope(WireCallerAccess {
+        identity: vec![Principal::normalize("member:bob").unwrap()],
+        private_readable_sources: vec![ns("sec")],
+        ..WireCallerAccess::default()
+    });
+    for tok in [
+        "derivedatomsecret",
+        "derivedfromsecret",
+        "dupreaderssecret",
+        "alicememberdirsecret",
+    ] {
+        assert_eq!(
+            idx_s
+                .search(&SearchRequest::bm25(tok, 5), &bob)
+                .unwrap()
+                .hits
+                .len(),
+            0,
+            "bound member bob must not see {tok}"
+        );
+    }
+    let alice = remote_scope(WireCallerAccess {
+        identity: vec![Principal::normalize("member:alice").unwrap()],
+        ..WireCallerAccess::default()
+    });
+    assert_eq!(
+        idx_s
+            .search(&SearchRequest::bm25("alicememberdirsecret", 5), &alice)
+            .unwrap()
+            .hits
+            .len(),
+        1,
+        "alice must read her own memory/members/alice page"
+    );
+    let mallory = remote_scope(WireCallerAccess {
+        identity: vec![Principal::normalize("member:mallory").unwrap()],
+        ..WireCallerAccess::default()
+    });
+    assert_eq!(
+        idx_s
+            .search(&SearchRequest::bm25("wideningattempttoken", 5), &mallory)
+            .unwrap()
+            .hits
+            .len(),
+        0,
+        "frontmatter readable_by must intersect, never widen default_policy"
+    );
+    assert_eq!(
+        idx_s
+            .search(
+                &SearchRequest::bm25("outsidesymlinksecret", 5),
+                &local_scope()
+            )
+            .unwrap()
+            .hits
+            .len(),
+        0,
+        "symlink outside root_dir must never be ingested"
+    );
+    assert_eq!(
+        idx_s
+            .search(
+                &SearchRequest::bm25("programmaticopenderivedtoken", 5),
+                &unauth
+            )
+            .unwrap()
+            .hits
+            .len(),
+        1,
+        "is_policy_public_world must match ChunkPolicyMeta::allows for non-restricted derived pages"
+    );
+
+    // 5. Duplicate same-epoch UpsertPage in one WriteBatch
+    let dir_dup = temp_dir("t14-dup-batch");
+    let (st_d, idx_d) = open_pair(
+        &dir_dup,
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            ..IndexOptions::default()
+        },
+    );
+    commit_ops(
+        &idx_d,
+        "dup-1",
+        vec![
+            make_page_op(
+                1,
+                "ops",
+                "d1",
+                "DupTitle",
+                "alpha onlyalpha",
+                pub_policy("ops"),
+                vec![],
+                None,
+            ),
+            make_page_op(
+                1,
+                "ops",
+                "d1",
+                "DupTitle",
+                "alpha onlyalpha",
+                pub_policy("ops"),
+                vec![],
+                None,
+            ),
+            make_page_op(
+                2,
+                "ops",
+                "d2",
+                "Other",
+                "beta onlybeta",
+                pub_policy("ops"),
+                vec![],
+                None,
+            ),
+        ],
+    );
+    let mut and_req = SearchRequest::bm25("alpha beta", 5);
+    and_req.match_mode = MatchMode::And;
+    assert_eq!(
+        idx_d.search(&and_req, &local_scope()).unwrap().hits.len(),
+        0,
+        "duplicate same-epoch UpsertPage must not cause MatchMode::And false positives"
+    );
+
+    // 6. Mixed exact-phrase + unquoted OR query preserves MatchMode::Or semantics
+    let dir_mix = temp_dir("t14-mix-phrase");
+    let (st_m, idx_m) = open_pair(
+        &dir_mix,
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            ..IndexOptions::default()
+        },
+    );
+    commit_ops(
+        &idx_m,
+        "mix-1",
+        vec![make_page_op(
+            1,
+            "ops",
+            "m1",
+            "Mix",
+            "streaming redb storage engine",
+            pub_policy("ops"),
+            vec![],
+            None,
+        )],
+    );
+    idx_m.compact().unwrap();
+    let mix_res = idx_m
+        .search(
+            &SearchRequest::new("\"redb storage\" unrelatedoptionalword", 5),
+            &local_scope(),
+        )
+        .unwrap();
+    assert_eq!(
+        mix_res.hits.len(),
+        1,
+        "mixed exact phrase + unquoted OR terms must not reject docs missing optional unquoted words"
+    );
+
+    // 7. ReadOnly cold-build refusal + pin_snapshot corrupt REG_SLOTS self-heal/Corrupt
+    let dir_cold = temp_dir("t14-ro-cold");
+    let st_cold = Arc::new(Storage::open(&dir_cold, OpenOptions::default()).unwrap());
+    st_cold
+        .commit(&WriteBatch {
+            request_id: RequestId::new("cold-1").unwrap(),
+            ops: vec![make_page_op(
+                1,
+                "ops",
+                "c1",
+                "C1",
+                "coldtext",
+                pub_policy("ops"),
+                vec![],
+                None,
+            )],
+        })
+        .unwrap();
+    st_cold.prune_index_log_up_to(1).unwrap();
+    drop(st_cold);
+    let st_cold_ro = Arc::new(
+        Storage::open(
+            &dir_cold,
+            OpenOptions {
+                mode: OpenMode::ReadOnly,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap(),
+    );
+    let cold_err =
+        LexicalIndex::open(&dir_cold, st_cold_ro.clone(), IndexOptions::default()).unwrap_err();
+    assert!(
+        matches!(cold_err, IndexError::Storage(StorageError::ReadOnly { .. })),
+        "ReadOnly open needing cold build must fail with StorageError::ReadOnly, got {cold_err:?}"
+    );
+
+    // 8. Lazy REG_SLOTS corruption hit inside pin_snapshot -> sync_locked must trigger spawn_rebuild
+    let dir_slotc = temp_dir("t14-slot-corrupt");
+    let (slot_st, slot_idx) = open_pair(
+        &dir_slotc,
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            corrupt_recovery: CorruptRecoveryPolicy::ReturnRebuildingAndRebuildAsync,
+            ..IndexOptions::default()
+        },
+    );
+    commit_ops(
+        &slot_idx,
+        "sc-1",
+        vec![make_page_op(
+            1,
+            "ops",
+            "s1",
+            "S1",
+            "slotcorruptold",
+            pub_policy("ops"),
+            vec![],
+            None,
+        )],
+    );
+    let sc_rec = slot_idx.compact().unwrap();
+    let sc_seg = dir_slotc.join(&sc_rec.build.manifest.segment_file);
+    let mut sc_bytes = fs::read(&sc_seg).unwrap();
+    sc_bytes[21] ^= 0xff;
+    fs::write(&sc_seg, &sc_bytes).unwrap();
+    slot_idx.evict_segment_page_cache().unwrap();
+    commit_ops(
+        &slot_idx,
+        "sc-2",
+        vec![make_page_op(
+            1,
+            "ops",
+            "s1",
+            "S1",
+            "slotcorruptnew",
+            pub_policy("ops"),
+            vec![],
+            None,
+        )],
+    );
+    let sc_err = slot_idx
+        .search(&SearchRequest::bm25("slotcorruptnew", 5), &local_scope())
+        .unwrap_err();
+    assert!(
+        matches!(sc_err, IndexError::Rebuilding { .. }),
+        "expected Rebuilding on lazy REG_SLOTS CRC mismatch in pin_snapshot, got {sc_err:?}"
+    );
+    slot_idx.wait_for_rebuild();
+    assert_eq!(
+        slot_idx
+            .search(&SearchRequest::bm25("slotcorruptnew", 5), &local_scope())
+            .unwrap()
+            .hits
+            .len(),
+        1,
+        "spawn_rebuild must have been triggered from pin_snapshot Rebuilding error and healed index"
+    );
+
+    drop((
+        idx_ro, st_ro, idx_w, st_w, idx_c, st_c, idx_s, st_s, idx_d, st_d, idx_m, st_m, st_cold_ro,
+        slot_idx, slot_st,
+    ));
+    for d in [
+        &dir_ro,
+        &dir_conc,
+        &src_a,
+        &src_b,
+        &dir_sec,
+        &src_sec,
+        &src_narrow,
+        &outside_secret,
+        &dir_dup,
+        &dir_mix,
+        &dir_cold,
+        &dir_slotc,
+    ] {
+        let _ = fs::remove_dir_all(d);
+    }
+}

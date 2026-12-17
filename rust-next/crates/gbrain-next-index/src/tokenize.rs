@@ -255,12 +255,15 @@ pub struct ParsedQuery {
 pub fn parse_query(raw: &str) -> ParsedQuery {
     let (mut phrases, mut buf, mut chars) =
         (Vec::new(), String::with_capacity(raw.len()), raw.chars());
+    let mut seen_p = HashSet::new();
     while let Some(c) = chars.next() {
         if c == '"' {
             let p: String = chars.by_ref().take_while(|&pc| pc != '"').collect();
             let tr = p.trim();
             if !tr.is_empty() {
-                phrases.push(tr.to_owned());
+                if phrases.len() < 16 && seen_p.insert(tr.to_owned()) {
+                    phrases.push(tr.to_owned());
+                }
                 buf.extend([" ", tr, " "]);
             }
         } else {
@@ -281,13 +284,25 @@ pub fn parse_query(raw: &str) -> ParsedQuery {
     }
 }
 
-/// Verifies exact phrase presence inside hydrated chunk text.
-pub fn contains_exact_phrase(text: &str, phrase: &str) -> bool {
+fn split_phrase_words(s: &str) -> Vec<String> {
+    normalize_nfc(s)
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+        .map(|w| w.trim_matches(|c| c == '_' || c == '-'))
+        .filter(|w| !w.is_empty())
+        .map(to_lower)
+        .collect()
+}
+fn match_one_phrase(
+    nt: &str,
+    words_opt: &mut Option<Vec<String>>,
+    text: &str,
+    phrase: &str,
+) -> bool {
     let tr = phrase.trim();
     if tr.is_empty() {
         return false;
     }
-    let (nt, np) = (normalize_guard_text(text), normalize_guard_text(tr));
+    let np = normalize_guard_text(tr);
     if !np.is_empty() {
         let (fc, lc) = (np.chars().next(), np.chars().last());
         let ok = |edge: Option<char>, adj: Option<char>| {
@@ -303,16 +318,22 @@ pub fn contains_exact_phrase(text: &str, phrase: &str) -> bool {
         }
     }
     if !has_cjk(tr) {
-        let words = |s: &str| -> Vec<String> {
-            normalize_nfc(s)
-                .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
-                .map(|w| w.trim_matches(|c| c == '_' || c == '-'))
-                .filter(|w| !w.is_empty())
-                .map(to_lower)
-                .collect()
-        };
-        let (tt, pt) = (words(text), words(tr));
+        let tt = words_opt.get_or_insert_with(|| split_phrase_words(text));
+        let pt = split_phrase_words(tr);
         return !pt.is_empty() && tt.windows(pt.len()).any(|w| w == pt.as_slice());
     }
     false
+}
+/// Verifies exact phrase presence inside hydrated chunk text.
+pub fn contains_exact_phrase(text: &str, phrase: &str) -> bool {
+    let nt = normalize_guard_text(text);
+    let mut words = None;
+    match_one_phrase(&nt, &mut words, text, phrase)
+}
+pub(crate) fn matches_all_phrases(text: &str, phrases: &[String]) -> bool {
+    let nt = normalize_guard_text(text);
+    let mut words = None;
+    phrases
+        .iter()
+        .all(|p| match_one_phrase(&nt, &mut words, text, p))
 }
