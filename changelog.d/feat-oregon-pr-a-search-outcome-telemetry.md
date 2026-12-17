@@ -1,0 +1,6 @@
+**Search, query, and recall now record privacy-safe per-request outcome telemetry across five distinct buckets without storing query text or adding database migrations.**
+
+### Added
+- Record per-request outcome classifications for `search`, `query`, and `recall` across five independent buckets (`normal`, `recovered`, `partial_degraded`, `empty_legitimate`, and `failed`), tracking query family, speculative 2s index-walk and scope-scan timeout recoveries, per-arm SQL attempt counts, per-arm statuses, and sanitized error codes with zero raw query or document text.
+- Persist bounded daily outcome rollups into the existing `search_telemetry` table under the reserved `search_outcome` mode (zero new DDL), expose them in `readSearchStats`, the `search_stats` MCP operation, and `gbrain search stats`, and exclude the reserved rows from `total_calls` and the Value Card lookup counter.
+- Add a parameterized, deterministic isolated Docker PostgreSQL 16 synthetic benchmark harness (`scripts/bench/search-outcome-baseline.ts`) measuring per-request outcomes, PostgreSQL server-side `57014` cancellations per 1,000 searches across both targeted and overall denominators, p50/p95/p99 latency, exact-oracle Recall@10, visibility and source-scope isolation, concurrent background indexing write latency, and container CPU/memory usage.
