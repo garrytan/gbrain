@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 354;
+export const PGLITE_FRESH_SCHEMA_VERSION = 355;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -5364,7 +5364,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '354');
+INSERT INTO public.config (key, value) VALUES ('version', '355');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -6634,11 +6634,15 @@ CREATE INDEX idx_mcp_spend_reservations_budget_key ON public.mcp_spend_reservati
 
 CREATE INDEX idx_mcp_spend_reservations_client_time ON public.mcp_spend_reservations USING btree (client_id, created_at);
 
+CREATE INDEX idx_mcp_spend_reservations_job ON public.mcp_spend_reservations USING btree (job_id) WHERE (job_id IS NOT NULL);
+
 CREATE INDEX idx_mcp_spend_reservations_pending_expires ON public.mcp_spend_reservations USING btree (status, expires_at) WHERE (status = 'pending'::text);
 
 CREATE INDEX idx_minion_attachments_job ON public.minion_attachments USING btree (job_id);
 
 CREATE INDEX idx_minion_inbox_child_done ON public.minion_inbox USING btree (job_id, sent_at) WHERE ((payload ->> 'type'::text) = 'child_done'::text);
+
+CREATE INDEX idx_minion_inbox_job ON public.minion_inbox USING btree (job_id);
 
 CREATE INDEX idx_minion_inbox_unread ON public.minion_inbox USING btree (job_id) WHERE (read_at IS NULL);
 
@@ -6722,6 +6726,8 @@ CREATE INDEX idx_query_cache_source_knobs_created ON public.query_cache USING bt
 
 CREATE INDEX idx_rate_leases_key_expires ON public.subagent_rate_leases USING btree (key, expires_at);
 
+CREATE INDEX idx_rate_leases_owner_job ON public.subagent_rate_leases USING btree (owner_job_id);
+
 CREATE INDEX idx_raw_data_page ON public.raw_data USING btree (page_id);
 
 CREATE INDEX idx_search_telemetry_date ON public.search_telemetry USING btree (date DESC);
@@ -6798,6 +6804,8 @@ CREATE INDEX migration_impact_log_attribution_idx ON public.migration_impact_log
 
 CREATE INDEX migration_impact_log_remediation_idx ON public.migration_impact_log USING btree (remediation_id, applied_at DESC);
 
+CREATE INDEX minion_budget_log_job_idx ON public.minion_budget_log USING btree (job_id) WHERE (job_id IS NOT NULL);
+
 CREATE INDEX minion_budget_log_owner_idx ON public.minion_budget_log USING btree (owner_id);
 
 CREATE INDEX minion_budget_log_recent_idx ON public.minion_budget_log USING btree (occurred_at DESC);
@@ -6809,6 +6817,8 @@ CREATE INDEX minion_jobs_budget_root_owner_idx ON public.minion_jobs USING btree
 CREATE INDEX minion_lease_pressure_log_job_idx ON public.minion_lease_pressure_log USING btree (job_id);
 
 CREATE INDEX minion_lease_pressure_log_recent_idx ON public.minion_lease_pressure_log USING btree (bounced_at DESC);
+
+CREATE INDEX minion_self_fix_log_child_idx ON public.minion_self_fix_log USING btree (child_id) WHERE (child_id IS NOT NULL);
 
 CREATE INDEX minion_self_fix_log_parent_idx ON public.minion_self_fix_log USING btree (parent_id);
 
@@ -7589,6 +7599,12 @@ ANALYZE public.content_chunks;
 ANALYZE public.facts;
 
 ANALYZE public.ingest_log;
+
+ANALYZE public.mcp_spend_reservations;
+
+ANALYZE public.minion_budget_log;
+
+ANALYZE public.minion_self_fix_log;
 
 ANALYZE public.op_checkpoints;
 

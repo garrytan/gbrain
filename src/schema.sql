@@ -1442,6 +1442,7 @@ CREATE TABLE IF NOT EXISTS minion_inbox (
 );
 CREATE INDEX IF NOT EXISTS idx_minion_inbox_unread ON minion_inbox (job_id) WHERE read_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_minion_inbox_child_done ON minion_inbox (job_id, sent_at) WHERE payload->>'type' = 'child_done';
+CREATE INDEX IF NOT EXISTS idx_minion_inbox_job ON minion_inbox (job_id);
 
 -- Attachments table: per-job binary blobs (manifests, agent outputs, files)
 CREATE TABLE IF NOT EXISTS minion_attachments (
@@ -1589,6 +1590,7 @@ CREATE TABLE IF NOT EXISTS subagent_rate_leases (
   expires_at    TIMESTAMPTZ NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_rate_leases_key_expires ON subagent_rate_leases (key, expires_at);
+CREATE INDEX IF NOT EXISTS idx_rate_leases_owner_job ON subagent_rate_leases (owner_job_id);
 
 -- ============================================================
 -- Dream-cycle significance verdict cache — v0.21 synthesize phase
