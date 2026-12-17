@@ -281,8 +281,12 @@ export class GbrainioGmailReader {
       throw new CredentialError('gbrainio_command_failed', ' (the answer named another thread)');
     }
     const cap = opts.bodyCapChars ?? BODY_CAP;
-    const raw = Array.isArray(answer.messages) ? answer.messages : [];
+    if (!Array.isArray(answer.messages)) {
+      throw new CredentialError('gbrainio_command_failed', ' (thread answer is missing a messages array)');
+    }
+    const raw = answer.messages;
     const messages: GmailMessageMeta[] = [];
+    let excludedMessageCount = 0;
     for (const m of raw) {
       const row = (m ?? {}) as Record<string, unknown>;
       this.requireAccount(row.account ?? answer.account);
@@ -305,7 +309,7 @@ export class GbrainioGmailReader {
         }
       }
       const labelIds = [...labelSet];
-      if (isExcludedGmailMessage(labelIds)) continue;
+      if (isExcludedGmailMessage(labelIds)) { excludedMessageCount++; continue; }
       const internalDateMs = Date.parse(str(row.received_at) || str(row.date)) || 0;
       const fromRaw = str(row.from);
       const rawBody = str(row.body);
@@ -340,7 +344,7 @@ export class GbrainioGmailReader {
       });
     }
     messages.sort((a, b) => a.internalDateMs - b.internalDateMs);
-    return { threadId, account, messages };
+    return { threadId, account, messages, ...(excludedMessageCount > 0 ? { excludedMessageCount } : {}) };
   }
 
   /** Whether gbrain.io named this message automated in a listing this run. */

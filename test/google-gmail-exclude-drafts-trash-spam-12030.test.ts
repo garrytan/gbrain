@@ -656,6 +656,89 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
         deltaThreads = [];
         expect((await run()).status).not.toBe('partial');
         expect(fetched).toEqual([]);
+
+        // Restore T_RETIER from TRASH back to INBOX with the EXACT same internalDateMs:
+        // the excluded_thread-dropped unanswered_inbound loop must reopen on re-sync, while
+        // a manually closed loop (status='done', closed_by='manual') stays closed.
+        await engine.executeRaw(
+          `UPDATE open_loops SET status = 'done', closed_by = 'manual'
+             WHERE source_id = $1 AND thread_id = $2 AND loop_type = 'unanswered_outbound'`,
+          [f.id, T_RETIER],
+        );
+        trashedAll = false;
+        historyId = '6030';
+        deltaThreads = [T_RETIER];
+        expect((await run()).status).not.toBe('partial');
+        const loopsRestored = await engine.executeRaw<{ loop_type: string; status: string; closed_by: string | null }>(
+          'SELECT loop_type, status, closed_by FROM open_loops WHERE source_id=$1 AND thread_id=$2 ORDER BY loop_type',
+          [f.id, T_RETIER],
+        );
+        expect(loopsRestored).toEqual([
+          { loop_type: 'unanswered_inbound', status: 'open', closed_by: null },
+          { loop_type: 'unanswered_outbound', status: 'done', closed_by: 'manual' },
+        ]);
+
+        // Fail-closed: GbrainioGmailReader.getThread rejects a malformed response missing a messages array.
+        const prevRun = gbrainioRunner.run;
+        gbrainioRunner.run = async (_cmd, args): Promise<GbrainioRunResult> => {
+          if (args[2] === 'thread' && args[3] === 'show') {
+            return { exitCode: 0, stdout: JSON.stringify({ account: OWNER, thread_id: T_RETIER }), stderr: '' };
+          }
+          return { exitCode: 1, stdout: '', stderr: 'unexpected' };
+        };
+        try {
+          const badReader = new GbrainioGmailReader('gbrainio', OWNER);
+          await expect(badReader.getThread(T_RETIER, OWNER)).rejects.toThrow(/missing a messages array/i);
+        } finally {
+          gbrainioRunner.run = prevRun;
+        }
+
+        // Fail-closed: retierPrivatePages keeps existing pages when Gmail returns an empty messages: []
+        // with zero excluded messages observed (excludedMessageCount absent/0).
+        const T_EMPTY_UPSTREAM = '17ff600000000003';
+        let emptyUpstream = false;
+        let emptyHistoryId = '6040';
+        const emptyFetcher: GoogleFetch = async (url) => {
+          const u = new URL(url);
+          if (u.pathname.endsWith('/users/me/profile')) return json({ emailAddress: OWNER, historyId: emptyHistoryId });
+          if (u.pathname.endsWith('/users/me/settings/sendAs')) return json({ sendAs: [{ sendAsEmail: OWNER, isPrimary: true }] });
+          if (u.pathname.endsWith('/users/me/labels')) return json({ labels: [] });
+          if (u.pathname.endsWith('/users/me/messages')) {
+            return json({ messages: [{ id: '18ff600000000030', threadId: T_EMPTY_UPSTREAM }] });
+          }
+          if (u.pathname.endsWith('/users/me/history')) {
+            return json({
+              historyId: emptyHistoryId,
+              history: emptyUpstream ? [] : [{ id: emptyHistoryId, messages: [{ id: '18ff600000000030', threadId: T_EMPTY_UPSTREAM }] }],
+            });
+          }
+          if (u.pathname.endsWith(`/users/me/threads/${T_EMPTY_UPSTREAM}`)) {
+            return json({
+              id: T_EMPTY_UPSTREAM,
+              messages: emptyUpstream ? [] : [
+                rawMsg({ id: '18ff600000000030', threadId: T_EMPTY_UPSTREAM, from: `Alice Example <${ALICE}>`, to: OWNER, subject: 'Empty upstream test', body: 'Hello.', ms: NOW_MS - 12 * HOUR, labelIds: ['INBOX'] }),
+              ],
+            });
+          }
+          return json({ error: { message: 'unexpected route ' + u.pathname } }, 400);
+        };
+        const runEmpty = () => runGoogleSync(engine, f.id, cfg, options, withGoogleAccount(emptyFetcher, OWNER));
+        expect((await runEmpty()).status).not.toBe('partial');
+        const emptyBefore = await engine.executeRaw<{ slug: string }>(
+          "SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'thread_id'=$2",
+          [f.id, T_EMPTY_UPSTREAM],
+        );
+        expect(emptyBefore).toHaveLength(1);
+        emptyUpstream = true;
+        emptyHistoryId = '6050';
+        writeFileSync(privateFile, `nobody@elsewhere.example.invalid\n${BOB}\n${ALICE}\n`);
+        await runGoogleSync(engine, f.id, cfg, options, withGoogleAccount(emptyFetcher, OWNER));
+        const emptyAfter = await engine.executeRaw<{ slug: string }>(
+          "SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'thread_id'=$2",
+          [f.id, T_EMPTY_UPSTREAM],
+        );
+        expect(emptyAfter).toHaveLength(1);
+
         await disposePersistenceConsumer(engine);
       }
     } finally {

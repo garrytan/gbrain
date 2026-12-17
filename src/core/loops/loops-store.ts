@@ -180,7 +180,11 @@ export async function dropExcludedThreadLoops(
 ): Promise<number> {
   const dropped = await engine.executeRaw<{ id: number }>(
     `UPDATE open_loops
-       SET status = 'dropped', closed_at = now(), closed_by = 'excluded_thread', updated_at = now()
+       SET status = 'dropped',
+           closed_at = now(),
+           closed_by = 'excluded_thread',
+           last_activity_at = last_activity_at - interval '1 millisecond',
+           updated_at = now()
      WHERE source_id = $1 AND thread_id = $2 AND status = 'open'
        AND detector = 'deterministic_thread'
      RETURNING id`,

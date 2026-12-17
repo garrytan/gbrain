@@ -586,9 +586,11 @@ export class GmailClient extends GoogleApiClient {
       throw new Error('Gmail returned malformed thread identities; historical metadata was preserved.');
     }
     const normalizedThreadId = typeof raw.id === 'string' && raw.id ? raw.id : threadId;
+    const allRawMessages = raw.messages ?? [];
     const rawMessages = opts.metadataOnly
-      ? (raw.messages ?? [])
-      : (raw.messages ?? []).filter((m) => !isExcludedGmailMessage(m.labelIds ?? []));
+      ? allRawMessages
+      : allRawMessages.filter((m) => !isExcludedGmailMessage(m.labelIds ?? []));
+    const excludedMessageCount = allRawMessages.length - rawMessages.length;
     let receiptBudget: number = GMAIL_MIME_LIMITS.receiptBytes;
     const messages: GmailMessageMeta[] = rawMessages.map((m, index) => {
       const messageId = typeof m.id === 'string' && m.id ? m.id : `missing:${threadId}:${index}`;
@@ -628,7 +630,7 @@ export class GmailClient extends GoogleApiClient {
       };
     });
     messages.sort((a, b) => a.internalDateMs - b.internalDateMs);
-    return { threadId: normalizedThreadId, account, messages };
+    return { threadId: normalizedThreadId, account, messages, ...(excludedMessageCount > 0 ? { excludedMessageCount } : {}) };
   }
 }
 

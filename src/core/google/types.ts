@@ -372,6 +372,8 @@ export interface GmailThreadData {
   account: string;
   /** Chronological (oldest first). */
   messages: GmailMessageMeta[];
+  /** Number of unsent DRAFT / TRASH / SPAM messages stripped by the reader, when > 0. */
+  excludedMessageCount?: number;
 }
 
 export interface CalendarEventData {

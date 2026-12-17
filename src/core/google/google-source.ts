@@ -825,7 +825,7 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
       continue;
     }
     if (typeof seen.slug !== 'string') {
-      if (seen.thread && seen.thread.messages.length === 0) {
+      if (seen.thread && seen.thread.messages.length === 0 && (seen.thread.excludedMessageCount ?? 0) > 0) {
         const removed = await deleteEmailPages(deps, threadPages);
         g.summary.deleted += removed;
         if (removed < threadPages.length) {
