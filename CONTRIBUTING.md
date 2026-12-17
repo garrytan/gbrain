@@ -966,8 +966,14 @@ released. Open an issue with the problem, a repro, or a short design proposal
 before writing code; if we accept it, we implement and verify it on current
 `master` and credit you in full.
 
-- **The Rust engine and storage engines**: `rust/`, `src/core/rust-engine/`,
-  and new database engine implementations.
+- **Rust engines and storage engines**: the legacy experimental Node-API
+  addon (`rust/`, `src/core/rust-engine/` — see [`rust/README.md`](rust/README.md)),
+  the active standalone pure-Rust engine (`rust-next/` — see
+  [`rust-next/README.md`](rust-next/README.md)), and new database engine
+  implementations. PostgreSQL and PGLite remain the supported production
+  engines, and the PostgreSQL Rust accelerator direction is shelved; read the
+  [Rust engine roadmap](docs/architecture/rust-roadmap.md) before proposing
+  storage-engine changes.
 - **Auth, access, privacy, and trust boundaries**: OAuth and tokens, access
   rules and `readable_by`, remote MCP callers, and anything that changes who
   can read or write what.
