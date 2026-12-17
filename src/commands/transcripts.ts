@@ -21,6 +21,7 @@ import { helpFlagRequested } from '../cli/subcommands.ts';
 import type { CliDispatchContext } from '../cli/command-table.ts';
 import type { RecentTranscript } from '../core/transcripts.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
+import { parseTranscriptMaxBytes } from '../core/transcripts/byte-cap.ts';
 import { TRANSCRIPT_PROVIDER_ERROR, TRANSCRIPT_PROVIDER_RE, type TranscriptFormat } from '../core/transcripts/types.ts';
 import { runTranscriptsIngest, type TranscriptsIngestResult } from '../core/transcripts/ingest.ts';
 import { isOpenclawCheckpointFile } from '../core/transcripts/openclaw.ts';
@@ -184,17 +185,11 @@ export function parseIngestArgs(args: string[]): IngestCliOpts | { help: true } 
       continue;
     }
     if (a === '--max-bytes') {
-      // gbrain#4149: optional VALIDATED override for the per-format byte
-      // caps (e.g. the Hermes store guard). Omission preserves each
-      // adapter's native default — one global cap must not replace
-      // format-specific safety limits. Accepts plain bytes or kb/mb/gb.
-      const raw = (args[++i] ?? '').toLowerCase();
-      const m = raw.match(/^(\d+(?:\.\d+)?)(kb|mb|gb)?$/);
-      if (!m) return { error: `max-bytes must be a positive size like 800000000, 512mb, or 4gb (got '${raw || ''}')` };
-      const mult = m[2] === 'kb' ? 1024 : m[2] === 'mb' ? 1024 ** 2 : m[2] === 'gb' ? 1024 ** 3 : 1;
-      const n = Math.floor(parseFloat(m[1]) * mult);
-      if (!Number.isFinite(n) || n <= 0) return { error: 'max-bytes must resolve to a positive byte count' };
-      opts.maxBytes = n;
+      // gbrain#4149, #10853: validated override up to the 16 GiB ceiling.
+      // Omission preserves each adapter's native default.
+      const parsed = parseTranscriptMaxBytes(args[++i], 'max-bytes');
+      if (!parsed.ok) return { error: parsed.error };
+      opts.maxBytes = parsed.bytes;
       continue;
     }
     if (a.startsWith('-')) return { error: `unknown flag ${a}` };
@@ -238,7 +233,7 @@ skip). Embedding is OFF by default; run the embed backfill later or opt in.
   --facts           Extract facts from imported pages (budget-capped)
   --max-cost-usd F  Facts budget cap (default 5)
   --max-bytes N     Override the per-format file/store byte caps (e.g. 4gb
-                    for a multi-GB hermes store). Omit to keep each
+                    for a multi-GB hermes store; up to 16gb). Omit to keep each
                     format's native safety default. Changing it starts a
                     fresh --since last scope (caps are part of the
                     checkpoint fingerprint). Adapters differ over budget:
