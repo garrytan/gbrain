@@ -619,25 +619,27 @@ export function maybeEmitBackupNag(
   command: string | undefined,
   opts: { quiet?: boolean } = {},
   write: (line: string) => void = (line) => process.stderr.write(line),
-): void {
+): boolean {
   try {
-    if (process.env.NODE_ENV === 'test' && process.env.GBRAIN_FORCE_BACKUP_NAG !== '1') return;
-    if (process.env.GBRAIN_SKIP_STARTUP_HOOKS) return;
-    if (opts.quiet) return;
-    if (!command || BACKUP_CLI_NAG_SKIP.has(command)) return;
-    if (backupCheckDisabled()) return;
+    if (process.env.NODE_ENV === 'test' && process.env.GBRAIN_FORCE_BACKUP_NAG !== '1') return false;
+    if (process.env.GBRAIN_SKIP_STARTUP_HOOKS) return false;
+    if (opts.quiet) return false;
+    if (!command || BACKUP_CLI_NAG_SKIP.has(command)) return false;
+    if (backupCheckDisabled()) return false;
     const s = loadBackupStatus();
-    if (!s || s.overall !== 'warn') return;
+    if (!s || s.overall !== 'warn') return false;
     const gate = backupNagGate('cli', s);
-    if (!gate.show) return;
+    if (!gate.show) return false;
     const text = backupNoticeText(s, 'human');
-    if (!text) return;
+    if (!text) return false;
     if (!process.stderr.isTTY) {
       write(`BACKUP_LOCAL_ONLY ${s.totals.no_remote}\n`);
     }
     write(`gbrain backup check: ${text}\n`);
     gate.record();
+    return true;
   } catch {
     // Never break a CLI invocation over a notice.
+    return false;
   }
 }

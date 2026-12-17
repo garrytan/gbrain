@@ -158,6 +158,7 @@ test/duplicate-import-and-search-source-gst4957.test.ts
 test/edge-whitespace-twins.test.ts
 test/effect-commit-moved-head.test.ts
 test/embed-once-per-content-version.serial.test.ts
+test/embed-spend-hardening-12058.test.ts
 test/embed-stale-images-managed-6529.test.ts
 test/embedding-bare-model-label-8533.test.ts
 test/embedding-completion-atomic.serial.test.ts
@@ -475,6 +476,7 @@ test/fact-fence-adoption-exits.test.ts
 test/fact-fingerprint-corpus.test.ts
 test/fact-purge-lookup-timeout-6511.test.ts
 test/fact-reads-page-access.test.ts
+test/facts-absorb-destination-doctor-6991.test.ts
 test/facts-absorb-stalled-receipt-7439.test.ts
 test/facts-embedding-refusal-heal-8526.test.ts
 test/facts-entity-moved-7602.test.ts
@@ -549,6 +551,7 @@ test/graduation-target.test.ts
 test/graduation-verify-sync-freshness.test.ts
 test/graduation-verify.test.ts
 test/grandfather-managed.test.ts
+test/gst-7048-sparse-canonical-routing.test.ts
 test/guard-ledger-recreate-errors.test.ts
 test/guest-notes-scoped-role.test.ts
 test/harness-skills-epoch.test.ts
@@ -1070,6 +1073,7 @@ test/repair-secret-spans.test.ts
 test/repair-slug-spelling-postgres.test.ts
 test/repair-unwithdrawn-facts-8819.test.ts
 test/repair-visibility-propose-gst2670.test.ts
+test/repair4-scoped-status-trust.test.ts
 test/request-tools-combined-gbra449.test.ts
 test/requester-scope.test.ts
 test/restated-private-cross-entity-2891.test.ts

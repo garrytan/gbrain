@@ -204,6 +204,8 @@ export function buildPostFusionOpts(req: HybridRequest): PostFusionOpts {
     excludePrivate: opts?.excludePrivate,
     requireSafeChunks: opts?.requireSafeChunks,
     takesHoldersAllowList: opts?.takesHoldersAllowList,
+    minTrust: opts?.minTrust,
+    suppressFlagged: opts?.suppressFlagged,
     applyBacklinks: true,
     salience: salienceMode,
     recency: recencyMode,

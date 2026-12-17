@@ -103,7 +103,8 @@ describe('gbrain schema CLI (Phase C)', () => {
     expect(r.stdout).toContain('facts :: annotation');
     expect(r.stdout).toContain('event :: temporal');
     expect(r.stdout).toContain('diary :: temporal');
-    expect(r.stdout).toContain('Link verbs (12)');
+    // GST-7051: base link verbs extended from 12 to 13 by declaring `supersedes` in gbrain-base.
+    expect(r.stdout).toContain('Link verbs (13)');
     expect(r.stdout).toContain('Takes kinds: fact, take, bet, hunch');
     expect(r.stdout).toContain('person :: entity');
     expect(r.stdout).toContain('company :: entity');
