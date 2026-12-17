@@ -17,14 +17,16 @@ use gbrain_next_domain::{
     normalize_alias, normalize_claim_fingerprint, wire_schema_fingerprint,
 };
 use gbrain_next_index::{
-    CompactionReceipt, DEFAULT_TARGET_CHUNK_WORDS, IngestOptions, IngestReport, LexicalIndex,
-    SearchRequest, SearchResponse, ingest_markdown_dir, parse_document, parse_facts_fence,
-    tokenize_text,
+    CompactionReceipt, CorruptRecoveryPolicy, DEFAULT_TARGET_CHUNK_WORDS, IndexError,
+    IngestOptions, IngestReport, LexicalIndex, SearchRequest, SearchResponse, ingest_markdown_dir,
+    parse_document, parse_facts_fence, tokenize_text,
 };
 use gbrain_next_storage::{
-    ALIASES, CHUNKS, ChunkWriteInput, CommitReceipt, DurabilityMode, IntegritySummary, LinkRow,
-    LinkWriteInput, OpenMode, PAGE_ID_TO_SLOT, PAGE_META, POLICY_SETS, PageMetaRow, PageWriteInput,
-    PolicyKey, STORE_FILE_NAME, Storage, StorageError, WriteBatch, WriteOp, now_utc_us,
+    ALIASES, CHUNKS, ChunkWriteInput, CommitReceipt, DEFAULT_MAX_IDEMPOTENCY_KEYS,
+    DIRTY_MARKER_FILE_NAME, DurabilityMode, IndexLogOpKind, IntegritySummary, LinkRow,
+    LinkWriteInput, OpenMode, PAGE_BODIES, PAGE_ID_TO_SLOT, PAGE_META, POISON_MARKER_FILE_NAME,
+    POLICY_SETS, PageMetaRow, PageWriteInput, PolicyKey, STORE_FILE_NAME, Storage, StorageError,
+    WRITER_LIVE_LOCK_FILE_NAME, WriteBatch, WriteOp, decode_full_body, now_utc_us,
 };
 use redb::{
     Builder, ConcurrencyMode, ReadOnlyDatabase, ReadTransaction, ReadableDatabase, ReadableTable,
@@ -49,7 +51,7 @@ const F_END: &str = "<!--- gbrain:facts:end -->";
 const F_HDR: &str = "| # | Fact | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n|---|---|---|---|---|---|---|---|---|---|";
 const FACT_KINDS: &[&str] = &["event", "preference", "commitment", "belief", "fact"];
 const IDEM_FILE: &str = ".gbrain-idem.jsonl";
-const MAX_IDEM_CACHE: usize = 4_096;
+const MAX_IDEM_CACHE: usize = DEFAULT_MAX_IDEMPOTENCY_KEYS;
 const PAGE_ALIASES_TBL: TableDefinition<u32, &[u8]> = TableDefinition::new("page_aliases");
 const ERASURE_NOTE: &str =
     "Withdrawn from active memory; history, source files, and backups are not physically erased.";
@@ -100,6 +102,16 @@ struct PutCtx<'a> {
     caller_key: &'a str,
     replace_explicit_links: bool,
     fact_gate: bool,
+    preserve_existing_policy: bool,
+}
+
+struct PutVerify<'a> {
+    title: &'a str,
+    body: &'a str,
+    page_type: &'a str,
+    policy: &'a PolicyKey,
+    aliases: &'a [SafeText],
+    links: &'a [LinkWriteInput],
 }
 
 #[derive(Default)]
@@ -330,6 +342,39 @@ fn derive_member_id(slug: &Sl) -> Option<MemberId> {
         .and_then(|id| MemberId::new(id).ok())
 }
 
+fn is_sole_member_caller(sc: &AccessScope, mp: &Principal) -> bool {
+    let TrustCaller::Remote(caller) = sc.caller() else {
+        return false;
+    };
+    if !caller.audience_identities.is_empty() {
+        return false;
+    }
+    let mut mems = caller.identity.iter().filter(|p| p.member_id().is_some());
+    matches!((mems.next(), mems.next()), (Some(first), None) if first == mp)
+}
+
+/// Returns `true` if `dir` (or any nested subdirectory) contains a `.gbrain/access*` folder rulebook.
+pub fn has_folder_access_rulebook(dir: &Path) -> Res<bool> {
+    if !dir.is_dir() {
+        return Ok(false);
+    }
+    for ent in fs::read_dir(dir)? {
+        let ent = ent?;
+        let (p, ft) = (ent.path(), ent.file_type()?);
+        if ent.file_name() == ".gbrain" && ft.is_dir() {
+            for cand in ["access", "access.yml", "access.yaml", "access.json"] {
+                if p.join(cand).exists() {
+                    return Ok(true);
+                }
+            }
+        }
+        if ft.is_dir() && has_folder_access_rulebook(&p)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Brain {
     /// Opens or creates an embedded brain directory in-process.
     pub fn open(path: impl AsRef<Path>, opts: OpenOptions) -> Res<Self> {
@@ -337,7 +382,13 @@ impl Brain {
         let st = Arc::new(Storage::open(&dir, opts.to_storage_options())?);
         let idx = LexicalIndex::open(&dir, Arc::clone(&st), opts.to_index_options())?;
         if opts.sync_on_open && !st.is_poisoned() {
-            let _ = idx.sync_from_storage()?;
+            match idx.sync_from_storage() {
+                Ok(_) => {}
+                Err(IndexError::Rebuilding { .. })
+                    if opts.corrupt_recovery
+                        == CorruptRecoveryPolicy::ReturnRebuildingAndRebuildAsync => {}
+                Err(e) => return Err(e.into()),
+            }
         }
         let idem = if opts.mode == OpenMode::ReadWrite {
             IdemStore::load(&dir.join(IDEM_FILE))
@@ -411,6 +462,12 @@ impl Brain {
     /// `import_dir`.
     pub fn import_dir(&self, source_dir: &Path, opts: &IngestOptions) -> Res<IngestReport> {
         self.inner.st.health()?;
+        if has_folder_access_rulebook(source_dir)? {
+            return Err(Error::capability_unsupported(
+                "folder_acl_migration",
+                "Markdown directory contains .gbrain/access folder rulebooks; keyless M2a cannot enforce folder rulebooks on direct import",
+            ));
+        }
         let _g = self.inner.lock();
         match ingest_markdown_dir(&self.inner.idx, source_dir, opts) {
             Ok(rep) => {
@@ -617,7 +674,9 @@ impl BrainInner {
         idem: &IdemReq,
         src: &Ns,
         slug: &Sl,
-        verify: Option<(&str, &str, &str)>,
+        sc: &AccessScope,
+        rmt: bool,
+        verify: Option<&PutVerify<'_>>,
     ) -> Res<Option<(PutPageReceipt, u32)>> {
         let (Some(sr), Some(lh)) = (&idem.scoped, &idem.hash) else {
             return Ok(None);
@@ -652,9 +711,20 @@ impl BrainInner {
             };
             return Ok(Some((r, h.5)));
         }
-        // Sidecar missing/truncated after redb commit: verify against committed store state instead of failing with false conflict.
+        // Sidecar missing/truncated after redb commit: fail closed unless exact same-epoch state and INDEX_LOG match completely.
         let health = self.st.health()?;
-        let cur_meta = match self.st.get_page_meta_by_slug(src, slug, &local_scope(true)) {
+        let Some(v) = verify else {
+            return Err(Error::conflict(
+                "request_id already committed; sidecar metadata unavailable to verify payload",
+            ));
+        };
+        if health.epoch != rec.committed_epoch {
+            return Err(Error::conflict(
+                "request_id already committed at an earlier epoch; sidecar metadata unavailable",
+            ));
+        }
+        let lk = if rmt { sc.clone() } else { local_scope(true) };
+        let cur_meta = match self.st.get_page_meta_by_slug(src, slug, &lk) {
             Ok(m) => m,
             Err(StorageError::NotFound) => {
                 return Err(Error::conflict(
@@ -663,25 +733,54 @@ impl BrainInner {
             }
             Err(e) => return Err(e.into()),
         };
-        if let Some((want_title, want_body, want_type)) = verify
-            && health.epoch == rec.committed_epoch
-        {
-            let (_, cur_body, _) = self
-                .st
-                .read_full_body(cur_meta.page_id, &local_scope(true))?;
-            if cur_meta.title.as_str() != want_title
-                || cur_body != want_body
-                || (!want_type.is_empty() && cur_meta.page_type.as_str() != want_type)
-            {
-                return Err(Error::conflict(
-                    "request_id already committed with a different payload",
-                ));
-            }
-        }
-        let lc = self
+        let log_entries = self
             .st
-            .links_from(cur_meta.page_id, &local_scope(true))
-            .map_or(0, |ls| ls.len() as u32);
+            .read_index_log_since(rec.committed_epoch.saturating_sub(1))?;
+        let log_ok = log_entries.iter().any(|e| {
+            e.epoch == rec.committed_epoch
+                && e.mutations.len() == 1
+                && e.mutations[0].kind == IndexLogOpKind::UpsertPage
+                && e.mutations[0].page_id == cur_meta.page_id
+        });
+        if !log_ok {
+            return Err(Error::conflict(
+                "request_id already committed with a different payload",
+            ));
+        }
+        let (_, cur_body, _) = self.st.read_full_body(cur_meta.page_id, &lk)?;
+        let (cur_pol, cur_aliases) = self.ro(|rx| {
+            Ok((
+                Self::policy_in_rx(rx, &cur_meta)?,
+                Self::aliases_for_slot_in_rx(rx, cur_meta.dense_slot)?,
+            ))
+        })?;
+        let cur_links = self.st.links_from(cur_meta.page_id, &local_scope(true))?;
+        let want_al: HashSet<_> = v
+            .aliases
+            .iter()
+            .map(|a| normalize_alias(a.as_str()))
+            .collect();
+        let got_al: HashSet<_> = cur_aliases.iter().map(|a| normalize_alias(a)).collect();
+        let want_lk: HashSet<_> = v.links.iter().map(lk_in).collect();
+        let got_lk: HashSet<_> = cur_links.iter().map(lk_row).collect();
+        if cur_meta.title.as_str() != v.title
+            || cur_body != v.body
+            || cur_meta.page_type.as_str() != v.page_type
+            || cur_pol.canonicalized() != v.policy.canonicalized()
+            || got_al != want_al
+            || got_lk != want_lk
+        {
+            return Err(Error::conflict(
+                "request_id already committed with a different payload",
+            ));
+        }
+        let lc = if rmt {
+            self.st
+                .links_from(cur_meta.page_id, sc)
+                .map_or(0, |ls| ls.len() as u32)
+        } else {
+            cur_links.len() as u32
+        };
         let entry = Idem(
             lh.clone(),
             cur_meta.page_id.get(),
@@ -726,26 +825,17 @@ impl BrainInner {
             st.entries.get(sr.as_str()).cloned()
         };
         let health = self.st.health()?;
-        let pid = if let Some(h) = hit {
-            if h.0 != *lh {
-                return Err(Error::conflict(
-                    "request_id already committed with a different payload",
-                ));
-            }
-            PageId::new(h.1)?
-        } else {
-            match self.st.get_page_meta_by_slug(src, slug, &local_scope(true)) {
-                Ok(m) if !purged && m.deleted_at_us.is_some() => m.page_id,
-                Err(StorageError::NotFound) if purged => PageId::new(1)?,
-                Err(StorageError::NotFound) => PageId::new(1)?,
-                Ok(_) => {
-                    return Err(Error::conflict(
-                        "request_id already committed with a different payload",
-                    ));
-                }
-                Err(e) => return Err(e.into()),
-            }
+        let Some(h) = hit else {
+            return Err(Error::conflict(
+                "request_id already committed; sidecar metadata unavailable to verify delete payload",
+            ));
         };
+        if h.0 != *lh {
+            return Err(Error::conflict(
+                "request_id already committed with a different payload",
+            ));
+        }
+        let pid = PageId::new(h.1)?;
         Ok(Some(DeleteReceipt {
             request_id: idem.orig.clone().unwrap_or_else(|| sr.as_str().into()),
             page_id: pid,
@@ -799,18 +889,6 @@ impl BrainInner {
         {
             return Err(Error::permission_denied("access denied"));
         }
-        let verify_req = (!ctx.replace_explicit_links).then_some((
-            req.title.as_str(),
-            req.body.as_str(),
-            req.page_type.as_str(),
-        ));
-        if let Some((hit, _)) = self.replay_put(&idem, &req.source, &req.slug, verify_req)? {
-            return Ok(hit);
-        }
-        let pid = cur.as_ref().map_or_else(
-            || PageId::new(self.next_p.fetch_add(1, Ordering::AcqRel)),
-            |m| Ok(m.page_id),
-        )?;
         let ts = req.updated_at_us.unwrap_or_else(now_ts);
         let (cur_pol, cur_al) = match &cur {
             Some(m) => self.ro(|rx| {
@@ -842,11 +920,7 @@ impl BrainInner {
                 let (Ok(mid), Some(mp)) = (mem_id, mem_p) else {
                     return Err(Error::permission_denied("invalid member page slug"));
                 };
-                let TrustCaller::Remote(caller) = ctx.sc.caller() else {
-                    return Err(Error::permission_denied("access denied"));
-                };
-                let eff = caller.effective_identities();
-                if eff.is_empty() || !eff.iter().all(|ids| ids.len() == 1 && ids[0] == mp) {
+                if !is_sole_member_caller(ctx.sc, &mp) {
                     return Err(Error::permission_denied(
                         "remote callers can only create their own memory/members/<id> page",
                     ));
@@ -865,13 +939,14 @@ impl BrainInner {
             DEFAULT_TARGET_CHUNK_WORDS,
             ts,
         )?;
-        let final_policy = if req.ignore_body_frontmatter {
+        let keep_pol = req.ignore_body_frontmatter || ctx.preserve_existing_policy;
+        let final_policy = if keep_pol {
             expected_pol.clone()
         } else {
             p.policy.clone()
         };
         if ctx.rmt {
-            if p.policy.canonicalized() != expected_pol.canonicalized() {
+            if !keep_pol && p.policy.canonicalized() != expected_pol.canonicalized() {
                 return Err(Error::permission_denied(
                     "remote callers cannot modify page ACL via frontmatter",
                 ));
@@ -884,19 +959,6 @@ impl BrainInner {
                 return Err(Error::not_found(None));
             }
         }
-        let chunks = p
-            .chunks
-            .into_iter()
-            .map(|(section_id, byte_start, byte_end, doc_len)| {
-                Ok(ChunkWriteInput {
-                    chunk_id: ChunkId::new(self.next_c.fetch_add(1, Ordering::AcqRel))?,
-                    section_id,
-                    byte_start,
-                    byte_end,
-                    doc_len,
-                })
-            })
-            .collect::<Res<Vec<_>>>()?;
         let (mut links, mut seen_l) = (p.links, HashSet::new());
         if !ctx.replace_explicit_links
             && let Some(m) = &cur
@@ -911,8 +973,15 @@ impl BrainInner {
                 HashSet::new()
             };
             for ex in self.st.links_from(m.page_id, &local_scope(true))? {
-                let keep = ex.link_type.as_str() != "wiki_link"
-                    || (ctx.rmt && !vis.contains(&lk_row(&ex)));
+                let keep = if ex.link_type.as_str() != "wiki_link" {
+                    true
+                } else if ctx.rmt && !vis.contains(&lk_row(&ex)) {
+                    self.st
+                        .get_page_meta_by_slug(&ex.to_source, &ex.to_slug, &local_scope(true))
+                        .is_ok()
+                } else {
+                    false
+                };
                 if keep {
                     links.push(to_lin(ex));
                 }
@@ -920,12 +989,12 @@ impl BrainInner {
         }
         links.extend(req.extra_links);
         links.retain(|l| seen_l.insert(lk_in(l)));
-        let mut raw_a = if req.aliases.is_empty() && !req.ignore_body_frontmatter {
+        let mut raw_a = if req.aliases.is_empty() && !keep_pol {
             cur_al
         } else {
             req.aliases
         };
-        if !req.ignore_body_frontmatter {
+        if !keep_pol {
             raw_a.extend(p.aliases.into_iter().map(|a| a.as_str().to_owned()));
         }
         let (mut seen_a, mut aliases) = (HashSet::new(), Vec::with_capacity(raw_a.len()));
@@ -935,6 +1004,49 @@ impl BrainInner {
                 aliases.push(SafeText::new(a)?);
             }
         }
+        let pp = p.page_type.as_str();
+        let ptype = if keep_pol {
+            if req.page_type.trim().is_empty() {
+                "note".to_owned()
+            } else {
+                req.page_type
+            }
+        } else if req.page_type.trim().is_empty() || (req.page_type == "note" && pp != "note") {
+            pp.to_owned()
+        } else {
+            req.page_type
+        };
+        let verify_holder = PutVerify {
+            title: req.title.as_str(),
+            body: req.body.as_str(),
+            page_type: ptype.as_str(),
+            policy: &final_policy,
+            aliases: &aliases,
+            links: &links,
+        };
+        let verify_req = (!ctx.replace_explicit_links).then_some(&verify_holder);
+        if let Some((hit, _)) =
+            self.replay_put(&idem, &req.source, &req.slug, ctx.sc, ctx.rmt, verify_req)?
+        {
+            return Ok(hit);
+        }
+        let pid = cur.as_ref().map_or_else(
+            || PageId::new(self.next_p.fetch_add(1, Ordering::AcqRel)),
+            |m| Ok(m.page_id),
+        )?;
+        let chunks = p
+            .chunks
+            .into_iter()
+            .map(|(section_id, byte_start, byte_end, doc_len)| {
+                Ok(ChunkWriteInput {
+                    chunk_id: ChunkId::new(self.next_c.fetch_add(1, Ordering::AcqRel))?,
+                    section_id,
+                    byte_start,
+                    byte_end,
+                    doc_len,
+                })
+            })
+            .collect::<Res<Vec<_>>>()?;
         let (orig_id, rid) = if let (Some(o), Some(s)) = (idem.orig, idem.scoped) {
             (o, s)
         } else {
@@ -947,22 +1059,7 @@ impl BrainInner {
             };
             (o, s)
         };
-        let (cc, lc, pp) = (
-            chunks.len() as u32,
-            links.len() as u32,
-            p.page_type.as_str(),
-        );
-        let ptype = if req.ignore_body_frontmatter {
-            if req.page_type.trim().is_empty() {
-                "note".to_owned()
-            } else {
-                req.page_type
-            }
-        } else if req.page_type.trim().is_empty() || (req.page_type == "note" && pp != "note") {
-            pp.to_owned()
-        } else {
-            req.page_type
-        };
+        let (cc, lc) = (chunks.len() as u32, links.len() as u32);
         let owner = req
             .member_owner_id
             .map(MemberId::new)
@@ -998,10 +1095,17 @@ impl BrainInner {
             }
             Err(e) => return Err(e.into()),
         };
+        let vis_lc = if ctx.rmt {
+            self.st
+                .links_from(pid, ctx.sc)
+                .map_or(0, |ls| ls.len() as u32)
+        } else {
+            lc
+        };
         if let Some(lh) = idem.hash {
             self.record_idem(
                 rid.as_str(),
-                Idem(lh, pid.get(), r.epoch, cc, lc, idem.meta_n),
+                Idem(lh, pid.get(), r.epoch, cc, vis_lc, idem.meta_n),
                 idem.explicit,
             );
         }
@@ -1014,7 +1118,7 @@ impl BrainInner {
             idempotent_replay: r.replayed,
             durable: r.durable,
             chunk_count: cc,
-            link_count: lc,
+            link_count: vis_lc,
             auto_compacted: self.idx.stats().base_epoch > b0,
         })
     }
@@ -1083,14 +1187,25 @@ impl BrainInner {
             ok,
             detail: d.into(),
         };
-        let checks = vec![
+        let disk_poisoned = self.dir.join(POISON_MARKER_FILE_NAME).exists();
+        let poisoned = h.poisoned || disk_poisoned;
+        let dirty_unclean =
+            if h.mode == OpenMode::ReadOnly && self.dir.join(DIRTY_MARKER_FILE_NAME).exists() {
+                match fs::File::open(self.dir.join(WRITER_LIVE_LOCK_FILE_NAME)) {
+                    Ok(f) => f.try_lock_shared().is_ok(),
+                    Err(_) => true,
+                }
+            } else {
+                false
+            };
+        let mut checks = vec![
             ck("schema_fingerprint", fp_ok, fp),
             ck("durability", dok, dd),
             ck(
                 "poison_state",
-                !h.poisoned,
-                if h.poisoned {
-                    "poisoned; reopen required"
+                !poisoned,
+                if poisoned {
+                    "poisoned (marker or handle); reopen ReadWrite to run d33 recovery"
                 } else {
                     "healthy"
                 },
@@ -1104,6 +1219,13 @@ impl BrainInner {
                 ),
             ),
         ];
+        if dirty_unclean {
+            checks.push(ck(
+                "crash_marker",
+                false,
+                "unclean .dirty.marker with no live writer; reopen ReadWrite for recovery",
+            ));
+        }
         let tc = if rmt {
             HandleTrustCeiling::RemoteOnly
         } else {
@@ -1121,14 +1243,14 @@ impl BrainInner {
             native_counters: NativeCounters::snapshot(),
         };
         Ok(BrainDoctorReport {
-            ok: fp_ok && !h.poisoned,
+            ok: fp_ok && !poisoned && !dirty_unclean,
             mode: h.mode,
             durability_mode: h.durability_mode,
             durable: h.durable,
             epoch: h.epoch,
             page_count: h.page_count,
             chunk_count: h.chunk_count,
-            poisoned: h.poisoned,
+            poisoned,
             abi,
             index: is,
             checks,
@@ -1194,6 +1316,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
         slug: &Sl,
         mut idem: IdemReq,
         fact_gate: bool,
+        preserve_existing_policy: bool,
         f: impl FnOnce(&mut String, &mut Vec<String>, &mut Vec<LinkWriteInput>) -> Res<u32>,
     ) -> Res<(PutPageReceipt, u32)> {
         let st = &self.inner.st;
@@ -1204,10 +1327,14 @@ impl<T: TrustBoundary> ScopedBrain<T> {
         if fact_gate && self.trust.is_remote() && !st.allows_fact_for_page(doc.meta.page_id, &sc)? {
             return Err(Error::not_found(None));
         }
-        if let Some(hit) =
-            self.inner
-                .replay_put(&idem, &doc.meta.source_id, &doc.meta.slug, None)?
-        {
+        if let Some(hit) = self.inner.replay_put(
+            &idem,
+            &doc.meta.source_id,
+            &doc.meta.slug,
+            &sc,
+            self.trust.is_remote(),
+            None,
+        )? {
             return Ok(hit);
         }
         let pol = self
@@ -1224,7 +1351,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
         let old_w: HashSet<_> = op.links.iter().map(lk_in).collect();
         let vis: HashSet<_> = doc.links.iter().map(lk_row).collect();
         let (mut exp, hid): (Vec<_>, Vec<_>) = st
-            .links_from(doc.meta.page_id, &local_scope(false))?
+            .links_from(doc.meta.page_id, &local_scope(true))?
             .into_iter()
             .map(to_lin)
             .filter(|l| !old_w.contains(&lk_in(l)))
@@ -1240,6 +1367,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
             caller_key: &ck,
             replace_explicit_links: true,
             fact_gate,
+            preserve_existing_policy,
         };
         let mut req = doc_to_put(
             doc.meta,
@@ -1329,6 +1457,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
             caller_key: &ck,
             replace_explicit_links: false,
             fact_gate: false,
+            preserve_existing_policy: false,
         };
         self.inner.put_locked(&ctx, req, idem)
     }
@@ -1352,7 +1481,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
             ])
         })?;
         Ok(self
-            .update_doc_locked(src, slug, idem, false, |body, _, _| {
+            .update_doc_locked(src, slug, idem, false, false, |body, _, _| {
                 *body = match old {
                     Some(o) if body.matches(o).count() == 1 => body.replacen(o, new_t, 1),
                     Some(o) => {
@@ -1477,48 +1606,71 @@ impl<T: TrustBoundary> ScopedBrain<T> {
         section_id: Option<u16>,
     ) -> Res<PageSlice> {
         let (raw, frag) = parse_line_frag(spec)?;
+        let slug = Sl::new(raw)?;
         let (st, sc) = (&self.inner.st, self.scope());
-        let meta = st.get_page_meta_by_slug(src, &Sl::new(raw)?, &sc)?;
-        if let Some(sid) = section_id {
-            let (sp, content) = st.hydrate_section(meta.page_id, sid, &sc)?;
-            let truncated = sp.byte_end - sp.byte_start < meta.body_len;
+        for _ in 0..4 {
+            let ep0 = st.health()?.epoch;
+            let meta = st.get_page_meta_by_slug(src, &slug, &sc)?;
+            if let Some(sid) = section_id {
+                let (sp, content) = match st.hydrate_section(meta.page_id, sid, &sc) {
+                    Ok(v) => v,
+                    Err(StorageError::NotFound) if st.health()?.epoch != ep0 => continue,
+                    Err(e) => return Err(e.into()),
+                };
+                if st
+                    .get_page_meta_by_slug(src, &slug, &sc)
+                    .is_ok_and(|m2| m2.revision == meta.revision)
+                {
+                    let truncated = sp.byte_end - sp.byte_start < meta.body_len;
+                    return Ok(PageSlice {
+                        total_lines: content.lines().count(),
+                        truncated,
+                        meta,
+                        line_range: None,
+                        section_id: Some(sid),
+                        content,
+                    });
+                }
+                continue;
+            }
+            let (bm, body, _) = match st.read_full_body(meta.page_id, &sc) {
+                Ok(v) if v.0.revision == meta.revision => v,
+                Ok(_) => continue,
+                Err(StorageError::NotFound) if st.health()?.epoch != ep0 => continue,
+                Err(e) => return Err(e.into()),
+            };
+            let lines: Vec<_> = body.lines().collect();
+            let total = lines.len();
+            let (content, truncated, line_range) = match lr.or(frag) {
+                Some((s, e)) if s > 0 && e >= s => {
+                    let (lo, hi) = (s.saturating_sub(1).min(total), e.min(total));
+                    (
+                        lines[lo..hi].join("\n"),
+                        lo > 0 || hi < total,
+                        Some((s, hi.max(s))),
+                    )
+                }
+                Some(_) => {
+                    return Err(Error::invalid_argument(
+                        "line_range",
+                        "1-based start <= end required",
+                    ));
+                }
+                None => (body, false, None),
+            };
             return Ok(PageSlice {
-                total_lines: content.lines().count(),
-                truncated,
-                meta,
-                line_range: None,
-                section_id: Some(sid),
+                meta: bm,
+                line_range,
+                total_lines: total,
+                section_id: None,
                 content,
+                truncated,
             });
         }
-        let (_, body, _) = st.read_full_body(meta.page_id, &sc)?;
-        let lines: Vec<_> = body.lines().collect();
-        let total = lines.len();
-        let (content, truncated, line_range) = match lr.or(frag) {
-            Some((s, e)) if s > 0 && e >= s => {
-                let (lo, hi) = (s.saturating_sub(1).min(total), e.min(total));
-                (
-                    lines[lo..hi].join("\n"),
-                    lo > 0 || hi < total,
-                    Some((s, hi.max(s))),
-                )
-            }
-            Some(_) => {
-                return Err(Error::invalid_argument(
-                    "line_range",
-                    "1-based start <= end required",
-                ));
-            }
-            None => (body, false, None),
-        };
-        Ok(PageSlice {
-            meta,
-            line_range,
-            total_lines: total,
-            section_id: None,
-            content,
-            truncated,
-        })
+        Err(Error::owner_unavailable(
+            "page modified concurrently during slice read",
+            false,
+        ))
     }
 
     /// `search`.
@@ -1681,7 +1833,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
             ])
         })?;
         Ok(self
-            .update_doc_locked(fs, fsl, idem, false, |body, _, links| {
+            .update_doc_locked(fs, fsl, idem, false, true, |body, _, links| {
                 if add {
                     links.push(LinkWriteInput {
                         link_type: SafeText::new(k)?,
@@ -1803,22 +1955,41 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 Some(d) if !st.allows_fact_for_page(d.meta.page_id, &sc)? => {
                     return Err(Error::not_found(None));
                 }
-                None if st
-                    .get_page_meta_by_slug(src, slug, &local_scope(true))
-                    .is_ok() =>
-                {
-                    return Err(Error::permission_denied("access denied"));
-                }
-                None if !PolicyKey::public_world(src.clone())
-                    .to_chunk_policy_meta(slug.clone(), false)
-                    .allows_fact(&sc) =>
-                {
-                    return Err(Error::not_found(None));
+                None => {
+                    let mut create_pol = PolicyKey::public_world(src.clone());
+                    if let Some(rest) = slug.as_str().strip_prefix(MEMBER_PAGE_PREFIX) {
+                        let seg = rest.split('/').next().unwrap_or(rest);
+                        let mp = MemberId::new(seg).ok().and_then(|id| {
+                            Principal::normalize(&format!("member:{}", id.as_str()))
+                        });
+                        if let Some(mp) = mp.filter(|p| is_sole_member_caller(&sc, p)) {
+                            create_pol.page_readers = PageReaders::AllowList(vec![mp]);
+                        } else {
+                            return Err(Error::permission_denied(
+                                "remote callers can only create their own memory/members/<id> page",
+                            ));
+                        }
+                    }
+                    if !create_pol
+                        .to_chunk_policy_meta(slug.clone(), false)
+                        .allows_fact(&sc)
+                    {
+                        return Err(Error::not_found(None));
+                    }
+                    if st
+                        .get_page_meta_by_slug(src, slug, &local_scope(true))
+                        .is_ok()
+                    {
+                        return Err(Error::permission_denied("access denied"));
+                    }
                 }
                 _ => {}
             }
         }
-        if let Some((h, _)) = self.inner.replay_put(&idem, src, slug, None)? {
+        if let Some((h, _)) =
+            self.inner
+                .replay_put(&idem, src, slug, &sc, self.trust.is_remote(), None)?
+        {
             return Ok(mk_rcpt(h.request_id, h.page_id, false, h.epoch));
         }
         let mut next_n = 1_u32;
@@ -1888,6 +2059,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
             caller_key: &ck,
             replace_explicit_links: is_update,
             fact_gate: true,
+            preserve_existing_policy: is_update,
         };
         let r = self.inner.put_locked(&ctx, put, idem)?;
         Ok(mk_rcpt(r.request_id, r.page_id, false, r.epoch))
@@ -1910,7 +2082,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
             sha_hex(&["forget", src.as_str(), slug.as_str(), tgt, reason])
         })?;
         let (r, withdrawn_count) =
-            self.update_doc_locked(src, slug, idem, true, |body, _, _| {
+            self.update_doc_locked(src, slug, idem, true, true, |body, _, _| {
                 let (nb, n) = strike_facts(body, tgt, reason);
                 *body = nb;
                 Ok(n)
@@ -1975,7 +2147,7 @@ impl LocalHandle {
             sha_hex(&["add_alias", src.as_str(), slug.as_str(), &norm])
         })?;
         Ok(self
-            .update_doc_locked(src, slug, idem, false, |_, aliases, _| {
+            .update_doc_locked(src, slug, idem, false, true, |_, aliases, _| {
                 if !aliases.iter().any(|a| normalize_alias(a) == norm) {
                     aliases.push(alias.into());
                 }
@@ -2016,28 +2188,46 @@ impl LocalHandle {
     }
     /// `export_dir`.
     pub fn export_dir(&self, dest: &Path, src: Option<&Ns>) -> Res<ExportReport> {
-        let (st, sc) = (&self.inner.st, self.scope());
+        let st = &self.inner.st;
         st.health()?;
-        let rows = st.scan_page_meta(&sc, src, None)?;
-        let (policies, alias_map) = self.inner.ro(|rx| {
-            let mut pm = HashMap::with_capacity(rows.len());
-            let mut am = HashMap::with_capacity(rows.len());
-            for r in &rows {
-                pm.insert(r.dense_slot, BrainInner::policy_in_rx(rx, r)?);
-                am.insert(
-                    r.dense_slot,
-                    BrainInner::aliases_for_slot_in_rx(rx, r.dense_slot)?,
-                );
+        // Capture PAGE_META, POLICY_SETS, PAGE_ALIASES, and PAGE_BODIES in one atomic redb ReadTransaction.
+        let snapshot = self.inner.ro(|rx| {
+            let pm = rx.open_table(PAGE_META)?;
+            let pb = rx.open_table(PAGE_BODIES)?;
+            let mut items = Vec::new();
+            for entry in pm.iter()? {
+                let (slot_g, val_g) = entry?;
+                let slot = slot_g.value();
+                let row = PageMetaRow::decode(val_g.value())?;
+                if row.deleted_at_us.is_some() {
+                    continue;
+                }
+                if let Some(s) = src
+                    && &row.source_id != s
+                {
+                    continue;
+                }
+                let pol = BrainInner::policy_in_rx(rx, &row)?;
+                let aliases = BrainInner::aliases_for_slot_in_rx(rx, slot)?;
+                let blob = pb
+                    .get(slot)?
+                    .ok_or_else(|| Error::corrupt(format!("missing body blob for slot {slot}")))?;
+                let (body, _, _) = decode_full_body(blob.value())?;
+                items.push((row, pol, aliases, body));
             }
-            Ok((pm, am))
+            items.sort_by(|a, b| {
+                a.0.source_id
+                    .as_str()
+                    .cmp(b.0.source_id.as_str())
+                    .then_with(|| a.0.slug.as_str().cmp(b.0.slug.as_str()))
+            });
+            Ok(items)
         })?;
+        st.health()?;
         // Read-only preflight: validate all rows and render before creating directories or writing any file.
-        let mut seen = HashSet::with_capacity(rows.len());
-        let mut planned: Vec<(PathBuf, String)> = Vec::with_capacity(rows.len());
-        for row in rows {
-            let pol = policies
-                .get(&row.dense_slot)
-                .ok_or_else(|| Error::corrupt("missing policy"))?;
+        let mut seen = HashSet::with_capacity(snapshot.len());
+        let mut planned: Vec<(PathBuf, String)> = Vec::with_capacity(snapshot.len());
+        for (row, pol, aliases, body) in snapshot {
             if !pol.folder_rule_ids.is_empty()
                 || pol.derived_from_other_member_memory
                 || !pol.is_safe_chunk
@@ -2071,13 +2261,7 @@ impl LocalHandle {
                     format!("export collision '{}'", rel.display()),
                 ));
             }
-            let (_, body, _) = st.read_full_body(row.page_id, &sc)?;
-            let md = render_md(
-                &row,
-                &body,
-                alias_map.get(&row.dense_slot).map_or(&[], Vec::as_slice),
-                pol,
-            )?;
+            let md = render_md(&row, &body, &aliases, &pol)?;
             planned.push((rel, md));
         }
         fs::create_dir_all(dest)?;

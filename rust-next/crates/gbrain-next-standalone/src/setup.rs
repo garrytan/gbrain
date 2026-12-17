@@ -61,8 +61,13 @@ pub fn run_setup(o: &SetupOptions) -> Result<Value, Error> {
             Some(cmd),
         ));
     }
-    let resolved = fs::canonicalize(&o.brain_dir).unwrap_or_else(|_| o.brain_dir.clone());
-    let is_legacy = o.brain_dir.file_name().is_some_and(|n| n == ".gbrain")
+    let abs_dir = if o.brain_dir.is_absolute() {
+        o.brain_dir.clone()
+    } else {
+        std::env::current_dir()?.join(&o.brain_dir)
+    };
+    let resolved = fs::canonicalize(&abs_dir).unwrap_or_else(|_| abs_dir.clone());
+    let is_legacy = abs_dir.file_name().is_some_and(|n| n == ".gbrain")
         || resolved.file_name().is_some_and(|n| n == ".gbrain");
     if is_legacy && !o.confirm_takeover {
         let msg = "Refusing to point setup at legacy ~/.gbrain without --confirm-takeover. Use ~/.gbrain-next.";
@@ -73,16 +78,17 @@ pub fn run_setup(o: &SetupOptions) -> Result<Value, Error> {
         ));
     }
     let open_opts = OpenOptions::default().with_durability(o.durability);
-    let _ = Brain::open(&o.brain_dir, open_opts)?.doctor()?;
+    let _ = Brain::open(&abs_dir, open_opts)?.doctor()?;
+    let canonical_dir = fs::canonicalize(&abs_dir).unwrap_or(abs_dir);
     let bin =
         std::env::current_exe().map_or_else(|_| "gbrain-next".into(), |p| p.display().to_string());
-    let bstr = o.brain_dir.display().to_string();
+    let bstr = canonical_dir.display().to_string();
     let sq = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
     let tq = |s: &str| serde_json::to_string(s).unwrap_or_default();
     let sdir = o
         .config_dir
         .clone()
-        .unwrap_or_else(|| o.brain_dir.join("setup"));
+        .unwrap_or_else(|| canonical_dir.join("setup"));
     fs::create_dir_all(&sdir)?;
     let mut mcp_args = vec!["serve".to_owned(), "--brain".to_owned(), bstr.clone()];
     let dur_tail = if o.durability == DurabilityMode::Barrier {
@@ -122,7 +128,7 @@ pub fn run_setup(o: &SetupOptions) -> Result<Value, Error> {
         (sdir.join("codex-mcp.toml"), toml, cmd)
     };
     fs::write(&spath, body)?;
-    let smoke_ok = o.skip_smoke || run_turn2_smoke(&o.brain_dir, o.durability)?;
+    let smoke_ok = o.skip_smoke || run_turn2_smoke(&canonical_dir, o.durability)?;
     Ok(json!({
         "ok": smoke_ok, "harness": h, "brain_dir": bstr, "server_name": sn,
         "search_mode": "bm25_lexical_keyless", "paid_api_required": false,

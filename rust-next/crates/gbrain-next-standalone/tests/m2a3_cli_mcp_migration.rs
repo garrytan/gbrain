@@ -1562,3 +1562,323 @@ fn pass2_migration_nobody_negative_ts_duplicate_nonempty_jsonl_md_and_dry_run_gu
         Some("alice-example")
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn pass3_uds_promoted_owner_drop_order_idle_secondary_no_blackout_and_first_req_failover() {
+    let dir = tempdir().unwrap();
+    let bpath = dir.path().to_str().unwrap();
+    let sock = dir.path().join(OWNER_SOCK_FILE);
+
+    // 1. Start owner1, idle secondary1 (sends NO request yet), and secondary2.
+    let spawn_serve = || {
+        GuardedChild(Some(
+            Command::new(bin())
+                .args(["serve", "--brain", bpath])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn serve"),
+        ))
+    };
+    let mut owner1 = spawn_serve();
+    for _ in 0..80 {
+        if sock.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    assert!(sock.exists());
+    let mut sec1 = spawn_serve();
+    let mut sec2 = spawn_serve();
+    std::thread::sleep(std::time::Duration::from_millis(120));
+
+    // 2. Exit owner1 cleanly while sec1 & sec2 are idle -> owner1 must exit promptly (<1s, no 5s blackout!).
+    let t0 = std::time::Instant::now();
+    drop(owner1.0.as_mut().unwrap().stdin.take());
+    let o1_out = owner1.0.take().unwrap().wait_with_output().unwrap();
+    assert!(o1_out.status.success());
+    assert!(
+        t0.elapsed() < std::time::Duration::from_secs(2),
+        "owner1 exit took {:?} (blackout regression!)",
+        t0.elapsed()
+    );
+
+    // 3. sec1's VERY FIRST stdin request must promote seamlessly (never outcome_unknown!).
+    let mut sec1_out = BufReader::new(sec1.0.as_mut().unwrap().stdout.take().unwrap());
+    {
+        let s1_in = sec1.0.as_mut().unwrap().stdin.as_mut().unwrap();
+        writeln!(s1_in, "{}", json!({"jsonrpc":"2.0","id":1,"method":"ping"})).unwrap();
+        s1_in.flush().unwrap();
+    }
+    let mut line = String::new();
+    sec1_out.read_line(&mut line).unwrap();
+    let r1: Value = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(r1["id"], 1);
+    assert_eq!(r1["result"], json!({}));
+
+    // 4. Exit promoted sec1 while sec2 sends a request -> sec2 promotes without its new socket being unlinked by sec1!
+    drop(sec1.0.as_mut().unwrap().stdin.take());
+    let s1_status = sec1.0.take().unwrap().wait().unwrap();
+    assert!(s1_status.success());
+
+    let mut sec2_out = BufReader::new(sec2.0.as_mut().unwrap().stdout.take().unwrap());
+    {
+        let s2_in = sec2.0.as_mut().unwrap().stdin.as_mut().unwrap();
+        writeln!(s2_in, "{}", json!({"jsonrpc":"2.0","id":2,"method":"ping"})).unwrap();
+        s2_in.flush().unwrap();
+    }
+    line.clear();
+    sec2_out.read_line(&mut line).unwrap();
+    let r2: Value = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(r2["id"], 2);
+    assert_eq!(r2["result"], json!({}));
+    assert!(
+        sock.exists(),
+        "promoted sec2's .gbrain-owner.sock must remain intact"
+    );
+
+    // 5. A 4th client connects through sec2's live socket and executes ping cleanly.
+    let mut c4 = spawn_serve();
+    {
+        let c4_in = c4.0.as_mut().unwrap().stdin.as_mut().unwrap();
+        writeln!(c4_in, "{}", json!({"jsonrpc":"2.0","id":4,"method":"ping"})).unwrap();
+        c4_in.flush().unwrap();
+    }
+    drop(c4.0.as_mut().unwrap().stdin.take());
+    let c4_out = c4.0.take().unwrap().wait_with_output().unwrap();
+    assert!(c4_out.status.success());
+    let r4: Value = serde_json::from_str(
+        String::from_utf8_lossy(&c4_out.stdout)
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(r4["id"], 4);
+    assert_eq!(r4["result"], json!({}));
+
+    drop(sec2.0.as_mut().unwrap().stdin.take());
+    assert!(sec2.0.take().unwrap().wait().unwrap().success());
+}
+
+#[test]
+fn pass3_json_migration_member_acl_null_policy_preflight_setup_abs_and_cli_guards() {
+    use gbrain_next::{Brain, OpenOptions};
+    use gbrain_next_domain::{PageSlug, Principal, SourceNamespace, WireCallerAccess};
+
+    // 1. JSON migration of memory/members/<id> enforces member ACL + member_owner_id parity, accepts policy: null and blank page_type.
+    let src_dir = tempdir().unwrap();
+    let dst_dir = tempdir().unwrap();
+    fs::write(
+        src_dir.path().join("export.json"),
+        serde_json::to_string_pretty(&json!({
+            "pages": [
+                {
+                    "source": "team",
+                    "slug": "memory/members/alice-example",
+                    "title": "Alice Private Mem",
+                    "page_type": "",
+                    "body": "# Secret Alice Note"
+                },
+                {
+                    "source": "notes",
+                    "slug": "null-pol",
+                    "title": "Null Policy Page",
+                    "policy": null,
+                    "body": "# Public Null Policy"
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let (code, rep, stderr) = run_cli_json(&[
+        "migrate",
+        "--from-pglite",
+        src_dir.path().to_str().unwrap(),
+        "--brain",
+        dst_dir.path().to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(code, 0, "stderr={stderr}");
+    assert_eq!(rep["parity_100_percent"], true);
+    assert_eq!(rep["pages_migrated"], 2);
+
+    let b = Brain::open(dst_dir.path(), OpenOptions::read_only()).unwrap();
+    let mdoc = b
+        .local()
+        .get_page(
+            &SourceNamespace::new("team").unwrap(),
+            &PageSlug::new("memory/members/alice-example").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(mdoc.meta.page_type.as_str(), "note");
+    assert_eq!(
+        mdoc.meta
+            .member_owner_id
+            .as_ref()
+            .map(gbrain_next_domain::MemberId::as_str),
+        Some("alice-example")
+    );
+    assert_eq!(
+        b.remote_anonymous()
+            .get_page(
+                &SourceNamespace::new("team").unwrap(),
+                &PageSlug::new("memory/members/alice-example").unwrap(),
+            )
+            .unwrap_err()
+            .code(),
+        "not_found"
+    );
+    let alice = b
+        .remote_from_wire(WireCallerAccess {
+            identity: vec![Principal::parse_strict("member:alice-example").unwrap()],
+            ..WireCallerAccess::default()
+        })
+        .unwrap();
+    assert!(
+        alice
+            .get_page(
+                &SourceNamespace::new("team").unwrap(),
+                &PageSlug::new("memory/members/alice-example").unwrap(),
+            )
+            .is_ok()
+    );
+    drop(alice);
+    drop(b);
+
+    // 2. Conflicting explicit member_owner_id and NUL byte in title fail in preflight without mutating target.
+    for bad_bundle in [
+        json!({
+            "pages": [{
+                "source": "team",
+                "slug": "memory/members/alice-example",
+                "title": "Conflict",
+                "member_owner_id": "bob-example",
+                "body": "# Bad"
+            }]
+        }),
+        json!({
+            "pages": [{
+                "source": "notes",
+                "slug": "nul-title",
+                "title": "Bad\0Title",
+                "body": "# Bad"
+            }]
+        }),
+    ] {
+        let bad_src = tempdir().unwrap();
+        let bad_dst = tempdir().unwrap();
+        fs::write(bad_src.path().join("export.json"), bad_bundle.to_string()).unwrap();
+        let (c, e, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            bad_src.path().to_str().unwrap(),
+            "--brain",
+            bad_dst.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(c, 2);
+        assert_eq!(e["code"], "invalid_params");
+        assert!(!bad_dst.path().join("store.redb").exists());
+    }
+
+    // 3. CLI doctor exits 1 and reports poisoned=true when poison.marker exists on disk.
+    fs::write(
+        dst_dir
+            .path()
+            .join(gbrain_next_storage::POISON_MARKER_FILE_NAME),
+        b"poison",
+    )
+    .unwrap();
+    let (dcode, drep, _) = run_cli_json(&[
+        "doctor",
+        "--brain",
+        dst_dir.path().to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(dcode, 1);
+    assert_eq!(drep["ok"], false);
+    assert_eq!(drep["poisoned"], true);
+    let _ = fs::remove_file(
+        dst_dir
+            .path()
+            .join(gbrain_next_storage::POISON_MARKER_FILE_NAME),
+    );
+
+    // 4. run_setup with relative brain_dir emits absolute path in claude-code-mcp.json and rejects bad harness/name.
+    let rel_base = tempdir().unwrap();
+    let cfg_dir = rel_base.path().join("cfg");
+    let out = Command::new(bin())
+        .current_dir(rel_base.path())
+        .args([
+            "setup",
+            "claude-code",
+            "--brain",
+            "rel-brain",
+            "--config-dir",
+            cfg_dir.to_str().unwrap(),
+            "--skip-smoke",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let srep: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let bdir_str = srep["brain_dir"].as_str().unwrap();
+    assert!(std::path::Path::new(bdir_str).is_absolute());
+    let snippet: Value =
+        serde_json::from_str(&fs::read_to_string(cfg_dir.join("claude-code-mcp.json")).unwrap())
+            .unwrap();
+    assert_eq!(snippet["mcpServers"]["gbrain-next"]["args"][2], bdir_str);
+
+    let (hc, he, _) = run_cli_json(&[
+        "setup",
+        "unknown-harness",
+        "--brain",
+        dst_dir.path().to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(hc, 2);
+    assert_eq!(he["code"], "invalid_params");
+    let (nc, ne, _) = run_cli_json(&[
+        "setup",
+        "claude-code",
+        "--name",
+        "bad name!",
+        "--brain",
+        dst_dir.path().to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(nc, 2);
+    assert_eq!(ne["code"], "invalid_params");
+
+    // 5. MCP stdio oversized frame (> MAX_STDIO_LINE_BYTES) returns -32600 and recovers on next valid frame.
+    let mut big = String::with_capacity(17 * 1024 * 1024);
+    big.push_str("{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"ping\",\"pad\":\"");
+    for _ in 0..(16 * 1024 * 1024 + 64) {
+        big.push('a');
+    }
+    big.push_str("\"}\n");
+    big.push_str("{\"jsonrpc\":\"2.0\",\"id\":100,\"method\":\"ping\"}\n");
+    let mut input = std::io::Cursor::new(big.into_bytes());
+    let mut output = Vec::new();
+    gbrain_next_standalone::mcp::run_serve(
+        dst_dir.path(),
+        gbrain_next_storage::DurabilityMode::FullSync,
+        &mut input,
+        &mut output,
+    )
+    .unwrap();
+    let lines: Vec<Value> = String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0]["error"]["code"], -32600);
+    assert_eq!(lines[1]["id"], 100);
+    assert_eq!(lines[1]["result"], json!({}));
+}

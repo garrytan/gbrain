@@ -4,13 +4,15 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use gbrain_next::{Brain, Error, OpenOptions, PutPageRequest};
+use gbrain_next::{Brain, Error, OpenOptions, PutPageRequest, has_folder_access_rulebook};
 use gbrain_next_domain::{
     MEMBER_PAGE_PREFIX, MemberId, PageReaders, PageSlug, Principal, QualifiedRuleId, SafeText,
     SourceNamespace, TimestampUs, normalize_alias,
 };
 use gbrain_next_index::{DEFAULT_TARGET_CHUNK_WORDS, parse_document};
-use gbrain_next_storage::{DurabilityMode, LinkWriteInput, PolicyKey, STORE_FILE_NAME, now_utc_us};
+use gbrain_next_storage::{
+    DurabilityMode, LinkWriteInput, MAX_BATCH_BYTES, PolicyKey, STORE_FILE_NAME, now_utc_us,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -89,28 +91,6 @@ fn walk(root: &Path, cur: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<(),
         }
     }
     Ok(())
-}
-
-fn has_nested_access_rulebook(cur: &Path) -> Result<bool, Error> {
-    if !cur.is_dir() {
-        return Ok(false);
-    }
-    for ent in fs::read_dir(cur)? {
-        let ent = ent?;
-        let (p, ft) = (ent.path(), ent.file_type()?);
-        let name = ent.file_name();
-        if name == ".gbrain" && ft.is_dir() {
-            for cand in ["access", "access.yml", "access.yaml", "access.json"] {
-                if p.join(cand).exists() {
-                    return Ok(true);
-                }
-            }
-        }
-        if ft.is_dir() && has_nested_access_rulebook(&p)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 fn resolve_abs(p: &Path) -> Result<PathBuf, Error> {
@@ -232,12 +212,23 @@ pub fn migrate_from_pglite(
         if title.trim().is_empty() {
             return Err(Error::invalid_argument("title", "must not be empty"));
         }
-        let page_type = gs(p, "page_type")
+        let _ = SafeText::new(title.clone())?;
+        let raw_pt = gs(p, "page_type")
             .or_else(|| gs(p, "type"))
-            .unwrap_or("note")
-            .to_owned();
+            .unwrap_or("note");
+        let page_type = if raw_pt.trim().is_empty() {
+            "note".to_owned()
+        } else {
+            raw_pt.to_owned()
+        };
         let _ = SafeText::new(page_type.clone())?;
         let body = gs(p, "body").unwrap_or("").to_owned();
+        if body.len() > MAX_BATCH_BYTES {
+            return Err(Error::invalid_argument(
+                "body",
+                format!("body exceeds MAX_BATCH_BYTES ({MAX_BATCH_BYTES})"),
+            ));
+        }
         let effective_date_us =
             parse_strict_ts(p.get("effective_date_us"), "effective_date_us", default_ts)?;
         let aliases = match p.get("aliases") {
@@ -262,13 +253,41 @@ pub fn migrate_from_pglite(
                 ));
             }
         };
-        let (policy, raw_owner) = build_policy(&source, p.get("policy"))?;
+        let (mut policy, raw_owner) = build_policy(&source, p.get("policy"))?;
         let owner_s = gs(p, "member_owner_id").map(str::to_owned).or(raw_owner);
-        let member_owner_id = match owner_s {
-            Some(id) => Some(MemberId::new(id)?),
-            None if from_markdown => derive_member_owner(&slug),
-            None => None,
+        let derived_owner = derive_member_owner(&slug);
+        let member_owner_id = if slug.as_str().starts_with(MEMBER_PAGE_PREFIX) {
+            if let Some(id) = owner_s {
+                let parsed = MemberId::new(id)?;
+                if derived_owner.as_ref() != Some(&parsed) {
+                    return Err(Error::invalid_argument(
+                        "member_owner_id",
+                        "explicit member_owner_id conflicts with memory/members/<id> slug",
+                    ));
+                }
+                Some(parsed)
+            } else {
+                derived_owner.clone()
+            }
+        } else {
+            owner_s.map(MemberId::new).transpose()?
         };
+        if slug.as_str().starts_with(MEMBER_PAGE_PREFIX) {
+            let member_reader = derived_owner
+                .as_ref()
+                .and_then(|id| Principal::normalize(&format!("member:{}", id.as_str())));
+            policy.page_readers = match (member_reader, &policy.page_readers) {
+                (None, _) | (_, PageReaders::Nobody) => PageReaders::Nobody,
+                (Some(mp), PageReaders::Unrestricted) => PageReaders::AllowList(vec![mp]),
+                (Some(mp), PageReaders::AllowList(ps)) => {
+                    if ps.contains(&mp) {
+                        PageReaders::AllowList(vec![mp])
+                    } else {
+                        PageReaders::Nobody
+                    }
+                }
+            };
+        }
         let mut raw_links = match p.get("links") {
             None | Some(Value::Null) => Vec::new(),
             Some(Value::Array(arr)) => arr.clone(),
@@ -464,7 +483,7 @@ fn build_policy(
     raw: Option<&Value>,
 ) -> Result<(PolicyKey, Option<String>), Error> {
     let mut pol = PolicyKey::public_world(src.clone());
-    let Some(v) = raw else {
+    let Some(v) = raw.filter(|v| !v.is_null()) else {
         return Ok((pol, None));
     };
     let p: RawPolicy = serde_json::from_value(v.clone())
@@ -581,7 +600,7 @@ fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>, bool), Error> {
         };
         return Ok((read_jsonl(&path.join("pages.jsonl"))?, links, false));
     }
-    if has_nested_access_rulebook(path)? {
+    if has_folder_access_rulebook(path)? {
         let msg = "Markdown export contains .gbrain/access folder rulebooks; export JSON bundle with resolved ACLs before migrating.";
         return Err(Error::capability_unsupported("folder_acl_migration", msg));
     }
