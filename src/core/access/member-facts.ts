@@ -413,18 +413,19 @@ export function memberWithdrawalReadableSql(
  * predicate on fact row `f`. Member ids pass ACCESS_ID_RE before embedding; `ownParamSql` is a constant placeholder.
  */
 export function replacementTargetPrivacySql(f: string, ownPage: string | null, ownParamSql: string): { sql: string; usesOwnParam: boolean } {
-  const floorBranch = `(${remoteProvenanceFloorSql(f)} AND ${privateEntityFilterForCaller(f, true)})`;
+  const hasCaller = callerAccessRecord() !== null;
+  const entityFloor = hasCaller ? privateEntityFilterForCaller(f, true) : remoteEntityFloorSql(f, true);
+  const floorBranch = `(${remoteProvenanceFloorSql(f)} AND ${entityFloor})`;
   if (!ownPage || ownPage === SCOPE_PAGE_SLUG) return { sql: floorBranch, usesOwnParam: false };
   if (ownPage.startsWith(MEMBER_PAGE_PREFIX)) {
     const memberId = ownPage.slice(MEMBER_PAGE_PREFIX.length);
     if (!ACCESS_ID_RE.test(memberId)) return { sql: floorBranch, usesOwnParam: false };
-    const hasCaller = callerAccessRecord() !== null;
     const ownPagePolicy = hasCaller ? privatePagesFilterForCaller('own_p') : readPolicyFragment('own_p', [`member:${memberId}`], true, []);
     const ownEntity = hasCaller ? privateEntityFilterForCaller(f, true) : memberEntityAllowedSql(f, ep => readPolicyFragment(ep, [`member:${memberId}`], true, []));
     const ownBranch = `(${f}.source_markdown_slug = ${ownParamSql} AND EXISTS (SELECT 1 FROM pages own_p WHERE own_p.source_id = ${f}.source_id AND own_p.slug = ${ownParamSql} AND own_p.deleted_at IS NULL AND own_p.page_readers && ARRAY['member:${memberId}']::text[] AND ${ownPagePolicy} AND ${factOriginAllowedOnTargetSql(f, 'own_p')}) AND ${ownEntity})`;
     return { sql: `(${ownBranch} OR ${floorBranch})`, usesOwnParam: true };
   }
-  const ownBranch = `(${f}.source_markdown_slug = ${ownParamSql} AND EXISTS (SELECT 1 FROM pages own_p WHERE own_p.source_id = ${f}.source_id AND own_p.slug = ${ownParamSql} AND own_p.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql(f, 'own_p')}) AND ${privateEntityFilterForCaller(f, true)})`;
+  const ownBranch = `(${f}.source_markdown_slug = ${ownParamSql} AND EXISTS (SELECT 1 FROM pages own_p WHERE own_p.source_id = ${f}.source_id AND own_p.slug = ${ownParamSql} AND own_p.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql(f, 'own_p')}) AND ${entityFloor})`;
   return { sql: `(${ownBranch} OR ${floorBranch})`, usesOwnParam: true };
 }
 

@@ -195,7 +195,7 @@ pub(crate) fn floor_hides(
     hidden_by_provenance_page(read, row, &policy, floor.restricted)
 }
 
-/// Floor provenance guard plus callerless entity-page guard (`withoutCallerAccess(() => privateEntityFilterForCaller('facts', true))`)
+/// Floor provenance guard plus callerless entity-page guard (`remoteEntityFloorSql('facts', true)`)
 /// for remote forget reads (`read_remote_forget_tier` and non-own-page `read_forget_target`).
 fn floor_hides_with_entity(
     read: &dyn KvRead,
@@ -209,6 +209,8 @@ fn floor_hides_with_entity(
         honor_aliases: floor.honor_aliases,
         entity_privacy: true,
         owner_only: floor.owner_only,
+        folder_coverage: floor.folder_coverage.clone(),
+        caller_record: floor.caller_record,
         ..PrivacyPolicy::default()
     };
     let mut owner_only = crate::facts::privacy::OwnerOnlyCache::default();

@@ -769,3 +769,60 @@ fn the_withdrawal_claim_reads_the_subject_under_the_admission_rule() {
     assert!(b.read_fact_withdrawal_claim(&q).unwrap().is_none());
     assert!(read(entity + 1000, false, None, false).is_none());
 }
+
+#[test]
+fn floor_hides_with_entity_honors_caller_record_folder_coverage() {
+    let b = brain("memory-mutation-reads-floor-entity-coverage");
+    page(&b, "notes/public-origin", json!({}), None);
+    page(&b, "secret/covered-entity", json!({}), None);
+    let fact_id = claim(
+        &b,
+        "covered entity world fact",
+        Some("secret/covered-entity"),
+        "notes/public-origin",
+        "world",
+        1,
+    );
+    let covered_floor = json!({
+        "honorAliases": true,
+        "restricted": true,
+        "ownerOnly": "fn",
+        "callerRecord": true,
+        "folderCoverage": [{ "source_id": "default", "prefix": "secret/" }]
+    });
+    let uncovered_floor = json!({
+        "honorAliases": true,
+        "restricted": true,
+        "ownerOnly": "fn",
+        "callerRecord": true,
+        "folderCoverage": []
+    });
+    let q_covered: ForgetTargetQuery = args(json!({
+        "id": fact_id,
+        "sourceId": "default",
+        "worldOnly": true,
+        "remoteFloor": covered_floor,
+        "ownPage": null
+    }));
+    let q_uncovered: ForgetTargetQuery = args(json!({
+        "id": fact_id,
+        "sourceId": "default",
+        "worldOnly": true,
+        "remoteFloor": uncovered_floor,
+        "ownPage": null
+    }));
+    assert!(b.read_forget_target(&q_covered).unwrap().is_none());
+    assert!(b.read_forget_target(&q_uncovered).unwrap().is_some());
+    let tier_covered: RemoteForgetTierQuery = args(json!({
+        "factId": fact_id,
+        "sourceId": "default",
+        "remoteFloor": covered_floor
+    }));
+    let tier_uncovered: RemoteForgetTierQuery = args(json!({
+        "factId": fact_id,
+        "sourceId": "default",
+        "remoteFloor": uncovered_floor
+    }));
+    assert!(b.read_remote_forget_tier(&tier_covered).unwrap().is_none());
+    assert!(b.read_remote_forget_tier(&tier_uncovered).unwrap().is_some());
+}

@@ -14,7 +14,8 @@ import { setOwner, setOwnerReadsRestricted } from '../src/core/access/owner.ts';
 import { bindCredential } from '../src/core/access/members.ts';
 import { applyApproved, previewApply, proposeRevision } from '../src/core/access/policy.ts';
 import { listUnattributedFacts } from '../src/core/review-lists.ts';
-import { factOriginAllowedOnTargetSql, factReadsToReadersOfSql, ownMemberFactIds, readersSourcedFactSql } from '../src/core/access/member-facts.ts';
+import { factOriginAllowedOnTargetSql, factReadsToReadersOfSql, ownMemberFactIds, readersSourcedFactSql, remoteEntityFloorSql } from '../src/core/access/member-facts.ts';
+import { ownerOnlyPageSql } from '../src/core/access/owner-only.ts';
 import { quarantinedProvenanceFilterFragment } from '../src/core/quarantine.ts';
 import { evaluateAnswer, FACT_HASH_SQL } from '../src/core/questions/freshness.ts';
 import { legacyFactsReadGuardCheck, countLegacyGuardedFacts } from '../src/commands/doctor/checks/legacy-facts-read-guard.ts';
@@ -2666,6 +2667,20 @@ for (const backend of testBackends()) {
             }],
           );
           expect(egressVerdict.refused['q-p15']).toBe('egress_private_denied');
+          expect(await engine.readReplacementTarget({ targetId: Number(privEntWorld.id), sourceId: 'default', excludePrivate: true, ownPage: null })).toBeNull();
+          await expect(decideReplacement(engine, 'default', {
+            entity_slug: 'notes/p12-secret-entity',
+            fact: 'P16_REPLACE_BLOCKED',
+            kind: 'fact',
+            visibility: 'world',
+          }, Number(privEntWorld.id), { pageSlug: 'people/plain-p10', remote: true, excludePrivate: true })).rejects.toMatchObject({ code: 'not_found' });
+          const dedupEnv = await decideSingleFact(engine, 'default', {
+            entity_slug: 'notes/p12-secret-entity',
+            fact: 'P14_WORLD_ON_PUBLIC_PRIVATE_ENTITY',
+            kind: 'fact',
+            visibility: 'world',
+          }, null, undefined, undefined, { excludePrivate: true });
+          expect(dedupEnv.status).toBe('inserted');
         });
 
         // (6) Pass 15: guardRemoteForget with an owner-only source present and remotePolicy.schemaVersion files forget_requires_owner (never drops to closed ownerOnlyForm)
@@ -2683,6 +2698,8 @@ for (const backend of testBackends()) {
           restricted: true,
           remotePolicy: { privacyRelaxed: false, restricted: true, ownerMember: null, ownerReadsRestricted: false, membersReadLineage: false, schemaVersion: 354 },
         }, async () => {
+          const directEntitySql = remoteEntityFloorSql('facts', true);
+          expect(directEntitySql).not.toContain(ownerOnlyPageSql('entity_pp', 'closed'));
           await expect(guardRemoteForget(engine, {
             sourceId: 'default',
             factId: Number(pubCuratedWorld.id),
