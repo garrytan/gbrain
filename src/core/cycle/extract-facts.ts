@@ -490,11 +490,12 @@ async function filterRederiveHiddenInserts(
     row_num: r.row_num,
     claim: r.fact,
     visibility: r.visibility ?? 'private',
+    entity_slug: r.entity_slug ?? null,
   }));
   const hidden = await db.executeRaw<{ row_num: number }>(
     `WITH incoming AS MATERIALIZED (
-      SELECT i.row_num, i.visibility, gbrain_fact_fingerprint(i.claim) AS fp
-        FROM jsonb_to_recordset($3::text::jsonb) AS i(row_num integer, claim text, visibility text)
+      SELECT i.row_num, i.visibility, i.entity_slug, gbrain_fact_fingerprint(i.claim) AS fp
+        FROM jsonb_to_recordset($3::text::jsonb) AS i(row_num integer, claim text, visibility text, entity_slug text)
     )
     SELECT DISTINCT incoming.row_num
       FROM incoming
@@ -521,7 +522,7 @@ async function filterRederiveHiddenInserts(
                 WHERE fp.source_id = f.source_id
                   AND fp.visibility = f.visibility
                   AND fp.fact_hash = gbrain_fact_fingerprint(f.fact)
-                  AND (fp.subject IN ('*', $2::text) OR (f.entity_slug IS NOT NULL AND fp.subject = f.entity_slug))
+                  AND (fp.subject IN ('*', $2::text) OR (incoming.entity_slug IS NOT NULL AND fp.subject = incoming.entity_slug))
              )
            )
       ))

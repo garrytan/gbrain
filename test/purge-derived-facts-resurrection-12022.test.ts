@@ -2738,6 +2738,161 @@ for (const backend of testBackends()) {
       expect(gotB.compiled_truth ?? '').not.toContain(EXCLUSIVE_A_CLAIM);
     }, dbOpts), 120_000);
 
+    test('Review R7: partial entity_slug suppression on member page never blocks re-deriving surviving claim', () => managedBrain(async ({ engine, ctx }) => {
+      const MEMBER_PAGE = 'memory/members/alice-example';
+      const SOURCE_C = 'meetings/q4-live-c-member-example';
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: {
+          slug: SOURCE_A,
+          request_id: randomUUID(),
+          content: pageWithFacts('Q4 Review', 'meeting', 'Confidential meeting A.', []),
+        },
+      });
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: {
+          slug: SOURCE_C,
+          request_id: randomUUID(),
+          content: pageWithFacts('Q4 Live C', 'meeting', 'Live corroborating meeting C.', []),
+        },
+      });
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: {
+          slug: MEMBER_PAGE,
+          request_id: randomUUID(),
+          content: pageWithFacts('Alice Example', 'person', 'Member notes.', [
+            fenceRow(1, DERIVED_CLAIM, { context: SOURCE_A }),
+            fenceRow(2, DERIVED_CLAIM, { context: `${SOURCE_A} + ${SOURCE_C}` }),
+            fenceRow(3, DIRECT_CLAIM, { context: 'owner note' }),
+          ]),
+        },
+      });
+      await runExtractFacts(engine, { sourceId: 'default', slugs: [MEMBER_PAGE], deferEmbedding: true });
+
+      const srcAId = await pageId(engine, SOURCE_A);
+      const srcCId = await pageId(engine, SOURCE_C);
+      const dupRows = (await factByClaim(engine, MEMBER_PAGE, DERIVED_CLAIM)).sort((a, b) => Number(a.row_num) - Number(b.row_num));
+      expect(dupRows.length).toBe(2);
+      // F1 has cross-entity entity_slug !== source_markdown_slug and derives only from A;
+      // F2 has entity_slug === MEMBER_PAGE and derives from A + live C.
+      await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+        await tx.executeRaw(
+          `UPDATE facts SET entity_slug = $1 WHERE id = $2`,
+          [TARGET_B, Number(dupRows[0]!.id)],
+        );
+      }, TEST_WRITE_ATTRIBUTION));
+      await linkFactToPages(engine, Number(dupRows[0]!.id), [srcAId]);
+      await linkFactToPages(engine, Number(dupRows[1]!.id), [srcAId, srcCId]);
+
+      const snapA = await engine.readPageSnapshot(SOURCE_A, { sourceId: 'default' });
+      await submitPageMutation(ctx, {
+        operation: 'delete_page',
+        params: { slug: SOURCE_A, purge: true, request_id: randomUUID(), expected_revision: snapA!.revision },
+      });
+
+      const purgesForShared = await engine.executeRaw<{ fact_hash: string }>(
+        `SELECT fact_hash FROM fact_purges WHERE source_id = 'default' AND fact_hash = gbrain_fact_fingerprint($1)`,
+        [DERIVED_CLAIM],
+      );
+      expect(purgesForShared.length).toBe(0);
+
+      await engine.executeRaw(
+        `UPDATE needs_rederive SET marked_at = marked_at - interval '1 second' WHERE source_id = 'default' AND derived_table = 'facts'`,
+      );
+      const snapMember = await engine.readPageSnapshot(MEMBER_PAGE, { sourceId: 'default' });
+      await submitPageMutation(ctx, {
+        operation: 'put_page',
+        params: {
+          slug: MEMBER_PAGE,
+          request_id: randomUUID(),
+          expected_revision: snapMember!.revision,
+          content: pageWithFacts('Alice Example', 'person', 'Member notes re-derived from C.', [
+            fenceRow(1, DERIVED_CLAIM, { context: SOURCE_C }),
+            fenceRow(2, DIRECT_CLAIM, { context: 'owner note' }),
+          ]),
+        },
+      });
+      await runExtractFacts(engine, { sourceId: 'default', slugs: [MEMBER_PAGE], deferEmbedding: true });
+
+      const activeShared = await engine.executeRaw<{ id: number }>(
+        `SELECT id FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND fact = $2 AND expired_at IS NULL`,
+        [MEMBER_PAGE, DERIVED_CLAIM],
+      );
+      expect(activeShared.length).toBe(1);
+    }, dbOpts), 120_000);
+
+    test('Review R7: unmanaged bulk purgeExpired co-purging P1 and P2 preserves surviving multi-input duplicate claim', async () => {
+      const { engine, close } = await isolatedSharedSkillsEngine(dbOpts.databaseUrl);
+      try {
+        const P1 = 'meetings/p1-bulk-example';
+        const P2 = 'meetings/p2-bulk-example';
+        const P3 = 'meetings/p3-live-example';
+        await engine.putPage(P1, { type: 'meeting', title: 'P1', compiled_truth: 'Expired source P1.', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+        await engine.putPage(P2, { type: 'meeting', title: 'P2', compiled_truth: 'Expired source P2.', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+        await engine.putPage(P3, { type: 'meeting', title: 'P3', compiled_truth: 'Live source P3.', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+        await engine.putPage(TARGET_B, {
+          type: 'company',
+          title: 'Acme Example',
+          compiled_truth: pageWithFacts('Acme Example', 'company', 'Overview.', [
+            fenceRow(1, DERIVED_CLAIM, { source: `${P1} + ${P3}`, context: `${P1} + ${P3}` }),
+            fenceRow(2, DERIVED_CLAIM, { source: P2, context: P2 }),
+            fenceRow(3, DIRECT_CLAIM, { context: 'owner note' }),
+          ]),
+          timeline: '',
+          frontmatter: {},
+        }, { sourceId: 'default' });
+        await runExtractFacts(engine, { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+
+        const p1Id = await pageId(engine, P1);
+        const p2Id = await pageId(engine, P2);
+        const p3Id = await pageId(engine, P3);
+        const dupRows = (await factByClaim(engine, TARGET_B, DERIVED_CLAIM)).sort((a, b) => Number(a.row_num) - Number(b.row_num));
+        expect(dupRows.length).toBe(2);
+        await linkFactToPages(engine, Number(dupRows[0]!.id), [p1Id, p3Id]);
+        await linkFactToPages(engine, Number(dupRows[1]!.id), [p2Id]);
+
+        await engine.executeRaw(
+          `UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE source_id = 'default' AND slug = ANY($1::text[])`,
+          [[P1, P2]],
+        );
+
+        const purged = await purgeDeletedPagesCoordinated(engine, 72, {});
+        expect(purged.slugs).toContain(P1);
+        expect(purged.slugs).toContain(P2);
+
+        const purgesForShared = await engine.executeRaw<{ fact_hash: string }>(
+          `SELECT fact_hash FROM fact_purges WHERE source_id = 'default' AND fact_hash = gbrain_fact_fingerprint($1)`,
+          [DERIVED_CLAIM],
+        );
+        expect(purgesForShared.length).toBe(0);
+
+        await engine.executeRaw(
+          `UPDATE needs_rederive SET marked_at = marked_at - interval '1 second' WHERE source_id = 'default' AND derived_table = 'facts'`,
+        );
+        await engine.putPage(TARGET_B, {
+          type: 'company',
+          title: 'Acme Example',
+          compiled_truth: pageWithFacts('Acme Example', 'company', 'Overview re-derived from P3.', [
+            fenceRow(1, DERIVED_CLAIM, { context: P3 }),
+            fenceRow(2, DIRECT_CLAIM, { context: 'owner note' }),
+          ]),
+          timeline: '',
+          frontmatter: {},
+        }, { sourceId: 'default' });
+        await runExtractFacts(engine, { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+
+        const activeShared = await engine.executeRaw<{ id: number }>(
+          `SELECT id FROM facts WHERE source_id = 'default' AND source_markdown_slug = $1 AND fact = $2 AND expired_at IS NULL`,
+          [TARGET_B, DERIVED_CLAIM],
+        );
+        expect(activeShared.length).toBe(1);
+      } finally {
+        await close();
+      }
+    }, 120_000);
+
     if (backend === 'postgres') {
       test('restricted NOBYPASSRLS role without needs_rederive SELECT policy fails closed in extract_facts reconciliation and works once policy is granted', async () => {
         const { engine, close } = await isolatedSharedSkillsEngine(process.env.DATABASE_URL);

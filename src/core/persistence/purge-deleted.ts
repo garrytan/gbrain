@@ -851,15 +851,17 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
         const purgedPageIds = candidates.map(c => c.page.id);
         const allPurgedInputs = candidates.flatMap(c => c.purgedInputs);
         eligibleIds.push(...purgedPageIds);
-        for (const item of candidates) {
-          if (!item.derivedRows.length) continue;
-          await hideDerivedRows(tx, item.derivedRows, { sourceId, requestId: null, reason: 'retention purge' });
+        const allDerivedRows = [...new Map(
+          candidates.flatMap(item => item.derivedRows).map(r => [`${r.table}:${r.id}`, r] as const),
+        ).values()];
+        if (allDerivedRows.length) {
+          await hideDerivedRows(tx, allDerivedRows, { sourceId, requestId: null, reason: 'retention purge' });
           const scrub = await scrubDerivedPageFacts(tx, {
             sourceId,
             excludeSlugs: activeSlugs,
             purgedInputs: allPurgedInputs,
             purgedPageIds,
-            derivedRows: item.derivedRows,
+            derivedRows: allDerivedRows,
             requestId: null,
             actor: 'system:retention_purge',
             reason: 'retention purge',

@@ -534,21 +534,19 @@ function planDerivedFactTombstones(
   for (const f of facts) {
     const id = Number(f.id);
     if (hasSurvivingInput.has(id) || collidingIds.has(id)) continue;
-    const unsuppressedSubjects = subjectsForDerivedFact(f).filter(
-      subject => !hasSurvivingSupport(f.visibility, subject, f.fact_hash),
-    );
-    if (!unsuppressedSubjects.length) {
+    const subjects = subjectsForDerivedFact(f);
+    if (subjects.some(subject => hasSurvivingSupport(f.visibility, subject, f.fact_hash))) {
       suppressedBySurvivingSupport.add(id);
       continue;
     }
     tombstonedFactIds.push(id);
     tombstonedClaimsSet.add(f.fact);
-    if (f.source_markdown_slug && unsuppressedSubjects.includes(f.source_markdown_slug)) {
+    if (f.source_markdown_slug) {
       let claims = tombstonedBySlug.get(f.source_markdown_slug);
       if (!claims) { claims = new Set(); tombstonedBySlug.set(f.source_markdown_slug, claims); }
       claims.add(f.fact);
     }
-    for (const subject of unsuppressedSubjects) {
+    for (const subject of subjects) {
       const k = `${f.visibility}\u0000${subject}\u0000${f.fact_hash}`;
       if (tombstonedKeySet.has(k)) continue;
       tombstonedKeySet.add(k);
