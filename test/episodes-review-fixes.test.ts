@@ -628,6 +628,7 @@ describe('Pre-landing review critical regression suite', () => {
     const baseObs = {
       schema_version: 'engineering-event/v1' as const,
       ...SCOPE,
+      input_id: 'main',
       origin: 'portable' as const,
       producer: 'prod-main',
       principal: 'p-main',
