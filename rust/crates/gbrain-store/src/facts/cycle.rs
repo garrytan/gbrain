@@ -747,6 +747,7 @@ impl Store {
         let read = self.read()?;
         let mut count = 0;
         let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for slug in slugs {
             for row in super::entity_rows(&*read, &q.source_id, slug)? {
                 if row.expired_at_us.is_none()
@@ -755,6 +756,7 @@ impl Store {
                     && !hidden_by_deleted_page(&*read, &row)?
                     && !hidden_by_quarantine(&*read, &row)?
                     && !super::hidden_by_rederive(&*read, &row)?
+                    && !super::hidden_by_withdrawal(&*read, &row, &mut withdrawals)?
                     && trust.admits(&*read, "facts", row.id, row.tier())?
                 {
                     count += 1;

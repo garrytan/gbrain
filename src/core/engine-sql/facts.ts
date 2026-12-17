@@ -768,23 +768,30 @@ export async function findTrajectory(exec: LegacyUnscopedRead, opts: import('../
   }
 
 export async function getFactsHealth(exec: LegacyUnscopedRead, source_id: string): Promise<FactsHealth> {
-    // WP5 TTL honesty: validity-lapsed rows (valid_until <= now(), expired_at
-    // NULL) count as expired-style, never active — matches the read-time
-    // filtering on every active recall path. active + expired still
-    // partitions the table exactly.
+    // WP5 TTL honesty: validity-lapsed, withdrawn, and suppressed-origin rows
+    // count as inactive, never active — matching every active recall path.
+    // Evaluate projectionEligibleSql once per row in a CTE so totals partition
+    // the source exactly (active + expired = total) without repeating probes.
     const eligible = trustedSql(projectionEligibleSql('facts', 'facts', undefined));
-    const notWithdrawn = trustedSql(withdrawnFactHiddenSql('facts'));
     const totals = (await exec.run<{
       total_active: bigint; total_today: bigint; total_week: bigint;
       total_expired: bigint; total_consolidated: bigint;
     }>(sqlFragment`
+      WITH classified AS MATERIALIZED (
+        SELECT
+          (expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND ${eligible}) AS is_active,
+          created_at,
+          consolidated_at
+        FROM facts
+        WHERE source_id = ${source_id}
+      )
       SELECT
-        COUNT(*) FILTER (WHERE expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND ${eligible}) AS total_active,
-        COUNT(*) FILTER (WHERE expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND ${eligible} AND created_at > now() - interval '24 hours') AS total_today,
-        COUNT(*) FILTER (WHERE expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND ${eligible} AND created_at > now() - interval '7 days') AS total_week,
-        COUNT(*) FILTER (WHERE expired_at IS NOT NULL OR (valid_until IS NOT NULL AND valid_until <= now()) OR NOT ${notWithdrawn}) AS total_expired,
+        COUNT(*) FILTER (WHERE is_active) AS total_active,
+        COUNT(*) FILTER (WHERE is_active AND created_at > now() - interval '24 hours') AS total_today,
+        COUNT(*) FILTER (WHERE is_active AND created_at > now() - interval '7 days') AS total_week,
+        COUNT(*) FILTER (WHERE NOT is_active) AS total_expired,
         COUNT(*) FILTER (WHERE consolidated_at IS NOT NULL) AS total_consolidated
-      FROM facts WHERE source_id = ${source_id}
+      FROM classified
     `)).rows;
     const top = (await exec.run<{ entity_slug: string; count: bigint }>(sqlFragment`
       SELECT entity_slug, COUNT(*) AS count

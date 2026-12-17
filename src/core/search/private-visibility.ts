@@ -35,7 +35,7 @@ import { holdingSlugSql } from '../facts-fence.ts';
 import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
 import { atomMovedOriginPrivateSql, atomOriginSlugsSql } from '../persistence/atom-origin.ts';
 import { ownerOnlyFactSql, ownerOnlyForm, ownerOnlyPageSql, ownerOnlySourcesPresent, ownerOnlyTakeSql, ownerOnlyTimelineSql, type OwnerOnlyForm } from '../access/owner-only.ts';
-import { factProvenanceOriginRuledSql, factProvenancePagesAllowedSql } from '../facts/provenance-slug-sql.ts';
+import { factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factProvenanceSlugSql } from '../facts/provenance-slug-sql.ts';
 import { readConfigRows, type ConfigReader } from '../config-values.ts';
 
 export const REMOTE_PRIVATE_PAGES_KEY = 'search.remote_private_pages';
@@ -1168,11 +1168,11 @@ export function privateProvenanceFilterUnderPolicy(factAlias: string, perCandida
 }
 
 function provenanceOriginRuledSql(factAlias: string, honorCaller: boolean): string {
-  const access = currentCallerAccess();
-  if (honorCaller && (access.ownerReadsRestricted || !access.restricted)) return '';
-  const satisfied = honorCaller && access.lineage ? access.satisfiedRuleIds : [];
-  const ids = satisfied.length && satisfied.every(validQualifiedRuleId) ? [...new Set(satisfied)].sort() : [];
-  return factProvenanceOriginRuledSql(factAlias, ids.length ? `ARRAY[${ids.map(id => `'${id}'`).join(', ')}]::text[]` : 'ARRAY[]::text[]');
+  const access = currentCallerAccess(); if (honorCaller && !access.restricted) return '';
+  const prov = factProvenanceSlugSql(factAlias); const member = honorCaller ? (access.actor?.member ?? (access.audienceIdentities.length ? null : access.identity.find(p => p.startsWith('member:'))?.slice('member:'.length))) : null;
+  const ids = honorCaller && access.satisfiedRuleIds.length && access.satisfiedRuleIds.every(validQualifiedRuleId) ? [...new Set(access.satisfiedRuleIds)].sort() : [];
+  const rec = callerAccessStore.getStore() ? access.folderCoverage.map(c => !isValidSourceId(c.source_id) || (c.prefix !== '' && !validPrefix(c.prefix)) ? 'TRUE' : c.prefix === '' ? `${factAlias}.source_id = '${c.source_id}'` : `(${factAlias}.source_id = '${c.source_id}' AND ${ruleCoversSql(prov, `'${c.prefix}'`)})`).join(' OR ') : null;
+  return factProvenanceOriginRuledSql(factAlias, { satisfiedArraySql: ids.length ? `ARRAY[${ids.map(id => `'${id}'`).join(', ')}]::text[]` : 'ARRAY[]::text[]', ownMemberSlug: member && ACCESS_ID_RE.test(member) ? `${MEMBER_PAGE_PREFIX}${member}` : null, audienceSlugs: honorCaller ? audiencePages(access) : [], lineage: honorCaller && Boolean(lineageReadPage(access)), ownerReadsRestricted: honorCaller && access.ownerReadsRestricted, recordCoverageSql: rec });
 }
 
 /**

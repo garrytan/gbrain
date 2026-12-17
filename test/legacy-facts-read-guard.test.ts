@@ -277,7 +277,7 @@ async function seedLegacyFixtures(engine: BrainEngine) {
     [String(diRestrictedFact.id), String(diOnlyRestrictedPageId)],
   );
 
-  // 8. Unattributed withdrawn fact to verify listUnattributedFacts
+  // 8. Unattributed withdrawn fact + unattributed quarantined-origin fact to verify listUnattributedFacts
   const unattrWithdrawnText = 'LEGACY_UNATTRIBUTED_WITHDRAWN_CANARY_7707';
   await engine.insertFact({
     entity_slug: null,
@@ -293,6 +293,16 @@ async function seedLegacyFixtures(engine: BrainEngine) {
      VALUES ($1, 'world', '*', gbrain_fact_fingerprint($2))`,
     [sourceId, unattrWithdrawnText],
   );
+  const unattrQuarantinedText = 'LEGACY_UNATTRIBUTED_QUARANTINED_CANARY_7708';
+  await engine.insertFact({
+    entity_slug: null,
+    fact: unattrQuarantinedText,
+    source: 'sync:import',
+    source_session: sessionRef('sync', 'notes/quarantined-origin'),
+    context: 'notes/quarantined-origin',
+    visibility: 'world',
+    valid_from: new Date('2026-05-01T00:00:00Z'),
+  }, { source_id: sourceId });
 
   return {
     sourceId,
@@ -313,6 +323,7 @@ async function seedLegacyFixtures(engine: BrainEngine) {
     },
     tokens,
     unattrWithdrawnText,
+    unattrQuarantinedText,
   };
 }
 
@@ -472,39 +483,13 @@ for (const backend of testBackends()) {
         }));
         for (const tok of forbiddenForRemote) expect(trajOut).not.toContain(tok);
 
-        // 3. Ontology, counts, health, and unattributed reads never leak withdrawn/suppressed rows
-        const ontology = await engine.getOntology('people/target-example', {
-          sourceId: fx.sourceId,
-          visibility: ['world'], excludePrivate: true,
-        });
-        const ontologyStr = JSON.stringify(ontology);
-        expect(ontologyStr).not.toContain('salary');
-        expect(ontologyStr).not.toContain('budget');
-        expect(ontologyStr).not.toContain('health');
-        expect(ontologyStr).not.toContain('archived');
-        expect(ontologyStr).not.toContain('quarantine');
-        expect(ontologyStr).not.toContain('derived');
-
-        const dims = await engine.discoverOntologyDimensions({ sourceId: fx.sourceId });
-        const dimsStr = JSON.stringify(dims);
-        expect(dimsStr).not.toContain('salary');
-        expect(dimsStr).not.toContain('archived');
-        expect(dimsStr).not.toContain('quarantine');
-
-        const conflicts = await engine.findOntologyConflicts({
-          sourceId: fx.sourceId,
-          visibility: ['world'], excludePrivate: true,
-        });
-        const conflictsStr = JSON.stringify(conflicts);
-        expect(conflictsStr).not.toContain('salary');
-        expect(conflictsStr).not.toContain('archived');
-        expect(conflictsStr).not.toContain('quarantine');
-
+        // 3. Counts, health (exact active+expired partition), and unattributed reads (both engine and review-lists)
         const health = await engine.getFactsHealth(fx.sourceId);
-        // Out of 8 inserted facts: withdrawn (2), deleted (1), quarantined (1) are excluded from total_active;
+        // Out of 9 inserted facts: withdrawn (2), deleted (1), quarantined (2: attributed + unattributed) are excluded from total_active;
         // control (1) + folderRestricted (1) + privateOrigin (1) + diRestricted (1) = 4 local active rows
         expect(health.total_active).toBe(4);
-        expect(health.total_expired).toBeGreaterThanOrEqual(2);
+        expect(health.total_expired).toBe(5);
+        expect(health.total_active + health.total_expired).toBe(9);
 
         const unconsolidated = await engine.countUnconsolidatedFacts(fx.sourceId);
         expect(unconsolidated).toBe(4);
@@ -519,6 +504,137 @@ for (const backend of testBackends()) {
         };
         const unattr = await listUnattributedFacts(engine, localCtx, [fx.sourceId], { limit: 50, offset: 0 });
         expect(JSON.stringify(unattr)).not.toContain(fx.unattrWithdrawnText);
+        expect(JSON.stringify(unattr)).not.toContain(fx.unattrQuarantinedText);
+        const engineUnattr = await engine.listUnattributedFacts({
+          sourceIds: [fx.sourceId],
+          worldOnly: false,
+          excludePrivateProvenance: false,
+          limit: 50,
+          offset: 0,
+        });
+        expect(JSON.stringify(engineUnattr)).not.toContain(fx.unattrWithdrawnText);
+        expect(JSON.stringify(engineUnattr)).not.toContain(fx.unattrQuarantinedText);
+
+        // 4. Real ontology observations (with positive controls + 2-source conflicts)
+        await engine.mergeOntologyFact({
+          sourceId: fx.sourceId,
+          entitySlug: 'people/target-example',
+          dimension: 'schedule',
+          value: 'Monday standup',
+          source: 'notes/public-example',
+          visibility: 'world',
+          status: 'active',
+        });
+        await engine.mergeOntologyFact({
+          sourceId: fx.sourceId,
+          entitySlug: 'people/target-example',
+          dimension: 'quarantined_dim',
+          value: 'Hidden quarantined value',
+          source: 'notes/quarantined-origin',
+          visibility: 'world',
+          status: 'active',
+        });
+        await engine.mergeOntologyFact({
+          sourceId: fx.sourceId,
+          entitySlug: 'people/target-example',
+          dimension: 'deleted_dim',
+          value: 'Hidden deleted value',
+          source: 'notes/deleted-origin',
+          visibility: 'world',
+          status: 'active',
+        });
+        await engine.mergeOntologyFact({
+          sourceId: fx.sourceId,
+          entitySlug: 'people/target-example',
+          dimension: 'private_dim',
+          value: 'Hidden private value',
+          source: 'notes/private-origin',
+          visibility: 'world',
+          status: 'active',
+        });
+        const withdrawnOnt = await engine.mergeOntologyFact({
+          sourceId: fx.sourceId,
+          entitySlug: 'people/target-example',
+          dimension: 'withdrawn_dim',
+          value: 'Hidden withdrawn value',
+          source: 'notes/public-example',
+          visibility: 'world',
+          status: 'active',
+        });
+        const withdrawnOntRow = (await engine.executeRaw<{ fact: string }>('SELECT fact FROM facts WHERE id = $1', [withdrawnOnt.factId]))[0]!;
+        await engine.executeRaw(
+          `INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash)
+           VALUES ($1, 'world', 'people/target-example', gbrain_fact_fingerprint($2))`,
+          [fx.sourceId, withdrawnOntRow.fact],
+        );
+        // Two-source conflict: one visible control conflict + one quarantined-side conflict
+        await engine.mergeOntologyFact({
+          sourceId: fx.sourceId,
+          entitySlug: 'people/target-example',
+          dimension: 'office_zone',
+          value: 'North',
+          source: 'notes/public-example',
+          visibility: 'world',
+          status: 'active',
+          validFrom: '2026-05-10T00:00:00Z',
+        });
+        await engine.mergeOntologyFact({
+          sourceId: fx.sourceId,
+          entitySlug: 'people/target-example',
+          dimension: 'office_zone',
+          value: 'South',
+          source: 'people/target-example',
+          visibility: 'world',
+          status: 'active',
+          validFrom: '2026-04-01T00:00:00Z',
+        });
+        await engine.mergeOntologyFact({
+          sourceId: fx.sourceId,
+          entitySlug: 'people/target-example',
+          dimension: 'quarantine_conflict',
+          value: 'PublicSide',
+          source: 'notes/public-example',
+          visibility: 'world',
+          status: 'active',
+          validFrom: '2026-05-10T00:00:00Z',
+        });
+        await engine.mergeOntologyFact({
+          sourceId: fx.sourceId,
+          entitySlug: 'people/target-example',
+          dimension: 'quarantine_conflict',
+          value: 'QuarantinedSide',
+          source: 'notes/quarantined-origin',
+          visibility: 'world',
+          status: 'active',
+          validFrom: '2026-04-01T00:00:00Z',
+        });
+
+        const ontology = await engine.getOntology('people/target-example', {
+          sourceId: fx.sourceId,
+          visibility: ['world'], excludePrivate: true,
+        });
+        const ontologyStr = JSON.stringify(ontology);
+        expect(ontologyStr).toContain('schedule');
+        expect(ontologyStr).toContain('Monday standup');
+        expect(ontologyStr).not.toContain('quarantined_dim');
+        expect(ontologyStr).not.toContain('deleted_dim');
+        expect(ontologyStr).not.toContain('private_dim');
+        expect(ontologyStr).not.toContain('withdrawn_dim');
+
+        const dims = await engine.discoverOntologyDimensions({ sourceId: fx.sourceId });
+        const dimsStr = JSON.stringify(dims);
+        expect(dimsStr).toContain('schedule');
+        expect(dimsStr).not.toContain('quarantined_dim');
+        expect(dimsStr).not.toContain('deleted_dim');
+        expect(dimsStr).not.toContain('withdrawn_dim');
+
+        const conflicts = await engine.findOntologyConflicts({
+          sourceId: fx.sourceId,
+          visibility: ['world'], excludePrivate: true,
+        });
+        const conflictsStr = JSON.stringify(conflicts);
+        expect(conflictsStr).toContain('office_zone');
+        expect(conflictsStr).not.toContain('quarantine_conflict');
 
         // Local recall via operationsByName also hides withdrawn, deleted-origin, and quarantined-origin facts
         const localRecall = JSON.stringify(await operationsByName.recall!.handler(localCtx, {
@@ -563,8 +679,8 @@ for (const backend of testBackends()) {
         // Exact dry-run counts:
         // withdrawn_still_active = 2 (attributed withdrawn + unattributed withdrawn)
         // restricted_origin_fanned = 3 (folderRestricted + privateOrigin + diRestricted)
-        // suppressed_origin_active = 2 (deletedOrigin + quarantinedOrigin)
-        // total_guarded = 7 (distinct union; control normal fact is NOT counted)
+        // suppressed_origin_active = 3 (deletedOrigin + quarantinedOrigin + unattrQuarantined)
+        // total_guarded = 8 (distinct union; control normal fact is NOT counted)
         expect(check.name).toBe('legacy_facts_read_guard');
         expect(check.status).toBe('warn');
         expect(check.fix).toBeUndefined();
@@ -572,10 +688,10 @@ for (const backend of testBackends()) {
         expect(counts).toEqual({
           dry_run_only: true,
           mutation_performed: false,
-          total_guarded: 7,
+          total_guarded: 8,
           withdrawn_still_active: 2,
           restricted_origin_fanned: 3,
-          suppressed_origin_active: 2,
+          suppressed_origin_active: 3,
         });
         expect(check.details).toEqual({ ...counts });
 
@@ -619,6 +735,104 @@ for (const backend of testBackends()) {
           restricted_origin_fanned: 0,
           suppressed_origin_active: 0,
         });
+      } finally {
+        await close();
+      }
+    });
+
+    test('hides needs_rederive origins, purged folder/pending/other-member origins, and handles doctor error & sourceIds scoping', async () => {
+      const { engine, close } = await openBackend(backend);
+      try {
+        const sourceId = 'default';
+        await seedPage(engine, sourceId, 'people/target-example', 'Target Example', 'person', 'Open target.', { visibility: 'world' });
+        const rederiveOrigin = await seedPage(engine, sourceId, 'notes/rederive-origin', 'Rederive Origin', 'note', 'Pending rederive.', { visibility: 'world' });
+        await engine.executeRaw(
+          `INSERT INTO needs_rederive (derived_table, derived_id, reason) VALUES ('pages', $1::text, 'test_purge')`,
+          [String(rederiveOrigin)],
+        );
+        await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'LEGACY_REDERIVE_PROV_CANARY_8801',
+          source: 'mcp:put_page',
+          source_session: 'put_page:notes/rederive-origin',
+          context: 'notes/rederive-origin',
+          visibility: 'world',
+        }, { source_id: sourceId });
+
+        // Purged/absent origin slugs under folder rule, pending coverage, and another member's folder
+        const tokensMap = await seedMembersAndTokens(engine, sourceId);
+        const bobToken = tokensMap.bob!;
+        const ownerToken = tokensMap.owner!;
+        await proposeRevision(engine, sourceId, [
+          { id: 'private-folder-rule', prefix: 'private-folder/', readable_by: ['group:admins'] },
+          { id: 'members-rule', prefix: 'memory/members/', readable_by: ['member:alice'] },
+        ], { origin: 'cli' });
+        const prevRules = await previewApply(engine, sourceId);
+        if (prevRules.plan_hash) {
+          await applyApproved(engine, sourceId, { expect: prevRules.plan_hash });
+        }
+        await engine.executeRaw(
+          `INSERT INTO access_pending_coverage (source_id, prefix, reason, revision) VALUES ($1, 'pending-sec/', 'pending', 1)`,
+          [sourceId],
+        );
+
+        await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'LEGACY_PURGED_FOLDER_CANARY_8802',
+          source: 'mcp:put_page',
+          source_session: 'put_page:private-folder/purged-origin',
+          context: 'private-folder/purged-origin',
+          visibility: 'world',
+        }, { source_id: sourceId });
+        await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'LEGACY_PURGED_PENDING_CANARY_8803',
+          source: 'mcp:put_page',
+          source_session: 'put_page:pending-sec/purged-pending',
+          context: 'pending-sec/purged-pending',
+          visibility: 'world',
+        }, { source_id: sourceId });
+        await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'LEGACY_PURGED_OTHER_MEMBER_CANARY_8804',
+          source: 'mcp:put_page',
+          source_session: 'put_page:memory/members/alice',
+          context: 'memory/members/alice',
+          visibility: 'world',
+        }, { source_id: sourceId });
+
+        // needs_rederive origin is hidden locally and counted in suppressed_origin_active
+        const localFacts = JSON.stringify(await engine.listFactsByEntity('people/target-example', sourceId, { activeOnly: true }));
+        expect(localFacts).not.toContain('LEGACY_REDERIVE_PROV_CANARY_8801');
+
+        // Remote bob (no folder access) sees none of the purged restricted/pending/other-member origins
+        const bobOut = await remoteRead(engine, sourceId, bobToken, 'recall', { entity: 'people/target-example', source_id: sourceId });
+        expect(bobOut).not.toContain('LEGACY_REDERIVE_PROV_CANARY_8801');
+        expect(bobOut).not.toContain('LEGACY_PURGED_FOLDER_CANARY_8802');
+        expect(bobOut).not.toContain('LEGACY_PURGED_PENDING_CANARY_8803');
+        expect(bobOut).not.toContain('LEGACY_PURGED_OTHER_MEMBER_CANARY_8804');
+
+        // Owner with owner_reads_restricted=true STILL cannot see pending-coverage or another member's purged memory/members/ origin
+        await engine.setConfig('access.owner_reads_restricted', '1');
+        const ownerOptInOut = await remoteRead(engine, sourceId, ownerToken, 'recall', { entity: 'people/target-example', source_id: sourceId });
+        expect(ownerOptInOut).toContain('LEGACY_PURGED_FOLDER_CANARY_8802');
+        expect(ownerOptInOut).not.toContain('LEGACY_PURGED_PENDING_CANARY_8803');
+        expect(ownerOptInOut).not.toContain('LEGACY_PURGED_OTHER_MEMBER_CANARY_8804');
+
+        // Doctor check: counts rederive + purged origins, handles empty sourceIds, and handles engine errors fail-closed
+        const counts = await countLegacyGuardedFacts(engine, [sourceId]);
+        expect(counts.suppressed_origin_active).toBe(1);
+        expect(counts.restricted_origin_fanned).toBe(3);
+        const emptyCounts = await countLegacyGuardedFacts(engine, []);
+        expect(emptyCounts.total_guarded).toBe(0);
+
+        const failingEngine = {
+          executeRaw: async () => { throw new Error('simulated failure'); },
+        } as unknown as BrainEngine;
+        const errCheck = await legacyFactsReadGuardCheck(failingEngine, [sourceId]);
+        expect(errCheck.status).toBe('warn');
+        expect(errCheck.fix_unavailable_reason).toBe('check_errored');
+        expect((errCheck.details as Record<string, unknown>).count).toBe('unknown');
       } finally {
         await close();
       }

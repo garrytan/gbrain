@@ -75,12 +75,24 @@ pub(crate) fn fact_hidden_by_rederive(read: &dyn KvRead, row: &FactRecord) -> Re
     if is_marked(read, "facts", row.id)? {
         return Ok(true);
     }
-    for slug in [&row.source_markdown_slug, &row.entity_slug]
+    let prov = crate::facts::privacy::fact_provenance_slug(row);
+    for slug in [&row.source_markdown_slug, &row.entity_slug, &prov]
         .into_iter()
         .flatten()
     {
         if let Some(page) = read_page(read, &row.source_id, slug)?
             && page_marked(read, page.id)?
+        {
+            return Ok(true);
+        }
+    }
+    for (table, input_id) in crate::generations::inputs_of(read, "facts", &row.id.to_string())? {
+        if table == "pages"
+            && !input_id.is_empty()
+            && input_id.len() <= 18
+            && input_id.bytes().all(|b| b.is_ascii_digit())
+            && let Ok(page_id) = input_id.parse::<u64>()
+            && page_marked(read, page_id)?
         {
             return Ok(true);
         }

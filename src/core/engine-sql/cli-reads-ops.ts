@@ -1,7 +1,6 @@
 import { buildExactBatchStatement, type ExactBatchRow, type ExactScanOpts } from '../search/exact-scan.ts';
 import { privateProvenanceFilterUnderPolicy } from '../search/private-visibility.ts';
-import { deletedPageProjectionHiddenSql, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
-import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { deletedPageProjectionHiddenSql, projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 
 import { activationSuppressedSql } from '../eligibility/sql.ts';
 import { heldRowSql } from '../eligibility/fence-overlay.ts';
@@ -119,7 +118,7 @@ export async function listUnattributedFacts(raw: EngineRawRead, opts: { sourceId
       WHERE source_id = ANY(${opts.sourceIds}::text[]) AND entity_slug IS NULL AND expired_at IS NULL
         AND (valid_until IS NULL OR valid_until > now())
         AND (${opts.worldOnly}::boolean = false OR visibility = 'world')${provenance}
-        AND ${trustedSql(deletedPageProjectionHiddenSql('facts', 'facts'))} AND ${trustedSql(rederiveHiddenSql('facts', 'facts'))} AND ${trustedSql(withdrawnFactHiddenSql('facts'))}
+        AND ${trustedSql(projectionEligibleSql('facts', 'facts', undefined))}
       ORDER BY id DESC LIMIT ${opts.limit} OFFSET ${opts.offset}`);
   return raw<UnattributedFactRow>(text, params);
 }

@@ -353,6 +353,7 @@ impl Store {
         let now = self.env.now_micros();
         let read = self.read()?;
         let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         let mut readable = |row: &FactRecord| -> Result<bool> {
             Ok(row.active(now)
                 && (!q.remote || row.visibility == "world")
@@ -360,6 +361,7 @@ impl Store {
                 && !hidden_by_deleted_page(&*read, row)?
                 && !hidden_by_quarantine(&*read, row)?
                 && !super::hidden_by_rederive(&*read, row)?
+                && !super::hidden_by_withdrawal(&*read, row, &mut withdrawals)?
                 && trust.admits(&*read, "facts", row.id, row.tier())?)
         };
         let mut out = Vec::new();

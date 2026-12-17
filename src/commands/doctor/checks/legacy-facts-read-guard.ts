@@ -17,7 +17,7 @@
  */
 import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
-import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { connectedEngine, doctorSourceIds, type DoctorContext, type DoctorEntry } from '../context.ts';
 import {
   deletedPageProjectionHiddenSql,
   quarantinedProjectionHiddenSql,
@@ -70,14 +70,15 @@ export async function countLegacyGuardedFacts(
   const provSlug = factProvenanceSlugSql('f');
   const withdrawnExpr = `(NOT ${withdrawnFactHiddenSql('f')})`;
   const originRestrictedExpr = `(`
-    + `EXISTS (SELECT 1 FROM pages rp WHERE rp.source_id = f.source_id AND (${provSlug} IS NOT NULL AND rp.slug = ${provSlug}) AND ${derivationPrivateSql('rp')})`
+    + `EXISTS (SELECT 1 FROM pages rp WHERE rp.source_id = f.source_id AND rp.slug = f.source_markdown_slug AND ${derivationPrivateSql('rp')})`
+    + ` OR EXISTS (SELECT 1 FROM pages rp WHERE rp.source_id = f.source_id AND rp.slug = ${provSlug} AND ${derivationPrivateSql('rp')})`
     + ` OR EXISTS (SELECT 1 ${factDerivationInputPageJoinSql('f', 'rdi', 'rp')} AND ${derivationPrivateSql('rp')})`
     + ` OR (${provSlug} IS NOT NULL AND (`
     + `cardinality(COALESCE(gbrain_access_lineage_rules(f.source_id, gbrain_access_folder_rules(f.source_id, ${provSlug})), ARRAY[]::text[])) > 0`
     + ` OR gbrain_access_pending_covers(f.source_id, ${provSlug})`
     + `))`
     + `)`;
-  const restrictedFannedExpr = `(${originRestrictedExpr} AND (COALESCE(f.visibility, 'world') <> 'private' OR (${provSlug} IS NOT NULL AND f.entity_slug IS DISTINCT FROM ${provSlug})))`;
+  const restrictedFannedExpr = `(${originRestrictedExpr} AND (COALESCE(f.visibility, 'world') <> 'private' OR (${provSlug} IS NOT NULL AND f.entity_slug IS DISTINCT FROM ${provSlug}) OR (${provSlug} IS NULL AND EXISTS (SELECT 1 ${factDerivationInputPageJoinSql('f', 'fdi', 'fp')} AND ${derivationPrivateSql('fp')} AND f.entity_slug IS DISTINCT FROM fp.slug))))`;
   const suppressedOriginExpr = `(NOT ${deletedPageProjectionHiddenSql('facts', 'f')} OR NOT ${quarantinedProjectionHiddenSql('facts', 'f')} OR NOT ${rederiveHiddenSql('facts', 'f')})`;
 
   const rows = await engine.executeRaw<CountRow>(
@@ -88,7 +89,7 @@ export async function countLegacyGuardedFacts(
          AND f.expired_at IS NULL
          AND (f.valid_until IS NULL OR f.valid_until > now())
      ),
-     classified AS (
+     classified AS MATERIALIZED (
        SELECT
          ${withdrawnExpr} AS is_withdrawn,
          ${restrictedFannedExpr} AS is_restricted_fanned,
@@ -102,7 +103,7 @@ export async function countLegacyGuardedFacts(
        COUNT(*) FILTER (WHERE is_suppressed_origin)::int AS suppressed_origin_active
      FROM classified`,
     sourceIds ? [sourceIds] : [],
-    { timeoutMs: STATEMENT_TIMEOUT_MS },
+    { timeoutMs: STATEMENT_TIMEOUT_MS, jitOff: true },
   );
 
   const row = rows[0];
@@ -160,7 +161,7 @@ async function runLegacyFactsReadGuard(ctx: DoctorContext): Promise<Check[]> {
   const engine = connectedEngine(ctx);
   const checks: Check[] = [];
   ctx.progress.heartbeat('legacy_facts_read_guard');
-  checks.push(await legacyFactsReadGuardCheck(engine, ctx.orphanRatioSourceId ? [ctx.orphanRatioSourceId] : undefined));
+  checks.push(await legacyFactsReadGuardCheck(engine, doctorSourceIds(ctx)));
   return checks;
 }
 

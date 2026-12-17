@@ -242,11 +242,15 @@ impl FolderAccess<'_> {
     /// `coverageSql` over the record's prefixes: a page under one, or any page when an entry is
     /// not valid, reads as nobody.
     fn covers(&self, page: &PageRecord) -> bool {
+        self.covers_slug(&page.source_id, &page.slug)
+    }
+
+    fn covers_slug(&self, source_id: &str, slug: &str) -> bool {
         self.coverage.iter().any(|c| {
             !crate::sources::valid_source_id(&c.source_id)
                 || (!c.prefix.is_empty() && !valid_prefix(&c.prefix))
-                || (c.source_id == page.source_id
-                    && (c.prefix.is_empty() || rule_covers(&page.slug, &c.prefix)))
+                || (c.source_id == source_id
+                    && (c.prefix.is_empty() || rule_covers(slug, &c.prefix)))
         })
     }
 }
@@ -431,16 +435,20 @@ const PAGE_EXTRACTION_SOURCES: [&str; 6] = [
 /// Mirrors `factProvenanceSlugSql` (src/core/facts/provenance-slug-sql.ts): the origin page slug a
 /// fact records in `source_session` (`put_page:<slug>` / `sync:<slug>`) or, for page-extraction
 /// lanes, the leading whitespace-trimmed space token of `context`, with any trailing `.md` removed.
-fn fact_provenance_slug(row: &FactRecord) -> Option<String> {
+pub(crate) fn fact_provenance_slug(row: &FactRecord) -> Option<String> {
     let raw = row
         .source_session
         .as_deref()
-        .and_then(|s| s.strip_prefix("put_page:").or_else(|| s.strip_prefix("sync:")))
+        .and_then(|s| {
+            s.strip_prefix("put_page:")
+                .or_else(|| s.strip_prefix("sync:"))
+                .filter(|rest| !rest.is_empty())
+        })
         .or_else(|| {
             if !PAGE_EXTRACTION_SOURCES.contains(&row.source.as_str()) {
                 return None;
             }
-            let trimmed = row.context.as_deref().unwrap_or("").trim();
+            let trimmed = row.context.as_deref().unwrap_or("").trim_matches(' ');
             let first = trimmed.split(' ').next().unwrap_or("");
             if first.is_empty() { None } else { Some(first) }
         })?;
@@ -450,6 +458,28 @@ fn fact_provenance_slug(row: &FactRecord) -> Option<String> {
     } else {
         Some(stripped.to_string())
     }
+}
+
+pub(crate) fn fact_derivation_input_pages(
+    read: &dyn KvRead,
+    fact_id: u64,
+) -> Result<Vec<PageRecord>> {
+    let mut pages = Vec::new();
+    for (table, input_id) in crate::generations::inputs_of(read, "facts", &fact_id.to_string())? {
+        if table != "pages"
+            || input_id.is_empty()
+            || input_id.len() > 18
+            || !input_id.bytes().all(|b| b.is_ascii_digit())
+        {
+            continue;
+        }
+        if let Ok(page_id) = input_id.parse::<u64>()
+            && let Some(page) = read_page_by_id(read, page_id)?
+        {
+            pages.push(page);
+        }
+    }
+    Ok(pages)
 }
 
 fn provenance_page_fails(
@@ -510,34 +540,39 @@ fn hidden_by_provenance_page_with(
         }
         // Mirrors `provenanceOriginRuledSql`: guard provenance slugs under covering folder/pending
         // rules even when the origin page row is absent.
-        if !policy.owner_read && (policy.provenance_only || !policy.open) {
-            let satisfied: &[String] =
-                if !policy.provenance_only && policy.provenance_lineage == Some(true) {
-                    &policy.satisfied_rule_ids
-                } else {
-                    &[]
-                };
-            let unsatisfied = folder_rules(read, &row.source_id, &prov)?
-                .iter()
-                .filter(|r| r.covers_derived)
-                .any(|r| !satisfied.contains(&format!("{}:{}", r.source_id, r.rule_id)));
-            if unsatisfied || pending_covers(read, &row.source_id, &prov)? {
+        if policy.provenance_only || !policy.open {
+            let own_member =
+                !policy.provenance_only && policy.member_page.as_deref() == Some(prov.as_str());
+            let other_member = prov.starts_with(super::MEMBER_PAGE_PREFIX) && !own_member;
+            let satisfied: &[String] = if policy.provenance_only || other_member {
+                &[]
+            } else if own_member
+                || policy.provenance_lineage == Some(true)
+                || (policy.owner_lineage && policy.audience.is_empty())
+            {
+                &policy.satisfied_rule_ids
+            } else {
+                &[]
+            };
+            let folders = FolderAccess {
+                satisfied,
+                coverage: &policy.folder_coverage,
+                record: policy.caller_record,
+            };
+            let rules = folder_rules(read, &row.source_id, &prov)?;
+            let unsatisfied = !folders.satisfies_all(rules.iter().filter(|r| r.covers_derived));
+            let pending = if folders.record {
+                folders.covers_slug(&row.source_id, &prov)
+            } else {
+                pending_covers(read, &row.source_id, &prov)?
+            };
+            if unsatisfied || pending {
                 return Ok(true);
             }
         }
     }
-    for (table, input_id) in crate::generations::inputs_of(read, "facts", &row.id.to_string())? {
-        if table != "pages"
-            || input_id.is_empty()
-            || input_id.len() > 18
-            || !input_id.bytes().all(|b| b.is_ascii_digit())
-        {
-            continue;
-        }
-        if let Ok(page_id) = input_id.parse::<u64>()
-            && let Some(page) = read_page_by_id(read, page_id)?
-            && provenance_page_fails(read, &page, &page.slug, policy, restricted, owner_only)?
-        {
+    for page in fact_derivation_input_pages(read, row.id)? {
+        if provenance_page_fails(read, &page, &page.slug, policy, restricted, owner_only)? {
             return Ok(true);
         }
     }
@@ -2928,5 +2963,93 @@ mod tests {
         assert!(hidden_by_private_provenance(&*read, &priv_context, &policy).unwrap());
         assert!(hidden_by_private_provenance(&*read, &ruled_missing, &policy).unwrap());
         assert!(hidden_by_private_provenance(&*read, &di_row, &policy).unwrap());
+
+        // owner_read: true with owner_lineage: true and empty satisfied_rule_ids must still hide
+        // purged folder-ruled origins (owner_read is opt-in OFF, not ownerReadsRestricted).
+        let owner_policy = PrivacyPolicy {
+            honor_aliases: true,
+            entity_privacy: true,
+            owner_read: true,
+            owner_lineage: true,
+            owner_only: OwnerOnlyForm::Off,
+            identity: vec!["member:owner-example".into()],
+            ..Default::default()
+        };
+        assert!(hidden_by_private_provenance(&*read, &ruled_missing, &owner_policy).unwrap());
+
+        // Satisfying the covering folder rule allows the owner lineage read, unless caller_record
+        // folder_coverage marks the prefix pending.
+        let mut owner_satisfied = owner_policy.clone();
+        owner_satisfied.satisfied_rule_ids = vec!["default:restricted".into()];
+        assert!(!hidden_by_private_provenance(&*read, &ruled_missing, &owner_satisfied).unwrap());
+        owner_satisfied.caller_record = true;
+        owner_satisfied.folder_coverage = vec![FolderCoverage {
+            source_id: "default".into(),
+            prefix: "restricted/".into(),
+        }];
+        assert!(hidden_by_private_provenance(&*read, &ruled_missing, &owner_satisfied).unwrap());
+
+        // Empty put_page: falls back to context; leading tab is not stripped (btrim space-only parity).
+        let empty_sess = make_row(6, "mcp:put_page", Some("put_page:"), Some("notes/private-origin.md"));
+        assert_eq!(fact_provenance_slug(&empty_sess).as_deref(), Some("notes/private-origin"));
+        assert!(hidden_by_private_provenance(&*read, &empty_sess, &policy).unwrap());
+        let tab_ctx = make_row(7, "mcp:put_page", None, Some("\tnotes/private-origin"));
+        assert_eq!(fact_provenance_slug(&tab_ctx).as_deref(), Some("\tnotes/private-origin"));
+        let dot_md = make_row(8, "mcp:put_page", Some("put_page:.md"), None);
+        assert_eq!(fact_provenance_slug(&dot_md), None);
+    }
+
+    #[test]
+    fn rust_store_eligibility_hides_withdrawn_and_suppressed_provenance_facts() {
+        let store = store();
+        put_fm(&store, "people/target-example", json!({}));
+        put_fm(&store, "notes/public-example", json!({}));
+        put_fm(&store, "notes/quarantined-origin", json!({ "quarantine": true }));
+        put_fm(&store, "notes/deleted-origin", json!({}));
+        store
+            .soft_delete_page("notes/deleted-origin", Some("default"))
+            .unwrap();
+
+        let insert = |fact: &str, sess: &str| {
+            let args: crate::facts::InsertFactArgs = serde_json::from_value(json!({
+                "sourceId": "default",
+                "input": {
+                    "entity_slug": "people/target-example",
+                    "fact": fact,
+                    "source": "mcp:put_page",
+                    "source_session": sess,
+                    "visibility": "world",
+                },
+            }))
+            .unwrap();
+            store.insert_fact(&args).unwrap()
+        };
+        insert("RUST_CONTROL_VISIBLE_1", "put_page:notes/public-example");
+        insert("RUST_WITHDRAWN_HIDDEN_2", "put_page:notes/public-example");
+        insert("RUST_QUARANTINED_HIDDEN_3", "put_page:notes/quarantined-origin");
+        insert("RUST_DELETED_HIDDEN_4", "put_page:notes/deleted-origin");
+
+        // Record withdrawal AFTER insert so the row remains active in facts (pre-fix legacy shape)
+        store
+            .insert_fact_withdrawal("default", "world", "RUST_WITHDRAWN_HIDDEN_2", "people/target-example", None)
+            .unwrap();
+
+        let q: crate::facts::FactQuery = serde_json::from_value(json!({
+            "sourceId": "default",
+            "entitySlug": "people/target-example",
+            "activeOnly": true,
+            "limit": 50,
+        }))
+        .unwrap();
+        let listed = serde_json::to_string(&store.list_facts_by_entity(&q).unwrap()).unwrap();
+        assert!(listed.contains("RUST_CONTROL_VISIBLE_1"));
+        assert!(!listed.contains("RUST_WITHDRAWN_HIDDEN_2"));
+        assert!(!listed.contains("RUST_QUARANTINED_HIDDEN_3"));
+        assert!(!listed.contains("RUST_DELETED_HIDDEN_4"));
+
+        assert_eq!(store.count_unconsolidated_facts("default").unwrap(), 1);
+        let health = store.get_facts_health("default").unwrap();
+        assert_eq!(health["total_active"], 1);
+        assert_eq!(health["total_expired"], 3);
     }
 }
