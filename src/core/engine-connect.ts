@@ -59,6 +59,12 @@ export const MAX_LIVE_SERVE_WAIT_MS = 60_000;
 export interface EngineConnectOptions {
   /** get_health, `upgrade --status`, doctor's migration_wedge check: never start or wait on migrations. */
   probeOnly?: boolean;
+  /** Preview, dry-run, or read-only mode: implies probeOnly and wraps the engine in a fail-closed read-only proxy. */
+  readOnly?: boolean;
+  /** Narrow ENG-O1 boundary for bare repair previews: permits only saveApprovedSet on a read-only engine. */
+  allowPreviewApprovalWrite?: boolean;
+  /** Allow security access_read_log auditing on live `gbrain serve --access read-only`. */
+  allowAuditLog?: boolean;
   /**
    * The process runs one read-scope operation and exits: sizes PGLite's buffer pool (see above), reads the
    * config table once for the whole startup (each key read is a round trip behind a remote pooler, #7147;
@@ -681,11 +687,14 @@ export async function connectEngineForServe(hooks: EngineConnectHooks, opts: Eng
   // The gateway is configured before the connect: initSchema needs the embedding dimensions.
   const { configureGateway } = await import('./ai/gateway.ts');
   configureGateway(buildGatewayConfig(config));
-  const { createEngine } = await import('./engine-factory.ts');
+  const readOnly = opts.readOnly === true;
+  const probeOnly = opts.probeOnly === true || readOnly;
   const engineConfig = !opts.oneShotRead ? toEngineConfig(config)
     : config.engine === 'pglite' ? { ...toEngineConfig(config), pglite_shared_buffers: ONE_SHOT_READ_SHARED_BUFFERS }
     : { ...toEngineConfig(config), ...(process.env.GBRAIN_POOL_SIZE ? {} : { pool_max: ONE_SHOT_READ_POOL_MAX }) };
-  const engine = await createEngine(engineConfig);
+  const engine = readOnly
+    ? await (await import('./engine-construct.ts')).constructEngine(engineConfig)
+    : await (await import('./engine-factory.ts')).createEngine(engineConfig);
   hooks.SELECTED_CONFIG_BY_ENGINE.set(engine, config);
   const noRetry = process.argv.includes('--no-retry-connect') || process.env.GBRAIN_NO_RETRY_CONNECT === '1';
   const { connectWithRetry } = await import('./db.ts');
@@ -701,22 +710,29 @@ export async function connectEngineForServe(hooks: EngineConnectHooks, opts: Eng
   } finally {
     withPgliteClosingWaitCap(engine, undefined);
   }
+  const roOpts = (opts.allowPreviewApprovalWrite || opts.allowAuditLog)
+    ? { ...(opts.allowPreviewApprovalWrite ? { allowPreviewApprovalWrite: true } : {}), ...(opts.allowAuditLog ? { allowAuditLog: true } : {}) }
+    : undefined;
+  const guarded = readOnly ? (await import('./read-only-engine.ts')).createReadOnlyEngine(engine, 'connect:read_only', roOpts) : null;
+  if (guarded) hooks.SELECTED_CONFIG_BY_ENGINE.set(guarded, config);
   try {
     // Engine graduation: a fenced target or a cut-over source refuses every connect but the run's own.
-    await (await import('./persistence/graduation-custody.ts')).gateGraduationConnect(engine);
-    if (opts.probeOnly !== true && opts.oneShotRead) {
+    await (await import('./persistence/graduation-custody.ts')).gateGraduationConnect(guarded ?? engine);
+    if (!probeOnly && opts.oneShotRead) {
       const snapshot = openRequestConfigSnapshot(engine);
       startupSnapshots.set(engine, snapshot);
       await snapshot.run(() => hooks.completeStartup(engine, opts));
-    } else if (opts.probeOnly !== true) {
+    } else if (!probeOnly) {
       await hooks.completeStartup(engine, opts);
     } else {
-      await recordSchemaVersionIfKnown(engine);
+      const target = guarded ?? engine;
+      await recordSchemaVersionIfKnown(target);
+      if (readOnly) await hooks.completeStartup(target, { ...opts, probeOnly: true });
     }
   } catch (e) {
     takeStartupConfigSnapshot(engine)?.close();
     await engine.disconnect().catch(() => {});
     throw e;
   }
-  return engine;
+  return guarded ?? engine;
 }

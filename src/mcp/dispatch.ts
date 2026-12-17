@@ -66,6 +66,7 @@ import { maybeRefreshBackupStatusInProcess } from '../core/backup/coverage.ts';
 import { operationScopesAllowed } from '../core/scope.ts';
 import { enforceReadTrustFloor } from '../core/eligibility/registry.ts';
 import { invalidateHotMemoryForEngine } from '../core/facts/meta-hook.ts';
+import { isReadOnlyEngine } from '../core/read-only-state.ts';
 import { withSearchConnectionBudget } from '../core/search/connection-budget.ts';
 import { isEngineDegraded } from '../core/degraded-marker.ts';
 import { admittedPendingReceipt, isWriteReceipt, publicWriteReceipt, type WriteReceipt } from '../core/persistence/types.ts';
@@ -842,7 +843,7 @@ function recordRerankDegradation(responseMeta: Record<string, unknown>, opts: Di
  * success and failure results alike. Never throws.
  */
 async function sessionSafetyNotices(engine: BrainEngine, opts: DispatchOpts, config: OperationContext['config']): Promise<Notice[]> {
-  const out: Notice[] = [];
+  const out: Notice[] = []; if (isReadOnlyEngine(engine)) return out;
   try {
     if (opts.transport === 'stdio' && opts.remote !== false) {
       const behavior = await takeLocalBehaviorNotice(engine, 'stdio', { cfg: config ?? null });
@@ -1027,7 +1028,7 @@ export async function dispatchToolCall(
   const roomRead = currentScopedGrant() ? { args: params, declaration: null } : readRoomDeclaration(opts.remote === false ? undefined : opts.room, params);
   params = roomRead.args;
   const roomDeclaration = opts.remote === false ? undefined : roomRead.declaration ?? undefined;
-  const op = operations.find(o => o.name === name);
+  const op = operations.find(o => o.name === name); if (params?.dry_run === true && op?.mutating === true) engine = (await import('../core/read-only-engine.ts')).createReadOnlyEngine(engine, 'mcp:dispatch:' + name + ':dry_run');
   if (op && (opts.transport === 'stdio' || opts.transport === 'http')) countOperation(op.name, opts.transport);
   const readOnly = op?.mutating === false;
   const { fullMeta, wantHotMemory } = resolveDispatchMetaMode(opts, params); params = stripResponseMetaParams(params);
@@ -1422,7 +1423,7 @@ async function dispatchResolvedCall(
     if (emptyRead(name, result)) await assertUnscopedReadReachesPages(name, safeParams, ctx);
     // Hot memory built before a write (forget, remember, …) is never served after it, on every transport;
     // #6696 (A4): the write's receipt carries the capacity notices (60 s snapshot, at most hourly per scope).
-    if (op.mutating) { invalidateHotMemoryForEngine(engine); notices.push(...await writeReceiptCapacityNotices(engine, ctx, { muted: mutedNoticeCodes(opts.auth?.clientId ?? (opts.transport === 'stdio' ? 'stdio' : undefined)), sharedCache: fileSharedCapacityCache })); }
+    if (op.mutating && !ctx.dryRun && !isReadOnlyEngine(engine)) { invalidateHotMemoryForEngine(engine); notices.push(...await writeReceiptCapacityNotices(engine, ctx, { muted: mutedNoticeCodes(opts.auth?.clientId ?? (opts.transport === 'stdio' ? 'stdio' : undefined)), sharedCache: fileSharedCapacityCache })); }
     // [E4] verb success metrics: budget drops + entity hit/miss when present.
     {
       const r = result as { dropped_count?: number; found?: boolean; status?: string } | null;
@@ -1475,7 +1476,7 @@ async function dispatchResolvedCall(
     const admitted = admitNotices(room ? [...notices, ...room.notices] : notices, opts);
     const assemble = (body: unknown, shown: Notice[], stamped: Notice[], meta: Record<string, unknown>, hook: Record<string, unknown> | undefined) =>
       assembleToolResult({ name, result: budgeted, batchError, evidence, tail, opts, params: safeParams }, body, shown, stamped, meta, hook);
-    if (opts.transport === 'stdio') maybeRefreshBackupStatusInProcess(engine);
+    if (opts.transport === 'stdio' && !ctx.dryRun && !isReadOnlyEngine(engine)) maybeRefreshBackupStatusInProcess(engine);
     // v0.31 (eD3 + eE4): best-effort _meta.brain_hot_memory injection (absorbs errors).
     if (metaHook && !hookOut && !currentScopedGrant()) hookOut = await (earlyMeta ?? runMetaHook(metaHook, name, ctx));
     if (hookOut?.failure !== undefined) ctx.logger.warn(`[mcp] _meta hook failed for ${name}: ${hookOut.failure}; degrading to no hook keys`);
@@ -1493,7 +1494,7 @@ async function dispatchResolvedCall(
     // A transient failure of the member-identity lookup at submission is the retryable access_identity_unavailable.
     const e = identityLookupUnavailable(thrown) ?? thrown;
     logVerb(false);
-    if (op.mutating) invalidateHotMemoryForEngine(engine); // a failed write may have committed part of its work
+    if (op.mutating && !ctx.dryRun && !isReadOnlyEngine(engine)) invalidateHotMemoryForEngine(engine); // a failed write may have committed part of its work
     // Agent contract v1 (A1): every failure — OperationError, classified DB
     // access errors, uncaught throws — goes through the one total normaliser,
     // which redacts raw messages, keeps verbs on their frozen v1 codes, and

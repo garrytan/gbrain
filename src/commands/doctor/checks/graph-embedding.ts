@@ -9,6 +9,7 @@ import { loadConfigFileOnly } from '../../../core/config.ts';
 import { DEFAULT_MAX_COST_USD, findUnpricedBrainstormChatModel } from '../../../core/brainstorm/cost-gate.ts';
 import { pricingSetCommand } from '../../../core/budget/no-pricing.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
+import { unwrapReadOnlyEngine } from '../../../core/read-only-state.ts';
 import type { Check } from '../../doctor.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 import { checkError } from '../check-fix.ts';
@@ -321,7 +322,7 @@ export async function checkEmbeddingWidthConsistency(engine: BrainEngine): Promi
       // E.2: use the engine-kind-branched recipe instead of pointing at
       // the no-op `gbrain config set` path. The recipe is paste-ready
       // for the brain's actual engine.
-      const databasePath = (engine as { _savedConfig?: { database_path?: string } })._savedConfig?.database_path;
+      const databasePath = (unwrapReadOnlyEngine(engine) as { _savedConfig?: { database_path?: string } })._savedConfig?.database_path;
       const recipe = embeddingMismatchMessage({
         currentDims: existing.dims,
         requestedDims: configDim,

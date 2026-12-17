@@ -762,8 +762,8 @@ export async function runPhantomRedirectPass(
   // contention; we loop with 1s backoff up to 30s total.
   // v0.40 D16: per-source lock matching performSync's posture. Phantom + same-
   // source sync still serialize; cross-source parallel sync proceeds unblocked.
-  const lock = await acquireLockWithRetry(engine, syncLockId(sourceId), signal);
-  if (!lock) {
+  const lock = dryRun ? null : await acquireLockWithRetry(engine, syncLockId(sourceId), signal);
+  if (!dryRun && !lock) {
     logPhantomEvent({ outcome: 'pass_skipped_lock_busy', source_id: sourceId });
     result.lock_busy = true;
     return result;
@@ -849,10 +849,12 @@ export async function runPhantomRedirectPass(
     const next = !isAborted(signal) && rows.length <= limit ? '' : examined;
     if (!dryRun && !result.stopped && next !== null && next !== after) await saveRotation(engine, PHANTOM_REDIRECT_CURSOR_OP, sourceId, next);
   } finally {
-    try {
-      await lock.release();
-    } catch {
-      // TTL expiry will reclaim eventually.
+    if (lock) {
+      try {
+        await lock.release();
+      } catch {
+        // TTL expiry will reclaim eventually.
+      }
     }
   }
 
