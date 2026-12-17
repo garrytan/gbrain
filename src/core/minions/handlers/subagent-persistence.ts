@@ -36,11 +36,66 @@ export interface PersistedToolExec {
   error: string | null;
 }
 
+export interface PersistToolExecPendingResult {
+  /** True iff this call atomically inserted the pending row and owns the claim. */
+  claimed: boolean;
+  /** When `claimed` is false, the row currently occupying this slot (if visible). */
+  existing?: PersistedToolExec;
+}
+
+export interface PersistToolExecFailedResult {
+  /** True iff this call recorded or updated the failure row. */
+  applied: boolean;
+  /** Authoritative status of the row in the ledger after this call. */
+  status: 'pending' | 'complete' | 'failed';
+  /** Committed output when the row had already settled complete (`applied === false`). */
+  output: unknown;
+  /** Recorded error when `status === 'failed'`. */
+  error: string | null;
+  /** `tool_use_id` owning the authoritative row. */
+  tool_use_id: string;
+}
+
 export interface PriorToolV2Row {
   stableKey: string;
   status: 'pending' | 'complete' | 'failed';
   output: unknown;
   error: string | null;
+}
+
+function parseJsonbColumn(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
+function parseToolExecRow(r: Record<string, unknown>): PersistedToolExec {
+  return {
+    message_idx: r.message_idx as number,
+    ordinal: (r.ordinal as number | null) ?? null,
+    tool_use_id: r.tool_use_id as string,
+    tool_name: r.tool_name as string,
+    input: parseJsonbColumn(r.input),
+    status: r.status as 'pending' | 'complete' | 'failed',
+    output: r.output == null ? null : parseJsonbColumn(r.output),
+    error: (r.error as string) ?? null,
+  };
+}
+
+async function readToolExecSlot(
+  engine: BrainEngine,
+  jobId: number,
+  messageIdx: number,
+  ordinal: number,
+  toolUseId: string,
+): Promise<PersistedToolExec | undefined> {
+  const rows = await loadPriorTools(engine, jobId);
+  const stamped = rows.find(r => r.message_idx === messageIdx && r.ordinal === ordinal);
+  if (stamped) return stamped;
+  return rows.find(r => r.message_idx === messageIdx && r.ordinal === null && r.tool_use_id === toolUseId);
 }
 
 /**
@@ -111,18 +166,7 @@ export async function loadPriorTools(engine: BrainEngine, jobId: number): Promis
       ORDER BY message_idx, COALESCE(ordinal, 0), id`,
     [jobId],
   );
-  return rows.map(r => ({
-    message_idx: r.message_idx as number,
-    ordinal: (r.ordinal as number | null) ?? null,
-    tool_use_id: r.tool_use_id as string,
-    tool_name: r.tool_name as string,
-    input: typeof r.input === 'string' ? JSON.parse(r.input) : r.input,
-    status: r.status as 'pending' | 'complete' | 'failed',
-    output: r.output == null
-      ? null
-      : (typeof r.output === 'string' ? JSON.parse(r.output) : r.output),
-    error: (r.error as string) ?? null,
-  }));
+  return rows.map(parseToolExecRow);
 }
 
 export async function persistMessage(engine: BrainEngine, jobId: number, msg: PersistedMessage): Promise<void> {
@@ -154,7 +198,7 @@ export async function persistToolExecPending(
   toolUseId: string,
   toolName: string,
   input: unknown,
-): Promise<void> {
+): Promise<PersistToolExecPendingResult> {
   // Serialize to a JSON string, then bind through $5::text::jsonb. The value is
   // ALWAYS a string here (pre-serialized input, or JSON.stringify) — binding a
   // string to a bare $5::jsonb double-encodes it into a jsonb scalar string under
@@ -173,7 +217,9 @@ export async function persistToolExecPending(
   //      ordinal) is the constraint-backed backstop for the residual race —
   //      a lease bounds honest workers to one owner per job, but an expired
   //      job can be reclaimed while a partitioned old worker still writes.
-  await engine.executeRaw(
+  // RETURNING id exposes atomic ownership (#12092): only the caller whose
+  // insert landed owns the fresh pending claim.
+  const inserted = await engine.executeRaw<{ id: number }>(
     `INSERT INTO subagent_tool_executions (job_id, message_idx, tool_use_id, tool_name, input, status, ordinal)
      SELECT $1, $2, $3, $4, $5::text::jsonb, 'pending', $6
       WHERE NOT EXISTS (
@@ -181,9 +227,15 @@ export async function persistToolExecPending(
          WHERE job_id = $1 AND message_idx = $2 AND tool_use_id = $3
            AND ordinal IS NULL
       )
-     ON CONFLICT (job_id, message_idx, ordinal) DO NOTHING`,
+     ON CONFLICT (job_id, message_idx, ordinal) DO NOTHING
+     RETURNING id`,
     [jobId, messageIdx, toolUseId, toolName, jsonStr, ordinal],
   );
+  if (inserted.length > 0) {
+    return { claimed: true };
+  }
+  const existing = await readToolExecSlot(engine, jobId, messageIdx, ordinal, toolUseId);
+  return { claimed: false, ...(existing ? { existing } : {}) };
 }
 
 export async function persistToolExecComplete(
@@ -203,7 +255,8 @@ export async function persistToolExecComplete(
   // silently overwritten), and never a same-id SIBLING at another ordinal: a
   // call's own row is always reachable via its ordinal (persistToolExecPending
   // stamps the same value) or via the legacy NULL, so a broader status-based
-  // disjunct could only ever capture a sibling's row.
+  // disjunct could only ever capture a sibling's row. Outer status <> 'complete'
+  // guarantees Postgres Read Committed EPQ rechecks after a concurrent lock wait.
   await engine.executeRaw(
     `UPDATE subagent_tool_executions
         SET status = 'complete', output = $4::text::jsonb, ended_at = now()
@@ -214,7 +267,8 @@ export async function persistToolExecComplete(
            AND status <> 'complete'
          ORDER BY CASE WHEN ordinal = $5 THEN 0 ELSE 1 END, id
          LIMIT 1
-      )`,
+      )
+        AND status <> 'complete'`,
     [jobId, messageIdx, toolUseId, typeof output === 'string' ? output : JSON.stringify(output), ordinal],
   );
 }
@@ -343,23 +397,19 @@ export async function persistToolExecFailed(
   toolName: string,
   input: unknown,
   error: string,
-): Promise<void> {
+): Promise<PersistToolExecFailedResult> {
   // INSERT-or-UPDATE to failed — covers both "no pending row yet" (tool
   // rejected upfront) and "pending row exists" (tool threw mid-execute).
   // UPDATE-then-INSERT replaces the former ON CONFLICT (job_id, tool_use_id)
   // upsert (that job-wide unique was dropped in migration v131, #4155).
   // The UPDATE targets exactly ONE row (own ordinal first, then legacy
-  // ordinal=NULL) and NEVER a row that already settled complete — without the
-  // status guard the ordinal IS NULL disjunct would let a late failure
-  // downgrade a legacy settled row, corrupting the ledger replay trusts. No
-  // status-based disjunct: a call's own row is always reachable via its
-  // ordinal or the legacy NULL, so an `OR status = 'pending'` arm could only
-  // ever capture a same-id SIBLING's pending row at another ordinal (e.g. an
-  // unregistered-tool failure with no own row stealing the sibling's slot).
-  // The INSERT leg carries the stable-id ON CONFLICT backstop for the
-  // residual zombie-worker race, mirroring persistToolExecPending; its
-  // conflict update is predicated on the SAME tool_use_id and a non-complete
-  // row for the same reason.
+  // ordinal=NULL) and NEVER a row that already settled complete — outer
+  // status <> 'complete' ensures Postgres Read Committed EPQ rechecks after
+  // waiting on a concurrent completion lock. The INSERT leg carries the
+  // stable-id ON CONFLICT backstop predicated on the same tool_use_id and a
+  // non-complete row. Returning the authoritative row status (#12094) prevents
+  // stale callers from publishing a contradictory error into subagent_messages
+  // or written_refs after another worker already settled complete.
   const updated = await engine.executeRaw<{ id: number }>(
     `UPDATE subagent_tool_executions
         SET status = 'failed', error = $4, ended_at = now()
@@ -371,18 +421,35 @@ export async function persistToolExecFailed(
          ORDER BY CASE WHEN ordinal = $5 THEN 0 ELSE 1 END, id
          LIMIT 1
       )
+        AND status <> 'complete'
       RETURNING id`,
     [jobId, messageIdx, toolUseId, error, ordinal],
   );
-  if (updated.length === 0) {
-    await engine.executeRaw(
-      `INSERT INTO subagent_tool_executions (job_id, message_idx, tool_use_id, tool_name, input, status, error, ended_at, ordinal)
-       VALUES ($1, $2, $3, $4, $5::text::jsonb, 'failed', $6, now(), $7)
-       ON CONFLICT (job_id, message_idx, ordinal) DO UPDATE
-         SET status = 'failed', error = EXCLUDED.error, ended_at = now()
-         WHERE subagent_tool_executions.tool_use_id = EXCLUDED.tool_use_id
-           AND subagent_tool_executions.status <> 'complete'`,
-      [jobId, messageIdx, toolUseId, toolName, typeof input === 'string' ? input : JSON.stringify(input), error, ordinal],
-    );
+  if (updated.length > 0) {
+    return { applied: true, status: 'failed', output: null, error, tool_use_id: toolUseId };
   }
+  const upserted = await engine.executeRaw<{ id: number }>(
+    `INSERT INTO subagent_tool_executions (job_id, message_idx, tool_use_id, tool_name, input, status, error, ended_at, ordinal)
+     VALUES ($1, $2, $3, $4, $5::text::jsonb, 'failed', $6, now(), $7)
+     ON CONFLICT (job_id, message_idx, ordinal) DO UPDATE
+       SET status = 'failed', error = EXCLUDED.error, ended_at = now()
+       WHERE subagent_tool_executions.tool_use_id = EXCLUDED.tool_use_id
+         AND subagent_tool_executions.status <> 'complete'
+     RETURNING id`,
+    [jobId, messageIdx, toolUseId, toolName, typeof input === 'string' ? input : JSON.stringify(input), error, ordinal],
+  );
+  if (upserted.length > 0) {
+    return { applied: true, status: 'failed', output: null, error, tool_use_id: toolUseId };
+  }
+  const existing = await readToolExecSlot(engine, jobId, messageIdx, ordinal, toolUseId);
+  if (existing) {
+    return {
+      applied: false,
+      status: existing.status,
+      output: existing.output,
+      error: existing.error,
+      tool_use_id: existing.tool_use_id,
+    };
+  }
+  return { applied: false, status: 'failed', output: null, error, tool_use_id: toolUseId };
 }
