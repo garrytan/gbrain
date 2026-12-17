@@ -78,6 +78,8 @@ export const PERSISTENCE_PROTOCOL_PREDICATE = "set_config('gbrain.persistence_pr
 
 /** #10357: a consumer that executes multi-file skill_bundle Git effects; older protocol-2 workers would treat them as single-file effects or drop Git durability. */
 export const SKILL_BUNDLE_GIT_CAPABILITY = 'skill_bundle_git_1';
+/** #12022: a consumer that commits a v2 Git effect's deleted_target before walking rewritten derived target pages. */
+export const DERIVED_PURGE_GIT_CAPABILITY = 'derived_purge_git_1';
 export function isSkillGitOperation(operation: string): operation is 'put_skill_git' | 'delete_skill_git' {
   return operation === 'put_skill_git' || operation === 'delete_skill_git';
 }

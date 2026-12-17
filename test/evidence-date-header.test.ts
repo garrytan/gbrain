@@ -24,6 +24,7 @@ describe('header grammar and dates', () => {
     expect(pageDateHeader('2026-03-05')).toBe('[observed 2026-03-05]');
     expect(pageDateHeader(null)).toBe('[observed unknown]');
     expect(factDateHeader({ valid_from: new Date('2026-03-01T00:00:00Z'), valid_until: null })).toBe('[observed unknown; valid 2026-03-01 to unknown]');
+    // expiry-clock-ok: pure string formatting fixture, never compared to wall clock
     expect(factDateHeader({ valid_from: null, valid_until: '2026-04-01T00:00:00.000Z' })).toBe('[observed unknown; valid unknown to 2026-04-01]');
     for (const h of [pageDateHeader(null), factDateHeader({})]) expect(h).not.toContain('\n');
     // A valid_from that only records the write time is not a known start of validity.

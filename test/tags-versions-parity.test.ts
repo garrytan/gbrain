@@ -212,6 +212,7 @@ for (const kind of backends) {
     });
 
     test('createVersion and getVersions: snapshot fields, reasons, valid time, tie order, limits and scope', async () => {
+      // expiry-clock-ok: static frontmatter round-trip fixture, never compared to wall clock
       await page('notes/v', 'Body v1', undefined, { stage: 'one', z: 1, a: { y: 2, b: 3 }, valid_from: '2026-02-30', valid_until: '2026-03-01' }, 'Title 1', '- 2026-01-01: t1');
       for (const tag of ['b', 'B', 'a']) await engine.addTag('notes/v', tag);
       const v1 = await engine.createVersion('notes/v');

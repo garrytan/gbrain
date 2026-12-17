@@ -16,6 +16,7 @@ import { quarantineSharedSkillRestore, validateSharedSkillRestoreMode, type Shar
 import { isPhysicalRootMetadata } from '../persistence/physical-root-record.ts';
 import { protectNewBackupPath } from './private-path.ts';
 import { PURGE_MIRROR_FILE, readPurgeMirror, replayPurgesInRestore, type PurgeReplayResult } from '../belief/purge-mirror.ts';
+import { rebuildScrubbedDerivedPages } from '../facts/derived-page-purge.ts';
 import { pgliteBackupPreflight, postgresBackupRefusal } from './preflight.ts';
 
 interface SourceInventory { id: string; local_path: string | null; managed_relative_path: string | null }
@@ -279,6 +280,7 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     let execution: RestoreQuarantine;
     let sharedSkills: SharedSkillRestore | null = null;
     let purgeReplay: PurgeReplayResult = { state: 'none', replays: [] };
+    let rebuiltDerived: Map<string, { slugs: Set<string>; unsealed: Set<string> }> | undefined;
     await engine.transaction(async tx => {
       sharedSkills = await quarantineSharedSkillRestore(tx, restoreId, options);
       await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
@@ -286,9 +288,18 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
       const jobs = await tx.executeRaw<{ id: number }>(`UPDATE minion_jobs SET status = 'cancelled', lock_token = NULL, lock_until = NULL, finished_at = NOW(), updated_at = NOW(), error_text = 'quarantined by backup restore; inspect and explicitly resubmit', data = data || jsonb_build_object('__restore_previous_status', status, '__restore_id', $1::text) WHERE status NOT IN ('completed', 'failed', 'dead', 'cancelled') RETURNING id`, [restoreId]);
       quarantined = jobs.length;
       // W1 (BELIEF_LEDGER.md 8): purges made after the archive are replayed before the root is published; coverage.restored names the archive time.
-      purgeReplay = await replayPurgesInRestore(tx, { lines: readPurgeMirror(options.purgeMirror ?? join(metadata.original_root, '.gbrain', PURGE_MIRROR_FILE)),
-        archivedAt: metadata.created_at, restoreId });
+      purgeReplay = await replayPurgesInRestore(tx, {
+        lines: readPurgeMirror(options.purgeMirror ?? join(metadata.original_root, '.gbrain', PURGE_MIRROR_FILE)),
+        archivedAt: metadata.created_at,
+        restoreId,
+        onRebuilt: map => { rebuiltDerived = map; },
+      });
     });
+    if (rebuiltDerived) {
+      for (const [sourceId, entry] of rebuiltDerived) {
+        await rebuildScrubbedDerivedPages(engine, sourceId, [...entry.slugs], [...entry.unsealed]);
+      }
+    }
     // #6696 (A1): the restore failed every pending effect; their requests give back their unused reservations.
     await trueUpRequests(engine, (await engine.executeRaw<{ request_id: string }>(
       "SELECT DISTINCT request_id FROM persistence_effects WHERE error_code IN ('restore_recovery','restore_new_brain')")).map(row => row.request_id));
