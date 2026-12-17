@@ -26,6 +26,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine, CycleLockFilter } from './engine.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { isRustEngineKind } from './sql-engine-kind.ts';
+import { getCode, isConnectionCode } from './retry-matcher.ts';
 import { consumeAbandonedPgliteLock, isAbandonedPgliteLock, trackActiveDbLockToken, untrackActiveDbLockToken } from './pglite-lifecycle.ts';
 
 export interface DbLockHandle {
@@ -67,6 +68,26 @@ export class LockStolenError extends Error {
     super(detail ? `lock lease lost: ${detail}` : `lock '${lockId}' was stolen or released out from under this holder (fenced refresh matched 0 rows)`);
     this.name = 'LockStolenError';
     this.lockId = lockId;
+  }
+}
+
+/** How long a release keeps trying to delete its row while the database connection is away (a failover, a restart). */
+const RELEASE_RETRY_MS = 15_000;
+/**
+ * The release's DELETE, again after a lost connection: left undone, the row outlives a holder that has finished and
+ * refuses every acquisition until its TTL. The DELETE names the acquisition token, so repeating one whose reply was
+ * lost removes nothing else. A pool this process closed is not waited for.
+ */
+async function releaseAcrossConnectionLoss(release: () => Promise<unknown>): Promise<void> {
+  const deadline = Date.now() + RELEASE_RETRY_MS;
+  for (let attempt = 0; ; attempt++) {
+    try { await release(); return; }
+    catch (error) {
+      const code = getCode(error);
+      const away = code === 'EAI_AGAIN' || code !== 'CONNECTION_ENDED' && (isConnectionCode(code) || code === 'ECONNREFUSED' || /^(08|57P0[123]$)/.test(code ?? ''));
+      if (!away || Date.now() >= deadline) throw error;
+      await new Promise(resolve => setTimeout(resolve, Math.min(2000, 250 * 2 ** attempt)));
+    }
   }
 }
 
@@ -278,7 +299,7 @@ export async function tryAcquireDbLock(
       },
       release: async () => {
         deregister();
-        try { await engine.releaseCycleLock(lockId, owner); } finally { untrackActiveDbLockToken(engine, acquisitionToken); }
+        try { await releaseAcrossConnectionLoss(() => engine.releaseCycleLock(lockId, owner)); } finally { untrackActiveDbLockToken(engine, acquisitionToken); }
       },
     };
   };
