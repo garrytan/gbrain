@@ -59,6 +59,8 @@ export async function portableSlice(req: EpisodeRead): Promise<EpisodeSlice> {
     result.bytes = bytesRead;
     let pos = 0;
     let discard = req.cursor.discard === true;
+    const atEof = start + bytesRead >= stat.size;
+    let unterminatedLiveTail = false;
     for (let i = 0; i < req.maxEvents && pos < bytesRead && Date.now() < req.deadline; i++) {
       const end = buffer.indexOf(10, pos);
       if (end < 0 || end >= bytesRead) {
@@ -66,6 +68,19 @@ export async function portableSlice(req: EpisodeRead): Promise<EpisodeSlice> {
           if (!discard) result.gaps.oversize = (result.gaps.oversize ?? 0) + 1;
           pos = bytesRead;
           discard = true;
+        } else if (atEof && !req.live) {
+          try {
+            const row = parseObject(buffer.toString('utf8', pos, bytesRead));
+            if (timestamp(row.occurred_at) && (Date.parse(row.occurred_at) < Date.parse(req.since) || Date.parse(row.occurred_at) > Date.parse(req.until))) {
+              result.gaps.out_of_range = (result.gaps.out_of_range ?? 0) + 1;
+            } else result.events.push(row as unknown as EpisodeEvent);
+          } catch {
+            result.gaps.malformed = (result.gaps.malformed ?? 0) + 1;
+          }
+          pos = bytesRead;
+          discard = false;
+        } else if (atEof && req.live) {
+          unterminatedLiveTail = true;
         }
         break;
       }
@@ -84,7 +99,7 @@ export async function portableSlice(req: EpisodeRead): Promise<EpisodeSlice> {
       pos = end + 1;
     }
     const offset = start + pos;
-    result.more = offset < stat.size;
+    result.more = offset < stat.size && !unterminatedLiveTail;
     result.cursor = { generation, offset, anchor: await anchor(file, offset), discard };
     return result;
   } finally {

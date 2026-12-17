@@ -406,8 +406,8 @@ export function validateEpisodeQuery(
     );
   }
 
-  const since = validateOptionalToken(ctx, p.since, 'since', TOKEN_RE, 'since must be a valid ISO-8601 date or UTC timestamp.');
-  if (since !== undefined && !isValidIsoTimestamp(since)) {
+  const rawSince = validateOptionalToken(ctx, p.since, 'since', TOKEN_RE, 'since must be a valid ISO-8601 date or UTC timestamp.');
+  if (rawSince !== undefined && !isValidIsoTimestamp(rawSince)) {
     throw invalidParam(
       ctx,
       EPISODE_QUERY_OP_NAME,
@@ -416,9 +416,10 @@ export function validateEpisodeQuery(
       { def: episode_query.params.since, example: '2026-01-01T00:00:00Z' },
     );
   }
+  const since = rawSince !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(rawSince) ? `${rawSince}T00:00:00.000Z` : rawSince;
 
-  const until = validateOptionalToken(ctx, p.until, 'until', TOKEN_RE, 'until must be a valid ISO-8601 date or UTC timestamp.');
-  if (until !== undefined && !isValidIsoTimestamp(until)) {
+  const rawUntil = validateOptionalToken(ctx, p.until, 'until', TOKEN_RE, 'until must be a valid ISO-8601 date or UTC timestamp.');
+  if (rawUntil !== undefined && !isValidIsoTimestamp(rawUntil)) {
     throw invalidParam(
       ctx,
       EPISODE_QUERY_OP_NAME,
@@ -427,6 +428,7 @@ export function validateEpisodeQuery(
       { def: episode_query.params.until, example: '2026-01-03T00:00:00Z' },
     );
   }
+  const until = rawUntil !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(rawUntil) ? `${rawUntil}T23:59:59.999Z` : rawUntil;
   if (since !== undefined && until !== undefined && Date.parse(since) > Date.parse(until)) {
     throw invalidParam(
       ctx,

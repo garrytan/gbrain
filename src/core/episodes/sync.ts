@@ -189,14 +189,32 @@ async function due(engine: BrainEngine, now: Date) {
     throw failure('episodes_owner_required');
   }
   let seen = 0;
+  let best: { policy: EpisodePolicy; due: number; epoch: string } | undefined;
+  const nowMs = now.getTime();
   for await (const entry of dir) {
     if (++seen > 64) throw failure('episodes_limit');
     if (!entry.isFile() || !/^[a-f0-9-]{36}\.json$/.test(entry.name)) continue;
     const epoch = entry.name.slice(0, -5);
-    const p = await localPolicy(epoch);
-    const e = await episodeTransaction(engine, async store => store.enrollment(p.source_id));
-    if (e && e.epoch === epoch && e.mode === 'enabled' && e.policy_hash === digest(JSON.stringify(p)) && selectInput(e, p, now.getTime(), false) >= 0) return p;
+    let p: EpisodePolicy;
+    let e: EpisodeEnrollment | null;
+    try {
+      p = await localPolicy(epoch);
+      e = await episodeTransaction(engine, async store => store.enrollment(p.source_id));
+    } catch {
+      continue;
+    }
+    if (!e || e.epoch !== epoch || e.mode !== 'enabled' || e.policy_hash !== digest(JSON.stringify(p))) continue;
+    if (selectInput(e, p, nowMs, false) < 0) continue;
+    let minDue = Infinity;
+    for (const input of p.inputs) {
+      const progress = e.state.inputs[input.id];
+      if (progress && progress.due >= 0 && progress.due <= nowMs && progress.due < minDue) minDue = progress.due;
+    }
+    if (!best || minDue < best.due || (minDue === best.due && epoch < best.epoch)) {
+      best = { policy: p, due: minDue, epoch };
+    }
   }
+  return best?.policy;
 }
 
 export async function episodesDue(engine: BrainEngine, now: Date) {

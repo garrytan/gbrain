@@ -32,9 +32,13 @@ export function scopeOf(s: EpisodeScope): EpisodeScope {
 }
 
 export const defaultTerms = [
-  'bash', 'edit', 'read', 'write', 'apply_patch', 'test', 'junit', 'test_failed', 'test_error', 'not_ok', 'capy', 'agentrun',
+  'bash', 'edit', 'read', 'write', 'apply_patch', 'test', 'junit', 'test_failed', 'test_error', 'not_ok', 'capy', 'agentrun', 'openclaw',
   'tool_failed', 'tool_blocked', 'tool_timed_out', 'tool_cancelled', 'tool_unknown', 'run_failed', 'run_cancelled',
   'run_timed_out', 'run_blocked', 'run_unknown', 'ms', 's', 'percent', 'bytes', 'count', 'pi', 'codex', 'workflow', 'reverted',
+  'claude-agent', 'claude-agent-sdk', 'codex-sdk', 'eve', 'external', 'claude-code-cli', 'codex-cli', 'claude-code',
+  'timeout', 'timed_out', 'cancelled', 'canceled', 'blocked', 'rate_limited', 'permission_denied', 'not_found',
+  'invalid_input', 'invalid_request', 'invalid_argument', 'tool_error', 'execution_failed', 'internal_error',
+  'auth_failed', 'network_error', 'context_exceeded', 'aborted', 'crashed', 'unauthorized', 'forbidden', 'stream_unavailable', 'internal',
 ];
 const origins = ['portable', 'junit', 'openclaw-file', 'openclaw-gateway', 'capy', 'agentrun'];
 const kinds = new Set('run delegation handoff tool_call tool_result experiment_attempt verification correction regression_link skill_event restart recurrence artifact test compaction'.split(' '));
@@ -84,7 +88,7 @@ export function parsePolicy(value: unknown): EpisodePolicy {
 function safeMap(value: unknown, junit: boolean): boolean {
   return record(value) && Object.entries(value).every(([k, v]) =>
     junit && k === 'certified_serial' && v === true ||
-    ['count', 'limit', 'offset', 'exit_code', 'bytes', 'passed', 'failed', 'skipped', 'ok', 'timeout_ms',
+    ['count', 'limit', 'offset', 'exit_code', 'bytes', 'passed', 'failed', 'skipped', 'ok', 'timeout_ms', 'content_blocks',
       'release_order', 'assertions', 'todo', 'threshold_value', 'threshold_passed', 'parallel', 'retries', 'exit-code', 'failed-count'].includes(k)
     && (typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 1e9)));
 }

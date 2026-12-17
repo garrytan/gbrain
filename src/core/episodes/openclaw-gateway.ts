@@ -361,7 +361,8 @@ function finishSweep(cursor: OpenClawGatewayCursor): void {
 function extractLineageRows(
   sessions: unknown[],
   ctx: GatewaySliceContext,
-): Array<{ row: Record<string, unknown>; key: string; depth: number; parentKey: string }> {
+  maxDiscover: number,
+): { discovered: Array<{ row: Record<string, unknown>; key: string; depth: number; parentKey: string }>; truncatedByBudget: boolean } {
   const { req, rootSessionKey, rootKeyHash, sweep, maxDepth, gaps } = ctx;
   const byParent = new Map<string, Array<{ row: Record<string, unknown>; key: string }>>();
   for (const item of sessions) {
@@ -388,6 +389,7 @@ function extractLineageRows(
 
   const discovered: Array<{ row: Record<string, unknown>; key: string; depth: number; parentKey: string }> = [];
   const bfsSeenParents = new Set<string>();
+  let truncatedByBudget = false;
 
   while (queue.length > 0) {
     const cur = queue.shift()!;
@@ -409,14 +411,19 @@ function extractLineageRows(
         addGap(gaps, 'descendant_count_cap');
         continue;
       }
+      if (discovered.length >= maxDiscover) {
+        truncatedByBudget = true;
+        break;
+      }
       visited.add(childHash);
       discovered.push({ row: child.row, key: child.key, depth: nextDepth, parentKey: cur.key });
       queue.push({ key: child.key, depth: nextDepth });
     }
+    if (truncatedByBudget) break;
   }
 
   sweep.visitedHashes = [...visited].slice(0, MAX_VISITED_HASHES);
-  return discovered;
+  return { discovered, truncatedByBudget };
 }
 
 function resolveVerifiedLineageMap(
@@ -512,6 +519,11 @@ async function runColdResumeSlice(ctx: GatewaySliceContext): Promise<EpisodeSlic
     return handleTransportFailure(err, cursor, gaps, 'discover', includeHistory);
   }
   const bytes = safeJsonByteLength(rawDoc);
+  if (bytes > ctx.maxBytes) {
+    addGap(gaps, 'sessions_list_oversized');
+    sweep.listOffset = 0;
+    return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes: 0, more: false, retry: 'failed' };
+  }
   const doc = asRecord(rawDoc);
   if (!doc || !Array.isArray(doc.sessions)) {
     addGap(gaps, 'invalid_gateway_response');
@@ -753,7 +765,7 @@ async function runDiscoverPhaseSlice(ctx: GatewaySliceContext): Promise<EpisodeS
     addGap(gaps, 'sessions_list_oversized');
     sweep.discovered = true;
     const more = advanceAfterAuditTool(cursor, includeHistory);
-    return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes, more };
+    return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes: 0, more };
   }
 
   const doc = asRecord(rawDoc);
@@ -762,7 +774,7 @@ async function runDiscoverPhaseSlice(ctx: GatewaySliceContext): Promise<EpisodeS
     return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes, more: false, retry: 'failed' };
   }
 
-  const newlyFound = extractLineageRows(doc.sessions, ctx);
+  const { discovered: newlyFound, truncatedByBudget } = extractLineageRows(doc.sessions, ctx, Math.max(0, ctx.maxEvents));
   const events: EpisodeEvent[] = [];
   for (const item of newlyFound) {
     const childHash = sessionKeyHash(item.key);
@@ -785,6 +797,10 @@ async function runDiscoverPhaseSlice(ctx: GatewaySliceContext): Promise<EpisodeS
     del.worker_id = opaqueId('worker', req.input.producer, item.key);
     del.runtime = 'openclaw';
     events.push(del);
+  }
+
+  if (truncatedByBudget) {
+    return { events, cursor: serializeGatewayCursor(cursor), gaps, bytes, more: true };
   }
 
   if (doc.hasMore === true && typeof doc.nextOffset === 'number' && doc.nextOffset > sweep.listOffset && sweep.pagesInPhase + 1 < MAX_LIST_PAGES) {
@@ -911,6 +927,11 @@ async function runHistoryPhaseSlice(ctx: GatewaySliceContext): Promise<EpisodeSl
   }
 
   const bytes = safeJsonByteLength(rawDoc);
+  if (bytes > ctx.maxBytes) {
+    addGap(gaps, 'chat_history_oversized');
+    finishSweep(cursor);
+    return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes: 0, more: false };
+  }
   const doc = asRecord(rawDoc);
   if (!doc || !Array.isArray(doc.messages)) {
     addGap(gaps, 'chat_history_unavailable');

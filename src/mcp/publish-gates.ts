@@ -49,7 +49,7 @@ export function episodesCallerEligible(
   opts: { transport?: string; attest?: AuthInfo['attest'] | null; nowSeconds?: number } = {},
 ): boolean {
   if (!auth) return false;
-  if (opts.attest) return false;
+  if (opts.attest || auth.attest) return false;
   if (!verifiedEpisodePrincipal(auth)) return false;
   if (auth.minTrust) return false;
   if (typeof auth.expiresAt === 'number' && auth.expiresAt <= (opts.nowSeconds ?? Math.floor(Date.now() / 1000))) return false;

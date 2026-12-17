@@ -486,7 +486,11 @@ function runDirectoryTargets(
       delete cursor.activeFile;
       continue;
     }
-    if (childSt.isDirectory()) continue;
+    if (childSt.isDirectory()) {
+      cursor.afterFile = key;
+      delete cursor.activeFile;
+      continue;
+    }
     if (childSt.isSymbolicLink() || !childSt.isFile()) {
       addGap(gaps, 'unsafe_path');
       cursor.afterFile = key;

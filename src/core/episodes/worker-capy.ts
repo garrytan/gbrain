@@ -37,7 +37,7 @@ const CAPY_STATUS_MAP: Record<string, EpisodeStatus> = {
 
 const CAPY_SSE_ERROR_CODES = new Set(['unauthorized', 'forbidden', 'stream_unavailable', 'internal']);
 const CAPY_SENDER_RELATIONS = new Set(['parent', 'ancestor', 'captain', 'peer']);
-const CONTENT_SHA_RE = /^(?:sha256:)?[0-9a-f]{32,64}$/i;
+const CONTENT_SHA_RE = /^(?:sha256:)?([0-9a-f]{40}|[0-9a-f]{64})$/i;
 
 function mapCapyStatus(
   rawStatus: unknown,
@@ -302,8 +302,10 @@ function mapCapyMessage(
           const att = msg.attachments[i];
           if (!isRecord(att) || !isRecord(att.file)) continue;
           const fileId = nonEmptyString(att.file.fileId);
-          const contentSha = nonEmptyString(att.file.contentSha);
-          if (!fileId || !contentSha || !CONTENT_SHA_RE.test(contentSha)) continue;
+          const rawSha = nonEmptyString(att.file.contentSha);
+          const shaMatch = rawSha ? CONTENT_SHA_RE.exec(rawSha) : null;
+          if (!fileId || !shaMatch) continue;
+          const contentSha = shaMatch[1]!.toLowerCase();
           const art = eventBase(req, 'artifact', 'capy:msg:artifact:' + id + ':' + fileId);
           art.occurred_at = createdIso;
           art.status = 'ok';
