@@ -3971,3 +3971,167 @@ fn pass19_migrate_ts_markdown_honest_parity_iso_dates_and_symlink_bundle_guard()
         assert_eq!(ev["code"], "invalid_params");
     }
 }
+
+#[test]
+fn pass20_migrate_iso_date_safety_subsecond_order_unanchored_complete_and_symlinks() {
+    // 1. Non-ASCII and malformed signed/fractional dates never panic and fall back honestly to degraded.
+    for raw in [
+        "2021-05-0é",
+        "2021-05-—",
+        "2021-05-01T12:34:5é",
+        "2021-05-01T-5:-9:-9",
+        "2021-+5-+1",
+        "2021-05-01T12:00:00.ZZZZ",
+        "2021-05-01T12:00:00.",
+        "2021-02-29",
+    ] {
+        let src = tempdir().unwrap();
+        let dst = tempdir().unwrap();
+        fs::write(
+            src.path().join("a.md"),
+            format!("---\nslug: a\ndate: {raw}\n---\n# A\n"),
+        )
+        .unwrap();
+        let (code, mv, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            src.path().to_str().unwrap(),
+            "--brain",
+            dst.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(code, 0, "{raw}: {mv}");
+        assert_eq!(mv["default_timestamp_fallbacks"], 1, "{raw}: {mv}");
+        assert_eq!(mv["timeline_parity_ok"], false, "{raw}: {mv}");
+        assert_eq!(mv["parity_100_percent"], false, "{raw}: {mv}");
+        assert_eq!(mv["degraded"], true, "{raw}: {mv}");
+    }
+
+    // 2. Sub-second ISO datetimes preserve microsecond chronological order, leap dates work,
+    //    and non-ISO date: TBD falls through to valid updated:.
+    {
+        let src = tempdir().unwrap();
+        let dst = tempdir().unwrap();
+        fs::write(
+            src.path().join("a-older.md"),
+            "---\nslug: a-older\ndate: TBD\nupdated: 2026-04-01T12:00:00.100Z\n---\n# Older\n",
+        )
+        .unwrap();
+        fs::write(
+            src.path().join("z-newer.md"),
+            "---\nslug: z-newer\ncreated: 2026-04-01T12:00:00.900Z\n---\n# Newer\n",
+        )
+        .unwrap();
+        fs::write(
+            src.path().join("leap.md"),
+            "---\nslug: leap\ndate: 2020-02-29\n---\n# Leap\n",
+        )
+        .unwrap();
+        let (code, mv, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            src.path().to_str().unwrap(),
+            "--brain",
+            dst.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(code, 0, "{mv}");
+        assert_eq!(mv["default_timestamp_fallbacks"], 0);
+        assert_eq!(mv["timeline_parity_ok"], true);
+        assert_eq!(mv["parity_100_percent"], true);
+        let brain = Brain::open(dst.path(), OpenOptions::read_only()).unwrap();
+        let tl = brain.local().timeline(None, None, 10).unwrap();
+        assert_eq!(tl[0].slug.as_str(), "z-newer");
+        assert_eq!(tl[1].slug.as_str(), "a-older");
+        assert_eq!(tl[2].slug.as_str(), "leap");
+        assert_eq!(
+            tl[0].effective_date_us.get() - tl[1].effective_date_us.get(),
+            800_000
+        );
+    }
+
+    // 3. TS export with .gbrain-export-status=COMPLETE still flags unanchored source: in both dry-run and live.
+    {
+        let src = tempdir().unwrap();
+        let dst = tempdir().unwrap();
+        fs::write(src.path().join(".gbrain-export-status"), "COMPLETE\n").unwrap();
+        fs::create_dir_all(src.path().join("messages")).unwrap();
+        fs::write(
+            src.path().join("messages/msg-1.md"),
+            "---\nslug: msg-1\nsource: sms\ndate: 2026-04-01\n---\n# Msg\n",
+        )
+        .unwrap();
+        for dry in [true, false] {
+            let mut args = vec![
+                "migrate",
+                "--from-pglite",
+                src.path().to_str().unwrap(),
+                "--brain",
+                dst.path().to_str().unwrap(),
+                "--json",
+            ];
+            if dry {
+                args.push("--dry-run");
+            }
+            let (code, mv, _) = run_cli_json(&args);
+            assert_eq!(code, 0, "dry={dry}: {mv}");
+            assert_eq!(mv["unanchored_source_pages"], 1, "dry={dry}: {mv}");
+            assert_eq!(mv["parity_100_percent"], false, "dry={dry}: {mv}");
+            assert_eq!(mv["degraded"], true, "dry={dry}: {mv}");
+        }
+    }
+
+    // 4. Symlinked src_path, pages.jsonl, and links.jsonl rejected fail-closed before reading/hashing.
+    #[cfg(unix)]
+    {
+        let ext = tempdir().unwrap();
+        let real_jsonl = ext.path().join("real.jsonl");
+        fs::write(
+            &real_jsonl,
+            r#"{"source":"notes","slug":"a","title":"A","body":"hi"}"#,
+        )
+        .unwrap();
+
+        let sym_root = tempdir().unwrap();
+        let sym_src = sym_root.path().join("link-src");
+        std::os::unix::fs::symlink(&real_jsonl, &sym_src).unwrap();
+        let dst = tempdir().unwrap();
+        let (c1, v1, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            sym_src.to_str().unwrap(),
+            "--brain",
+            dst.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(c1, 2, "{v1}");
+        assert_eq!(v1["code"], "invalid_params");
+
+        let dir_pj = tempdir().unwrap();
+        std::os::unix::fs::symlink(&real_jsonl, dir_pj.path().join("pages.jsonl")).unwrap();
+        let (c2, v2, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            dir_pj.path().to_str().unwrap(),
+            "--brain",
+            dst.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(c2, 2, "{v2}");
+        assert_eq!(v2["code"], "invalid_params");
+
+        let dir_links = tempdir().unwrap();
+        fs::copy(&real_jsonl, dir_links.path().join("pages.jsonl")).unwrap();
+        std::os::unix::fs::symlink(&real_jsonl, dir_links.path().join("links.jsonl")).unwrap();
+        let (c3, v3, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            dir_links.path().to_str().unwrap(),
+            "--brain",
+            dst.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(c3, 2, "{v3}");
+        assert_eq!(v3["code"], "invalid_params");
+    }
+}

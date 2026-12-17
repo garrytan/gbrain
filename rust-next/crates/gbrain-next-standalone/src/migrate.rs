@@ -60,18 +60,25 @@ fn regular_file_if_present(path: &Path, label: &str) -> Result<bool, Error> {
     }
 }
 
+fn parse_ascii_u32(slice: &str) -> Option<u32> {
+    if slice.is_empty() || !slice.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    slice.parse().ok()
+}
+
 fn parse_iso_date_us(raw: &str) -> Option<i64> {
     let trimmed = raw.trim();
-    if trimmed.len() < 10 {
+    if !trimmed.is_ascii() || trimmed.len() < 10 {
         return None;
     }
     let bytes = trimmed.as_bytes();
     if bytes[4] != b'-' || bytes[7] != b'-' {
         return None;
     }
-    let year: i64 = trimmed[0..4].parse().ok()?;
-    let month: u32 = trimmed[5..7].parse().ok()?;
-    let day: u32 = trimmed[8..10].parse().ok()?;
+    let year = i64::from(parse_ascii_u32(&trimmed[0..4])?);
+    let month = parse_ascii_u32(&trimmed[5..7])?;
+    let day = parse_ascii_u32(&trimmed[8..10])?;
     if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) {
         return None;
     }
@@ -91,32 +98,37 @@ fn parse_iso_date_us(raw: &str) -> Option<i64> {
     if day == 0 || day > max_d {
         return None;
     }
-    let (hh, mm, ss): (i64, i64, i64) = if trimmed.len() == 10 {
-        (0, 0, 0)
+    let (hh, mm, ss, frac_us): (i64, i64, i64, i64) = if trimmed.len() == 10 {
+        (0, 0, 0, 0)
     } else if trimmed.len() >= 19
         && matches!(bytes[10], b'T' | b't' | b' ')
         && bytes[13] == b':'
         && bytes[16] == b':'
     {
         let rest = &trimmed[19..];
-        let tz_ok = rest.is_empty()
-            || rest == "Z"
-            || rest == "z"
-            || (rest.starts_with('.')
-                && rest[1..]
-                    .trim_end_matches(['Z', 'z'])
-                    .bytes()
-                    .all(|ch| ch.is_ascii_digit()));
-        if !tz_ok {
-            return None;
-        }
-        let hour: i64 = trimmed[11..13].parse().ok()?;
-        let min: i64 = trimmed[14..16].parse().ok()?;
-        let sec: i64 = trimmed[17..19].parse().ok()?;
+        let parsed_frac_us = if rest.is_empty() || rest == "Z" || rest == "z" {
+            0_i64
+        } else {
+            let after_dot = rest.strip_prefix('.')?;
+            let digits = after_dot.strip_suffix(['Z', 'z']).unwrap_or(after_dot);
+            if digits.is_empty() || !digits.bytes().all(|ch| ch.is_ascii_digit()) {
+                return None;
+            }
+            let mut acc = 0_i64;
+            let mut scale = 100_000_i64;
+            for ch in digits.bytes().take(6) {
+                acc += i64::from(ch - b'0') * scale;
+                scale /= 10;
+            }
+            acc
+        };
+        let hour = i64::from(parse_ascii_u32(&trimmed[11..13])?);
+        let min = i64::from(parse_ascii_u32(&trimmed[14..16])?);
+        let sec = i64::from(parse_ascii_u32(&trimmed[17..19])?);
         if hour > 23 || min > 59 || sec > 59 {
             return None;
         }
-        (hour, min, sec)
+        (hour, min, sec, parsed_frac_us)
     } else {
         return None;
     };
@@ -130,7 +142,7 @@ fn parse_iso_date_us(raw: &str) -> Option<i64> {
     let secs = days
         .checked_mul(86_400)?
         .checked_add(hh * 3600 + mm * 60 + ss)?;
-    let us = secs.checked_mul(1_000_000)?;
+    let us = secs.checked_mul(1_000_000)?.checked_add(frac_us)?;
     TimestampUs::new(us).ok().map(TimestampUs::get)
 }
 
@@ -278,11 +290,21 @@ pub fn migrate_from_pglite(
     dry_run: bool,
     durability: DurabilityMode,
 ) -> Result<Value, Error> {
-    if !src_path.exists() {
-        return Err(Error::not_found(Some(format!(
-            "source missing: {}",
-            src_path.display()
-        ))));
+    match fs::symlink_metadata(src_path) {
+        Ok(m) if m.file_type().is_symlink() => {
+            return Err(Error::invalid_argument(
+                "from-pglite",
+                "source path must not be a symlink",
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Error::not_found(Some(format!(
+                "source missing: {}",
+                src_path.display()
+            ))));
+        }
+        Err(e) => return Err(e.into()),
     }
     if !dry_run {
         let (sa, ta) = (resolve_abs(src_path)?, resolve_abs(target)?);
@@ -1019,7 +1041,6 @@ fn read_jsonl(p: &Path) -> Result<Vec<Value>, Error> {
 }
 
 fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>, LoadStats), Error> {
-    let mut has_export_status = false;
     if path.is_dir() {
         let status_path = path.join(".gbrain-export-status");
         match fs::symlink_metadata(&status_path) {
@@ -1042,7 +1063,6 @@ fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>, LoadStats), Error
                         "incomplete gbrain export (.gbrain-export-status is not COMPLETE)",
                     ));
                 }
-                has_export_status = true;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
@@ -1117,7 +1137,7 @@ fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>, LoadStats), Error
             let source = match fm.get("source") {
                 Some(raw_src) => {
                     if SourceNamespace::new(raw_src.clone()).is_ok() {
-                        if !has_export_status && !rel.starts_with(&format!("{raw_src}/")) {
+                        if !rel.starts_with(&format!("{raw_src}/")) {
                             stats.unanchored_source_pages += 1;
                         }
                         raw_src.clone()
@@ -1142,11 +1162,9 @@ fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>, LoadStats), Error
                 Some(raw) => raw.parse::<i64>().map_err(|_| {
                     Error::invalid_argument("effective_date_us", format!("invalid integer '{raw}'"))
                 })?,
-                None => fm
-                    .get("date")
-                    .or_else(|| fm.get("updated"))
-                    .or_else(|| fm.get("created"))
-                    .and_then(|d| parse_iso_date_us(d))
+                None => ["date", "updated", "created"]
+                    .into_iter()
+                    .find_map(|key| fm.get(key).and_then(|d| parse_iso_date_us(d)))
                     .unwrap_or_else(|| {
                         stats.default_timestamp_fallbacks += 1;
                         DEFAULT_MD_TS_US

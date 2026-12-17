@@ -1116,7 +1116,9 @@ fn serve_as_uds_client<R: BufRead, W: Write>(
             write_json(wr, &rpc_err(&Value::Null, -32700, "invalid JSON-RPC"))?;
             return Ok(true);
         };
-        let is_notif = rpc.get("id").is_none();
+        let meth = rpc.get("method").and_then(Value::as_str).unwrap_or("");
+        let is_notif = meth == "notifications/initialized"
+            || (meth.starts_with("notifications/") && rpc.get("id").is_none());
         let id = rpc.get("id").cloned().unwrap_or(Value::Null);
         let emit_reply = |wr: &mut W, mut v: Value| -> Result<bool, Error> {
             if is_notif {
@@ -1268,6 +1270,7 @@ mod tests {
 
     #[test]
     fn pass19_uds_worker_breaks_on_blank_line_and_shuts_down_promptly() {
+        use std::io::Read as _;
         use std::os::unix::net::UnixStream;
         let root = std::env::temp_dir().join(format!("gbrain-p19-uds-blk-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -1277,12 +1280,36 @@ mod tests {
         let shutdown = Arc::new(AtomicBool::new(false));
         let guard = spawn_uds_listener(Arc::clone(&brain), Arc::clone(&shutdown)).unwrap();
         let sock_path = brain_dir.join(OWNER_SOCK_FILE);
-        let mut client = UnixStream::connect(&sock_path).unwrap();
-        client.write_all(b"\n").unwrap();
-        client.flush().unwrap();
+
+        // 1. While listener stays alive, sending a blank line closes the worker socket immediately (EOF).
+        let mut blank_client = UnixStream::connect(&sock_path).unwrap();
+        blank_client
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        blank_client.write_all(b"\n").unwrap();
+        blank_client.flush().unwrap();
+        let mut eof_buf = Vec::new();
+        assert_eq!(blank_client.read_to_end(&mut eof_buf).unwrap(), 0);
+
+        // 2. While a client streams back-to-back invalid frames continuously, drop(guard) drains within < 2s.
+        let stop_spam = Arc::new(AtomicBool::new(false));
+        let stop_spam_c = Arc::clone(&stop_spam);
+        let mut spam_client = UnixStream::connect(&sock_path).unwrap();
+        let _ = spam_client.set_write_timeout(Some(Duration::from_millis(200)));
+        let spammer = std::thread::spawn(move || {
+            while !stop_spam_c.load(Ordering::Acquire) {
+                if spam_client.write_all(b"{bad}\n").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        std::thread::sleep(Duration::from_millis(40));
         let t0 = std::time::Instant::now();
         drop(guard);
         assert!(t0.elapsed() < Duration::from_secs(2));
+        stop_spam.store(true, Ordering::Release);
+        let _ = spammer.join();
         let _ = std::fs::remove_dir_all(&root);
     }
 }

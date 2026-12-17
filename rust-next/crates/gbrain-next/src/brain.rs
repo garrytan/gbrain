@@ -1302,8 +1302,9 @@ impl BrainInner {
             (o, s)
         };
         let (cc, lc) = (chunks.len() as u32, links.len() as u32);
-        if let (Some(exp), Some(der)) = (&explicit_owner, &derived_owner)
-            && exp != der
+        if req.slug.as_str().starts_with(MEMBER_PAGE_PREFIX)
+            && let Some(exp) = &explicit_owner
+            && derived_owner.as_ref() != Some(exp)
         {
             return Err(Error::invalid_argument(
                 "member_owner_id",
@@ -2192,6 +2193,16 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                     if matches!(k.as_str(), "wiki_link" | "mentions") {
                         let nb = unlink_wikilinks(body, fs, &tgt, tsl);
                         validate_unlinked_body(body, &nb, fs, fsl)?;
+                        if k == "wiki_link"
+                            && extract_wiki_links(&nb, fs, TimestampUs::new(1).expect("valid"))
+                                .iter()
+                                .any(|l| l.to_source == tgt && l.to_slug == *tsl)
+                        {
+                            return Err(Error::invalid_argument(
+                                "link",
+                                "wiki_link lives inside an immutable facts block; use forget or edit_page",
+                            ));
+                        }
                         *body = nb;
                     }
                 }
@@ -2992,6 +3003,7 @@ fn validate_unlinked_body(old_body: &str, new_body: &str, fs: &Ns, fsl: &Sl) -> 
     let facts_unchanged = old_rows.len() == new_rows.len()
         && old_rows.iter().zip(&new_rows).all(|(o, n)| {
             o.row_num == n.row_num
+                && o.claim == n.claim
                 && o.active == n.active
                 && o.forgotten == n.forgotten
                 && o.superseded_by == n.superseded_by
@@ -3058,9 +3070,24 @@ fn unlink_prose_segment(seg: &str, fsrc: &Ns, tsrc: &Ns, tslug: &Sl, out: &mut S
     out.push_str(rest);
 }
 fn unlink_wikilinks(body: &str, fsrc: &Ns, tsrc: &Ns, tslug: &Sl) -> String {
-    let (mut out, mut fence) = (String::with_capacity(body.len()), None::<u8>);
+    let (mut out, mut fence, mut in_facts) = (String::with_capacity(body.len()), None::<u8>, false);
     for line in body.split_inclusive('\n') {
         if step_fence(line.trim_start(), &mut fence) || fence.is_some() {
+            out.push_str(line);
+            continue;
+        }
+        let tr = line.trim();
+        if tr.ends_with("gbrain:facts:begin -->") {
+            in_facts = true;
+            out.push_str(line);
+            continue;
+        }
+        if tr.ends_with("gbrain:facts:end -->") {
+            in_facts = false;
+            out.push_str(line);
+            continue;
+        }
+        if in_facts {
             out.push_str(line);
             continue;
         }

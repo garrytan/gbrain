@@ -4344,3 +4344,107 @@ fn pass19_remove_link_canonical_parser_parity_and_nested_member_owner_guard() {
         assert_eq!(err.code(), "invalid_params");
     }
 }
+
+#[test]
+fn pass20_unlink_skips_facts_block_and_rejects_invalid_nested_member_owner() {
+    // 1. Entity page with remembered fact containing [[acme]] allows remove_link(mentions) cleanly,
+    //    preserves facts rows verbatim, and refuses remove_link(wiki_link) targeting an immutable facts row.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        local
+            .remember(
+                (&src("people"), &slug("alice-wl")),
+                "Alice works at [[acme]]",
+                "fact",
+                "user_said",
+                "cli",
+                None,
+            )
+            .unwrap();
+        local
+            .add_link(
+                &src("people"),
+                &slug("alice-wl"),
+                Some(&src("people")),
+                &slug("acme"),
+                "mentions",
+                None,
+            )
+            .unwrap();
+        local
+            .remove_link(
+                &src("people"),
+                &slug("alice-wl"),
+                Some(&src("people")),
+                &slug("acme"),
+                "mentions",
+                None,
+            )
+            .unwrap();
+        let err = local
+            .remove_link(
+                &src("people"),
+                &slug("alice-wl"),
+                Some(&src("people")),
+                &slug("acme"),
+                "wiki_link",
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(err.code(), "invalid_params");
+    }
+
+    // 2. Forgotten facts rows containing wikilinks cannot be mutated by remove_link.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        for (sl, target, line) in [
+            (
+                "resurrect",
+                "acme",
+                "| 1 | ~~Alice works at [[acme]]~~ | fact | high | private | notable |  |  |  | forgotten: user |",
+            ),
+            (
+                "forge",
+                "blocked",
+                "| 1 | ~~[[blocked]]~~ | fact | high | private | notable |  |  |  | forgotten: forged |",
+            ),
+        ] {
+            let body = format!("<!-- gbrain:facts:begin -->\n{line}\n<!-- gbrain:facts:end -->\n");
+            local
+                .put_page(PutPageRequest::new(src("people"), slug(sl), sl, body))
+                .unwrap();
+            let err = local
+                .remove_link(
+                    &src("people"),
+                    &slug(sl),
+                    Some(&src("people")),
+                    &slug(target),
+                    "wiki_link",
+                    None,
+                )
+                .unwrap_err();
+            assert_eq!(err.code(), "invalid_params", "{sl}: {err:?}");
+        }
+    }
+
+    // 3. Explicit member_owner_id on invalid nested memory/members/_invalid/notes rejected at put time.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let mut req = PutPageRequest::new(
+            src("team"),
+            slug("memory/members/_invalid/notes"),
+            "Bad",
+            "# Bad",
+        );
+        req.member_owner_id = Some("bob-example".into());
+        assert_eq!(
+            brain.local().put_page(req).unwrap_err().code(),
+            "invalid_params"
+        );
+    }
+}
