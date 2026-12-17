@@ -1,7 +1,0 @@
-**Stream broad vector index-walk candidates and bound speculative widening so unfiltered and broad source-scoped searches avoid PostgreSQL statement timeouts (GST-7032).**
-
-### Fixed
-
-- Changed `indexWalkSql` in `src/core/search/vector-statement.ts` from `WITH ann AS MATERIALIZED` to streaming `ann AS NOT MATERIALIZED` and `walk_hits AS NOT MATERIALIZED`, filtering pages and visibility before sorting surviving `(ann.distance, ann.id)` hits to `innerLimit` and probing only the narrow `INDEX_WALK_CHUNK_COLUMNS` on surviving hits instead of running `SELECT *` over every over-fetched row (GST-7032).
-- Bounded `searchIndexWalk` in `src/core/search/vector-pool.ts` by capping `hnsw.max_scan_tuples` and widened `innerLimit` at `POOL_MAX_SCAN_TUPLES` (20,000) via `indexWalkMaxScanTuples`, keeping speculative widening within the 2,000 ms budget without raising timeouts or spilling early to the pooled vector path (GST-7032).
-- Folded PR A search-outcome telemetry and benchmark follow-ups by classifying non-57014 vector timeouts via `isTimeoutError`, counting repeated non-pool vector arm calls accurately, excluding invalid-date 22007 and 22008 client rejections from runtime failure counts, guarding telemetry row decoding with `Object.hasOwn` and a safe error-code pattern, giving the cross-source benchmark canary its own matching embedding vector, and extending `parsePgTimeoutLog` to classify streaming `WITH ann AS NOT MATERIALIZED` timeouts across deep interleaved logs (GST-7032).
