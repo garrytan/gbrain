@@ -1696,7 +1696,7 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
     await putSealedPage('ops/kw-q-live', 'KW Q Live', 'Live leaf after quarantine.', { date: '2026-01-03T00:00:00Z' });
     await engine.addLink('ops/kw-q-quar', 'ops/kw-q-old', '', 'supersedes', 'frontmatter', 'ops/kw-q-quar');
     await engine.addLink('ops/kw-q-live', 'ops/kw-q-quar', '', 'supersedes', 'frontmatter', 'ops/kw-q-live');
-    const kwQ = await engine.searchKeyword('kwquar771', 5);
+    const kwQ = await engine.searchKeyword('kwquar771', { limit: 5 });
     await stampKeywordSupersession(engine, kwQ, { excludePrivate: false, requireSafeChunks: false });
     expect(kwQ[0]?.superseded).toBeUndefined();
 
@@ -1705,7 +1705,7 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
     await putSealedPage('ops/kw-orig-author', 'KW Orig Author', 'Deleted origin page.', { date: '2026-01-02T00:00:00Z' });
     await engine.addLink('ops/kw-orig-new', 'ops/kw-orig-old', '', 'supersedes', 'frontmatter', 'ops/kw-orig-author');
     await engine.softDeletePage('ops/kw-orig-author');
-    const kwOrig = await engine.searchKeyword('kworig772', 5);
+    const kwOrig = await engine.searchKeyword('kworig772', { limit: 5 });
     await stampKeywordSupersession(engine, kwOrig, { excludePrivate: false, requireSafeChunks: false });
     expect(kwOrig[0]?.superseded).toBeUndefined();
 
