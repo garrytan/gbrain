@@ -57,6 +57,7 @@ import { screenImportContent } from '../import-screen.ts';
 import { isReservedSkillBundlePath } from '../skill-reserved-paths.ts';
 import { loadSyncEligibility, resolveManagedSyncContext, syncExcludePatterns, syncGit, type ManagedSyncContext } from './sync-discovery.ts';
 import { heldGitPaths, readGitHoldRetryPaths, requestGitHoldRetry } from './sync-holds.ts';
+import { readOriginDeletedMarker } from './sync-markers.ts';
 import { readBlobContents, type TreeBlob } from './sync-blobs.ts';
 import { isWindowsColonTarget } from './native-file-target.ts';
 import { danglingLink } from './sync-entry-fault.ts';
@@ -259,6 +260,8 @@ export async function findUnindexedFiles(engine: BrainEngine, sourceId: string, 
         'SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND slug = ANY($2::text[])', [sourceId, slugs])).map(page => page.slug) : []);
       const deleted = new Set(fresh.length ? (await engine.executeRaw<{ source_path: string }>(
         'SELECT source_path FROM pages WHERE source_id=$1 AND deleted_at IS NOT NULL AND source_path = ANY($2::text[])', [sourceId, fresh.map(row => row.origin)])).map(page => page.source_path) : []);
+      // A purged page leaves no row, only its deletion marker; sync keeps that origin deleted exactly as it does a soft-deleted page.
+      for (const row of fresh) if ((await readOriginDeletedMarker(engine, sourceId, incarnation, row.origin))?.kind === 'deleted') deleted.add(row.origin);
       // #7149: a committed symlink's blob is its target path, not page content; it is named as one instead of screened.
       const codes = new Map<string, string>(fresh.filter(row => row.mode === SYMLINK_MODE).map(row => [row.root, 'symlink']));
       const toScreen = fresh.filter(row => row.mode !== SYMLINK_MODE).slice(0, Math.max(0, screenLimit - screened));
