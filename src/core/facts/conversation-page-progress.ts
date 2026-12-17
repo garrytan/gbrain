@@ -408,7 +408,7 @@ export function validateManagedSegmentsPublication(
     if (!isPlainObject(w) || !hasOnlyKeys(w, SOURCE_WINDOW_KEYS)) return 'it carries unexpected fields on a fact source_window anchor';
     try {
       const parsed = parseSourceWindow(w);
-      if (parsed === null || parsed.occurrence_id < 0) return 'it carries a malformed fact source_window anchor';
+      if (parsed === null || parsed.occurrence_id < 0 || parsed.window_ordinal < 0) return 'it carries a malformed fact source_window anchor';
     } catch {
       return 'it carries a malformed fact source_window anchor';
     }
@@ -439,7 +439,7 @@ export function validateManagedSegmentsPublication(
     if (!isPlainObject(m.to) || !hasOnlyKeys(m.to, SOURCE_WINDOW_KEYS)) return 'it carries unexpected fields on a segment move destination';
     try {
       const parsed = parseSourceWindow(m.to);
-      if (parsed === null || parsed.occurrence_id < 0) return 'it carries a malformed segment move destination';
+      if (parsed === null || parsed.occurrence_id < 0 || parsed.window_ordinal < 0) return 'it carries a malformed segment move destination';
     } catch {
       return 'it carries a malformed segment move destination';
     }

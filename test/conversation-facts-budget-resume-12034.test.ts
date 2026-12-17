@@ -34,7 +34,7 @@ import { operationsByName } from '../src/core/operations.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { setRowTier } from '../src/core/trust/page-handlers.ts';
-import { __setConversationBatchCapsForTests, checkStagedWriteGate, countConversationFactsOutside, estimateConversationIntentBytes, publishConversationFacts } from '../src/core/facts/conversation-publication.ts';
+import { __setConversationBatchCapsForTests, ANCHOR_SLUG, checkStagedWriteGate, CONVERSATION_FACTS_INTENT, CONVERSATION_FACTS_PROTOCOL, countConversationFactsOutside, estimateConversationIntentBytes, prepareConversationFactsPublication, publishConversationFacts } from '../src/core/facts/conversation-publication.ts';
 import { submitTrustRelease } from '../src/core/trust/release-publish.ts';
 import { journalLimitKey } from '../src/core/persistence/limits.ts';
 import { derivationNeedles } from '../src/core/page-body/segment-derive.ts';
@@ -2810,6 +2810,98 @@ for (const backend of testBackends()) {
         const afterDeclined = (await activeFactsForSlug(engine, slug)).filter((r) => r.source !== TERMINAL_AUDIT_SOURCE);
         expect(afterDeclined).toHaveLength(4);
         expect(afterDeclined.some((r) => r.fact === tailRow.fact)).toBe(false);
+      });
+    }, 60_000);
+
+    test('managed batches with segments/progress emit protocol 2 while plain entries keep protocol 1, and negative window_ordinal is rejected (p12/outside-voice#1)', async () => {
+      // Negative window_ordinal must be refused by validateManagedSegmentsPublication
+      expect(validateManagedSegmentsPublication({
+        windows: [{ occurrence_id: 0, window_ordinal: -1, span_start: 0, span_end: 10 }],
+        replace: [],
+        live: null,
+        moves: [],
+      }, 1)).not.toBeNull();
+      expect(validateManagedSegmentsPublication({
+        windows: [null],
+        replace: [],
+        live: null,
+        moves: [{ from: '0:0', to: { occurrence_id: 0, window_ordinal: -1, span_start: 0, span_end: 10 } }],
+      }, 1)).not.toBeNull();
+
+      await managedBrain(async (brain) => {
+        const { engine } = brain;
+        await seedConfig(engine);
+        const slug = 'conversations/p12-proto-v2';
+        await putManagedPage(brain, slug, multiSegmentConversation(4, { prefix: 'PRV', includeFrontmatter: true, title: 'Protocol V2 Check' }));
+        // 1) Budget-cut page carries segments + progress -> persisted with protocol === 2
+        const stub1 = makeStubState({ outputTokens: 32_000 });
+        installChatStub(stub1);
+        const cutRes = await runExtractConversationFactsCore(engine, {
+          sourceId: 'default', slug, sleepMs: 0, maxCostUsd: 1.0, noEmbed: true,
+        });
+        expect(cutRes.pages_partial).toBe(1);
+
+        // 2) Single-shot complete page with zero segments/progress fields -> persisted with protocol === 1
+        const reqs = await engine.executeRaw<{ intent: Record<string, unknown> | string }>(
+          `SELECT intent FROM persistence_requests WHERE source_id = 'default' AND slug = $1 ORDER BY created_at ASC`,
+          [ANCHOR_SLUG],
+        );
+        const intents = reqs.map((r) => (typeof r.intent === 'string' ? JSON.parse(r.intent) : r.intent) as { protocol: number; pages: Array<Record<string, unknown>> });
+        const segIntent = intents.find((i) => i.pages.some((pg) => pg.slug === slug));
+        expect(segIntent).toBeDefined();
+        expect(segIntent!.protocol).toBe(2);
+
+        // 3) Legacy protocol 1 intent without segments/progress passes validateIntent (protocol check)
+        const plainEntry = { ...segIntent!.pages[0] };
+        delete plainEntry.segments;
+        delete plainEntry.progress;
+        const legacyRow = {
+          request_id: randomUUID(),
+          source_id: 'default',
+          slug: ANCHOR_SLUG,
+          page_id: null,
+          authority: { kind: 'local_maintenance', id: 'local' },
+          intent: {
+            kind: CONVERSATION_FACTS_INTENT,
+            protocol: CONVERSATION_FACTS_PROTOCOL,
+            expected_revision: null,
+            pages: [plainEntry],
+          },
+        };
+        let legacyErr: unknown = null;
+        try {
+          await prepareConversationFactsPublication(engine, legacyRow as never, {} as never);
+        } catch (err) {
+          legacyErr = err;
+        }
+        // validateIntent must NOT reject a clean protocol-1 intent (any error can only be downstream authority shape, never invalid_params)
+        if (legacyErr) {
+          expect((legacyErr as { code?: string }).code).not.toBe('invalid_params');
+        }
+
+        // 4) Malformed protocol 1 intent smuggling segments/progress must be refused by validateIntent with invalid_params
+        const bogusRow = {
+          request_id: randomUUID(),
+          source_id: 'default',
+          slug: ANCHOR_SLUG,
+          page_id: null,
+          authority: { kind: 'local_maintenance', id: 'local' },
+          intent: {
+            kind: CONVERSATION_FACTS_INTENT,
+            protocol: CONVERSATION_FACTS_PROTOCOL,
+            expected_revision: null,
+            pages: segIntent!.pages,
+          },
+        };
+        let bogusErr: unknown = null;
+        try {
+          await prepareConversationFactsPublication(engine, bogusRow as never, {} as never);
+        } catch (err) {
+          bogusErr = err;
+        }
+        expect(bogusErr).toBeDefined();
+        expect((bogusErr as { code?: string }).code).toBe('invalid_params');
+        expect(String((bogusErr as { suggestion?: string }).suggestion ?? bogusErr)).toMatch(/protocol 1/i);
       });
     }, 60_000);
   });

@@ -103,6 +103,7 @@ import { CONVERSATION_SLOT_SQL, valueHash } from '../chronicle/ontology.ts';
 
 export const CONVERSATION_FACTS_INTENT = 'managed_maintenance_conversation_facts';
 export const CONVERSATION_FACTS_PROTOCOL = 1;
+export const CONVERSATION_FACTS_SEGMENTED_PROTOCOL = 2;
 export { CONVERSATION_FACTS_SOURCE_PREFIX };
 /** The request slug of every conversation-facts batch: a dot-led segment, which no page slug may have. */
 export const ANCHOR_SLUG = '.maintenance/conversation-facts';
@@ -282,7 +283,10 @@ async function unspentBatch(engine: BrainEngine, authority: MaintenanceAuthority
   const { principal, sourceId, sourceIncarnation } = authority.writer;
   for (let raise = 0; ; raise++) {
     const members = pages.map(entry => ({ ...entry, attempt: entry.attempt + raise }));
-    const intent: ConversationFactsIntent = { kind: CONVERSATION_FACTS_INTENT, protocol: CONVERSATION_FACTS_PROTOCOL, expected_revision: null, pages: members };
+    const protocol = members.some(entry => entry.segments !== undefined || entry.progress !== undefined)
+      ? CONVERSATION_FACTS_SEGMENTED_PROTOCOL
+      : CONVERSATION_FACTS_PROTOCOL;
+    const intent: ConversationFactsIntent = { kind: CONVERSATION_FACTS_INTENT, protocol, expected_revision: null, pages: members };
     const requestId = batchRequestId(sourceIncarnation, members);
     const [spent] = await engine.executeRaw<{ request_id: string }>(`SELECT request_id::text AS request_id FROM persistence_requests
       WHERE principal_kind=$1 AND principal_id=$2 AND request_id=$3::uuid AND (digest<>$4 OR (compacted AND state<>'committed'))`,
@@ -476,8 +480,12 @@ function invalid(row: WriteRequest, cause: string): OperationError {
 /** The batch envelope; a malformed envelope fails the whole request (deterministic). */
 function validateIntent(row: WriteRequest): ConversationFactsIntent {
   const p = row.intent as ConversationFactsIntent | null;
-  if (!p || p.kind !== CONVERSATION_FACTS_INTENT || p.protocol !== CONVERSATION_FACTS_PROTOCOL) throw invalid(row, 'carries a protocol this gbrain version does not publish (likely queued by another release)');
+  const supportedProtocol = p?.protocol === CONVERSATION_FACTS_PROTOCOL || p?.protocol === CONVERSATION_FACTS_SEGMENTED_PROTOCOL;
+  if (!p || p.kind !== CONVERSATION_FACTS_INTENT || !supportedProtocol) throw invalid(row, 'carries a protocol this gbrain version does not publish (likely queued by another release)');
   if (row.slug !== ANCHOR_SLUG || row.page_id !== null || !Array.isArray(p.pages) || !p.pages.length) throw invalid(row, 'does not carry a batch of pages');
+  if (p.protocol === CONVERSATION_FACTS_PROTOCOL && p.pages.some(entry => entry?.segments !== undefined || entry?.progress !== undefined)) {
+    throw invalid(row, 'carries segmented or progress fields under protocol 1');
+  }
   const slugs = p.pages.map(entry => entry?.slug);
   if (slugs.some(slug => typeof slug !== 'string' || !slug || slug === ANCHOR_SLUG) || new Set(slugs).size !== slugs.length) throw invalid(row, 'names a page twice or names no page');
   return p;
