@@ -48,6 +48,7 @@ import {
 import {
   DEFAULT_E2E_TOPOLOGY_PROFILE,
   assertDistinctPgBouncerEndpoints,
+  buildIsolatedBenchWorkerEnv,
   normalizePgEndpoint,
   probeKeywordProjectionLeg,
   topologyProfileFromEnv,
@@ -414,7 +415,7 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
         const readyFile = join(home, 'worker-ready-' + w + '-' + randomUUID().slice(0, 8));
         // diff-guard-ok: bounded worker fan-out (profile.jobWorkers <= 8)
         const proc = Bun.spawn([
-          'bun', 'scripts/bench/pooled-pg-topology-regression.ts',
+          'bun', '--no-env-file', 'scripts/bench/pooled-pg-topology-regression.ts',
           '--job-worker',
           '--worker-id', String(w),
           '--dims', String(profile.dims),
@@ -425,13 +426,7 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
           '--worker-pause-ms', String(profile.workerPauseMs),
         ], {
           cwd: REPO_ROOT,
-          env: {
-            ...process.env,
-            GBRAIN_HOME: home,
-            GBRAIN_BENCH_WORKER_DB_URL: pooledDbUrl,
-            GBRAIN_DIRECT_DATABASE_URL: directDbUrl,
-            GBRAIN_DIRECT_POOL_SIZE: String(profile.directPoolMax),
-          },
+          env: buildIsolatedBenchWorkerEnv(process.env, home, pooledDbUrl, directDbUrl, profile.directPoolMax),
           stdout: 'pipe',
           stderr: 'pipe',
         });

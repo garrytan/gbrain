@@ -50,6 +50,7 @@ import {
 } from './search-outcome-baseline-lib.ts';
 import {
   DEFAULT_BENCH_TOPOLOGY_PROFILE,
+  assertDistinctPgBouncerEndpoints,
   buildIsolatedBenchE2eEnv,
   buildIsolatedBenchWorkerEnv,
   parsePgDeadlockLog,
@@ -503,6 +504,7 @@ try {
     }
     assertSafeE2eDatabaseUrl(directAdminUrl);
     assertSafeE2eDatabaseUrl(pooledBaseUrl);
+    assertDistinctPgBouncerEndpoints(pooledBaseUrl, directAdminUrl);
   }
 
   if (RUN_E2E) {
@@ -549,10 +551,18 @@ try {
         GBRAIN_DIRECT_DATABASE_URL: process.env.GBRAIN_DIRECT_DATABASE_URL,
         GBRAIN_DIRECT_POOL_SIZE: process.env.GBRAIN_DIRECT_POOL_SIZE,
         GBRAIN_DISABLE_DIRECT_POOL: process.env.GBRAIN_DISABLE_DIRECT_POOL,
+        GBRAIN_PREPARE: process.env.GBRAIN_PREPARE,
+        PGMAX_PIPELINE: process.env.PGMAX_PIPELINE,
+        GBRAIN_AUDIT_DIR: process.env.GBRAIN_AUDIT_DIR,
+        GBRAIN_SYNC_FAILURES_DIR: process.env.GBRAIN_SYNC_FAILURES_DIR,
       };
       delete process.env.DATABASE_URL;
       delete process.env.GBRAIN_DATABASE_URL;
       delete process.env.GBRAIN_DISABLE_DIRECT_POOL;
+      delete process.env.GBRAIN_PREPARE;
+      delete process.env.PGMAX_PIPELINE;
+      delete process.env.GBRAIN_AUDIT_DIR;
+      delete process.env.GBRAIN_SYNC_FAILURES_DIR;
       process.env.GBRAIN_HOME = tempDir;
       process.env.GBRAIN_DIRECT_DATABASE_URL = directDbUrl.toString();
       process.env.GBRAIN_DIRECT_POOL_SIZE = String(profile.directPoolMax);

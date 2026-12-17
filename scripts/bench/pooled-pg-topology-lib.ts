@@ -613,7 +613,9 @@ export async function probeKeywordProjectionLeg(
 
 export function normalizePgEndpoint(rawUrl: string): string {
   const parsed = new URL(rawUrl);
-  const host = parsed.hostname.toLowerCase();
+  const queryHost = parsed.searchParams.get('host')?.trim();
+  const rawHost = (queryHost && queryHost.length > 0 ? queryHost : parsed.hostname).toLowerCase();
+  const host = rawHost === 'localhost' || rawHost === '::1' || rawHost === '[::1]' ? '127.0.0.1' : rawHost;
   const port = parsed.port || '5432';
   return host + ':' + port;
 }
@@ -647,6 +649,10 @@ export function buildIsolatedBenchE2eEnv(
   delete env.GBRAIN_DATABASE_URL;
   delete env.GBRAIN_DIRECT_DATABASE_URL;
   delete env.GBRAIN_DISABLE_DIRECT_POOL;
+  delete env.GBRAIN_PREPARE;
+  delete env.PGMAX_PIPELINE;
+  delete env.GBRAIN_AUDIT_DIR;
+  delete env.GBRAIN_SYNC_FAILURES_DIR;
   return env;
 }
 
@@ -667,6 +673,10 @@ export function buildIsolatedBenchWorkerEnv(
   delete env.DATABASE_URL;
   delete env.GBRAIN_DATABASE_URL;
   delete env.GBRAIN_DISABLE_DIRECT_POOL;
+  delete env.GBRAIN_PREPARE;
+  delete env.PGMAX_PIPELINE;
+  delete env.GBRAIN_AUDIT_DIR;
+  delete env.GBRAIN_SYNC_FAILURES_DIR;
   return env;
 }
 
