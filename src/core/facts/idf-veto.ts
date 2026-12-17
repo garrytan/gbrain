@@ -131,8 +131,8 @@ export const IDF_STOPWORDS: ReadonlySet<string> = new Set([
 const OPERATOR_RE = /(?<![!<>=])(?:<=|>=|===|!==|==|!=|<(?!-(?!\d))|(?<!-)>)(?![=<>])/g;
 const OPERAND_STOP_RE = /[\s;,!<>=]/;
 const SIGNED_NUMBER_CORE_RE = /[+-]?[$€£¥]?\d[\d,.:/-]*/g;
-const SIGNED_UNIT_WORD_RE = /^(?:percent|bn|k|m|b)(?![\p{L}\p{N}])/u;
-const SIGNED_ALPHA_SUFFIX_RE = /^[a-z]+/;
+const SIGNED_UNIT_WORD_RE = /^(?:percent|bn|k|m|b)\b(?![\p{L}\p{N}])/u;
+const SIGNED_SEP_CHARS = ',.:/-';
 const UNI_WORD_CHAR_RE = /[\p{L}\p{N}]/u;
 const NEGATIVE_ZERO_RE = /^-[$€£¥]?0+(?:\.0+)?(?:[a-z]+|%)?$/i;
 
@@ -326,12 +326,13 @@ function hasAngleUrlScheme(text: string, from: number, to: number): boolean {
 
 function isAngleBracketWrapper(text: string, op: string, start: number, end: number): boolean {
   if (op === '<') {
-    const close = text.indexOf('>', end);
-    if (close <= end || !hasAngleUrlScheme(text, end, close)) return false;
-    for (let i = end; i < close; i++) {
-      if (/\s/.test(text[i]!)) return false;
+    if (!hasAngleUrlScheme(text, end, text.length)) return false;
+    for (let i = end; i < text.length; i++) {
+      const ch = text[i]!;
+      if (ch === '>') return hasAngleUrlScheme(text, end, i);
+      if (ch === '<' || /\s/.test(ch)) return false;
     }
-    return true;
+    return false;
   }
   if (op === '>') {
     let i = start - 1;
@@ -385,14 +386,19 @@ export function countNegativeNumbers(text: string): Map<string, number> {
   while ((m = SIGNED_NUMBER_CORE_RE.exec(norm)) !== null) {
     let raw = m[0];
     const start = m.index;
-    if ((raw[0] === '+' || raw[0] === '-') && start > 0 && UNI_WORD_CHAR_RE.test(norm[start - 1]!)) {
-      raw = raw.slice(1);
+    if (!raw.startsWith('-')) continue;
+    if (start > 0 && UNI_WORD_CHAR_RE.test(norm[start - 1]!)) continue;
+    let end = start + raw.length;
+    const firstDigitIdx = raw[1]! >= '0' && raw[1]! <= '9' ? 1 : 2;
+    let aEnd = end;
+    while (aEnd < norm.length) {
+      const code = norm.charCodeAt(aEnd);
+      if (code < 97 || code > 122) break;
+      aEnd++;
     }
-    let end = start + m[0].length;
-    const alpha = SIGNED_ALPHA_SUFFIX_RE.exec(norm.slice(end, end + 64));
-    if (alpha && (end + alpha[0].length >= norm.length || !UNI_WORD_CHAR_RE.test(norm[end + alpha[0].length]!))) {
-      raw += alpha[0];
-      end += alpha[0].length;
+    if (aEnd > end && (aEnd >= norm.length || !UNI_WORD_CHAR_RE.test(norm[aEnd]!))) {
+      raw += norm.slice(end, aEnd);
+      end = aEnd;
     } else {
       let wsEnd = end;
       while (wsEnd < norm.length && /\s/.test(norm[wsEnd]!)) wsEnd++;
@@ -407,8 +413,14 @@ export function countNegativeNumbers(text: string): Map<string, number> {
         }
       }
     }
-    if (end < norm.length && UNI_WORD_CHAR_RE.test(norm[end]!)) continue;
-    if (!raw.startsWith('-')) continue;
+    if (end < norm.length && UNI_WORD_CHAR_RE.test(norm[end]!)) {
+      // Linear single-pass equivalent of backtracking [\d,.:/-]* for (?![\p{L}\p{N}]):
+      // find the rightmost separator in raw after the first digit so the char after the slice is non-alphanumeric.
+      let sepIdx = raw.length - 1;
+      while (sepIdx > firstDigitIdx && !SIGNED_SEP_CHARS.includes(raw[sepIdx]!)) sepIdx--;
+      if (sepIdx <= firstDigitIdx) continue;
+      raw = raw.slice(0, sepIdx);
+    }
     const token = normalizeSignedNumber(raw);
     if (!token.startsWith('-')) continue;
     counts.set(token, (counts.get(token) ?? 0) + 1);

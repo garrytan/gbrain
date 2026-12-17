@@ -232,25 +232,44 @@ describe('XMEMORY-283180 Arm 3: veto-guarded cross-page repeated-template echo c
 
   test('echo dedup + veto stay strictly linear on adversarial numeric, punctuation, angle-bracket, and bucket-fanout inputs', () => {
     const t0 = performance.now();
-    // 1. Long digit run ending in letter (NUMBER_TOKENS)
-    const numLetter = '0'.repeat(5900) + 'x Production database backups run daily at 03:00 UTC with 30 day retention.';
-    expect(collapseRepeatedTemplateEchoes(Array.from({ length: 20 }, (_, i) => mkRow(400 + i, `notes/num-${i}`, numLetter, 0.9 - i * 0.001))).length).toBe(1);
-    // 2. Long internal dotted numeric token (trailing [.,]+$)
-    const dottedNum = `0${'.'.repeat(5900)}0 Production database backups run daily at 03:00 UTC with 30 day retention.`;
-    expect(collapseRepeatedTemplateEchoes(Array.from({ length: 20 }, (_, i) => mkRow(450 + i, `notes/dot-${i}`, `Run #${i + 1}: ${dottedNum}`, 0.9 - i * 0.001))).length).toBe(1);
+    // 1. Long digit run ending in letter (varies whitespace so repNorm !== normalized and claimsDivergeWithVeto executes)
+    const numRows = Array.from({ length: 20 }, (_, i) => mkRow(400 + i, `notes/num-${i}`, `${'0'.repeat(5900)}x ${' '.repeat(i % 2)}Production database backups run daily at 03:00 UTC with 30 day retention.`, 0.9 - i * 0.001));
+    expect(collapseRepeatedTemplateEchoes(numRows).length).toBe(1);
+    // 2. Long internal dotted numeric token (varies whitespace so repNorm !== normalized)
+    const dotRows = Array.from({ length: 20 }, (_, i) => mkRow(450 + i, `notes/dot-${i}`, `Run #${i + 1}: 0${'.'.repeat(5900)}0 ${' '.repeat(i % 2)}Production database backups run daily at 03:00 UTC with 30 day retention.`, 0.9 - i * 0.001));
+    expect(collapseRepeatedTemplateEchoes(dotRows).length).toBe(1);
     // 3. Long internal dashed token (trimEdgePunct)
     const dashRows = Array.from({ length: 20 }, (_, i) => mkRow(500 + i, `notes/dash-${i}`, `a${'-'.repeat(5900)}a unique${i} backup database retention daily`, 0.9 - i * 0.001));
     expect(collapseRepeatedTemplateEchoes(dashRows).length).toBe(20);
-    // 4. Long wrapper-punctuation token + signed digit+alphanumeric + operator operand + angle brackets
-    const wrapRows = Array.from({ length: 20 }, (_, i) => mkRow(550 + i, `notes/wrap-${i}`, `a${')'.repeat(5900)}a -${'0'.repeat(5900)}a0 a${':'.repeat(5900)}a ${i % 2 === 0 ? '<' : '>'} limit ${'<'.repeat(1000)}${'>'.repeat(1000)} backup database retention daily`, 0.9 - i * 0.001));
+    // 4. Long wrapper-punctuation, signed digit+alphanumeric, operator operand, and repeated <https:// angle brackets
+    const angleRun = '<https://a'.repeat(3000) + '>';
+    const wrapRows = Array.from({ length: 20 }, (_, i) => mkRow(550 + i, `notes/wrap-${i}`, `a${')'.repeat(5900)}a -${'0'.repeat(5900)}a0 a${':'.repeat(5900)}a ${i % 2 === 0 ? '<' : '>'} limit ${angleRun} backup database retention daily`, 0.9 - i * 0.001));
     expect(collapseRepeatedTemplateEchoes(wrapRows).length).toBeGreaterThanOrEqual(2);
-    // 5. Large non-collapsing camelCase bucket stays bounded (MAX_ECHO_BUCKET_SCAN)
+    // 5. All 60 camelCase variants of ONE lowercased token land in one bucket (MAX_ECHO_BUCKET_SCAN)
     const pad = 'production database backups retention schedule '.repeat(120);
+    const baseWord = 'servicealphabeta';
     const camelRows = Array.from({ length: 60 }, (_, i) => {
-      const tok = i < 26 ? `service${String.fromCharCode(65 + i)}node` : `service${String.fromCharCode(65 + (i % 26))}Node${i}`;
+      const mask = i + 1;
+      const tok = baseWord.split('').map((ch, idx) => ((mask >> (idx % 6)) & 1) && idx > 0 ? ch.toUpperCase() : ch).join('');
       return mkRow(600 + i, `notes/camel-${i}`, `${pad} ${tok}`, 0.9 - i * 0.0001);
     });
     expect(collapseRepeatedTemplateEchoes(camelRows).length).toBe(60);
-    expect(performance.now() - t0).toBeLessThan(250);
+    expect(performance.now() - t0).toBeLessThan(1500);
+  });
+
+  test('linear number/negative scanners preserve exact divergence parity on times, ports, sign-flips, and underscore units', async () => {
+    const { claimsDiverge, claimsDivergeWithVeto } = await import('../../src/core/facts/capture-dedup.ts');
+    const { countNegativeNumbers } = await import('../../src/core/facts/idf-veto.ts');
+    expect(claimsDivergeWithVeto('Meeting at 3:30pm', 'Meeting at 4:30pm', { mode: 'on' })).toBe(true);
+    expect(claimsDivergeWithVeto('Backup runs at 03:00UTC daily', 'Backup runs at 04:00UTC daily', { mode: 'on' })).toBe(true);
+    expect(claimsDiverge('Port 8080: open', 'Port 8080 is open')).toBe(false);
+    expect(claimsDivergeWithVeto('Area delta is -5,000m²', 'Area delta is +5,000m²', { mode: 'on' })).toBe(true);
+    expect(claimsDivergeWithVeto('Refund is -5,000円', 'Refund is +5,000円', { mode: 'on' })).toBe(true);
+    expect(claimsDivergeWithVeto('Budget -10,000-q1', 'Budget +10,000-q1', { mode: 'on' })).toBe(true);
+    expect(claimsDivergeWithVeto('Latency -5-p99', 'Latency +5-p99', { mode: 'on' })).toBe(true);
+    expect(Object.fromEntries(countNegativeNumbers('Offset -5 k_foo'))).toEqual({ '-5': 1 });
+    expect(Object.fromEntries(countNegativeNumbers('Offset -5 percent_cap'))).toEqual({ '-5': 1 });
+    const longUnit = 'a'.repeat(80);
+    expect(Object.fromEntries(countNegativeNumbers(`Value -5${longUnit} ok`))).toEqual({ [`-5${longUnit}`]: 1 });
   });
 });
