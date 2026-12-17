@@ -3,7 +3,7 @@ import { isConsumerDateGroundingOn } from '../facts/extract.ts';
 import { maintenancePreflight, publishMaintenancePage, type MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 import { reportFileHolds, reverseWriteDreamRefs, writeDreamPageFile } from './derived-write-through.ts';
 import { emptySessionSourceRouting, withSessionSourceRouting, type SessionSourceRouting } from './synthesize-source-routing.ts';
-import { deferPublishOrThrow, finishDeferredPostprocess, loadCommittedOutputsOrDefer, postprocessManagedSynthesis, withPostprocessConflicts, withPublishPending, type PostprocessConflict, type RetainedOutput } from './synthesize-postprocess.ts';
+import { deferPublishOrThrow, finishDeferredPostprocess, isNonPublicOutput, isWorldVisibleOutput, loadCommittedOutputsOrDefer, postprocessManagedSynthesis, withPostprocessConflicts, withPublishPending, type PostprocessConflict, type RetainedOutput } from './synthesize-postprocess.ts';
 /**
  * Synthesize phase (v0.23; #4152 two-stage cascade) — conversation-to-brain
  * pipeline. Cheap-model triage gates frontier-model synthesis:
@@ -1142,7 +1142,7 @@ async function runPhaseSynthesizeInner(
     const jobsWithPages = new Set<number>();
     const committedOutputs = maintenance ? await loadCommittedOutputsOrDefer(engine, maintenance, childIds, { jobRawSource, transcripts: worthProcessing, signal: opts.signal }) : undefined;
     let writtenRefs = withTranscriptSeats(await collectChildPutPageSlugs(engine, childIds, chunkInfo, cycleSourceId, jobRawSource, jobsWithPages, committedOutputs?.outputs), worthProcessing);
-    let finalizedRefs = writtenRefs;
+    let finalizedRefs = writtenRefs, summaryExcludedSlugs = new Set<string>();
 
     // Grounding gate: verify every page the children wrote (whole page when
     // created this run, new units only otherwise), BEFORE the provenance
@@ -1156,8 +1156,7 @@ async function runPhaseSynthesizeInner(
     if (maintenance) {
       const processed = await postprocessManagedSynthesis(engine, maintenance, writtenRefs, childIds, jobRawSource,
         worthProcessing, { cycleDate: summaryDate, quoteVerify: config.quoteVerify, sinceByTranscript, signal: opts.signal, grounding, committedOutputs, meetingTranscriptsDir: config.meetingTranscriptsDir });
-      writtenRefs = processed.writtenRefs;
-      finalizedRefs = processed.finalizedRefs;
+      [writtenRefs, finalizedRefs, summaryExcludedSlugs] = [processed.writtenRefs, processed.finalizedRefs, processed.summaryExcludedSlugs ?? new Set<string>()];
       [publishPending, postprocessConflicts, postprocessDeferral] = [processed.pending, processed.conflicts, processed.deferral];
       quoteVerifyStats = config.quoteVerify ? processed.stats : null;
     } else if (config.quoteVerify && writtenRefs.length > 0) {
@@ -1173,6 +1172,7 @@ async function runPhaseSynthesizeInner(
 
     if (!maintenance) writtenRefs = await withTranscriptTaint(engine, writtenRefs, worthProcessing, config.meetingTranscriptsDir);
     if (!maintenance) await stampDreamProvenance(engine, writtenRefs, summaryDate, opts.signal);
+    if (!maintenance) for (const r of finalizedRefs) if (await isNonPublicOutput(engine, r.source_id, r.slug)) summaryExcludedSlugs.add(r.slug);
 
     // Dual-write: reverse-render each DB row → markdown file.
     const fileHolds: string[] = [];
@@ -1181,9 +1181,11 @@ async function runPhaseSynthesizeInner(
 
     const summarySlug = buildDreamSummarySlug(config.outputRoot, summaryDate);
     const writtenSlugs = writtenRefs.map(r => r.slug);
-    if (SUMMARY_SLUG_RE.test(summarySlug) && !publishPending) {
-      const preserveSummary = !writtenRefs.length && await engine.readPageSnapshot(summarySlug, { sourceId: cycleSourceId });
-      if (!preserveSummary) await writeSummaryPage(engine, brainDir, summarySlug, summaryDate, finalizedRefs.map(r => r.slug), childOutcomes, cycleSourceId, opts.signal, maintenance, summaryRevision)
+    const summarySlugs = (summaryExcludedSlugs.size ? finalizedRefs.filter(r => !summaryExcludedSlugs.has(r.slug)) : finalizedRefs).map(r => r.slug);
+    const summaryWrittenCount = summaryExcludedSlugs.size ? writtenRefs.filter(r => !summaryExcludedSlugs.has(r.slug)).length : writtenRefs.length;
+    if (SUMMARY_SLUG_RE.test(summarySlug) && !publishPending && !(summaryExcludedSlugs.size > 0 && !summarySlugs.length)) {
+      const preserveSummary = !summaryWrittenCount && await engine.readPageSnapshot(summarySlug, { sourceId: cycleSourceId });
+      if (!preserveSummary) await writeSummaryPage(engine, brainDir, summarySlug, summaryDate, summarySlugs, childOutcomes, cycleSourceId, opts.signal, maintenance, summaryRevision)
         .then(held => held && fileHolds.push(held), (e: unknown) => { deferPublishOrThrow(e, summarySlug); publishPending++; });
     }
 
@@ -3097,7 +3099,7 @@ async function writeSummaryPage(
   const linked = new Set(writtenSlugs);
   const earlierRuns = (await engine.getPage(summarySlug, { sourceId }))?.compiled_truth ?? '';
   for (const [, slug] of earlierRuns.matchAll(/^- \[\[([^\]|#]+)\]\]$/gm)) {
-    if (slug !== summarySlug && !linked.has(slug!) && await engine.getPage(slug!, { sourceId })) linked.add(slug!);
+    if (slug !== summarySlug && !linked.has(slug!) && await isWorldVisibleOutput(engine, sourceId, slug!)) linked.add(slug!);
   }
   const fromEarlierRuns = linked.size - new Set(writtenSlugs).size;
 

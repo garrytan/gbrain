@@ -6,7 +6,8 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MinionHandler } from '../types.ts';
 import { loadConfig, loadConfigWithEngine } from '../../config.ts';
 import type { FactsBackstopResult } from '../../facts/backstop.ts';
-import { JobDeferredError, UnrecoverableError } from '../errors.ts';
+import { JobDeferredError, JobRefusedError, UnrecoverableError } from '../errors.ts';
+import { jobRefusal } from '../refusal.ts';
 import { ERROR_CATALOGUE } from '../../error-catalogue.ts';
 import { readManagedMode } from '../../persistence/managed-mode.ts';
 import { withRemoteCaller } from '../../remote-caller.ts';
@@ -61,11 +62,33 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
     const refuse = async (err: unknown): Promise<never> => {
       const { writeFactsAbsorbFailure, writeRefusalCode, DETERMINISTIC_WRITE_REFUSALS } = await import('../../facts/absorb-log.ts');
       await writeFactsAbsorbFailure(engine, slug, err, sourceId);
+      const attr = err instanceof Error ? (err as unknown as Record<symbol, unknown>)[Symbol.for('gbrain.factsRefusalAttribution')] as {
+        target_slug?: string;
+        target_request_id?: string;
+        original_request_id?: string | null;
+        reason?: string | null;
+      } | undefined : undefined;
+      const attrSuffix = attr?.target_slug
+        ? ` (${[
+            `target=${attr.target_slug}`,
+            ...(attr.reason ? [`reason=${attr.reason}`] : []),
+            ...(attr.target_request_id ? [`request_id=${attr.target_request_id}`] : []),
+            ...(attr.original_request_id ? [`original_request_id=${attr.original_request_id}`] : []),
+          ].join(', ')})`
+        : '';
       // #5362: a deterministic write refusal goes straight to dead; retrying re-runs inference before the same refusal.
       const refusal = writeRefusalCode(err);
       if (refusal && DETERMINISTIC_WRITE_REFUSALS.includes(refusal)) {
-        throw new UnrecoverableError(`facts_absorb_write_refused (${refusal}): ${(err as Error).message} Not retried. ` +
-          `Fix the cause (gbrain sources writer status ${sourceId}), then gbrain jobs retry ${job.id}. See ${ERROR_CATALOGUE.facts_absorb_write_refused.docs}`);
+        const baseMsg = (err as Error).message;
+        const msg = `facts_absorb_write_refused (${refusal}): ${baseMsg} Not retried. ` +
+          `Fix the cause (gbrain sources writer status ${sourceId}), then gbrain jobs retry ${job.id}. See ${ERROR_CATALOGUE.facts_absorb_write_refused.docs}` +
+          (attrSuffix && !baseMsg.includes(`target=${attr!.target_slug}`) ? attrSuffix : '');
+        const structured = attr?.target_slug ? jobRefusal(err) : null;
+        if (structured) throw new JobRefusedError({ ...structured, message: msg });
+        throw new UnrecoverableError(msg);
+      }
+      if (attrSuffix && err instanceof Error && !err.message.includes(`target=${attr!.target_slug}`)) {
+        err.message = `${err.message}${attrSuffix}`;
       }
       throw err;
     };
