@@ -588,7 +588,7 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
   }
   prepared.scrubbedDerived = derivedScrub;
   if (!retention && derivedScrub.tombstonedFactIds.length) {
-    noteBelief({ kind: 'purged', table: 'facts', ids: derivedScrub.tombstonedFactIds, request: row.id });
+    noteBelief({ kind: 'purged', table: 'facts', ids: derivedScrub.tombstonedFactIds, request: row.id, markPurged: true });
   }
   for (const hash of derivedScrub.tombstonedHashes) {
     if (!inventory.fps.includes(hash)) inventory.fps.push(hash);

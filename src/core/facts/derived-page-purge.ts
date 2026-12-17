@@ -210,7 +210,7 @@ export async function filterSameSourceDerivedFactRows(
   const rows = await readDerivedFactSummariesFromRows(engine, sourceId, derivedRows, purgedFactIds);
   if (!rows.length) return [];
   const keep = new Set(rows.map(r => r.id));
-  return derivedRows.filter(r => r.table === 'facts' && keep.has(r.id));
+  return derivedRows.filter(r => r.table === 'facts' && /^\d+$/.test(r.id) && keep.has(String(Number(r.id))));
 }
 
 /**
