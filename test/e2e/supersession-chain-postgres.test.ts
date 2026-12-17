@@ -235,7 +235,7 @@ run('GST-6937 Track B (Postgres 16 E2E + EXPLAIN plan proof)', () => {
       const pgPrePriv = await withCallerAccess({ identity: ['member:bob'] }, () =>
         hybridSearch(engine, 'pgacl909 timeout', { limit: 5, excludePrivate: true, requireSafeChunks: true, useCache: false, supersessionPromote: true, _embeddingOptedOut: true }),
       );
-      await importFromContent(engine, 'notes/pg-acl-priv', '---\ndate: 2026-01-10\nvisibility: private\nreadable_by: [member:alice]\n---\n# Secret PG Override\n\nTimeout is 999s.', { noEmbed: true });
+      await importFromContent(engine, 'notes/pg-acl-priv', '---\ndate: 2026-01-10\nreadable_by:\n  - member:alice\n---\n# Secret PG Override\n\nTimeout is 999s.', { noEmbed: true });
       await engine.addLink('notes/pg-acl-priv', 'notes/pg-acl-orig', '', 'supersedes', 'frontmatter', 'notes/pg-acl-priv');
       _resetSupersedeProbeForTests();
       const pgPostPriv = await withCallerAccess({ identity: ['member:bob'] }, () =>
