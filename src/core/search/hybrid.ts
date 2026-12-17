@@ -827,12 +827,11 @@ async function readSupersededBy(
   const supersededBy = new Map<number, string>();
   if (results.length === 0) return supersededBy;
   if (!(await hasAnySupersedeEdges(engine))) return supersededBy;
-  const useLegacy = usesLegacySupersedingSlugs(engine);
   try {
     const resolved = await resolveSupersessionGraph({
       results,
       promoteEnabled: false,
-      multiHop: !useLegacy,
+      multiHop: false,
       fetchEdges: async (ids) => (await fetchSupersedingEdgesFromEngine(engine, ids, policy)).edges,
     });
     return resolved.supersededBy;

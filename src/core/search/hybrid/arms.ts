@@ -205,6 +205,8 @@ export function buildPostFusionOpts(req: HybridRequest): PostFusionOpts {
     requireSafeChunks: opts?.requireSafeChunks,
     takesHoldersAllowList: opts?.takesHoldersAllowList,
     ...(req.searchOpts.beforeDate ? { beforeDate: req.searchOpts.beforeDate, beforeDateInclusive: req.searchOpts.beforeDateInclusive } : {}),
+    minTrust: opts?.minTrust,
+    suppressFlagged: opts?.suppressFlagged,
     applyBacklinks: true,
     salience: salienceMode,
     recency: recencyMode,
