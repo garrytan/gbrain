@@ -1839,51 +1839,49 @@ for (const backend of testBackends()) {
           source: 'mcp:remember',
           visibility: 'world',
         }, { source_id: 'oo-src' });
-        const ooRelink = await loadRelinkCandidates(engine, { sourceId: 'oo-src', dryRun: true });
+        const ooRelink = await loadRelinkCandidates(engine, { sourceId: 'oo-src', dryRun: true, config: {} as GBrainConfig });
         expect(ooRelink.rows.some(r => r.id === Number(ooLoose.id))).toBe(true);
 
         // Visibility-widening guards recognize legitimate active world copies on owner-only & folder-ruled pages
-        await withWriteTrust(engine, { tier: 'operator_curated', origin: 'cli:remember' }, async () => {
-          await engine.insertFact({
+        await withWriteTrust(engine, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, async () => {
+          const ooPriv = await engine.insertFact({
             entity_slug: 'people/bob-example',
             fact: 'PASS9_SAME_CLAIM_OO',
             source: 'manual',
             visibility: 'private',
-            source_markdown_slug: 'people/bob-example',
           }, { source_id: 'oo-src' });
-          await engine.insertFact({
+          const ooWorld = await engine.insertFact({
             entity_slug: 'people/bob-example',
             fact: 'PASS9_SAME_CLAIM_OO',
             source: 'manual',
             visibility: 'world',
-            source_markdown_slug: 'people/bob-example',
           }, { source_id: 'oo-src' });
+          await engine.executeRaw(`UPDATE facts SET source_markdown_slug = 'people/bob-example' WHERE id IN ($1, $2)`, [Number(ooPriv.id), Number(ooWorld.id)]);
         });
         const restatedOo = await restatedPrivateCopy(engine, 'oo-src', 'PASS9_SAME_CLAIM_OO', 'people/bob-example', 'agent_written');
         expect(restatedOo).toBeNull();
-        const trustedOo = await withWriteTrust(engine, { tier: 'agent_written', origin: 'mcp:put_page' }, () =>
+        const trustedOo = await withWriteTrust(engine, { tier: 'agent_written', origin: { channel: 'mcp:put_page' } }, () =>
           engine.listTrustedPrivateCopies('oo-src', 'people/bob-example', [{ row_num: 1, fact: 'PASS9_SAME_CLAIM_OO', entity: 'people/bob-example' }]));
         expect(trustedOo).toEqual([]);
 
-        await withWriteTrust(engine, { tier: 'operator_curated', origin: 'cli:remember' }, async () => {
-          await engine.insertFact({
+        await withWriteTrust(engine, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, async () => {
+          const fPriv = await engine.insertFact({
             entity_slug: 'team-a/notes',
             fact: 'PASS9_SAME_CLAIM_FOLDER',
             source: 'manual',
             visibility: 'private',
-            source_markdown_slug: 'team-a/notes',
           }, { source_id: 'default' });
-          await engine.insertFact({
+          const fWorld = await engine.insertFact({
             entity_slug: 'team-a/notes',
             fact: 'PASS9_SAME_CLAIM_FOLDER',
             source: 'manual',
             visibility: 'world',
-            source_markdown_slug: 'team-a/notes',
           }, { source_id: 'default' });
+          await engine.executeRaw(`UPDATE facts SET source_markdown_slug = 'team-a/notes' WHERE id IN ($1, $2)`, [Number(fPriv.id), Number(fWorld.id)]);
         });
         const restatedFolder = await restatedPrivateCopy(engine, 'default', 'PASS9_SAME_CLAIM_FOLDER', 'team-a/notes', 'agent_written');
         expect(restatedFolder).toBeNull();
-        const trustedFolder = await withWriteTrust(engine, { tier: 'agent_written', origin: 'mcp:put_page' }, () =>
+        const trustedFolder = await withWriteTrust(engine, { tier: 'agent_written', origin: { channel: 'mcp:put_page' } }, () =>
           engine.listTrustedPrivateCopies('default', 'team-a/notes', [{ row_num: 1, fact: 'PASS9_SAME_CLAIM_FOLDER', entity: 'team-a/notes' }]));
         expect(trustedFolder).toEqual([]);
 
@@ -1903,14 +1901,14 @@ for (const backend of testBackends()) {
           frontmatter: { visibility: 'private' },
         }, { sourceId: 'default' });
         const beforeDoc = await countLegacyGuardedFacts(engine, ['default']);
-        await engine.insertFact({
+        const narrowedPub = await engine.insertFact({
           entity_slug: 'people/alice-example',
           fact: 'PASS9_PUBLIC_NARROWED_TO_MEMBER',
           source: 'mcp:put_page',
           source_session: 'put_page:notes/public-origin',
-          source_markdown_slug: 'memory/members/alice-example',
           visibility: 'private',
         }, { source_id: 'default' });
+        await engine.executeRaw(`UPDATE facts SET source_markdown_slug = 'memory/members/alice-example' WHERE id = $1`, [Number(narrowedPub.id)]);
         const afterDoc = await countLegacyGuardedFacts(engine, ['default']);
         expect(afterDoc.restricted_origin_fanned).toBe(beforeDoc.restricted_origin_fanned);
       } finally {
