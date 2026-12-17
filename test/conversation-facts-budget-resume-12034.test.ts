@@ -37,6 +37,7 @@ import { setRowTier } from '../src/core/trust/page-handlers.ts';
 import { __setConversationBatchCapsForTests, countConversationFactsOutside, estimateConversationIntentBytes, publishConversationFacts } from '../src/core/facts/conversation-publication.ts';
 import { journalLimitKey } from '../src/core/persistence/limits.ts';
 import { derivationNeedles } from '../src/core/page-body/segment-derive.ts';
+import { moveSlugBindings, recordRenameAlias } from '../src/core/page-state/rename-alias.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import {
   countPriorFactsForWholePageSnapshot,
@@ -2275,5 +2276,83 @@ for (const backend of testBackends()) {
         expect(persisted).toBe(false);
       });
     }, 120_000);
+
+    test('unmanaged staged resume canonicalizes entity slugs renamed between budget cut and completion', async () => {
+      await withUnmanagedBrain(async (engine) => {
+        const oldEntity = 'people/alice-before-rename';
+        const newEntity = 'people/alice-after-rename';
+        const convSlug = 'conversations/staged-entity-rename';
+        await engine.putPage(oldEntity, {
+          type: 'person',
+          title: 'Alice Example',
+          compiled_truth: '# Alice Example\n',
+          timeline: '',
+          frontmatter: {},
+        });
+        await engine.putPage(convSlug, {
+          type: 'conversation',
+          title: 'Staged Entity Rename',
+          compiled_truth: multiSegmentConversation(4, { prefix: 'RNM' }),
+          timeline: '',
+          frontmatter: {},
+        });
+        let gen = 'v1';
+        let outTokens = 1_000;
+        let entitySlugRef = oldEntity;
+        __setChatTransportForTests(async ({ messages }) => {
+          const prompt = messages.map((m) => m.content).join('\n');
+          if (prompt.includes('slot') && prompt.includes('dimension')) {
+            return { text: JSON.stringify({ slots: [] }), blocks: [], stopReason: 'end', model: MODEL, providerId: 'anthropic', usage: { input_tokens: 100, output_tokens: 50, cache_read_tokens: 0, cache_creation_tokens: 0 } };
+          }
+          const m = prompt.match(/\b(RNM-\d{2})\b/);
+          const tag = m ? m[1]! : 'RNM-00';
+          return {
+            text: JSON.stringify({
+              facts: [{ fact: `Alice Example ${gen} ${tag} note`, kind: 'event', entity: entitySlugRef, confidence: 0.9, notability: 'high' }],
+            }),
+            blocks: [],
+            stopReason: 'end',
+            model: MODEL,
+            providerId: 'anthropic',
+            usage: { input_tokens: 1_000, output_tokens: outTokens, cache_read_tokens: 0, cache_creation_tokens: 0 },
+          };
+        });
+        const readFactsWithEntity = () => engine.executeRaw<{ fact: string; entity_slug: string | null; source: string }>(
+          `SELECT fact, entity_slug, source FROM facts
+           WHERE source_id = 'default' AND source_markdown_slug = $1
+             AND source LIKE 'cli:extract-conversation-facts%' AND source <> $2 AND expired_at IS NULL
+           ORDER BY id`,
+          [convSlug, TERMINAL_AUDIT_SOURCE],
+        );
+
+        // Initial complete pass anchors standing facts on oldEntity.
+        await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: convSlug, sleepMs: 0, maxCostUsd: 5.0, noEmbed: true });
+        const initialFacts = await readFactsWithEntity();
+        expect(initialFacts).toHaveLength(4);
+        expect(initialFacts.every((r) => r.entity_slug === oldEntity)).toBe(true);
+
+        // Start a full --force re-extraction that stages segments 0..1 with oldEntity then hits --max-cost-usd.
+        gen = 'v2';
+        outTokens = 32_000;
+        const cutRes = await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: convSlug, sleepMs: 0, force: true, maxCostUsd: 1.0, noEmbed: true });
+        expect(cutRes.pages_partial).toBe(1);
+        expect((await stagedRowsForSlug(engine, convSlug)).length).toBeGreaterThanOrEqual(1);
+
+        // Rename the entity page between cut and resume (exact sync rename contract).
+        await engine.executeRaw('UPDATE pages SET slug = $1 WHERE source_id = $2 AND slug = $3', [newEntity, 'default', oldEntity]);
+        await recordRenameAlias(engine, 'default', oldEntity, newEntity);
+        await moveSlugBindings(engine, 'default', oldEntity, newEntity);
+        entitySlugRef = newEntity;
+
+        // Resume and complete segments 2..3; all 4 completed facts must bind to newEntity, never obsolete oldEntity.
+        outTokens = 1_000;
+        const doneRes = await runExtractConversationFactsCore(engine, { sourceId: 'default', slug: convSlug, sleepMs: 0, maxCostUsd: 5.0, noEmbed: true });
+        expect(doneRes.pages_failed).toBe(0);
+        const finalFacts = await readFactsWithEntity();
+        expect(finalFacts).toHaveLength(4);
+        expect(finalFacts.map((r) => r.entity_slug)).toEqual([newEntity, newEntity, newEntity, newEntity]);
+        expect(await stagedRowsForSlug(engine, convSlug)).toHaveLength(0);
+      });
+    }, 60_000);
   });
 }

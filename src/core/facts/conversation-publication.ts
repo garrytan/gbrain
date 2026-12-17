@@ -713,6 +713,10 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
     : opts.scope === 'full'
       ? { kind: 'all' }
       : { kind: 'none' };
+  const merges = await mergedEntities(tx, sourceId, rows.map(r => r.entity_slug).filter((s): s is string => !!s));
+  if (merges.size) {
+    rows = rows.map(r => (r.entity_slug && merges.has(r.entity_slug) ? { ...r, entity_slug: merges.get(r.entity_slug)! } : r));
+  }
   rows = await inheritRelinkedEntities(tx, sourceId, slug, rows, { activeScope });
   const derivation = await conversationDerivation(tx, sourceId, slug);
   const cfg = await derivedGateConfig(tx);
