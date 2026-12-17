@@ -90,6 +90,7 @@ async function runJobWorkerMode(): Promise<void> {
   const dims = numFlag('dims', 1536);
   const seed = numFlag('seed', 424242);
   const stopFile = strFlag('stop-file', '');
+  const readyFile = strFlag('ready-file', '');
   const sourceId = strFlag('worker-source', 'synth-src-0');
   const pauseMs = numFlag('worker-pause-ms', 25);
   if (!dbUrl || !stopFile) {
@@ -106,12 +107,16 @@ async function runJobWorkerMode(): Promise<void> {
   workerUrl.searchParams.set('application_name', 'gbrain_bench_worker');
   const engine = new PostgresEngine();
   await engine.connect({ database_url: workerUrl.toString(), poolSize: 1 });
+  if (readyFile) {
+    writeFileSync(readyFile, 'ready');
+  }
   const rng = new SeededRng(hashSeed(404, seed, workerId));
   const latencies: number[] = [];
   let completed = 0;
   let errors = 0;
   let consecutiveErrors = 0;
   let deadlocks40P01 = 0;
+  let lastError = '';
 
   try {
     let seq = 0;
@@ -150,8 +155,12 @@ async function runJobWorkerMode(): Promise<void> {
       } catch (err) {
         errors += 1;
         consecutiveErrors += 1;
+        lastError = err instanceof Error ? err.message : String(err);
         if (is40P01(err)) deadlocks40P01 += 1;
-        if (consecutiveErrors >= 10) break;
+        if (consecutiveErrors >= 10) {
+          process.stderr.write('worker ' + workerId + ' aborted after 10 consecutive errors: ' + lastError + '\n');
+          break;
+        }
       }
       if (pauseMs > 0) await Bun.sleep(pauseMs);
     }
@@ -165,6 +174,7 @@ async function runJobWorkerMode(): Promise<void> {
     completed,
     errors,
     deadlocks_40p01: deadlocks40P01,
+    last_error: lastError || null,
     latencies,
   }));
 }
@@ -373,8 +383,24 @@ const profile: PooledPgTopologyProfile = resolveTopologyProfile({
 
 interface SpawnedWorker {
   proc: ReturnType<typeof Bun.spawn>;
+  readyFile: string;
   stdoutPromise: Promise<string>;
   stderrPromise: Promise<string>;
+}
+
+async function waitForWorkerReady(worker: SpawnedWorker, timeoutMs = 20_000): Promise<void> {
+  let exitedCode: number | null = null;
+  void worker.proc.exited.then(code => { exitedCode = code; });
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (existsSync(worker.readyFile)) return;
+    if (exitedCode !== null) {
+      const stderr = await worker.stderrPromise;
+      throw new Error('job worker exited ' + exitedCode + ' before signaling readiness: ' + stderr.trim().slice(0, 500));
+    }
+    await Bun.sleep(25);
+  }
+  throw new Error('job worker did not signal readiness within ' + timeoutMs + 'ms');
 }
 
 let dockerFixture: DockerTopologyFixture | null = null;
@@ -643,6 +669,7 @@ try {
       const preLogs = dockerFixture ? await captureDockerLogs(dockerFixture.pgContainer) : null;
 
       for (let w = 0; w < profile.jobWorkers; w++) {
+        const readyFile = join(tempDir, 'ready-' + w);
         // diff-guard-ok: bounded worker fan-out (profile.jobWorkers <= 8)
         const proc = Bun.spawn([
           'bun', 'scripts/bench/pooled-pg-topology-regression.ts',
@@ -651,6 +678,7 @@ try {
           '--dims', String(profile.dims),
           '--seed', String(profile.seed),
           '--stop-file', stopFile,
+          '--ready-file', readyFile,
           '--worker-source', sourceIds[w % sourceIds.length]!,
           '--worker-pause-ms', String(profile.workerPauseMs),
         ], {
@@ -666,10 +694,12 @@ try {
         });
         activeWorkers.push({
           proc,
+          readyFile,
           stdoutPromise: proc.stdout && typeof proc.stdout !== 'number' ? new Response(proc.stdout).text() : Promise.resolve(''),
           stderrPromise: proc.stderr && typeof proc.stderr !== 'number' ? new Response(proc.stderr).text() : Promise.resolve(''),
         });
       }
+      await Promise.all(activeWorkers.map(w => waitForWorkerReady(w)));
 
       const starterCount = Math.min(6, profile.schemaColdStarts);
       for (let s = 0; s < starterCount; s++) {
@@ -680,6 +710,7 @@ try {
 
       const workload = buildQueryWorkload(profile.queries, sourceIds, profile.queryMix, profile.seed);
       const observedRecords: SearchOutcomeRecord[] = [];
+      let dispatchErrors = 0;
       let schemaColdStartErrors = 0;
       let schemaColdStart40P01 = 0;
       const tStart = performance.now();
@@ -704,7 +735,8 @@ try {
                     sourceId: sourceIds[0],
                     auth: { token: 'synthetic-pooled-token', clientId: 'synthetic-pooled', scopes: ['read'], sourceId: sourceIds[0], allowedSources: sourceIds },
                   };
-              await dispatchToolCall(searchEngine!, spec.op, params, dispatchOpts);
+              const res = await dispatchToolCall(searchEngine!, spec.op, params, dispatchOpts);
+              if (res.isError) dispatchErrors += 1;
             }
           }));
         }),
@@ -760,10 +792,12 @@ try {
       const dualRates = pgCancellations ? computeDualDenominatorRates(pgCancellations, observedSummary.total) : null;
       const keywordProjectionLeg = await probeKeywordProjectionLeg(controlEngine, {
         searchEngine,
-        ensureBuilt: true,
+        ensureBuilt: false,
         verifyKillSwitch: true,
       });
 
+      const pooledMaxPipeline =
+        (searchEngine.sql as unknown as { options?: { max_pipeline?: number } }).options?.max_pipeline ?? null;
       const outcomeKeys = ['normal', 'recovered', 'partial_degraded', 'empty_legitimate', 'failed'] as const;
       const byOutcomeMatches = outcomeKeys.every(
         k => observedSummary.by_outcome[k] === dbStats.outcomes.by_outcome[k],
@@ -776,14 +810,20 @@ try {
       const deadlocksDelta = Number(dlAfter?.deadlocks ?? 0) - Number(dlBefore?.deadlocks ?? 0);
       const schemaFingerprintPresent = Boolean(fingerprint && /^[a-f0-9]{64}$/.test(fingerprint));
       const allChecksPassed =
+        pooledMaxPipeline === 0 &&
         schemaFingerprintPresent &&
         vectorWalkStreamingOk &&
         telemetryDbParity &&
+        dispatchErrors === 0 &&
+        observedSummary.total === profile.queries &&
         observedSummary.by_outcome.failed === 0 &&
         schemaColdStartErrors === 0 &&
         schemaColdStart40P01 === 0 &&
+        writeErrors === 0 &&
+        (profile.jobWorkers === 0 || writesCompleted > 0) &&
         write40P01 === 0 &&
         deadlocksDelta === 0 &&
+        (!dockerFixture || deltaLogs !== null) &&
         (pgDeadlocks?.total_40p01 ?? 0) === 0 &&
         keywordProjectionLeg.status === 'verified';
 
@@ -794,7 +834,7 @@ try {
         profile,
         duration_ms: durationMs,
         topology: {
-          pooled_max_pipeline: (searchEngine.sql as unknown as { options?: { max_pipeline?: number } }).options?.max_pipeline ?? null,
+          pooled_max_pipeline: pooledMaxPipeline,
           direct_pool_max: profile.directPoolMax,
           schema_replay_fingerprint_present: schemaFingerprintPresent,
           vector_walk_streaming_ok: vectorWalkStreamingOk,
@@ -802,6 +842,7 @@ try {
         search_outcomes: {
           observed: observedSummary,
           db_telemetry: dbStats.outcomes,
+          dispatch_errors: dispatchErrors,
           telemetry_db_parity: telemetryDbParity,
         },
         schema_replay: {

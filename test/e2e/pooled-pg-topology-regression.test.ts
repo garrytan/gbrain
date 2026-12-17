@@ -375,6 +375,7 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
     // Spawn process-isolated background indexing worker(s) writing through PgBouncer.
     const workerProcs: Array<{
       proc: ReturnType<typeof Bun.spawn>;
+      readyFile: string;
       stdoutPromise: Promise<string>;
       stderrPromise: Promise<string>;
     }> = [];
@@ -385,6 +386,7 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
 
     try {
       for (let w = 0; w < Math.max(1, profile.jobWorkers); w++) {
+        const readyFile = join(home, 'worker-ready-' + w + '-' + randomUUID().slice(0, 8));
         // diff-guard-ok: bounded worker fan-out (profile.jobWorkers <= 8)
         const proc = Bun.spawn([
           'bun', 'scripts/bench/pooled-pg-topology-regression.ts',
@@ -393,6 +395,7 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
           '--dims', String(profile.dims),
           '--seed', String(profile.seed),
           '--stop-file', stopFile,
+          '--ready-file', readyFile,
           '--worker-source', sourceIds[w % sourceIds.length]!,
           '--worker-pause-ms', String(profile.workerPauseMs),
         ], {
@@ -409,10 +412,25 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
         });
         workerProcs.push({
           proc,
+          readyFile,
           stdoutPromise: proc.stdout && typeof proc.stdout !== 'number' ? new Response(proc.stdout).text() : Promise.resolve(''),
           stderrPromise: proc.stderr && typeof proc.stderr !== 'number' ? new Response(proc.stderr).text() : Promise.resolve(''),
         });
       }
+      await Promise.all(workerProcs.map(async worker => {
+        let exitedCode: number | null = null;
+        void worker.proc.exited.then(c => { exitedCode = c; });
+        const deadline = Date.now() + 20_000;
+        while (Date.now() < deadline) {
+          if (existsSync(worker.readyFile)) return;
+          if (exitedCode !== null) {
+            const stderr = await worker.stderrPromise;
+            throw new Error(`job worker exited ${exitedCode} before ready: ${stderr}`);
+          }
+          await Bun.sleep(25);
+        }
+        throw new Error('job worker did not signal readiness within 20s');
+      }));
 
       const starterCount = Math.min(4, profile.schemaColdStarts);
       await withEnv({
@@ -470,6 +488,7 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
 
       writeFileSync(stopFile, 'stop');
       let workerWrites = 0;
+      let workerErrors = 0;
       let worker40P01 = 0;
       for (const worker of workerProcs) {
         const [out, stderr, code] = await Promise.all([
@@ -478,12 +497,14 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
           worker.proc.exited,
         ]);
         expect(code, `job worker failed: ${stderr}`).toBe(0);
-        const parsed = JSON.parse(out.trim()) as { completed: number; errors: number; deadlocks_40p01: number };
+        const parsed = JSON.parse(out.trim()) as { completed: number; errors: number; deadlocks_40p01: number; last_error?: string | null };
         workerWrites += parsed.completed;
+        workerErrors += parsed.errors;
         worker40P01 += parsed.deadlocks_40p01;
       }
 
       expect(workerWrites).toBeGreaterThan(0);
+      expect(workerErrors).toBe(0);
       expect(worker40P01).toBe(0);
       expect(coldStartErrors).toBe(0);
       expect(coldStart40P01).toBe(0);
@@ -519,17 +540,26 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
     const ctrl = controlEngine!;
     const deadlocksBefore = await dbDeadlockCount(admin!, database);
     let stopReaders = false;
+    let readerIterations = 0;
+    let readerErrors = 0;
     let readerErrors40P01 = 0;
 
     const readerLoop = async () => {
       while (!stopReaders) {
         try {
-          await dispatchToolCall(db, 'search', { query: 'aurora scheduler update', limit: 5, source_id: sourceIds[0] }, {
+          const res = await dispatchToolCall(db, 'search', { query: 'aurora scheduler update', limit: 5, source_id: sourceIds[0] }, {
             config: { engine: 'postgres' },
             remote: true,
             sourceId: sourceIds[0],
           });
+          readerIterations += 1;
+          if (res.isError) {
+            readerErrors += 1;
+            const errText = JSON.stringify(res.content ?? '');
+            if (/40P01|deadlock detected/i.test(errText)) readerErrors40P01 += 1;
+          }
         } catch (err) {
+          readerErrors += 1;
           if (is40P01(err)) readerErrors40P01 += 1;
         }
       }
@@ -549,6 +579,8 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
     }
 
     const deadlocksAfter = await dbDeadlockCount(admin!, database);
+    expect(readerIterations).toBeGreaterThan(0);
+    expect(readerErrors).toBe(0);
     expect(readerErrors40P01).toBe(0);
     expect(deadlocksAfter - deadlocksBefore).toBe(0);
   }, 90_000);
@@ -637,7 +669,7 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
         USING (
           CASE
             WHEN current_setting('jit', true) = 'off'
-                 AND current_setting('statement_timeout', true) <> '1s'
+                 AND current_setting('statement_timeout', true) !~ '^(1s|[0-9]{1,3}ms)$'
               THEN pg_sleep(10) IS NOT NULL
             ELSE true
           END
@@ -691,7 +723,7 @@ describe.skipIf(!available)('parameterized multi-process PG16 + PgBouncer topolo
     const ctrl = controlEngine!;
     const leg = await probeKeywordProjectionLeg(ctrl, {
       searchEngine: db,
-      ensureBuilt: true,
+      ensureBuilt: false,
       verifyKillSwitch: true,
     });
     expect(leg.leg).toBe('chunk_fts_projection');

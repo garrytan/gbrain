@@ -114,6 +114,26 @@ describe('pooled-pg-topology-lib', () => {
       pages_or_sources_40p01: 2,
       other_40p01: 0,
     });
+
+    // Standard Debian/Ubuntu (%m [%p] %u@%d), AWS RDS (%t:%r:%u@%d:[%p]:), and anonymous
+    // STATEMENT lines containing SQL array subscripts arr[1] must classify accurately.
+    const prefixVariantsLog = [
+      '2026-12-16 07:00:01.000 UTC [210] postgres@gbrain ERROR:  deadlock detected',
+      '2026-12-16 07:00:01.001 UTC [210] postgres@gbrain DETAIL:  Process 210 waits for ShareLock on relation 16389.',
+      '2026-12-16 07:00:01.002 UTC [210] postgres@gbrain STATEMENT:  UPDATE pages SET title = $1',
+      '2026-12-16 07:00:02 UTC:10.0.0.5(54321):app@gbrain:[220]:ERROR:  deadlock detected',
+      '2026-12-16 07:00:02 UTC:10.0.0.5(54321):app@gbrain:[220]:DETAIL:  Process 220 waits for AccessExclusiveLock on relation 16400.',
+      '2026-12-16 07:00:02 UTC:10.0.0.5(54321):app@gbrain:[220]:STATEMENT:  ALTER TABLE sources ADD COLUMN tag text',
+      'ERROR:  deadlock detected',
+      'DETAIL:  Process 230 waits for ShareLock on relation 16389.',
+      'STATEMENT:  SELECT arr[1] FROM pages WHERE id = $1',
+    ].join('\n');
+
+    expect(parsePgDeadlockLog(prefixVariantsLog)).toEqual({
+      total_40p01: 3,
+      pages_or_sources_40p01: 3,
+      other_40p01: 0,
+    });
   });
 
   test('evaluateDualDenominatorReduction enforces >=90% reduction on BOTH per-1,000 comparable-search denominators', () => {

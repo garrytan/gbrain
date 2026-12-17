@@ -99,7 +99,7 @@ export function resolveTopologyProfile(
     seed: clampInt(merged.seed, 1, 2_147_483_647),
     pages: clampInt(merged.pages, 20, 50_000),
     chunksPerPage: clampInt(merged.chunksPerPage, 1, 32),
-    dims: clampInt(merged.dims, 64, 3072),
+    dims: clampInt(merged.dims, 64, 2000),
     sources: clampInt(merged.sources, 2, 32),
     privateRatio: clampFloat(merged.privateRatio, 0.05, 0.5),
     queries: clampInt(merged.queries, 10, 10_000),
@@ -171,10 +171,16 @@ export function parsePgDeadlockLog(logText: string): PgDeadlockCounts {
   const lines = logText.split(/\r?\n/);
   const pendingByPid = new Map<string, { chunks: string[]; linesSeen: number }>();
 
-  const parsePrefixPid = (line: string): string | null => {
-    if (/^\s/.test(line)) return null;
-    const m = /^[^\[]*\[(\d+)\]/.exec(line);
-    return m ? m[1]! : null;
+  const parseLogHeader = (line: string): { pid: string | null; tag: string | null } => {
+    if (/^\s/.test(line)) return { pid: null, tag: null };
+    const tagMatch = /(?:^|[\s:\]])(ERROR|FATAL|PANIC|LOG|WARNING|NOTICE|DETAIL|HINT|CONTEXT|STATEMENT):/i.exec(line);
+    if (!tagMatch) return { pid: null, tag: null };
+    const prefix = line.slice(0, tagMatch.index);
+    const pidMatch = /\[(\d+)\]/.exec(prefix);
+    return {
+      pid: pidMatch ? pidMatch[1]! : null,
+      tag: tagMatch[1]!.toUpperCase(),
+    };
   };
 
   const flushPid = (pid: string) => {
@@ -190,13 +196,15 @@ export function parsePgDeadlockLog(logText: string): PgDeadlockCounts {
     }
   };
 
+  const CONTINUATION_TAGS = new Set(['DETAIL', 'HINT', 'CONTEXT', 'STATEMENT']);
+  const TOP_LEVEL_TAGS = new Set(['ERROR', 'FATAL', 'PANIC', 'LOG', 'WARNING', 'NOTICE']);
+
   let activePid: string | null = null;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
     const isIndented = /^\s+/.test(line);
-    const pid = parsePrefixPid(line);
-    const isDeadlockError = !isIndented &&
-      /\bERROR:/i.test(line) &&
+    const { pid, tag } = parseLogHeader(line);
+    const isDeadlockError = tag === 'ERROR' &&
       /deadlock detected|SQLSTATE\s*40P01|\b40P01\b/i.test(line);
 
     if (isDeadlockError) {
@@ -210,10 +218,8 @@ export function parsePgDeadlockLog(logText: string): PgDeadlockCounts {
       continue;
     }
 
-    const isContinuationHeader = !isIndented &&
-      /^(?:[^\[]*\[\d+\](?:\s+\[[^\]]*\])?\s+)?(?:DETAIL|HINT|CONTEXT|STATEMENT):/i.test(line);
-    const isNewTopLevelRecord = !isIndented &&
-      /^(?:[^\[]*\[\d+\](?:\s+\[[^\]]*\])?\s+)?(?:ERROR|FATAL|PANIC|LOG|WARNING|NOTICE):/i.test(line);
+    const isContinuationHeader = tag !== null && CONTINUATION_TAGS.has(tag);
+    const isNewTopLevelRecord = tag !== null && TOP_LEVEL_TAGS.has(tag);
 
     if (pid) activePid = pid;
     const ownerPid = pid ?? activePid;
