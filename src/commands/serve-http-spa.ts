@@ -30,7 +30,7 @@ export async function mountSpa(app: Express, ctx: ServeHttpContext): Promise<voi
   if (useDevPath) {
     app.use('/admin', express.static(adminDistPath));
     app.get('/admin/{*path}', (req: Request, res: Response, next: NextFunction) => {
-      if (req.path.startsWith('/admin/api/') || req.path === '/admin/events' || req.path === '/admin/login') {
+      if (req.path.startsWith('/admin/api/') || req.path === '/admin/events' || req.path === '/admin/login' || req.path === '/admin/grants' || req.path.startsWith('/admin/grants/')) {
         return next();
       }
       res.sendFile('index.html', { root: adminDistPath }); // Exclude hidden checkout ancestors from dotfile checks.
@@ -69,7 +69,7 @@ export async function mountSpa(app: Express, ctx: ServeHttpContext): Promise<voi
       ? `/admin/?oauth_request=${pendingId}#oauth-consent` : '/admin/');
     });
     app.get('/admin/{*path}', (req: Request, res: Response, next: NextFunction) => {
-      if (req.path.startsWith('/admin/api/') || req.path === '/admin/events' || req.path === '/admin/login') {
+      if (req.path.startsWith('/admin/api/') || req.path === '/admin/events' || req.path === '/admin/login' || req.path === '/admin/grants' || req.path.startsWith('/admin/grants/')) {
         return next();
       }
       const hit = ADMIN_ASSETS[req.path];

@@ -1,0 +1,22 @@
+[package]
+name = "gbrain-next-index"
+description = "Pure-Rust zero-unsafe Block-Max WAND BM25 lexical index, streaming k-way merge builder, fail-closed ACL & public-world IDF, watermarked compaction, and Markdown/code ingestion"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+gbrain-next-domain.workspace = true
+gbrain-next-storage.workspace = true
+lz4_flex.workspace = true
+redb.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+unicode-normalization.workspace = true
+
+[lints]
+workspace = true
