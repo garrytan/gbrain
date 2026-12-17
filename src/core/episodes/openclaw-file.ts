@@ -775,9 +775,12 @@ function reconcileFileContinuity(
     }
     return true;
   }
-  if (cursor.discardingOversized) return true;
-
   const sameHeader = Boolean(cursor.headerHash && header.hash === cursor.headerHash);
+  if (cursor.discardingOversized) {
+    if (sameHeader && cursor.offset <= source.size) return true;
+    cursor.discardingOversized = false;
+    cursor.oversizedCounted = false;
+  }
   const anchorOk = Boolean(
     sameHeader &&
     cursor.anchorHash &&
@@ -910,9 +913,14 @@ function processUnterminatedTail(
       addGap(gaps, 'oversized_record');
       cursor.oversizedCounted = true;
     }
-    cursor.discardingOversized = true;
     cursor.offset += tailLen;
     cursor.blockOffset = 0;
+    if (reachedEof && !req.live) {
+      cursor.discardingOversized = false;
+      cursor.oversizedCounted = false;
+    } else {
+      cursor.discardingOversized = true;
+    }
     return true;
   }
 
@@ -1011,8 +1019,9 @@ function computeFileHasMore(
   bytesRead: number,
   maxBytes: number,
 ): boolean {
-  if (cursor.discardingOversized || cursor.pendingRestart || cursor.blockOffset > 0) return true;
+  if (cursor.pendingRestart) return true;
   if (cursor.offset >= source.size) return false;
+  if (cursor.discardingOversized || cursor.blockOffset > 0) return true;
   if (eventsCount >= maxEvents || bytesRead >= maxBytes) return true;
   const rem = source.readSlice(cursor.offset, Math.min(source.size - cursor.offset, 4096));
   return rem.indexOf(0x0a) >= 0;

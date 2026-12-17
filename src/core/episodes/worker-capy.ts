@@ -467,6 +467,7 @@ interface SseStreamState {
   streamDone: boolean;
   activeThreadId: string | null;
   committedCalls: Set<string>;
+  newlyCommittedCalls: string[];
   pendingTools: Map<string, { event: EpisodeEvent; turnOrdinal: number; endOffset: number }>;
   pendingTurn: { ordinal: number; event: EpisodeEvent; endOffset: number } | null;
   resolved: Array<{ event: EpisodeEvent; endOffset: number }>;
@@ -697,7 +698,7 @@ function applySseFrame(
       if (committedKey) {
         const tok = opaqueId('call', producer, committedKey);
         state.committedCalls.add(tok);
-        recordCommittedCall(cursor, tok);
+        state.newlyCommittedCalls.push(tok);
       }
     }
     const mapped = mapCapyMessage(req, payload, dict, gaps, state.activeThreadId);
@@ -784,6 +785,7 @@ function readCapySseFile(ctx: FileReadContext, dict: Set<string>): FileReadOutco
     streamDone: prevState?.sseStreamDone === true,
     activeThreadId: req.input.session_key ?? null,
     committedCalls: new Set<string>(cursor.sseCommittedCalls ?? []),
+    newlyCommittedCalls: [],
     pendingTools: new Map(),
     pendingTurn: null,
     resolved: [],
@@ -799,6 +801,9 @@ function readCapySseFile(ctx: FileReadContext, dict: Set<string>): FileReadOutco
   const available = state.resolved.slice(skip);
   const sliced = available.slice(0, remainingEvents);
   const exhaustedResolved = skip + sliced.length >= state.resolved.length;
+  if (exhaustedResolved) {
+    for (const tok of state.newlyCommittedCalls) recordCommittedCall(cursor, tok);
+  }
   const reachedEof = chunk.eof && exhaustedResolved && nextOffset >= st.size;
 
   const fileState: FileCursorState = {

@@ -533,6 +533,9 @@ function runDirectoryTargets(
       cursor.activeFile = { name: key, state: outcome.fileState };
       more = true;
       break;
+    } else {
+      cursor.activeFile = { name: key, state: outcome.fileState };
+      break;
     }
   }
 
@@ -633,6 +636,9 @@ function runManifestTargets(
     } else if (outcome.moreInFile) {
       cursor.activeFile = { name: key, state: outcome.fileState };
       more = true;
+      break;
+    } else {
+      cursor.activeFile = { name: key, state: outcome.fileState };
       break;
     }
   }

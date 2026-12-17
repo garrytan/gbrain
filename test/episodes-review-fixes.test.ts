@@ -742,4 +742,125 @@ describe('Pre-landing review critical regression suite', () => {
     const fxS = sRes.items.find(i => i.event_id === 'fx1');
     expect(fxS!.evidence_eligibility).toBe('unverified');
   });
+
+  test('#10 openclaw-file.ts: unterminated oversized record terminates without more:true spin and detects subsequent truncation/rotation', async () => {
+    const dir = tempDir('gb-ep-oc-over-');
+    const ocPath = join(dir, 'session.jsonl');
+    const header = JSON.stringify({ type: 'session', version: 3, id: 's-over', timestamp: '2026-01-01T00:00:00Z' });
+    const hugeUnterminated = '{"type":"message","pad":"' + 'x'.repeat(70000) + '"';
+    writeFileSync(ocPath, header + '\n' + hugeUnterminated); // no trailing newline
+
+    const baseReq: EpisodeRead = {
+      scope: SCOPE,
+      input: { id: 'oc', origin: 'openclaw-file', producer: 'oc', principal: 'p1', path: ocPath },
+      cursor: {},
+      live: false,
+      dictionary: [...defaultTerms],
+      maxEvents: 50,
+      maxBytes: 1048576,
+      since: '2026-01-01T00:00:00Z',
+      until: '2026-01-02T00:00:00Z',
+      deadline: Date.now() + 5000,
+    };
+
+    // Historical mode must record oversized_record once and return more: false
+    const hist = await readOpenClawFile(baseReq);
+    expect(hist.gaps.oversized_record).toBe(1);
+    expect(hist.more).toBe(false);
+
+    // Live mode must NOT spin with more: true at EOF, and must detect file rotation after oversized discard
+    const live1 = await readOpenClawFile({ ...baseReq, live: true });
+    expect(live1.gaps.oversized_record).toBe(1);
+    expect(live1.more).toBe(false);
+
+    // Replace file with a smaller rotated session (new header, smaller size) -> must NOT stay wedged
+    const rotatedHeader = JSON.stringify({ type: 'session', version: 3, id: 's-rotated', timestamp: '2026-01-01T01:00:00Z' });
+    const msg = JSON.stringify({
+      type: 'message', id: 'm1', timestamp: '2026-01-01T01:00:01Z',
+      message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }] },
+    });
+    writeFileSync(ocPath, rotatedHeader + '\n' + msg + '\n');
+    const live2 = await readOpenClawFile({ ...baseReq, live: true, cursor: live1.cursor });
+    expect(live2.events.length).toBeGreaterThanOrEqual(1);
+  });
+
+  test('#11 worker-common.ts: live multi-file directory preserves incomplete trailing record in file 1 without advancing past it', async () => {
+    const dir = tempDir('gb-ep-wc-tail-');
+    const line1 = JSON.stringify({ run_id: 'ar-run-1', status: 'running' });
+    const partialLine2 = '{"run_id":"ar-run-2","status":"completed"'; // incomplete JSONL tail without newline
+    writeFileSync(join(dir, '01-stream.jsonl'), line1 + '\n' + partialLine2);
+    writeFileSync(join(dir, '02-next.json'), JSON.stringify({ run_id: 'ar-run-3', status: 'completed' }));
+
+    const baseReq: EpisodeRead = {
+      scope: SCOPE,
+      input: { id: 'ar', origin: 'agentrun', producer: 'agentrun', principal: 'p1', path: dir },
+      cursor: {},
+      live: true,
+      dictionary: [...defaultTerms],
+      maxEvents: 50,
+      maxBytes: 1048576,
+      since: '2026-01-01T00:00:00Z',
+      until: '2026-01-02T00:00:00Z',
+      deadline: Date.now() + 5000,
+    };
+
+    const s1 = await readWorker(baseReq);
+    // Must process line1 from 01-stream.jsonl and pause there (NOT advance to 02-next.json and drop partialLine2)
+    expect(s1.events.length).toBe(1);
+    expect(s1.more).toBe(false);
+    expect((s1.cursor as { activeFile?: { name: string } }).activeFile?.name).toMatch(/^id-[a-f0-9]{32}$/);
+
+    // Finish writing partialLine2 + newline -> next poll must recover ar-run-2 AND then read 02-next.json
+    writeFileSync(join(dir, '01-stream.jsonl'), line1 + '\n' + partialLine2 + '}\n');
+    const s2 = await readWorker({ ...baseReq, cursor: s1.cursor });
+    expect(s2.events.length).toBe(2);
+  });
+
+  test('#12 worker-capy.ts: multi-slice SSE pagination defers sseCommittedCalls mutation until chunk finishes', async () => {
+    const dir = tempDir('gb-ep-sse-');
+    const ssePath = join(dir, 'stream.sse');
+    const sse = [
+      'event: turn/start',
+      'data: ' + JSON.stringify({ turn: 1 }),
+      '',
+      'event: tool_call',
+      'data: ' + JSON.stringify({ callId: 'call-1', name: 'bash' }),
+      '',
+      'event: run',
+      'data: ' + JSON.stringify({ phase: 'end' }),
+      '',
+      'event: transcript',
+      'data: ' + JSON.stringify({ id: 'm-1', source: 'tool', callId: 'call-1', calls: [{ tool: 'bash', durationMs: 5 }], createdAt: '2026-01-01T00:01:00Z' }),
+      '',
+      'event: transcript',
+      'data: ' + JSON.stringify({ id: 'm-2', source: 'tool', callId: 'call-2', calls: [{ tool: 'read', durationMs: 7 }], createdAt: '2026-01-01T00:01:05Z' }),
+      '',
+    ].join('\n');
+    writeFileSync(ssePath, sse);
+
+    const baseReq: EpisodeRead = {
+      scope: SCOPE,
+      input: { id: 'capy', origin: 'capy', producer: 'capy', principal: 'p1', path: ssePath },
+      cursor: {},
+      live: false,
+      dictionary: [...defaultTerms],
+      maxEvents: 1,
+      maxBytes: 1048576,
+      since: '2026-01-01T00:00:00Z',
+      until: '2026-01-02T00:00:00Z',
+      deadline: Date.now() + 5000,
+    };
+
+    const full = await readWorker({ ...baseReq, maxEvents: 50 });
+    const paginated: string[] = [];
+    let cur: Record<string, unknown> = {};
+    for (let i = 0; i < 10; i++) {
+      const sl = await readWorker({ ...baseReq, cursor: cur });
+      paginated.push(...sl.events.map(e => e.event_id + ':' + (e.result?.provisional ? 'p' : 'c')));
+      cur = sl.cursor;
+      if (!sl.more) break;
+    }
+    const expected = full.events.map(e => e.event_id + ':' + (e.result?.provisional ? 'p' : 'c'));
+    expect(paginated).toEqual(expected);
+  });
 });
