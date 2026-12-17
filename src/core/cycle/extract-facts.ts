@@ -52,7 +52,7 @@
  */
 
 import { withUnmanagedBeliefs } from '../belief/projection-point.ts';
-import { capabilityMissing } from '../rust-engine/errors.ts';
+import { sqlEngineKind } from '../sql-engine-kind.ts';
 import { isQuarantined } from '../quarantine.ts';
 import { existsSync, readFileSync } from 'node:fs';
 
@@ -485,7 +485,7 @@ async function filterRederiveHiddenInserts(
   rows: readonly FenceExtractedFact[],
 ): Promise<FenceExtractedFact[]> {
   if (!rows.length) return [];
-  if (db.capabilities?.has('raw_sql') === false) throw capabilityMissing('raw_sql', 'extract_facts');
+  if (db.capabilities?.has('raw_sql') === false) sqlEngineKind('rust', 'extract_facts');
   const payload = rows.map(r => ({
     row_num: r.row_num,
     claim: r.fact,
@@ -738,7 +738,7 @@ async function writeFenceReconcile(tx: BrainEngine, sourceId: string, slug: stri
   // cannot be undone and a renumbered live non-hidden duplicate copy is preserved.
   const blockedUpdateIds = new Set<number>();
   if (plan.updates.length && tx.capabilities?.has('raw_sql') === false) {
-    throw capabilityMissing('raw_sql', 'extract_facts');
+    sqlEngineKind('rust', 'extract_facts');
   } else if (plan.updates.length) {
     const updateChecks = plan.updates.map(f => ({
       id: Number(plan.matched.get(f.row_num)!.id),
