@@ -559,20 +559,37 @@ export async function findOrphanPages(exec: LegacyUnscopedRead, opts?: {
     // orphan_pages (no live inbound AND no live outbound; outbound counts
     // only when its TARGET page is live, per gbrain#4153 endpoint liveness).
     // mode 'inbound' preserves the legacy no-inbound-only view.
+    // The dream cycle runs the unscoped islanded scan every cycle, and it asks about both endpoints and the origin of
+    // every link: it answers from one read of `pages`. Scoped and private-filtered reads filter endpoints on more
+    // columns and join `pages` itself.
+    const islanded = (opts?.mode ?? 'islanded') === 'islanded';
+    const readPagesOnce = islanded && !opts?.scopeInbound && !opts?.excludePrivate;
+    const linkPages = trustedSql(readPagesOnce ? 'link_pages' : 'pages');
+    const live = readPagesOnce
+      ? { src: sqlFragment`src.live`, tgt: sqlFragment`tgt.live` }
+      : { src: sqlFragment`src.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'src'))}`,
+          tgt: sqlFragment`tgt.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'tgt'))}` };
+    const originVisible = trustedSql(readPagesOnce ? 'lo.visible' : rederiveHiddenSql('pages', 'lo'));
     const origin = opts?.scopeInbound
       ? liveOriginFilter('l', opts)
-      : sqlFragment`AND NOT EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND NOT ${trustedSql(rederiveHiddenSql('pages', 'lo'))})`;
+      : sqlFragment`AND NOT EXISTS (SELECT 1 FROM ${linkPages} lo WHERE lo.id = l.origin_page_id AND NOT ${originVisible})`;
+    // `live` is one computed column: Postgres estimates `deleted_at IS NULL` on a CTE at 0.5% of its rows and probes `links` once per page.
+    const linkPagesCte = readPagesOnce
+      ? sqlFragment`
+      WITH link_pages AS MATERIALIZED (SELECT q.id, q.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'q'))} AS live,
+        ${trustedSql(rederiveHiddenSql('pages', 'q'))} AS visible FROM pages q)`
+      : sqlFragment``;
     const outboundFilter =
-      (opts?.mode ?? 'islanded') === 'islanded'
+      islanded
         ? sqlFragment`AND NOT EXISTS (
             SELECT 1
             FROM links l
-            JOIN pages tgt ON tgt.id = l.to_page_id
+            JOIN ${linkPages} tgt ON tgt.id = l.to_page_id
             WHERE l.from_page_id = p.id
-              AND tgt.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'tgt'))} ${opts?.scopeInbound ? sourceScope('tgt', opts) : sqlFragment``} ${origin} ${opts?.excludePrivate ? trustedSql(`AND ${privatePagesFilterForCaller('tgt')} AND ${privateLinkOriginFilterForCaller('l')}`) : sqlFragment``}
+              AND ${live.tgt} ${opts?.scopeInbound ? sourceScope('tgt', opts) : sqlFragment``} ${origin} ${opts?.excludePrivate ? trustedSql(`AND ${privatePagesFilterForCaller('tgt')} AND ${privateLinkOriginFilterForCaller('l')}`) : sqlFragment``}
           )`
         : sqlFragment``;
-    const rows = (await exec.run(sqlFragment`
+    const rows = (await exec.run(sqlFragment`${linkPagesCte}
       SELECT
         p.slug,
         COALESCE(p.title, p.slug) AS title,
@@ -586,9 +603,9 @@ export async function findOrphanPages(exec: LegacyUnscopedRead, opts?: {
         AND NOT EXISTS (
           SELECT 1
           FROM links l
-          JOIN pages src ON src.id = l.from_page_id
+          JOIN ${linkPages} src ON src.id = l.from_page_id
           WHERE l.to_page_id = p.id
-            AND src.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'src'))} ${opts?.scopeInbound ? sourceScope('src', opts) : sqlFragment``} ${origin} ${opts?.excludePrivate ? trustedSql(`AND ${privatePagesFilterForCaller('src')} AND ${privateLinkOriginFilterForCaller('l')}`) : sqlFragment``}
+            AND ${live.src} ${opts?.scopeInbound ? sourceScope('src', opts) : sqlFragment``} ${origin} ${opts?.excludePrivate ? trustedSql(`AND ${privatePagesFilterForCaller('src')} AND ${privateLinkOriginFilterForCaller('l')}`) : sqlFragment``}
         )
         ${outboundFilter}
       ORDER BY p.slug

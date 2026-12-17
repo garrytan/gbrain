@@ -72,6 +72,7 @@ import { withPageSlug } from '../core/link-target-roles.ts';
 // #3190: pack-aware link typing on every extract surface (db/stale/fs).
 import { loadActivePackForLocalEngine } from '../core/schema-pack/best-effort.ts';
 import { resolveIncludeFrontmatter } from '../core/extract-frontmatter.ts';
+import { loadLinkCensus } from '../core/link-census.ts';
 import { inferLinkTypeFromPack, ownsAttendanceInference } from '../core/schema-pack/link-inference.ts';
 import { PageRegexBudget } from '../core/schema-pack/redos-guard.ts';
 export { extractTimelineFromContent, type ExtractedTimelineEntry } from '../core/timeline-extract.ts';
@@ -2224,21 +2225,13 @@ export async function extractStaleFromDB(
   // #4611: mirrors extractLinksFromDB — configured default, resolved once.
   const linkDefaultSourceId = await resolveLinkFallbackDefault(engine);
   const hasWork = totalStale > 0 || Boolean(opts.slugs?.length && sourceIdFilter);
-  const [readAt, allRefs] = [await wantedReadAt(engine), hasWork ? await engine.listAllPageRefs() : []];
-  const allSlugs = new Set<string>();
-  const slugToSources = new Map<string, string[]>();
-  for (const ref of allRefs) {
-    allSlugs.add(ref.slug);
-    const list = slugToSources.get(ref.slug) ?? [];
-    list.push(ref.source_id);
-    slugToSources.set(ref.slug, list);
-  }
+  const [readAt, census] = [await wantedReadAt(engine), await loadLinkCensus(engine, hasWork, totalStale + (opts.slugs?.length ?? 0))];
+  const { allSlugs, slugToSources, metadata: targetMetadata } = census;
   // #3478: mirrors extractLinksFromDB — only federated sources keep the
   // cross-source 'default' fallback; absent/archived rows fail closed.
   const allSourcesStale = await loadAllSources(engine);
   const federatedSourceIds = new Set(allSourcesStale.filter(s => isSourceFederated(s.config)).map(s => s.id));
   const publishedWorksSourceIdsStale = new Set(allSourcesStale.filter(s => parseSourceConfig(s.config).kind === 'published-works').map(s => s.id));
-  const targetMetadata = new Map((hasWork ? await loadLinkPageMetadata(engine) : []).map(p => [`${p.source_id}\0${p.slug}`, p]));
 
   const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
   progress.start('extract.stale', totalStale);
@@ -2292,7 +2285,7 @@ export async function extractStaleFromDB(
             page.source_id, allSlugs, slugToSources, federatedSourceIds.has(page.source_id), { crossSource, defaultSourceId: linkDefaultSourceId });
           return !resolved.ok ? undefined : targetSlug === page.slug && resolved.toSourceId === page.source_id ? snapshot.page.type : targetMetadata.get(`${resolved.toSourceId}\0${targetSlug}`)?.type;
         } };
-        const extracted: Awaited<ReturnType<typeof extractSegmentedPageLinks>> | null = await (fullContent === null
+        const extracted: Awaited<ReturnType<typeof extractSegmentedPageLinks>> | null = await census.settle(() => fullContent === null
           ? extractSegmentedPageLinks(engine, { ...withoutBody(snapshot.page), id: Number(snapshot.page.id), slug: page.slug, source_id: page.source_id }, resolver, { ...pageLinkOpts, temporal: true })
           : extractPageLinks(page.slug, fullContent, snapshot.page.frontmatter, snapshot.page.type, resolver, pageLinkOpts)).catch((error: unknown) => {
           const f = classifyItemFailure(error);
@@ -2302,6 +2295,7 @@ export async function extractStaleFromDB(
         });
         if (!extracted) continue;
         if (!extracted.attendanceComplete) { skippedAttendanceIncomplete++; attendanceBlocked.push({ slug: page.slug, source_id: page.source_id, revision: snapshot.revision }); continue; }
+        await census.ensure(extracted.candidates.flatMap(c => [c.fromSlug ?? page.slug, c.targetSlug]));
         for (const c of extracted.candidates) {
           const r = resolveCandidateSources(c, page.slug, page.source_id, allSlugs, slugToSources, federatedSourceIds.has(page.source_id), { crossSource, defaultSourceId: linkDefaultSourceId });
           if (!r.ok) { if (r.reason === 'cross_source') skippedCrossSource++; else skippedMissingTarget++; continue; }
