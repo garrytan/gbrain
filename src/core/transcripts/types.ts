@@ -113,7 +113,14 @@ export interface ParseSessionsOpts {
    * read, so an over-budget rollout still imports.
    */
   maxBytes?: number;
+  /** Read only this session, where the format can (a store with many sessions); callers still filter. */
+  sessionId?: string;
+  /** Store snapshots a caller keeps across several parses and removes itself (hermes.ts `withHermesSnapshots`). */
+  snapshots?: HeldSnapshots;
 }
+
+/** Store path to the directory holding its snapshot. */
+export type HeldSnapshots = Map<string, string>;
 
 export interface TranscriptAdapter {
   format: TranscriptFormat;
