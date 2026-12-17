@@ -4,8 +4,9 @@
  * reader that hands a context to a remote caller whose fact reads are world-only (worldOnlyFacts) must leave that text
  * out: get_backlinks, get_links, traverse_graph (walk and hops), entity and context_pack's cards. context_pack's core
  * block must leave held rows out for the same caller. The owner's remote callers and the local CLI keep what they read
- * before. Each read runs through MCP dispatch as the caller, on PGLite, and on Postgres when DATABASE_URL is set.
- * Synthetic data only.
+ * before. The held rows of all origin pages are one read, however many pages hold a fence: a read per page cost a
+ * remote traverse 87 sequential round trips. Each read runs through MCP dispatch as the caller, on PGLite, and on
+ * Postgres when DATABASE_URL is set. Synthetic data only.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -21,7 +22,7 @@ import { bindCredential } from '../src/core/access/members.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { renderFactsTable } from '../src/core/facts-fence.ts';
 import { renderTakesFence } from '../src/core/takes-fence.ts';
-import { LINK_CONTEXT_PAGE_BOUND } from '../src/core/eligibility/fence-overlay.ts';
+import { LINK_CONTEXT_PAGE_BOUND, worldLinkContexts } from '../src/core/eligibility/fence-overlay.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
@@ -281,5 +282,49 @@ for (const kind of testBackends()) {
         engine.readLinkContextOriginPages = readOrigins;
       }
     }, 300_000);
+
+    test('the held rows of every fenced origin page are read in one statement', async () => {
+      const FAN = 'notes/fan-target-example';
+      const FANS = 12;
+      // Claims with the characters an array parameter has to quote.
+      const claim = (n: number, held: boolean) => (held ? 'fanheldcanary' : 'fanworld') + n + ' says "yes", {twice}, NULL \\ done';
+      await put(FAN, '---\ntype: note\ntitle: Fan Target Example\n---\n# Fan Target Example\n');
+      const slugs = Array.from({ length: FANS }, (_, n) => 'notes/fan-' + String(n).padStart(2, '0') + '-example');
+      for (const [n, slug] of slugs.entries()) {
+        await put(slug, page('note', 'Fan ' + n + ' Example', [row(1, claim(n, n % 3 === 0))]));
+        const context = 'Fan ' + n + ' context ' + claim(n, n % 3 === 0);
+        await engine.addLink(slug, FAN, context, 'related_to', 'markdown');
+      }
+      for (const n of slugs.keys()) if (n % 3 === 0) await holdRow('fanheldcanary' + n + ' ');
+      const perPage = engine.readFenceOverlayRows;
+      const batched = engine.listHeldFenceCells;
+      const calls = { perPage: 0, batched: 0 };
+      engine.readFenceOverlayRows = function (this: BrainEngine, ...a: Parameters<BrainEngine['readFenceOverlayRows']>) {
+        if (a[2].hideHeld) calls.perPage++; return perPage.apply(this, a);
+      } as typeof engine.readFenceOverlayRows;
+      engine.listHeldFenceCells = function (this: BrainEngine, ...a: Parameters<BrainEngine['listHeldFenceCells']>) {
+        calls.batched++; return batched.apply(this, a);
+      } as typeof engine.listHeldFenceCells;
+      try {
+        const rows = JSON.parse(await call('bob', 'get_backlinks', { slug: FAN })) as Array<{ from_slug: string }>;
+        expect(rows.map(r => r.from_slug).sort()).toEqual(slugs);
+        expect(calls).toEqual({ perPage: 0, batched: 1 });
+        const pages = await engine.executeRaw<{ id: number; slug: string }>('SELECT id, slug FROM pages WHERE slug = ANY($1::text[]) ORDER BY slug', [slugs]);
+        const asked = pages.map((p, n) => ({ context: '| ' + claim(n, n % 3 === 0).replace(/\s+/g, ' '), from: p.slug }));
+        const kept = await withWorldContexts(asked, FAN);
+        expect(kept).toEqual(asked.map((a, n) => (n % 3 === 0 ? '' : a.context)));
+      } finally {
+        engine.readFenceOverlayRows = perPage;
+        engine.listHeldFenceCells = batched;
+      }
+    }, 120_000);
+
+    /** worldLinkContexts over one stored body-excerpt edge per ask, from the ask's page to `to`. */
+    async function withWorldContexts(asked: Array<{ context: string; from: string }>, to: string): Promise<string[]> {
+      for (const a of asked) await engine.addLink(a.from, to, a.context, 'mentions', 'markdown');
+      const ref = (slug: string) => ({ sourceId: 'default', slug });
+      const out = await worldLinkContexts(engine, true, asked, a => ({ from: ref(a.from), to: ref(to), linkType: 'mentions' }));
+      return out.map(r => r.context);
+    }
   });
 }
