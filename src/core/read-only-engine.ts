@@ -18,6 +18,7 @@ import { registerEngineView, viewedEngine } from './persistence/switches.ts';
 const READ_ONLY_MARKER = Symbol.for('gbrain.readOnlyEngine');
 const READ_ONLY_UNWRAP = Symbol.for('gbrain.readOnlyEngine.unwrap');
 const READ_ONLY_ALLOW_PREVIEW_APPROVAL = Symbol.for('gbrain.readOnlyEngine.allowPreviewApprovalWrite');
+const RAW_ENGINE_SYMBOL = Symbol.for('gbrain.engine.raw');
 const suppressedPreviewApprovals = new WeakSet<object>();
 
 export type ReadOnlyMemberClass =
@@ -190,19 +191,118 @@ const ALLOWED_SET_LOCAL_GUCS: ReadonlySet<string> = new Set([
   'statement_timeout',
   'lock_timeout',
   'idle_in_transaction_session_timeout',
+  'transaction_timeout',
   'jit',
   'enable_seqscan',
   'enable_indexscan',
   'enable_bitmapscan',
   'enable_nestloop',
+  'enable_sort',
+  'enable_material',
   'hnsw.iterative_scan',
   'hnsw.ef_search',
+  'hnsw.max_scan_tuples',
   'ivfflat.probes',
   'plan_cache_mode',
   'timezone',
   'cursor_tuple_fraction',
   'work_mem',
+  'app.scopes',
+  'datestyle',
+  'extra_float_digits',
+  'bytea_output',
+  'intervalstyle',
 ]);
+
+const BLOCKED_SQL_FUNC_EXACT: ReadonlySet<string> = new Set([
+  'nextval',
+  'setval',
+  'pg_terminate_backend',
+  'pg_cancel_backend',
+  'pg_reload_conf',
+  'pg_rotate_logfile',
+  'pg_switch_wal',
+  'pg_logical_emit_message',
+  'pg_export_snapshot',
+  'pg_import_system_collations',
+  'pg_stat_reset',
+  'pg_stat_reset_shared',
+  'pg_stat_reset_single_table_counters',
+  'pg_stat_reset_single_function_counters',
+  'dblink',
+]);
+
+const BLOCKED_SQL_FUNC_PREFIXES: readonly string[] = [
+  'pg_advisory_',
+  'pg_try_advisory_',
+  'lo_',
+  'pg_create_',
+  'pg_drop_',
+  'pg_replication_origin_',
+  'dblink_',
+];
+
+function parseCallArgs(toks: readonly SqlToken[], openParenIdx: number): SqlToken[][] | null {
+  if (toks[openParenIdx]?.text !== '(') return null;
+  const args: SqlToken[][] = [];
+  let cur: SqlToken[] = [];
+  let depth = 1;
+  for (let i = openParenIdx + 1; i < toks.length; i++) {
+    const t = toks[i]!;
+    if (!t.quoted && t.text === '(') { depth++; cur.push(t); continue; }
+    if (!t.quoted && t.text === ')') {
+      depth--;
+      if (depth === 0) {
+        if (cur.length > 0 || args.length > 0) args.push(cur);
+        return args;
+      }
+      cur.push(t);
+      continue;
+    }
+    if (depth === 1 && !t.quoted && t.text === ',') {
+      args.push(cur);
+      cur = [];
+      continue;
+    }
+    cur.push(t);
+  }
+  return null;
+}
+
+function assertNoMutatingSqlFunctions(toks: readonly SqlToken[], member: string, reason: string, params?: readonly unknown[]): void {
+  for (let i = 0; i < toks.length - 1; i++) {
+    const t = toks[i]!;
+    if (toks[i + 1]?.text !== '(' || toks[i + 1]?.quoted) continue;
+    const fn = t.text.toLowerCase();
+    if (BLOCKED_SQL_FUNC_EXACT.has(fn) || BLOCKED_SQL_FUNC_PREFIXES.some(p => fn.startsWith(p))) {
+      throw new ReadOnlyEngineViolationError(member, reason, 'mutating/locking SQL function disallowed in read-only mode: ' + fn);
+    }
+    if (fn === 'set_config') {
+      const callArgs = parseCallArgs(toks, i + 1);
+      if (!callArgs || callArgs.length !== 3) {
+        throw new ReadOnlyEngineViolationError(member, reason, 'set_config call disallowed in read-only mode');
+      }
+      const isLocal = callArgs[2]!;
+      if (isLocal.length !== 1 || isLocal[0]!.quoted || isLocal[0]!.text.toUpperCase() !== 'TRUE') {
+        throw new ReadOnlyEngineViolationError(member, reason, 'session-scoped set_config is disallowed in read-only mode');
+      }
+      const gucArg = callArgs[0]!;
+      const literalGuc = gucArg.length === 1 ? gucArg[0]!.literal : undefined;
+      if (typeof literalGuc === 'string') {
+        if (!ALLOWED_SET_LOCAL_GUCS.has(literalGuc.toLowerCase())) {
+          throw new ReadOnlyEngineViolationError(member, reason, 'disallowed set_config GUC in read-only mode: ' + literalGuc);
+        }
+        continue;
+      }
+      const isUnnestName = gucArg.length === 1 && !gucArg[0]!.quoted && gucArg[0]!.text.toLowerCase() === 'name'
+        && Array.isArray(params?.[0]) && (params![0] as unknown[]).length > 0
+        && (params![0] as unknown[]).every(v => typeof v === 'string' && ALLOWED_SET_LOCAL_GUCS.has(v.toLowerCase()));
+      if (!isUnnestName) {
+        throw new ReadOnlyEngineViolationError(member, reason, 'dynamic set_config GUC is disallowed in read-only mode');
+      }
+    }
+  }
+}
 
 const tokKw = (t: SqlToken | undefined): string => (t && !t.quoted ? t.text.toUpperCase() : '');
 
@@ -266,7 +366,7 @@ function hasRowLockClause(toks: readonly SqlToken[]): boolean {
  * ReservedConnection is strictly read-only. Throws ReadOnlyEngineViolationError
  * on any DML, DDL, migration, session mutation, transaction breakout, lock, or unparsable SQL.
  */
-export function assertReadOnlySql(sql: string, member: string, reason: string): void {
+export function assertReadOnlySql(sql: string, member: string, reason: string, params?: readonly unknown[]): void {
   const writes = sqlWrites(sql);
   if (writes.length > 0) {
     const summary = writes
@@ -296,6 +396,7 @@ export function assertReadOnlySql(sql: string, member: string, reason: string): 
     if (hasRowLockClause(toks)) {
       throw new ReadOnlyEngineViolationError(member, reason, 'row-locking SELECT clause disallowed in read-only mode');
     }
+    assertNoMutatingSqlFunctions(toks, member, reason, params);
   }
 }
 
@@ -392,7 +493,7 @@ function wrapReadOnlyReservedConnection(
         if (typeof execFn !== 'function') return execFn;
         return (sql: string, params?: unknown[]) => {
           try {
-            assertReadOnlySql(sql, 'withReservedConnection.executeRaw', reason);
+            assertReadOnlySql(sql, 'withReservedConnection.executeRaw', reason, params);
           } catch (err) {
             if (err instanceof ReadOnlyEngineViolationError) opts?.onViolation?.(err);
             throw err;
@@ -419,7 +520,7 @@ function wrapReadOnlyKeywordDb(
         if (typeof execFn !== 'function') return execFn;
         return (sql: string, params?: unknown[], execOpts?: Parameters<BrainEngine['executeRaw']>[2]) => {
           try {
-            assertReadOnlySql(sql, 'keywordBoundedRead.executeRaw', reason);
+            assertReadOnlySql(sql, 'keywordBoundedRead.executeRaw', reason, params);
           } catch (err) {
             if (err instanceof ReadOnlyEngineViolationError) opts?.onViolation?.(err);
             throw err;
@@ -455,6 +556,7 @@ export function createReadOnlyEngine(
       if (prop === READ_ONLY_MARKER) return true;
       if (prop === READ_ONLY_UNWRAP) return base;
       if (prop === READ_ONLY_ALLOW_PREVIEW_APPROVAL) return allowApproval;
+      if (prop === RAW_ENGINE_SYMBOL) return proxy;
       if (prop === 'then') return undefined;
       if (typeof prop === 'symbol') return Reflect.get(target, prop, target);
 
@@ -522,7 +624,7 @@ export function createReadOnlyEngine(
         if (typeof fn !== 'function') return fn;
         return (sql: string, params?: unknown[], execOpts?: unknown) => {
           try {
-            assertReadOnlySql(sql, prop, reason);
+            assertReadOnlySql(sql, prop, reason, params);
           } catch (err) {
             if (err instanceof ReadOnlyEngineViolationError) opts?.onViolation?.(err);
             throw err;

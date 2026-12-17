@@ -349,6 +349,8 @@ export class BrainRegistry {
     if (ro) {
       const existingRw = this.handles.get(resolved);
       if (existingRw) return this.wrapReadOnlyHandle(existingRw, opts);
+      const inflightRw = this.pending.get(resolved);
+      if (inflightRw) return this.wrapReadOnlyHandle(await inflightRw, opts);
     }
     const cache = ro ? this.readOnlyHandles : this.handles;
     const inflightMap = ro ? this.pendingReadOnly : this.pending;
@@ -363,7 +365,18 @@ export class BrainRegistry {
     const mount = this.mounts.get(resolved);
     if (!mount) throw new UnknownBrainError(resolved, this.listBrainIds());
 
-    const promise = this.initMountBrain(mount, opts);
+    const promise = (async () => {
+      if (!ro) {
+        const inflightRo = this.pendingReadOnly.get(resolved);
+        if (inflightRo) await inflightRo.catch(() => undefined);
+        const existingRo = this.readOnlyHandles.get(resolved);
+        if (existingRo) {
+          this.readOnlyHandles.delete(resolved);
+          await existingRo.engine.disconnect().catch(() => undefined);
+        }
+      }
+      return this.initMountBrain(mount, opts);
+    })();
     inflightMap.set(resolved, promise);
     try {
       const handle = await promise;
@@ -381,6 +394,7 @@ export class BrainRegistry {
   async getDefaultBrain(opts?: { closingWaitCapMs?: number; readOnly?: boolean; allowPreviewApprovalWrite?: boolean }): Promise<BrainHandle> {
     if (opts?.readOnly === true) {
       if (this.hostHandle) return this.wrapReadOnlyHandle(this.hostHandle, opts);
+      if (this.pendingHost) return this.wrapReadOnlyHandle(await this.pendingHost, opts);
       if (this.readOnlyHostHandle) return this.wrapReadOnlyHandle(this.readOnlyHostHandle, opts);
       if (this.pendingReadOnlyHost) return this.wrapReadOnlyHandle(await this.pendingReadOnlyHost, opts);
       this.pendingReadOnlyHost = this.initHostBrain(opts);
@@ -394,7 +408,15 @@ export class BrainRegistry {
     if (this.hostHandle) return this.hostHandle;
     if (this.pendingHost) return this.pendingHost;
 
-    this.pendingHost = this.initHostBrain(opts);
+    this.pendingHost = (async () => {
+      if (this.pendingReadOnlyHost) await this.pendingReadOnlyHost.catch(() => undefined);
+      if (this.readOnlyHostHandle) {
+        const oldRo = this.readOnlyHostHandle;
+        this.readOnlyHostHandle = null;
+        await oldRo.engine.disconnect().catch(() => undefined);
+      }
+      return this.initHostBrain(opts);
+    })();
     try {
       this.hostHandle = await this.pendingHost;
       return this.hostHandle;

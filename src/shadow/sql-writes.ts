@@ -12,7 +12,7 @@
  */
 export type SqlWrite = { kind: 'relation'; relation: string } | { kind: 'invalid'; reason: string };
 
-export interface SqlToken { text: string; quoted: boolean }
+export interface SqlToken { text: string; quoted: boolean; literal?: string }
 type Token = SqlToken;
 
 const NO_WRITE_LEAD = new Set([
@@ -56,7 +56,7 @@ export function tokenizeSql(sql: string): SqlToken[][] {
         if (open >= 0 && open < close) { depth++; at = open + 2; } else { depth--; at = close + 2; }
         i = at;
       }
-    } else if (c === "'") { i = closing(i + 1, "'", false); push(LITERAL); }
+    } else if (c === "'") { const stop = closing(i + 1, "'", false); push({ text: "'", quoted: false, literal: sql.slice(i + 1, stop - 1).replace(/''/g, "'") }); i = stop; }
     else if (c === '"') { const stop = closing(i + 1, '"', false); push({ text: sql.slice(i + 1, stop - 1).replace(/""/g, '"'), quoted: true }); i = stop; }
     else if (c === '$' && /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.test(sql.slice(i, i + 130))) {
       const tag = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i, i + 130))![0];

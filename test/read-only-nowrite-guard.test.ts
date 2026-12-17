@@ -46,6 +46,10 @@ import { hasCliPreviewOrDryRunFlag, isCliReadOnlyConnect, withCliReadOnlyConnect
 import { hasDryRunFlag } from '../src/core/op-flag-tokens.ts';
 import { selectPurgeCandidates } from '../src/core/persistence/purge-deleted.ts';
 import { writeLastKnown } from '../src/commands/doctor/last-known.ts';
+import { drainWakes, startWakeDrain } from '../src/core/wakeshift/drain.ts';
+import { recordSoakEvent } from '../src/core/persistence/soak-counters.ts';
+import { createFileSharedCapacityCache } from '../src/cli/capacity-shared-cache.ts';
+import { deadlineBoundEngine, RAW_ENGINE } from '../src/core/statement-deadline.ts';
 import { WRITE_MEMBERS } from '../src/core/rust-engine/member-access.ts';
 import { runFenceCensus } from '../src/core/fence-repair/census.ts';
 import { clearCandidateParts, readCandidateRecords, upsertCandidatePart, withReadOnlyCensusScope } from '../src/core/fence-repair/census-store.ts';
@@ -320,12 +324,28 @@ describe('shared read-only engine member & SQL classification', () => {
       'EXPLAIN (ANALYSE true) SELECT 1',
       'SELECT * FROM pages FOR UPDATE',
       'SELECT * FROM pages FOR SHARE',
+      'SELECT pg_advisory_lock(1)',
+      'SELECT pg_try_advisory_xact_lock(1)',
+      "SELECT nextval('pages_id_seq')",
+      "SELECT setval('pages_id_seq', 1)",
+      "SELECT set_config('default_transaction_read_only', 'off', false)",
+      "SELECT set_config('gbrain.topology_change', 'on', true)",
+      "SELECT set_config('statement_timeout', '5s', false)",
+      "SELECT set_config('statement_timeout', '5s', $1)",
+      'SELECT lo_create(0)',
+      'SELECT pg_terminate_backend(1)',
       "SELECT 1; DELETE FROM pages WHERE slug = 'a'",
       'SELECT 1 /* unterminated',
     ];
     for (const sql of blocked) {
       expect(() => assertReadOnlySql(sql, 'executeRaw', 'unit')).toThrow(ReadOnlyEngineViolationError);
     }
+    expect(() => assertReadOnlySql(
+      'SELECT set_config(name, value, true) FROM unnest($1::text[], $2::text[]) AS settings(name, value)',
+      'executeRaw',
+      'unit',
+      [['gbrain.topology_change'], ['on']],
+    )).toThrow(ReadOnlyEngineViolationError);
 
     const allowed = [
       'SELECT 1',
@@ -333,11 +353,19 @@ describe('shared read-only engine member & SQL classification', () => {
       '/* INSERT INTO pages */ SELECT count(*) FROM pages',
       'SET LOCAL statement_timeout = 5000',
       'SET LOCAL jit = off',
+      "SELECT set_config('statement_timeout', '5000ms', true)",
+      "SELECT set_config('plan_cache_mode', 'force_generic_plan', true)",
       'SHOW server_version',
     ];
     for (const sql of allowed) {
       expect(() => assertReadOnlySql(sql, 'executeRaw', 'unit')).not.toThrow();
     }
+    expect(() => assertReadOnlySql(
+      'SELECT set_config(name, value, true) FROM unnest($1::text[], $2::text[]) AS settings(name, value)',
+      'executeRaw',
+      'unit',
+      [['hnsw.ef_search', 'enable_sort'], ['100', 'off']],
+    )).not.toThrow();
   });
 
   test('CLI read-only / preview / dry-run detector covers flags, end-of-options, and preview-by-default commands', () => {
@@ -844,8 +872,41 @@ for (const kind of testBackends()) {
       expect(editDryRes.isError ?? false).toBe(false);
       expect(JSON.parse(editDryRes.content[0]!.text)).toMatchObject({ dry_run: true });
 
-      // writeLastKnown skips DB writes on read-only engines with zero violation triggers
+      // writeLastKnown, recordSoakEvent, wakeshift drain, and capacity file cache skip writes on read-only engines
       await writeLastKnown(guarded, [{ entry: { name: 'probe', emits: ['probe'] } as never, state: 'done', checks: [{ name: 'probe', status: 'ok', message: 'ok' }], elapsed_ms: 1 }]);
+      await recordSoakEvent(guarded, 'sync_non_plain', 1);
+      const wakeReport = await drainWakes(guarded);
+      expect(wakeReport).toMatchObject({ delivered: 0, retried: 0, dead: 0, ended: 0, skipped: 'off' });
+      const wakeHandle = startWakeDrain(guarded, { intervalMs: 10 });
+      wakeHandle.stop();
+
+      // RAW_ENGINE on a wrapped deadlineBoundEngine never escapes read-only confinement
+      const deadlineWrapped = createReadOnlyEngine(deadlineBoundEngine(engine), 'test:deadline-raw');
+      expect((deadlineWrapped as unknown as Record<symbol, unknown>)[RAW_ENGINE]).toBe(deadlineWrapped);
+      expect(() => ((deadlineWrapped as unknown as Record<symbol, unknown>)[RAW_ENGINE] as BrainEngine).putPage('notes/escaped', { type: 'note', title: 'No', compiled_truth: 'x', timeline: '' })).toThrow(ReadOnlyEngineViolationError);
+
+      // File shared capacity cache never writes or invalidates on disk for a read-only engine
+      const capTmp = mkdtempSync(join(tmpdir(), 'gbrain-cap-ro-'));
+      try {
+        const capPath = join(capTmp, 'capacity-snapshot.json');
+        const capCache = createFileSharedCapacityCache({ path: capPath, ttlMs: 60_000 });
+        capCache.write(guarded, Date.now(), { status: 'ok', measuredAt: Date.now(), bytes: 1, limitBytes: 10, pct: 10, level: 'ok' } as never);
+        capCache.invalidate?.(guarded, Date.now());
+        expect(existsSync(capPath)).toBe(false);
+      } finally {
+        rmSync(capTmp, { recursive: true, force: true });
+      }
+
+      // dispatchToolCall with dry_run: true on a WRITABLE engine wraps dispatch-level writes (no config/notice DB writes)
+      const beforeCfg = await engine.executeRaw<{ key: string; value: string }>('SELECT key, value FROM config ORDER BY key');
+      const httpDryRes = await dispatchToolCall(engine, 'put_page', {
+        slug: 'notes/http-dry-probe',
+        content: '# Dry\n\nBody',
+        dry_run: true,
+      }, { sourceId: 'default', remote: true, transport: 'http' });
+      expect(httpDryRes.isError ?? false).toBe(false);
+      const afterCfg = await engine.executeRaw<{ key: string; value: string }>('SELECT key, value FROM config ORDER BY key');
+      expect(afterCfg).toEqual(beforeCfg);
 
       // purge_fact { status: true, dry_run: true, continue: true } must not initialize local persistence or write credentials
       const purgeDryCtx = buildOperationContext(guarded, { dry_run: true }, { remote: false, sourceId: 'default' });
@@ -874,12 +935,18 @@ for (const kind of testBackends()) {
           expect(isReadOnlyEngine(handle.engine)).toBe(true);
           expect(() => handle.engine.putPage('notes/blocked-mount', { type: 'note', title: 'X', compiled_truth: 'x', timeline: '' })).toThrow(ReadOnlyEngineViolationError);
           await reg.disconnectAll();
-          // Opening writable first and then requesting readOnly wraps the existing handle without lock contention
-          const rw = await reg.getBrain('ro-mount');
-          expect(isReadOnlyEngine(rw.engine)).toBe(false);
+          // Transitioning read-only -> writable without disconnectAll() cleanly closes RO handle (zero lock contention)
+          const rwAfterRo = await reg.getBrain('ro-mount');
+          expect(isReadOnlyEngine(rwAfterRo.engine)).toBe(false);
           const roFromRw = await reg.getBrain('ro-mount', { readOnly: true });
           expect(isReadOnlyEngine(roFromRw.engine)).toBe(true);
           expect(() => roFromRw.engine.putPage('notes/blocked-mount-2', { type: 'note', title: 'X', compiled_truth: 'x', timeline: '' })).toThrow(ReadOnlyEngineViolationError);
+          await reg.disconnectAll();
+          // Concurrent RW + RO lookups share the in-flight connect without lock contention
+          const [rwConc, roConc] = await Promise.all([reg.getBrain('ro-mount'), reg.getBrain('ro-mount', { readOnly: true })]);
+          expect(isReadOnlyEngine(rwConc.engine)).toBe(false);
+          expect(isReadOnlyEngine(roConc.engine)).toBe(true);
+          expect(() => roConc.engine.putPage('notes/blocked-mount-3', { type: 'note', title: 'X', compiled_truth: 'x', timeline: '' })).toThrow(ReadOnlyEngineViolationError);
         } finally {
           await reg.disconnectAll();
           rmSync(mountTmp, { recursive: true, force: true });
@@ -916,9 +983,19 @@ for (const kind of testBackends()) {
       expect(txRo).toBe('on');
       if (kind === 'pglite') {
         await engine.executeRaw('CREATE SEQUENCE IF NOT EXISTS ro_guard_probe_seq');
-        await expect(
-          guarded.transaction(async tx => tx.executeRaw("SELECT nextval('ro_guard_probe_seq')")),
-        ).rejects.toThrow(/read-only transaction/i);
+        try {
+          // Layer 1: SQL proxy blocks nextval before reaching the DB
+          const seqProbe = createReadOnlyEngine(engine, 'test:seq-probe');
+          await expect(
+            seqProbe.transaction(async tx => tx.executeRaw("SELECT nextval('ro_guard_probe_seq')")),
+          ).rejects.toThrow(ReadOnlyEngineViolationError);
+          // Layer 2: even bypassing the SQL proxy, PGLite itself enforces READ ONLY transaction
+          await expect(
+            guarded.transaction(async tx => unwrapReadOnlyEngine(tx).executeRaw("SELECT nextval('ro_guard_probe_seq')")),
+          ).rejects.toThrow(/read-only transaction/i);
+        } finally {
+          await engine.executeRaw('DROP SEQUENCE IF EXISTS ro_guard_probe_seq');
+        }
       }
 
       // Drain background read sinks to prove none attempted a write on the read-only engine
