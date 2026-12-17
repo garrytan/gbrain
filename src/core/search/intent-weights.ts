@@ -247,6 +247,7 @@ export async function applyAliasMentionBoost(
   query: string,
   weights: IntentWeights,
   resolveAliases: (aliasNorms: string[]) => Promise<Map<string, Array<{ slug: string; source_id: string }>>>,
+  failClosedOnRefusal = false,
 ): Promise<void> {
   if (weights.exactMatchBoost === 1.0 || results.length === 0) return;
   const candidates = aliasMentionCandidates(query);
@@ -255,7 +256,7 @@ export async function applyAliasMentionBoost(
   try {
     refs = await resolveAliases(candidates);
   } catch (err) {
-    rethrowCapabilityRefusal(err);
+    if (failClosedOnRefusal) rethrowCapabilityRefusal(err);
     return;
   }
   const pages = new Set<string>();

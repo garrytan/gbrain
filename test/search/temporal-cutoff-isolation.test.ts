@@ -2122,14 +2122,22 @@ for (const kind of testBackends()) {
     });
 
     test('v3 Step 11 hardening: provenance-demotion source scope, collapse skipRedirectReads on exact slug, siblings fail-closed, intent-weights refusal, WeakMap cache, and capture-dedup cutoff', async () => {
-      // 1. applyAliasMentionBoost rethrows capability refusals.
+      // 1. applyAliasMentionBoost rethrows capability refusals when failClosedOnRefusal=true (and degrades when false).
       const capErr = capabilityMissing('entity_identities', 'resolveAliases (option beforeDate)');
       await expect(applyAliasMentionBoost(
         [{ page_id: 1, slug: 'people/alice', title: 'Alice', type: 'person', source_id: 'default', chunk_text: 'x', chunk_source: 'compiled_truth', chunk_id: 1, chunk_index: 0, score: 1, stale: false }],
         'Alice',
         { keywordWeight: 1, vectorWeight: 1, suggestedRecency: null, exactMatchBoost: 1.5 },
         async () => { throw capErr; },
+        true,
       )).rejects.toBe(capErr);
+      await expect(applyAliasMentionBoost(
+        [{ page_id: 1, slug: 'people/alice', title: 'Alice', type: 'person', source_id: 'default', chunk_text: 'x', chunk_source: 'compiled_truth', chunk_id: 1, chunk_index: 0, score: 1, stale: false }],
+        'Alice',
+        { keywordWeight: 1, vectorWeight: 1, suggestedRecency: null, exactMatchBoost: 1.5 },
+        async () => { throw capErr; },
+        false,
+      )).resolves.toBeUndefined();
 
       // 2. brainHasImageVectors reuses WeakMap cache through withVectorCutoffGuard proxies.
       let probeCount = 0;
@@ -3076,6 +3084,28 @@ describe('date-bounds & Rust store-member temporal fail-closed contracts', () =>
     } as unknown as BrainEngine;
     await expect(collapseResults(ipcSegStub, [{ ...stubRow }], { excludePrivate: true })).resolves.toBeInstanceOf(Array);
     await expect(collapseResults(ipcSegStub, [{ ...stubRow }], { excludePrivate: true, beforeDate: '2026-01-02T00:00:00.000Z' }))
+      .rejects.toMatchObject({ code: 'engine_capability_missing' });
+
+    // 6. applyIdentityBoosts -> applyAliasMentionBoost: unfiltered Rust member caller or remote client
+    //    whose resolveAliases refuses degrades cleanly, while beforeDate fails closed.
+    const { applyIdentityBoosts } = await import('../../src/core/search/hybrid/request.ts');
+    const idStubEngine = {
+      ...ipcRemoteStub,
+      generatedPagesIn: async () => new Set<string>(),
+      resolveAliases: async () => { throw capabilityMissing('pages', 'resolveAliases'); },
+    } as unknown as BrainEngine;
+    const baseIdentityReq = {
+      engine: idStubEngine,
+      query: 'Alice',
+      opts: { excludePrivate: true },
+      resolvedMode: { title_boost: false, title_qualified: false, relational_planner: false },
+      intentWeightingOn: false,
+      suggestions: { intent: 'entity' },
+      intentWeights: { keywordWeight: 1, vectorWeight: 1, suggestedRecency: null, exactMatchBoost: 1.5 },
+    } as unknown as Parameters<typeof applyIdentityBoosts>[0];
+    await expect(applyIdentityBoosts({ ...baseIdentityReq, searchOpts: {} } as never, [{ ...stubRow }]))
+      .resolves.toBeUndefined();
+    await expect(applyIdentityBoosts({ ...baseIdentityReq, searchOpts: { beforeDate: '2026-01-02T00:00:00.000Z' } } as never, [{ ...stubRow }]))
       .rejects.toMatchObject({ code: 'engine_capability_missing' });
   });
 });
