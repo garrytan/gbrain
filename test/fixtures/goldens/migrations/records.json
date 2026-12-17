@@ -1,6 +1,6 @@
 {
   "golden": {
-    "count": 349,
+    "count": 350,
     "gaps": [
       17,
       18,
@@ -123,7 +123,7 @@
       "widenIdentityIndex": "86a6176bd7637d964dbc1d3cd3b1bdfa3ca0161e1ee248c37d7380a1471282e6",
       "withSchemaLockTimeout": "95605bd3004955e11e936c7a4aa6889319b401098abf9db18ef3e48da2c3fc59"
     },
-    "latest": 354,
+    "latest": 355,
     "records": [
       {
         "handler": {
@@ -5869,6 +5869,36 @@
         "transaction": false,
         "verify": "absent",
         "version": 354
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "buildIndexesOnlineOrStop",
+            "dropInvalidConcurrentIndex",
+            "indexBuildingError",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "f79b26a038ac53d95594da0619ddf949e2b731e60d8804bfbc24a714dd554570"
+        },
+        "idempotent": true,
+        "name": "persistence_writer_status_indexes",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 355
       }
     ],
     "versions": [
@@ -6220,7 +6250,8 @@
       351,
       352,
       353,
-      354
+      354,
+      355
     ]
   },
   "normalizer": "migrations-record-v1"
