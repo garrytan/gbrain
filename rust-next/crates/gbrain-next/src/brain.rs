@@ -2844,6 +2844,22 @@ fn append_fact(body: &str, row: &str) -> String {
         )
     }
 }
+fn claim_tokens(s: &str) -> Vec<&str> {
+    const EDGE_PUNCT: &[char] = &[
+        '.', ',', ';', ':', '!', '?', '(', ')', '[', ']', '{', '}', '"', '\'',
+    ];
+    s.split_whitespace()
+        .map(|tok| {
+            let trimmed = tok.trim_matches(EDGE_PUNCT);
+            if trimmed.is_empty() { tok } else { trimmed }
+        })
+        .collect()
+}
+fn contains_claim_tokens(haystack: &str, needle: &str) -> bool {
+    let h = claim_tokens(haystack);
+    let n = claim_tokens(needle);
+    !n.is_empty() && h.len() >= n.len() && h.windows(n.len()).any(|w| w == n.as_slice())
+}
 fn strike_facts(body: &str, target: &str, reason: &str) -> Res<(String, u32)> {
     let target = sanitize_fact_cell(target);
     let target = target.as_str();
@@ -2872,7 +2888,7 @@ fn strike_facts(body: &str, target: &str, reason: &str) -> Res<(String, u32)> {
                     let cfp = normalize_claim_fingerprint(&c[1]);
                     if c[1].trim() == target.trim() || (!tfp.is_empty() && cfp == tfp) {
                         exact_hits.push((idx, c));
-                    } else if c[1].contains(target) || (!tfp.is_empty() && cfp.contains(&tfp)) {
+                    } else if !tfp.is_empty() && contains_claim_tokens(&cfp, &tfp) {
                         sub_hits.push((idx, c));
                     }
                 }

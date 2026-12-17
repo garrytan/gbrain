@@ -2796,13 +2796,22 @@ fn pass7_forget_ambiguity_noop_crlf_lossless_export_and_guards() {
         .unwrap();
     let ep_before = brain.doctor().unwrap().epoch;
 
-    for ambig in ["a", "Alice"] {
-        let err = local
-            .forget(&src("people"), &slug("alice-example"), ambig, "test", None)
-            .unwrap_err();
-        assert_eq!(err.code(), "invalid_params");
-        assert!(err.to_string().contains("matches multiple"));
-    }
+    // Whole-token ambiguous query refuses without writing; raw partial-word substring "a" matches nothing.
+    let err = local
+        .forget(
+            &src("people"),
+            &slug("alice-example"),
+            "Alice",
+            "test",
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(err.code(), "invalid_params");
+    assert!(err.to_string().contains("matches multiple"));
+    let partial_noop = local
+        .forget(&src("people"), &slug("alice-example"), "a", "test", None)
+        .unwrap();
+    assert_eq!(partial_noop.withdrawn_count, 0);
     assert_eq!(brain.doctor().unwrap().epoch, ep_before);
 
     let noop = local
@@ -4485,4 +4494,59 @@ fn pass20_unlink_skips_facts_block_and_rejects_invalid_nested_member_owner() {
             "invalid_params"
         );
     }
+}
+
+#[test]
+fn pass23_forget_token_boundaries_prevent_partial_word_destruction() {
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    local
+        .remember(
+            (&src("people"), &slug("dave-example")),
+            "team lead at Acme",
+            "fact",
+            "user_said",
+            "chat",
+            None,
+        )
+        .unwrap();
+    local
+        .remember(
+            (&src("people"), &slug("dave-example")),
+            "Dave uses C++ and prefers Rust over Python.",
+            "fact",
+            "user_said",
+            "chat",
+            None,
+        )
+        .unwrap();
+    let ep = brain.doctor().unwrap().epoch;
+    for partial in ["tea", "c", "pyth", "Ac", "???"] {
+        let res = local
+            .forget(&src("people"), &slug("dave-example"), partial, "typo", None)
+            .unwrap();
+        assert_eq!(res.withdrawn_count, 0, "partial={partial} should not match");
+    }
+    assert_eq!(brain.doctor().unwrap().epoch, ep);
+    let doc = local
+        .get_page(&src("people"), &slug("dave-example"))
+        .unwrap();
+    assert!(doc.body.contains("team lead at Acme"));
+
+    let hit = local
+        .forget(
+            &src("people"),
+            &slug("dave-example"),
+            "prefers Rust over Python",
+            "retracted",
+            None,
+        )
+        .unwrap();
+    assert_eq!(hit.withdrawn_count, 1);
+    let doc2 = local
+        .get_page(&src("people"), &slug("dave-example"))
+        .unwrap();
+    assert!(doc2.body.contains("team lead at Acme"));
+    assert!(!doc2.body.contains("prefers Rust over Python"));
 }
