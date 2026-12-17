@@ -462,9 +462,9 @@ async function attemptThread(g: GmailSweep, tid: string, version: string | null,
     const versionVisible = version === null || Boolean(thread?.messages.some((m) => m.id === version));
     if (!g.gmail.supportsHistory && thread) {
       g.walked.add(tid);
-      if (last && versionVisible) {
-        (g.state.gmail_window_seen ??= {})[tid] = { v: version ?? last.id, ms: newestMs };
-      } else if (known && !thread.messages.some((m) => m.id === known.v)) {
+      if (last) {
+        (g.state.gmail_window_seen ??= {})[tid] = { v: versionVisible ? (version ?? last.id) : last.id, ms: newestMs };
+      } else {
         delete g.state.gmail_window_seen?.[tid];
       }
     }
