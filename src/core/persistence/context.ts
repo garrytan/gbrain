@@ -38,7 +38,8 @@ async function withTransactionSettings<T>(engine: SettingsEngine, names: readonl
   try { return await fn(); }
   catch (error) { failed = true; throw error; }
   finally {
-    try { await applySettings(engine, names, previous); }
+    // As in withCoordinatedWrite: after a success on Postgres the restore does not wait for its answer (settleAtCommit).
+    try { await (failed ? applySettings(engine, names, previous) : settleAtCommit(engine, applySettings(engine, names, previous))); }
     catch (error) { if (!failed) throw error; }
   }
 }

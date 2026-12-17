@@ -133,6 +133,7 @@ test/dedupe-collapse.test.ts
 test/degraded-engine-recovered-surface-9224.test.ts
 test/delta-beliefs-link-context-2957.test.ts
 test/derived-link-reconciliation.test.ts
+test/derived-links-preamble-round-trips.test.ts
 test/derived-origin-carry-managed.test.ts
 test/derived-origin-carry-private.test.ts
 test/derived-origin-recheck-plan.test.ts
@@ -579,7 +580,10 @@ test/imessage-owned-folder.test.ts
 test/import-file-result-callback-gbra130.test.ts
 test/import-frontmatter-key-order-5158.test.ts
 test/import-inline-chunk-keep.test.ts
+test/import-read-back-one-read.test.ts
 test/import-revision-concurrency.test.ts
+test/import-settings-one-read.test.ts
+test/import-source-row-one-read.test.ts
 test/import-write-barrier.test.ts
 test/importer-trust-spoof-gst4056.test.ts
 test/ingest-capture-keeps-readers.test.ts
@@ -714,6 +718,7 @@ test/link-dates-per-row-gst2228.test.ts
 test/link-origin-scope.test.ts
 test/link-preparation-batch-metadata-gst6684.test.ts
 test/link-preparation-shared-index.test.ts
+test/link-relationship-evidence-round-trip.test.ts
 test/link-transitions-source-migration-gst2228.test.ts
 test/links-attendance-blocked.test.ts
 test/links-extraction-yield.test.ts
@@ -1238,6 +1243,7 @@ test/think-save-managed.test.ts
 test/timeline-chunk-reuse.test.ts
 test/timeline-date-parity.test.ts
 test/timeline-placement-drift.test.ts
+test/transaction-settings-restore-round-trip.test.ts
 test/transcript-redaction-key-names.test.ts
 test/transcripts-accept-fences-9427.test.ts
 test/trust-backfill-relower-and-inherit-cap.test.ts

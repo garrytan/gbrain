@@ -536,7 +536,7 @@ export async function withCommitChecks<T>(run: (checks: Array<Promise<unknown>>)
 /** A statement already sent: left to the enclosing Postgres transaction's COMMIT (undefined), or returned to await. */
 export function settleAtCommit(engine: object, sent: Promise<unknown>): Promise<unknown> | undefined {
   const checks = (engine as { _commitChecks?: Array<Promise<unknown>> })._commitChecks;
-  if (!checks) return sent;
+  if (!Array.isArray(checks)) return sent;
   sent.catch(() => undefined);
   checks.push(sent);
   return undefined;

@@ -20,6 +20,7 @@ import { sqlEngineKind } from './sql-engine-kind.ts';
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
 import { executeRawJsonb } from './sql-query.ts';
+import { pipelined } from './page-state/transactions.ts';
 import { privatePagesFilterFragment, withoutCallerAccess } from './search/private-visibility.ts';
 import {
   buildRelationshipState, relationSemantics, statusAt, stintsToMultirange, dateKey, temporalLinkTypes,
@@ -70,7 +71,11 @@ export async function refreshRelationships(exec: RawExec, keys: Iterable<Relatio
   const rows = temporalKeys(keys);
   if (rows.length === 0) return 0;
   const payload = { rows };
-  const assertions = await executeRawJsonb<AssertionRow>(exec,
+  // The three evidence reads do not depend on each other: inside a transaction they are sent together (one round trip
+  // on Postgres). Outside one they stay sequential, on whichever connection the executor uses.
+  const inTransaction = (exec as { _pageTransaction?: boolean })._pageTransaction === true;
+  const [assertions, transitions, existing] = await pipelined(inTransaction ? exec : {}, [
+    () => executeRawJsonb<AssertionRow>(exec,
     `SELECT v.from_page_id, v.to_page_id, v.link_type,
             COALESCE(l.origin_page_id, l.from_page_id) AS origin_id,
             COALESCE(l.assertion_tense, 'present') AS tense, l.created_at, f.source_id,
@@ -80,8 +85,8 @@ export async function refreshRelationships(exec: RawExec, keys: Iterable<Relatio
        JOIN pages f ON f.id = l.from_page_id AND f.deleted_at IS NULL
        JOIN pages t ON t.id = l.to_page_id AND t.deleted_at IS NULL
        JOIN pages o ON o.id = COALESCE(l.origin_page_id, l.from_page_id) AND o.deleted_at IS NULL AND o.source_id = f.source_id`,
-    [], [payload]);
-  const transitions = await executeRawJsonb<TransitionRow>(exec,
+    [], [payload]),
+    () => executeRawJsonb<TransitionRow>(exec,
     `SELECT v.from_page_id, v.to_page_id, v.link_type, lt.origin_page_id AS origin_id, lt.kind,
             lt.occurred_on::text AS occurred_on, lt.producer, lt.created_at, f.source_id,
             (o.id IS NULL OR ${withoutCallerAccess(() => privatePagesFilterFragment('o'))}) AS origin_public
@@ -91,12 +96,13 @@ export async function refreshRelationships(exec: RawExec, keys: Iterable<Relatio
        JOIN pages t ON t.id = lt.to_page_id AND t.deleted_at IS NULL
        LEFT JOIN pages o ON o.id = lt.origin_page_id
       WHERE lt.origin_page_id IS NULL OR (o.deleted_at IS NULL AND o.source_id = f.source_id)`,
-    [], [payload]);
-  const existing = await executeRawJsonb<ExistingRow>(exec,
+    [], [payload]),
+    () => executeRawJsonb<ExistingRow>(exec,
     `SELECT lr.from_page_id, lr.to_page_id, lr.link_type, lr.scope, lr.recorded_at, lr.retired_at, lr.evidence_hash
        FROM jsonb_to_recordset(($1::jsonb)->'rows') AS v(from_page_id int, to_page_id int, link_type text)
        JOIN link_relationships lr ON lr.from_page_id = v.from_page_id AND lr.to_page_id = v.to_page_id AND lr.link_type = v.link_type`,
-    [], [payload]);
+    [], [payload]),
+  ]) as [AssertionRow[], TransitionRow[], ExistingRow[]];
 
   const byKey = new Map<string, { a: AssertionRow[]; t: TransitionRow[] }>();
   const bucket = (k: RelationshipKey) => {

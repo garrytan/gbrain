@@ -15,16 +15,17 @@ import type { BrainEngine } from './engine.ts';
 import { resolveContextualRetrievalMode } from './contextual-retrieval-resolver.ts';
 import { loadSearchModeConfig, resolveSearchMode } from './search/mode.ts';
 import { isMissingSchemaObject } from './utils.ts';
+import { readInConfigSnapshot, type RequestConfigSnapshot } from './config-snapshot.ts';
 import { computeCorpusGeneration, loadSourceRow, SourceRowNotFoundError } from './contextual-retrieval-service.ts';
 import { DEFAULT_SYNOPSIS_MODEL } from './page-summary.ts';
 
 export async function resolveImportContextualMode(engine: BrainEngine, sourceId: string, frontmatter: Record<string, unknown> | null | undefined,
-  strict: boolean): Promise<{ mode: 'none' | 'title'; corpusGeneration: string | null }> {
-  const knobs = resolveSearchMode(await loadSearchModeConfig(engine));
+  strict: boolean, reads: { settings?: RequestConfigSnapshot; readSource?: BrainEngine['getSource'] } = {}): Promise<{ mode: 'none' | 'title'; corpusGeneration: string | null }> {
+  const knobs = resolveSearchMode(await (reads.settings ? readInConfigSnapshot(reads.settings, loadSearchModeConfig, engine) : loadSearchModeConfig(engine)));
   let source: { id: string; contextual_retrieval_mode?: string | null; trust_frontmatter_overrides?: boolean } =
     { id: sourceId, contextual_retrieval_mode: null, trust_frontmatter_overrides: false };
   try {
-    const row = await loadSourceRow(engine, sourceId);
+    const row = await loadSourceRow(reads.readSource ? { getSource: reads.readSource } : engine, sourceId);
     source = { id: row.id, contextual_retrieval_mode: row.contextual_retrieval_mode ?? null, trust_frontmatter_overrides: row.trust_frontmatter_overrides === true };
   } catch (error) {
     if (strict || !(error instanceof SourceRowNotFoundError || isMissingSchemaObject(error, 'table', 'sources'))) throw error;

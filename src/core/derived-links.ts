@@ -203,15 +203,22 @@ export async function replaceDerivedLinks(
         () => tx.lockPageKeys(keys),
       ]);
     } else {
-      if (!opts.semanticsPrimed) await primeRelationSemantics(tx);
-      resolvedWanted = await withDerivedLinkLockTimeout(tx, opts.lockTimeoutMs, async () => {
-        const [resolved] = await resolveWantedRowsBatch(tx, [{ originSourceId: origin.sourceId, wanted: opts.wanted }]);
-        await tx.lockPageKeys(derivedLinkLockKeys(origin, rows, resolved));
-        return resolved;
-      });
+      const lockTimeoutMs = opts.lockTimeoutMs;
+      [, resolvedWanted] = await pipelined(tx, [
+        async () => { if (!opts.semanticsPrimed) await primeRelationSemantics(tx); },
+        () => withDerivedLinkLockTimeout(tx, lockTimeoutMs, async () => {
+          const [resolved] = await resolveWantedRowsBatch(tx, [{ originSourceId: origin.sourceId, wanted: opts.wanted }]);
+          await tx.lockPageKeys(derivedLinkLockKeys(origin, rows, resolved));
+          return resolved;
+        }),
+      ]) as [unknown, WantedLinkInput[] | undefined];
     }
-    if (opts.lineGrammar && await lockedExtractionGeneration(tx) !== opts.lineGrammar.generation) throw new DerivedLinkSettingsChangedError();
-    const snapshot = origin.snapshot !== undefined ? origin.snapshot : await tx.readPageSnapshot(origin.slug, { sourceId: origin.sourceId });
+    // Sent together; the server runs the origin read after the FOR SHARE, as when they were awaited in turn.
+    const [generation, snapshot] = await pipelined(tx, [
+      () => opts.lineGrammar ? lockedExtractionGeneration(tx) : Promise.resolve(null),
+      () => origin.snapshot !== undefined ? Promise.resolve(origin.snapshot) : tx.readPageSnapshot(origin.slug, { sourceId: origin.sourceId }),
+    ]) as [string | null, PageSnapshot | null];
+    if (opts.lineGrammar && generation !== opts.lineGrammar.generation) throw new DerivedLinkSettingsChangedError();
     return beliefs.run(tx, () => publishDerivedLinks(tx, origin, producers, rows, withResolvedWanted(opts, resolvedWanted), snapshot));
   });
   await beliefs.commit(engine);

@@ -32,7 +32,7 @@ import { detectCodeLanguage, CHUNKER_VERSION, GRAMMAR_REVISIONS, type SupportedC
 import { sanitizeRemoteBody } from './remote-body.ts';
 import { decodeGuardedIsobmffImage, parseMaxImagePixelsConfig, readOptionalEngineConfig } from './converters/index.ts';
 import { continueDeferredProjection, DEFERRED_CHUNK_REPLACEMENT, installPageEmbeddings, installPageProjection, preparePageProjection, projectionBelowSafeFence, queuePageProjection,
-  readProjectionSnapshot, resealSafeChunks, sealPageTextProjection, stampEmbeddingInputs, type ProjectionSnapshot } from './page-state/projections.ts';
+  readProjectionSnapshot, resealSafeChunks, sealAndReadBack, sealPageTextProjection, stampEmbeddingInputs, type ProjectionSnapshot } from './page-state/projections.ts';
 import { sanitizeText } from './batch-rows.ts';
 import { hasProtectedBody, OCR_REQUIRED_ERROR, provenanceDistrusted, safeChunksFilter } from './search/safe-chunks.ts';
 import { planEmbeddingReuse } from './embed-reuse.ts';
@@ -72,6 +72,8 @@ import { runGuardrails } from './guardrails.ts';
 import { bodyUnread, pageBodySegmentedError } from './page-body/page-shape.ts';
 import { carryStoredDbOnlyLabels, preserveDbOnlyBodyFences, unbalancedStoredFenceRefusal } from './page-state/db-only-fences.ts';
 import { isImportDbOnlySlug } from './persistence/source-storage.ts';
+import { readInConfigSnapshot, openRequestConfigSnapshot, type RequestConfigSnapshot } from './config-snapshot.ts';
+import { sourceRowReader } from './import-source-row.ts';
 import { mergeHiddenFactRows } from './import-hidden-rows.ts';
 import { abortSegmentedStaging, bodyStorageOf, demoteSegmentedPage, materializedPage, materializedSnapshot, sealSegmentedPage, stageSegmentedImport,
   stringWriteStorage, type SegmentedImport } from './persistence/segmented-apply.ts';
@@ -335,6 +337,10 @@ export async function importFromContent(
     /** #11182: `storage.db_only` file imports preserve omitted managed fences (`## Takes`/`## Facts`/`## Links`) from the stored DB page. */
     preserveDbOnlyFences?: boolean;
     onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void;
+    /** The config snapshot this write's settings are read from; absent: its own. */
+    settings?: RequestConfigSnapshot;
+    /** The file import's read of its source row; absent: read here. */
+    readSource?: BrainEngine['getSource'];
   } & ImportFenceOptions = {},
 ): Promise<ImportResult> {
   // Normalize BEFORE any tx write: putPage lowercases via validateSlug but
@@ -351,7 +357,7 @@ export async function importFromContent(
   // (source_id, slug) row. Pre-fix, putPage relied on the schema DEFAULT and
   // silently fabricated a duplicate at (default, slug) — causing later
   // bare-slug subqueries (getTags, deleteChunks, etc.) to crash with 21000.
-  const sourceId = opts.sourceId;
+  const sourceId = opts.sourceId, settings = opts.settings ?? openRequestConfigSnapshot(engine);
   // Reject oversized payloads before any parsing, chunking, or embedding happens.
   // Uses Buffer.byteLength to count UTF-8 bytes the same way disk size would,
   // so the network path behaves identically to the file path.
@@ -392,7 +398,7 @@ export async function importFromContent(
     });
 
     // Content-sanity (#1699) and write-gate (#5575) disposition before the hash (import-screen.ts).
-    const disposition = await settleContentDisposition(engine, parsed, { slug, sourceId, stripped: opts.preserveGateMarkers !== true, ...(opts.writeGate ? { writeGate: opts.writeGate } : {}) });
+    const disposition = await readInConfigSnapshot(settings, settleContentDisposition, engine, parsed, { slug, sourceId, stripped: opts.preserveGateMarkers !== true, ...(opts.writeGate ? { writeGate: opts.writeGate } : {}) });
     const { quarantined: pageQuarantined, flagged: pageFlagged, flagReason: pageFlagReason } = disposition;
 
     // v0.39.3.0 CV8 — DB content_hash excludes timestamp-bearing frontmatter
@@ -648,7 +654,7 @@ export async function importFromContent(
     // mode, so an unstamped page would stay unwrapped. No provider runs here.
     // #3885: the real source row applies (a stored `sources set-cr-mode`); the
     // inline path demotes per_chunk_synopsis to the free title tier.
-    const { mode: effectiveCRMode, corpusGeneration } = await resolveImportContextualMode(engine, sourceId ?? 'default', parsed.frontmatter, opts.prepare !== undefined);
+    const { mode: effectiveCRMode, corpusGeneration } = await resolveImportContextualMode(engine, sourceId ?? 'default', parsed.frontmatter, opts.prepare !== undefined, { settings, readSource: opts.readSource });
     // Wave B: a body staged as segments publishes with the generation flip instead of putPage and the chunk replacement.
     const segmented = storage.policy && storage.storage === 'segmented' ? await stageSegmentedImport(engine, { slug, sourceId: sourceId ?? 'default', existing,
       page: parsedPage, policy: storage.policy, owner: opts.segmentedOwner, reuse: opts.reuseSegments, baseRevision: (existing as { knowledge_revision?: string } | null)?.knowledge_revision ?? null,
@@ -712,7 +718,7 @@ export async function importFromContent(
     // for single-source callers.
     const txOpts = { sourceId: sourceId ?? 'default' };
     let persistedProjection: ProjectionSnapshot | null = null;
-    const [timeZone, mentionPolicy] = await Promise.all([loadBrainTimeZone(engine), readMentionPolicy(engine).catch(() => null)]);
+    const [timeZone, mentionPolicy] = await Promise.all([readInConfigSnapshot(settings, loadBrainTimeZone, engine), readInConfigSnapshot(settings, readMentionPolicy, engine).catch(() => null)]);
     let chunkReplacementDeferred = false;
     const applyPrepared = async (tx: BrainEngine, preimage?: PageSnapshot | null) => {
       if (!opts.coordinated) await assertImportBase(tx, slug, txOpts.sourceId, existing, reused.size > 0);
@@ -836,7 +842,7 @@ export async function importFromContent(
           }
         },
       ]);
-      if (!opts.coordinated && !segmented && !deferChunks) await sealPageTextProjection(tx, slug, txOpts.sourceId);
+      const sealed = !opts.coordinated && !segmented && !deferChunks ? await sealAndReadBack(tx, slug, txOpts.sourceId) : undefined;
       if (!opts.coordinated && segmented?.applied?.complete) await sealSegmentedPage(tx, segmented.applied.pageId);
 
       // v0.19.0 E1 — doc↔impl linking: if this markdown page cites code paths
@@ -855,7 +861,7 @@ export async function importFromContent(
         await tx.transaction(savepoint => addCodeReferenceLinks(savepoint, slug, sourceId || 'default',
           codeRefs.map(ref => ({ codeSlug: slugifyCodePath(ref.path), path: ref.path, line: ref.line })))).catch(() => undefined);
       }
-      if (!opts.coordinated) await verifyPageReadable(tx, slug, hash, sourceId, 'importFromContent');
+      if (!opts.coordinated) await verifyPageReadable(tx, slug, hash, sourceId, 'importFromContent', sealed);
       await opts.beforeCommit?.(tx, slug);
       await disposition.persistReceipt(tx, { existed: !!existing });
       if (postCommitEmbedding && !noEmbed && chunks.length > 0) {
@@ -1183,9 +1189,11 @@ export async function importFromFile(
   const fileBasename = basename(relativePath, '.md');
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- walks up from the caller's own file path by the depth of its own relative path to recover the import root; import-identity confines every probe under that root
   const sourceRoot = resolve(filePath, ...relativePath.split(/[\\/]/).map(() => '..'));
-  const preserveDbOnlyFences = await isImportDbOnlySlug(engine, opts.sourceId ?? 'default', resolvedSlug, sourceRoot);
+  const settings = openRequestConfigSnapshot(engine);
+  const readSource = sourceRowReader(engine);
+  const preserveDbOnlyFences = await readInConfigSnapshot(settings, isImportDbOnlySlug, { getSource: readSource, getConfig: key => engine.getConfig(key) }, opts.sourceId ?? 'default', resolvedSlug, sourceRoot);
   const imported = await importFromContent(engine, resolvedSlug, content, {
-    ...opts, preserveGateMarkers: true, preserveDbOnlyFences, writeGate: await ownerSourceGateInput(engine, opts.sourceId ?? 'default', parsed.frontmatter),
+    ...opts, settings, readSource, preserveGateMarkers: true, preserveDbOnlyFences, writeGate: await ownerSourceGateInput({ readSourceRow: readSource }, opts.sourceId ?? 'default', parsed.frontmatter),
     filename: fileBasename,
     sourcePath: relativePath,
     sourceRoot,
@@ -1407,11 +1415,11 @@ export async function importCodeFile(
       await tx.deleteChunks(slug, txOpts);
     }
     await tx.setChunkerVersion(slug, MARKDOWN_CHUNKER_VERSION, txOpts);
-    await sealPageTextProjection(tx, slug, txOpts.sourceId);
+    const sealed = await sealAndReadBack(tx, slug, txOpts.sourceId);
     if (opts.prepare) await installCodeChunkEdges(tx, slug, txOpts.sourceId, code);
     // Read-back inside the transaction, as the markdown path does (#6011): a page is not written until it reads back,
     // and a concurrent writer that commits after this transaction can no longer fail an import that committed.
-    else await verifyPageReadable(tx, slug, hash, sourceId, 'importCodeFile');
+    else await verifyPageReadable(tx, slug, hash, sourceId, 'importCodeFile', sealed);
   };
   if (opts.prepare) {
     const result: ImportResult = { slug, status: 'imported', chunks: chunks.length };

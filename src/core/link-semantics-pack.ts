@@ -41,13 +41,17 @@ export async function primeRelationSemantics(engine: Partial<Pick<BrainEngine, '
   if (!engine.getConfig || !engine.listConfigKeys) return;
   const configured = engine as Pick<BrainEngine, 'getConfig' | 'listConfigKeys'>;
   try {
-    // The key read is issued at once (not after the module load), so a caller pipelining this keeps its statement order.
+    // Both reads are issued at once (not after the module load, nor one after the other): a caller pipelining this keeps
+    // its statement order, and a transaction waits one round trip. A failed pack-name read fails its pack loads below.
+    const keysRead = configured.listConfigKeys(SOURCE_PACK_PREFIX).catch(() => [] as string[]);
+    const brainPack = configured.getConfig('schema_pack');
     const [{ loadActivePackForLocalEngine }, sourceKeys] = await Promise.all([import('./schema-pack/best-effort.ts'),
-      configured.listConfigKeys(SOURCE_PACK_PREFIX).catch(() => [] as string[])]);
+      keysRead, Promise.allSettled([brainPack])]);
+    const reader = { getConfig: (key: string) => key === 'schema_pack' ? brainPack : configured.getConfig(key) };
     const sourceIds = [...new Set(sourceKeys.map(k => k.slice(SOURCE_PACK_PREFIX.length)).filter(Boolean))];
     const packs = await Promise.all([
-      loadActivePackForLocalEngine(configured),
-      ...sourceIds.map(sourceId => loadActivePackForLocalEngine(configured, { sourceId })),
+      loadActivePackForLocalEngine(reader),
+      ...sourceIds.map(sourceId => loadActivePackForLocalEngine(reader, { sourceId })),
     ]);
     if (packs.every(p => p === null)) return;
     setPackRelationSemantics(packRelationSemantics(packs.map(p => p?.manifest)));

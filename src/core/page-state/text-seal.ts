@@ -17,3 +17,10 @@ export async function sealPageTextProjection(engine: Pick<BrainEngine, 'writeTex
   if (!current) return;
   await engine.writeTextProjectionSeal(slug, { sourceId, revision: current.revision, timelineText: sanitizeRemoteBody(current.page.timeline) });
 }
+
+/** Seals the page's text projection and returns the page row it sealed from, for a write's read-back; undefined when it found none, so the read-back reads for itself. */
+export async function sealAndReadBack(engine: Pick<BrainEngine, 'writeTextProjectionSeal' | 'readPageSnapshot'>, slug: string, sourceId: string): Promise<PageSnapshot['page'] | undefined> {
+  const live = await engine.readPageSnapshot(slug, { sourceId });
+  if (live) await sealPageTextProjection(engine, slug, sourceId, live);
+  return live?.page;
+}
