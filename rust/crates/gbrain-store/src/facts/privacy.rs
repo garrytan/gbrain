@@ -486,7 +486,7 @@ pub(crate) fn hidden_for_member_withdrawal(
 
 /// `NAME_KEY_PAGE_DIRS` (src/core/entities/basename-dirs.ts): the directories whose page at
 /// `<dir>/<key>` covers a bare name key's facts for privacy.
-const NAME_KEY_PAGE_DIRS: [&str; 13] = [
+pub(crate) const NAME_KEY_PAGE_DIRS: [&str; 13] = [
     "people",
     "companies",
     "hosts",

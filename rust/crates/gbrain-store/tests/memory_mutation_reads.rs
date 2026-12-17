@@ -825,4 +825,56 @@ fn floor_hides_with_entity_honors_caller_record_folder_coverage() {
     }));
     assert!(b.read_remote_forget_tier(&tier_covered).unwrap().is_none());
     assert!(b.read_remote_forget_tier(&tier_uncovered).unwrap().is_some());
+
+    // read_linked_fact_copies & has_hidden_fact_copy hide private-entity world copies
+    page(&b, "secret/vip-entity", json!({ "visibility": "private" }), None);
+    let unlinked = claim(&b, "shared secret entity claim", None, "notes/public-origin", "world", 2);
+    let _linked_priv_ent = claim(
+        &b,
+        "shared secret entity claim",
+        Some("secret/vip-entity"),
+        "notes/public-origin",
+        "world",
+        3,
+    );
+    let linked_q: LinkedCopiesQuery = args(json!({
+        "id": unlinked,
+        "sourceId": "default",
+        "worldOnly": true,
+        "remoteFloor": uncovered_floor
+    }));
+    assert!(b.read_linked_fact_copies(&linked_q).unwrap().is_empty());
+    let hidden_q: HiddenCopyQuery = args(json!({
+        "id": unlinked,
+        "sourceId": "default",
+        "remoteFloor": uncovered_floor
+    }));
+    assert!(b.has_hidden_fact_copy(&hidden_q).unwrap());
+
+    // owner_reaches_fact checks bare NAME_KEY_PAGE_DIRS pages
+    page(
+        &b,
+        "people/bare-bob-p17",
+        json!({ "readable_by": ["member:bob-example"] }),
+        None,
+    );
+    let bare_ent = claim(
+        &b,
+        "bare bob claim",
+        Some("bare-bob-p17"),
+        "notes/public-origin",
+        "world",
+        4,
+    );
+    let reach_q: OwnerReachQuery = args(json!({
+        "id": bare_ent,
+        "sourceId": "default",
+        "policy": {
+            "honorAliases": true,
+            "entityPrivacy": true,
+            "identity": ["member:owner-example"],
+            "ownerOnly": "off"
+        }
+    }));
+    assert!(!b.owner_reaches_fact(&reach_q).unwrap());
 }

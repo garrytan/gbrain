@@ -2735,6 +2735,50 @@ for (const backend of testBackends()) {
         });
         expect((capturedReplacementArgs as { excludePrivate?: { ownerOnly?: string } } | null)?.excludePrivate?.ownerOnly).toBe('lineage');
         expect((capturedReplacementArgs as { ownPagePolicy?: { ownerOnly?: string } } | null)?.ownPagePolicy?.ownerOnly).toBe('lineage');
+
+        // (8) Pass 17: refuseForgetReachingOtherCopies hides private-entity world copy behind opaque refusal (never leaks slug)
+        const unlinkedP17 = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, async () => {
+          const u = await tx.insertFact({
+            entity_slug: null,
+            fact: 'P17_SHARED_PRIVATE_ENTITY_CLAIM',
+            source: 'cli:remember',
+            visibility: 'world',
+          }, { source_id: 'default' });
+          await tx.insertFact({
+            entity_slug: 'notes/p12-secret-entity',
+            fact: 'P17_SHARED_PRIVATE_ENTITY_CLAIM',
+            source: 'cli:remember',
+            visibility: 'world',
+          }, { source_id: 'default' });
+          return u;
+        }));
+        await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'people/plain-p10' WHERE fact = 'P17_SHARED_PRIVATE_ENTITY_CLAIM'");
+        let p17Err: Error | null = null;
+        try {
+          await refuseForgetReachingOtherCopies(engine, 'default', { id: Number(unlinkedP17.id), entity_slug: null }, true, true);
+        } catch (err) {
+          p17Err = err as Error;
+        }
+        expect(p17Err?.message).toContain('active elsewhere in this brain');
+        expect(p17Err?.message).not.toContain('notes/p12-secret-entity');
+
+        // (9) Pass 17: ownerReachesFact blocks bare name-key fact whose people/<key> page excludes owner
+        await engine.putPage('people/bare-bob-p17', {
+          title: 'Bare Bob P17',
+          type: 'person',
+          compiled_truth: 'Bob only.',
+          timeline: '',
+          frontmatter: { readable_by: ['member:bob-example'] },
+        }, { sourceId: 'default' });
+        const bareBobFact = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
+          tx.insertFact({
+            entity_slug: 'bare-bob-p17',
+            fact: 'P17_BARE_BOB_ENTITY_FACT',
+            source: 'cli:remember',
+            visibility: 'world',
+          }, { source_id: 'default' })));
+        await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'people/plain-p10' WHERE id = $1", [Number(bareBobFact.id)]);
+        expect(await ownerReachesFact(engine, Number(bareBobFact.id), 'default', { identity: ['member:owner-example'], satisfied: [] })).toBe(false);
       } finally {
         await close();
       }

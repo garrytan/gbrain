@@ -34,7 +34,7 @@ import { materializedPage } from './segmented-apply.ts';
 import { prepareFileTarget, snapshotLedger, unreadPageFile } from './page-prepare.ts';
 import { pageIdentityError } from './page-identity.ts';
 import { withTrustKeep } from './context.ts';
-import { callerMember, factOriginAllowedOnTargetSql, MEMBER_PAGE_PREFIX, onOwnedMemoryPageSql, remoteEntityFloorSql } from '../access/member-facts.ts';
+import { callerMember, factOriginAllowedOnTargetSql, MEMBER_PAGE_PREFIX, memberEntityAllowedSql, onOwnedMemoryPageSql, remoteEntityFloorSql } from '../access/member-facts.ts';
 import { factProvenanceOriginRuledSql, factProvenancePagesAllowedSql } from '../facts/provenance-slug-sql.ts';
 import { unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { storedMemberCallerAccess, storedOwnerSpeaksForItself } from './page-visibility.ts';
@@ -56,15 +56,17 @@ interface ForgetTarget { id: number; entity_slug: string | null; trust_tier?: st
  */
 export async function refuseForgetReachingOtherCopies(tx: BrainEngine, sourceId: string, fact: ForgetTarget, remote: boolean, excludePrivate: boolean): Promise<void> {
   const id = fact.id;
+  if (excludePrivate && schemaVersionSeen(tx) === undefined) await recordSchemaVersionIfKnown(tx);
+  const runScoped = <T>(fn: () => Promise<T>) => (excludePrivate ? withEngineScope(tx, fn) : fn());
   const unbacked = fact.entity_slug !== null && (await tx.executeRaw<{ unbacked: boolean }>(
     `SELECT ${unbackedEntitySql('u')} AS unbacked FROM facts u WHERE u.id=$1 AND u.source_id=$2`, [id, sourceId]))[0]?.unbacked === true;
   if (fact.entity_slug === null || unbacked) {
-    const linked = await tx.executeRaw<{ id: number; entity_slug: string }>(`SELECT l.id,l.entity_slug FROM facts u
+    const linked = await runScoped(() => tx.executeRaw<{ id: number; entity_slug: string }>(`SELECT l.id,l.entity_slug FROM facts u
       JOIN facts l ON l.source_id=u.source_id AND l.visibility=u.visibility AND l.entity_slug IS NOT NULL AND l.entity_slug IS DISTINCT FROM u.entity_slug AND l.id<>u.id
         AND l.expired_at IS NULL AND (l.valid_until IS NULL OR l.valid_until > now())
         AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact)
-      WHERE u.id=$1 AND u.source_id=$2 AND ${projectionEligibleSql('facts', 'l', undefined)} AND ($3::boolean=false OR l.visibility='world')${excludePrivate ? ` AND ${remoteProvenanceFloorSql('l')}` : ''}
-      ORDER BY l.id LIMIT 5`, [id, sourceId, remote]);
+      WHERE u.id=$1 AND u.source_id=$2 AND ${projectionEligibleSql('facts', 'l', undefined)} AND ($3::boolean=false OR l.visibility='world')${excludePrivate ? ` AND ${remoteProvenanceFloorSql('l')} AND ${remoteEntityFloorSql('l', true)}` : ''}
+      ORDER BY l.id LIMIT 5`, [id, sourceId, remote]));
     if (linked.length) {
       const named = linked.map(row => `#${row.id} (${row.entity_slug})`).join(', ');
       throw verbError('invalid_params',
@@ -73,15 +75,17 @@ export async function refuseForgetReachingOtherCopies(tx: BrainEngine, sourceId:
     }
   }
   if (!excludePrivate && !remote) return;
-  const visibleCopy = excludePrivate
-    ? `(${projectionEligibleSql('facts', 'l', undefined)} AND ${remoteProvenanceFloorSql('l')})`
-    : `(${projectionEligibleSql('facts', 'l', undefined)})`;
-  const hidden = await tx.executeRaw(`SELECT 1 FROM facts u
+  const hidden = await runScoped(() => {
+    const visibleCopy = excludePrivate
+      ? `(${projectionEligibleSql('facts', 'l', undefined)} AND ${remoteProvenanceFloorSql('l')} AND ${remoteEntityFloorSql('l', true)})`
+      : `(${projectionEligibleSql('facts', 'l', undefined)})`;
+    return tx.executeRaw(`SELECT 1 FROM facts u
     JOIN facts l ON l.source_id=u.source_id AND l.visibility=u.visibility AND l.id<>u.id
       AND (u.entity_slug IS NULL OR ${unbackedEntitySql('u')} OR l.entity_slug=u.entity_slug)
       AND l.expired_at IS NULL AND (l.valid_until IS NULL OR l.valid_until > now())
       AND gbrain_fact_fingerprint(l.fact)=gbrain_fact_fingerprint(u.fact)
     WHERE u.id=$1 AND u.source_id=$2 AND ${withdrawnFactHiddenSql('l')} AND NOT ${visibleCopy} LIMIT 1`, [id, sourceId]);
+  });
   if (!hidden.length) return;
   throw verbError('invalid_params',
     `claim_linked: the same claim as fact #${id} is active elsewhere in this brain. Forgetting #${id} would withdraw it there too, so nothing was forgotten.`,
@@ -105,16 +109,19 @@ export async function storedOwnerReader(engine: BrainEngine, authority: WriteAut
  * page whose readers leave the owner out stays with the brain host; the owner opt-in to read such pages never widens this.
  */
 export async function ownerReachesFact(engine: BrainEngine, id: number, sourceId: string, owner: OwnerReader): Promise<boolean> {
-  const page = `(${ownerReadPolicyFragment('pp', owner.identity, owner.satisfied)} AND ${readPolicyFragment('pp', owner.identity, true, owner.satisfied)})`;
-  const satisfiedArr = owner.satisfied.length
-    ? `ARRAY[${owner.satisfied.map(r => `'${r.replace(/'/g, "''")}'`).join(',')}]::text[]`
-    : 'ARRAY[]::text[]';
-  const ownMember = owner.identity.find(p => p.startsWith('member:'))?.slice('member:'.length);
-  const ownMemberSlug = ownMember && /^[a-z0-9._-]+$/i.test(ownMember) ? `${MEMBER_PAGE_PREFIX}${ownMember}` : null;
-  return (await engine.executeRaw(`SELECT 1 FROM facts WHERE id=$1 AND source_id=$2 AND NOT ${onOwnedMemoryPageSql('facts')}
-    AND ${factProvenancePagesAllowedSql('facts', page)}
-    AND NOT EXISTS (SELECT 1 FROM pages pp WHERE pp.source_id=facts.source_id AND pp.slug = facts.entity_slug AND NOT ${page})
-    ${factProvenanceOriginRuledSql('facts', { satisfiedArraySql: satisfiedArr, ownMemberSlug, lineage: true })}`, [id, sourceId])).length > 0;
+  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  return withEngineScope(engine, async () => {
+    const ownerPage = (alias: string) => `(${ownerReadPolicyFragment(alias, owner.identity, owner.satisfied)} AND ${readPolicyFragment(alias, owner.identity, true, owner.satisfied)})`;
+    const satisfiedArr = owner.satisfied.length
+      ? `ARRAY[${owner.satisfied.map(r => `'${r.replace(/'/g, "''")}'`).join(',')}]::text[]`
+      : 'ARRAY[]::text[]';
+    const ownMember = owner.identity.find(p => p.startsWith('member:'))?.slice('member:'.length);
+    const ownMemberSlug = ownMember && /^[a-z0-9._-]+$/i.test(ownMember) ? `${MEMBER_PAGE_PREFIX}${ownMember}` : null;
+    return (await engine.executeRaw(`SELECT 1 FROM facts WHERE id=$1 AND source_id=$2 AND NOT ${onOwnedMemoryPageSql('facts')}
+      AND ${factProvenancePagesAllowedSql('facts', ownerPage('pp'))}
+      AND ${memberEntityAllowedSql('facts', ownerPage)}
+      ${factProvenanceOriginRuledSql('facts', { satisfiedArraySql: satisfiedArr, ownMemberSlug, lineage: true })}`, [id, sourceId])).length > 0;
+  });
 }
 
 /**

@@ -499,7 +499,7 @@ impl Store {
                 continue;
             }
             if let Some(floor) = &q.remote_floor
-                && floor_hides(&*read, &l, floor)?
+                && floor_hides_with_entity(&*read, &l, floor)?
             {
                 continue;
             }
@@ -529,7 +529,7 @@ impl Store {
                 && (hidden_by_deleted_page(&*read, &l)?
                     || hidden_by_quarantine(&*read, &l)?
                     || crate::facts::hidden_by_rederive(&*read, &l)?
-                    || floor_hides(&*read, &l, &q.remote_floor)?)
+                    || floor_hides_with_entity(&*read, &l, &q.remote_floor)?)
             {
                 return Ok(true);
             }
@@ -590,11 +590,22 @@ impl Store {
         {
             return Ok(false);
         }
-        if let Some(slug) = row.entity_slug.as_deref()
-            && let Some(page) = read_page(&*read, &q.source_id, slug)?
-            && !check_page(&page)?
-        {
-            return Ok(false);
+        if let Some(slug) = row.entity_slug.as_deref() {
+            if let Some(page) = read_page(&*read, &q.source_id, slug)?
+                && !check_page(&page)?
+            {
+                return Ok(false);
+            }
+            if !slug.contains('/') {
+                for dir in crate::facts::privacy::NAME_KEY_PAGE_DIRS {
+                    let keyed = format!("{dir}/{slug}");
+                    if let Some(page) = read_page(&*read, &q.source_id, &keyed)?
+                        && !check_page(&page)?
+                    {
+                        return Ok(false);
+                    }
+                }
+            }
         }
         for prov in crate::facts::privacy::fact_provenance_slugs(&*read, &row)? {
             if !check_origin_slug(&prov)? {
