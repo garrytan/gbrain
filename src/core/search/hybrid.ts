@@ -716,13 +716,8 @@ export async function runPostFusionStages(
   // no flag, so the response says currency was not verified.
   try {
     await applyPreparedSupersession(engine, results, await supersessionRead, {
-      query: opts.query,
-      searchOpts: opts.supersessionSearchOpts,
-      operators: opts.supersessionOperators,
-      trace: opts.supersessionTrace,
-      degraded,
-      stampUnverified: stampUnverifiedExtractions,
-      penalty: SUPERSEDE_PENALTY,
+      query: opts.query, searchOpts: opts.supersessionSearchOpts, operators: opts.supersessionOperators,
+      trace: opts.supersessionTrace, degraded, stampUnverified: stampUnverifiedExtractions, penalty: SUPERSEDE_PENALTY,
     });
   } catch (err) {
     rethrowCapabilityRefusal(err);

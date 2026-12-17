@@ -1018,6 +1018,7 @@ src/core/search/hybrid/request.ts	process_env	1	W6: settings plane out of the co
 src/core/search/image-loader.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/search/image-vector-presence.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/search/mode-switch-ux.ts	process_env	1	W6: settings plane out of the core
+src/core/search/mode.ts	process_env	1	W6: settings plane out of the core (GBRAIN_SEARCH_SUPERSESSION_PROMOTE canary override, XMEMORY-283180)
 src/core/search/private-visibility.ts	als_store	1	W2: engine scope (decision E) replaces ad hoc async context
 src/core/search/private-visibility.ts	module_collection	3	W6: per-engine state, or mark as a constant table
 src/core/search/private-visibility.ts	process_env	4	W6: settings plane out of the core

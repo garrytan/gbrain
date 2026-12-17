@@ -1140,16 +1140,11 @@ export interface SearchResult {
   superseded_by?: string;
   /** Multiplier applied by the supersession stage (<1.0; absent = unchanged). */
   supersede_penalty?: number;
-  /** True when multi-hop supersession reached a fork with >=2 active terminal leaves (top-2 retained). */
-  supersession_fork?: true;
-  /** Superseded ancestor slug from which this canonical page was promoted (GST-6937). */
-  supersession_promoted_from?: string;
-  /** Conditional active-supersession marker (`[ACTIVE, supersedes ...]`) stamped ONLY on pages with a true resolved `supersedes` edge (XMEMORY-283180). Absent on clean control pages. */
-  supersession_tag?: string;
-  /** Internal transient ancestor title used for the A2 reranker/S3 header (stripped from lean wire rows). */
-  supersession_ancestor_title?: string;
-  /** Internal transient ancestor lead snippet used for the A2 reranker/S3 header (stripped from lean wire rows). */
-  supersession_ancestor_lead?: string;
+  supersession_fork?: true; // multi-hop supersession fork (>=2 active terminal leaves)
+  supersession_promoted_from?: string; // superseded ancestor slug from which this canonical page was promoted (GST-6937)
+  supersession_tag?: string; // conditional [ACTIVE, supersedes ...] marker stamped ONLY on true resolved supersedes edges (XMEMORY-283180)
+  supersession_ancestor_title?: string; // transient ancestor title for A2 reranker/S3 header (stripped from lean wire rows)
+  supersession_ancestor_lead?: string; // transient ancestor lead snippet for A2 reranker/S3 header (stripped from lean wire rows)
   /**
    * T2 (retrieval-maxpool incident) — multiplier applied by applyTitleBoost
    * (1.0 = unchanged; default ~1.25x). Fires when the normalized query is a
