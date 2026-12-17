@@ -535,13 +535,14 @@ export class ConnectionManager {
       };
     } else {
       // Single-URL deployments may point at a generic PgBouncer that rejects
-      // maintenance_work_mem as a startup parameter (08P01); mirror getReadPool().
+      // maintenance_work_mem as a startup parameter (08P01); mirror getReadPool()
+      // while preserving application_name (accepted by PgBouncer by default).
       const timeouts = resolveSessionTimeouts();
-      if (Object.keys(timeouts).length > 0) opts.connection = timeouts;
+      opts.connection = { ...timeouts, application_name: gbrainApplicationName() };
       const prepare = resolvePrepare(targetUrl);
       if (typeof prepare === 'boolean') opts.prepare = prepare;
     }
-    const directOpts = useDirect && this.opts.settingsConnection ? { ...opts, ...settingsConnectionOptions(targetUrl) } : opts;
+    const directOpts = this.opts.settingsConnection ? { ...opts, ...settingsConnectionOptions(targetUrl) } : opts;
     const client = postgres(targetUrl, traceSqlOptions(withPgTls(targetUrl, directOpts), 'direct'));
     return { sql: client, close: () => endPoolBounded(client) };
   }

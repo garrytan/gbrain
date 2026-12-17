@@ -3406,8 +3406,7 @@
       "searchKeyword#fts": {
         "flagOffLanes": [
           "pool",
-          "tx",
-          "tx>sp"
+          "tx"
         ],
         "flagOffOpensTransaction": true,
         "flagOn": "scoped",
@@ -3423,8 +3422,7 @@
       "searchKeyword#fts+orFallback": {
         "flagOffLanes": [
           "pool",
-          "tx",
-          "tx>sp"
+          "tx"
         ],
         "flagOffOpensTransaction": true,
         "flagOn": "scoped",
@@ -3441,8 +3439,7 @@
       "searchKeyword#fts+sourceIds": {
         "flagOffLanes": [
           "pool",
-          "tx",
-          "tx>sp"
+          "tx"
         ],
         "flagOffOpensTransaction": true,
         "flagOn": "scoped",
