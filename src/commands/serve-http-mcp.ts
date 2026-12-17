@@ -11,6 +11,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { DEFAULT_MAX_REQUEST_BODY_SIZE } from '@modelcontextprotocol/sdk/server/requestBody.js';
 import { ListToolsRequestSchema, CallToolRequestSchema, ListResourcesRequestSchema, ReadResourceRequestSchema, McpError, ErrorCode, type CallToolRequest } from '@modelcontextprotocol/sdk/types.js';
+import { InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js';
 import { opAllowedForBoundClient } from '../core/operations.ts';
 import { authTransport } from '../core/ops/contract.ts';
@@ -59,6 +60,7 @@ const actorResourceRefusal = () => new McpError(ErrorCode.InvalidRequest,
   { code: 'actor_not_attested', reason: 'op_not_attested' });
 import { serializeError } from '../core/errors.ts';
 import { VERSION } from '../version.ts';
+import { safeHexEqual } from '../core/timing-safe.ts';
 import { executeRawJsonb } from '../core/sql-query.ts';
 import { withRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { withBearerScopeHint } from './serve-http-oauth.ts';
@@ -168,12 +170,33 @@ export function mountMcp(app: Express, ctx: ServeHttpContext): void {
   const ipLimit = rateLimitStep('GBRAIN_HTTP_RATE_LIMIT_IP', limiters.ip, req => req.ip ?? req.socket.remoteAddress ?? 'unknown', 'Too many requests');
   const tokenLimit = rateLimitStep('GBRAIN_HTTP_RATE_LIMIT_TOKEN', limiters.token,
     req => createHash('sha256').update(((req as any).auth as AuthInfo).token).digest('hex'), 'Too many requests for this token');
+  const mcpVerifier = ctx.relayAdminTokenHash
+    ? {
+        async verifyAccessToken(token: string) {
+          if (safeHexEqual(createHash('sha256').update(token, 'utf8').digest('hex'), ctx.relayAdminTokenHash!)) {
+            throw new InvalidTokenError('Admin token is not valid on /mcp');
+          }
+          return resourceVerifier.verifyAccessToken(token);
+        },
+      }
+    : resourceVerifier;
   const oauthBearer = withBearerScopeHint(
-    requireBearerAuth({ verifier: resourceVerifier, resourceMetadataUrl }), ['read', 'write'],
+    requireBearerAuth({ verifier: mcpVerifier, resourceMetadataUrl }), ['read', 'write'],
   );
   const scopedPreAuth = ctx.scopedGrants
-    ? createScopedHttpPreAuthMiddleware({ grantStore: ctx.scopedGrants, budget: ctx.scopedGrants.budget, auditSink: ctx.relayAudit })
-    : (_req: Request, _res: Response, next: NextFunction) => next();
+    ? createScopedHttpPreAuthMiddleware({ grantStore: ctx.scopedGrants, budget: ctx.scopedGrants.budget, auditSink: ctx.relayAudit, disallowedTokenSha256: ctx.relayAdminTokenHash })
+    : (req: Request, res: Response, next: NextFunction) => {
+        if (ctx.relayAdminTokenHash && typeof req.headers.authorization === 'string') {
+          const m = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization.trim());
+          if (m?.[1] && safeHexEqual(createHash('sha256').update(m[1], 'utf8').digest('hex'), ctx.relayAdminTokenHash)) {
+            res.setHeader('Cache-Control', 'no-store');
+            const err = sanitizedScopeError('UNAUTHORIZED');
+            res.status(err.http_status).json(err);
+            return;
+          }
+        }
+        next();
+      };
   const bearerOrScoped = (req: Request, res: Response, next: NextFunction) =>
     (req as unknown as { scopedGrantContext?: ScopedGrantContext }).scopedGrantContext ? next() : oauthBearer(req, res, next);
   app.post('/mcp', ipLimit, scopedPreAuth, bearerOrScoped, mcpForegroundMiddleware, tokenLimit, (req: Request, res: Response) => withEngineScope(engine, () => withRequestConfigSnapshot(engine, () => handleMcpPost(req, res))));

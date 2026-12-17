@@ -328,6 +328,7 @@ const scenarios: Scenario[] = [
     name: 'a version keeps valid_from, valid_until and replaced_because as PGLite reads them, and no content_hash',
     expect: 'equal',
     run: async ({ engine }) => {
+      // expiry-clock-ok: static frontmatter round-trip fixture, never compared to wall clock
       await engine.putPage('shape/version', { ...NOTE, frontmatter: { valid_from: '2026-01-05', valid_until: '2026-08-01' } });
       const created = await engine.createVersion('shape/version');
       return { created, listed: await engine.getVersions('shape/version') };

@@ -149,6 +149,13 @@ const ALLOWLIST: AllowlistEntry[] = [
   // SPA fallback, BOTH config arms (dev admin/dist arm + embedded-binary arm): serve index.html for
   // client-side routing; API/auth/login paths next() through to the guarded routes above them.
   { method: 'get', path: '/admin/{*path}', count: 2, rationale: 'SPA index.html fallback (two config arms)' },
+  // Level 1 scoped grant admin plane (M1B PR 1/2, GST-6802): guarded by requireRelayAdmin (owner cookie
+  // with same-origin CSRF enforcement OR dedicated GBRAIN_ADMIN_TOKEN, never OAuth/worker tokens) + adminLimits.failures.
+  { method: 'post', path: '/admin/grants', count: 1, mustCarry: 'adminLimits.failures, requireRelayAdmin', rationale: 'Level 1 relay grant issuance (requireRelayAdmin)' },
+  { method: 'get', path: '/admin/grants', count: 1, mustCarry: 'adminLimits.failures, requireRelayAdmin', rationale: 'Level 1 relay grant listing (requireRelayAdmin)' },
+  { method: 'get', path: '/admin/grants/:grantId', count: 1, mustCarry: 'adminLimits.failures, requireRelayAdmin', rationale: 'Level 1 relay grant lookup (requireRelayAdmin)' },
+  { method: 'post', path: '/admin/grants/:grantId/revoke', count: 1, mustCarry: 'adminLimits.failures, requireRelayAdmin', rationale: 'Level 1 relay grant revoke (requireRelayAdmin)' },
+  { method: 'delete', path: '/admin/grants/:grantId', count: 1, mustCarry: 'adminLimits.failures, requireRelayAdmin', rationale: 'Level 1 relay grant delete/revoke (requireRelayAdmin)' },
 ];
 
 // ---------------------------------------------------------------------------
