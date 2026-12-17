@@ -20,6 +20,7 @@ const READ_ONLY_UNWRAP = Symbol.for('gbrain.readOnlyEngine.unwrap');
 const READ_ONLY_REWRAP = Symbol.for('gbrain.readOnlyEngine.rewrap');
 const READ_ONLY_META = Symbol.for('gbrain.readOnlyEngine.meta');
 const READ_ONLY_ALLOW_PREVIEW_APPROVAL = Symbol.for('gbrain.readOnlyEngine.allowPreviewApprovalWrite');
+const READ_ONLY_ALLOW_AUDIT_LOG = Symbol.for('gbrain.readOnlyEngine.allowAuditLog');
 const READ_ONLY_SUPPRESSED = Symbol.for('gbrain.readOnlyEngine.previewApprovalSuppressed');
 const READ_ONLY_SET_SUPPRESSED = Symbol.for('gbrain.readOnlyEngine.setPreviewApprovalSuppressed');
 const READ_ONLY_AUX_GET = Symbol.for('gbrain.readOnlyEngine.auxGet');
@@ -57,8 +58,10 @@ export interface ReadOnlyEngineOptions {
    * to persist its `repair-approval` checkpoint so `--apply --expect <hash>` succeeds.
    */
   allowPreviewApprovalWrite?: boolean;
-  /** Keep `disconnect()` as a no-op when borrowing a shared read-write handle (e.g. BrainRegistry). */
+  /** Keep `disconnect()` as a no-op when borrowing a shared handle (e.g. BrainRegistry). */
   noDisconnect?: boolean;
+  /** Allow security access_read_log auditing via the unwrapped engine on live `serve --access read-only`. */
+  allowAuditLog?: boolean;
 }
 
 export class ReadOnlyEngineViolationError extends Error {
@@ -482,6 +485,10 @@ export function allowsPreviewApprovalWrite(engine: unknown): boolean {
   return typeof engine === 'object' && engine !== null && (engine as Record<symbol, unknown>)[READ_ONLY_ALLOW_PREVIEW_APPROVAL] === true;
 }
 
+export function allowsAuditLog(engine: unknown): boolean {
+  return typeof engine === 'object' && engine !== null && (engine as Record<symbol, unknown>)[READ_ONLY_ALLOW_AUDIT_LOG] === true;
+}
+
 export function notePreviewApprovalSuppressed(engine: unknown): void {
   if (typeof engine !== 'object' || engine === null) return;
   const fn = (engine as Record<symbol, unknown>)[READ_ONLY_SET_SUPPRESSED];
@@ -595,18 +602,21 @@ export function createReadOnlyEngine(
 ): BrainEngine {
   const existingMeta = isReadOnlyEngine(engine) ? getReadOnlyMeta(engine) : undefined;
   const allowApproval = opts?.allowPreviewApprovalWrite === true && (!isReadOnlyEngine(engine) || allowsPreviewApprovalWrite(engine));
+  const allowAudit = opts?.allowAuditLog === true && (!isReadOnlyEngine(engine) || allowsAuditLog(engine));
   const noDisconnect = opts?.noDisconnect === true || existingMeta?.opts?.noDisconnect === true;
   if (
     isReadOnlyEngine(engine) &&
     !opts?.onViolation &&
     allowsPreviewApprovalWrite(engine) === allowApproval &&
+    allowsAuditLog(engine) === allowAudit &&
     (existingMeta?.opts?.noDisconnect === true) === noDisconnect
   ) return engine;
   const base = unwrapReadOnlyEngine(engine);
-  const normalizedOpts: ReadOnlyEngineOptions | undefined = (opts?.onViolation || allowApproval || noDisconnect)
+  const normalizedOpts: ReadOnlyEngineOptions | undefined = (opts?.onViolation || allowApproval || allowAudit || noDisconnect)
     ? {
         ...(opts?.onViolation ? { onViolation: opts.onViolation } : {}),
         ...(allowApproval ? { allowPreviewApprovalWrite: true } : {}),
+        ...(allowAudit ? { allowAuditLog: true } : {}),
         ...(noDisconnect ? { noDisconnect: true } : {}),
       }
     : undefined;
@@ -621,6 +631,7 @@ export function createReadOnlyEngine(
       if (prop === READ_ONLY_REWRAP) return (inner: BrainEngine) => createReadOnlyEngine(inner, meta.reason, meta.opts);
       if (prop === READ_ONLY_META) return meta;
       if (prop === READ_ONLY_ALLOW_PREVIEW_APPROVAL) return allowApproval;
+      if (prop === READ_ONLY_ALLOW_AUDIT_LOG) return allowAudit;
       if (prop === READ_ONLY_SUPPRESSED) return previewApprovalSuppressed;
       if (prop === READ_ONLY_SET_SUPPRESSED) return (v: boolean) => { previewApprovalSuppressed = v; };
       if (prop === READ_ONLY_AUX_GET) return (k: symbol) => aux.get(k);
@@ -632,7 +643,7 @@ export function createReadOnlyEngine(
 
       if (prop === 'connectionManager') {
         const cm = Reflect.get(target, prop, target);
-        return cm && typeof cm === 'object' ? wrapReadOnlyConnectionManager(cm, reason, opts) : cm;
+        return cm && typeof cm === 'object' ? wrapReadOnlyConnectionManager(cm, reason, normalizedOpts) : cm;
       }
 
       if (prop === 'ownerOnlyMarkTriggers') {
@@ -640,7 +651,7 @@ export function createReadOnlyEngine(
         if (typeof fn !== 'function') return fn;
         return (triggerOpts?: { ensure?: boolean; installing?: boolean }) => {
           if (triggerOpts?.ensure || triggerOpts?.installing) {
-            fail(prop, reason, opts, 'trigger installation is disallowed in read-only mode');
+            fail(prop, reason, normalizedOpts, 'trigger installation is disallowed in read-only mode');
           }
           return Reflect.apply(fn, target, [triggerOpts]);
         };
@@ -651,7 +662,7 @@ export function createReadOnlyEngine(
         if (typeof fn !== 'function') return fn;
         return (olderThanHours: number, purgeOpts?: { dryRun?: boolean; excludeIds?: number[]; onlyIds?: number[] }) => {
           if (purgeOpts?.dryRun !== true) {
-            fail(prop, reason, opts, 'purgeDeletedPages requires dryRun: true in read-only mode');
+            fail(prop, reason, normalizedOpts, 'purgeDeletedPages requires dryRun: true in read-only mode');
           }
           return Reflect.apply(fn, target, [olderThanHours, purgeOpts]);
         };
@@ -669,7 +680,7 @@ export function createReadOnlyEngine(
       }
 
       if (hasGetterDescriptor(target, prop)) {
-        fail(prop, reason, opts, 'raw engine handle access is disallowed in read-only mode');
+        fail(prop, reason, normalizedOpts, 'raw engine handle access is disallowed in read-only mode');
       }
 
       const cls = classifyReadOnlyEngineMember(prop);
@@ -681,7 +692,7 @@ export function createReadOnlyEngine(
         if (lockCheck) {
           return (...args: unknown[]) => {
             if (lockCheck(args)) {
-              fail(prop, reason, opts, 'row-locking read option is disallowed in read-only mode');
+              fail(prop, reason, normalizedOpts, 'row-locking read option is disallowed in read-only mode');
             }
             return Reflect.apply(val, target, args);
           };
@@ -696,7 +707,7 @@ export function createReadOnlyEngine(
           try {
             assertReadOnlySql(sql, prop, reason, params);
           } catch (err) {
-            if (err instanceof ReadOnlyEngineViolationError) opts?.onViolation?.(err);
+            if (err instanceof ReadOnlyEngineViolationError) normalizedOpts?.onViolation?.(err);
             throw err;
           }
           return fn.call(target, sql, params, execOpts);
@@ -708,12 +719,12 @@ export function createReadOnlyEngine(
         if (typeof fn !== 'function') return fn;
         return (cb: (tx: BrainEngine) => Promise<unknown>, txOpts?: TransactionOptions) => {
           if (txOpts?.ddl) {
-            fail(prop, reason, opts, 'ddl transaction is disallowed in read-only mode');
+            fail(prop, reason, normalizedOpts, 'ddl transaction is disallowed in read-only mode');
           }
           const safeOpts: TransactionOptions = { ...txOpts, readOnly: true };
           return fn.call(
             target,
-            (tx: BrainEngine) => cb(createReadOnlyEngine(tx, reason, opts)),
+            (tx: BrainEngine) => cb(createReadOnlyEngine(tx, reason, normalizedOpts)),
             safeOpts,
           );
         };
@@ -725,7 +736,7 @@ export function createReadOnlyEngine(
         return (cb: (conn: ReservedConnection) => Promise<unknown>, connOpts?: unknown) =>
           fn.call(
             target,
-            (conn: ReservedConnection) => cb(wrapReadOnlyReservedConnection(conn, reason, opts)),
+            (conn: ReservedConnection) => cb(wrapReadOnlyReservedConnection(conn, reason, normalizedOpts)),
             connOpts,
           );
       }
@@ -734,11 +745,11 @@ export function createReadOnlyEngine(
         const fn = Reflect.get(target, prop, target);
         if (typeof fn !== 'function') return fn;
         return (cb: (db: Pick<BrainEngine, 'executeRaw'>) => Promise<unknown>) =>
-          fn.call(target, (db: Pick<BrainEngine, 'executeRaw'>) => cb(wrapReadOnlyKeywordDb(db, reason, opts)));
+          fn.call(target, (db: Pick<BrainEngine, 'executeRaw'>) => cb(wrapReadOnlyKeywordDb(db, reason, normalizedOpts)));
       }
 
       return (..._args: unknown[]) => {
-        fail(prop, reason, opts);
+        fail(prop, reason, normalizedOpts);
       };
     },
   });

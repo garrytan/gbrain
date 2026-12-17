@@ -565,7 +565,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
       sourceScope.tier,
       OPERATION_MANIFEST.find(o => o.name === name)?.mutating === true,
     );
-    const callEngine = session.readOnly ? createReadOnlyEngine(engine, 'mcp:stdio:read-only') : engine;
+    const callEngine = session.readOnly ? createReadOnlyEngine(engine, 'mcp:stdio:read-only', { allowAuditLog: true }) : engine;
     return finishResult(await dispatchToolCall(callEngine, name, params, {
       remote: true, admissionOrigin: 'interactive',
       // #1061: mark the transport so whoami can report {transport: 'stdio'}

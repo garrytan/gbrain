@@ -107,7 +107,7 @@ export function isCliReadOnlyConnect(
   return false;
 }
 
-export function withCliReadOnlyConnectOpts<T extends { readOnly?: boolean; probeOnly?: boolean; allowPreviewApprovalWrite?: boolean }>(
+export function withCliReadOnlyConnectOpts<T extends { readOnly?: boolean; probeOnly?: boolean; allowPreviewApprovalWrite?: boolean; allowAuditLog?: boolean }>(
   opts: T | undefined,
   command: string,
   args: readonly string[],
@@ -124,7 +124,8 @@ export function withCliReadOnlyConnectOpts<T extends { readOnly?: boolean; probe
   const explicitDryRun = Boolean(rawDryRun) || hasCliPreviewOrDryRunFlag(scoped);
   if (opts?.readOnly === true || isCliReadOnlyConnect(command, args, { rawDryRun, engineKind })) {
     const allowPreviewApprovalWrite = opts?.allowPreviewApprovalWrite ?? (command === 'repair' && !scoped.includes('--apply') && !explicitDryRun);
-    return { ...(opts as T), readOnly: true, probeOnly: true, ...(allowPreviewApprovalWrite ? { allowPreviewApprovalWrite: true } : {}) };
+    const allowAuditLog = opts?.allowAuditLog ?? (command === 'serve' && isReadOnlyServeArgs(args) && !explicitDryRun);
+    return { ...(opts as T), readOnly: true, probeOnly: true, ...(allowPreviewApprovalWrite ? { allowPreviewApprovalWrite: true } : {}), ...(allowAuditLog ? { allowAuditLog: true } : {}) };
   }
   if (hasEnabledFlag(scoped, /^--no-migrate(?:=(.*))?$/i)) {
     return { ...(opts as T), probeOnly: true };

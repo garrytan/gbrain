@@ -1440,5 +1440,30 @@ describe.skipIf(SKIP_SUBPROCESS)('CLI behind-schema preview / dry-run no-migrati
     expect({ exitCode: literalRun.exitCode, stderr: literalRun.stderr.slice(0, 300) }).toEqual({ exitCode: 0, stderr: literalRun.stderr.slice(0, 300) });
     const written = await withDb(e => e.getPage('notes/literal-preview-flag'));
     expect(written?.compiled_truth).toContain('--preview');
+
+    // 6. runCall passes readOnly:false for non-mutating get_page even with dry_run:true, and readOnly:true for mutating put_page.
+    const { runCall } = await import('../src/commands/call.ts');
+    const seenCallOpts: Array<Record<string, unknown> | undefined> = [];
+    await withDb(async e => {
+      await runCall(async opts => { seenCallOpts.push(opts as Record<string, unknown>); return e; }, ['get_page', JSON.stringify({ slug: 'notes/seed', dry_run: true })], async () => {});
+      await runCall(async opts => { seenCallOpts.push(opts as Record<string, unknown>); return createReadOnlyEngine(e, 'test:call'); }, ['put_page', JSON.stringify({ slug: 'notes/nope', content: 'x', dry_run: true })], async () => {});
+    });
+    expect(seenCallOpts[0]).toEqual({ oneShotRead: true, readOnly: false });
+    expect(seenCallOpts[1]).toEqual({ oneShotRead: true, readOnly: true });
+
+    // 7. Live read-only serve connects carry allowAuditLog:true (without oneShotRead), recordAccessRead writes through allowAuditLog:true, and strict read-only stays monotonic.
+    const { allowsAuditLog } = await import('../src/core/read-only-engine.ts');
+    const { recordAccessRead, flushAccessReadLog } = await import('../src/core/access/read-log.ts');
+    expect(withCliReadOnlyConnectOpts(undefined, 'serve', ['--access', 'read-only'], false, 'postgres')).toEqual({ readOnly: true, probeOnly: true, allowAuditLog: true });
+    const strictRo = createReadOnlyEngine(fakeBase, 'test:strict');
+    expect(allowsAuditLog(strictRo)).toBe(false);
+    expect(allowsAuditLog(createReadOnlyEngine(strictRo, 'test:rewrap', { allowAuditLog: true }))).toBe(false);
+    const auditServeCount = await withDb(async e => {
+      const roServe = createReadOnlyEngine(e, 'mcp:stdio:read-only', { allowAuditLog: true });
+      recordAccessRead(roServe, { member: 'alice-example', transport: 'stdio', operation: 'get_page', page_ids: [1], audience: null, result_code: 'ok' });
+      await flushAccessReadLog();
+      return Number((await e.executeRaw<{ n: string }>('SELECT COUNT(*)::text AS n FROM access_read_log'))[0]?.n ?? 0);
+    });
+    expect(auditServeCount).toBeGreaterThan(auditAfter);
   }, 120_000);
 });
