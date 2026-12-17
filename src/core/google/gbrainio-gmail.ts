@@ -10,7 +10,7 @@
  *
  * gbrain.io answers carry no Gmail label ids, no header list and no history
  * id. The reader rebuilds what the renderer and the loop detector read:
- *  - SENT and DRAFT from each message's 'state';
+ *  - SENT from each message's 'state' (unsent draft, trash and spam messages are excluded);
  *  - bulk mail from gbrain.io's own 'automated' (strong or weak) flag;
  *  - CATEGORY_PROMOTIONS, CATEGORY_SOCIAL, CATEGORY_FORUMS, STARRED and
  *    IMPORTANT by one extra listing per tag over the range a window listing
@@ -29,6 +29,7 @@ import { GoogleCursorExpiredError, type GmailListOptions } from './google-client
 import { trimQuotedReply } from './google-render.ts';
 import {
   bareAddress,
+  isExcludedGmailMessage,
   splitAddressList,
   type GmailAttachmentInspection,
   type GmailAttachmentReceipt,
@@ -281,17 +282,30 @@ export class GbrainioGmailReader {
     }
     const cap = opts.bodyCapChars ?? BODY_CAP;
     const raw = Array.isArray(answer.messages) ? answer.messages : [];
-    const messages: GmailMessageMeta[] = raw.map((m, index) => {
+    const messages: GmailMessageMeta[] = [];
+    for (const m of raw) {
       const row = (m ?? {}) as Record<string, unknown>;
       this.requireAccount(row.account ?? answer.account);
       const id = str(row.id);
       if (!GMAIL_ID.test(id)) throw new CredentialError('gbrainio_command_failed', ' (a thread answer carried a malformed message id)');
       const known = this.tags.get(id);
-      const state = str(row.state) || known?.state || '';
+      const state = (str(row.state) || known?.state || '').trim().toLowerCase();
       const automated = automatedFlag(row.automated) ?? known?.automated ?? null;
-      const labelIds = [...(known?.labels ?? [])];
-      if (state === 'sent') labelIds.push('SENT');
-      if (state === 'draft') labelIds.push('DRAFT');
+      const labelSet = new Set<string>(known?.labels ?? []);
+      if (state === 'sent') labelSet.add('SENT');
+      if (state === 'draft') labelSet.add('DRAFT');
+      if (state === 'trash' || state === 'trashed') labelSet.add('TRASH');
+      if (state === 'spam') labelSet.add('SPAM');
+      for (const field of [row.labelIds, row.label_ids, row.labels]) {
+        if (!Array.isArray(field)) continue;
+        for (const rawLabel of field) {
+          if (typeof rawLabel !== 'string') continue;
+          const upper = rawLabel.trim().toUpperCase();
+          if (upper === 'SENT' || upper === 'DRAFT' || upper === 'TRASH' || upper === 'SPAM') labelSet.add(upper);
+        }
+      }
+      const labelIds = [...labelSet];
+      if (isExcludedGmailMessage(labelIds)) continue;
       const internalDateMs = Date.parse(str(row.received_at) || str(row.date)) || 0;
       const fromRaw = str(row.from);
       const rawBody = str(row.body);
@@ -303,7 +317,7 @@ export class GbrainioGmailReader {
       const attachments = Array.isArray(row.attachments) ? (row.attachments as Array<Record<string, unknown>>) : null;
       const calendar = str(row.body_mime_type).toLowerCase().startsWith('text/calendar')
         || (attachments ?? []).some((a) => str(a.mime_type ?? a.mimeType).toLowerCase().startsWith('text/calendar'));
-      return {
+      messages.push({
         id,
         threadId,
         from: fromRaw,
@@ -322,9 +336,9 @@ export class GbrainioGmailReader {
         bodyText,
         ...(bodyTruncated ? { bodyTruncated: true } : {}),
         ...(omitted ? { omitted: true } : {}),
-        attachmentInspection: inspectAttachments(attachments, account, id, index),
-      };
-    });
+        attachmentInspection: inspectAttachments(attachments, account, id, messages.length),
+      });
+    }
     messages.sort((a, b) => a.internalDateMs - b.internalDateMs);
     return { threadId, account, messages };
   }

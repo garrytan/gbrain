@@ -55,7 +55,7 @@ export { isPositivelyAutomated } from './google-render.ts';
 import { hasBulkCategory } from './gmail-categories.ts';
 import { isExcludedByLabels, NO_EXCLUSION, pageLabelIds, type LoopsExclusionPolicy } from './loops-exclusion.ts';
 import { ownerWroteToFor } from './loops-reciprocity.ts';
-import type { GmailMessageMeta, GmailThreadData } from './types.ts';
+import { isExcludedGmailMessage, type GmailMessageMeta, type GmailThreadData } from './types.ts';
 
 export const INBOUND_GRACE_HOURS = 24;
 export const OUTBOUND_GRACE_HOURS = 72;
@@ -151,7 +151,7 @@ export function detectThreadLoop(
   suppressions?: SuppressionSet,
   policy: LoopDetectPolicy = {},
 ): ThreadLoopVerdict {
-  const messages = thread.messages.filter((m) => m.internalDateMs > 0);
+  const messages = thread.messages.filter((m) => m.internalDateMs > 0 && !isExcludedGmailMessage(m.labelIds));
   if (messages.length === 0) return { open: [], close: [] };
 
   // Substantive = not from a noise sender, and not Google Calendar system
@@ -339,7 +339,7 @@ export async function applyThreadLoopVerdict(
   // type); `open` is suppression-filtered. A held loop (grace window,
   // CC-only nudge, muted sender) is neither opened nor closed.
   const verdict = withLabelExclusion(detectThreadLoop(thread, myAddresses, now, suppressions, policy), exclusion,
-    thread.messages.flatMap((m) => m.labelIds));
+    thread.messages.filter((m) => !isExcludedGmailMessage(m.labelIds)).flatMap((m) => m.labelIds));
 
   const desired = new Set(verdict.open.map((s) => s.loopType));
   const toClose = verdict.close.filter((t) => !desired.has(t));

@@ -310,6 +310,10 @@ async function processThread(
   const thread = redactThreadBodies(fetched, deps.redactCredentials);
   seen.thread = thread;
   summary.threadsSeen++;
+  if (thread.messages.length === 0) {
+    delete deps.loopState?.loop_grace_holds?.[thread.threadId];
+    return thread;
+  }
   const newestMs = thread.messages[thread.messages.length - 1]?.internalDateMs ?? 0;
   // #8482: the change feed and held retries name threads of any age; the history window keeps a thread with no page out, as the backfill does.
   if (cutoffMs !== undefined && newestMs < cutoffMs) {
@@ -458,7 +462,7 @@ async function attemptThread(g: GmailSweep, tid: string, version: string | null,
     const wasHeld = g.holds.isHeld(tid);
     const first = seen.thread?.messages[0];
     const last = seen.thread?.messages[seen.thread.messages.length - 1];
-    const classified = await g.holds.fail(tid, e, { version, slug: seen.thread ? threadRelPath(seen.thread).replace(/\.md$/, '') : null,
+    const classified = await g.holds.fail(tid, e, { version, slug: seen.thread && seen.thread.messages.length > 0 ? threadRelPath(seen.thread).replace(/\.md$/, '') : null,
       meta: { sender: last?.from ?? null, subject: first?.subject ?? null, upstream_at: last ? last.dateIso : null } });
     const rateLimited = classified.scope === 'rate_limit';
     const usageLimit = rateLimited && isUsageLimit(e);

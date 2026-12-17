@@ -30,7 +30,7 @@ import { closeOpenLoop, loadSuppressions, upsertOpenLoop, type LoopType, type Op
 import { isCalendarSystemMail, isNoiseSender, sha8 } from './google-render.ts';
 import { hasBulkCategory } from './gmail-categories.ts';
 import { isExcludedByLabels, loadLoopsExclusionPolicy, NO_EXCLUSION, pageLabelIds, type LoopsExclusionPolicy } from './loops-exclusion.ts';
-import { bareAddress, type GmailMessageMeta, type GmailThreadData } from './types.ts';
+import { bareAddress, isExcludedGmailMessage, isUnsentGmailDraft, type GmailMessageMeta, type GmailThreadData } from './types.ts';
 import { resolveCounterparty, type ResolvedCounterparty } from './counterparty.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { deriveTrust } from '../trust/taint.ts';
@@ -120,16 +120,19 @@ export function loopExtractionEligibility(
   myAddresses: Set<string> = new Set(),
   exclusion: LoopsExclusionPolicy = NO_EXCLUSION,
 ): ExtractEligibility {
-  const messages = thread.messages;
+  const nonDraft = thread.messages.filter((m) => !isUnsentGmailDraft(m.labelIds));
+  if (nonDraft.length === 0) return { eligible: false, reason: 'no_substantive_messages' };
+
+  // Deleted or spam mail is never an obligation, whoever wrote it.
+  if (nonDraft.every((m) => m.labelIds.includes('SPAM') || m.labelIds.includes('TRASH'))) {
+    return { eligible: false, reason: 'spam_or_trash' };
+  }
+
+  const messages = nonDraft.filter((m) => !isExcludedGmailMessage(m.labelIds));
   if (messages.length === 0) return { eligible: false, reason: 'no_substantive_messages' };
 
   const labels = new Set<string>();
   for (const m of messages) for (const l of m.labelIds) labels.add(l);
-
-  // Deleted or spam mail is never an obligation, whoever wrote it.
-  if (labels.has('SPAM') || labels.has('TRASH')) {
-    return { eligible: false, reason: 'spam_or_trash' };
-  }
 
   // The user's own exclusion, before the owner override (see above).
   if (isExcludedByLabels(exclusion, labels)) return { eligible: false, reason: 'excluded_label' };

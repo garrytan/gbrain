@@ -30,6 +30,7 @@ import {
   bareAddress,
   DEFAULT_CALENDAR_ID,
   GOOGLE_SERVICE_API,
+  isExcludedGmailMessage,
   splitAddressList,
   type GoogleService,
   type CalendarEventData,
@@ -585,8 +586,11 @@ export class GmailClient extends GoogleApiClient {
       throw new Error('Gmail returned malformed thread identities; historical metadata was preserved.');
     }
     const normalizedThreadId = typeof raw.id === 'string' && raw.id ? raw.id : threadId;
+    const rawMessages = opts.metadataOnly
+      ? (raw.messages ?? [])
+      : (raw.messages ?? []).filter((m) => !isExcludedGmailMessage(m.labelIds ?? []));
     let receiptBudget: number = GMAIL_MIME_LIMITS.receiptBytes;
-    const messages: GmailMessageMeta[] = (raw.messages ?? []).map((m, index) => {
+    const messages: GmailMessageMeta[] = rawMessages.map((m, index) => {
       const messageId = typeof m.id === 'string' && m.id ? m.id : `missing:${threadId}:${index}`;
       const fromRaw = header(m, 'From');
       const { text: rawText, isHtml } = opts.metadataOnly ? { text: '', isHtml: false } : extractBody(m.payload);

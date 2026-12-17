@@ -441,3 +441,29 @@ export function splitAddressList(raw: string): string[] {
     .map((part) => bareAddress(part))
     .filter((a) => a.includes('@'));
 }
+
+/** Whether a Gmail message's labels mark an unsent draft (DRAFT without SENT). */
+export function isUnsentGmailDraft(labelIds: Iterable<string>): boolean {
+  let hasDraft = false;
+  for (const label of labelIds) {
+    if (label === 'SENT') return false;
+    if (label === 'DRAFT') hasDraft = true;
+  }
+  return hasDraft;
+}
+
+/**
+ * Whether a Gmail message must be excluded from thread ingestion, rendering,
+ * and open-loop detection: any TRASH or SPAM message, or any unsent DRAFT
+ * (DRAFT without SENT).
+ */
+export function isExcludedGmailMessage(labelIds: Iterable<string>): boolean {
+  let hasDraft = false;
+  let hasSent = false;
+  for (const label of labelIds) {
+    if (label === 'TRASH' || label === 'SPAM') return true;
+    if (label === 'DRAFT') hasDraft = true;
+    else if (label === 'SENT') hasSent = true;
+  }
+  return hasDraft && !hasSent;
+}

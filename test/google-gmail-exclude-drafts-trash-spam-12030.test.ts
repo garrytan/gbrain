@@ -1,0 +1,521 @@
+/**
+ * #12030 (superseding #11905): Gmail threads.get returns unsent DRAFT messages
+ * (including discarded DRAFT+TRASH drafts) as well as TRASH and SPAM messages
+ * inside thread payloads. Both GmailClient.getThread and GbrainioGmailReader.getThread
+ * (plus defense-in-depth in renderThreadPage, detectThreadLoop, loopExtractionEligibility,
+ * and classifyThreadTier) must exclude them so unsent drafts and trashed/spam mail never
+ * render as sent replies, pollute metadata, or corrupt open loops.
+ *
+ * Value: protects=unsent Gmail DRAFT, TRASH, and SPAM messages never render in thread pages or flip open loops across both REST and gbrainio readers; fails_when=either reader or defense-in-depth layer stops excluding DRAFT/TRASH/SPAM or metadataOnly stops preserving historical ids; why_new=no existing test exercises DRAFT/TRASH/SPAM filtering in getThread, renderThreadPage, detectThreadLoop, or sync re-import; seam=fetchImpl and gbrainioRunner.run; no_claim=live Google OAuth or real gbrainio CLI binary
+ *
+ * Synthetic mailbox only: example.invalid / example.com addresses, no network.
+ */
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { GmailClient } from '../src/core/google/google-clients.ts';
+import { GbrainioGmailReader, gbrainioRunner, type GbrainioRun, type GbrainioRunResult } from '../src/core/google/gbrainio-gmail.ts';
+import { renderThreadPage } from '../src/core/google/google-render.ts';
+import { detectThreadLoop, applyThreadLoopVerdict } from '../src/core/google/loop-detect.ts';
+import { loopExtractionEligibility } from '../src/core/google/loops-extract.ts';
+import { classifyThreadTier } from '../src/core/google/ingest-tiers.ts';
+import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
+import type { GmailMessageMeta, GmailThreadData } from '../src/core/google/types.ts';
+import { CredentialError } from '../src/core/creds/errors.ts';
+import { upsertOpenLoop } from '../src/core/loops/loops-store.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { withEnv } from './helpers/with-env.ts';
+import { createConnectorFixture, googleConfig, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
+
+const OWNER = 'owner@example.invalid';
+const ALICE = 'alice-example@example.invalid';
+const BOB = 'bob-example@example.invalid';
+const DRAFT_ONLY_RECIPIENT = 'secret-draft-recipient@example.invalid';
+const NOW_MS = Math.floor(Date.now() / 1000) * 1000;
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const b64url = (s: string) => Buffer.from(s, 'utf-8').toString('base64url');
+
+const realRun = gbrainioRunner.run;
+afterEach(() => { gbrainioRunner.run = realRun; });
+
+const fakeTokens = {
+  getAccessToken: async () => 'synthetic-token',
+  forceRefresh: async () => 'synthetic-token',
+};
+
+function rawMsg(opts: {
+  id: string;
+  threadId: string;
+  from: string;
+  to?: string;
+  cc?: string;
+  subject?: string;
+  body: string;
+  ms: number;
+  labelIds: string[];
+}) {
+  return {
+    id: opts.id,
+    threadId: opts.threadId,
+    labelIds: opts.labelIds,
+    internalDate: String(opts.ms),
+    payload: {
+      mimeType: 'text/plain',
+      headers: [
+        { name: 'From', value: opts.from },
+        ...(opts.to ? [{ name: 'To', value: opts.to }] : []),
+        ...(opts.cc ? [{ name: 'Cc', value: opts.cc }] : []),
+        { name: 'Subject', value: opts.subject ?? 'Project update' },
+      ],
+      body: { data: b64url(opts.body) },
+    },
+  };
+}
+
+function metaMsg(overrides: Partial<GmailMessageMeta> & { id: string; fromAddress: string; bodyText: string; labelIds: string[] }): GmailMessageMeta {
+  const ms = overrides.internalDateMs ?? (NOW_MS - 48 * HOUR);
+  return {
+    threadId: '17ff000000000001',
+    from: overrides.from ?? overrides.fromAddress,
+    to: overrides.to ?? [OWNER],
+    cc: overrides.cc ?? [],
+    subject: overrides.subject ?? 'Quarterly contract',
+    dateIso: new Date(ms).toISOString(),
+    internalDateMs: ms,
+    listUnsubscribe: false,
+    ...overrides,
+  };
+}
+
+describe('GmailClient.getThread filtering (#12030)', () => {
+  test('excludes unsent DRAFT, DRAFT+TRASH, TRASH, and SPAM messages while preserving SENT and inbound', async () => {
+    const tid = '17ff100000000001';
+    const rawThread = {
+      id: tid,
+      messages: [
+        rawMsg({ id: '18ff100000000001', threadId: tid, from: `Alice Example <${ALICE}>`, to: OWNER, body: 'Can you confirm the Friday deadline?', ms: NOW_MS - 50 * HOUR, labelIds: ['INBOX'] }),
+        rawMsg({ id: '18ff100000000002', threadId: tid, from: OWNER, to: ALICE, cc: DRAFT_ONLY_RECIPIENT, body: 'Yes, I confirm Friday works! Can you send the deck?', ms: NOW_MS - 40 * HOUR, labelIds: ['DRAFT'] }),
+        rawMsg({ id: '18ff100000000003', threadId: tid, from: OWNER, to: ALICE, body: 'Discarded draft in trash confirming everything.', ms: NOW_MS - 30 * HOUR, labelIds: ['DRAFT', 'TRASH'] }),
+        rawMsg({ id: '18ff100000000004', threadId: tid, from: OWNER, to: ALICE, body: 'Deleted sent message.', ms: NOW_MS - 20 * HOUR, labelIds: ['SENT', 'TRASH'] }),
+        rawMsg({ id: '18ff100000000005', threadId: tid, from: `Spammer <spam@example.invalid>`, to: OWNER, body: 'Spam injection inside thread.', ms: NOW_MS - 10 * HOUR, labelIds: ['SPAM'] }),
+      ],
+    };
+    const gmail = new GmailClient(fakeTokens, async () => json(rawThread));
+    const thread = await gmail.getThread(tid, OWNER);
+    expect(thread.messages.map((m) => m.id)).toEqual(['18ff100000000001']);
+    expect(thread.messages[0]!.bodyText).toContain('Can you confirm');
+
+    // metadataOnly preserves all message ids for historical attachment repair.
+    const metaThread = await gmail.getThread(tid, OWNER, { metadataOnly: true });
+    expect(metaThread.messages.map((m) => m.id)).toEqual([
+      '18ff100000000001',
+      '18ff100000000002',
+      '18ff100000000003',
+      '18ff100000000004',
+      '18ff100000000005',
+    ]);
+  });
+
+  test('returns empty messages for draft-only, trash-only, and spam-only threads', async () => {
+    for (const [tid, labels] of [
+      ['17ff100000000002', ['DRAFT']],
+      ['17ff100000000003', ['DRAFT', 'TRASH']],
+      ['17ff100000000004', ['TRASH']],
+      ['17ff100000000005', ['SPAM']],
+    ] as const) {
+      const rawThread = {
+        id: tid,
+        messages: [
+          rawMsg({ id: '18ff100000000099', threadId: tid, from: OWNER, to: ALICE, body: 'Never sent.', ms: NOW_MS - 2 * HOUR, labelIds: [...labels] }),
+        ],
+      };
+      const gmail = new GmailClient(fakeTokens, async () => json(rawThread));
+      const thread = await gmail.getThread(tid, OWNER);
+      expect(thread.messages).toEqual([]);
+    }
+  });
+
+  test('preserves normal inbound + SENT replies (and defensive SENT+DRAFT without TRASH/SPAM)', async () => {
+    const tid = '17ff100000000006';
+    const rawThread = {
+      id: tid,
+      messages: [
+        rawMsg({ id: '18ff100000000011', threadId: tid, from: ALICE, to: OWNER, body: 'Hello?', ms: NOW_MS - 4 * HOUR, labelIds: ['INBOX'] }),
+        rawMsg({ id: '18ff100000000012', threadId: tid, from: OWNER, to: ALICE, body: 'Real sent reply.', ms: NOW_MS - 3 * HOUR, labelIds: ['SENT'] }),
+        rawMsg({ id: '18ff100000000013', threadId: tid, from: OWNER, to: ALICE, body: 'Sent copy carrying stale draft tag.', ms: NOW_MS - 2 * HOUR, labelIds: ['SENT', 'DRAFT'] }),
+      ],
+    };
+    const gmail = new GmailClient(fakeTokens, async () => json(rawThread));
+    const thread = await gmail.getThread(tid, OWNER);
+    expect(thread.messages.map((m) => m.id)).toEqual(['18ff100000000011', '18ff100000000012', '18ff100000000013']);
+  });
+});
+
+describe('GbrainioGmailReader.getThread filtering (#12030)', () => {
+  test('excludes draft, trash, and spam messages by state or labels while preserving received and sent', async () => {
+    const tid = '17ff200000000001';
+    gbrainioRunner.run = async (): Promise<GbrainioRunResult> => ({
+      exitCode: 0,
+      stderr: '',
+      stdout: JSON.stringify({
+        account: OWNER,
+        thread_id: tid,
+        messages: [
+          { account: OWNER, id: '18ff200000000001', thread_id: tid, received_at: new Date(NOW_MS - 50 * HOUR).toISOString(), from: ALICE, to: OWNER, subject: 'Contract', state: 'received', body: 'Ready to sign?', attachments: [] },
+          { account: OWNER, id: '18ff200000000002', thread_id: tid, received_at: new Date(NOW_MS - 40 * HOUR).toISOString(), from: OWNER, to: ALICE, subject: 'Re: Contract', state: 'draft', body: 'Unsent draft confirmation.', attachments: [] },
+          { account: OWNER, id: '18ff200000000003', thread_id: tid, received_at: new Date(NOW_MS - 30 * HOUR).toISOString(), from: OWNER, to: ALICE, subject: 'Re: Contract', state: 'trash', body: 'Trashed message.', attachments: [] },
+          { account: OWNER, id: '18ff200000000004', thread_id: tid, received_at: new Date(NOW_MS - 20 * HOUR).toISOString(), from: BOB, to: OWNER, subject: 'Re: Contract', state: 'spam', body: 'Spam message.', attachments: [] },
+          { account: OWNER, id: '18ff200000000005', thread_id: tid, received_at: new Date(NOW_MS - 15 * HOUR).toISOString(), from: OWNER, to: ALICE, subject: 'Re: Contract', state: 'received', labelIds: ['DRAFT', 'TRASH'], body: 'Trashed draft via labelIds.', attachments: [] },
+          { account: OWNER, id: '18ff200000000006', thread_id: tid, received_at: new Date(NOW_MS - 10 * HOUR).toISOString(), from: OWNER, to: ALICE, subject: 'Re: Contract', state: 'sent', body: 'Actually sent reply.', attachments: [] },
+        ],
+      }),
+    });
+    const reader = new GbrainioGmailReader('gbrainio', OWNER);
+    const thread = await reader.getThread(tid, OWNER);
+    expect(thread.messages.map((m) => m.id)).toEqual(['18ff200000000001', '18ff200000000006']);
+  });
+
+  test('returns empty messages for draft-only gbrainio thread and still enforces account/id validation on excluded rows', async () => {
+    const tid = '17ff200000000002';
+    gbrainioRunner.run = async (): Promise<GbrainioRunResult> => ({
+      exitCode: 0,
+      stderr: '',
+      stdout: JSON.stringify({
+        account: OWNER,
+        thread_id: tid,
+        messages: [
+          { account: OWNER, id: '18ff200000000011', thread_id: tid, received_at: new Date(NOW_MS - HOUR).toISOString(), from: OWNER, to: ALICE, subject: 'Unsent note', state: 'draft', body: 'Private draft.', attachments: [] },
+        ],
+      }),
+    });
+    const reader = new GbrainioGmailReader('gbrainio', OWNER);
+    expect((await reader.getThread(tid, OWNER)).messages).toEqual([]);
+
+    // Account mismatch on a draft row must still fail closed.
+    gbrainioRunner.run = async (): Promise<GbrainioRunResult> => ({
+      exitCode: 0,
+      stderr: '',
+      stdout: JSON.stringify({
+        account: OWNER,
+        thread_id: tid,
+        messages: [
+          { account: 'wrong@example.invalid', id: '18ff200000000012', thread_id: tid, received_at: new Date(NOW_MS - HOUR).toISOString(), from: OWNER, to: ALICE, subject: 'Wrong acct', state: 'draft', body: 'x', attachments: [] },
+        ],
+      }),
+    });
+    await expect(reader.getThread(tid, OWNER)).rejects.toThrow(CredentialError);
+  });
+});
+
+describe('Defense-in-depth: renderThreadPage, detectThreadLoop, loopExtractionEligibility, classifyThreadTier (#12030)', () => {
+  const inboundMs = NOW_MS - 48 * HOUR;
+  const draftMs = NOW_MS - 2 * HOUR;
+  const mixedThread: GmailThreadData = {
+    threadId: '17ff300000000001',
+    account: OWNER,
+    messages: [
+      metaMsg({ id: '18ff300000000001', threadId: '17ff300000000001', from: `Alice Example <${ALICE}>`, fromAddress: ALICE, to: [OWNER], bodyText: 'Could you confirm the launch date?', internalDateMs: inboundMs, labelIds: ['INBOX'] }),
+      metaMsg({ id: '18ff300000000002', threadId: '17ff300000000001', from: OWNER, fromAddress: OWNER, to: [ALICE], cc: [DRAFT_ONLY_RECIPIENT], bodyText: 'Confirmed for Monday! Does that work for you?', internalDateMs: draftMs, labelIds: ['DRAFT'] }),
+      metaMsg({ id: '18ff300000000003', threadId: '17ff300000000001', from: OWNER, fromAddress: OWNER, to: [ALICE], bodyText: 'Old trashed draft.', internalDateMs: draftMs + 1000, labelIds: ['DRAFT', 'TRASH'] }),
+    ],
+  };
+
+  test('renderThreadPage drops unsent DRAFT/TRASH/SPAM bodies, dates, recipients, and labels; returns null for draft-only', () => {
+    const rendered = renderThreadPage(mixedThread);
+    expect(rendered).not.toBeNull();
+    const md = rendered!.markdown;
+    expect(md).toContain('Could you confirm the launch date?');
+    expect(md).not.toContain('Confirmed for Monday');
+    expect(md).not.toContain('Old trashed draft');
+    expect(md).not.toContain(DRAFT_ONLY_RECIPIENT);
+    expect(md).not.toContain('DRAFT');
+    expect(md).not.toContain('TRASH');
+    expect(md).toContain(`date: "${new Date(inboundMs).toISOString()}"`);
+    expect(md).toContain('message_count: 1');
+    expect(md).not.toContain('18ff300000000002');
+
+    const draftOnly: GmailThreadData = {
+      threadId: '17ff300000000002',
+      account: OWNER,
+      messages: [mixedThread.messages[1]!, mixedThread.messages[2]!],
+    };
+    expect(renderThreadPage(draftOnly)).toBeNull();
+  });
+
+  test('detectThreadLoop keeps reply-owed loop OPEN and opens no fake unanswered_outbound loop when owner only saved a DRAFT', () => {
+    const myAddresses = new Set([OWNER]);
+    const verdict = detectThreadLoop(mixedThread, myAddresses, new Date(NOW_MS));
+    expect(verdict.open.map((s) => s.loopType)).toEqual(['unanswered_inbound']);
+    expect(verdict.open[0]!.counterpartyEmail).toBe(ALICE);
+    expect(verdict.open[0]!.lastActivityMs).toBe(inboundMs);
+    expect(verdict.close).not.toContain('unanswered_inbound');
+    expect(verdict.open.some((s) => s.loopType === 'unanswered_outbound')).toBe(false);
+
+    // Once a real SENT reply lands, unanswered_inbound closes cleanly.
+    const withSent: GmailThreadData = {
+      ...mixedThread,
+      messages: [
+        ...mixedThread.messages,
+        metaMsg({ id: '18ff300000000004', threadId: '17ff300000000001', from: OWNER, fromAddress: OWNER, to: [ALICE], bodyText: 'Sent reply: Monday works.', internalDateMs: NOW_MS - HOUR, labelIds: ['SENT'] }),
+      ],
+    };
+    const sentVerdict = detectThreadLoop(withSent, myAddresses, new Date(NOW_MS));
+    expect(sentVerdict.close).toContain('unanswered_inbound');
+    expect(sentVerdict.open).toEqual([]);
+  });
+
+  test('loopExtractionEligibility and classifyThreadTier ignore unsent drafts on bulk threads', async () => {
+    const bulkWithDraft: GmailThreadData = {
+      threadId: '17ff300000000003',
+      account: OWNER,
+      messages: [
+        metaMsg({ id: '18ff300000000010', threadId: '17ff300000000003', fromAddress: 'promo@acme-example.invalid', to: [OWNER], bodyText: 'Sale today', labelIds: ['INBOX', 'CATEGORY_PROMOTIONS'] }),
+        metaMsg({ id: '18ff300000000011', threadId: '17ff300000000003', fromAddress: OWNER, to: ['promo@acme-example.invalid'], bodyText: 'Unsent draft', labelIds: ['DRAFT'] }),
+      ],
+    };
+    expect(loopExtractionEligibility(bulkWithDraft, new Set([OWNER]))).toEqual({ eligible: false, reason: 'bulk_category' });
+    const draftOnly: GmailThreadData = { threadId: '17ff300000000004', account: OWNER, messages: [bulkWithDraft.messages[1]!] };
+    expect(loopExtractionEligibility(draftOnly, new Set([OWNER]))).toEqual({ eligible: false, reason: 'no_substantive_messages' });
+
+    const fakeEngine = { executeRaw: async () => [] } as never;
+    expect(await classifyThreadTier(fakeEngine, bulkWithDraft, new Set([OWNER]), null)).toBe('none');
+    expect(await classifyThreadTier(fakeEngine, draftOnly, new Set([OWNER]), null)).toBe('none');
+  });
+});
+
+describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)', () => {
+  const { engines, env, source, setup, teardown } = createConnectorFixture();
+  beforeAll(setup, 120_000);
+  afterAll(teardown);
+
+  test('REST Gmail sync skips draft-only/trash-only threads, excludes drafts from pages & loops, and cleans stale drafts on re-sync', async () => withEnv(env, async () => {
+    for (const engine of engines) {
+      const config = { ...googleConfig, g_account: OWNER, g_services: 'gmail', g_history_days: 30 };
+      const f = await source(engine, config);
+      const cfg = parseGoogleSourceConfig(config, f.dir);
+
+      const T_MIXED = '17ff400000000001';
+      const T_DRAFT_ONLY = '17ff400000000002';
+      const T_TRASH_ONLY = '17ff400000000003';
+      const T_SENT = '17ff400000000004';
+
+      const inboundMs = NOW_MS - 48 * HOUR;
+      const draftMs = NOW_MS - 2 * HOUR;
+      let includeSentReplyOnMixed = false;
+      let trashLegacyMsgOnMixed = false;
+      let includeLegacyMsgOnMixed = false;
+      let historyId = '5000';
+      let deltaThreads: string[] = [];
+
+      const threads = (): Record<string, { id: string; messages: ReturnType<typeof rawMsg>[] }> => ({
+        [T_MIXED]: {
+          id: T_MIXED,
+          messages: [
+            rawMsg({ id: '18ff400000000001', threadId: T_MIXED, from: `Alice Example <${ALICE}>`, to: OWNER, subject: 'Board approval', body: 'Can you confirm the board packet?', ms: inboundMs, labelIds: ['INBOX'] }),
+            rawMsg({ id: '18ff400000000002', threadId: T_MIXED, from: OWNER, to: ALICE, cc: DRAFT_ONLY_RECIPIENT, subject: 'Re: Board approval', body: 'Yes, confirmed! Can you file it today?', ms: draftMs, labelIds: ['DRAFT'] }),
+            rawMsg({ id: '18ff400000000003', threadId: T_MIXED, from: OWNER, to: ALICE, subject: 'Re: Board approval', body: 'Trashed draft confirming board packet.', ms: draftMs + 1000, labelIds: ['DRAFT', 'TRASH'] }),
+            ...(includeLegacyMsgOnMixed ? [
+              rawMsg({ id: '18ff400000000008', threadId: T_MIXED, from: OWNER, to: ALICE, subject: 'Re: Board approval', body: 'Transient reply later trashed.', ms: draftMs + 2000, labelIds: trashLegacyMsgOnMixed ? ['SENT', 'TRASH'] : ['SENT'] }),
+            ] : []),
+            ...(includeSentReplyOnMixed ? [
+              rawMsg({ id: '18ff400000000009', threadId: T_MIXED, from: OWNER, to: ALICE, subject: 'Re: Board approval', body: 'Actually sent approval.', ms: NOW_MS - HOUR, labelIds: ['SENT'] }),
+            ] : []),
+          ],
+        },
+        [T_DRAFT_ONLY]: {
+          id: T_DRAFT_ONLY,
+          messages: [
+            rawMsg({ id: '18ff400000000004', threadId: T_DRAFT_ONLY, from: OWNER, to: BOB, subject: 'Private unsent note', body: 'Should never materialize.', ms: NOW_MS - 3 * HOUR, labelIds: ['DRAFT'] }),
+          ],
+        },
+        [T_TRASH_ONLY]: {
+          id: T_TRASH_ONLY,
+          messages: [
+            rawMsg({ id: '18ff400000000005', threadId: T_TRASH_ONLY, from: BOB, to: OWNER, subject: 'Trashed mail', body: 'Already trashed.', ms: NOW_MS - 3 * HOUR, labelIds: ['TRASH'] }),
+          ],
+        },
+        [T_SENT]: {
+          id: T_SENT,
+          messages: [
+            rawMsg({ id: '18ff400000000006', threadId: T_SENT, from: `Bob Example <${BOB}>`, to: OWNER, subject: 'Lunch Friday', body: 'Are we still on for lunch?', ms: NOW_MS - 40 * HOUR, labelIds: ['INBOX'] }),
+            rawMsg({ id: '18ff400000000007', threadId: T_SENT, from: OWNER, to: BOB, subject: 'Re: Lunch Friday', body: 'Yes, see you at noon.', ms: NOW_MS - 30 * HOUR, labelIds: ['SENT'] }),
+          ],
+        },
+      });
+
+      const fetcher = async (url: string) => {
+        const u = new URL(url);
+        if (u.pathname.endsWith('/settings/sendAs')) return json({ sendAs: [] });
+        if (u.pathname.endsWith('/users/me/profile')) return json({ emailAddress: OWNER, historyId });
+        if (u.pathname.endsWith('/users/me/messages')) {
+          const all = Object.values(threads()).flatMap((t) => t.messages.map((m) => ({ id: m.id, threadId: t.id })));
+          return json({ messages: all });
+        }
+        if (u.pathname.endsWith('/users/me/history')) {
+          const replay = u.searchParams.get('startHistoryId') !== historyId;
+          return json({ historyId, history: replay ? [{ id: historyId, messages: deltaThreads.map((tid) => ({ id: '18ff400000009999', threadId: tid })) }] : [] });
+        }
+        const m = u.pathname.match(/\/users\/me\/threads\/([^/]+)$/);
+        if (m && threads()[m[1]!]) return json(threads()[m[1]!]);
+        return json({ error: { message: 'unexpected route ' + u.pathname } }, 400);
+      };
+
+      const run = () => runGoogleSync(engine, f.id, cfg, options, withGoogleAccount(fetcher, OWNER));
+      const res1 = await run();
+      expect(res1.status).not.toBe('partial');
+
+      const pages = await engine.executeRaw<{ slug: string; compiled_truth: string; frontmatter: Record<string, unknown> }>(
+        "SELECT slug, compiled_truth, frontmatter FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND slug LIKE 'emails/%' ORDER BY slug",
+        [f.id],
+      );
+      expect(pages).toHaveLength(2);
+      const mixedPage = pages.find((p) => (p.frontmatter as Record<string, unknown>).thread_id === T_MIXED);
+      const sentPage = pages.find((p) => (p.frontmatter as Record<string, unknown>).thread_id === T_SENT);
+      expect(mixedPage).toBeDefined();
+      expect(sentPage).toBeDefined();
+      expect(pages.some((p) => (p.frontmatter as Record<string, unknown>).thread_id === T_DRAFT_ONLY)).toBe(false);
+      expect(pages.some((p) => (p.frontmatter as Record<string, unknown>).thread_id === T_TRASH_ONLY)).toBe(false);
+
+      expect(mixedPage!.compiled_truth).toContain('Can you confirm the board packet?');
+      expect(mixedPage!.compiled_truth).not.toContain('Yes, confirmed!');
+      expect(mixedPage!.compiled_truth).not.toContain('Trashed draft confirming');
+      expect(mixedPage!.compiled_truth).not.toContain(DRAFT_ONLY_RECIPIENT);
+      expect((mixedPage!.frontmatter as Record<string, unknown>).labels).toEqual(['INBOX']);
+      expect((mixedPage!.frontmatter as Record<string, unknown>).message_count).toBe(1);
+      expect((mixedPage!.frontmatter as Record<string, unknown>).date).toBe(new Date(inboundMs).toISOString());
+
+      // Open loops: T_MIXED owes reply (unanswered_inbound OPEN, NO fake unanswered_outbound); T_SENT has no open loop.
+      const loops1 = await engine.executeRaw<{ thread_id: string; loop_type: string; status: string }>(
+        'SELECT thread_id, loop_type, status FROM open_loops WHERE source_id=$1 ORDER BY thread_id, loop_type',
+        [f.id],
+      );
+      expect(loops1).toEqual([{ thread_id: T_MIXED, loop_type: 'unanswered_inbound', status: 'open' }]);
+
+      // Re-sync idempotency / stale-draft loop cleanup: seed a bogus pre-fix unanswered_outbound loop on T_MIXED,
+      // re-fetch via delta alongside T_DRAFT_ONLY, and verify the bogus outbound loop closes while unanswered_inbound stays open.
+      await upsertOpenLoop(engine, {
+        sourceId: f.id,
+        dedupKey: `thread:${T_MIXED}:unanswered_outbound`,
+        threadId: T_MIXED,
+        loopType: 'unanswered_outbound',
+        detector: 'deterministic_thread',
+        summary: 'Bogus pre-fix draft loop',
+        evidence: [{ message_id: '18ff400000000002', quote: 'Yes, confirmed!' }],
+        counterpartyEmail: ALICE,
+        pageSlug: mixedPage!.slug,
+        lastActivityAt: new Date(draftMs).toISOString(),
+        openedAt: new Date(draftMs).toISOString(),
+      });
+      historyId = '5010';
+      deltaThreads = [T_MIXED, T_DRAFT_ONLY];
+      const res2 = await run();
+      expect(res2.status).not.toBe('partial');
+
+      const loops2 = await engine.executeRaw<{ thread_id: string; loop_type: string; status: string }>(
+        'SELECT thread_id, loop_type, status FROM open_loops WHERE source_id=$1 AND thread_id=$2 ORDER BY loop_type',
+        [f.id, T_MIXED],
+      );
+      expect(loops2).toEqual([
+        { thread_id: T_MIXED, loop_type: 'unanswered_inbound', status: 'open' },
+        { thread_id: T_MIXED, loop_type: 'unanswered_outbound', status: 'done' },
+      ]);
+
+      // When the owner sends a real reply, delta sync imports it and closes unanswered_inbound.
+      includeLegacyMsgOnMixed = true;
+      historyId = '5015';
+      deltaThreads = [T_MIXED];
+      expect((await run()).status).not.toBe('partial');
+      const [withLegacy] = await engine.executeRaw<{ compiled_truth: string; frontmatter: Record<string, unknown> }>(
+        'SELECT compiled_truth, frontmatter FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL',
+        [f.id, mixedPage!.slug],
+      );
+      expect(withLegacy!.compiled_truth).toContain('Transient reply later trashed.');
+      expect((withLegacy!.frontmatter as Record<string, unknown>).message_count).toBe(2);
+
+      const loops3 = await engine.executeRaw<{ loop_type: string; status: string }>(
+        'SELECT loop_type, status FROM open_loops WHERE source_id=$1 AND thread_id=$2 ORDER BY loop_type',
+        [f.id, T_MIXED],
+      );
+      expect(loops3).toEqual([
+        { loop_type: 'unanswered_inbound', status: 'done' },
+        { loop_type: 'unanswered_outbound', status: 'done' },
+      ]);
+
+      // Re-sync page cleanup: moving an already-synced message to TRASH drops it cleanly on re-sync
+      // while preserving legitimate messages (inbound + later SENT reply) and restoring accurate metadata.
+      trashLegacyMsgOnMixed = true;
+      includeSentReplyOnMixed = true;
+      historyId = '5020';
+      deltaThreads = [T_MIXED];
+      const res4 = await run();
+      expect(res4.status).not.toBe('partial');
+
+      const [updatedMixed] = await engine.executeRaw<{ compiled_truth: string; frontmatter: Record<string, unknown> }>(
+        'SELECT compiled_truth, frontmatter FROM pages WHERE source_id=$1 AND slug=$2 AND deleted_at IS NULL',
+        [f.id, mixedPage!.slug],
+      );
+      expect(updatedMixed!.compiled_truth).toContain('Can you confirm the board packet?');
+      expect(updatedMixed!.compiled_truth).toContain('Actually sent approval.');
+      expect(updatedMixed!.compiled_truth).not.toContain('Transient reply later trashed.');
+      expect(updatedMixed!.compiled_truth).not.toContain('Yes, confirmed!');
+      expect((updatedMixed!.frontmatter as Record<string, unknown>).labels).toEqual(['INBOX', 'SENT']);
+      expect((updatedMixed!.frontmatter as Record<string, unknown>).message_count).toBe(2);
+      await disposePersistenceConsumer(engine);
+    }
+  }), 120_000);
+
+  test('gbrainio sync excludes unsent drafts and draft-only threads cleanly', async () => withEnv(env, async () => {
+    for (const engine of engines) {
+      const config = { kind: 'google', g_account: OWNER, g_access: 'gbrainio', g_history_days: 30, g_ingest_tiers: false };
+      const f = await source(engine, config);
+      const cfg = parseGoogleSourceConfig(config, f.dir);
+      const inboundMs = NOW_MS - 48 * HOUR;
+      const draftMs = NOW_MS - 2 * HOUR;
+      const mail = [
+        { id: '18ff500000000001', tid: '17ff500000000001', ms: inboundMs, from: `Alice Example <${ALICE}>`, to: OWNER, subject: 'Proposal', state: 'received', body: 'Can you review the proposal?' },
+        { id: '18ff500000000002', tid: '17ff500000000001', ms: draftMs, from: OWNER, to: ALICE, subject: 'Re: Proposal', state: 'draft', body: 'Unsent gbrainio draft confirmation?' },
+        { id: '18ff500000000003', tid: '17ff500000000002', ms: draftMs, from: OWNER, to: BOB, subject: 'Draft only', state: 'draft', body: 'Draft-only gbrainio thread.' },
+      ];
+      const runFake: GbrainioRun = async (_cmd, args) => {
+        const account = args[args.indexOf('-a') + 1]!;
+        const out = (body: Record<string, unknown>): GbrainioRunResult => ({ exitCode: 0, stdout: JSON.stringify({ account, ...body }), stderr: '' });
+        const [, , verb, sub] = args;
+        if (verb === 'label' && sub === 'ls') return out({ labels: [{ id: 'INBOX', name: 'INBOX', type: 'system' }] });
+        if (verb === 'send-as' && sub === 'ls') return out({ send_as: [{ email: account }] });
+        if (verb === 'message' && sub === 'search') {
+          const q = args[4]!;
+          const after = Number(/after:(\d+)/.exec(q)?.[1] ?? 0);
+          const before = Number(/before:(\d+)/.exec(q)?.[1] ?? Infinity);
+          const tag = q.replace(/after:\d+|before:\d+/g, '').trim();
+          const hits = tag ? [] : mail.filter((m) => m.ms / 1000 >= after && m.ms / 1000 < before).sort((a, b) => b.ms - a.ms);
+          return out({ count: hits.length, more: false, next_cursor: null, messages: hits.map((m) => ({ account, id: m.id, thread_id: m.tid, received_at: new Date(m.ms).toISOString(), from: m.from, to: m.to, cc: '', subject: m.subject, state: m.state })) });
+        }
+        if (verb === 'thread' && sub === 'show') {
+          const msgs = mail.filter((m) => m.tid === args[4]).sort((a, b) => a.ms - b.ms);
+          return out({ thread_id: args[4], count: msgs.length, messages: msgs.map((m) => ({ account, id: m.id, thread_id: m.tid, received_at: new Date(m.ms).toISOString(), from: m.from, to: m.to, cc: '', subject: m.subject, state: m.state, body: m.body, attachments: [] })) });
+        }
+        return { exitCode: 2, stdout: '', stderr: 'unexpected' };
+      };
+      gbrainioRunner.run = runFake;
+
+      const res = await runGoogleSync(engine, f.id, cfg, options);
+      expect(res.status).not.toBe('partial');
+
+      const pages = await engine.executeRaw<{ compiled_truth: string; frontmatter: Record<string, unknown> }>(
+        "SELECT compiled_truth, frontmatter FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND slug LIKE 'emails/%'",
+        [f.id],
+      );
+      expect(pages).toHaveLength(1);
+      expect(pages[0]!.compiled_truth).toContain('Can you review the proposal?');
+      expect(pages[0]!.compiled_truth).not.toContain('Unsent gbrainio draft');
+      expect((pages[0]!.frontmatter as Record<string, unknown>).message_count).toBe(1);
+      expect((pages[0]!.frontmatter as Record<string, unknown>).labels).toEqual([]);
+
+      const loops = await engine.executeRaw<{ thread_id: string; loop_type: string; status: string }>(
+        'SELECT thread_id, loop_type, status FROM open_loops WHERE source_id=$1',
+        [f.id],
+      );
+      expect(loops).toEqual([{ thread_id: '17ff500000000001', loop_type: 'unanswered_inbound', status: 'open' }]);
+      await disposePersistenceConsumer(engine);
+    }
+  }), 120_000);
+});
