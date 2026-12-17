@@ -138,7 +138,7 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
   const managed = await resolveSyncPersistenceMode(engine, opts);
   const finish = async (result: SyncResult, refresh = false): Promise<SyncResult> => {
     assertSyncDispatchActive();
-    if (refresh && (result.pagesAffected.length > 0 || result.deleted > 0)) {
+    if (refresh && !opts.dryRun && (result.pagesAffected.length > 0 || result.deleted > 0)) {
       await refreshProjectionStatistics(engine, result.pagesAffected.length + result.deleted);
     }
     if (refresh && !opts.dryRun) await recordUpstreamObservation(engine, opts.sourceId ?? 'default', opts.repoPath);
@@ -181,7 +181,7 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
   if (managed) return performManagedBranch(engine, opts);
   const filesystemRoot = plainRoot || opts.repoPath || await readSyncAnchor(engine, opts.sourceId, 'repo_path');
   if (filesystemRoot) assertNotOwnedRoot(filesystemRoot, 'gbrain sync refuses the root');
-  if (filesystemRoot && !hasSourceFilesystemLock(filesystemRoot)) {
+  if (!opts.dryRun && filesystemRoot && !hasSourceFilesystemLock(filesystemRoot)) {
     let entered = false;
     let result: SyncResult | undefined;
     try {
@@ -203,7 +203,7 @@ async function routeSync(engine: BrainEngine, opts: SyncOpts): Promise<SyncResul
   // Per-source leases protect the commit/bookmark window. A caller may
   // skip this lease only when its broader scope already serializes the work.
   const work = (options: SyncOpts) => plainRoot ? performPlainDirectorySync(engine, options, plainRoot, false) : performSyncInner(engine, options);
-  if (opts.skipLock) {
+  if (opts.skipLock || opts.dryRun) {
     return finish(await work(opts), true);
   }
 

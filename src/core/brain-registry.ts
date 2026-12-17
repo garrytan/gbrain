@@ -28,6 +28,20 @@ import type { BrainEngine } from './engine.ts';
 import type { EngineConfig } from './types.ts';
 import { GBrainError } from './types.ts';
 import { recordSchemaVersionIfKnown } from './migrate-pending.ts';
+import type { EngineKind } from './sql-engine-kind.ts';
+
+function isSingleWriterEngineKind(kind: EngineKind | undefined): boolean {
+  if (!kind) return false;
+  switch (kind) {
+    case 'pglite': return true;
+    case 'postgres':
+    case 'rust': return false;
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
+  }
+}
 import { withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
 import { loadConfig, type GBrainConfig, gbrainPath } from './config.ts';
 
@@ -316,9 +330,13 @@ function mountToGBrainConfig(mount: MountEntry): GBrainConfig {
 export class BrainRegistry {
   private readonly mounts: Map<string, MountEntry>;
   private readonly handles = new Map<string, BrainHandle>();
+  private readonly readOnlyHandles = new Map<string, BrainHandle>();
   private readonly pending = new Map<string, Promise<BrainHandle>>();
+  private readonly pendingReadOnly = new Map<string, Promise<BrainHandle>>();
   private hostHandle: BrainHandle | null = null;
+  private readOnlyHostHandle: BrainHandle | null = null;
   private pendingHost: Promise<BrainHandle> | null = null;
+  private pendingReadOnlyHost: Promise<BrainHandle> | null = null;
 
   constructor(mounts: MountEntry[]) {
     this.mounts = new Map();
@@ -331,29 +349,64 @@ export class BrainRegistry {
    * Resolve a brain id to a connected handle. Returns the host brain for
    * `id === 'host'` (or undefined). Throws UnknownBrainError for unknown ids.
    */
-  async getBrain(id: string | undefined | null, opts?: { closingWaitCapMs?: number }): Promise<BrainHandle> {
+  private async wrapReadOnlyHandle(handle: BrainHandle, opts?: { readOnly?: boolean; allowPreviewApprovalWrite?: boolean; allowAuditLog?: boolean; ownedDisconnect?: boolean }, shared = true): Promise<BrainHandle> {
+    if (opts?.readOnly !== true) return handle;
+    const roOpts = {
+      ...(shared || !opts.ownedDisconnect ? { noDisconnect: true } : {}),
+      ...(opts.allowPreviewApprovalWrite ? { allowPreviewApprovalWrite: true } : {}),
+      ...(opts.allowAuditLog ? { allowAuditLog: true } : {}),
+    };
+    const { createReadOnlyEngine } = await import('./read-only-engine.ts');
+    return { ...handle, engine: createReadOnlyEngine(handle.engine, 'registry:read_only', Object.keys(roOpts).length > 0 ? roOpts : undefined) };
+  }
+
+  async getBrain(id: string | undefined | null, opts?: { closingWaitCapMs?: number; readOnly?: boolean; allowPreviewApprovalWrite?: boolean; allowAuditLog?: boolean; ownedDisconnect?: boolean }): Promise<BrainHandle> {
     const resolved = id && id.length > 0 ? id : HOST_BRAIN_ID;
     if (resolved === HOST_BRAIN_ID) return this.getDefaultBrain(opts);
 
-    const cached = this.handles.get(resolved);
-    if (cached) return cached;
+    const ro = opts?.readOnly === true;
+    if (ro) {
+      const existingRw = this.handles.get(resolved);
+      if (existingRw) return this.wrapReadOnlyHandle(existingRw, opts);
+      const inflightRw = this.pending.get(resolved);
+      if (inflightRw) return this.wrapReadOnlyHandle(await inflightRw, opts);
+    }
+    const cache = ro ? this.readOnlyHandles : this.handles;
+    const inflightMap = ro ? this.pendingReadOnly : this.pending;
+    const cached = cache.get(resolved);
+    if (cached) return this.wrapReadOnlyHandle(cached, opts);
 
     // Dedup concurrent init: if two callers race on the same id, only one
-    // createEngine() fires.
-    const inflight = this.pending.get(resolved);
-    if (inflight) return inflight;
+    // engine construction fires per access mode.
+    const inflight = inflightMap.get(resolved);
+    if (inflight) return this.wrapReadOnlyHandle(await inflight, opts);
 
     const mount = this.mounts.get(resolved);
     if (!mount) throw new UnknownBrainError(resolved, this.listBrainIds());
 
-    const promise = this.initMountBrain(mount, opts);
-    this.pending.set(resolved, promise);
+    const promise = (async () => {
+      if (!ro && isSingleWriterEngineKind(mount.engine)) {
+        const inflightRo = this.pendingReadOnly.get(resolved);
+        if (inflightRo) await inflightRo.catch(() => undefined);
+        const existingRo = this.readOnlyHandles.get(resolved);
+        if (existingRo) {
+          this.readOnlyHandles.delete(resolved);
+          await existingRo.engine.disconnect().catch(() => undefined);
+        }
+      }
+      return this.initMountBrain(mount, opts);
+    })();
+    if (ro && opts?.ownedDisconnect) {
+      const handle = await promise;
+      return this.wrapReadOnlyHandle(handle, opts, false);
+    }
+    inflightMap.set(resolved, promise);
     try {
       const handle = await promise;
-      this.handles.set(resolved, handle);
-      return handle;
+      cache.set(resolved, handle);
+      return this.wrapReadOnlyHandle(handle, opts, true);
     } finally {
-      this.pending.delete(resolved);
+      inflightMap.delete(resolved);
     }
   }
 
@@ -361,11 +414,36 @@ export class BrainRegistry {
    * Return the host brain handle (from ~/.gbrain/config.json). Lazy-
    * initialized so callers that only touch mounts don't require host config.
    */
-  async getDefaultBrain(opts?: { closingWaitCapMs?: number }): Promise<BrainHandle> {
+  async getDefaultBrain(opts?: { closingWaitCapMs?: number; readOnly?: boolean; allowPreviewApprovalWrite?: boolean; allowAuditLog?: boolean; ownedDisconnect?: boolean }): Promise<BrainHandle> {
+    if (opts?.readOnly === true) {
+      if (this.hostHandle) return this.wrapReadOnlyHandle(this.hostHandle, opts);
+      if (this.pendingHost) return this.wrapReadOnlyHandle(await this.pendingHost, opts);
+      if (this.readOnlyHostHandle) return this.wrapReadOnlyHandle(this.readOnlyHostHandle, opts);
+      if (this.pendingReadOnlyHost) return this.wrapReadOnlyHandle(await this.pendingReadOnlyHost, opts);
+      if (opts?.ownedDisconnect) {
+        const handle = await this.initHostBrain(opts);
+        return this.wrapReadOnlyHandle(handle, opts, false);
+      }
+      this.pendingReadOnlyHost = this.initHostBrain(opts);
+      try {
+        this.readOnlyHostHandle = await this.pendingReadOnlyHost;
+        return this.wrapReadOnlyHandle(this.readOnlyHostHandle, opts, true);
+      } finally {
+        this.pendingReadOnlyHost = null;
+      }
+    }
     if (this.hostHandle) return this.hostHandle;
     if (this.pendingHost) return this.pendingHost;
 
-    this.pendingHost = this.initHostBrain(opts);
+    this.pendingHost = (async () => {
+      if (this.pendingReadOnlyHost) await this.pendingReadOnlyHost.catch(() => undefined);
+      if (this.readOnlyHostHandle && isSingleWriterEngineKind(this.readOnlyHostHandle.config.engine)) {
+        const oldRo = this.readOnlyHostHandle;
+        this.readOnlyHostHandle = null;
+        await oldRo.engine.disconnect().catch(() => undefined);
+      }
+      return this.initHostBrain(opts);
+    })();
     try {
       this.hostHandle = await this.pendingHost;
       return this.hostHandle;
@@ -386,15 +464,17 @@ export class BrainRegistry {
 
   /** Disconnect every initialized engine. Safe to call repeatedly. */
   async disconnectAll(): Promise<void> {
-    const handles = [this.hostHandle, ...Array.from(this.handles.values())].filter(
+    const handles = [this.hostHandle, this.readOnlyHostHandle, ...Array.from(this.handles.values()), ...Array.from(this.readOnlyHandles.values())].filter(
       (h): h is BrainHandle => h != null,
     );
     this.hostHandle = null;
+    this.readOnlyHostHandle = null;
     this.handles.clear();
+    this.readOnlyHandles.clear();
     await Promise.allSettled(handles.map(h => h.engine.disconnect()));
   }
 
-  private async initHostBrain(opts?: { closingWaitCapMs?: number }): Promise<BrainHandle> {
+  private async initHostBrain(opts?: { closingWaitCapMs?: number; readOnly?: boolean }): Promise<BrainHandle> {
     const config = loadConfig();
     if (!config) {
       throw new GBrainError(
@@ -403,13 +483,14 @@ export class BrainRegistry {
         "Run 'gbrain init' to configure the host brain",
       );
     }
-    const { createEngine } = await import('./engine-factory.ts');
     const engineConfig: EngineConfig = {
       engine: config.engine,
       database_url: config.database_url,
       database_path: config.database_path,
     };
-    const engine = await createEngine(engineConfig);
+    const engine = opts?.readOnly
+      ? await (await import('./engine-construct.ts')).constructEngine(engineConfig)
+      : await (await import('./engine-factory.ts')).createEngine(engineConfig);
     if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, opts.closingWaitCapMs);
     try { await engine.connect(engineConfig); }
     finally { if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, undefined); }
@@ -417,10 +498,11 @@ export class BrainRegistry {
     return { id: HOST_BRAIN_ID, engine, config, path: null };
   }
 
-  private async initMountBrain(mount: MountEntry, opts?: { closingWaitCapMs?: number }): Promise<BrainHandle> {
-    const { createEngine } = await import('./engine-factory.ts');
+  private async initMountBrain(mount: MountEntry, opts?: { closingWaitCapMs?: number; readOnly?: boolean }): Promise<BrainHandle> {
     const engineConfig = mountToEngineConfig(mount);
-    const engine = await createEngine(engineConfig);
+    const engine = opts?.readOnly
+      ? await (await import('./engine-construct.ts')).constructEngine(engineConfig)
+      : await (await import('./engine-factory.ts')).createEngine(engineConfig);
     // Mounts MUST use per-instance connection pools, never the module
     // singleton in db.ts. Passing poolSize forces postgres-engine onto the
     // instance path (postgres-engine.ts:33-60). Without this, two mounts

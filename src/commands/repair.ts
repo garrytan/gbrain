@@ -17,6 +17,7 @@
  * so it is parsed here and dispatched before the kind check.
  */
 import type { BrainEngine } from '../core/engine.ts';
+import { resetPreviewApprovalSuppressed, wasPreviewApprovalSuppressed } from '../core/read-only-state.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { clearHealthMemo } from '../core/health-memo.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
@@ -589,11 +590,14 @@ async function runFileDriftClassCommand(engine: BrainEngine, a: { apply: boolean
   const sel = { sourceId: a.source, side: a.side!, only: [...new Set(a.only)].sort(), skip: [...new Set(a.skip)].sort() };
   if (!a.apply) {
     if (a.expect) throw invalid('--expect only binds an --apply.', `Preview with ${shellQuote(classPreviewArgv(sel))}, then apply the hash it prints.`);
+    resetPreviewApprovalSuppressed(engine);
     const preview = await previewFileDriftClass(engine, scope, sel, { remote: false, ...(a.cursor ? { cursor: a.cursor } : {}), progress: createProgress(cliOptsToProgressOptions(getCliOptions())) });
+    const approvalSuppressed = wasPreviewApprovalSuppressed(engine);
+    const approvalNote = 'read-only/dry-run did not persist an approval set; re-run the preview writable before running --apply --expect <hash>.';
     const result = preview.none ? { kind: 'file-drift', complete: true, message: 'no held pages', details: {} }
       : { kind: 'file-drift', complete: preview.class_manifest!.complete, residuals: preview.other, details: { class_manifest: preview.class_manifest! },
         ...(preview.resume_command ? { resume_command: preview.resume_command } : {}), ...(preview.apply_command ? { apply_command: preview.apply_command, card: preview.card } : {}) };
-    if (a.json) { console.log(JSON.stringify({ scope, mode: 'dry_run', results: [result] }, null, 2)); return; }
+    if (a.json) { console.log(JSON.stringify({ scope, mode: 'dry_run', results: [result], ...(approvalSuppressed ? { approval_persisted: false, approval_note: approvalNote } : {}) }, null, 2)); return; }
     if (preview.none) { console.log(`file-drift: no held pages in source ${a.source}`); return; }
     const m = preview.class_manifest!;
     const lines = [`file-drift --whole-class: ${m.pages} page(s) in the class, ${m.lost_lines_total} line(s) lost in total, ${m.complete ? 'complete' : 'NOT complete'}`,
@@ -605,6 +609,7 @@ async function runFileDriftClassCommand(engine: BrainEngine, a: { apply: boolean
     for (const page of m.top.slice(0, 10)) lines.push(`  loses ${page.lost_lines} line(s): ${page.slug} (${page.path})`);
     if (preview.resume_command) lines.push(`  The preview stopped before its last window; no apply command until it completes. Resume: ${preview.resume_command}`);
     if (preview.card) lines.push('', ...preview.card);
+    if (approvalSuppressed) lines.push(`Note: ${approvalNote}`);
     console.log(lines.join('\n'));
     return;
   }
@@ -767,6 +772,7 @@ export async function runRepairCommand(engine: BrainEngine, args: string[]): Pro
       argv: [...preview, ...(keep ? ['--keep', keep] : []), '--apply', '--expect', expect, ...(json ? ['--json'] : [])], preview_argv: [...preview, '--json'], plan_hash: expect, args }, { json, env: engineConsentEnv(engine) });
     if (!auth) return;
   }
+  if (!apply) resetPreviewApprovalSuppressed(engine);
   const runner = await repairRunner(engine, { apply, noEmbed });
   // GBRA-133: a SIGTERM or SIGHUP (an outer timeout, a closed terminal) stops an apply before its next item, so the run still
   // prints its result (what it applied and the resume command); a second signal takes the ordinary cleanup-and-exit path.
@@ -793,12 +799,16 @@ export async function runRepairCommand(engine: BrainEngine, args: string[]): Pro
     ...(apply ? { stop: stop.signal, recordDatabaseStops: true } : {}) })).finally(() => releaseSignals?.());
   if (apply) clearHealthMemo(engine);
   const paidKinds = results.filter(r => r.paid).map(r => r.kind);
+  const approvalSuppressed = !apply && wasPreviewApprovalSuppressed(engine);
+  const approvalNote = 'read-only/dry-run did not persist an approval set; re-run the preview writable before running --apply --expect <hash>.';
   if (json) {
     console.log(JSON.stringify({ scope, mode: apply ? 'apply' : 'dry_run', results, paid_kinds: paidKinds,
+      ...(approvalSuppressed ? { approval_persisted: false, approval_note: approvalNote } : {}),
       ...(explicitKindsNotRun.length ? { explicit_kinds: explicitKindsNotRun } : {}) }, null, 2));
   } else {
     console.log(`Scope: brain ${scope.brain_id}; sources ${scope.source_ids.join(', ') || '(none)'}`);
     for (const result of results) console.log(renderRepairResult(result, { diff }));
+    if (approvalSuppressed) console.log(`Note: ${approvalNote}`);
     const embedKinds = results.filter(r => repairMayEmbed(repairSpec(r.kind), noEmbed)).map(r => r.kind);
     if (!apply && embedKinds.length) console.log(`Kinds that may queue paid embeddings: ${embedKinds.join(', ')} (pass --no-embed to skip; `
       + 'page-write kinds are re-embedded by their publication either way; cap spend with gbrain doctor --remediate --yes --include-repairs --max-usd <n> --expect <plan_hash> from gbrain doctor --remediation-plan --json).');

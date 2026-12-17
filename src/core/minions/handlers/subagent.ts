@@ -72,6 +72,7 @@ import {
   finalizeWriteAccounting,
 } from './subagent-persistence.ts';
 import {
+  buildPersistedExecIndex,
   DoomLoopTracker,
   doomLoopStopToDiagnostic,
   extractFrozenDoomLoopConfig,
@@ -597,6 +598,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
             () => deps._chat!(opts), sdkInvocationUsage) : undefined,
         });
         if (outcome.kind === 'done') return outcome.result;
+        if ((await loadPriorTools(engine, ctx.id)).some(r => r.tool_use_id.startsWith('oneshot-'))) throw new Error(`concurrent oneshot plan already banked for job ${ctx.id}; reload and retry`);
         modeState.fallbackReason = outcome.reason;
         if (outcome.tokens) modeState.oneshotTokens = outcome.tokens;
         logSubagentHeartbeat({ job_id: ctx.id, event: 'oneshot_fallback', turn_idx: 0, reason: outcome.reason, mode: 'oneshot' });
@@ -625,9 +627,9 @@ export function makeSubagentHandler(deps: SubagentDeps) {
       });
     }
 
-    // ── Load prior state (replay) ───────────────────────────
-    const priorMessages = await loadPriorMessages(engine, ctx.id);
+    // ── Load prior state (replay) — tools BEFORE messages (reverse D11 write order) ──
     const priorTools = await loadPriorTools(engine, ctx.id);
+    const priorMessages = await loadPriorMessages(engine, ctx.id);
 
     // Token rollup.
     const tokenTotals = { in: 0, out: 0, cache_read: 0, cache_create: 0 };
@@ -991,7 +993,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
         turnIdx,
         toolUses,
         toolDefs,
-        execIndex: replay.execIndex,
+        execIndex: buildPersistedExecIndex([]),
         tracker: doomTracker,
         emitToolHeartbeats: true,
       });
@@ -1121,9 +1123,11 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
     });
   }
 
-  // Load prior state (replay support via D5 shim for legacy v1 rows).
-  const priorMessages = await loadPriorMessages(engine, ctx.id);
+  // Load prior state (tools BEFORE messages, reversing D11 write order so a
+  // concurrent worker's new tool row cannot land in priorTools without its turn).
   const priorTools = await loadPriorToolsV2(engine, ctx.id);
+  const priorToolsV1 = await loadPriorTools(engine, ctx.id);
+  const priorMessages = await loadPriorMessages(engine, ctx.id);
   const priorToolsByStableKey = new Map<string, { status: 'pending' | 'complete' | 'failed'; output?: unknown; error?: string }>();
   for (const row of priorTools) {
     priorToolsByStableKey.set(row.stableKey, {
@@ -1168,7 +1172,6 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
     ?? resolveDoomLoopConfig(await loadDoomLoopDbConfig(engine), data.doom_loop, isRemoteJob);
   const doomTracker = new DoomLoopTracker(doomLoopConfig, new Set(toolDefs.map(t => t.name)));
 
-  const priorToolsV1 = await loadPriorTools(engine, ctx.id);
   const { chatMessages: priorChatMessages, nextMessageIdx: reconciledNextIdx, terminalText, doomLoopStop: reconciledStop, assistantTurns: reconciledAssistantTurns } =
     await reconcileGatewayReplay({
       engine,
@@ -1303,59 +1306,52 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
     },
     onToolCallStart: async (turnIdx, messageIdx, ordinal, toolName, input, providerToolCallId) => {
       retainToolWriteRequestId(input, ctx.id, messageIdx, ordinal, providerToolCallId, toolName);
-      // CRITICAL — read back the canonical gbrain_tool_use_id from RETURNING,
-      // NOT the locally-generated UUID. On crash-replay the (job_id,
-      // message_idx, ordinal) row already exists with the ORIGINAL UUID from
-      // the pre-crash run; the ON CONFLICT DO UPDATE keeps it. If we
-      // returned the freshly-generated `candidateId` instead, the gateway
-      // loop's `replayState.priorTools.get(stableKey)` lookup would miss
-      // because priorTools is keyed by the original UUID — the short-
-      // circuit silently breaks and the tool re-executes. Pinned by
-      // test/e2e/subagent-crash-replay-multi-provider.test.ts.
+      // #4155 + #12092: row identity is (job_id, message_idx, ordinal) — raw
+      // provider ids may repeat across turns. ON CONFLICT DO NOTHING exposes
+      // atomic ownership: a pre-crash row known in startup priorToolsByStableKey
+      // returns its canonical gbrain_tool_use_id for replay short-circuit, while
+      // any concurrent claim (e.g. a reclaiming replay worker) stops before dispatch.
       const candidateId = randomUUIDv7();
-      // #4155 — tool_use_id stores the RAW provider id, which is NOT unique
-      // per job: some providers (claude-cli) hand back short, repeating ids
-      // (e.g. "toolu_01" on every turn, since each `claude -p` (print mode)
-      // call is a fresh subprocess replayed from an id-stripped transcript).
-      // NOTE: spell it `-p`, not the long form — scripts/generate-flag-registry.ts
-      // harvests flag-shaped literals out of comments too, and the long form
-      // lands in the generated registry as a flag `jobs` does not accept.
-      // The former job-wide `uniq_subagent_tools_use_id UNIQUE (job_id,
-      // tool_use_id)` constraint encoded the false assumption that provider
-      // ids are job-unique; a reuse collided (it was never this INSERT's
-      // conflict target) and dead-lettered the job. Migration v131 dropped
-      // it — row identity is (job_id, message_idx, ordinal), and every
-      // reader resolves an execution by (message_idx, tool_use_id) or by
-      // gbrain_tool_use_id, never by tool_use_id alone.
       const rows = await engine.executeRaw<{ gbrain_tool_use_id: string }>(
         `INSERT INTO subagent_tool_executions
            (job_id, message_idx, tool_use_id, tool_name, input, status, schema_version, ordinal, gbrain_tool_use_id, provider_id)
          VALUES ($1, $2, $3, $4, $5::text::jsonb, 'pending', 2, $6, $7, $8)
-         ON CONFLICT (job_id, message_idx, ordinal) DO UPDATE
-           SET status = subagent_tool_executions.status
+         ON CONFLICT (job_id, message_idx, ordinal) DO NOTHING
          RETURNING gbrain_tool_use_id::text AS gbrain_tool_use_id`,
         [ctx.id, messageIdx, providerToolCallId, toolName, JSON.stringify(input ?? null), ordinal, candidateId, recipeIdFromModel(model)],
       );
-      const gbrainToolUseId = rows[0]?.gbrain_tool_use_id ?? candidateId;
+      if (rows.length === 0) {
+        const prior = (await loadPriorToolsV2(engine, ctx.id)).find(r => r.message_idx === messageIdx && r.ordinal === ordinal);
+        if (prior && !prior.stableKey.startsWith('legacy:') && prior.tool_name === toolName && priorToolsByStableKey.has(prior.stableKey)) {
+          priorToolsByStableKey.set(prior.stableKey, { status: prior.status, output: prior.output, error: prior.error ?? undefined });
+          return { gbrainToolUseId: prior.stableKey };
+        }
+        throw new Error(`concurrent tool execution conflict for "${toolName}" at message ${messageIdx} ordinal ${ordinal} (status=${prior?.status ?? 'unknown'}); reload and retry`);
+      }
       heartbeat('tool_called', { turn_idx: turnIdx, tool_name: toolName });
-      return { gbrainToolUseId };
+      return { gbrainToolUseId: rows[0]!.gbrain_tool_use_id };
     },
     onToolCallComplete: async (gbrainToolUseId, output) => {
       await engine.executeRaw(
         `UPDATE subagent_tool_executions
            SET status = 'complete', output = $1::text::jsonb, ended_at = now()
-         WHERE gbrain_tool_use_id::text = $2`,
-        [JSON.stringify(output ?? null), gbrainToolUseId],
+         WHERE job_id = $3 AND gbrain_tool_use_id::text = $2 AND status <> 'complete'`,
+        [JSON.stringify(output ?? null), gbrainToolUseId, ctx.id],
       );
     },
     onToolCallFailed: async (gbrainToolUseId, errorMsg) => {
       if (pendingToolWrite) throw pendingToolWrite;
-      await engine.executeRaw(
+      const updated = await engine.executeRaw<{ id: number }>(
         `UPDATE subagent_tool_executions
            SET status = 'failed', error = $1, ended_at = now()
-         WHERE gbrain_tool_use_id::text = $2`,
-        [errorMsg, gbrainToolUseId],
+         WHERE job_id = $3 AND gbrain_tool_use_id::text = $2 AND status <> 'complete'
+         RETURNING id`,
+        [errorMsg, gbrainToolUseId, ctx.id],
       );
+      if (updated.length > 0) return { applied: true };
+      const settled = (await loadPriorToolsV2(engine, ctx.id)).find(r => r.stableKey === gbrainToolUseId);
+      if (settled?.status === 'complete') return { applied: false, status: 'complete', output: settled.output ?? null };
+      return { applied: false, status: settled?.status ?? 'failed', error: settled?.error ?? errorMsg };
     },
     // Persist the tool-result user turn so a resume reloads a balanced
     // transcript. JSON.stringify inside persistMessage ISO-izes any Date in

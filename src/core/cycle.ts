@@ -48,7 +48,7 @@ import { existsSync, readFileSync, writeFileSync, unlinkSync, mkdirSync, statSyn
 import { isAbsolute, join } from 'path';
 import { randomUUID } from 'node:crypto';
 import { gbrainPath, loadConfig } from './config.ts';
-import type { BrainEngine } from './engine.ts';
+import type { BrainEngine } from './engine.ts'; import { isReadOnlyEngine } from './read-only-state.ts';
 import { createProgress, type ProgressReporter } from './progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from './cli-options.ts';
 import { tryAcquireDbLock, reapDeadHolderLocks, inspectLock, LockStolenError, type DbLockHandle } from './db-lock.ts';
@@ -2001,8 +2001,8 @@ async function runCycleUnscoped(
 
   const progress = createProgress(cliOptsToProgressOptions(getCliOptions()));
 
-  // Decide if we need the cycle lock: any state-mutating phase in the selection.
-  const needsLock = phases.some(p => NEEDS_LOCK_PHASES.has(p));
+  // State-mutating phases need the cycle lock; read-only engines and engine-less dry-runs skip locks.
+  const needsLock = !(engine !== null && isReadOnlyEngine(engine)) && !(engine === null && dryRun) && phases.some(p => NEEDS_LOCK_PHASES.has(p));
 
   let lock: LockHandle | null = null;
   if (needsLock) {
