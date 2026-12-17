@@ -679,6 +679,56 @@
     },
     {
       "handlers": [
+        "adminLimits.failures",
+        "requireRelayAdmin",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/grants",
+      "when": []
+    },
+    {
+      "handlers": [
+        "adminLimits.failures",
+        "requireRelayAdmin",
+        "<inline>"
+      ],
+      "method": "get",
+      "path": "/admin/grants",
+      "when": []
+    },
+    {
+      "handlers": [
+        "adminLimits.failures",
+        "requireRelayAdmin",
+        "<inline>"
+      ],
+      "method": "get",
+      "path": "/admin/grants/:grantId",
+      "when": []
+    },
+    {
+      "handlers": [
+        "adminLimits.failures",
+        "requireRelayAdmin",
+        "<inline>"
+      ],
+      "method": "post",
+      "path": "/admin/grants/:grantId/revoke",
+      "when": []
+    },
+    {
+      "handlers": [
+        "adminLimits.failures",
+        "requireRelayAdmin",
+        "<inline>"
+      ],
+      "method": "delete",
+      "path": "/admin/grants/:grantId",
+      "when": []
+    },
+    {
+      "handlers": [
         "express.static(adminDistPath)"
       ],
       "method": "use",

@@ -164,6 +164,7 @@ export interface ScopedAuthzSuccess {
   effectiveSources: ReadonlySet<string>;
   liveSources: readonly string[];
   targetSlug?: string;
+  targetSourceId?: string;
   resolvedSlug?: string;
   step4Revision?: string;
   headers: Record<string, string>;
@@ -596,6 +597,7 @@ export async function evaluateScopedAuthz(
     effectiveSources,
     liveSources,
     ...(resource?.slug ? { targetSlug: resource.slug } : {}),
+    ...(resource?.source_id ? { targetSourceId: resource.source_id } : {}),
     ...(resource?.resolved_slug ? { resolvedSlug: resource.resolved_slug } : {}),
     ...(resource?.revision ? { step4Revision: resource.revision } : {}),
     headers,
@@ -617,7 +619,7 @@ function recordAudit(
   code: string,
   startedMs: number,
   resultBytes?: number,
-  target?: { slug?: string; lookupKey?: string },
+  target?: { slug?: string; lookupKey?: string; sourceId?: string },
 ): void {
   if (!sink) return;
   sink.record({
@@ -638,6 +640,7 @@ function recordAudit(
     ...(grant?.question_id !== undefined ? { question_id: grant.question_id } : {}),
     ...(outcome === 'allow' && target?.slug ? { gbrain_slug: target.slug } : {}),
     ...(outcome === 'allow' && target?.lookupKey ? { gbrain_lookup_key: target.lookupKey } : {}),
+    ...(outcome === 'allow' && target?.sourceId ? { gbrain_source_id: target.sourceId } : {}),
   });
 }
 
@@ -653,46 +656,60 @@ export function recordScopedAuditEvent(
   recordAudit(scopedCtx.auditSink, scopedCtx.grant, scopedCtx.tokenSha256, tool, outcome, code, startedMs, resultBytes);
 }
 
-function extractAllowedAuditTarget(toolName: string, authz: ScopedAuthzSuccess, result: ToolResult): { slug?: string; lookupKey?: string } | undefined {
+function extractAllowedAuditTarget(toolName: string, authz: ScopedAuthzSuccess, result: ToolResult): { slug?: string; lookupKey?: string; sourceId?: string } | undefined {
+  const fallbackSource = authz.targetSourceId ?? (authz.liveSources.length === 1 ? authz.liveSources[0] : undefined);
   try {
     const parsed = JSON.parse(result.content[0]?.text ?? '');
     if (toolName === 'get_page' || toolName === 'fetch') {
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const slug = typeof parsed.slug === 'string' && parsed.slug.length > 0 ? parsed.slug : undefined;
         const id = typeof parsed.id === 'string' && parsed.id.length > 0 ? parsed.id : undefined;
-        if (slug) return { slug, lookupKey: slug };
+        const meta = parsed.metadata && typeof parsed.metadata === 'object' && !Array.isArray(parsed.metadata)
+          ? (parsed.metadata as Record<string, unknown>)
+          : undefined;
+        const parsedSource = typeof parsed.source_id === 'string' && parsed.source_id.length > 0
+          ? parsed.source_id
+          : typeof meta?.source_id === 'string' && meta.source_id.length > 0
+            ? meta.source_id
+            : fallbackSource;
+        if (slug) return { slug, lookupKey: slug, ...(parsedSource ? { sourceId: parsedSource } : {}) };
         if (id) {
           try {
             const dec = decodeDeepResearchId(id);
             const canonical = dec?.slug ?? id;
-            return { slug: canonical, lookupKey: canonical };
+            const src = dec?.sourceId ?? parsedSource;
+            return { slug: canonical, lookupKey: canonical, ...(src ? { sourceId: src } : {}) };
           } catch {
-            return { slug: id, lookupKey: id };
+            return { slug: id, lookupKey: id, ...(parsedSource ? { sourceId: parsedSource } : {}) };
           }
         }
       }
-      return authz.targetSlug ? { slug: authz.targetSlug, lookupKey: authz.targetSlug } : undefined;
+      return authz.targetSlug ? { slug: authz.targetSlug, lookupKey: authz.targetSlug, ...(fallbackSource ? { sourceId: fallbackSource } : {}) } : (fallbackSource ? { sourceId: fallbackSource } : undefined);
     }
     const rows = Array.isArray(parsed)
       ? parsed
       : (parsed && typeof parsed === 'object' && Array.isArray((parsed as { results?: unknown }).results) ? (parsed as { results: unknown[] }).results : null);
     if (rows && rows.length > 0) {
       const first = rows[0] as Record<string, unknown> | undefined;
+      const firstSrc = first && typeof first.source_id === 'string' && first.source_id.length > 0 ? first.source_id : fallbackSource;
       if (first && typeof first.slug === 'string' && first.slug.length > 0) {
-        return { slug: first.slug, lookupKey: first.slug };
+        return { slug: first.slug, lookupKey: first.slug, ...(firstSrc ? { sourceId: firstSrc } : {}) };
       }
       if (first && typeof first.id === 'string' && first.id.length > 0) {
         try {
           const dec = decodeDeepResearchId(first.id);
           const canonical = dec?.slug ?? first.id;
-          return { slug: canonical, lookupKey: canonical };
+          const src = dec?.sourceId ?? firstSrc;
+          return { slug: canonical, lookupKey: canonical, ...(src ? { sourceId: src } : {}) };
         } catch {
-          return { slug: first.id, lookupKey: first.id };
+          return { slug: first.id, lookupKey: first.id, ...(firstSrc ? { sourceId: firstSrc } : {}) };
         }
       }
     }
   } catch {}
-  return authz.targetSlug ? { slug: authz.targetSlug, lookupKey: authz.targetSlug } : undefined;
+  return authz.targetSlug
+    ? { slug: authz.targetSlug, lookupKey: authz.targetSlug, ...(fallbackSource ? { sourceId: fallbackSource } : {}) }
+    : (fallbackSource ? { sourceId: fallbackSource } : undefined);
 }
 
 function sanitizeInnerErrorResult(result: ToolResult): SanitizedScopeError {
@@ -1021,6 +1038,7 @@ export function createScopedHttpPreAuthMiddleware(opts: {
   budget?: ScopedAttemptBudget;
   maxBodyBytes?: number;
   strictScopedOnly?: boolean;
+  disallowedTokenSha256?: string;
   now?: () => number;
 }) {
   const budget = resolveStoreBudget(opts.grantStore, opts.budget);
@@ -1049,6 +1067,10 @@ export function createScopedHttpPreAuthMiddleware(opts: {
         return;
       }
       tokenSha256 = extracted.token_sha256;
+      if (opts.disallowedTokenSha256 && timingSafeEqualHex(tokenSha256, opts.disallowedTokenSha256.toLowerCase())) {
+        fail('UNAUTHORIZED');
+        return;
+      }
       if (opts.strictScopedOnly) enforceNoStoreHeader(res);
       const lookupOutcome = await runScopedWithTimeout(
         () => Promise.resolve(opts.grantStore.lookupByTokenSha256(extracted.token_sha256)),
