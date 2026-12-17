@@ -25,7 +25,7 @@ import { isManagedFilesystemPath, refreshManagedFilesystemRoots } from '../src/c
 import { localHostId } from '../src/core/persistence/identity.ts';
 import { claimWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { physicalRootReservationPath } from '../src/core/persistence/physical-root-record.ts';
-import { recordManagedRoots } from '../src/core/persistence/root-registry.ts';
+import { recordManagedRoots, relocateManagedRootRecords } from '../src/core/persistence/root-registry.ts';
 import { runManagedSourceLifecycle } from '../src/core/persistence/source-lifecycle.ts';
 import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
 import { writerAdminState } from '../src/core/persistence/admin-intent.ts';
@@ -398,11 +398,29 @@ for (const databaseUrl of backends) {
           expect(c?.message).toContain('writer_coordinator_required');
         });
 
-        // 3. A superseded coordinator refusal MUST NOT mask a stale dirty non-failing workspace push status.
+        // 3. A prepared-claim reservation beside the vanished refusedRoot MUST keep the refusal warn (fail-closed).
         writeRefusalStatus(parentRepo, {
           code: 'writer_coordinator_required',
           reason: `writer_coordinator_required: ${oldChild} is the managed canonical worktree of source workspace-a; gbrain sources push is not its Git writer.`,
         });
+        const reservationFile = physicalRootReservationPath(oldChild);
+        writeFileSync(reservationFile, JSON.stringify({
+          version: 1,
+          brainId: randomUUID(),
+          worktreeId: randomUUID(),
+          token: randomUUID(),
+          hostId: randomUUID(),
+          root: oldChild,
+          coordinationPath: '/tmp/coord',
+        }), { mode: 0o600 });
+        await withLiveOwner(engine, async () => {
+          const c = await checkPushHealth(engine);
+          expect(c?.status).toBe('warn');
+          expect(c?.message).toContain('writer_coordinator_required');
+        });
+        unlinkSync(reservationFile);
+
+        // 4. A superseded coordinator refusal MUST NOT mask a stale dirty non-failing workspace push status.
         writeRefusalStatus(otherDirtyWs, {
           ok: true,
           reason: '',
@@ -412,6 +430,59 @@ for (const databaseUrl of backends) {
           expect(c?.status).not.toBe('ok');
           expect(c?.message).toContain('>48h');
         });
+        unlinkSync(pushStatusPathForRoot(otherDirtyWs));
+
+        // 5. An archived source still bound under parentRepo MUST keep the refusal warn (fail-closed).
+        const archivedChild = join(parentRepo, 'archived-brain');
+        const archivedOrigin = join(base, 'archived-origin.git');
+        await initGitRepoWithOrigin(archivedChild, archivedOrigin, 'arch.md');
+        await runManagedSourceLifecycle(engine, { operation: 'add', sourceId: 'archived-ws', path: archivedChild });
+        await runManagedSourceLifecycle(engine, { operation: 'archive', sourceId: 'archived-ws' });
+        await withLiveOwner(engine, async () => {
+          const c = await checkPushHealth(engine);
+          expect(c?.status).toBe('warn');
+          expect(c?.message).toContain('writer_coordinator_required');
+        });
+      }, { databaseUrl }), T);
+
+    test('relocateManagedRootRecords unlinks child source records before their parent worktree record', () =>
+      managedBrain(async ({ engine, root }) => {
+        const base = dirname(root);
+        const brain = await brainRow(engine);
+        const wid = randomUUID();
+        const oldRoot = join(base, 'order-old-root');
+        const oldChild = join(oldRoot, 'child-source');
+        const newRoot = join(base, 'order-new-root');
+        const newChild = join(newRoot, 'child-source');
+
+        const oldParentFile = registryFileFor(brain.brain_id, oldRoot);
+        const oldChildFile = registryFileFor(brain.brain_id, oldChild);
+        writeFileSync(oldParentFile, JSON.stringify({
+          version: 1,
+          brain_id: brain.brain_id,
+          root: oldRoot,
+          local_path: oldRoot,
+          source_id: 'parent-src',
+          worktree_id: wid,
+          mode_epoch: Number(brain.mode_epoch),
+        }), { mode: 0o600 });
+        writeFileSync(oldChildFile, JSON.stringify({
+          version: 1,
+          brain_id: brain.brain_id,
+          root: oldChild,
+          local_path: oldChild,
+          source_id: 'child-src',
+          mode_epoch: Number(brain.mode_epoch),
+        }), { mode: 0o600 });
+
+        const removed = relocateManagedRootRecords(brain.brain_id, oldRoot, newRoot, wid);
+        expect(removed).toContain(oldChildFile);
+        expect(removed).toContain(oldParentFile);
+        expect(removed.indexOf(oldChildFile)).toBeLessThan(removed.indexOf(oldParentFile));
+        expect(existsSync(oldChildFile)).toBe(false);
+        expect(existsSync(oldParentFile)).toBe(false);
+        expect(existsSync(registryFileFor(brain.brain_id, newRoot))).toBe(true);
+        expect(existsSync(registryFileFor(brain.brain_id, newChild))).toBe(true);
       }, { databaseUrl }), T);
 
     test('cleanupRetiredManagedMarkers retires stale pre-relocation records even after a prior deactivate/reactivate cycle and removes child before parent', () =>

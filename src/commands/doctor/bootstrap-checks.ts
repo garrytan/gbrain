@@ -127,7 +127,8 @@ interface RelocatedManagedContext {
   hostId: string;
   singleOwnerEngine: boolean;
   registeredRecords: ReturnType<typeof registeredManagedRootRecords>;
-  activeLocalPaths: string[];
+  allLocalPaths: string[];
+  allBindings: Array<{ source_id: string; worktree_id: string; worktree_path: string }>;
   activeBindings: Array<{
     source_id: string;
     worktree_id: string;
@@ -169,8 +170,7 @@ async function loadRelocatedManagedContext(
     ]);
     if (!diagnostics.enabled) return null;
 
-    const activeSources = localSources.filter((s) => !s.archived);
-    const activeSourceIds = new Set(activeSources.map((s) => s.id));
+    const activeSourceIds = new Set(localSources.filter((s) => !s.archived).map((s) => s.id));
     const worktreeById = new Map(
       (diagnostics.worktrees as unknown as Array<{
         id: string;
@@ -182,10 +182,15 @@ async function loadRelocatedManagedContext(
         recovering_effects: number;
       }>).map((w) => [w.id, w]),
     );
-    const activeBindings = managedBindings
+    // Keep archived sources and bindings for overlap & ambiguity guards because
+    // archiving retains bindings and filesystem-guard fencing.
+    const allBindings = managedBindings
       .filter((b): b is typeof b & { source_id: string; worktree_id: string } =>
-        typeof b.source_id === 'string' && typeof b.worktree_id === 'string' && activeSourceIds.has(b.source_id))
-      .map((b) => ({ source_id: b.source_id, worktree_id: b.worktree_id, worktree_path: b.local_path, worktree: worktreeById.get(b.worktree_id) }));
+        typeof b.source_id === 'string' && typeof b.worktree_id === 'string')
+      .map((b) => ({ source_id: b.source_id, worktree_id: b.worktree_id, worktree_path: b.local_path }));
+    const activeBindings = allBindings
+      .filter((b) => activeSourceIds.has(b.source_id))
+      .map((b) => ({ ...b, worktree: worktreeById.get(b.worktree_id) }));
     const activeWorktreeIds = [...new Set(activeBindings.map((b) => b.worktree_id))];
     const owners = activeWorktreeIds.length > 0 ? await ownerActivity(engine, activeWorktreeIds) : new Map();
 
@@ -194,7 +199,8 @@ async function loadRelocatedManagedContext(
       hostId,
       singleOwnerEngine: hasCapability(engine, 'single_owner'),
       registeredRecords: registeredManagedRootRecords(true),
-      activeLocalPaths: activeSources.map((s) => s.local_path),
+      allLocalPaths: localSources.map((s) => s.local_path),
+      allBindings,
       activeBindings,
       blockedWorktreeIds: new Set(
         diagnostics.blockers.filter((b): b is typeof b & { worktree_id: string } => b.worktree_id !== null).map((b) => b.worktree_id),
@@ -214,9 +220,10 @@ async function loadRelocatedManagedContext(
  * provably superseded by a live healthy managed writer whose canonical worktree
  * moved away from `entry.repoRoot` and matches its origin branch. Preserves
  * #6083 by failing closed on any active/overlapping managed root, non-coordinator
- * failure, missing refusedRoot, ambiguous multi-source marker-only refusal,
- * offline/classic brain, non-owner host, unhealthy/dead writer, open
- * requests/git effects, foreign-brain fence, or dirty/ahead relocated worktree.
+ * failure, missing refusedRoot, prepared-claim reservation, archived overlap,
+ * ambiguous multi-source marker-only refusal, offline/classic brain, non-owner
+ * host, unhealthy/dead writer, open requests/git effects, foreign-brain fence,
+ * or dirty/ahead relocated worktree.
  */
 async function supersededRelocatedManagedRefusal(
   git: GitProbe,
@@ -229,7 +236,13 @@ async function supersededRelocatedManagedRefusal(
 
   const { refusedRoot, sourceId } = parseCoordinatorRefusalReason(entry.reason);
   if (!refusedRoot || pathExistsOnDisk(refusedRoot) || !pathEncloses(entry.repoRoot, refusedRoot)) return null;
-  if (managedRootMarkerFor(entry.repoRoot) !== null) return null;
+  try {
+    // Walking upward from refusedRoot checks physicalRootReservationPath(refusedRoot),
+    // any intermediate directories, entry.repoRoot, and all ancestors.
+    if (managedRootMarkerFor(refusedRoot) !== null) return null;
+  } catch { // silent-read-ok: fail-closed — an unreadable marker or reservation probe keeps the refusal warning
+    return null;
+  }
 
   const ctx = await getContext();
   if (!ctx) return null;
@@ -240,10 +253,10 @@ async function supersededRelocatedManagedRefusal(
     if (!pathEncloses(refusedRoot, record.root)) return null;
   }
 
-  for (const localPath of ctx.activeLocalPaths) {
+  for (const localPath of ctx.allLocalPaths) {
     if (pathOverlaps(entry.repoRoot, localPath)) return null;
   }
-  for (const row of ctx.activeBindings) {
+  for (const row of ctx.allBindings) {
     if (row.worktree_path && pathOverlaps(entry.repoRoot, row.worktree_path)) return null;
   }
 
@@ -251,8 +264,8 @@ async function supersededRelocatedManagedRefusal(
   if (sourceId) {
     targets = ctx.activeBindings.filter((b) => b.source_id === sourceId);
   } else {
-    const distinctSources = new Set(ctx.activeBindings.map((b) => b.source_id));
-    const distinctWorktrees = new Set(ctx.activeBindings.map((b) => b.worktree_id));
+    const distinctSources = new Set(ctx.allBindings.map((b) => b.source_id));
+    const distinctWorktrees = new Set(ctx.allBindings.map((b) => b.worktree_id));
     if (distinctSources.size !== 1 || distinctWorktrees.size !== 1) return null;
     targets = ctx.activeBindings;
   }

@@ -574,7 +574,9 @@ export function relocatePhysicalRoot(recorded: string, target: string, records: 
   assertPhysicalRootStamp(target, reservation);
   try { unlinkSync(physicalRootReservationPath(recorded)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   flushDirectory(dirname(physicalRootReservationPath(recorded)));
-  relocateManagedRootRecords(records.reservation.brainId, recorded, target, records.reservation.worktreeId);
+  try {
+    relocateManagedRootRecords(records.reservation.brainId, recorded, target, records.reservation.worktreeId);
+  } catch { /* silent-read-ok: best-effort — refreshManagedFilesystemRoots records target and cleanupRetiredManagedMarkers retries stale unlinks */ }
   excludeOwnershipMarkers([target, dirname(target)]);
   return reservation;
 }

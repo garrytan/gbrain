@@ -374,8 +374,16 @@ export function relocateManagedRootRecords(brainId: string, recorded: string, ta
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
   }
-  const removed: string[] = [];
-  let changed = false;
+  interface RelocationCandidate {
+    oldFile: string;
+    raw: string;
+    value: Record<string, unknown>;
+    normRoot: string;
+    nextRoot: string;
+    nextFile: string;
+    isParentWorktree: boolean;
+  }
+  const candidates: RelocationCandidate[] = [];
   for (const file of files) {
     const oldFile = join(directory, file);
     let raw: string, value: Record<string, unknown>;
@@ -396,16 +404,47 @@ export function relocateManagedRootRecords(brainId: string, recorded: string, ta
     const nextKey = createHash('sha256').update(nextRoot).digest('hex');
     const nextFile = join(directory, `${brainId}.${nextKey}.json`);
     if (nextFile === oldFile) continue;
-    if (!existsSync(nextFile)) {
-      const migrated = JSON.stringify({ ...value, root: nextRoot, local_path: nextRoot });
-      changed = writePrivateRecord(nextFile, migrated) || changed;
-    }
-    if (unlinkUnchangedRecord(oldFile, raw)) {
-      removed.push(oldFile);
-      changed = true;
-    }
+    candidates.push({ oldFile, raw, value, normRoot, nextRoot, nextFile, isParentWorktree: typeof value.worktree_id === 'string' });
   }
-  if (changed) flushDirectory(directory);
+  const removed: string[] = [];
+  let changed = false;
+  // Write all migrated target records first (zero fencing gap), isolating per-file errors.
+  const ready: RelocationCandidate[] = [];
+  for (const item of candidates) {
+    try {
+      if (!existsSync(item.nextFile)) {
+        const migrated = JSON.stringify({ ...item.value, root: item.nextRoot, local_path: item.nextRoot });
+        changed = writePrivateRecord(item.nextFile, migrated) || changed;
+      }
+      ready.push(item);
+    } catch { continue; }
+  }
+  if (changed) { try { flushDirectory(directory); } catch { /* best-effort */ } }
+  // Unlink child source records (worktree_id == null) BEFORE their parent worktree record
+  // so any partial failure keeps the parent record for cleanupRetiredManagedMarkers to retry.
+  const children = ready.filter(item => !item.isParentWorktree).sort((a, b) => b.normRoot.length - a.normRoot.length);
+  const parents = ready.filter(item => item.isParentWorktree);
+  const unlinkedChildren = new Set<string>();
+  for (const child of children) {
+    try {
+      if (unlinkUnchangedRecord(child.oldFile, child.raw)) {
+        unlinkedChildren.add(child.oldFile);
+        removed.push(child.oldFile);
+        changed = true;
+      }
+    } catch { continue; }
+  }
+  for (const parent of parents) {
+    const strictChildren = candidates.filter(c => !c.isParentWorktree && c.normRoot !== parent.normRoot && isSameOrUnder(parent.normRoot, c.normRoot));
+    if (strictChildren.some(c => !unlinkedChildren.has(c.oldFile))) continue;
+    try {
+      if (unlinkUnchangedRecord(parent.oldFile, parent.raw)) {
+        removed.push(parent.oldFile);
+        changed = true;
+      }
+    } catch { continue; }
+  }
+  if (changed) { try { flushDirectory(directory); } catch { /* best-effort */ } }
   return removed;
 }
 /** Available before connect, including while another process owns local PGLite. */
