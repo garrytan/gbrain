@@ -1,5 +1,6 @@
 import { assertManagedFilesystemWrite } from '../core/persistence/filesystem-guard.ts';
-import { readFileSync, readdirSync, statSync, lstatSync, existsSync, writeFileSync, unlinkSync, mkdirSync, copyFileSync } from 'fs';
+import { atomicStagingPath, atomicWriteFileSync } from '../core/atomic-write.ts';
+import { readFileSync, readdirSync, statSync, lstatSync, existsSync, writeFileSync, unlinkSync, mkdirSync, copyFileSync, renameSync, rmSync } from 'fs';
 import { join, relative, extname, basename, dirname, resolve } from 'path';
 import { createHash } from 'crypto';
 import type { BrainEngine } from '../core/engine.ts';
@@ -305,7 +306,12 @@ async function uploadRaw(engine: BrainEngine, args: string[]) {
       if (refusal) throw refusal;
       mkdirSync(destDir, { recursive: true });
       assertManagedFilesystemWrite(dest);
-      copyFileSync(filePath, dest);
+      // Staged and renamed: copying onto dest truncates the banked version first, so a full disk would destroy it.
+      const staged = atomicStagingPath(dest);
+      try {
+        copyFileSync(filePath, staged);
+        renameSync(staged, dest);
+      } finally { rmSync(staged, { force: true }); }
     }
     const hash = fileHash(filePath);
     const storagePath = relative(target.writeRoot, dest);
@@ -796,13 +802,13 @@ async function restoreFiles(args: string[]) {
     try {
       const storagePath = info.storage_path || info.path; // v0.9 or legacy format
       const data = await storage.download(storagePath);
-      assertManagedFilesystemWrite(originalPath);
-      writeFileSync(originalPath, data);
+      // Staged and renamed: a truncated file at the original path is what the next `files mirror` uploads over the stored copy.
+      atomicWriteFileSync(originalPath, data);
       unlinkSync(redirectPath);
       restored++;
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
-      console.error(`  Failed to restore ${info.path}: ${msg}`);
+      console.error(`  Failed to restore ${originalPath}: ${msg}`);
       failed++;
     }
   }

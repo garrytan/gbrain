@@ -35,7 +35,7 @@
  *   }
  */
 
-import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { gbrainPath } from './config.ts';
@@ -105,10 +105,18 @@ function tryAcquireOnce(slug: string, lockPath: string): PageLockHandle | null {
 
   // Exclusive create: mutual exclusion comes from O_EXCL, not from the
   // (racy) existence check above. Losing the create race = lock not held.
+  let fd: number;
   try {
-    writeFileSync(lockPath, `${pid}\n${new Date().toISOString()}\n${token}\n`, { flag: 'wx' });
+    fd = openSync(lockPath, 'wx');
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'EEXIST') return null;
+    throw e;
+  }
+  try {
+    try { writeFileSync(fd, `${pid}\n${new Date().toISOString()}\n${token}\n`); } finally { closeSync(fd); }
+  } catch (e) {
+    // The create succeeded, so the file is ours. Left behind (a full disk) it would read as a live holder for a whole TTL.
+    try { unlinkSync(lockPath); } catch { /* the write error is the one to report */ }
     throw e;
   }
 
