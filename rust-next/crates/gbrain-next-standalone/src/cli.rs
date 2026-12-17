@@ -161,11 +161,12 @@ pub fn try_dispatch(args: &[String]) -> Option<ExitCode> {
     ) {
         return None;
     }
-    let jf = args.iter().any(|a| a == "--json");
+    let raw_jf = args.iter().any(|a| a == "--json");
     let cli = match Cli::parse(args) {
         Ok(c) => c,
-        Err(e) => return Some(emit_error(&e, jf)),
+        Err(e) => return Some(emit_error(&e, raw_jf)),
     };
+    let jf = cli.has("--json");
     let cmd = cli.pos.first().map(String::as_str)?;
     if cmd == "serve" {
         if cli.has("--readonly") {

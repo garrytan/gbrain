@@ -125,7 +125,12 @@ fn mcp_err(id: &Value, err: &Error) -> Value {
     )
 }
 fn rpc_err(id: &Value, code: i32, msg: &str) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": msg } })
+    let clean: String = gbrain_next_domain::redact_secrets_and_urls(msg)
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(256)
+        .collect();
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": clean } })
 }
 
 /// Dispatches a single MCP JSON-RPC 2.0 request strictly through a fail-closed `RemoteHandle`.
@@ -255,21 +260,59 @@ pub fn dispatch_scoped<T: TrustBoundary>(
     let pt = || -> Result<Option<String>, Error> { Ok(opt_s(a, "page_type")?.map(str::to_owned)) };
     match name {
         "put_page" => {
-            for k in [
-                "policy_key",
-                "policy",
-                "mark_private",
-                "private",
-                "owner_only",
-                "visibility",
-                "readable_by",
-                "member_owner_id",
-                "ignore_body_frontmatter",
-            ] {
-                if a.get(k).is_some_and(|v| !v.is_null()) {
-                    return Err(Error::permission_denied(
-                        "remote callers cannot set ACL or privacy fields via MCP put_page",
-                    ));
+            if let Some(obj) = a.as_object() {
+                for (k, v) in obj {
+                    if v.is_null() {
+                        continue;
+                    }
+                    if matches!(
+                        k.as_str(),
+                        "source"
+                            | "slug"
+                            | "title"
+                            | "body"
+                            | "page_type"
+                            | "aliases"
+                            | "request_id"
+                            | "ceiling"
+                    ) {
+                        continue;
+                    }
+                    let kl = k.to_ascii_lowercase();
+                    if matches!(
+                        kl.as_str(),
+                        "policy_key"
+                            | "policy"
+                            | "mark_private"
+                            | "private"
+                            | "is_private"
+                            | "owner_only"
+                            | "visibility"
+                            | "readable_by"
+                            | "readable-by"
+                            | "readableby"
+                            | "readable by"
+                            | "readers"
+                            | "page_readers"
+                            | "member_owner_id"
+                            | "ignore_body_frontmatter"
+                            | "nobody"
+                            | "folder_rule_ids"
+                            | "is_safe_chunk"
+                            | "is_derived"
+                            | "derived_from"
+                            | "pinned_question"
+                            | "access"
+                            | "privacy"
+                            | "confidentiality"
+                    ) || kl.starts_with("derived_")
+                        || kl.starts_with("readable")
+                    {
+                        return Err(Error::permission_denied(
+                            "remote callers cannot set ACL or privacy fields via MCP put_page",
+                        ));
+                    }
+                    return Err(Error::invalid_argument(k, "unsupported put_page argument"));
                 }
             }
             let mut r = PutPageRequest::new(

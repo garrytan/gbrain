@@ -3436,3 +3436,138 @@ fn pass15_jsonl_migration_enforces_frontmatter_and_derived_acl_and_mcp_rejects_a
         );
     }
 }
+
+#[test]
+fn pass16_mcp_put_page_allowlist_jsonl_policy_matrix_and_rpc_err_redaction() {
+    // 1. MCP put_page strict allowlist rejects all GBrain ACL/privacy aliases with permission_denied and unknown keys with invalid_params (p16/specialist-batched#2, p16/adversarial-native#2).
+    {
+        let bdir = tempdir().unwrap();
+        let brain = Brain::open(bdir.path(), OpenOptions::default()).unwrap();
+        let anon = gbrain_next_domain::CallerAccess::fail_closed_remote();
+        for (k, v) in [
+            ("is_private", json!(true)),
+            ("IS_PRIVATE", json!(true)),
+            ("nobody", json!(true)),
+            ("page_readers", json!("nobody")),
+            ("readers", json!(["member:alice-example"])),
+            ("readable-by", json!(["member:alice-example"])),
+            ("access", json!("private")),
+            ("privacy", json!("private")),
+            ("confidentiality", json!("secret")),
+            ("folder_rule_ids", json!(["org:hr"])),
+            ("derived_from", json!(["notes/a"])),
+            ("pinned_question", json!(true)),
+        ] {
+            let mut args = json!({"slug": "no-leak-p16", "title": "T", "body": "# Secret"});
+            args[k] = v;
+            let req = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "put_page", "arguments": args}});
+            let resp = gbrain_next_standalone::mcp::handle_mcp_request(&brain, anon.clone(), &req)
+                .unwrap();
+            assert_eq!(resp["result"]["isError"], true, "key {k} must fail closed");
+            assert_eq!(
+                resp["result"]["structuredContent"]["code"], "permission_denied",
+                "key {k}: {resp}"
+            );
+        }
+        // Unknown non-ACL key like "type" must fail closed with invalid_params.
+        let req_unk = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "put_page", "arguments": {"slug": "no-leak-p16", "title": "T", "body": "# Secret", "type": "question"}}});
+        let resp_unk =
+            gbrain_next_standalone::mcp::handle_mcp_request(&brain, anon.clone(), &req_unk)
+                .unwrap();
+        assert_eq!(
+            resp_unk["result"]["structuredContent"]["code"],
+            "invalid_params"
+        );
+        assert_eq!(
+            brain
+                .local()
+                .get_page(
+                    &SourceNamespace::new("notes").unwrap(),
+                    &PageSlug::new("no-leak-p16").unwrap()
+                )
+                .unwrap_err()
+                .code(),
+            "not_found"
+        );
+        // rpc_err strips control characters and redacts secrets on unknown method (p16/adversarial-native#8).
+        let bad_m = json!({"jsonrpc": "2.0", "id": 3, "method": "bad\u{001b}[31m/sk-1234567890abcdefghijklmnop"});
+        let bad_r = gbrain_next_standalone::mcp::handle_mcp_request(&brain, anon, &bad_m).unwrap();
+        let emsg = bad_r["error"]["message"].as_str().unwrap();
+        assert!(!emsg.contains('\u{001b}'));
+        assert!(!emsg.contains("sk-1234567890abcdefghijklmnop"));
+    }
+
+    // 2. JSONL migration covers explicit policy: null, frontmatter type: question promotion, and explicit policy: {} + page_type: "question" with exact persisted policy flags (p16/specialist-batched#4).
+    {
+        let src_dir = tempdir().unwrap();
+        let dst_dir = tempdir().unwrap();
+        let rows = [
+            json!({
+                "source": "notes",
+                "slug": "null-priv",
+                "title": "Null Priv",
+                "policy": null,
+                "body": "---\nprivate: true\nreadable_by: [member:alice-example]\n---\n# Null Priv"
+            }),
+            json!({
+                "source": "notes",
+                "slug": "fm-q",
+                "title": "FM Question",
+                "body": "---\ntype: question\n---\n# FM Question"
+            }),
+            json!({
+                "source": "notes",
+                "slug": "empty-pol-q",
+                "title": "Empty Pol Q",
+                "page_type": "question",
+                "policy": {},
+                "body": "# Explicit Empty Pol Question"
+            }),
+        ];
+        let jsonl = rows
+            .iter()
+            .map(serde_json::to_string)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .join("\n");
+        fs::write(src_dir.path().join("pages.jsonl"), jsonl).unwrap();
+        let (mc, mv, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            src_dir.path().to_str().unwrap(),
+            "--brain",
+            dst_dir.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(mc, 0, "migration failed: {mv}");
+        assert_eq!(mv["parity_100_percent"], true);
+        assert_eq!(mv["acl_policies_preserved"], 3);
+        let brain = Brain::open(dst_dir.path(), OpenOptions::read_only()).unwrap();
+        let local = brain.local();
+        let np = local
+            .page_policy(
+                &SourceNamespace::new("notes").unwrap(),
+                &PageSlug::new("null-priv").unwrap(),
+            )
+            .unwrap();
+        assert!(np.is_private);
+        assert_eq!(
+            np.page_readers,
+            gbrain_next_domain::PageReaders::AllowList(vec![
+                gbrain_next_domain::Principal::parse_strict("member:alice-example").unwrap()
+            ])
+        );
+        for qslug in ["fm-q", "empty-pol-q"] {
+            let qp = local
+                .page_policy(
+                    &SourceNamespace::new("notes").unwrap(),
+                    &PageSlug::new(qslug).unwrap(),
+                )
+                .unwrap();
+            assert!(
+                qp.is_private && qp.owner_only && qp.is_derived && qp.derived_origin_restricted,
+                "{qslug}: {qp:?}"
+            );
+        }
+    }
+}

@@ -1186,7 +1186,7 @@ impl BrainInner {
             let mut upol = if keep_pol {
                 ubase
             } else {
-                let mut up = parse_document(
+                parse_document(
                     "document.md",
                     &req.body,
                     &req.source,
@@ -1194,10 +1194,9 @@ impl BrainInner {
                     DEFAULT_TARGET_CHUNK_WORDS,
                     ts,
                 )?
-                .policy;
-                apply_derived_page_type_policy(ptype_safe.as_str(), &mut up);
-                up
+                .policy
             };
+            apply_derived_page_type_policy(ptype_safe.as_str(), &mut upol);
             upol.page_readers = clamp_member_page_readers(&req.slug, &upol.page_readers);
             let mut u_aliases = req.aliases.clone();
             if !keep_pol {
@@ -2346,18 +2345,23 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                     ));
                 }
                 if !cur_live && row.forgotten {
+                    let tag = if row
+                        .claim
+                        .strip_prefix("[withdrawn:")
+                        .and_then(|s| s.strip_suffix(']'))
+                        .is_some_and(|hex| {
+                            hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                        }) {
+                        row.claim.clone()
+                    } else {
+                        format!(
+                            "[withdrawn:{}]",
+                            &format!("{:x}", Sha256::digest(rfp.as_bytes()))[..16]
+                        )
+                    };
                     kept_withdrawn.push(format!(
-                        "| {} | ~~{}~~ | {} | {} | {} | {} | {} | {} | {} | {} |",
-                        row.row_num,
-                        sanitize_fact_cell(&row.claim),
-                        sanitize_fact_cell(&row.kind),
-                        sanitize_fact_cell(&row.confidence),
-                        sanitize_fact_cell(&row.visibility),
-                        sanitize_fact_cell(&row.notability),
-                        sanitize_fact_cell(row.valid_from.as_deref().unwrap_or("")),
-                        sanitize_fact_cell(row.valid_until.as_deref().unwrap_or("")),
-                        sanitize_fact_cell(&row.source),
-                        sanitize_fact_cell(&row.context),
+                        "| {} | ~~{tag}~~ | fact | high | private | notable |  |  |  | forgotten: redacted |",
+                        row.row_num
                     ));
                 }
             }
@@ -2382,12 +2386,13 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                 ls,
             )
         } else {
-            let t = slug
-                .as_str()
-                .rsplit('/')
-                .next()
-                .unwrap_or(slug.as_str())
-                .replace('-', " ");
+            let raw_seg = slug.as_str().rsplit('/').next().unwrap_or(slug.as_str());
+            let t_raw = raw_seg.replace('-', " ");
+            let t = if t_raw.trim().is_empty() {
+                raw_seg.to_owned()
+            } else {
+                t_raw
+            };
             let rows_block = if kept_withdrawn.is_empty() {
                 row
             } else {
@@ -2886,21 +2891,6 @@ fn strike_facts(body: &str, target: &str, reason: &str) -> Res<(String, u32)> {
     }
     Ok((out, 1))
 }
-fn strip_md_ext_ci(s: &str) -> &str {
-    if Path::new(s)
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("markdown"))
-    {
-        &s[..s.len() - 9]
-    } else if Path::new(s)
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("md"))
-    {
-        &s[..s.len() - 3]
-    } else {
-        s
-    }
-}
 fn unlink_prose_segment(seg: &str, fsrc: &Ns, tsrc: &Ns, tslug: &Sl, out: &mut String) {
     let mut rest = seg;
     while let Some(s) = rest.find("[[") {
@@ -2912,19 +2902,21 @@ fn unlink_prose_segment(seg: &str, fsrc: &Ns, tsrc: &Ns, tslug: &Sl, out: &mut S
             break;
         };
         let inner = &after[..e];
-        let (rt, label) = inner.split_once('|').unwrap_or((inner, inner));
-        let target = rt.split('#').next().unwrap_or(rt).trim();
-        let (to_src, raw_sl) = target.split_once(':').map_or_else(
-            || (fsrc.clone(), target),
-            |(ns, sl)| {
-                Ns::new(ns.trim().to_ascii_lowercase())
-                    .map_or_else(|_| (fsrc.clone(), target), |n| (n, sl.trim()))
-            },
+        let (_, label) = inner.split_once('|').unwrap_or((inner, inner));
+        let parsed = parse_document(
+            "document.md",
+            &format!("[[{inner}]]"),
+            fsrc,
+            &PolicyKey::public_world(fsrc.clone()),
+            DEFAULT_TARGET_CHUNK_WORDS,
+            now_ts(),
         );
-        let norm = strip_md_ext_ci(raw_sl.trim())
-            .to_ascii_lowercase()
-            .replace(' ', "-");
-        if to_src == *tsrc && norm == tslug.as_str() {
+        let matches_target = parsed.is_ok_and(|p| {
+            p.links
+                .iter()
+                .any(|l| l.to_source == *tsrc && l.to_slug == *tslug)
+        });
+        if matches_target {
             out.push_str(label.trim());
         } else {
             let _ = write!(out, "[[{inner}]]");

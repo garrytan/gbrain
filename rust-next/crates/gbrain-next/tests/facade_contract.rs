@@ -3871,3 +3871,141 @@ fn pass15_soft_deleted_put_drops_stale_acl_owner_and_remember_recreates_preservi
         assert_eq!(err.code(), "fact_withdrawn");
     }
 }
+
+#[test]
+fn pass16_remember_private_tombstone_no_leak_sidecar_replay_derived_and_wikilink_unlink_parity() {
+    // 1. LocalHandle::remember over soft-deleted private entity page MUST NOT leak withdrawn provenance/reason/raw claim to recreated public page (p16/specialist-batched#1, p16/adversarial-native#1, p16/outside-voice#6).
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        let mut seed = PutPageRequest::new(src("people"), slug("alice-priv"), "Alice", "# Alice");
+        seed.mark_private = true;
+        local.put_page(seed).unwrap();
+        local
+            .remember(
+                (&src("people"), &slug("alice-priv")),
+                "Alice secret claim",
+                "fact",
+                "user_said",
+                "confidential-hr-memo",
+                None,
+            )
+            .unwrap();
+        local
+            .forget(
+                &src("people"),
+                &slug("alice-priv"),
+                "Alice secret claim",
+                "HIPAA patient retraction",
+                None,
+            )
+            .unwrap();
+        local
+            .delete_page(&src("people"), &slug("alice-priv"), DeleteMode::Soft, None)
+            .unwrap();
+
+        local
+            .remember(
+                (&src("people"), &slug("alice-priv")),
+                "Alice speaks Rust",
+                "fact",
+                "user_said",
+                "cli",
+                None,
+            )
+            .unwrap();
+        let pub_doc = brain
+            .remote_anonymous()
+            .get_page(&src("people"), &slug("alice-priv"))
+            .unwrap();
+        assert!(!pub_doc.body.contains("confidential-hr-memo"));
+        assert!(!pub_doc.body.contains("HIPAA patient retraction"));
+        assert!(!pub_doc.body.contains("Alice secret claim"));
+        assert!(pub_doc.body.contains("forgotten: redacted"));
+        assert_eq!(
+            local
+                .remember(
+                    (&src("people"), &slug("alice-priv")),
+                    "Alice secret claim",
+                    "fact",
+                    "user_said",
+                    "cli",
+                    None,
+                )
+                .unwrap_err()
+                .code(),
+            "fact_withdrawn"
+        );
+    }
+
+    // 2. Same-epoch sidecar-loss replay succeeds when ignore_body_frontmatter=true and page_type is derived (p16/specialist-batched#3, p16/adversarial-native#3).
+    {
+        let dir = tempdir().unwrap();
+        let mut req = PutPageRequest::new(src("notes"), slug("q-idem"), "Q", "# Q");
+        req.page_type = "question".into();
+        req.ignore_body_frontmatter = true;
+        req.request_id = Some(RequestId::new("q-idem-1").unwrap());
+        {
+            let b = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+            let r1 = b.local().put_page(req.clone()).unwrap();
+            assert!(!r1.idempotent_replay);
+        }
+        let _ = fs::remove_file(dir.path().join(".gbrain-idem.jsonl"));
+        let b2 = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let r2 = b2.local().put_page(req).unwrap();
+        assert!(r2.idempotent_replay);
+    }
+
+    // 3. remove_link("wiki_link") matches extract_wiki_links normalization for punctuation, diacritics, repeated spaces, and backslashes (p16/adversarial-native#4).
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        local
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("links-norm"),
+                "Links",
+                "# Links\n\nSee [[Acme, Inc.]], [[Caf\u{00e9}]], [[Foo  Bar]], and [[dir\\page]].",
+            ))
+            .unwrap();
+        for target in ["acme-inc", "cafe", "foo-bar", "dir/page"] {
+            local
+                .remove_link(
+                    &src("notes"),
+                    &slug("links-norm"),
+                    None,
+                    &slug(target),
+                    "wiki_link",
+                    None,
+                )
+                .unwrap();
+        }
+        let doc = local.get_page(&src("notes"), &slug("links-norm")).unwrap();
+        assert!(
+            doc.links.is_empty(),
+            "all normalized wikilinks must be removed: {:?}",
+            doc.links
+        );
+        assert!(!doc.body.contains("[["));
+    }
+
+    // 4. LocalHandle::remember on an all-hyphen slug falls back to non-empty raw segment title (p16/adversarial-native#7).
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let r = brain
+            .local()
+            .remember(
+                (&src("people"), &slug("---")),
+                "Hyphen entity fact",
+                "fact",
+                "user_said",
+                "cli",
+                None,
+            )
+            .unwrap();
+        assert_eq!(r.entity_slug, "---");
+    }
+}
