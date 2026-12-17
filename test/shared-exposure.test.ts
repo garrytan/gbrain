@@ -177,7 +177,9 @@ describe('signals and the warning', () => {
     writeFileSync(join(dir, 'settings.json'), '{not json');
     expect(claudeCodeChannelPlugins(dir)).toEqual([]);
     const home = tmp();
-    withEnv({ HERMES_HOME: undefined }, () => {
+    // Explicit HERMES_HOME: win32 resolves %LOCALAPPDATA%\hermes when it is unset,
+    // which is not this temp home; POSIX would resolve ~/.hermes here either way.
+    withEnv({ HERMES_HOME: join(home, '.hermes') }, () => {
       expect(botHarnessForWorkspace(join(home, '.openclaw', 'workspace'), home)).toBe('openclaw');
       expect(botHarnessForWorkspace(join(home, '.openclaw-work', 'ws'), home)).toBe('openclaw');
       expect(botHarnessForWorkspace(join(home, '.hermes'), home)).toBe('hermes');

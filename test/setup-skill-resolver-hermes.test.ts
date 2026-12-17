@@ -38,6 +38,10 @@ const entries = (hermes: string) => ((load(read(join(hermes, 'config.yaml')) ?? 
 describe('one hooks: block, two lanes (hermes-turn-hook.ts)', () => {
   const access: BrainFirstAccess = { kind: 'mcp', server: 'gbrain' };
   const rule = hermesTurnHookCommand(access);
+  // The turn-rule lane is skipped on Windows (no /bin/echo there); the tests
+  // below pin the POSIX two-lane flow. The Windows contract is covered in
+  // setup-hermes-windows.test.ts.
+  const t = process.platform === 'win32' ? test.skip : test;
   const resolver = hermesResolverCommand('/opt/gbrain/bin/gbrain', undefined, '/opt/gbrain/hook-launcher/gbrain-hook');
   const mine = '# my config\nmodel:\n  default: alice-example-model\n';
   function hermes(config = mine): string {
@@ -66,7 +70,7 @@ describe('one hooks: block, two lanes (hermes-turn-hook.ts)', () => {
     expect(entries(d)).toEqual([{ command: resolver, timeout: 15 }]);
   });
 
-  test('both, in either order: the same bytes, the turn rule first, each approved; each lane leaves alone and the block goes with the last', () => {
+  t('both, in either order: the same bytes, the turn rule first, each approved; each lane leaves alone and the block goes with the last', () => {
     const a = hermes();
     syncHermesTurnHook({ hermesHome: a, access, dryRun: false });
     expect(syncHermesHook({ hermesHome: a, lane: 'skill-resolver', command: resolver, dryRun: false }).action).toBe('write');
@@ -92,14 +96,14 @@ describe('one hooks: block, two lanes (hermes-turn-hook.ts)', () => {
     expect(approvals(b)).toEqual([rule]);
   });
 
-  test('turn rule only: an install from before the resolver keeps its exact bytes', () => {
+  t('turn rule only: an install from before the resolver keeps its exact bytes', () => {
     const before = `${mine}# gbrain:turn-rule:begin\nhooks:\n  pre_llm_call:\n    - command: ${JSON.stringify(rule)}\n      timeout: 10\n# gbrain:turn-rule:end\n`;
     const d = hermes(before);
     expect(syncHermesTurnHook({ hermesHome: d, access, dryRun: false }).action).toBe('keep');
     expect(read(join(d, 'config.yaml'))).toBe(before);
   });
 
-  test('a new resolver command replaces only its own entry and moves only its own approval', () => {
+  t('a new resolver command replaces only its own entry and moves only its own approval', () => {
     const d = hermes();
     syncHermesTurnHook({ hermesHome: d, access, dryRun: false });
     syncHermesHook({ hermesHome: d, lane: 'skill-resolver', command: resolver, dryRun: false });
@@ -169,7 +173,12 @@ const isResolver = (c: string) => c.includes('GBRAIN_HOOK_LANE=skill-resolver');
 const isRule = (c: string) => c.startsWith('/bin/echo ');
 
 describe('setup hermes --skill-loading resolve', () => {
-  test('on beside the turn rule, nested skill folders indexed; declining the rule keeps the resolver; off restores config.yaml', async () => {
+  // The resolver lane is refused on Windows (Hermes hook commands run without a
+  // shell and /usr/bin/env has no counterpart there); the tests below pin the
+  // POSIX install flow.
+  const t = process.platform === 'win32' ? test.skip : test;
+
+  t('on beside the turn rule, nested skill folders indexed; declining the rule keeps the resolver; off restores config.yaml', async () => {
     const b = box();
     skill(join(b.hermes, 'skills', 'devops'), 'deploy-widget', 'Deploy the widget service.');
     const on = await setup(b, ['--skill-loading', 'resolve']);
@@ -199,7 +208,7 @@ describe('setup hermes --skill-loading resolve', () => {
     expect(read(configPath(b))).toBeNull();
   });
 
-  test('a brainless, keyless install stays brainless: the config file holds only the resolver keys', async () => {
+  t('a brainless, keyless install stays brainless: the config file holds only the resolver keys', async () => {
     const b = box();
     skill(join(b.hermes, 'skills'), 'deploy-widget', 'Deploy the widget service.');
     expect((await setup(b, ['--no-instructions', '--skill-loading', 'resolve'])).exitCode).toBe(0);
@@ -208,7 +217,7 @@ describe('setup hermes --skill-loading resolve', () => {
     expect(existsSync(join(b.home, '.gbrain', 'brain.pglite'))).toBe(false);
   });
 
-  test('no SOUL.md: the resolver is still installed and SOUL.md is never created', async () => {
+  t('no SOUL.md: the resolver is still installed and SOUL.md is never created', async () => {
     const b = box({ soul: false });
     skill(join(b.hermes, 'skills'), 'deploy-widget', 'Deploy the widget service.');
     const on = await setup(b, ['--skill-loading', 'resolve']);
@@ -217,7 +226,7 @@ describe('setup hermes --skill-loading resolve', () => {
     expect(existsSync(join(b.hermes, 'SOUL.md'))).toBe(false);
   });
 
-  test('pins: none writes no block; a pin lands in a marked SOUL.md block; removing it, or the lane, strips the block', async () => {
+  t('pins: none writes no block; a pin lands in a marked SOUL.md block; removing it, or the lane, strips the block', async () => {
     const b = box();
     skill(join(b.hermes, 'skills'), 'deploy-widget', 'Deploy the widget service.');
     expect((await setup(b, ['--no-instructions', '--skill-loading', 'resolve'])).exitCode).toBe(0);
@@ -236,7 +245,7 @@ describe('setup hermes --skill-loading resolve', () => {
     expect(read(join(b.hermes, 'SOUL.md'))).toBe('You are a helpful agent.\n');
   });
 
-  test('the user\'s own hooks: section: refuses with the entry to paste and writes nothing to config.yaml', async () => {
+  t('the user\'s own hooks: section: refuses with the entry to paste and writes nothing to config.yaml', async () => {
     const b = box();
     const theirs = 'hooks:\n  pre_tool_call:\n    - command: /usr/bin/true\n';
     writeFileSync(join(b.hermes, 'config.yaml'), theirs);
@@ -258,7 +267,7 @@ describe('setup hermes --skill-loading resolve', () => {
     expect(read(configPath(b))).toBeNull();
   });
 
-  test('doctor reports the Hermes hook, and warns when its approval is gone', async () => {
+  t('doctor reports the Hermes hook, and warns when its approval is gone', async () => {
     const b = box();
     skill(join(b.hermes, 'skills'), 'deploy-widget', 'Deploy the widget service.');
     expect((await setup(b, ['--no-instructions', '--skill-loading', 'resolve'])).exitCode).toBe(0);

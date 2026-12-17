@@ -113,7 +113,13 @@ export function inspectTurnHook(harness: string, opts: { projectDir?: string; ma
     const soul = 'error' in target ? '' : target.path;
     const recorded = readBrainFirstLedger().find((e) => e.harness === harness && e.path === soul && e.status === 'installed');
     const h = inspectHermesTurnHook(soul ? dirname(soul) : '', recorded?.access);
-    if (h.state === 'absent') return { harness, state: 'missing', detail: `no gbrain pre_llm_call hook in ${h.path}`, native_inspect };
+    if (h.state === 'absent') {
+      // Windows: setup skips this lane on purpose — Hermes runs hook commands
+      // without a shell and checks the first path exists, and /bin/echo has no
+      // Windows counterpart. The SOUL.md block carries the rule instead.
+      if (process.platform === 'win32') return { harness, state: 'not_supported', detail: 'the per-turn hook lane is skipped on Windows: Hermes runs hook commands without a shell and /bin/echo does not exist there; the rule reaches each session through the SOUL.md block' };
+      return { harness, state: 'missing', detail: `no gbrain pre_llm_call hook in ${h.path}`, native_inspect };
+    }
     if (h.state === 'unapproved') return { harness, state: 'untrusted', via: 'native', detail: `the gbrain pre_llm_call hook in ${h.path} is not in Hermes's shell-hooks-allowlist.json, so Hermes does not run it`, native_inspect };
     return { harness, state: 'wired', via: 'native', detail: `pre_llm_call hook in ${h.path}, approved`, native_inspect };
   }

@@ -17,7 +17,7 @@ import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { installerTurnHook, verifyTurnHook } from '../src/core/setup/turn-hook-check.ts';
 import { TURN_RULE_LANE_TOKEN, TURN_RULE_MARKER } from '../src/core/setup/turn-hook.ts';
-import { syncHermesTurnHook } from '../src/core/setup/hermes-turn-hook.ts';
+import { hermesTurnHookCommand } from '../src/core/setup/hermes-turn-hook.ts';
 import { BRAIN_FIRST_BEGIN, brainFirstTurnRule, openclawConfigPath, openclawStateDir } from '../src/core/setup/brain-first.ts';
 import { openclawTurnPluginDir, openclawTurnPluginFiles } from '../src/core/setup/openclaw-turn-plugin.ts';
 
@@ -245,8 +245,11 @@ describe('OpenClaw and Hermes verify with their own inspect commands', () => {
     mkdirSync(hermesHome, { recursive: true });
     writeFileSync(join(hermesHome, 'SOUL.md'), 'You are a careful assistant.\n');
     const env = { ...b.env, HERMES_HOME: hermesHome };
+    // The turn-rule lane is skipped on Windows (no /bin/echo), so write the entry
+    // the lane would have written: this test pins the doctor parse path itself.
+    writeFileSync(join(hermesHome, 'config.yaml'), `hooks:\n  pre_llm_call:\n    - command: ${JSON.stringify(hermesTurnHookCommand(access))}\n      timeout: 10\n`);
+    writeFileSync(join(hermesHome, 'shell-hooks-allowlist.json'), JSON.stringify({ approvals: [{ event: 'pre_llm_call', command: hermesTurnHookCommand(access) }] }) + '\n');
     await withEnv(env, async () => {
-      expect(syncHermesTurnHook({ hermesHome, access, dryRun: false }).action).toBe('write');
       const which = () => '/usr/local/bin/hermes';
       const doctor = (mark: string) => () => ({ ok: true, output: `Shell hooks\n  [pre_llm_call] /bin/echo '{"context":"GBrain: before answering this turn"}'\n    ${mark}\n  [post_tool_call] /bin/true\n    ✓ allowlisted\n` });
       expect(verifyTurnHook('hermes', { which, run: doctor('✓ allowlisted, script present') })).toMatchObject({ ok: true, reason: 'ran' });
@@ -261,8 +264,9 @@ describe('OpenClaw and Hermes verify with their own inspect commands', () => {
     mkdirSync(hermesHome, { recursive: true });
     writeFileSync(join(hermesHome, 'SOUL.md'), 'You are a careful assistant.\n');
     const hermes = b.script('hermes', `if grep -q GBrain "${'$'}{HERMES_HOME:-${'$'}HOME/.hermes}/config.yaml" 2>/dev/null; then printf '  [pre_llm_call] gbrain GBrain rule\\n    ok allowlisted\\n'; else echo 'No shell hooks configured'; fi`);
+    writeFileSync(join(hermesHome, 'config.yaml'), `hooks:\n  pre_llm_call:\n    - command: ${JSON.stringify(hermesTurnHookCommand(access))}\n      timeout: 10\n`);
+    writeFileSync(join(hermesHome, 'shell-hooks-allowlist.json'), JSON.stringify({ approvals: [{ event: 'pre_llm_call', command: hermesTurnHookCommand(access) }] }) + '\n');
     await withEnv({ ...b.env, HERMES_HOME: hermesHome }, async () => {
-      expect(syncHermesTurnHook({ hermesHome, access, dryRun: false }).action).toBe('write');
       expect(verifyTurnHook('hermes', { which: () => hermes })).toMatchObject({ ok: true, reason: 'ran' });
     });
   });

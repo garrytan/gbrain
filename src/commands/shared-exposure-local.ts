@@ -10,6 +10,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { claudeConfigDir } from '../core/bootstrap/host-specs.ts';
 import { resolveGbrainBin } from '../core/gbrain-bin.ts';
+import { resolveHermesHome } from '../core/setup/hermes-home.ts';
 import { CHANNEL_PLUGINS, type ExposureServes } from '../core/grants/shared-exposure.ts';
 import { readServesStatus } from './setup-serves.ts';
 
@@ -30,7 +31,7 @@ export function botHarnessForWorkspace(workspace: string | null | undefined, hom
   if (!workspace) return null;
   const path = resolve(workspace);
   const under = (dir: string) => path === dir || path.startsWith(dir + sep);
-  const hermesHome = process.env.HERMES_HOME?.trim() ? resolve(process.env.HERMES_HOME.trim().replace(/^~(?=$|\/)/, home)) : join(home, '.hermes');
+  const hermesHome = resolve(resolveHermesHome(process.env, process.platform, home));
   if (under(hermesHome)) return 'hermes';
   const first = relative(home, path).split(sep)[0] ?? '';
   return first === '.openclaw' || first.startsWith('.openclaw-') ? 'openclaw' : null;

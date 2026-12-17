@@ -98,7 +98,7 @@ function box(opts: { hermes: boolean }): Box {
     chmodSync(hermes, 0o755);
   }
   return { root, home, bin, log, env: {
-    HOME: home, GBRAIN_HOME: home, HERMES_HOME: undefined, FAKE_HERMES_LOG: log, FAKE_HERMES_MODE: undefined,
+    HOME: home, GBRAIN_HOME: home, HERMES_HOME: join(home, '.hermes'), FAKE_HERMES_LOG: log, FAKE_HERMES_MODE: undefined,
     // No host hermes: only the fake under HOME, which setup must find off PATH.
     PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(':'),
     GBRAIN_AGENT_INSTRUCTIONS: undefined, GBRAIN_SURFACE: undefined, GBRAIN_SOURCE: undefined, GBRAIN_HOOKS: '0',

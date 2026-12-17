@@ -146,6 +146,11 @@ function syncClaude(bin: string, home: string | undefined, launcher: string, pat
 }
 
 function syncHermes(bin: string, home: string | undefined, launcher: string, hermes: string, dryRun: boolean): ResolverHookOutcome {
+  if (process.platform === 'win32') {
+    // Hermes runs hook commands without a shell and checks the first path
+    // exists; /usr/bin/env and the sh launcher have no Windows counterpart.
+    return { action: 'refuse', path: join(hermes, 'config.yaml'), detail: 'the skill-resolver lane is not available on Windows: Hermes hook commands run without a shell, and /usr/bin/env does not exist there' };
+  }
   const o = syncHermesHook({ hermesHome: hermes, lane: 'skill-resolver', command: hermesResolverCommand(bin, home, launcher), dryRun });
   if (o.action === 'print') return { action: 'refuse', path: o.path, detail: `${o.detail}:\n${o.snippet}` };
   return { action: o.action === 'keep' ? 'keep' : 'write', path: o.path, detail: o.detail };
