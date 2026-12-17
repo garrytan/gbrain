@@ -6,6 +6,8 @@ import { extractPageLinks, extractMarkdownLinks, stripCodeBlocks, buildBasenameI
 import { fetchSource, isSourceFederated, parseSourceConfig } from './sources-load.ts';
 import { parseMarkdownHead } from './markdown.ts';
 import { isValidSourceId } from './source-id.ts';
+import { exactSupersedesCandidates, RESOLVER_EXACT_SUPERSEDES } from './exact-slug-candidates.ts';
+export { exactSupersedesCandidates, RESOLVER_EXACT_SUPERSEDES };
 import { slugifyPath } from './sync.ts';
 import { buildSourceLocalReferenceIndex } from './source-local-reference-index.ts';
 import { collectWantedLinks, isWantedPagesEnabled, wantedReadAt } from './wanted-links.ts';
@@ -17,7 +19,7 @@ import type { TemporalBody } from './link-temporal-apply.ts';
 import { buildPersonAttendanceIndex, isAttendanceOriginPage, parseAttendanceEntry } from './attendance-extraction.ts';
 import { isRetiredPageFrontmatter } from './entities/resolve.ts';
 import { loadSourceSlugAliasesSql } from './engine-sql/meeting-timeline-eligibility.ts';
-import { isMissingSchemaObject } from './utils.ts';
+import { isMissingSchemaObject, normalizeSlug } from './utils.ts';
 
 export interface LinkPageMetadata {
   slug: string;
@@ -59,7 +61,11 @@ export async function loadLinkPageMetadata(engine: Pick<BrainEngine, 'executeRaw
     WHERE p.deleted_at IS NULL${sourceId ? ' AND p.source_id=$1' : ''} ORDER BY p.source_id, p.slug`, sourceId ? [sourceId] : []);
 }
 
-export function makeIndexedLinkResolver(pages: readonly LinkPageMetadata[], sourceId: string): SlugResolver {
+export function makeIndexedLinkResolver(
+  pages: readonly LinkPageMetadata[],
+  sourceId: string,
+  aliases?: ReadonlyMap<string, string>,
+): SlugResolver {
   const inSource = pages.filter(page => page.source_id === sourceId);
   const index = buildSourceLocalReferenceIndex(inSource);
   const slugsBySource = new Map<string, Set<string>>();
@@ -77,7 +83,8 @@ export function makeIndexedLinkResolver(pages: readonly LinkPageMetadata[], sour
     emails: page.emails,
   }));
   const attendanceIndex = buildPersonAttendanceIndex(people);
-  return {
+  const inSourceSlugs = slugsBySource.get(sourceId) ?? new Set<string>();
+  const resolver: SlugResolver = {
     async resolveAttendance(name, dirHint) {
       if (!name) return null;
       const res = attendanceIndex.resolve(name, dirHint, sourceId);
@@ -111,6 +118,18 @@ export function makeIndexedLinkResolver(pages: readonly LinkPageMetadata[], sour
     },
     async resolveBasenameMatches(name) { return index.basenameMatches(name); },
   };
+  Object.defineProperty(resolver, RESOLVER_EXACT_SUPERSEDES, {
+    value: async (name: string): Promise<string | null> => {
+      for (const c of exactSupersedesCandidates(name)) {
+        if (inSourceSlugs.has(c)) return c;
+        const aliased = aliases?.get(c);
+        if (aliased && inSourceSlugs.has(aliased)) return aliased;
+      }
+      return null;
+    },
+    configurable: true,
+  });
+  return resolver;
 }
 
 export interface SourceLinkReconciliationResult {
@@ -150,7 +169,8 @@ export async function reconcileSourceLinks(
     const metadata = new Map(pages.map(page => [`${page.source_id}\0${page.slug}`, page]));
     const endpoints = indexLinkSources(pages);
     const policy = await loadLinkSourcePolicy(engine, sourceId);
-    const resolver = makeIndexedLinkResolver(pages, sourceId);
+    const aliases = await loadEffectiveSlugAliases(engine, sourceId);
+    const resolver = makeIndexedLinkResolver(pages, sourceId, aliases);
     const wantedEnabled = await isWantedPagesEnabled(engine);
     const grammar = await readLineGrammarSettings(engine);
     const lineGrammar = { enabled: grammar.enabled, allowUndeclaredTypes: grammar.allowUndeclaredTypes };
@@ -190,7 +210,7 @@ export async function reconcileSourceLinks(
       const rows: LinkBatchInput[] = [];
       for (const candidate of extracted.candidates) {
         const admitted = sourcesOf.admit(candidate);
-        if (admitted.ok) { rows.push(admitted.row); continue; }
+        if (admitted.ok) { if (!isSelfSupersedesLinkRow(admitted.row)) rows.push(admitted.row); continue; }
         const crossSource = admitted.reason === 'cross_source';
         result.unresolved.push({ originSlug, reason: crossSource ? 'cross_source' : 'missing_target',
           target: crossSource && candidate.targetSourceId ? `${candidate.targetSourceId}:${candidate.targetSlug}` : candidate.targetSlug });
@@ -285,7 +305,7 @@ function explicitBodyMarkdownTargets(
   return targets;
 }
 
-async function loadEffectiveSlugAliases(
+export async function loadEffectiveSlugAliases(
   engine: BrainEngine,
   sourceId: string,
   provided?: ReadonlyMap<string, string>,
@@ -353,7 +373,7 @@ export async function replaceFileLinks(engine: BrainEngine, slug: string, source
     && metadata.has(`${sourceId}\0${link.from_slug}`)
     && metadata.has(`${sourceId}\0${link.to_slug}`)).map(link => ({ ...link,
     ...(dbRetired && link.link_type === 'attended' ? { link_type: 'mentions' } : {}),
-    from_source_id: sourceId, to_source_id: sourceId, origin_source_id: sourceId }));
+    from_source_id: sourceId, to_source_id: sourceId, origin_source_id: sourceId })).filter(row => !isSelfSupersedesLinkRow(row));
   for (const candidate of attendance) {
     const resolved = resolve(slug, candidate);
     if (!resolved.ok) return null;
@@ -394,7 +414,7 @@ export async function replacePageFileLinks(engine: BrainEngine, slug: string, so
     && ownership.metadata.has(`${sourceId}\0${link.from_slug}`)
     && ownership.metadata.has(`${sourceId}\0${link.to_slug}`)).map(link => ({ ...link,
     ...(dbRetired && link.link_type === 'attended' ? { link_type: 'mentions' } : {}),
-    from_source_id: sourceId, to_source_id: sourceId, origin_source_id: sourceId }));
+    from_source_id: sourceId, to_source_id: sourceId, origin_source_id: sourceId })).filter(row => !isSelfSupersedesLinkRow(row));
   const result = await engine.replaceDerivedLinks({ slug, sourceId, expectedRevision: snapshot.revision,
     sourceIncarnation: snapshot.sourceIncarnation }, rows, { includeFrontmatter, preserveExisting: true,
     includeLegacyNullProducer: false });
@@ -414,7 +434,8 @@ export async function fileLinkOwnership(engine: BrainEngine, sourceId: string, s
         FROM pages p ${PAGE_ALIASES_JOIN} WHERE p.deleted_at IS NULL AND p.source_id = $1 AND p.slug = ANY($2::text[]) ORDER BY p.slug`, [sourceId, [...scope.slugs]])
     : await loadLinkPageMetadata(engine);
   const metadata = new Map(pages.map(row => [`${row.source_id}\0${row.slug}`, row]));
-  const resolver = makeIndexedLinkResolver(pages, sourceId);
+  const aliases = await loadEffectiveSlugAliases(engine, sourceId);
+  const resolver = makeIndexedLinkResolver(pages, sourceId, aliases);
   const { allSlugs, slugToSources } = indexLinkSources(pages);
   const policy = await loadLinkSourcePolicy(engine, sourceId);
   const resolve = (slug: string, candidate: LinkCandidate) => resolveCandidateSources(candidate, slug, sourceId,
@@ -454,6 +475,12 @@ export async function loadLinkSourcePolicy(engine: BrainEngine, sourceId: string
 }
 
 export type LinkCandidateAdmission = { ok: true; row: LinkBatchInput } | Exclude<CandidateSourceResolution, { ok: true }>;
+
+export function isSelfSupersedesLinkRow(row: Pick<LinkBatchInput, 'from_slug' | 'to_slug' | 'from_source_id' | 'to_source_id' | 'link_type'>): boolean {
+  return row.link_type === 'supersedes'
+    && (row.from_source_id ?? 'default') === (row.to_source_id ?? 'default')
+    && normalizeSlug(row.from_slug) === normalizeSlug(row.to_slug);
+}
 
 /**
  * #4680: the one source-policy resolver for one origin page, shared by put_page's link
