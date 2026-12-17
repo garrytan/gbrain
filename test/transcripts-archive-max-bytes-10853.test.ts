@@ -232,6 +232,7 @@ describe('#10853 — config key transcripts.archive.max_bytes + CLI --max-bytes 
         HERMES_HOME: join(home, '.hermes'),
         GROK_HOME: join(home, '.grok'),
         GBRAIN_OPENCLAW_GATEWAY_URL: undefined,
+        TZ: 'UTC',
         GBRAIN_NON_INTERACTIVE: '1',
         GBRAIN_SKIP_STARTUP_HOOKS: '1',
         GBRAIN_NO_BANNER: '1',
@@ -312,15 +313,15 @@ describe('#10853 — config key transcripts.archive.max_bytes + CLI --max-bytes 
     expect(runDryDoc.planned).toBe(1);
 
     // Backfill with --max-bytes 1gb also accepts the flag.
-    const today = new Date().toISOString().slice(0, 10);
+    const sessionDay = new Date(nowSec * 1000).toISOString().slice(0, 10);
     const backfillDry = await gbrain([
       'transcripts',
       'archive',
       'backfill',
       '--from',
-      today,
+      sessionDay,
       '--to',
-      today,
+      sessionDay,
       '--dry-run',
       '--max-bytes',
       '1gb',
