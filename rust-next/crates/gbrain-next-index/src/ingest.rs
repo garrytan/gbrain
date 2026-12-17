@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gbrain_next_domain::{
-    AclRef, ChunkId, MEMBER_PAGE_PREFIX, MIN_SAFE_I64, MemberId, PageId, PageReaders, PageSlug,
-    Principal, RequestId, SafeText, SourceNamespace, TimestampUs, normalize_alias,
+    AclRef, ChunkId, MAX_SAFE_INT, MEMBER_PAGE_PREFIX, MIN_SAFE_I64, MemberId, PageId, PageReaders,
+    PageSlug, Principal, RequestId, SafeText, SourceNamespace, TimestampUs, normalize_alias,
 };
 use gbrain_next_storage::{
     BatchReceipt, BatchReceiptStatus, ChunkWriteInput, ExtractionLedgerRow, ExtractionStatus,
@@ -239,7 +239,7 @@ fn check_and_size_page(
     }
     let meta_enc = PageMetaRow {
         dense_slot: u32::MAX,
-        page_id: PageId::new(1).ok()?,
+        page_id: PageId::new(MAX_SAFE_INT).ok()?,
         source_id: src.clone(),
         slug: p.slug.clone(),
         title: p.title.clone(),
@@ -326,12 +326,23 @@ fn check_and_size_page(
     Some(raw_total.max(val_total))
 }
 
-fn ledger_row_bytes(src_len: usize, doc_len: usize, det_len: usize) -> Option<usize> {
-    if doc_len > MAX_DECODE_STRING_BYTES || det_len > MAX_DECODE_STRING_BYTES {
+fn ledger_row_bytes(src: &SourceNamespace, rel: &str, ts: TimestampUs) -> Option<usize> {
+    const WORST_DETAIL: &str = "exceeds max_file_bytes";
+    let (src_len, doc_len, det_len) = (src.as_str().len(), rel.len(), WORST_DETAIL.len());
+    let row_raw = src_len.saturating_add(doc_len).saturating_add(det_len);
+    if doc_len > MAX_DECODE_STRING_BYTES || row_raw > MAX_DECODE_STRING_BYTES {
         return None;
     }
-    let row = src_len.saturating_add(doc_len).saturating_add(det_len);
-    (row <= MAX_DECODE_STRING_BYTES).then_some(64_usize.saturating_add(row).saturating_add(64))
+    let row_enc = ExtractionLedgerRow {
+        source_id: src.clone(),
+        doc_id: SafeText::new(rel).ok()?,
+        status: ExtractionStatus::Failed,
+        updated_at_us: ts,
+        detail: Some(SafeText::new(WORST_DETAIL).ok()?),
+    }
+    .encode()
+    .len();
+    (row_enc <= MAX_DECODE_STRING_BYTES).then_some(64_usize.saturating_add(row_raw.max(row_enc)))
 }
 
 /// Walks `root_dir` in deterministic UTF-8 byte order (`W32`), parses Markdown/code files
@@ -383,10 +394,9 @@ pub fn ingest_markdown_dir(
     collect_files_sorted(root, root, &exts, &mut files)?;
     files.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
     let (expected_docs, src) = (files.len() as u64, opts.source_id.clone());
-    let src_len = src.as_str().len();
     for (rel, _) in &files {
         let _ = SafeText::new(rel)?;
-        if ledger_row_bytes(src_len, rel.len(), 32).is_none() {
+        if ledger_row_bytes(&src, rel, ts).is_none() {
             return Err(IndexError::invalid_argument(
                 "doc_id",
                 "path exceeds row cap",
@@ -397,10 +407,43 @@ pub fn ingest_markdown_dir(
         .default_policy
         .clone()
         .unwrap_or_else(|| PolicyKey::public_world(src.clone()));
-    let _ = RequestId::new(format!("ingest-{}-{}", opts.run_id.as_str(), files.len()))?;
-    let overhead = 256_usize
-        .saturating_add(opts.run_id.as_str().len())
-        .saturating_add(src_len.saturating_mul(2));
+    let max_req = RequestId::new(format!("ingest-{}-{}", opts.run_id.as_str(), files.len()))?;
+    let manifest_enc = SourceManifestRow {
+        source_id: src.clone(),
+        expected_docs,
+        updated_at_us: ts,
+    }
+    .encode()
+    .len();
+    let receipt_enc = BatchReceipt {
+        source_id: src.clone(),
+        run_id: opts.run_id.clone(),
+        batch_index: u32::MAX,
+        expected_batches: u32::MAX,
+        item_count: u32::MAX,
+        status: BatchReceiptStatus::Committed,
+        recorded_at_us: ts,
+    }
+    .encode()
+    .len();
+    if receipt_enc > MAX_DECODE_STRING_BYTES {
+        return Err(IndexError::invalid_argument("run_id", "exceeds row cap"));
+    }
+    let overhead = max_req
+        .as_str()
+        .len()
+        .saturating_add(48_usize.saturating_add(manifest_enc.max(src.as_str().len())))
+        .saturating_add(
+            64_usize.saturating_add(
+                receipt_enc.max(
+                    opts.run_id
+                        .as_str()
+                        .len()
+                        .saturating_add(src.as_str().len()),
+                ),
+            ),
+        )
+        .saturating_add(512);
     let hard_max_b = MAX_BATCH_BYTES.saturating_sub(overhead);
     let pack_b = ((MAX_BATCH_BYTES * 3) / 4).min(hard_max_b);
     let max_ops = MAX_BATCH_OPS - 2;
@@ -417,7 +460,7 @@ pub fn ingest_markdown_dir(
         let mut plan_seen: HashSet<String> = HashSet::new();
         let (mut b_start, mut cur_ops, mut cur_b) = (0_usize, 0_usize, 0_usize);
         for (i, (rel, abs)) in files.iter().enumerate() {
-            let led_b = ledger_row_bytes(src_len, rel.len(), 32).unwrap_or(512);
+            let led_b = ledger_row_bytes(&src, rel, ts).unwrap_or(512);
             let (item_ops, item_b) = match load_and_parse(rel, abs, &src, &base_pol, opts, ts) {
                 Ok((body, p)) if plan_seen.insert(p.slug.as_str().to_owned()) => {
                     match check_and_size_page(&body, &p, &src, ts) {
@@ -466,7 +509,7 @@ pub fn ingest_markdown_dir(
         let max_batch_ops_here = max_ops.saturating_sub(head_extra);
         let led_costs: Vec<usize> = batch_slice
             .iter()
-            .map(|(rel, _)| ledger_row_bytes(src_len, rel.len(), 32).unwrap_or(512))
+            .map(|(rel, _)| ledger_row_bytes(&src, rel, ts).unwrap_or(512))
             .collect();
         let mut rem_led: usize = led_costs.iter().copied().sum();
         let mut batch_ops = Vec::with_capacity(batch_slice.len().saturating_mul(2) + 2);
@@ -946,6 +989,9 @@ fn load_and_parse(
     Ok((body, p))
 }
 fn parse_yaml_scalar(s: &str, trim_quoted: bool) -> Result<(String, bool), ()> {
+    if s.contains('\0') {
+        return Err(());
+    }
     let t = s.trim();
     if let Some(rest_d) = t.strip_prefix('"') {
         let (mut out, mut esc, mut closed, mut tail) = (String::new(), false, false, "");
@@ -958,7 +1004,6 @@ fn parse_yaml_scalar(s: &str, trim_quoted: bool) -> Result<(String, bool), ()> {
                     'n' => out.push('\n'),
                     'r' => out.push('\r'),
                     't' => out.push('\t'),
-                    '0' => out.push('\0'),
                     ' ' => out.push(' '),
                     _ => return Err(()),
                 }
@@ -1052,6 +1097,17 @@ fn is_yaml_unquoted_non_string(val: &str) -> bool {
         return true;
     }
     if low.starts_with("0x") || low.starts_with("0o") || low.starts_with("0b") {
+        return true;
+    }
+    let b = val.as_bytes();
+    if b.len() >= 10
+        && b[0..4].iter().all(u8::is_ascii_digit)
+        && b[4] == b'-'
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[7] == b'-'
+        && b[8..10].iter().all(u8::is_ascii_digit)
+        && (b.len() == 10 || matches!(b[10], b'T' | b't' | b' '))
+    {
         return true;
     }
     val.parse::<f64>().is_ok()
@@ -1231,9 +1287,26 @@ fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
         }
         return (Some(fail_closed_fm()), &body[off..]);
     }
-    let (mut fm, mut list, mut saw_key, mut last_sensitive) =
-        (Frontmatter::default(), 0_u8, false, false);
+    let (mut fm, mut list, mut saw_key, mut last_sensitive, mut last_scalar_nonempty) =
+        (Frontmatter::default(), 0_u8, false, false, false);
     let (mut saw_r, mut bad_r, mut raw_r) = (false, false, Vec::new());
+    let is_privacy_key = |k: &str| {
+        matches!(
+            k,
+            "<<" | "type"
+                | "private"
+                | "owner_only"
+                | "visibility"
+                | "access"
+                | "confidentiality"
+                | "privacy"
+                | "readable_by"
+                | "readable-by"
+                | "readableby"
+                | "readable by"
+                | "readers"
+        )
+    };
     for line in it {
         off += line.len();
         let tr = line.trim();
@@ -1254,10 +1327,13 @@ fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
         if list != 0 {
             if let Some(item) = tr.strip_prefix("- ") {
                 if list == 1 {
-                    if let Ok((c, _)) = parse_yaml_scalar(item, true)
-                        && !c.is_empty()
-                    {
-                        fm.aliases.push(c);
+                    match parse_yaml_scalar(item, true) {
+                        Ok((c, _)) if !c.is_empty() => fm.aliases.push(c),
+                        Ok(_) => {}
+                        Err(()) => {
+                            fm.is_private = true;
+                            fm.readers = Some(PageReaders::Nobody);
+                        }
                     }
                 } else if list == 2 {
                     match parse_reader_item(item) {
@@ -1268,13 +1344,22 @@ fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
                 continue;
             }
             if ind {
-                bad_r |= list == 2;
+                if list == 2 {
+                    bad_r = true;
+                } else {
+                    fm.is_private = true;
+                    fm.readers = Some(PageReaders::Nobody);
+                }
                 continue;
             }
             list = 0;
         }
         if ind {
-            if !saw_key || last_sensitive {
+            let ind_priv = split_yaml_kv(tr).is_some_and(|(rk, _)| {
+                parse_yaml_scalar(rk, false)
+                    .map_or(true, |(k, _)| is_privacy_key(&k.to_ascii_lowercase()))
+            });
+            if !saw_key || last_sensitive || last_scalar_nonempty || ind_priv {
                 fm.is_private = true;
                 fm.readers = Some(PageReaders::Nobody);
             }
@@ -1295,27 +1380,13 @@ fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
             fm.is_private = true;
             fm.readers = Some(PageReaders::Nobody);
             last_sensitive = true;
+            last_scalar_nonempty = true;
             continue;
         };
         let key = key_raw.to_ascii_lowercase();
         let v_clean = strip_yaml_comment(v.trim());
-        last_sensitive = matches!(
-            key.as_str(),
-            "<<" | "type"
-                | "private"
-                | "owner_only"
-                | "visibility"
-                | "access"
-                | "confidentiality"
-                | "privacy"
-                | "derived_from"
-                | "pinned_question"
-                | "readable_by"
-                | "readable-by"
-                | "readableby"
-                | "readable by"
-                | "readers"
-        );
+        last_sensitive = is_privacy_key(&key);
+        last_scalar_nonempty = !v_clean.is_empty();
         if key == "readable_by" {
             if saw_r {
                 bad_r = true;
@@ -1349,19 +1420,33 @@ fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
                 list = 1;
             } else if let Some(inner) = v_clean.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
             {
-                if let Some(items) = split_yaml_flow_list(inner.trim()) {
-                    for item in items {
-                        if let Ok((c, _)) = parse_yaml_scalar(item, true)
-                            && !c.is_empty()
-                        {
-                            fm.aliases.push(c);
+                let inner_t = inner.trim();
+                if !inner_t.is_empty() {
+                    if let Some(items) = split_yaml_flow_list(inner_t) {
+                        for item in items {
+                            match parse_yaml_scalar(item, true) {
+                                Ok((c, _)) if !c.is_empty() => fm.aliases.push(c),
+                                Ok(_) => {}
+                                Err(()) => {
+                                    fm.is_private = true;
+                                    fm.readers = Some(PageReaders::Nobody);
+                                }
+                            }
                         }
+                    } else {
+                        fm.is_private = true;
+                        fm.readers = Some(PageReaders::Nobody);
                     }
                 }
-            } else if let Ok((c, _)) = parse_yaml_scalar(v, true)
-                && !c.is_empty()
-            {
-                fm.aliases.push(c);
+            } else {
+                match parse_yaml_scalar(v, true) {
+                    Ok((c, _)) if !c.is_empty() => fm.aliases.push(c),
+                    Ok(_) => {}
+                    Err(()) => {
+                        fm.is_private = true;
+                        fm.readers = Some(PageReaders::Nobody);
+                    }
+                }
             }
             continue;
         }

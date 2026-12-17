@@ -233,10 +233,13 @@ impl LexicalIndex {
         let dir = dir.as_ref().to_path_buf();
         let health = storage.health()?;
         let read_only = health.mode == OpenMode::ReadOnly;
+        let ro_file = crate::segment::open_readonly_nofollow(&dir.join(STORE_FILE_NAME))
+            .map_err(|e| IndexError::io(format!("open redb ro file: {e}")))?;
+        let ro_backend = redb::backends::FileBackend::new(ro_file);
         let ro_db = Builder::new()
             .set_cache_size(options.redb_read_cache_bytes)
             .set_concurrency_mode(ConcurrencyMode::SingleWriter)
-            .open_read_only(dir.join(STORE_FILE_NAME))
+            .open_read_only_with_backend(ro_backend)
             .map_err(|e| IndexError::io(format!("open redb ro: {e}")))?;
         let (base, mut corrupt, rx, ep, pols, acls, micro, need_cold_build);
         let mut attempts = 0_u8;
@@ -720,16 +723,17 @@ impl EngineCore {
         if ep < prev.epoch {
             return Err(IndexError::corrupt("store epoch moved backward"));
         }
-        if ep == prev.epoch {
-            return Ok((rx, prev));
-        }
-        let raw = read_raw_deltas(&rx, prev.epoch)?;
-        let base = prev.base_manifest.clone().zip(prev.base_seg.clone());
         let ro_newer_current = self.read_only
+            && (ep > prev.epoch || !prev.micro_segs.is_empty())
             && matches!(
                 Bm25Segment::read_current_manifest(&self.dir),
                 Ok(Some(ref m)) if m.epoch > prev.base_epoch && m.epoch <= ep
             );
+        if ep == prev.epoch && !ro_newer_current {
+            return Ok((rx, prev));
+        }
+        let raw = read_raw_deltas(&rx, prev.epoch)?;
+        let base = prev.base_manifest.clone().zip(prev.base_seg.clone());
         let next = if !ro_newer_current && is_contiguous(&raw, prev.epoch, ep) {
             let mut slots: Vec<u32> = raw
                 .iter()

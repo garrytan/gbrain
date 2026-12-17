@@ -3707,6 +3707,13 @@ aliasheavytoken
             None,
         )],
     );
+    let auth = LocalAuthority::from_ceiling(HandleTrustCeiling::LocalFull).unwrap();
+    let del_scope = AccessScope::trusted_local(&auth, false, true, None, PolicyCaps::default());
+    let pre_del = idx
+        .search(&SearchRequest::new("UniqDeletedAlias99", 5), &del_scope)
+        .unwrap();
+    assert_eq!(pre_del.hits.len(), 1);
+    assert!(pre_del.hits[0].signals.alias_matched);
     commit_ops(
         &idx,
         "p4-del-alias-rm",
@@ -3715,10 +3722,8 @@ aliasheavytoken
             deleted_at_us: ts(200),
         }],
     );
-    let auth = LocalAuthority::from_ceiling(HandleTrustCeiling::LocalFull).unwrap();
-    let del_scope = AccessScope::trusted_local(&auth, true, false, None, PolicyCaps::default());
     let del_res = idx
-        .search(&SearchRequest::bm25("UniqDeletedAlias99", 5), &del_scope)
+        .search(&SearchRequest::new("UniqDeletedAlias99", 5), &del_scope)
         .unwrap();
     assert!(
         del_res.hits.is_empty(),
@@ -3849,6 +3854,128 @@ aliasheavytoken
 
     drop((idx_ro, st_ro, idx, st, cold_idx, cold_store));
     for d in [&dir, &src, &dir_sec] {
+        let _ = fs::remove_dir_all(d);
+    }
+}
+
+#[test]
+fn t17_pass5_review_fixes() {
+    let s = ns("p5");
+    let pub_p = pub_policy("p5");
+
+    // 1. NUL escape and raw U+0000 in YAML frontmatter keys must fail closed
+    for doc in [
+        "---\n\"visibility\\0\": private\n---\nsecret1",
+        "---\n\"readable_by\\0\": [member:alice-example]\n---\nsecret2",
+        "---\nvisibility\0: private\n---\nsecret3",
+    ] {
+        let p = gbrain_next_index::parse_document("s.md", doc, &s, &pub_p, 350, ts(1)).unwrap();
+        assert!(
+            p.policy.is_private && p.policy.page_readers == PageReaders::Nobody,
+            "NUL YAML key must fail closed: {:?}",
+            p.policy
+        );
+    }
+
+    // 2. Unquoted ISO-8601 YAML dates in readable_by must fail closed to Nobody
+    for doc in [
+        "---\nreadable_by: [member:alice-example, 2024-01-05]\n---\nsecret",
+        "---\nreadable_by: [member:alice-example, 2024-01-05T12:00:00Z]\n---\nsecret",
+    ] {
+        let p = gbrain_next_index::parse_document("d.md", doc, &s, &pub_p, 350, ts(1)).unwrap();
+        assert_eq!(
+            p.policy.page_readers,
+            PageReaders::Nobody,
+            "unquoted YAML date in readable_by must fail closed"
+        );
+    }
+
+    // 3. Canonical block-list derived_from preserves authorized readable_by (must NOT slam Nobody)
+    let derived_doc = "---\nderived_from:\n  - notes/a\n  - notes/b\nreadable_by:\n  - member:alice-example\n---\n# Derived\nderivedbody";
+    let pd =
+        gbrain_next_index::parse_document("der.md", derived_doc, &s, &pub_p, 350, ts(1)).unwrap();
+    assert!(pd.policy.is_derived && pd.policy.is_private);
+    assert_eq!(
+        pd.policy.page_readers,
+        PageReaders::AllowList(vec![Principal::normalize("member:alice-example").unwrap()]),
+        "block-list derived_from must preserve readable_by"
+    );
+
+    // 3b. Indented line after non-empty scalar OR indented privacy key OR malformed aliases fails closed
+    for doc in [
+        "---\ntitle: Foo\n  private: true\n---\nsecret",
+        "---\ntags: x\n  readable_by: [member:alice-example]\n---\nsecret",
+        "---\nmeta:\n  private: true\n---\nsecret",
+        "---\naliases: \"unclosed\n---\nsecret",
+    ] {
+        let p = gbrain_next_index::parse_document("bad.md", doc, &s, &pub_p, 350, ts(1)).unwrap();
+        assert!(
+            p.policy.is_private && p.policy.page_readers == PageReaders::Nobody,
+            "malformed/indented YAML must fail closed: {:?}",
+            p.policy
+        );
+    }
+    // Valid empty flow aliases: [] remains public
+    let empty_al = gbrain_next_index::parse_document(
+        "ok.md",
+        "---\naliases: []\n---\n# Ok\nbody",
+        &s,
+        &pub_p,
+        350,
+        ts(1),
+    )
+    .unwrap();
+    assert!(!empty_al.policy.is_private);
+
+    // 4. Exact PAGE_META cap with large starting_page_id (10-digit page_id) must record Failed, not BatchLimitExceeded
+    let dir = temp_dir("t17-pass5");
+    let src_dir = temp_dir("t17-pass5-src");
+    let base_len = 261_900;
+    for delta in [0_usize, 80, 120, 150, 180] {
+        let title = "t".repeat(base_len + delta);
+        fs::write(
+            src_dir.join(format!("near-cap-{delta}.md")),
+            format!("# {title}\nbodytext"),
+        )
+        .unwrap();
+    }
+    fs::write(src_dir.join("good.md"), "# Good\ngoodbodytoken").unwrap();
+    let (st, idx) = open_pair(
+        &dir,
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            ..IndexOptions::default()
+        },
+    );
+    let mut opts = IngestOptions::new(ns("p5"), SafeText::new("p5-cap").unwrap());
+    opts.starting_page_id = 1_000_000_000;
+    opts.timestamp_us = Some(ts(1_797_476_480_000_000));
+    let rep = ingest_markdown_dir(&idx, &src_dir, &opts)
+        .expect("near-cap PAGE_META with large page_id must not abort with BatchLimitExceeded");
+    assert!(rep.extracted_docs >= 1);
+    assert_eq!(rep.extracted_docs + rep.failed_docs, 6);
+
+    // 5. Idle ReadOnly sync_from_storage() eagerly drops superseded micro-segments after compaction
+    let st_ro = Arc::new(
+        Storage::open(
+            &dir,
+            StoreOpen {
+                mode: gbrain_next_storage::OpenMode::ReadOnly,
+                ..StoreOpen::default()
+            },
+        )
+        .unwrap(),
+    );
+    let idx_ro = LexicalIndex::open(&dir, st_ro.clone(), IndexOptions::default()).unwrap();
+    assert!(idx_ro.snapshot().pending_index_log_chunks > 0);
+    let crec = idx.compact().unwrap();
+    idx_ro.sync_from_storage().unwrap();
+    let snap = idx_ro.snapshot();
+    assert_eq!(snap.base_epoch, crec.build.manifest.epoch);
+    assert_eq!(snap.pending_index_log_chunks, 0);
+
+    drop((idx_ro, st_ro, idx, st));
+    for d in [&dir, &src_dir] {
         let _ = fs::remove_dir_all(d);
     }
 }

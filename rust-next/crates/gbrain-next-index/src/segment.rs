@@ -48,7 +48,7 @@ static BUILD_SEQ: AtomicU64 = AtomicU64::new(1);
 fn create_dir_0700(p: &Path) -> io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(p)
 }
-fn open_readonly_nofollow(p: &Path) -> io::Result<File> {
+pub(crate) fn open_readonly_nofollow(p: &Path) -> io::Result<File> {
     let mut oo = OpenOptions::new();
     oo.read(true);
     #[cfg(unix)]
@@ -96,7 +96,7 @@ const REG_POST: usize = 2;
 const REG_DICT: usize = 3;
 const REG_FENCE: usize = 4;
 type Res<T> = Result<T, IndexError>;
-type PageCache = (usize, Vec<(u64, Vec<u8>)>);
+type PageCache = (usize, Vec<((usize, u64), Vec<u8>)>);
 type TermBlock = Vec<(String, TermMeta)>;
 type RunHead = (Vec<u8>, u32, u32, u32);
 struct HashWriter<W>(W, Sha256, u64);
@@ -366,6 +366,11 @@ impl SegmentHeader {
         {
             return Err(IndexError::rebuilding("invalid bm25.seg region"));
         }
+        let mut sorted: Vec<(u64, u64)> = hdr.regions.into_iter().filter(|&(_, l)| l > 0).collect();
+        sorted.sort_unstable();
+        if sorted.windows(2).any(|w| w[0].0 + w[0].1 > w[1].0) {
+            return Err(IndexError::rebuilding("overlapping bm25.seg regions"));
+        }
         hdr.file_len = actual_len;
         Ok(hdr)
     }
@@ -508,23 +513,28 @@ impl Bm25Segment {
             .page_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let pos = if let Some(p) = cache.1.iter().position(|(k, _)| *k == poff) {
+        let key = (reg, poff);
+        let pos = if let Some(p) = cache.1.iter().position(|(k, _)| *k == key) {
             p
         } else {
             let mut raw = read_at_vec(&self.file, poff, plen)?;
             let dl = verify_crc(&raw, "corrupt paged CRC32C")?.len();
             raw.truncate(dl);
             if cache.1.len() < CACHE_SLOTS {
-                cache.1.push((poff, raw));
+                cache.1.push((key, raw));
                 cache.1.len() - 1
             } else {
                 let s = cache.0 % CACHE_SLOTS;
                 cache.0 = cache.0.wrapping_add(1);
-                cache.1[s] = (poff, raw);
+                cache.1[s] = (key, raw);
                 s
             }
         };
-        out.copy_from_slice(&cache.1[pos].1[slot * rl..(slot + 1) * rl]);
+        let end = (slot + 1) * rl;
+        if cache.1[pos].1.len() < end {
+            return Err(IndexError::rebuilding("truncated paged block"));
+        }
+        out.copy_from_slice(&cache.1[pos].1[slot * rl..end]);
         Ok(())
     }
     /// Looks up one term via RAM fence binary search + lazy CRC32C on one 64-term block.
