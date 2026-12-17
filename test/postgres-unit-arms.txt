@@ -86,6 +86,7 @@ test/capture-dispatch-provenance-6524.test.ts
 test/carbon-en-us-sql-collation.test.ts
 test/checkout-rebind-gst4330.test.ts
 test/chronicle-backfill-max-usd.test.ts
+test/chronicle-on-this-day-remote-plan.test.ts
 test/cjk-or-offset-paging-4037.test.ts
 test/claim-fifo-foreground-waiting.test.ts
 test/claim-lease-holder-only-6712.test.ts

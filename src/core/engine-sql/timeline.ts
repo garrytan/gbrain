@@ -191,9 +191,32 @@ export async function getSince(exec: LegacyUnscopedRead, date: string, opts?: Ch
   }
 
 
+/**
+ * getOnThisDay's pages joins and page condition. A read that hides private pages looks both pages up by primary key,
+ * each in a LATERAL fenced with OFFSET 0 that also holds that page's source and privacy terms: in the outer WHERE those
+ * terms put such a large cost estimate on the outer rows that a sequential scan of pages per result row falls inside
+ * the planner's 1% cost tie with the primary-key probe. Every other read sends the statement it always sent.
+ */
+function onThisDayPages(opts?: PageReadScope) {
+    if (!opts?.excludePrivate) return {
+      joins: sqlFragment`JOIN pages p ON p.id = te.page_id AND p.deleted_at IS NULL
+      LEFT JOIN pages ep ON ep.id = te.event_page_id ${chronicleSourceCond(opts, true)}`,
+      where: chronicleSourceCond(opts),
+    };
+    return {
+      joins: sqlFragment`JOIN LATERAL (SELECT p.slug FROM pages p
+        WHERE p.id = te.page_id AND p.deleted_at IS NULL ${chronicleSourceCond(opts)} OFFSET 0) p ON TRUE
+      LEFT JOIN LATERAL (SELECT ep.slug, ep.effective_date, ep.frontmatter, ep.deleted_at FROM pages ep
+        WHERE ep.id = te.event_page_id ${chronicleSourceCond(opts, true)} OFFSET 0) ep ON TRUE`,
+      where: sqlFragment``,
+    };
+  }
+
+
 export async function getOnThisDay(exec: LegacyUnscopedRead, opts?: PageReadScope & { date?: string; limit?: number }): Promise<ChronicleTimelineRow[]> {
     const limit = opts?.limit ?? 50;
     const target = opts?.date ? sqlFragment`${opts.date}::date` : sqlFragment`current_date`;
+    const pages = onThisDayPages(opts);
     const rows = (await exec.run(sqlFragment`
       SELECT te.date::text AS date, te.summary, te.detail, te.source, te.trust_tier,
              te.page_id, p.slug AS page_slug,
@@ -201,14 +224,13 @@ export async function getOnThisDay(exec: LegacyUnscopedRead, opts?: PageReadScop
              ep.effective_date::text AS effective_date,
              ep.frontmatter->'event'->>'kind' AS kind
       FROM timeline_entries te
-      JOIN pages p ON p.id = te.page_id AND p.deleted_at IS NULL
-      LEFT JOIN pages ep ON ep.id = te.event_page_id ${chronicleSourceCond(opts, true)}
+      ${pages.joins}
       WHERE EXTRACT(MONTH FROM te.date) = EXTRACT(MONTH FROM ${target})
         AND ${trustedSql(rederiveHiddenSql('timeline_entries', 'te'))}
         AND EXTRACT(DAY FROM te.date) = EXTRACT(DAY FROM ${target})
         AND te.date < ${target}
         AND (te.event_page_id IS NULL OR ep.deleted_at IS NULL)
-        ${chronicleSourceCond(opts)}
+        ${pages.where}
       ORDER BY te.date DESC, te.id ASC
       LIMIT ${limit}`)).rows;
     return rows as unknown as ChronicleTimelineRow[];
