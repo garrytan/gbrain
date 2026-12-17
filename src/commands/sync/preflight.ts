@@ -22,7 +22,7 @@ import {
 } from '../../core/sync-anchor.ts';
 import type { SlugRootMode } from '../../core/sync-anchor.ts';
 import { buildLosslessWorkingTreeManifest, computeLosslessSyncDelta, mergeSyncManifests, type LosslessDelta } from '../../core/sync-delta.ts';
-import { formatUncheckableWarning, type UncheckablePath } from './uncheckable.ts';
+import { formatUncheckableWarning, isPrunedUnreadableDir, type UncheckablePath } from './uncheckable.ts';
 import { confirmRenameIdentities, redecideHeldRename, type ConfirmedManifest } from '../../core/sync-rename-identity.ts';
 import {
   gitAsync,
@@ -1013,9 +1013,9 @@ async function resolveWorkingTreeScope(
 
   const workingTreeUncheckable = rawWorkingTreeUncheckable.filter(u => {
     if (u.isDir) {
-      const isScopeAncestor = u.path === '.' || u.path === '' || (scoped && syncScopeRelPath.startsWith(`${u.path}/`));
+      const isScopeAncestor = u.path === '.' || u.path === '' || (scoped && (u.path === syncScopeRelPath || syncScopeRelPath.startsWith(`${u.path}/`)));
       if (isScopeAncestor) return true;
-      return inScope(u.path) && !excluded(u.path) && !excluded(`${u.path}/`);
+      return inScope(u.path) && !excluded(u.path) && !excluded(`${u.path}/`) && !isPrunedUnreadableDir(scopeRel(u.path), syncOpts.includeHidden);
     }
     return inScope(u.path) && !excluded(u.path) && (isSelectedForRun(u.path, syncOpts) || unsyncableReason(u.path, syncOpts) === 'malformed-path');
   });

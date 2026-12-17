@@ -52,7 +52,7 @@ import {
   syncDeleteTrip,
   syncDeleteTripText,
 } from '../../core/sync-reconcile.ts';
-import { formatUncheckableWarning, matchUnreadableDir, probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
+import { formatUncheckableWarning, isPrunedUnreadableDir, matchUnreadableDir, probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { heldRenameOrigins, holdRefusedImport, moveHeldRenames, noteScreenedImport, settleFullSyncHolds, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
@@ -141,6 +141,7 @@ export async function performFullSync(
       includeGitignored: opts.includeGitignored,
       slugRoot,
       onUnreadable: (entry) => {
+        if (entry.isDir === true && isPrunedUnreadableDir(entry.path, opts.includeHidden)) return;
         const excludedDir = opts.exclude?.length
           ? matchesAnyGlob(entry.path, opts.exclude) || (entry.isDir === true && matchesAnyGlob(`${entry.path}/`, opts.exclude))
           : false;
@@ -235,23 +236,27 @@ export async function performFullSync(
   } catch (err) {
     if (err instanceof UnreadablePathsAbort) {
       const rr = reconcileResult ?? { deleted: 0, reexportFailures: [] as ReexportFailure[], uncheckable: [] as UncheckablePath[] };
+      if (rr.deleted > 0) await sweepOrphanedRenameSentinels(engine, fullSourceId, fullFailureSet);
       if (rr.uncheckable.length === 0) serr(formatUncheckableWarning(importUnreadable, 'full sync'));
       serr(
         `[sync] full sync encountered unreadable path(s) — reporting partial; ` +
         `sync anchor unchanged at ${previousCommit ? previousCommit.slice(0, 8) : '<initial>'}.`,
       );
-      return withReasonNotices(buildPartialResult({
-        fromCommit: previousCommit,
-        toCommit: previousCommit ?? '',
-        filesImported: result.imported,
-        pagesAffected: [],
-        chunksCreated: result.chunksCreated,
-        added: result.imported,
-        modified: 0,
-        deleted: rr.deleted,
-        renamed: 0,
-        reason: 'unreadable_paths',
-      }), reasons, opts.sourceId);
+      return withReasonNotices({
+        ...buildPartialResult({
+          fromCommit: previousCommit,
+          toCommit: previousCommit ?? '',
+          filesImported: result.imported,
+          pagesAffected: [],
+          chunksCreated: result.chunksCreated,
+          added: result.imported,
+          modified: 0,
+          deleted: rr.deleted,
+          renamed: 0,
+          reason: 'unreadable_paths',
+        }),
+        ...(rr.reexportFailures.length > 0 ? { reexportFailures: rr.reexportFailures } : {}),
+      }, reasons, opts.sourceId);
     }
     throw err;
   }

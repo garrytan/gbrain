@@ -137,8 +137,9 @@ export async function finalizeIncrementalSync(
 
   // #12104: do not advance working-tree sync state OR pin/retain a completed-paths
   // checkpoint while unreadable paths prevented verifying the tree. Clearing the
-  // checkpoint ensures recovery re-checks modified working-tree files (content_hash
-  // short-circuits unchanged files) and runs extract/embed cleanly once restored.
+  // checkpoint ensures recovery re-checks modified working-tree files (unchanged
+  // files already written short-circuit via content_hash; extract --stale covers
+  // any deferred extraction).
   if (plan.workingTreeUncheckable?.length) {
     run.deregisterCheckpointCleanup();
     await clearOpCheckpoint(engine, plan.ckpt.paths);

@@ -36,6 +36,8 @@ import { loadSyncFailures, recordFailures } from '../src/core/sync-failure-ledge
 import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
 import { collectSyncableFiles } from '../src/commands/import.ts';
 import { buildDetachedWorkingTreeManifestWithUncheckable, buildLosslessWorkingTreeManifest } from '../src/core/sync-delta.ts';
+import { discoverManagedSync } from '../src/core/persistence/sync-discovery.ts';
+import { existsSync } from 'node:fs';
 import { parseGitUnreadableDirs } from '../src/commands/sync/uncheckable.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -595,6 +597,83 @@ describe('#12104: unreadable directory does not soft-delete live pages', () => {
       expect(wt.gone).toHaveLength(0);
     } finally {
       chmodSync(newDir, 0o755);
+      chmodSync(f.lockedDir, 0o755);
+    }
+
+    // Readable git rm --cached non-UTF-8 byte-path must NOT emit bogus EACCES or wedge working-tree sync.
+    const rawLatin1 = Buffer.concat([Buffer.from(join(f.repoPath, 'people', 'caf')), Buffer.from([0xe9]), Buffer.from('.md')]);
+    writeFileSync(rawLatin1, 'latin1');
+    commitAll(f.repoPath, 'track latin1 file in readable dir');
+    git(f.repoPath, 'rm', '--cached', 'people/caf*');
+    const wtReadableBytePath = await buildLosslessWorkingTreeManifest(f.repoPath);
+    expect(wtReadableBytePath.gone).toHaveLength(0);
+    expect(wtReadableBytePath.uncheckable ?? []).toHaveLength(0);
+  }, 120_000);
+
+  testChmod('pruned unreadable dirs (.cache, node_modules, assets.raw) do not wedge sync, and hardened detached manifest ignores core.fsmonitor & preserves UTF-8', async () => {
+    const f = await createFixture();
+    // Configure malicious core.fsmonitor that would create a marker file if executed.
+    const marker = join(homeDir, 'fsmonitor-pwned-marker');
+    git(f.repoPath, 'config', 'core.fsmonitor', `touch ${JSON.stringify(marker)}`);
+    // Untracked non-ASCII UTF-8 filename must NOT be C-octal-quoted.
+    writeFileSync(join(f.repoPath, 'people', 'café.md'), '---\ntype: note\ntitle: Cafe\n---\n\nBody.\n');
+    const det = buildDetachedWorkingTreeManifestWithUncheckable(f.repoPath);
+    expect(existsSync(marker)).toBe(false);
+    expect(det.manifest.added).toContain('people/café.md');
+    unlinkSync(join(f.repoPath, 'people', 'café.md'));
+
+    // Unignored chmod 000 pruned dirs (.cache, node_modules, assets.raw) must NOT wedge sync --full or --working-tree.
+    const prunedDirs = [join(f.repoPath, '.cache'), join(f.repoPath, 'node_modules'), join(f.repoPath, 'assets.raw')];
+    for (const d of prunedDirs) {
+      mkdirSync(d, { recursive: true });
+      writeFileSync(join(d, 'skip.md'), 'ignored');
+      chmodSync(d, 0o000);
+    }
+    try {
+      const fullRes = await f.sync({ full: true });
+      expect(fullRes.status).not.toBe('partial');
+      const wtRes = await f.sync({ workingTree: true });
+      expect(wtRes.status).toBe('up_to_date');
+    } finally {
+      for (const d of prunedDirs) chmodSync(d, 0o755);
+    }
+  }, 120_000);
+
+  testChmod('discoverManagedSync fails closed on in-scope chmod 000 dir while ignoring excluded and pruned unreadable dirs', async () => {
+    const f = await createFixture();
+    const ignoredDir = join(f.repoPath, 'ignored-dir');
+    const prunedDir = join(f.repoPath, 'node_modules');
+    mkdirSync(ignoredDir, { recursive: true });
+    mkdirSync(prunedDir, { recursive: true });
+    writeFileSync(join(ignoredDir, 'skip.md'), 'excluded');
+    writeFileSync(join(prunedDir, 'pkg.md'), 'pruned');
+    const sourceRow = (await engine.executeRaw<Record<string, unknown>>('SELECT * FROM sources WHERE id = $1', [f.sourceId]))[0]!;
+    const context = {
+      binding: { owner_epoch: '1', topology_generation: '1' } as never,
+      root: f.repoPath,
+      gitRoot: f.repoPath,
+      sourceId: f.sourceId,
+      source: sourceRow as never,
+      incarnation: String(sourceRow.incarnation ?? '1'),
+    };
+
+    chmodSync(ignoredDir, 0o000);
+    chmodSync(prunedDir, 0o000);
+    try {
+      // Excluded + pruned unreadable dirs must NOT throw file_unreadable in managed working-tree sync.
+      const ok = await discoverManagedSync(engine, { workingTree: true, exclude: ['ignored-dir/**'] }, context as never);
+      expect(ok).toBeDefined();
+    } finally {
+      chmodSync(ignoredDir, 0o755);
+      chmodSync(prunedDir, 0o755);
+    }
+
+    chmodSync(f.lockedDir, 0o000);
+    try {
+      await expect(
+        discoverManagedSync(engine, { workingTree: true, exclude: ['ignored-dir/**'] }, context as never),
+      ).rejects.toMatchObject({ code: 'file_unreadable' });
+    } finally {
       chmodSync(f.lockedDir, 0o755);
     }
   }, 120_000);

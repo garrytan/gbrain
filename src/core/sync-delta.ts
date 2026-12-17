@@ -31,13 +31,12 @@
  * require A to be an ancestor of B (unlike a rev-walk or `A...B` merge-base).
  * That is the #1970 property this module preserves.
  */
-import { execFileSync } from './spawn.ts';
+import { execFileSync, spawnSync } from './spawn.ts';
 import { execFileBounded } from './bounded-child-exec.ts';
 import { buildSyncManifest, type SyncManifest } from './sync.ts';
 import { GIT_READ_ENV, gitChildEnv } from './git-env.ts';
 import { HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV } from './hardened-git.ts';
-import { bytePathHoldGone, classifyGitPathBytes, displayBytePath, encodeBytePathKey, type UnsupportedPathReason } from './sync-byte-paths.ts';
-import { gitLsFilesWithStderr } from './git-visible-files.ts';
+import { classifyGitPathBytes, displayBytePath, probeBytePathGone, type UnsupportedPathReason } from './sync-byte-paths.ts';
 import { filterUncheckableWorkingTreeManifest, parseGitUnreadableDirs, type UncheckablePath } from '../commands/sync/uncheckable.ts';
 
 /** Runs a git subcommand in `repoPath` and returns trimmed stdout (throws on failure). */
@@ -104,9 +103,23 @@ export function buildDetachedWorkingTreeManifestWithUncheckable(
   let untrackedRaw: string;
   let unreadableDirs: UncheckablePath[] = [];
   if (run === DEFAULT_GIT_RUNNER) {
-    const listing = gitLsFilesWithStderr(repoPath, ['--others', '--exclude-standard']);
-    untrackedRaw = listing?.stdout ?? '';
-    unreadableDirs = listing?.stderr ? parseGitUnreadableDirs(repoPath, listing.stderr) : [];
+    const res = spawnSync(
+      'git',
+      ['-c', 'core.quotepath=false', ...HARDENED_GIT_ARGS, '-C', repoPath, 'ls-files', '--others', '--exclude-standard'],
+      {
+        env: gitChildEnv({ ...GIT_READ_ENV, ...NO_LAZY_FETCH_ENV, LC_ALL: 'C' }),
+        encoding: 'utf-8',
+        timeout: 30_000,
+        maxBuffer: 100 * 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
+    if (res.error) throw res.error;
+    if (res.status !== 0) {
+      throw new Error(`git ls-files failed (exit ${res.status ?? 'signal'}): ${(res.stderr ?? '').trim()}`);
+    }
+    untrackedRaw = (res.stdout ?? '').trim();
+    unreadableDirs = res.stderr ? parseGitUnreadableDirs(repoPath, res.stderr) : [];
   } else {
     untrackedRaw = run(repoPath, ['ls-files', '--others', '--exclude-standard']);
   }
@@ -313,8 +326,8 @@ export async function buildLosslessWorkingTreeManifest(repoPath: string): Promis
   let othersOut: Buffer;
   let unreadableDirs: UncheckablePath[] = [];
   if (run === DEFAULT_GIT_BYTES_RUNNER) {
-    const r = await execFileBounded('git', ['-C', repoPath, 'ls-files', '-z', '--others', '--exclude-standard'], {
-      env: gitChildEnv({ ...GIT_READ_ENV, LC_ALL: 'C' }), timeout: 30_000, maxBuffer: 100 * 1024 * 1024, encoding: 'buffer',
+    const r = await execFileBounded('git', [...HARDENED_GIT_ARGS, '-C', repoPath, 'ls-files', '-z', '--others', '--exclude-standard'], {
+      env: gitChildEnv({ ...GIT_READ_ENV, ...NO_LAZY_FETCH_ENV, LC_ALL: 'C' }), timeout: 30_000, maxBuffer: 100 * 1024 * 1024, encoding: 'buffer',
     });
     if (r.error) throw r.error;
     othersOut = r.stdout;
@@ -325,16 +338,18 @@ export async function buildLosslessWorkingTreeManifest(repoPath: string): Promis
   const { manifest: checked, uncheckable } = filterUncheckableWorkingTreeManifest(repoPath, delta.manifest, unreadableDirs);
   const allUncheckable = unreadableDirs.length > 0 ? [...uncheckable, ...unreadableDirs] : [...uncheckable];
   // #12104: gate byte-path deletions (delta.gone) on confirmed missingness so
-  // unsupported_path holds inside unreadable dirs are never cleared prematurely.
+  // unsupported_path holds inside unreadable dirs are never cleared prematurely,
+  // while readable present files (e.g. git rm --cached) do not wedge sync.
   const confirmedGone: Buffer[] = [];
   for (const raw of delta.gone) {
-    if (bytePathHoldGone(repoPath, encodeBytePathKey(raw)) === true) {
+    const probed = probeBytePathGone(repoPath, raw);
+    if (probed === 'gone') {
       confirmedGone.push(raw);
-    } else {
+    } else if (probed !== 'present') {
       allUncheckable.push({
         path: displayBytePath(raw),
-        code: 'EACCES',
-        message: 'byte-path could not be confirmed missing on disk',
+        code: probed.code,
+        message: probed.message,
       });
     }
   }

@@ -10,7 +10,7 @@ import { managedForbiddenFlag, managedSyncFlagRefusal } from './managed-sync-fla
 import type { Action } from '../agent-output.ts';
 import type { RegistryCode } from '../error-registry.ts';
 import { buildDetachedWorkingTreeManifestWithUncheckable, computeSyncDelta } from '../sync-delta.ts';
-import { formatUncheckableWarning } from '../../commands/sync/uncheckable.ts';
+import { formatUncheckableWarning, isPrunedUnreadableDir } from '../../commands/sync/uncheckable.ts';
 import { serr } from '../console-prefix.ts';
 import { confirmedSyncDelta, confirmRenameIdentities, explicitIdVeto, frontmatterIdentity, identityHeadDigest } from '../sync-rename-identity.ts';
 import { isSyncable, isSyncMetafile, isCodeFilePath, isImageFilePath, matchesAnyGlob, readMetafilePagesMode, resolveSlugForPath, slugifyPath, type DowngradedRename, type SyncManifest } from '../sync.ts';
@@ -349,7 +349,7 @@ export async function resolveManagedSyncContext(engine: BrainEngine, opts: SyncO
 }
 /** #6865: which Git paths of one managed source sync admits, and the page origin each maps to under the source's slug mode. */
 export interface SyncEligibility { scope: string; slugMode: 'git-root' | 'source-root'; nativeRoot: string; nativeGitRoot: string;
-  eligible: (gitPath: string) => boolean; sourcePath: (gitPath: string) => string;
+  eligible: (gitPath: string) => boolean; excluded: (gitPath: string) => boolean; includeHidden: string[]; sourcePath: (gitPath: string) => string;
   /** GBRA-150: the blob heads `eligible` judges a metafile-named path by; a caller streaming a tree primes them in batches. */
   metafileHeads: GitMetafileHeads; }
 /**
@@ -378,10 +378,11 @@ export async function loadSyncEligibility(engine: BrainEngine, context: Pick<Man
     metafileRead.working ? firstMetafileHead(diskMetafileHeads(nativeGitRoot), metafileHeads.read) : metafileHeads.read,
     scopeRel);
   // Reserved skillpack paths belong to the shared skill publisher; the managed importer always refuses them.
+  const excluded = (path: string) => matchesAnyGlob(scopeRel(path), exclude);
   const eligible = (path: string) => (!scope || path.startsWith(`${scope}/`)) &&
-    !matchesAnyGlob(scope ? path.slice(scope.length + 1) : path, exclude) && !isReservedSkillBundlePath(sourcePath(path)) &&
+    !excluded(path) && !isReservedSkillBundlePath(sourcePath(path)) &&
     isSyncable(path, { strategy: strategy as 'markdown', includeHidden, metafilePage, ...(scope ? { scopeRel } : {}) });
-  return { scope, slugMode, nativeRoot, nativeGitRoot, eligible, sourcePath, metafileHeads };
+  return { scope, slugMode, nativeRoot, nativeGitRoot, eligible, excluded, includeHidden, sourcePath, metafileHeads };
 }
 /** The cursor bound: entries and serialized bytes one frozen manifest may hold. */
 let cursorBound = { entries: 100_000, bytes: 16 * 1024 ** 2 };
@@ -487,7 +488,7 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
   const working = !company && !stage && (detached || (opts.workingTree ?? (await engine.getConfig('sync.include_working_tree') === 'true')));
   // GBRA-150: a metafile is judged by the bytes this run imports (the target's blob, the checkout in working mode) or,
   // deleted, by the blob it was last synced from.
-  const { scope, slugMode, nativeRoot, nativeGitRoot, eligible, sourcePath, metafileHeads } = await loadSyncEligibility(engine, { root, gitRoot, sourceId, source }, opts, !!company,
+  const { scope, slugMode, nativeRoot, nativeGitRoot, eligible, excluded, includeHidden, sourcePath, metafileHeads } = await loadSyncEligibility(engine, { root, gitRoot, sourceId, source }, opts, !!company,
     { commits: [target, source.last_commit], working });
   const originScope: SyncOriginScope = { sourceId, root, scope, slugMode };
   // #6729: inexact renames keep their page identity only when confirmed (an imported dirty tree reads its target side from the working tree).
@@ -495,11 +496,16 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
   const builtWt = company ? { manifest: { added: [], modified: [], deleted: [], renamed: [] } as SyncManifest, uncheckable: [] } : buildDetachedWorkingTreeManifestWithUncheckable(gitRoot);
   const built: SyncManifest = builtWt.manifest;
   if (working && builtWt.uncheckable.length > 0) {
-    const inScopeUncheckable = builtWt.uncheckable.filter(u =>
-      u.isDir
-        ? (u.path === '.' || u.path === '' || !scope || scope.startsWith(`${u.path}/`) || u.path === scope || u.path.startsWith(`${scope}/`))
-        : eligible(u.path),
-    );
+    const inScopeUncheckable = builtWt.uncheckable.filter(u => {
+      if (u.isDir) {
+        const isAncestor = u.path === '.' || u.path === '' || (!!scope && (u.path === scope || scope.startsWith(`${u.path}/`)));
+        if (isAncestor) return true;
+        if (scope && !u.path.startsWith(`${scope}/`)) return false;
+        const rel = scope ? u.path.slice(scope.length + 1) : u.path;
+        return !excluded(u.path) && !excluded(`${u.path}/`) && !isPrunedUnreadableDir(rel, includeHidden);
+      }
+      return eligible(u.path);
+    });
     if (inScopeUncheckable.length > 0) {
       const warning = formatUncheckableWarning(inScopeUncheckable, 'working-tree sync');
       serr(warning);

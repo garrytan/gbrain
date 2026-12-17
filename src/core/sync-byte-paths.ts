@@ -109,16 +109,29 @@ export function bytePathRenameCommand(raw: Uint8Array, newName: string): string 
   return `printf '${format}' | xargs -0 -I{} git mv -- {} '${newName.replaceAll("'", "'\\''")}'`;
 }
 
+/**
+ * Probe a raw Git byte-path under `root` without mislabeling readable present
+ * files (e.g. `git rm --cached`) as unreadable errors (#12104).
+ */
+export function probeBytePathGone(root: string, raw: Uint8Array): 'gone' | 'present' | { code: string; message: string } {
+  try {
+    lstatSync(Buffer.concat([Buffer.from(root.endsWith('/') ? root : root + '/'), raw]));
+    return 'present';
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null | undefined)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return 'gone';
+    return {
+      code: typeof code === 'string' && code.length > 0 ? code : 'UNKNOWN',
+      message: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 /** Whether a byte-path hold's file is gone from `root` (null: `key` is an ordinary path, not a byte-path key). */
 export function bytePathHoldGone(root: string, key: string): boolean | null {
   const raw = decodeBytePathKey(key);
   if (!raw) return null;
-  try {
-    return !lstatSync(Buffer.concat([Buffer.from(root.endsWith('/') ? root : root + '/'), raw]), { throwIfNoEntry: false });
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException | null | undefined)?.code;
-    return code === 'ENOENT' || code === 'ENOTDIR';
-  }
+  return probeBytePathGone(root, raw) === 'gone';
 }
 
 /** The fix for an `unsupported_path` hold: the user renames the file (its argv is a read-only status; the name is never in it). */

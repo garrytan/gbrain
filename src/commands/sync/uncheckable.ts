@@ -9,7 +9,7 @@
 import { accessSync, constants, lstatSync, readdirSync, type Stats } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { relativeEscapesRoot } from '../../core/path-confine.ts';
-import { sanitizePathForDisplay, type SyncManifest } from '../../core/sync.ts';
+import { isPathPruned, sanitizePathForDisplay, type SyncManifest } from '../../core/sync.ts';
 
 export interface UncheckablePath {
   /** Path relative to the caller's root (forward-slash normalized). */
@@ -63,6 +63,19 @@ export function lexicalPathUnderRoot(root: string, relPath: string): string | nu
 
 function normalizeSlash(p: string): string {
   return p.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+}
+
+/**
+ * True when an unreadable directory is pruned by gbrain's walker rules
+ * (`PRUNE_DIR_NAMES`, `OWNED_FOLDER_ROOT`, `*.raw`, or hidden/retired dirs
+ * when `includeHidden` is unset). Stays fail-closed on dot/retired dirs when
+ * `includeHidden` is non-empty because an unreadable child could match it.
+ */
+export function isPrunedUnreadableDir(relDir: string, includeHidden?: string[]): boolean {
+  const norm = normalizeSlash(relDir);
+  if (!norm || norm === '.') return false;
+  if (includeHidden && includeHidden.length > 0) return isPathPruned(norm, ['**']);
+  return isPathPruned(norm);
 }
 
 /** Match `relPath` against any directory whose listing failed during the walk (e.g. chmod 111). */
