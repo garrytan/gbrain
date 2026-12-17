@@ -6,7 +6,7 @@
  * (cycle).
  */
 
-import type { Operation } from './contract.ts';
+import { opError, type Operation } from './contract.ts';
 import { clampSearchLimit } from '../engine.ts';
 import { linkReadScopeOpts } from './context.ts';
 import { remotePageAccess } from '../persistence/page-visibility.ts';
@@ -24,6 +24,8 @@ function remoteSourceRef(sourceType: string, ref: string): string {
   return ref.replace(HOST_PATH_RE, '$1<local path>');
 }
 
+const isSlug = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
+
 // --- Ingest Log ---
 
 const log_ingest: Operation = {
@@ -40,6 +42,9 @@ const log_ingest: Operation = {
   mutating: true,
   scope: 'write',
   handler: async (ctx, p) => {
+    if (!(p.pages_updated as unknown[]).every(isSlug)) {
+      throw opError('invalid_params', 'log_ingest: pages_updated must list page slugs as non-empty strings.', 'Pass pages_updated as an array of slug strings, e.g. ["notes/a"], not page objects.');
+    }
     if (ctx.dryRun) return { dry_run: true, action: 'log_ingest' };
     await ctx.engine.logIngest({
       // Thread ctx.sourceId (same pattern as get_chunks/get_page above): on a
@@ -73,15 +78,17 @@ const get_ingest_log: Operation = {
     // can carry another source's private context, so an unscoped remote read
     // is a cross-source leak.
     const scope = ctx.remote !== false ? linkReadScopeOpts(ctx) : {};
-    const rows = await ctx.engine.getIngestLog({
+    const allRows = await ctx.engine.getIngestLog({
       limit: clampSearchLimit(p.limit as number | undefined, 20, 50),
       ...(scope.sourceIds ? { sourceIds: scope.sourceIds } : scope.sourceId ? { sourceIds: [scope.sourceId] } : {}),
     });
-    if (ctx.remote === false) return rows;
+    if (ctx.remote === false) return allRows;
     // GBRA-431: a remote reader sees a row only when every page it names is a live page the reader can read (its
     // summary may describe any of them), with no host filesystem path (a sync row's source_ref names the checkout).
     // A row that names its page in source_ref alone is checked on that page; one whose ref names a page the reader
     // cannot read is dropped too.
+    // A row stored before log_ingest checked its slugs may name a non-string; it is left out, never handed to the page check.
+    const rows = allRows.filter(r => (r.pages_updated ?? []).every(isSlug));
     const { known, readable } = await remotePageAccess(ctx.engine, rows.flatMap(r => [...(r.pages_updated ?? []), r.source_ref].map(slug => ({ source_id: r.source_id, slug }))));
     const key = (r: { source_id: string }, slug: string) => `${r.source_id}\u0000${slug}`;
     return rows.filter(r => {
