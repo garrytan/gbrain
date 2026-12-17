@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync, mkdirSync, chmodSync, existsSync, renameSync } from 'fs';
+import { assertReplaceableConfig } from './config-replaceable.ts';
 import { isAbsolute, join } from 'path';
 import { homedir } from 'os';
 import type { EngineConfig, EmbeddingColumnConfig } from './types.ts';
@@ -1923,6 +1924,7 @@ export function isConfigTruthy(raw: unknown): boolean {
 
 export function saveConfig(config: GBrainConfig): void {
   mkdirSync(getConfigDir(), { recursive: true });
+  assertReplaceableConfig(getConfigPath(), path => readFileSync(path, 'utf-8'));
   // Atomic write (tmp + rename): long-lived workers re-read this file per job
   // (gateway env refresh, keyed/keyless classification) — a truncate-then-write
   // here could be read torn, making a keyed install classify as keyless and
