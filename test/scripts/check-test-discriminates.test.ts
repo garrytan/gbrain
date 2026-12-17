@@ -102,3 +102,19 @@ for (let i = 0; i < 44; i++) {
     expect(result.stderr).toContain('pass=43 fail=1');
   }, longSingleFailSuite);
 });
+
+test('the helper keeps counting failures when test output prints a recap-shaped line', () => {
+  const noisySuite = `import { expect, test } from 'bun:test';
+import { label } from './subject';
+test('logs recap header before failing', () => {
+  console.log('0 tests failed:');
+  console.log('3 tests failed:');
+  expect(label).toBe('fixed');
+});
+`;
+  withRun('export const label = "before";\n', result => {
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain('0 pass / 1 fail');
+    expect(result.stderr).toContain('pass=0 fail=1');
+  }, noisySuite);
+});
