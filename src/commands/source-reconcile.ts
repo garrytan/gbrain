@@ -276,7 +276,8 @@ export async function runReconcileCli(args: string[], connected?: BrainEngine): 
     let result: Record<string, unknown>;
     if (delegated.handled) result = delegated.result as Record<string, unknown>;
     else {
-      const isPreview = parsed.operation === 'writer_reconcile_preview' || parsed.params.dry_run === true;
+      const { isReadOnlyPersistenceAdmin } = await import('../core/persistence/admin-contract.ts');
+      const isPreview = isReadOnlyPersistenceAdmin(parsed.operation, parsed.params);
       if (!connected) {
         if (isPreview) {
           const { constructEngine } = await import('../core/engine-construct.ts');
@@ -288,7 +289,7 @@ export async function runReconcileCli(args: string[], connected?: BrainEngine): 
         await owned.connect(toEngineConfig(config));
       }
       const engine = isPreview
-        ? (await import('../core/read-only-engine.ts')).createReadOnlyEngine(connected ?? owned!, 'source-reconcile:preview')
+        ? (await import('../core/read-only-engine.ts')).createReadOnlyEngine(connected ?? owned!, 'source-reconcile:' + parsed.operation)
         : (connected ?? owned!);
       const registration = await readLocalWriter(engine, 'cli');
       result = await withVerifiedLocalRegistration(engine, registration,

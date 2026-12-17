@@ -29,6 +29,7 @@ import type { EngineConfig } from './types.ts';
 import { GBrainError } from './types.ts';
 import { recordSchemaVersionIfKnown } from './migrate-pending.ts';
 import { createReadOnlyEngine } from './read-only-engine.ts';
+import { registerEngineView, viewedEngine } from './persistence/switches.ts';
 import { withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
 import { loadConfig, type GBrainConfig, gbrainPath } from './config.ts';
 
@@ -340,12 +341,12 @@ export class BrainRegistry {
     if (opts?.readOnly !== true) return handle;
     const roEngine = createReadOnlyEngine(handle.engine, 'registry:read_only', opts.allowPreviewApprovalWrite ? { allowPreviewApprovalWrite: true } : undefined);
     if (!sharedRw) return { ...handle, engine: roEngine };
-    const borrowed = new Proxy(roEngine, {
+    const borrowed = registerEngineView(new Proxy(roEngine, {
       get(target, prop) {
         if (prop === 'disconnect') return async () => {};
         return Reflect.get(target, prop, target);
       },
-    });
+    }), viewedEngine(roEngine));
     return { ...handle, engine: borrowed };
   }
 
@@ -418,7 +419,7 @@ export class BrainRegistry {
 
     this.pendingHost = (async () => {
       if (this.pendingReadOnlyHost) await this.pendingReadOnlyHost.catch(() => undefined);
-      if (this.readOnlyHostHandle) {
+      if (this.readOnlyHostHandle?.config.engine === 'pglite') {
         const oldRo = this.readOnlyHostHandle;
         this.readOnlyHostHandle = null;
         await oldRo.engine.disconnect().catch(() => undefined);

@@ -1,5 +1,6 @@
 /** Opt-in brain-level lock on writer claim, activation and transfer (#5285). Not a security boundary. */
 import type { BrainEngine } from '../engine.ts';
+import { isReadOnlyEngine } from '../read-only-engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import { WRITER_ADMIN_LOCK_KEY } from './admin-contract.ts';
 import { hostIdFor, existingHostIdFor } from './identity.ts';
@@ -46,8 +47,10 @@ export async function readWriterAdminLock(engine: SqlEngine): Promise<WriterAdmi
  * Runs inside claim, activation and transfer transactions for every caller, reviewed or internal.
  * FOR SHARE serializes with lock/unlock (FOR UPDATE) without blocking admission, which also shares this row.
  */
-export async function assertWriterAdminUnlocked(tx: SqlEngine): Promise<void> {
-  await tx.executeRaw('SELECT singleton FROM persistence_brain WHERE singleton=1 FOR SHARE');
+export async function assertWriterAdminUnlocked(tx: SqlEngine, lock = true): Promise<void> {
+  if (lock && !isReadOnlyEngine(tx)) {
+    await tx.executeRaw('SELECT singleton FROM persistence_brain WHERE singleton=1 FOR SHARE');
+  }
   refuseWriterAdminLocked(await readWriterAdminLock(tx));
 }
 

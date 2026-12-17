@@ -47,14 +47,19 @@ export async function activateSharedSkillPersistence(engine: BrainEngine,
       locks.push(lock);
     }
     return await engine.transaction(async tx => {
-      await tx.executeRaw("SELECT set_config('synchronous_commit','on',true),set_config('lock_timeout','1s',true)");
-      await assertWriterAdminState(tx, options.expectedState);
-      await tx.executeRaw('SELECT singleton FROM persistence_brain WHERE singleton=1 FOR UPDATE');
-      await declarePersistenceProtocol(tx);
-      await assertWriterAdminUnlocked(tx);
-      await tx.executeRaw('SELECT id FROM persistence_worktrees ORDER BY id FOR UPDATE');
-      await tx.executeRaw('SELECT id FROM sources ORDER BY id FOR SHARE');
-      await tx.executeRaw('LOCK TABLE gbrain_cycle_locks IN SHARE MODE');
+      const lock = !options.dryRun;
+      if (lock) await tx.executeRaw("SELECT set_config('synchronous_commit','on',true),set_config('lock_timeout','1s',true)");
+      await assertWriterAdminState(tx, options.expectedState, lock);
+      if (lock) {
+        await tx.executeRaw('SELECT singleton FROM persistence_brain WHERE singleton=1 FOR UPDATE');
+        await declarePersistenceProtocol(tx);
+      }
+      await assertWriterAdminUnlocked(tx, lock);
+      if (lock) {
+        await tx.executeRaw('SELECT id FROM persistence_worktrees ORDER BY id FOR UPDATE');
+        await tx.executeRaw('SELECT id FROM sources ORDER BY id FOR SHARE');
+        await tx.executeRaw('LOCK TABLE gbrain_cycle_locks IN SHARE MODE');
+      }
       const current = await loadBindings(tx);
       const identity = (rows: WorktreeBinding[]) => JSON.stringify(rows.map(row => [row.source_id, row.source_incarnation, row.worktree_id,
         row.owner_host_id, String(row.owner_epoch), String(row.topology_generation), row.relative_path, row.local_path, row.coordination_path]));

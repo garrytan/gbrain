@@ -260,9 +260,10 @@ export async function runPersistenceAdminCli(group: Group, args: string[], conne
     let result: unknown;
     if (delegated.handled) result = delegated.result;
     else {
-      const isDryRun = parsed.params.dry_run === true;
+      const { isReadOnlyPersistenceAdmin } = await import('../core/persistence/admin-contract.ts');
+      const isReadOnlyAdmin = isReadOnlyPersistenceAdmin(parsed.operation, parsed.params);
       if (!connected) {
-        if (isDryRun) {
+        if (isReadOnlyAdmin) {
           const { constructEngine } = await import('../core/engine-construct.ts');
           owned = await constructEngine(toEngineConfig(config));
         } else {
@@ -271,8 +272,8 @@ export async function runPersistenceAdminCli(group: Group, args: string[], conne
         }
         await owned.connect(toEngineConfig(config));
       }
-      const targetEngine = isDryRun
-        ? (await import('../core/read-only-engine.ts')).createReadOnlyEngine(connected ?? owned!, 'persistence-admin:dry_run')
+      const targetEngine = isReadOnlyAdmin
+        ? (await import('../core/read-only-engine.ts')).createReadOnlyEngine(connected ?? owned!, 'persistence-admin:' + parsed.operation)
         : (connected ?? owned!);
       result = await runPersistenceAdministration(targetEngine, parsed.operation, parsed.params, config,
         brainId === 'host' ? 'owner' : 'mounted_database');

@@ -12,6 +12,7 @@ import { isWriteErrorCode, isWriteReceipt } from './types.ts';
 import { LOCAL_CLI_OWNER_OPERATIONS, PERSISTENCE_META_KEY, PERSISTENCE_ROOM_MARKED_KEY, restoreRecoveryContract, type PersistenceIpcProvider } from './ipc.ts';
 import { currentCallerAccess } from '../search/private-visibility.ts';
 import { runPersistenceAdministration } from './administration.ts';
+import { isReadOnlyPersistenceAdmin } from './admin-contract.ts';
 import { createReadOnlyEngine } from '../read-only-engine.ts';
 import { boundedWriteWaitMs } from './write-wait.ts';
 import { sourceNamedByCheckout } from './unsourced-put-fork.ts';
@@ -144,7 +145,9 @@ export async function createPersistenceIpcProvider(engine: BrainEngine, config: 
     if (request.brain_id !== brain.brain_id || verified.remote || verified.principal.kind !== 'local_cli') {
       throw trustedCliRequired('Local administration requires this brain’s current trusted CLI registration.');
     }
-    const execEngine = request.params?.dry_run === true ? createReadOnlyEngine(engine, 'ipc:administer:dry_run') : engine;
+    const execEngine = isReadOnlyPersistenceAdmin(request.operation, request.params)
+      ? createReadOnlyEngine(engine, 'ipc:administer:' + request.operation + ':read_only')
+      : engine;
     return runPersistenceAdministration(execEngine, request.operation, request.params, config);
   }) };
 }

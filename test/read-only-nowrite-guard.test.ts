@@ -50,6 +50,10 @@ import { drainWakes, startWakeDrain } from '../src/core/wakeshift/drain.ts';
 import { recordSoakEvent } from '../src/core/persistence/soak-counters.ts';
 import { createFileSharedCapacityCache } from '../src/cli/capacity-shared-cache.ts';
 import { deadlineBoundEngine, RAW_ENGINE } from '../src/core/statement-deadline.ts';
+import { isReadOnlyPersistenceAdmin } from '../src/core/persistence/admin-contract.ts';
+import { viewedEngine } from '../src/core/persistence/switches.ts';
+import { writerAdminTransaction } from '../src/core/engine-sql/writer-admin.ts';
+import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
 import { WRITE_MEMBERS } from '../src/core/rust-engine/member-access.ts';
 import { runFenceCensus } from '../src/core/fence-repair/census.ts';
 import { clearCandidateParts, readCandidateRecords, upsertCandidatePart, withReadOnlyCensusScope } from '../src/core/fence-repair/census-store.ts';
@@ -334,6 +338,12 @@ describe('shared read-only engine member & SQL classification', () => {
       "SELECT set_config('statement_timeout', '5s', $1)",
       'SELECT lo_create(0)',
       'SELECT pg_terminate_backend(1)',
+      "SELECT pg_notify('ch', 'payload')",
+      'SELECT txid_current()',
+      'SELECT pg_current_xact_id()',
+      "SELECT pg_logical_slot_get_changes('slot', NULL, NULL)",
+      "SELECT currval('pages_id_seq')",
+      'SELECT lastval()',
       "SELECT 1; DELETE FROM pages WHERE slug = 'a'",
       'SELECT 1 /* unterminated',
     ];
@@ -403,6 +413,19 @@ describe('shared read-only engine member & SQL classification', () => {
     expect(isCliReadOnlyConnect('profile', ['import', 'notes.json', '--yes', '--preview', 'abc123'])).toBe(false);
     expect(isCliReadOnlyConnect('profile', ['import', '--resume', 'rec-1'])).toBe(false);
     expect(isCliReadOnlyConnect('profile', ['import', 'notes.json', '--yes', '--preview', 'abc123', '--dry-run'])).toBe(true);
+
+    expect(isReadOnlyPersistenceAdmin('writer_status', {})).toBe(true);
+    expect(isReadOnlyPersistenceAdmin('writer_reconcile_preview', {})).toBe(true);
+    expect(isReadOnlyPersistenceAdmin('company_brain_preview', {})).toBe(true);
+    expect(isReadOnlyPersistenceAdmin('trust_preview', {})).toBe(true);
+    expect(isReadOnlyPersistenceAdmin('trust_read', {})).toBe(true);
+    expect(isReadOnlyPersistenceAdmin('writer_settle_effects', {})).toBe(true);
+    expect(isReadOnlyPersistenceAdmin('writer_settle_effects', { apply: true })).toBe(false);
+    expect(isReadOnlyPersistenceAdmin('writer_sync', { options: { dryRun: true } })).toBe(true);
+    expect(isReadOnlyPersistenceAdmin('writer_reindex_code', { options: { dryRun: true } })).toBe(true);
+    expect(isReadOnlyPersistenceAdmin('writer_embed_facts', { options: { dryRun: true } })).toBe(true);
+    expect(isReadOnlyPersistenceAdmin('writer_activate', { dry_run: true })).toBe(true);
+    expect(isReadOnlyPersistenceAdmin('writer_activate', {})).toBe(false);
     expect(isCliReadOnlyConnect('trust', ['backfill', '--label-lowerings'])).toBe(true);
     expect(isCliReadOnlyConnect('serve', ['--access', 'read-only'], { engineKind: 'postgres' })).toBe(true);
     expect(isCliReadOnlyConnect('serve', ['--access', 'read-only'], { engineKind: 'pglite' })).toBe(false);
@@ -950,6 +973,8 @@ for (const kind of testBackends()) {
           expect(isReadOnlyEngine(roFromRw.engine)).toBe(true);
           expect(() => roFromRw.engine.putPage('notes/blocked-mount-2', { type: 'note', title: 'X', compiled_truth: 'x', timeline: '' })).toThrow(ReadOnlyEngineViolationError);
           // Disconnecting a borrowed RO view of a shared RW handle must not close the shared RW handle
+          // and must preserve viewedEngine() identity for WeakMap lookups
+          expect(viewedEngine(roFromRw.engine)).toBe(viewedEngine(rwAfterRo.engine));
           await roFromRw.engine.disconnect();
           expect(await rwAfterRo.engine.executeRaw('SELECT 1 AS ok')).toHaveLength(1);
           await reg.disconnectAll();
@@ -1008,6 +1033,33 @@ for (const kind of testBackends()) {
           await engine.executeRaw('DROP SEQUENCE IF EXISTS ro_guard_probe_seq');
         }
       }
+
+      // Safe RustEngine scalar getters (connected, disconnecting, ownerRole) pass on read-only proxy
+      const rustLike = Object.defineProperties({ kind: 'rust' }, {
+        connected: { get: () => true, enumerable: true },
+        disconnecting: { get: () => false, enumerable: true },
+        ownerRole: { get: () => 'reader', enumerable: true },
+      }) as unknown as BrainEngine;
+      const rustRo = createReadOnlyEngine(rustLike, 'test:rust-getters') as unknown as { connected: boolean; disconnecting: boolean; ownerRole: string };
+      expect(rustRo.connected).toBe(true);
+      expect(rustRo.disconnecting).toBe(false);
+      expect(rustRo.ownerRole).toBe('reader');
+
+      // Read-only persistence administration + writerAdminTransaction run lock-free and block writes
+      const adminStatus = await runPersistenceAdministration(guarded, 'writer_status', {});
+      expect(adminStatus).toBeDefined();
+      const adminWriters = await runPersistenceAdministration(guarded, 'local_writer_list', {});
+      expect(adminWriters).toBeDefined();
+      const adminTxRead = await writerAdminTransaction(guarded, async store => ({
+        locked: await store.adminLockValue(),
+        brainId: await store.brainId(),
+      }));
+      expect(adminTxRead).toBeDefined();
+      await expect(
+        writerAdminTransaction(createReadOnlyEngine(engine, 'test:admin-tx-write'), async store => {
+          await store.setAdminLockValue('{}');
+        }),
+      ).rejects.toThrow(ReadOnlyEngineViolationError);
 
       // Drain background read sinks to prove none attempted a write on the read-only engine
       await awaitPendingLastRetrievedWrites(5_000);

@@ -1,6 +1,7 @@
 import { chmodSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
+import { isReadOnlyEngine } from '../read-only-engine.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
@@ -30,17 +31,22 @@ const effectStatusFix = (effect: Pick<PersistenceEffect, 'source_id'>): Action =
   `Shows source ${effect.source_id}'s canonical owner with its blocking, retrying and parked effects, read-only.`,
   { argv: ['gbrain', 'sources', 'writer', 'status', '--source', effect.source_id, '--json'] });
 
-export async function guardEffectSource(tx: BrainEngine, effect: PersistenceEffect, hostId: string): Promise<WorktreeBinding | null> {
-  await declarePersistenceProtocol(tx);
+export async function guardEffectSource(tx: BrainEngine, effect: PersistenceEffect, hostId: string, readOnly = false): Promise<WorktreeBinding | null> {
+  const ro = readOnly || isReadOnlyEngine(tx);
+  if (!ro) await declarePersistenceProtocol(tx);
   // Lock order is brain row, then source row: the effect-row protocol trigger share-locks the brain row,
   // and a worktree claim holds the brain row while it locks the source (#6007 deadlock).
-  const owner = await tx.lockEffectGuard(effect.worktree_id ?? null);
+  const owner = ro
+    ? (effect.worktree_id
+      ? (await tx.executeRaw<{ owner_host_id: string; state: string }>('SELECT owner_host_id,state FROM persistence_worktrees WHERE id=$1::uuid', [effect.worktree_id]))[0] ?? null
+      : null)
+    : await tx.lockEffectGuard(effect.worktree_id ?? null);
   if (effect.worktree_id) {
     if (!owner || owner.owner_host_id !== hostId || owner.state !== 'active') throw opError('owner_unavailable', 'The effect requires its active canonical owner.',
       `This host is not the active canonical owner of source ${effect.source_id}'s worktree, so its ${effect.kind} effect waits for the owner; the committed write is unaffected. Inspect the owner; the effect runs there.`,
       { fix: effectStatusFix(effect) });
   }
-  const source = await tx.readSourceState(effect.source_id, { lock: 'share' });
+  const source = await tx.readSourceState(effect.source_id, ro ? {} : { lock: 'share' });
   if (!source || source.archived || source.incarnation !== effect.source_incarnation) throw opError('source_changed', 'The effect source was archived or replaced.',
     `Source ${effect.source_id} was archived, removed or re-created after this ${effect.kind} effect was recorded, so it no longer applies and nothing was done for it. Inspect the source before acting on its old effects.`,
     { fix: effectStatusFix(effect) });
