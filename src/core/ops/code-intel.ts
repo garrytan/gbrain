@@ -12,7 +12,7 @@ import type { Operation, OperationContext } from './contract.ts';
 import { opError, type OperationError } from './contract.ts';
 import { routeCodeIntelScope, readPolicyOpts } from './context.ts';
 import { hostOnlyError } from './op-fix.ts';
-import { isValidSourceId } from '../source-id.ts';
+import { ALL_SOURCES, NO_SOURCES, isValidSourceId } from '../source-id.ts';
 import type { WalkResult } from '../code-intel/recursive-walk.ts';
 import {
   CODE_CALLERS_DESCRIPTION,
@@ -292,17 +292,38 @@ const code_traversal_cache_clear: Operation = {
     // INTENTIONAL exemption from resolveRequestedScope: this is a localOnly
     // admin/destructive op with its own D8 all_sources guard. The read-side
     // trust+grant resolver does not apply here (no remote caller reaches it).
-    const { clearTraversalCache } = await import('../code-intel/traversal-cache.ts');
-    const sourceId = (p.source_id as string | undefined) ?? ctx.sourceId;
-    const allSources = (p.all_sources as boolean) ?? false;
-    if (ctx.dryRun) {
-      return { dry_run: true, action: 'code_traversal_cache_clear', source_id: sourceId, all_sources: allSources };
+    const hasExplicitCtxSource = ctx.remote === false
+      ? ctx.localSourceImplicit !== true
+      : Boolean(ctx.explicitReadBinding);
+    const rawSourceId = p.source_id !== undefined
+      ? (typeof p.source_id === 'string' ? p.source_id.trim() : '')
+      : (hasExplicitCtxSource && typeof ctx.sourceId === 'string' ? ctx.sourceId.trim() : undefined);
+    const sourceId = rawSourceId && rawSourceId.length > 0 ? rawSourceId : undefined;
+    const allSources = p.all_sources === true;
+    if (!allSources && (sourceId === ALL_SOURCES || sourceId === NO_SOURCES)) {
+      throw opError(
+        'invalid_params',
+        `code_traversal_cache_clear: '${sourceId}' is a read-scope sentinel, not a concrete source_id.`,
+        'Pass a concrete source_id to clear one source, or pass all_sources: true to clear every source.',
+      );
     }
+    if (!sourceId && !allSources) {
+      throw opError(
+        'invalid_params',
+        'code_traversal_cache_clear: specify source_id OR all_sources=true. Without either, the operation is ambiguous (mirrors v0.26.5 destructive-guard).',
+        'Pass an explicit source_id to clear one source, or pass all_sources: true to clear every source.',
+      );
+    }
+    const effectiveSourceId = allSources ? null : sourceId!;
+    if (ctx.dryRun) {
+      return { dry_run: true, action: 'code_traversal_cache_clear', source_id: effectiveSourceId, all_sources: allSources };
+    }
+    const { clearTraversalCache } = await import('../code-intel/traversal-cache.ts');
     const deleted = await clearTraversalCache(ctx.engine, {
       sourceId: allSources ? undefined : sourceId,
       allSources,
     });
-    return { deleted, source_id: allSources ? null : sourceId, all_sources: allSources };
+    return { deleted, source_id: effectiveSourceId, all_sources: allSources };
   },
   cliHints: { name: 'code_traversal_cache_clear', hidden: true },
 };
