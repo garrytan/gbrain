@@ -200,7 +200,8 @@ function ambiguousSpelling(op: string, raw: string, a: string, b: string) {
 /** The source scope the op's own handler reads in: a per-call `source_id` and the caller's grant narrow it, as `get_page` resolves it. */
 function readScope(ctx: Ctx, op: string, params: Params): { sourceId?: string; sourceIds?: string[] } {
   const sourceIdParam = parseSourceIdParam(params.source_id, op, { allowAll: true });
-  return op === 'get_page' || sourceIdParam !== undefined ? federatedSearchScope(ctx, sourceIdParam) : sourceScopeOpts(ctx);
+  const federated = op === 'get_page' || (op === 'get_timeline' && ctx.remote === false) || sourceIdParam !== undefined;
+  return federated ? federatedSearchScope(ctx, sourceIdParam) : sourceScopeOpts(ctx);
 }
 
 /**
