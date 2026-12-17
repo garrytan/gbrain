@@ -2,6 +2,7 @@ import { chmodSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { isReadOnlyEngine } from '../read-only-engine.ts';
+import { readWorktreeOwnerReadOnly } from '../engine-sql/writer-admin.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
@@ -37,9 +38,7 @@ export async function guardEffectSource(tx: BrainEngine, effect: PersistenceEffe
   // Lock order is brain row, then source row: the effect-row protocol trigger share-locks the brain row,
   // and a worktree claim holds the brain row while it locks the source (#6007 deadlock).
   const owner = ro
-    ? (effect.worktree_id
-      ? (await tx.executeRaw<{ owner_host_id: string; state: string }>('SELECT owner_host_id,state FROM persistence_worktrees WHERE id=$1::uuid', [effect.worktree_id]))[0] ?? null
-      : null)
+    ? (effect.worktree_id ? await readWorktreeOwnerReadOnly(tx, effect.worktree_id) : null)
     : await tx.lockEffectGuard(effect.worktree_id ?? null);
   if (effect.worktree_id) {
     if (!owner || owner.owner_host_id !== hostId || owner.state !== 'active') throw opError('owner_unavailable', 'The effect requires its active canonical owner.',

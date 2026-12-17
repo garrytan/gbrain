@@ -162,9 +162,9 @@ function unrenderableSentence(found: Omit<UnrenderableLegacyFacts, 'unbound'>): 
 export async function fenceIntegrityResult(engine: BrainEngine, opts: { timeoutMs?: number; now?: () => Date; sourceIds?: string[]; deadlineAt?: number } = {}): Promise<Omit<Check, 'name'>> {
   const now = opts.now ?? (() => new Date());
   const timeoutMs = Math.max(0, Math.min(opts.timeoutMs ?? fenceScanTimeoutMs(), (opts.deadlineAt ?? Infinity) - Date.now()));
-  const { runs, census } = await withReadOnlyCensusScope(engine, async () => {
-    const runs = await runFenceCensus(engine, { deadline: now().getTime() + timeoutMs, now, ...(opts.sourceIds ? { sourceIds: opts.sourceIds } : {}) });
-    return { runs, census: await summarizeFenceCensus(engine, opts.sourceIds, runs) };
+  const { runs, census } = await withReadOnlyCensusScope(engine, async scoped => {
+    const runs = await runFenceCensus(scoped, { deadline: now().getTime() + timeoutMs, now, ...(opts.sourceIds ? { sourceIds: opts.sourceIds } : {}) });
+    return { runs, census: await summarizeFenceCensus(scoped, opts.sourceIds, runs) };
   });
   const from = new Date(now().getTime() - (TREND_DAYS - 1) * 86_400_000).toISOString().slice(0, 10);
   const trendRows = await readTrend(engine, census.map(c => c.source_id), from);

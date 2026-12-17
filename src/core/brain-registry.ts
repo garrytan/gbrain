@@ -29,6 +29,20 @@ import type { EngineConfig } from './types.ts';
 import { GBrainError } from './types.ts';
 import { recordSchemaVersionIfKnown } from './migrate-pending.ts';
 import { createReadOnlyEngine } from './read-only-engine.ts';
+import type { EngineKind } from './sql-engine-kind.ts';
+
+function isSingleWriterEngineKind(kind: EngineKind | undefined): boolean {
+  if (!kind) return false;
+  switch (kind) {
+    case 'pglite': return true;
+    case 'postgres':
+    case 'rust': return false;
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
+  }
+}
 import { withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
 import { loadConfig, type GBrainConfig, gbrainPath } from './config.ts';
 
@@ -369,7 +383,7 @@ export class BrainRegistry {
     if (!mount) throw new UnknownBrainError(resolved, this.listBrainIds());
 
     const promise = (async () => {
-      if (!ro && mount.engine === 'pglite') {
+      if (!ro && isSingleWriterEngineKind(mount.engine)) {
         const inflightRo = this.pendingReadOnly.get(resolved);
         if (inflightRo) await inflightRo.catch(() => undefined);
         const existingRo = this.readOnlyHandles.get(resolved);
@@ -413,7 +427,7 @@ export class BrainRegistry {
 
     this.pendingHost = (async () => {
       if (this.pendingReadOnlyHost) await this.pendingReadOnlyHost.catch(() => undefined);
-      if (this.readOnlyHostHandle?.config.engine === 'pglite') {
+      if (this.readOnlyHostHandle && isSingleWriterEngineKind(this.readOnlyHostHandle.config.engine)) {
         const oldRo = this.readOnlyHostHandle;
         this.readOnlyHostHandle = null;
         await oldRo.engine.disconnect().catch(() => undefined);

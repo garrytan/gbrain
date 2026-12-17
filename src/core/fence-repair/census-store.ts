@@ -21,9 +21,8 @@
  * their source incarnation lives (`purgeStaleCheckpoints`); trend rows age
  * out with it, which is all a 7-day trend needs.
  */
-import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
-import { isReadOnlyEngine } from '../read-only-engine.ts';
+import { getReadOnlyAux, isReadOnlyEngine, setReadOnlyAux } from '../read-only-engine.ts';
 import type { FenceSection, FenceKind, FenceTier } from './types.ts';
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
@@ -96,39 +95,46 @@ interface ReadOnlyCensusOverlay {
   cleared: Map<string, Set<'page' | 'file'>>;
 }
 
-const readOnlyOverlayScope = new AsyncLocalStorage<{ engine: object; overlay: ReadOnlyCensusOverlay }>();
-const readOnlyOverlays = new WeakMap<object, ReadOnlyCensusOverlay>();
+const CENSUS_OVERLAY_SCOPE_SYM = Symbol.for('gbrain.fenceCensusOverlayScope');
+const CENSUS_OVERLAY_AUX_KEY = Symbol.for('gbrain.fenceCensusOverlayAux');
 
 function emptyOverlay(): ReadOnlyCensusOverlay {
   return { scans: new Map(), upserts: new Map(), cleared: new Map() };
 }
 
 /**
- * Runs a read-only fence census + candidate read inside a fresh per-call in-memory
- * overlay so concurrent requests on a long-lived read-only server never share or
- * retain stale census state across runs.
+ * Runs a read-only fence census + candidate read inside a fresh per-call scoped
+ * engine proxy so concurrent requests on a long-lived read-only server never share
+ * or retain stale census state across runs.
  */
-export function withReadOnlyCensusScope<T>(engine: Exec, fn: () => Promise<T>): Promise<T> {
-  if (!isReadOnlyEngine(engine)) return fn();
-  return readOnlyOverlayScope.run({ engine, overlay: emptyOverlay() }, fn);
+export function withReadOnlyCensusScope<E extends Exec, T>(engine: E, fn: (scoped: E) => Promise<T>): Promise<T> {
+  if (!isReadOnlyEngine(engine)) return fn(engine);
+  const overlay = emptyOverlay();
+  const scoped = new Proxy(engine as object, {
+    get(target, prop) {
+      if (prop === CENSUS_OVERLAY_SCOPE_SYM) return overlay;
+      const val = Reflect.get(target, prop, target);
+      return typeof val === 'function' ? val.bind(target) : val;
+    },
+  }) as E;
+  return fn(scoped);
 }
 
 /** Resets any unscoped fallback overlay at the start of a standalone read-only census run. */
 export function resetReadOnlyCensusOverlay(engine: Exec): void {
   if (!isReadOnlyEngine(engine)) return;
-  const scoped = readOnlyOverlayScope.getStore();
-  if (scoped && scoped.engine === engine) return;
-  readOnlyOverlays.set(engine, emptyOverlay());
+  if ((engine as Record<symbol, unknown>)[CENSUS_OVERLAY_SCOPE_SYM]) return;
+  setReadOnlyAux(engine, CENSUS_OVERLAY_AUX_KEY, emptyOverlay());
 }
 
 function overlayFor(engine: Exec): ReadOnlyCensusOverlay | null {
   if (!isReadOnlyEngine(engine)) return null;
-  const scoped = readOnlyOverlayScope.getStore();
-  if (scoped && scoped.engine === engine) return scoped.overlay;
-  let overlay = readOnlyOverlays.get(engine);
+  const scoped = (engine as Record<symbol, unknown>)[CENSUS_OVERLAY_SCOPE_SYM] as ReadOnlyCensusOverlay | undefined;
+  if (scoped) return scoped;
+  let overlay = getReadOnlyAux<ReadOnlyCensusOverlay>(engine, CENSUS_OVERLAY_AUX_KEY);
   if (!overlay) {
     overlay = emptyOverlay();
-    readOnlyOverlays.set(engine, overlay);
+    setReadOnlyAux(engine, CENSUS_OVERLAY_AUX_KEY, overlay);
   }
   return overlay;
 }
@@ -201,23 +207,19 @@ export async function clearCandidateParts(engine: Exec, ids: { sourceId: string;
 
 /** Candidate records of live source incarnations (optionally one source). */
 export async function readCandidateRecords(engine: Exec, sourceIds?: readonly string[]): Promise<CandidateRecord[]> {
-  const rows = await engine.executeRaw<{ record: CandidateRecord }>(`SELECT c.completed_keys->0 AS record FROM op_checkpoints c
-    JOIN sources s ON s.id=c.completed_keys->0->>'source_id' AND s.incarnation::text=c.completed_keys->0->>'incarnation'
-    WHERE c.op=$1 AND ($2::text[] IS NULL OR s.id=ANY($2::text[])) ORDER BY c.fingerprint`, [FENCE_CANDIDATE_OP, sourceIds ? [...sourceIds] : null]);
+  const rows = await engine.executeRaw<{ source_id: string; incarnation: string; record: CandidateRecord | null }>(`SELECT s.id AS source_id, s.incarnation::text AS incarnation, c.completed_keys->0 AS record
+    FROM sources s
+    LEFT JOIN op_checkpoints c ON c.op=$1 AND s.id=c.completed_keys->0->>'source_id' AND s.incarnation::text=c.completed_keys->0->>'incarnation'
+    WHERE ($2::text[] IS NULL OR s.id=ANY($2::text[])) ORDER BY c.fingerprint NULLS LAST`, [FENCE_CANDIDATE_OP, sourceIds ? [...sourceIds] : null]);
   const overlay = overlayFor(engine);
   if (!overlay || (overlay.upserts.size === 0 && overlay.cleared.size === 0)) {
-    return rows.map(row => row.record);
+    return rows.filter((row): row is { source_id: string; incarnation: string; record: CandidateRecord } => row.record !== null).map(row => row.record);
   }
   const liveIncarnations = new Map<string, string>();
-  if (overlay.upserts.size > 0) {
-    const srcRows = await engine.executeRaw<{ id: string; incarnation: string }>(
-      'SELECT id, incarnation::text AS incarnation FROM sources WHERE ($1::text[] IS NULL OR id = ANY($1::text[]))',
-      [sourceIds ? [...sourceIds] : null],
-    );
-    for (const s of srcRows) liveIncarnations.set(s.id, s.incarnation);
-  }
   const merged = new Map<string, CandidateRecord>();
-  for (const { record } of rows) {
+  for (const { source_id, incarnation, record } of rows) {
+    liveIncarnations.set(source_id, incarnation);
+    if (!record) continue;
     const fp = candidateFingerprint(record.source_id, record.incarnation, record.key);
     const copy: CandidateRecord = structuredClone(record);
     const cleared = overlay.cleared.get(fp);

@@ -821,11 +821,11 @@ for (const kind of testBackends()) {
         timeline: '',
       });
       const ckptBefore = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM op_checkpoints');
-      const candidates = await withReadOnlyCensusScope(guarded, async () => {
-        const censusRes = await runFenceCensus(guarded, { sourceIds: ['default'], deadline: Date.now() + 10_000 });
+      const candidates = await withReadOnlyCensusScope(guarded, async scoped => {
+        const censusRes = await runFenceCensus(scoped, { sourceIds: ['default'], deadline: Date.now() + 10_000 });
         expect(censusRes.length).toBeGreaterThan(0);
         expect(censusRes.every(r => r.complete)).toBe(true);
-        return readCandidateRecords(guarded, ['default']);
+        return readCandidateRecords(scoped, ['default']);
       });
       expect(candidates.some(c => c.key === malformedSlug)).toBe(true);
       // Overlay is per-scope: outside the completed scope, live DB has zero leaked candidate rows
@@ -838,14 +838,14 @@ for (const kind of testBackends()) {
       await upsertCandidatePart(engine, testIds, 'page', samplePage);
       await upsertCandidatePart(engine, testIds, 'file', sampleFile);
       try {
-        await withReadOnlyCensusScope(guarded, async () => {
-          await clearCandidateParts(guarded, { sourceId: testIds.sourceId, incarnation: testIds.incarnation }, 'page', [testIds.key]);
-          const roRows = await readCandidateRecords(guarded, ['default']);
+        await withReadOnlyCensusScope(guarded, async scoped => {
+          await clearCandidateParts(scoped, { sourceId: testIds.sourceId, incarnation: testIds.incarnation }, 'page', [testIds.key]);
+          const roRows = await readCandidateRecords(scoped, ['default']);
           const hit = roRows.find(r => r.key === testIds.key);
           expect(hit?.page).toBeUndefined();
           expect(hit?.file).toBeDefined();
         });
-        const freshScopeRows = await withReadOnlyCensusScope(guarded, () => readCandidateRecords(guarded, ['default']));
+        const freshScopeRows = await withReadOnlyCensusScope(guarded, scoped => readCandidateRecords(scoped, ['default']));
         expect(freshScopeRows.find(r => r.key === testIds.key)?.page).toBeDefined();
       } finally {
         await clearCandidateParts(engine, { sourceId: testIds.sourceId, incarnation: testIds.incarnation }, 'page', [testIds.key]);
@@ -1407,48 +1407,38 @@ describe.skipIf(SKIP_SUBPROCESS)('CLI behind-schema preview / dry-run no-migrati
     expect(withCliReadOnlyConnectOpts({ oneShotRead: false, readOnly: false }, 'put', ['notes/x', '--content', '--preview'], false, 'pglite')).toEqual({ oneShotRead: false, readOnly: false });
 
     // 4. Live CLI: GBRAIN_ENFORCED_MEMBER=alice-example gbrain get notes/seed --dry-run still writes access_read_log.
+    const { createEngine } = await import('../src/core/engine-factory.ts');
     const { addMember } = await import('../src/core/access/members.ts');
     const { setOwner } = await import('../src/core/access/owner.ts');
-    const auditBefore = await withEnv({ HOME: home.home, GBRAIN_HOME: home.home, ...env }, async () => {
-      const e = new PGLiteEngine();
+    const withDb = <T>(fn: (e: BrainEngine) => Promise<T>) => withEnv({ HOME: home.home, GBRAIN_HOME: home.home, ...env }, async () => {
+      const e = await createEngine({ engine: 'pglite', database_path: dataDir });
       try {
         await e.connect({ database_path: dataDir });
-        await e.initSchema();
-        await addMember(e, 'owner-example');
-        await addMember(e, 'alice-example');
-        await setOwner(e, 'owner-example');
-        const beforeRows = await e.executeRaw<{ n: string }>('SELECT COUNT(*)::text AS n FROM access_read_log');
-        return Number(beforeRows[0]?.n ?? 0);
+        return await fn(e);
       } finally {
         await e.disconnect();
       }
     });
+    const auditBefore = await withDb(async e => {
+      await e.initSchema();
+      await addMember(e, 'owner-example');
+      await addMember(e, 'alice-example');
+      await setOwner(e, 'owner-example');
+      const beforeRows = await e.executeRaw<{ n: string }>('SELECT COUNT(*)::text AS n FROM access_read_log');
+      return Number(beforeRows[0]?.n ?? 0);
+    });
     const enforcedRun = await runGbrain(home, ['get', 'notes/seed', '--dry-run', '--json'], { ...env, GBRAIN_ENFORCED_MEMBER: 'alice-example' });
     expect({ exitCode: enforcedRun.exitCode, stderr: enforcedRun.stderr.slice(0, 300) }).toEqual({ exitCode: 0, stderr: enforcedRun.stderr.slice(0, 300) });
-    const auditAfter = await withEnv({ HOME: home.home, GBRAIN_HOME: home.home, ...env }, async () => {
-      const e = new PGLiteEngine();
-      try {
-        await e.connect({ database_path: dataDir });
-        const afterRows = await e.executeRaw<{ n: string }>('SELECT COUNT(*)::text AS n FROM access_read_log');
-        return Number(afterRows[0]?.n ?? 0);
-      } finally {
-        await e.disconnect();
-      }
+    const auditAfter = await withDb(async e => {
+      const afterRows = await e.executeRaw<{ n: string }>('SELECT COUNT(*)::text AS n FROM access_read_log');
+      return Number(afterRows[0]?.n ?? 0);
     });
     expect(auditAfter).toBeGreaterThan(auditBefore);
 
     // 5. Live CLI: literal '--preview' value in a mutating shared op is not misclassified as read-only.
     const literalRun = await runGbrain(home, ['put', 'notes/literal-preview-flag', '--content', '--preview', '--json'], env);
     expect({ exitCode: literalRun.exitCode, stderr: literalRun.stderr.slice(0, 300) }).toEqual({ exitCode: 0, stderr: literalRun.stderr.slice(0, 300) });
-    const written = await withEnv({ HOME: home.home, GBRAIN_HOME: home.home, ...env }, async () => {
-      const e = new PGLiteEngine();
-      try {
-        await e.connect({ database_path: dataDir });
-        return await e.getPage('notes/literal-preview-flag');
-      } finally {
-        await e.disconnect();
-      }
-    });
+    const written = await withDb(e => e.getPage('notes/literal-preview-flag'));
     expect(written?.compiled_truth).toContain('--preview');
   }, 120_000);
 });

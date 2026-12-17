@@ -249,11 +249,11 @@ export const fencesRepair: RepairHandler = {
       return { items, preview_hash: opts.expect, residuals: {}, llm: { usd: items.reduce((sum, i) => sum + (i.llm_usd ?? 0), 0), cap_remaining_usd: s.llmEnabled ? s.dayRemaining : 0 } };
     }
     const now = Date.now();
-    const { runs, sources, found } = await withReadOnlyCensusScope(engine, async () => {
-      const r = await runFenceCensus(engine, { sourceIds: scope.source_ids, deadline: Math.min(now + SCAN_MS(), opts?.deadline ?? Infinity) });
+    const { runs, sources, found } = await withReadOnlyCensusScope(engine, async scoped => {
+      const r = await runFenceCensus(scoped, { sourceIds: scope.source_ids, deadline: Math.min(now + SCAN_MS(), opts?.deadline ?? Infinity) });
       const sMap = new Map<string, FenceSource | null>();
-      for (const id of scope.source_ids) sMap.set(id, await loadFenceSource(engine, id, { remote: opts?.remote !== false }));
-      return { runs: r, sources: sMap, found: await listFenceCandidates(engine, scope.source_ids) };
+      for (const id of scope.source_ids) sMap.set(id, await loadFenceSource(scoped, id, { remote: opts?.remote !== false }));
+      return { runs: r, sources: sMap, found: await listFenceCandidates(scoped, scope.source_ids) };
     });
     const { extra, unknown } = await extraCandidates(engine, scope, selection, found, sources);
     const candidates = rotate([...found, ...extra].filter(cand => selected(cand, selection)), c => rotationKey({ source_id: c.source_id, key: c.key }),

@@ -18,14 +18,24 @@ import { registerEngineView, viewedEngine } from './persistence/switches.ts';
 const READ_ONLY_MARKER = Symbol.for('gbrain.readOnlyEngine');
 const READ_ONLY_UNWRAP = Symbol.for('gbrain.readOnlyEngine.unwrap');
 const READ_ONLY_REWRAP = Symbol.for('gbrain.readOnlyEngine.rewrap');
+const READ_ONLY_META = Symbol.for('gbrain.readOnlyEngine.meta');
 const READ_ONLY_ALLOW_PREVIEW_APPROVAL = Symbol.for('gbrain.readOnlyEngine.allowPreviewApprovalWrite');
+const READ_ONLY_SUPPRESSED = Symbol.for('gbrain.readOnlyEngine.previewApprovalSuppressed');
+const READ_ONLY_SET_SUPPRESSED = Symbol.for('gbrain.readOnlyEngine.setPreviewApprovalSuppressed');
+const READ_ONLY_AUX_GET = Symbol.for('gbrain.readOnlyEngine.auxGet');
+const READ_ONLY_AUX_SET = Symbol.for('gbrain.readOnlyEngine.auxSet');
 const RAW_ENGINE_SYMBOL = Symbol.for('gbrain.engine.raw');
-const suppressedPreviewApprovals = new WeakSet<object>();
-const readOnlyMeta = new WeakMap<object, { reason: string; opts?: ReadOnlyEngineOptions }>();
+
+type ReadOnlyMeta = { reason: string; opts?: ReadOnlyEngineOptions };
+
+function getReadOnlyMeta(engine: unknown): ReadOnlyMeta | undefined {
+  if (!engine || typeof engine !== 'object') return undefined;
+  return (engine as Record<symbol, unknown>)[READ_ONLY_META] as ReadOnlyMeta | undefined;
+}
 
 /** Re-wrap a replacement inner engine (e.g. deadlineBoundEngine(base)) with the same read-only metadata. */
 export function rewrapReadOnlyEngine(source: BrainEngine, inner: BrainEngine): BrainEngine {
-  const meta = readOnlyMeta.get(source);
+  const meta = getReadOnlyMeta(source);
   return createReadOnlyEngine(inner, meta?.reason ?? 'read_only', meta?.opts);
 }
 
@@ -473,15 +483,31 @@ export function allowsPreviewApprovalWrite(engine: unknown): boolean {
 }
 
 export function notePreviewApprovalSuppressed(engine: unknown): void {
-  if (typeof engine === 'object' && engine !== null) suppressedPreviewApprovals.add(engine);
+  if (typeof engine !== 'object' || engine === null) return;
+  const fn = (engine as Record<symbol, unknown>)[READ_ONLY_SET_SUPPRESSED];
+  if (typeof fn === 'function') fn(true);
 }
 
 export function wasPreviewApprovalSuppressed(engine: unknown): boolean {
-  return typeof engine === 'object' && engine !== null && suppressedPreviewApprovals.has(engine);
+  return typeof engine === 'object' && engine !== null && (engine as Record<symbol, unknown>)[READ_ONLY_SUPPRESSED] === true;
 }
 
 export function resetPreviewApprovalSuppressed(engine: unknown): void {
-  if (typeof engine === 'object' && engine !== null) suppressedPreviewApprovals.delete(engine);
+  if (typeof engine !== 'object' || engine === null) return;
+  const fn = (engine as Record<symbol, unknown>)[READ_ONLY_SET_SUPPRESSED];
+  if (typeof fn === 'function') fn(false);
+}
+
+export function getReadOnlyAux<T>(engine: unknown, key: symbol): T | undefined {
+  if (typeof engine !== 'object' || engine === null) return undefined;
+  const fn = (engine as Record<symbol, unknown>)[READ_ONLY_AUX_GET];
+  return typeof fn === 'function' ? (fn(key) as T | undefined) : undefined;
+}
+
+export function setReadOnlyAux<T>(engine: unknown, key: symbol, value: T): void {
+  if (typeof engine !== 'object' || engine === null) return;
+  const fn = (engine as Record<symbol, unknown>)[READ_ONLY_AUX_SET];
+  if (typeof fn === 'function') fn(key, value);
 }
 
 export function unwrapReadOnlyEngine(engine: BrainEngine): BrainEngine {
@@ -567,7 +593,7 @@ export function createReadOnlyEngine(
   reason: string,
   opts?: ReadOnlyEngineOptions,
 ): BrainEngine {
-  const existingMeta = isReadOnlyEngine(engine) ? readOnlyMeta.get(engine) : undefined;
+  const existingMeta = isReadOnlyEngine(engine) ? getReadOnlyMeta(engine) : undefined;
   const allowApproval = opts?.allowPreviewApprovalWrite === true && (!isReadOnlyEngine(engine) || allowsPreviewApprovalWrite(engine));
   const noDisconnect = opts?.noDisconnect === true || existingMeta?.opts?.noDisconnect === true;
   if (
@@ -577,13 +603,28 @@ export function createReadOnlyEngine(
     (existingMeta?.opts?.noDisconnect === true) === noDisconnect
   ) return engine;
   const base = unwrapReadOnlyEngine(engine);
+  const normalizedOpts: ReadOnlyEngineOptions | undefined = (opts?.onViolation || allowApproval || noDisconnect)
+    ? {
+        ...(opts?.onViolation ? { onViolation: opts.onViolation } : {}),
+        ...(allowApproval ? { allowPreviewApprovalWrite: true } : {}),
+        ...(noDisconnect ? { noDisconnect: true } : {}),
+      }
+    : undefined;
+  const meta: ReadOnlyMeta = { reason, opts: normalizedOpts };
+  let previewApprovalSuppressed = false;
+  const aux = new Map<symbol, unknown>();
 
   const proxy = new Proxy(engine, {
     get(target, prop) {
       if (prop === READ_ONLY_MARKER) return true;
       if (prop === READ_ONLY_UNWRAP) return base;
-      if (prop === READ_ONLY_REWRAP) return (inner: BrainEngine) => rewrapReadOnlyEngine(proxy, inner);
+      if (prop === READ_ONLY_REWRAP) return (inner: BrainEngine) => createReadOnlyEngine(inner, meta.reason, meta.opts);
+      if (prop === READ_ONLY_META) return meta;
       if (prop === READ_ONLY_ALLOW_PREVIEW_APPROVAL) return allowApproval;
+      if (prop === READ_ONLY_SUPPRESSED) return previewApprovalSuppressed;
+      if (prop === READ_ONLY_SET_SUPPRESSED) return (v: boolean) => { previewApprovalSuppressed = v; };
+      if (prop === READ_ONLY_AUX_GET) return (k: symbol) => aux.get(k);
+      if (prop === READ_ONLY_AUX_SET) return (k: symbol, v: unknown) => { aux.set(k, v); };
       if (prop === RAW_ENGINE_SYMBOL) return proxy;
       if (prop === 'then') return undefined;
       if (typeof prop === 'symbol') return Reflect.get(target, prop, target);
@@ -702,13 +743,5 @@ export function createReadOnlyEngine(
     },
   });
 
-  const normalizedOpts: ReadOnlyEngineOptions | undefined = (opts || allowApproval || noDisconnect)
-    ? {
-      ...(opts?.onViolation ? { onViolation: opts.onViolation } : {}),
-      ...(allowApproval ? { allowPreviewApprovalWrite: true } : {}),
-      ...(noDisconnect ? { noDisconnect: true } : {}),
-    }
-    : undefined;
-  readOnlyMeta.set(proxy, { reason, opts: normalizedOpts });
   return registerEngineView(proxy, viewedEngine(base));
 }

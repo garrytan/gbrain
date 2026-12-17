@@ -106,6 +106,11 @@ export async function readWorktreeManifest(engine: RawSql, worktreeId: string): 
   return row?.manifest ?? null;
 }
 
+export async function readWorktreeOwnerReadOnly(engine: RawSql, worktreeId: string): Promise<{ owner_host_id: string; state: string } | null> {
+  const [row] = await engine.executeRaw<{ owner_host_id: string; state: string }>('SELECT owner_host_id,state FROM persistence_worktrees WHERE id=$1::uuid', [worktreeId]);
+  return row ?? null;
+}
+
 /** The content-receipt store over a transaction-bound engine. */
 export function sqlContentReceiptStore(tx: RawSql): ContentReceiptStore {
   return {
