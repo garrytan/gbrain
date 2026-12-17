@@ -212,7 +212,10 @@ export function atomicCopyFileSync(srcPath: string, destPath: string): void {
       const dstFd = openSync(tmpPath, 'wx', mode ?? 0o644);
       try {
         created = fstatSync(dstFd);
-        if (mode !== null) fchmodSync(dstFd, mode);
+        if (mode !== null) {
+          fchmodSync(dstFd, mode);
+          created = fstatSync(dstFd);
+        }
         const chunk = Buffer.allocUnsafe(64 * 1024);
         let bytesRead: number;
         while ((bytesRead = readSync(srcFd, chunk, 0, chunk.length, null)) > 0) {

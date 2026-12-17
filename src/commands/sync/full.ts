@@ -208,13 +208,10 @@ export async function performFullSync(
     reconcileResult = await reconcileFullSyncDeletes(engine, opts, { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit });
     // #12104: abort before advancing last_commit (and before applySyncFailureGate
     // acknowledges/auto-skips failures) when unreadable paths prevented checking
-    // live pages or non-ignored files. In --include-gitignored mode, unrelated
-    // ignored directories with zero live pages warn without wedging the anchor.
-    const holdAnchorForUnreadable = reconcileResult.uncheckable.length > 0
-      || importUnreadable.some(e => !e.isDir)
-      || (!opts.includeGitignored && importUnreadable.length > 0);
-    if (holdAnchorForUnreadable) throw new UnreadablePathsAbort();
-    if (importUnreadable.length > 0) serr(formatUncheckableWarning(importUnreadable, 'full sync'));
+    // live pages or walking non-excluded directories.
+    if (reconcileResult.uncheckable.length > 0 || importUnreadable.length > 0) {
+      throw new UnreadablePathsAbort();
+    }
     // Persist sync state so the next sync is incremental. Routed through
     // writeSyncAnchor so --source pins the right sources row.
     await writeSyncAnchor(engine, opts.sourceId, 'last_commit', headCommit, newestCommitMs(gitContextRoot), gitContextRoot);

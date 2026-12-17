@@ -153,7 +153,15 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   // nothing else to do still re-screens them, and clears holds of gone files.
   const sourceRootMode = scoped && slugRootMode === 'source-root';
   if (holds) {
-    planHoldRescreen(holds, { root: sourceRootMode ? syncScopeRoot : gitContextRoot, gitRoot: gitContextRoot, touched: new Set(), unreadableDirs: workingTreeUncheckable, selected: path => {
+    const holdUnreadableDirs = sourceRootMode
+      ? workingTreeUncheckable.map(u => {
+          if (u.isDir && (u.path === '.' || u.path === '' || u.path === syncScopeRelPath || syncScopeRelPath.startsWith(`${u.path}/`))) {
+            return { ...u, path: '' };
+          }
+          return { ...u, path: scopeRel(u.path) };
+        })
+      : workingTreeUncheckable;
+    planHoldRescreen(holds, { root: sourceRootMode ? syncScopeRoot : gitContextRoot, gitRoot: gitContextRoot, touched: new Set(), unreadableDirs: holdUnreadableDirs, selected: path => {
       const gitPath = sourceRootMode ? `${syncScopeRelPath}/${path}` : path;
       return inScope(gitPath) ? !excluded(gitPath) && isSelectedForRun(gitPath, syncOpts) : null;
     } });
@@ -1004,9 +1012,12 @@ async function resolveWorkingTreeScope(
     : wtSyncableTotal > 0;
 
   const workingTreeUncheckable = rawWorkingTreeUncheckable.filter(u => {
-    if (!inScope(u.path) || excluded(u.path)) return false;
-    if (u.isDir) return !excluded(`${u.path}/`);
-    return isSelectedForRun(u.path, syncOpts) || unsyncableReason(u.path, syncOpts) === 'malformed-path';
+    if (u.isDir) {
+      const isScopeAncestor = u.path === '.' || u.path === '' || (scoped && syncScopeRelPath.startsWith(`${u.path}/`));
+      if (isScopeAncestor) return true;
+      return inScope(u.path) && !excluded(u.path) && !excluded(`${u.path}/`);
+    }
+    return inScope(u.path) && !excluded(u.path) && (isSelectedForRun(u.path, syncOpts) || unsyncableReason(u.path, syncOpts) === 'malformed-path');
   });
   if (importWorkingTree && workingTreeUncheckable.length > 0) {
     serr(formatUncheckableWarning(workingTreeUncheckable, 'working-tree sync'));

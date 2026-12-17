@@ -9,7 +9,9 @@ import { OperationError, opError } from '../ops/contract.ts';
 import { managedForbiddenFlag, managedSyncFlagRefusal } from './managed-sync-flags.ts';
 import type { Action } from '../agent-output.ts';
 import type { RegistryCode } from '../error-registry.ts';
-import { buildDetachedWorkingTreeManifest, computeSyncDelta } from '../sync-delta.ts';
+import { buildDetachedWorkingTreeManifestWithUncheckable, computeSyncDelta } from '../sync-delta.ts';
+import { formatUncheckableWarning } from '../../commands/sync/uncheckable.ts';
+import { serr } from '../console-prefix.ts';
 import { confirmedSyncDelta, confirmRenameIdentities, explicitIdVeto, frontmatterIdentity, identityHeadDigest } from '../sync-rename-identity.ts';
 import { isSyncable, isSyncMetafile, isCodeFilePath, isImageFilePath, matchesAnyGlob, readMetafilePagesMode, resolveSlugForPath, slugifyPath, type DowngradedRename, type SyncManifest } from '../sync.ts';
 import { diskMetafileHeads, firstMetafileHead, gitMetafileHeads, listMetafileNamedBlobs, metafilePagePredicate, type GitMetafileHeads } from '../sync-metafile-pages.ts';
@@ -489,7 +491,26 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
     { commits: [target, source.last_commit], working });
   const originScope: SyncOriginScope = { sourceId, root, scope, slugMode };
   // #6729: inexact renames keep their page identity only when confirmed (an imported dirty tree reads its target side from the working tree).
-  const confirm = { sourceId, sourcePathOf: sourcePath }, built: SyncManifest = company ? { added: [], modified: [], deleted: [], renamed: [] } : buildDetachedWorkingTreeManifest(gitRoot);
+  const confirm = { sourceId, sourcePathOf: sourcePath };
+  const builtWt = company ? { manifest: { added: [], modified: [], deleted: [], renamed: [] } as SyncManifest, uncheckable: [] } : buildDetachedWorkingTreeManifestWithUncheckable(gitRoot);
+  const built: SyncManifest = builtWt.manifest;
+  if (working && builtWt.uncheckable.length > 0) {
+    const inScopeUncheckable = builtWt.uncheckable.filter(u =>
+      u.isDir
+        ? (u.path === '.' || u.path === '' || !scope || scope.startsWith(`${u.path}/`) || u.path === scope || u.path.startsWith(`${scope}/`))
+        : eligible(u.path),
+    );
+    if (inScopeUncheckable.length > 0) {
+      const warning = formatUncheckableWarning(inScopeUncheckable, 'working-tree sync');
+      serr(warning);
+      throw opError(
+        'file_unreadable',
+        `Working-tree sync for source ${sourceId} stopped because ${inScopeUncheckable.length} path(s) could not be checked on disk.`,
+        `Restore directory/file permissions or disk access and run gbrain sync --no-pull --source ${sourceId} again. No pages were deleted.`,
+        { reason: 'permission_denied', why: warning.trim() },
+      );
+    }
+  }
   const dirty = working ? await confirmRenameIdentities(engine, gitRoot, 'HEAD', null, built, confirm) : built;
   const delta = !opts.full && !walk && source.last_commit ? await confirmedSyncDelta(engine, gitRoot, source.last_commit, target, confirm) : null;
   const entries = new Map<string, SyncEntry>();

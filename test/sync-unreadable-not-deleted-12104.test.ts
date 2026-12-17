@@ -35,7 +35,8 @@ import {
 import { loadSyncFailures, recordFailures } from '../src/core/sync-failure-ledger.ts';
 import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
 import { collectSyncableFiles } from '../src/commands/import.ts';
-import { buildLosslessWorkingTreeManifest } from '../src/core/sync-delta.ts';
+import { buildDetachedWorkingTreeManifestWithUncheckable, buildLosslessWorkingTreeManifest } from '../src/core/sync-delta.ts';
+import { parseGitUnreadableDirs } from '../src/commands/sync/uncheckable.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const isNonRootPosix = process.platform !== 'win32' && (process.getuid?.() ?? 1) !== 0;
@@ -534,9 +535,67 @@ describe('#12104: unreadable directory does not soft-delete live pages', () => {
 
         const wt = await buildLosslessWorkingTreeManifest(f.repoPath);
         expect(wt.uncheckable?.some(e => e.path === 'untracked-locked' && e.isDir && e.code === 'EACCES')).toBe(true);
+        const det = buildDetachedWorkingTreeManifestWithUncheckable(f.repoPath);
+        expect(det.uncheckable.some(e => e.path === 'untracked-locked' && e.isDir && e.code === 'EACCES')).toBe(true);
       } finally {
         chmodSync(untrackedDir, 0o755);
       }
+    }
+
+    // Scoped git subdir: collectSyncableFiles on <repo>/docs resolves git toplevel + strips prefix.
+    const scopedDocs = join(f.repoPath, 'docs');
+    const scopedLocked = join(scopedDocs, "alice's-locked");
+    mkdirSync(scopedLocked, { recursive: true });
+    writeFileSync(join(scopedDocs, 'ok.md'), '---\ntype: note\ntitle: Ok\n---\n\nOk.\n');
+    commitAll(f.repoPath, 'add docs/ok.md');
+    writeFileSync(join(scopedLocked, 'secret.md'), '---\ntype: note\ntitle: Secret\n---\n\nBody.\n');
+    chmodSync(scopedLocked, 0o000);
+    try {
+      const scopedSeen: Array<{ path: string; code: string; isDir?: boolean }> = [];
+      collectSyncableFiles(scopedDocs, { strategy: 'markdown', onUnreadable: (e) => scopedSeen.push(e) });
+      expect(scopedSeen.some(e => e.path === "alice's-locked" && e.isDir && e.code === 'EACCES')).toBe(true);
+    } finally {
+      chmodSync(scopedLocked, 0o755);
+    }
+
+    // Root chmod 111: probeUncheckablePath checks resolvedRoot and parseGitUnreadableDirs handles '.' / './'.
+    const root111 = mkdtempSync(join(homeDir, 'root111-'));
+    writeFileSync(join(root111, 'top.md'), 'top');
+    chmodSync(root111, 0o111);
+    try {
+      expect(probeUncheckablePath(root111, 'top.md')?.code).toBe('EACCES');
+      const parsedDot = parseGitUnreadableDirs(root111, "warning: could not open directory './': Permission denied\n");
+      expect(parsedDot).toHaveLength(1);
+      expect(parsedDot[0]?.path).toBe('.');
+      expect(parsedDot[0]?.code).toBe('EACCES');
+    } finally {
+      chmodSync(root111, 0o755);
+    }
+  }, 120_000);
+
+  testChmod('sync --include-gitignored holds last_commit on new unreadable dir and byte-path holds survive chmod 000', async () => {
+    const f = await createFixture();
+    const stateBefore = await f.sourceState();
+    const newDir = join(f.repoPath, 'new-committed');
+    mkdirSync(newDir, { recursive: true });
+    writeFileSync(join(newDir, 'fresh.md'), '---\ntype: note\ntitle: Fresh\n---\n\nNew committed note.\n');
+    // Also add a tracked non-UTF-8 byte-path inside locked/ to verify delta.gone is filtered on EACCES.
+    writeFileSync(Buffer.concat([Buffer.from(join(f.lockedDir, 'caf')), Buffer.from([0xe9]), Buffer.from('.md')]), 'latin1');
+    commitAll(f.repoPath, 'add new-committed and byte-path file');
+
+    chmodSync(newDir, 0o000);
+    chmodSync(f.lockedDir, 0o000);
+    try {
+      const res = await f.sync({ full: true, includeGitignored: true });
+      expect(res.status).toBe('partial');
+      expect(res.reason).toBe('unreadable_paths');
+      expect((await f.sourceState()).last_commit).toBe(stateBefore.last_commit);
+
+      const wt = await buildLosslessWorkingTreeManifest(f.repoPath);
+      expect(wt.gone).toHaveLength(0);
+    } finally {
+      chmodSync(newDir, 0o755);
+      chmodSync(f.lockedDir, 0o755);
     }
   }, 120_000);
 });

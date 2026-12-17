@@ -14,7 +14,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { OperationError } from '../core/ops/contract.ts';
 import { importFile, importImageFile, isImageFilePath, type ImportResult } from '../core/import-file.ts';
 import { gitFirstCommitDates } from '../core/git-first-commit.ts';
-import { gitLsFiles, gitLsFilesWithStderr } from '../core/git-visible-files.ts';
+import { gitLsFiles, gitLsFilesWithStderr, gitWorktreeRootAndPrefix } from '../core/git-visible-files.ts';
 import { currentCompanyBrainSync, importCompanyBrainFile } from '../core/company-brain/profile.ts';
 import { loadConfig, gbrainPath } from '../core/config.ts';
 import { createProgress } from '../core/progress.ts';
@@ -1371,7 +1371,7 @@ function gitListSyncableFiles(
   if (listing === null) return null; // not a git work tree, or git not on PATH → FS-walk fallback
   const { stdout, stderr } = listing;
   if (stdout === '' && gitIgnoresDir(dir)) return null;
-  if (onUnreadable && stderr) { for (const d of parseGitUnreadableDirs(dir, stderr)) onUnreadable(d); }
+  if (onUnreadable && stderr) { const { toplevel, prefix } = gitWorktreeRootAndPrefix(dir); for (const d of parseGitUnreadableDirs(toplevel, stderr, prefix)) onUnreadable(d); }
   const files: string[] = [];
   const throughSymlink = createSymlinkAncestorGuard(dir, onUnreadable);
   for (const rel of stdout.split('\0')) {

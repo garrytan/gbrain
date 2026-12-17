@@ -72,6 +72,17 @@ export function gitLsFilesWithStderr(dir: string, args: string[]): GitLsFilesRes
   return result;
 }
 
+/** Resolve the enclosing git worktree toplevel and `dir`'s prefix relative to it (fallback: `dir`, `''`). */
+export function gitWorktreeRootAndPrefix(dir: string): { toplevel: string; prefix: string } {
+  const res = spawnSync('git', ['-C', dir, 'rev-parse', '--show-toplevel', '--show-prefix'], {
+    env: gitChildEnv({ LC_ALL: 'C' }),
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (res.error || res.status !== 0) return { toplevel: dir, prefix: '' };
+  const [toplevel = '', prefix = ''] = (res.stdout ?? '').split(/\r?\n/);
+  return { toplevel: toplevel || dir, prefix: prefix.replace(/\\/g, '/').replace(/\/+$/, '') };
+}
+
 /** `git -C <dir> ls-files <args>` stdout, or null when git fails (memoized inside withGitListingCache). */
 export function gitLsFiles(dir: string, args: string[]): string | null {
   return gitLsFilesWithStderr(dir, args)?.stdout ?? null;

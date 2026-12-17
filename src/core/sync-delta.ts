@@ -36,7 +36,8 @@ import { execFileBounded } from './bounded-child-exec.ts';
 import { buildSyncManifest, type SyncManifest } from './sync.ts';
 import { GIT_READ_ENV, gitChildEnv } from './git-env.ts';
 import { HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV } from './hardened-git.ts';
-import { classifyGitPathBytes, displayBytePath, type UnsupportedPathReason } from './sync-byte-paths.ts';
+import { bytePathHoldGone, classifyGitPathBytes, displayBytePath, encodeBytePathKey, type UnsupportedPathReason } from './sync-byte-paths.ts';
+import { gitLsFilesWithStderr } from './git-visible-files.ts';
 import { filterUncheckableWorkingTreeManifest, parseGitUnreadableDirs, type UncheckablePath } from '../commands/sync/uncheckable.ts';
 
 /** Runs a git subcommand in `repoPath` and returns trimmed stdout (throws on failure). */
@@ -95,21 +96,41 @@ export function mergeSyncManifests(into: SyncManifest, from: SyncManifest): Sync
  * dirty files there would re-introduce the #2139 phantom-cost class (the
  * --working-tree opt-in is deliberately not priced; see SyncOpts.workingTree).
  */
+export function buildDetachedWorkingTreeManifestWithUncheckable(
+  repoPath: string,
+  run: GitRunner = _gitRunner,
+): { manifest: SyncManifest; uncheckable: UncheckablePath[] } {
+  const raw = buildSyncManifest(run(repoPath, ['diff', '--name-status', '-M', 'HEAD']));
+  let untrackedRaw: string;
+  let unreadableDirs: UncheckablePath[] = [];
+  if (run === DEFAULT_GIT_RUNNER) {
+    const listing = gitLsFilesWithStderr(repoPath, ['--others', '--exclude-standard']);
+    untrackedRaw = listing?.stdout ?? '';
+    unreadableDirs = listing?.stderr ? parseGitUnreadableDirs(repoPath, listing.stderr) : [];
+  } else {
+    untrackedRaw = run(repoPath, ['ls-files', '--others', '--exclude-standard']);
+  }
+  const { manifest, uncheckable } = filterUncheckableWorkingTreeManifest(repoPath, raw, unreadableDirs);
+  const allUncheckable = unreadableDirs.length > 0 ? [...uncheckable, ...unreadableDirs] : uncheckable;
+  const untracked = untrackedRaw
+    .split('\n')
+    .filter(line => line.length > 0);
+  return {
+    manifest: {
+      added: unique([...manifest.added, ...untracked]),
+      modified: unique(manifest.modified),
+      deleted: unique(manifest.deleted),
+      renamed: manifest.renamed,
+    },
+    uncheckable: allUncheckable,
+  };
+}
+
 export function buildDetachedWorkingTreeManifest(
   repoPath: string,
   run: GitRunner = _gitRunner,
 ): SyncManifest {
-  const raw = buildSyncManifest(run(repoPath, ['diff', '--name-status', '-M', 'HEAD']));
-  const { manifest } = filterUncheckableWorkingTreeManifest(repoPath, raw);
-  const untracked = run(repoPath, ['ls-files', '--others', '--exclude-standard'])
-    .split('\n')
-    .filter(line => line.length > 0);
-  return {
-    added: unique([...manifest.added, ...untracked]),
-    modified: unique(manifest.modified),
-    deleted: unique(manifest.deleted),
-    renamed: manifest.renamed,
-  };
+  return buildDetachedWorkingTreeManifestWithUncheckable(repoPath, run).manifest;
 }
 
 export type SyncDeltaResult =
@@ -302,7 +323,21 @@ export async function buildLosslessWorkingTreeManifest(repoPath: string): Promis
     othersOut = await run(repoPath, ['ls-files', '-z', '--others', '--exclude-standard']);
   }
   const { manifest: checked, uncheckable } = filterUncheckableWorkingTreeManifest(repoPath, delta.manifest, unreadableDirs);
-  const allUncheckable = unreadableDirs.length > 0 ? [...uncheckable, ...unreadableDirs] : uncheckable;
+  const allUncheckable = unreadableDirs.length > 0 ? [...uncheckable, ...unreadableDirs] : [...uncheckable];
+  // #12104: gate byte-path deletions (delta.gone) on confirmed missingness so
+  // unsupported_path holds inside unreadable dirs are never cleared prematurely.
+  const confirmedGone: Buffer[] = [];
+  for (const raw of delta.gone) {
+    if (bytePathHoldGone(repoPath, encodeBytePathKey(raw)) === true) {
+      confirmedGone.push(raw);
+    } else {
+      allUncheckable.push({
+        path: displayBytePath(raw),
+        code: 'EACCES',
+        message: 'byte-path could not be confirmed missing on disk',
+      });
+    }
+  }
   for (const raw of splitNul(othersOut)) {
     if (raw.length === 0) continue;
     const parsed = classifyGitPathBytes(raw);
@@ -311,6 +346,7 @@ export async function buildLosslessWorkingTreeManifest(repoPath: string): Promis
   }
   return {
     ...delta,
+    gone: confirmedGone,
     manifest: { ...checked, added: unique(checked.added), modified: unique(checked.modified), deleted: unique(checked.deleted) },
     ...(allUncheckable.length > 0 ? { uncheckable: allUncheckable } : {}),
   };

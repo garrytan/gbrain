@@ -102,7 +102,7 @@ export function probeUncheckablePath(
   if (!fullPath) return null;
   const resolvedRoot = resolve(root);
   const relParts = relative(resolvedRoot, fullPath).split(sep).filter(Boolean);
-  const ancestorDirs: string[] = [];
+  const ancestorDirs: string[] = [resolvedRoot];
 
   // Walk intermediate directory components first so symlinks are never followed out of root.
   let cur = resolvedRoot;
@@ -141,24 +141,42 @@ export function probeUncheckablePath(
   }
 }
 
-const GIT_UNREADABLE_DIR_RE = /^warning:\s+could not open directory '([^']+)':\s*(.*)$/i;
+const GIT_UNREADABLE_DIR_RE = /^warning:\s+could not open directory '(.+)':\s*(.*)$/i;
 
 /**
  * Parse `git ls-files --others` stderr warnings (run with `LC_ALL=C`) for
  * unreadable directories (e.g. `chmod 111` / `chmod 000` dirs containing
  * untracked files where git exits 0 after printing a warning).
+ *
+ * When `scopePrefix` (relative to `repoRoot`, e.g. `'docs'`) is supplied,
+ * probes happen under `repoRoot` and emitted paths are relativized to the scope
+ * (enclosing ancestors / root map to `''`; unrelated sibling dirs are ignored).
  */
-export function parseGitUnreadableDirs(repoRoot: string, stderr: string): UncheckablePath[] {
+export function parseGitUnreadableDirs(repoRoot: string, stderr: string, scopePrefix = ''): UncheckablePath[] {
   if (!stderr) return [];
+  const normScope = normalizeSlash(scopePrefix);
   const seen = new Set<string>();
   const out: UncheckablePath[] = [];
   for (const rawLine of stderr.split(/\r?\n/)) {
     const match = GIT_UNREADABLE_DIR_RE.exec(rawLine.trim());
     if (!match) continue;
-    const norm = normalizeSlash(match[1]!);
-    if (!norm || seen.has(norm)) continue;
-    seen.add(norm);
-    const fullDir = lexicalPathUnderRoot(repoRoot, norm);
+    const rawDir = match[1]!.replace(/\\/g, '/').replace(/\/+$/, '');
+    const isRootDir = rawDir === '' || rawDir === '.';
+    const norm = isRootDir ? '.' : normalizeSlash(rawDir);
+    if (!norm) continue;
+    let emitted = norm;
+    if (normScope) {
+      if (isRootDir || norm === normScope || normScope.startsWith(`${norm}/`)) {
+        emitted = '';
+      } else if (norm.startsWith(`${normScope}/`)) {
+        emitted = norm.slice(normScope.length + 1);
+      } else {
+        continue;
+      }
+    }
+    if (seen.has(emitted)) continue;
+    seen.add(emitted);
+    const fullDir = isRootDir ? resolve(repoRoot) : lexicalPathUnderRoot(repoRoot, norm);
     let code = 'EACCES';
     let message = match[2] || rawLine.trim();
     if (fullDir) {
@@ -172,7 +190,7 @@ export function parseGitUnreadableDirs(repoRoot: string, stderr: string): Unchec
         message = errorMessageOf(err);
       }
     }
-    out.push({ path: norm, code, message, isDir: true });
+    out.push({ path: emitted, code, message, isDir: true });
   }
   return out;
 }
