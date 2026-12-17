@@ -251,7 +251,6 @@ async function runDirectConcurrentDdl(
   const cancelPool = dedicated ? pool : (pgEngine.sql && pgEngine.sql !== pool ? pgEngine.sql : pool);
   let conn: DirectReservedConn | null = null;
   let timeoutSet = false;
-  let lockTimeoutSet = false;
   let resetFailed = false;
   let backendPid: number | null = null;
   let onAbort: (() => void) | undefined;
@@ -290,15 +289,6 @@ async function runDirectConcurrentDdl(
         return { directConnectionUsed: true, timedOut: true };
       }
     }
-    if (boundedMs !== undefined) {
-      const lockMs = Math.min(10_000, boundedMs);
-      try {
-        await conn.unsafe(`SET lock_timeout = '${lockMs}ms'`);
-        lockTimeoutSet = true;
-      } catch {
-        // silent-read-ok: best-effort lock_timeout guard alongside statement_timeout
-      }
-    }
     if (opts.signal?.aborted) {
       return { directConnectionUsed: true, timedOut: true };
     }
@@ -306,8 +296,7 @@ async function runDirectConcurrentDdl(
       await conn.unsafe(sql);
       return { directConnectionUsed: true, timedOut: false };
     } catch (error) {
-      const code = getCode(error);
-      if ((boundedMs !== undefined || opts.signal?.aborted) && (isStatementTimeoutError(error) || code === '57014' || code === '55P03')) {
+      if ((boundedMs !== undefined || opts.signal?.aborted) && (isStatementTimeoutError(error) || getCode(error) === '57014')) {
         return { directConnectionUsed: true, timedOut: true };
       }
       throw error;
@@ -315,10 +304,9 @@ async function runDirectConcurrentDdl(
   } finally {
     if (opts.signal && onAbort) opts.signal.removeEventListener('abort', onAbort);
     if (conn) {
-      if (!dedicated && (timeoutSet || lockTimeoutSet)) {
+      if (!dedicated && timeoutSet) {
         try {
-          if (timeoutSet) await conn.unsafe('RESET statement_timeout');
-          if (lockTimeoutSet) await conn.unsafe('RESET lock_timeout');
+          await conn.unsafe('RESET statement_timeout');
         } catch {
           resetFailed = true;
         }
