@@ -110,13 +110,29 @@ including with `--force`. Repeat the same put with `--source-id <holder>`
 to target the existing page, or name the intended target explicitly to
 create a separate copy. `gbrain put-pages` applies the same check to each
 page (a refused page is reported in the receipt and the other pages are
-still written), and `begin_page_upload` with mode `create` and
-`commit_page_upload` apply it to a new page. `commit_page_upload` takes no
+still written). Unsourced local `edit_page`, `append_page`, and
+`begin_page_upload` (mode `create`, plus `replace` or `append` when the
+target page is absent live in the implicit source) and `commit_page_upload`
+apply the same check; for `edit_page`, `append_page`, and non-create
+`begin_page_upload`, it also refuses when multiple other readable sources hold
+the slug live so you can name the canonical target (`--source-id` for
+`edit`, `--source` for `append`). `commit_page_upload` takes no
 source of its own, so to commit a deliberate separate copy name the source
 again with the global `--source <id>` flag. A commit writes to the source
 fixed when the upload began, so running it from inside a source's checkout
 does not count as naming a source; only the flag, `GBRAIN_SOURCE` or a
 `.gbrain-source` file does.
+
+In addition, an unsourced local mutating CLI command (`put`, `edit`,
+`append`, `call`, or `sync`) run from a secondary clone (full or sparse) that
+shares a normalized Git `origin` with a registered canonical source—and
+explicit-path `gbrain sync --repo`, `gbrain import`, or `sync_brain` with
+`repo` targeting such a clone or linked worktree—refuses before writing with
+`invalid_params` (`noncanonical_sparse_checkout` or
+`noncanonical_duplicate_checkout`). Ordinary non-sparse linked code-repo Git
+worktrees and read-only, code, or storage-manifest mirror sources stay
+unblocked when resolving from the ambient working directory; `gbrain import
+--allow-noncanonical-root` overrides the check deliberately.
 
 ## Federation flag
 

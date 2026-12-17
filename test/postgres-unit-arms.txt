@@ -158,6 +158,7 @@ test/duplicate-import-and-search-source-gst4957.test.ts
 test/edge-whitespace-twins.test.ts
 test/effect-commit-moved-head.test.ts
 test/embed-once-per-content-version.serial.test.ts
+test/embed-spend-hardening-12058.test.ts
 test/embed-stale-images-managed-6529.test.ts
 test/embedding-bare-model-label-8533.test.ts
 test/embedding-completion-atomic.serial.test.ts
@@ -550,6 +551,7 @@ test/graduation-target.test.ts
 test/graduation-verify-sync-freshness.test.ts
 test/graduation-verify.test.ts
 test/grandfather-managed.test.ts
+test/gst-7048-sparse-canonical-routing.test.ts
 test/guard-ledger-recreate-errors.test.ts
 test/guest-notes-scoped-role.test.ts
 test/harness-skills-epoch.test.ts
@@ -985,6 +987,7 @@ test/purge-age-coordinated.test.ts
 test/purge-context-facts-8859.test.ts
 test/purge-cross-source-rederive-10924.test.ts
 test/purge-deleted-overlong-filename-11404.test.ts
+test/purge-derived-facts-resurrection-12022.test.ts
 test/purge-expires-page-facts.test.ts
 test/purge-fact.test.ts
 test/purge-global-marker.test.ts

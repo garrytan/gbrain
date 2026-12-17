@@ -41,8 +41,10 @@ export function isUnsourcedLocalPut(ctx: Pick<OperationContext, 'remote' | 'loca
   return ctx.remote === false && ctx.localSourceImplicit === true && (uploadCommit || ctx.localSourceFromCheckout !== true) && p.source_id === undefined;
 }
 
-/** Operations whose put a run from inside a source's checkout names (commit_page_upload is not one: see isUnsourcedLocalPut). */
-const FORK_CHECKED_OPERATIONS = new Set(['put_page', 'put_pages', 'begin_page_upload']);
+export type UnsourcedWriteOp = 'put_page' | 'edit_page' | 'append_page';
+
+/** Operations whose write a run from inside a source's checkout names (commit_page_upload is not one: see isUnsourcedLocalPut). */
+const FORK_CHECKED_OPERATIONS = new Set(['put_page', 'put_pages', 'edit_page', 'append_page', 'begin_page_upload']);
 
 /**
  * The live owner resolves the cwd tier for a CLI caller; true when `sourceId` is the source whose checkout contains
@@ -52,33 +54,71 @@ export async function sourceNamedByCheckout(engine: BrainEngine, operation: stri
   return FORK_CHECKED_OPERATIONS.has(operation) && await resolveRegisteredLocalPathSource(engine, cwd) === sourceId;
 }
 
-/** The one other source in `readable` holding a live page at `slug` while `target` holds no row for it; null otherwise. */
-export async function forkedFromSource(engine: BrainEngine, target: string, slug: string,
-  opts: { targetHasRow?: boolean; readable?: (sourceId: string) => boolean } = {}): Promise<string | null> {
-  const hasRow = opts.targetHasRow ?? !!(await engine.readPageSnapshot(slug, { sourceId: target, includeDeleted: true }));
-  if (hasRow) return null;
+/** Other active readable sources holding a live page at `slug` while `target` holds no matching row for it. */
+export async function otherSourcesHoldingSlug(engine: BrainEngine, target: string, slug: string,
+  opts: { targetHasRow?: boolean; includeDeletedInTarget?: boolean; readable?: (sourceId: string) => boolean } = {}): Promise<string[]> {
+  const hasRow = opts.targetHasRow ?? (opts.includeDeletedInTarget === false
+    ? Boolean(await engine.readPageSnapshot(slug, { sourceId: target }))
+    : Boolean(await engine.readPageSnapshot(slug, { sourceId: target, includeDeleted: true })));
+  if (hasRow) return [];
   const holders: string[] = [];
   for (const source of await engine.listAllSources()) {
     if (source.id === target || opts.readable?.(source.id) === false) continue;
     if (await engine.readPageSnapshot(slug, { sourceId: source.id })) holders.push(source.id);
   }
+  return holders;
+}
+
+/** The one other source in `readable` holding a live page at `slug` while `target` holds no row for it; null otherwise. */
+export async function forkedFromSource(engine: BrainEngine, target: string, slug: string,
+  opts: { targetHasRow?: boolean; readable?: (sourceId: string) => boolean } = {}): Promise<string | null> {
+  const holders = await otherSourcesHoldingSlug(engine, target, slug, opts);
   return holders.length === 1 ? holders[0]! : null;
 }
 
-/** The refusal for an unsourced put that would fork `slug` out of `holder` into `target`. */
-export function unsourcedForkRefusal(slug: string, holder: string, target: string, force: boolean) {
-  const retry = ['gbrain', 'put', slug, '--source-id', holder, ...(force ? ['--force'] : [])];
+/** The refusal for an unsourced local write (`put_page`, `edit_page`, `append_page`) whose slug lives in `holder` rather than `target`. */
+export function unsourcedForkRefusal(slug: string, holder: string, target: string, force: boolean, op: UnsourcedWriteOp = 'put_page') {
+  const fix = {
+    ...readFix(`Reads the existing page in source ${holder} before writing it there.`,
+      { argv: ['gbrain', 'get', '--source', holder, '--', slug], mcp: { tool: 'get_page', arguments: { slug, source_id: holder } } }),
+    verify: { argv: ['gbrain', 'get', '--source', holder, '--', slug], mcp: { tool: 'get_page', arguments: { slug, source_id: holder } } },
+  };
+  if (op === 'put_page') {
+    const retry = ['gbrain', 'put', slug, '--source-id', holder, ...(force ? ['--force'] : [])];
+    return opError('invalid_params',
+      `Page ${slug} lives in source ${holder}. This put names no source, so it would write a second copy to source ${target}. `
+        + `To update the page in ${holder}, run the same put with its source: ${retry.join(' ')}`,
+      `To create a separate page in ${target} instead, pass --source-id ${target}.`, {
+        detail: 'slug_in_other_source',
+        why: `A put without --source-id writes to the source gbrain picks for this brain (source ${target} now), not to the source that already holds the page. `
+          + 'A copy in another source would shadow the original on an unscoped get, while the original (and its file) kept the old text.',
+        fix,
+      });
+  }
+  const verb = op === 'edit_page' ? 'edit' : 'append';
+  const flag = op === 'append_page' ? '--source' : '--source-id';
   return opError('invalid_params',
-    `Page ${slug} lives in source ${holder}. This put names no source, so it would write a second copy to source ${target}. `
-      + `To update the page in ${holder}, run the same put with its source: ${retry.join(' ')}`,
-    `To create a separate page in ${target} instead, pass --source-id ${target}.`, {
+    `Page ${slug} lives in source ${holder}, not in source ${target}. This ${verb} names no source, so it resolved to source ${target} where ${slug} does not exist. `
+      + `To update the canonical page in ${holder}, run the same ${verb} with ${flag} ${holder}.`,
+    `Read the page in source ${holder} with gbrain get --source ${holder} -- ${slug}, then rerun ${verb} with ${flag} ${holder}.`, {
       detail: 'slug_in_other_source',
-      why: `A put without --source-id writes to the source gbrain picks for this brain (source ${target} now), not to the source that already holds the page. `
-        + 'A copy in another source would shadow the original on an unscoped get, while the original (and its file) kept the old text.',
+      why: `An unsourced ${verb} targets the implicit source (${target}), where ${slug} does not exist, while ${slug} lives in source ${holder}.`,
+      fix,
+    });
+}
+
+function unsourcedAmbiguousSourceRefusal(slug: string, holders: string[], target: string, op: 'edit_page' | 'append_page') {
+  const verb = op === 'edit_page' ? 'edit' : 'append';
+  const flag = op === 'append_page' ? '--source' : '--source-id';
+  const listed = holders.join(', ');
+  return opError('invalid_params',
+    `Page ${slug} does not exist in source ${target}; it lives in multiple other sources (${listed}). This ${verb} names no source, so specify which canonical source to update with ${flag}.`,
+    `Choose one of ${listed} and pass ${flag} (for example gbrain get --source ${holders[0]} -- ${slug}).`, {
+      detail: 'slug_in_other_source',
+      why: `An unsourced ${verb} resolved to implicit source ${target}, where ${slug} does not exist, while multiple other sources hold live copies.`,
       fix: {
-        ...readFix(`Reads the existing page in source ${holder} before writing it there.`,
-          { argv: ['gbrain', 'get', '--source', holder, '--', slug], mcp: { tool: 'get_page', arguments: { slug, source_id: holder } } }),
-        verify: { argv: ['gbrain', 'get', '--source', holder, '--', slug], mcp: { tool: 'get_page', arguments: { slug, source_id: holder } } },
+        ...readFix('Lists registered sources so you can pick the canonical target source.', { argv: ['gbrain', 'sources', 'list', '--json'] }),
+        verify: { argv: ['gbrain', 'sources', 'list', '--json'] },
       },
     });
 }
@@ -93,32 +133,63 @@ async function localGrant(engine: BrainEngine): Promise<LocalGrant | null> {
   }
 }
 
+/** Restricted source set for the host local_cli writer grant; null when unrestricted or unregistered, empty set (fail closed) on verification error. */
+export async function localWriterAllowedSourceIds(engine: BrainEngine): Promise<ReadonlySet<string> | null> {
+  if (!engine?.capabilities || !hasCapability(engine, 'persistence_journal')) return null;
+  try {
+    const grant = await localGrant(engine);
+    return grant && !grant.sourceIds.includes('*') ? new Set(grant.sourceIds) : null;
+  } catch { // silent-read-ok: revoked, tampered, or unreadable local writer registration fails closed to empty set
+    return new Set<string>();
+  }
+}
+
+/** Restricted source set for a direct stdio local writer; returns 'unregistered' when no stdio writer is registered yet, null when unrestricted, or empty set on verification failure. */
+export async function stdioWriterAllowedSourceIds(engine: BrainEngine): Promise<ReadonlySet<string> | null | 'unregistered'> {
+  const verified = currentVerifiedLocalWriter();
+  if (verified) return verified.grant.sourceIds.includes('*') ? null : new Set(verified.grant.sourceIds);
+  if (!engine?.capabilities || !hasCapability(engine, 'persistence_journal')) return 'unregistered';
+  try {
+    const grant = (await verifyLocalWriter(engine, await readLocalWriter(engine, 'stdio'))).grant;
+    return grant.sourceIds.includes('*') ? null : new Set(grant.sourceIds);
+  } catch (error) {
+    if (error instanceof OperationError && error.code === 'writer_registration_required') return 'unregistered';
+    return new Set<string>();
+  }
+}
+
 /**
  * Refuses an unsourced local put that would fork a page living in exactly one other source.
  * `admitted` comes from the durable write path, after the write authority and the replay check, with whether the
  * target already has a row; without it (a dry run, which has no admission) a slug-restricted writer is left alone.
  */
 export async function assertUnsourcedPutKeepsSource(ctx: OperationContext, target: string, p: Record<string, unknown>,
-  admitted?: { targetHasRow: boolean; uploadCommit?: true }): Promise<void> {
+  admitted?: { targetHasRow?: boolean; uploadCommit?: true; operation?: UnsourcedWriteOp }): Promise<void> {
   if (!isUnsourcedLocalPut(ctx, p, admitted?.uploadCommit === true) || typeof p.slug !== 'string') return;
   let slug: string;
   try { slug = validateSlug(p.slug); } catch { return; } // the write path refuses a bad slug with its own message
+  const operation = admitted?.operation ?? 'put_page';
   // An engine without persistence_journal (Rust) has no local-writer grants and no stored requests to consult.
   const grant = hasCapability(ctx.engine, 'persistence_journal') ? await localGrant(ctx.engine) : null;
   const covers = (sourceId: string) => grant === null || grant.sourceIds.includes('*') || grant.sourceIds.includes(sourceId);
-  if (!covers(target) || (admitted === undefined && grant?.slugPrefixes?.length)) return; // the write authority answers these
-  const holder = await forkedFromSource(ctx.engine, target, slug, { targetHasRow: admitted?.targetHasRow, readable: covers });
-  if (holder !== null) throw unsourcedForkRefusal(slug, holder, target, p.force === true);
+  if (!covers(target) || (admitted?.targetHasRow === undefined && grant?.slugPrefixes?.length)) return; // the write authority answers these
+  const holders = await otherSourcesHoldingSlug(ctx.engine, target, slug, {
+    targetHasRow: admitted?.targetHasRow,
+    includeDeletedInTarget: operation === 'put_page',
+    readable: covers,
+  });
+  if (holders.length === 1) throw unsourcedForkRefusal(slug, holders[0]!, target, p.force === true, operation);
+  if (holders.length > 1 && operation !== 'put_page') throw unsourcedAmbiguousSourceRefusal(slug, holders, target, operation);
 }
 
 /**
- * The check a put makes before admission: a dry run and an engine with no persistence journal have no admission to
- * hold it, so they refuse here (and a dry run previews the routing-flip notice, which a real put prints once it landed).
+ * The check a write makes before admission: a dry run and an engine with no persistence journal have no admission to
+ * hold it, so they refuse here (and a put dry run previews the routing-flip notice, which a real put prints once it landed).
  */
-export async function guardUnsourcedPutEarly(ctx: OperationContext, target: string, p: Record<string, unknown>): Promise<void> {
+export async function guardUnsourcedPutEarly(ctx: OperationContext, target: string, p: Record<string, unknown>, operation: UnsourcedWriteOp = 'put_page'): Promise<void> {
   if (!ctx.dryRun && hasCapability(ctx.engine, 'persistence_journal')) return;
-  await assertUnsourcedPutKeepsSource(ctx, target, p);
-  if (ctx.dryRun) await noteSuppressedSourceFlip(ctx, target, p);
+  await assertUnsourcedPutKeepsSource(ctx, target, p, { operation });
+  if (ctx.dryRun && operation === 'put_page') await noteSuppressedSourceFlip(ctx, target, p);
 }
 
 /**

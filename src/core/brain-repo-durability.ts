@@ -29,7 +29,7 @@ import { assertManagedFilesystemWrite, hasFilesystemPublication, managedFilesyst
  */
 
 import {
-  existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync, rmSync, statSync, renameSync, appendFileSync, realpathSync, readdirSync,
+  existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync, rmSync, statSync, renameSync, appendFileSync, realpathSync, readdirSync, openSync, readSync, closeSync,
 } from 'fs';
 import { join, dirname, relative, isAbsolute, sep } from 'path';
 import { execFileSync, execSync } from './spawn.ts';
@@ -731,6 +731,8 @@ export interface PushLogOutcome {
   detail: string;
   /** UTC timestamp parsed from the log line, when found. */
   at?: string;
+  /** Where the outcome came from; integrate_conflict is per-repo and never expires by push-log recency. */
+  source?: 'integrate_conflict' | 'credential_refused' | 'push_log';
 }
 
 const PUSH_LOG_OK = /^(\S+) \[push\] (?:ok|ok-after-rebase|ok-after-merge|ok-already-on-remote) (\S+)\b/;
@@ -764,6 +766,7 @@ export function appendPushLog(kind: PushLogKind, branch: string, sha: string, de
   } catch { /* best-effort */ }
 }
 const PUSH_LOG_LOCK_TIMEOUT = /^(\S+) \[push\] lock-timeout (\S+)\b/;
+const PUSH_LOG_TAIL_BYTES = 64 * 1024;
 
 /**
  * Best-effort read of the most recently logged push outcome for `branch`,
@@ -782,7 +785,7 @@ const PUSH_LOG_LOCK_TIMEOUT = /^(\S+) \[push\] lock-timeout (\S+)\b/;
 export function getLastPushOutcome(branch: string, repo?: string): PushLogOutcome {
   const conflict = repo ? readIntegrateConflict(repo) : null;
   if (conflict && conflict.branch === branch) {
-    return { status: 'needs_attention', at: conflict.at,
+    return { status: 'needs_attention', at: conflict.at, source: 'integrate_conflict',
       detail: `unresolved integrate_conflict on ${branch} (${conflict.paths.join(', ')}): run gbrain git commit-push --push-only --expect-remote ${String(conflict.remote).slice(0, 12)} --resolve <path>=ours|theirs` };
   }
   const refused = repo ? readCredentialRefusal(repo) : null;
@@ -796,7 +799,19 @@ export function getLastPushOutcome(branch: string, repo?: string): PushLogOutcom
 
   let lines: string[];
   try {
-    lines = readFileSync(log, 'utf-8').split('\n');
+    const size = statSync(log).size;
+    if (size <= PUSH_LOG_TAIL_BYTES) {
+      lines = readFileSync(log, 'utf-8').split('\n');
+    } else {
+      const fd = openSync(log, 'r');
+      const buf = Buffer.alloc(PUSH_LOG_TAIL_BYTES);
+      try {
+        const read = readSync(fd, buf, 0, buf.length, size - PUSH_LOG_TAIL_BYTES);
+        const text = buf.toString('utf-8', 0, read);
+        const nl = text.indexOf('\n');
+        lines = (nl === -1 ? text : text.slice(nl + 1)).split('\n');
+      } finally { closeSync(fd); }
+    }
   } catch (e) {
     return { status: 'unknown', detail: `push log unreadable: ${(e as Error).message}` };
   }

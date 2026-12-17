@@ -187,9 +187,10 @@ limit.
 
 ## `--force`
 
-`--force` bypasses durable outcome selection and clears the page checkpoint.
-It still uses delete-first replay, strict extraction outcomes, advisory locks,
-and snapshot verification. Force means "recompute" rather than "relax safety."
+`--force` bypasses durable outcome selection, ignores saved mid-page segment
+progress, and clears the page checkpoint. It still uses delete-first replay,
+strict extraction outcomes, advisory locks, and snapshot verification. Force
+means "recompute" rather than "relax safety."
 
 ## Operator signals
 
@@ -218,11 +219,19 @@ try a declined window again. A page where every window and half declined
 stays unfinished (`failed_pages`), so the next run tries it again. Any other
 window failure still fails the whole page.
 
-The result also exposes separate durable-outcome and failure counters:
+The result also exposes separate durable-outcome, partial-progress, and failure
+counters:
 
 - `pages_skipped_completed`
 - `pages_skipped_non_extractable`
 - `pages_marked_non_extractable`
+- `pages_partial` — pages that saved resumable per-segment progress in
+  `page_segment_derivations` after stopping mid-page on an early stop, an abort
+  signal, or `--segment-limit` (anchoring new-page facts to
+  `facts.source_window` and staging re-extraction rows off-table until full
+  completion so prior facts stay intact; stale progress invalidates
+  automatically when the page body, sidecar, visibility, or extraction context
+  changes)
 - `pages_failed`
 
 The CLI aggregates these across sources. The autopilot backfill phase includes
@@ -240,9 +249,11 @@ gbrain extract-conversation-facts --source-id default --dry-run --limit 10 --wor
 
 Dry-run reports segmentation and skip reasons without calling the parser
 fallback, fact extractor, or embedding provider. It does not write facts,
-durable outcomes, checkpoints, receipt pages, or extraction rollups. Normal
-source checks and transient advisory-lock handling still apply. The preview
-does not estimate how many facts a later model call would return.
+durable outcomes, checkpoints, receipt pages, or extraction rollups. When a page
+has valid saved mid-page progress and `--force` is not set, dry-run counts and
+estimates only the remaining uncompleted segments. Normal source checks and
+transient advisory-lock handling still apply. The preview does not estimate how
+many facts a later model call would return.
 
 ### Verify durable outcomes
 

@@ -57,6 +57,14 @@ import { describe, it, expect, beforeAll, afterAll } from 'bun:test';
 import { heapSize } from 'bun:jsc';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { measureWithoutSteal } from './helpers/hypervisor-steal.ts';
+import {
+  computeAttemptMetrics,
+  percentile,
+  roundMs,
+  writeEntityCardPerfReceipt,
+  type EntityCardPerfReceipt,
+  type PerfAttemptMetrics,
+} from './helpers/perf-receipt.ts';
 import { buildEntityCard } from '../src/core/verbs/entity-card.ts';
 import {
   assembleContextPack,
@@ -75,10 +83,11 @@ const WARMUP = 20;
 const MEASURED = 200;
 const TARGET_ENTITIES = 50; // pages the measured calls rotate over
 
-const P99_BUDGET_MS = 100 * (Number(process.env.GBRAIN_TEST_PERF_BUDGET_MULTIPLIER) || 1);
+const BUDGET_MULTIPLIER = Number(process.env.GBRAIN_TEST_PERF_BUDGET_MULTIPLIER) || 1;
+const P99_BUDGET_MS = 100 * BUDGET_MULTIPLIER;
 // v0.45.7 boundary verbs — MEMORY_VERBS_v1.md promises "zero-LLM, sub-second"
 // for context_pack and delta; same multiplier convention as the entity gate.
-const BOUNDARY_P99_BUDGET_MS = 1000 * (Number(process.env.GBRAIN_TEST_PERF_BUDGET_MULTIPLIER) || 1);
+const BOUNDARY_P99_BUDGET_MS = 1000 * BUDGET_MULTIPLIER;
 const BOUNDARY_WARMUP = 10;
 const BOUNDARY_MEASURED = 100; // p99 index 98 — second-largest, not the raw max
 // context_pack: 3 separated passes over 34 rotated 8-entity windows (102 calls,
@@ -147,10 +156,19 @@ function slowest(samples: Sample[]): string {
     .map(s => `${s.name} wall=${s.wall.toFixed(1)} cpu=${s.cpu.toFixed(1)} heapΔ=${s.heapDeltaMB.toFixed(1)}MB steal=${s.steal.join('/')}`).join(' | ');
 }
 
-function percentile(sorted: number[], p: number): number {
-  const idx = Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1);
-  return sorted[Math.max(0, idx)];
-}
+const perfReceipt: EntityCardPerfReceipt = {
+  schema_version: 1,
+  file: 'test/entity-card-perf.slow.test.ts',
+  generated_at: new Date().toISOString(),
+  budget_multiplier: BUDGET_MULTIPLIER,
+  corpus: {
+    pages: PAGES,
+    links: LINKS,
+    aliases: ALIASES,
+    facts: FACTS,
+  },
+  gates: {},
+};
 
 beforeAll(async () => {
   engine = new PGLiteEngine();
@@ -325,6 +343,7 @@ describe('entity verb with referenced_by (entity recall)', () => {
     const PASSES = 3;
     const best: Sample[] = [];
     const passP99s: number[] = [];
+    const attempts: PerfAttemptMetrics[] = [];
     for (let pass = 0; pass < PASSES; pass++) {
       const passRuns: Sample[] = [];
       for (let i = 0; i < MEASURED; i++) {
@@ -333,20 +352,43 @@ describe('entity verb with referenced_by (entity recall)', () => {
         passRuns.push(reading);
         if (pass === 0 || reading.cpu < best[i]!.cpu) best[i] = reading;
       }
-      passP99s.push(percentile(passRuns.map(r => r.cpu).sort((a, b) => a - b), 99));
+      const attempt = computeAttemptMetrics(pass + 1, passRuns);
+      attempts.push(attempt);
+      passP99s.push(attempt.cpu_p99_ms);
     }
     // eslint-disable-next-line no-console
     console.log(`[entity-recall-perf] slowest: ${slowest(best)}`);
     const samples = best.map(r => r.cpu).sort((a, b) => a - b);
     const walls = best.map(r => r.wall).sort((a, b) => a - b);
     const p50 = percentile(samples, 50);
+    const p95 = percentile(samples, 95);
     const p99 = percentile(samples, 99);
+    const wallP50 = percentile(walls, 50);
+    const wallP95 = percentile(walls, 95);
+    const wallP99 = percentile(walls, 99);
     // eslint-disable-next-line no-console
     console.log(
       `[entity-recall-perf] ordinary entity+references cpu p50=${p50.toFixed(2)}ms p99=${p99.toFixed(2)}ms ` +
       `(best of ${PASSES} passes: raw p99s=${passP99s.map(v => `${v.toFixed(1)}ms`).join('/')}; ` +
-      `wall p99=${percentile(walls, 99).toFixed(2)}ms) | budget=${P99_BUDGET_MS}ms`,
+      `wall p99=${wallP99.toFixed(2)}ms) | budget=${P99_BUDGET_MS}ms`,
     );
+    perfReceipt.gates.entity_recall_ordinary = {
+      gate: 'entity_recall_ordinary',
+      suite: 'entity verb with referenced_by (entity recall)',
+      sample_count: MEASURED,
+      passes: PASSES,
+      cpu_p50_ms: roundMs(p50),
+      cpu_p95_ms: roundMs(p95),
+      cpu_p99_ms: roundMs(p99),
+      wall_p50_ms: roundMs(wallP50),
+      wall_p95_ms: roundMs(wallP95),
+      wall_p99_ms: roundMs(wallP99),
+      attempts,
+      threshold_ms: P99_BUDGET_MS,
+      passed: p99 < P99_BUDGET_MS,
+    };
+    perfReceipt.generated_at = new Date().toISOString();
+    writeEntityCardPerfReceipt(perfReceipt);
     expect(p99).toBeLessThan(P99_BUDGET_MS);
   }, 300_000);
 
@@ -427,6 +469,7 @@ describe('context_pack p99 latency gate (v0.45.7 ambient recall)', () => {
     // and keep the lowest-CPU reading per slot, matching the entity-recall gate above.
     const best: Sample[] = [];
     const passCpuP99s: number[] = [];
+    const attempts: PerfAttemptMetrics[] = [];
     const allWalls: number[] = [];
     for (let pass = 0; pass < PACK_PASSES; pass++) {
       const passRuns: Sample[] = [];
@@ -451,15 +494,21 @@ describe('context_pack p99 latency gate (v0.45.7 ambient recall)', () => {
         allWalls.push(reading.wall);
         if (pass === 0 || reading.cpu < best[i]!.cpu) best[i] = reading;
       }
-      passCpuP99s.push(percentile(passRuns.map(r => r.cpu).sort((a, b) => a - b), 99));
+      const attemptMetrics = computeAttemptMetrics(pass + 1, passRuns);
+      attempts.push(attemptMetrics);
+      passCpuP99s.push(attemptMetrics.cpu_p99_ms);
     }
     const cpuSamples = best.map(r => r.cpu).sort((a, b) => a - b);
     const bestWalls = best.map(r => r.wall).sort((a, b) => a - b);
     allWalls.sort((a, b) => a - b);
     const cpuP50 = percentile(cpuSamples, 50);
+    const cpuP95 = percentile(cpuSamples, 95);
     const cpuP99 = percentile(cpuSamples, 99);
     const wallP50 = percentile(allWalls, 50);
+    const wallP95 = percentile(allWalls, 95);
     const wallP99 = percentile(allWalls, 99);
+    const bestWallP50 = percentile(bestWalls, 50);
+    const bestWallP95 = percentile(bestWalls, 95);
     const bestWallP99 = percentile(bestWalls, 99);
 
     // Paired ratio guard: alternate assembleContextPack and the 8 underlying
@@ -523,10 +572,38 @@ describe('context_pack p99 latency gate (v0.45.7 ambient recall)', () => {
       `| budget=${BOUNDARY_P99_BUDGET_MS}ms`,
     );
 
+    const wallBudgetMs = BOUNDARY_P99_BUDGET_MS * 2;
+    perfReceipt.gates.context_pack = {
+      gate: 'context_pack',
+      suite: 'context_pack p99 latency gate (v0.45.7 ambient recall)',
+      sample_count: PACK_SLOTS,
+      passes: PACK_PASSES,
+      cpu_p50_ms: roundMs(cpuP50),
+      cpu_p95_ms: roundMs(cpuP95),
+      cpu_p99_ms: roundMs(cpuP99),
+      wall_p50_ms: roundMs(bestWallP50),
+      wall_p95_ms: roundMs(bestWallP95),
+      wall_p99_ms: roundMs(bestWallP99),
+      all_passes_wall_p50_ms: roundMs(wallP50),
+      all_passes_wall_p95_ms: roundMs(wallP95),
+      all_passes_wall_p99_ms: roundMs(wallP99),
+      attempts,
+      threshold_ms: BOUNDARY_P99_BUDGET_MS,
+      wall_threshold_ms: wallBudgetMs,
+      ratio_observed: roundMs(pairedRatio),
+      ratio_ceiling: PACK_RATIO_CEILING,
+      passed:
+        cpuP99 < BOUNDARY_P99_BUDGET_MS &&
+        bestWallP99 < wallBudgetMs &&
+        pairedRatio <= PACK_RATIO_CEILING,
+    };
+    perfReceipt.generated_at = new Date().toISOString();
+    writeEntityCardPerfReceipt(perfReceipt);
+
     // gstack-timing-ok: MEMORY_VERBS_v1 sub-second context_pack p99 latency SLA contract
     expect(cpuP99).toBeLessThan(BOUNDARY_P99_BUDGET_MS);
     // gstack-timing-ok: loose 2x wall-clock backstop catches async/lock stalls invisible to threadCpuUsage
-    expect(bestWallP99).toBeLessThan(BOUNDARY_P99_BUDGET_MS * 2);
+    expect(bestWallP99).toBeLessThan(wallBudgetMs);
     expect(pairedRatio).toBeLessThanOrEqual(PACK_RATIO_CEILING);
   }, 300_000);
 });
