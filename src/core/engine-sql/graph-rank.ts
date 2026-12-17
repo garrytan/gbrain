@@ -36,10 +36,31 @@
  * code-constant aliases and predicates are spliced.
  *
  * Cost: the readable-page predicate runs once per page (the `readable` CTE),
- * never per link row; edges hash-join links against it. A whole-graph ranking
- * scans every link in scope, so the op runs it under a statement deadline.
- * On Postgres 16 with 200k pages and 985k links a brain-wide ranking took
- * about 3 s locally and remotely.
+ * never per link row. Because `readable` is a materialized CTE of unique
+ * non-null `pages.id` values and Postgres 16 has no column statistics on CTE
+ * outputs, bare `JOIN readable` inflated row estimates into multi-million-row
+ * cross-product plans that triggered LLVM JIT compilation, while both
+ * `IN (SELECT id FROM readable)` semi-joins and plain `JOIN`/`LEFT JOIN`
+ * against `readable`, `fold`, `retired`, or `ident` can collapse into
+ * quadratic `Nested Loop` rescans whenever a filtered side estimates ~1 row
+ * (scoped remote queries, unanalyzed sources, or rare/unanalyzed `link_type` /
+ * `entity_identities` rows). `retired` scans `pages` directly; `chain` and
+ * `fold` resolve each hop and target through a two-stage `JOIN LATERAL` whose
+ * inner `LIMIT 1` subquery predicates only on the unique `(source_id, slug)` key
+ * before applying visibility and retirement filters, so stale or missing
+ * `pages` statistics cannot invert join order into quadratic `Nested Loop`
+ * rescans of `chain`. `ident` short-circuits on `EXISTS (SELECT 1 FROM
+ * readable)`, fences `entity_identities` against `readable`, and resolves
+ * canonical targets via a single `MAX(...) OVER (PARTITION BY entity_id)` window
+ * pass (no self-join). `links_from`, `links_both`, remote `links_ok`,
+ * `folded_from`, `folded`, `edges_from`, and `edges` stage every CTE join as a
+ * `FULL JOIN` behind an `OFFSET 0` fence—against `(SELECT DISTINCT id FROM
+ * readable)` for bounded PG 16 row estimates—restricting those stages to
+ * symmetric, spill-capable `Hash Full Join` or `Merge Full Join` because
+ * PostgreSQL has no `Nested Loop Full Join`. `links_from` also short-circuits
+ * via an `EXISTS (SELECT 1 FROM readable)` InitPlan when no pages are readable.
+ * Both the ranking statement and remote coverage check run with Postgres JIT
+ * disabled.
  */
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { entityTypePredicateSql, type EntityTypeFilter } from '../schema-pack/entity-types.ts';
@@ -81,22 +102,38 @@ export interface RankEntityRow {
 }
 
 const RANK_KEYS = { in: 'd.inbound', out: 'd.outbound', both: '(d.inbound + d.outbound)' } as const;
+const PAGE_ALIASES = { vp: 'vp', rp: 'rp', nx: 'nx', t: 't' } as const;
+type PageAlias = keyof typeof PAGE_ALIASES;
 
-/** The redirect field of alias rp as a slug: [[people/x|X]], people/x.md and /people/x read people/x (resolve.ts redirectSlug). */
-const REDIRECT_TARGET_SQL = "regexp_replace(regexp_replace(btrim(split_part(regexp_replace(regexp_replace("
-  + "COALESCE(NULLIF(btrim(rp.frontmatter->>'superseded_by'), ''), NULLIF(btrim(rp.frontmatter->>'merged_into'), ''), ''),"
-  + " '^\\[\\[', ''), '\\]\\]$', ''), '|', 1)), '\\.md$', '', 'i'), '^/+', '')";
+/** The redirect field of `rp` or `nx` as a slug: [[people/x|X]], people/x.md and /people/x read people/x (resolve.ts redirectSlug). */
+const REDIRECT_TARGET_SQL = {
+  rp: "regexp_replace(regexp_replace(btrim(split_part(regexp_replace(regexp_replace("
+    + "COALESCE(NULLIF(btrim(rp.frontmatter->>'superseded_by'), ''), NULLIF(btrim(rp.frontmatter->>'merged_into'), ''), ''),"
+    + " '^\\[\\[', ''), '\\]\\]$', ''), '|', 1)), '\\.md$', '', 'i'), '^/+', '')",
+  nx: "regexp_replace(regexp_replace(btrim(split_part(regexp_replace(regexp_replace("
+    + "COALESCE(NULLIF(btrim(nx.frontmatter->>'superseded_by'), ''), NULLIF(btrim(nx.frontmatter->>'merged_into'), ''), ''),"
+    + " '^\\[\\[', ''), '\\]\\]$', ''), '|', 1)), '\\.md$', '', 'i'), '^/+', '')",
+} as const;
 
 const FOLD_REASON_SQL = "CASE WHEN btrim(COALESCE(rp.frontmatter->>'superseded_by', '')) <> '' THEN 'superseded_by' ELSE 'merged_into' END";
 
-/** The pages (alias vp) a counted edge, chain hop, fold target or link origin may touch, evaluated once per page. */
-function readablePageSql(opts: Pick<RankEntitiesStatementOpts, 'sourceIds' | 'remote'>): SqlFragment {
-  const scope = opts.sourceIds ? sqlFragment` AND vp.source_id = ANY(${opts.sourceIds}::text[])` : sqlFragment``;
-  const live = sqlFragment`vp.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'vp'))}${scope}`;
+/** Per-page visibility predicate (liveness, rederive-hide, quarantine, privacy) for a page already known to be in a readable source. */
+function pageVisibilitySql(alias: PageAlias, opts: Pick<RankEntitiesStatementOpts, 'remote'>): SqlFragment {
+  const col = trustedSql(PAGE_ALIASES[alias]);
+  const live = sqlFragment`${col}.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', alias))}`;
   if (!opts.remote) return live;
-  const privacy = opts.remote.excludePrivate ? trustedSql(` AND ${privatePagesFilterForCaller('vp')}`) : sqlFragment``;
-  return sqlFragment`${live} AND ${trustedSql(quarantineFilterFragment('vp'))}${privacy}
-      AND EXISTS (SELECT 1 FROM sources rank_source WHERE rank_source.id = vp.source_id AND NOT rank_source.archived)`;
+  const privacy = opts.remote.excludePrivate ? trustedSql(` AND ${privatePagesFilterForCaller(alias)}`) : sqlFragment``;
+  return sqlFragment`${live} AND ${trustedSql(quarantineFilterFragment(alias))}${privacy}`;
+}
+
+/** Full readable-page predicate (visibility + source scope + unarchived source when remote) on `alias`. */
+function readablePageSql(opts: Pick<RankEntitiesStatementOpts, 'sourceIds' | 'remote'>, alias: 'vp' | 'rp' = 'vp'): SqlFragment {
+  const col = trustedSql(PAGE_ALIASES[alias]);
+  const scope = opts.sourceIds ? sqlFragment` AND ${col}.source_id = ANY(${opts.sourceIds}::text[])` : sqlFragment``;
+  const vis = sqlFragment`${pageVisibilitySql(alias, opts)}${scope}`;
+  if (!opts.remote) return vis;
+  return sqlFragment`${vis}
+      AND EXISTS (SELECT 1 FROM sources rank_source WHERE rank_source.id = ${col}.source_id AND NOT rank_source.archived)`;
 }
 
 /**
@@ -122,60 +159,160 @@ export function rankCoverageStatement(opts: { sourceId: string; excludePrivate: 
 export function rankEntitiesStatement(opts: RankEntitiesStatementOpts): { text: string; params: unknown[] } {
   const mentions = opts.includeMentions ? sqlFragment`` : sqlFragment` AND l.link_source IS DISTINCT FROM 'mentions'`;
   const linkType = opts.linkType !== undefined ? sqlFragment` AND l.link_type = ${opts.linkType}` : sqlFragment``;
-  const origin = opts.remote
-    ? sqlFragment` AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM readable og WHERE og.id = l.origin_page_id))`
-    : sqlFragment` AND NOT EXISTS (SELECT 1 FROM pages og WHERE og.id = l.origin_page_id AND NOT ${trustedSql(rederiveHiddenSql('pages', 'og'))})`;
+  const linksOkCte = opts.remote
+    ? sqlFragment`links_ok AS (
+      SELECT s.from_page_id, s.to_page_id, s.link_type
+        FROM (
+          SELECT l.from_page_id, l.to_page_id, l.link_type, l.origin_page_id, og.id AS og_id
+            FROM links_both l
+            FULL JOIN (SELECT DISTINCT id FROM readable) og ON og.id = l.origin_page_id
+           OFFSET 0
+        ) s
+       WHERE s.from_page_id IS NOT NULL
+         AND (s.origin_page_id IS NULL OR s.og_id IS NOT NULL)
+    )`
+    : sqlFragment`links_ok AS (
+      SELECT l.from_page_id, l.to_page_id, l.link_type
+        FROM links_both l
+       WHERE NOT EXISTS (SELECT 1 FROM pages og WHERE og.id = l.origin_page_id AND NOT ${trustedSql(rederiveHiddenSql('pages', 'og'))})
+    )`;
   const key = trustedSql(RANK_KEYS[opts.direction]);
   return renderFragment(sqlFragment`
     WITH RECURSIVE readable AS MATERIALIZED (
       SELECT vp.id FROM pages vp WHERE ${readablePageSql(opts)}
     ),
     retired AS MATERIALIZED (
-      SELECT rp.id, rp.source_id, ${trustedSql(REDIRECT_TARGET_SQL)} AS target_slug
+      SELECT rp.id, rp.source_id, ${trustedSql(REDIRECT_TARGET_SQL.rp)} AS target_slug
         FROM pages rp
-        JOIN readable rv ON rv.id = rp.id
-       WHERE ${trustedSql(retiredPageSql('rp'))}
+       WHERE ${readablePageSql(opts, 'rp')}
+         AND ${trustedSql(retiredPageSql('rp'))}
     ),
     chain AS (
       SELECT r.id AS start_id, r.source_id, r.target_slug, 1 AS hop FROM retired r WHERE r.target_slug <> ''
       UNION ALL
-      SELECT c.start_id, c.source_id, r2.target_slug, c.hop + 1
+      SELECT c.start_id, c.source_id, nx.target_slug, c.hop + 1
         FROM chain c
-        JOIN pages nx ON nx.source_id = c.source_id AND nx.slug = c.target_slug
-        JOIN retired r2 ON r2.id = nx.id
-       WHERE c.hop < ${MAX_RETIREMENT_HOPS}::int AND r2.target_slug <> ''
+        JOIN LATERAL (
+          SELECT nx.source_id, nx.slug, ${trustedSql(REDIRECT_TARGET_SQL.nx)} AS target_slug
+            FROM (
+              SELECT p.id, p.source_id, p.slug, p.type, p.deleted_at, p.frontmatter, p.page_readers, p.folder_rule_ids
+                FROM pages p
+               WHERE p.source_id = c.source_id AND p.slug = c.target_slug
+               LIMIT 1
+            ) nx
+           WHERE ${pageVisibilitySql('nx', opts)}
+             AND ${trustedSql(retiredPageSql('nx'))}
+             AND ${trustedSql(REDIRECT_TARGET_SQL.nx)} <> ''
+        ) nx ON nx.source_id = c.source_id AND nx.slug = c.target_slug
+       WHERE c.hop < ${MAX_RETIREMENT_HOPS}::int
     ),
     fold AS MATERIALIZED (
       SELECT DISTINCT ON (c.start_id) c.start_id AS retired_id, t.id AS target_id
         FROM chain c
-        JOIN pages t ON t.source_id = c.source_id AND t.slug = c.target_slug
-        JOIN readable tv ON tv.id = t.id
-       WHERE t.id <> c.start_id AND NOT ${trustedSql(retiredPageSql('t'))}
+        JOIN LATERAL (
+          SELECT t.id, t.source_id, t.slug
+            FROM (
+              SELECT p.id, p.source_id, p.slug, p.type, p.deleted_at, p.frontmatter, p.page_readers, p.folder_rule_ids
+                FROM pages p
+               WHERE p.source_id = c.source_id AND p.slug = c.target_slug
+               LIMIT 1
+            ) t
+           WHERE t.id <> c.start_id
+             AND ${pageVisibilitySql('t', opts)}
+             AND NOT ${trustedSql(retiredPageSql('t'))}
+        ) t ON t.source_id = c.source_id AND t.slug = c.target_slug
        ORDER BY c.start_id, c.hop
     ),
     ident AS MATERIALIZED (
-      SELECT ei.page_id AS member_id, c.page_id AS target_id
-        FROM entity_identities ei
-        JOIN entity_identities c ON c.entity_id = ei.entity_id AND c.canonical
-        JOIN readable mv ON mv.id = ei.page_id
-        JOIN readable cv ON cv.id = c.page_id
-       WHERE ei.established_by IN ('dedupe:confirm', 'dedupe:auto') AND ei.page_id <> c.page_id
+      SELECT w.page_id AS member_id, w.target_id
+        FROM (
+          SELECT s.page_id, s.established_by,
+                 max(CASE WHEN s.canonical THEN s.page_id END) OVER (PARTITION BY s.entity_id) AS target_id
+            FROM (
+              SELECT ei.entity_id, ei.page_id, ei.established_by, ei.canonical, ev.id AS ev_id
+                FROM (
+                  SELECT ei.entity_id, ei.page_id, ei.established_by, ei.canonical
+                    FROM entity_identities ei
+                   WHERE EXISTS (SELECT 1 FROM readable)
+                     AND (ei.canonical OR ei.established_by IN ('dedupe:confirm', 'dedupe:auto'))
+                   OFFSET 0
+                ) ei
+                FULL JOIN (SELECT DISTINCT id FROM readable) ev ON ev.id = ei.page_id
+               OFFSET 0
+            ) s
+           WHERE s.page_id IS NOT NULL AND s.ev_id IS NOT NULL
+        ) w
+       WHERE w.established_by IN ('dedupe:confirm', 'dedupe:auto')
+         AND w.target_id IS NOT NULL
+         AND w.page_id <> w.target_id
+    ),
+    links_from AS (
+      SELECT s.from_page_id, s.to_page_id, s.link_type, s.origin_page_id
+        FROM (
+          SELECT l.from_page_id, l.to_page_id, l.link_type, l.origin_page_id, a.id AS a_id
+            FROM (
+              SELECT l.from_page_id, l.to_page_id, l.link_type, l.origin_page_id
+                FROM links l
+               WHERE EXISTS (SELECT 1 FROM readable)
+                 AND l.from_page_id <> l.to_page_id
+                 AND ${trustedSql(rankingLinkSql('l'))}${mentions}${linkType}
+               OFFSET 0
+            ) l
+            FULL JOIN (SELECT DISTINCT id FROM readable) a ON a.id = l.from_page_id
+           OFFSET 0
+        ) s
+       WHERE s.from_page_id IS NOT NULL AND s.a_id IS NOT NULL
+    ),
+    links_both AS (
+      SELECT s.from_page_id, s.to_page_id, s.link_type, s.origin_page_id
+        FROM (
+          SELECT l.from_page_id, l.to_page_id, l.link_type, l.origin_page_id, b.id AS b_id
+            FROM links_from l
+            FULL JOIN (SELECT DISTINCT id FROM readable) b ON b.id = l.to_page_id
+           OFFSET 0
+        ) s
+       WHERE s.from_page_id IS NOT NULL AND s.b_id IS NOT NULL
+    ),
+    ${linksOkCte},
+    folded_from AS (
+      SELECT COALESCE(s.target_id, s.from_page_id) AS src, s.to_page_id, s.link_type
+        FROM (
+          SELECT l.from_page_id, l.to_page_id, l.link_type, ff.target_id
+            FROM links_ok l
+            FULL JOIN fold ff ON ff.retired_id = l.from_page_id
+           OFFSET 0
+        ) s
+       WHERE s.from_page_id IS NOT NULL
     ),
     folded AS (
-      SELECT COALESCE(ff.target_id, l.from_page_id) AS src, COALESCE(ft.target_id, l.to_page_id) AS dst, l.link_type
-        FROM links l
-        JOIN readable a ON a.id = l.from_page_id
-        JOIN readable b ON b.id = l.to_page_id
-        LEFT JOIN fold ff ON ff.retired_id = l.from_page_id
-        LEFT JOIN fold ft ON ft.retired_id = l.to_page_id
-       WHERE l.from_page_id <> l.to_page_id
-         AND ${trustedSql(rankingLinkSql('l'))}${mentions}${linkType}${origin}
+      SELECT s.src, COALESCE(s.target_id, s.to_page_id) AS dst, s.link_type
+        FROM (
+          SELECT l.src, l.to_page_id, l.link_type, ft.target_id
+            FROM folded_from l
+            FULL JOIN fold ft ON ft.retired_id = l.to_page_id
+           OFFSET 0
+        ) s
+       WHERE s.src IS NOT NULL
+    ),
+    edges_from AS (
+      SELECT COALESCE(s.target_id, s.src) AS src, s.dst, s.link_type
+        FROM (
+          SELECT f.src, f.dst, f.link_type, is_.target_id
+            FROM folded f
+            FULL JOIN ident is_ ON is_.member_id = f.src
+           OFFSET 0
+        ) s
+       WHERE s.src IS NOT NULL
     ),
     edges AS MATERIALIZED (
-      SELECT DISTINCT COALESCE(is_.target_id, f.src) AS src, COALESCE(id_.target_id, f.dst) AS dst, f.link_type
-        FROM folded f
-        LEFT JOIN ident is_ ON is_.member_id = f.src
-        LEFT JOIN ident id_ ON id_.member_id = f.dst
+      SELECT DISTINCT s.src, COALESCE(s.target_id, s.dst) AS dst, s.link_type
+        FROM (
+          SELECT f.src, f.dst, f.link_type, id_.target_id
+            FROM edges_from f
+            FULL JOIN ident id_ ON id_.member_id = f.dst
+           OFFSET 0
+        ) s
+       WHERE s.src IS NOT NULL
     ),
     ends AS (
       SELECT e.dst AS node, e.src AS other, 1 AS inb, 0 AS outb FROM edges e WHERE e.src <> e.dst

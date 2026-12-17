@@ -1,0 +1,6 @@
+**`rank_entities` now uses staged `FULL JOIN` fences across its graph CTEs and disables Postgres JIT compilation.**
+
+### Fixed
+- Replaced bare `JOIN readable` endpoint joins and correlated remote `origin_page_id` `EXISTS` checks in `rankEntitiesStatement` with staged `FULL JOIN`s behind `OFFSET 0` fences (against `(SELECT DISTINCT id FROM readable)`, `fold`, and `ident`) plus an `EXISTS (SELECT 1 FROM readable)` empty-scope short-circuit so Postgres 16 keeps row estimates bounded without cross-product blowup, stays spill-capable past `work_mem`, and prevents quadratic `Nested Loop` rescans on scoped, rare, or unanalyzed queries (#11743).
+- Evaluated per-page visibility directly on `pages` in `retired` and fenced `chain` and `fold` behind two-stage `JOIN LATERAL` `LIMIT 1` probes on the unique `pages (source_id, slug)` index, while replacing the `ident` self-join with a fenced `FULL JOIN`, an `EXISTS (SELECT 1 FROM readable)` short-circuit, and a single `MAX(...) OVER (PARTITION BY entity_id)` window pass so stale or missing statistics on `pages` or `entity_identities` never trigger quadratic CTE rescans (#11743).
+- Passed `jitOff: true` on the `rank_entities` ranking statement and remote coverage check so large Postgres graphs skip unnecessary LLVM JIT compilation (#11743).
