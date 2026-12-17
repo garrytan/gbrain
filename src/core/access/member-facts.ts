@@ -259,8 +259,8 @@ export function readersSourcedFactSql(alias: string): string {
   const pageRestricted = `(readers_page.page_readers IS NOT NULL OR readers_page.frontmatter ? 'readable_by' OR ${folderRestrictedSql('readers_page')})`;
   const slugRestricted = (slugExpr: string) =>
     `(${slugExpr} IS NOT NULL AND (starts_with(${slugExpr}, '${MEMBER_PAGE_PREFIX}')`
-    + ` OR cardinality(COALESCE(gbrain_access_lineage_rules(${alias}.source_id, gbrain_access_folder_rules(${alias}.source_id, ${slugExpr})), ARRAY[]::text[])) > 0`
-    + ` OR gbrain_access_pending_covers(${alias}.source_id, ${slugExpr})))`;
+    + ` OR (EXISTS (SELECT 1 FROM access_rules LIMIT 1) AND cardinality(COALESCE(gbrain_access_lineage_rules(${alias}.source_id, gbrain_access_folder_rules(${alias}.source_id, ${slugExpr})), ARRAY[]::text[])) > 0)`
+    + ` OR (EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) AND gbrain_access_pending_covers(${alias}.source_id, ${slugExpr}))))`;
   const renamedPageArms = factRenamedOriginPageArmsSql(alias, 'readers_page', pageRestricted, 'rs_rn');
   const renamedSlugArms = [
     `SELECT 1 FROM slug_aliases rs_rna WHERE EXISTS (SELECT 1 FROM slug_aliases rs_rna_any LIMIT 1) AND rs_rna.source_id = ${alias}.source_id AND rs_rna.alias_slug = ${prov} AND ${slugRestricted('rs_rna.canonical_slug')}`,
@@ -287,8 +287,8 @@ export function factReadsToReadersOfSql(f: string, t: string): string {
   const purgedSlugClosed = (slugExpr: string) =>
     `(${slugExpr} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pages fact_page WHERE fact_page.source_id = ${f}.source_id AND fact_page.slug = ${slugExpr})`
     + ` AND ((starts_with(${slugExpr}, '${MEMBER_PAGE_PREFIX}') AND ${t}.slug IS DISTINCT FROM ${slugExpr})`
-    + ` OR cardinality(COALESCE(gbrain_access_lineage_rules(${f}.source_id, gbrain_access_folder_rules(${f}.source_id, ${slugExpr})), ARRAY[]::text[])) > 0`
-    + ` OR gbrain_access_pending_covers(${f}.source_id, ${slugExpr})))`;
+    + ` OR (EXISTS (SELECT 1 FROM access_rules LIMIT 1) AND cardinality(COALESCE(gbrain_access_lineage_rules(${f}.source_id, gbrain_access_folder_rules(${f}.source_id, ${slugExpr})), ARRAY[]::text[])) > 0)`
+    + ` OR (EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) AND gbrain_access_pending_covers(${f}.source_id, ${slugExpr}))))`;
   const renamedPageArms = factRenamedOriginPageArmsSql(f, 'fact_page', `NOT ${pageReadsToReadersOfSql('fact_page', t)}`, 'fr_rn');
   const renamedPurgedArms = [
     `SELECT 1 FROM slug_aliases fr_rna WHERE EXISTS (SELECT 1 FROM slug_aliases fr_rna_any LIMIT 1) AND fr_rna.source_id = ${f}.source_id AND fr_rna.alias_slug = ${prov} AND ${purgedSlugClosed('fr_rna.canonical_slug')}`,

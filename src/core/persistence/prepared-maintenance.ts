@@ -655,7 +655,7 @@ async function prepareFactFenceAdoption(unbounded: BrainEngine, row: WriteReques
   // `lock` is the publication transaction's re-check: the claim's clock stamps only the preparation's reads.
   const check = async (db: BrainEngine, lock: boolean) => {
     if (!lock) enterClaimStep(clock, 'adoption_read_facts', undefined, 'db');
-    const current = await readFacts(db, row.source_id, facts.map(f => f.id), lock);
+    const current = await readFacts(db, row.source_id, facts.map(f => f.id), lock, !held);
     for (const assignment of facts) {
       const fact = current.find(f => f.id === assignment.id);
       if (!fact || pinnedFactHash(fact.value) !== assignment.hash || !ownsRow(fact.value, assignment.row_num) || fact.value.expired_at !== null

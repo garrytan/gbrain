@@ -200,11 +200,42 @@ impl Store {
                 && f.expired_at_us.is_none()
                 && f.valid_until_us.is_none_or(|until| until > now)
         };
-        let mut matched: Vec<&FactRecord> = rows.iter().filter(|f| active(f)).collect();
-        if matched.iter().any(|f| f.visibility == "world") {
-            return Ok(Vec::new());
+        let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
+        let prov_policy = PrivacyPolicy {
+            honor_aliases: true,
+            entity_privacy: true,
+            provenance_only: true,
+            owner_only: crate::owner_only::OwnerOnlyForm::Fn,
+            ..Default::default()
+        };
+        let mut eligible: Vec<&FactRecord> = Vec::new();
+        for f in &rows {
+            if active(f)
+                && !hidden_by_deleted_page(&*read, f)?
+                && !hidden_by_quarantine(&*read, f)?
+                && !super::hidden_by_rederive(&*read, f)?
+                && !super::hidden_by_withdrawal(&*read, f, &mut withdrawals)?
+            {
+                eligible.push(f);
+            }
         }
-        matched.retain(|f| f.tier().rank() > writer);
+        for f in &eligible {
+            if f.visibility == "world"
+                && !super::privacy::hidden_by_private_provenance_with(
+                    &*read,
+                    f,
+                    &prov_policy,
+                    &mut owner_only,
+                )?
+            {
+                return Ok(Vec::new());
+            }
+        }
+        let matched: Vec<&FactRecord> = eligible
+            .into_iter()
+            .filter(|f| f.visibility != "world" && f.tier().rank() > writer)
+            .collect();
         Ok(matched
             .into_iter()
             .min_by_key(|f| f.id)

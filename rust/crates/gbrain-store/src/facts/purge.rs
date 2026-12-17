@@ -557,10 +557,35 @@ impl Store {
             }
             None => rows_under(&*read, &[keys::FACT, ROW])?,
         };
-        let mut rows: Vec<FactRecord> = candidates
-            .into_iter()
-            .filter(|r| r.row_num.is_none() && r.expired_at_us.is_none() && r.dimension.is_none())
-            .collect();
+        let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
+        let prov_policy = PrivacyPolicy {
+            honor_aliases: true,
+            entity_privacy: true,
+            provenance_only: true,
+            owner_only: crate::owner_only::OwnerOnlyForm::Fn,
+            ..Default::default()
+        };
+        let mut rows: Vec<FactRecord> = Vec::new();
+        for r in candidates {
+            if r.row_num.is_none()
+                && r.expired_at_us.is_none()
+                && r.dimension.is_none()
+                && !hidden_by_deleted_page(&*read, &r)?
+                && !hidden_by_quarantine(&*read, &r)?
+                && !super::hidden_by_rederive(&*read, &r)?
+                && !super::hidden_by_withdrawal(&*read, &r, &mut withdrawals)?
+                && !is_readers_sourced_fact(&*read, &r)?
+                && !super::privacy::hidden_by_private_provenance_with(
+                    &*read,
+                    &r,
+                    &prov_policy,
+                    &mut owner_only,
+                )?
+            {
+                rows.push(r);
+            }
+        }
         rows.sort_by(|a, b| {
             a.source_id
                 .cmp(&b.source_id)

@@ -11,7 +11,7 @@ import { claimBucketSql } from '../facts/typed-claim.ts';
 import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from '../facts/gone-page-facts.ts';
 import { factsFtsDocument, getFtsLanguage, headStemsSql } from '../fts-language.ts';
-import { ownerReadPolicyFragment, privateFactFilterForCaller, privateFactFilterForReader, privateProvenanceFilterUnderPolicy, readPolicyFragment, remoteProvenanceFloorSql, remoteReadFloorSql } from '../search/private-visibility.ts';
+import { ownerReadPolicyFragment, privateFactFilterForCaller, privateFactFilterForReader, privateProvenanceFilterFragment, privateProvenanceFilterUnderPolicy, readPolicyFragment, remoteProvenanceFloorSql, remoteReadFloorSql, withoutCallerAccess } from '../search/private-visibility.ts';
 import { factVisibilitySql, grantedPrivateFactSql, onOwnedMemoryPageSql, withdrawalCoversFactSql, withdrawalReachedFactSql } from '../access/member-facts.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
 import { MARK_NEEDS_REDERIVE_SQL } from '../facts/derivation-inputs.ts';
@@ -372,7 +372,7 @@ export async function listLexicalContestCandidates(raw: EngineRawRead,
     ? sqlFragment`source_markdown_slug = ${opts.pageSlug}`
     : sqlFragment`(${null as string | null}::text IS NULL AND NOT ${trustedSql(onOwnedMemoryPageSql('facts'))})`;
   const { text, params } = renderFragment(sqlFragment`SELECT id, fact, trust_tier FROM facts WHERE source_id = ${opts.sourceId} AND entity_slug = ${opts.entitySlug} AND kind = ${opts.kind} AND visibility = ${opts.visibility}
-       AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND ${trustedSql(trustRankSql('trust_tier'))} > ${TRUST_TIER_RANK[opts.writer] ?? 0}::int
+       AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()) AND ${trustedSql(projectionEligibleSql('facts', 'facts', undefined))} AND ${trustedSql(trustRankSql('trust_tier'))} > ${TRUST_TIER_RANK[opts.writer] ?? 0}::int
        AND ${page}
      ORDER BY id DESC LIMIT 200`);
   return raw(text, params);
@@ -384,12 +384,14 @@ export async function listLexicalContestCandidates(raw: EngineRawRead,
  */
 export async function listRestatedPrivateCopies(raw: EngineRawRead,
   opts: { sourceId: string; claim: string; entity: string | null; writer: TrustTier }): Promise<Array<{ id: number; visibility: string; trust_tier: string }>> {
-  const { text, params } = renderFragment(sqlFragment`SELECT f.id, f.visibility, f.trust_tier FROM facts f WHERE f.source_id = ${opts.sourceId} AND f.fact = ${opts.claim} AND f.visibility <> 'world'
-       AND f.entity_slug IS NOT DISTINCT FROM ${opts.entity}::text AND f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now()) AND ${trustedSql(trustRankSql('f.trust_tier'))} > ${TRUST_TIER_RANK[opts.writer] ?? 0}::int
+  const { text, params } = withoutCallerAccess(() => renderFragment(sqlFragment`SELECT f.id, f.visibility, f.trust_tier FROM facts f WHERE f.source_id = ${opts.sourceId} AND f.fact = ${opts.claim} AND f.visibility <> 'world'
+       AND f.entity_slug IS NOT DISTINCT FROM ${opts.entity}::text AND f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now()) AND ${trustedSql(projectionEligibleSql('facts', 'f', undefined))} AND ${trustedSql(trustRankSql('f.trust_tier'))} > ${TRUST_TIER_RANK[opts.writer] ?? 0}::int
        AND NOT EXISTS (SELECT 1 FROM facts w WHERE w.source_id = ${opts.sourceId} AND w.fact = ${opts.claim} AND w.visibility = 'world' AND w.expired_at IS NULL
          AND w.entity_slug IS NOT DISTINCT FROM ${opts.entity}::text
-         AND (w.valid_until IS NULL OR w.valid_until > now()))
-     ORDER BY f.id LIMIT 1`);
+         AND (w.valid_until IS NULL OR w.valid_until > now())
+         AND ${trustedSql(projectionEligibleSql('facts', 'w', undefined))}
+         AND ${trustedSql(privateProvenanceFilterFragment('w'))})
+     ORDER BY f.id LIMIT 1`));
   return raw(text, params);
 }
 

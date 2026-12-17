@@ -21,7 +21,8 @@
 import type { BrainEngine } from '../../engine.ts';
 import { withEngineScope } from '../../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../../migrate-pending.ts';
-import { privatePagesFilterFragment, privateProvenanceFilterFragment, withoutCallerAccess } from '../../search/private-visibility.ts';
+import { deletedPageProjectionHiddenSql, quarantinedProjectionHiddenSql, rederiveHiddenSql } from '../../eligibility/sql.ts';
+import { privateFactFilterForCaller, privatePagesFilterFragment, withoutCallerAccess } from '../../search/private-visibility.ts';
 import type { DecideConfig } from './config.ts';
 import { SLOT_SPECS } from './slots.ts';
 import type { DecideQuestion, DecideSlot, EvidenceItem } from './types.ts';
@@ -54,7 +55,8 @@ async function visibleItems(
   if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   return withEngineScope(engine, async () => {
     const pagePredicate = withoutCallerAccess(() => privatePagesFilterFragment('p'));
-    const factPredicate = withoutCallerAccess(() => privateProvenanceFilterFragment('f'));
+    const factPredicate = withoutCallerAccess(() => privateFactFilterForCaller('f'));
+    const factOriginActive = `${deletedPageProjectionHiddenSql('facts', 'f')} AND ${quarantinedProjectionHiddenSql('facts', 'f')} AND ${rederiveHiddenSql('facts', 'f')}`;
     const rows = await engine.executeRaw<{ kind: 'p' | 'f'; source_id: string; key: string }>(
       `SELECT 'p'::text AS kind, p.source_id, p.slug AS key FROM pages p
          JOIN unnest($1::text[], $2::text[]) AS want(source_id, slug) ON want.source_id = p.source_id AND want.slug = p.slug
@@ -62,7 +64,7 @@ async function visibleItems(
        UNION ALL
        SELECT 'f'::text AS kind, f.source_id, f.id::text AS key FROM facts f
          JOIN unnest($3::text[], $4::bigint[]) AS want(source_id, id) ON want.source_id = f.source_id AND want.id = f.id
-        WHERE f.visibility = 'world' AND ${factPredicate}`,
+        WHERE f.visibility = 'world' AND ${factPredicate} AND ${factOriginActive}`,
       [
         pagePairs.map((i) => i.source_id ?? 'default'),
         pagePairs.map((i) => i.slug!),

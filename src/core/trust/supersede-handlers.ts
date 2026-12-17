@@ -13,6 +13,8 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import { withEngineScope } from '../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { beliefStreamSlugs, beliefTransaction } from '../belief/writers.ts';
 import {
   applyProposalAction, type PairProposal, type PairProposalStore, type ProposalActionResult,
@@ -76,7 +78,8 @@ export async function lexicalContestCandidate(engine: BrainEngine, sourceId: str
  */
 export async function restatedPrivateCopy(engine: BrainEngine, sourceId: string, claim: string, entity: string | null, writer: TrustTier):
   Promise<{ id: number; visibility: string; trust_tier: TrustTier } | null> {
-  const [row] = await engine.listRestatedPrivateCopies({ sourceId, claim, entity, writer });
+  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  const [row] = await withEngineScope(engine, () => engine.listRestatedPrivateCopies({ sourceId, claim, entity, writer }));
   return row ? { id: Number(row.id), visibility: row.visibility, trust_tier: storedTrustTier(row.trust_tier) } : null;
 }
 

@@ -62,7 +62,7 @@ const hashParts = (scope: RepairScope, scan: FactsHomeScan, approved: ApprovedFa
 /** The previewed facts with the digest of each stored row, as the apply re-checks them. */
 async function approvedFacts(engine: BrainEngine, scan: FactsHomeScan): Promise<ApprovedFact[]> {
   const homes = new Map(scan.homeable.slice(0, MAX_PER_APPLY).map(row => [Number(row.id), row.home]));
-  return (await readFacts(engine, scan.source_id, [...homes.keys()])).map(fact => ({ id: fact.id, value: digest(fact.value), home: homes.get(fact.id)! })).sort((a, b) => a.id - b.id);
+  return (await readFacts(engine, scan.source_id, [...homes.keys()], false, true)).map(fact => ({ id: fact.id, value: digest(fact.value), home: homes.get(fact.id)! })).sort((a, b) => a.id - b.id);
 }
 
 export const factsHomeRepair: RepairHandler = {

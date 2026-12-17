@@ -127,6 +127,21 @@ describe('egress gate', () => {
     });
     const noConsent = await checkEgress(engine, readDecideConfig({ 'decide.provider': 'typesafe:jev-1.13.0' }), 'typesafe:jev-1.13.0', STATE, [q('w', cand('notes/world'))]);
     expect(noConsent.stateRefused).toBe('egress_class_denied');
+
+    // Pass 6: world fact attached to a private entity page or with suppressed origin is refused, and null/error engine fails closed
+    const privateEntityFact = await engine.insertFact({
+      entity_slug: 'notes/private',
+      fact: 'World fact about a private entity page',
+      source: 'mcp:remember',
+      visibility: 'world',
+    }, { source_id: 'default' });
+    const vPrivEnt = await checkEgress(engine, cfg, 'typesafe:jev-1.13.0', STATE, [
+      q('pe', fact('world', Number(privateEntityFact.id))),
+    ]);
+    expect(vPrivEnt.refused).toEqual({ pe: 'egress_private_denied' });
+    expect((await checkEgress(null, cfg, 'typesafe:jev-1.13.0', STATE, [q('f2', fact('world'))])).refused).toEqual({ f2: 'egress_private_denied' });
+    const brokenEngine = { executeRaw: async () => { throw new Error('db down'); }, getConfig: async () => '351' } as unknown as BrainEngine;
+    expect((await checkEgress(brokenEngine, cfg, 'typesafe:jev-1.13.0', STATE, [q('f2', fact('world'))])).refused).toEqual({ f2: 'egress_private_denied' });
   });
 
   test('llm: provider follows chat egress rules (private content allowed there)', async () => {

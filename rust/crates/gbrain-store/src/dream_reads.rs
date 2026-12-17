@@ -365,6 +365,7 @@ impl Store {
         let read = self.read()?;
         let mut out = Vec::new();
         let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         let prov_policy = PrivacyPolicy {
             honor_aliases: true,
             entity_privacy: true,
@@ -373,7 +374,11 @@ impl Store {
             ..Default::default()
         };
         for fact in facts_of(&*read, ids)? {
-            if is_readers_sourced_fact(&*read, &fact)?
+            if crate::facts::hidden_by_deleted_page(&*read, &fact)?
+                || crate::facts::hidden_by_quarantine(&*read, &fact)?
+                || crate::facts::hidden_by_rederive(&*read, &fact)?
+                || crate::facts::hidden_by_withdrawal(&*read, &fact, &mut withdrawals)?
+                || is_readers_sourced_fact(&*read, &fact)?
                 || crate::facts::privacy::hidden_by_private_provenance_with(
                     &*read,
                     &fact,

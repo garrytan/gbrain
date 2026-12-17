@@ -32,6 +32,9 @@ import { writeReceipts } from './receipts.ts';
 import { reviewWithdrawOn } from '../../facts/withdrawal.ts';
 import { withdrawalCoversFactSql } from '../../access/member-facts.ts';
 import { projectionEligibleSql } from '../../eligibility/sql.ts';
+import { withEngineScope } from '../../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../../migrate-pending.ts';
+import { privateFactFilterForCaller, withoutCallerAccess } from '../../search/private-visibility.ts';
 import { factFingerprintsLateralSql, isWithdrawnFactSql } from '../../facts/withdrawal-join-sql.ts';
 import { flushDecideWrites, hmacRef, listCalibrations, receiptSalt, recentResolvedModels } from './store.ts';
 import { DecideError, partialOf, type ChoiceAnswer, type DecideQuestion, type EvidenceItem } from './types.ts';
@@ -205,16 +208,19 @@ function question(kind: ReviewKind, id: string, rank: number, candidate: Evidenc
 async function withdrawAnchor(engine: BrainEngine, row: QueueRow, cfg: DecideConfig): Promise<Anchor | { skip: string }> {
   const anchorId = Number(row.a_ref);
   if (!Number.isSafeInteger(anchorId)) return { skip: 'no_candidates' };
-  const [anchor] = await engine.executeRaw<{ id: number; fact: string; entity_slug: string | null; visibility: 'private' | 'world'; has_embedding: boolean; withdrawn: boolean }>(
+  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  const [anchor] = await withoutCallerAccess(() => withEngineScope(engine, () => engine.executeRaw<{ id: number; fact: string; entity_slug: string | null; visibility: 'private' | 'world'; has_embedding: boolean; withdrawn: boolean; is_private_origin: boolean }>(
     `SELECT f.id, f.fact, f.entity_slug, f.visibility, f.embedding IS NOT NULL AS has_embedding,
             EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = f.source_id AND w.visibility = f.visibility
               AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact))
-              AND ${withdrawalCoversFactSql('w', 'f')}) AS withdrawn
-       FROM facts f WHERE f.id = $1 AND f.source_id = $2`, [anchorId, row.source_id]);
+              AND ${withdrawalCoversFactSql('w', 'f')}) AS withdrawn,
+            (NOT ${privateFactFilterForCaller('f')}) AS is_private_origin
+       FROM facts f WHERE f.id = $1 AND f.source_id = $2`, [anchorId, row.source_id])));
   if (!anchor || !anchor.withdrawn) return { skip: 'no_candidates' };
   if (!anchor.has_embedding) return { skip: 'no_embedding' };
-  // A forgotten private claim is sent only when the owner explicitly allows private egress (not by key default).
-  if (anchor.visibility === 'private' && cfg.egressPrivate !== 'allow') return { skip: 'egress_private_denied' };
+  // A forgotten private claim (or legacy world claim from a private/restricted/owner-only origin or entity)
+  // is sent only when the owner explicitly allows private egress (not by key default).
+  if ((anchor.visibility === 'private' || anchor.is_private_origin) && cfg.egressPrivate !== 'allow') return { skip: 'egress_private_denied' };
   const rows = await engine.executeRaw<{ id: number | string; fact: string; visibility: 'private' | 'world'; text_hash: string }>(
     `SELECT c.id, c.fact, c.visibility, md5(c.fact) AS text_hash
        FROM facts n JOIN facts c

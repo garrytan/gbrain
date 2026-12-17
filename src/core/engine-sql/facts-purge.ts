@@ -248,10 +248,13 @@ export interface UnfencedFactGroup { source_id: string; has_entity: boolean; pag
 
 /** planUnfencedFacts (#10005): the counts of the active unfenced rows of one source or every source per (source, has an entity, entity page is live), so the rows that can never be fenced are counted on the server and not transferred. */
 export async function countUnfencedFactGroups(raw: EngineRawRead, opts: { sourceId?: string }): Promise<UnfencedFactGroup[]> {
-  const { text, params } = renderFragment(sqlFragment`SELECT source_id, has_entity, page_exists, COUNT(*) AS n
+  const { text, params } = withoutCallerAccess(() => renderFragment(sqlFragment`SELECT source_id, has_entity, page_exists, COUNT(*) AS n
        FROM (SELECT f.source_id, f.entity_slug IS NOT NULL AS has_entity, ${LIVE_ENTITY_PAGE} AS page_exists
-               FROM facts f WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL${opts.sourceId !== undefined ? sqlFragment` AND source_id = ${opts.sourceId}` : sqlFragment``}) c
-      GROUP BY source_id, has_entity, page_exists`);
+               FROM facts f WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL
+                 AND ${trustedSql(projectionEligibleSql('facts', 'f', undefined))}
+                 AND NOT ${trustedSql(readersSourcedFactSql('f'))}
+                 AND ${trustedSql(privateProvenanceFilterFragment('f'))}${opts.sourceId !== undefined ? sqlFragment` AND source_id = ${opts.sourceId}` : sqlFragment``}) c
+      GROUP BY source_id, has_entity, page_exists`));
   return (await raw<{ source_id: string; has_entity: boolean; page_exists: boolean; n: number | string }>(text, params))
     .map(row => ({ ...row, n: Number(row.n) }));
 }
@@ -264,15 +267,18 @@ export async function listUnfencedFactRows(raw: EngineRawRead, opts: { sourceId?
   const fenceable = opts.fenceableSourceIds;
   if (fenceable !== undefined && fenceable.length === 0) return [];
   const pageExists = fenceable !== undefined ? trustedSql('TRUE') : LIVE_ENTITY_PAGE;
-  const { text, params } = renderFragment(sqlFragment`SELECT id, source_id, entity_slug, fact, kind, visibility, notability,
+  const { text, params } = withoutCallerAccess(() => renderFragment(sqlFragment`SELECT id, source_id, entity_slug, fact, kind, visibility, notability,
             context, valid_from, valid_until, source, confidence,
             claim_metric, claim_value, claim_unit, claim_period, attributed_to,
             ${pageExists} AS page_exists
        FROM facts f
       WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL
+        AND ${trustedSql(projectionEligibleSql('facts', 'f', undefined))}
+        AND NOT ${trustedSql(readersSourcedFactSql('f'))}
+        AND ${trustedSql(privateProvenanceFilterFragment('f'))}
         ${opts.sourceId !== undefined ? sqlFragment`AND source_id = ${opts.sourceId}` : sqlFragment``}
         ${fenceable !== undefined ? sqlFragment`AND source_id = ANY(${fenceable}::text[]) AND entity_slug IS NOT NULL AND ${LIVE_ENTITY_PAGE}` : sqlFragment``}
-      ORDER BY source_id COLLATE "C", entity_slug COLLATE "C", id`);
+      ORDER BY source_id COLLATE "C", entity_slug COLLATE "C", id`));
   return raw<UnfencedFactRow>(text, params);
 }
 

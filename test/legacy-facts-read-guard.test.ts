@@ -28,6 +28,8 @@ import { findCaptureDuplicate } from '../src/core/facts/capture-dedup.ts';
 import { loadRelinkCandidates } from '../src/core/facts/relink.ts';
 import { readFacts } from '../src/core/persistence/prepared-maintenance.ts';
 import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
+import { planUnfencedFacts } from '../src/core/facts/unfenced-facts.ts';
+import { restatedPrivateCopy } from '../src/core/trust/supersede-handlers.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 import { testBackends, requirePostgresTestDatabase } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -1405,6 +1407,32 @@ for (const backend of testBackends()) {
         // Only fUnlinkedWithdrawn (+1 withdrawn) and fUnlinkedPrivateOrigin (+1 restricted_origin_fanned) were added above;
         // PASS5_PRIVATE_ON_OWN_RENAMED_PAGE must NOT inflate restricted_origin_fanned.
         expect(countsAfterOwnRenamed.restricted_origin_fanned).toBe(3);
+
+        // Pass 6 regressions:
+        // (a) planUnfencedFacts never adopts withdrawn, suppressed-origin, or restricted-origin unfenced facts onto public fences
+        const unfencedPlan = await planUnfencedFacts(engine, { sourceId });
+        const plannedIds = [...unfencedPlan.groups.values()].flat().map(r => Number(r.id));
+        expect(plannedIds).not.toContain(Number(fWithdrawnActive.id));
+        expect(plannedIds).not.toContain(Number(fRenamedRestr.id));
+        expect(plannedIds).not.toContain(Number(fRenamedQuar.id));
+        expect(plannedIds).not.toContain(Number(fRenamedDel.id));
+
+        // (b) restatedPrivateCopy still catches a widening attempt when the only world copy is a hidden legacy private-origin row
+        await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'PASS6_RESTATED_PRIVATE_CLAIM',
+          source: 'mcp:remember',
+          visibility: 'private',
+        }, { source_id: sourceId });
+        await engine.insertFact({
+          entity_slug: 'people/target-example',
+          fact: 'PASS6_RESTATED_PRIVATE_CLAIM',
+          source: 'mcp:put_page',
+          source_session: 'put_page:notes/renamed-restricted',
+          visibility: 'world',
+        }, { source_id: sourceId });
+        const restated = await restatedPrivateCopy(engine, sourceId, 'PASS6_RESTATED_PRIVATE_CLAIM', 'people/target-example', 'external_untrusted');
+        expect(restated).not.toBeNull();
       } finally {
         await close();
       }

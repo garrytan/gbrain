@@ -16,7 +16,7 @@
 export function tableReadableUnderRlsSql(table: string, aliasPrefix: string): string {
   const pol = `${aliasPrefix}pol`;
   const r = `${aliasPrefix}r`;
-  return `(NOT pg_catalog.row_security_active('${table}') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy ${pol} WHERE ${pol}.polrelid = '${table}'::pg_catalog.regclass AND ${pol}.polpermissive AND ${pol}.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(${pol}.polroles) AS ${r}(id) WHERE ${r}.id = 0::oid OR pg_catalog.pg_has_role(${r}.id, 'USAGE'))))`;
+  return `(NOT pg_catalog.row_security_active('${table}') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy ${pol} WHERE ${pol}.polrelid = '${table}'::pg_catalog.regclass AND ${pol}.polpermissive AND ${pol}.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(${pol}.polroles) AS ${r}(id) WHERE CASE WHEN ${r}.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(${r}.id, 'USAGE') END)))`;
 }
 
 /** Fail-closed RLS catalog guard for `derivation_inputs`. */
@@ -126,7 +126,7 @@ export interface ProvenanceOriginRuleOpts {
 /** Evaluates whether a single slug expression is denied by member-page, derived-covering folder, or pending rules. */
 function slugOriginDeniedSql(factAlias: string, slugExpr: string, opts: ProvenanceOriginRuleOpts): string {
   const rules = `gbrain_access_lineage_rules(${factAlias}.source_id, gbrain_access_folder_rules(${factAlias}.source_id, ${slugExpr}))`;
-  const unsatisfied = (arr: string) => `NOT COALESCE(${rules} <@ ${arr}, true)`;
+  const unsatisfied = (arr: string) => `(EXISTS (SELECT 1 FROM access_rules LIMIT 1) AND NOT COALESCE(${rules} <@ ${arr}, true))`;
   const ownCond = opts.ownMemberSlug ? `(${slugExpr} = '${opts.ownMemberSlug}')` : null;
   const audCond = opts.audienceSlugs && opts.audienceSlugs.length
     ? `(${slugExpr} IN (${opts.audienceSlugs.map(s => `'${s}'`).join(', ')}))`
@@ -152,7 +152,7 @@ function slugOriginDeniedSql(factAlias: string, slugExpr: string, opts: Provenan
     const cov = opts.recordCoverageForSlug(slugExpr);
     if (cov.length > 0) pendingParts.push(`(${cov})`);
   } else if (opts.recordCoverageSql === undefined || opts.recordCoverageSql === null) {
-    pendingParts.push(`gbrain_access_pending_covers(${factAlias}.source_id, ${slugExpr})`);
+    pendingParts.push(`(EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) AND gbrain_access_pending_covers(${factAlias}.source_id, ${slugExpr}))`);
   } else if (opts.recordCoverageSql.length > 0) {
     pendingParts.push(`(${opts.recordCoverageSql})`);
   }
