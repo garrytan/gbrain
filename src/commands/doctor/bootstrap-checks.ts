@@ -3,7 +3,7 @@
  * (containment sprint). No behavior change; doctor.ts re-exports the symbol
  * and buildChecks consumes it.
  */
-import { isAbsolute, join, relative, resolve, sep } from 'path';
+import { isAbsolute, join, relative, sep } from 'path';
 import { existsSync, lstatSync } from 'fs';
 import { localProbe } from './local-probe.ts';
 import type { BrainEngine } from '../../core/engine.ts';
@@ -91,7 +91,7 @@ async function treeMatchesOrigin(git: GitProbe, root: string): Promise<boolean> 
 }
 
 function safeCanonicalPath(path: string): string {
-  try { return canonicalFilesystemPath(path); } catch { return resolve(path); }
+  try { return canonicalFilesystemPath(path); } catch { return canonicalAncestorPath(path); }
 }
 
 function pathEncloses(root: string, candidate: string): boolean {
