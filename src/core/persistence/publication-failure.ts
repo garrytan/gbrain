@@ -6,6 +6,7 @@ import type { WithdrawalFailureDetail } from '../facts/withdrawal.ts';
 import type { Action } from '../agent-output.ts';
 import { classifyPgAccessError } from '../pg-access-classify.ts';
 import { READ_ONLY_SQLSTATE } from '../postgres-engine/read-write-transactions.ts';
+import { isTrustTier, type TrustTier } from '../trust/tier.ts';
 
 /**
  * #5974: a database refusal during preparation or publication becomes a
@@ -102,7 +103,48 @@ export function sharedFileAudienceReason(detail: unknown): SharedFileAudienceRea
   const origin = (detail as { origin?: unknown } | null | undefined)?.origin;
   return (SHARED_FILE_AUDIENCE_REASONS as readonly unknown[]).includes(origin) ? origin as SharedFileAudienceReason : undefined;
 }
-export interface PublicationFailure { code: string; message: string; detail?: PublicationFailureDetail | FenceRefusalDetail | WithdrawalRefusalDetail | OwnerExceptionDetail | CanonicalFileDetail | CheckoutRefusalDetail | PendingImportDetail | SourceChangedDetail | StagingRefusalDetail | SharedFileAudienceDetail }
+/** GST-7048: closed failure detail for trust_lowering_refused (tier enum values only; zero user content bytes). */
+export const TRUST_LOWERING_REFUSED_ORIGIN = 'trust_lowering_refused' as const;
+export interface TrustLoweringRefusalDetail {
+  origin: typeof TRUST_LOWERING_REFUSED_ORIGIN;
+  stored_tier: TrustTier;
+  writer_tier: TrustTier;
+  stage?: PublicationStage;
+  attempt?: { consumer_version: string; consumer_host_id: string | null };
+}
+const LEGACY_TRUST_DETAIL_RE = /^stored_tier=([a-z_]+),\s*writer_tier=([a-z_]+)$/;
+/** Extract bounded TrustLoweringRefusalDetail (closed TrustTier enums only) from a trust_lowering_refused OperationError. */
+export function trustLoweringFailureDetail(
+  error: Pick<OperationError, 'code' | 'detail'>,
+  tiers?: { stored_tier?: unknown; writer_tier?: unknown },
+): TrustLoweringRefusalDetail | undefined {
+  if (error.code !== 'trust_lowering_refused') return undefined;
+  let stored: unknown = tiers?.stored_tier;
+  let writer: unknown = tiers?.writer_tier;
+  if ((!isTrustTier(stored) || !isTrustTier(writer)) && typeof error.detail === 'string') {
+    const trimmed = error.detail.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed) as { stored_tier?: unknown; writer_tier?: unknown } | null;
+        if (parsed && typeof parsed === 'object') { stored = parsed.stored_tier; writer = parsed.writer_tier; }
+      } catch { /* ignore malformed detail */ }
+    } else {
+      const m = LEGACY_TRUST_DETAIL_RE.exec(trimmed);
+      if (m) { stored = m[1]; writer = m[2]; }
+    }
+  }
+  return isTrustTier(stored) && isTrustTier(writer)
+    ? { origin: TRUST_LOWERING_REFUSED_ORIGIN, stored_tier: stored, writer_tier: writer }
+    : undefined;
+}
+/** Validate a stored persistence_requests.error_detail as a TrustLoweringRefusalDetail. */
+export function readTrustLoweringDetail(detail: unknown): { stored_tier: TrustTier; writer_tier: TrustTier } | undefined {
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return undefined;
+  const d = detail as { origin?: unknown; stored_tier?: unknown; writer_tier?: unknown };
+  if (d.origin !== TRUST_LOWERING_REFUSED_ORIGIN || !isTrustTier(d.stored_tier) || !isTrustTier(d.writer_tier)) return undefined;
+  return { stored_tier: d.stored_tier, writer_tier: d.writer_tier };
+}
+export interface PublicationFailure { code: string; message: string; detail?: PublicationFailureDetail | FenceRefusalDetail | WithdrawalRefusalDetail | OwnerExceptionDetail | CanonicalFileDetail | CheckoutRefusalDetail | PendingImportDetail | SourceChangedDetail | StagingRefusalDetail | SharedFileAudienceDetail | TrustLoweringRefusalDetail }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STAGING_STATES: readonly unknown[] = ['open', 'sealed', 'prepared', 'committed', 'aborted', 'expired'];
@@ -475,7 +517,7 @@ export function withAttempt(failure: PublicationFailure, stage: PublicationStage
  * reason and problem classes; its row numbers stay owner-side (they can
  * number rows a remote caller never saw).
  */
-const PUBLIC_DETAIL_KEYS: ReadonlySet<string> = new Set(['origin', 'sqlstate', 'raiser', 'table', 'op', 'branch', 'relationship', 'reason', 'stage', 'fence', 'cause']);
+const PUBLIC_DETAIL_KEYS: ReadonlySet<string> = new Set(['origin', 'sqlstate', 'raiser', 'table', 'op', 'branch', 'relationship', 'reason', 'stage', 'fence', 'cause', 'stored_tier', 'writer_tier']);
 
 export function publicFailureDetail(detail: unknown): Record<string, unknown> | undefined {
   if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return undefined;
@@ -484,7 +526,10 @@ export function publicFailureDetail(detail: unknown): Record<string, unknown> | 
   const rest = Object.fromEntries(Object.entries(detail).filter(([key, value]) => PUBLIC_DETAIL_KEYS.has(key)
     && (key !== 'reason' || (PUBLICATION_REASONS as readonly unknown[]).includes(value))
     // #6643: a cursor fence refusal's `cause` is public only as a member of its closed enum.
-    && (key !== 'cause' || cursorFenceCause({ cause: value }) !== null)));
+    && (key !== 'cause' || cursorFenceCause({ cause: value }) !== null)
+    // GST-7048: trust_lowering_refused tiers are public only as members of the closed TrustTier enum.
+    && (key !== 'stored_tier' || isTrustTier(value))
+    && (key !== 'writer_tier' || isTrustTier(value))));
   if ((rest as { origin?: unknown }).origin === 'fence') {
     const { rows: _rows, issues, ...fence } = ((rest as unknown as FenceFailureDetail).fence ?? {}) as FenceFailureDetail['fence'];
     const publicIssues = Array.isArray(issues) ? issues.map(({ row: _row, ...issue }) => issue) : undefined;

@@ -33,12 +33,16 @@ import { operations } from '../../src/core/operations.ts';
 import { withRequestSignal } from '../../src/core/request-signal.ts';
 import { __resetProjectionReadinessCacheForTests } from '../../src/core/search/projection-readiness.ts';
 import {
+  addSearchOutcomeTelemetryRow,
   classifyOutcomeErrorCode,
   classifyQueryFamily,
   classifySearchOutcome,
+  createSearchOutcomeStatsAccumulator,
+  finalizeSearchOutcomeStats,
   isRuntimeDegradedStage,
   recordVectorPoolUnderfilled,
   runIsolatedSearchOutcome,
+  trackSearchArm,
   withoutSearchOutcomeTracking,
   withSearchOutcome,
   withSearchOutcomeObserver,
@@ -639,5 +643,127 @@ describe('end-to-end dispatchToolCall, zero-DDL search_telemetry rollup, value c
     expect(observed).toHaveLength(1);
     expect(observed[0]!.degraded_stages).toContain('projection_status_unknown');
     expect(observed[0]!.outcome).toBe('partial_degraded');
+  });
+
+  test('PR A follow-ups (GST-7032): non-57014 vector AbortError timeout, multi-call non-pool vector attempts, invalid-date 22007/22008 client rejection, and safe row decoding', async () => {
+    const noopLogger = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
+    const dummyCtx = { engine: null as never, config: { engine: 'pglite' as const }, logger: noopLogger, dryRun: false, remote: true, sourceId: 'default' };
+
+    // 1. Non-57014 AbortError/TimeoutError in searchVectorPool records arm_statuses.vector = 'timeout' (not 'error')
+    const abortRecords: SearchOutcomeRecord[] = [];
+    const abortErr = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'AbortError' });
+    await withSearchOutcomeObserver(r => abortRecords.push(r), async () => {
+      await expect(withSearchOutcome('search', dummyCtx, { query: 'alpha' }, async () => {
+        await searchVectorPool(
+          10, 100, true, true, 'postgres',
+          async () => { throw abortErr; },
+          async () => false,
+          undefined,
+          false,
+        );
+        return { results: [] };
+      })).rejects.toThrow('aborted');
+    });
+    expect(abortRecords).toHaveLength(1);
+    expect(abortRecords[0]!.arm_statuses.vector).toBe('timeout');
+    expect(abortRecords[0]!.hard_error_code).toBe('timeout');
+
+    // 2. Non-pool sequential, concurrent Promise.all, and throwing vector calls each track attempts independently
+    const multiVecRecords: SearchOutcomeRecord[] = [];
+    await withSearchOutcomeObserver(r => multiVecRecords.push(r), async () => {
+      await withSearchOutcome('query', dummyCtx, { query: 'beta' }, async () => {
+        await Promise.all([
+          trackSearchArm('vector', async () => {
+            await Bun.sleep(5);
+            return [{ page_id: 1 }];
+          }),
+          trackSearchArm('vector', async () => {
+            await Bun.sleep(10);
+            return [{ page_id: 2 }];
+          }),
+          trackSearchArm('vector', async () => [{ page_id: 3 }]),
+        ]);
+        return { results: [{ page_id: 1 }, { page_id: 2 }, { page_id: 3 }] };
+      });
+      await expect(withSearchOutcome('query', dummyCtx, { query: 'beta-fail' }, async () => {
+        await trackSearchArm('vector', async () => { throw new Error('non-pool vector error'); });
+        return { results: [] };
+      })).rejects.toThrow('non-pool vector error');
+      await expect(withSearchOutcome('query', dummyCtx, { query: 'beta-timeout' }, async () => {
+        await trackSearchArm('vector', async () => {
+          throw Object.assign(new Error('non-pool vector timeout'), { name: 'TimeoutError' });
+        });
+        return { results: [] };
+      })).rejects.toThrow('non-pool vector timeout');
+    });
+    expect(multiVecRecords).toHaveLength(3);
+    expect(multiVecRecords[0]!.attempts.vector_pool).toBe(3);
+    expect(multiVecRecords[0]!.arm_statuses.vector).toBe('ok');
+    expect(multiVecRecords[1]!.attempts.vector_pool).toBe(1);
+    expect(multiVecRecords[1]!.arm_statuses.vector).toBe('error');
+    expect(multiVecRecords[2]!.attempts.vector_pool).toBe(1);
+    expect(multiVecRecords[2]!.arm_statuses.vector).toBe('timeout');
+
+    // 2b. Mixed real searchVectorPool + concurrent non-pool trackSearchArm counts each once without double-counting or untracked bleed
+    const mixedVecRecords: SearchOutcomeRecord[] = [];
+    await withSearchOutcomeObserver(r => mixedVecRecords.push(r), async () => {
+      await withSearchOutcome('query', dummyCtx, { query: 'beta-mixed' }, async () => {
+        await Promise.all([
+          trackSearchArm('vector', async () =>
+            searchVectorPool(
+              1, 10, true, true, 'pglite',
+              async () => ({ rows: [{ page_id: 1 }], candidatePool: 1 }),
+              async () => false,
+              undefined,
+              false,
+            ),
+          ),
+          trackSearchArm('vector', async () => {
+            await withoutSearchOutcomeTracking(async () => {
+              await searchVectorPool(
+                1, 10, true, true, 'pglite',
+                async () => ({ rows: [{ page_id: 99 }], candidatePool: 1 }),
+                async () => false,
+                undefined,
+                false,
+              );
+            });
+            return [{ page_id: 2 }];
+          }),
+        ]);
+        return { results: [{ page_id: 1 }, { page_id: 2 }] };
+      });
+    });
+    expect(mixedVecRecords).toHaveLength(1);
+    expect(mixedVecRecords[0]!.attempts.vector_pool).toBe(2);
+
+    // 3. Invalid-date 22007/22008 errors are excluded ONLY when caller passed date bounds; server-side 22007 without date params still records failed
+    const dateRecords: SearchOutcomeRecord[] = [];
+    await withSearchOutcomeObserver(r => dateRecords.push(r), async () => {
+      const err22007 = Object.assign(new Error('invalid input syntax for type timestamp with time zone'), { code: '22007' });
+      const err22008Wrapped = Object.assign(new Error('search failed'), {
+        cause: Object.assign(new Error('date/time field value out of range'), { code: '22008' }),
+      });
+      await expect(withSearchOutcome('search', dummyCtx, { query: 'gamma', since: 'not-a-date' }, async () => { throw err22007; })).rejects.toThrow();
+      await expect(withSearchOutcome('search', dummyCtx, { query: 'gamma', until: '2026-99-99' }, async () => { throw err22008Wrapped; })).rejects.toThrow();
+      await expect(withSearchOutcome('search', dummyCtx, { query: 'gamma-no-date-param' }, async () => { throw err22007; })).rejects.toThrow();
+    });
+    expect(dateRecords).toHaveLength(1);
+    expect(dateRecords[0]!.outcome).toBe('failed');
+    expect(dateRecords[0]!.hard_error_code).toBe('22007');
+
+    // 4. addSearchOutcomeTelemetryRow guards prototype keys via Object.hasOwn and validates hard_error codes via regex
+    const acc = createSearchOutcomeStatsAccumulator();
+    addSearchOutcomeTelemetryRow(acc, 'latency_ms:toString', 5, 0);
+    addSearchOutcomeTelemetryRow(acc, 'latency_ms:__proto__', 5, 0);
+    addSearchOutcomeTelemetryRow(acc, 'latency_ms:le_500', 3, 0);
+    addSearchOutcomeTelemetryRow(acc, 'hard_error:__proto__', 4, 0);
+    addSearchOutcomeTelemetryRow(acc, 'hard_error:constructor', 4, 0);
+    addSearchOutcomeTelemetryRow(acc, 'hard_error:raw secret leak', 4, 0);
+    addSearchOutcomeTelemetryRow(acc, 'hard_error:57014', 2, 0);
+    addSearchOutcomeTelemetryRow(acc, 'hard_error:timeout', 1, 0);
+    const stats = finalizeSearchOutcomeStats(acc);
+    expect(stats.latency_buckets_ms).toEqual({ le_100: 0, le_500: 3, le_2000: 0, le_8000: 0, gt_8000: 0 });
+    expect(stats.hard_errors_by_code).toEqual({ '57014': 2, timeout: 1 });
   });
 });
