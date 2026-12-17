@@ -123,7 +123,6 @@ type PoolWithStartupSeed = object & {
 type EngineWithReadinessSlot = object & {
   [CHUNK_FTS_READINESS_SYM]?: Map<string, CachedProbe>;
   [CHUNK_FTS_INVALIDATED_SYM]?: boolean;
-  sql?: PoolWithStartupSeed;
 };
 
 /**
@@ -201,33 +200,18 @@ export function seedChunkFtsReadinessFromPool(
   };
 }
 
-function tryReadPool(obj: object): PoolWithStartupSeed | undefined {
-  // Never invoke PostgresEngine.prototype's `sql` getter on a prototype object.
-  if (Object.hasOwn(obj, 'constructor')) return undefined;
-  try {
-    return (obj as EngineWithReadinessSlot).sql;
-  } catch {
-    return undefined;
+/** Copy a fresh startup catalog probe recorded on `pool` into `engine`'s unscoped readiness cache (0 extra round trips). */
+export function adoptChunkFtsPoolSeed(engine: object | null | undefined, pool: object | null | undefined): void {
+  if (!engine || !pool || !Object.hasOwn(pool, POOL_STARTUP_SEED_SYM)) return;
+  const seed = (pool as PoolWithStartupSeed)[POOL_STARTUP_SEED_SYM];
+  if (seed && (Date.now() - seed.at) <= READINESS_CACHE_TTL_MS) {
+    setOwnReadiness(engine, '', seed);
   }
 }
 
 function getOwnReadiness(engine: object, scopeKey: string): CachedProbe | undefined {
-  const slot = engine as EngineWithReadinessSlot;
-  if (Object.hasOwn(engine, CHUNK_FTS_READINESS_SYM)) {
-    const existing = slot[CHUNK_FTS_READINESS_SYM]?.get(scopeKey);
-    if (existing) return existing;
-  }
-  if (scopeKey === '' && !(Object.hasOwn(engine, CHUNK_FTS_INVALIDATED_SYM) && slot[CHUNK_FTS_INVALIDATED_SYM])) {
-    const pool = tryReadPool(engine);
-    if (pool && Object.hasOwn(pool, POOL_STARTUP_SEED_SYM)) {
-      const seed = pool[POOL_STARTUP_SEED_SYM];
-      if (seed && (Date.now() - seed.at) <= READINESS_CACHE_TTL_MS) {
-        setOwnReadiness(engine, '', seed);
-        return seed;
-      }
-    }
-  }
-  return undefined;
+  if (!Object.hasOwn(engine, CHUNK_FTS_READINESS_SYM)) return undefined;
+  return (engine as EngineWithReadinessSlot)[CHUNK_FTS_READINESS_SYM]?.get(scopeKey);
 }
 
 function setOwnReadiness(engine: object, scopeKey: string, entry: CachedProbe): void {
@@ -254,10 +238,7 @@ export function invalidateChunkFtsReadiness(engine: object | null | undefined): 
     if (Object.hasOwn(cur, CHUNK_FTS_READINESS_SYM)) {
       delete slot[CHUNK_FTS_READINESS_SYM];
     }
-    const pool = tryReadPool(cur);
-    if (pool && Object.hasOwn(pool, POOL_STARTUP_SEED_SYM)) {
-      delete pool[POOL_STARTUP_SEED_SYM];
-    }
+
     if (depth === 0 || Object.hasOwn(cur, CHUNK_FTS_INVALIDATED_SYM)) {
       slot[CHUNK_FTS_INVALIDATED_SYM] = true;
     }

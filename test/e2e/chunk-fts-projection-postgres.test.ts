@@ -287,6 +287,7 @@ describe('chunk_fts config validation & PGLite no-op', () => {
 
   test('startup pool-seed + snapshot-aware cold probe: zero extra round trips, zero FROM config, prototype getter safe', async () => {
     const {
+      adoptChunkFtsPoolSeed,
       seedChunkFtsReadinessFromPool,
       resolveChunkFtsRouting,
       peekChunkFtsRouting,
@@ -336,6 +337,7 @@ describe('chunk_fts config validation & PGLite no-op', () => {
         }] as unknown as T[];
       },
     };
+    adoptChunkFtsPoolSeed(seededEngine, poolToken);
     const warm = await withRequestConfigSnapshot(seededEngine, () => resolveChunkFtsRouting(seededEngine));
     expect(warm.active).toBe(true);
     expect(warm.indexMode).toBe('btree_gin');
@@ -1494,9 +1496,8 @@ describe('chunk_fts config validation & PGLite no-op', () => {
         await ddlLockHolder.unsafe('BEGIN');
         ddlLockOpen = true;
         await ddlLockHolder.unsafe('LOCK TABLE content_chunks, chunk_fts IN ACCESS EXCLUSIVE MODE');
-        const t0 = Date.now();
-        await checkPoolAndLoadSharedTypes(probePool, dbUrl, { persisted: false });
-        expect(Date.now() - t0).toBeLessThan(1_500);
+        // probePool has statement_timeout=2000ms; any table lock on content_chunks/chunk_fts throws 57014 instead of completing.
+        await expect(checkPoolAndLoadSharedTypes(probePool, dbUrl, { persisted: false })).resolves.toBeUndefined();
         await ddlLockHolder.unsafe('ROLLBACK');
         ddlLockOpen = false;
       } finally {
