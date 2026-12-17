@@ -435,7 +435,8 @@ export async function buildWorkersSnapshot(
         }
         if (matchesBrain && hb.db_url_sha256 && isPg) {
           const { loadConfig } = await import('../core/config.ts');
-          const activeUrl = (engine as { databaseUrl?: string }).databaseUrl ?? process.env.DATABASE_URL ?? loadConfig()?.database_url ?? null;
+          const connUrl = (engine as { connectedDatabaseUrl?: unknown }).connectedDatabaseUrl;
+          const activeUrl = (typeof connUrl === 'string' ? connUrl : null) ?? process.env.DATABASE_URL ?? loadConfig()?.database_url ?? null;
           const activeFp = activeUrl ? databaseUrlFingerprint(activeUrl, process.env) : null;
           if (!activeFp || activeFp !== hb.db_url_sha256) matchesBrain = false;
         }

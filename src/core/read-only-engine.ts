@@ -99,6 +99,7 @@ const SAFE_DATA_PROPERTIES: ReadonlySet<string> = new Set([
   'poolIncidents',
   'poolHealth',
   'connectedDatabaseUrl',
+  '_pageTransaction',
   'rlsScopeBindingEnabled',
 ]);
 

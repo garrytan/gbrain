@@ -1478,5 +1478,19 @@ describe.skipIf(SKIP_SUBPROCESS)('CLI behind-schema preview / dry-run no-migrati
     expect(unwrapReadOnlyEngine(deg)).toBe(innerBase);
     expect(allowsAuditLog(createReadOnlyEngine(deg, 'mcp:stdio:read-only', { allowAuditLog: true }))).toBe(true);
     expect(isReadOnlyEngine(deadlineBoundEngine(deg))).toBe(true);
+
+    // 9. _pageTransaction, consumerConnectionRoute, and drainConcurrency work on read-only wrappers.
+    const { consumerConnectionRoute } = await import('../src/core/persistence/consumer-lane.ts');
+    const { drainConcurrency } = await import('../src/core/page-state/rebuild-estimate.ts');
+    const fakePg = { kind: 'postgres', sql: { options: { max: 8, prepare: false } } } as unknown as BrainEngine;
+    const roFakePg = createReadOnlyEngine(fakePg, 'test:meta');
+    expect((roFakePg as unknown as { _pageTransaction?: boolean })._pageTransaction).toBeUndefined();
+    expect(consumerConnectionRoute(roFakePg).pooler_mode).toBe('transaction');
+    expect(drainConcurrency(roFakePg)).toEqual({ default: 4, max: 6 });
+    await withDb(async e => {
+      await createReadOnlyEngine(e, 'test:tx-flag').transaction(async tx => {
+        expect((tx as unknown as { _pageTransaction?: boolean })._pageTransaction).toBe(true);
+      });
+    });
   }, 120_000);
 });
