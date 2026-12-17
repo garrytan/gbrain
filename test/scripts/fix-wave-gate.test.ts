@@ -1,39 +1,49 @@
 /**
  * .github/workflows/fix-wave-gate.yml + scripts/fix-wave-gate.ts — the contributor gate.
  *
- * Protects: contributor PRs into master fail unless the head repository is
- * garrytan/gbrain or a human maintainer applied `maintainer-override`; GBRA
- * thread PRs (same-repo heads) always pass; a PR cannot change its own result
- * by editing the workflow or script. Regressions it catches: trusting a branch
- * name instead of the head repository, a bot or non-maintainer override, a
- * null head.repo passing, the workflow growing a PR checkout or a
- * pull_request trigger that would run the PR's own copy.
+ * Protects: PRs into master pass ONLY when head.repo is unambiguously
+ * garrytan/gbrain (matching positive integer repo id with base.repo and
+ * fork !== true); no label (including the retired `maintainer-override` label),
+ * allowlist, doc/typo label, or outside author can admit an external PR;
+ * missing/null/empty/ambiguous repository metadata fails closed; a PR cannot
+ * change its own result by editing the workflow or script.
  */
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { load as loadYaml } from 'js-yaml';
+import * as gateModule from '../../scripts/fix-wave-gate.ts';
 import {
-  COMMENT_MARKER, MAINTAINERS, OVERRIDE_LABEL, decide, gateMessage, runGate,
-  type GateClient, type GateEvent, type TimelineEvent,
+  COMMENT_MARKER, decide, gateMessage, runGate,
+  type GateClient, type GateEvent,
 } from '../../scripts/fix-wave-gate.ts';
 
 const ROOT = join(import.meta.dir, '..', '..');
 const FIXTURES = join(ROOT, 'test', 'fixtures', 'fix-wave-gate');
 const load = (name: string) => JSON.parse(readFileSync(join(FIXTURES, name), 'utf8')) as GateEvent;
-const labeled = (login: string, type: string, id: number): TimelineEvent =>
-  ({ id, event: 'labeled', label: { name: OVERRIDE_LABEL }, actor: { login, type }, created_at: `2026-10-05T0${id}:00:00Z` });
 
-function fakeClient(timeline: TimelineEvent[] = [], comments: string[] = []) {
+interface LegacyTimelineEvent {
+  id: number;
+  event: string;
+  label: { name: string };
+  actor: { login: string; type: string };
+  created_at: string;
+}
+
+const legacyLabeled = (login: string, type: string, id: number): LegacyTimelineEvent =>
+  ({ id, event: 'labeled', label: { name: 'maintainer-override' }, actor: { login, type }, created_at: `2026-10-05T0${id}:00:00Z` });
+
+function fakeClient(legacyTimeline: LegacyTimelineEvent[] = [], comments: string[] = []) {
   const calls: string[] = [];
-  const client: GateClient = {
-    labelEvents: async () => { calls.push('labelEvents'); return timeline; },
+  const client = {
+    labelEvents: async () => { calls.push('labelEvents'); return legacyTimeline; },
     commentBodies: async () => { calls.push('commentBodies'); return comments; },
-    createComment: async (_pr, body) => { calls.push('createComment'); comments.push(body); },
-  };
+    createComment: async (_pr: number, body: string) => { calls.push('createComment'); comments.push(body); },
+  } as GateClient;
   return { client, calls, comments };
 }
+
 async function gate(event: GateEvent, client: GateClient, mode: 'gate' | 'comment' = 'gate') {
   const lines: string[] = [];
   const summary: string[] = [];
@@ -42,7 +52,7 @@ async function gate(event: GateEvent, client: GateClient, mode: 'gate' | 'commen
 }
 
 describe('fix-wave gate decision', () => {
-  test('a fork PR with a GBRA-looking branch name fails with the fix-wave message', async () => {
+  test('a fork PR with a GBRA-looking branch name fails with the rewrite-only message', async () => {
     const { client, calls } = fakeClient();
     const r = await gate(load('fork-gbra-branch.opened.json'), client);
     expect(r.code).toBe(1);
@@ -50,74 +60,136 @@ describe('fix-wave gate decision', () => {
     expect(r.out).not.toContain('within 48 hours of the label going on');
     expect(r.out).not.toContain('small-fix');
     expect(r.out).toContain('Responsiveness is open; the code supply chain is closed.');
-    expect(r.out).toContain('high-signal reference implementations, repros, and design proposals');
-    expect(r.out).toContain('re-implement accepted changes on current');
-    expect(r.out).toContain('narrowly scoped, mechanically verified typo or human-readable documentation fixes');
-    expect(r.out).toContain('close this PR cleanly with a link to the verified fix');
+    expect(r.out).toContain('Every accepted change is independently implemented and reviewed internally.');
+    expect(r.out).toContain('One consistent rule:');
+    expect(r.out).toContain('including small diffs, green CI, familiar authors, or documentation/typo fixes');
+    expect(r.out).toContain('closing this PR cleanly with a link to the verified commit');
     expect(r.out).toContain('what would change our answer');
     expect(r.out).toContain('a failing test');
     expect(r.out).toContain('3 open pull requests');
     expect(r.out).toContain('never applies to anyone who has had a contribution accepted in the last 90 days');
     expect(r.out).toContain('Contributed by @alice-example');
     expect(r.out).toContain('Co-Authored-By:');
+    expect(r.out).toContain('CHANGELOG.md');
     expect(r.out).toContain('CONTRIBUTING.md#how-an-outside-pull-request-is-handled');
     expect(r.out).toContain('CONTRIBUTING.md#welcome-prs');
-    expect(r.out).not.toContain('at most one of these a day');
+    expect(r.out).not.toContain('maintainer-override');
+    expect(r.out).not.toContain('direct-merge exception');
+    expect(r.out).not.toContain('signed-release pipeline');
+    expect(r.out).not.toContain('attested-release');
     expect(r.summary).toContain('fail (fork)');
     expect(calls).toEqual([]);
   });
 
-  test('a same-repo head (a GBRA thread capy/* branch) passes without any API call', async () => {
-    const { client, calls } = fakeClient();
-    const r = await gate(load('same-repo.synchronize.json'), client);
-    expect(r.code).toBe(0);
-    expect(r.summary).toContain('pass (same_repo)');
+  test('former maintainer-override label CANNOT admit an external PR, even when labeled by garrytan', async () => {
+    const event = load('fork-override.labeled.json');
+    const { client, calls } = fakeClient([legacyLabeled('garrytan', 'User', 1)]);
+    const r = await gate(event, client);
+    expect(r.code).toBe(1);
+    expect(r.summary).toContain('fail (fork)');
+    expect(r.out).not.toContain('::notice title=Fix-wave gate override::');
+    expect(r.out).not.toContain('maintainer-override');
     expect(calls).toEqual([]);
+    expect(decide(event)).toMatchObject({ pass: false, reason: 'fork' });
+
+    // Neither docs/typo labels, bots, nor a trusted maintainer opening from a fork can bypass the gate.
+    const docsFork: GateEvent = {
+      ...event,
+      pull_request: {
+        ...event.pull_request!,
+        user: { login: 'garrytan', type: 'User' },
+        labels: [{ name: 'docs' }, { name: 'typo' }, { name: 'maintainer-override' }],
+      },
+    };
+    expect(decide(docsFork)).toMatchObject({ pass: false, reason: 'fork' });
   });
 
-  test('the override label passes only when a human maintainer applied it, and the run log names who', async () => {
-    const event = load('fork-override.labeled.json');
-    const ok = await gate(event, fakeClient([labeled('garrytan', 'User', 1)]).client);
-    expect(ok.code).toBe(0);
-    expect(ok.out).toContain('::notice title=Fix-wave gate override::');
-    expect(ok.out).toContain(`${OVERRIDE_LABEL} applied by @garrytan (User) at 2026-10-05T01:00:00Z (timeline event 1)`);
+  test('override symbols and maintainer allowlist are removed from scripts/fix-wave-gate.ts', () => {
+    expect('OVERRIDE_LABEL' in gateModule).toBe(false);
+    expect('MAINTAINERS' in gateModule).toBe(false);
+    expect('isHumanMaintainer' in gateModule).toBe(false);
+    expect('needsTimeline' in gateModule).toBe(false);
+    const script = readFileSync(join(ROOT, 'scripts', 'fix-wave-gate.ts'), 'utf8');
+    expect(script).not.toContain('maintainer-override');
+    expect(script).not.toContain('maintainer_override');
+    expect(script).not.toContain('override_not_by_maintainer');
+  });
 
-    for (const actor of [['capy-ai[bot]', 'Bot'], ['github-actions[bot]', 'Bot'], ['alice-example', 'User'], ['garrytan[bot]', 'User'], ['garrytan', 'Bot']] as const) {
-      const r = await gate(event, fakeClient([labeled(actor[0], actor[1], 2)]).client);
-      expect(r.code, actor[0]).toBe(1);
-      expect(r.summary).toContain('override_not_by_maintainer');
+  test('genuine internal same-repo rewrite branches pass cleanly without any API call', async () => {
+    const { client, calls } = fakeClient();
+    const capyBranch = await gate(load('same-repo.synchronize.json'), client);
+    expect(capyBranch.code).toBe(0);
+    expect(capyBranch.summary).toContain('pass (same_repo)');
+    expect(calls).toEqual([]);
+
+    const maintainerBranch = load('same-repo.synchronize.json');
+    (maintainerBranch.pull_request!.head as { ref?: string }).ref = 'garrytan/fix-rewrite-only';
+    expect(decide(maintainerBranch)).toMatchObject({ pass: true, reason: 'same_repo' });
+  });
+
+  test('missing, null, empty, or ambiguous head/base repository metadata fails closed', async () => {
+    const deleted = await gate(load('deleted-fork.synchronize.json'), fakeClient().client);
+    expect(deleted.code).toBe(1);
+    expect(deleted.summary).toContain('head_repo_missing');
+    expect(decide({})).toMatchObject({ pass: false, reason: 'not_a_pull_request' });
+
+    const baseTrusted = { id: 1001, full_name: 'garrytan/gbrain' };
+    const missingCases: Array<[string, GateEvent]> = [
+      ['missing head', { pull_request: { number: 1, base: { repo: baseTrusted } } }],
+      ['empty head.repo', { pull_request: { number: 2, head: { repo: {} }, base: { repo: baseTrusted } } }],
+      ['empty full_name', { pull_request: { number: 3, head: { repo: { id: 1001, full_name: '' } }, base: { repo: baseTrusted } } }],
+      ['whitespace full_name', { pull_request: { number: 4, head: { repo: { id: 1001, full_name: '   ' } }, base: { repo: baseTrusted } } }],
+      ['missing head id', { pull_request: { number: 5, head: { repo: { full_name: 'garrytan/gbrain' } }, base: { repo: baseTrusted } } }],
+      ['zero head id', { pull_request: { number: 6, head: { repo: { id: 0, full_name: 'garrytan/gbrain' } }, base: { repo: baseTrusted } } }],
+      ['negative head id', { pull_request: { number: 7, head: { repo: { id: -5, full_name: 'garrytan/gbrain' } }, base: { repo: baseTrusted } } }],
+      ['null base.repo', { pull_request: { number: 8, head: { repo: { ...baseTrusted, fork: false } }, base: { repo: null } } }],
+      ['missing base id', { pull_request: { number: 9, head: { repo: { ...baseTrusted, fork: false } }, base: { repo: { full_name: 'garrytan/gbrain' } } } }],
+    ];
+    for (const [label, ev] of missingCases) {
+      expect(decide(ev), label).toMatchObject({ pass: false, reason: 'head_repo_missing' });
     }
-    const relabeledByBot = await gate(event, fakeClient([
-      labeled('garrytan', 'User', 1),
-      { id: 2, event: 'unlabeled', label: { name: OVERRIDE_LABEL }, actor: { login: 'garrytan', type: 'User' } },
-      labeled('capy-ai[bot]', 'Bot', 3),
-    ]).client);
-    expect(relabeledByBot.code).toBe(1);
-    const noTimeline = await gate(event, fakeClient([]).client);
-    expect(noTimeline.code).toBe(1);
+
+    const ambiguousCases: Array<[string, GateEvent]> = [
+      ['spoofed name different id', { pull_request: { number: 10, head: { repo: { id: 2002, full_name: 'garrytan/gbrain', fork: false } }, base: { repo: baseTrusted } } }],
+      ['trusted name with fork=true', { pull_request: { number: 11, head: { repo: { id: 1001, full_name: 'garrytan/gbrain', fork: true } }, base: { repo: baseTrusted } } }],
+      ['matching id different name', { pull_request: { number: 12, head: { repo: { id: 1001, full_name: 'alice-example/gbrain', fork: true } }, base: { repo: baseTrusted } } }],
+      ['case mismatch on trusted name', { pull_request: { number: 13, head: { repo: { id: 1001, full_name: 'GARRYTAN/GBRAIN', fork: false } }, base: { repo: baseTrusted } } }],
+      ['untrusted base repo', { pull_request: { number: 14, head: { repo: { id: 1001, full_name: 'other-org/gbrain', fork: false } }, base: { repo: { id: 1001, full_name: 'other-org/gbrain' } } } }],
+    ];
+    for (const [label, ev] of ambiguousCases) {
+      expect(decide(ev), label).toMatchObject({ pass: false, reason: 'head_repo_ambiguous' });
+    }
   });
 
-  test('removing the label fails again even though the timeline still shows the old override', () => {
-    const event = load('fork-override.labeled.json');
-    event.pull_request!.labels = [];
-    expect(decide(event, [labeled('garrytan', 'User', 1)])).toMatchObject({ pass: false, reason: 'fork' });
+  test('gateMessage states one rewrite-only rule with contributor credit and no override or internal jargon', () => {
+    const body = gateMessage('alice-example');
+    expect(body.startsWith(COMMENT_MARKER)).toBe(true);
+    expect(body).toContain('Every accepted change is independently implemented and reviewed internally.');
+    expect(body).toContain('Maintainers own reproduction and implementation for accepted code, test, documentation, and typo changes');
+    expect(body).toContain('One consistent rule:');
+    expect(body).toContain('we do not execute, import, copy, cherry-pick, or directly merge outside branches');
+    expect(body).toContain('crediting you in full (`Contributed by @alice-example`, a `Co-Authored-By:` trailer, and a `CHANGELOG.md` entry)');
+    expect(body).toContain('reporting `master` landing separately from prerelease, verified release attestation, and `stable` promotion');
+    expect(body).toContain('accepted changes land via an independent internal implementation on `master` with full credit');
+
+    // Never advertise direct-merge exceptions, unverified signing claims, or internal bookkeeping jargon.
+    for (const forbidden of [
+      'maintainer-override',
+      'direct-merge exception',
+      'Direct external merges are rare exceptions',
+      'signed-release pipeline',
+      'attested-release',
+      'origin-proof',
+      'owning_gbra_thread',
+      'r151_text_only_verified',
+      'OSS-INTAKE',
+      'R151',
+    ]) {
+      expect(body, forbidden).not.toContain(forbidden);
+    }
   });
 
-  test('a null head repository fails closed', async () => {
-    const r = await gate(load('deleted-fork.synchronize.json'), fakeClient().client);
-    expect(r.code).toBe(1);
-    expect(r.summary).toContain('head_repo_missing');
-    expect(decide({}, []).pass).toBe(false);
-  });
-
-  test('a timeline read failure fails closed', async () => {
-    const client: GateClient = { ...fakeClient().client, labelEvents: async () => { throw new Error('HTTP 502'); } };
-    const r = await gate(load('fork-override.labeled.json'), client);
-    expect(r.code).toBe(1);
-    expect(r.out).toContain('Could not read the PR timeline');
-  });
-
-  test('the welcome comment posts once on a contributor PR and never on a same-repo PR', async () => {
+  test('the welcome comment posts once on a failing PR and never on a same-repo PR', async () => {
     const fake = fakeClient();
     const first = await gate(load('fork-gbra-branch.opened.json'), fake.client, 'comment');
     expect(first.code).toBe(0);
@@ -126,14 +198,15 @@ describe('fix-wave gate decision', () => {
     expect(fake.comments[0].startsWith(COMMENT_MARKER)).toBe(true);
     await gate(load('fork-gbra-branch.opened.json'), fake.client, 'comment');
     expect(fake.comments).toHaveLength(1);
+
+    const overrideFake = fakeClient([legacyLabeled('garrytan', 'User', 1)]);
+    const overrideComment = await gate(load('fork-override.labeled.json'), overrideFake.client, 'comment');
+    expect(overrideComment.code).toBe(0);
+    expect(overrideFake.comments).toHaveLength(1);
+
     const same = fakeClient();
     await gate(load('same-repo.synchronize.json'), same.client, 'comment');
     expect(same.calls).toEqual([]);
-  });
-
-  test('the maintainer allowlist starts with garrytan and holds no bots', () => {
-    expect(MAINTAINERS).toEqual(['garrytan']);
-    for (const m of MAINTAINERS) expect(m).not.toContain('[bot]');
   });
 });
 
@@ -152,6 +225,7 @@ describe('fix-wave gate workflow', () => {
       expect(checkout.with).toEqual({ 'persist-credentials': false, 'sparse-checkout': 'scripts/fix-wave-gate.ts', 'sparse-checkout-cone-mode': false });
     }
     expect(text).not.toMatch(/pull_request\.head|refs\/pull|head\.sha|head_ref|\bref:/);
+    expect(text).not.toContain('maintainer-override');
     for (const job of Object.values(wf.jobs)) for (const s of job.steps) expect(s.run ?? '').not.toContain('${{');
     // The decision never reads the PR's files, so a fork PR that rewrites the gate still fails.
     expect((await gate(load('fork-edits-gate.synchronize.json'), fakeClient().client)).code).toBe(1);
@@ -168,7 +242,7 @@ describe('fix-wave gate workflow', () => {
     expect(imports.every(i => i.startsWith('node:'))).toBe(true);
   });
 
-  test('the CLI entry decides offline from an event payload', () => {
+  test('the CLI entry decides offline from an event payload and refuses maintainer-override', () => {
     const run = (name: string) => spawnSync(process.execPath, [join(ROOT, 'scripts', 'fix-wave-gate.ts'), '--event', join(FIXTURES, name)], {
       encoding: 'utf8', env: { PATH: process.env.PATH, GITHUB_API_URL: 'http://127.0.0.1:9' },
     });
@@ -178,5 +252,9 @@ describe('fix-wave gate workflow', () => {
     const fork = run('fork-edits-gate.synchronize.json');
     expect(fork.status).toBe(1);
     expect(fork.stdout).toContain('::error title=Fix-wave gate::');
+    const override = run('fork-override.labeled.json');
+    expect(override.status).toBe(1);
+    expect(override.stdout).toContain('::error title=Fix-wave gate::');
+    expect(override.stdout).not.toContain('maintainer-override');
   });
 });
