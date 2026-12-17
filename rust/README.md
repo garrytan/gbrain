@@ -1,5 +1,7 @@
 # Rust engine (experimental)
 
+> **Which Rust track is this?** This folder holds the **legacy experimental Node-API addon** (`engine: 'rust'`, off by default, loaded through Bun). **PostgreSQL and PGLite remain GBrain's supported engines** (see [README.md](../README.md)). Active standalone Rust development (a pure-Rust embeddable library and single executable with no Bun or database server) lives in [`rust-next/`](../rust-next/README.md), and the PostgreSQL Rust accelerator direction has been permanently shelved. See the **[Rust Engine Roadmap](../docs/architecture/rust-roadmap.md)** and [CONTRIBUTING.md](../CONTRIBUTING.md#issue-first-core-and-security-sensitive-areas) for full status.
+
 This folder holds an optional Rust engine for gbrain: a Node-API addon (`crates/gbrain-napi`) over a brain
 store (`crates/gbrain-store`, see "The brain store"). A brain whose config sets `engine: 'rust'` and an absolute
 `database_path` opens it through `src/core/engine-construct.ts` (the `rust` case), which loads only a verified

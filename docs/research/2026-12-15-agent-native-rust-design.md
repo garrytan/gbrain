@@ -1,5 +1,7 @@
 # Agent-native Rust design: recover guarantees from Postgres before choosing mechanisms
 
+> **Superseded status update (2026-12-17):** The two-direction review below has concluded. **Direction A (the PostgreSQL Rust accelerator) is permanently shelved** because native PostgreSQL 16 + `pgvector` (`halfvec`, date-filtered and streaming visibility-filtered vector queries, and the zero-Rust skinny `chunk_fts` keyword projection) beat a Postgres-attached Rust sidecar on operational complexity versus end-to-end benefit. **Direction B (the standalone pure-Rust engine under [`rust-next/`](../../rust-next/README.md)) is the active Rust direction**, while PostgreSQL and PGLite remain GBrain's supported production engines. For current milestone status, reproducible benchmark scopes, and remaining work, see the **[Rust engine roadmap](../architecture/rust-roadmap.md)**. The original 2026-12-15 research note is preserved intact below for historical context.
+
 > **Status:** Active architectural hypothesis — **NOT proven parity or a replacement mandate** · **Date:** 2026-12-15
 
 - **PostgreSQL and PGLite remain GBrain's authoritative engines today.** The optional Rust engine ([rust/README.md](../../rust/README.md)) is experimental and off by default, and there is **no mandate to use Rust** wherever a simpler PostgreSQL/PGLite, TypeScript/Bun, or zero-LLM baseline matches it.

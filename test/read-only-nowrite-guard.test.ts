@@ -72,6 +72,7 @@ import { flushAccessReadLog, recordAccessRead } from '../src/core/access/read-lo
 import { makeEngineChatUsageSink, recordChatUsage, registerChatUsageSink } from '../src/core/ai/chat-usage.ts';
 import { __resetDecideStoreForTests, flushDecideWrites, receiptSalt, recordReceipts, recordSpend } from '../src/core/ai/decide/store.ts';
 import { gcSessionContextState, upsertSessionContextState } from '../src/core/context/session-state.ts';
+import { processHasEmbeddedEngines } from '../src/core/embedded-engine.ts';
 import { needsEngineScope, withEngineScope } from '../src/core/engine-scope.ts';
 import {
   IGNORED_WRITE_MEMBERS,
@@ -757,9 +758,17 @@ for (const kind of testBackends()) {
       expect(typeof salt).toBe('string');
       expect(salt.length).toBeGreaterThan(0);
 
-      // needsEngineScope must re-enter when unscoped or when read-only polarity flips even on the same underlying engine
+      // needsEngineScope must re-enter when read-only polarity flips on the same underlying engine,
+      // stay false when already scoped to the same engine/polarity, and match the process embedded-engine latch when unscoped or on another engine
+      const hasEmbedded = processHasEmbeddedEngines();
+      const otherEngine = {};
+      const guardedSibling = createReadOnlyEngine(engine, kind + ':scope-sibling');
       expect(needsEngineScope(guarded)).toBe(true);
-      expect(needsEngineScope(engine)).toBe(false);
+      expect(needsEngineScope(engine)).toBe(hasEmbedded);
+      expect(withEngineScope(engine, () => needsEngineScope(engine))).toBe(false);
+      expect(withEngineScope(guarded, () => needsEngineScope(guarded))).toBe(false);
+      expect(withEngineScope(guarded, () => needsEngineScope(guardedSibling))).toBe(false);
+      expect(withEngineScope(engine, () => needsEngineScope(otherEngine))).toBe(hasEmbedded);
       expect(withEngineScope(engine, () => needsEngineScope(guarded))).toBe(true);
       expect(withEngineScope(guarded, () => needsEngineScope(engine))).toBe(true);
 
