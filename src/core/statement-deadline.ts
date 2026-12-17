@@ -141,11 +141,14 @@ export function deadlineBoundEngine<E extends object>(engine: E): E {
   const known = wrappers.get(raw);
   if (known) return known as E;
   if (isReadOnlyEngine(raw)) {
-    const boundedBase = deadlineBoundEngine(unwrapReadOnlyEngine(raw as unknown as BrainEngine));
-    const boundedRo = rewrapReadOnlyEngine(raw as unknown as BrainEngine, boundedBase) as unknown as E;
-    wrappers.set(raw, boundedRo);
-    rawEngines.set(boundedRo, raw);
-    return boundedRo;
+    const unwrapped = unwrapReadOnlyEngine(raw as unknown as BrainEngine);
+    if (unwrapped !== (raw as unknown)) {
+      const boundedBase = deadlineBoundEngine(unwrapped);
+      const boundedRo = rewrapReadOnlyEngine(raw as unknown as BrainEngine, boundedBase) as unknown as E;
+      wrappers.set(raw, boundedRo);
+      rawEngines.set(boundedRo, raw);
+      return boundedRo;
+    }
   }
   // Only Postgres takes a per-statement bound; the other engines run a statement to its end. An engine's kind never changes.
   const boundsStatements = (raw as { kind?: string }).kind === 'postgres';

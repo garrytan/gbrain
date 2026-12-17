@@ -46,6 +46,8 @@ export interface ReadOnlyEngineOptions {
    * to persist its `repair-approval` checkpoint so `--apply --expect <hash>` succeeds.
    */
   allowPreviewApprovalWrite?: boolean;
+  /** Keep `disconnect()` as a no-op when borrowing a shared read-write handle (e.g. BrainRegistry). */
+  noDisconnect?: boolean;
 }
 
 export class ReadOnlyEngineViolationError extends Error {
@@ -564,8 +566,15 @@ export function createReadOnlyEngine(
   reason: string,
   opts?: ReadOnlyEngineOptions,
 ): BrainEngine {
+  const existingMeta = isReadOnlyEngine(engine) ? readOnlyMeta.get(engine) : undefined;
   const allowApproval = opts?.allowPreviewApprovalWrite === true && (!isReadOnlyEngine(engine) || allowsPreviewApprovalWrite(engine));
-  if (isReadOnlyEngine(engine) && !opts?.onViolation && allowsPreviewApprovalWrite(engine) === allowApproval) return engine;
+  const noDisconnect = opts?.noDisconnect === true || existingMeta?.opts?.noDisconnect === true;
+  if (
+    isReadOnlyEngine(engine) &&
+    !opts?.onViolation &&
+    allowsPreviewApprovalWrite(engine) === allowApproval &&
+    (existingMeta?.opts?.noDisconnect === true) === noDisconnect
+  ) return engine;
   const base = unwrapReadOnlyEngine(engine);
 
   const proxy = new Proxy(engine, {
@@ -576,6 +585,7 @@ export function createReadOnlyEngine(
       if (prop === RAW_ENGINE_SYMBOL) return proxy;
       if (prop === 'then') return undefined;
       if (typeof prop === 'symbol') return Reflect.get(target, prop, target);
+      if (prop === 'disconnect' && noDisconnect) return async () => {};
 
       if (prop === 'connectionManager') {
         const cm = Reflect.get(target, prop, target);
@@ -690,6 +700,13 @@ export function createReadOnlyEngine(
     },
   });
 
-  readOnlyMeta.set(proxy, { reason, opts: allowApproval ? { ...opts, allowPreviewApprovalWrite: true } : opts });
+  const normalizedOpts: ReadOnlyEngineOptions | undefined = (opts || allowApproval || noDisconnect)
+    ? {
+      ...(opts?.onViolation ? { onViolation: opts.onViolation } : {}),
+      ...(allowApproval ? { allowPreviewApprovalWrite: true } : {}),
+      ...(noDisconnect ? { noDisconnect: true } : {}),
+    }
+    : undefined;
+  readOnlyMeta.set(proxy, { reason, opts: normalizedOpts });
   return registerEngineView(proxy, viewedEngine(base));
 }

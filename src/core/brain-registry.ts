@@ -29,7 +29,6 @@ import type { EngineConfig } from './types.ts';
 import { GBrainError } from './types.ts';
 import { recordSchemaVersionIfKnown } from './migrate-pending.ts';
 import { createReadOnlyEngine } from './read-only-engine.ts';
-import { registerEngineView, viewedEngine } from './persistence/switches.ts';
 import { withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
 import { loadConfig, type GBrainConfig, gbrainPath } from './config.ts';
 
@@ -339,15 +338,10 @@ export class BrainRegistry {
    */
   private wrapReadOnlyHandle(handle: BrainHandle, opts?: { readOnly?: boolean; allowPreviewApprovalWrite?: boolean }, sharedRw = false): BrainHandle {
     if (opts?.readOnly !== true) return handle;
-    const roEngine = createReadOnlyEngine(handle.engine, 'registry:read_only', opts.allowPreviewApprovalWrite ? { allowPreviewApprovalWrite: true } : undefined);
-    if (!sharedRw) return { ...handle, engine: roEngine };
-    const borrowed = registerEngineView(new Proxy(roEngine, {
-      get(target, prop) {
-        if (prop === 'disconnect') return async () => {};
-        return Reflect.get(target, prop, target);
-      },
-    }), viewedEngine(roEngine));
-    return { ...handle, engine: borrowed };
+    const roOpts = (opts.allowPreviewApprovalWrite || sharedRw)
+      ? { ...(opts.allowPreviewApprovalWrite ? { allowPreviewApprovalWrite: true } : {}), ...(sharedRw ? { noDisconnect: true } : {}) }
+      : undefined;
+    return { ...handle, engine: createReadOnlyEngine(handle.engine, 'registry:read_only', roOpts) };
   }
 
   async getBrain(id: string | undefined | null, opts?: { closingWaitCapMs?: number; readOnly?: boolean; allowPreviewApprovalWrite?: boolean }): Promise<BrainHandle> {

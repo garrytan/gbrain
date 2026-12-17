@@ -35,6 +35,7 @@
  */
 
 import type { BrainEngine } from './engine.ts';
+import { isReadOnlyEngine } from './read-only-engine.ts';
 import type {
   EvalCandidateInput,
   EvalCaptureFailureReason,
@@ -159,6 +160,7 @@ export async function captureEvalCandidate(
   ctx: CaptureContext,
   opts: { scrub_pii?: boolean } = {},
 ): Promise<void> {
+  if (isReadOnlyEngine(engine)) return;
   // v0.42.20.0 — track the fire-and-forget promise so the background-work
   // registry can drain it before CLI disconnect. Callers still `void` this; the
   // returned promise is back-compat for any awaiter. The async DB write

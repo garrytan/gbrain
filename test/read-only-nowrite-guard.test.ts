@@ -51,6 +51,8 @@ import { recordSoakEvent } from '../src/core/persistence/soak-counters.ts';
 import { createFileSharedCapacityCache } from '../src/cli/capacity-shared-cache.ts';
 import { deadlineBoundEngine, RAW_ENGINE, withStatementDeadline } from '../src/core/statement-deadline.ts';
 import { readProjectionSnapshot } from '../src/core/page-state/projections.ts';
+import { createDegradedEngine } from '../src/core/degraded-engine.ts';
+import { captureEvalCandidate } from '../src/core/eval-capture.ts';
 import { isReadOnlyPersistenceAdmin } from '../src/core/persistence/admin-contract.ts';
 import { viewedEngine } from '../src/core/persistence/switches.ts';
 import { writerAdminTransaction } from '../src/core/engine-sql/writer-admin.ts';
@@ -969,6 +971,31 @@ for (const kind of testBackends()) {
       const rustProj = await readProjectionSnapshot(createReadOnlyEngine(fakeRust, 'test:rust-proj'), 'notes/seed-sample', 'default');
       expect(rustProj).toBeNull();
       expect(rustSnapCalled).toBe(true);
+
+      // deadlineBoundEngine on a recovered read-only degraded engine never stack-overflows
+      const roLive = createReadOnlyEngine({ kind: 'postgres', executeRaw: async () => [], disconnect: async () => {} } as unknown as BrainEngine, 'test:degraded-ro');
+      const degradedRo = createDegradedEngine({ initialError: new Error('down'), reconnect: async () => roLive, minIntervalMs: 0 });
+      await expect(degradedRo.executeRaw('SELECT 1')).rejects.toMatchObject({ code: 'GBRAIN_RECOVERED_RETRY' });
+      expect(isReadOnlyEngine(degradedRo)).toBe(true);
+      const boundedDegraded = deadlineBoundEngine(degradedRo);
+      expect(isReadOnlyEngine(boundedDegraded)).toBe(true);
+      await expect(boundedDegraded.executeRaw('SELECT 1')).resolves.toEqual([]);
+
+      // deadlineBoundEngine preserves noDisconnect + allowPreviewApprovalWrite + monotonicity on shared-RW BrainRegistry handles
+      let sharedDisconnected = false;
+      const fakeSharedRw = { kind: 'postgres', executeRaw: async () => [], disconnect: async () => { sharedDisconnected = true; } } as unknown as BrainEngine;
+      const roShared = createReadOnlyEngine(fakeSharedRw, 'registry:read_only', { allowPreviewApprovalWrite: true, noDisconnect: true });
+      const boundedShared = deadlineBoundEngine(roShared);
+      expect(allowsPreviewApprovalWrite(boundedShared)).toBe(true);
+      await boundedShared.disconnect();
+      expect(sharedDisconnected).toBe(false);
+      const strictWrapped = createReadOnlyEngine(fakeSharedRw, 'strict');
+      const nestedStrict = createReadOnlyEngine(strictWrapped, 'nested', { allowPreviewApprovalWrite: true, onViolation: () => {} });
+      expect(allowsPreviewApprovalWrite(nestedStrict)).toBe(false);
+      expect(allowsPreviewApprovalWrite(deadlineBoundEngine(nestedStrict))).toBe(false);
+
+      // captureEvalCandidate short-circuits cleanly on read-only engines without touching the store
+      await captureEvalCandidate(guarded, { query: 'seed', mode: 'keyword', results: [] } as never);
 
       // File shared capacity cache never writes or invalidates on disk for a read-only engine
       const capTmp = mkdtempSync(join(tmpdir(), 'gbrain-cap-ro-'));
