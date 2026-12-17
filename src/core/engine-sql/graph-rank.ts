@@ -162,8 +162,10 @@ export function rankEntitiesStatement(opts: RankEntitiesStatementOpts): { text: 
     WITH readable AS MATERIALIZED (
       SELECT vp.id, vp.source_id, vp.slug, vp.title, vp.type,
              (${trustedSql(retiredPageSql('vp'))}) AS is_retired,
-             ${trustedSql(REDIRECT_TARGET_SQL)} AS target_slug,
-             ${trustedSql(FOLD_REASON_SQL)} AS fold_reason,
+             CASE WHEN COALESCE(vp.frontmatter, '{}'::jsonb) ?| ARRAY['superseded_by', 'merged_into']
+                  THEN ${trustedSql(REDIRECT_TARGET_SQL)} ELSE '' END AS target_slug,
+             CASE WHEN COALESCE(vp.frontmatter, '{}'::jsonb) ?| ARRAY['superseded_by', 'merged_into']
+                  THEN ${trustedSql(FOLD_REASON_SQL)} ELSE '' END AS fold_reason,
              (${entityTypePredicateSql('vp', opts.types)}) AS matches_type
         FROM pages vp
        WHERE ${readablePageSql(opts)}
@@ -347,29 +349,43 @@ export function rankEntitiesStatement(opts: RankEntitiesStatementOpts): { text: 
       SELECT e.src AS node, e.dst AS other, 0 AS inb, 1 AS outb FROM edges e WHERE e.src <> e.dst
     ),
     d AS (
-      SELECT s.node, s.slug, s.title, s.type, s.source_id,
+      SELECT s.node,
              sum(s.inb)::int AS inbound, sum(s.outb)::int AS outbound, count(DISTINCT s.other)::int AS neighbors
         FROM (
-          SELECT x.node, x.other, x.inb, x.outb,
-                 p.id AS p_id, p.slug, p.title, p.type, p.source_id
+          SELECT x.node, x.other, x.inb, x.outb, p.id AS p_id
             FROM ends x
+            FULL JOIN (
+              SELECT DISTINCT r.id
+                FROM readable r
+               WHERE EXISTS (SELECT 1 FROM edges)
+                 AND r.matches_type
+            ) p ON p.id = x.node
+           OFFSET 0
+        ) s
+       WHERE s.node IS NOT NULL AND s.p_id IS NOT NULL
+       GROUP BY s.node
+    ),
+    top_d AS MATERIALIZED (
+      SELECT s.node, s.slug, s.title, s.type, s.source_id, s.inbound, s.outbound, s.neighbors
+        FROM (
+          SELECT d.node, p.slug, p.title, p.type, p.source_id, d.inbound, d.outbound, d.neighbors, p.id AS p_id
+            FROM (
+              SELECT d.node, d.inbound, d.outbound, d.neighbors
+                FROM d
+               WHERE ${key} > 0
+               OFFSET 0
+            ) d
             FULL JOIN (
               SELECT DISTINCT ON (r.id) r.id, r.slug, r.title, r.type, r.source_id
                 FROM readable r
                WHERE EXISTS (SELECT 1 FROM edges)
                  AND r.matches_type
                ORDER BY r.id
-            ) p ON p.id = x.node
+            ) p ON p.id = d.node
            OFFSET 0
         ) s
        WHERE s.node IS NOT NULL AND s.p_id IS NOT NULL
-       GROUP BY s.node, s.slug, s.title, s.type, s.source_id
-    ),
-    top_d AS MATERIALIZED (
-      SELECT d.node, d.slug, d.title, d.type, d.source_id, d.inbound, d.outbound, d.neighbors
-        FROM d
-       WHERE ${key} > 0
-       ORDER BY ${key} DESC, d.slug COLLATE "C", d.source_id COLLATE "C"
+       ORDER BY ${finalKey} DESC, s.slug COLLATE "C", s.source_id COLLATE "C"
        LIMIT ${opts.limit}::int
     ),
     fold_summary AS (
@@ -378,10 +394,20 @@ export function rankEntitiesStatement(opts: RankEntitiesStatementOpts): { text: 
              jsonb_agg(jsonb_build_object('slug', f.retired_slug, 'reason', f.fold_reason) ORDER BY f.retired_slug COLLATE "C")
                FILTER (WHERE f.rn <= ${opts.foldedCap}::int) AS folded
         FROM (
-          SELECT target_id, retired_slug, fold_reason,
-                 row_number() OVER (PARTITION BY target_id ORDER BY retired_slug COLLATE "C") AS rn
-            FROM fold
-           WHERE EXISTS (SELECT 1 FROM top_d)
+          SELECT s.target_id, s.retired_slug, s.fold_reason,
+                 row_number() OVER (PARTITION BY s.target_id ORDER BY s.retired_slug COLLATE "C") AS rn
+            FROM (
+              SELECT fl.target_id, fl.retired_slug, fl.fold_reason, td.node AS td_node
+                FROM (
+                  SELECT fl.target_id, fl.retired_slug, fl.fold_reason
+                    FROM fold fl
+                   WHERE EXISTS (SELECT 1 FROM top_d)
+                   OFFSET 0
+                ) fl
+                FULL JOIN (SELECT DISTINCT node FROM top_d) td ON td.node = fl.target_id
+               OFFSET 0
+            ) s
+           WHERE s.target_id IS NOT NULL AND s.td_node IS NOT NULL
         ) f
        GROUP BY f.target_id
     )

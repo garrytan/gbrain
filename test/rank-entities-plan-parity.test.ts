@@ -133,6 +133,7 @@ interface PlanNode {
   'Join Type'?: string;
   'CTE Name'?: string;
   'Relation Name'?: string;
+  'Sort Key'?: string[];
   'Plan Rows'?: number;
   'Actual Rows'?: number;
   'Actual Loops'?: number;
@@ -157,7 +158,7 @@ function readsCte(node: PlanNode, names: ReadonlySet<string>): boolean {
 }
 
 const READABLE_CTES = new Set(['readable']);
-const GRAPH_AUX_CTES = new Set(['readable', 'retired', 'retired_lookup', 'hop1', 'hop2', 'hop3', 'hop4', 'hop5', 'chain', 'fold', 'fold_summary', 'ident', 'edges', 'top_d']);
+const GRAPH_AUX_CTES = new Set(['readable', 'retired', 'retired_lookup', 'hop1', 'hop2', 'hop3', 'hop4', 'hop5', 'chain', 'fold', 'fold_summary', 'ident', 'edges', 'd', 'top_d']);
 
 function readableScanWork(node: PlanNode): number {
   const isWorkNode = (node['Node Type'] === 'CTE Scan' && node['CTE Name'] === 'readable')
@@ -490,9 +491,17 @@ for (const backend of testBackends()) {
         stmt.params,
       );
       const parsed = parseExplain(row!['QUERY PLAN']);
-      const maxEst = maxPlanRows(parsed[0]!.Plan);
+      const plan = parsed[0]!.Plan;
+      const maxEst = maxPlanRows(plan);
       // Pre-fix PG16 joins against materialized `readable` inflated row estimates to >3,000,000 on 12,000 links.
       expect(maxEst).toBeLessThanOrEqual(PLAN_LINKS * 10);
+      // d's count(DISTINCT other) GroupAggregate must sort narrow integer keys only, never duplicating slug/title text across ends.
+      const hasWideGroupSort = (node: PlanNode): boolean => {
+        const keys = node['Sort Key'] ?? [];
+        const wide = node['Node Type'] === 'Sort' && keys.some(k => k.includes('other')) && keys.some(k => k.includes('title') || k.includes('slug'));
+        return wide || (node.Plans ?? []).some(hasWideGroupSort);
+      };
+      expect(hasWideGroupSort(plan)).toBe(false);
     }, 60_000);
 
     test('remote origin check hashes readable instead of rescanning it per link row', async () => {
@@ -1053,6 +1062,89 @@ for (const backend of testBackends()) {
       expect(remoteRows.find(r => r.slug === 'companies/widget-co' && r.source_id === PARITY_MAIN)?.inbound).toBe(1);
       expect(remoteRows.find(r => r.slug === 'companies/widget-co' && r.source_id === PARITY_OTHER)).toBeUndefined();
       expect(remoteRows.find(r => r.slug === 'people/bob-manual' && r.source_id === PARITY_OTHER)?.inbound).toBe(1);
+
+      // Verify foldedCap truncation (cap=2) and zero cap (cap=0) preserve folded_total and match legacy semantics exactly.
+      for (const foldedCap of [2, 0]) {
+        const capOpts: RankEntitiesStatementOpts = {
+          direction: 'in',
+          types: { types: ['person', 'company'], per_source: [] },
+          sourceIds: [PARITY_MAIN],
+          includeMentions: false,
+          limit: 50,
+          foldedCap,
+          remote: { excludePrivate: true },
+        };
+        const curStmt = rankEntitiesStatement(capOpts);
+        const legStmt = legacyRankEntitiesStatement(capOpts);
+        const [curCap, legCap] = await Promise.all([
+          engine.executeRaw<RankEntityRow>(curStmt.text, curStmt.params),
+          engine.executeRaw<RankEntityRow>(legStmt.text, legStmt.params),
+        ]);
+        expect(normalizeRows(curCap)).toEqual(normalizeRows(legCap));
+      }
+
+      // Verify exact 5-hop fold (MAX_RETIREMENT_HOPS) vs 6-hop cutoff parity against legacy recursive CTE.
+      const hopSrc = 'parity-hop-src';
+      await engine.executeRaw(`INSERT INTO sources (id, name, archived) VALUES ($1, $1, false) ON CONFLICT (id) DO NOTHING`, [hopSrc]);
+      try {
+        const insHop = async (slug: string, supersededBy?: string): Promise<number> => {
+          const fm = supersededBy ? JSON.stringify({ canonical: false, superseded_by: supersededBy }) : '{}';
+          const [r] = await engine.executeRaw<{ id: number }>(
+            `INSERT INTO pages (source_id, slug, type, title, compiled_truth, frontmatter)
+             VALUES ($1, $2, 'person', $2, 'body', $3::text::jsonb) RETURNING id`,
+            [hopSrc, slug, fm],
+          );
+          return Number(r!.id);
+        };
+        const srcNote = await insHop('notes/hop-driver');
+        const live5 = await insHop('people/live-5hop');
+        const h5 = await insHop('people/h5', 'people/live-5hop');
+        const h4 = await insHop('people/h4', 'people/h5');
+        const h3 = await insHop('people/h3', 'people/h4');
+        const h2 = await insHop('people/h2', 'people/h3');
+        const h1 = await insHop('people/h1', 'people/h2');
+        void [live5, h5, h4, h3, h2];
+        const live6 = await insHop('people/live-6hop');
+        const g6 = await insHop('people/g6', 'people/live-6hop');
+        const g5 = await insHop('people/g5', 'people/g6');
+        const g4 = await insHop('people/g4', 'people/g5');
+        const g3 = await insHop('people/g3', 'people/g4');
+        const g2 = await insHop('people/g2', 'people/g3');
+        const g1 = await insHop('people/g1', 'people/g2');
+        void [live6, g6, g5, g4, g3, g2];
+        await engine.executeRaw(
+          `INSERT INTO links (from_page_id, to_page_id, link_type, link_source) VALUES ($1, $2, 'references', 'markdown'), ($1, $3, 'references', 'markdown')`,
+          [srcNote, h1, g1],
+        );
+        const hopOpts: RankEntitiesStatementOpts = {
+          direction: 'in',
+          types: { types: ['person'], per_source: [] },
+          sourceIds: [hopSrc],
+          includeMentions: false,
+          limit: 20,
+          foldedCap: 2,
+          remote: { excludePrivate: true },
+        };
+        const curHop = rankEntitiesStatement(hopOpts);
+        const legHop = legacyRankEntitiesStatement(hopOpts);
+        const [curHopRows, legHopRows] = await Promise.all([
+          engine.executeRaw<RankEntityRow>(curHop.text, curHop.params),
+          engine.executeRaw<RankEntityRow>(legHop.text, legHop.params),
+        ]);
+        const normHop = normalizeRows(curHopRows);
+        expect(normHop).toEqual(normalizeRows(legHopRows));
+        // 5-hop chain folds h1..h5 into live-5hop (folded_total=5, capped at 2); 6-hop g1 stays unfolded.
+        const row5 = normHop.find(r => r.slug === 'people/live-5hop');
+        expect(row5?.inbound).toBe(1);
+        expect(row5?.folded_total).toBe(5);
+        expect((row5?.folded as unknown[])?.length).toBe(2);
+        expect(normHop.find(r => r.slug === 'people/g1')?.inbound).toBe(1);
+        expect(normHop.find(r => r.slug === 'people/live-6hop')).toBeUndefined();
+      } finally {
+        await engine.executeRaw(`DELETE FROM links WHERE from_page_id IN (SELECT id FROM pages WHERE source_id = $1) OR to_page_id IN (SELECT id FROM pages WHERE source_id = $1)`, [hopSrc]);
+        await engine.executeRaw(`DELETE FROM pages WHERE source_id = $1`, [hopSrc]);
+        await engine.executeRaw(`DELETE FROM sources WHERE id = $1`, [hopSrc]);
+      }
     }, 60_000);
   });
 }
