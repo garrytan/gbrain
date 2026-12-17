@@ -1093,7 +1093,7 @@ const delta: Operation = {
       // cursor at now and report an empty delta. Opportunistic GC on row
       // creation bounds session-row accumulation. AWAITED (v0.45.7): a
       // floating engine promise races the CLI lane's engine teardown.
-      const now = new Date().toISOString();
+      const now = await ctx.engine.readDatabaseClock();
       const first: Pos = { pages: { since: now }, facts: { at: now, id: null } };
       const wrote = await upsertSessionContextState(ctx.engine, sourceId, clientId, sessionId, {
         lastWakeAt: now, factsCursor: { at: now, id: null }, degradedWakes: 'reset',
@@ -1119,6 +1119,7 @@ const delta: Operation = {
     }
 
     const effectiveSince = start.pages.since;
+    const horizon = cur.horizonIso(Date.parse(await ctx.engine.readDatabaseClock()));
     const res = await assembleDeltaContext(ctx.engine, {
       sourceId,
       since: effectiveSince,
@@ -1177,7 +1178,6 @@ const delta: Operation = {
     // finished holds. Thread events follow the pages' time cursor, so an
     // incomplete threads arm holds the pages arm too.
     const arms = res.deltaArms ?? { pages: 'unknown', facts: 'unknown', threads: 'unknown' };
-    const horizon = cur.horizonIso();
     const pagesNext = cur.nextPagesPos({
       start: start.pages,
       complete: arms.pages === 'ok' && arms.threads === 'ok',
