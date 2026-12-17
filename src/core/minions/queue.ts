@@ -2026,7 +2026,7 @@ export class MinionQueue {
     await authorizeJobExecution(this.engine, prior);
     const rows = await this.engine.executeRaw<Record<string, unknown>>(
       `UPDATE minion_jobs SET status = 'waiting',
-        lock_token = NULL, lock_until = NULL, updated_at = now()
+        lock_token = NULL, lock_until = NULL, started_at = NULL, updated_at = now()
        WHERE id = $1 AND status = 'paused'
        RETURNING *`,
       [id]
