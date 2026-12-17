@@ -56,18 +56,19 @@ export const readReplacementTarget: Member<'readReplacementTarget'> = async (bra
   let ownPagePolicy: ReturnType<typeof storeFloorPolicy> | undefined;
   if (q.excludePrivate) {
     if (callerAccessRecord() !== null) {
-      ownPagePolicy = await storePagePolicy(brain, 'readReplacementTarget', true, await callerTiers(brain, true, { callerReaders: true, callerRecord: true }));
-      await refuseUnmodelledLineage(brain, 'readReplacementTarget', ownPagePolicy);
+      const policy = await storePagePolicy(brain, 'readReplacementTarget', true, await callerTiers(brain, true, { callerReaders: true, callerRecord: true }));
+      ownPagePolicy = policy;
+      await refuseUnmodelledLineage(brain, 'readReplacementTarget', policy);
       const actualFloor = normalizeConceptInputs(remoteProvenanceFloorSql('facts'));
       const canonicalFloor = normalizeConceptInputs(withoutCallerAccess(() => withCallerAccess({
         identity: [],
         audienceIdentities: [],
         satisfiedRuleIds: [],
-        folderCoverage: ownPagePolicy!.folderCoverage ?? [],
+        folderCoverage: policy.folderCoverage ?? [],
         owner: false,
         hidePrivate: true,
         privateReadableSources: [],
-        restricted: !ownPagePolicy!.open,
+        restricted: !policy.open,
         labelledOnly: false,
       }, () => remoteProvenanceFloorSql('facts'))));
       if (actualFloor !== canonicalFloor) {
@@ -75,8 +76,8 @@ export const readReplacementTarget: Member<'readReplacementTarget'> = async (bra
       }
       excludePrivate = {
         ...withoutCallerAccess(() => storeFloorPolicy('readReplacementTarget')),
-        ...(ownPagePolicy.callerRecord ? { callerRecord: true, folderCoverage: ownPagePolicy.folderCoverage ?? [] } : {}),
-        ...(ownPagePolicy.open ? { open: true } : {}),
+        ...(policy.callerRecord ? { callerRecord: true, folderCoverage: policy.folderCoverage ?? [] } : {}),
+        ...(policy.open ? { open: true } : {}),
       };
       await refuseUnmodelledLineage(brain, 'readReplacementTarget', excludePrivate);
     } else {

@@ -2550,7 +2550,7 @@ for (const backend of testBackends()) {
             kind: 'fact',
             visibility: 'private',
             page_slug: 'memory/members/alice-example',
-          }, Number(ownAlicePrivate.id), { excludePrivate: true, remote: true })).rejects.toMatchObject({ code: 'not_found' });
+          }, Number(ownAlicePrivate.id), { pageSlug: 'memory/members/alice-example', excludePrivate: true, remote: true })).rejects.toMatchObject({ code: 'not_found' });
           const revokedDedup = await decideSingleFact(engine, 'default', {
             entity_slug: 'people/plain-p10',
             fact: 'P14_OWN_ALICE_PRIVATE_FACT',
@@ -2564,10 +2564,14 @@ for (const backend of testBackends()) {
         // (2) storedMemberCallerAccess keeps hidePrivate=true when authority.excludePrivate=true even with excludePrivate=false,
         //     and drops privateReadableSources when member identity resolves empty
         const revokedAuth = {
+          version: 1 as const,
           remote: true,
           sourceId: 'default',
+          sourceIncarnation: 'inc-p14',
           scopes: ['read', 'write'],
-          principal: { kind: 'legacy_token' as const, id: 'nonexistent-revoked-tok', label: 'revoked' },
+          operations: null,
+          slugPrefixes: null,
+          principal: { kind: 'legacy_token' as const, id: 'nonexistent-revoked-tok' },
           excludePrivate: true,
         };
         const storedRevoked = await storedMemberCallerAccess(engine, revokedAuth, false);
@@ -2587,7 +2591,7 @@ for (const backend of testBackends()) {
         await expect(guardRemoteForget(engine, {
           sourceId: 'default',
           factId: Number(privEntWorld.id),
-          principal: { kind: 'legacy_token', id: 'tok-p14', label: 'p14' },
+          principal: { kind: 'legacy_token', id: 'tok-p14' },
           reason: 'probe',
           excludePrivate: true,
         })).resolves.toBeUndefined();
