@@ -185,6 +185,13 @@ export const SECTIONS: DocSection[] = [
         includeInFull: false,
       },
       {
+        title: "docs/guides/pooled-postgres-operations.md",
+        description:
+          "Multi-process pooled Postgres 16 + PgBouncer operations: search-outcome buckets, dual-denominator per-1,000 comparable-search cancellation normalization, independent per-workaround retirement gates, and the parameterized topology regression profile.",
+        path: "docs/guides/pooled-postgres-operations.md",
+        includeInFull: false,
+      },
+      {
         title: "docs/guides/where-your-memory-lives.md",
         description:
           "The quotable answer to \"database, vector store or Markdown?\": Markdown with frontmatter in a folder you own (normally Git) is the record, Postgres with embeddings and keyword search is a rebuildable index, and database-only records (private pages on strict sources, facts with no page, history, receipts) need a database backup. Where the folder is, mixed vs strict sources, what to back up.",

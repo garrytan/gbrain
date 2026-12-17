@@ -93,7 +93,7 @@ Current gbrain uses the sibling kernel lock `<data-dir>.gbrain-owner.lock`. An o
 
 ## PostgresEngine
 
-Uses `postgres` (porsager/postgres) and `pgvector` for `tsvector` + GIN, HNSW vector search, `pg_trgm` fuzzy slugs, recursive CTE graph traversal, JSONB GIN, and connection pooling (Supabase Supavisor port 6543 or self-hosted PgBouncer). Managed hosting: Supabase Pro ($25/mo, pgvector built in).
+Uses `postgres` (porsager/postgres) and `pgvector` for `tsvector` + GIN, HNSW vector search, `pg_trgm` fuzzy slugs, recursive CTE graph traversal, JSONB GIN, and connection pooling (Supabase Supavisor port 6543 or self-hosted PgBouncer). Managed hosting: Supabase Pro ($25/mo, pgvector built in). For multi-process transaction-pooler operations, search-outcome telemetry, and workaround retirement gates, see [Pooled Postgres Operations](guides/pooled-postgres-operations.md).
 
 ### Local Postgres
 
