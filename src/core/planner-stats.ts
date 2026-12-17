@@ -22,14 +22,17 @@
  * ANALYZE, then watermarks for every table). `planner.auto_analyze=false`
  * (env GBRAIN_PLANNER_AUTO_ANALYZE) disables all of them; doctor
  * `planner_stats_stale` and `gbrain repair planner-stats` keep working.
- * Postgres: every refresh here is a no-op (autovacuum owns statistics);
- * doctor and repair read autovacuum's counters and the expression-index probe,
- * and an operator runs `gbrain repair planner-stats --apply`.
+ * Postgres: autovacuum owns statistics. Only the page cadence of bulk import,
+ * managed sync and stale link drains analyzes, and only tables that have
+ * doubled since their last ANALYZE (`bulk-load-stats.ts`); doctor and repair
+ * read autovacuum's counters and the expression-index probe, and an operator
+ * runs `gbrain repair planner-stats --apply`.
  */
 import type { BrainEngine } from './engine.ts';
 import { lockTableForAnalyze } from './analyze-lock.ts';
 import { PLANNER_STATS_TABLES, type PlannerStatsTable } from './planner-stats-schema.ts';
 import { lacksRawSql } from './engine-capabilities.ts';
+import { analyzeOutgrownTables, bulkLoadTables, BULK_LOAD_CHECK_EVERY_PAGES, type BulkLoadTable } from './bulk-load-stats.ts';
 
 export const PLANNER_STATS_MIN_PENDING = 500;
 export const PLANNER_STATS_PENDING_RATIO = 0.1;
@@ -54,16 +57,18 @@ export interface PlannerTableState {
 export interface PlannerRefreshResult {
   reason: PlannerRefreshReason;
   skipped?: 'not_pglite' | 'disabled' | 'throttled' | 'in_flight' | 'unavailable';
-  analyzed: Array<{ table: PlannerStatsTable; pending: number; ms: number }>;
+  analyzed: Array<{ table: PlannerStatsTable | BulkLoadTable; pending: number; ms: number }>;
   /** Stale tables whose last ANALYZE exceeded the first-read budget: refreshed after the read instead of before it. */
   deferred: PlannerStatsTable[];
+  /** Set when the bulk-load path (Postgres) ran, which picks its own tables, link tables included. */
+  bulkLoad?: true;
 }
 
 interface PlannerTestHooks {
   /** Runs after a table's watermark is read and before its ANALYZE and publication. */
   afterWatermark?: (engine: BrainEngine, table: PlannerStatsTable, watermark: number) => Promise<void>;
   /** Runs after each published ANALYZE. */
-  onAnalyzed?: (engine: BrainEngine, event: { reason: PlannerRefreshReason; table: PlannerStatsTable; pending: number; ms: number }) => Promise<void>;
+  onAnalyzed?: (engine: BrainEngine, event: { reason: PlannerRefreshReason; table: PlannerStatsTable | BulkLoadTable; pending: number; ms: number }) => Promise<void>;
 }
 
 const hooks: PlannerTestHooks = {};
@@ -94,8 +99,8 @@ async function numericConfig(engine: Pick<BrainEngine, 'getConfig'>, key: string
 
 /** `import.analyze_every_pages`: bulk import and managed sync check planner statistics every N pages (0 disables). */
 export async function importAnalyzeEveryPages(engine: BrainEngine): Promise<number> {
-  if (engine.kind !== 'pglite') return 0;
-  return Math.floor(await numericConfig(engine, 'import.analyze_every_pages', DEFAULT_IMPORT_ANALYZE_EVERY_PAGES));
+  if (lacksRawSql(engine)) return 0;
+  return Math.floor(await numericConfig(engine, 'import.analyze_every_pages', engine.kind === 'pglite' ? DEFAULT_IMPORT_ANALYZE_EVERY_PAGES : BULK_LOAD_CHECK_EVERY_PAGES));
 }
 
 export const plannerStatsThreshold = (reltuples: number) =>
@@ -274,7 +279,7 @@ async function publishWatermark(engine: BrainEngine, table: PlannerStatsTable, w
  */
 export async function analyzePlannerTables(engine: BrainEngine, tables: readonly PlannerStatsTable[], reason: PlannerRefreshReason,
   pending: ReadonlyMap<PlannerStatsTable, number> = new Map()): Promise<PlannerRefreshResult['analyzed']> {
-  const analyzed: PlannerRefreshResult['analyzed'] = [];
+  const analyzed: Array<{ table: PlannerStatsTable; pending: number; ms: number }> = [];
   if (lacksRawSql(engine)) return analyzed; // no query planner (Rust, D18): nothing to analyze
   for (const table of tables) {
     if (!PLANNER_STATS_TABLES.includes(table)) throw new Error(`Not a planner statistics table: ${table}`);
@@ -323,7 +328,7 @@ export async function beginFullAnalyze(engine: BrainEngine): Promise<() => Promi
 export async function maybeRefreshPlannerStats(engine: BrainEngine, reason: PlannerRefreshReason,
   opts: { throttle?: boolean; budgetMs?: number } = {}): Promise<PlannerRefreshResult> {
   const result: PlannerRefreshResult = { reason, analyzed: [], deferred: [] };
-  if (engine.kind !== 'pglite') return { ...result, skipped: 'not_pglite' };
+  if (engine.kind !== 'pglite') return refreshBulkLoadStats(engine, reason, opts.throttle === false, result);
   const state = runtimeFor(engine);
   if (state.inflight) {
     await state.inflight.catch(() => {});
@@ -346,6 +351,27 @@ export async function maybeRefreshPlannerStats(engine: BrainEngine, reason: Plan
   try { return await run; } finally { state.inflight = null; }
 }
 
+/** Postgres: only a bulk pass's page cadence (`throttle: false`) analyzes; every other caller leaves statistics to autovacuum. */
+async function refreshBulkLoadStats(engine: BrainEngine, reason: PlannerRefreshReason, cadence: boolean, result: PlannerRefreshResult): Promise<PlannerRefreshResult> {
+  const tables = cadence ? bulkLoadTables(reason) : null;
+  // Reached on Postgres and Rust only; Rust has no raw SQL and no planner (D18).
+  if (!tables || lacksRawSql(engine)) return { ...result, skipped: 'not_pglite' };
+  result.bulkLoad = true;
+  const state = runtimeFor(engine);
+  if (state.inflight) return { ...result, skipped: 'in_flight' };
+  const run = (async () => {
+    if (!await plannerAutoAnalyzeEnabled(engine)) return { ...result, skipped: 'disabled' as const };
+    for (const done of await analyzeOutgrownTables(engine, tables)) {
+      const event = { ...done, pending: 0 };
+      result.analyzed.push(event);
+      await hooks.onAnalyzed?.(engine, { reason, ...event });
+    }
+    return result;
+  })();
+  state.inflight = run;
+  try { return await run; } finally { state.inflight = null; }
+}
+
 /** A stale link drain at least this large checks planner statistics before its first page (PLANNER_STATS_MIN_PENDING's floor). */
 export const LINK_DRAIN_ANALYZE_MIN_STALE = 500;
 /** Link-graph tables the drain rewrites that carry no F4b deltas: analyzed whenever `links` is. */
@@ -358,10 +384,11 @@ const LINK_DRAIN_UNTRACKED_TABLES = ['link_transitions', 'link_relationships'] a
  * ANALYZE the snapshot read scans the whole source instead of using
  * pages_source_slug_key, so per-page cost grows with brain size. PGLite with at
  * least LINK_DRAIN_ANALYZE_MIN_STALE stale pages (`countStale`, called only on
- * PGLite): refresh stale tables now, then again every
+ * PGLite; both engines count): refresh stale tables now, then again every
  * `import.analyze_every_pages` drained pages through the returned tick. Each
  * refresh ANALYZEs only tables past the F4b threshold, plus link_transitions
- * and link_relationships when `links` was analyzed. Postgres, small drains and
+ * and link_relationships when `links` was analyzed. Postgres: the same cadence
+ * through `bulk-load-stats.ts`, which picks its own tables. Small drains and
  * `planner.auto_analyze=false`: a no-op. Never throws.
  */
 export async function plannerStatsForLinkDrain(engine: BrainEngine, countStale: () => Promise<number>): Promise<(drained: number) => Promise<void>> {
@@ -369,8 +396,8 @@ export async function plannerStatsForLinkDrain(engine: BrainEngine, countStale: 
   const every = await importAnalyzeEveryPages(engine).catch(() => 0);
   if (every <= 0 || await countStale().catch(() => 0) < LINK_DRAIN_ANALYZE_MIN_STALE) return noop;
   const refresh = async () => {
-    const { analyzed } = await maybeRefreshPlannerStats(engine, 'extract', { throttle: false });
-    if (!analyzed.some(a => a.table === 'links')) return;
+    const { analyzed, bulkLoad } = await maybeRefreshPlannerStats(engine, 'extract', { throttle: false });
+    if (bulkLoad || !analyzed.some(a => a.table === 'links')) return;
     for (const table of LINK_DRAIN_UNTRACKED_TABLES) await engine.executeRaw(`ANALYZE ${table}`);
   };
   await refresh().catch(() => undefined);

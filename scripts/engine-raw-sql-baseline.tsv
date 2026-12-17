@@ -347,6 +347,7 @@ src/core/brain-writer.ts	execute_raw	3
 src/core/brainstorm/domain-bank.ts	execute_raw	1
 src/core/brainstorm/orchestrator.ts	execute_raw	1
 src/core/budget/daily-ledger.ts	execute_raw	6
+src/core/bulk-load-stats.ts	execute_raw	3	planner statistics during a Postgres bulk load: one pg_class read per check, then SET LOCAL statement_timeout and ANALYZE per outgrown table, as planner-stats.ts and analyze-lock.ts already do for PGLite
 src/core/by-mention.ts	execute_raw	6
 src/core/calibration/domain-aggregators.ts	execute_raw	4
 src/core/calibration/think-ab.ts	execute_raw	2
