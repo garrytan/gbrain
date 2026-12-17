@@ -177,6 +177,7 @@ import { searchIndexWalk, searchVectorPool, readVectorPool, type VectorPoolAttem
 import { beforePlannerRead, plannerRead } from './planner-stats.ts';
 import { buildVectorSearchStatement, PAGE_SOURCE_STATS_SQL, SCOPE_CHUNKS_SQL, SCOPE_CHUNKS_TOTAL_SQL, VECTOR_EXTENSION_VERSION_SQL, vectorScopeLoader, type PageSourceStats, type ScopeChunkCount } from './search/vector-statement.ts';
 import { withVectorSettings } from './search/vector-settings.ts';
+import { filterVectorStaleAtCutoff, timelineStaleAtCutoffSql } from './search/read-policy-sql.ts';
 import { PGLITE_SCHEMA_SQL, getPGLiteSchema } from './pglite-schema.ts';
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_EMBEDDING_DIMENSIONS } from './ai/defaults.ts';
 import { readStoredEmbeddingIdentity } from './stored-embedding-identity.ts';
@@ -219,7 +220,7 @@ import { PAGE_SORT_SQL } from './types.ts';
 import { finalizeLastSeen } from './chronicle/last-seen.ts';
 import { resolveBoostMap, resolveHardExcludes } from './search/source-boost.ts';
 import { buildSourceFactorCase, buildHardExcludeClause, buildVisibilityClause, buildBestPerPagePoolCte, buildOrFallbackWebsearchQuery, boundWebsearchQuery, collapseWebsearchDashRuns, keywordPhraseFactorSql } from './search/sql-ranking.ts';
-import { RARE_TERM_CHUNK_CAP, rankOrFallbackByRarity, rareTermPagesSql, type RareTermPages } from './search/keyword-or-rarity.ts';
+import { RARE_TERM_CHUNK_CAP, buildRareTermPagesQuery, rankOrFallbackByRarity, rareTermScopeOf, type RareTermPages } from './search/keyword-or-rarity.ts';
 import { keywordArmRows } from './search/keyword-identifier-probe.ts';
 import { privatePagesFilterFragment, privateSnapshotFilterFragment, privateLinkOriginFilterFragment, privateTimelineEventFilterFragment, privateFactFilterForReader, privatePagesFilterForCaller } from './search/private-visibility.ts';
 import { deletedPageProjectionHiddenSql, rederiveHiddenSql } from './eligibility/sql.ts';
@@ -1350,7 +1351,7 @@ export class PGLiteEngine implements BrainEngine {
   async transaction<T>(fn: (engine: BrainEngine) => Promise<T>, opts?: TransactionOptions): Promise<T> {
     if (opts?.signal?.aborted) throw transactionAborted(opts.signal);
     const run = (db = this.db) => withHeldPageKeys(this._pageTransaction ? this._heldPageKeys : null, held => db.transaction(async handle => {
-      // The statement cache wraps only a top-level transaction's own handle, below the nested-transaction gate.
+      if (opts?.readOnly && !this._pageTransaction) await handle.query('SET TRANSACTION READ ONLY');
       const tx = composablePgliteTransaction(handle, h => this._statements?.attach(h, true) ?? h);
       const txEngine = Object.create(this) as PGLiteEngine;
       Object.defineProperty(txEngine, '_chunkWritesInTransaction', { value: true });
@@ -1669,10 +1670,8 @@ export class PGLiteEngine implements BrainEngine {
       params.push(opts.afterDate);
       extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
     }
-    if (opts?.beforeDate) {
-      params.push(opts.beforeDate);
-      extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} $${params.length}::text::timestamptz`;
-    }
+    const beforeDateParam = opts?.beforeDate ? `$${params.push(opts.beforeDate)}::text::timestamptz` : undefined;
+    if (beforeDateParam) extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} ${beforeDateParam}`;
     // v0.34.1 (#861 — P0 leak seal): source-isolation. Array wins over scalar.
     if (opts?.sourceIds && opts.sourceIds.length > 0) {
       params.push(opts.sourceIds);
@@ -1699,9 +1698,7 @@ export class PGLiteEngine implements BrainEngine {
              THEN NULLIF(p.frontmatter->>'subject', '') END AS source_subject,
            cc.id as chunk_id, cc.chunk_index, cc.chunk_text, cc.chunk_source,
            ts_rank(cc.search_vector, websearch_to_tsquery('${ftsLang}', ${rankParam})) * ${keywordPhraseFactorSql(ftsLang, rankParam, opts?.keywordPhrase === true)} * ${sourceFactorCase} AS score,
-           CASE WHEN p.updated_at < (
-             SELECT MAX(te.created_at) FROM timeline_entries te WHERE te.page_id = p.id
-           ) THEN true ELSE false END AS stale
+           ${timelineStaleAtCutoffSql('p.id', 'p.updated_at', beforeDateParam, opts?.beforeDateInclusive)} AS stale
          FROM content_chunks cc
          JOIN pages p ON p.id = cc.page_id
          JOIN sources s ON s.id = p.source_id
@@ -1728,7 +1725,7 @@ export class PGLiteEngine implements BrainEngine {
     return keywordArmRows({ query, strict: strict as Record<string, unknown>[], orFallback: opts?.orFallback, recallProbes: opts?.recallProbes, orFill: opts?.orFill, limit, offset, toResult: rowToSearchResult, runProbe: run, onIncomplete: opts?.onKeywordIncomplete,
       runHandles: handles => keywordPagesImpl.searchHandlePages(async (read) => read(scopedRead(this.engineSql)), query, handles, opts, limit, {}),
       runRelaxed: async orQuery => rankOrFallbackByRarity({ query, rows: await run(orQuery, orQuery), limit, offset, runRare: q => run(q, orQuery),
-        readTermPages: async terms => (await this.db.query(rareTermPagesSql(ftsLang), [terms, RARE_TERM_CHUNK_CAP])).rows as RareTermPages[] }) }).finally(settle);
+        readTermPages: async terms => { const q = buildRareTermPagesQuery(ftsLang, terms, RARE_TERM_CHUNK_CAP, rareTermScopeOf(opts)); return (await this.db.query(q.sql, q.params)).rows as RareTermPages[]; } }) }).finally(settle);
   }
 
   /**
@@ -1847,10 +1844,8 @@ export class PGLiteEngine implements BrainEngine {
       params.push(opts.afterDate);
       extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
     }
-    if (opts?.beforeDate) {
-      params.push(opts.beforeDate);
-      extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} $${params.length}::text::timestamptz`;
-    }
+    const beforeDateParam = opts?.beforeDate ? `$${params.push(opts.beforeDate)}::text::timestamptz` : undefined;
+    if (beforeDateParam) extraFilter += ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${opts?.beforeDateInclusive ? '<=' : '<'} ${beforeDateParam}`;
     // v0.34.1 (#861 — P0 leak seal): source-isolation for the chunk-grain
     // anchor primitive. Layer 7 two-pass walks from these anchors so a
     // foreign-source anchor would let the walk leak into foreign neighbors.
@@ -1877,9 +1872,7 @@ export class PGLiteEngine implements BrainEngine {
            THEN NULLIF(p.frontmatter->>'subject', '') END AS source_subject,
          cc.id as chunk_id, cc.chunk_index, cc.chunk_text, cc.chunk_source,
          ts_rank(cc.search_vector, websearch_to_tsquery('${ftsLang}', $1)) * ${sourceFactorCase} AS score,
-         CASE WHEN p.updated_at < (
-           SELECT MAX(te.created_at) FROM timeline_entries te WHERE te.page_id = p.id
-         ) THEN true ELSE false END AS stale
+         ${timelineStaleAtCutoffSql('p.id', 'p.updated_at', beforeDateParam, opts?.beforeDateInclusive)} AS stale
        FROM content_chunks cc
        JOIN pages p ON p.id = cc.page_id
        JOIN sources s ON s.id = p.source_id
@@ -1924,6 +1917,7 @@ export class PGLiteEngine implements BrainEngine {
       },
       opts?.onVectorPoolMeta,
     );
+    if (opts?.beforeDate) await filterVectorStaleAtCutoff((sql, p) => this.db.query(sql, p).then(r => r.rows as any), rows, opts);
     settle();
     return rows.map(rowToSearchResult);
   }
@@ -1940,10 +1934,10 @@ export class PGLiteEngine implements BrainEngine {
   async pageCollapseFacts(ids: number[], bodyIds: number[]) { return searchReadsImpl.pageCollapseFacts(this.searchRead, ids, bodyIds); }
   async readPageTwinCandidates(slug: string, opts?: { sourceIds?: readonly string[]; excludePrivate?: boolean }) { return searchReadsImpl.readPageTwinCandidates(this.searchRead, slug, opts); }
   async readPageTwinMeta(ids: readonly number[]) { return searchReadsImpl.readPageTwinMeta(this.searchRead, ids); }
-  async slugsEndingIn(sourceId: string, word: string) { return searchReadsImpl.slugsEndingIn(this.searchRead, sourceId, word); }
+  async slugsEndingIn(sourceId: string, word: string, policy?: PageReadPolicy) { return searchReadsImpl.slugsEndingIn(this.searchRead, sourceId, word, policy); }
   async generatedPagesIn(ids: number[]) { return searchReadsImpl.generatedPagesIn(this.searchRead, ids); }
   async livePageIdsAt(refs: Array<{ slug: string; source_id: string }>) { return searchReadsImpl.livePageIdsAt(this.searchRead, refs); }
-  async pagesLinkingTo(fromIds: number[], toIds: number[]) { return searchReadsImpl.pagesLinkingTo(this.searchRead, fromIds, toIds); }
+  async pagesLinkingTo(fromIds: number[], toIds: number[], policy?: PageReadPolicy) { return searchReadsImpl.pagesLinkingTo(this.searchRead, fromIds, toIds, policy); }
   async countOnboardSignal(signal: healthImpl.OnboardSignal, entityTypes: import('./schema-pack/entity-types.ts').EntityTypeFilter, opts?: { signal?: AbortSignal }) {
     return healthImpl.countOnboardSignal(this.searchRead, signal, entityTypes, opts);
   }
@@ -2299,7 +2293,7 @@ export class PGLiteEngine implements BrainEngine {
     return pagesImpl.getPageTimestamps(unscopedExecutor(this.engineSql, 'pages: unscoped on master (EO4 inventory)'), slugs);
   }
 
-  async getEffectiveDates(refs: Array<{slug: string; source_id: string}>, opts?: PageReadScope): Promise<Map<string, Date>> {
+  async getEffectiveDates(refs: Array<{slug: string; source_id: string}>, opts?: PageReadScope & { afterDate?: string; afterDateInclusive?: boolean }): Promise<Map<string, Date>> {
     return readEffectiveDates(this.executeRaw.bind(this), refs, opts);
   }
 

@@ -107,7 +107,7 @@ const connector_sync: Operation = {
       provider,
       sourceId: ctx.sourceId,
       full: p.full === true,
-      dryRun: p.dry_run === true,
+      dryRun: ctx.dryRun || p.dry_run === true,
       limit: typeof p.limit === 'number' ? p.limit : undefined,
     });
   },

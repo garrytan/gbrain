@@ -17,6 +17,7 @@
  * so it is parsed here and dispatched before the kind check.
  */
 import type { BrainEngine } from '../core/engine.ts';
+import { resetPreviewApprovalSuppressed, wasPreviewApprovalSuppressed } from '../core/read-only-state.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { clearHealthMemo } from '../core/health-memo.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
@@ -52,9 +53,11 @@ import { readFileSync } from 'node:fs';
 /** The content-repair lane's command word (#6377): parsed like a kind, dispatched to repair-content.ts, never a RepairKind. */
 export const CONTENT_LANE = 'content';
 export const BACKFILL_ATTENDED_LANE = 'backfill-attended';
+export const CHUNK_FTS_LANE = 'chunk-fts';
 const REPAIR_CONTENT_HELP = `       gbrain repair content [--source <id>] [--only <path>]... [--skip <path>]... [--no-llm] [--max-usd <n>] [--diff]
                              [--apply [--expect <hash>[,<hash>]]] [--json]`;
 const REPAIR_BACKFILL_ATTENDED_HELP = '       gbrain repair backfill-attended [--source <id>] [--batch-size <n>] [--limit <n>] [--after <page-id>] [--apply] [--json]';
+const REPAIR_CHUNK_FTS_HELP = '       gbrain repair chunk-fts [--batch-size <n>] [--apply | --dry-run] [--json]';
 const REPAIR_BACKFILL_ATTENDED_SUMMARY = `  backfill-attended
                Deterministic, zero-LLM backfill of missing person --attended--> meeting/transcript edges from
                frontmatter (attendees, participants, people, speakers) and Markdown headers/speakers. Dry-run by default;
@@ -129,6 +132,7 @@ ${REPAIR_CONTACTS_HELP}
        gbrain repair prune-noisy-mentions [--source <id>] [--batch-size <n>] [--limit <n>] [--dry-run | --apply] [--json]
 ${REPAIR_CONTENT_HELP}
 ${REPAIR_BACKFILL_ATTENDED_HELP}
+${REPAIR_CHUNK_FTS_HELP}
 
 Repair residual damage that \`gbrain doctor\` reports. Dry run unless --apply.
 
@@ -271,7 +275,7 @@ const KIND_FLAGS: Record<string, readonly string[]> = {
   '--kind': ['generations'], '--mode': ['generations'], '--run': ['generations'], '--key': ['generations'], '--generation': ['generations'], '--day': ['fact-claim-dates'], '--rules': ['secret-spans'],
   '--cwd': ['agent-session-facts'], '--session': ['agent-session-facts'], '--principal': ['agent-session-facts'],
   '--readers': ['visibility'], '--slugs-file': ['visibility'], '--allow-without-owner': ['visibility'], '--propose': ['visibility'], '--out': ['visibility'],
-  '--batch-size': ['prune-noisy-mentions', BACKFILL_ATTENDED_LANE],
+  '--batch-size': ['prune-noisy-mentions', BACKFILL_ATTENDED_LANE, CHUNK_FTS_LANE],
 };
 const VALUE_EXAMPLES: Record<string, string> = { '--source': 'default', '--limit': '50', '--expect': 'PLAN_HASH', '--only': 'notes/a.md', '--skip': 'notes/a.md',
   '--slug': 'notes/a', '--max-usd': '0.50', '--prefer': 'file', '--request': 'REQUEST_UUID', '--class': 'review_required', '--since': '7d', '--side': 'deleted', '--state': 'tombstone_edited', '--keep': 'prior',
@@ -522,6 +526,13 @@ export function parseRepairArgs(args: string[]): RepairArgs {
           'Pass --batch-size as a positive whole number up to 500, e.g. --batch-size 100.');
       }
       parsed.batchSize = Number(batchSizeText);
+    } else if (parsed.kind === CHUNK_FTS_LANE) {
+      const n = Number(batchSizeText);
+      if (!/^[1-9]\d{0,4}$/.test(batchSizeText) || !Number.isSafeInteger(n) || n < 100 || n > 10_000) {
+        throw opError('invalid_params', `--batch-size must be an integer between 100 and 10000 (got "${batchSizeText}").`,
+          'Pass --batch-size as an integer between 100 and 10000, e.g. --batch-size 2000.');
+      }
+      parsed.batchSize = n;
     } else {
       const parsedBatch = Number(batchSizeText);
       if (!/^[1-9]\d{0,6}$/.test(batchSizeText) || !Number.isSafeInteger(parsedBatch) || parsedBatch < 1 || parsedBatch > MAX_PRUNE_BATCH_SIZE) {
@@ -579,11 +590,14 @@ async function runFileDriftClassCommand(engine: BrainEngine, a: { apply: boolean
   const sel = { sourceId: a.source, side: a.side!, only: [...new Set(a.only)].sort(), skip: [...new Set(a.skip)].sort() };
   if (!a.apply) {
     if (a.expect) throw invalid('--expect only binds an --apply.', `Preview with ${shellQuote(classPreviewArgv(sel))}, then apply the hash it prints.`);
+    resetPreviewApprovalSuppressed(engine);
     const preview = await previewFileDriftClass(engine, scope, sel, { remote: false, ...(a.cursor ? { cursor: a.cursor } : {}), progress: createProgress(cliOptsToProgressOptions(getCliOptions())) });
+    const approvalSuppressed = wasPreviewApprovalSuppressed(engine);
+    const approvalNote = 'read-only/dry-run did not persist an approval set; re-run the preview writable before running --apply --expect <hash>.';
     const result = preview.none ? { kind: 'file-drift', complete: true, message: 'no held pages', details: {} }
       : { kind: 'file-drift', complete: preview.class_manifest!.complete, residuals: preview.other, details: { class_manifest: preview.class_manifest! },
         ...(preview.resume_command ? { resume_command: preview.resume_command } : {}), ...(preview.apply_command ? { apply_command: preview.apply_command, card: preview.card } : {}) };
-    if (a.json) { console.log(JSON.stringify({ scope, mode: 'dry_run', results: [result] }, null, 2)); return; }
+    if (a.json) { console.log(JSON.stringify({ scope, mode: 'dry_run', results: [result], ...(approvalSuppressed ? { approval_persisted: false, approval_note: approvalNote } : {}) }, null, 2)); return; }
     if (preview.none) { console.log(`file-drift: no held pages in source ${a.source}`); return; }
     const m = preview.class_manifest!;
     const lines = [`file-drift --whole-class: ${m.pages} page(s) in the class, ${m.lost_lines_total} line(s) lost in total, ${m.complete ? 'complete' : 'NOT complete'}`,
@@ -595,6 +609,7 @@ async function runFileDriftClassCommand(engine: BrainEngine, a: { apply: boolean
     for (const page of m.top.slice(0, 10)) lines.push(`  loses ${page.lost_lines} line(s): ${page.slug} (${page.path})`);
     if (preview.resume_command) lines.push(`  The preview stopped before its last window; no apply command until it completes. Resume: ${preview.resume_command}`);
     if (preview.card) lines.push('', ...preview.card);
+    if (approvalSuppressed) lines.push(`Note: ${approvalNote}`);
     console.log(lines.join('\n'));
     return;
   }
@@ -714,8 +729,14 @@ export async function runRepairCommand(engine: BrainEngine, args: string[]): Pro
     await runRepairBackfillAttendedCommand(engine, { apply, json, source, batchSize, limit, afterPage });
     return;
   }
+  if (kind === CHUNK_FTS_LANE) {
+    if (all) throw opError('invalid_params', 'Pass either chunk-fts or --all, not both.', 'Drop --all to run chunk-fts, or drop chunk-fts to run every automatic kind.');
+    const { runRepairChunkFtsCommand } = await import('./repair-chunk-fts.ts');
+    await runRepairChunkFtsCommand(engine, { apply, json, batchSize });
+    return;
+  }
   if (kind && !REPAIR_KINDS.includes(kind as RepairKind)) {
-    throw new OperationError('invalid_params', `Unknown repair kind '${kind}'.`, `Kinds: ${REPAIR_KINDS.join(', ')}; lanes: ${CONTENT_LANE}, ${BACKFILL_ATTENDED_LANE}.`);
+    throw new OperationError('invalid_params', `Unknown repair kind '${kind}'.`, `Kinds: ${REPAIR_KINDS.join(', ')}; lanes: ${CONTENT_LANE}, ${BACKFILL_ATTENDED_LANE}, ${CHUNK_FTS_LANE}.`);
   }
   if (kind && all) throw invalid('Pass either a kind or --all, not both.', `Drop --all to repair only ${kind}, or drop ${kind} to run every automatic kind.`,
     ['gbrain', 'repair', kind, ...(source ? ['--source', source] : []), '--json']);
@@ -751,6 +772,7 @@ export async function runRepairCommand(engine: BrainEngine, args: string[]): Pro
       argv: [...preview, ...(keep ? ['--keep', keep] : []), '--apply', '--expect', expect, ...(json ? ['--json'] : [])], preview_argv: [...preview, '--json'], plan_hash: expect, args }, { json, env: engineConsentEnv(engine) });
     if (!auth) return;
   }
+  if (!apply) resetPreviewApprovalSuppressed(engine);
   const runner = await repairRunner(engine, { apply, noEmbed });
   // GBRA-133: a SIGTERM or SIGHUP (an outer timeout, a closed terminal) stops an apply before its next item, so the run still
   // prints its result (what it applied and the resume command); a second signal takes the ordinary cleanup-and-exit path.
@@ -777,12 +799,16 @@ export async function runRepairCommand(engine: BrainEngine, args: string[]): Pro
     ...(apply ? { stop: stop.signal, recordDatabaseStops: true } : {}) })).finally(() => releaseSignals?.());
   if (apply) clearHealthMemo(engine);
   const paidKinds = results.filter(r => r.paid).map(r => r.kind);
+  const approvalSuppressed = !apply && wasPreviewApprovalSuppressed(engine);
+  const approvalNote = 'read-only/dry-run did not persist an approval set; re-run the preview writable before running --apply --expect <hash>.';
   if (json) {
     console.log(JSON.stringify({ scope, mode: apply ? 'apply' : 'dry_run', results, paid_kinds: paidKinds,
+      ...(approvalSuppressed ? { approval_persisted: false, approval_note: approvalNote } : {}),
       ...(explicitKindsNotRun.length ? { explicit_kinds: explicitKindsNotRun } : {}) }, null, 2));
   } else {
     console.log(`Scope: brain ${scope.brain_id}; sources ${scope.source_ids.join(', ') || '(none)'}`);
     for (const result of results) console.log(renderRepairResult(result, { diff }));
+    if (approvalSuppressed) console.log(`Note: ${approvalNote}`);
     const embedKinds = results.filter(r => repairMayEmbed(repairSpec(r.kind), noEmbed)).map(r => r.kind);
     if (!apply && embedKinds.length) console.log(`Kinds that may queue paid embeddings: ${embedKinds.join(', ')} (pass --no-embed to skip; `
       + 'page-write kinds are re-embedded by their publication either way; cap spend with gbrain doctor --remediate --yes --include-repairs --max-usd <n> --expect <plan_hash> from gbrain doctor --remediation-plan --json).');

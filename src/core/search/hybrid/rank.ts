@@ -13,7 +13,8 @@ import { type HybridRequest, applyIdentityBoosts, emitHybridMeta } from './reque
 import type { KeywordArmConfidenceDecision } from '../arm-confidence.ts';
 import { type MetadataBoostGateDecision, decideMetadataBoosts, lexicalArmsVoted } from '../metadata-boost-gate.ts';
 import { cosineSimilarity, startCosineReScore } from '../cosine-rescore.ts';
-import { type PostFusionOpts, RRF_K, applySupersedeDownrank, resolveWalkDedupCap, rrfFusionWeighted, runPostFusionStages, stampContentFlags, stampUnverifiedExtractions, textVectorArmNonEmpty } from '../hybrid.ts';
+import { type HybridSearchOpts, type PostFusionOpts, RRF_K, applySupersedeDownrank, resolveWalkDedupCap, rrfFusionWeighted, runPostFusionStages, stampContentFlags, stampUnverifiedExtractions, textVectorArmNonEmpty } from '../hybrid.ts';
+import { lacksRawSql } from '../../engine-capabilities.ts';
 import { hasReadPolicy } from '../read-policy-sql.ts';
 import { type RelationalEvidenceSlotDecision, ensureRelationalEvidenceSlot } from '../relational-recall.ts';
 import { type RelationalRerankPinDecision, pinRelationalRows } from '../relational-rerank-pin.ts';
@@ -196,7 +197,7 @@ export async function fuseArms(
     imageQueryEmbedding && !unifiedDone ? { queryEmbedding: imageQueryEmbedding, column: 'embedding_image' } : undefined,
     () => { req.cosineRescore = 'js_fallback'; },
   ) : null;
-  await stampUnverifiedExtractions(engine, candidates, opts);
+  await stampUnverifiedExtractions(engine, candidates, req.searchOpts);
 
   const attribute = opts?.explain === true || trace !== undefined;
   let subqueryCandidates: Map<string, string[]> | undefined;
@@ -261,7 +262,7 @@ export async function fuseArms(
 }
 
 /** A2 two-pass structural expansion (default off); grows `fused` in place and returns the dedup options. */
-export async function expandStructuralNeighbors(req: HybridRequest, fused: SearchResult[]) {
+export async function expandStructuralNeighbors(req: HybridRequest, fused: SearchResult[]): Promise<HybridSearchOpts['dedupOpts']> {
   const { engine, opts, limit } = req;
   // v0.20.0 Cathedral II Layer 7 (A2): two-pass structural expansion.
   // Default OFF. When opts.walkDepth > 0 OR opts.nearSymbol is set, we
@@ -280,11 +281,25 @@ export async function expandStructuralNeighbors(req: HybridRequest, fused: Searc
 
   if (needsExpansion) {
     const anchorSet = fused.slice(0, Math.max(10, limit));
+    const twoPassPolicy = {
+      sourceId: req.searchOpts.sourceId,
+      sourceIds: req.searchOpts.sourceIds,
+      excludePrivate: req.searchOpts.excludePrivate,
+      minTrust: req.searchOpts.minTrust,
+      suppressFlagged: req.searchOpts.suppressFlagged,
+      afterDate: req.searchOpts.afterDate,
+      afterDateInclusive: req.searchOpts.afterDateInclusive,
+      beforeDate: req.searchOpts.beforeDate,
+      beforeDateInclusive: req.searchOpts.beforeDateInclusive,
+    };
+    if (!twoPassPolicy.beforeDate && !twoPassPolicy.afterDate && lacksRawSql(engine)) {
+      return dedupOpts;
+    }
     try {
       const expanded = await expandAnchors(engine, anchorSet, {
         walkDepth,
         nearSymbol: opts?.nearSymbol,
-        sourceId: opts?.sourceId,
+        ...twoPassPolicy,
       });
       // Resolve new chunk IDs (not already in fused) into full rows.
       const existingIds = new Set(fused.map(r => r.chunk_id));
@@ -292,7 +307,7 @@ export async function expandStructuralNeighbors(req: HybridRequest, fused: Searc
         .filter(e => !existingIds.has(e.chunk_id))
         .map(e => e.chunk_id);
       if (newIds.length > 0) {
-        const hydrated = filterExcludedRows(await hydrateChunks(engine, newIds), req.operators);
+        const hydrated = filterExcludedRows(await hydrateChunks(engine, newIds, twoPassPolicy), req.operators);
         const scoreById = new Map(expanded.map(e => [e.chunk_id, e.score]));
         for (const r of hydrated) {
           r.score = scoreById.get(r.chunk_id) ?? 0.01;
@@ -311,7 +326,8 @@ export async function expandStructuralNeighbors(req: HybridRequest, fused: Searc
         ...(dedupOpts ?? {}),
         maxPerPage: resolveWalkDedupCap(dedupOpts?.maxPerPage, capFromWalk),
       };
-    } catch {
+    } catch (err) {
+      if (twoPassPolicy.beforeDate || twoPassPolicy.afterDate) rethrowCapabilityRefusal(err);
       // Expansion is best-effort — missing edge tables or a transient
       // DB error must not break base hybrid retrieval.
     }
@@ -859,6 +875,7 @@ export async function rerankAndPin(
           sourceId: req.searchOpts.sourceId,
           sourceIds: req.searchOpts.sourceIds,
           excludePrivate: req.searchOpts.excludePrivate,
+          ...(req.searchOpts.beforeDate ? { beforeDate: req.searchOpts.beforeDate, beforeDateInclusive: req.searchOpts.beforeDateInclusive } : {}),
         }),
       ]);
       try {
@@ -911,7 +928,7 @@ export async function rerankAndPin(
   const postRerank = didRerank && deferredTopNOut !== null
     ? dedupedPostRerank.slice(0, deferredTopNOut)
     : dedupedPostRerank;
-  const ordered = await applyFeedbackStage(engine, postRerank, { reranked: didRerank });
+  const ordered = await applyFeedbackStage(engine, postRerank, { reranked: didRerank, ...(req.searchOpts.beforeDate ? { beforeDate: req.searchOpts.beforeDate } : {}) });
 
   // Ranker wave (R1 receipt) — relational-arm rows bypass reranker DEMOTION:
   // re-pinned above the reranked text rows in fused order, bounded by
@@ -1080,7 +1097,7 @@ export async function finalizeHybridResults(
   // the same budget behavior as the production query op.
   const { results: budgeted, meta: budgetMeta } = enforceTokenBudget(sliced, resolvedMode.tokenBudget);
   opts?.explainTarget?.observe('token_budget', budgeted);
-  await stampContentFlags(engine, budgeted, opts);
+  await stampContentFlags(engine, budgeted, req.searchOpts);
   req.lastResultsCount = budgeted.length;
   req.lastRank1Score = budgeted[0] ? (budgeted[0].base_score ?? budgeted[0].score) : undefined;
   stampBudgetStage(degraded, budgetMeta);

@@ -56,6 +56,7 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
+import { allowsPreviewApprovalWrite, isReadOnlyEngine } from '../read-only-state.ts';
 import { configDir } from '../config.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { OperationError, opError, type OperationContext } from '../ops/contract.ts';
@@ -1120,8 +1121,10 @@ export const fileDriftRepair: RepairHandler = {
     }
     let artifact: string | undefined;
     if (pages.length) {
-      await assertReconcileOutputPath(engine, sourceId, artifactDirectory());
-      artifact = writeArtifact(hash, { format_version: 1, kind: 'file-drift', hash, source_id: sourceId, prefer: opts.prefer, pages });
+      if (!isReadOnlyEngine(engine) || allowsPreviewApprovalWrite(engine)) {
+        await assertReconcileOutputPath(engine, sourceId, artifactDirectory());
+        artifact = writeArtifact(hash, { format_version: 1, kind: 'file-drift', hash, source_id: sourceId, prefer: opts.prefer, pages });
+      }
       await saveApprovedSet<ApprovedPage>(engine, { command: 'file-drift', hash }, pages.map(page => ({ source_id: sourceId, slug: page.slug,
         artifact_digest: digest(page), selection })));
     }
