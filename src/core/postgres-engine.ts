@@ -118,7 +118,7 @@ import { traceSqlOptions } from './sql-trace.ts';
 import { postgresSecurityConnectError, withPgTls } from './pg-tls.ts';
 import { hasPostgresCancellationCapability, postgresCancellationUnavailable, reserveWithCancellation } from './postgres-engine/cancellation.ts';
 import { runBoundedStatement, runDeadlineRead } from './postgres-engine/bounded-statement.ts';
-import { needsJitOff, runJitOffStatement } from './postgres-engine/jit-off-statement.ts';
+import { combineRequestSignal, needsJitOff, runJitOffStatement } from './postgres-engine/jit-off-statement.ts';
 import { retrySchemaReplayOnDeadlock, schemaDiagnosticConnection, withSchemaLockTimeout } from './postgres-engine/schema-lock-timeout.ts';
 export { hasPostgresCancellationCapability } from './postgres-engine/cancellation.ts';
 import type {
@@ -171,7 +171,7 @@ import { sanitizeForJsonb, sanitizeText, buildLinkRows, buildTimelineRows } from
 import { SCHEMA_SQL } from './schema-embedded.generated.ts';
 import { verifySchema } from './schema-verify.ts';
 import { applyChunkEmbeddingIndexPolicy, dropZombieIndexes, supportsHnswIterativeScan } from './vector-index.ts';
-import { searchIndexWalk, searchVectorPool, readVectorPool, remainingVectorBudget, type VectorPoolAttempt, POOL_MAX_SCAN_TUPLES } from './search/vector-pool.ts';
+import { searchIndexWalk, searchVectorPool, readVectorPool, remainingVectorBudget, indexWalkMaxScanTuples, type VectorPoolAttempt, POOL_MAX_SCAN_TUPLES } from './search/vector-pool.ts';
 import { BRAIN_CHUNK_ESTIMATE_SQL, BRAIN_CHUNK_ESTIMATE_TIMEOUT_MS, brainChunkEstimateLoader, buildVectorSearchStatement, PAGE_SOURCE_STATS_SQL, SCOPE_CHUNKS_SQL, SCOPE_CHUNKS_TOTAL_SQL, VECTOR_EXTENSION_VERSION_SQL, vectorScopeLoader, vectorStatementForms, type PageSourceStats, type ScopeChunkCount, type VectorSearchStatement } from './search/vector-statement.ts';
 import { VECTOR_SETTING_DEFAULTS, vectorAttemptFlags, vectorScanSettings } from './search/vector-settings.ts';
 import { guardSearchStatistics } from './search/projection-statistics.ts';
@@ -521,14 +521,14 @@ export class PostgresEngine implements BrainEngine {
   private get autocommitSql(): SqlExecutor {
     return postgresExecutor(this.sql, {
       runUnsafe: (c, sql, params, opts) => retryReadOnlyAutocommit(c, cc => this.runUnsafe(cc, sql, params, opts)),
-      gauge: this.checkoutGauge,
+      gauge: this.checkoutGauge, inTransaction: this._pageTransaction, settleMs: cancelSettleMs,
     });
   }
   /** Executor over a handle the engine yielded (e.g. `withScopedReadTransaction`'s `tx`). */
   private engineSqlOn(conn: ReturnType<typeof postgres>): SqlExecutor {
     return postgresExecutor(conn, {
       runUnsafe: (c, sql, params, opts) => this.runUnsafe(c, sql, params, opts),
-      gauge: this.checkoutGauge,
+      gauge: this.checkoutGauge, inTransaction: this._pageTransaction || typeof (conn as { reserve?: unknown }).reserve !== 'function', settleMs: cancelSettleMs,
     });
   }
   // Source-scope binding for Postgres RLS — opt-in via env var.
@@ -1697,7 +1697,7 @@ export class PostgresEngine implements BrainEngine {
       runProbe: (match, rank) => runKeyword(match, true, rank),
       runHandles: handles => keywordPagesImpl.searchHandlePages((read, settings) => runScoped(tx => read(scopedRead(this.engineSqlOn(tx))), settings), query, handles, opts, limit, { statementTimeout, statementSettings: KEYWORD_STATEMENT_SETTINGS }),
       runRelaxed: async (orQuery) => {
-        const shares = await readOrTokenShares((sql, p) => this.executeRaw(sql, p), query, ftsLang);
+        const shares = await readOrTokenShares((sql, p) => this.executeRaw(sql, p, opts?.excludePrivate ? { jitOff: true } : undefined), query, ftsLang);
         const narrowed = narrowedOrFallbackText(shares), common = commonOrTokens(shares, RARE_TERM_CHUNK_CAP);
         const rareTerms = this._pageTransaction ? null : rareTermsToRead(query, offset, common);
         let rarityRows: RareTermPages[] | undefined;
@@ -1943,7 +1943,7 @@ export class PostgresEngine implements BrainEngine {
     const statementFor = vectorStatementForms(chunkManifest => buildVectorSearchStatement({ dialect: 'postgres', embedding, limit, offset: opts?.offset || 0, opts, scope, chunkManifest, brainChunks }));
     const stmt = statementFor(true);
     const iterative = await this.vectorIterativeScanSupported();
-    const attempt = { innerLimit: stmt.innerLimit, maxScanTuples: stmt.indexWalkSql || stmt.scopeScanSql ? Math.max(2_000, stmt.innerLimit * stmt.indexWalkOverfetch) : POOL_MAX_SCAN_TUPLES, remainingMs: 8_000, exact: false, indexWalk: !!stmt.indexWalkSql, scopeScan: !stmt.indexWalkSql && !!stmt.scopeScanSql };
+    const attempt = { innerLimit: stmt.innerLimit, maxScanTuples: stmt.indexWalkSql || stmt.scopeScanSql ? indexWalkMaxScanTuples(stmt.innerLimit, stmt.indexWalkOverfetch) : POOL_MAX_SCAN_TUPLES, remainingMs: 8_000, exact: false, indexWalk: !!stmt.indexWalkSql, scopeScan: !stmt.indexWalkSql && !!stmt.scopeScanSql };
     const [row] = await this.runVectorAttempt(statementFor, attempt, iterative, opts, (tx, sql, bound) => tx.unsafe(`EXPLAIN (FORMAT JSON) ${sql}`, bound));
     const plan = row?.['QUERY PLAN'];
     return (Array.isArray(plan) ? plan[0] : plan) as Record<string, unknown>;
@@ -3617,14 +3617,17 @@ export class PostgresEngine implements BrainEngine {
     // SYNCHRONOUSLY on a pre-aborted signal, which would skip a chained
     // .finally and leak the counter.
     throwIfRequestAborted();
+    const signal = opts?.jitOff && opts.timeoutMs === undefined && !this._pageTransaction ? combineRequestSignal(opts.signal) : opts?.signal;
+    if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
     this.checkoutGauge.acquire('raw');
     try {
       if (opts?.jitOff || (opts?.timeoutMs !== undefined && !this._pageTransaction)) return await holdSearchConnection(async () => {
         // #6278/#11243: pipeline SET LOCAL jit = off + statement_timeout directly under timeoutMs without an unbounded needsJitOff probe.
         if (opts.timeoutMs !== undefined && !this._pageTransaction) return await runBoundedStatement<T>(this.sql, sql, params, { ...opts, timeoutMs: opts.timeoutMs }, () => this.checkoutGauge.checkedOut());
-        if (opts.jitOff && await needsJitOff(this.sql, this._pageTransaction)) return await runJitOffStatement<T>(this.sql, this._pageTransaction, sql, params, opts, (c, s, p, o) => this.runUnsafe(c, s, p, o), () => this.checkoutGauge.checkedOut());
+        if (opts.jitOff && await needsJitOff(this.sql, this._pageTransaction, signal)) return await runJitOffStatement<T>(this.sql, this._pageTransaction, sql, params, signal === opts.signal ? opts : { ...opts, signal, pipeline: !opts.signal }, (c, s, p, o) => this.runUnsafe(c, s, p, o), () => this.checkoutGauge.checkedOut(), cancelSettleMs());
+        if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
         return await retryReadOnlyAutocommit(this.sql, c => this.runUnsafe<T>(c, sql, params, opts));
-      }, opts.signal);
+      }, signal);
       return await retryReadOnlyAutocommit(this.sql, c => this.runUnsafe<T>(c, sql, params, opts));
     } finally {
       this.checkoutGauge.release('raw');

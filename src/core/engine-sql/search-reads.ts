@@ -59,9 +59,9 @@ export function readFilter(alias: keyof typeof POLICY_ALIASES, scope: PageReadSc
 }
 
 /** Render `fragment` and run it on the unscoped raw path. */
-export async function rows<R>(exec: LegacyUnscopedRead, fragment: SqlFragment): Promise<R[]> {
+export async function rows<R>(exec: LegacyUnscopedRead, fragment: SqlFragment, opts?: { jitOff?: boolean }): Promise<R[]> {
   const { text, params } = renderFragment(fragment);
-  return exec.executeRaw<R>(text, params);
+  return exec.executeRaw<R>(text, params, opts);
 }
 
 /** Whether the brain has any `supersedes` link (one index probe). */
@@ -70,9 +70,9 @@ export async function hasSupersedeEdges(exec: LegacyUnscopedRead): Promise<boole
 }
 
 /**
- * Superseded page id → the slug of a live page in the same source that
- * supersedes it, for `pageIds`. Under a policy both pages and the link's
- * origin page must be readable. The first row per id wins.
+ * Superseded page id → the slug of a distinct live page in the same source
+ * that supersedes it, for `pageIds`. Under a policy both pages and the link's
+ * origin page must be readable. Self-edges are ignored. The first row per id wins.
  */
 export async function supersedingPageSlugs(exec: LegacyUnscopedRead, pageIds: number[], policy?: PageReadPolicy): Promise<Map<number, string>> {
   const result = new Map<number, string>();
@@ -85,10 +85,11 @@ export async function supersedingPageSlugs(exec: LegacyUnscopedRead, pageIds: nu
          JOIN pages pf ON pf.id = l.from_page_id
          JOIN pages pt ON pt.id = l.to_page_id
         WHERE l.link_type = 'supersedes'
+          AND l.from_page_id <> l.to_page_id
           AND pf.deleted_at IS NULL
           AND pf.source_id = pt.source_id
           AND l.to_page_id = ANY(${pageIds}::bigint[])
-          AND ${visible('pf')} AND ${visible('pt')} AND ${origin}`);
+          AND ${visible('pf')} AND ${visible('pt')} AND ${origin}`, policy?.excludePrivate ? { jitOff: true } : undefined);
   for (const row of found) {
     const id = Number(row.to_page_id);
     if (!result.has(id)) result.set(id, row.by_slug);
@@ -169,7 +170,7 @@ export async function aliasCanonicalRefs(
        FROM slug_aliases a JOIN pages p ON p.source_id = a.source_id AND p.slug = a.canonical_slug
        WHERE (a.source_id, a.canonical_slug) IN (
          SELECT * FROM unnest(${refs.map(r => r.source_id)}::text[], ${refs.map(r => r.slug)}::text[])
-       ) AND ${policy ? readFilter('p', policy, true) : trustedSql(rederiveHiddenSql('pages', 'p'))}`);
+       ) AND ${policy ? readFilter('p', policy, true) : trustedSql(rederiveHiddenSql('pages', 'p'))}`, policy?.excludePrivate ? { jitOff: true } : undefined);
 }
 
 const STATUS_REDIRECT = `lower(COALESCE(frontmatter->>'status', '')) ~ '(^|[^a-z])(alias|redirect|redirected)([^a-z]|$)'`;
@@ -260,7 +261,7 @@ export async function readPageTwinCandidates(
          FROM pages p
          JOIN sources s ON s.id = p.source_id AND s.archived IS NOT TRUE
         WHERE p.slug = ${slug}${scope}
-          AND p.deleted_at IS NULL${priv}`);
+          AND p.deleted_at IS NULL${priv}`, opts.excludePrivate ? { jitOff: true } : undefined);
 }
 
 /**

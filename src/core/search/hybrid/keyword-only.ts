@@ -28,6 +28,7 @@ import { clampSearchLimit } from '../../engine.ts';
 import { searchLimitCap } from '../eval-pool-depth.ts';
 import { filterExcludedRows } from '../query-operators.ts';
 import { splitTitleFusionEntries } from '../fusion-lists.ts';
+import { trackSearchArm } from '../outcome-telemetry.ts';
 
 const pagesOf = (r: SearchResult) => [r.slug, ...(r.collapsed ?? []).map(c => c.slug), ...(r.redirect_to ? [r.redirect_to] : [])].map(slug => `${r.source_id ?? 'default'}:${slug}`);
 
@@ -208,10 +209,10 @@ async function anyWordFill(req: HybridRequest, lexical: LexicalArms, postFusionO
     const baseFillOpts = { ...searchOpts, ...(opts?.useCache === false ? {} : { keywordTimeoutCache: true }) };
     const anyWord = req.operators?.hasExclusions
       ? filterExcludedRows(
-          await engine.searchKeyword(req.operators.compiledOrFallbackQuery!, { ...baseFillOpts, orFallback: false }),
+          await trackSearchArm('keyword', () => engine.searchKeyword(req.operators!.compiledOrFallbackQuery!, { ...baseFillOpts, orFallback: false })),
           req.operators,
         ).map(r => ({ ...r, keyword_relaxed: true as const, keyword_fill: true as const }))
-      : await engine.searchKeyword(req.lexicalQuery ?? query, { ...baseFillOpts, orFill: true });
+      : await trackSearchArm('keyword', () => engine.searchKeyword(req.lexicalQuery ?? query, { ...baseFillOpts, orFill: true }));
     // Pages the keyword arm returned are left out, the rest fit the arm's limit, each scored below the arm's lowest row.
     const armPages = new Set(keywordResults.map(r => r.page_id));
     const floor = Math.min(...keywordResults.map(r => r.score));

@@ -36,6 +36,7 @@ import { isDatetimeInputError, warnOncePerProcess } from '../utils.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isKeywordSkippedAfterTimeout } from '../postgres-engine/keyword-timeout-cache.ts';
 import { isTimeoutError, pushDegraded } from './hybrid/degraded.ts';
+import { trackSearchArm } from './outcome-telemetry.ts';
 import { markKeywordHits } from './evidence.ts';
 import { splitTitleFusionEntries } from './fusion-lists.ts';
 import type { DegradedStageEntry } from '../types.ts';
@@ -637,7 +638,7 @@ export async function runSubqueryLexicalArms(
       const spec = bounded[idx]!;
       let list: SearchResult[];
       try {
-        list = await engine.searchKeyword(spec.query, kwOpts);
+        list = await trackSearchArm('keyword', () => engine.searchKeyword(spec.query, kwOpts));
       } catch (err: unknown) {
         if (isDatetimeInputError(err)) throw err;
         rethrowCapabilityRefusal(err);
