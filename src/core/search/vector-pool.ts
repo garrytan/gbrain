@@ -42,13 +42,15 @@ export const INDEX_WALK_ATTEMPT_BUDGET_MS = 2_000;
 export const INDEX_WALK_WIDEN_FACTOR = 4;
 
 /**
- * Tuple scan budget for an index-walk or scope-scan attempt: covers the
- * over-fetched window up to POOL_MAX_SCAN_TUPLES so escalated narrow-scope
- * walks cannot scan unboundedly past pgvector's 20,000-tuple cap inside the
- * 2,000 ms speculative budget.
+ * Tuple scan budget for an index-walk or scope-scan attempt: the pool's, POOL_MAX_SCAN_TUPLES, so escalated
+ * narrow-scope walks still cannot scan past pgvector's 20,000-tuple cap inside the 2,000 ms speculative budget.
+ * Not the size of the over-fetched window: pgvector counts tuples visited, not rows returned, so a budget the size
+ * of the window stopped the iterative scan once it had visited that many tuples, and a minority scope's walk
+ * returned the in-scope rows among them as its nearest. On 600k synthetic chunks a 12% source went from 88.8% to
+ * 92.3% recall@50 and a 25% source from 84.5% to 87.9%, for a few milliseconds more on some filters.
  */
-export function indexWalkMaxScanTuples(innerLimit: number, overfetch: number): number {
-  return Math.min(POOL_MAX_SCAN_TUPLES, Math.max(2_000, innerLimit * overfetch));
+export function indexWalkMaxScanTuples(): number {
+  return POOL_MAX_SCAN_TUPLES;
 }
 
 /**
@@ -70,7 +72,7 @@ export async function searchIndexWalk(
     try {
       return await run({
         innerLimit,
-        maxScanTuples: indexWalkMaxScanTuples(innerLimit, stmt.indexWalkOverfetch),
+        maxScanTuples: indexWalkMaxScanTuples(),
         remainingMs: INDEX_WALK_ATTEMPT_BUDGET_MS,
         exact: false,
         ...kind,
