@@ -328,7 +328,8 @@ export function peekChunkFtsDialect(
 }
 
 // engine-sql-ok: Postgres-only catalog tail shared by CHUNK_FTS_CATALOG_PROBE_SQL and CHUNK_FTS_CATALOG_NO_CONFIG_PROBE_SQL
-const CHUNK_FTS_CATALOG_TAIL_SQL = `-- chunk-visibility-ok: existence probe on content_chunks only; no chunk rows are returned
+// chunk-visibility-ok: existence probe on content_chunks only; no chunk rows are returned
+const CHUNK_FTS_CATALOG_TAIL_SQL = `
   (pg_catalog.to_regclass('chunk_fts') IS NOT NULL) AS table_exists,
   (CASE WHEN pg_catalog.to_regclass('chunk_fts') IS NOT NULL
         THEN pg_catalog.has_table_privilege(pg_catalog.to_regclass('chunk_fts'), 'SELECT')
@@ -358,24 +359,24 @@ const CHUNK_FTS_CATALOG_TAIL_SQL = `-- chunk-visibility-ok: existence probe on c
   (EXISTS (SELECT 1 FROM content_chunks WHERE search_vector IS NOT NULL LIMIT 1)) AS has_source_chunks`;
 
 // engine-sql-ok: Postgres-only catalog and privilege probe for chunk_fts routing; zero bound params
-const CHUNK_FTS_CATALOG_PROBE_SQL = `-- chunk-visibility-ok: existence probe on content_chunks only; no chunk rows are returned
-SELECT
+// chunk-visibility-ok: existence probe on content_chunks only; no chunk rows are returned
+const CHUNK_FTS_CATALOG_PROBE_SQL = `SELECT
   (SELECT value FROM config WHERE key = '${USE_CHUNK_FTS_KEY}') AS use_flag,
   (SELECT value FROM config WHERE key = '${CHUNK_FTS_STATE_KEY}') AS state,
   (SELECT value FROM config WHERE key = '${CHUNK_FTS_INDEX_MODE_KEY}') AS index_mode,
   (SELECT value FROM config WHERE key = '${CHUNK_FTS_CANDIDATE_CAP_KEY}') AS candidate_cap,${CHUNK_FTS_CATALOG_TAIL_SQL}`;
 
 // engine-sql-ok: Postgres-only catalog probe without FROM config when request config snapshot is already active
-const CHUNK_FTS_CATALOG_NO_CONFIG_PROBE_SQL = `-- chunk-visibility-ok: existence probe on content_chunks only; no chunk rows are returned
-SELECT
+// chunk-visibility-ok: existence probe on content_chunks only; no chunk rows are returned
+const CHUNK_FTS_CATALOG_NO_CONFIG_PROBE_SQL = `SELECT
   NULL::text AS use_flag,
   NULL::text AS state,
   NULL::text AS index_mode,
   NULL::text AS candidate_cap,${CHUNK_FTS_CATALOG_TAIL_SQL}`;
 
 // engine-sql-ok: Postgres-only non-empty sanity probe run only after has_table_privilege('chunk_fts', 'SELECT') succeeds
-const CHUNK_FTS_NONEMPTY_PROBE_SQL = `-- chunk-visibility-ok: O(1) indexed existence probe via content_chunks -> chunk_fts_pkey under RLS; no chunk rows returned
-SELECT EXISTS (
+// chunk-visibility-ok: O(1) indexed existence probe via content_chunks -> chunk_fts_pkey under RLS; no chunk rows returned
+const CHUNK_FTS_NONEMPTY_PROBE_SQL = `SELECT EXISTS (
   SELECT 1 FROM content_chunks cc
   JOIN chunk_fts cf ON cf.chunk_id = cc.id
   WHERE cc.search_vector IS NOT NULL

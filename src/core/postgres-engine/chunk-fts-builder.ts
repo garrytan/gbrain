@@ -251,6 +251,7 @@ async function runDirectConcurrentDdl(
   const cancelPool = dedicated ? pool : (pgEngine.sql && pgEngine.sql !== pool ? pgEngine.sql : pool);
   let conn: DirectReservedConn | null = null;
   let timeoutSet = false;
+  let lockTimeoutSet = false;
   let resetFailed = false;
   let backendPid: number | null = null;
   let onAbort: (() => void) | undefined;
@@ -277,15 +278,25 @@ async function runDirectConcurrentDdl(
         }
       }
     }
-    const timeoutVal = opts.remainingMs !== undefined ? `${Math.max(1_000, Math.floor(opts.remainingMs))}ms` : '0';
+    const boundedMs = opts.remainingMs !== undefined ? Math.max(1_000, Math.floor(opts.remainingMs)) : undefined;
+    const timeoutVal = boundedMs !== undefined ? `${boundedMs}ms` : '0';
     try {
       await conn.unsafe(`SET statement_timeout = '${timeoutVal}'`);
       timeoutSet = true;
     } catch {
       const warn = 'statement_timeout_restricted: database role could not set statement_timeout; running CREATE INDEX CONCURRENTLY under server default';
       if (!warnings.includes(warn)) warnings.push(warn);
-      if (opts.remainingMs !== undefined) {
+      if (boundedMs !== undefined) {
         return { directConnectionUsed: true, timedOut: true };
+      }
+    }
+    if (boundedMs !== undefined) {
+      const lockMs = Math.min(10_000, boundedMs);
+      try {
+        await conn.unsafe(`SET lock_timeout = '${lockMs}ms'`);
+        lockTimeoutSet = true;
+      } catch {
+        // silent-read-ok: best-effort lock_timeout guard alongside statement_timeout
       }
     }
     if (opts.signal?.aborted) {
@@ -295,7 +306,8 @@ async function runDirectConcurrentDdl(
       await conn.unsafe(sql);
       return { directConnectionUsed: true, timedOut: false };
     } catch (error) {
-      if ((opts.remainingMs !== undefined || opts.signal?.aborted) && (isStatementTimeoutError(error) || getCode(error) === '57014')) {
+      const code = getCode(error);
+      if ((boundedMs !== undefined || opts.signal?.aborted) && (isStatementTimeoutError(error) || code === '57014' || code === '55P03')) {
         return { directConnectionUsed: true, timedOut: true };
       }
       throw error;
@@ -303,9 +315,10 @@ async function runDirectConcurrentDdl(
   } finally {
     if (opts.signal && onAbort) opts.signal.removeEventListener('abort', onAbort);
     if (conn) {
-      if (!dedicated && timeoutSet) {
+      if (!dedicated && (timeoutSet || lockTimeoutSet)) {
         try {
-          await conn.unsafe('RESET statement_timeout');
+          if (timeoutSet) await conn.unsafe('RESET statement_timeout');
+          if (lockTimeoutSet) await conn.unsafe('RESET lock_timeout');
         } catch {
           resetFailed = true;
         }
@@ -1223,6 +1236,7 @@ export async function buildChunkFtsProjection(
 ): Promise<ChunkFtsBuildResult> {
   const startedAt = Date.now();
   const warnings: string[] = [];
+  const effectiveBudgetMs = opts.budgetMs ?? (opts.skipLock ? 30_000 : undefined);
 
   if (engine.kind !== 'postgres') {
     return {
@@ -1257,7 +1271,7 @@ export async function buildChunkFtsProjection(
     const prevState = await engine.getConfig(CHUNK_FTS_STATE_KEY);
     // When a previous bounded tick already converged backfill + 2-pass reconciliation (state='indexing'),
     // live triggers keep chunk_fts in sync, so resume directly at index creation without re-scanning content_chunks.
-    const skipToIndexing = prevState === 'indexing' && opts.budgetMs !== undefined;
+    const skipToIndexing = prevState === 'indexing' && effectiveBudgetMs !== undefined;
     let backfill = { batches: 0, inserted: 0, cursor: Number(await engine.getConfig(CHUNK_FTS_BACKFILL_CURSOR_KEY)) || 0, finished: true };
     let reconcile: { passes: number; inserted: number; updated: number; deleted: number; remainingDrift: number; finished: boolean; horizonPending?: boolean } = { passes: 0, inserted: 0, updated: 0, deleted: 0, remainingDrift: 0, finished: true };
 
@@ -1270,7 +1284,7 @@ export async function buildChunkFtsProjection(
       backfill = await runLockFreeBackfill(engine, {
         batchSize,
         startedAt,
-        budgetMs: opts.budgetMs,
+        budgetMs: effectiveBudgetMs,
         signal: effectiveSignal,
         onProgress: opts.onProgress,
       });
@@ -1297,7 +1311,7 @@ export async function buildChunkFtsProjection(
 
       reconcile = await runTwoPassReconciliation(engine, {
         startedAt,
-        budgetMs: opts.budgetMs,
+        budgetMs: effectiveBudgetMs,
         signal: effectiveSignal,
         onProgress: opts.onProgress,
       });
@@ -1329,7 +1343,7 @@ export async function buildChunkFtsProjection(
 
     return ensureChunkFtsIndexAndPublish(engine, {
       startedAt,
-      budgetMs: opts.budgetMs,
+      budgetMs: effectiveBudgetMs,
       signal: effectiveSignal,
       onProgress: opts.onProgress,
       prevState,

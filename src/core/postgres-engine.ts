@@ -1678,13 +1678,12 @@ export class PostgresEngine implements BrainEngine {
     const runScoped = <T>(cb: (tx: ReturnType<typeof postgres>) => Promise<T>, settings?: Readonly<Record<string, string>>) =>
       this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, cb, { alwaysTransaction: true, jitOff: true, settings });
     const scopeKey = this.rlsScopeBindingEnabled ? (opts?.sourceIds?.length ? opts.sourceIds.join(',') : (opts?.sourceId || '*')) : '';
+    const preRouting = !this._pageTransaction && !this.rlsScopeBindingEnabled ? await resolveChunkFtsRouting(this, this, undefined, { inTransaction: false, scopeKey }) : undefined;
     const runKeyword = (queryText: string, relaxed = false, rankText = queryText, after?: (tx: ReturnType<typeof postgres>, useCf: boolean) => Promise<void>) => {
-      const peek = peekChunkFtsRouting(this, undefined, scopeKey);
-      let routingKey = peekChunkFtsRoutingKey(this, undefined, scopeKey);
-      const peekPlan = peek?.active && peek.indexMode ? buildChunkFtsKeywordQuery({ ...cfBase, indexMode: peek.indexMode, candidateCap: peek.candidateCap }) : null;
-      const wantSeqscanOff = relaxed || (peekPlan ? peekPlan.preferIndex : candidates !== pageJoin);
+      let routingKey = preRouting ? (preRouting.active && preRouting.indexMode ? `${preRouting.indexMode}:${preRouting.candidateCap}` : 'legacy') : peekChunkFtsRoutingKey(this, undefined, scopeKey);
+      const wantSeqscanOff = relaxed || candidates !== pageJoin;
       const exec = (runAfter: boolean) => this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, async (tx) => {
-        const routing = await resolveChunkFtsRouting(this, tx, undefined, { inTransaction: true, scopeKey });
+        const routing = preRouting ?? await resolveChunkFtsRouting(this, tx, undefined, { inTransaction: true, scopeKey });
         routingKey = routing.active && routing.indexMode ? `${routing.indexMode}:${routing.candidateCap}` : 'legacy';
         const plan = routing.active && routing.indexMode ? buildChunkFtsKeywordQuery({ ...cfBase, indexMode: routing.indexMode, candidateCap: routing.candidateCap }) : null;
         lastCap = routing.active ? routing.candidateCap : KEYWORD_RANK_CANDIDATES;
@@ -1697,7 +1696,7 @@ export class PostgresEngine implements BrainEngine {
           return rows;
         };
         return actualSeqscanOff !== wantSeqscanOff ? withSearchSettings(tx, this._pageTransaction, { enable_seqscan: actualSeqscanOff ? 'off' : 'on' }, runQuery) : runQuery();
-      }, { alwaysTransaction: true, jitOff: true, settings: wantSeqscanOff ? { statement_timeout: statementTimeout, enable_seqscan: 'off', ...KEYWORD_STATEMENT_SETTINGS } : { statement_timeout: statementTimeout, ...KEYWORD_STATEMENT_SETTINGS } });
+      }, { alwaysTransaction: true, jitOff: true, settings: relaxed || candidates !== pageJoin ? { statement_timeout: statementTimeout, enable_seqscan: 'off', ...KEYWORD_STATEMENT_SETTINGS } : { statement_timeout: statementTimeout, ...KEYWORD_STATEMENT_SETTINGS } });
       return this.keywordTimeouts.run(opts?.keywordTimeoutCache === true, this,
         () => [statementTimeout, relaxed, routingKey, rawQuery, collapseWebsearchDashRuns(queryText), collapseWebsearchDashRuns(rankText), params.slice(1), opts?.sourceIds ?? null, opts?.sourceId ?? null, ...(opts?.orFill ? ['any-word fill'] : [])],
         () => exec(true), () => exec(false));

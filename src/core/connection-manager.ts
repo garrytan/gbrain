@@ -512,7 +512,8 @@ export class ConnectionManager {
   async openDedicatedDdlClient(): Promise<{ sql: Sql; close: () => Promise<void> } | null> {
     const targetPool = await this.ddl();
     if (targetPool.options?.prepare === false) return null;
-    const targetUrl = this.isDirectRouteConfigured() && this._directUrl ? this._directUrl : this.opts.url;
+    const useDirect = this.isDirectRouteConfigured() && Boolean(this._directUrl);
+    const targetUrl = useDirect ? this._directUrl! : this.opts.url;
     if (!targetUrl) return null;
     const opts: Record<string, unknown> = {
       max: 1,
@@ -520,18 +521,27 @@ export class ConnectionManager {
       connect_timeout: resolveUrlConnectTimeout(targetUrl),
       max_lifetime: resolveMaxLifetimeSeconds(),
       types: { bigint: postgres.BigInt },
-      prepare: true,
       onnotice: this.resolveOnNotice(),
       shared_types: resolveSharedTypes(targetUrl),
       array_types: resolveArrayTypes(targetUrl),
-      connection: {
+    };
+    if (useDirect) {
+      opts.prepare = true;
+      opts.connection = {
         statement_timeout: String(DDL_STMT_TIMEOUT_MS),
         idle_in_transaction_session_timeout: String(DDL_IDLE_TX_TIMEOUT_MS),
         maintenance_work_mem: BULK_MAINTENANCE_WORK_MEM,
         application_name: gbrainApplicationName(),
-      },
-    };
-    const directOpts = this.opts.settingsConnection ? { ...opts, ...settingsConnectionOptions(targetUrl) } : opts;
+      };
+    } else {
+      // Single-URL deployments may point at a generic PgBouncer that rejects
+      // maintenance_work_mem as a startup parameter (08P01); mirror getReadPool().
+      const timeouts = resolveSessionTimeouts();
+      if (Object.keys(timeouts).length > 0) opts.connection = timeouts;
+      const prepare = resolvePrepare(targetUrl);
+      if (typeof prepare === 'boolean') opts.prepare = prepare;
+    }
+    const directOpts = useDirect && this.opts.settingsConnection ? { ...opts, ...settingsConnectionOptions(targetUrl) } : opts;
     const client = postgres(targetUrl, traceSqlOptions(withPgTls(targetUrl, directOpts), 'direct'));
     return { sql: client, close: () => endPoolBounded(client) };
   }

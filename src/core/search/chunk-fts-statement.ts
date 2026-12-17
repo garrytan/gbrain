@@ -23,6 +23,7 @@ import {
 } from './sql-ranking.ts';
 import {
   KEYWORD_RANKED_ROWS_CTE,
+  buildKeywordChunkMatch,
   keywordChunksQuerySql,
 } from './keyword-chunk-match.ts';
 
@@ -102,13 +103,13 @@ export function buildChunkFtsKeywordQuery(input: ChunkFtsKeywordQueryInput): {
 
   const legacyVisibility = buildVisibilityClause('p', 's', { ...input.opts, chunkAlias: 'cc' });
   const legacyScore = `ts_rank(cc.search_vector, websearch_to_tsquery('${input.ftsLang}', $${input.rankIdx + 1})) * ${keywordPhraseFactorSql(input.ftsLang, `$${input.rankIdx + 1}`, input.keywordPhrase)} * ${input.sourceFactorCase}`;
-  // Page-driven fallback uses content_chunks (idx_chunks_page) because chunk_fts has no page_id index (1-index skinny design).
+  const legacyChunk = buildKeywordChunkMatch(input.ftsLang, input.opts?.excludePrivate);
+  // Page-driven fallback uses content_chunks (preserving #7082 remote OFFSET 0 fence) because chunk_fts has no page_id index (1-index skinny design).
   const pageJoin = `SELECT p.id AS page_id, cc.id AS chunk_id, ${legacyScore} AS score
-        FROM content_chunks cc
+        FROM ${legacyChunk.from}
         JOIN pages p ON p.id = cc.page_id
         JOIN sources s ON s.id = p.source_id
-        WHERE cc.search_vector @@ websearch_to_tsquery('${input.ftsLang}', $1)
-          AND cc.modality = 'text'
+        WHERE ${legacyChunk.match}
           ${input.detailLow ? `AND cc.chunk_source = 'compiled_truth'` : ''}
           ${codeFilters}
           ${input.typeClause}
@@ -118,7 +119,8 @@ export function buildChunkFtsKeywordQuery(input: ChunkFtsKeywordQueryInput): {
           ${input.beforeDateClause}
           ${input.sourceClause}
           ${input.hardExcludeClause}
-          ${legacyVisibility}`;
+          ${legacyVisibility}
+          ${legacyChunk.modality}`;
 
   // chunk-visibility-ok: outer LATERAL page probe applies visibilityClause (buildVisibilityClause with chunkAlias: 'cf') and authoritative p.source_id/p.type/p.slug before LIMIT
   const chunkDriven = `SELECT p.id AS page_id, cf.chunk_id AS chunk_id, ${score} AS score
