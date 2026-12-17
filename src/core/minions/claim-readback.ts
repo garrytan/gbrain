@@ -8,9 +8,18 @@ function isWatchdogStuckError(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === 'CONNECTION_STUCK';
 }
 
+/**
+ * A name lookup that failed for now (`getaddrinfo EAI_AGAIN`), as Docker's resolver answers for a database container
+ * while it restarts: no connection was opened, so no statement was sent. pg-access-classify calls it transient
+ * (`dns_failed`); ENOTFOUND, a name that does not resolve, stays a configuration error.
+ */
+function isTemporaryLookupFailure(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === 'EAI_AGAIN';
+}
+
 export function isClaimConnectionError(error: unknown): boolean {
   return isWatchdogStuckError(error) || isRetryableConnError(error)
-    || isVanishedSocketError(error) || isServerRefusingConnections(error);
+    || isVanishedSocketError(error) || isServerRefusingConnections(error) || isTemporaryLookupFailure(error);
 }
 
 /**
@@ -30,7 +39,7 @@ export async function recoverCommittedClaim(
 ): Promise<MinionJob | null> {
   if (!isClaimConnectionError(error)) throw error;
   if (!isWatchdogStuckError(error)) await reconnect();
-  if (isVanishedSocketError(error) || isServerRefusingConnections(error)) return null;
+  if (isVanishedSocketError(error) || isServerRefusingConnections(error) || isTemporaryLookupFailure(error)) return null;
   try {
     const [row] = await engine.executeRawDirect<Record<string, unknown>>(
       `UPDATE minion_jobs
