@@ -292,17 +292,19 @@ export async function collapseResults(
     const raw = fm ?? bodyTarget ?? (REDIRECT_TYPE.test(r.type) ? rows.map(x => x.chunk_text ?? '').join(' ').match(/\[\[[^\]]+\]\]|\[[^\]]*\]\([^)]+\)|`[^`\n\r]+`/)?.[0] : undefined);
     const written = raw ? redirectTargetSlug(raw) : null;
     if (!written || written === r.slug) continue;
-    const target = written.includes('/') ? written : await resolveBareTarget(engine, r.source_id ?? 'default', written, pages, opts);
     const hasCutoff = Boolean(opts.beforeDate || opts.afterDate);
+    if (r.exact_lookup === 'slug' && !hasCutoff) {
+      written_.set(k, written);
+      continue;
+    }
+    const target = written.includes('/') ? written : await resolveBareTarget(engine, r.source_id ?? 'default', written, pages, opts);
     if (r.exact_lookup === 'slug') {
-      if (hasCutoff) {
-        if (!target || target === r.slug) continue;
-        const targetKey = pageKey({ source_id: r.source_id, slug: target });
-        if (!pages.has(targetKey)) {
-          if (opts.skipRedirectReads) continue;
-          const probe = await readTarget(engine, r.source_id ?? 'default', target, r.score, opts);
-          if (probe === 'excluded_by_date' || probe === null) continue;
-        }
+      if (!target || target === r.slug) continue;
+      const targetKey = pageKey({ source_id: r.source_id, slug: target });
+      if (!pages.has(targetKey)) {
+        if (opts.skipRedirectReads) continue;
+        const probe = await readTarget(engine, r.source_id ?? 'default', target, r.score, opts);
+        if (probe === 'excluded_by_date' || probe === null) continue;
       }
       written_.set(k, written);
       continue;

@@ -1137,7 +1137,7 @@ async function runHybridSearch(engine: BrainEngine, query: string, opts: HybridS
   const preModality = !keywordOnly && resolvedMode.subquery_fusion === 'max_rrf' && resolvedMode.expansion && Boolean(opts?.expandFn) && earlyModality !== 'image'
     ? await resolveModalityAndQueries(req) : undefined;
   const vecGuard = withVectorCutoffGuard(engine, Boolean(req.searchOpts.beforeDate || req.searchOpts.afterDate));
-  const vectorSide = keywordOnly ? null : startVectorSide(vecGuard.engine === engine ? req : { ...req, engine: vecGuard.engine }, mmProbe, preModality);
+  const vectorSide = keywordOnly ? null : startVectorSide(req, mmProbe, preModality, vecGuard.engine === engine ? undefined : vecGuard.engine);
   const { lexical, relationalList: rawRelationalList, temporalBase } = await runLexicalAndRelational(req, earlyModality, vectorSide, preModality?.queries);
   const relationalList = await filterRowsByDateBounds(engine, rawRelationalList, req.searchOpts);
   const postFusionOpts = { ...buildPostFusionOpts(req), ...(req.searchOpts.beforeDate ? { beforeDate: req.searchOpts.beforeDate, beforeDateInclusive: req.searchOpts.beforeDateInclusive } : {}) };

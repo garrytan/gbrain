@@ -3107,6 +3107,60 @@ describe('date-bounds & Rust store-member temporal fail-closed contracts', () =>
       .resolves.toBeUndefined();
     await expect(applyIdentityBoosts({ ...baseIdentityReq, searchOpts: { beforeDate: '2026-01-02T00:00:00.000Z' } } as never, [{ ...stubRow }]))
       .rejects.toMatchObject({ code: 'engine_capability_missing' });
+
+    // 7. p8/red-team#1: date-bounded hybridSearch keeps vectorPoolUnderfill on the live HybridRequest
+    //    (not a detached clone) so onMeta receives vector_pool_underfilled diagnostics.
+    const vecUnderfillRow = {
+      ...stubRow,
+      slug: 'notes/underfill-hit',
+      title: 'Underfill Hit',
+      chunk_text: 'quantum photonics note',
+    };
+    const vecUnderfillEngine = {
+      capabilities: new Set(['raw_sql', 'pages', 'keyword_search', 'vector_search', 'links', 'graph', 'facts', 'salience']),
+      getConfig: async () => null,
+      getAllConfig: async () => ({}),
+      listAllSources: async () => [{ id: 'default' }],
+      searchKeyword: async () => [vecUnderfillRow],
+      searchTitles: async () => [],
+      searchVector: async (_emb: unknown, sOpts?: { onVectorPoolMeta?: (m: unknown) => void }) => {
+        sOpts?.onVectorPoolMeta?.({ underfilled: true, returned: 1, target: 40, attempts: 2, retries: 1 });
+        return [vecUnderfillRow];
+      },
+      resolveAliases: async () => new Map(),
+      resolveCaseSensitiveAliases: async () => [],
+      findPagesByTitles: async () => [],
+      readPageAliasRows: async () => [],
+      aliasCanonicalRefs: async () => [],
+      supersedingPageSlugs: async () => new Map(),
+      hasSupersedeEdges: async () => false,
+      getBacklinkCounts: async () => new Map(),
+      getSalienceScores: async () => new Map(),
+      getEffectiveDates: async () => new Map([['default::notes/underfill-hit', '2026-01-01T00:00:00.000Z']]),
+      getAdjacencyBoosts: async () => new Map(),
+      getContentFlagsByPageIds: async () => new Map(),
+      getUnverifiedExtractionPageIds: async () => new Set<number>(),
+      pageCollapseFacts: async () => [],
+      generatedPagesIn: async () => new Set<string>(),
+      executeRaw: async () => [],
+    } as unknown as BrainEngine;
+    let capturedMeta: Record<string, unknown> | undefined;
+    await hybridSearch(vecUnderfillEngine, 'quantum photonics', {
+      limit: 5,
+      beforeDate: '2026-01-02T00:00:00.000Z',
+      queryEmbedFn: async () => new Float32Array([0.1, 0.2, 0.3, 0.4]),
+      onMeta: (m) => { capturedMeta = m as unknown as Record<string, unknown>; },
+    });
+    expect(capturedMeta?.vector_pool_underfilled).toBeDefined();
+
+    // 8. p8/outside-voice#4: unfiltered exact_lookup === 'slug' skips unnecessary slugsEndingIn lookup.
+    let bareCalls = 0;
+    const exactSlugStub = {
+      ...rustStub,
+      slugsEndingIn: async () => { bareCalls += 1; return ['notes/target']; },
+    } as unknown as BrainEngine;
+    await collapseResults(exactSlugStub, [{ ...stubRow, exact_lookup: 'slug' }], {});
+    expect(bareCalls).toBe(0);
   });
 });
 
