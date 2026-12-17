@@ -196,13 +196,12 @@ async function due(engine: BrainEngine, now: Date) {
     if (!entry.isFile() || !/^[a-f0-9-]{36}\.json$/.test(entry.name)) continue;
     const epoch = entry.name.slice(0, -5);
     let p: EpisodePolicy;
-    let e: EpisodeEnrollment | null;
     try {
       p = await localPolicy(epoch);
-      e = await episodeTransaction(engine, async store => store.enrollment(p.source_id));
     } catch {
       continue;
     }
+    const e = await episodeTransaction(engine, async store => store.enrollment(p.source_id));
     if (!e || e.epoch !== epoch || e.mode !== 'enabled' || e.policy_hash !== digest(JSON.stringify(p))) continue;
     if (selectInput(e, p, nowMs, false) < 0) continue;
     let minDue = Infinity;

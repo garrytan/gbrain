@@ -23,6 +23,7 @@ const SCOPE: EpisodeScope = { source_id: 'build', tenant: 'lab', project: 'demo'
 const dirs: string[] = [];
 let sharedHome: string;
 let sharedEngine: PGLiteEngine;
+let disconnectedEngine: PGLiteEngine;
 
 function tempDir(prefix = 'gb-ep-rev-'): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -35,6 +36,7 @@ beforeAll(async () => {
   sharedEngine = new PGLiteEngine();
   await sharedEngine.connect({ database_path: join(sharedHome, '.gbrain', 'brain.pglite') });
   await sharedEngine.initSchema();
+  disconnectedEngine = new PGLiteEngine();
 });
 
 beforeEach(async () => {
@@ -87,6 +89,10 @@ describe('Pre-landing review critical regression suite', () => {
           exitCode: 1, errorCode: 'tool_error', content: [{ type: 'text', text: 'boom' }],
         },
       }),
+      JSON.stringify({
+        type: 'compaction', id: 'c2', timestamp: '2026-01-01T00:00:03Z',
+        tokensBefore: 12000,
+      }),
     ].join('\n') + '\n');
     const ocReq: EpisodeRead = {
       scope: SCOPE,
@@ -109,6 +115,12 @@ describe('Pre-landing review critical regression suite', () => {
     expect(sanOc!.runtime).toBe('openclaw');
     expect(sanOc!.error_code).toBe('tool_error');
     expect(sanOc!.result).toEqual({ exit_code: 1, content_blocks: 1 });
+    const cp = ocSlice.events.find(e => e.kind === 'compaction');
+    expect(cp).toBeDefined();
+    const sanCp = sanitizeEvent(cp, ocReq);
+    expect(sanCp).not.toBeNull();
+    expect(sanCp!.redacted).toBe(false);
+    expect(sanCp!.result).toEqual({ tokens_before: 12000 });
 
     // 1b. worker-capy message attachment with sha256:-prefixed uppercase contentSha
     const capyPath = join(dir, 'capy.json');
@@ -232,6 +244,47 @@ describe('Pre-landing review critical regression suite', () => {
     expect(sOver.bytes).toBeLessThanOrEqual(req.maxBytes);
     expect(sOver.bytes).toBe(0);
 
+    // 4a-ii. Oversized sessions.list during cold-resume returns bytes: 0
+    const baseSweep = (sA1.cursor as { sweep: Record<string, unknown> }).sweep;
+    const coldResumeOver = await readOpenClawGateway({
+      ...req,
+      cursor: {
+        ...sA1.cursor,
+        sweep: {
+          ...baseSweep,
+          phase: 'audit_run',
+          activeKeyHash: 'a'.repeat(24),
+          activeDepth: 1,
+          activeToken: 'corrupt-token',
+          listOffset: 0,
+        },
+      },
+    }, { transport: oversizedTransport });
+    expect(coldResumeOver.gaps.sessions_list_oversized).toBe(1);
+    expect(coldResumeOver.bytes).toBe(0);
+    expect(coldResumeOver.retry).toBe('failed');
+
+    // 4a-iii. Oversized chat.history during history phase returns bytes: 0
+    const oversizedHistoryTransport = {
+      async call(method: string) {
+        if (method === 'chat.history') return { messages: [{ id: 'm1', pad: 'y'.repeat(4096) }], hasMore: false };
+        return {};
+      },
+    };
+    const histOver = await readOpenClawGateway({
+      ...req,
+      cursor: {
+        ...sA1.cursor,
+        sweep: {
+          ...baseSweep,
+          phase: 'history',
+        },
+      },
+    }, { transport: oversizedHistoryTransport, includeHistory: true });
+    expect(histOver.gaps.chat_history_oversized).toBe(1);
+    expect(histOver.bytes).toBe(0);
+    expect(histOver.more).toBe(false);
+
     // 4b. Discovery with 5 child sessions respects maxEvents=2 and paginates with more=true
     const fiveChildrenTransport = {
       async call(method: string) {
@@ -256,11 +309,14 @@ describe('Pre-landing review critical regression suite', () => {
     expect(d1.events.length).toBeLessThanOrEqual(2);
     expect(d1.events.length).toBe(2);
     expect(d1.more).toBe(true);
+    expect(d1.gaps).toEqual({});
     const d2 = await readOpenClawGateway({ ...req, cursor: d1.cursor }, { transport: fiveChildrenTransport });
     expect(d2.events.length).toBe(2);
     expect(d2.more).toBe(true);
+    expect(d2.gaps).toEqual({});
     const d3 = await readOpenClawGateway({ ...req, cursor: d2.cursor }, { transport: fiveChildrenTransport });
     expect(d3.events.length).toBe(1);
+    expect(d3.gaps).toEqual({});
   });
 
   test('#5 ops/episodes.ts: date-only YYYY-MM-DD since/until normalize cleanly instead of returning invalid_query_since/until', async () => {
@@ -382,6 +438,9 @@ describe('Pre-landing review critical regression suite', () => {
       const res = await syncDueEpisodes(sharedEngine, new Date(5000), Date.now() + 5000);
       expect(res.code).not.toBe('not_due');
       expect((res as { input?: string }).input).toBe('b');
+
+      // DB/engine errors during due() must propagate rather than silently returning not_due
+      await expect(episodesDue(disconnectedEngine, new Date(5000))).rejects.toThrow();
     });
   });
 });

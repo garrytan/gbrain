@@ -25,9 +25,6 @@
   "dependentRequired": {
     "args": [
       "tool"
-    ],
-    "result": [
-      "tool"
     ]
   },
   "allOf": [
@@ -77,6 +74,67 @@
           "revision",
           "step_id"
         ]
+      }
+    },
+    {
+      "if": {
+        "type": "object",
+        "properties": {
+          "result": true
+        },
+        "required": [
+          "result"
+        ],
+        "not": {
+          "properties": {
+            "kind": {
+              "const": "compaction"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "tool": true
+        },
+        "required": [
+          "tool"
+        ]
+      }
+    },
+    {
+      "if": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "const": "compaction"
+          },
+          "result": true
+        },
+        "required": [
+          "kind",
+          "result"
+        ]
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "tokens_before": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1000000000
+              }
+            }
+          }
+        }
       }
     }
   ],
@@ -300,7 +358,7 @@
     },
     "result": {
       "$ref": "#/$defs/safeMap",
-      "description": "Allowlisted numeric/boolean result shape slots for portable rows; requires a registered tool."
+      "description": "Allowlisted numeric/boolean result shape slots for portable rows; requires a registered tool except compaction tokens_before."
     },
     "error_code": {
       "$ref": "#/$defs/dictionaryTerm"
@@ -550,6 +608,14 @@
         },
         "timeout_ms": {
           "$ref": "#/$defs/safeSlotValue"
+        },
+        "content_blocks": {
+          "$ref": "#/$defs/safeSlotValue"
+        },
+        "tokens_before": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1000000000
         },
         "release_order": {
           "$ref": "#/$defs/safeSlotValue"

@@ -138,6 +138,9 @@ export function sanitizeEvent(value: unknown, req: EpisodeRead): Omit<EpisodeObs
         ['provisional', 'has_pending'].includes(key) ? n === true :
           ['input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_creation_tokens'].includes(key)
             && Number.isSafeInteger(n) && Number(n) >= 0);
+    } else if (k === 'result' && value.kind === 'compaction') {
+      safe = record(v) && Object.entries(v).every(([key, n]) =>
+        key === 'tokens_before' && typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1e9);
     } else if (k === 'args' || k === 'result') safe = safeMap(v, input.origin === 'junit') && (input.origin === 'junit' || typeof value.tool === 'string' && dict.has(value.tool));
     else if (k === 'stage') safe = ['suggested', 'read', 'applied'].includes(v as string) && (v !== 'applied' || !!(row.revision && row.step_id && row.skill_id));
     else if (k === 'verdict') safe = ['supports', 'contradicts', 'unknown'].includes(v as string);

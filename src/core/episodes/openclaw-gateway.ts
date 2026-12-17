@@ -379,6 +379,8 @@ function extractLineageRows(
 
   const visited = new Set<string>(sweep.visitedHashes);
   const rootHash = sessionKeyHash(rootSessionKey);
+  const priorDiscovered = new Set<string>(sweep.visitedHashes);
+  priorDiscovered.delete(rootHash);
   visited.add(rootHash);
 
   const queue: Array<{ key: string; depth: number }> = [{ key: rootSessionKey, depth: 0 }];
@@ -389,15 +391,25 @@ function extractLineageRows(
 
   const discovered: Array<{ row: Record<string, unknown>; key: string; depth: number; parentKey: string }> = [];
   const bfsSeenParents = new Set<string>();
+  const seenInPass = new Set<string>([rootHash]);
   let truncatedByBudget = false;
 
   while (queue.length > 0) {
     const cur = queue.shift()!;
     if (bfsSeenParents.has(cur.key)) continue;
     bfsSeenParents.add(cur.key);
+    seenInPass.add(sessionKeyHash(cur.key));
 
     for (const child of byParent.get(cur.key) ?? []) {
       const childHash = sessionKeyHash(child.key);
+      if (seenInPass.has(childHash)) {
+        addGap(gaps, 'lineage_cycle');
+        continue;
+      }
+      if (priorDiscovered.has(childHash)) {
+        seenInPass.add(childHash);
+        continue;
+      }
       if (visited.has(childHash)) {
         addGap(gaps, 'lineage_cycle');
         continue;
@@ -415,6 +427,7 @@ function extractLineageRows(
         truncatedByBudget = true;
         break;
       }
+      seenInPass.add(childHash);
       visited.add(childHash);
       discovered.push({ row: child.row, key: child.key, depth: nextDepth, parentKey: cur.key });
       queue.push({ key: child.key, depth: nextDepth });

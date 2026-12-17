@@ -85,6 +85,27 @@ describe('engineering-event/v1 JSON Schema and portable guide', () => {
     const opaqueSanitized = sanitizeEvent(opaqueEvent, makeRead(byStream.get('main')!, fx.policy.dictionary));
     expect(opaqueSanitized).not.toBeNull();
     expect(opaqueSanitized!.redacted).toBe(false);
+
+    const contentBlocksEvent = baseEvent({
+      kind: 'tool_result',
+      status: 'error',
+      tool: 'test-runner',
+      result: { exit_code: 1, content_blocks: 2 },
+    });
+    expect(validate(contentBlocksEvent), JSON.stringify(validate.errors)).toBe(true);
+    const cbSan = sanitizeEvent(contentBlocksEvent, makeRead(byStream.get('main')!, fx.policy.dictionary));
+    expect(cbSan?.redacted).toBe(false);
+    expect(cbSan?.result).toEqual({ exit_code: 1, content_blocks: 2 });
+
+    const compactionEvent = baseEvent({
+      kind: 'compaction',
+      status: 'ok',
+      result: { tokens_before: 12000 },
+    });
+    expect(validate(compactionEvent), JSON.stringify(validate.errors)).toBe(true);
+    const cpSan = sanitizeEvent(compactionEvent, makeRead(byStream.get('main')!, fx.policy.dictionary));
+    expect(cpSan?.redacted).toBe(false);
+    expect(cpSan?.result).toEqual({ tokens_before: 12000 });
   });
 
   test('rejects forbidden authority fields, free text, invalid enums, and contract violations', async () => {
