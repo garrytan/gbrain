@@ -4590,7 +4590,7 @@
         {
           "category": "brain",
           "elapsed_ms": "<volatile>",
-          "message": "48 retrieval-affecting file(s) changed since HEAD: src/core/search/alias-fanout.ts, src/core/search/alias-hop.ts, src/core/search/chunk-fts-config.ts, …. Re-run `gbrain eval run-all` after committing these changes.",
+          "message": "No retrieval-affecting files changed in working tree.",
           "name": "eval_drift",
           "priority": "hygiene",
           "status": "ok"
