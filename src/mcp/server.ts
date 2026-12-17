@@ -29,6 +29,7 @@ import { resolveAgentWriteback } from '../core/facts/writeback-settings.ts';
 import { isEngineDegraded, onEngineRecovered } from '../core/degraded-marker.ts';
 import { assertStdioSourceBindable } from './source-preflight.ts';
 import { readOnlyServeSkipsResidentDuties } from '../core/direct-pool-profile.ts';
+import { createReadOnlyEngine } from '../core/read-only-engine.ts';
 import { hookSessionCwd } from '../core/session-cwd.ts';
 import { stdioMemberIdentity } from '../core/access/caller.ts';
 
@@ -564,7 +565,8 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
       sourceScope.tier,
       OPERATION_MANIFEST.find(o => o.name === name)?.mutating === true,
     );
-    return finishResult(await dispatchToolCall(engine, name, params, {
+    const callEngine = session.readOnly ? createReadOnlyEngine(engine, 'mcp:stdio:read-only') : engine;
+    return finishResult(await dispatchToolCall(callEngine, name, params, {
       remote: true, admissionOrigin: 'interactive',
       // #1061: mark the transport so whoami can report {transport: 'stdio'}
       // instead of throwing unknown_transport. Trust posture unchanged —

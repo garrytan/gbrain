@@ -38,6 +38,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { isReadOnlyEngine } from '../read-only-engine.ts';
 import type { HybridSearchMeta } from '../types.ts';
 import { registerBackgroundWorkDrainer, type BackgroundWorkDrainMode } from '../background-work.ts';
 import { engineKey } from '../engine-key.ts';
@@ -628,6 +629,7 @@ export function recordSearchTelemetry(
   meta: HybridSearchMeta,
   opts: { results_count: number; tokens_estimate?: number; rank1_score?: number } = { results_count: 0 },
 ): void {
+  if (isReadOnlyEngine(engine)) return;
   try {
     getTelemetryWriter(engine).record(meta, opts);
   } catch {
@@ -637,6 +639,7 @@ export function recordSearchTelemetry(
 
 /** Count one lookup no ranked search recorded (RECALL_TELEMETRY_MODE, KEYWORD_SEARCH_TELEMETRY_MODE). Never throws. */
 export function recordLookupTelemetry(engine: BrainEngine, mode: typeof RECALL_TELEMETRY_MODE | typeof KEYWORD_SEARCH_TELEMETRY_MODE): void {
+  if (isReadOnlyEngine(engine)) return;
   try {
     getTelemetryWriter(engine).recordOperation(mode, 'lookup');
   } catch { // silent-read-ok: a lost lookup count is what the value card's "best effort, may undercount" label discloses
@@ -650,6 +653,7 @@ export function recordSearchOutcomeTelemetry(
   record: SearchOutcomeRecord,
   opts?: { countCall?: boolean },
 ): void {
+  if (isReadOnlyEngine(engine)) return;
   try {
     getTelemetryWriter(engine).recordOutcome(encodeSearchOutcomeTelemetryRows(record), opts);
   } catch { // silent-read-ok: best-effort search outcome rollup must never disrupt search execution

@@ -1,0 +1,102 @@
+/**
+ * Shared CLI read-only / preview / dry-run invocation detection.
+ *
+ * Ensures preview, dry-run, plan, and read-only CLI commands connect with
+ * { readOnly: true, probeOnly: true } so startup never applies migrations,
+ * cleans up retired markers, or exposes a writable engine handle.
+ */
+import { isReadOnlyServeArgs } from './direct-pool-profile.ts';
+import type { EngineKind } from './sql-engine-kind.ts';
+
+function serveSupportsReadOnlyConnect(kind: EngineKind | undefined): boolean {
+  if (!kind) return false;
+  switch (kind) {
+    case 'postgres':
+    case 'rust':
+      return true;
+    case 'pglite':
+      return false;
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
+  }
+}
+
+function argsBeforeSeparator(args: readonly string[]): readonly string[] {
+  const end = args.indexOf('--');
+  return end >= 0 ? args.slice(0, end) : args;
+}
+
+function hasEnabledFlag(args: readonly string[], pattern: RegExp): boolean {
+  const scoped = argsBeforeSeparator(args);
+  return scoped.some((arg, i) => {
+    const m = pattern.exec(arg);
+    if (!m) return false;
+    const explicit = m[1];
+    if (explicit !== undefined) return explicit.toLowerCase() !== 'false' && explicit !== '0';
+    return scoped[i + 1]?.toLowerCase() !== 'false';
+  });
+}
+
+/** True when CLI args ask for a preview, dry run, plan, or no-migrate inspection. */
+export function hasCliPreviewOrDryRunFlag(args: readonly string[]): boolean {
+  return (
+    hasEnabledFlag(args, /^--dry[-_]?run(?:=(.*))?$/i) ||
+    hasEnabledFlag(args, /^--preview(?:=(.*))?$/i) ||
+    hasEnabledFlag(args, /^--remediation-plan(?:=(.*))?$/i) ||
+    hasEnabledFlag(args, /^--no-migrate(?:=(.*))?$/i)
+  );
+}
+
+/**
+ * True when a post-connect or own-engine CLI invocation must open the engine
+ * in strict read-only / probe-only mode (no startup migrations, no marker
+ * cleanup, fail-closed read-only engine proxy).
+ */
+export function isCliReadOnlyConnect(
+  command: string,
+  args: readonly string[],
+  opts?: { rawDryRun?: boolean; engineKind?: EngineKind },
+): boolean {
+  const scoped = argsBeforeSeparator(args);
+
+  if (opts?.rawDryRun || hasCliPreviewOrDryRunFlag(scoped)) {
+    return true;
+  }
+
+  // `gbrain repair` is preview-only by default unless `--apply` is passed.
+  if (command === 'repair' && !scoped.includes('--apply')) {
+    return true;
+  }
+
+  if (
+    (command === 'migrate' || command === 'reindex' || command === 'retrieval-upgrade' || command === 'maintain' || command === 'storage') &&
+    hasEnabledFlag(scoped, /^--plan(?:=(.*))?$/i)
+  ) {
+    return true;
+  }
+
+  if (command === 'trust' && scoped[0] === 'backfill' && scoped.includes('--label-lowerings')) {
+    return true;
+  }
+
+  if (command === 'serve' && isReadOnlyServeArgs(args) && serveSupportsReadOnlyConnect(opts?.engineKind)) {
+    return true;
+  }
+
+  return false;
+}
+
+export function withCliReadOnlyConnectOpts<T extends { readOnly?: boolean; probeOnly?: boolean }>(
+  opts: T | undefined,
+  command: string,
+  args: readonly string[],
+  rawDryRun?: boolean,
+  engineKind?: EngineKind,
+): T | undefined {
+  if (opts?.readOnly === true || isCliReadOnlyConnect(command, args, { rawDryRun, engineKind })) {
+    return { ...(opts as T), readOnly: true, probeOnly: true };
+  }
+  return opts;
+}

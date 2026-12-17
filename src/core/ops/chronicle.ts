@@ -459,7 +459,7 @@ const chronicle_backfill: Operation = {
       datedSince: typeof p.dated_since === 'string' ? p.dated_since : undefined,
       recent: p.recent === true,
       limit: typeof p.limit === 'number' ? p.limit : undefined,
-      dryRun: p.dry_run === true,
+      dryRun: ctx.dryRun || p.dry_run === true,
       yes: p.yes === true,
       sourceId: scope.sourceId,
       sourceIds: scope.sourceIds,

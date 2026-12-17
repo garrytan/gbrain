@@ -367,7 +367,7 @@ async function main() {
   const routed = routeCommand(command, args.slice(1));
   command = routed.command;
   let subArgs = routed.subArgs;
-  dispatchedCommand = command;
+  dispatchedCommand = command; dispatchedArgs = subArgs;
   if (cliOpts.as !== undefined && !helpRequested) (await import('./as-preview.ts')).refuseAsOutsideOperations(command, subArgs, !CLI_ONLY.has(command) && (cliOps.has(command) || cliAliases.has(command))); // GBRA-218
   if (cliOpts.room !== undefined && !helpRequested && (CLI_ONLY.has(command) || !(cliOps.has(command) || cliAliases.has(command)))) process.stderr.write((await import('./room.ts')).roomNotMarkedLine(command)); // GBRA-498: never refused
   {
@@ -558,7 +558,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   // the routing seam below can decide local-vs-remote without paying a
   // PGLite migration replay on thin-client installs. The arg parser, image transform and required-param
   // check are engine-free, so they run outside the engine try/catch. Wave B: put --file runs first (cli/commands/append.ts).
-  if (op.name === 'put_page' && subArgs.some(a => /^--file(=|$)/.test(a)) && await (await import('./commands/append.ts')).runPutFile(op, subArgs, { parse: parseOpArgs, connect: () => connectEngine(), format: formatResult })) return;
+  if (op.name === 'put_page' && subArgs.some(a => /^--file(=|$)/.test(a)) && await (await import('./commands/append.ts')).runPutFile(op, subArgs, { parse: parseOpArgs, connect: () => connectEngine(cliOpts.rawDryRun || hasCliPreviewOrDryRunFlag(subArgs) ? { readOnly: true } : undefined), format: formatResult })) return;
   const params = op.name === 'edit_page' ? await (await import('./edit-file-args.ts')).parseEditOpArgs(op, subArgs, parseOpArgs, command) : parseOpArgs(op, subArgs);
 
   // #3513: stdin fill moved out of parseOpArgs so a non-TTY stdin with no
@@ -642,7 +642,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
 
   const busy = await memberReadBesideServe(op.name, cliOpts.as, cfgPre, cliOpts.brain); if (busy) exitCliError(busy, command); // G8: a member read is not the serve's owner answer
   // No live serve owns the selected brain; connect through the normal lock path.
-  const engine = await timeCliPhase('connect', () => connectEngine({ oneShotRead: op.scope === 'read' }));
+  const engine = await timeCliPhase('connect', () => connectEngine({ oneShotRead: op.scope === 'read' || params.dry_run === true || cliOpts.rawDryRun === true, ...(params.dry_run === true || cliOpts.rawDryRun === true ? { readOnly: true } : {}) }));
   // #2084: the teardown contract (bounded drain of every background-work sink,
   // bounded disconnect, computed-deadline backstop) lives in finishCliTeardown
   // — see src/core/cli-force-exit.ts for the full design. The hard-deadline
@@ -2664,6 +2664,8 @@ async function dispatchReadOnlyCommand(engine: BrainEngine, command: string, arg
 import { buildGatewayConfig } from '../core/ai/build-gateway-config.ts';
 export { buildGatewayConfig };
 import { connectEngineForServe, liveServeWaitMsForCliCommand, noBrainError, retryOnLiveServeLock, takeStartupConfigSnapshot, type EngineConnectHooks, type EngineConnectOptions } from '../core/engine-connect.ts';
+import { createReadOnlyEngine, isReadOnlyEngine } from '../core/read-only-engine.ts';
+import { hasCliPreviewOrDryRunFlag, withCliReadOnlyConnectOpts } from '../core/cli-read-only.ts';
 
 /**
  * Which brain this process's engine targets. Set by connectEngine after brain
@@ -2674,7 +2676,7 @@ import { connectEngineForServe, liveServeWaitMsForCliCommand, noBrainError, retr
 let activeBrainId: string = 'host';
 
 /** The command main() dispatched; connectEngine's thin-client refusal names it. */
-let dispatchedCommand = '';
+let dispatchedCommand = '', dispatchedArgs: string[] = [];
 
 /**
  * Connect to a mounted brain (brain axis, non-host). Routes through
@@ -2704,9 +2706,8 @@ async function connectMountEngine(brainId: string, opts?: EngineConnectOptions):
   // makeContext's DB-plane fallback (see MOUNT_ENGINES above) never re-merges
   // a mount's config into the caller's context, regardless of what other
   // engine — host or another mount — this process may also be holding.
-  MOUNT_ENGINES.add(handle.engine);
-  SELECTED_CONFIG_BY_ENGINE.set(handle.engine, handle.config);
-  return handle.engine;
+  const out = opts?.readOnly ? createReadOnlyEngine(handle.engine, 'mount:read_only') : handle.engine;
+  MOUNT_ENGINES.add(out); SELECTED_CONFIG_BY_ENGINE.set(out, handle.config); return out;
 }
 
 async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> {
@@ -2717,8 +2718,8 @@ async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> 
   // every local CLI command routes through (shared ops, CLI-only commands,
   // and the search-dashboard path), so routing lands here once.
   const { resolveBrainId } = await import('../core/brain-resolver.ts');
-  const brainId = resolveBrainId(getCliOptions().brain);
-  if (brainId !== 'host') { if (!opts?.oneShotRead) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => connectMountEngine(brainId, opts)); }
+  const cliOpts = getCliOptions(), brainId = resolveBrainId(cliOpts.brain);
+  if (brainId !== 'host') { const mOpts = withCliReadOnlyConnectOpts(opts, dispatchedCommand, dispatchedArgs, cliOpts.rawDryRun); if (!mOpts?.oneShotRead) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => connectMountEngine(brainId, mOpts)); }
 
   const config = loadConfig();
   if (!config) {
@@ -2742,14 +2743,14 @@ async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> 
   if (isThinClient(config) && !config.database_url) {
     refuseThinClient(dispatchedCommand, config.remote_mcp!.mcp_url);
   }
-  // The throw-only connect (src/core/engine-connect.ts) behind the CLI's exits.
-  if (!opts?.oneShotRead) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => connectEngineForServe(ENGINE_CONNECT_HOOKS, opts));
+  const effectiveOpts = withCliReadOnlyConnectOpts(opts, dispatchedCommand, dispatchedArgs, cliOpts.rawDryRun, config.engine);
+  if (!effectiveOpts?.oneShotRead) (await import('./capacity-shared-cache.ts')).enableCliSharedCapacityCache(); return exitOnRepairFailed(() => connectEngineForServe(ENGINE_CONNECT_HOOKS, effectiveOpts));
 }
 
 /** Startup after the probe-only connect: migrations, retired-marker cleanup, DB-plane config merge. Mounts: none. */
 async function completeEngineStartup(engine: BrainEngine, opts: EngineConnectOptions = {}): Promise<void> {
   const config = SELECTED_CONFIG_BY_ENGINE.get(engine);
-  if (!config || MOUNT_ENGINES.has(engine)) return;
+  if (!config || MOUNT_ENGINES.has(engine) || isReadOnlyEngine(engine)) return;
 
   // v0.41.6.0 D4: race-tolerant CLI-side migration runner. Replaces the
   // pre-v0.41.6.0 `try { hasPendingMigrations && initSchema() } catch warn`

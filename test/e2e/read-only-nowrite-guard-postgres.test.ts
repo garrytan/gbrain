@@ -1,0 +1,120 @@
+/**
+ * Isolated Postgres 16 E2E proof for the shared read-only / preview / dry-run
+ * no-write guard:
+ * - Proves Postgres enforces SET TRANSACTION READ ONLY inside createReadOnlyEngine.transaction().
+ * - Proves behind-schema CLI preview/dry-run commands (sync --dry-run, repair,
+ *   embed --stale --dry-run, projections drain --dry-run, put --dry-run,
+ *   call dry_run=true) never apply migrations or mutate rows on Postgres.
+ */
+import { describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import postgres from '#postgres';
+import { hasPendingMigrations, LATEST_VERSION } from '../../src/core/migrate.ts';
+import { PostgresEngine } from '../../src/core/postgres-engine.ts';
+import { createReadOnlyEngine, ReadOnlyEngineViolationError } from '../../src/core/read-only-engine.ts';
+import { makeDoctorHome, runGbrain } from '../helpers/doctor-json-golden.ts';
+import { LEGACY_EMBEDDING_CONFIG } from '../helpers/legacy-embedding-config.ts';
+import { withEnv } from '../helpers/with-env.ts';
+import { assertSafeE2eDatabaseUrl, hasDatabase } from './helpers.ts';
+
+const PENDING = String(LATEST_VERSION - 1);
+
+async function withIsolatedPg(
+  fn: (engine: PostgresEngine, invoke: (...args: string[]) => ReturnType<typeof runGbrain>) => Promise<void>,
+) {
+  const adminUrl = process.env.DATABASE_URL!;
+  assertSafeE2eDatabaseUrl(adminUrl);
+  const dbName = `gbrain_test_nowrite_${randomUUID().replaceAll('-', '')}`;
+  const admin = postgres(adminUrl, { max: 1, prepare: false });
+  const url = new URL(adminUrl);
+  url.pathname = `/${dbName}`;
+  const database_url = url.toString();
+  const h = makeDoctorHome('nowrite-pg');
+  try {
+    mkdirSync(join(h.home, '.gbrain'), { recursive: true });
+    writeFileSync(
+      join(h.home, '.gbrain', 'config.json'),
+      JSON.stringify({ engine: 'postgres', database_url, embedding_disabled: true, ...LEGACY_EMBEDDING_CONFIG }),
+      { mode: 0o600 },
+    );
+    const env = {
+      DATABASE_URL: database_url,
+      GBRAIN_DATABASE_URL: database_url,
+      GBRAIN_DIRECT_DATABASE_URL: undefined,
+      GBRAIN_NON_INTERACTIVE: '1',
+      GBRAIN_BRAIN_ID: 'host',
+    };
+    const invoke = (...args: string[]) => runGbrain(h, args, env);
+    await admin.unsafe(`CREATE DATABASE ${dbName}`);
+    try {
+      await withEnv({ ...env, HOME: h.home, GBRAIN_HOME: h.home }, async () => {
+        const engine = new PostgresEngine();
+        try {
+          await engine.connect({ database_url, poolSize: 2 });
+          await fn(engine, invoke);
+        } finally {
+          await engine.disconnect();
+        }
+      });
+    } finally {
+      await admin.unsafe(`DROP DATABASE ${dbName} WITH (FORCE)`);
+    }
+  } finally {
+    h.cleanup();
+    await admin.end();
+  }
+}
+
+describe.skipIf(!hasDatabase())('shared read-only / preview / dry-run no-write guard on Postgres', () => {
+  test('createReadOnlyEngine enforces Postgres READ ONLY transactions and blocks all mutations', async () => {
+    await withIsolatedPg(async (engine) => {
+      await engine.initSchema();
+      await engine.putPage('notes/pg-seed', { type: 'note', title: 'PG Seed', compiled_truth: 'Body', timeline: '' });
+
+      const guarded = createReadOnlyEngine(engine, 'pg:e2e');
+      // Verify PostgreSQL itself sets transaction_read_only = on inside guarded.transaction()
+      const txRo = await guarded.transaction(async tx => {
+        const rows = await tx.executeRaw<{ ro: string }>("SELECT current_setting('transaction_read_only') AS ro");
+        return rows[0]?.ro;
+      });
+      expect(txRo).toBe('on');
+
+      await expect(
+        guarded.transaction(async tx => {
+          await tx.setConfig('version', '1');
+        }),
+      ).rejects.toThrow(ReadOnlyEngineViolationError);
+    });
+  }, 120_000);
+
+  test('behind-schema preview and dry-run CLI commands leave Postgres schema and rows untouched', async () => {
+    await withIsolatedPg(async (engine, invoke) => {
+      await engine.initSchema();
+      await engine.putPage('notes/pg-seed', { type: 'note', title: 'PG Seed', compiled_truth: 'Body', timeline: '' });
+      await engine.setConfig('version', PENDING);
+      expect(await hasPendingMigrations(engine)).toBe(true);
+
+      const snapshot = async () => ({
+        version: await engine.getConfig('version'),
+        pages: await engine.executeRaw('SELECT id, slug, source_id, compiled_truth FROM pages ORDER BY id'),
+        config: await engine.executeRaw('SELECT key, value FROM config ORDER BY key'),
+      });
+      const before = await snapshot();
+
+      for (const args of [
+        ['sync', '--dry-run', '--json'],
+        ['repair', '--json'],
+        ['embed', '--stale', '--dry-run', '--json'],
+        ['projections', 'drain', '--dry-run', '--json'],
+        ['put', 'notes/pg-should-not-write', '--title', 'No', '--content', 'Body', '--dry-run', '--json'],
+        ['call', 'put_page', JSON.stringify({ slug: 'notes/pg-call-no-write', title: 'No', content: 'Body', dry_run: true })],
+        ['call', 'rate_answer', JSON.stringify({ answer_id: 'ans_01J00000000000000000000000', rating: 5, dry_run: true })],
+      ]) {
+        await invoke(...args);
+        expect({ args, state: await snapshot() }).toEqual({ args, state: before });
+      }
+    });
+  }, 240_000);
+});
