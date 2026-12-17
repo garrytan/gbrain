@@ -17,6 +17,7 @@ import { parseMarkdown } from '../../src/core/markdown.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { TRUST_BACKFILL_COMPLETED_KEY } from '../../src/core/trust/schema.ts';
 import { WRITE_GATE_SCAN_BASELINE_KEY } from '../../src/core/write-gate-schema.ts';
+import { CHUNK_FTS_SEED_CONFIG_KEYS } from '../../src/core/search/chunk-fts-config.ts';
 import { configureGateway } from '../../src/core/ai/gateway.ts';
 import { runSchemaTransition } from '../../src/core/embedding-migration.ts';
 import { buildDeferredAnnIndexes } from '../../src/core/embedding-ann-build.ts';
@@ -62,6 +63,7 @@ const ALL_TABLES = [
   // v0.28: takes + synthesis_evidence MUST come BEFORE pages because they FK pages.id
   'synthesis_evidence',
   'takes',
+  'chunk_fts',
   'content_chunks',
   'links',
   'tags',
@@ -137,7 +139,7 @@ export async function setupDB(options: { replayMigrations?: boolean } = {}): Pro
   // A warm reset keeps what the migrations seeded on the empty brain: the version and the trust bookkeeping
   // (v226 backfill completion, v227 scan baseline), both still true of the emptied tables.
   if (options.replayMigrations) await conn.unsafe('TRUNCATE config');
-  else await conn.unsafe('DELETE FROM config WHERE key <> ALL($1::text[])', [['version', TRUST_BACKFILL_COMPLETED_KEY, WRITE_GATE_SCAN_BASELINE_KEY]]);
+  else await conn.unsafe('DELETE FROM config WHERE key <> ALL($1::text[])', [['version', TRUST_BACKFILL_COMPLETED_KEY, WRITE_GATE_SCAN_BASELINE_KEY, ...CHUNK_FTS_SEED_CONFIG_KEYS]]);
 
   // Re-seed config (initSchema inserts default config rows)
   await conn.unsafe(`

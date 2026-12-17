@@ -219,6 +219,11 @@ export async function requestConfigValue(engine: BulkConfigReader, key: string):
   return rows ? rows.get(key) ?? null : undefined;
 }
 
+/** True when `engine` has an active request config snapshot whose rows are already loaded or in flight. */
+export function hasRequestConfigSnapshot(engine: object): boolean {
+  return Boolean(activeSnapshot(engine));
+}
+
 /** The request's whole snapshot of `engine` as `getAllConfig` returns it, or undefined when none applies. */
 export async function requestConfigRows(engine: BulkConfigReader): Promise<Record<string, string> | undefined> {
   const held = activeSnapshot(engine);

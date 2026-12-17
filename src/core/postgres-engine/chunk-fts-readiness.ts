@@ -16,7 +16,7 @@
  * (statement_timeout / cancel) and `55P03` (lock_timeout) so bounded callers
  * observe timeouts honestly.
  */
-import { peekRequestConfigValue, requestConfigValue, type BulkConfigReader } from '../config-snapshot.ts';
+import { hasRequestConfigSnapshot, peekRequestConfigValue, requestConfigValue, type BulkConfigReader } from '../config-snapshot.ts';
 import { getCode, isLockTimeoutError, isStatementTimeoutError } from '../retry-matcher.ts';
 import {
   CHUNK_FTS_CANDIDATE_CAP_KEY,
@@ -114,15 +114,119 @@ const READINESS_CACHE_TTL_MS = 15_000;
 const MAX_SCOPE_CACHE_ENTRIES = 32;
 const CHUNK_FTS_READINESS_SYM = Symbol('gbrain.chunkFtsReadiness');
 const CHUNK_FTS_INVALIDATED_SYM = Symbol('gbrain.chunkFtsInvalidated');
+const POOL_STARTUP_SEED_SYM = Symbol('gbrain.chunkFtsPoolSeed');
+
+type PoolWithStartupSeed = object & {
+  [POOL_STARTUP_SEED_SYM]?: CachedProbe;
+};
 
 type EngineWithReadinessSlot = object & {
   [CHUNK_FTS_READINESS_SYM]?: Map<string, CachedProbe>;
   [CHUNK_FTS_INVALIDATED_SYM]?: boolean;
+  sql?: PoolWithStartupSeed;
 };
 
+/**
+ * Pure pg_catalog + config columns folded into db.ts `checkPoolAndLoadSharedTypes`
+ * so cold CLI read startup seeds `chunk_fts` readiness in 0 extra SQL round trips.
+ * Never references `chunk_fts` or `content_chunks` as SQL tables, so pre-v354
+ * databases and restricted NOBYPASSRLS roles never hit 42P01 or 42501.
+ */
+// engine-sql-ok: Postgres-only startup catalog columns folded into checkPoolAndLoadSharedTypes
+export const CHUNK_FTS_STARTUP_CATALOG_COLUMNS_SQL = `
+  (SELECT value FROM config WHERE key = '${USE_CHUNK_FTS_KEY}') AS cf_use_flag,
+  (SELECT value FROM config WHERE key = '${CHUNK_FTS_STATE_KEY}') AS cf_state,
+  (SELECT value FROM config WHERE key = '${CHUNK_FTS_INDEX_MODE_KEY}') AS cf_index_mode,
+  (SELECT value FROM config WHERE key = '${CHUNK_FTS_CANDIDATE_CAP_KEY}') AS cf_candidate_cap,
+  (pg_catalog.to_regclass('chunk_fts') IS NOT NULL) AS cf_table_exists,
+  (CASE WHEN pg_catalog.to_regclass('chunk_fts') IS NOT NULL
+        THEN pg_catalog.has_table_privilege(pg_catalog.to_regclass('chunk_fts'), 'SELECT')
+        ELSE false END) AS cf_selectable,
+  (CASE WHEN pg_catalog.to_regclass('chunk_fts') IS NOT NULL
+        THEN pg_catalog.row_security_active(pg_catalog.to_regclass('chunk_fts'))
+        ELSE false END) AS cf_rls_active,
+  (CASE WHEN pg_catalog.to_regclass('chunk_fts') IS NOT NULL
+             AND pg_catalog.row_security_active(pg_catalog.to_regclass('chunk_fts'))
+        THEN EXISTS (
+          SELECT 1 FROM pg_catalog.pg_policy p
+           WHERE p.polrelid = pg_catalog.to_regclass('chunk_fts')
+             AND p.polpermissive
+             AND p.polcmd::text IN ('*', 'r')
+             AND EXISTS (
+               SELECT 1 FROM pg_catalog.unnest(p.polroles) AS r(id)
+                WHERE CASE WHEN r.id = 0::oid THEN true ELSE pg_catalog.pg_has_role(r.id, 'USAGE') END
+             )
+        )
+        ELSE true END) AS cf_rls_readable,
+  COALESCE((SELECT i.indisvalid FROM pg_catalog.pg_index i
+             WHERE i.indexrelid = pg_catalog.to_regclass('idx_chunk_fts_l8b')), false) AS cf_index_valid,
+  COALESCE((SELECT i.indnatts >= 3 FROM pg_catalog.pg_index i
+             WHERE i.indexrelid = pg_catalog.to_regclass('idx_chunk_fts_l8b')), false) AS cf_index_is_composite,
+  COALESCE((SELECT i.indisvalid FROM pg_catalog.pg_index i
+             WHERE i.indexrelid = pg_catalog.to_regclass('idx_chunks_search_vector')), false) AS cf_legacy_fts_index_valid,
+  COALESCE((CASE WHEN pg_catalog.to_regclass('content_chunks') IS NOT NULL
+                 THEN pg_catalog.pg_relation_size(pg_catalog.to_regclass('content_chunks')) > 0
+                 ELSE false END), false) AS cf_has_source_bytes,
+  COALESCE((CASE WHEN pg_catalog.to_regclass('chunk_fts') IS NOT NULL
+                 THEN pg_catalog.pg_relation_size(pg_catalog.to_regclass('chunk_fts')) > 0
+                      AND (pg_catalog.pg_stat_get_live_tuples(pg_catalog.to_regclass('chunk_fts')) > 0
+                           OR pg_catalog.pg_stat_get_dead_tuples(pg_catalog.to_regclass('chunk_fts')) = 0)
+                 ELSE false END), false) AS cf_has_projection_bytes`;
+
+/** Record the startup catalog probe result onto `pool` (0 extra round trips on cold CLI reads). */
+export function seedChunkFtsReadinessFromPool(
+  pool: object | null | undefined,
+  row: Record<string, unknown> | null | undefined,
+): void {
+  if (!pool || !row || row.cf_table_exists !== true) return;
+  const catalog: CatalogProbeRow = {
+    use_flag: typeof row.cf_use_flag === 'string' ? row.cf_use_flag : null,
+    state: typeof row.cf_state === 'string' ? row.cf_state : null,
+    index_mode: typeof row.cf_index_mode === 'string' ? row.cf_index_mode : null,
+    candidate_cap: typeof row.cf_candidate_cap === 'string' ? row.cf_candidate_cap : null,
+    table_exists: true,
+    selectable: row.cf_selectable === true,
+    rls_active: row.cf_rls_active === true,
+    rls_readable: row.cf_rls_readable !== false,
+    index_valid: row.cf_index_valid === true,
+    index_is_composite: row.cf_index_is_composite === true,
+    legacy_fts_index_valid: row.cf_legacy_fts_index_valid === true,
+    has_source_chunks: row.cf_has_source_bytes === true,
+  };
+  (pool as PoolWithStartupSeed)[POOL_STARTUP_SEED_SYM] = {
+    at: Date.now(),
+    catalog,
+    hasProjectionRows: row.cf_has_projection_bytes === true,
+  };
+}
+
+function tryReadPool(obj: object): PoolWithStartupSeed | undefined {
+  // Never invoke PostgresEngine.prototype's `sql` getter on a prototype object.
+  if (Object.hasOwn(obj, 'constructor')) return undefined;
+  try {
+    return (obj as EngineWithReadinessSlot).sql;
+  } catch {
+    return undefined;
+  }
+}
+
 function getOwnReadiness(engine: object, scopeKey: string): CachedProbe | undefined {
-  if (!Object.hasOwn(engine, CHUNK_FTS_READINESS_SYM)) return undefined;
-  return (engine as EngineWithReadinessSlot)[CHUNK_FTS_READINESS_SYM]?.get(scopeKey);
+  const slot = engine as EngineWithReadinessSlot;
+  if (Object.hasOwn(engine, CHUNK_FTS_READINESS_SYM)) {
+    const existing = slot[CHUNK_FTS_READINESS_SYM]?.get(scopeKey);
+    if (existing) return existing;
+  }
+  if (scopeKey === '' && !(Object.hasOwn(engine, CHUNK_FTS_INVALIDATED_SYM) && slot[CHUNK_FTS_INVALIDATED_SYM])) {
+    const pool = tryReadPool(engine);
+    if (pool && Object.hasOwn(pool, POOL_STARTUP_SEED_SYM)) {
+      const seed = pool[POOL_STARTUP_SEED_SYM];
+      if (seed && (Date.now() - seed.at) <= READINESS_CACHE_TTL_MS) {
+        setOwnReadiness(engine, '', seed);
+        return seed;
+      }
+    }
+  }
+  return undefined;
 }
 
 function setOwnReadiness(engine: object, scopeKey: string, entry: CachedProbe): void {
@@ -145,11 +249,16 @@ function setOwnReadiness(engine: object, scopeKey: string, entry: CachedProbe): 
 export function invalidateChunkFtsReadiness(engine: object | null | undefined): void {
   let cur: object | null = engine ?? null;
   for (let depth = 0; cur && depth < 4; depth++) {
+    const slot = cur as EngineWithReadinessSlot;
     if (Object.hasOwn(cur, CHUNK_FTS_READINESS_SYM)) {
-      delete (cur as EngineWithReadinessSlot)[CHUNK_FTS_READINESS_SYM];
+      delete slot[CHUNK_FTS_READINESS_SYM];
+    }
+    const pool = tryReadPool(cur);
+    if (pool && Object.hasOwn(pool, POOL_STARTUP_SEED_SYM)) {
+      delete pool[POOL_STARTUP_SEED_SYM];
     }
     if (depth === 0 || Object.hasOwn(cur, CHUNK_FTS_INVALIDATED_SYM)) {
-      (cur as EngineWithReadinessSlot)[CHUNK_FTS_INVALIDATED_SYM] = true;
+      slot[CHUNK_FTS_INVALIDATED_SYM] = true;
     }
     cur = Object.getPrototypeOf(cur);
   }
@@ -217,13 +326,8 @@ export function peekChunkFtsDialect(
   return routing?.active && routing.indexMode ? { indexMode: routing.indexMode } : undefined;
 }
 
-// engine-sql-ok: Postgres-only catalog and privilege probe for chunk_fts routing; zero bound params
-const CHUNK_FTS_CATALOG_PROBE_SQL = `-- chunk-visibility-ok: existence probe on content_chunks only; no chunk rows are returned
-SELECT
-  (SELECT value FROM config WHERE key = '${USE_CHUNK_FTS_KEY}') AS use_flag,
-  (SELECT value FROM config WHERE key = '${CHUNK_FTS_STATE_KEY}') AS state,
-  (SELECT value FROM config WHERE key = '${CHUNK_FTS_INDEX_MODE_KEY}') AS index_mode,
-  (SELECT value FROM config WHERE key = '${CHUNK_FTS_CANDIDATE_CAP_KEY}') AS candidate_cap,
+// engine-sql-ok: Postgres-only catalog tail shared by CHUNK_FTS_CATALOG_PROBE_SQL and CHUNK_FTS_CATALOG_NO_CONFIG_PROBE_SQL
+const CHUNK_FTS_CATALOG_TAIL_SQL = `-- chunk-visibility-ok: existence probe on content_chunks only; no chunk rows are returned
   (pg_catalog.to_regclass('chunk_fts') IS NOT NULL) AS table_exists,
   (CASE WHEN pg_catalog.to_regclass('chunk_fts') IS NOT NULL
         THEN pg_catalog.has_table_privilege(pg_catalog.to_regclass('chunk_fts'), 'SELECT')
@@ -251,6 +355,22 @@ SELECT
   COALESCE((SELECT i.indisvalid FROM pg_catalog.pg_index i
              WHERE i.indexrelid = pg_catalog.to_regclass('idx_chunks_search_vector')), false) AS legacy_fts_index_valid,
   (EXISTS (SELECT 1 FROM content_chunks WHERE search_vector IS NOT NULL LIMIT 1)) AS has_source_chunks`;
+
+// engine-sql-ok: Postgres-only catalog and privilege probe for chunk_fts routing; zero bound params
+const CHUNK_FTS_CATALOG_PROBE_SQL = `-- chunk-visibility-ok: existence probe on content_chunks only; no chunk rows are returned
+SELECT
+  (SELECT value FROM config WHERE key = '${USE_CHUNK_FTS_KEY}') AS use_flag,
+  (SELECT value FROM config WHERE key = '${CHUNK_FTS_STATE_KEY}') AS state,
+  (SELECT value FROM config WHERE key = '${CHUNK_FTS_INDEX_MODE_KEY}') AS index_mode,
+  (SELECT value FROM config WHERE key = '${CHUNK_FTS_CANDIDATE_CAP_KEY}') AS candidate_cap,${CHUNK_FTS_CATALOG_TAIL_SQL}`;
+
+// engine-sql-ok: Postgres-only catalog probe without FROM config when request config snapshot is already active
+const CHUNK_FTS_CATALOG_NO_CONFIG_PROBE_SQL = `-- chunk-visibility-ok: existence probe on content_chunks only; no chunk rows are returned
+SELECT
+  NULL::text AS use_flag,
+  NULL::text AS state,
+  NULL::text AS index_mode,
+  NULL::text AS candidate_cap,${CHUNK_FTS_CATALOG_TAIL_SQL}`;
 
 // engine-sql-ok: Postgres-only non-empty sanity probe run only after has_table_privilege('chunk_fts', 'SELECT') succeeds
 const CHUNK_FTS_NONEMPTY_PROBE_SQL = `-- chunk-visibility-ok: O(1) indexed existence probe via content_chunks -> chunk_fts_pkey under RLS; no chunk rows returned
@@ -358,11 +478,23 @@ export async function resolveChunkFtsRouting(
     return evaluateRouting(cached.catalog, cached.hasProjectionRows, fileConfig, snapUse, snapState, snapCap);
   }
 
+  const snapLoaded = hasRequestConfigSnapshot(engine) && (snapUse !== undefined || snapState !== undefined || snapCap !== undefined);
+  const catalogSql = snapLoaded ? CHUNK_FTS_CATALOG_NO_CONFIG_PROBE_SQL : CHUNK_FTS_CATALOG_PROBE_SQL;
+
   try {
-    const [catalog] = await runProbeWithSavepoint<CatalogProbeRow>(db, inTransaction, CHUNK_FTS_CATALOG_PROBE_SQL);
-    if (!catalog) {
+    const [catalogRaw] = await runProbeWithSavepoint<CatalogProbeRow>(db, inTransaction, catalogSql);
+    if (!catalogRaw) {
       return { active: false, indexMode: null, candidateCap: KEYWORD_RANK_CANDIDATES, reason: 'probe_empty' };
     }
+    const catalog: CatalogProbeRow = snapLoaded
+      ? {
+          ...catalogRaw,
+          use_flag: snapUse ?? null,
+          state: snapState ?? null,
+          index_mode: peekRequestConfigValue(engine, CHUNK_FTS_INDEX_MODE_KEY) ?? null,
+          candidate_cap: snapCap ?? null,
+        }
+      : catalogRaw;
     let hasProjectionRows = false;
     if (
       catalog.table_exists

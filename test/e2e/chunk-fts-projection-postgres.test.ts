@@ -284,6 +284,70 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     invalidateChunkFtsReadiness(fakeEngine);
     expect(peekChunkFtsRoutingKey(fakeEngine)).toBe('probe');
   });
+
+  test('startup pool-seed + snapshot-aware cold probe: zero extra round trips, zero FROM config, prototype getter safe', async () => {
+    const {
+      seedChunkFtsReadinessFromPool,
+      resolveChunkFtsRouting,
+      peekChunkFtsRouting,
+      invalidateChunkFtsReadiness,
+    } = await import('../../src/core/postgres-engine/chunk-fts-readiness.ts');
+    const { withRequestConfigSnapshot } = await import('../../src/core/config-snapshot.ts');
+
+    // 1. Prototype getter throwing (mirrors PostgresEngine.prototype.sql when unconnected) must not break invalidation or peek
+    class UnconnectedLike {
+      kind = 'postgres' as const;
+      get sql(): never { throw new Error('connect() has not been called'); }
+    }
+    const unconnected = new UnconnectedLike();
+    expect(() => invalidateChunkFtsReadiness(unconnected)).not.toThrow();
+    expect(peekChunkFtsRouting(unconnected)).toBeUndefined();
+
+    // 2. Pool startup seed populates readiness for scopeKey='' with 0 SQL round trips, and invalidation clears it
+    const poolToken = {};
+    seedChunkFtsReadinessFromPool(poolToken, {
+      cf_use_flag: 'on',
+      cf_state: 'ready',
+      cf_index_mode: 'btree_gin',
+      cf_candidate_cap: '50000',
+      cf_table_exists: true,
+      cf_selectable: true,
+      cf_rls_active: false,
+      cf_rls_readable: true,
+      cf_index_valid: true,
+      cf_index_is_composite: true,
+      cf_legacy_fts_index_valid: true,
+      cf_has_source_bytes: true,
+      cf_has_projection_bytes: true,
+    });
+    const seededSqls: string[] = [];
+    const seededEngine = {
+      kind: 'postgres' as const,
+      sql: poolToken,
+      async getConfig() { return null; },
+      async getAllConfig() { return { 'search.use_chunk_fts': 'on', 'search.chunk_fts_state': 'ready' }; },
+      async executeRaw<T>(q: string): Promise<T[]> {
+        seededSqls.push(q);
+        if (q.includes('JOIN chunk_fts')) return [{ ok: true }] as unknown as T[];
+        return [{
+          use_flag: null, state: null, index_mode: null, candidate_cap: null,
+          table_exists: true, selectable: true, rls_active: false, rls_readable: true,
+          index_valid: true, index_is_composite: true, legacy_fts_index_valid: true, has_source_chunks: true,
+        }] as unknown as T[];
+      },
+    };
+    const warm = await withRequestConfigSnapshot(seededEngine, () => resolveChunkFtsRouting(seededEngine));
+    expect(warm.active).toBe(true);
+    expect(warm.indexMode).toBe('btree_gin');
+    expect(seededSqls).toHaveLength(0);
+
+    // 3. After invalidation, cold probe under an active request config snapshot uses NO-CONFIG SQL (zero FROM config)
+    invalidateChunkFtsReadiness(seededEngine);
+    const cold = await withRequestConfigSnapshot(seededEngine, () => resolveChunkFtsRouting(seededEngine));
+    expect(cold.active).toBe(true);
+    expect(seededSqls.length).toBeGreaterThan(0);
+    expect(seededSqls.some(s => /\bFROM\s+config\b/i.test(s))).toBe(false);
+  });
 });
 
 (hasDatabase() ? describe : describe.skip)('chunk_fts Postgres 16 projection E2E', () => {
