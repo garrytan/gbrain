@@ -2182,7 +2182,9 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                         !(l.to_source == tgt && l.to_slug == *tsl && l.link_type.as_str() == k)
                     });
                     if matches!(k.as_str(), "wiki_link" | "mentions") {
-                        *body = unlink_wikilinks(body, fs, &tgt, tsl);
+                        let nb = unlink_wikilinks(body, fs, &tgt, tsl);
+                        validate_unlinked_body(body, &nb)?;
+                        *body = nb;
                     }
                 }
                 Ok(0)
@@ -2351,14 +2353,13 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                     ));
                 }
                 if !cur_live && row.forgotten {
-                    let tag = if row
-                        .claim
+                    let tag = if rfp
                         .strip_prefix("[withdrawn:")
                         .and_then(|s| s.strip_suffix(']'))
                         .is_some_and(|hex| {
                             hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit())
                         }) {
-                        row.claim.to_ascii_lowercase()
+                        rfp
                     } else {
                         format!(
                             "[withdrawn:{}]",
@@ -2902,6 +2903,108 @@ fn strike_facts(body: &str, target: &str, reason: &str) -> Res<(String, u32)> {
     }
     Ok((out, 1))
 }
+fn strip_multi_open_brackets(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut run = 0_usize;
+    for ch in s.chars() {
+        if ch == '[' {
+            run += 1;
+        } else {
+            if run == 1 {
+                out.push('[');
+            }
+            run = 0;
+            out.push(ch);
+        }
+    }
+    if run == 1 {
+        out.push('[');
+    }
+    out
+}
+fn is_yaml_opener_line(line: &str) -> bool {
+    let t = strip_one_eol(line).trim();
+    t == "---"
+        || (t.starts_with("%YAML")
+            && t.as_bytes()
+                .get(5)
+                .is_none_or(|&b| b == b' ' || b == b'\t' || b == b'\r'))
+        || (t.starts_with("%TAG")
+            && t.as_bytes()
+                .get(4)
+                .is_none_or(|&b| b == b' ' || b == b'\t' || b == b'\r'))
+}
+fn is_facts_delim_line(line: &str) -> bool {
+    let t = line.trim();
+    t.ends_with("gbrain:facts:begin -->") || t.ends_with("gbrain:facts:end -->")
+}
+fn validate_unlinked_body(old_body: &str, new_body: &str) -> Res<()> {
+    let (old_fm, _) = split_frontmatter(old_body);
+    let (new_fm, _) = split_frontmatter(new_body);
+    if old_fm != new_fm {
+        return Err(Error::permission_denied(
+            "remove_link cannot create or modify YAML frontmatter",
+        ));
+    }
+    if old_fm.is_none() {
+        let old_first = old_body
+            .strip_prefix('\u{feff}')
+            .unwrap_or(old_body)
+            .split_inclusive('\n')
+            .find(|l| !strip_one_eol(l).trim().is_empty());
+        let new_first = new_body
+            .strip_prefix('\u{feff}')
+            .unwrap_or(new_body)
+            .split_inclusive('\n')
+            .find(|l| !strip_one_eol(l).trim().is_empty());
+        if let (Some(of), Some(nf)) = (old_first, new_first)
+            && !is_yaml_opener_line(of)
+            && is_yaml_opener_line(nf)
+        {
+            return Err(Error::permission_denied(
+                "remove_link cannot synthesize a YAML frontmatter opener",
+            ));
+        }
+    }
+    let (mut fence, mut in_facts) = (None::<u8>, false);
+    for (old_l, new_l) in old_body
+        .split_inclusive('\n')
+        .zip(new_body.split_inclusive('\n'))
+    {
+        if step_fence(old_l.trim_start(), &mut fence) || fence.is_some() {
+            continue;
+        }
+        let mut f_new = None;
+        if step_fence(new_l.trim_start(), &mut f_new) {
+            return Err(Error::invalid_argument(
+                "link",
+                "remove_link label cannot synthesize a code fence",
+            ));
+        }
+        if is_facts_delim_line(old_l) != is_facts_delim_line(new_l) {
+            return Err(Error::invalid_argument(
+                "link",
+                "remove_link label cannot synthesize or remove a facts fence delimiter",
+            ));
+        }
+        let tr = old_l.trim();
+        if tr.ends_with("gbrain:facts:begin -->") {
+            in_facts = true;
+            continue;
+        }
+        if tr.ends_with("gbrain:facts:end -->") {
+            in_facts = false;
+            continue;
+        }
+        if in_facts && !tr.starts_with('|') && new_l.trim().starts_with('|') {
+            return Err(Error::invalid_argument(
+                "link",
+                "remove_link label cannot synthesize a facts table row",
+            ));
+        }
+    }
+    Ok(())
+}
 fn unlink_prose_segment(seg: &str, fsrc: &Ns, tsrc: &Ns, tslug: &Sl, out: &mut String) {
     let mut rest = seg;
     while let Some(s) = rest.find("[[") {
@@ -2913,6 +3016,7 @@ fn unlink_prose_segment(seg: &str, fsrc: &Ns, tsrc: &Ns, tslug: &Sl, out: &mut S
             break;
         };
         let inner = &after[..e];
+        let tail = &after[e + 2..];
         let (_, label) = inner.split_once('|').unwrap_or((inner, inner));
         let links = extract_wiki_links(
             &format!("[[{inner}]]"),
@@ -2923,16 +3027,26 @@ fn unlink_prose_segment(seg: &str, fsrc: &Ns, tsrc: &Ns, tslug: &Sl, out: &mut S
             .iter()
             .any(|l| l.to_source == *tsrc && l.to_slug == *tslug);
         if matches_target {
-            let clean_lbl = label.trim();
-            if clean_lbl.contains("[[") {
-                out.push_str(&clean_lbl.replace("[[", ""));
+            let mut clean = strip_multi_open_brackets(label.trim());
+            if out.ends_with('[') {
+                while clean.starts_with('[') {
+                    clean.remove(0);
+                }
+            }
+            if tail.starts_with('[') {
+                while clean.ends_with('[') {
+                    clean.pop();
+                }
+            }
+            if clean.is_empty() && out.ends_with('[') && tail.starts_with('[') {
+                out.push(' ');
             } else {
-                out.push_str(clean_lbl);
+                out.push_str(&clean);
             }
         } else {
             let _ = write!(out, "[[{inner}]]");
         }
-        rest = &after[e + 2..];
+        rest = tail;
     }
     out.push_str(rest);
 }

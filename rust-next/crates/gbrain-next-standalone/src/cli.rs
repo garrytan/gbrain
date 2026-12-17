@@ -187,6 +187,57 @@ pub fn try_dispatch(args: &[String]) -> Option<ExitCode> {
     };
     let jf = cli.has("--json");
     let cmd = cli.pos.first().map(String::as_str)?;
+    for (flag, allowed_cmds, msg) in [
+        (
+            "--private",
+            &["put"][..],
+            "use 'put --private' to set page privacy",
+        ),
+        (
+            "--dry-run",
+            &["migrate"][..],
+            "--dry-run is only supported on 'migrate'",
+        ),
+        (
+            "--purge",
+            &["delete"][..],
+            "--purge is only supported on 'delete'",
+        ),
+        (
+            "--confirm-purge",
+            &["delete"][..],
+            "--confirm-purge is only supported on 'delete'",
+        ),
+        (
+            "--include-deleted",
+            &["list"][..],
+            "--include-deleted is only supported on 'list'",
+        ),
+        (
+            "--takeover",
+            &["setup"][..],
+            "--takeover is only supported on 'setup'",
+        ),
+        (
+            "--confirm-takeover",
+            &["setup"][..],
+            "--confirm-takeover is only supported on 'setup'",
+        ),
+        (
+            "--skip-smoke",
+            &["setup"][..],
+            "--skip-smoke is only supported on 'setup'",
+        ),
+        (
+            "--stdin",
+            &["put", "edit"][..],
+            "--stdin is only supported on 'put' and 'edit'",
+        ),
+    ] {
+        if cli.has(flag) && !allowed_cmds.contains(&cmd) {
+            return Some(emit_error(&Error::invalid_argument(flag, msg), jf));
+        }
+    }
     if cmd == "serve" {
         if cli.has("--readonly") {
             return Some(emit_error(
@@ -328,9 +379,6 @@ fn exec(a: &Cli, cmd: &str) -> Option<Result<Value, Error>> {
             to_v(rw(true)?.local().put_page(req)?)
         })(),
         "edit" => (|| {
-            if a.has("--private") {
-                return Err(Error::invalid_argument("--private", "use 'put --private' to set page privacy"));
-            }
             let nt = if let Some(n) = a.get("--new") { n.into() } else if a.has("--stdin") { stdin_s()? } else { return Err(Error::invalid_argument("new", "pass --new or --stdin")); };
             wr(false, "edit_page", &[("slug", json!(a.arg(0, "slug")?)), ("new_text", json!(nt))])
         })(),
@@ -351,13 +399,7 @@ fn exec(a: &Cli, cmd: &str) -> Option<Result<Value, Error>> {
             to_v(rw(false)?.local().add_alias(&src, &PageSlug::new(a.arg(1, "slug")?)?, a.arg(2, "alias")?, rid)?)
         })(),
         "resolve-alias" => rd("resolve_alias", &[("alias", json!(tail()))]),
-        "remember" => {
-            if a.has("--private") {
-                Err(Error::invalid_argument("--private", "use 'put --private' to set page privacy"))
-            } else {
-                a.req("--entity").and_then(|e| wr(true, "remember", &[("entity_slug", json!(e)), ("fact", json!(tail())), ("provenance", json!(a.get("--provenance").unwrap_or("cli")))]))
-            }
-        }
+        "remember" => a.req("--entity").and_then(|e| wr(true, "remember", &[("entity_slug", json!(e)), ("fact", json!(tail())), ("provenance", json!(a.get("--provenance").unwrap_or("cli")))])),
         "forget" => a.req("--entity").and_then(|e| wr(false, "forget", &[("entity_slug", json!(e)), ("claim", json!(tail()))])),
         "index" => a.arg(0, "subcommand").and_then(|s| if s == "compact" { to_v(rw(false)?.compact()?) } else { Err(Error::invalid_argument("index", "supported: index compact")) }),
         "write-request" => a.arg(0, "request_id").and_then(|id| rd("get_write_request", &[("request_id", json!(id))])),

@@ -3752,3 +3752,132 @@ fn pass17_rpc_err_inert_text_mcp_write_allowlists_nested_pg_version_and_cli_json
         );
     }
 }
+
+#[test]
+fn pass18_cli_centralized_flag_guards_and_mcp_remaining_write_allowlists() {
+    let bdir = tempdir().unwrap();
+    let b = bdir.path().to_str().unwrap();
+    let imp_dir = tempdir().unwrap();
+    fs::write(imp_dir.path().join("note.md"), "# Note\n\nBody").unwrap();
+    let cfg_dir = tempdir().unwrap();
+
+    let (pc, _, _) = run_cli_json(&[
+        "put", "keep", "--brain", b, "--title", "Keep", "--body", "original", "--json",
+    ]);
+    assert_eq!(pc, 0);
+
+    for args in [
+        vec![
+            "edit",
+            "keep",
+            "--brain",
+            b,
+            "--new",
+            "changed",
+            "--private",
+            "--json",
+        ],
+        vec![
+            "import",
+            imp_dir.path().to_str().unwrap(),
+            "--brain",
+            b,
+            "--private",
+            "--json",
+        ],
+        vec![
+            "migrate",
+            "--from-pglite",
+            imp_dir.path().to_str().unwrap(),
+            "--brain",
+            b,
+            "--private",
+            "--json",
+        ],
+        vec!["serve", "--brain", b, "--private", "--json"],
+        vec![
+            "delete",
+            "keep",
+            "--brain",
+            b,
+            "--purge",
+            "--confirm-purge",
+            "--dry-run",
+            "--json",
+        ],
+        vec![
+            "setup",
+            "claude-code",
+            "--brain",
+            b,
+            "--config-dir",
+            cfg_dir.path().to_str().unwrap(),
+            "--dry-run",
+            "--json",
+        ],
+        vec!["serve", "--brain", b, "--dry-run", "--json"],
+    ] {
+        let (code, v, _) = run_cli_json(&args);
+        assert_eq!(code, 2, "{args:?}: {v}");
+        assert_eq!(v["code"], "invalid_params", "{args:?}: {v}");
+    }
+
+    let brain = Brain::open(bdir.path(), OpenOptions::read_only()).unwrap();
+    let keep = brain
+        .local()
+        .get_page(
+            &SourceNamespace::new("notes").unwrap(),
+            &PageSlug::new("keep").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(keep.body, "original");
+    assert!(
+        brain
+            .local()
+            .get_page(
+                &SourceNamespace::new("notes").unwrap(),
+                &PageSlug::new("note").unwrap(),
+            )
+            .is_err()
+    );
+    assert_eq!(fs::read_dir(cfg_dir.path()).unwrap().count(), 0);
+    drop(brain);
+
+    let brain_rw = Brain::open(bdir.path(), OpenOptions::default()).unwrap();
+    let anon = gbrain_next_domain::CallerAccess::fail_closed_remote();
+    for (tool, args, expected) in [
+        (
+            "delete_page",
+            json!({ "slug": "keep", "dry_run": true }),
+            "invalid_params",
+        ),
+        (
+            "add_link",
+            json!({ "from_slug": "keep", "to_slug": "other", "kind": "mentions", "from_source": "x" }),
+            "invalid_params",
+        ),
+        (
+            "remove_link",
+            json!({ "from_slug": "keep", "to_slug": "other", "kind": "mentions", "policy": {} }),
+            "permission_denied",
+        ),
+        (
+            "forget",
+            json!({ "entity_slug": "alice", "claim": "x", "dry_run": true }),
+            "invalid_params",
+        ),
+    ] {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": tool, "arguments": args }
+        });
+        let resp = handle_mcp_request(&brain_rw, anon.clone(), &req).unwrap();
+        assert_eq!(resp["result"]["isError"], true, "{tool}: {resp}");
+        assert_eq!(
+            resp["result"]["structuredContent"]["code"], expected,
+            "{tool}: {resp}"
+        );
+    }
+}

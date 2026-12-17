@@ -365,6 +365,18 @@ pub fn dispatch_scoped<T: TrustBoundary>(
             )?)
         }
         "delete_page" => {
+            check_write_args(
+                a,
+                &[
+                    "source",
+                    "slug",
+                    "purge",
+                    "confirm_purge",
+                    "request_id",
+                    "ceiling",
+                ],
+                "delete_page",
+            )?;
             let m = if fl("purge")? {
                 DeleteMode::Purge {
                     confirm_purge: fl("confirm_purge")?,
@@ -431,6 +443,19 @@ pub fn dispatch_scoped<T: TrustBoundary>(
         "get_links" => to_v(h.links_from(&ns("notes")?, &sl("slug")?)?),
         "get_backlinks" => to_v(h.backlinks_to(&ns("notes")?, &sl("slug")?)?),
         "add_link" | "remove_link" => {
+            check_write_args(
+                a,
+                &[
+                    "source",
+                    "from_slug",
+                    "to_source",
+                    "to_slug",
+                    "kind",
+                    "request_id",
+                    "ceiling",
+                ],
+                name,
+            )?;
             let to_src = opt_s(a, "to_source")?
                 .map(SourceNamespace::new)
                 .transpose()?;
@@ -485,13 +510,27 @@ pub fn dispatch_scoped<T: TrustBoundary>(
                 rid()?,
             )?)
         }
-        "forget" => to_v(h.forget(
-            &ns("people")?,
-            &sl("entity_slug")?,
-            req_s(a, "claim")?,
-            opt_s(a, "reason")?.unwrap_or("user_requested"),
-            rid()?,
-        )?),
+        "forget" => {
+            check_write_args(
+                a,
+                &[
+                    "source",
+                    "entity_slug",
+                    "claim",
+                    "reason",
+                    "request_id",
+                    "ceiling",
+                ],
+                "forget",
+            )?;
+            to_v(h.forget(
+                &ns("people")?,
+                &sl("entity_slug")?,
+                req_s(a, "claim")?,
+                opt_s(a, "reason")?.unwrap_or("user_requested"),
+                rid()?,
+            )?)
+        }
         "get_write_request" => to_v(h.write_request(req_s(a, "request_id")?)?),
         "get_page_versions" => Err(Error::capability_unsupported(
             "history_diff_unavailable",
@@ -642,8 +681,12 @@ fn read_uds_line_shutdown<R: BufRead>(
 ) -> Result<LineRead, Error> {
     let mut raw = Vec::new();
     let mut idle_start = std::time::Instant::now();
+    let mut frame_start: Option<std::time::Instant> = None;
     let mut shutdown_seen_at: Option<std::time::Instant> = None;
     loop {
+        if frame_start.is_some_and(|s| s.elapsed() >= idle_limit) {
+            return Ok(LineRead::Eof);
+        }
         if shutdown.load(Ordering::Acquire) {
             let started = *shutdown_seen_at.get_or_insert_with(std::time::Instant::now);
             if started.elapsed() >= Duration::from_secs(2) {
@@ -658,6 +701,7 @@ fn read_uds_line_shutdown<R: BufRead>(
             Ok([]) => break,
             Ok(buf) => {
                 idle_start = std::time::Instant::now();
+                let _ = frame_start.get_or_insert(idle_start);
                 let (take, done) = buf
                     .iter()
                     .position(|&b| b == b'\n')

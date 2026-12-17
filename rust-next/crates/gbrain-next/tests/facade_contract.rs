@@ -4122,10 +4122,142 @@ See [[target|click [[target]]]] and [[target|[[other]]]].",
         let doc = local.get_page(&src("notes"), &slug("nested-link")).unwrap();
         assert!(
             doc.links.is_empty(),
-            "nested wikilink label must not create a residual link: {:?}
-body: {}",
+            "nested wikilink label must not create a residual link: {:?}\nbody: {}",
             doc.links,
             doc.body
         );
+    }
+}
+
+#[test]
+fn pass18_remove_link_blocks_bracket_splice_frontmatter_fences_and_uppercase_withdrawn_prefix() {
+    // 1. Boundary bracket splicing cannot forge links or corrupt adjacent cross-source links.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        local
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("splice"),
+                "Splice",
+                "[[target|note[]][target]] [[target|[[[]][target]] [[target|a[]][[target|[target]]]] [[target|a[]][[people:other|keep]]",
+            ))
+            .unwrap();
+        local
+            .remove_link(
+                &src("notes"),
+                &slug("splice"),
+                Some(&src("notes")),
+                &slug("target"),
+                "wiki_link",
+                None,
+            )
+            .unwrap();
+        let doc = local.get_page(&src("notes"), &slug("splice")).unwrap();
+        assert_eq!(
+            doc.links.len(),
+            1,
+            "links: {:?}\nbody: {}",
+            doc.links,
+            doc.body
+        );
+        assert_eq!(doc.links[0].to_source.as_str(), "people");
+        assert_eq!(doc.links[0].to_slug.as_str(), "other");
+    }
+
+    // 2. remove_link refuses YAML frontmatter synthesis/mutation, code-fence synthesis, and facts-fence synthesis.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let remote = brain.remote_anonymous();
+        for (sl, body, expected_code) in [
+            (
+                "fm-tab",
+                "[[target|---]]\ncustom: ok\n\tbad: 1\n---\nhello",
+                "permission_denied",
+            ),
+            (
+                "fm-acl",
+                "[[target|---]]\nprivate: true\nreadable_by: []\n---\nhello",
+                "permission_denied",
+            ),
+            ("fm-open", "[[target|---]]\nhello", "permission_denied"),
+            (
+                "fence-tilde",
+                "[[target|~~~]]\n[[keep]]\n",
+                "invalid_params",
+            ),
+            ("fence-tick", "[[target|]]```\n[[keep]]\n", "invalid_params"),
+            (
+                "facts-delim",
+                "[[target|<!-- gbrain:facts:end -->]]\n",
+                "invalid_params",
+            ),
+        ] {
+            remote
+                .put_page(PutPageRequest::new(src("notes"), slug(sl), sl, body))
+                .unwrap();
+            let err = remote
+                .remove_link(
+                    &src("notes"),
+                    &slug(sl),
+                    Some(&src("notes")),
+                    &slug("target"),
+                    "wiki_link",
+                    None,
+                )
+                .unwrap_err();
+            assert_eq!(err.code(), expected_code, "{sl}: {err:?}");
+        }
+        let exp = tempdir().unwrap();
+        brain.export_dir(exp.path(), None).unwrap();
+    }
+
+    // 3. Uppercase [WITHDRAWN:<UPPER_HEX>] prefix preserved without double-hashing on soft-delete recreate.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        let fp = gbrain_next_domain::normalize_claim_fingerprint("Alice upper prefix");
+        let hex = format!(
+            "{:X}",
+            <sha2::Sha256 as sha2::Digest>::digest(fp.as_bytes())
+        )[..16]
+            .to_owned();
+        let body = format!(
+            "# Alice\n\n## Facts\n\n<!-- gbrain:facts:begin -->\n\
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |\n\
+|---|---|---|---|---|---|---|---|---|---|\n\
+| 1 | ~~[WITHDRAWN:{hex}]~~ | fact | high | private | notable |  |  |  | forgotten: manual |\n\
+<!-- gbrain:facts:end -->\n"
+        );
+        let mut req = PutPageRequest::new(src("people"), slug("alice-upfx"), "Alice", body);
+        req.mark_private = true;
+        local.put_page(req).unwrap();
+        local
+            .delete_page(&src("people"), &slug("alice-upfx"), DeleteMode::Soft, None)
+            .unwrap();
+        local
+            .remember(
+                (&src("people"), &slug("alice-upfx")),
+                "Another public fact",
+                "fact",
+                "user_said",
+                "cli",
+                None,
+            )
+            .unwrap();
+        let err = local
+            .remember(
+                (&src("people"), &slug("alice-upfx")),
+                "Alice upper prefix",
+                "fact",
+                "user_said",
+                "cli",
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(err.code(), "fact_withdrawn");
     }
 }
