@@ -1,0 +1,215 @@
+/**
+ * Unit tests for scripts/bench/pooled-pg-topology-lib.ts.
+ *
+ * Pure deterministic tests (zero DB, zero Docker, zero network) verifying:
+ *   - Parameterized pooled-PG topology profile bounds and env parsing
+ *   - PostgreSQL 40P01 server-log deadlock classification (pages/sources vs other)
+ *   - Dual-denominator per-1,000 comparable-search cancellation reduction math
+ *   - Per-workaround independent retirement evidence gates (7-day search check
+ *     never shortcuts 2-release + 14-day zero-40P01 DDL deadlock observation;
+ *     expected release contents never substitute for verified installed version;
+ *     never authorizes automatic production retirement)
+ *   - Skinny keyword projection (chunk_fts) verification leg hook contract
+ */
+import { describe, expect, test } from 'bun:test';
+import {
+  DEFAULT_E2E_TOPOLOGY_PROFILE,
+  evaluateDualDenominatorReduction,
+  evaluateWorkaroundRetirementGates,
+  parsePgDeadlockLog,
+  probeKeywordProjectionLeg,
+  resolveTopologyProfile,
+  topologyProfileFromEnv,
+  type WorkaroundRetirementEvidence,
+} from '../../scripts/bench/pooled-pg-topology-lib.ts';
+
+describe('pooled-pg-topology-lib', () => {
+  test('resolveTopologyProfile and topologyProfileFromEnv clamp bounds cleanly', () => {
+    const clamped = resolveTopologyProfile({
+      pages: 5,
+      sources: 1,
+      privateRatio: 0.9,
+      txPoolMax: 1,
+      directPoolMax: 0,
+      jobWorkers: 99,
+      keywordTimeoutMs: 100,
+    });
+    expect(clamped.pages).toBe(20);
+    expect(clamped.sources).toBe(2);
+    expect(clamped.privateRatio).toBe(0.5);
+    expect(clamped.txPoolMax).toBe(2);
+    expect(clamped.directPoolMax).toBe(1);
+    expect(clamped.jobWorkers).toBe(8);
+    expect(clamped.keywordTimeoutMs).toBe(1000);
+
+    const fromEnv = topologyProfileFromEnv({
+      GBRAIN_TEST_POOLED_PG_PAGES: '140',
+      GBRAIN_TEST_POOLED_PG_TX_POOL_MAX: '8',
+      GBRAIN_TEST_POOLED_PG_DIRECT_POOL_MAX: '2',
+      GBRAIN_TEST_POOLED_PG_JOB_WORKERS: '2',
+      GBRAIN_TEST_POOLED_PG_SCHEMA_COLD_STARTS: '20',
+    }, DEFAULT_E2E_TOPOLOGY_PROFILE);
+    expect(fromEnv.pages).toBe(140);
+    expect(fromEnv.txPoolMax).toBe(8);
+    expect(fromEnv.directPoolMax).toBe(2);
+    expect(fromEnv.jobWorkers).toBe(2);
+    expect(fromEnv.schemaColdStarts).toBe(20);
+  });
+
+  test('parsePgDeadlockLog distinguishes pages/sources 40P01 deadlocks from other tables and ignores 57014 timeouts', () => {
+    const sampleLog = [
+      '2026-12-16 05:00:01.000 UTC [42] [psql] ERROR:  canceling statement due to statement timeout',
+      '2026-12-16 05:00:01.001 UTC [42] [psql] STATEMENT:  SELECT * FROM pages',
+      '2026-12-16 05:00:02.000 UTC [51] [gbrain] ERROR:  deadlock detected',
+      '2026-12-16 05:00:02.001 UTC [51] [gbrain] DETAIL:  Process 51 waits for ShareLock on relation pages; blocked by process 52.',
+      '2026-12-16 05:00:02.002 UTC [51] [gbrain] STATEMENT:  ALTER TABLE pages ENABLE ROW LEVEL SECURITY',
+      '2026-12-16 05:00:03.000 UTC [60] [gbrain] ERROR:  deadlock detected',
+      '2026-12-16 05:00:03.001 UTC [60] [gbrain] DETAIL:  Process 60 waits for AccessExclusiveLock on relation sources.',
+      '2026-12-16 05:00:03.002 UTC [60] [gbrain] STATEMENT:  DROP TRIGGER IF EXISTS trg_sources ON sources',
+      '2026-12-16 05:00:04.000 UTC [70] [gbrain] ERROR:  deadlock detected',
+      '2026-12-16 05:00:04.001 UTC [70] [gbrain] DETAIL:  Process 70 waits for ShareLock on relation facts.',
+      '2026-12-16 05:00:04.002 UTC [70] [gbrain] STATEMENT:  UPDATE facts SET confidence = 0.5',
+    ].join('\n');
+
+    expect(parsePgDeadlockLog(sampleLog)).toEqual({
+      total_40p01: 3,
+      pages_or_sources_40p01: 2,
+      other_40p01: 1,
+    });
+  });
+
+  test('evaluateDualDenominatorReduction enforces >=90% reduction on BOTH per-1,000 comparable-search denominators', () => {
+    const baseline = {
+      comparable_searches: 1000,
+      targeted_vector_keyword_57014: 100,
+      all_search_57014: 120,
+      targeted_per_1k: 100,
+      all_per_1k: 120,
+    };
+
+    // Both denominators reduced by >=90%
+    const bothPass = evaluateDualDenominatorReduction(baseline, {
+      comparable_searches: 2000,
+      targeted_vector_keyword_57014: 10,
+      all_search_57014: 20,
+      targeted_per_1k: 5,
+      all_per_1k: 10,
+    });
+    expect(bothPass.comparable_volume_valid).toBe(true);
+    expect(bothPass.targeted_met).toBe(true);
+    expect(bothPass.all_met).toBe(true);
+    expect(bothPass.both_met).toBe(true);
+
+    // Targeted reduced >=90%, but all-search cancellations stayed too high -> must fail both_met
+    const onlyTargetedPass = evaluateDualDenominatorReduction(baseline, {
+      comparable_searches: 1000,
+      targeted_vector_keyword_57014: 5,
+      all_search_57014: 40,
+      targeted_per_1k: 5,
+      all_per_1k: 40,
+    });
+    expect(onlyTargetedPass.targeted_met).toBe(true);
+    expect(onlyTargetedPass.all_met).toBe(false);
+    expect(onlyTargetedPass.both_met).toBe(false);
+
+    // Zero comparable searches invalidates the reduction check
+    const zeroVol = evaluateDualDenominatorReduction(baseline, {
+      comparable_searches: 0,
+      targeted_vector_keyword_57014: 0,
+      all_search_57014: 0,
+      targeted_per_1k: 0,
+      all_per_1k: 0,
+    });
+    expect(zeroVol.comparable_volume_valid).toBe(false);
+    expect(zeroVol.both_met).toBe(false);
+  });
+
+  test('evaluateWorkaroundRetirementGates keeps search-cancellation and DDL-deadlock gates strictly independent and never auto-authorizes retirement', () => {
+    const baseEvidence: WorkaroundRetirementEvidence = {
+      installed_version_verified: true,
+      expected_release_contains_fix: true,
+      search_observation_days: 7,
+      baseline_rates: {
+        comparable_searches: 1000,
+        targeted_vector_keyword_57014: 100,
+        all_search_57014: 120,
+        targeted_per_1k: 100,
+        all_per_1k: 120,
+      },
+      post_upgrade_rates: {
+        comparable_searches: 1500,
+        targeted_vector_keyword_57014: 6,
+        all_search_57014: 9,
+        targeted_per_1k: 4,
+        all_per_1k: 6,
+      },
+      post_upgrade_failed_searches: 0,
+      post_upgrade_speculative_walk_per_1k: 1,
+      consecutive_releases_observed: 1,
+      ddl_deadlock_observation_days: 7,
+      pages_sources_40p01_count: 0,
+    };
+
+    // 7-day passing search check NEVER shortcuts 2-release + 14-day DDL deadlock gate
+    const sevenDayOnly = evaluateWorkaroundRetirementGates(baseEvidence);
+    expect(sevenDayOnly.automatic_retirement_authorized).toBe(false);
+    expect(sevenDayOnly.operator_signoff_required).toBe(true);
+    expect(sevenDayOnly.search_cancellation_workarounds.eligible_for_operator_review).toBe(true);
+    expect(sevenDayOnly.ddl_deadlock_workarounds.eligible_for_operator_review).toBe(false);
+    expect(sevenDayOnly.ddl_deadlock_workarounds.unmet_requirements).toEqual([
+      'consecutive_releases_below_2',
+      'ddl_deadlock_observation_below_14_days',
+    ]);
+
+    // Unverified installed version fails BOTH gates even if expected release contains the fix
+    const unverifiedInstall = evaluateWorkaroundRetirementGates({
+      ...baseEvidence,
+      installed_version_verified: false,
+      consecutive_releases_observed: 2,
+      ddl_deadlock_observation_days: 14,
+    });
+    expect(unverifiedInstall.search_cancellation_workarounds.eligible_for_operator_review).toBe(false);
+    expect(unverifiedInstall.search_cancellation_workarounds.unmet_requirements).toContain('installed_version_unverified');
+    expect(unverifiedInstall.ddl_deadlock_workarounds.eligible_for_operator_review).toBe(false);
+    expect(unverifiedInstall.ddl_deadlock_workarounds.unmet_requirements).toContain('installed_version_unverified');
+
+    // Any 40P01 on pages/sources blocks DDL retirement even across 2 releases + 14 days
+    const deadlockObserved = evaluateWorkaroundRetirementGates({
+      ...baseEvidence,
+      consecutive_releases_observed: 2,
+      ddl_deadlock_observation_days: 14,
+      pages_sources_40p01_count: 1,
+    });
+    expect(deadlockObserved.ddl_deadlock_workarounds.eligible_for_operator_review).toBe(false);
+    expect(deadlockObserved.ddl_deadlock_workarounds.unmet_requirements).toEqual(['pages_sources_40p01_deadlocks_nonzero']);
+
+    // Both gates satisfied still requires explicit operator sign-off (never automatic)
+    const bothMet = evaluateWorkaroundRetirementGates({
+      ...baseEvidence,
+      consecutive_releases_observed: 2,
+      ddl_deadlock_observation_days: 14,
+      pages_sources_40p01_count: 0,
+    });
+    expect(bothMet.search_cancellation_workarounds.eligible_for_operator_review).toBe(true);
+    expect(bothMet.ddl_deadlock_workarounds.eligible_for_operator_review).toBe(true);
+    expect(bothMet.automatic_retirement_authorized).toBe(false);
+    expect(bothMet.operator_signoff_required).toBe(true);
+  });
+
+  test('probeKeywordProjectionLeg reports structured pending hook cleanly with or without table', async () => {
+    const absent = await probeKeywordProjectionLeg({
+      executeRaw: async () => [{ present: false }] as never,
+    });
+    expect(absent.leg).toBe('chunk_fts_projection');
+    expect(absent.status).toBe('pending_integration');
+    expect(absent.table_present).toBe(false);
+    expect(absent.checks[0]?.passed).toBe(true);
+
+    const present = await probeKeywordProjectionLeg({
+      executeRaw: async () => [{ present: true }] as never,
+    });
+    expect(present.leg).toBe('chunk_fts_projection');
+    expect(present.status).toBe('pending_integration');
+    expect(present.table_present).toBe(true);
+  });
+});
