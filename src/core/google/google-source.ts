@@ -73,6 +73,7 @@ import {
   type GoogleSourceState,
 } from './types.ts';
 import { LOOPS_EXTRACT_WINDOW_DAYS, loopExtractionEligibility } from './loops-extract.ts';
+import { dropExcludedThreadLoops } from '../loops/loops-store.ts';
 import { recordGraceVerdict, recordWithheldVerdict, runLoopsCatchup, seedGraceBackfill, seedLoopRechecks, settleDueGraceHolds, type LoopsEnqueueReport } from './loop-catchup.ts';
 
 export type { GoogleSourceConfig } from './types.ts';
@@ -311,7 +312,13 @@ async function processThread(
   seen.thread = thread;
   summary.threadsSeen++;
   if (thread.messages.length === 0) {
+    deps.processedThreads.add(thread.threadId);
     delete deps.loopState?.loop_grace_holds?.[thread.threadId];
+    try {
+      await dropExcludedThreadLoops(deps.engine, deps.sourceId, thread.threadId);
+    } catch (e) {
+      deps.log(`[google] loop cleanup failed for excluded thread ${thread.threadId}: ${e instanceof Error ? e.message : String(e)}`);
+    }
     return thread;
   }
   const newestMs = thread.messages[thread.messages.length - 1]?.internalDateMs ?? 0;
@@ -442,8 +449,8 @@ async function attemptThread(g: GmailSweep, tid: string, version: string | null,
     const last = thread?.messages[thread.messages.length - 1];
     const newestMs = last?.internalDateMs ?? 0;
     if (newestMs > (g.state.gmail_newest_ms ?? 0)) g.state.gmail_newest_ms = newestMs;
-    if (!g.gmail.supportsHistory && last) {
-      (g.state.gmail_window_seen ??= {})[tid] = { v: version ?? last.id, ms: newestMs };
+    if (!g.gmail.supportsHistory && (last || (thread && version !== null))) {
+      (g.state.gmail_window_seen ??= {})[tid] = { v: version ?? last!.id, ms: last ? newestMs : Date.now() };
       g.walked.add(tid);
     }
     g.deps.tick(`thread ${tid}`);
@@ -801,7 +808,7 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
   let unsettled = 0;
   for (const [tid, threadPages] of [...byThread].slice(0, RETIER_MAX_THREADS)) {
     if (deps.opts.signal?.aborted) return 'aborted';
-    const seen: { tier?: IngestTier; slug?: string | null } = {};
+    const seen: { thread?: GmailThreadData; tier?: IngestTier; slug?: string | null } = {};
     try {
       await processThread(deps, g.gmail, tid, g.activePack, g.summary, g.countedSlugs, seen);
     } catch (e) {
@@ -818,6 +825,17 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
       continue;
     }
     if (typeof seen.slug !== 'string') {
+      if (seen.thread && seen.thread.messages.length === 0) {
+        const removed = await deleteEmailPages(deps, threadPages);
+        g.summary.deleted += removed;
+        if (removed < threadPages.length) {
+          unsettled++;
+          deps.log(`[google] excluded-only thread ${tid} could not remove all page(s) while re-tiering; it is retried next sweep`);
+          continue;
+        }
+        deps.log(`[google] thread ${tid} holds only excluded messages (draft/trash/spam); removed ${removed} page(s) while re-tiering as private`);
+        continue;
+      }
       unsettled++;
       deps.log(`[google] thread ${tid} was read but no page was rewritten while re-tiering; it is retried next sweep`);
       continue;

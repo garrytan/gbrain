@@ -169,6 +169,27 @@ export async function closeThreadLoops(
   return rows.length;
 }
 
+/**
+ * Drop open deterministic thread loops and settle any pending mute re-check
+ * when a fetched Gmail thread holds only excluded messages (DRAFT/TRASH/SPAM).
+ */
+export async function dropExcludedThreadLoops(
+  engine: BrainEngine,
+  sourceId: string,
+  threadId: string,
+): Promise<number> {
+  const dropped = await engine.executeRaw<{ id: number }>(
+    `UPDATE open_loops
+       SET status = 'dropped', closed_at = now(), closed_by = 'excluded_thread', updated_at = now()
+     WHERE source_id = $1 AND thread_id = $2 AND status = 'open'
+       AND detector = 'deterministic_thread'
+     RETURNING id`,
+    [sourceId, threadId],
+  );
+  await settleMuteRecheck(engine, sourceId, threadId);
+  return dropped.length;
+}
+
 export interface ListLoopsOpts {
   sourceIds?: string[];
   status?: LoopStatus;

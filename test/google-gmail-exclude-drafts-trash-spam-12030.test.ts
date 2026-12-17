@@ -11,6 +11,9 @@
  * Synthetic mailbox only: example.invalid / example.com addresses, no network.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { GmailClient } from '../src/core/google/google-clients.ts';
 import { GbrainioGmailReader, gbrainioRunner, type GbrainioRun, type GbrainioRunResult } from '../src/core/google/gbrainio-gmail.ts';
 import { renderThreadPage } from '../src/core/google/google-render.ts';
@@ -20,7 +23,7 @@ import { classifyThreadTier } from '../src/core/google/ingest-tiers.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
 import type { GmailMessageMeta, GmailThreadData } from '../src/core/google/types.ts';
 import { CredentialError } from '../src/core/creds/errors.ts';
-import { upsertOpenLoop } from '../src/core/loops/loops-store.ts';
+import { MUTE_RECHECK, UNMUTED, upsertOpenLoop } from '../src/core/loops/loops-store.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { createConnectorFixture, googleConfig, json, options, withGoogleAccount } from './helpers/connector-fixture.ts';
@@ -276,6 +279,26 @@ describe('Defense-in-depth: renderThreadPage, detectThreadLoop, loopExtractionEl
     const draftOnly: GmailThreadData = { threadId: '17ff300000000004', account: OWNER, messages: [bulkWithDraft.messages[1]!] };
     expect(loopExtractionEligibility(draftOnly, new Set([OWNER]))).toEqual({ eligible: false, reason: 'no_substantive_messages' });
 
+    const mixedTrash: GmailThreadData = {
+      threadId: '17ff300000000005',
+      account: OWNER,
+      messages: [
+        metaMsg({ id: '18ff300000000020', threadId: '17ff300000000005', fromAddress: ALICE, to: [OWNER], bodyText: 'Please confirm.', labelIds: ['INBOX'] }),
+        metaMsg({ id: '18ff300000000021', threadId: '17ff300000000005', fromAddress: OWNER, to: [ALICE], bodyText: 'Trashed reply', labelIds: ['SENT', 'TRASH'] }),
+        metaMsg({ id: '18ff300000000022', threadId: '17ff300000000005', fromAddress: BOB, to: [OWNER], bodyText: 'Spam injection', labelIds: ['SPAM'] }),
+      ],
+    };
+    expect(loopExtractionEligibility(mixedTrash, new Set([OWNER]))).toEqual({ eligible: true, reason: 'human_correspondence' });
+
+    const allDraftTrash: GmailThreadData = {
+      threadId: '17ff300000000006',
+      account: OWNER,
+      messages: [
+        metaMsg({ id: '18ff300000000023', threadId: '17ff300000000006', fromAddress: OWNER, to: [ALICE], bodyText: 'Discarded draft', labelIds: ['DRAFT', 'TRASH'] }),
+      ],
+    };
+    expect(loopExtractionEligibility(allDraftTrash, new Set([OWNER]))).toEqual({ eligible: false, reason: 'no_substantive_messages' });
+
     const fakeEngine = { executeRaw: async () => [] } as never;
     expect(await classifyThreadTier(fakeEngine, bulkWithDraft, new Set([OWNER]), null)).toBe('none');
     expect(await classifyThreadTier(fakeEngine, draftOnly, new Set([OWNER]), null)).toBe('none');
@@ -515,7 +538,128 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
         [f.id],
       );
       expect(loops).toEqual([{ thread_id: '17ff500000000001', loop_type: 'unanswered_inbound', status: 'open' }]);
+
+      // Second window-mode sweep must cache the unchanged draft-only thread in gmail_window_seen and skip thread show.
+      const secondShows: string[] = [];
+      gbrainioRunner.run = async (cmd, args, sig) => {
+        if (args[2] === 'thread' && args[3] === 'show') secondShows.push(args[4]!);
+        return runFake(cmd, args, sig);
+      };
+      expect((await runGoogleSync(engine, f.id, cfg, options)).status).not.toBe('partial');
+      expect(secondShows).toEqual([]);
       await disposePersistenceConsumer(engine);
+    }
+  }), 120_000);
+
+  test('applyThreadLoopVerdict ignores excluded-label tags on DRAFT/TRASH messages; excluded-only re-sync settles mute_recheck, drops open loops, and settles retierPrivatePages', async () => withEnv(env, async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'gbrain-12030-private-'));
+    try {
+      for (const engine of engines) {
+        const privateFile = join(tmpDir, `private-${Math.random().toString(36).slice(2)}.txt`);
+        writeFileSync(privateFile, 'nobody@elsewhere.example.invalid\n');
+        const config = { ...googleConfig, g_account: OWNER, g_services: 'gmail', g_history_days: 30, g_private_senders_file: privateFile };
+        const f = await source(engine, config);
+        const cfg = parseGoogleSourceConfig(config, f.dir);
+
+        // 1. Direct applyThreadLoopVerdict: excluded label only on DRAFT/TRASH message must not withhold real inbound loop.
+        const directTid = '17ff600000000001';
+        const directThread: GmailThreadData = {
+          threadId: directTid,
+          account: OWNER,
+          messages: [
+            metaMsg({ id: '18ff600000000001', threadId: directTid, fromAddress: ALICE, to: [OWNER], bodyText: 'Need sign-off?', internalDateMs: NOW_MS - 48 * HOUR, labelIds: ['INBOX'] }),
+            metaMsg({ id: '18ff600000000002', threadId: directTid, fromAddress: OWNER, to: [ALICE], bodyText: 'Draft under excluded label', internalDateMs: NOW_MS - 2 * HOUR, labelIds: ['DRAFT', 'Label_7'] }),
+          ],
+        };
+        const directVerdict = await applyThreadLoopVerdict(
+          engine,
+          f.id,
+          directThread,
+          new Set([OWNER]),
+          'emails/2026/12/direct.md',
+          new Date(NOW_MS),
+          { tokens: ['Label_7'], ids: new Set(['Label_7']), unresolved: [] },
+        );
+        expect(directVerdict.open.map((s) => s.loopType)).toEqual(['unanswered_inbound']);
+
+        // 2. Sync a real thread from BOB, then move it wholly to TRASH and add BOB to private-senders + seed a mute_recheck row.
+        const T_RETIER = '17ff600000000002';
+        let trashedAll = false;
+        let historyId = '6000';
+        let deltaThreads: string[] = [];
+        const fetched: string[] = [];
+        const fetcher = async (url: string) => {
+          const u = new URL(url);
+          if (u.pathname.endsWith('/settings/sendAs')) return json({ sendAs: [] });
+          if (u.pathname.endsWith('/users/me/profile')) return json({ emailAddress: OWNER, historyId });
+          if (u.pathname.endsWith('/users/me/messages')) {
+            return json({ messages: trashedAll ? [] : [{ id: '18ff600000000010', threadId: T_RETIER }] });
+          }
+          if (u.pathname.endsWith('/users/me/history')) {
+            const replay = u.searchParams.get('startHistoryId') !== historyId;
+            return json({ historyId, history: replay ? [{ id: historyId, messages: deltaThreads.map((tid) => ({ id: '18ff600000009999', threadId: tid })) }] : [] });
+          }
+          if (u.pathname.endsWith(`/users/me/threads/${T_RETIER}`)) {
+            fetched.push(T_RETIER);
+            return json({
+              id: T_RETIER,
+              messages: [
+                rawMsg({ id: '18ff600000000010', threadId: T_RETIER, from: `Bob Example <${BOB}>`, to: OWNER, subject: 'Sensitive thread', body: 'Please reply soon.', ms: NOW_MS - 48 * HOUR, labelIds: trashedAll ? ['TRASH'] : ['INBOX'] }),
+              ],
+            });
+          }
+          return json({ error: { message: 'unexpected route ' + u.pathname } }, 400);
+        };
+
+        const run = () => runGoogleSync(engine, f.id, cfg, options, withGoogleAccount(fetcher, OWNER));
+        expect((await run()).status).not.toBe('partial');
+
+        const liveBefore = await engine.executeRaw<{ slug: string }>(
+          "SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'thread_id'=$2",
+          [f.id, T_RETIER],
+        );
+        expect(liveBefore).toHaveLength(1);
+
+        // Seed an unmuted mute_recheck row on T_RETIER alongside its open unanswered_inbound loop.
+        await engine.executeRaw(
+          `INSERT INTO open_loops (source_id, dedup_key, loop_type, counterparty_email, summary, evidence, thread_id, page_slug, status, detector, closed_by)
+             VALUES ($1, $2, 'unanswered_outbound', $3, 'Muted outbound', '[]'::jsonb, $4, $5, 'dropped', 'deterministic_thread', $6)`,
+          [f.id, `thread:${T_RETIER}:unanswered_outbound`, BOB, T_RETIER, liveBefore[0]!.slug, MUTE_RECHECK],
+        );
+
+        // Move thread wholly to TRASH and add BOB to private-senders.
+        trashedAll = true;
+        writeFileSync(privateFile, `nobody@elsewhere.example.invalid\n${BOB}\n`);
+        historyId = '6010';
+        deltaThreads = [];
+        expect((await run()).status).not.toBe('partial');
+
+        // Excluded-only private-sender page is removed, open deterministic loop dropped, mute_recheck settled.
+        const liveAfter = await engine.executeRaw<{ slug: string }>(
+          "SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'thread_id'=$2",
+          [f.id, T_RETIER],
+        );
+        expect(liveAfter).toHaveLength(0);
+
+        const loopsAfter = await engine.executeRaw<{ loop_type: string; status: string; closed_by: string | null }>(
+          'SELECT loop_type, status, closed_by FROM open_loops WHERE source_id=$1 AND thread_id=$2 ORDER BY loop_type',
+          [f.id, T_RETIER],
+        );
+        expect(loopsAfter).toEqual([
+          { loop_type: 'unanswered_inbound', status: 'dropped', closed_by: 'excluded_thread' },
+          { loop_type: 'unanswered_outbound', status: 'dropped', closed_by: UNMUTED },
+        ]);
+
+        // Next sync must NOT re-fetch T_RETIER (both private_senders_hashes banked and mute_recheck settled).
+        fetched.length = 0;
+        historyId = '6020';
+        deltaThreads = [];
+        expect((await run()).status).not.toBe('partial');
+        expect(fetched).toEqual([]);
+        await disposePersistenceConsumer(engine);
+      }
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
     }
   }), 120_000);
 });
