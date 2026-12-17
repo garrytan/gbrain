@@ -322,7 +322,6 @@ async function runDirectConcurrentDdl(
               conn!.unsafe(stmt),
               new Promise<never>((_, reject) => {
                 timer = setTimeout(() => reject(new Error('ddl_reset_timeout')), 2_000);
-                (timer as { unref?: () => void }).unref?.();
               }),
             ]);
           } else {

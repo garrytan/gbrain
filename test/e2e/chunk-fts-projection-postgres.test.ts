@@ -41,9 +41,11 @@ import { tryAcquireDbLock } from '../../src/core/db-lock.ts';
 import { withRequestConfigSnapshot } from '../../src/core/config-snapshot.ts';
 import { verifyPagePurge } from '../../src/core/facts/purge-verify.ts';
 import { relationExists as rustRelationExists } from '../../src/core/rust-engine/store-members/purge-receipt.ts';
-import { ReadDeadlineError, withReadDeadline } from '../../src/core/read-deadline.ts';
+import { withReadDeadline } from '../../src/core/read-deadline.ts';
 import { withRequestSignal } from '../../src/core/request-signal.ts';
-import { KeywordSkippedAfterTimeoutError, KeywordTimeoutNegativeCache, setKeywordTimeoutReruns } from '../../src/core/postgres-engine/keyword-timeout-cache.ts';
+import { isGenuineStatementTimeout, KeywordSkippedAfterTimeoutError, KeywordTimeoutNegativeCache, setKeywordTimeoutReruns } from '../../src/core/postgres-engine/keyword-timeout-cache.ts';
+import { isKeywordStatementTimeout } from '../../src/core/search/keyword-paging.ts';
+import { isTimeoutError } from '../../src/core/search/hybrid/degraded.ts';
 import { ConnectionManager } from '../../src/core/connection-manager.ts';
 import { runMaintain } from '../../src/commands/maintain.ts';
 import { runUnattendedMaintenance } from '../../src/core/maintenance/run.ts';
@@ -379,7 +381,11 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     const attemptDl = withReadDeadline(tightDeadline, () => computeChunkFtsAttemptDeadline('2500ms', clock));
     expect(attemptDl).toBe(tightDeadline);
     expect(remainingChunkFtsTimeout('2500ms', attemptDl, clock + 450)).toBe('150ms');
-    expect(() => remainingChunkFtsTimeout('2500ms', attemptDl, clock + 600)).toThrow(ReadDeadlineError);
+    let expiredErr: unknown;
+    try { remainingChunkFtsTimeout('2500ms', attemptDl, clock + 600); } catch (e) { expiredErr = e; }
+    expect(isKeywordStatementTimeout(expiredErr)).toBe(true);
+    expect(isTimeoutError(expiredErr)).toBe(true);
+    expect(isGenuineStatementTimeout(expiredErr)).toBe(false);
 
     const observedOpts: Array<Record<string, unknown> | undefined> = [];
     const ac = new AbortController();
@@ -410,10 +416,40 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     // Pre-aborted request fails fast BEFORE touching executeRaw/pool
     await expect(withRequestSignal(ac.signal, () => bounded.executeRaw('SELECT 3'))).rejects.toThrow();
     expect(observedOpts).toHaveLength(2);
-    // Expired end-to-end deadline fails fast with ReadDeadlineError BEFORE touching executeRaw/pool (never poisoning negative cache)
+    // Expired end-to-end deadline fails fast BEFORE touching executeRaw/pool: degrades as timeout in keyword/hybrid without poisoning negative cache or readiness cache
     clock += 250;
-    await expect(bounded.executeRaw('SELECT 4')).rejects.toBeInstanceOf(ReadDeadlineError);
+    let probeExpiredErr: unknown;
+    try { await bounded.executeRaw('SELECT 4'); } catch (e) { probeExpiredErr = e; }
+    expect(isKeywordStatementTimeout(probeExpiredErr)).toBe(true);
+    expect(isTimeoutError(probeExpiredErr)).toBe(true);
+    expect(isGenuineStatementTimeout(probeExpiredErr)).toBe(false);
     expect(observedOpts).toHaveLength(2);
+
+    // Mid-probe deadline expiry between catalog probe and nonempty probe MUST rethrow and NOT poison the 15s readiness cache
+    let splitClock = 2_000_000;
+    let splitCatalogCalls = 0;
+    const splitEngine = {
+      kind: 'postgres',
+      sql: { reserve: () => Promise.resolve({}) },
+      getConfig: async () => null,
+      getAllConfig: async () => ({}),
+      executeRaw: async <T = Record<string, unknown>>(sql: string): Promise<T[]> => {
+        if (sql.includes('idx_chunk_fts_l8b')) {
+          splitCatalogCalls++;
+          splitClock += 700; // exhausts 500ms budget before second probe starts
+          return [{
+            use_flag: 'on', state: 'ready', index_mode: 'btree_gin', candidate_cap: null,
+            table_exists: true, selectable: true, rls_active: false, rls_readable: true,
+            index_valid: true, index_is_composite: true, legacy_fts_index_valid: true, has_source_chunks: true,
+          }] as unknown as T[];
+        }
+        return [{ ok: true }] as unknown as T[];
+      },
+    };
+    const splitExec = makeBoundedChunkFtsExecutor(splitEngine, '500ms', splitClock + 500, () => splitClock);
+    await expect(resolveChunkFtsRouting(splitEngine, splitExec, undefined, { inTransaction: false, peekConfigOnly: true })).rejects.toThrow(/deadline exceeded/);
+    expect(splitCatalogCalls).toBe(1);
+    expect(peekChunkFtsRouting(splitEngine)).toBeUndefined();
 
     // Real runBoundedStatement path: stalled sql.reserve() aborts via AbortSignal when caller cancels (zero hang, zero negative-cache pollution)
     const stallAc = new AbortController();

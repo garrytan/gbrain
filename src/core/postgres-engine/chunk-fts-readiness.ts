@@ -17,7 +17,7 @@
  * observe timeouts honestly.
  */
 import { hasRequestConfigSnapshot, peekRequestConfigValue, requestConfigValue, type BulkConfigReader } from '../config-snapshot.ts';
-import { ReadDeadlineError, readDeadline, readDeadlineSignal } from '../read-deadline.ts';
+import { readDeadline, readDeadlineSignal } from '../read-deadline.ts';
 import { requestSignal } from '../request-signal.ts';
 import { getCode, isLockTimeoutError, isStatementTimeoutError } from '../retry-matcher.ts';
 import {
@@ -88,10 +88,18 @@ export function computeChunkFtsAttemptDeadline(statementTimeout: string, now: nu
   return candidates.length > 0 ? Math.min(...candidates) : undefined;
 }
 
+function makeProbeDeadlineError(detail: string): Error & { code: string } {
+  return Object.assign(new Error(`chunk_fts routing deadline exceeded (${detail})`), {
+    name: 'TimeoutError',
+    code: '57014',
+  });
+}
+
 /**
  * Deduct elapsed cold-routing time from `statementTimeout` against `attemptDeadline`.
- * Throws `ReadDeadlineError` immediately if the end-to-end deadline has already expired
- * (never misreporting pool/deadline expiry as a server-side 57014 statement timeout).
+ * Throws a `TimeoutError` with code `57014` (recognized by keyword/hybrid timeout
+ * degradation classifiers without matching `isGenuineStatementTimeout`'s negative-cache
+ * admission) if the end-to-end deadline has already expired.
  */
 export function remainingChunkFtsTimeout(
   statementTimeout: string,
@@ -100,7 +108,7 @@ export function remainingChunkFtsTimeout(
 ): string {
   if (attemptDeadline === undefined) return statementTimeout;
   const remaining = Math.ceil(attemptDeadline - now);
-  if (remaining <= 0) throw new ReadDeadlineError();
+  if (remaining <= 0) throw makeProbeDeadlineError('budget exhausted after readiness probe');
   const baseMs = parseChunkFtsTimeoutMs(statementTimeout);
   const clamped = baseMs !== undefined ? Math.min(baseMs, remaining) : remaining;
   return `${Math.max(1, clamped)}ms`;
@@ -127,7 +135,7 @@ export function makeBoundedChunkFtsExecutor(
       if (dlSig?.aborted) throw dlSig.reason ?? new DOMException('aborted', 'AbortError');
       if (hasSqlReserve(engine) && (attemptDeadline !== undefined || timeoutMs !== undefined)) {
         const remaining = attemptDeadline !== undefined ? Math.ceil(attemptDeadline - now()) : timeoutMs!;
-        if (remaining <= 0) throw new ReadDeadlineError();
+        if (remaining <= 0) throw makeProbeDeadlineError('deadline expired before readiness probe');
         const budgetMs = timeoutMs !== undefined ? Math.min(timeoutMs, remaining) : remaining;
         const deadlineSig = AbortSignal.timeout(Math.max(1, budgetMs));
         const signals: AbortSignal[] = [deadlineSig];
@@ -145,7 +153,7 @@ export function makeBoundedChunkFtsExecutor(
           });
         } catch (err) {
           if (deadlineSig.aborted && !reqSig?.aborted && !dlSig?.aborted) {
-            throw new ReadDeadlineError();
+            throw makeProbeDeadlineError('pool acquisition or readiness probe timed out');
           }
           throw err;
         }
@@ -174,7 +182,10 @@ async function runProbeSql<T>(db: ChunkFtsProbeExecutor, sql: string): Promise<T
 }
 
 function isAbortOrTimeoutError(error: unknown): boolean {
-  return isStatementTimeoutError(error) || isLockTimeoutError(error) || getCode(error) === '57014';
+  if (isStatementTimeoutError(error) || isLockTimeoutError(error)) return true;
+  const code = getCode(error);
+  if (code === '57014' || code === 'read_deadline') return true;
+  return error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError');
 }
 
 async function runProbeWithSavepoint<T>(
