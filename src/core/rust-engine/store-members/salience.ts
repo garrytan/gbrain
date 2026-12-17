@@ -92,7 +92,7 @@ export const getSalienceScores: StoreMember<[refs: Array<{ slug: string; source_
   const o = takeOptions('getSalienceScores', opts, ['sourceId', 'sourceIds', 'takesHoldersAllowList'],
     // Hybrid search's post-fusion stage hands its whole option bag (search options plus applyBacklinks, floorRatio,
     // graphSignalsEnabled, query, titleBoost...) to this read; readSalienceScores reads only the page policy out of it.
-    ['requireSafeChunks', 'excludePrivate', ...HYBRID_BAG_KEYS]);
+    ['requireSafeChunks', 'excludePrivate', 'beforeDateInclusive', ...HYBRID_BAG_KEYS]);
   const excludePrivate = await storePagePolicy(brain, 'getSalienceScores', opts?.excludePrivate);
   await refuseUnmodelledLineage(brain, 'getSalienceScores', excludePrivate);
   const rows = (await storeCall({ member: 'getSalienceScores' }, () => brain.getSalienceScores({
