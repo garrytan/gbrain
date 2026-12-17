@@ -22,7 +22,6 @@ import { opError } from './ops/contract.ts';
 import { openRequestConfigSnapshot, type RequestConfigSnapshot } from './config-snapshot.ts';
 import { recordSchemaVersionIfKnown } from './migrate-pending.ts';
 import { withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
-import { createReadOnlyEngine } from './read-only-engine.ts';
 
 /** The CLI-owned pieces the connect records into (cli.ts passes its dispatch context). */
 export interface EngineConnectHooks {
@@ -714,7 +713,7 @@ export async function connectEngineForServe(hooks: EngineConnectHooks, opts: Eng
   const roOpts = (opts.allowPreviewApprovalWrite || opts.allowAuditLog)
     ? { ...(opts.allowPreviewApprovalWrite ? { allowPreviewApprovalWrite: true } : {}), ...(opts.allowAuditLog ? { allowAuditLog: true } : {}) }
     : undefined;
-  const guarded = readOnly ? createReadOnlyEngine(engine, 'connect:read_only', roOpts) : null;
+  const guarded = readOnly ? (await import('./read-only-engine.ts')).createReadOnlyEngine(engine, 'connect:read_only', roOpts) : null;
   if (guarded) hooks.SELECTED_CONFIG_BY_ENGINE.set(guarded, config);
   try {
     // Engine graduation: a fenced target or a cut-over source refuses every connect but the run's own.

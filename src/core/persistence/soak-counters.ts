@@ -18,7 +18,7 @@
  * Reader: doctor `sync_soak_counters` (`readSoakCounters`).
  */
 import type { BrainEngine } from '../engine.ts';
-import { isReadOnlyEngine } from '../read-only-engine.ts';
+import { isReadOnlyEngine } from '../read-only-state.ts';
 import { GIT_HOLD_OP, gitHoldFingerprint } from './sync-holds.ts';
 
 export const SOAK_COUNTERS_OP = 'sync-soak-counters';

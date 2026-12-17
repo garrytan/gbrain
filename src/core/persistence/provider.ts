@@ -13,7 +13,6 @@ import { LOCAL_CLI_OWNER_OPERATIONS, PERSISTENCE_META_KEY, PERSISTENCE_ROOM_MARK
 import { currentCallerAccess } from '../search/private-visibility.ts';
 import { runPersistenceAdministration } from './administration.ts';
 import { isReadOnlyPersistenceAdmin } from './admin-contract.ts';
-import { createReadOnlyEngine } from '../read-only-engine.ts';
 import { boundedWriteWaitMs } from './write-wait.ts';
 import { sourceNamedByCheckout } from './unsourced-put-fork.ts';
 export { residentPersistenceConfig } from './local-client.ts';
@@ -157,7 +156,7 @@ export async function createPersistenceIpcProvider(engine: BrainEngine, config: 
       throw trustedCliRequired('Local administration requires this brain’s current trusted CLI registration.');
     }
     const execEngine = isReadOnlyPersistenceAdmin(request.operation, request.params)
-      ? createReadOnlyEngine(engine, 'ipc:administer:' + request.operation + ':read_only')
+      ? (await import('../read-only-engine.ts')).createReadOnlyEngine(engine, 'ipc:administer:' + request.operation + ':read_only')
       : engine;
     return runPersistenceAdministration(execEngine, request.operation, request.params, config);
   }) };

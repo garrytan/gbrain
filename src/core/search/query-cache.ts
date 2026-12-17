@@ -36,7 +36,7 @@ export function semanticResultCacheAvailable(): boolean { return false; }
 
 import type { BrainEngine } from '../engine.ts';
 import type { SearchResult, HybridSearchMeta } from '../types.ts';
-import { isReadOnlyEngine } from '../read-only-engine.ts';
+import { isReadOnlyEngine } from '../read-only-state.ts';
 import { buildPageGenerationsSnapshot, CACHE_GATE_WHERE_CLAUSE } from './query-cache-gate.ts';
 
 /** Default cosine similarity threshold for cache hits. */

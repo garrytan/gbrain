@@ -1,6 +1,6 @@
 import type { BrainEngine } from '../../../core/engine.ts';
 import type { PostgresEngine } from '../../../core/postgres-engine.ts';
-import { unwrapReadOnlyEngine } from '../../../core/read-only-engine.ts';
+import { unwrapReadOnlyEngine } from '../../../core/read-only-state.ts';
 import { hasPostgresCancellationCapability, postgresCancellationUnavailable, reserveWithCancellation } from '../../../core/postgres-engine/cancellation.ts';
 import type { Check } from '../../doctor.ts';
 import { checkError } from '../check-fix.ts';

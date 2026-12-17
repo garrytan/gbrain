@@ -102,7 +102,7 @@ export async function runCall(
   const manifestOp = OPERATION_MANIFEST.find(op => op.name === tool);
   const isDryRun = params.dry_run === true && manifestOp?.mutating === true;
   const connected = typeof engine === 'function'
-    ? await engine({ oneShotRead: isDryRun || manifestOp?.scope === 'read', readOnly: isDryRun })
+    ? await engine({ oneShotRead: isDryRun || manifestOp?.scope === 'read', ...(isDryRun ? { readOnly: true } : {}) })
     : engine;
   // Resolve through the canonical 6-tier chain. resolveSourceWithTier()
   // throws if an explicit/env/dotfile id refers to a non-registered source.

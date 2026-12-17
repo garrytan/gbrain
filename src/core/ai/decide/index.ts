@@ -32,7 +32,7 @@ import {
 import { buildTypeSafeRequest, classifyTypeSafeHttpError, parseTypeSafeResponse, toWireQuestion } from './providers/typesafe.ts';
 import { SLOT_SPECS } from './slots.ts';
 import { dailySpend, recordSpend } from './store.ts';
-import { isReadOnlyEngine } from '../../read-only-engine.ts';
+import { isReadOnlyEngine } from '../../read-only-state.ts';
 import {
   DecideError, type DecideAnswer, type DecideLane, type DecideQuestion, type DecideRequest, type DecideResult, type EvidenceItem,
 } from './types.ts';

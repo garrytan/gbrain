@@ -23,7 +23,7 @@ import { clearHealthMemo } from '../core/health-memo.ts';
 import { resolveRepairScope } from '../core/repair/core.ts';
 import { CONTENT_REPAIR_KINDS, contentLaneArgv, parseContentLaneExpect, runContentLane } from '../core/repair/content-lane.ts';
 import { repairMaySpend, repairSpec } from '../core/repair/registry.ts';
-import { resetPreviewApprovalSuppressed, wasPreviewApprovalSuppressed } from '../core/read-only-engine.ts';
+import { resetPreviewApprovalSuppressed, wasPreviewApprovalSuppressed } from '../core/read-only-state.ts';
 import { renderRepairResult } from './repair.ts';
 
 export interface RepairContentArgs { apply: boolean; json: boolean; diff: boolean; noLlm: boolean; noEmbed: boolean; source?: string; expect?: string; maxUsd?: number;

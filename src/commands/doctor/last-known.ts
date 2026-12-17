@@ -17,7 +17,7 @@
  * writes these rows; writing is best-effort and never fails the run.
  */
 import type { BrainEngine } from '../../core/engine.ts';
-import { isReadOnlyEngine } from '../../core/read-only-engine.ts';
+import { isReadOnlyEngine } from '../../core/read-only-state.ts';
 import type { Check } from '../doctor.ts';
 import type { DoctorContext, DoctorEntry } from './context.ts';
 

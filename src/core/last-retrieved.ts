@@ -50,7 +50,7 @@
  */
 
 import type { BrainEngine } from './engine.ts';
-import { isReadOnlyEngine } from './read-only-engine.ts';
+import { isReadOnlyEngine } from './read-only-state.ts';
 import { isMissingSchemaObject } from './utils.ts';
 import { deferUntilResponse, registerBackgroundWorkDrainer } from './background-work.ts';
 import { engineKey } from './engine-key.ts';

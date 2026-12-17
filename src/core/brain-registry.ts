@@ -28,7 +28,6 @@ import type { BrainEngine } from './engine.ts';
 import type { EngineConfig } from './types.ts';
 import { GBrainError } from './types.ts';
 import { recordSchemaVersionIfKnown } from './migrate-pending.ts';
-import { createReadOnlyEngine } from './read-only-engine.ts';
 import type { EngineKind } from './sql-engine-kind.ts';
 
 function isSingleWriterEngineKind(kind: EngineKind | undefined): boolean {
@@ -350,13 +349,14 @@ export class BrainRegistry {
    * Resolve a brain id to a connected handle. Returns the host brain for
    * `id === 'host'` (or undefined). Throws UnknownBrainError for unknown ids.
    */
-  private wrapReadOnlyHandle(handle: BrainHandle, opts?: { readOnly?: boolean; allowPreviewApprovalWrite?: boolean; allowAuditLog?: boolean; ownedDisconnect?: boolean }, shared = true): BrainHandle {
+  private async wrapReadOnlyHandle(handle: BrainHandle, opts?: { readOnly?: boolean; allowPreviewApprovalWrite?: boolean; allowAuditLog?: boolean; ownedDisconnect?: boolean }, shared = true): Promise<BrainHandle> {
     if (opts?.readOnly !== true) return handle;
     const roOpts = {
       ...(shared || !opts.ownedDisconnect ? { noDisconnect: true } : {}),
       ...(opts.allowPreviewApprovalWrite ? { allowPreviewApprovalWrite: true } : {}),
       ...(opts.allowAuditLog ? { allowAuditLog: true } : {}),
     };
+    const { createReadOnlyEngine } = await import('./read-only-engine.ts');
     return { ...handle, engine: createReadOnlyEngine(handle.engine, 'registry:read_only', Object.keys(roOpts).length > 0 ? roOpts : undefined) };
   }
 

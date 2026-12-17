@@ -66,7 +66,7 @@ import { maybeRefreshBackupStatusInProcess } from '../core/backup/coverage.ts';
 import { operationScopesAllowed } from '../core/scope.ts';
 import { enforceReadTrustFloor } from '../core/eligibility/registry.ts';
 import { invalidateHotMemoryForEngine } from '../core/facts/meta-hook.ts';
-import { createReadOnlyEngine, isReadOnlyEngine } from '../core/read-only-engine.ts';
+import { isReadOnlyEngine } from '../core/read-only-state.ts';
 import { withSearchConnectionBudget } from '../core/search/connection-budget.ts';
 import { isEngineDegraded } from '../core/degraded-marker.ts';
 import { admittedPendingReceipt, isWriteReceipt, publicWriteReceipt, type WriteReceipt } from '../core/persistence/types.ts';
@@ -1028,7 +1028,7 @@ export async function dispatchToolCall(
   const roomRead = currentScopedGrant() ? { args: params, declaration: null } : readRoomDeclaration(opts.remote === false ? undefined : opts.room, params);
   params = roomRead.args;
   const roomDeclaration = opts.remote === false ? undefined : roomRead.declaration ?? undefined;
-  const op = operations.find(o => o.name === name); if (params?.dry_run === true && op?.mutating === true) engine = createReadOnlyEngine(engine, 'mcp:dispatch:' + name + ':dry_run');
+  const op = operations.find(o => o.name === name); if (params?.dry_run === true && op?.mutating === true) engine = (await import('../core/read-only-engine.ts')).createReadOnlyEngine(engine, 'mcp:dispatch:' + name + ':dry_run');
   if (op && (opts.transport === 'stdio' || opts.transport === 'http')) countOperation(op.name, opts.transport);
   const readOnly = op?.mutating === false;
   const { fullMeta, wantHotMemory } = resolveDispatchMetaMode(opts, params); params = stripResponseMetaParams(params);

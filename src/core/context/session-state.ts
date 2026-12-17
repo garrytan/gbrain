@@ -18,7 +18,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
-import { isReadOnlyEngine } from '../read-only-engine.ts';
+import { isReadOnlyEngine } from '../read-only-state.ts';
 
 export const LOCAL_CLIENT_SENTINEL = 'local';
 

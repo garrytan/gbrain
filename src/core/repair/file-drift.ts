@@ -56,7 +56,7 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
-import { allowsPreviewApprovalWrite, isReadOnlyEngine } from '../read-only-engine.ts';
+import { allowsPreviewApprovalWrite, isReadOnlyEngine } from '../read-only-state.ts';
 import { configDir } from '../config.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { OperationError, opError, type OperationContext } from '../ops/contract.ts';

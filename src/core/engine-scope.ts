@@ -13,7 +13,7 @@
 import { isEmbeddedEngine, processHasEmbeddedEngines, processHoldsEmbeddedEngines } from './embedded-engine.ts';
 import { engineKey } from './engine-key.ts';
 import { engineScopeStore as scope } from './engine-scope-store.ts';
-import { isReadOnlyEngine } from './read-only-engine.ts';
+import { isReadOnlyEngine } from './read-only-state.ts';
 
 export { withLocalScope } from './engine-scope-store.ts';
 

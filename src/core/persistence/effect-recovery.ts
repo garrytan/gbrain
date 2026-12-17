@@ -1,7 +1,7 @@
 import { chmodSync, existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
-import { isReadOnlyEngine } from '../read-only-engine.ts';
+import { isReadOnlyEngine } from '../read-only-state.ts';
 import { readWorktreeOwnerReadOnly } from '../engine-sql/writer-admin.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';

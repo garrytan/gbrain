@@ -6,9 +6,14 @@ import { catalogProvenance, grantCatalog, type CatalogProvenance } from './profi
 export type GrantDatabase = BrainEngine | SqlQuery;
 const query = (db: GrantDatabase): SqlQuery => typeof db === 'function' ? db : sqlQueryForEngine(db);
 
+async function selectOauthClientRows(sql: SqlQuery, clientId: string, lock = false): Promise<Record<string, unknown>[]> {
+  return lock
+    ? sql`SELECT * FROM oauth_clients WHERE client_id = ${clientId} FOR UPDATE`
+    : sql`SELECT * FROM oauth_clients WHERE client_id = ${clientId}`;
+}
+
 export async function readClientGrant(db: GrantDatabase, clientId: string): Promise<ClientGrant> {
-  const sql = query(db);
-  const rows = await sql`SELECT * FROM oauth_clients WHERE client_id = ${clientId}`;
+  const rows = await selectOauthClientRows(query(db), clientId, false);
   if (!rows.length) throw new GrantError('client_not_found', `No OAuth client found with id "${clientId}"`);
   return grantFromRow(rows[0]);
 }
@@ -138,7 +143,7 @@ export async function rescopeClientGrant(engine: BrainEngine, clientId: string, 
 export async function rescopeClientGrantInTransaction(db: GrantDatabase, clientId: string, patch: GrantPatch, opts: GrantMutationOptions): Promise<GrantMutationResult> {
   assertGrantPatch(patch);
   const sql = query(db);
-  const rows = await sql`SELECT * FROM oauth_clients WHERE client_id = ${clientId} FOR UPDATE`;
+  const rows = await selectOauthClientRows(sql, clientId, !opts.dryRun);
   if (!rows.length) throw new GrantError('client_not_found', `No OAuth client found with id "${clientId}"`);
   if (!('grant_revision' in rows[0]) || !('takes_holders' in rows[0])) throw new GrantError('grant_schema_required', 'Run gbrain apply-migrations --yes before changing client grants');
   if (patch.privatePages !== undefined && !('private_pages' in rows[0])) throw new GrantError('grant_schema_required', 'Run gbrain apply-migrations --yes before changing the private-pages grant');

@@ -14,30 +14,45 @@ import type { BrainEngine, ReservedConnection, TransactionOptions } from './engi
 import { memberKind } from '../shadow/write-map.ts';
 import { sqlWrites, tokenizeSql, type SqlToken } from '../shadow/sql-writes.ts';
 import { registerEngineView, viewedEngine } from './persistence/switches.ts';
+import {
+  ReadOnlyEngineViolationError,
+  allowsAuditLog,
+  allowsPreviewApprovalWrite,
+  forwardReadOnlySymbols,
+  getReadOnlyAux,
+  isReadOnlyEngine,
+  notePreviewApprovalSuppressed,
+  registerReadOnlyEngine,
+  resetPreviewApprovalSuppressed,
+  resolveReadOnlyRecord,
+  rewrapReadOnlyEngine as rewrapFromRecord,
+  setReadOnlyAux,
+  unwrapReadOnlyEngine,
+  wasPreviewApprovalSuppressed,
+  type ReadOnlyEngineOptions,
+} from './read-only-state.ts';
 
-const READ_ONLY_MARKER = Symbol.for('gbrain.readOnlyEngine');
-const READ_ONLY_UNWRAP = Symbol.for('gbrain.readOnlyEngine.unwrap');
-const READ_ONLY_REWRAP = Symbol.for('gbrain.readOnlyEngine.rewrap');
-const READ_ONLY_META = Symbol.for('gbrain.readOnlyEngine.meta');
-const READ_ONLY_ALLOW_PREVIEW_APPROVAL = Symbol.for('gbrain.readOnlyEngine.allowPreviewApprovalWrite');
-const READ_ONLY_ALLOW_AUDIT_LOG = Symbol.for('gbrain.readOnlyEngine.allowAuditLog');
-const READ_ONLY_SUPPRESSED = Symbol.for('gbrain.readOnlyEngine.previewApprovalSuppressed');
-const READ_ONLY_SET_SUPPRESSED = Symbol.for('gbrain.readOnlyEngine.setPreviewApprovalSuppressed');
-const READ_ONLY_AUX_GET = Symbol.for('gbrain.readOnlyEngine.auxGet');
-const READ_ONLY_AUX_SET = Symbol.for('gbrain.readOnlyEngine.auxSet');
+export {
+  ReadOnlyEngineViolationError,
+  allowsAuditLog,
+  allowsPreviewApprovalWrite,
+  forwardReadOnlySymbols,
+  getReadOnlyAux,
+  isReadOnlyEngine,
+  notePreviewApprovalSuppressed,
+  resetPreviewApprovalSuppressed,
+  setReadOnlyAux,
+  unwrapReadOnlyEngine,
+  wasPreviewApprovalSuppressed,
+  type ReadOnlyEngineOptions,
+};
+
 const RAW_ENGINE_SYMBOL = Symbol.for('gbrain.engine.raw');
-
-type ReadOnlyMeta = { reason: string; opts?: ReadOnlyEngineOptions };
-
-function getReadOnlyMeta(engine: unknown): ReadOnlyMeta | undefined {
-  if (!engine || typeof engine !== 'object') return undefined;
-  return (engine as Record<symbol, unknown>)[READ_ONLY_META] as ReadOnlyMeta | undefined;
-}
 
 /** Re-wrap a replacement inner engine (e.g. deadlineBoundEngine(base)) with the same read-only metadata. */
 export function rewrapReadOnlyEngine(source: BrainEngine, inner: BrainEngine): BrainEngine {
-  const meta = getReadOnlyMeta(source);
-  return createReadOnlyEngine(inner, meta?.reason ?? 'read_only', meta?.opts);
+  const rec = resolveReadOnlyRecord(source);
+  return rec ? rewrapFromRecord(source, inner) : createReadOnlyEngine(inner, 'read_only');
 }
 
 export type ReadOnlyMemberClass =
@@ -48,36 +63,6 @@ export type ReadOnlyMemberClass =
   | 'reserved'
   | 'keyword_read'
   | 'blocked';
-
-export interface ReadOnlyEngineOptions {
-  /** Optional observer invoked immediately before throwing ReadOnlyEngineViolationError. */
-  onViolation?: (err: ReadOnlyEngineViolationError) => void;
-  /**
-   * Narrow ENG-O1 boundary for bare `gbrain repair` previews (without --dry-run/--preview):
-   * keeps the engine fully read-only for all callers while allowing `saveApprovedSet` alone
-   * to persist its `repair-approval` checkpoint so `--apply --expect <hash>` succeeds.
-   */
-  allowPreviewApprovalWrite?: boolean;
-  /** Keep `disconnect()` as a no-op when borrowing a shared handle (e.g. BrainRegistry). */
-  noDisconnect?: boolean;
-  /** Allow security access_read_log auditing via the unwrapped engine on live `serve --access read-only`. */
-  allowAuditLog?: boolean;
-}
-
-export class ReadOnlyEngineViolationError extends Error {
-  readonly code = 'read_only_violation' as const;
-  readonly member: string;
-  readonly reason: string;
-  readonly detail?: string;
-
-  constructor(member: string, reason: string, detail?: string) {
-    super('Read-only engine refused mutation via ' + member + ' (' + reason + ')' + (detail ? ': ' + detail : ''));
-    this.name = 'ReadOnlyEngineViolationError';
-    this.member = member;
-    this.reason = reason;
-    this.detail = detail;
-  }
-}
 
 /** Safe non-function properties and getters exposed on engine instances. */
 const SAFE_DATA_PROPERTIES: ReadonlySet<string> = new Set([
@@ -546,79 +531,7 @@ function wrapReadOnlyConnectionManager(
   });
 }
 
-export function isReadOnlyEngine(engine: unknown): boolean {
-  return typeof engine === 'object' && engine !== null && (engine as Record<symbol, unknown>)[READ_ONLY_MARKER] === true;
-}
 
-export function allowsPreviewApprovalWrite(engine: unknown): boolean {
-  return typeof engine === 'object' && engine !== null && (engine as Record<symbol, unknown>)[READ_ONLY_ALLOW_PREVIEW_APPROVAL] === true;
-}
-
-export function allowsAuditLog(engine: unknown): boolean {
-  return typeof engine === 'object' && engine !== null && (engine as Record<symbol, unknown>)[READ_ONLY_ALLOW_AUDIT_LOG] === true;
-}
-
-export function notePreviewApprovalSuppressed(engine: unknown): void {
-  if (typeof engine !== 'object' || engine === null) return;
-  const fn = (engine as Record<symbol, unknown>)[READ_ONLY_SET_SUPPRESSED];
-  if (typeof fn === 'function') fn(true);
-}
-
-export function wasPreviewApprovalSuppressed(engine: unknown): boolean {
-  return typeof engine === 'object' && engine !== null && (engine as Record<symbol, unknown>)[READ_ONLY_SUPPRESSED] === true;
-}
-
-export function resetPreviewApprovalSuppressed(engine: unknown): void {
-  if (typeof engine !== 'object' || engine === null) return;
-  const fn = (engine as Record<symbol, unknown>)[READ_ONLY_SET_SUPPRESSED];
-  if (typeof fn === 'function') fn(false);
-}
-
-export function getReadOnlyAux<T>(engine: unknown, key: symbol): T | undefined {
-  if (typeof engine !== 'object' || engine === null) return undefined;
-  const fn = (engine as Record<symbol, unknown>)[READ_ONLY_AUX_GET];
-  return typeof fn === 'function' ? (fn(key) as T | undefined) : undefined;
-}
-
-export function setReadOnlyAux<T>(engine: unknown, key: symbol, value: T): void {
-  if (typeof engine !== 'object' || engine === null) return;
-  const fn = (engine as Record<symbol, unknown>)[READ_ONLY_AUX_SET];
-  if (typeof fn === 'function') fn(key, value);
-}
-
-const FORWARDED_READ_ONLY_SYMBOLS: readonly symbol[] = [
-  READ_ONLY_UNWRAP,
-  READ_ONLY_REWRAP,
-  READ_ONLY_META,
-  READ_ONLY_ALLOW_PREVIEW_APPROVAL,
-  READ_ONLY_ALLOW_AUDIT_LOG,
-  READ_ONLY_SUPPRESSED,
-  READ_ONLY_SET_SUPPRESSED,
-  READ_ONLY_AUX_GET,
-  READ_ONLY_AUX_SET,
-];
-
-/** Delegates all read-only metadata/hook symbols on a wrapper (e.g. createDegradedEngine) to its live engine. */
-export function forwardReadOnlySymbols(target: object, getLive: () => BrainEngine | null): void {
-  Object.defineProperty(target, READ_ONLY_MARKER, {
-    get: () => { const live = getLive(); return live ? isReadOnlyEngine(live) : false; },
-  });
-  for (const sym of FORWARDED_READ_ONLY_SYMBOLS) {
-    Object.defineProperty(target, sym, {
-      get: () => { const live = getLive(); return live ? (live as unknown as Record<symbol, unknown>)[sym] : undefined; },
-    });
-  }
-}
-
-export function unwrapReadOnlyEngine(engine: BrainEngine): BrainEngine {
-  let cur = engine;
-  for (let i = 0; i < 8; i++) {
-    const next = (cur as unknown as Record<symbol, BrainEngine | undefined>)[READ_ONLY_UNWRAP];
-    if (!next || next === cur) break;
-    cur = next;
-  }
-  return cur;
-}
 
 function fail(
   member: string,
@@ -699,19 +612,19 @@ export function createReadOnlyEngine(
   reason: string,
   opts?: ReadOnlyEngineOptions,
 ): BrainEngine {
-  const existingMeta = isReadOnlyEngine(engine) ? getReadOnlyMeta(engine) : undefined;
-  const allowApproval = opts?.allowPreviewApprovalWrite === true && (!isReadOnlyEngine(engine) || allowsPreviewApprovalWrite(engine));
-  const allowAudit = opts?.allowAuditLog === true && (!isReadOnlyEngine(engine) || allowsAuditLog(engine));
-  const noDisconnect = opts?.noDisconnect === true || existingMeta?.opts?.noDisconnect === true;
+  const existingRec = resolveReadOnlyRecord(engine);
+  const allowApproval = opts?.allowPreviewApprovalWrite === true && (!existingRec || existingRec.opts?.allowPreviewApprovalWrite === true);
+  const allowAudit = opts?.allowAuditLog === true && (!existingRec || existingRec.opts?.allowAuditLog === true);
+  const noDisconnect = opts?.noDisconnect === true || existingRec?.opts?.noDisconnect === true;
   if (
-    isReadOnlyEngine(engine) &&
+    existingRec &&
     !opts?.onViolation &&
-    allowsPreviewApprovalWrite(engine) === allowApproval &&
-    allowsAuditLog(engine) === allowAudit &&
-    (existingMeta?.opts?.noDisconnect === true) === noDisconnect
+    (existingRec.opts?.allowPreviewApprovalWrite === true) === allowApproval &&
+    (existingRec.opts?.allowAuditLog === true) === allowAudit &&
+    (existingRec.opts?.noDisconnect === true) === noDisconnect
   ) return engine;
   const base = unwrapReadOnlyEngine(engine);
-  const outerOnViolation = existingMeta?.opts?.onViolation;
+  const outerOnViolation = existingRec?.opts?.onViolation;
   const innerOnViolation = opts?.onViolation;
   const onViolation = outerOnViolation && innerOnViolation && outerOnViolation !== innerOnViolation
     ? (err: ReadOnlyEngineViolationError) => { outerOnViolation(err); innerOnViolation(err); }
@@ -724,22 +637,9 @@ export function createReadOnlyEngine(
         ...(noDisconnect ? { noDisconnect: true } : {}),
       }
     : undefined;
-  const meta: ReadOnlyMeta = { reason, opts: normalizedOpts };
-  let previewApprovalSuppressed = false;
-  const aux = new Map<symbol, unknown>();
 
   const proxy = new Proxy(engine, {
     get(target, prop) {
-      if (prop === READ_ONLY_MARKER) return true;
-      if (prop === READ_ONLY_UNWRAP) return unwrapReadOnlyEngine(base);
-      if (prop === READ_ONLY_REWRAP) return (inner: BrainEngine) => createReadOnlyEngine(inner, meta.reason, meta.opts);
-      if (prop === READ_ONLY_META) return meta;
-      if (prop === READ_ONLY_ALLOW_PREVIEW_APPROVAL) return allowApproval;
-      if (prop === READ_ONLY_ALLOW_AUDIT_LOG) return allowAudit;
-      if (prop === READ_ONLY_SUPPRESSED) return previewApprovalSuppressed;
-      if (prop === READ_ONLY_SET_SUPPRESSED) return (v: boolean) => { previewApprovalSuppressed = v; };
-      if (prop === READ_ONLY_AUX_GET) return (k: symbol) => aux.get(k);
-      if (prop === READ_ONLY_AUX_SET) return (k: symbol, v: unknown) => { aux.set(k, v); };
       if (prop === RAW_ENGINE_SYMBOL) return proxy;
       if (prop === 'then') return undefined;
       if (typeof prop === 'symbol') return Reflect.get(target, prop, target);
@@ -863,5 +763,11 @@ export function createReadOnlyEngine(
     },
   });
 
+  registerReadOnlyEngine(proxy, {
+    raw: base,
+    reason,
+    opts: normalizedOpts,
+    rewrap: (inner: BrainEngine) => createReadOnlyEngine(inner, reason, normalizedOpts),
+  });
   return registerEngineView(proxy, viewedEngine(base));
 }

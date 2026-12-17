@@ -29,7 +29,7 @@
  * direct statement.
  */
 import type { BrainEngine } from '../engine.ts';
-import { unwrapReadOnlyEngine } from '../read-only-engine.ts';
+import { unwrapReadOnlyEngine } from '../read-only-state.ts';
 import { registerEngineView, viewedEngine } from './switches.ts';
 
 export interface ConsumerConnectionRoute {

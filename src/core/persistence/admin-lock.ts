@@ -1,6 +1,6 @@
 /** Opt-in brain-level lock on writer claim, activation and transfer (#5285). Not a security boundary. */
 import type { BrainEngine } from '../engine.ts';
-import { isReadOnlyEngine } from '../read-only-engine.ts';
+import { isReadOnlyEngine } from '../read-only-state.ts';
 import { OperationError } from '../ops/contract.ts';
 import { WRITER_ADMIN_LOCK_KEY } from './admin-contract.ts';
 import { hostIdFor, existingHostIdFor } from './identity.ts';

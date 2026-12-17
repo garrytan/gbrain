@@ -22,7 +22,7 @@
  * out with it, which is all a 7-day trend needs.
  */
 import type { BrainEngine } from '../engine.ts';
-import { getReadOnlyAux, isReadOnlyEngine, setReadOnlyAux } from '../read-only-engine.ts';
+import { getReadOnlyAux, isReadOnlyEngine, registerReadOnlyAlias, setReadOnlyAux } from '../read-only-state.ts';
 import type { FenceSection, FenceKind, FenceTier } from './types.ts';
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
@@ -110,13 +110,13 @@ function emptyOverlay(): ReadOnlyCensusOverlay {
 export function withReadOnlyCensusScope<E extends Exec, T>(engine: E, fn: (scoped: E) => Promise<T>): Promise<T> {
   if (!isReadOnlyEngine(engine)) return fn(engine);
   const overlay = emptyOverlay();
-  const scoped = new Proxy(engine as object, {
+  const scoped = registerReadOnlyAlias(new Proxy(engine as object, {
     get(target, prop) {
       if (prop === CENSUS_OVERLAY_SCOPE_SYM) return overlay;
       const val = Reflect.get(target, prop, target);
       return typeof val === 'function' ? val.bind(target) : val;
     },
-  }) as E;
+  }), engine as object) as E;
   return fn(scoped);
 }
 

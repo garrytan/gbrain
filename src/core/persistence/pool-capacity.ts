@@ -1,6 +1,6 @@
 import type { BrainEngine } from '../engine.ts';
 import { physicalPool, poolLongHoldCapacity, tryAcquirePoolLongHold, type BudgetPool } from '../pool-budget.ts';
-import { unwrapReadOnlyEngine } from '../read-only-engine.ts';
+import { unwrapReadOnlyEngine } from '../read-only-state.ts';
 
 const embedded = new WeakSet<BrainEngine>();
 const publishing = new WeakMap<object, number>();

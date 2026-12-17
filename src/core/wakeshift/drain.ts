@@ -38,7 +38,7 @@ import { CRON_FINISHED, JOB_FINISHED, WRITE_SETTLED, cronMarker, cronWake, jobMa
 import { operatorTerms, termsAccepted, type OperatorTerms } from './terms.ts';
 import { ingestCronSpool } from './spool.ts';
 import { managedFilesystemDatastorePath } from '../persistence/filesystem-guard.ts';
-import { isReadOnlyEngine } from '../read-only-engine.ts';
+import { isReadOnlyEngine } from '../read-only-state.ts';
 
 export const WAKE_RETRY_SCHEDULE_S = [30, 120, 480, 1800] as const;
 export const WAKE_MAX_ATTEMPTS = 5;

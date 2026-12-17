@@ -24,7 +24,7 @@
  * drive the warning or the repair recommendation.
  */
 import type { BrainEngine } from '../../../core/engine.ts';
-import { isReadOnlyEngine } from '../../../core/read-only-engine.ts';
+import { isReadOnlyEngine } from '../../../core/read-only-state.ts';
 import type { Check } from '../../doctor.ts';
 import { recountTimelinePages, scanTimelineHistory, segmentedTimelineNote, segmentedTimelinePages } from '../../../core/repair/timeline.ts';
 

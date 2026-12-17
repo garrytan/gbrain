@@ -405,7 +405,8 @@ describe('shared read-only engine member & SQL classification', () => {
     expect(hasCliPreviewOrDryRunFlag(['--remediation-plan'])).toBe(true);
     expect(hasCliPreviewOrDryRunFlag(['--no-migrate'])).toBe(true);
     expect(hasCliPreviewOrDryRunFlag(['--', '--dry-run'])).toBe(false);
-    expect(hasDryRunFlag(['put', 'notes/a', '--', '--dry-run'])).toBe(false);
+    expect(hasCliPreviewOrDryRunFlag(['put', 'notes/a', '--', '--dry-run'])).toBe(false);
+    expect(hasDryRunFlag(['put_page', '{}', '--', '--dry-run'])).toBe(true);
     expect(hasDryRunFlag(['put', '--dry-run=0'])).toBe(false);
     expect(hasDryRunFlag(['put', '--dry-run=FALSE'])).toBe(false);
     expect(hasDryRunFlag(['put', '--dry-run'])).toBe(true);
@@ -1454,7 +1455,7 @@ describe.skipIf(SKIP_SUBPROCESS)('CLI behind-schema preview / dry-run no-migrati
         await runCall(async opts => { seenCallOpts.push(opts as Record<string, unknown>); return e; }, ['get_page', JSON.stringify({ slug: 'notes/seed', dry_run: true })], async () => {});
         await runCall(async opts => { seenCallOpts.push(opts as Record<string, unknown>); return createReadOnlyEngine(e, 'test:call'); }, ['put_page', JSON.stringify({ slug: 'notes/nope', content: 'x', dry_run: true })], async () => {});
       });
-      expect(seenCallOpts[0]).toEqual({ oneShotRead: true, readOnly: false });
+      expect(seenCallOpts[0]).toEqual({ oneShotRead: true });
       expect(seenCallOpts[1]).toEqual({ oneShotRead: true, readOnly: true });
 
       // Live read-only serve connects carry allowAuditLog:true (without oneShotRead), recordAccessRead writes through it, and strict read-only stays monotonic.

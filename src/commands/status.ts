@@ -37,6 +37,7 @@
  */
 
 import type { BrainEngine } from '../core/engine.ts';
+import { unwrapReadOnlyEngine } from '../core/read-only-state.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { gbrainPath, loadConfig, isThinClient } from '../core/config.ts';
 import { callRemoteTool, unpackToolResult } from '../core/mcp-client.ts';
@@ -435,8 +436,10 @@ export async function buildWorkersSnapshot(
         }
         if (matchesBrain && hb.db_url_sha256 && isPg) {
           const { loadConfig } = await import('../core/config.ts');
-          const connUrl = (engine as { connectedDatabaseUrl?: unknown }).connectedDatabaseUrl;
-          const activeUrl = (typeof connUrl === 'string' ? connUrl : null) ?? process.env.DATABASE_URL ?? loadConfig()?.database_url ?? null;
+          const rawEngine = unwrapReadOnlyEngine(engine) as { connectedDatabaseUrl?: unknown; databaseUrl?: unknown };
+          const engineUrl = typeof rawEngine.connectedDatabaseUrl === 'string' ? rawEngine.connectedDatabaseUrl
+            : typeof rawEngine.databaseUrl === 'string' ? rawEngine.databaseUrl : null;
+          const activeUrl = engineUrl ?? process.env.DATABASE_URL ?? loadConfig()?.database_url ?? null;
           const activeFp = activeUrl ? databaseUrlFingerprint(activeUrl, process.env) : null;
           if (!activeFp || activeFp !== hb.db_url_sha256) matchesBrain = false;
         }

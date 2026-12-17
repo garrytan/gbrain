@@ -31,7 +31,7 @@
  * through this helper.
  */
 import type { BrainEngine } from '../engine.ts';
-import { allowsPreviewApprovalWrite, isReadOnlyEngine, notePreviewApprovalSuppressed, unwrapReadOnlyEngine } from '../read-only-engine.ts';
+import { allowsPreviewApprovalWrite, isReadOnlyEngine, notePreviewApprovalSuppressed, unwrapReadOnlyEngine } from '../read-only-state.ts';
 import type { OperationError } from '../ops/contract.ts';
 import { catalogueError } from '../error-catalogue.ts';
 import { digest } from './digest.ts';

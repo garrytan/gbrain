@@ -80,7 +80,7 @@ export async function run(args: string[], ctx: CliDispatchContext): Promise<void
   }
   try {
     const { drainConcurrency } = await import('../../core/page-state/rebuild-estimate.ts');
-    const { unwrapReadOnlyEngine } = await import('../../core/read-only-engine.ts');
+    const { unwrapReadOnlyEngine } = await import('../../core/read-only-state.ts');
     const width = drainConcurrency(unwrapReadOnlyEngine(engine));
     if (concurrency !== undefined && concurrency > width.max) {
       await refuse(new OperationError('invalid_params', `--concurrency ${concurrency} is more than this database connection pool allows (${width.max}: the pool size less 2 kept free).`,

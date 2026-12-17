@@ -10,7 +10,7 @@
 import { randomBytes } from 'node:crypto';
 import type { OperationContext } from '../ops/contract.ts';
 import type { BrainEngine } from '../engine.ts';
-import { isReadOnlyEngine } from '../read-only-engine.ts';
+import { isReadOnlyEngine } from '../read-only-state.ts';
 import { hasScope } from '../scope.ts';
 import { registerBackgroundWorkDrainer } from '../background-work.ts';
 import { loadFeedbackSettings } from './settings.ts';

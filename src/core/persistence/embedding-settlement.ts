@@ -48,7 +48,7 @@ import { getWorktreeBinding } from './ownership.ts';
 import { assertEmbeddingEffectEnabled, readEmbeddingEffectProjection, selectedEffectPage } from './effects.ts';
 import { targetedWithdrawalEffect } from './effect-targets.ts';
 import type { PersistenceEffect } from './effect-model.ts';
-import { createReadOnlyEngine, isReadOnlyEngine } from '../read-only-engine.ts';
+import { isReadOnlyEngine } from '../read-only-state.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 
 export type EmbeddingSettlementOutcome = 'reconciled' | 'superseded' | 'retry_queued' | 'blocked' | 'changed_since_preview';
@@ -107,10 +107,12 @@ export async function settleEmbeddingEffect(engine: BrainEngine, candidate: Pick
   return settlement;
 }
 
-function settleInTransaction(engine: BrainEngine, candidate: Pick<EmbeddingCandidate, 'effect_id' | 'state' | 'attempts'>,
+async function settleInTransaction(engine: BrainEngine, candidate: Pick<EmbeddingCandidate, 'effect_id' | 'state' | 'attempts'>,
   opts: { dryRun: boolean; config: GBrainConfig | null; hostId: string; runId?: string }, settled: (requestId: string) => void): Promise<EmbeddingSettlement> {
   const readOnly = opts.dryRun || isReadOnlyEngine(engine);
-  const runEngine = opts.dryRun && !isReadOnlyEngine(engine) ? createReadOnlyEngine(engine, 'repair:embedding-effects:dry-run') : engine;
+  const runEngine = opts.dryRun && !isReadOnlyEngine(engine)
+    ? (await import('../read-only-engine.ts')).createReadOnlyEngine(engine, 'repair:embedding-effects:dry-run')
+    : engine;
   return runEngine.transaction(async tx => {
     if (!readOnly) await declarePersistenceProtocol(tx);
     let [effect] = await tx.executeRaw<PersistenceEffect & { request_state: string }>(`SELECT e.*, r.state AS request_state

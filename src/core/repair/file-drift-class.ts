@@ -23,7 +23,7 @@
  * and the slug, so a rerun after a kill applies no page twice and resumes at the next window.
  */
 import { existsSync, lstatSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { allowsPreviewApprovalWrite, isReadOnlyEngine } from '../read-only-engine.ts';
+import { allowsPreviewApprovalWrite, isReadOnlyEngine } from '../read-only-state.ts';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import { join } from 'node:path';

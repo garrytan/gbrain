@@ -38,7 +38,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { priceChatUsage, uncachedTokens, type CacheWriteTtl } from '../budget/chat-pricing.ts';
 import { overrideFor, type PricingOverrides } from '../budget/reservation-cost.ts';
 import { currentEngineScope, embeddedEngineInScope } from '../engine-scope.ts';
-import { isReadOnlyEngine } from '../read-only-engine.ts';
+import { isReadOnlyEngine } from '../read-only-state.ts';
 import { engineKey } from '../engine-key.ts';
 
 interface ChatTokenDetails {

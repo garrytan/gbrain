@@ -9,7 +9,7 @@ import { loadConfigFileOnly } from '../../../core/config.ts';
 import { DEFAULT_MAX_COST_USD, findUnpricedBrainstormChatModel } from '../../../core/brainstorm/cost-gate.ts';
 import { pricingSetCommand } from '../../../core/budget/no-pricing.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
-import { unwrapReadOnlyEngine } from '../../../core/read-only-engine.ts';
+import { unwrapReadOnlyEngine } from '../../../core/read-only-state.ts';
 import type { Check } from '../../doctor.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 import { checkError } from '../check-fix.ts';

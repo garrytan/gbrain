@@ -29,7 +29,7 @@
  * but never triggers the exit (the variable is named for its one trigger).
  */
 import type { BrainEngine } from '../core/engine.ts';
-import { unwrapReadOnlyEngine } from '../core/read-only-engine.ts';
+import { unwrapReadOnlyEngine } from '../core/read-only-state.ts';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { gbrainPath } from '../core/config.ts';

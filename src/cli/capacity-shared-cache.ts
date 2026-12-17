@@ -14,7 +14,7 @@ import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, renameSync, rm
 import { dirname, resolve } from 'node:path';
 import { gbrainPath } from '../core/config.ts';
 import { engineKey } from '../core/engine-key.ts';
-import { isReadOnlyEngine } from '../core/read-only-engine.ts';
+import { isReadOnlyEngine } from '../core/read-only-state.ts';
 import { managedFilesystemDatastorePath } from '../core/persistence/filesystem-guard.ts';
 import {
   invalidateCapacitySnapshot,

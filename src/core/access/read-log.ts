@@ -18,7 +18,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { CallerAccess } from '../search/private-visibility.ts';
 import { registerBackgroundWorkDrainer, type BackgroundWorkDrainMode } from '../background-work.ts';
 import { engineKey } from '../engine-key.ts';
-import { allowsAuditLog, isReadOnlyEngine, unwrapReadOnlyEngine } from '../read-only-engine.ts';
+import { allowsAuditLog, isReadOnlyEngine, unwrapReadOnlyEngine } from '../read-only-state.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 
 export const RETENTION_DAYS = 365;

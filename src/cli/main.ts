@@ -2664,7 +2664,7 @@ async function dispatchReadOnlyCommand(engine: BrainEngine, command: string, arg
 import { buildGatewayConfig } from '../core/ai/build-gateway-config.ts';
 export { buildGatewayConfig };
 import { connectEngineForServe, liveServeWaitMsForCliCommand, noBrainError, retryOnLiveServeLock, takeStartupConfigSnapshot, type EngineConnectHooks, type EngineConnectOptions } from '../core/engine-connect.ts';
-import { isReadOnlyEngine } from '../core/read-only-engine.ts';
+import { isReadOnlyEngine } from '../core/read-only-state.ts';
 import { withCliReadOnlyConnectOpts } from '../core/cli-read-only.ts';
 
 /**
@@ -2706,8 +2706,8 @@ async function connectMountEngine(brainId: string, opts?: EngineConnectOptions):
   // makeContext's DB-plane fallback (see MOUNT_ENGINES above) never re-merges
   // a mount's config into the caller's context, regardless of what other
   // engine — host or another mount — this process may also be holding.
-  const out = handle.engine;
-  MOUNT_ENGINES.add(out); SELECTED_CONFIG_BY_ENGINE.set(out, handle.config); return out;
+  MOUNT_ENGINES.add(handle.engine); SELECTED_CONFIG_BY_ENGINE.set(handle.engine, handle.config);
+  return handle.engine;
 }
 
 async function connectEngine(opts?: EngineConnectOptions): Promise<BrainEngine> {

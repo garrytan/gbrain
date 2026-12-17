@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { retryReadOnlyOnDeadlock } from '../deadlock-retry.ts';
 import { currentStatementDeadline } from '../statement-deadline.ts';
 import type { BrainEngine } from '../engine.ts';
-import { isReadOnlyEngine } from '../read-only-engine.ts';
+import { isReadOnlyEngine } from '../read-only-state.ts';
 import type { ProgressReporter } from '../progress.ts';
 import type { Chunk, ChunkInput, ResolvedColumn, PageKind } from '../types.ts';
 import { MARKDOWN_CHUNKER_VERSION } from '../chunkers/recursive.ts';

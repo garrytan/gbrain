@@ -16,7 +16,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import type { BrainEngine } from '../../engine.ts';
 import type { DecideCalibration } from '../../engine-sql/decide-store.ts';
 import { engineKey } from '../../engine-key.ts';
-import { isReadOnlyEngine } from '../../read-only-engine.ts';
+import { isReadOnlyEngine } from '../../read-only-state.ts';
 import { registerBackgroundWorkDrainer, type BackgroundWorkDrainMode } from '../../background-work.ts';
 import { isValidOutcome } from './outcomes.ts';
 import type { DecideLane, DecideSlot, QuestionKind } from './types.ts';

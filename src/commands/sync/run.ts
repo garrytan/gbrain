@@ -202,7 +202,7 @@ async function runRoutedSync(engine: BrainEngine, args: string[], flags: ReturnT
   // serializes writes via `withLedgerLock` and keys rows by `source_id`
   // (#1939), which is why the old D15 "no --skip-failed under parallel"
   // refusal is lifted below.
-  if (skipFailed && !dryRun) {
+  if (skipFailed) {
     const acked = syncAll ? acknowledgeFailures() : acknowledgeFailures(sourceId);
     if (acked.count > 0) slog(`Acknowledged ${acked.count} pre-existing failure(s).`);
   }

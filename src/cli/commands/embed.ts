@@ -29,7 +29,7 @@ export async function run(engine: BrainEngine, args: string[], ctx: CliDispatchC
   await ctx.hydrateDbPlaneConfig?.(engine);
   const consent = await authorizeEmbed(engine, args);
   if (!consent) return;
-  if (!args.includes('--dry-run')) await ctx.completeStartup?.(engine);
+  await ctx.completeStartup?.(engine);
   const { runEmbed } = await import('../../commands/embed.ts');
   // #3037: mirror the `import` case above — the CLI was discarding the
   // result, so a run where every chunk failed to embed still exited 0

@@ -14,7 +14,7 @@
  *   that holds a SQL transaction but no writer-admin store (`sources set-path`).
  */
 import type { BrainEngine } from '../engine.ts';
-import { isReadOnlyEngine, ReadOnlyEngineViolationError } from '../read-only-engine.ts';
+import { isReadOnlyEngine, ReadOnlyEngineViolationError } from '../read-only-state.ts';
 import { PAGE_EMBEDDING_LEASE_PREFIX } from '../page-embedding-lease.ts';
 import { assertWriterAdminState } from '../persistence/admin-intent.ts';
 import { WRITER_ADMIN_LOCK_KEY } from '../persistence/admin-contract.ts';

@@ -42,7 +42,7 @@ import { PostgresEngine } from './postgres-engine.ts';
 import type { BrainEngine } from './engine.ts';
 import { DEGRADED_LAST_ERROR, DEGRADED_ON_RECOVER, DEGRADED_STATE } from './degraded-marker.ts';
 import { ENGINE_ROOT } from './engine-root.ts';
-import { forwardReadOnlySymbols } from './read-only-engine.ts';
+import { forwardReadOnlySymbols } from './read-only-state.ts';
 
 export interface DegradedEngineOptions {
   /** The startup connect error — rethrown verbatim while dead so dispatch's
