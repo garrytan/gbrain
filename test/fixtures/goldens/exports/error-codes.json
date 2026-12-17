@@ -960,6 +960,8 @@
     "wakeshift_refused",
     "wakeshift_shared_brain",
     "wakeshift_unavailable",
+    "week1_already_dismissed",
+    "week1_snooze_exhausted",
     "whole_class_prefer_unsupported",
     "withdrawal_capacity",
     "withdrawal_mirror_failed",

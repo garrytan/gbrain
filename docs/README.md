@@ -5,11 +5,12 @@ Use this map to find the right doc in one jump. Start with the track that matche
 ## 1. New users
 
 1. [Project overview and quick start](../README.md) — install keyless, import Markdown, search with citations, and inspect graph backlinks.
-2. [Install guide](INSTALL.md) and [CLI reference](CLI_REFERENCE.md) — PGLite default setup, Postgres + pgvector, keys, verification, and every contracted CLI command.
-3. [Personal brain tutorial](tutorials/personal-brain.md) — build a local brain from scratch (also see [company brain](tutorials/company-brain.md) and [household brain](tutorials/household-brain.md)).
-4. [Brains and sources](architecture/brains-and-sources.md) — the two-axis model: a brain is a database, a source is a repository inside it.
-5. [Where your memory lives](guides/where-your-memory-lives.md) — Git files vs database rows, and [memory boundaries](guides/memory-boundaries.md).
-6. [Engines](ENGINES.md) — PGLite vs Postgres + pgvector, and [moving from PGLite to Postgres](guides/move-to-postgres.md).
+2. [Verified benchmarks and proof](proof.md) — where gbrain wins, where simpler setups still beat it, per-model tables, cost caveats, and build pins.
+3. [Install guide](INSTALL.md) and [CLI reference](CLI_REFERENCE.md) — PGLite default setup, Postgres + pgvector, keys, verification, and every contracted CLI command.
+4. [Personal brain tutorial](tutorials/personal-brain.md) — build a local brain from scratch (also see [company brain](tutorials/company-brain.md) and [household brain](tutorials/household-brain.md)).
+5. [Brains and sources](architecture/brains-and-sources.md) — the two-axis model: a brain is a database, a source is a repository inside it.
+6. [Where your memory lives](guides/where-your-memory-lives.md) — Git files vs database rows, and [memory boundaries](guides/memory-boundaries.md).
+7. [Engines](ENGINES.md) — PGLite vs Postgres + pgvector, and [moving from PGLite to Postgres](guides/move-to-postgres.md).
 
 ## 2. Agent and MCP setup
 
