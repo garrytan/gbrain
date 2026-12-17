@@ -1106,6 +1106,7 @@ test/secret-store.test.ts
 test/segmented-untiled-hold-gst1209.test.ts
 test/serve-head-watcher-managed.serial.test.ts
 test/serve-http-access.test.ts
+test/serve-http-client-disconnect.serial.test.ts
 test/serve-http-member-handover.test.ts
 test/serve-http-memory-proposals.test.ts
 test/serve-sync-abort-pool-wedge-6165.serial.test.ts
