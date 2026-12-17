@@ -725,7 +725,12 @@ impl EngineCore {
         }
         let raw = read_raw_deltas(&rx, prev.epoch)?;
         let base = prev.base_manifest.clone().zip(prev.base_seg.clone());
-        let next = if is_contiguous(&raw, prev.epoch, ep) {
+        let ro_newer_current = self.read_only
+            && matches!(
+                Bm25Segment::read_current_manifest(&self.dir),
+                Ok(Some(ref m)) if m.epoch > prev.base_epoch && m.epoch <= ep
+            );
+        let next = if !ro_newer_current && is_contiguous(&raw, prev.epoch, ep) {
             let mut slots: Vec<u32> = raw
                 .iter()
                 .flat_map(|(e, _)| e.mutations.iter().map(|m| m.dense_slot))

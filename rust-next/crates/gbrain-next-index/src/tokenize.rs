@@ -257,7 +257,7 @@ pub fn parse_query(raw: &str) -> ParsedQuery {
         (Vec::new(), String::with_capacity(raw.len()), raw.chars());
     let mut seen_p = HashSet::new();
     while let Some(c) = chars.next() {
-        if c == '"' {
+        if c == '"' && chars.as_str().contains('"') {
             let p: String = chars.by_ref().take_while(|&pc| pc != '"').collect();
             let tr = p.trim();
             if !tr.is_empty() {
@@ -266,6 +266,8 @@ pub fn parse_query(raw: &str) -> ParsedQuery {
                 }
                 buf.extend([" ", tr, " "]);
             }
+        } else if c == '"' {
+            buf.push(' ');
         } else {
             buf.push(c);
         }

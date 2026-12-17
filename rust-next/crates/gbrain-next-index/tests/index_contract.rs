@@ -3276,3 +3276,579 @@ fn t15_ship_r3_deadlocks_readonly_race_yaml_unicode_and_multiblock_fixes() {
         let _ = fs::remove_dir_all(d);
     }
 }
+
+#[test]
+fn t16_pass4_review_fixes() {
+    let dir = temp_dir("t16-pass4");
+    let src = temp_dir("t16-pass4-src");
+
+    // 1. Member-slug shadowing variants must ALL fail with invalid_member_slug so real alice.md wins
+    fs::create_dir_all(src.join("memory/members")).unwrap();
+    fs::create_dir_all(src.join("-memory/members")).unwrap();
+    fs::create_dir_all(src.join("memory-/members")).unwrap();
+    fs::create_dir_all(src.join("memory/members-")).unwrap();
+    fs::create_dir_all(src.join("memory/members.")).unwrap();
+    fs::write(
+        src.join("memory/members/alice-.md"),
+        "# Fake1
+shadow1",
+    )
+    .unwrap();
+    fs::write(
+        src.join("memory/members/alice..md"),
+        "# Fake2
+shadow2",
+    )
+    .unwrap();
+    fs::write(
+        src.join("-memory/members/alice.md"),
+        "# Fake3
+shadow3",
+    )
+    .unwrap();
+    fs::write(
+        src.join("memory-/members/alice.md"),
+        "# Fake4
+shadow4",
+    )
+    .unwrap();
+    fs::write(
+        src.join("memory/members-/alice.md"),
+        "# Fake5
+shadow5",
+    )
+    .unwrap();
+    fs::write(
+        src.join("memory/members./alice.md"),
+        "# Fake6
+shadow6",
+    )
+    .unwrap();
+    fs::write(
+        src.join("memory/members/alice.md"),
+        "# Alice Memory
+aliceprivatefact42",
+    )
+    .unwrap();
+
+    // 2. Mixed non-ASCII/ASCII filenames must NOT collide onto "2024-01-05"
+    fs::create_dir_all(src.join("notes")).unwrap();
+    fs::write(
+        src.join("notes/2024-01-05 会議.md"),
+        "# 会議
+kaigitoken [[notes/2024-01-05 日報]]",
+    )
+    .unwrap();
+    fs::write(
+        src.join("notes/2024-01-05 日報.md"),
+        "# 日報
+nippotoken",
+    )
+    .unwrap();
+    fs::write(
+        src.join("notes/2024-01-05 読書.md"),
+        "# 読書
+dokushotoken",
+    )
+    .unwrap();
+
+    // 3. YAML frontmatter opener + strict readable_by fail-closed cases
+    fs::create_dir_all(src.join("yaml")).unwrap();
+    fs::write(
+        src.join("yaml/leading-blank.md"),
+        "
+
+---
+private: true
+---
+yamlleakblank",
+    )
+    .unwrap();
+    fs::write(
+        src.join("yaml/lang-yaml.md"),
+        "---yaml
+private: true
+---
+yamlleaklangyaml",
+    )
+    .unwrap();
+    fs::write(
+        src.join("yaml/lang-yml.md"),
+        "---yml
+readable_by: [member:alice-example]
+---
+yamlleaklangyml",
+    )
+    .unwrap();
+    fs::write(
+        src.join("yaml/lang-json.md"),
+        r#"---json
+{"private": true}
+---
+yamlleaklangjson"#,
+    )
+    .unwrap();
+    fs::write(
+        src.join("yaml/directive.md"),
+        "%YAML 1.2
+---
+private: true
+---
+yamlleakdirective",
+    )
+    .unwrap();
+    fs::write(
+        src.join("yaml/esc-key.md"),
+        r#"---
+"private": true
+---
+yamlleakesckey"#,
+    )
+    .unwrap();
+    fs::write(
+        src.join("yaml/indented-priv.md"),
+        "---
+visibility: public
+  nested: secret
+---
+yamlleakindented",
+    )
+    .unwrap();
+    fs::write(
+        src.join("yaml/bad-r-null.md"),
+        "---
+readable_by: [alice-example, null]
+---
+yamlleakrnull",
+    )
+    .unwrap();
+    fs::write(
+        src.join("yaml/bad-r-num.md"),
+        "---
+readable_by: [alice-example, 3]
+---
+yamlleakrnum",
+    )
+    .unwrap();
+    fs::write(
+        src.join("yaml/bad-r-bool.md"),
+        "---
+readable_by: [alice-example, true]
+---
+yamlleakrbool",
+    )
+    .unwrap();
+    fs::write(
+        src.join("yaml/bad-r-scalar-null.md"),
+        "---
+readable_by: null
+---
+yamlleakrscalarnull",
+    )
+    .unwrap();
+    fs::write(
+        src.join("yaml/bad-r-tab.md"),
+        r#"---
+readable_by: "	dan"
+---
+yamlleakrtab"#,
+    )
+    .unwrap();
+    fs::write(
+        src.join("yaml/bad-r-trailing.md"),
+        r#"---
+readable_by: "member:alice-example" trailing
+---
+yamlleakrtrailing"#,
+    )
+    .unwrap();
+    fs::write(
+        src.join("yaml/good-r-quoted.md"),
+        r#"---
+readable_by: ["member:alice-example"]
+---
+yamlgoodaliceonly"#,
+    )
+    .unwrap();
+
+    // 4. Single-file >256 KiB heading/title must record Failed("exceeds_batch_bytes") instead of aborting ingest
+    let huge_heading = format!(
+        "# {}
+normalbodytoken",
+        "h".repeat(270 * 1024)
+    );
+    fs::write(src.join("notes/huge-heading.md"), huge_heading).unwrap();
+    // Plus alias-heavy valid files whose real Storage bytes exceed flat 128B/alias estimates
+    let big_alias = "a".repeat(180 * 1024);
+    for i in 0..3 {
+        let mut s = String::from(
+            "---
+aliases:
+",
+        );
+        for j in 0..18 {
+            let _ = writeln!(s, "  - 'al{i}-{j}-{big_alias}'");
+        }
+        s.push_str(
+            "---
+# Alias Heavy
+aliasheavytoken
+",
+        );
+        fs::write(src.join(format!("notes/alias-heavy-{i}.md")), s).unwrap();
+    }
+
+    let (st, idx) = open_pair(
+        &dir,
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            ..IndexOptions::default()
+        },
+    );
+    let mut p4_opts = IngestOptions::new(ns("p4"), SafeText::new("p4-ingest").unwrap());
+    p4_opts.timestamp_us = Some(ts(100));
+    let rep = ingest_markdown_dir(&idx, &src, &p4_opts)
+    .expect("ingest_markdown_dir must handle huge heading & alias-heavy files without BatchLimitExceeded");
+    assert_eq!(rep.failed_docs, 7, "6 shadow member paths + 1 huge heading");
+    assert_eq!(
+        rep.extracted_docs, 21,
+        "alice + 3 CJK + 14 yaml + 3 alias-heavy"
+    );
+    NEXT_CHUNK_ID.fetch_max(rep.next_chunk_id + 100, Ordering::Relaxed);
+
+    // Alice can read her real memory page; Bob cannot
+    let mk_user = |u: &str| {
+        remote_scope(WireCallerAccess {
+            identity: vec![Principal::normalize(u).unwrap()],
+            ..WireCallerAccess::default()
+        })
+    };
+    let alice = mk_user("member:alice");
+    let alice_ex = mk_user("member:alice-example");
+    let bob = mk_user("member:bob");
+    let dan = mk_user("member:dan");
+    let unauth = remote_scope(WireCallerAccess::default());
+
+    assert_eq!(
+        idx.search(&SearchRequest::bm25("aliceprivatefact42", 5), &alice)
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
+    assert_eq!(
+        idx.search(&SearchRequest::bm25("aliceprivatefact42", 5), &bob)
+            .unwrap()
+            .hits
+            .len(),
+        0
+    );
+
+    // All 3 mixed non-ASCII/ASCII notes ingested distinctly
+    for tok in ["kaigitoken", "nippotoken", "dokushotoken"] {
+        assert_eq!(
+            idx.search(&SearchRequest::bm25(tok, 5), &local_scope())
+                .unwrap()
+                .hits
+                .len(),
+            1,
+            "missing mixed-script note for {tok}"
+        );
+    }
+
+    // All private / fail-closed YAML docs return 0 hits to unauth / alice-example / dan
+    for tok in [
+        "yamlleakblank",
+        "yamlleaklangyaml",
+        "yamlleaklangjson",
+        "yamlleakdirective",
+        "yamlleakesckey",
+        "yamlleakindented",
+        "yamlleakrnull",
+        "yamlleakrnum",
+        "yamlleakrbool",
+        "yamlleakrscalarnull",
+        "yamlleakrtrailing",
+    ] {
+        for sc in [&unauth, &alice_ex, &bob] {
+            assert_eq!(
+                idx.search(&SearchRequest::bm25(tok, 5), sc)
+                    .unwrap()
+                    .hits
+                    .len(),
+                0,
+                "YAML fail-open leak for {tok}"
+            );
+        }
+    }
+    assert_eq!(
+        idx.search(&SearchRequest::bm25("yamlleakrtab", 5), &dan)
+            .unwrap()
+            .hits
+            .len(),
+        0,
+        "tab-padded quoted readable_by must fail closed"
+    );
+    assert_eq!(
+        idx.search(&SearchRequest::bm25("yamlleaklangyml", 5), &alice_ex)
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
+    assert_eq!(
+        idx.search(&SearchRequest::bm25("yamlleaklangyml", 5), &bob)
+            .unwrap()
+            .hits
+            .len(),
+        0
+    );
+    assert_eq!(
+        idx.search(&SearchRequest::bm25("yamlgoodaliceonly", 5), &alice_ex)
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
+    assert_eq!(
+        idx.search(&SearchRequest::bm25("yamlgoodaliceonly", 5), &bob)
+            .unwrap()
+            .hits
+            .len(),
+        0
+    );
+
+    // 5. ReadOnly ingest_markdown_dir fails fast with StorageError::ReadOnly
+    let st_ro = Arc::new(
+        Storage::open(
+            &dir,
+            StoreOpen {
+                mode: gbrain_next_storage::OpenMode::ReadOnly,
+                ..StoreOpen::default()
+            },
+        )
+        .unwrap(),
+    );
+    let idx_ro = LexicalIndex::open(&dir, st_ro.clone(), IndexOptions::default()).unwrap();
+    let ro_opts = IngestOptions::new(ns("p4"), SafeText::new("p4-ro").unwrap());
+    let ro_err = ingest_markdown_dir(&idx_ro, &src, &ro_opts).unwrap_err();
+    assert!(
+        matches!(
+            ro_err,
+            IndexError::Storage(gbrain_next_storage::StorageError::ReadOnly { .. })
+        ),
+        "expected ReadOnly fail-fast, got {ro_err:?}"
+    );
+
+    // 6. Contiguous ReadOnly sync adopts newer CURRENT after writer compaction
+    idx.compact().unwrap();
+    commit_ops(
+        &idx,
+        "p4-cont-1",
+        vec![make_page_op(
+            900,
+            "p4",
+            "cont-1",
+            "Cont1",
+            "contiguousreload1",
+            pub_policy("p4"),
+            vec![],
+            None,
+        )],
+    );
+    idx_ro.sync_from_storage().unwrap();
+    let c2 = idx.compact().unwrap();
+    commit_ops(
+        &idx,
+        "p4-cont-2",
+        vec![make_page_op(
+            901,
+            "p4",
+            "cont-2",
+            "Cont2",
+            "contiguousreload2",
+            pub_policy("p4"),
+            vec![],
+            None,
+        )],
+    );
+    idx_ro.sync_from_storage().unwrap();
+    let ro_snap = idx_ro.snapshot();
+    assert_eq!(
+        ro_snap.base_epoch, c2.build.manifest.epoch,
+        "ReadOnly must reload newer CURRENT even on contiguous INDEX_LOG sync"
+    );
+    assert_eq!(
+        ro_snap.pending_index_log_chunks, 1,
+        "superseded micro-segments must be dropped after reloading CURRENT"
+    );
+
+    // 7. Unmatched quote in parse_query stays ordinary text (does NOT force exact phrase)
+    let pq = gbrain_next_index::parse_query(r#"24" monitor"#);
+    assert!(
+        pq.phrases.is_empty(),
+        "unmatched quote must not create a required phrase: {:?}",
+        pq.phrases
+    );
+    assert_eq!(pq.unique_terms, vec!["24", "monitor"]);
+
+    // 8. Soft-deleted page does not leak via alias lookup under TrustedLocal { include_deleted: true }
+    commit_ops(
+        &idx,
+        "p4-del-alias",
+        vec![make_page_op(
+            902,
+            "p4",
+            "del-alias-pg",
+            "DelAlias",
+            "delaliasbody",
+            pub_policy("p4"),
+            vec!["UniqDeletedAlias99"],
+            None,
+        )],
+    );
+    commit_ops(
+        &idx,
+        "p4-del-alias-rm",
+        vec![WriteOp::SoftDeletePage {
+            page_id: pid(902),
+            deleted_at_us: ts(200),
+        }],
+    );
+    let auth = LocalAuthority::from_ceiling(HandleTrustCeiling::LocalFull).unwrap();
+    let del_scope = AccessScope::trusted_local(&auth, true, false, None, PolicyCaps::default());
+    let del_res = idx
+        .search(&SearchRequest::bm25("UniqDeletedAlias99", 5), &del_scope)
+        .unwrap();
+    assert!(
+        del_res.hits.is_empty(),
+        "soft-deleted page must not match via alias lookup when excluded from BM25"
+    );
+
+    // 9. Symlink / oversized CURRENT security guards + over-threshold open() ReadOnly refusal
+    let dir_sec = temp_dir("t16-sec-guards");
+    let (st_sec, idx_sec) = open_pair(
+        &dir_sec,
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            ..IndexOptions::default()
+        },
+    );
+    commit_ops(
+        &idx_sec,
+        "sec-1",
+        vec![make_page_op(
+            1,
+            "ops",
+            "sec1",
+            "Sec1",
+            "sectoken1",
+            pub_policy("ops"),
+            vec![],
+            None,
+        )],
+    );
+    let sec_rec = idx_sec.compact().unwrap();
+    drop((idx_sec, st_sec));
+
+    // 9a. Oversized (>64 KiB) CURRENT rejected on ReadOnly open with Corrupt, self-heals on ReadWrite
+    let cur_path = dir_sec.join("CURRENT");
+    let orig_cur = fs::read(&cur_path).unwrap();
+    fs::write(&cur_path, vec![b' '; 70 * 1024]).unwrap();
+    let st_sec_ro = Arc::new(
+        Storage::open(
+            &dir_sec,
+            StoreOpen {
+                mode: gbrain_next_storage::OpenMode::ReadOnly,
+                ..StoreOpen::default()
+            },
+        )
+        .unwrap(),
+    );
+    assert!(matches!(
+        LexicalIndex::open(&dir_sec, st_sec_ro.clone(), IndexOptions::default()),
+        Err(IndexError::Corrupt { .. })
+    ));
+    drop(st_sec_ro);
+    fs::write(&cur_path, &orig_cur).unwrap();
+
+    // 9b. Symlinked CURRENT rejected with IoFailure on unix
+    #[cfg(unix)]
+    {
+        let target = dir_sec.join("symlink-target.json");
+        fs::write(&target, &orig_cur).unwrap();
+        fs::remove_file(&cur_path).unwrap();
+        std::os::unix::fs::symlink(&target, &cur_path).unwrap();
+        let st_sym = Arc::new(
+            Storage::open(
+                &dir_sec,
+                StoreOpen {
+                    mode: gbrain_next_storage::OpenMode::ReadOnly,
+                    ..StoreOpen::default()
+                },
+            )
+            .unwrap(),
+        );
+        assert!(matches!(
+            LexicalIndex::open(&dir_sec, st_sym.clone(), IndexOptions::default()),
+            Err(IndexError::IoFailure { .. })
+        ));
+        drop(st_sym);
+        fs::remove_file(&cur_path).unwrap();
+        fs::write(&cur_path, &orig_cur).unwrap();
+    }
+
+    // 9c. Over-threshold uncompacted INDEX_LOG with no CURRENT refuses ReadOnly and cold-builds ReadWrite
+    fs::remove_file(&cur_path).unwrap();
+    fs::remove_file(dir_sec.join(&sec_rec.build.manifest.segment_file)).unwrap();
+    let st_ov_ro = Arc::new(
+        Storage::open(
+            &dir_sec,
+            StoreOpen {
+                mode: gbrain_next_storage::OpenMode::ReadOnly,
+                ..StoreOpen::default()
+            },
+        )
+        .unwrap(),
+    );
+    let ov_err = LexicalIndex::open(
+        &dir_sec,
+        st_ov_ro.clone(),
+        IndexOptions {
+            compact_chunk_threshold: 1,
+            ..IndexOptions::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            ov_err,
+            IndexError::Storage(gbrain_next_storage::StorageError::ReadOnly { .. })
+        ),
+        "over-threshold ReadOnly open must fail with ReadOnly, got {ov_err:?}"
+    );
+    drop(st_ov_ro);
+
+    let (cold_store, cold_idx) = open_pair(
+        &dir_sec,
+        IndexOptions {
+            compact_chunk_threshold: 1,
+            compaction_mode: CompactionMode::Manual,
+            ..IndexOptions::default()
+        },
+    );
+    assert!(cold_idx.snapshot().base_seg.is_some());
+    assert_eq!(
+        cold_idx
+            .search(&SearchRequest::bm25("sectoken1", 5), &local_scope())
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
+
+    drop((idx_ro, st_ro, idx, st, cold_idx, cold_store));
+    for d in [&dir, &src, &dir_sec] {
+        let _ = fs::remove_dir_all(d);
+    }
+}

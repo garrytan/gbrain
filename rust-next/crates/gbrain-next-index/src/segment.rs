@@ -1149,11 +1149,16 @@ impl SegmentBuilder {
         self.hw.write_all(SEGMENT_MAGIC)?;
         self.hw.flush()?;
         let (file_len, sha256) = (self.hw.2, hex_lower(&self.hw.1.finalize()));
-        self.hw
+        if let Err(e) = self
+            .hw
             .0
             .into_inner()
             .map_err(|e| IndexError::io(e.to_string()))?
-            .sync_all()?;
+            .sync_all()
+            && !gbrain_next_storage::is_durability_unsupported(&e)
+        {
+            return Err(e.into());
+        }
         let ns = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());

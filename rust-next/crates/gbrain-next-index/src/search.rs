@@ -1058,7 +1058,12 @@ fn lookup_aliases(inp: &PinnedSearchInput<'_>) -> Res<(Vec<u32>, bool)> {
             let kb = k.value();
             if kb.len() == pfx.len() + 4 {
                 let slot = u32::from_be_bytes(kb[pfx.len()..].try_into().expect("4B"));
-                if ok_slot(inp, slot) {
+                if ok_slot(inp, slot)
+                    && inp
+                        .acl_filter
+                        .authorized_meta(slot)
+                        .is_some_and(|m| !m.deleted)
+                {
                     per += 1;
                     matched.push(slot);
                 }
