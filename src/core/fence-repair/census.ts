@@ -39,7 +39,7 @@ import { FENCE_VERSION } from './refusal.ts';
 import { FENCE_REASONS } from './reasons.ts';
 import { fenceStep, pageHasFenceText } from './tier1.ts';
 import {
-  clearCandidateParts, readCandidateRecords, readScanRecord, upsertCandidatePart, writeScanRecord,
+  clearCandidateParts, readCandidateRecords, readScanRecord, resetReadOnlyCensusOverlay, upsertCandidatePart, writeScanRecord,
   type CandidateFinding, type CandidateLocation, type CandidateRecord, type FileFinding, type PageFinding, type ScanRecord,
 } from './census-store.ts';
 import type { FenceCtx, FencePage, FenceReason, FenceTier } from './types.ts';
@@ -290,6 +290,7 @@ function freshRecord(source: CensusSource, at: string): ScanRecord {
  * processes: a finding is rewritten from current bytes either way.
  */
 export async function runFenceCensus(engine: Exec, opts: CensusOptions): Promise<CensusRun[]> {
+  resetReadOnlyCensusOverlay(engine);
   const now = opts.now ?? (() => new Date());
   const tuning = { batchSize: opts.batchSize ?? CENSUS_PAGE_BATCH, lateCommitGraceMs: opts.lateCommitGraceMs ?? LATE_COMMIT_GRACE_MS, now };
   const runs: CensusRun[] = [];

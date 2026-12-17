@@ -222,14 +222,15 @@ export async function activatePersistence(engine: BrainEngine, opts: { confirmQu
       locks.push(lock);
     }
     return await engine.transaction(async tx => {
-      await tx.executeRaw("SELECT set_config('lock_timeout','2000ms',true),set_config('synchronous_commit','on',true)");
-      await assertWriterAdminState(tx, opts.expectedState);
-      const current = await readManagedMode(tx, { lock: 'update' });
-      await assertWriterAdminUnlocked(tx);
+      const lock = !opts.dryRun;
+      if (lock) await tx.executeRaw("SELECT set_config('lock_timeout','2000ms',true),set_config('synchronous_commit','on',true)");
+      await assertWriterAdminState(tx, opts.expectedState, lock);
+      const current = await readManagedMode(tx, lock ? { lock: 'update' } : {});
+      await assertWriterAdminUnlocked(tx, lock);
       if (current) return { enabled: true, activated: false, filesystem_sources: initial.length, native_lock: native, ...ALREADY_ENABLED };
-      const currentSources = await configuredSources(tx, true);
+      const currentSources = await configuredSources(tx, lock);
       const currentWriteThrough = writeThroughConfigured(await tx.getConfig('sync.write_through'));
-      const { bindings, databaseOnly: currentDatabaseOnly } = await validatedBindings(tx, currentSources, hostId, currentWriteThrough, true);
+      const { bindings, databaseOnly: currentDatabaseOnly } = await validatedBindings(tx, currentSources, hostId, currentWriteThrough, lock);
       const identity = (rows: WorktreeBinding[]) => JSON.stringify(rows.map(row => [row.source_id,row.source_incarnation,row.worktree_id,row.owner_host_id,
         String(row.owner_epoch),String(row.topology_generation),row.relative_path,row.local_path,row.coordination_path]));
       if (identity(bindings) !== identity(initial) || JSON.stringify(currentSources) !== JSON.stringify(sources) || JSON.stringify(currentDatabaseOnly) !== JSON.stringify(databaseOnly)) {
@@ -240,7 +241,7 @@ export async function activatePersistence(engine: BrainEngine, opts: { confirmQu
       // Block fresh legacy lease admission for the duration of this commit.
       // Even an expired row needs explicit inspection/removal; TTL is not proof
       // that a legacy process has stopped touching canonical files.
-      await tx.executeRaw('LOCK TABLE gbrain_cycle_locks IN SHARE ROW EXCLUSIVE MODE');
+      if (lock) await tx.executeRaw('LOCK TABLE gbrain_cycle_locks IN SHARE ROW EXCLUSIVE MODE');
       const legacyLocks = await inspectLegacyWriterLocks(tx);
       if (legacyLocks.some(row => !opts.cleanupDeadLocalLocks || row.liveness !== 'dead_eligible')) throw quiescence();
       if ((await tx.executeRaw(`SELECT id FROM persistence_requests WHERE state IN ('queued','deferred','running','recovering') OR recovery IS NOT NULL LIMIT 1`)).length
