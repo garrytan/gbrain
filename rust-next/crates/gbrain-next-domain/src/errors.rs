@@ -377,8 +377,13 @@ impl KernelError {
             }
             Self::NotFound { .. } => AgentErrorMapping::base("not_found", ErrorClass::Caller, 1),
             Self::CapabilityUnsupported { capability, .. } => {
-                AgentErrorMapping::base("engine_capability_missing", ErrorClass::Caller, 1)
-                    .reason(capability)
+                if capability == "full_sync_durability" {
+                    AgentErrorMapping::base("rust_store_unreadable", ErrorClass::Consent, 3)
+                        .reason("durability_unsupported")
+                } else {
+                    AgentErrorMapping::base("engine_capability_missing", ErrorClass::Caller, 1)
+                        .reason(capability)
+                }
             }
             Self::FactWithdrawn { .. } => {
                 AgentErrorMapping::base("fact_withdrawn", ErrorClass::Caller, 1)
@@ -445,6 +450,7 @@ impl KernelError {
             }
             Self::KernelPoisoned { .. } => {
                 AgentErrorMapping::base("rust_next_kernel_poisoned", ErrorClass::HostOnly, 1)
+                    .unknown_effects()
             }
             Self::IoFailure { .. } => {
                 AgentErrorMapping::base("database_error", ErrorClass::Server, 1).unknown_effects()
