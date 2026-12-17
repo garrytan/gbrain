@@ -216,7 +216,7 @@ async function readTarget(engine: BrainEngine, sourceId: string, slug: string, s
       score, base_score: score, stale: false,
     };
   } catch (err) {
-    rethrowCapabilityRefusal(err);
+    if (opts.beforeDate) rethrowCapabilityRefusal(err);
     return null;
   }
 }

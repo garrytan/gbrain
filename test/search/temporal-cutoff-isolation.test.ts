@@ -3058,6 +3058,25 @@ describe('date-bounds & Rust store-member temporal fail-closed contracts', () =>
     await expect(lookupAliasHop(ipcRemoteStub, 'Alice', {})).resolves.toBeNull();
     await expect(lookupAliasHop(ipcRemoteStub, 'Alice', { beforeDate: '2026-01-02T00:00:00.000Z' }))
       .rejects.toMatchObject({ code: 'engine_capability_missing' });
+
+    // 5. Segmented redirect target on remote owner-IPC: pageLeadSource calls executeRaw;
+    //    unfiltered collapseResults must degrade to null while --until fails closed.
+    const segTarget = {
+      id: 2, slug: 'notes/seg-target', title: 'Seg Target', type: 'note', source_id: 'default',
+      body_storage: 'segmented', body_bytes: 200_000,
+      effective_date: new Date('2026-01-01T00:00:00.000Z'),
+      updated_at: new Date('2026-01-01T00:00:00.000Z'),
+      created_at: new Date('2026-01-01T00:00:00.000Z'),
+    };
+    const ipcSegStub = {
+      ...ipcRemoteStub,
+      pageCollapseFacts: async () => [{ id: 1, target: 'notes/seg-target', body: null, body_chars: 20, lead: 'See [[notes/seg-target]]' }],
+      getPage: async () => segTarget,
+      livePageIdsAt: async () => [2],
+    } as unknown as BrainEngine;
+    await expect(collapseResults(ipcSegStub, [{ ...stubRow }], { excludePrivate: true })).resolves.toBeInstanceOf(Array);
+    await expect(collapseResults(ipcSegStub, [{ ...stubRow }], { excludePrivate: true, beforeDate: '2026-01-02T00:00:00.000Z' }))
+      .rejects.toMatchObject({ code: 'engine_capability_missing' });
   });
 });
 

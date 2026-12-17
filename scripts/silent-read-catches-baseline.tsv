@@ -1703,7 +1703,6 @@ src/core/search/alias-fanout.ts#titleOf	promise_catch_empty	1
 src/core/search/alias-hop.ts#fetchAliasCanonical	catch_empty	1
 src/core/search/collapse.ts#prefetchPageFacts	promise_catch_empty	2
 src/core/search/collapse.ts#readPageFacts	catch_empty	1
-src/core/search/collapse.ts#readTarget	catch_empty	1
 src/core/search/decide-stage.ts#calibrationState	promise_catch_empty	1
 src/core/search/dedup.ts#segmentRegions	catch_empty	1
 src/core/search/embedding-column.ts#getEmbeddingColumnRegistry	catch_empty	1
