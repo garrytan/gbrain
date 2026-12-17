@@ -96,6 +96,37 @@ describe('check-test-expiry-clocks', () => {
     ]);
   });
 
+  test('does not treat afterEach(() => setSystemTime()) cleanup or live-offset setSystemTime as a fixed clock', () => {
+    const src = `
+      afterEach(() => { setSystemTime(); });
+      test('unguarded after cleanup hook', () => {
+        open({ expiresAt: '2027-01-01T00:00:00.000Z' });
+      });
+      test('live-offset setSystemTime', () => {
+        setSystemTime(new Date(Date.now() + 60_000));
+        open({ expires_at: '2026-12-31T00:00:00.000Z' });
+      });
+      test('bare new Date() setSystemTime', () => {
+        setSystemTime(new Date());
+        open({ valid_until: '2027-02-01' });
+      });
+    `;
+    const hits = scanSource('test/cleanup.test.ts', src);
+    expect(hits.map(h => h.field)).toEqual(['expiresAt', 'expires_at', 'valid_until']);
+  });
+
+  test('flags method-chained hardcoded Date expiry literals like new Date(...).toISOString()', () => {
+    const src = `
+      const a = { expiresAt: new Date('2027-01-01T00:00:00Z').toISOString() };
+      const b = { expires_at: new Date('2026-12-31T00:00:00Z').getTime() };
+    `;
+    const hits = scanSource('test/chained.test.ts', src);
+    expect(hits.map(h => [h.field, h.literal])).toEqual([
+      ['expiresAt', '2027-01-01T00:00:00Z'],
+      ['expires_at', '2026-12-31T00:00:00Z'],
+    ]);
+  });
+
   test('allows hardcoded expiry fixtures when paired with an injected fixed clock', () => {
     const src = `
       const deps = { now: () => new Date('2026-12-07T20:00:00.000Z') };

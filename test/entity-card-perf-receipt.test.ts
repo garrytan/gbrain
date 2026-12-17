@@ -269,16 +269,7 @@ import { writeEntityCardPerfReceipt } from ${JSON.stringify(helperPath)};
 test('slow wrapper perf receipt probe', () => {
   expect(process.env.GBRAIN_TEST_RECEIPT_DIR).toBeUndefined();
   expect(process.env.GBRAIN_TEST_PERF_RECEIPT_DIR).toBeTruthy();
-  const written = writeEntityCardPerfReceipt({
-    entity_recall_ordinary: {
-      best_attempt: 1,
-      p50_cpu_ms: 4, p95_cpu_ms: 8, p99_cpu_ms: 11,
-      p50_wall_ms: 4.5, p95_wall_ms: 9, p99_wall_ms: 12,
-      samples: 200,
-      attempts: [{ attempt: 1, p50_cpu_ms: 4, p95_cpu_ms: 8, p99_cpu_ms: 11, p50_wall_ms: 4.5, p95_wall_ms: 9, p99_wall_ms: 12, samples: 200 }],
-      threshold_ms: 100, ratio: 0.11, passed: true,
-    },
-  });
+  const written = writeEntityCardPerfReceipt(${JSON.stringify(sampleReceipt())});
   expect(written).toBeTruthy();
 });`,
       );
@@ -290,7 +281,12 @@ test('slow wrapper perf receipt probe', () => {
         { cwd: root, encoding: 'utf8', env: { ...process.env, GBRAIN_NO_SNAPSHOT: '1', GBRAIN_TEST_RECEIPT_DIR: receipts } },
       );
       expect(run.status, run.stdout + run.stderr).toBe(0);
-      expect(existsSync(join(receipts, ENTITY_CARD_PERF_RECEIPT_FILENAME))).toBe(true);
+      const perfPath = join(receipts, ENTITY_CARD_PERF_RECEIPT_FILENAME);
+      expect(existsSync(perfPath)).toBe(true);
+      const parsed = JSON.parse(readFileSync(perfPath, 'utf8')) as EntityCardPerfReceipt;
+      expect(parsed.schema_version).toBe(1);
+      expect(parsed.gates.entity_recall_ordinary?.cpu_p99_ms).toBe(41.2);
+      expect(buildSide('local', loadReceiptDir(receipts)).issues).toEqual([]);
 
       const nestedReceipts = join(root, 'nested-slow-should-not-exist');
       writeFileSync(

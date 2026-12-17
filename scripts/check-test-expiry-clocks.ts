@@ -115,9 +115,14 @@ function extractHardcodedDateLiterals(expr: ts.Expression): ts.StringLiteralLike
   if (ts.isConditionalExpression(expr)) {
     return [...extractHardcodedDateLiterals(expr.whenTrue), ...extractHardcodedDateLiterals(expr.whenFalse)];
   }
+  if (ts.isPropertyAccessExpression(expr)) {
+    return extractHardcodedDateLiterals(expr.expression);
+  }
   if (ts.isCallExpression(expr) || ts.isNewExpression(expr)) {
+    const out: ts.StringLiteralLike[] = ts.isCallExpression(expr)
+      ? extractHardcodedDateLiterals(expr.expression)
+      : [];
     const args = expr.arguments ?? [];
-    const out: ts.StringLiteralLike[] = [];
     for (const arg of args) out.push(...extractHardcodedDateLiterals(arg));
     return out;
   }
@@ -159,17 +164,24 @@ function isFixedDateExpr(e: ts.Expression): boolean {
   return false;
 }
 
+const TEARDOWN_HOOK_RE = /^(afterEach|afterAll)$/;
+
+function isBareNewDate(e: ts.Expression): boolean {
+  return ts.isNewExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === 'Date' && (e.arguments?.length ?? 0) === 0;
+}
+
 function isTestRegistrationCall(node: ts.Node, sf: ts.SourceFile): boolean {
   if (!ts.isCallExpression(node)) return false;
   let callee: ts.Expression = node.expression;
   while (ts.isCallExpression(callee)) callee = callee.expression;
-  return TEST_BLOCK_RE.test(callee.getText(sf));
+  const text = callee.getText(sf);
+  return TEST_BLOCK_RE.test(text) || TEARDOWN_HOOK_RE.test(text);
 }
 
 /**
  * Whether a single statement establishes an injected deterministic clock
- * (ignoring nested describe/test/it bodies so a clock in one test never exempts
- * a sibling test).
+ * (ignoring nested describe/test/it and afterEach/afterAll bodies so a clock or
+ * cleanup hook in one test never exempts a sibling test).
  */
 function statementEstablishesInjectedClock(stmt: ts.Statement, sf: ts.SourceFile): boolean {
   let found = false;
@@ -178,8 +190,14 @@ function statementEstablishesInjectedClock(stmt: ts.Statement, sf: ts.SourceFile
     if (isTestRegistrationCall(node, sf)) return;
     if (ts.isCallExpression(node)) {
       const text = node.expression.getText(sf);
-      if (/(^|\.)(setSystemTime|useFakeTimers)$/.test(text)) {
+      if (/(^|\.)useFakeTimers$/.test(text)) {
         found = true;
+        return;
+      }
+      if (/(^|\.)setSystemTime$/.test(text)) {
+        if (node.arguments.length > 0 && !containsLiveDateNow(node.arguments[0]!) && !isBareNewDate(node.arguments[0]!)) {
+          found = true;
+        }
         return;
       }
     }
