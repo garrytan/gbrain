@@ -7,8 +7,8 @@ import { operationsByName } from '../src/core/operations.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { readOpenClawFile } from '../src/core/episodes/openclaw-file.ts';
 import { readOpenClawGateway } from '../src/core/episodes/openclaw-gateway.ts';
-import { portableSlice } from '../src/core/episodes/portable.ts';
-import { enableEpisodes, queryEpisodes } from '../src/core/episodes/service.ts';
+import { loadFixture, portableSlice } from '../src/core/episodes/portable.ts';
+import { enableEpisodes, episodeStatus, importFixture, queryEpisodes } from '../src/core/episodes/service.ts';
 import { episodesDue, historicalSlice, syncDueEpisodes } from '../src/core/episodes/sync.ts';
 import type { EpisodePolicy, EpisodeRead, EpisodeScope } from '../src/core/episodes/types.ts';
 import { defaultTerms, sanitizeEvent } from '../src/core/episodes/validate.ts';
@@ -24,6 +24,8 @@ const dirs: string[] = [];
 let sharedHome: string;
 let sharedEngine: PGLiteEngine;
 let disconnectedEngine: PGLiteEngine;
+let reopenEngineA: PGLiteEngine;
+let reopenEngineB: PGLiteEngine;
 
 function tempDir(prefix = 'gb-ep-rev-'): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -37,6 +39,8 @@ beforeAll(async () => {
   await sharedEngine.connect({ database_path: join(sharedHome, '.gbrain', 'brain.pglite') });
   await sharedEngine.initSchema();
   disconnectedEngine = new PGLiteEngine();
+  reopenEngineA = new PGLiteEngine();
+  reopenEngineB = new PGLiteEngine();
 });
 
 beforeEach(async () => {
@@ -442,5 +446,299 @@ describe('Pre-landing review critical regression suite', () => {
       // DB/engine errors during due() must propagate rather than silently returning not_due
       await expect(episodesDue(disconnectedEngine, new Date(5000))).rejects.toThrow();
     });
+  });
+
+  test('#8 MF-1 historical import cap-hit durably persists retained_events_limit gap across store reopen and loadFixture preserves policy limits', async () => {
+    const home = tempDir('gb-ep-mf1-');
+    const dbPath = join(home, '.gbrain', 'reopen.pglite');
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      await reopenEngineA.connect({ database_path: dbPath });
+      await reopenEngineA.initSchema();
+      await reopenEngineA.executeRaw("INSERT INTO sources (id, name) VALUES ('build', 'build') ON CONFLICT (id) DO NOTHING");
+
+      const f = join(home, 'hist.jsonl');
+      const makeLine = (i: number, sourceId = 'build') => JSON.stringify({
+        schema_version: 'engineering-event/v1',
+        ...SCOPE,
+        source_id: sourceId,
+        event_id: `e${i}`,
+        producer_stream: 'a',
+        seq: i,
+        occurred_at: `2026-01-01T00:00:${String(i).padStart(2, '0')}Z`,
+        kind: 'tool_result',
+        status: 'ok',
+        provenance: 'observed',
+        run_id: 'r1',
+        tool: 'bash',
+        cited_event_ids: [],
+        unknown_fields: [],
+      });
+      writeFileSync(f, Array.from({ length: 15 }, (_, idx) => makeLine(idx + 1)).join('\n') + '\n');
+      const policy: EpisodePolicy = {
+        ...SCOPE,
+        retained_events: 20,
+        dictionary: [...defaultTerms],
+        readers: [],
+        inputs: [{ id: 'a', origin: 'portable', producer: 'p', principal: 'p1', path: f }],
+      };
+      await enableEpisodes(reopenEngineA, policy);
+
+      // Batch 0 control: first batch over cap (30 > 20) on empty partition throws episodes_limit and leaves incomplete coverage
+      const fOver = join(home, 'hist-over.jsonl');
+      writeFileSync(fOver, Array.from({ length: 30 }, (_, idx) => makeLine(idx + 1, 'build-b')).join('\n') + '\n');
+      const policyOver: EpisodePolicy = {
+        ...SCOPE,
+        source_id: 'build-b',
+        retained_events: 20,
+        dictionary: [...defaultTerms],
+        readers: [],
+        inputs: [{ id: 'a', origin: 'portable', producer: 'p', principal: 'p1', path: fOver }],
+      };
+      await reopenEngineA.executeRaw("INSERT INTO sources (id, name) VALUES ('build-b', 'build-b') ON CONFLICT (id) DO NOTHING");
+      await enableEpisodes(reopenEngineA, policyOver);
+      await expect(
+        historicalSlice(reopenEngineA, policyOver, '2026-01-01T00:00:00Z', '2026-01-01T00:00:59Z', true),
+      ).rejects.toMatchObject({ code: 'episodes_limit' });
+      const qOver = await queryEpisodes(reopenEngineA, { source_id: 'build-b', project: 'demo', view: 'timeline' });
+      expect(qOver.partial).toBe(true);
+      expect((qOver.gaps as Record<string, number>).retained_events_limit).toBeGreaterThanOrEqual(1);
+      expect((qOver.coverage as { complete: boolean; retained_events_reached: boolean; observed: number })).toMatchObject({
+        observed: 0,
+        retained_events_reached: true,
+        complete: false,
+      });
+
+      // Batch 1 (15 <= 20): complete: true
+      await historicalSlice(reopenEngineA, policy, '2026-01-01T00:00:00Z', '2026-01-01T00:00:15Z', true);
+      const q1 = await queryEpisodes(reopenEngineA, { source_id: 'build', project: 'demo', view: 'timeline' });
+      expect((q1.coverage as { complete: boolean; retained_events_reached: boolean }).complete).toBe(true);
+      expect((q1.coverage as { retained_events_reached: boolean }).retained_events_reached).toBe(false);
+
+      // Batch 2 (10 more -> 25 > 20): must throw episodes_limit AND durably record retained_events_limit gap
+      writeFileSync(f, Array.from({ length: 25 }, (_, idx) => makeLine(idx + 1)).join('\n') + '\n');
+      await expect(
+        historicalSlice(reopenEngineA, policy, '2026-01-01T00:00:16Z', '2026-01-01T00:00:30Z', true),
+      ).rejects.toMatchObject({ code: 'episodes_limit' });
+
+      // Close and REOPEN store on a fresh engine handle to verify durability
+      await reopenEngineA.disconnect();
+      await reopenEngineB.connect({ database_path: dbPath });
+      try {
+        const st = await episodeStatus(reopenEngineB, { source_id: 'build', project: 'demo' }) as {
+          count: number;
+          inputs: Array<{ id: string; gaps: Record<string, number> }>;
+        };
+        expect(st.count).toBe(15);
+        expect(st.inputs[0]!.gaps.retained_events_limit).toBeGreaterThanOrEqual(1);
+
+        const q2 = await queryEpisodes(reopenEngineB, { source_id: 'build', project: 'demo', view: 'timeline' });
+        expect(q2.partial).toBe(true);
+        expect((q2.gaps as Record<string, number>).retained_events_limit).toBeGreaterThanOrEqual(1);
+        expect((q2.coverage as { complete: boolean; retained_events_reached: boolean; retained_events_limit: number })).toMatchObject({
+          retained_events_limit: 20,
+          retained_events_reached: true,
+          complete: false,
+        });
+      } finally {
+        await reopenEngineB.disconnect();
+      }
+
+      // loadFixture must preserve retained_events & daily_events from manifest
+      const fxDir = join(home, 'fx');
+      mkdirSync(fxDir);
+      writeFileSync(join(fxDir, 'events.jsonl'), JSON.stringify({
+        schema_version: 'engineering-event/v1',
+        ...SCOPE,
+        event_id: 'e1',
+        producer_stream: 'main',
+        seq: 1,
+        occurred_at: '2026-01-01T00:00:01Z',
+        kind: 'tool_result',
+        status: 'ok',
+        provenance: 'observed',
+        run_id: 'r1',
+        tool: 'bash',
+        cited_event_ids: [],
+        unknown_fields: [],
+      }) + '\n');
+      writeFileSync(join(fxDir, 'fixture.json'), JSON.stringify({
+        schema_version: 'engineering-fixture/v1',
+        source_id: 'build',
+        project: 'demo',
+        tenant: 'lab',
+        room: 'dev',
+        from: '2026-01-01T00:00:00Z',
+        until: '2026-01-02T00:00:00Z',
+        file: 'events.jsonl',
+        dictionary: [],
+        retained_events: 105000,
+        daily_events: 100000,
+        releases: [{ event_id: 'e1', producer_stream: 'main', first_available_at: '2026-01-01T00:00:02Z' }],
+      }));
+      const fx = await loadFixture(join(fxDir, 'fixture.json'), 'build', 'demo', '2026-01-02T00:00:00Z');
+      expect(fx.policy.retained_events).toBe(105000);
+      expect(fx.policy.daily_events).toBe(100000);
+
+      // importFixture on second batch exceeding retained_events records retained_events_limit gap too
+      writeFileSync(join(fxDir, 'events.jsonl'), Array.from({ length: 120 }, (_, i) => JSON.stringify({
+        schema_version: 'engineering-event/v1',
+        ...SCOPE,
+        event_id: `e${i + 1}`,
+        producer_stream: 'main',
+        seq: i + 1,
+        occurred_at: '2026-01-01T00:00:01Z',
+        kind: 'tool_result',
+        status: 'ok',
+        provenance: 'observed',
+        run_id: 'r1',
+        tool: 'bash',
+        cited_event_ids: [],
+        unknown_fields: [],
+      })).join('\n') + '\n');
+      writeFileSync(join(fxDir, 'fixture.json'), JSON.stringify({
+        schema_version: 'engineering-fixture/v1',
+        source_id: 'build',
+        project: 'demo',
+        tenant: 'lab',
+        room: 'dev',
+        from: '2026-01-01T00:00:00Z',
+        until: '2026-01-02T00:00:00Z',
+        file: 'events.jsonl',
+        dictionary: [],
+        retained_events: 105,
+        releases: Array.from({ length: 120 }, (_, i) => ({
+          event_id: `e${i + 1}`,
+          producer_stream: 'main',
+          first_available_at: '2026-01-01T00:00:02Z',
+        })),
+      }));
+      const fxCap = await loadFixture(join(fxDir, 'fixture.json'), 'build', 'demo', '2026-01-02T00:00:00Z');
+      const r1 = await importFixture(sharedEngine, fxCap);
+      expect(r1.more).toBe(true);
+      await expect(importFixture(sharedEngine, fxCap, r1.receipt)).rejects.toMatchObject({ code: 'episodes_limit' });
+      const qFx = await queryEpisodes(sharedEngine, { source_id: 'build', project: 'demo', view: 'timeline' });
+      expect(qFx.partial).toBe(true);
+      expect((qFx.gaps as Record<string, number>).retained_events_limit).toBeGreaterThanOrEqual(1);
+      expect((qFx.coverage as { complete: boolean; retained_events_reached: boolean }).complete).toBe(false);
+    });
+  });
+
+  test('#9 MF-2 undated (occurred_at: null) reversals and disputes stay fail-closed under --until with explicit ordering uncertainty (no synthetic timestamps)', async () => {
+    const { projectEpisodes } = await import('../src/core/episodes/projection.ts');
+    const baseObs = {
+      schema_version: 'engineering-event/v1' as const,
+      ...SCOPE,
+      origin: 'portable' as const,
+      producer: 'prod-main',
+      principal: 'p-main',
+      worker_id: 'w1',
+      verifier: false,
+      redacted: false,
+      cited_event_ids: [] as string[],
+      unknown_fields: [] as string[],
+      first_available_at: '2026-01-01T10:00:00Z',
+    };
+    const rows = [
+      {
+        ...baseObs,
+        event_id: 'fx1',
+        producer_stream: 'main',
+        seq: 1,
+        occurred_at: '2026-01-01T09:00:00Z',
+        kind: 'correction' as const,
+        status: 'passed' as const,
+        provenance: 'observed' as const,
+        run_id: 'r1',
+        tool: 'bash',
+        test_id: 't1',
+        applicability: 'always',
+      },
+      {
+        ...baseObs,
+        event_id: 'vf1',
+        producer_stream: 'check',
+        producer: 'prod-check',
+        principal: 'p-check',
+        worker_id: 'w2',
+        verifier: true,
+        seq: 1,
+        occurred_at: '2026-01-01T09:05:00Z',
+        kind: 'verification' as const,
+        status: 'passed' as const,
+        provenance: 'observed' as const,
+        run_id: 'r2',
+        test_id: 't1',
+        target_id: 'fx1',
+        verdict: 'supports' as const,
+        applicability: 'always',
+      },
+      {
+        ...baseObs,
+        event_id: 'rn1',
+        producer_stream: 'main',
+        seq: 2,
+        occurred_at: null,
+        kind: 'correction' as const,
+        status: 'reverted' as const,
+        provenance: 'observed' as const,
+        run_id: 'r3',
+        target_id: 'fx1',
+        reason: 'reverted',
+        first_available_at: '2026-01-01T12:00:00Z',
+      },
+    ];
+
+    // Under --until (both after and before first_available_at — no synthetic timestamp substitution):
+    // fx1 MUST remain reverted (fail-closed) and explicit uncertainty gap must surface.
+    for (const until of ['2026-01-01T13:00:00Z', '2026-01-01T11:00:00Z']) {
+      const res = projectEpisodes(rows, { source_id: 'build', project: 'demo', view: 'timeline', until }, '2026-01-02T00:00:00Z');
+      const fx = res.items.find(i => i.event_id === 'fx1');
+      expect(fx).toBeDefined();
+      expect(fx!.evidence_eligibility).toBe('reverted');
+      expect(fx!.reverted).toBe(true);
+      expect(fx!.reverted_by_event_ids).toEqual(['rn1']);
+      expect(res.partial).toBe(true);
+      expect(res.gaps.undated_reversal_uncertain_order).toBeGreaterThanOrEqual(1);
+    }
+
+    // Undated contradicting verification also stays fail-closed under --until with explicit uncertainty gap
+    const disputeRows = [
+      rows[0]!,
+      rows[1]!,
+      {
+        ...baseObs,
+        event_id: 'ds1',
+        producer_stream: 'check',
+        producer: 'prod-check',
+        principal: 'p-check',
+        worker_id: 'w2',
+        verifier: true,
+        seq: 2,
+        occurred_at: null,
+        kind: 'verification' as const,
+        status: 'failed' as const,
+        provenance: 'observed' as const,
+        run_id: 'r4',
+        test_id: 't1',
+        target_id: 'fx1',
+        verdict: 'contradicts' as const,
+        first_available_at: '2026-01-01T12:00:00Z',
+      },
+    ];
+    const dRes = projectEpisodes(disputeRows, { source_id: 'build', project: 'demo', view: 'timeline', until: '2026-01-01T13:00:00Z' }, '2026-01-02T00:00:00Z');
+    const fxD = dRes.items.find(i => i.event_id === 'fx1');
+    expect(fxD!.evidence_eligibility).toBe('disputed');
+    expect(fxD!.disputed).toBe(true);
+    expect(dRes.partial).toBe(true);
+    expect(dRes.gaps.undated_dispute_uncertain_order).toBeGreaterThanOrEqual(1);
+
+    // Control: undated supporting verification MUST NOT grant eligibility under --until (stays unverified)
+    const undatedSupportRows = [
+      rows[0]!,
+      { ...rows[1]!, occurred_at: null },
+    ];
+    const sRes = projectEpisodes(undatedSupportRows, { source_id: 'build', project: 'demo', view: 'timeline', until: '2026-01-01T13:00:00Z' }, '2026-01-02T00:00:00Z');
+    const fxS = sRes.items.find(i => i.event_id === 'fx1');
+    expect(fxS!.evidence_eligibility).toBe('unverified');
   });
 });

@@ -58,7 +58,10 @@ export async function historicalSlice(engine: BrainEngine, p: EpisodePolicy, sin
   const req = { ...request(p, p.inputs[page.next], since, page.cursor, Date.now() + 12000, false), until };
   if (apply && start && req.input.origin === 'openclaw-gateway') req.cursorKey = await localCursorKey(start.epoch);
   const slice = await readInput(req);
-  if (slice.events.length > req.maxEvents || slice.bytes > req.maxBytes || Buffer.byteLength(JSON.stringify(slice.cursor)) > 65536) throw failure('episodes_limit');
+  if (slice.events.length > req.maxEvents || slice.bytes > req.maxBytes || Buffer.byteLength(JSON.stringify(slice.cursor)) > 65536) {
+    if (apply && start) await recordLimitGap(engine, start, req.input.id, 'quota');
+    throw failure('episodes_limit');
+  }
   if (slice.retry) throw failure(`episodes_${slice.retry}`);
   const inRange = slice.events.filter(row => {
     if (timestamp(row.occurred_at) && Date.parse(row.occurred_at) >= Date.parse(since) && Date.parse(row.occurred_at) <= Date.parse(until)) return true;
@@ -80,6 +83,11 @@ export async function historicalSlice(engine: BrainEngine, p: EpisodePolicy, sin
     e.state.historical = { fingerprint, next, cursor: slice.more ? slice.cursor : {}, page: page.page + 1, done: !more };
     await store.save(e);
     return { ...saved, gaps: slice.gaps, more, receipt: key(page.page + 1), code: Object.keys(slice.gaps).length ? 'episodes_partial' : 'ok' };
+  }).catch(async error => {
+    if (error?.code === 'episodes_limit' && start) {
+      await recordLimitGap(engine, start, req.input.id, error?.limitKind === 'retained_events' ? 'retained_events' : 'quota');
+    }
+    throw error;
   });
   return { ...result, searchable: (await episodeStatus(engine, p)).count };
 }
@@ -161,6 +169,18 @@ export async function syncEpisodes(engine: BrainEngine, sourceId: string, projec
     return pauseForLimit(engine, start, input, index, error?.limitKind === 'retained_events' ? 'retained_events' : 'quota');
   });
   return { ...result, searchable: (await episodeStatus(engine, p, start.epoch)).count };
+}
+
+async function recordLimitGap(engine: BrainEngine, start: EpisodeEnrollment, inputId: string, limitKind: 'retained_events' | 'quota') {
+  await episodeWriter(engine, async store => {
+    const e = await store.enrollment(start.source_id, 'write');
+    if (!e || e.epoch !== start.epoch || e.mode !== 'enabled' || e.revision !== start.revision) return;
+    const current = e.state.inputs[inputId];
+    if (!current) return;
+    const gapKey = limitKind === 'retained_events' ? 'retained_events_limit' : 'episodes_limit';
+    current.gaps[gapKey] = (current.gaps[gapKey] ?? 0) + 1;
+    await store.save(e);
+  });
 }
 
 async function pauseForLimit(engine: BrainEngine, start: EpisodeEnrollment, input: EpisodeInput, index: number, limitKind: 'retained_events' | 'quota' = 'quota') {

@@ -221,6 +221,19 @@ export async function importFixture(engine: BrainEngine, fixture: Fixture, resum
     e.state.finished = e.state.next === fixture.events.length;
     await store.save(e);
     return { ...saved, receipt: receipt(), more: !e.state.finished, epoch: e.epoch };
+  }).catch(async error => {
+    if (error?.code === 'episodes_limit') {
+      const gapKey = error?.limitKind === 'retained_events' ? 'retained_events_limit' : 'episodes_limit';
+      await episodeWriter(engine, async store => {
+        const e = await store.enrollment(p.source_id, 'write');
+        if (!e || e.mode !== 'enabled' || e.state.manifest !== fingerprint) return;
+        const firstInput = e.state.inputs[p.inputs[0]!.id];
+        if (!firstInput) return;
+        firstInput.gaps[gapKey] = (firstInput.gaps[gapKey] ?? 0) + 1;
+        await store.save(e);
+      });
+    }
+    throw error;
   });
   return { ...result, searchable: (await episodeStatus(engine, p, result.epoch)).count };
 }

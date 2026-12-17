@@ -148,6 +148,11 @@ export async function loadFixture(path: string, source: string, project: string,
   if (rows.size !== available.size) throw failure('episodes_invalid');
   const policy = parsePolicy({
     source_id: source, project, tenant: manifest.tenant, room: manifest.room, dictionary: manifest.dictionary, readers: [],
+    ...(manifest.retained_events !== undefined ? { retained_events: manifest.retained_events } : {}),
+    ...(manifest.daily_events !== undefined ? { daily_events: manifest.daily_events } : {}),
+    ...(manifest.daily_bytes !== undefined ? { daily_bytes: manifest.daily_bytes } : {}),
+    ...(manifest.retained_bytes !== undefined ? { retained_bytes: manifest.retained_bytes } : {}),
+    ...(manifest.retention_days !== undefined ? { retention_days: manifest.retention_days } : {}),
     inputs: ['main', 'check'].map(id => ({ id, origin: 'portable', producer: `prod-${id}`, principal: `p-${id}`, verifier: id === 'check', path: eventsPath })),
   });
   const events = [...available.keys()].map(id => rows.get(id)!);

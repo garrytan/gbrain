@@ -356,39 +356,64 @@ function applyVerificationsAndDisputes(
     }
   }
 
+  let partial = false;
   const verificationsByTarget = new Map<EpisodeItem, EpisodeItem[]>();
   const reversalsByTarget = new Map<EpisodeItem, EpisodeItem[]>();
-  const withinCutoff = (item: EpisodeItem): boolean => untilMs === null || (item.occurred_at !== null && (parseIsoMs(item.occurred_at) ?? Infinity) <= untilMs);
-  const verifications = activeItems.filter((item) => item.kind === 'verification' && withinCutoff(item));
+  const withinDatedCutoff = (item: EpisodeItem): boolean =>
+    untilMs === null || (item.occurred_at !== null && (parseIsoMs(item.occurred_at) ?? Infinity) <= untilMs);
+  const verifications = activeItems.filter((item) =>
+    item.kind === 'verification'
+    && (withinDatedCutoff(item) || (untilMs !== null && item.occurred_at === null && item.verdict === 'contradicts')),
+  );
 
   for (const verif of verifications) {
     if (!verif.target_id) continue;
     const resolvedTarget = resolvePartitionId(aliases, pKey, verif.target_id);
     const directTargets = byId.get(resolvedTarget);
     const targets = directTargets && directTargets.length > 0 ? directTargets : byExpId.get(verif.target_id) ?? [];
+    let attached = false;
     for (const target of targets) {
       if (target === verif) continue;
       const list = verificationsByTarget.get(target);
       if (list) list.push(verif);
       else verificationsByTarget.set(target, [verif]);
+      attached = true;
+    }
+    if (attached && untilMs !== null && verif.occurred_at === null && verif.verdict === 'contradicts') {
+      addGap(gaps, 'undated_dispute_uncertain_order');
+      partial = true;
     }
   }
 
   for (const item of activeItems) {
-    if (!isReversalEvent(item) || !withinCutoff(item)) continue;
+    if (!isReversalEvent(item)) continue;
+    const undatedUnderCutoff = untilMs !== null && item.occurred_at === null;
+    if (!withinDatedCutoff(item) && !undatedUnderCutoff) continue;
     if (item.status === 'reverted') {
       item.reverted = true;
       if (item.reason) item.reversal_reasons = sortedUnique([...item.reversal_reasons, item.reason]);
     }
-    if (!item.target_id) continue;
+    if (!item.target_id) {
+      if (undatedUnderCutoff) {
+        addGap(gaps, 'undated_reversal_uncertain_order');
+        partial = true;
+      }
+      continue;
+    }
     const resolvedTarget = resolvePartitionId(aliases, pKey, item.target_id);
     const directTargets = byId.get(resolvedTarget);
     const targets = directTargets && directTargets.length > 0 ? directTargets : byExpId.get(item.target_id) ?? [];
+    let attached = false;
     for (const target of targets) {
       if (target === item) continue;
       const list = reversalsByTarget.get(target);
       if (list) list.push(item);
       else reversalsByTarget.set(target, [item]);
+      attached = true;
+    }
+    if (attached && undatedUnderCutoff) {
+      addGap(gaps, 'undated_reversal_uncertain_order');
+      partial = true;
     }
   }
 
@@ -535,7 +560,6 @@ function applyVerificationsAndDisputes(
     }
   }
 
-  let partial = false;
   const directlyDisputed = activeItems.filter((item) => item.disputed);
 
   for (const origin of directlyDisputed) {
