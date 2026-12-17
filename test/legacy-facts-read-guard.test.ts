@@ -529,7 +529,7 @@ for (const backend of testBackends()) {
           const pages = await engine.executeRaw(
             'SELECT id, source_id, slug, deleted_at, frontmatter FROM pages ORDER BY id',
           );
-          return JSON.stringify({ facts, withdrawals, pages });
+          return JSON.stringify({ facts, withdrawals, pages }, (_, v) => (typeof v === 'bigint' ? v.toString() : v));
         };
 
         const before = await snapshot();
