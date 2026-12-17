@@ -10,7 +10,7 @@ import { managedForbiddenFlag, managedSyncFlagRefusal } from './managed-sync-fla
 import type { Action } from '../agent-output.ts';
 import type { RegistryCode } from '../error-registry.ts';
 import { buildDetachedWorkingTreeManifestWithUncheckable, computeSyncDelta } from '../sync-delta.ts';
-import { formatUncheckableWarning, isPrunedUnreadableDir } from '../../commands/sync/uncheckable.ts';
+import { formatUncheckableWarning, isPrunedUnreadableDir, isSubtreeExcludedDir } from '../../commands/sync/uncheckable.ts';
 import { serr } from '../console-prefix.ts';
 import { confirmedSyncDelta, confirmRenameIdentities, explicitIdVeto, frontmatterIdentity, identityHeadDigest } from '../sync-rename-identity.ts';
 import { isSyncable, isSyncMetafile, isCodeFilePath, isImageFilePath, matchesAnyGlob, readMetafilePagesMode, resolveSlugForPath, slugifyPath, type DowngradedRename, type SyncManifest } from '../sync.ts';
@@ -493,7 +493,7 @@ function loadManagedWorkingTreeManifest(
       if (isAncestor) return true;
       if (scope && !u.path.startsWith(`${scope}/`)) return false;
       const rel = scope ? u.path.slice(scope.length + 1) : u.path;
-      return !excluded(u.path) && !excluded(`${u.path}/`) && !isPrunedUnreadableDir(rel, includeHidden);
+      return !isSubtreeExcludedDir(u.path, excluded) && !isPrunedUnreadableDir(rel, includeHidden);
     }
     return eligible(u.path);
   });

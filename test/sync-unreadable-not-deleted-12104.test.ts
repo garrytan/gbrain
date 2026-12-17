@@ -660,9 +660,16 @@ describe('#12104: unreadable directory does not soft-delete live pages', () => {
     chmodSync(ignoredDir, 0o000);
     chmodSync(prunedDir, 0o000);
     try {
-      // Excluded + pruned unreadable dirs must NOT throw file_unreadable in managed working-tree sync.
+      // Subtree-excluded (**) + pruned unreadable dirs must NOT throw file_unreadable in managed working-tree sync.
       const ok = await discoverManagedSync(engine, { workingTree: true, exclude: ['ignored-dir/**'] }, context as never);
       expect(ok).toBeDefined();
+      // Shallow glob (ignored-dir/*) leaves nested subdirs eligible, so it MUST fail closed.
+      await expect(
+        discoverManagedSync(engine, { workingTree: true, exclude: ['ignored-dir/*'] }, context as never),
+      ).rejects.toMatchObject({ code: 'file_unreadable' });
+      const wtShallow = await f.sync({ workingTree: true, exclude: ['ignored-dir/*'] });
+      expect(wtShallow.status).toBe('partial');
+      expect(wtShallow.reason).toBe('unreadable_paths');
     } finally {
       chmodSync(ignoredDir, 0o755);
       chmodSync(prunedDir, 0o755);

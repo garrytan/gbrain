@@ -52,7 +52,7 @@ import {
   syncDeleteTrip,
   syncDeleteTripText,
 } from '../../core/sync-reconcile.ts';
-import { formatUncheckableWarning, isPrunedUnreadableDir, matchUnreadableDir, probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
+import { formatUncheckableWarning, isPrunedUnreadableDir, isSubtreeExcludedDir, matchUnreadableDir, probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { heldRenameOrigins, holdRefusedImport, moveHeldRenames, noteScreenedImport, settleFullSyncHolds, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
@@ -143,7 +143,9 @@ export async function performFullSync(
       onUnreadable: (entry) => {
         if (entry.isDir === true && isPrunedUnreadableDir(entry.path, opts.includeHidden)) return;
         const excludedDir = opts.exclude?.length
-          ? matchesAnyGlob(entry.path, opts.exclude) || (entry.isDir === true && matchesAnyGlob(`${entry.path}/`, opts.exclude))
+          ? (entry.isDir === true
+            ? isSubtreeExcludedDir(entry.path, p => matchesAnyGlob(p, opts.exclude!))
+            : matchesAnyGlob(entry.path, opts.exclude))
           : false;
         if (!excludedDir) importUnreadable.push(entry);
       },

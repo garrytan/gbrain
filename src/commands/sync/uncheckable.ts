@@ -78,6 +78,15 @@ export function isPrunedUnreadableDir(relDir: string, includeHidden?: string[]):
   return isPathPruned(norm);
 }
 
+// True only when an exclude matcher excludes the entire subtree beneath `dir`
+// (e.g. `dir/**` or `dir/**/*`), keeping shallow/prefix globs like `dir/*` or
+// `*` fail-closed because nested subdirectories remain syncable.
+export function isSubtreeExcludedDir(dir: string, excluded: (path: string) => boolean): boolean {
+  const norm = normalizeSlash(dir);
+  if (!norm || norm === '.') return false;
+  return excluded(`${norm}/\u0000/\u0000`);
+}
+
 /** Match `relPath` against any directory whose listing failed during the walk (e.g. chmod 111). */
 export function matchUnreadableDir(
   relPath: string,
