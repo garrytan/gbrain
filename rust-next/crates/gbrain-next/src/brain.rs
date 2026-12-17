@@ -26,7 +26,8 @@ use gbrain_next_storage::{
     DIRTY_MARKER_FILE_NAME, DurabilityMode, IndexLogOpKind, IntegritySummary, LINKS, LinkRow,
     LinkWriteInput, OpenMode, PAGE_BODIES, PAGE_ID_TO_SLOT, PAGE_META, POISON_MARKER_FILE_NAME,
     POLICY_SETS, PageMetaRow, PageWriteInput, PolicyKey, STORE_FILE_NAME, Storage, StorageError,
-    StorageHealth, WRITER_LIVE_LOCK_FILE_NAME, WriteBatch, WriteOp, decode_full_body, now_utc_us,
+    StorageHealth, StoreUnreadableReason, WRITER_LIVE_LOCK_FILE_NAME, WriteBatch, WriteOp,
+    decode_full_body, now_utc_us,
 };
 use redb::{
     Builder, ConcurrencyMode, ReadOnlyDatabase, ReadTransaction, ReadableDatabase, ReadableTable,
@@ -433,15 +434,28 @@ pub fn has_folder_access_rulebook(dir: &Path) -> Res<bool> {
     Ok(false)
 }
 
-fn open_ro_db_for(dir: &Path, cache_bytes: usize) -> Res<ReadOnlyDatabase> {
-    let path = dir.join(STORE_FILE_NAME);
-    if !fs::symlink_metadata(&path)
-        .map_err(|e| Error::io("store ro", e.to_string()))?
-        .file_type()
-        .is_file()
-    {
-        return Err(Error::io("store ro", "store.redb must be a regular file"));
+fn map_ro_db_err(err: redb::DatabaseError) -> StorageError {
+    match err {
+        redb::DatabaseError::DatabaseAlreadyOpen => StorageError::StoreLocked {
+            message: "redb store already open".into(),
+        },
+        redb::DatabaseError::UpgradeRequired(v) => StorageError::StoreUnreadable {
+            reason: StoreUnreadableReason::UnsupportedFormatVersion,
+            message: format!("redb v{v} requires upgrade"),
+            remediation: None,
+        },
+        redb::DatabaseError::RepairAborted => StorageError::StoreUnreadable {
+            reason: StoreUnreadableReason::IntegrityFailed,
+            message: "unclean store cannot open read-only".into(),
+            remediation: Some("reopen ReadWrite to verify".into()),
+        },
+        redb::DatabaseError::Storage(s) => StorageError::from(s),
+        other => StorageError::io(format!("redb ro: {other}")),
     }
+}
+
+fn open_ro_db_for(dir: &Path, cache_bytes: usize, st: &Storage) -> Res<ReadOnlyDatabase> {
+    let path = dir.join(STORE_FILE_NAME);
     let mut o = fs::OpenOptions::new();
     o.read(true);
     #[cfg(unix)]
@@ -455,12 +469,28 @@ fn open_ro_db_for(dir: &Path, cache_bytes: usize) -> Res<ReadOnlyDatabase> {
     }
     let file = o
         .open(&path)
-        .map_err(|e| Error::io("store ro", e.to_string()))?;
+        .map_err(|e| st.poison_external("ro_read_io", &format!("open store ro: {e}")))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| st.poison_external("ro_read_io", &format!("stat store ro: {e}")))?;
+    if !meta.is_file() {
+        return Err(st
+            .poison_external("ro_read_io", "store.redb is not a regular file")
+            .into());
+    }
+    if meta.len() == 0 {
+        return Err(StorageError::corrupt("store.redb is 0 bytes").into());
+    }
     let mut b = Builder::new();
     b.set_concurrency_mode(ConcurrencyMode::SingleWriter);
     b.set_cache_size(cache_bytes.min(4 * 1024 * 1024));
     b.open_read_only_with_backend(redb::backends::FileBackend::new(file))
-        .map_err(|e| Error::io("redb ro", e.to_string()))
+        .map_err(|e| match map_ro_db_err(e) {
+            StorageError::IoFailure { message } => {
+                st.poison_external("ro_read_io", &message).into()
+            }
+            other => other.into(),
+        })
 }
 
 impl Brain {
@@ -500,7 +530,7 @@ impl Brain {
                 Err(ref e) if degraded_ok(e) => (None, Some(e.to_string())),
                 Err(e) => return Err(e.into()),
             };
-        let ro_db = open_ro_db_for(&dir, opts.redb_read_cache_bytes)?;
+        let ro_db = open_ro_db_for(&dir, opts.redb_read_cache_bytes, &st)?;
         let idem = if opts.mode == OpenMode::ReadWrite {
             IdemStore::load(&dir.join(IDEM_FILE))
         } else {
@@ -674,9 +704,12 @@ impl BrainInner {
     }
     fn ro<R>(&self, f: impl FnOnce(&ReadTransaction) -> Res<R>) -> Res<R> {
         let _ = self.check_healthy()?;
-        let rx = match self.ro_db.begin_read() {
+        let rx = match self.ro_db.begin_read().map_err(Error::from) {
             Ok(rx) => rx,
-            Err(e) => return Err(self.latch_ro_io_poison(&format!("redb ro begin_read: {e}"))),
+            Err(e) if e.code() == "database_error" => {
+                return Err(self.latch_ro_io_poison(&e.to_string()));
+            }
+            Err(e) => return Err(e),
         };
         let out = match f(&rx) {
             Ok(v) => v,
@@ -1074,12 +1107,16 @@ impl BrainInner {
             Err(e) => return Err(e.into()),
         };
         let ts = req.updated_at_us.unwrap_or_else(now_ts);
+        let cur_live = cur.as_ref().is_some_and(|m| m.deleted_at_us.is_none());
         let (cur_pol, cur_al) = match &cur {
             Some(m) => self.ro(|rx| {
-                Ok((
-                    Some(Self::policy_in_rx(rx, m)?),
-                    Self::aliases_for_slot_in_rx(rx, m.dense_slot)?,
-                ))
+                let pol = Self::policy_in_rx(rx, m)?;
+                let al = if cur_live {
+                    Self::aliases_for_slot_in_rx(rx, m.dense_slot)?
+                } else {
+                    Vec::new()
+                };
+                Ok((Some(pol), al))
             })?,
             None => (None, Vec::new()),
         };
@@ -1200,6 +1237,7 @@ impl BrainInner {
 
         let (mut links, mut seen_l) = (p.links, HashSet::new());
         if !ctx.replace_explicit_links
+            && cur_live
             && let Some(m) = &cur
         {
             let vis: HashSet<_> = if ctx.rmt {

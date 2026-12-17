@@ -168,7 +168,8 @@ pub fn migrate_from_pglite(
     let d0 = directory_tree_digest(src_path)?;
     let (raw_pages, top_links, from_markdown) = load_source(src_path)?;
     if !dry_run && target.join(STORE_FILE_NAME).exists() {
-        let existing = Brain::open(target, OpenOptions::read_only())?.verify_integrity()?;
+        let existing = Brain::open(target, OpenOptions::read_only().with_degraded_index(true))?
+            .verify_integrity()?;
         if existing.page_count > 0 {
             return Err(Error::invalid_argument(
                 "brain",
@@ -865,6 +866,10 @@ fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>, bool), Error> {
             Err(e) => return Err(e.into()),
         }
     }
+    if path.is_dir() && path.join("PG_VERSION").is_file() {
+        let msg = "Export first ('gbrain export --dir <out>' then 'gbrain-next migrate --from-pglite <out>'); source untouched.";
+        return Err(Error::capability_unsupported("raw_pglite_heap", msg));
+    }
     let bp = path.is_file().then(|| path.to_path_buf()).or_else(|| {
         path.join("export.json")
             .is_file()
@@ -932,12 +937,7 @@ fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>, bool), Error> {
             let title = fm
                 .get("title")
                 .cloned()
-                .or_else(|| {
-                    body.lines()
-                        .find_map(|l| l.strip_prefix("# ").map(str::trim))
-                        .filter(|t| !t.is_empty())
-                        .map(str::to_owned)
-                })
+                .or_else(|| md_first_h1(&body))
                 .unwrap_or_else(|| slug.clone());
             let page_type = fm.get("type").cloned().unwrap_or_else(|| "note".into());
             let effective_date_us = match fm.get("effective_date_us") {
@@ -959,12 +959,36 @@ fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>, bool), Error> {
         }
         return Ok((pages, Vec::new(), true));
     }
-    if path.join("PG_VERSION").is_file() {
-        let msg = "Export first ('gbrain export --dir <out>' then 'gbrain-next migrate --from-pglite <out>'); source untouched.";
-        return Err(Error::capability_unsupported("raw_pglite_heap", msg));
-    }
     Err(Error::invalid_argument(
         "from-pglite",
         "no export.json, pages.jsonl, or Markdown files found",
     ))
+}
+
+fn md_first_h1(body: &str) -> Option<String> {
+    let prose = split_frontmatter(body).1;
+    let mut fence: Option<(char, usize)> = None;
+    for raw in prose.lines() {
+        let trimmed = raw.trim_start();
+        if let Some((fc, flen)) = fence {
+            let run = trimmed.chars().take_while(|&c| c == fc).count();
+            if run >= flen && trimmed[run..].trim().is_empty() {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(fc) = trimmed.chars().next().filter(|&c| c == '`' || c == '~') {
+            let run = trimmed.chars().take_while(|&c| c == fc).count();
+            if run >= 3 && (fc != '`' || !trimmed[run..].contains('`')) {
+                fence = Some((fc, run));
+                continue;
+            }
+        }
+        if let Some(t) = raw.strip_prefix("# ").map(str::trim)
+            && !t.is_empty()
+        {
+            return Some(t.to_owned());
+        }
+    }
+    None
 }

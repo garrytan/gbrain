@@ -14,7 +14,7 @@ use gbrain_next_storage::{
     BATCH_RECEIPTS, BatchReceipt, BatchReceiptStatus, CHUNKS, ChunkRow, CommitReceipt,
     IDEMPOTENCY_KEYS, INDEX_LOG, IndexLogEntry, IndexLogOpKind, META_SCHEMA, OpenMode, PAGE_BODIES,
     PAGE_META, POLICY_SETS, PageMetaRow, PolicyKey, STORE_FILE_NAME, Storage, StorageError,
-    WriteBatch, hydrate_body_range, make_slug_key, prefix_upper_bound,
+    StoreUnreadableReason, WriteBatch, hydrate_body_range, make_slug_key, prefix_upper_bound,
 };
 use redb::{
     Builder, ConcurrencyMode, ReadOnlyDatabase, ReadTransaction, ReadableDatabase, ReadableTable,
@@ -235,6 +235,26 @@ impl std::fmt::Debug for LexicalIndex {
     }
 }
 
+fn map_ro_db_err(err: redb::DatabaseError) -> StorageError {
+    match err {
+        redb::DatabaseError::DatabaseAlreadyOpen => StorageError::StoreLocked {
+            message: "redb store already open".into(),
+        },
+        redb::DatabaseError::UpgradeRequired(v) => StorageError::StoreUnreadable {
+            reason: StoreUnreadableReason::UnsupportedFormatVersion,
+            message: format!("redb v{v} requires upgrade"),
+            remediation: None,
+        },
+        redb::DatabaseError::RepairAborted => StorageError::StoreUnreadable {
+            reason: StoreUnreadableReason::IntegrityFailed,
+            message: "unclean store cannot open read-only".into(),
+            remediation: Some("reopen ReadWrite to verify".into()),
+        },
+        redb::DatabaseError::Storage(s) => StorageError::from(s),
+        other => StorageError::io(format!("open redb ro: {other}")),
+    }
+}
+
 fn poison_on_ro_io<T>(storage: &Storage, res: Res<T>) -> Res<T> {
     match res {
         Err(IndexError::Storage(StorageError::IoFailure { ref message })) => Err(
@@ -254,23 +274,34 @@ impl LexicalIndex {
         let dir = dir.to_path_buf();
         let health = storage.health()?;
         let read_only = health.mode == OpenMode::ReadOnly;
-        let ro_file = crate::segment::open_readonly_nofollow(&dir.join(STORE_FILE_NAME))
-            .map_err(|e| IndexError::io(format!("open redb ro file: {e}")))?;
+        let ro_file =
+            crate::segment::open_readonly_nofollow(&dir.join(STORE_FILE_NAME)).map_err(|e| {
+                #[cfg(unix)]
+                let is_eloop = e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error());
+                #[cfg(not(unix))]
+                let is_eloop = false;
+                if is_eloop || e.kind() == std::io::ErrorKind::InvalidInput {
+                    IndexError::io(format!("open redb ro file: {e}"))
+                } else {
+                    IndexError::Storage(StorageError::io(format!("open redb ro file: {e}")))
+                }
+            })?;
+        if ro_file
+            .metadata()
+            .map_err(|e| IndexError::Storage(StorageError::io(format!("stat redb ro file: {e}"))))?
+            .len()
+            == 0
+        {
+            return Err(IndexError::Storage(StorageError::corrupt(
+                "store.redb is 0 bytes",
+            )));
+        }
         let ro_backend = redb::backends::FileBackend::new(ro_file);
         let ro_db = Builder::new()
             .set_cache_size(options.redb_read_cache_bytes)
             .set_concurrency_mode(ConcurrencyMode::SingleWriter)
             .open_read_only_with_backend(ro_backend)
-            .map_err(|e| match e {
-                redb::DatabaseError::Storage(redb::StorageError::Io(ref io))
-                    if io.kind() != std::io::ErrorKind::InvalidData =>
-                {
-                    IndexError::Storage(
-                        storage.poison_external("ro_read_io", &format!("open redb ro: {e}")),
-                    )
-                }
-                other => IndexError::io(format!("open redb ro: {other}")),
-            })?;
+            .map_err(|e| IndexError::Storage(map_ro_db_err(e)))?;
         let (base, mut corrupt, rx, ep, pols, acls, micro, need_cold_build);
         let mut attempts = 0_u8;
         loop {

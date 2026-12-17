@@ -3622,3 +3622,100 @@ Hello.
         assert!(dir.path().join(POISON_MARKER_FILE_NAME).exists());
     }
 }
+
+#[test]
+fn step11_soft_deleted_put_drops_stale_metadata_and_ro_open_faults_poison_or_corrupt() {
+    use gbrain_next_index::{IndexError, IndexOptions, LexicalIndex};
+    use gbrain_next_storage::{
+        DIRTY_MARKER_FILE_NAME, OpenOptions as StorageOpenOptions, POISON_MARKER_FILE_NAME,
+        STORE_FILE_NAME, Storage, StorageError,
+    };
+
+    // 1. Local put_page onto a soft-deleted slug must NOT inherit deleted aliases or explicit typed links (outside-voice#5).
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        let mut first = PutPageRequest::new(src("notes"), slug("recycle"), "Old", "# Old");
+        first.aliases = vec!["Stale Alias".into()];
+        local.put_page(first).unwrap();
+        local
+            .add_link(
+                &src("notes"),
+                &slug("recycle"),
+                None,
+                &slug("other"),
+                "cites",
+                None,
+            )
+            .unwrap();
+        local
+            .delete_page(&src("notes"), &slug("recycle"), DeleteMode::Soft, None)
+            .unwrap();
+
+        let fresh = PutPageRequest::new(src("notes"), slug("recycle"), "Fresh", "# Fresh");
+        local.put_page(fresh).unwrap();
+        let doc = local.get_page(&src("notes"), &slug("recycle")).unwrap();
+        assert!(
+            doc.aliases.is_empty(),
+            "soft-deleted page aliases must not survive fresh local put_page: {:?}",
+            doc.aliases
+        );
+        assert!(
+            doc.links.is_empty(),
+            "soft-deleted page explicit links must not survive fresh local put_page: {:?}",
+            doc.links
+        );
+    }
+
+    // 2. LexicalIndex::open hitting a missing/unopenable store.redb must poison Storage and preserve .dirty.marker (adversarial-native#1).
+    {
+        let dir = tempdir().unwrap();
+        let st =
+            std::sync::Arc::new(Storage::open(dir.path(), StorageOpenOptions::default()).unwrap());
+        // Unlink store.redb after Storage::open so open_readonly_nofollow hits ENOENT I/O failure.
+        fs::remove_file(dir.path().join(STORE_FILE_NAME)).unwrap();
+        let err = LexicalIndex::open(
+            dir.path(),
+            std::sync::Arc::clone(&st),
+            IndexOptions::default(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                IndexError::Storage(StorageError::KernelPoisoned { .. })
+            ),
+            "expected KernelPoisoned when open_readonly_nofollow fails on store.redb, got {err:?}"
+        );
+        assert!(st.is_poisoned());
+        assert!(dir.path().join(POISON_MARKER_FILE_NAME).exists());
+        drop(st);
+        assert!(
+            dir.path().join(DIRTY_MARKER_FILE_NAME).exists(),
+            ".dirty.marker must remain on disk after poisoned Storage drops"
+        );
+    }
+
+    // 3. LexicalIndex::open hitting a 0-byte store.redb returns StoreCorrupt (rust_next_store_corrupt), not database_error (adversarial-native#1/#6).
+    {
+        let dir = tempdir().unwrap();
+        let st =
+            std::sync::Arc::new(Storage::open(dir.path(), StorageOpenOptions::default()).unwrap());
+        fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(dir.path().join(STORE_FILE_NAME))
+            .unwrap();
+        let err = LexicalIndex::open(
+            dir.path(),
+            std::sync::Arc::clone(&st),
+            IndexOptions::default(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, IndexError::Storage(StorageError::StoreCorrupt { .. })),
+            "expected StoreCorrupt for 0-byte store.redb, got {err:?}"
+        );
+    }
+}

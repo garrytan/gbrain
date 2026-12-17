@@ -3076,3 +3076,162 @@ fn pass10_migrate_preflight_dot_slug_and_strict_gbrain_links_edges() {
         assert_ne!(ec, 0, "malformed gbrain_links must fail: {ev}");
     }
 }
+
+#[test]
+fn step11_migrate_pglite_guard_md_h1_degraded_target_and_cli_negative_since() {
+    // 1. Raw PGLite dir with stray README.md MUST refuse with engine_capability_missing (raw_pglite_heap), never migrate the stray MD (adversarial-native#2).
+    {
+        let pg_dir = tempdir().unwrap();
+        let dst_dir = tempdir().unwrap();
+        fs::write(
+            pg_dir.path().join("PG_VERSION"),
+            "16
+",
+        )
+        .unwrap();
+        fs::write(
+            pg_dir.path().join("README.md"),
+            "# Stray doc
+
+Body.
+",
+        )
+        .unwrap();
+        let (ec, ev, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            pg_dir.path().to_str().unwrap(),
+            "--brain",
+            dst_dir.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_ne!(
+            ec, 0,
+            "raw PGLite dir with stray README.md must refuse: {ev}"
+        );
+        assert_eq!(ev["code"], "engine_capability_missing");
+        assert_eq!(ev["reason"], "raw_pglite_heap");
+        assert!(
+            !dst_dir.path().join("store.redb").exists(),
+            "target store must not be created for refused raw PGLite dir"
+        );
+    }
+
+    // 2. Markdown fallback title skips YAML frontmatter comments and fenced code blocks (adversarial-native#5).
+    {
+        let md_dir = tempdir().unwrap();
+        let dst_dir = tempdir().unwrap();
+        let doc = "---
+# YAML comment looks like H1
+source: notes
+slug: fenced-doc
+---
+```bash
+# Fence comment looks like H1
+echo hi
+```
+
+# Real Heading Title
+
+Body text.
+";
+        fs::write(md_dir.path().join("fenced.md"), doc).unwrap();
+        let (ec, mv, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            md_dir.path().to_str().unwrap(),
+            "--brain",
+            dst_dir.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(ec, 0, "md migration failed: {mv}");
+        let (gc, gv, _) = run_cli_json(&[
+            "get",
+            "fenced-doc",
+            "--source",
+            "notes",
+            "--brain",
+            dst_dir.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(gc, 0, "get migrated page failed: {gv}");
+        assert_eq!(gv["meta"]["title"], "Real Heading Title");
+    }
+
+    // 3. Existing empty target with corrupt derived bm25.seg succeeds migration via degraded-index precheck (adversarial-native#9).
+    {
+        let src_dir = tempdir().unwrap();
+        let dst_dir = tempdir().unwrap();
+        fs::write(
+            src_dir.path().join("note.md"),
+            "---
+source: notes
+slug: clean-note
+title: Clean Note
+---
+# Clean Note
+
+Hello.
+",
+        )
+        .unwrap();
+        // Initialize an empty target brain, then corrupt its derived lexical index file.
+        let _ = Brain::open(dst_dir.path(), OpenOptions::default()).unwrap();
+        for ent in fs::read_dir(dst_dir.path()).unwrap().flatten() {
+            let name = ent.file_name();
+            let s = name.to_string_lossy();
+            if s.starts_with("bm25") || s == "CURRENT" {
+                let _ = fs::write(ent.path(), b"CORRUPT_DERIVED_INDEX_BYTES");
+            }
+        }
+        let (ec, mv, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            src_dir.path().to_str().unwrap(),
+            "--brain",
+            dst_dir.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(
+            ec, 0,
+            "migration into empty target with corrupt index must succeed: {mv}"
+        );
+        assert_eq!(mv["pages_migrated"], 1);
+    }
+
+    // 4. CLI --since accepts negative pre-1970 timestamps matching MCP i64 TimestampUs (adversarial-native#8).
+    {
+        let bdir = tempdir().unwrap();
+        let (pc, pv, _) = run_cli_json(&[
+            "put",
+            "hist-doc",
+            "--source",
+            "notes",
+            "--title",
+            "Hist",
+            "--body",
+            "# Hist
+
+Apollo telemetry",
+            "--brain",
+            bdir.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(pc, 0, "put failed: {pv}");
+        let (sc, sv, _) = run_cli_json(&[
+            "search",
+            "Apollo",
+            "--since",
+            "-86400000000",
+            "--brain",
+            bdir.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(sc, 0, "CLI search with negative --since must succeed: {sv}");
+        assert!(
+            sv["response"]["hits"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+        );
+    }
+}

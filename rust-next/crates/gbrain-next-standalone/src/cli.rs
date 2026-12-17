@@ -129,17 +129,19 @@ impl Cli {
                 m.insert(key.into(), Value::String(v.into()));
             }
         }
-        for &(fl, key) in &[
-            ("--limit", "limit"),
-            ("--section", "section_id"),
-            ("--since", "since"),
-        ] {
+        for &(fl, key) in &[("--limit", "limit"), ("--section", "section_id")] {
             if let Some(v) = self.get(fl) {
                 let n = v
                     .parse::<u64>()
                     .map_err(|_| Error::invalid_argument(fl, "invalid integer"))?;
                 m.insert(key.into(), json!(n));
             }
+        }
+        if let Some(v) = self.get("--since") {
+            let n = v
+                .parse::<i64>()
+                .map_err(|_| Error::invalid_argument("--since", "invalid integer"))?;
+            m.insert("since".into(), json!(n));
         }
         for (k, v) in extra {
             if !v.is_null() {
