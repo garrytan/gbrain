@@ -8,8 +8,24 @@ const helper = join(import.meta.dir, '../../scripts/check-test-discriminates.sh'
 const source = 'subject.ts';
 const regression = 'subject.test.ts';
 const patched = 'export const label = "fixed";\n';
+const SINGLE_TEST = `import { expect, test } from 'bun:test';
+import { label } from './subject';
+test('returns the expected label', () => expect(label).toBe('fixed'));
+`;
+/** 44 tests in two describes, 12 of them on the label: long enough that Bun lists the failures again at the end. */
+const MANY_TESTS = [
+  "import { describe, expect, test } from 'bun:test';",
+  "import { label } from './subject';",
+  ...['one', 'two'].flatMap(group => [
+    `describe('${group}', () => {`,
+    ...Array.from({ length: 22 }, (_, i) => i % 4 === 1
+      ? `  test('label ${i}', () => expect(label).toBe('fixed'));`
+      : `  test('steady ${i}', () => expect(1).toBe(1));`),
+    '});',
+  ]),
+].join('\n') + '\n';
 
-function withRun(preFix: string | undefined, check: (result: { status: number | null; stdout: string; stderr: string }) => void) {
+function withRun(preFix: string | undefined, check: (result: { status: number | null; stdout: string; stderr: string }) => void, body = SINGLE_TEST) {
   const dir = mkdtempSync(join(tmpdir(), 'gbrain-discriminates-'));
   try {
     const env = {
@@ -34,10 +50,7 @@ function withRun(preFix: string | undefined, check: (result: { status: number | 
     mkdirSync(join(dir, 'scripts'));
     copyFileSync(helper, join(dir, 'scripts/check-test-discriminates.sh'));
     writeFileSync(join(dir, source), patched);
-    writeFileSync(join(dir, regression), `import { expect, test } from 'bun:test';
-import { label } from './subject';
-test('returns the expected label', () => expect(label).toBe('fixed'));
-`);
+    writeFileSync(join(dir, regression), body);
     git('add', '--', source);
 
     const result = spawnSync('bash', ['scripts/check-test-discriminates.sh', `./${regression}`, source], {
@@ -64,4 +77,11 @@ test('the helper accepts a real failing assertion with the fix reverted', () => 
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain('0 pass / 1 fail');
   });
+});
+
+test('the helper counts each failing test once when Bun lists the failures again', () => {
+  withRun('export const label = "before";\n', result => {
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain('32 pass / 12 fail');
+  }, MANY_TESTS);
 });

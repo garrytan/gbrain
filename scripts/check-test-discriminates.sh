@@ -100,7 +100,9 @@ TEST_EXIT=$?
 restore
 trap - EXIT INT TERM
 
-FAILS="$(awk '/^[(]fail[)] .+/ { count++ } END { print count+0 }' "$OUT")"
+# Count the failing tests as Bun reports them while running. On a longer run Bun lists the failures a second time
+# under "N tests failed:" at the end; counting that list too would double the number pasted into the PR.
+FAILS="$(awk '/^[0-9]+ tests? failed:$/ { exit } /^[(]fail[)] .+/ { count++ } END { print count+0 }' "$OUT")"
 PASSES="$(grep -Eo '^[[:space:]]*[0-9]+ pass' "$OUT" | grep -Eo '[0-9]+' | tail -1)"
 PASSES="${PASSES:-0}"
 
