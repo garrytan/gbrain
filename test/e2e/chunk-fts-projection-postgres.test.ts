@@ -292,6 +292,7 @@ describe('chunk_fts config validation & PGLite no-op', () => {
       resolveChunkFtsRouting,
       peekChunkFtsRouting,
       invalidateChunkFtsReadiness,
+      maybeInvalidateChunkFtsForRawSql,
     } = await import('../../src/core/postgres-engine/chunk-fts-readiness.ts');
     const { withRequestConfigSnapshot } = await import('../../src/core/config-snapshot.ts');
 
@@ -343,8 +344,16 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     expect(warm.indexMode).toBe('btree_gin');
     expect(seededSqls).toHaveLength(0);
 
-    // 3. After invalidation, cold probe under an active request config snapshot uses NO-CONFIG SQL (zero FROM config)
-    invalidateChunkFtsReadiness(seededEngine);
+    // 3. Ordinary SELECT / SET jit does not invalidate, while SET ROLE invalidates engine + shared pool seed
+    maybeInvalidateChunkFtsForRawSql(seededEngine, 'SET jit = on');
+    expect(peekChunkFtsRouting(seededEngine)?.active).toBe(true);
+    maybeInvalidateChunkFtsForRawSql(seededEngine, 'SET ROLE query_contract_probe');
+    expect(peekChunkFtsRouting(seededEngine)).toBeUndefined();
+    const borrowerEngine = { kind: 'postgres' as const };
+    adoptChunkFtsPoolSeed(borrowerEngine, poolToken);
+    expect(peekChunkFtsRouting(borrowerEngine)).toBeUndefined();
+
+    // 4. After invalidation, cold probe under an active request config snapshot uses NO-CONFIG SQL (zero FROM config)
     const cold = await withRequestConfigSnapshot(seededEngine, () => resolveChunkFtsRouting(seededEngine));
     expect(cold.active).toBe(true);
     expect(seededSqls.length).toBeGreaterThan(0);

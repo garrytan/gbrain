@@ -114,6 +114,7 @@ const READINESS_CACHE_TTL_MS = 15_000;
 const MAX_SCOPE_CACHE_ENTRIES = 32;
 const CHUNK_FTS_READINESS_SYM = Symbol('gbrain.chunkFtsReadiness');
 const CHUNK_FTS_INVALIDATED_SYM = Symbol('gbrain.chunkFtsInvalidated');
+const CHUNK_FTS_ADOPTED_POOL_SYM = Symbol('gbrain.chunkFtsAdoptedPool');
 const POOL_STARTUP_SEED_SYM = Symbol('gbrain.chunkFtsPoolSeed');
 
 type PoolWithStartupSeed = object & {
@@ -123,6 +124,7 @@ type PoolWithStartupSeed = object & {
 type EngineWithReadinessSlot = object & {
   [CHUNK_FTS_READINESS_SYM]?: Map<string, CachedProbe>;
   [CHUNK_FTS_INVALIDATED_SYM]?: boolean;
+  [CHUNK_FTS_ADOPTED_POOL_SYM]?: PoolWithStartupSeed;
 };
 
 /**
@@ -202,8 +204,11 @@ export function seedChunkFtsReadinessFromPool(
 
 /** Copy a fresh startup catalog probe recorded on `pool` into `engine`'s unscoped readiness cache (0 extra round trips). */
 export function adoptChunkFtsPoolSeed(engine: object | null | undefined, pool: object | null | undefined): void {
-  if (!engine || !pool || !Object.hasOwn(pool, POOL_STARTUP_SEED_SYM)) return;
-  const seed = (pool as PoolWithStartupSeed)[POOL_STARTUP_SEED_SYM];
+  if (!engine || !pool) return;
+  const p = pool as PoolWithStartupSeed;
+  (engine as EngineWithReadinessSlot)[CHUNK_FTS_ADOPTED_POOL_SYM] = p;
+  if (!Object.hasOwn(p, POOL_STARTUP_SEED_SYM)) return;
+  const seed = p[POOL_STARTUP_SEED_SYM];
   if (seed && (Date.now() - seed.at) <= READINESS_CACHE_TTL_MS) {
     setOwnReadiness(engine, '', seed);
   }
@@ -230,7 +235,7 @@ function setOwnReadiness(engine: object, scopeKey: string, entry: CachedProbe): 
   slot[CHUNK_FTS_INVALIDATED_SYM] = false;
 }
 
-/** Clear the cached `chunk_fts` readiness probe for `engine` and any prototype parent (e.g. txEngine -> PostgresEngine). */
+/** Clear the cached `chunk_fts` readiness probe for `engine`, any prototype parent (e.g. txEngine -> PostgresEngine), and any adopted pool seed. */
 export function invalidateChunkFtsReadiness(engine: object | null | undefined): void {
   let cur: object | null = engine ?? null;
   for (let depth = 0; cur && depth < 4; depth++) {
@@ -238,11 +243,25 @@ export function invalidateChunkFtsReadiness(engine: object | null | undefined): 
     if (Object.hasOwn(cur, CHUNK_FTS_READINESS_SYM)) {
       delete slot[CHUNK_FTS_READINESS_SYM];
     }
-
+    if (Object.hasOwn(cur, CHUNK_FTS_ADOPTED_POOL_SYM)) {
+      const pool = slot[CHUNK_FTS_ADOPTED_POOL_SYM];
+      if (pool && Object.hasOwn(pool, POOL_STARTUP_SEED_SYM)) {
+        delete pool[POOL_STARTUP_SEED_SYM];
+      }
+    }
     if (depth === 0 || Object.hasOwn(cur, CHUNK_FTS_INVALIDATED_SYM)) {
       slot[CHUNK_FTS_INVALIDATED_SYM] = true;
     }
     cur = Object.getPrototypeOf(cur);
+  }
+}
+
+const ROLE_OR_PRIVILEGE_DDL_RE = /\b(?:SET\s+(?:SESSION\s+|LOCAL\s+)?ROLE|RESET\s+(?:ROLE|ALL)|DISCARD\s+ALL|SET\s+(?:SESSION\s+)?AUTHORIZATION|set_config\s*\(\s*'role'|REVOKE\b|GRANT\b|(?:CREATE|ALTER|DROP)\s+POLICY\b|ALTER\s+TABLE\b[^;]*(?:ROW\s+LEVEL\s+SECURITY|chunk_fts)|(?:CREATE|DROP|REINDEX)\s+(?:UNIQUE\s+)?INDEX\b)/i;
+
+/** Invalidate cached `chunk_fts` readiness whenever raw SQL changes session role, privileges, RLS policies, or indexes. */
+export function maybeInvalidateChunkFtsForRawSql(engine: object | null | undefined, sql: string): void {
+  if (engine && ROLE_OR_PRIVILEGE_DDL_RE.test(sql)) {
+    invalidateChunkFtsReadiness(engine);
   }
 }
 
