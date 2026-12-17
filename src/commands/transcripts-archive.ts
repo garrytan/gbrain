@@ -16,8 +16,8 @@ import type { CliDispatchContext } from '../cli/command-table.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 
 const HELP = `Usage:
-  gbrain transcripts archive run [--dry-run] [--embed] [--quiet-minutes N] [--source S] [--json]
-  gbrain transcripts archive backfill --from YYYY-MM-DD [--to YYYY-MM-DD] [--dry-run] [--source S] [--json]
+  gbrain transcripts archive run [--dry-run] [--embed] [--quiet-minutes N] [--max-bytes N] [--source S] [--json]
+  gbrain transcripts archive backfill --from YYYY-MM-DD [--to YYYY-MM-DD] [--dry-run] [--max-bytes N] [--source S] [--json]
   gbrain transcripts archive status [--source S] [--json]
   gbrain transcripts archive adopt-legacy --dir <folder> [--dry-run | --apply] [--source S] [--json]
   gbrain transcripts archive on | off [--json]
@@ -27,6 +27,7 @@ Writes one redacted page per conversation per local day (conversations/<harness>
 (conversations/days/<day>) into the archive source (default "conversations"). On by default on a personal brain,
 where the maintenance pass runs it; "gbrain transcripts archive off" stops it, and a shared brain turns it on with
 "gbrain transcripts archive on". Backfilled pages are keyword-only until "gbrain embed --held" approves their cost.
+Pass --max-bytes N (e.g. 1gb, 2gb, up to 16gb) or set transcripts.archive.max_bytes to raise the Hermes SQLite store cap (single-file JSONL transcripts stay capped at 50 MiB).
 Guide: docs/guides/conversation-archive.md`;
 
 function flag(args: string[], name: string): string | undefined {
@@ -125,11 +126,24 @@ export async function runTranscriptsArchive(engine: BrainEngine, args: string[],
     }
     quietMinutes = parsed;
   }
+  const hasMaxBytesFlag = rest.includes('--max-bytes');
+  let maxBytes: number | undefined;
+  if (hasMaxBytesFlag) {
+    const { parseTranscriptMaxBytes } = await import('../core/transcripts/byte-cap.ts');
+    const parsed = parseTranscriptMaxBytes(flag(rest, '--max-bytes'), '--max-bytes');
+    if (!parsed.ok) {
+      const { exitCliError, usageError } = await import('../cli/cli-error.ts');
+      exitCliError(usageError(parsed.error, 'Pass a valid size such as --max-bytes 1gb or --max-bytes 2gb (up to 16gb).'), 'transcripts', { json });
+      return;
+    }
+    maxBytes = parsed.bytes;
+  }
   const makeContext = dispatch.makeContext;
   const result = await archive.runTranscriptArchive(engine, {
     mode: sub, dryRun, sourceId,
     ...(embed ? { embed: true } : {}),
     ...(quietMinutes !== undefined ? { quietMinutes } : {}),
+    ...(maxBytes !== undefined ? { maxBytes } : {}),
     ...(makeContext ? { makeContext: (source: string) => makeContext(engine, { source }) } : {}),
     ...(sub === 'backfill' ? { from: flag(rest, '--from'), to: flag(rest, '--to') } : {}),
   });
