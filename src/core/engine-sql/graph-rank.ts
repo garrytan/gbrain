@@ -35,32 +35,25 @@
  * only be live and in scope. Every value binds as a parameter; only
  * code-constant aliases and predicates are spliced.
  *
- * Cost: the readable-page predicate runs once per page (the `readable` CTE),
- * never per link row. Because `readable` is a materialized CTE of unique
- * non-null `pages.id` values and Postgres 16 has no column statistics on CTE
- * outputs, bare `JOIN readable` inflated row estimates into multi-million-row
- * cross-product plans that triggered LLVM JIT compilation, while both
- * `IN (SELECT id FROM readable)` semi-joins and plain `JOIN`/`LEFT JOIN`
- * against `readable`, `fold`, `retired`, or `ident` can collapse into
- * quadratic `Nested Loop` rescans whenever a filtered side estimates ~1 row
- * (scoped remote queries, unanalyzed sources, or rare/unanalyzed `link_type` /
- * `entity_identities` rows). `retired` scans `pages` directly; `chain` and
- * `fold` resolve each hop and target through a two-stage `JOIN LATERAL` whose
- * inner `LIMIT 1` subquery predicates only on the unique `(source_id, slug)` key
- * before applying visibility and retirement filters, so stale or missing
- * `pages` statistics cannot invert join order into quadratic `Nested Loop`
- * rescans of `chain`. `ident` short-circuits on `EXISTS (SELECT 1 FROM
- * readable)`, fences `entity_identities` against `readable`, and resolves
- * canonical targets via a single `MAX(...) OVER (PARTITION BY entity_id)` window
- * pass (no self-join). `links_from`, `links_both`, remote `links_ok`,
- * `folded_from`, `folded`, `edges_from`, and `edges` stage every CTE join as a
- * `FULL JOIN` behind an `OFFSET 0` fence—against `(SELECT DISTINCT id FROM
- * readable)` for bounded PG 16 row estimates—restricting those stages to
- * symmetric, spill-capable `Hash Full Join` or `Merge Full Join` because
- * PostgreSQL has no `Nested Loop Full Join`. `links_from` also short-circuits
- * via an `EXISTS (SELECT 1 FROM readable)` InitPlan when no pages are readable.
- * Both the ranking statement and remote coverage check run with Postgres JIT
- * disabled.
+ * Cost: the readable-page predicate, retirement check, redirect target, fold
+ * reason, and entity-type predicate run once per page in the materialized
+ * `readable` CTE—never per link row and never rescanned on `pages` in
+ * `retired`, `chain`, `fold`, `d`, or the final `SELECT`. Because Postgres 16
+ * has no column statistics on CTE outputs, bare `JOIN readable` inflated row
+ * estimates into multi-million-row cross-product plans that triggered LLVM JIT
+ * compilation, while both `IN (SELECT id FROM readable)` semi-joins and plain
+ * `JOIN`/`LEFT JOIN` against `readable`, `retired`, `chain`, `fold`, `ident`,
+ * or `edges` can collapse into quadratic `Nested Loop` rescans whenever a
+ * filtered or unanalyzed side estimates ~1 row. Every CTE join (`hop2`..`hop5`,
+ * `fold`, `ident`, `links_from`, `links_both`, remote `links_ok`, `folded_from`,
+ * `folded`, `edges_from`, `edges`, `d`, and the final `fold_summary` join) is
+ * staged as a `FULL JOIN` behind an `OFFSET 0` fence against a `DISTINCT` /
+ * `DISTINCT ON` key projection—bounding PG 16 row estimates and restricting
+ * every stage to symmetric, spill-capable `Hash Full Join` or `Merge Full Join`
+ * because PostgreSQL has no `Nested Loop Full Join`. InitPlan `EXISTS` guards
+ * short-circuit `links_from`, `ident`, `fold`, `d`, and `fold_summary` when
+ * their driving CTE is empty. Both the ranking statement and remote coverage
+ * check run with Postgres JIT disabled.
  */
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { entityTypePredicateSql, type EntityTypeFilter } from '../schema-pack/entity-types.ts';
@@ -102,38 +95,25 @@ export interface RankEntityRow {
 }
 
 const RANK_KEYS = { in: 'd.inbound', out: 'd.outbound', both: '(d.inbound + d.outbound)' } as const;
-const PAGE_ALIASES = { vp: 'vp', rp: 'rp', nx: 'nx', t: 't' } as const;
-type PageAlias = keyof typeof PAGE_ALIASES;
+const FINAL_RANK_KEYS = { in: 's.inbound', out: 's.outbound', both: '(s.inbound + s.outbound)' } as const;
+const _ASSERT_FIVE_RETIREMENT_HOPS: 5 = MAX_RETIREMENT_HOPS;
+void _ASSERT_FIVE_RETIREMENT_HOPS;
 
-/** The redirect field of `rp` or `nx` as a slug: [[people/x|X]], people/x.md and /people/x read people/x (resolve.ts redirectSlug). */
-const REDIRECT_TARGET_SQL = {
-  rp: "regexp_replace(regexp_replace(btrim(split_part(regexp_replace(regexp_replace("
-    + "COALESCE(NULLIF(btrim(rp.frontmatter->>'superseded_by'), ''), NULLIF(btrim(rp.frontmatter->>'merged_into'), ''), ''),"
-    + " '^\\[\\[', ''), '\\]\\]$', ''), '|', 1)), '\\.md$', '', 'i'), '^/+', '')",
-  nx: "regexp_replace(regexp_replace(btrim(split_part(regexp_replace(regexp_replace("
-    + "COALESCE(NULLIF(btrim(nx.frontmatter->>'superseded_by'), ''), NULLIF(btrim(nx.frontmatter->>'merged_into'), ''), ''),"
-    + " '^\\[\\[', ''), '\\]\\]$', ''), '|', 1)), '\\.md$', '', 'i'), '^/+', '')",
-} as const;
+/** The redirect field of `vp` as a slug: [[people/x|X]], people/x.md and /people/x read people/x (resolve.ts redirectSlug). */
+const REDIRECT_TARGET_SQL = "regexp_replace(regexp_replace(btrim(split_part(regexp_replace(regexp_replace("
+  + "COALESCE(NULLIF(btrim(vp.frontmatter->>'superseded_by'), ''), NULLIF(btrim(vp.frontmatter->>'merged_into'), ''), ''),"
+  + " '^\\[\\[', ''), '\\]\\]$', ''), '|', 1)), '\\.md$', '', 'i'), '^/+', '')";
 
-const FOLD_REASON_SQL = "CASE WHEN btrim(COALESCE(rp.frontmatter->>'superseded_by', '')) <> '' THEN 'superseded_by' ELSE 'merged_into' END";
+const FOLD_REASON_SQL = "CASE WHEN btrim(COALESCE(vp.frontmatter->>'superseded_by', '')) <> '' THEN 'superseded_by' ELSE 'merged_into' END";
 
-/** Per-page visibility predicate (liveness, rederive-hide, quarantine, privacy) for a page already known to be in a readable source. */
-function pageVisibilitySql(alias: PageAlias, opts: Pick<RankEntitiesStatementOpts, 'remote'>): SqlFragment {
-  const col = trustedSql(PAGE_ALIASES[alias]);
-  const live = sqlFragment`${col}.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', alias))}`;
+/** Full readable-page predicate (visibility + source scope + unarchived source when remote) on `vp`. */
+function readablePageSql(opts: Pick<RankEntitiesStatementOpts, 'sourceIds' | 'remote'>): SqlFragment {
+  const scope = opts.sourceIds ? sqlFragment` AND vp.source_id = ANY(${opts.sourceIds}::text[])` : sqlFragment``;
+  const live = sqlFragment`vp.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'vp'))}${scope}`;
   if (!opts.remote) return live;
-  const privacy = opts.remote.excludePrivate ? trustedSql(` AND ${privatePagesFilterForCaller(alias)}`) : sqlFragment``;
-  return sqlFragment`${live} AND ${trustedSql(quarantineFilterFragment(alias))}${privacy}`;
-}
-
-/** Full readable-page predicate (visibility + source scope + unarchived source when remote) on `alias`. */
-function readablePageSql(opts: Pick<RankEntitiesStatementOpts, 'sourceIds' | 'remote'>, alias: 'vp' | 'rp' = 'vp'): SqlFragment {
-  const col = trustedSql(PAGE_ALIASES[alias]);
-  const scope = opts.sourceIds ? sqlFragment` AND ${col}.source_id = ANY(${opts.sourceIds}::text[])` : sqlFragment``;
-  const vis = sqlFragment`${pageVisibilitySql(alias, opts)}${scope}`;
-  if (!opts.remote) return vis;
-  return sqlFragment`${vis}
-      AND EXISTS (SELECT 1 FROM sources rank_source WHERE rank_source.id = ${col}.source_id AND NOT rank_source.archived)`;
+  const privacy = opts.remote.excludePrivate ? trustedSql(` AND ${privatePagesFilterForCaller('vp')}`) : sqlFragment``;
+  return sqlFragment`${live} AND ${trustedSql(quarantineFilterFragment('vp'))}${privacy}
+      AND EXISTS (SELECT 1 FROM sources rank_source WHERE rank_source.id = vp.source_id AND NOT rank_source.archived)`;
 }
 
 /**
@@ -177,51 +157,98 @@ export function rankEntitiesStatement(opts: RankEntitiesStatementOpts): { text: 
        WHERE NOT EXISTS (SELECT 1 FROM pages og WHERE og.id = l.origin_page_id AND NOT ${trustedSql(rederiveHiddenSql('pages', 'og'))})
     )`;
   const key = trustedSql(RANK_KEYS[opts.direction]);
+  const finalKey = trustedSql(FINAL_RANK_KEYS[opts.direction]);
   return renderFragment(sqlFragment`
-    WITH RECURSIVE readable AS MATERIALIZED (
-      SELECT vp.id FROM pages vp WHERE ${readablePageSql(opts)}
+    WITH readable AS MATERIALIZED (
+      SELECT vp.id, vp.source_id, vp.slug, vp.title, vp.type,
+             (${trustedSql(retiredPageSql('vp'))}) AS is_retired,
+             ${trustedSql(REDIRECT_TARGET_SQL)} AS target_slug,
+             ${trustedSql(FOLD_REASON_SQL)} AS fold_reason,
+             (${entityTypePredicateSql('vp', opts.types)}) AS matches_type
+        FROM pages vp
+       WHERE ${readablePageSql(opts)}
     ),
     retired AS MATERIALIZED (
-      SELECT rp.id, rp.source_id, ${trustedSql(REDIRECT_TARGET_SQL.rp)} AS target_slug
-        FROM pages rp
-       WHERE ${readablePageSql(opts, 'rp')}
-         AND ${trustedSql(retiredPageSql('rp'))}
+      SELECT r.id, r.source_id, r.slug, r.target_slug, r.fold_reason
+        FROM readable r
+       WHERE r.is_retired AND r.target_slug <> ''
+    ),
+    retired_lookup AS (
+      SELECT DISTINCT ON (r.source_id, r.slug) r.source_id, r.slug, r.target_slug
+        FROM retired r
+       ORDER BY r.source_id, r.slug
+    ),
+    hop1 AS (
+      SELECT r.id AS start_id, r.source_id, r.slug AS retired_slug, r.fold_reason, r.target_slug, 1 AS hop
+        FROM retired r
+    ),
+    hop2 AS (
+      SELECT s.start_id, s.source_id, s.retired_slug, s.fold_reason, s.target_slug, 2 AS hop
+        FROM (
+          SELECT h.start_id, h.source_id, h.retired_slug, h.fold_reason, r.target_slug
+            FROM hop1 h
+            FULL JOIN retired_lookup r ON r.source_id = h.source_id AND r.slug = h.target_slug
+           OFFSET 0
+        ) s
+       WHERE s.start_id IS NOT NULL AND s.target_slug IS NOT NULL
+    ),
+    hop3 AS (
+      SELECT s.start_id, s.source_id, s.retired_slug, s.fold_reason, s.target_slug, 3 AS hop
+        FROM (
+          SELECT h.start_id, h.source_id, h.retired_slug, h.fold_reason, r.target_slug
+            FROM hop2 h
+            FULL JOIN retired_lookup r ON r.source_id = h.source_id AND r.slug = h.target_slug
+           OFFSET 0
+        ) s
+       WHERE s.start_id IS NOT NULL AND s.target_slug IS NOT NULL
+    ),
+    hop4 AS (
+      SELECT s.start_id, s.source_id, s.retired_slug, s.fold_reason, s.target_slug, 4 AS hop
+        FROM (
+          SELECT h.start_id, h.source_id, h.retired_slug, h.fold_reason, r.target_slug
+            FROM hop3 h
+            FULL JOIN retired_lookup r ON r.source_id = h.source_id AND r.slug = h.target_slug
+           OFFSET 0
+        ) s
+       WHERE s.start_id IS NOT NULL AND s.target_slug IS NOT NULL
+    ),
+    hop5 AS (
+      SELECT s.start_id, s.source_id, s.retired_slug, s.fold_reason, s.target_slug, 5 AS hop
+        FROM (
+          SELECT h.start_id, h.source_id, h.retired_slug, h.fold_reason, r.target_slug
+            FROM hop4 h
+            FULL JOIN retired_lookup r ON r.source_id = h.source_id AND r.slug = h.target_slug
+           OFFSET 0
+        ) s
+       WHERE s.start_id IS NOT NULL AND s.target_slug IS NOT NULL
     ),
     chain AS (
-      SELECT r.id AS start_id, r.source_id, r.target_slug, 1 AS hop FROM retired r WHERE r.target_slug <> ''
+      SELECT start_id, source_id, retired_slug, fold_reason, target_slug, hop FROM hop1
       UNION ALL
-      SELECT c.start_id, c.source_id, nx.target_slug, c.hop + 1
-        FROM chain c
-        JOIN LATERAL (
-          SELECT nx.source_id, nx.slug, ${trustedSql(REDIRECT_TARGET_SQL.nx)} AS target_slug
-            FROM (
-              SELECT p.id, p.source_id, p.slug, p.type, p.deleted_at, p.frontmatter, p.page_readers, p.folder_rule_ids
-                FROM pages p
-               WHERE p.source_id = c.source_id AND p.slug = c.target_slug
-               LIMIT 1
-            ) nx
-           WHERE ${pageVisibilitySql('nx', opts)}
-             AND ${trustedSql(retiredPageSql('nx'))}
-             AND ${trustedSql(REDIRECT_TARGET_SQL.nx)} <> ''
-        ) nx ON nx.source_id = c.source_id AND nx.slug = c.target_slug
-       WHERE c.hop < ${MAX_RETIREMENT_HOPS}::int
+      SELECT start_id, source_id, retired_slug, fold_reason, target_slug, hop FROM hop2
+      UNION ALL
+      SELECT start_id, source_id, retired_slug, fold_reason, target_slug, hop FROM hop3
+      UNION ALL
+      SELECT start_id, source_id, retired_slug, fold_reason, target_slug, hop FROM hop4
+      UNION ALL
+      SELECT start_id, source_id, retired_slug, fold_reason, target_slug, hop FROM hop5
     ),
     fold AS MATERIALIZED (
-      SELECT DISTINCT ON (c.start_id) c.start_id AS retired_id, t.id AS target_id
-        FROM chain c
-        JOIN LATERAL (
-          SELECT t.id, t.source_id, t.slug
-            FROM (
-              SELECT p.id, p.source_id, p.slug, p.type, p.deleted_at, p.frontmatter, p.page_readers, p.folder_rule_ids
-                FROM pages p
-               WHERE p.source_id = c.source_id AND p.slug = c.target_slug
-               LIMIT 1
-            ) t
-           WHERE t.id <> c.start_id
-             AND ${pageVisibilitySql('t', opts)}
-             AND NOT ${trustedSql(retiredPageSql('t'))}
-        ) t ON t.source_id = c.source_id AND t.slug = c.target_slug
-       ORDER BY c.start_id, c.hop
+      SELECT DISTINCT ON (s.start_id) s.start_id AS retired_id, s.target_id, s.retired_slug, s.fold_reason
+        FROM (
+          SELECT c.start_id, c.retired_slug, c.fold_reason, c.hop, t.id AS target_id
+            FROM chain c
+            FULL JOIN (
+              SELECT DISTINCT ON (r.source_id, r.slug) r.id, r.source_id, r.slug
+                FROM readable r
+               WHERE EXISTS (SELECT 1 FROM retired)
+                 AND NOT r.is_retired
+               ORDER BY r.source_id, r.slug
+            ) t ON t.source_id = c.source_id AND t.slug = c.target_slug
+           OFFSET 0
+        ) s
+       WHERE s.start_id IS NOT NULL AND s.target_id IS NOT NULL AND s.target_id <> s.start_id
+       ORDER BY s.start_id, s.hop
     ),
     ident AS MATERIALIZED (
       SELECT w.page_id AS member_id, w.target_id
@@ -320,24 +347,55 @@ export function rankEntitiesStatement(opts: RankEntitiesStatementOpts): { text: 
       SELECT e.src AS node, e.dst AS other, 0 AS inb, 1 AS outb FROM edges e WHERE e.src <> e.dst
     ),
     d AS (
-      SELECT x.node, sum(x.inb)::int AS inbound, sum(x.outb)::int AS outbound, count(DISTINCT x.other)::int AS neighbors
-        FROM ends x
-        JOIN pages p ON p.id = x.node
-       WHERE ${entityTypePredicateSql('p', opts.types)}
-       GROUP BY x.node
+      SELECT s.node, s.slug, s.title, s.type, s.source_id,
+             sum(s.inb)::int AS inbound, sum(s.outb)::int AS outbound, count(DISTINCT s.other)::int AS neighbors
+        FROM (
+          SELECT x.node, x.other, x.inb, x.outb,
+                 p.id AS p_id, p.slug, p.title, p.type, p.source_id
+            FROM ends x
+            FULL JOIN (
+              SELECT DISTINCT ON (r.id) r.id, r.slug, r.title, r.type, r.source_id
+                FROM readable r
+               WHERE EXISTS (SELECT 1 FROM edges)
+                 AND r.matches_type
+               ORDER BY r.id
+            ) p ON p.id = x.node
+           OFFSET 0
+        ) s
+       WHERE s.node IS NOT NULL AND s.p_id IS NOT NULL
+       GROUP BY s.node, s.slug, s.title, s.type, s.source_id
+    ),
+    top_d AS MATERIALIZED (
+      SELECT d.node, d.slug, d.title, d.type, d.source_id, d.inbound, d.outbound, d.neighbors
+        FROM d
+       WHERE ${key} > 0
+       ORDER BY ${key} DESC, d.slug COLLATE "C", d.source_id COLLATE "C"
+       LIMIT ${opts.limit}::int
+    ),
+    fold_summary AS (
+      SELECT f.target_id,
+             count(*)::int AS folded_total,
+             jsonb_agg(jsonb_build_object('slug', f.retired_slug, 'reason', f.fold_reason) ORDER BY f.retired_slug COLLATE "C")
+               FILTER (WHERE f.rn <= ${opts.foldedCap}::int) AS folded
+        FROM (
+          SELECT target_id, retired_slug, fold_reason,
+                 row_number() OVER (PARTITION BY target_id ORDER BY retired_slug COLLATE "C") AS rn
+            FROM fold
+           WHERE EXISTS (SELECT 1 FROM top_d)
+        ) f
+       GROUP BY f.target_id
     )
-    SELECT p.slug, p.title, p.type, p.source_id, d.inbound, d.outbound, d.neighbors,
-           (SELECT count(*)::int FROM fold f WHERE f.target_id = p.id) AS folded_total,
-           (SELECT jsonb_agg(jsonb_build_object('slug', fx.slug, 'reason', fx.reason) ORDER BY fx.slug COLLATE "C")
-              FROM (SELECT rp.slug, ${trustedSql(FOLD_REASON_SQL)} AS reason
-                      FROM fold f JOIN pages rp ON rp.id = f.retired_id
-                     WHERE f.target_id = p.id
-                     ORDER BY rp.slug COLLATE "C"
-                     LIMIT ${opts.foldedCap}::int) fx) AS folded
-      FROM d
-      JOIN pages p ON p.id = d.node
-     WHERE ${key} > 0
-     ORDER BY ${key} DESC, p.slug COLLATE "C", p.source_id COLLATE "C"
-     LIMIT ${opts.limit}::int
+    SELECT s.slug, s.title, s.type, s.source_id, s.inbound, s.outbound, s.neighbors,
+           COALESCE(s.folded_total, 0)::int AS folded_total,
+           s.folded
+      FROM (
+        SELECT td.node, td.slug, td.title, td.type, td.source_id, td.inbound, td.outbound, td.neighbors,
+               fs.folded_total, fs.folded
+          FROM top_d td
+          FULL JOIN fold_summary fs ON fs.target_id = td.node
+         OFFSET 0
+      ) s
+     WHERE s.node IS NOT NULL
+     ORDER BY ${finalKey} DESC, s.slug COLLATE "C", s.source_id COLLATE "C"
   `);
 }

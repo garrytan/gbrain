@@ -157,7 +157,7 @@ function readsCte(node: PlanNode, names: ReadonlySet<string>): boolean {
 }
 
 const READABLE_CTES = new Set(['readable']);
-const GRAPH_AUX_CTES = new Set(['readable', 'retired', 'chain', 'fold', 'ident']);
+const GRAPH_AUX_CTES = new Set(['readable', 'retired', 'retired_lookup', 'hop1', 'hop2', 'hop3', 'hop4', 'hop5', 'chain', 'fold', 'fold_summary', 'ident', 'edges', 'top_d']);
 
 function readableScanWork(node: PlanNode): number {
   const isWorkNode = (node['Node Type'] === 'CTE Scan' && node['CTE Name'] === 'readable')
@@ -809,6 +809,14 @@ for (const backend of testBackends()) {
              FROM generate_series(1, 120) AS i`,
           [staleSrc],
         );
+        // Dangling retired stubs whose targets do not exist (repro for btree-height source_id-only index scan under stale stats).
+        await freshEngine.executeRaw(
+          `INSERT INTO pages (source_id, slug, type, title, compiled_truth, frontmatter)
+           SELECT $1, 'people/dangling-stub-' || i, 'person', 'Dangling ' || i, 'body',
+                  jsonb_build_object('canonical', false, 'superseded_by', 'people/does-not-exist-' || i)
+             FROM generate_series(1, 120) AS i`,
+          [staleSrc],
+        );
         await freshEngine.executeRaw(
           `INSERT INTO links (from_page_id, to_page_id, link_type, link_source)
            SELECT a.id, b.id, 'references', 'markdown'
@@ -833,16 +841,24 @@ for (const backend of testBackends()) {
       });
 
       test('never flips chain/fold into Nested Loop CTE rescans and empty scopes short-circuit', async () => {
-        for (const [sourceIds, remote] of [
-          [undefined, undefined],
-          [undefined, { excludePrivate: true }],
-          [[staleSrc], { excludePrivate: true }],
-          [['no-such-source'], { excludePrivate: true }],
+        const totalScans = (node: PlanNode, rel: string): number => {
+          const own = node['Relation Name'] === rel ? (node['Actual Loops'] ?? 0) : 0;
+          return own + (node.Plans ?? []).reduce((sum, c) => sum + totalScans(c, rel), 0);
+        };
+
+        for (const [sourceIds, linkType, remote] of [
+          [undefined, undefined, undefined],
+          [undefined, undefined, { excludePrivate: true }],
+          [[staleSrc], undefined, { excludePrivate: true }],
+          [[staleSrc], 'references', undefined],
+          [[staleSrc], 'references', { excludePrivate: true }],
+          [['no-such-source'], undefined, { excludePrivate: true }],
         ] as const) {
           const opts: RankEntitiesStatementOpts = {
             direction: 'in',
             types: { types: ['person', 'company'], per_source: [] },
             ...(sourceIds ? { sourceIds: [...sourceIds] } : {}),
+            ...(linkType ? { linkType } : {}),
             includeMentions: false,
             limit: 20,
             foldedCap: 10,
@@ -856,16 +872,16 @@ for (const backend of testBackends()) {
           );
           const plan = parseExplain(planRow!['QUERY PLAN'])[0]!.Plan;
           expect(nestedLoopOverReadableCount(plan)).toBe(0);
+          if (remote) {
+            // Remote queries evaluate readablePageSql once: pages is scanned at most once (zero extra scans in retired/chain/fold/d).
+            expect(totalScans(plan, 'pages')).toBeLessThanOrEqual(1);
+          }
 
           if (sourceIds?.[0] === 'no-such-source') {
             // Empty scope must short-circuit links and entity_identities scans (0 loops / never executed).
-            const totalScans = (node: PlanNode, rel: string): number => {
-              const own = node['Relation Name'] === rel ? (node['Actual Loops'] ?? 0) : 0;
-              return own + (node.Plans ?? []).reduce((sum, c) => sum + totalScans(c, rel), 0);
-            };
             expect(totalScans(plan, 'links')).toBe(0);
             expect(totalScans(plan, 'entity_identities')).toBe(0);
-          } else if (sourceIds?.[0] === staleSrc) {
+          } else if (sourceIds?.[0] === staleSrc && !linkType) {
             const legacy = legacyRankEntitiesStatement(opts);
             const [curRows, legRows] = await Promise.all([
               freshEngine.executeRaw<RankEntityRow>(stmt.text, stmt.params, { jitOff: true }),
@@ -884,7 +900,7 @@ for (const backend of testBackends()) {
         const execute = engine.executeRaw.bind(engine);
         const spy = Object.assign(Object.create(engine), {
           executeRaw: <T>(sql: string, params?: unknown[], opts?: { timeoutMs?: number; jitOff?: boolean }) => {
-            if (sql.includes('WITH RECURSIVE readable AS MATERIALIZED')) {
+            if (sql.includes('AS folded_total')) {
               calls.push({ remote, kind: 'rank', opts });
             } else if (sql.includes('AS link_behind')) {
               calls.push({ remote, kind: 'coverage', opts });
