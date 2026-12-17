@@ -767,6 +767,8 @@ test/migration-persistence-foreground-committed-index.test.ts
 test/migration-persistence-request-id-index.test.ts
 test/migration-persistence-request-slug-index.test.ts
 test/migration-persistence-request-window-indexes.test.ts
+test/minions-delay-clock-skew.test.ts
+test/minions-job-deadline-clock-skew.test.ts
 test/mirror-keep-deleted.test.ts
 test/mirror-readonly-write-through-7098.test.ts
 test/moved-pages-gst2584.test.ts

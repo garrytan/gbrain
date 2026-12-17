@@ -36,7 +36,7 @@ export async function recoverCommittedClaim(
       `UPDATE minion_jobs
        SET lock_until = now() + (COALESCE(lock_duration_ms, $1)::double precision * interval '1 millisecond'), updated_at = now()
        WHERE queue = $2 AND status = 'active' AND lock_token = $3 AND lock_until > now()
-       RETURNING *`,
+       RETURNING *, now() AS db_now`,
       [lockDurationMs, queue, lockToken],
     );
     return row ? rowToMinionJob(row) : null;

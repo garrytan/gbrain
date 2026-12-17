@@ -32,7 +32,7 @@ import { authorizeJobExecution, withSubmissionAuthority } from './submission-aut
 
 import type { BrainEngine } from '../engine.ts';
 import { MinionQueue } from './queue.ts';
-import type { MinionHandler } from './types.ts';
+import { deadlineOnLocalClock, type MinionHandler } from './types.ts';
 import { buildJobContext } from './job-context.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { runWithJobSpend } from './spend-authorization.ts';
@@ -155,6 +155,7 @@ export async function runChildJobEntry(
   }
 
   try {
+    if (job.timeout_at) job.timeout_at = deadlineOnLocalClock(job.timeout_at, await engine.readDatabaseClock());
     const context = buildJobContext(
       engine,
       queue,

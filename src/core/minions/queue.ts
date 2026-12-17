@@ -273,7 +273,6 @@ export class MinionQueue {
     await this.ensureSchema();
 
     const childStatus: MinionJobStatus = opts?.delay ? 'delayed' : 'waiting';
-    const delayUntil = opts?.delay ? new Date(Date.now() + opts.delay) : null;
     const maxSpawnDepth = opts?.max_spawn_depth ?? this.maxSpawnDepth;
 
     // Admission policy (param-coalescing + name-global quota). Resolved
@@ -343,7 +342,7 @@ export class MinionQueue {
         backoff_type: opts?.backoff_type ?? 'exponential',
         backoff_delay: opts?.backoff_delay ?? 1000,
         backoff_jitter: opts?.backoff_jitter ?? 0.2,
-        delay_until: delayUntil?.toISOString() ?? null,
+        delay_ms: opts?.delay || null,
         parent_job_id: opts?.parent_job_id ?? null,
         on_child_fail: opts?.on_child_fail ?? 'fail_parent',
         max_children: opts?.max_children ?? null,
@@ -1220,7 +1219,7 @@ export class MinionQueue {
          FOR UPDATE SKIP LOCKED
          LIMIT 1
        )
-       RETURNING *`,
+       RETURNING *, now() AS db_now`,
       params,
     );
     return rows.length > 0 ? rowToMinionJob(rows[0]) : null;

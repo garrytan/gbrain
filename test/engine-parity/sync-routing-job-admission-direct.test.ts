@@ -37,7 +37,7 @@ async function admit(engine: BrainEngine, name: string, data: Record<string, unk
   const spec: AdmitJobSpec = {
     insert: {
       name, queue: 'default', status: 'waiting', priority: 0, data, max_attempts: 3, backoff_type: 'exponential', backoff_delay: 1000,
-      backoff_jitter: 0.2, delay_until: null, parent_job_id: null, on_child_fail: 'fail_parent', max_children: null, timeout_ms: null,
+      backoff_jitter: 0.2, delay_ms: null, parent_job_id: null, on_child_fail: 'fail_parent', max_children: null, timeout_ms: null,
       lock_duration_ms: null, remove_on_complete: false, remove_on_fail: false, idempotency_key: null, quiet_hours: null, stagger_key: null,
       private_queue_owner_job_id: null, private_queue_owner_token: null, private_queue_lease_until: null,
       submission_authority: APPLICATION_AUTHORITY, spend_authorization: null, max_stalled: null, ...over.insert,
