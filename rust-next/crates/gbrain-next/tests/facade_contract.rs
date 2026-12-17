@@ -2579,7 +2579,8 @@ See [[target]]",
     );
     drop(deg);
 
-    // 6. ro_poisoned enforces rust_next_kernel_poisoned across ALL public methods, doctor() still returns Ok(poisoned=true), and Drop re-stamps poison.marker + .dirty.marker.
+    // 6. ro_poisoned enforces rust_next_kernel_poisoned across ALL public methods, alerts concurrent ReadOnly handles immediately,
+    // doctor() returns Ok(poisoned=true), and RoPoisonPreDropGuard writes poison.marker BEFORE Storage::drop releases .gbrain-owner.lock.
     let pdir = tempdir().unwrap();
     let pbrain = Brain::open(pdir.path(), OpenOptions::default()).unwrap();
     let ploc = pbrain.local();
@@ -2593,7 +2594,8 @@ See [[p2]]",
     .unwrap();
     ploc.put_page(PutPageRequest::new(src("notes"), slug("p2"), "P2", "# P2"))
         .unwrap();
-    // Truncate store.redb in place so ro_db.begin_read() fails and latches ro_poisoned while Storage::is_poisoned() is still false.
+    let concurrent_ro = Brain::open(pdir.path(), OpenOptions::read_only()).unwrap();
+    // Truncate store.redb in place so ro_db.begin_read() fails and latches ro_poisoned.
     fs::OpenOptions::new()
         .write(true)
         .truncate(true)
@@ -2606,7 +2608,16 @@ See [[p2]]",
         "rust_next_kernel_poisoned"
     );
     assert!(pbrain.is_poisoned());
-    // Simulate marker write failure during disk fault by deleting poison.marker before testing doctor & drop.
+    assert_eq!(
+        concurrent_ro
+            .local()
+            .list_pages(None, None, false, 10)
+            .unwrap_err()
+            .code(),
+        "rust_next_kernel_poisoned"
+    );
+    drop(concurrent_ro);
+    // Simulate marker write failure during disk fault by deleting poison.marker before testing doctor & pre-drop retry under lock.
     let _ = fs::remove_file(
         pdir.path()
             .join(gbrain_next_storage::POISON_MARKER_FILE_NAME),
@@ -2709,10 +2720,61 @@ See [[p2]]",
         pdir.path()
             .join(gbrain_next_storage::POISON_MARKER_FILE_NAME)
             .exists()
+            || pdir
+                .path()
+                .join(gbrain_next_storage::DIRTY_MARKER_FILE_NAME)
+                .exists()
     );
-    assert!(
-        pdir.path()
-            .join(gbrain_next_storage::DIRTY_MARKER_FILE_NAME)
-            .exists()
-    );
+}
+
+#[test]
+fn pass6_degraded_index_propagates_store_corrupt_and_rw_ignores_flag() {
+    let dir = tempdir().unwrap();
+    {
+        let b = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        b.local()
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("p1"),
+                "Alpha",
+                "# Alpha",
+            ))
+            .unwrap();
+    }
+
+    // 1. ReadWrite with with_degraded_index(true) MUST NOT silently open degraded when CURRENT is corrupt; it rebuilds synchronously.
+    fs::write(dir.path().join("CURRENT"), b"{corrupt").unwrap();
+    {
+        let rw = Brain::open(dir.path(), OpenOptions::default().with_degraded_index(true)).unwrap();
+        let doc = rw.doctor().unwrap();
+        assert!(
+            doc.ok,
+            "ReadWrite must rebuild corrupt index, not stay degraded"
+        );
+        assert!(
+            rw.local()
+                .search(&SearchRequest::new("Alpha", 5))
+                .unwrap()
+                .hits
+                .iter()
+                .any(|h| h.slug.as_str() == "p1")
+        );
+    }
+
+    // 2. ReadOnly with with_degraded_index(true) MUST propagate StorageError::StoreCorrupt (e.g. corrupt INDEX_LOG row) rather than swallowing it as lexical_index degraded.
+    {
+        let db = redb::Database::open(dir.path().join("store.redb")).unwrap();
+        let tx = db.begin_write().unwrap();
+        {
+            let mut tbl = tx.open_table(gbrain_next_storage::INDEX_LOG).unwrap();
+            tbl.insert(999_u64, &b"\xff\xff\xff\xff"[..]).unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    let err = Brain::open(
+        dir.path(),
+        OpenOptions::read_only().with_degraded_index(true),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), "rust_next_store_corrupt");
 }

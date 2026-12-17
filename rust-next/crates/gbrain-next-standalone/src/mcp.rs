@@ -475,8 +475,18 @@ impl Drop for WorkerSlotGuard {
     }
 }
 #[cfg(unix)]
+fn unlink_if_owned(path: &Path, sock_id: (u64, u64)) {
+    use std::os::unix::fs::MetadataExt as _;
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && (meta.dev(), meta.ino()) == sock_id
+    {
+        let _ = std::fs::remove_file(path);
+    }
+}
+#[cfg(unix)]
 struct UdsOwnerGuard {
     path: std::path::PathBuf,
+    sock_id: (u64, u64),
     shutdown: Arc<AtomicBool>,
     workers: Arc<Mutex<Vec<JoinHandle<()>>>>,
     handle: Option<JoinHandle<()>>,
@@ -484,8 +494,8 @@ struct UdsOwnerGuard {
 #[cfg(unix)]
 impl Drop for UdsOwnerGuard {
     fn drop(&mut self) {
-        // Unlink .gbrain-owner.sock first so new clients fail fast with ENOENT instead of queuing into a dying socket.
-        let _ = std::fs::remove_file(&self.path);
+        // Unlink .gbrain-owner.sock only if it still refers to our (dev, ino), never a successor owner's socket.
+        unlink_if_owned(&self.path, self.sock_id);
         self.shutdown.store(true, Ordering::Release);
         if let Some(h) = self.handle.take() {
             let _ = h.join();
@@ -568,7 +578,7 @@ fn spawn_uds_listener(
     brain: Arc<Brain>,
     shutdown: Arc<AtomicBool>,
 ) -> Result<UdsOwnerGuard, Error> {
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     use std::os::unix::net::UnixListener;
     let dir = brain.dir();
     let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
@@ -594,41 +604,53 @@ fn spawn_uds_listener(
         let _ = std::fs::remove_file(&tmp);
         return Err(e.into());
     }
+    let tmp_meta = match std::fs::symlink_metadata(&tmp) {
+        Ok(m) => m,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(Error::io("uds metadata", e.to_string()));
+        }
+    };
+    let sock_id = (tmp_meta.dev(), tmp_meta.ino());
     if let Err(e) = std::fs::rename(&tmp, &sp) {
         let _ = std::fs::remove_file(&tmp);
         return Err(Error::io("uds rename", e.to_string()));
     }
-    lis.set_nonblocking(true)?;
+    if let Err(e) = lis.set_nonblocking(true) {
+        unlink_if_owned(&sp, sock_id);
+        return Err(e.into());
+    }
     let (sh, active) = (Arc::clone(&shutdown), Arc::new(AtomicUsize::new(0)));
     let workers: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
     let workers_guard = Arc::clone(&workers);
-    let handle = std::thread::spawn(move || {
-        let reply_busy = |mut st: std::os::unix::net::UnixStream, msg: &str| {
-            let _ = st.set_nonblocking(false);
-            let _ = st.set_write_timeout(Some(Duration::from_millis(200)));
-            let _ = write_json(
-                &mut st,
-                &mcp_err(&Value::Null, &Error::owner_unavailable(msg, false)),
-            );
-        };
-        while !sh.load(Ordering::Acquire) {
-            match lis.accept() {
-                Ok((st, _)) => {
-                    let prev = active.fetch_add(1, Ordering::AcqRel);
-                    if prev >= MAX_UDS_WORKERS {
-                        active.fetch_sub(1, Ordering::AcqRel);
-                        reply_busy(st, "owner worker pool saturated");
-                        continue;
-                    }
-                    let (b, sh_w, slot_guard) = (
-                        Arc::clone(&brain),
-                        Arc::clone(&sh),
-                        WorkerSlotGuard {
-                            active: Arc::clone(&active),
-                        },
+    let handle =
+        match std::thread::Builder::new()
+            .name("gbrain-uds-accept".into())
+            .spawn(move || {
+                let reply_busy = |mut st: std::os::unix::net::UnixStream, msg: &str| {
+                    let _ = st.set_nonblocking(false);
+                    let _ = st.set_write_timeout(Some(Duration::from_millis(200)));
+                    let _ = write_json(
+                        &mut st,
+                        &mcp_err(&Value::Null, &Error::owner_unavailable(msg, false)),
                     );
-                    let jh = std::thread::spawn(move || {
-                        let _guard = slot_guard;
+                };
+                while !sh.load(Ordering::Acquire) {
+                    match lis.accept() {
+                        Ok((st, _)) => {
+                            let prev = active.fetch_add(1, Ordering::AcqRel);
+                            if prev >= MAX_UDS_WORKERS {
+                                active.fetch_sub(1, Ordering::AcqRel);
+                                reply_busy(st, "owner worker pool saturated");
+                                continue;
+                            }
+                            let st_busy = st.try_clone().ok();
+                            let (b, sh_w, act_w) =
+                                (Arc::clone(&brain), Arc::clone(&sh), Arc::clone(&active));
+                            let Ok(jh) = std::thread::Builder::new()
+                            .name("gbrain-uds-worker".into())
+                            .spawn(move || {
+                                let _guard = WorkerSlotGuard { active: act_w };
                         let _ = st.set_nonblocking(false);
                         let _ = st.set_read_timeout(Some(Duration::from_millis(50)));
                         let _ = st.set_write_timeout(Some(Duration::from_secs(5)));
@@ -705,42 +727,60 @@ fn spawn_uds_listener(
                                 }
                             }
                         }
-                    });
-                    let mut wg = workers
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    wg.retain(|h| !h.is_finished());
-                    wg.push(jh);
+                            }) else {
+                            active.fetch_sub(1, Ordering::AcqRel);
+                            if let Some(s) = st_busy {
+                                reply_busy(s, "owner failed to spawn worker");
+                            }
+                            std::thread::sleep(Duration::from_millis(50));
+                            continue;
+                        };
+                            let mut wg = workers
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            wg.retain(|h| !h.is_finished());
+                            wg.push(jh);
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(15));
+                        }
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::Interrupted
+                                    | std::io::ErrorKind::ConnectionAborted
+                                    | std::io::ErrorKind::ConnectionReset
+                            ) => {}
+                        Err(e)
+                            if matches!(
+                                rustix::io::Errno::from_io_error(&e),
+                                Some(
+                                    rustix::io::Errno::MFILE
+                                        | rustix::io::Errno::NFILE
+                                        | rustix::io::Errno::NOBUFS
+                                        | rustix::io::Errno::NOMEM
+                                )
+                            ) || e.kind() == std::io::ErrorKind::OutOfMemory =>
+                        {
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                        Err(_) => break,
+                    }
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(15));
+                // Drain any already-queued socket connections cleanly with retryable not_sent before exiting.
+                while let Ok((st, _)) = lis.accept() {
+                    reply_busy(st, "owner shutting down before request");
                 }
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        std::io::ErrorKind::Interrupted
-                            | std::io::ErrorKind::ConnectionAborted
-                            | std::io::ErrorKind::ConnectionReset
-                    ) => {}
-                Err(e)
-                    if matches!(
-                        e.raw_os_error(),
-                        Some(libc_or_transient)
-                            if matches!(libc_or_transient, 24 | 23 | 105 | 12)
-                    ) || e.kind() == std::io::ErrorKind::OutOfMemory =>
-                {
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                Err(_) => break,
+            }) {
+            Ok(h) => h,
+            Err(e) => {
+                unlink_if_owned(&sp, sock_id);
+                return Err(Error::io("uds accept thread", e.to_string()));
             }
-        }
-        // Drain any already-queued socket connections cleanly with retryable not_sent before exiting.
-        while let Ok((st, _)) = lis.accept() {
-            reply_busy(st, "owner shutting down before request");
-        }
-    });
+        };
     Ok(UdsOwnerGuard {
         path: sp,
+        sock_id,
         shutdown,
         workers: workers_guard,
         handle: Some(handle),

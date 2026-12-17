@@ -2164,21 +2164,23 @@ Stored safely.",
         use std::os::unix::net::UnixListener;
 
         let bdir = tempdir().unwrap();
-        let mut barrier_owner = Command::new(bin())
-            .args([
-                "serve",
-                "--brain",
-                bdir.path().to_str().unwrap(),
-                "--durability",
-                "barrier",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut o_in = barrier_owner.stdin.take().unwrap();
-        let mut o_out = BufReader::new(barrier_owner.stdout.take().unwrap());
+        let mut barrier_owner = GuardedChild(Some(
+            Command::new(bin())
+                .args([
+                    "serve",
+                    "--brain",
+                    bdir.path().to_str().unwrap(),
+                    "--durability",
+                    "barrier",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        ));
+        let mut o_in = barrier_owner.0.as_mut().unwrap().stdin.take().unwrap();
+        let mut o_out = BufReader::new(barrier_owner.0.as_mut().unwrap().stdout.take().unwrap());
         writeln!(
             o_in,
             "{}",
@@ -2225,19 +2227,21 @@ Stored safely.",
             "durability_mismatch"
         );
         drop(o_in);
-        let _ = barrier_owner.wait();
+        let _ = barrier_owner.0.take().unwrap().wait();
 
         // Barrier client against FullSync owner succeeds cleanly.
         let fdir = tempdir().unwrap();
-        let mut fs_owner = Command::new(bin())
-            .args(["serve", "--brain", fdir.path().to_str().unwrap()])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut fo_in = fs_owner.stdin.take().unwrap();
-        let mut fo_out = BufReader::new(fs_owner.stdout.take().unwrap());
+        let mut fs_owner = GuardedChild(Some(
+            Command::new(bin())
+                .args(["serve", "--brain", fdir.path().to_str().unwrap()])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        ));
+        let mut fo_in = fs_owner.0.as_mut().unwrap().stdin.take().unwrap();
+        let mut fo_out = BufReader::new(fs_owner.0.as_mut().unwrap().stdout.take().unwrap());
         writeln!(
             fo_in,
             "{}",
@@ -2280,7 +2284,7 @@ Stored safely.",
         assert_eq!(bcrep["id"], 11);
         assert_eq!(bcrep["result"]["isError"], false);
         drop(fo_in);
-        let _ = fs_owner.wait();
+        let _ = fs_owner.0.take().unwrap().wait();
 
         // 5. reply_busy (id: null not_sent frame written before closing without reading) restores caller request id and suppresses notification replies.
         let busy_dir = tempdir().unwrap();
@@ -2353,5 +2357,224 @@ Stored safely.",
             resp_lines[0]["result"]["structuredContent"]["retryable"],
             true
         );
+    }
+}
+
+#[test]
+fn pass6_uds_sock_inode_shutdown_before_req_busy_write_fallback_and_migrate_policy_cap() {
+    use gbrain_next::{Brain, OpenOptions};
+    use gbrain_next_storage::DurabilityMode;
+
+    // 1. Migration preflight: duplicate principals canonicalize cleanly; >256 KiB distinct principals fail preflight before creating target store.redb.
+    {
+        let dup_src = tempdir().unwrap();
+        let dup_dst = tempdir().unwrap();
+        let dup_readers: Vec<&str> = vec!["member:alice-example"; 20_000];
+        fs::write(
+            dup_src.path().join("export.json"),
+            json!({
+                "pages": [
+                    {"source": "notes", "slug": "p1", "title": "P1", "body": "# P1"},
+                    {"source": "notes", "slug": "p2", "title": "P2", "body": "# P2", "policy": {"readable_by": dup_readers}}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (c, r, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            dup_src.path().to_str().unwrap(),
+            "--brain",
+            dup_dst.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(c, 0, "canonicalized duplicate principals should succeed");
+        assert_eq!(r["pages_migrated"], 2);
+
+        let big_src = tempdir().unwrap();
+        let big_dst = tempdir().unwrap();
+        let distinct_readers: Vec<String> =
+            (0..15_000).map(|i| format!("member:user-{i:05}")).collect();
+        fs::write(
+            big_src.path().join("export.json"),
+            json!({
+                "pages": [
+                    {"source": "notes", "slug": "p1", "title": "P1", "body": "# P1"},
+                    {"source": "notes", "slug": "p2", "title": "P2", "body": "# P2", "policy": {"readable_by": distinct_readers}}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (bc, be, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            big_src.path().to_str().unwrap(),
+            "--brain",
+            big_dst.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(bc, 2);
+        assert_eq!(be["code"], "invalid_params");
+        assert!(!big_dst.path().join("store.redb").exists());
+    }
+
+    #[cfg(unix)]
+    {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::fs::MetadataExt as _;
+        use std::os::unix::net::{UnixListener, UnixStream};
+
+        // 2. Real live serve owner emits LineRead::ShutdownBeforeRequest (owner_unavailable/not_sent) when stdin closes before connected peer writes.
+        let sdir = tempdir().unwrap();
+        let mut owner = GuardedChild(Some(
+            Command::new(bin())
+                .args(["serve", "--brain", sdir.path().to_str().unwrap()])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        ));
+        let mut o_in = owner.0.as_mut().unwrap().stdin.take().unwrap();
+        let mut o_out = BufReader::new(owner.0.as_mut().unwrap().stdout.take().unwrap());
+        writeln!(
+            o_in,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "ping"})
+        )
+        .unwrap();
+        o_in.flush().unwrap();
+        let mut line = String::new();
+        o_out.read_line(&mut line).unwrap();
+        for _ in 0..80 {
+            if sdir.path().join(".gbrain-owner.sock").exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let client = UnixStream::connect(sdir.path().join(".gbrain-owner.sock")).unwrap();
+        client
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        drop(o_in);
+        let mut resp_line = String::new();
+        BufReader::new(client).read_line(&mut resp_line).unwrap();
+        let rv: Value = serde_json::from_str(resp_line.trim()).unwrap();
+        assert_eq!(
+            rv["result"]["structuredContent"]["code"],
+            "owner_unavailable"
+        );
+        assert_eq!(rv["result"]["structuredContent"]["reason"], "not_sent");
+        assert_eq!(rv["result"]["structuredContent"]["retryable"], true);
+        let _ = owner.0.take().unwrap().wait();
+
+        // 3. UdsOwnerGuard::drop checks (dev, ino) ownership and never unlinks a successor owner's replaced socket.
+        let rdir = tempdir().unwrap();
+        let mut owner1 = GuardedChild(Some(
+            Command::new(bin())
+                .args(["serve", "--brain", rdir.path().to_str().unwrap()])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        ));
+        let mut first_in = owner1.0.as_mut().unwrap().stdin.take().unwrap();
+        let mut first_out = BufReader::new(owner1.0.as_mut().unwrap().stdout.take().unwrap());
+        writeln!(
+            first_in,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "ping"})
+        )
+        .unwrap();
+        first_in.flush().unwrap();
+        line.clear();
+        first_out.read_line(&mut line).unwrap();
+        let sock_path = rdir.path().join(".gbrain-owner.sock");
+        for _ in 0..80 {
+            if sock_path.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let succ_tmp = rdir.path().join(".successor.sock");
+        let _succ_lis = UnixListener::bind(&succ_tmp).unwrap();
+        let succ_meta = fs::symlink_metadata(&succ_tmp).unwrap();
+        let succ_id = (succ_meta.dev(), succ_meta.ino());
+        fs::rename(&succ_tmp, &sock_path).unwrap();
+        drop(first_in);
+        let _ = owner1.0.take().unwrap().wait();
+        let after_meta = fs::symlink_metadata(&sock_path)
+            .expect("successor socket must remain intact after exiting owner drops");
+        assert_eq!((after_meta.dev(), after_meta.ino()), succ_id);
+        let _ = fs::remove_file(&sock_path);
+
+        // 4. Client write_json().is_err() fallback reads buffered reply_busy not_sent frame and restores caller id even on >512 KiB write.
+        let bdir = tempdir().unwrap();
+        let _lock = Brain::open(bdir.path(), OpenOptions::default()).unwrap();
+        let bsock = bdir.path().join(".gbrain-owner.sock");
+        let blis = UnixListener::bind(&bsock).unwrap();
+        let busy_frame = json!({
+            "jsonrpc": "2.0",
+            "id": null,
+            "result": {
+                "isError": true,
+                "content": [{"type": "text", "text": "owner busy"}],
+                "structuredContent": {
+                    "contract_version": 1,
+                    "code": "owner_unavailable",
+                    "error": "owner_unavailable",
+                    "reason": "not_sent",
+                    "class": "retryable",
+                    "retryable": true,
+                    "max_retries": 3,
+                    "side_effects": "none",
+                    "exit_code": 1,
+                    "message": "owner busy",
+                    "fix": {"next": "wait", "actor": "agent", "why": "busy", "retry_after_ms": 250},
+                    "docs_cmd": ["gbrain-next", "errors", "owner_unavailable"]
+                }
+            }
+        })
+        .to_string();
+        let srv = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = blis.accept() {
+                let _ = writeln!(s, "{busy_frame}");
+                let _ = s.flush();
+                let _ = s.shutdown(std::net::Shutdown::Read);
+            }
+        });
+        let big_body = "z".repeat(600 * 1024);
+        let big_req = format!(
+            "{}\n",
+            json!({
+                "jsonrpc": "2.0",
+                "id": 88,
+                "method": "tools/call",
+                "params": {"name": "put_page", "arguments": {"slug": "big", "title": "Big", "body": big_body}}
+            })
+        );
+        let mut inp = std::io::Cursor::new(big_req.as_bytes());
+        let mut out = Vec::new();
+        gbrain_next_standalone::mcp::run_serve(
+            bdir.path(),
+            DurabilityMode::FullSync,
+            &mut inp,
+            &mut out,
+        )
+        .unwrap();
+        srv.join().unwrap();
+        let _ = fs::remove_file(&bsock);
+        let resp: Value = serde_json::from_str(std::str::from_utf8(&out).unwrap().trim()).unwrap();
+        assert_eq!(resp["id"], 88);
+        assert_eq!(
+            resp["result"]["structuredContent"]["code"],
+            "owner_unavailable"
+        );
+        assert_eq!(resp["result"]["structuredContent"]["reason"], "not_sent");
+        assert_eq!(resp["result"]["structuredContent"]["retryable"], true);
     }
 }

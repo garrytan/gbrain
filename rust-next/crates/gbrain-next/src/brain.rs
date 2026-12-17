@@ -187,35 +187,39 @@ pub type LocalHandle = ScopedBrain<LocalTrust>;
 /// `RemoteHandle`.
 pub type RemoteHandle = ScopedBrain<RemoteTrust>;
 
-struct RoPoisonDropGuard {
+struct RoPoisonPreDropGuard {
     dir: PathBuf,
     mode: OpenMode,
     durability: DurabilityMode,
     ro_poisoned: Arc<AtomicBool>,
+    st: Arc<Storage>,
 }
 
-impl Drop for RoPoisonDropGuard {
+impl Drop for RoPoisonPreDropGuard {
     fn drop(&mut self) {
-        if self.mode == OpenMode::ReadWrite && self.ro_poisoned.load(Ordering::Acquire) {
-            let _ = write_0600(
-                &self.dir.join(POISON_MARKER_FILE_NAME),
-                b"ro_read_io_poison",
-                true,
-                self.durability,
-            );
-            let _ = write_0600(
-                &self.dir.join(DIRTY_MARKER_FILE_NAME),
-                b"ro_read_io_poison",
-                true,
-                self.durability,
-            );
+        // Declared BEFORE idx and st so this runs WHILE st still holds .gbrain-owner.lock.
+        // Never write poison.marker lock-free after Storage::drop releases .gbrain-owner.lock.
+        if self.mode == OpenMode::ReadWrite
+            && self.ro_poisoned.load(Ordering::Acquire)
+            && !self.st.is_poisoned()
+        {
+            let _ = self.st.verify_integrity();
+            if !self.st.is_poisoned() {
+                let _ = write_0600(
+                    &self.dir.join(POISON_MARKER_FILE_NAME),
+                    b"ro_read_io_poison",
+                    true,
+                    self.durability,
+                );
+            }
         }
     }
 }
 
 struct BrainInner {
+    // Declared FIRST so RoPoisonPreDropGuard runs before idx and st release .gbrain-owner.lock.
+    _ro_poison_guard: RoPoisonPreDropGuard,
     dir: PathBuf,
-    // Declared BEFORE st and _ro_poison_guard so both Arc<Storage> refs drop before RoPoisonDropGuard runs.
     idx: Option<LexicalIndex>,
     index_open_error: Option<String>,
     st: Arc<Storage>,
@@ -228,7 +232,6 @@ struct BrainInner {
     wlock: Mutex<()>,
     ro_db: ReadOnlyDatabase,
     idem: Mutex<IdemStore>,
-    _ro_poison_guard: RoPoisonDropGuard,
 }
 
 /// Embeddable, in-process `gbrain-next` handle (`Clone + Send + Sync`).
@@ -468,6 +471,16 @@ impl Brain {
     pub fn open(path: impl AsRef<Path>, opts: OpenOptions) -> Res<Self> {
         let dir = path.as_ref().to_path_buf();
         let st = Arc::new(Storage::open(&dir, opts.to_storage_options())?);
+        let degraded_ok = |e: &IndexError| {
+            opts.mode == OpenMode::ReadOnly
+                && opts.allow_degraded_index
+                && matches!(
+                    e,
+                    IndexError::Corrupt { .. }
+                        | IndexError::Rebuilding { .. }
+                        | IndexError::Storage(StorageError::ReadOnly { .. })
+                )
+        };
         let (idx, index_open_error) =
             match LexicalIndex::open(&dir, Arc::clone(&st), opts.to_index_options()) {
                 Ok(idx) => {
@@ -480,14 +493,14 @@ impl Brain {
                             {
                                 (Some(idx), None)
                             }
-                            Err(e) if opts.allow_degraded_index => (None, Some(e.to_string())),
+                            Err(ref e) if degraded_ok(e) => (None, Some(e.to_string())),
                             Err(e) => return Err(e.into()),
                         }
                     } else {
                         (Some(idx), None)
                     }
                 }
-                Err(e) if opts.allow_degraded_index => (None, Some(e.to_string())),
+                Err(ref e) if degraded_ok(e) => (None, Some(e.to_string())),
                 Err(e) => return Err(e.into()),
             };
         let ro_db = open_ro_db_for(&dir, opts.redb_read_cache_bytes)?;
@@ -497,13 +510,15 @@ impl Brain {
             IdemStore::default()
         };
         let ro_poisoned = Arc::new(AtomicBool::new(false));
-        let ro_poison_guard = RoPoisonDropGuard {
+        let ro_poison_guard = RoPoisonPreDropGuard {
             dir: dir.clone(),
             mode: opts.mode,
             durability: opts.durability,
             ro_poisoned: Arc::clone(&ro_poisoned),
+            st: Arc::clone(&st),
         };
         let inner = Arc::new(BrainInner {
+            _ro_poison_guard: ro_poison_guard,
             dir,
             idx,
             index_open_error,
@@ -517,7 +532,6 @@ impl Brain {
             wlock: Mutex::new(()),
             ro_db,
             idem: Mutex::new(idem),
-            _ro_poison_guard: ro_poison_guard,
         });
         inner.refresh_watermarks()?;
         Ok(Self { inner })
@@ -665,7 +679,10 @@ impl BrainInner {
     }
     fn latch_ro_io_poison(&self, detail: &str) -> Error {
         self.ro_poisoned.store(true, Ordering::Release);
-        if self.opts.mode == OpenMode::ReadWrite {
+        // Probe Storage directly so any underlying store.redb read I/O fault poisons Storage in-process
+        // under .gbrain-owner.lock (preserving .dirty.marker and alerting concurrent ReadOnly handles).
+        let _ = self.st.verify_integrity();
+        if self.opts.mode == OpenMode::ReadWrite && !self.st.is_poisoned() {
             let _ = write_0600(
                 &self.dir.join(POISON_MARKER_FILE_NAME),
                 b"ro_read_io_poison",

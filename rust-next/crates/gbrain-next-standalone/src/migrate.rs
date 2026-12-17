@@ -336,12 +336,35 @@ pub fn migrate_from_pglite(
         };
         expected_policy.page_readers =
             clamp_member_page_readers(&slug, &expected_policy.page_readers);
-        // Mirror storage WriteBatch::validate row & batch size caps in preflight before touching target.
+        let expected_policy = expected_policy.canonicalized();
+        // Mirror storage WriteBatch::validate (precheck_raw_op_bytes) row & batch size caps in preflight before touching target.
+        let sum_ps = |ps: &[Principal]| {
+            ps.iter().fold(0_usize, |a, r| {
+                a.saturating_add(r.as_str().len().saturating_add(4))
+            })
+        };
+        let rules_n = expected_policy
+            .folder_rule_ids
+            .iter()
+            .fold(0_usize, |a, r| {
+                a.saturating_add(r.as_str().len().saturating_add(4))
+            });
+        let readers_n = match &expected_policy.page_readers {
+            PageReaders::AllowList(ps) => sum_ps(ps),
+            _ => 0,
+        };
+        let pol_n = expected_policy
+            .source_id
+            .as_str()
+            .len()
+            .saturating_add(rules_n)
+            .saturating_add(readers_n)
+            .saturating_add(sum_ps(&expected_policy.derived_origin_labelled_for));
         let pol_bytes = expected_policy.encode();
-        if pol_bytes.len() > MAX_DECODE_STRING_BYTES {
+        if pol_n > MAX_DECODE_STRING_BYTES || pol_bytes.len() > MAX_DECODE_STRING_BYTES {
             return Err(Error::invalid_argument(
                 "policy",
-                format!("encoded policy exceeds {MAX_DECODE_STRING_BYTES} bytes"),
+                format!("policy exceeds {MAX_DECODE_STRING_BYTES} bytes"),
             ));
         }
         let spans = normalize_sections(&body, &parsed_doc.sections)?;
@@ -412,7 +435,7 @@ pub fn migrate_from_pglite(
         let est_batch = body
             .len()
             .max(body_blob.len())
-            .saturating_add(pol_bytes.len())
+            .saturating_add(pol_n.max(pol_bytes.len()))
             .saturating_add(meta_probe.len())
             .saturating_add(alias_bytes)
             .saturating_add(links_bytes)
