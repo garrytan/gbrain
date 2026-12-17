@@ -43,7 +43,7 @@ export type CliThinClientMode = 'none' | 'refuse' | 'route-then-refuse';
 
 /** What handleCliOnly hands a command module: the dispatcher-owned pieces a moved body used to close over. */
 export interface CliDispatchContext {
-  connectEngine(opts?: { probeOnly?: boolean }): Promise<BrainEngine>;
+  connectEngine(opts?: { probeOnly?: boolean; readOnly?: boolean }): Promise<BrainEngine>;
   /** A4: finish startup (migrations, marker cleanup, config merge) on an observational command's engine once consent is granted. */
   completeStartup?(engine: BrainEngine): Promise<void>;
   /** Read-only DB-plane config hydration before consent (no migrations; skipped for mounted brains). */
