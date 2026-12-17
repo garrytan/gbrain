@@ -5,7 +5,7 @@ import { buildBasenameIndex, extractPageLinks, isGlobalBasenameEnabled, makeReso
   type PageLinksResult } from '../link-extraction.ts';
 import { loadActivePackForLocalEngine } from '../schema-pack/best-effort.ts';
 import { DerivedLinkEndpointChangedError } from '../derived-links.ts';
-import { capturedLinkEndpoints, indexLinkSources, loadLinkSourcePolicy, makeLinkSourceResolver } from '../link-reconciliation.ts';
+import { capturedLinkEndpoints, indexLinkSources, isSelfSupersedesLinkRow, loadLinkSourcePolicy, makeLinkSourceResolver } from '../link-reconciliation.ts';
 import { collectWantedLinks, isWantedPagesEnabled, possibleWantedRows, wantedReadAt } from '../wanted-links.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { readLineGrammarSettings, type LineGrammarSettings } from '../line-grammar.ts';
@@ -159,7 +159,7 @@ export async function prepareAutomaticLinks(engine: BrainEngine, slug: string,
   let skippedCrossSource = 0;
   const rows = candidates.map(retarget).flatMap(candidate => {
     const admitted = sources.admit(candidate);
-    if (admitted.ok) return [admitted.row];
+    if (admitted.ok) return isSelfSupersedesLinkRow(admitted.row) ? [] : [admitted.row];
     if (admitted.reason === 'cross_source') skippedCrossSource++;
     return [];
   });

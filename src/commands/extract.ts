@@ -47,7 +47,7 @@ import type { BrainEngine, LinkBatchInput, TimelineBatchInput } from '../core/en
 import { isMissingSchemaObject } from '../core/utils.ts';
 import type { PageType } from '../core/types.ts';
 import { parseMarkdown } from '../core/markdown.ts';
-import { resolveCandidateSources, resolveLinkFallbackDefault, loadLinkPageMetadata, capturedLinkEndpoints, fileLinkOwnership, replaceFileLinks, replacePageFileLinks, isLinkPageMetadataAttendanceOrigin, type LinkPageMetadata } from '../core/link-reconciliation.ts';
+import { resolveCandidateSources, resolveLinkFallbackDefault, loadLinkPageMetadata, capturedLinkEndpoints, fileLinkOwnership, replaceFileLinks, replacePageFileLinks, isLinkPageMetadataAttendanceOrigin, isSelfSupersedesLinkRow, exactSupersedesCandidates, RESOLVER_EXACT_SUPERSEDES, type LinkPageMetadata } from '../core/link-reconciliation.ts';
 import { extractPlainTextBodyAttendees, isAttendanceOriginPage, isTranscriptLikeOrigin, parseAttendanceEntry } from '../core/attendance-extraction.ts';
 import { isRetiredPageFrontmatter } from '../core/entities/resolve.ts';
 import { collectWantedLinks, isWantedPagesEnabled, wantedReadAt } from '../core/wanted-links.ts';
@@ -633,6 +633,7 @@ export async function extractLinksFromFile(
         return null;
       },
     };
+    Object.defineProperty(fsResolver, RESOLVER_EXACT_SUPERSEDES, { value: async (name: string) => { const exact = exactSupersedesCandidates(name).find(c => allSlugs.has(c)); return exact ? canonical(exact) : null; }, configurable: true });
     // #3190: thread the pack so pack-declared frontmatter_links fire on the
     // FS path too (globalBasename false here — the synthetic resolver has no
     // basename index).
@@ -2049,7 +2050,7 @@ async function extractLinksFromDB(
         else skippedMissingTarget++;
         continue;
       }
-      const row = resolvedLinkCandidate(c, slug, source_id, resolved);
+      const row = resolvedLinkCandidate(c, slug, source_id, resolved); if (isSelfSupersedesLinkRow(row)) continue;
       const { from_slug: fromSlug, to_slug: toSlug, from_source_id: fromSourceId, to_source_id: toSourceId } = row;
 
       if (dryRunSeen) {
@@ -2304,7 +2305,7 @@ export async function extractStaleFromDB(
         for (const c of extracted.candidates) {
           const r = resolveCandidateSources(c, page.slug, page.source_id, allSlugs, slugToSources, federatedSourceIds.has(page.source_id), { crossSource, defaultSourceId: linkDefaultSourceId });
           if (!r.ok) { if (r.reason === 'cross_source') skippedCrossSource++; else skippedMissingTarget++; continue; }
-          linkRows.push(resolvedLinkCandidate(c, page.slug, page.source_id, r));
+          const linkRow = resolvedLinkCandidate(c, page.slug, page.source_id, r); if (!isSelfSupersedesLinkRow(linkRow)) linkRows.push(linkRow);
         }
         const origin = { slug: page.slug, sourceId: page.source_id, expectedRevision: snapshot.revision, sourceIncarnation: snapshot.sourceIncarnation };
         const wanted = wantedEnabled ? collectWantedLinks({ candidates: extracted.candidates,

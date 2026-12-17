@@ -667,10 +667,10 @@ function installGraduationHandoff(engine: BrainEngine, opts: ServeOptions): Serv
  * bounded per run and per day. Activity is read from stdin 'data' chunks
  * through a listener attached on the first tick (same reason as the idle
  * sweep: never before the SDK transport attaches). Opt out with
- * `gbrain config set facts.extraction_enabled false`.
+ * `gbrain config set facts.extraction_enabled false` or `GBRAIN_SWEEP=0`.
  */
 function installFactsDrain(engine: BrainEngine, opts: ServeOptions, deps: StdioLifecycleDeps, shuttingDown: () => boolean): FactsDrainScheduler | null {
-  if (opts.factsDrain === false || engine.kind !== 'pglite') return null;
+  if (opts.factsDrain === false || engine.kind !== 'pglite' || process.env.GBRAIN_SWEEP === '0') return null;
   let lastStdinDataAt = 0;
   let listenerAttached = false;
   return startFactsDrainScheduler(engine, {
