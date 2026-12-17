@@ -34,7 +34,7 @@ import { hasTypesafeKey } from '../ai/decide/index.ts';
 import { isEngineDegraded } from '../degraded-marker.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { hasPendingMigrations } from '../migrate-pending.ts';
-import { tryAcquireDbLock } from '../db-lock.ts';
+import { LockStolenError, LockUnavailableError, withRefreshingLock } from '../db-lock.ts';
 import { resolveArchiveEnabled } from '../transcripts/archive-default.ts';
 import type { ArchiveMaintenanceOutcome } from '../transcripts/archive-maintenance.ts';
 
@@ -310,22 +310,32 @@ function backedOff(failures: UpkeepFailure[], step: string, scope: string, now: 
   return !!entry && entry.count >= UPKEEP_BACKOFF_FAILURES && now.getTime() - Date.parse(entry.last_at) < UPKEEP_BACKOFF_MS;
 }
 
-/** One embed step at a time per brain, so overlapping runs cannot each spend the remaining daily cap. */
+/** One embed step at a time per brain (auto-refreshed lease), so overlapping or >60m runs cannot share the daily cap. */
 async function runEmbedStep(engine: BrainEngine, now: Date, signal: AbortSignal | undefined): Promise<{ step: UpkeepStep; embed: { spent_today_usd: number; cap_usd: number } }> {
-  const lock = await tryAcquireDbLock(engine, MAINTENANCE_EMBED_LOCK_ID, 60);
-  if (!lock) {
-    return { step: { name: 'embed', scope: 'global', status: 'skipped', reason: 'embed_running' },
-      embed: { spent_today_usd: await readEmbedSpentToday(engine, now), cap_usd: await readEmbedDailyCapUsd(engine) } };
-  }
   try {
-    return await embedWithinDailyCap(engine, now, signal);
-  } finally {
-    await lock.release();
+    return await withRefreshingLock(engine, MAINTENANCE_EMBED_LOCK_ID, async (lockSignal) => {
+      const merged = anyAbortSignal(signal ? [lockSignal, signal] : [lockSignal]);
+      try {
+        return await embedWithinDailyCap(engine, now, merged.signal, lockSignal);
+      } finally {
+        merged.dispose();
+      }
+    }, { ttlMinutes: 60 });
+  } catch (error) {
+    if (error instanceof LockUnavailableError) {
+      return { step: { name: 'embed', scope: 'global', status: 'skipped', reason: 'embed_running' },
+        embed: { spent_today_usd: await readEmbedSpentToday(engine, now), cap_usd: await readEmbedDailyCapUsd(engine) } };
+    }
+    if (error instanceof LockStolenError) {
+      return { step: { name: 'embed', scope: 'global', status: 'warn', code: 'lock_stolen' },
+        embed: { spent_today_usd: await readEmbedSpentToday(engine, now), cap_usd: await readEmbedDailyCapUsd(engine) } };
+    }
+    throw error;
   }
 }
 
 /** Reserves each provider call's worst-case cost in the daily ledger before dispatch and settles it to actual spend afterwards, so a crash mid-step never bypasses the daily cap or locks out the rest of the UTC day. */
-async function embedWithinDailyCap(engine: BrainEngine, now: Date, signal: AbortSignal | undefined): Promise<{ step: UpkeepStep; embed: { spent_today_usd: number; cap_usd: number } }> {
+async function embedWithinDailyCap(engine: BrainEngine, now: Date, signal: AbortSignal | undefined, lockSignal?: AbortSignal): Promise<{ step: UpkeepStep; embed: { spent_today_usd: number; cap_usd: number } }> {
   const cap = await readEmbedDailyCapUsd(engine);
   const spentBefore = await readEmbedSpentToday(engine, now);
   const embed = (spent: number) => ({ spent_today_usd: Math.round(spent * 1e6) / 1e6, cap_usd: cap });
@@ -346,12 +356,14 @@ async function embedWithinDailyCap(engine: BrainEngine, now: Date, signal: Abort
   let settled = 0;
   let inflight = 0;
   let guardCapHit = false;
+  let stepClosed = false;
   let writeQueue: Promise<void> = Promise.resolve();
   const persistLedger = (): Promise<void> => {
-    const write = writeQueue.then(
-      () => engine.setConfig(MAINTENANCE_EMBED_SPEND_KEY, JSON.stringify({ day, usd: spentBefore + settled + inflight })),
-      () => engine.setConfig(MAINTENANCE_EMBED_SPEND_KEY, JSON.stringify({ day, usd: spentBefore + settled + inflight })),
-    );
+    const runWrite = () => {
+      if (stepClosed || lockSignal?.aborted) return Promise.resolve();
+      return engine.setConfig(MAINTENANCE_EMBED_SPEND_KEY, JSON.stringify({ day, usd: spentBefore + settled + inflight }));
+    };
+    const write = writeQueue.then(runWrite, runWrite);
     writeQueue = write.catch(() => {});
     return write;
   };
@@ -359,13 +371,20 @@ async function embedWithinDailyCap(engine: BrainEngine, now: Date, signal: Abort
   let code: string | undefined;
   try {
     await withAIInvocationGuard(async (call) => {
+      if (stepClosed || lockSignal?.aborted) throw new Error('embed maintenance step closed');
       const budgetKind = call.kind === 'embedding' || call.kind === 'multimodal' ? 'embed'
         : call.kind === 'rerank' ? 'rerank' : call.kind === 'decide' ? 'decide' : 'chat';
-      const rawProjected = reservationCostUsd(call.model, budgetKind, call.maxInputTokens ?? call.estimatedInputTokens ?? 0, call.maxOutputTokens ?? 0, pricingOverrides);
-      const projected = rawProjected ?? Math.max(0, remaining - settled - inflight);
-      if (rawProjected !== null && settled + inflight + projected > remaining + 1e-9) {
+      const boundTokens = call.maxInputTokens ?? call.estimatedInputTokens;
+      const projected = boundTokens === undefined ? null
+        : reservationCostUsd(call.model, budgetKind, boundTokens, call.maxOutputTokens ?? 0, pricingOverrides);
+      if (projected === null) {
+        throw new BudgetExhausted(`embed model ${call.model} has no known price or token bound under the daily cap`, {
+          reason: 'no_pricing', spent: spentBefore + settled + inflight, cap, modelId: call.model, capSource: 'user',
+        });
+      }
+      if (settled + inflight + projected > remaining + 1e-9) {
         guardCapHit = true;
-        throw new BudgetExhausted(`embed daily cap reached ($${cap.toFixed(2)})`, { reason: 'cost', spent: spentBefore + settled, cap, modelId: call.model, capSource: 'user' });
+        throw new BudgetExhausted(`embed daily cap reached ($${cap.toFixed(2)})`, { reason: 'cost', spent: spentBefore + settled + inflight, cap, modelId: call.model, capSource: 'user' });
       }
       inflight += projected;
       try {
@@ -388,7 +407,7 @@ async function embedWithinDailyCap(engine: BrainEngine, now: Date, signal: Abort
               : (usageCostUsd(call.model, usage.inputTokens, usage.outputTokens, budgetKind, pricingOverrides) ?? projected);
           inflight = Math.max(0, inflight - projected);
           settled += actual;
-          await persistLedger().catch(() => {});
+          if (!stepClosed && !lockSignal?.aborted) await persistLedger().catch(() => {});
         },
       };
     }, async () => {
@@ -397,16 +416,20 @@ async function embedWithinDailyCap(engine: BrainEngine, now: Date, signal: Abort
       spent = Math.max(costCap.spent(), settled);
       if (!costCap.hit() && !guardCapHit && !combined.signal.aborted) {
         for (const source of await engine.listAllSources()) {
-          const left = remaining - Math.max(spent, settled);
-          if (left <= 0 || combined.signal.aborted) break;
+          const left = remaining - Math.max(spent, settled) - inflight;
+          if (left <= 0 || guardCapHit || combined.signal.aborted) break;
+          const hitBefore = guardCapHit;
           try {
             const facts = await embedStaleFacts(engine, { sourceId: source.id, yes: true, maxCostUsd: left, signal: combined.signal });
             spent += facts.cost_usd;
-            if (facts.failures > 0) status = 'warn';
+            if (facts.failures > 0 && !(guardCapHit && !hitBefore)) status = 'warn';
           } catch (error) {
-            status = 'warn';
-            code ??= (error as { code?: string } | null)?.code ?? 'facts_embed_refused';
+            if (!(guardCapHit && !hitBefore)) {
+              status = 'warn';
+              code ??= (error as { code?: string } | null)?.code ?? 'facts_embed_refused';
+            }
           }
+          if (guardCapHit) break;
         }
       }
     }, { inherit: true });
@@ -417,11 +440,14 @@ async function embedWithinDailyCap(engine: BrainEngine, now: Date, signal: Abort
       code = (error as { code?: string } | null)?.code ?? 'embed_failed';
     }
   } finally {
+    stepClosed = true;
     combined.dispose();
     await writeQueue;
   }
-  const total = spentBefore + Math.max(spent, settled);
-  await engine.setConfig(MAINTENANCE_EMBED_SPEND_KEY, JSON.stringify({ day, usd: total }));
+  const total = spentBefore + Math.max(spent, settled) + inflight;
+  if (!lockSignal?.aborted) {
+    await engine.setConfig(MAINTENANCE_EMBED_SPEND_KEY, JSON.stringify({ day, usd: total }));
+  }
   const reason = costCap.hit() || guardCapHit ? 'daily_cap_reached' : undefined;
   return { step: { name: 'embed', scope: 'global', status, ...(code ? { code } : {}), ...(reason ? { reason } : {}) }, embed: embed(total) };
 }

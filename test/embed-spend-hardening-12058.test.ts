@@ -336,5 +336,54 @@ for (const kind of testBackends()) {
       expect(settled).toBeGreaterThan(0);
       expect(settled).toBeLessThanOrEqual(midFactLedger[0]!);
     });
+
+    test('stall_timeout preserves unsettled in-flight reservation and late settle does not clobber subsequent spend', async () => {
+      const now = new Date('2026-12-16T19:00:00.000Z');
+      await engine.putPage('notes/stall-1', { type: 'concept', title: 'Stall 1', compiled_truth: 'Acme Example stall watchdog coverage note.' });
+
+      let releaseHang!: () => void;
+      __setEmbedTransportForTests((() => new Promise((_resolve, reject) => {
+        releaseHang = () => reject(new Error('late provider error'));
+      })) as never);
+
+      await withEnv({ GBRAIN_EMBED_STALL_ABORT_SECONDS: '0.05' }, () =>
+        upkeep(engine, { runner: 'cli', providers: KEYED, cycle: quick, now: () => now }),
+      );
+
+      // The unsettled in-flight batch's worst-case reservation must remain booked (not erased to 0).
+      const afterStall = await readEmbedSpentToday(engine, now);
+      expect(afterStall).toBeGreaterThan(0);
+      expect(afterStall).toBeLessThan(1);
+
+      // Simulate a subsequent run recording higher spend later the same day.
+      await engine.setConfig(MAINTENANCE_EMBED_SPEND_KEY, JSON.stringify({ day: '2026-12-16', usd: 0.5 }));
+      // Now the orphaned hung call finally settles — it must NOT overwrite 0.5 with the old run's ledger!
+      releaseHang();
+      await Bun.sleep(40);
+      expect(await readEmbedSpentToday(engine, now)).toBe(0.5);
+    });
+
+    test('fails closed with zero provider calls when persisting pre-call reservation rejects', async () => {
+      const now = new Date('2026-12-16T20:00:00.000Z');
+      await engine.putPage('notes/disk-err', { type: 'concept', title: 'Disk Err', compiled_truth: 'Acme Example tests reservation persistence failure.' });
+
+      const origSetConfig = engine.setConfig;
+      const spy = spyOn(engine, 'setConfig').mockImplementation(async function (this: BrainEngine, key: string, value: string) {
+        if (key === MAINTENANCE_EMBED_SPEND_KEY) throw new Error('disk full');
+        return origSetConfig.call(this, key, value);
+      });
+      let providerCalls = 0;
+      __setEmbedTransportForTests((async () => {
+        providerCalls++;
+        throw new Error('provider must not be called');
+      }) as never);
+
+      try {
+        await upkeep(engine, { runner: 'cli', providers: KEYED, cycle: quick, now: () => now });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(providerCalls).toBe(0);
+    });
   });
 }
