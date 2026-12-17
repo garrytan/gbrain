@@ -311,6 +311,20 @@ test('#12095: genuine run-scoped source_changed and infrastructure errors remain
         name: 'storage disk full',
         error: () => opError('storage_error', 'Synthetic disk full.', 'Free disk space.', { detail: 'disk_full' }),
       },
+      {
+        name: 'receipt-backed post-admission source_changed (file_database_drift with writeRequest)',
+        error: () => Object.assign(
+          opError('source_changed', 'Post-admission drift conflict.', 'Read receipt.', { detail: 'file_database_drift' }),
+          { writeRequest: { request_id: randomUUID(), state: 'conflict' } },
+        ),
+      },
+      {
+        name: 'receipt-backed post-admission source_changed (canonical_file_missing with writeRequest)',
+        error: () => Object.assign(
+          opError('source_changed', 'Post-admission missing canonical file.', 'Read receipt.', { detail: CANONICAL_FILE_MISSING }),
+          { writeRequest: { request_id: randomUUID(), state: 'conflict' } },
+        ),
+      },
     ];
 
     // Real validateMaintenance path (no publishMaintenancePage mock): mutating sources.incarnation after preflight fails the phase.
