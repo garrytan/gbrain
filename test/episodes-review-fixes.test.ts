@@ -280,7 +280,7 @@ describe('Pre-landing review critical regression suite', () => {
           phase: 'history',
         },
       },
-    }, { transport: oversizedHistoryTransport, includeHistory: true });
+    }, { transport: oversizedHistoryTransport });
     expect(histOver.gaps.chat_history_oversized).toBe(1);
     expect(histOver.bytes).toBe(0);
     expect(histOver.more).toBe(false);
