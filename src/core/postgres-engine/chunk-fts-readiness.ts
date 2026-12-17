@@ -17,7 +17,7 @@
  * observe timeouts honestly.
  */
 import { hasRequestConfigSnapshot, peekRequestConfigValue, requestConfigValue, type BulkConfigReader } from '../config-snapshot.ts';
-import { readDeadline, readDeadlineSignal } from '../read-deadline.ts';
+import { ReadDeadlineError, readDeadline, readDeadlineSignal } from '../read-deadline.ts';
 import { requestSignal } from '../request-signal.ts';
 import { getCode, isLockTimeoutError, isStatementTimeoutError } from '../retry-matcher.ts';
 import {
@@ -66,8 +66,12 @@ export function parseChunkFtsTimeoutMs(raw: string): number | undefined {
   return ms > 0 ? ms : undefined;
 }
 
-function makeStatementTimeoutError(): Error & { code: string } {
-  return Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+function hasSqlReserve(engine: BoundedChunkFtsEngine): boolean {
+  try {
+    return typeof engine.sql?.reserve === 'function';
+  } catch { // silent-read-ok: unconnected PostgresEngine throws from its sql getter before connect()
+    return false;
+  }
 }
 
 /**
@@ -86,7 +90,8 @@ export function computeChunkFtsAttemptDeadline(statementTimeout: string, now: nu
 
 /**
  * Deduct elapsed cold-routing time from `statementTimeout` against `attemptDeadline`.
- * Throws Postgres `57014` immediately if the end-to-end deadline has already expired.
+ * Throws `ReadDeadlineError` immediately if the end-to-end deadline has already expired
+ * (never misreporting pool/deadline expiry as a server-side 57014 statement timeout).
  */
 export function remainingChunkFtsTimeout(
   statementTimeout: string,
@@ -95,7 +100,7 @@ export function remainingChunkFtsTimeout(
 ): string {
   if (attemptDeadline === undefined) return statementTimeout;
   const remaining = Math.ceil(attemptDeadline - now);
-  if (remaining <= 0) throw makeStatementTimeoutError();
+  if (remaining <= 0) throw new ReadDeadlineError();
   const baseMs = parseChunkFtsTimeoutMs(statementTimeout);
   const clamped = baseMs !== undefined ? Math.min(baseMs, remaining) : remaining;
   return `${Math.max(1, clamped)}ms`;
@@ -113,7 +118,6 @@ export function makeBoundedChunkFtsExecutor(
   now: () => number = Date.now,
 ): BoundedChunkFtsExecutor {
   const timeoutMs = parseChunkFtsTimeoutMs(statementTimeout);
-  const hasReserve = typeof engine.sql?.reserve === 'function';
   const exec: BoundedChunkFtsExecutor = {
     probed: false,
     executeRaw: async <T = Record<string, unknown>>(sql: string, params?: unknown[]) => {
@@ -121,9 +125,9 @@ export function makeBoundedChunkFtsExecutor(
       const dlSig = readDeadlineSignal();
       if (reqSig?.aborted) throw reqSig.reason ?? new DOMException('aborted', 'AbortError');
       if (dlSig?.aborted) throw dlSig.reason ?? new DOMException('aborted', 'AbortError');
-      if (hasReserve && (attemptDeadline !== undefined || timeoutMs !== undefined)) {
+      if (hasSqlReserve(engine) && (attemptDeadline !== undefined || timeoutMs !== undefined)) {
         const remaining = attemptDeadline !== undefined ? Math.ceil(attemptDeadline - now()) : timeoutMs!;
-        if (remaining <= 0) throw makeStatementTimeoutError();
+        if (remaining <= 0) throw new ReadDeadlineError();
         const budgetMs = timeoutMs !== undefined ? Math.min(timeoutMs, remaining) : remaining;
         const deadlineSig = AbortSignal.timeout(Math.max(1, budgetMs));
         const signals: AbortSignal[] = [deadlineSig];
@@ -141,7 +145,7 @@ export function makeBoundedChunkFtsExecutor(
           });
         } catch (err) {
           if (deadlineSig.aborted && !reqSig?.aborted && !dlSig?.aborted) {
-            throw makeStatementTimeoutError();
+            throw new ReadDeadlineError();
           }
           throw err;
         }

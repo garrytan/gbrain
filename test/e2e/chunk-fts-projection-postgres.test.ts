@@ -41,7 +41,7 @@ import { tryAcquireDbLock } from '../../src/core/db-lock.ts';
 import { withRequestConfigSnapshot } from '../../src/core/config-snapshot.ts';
 import { verifyPagePurge } from '../../src/core/facts/purge-verify.ts';
 import { relationExists as rustRelationExists } from '../../src/core/rust-engine/store-members/purge-receipt.ts';
-import { withReadDeadline } from '../../src/core/read-deadline.ts';
+import { ReadDeadlineError, withReadDeadline } from '../../src/core/read-deadline.ts';
 import { withRequestSignal } from '../../src/core/request-signal.ts';
 import { KeywordSkippedAfterTimeoutError, KeywordTimeoutNegativeCache, setKeywordTimeoutReruns } from '../../src/core/postgres-engine/keyword-timeout-cache.ts';
 import { ConnectionManager } from '../../src/core/connection-manager.ts';
@@ -379,7 +379,7 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     const attemptDl = withReadDeadline(tightDeadline, () => computeChunkFtsAttemptDeadline('2500ms', clock));
     expect(attemptDl).toBe(tightDeadline);
     expect(remainingChunkFtsTimeout('2500ms', attemptDl, clock + 450)).toBe('150ms');
-    expect(() => remainingChunkFtsTimeout('2500ms', attemptDl, clock + 600)).toThrow('statement timeout');
+    expect(() => remainingChunkFtsTimeout('2500ms', attemptDl, clock + 600)).toThrow(ReadDeadlineError);
 
     const observedOpts: Array<Record<string, unknown> | undefined> = [];
     const ac = new AbortController();
@@ -410,9 +410,9 @@ describe('chunk_fts config validation & PGLite no-op', () => {
     // Pre-aborted request fails fast BEFORE touching executeRaw/pool
     await expect(withRequestSignal(ac.signal, () => bounded.executeRaw('SELECT 3'))).rejects.toThrow();
     expect(observedOpts).toHaveLength(2);
-    // Expired end-to-end deadline fails fast with 57014 BEFORE touching executeRaw/pool
+    // Expired end-to-end deadline fails fast with ReadDeadlineError BEFORE touching executeRaw/pool (never poisoning negative cache)
     clock += 250;
-    await expect(bounded.executeRaw('SELECT 4')).rejects.toMatchObject({ code: '57014' });
+    await expect(bounded.executeRaw('SELECT 4')).rejects.toBeInstanceOf(ReadDeadlineError);
     expect(observedOpts).toHaveLength(2);
 
     // Real runBoundedStatement path: stalled sql.reserve() aborts via AbortSignal when caller cancels (zero hang, zero negative-cache pollution)

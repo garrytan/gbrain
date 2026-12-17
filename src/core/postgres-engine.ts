@@ -1681,9 +1681,9 @@ export class PostgresEngine implements BrainEngine {
     const runKeyword = (queryText: string, relaxed = false, rankText = queryText, after?: (tx: ReturnType<typeof postgres>, useCf: boolean) => Promise<void>) => {
       let routingKey = peekChunkFtsRoutingKey(this, undefined, scopeKey);
       const exec = async (runAfter: boolean) => {
-        const attemptDeadline = computeChunkFtsAttemptDeadline(baseTimeout), boundedProbe = makeBoundedChunkFtsExecutor(this, baseTimeout, attemptDeadline);
-        const preRouting = !this._pageTransaction && !this.rlsScopeBindingEnabled ? await resolveChunkFtsRouting(this, boundedProbe, undefined, { inTransaction: false, scopeKey, peekConfigOnly: true }) : undefined;
-        const statementTimeout = boundedProbe.probed ? remainingChunkFtsTimeout(baseTimeout, attemptDeadline) : baseTimeout;
+        const attemptDeadline = computeChunkFtsAttemptDeadline(baseTimeout), boundedProbe = !this._pageTransaction && !this.rlsScopeBindingEnabled ? makeBoundedChunkFtsExecutor(this, baseTimeout, attemptDeadline) : undefined;
+        const preRouting = boundedProbe ? await resolveChunkFtsRouting(this, boundedProbe, undefined, { inTransaction: false, scopeKey, peekConfigOnly: true }) : undefined;
+        const statementTimeout = boundedProbe?.probed ? remainingChunkFtsTimeout(baseTimeout, attemptDeadline) : baseTimeout;
         const prePlan = preRouting?.active && preRouting.indexMode ? buildChunkFtsKeywordQuery({ ...cfBase, indexMode: preRouting.indexMode, candidateCap: preRouting.candidateCap }) : null;
         const wantSeqscanOff = relaxed || (prePlan ? prePlan.preferIndex : candidates !== pageJoin);
         return this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId, async (tx) => {

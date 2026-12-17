@@ -313,20 +313,29 @@ async function runDirectConcurrentDdl(
   } finally {
     if (opts.signal && onAbort) opts.signal.removeEventListener('abort', onAbort);
     if (conn) {
-      if (workMemSet) {
+      const resetBounded = async (stmt: string): Promise<void> => {
+        if (dedicated && opts.signal?.aborted) { resetFailed = true; return; }
+        let timer: ReturnType<typeof setTimeout> | undefined;
         try {
-          await conn.unsafe('RESET maintenance_work_mem');
+          if (dedicated) {
+            await Promise.race([
+              conn!.unsafe(stmt),
+              new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(new Error('ddl_reset_timeout')), 2_000);
+                (timer as { unref?: () => void }).unref?.();
+              }),
+            ]);
+          } else {
+            await conn!.unsafe(stmt);
+          }
         } catch {
           resetFailed = true;
+        } finally {
+          if (timer) clearTimeout(timer);
         }
-      }
-      if ((!dedicated || !dedicated.startupWorkMem) && timeoutSet) {
-        try {
-          await conn.unsafe('RESET statement_timeout');
-        } catch {
-          resetFailed = true;
-        }
-      }
+      };
+      if (workMemSet) await resetBounded('RESET maintenance_work_mem');
+      if ((!dedicated || !dedicated.startupWorkMem) && timeoutSet) await resetBounded('RESET statement_timeout');
       if (resetFailed && typeof conn.discard === 'function') {
         conn.discard();
       } else {
