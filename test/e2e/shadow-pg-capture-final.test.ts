@@ -522,6 +522,8 @@ const TRIGGER_NAMES = Object.values(CAPTURE_TRIGGERS);
     }
   }, 120_000);
 
+  // #12076 red-proof: on master 781716fa both tests below fail deterministically with PostgresError 40P01 (deadlock detected)
+  // in removeCaptureHooks (fwdRem: '40P01', triggers: 24) and installCaptureHooks reinstall (reinstallOp: '40P01'); both pass after fix.
   test('removeCaptureHooks never deadlocks with concurrent lockPageKeys (sources -> pages), reverse (pages -> sources), or capture side-table purge sweeps (#12076)', async () => {
     const e = clone!.engine;
     await closeCaptureReaders();
@@ -624,10 +626,9 @@ const TRIGGER_NAMES = Object.values(CAPTURE_TRIGGERS);
         await t.unsafe('SELECT id FROM pages WHERE source_id = $1 AND slug = $2 FOR UPDATE', ['default', SLUG]);
       });
       await held.promise;
-      const reinstall = installCaptureHooks(e, d);
-      await sleep(150);
+      const reinstallOp = await Promise.race([outcome(installCaptureHooks(e, d)), sleep(2_000).then(() => 'blocked')]);
       proceed.resolve();
-      const [reinstallTx, reinstallOp] = await Promise.all([outcome(tx), outcome(reinstall)]);
+      const reinstallTx = await outcome(tx);
       expect({ reinstallTx, reinstallOp, intact: await captureIntact(e) }).toEqual({ reinstallTx: 'ok', reinstallOp: 'ok', intact: true });
 
       // Fresh install against concurrent DML in canonical order (UPDATE sources -> UPDATE pages).

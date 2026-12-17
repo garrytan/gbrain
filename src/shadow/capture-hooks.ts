@@ -37,8 +37,8 @@ export const CAPTURE_TABLES: readonly string[] = [CAPTURE_GAPS, CAPTURE_IMAGES, 
 /** Bumped (nextval, never rolled back) by a capture that could record neither an image nor a gap: the reader then breaks every window across the bump (pg-capture.ts windowBroken). */
 export const CAPTURE_LOST = 'engine_shadow_capture_lost';
 const CAPTURE_OBJECTS: readonly string[] = [...CAPTURE_TABLES, CAPTURE_LOST];
-/** Drop order for removal: state first (readers mark capture absent immediately), images before gaps (so purge sweeps never see images without gaps), sequence last. */
-const CAPTURE_DROP_ORDER: readonly string[] = [CAPTURE_STATE, CAPTURE_IMAGES, CAPTURE_GAPS, CAPTURE_LOST];
+/** Drop order for removal: images first (clears retained page bodies immediately, signals capture_off to readers, and keeps state + retention trim intact if dropping images hits lock_timeout), then state, gaps, and lost sequence. */
+const CAPTURE_DROP_ORDER: readonly string[] = [CAPTURE_IMAGES, CAPTURE_STATE, CAPTURE_GAPS, CAPTURE_LOST];
 export const CAPTURE_FUNCTION = 'gbrain_shadow_capture';
 /** The insert-only policy on the image and gap tables: any role with INSERT may record a capture there, and no role but the owner (or one that bypasses row-level security) reads a row back. */
 export const CAPTURE_POLICY = 'gbrain_shadow_capture_insert';
@@ -450,6 +450,7 @@ export async function removeCaptureHooks(engine: BrainEngine, dir: string): Prom
   for (const t of CAPTURE_DROP_ORDER) {
     if (!ownObjects.has(t)) continue;
     await withHooksLock(engine, async (tx) => {
+      if (await hasOwnFunction(tx)) throw new CaptureUnavailable('capture hooks reappeared while removing capture objects');
       const schema = quotedSchema(await schemaOf(tx));
       const foreign = new Set(await foreignTables(tx)); // a table of the same name that is not the capture's own stays
       if (!foreign.has(t)) await tx.executeRaw(`DROP ${t === CAPTURE_LOST ? 'SEQUENCE' : 'TABLE'} IF EXISTS ${schema}.${quoted(t)}`);
