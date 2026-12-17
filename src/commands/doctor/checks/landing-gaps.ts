@@ -62,7 +62,7 @@ async function runLandingGaps(ctx: DoctorContext): Promise<Check[]> {
     rethrowCapabilityRefusal(error);
     if (error instanceof StatementDeadlineError || currentStatementDeadline()?.expired || requestSignal()?.aborted) throw error;
     const check = checkError('sync_landing_gaps', 'read managed sync landing gaps', error, { details: { health: 'unknown', docs: DOCS } });
-    checks.push({ ...check, message: redactConnectionInfo(redactUrlsInText(check.message)) });
+    checks.push({ ...check, name: 'sync_landing_gaps', message: redactConnectionInfo(redactUrlsInText(check.message)) });
     return checks;
   }
 }
