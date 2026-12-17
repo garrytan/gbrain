@@ -395,6 +395,14 @@ describe('shared read-only engine member & SQL classification', () => {
     expect(isCliReadOnlyConnect('migrate', ['--to', 'postgres', '--dry-run'])).toBe(true);
     expect(isCliReadOnlyConnect('doctor', ['--fix', '--dry-run'])).toBe(true);
     expect(isCliReadOnlyConnect('doctor', ['--fix'])).toBe(false);
+    expect(isCliReadOnlyConnect('doctor', ['--fix', '--no-migrate'])).toBe(false);
+    expect(withCliReadOnlyConnectOpts(undefined, 'doctor', ['--fix', '--no-migrate'])).toEqual({ probeOnly: true });
+    expect(isCliReadOnlyConnect('doctor', ['--no-migrate'])).toBe(true);
+    expect(isCliReadOnlyConnect('profile', ['import', 'notes.json'])).toBe(true);
+    expect(isCliReadOnlyConnect('profile', ['import', '--status', 'rec-1'])).toBe(true);
+    expect(isCliReadOnlyConnect('profile', ['import', 'notes.json', '--yes', '--preview', 'abc123'])).toBe(false);
+    expect(isCliReadOnlyConnect('profile', ['import', '--resume', 'rec-1'])).toBe(false);
+    expect(isCliReadOnlyConnect('profile', ['import', 'notes.json', '--yes', '--preview', 'abc123', '--dry-run'])).toBe(true);
     expect(isCliReadOnlyConnect('trust', ['backfill', '--label-lowerings'])).toBe(true);
     expect(isCliReadOnlyConnect('serve', ['--access', 'read-only'], { engineKind: 'postgres' })).toBe(true);
     expect(isCliReadOnlyConnect('serve', ['--access', 'read-only'], { engineKind: 'pglite' })).toBe(false);
@@ -941,6 +949,9 @@ for (const kind of testBackends()) {
           const roFromRw = await reg.getBrain('ro-mount', { readOnly: true });
           expect(isReadOnlyEngine(roFromRw.engine)).toBe(true);
           expect(() => roFromRw.engine.putPage('notes/blocked-mount-2', { type: 'note', title: 'X', compiled_truth: 'x', timeline: '' })).toThrow(ReadOnlyEngineViolationError);
+          // Disconnecting a borrowed RO view of a shared RW handle must not close the shared RW handle
+          await roFromRw.engine.disconnect();
+          expect(await rwAfterRo.engine.executeRaw('SELECT 1 AS ok')).toHaveLength(1);
           await reg.disconnectAll();
           // Concurrent RW + RO lookups share the in-flight connect without lock contention
           const [rwConc, roConc] = await Promise.all([reg.getBrain('ro-mount'), reg.getBrain('ro-mount', { readOnly: true })]);

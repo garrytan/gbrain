@@ -336,9 +336,17 @@ export class BrainRegistry {
    * Resolve a brain id to a connected handle. Returns the host brain for
    * `id === 'host'` (or undefined). Throws UnknownBrainError for unknown ids.
    */
-  private wrapReadOnlyHandle(handle: BrainHandle, opts?: { readOnly?: boolean; allowPreviewApprovalWrite?: boolean }): BrainHandle {
+  private wrapReadOnlyHandle(handle: BrainHandle, opts?: { readOnly?: boolean; allowPreviewApprovalWrite?: boolean }, sharedRw = false): BrainHandle {
     if (opts?.readOnly !== true) return handle;
-    return { ...handle, engine: createReadOnlyEngine(handle.engine, 'registry:read_only', opts.allowPreviewApprovalWrite ? { allowPreviewApprovalWrite: true } : undefined) };
+    const roEngine = createReadOnlyEngine(handle.engine, 'registry:read_only', opts.allowPreviewApprovalWrite ? { allowPreviewApprovalWrite: true } : undefined);
+    if (!sharedRw) return { ...handle, engine: roEngine };
+    const borrowed = new Proxy(roEngine, {
+      get(target, prop) {
+        if (prop === 'disconnect') return async () => {};
+        return Reflect.get(target, prop, target);
+      },
+    });
+    return { ...handle, engine: borrowed };
   }
 
   async getBrain(id: string | undefined | null, opts?: { closingWaitCapMs?: number; readOnly?: boolean; allowPreviewApprovalWrite?: boolean }): Promise<BrainHandle> {
@@ -348,9 +356,9 @@ export class BrainRegistry {
     const ro = opts?.readOnly === true;
     if (ro) {
       const existingRw = this.handles.get(resolved);
-      if (existingRw) return this.wrapReadOnlyHandle(existingRw, opts);
+      if (existingRw) return this.wrapReadOnlyHandle(existingRw, opts, true);
       const inflightRw = this.pending.get(resolved);
-      if (inflightRw) return this.wrapReadOnlyHandle(await inflightRw, opts);
+      if (inflightRw) return this.wrapReadOnlyHandle(await inflightRw, opts, true);
     }
     const cache = ro ? this.readOnlyHandles : this.handles;
     const inflightMap = ro ? this.pendingReadOnly : this.pending;
@@ -366,7 +374,7 @@ export class BrainRegistry {
     if (!mount) throw new UnknownBrainError(resolved, this.listBrainIds());
 
     const promise = (async () => {
-      if (!ro) {
+      if (!ro && mount.engine === 'pglite') {
         const inflightRo = this.pendingReadOnly.get(resolved);
         if (inflightRo) await inflightRo.catch(() => undefined);
         const existingRo = this.readOnlyHandles.get(resolved);
@@ -393,8 +401,8 @@ export class BrainRegistry {
    */
   async getDefaultBrain(opts?: { closingWaitCapMs?: number; readOnly?: boolean; allowPreviewApprovalWrite?: boolean }): Promise<BrainHandle> {
     if (opts?.readOnly === true) {
-      if (this.hostHandle) return this.wrapReadOnlyHandle(this.hostHandle, opts);
-      if (this.pendingHost) return this.wrapReadOnlyHandle(await this.pendingHost, opts);
+      if (this.hostHandle) return this.wrapReadOnlyHandle(this.hostHandle, opts, true);
+      if (this.pendingHost) return this.wrapReadOnlyHandle(await this.pendingHost, opts, true);
       if (this.readOnlyHostHandle) return this.wrapReadOnlyHandle(this.readOnlyHostHandle, opts);
       if (this.pendingReadOnlyHost) return this.wrapReadOnlyHandle(await this.pendingReadOnlyHost, opts);
       this.pendingReadOnlyHost = this.initHostBrain(opts);

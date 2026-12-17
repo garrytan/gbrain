@@ -39,14 +39,22 @@ function hasEnabledFlag(args: readonly string[], pattern: RegExp): boolean {
   });
 }
 
+function hasExplicitDryRunFlag(args: readonly string[]): boolean {
+  return hasEnabledFlag(args, /^--dry[-_]?run(?:=(.*))?$/i);
+}
+
+function hasMutatingFixFlag(args: readonly string[]): boolean {
+  return hasEnabledFlag(args, /^--fix(?:=(.*))?$/i) || hasEnabledFlag(args, /^--remediate(?:=(.*))?$/i);
+}
+
 /** True when CLI args ask for a preview, dry run, plan, or no-migrate inspection. */
 export function hasCliPreviewOrDryRunFlag(args: readonly string[]): boolean {
-  return (
-    hasEnabledFlag(args, /^--dry[-_]?run(?:=(.*))?$/i) ||
-    hasEnabledFlag(args, /^--preview(?:=(.*))?$/i) ||
-    hasEnabledFlag(args, /^--remediation-plan(?:=(.*))?$/i) ||
-    hasEnabledFlag(args, /^--no-migrate(?:=(.*))?$/i)
-  );
+  const scoped = argsBeforeSeparator(args);
+  if (hasExplicitDryRunFlag(scoped)) return true;
+  if (hasEnabledFlag(scoped, /^--preview(?:=(.*))?$/i)) return true;
+  if (hasEnabledFlag(scoped, /^--remediation-plan(?:=(.*))?$/i)) return true;
+  if (hasEnabledFlag(scoped, /^--no-migrate(?:=(.*))?$/i) && !hasMutatingFixFlag(scoped)) return true;
+  return false;
 }
 
 /**
@@ -60,6 +68,15 @@ export function isCliReadOnlyConnect(
   opts?: { rawDryRun?: boolean; engineKind?: EngineKind },
 ): boolean {
   const scoped = argsBeforeSeparator(args);
+
+  // `gbrain profile import <file> --yes --preview <hash>` uses --preview <hash> as its
+  // mandatory apply-confirmation binding, whereas bare `gbrain profile import <file>`
+  // (without --yes or --resume) is the read-only preview.
+  if (command === 'profile' && scoped[0] === 'import') {
+    if (opts?.rawDryRun || hasExplicitDryRunFlag(scoped)) return true;
+    const isApply = hasEnabledFlag(scoped, /^--yes(?:=(.*))?$/i) || scoped.some(a => a === '--resume' || a.startsWith('--resume='));
+    return !isApply;
+  }
 
   if (opts?.rawDryRun || hasCliPreviewOrDryRunFlag(scoped)) {
     return true;
@@ -102,6 +119,9 @@ export function withCliReadOnlyConnectOpts<T extends { readOnly?: boolean; probe
   if (opts?.readOnly === true || isCliReadOnlyConnect(command, args, { rawDryRun, engineKind })) {
     const allowPreviewApprovalWrite = opts?.allowPreviewApprovalWrite ?? (command === 'repair' && !scoped.includes('--apply') && !explicitDryRun);
     return { ...(opts as T), readOnly: true, probeOnly: true, ...(allowPreviewApprovalWrite ? { allowPreviewApprovalWrite: true } : {}) };
+  }
+  if (hasEnabledFlag(scoped, /^--no-migrate(?:=(.*))?$/i)) {
+    return { ...(opts as T), probeOnly: true };
   }
   return opts;
 }
