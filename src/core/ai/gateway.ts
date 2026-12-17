@@ -24,6 +24,7 @@
 import { normalizeChatSdkUsage } from '../budget/reservation-cost.ts';
 import { splitProviderModelId } from '../model-id.ts';
 import type { embedMany, generateObject, generateText, JSONSchema7, Output } from 'ai';
+import { embeddingsInInputOrder, rowsInInputOrder } from './embed-response-order.ts';
 import { jsonSchema } from '@ai-sdk/provider-utils';
 import { installAiSdkWarningWriter } from './sdk-warnings.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -1826,7 +1827,7 @@ async function embedSubBatch(
       );
     }
 
-    const embeddings: number[][] = result.embeddings.map((e: number[]) => fitMatryoshkaPrefix(recipe, modelId, e, expectedDims)); // PR #5921
+    const embeddings: number[][] = embeddingsInInputOrder(result).map((e: number[]) => fitMatryoshkaPrefix(recipe, modelId, e, expectedDims)); // PR #5921
     for (const embedding of embeddings) {
       if (Array.isArray(embedding) && embedding.length !== expectedDims) {
         throw embeddingDimMismatchError(modelId, embedding.length, expectedDims, `gbrain migrate --embedding-model ${getEmbeddingModel()} --embedding-dimensions ${embedding.length}`, { provider: recipe.id, baseUrl: gw().config?.base_urls?.[recipe.id], defaultBaseUrl: recipe.base_url_default });
@@ -2085,7 +2086,7 @@ async function embedMultimodalUnmetered(
       );
     }
 
-    for (const row of parsedBody.data) {
+    for (const row of rowsInInputOrder(parsedBody.data)) {
       if (!Array.isArray(row.embedding) || row.embedding.length !== targetDims) {
         throw new AIConfigError(
           `Voyage multimodal returned ${row.embedding?.length ?? 0}-dim vector; expected ${targetDims}.`,
