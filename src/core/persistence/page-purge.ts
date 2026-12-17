@@ -228,7 +228,9 @@ export async function preparePagePurge(engine: BrainEngine, row: WriteRequest, s
       `Page ${snapshot.page.slug} in source ${row.source_id} exceeded the 1000-row referenced derivation input bound, so nothing was purged. Reduce its derived references or purge derived facts first.`);
   }
   const purgeInputs = [{ table: 'pages', id: snapshot.page.id }, ...refInputs.inputs];
-  const derivedWalk = await derivedRowsFrom(engine, purgeInputs);
+  const derivedWalk = await derivedRowsFrom(engine, purgeInputs, {
+    excludeOwnOf: { sourceId: row.source_id, slugs: [snapshot.page.slug], pageIds: [snapshot.page.id] },
+  });
   if (derivedWalk.truncated) {
     throw opError('withdrawal_capacity', 'Derived facts referencing this page exceed the single-pass walk cap, so nothing was purged.',
       `Page ${snapshot.page.slug} in source ${row.source_id} has more derived rows than one purge pass can walk; purge or reduce derived facts referencing it first.`);
@@ -548,7 +550,9 @@ export async function purgePageInTransaction(tx: BrainEngine, row: WriteRequest,
       `Page ${slug} in source ${sourceId} exceeded the 1000-row referenced derivation input bound, so nothing was purged. Reduce its derived references or purge derived facts first.`);
   }
   const purgedInputs = [{ table: 'pages', id: page.id }, ...refInputs.inputs];
-  const derivedFrom = await derivedRowsFrom(tx, purgedInputs);
+  const derivedFrom = await derivedRowsFrom(tx, purgedInputs, {
+    excludeOwnOf: { sourceId, slugs: [slug], pageIds: [page.id] },
+  });
   if (derivedFrom.truncated) {
     throw opError('withdrawal_capacity', 'Derived facts referencing this page exceed the single-pass walk cap, so nothing was purged.',
       `Page ${slug} in source ${sourceId} has more derived rows than one purge pass can walk; purge or reduce derived facts referencing it first.`);

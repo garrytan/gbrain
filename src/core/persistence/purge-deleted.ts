@@ -342,7 +342,9 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
             const refInputs = await readReferencedPageDerivationInputs(tx, row.source_id, row.slug, row.id);
             const purgedInputs: DerivationRef[] = [{ table: 'pages', id: row.id }, ...refInputs.inputs];
             const purgedHere = new Set(refInputs.inputs.map(i => `${i.table}:${i.id}`));
-            const walk = await derivedRowsFrom(tx, purgedInputs);
+            const walk = await derivedRowsFrom(tx, purgedInputs, {
+              excludeOwnOf: { sourceId: row.source_id, slugs: [row.slug], pageIds: [row.id] },
+            });
             if (refInputs.truncated || walk.truncated) {
               throw new OperationError(
                 'withdrawal_capacity',
@@ -807,7 +809,9 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
           const refInputs = await readReferencedPageDerivationInputs(tx, sourceId, p.slug, p.id);
           const purgedInputs: DerivationRef[] = [{ table: 'pages', id: p.id }, ...refInputs.inputs];
           const purgedHere = new Set(refInputs.inputs.map(i => `${i.table}:${i.id}`));
-          const walk = await derivedRowsFrom(tx, purgedInputs);
+          const walk = await derivedRowsFrom(tx, purgedInputs, {
+            excludeOwnOf: { sourceId, slugs: [p.slug], pageIds: [p.id] },
+          });
           if (refInputs.truncated || walk.truncated) {
             deferredWalk.push({
               source_id: sourceId,

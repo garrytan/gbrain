@@ -362,14 +362,10 @@ export async function redactPageVersions(
   const [needle, escaped] = claimNeedles(claim);
   const scopedOnly = opts.scopedOnly === true;
   // GBRA-217 (A7): a change reason quoting the claim, on inline and segmented snapshots alike, wherever its page is (scoped to pageIds when scopedOnly).
-  const reasons = new Set((await tx.executeRaw<{ id: number }>(
-    scopedOnly
-      ? `UPDATE page_versions v SET change_reason = '[purged]' FROM pages p
-    WHERE p.id = v.page_id AND p.source_id = $1 AND v.page_id = ANY($4::int[]) AND (strpos(lower(v.change_reason), $2) > 0 OR strpos(lower(v.change_reason), $3) > 0) RETURNING v.id`
-      : `UPDATE page_versions v SET change_reason = '[purged]' FROM pages p
-    WHERE p.id = v.page_id AND p.source_id = $1 AND (strpos(lower(v.change_reason), $2) > 0 OR strpos(lower(v.change_reason), $3) > 0) RETURNING v.id`,
-    scopedOnly ? [sourceId, needle, reasonNeedle(claim), pageIds] : [sourceId, needle, reasonNeedle(claim)],
-  )).map(row => Number(row.id)));
+  const reasons = new Set((await tx.executeRaw<{ id: number }>(`UPDATE page_versions v SET change_reason = '[purged]' FROM pages p
+    WHERE p.id = v.page_id AND p.source_id = $1 AND ($4::int[] IS NULL OR v.page_id = ANY($4::int[]))
+      AND (strpos(lower(v.change_reason), $2) > 0 OR strpos(lower(v.change_reason), $3) > 0) RETURNING v.id`,
+    [sourceId, needle, reasonNeedle(claim), scopedOnly ? pageIds : null])).map(row => Number(row.id)));
   let redacted = reasons.size;
   const prose: Array<{ slug: string; version_id: number }> = [];
   await rewriteVersionBodies<{ metadata: boolean }>(tx, {
@@ -451,7 +447,8 @@ export async function purgeSegmentStorage(tx: BrainEngine, sourceId: string, cla
             AND NOT ${stagingNeedsTextSql('t')} OFFSET 0)
         AND d.sha256=ANY(SELECT decode(h,'hex') FROM unnest($2::text[]) AS h) RETURNING 1`
         : `DELETE FROM page_segment_texts d WHERE (d.source_id,d.sha256) IN (SELECT t.source_id,t.sha256 FROM page_segment_texts t
-        WHERE t.source_id=$1 AND NOT EXISTS (SELECT 1 FROM page_body_manifest m WHERE m.source_id=t.source_id AND m.sha256=t.sha256) OFFSET 0)
+        WHERE t.source_id=$1 AND NOT EXISTS (SELECT 1 FROM page_body_manifest m WHERE m.source_id=t.source_id AND m.sha256=t.sha256)
+          AND NOT ${stagingNeedsTextSql('t')} OFFSET 0)
       AND (d.sha256=ANY(SELECT decode(h,'hex') FROM unnest($2::text[]) AS h) OR strpos(lower(convert_from(d.body,'UTF8')),$3)>0
         OR strpos(lower(convert_from(d.body,'UTF8')),$4)>0) RETURNING 1`,
       scopedOnly ? [sourceId, replacedHex] : [sourceId, replacedHex, claim.toLowerCase(), escapeFenceCell(claim).toLowerCase()],

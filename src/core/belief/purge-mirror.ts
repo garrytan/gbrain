@@ -264,7 +264,12 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   }
   const walkable = (await tx.executeRaw<{ present: boolean }>("SELECT to_regclass('derivation_inputs') IS NOT NULL AS present"))[0]?.present === true;
   const purgedHere = new Set(inputs.map(r => `${r.table}:${r.id}`));
-  const walk = walkable && inputs.length ? await derivedRowsFrom(tx, inputs) : { rows: [], truncated: false };
+  const excludeOwnOf = intent.scope === 'page' && restoredPage
+    ? { sourceId: src, slugs: [...new Set([intent.slug, restoredPage.slug].filter((s): s is string => !!s))], pageIds: [restoredPage.id] }
+    : undefined;
+  const walk = walkable && inputs.length
+    ? await derivedRowsFrom(tx, inputs, excludeOwnOf ? { excludeOwnOf } : {})
+    : { rows: [], truncated: false };
   const derivedRows = walk.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
   const targets = ledger && derivedRows.length ? await derivedBeliefTargets(tx, src, derivedRows, { allSources: true }) : [];
   await hideDerivedRows(tx, derivedRows, { sourceId: src, requestId: intent.request, reason: 'restore replay' });

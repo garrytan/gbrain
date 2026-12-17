@@ -146,7 +146,7 @@ export async function readReferencedPageDerivationInputs(
        SELECT 'facts'::text AS input_table, f.id::text AS input_id
          FROM facts f
         WHERE f.source_id = $1
-          AND (f.source_markdown_slug = $2 OR ${extractedFromPageSql('f', '$2')})
+          AND (f.source_markdown_slug = $2 OR (f.source_markdown_slug IS NULL AND f.entity_slug = $2) OR ${extractedFromPageSql('f', '$2')})
           AND EXISTS (SELECT 1 FROM derivation_inputs d WHERE d.input_table = 'facts' AND d.input_id = f.id::text)
        UNION ALL
        SELECT 'takes'::text AS input_table, t.id::text AS input_id
@@ -220,7 +220,10 @@ export async function listDerivedFactTargetSlugs(
   excludeSlugs: ReadonlySet<string> = new Set(),
 ): Promise<string[]> {
   if (!inputs.length) return [];
-  const walk = await derivedRowsFrom(engine, inputs);
+  const pageIds = inputs.filter(i => i.table === 'pages' && /^\d+$/.test(String(i.id))).map(i => Number(i.id));
+  const walk = await derivedRowsFrom(engine, inputs, excludeSlugs.size || pageIds.length
+    ? { excludeOwnOf: { sourceId, slugs: [...excludeSlugs], pageIds } }
+    : {});
   const purgedFacts = new Set(inputs.filter(i => i.table === 'facts').map(i => String(i.id)));
   return listDerivedFactTargetSlugsFromRows(engine, sourceId, walk.rows, purgedFacts, excludeSlugs);
 }
@@ -241,7 +244,10 @@ export async function readDerivedPurgeClaims(
   opts: { uncapped?: boolean } = {},
 ): Promise<{ claims: string[]; truncated: boolean; walkTruncated: boolean }> {
   if (!inputs.length) return { claims: [], truncated: false, walkTruncated: false };
-  const walk = await derivedRowsFrom(engine, inputs);
+  const pageIds = inputs.filter(i => i.table === 'pages' && /^\d+$/.test(String(i.id))).map(i => Number(i.id));
+  const walk = await derivedRowsFrom(engine, inputs, excludeSlugs.size || pageIds.length
+    ? { excludeOwnOf: { sourceId, slugs: [...excludeSlugs], pageIds } }
+    : {});
   const purgedFacts = new Set(inputs.filter(i => i.table === 'facts').map(i => String(i.id)));
   const rows = await readDerivedFactSummariesFromRows(engine, sourceId, walk.rows, purgedFacts);
   const claims = new Set<string>();
@@ -558,7 +564,15 @@ async function findSurvivingFactHashes(
            WHERE ${extractedFromPageSql('other', 'ex.slug')}
         )
         AND NOT ${outcomeMarkerSql('other')}
-        AND (other.source_markdown_slug IS NULL OR (op.id IS NOT NULL AND op.deleted_at IS NULL))
+        AND (other.source_markdown_slug IS NULL OR (
+          op.id IS NOT NULL AND op.deleted_at IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM needs_rederive nrp
+             WHERE nrp.derived_table = 'pages'
+               AND nrp.derived_id = op.id::text
+               AND nrp.reason <> 'input_lowered'
+          )
+        ))
         AND ${REDERIVE_READABLE_SQL}
         AND NOT EXISTS (
           SELECT 1 FROM needs_rederive nr
@@ -662,6 +676,7 @@ export async function scrubDerivedPageFacts(
     .map(r => Number(r.id));
   if (!derivedFactIds.length) return { ...EMPTY_SCRUB, strippedRows: {}, scrubbedBySlug: {} };
 
+  const excludeSlugList = [...opts.excludeSlugs].sort(byCodepoint);
   const facts = await tx.executeRaw<DerivedFactRow>(
     `SELECT f.id, f.source_id, f.fact, f.visibility, f.entity_slug, f.source_markdown_slug, f.row_num,
             gbrain_fact_fingerprint(f.fact) AS fact_hash
@@ -669,8 +684,13 @@ export async function scrubDerivedPageFacts(
       WHERE f.source_id = $1
         AND f.id = ANY($2::bigint[])
         AND NOT ${outcomeMarkerSql('f')}
+        AND (${notExcludedSlugSql('f', '$3')})
+        AND NOT EXISTS (
+          SELECT 1 FROM unnest($3::text[]) AS ex(slug)
+           WHERE ${extractedFromPageSql('f', 'ex.slug')}
+        )
       ORDER BY f.source_markdown_slug NULLS LAST, f.row_num NULLS LAST, f.id`,
-    [opts.sourceId, derivedFactIds],
+    [opts.sourceId, derivedFactIds, excludeSlugList],
   );
   if (!facts.length) return { ...EMPTY_SCRUB, strippedRows: {}, scrubbedBySlug: {} };
 
@@ -682,7 +702,6 @@ export async function scrubDerivedPageFacts(
       ...opts.purgedInputs.filter(i => i.table === 'pages' && /^\d+$/.test(String(i.id))).map(i => Number(i.id)),
     ]),
   ];
-  const excludeSlugList = [...opts.excludeSlugs].sort(byCodepoint);
   const excludedFactIds = [
     ...new Set([
       ...allDerivedIds,
@@ -874,7 +893,7 @@ export async function scrubDerivedPageFacts(
   let chunksRemoved = 0;
   let versionsRedacted = 0;
   let hasDerivationSweep = false;
-  const tombstonedClaims = [...tombstonedClaimsSet];
+  const tombstonedClaims = [...tombstonedClaimsSet].sort(byCodepoint);
   if (targetPages.length) {
     const segmentedSet = new Set(body.segmented);
     const rewrittenSet = new Set(body.rewritten);
@@ -915,7 +934,7 @@ export async function scrubDerivedPageFacts(
     tombstonedFacts,
     tombstonedFactIds,
     tombstonedClaims,
-    tombstonedHashes: [...tombstonedHashesSet],
+    tombstonedHashes: [...tombstonedHashesSet].sort(byCodepoint),
     detachedFactIds,
     rewrittenSlugs: liveRewrittenSlugs,
     unsealedSlugs: liveUnsealedSlugs,

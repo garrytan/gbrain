@@ -35,7 +35,7 @@ import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts'
 import { CONSUMER_CAPABILITIES } from '../src/core/persistence/consumer-heartbeat.ts';
 
 import { submitPurgeFactMutation } from '../src/core/facts/purge.ts';
-import { scrubDerivedPageFacts, stampGitEffectHeadPin } from '../src/core/facts/derived-page-purge.ts';
+import { readDerivedPurgeClaims, scrubDerivedPageFacts, stampGitEffectHeadPin } from '../src/core/facts/derived-page-purge.ts';
 import { purgeMirrorPath, readPurgeMirror, replayPurges } from '../src/core/belief/purge-mirror.ts';
 import { writePageThrough } from '../src/core/write-through.ts';
 import { derivationSweepCoversPage } from '../src/core/page-body/segment-derive.ts';
@@ -3105,6 +3105,312 @@ for (const backend of testBackends()) {
       );
       expect(Number(segStillExists[0]?.n ?? 0)).toBe(1);
     }, dbOpts), 120_000);
+
+    test('Review R11: unmanaged retention purge preserves own fence facts, >1000 own facts purge cleanly, mixed segmented purge preserves live staging text, marked holding page allows redaction, sorted claims align 32-cap, and concept purge reserves 128 KiB', async () => {
+      // 1) Unmanaged retention purge of a fenced page with pages:A->facts:f_own never tombstones its own facts.
+      {
+        const { engine, close } = await isolatedSharedSkillsEngine(dbOpts.databaseUrl);
+        try {
+          const OWN_CLAIM = 'Own fenced claim on expiring page A that must survive recreation.';
+          await engine.putPage(SOURCE_A, {
+            title: 'Q4 Review',
+            type: 'meeting',
+            compiled_truth: pageWithFacts('Q4 Review', 'meeting', 'Meeting notes.', [fenceRow(1, OWN_CLAIM, { context: 'notes' })]),
+            timeline: '',
+            frontmatter: {},
+          }, { sourceId: 'default' });
+          await runExtractFacts(engine, { sourceId: 'default', slugs: [SOURCE_A], deferEmbedding: true });
+          await engine.softDeletePage(SOURCE_A, { sourceId: 'default' });
+          await engine.executeRaw(`UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE source_id = 'default' AND slug = $1`, [SOURCE_A]);
+
+          const res = await purgeDeletedPagesCoordinated(engine, 72);
+          expect(res.count).toBe(1);
+          const ownPurges = await engine.executeRaw<{ subject: string }>(
+            `SELECT subject FROM fact_purges WHERE source_id = 'default' AND fact_hash = gbrain_fact_fingerprint($1)`,
+            [OWN_CLAIM],
+          );
+          expect(ownPurges.length).toBe(0);
+
+          await engine.putPage(SOURCE_A, {
+            title: 'Q4 Review Recreated',
+            type: 'meeting',
+            compiled_truth: pageWithFacts('Q4 Review Recreated', 'meeting', 'Fresh notes.', [fenceRow(1, OWN_CLAIM, { context: 'notes' })]),
+            timeline: '',
+            frontmatter: {},
+          }, { sourceId: 'default' });
+          await runExtractFacts(engine, { sourceId: 'default', slugs: [SOURCE_A], deferEmbedding: true });
+          expect(await liveClaimsOn(engine, SOURCE_A)).toEqual([OWN_CLAIM]);
+        } finally {
+          await close();
+        }
+      }
+
+      // 2) High-activity page with 1005 historical own facts (pages:A->facts:f edges) and 0 cross-page derivations purges cleanly.
+      {
+        const { engine, close } = await isolatedSharedSkillsEngine(dbOpts.databaseUrl);
+        try {
+          await engine.putPage(SOURCE_A, {
+            title: 'High Activity Unmanaged',
+            type: 'meeting',
+            compiled_truth: 'Notes.',
+            timeline: '',
+            frontmatter: {},
+          }, { sourceId: 'default' });
+          const srcAId = await pageId(engine, SOURCE_A);
+          await engine.executeRaw(
+            `WITH ins AS (
+               INSERT INTO facts(source_id, entity_slug, source_markdown_slug, fact, visibility, confidence, source, row_num, expired_at)
+               SELECT 'default', $1, $1, 'Historical own fact #' || g::text, 'world', 0.9, 'extract_facts', NULL, now()
+                 FROM generate_series(1, 1005) AS g
+               RETURNING id
+             )
+             INSERT INTO derivation_inputs(derived_table, derived_id, input_table, input_id, source_id)
+             SELECT 'facts', ins.id::text, 'pages', $2::text, 'default' FROM ins`,
+            [SOURCE_A, srcAId],
+          );
+          await engine.softDeletePage(SOURCE_A, { sourceId: 'default' });
+          await engine.executeRaw(`UPDATE pages SET deleted_at = now() - interval '96 hours' WHERE source_id = 'default' AND slug = $1`, [SOURCE_A]);
+          const res = await purgeDeletedPagesCoordinated(engine, 72);
+          expect(res.count).toBe(1);
+        } finally {
+          await close();
+        }
+      }
+
+      await managedBrain(async ({ engine, ctx }) => {
+        const HIGH_ACT = 'meetings/high-activity-managed-r11-example';
+        await submitPageMutation(ctx, {
+          operation: 'put_page',
+          params: { slug: HIGH_ACT, request_id: randomUUID(), content: pageWithFacts('High Activity Managed', 'meeting', 'Notes.', []) },
+        });
+        const highId = await pageId(engine, HIGH_ACT);
+        await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+          await tx.executeRaw(
+            `WITH ins AS (
+               INSERT INTO facts(source_id, entity_slug, source_markdown_slug, fact, visibility, confidence, source, row_num, expired_at)
+               SELECT 'default', $1, $1, 'Managed own historical fact #' || g::text, 'world', 0.9, 'extract_facts', NULL, now()
+                 FROM generate_series(1, 1005) AS g
+               RETURNING id
+             )
+             INSERT INTO derivation_inputs(derived_table, derived_id, input_table, input_id, source_id)
+             SELECT 'facts', ins.id::text, 'pages', $2::text, 'default' FROM ins`,
+            [HIGH_ACT, highId],
+          );
+        }, TEST_WRITE_ATTRIBUTION));
+        const snapHigh = await engine.readPageSnapshot(HIGH_ACT, { sourceId: 'default' });
+        await submitPageMutation(ctx, {
+          operation: 'delete_page',
+          params: { slug: HIGH_ACT, purge: true, request_id: randomUUID(), expected_revision: snapHigh!.revision },
+        });
+        expect(await engine.readPageSnapshot(HIGH_ACT, { sourceId: 'default' })).toBeNull();
+
+        // 3) Mixed full-tombstone + multi-input segmented purge preserves live staging text pinned on SEG_MULTI's replaced segment,
+        //    AND 4) findSurvivingFactHashes ignores a surviving copy on a holding page marked needs_rederive.
+        const SOURCE_C = 'meetings/q4-live-c-r11-example';
+        const MARKED_PAGE = 'memory/members/marked-r11-example';
+        const SEG_MULTI = 'companies/seg-multi-r11-example';
+        const FULL_CLAIM = 'Fully tombstoned R11 claim whose holding copy is marked needs_rederive.';
+        const MULTI_CLAIM = 'Multi-input R11 claim with live staging text.';
+        const segFiller = 'Synthetic segmented company profile paragraph for Acme Example milestones.\n'.repeat(16_000);
+        await submitPageMutation(ctx, {
+          operation: 'put_page',
+          params: { slug: SOURCE_A, request_id: randomUUID(), content: pageWithFacts('Q4 Review', 'meeting', 'Confidential A.', []) },
+        });
+        await submitPageMutation(ctx, {
+          operation: 'put_page',
+          params: { slug: SOURCE_C, request_id: randomUUID(), content: pageWithFacts('Q4 Live C', 'meeting', 'Live C.', []) },
+        });
+        await submitPageMutation(ctx, {
+          operation: 'put_page',
+          params: {
+            slug: MARKED_PAGE,
+            request_id: randomUUID(),
+            content: pageWithFacts('Marked Page', 'person', 'Marked.', [
+              fenceRow(1, FULL_CLAIM, { context: 'stale copy' }),
+            ]),
+          },
+        });
+        await submitPageMutation(ctx, {
+          operation: 'put_page',
+          params: {
+            slug: TARGET_B,
+            request_id: randomUUID(),
+            content: pageWithFacts('Acme R11', 'company', segFiller, [
+              fenceRow(1, FULL_CLAIM, { context: SOURCE_A }),
+              fenceRow(2, DIRECT_CLAIM, { context: 'owner note' }),
+            ]),
+          },
+        });
+        await submitPageMutation(ctx, {
+          operation: 'put_page',
+          params: {
+            slug: SEG_MULTI,
+            request_id: randomUUID(),
+            content: pageWithFacts('Seg Multi R11', 'company', segFiller, [
+              fenceRow(1, MULTI_CLAIM, { context: `${SOURCE_A} + ${SOURCE_C}` }),
+              fenceRow(2, DIRECT_CLAIM, { context: 'owner note' }),
+            ]),
+          },
+        });
+        await runExtractFacts(engine, { sourceId: 'default', slugs: [MARKED_PAGE, TARGET_B, SEG_MULTI], deferEmbedding: true });
+
+        const srcAId = await pageId(engine, SOURCE_A);
+        const srcCId = await pageId(engine, SOURCE_C);
+        const markedId = await pageId(engine, MARKED_PAGE);
+        const segMultiId = await pageId(engine, SEG_MULTI);
+        const [fFull] = await factByClaim(engine, TARGET_B, FULL_CLAIM);
+        const [fMulti] = await factByClaim(engine, SEG_MULTI, MULTI_CLAIM);
+        await linkFactToPages(engine, Number(fFull!.id), [srcAId]);
+        await linkFactToPages(engine, Number(fMulti!.id), [srcAId, srcCId]);
+
+        await engine.executeRaw(
+          `INSERT INTO needs_rederive(derived_table, derived_id, source_id, reason) VALUES ('pages', $1, 'default', 'page purge')`,
+          [String(markedId)],
+        );
+        await engine.executeRaw(
+          `INSERT INTO write_gate_holds(kind, source_id, slug, fingerprint, detector_version, tier, payload)
+           VALUES ('fact', 'default', $1, gbrain_fact_fingerprint($2), 1, 'untrusted', $3::text::jsonb)`,
+          [MARKED_PAGE, FULL_CLAIM, JSON.stringify({ fact: FULL_CLAIM })],
+        );
+
+        // Pin SEG_MULTI's actual fence segment sha (holding MULTI_CLAIM, NOT FULL_CLAIM) in an open live staging.
+        const [multiSeg] = await engine.executeRaw<{ sha_hex: string; byte_len: number }>(
+          `SELECT encode(m.sha256, 'hex') AS sha_hex, t.byte_len
+             FROM page_body_manifest m
+             JOIN page_segment_texts t ON t.source_id = m.source_id AND t.sha256 = m.sha256
+            WHERE m.source_id = 'default' AND m.page_id = $1
+              AND strpos(convert_from(t.body, 'UTF8'), $2) > 0
+            LIMIT 1`,
+          [segMultiId, MULTI_CLAIM],
+        );
+        expect(multiSeg).toBeDefined();
+        const stagingId = randomUUID();
+        const snapSegMulti = await engine.readPageSnapshot(SEG_MULTI, { sourceId: 'default' });
+        await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+          await tx.executeRaw(
+            `INSERT INTO page_body_stagings(id, kind, principal_kind, principal_id, client_request_id, source_id, source_incarnation, slug, page_id, mode, base_revision, base_generation, declared_bytes, declared_sha256, reserved_bytes, state, idle_expires_at, hard_expires_at)
+             VALUES ($1::uuid, 'upload', 'local_cli', $2, $3::uuid, 'default', $4::uuid, $5, $6, 'replace', $7::uuid, 0, $8, decode($9, 'hex'), $8, 'open', now() + interval '1 hour', now() + interval '2 hours')`,
+            [stagingId, randomUUID(), randomUUID(), randomUUID(), SEG_MULTI, segMultiId, snapSegMulti!.revision, Number(multiSeg!.byte_len), multiSeg!.sha_hex],
+          );
+          await tx.executeRaw(
+            `INSERT INTO page_body_staging_texts(staging_id, source_id, sha256) VALUES ($1::uuid, 'default', decode($2, 'hex'))`,
+            [stagingId, multiSeg!.sha_hex],
+          );
+        }, TEST_WRITE_ATTRIBUTION));
+
+        // 5) Add 40 derived claims in reverse codepoint order across two slugs to verify sorted 32-cap alignment.
+        const SLUG_Z = 'companies/z-r11-example';
+        const SLUG_A = 'companies/a-r11-example';
+        const zClaims = Array.from({ length: 20 }, (_, i) => `a-r11-claim-${String(i).padStart(2, '0')} derived from source A.`);
+        const aClaims = Array.from({ length: 20 }, (_, i) => `z-r11-claim-${String(i).padStart(2, '0')} derived from source A.`);
+        await submitPageMutation(ctx, {
+          operation: 'put_page',
+          params: { slug: SLUG_A, request_id: randomUUID(), content: pageWithFacts('A R11', 'company', 'A.', aClaims.map((c, i) => fenceRow(i + 1, c, { context: SOURCE_A }))) },
+        });
+        await submitPageMutation(ctx, {
+          operation: 'put_page',
+          params: { slug: SLUG_Z, request_id: randomUUID(), content: pageWithFacts('Z R11', 'company', 'Z.', zClaims.map((c, i) => fenceRow(i + 1, c, { context: SOURCE_A }))) },
+        });
+        await runExtractFacts(engine, { sourceId: 'default', slugs: [SLUG_A, SLUG_Z], deferEmbedding: true });
+        const azFacts = await engine.executeRaw<{ id: number }>(
+          `SELECT id FROM facts WHERE source_id = 'default' AND source_markdown_slug = ANY($1::text[]) AND expired_at IS NULL`,
+          [[SLUG_A, SLUG_Z]],
+        );
+        for (const f of azFacts) await linkFactToPages(engine, Number(f.id), [srcAId]);
+
+        const preparedClaims = await readDerivedPurgeClaims(engine, 'default', [{ table: 'pages', id: srcAId }], new Set([SOURCE_A]));
+        expect(preparedClaims.claims.length).toBe(32);
+        expect(preparedClaims.claims.some(c => c.startsWith('a-r11-claim-00'))).toBe(true);
+
+        const snapA = await engine.readPageSnapshot(SOURCE_A, { sourceId: 'default' });
+        await submitPageMutation(ctx, {
+          operation: 'delete_page',
+          params: { slug: SOURCE_A, purge: true, request_id: randomUUID(), expected_revision: snapA!.revision },
+        });
+
+        const fullHolds = await engine.executeRaw<{ id: number }>(
+          `SELECT id FROM write_gate_holds WHERE source_id = 'default' AND fingerprint = gbrain_fact_fingerprint($1)`,
+          [FULL_CLAIM],
+        );
+        expect(fullHolds.length).toBe(0);
+
+        const segStillExists = await engine.executeRaw<{ n: string }>(
+          `SELECT count(*)::text AS n FROM page_segment_texts WHERE source_id = 'default' AND sha256 = decode($1, 'hex')`,
+          [multiSeg!.sha_hex],
+        );
+        expect(Number(segStillExists[0]?.n ?? 0)).toBe(1);
+
+        // 6) managed_maintenance_concept_purge with purge:true reserves DELETE_PAGE_PURGE_RECEIPT_RESERVE (128 KiB).
+        const { maintenancePreflight, submitMaintenanceIntent } = await import('../src/core/persistence/prepared-maintenance.ts');
+        const { DELETE_PAGE_PURGE_RECEIPT_RESERVE } = await import('../src/core/persistence/page-purge.ts');
+        const CONCEPT_SLUG = 'concepts/r11-concept-example';
+        await submitPageMutation(ctx, {
+          operation: 'put_page',
+          params: {
+            slug: CONCEPT_SLUG,
+            request_id: randomUUID(),
+            content: '---\ntitle: r11 concept example\ntype: concept\nsynthesized_by: synthesize_concepts\n---\n\nConcept body.\n',
+          },
+        });
+        const conceptId = await pageId(engine, CONCEPT_SLUG);
+        const snapConcept0 = await engine.readPageSnapshot(CONCEPT_SLUG, { sourceId: 'default' });
+        await submitPageMutation(ctx, {
+          operation: 'delete_page',
+          params: { slug: CONCEPT_SLUG, purge: false, request_id: randomUUID(), expected_revision: snapConcept0!.revision },
+        });
+        await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+          await tx.executeRaw(
+            `UPDATE pages SET frontmatter = jsonb_build_object('type', 'concept', 'synthesized_by', 'synthesize_concepts') WHERE id = $1`,
+            [conceptId],
+          );
+          await tx.executeRaw(
+            `INSERT INTO needs_rederive(derived_table, derived_id, source_id, reason, marked_at)
+             SELECT 'pages', id::text, source_id, 'page purge', deleted_at FROM pages WHERE id = $1`,
+            [conceptId],
+          );
+        }, TEST_WRITE_ATTRIBUTION));
+        const [delRow] = await engine.executeRaw<{ deleted_us: string; rev: string }>(
+          `SELECT floor(extract(epoch FROM deleted_at) * 1000000)::bigint::text AS deleted_us, knowledge_revision::text AS rev FROM pages WHERE id = $1`,
+          [conceptId],
+        );
+        // Attach 25 derived target pages to CONCEPT_SLUG (>14 KiB of derived-purge v2 git effects, exceeding the default ~13 KiB receipt reservation).
+        const conceptTargets: string[] = [];
+        for (let i = 0; i < 25; i++) {
+          const tSlug = `companies/concept-derived-r11-${String(i).padStart(2, '0')}-example`;
+          conceptTargets.push(tSlug);
+          await submitPageMutation(ctx, {
+            operation: 'put_page',
+            params: {
+              slug: tSlug,
+              request_id: randomUUID(),
+              content: pageWithFacts(`Concept Target ${i}`, 'company', 'Body.', [
+                fenceRow(1, `Concept R11 derived claim ${i} sourced from held concept.`, { context: CONCEPT_SLUG }),
+              ]),
+            },
+          });
+        }
+        await runExtractFacts(engine, { sourceId: 'default', slugs: conceptTargets, deferEmbedding: true });
+        const cFacts = await engine.executeRaw<{ id: number }>(
+          `SELECT id FROM facts WHERE source_id = 'default' AND source_markdown_slug = ANY($1::text[]) AND expired_at IS NULL`,
+          [conceptTargets],
+        );
+        for (const f of cFacts) await linkFactToPages(engine, Number(f.id), [conceptId]);
+
+        const auth = await maintenancePreflight(engine, 'default');
+        expect(auth).not.toBeNull();
+        const conceptReqId = randomUUID();
+        const conceptRes = await submitMaintenanceIntent(engine, auth!, CONCEPT_SLUG, {
+          kind: 'managed_maintenance_concept_purge',
+          expected_revision: delRow!.rev,
+          deleted_page: true,
+          purge: true,
+          retention: true,
+          concept_hold: { page_id: conceptId, deleted_us: delRow!.deleted_us },
+        }, conceptReqId);
+        expect(conceptRes.status).toBe('purged');
+        expect(DELETE_PAGE_PURGE_RECEIPT_RESERVE).toBeGreaterThanOrEqual(128 * 1024);
+      }, dbOpts);
+    }, 180_000);
 
     if (backend === 'postgres') {
       test('restricted NOBYPASSRLS role without needs_rederive SELECT policy fails closed in extract_facts reconciliation and works once policy is granted', async () => {
