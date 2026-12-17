@@ -9,18 +9,9 @@
 import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { derivationPrivateSql } from '../search/private-visibility.ts';
+import { factProvenanceSlugSql } from './provenance-slug-sql.ts';
 
-/**
- * The page a fact says it came from (not the page holding it): the page-write
- * session (`put_page:<slug>`, `sync:<slug>`), else the slug a page-write or
- * extract_facts lane records first in `context`.
- */
-export function factProvenanceSlugSql(f: string): string {
-  return `regexp_replace(COALESCE(
-    CASE WHEN ${f}.source_session ~ '^(put_page|sync):' THEN regexp_replace(${f}.source_session, '^(put_page|sync):', '') END,
-    CASE WHEN ${f}.source IN ('mcp:put_page','sync:import','file_upload','code_import','hook:writeback','mcp:extract_facts')
-      THEN NULLIF(split_part(btrim(COALESCE(${f}.context,'')), ' ', 1), '') END), '\\.md$', '')`;
-}
+export { factProvenanceSlugSql };
 
 /** The transcript lanes: conversation extraction, capture hooks, the corpus sweep, transcripts and connectors. */
 const transcriptLanesSql = (f: string) => `(${f}.source LIKE 'cli:extract-conversation-facts%' OR ${f}.source IN ('hook:writeback', 'hook:compact', 'sweep:corpus')

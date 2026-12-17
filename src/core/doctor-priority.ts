@@ -85,7 +85,7 @@ export const HYGIENE_CHECK_NAMES: ReadonlySet<string> = new Set([
   'grade_confidence_drift', 'graduation_interrupted', 'grant_new_ops_available', 'graph_coverage',
   'graph_signals_coverage', 'guest_source', 'harness_wiring', 'hidden_by_search_policy', 'home_dir_in_worktree',
   'host_identity_mismatch', 'image_assets', 'image_embedding_coverage', 'index_audit', 'integrity',
-  'ipc_socket_path', 'junk_entity_hubs', 'keyword_plan', 'learning_note', 'legacy_slug_spellings',
+  'ipc_socket_path', 'junk_entity_hubs', 'keyword_plan', 'learning_note', 'legacy_facts_read_guard', 'legacy_slug_spellings',
   'legacy_token_grant_drift', 'legacy_token_grant_shape', 'link_resolution_opportunity', 'links_extraction_lag',
   'links_link_source_check', 'local_edit_adoptions', 'loop_facts_drift', 'maintenance_write_drift',
   'malformed_path_pages', 'managed_sync_backlog', 'managed_sync_convergence',
