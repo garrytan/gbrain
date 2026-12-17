@@ -921,8 +921,8 @@ ${bootstrapFromEnv
       ipcBinding.close();
     });
     // Automatic facts drain (Lane D): the resident HTTP serve owns a PGLite brain the way stdio serve does.
-    const { startFactsDrainScheduler } = await import('../core/facts/drain-scheduler.ts');
-    const factsDrain = startFactsDrainScheduler(engine, { owner: 'serve_http', log: (line) => console.error(line) });
+    const factsDrain = process.env.GBRAIN_SWEEP === '0' ? null
+      : (await import('../core/facts/drain-scheduler.ts')).startFactsDrainScheduler(engine, { owner: 'serve_http', log: (line) => console.error(line) });
     // #6317 (B4): one notice when a managed source's sync data stops moving (reader in persistence/sync-movement.ts).
     const { startMovementWatch } = await import('../core/persistence/sync-movement.ts');
     const movementWatch = startMovementWatch(engine, { log: (line) => console.error(line) });
@@ -933,7 +933,7 @@ ${bootstrapFromEnv
     const deregisterEngineCleanup = registerCleanup('pglite-engine-disconnect', async () => {
       await headWatcher.stop();
       movementWatch.stop();
-      await factsDrain.stop();
+      await factsDrain?.stop();
       await stopDelegatedSync(1_000);
       await options.relayAudit?.close().catch(() => {}); await engine.disconnect();
     });
@@ -942,7 +942,7 @@ ${bootstrapFromEnv
     } finally {
       await headWatcher.stop();
       movementWatch.stop();
-      await factsDrain.stop();
+      await factsDrain?.stop();
       await stopDelegatedSync(); await options.relayAudit?.close().catch(() => {});
       // Close the IPC listener + reap the socket file on orderly shutdown
       // (abnormal termination goes through the registered cleanup above).
