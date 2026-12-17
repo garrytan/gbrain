@@ -330,6 +330,20 @@ async function checkoutFreshness(engine: BrainEngine, src: SourceRow, root: stri
 export interface SyncRefusalHold { code: string; job_id: number; count: number; retry_at: number }
 
 const REFUSAL_LOOKBACK_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The clock `sources.last_sync_at` and `minion_jobs.finished_at` are stamped with. A source's age and a refusal
+ * cooldown measured with this process's clock start early or late by however far it is from the database's. Falls
+ * back to the process clock when the read fails.
+ */
+async function databaseNowMs(engine: BrainEngine): Promise<number> {
+  try {
+    const at = Date.parse(await engine.readDatabaseClock());
+    return Number.isFinite(at) ? at : Date.now();
+  } catch {
+    return Date.now();
+  }
+}
 const reportedRefusalJobs = new Set<number>();
 
 /**
@@ -339,7 +353,8 @@ const reportedRefusalJobs = new Set<number>();
  * 2-hour cap; `autopilot.failure_cooldown_min` / `_cap_min`, 0 disables), counted from the newest refusal. A completed
  * sync job clears the hold; an explicit `gbrain sync --source <id>` is never held. Fails open (no holds) on a read error.
  */
-export async function readSyncRefusalHolds(engine: BrainEngine, now = Date.now()): Promise<Map<string, SyncRefusalHold>> {
+export async function readSyncRefusalHolds(engine: BrainEngine, at?: number): Promise<Map<string, SyncRefusalHold>> {
+  const now = at ?? await databaseNowMs(engine);
   const holds = new Map<string, SyncRefusalHold>();
   const opts = await resolveFailureCooldownOpts(engine);
   if (opts.baseMin <= 0) return holds;
@@ -405,15 +420,15 @@ export async function dispatchFreshnessSyncs(
           : `[autopilot] git_pull: off (${AUTOPILOT_GIT_PULL_KEY}=false); remote sources sync their local checkout without pulling`) + '\n');
       }
       const intervalMs = baseInterval * 1000;
-      const now = Date.now();
+      const now = Date.now(), dbNow = await databaseNowMs(engine);
       const rateLimits = await readConnectorRateLimits(engine, now).catch(() => new Map<string, number>());
       const activationPending = await loadActivationPendingSourceIds(engine);
-      const refusalHolds = await readSyncRefusalHolds(engine, now).catch(() => new Map<string, SyncRefusalHold>());
+      const refusalHolds = await readSyncRefusalHolds(engine, dbNow).catch(() => new Map<string, SyncRefusalHold>());
       for (const src of sources) {
         if (onlySourceIds && !onlySourceIds.has(src.id)) continue;
         if (skipRefusedSync(refusalHolds, src.id, jsonMode)) { decisions.push({ source_id: src.id, outcome: 'skipped' }); continue; }
         if (isConnectorSourceKind(parseSourceConfig(src.config).kind)) {
-          await dispatchConnectorFreshnessSync(queue, src, attempted, activationPending, mismatched, { intervalMs, now, slot, timeoutMs, jsonMode, rateLimits });
+          await dispatchConnectorFreshnessSync(queue, src, attempted, activationPending, mismatched, { intervalMs, now, dbNow, slot, timeoutMs, jsonMode, rateLimits });
           continue;
         }
         if (!src.local_path) continue;
@@ -439,7 +454,7 @@ export async function dispatchFreshnessSyncs(
           continue;
         }
         const lastSyncMs = src.last_sync_at ? new Date(src.last_sync_at).getTime() : 0;
-        const ageMs = now - lastSyncMs;
+        const ageMs = dbNow - lastSyncMs;
         const due = await checkoutFreshness(engine, src, src.local_path, { ageMs, intervalMs, decidedHead: freshnessHeads.get(src.id) });
         if ('decision' in due) { decisions.push(due.decision); continue; }
         const { trigger, head } = due;
@@ -612,7 +627,7 @@ async function dispatchConnectorFreshnessSync(
   attempted: Set<string> | null,
   activationPending: Awaited<ReturnType<typeof loadActivationPendingSourceIds>>,
   mismatched: ReadonlyMap<string, ConnectorAccountMismatch>,
-  { intervalMs, now, slot, timeoutMs, jsonMode, rateLimits }: { intervalMs: number; now: number; slot: string; timeoutMs: number; jsonMode: boolean;
+  { intervalMs, now, dbNow, slot, timeoutMs, jsonMode, rateLimits }: { intervalMs: number; now: number; dbNow: number; slot: string; timeoutMs: number; jsonMode: boolean;
     rateLimits?: ReadonlyMap<string, number> },
 ): Promise<void> {
   if (isSyncDisabledConfig(src.config)) return;
@@ -634,7 +649,7 @@ async function dispatchConnectorFreshnessSync(
     }
     return;
   }
-  const ageMs = now - (src.last_sync_at ? new Date(src.last_sync_at).getTime() : 0);
+  const ageMs = dbNow - (src.last_sync_at ? new Date(src.last_sync_at).getTime() : 0);
   if (ageMs < connectorSyncIntervalMs(src.config, intervalMs)) return;
   try {
     const job = await queue.add(
