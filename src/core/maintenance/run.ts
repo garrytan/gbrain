@@ -358,9 +358,11 @@ async function embedWithinDailyCap(engine: BrainEngine, now: Date, signal: Abort
   let guardCapHit = false;
   let stepClosed = false;
   let writeQueue: Promise<void> = Promise.resolve();
-  const persistLedger = (): Promise<void> => {
+  const persistLedger = (requireWrite = false): Promise<void> => {
     const runWrite = () => {
-      if (stepClosed || lockSignal?.aborted) return Promise.resolve();
+      if (stepClosed || lockSignal?.aborted) {
+        return requireWrite ? Promise.reject(new Error('embed maintenance step closed')) : Promise.resolve();
+      }
       return engine.setConfig(MAINTENANCE_EMBED_SPEND_KEY, JSON.stringify({ day, usd: spentBefore + settled + inflight }));
     };
     const write = writeQueue.then(runWrite, runWrite);
@@ -388,7 +390,8 @@ async function embedWithinDailyCap(engine: BrainEngine, now: Date, signal: Abort
       }
       inflight += projected;
       try {
-        await persistLedger();
+        await persistLedger(true);
+        if (stepClosed || lockSignal?.aborted) throw new Error('embed maintenance step closed');
       } catch (err) {
         inflight = Math.max(0, inflight - projected);
         throw err;

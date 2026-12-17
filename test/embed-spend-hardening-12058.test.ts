@@ -341,14 +341,15 @@ for (const kind of testBackends()) {
       const now = new Date('2026-12-16T19:00:00.000Z');
       await engine.putPage('notes/stall-1', { type: 'concept', title: 'Stall 1', compiled_truth: 'Acme Example stall watchdog coverage note.' });
 
-      let releaseHang!: () => void;
+      let releaseHang: (() => void) | undefined;
       __setEmbedTransportForTests((() => new Promise((_resolve, reject) => {
         releaseHang = () => reject(new Error('late provider error'));
       })) as never);
 
-      await withEnv({ GBRAIN_EMBED_STALL_ABORT_SECONDS: '0.05' }, () =>
+      await withEnv({ GBRAIN_EMBED_STALL_ABORT_SECONDS: '0.5' }, () =>
         upkeep(engine, { runner: 'cli', providers: KEYED, cycle: quick, now: () => now }),
       );
+      expect(releaseHang).toBeDefined();
 
       // The unsettled in-flight batch's worst-case reservation must remain booked (not erased to 0).
       const afterStall = await readEmbedSpentToday(engine, now);
@@ -357,10 +358,65 @@ for (const kind of testBackends()) {
 
       // Simulate a subsequent run recording higher spend later the same day.
       await engine.setConfig(MAINTENANCE_EMBED_SPEND_KEY, JSON.stringify({ day: '2026-12-16', usd: 0.5 }));
-      // Now the orphaned hung call finally settles — it must NOT overwrite 0.5 with the old run's ledger!
-      releaseHang();
-      await Bun.sleep(40);
+      const origSetConfig = engine.setConfig;
+      let lateLedgerWrites = 0;
+      const spy = spyOn(engine, 'setConfig').mockImplementation(async function (this: BrainEngine, key: string, value: string) {
+        if (key === MAINTENANCE_EMBED_SPEND_KEY) lateLedgerWrites++;
+        return origSetConfig.call(this, key, value);
+      });
+      try {
+        // Now the orphaned hung call finally settles — it must NOT overwrite 0.5 with the old run's ledger!
+        releaseHang!();
+        await Bun.sleep(40);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(lateLedgerWrites).toBe(0);
       expect(await readEmbedSpentToday(engine, now)).toBe(0.5);
+    });
+
+    test('daily cap hit during embedStaleFacts reports ok with daily_cap_reached', async () => {
+      const now = new Date('2026-12-16T19:30:00.000Z');
+      await engine.setConfig('maintenance.embed_daily_usd', '0.0000001');
+      await engine.putPage('people/bob-example', { type: 'person', title: 'Bob Example', compiled_truth: 'Bob Example works at Acme Example.' });
+      await engine.executeRaw(
+        `UPDATE content_chunks SET embedding = '${'[' + new Array(dims).fill(0.01).join(',') + ']'}'::vector`,
+      );
+      await engine.executeRaw(
+        "INSERT INTO facts (source_id, entity_slug, fact, kind, confidence, visibility, notability, source, source_markdown_slug) VALUES ('default', 'people/bob-example', 'Bob Example runs daily cap verification across large fact payloads at Acme Example.', 'fact', 0.9, 'world', 'high', 'fixture', 'people/bob-example')",
+      );
+
+      let providerCalls = 0;
+      __setEmbedTransportForTests((async ({ values }: { values: string[] }) => {
+        providerCalls++;
+        return { embeddings: values.map(() => new Array(dims).fill(0.01)), usage: { tokens: 12 } };
+      }) as never);
+
+      const outcome = await upkeep(engine, { runner: 'cli', providers: KEYED, cycle: quick, now: () => now });
+      const embedStep = outcome.record!.steps.find((s) => s.name === 'embed');
+      expect(embedStep).toEqual(expect.objectContaining({ status: 'ok', reason: 'daily_cap_reached' }));
+      expect(embedStep?.code).toBeUndefined();
+      expect(providerCalls).toBe(0);
+    });
+
+    test('unpriced embedding model fails closed with zero provider calls under daily cap', async () => {
+      const now = new Date('2026-12-16T19:45:00.000Z');
+      configureGateway({
+        embedding_model: 'openai:unpriced-custom-embed-model',
+        embedding_dimensions: dims,
+        env: { OPENAI_API_KEY: 'sk-test-12058' },
+      });
+      await engine.putPage('notes/unpriced-1', { type: 'concept', title: 'Unpriced 1', compiled_truth: 'Acme Example unpriced model fail-closed test.' });
+
+      let providerCalls = 0;
+      __setEmbedTransportForTests((async () => {
+        providerCalls++;
+        throw new Error('provider must not be called for unpriced model under daily cap');
+      }) as never);
+
+      await upkeep(engine, { runner: 'cli', providers: KEYED, cycle: quick, now: () => now });
+      expect(providerCalls).toBe(0);
+      expect(await readEmbedSpentToday(engine, now)).toBe(0);
     });
 
     test('fails closed with zero provider calls when persisting pre-call reservation rejects', async () => {
