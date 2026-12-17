@@ -84,7 +84,6 @@ export async function reserve(
 
   const reservationId = randomUUIDv7();
   const lockKey = clientLockKey(opts.clientId);
-  const expiresAt = new Date(Date.now() + RESERVATION_TTL_MS);
   const todayStart = todayStartIso();
 
   await engine.transaction(async (tx) => {
@@ -153,7 +152,7 @@ export async function reserve(
         (reservation_id, client_id, job_id, estimated_cents, model, provider, status, expires_at, estimate_known, usage_unknown_reason)
       VALUES
         (${reservationId}, ${opts.clientId}, ${opts.jobId ?? null},
-         ${opts.estimatedCents}, ${opts.model}, ${opts.provider}, 'pending', ${expiresAt}, ${opts.estimateKnown !== false}, ${opts.estimateKnown === false ? 'pricing_or_bound_unknown' : null})
+         ${opts.estimatedCents}, ${opts.model}, ${opts.provider}, 'pending', now() + ${RESERVATION_TTL_MS}::double precision * interval '1 millisecond', ${opts.estimateKnown !== false}, ${opts.estimateKnown === false ? 'pricing_or_bound_unknown' : null})
     `;
   });
 
@@ -246,7 +245,6 @@ export async function reserveGroup(engine: BrainEngine, opts: GroupReserveOpts):
     throw new TypeError('jobId must be a positive safe integer when provided');
   }
   const reservationId = randomUUIDv7();
-  const expiresAt = new Date(Date.now() + RESERVATION_TTL_MS);
   let estimated = opts.estimatedCents;
   await engine.transaction(async (tx) => {
     const sql = sqlQueryForEngine(tx);
@@ -273,7 +271,7 @@ export async function reserveGroup(engine: BrainEngine, opts: GroupReserveOpts):
         (reservation_id, client_id, budget_key, job_id, estimated_cents, model, provider, status, expires_at, estimate_known, usage_unknown_reason)
       VALUES
         (${reservationId}, ${null}, ${key}, ${opts.jobId ?? null},
-         ${estimated}, ${opts.model}, ${opts.provider}, 'pending', ${expiresAt}, ${opts.estimateKnown !== false}, ${opts.estimateKnown === false ? 'pricing_or_bound_unknown' : null})
+         ${estimated}, ${opts.model}, ${opts.provider}, 'pending', now() + ${RESERVATION_TTL_MS}::double precision * interval '1 millisecond', ${opts.estimateKnown !== false}, ${opts.estimateKnown === false ? 'pricing_or_bound_unknown' : null})
     `;
   });
   return { reservationId, estimatedCents: estimated, ttlMs: RESERVATION_TTL_MS };

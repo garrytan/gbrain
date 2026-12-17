@@ -29,7 +29,7 @@ import { noPricingGuidance, type NoPricingGuidance } from './no-pricing.ts';
 import { chatRates, priceChatUsage, uncachedTokens } from './chat-pricing.ts';
 import { cacheBuckets, extractFailedChatAttempts, hasCacheBuckets, knownChatUsage, measuredInputTokens, reportedOutputTokens, validCacheBuckets, type CacheBuckets, type ChatCallUsage } from './chat-usage.ts';
 
-type Exec = Pick<BrainEngine, 'executeRaw'>;
+type Exec = Pick<BrainEngine, 'executeRaw' | 'readDatabaseClock'>;
 
 export interface LedgerKey { scope: string; resolver: string }
 export const FENCE_REPAIR_LEDGER: LedgerKey = Object.freeze({ scope: 'llm_repair', resolver: 'fences' });
@@ -130,12 +130,21 @@ UPDATE budget_ledger l SET reserved_usd = l.reserved_usd - r.estimate_usd, updat
 FROM r WHERE l.scope = $1 AND l.resolver_id = $2 AND l.local_date = r.local_date
 RETURNING 1`;
 
-/** The ledger for one (scope, resolver); `now` is injectable so tests control the UTC day and expiry. */
+/** The database clock: the one clock every host sharing a ledger or a lease agrees on. */
+export async function databaseNow(engine: Pick<BrainEngine, 'readDatabaseClock'>): Promise<Date> {
+  return new Date(await engine.readDatabaseClock());
+}
+
+/**
+ * The ledger for one (scope, resolver). The UTC day and reservation expiry are read from the database clock, so a host
+ * whose clock runs ahead cannot reclaim another host's live reservation; `now` is injectable so tests control both.
+ */
 export function dailyLedger(engine: Exec, key: LedgerKey, opts: { now?: () => Date } = {}): DailyLedger {
-  const now = opts.now ?? (() => new Date());
+  const now = opts.now ? async () => opts.now!() : () => databaseNow(engine);
   const params = (...rest: unknown[]) => [key.scope, key.resolver, ...rest];
 
-  const readDay = async (day = utcDay(now())): Promise<LedgerDay> => {
+  const readDay = async (asked?: string): Promise<LedgerDay> => {
+    const day = asked ?? utcDay(await now());
     const [row] = await engine.executeRaw<{ reserved: string; committed: string; cap: string | null }>(
       'SELECT reserved_usd::text AS reserved, committed_usd::text AS committed, cap_usd::text AS cap FROM budget_ledger WHERE scope = $1 AND resolver_id = $2 AND local_date = $3::date',
       params(day));
@@ -143,15 +152,16 @@ export function dailyLedger(engine: Exec, key: LedgerKey, opts: { now?: () => Da
   };
 
   const reclaimExpired = async () => {
-    const [row] = await engine.executeRaw<{ released: number; uncertain: number }>(RECLAIM_SQL, params(now().toISOString()));
+    const [row] = await engine.executeRaw<{ released: number; uncertain: number }>(RECLAIM_SQL, params((await now()).toISOString()));
     return { released: Number(row?.released ?? 0), settledUncertain: Number(row?.uncertain ?? 0) };
   };
 
   const reserve = async (estimateUsd: number, o: { capUsd: number; ttlMs?: number }): Promise<ReserveResult> => {
-    const at = now();
-    const day = utcDay(at);
     const estimate = ledgerUsd(estimateUsd);
     const cap = ledgerUsd(o.capUsd, 'down');
+    let at: Date;
+    try { at = await now(); } catch { return { ok: false, reason: 'ledger_unavailable', day: utcDay(new Date()) }; }
+    const day = utcDay(at);
     const id = randomUUID();
     try {
       await reclaimExpired();
@@ -170,7 +180,7 @@ export function dailyLedger(engine: Exec, key: LedgerKey, opts: { now?: () => Da
     try {
       const rows = await engine.executeRaw(
         "UPDATE budget_reservations SET status = 'dispatched' WHERE reservation_id = $3 AND scope = $1 AND resolver_id = $2 AND status = 'held' AND expires_at > $4::timestamptz RETURNING 1",
-        params(id, now().toISOString()));
+        params(id, (await now()).toISOString()));
       return rows.length === 1;
     } catch { return false; }
   };
