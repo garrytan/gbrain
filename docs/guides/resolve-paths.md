@@ -59,7 +59,7 @@ keyword search, `not_synced_yet` as lag, and every other state as an alert carry
 check, so it answers even when a full doctor run cannot finish) reads the same thing: pages a managed sync committed more than
 the source's freshness target ago (`sync.freshness_target_seconds`, default 300 s) that search still cannot fully see, one row per
 page with its reason (`pending_embedding`, `chunkless`, `quarantined`, `page_missing`) and fix. It reads at most the newest 2,000
-committed sync receipts of the last 24 h and says `unknown`, never `ok`, when its read times out.
+committed sync receipts of the last 24 h and says `unknown`, never `ok`, when its read times out or fails.
 
 ## What "blocked" means
 

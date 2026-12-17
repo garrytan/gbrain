@@ -8,7 +8,7 @@ import { jsonRequested, writeStdoutFinal, setCliExitVerdict } from '../../core/c
 import { mutedNoticeCodes, setNoticeMuted, unmuteNoticeForOwner } from '../../core/notice-ledger.ts';
 import { MUTEABLE_NOTICE_CODES } from '../../core/ops/notices.ts';
 import { opError } from '../../core/ops/contract.ts';
-import { writeCliError } from '../cli-error.ts';
+import { usageError, writeCliError } from '../cli-error.ts';
 import { dismissWeek1Discovery, snoozeWeek1Discovery, week1DiscoveryStatus } from '../../core/onboard/week1-discovery.ts';
 
 const HELP = `Usage:
@@ -27,12 +27,26 @@ week1 manages the one-time week-one terminal discovery tip engine-free:
 Muteable codes: ${MUTEABLE_NOTICE_CODES.join(', ')}
 `;
 
+const HELP_SUGGESTION = 'Run: gbrain notices --help';
+
+function failUsageJson(message: string): void {
+  setCliExitVerdict(writeCliError(usageError(message, HELP_SUGGESTION), 'notices', { json: true }));
+}
+
 export async function run(args: string[]): Promise<void> {
   const [sub, arg2] = args.filter(a => !a.startsWith('-'));
   const json = jsonRequested(args);
-  if (!sub || args.includes('--help') || args.includes('-h')) {
+  if (args.includes('--help') || args.includes('-h')) {
     await writeStdoutFinal(HELP);
-    if (!sub && !args.includes('--help') && !args.includes('-h')) setCliExitVerdict(2);
+    return;
+  }
+  if (!sub) {
+    if (json) {
+      failUsageJson('Missing notices subcommand.');
+      return;
+    }
+    await writeStdoutFinal(HELP);
+    setCliExitVerdict(2);
     return;
   }
   if (sub === 'list') {
@@ -85,12 +99,25 @@ export async function run(args: string[]): Promise<void> {
         : `Week-one discovery tip snoozed for 7 days (until ${r.snoozed_until}).\n`);
       return;
     }
+    if (json) {
+      failUsageJson(arg2 ? `Unknown week1 action: ${arg2}.` : 'Missing week1 action.');
+      return;
+    }
     console.error(`Unknown week1 action. ${HELP}`);
     setCliExitVerdict(2);
     return;
   }
   const code = arg2;
   if ((sub !== 'mute' && sub !== 'unmute') || !code || !MUTEABLE_NOTICE_CODES.includes(code)) {
+    if (json) {
+      const msg = (sub !== 'mute' && sub !== 'unmute')
+        ? `Unknown notices subcommand: ${sub}.`
+        : !code
+          ? `Missing notice code for '${sub}'.`
+          : `Unknown notice code: ${code}.`;
+      failUsageJson(msg);
+      return;
+    }
     console.error(`Unknown notice or subcommand. ${HELP}`);
     setCliExitVerdict(2);
     return;

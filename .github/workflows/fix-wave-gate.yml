@@ -1,16 +1,16 @@
 name: Fix-wave gate
 
-# Contributor PRs land only through a revised fix-wave PR (docs/RELEASING.md,
-# "Fix-wave gate"). This check fails every PR into master unless its head
-# repository is garrytan/gbrain, or a human on the maintainer allowlist in
-# scripts/fix-wave-gate.ts applied the `maintainer-override` label (audited in
-# the run log and step summary).
+# Outside contributions land only through an independent internal implementation
+# on a garrytan/gbrain branch (docs/RELEASING.md, "Fix-wave gate"). This check
+# fails every PR into master unless its head repository is garrytan/gbrain with
+# a matching repository id; no label or override can bypass it.
 #
 # pull_request_target runs this file and the checked-out script from the
 # default branch, so a PR that edits either cannot change its own result. It
-# reads only event metadata and the PR timeline: it NEVER checks out, builds or
-# runs PR code. Required-check status is a repository setting a maintainer
-# turns on (docs/RELEASING.md#fix-wave-gate); until then the check is advisory.
+# reads only event metadata (and PR comments in the welcome-comment job): it
+# NEVER checks out, builds or runs PR code. Required-check status is a
+# repository setting a maintainer turns on (docs/RELEASING.md#fix-wave-gate);
+# until then the check is advisory.
 
 on:
   pull_request_target:
