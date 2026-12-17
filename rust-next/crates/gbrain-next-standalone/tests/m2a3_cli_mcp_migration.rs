@@ -3881,3 +3881,93 @@ fn pass18_cli_centralized_flag_guards_and_mcp_remaining_write_allowlists() {
         );
     }
 }
+
+#[test]
+fn pass19_migrate_ts_markdown_honest_parity_iso_dates_and_symlink_bundle_guard() {
+    // 1. TS-style Markdown export with URL source provenance, ISO date:, and unanchored source + dangling wikilink.
+    {
+        let src_dir = tempdir().unwrap();
+        let dst_dir = tempdir().unwrap();
+        fs::write(
+            src_dir.path().join("post.md"),
+            "---\nslug: post\nsource: https://example.com/post\ndate: 2021-05-01\n---\n# Post\n\nSee [[article]].\n",
+        )
+        .unwrap();
+        fs::write(
+            src_dir.path().join("article.md"),
+            "---\nslug: article\nsource: twitter\ndate: 2019-01-01\n---\n# Article\n\nBody.\n",
+        )
+        .unwrap();
+        let (code, mv, stderr) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            src_dir.path().to_str().unwrap(),
+            "--brain",
+            dst_dir.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(code, 0, "mv={mv} stderr={stderr}");
+        assert_eq!(mv["ok"], true);
+        assert_eq!(mv["pages_migrated"], 2);
+        assert_eq!(mv["default_timestamp_fallbacks"], 0);
+        assert_eq!(mv["source_provenance_fallbacks"], 1);
+        assert_eq!(mv["unanchored_source_pages"], 1);
+        assert_eq!(mv["unresolved_wiki_links"], 1);
+        assert_eq!(mv["timeline_parity_ok"], true);
+        assert_eq!(mv["parity_100_percent"], false);
+        assert_eq!(mv["degraded"], true);
+        assert!(stderr.contains("[gbrain degraded:"), "stderr={stderr}");
+
+        let brain = Brain::open(dst_dir.path(), OpenOptions::read_only()).unwrap();
+        let tl = brain.local().timeline(None, None, 10).unwrap();
+        assert_eq!(tl.len(), 2);
+        assert_eq!(tl[0].slug.as_str(), "post");
+        assert_eq!(tl[1].slug.as_str(), "article");
+        assert!(tl[0].effective_date_us > tl[1].effective_date_us);
+    }
+
+    // 2. Markdown page with neither effective_date_us nor date: reports default_timestamp_fallbacks > 0 & timeline_parity_ok: false.
+    {
+        let src_dir = tempdir().unwrap();
+        let dst_dir = tempdir().unwrap();
+        fs::write(src_dir.path().join("undated.md"), "# Undated\n\nBody.\n").unwrap();
+        let (code, mv, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            src_dir.path().to_str().unwrap(),
+            "--brain",
+            dst_dir.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(code, 0, "mv={mv}");
+        assert_eq!(mv["default_timestamp_fallbacks"], 1);
+        assert_eq!(mv["timeline_parity_ok"], false);
+        assert_eq!(mv["parity_100_percent"], false);
+        assert_eq!(mv["degraded"], true);
+    }
+
+    // 3. Symlinked export.json / pages.jsonl rejected so source_digest matches loaded data.
+    #[cfg(unix)]
+    {
+        let ext = tempdir().unwrap();
+        let real_bundle = ext.path().join("real.json");
+        fs::write(
+            &real_bundle,
+            r#"{"pages":[{"source":"notes","slug":"a","title":"A","body":"hi"}]}"#,
+        )
+        .unwrap();
+        let src_dir = tempdir().unwrap();
+        let dst_dir = tempdir().unwrap();
+        std::os::unix::fs::symlink(&real_bundle, src_dir.path().join("export.json")).unwrap();
+        let (code, ev, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            src_dir.path().to_str().unwrap(),
+            "--brain",
+            dst_dir.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(code, 2, "symlink export.json must fail: {ev}");
+        assert_eq!(ev["code"], "invalid_params");
+    }
+}

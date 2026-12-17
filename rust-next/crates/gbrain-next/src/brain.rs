@@ -1302,6 +1302,14 @@ impl BrainInner {
             (o, s)
         };
         let (cc, lc) = (chunks.len() as u32, links.len() as u32);
+        if let (Some(exp), Some(der)) = (&explicit_owner, &derived_owner)
+            && exp != der
+        {
+            return Err(Error::invalid_argument(
+                "member_owner_id",
+                "member_owner_id must match memory/members/<id> slug prefix",
+            ));
+        }
         let owner = explicit_owner
             .or_else(|| cur.filter(|_| cur_live).and_then(|m| m.member_owner_id))
             .or(derived_owner);
@@ -2183,7 +2191,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                     });
                     if matches!(k.as_str(), "wiki_link" | "mentions") {
                         let nb = unlink_wikilinks(body, fs, &tgt, tsl);
-                        validate_unlinked_body(body, &nb)?;
+                        validate_unlinked_body(body, &nb, fs, fsl)?;
                         *body = nb;
                     }
                 }
@@ -2922,23 +2930,11 @@ fn strip_multi_open_brackets(s: &str) -> String {
     }
     out
 }
-fn is_yaml_opener_line(line: &str) -> bool {
-    let t = strip_one_eol(line).trim();
-    t == "---"
-        || (t.starts_with("%YAML")
-            && t.as_bytes()
-                .get(5)
-                .is_none_or(|&b| b == b' ' || b == b'\t' || b == b'\r'))
-        || (t.starts_with("%TAG")
-            && t.as_bytes()
-                .get(4)
-                .is_none_or(|&b| b == b' ' || b == b'\t' || b == b'\r'))
-}
 fn is_facts_delim_line(line: &str) -> bool {
     let t = line.trim();
     t.ends_with("gbrain:facts:begin -->") || t.ends_with("gbrain:facts:end -->")
 }
-fn validate_unlinked_body(old_body: &str, new_body: &str) -> Res<()> {
+fn validate_unlinked_body(old_body: &str, new_body: &str, fs: &Ns, fsl: &Sl) -> Res<()> {
     let (old_fm, _) = split_frontmatter(old_body);
     let (new_fm, _) = split_frontmatter(new_body);
     if old_fm != new_fm {
@@ -2946,27 +2942,30 @@ fn validate_unlinked_body(old_body: &str, new_body: &str) -> Res<()> {
             "remove_link cannot create or modify YAML frontmatter",
         ));
     }
-    if old_fm.is_none() {
-        let old_first = old_body
-            .strip_prefix('\u{feff}')
-            .unwrap_or(old_body)
-            .split_inclusive('\n')
-            .find(|l| !strip_one_eol(l).trim().is_empty());
-        let new_first = new_body
-            .strip_prefix('\u{feff}')
-            .unwrap_or(new_body)
-            .split_inclusive('\n')
-            .find(|l| !strip_one_eol(l).trim().is_empty());
-        if let (Some(of), Some(nf)) = (old_first, new_first)
-            && !is_yaml_opener_line(of)
-            && is_yaml_opener_line(nf)
-        {
-            return Err(Error::permission_denied(
-                "remove_link cannot synthesize a YAML frontmatter opener",
-            ));
-        }
+    let pub_pol = PolicyKey::public_world(fs.clone());
+    let ts = TimestampUs::new(1).expect("valid");
+    let old_doc = parse_document(
+        "document.md",
+        old_body,
+        fs,
+        &pub_pol,
+        DEFAULT_TARGET_CHUNK_WORDS,
+        ts,
+    )?;
+    let new_doc = parse_document(
+        "document.md",
+        new_body,
+        fs,
+        &pub_pol,
+        DEFAULT_TARGET_CHUNK_WORDS,
+        ts,
+    )?;
+    if old_doc.policy.canonicalized() != new_doc.policy.canonicalized() {
+        return Err(Error::permission_denied(
+            "remove_link cannot alter frontmatter ACL policy",
+        ));
     }
-    let (mut fence, mut in_facts) = (None::<u8>, false);
+    let mut fence = None::<u8>;
     for (old_l, new_l) in old_body
         .split_inclusive('\n')
         .zip(new_body.split_inclusive('\n'))
@@ -2987,21 +2986,29 @@ fn validate_unlinked_body(old_body: &str, new_body: &str) -> Res<()> {
                 "remove_link label cannot synthesize or remove a facts fence delimiter",
             ));
         }
-        let tr = old_l.trim();
-        if tr.ends_with("gbrain:facts:begin -->") {
-            in_facts = true;
-            continue;
-        }
-        if tr.ends_with("gbrain:facts:end -->") {
-            in_facts = false;
-            continue;
-        }
-        if in_facts && !tr.starts_with('|') && new_l.trim().starts_with('|') {
-            return Err(Error::invalid_argument(
-                "link",
-                "remove_link label cannot synthesize a facts table row",
-            ));
-        }
+    }
+    let old_rows = parse_facts_fence(old_body, fsl);
+    let new_rows = parse_facts_fence(new_body, fsl);
+    let facts_unchanged = old_rows.len() == new_rows.len()
+        && old_rows.iter().zip(&new_rows).all(|(o, n)| {
+            o.row_num == n.row_num
+                && o.active == n.active
+                && o.forgotten == n.forgotten
+                && o.superseded_by == n.superseded_by
+                && o.kind == n.kind
+                && o.confidence == n.confidence
+                && o.visibility == n.visibility
+                && o.notability == n.notability
+                && o.valid_from == n.valid_from
+                && o.valid_until == n.valid_until
+                && o.source == n.source
+                && o.context == n.context
+        });
+    if !facts_unchanged {
+        return Err(Error::invalid_argument(
+            "link",
+            "remove_link cannot synthesize or alter facts table rows",
+        ));
     }
     Ok(())
 }

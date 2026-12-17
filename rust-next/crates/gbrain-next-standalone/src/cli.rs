@@ -271,6 +271,11 @@ pub fn try_dispatch(args: &[String]) -> Option<ExitCode> {
     }
     exec(&cli, cmd).map(|res| match res {
         Ok(v) => {
+            if v.get("degraded").and_then(Value::as_bool) == Some(true) {
+                eprintln!(
+                    "[gbrain degraded: migration completed with fallback or unresolved metadata]"
+                );
+            }
             let s = if jf {
                 serde_json::to_string(&v)
             } else {

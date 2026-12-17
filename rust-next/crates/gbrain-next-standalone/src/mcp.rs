@@ -864,7 +864,6 @@ fn spawn_uds_listener(
                                     &sh_w,
                                     Duration::from_secs(30),
                                 ) {
-                                    Ok(LineRead::Eof) | Err(_) => break,
                                     Ok(LineRead::ShutdownBeforeRequest) => {
                                         let _ = write_json(
                                             &mut w,
@@ -922,7 +921,10 @@ fn spawn_uds_listener(
                                             break;
                                         }
                                     }
-                                    Ok(LineRead::Line(_)) => {}
+                                    Ok(LineRead::Eof | LineRead::Line(_)) | Err(_) => break,
+                                }
+                                if sh_w.load(Ordering::Acquire) {
+                                    break;
                                 }
                             }
                         }
@@ -1236,6 +1238,51 @@ mod tests {
             .err()
             .expect("symlink staging dir must fail");
         assert_eq!(err.code(), "permission_denied");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pass19_read_uds_line_shutdown_aborts_slow_drip_frame_at_deadline() {
+        struct DripReader {
+            rem: usize,
+        }
+        impl std::io::Read for DripReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.rem == 0 {
+                    return Ok(0);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+                self.rem -= 1;
+                buf[0] = b'a';
+                Ok(1)
+            }
+        }
+        let mut br = BufReader::with_capacity(1, DripReader { rem: 50 });
+        let shutdown = AtomicBool::new(false);
+        let t0 = std::time::Instant::now();
+        let res =
+            read_uds_line_shutdown(&mut br, 1024, &shutdown, Duration::from_millis(80)).unwrap();
+        assert!(matches!(res, LineRead::Eof));
+        assert!(t0.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn pass19_uds_worker_breaks_on_blank_line_and_shuts_down_promptly() {
+        use std::os::unix::net::UnixStream;
+        let root = std::env::temp_dir().join(format!("gbrain-p19-uds-blk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let brain_dir = root.join("brain");
+        std::fs::create_dir_all(&brain_dir).unwrap();
+        let brain = Arc::new(Brain::open(&brain_dir, OpenOptions::default()).unwrap());
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let guard = spawn_uds_listener(Arc::clone(&brain), Arc::clone(&shutdown)).unwrap();
+        let sock_path = brain_dir.join(OWNER_SOCK_FILE);
+        let mut client = UnixStream::connect(&sock_path).unwrap();
+        client.write_all(b"\n").unwrap();
+        client.flush().unwrap();
+        let t0 = std::time::Instant::now();
+        drop(guard);
+        assert!(t0.elapsed() < Duration::from_secs(2));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

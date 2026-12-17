@@ -12,7 +12,7 @@ use gbrain_next_domain::{
     AclRef, MEMBER_PAGE_PREFIX, MIN_SAFE_I64, MemberId, PageId, PageReaders, PageSlug, Principal,
     QualifiedRuleId, SafeText, SourceNamespace, TimestampUs, normalize_alias,
 };
-use gbrain_next_index::{DEFAULT_TARGET_CHUNK_WORDS, parse_document};
+use gbrain_next_index::{DEFAULT_TARGET_CHUNK_WORDS, extract_wiki_links, parse_document};
 use gbrain_next_storage::{
     DurabilityMode, LinkRow, LinkWriteInput, MAX_BATCH_BYTES, MAX_DECODE_STRING_BYTES, PageMetaRow,
     PolicyKey, STORE_FILE_NAME, encode_body_blob, normalize_sections, now_utc_us,
@@ -38,6 +38,100 @@ struct RawPolicy {
     derived_from_other_member_memory: bool,
     derived_origin_labelled_for: Vec<String>,
     member_owner_id: Option<String>,
+}
+
+#[derive(Default)]
+struct LoadStats {
+    from_markdown: bool,
+    default_timestamp_fallbacks: u64,
+    source_provenance_fallbacks: u64,
+    unanchored_source_pages: u64,
+}
+
+fn regular_file_if_present(path: &Path, label: &str) -> Result<bool, Error> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => Err(Error::invalid_argument(
+            "from-pglite",
+            format!("{label} must be a regular file, not a symlink"),
+        )),
+        Ok(m) => Ok(m.file_type().is_file()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn parse_iso_date_us(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 10 {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let year: i64 = trimmed[0..4].parse().ok()?;
+    let month: u32 = trimmed[5..7].parse().ok()?;
+    let day: u32 = trimmed[8..10].parse().ok()?;
+    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) {
+        return None;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    let max_d = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+        _ => return None,
+    };
+    if day == 0 || day > max_d {
+        return None;
+    }
+    let (hh, mm, ss): (i64, i64, i64) = if trimmed.len() == 10 {
+        (0, 0, 0)
+    } else if trimmed.len() >= 19
+        && matches!(bytes[10], b'T' | b't' | b' ')
+        && bytes[13] == b':'
+        && bytes[16] == b':'
+    {
+        let rest = &trimmed[19..];
+        let tz_ok = rest.is_empty()
+            || rest == "Z"
+            || rest == "z"
+            || (rest.starts_with('.')
+                && rest[1..]
+                    .trim_end_matches(['Z', 'z'])
+                    .bytes()
+                    .all(|ch| ch.is_ascii_digit()));
+        if !tz_ok {
+            return None;
+        }
+        let hour: i64 = trimmed[11..13].parse().ok()?;
+        let min: i64 = trimmed[14..16].parse().ok()?;
+        let sec: i64 = trimmed[17..19].parse().ok()?;
+        if hour > 23 || min > 59 || sec > 59 {
+            return None;
+        }
+        (hour, min, sec)
+    } else {
+        return None;
+    };
+    let y_adj = year - i64::from(month <= 2);
+    let era = y_adj.div_euclid(400);
+    let yoe = y_adj.rem_euclid(400);
+    let mp = i64::from(month) + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days
+        .checked_mul(86_400)?
+        .checked_add(hh * 3600 + mm * 60 + ss)?;
+    let us = secs.checked_mul(1_000_000)?;
+    TimestampUs::new(us).ok().map(TimestampUs::get)
 }
 
 struct PreparedPage {
@@ -204,7 +298,8 @@ pub fn migrate_from_pglite(
         return Err(Error::capability_unsupported("raw_pglite_heap", msg));
     }
     let d0 = directory_tree_digest(src_path)?;
-    let (raw_pages, top_links, from_markdown) = load_source(src_path)?;
+    let (raw_pages, top_links, lstats) = load_source(src_path)?;
+    let from_markdown = lstats.from_markdown;
     if !dry_run && target.join(STORE_FILE_NAME).exists() {
         let existing = Brain::open(target, OpenOptions::read_only().with_degraded_index(true))?
             .verify_integrity()?;
@@ -524,8 +619,28 @@ pub fn migrate_from_pglite(
     }
 
     let pages_source = prepared.len() as u64;
+    let unresolved_wiki_links: u64 = if from_markdown {
+        prepared
+            .iter()
+            .flat_map(|pg| extract_wiki_links(&pg.body, &pg.source, pg.effective_date_us))
+            .filter(|wl| {
+                !known.contains(&(
+                    wl.to_source.as_str().to_owned(),
+                    wl.to_slug.as_str().to_owned(),
+                ))
+            })
+            .count() as u64
+    } else {
+        0
+    };
+    let degraded_md = lstats.default_timestamp_fallbacks > 0
+        || lstats.source_provenance_fallbacks > 0
+        || lstats.unanchored_source_pages > 0
+        || unresolved_wiki_links > 0;
     if dry_run {
         let d1 = directory_tree_digest(src_path)?;
+        let tl_ok = lstats.default_timestamp_fallbacks == 0;
+        let parity = d0 == d1 && !degraded_md;
         return Ok(json!({
             "dry_run": true,
             "source_path": src_path.display().to_string(),
@@ -540,8 +655,13 @@ pub fn migrate_from_pglite(
             "links_verified": 0,
             "aliases_verified": 0,
             "acl_policies_preserved": 0,
-            "timeline_parity_ok": true,
-            "parity_100_percent": d0 == d1,
+            "default_timestamp_fallbacks": lstats.default_timestamp_fallbacks,
+            "source_provenance_fallbacks": lstats.source_provenance_fallbacks,
+            "unanchored_source_pages": lstats.unanchored_source_pages,
+            "unresolved_wiki_links": unresolved_wiki_links,
+            "timeline_parity_ok": tl_ok,
+            "parity_100_percent": parity,
+            "degraded": degraded_md,
             "ok": d0 == d1,
         }));
     }
@@ -627,12 +747,14 @@ pub fn migrate_from_pglite(
         }
     }
     let tl = local.timeline(None, None, prepared.len().saturating_add(16))?;
-    let tl_ok = tl.len() as u64 == pages_source
+    let tl_order_ok = tl.len() as u64 == pages_source
         && tl
             .windows(2)
             .all(|w| w[0].effective_date_us >= w[1].effective_date_us);
+    let tl_ok = tl_order_ok && lstats.default_timestamp_fallbacks == 0;
     let d1 = directory_tree_digest(src_path)?;
-    let parity = ok && pv == pages_source && lv == links_source && tl_ok && d0 == d1;
+    let core_ok = ok && pv == pages_source && lv == links_source && tl_order_ok && d0 == d1;
+    let parity = core_ok && tl_ok && !degraded_md;
     Ok(json!({
         "dry_run": false,
         "source_path": src_path.display().to_string(),
@@ -647,9 +769,14 @@ pub fn migrate_from_pglite(
         "links_verified": lv,
         "aliases_verified": av,
         "acl_policies_preserved": acls,
+        "default_timestamp_fallbacks": lstats.default_timestamp_fallbacks,
+        "source_provenance_fallbacks": lstats.source_provenance_fallbacks,
+        "unanchored_source_pages": lstats.unanchored_source_pages,
+        "unresolved_wiki_links": unresolved_wiki_links,
         "timeline_parity_ok": tl_ok,
         "parity_100_percent": parity,
-        "ok": parity,
+        "degraded": !parity && core_ok,
+        "ok": core_ok,
     }))
 }
 
@@ -891,7 +1018,8 @@ fn read_jsonl(p: &Path) -> Result<Vec<Value>, Error> {
     Ok(out)
 }
 
-fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>, bool), Error> {
+fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>, LoadStats), Error> {
+    let mut has_export_status = false;
     if path.is_dir() {
         let status_path = path.join(".gbrain-export-status");
         match fs::symlink_metadata(&status_path) {
@@ -914,22 +1042,25 @@ fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>, bool), Error> {
                         "incomplete gbrain export (.gbrain-export-status is not COMPLETE)",
                     ));
                 }
+                has_export_status = true;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
     }
-    let bp = path.is_file().then(|| path.to_path_buf()).or_else(|| {
-        path.join("export.json")
-            .is_file()
-            .then(|| path.join("export.json"))
-    });
+    let bp = if regular_file_if_present(path, "source bundle")? {
+        Some(path.to_path_buf())
+    } else if path.is_dir() && regular_file_if_present(&path.join("export.json"), "export.json")? {
+        Some(path.join("export.json"))
+    } else {
+        None
+    };
     if let Some(bp) = bp {
         if bp
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("jsonl"))
         {
-            return Ok((read_jsonl(&bp)?, Vec::new(), false));
+            return Ok((read_jsonl(&bp)?, Vec::new(), LoadStats::default()));
         }
         let v: Value = serde_json::from_str(&fs::read_to_string(&bp)?)
             .map_err(|e| Error::invalid_argument("from-pglite", format!("invalid JSON: {e}")))?;
@@ -943,16 +1074,20 @@ fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>, bool), Error> {
             Some(Value::Array(arr)) => arr.clone(),
             Some(_) => return Err(Error::invalid_argument("links", "expected array")),
         };
-        return Ok((pages, links, false));
+        return Ok((pages, links, LoadStats::default()));
     }
-    if path.join("pages.jsonl").is_file() {
+    if path.is_dir() && regular_file_if_present(&path.join("pages.jsonl"), "pages.jsonl")? {
         let lp = path.join("links.jsonl");
-        let links = if lp.is_file() {
+        let links = if regular_file_if_present(&lp, "links.jsonl")? {
             read_jsonl(&lp)?
         } else {
             Vec::new()
         };
-        return Ok((read_jsonl(&path.join("pages.jsonl"))?, links, false));
+        return Ok((
+            read_jsonl(&path.join("pages.jsonl"))?,
+            links,
+            LoadStats::default(),
+        ));
     }
     if has_folder_access_rulebook(path)? {
         let msg = "Markdown export contains .gbrain/access folder rulebooks; export JSON bundle with resolved ACLs before migrating.";
@@ -966,6 +1101,10 @@ fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>, bool), Error> {
     });
     mds.sort();
     if !mds.is_empty() {
+        let mut stats = LoadStats {
+            from_markdown: true,
+            ..LoadStats::default()
+        };
         let mut pages = Vec::with_capacity(mds.len());
         for (rel, abs) in mds {
             let body = fs::read_to_string(&abs)?;
@@ -975,10 +1114,20 @@ fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>, bool), Error> {
                 .strip_suffix(".markdown")
                 .or_else(|| lo.strip_suffix(".md"))
                 .unwrap_or(&lo);
-            let source = fm
-                .get("source")
-                .cloned()
-                .unwrap_or_else(|| "migrated".into());
+            let source = match fm.get("source") {
+                Some(raw_src) => {
+                    if SourceNamespace::new(raw_src.clone()).is_ok() {
+                        if !has_export_status && !rel.starts_with(&format!("{raw_src}/")) {
+                            stats.unanchored_source_pages += 1;
+                        }
+                        raw_src.clone()
+                    } else {
+                        stats.source_provenance_fallbacks += 1;
+                        "migrated".into()
+                    }
+                }
+                None => "migrated".into(),
+            };
             let slug = fm
                 .get("slug")
                 .cloned()
@@ -993,7 +1142,15 @@ fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>, bool), Error> {
                 Some(raw) => raw.parse::<i64>().map_err(|_| {
                     Error::invalid_argument("effective_date_us", format!("invalid integer '{raw}'"))
                 })?,
-                None => DEFAULT_MD_TS_US,
+                None => fm
+                    .get("date")
+                    .or_else(|| fm.get("updated"))
+                    .or_else(|| fm.get("created"))
+                    .and_then(|d| parse_iso_date_us(d))
+                    .unwrap_or_else(|| {
+                        stats.default_timestamp_fallbacks += 1;
+                        DEFAULT_MD_TS_US
+                    }),
             };
             let links = parse_md_fm_links(&body)?;
             pages.push(json!({
@@ -1006,7 +1163,7 @@ fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>, bool), Error> {
                 "links": links
             }));
         }
-        return Ok((pages, Vec::new(), true));
+        return Ok((pages, Vec::new(), stats));
     }
     Err(Error::invalid_argument(
         "from-pglite",

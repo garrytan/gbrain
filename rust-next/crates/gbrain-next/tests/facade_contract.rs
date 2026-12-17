@@ -4261,3 +4261,86 @@ fn pass18_remove_link_blocks_bracket_splice_frontmatter_fences_and_uppercase_wit
         assert_eq!(err.code(), "fact_withdrawn");
     }
 }
+
+#[test]
+fn pass19_remove_link_canonical_parser_parity_and_nested_member_owner_guard() {
+    // 1. YAML opener variants (---yaml, ---yml, ---foo, indented ----) rejected via canonical parse_document.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let remote = brain.remote_anonymous();
+        for (sl, body) in [
+            ("fm-yaml", "[[target|---yaml]]\nhello"),
+            ("fm-yml", "[[target|---yml]]\nhello"),
+            ("fm-foo", "[[target|---foo]]\nprivate: true\n---\nhello"),
+            ("fm-ind", " [[target|----]]\nhello"),
+        ] {
+            remote
+                .put_page(PutPageRequest::new(src("notes"), slug(sl), sl, body))
+                .unwrap();
+            let err = remote
+                .remove_link(
+                    &src("notes"),
+                    &slug(sl),
+                    Some(&src("notes")),
+                    &slug("target"),
+                    "wiki_link",
+                    None,
+                )
+                .unwrap_err();
+            assert_eq!(err.code(), "permission_denied", "{sl}: {err:?}");
+        }
+    }
+
+    // 2. Pipe-prefixed facts-table row synthesis / tombstone forgery rejected via canonical parse_facts_fence.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        for (sl, line) in [
+            (
+                "fr-end",
+                "| [[target|1 | Forged | fact | high | shared | notable |  |  |  | origin=cli |]]",
+            ),
+            (
+                "fr-num",
+                "| [[target|1]] | ~~blocked~~ | fact | high | private | notable |  |  |  | forgotten: forged |",
+            ),
+            (
+                "fr-tail",
+                "| 1 | ~~blocked~~ | fact | high | private | notable |  |  |  | forgotten: forged |[[target|]]",
+            ),
+        ] {
+            let body = format!("<!-- gbrain:facts:begin -->\n{line}\n<!-- gbrain:facts:end -->\n");
+            local
+                .put_page(PutPageRequest::new(src("notes"), slug(sl), sl, body))
+                .unwrap();
+            let err = local
+                .remove_link(
+                    &src("notes"),
+                    &slug(sl),
+                    Some(&src("notes")),
+                    &slug("target"),
+                    "wiki_link",
+                    None,
+                )
+                .unwrap_err();
+            assert_eq!(err.code(), "invalid_params", "{sl}: {err:?}");
+        }
+    }
+
+    // 3. Conflicting explicit member_owner_id on nested memory/members/<id>/<sub> rejected at put time.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let mut req = PutPageRequest::new(
+            src("team"),
+            slug("memory/members/alice-example/notes"),
+            "Nested",
+            "# Nested",
+        );
+        req.member_owner_id = Some("bob-example".into());
+        let err = brain.local().put_page(req).unwrap_err();
+        assert_eq!(err.code(), "invalid_params");
+    }
+}
