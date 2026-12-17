@@ -27,7 +27,7 @@ async function openBackend(backend: 'pglite' | 'postgres'): Promise<{ engine: Br
     return { engine, close };
   }
   const engine = new PGLiteEngine();
-  await engine.connect({ data_dir: 'memory://' });
+  await engine.connect({});
   await engine.initSchema();
   return { engine, close: async () => { await engine.disconnect(); } };
 }
@@ -41,7 +41,7 @@ async function seedPage(
   compiled_truth: string,
   frontmatter: Record<string, unknown>,
 ): Promise<number> {
-  const page = await engine.putPage(slug, { title, type, compiled_truth, frontmatter }, { source_id: sourceId });
+  const page = await engine.putPage(slug, { title, type, compiled_truth, frontmatter }, { sourceId });
   return page.id;
 }
 
@@ -171,8 +171,7 @@ async function seedLegacyFixtures(engine: BrainEngine) {
     source_session: 'put_page:notes/public-example',
     context: 'notes/public-example',
     visibility: 'world',
-    valid_from: '2026-05-01',
-    category: 'preference',
+    valid_from: new Date('2026-05-01T00:00:00Z'),
     dimension: 'schedule',
   }, { source_id: sourceId });
 
@@ -185,8 +184,7 @@ async function seedLegacyFixtures(engine: BrainEngine) {
     source_session: 'put_page:notes/public-example',
     context: 'notes/public-example',
     visibility: 'world',
-    valid_from: '2026-05-01',
-    category: 'compensation',
+    valid_from: new Date('2026-05-01T00:00:00Z'),
     dimension: 'salary',
   }, { source_id: sourceId });
   await engine.executeRaw(
@@ -203,8 +201,7 @@ async function seedLegacyFixtures(engine: BrainEngine) {
     source_session: 'put_page:private-folder/restricted-origin',
     context: 'private-folder/restricted-origin',
     visibility: 'world',
-    valid_from: '2026-05-01',
-    category: 'finance',
+    valid_from: new Date('2026-05-01T00:00:00Z'),
     dimension: 'budget',
   }, { source_id: sourceId });
 
@@ -216,8 +213,7 @@ async function seedLegacyFixtures(engine: BrainEngine) {
     source_session: 'put_page:notes/private-origin',
     context: 'notes/private-origin',
     visibility: 'world',
-    valid_from: '2026-05-01',
-    category: 'personal',
+    valid_from: new Date('2026-05-01T00:00:00Z'),
     dimension: 'health',
   }, { source_id: sourceId });
 
@@ -229,8 +225,7 @@ async function seedLegacyFixtures(engine: BrainEngine) {
     source_session: 'sync:notes/deleted-origin',
     context: 'notes/deleted-origin',
     visibility: 'world',
-    valid_from: '2026-05-01',
-    category: 'history',
+    valid_from: new Date('2026-05-01T00:00:00Z'),
     dimension: 'archived',
   }, { source_id: sourceId });
 
@@ -242,8 +237,7 @@ async function seedLegacyFixtures(engine: BrainEngine) {
     source_session: 'sync:notes/quarantined-origin',
     context: 'notes/quarantined-origin',
     visibility: 'world',
-    valid_from: '2026-05-01',
-    category: 'trust',
+    valid_from: new Date('2026-05-01T00:00:00Z'),
     dimension: 'quarantine',
   }, { source_id: sourceId });
 
@@ -254,8 +248,7 @@ async function seedLegacyFixtures(engine: BrainEngine) {
     source: 'extraction',
     source_session: 'sess-legacy-test',
     visibility: 'world',
-    valid_from: '2026-05-01',
-    category: 'notes',
+    valid_from: new Date('2026-05-01T00:00:00Z'),
     dimension: 'derived',
   }, { source_id: sourceId });
   await engine.executeRaw(
@@ -273,8 +266,7 @@ async function seedLegacyFixtures(engine: BrainEngine) {
     source_session: 'put_page:notes/public-example',
     context: 'notes/public-example',
     visibility: 'world',
-    valid_from: '2026-05-01',
-    category: 'misc',
+    valid_from: new Date('2026-05-01T00:00:00Z'),
   }, { source_id: sourceId });
   await engine.executeRaw(
     `INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash)
@@ -453,9 +445,10 @@ for (const backend of testBackends()) {
 
         // Trajectory on engine with excludePrivate
         const trajOut = JSON.stringify(await engine.findTrajectory({
-          entity_slug: 'people/target-example',
-          source_id: fx.sourceId,
-          visibility: ['world'], excludePrivate: true,
+          entitySlug: 'people/target-example',
+          sourceId: fx.sourceId,
+          remote: true,
+          excludePrivate: true,
         }));
         for (const tok of forbiddenForRemote) expect(trajOut).not.toContain(tok);
 
@@ -496,7 +489,14 @@ for (const backend of testBackends()) {
         const unconsolidated = await engine.countUnconsolidatedFacts(fx.sourceId);
         expect(unconsolidated).toBe(4);
 
-        const localCtx: OperationContext = { engine, remote: false };
+        const localCtx: OperationContext = {
+          engine,
+          remote: false,
+          config: {} as OperationContext['config'],
+          logger: { debug() {}, info() {}, warn() {}, error() {} } as unknown as OperationContext['logger'],
+          dryRun: false,
+          sourceId: fx.sourceId,
+        };
         const unattr = await listUnattributedFacts(engine, localCtx, [fx.sourceId], { limit: 50, offset: 0 });
         expect(JSON.stringify(unattr)).not.toContain(fx.unattrWithdrawnText);
 
@@ -557,7 +557,7 @@ for (const backend of testBackends()) {
           restricted_origin_fanned: 3,
           suppressed_origin_active: 2,
         });
-        expect(check.details).toEqual(counts);
+        expect(check.details).toEqual({ ...counts });
 
         // Zero text, slug, or secret leakage in doctor output
         const serialized = JSON.stringify(check);

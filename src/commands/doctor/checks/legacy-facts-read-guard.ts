@@ -33,14 +33,14 @@ import { isEngineCapabilityRefusal } from '../../../core/engine-capability-refus
 
 const STATEMENT_TIMEOUT_MS = 30_000;
 
-export interface LegacyFactsReadGuardCounts {
+export type LegacyFactsReadGuardCounts = {
   dry_run_only: true;
   mutation_performed: false;
   total_guarded: number;
   withdrawn_still_active: number;
   restricted_origin_fanned: number;
   suppressed_origin_active: number;
-}
+};
 
 interface CountRow {
   total_guarded: number;
