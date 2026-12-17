@@ -33,8 +33,8 @@ import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
  */
 export const SUPERSEDE_EDGE_PROBE_SQL = `SELECT 1 AS one FROM links WHERE link_type = 'supersedes' LIMIT 1`;
 
-const POLICY_ALIASES = { p: 'p', pf: 'pf', pt: 'pt', origin: 'origin' } as const;
-const SOURCE_COLUMNS = { p: 'p.source_id', pf: 'pf.source_id', pt: 'pt.source_id', origin: 'origin.source_id' } as const;
+const POLICY_ALIASES = { p: 'p', pages: 'pages', pf: 'pf', pt: 'pt', origin: 'origin' } as const;
+const SOURCE_COLUMNS = { p: 'p.source_id', pages: 'pages.source_id', pf: 'pf.source_id', pt: 'pt.source_id', origin: 'origin.source_id' } as const;
 
 /** `pageReadFilter(alias, scope, params, live)` as a fragment: the source clause is bound, the rest is master's text. */
 export function readFilter(alias: keyof typeof POLICY_ALIASES, scope: PageReadScope | undefined, live: boolean): SqlFragment {
@@ -74,12 +74,25 @@ export async function hasSupersedeEdges(exec: LegacyUnscopedRead): Promise<boole
  * that supersedes it, for `pageIds`. Under a policy both pages and the link's
  * origin page must be readable. Self-edges are ignored. The first row per id wins.
  */
+function originLinkVisible(policy: PageReadPolicy | undefined, fromAlias: 'pf', toAlias: 'pt'): SqlFragment {
+  const visible = (alias: keyof typeof POLICY_ALIASES) => policy
+    ? readFilter(alias, policy, true) : trustedSql(rederiveHiddenSql('pages', POLICY_ALIASES[alias]));
+  const originExists = sqlFragment`EXISTS (SELECT 1 FROM pages origin WHERE origin.id = l.origin_page_id AND ${visible('origin')})`;
+  if (!policy?.beforeDate) return sqlFragment`(l.origin_page_id IS NULL OR ${originExists})`;
+  const op = trustedSql(policy.beforeDateInclusive ? '<=' : '<');
+  const gtOp = trustedSql(policy.beforeDateInclusive ? '>' : '>=');
+  const fa = trustedSql(POLICY_ALIASES[fromAlias]);
+  const ta = trustedSql(POLICY_ALIASES[toAlias]);
+  // Gate non-derived / links_fence links on l.created_at on both originless and origin-backed rows; derived rows follow origin effective_date or import window.
+  return sqlFragment`((l.origin_page_id IS NULL AND (l.created_at ${op} ${policy.beforeDate}::text::timestamptz OR (l.link_source IN ('markdown', 'wikilink-resolved', 'frontmatter', 'mentions', 'mcp-remote-mention') AND GREATEST(${fa}.created_at, ${ta}.created_at) ${gtOp} ${policy.beforeDate}::text::timestamptz AND l.created_at <= GREATEST(${fa}.created_at, ${ta}.created_at) + INTERVAL '5 minutes'))) OR (${originExists} AND ((l.origin_field IS DISTINCT FROM 'links_fence' AND l.link_source IN ('markdown', 'wikilink-resolved', 'frontmatter', 'mentions', 'mcp-remote-mention')) OR l.created_at ${op} ${policy.beforeDate}::text::timestamptz)))`;
+}
+
 export async function supersedingPageSlugs(exec: LegacyUnscopedRead, pageIds: number[], policy?: PageReadPolicy): Promise<Map<number, string>> {
   const result = new Map<number, string>();
   if (pageIds.length === 0) return result;
   const visible = (alias: keyof typeof POLICY_ALIASES) => policy
     ? readFilter(alias, policy, true) : trustedSql(rederiveHiddenSql('pages', POLICY_ALIASES[alias]));
-  const origin = sqlFragment`(l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages origin WHERE origin.id = l.origin_page_id AND ${visible('origin')}))`;
+  const origin = originLinkVisible(policy, 'pf', 'pt');
   const found = await rows<{ to_page_id: number; by_slug: string }>(exec, sqlFragment`SELECT DISTINCT l.to_page_id, pf.slug AS by_slug
          FROM links l
          JOIN pages pf ON pf.id = l.from_page_id
@@ -120,7 +133,7 @@ export async function supersedingPageEdges(
   if (pageIds.length === 0) return [];
   const visible = (alias: keyof typeof POLICY_ALIASES) => policy
     ? readFilter(alias, policy, true) : trustedSql(rederiveHiddenSql('pages', POLICY_ALIASES[alias]));
-  const origin = sqlFragment`(l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages origin WHERE origin.id = l.origin_page_id AND ${visible('origin')}))`;
+  const origin = originLinkVisible(policy, 'pf', 'pt');
   const safe = requiresSafeChunks(policy) ? sqlFragment`AND ${trustedSql(safeChunksFilter('pf'))}` : sqlFragment``;
   const found = await rows<{
     to_page_id: number | string;
@@ -167,11 +180,14 @@ export async function aliasCanonicalRefs(
   exec: LegacyUnscopedRead, refs: Array<{ slug: string; source_id: string }>, policy?: PageReadPolicy,
 ): Promise<Array<{ source_id: string; canonical_slug: string }>> {
   if (refs.length === 0) return [];
+  const aliasCutoff = policy?.beforeDate
+    ? sqlFragment` AND a.created_at ${trustedSql(policy.beforeDateInclusive ? '<=' : '<')} ${policy.beforeDate}::text::timestamptz`
+    : sqlFragment``;
   return rows(exec, sqlFragment`SELECT DISTINCT a.source_id, a.canonical_slug
        FROM slug_aliases a JOIN pages p ON p.source_id = a.source_id AND p.slug = a.canonical_slug
        WHERE (a.source_id, a.canonical_slug) IN (
          SELECT * FROM unnest(${refs.map(r => r.source_id)}::text[], ${refs.map(r => r.slug)}::text[])
-       ) AND ${policy ? readFilter('p', policy, true) : trustedSql(rederiveHiddenSql('pages', 'p'))}`, policy?.excludePrivate ? { jitOff: true } : undefined);
+       ) AND ${policy ? readFilter('p', policy, true) : trustedSql(rederiveHiddenSql('pages', 'p'))}${aliasCutoff}`, policy?.excludePrivate ? { jitOff: true } : undefined);
 }
 
 const STATUS_REDIRECT = `lower(COALESCE(frontmatter->>'status', '')) ~ '(^|[^a-z])(alias|redirect|redirected)([^a-z]|$)'`;
@@ -200,8 +216,9 @@ export async function pageCollapseFacts(exec: LegacyUnscopedRead, ids: number[],
 }
 
 /** Up to two live slugs in `sourceId` that are `word` or end in `/word` (LIKE-escaped). */
-export async function slugsEndingIn(exec: LegacyUnscopedRead, sourceId: string, word: string): Promise<string[]> {
-  const found = await rows<{ slug: string }>(exec, sqlFragment`SELECT slug FROM pages WHERE source_id = ${sourceId} AND deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'pages'))} AND (slug = ${word} OR slug LIKE ${`%/${word.replace(/[%_\\]/g, '\\$&')}`}) LIMIT 2`);
+export async function slugsEndingIn(exec: LegacyUnscopedRead, sourceId: string, word: string, policy?: PageReadPolicy): Promise<string[]> {
+  const visible = policy ? readFilter('pages', { ...policy, sourceId }, true) : trustedSql(rederiveHiddenSql('pages', 'pages'));
+  const found = await rows<{ slug: string }>(exec, sqlFragment`SELECT slug FROM pages WHERE source_id = ${sourceId} AND deleted_at IS NULL AND ${visible} AND (slug = ${word} OR slug LIKE ${`%/${word.replace(/[%_\\]/g, '\\$&')}`}) LIMIT 2`);
   return found.map(r => r.slug);
 }
 
@@ -219,12 +236,15 @@ export async function livePageIdsAt(exec: LegacyUnscopedRead, refs: Array<{ slug
   return found.map(r => Number(r.id));
 }
 
-/** The pages among `fromIds` with a ranking link to a page in `toIds`. */
-export async function pagesLinkingTo(exec: LegacyUnscopedRead, fromIds: number[], toIds: number[]): Promise<number[]> {
+/** The pages among `fromIds` with a ranking link to a page in `toIds`. Under a policy, both endpoints and the link's origin page must satisfy it. */
+export async function pagesLinkingTo(exec: LegacyUnscopedRead, fromIds: number[], toIds: number[], policy?: PageReadPolicy): Promise<number[]> {
+  const visible = (alias: keyof typeof POLICY_ALIASES) => policy
+    ? readFilter(alias, policy, true) : trustedSql(rederiveHiddenSql('pages', POLICY_ALIASES[alias]));
+  const origin = originLinkVisible(policy, 'pf', 'pt');
   const found = await rows<{ id: number }>(exec, sqlFragment`SELECT DISTINCT l.from_page_id AS id FROM links l
-       JOIN pages pf ON pf.id = l.from_page_id AND ${trustedSql(rederiveHiddenSql('pages', 'pf'))}
-       JOIN pages pt ON pt.id = l.to_page_id AND ${trustedSql(rederiveHiddenSql('pages', 'pt'))}
-       WHERE (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages o WHERE o.id=l.origin_page_id AND ${trustedSql(rederiveHiddenSql('pages', 'o'))}))
+       JOIN pages pf ON pf.id = l.from_page_id AND ${visible('pf')}
+       JOIN pages pt ON pt.id = l.to_page_id AND ${visible('pt')}
+       WHERE ${origin}
          AND l.from_page_id = ANY(${fromIds}::int[]) AND l.to_page_id = ANY(${toIds}::int[]) AND ${trustedSql(rankingLinkSql('l'))}`);
   return found.map(r => Number(r.id));
 }

@@ -42,7 +42,7 @@ const SCOPE_KEYS = ['sourceId', 'sourceIds'] as const;
  * Keys `pageReadFilter` never reads. The ranking reads ignore them, as the SQL engines do; the relational walks read
  * them for the canonical chunk's safe fence and relationalChainHop's evidence text gate (`chainTextGate`).
  */
-const UNREAD_BY_FILTER = ['requireSafeChunks', 'takesHoldersAllowList'] as const;
+const UNREAD_BY_FILTER = ['requireSafeChunks', 'takesHoldersAllowList', 'beforeDateInclusive'] as const;
 /** For relationalFanout the unread keys still turn the live filter on, through `hasReadPolicy`. */
 const POLICY_KEYS = [...SCOPE_KEYS, ...UNREAD_BY_FILTER] as const;
 const INT32_MAX = 2 ** 31 - 1;
@@ -346,7 +346,7 @@ export const supersedingPageSlugs: StoreMember<[pageIds: number[], policy?: Page
   async (brain, pageIds, policy) => {
     const result = new Map<number, string>();
     if (pageIds.length === 0) return result;
-    const scope = await rankingScope(brain, 'supersedingPageSlugs', policy, { modelBeforeDate: true });
+    const scope = await rankingScope(brain, 'supersedingPageSlugs', policy);
     const ids = bigintIds('supersedingPageSlugs', pageIds);
     const rows: Array<{ to_page_id: number; by_slug: string }> = await storeCall({ member: 'supersedingPageSlugs' },
       () => brain.supersedingPageSlugs(ids, scope));
@@ -363,7 +363,6 @@ export const supersedingPageEdges: StoreMember<[pageIds: number[], policy?: Page
     if (pageIds.length === 0) return [];
     const scope = await rankingScope(brain, 'supersedingPageEdges', policy, {
       modelTrust: true,
-      modelBeforeDate: true,
       modelSafeChunks: true,
     });
     const ids = bigintIds('supersedingPageEdges', pageIds);
@@ -385,8 +384,11 @@ export const supersedingPageEdges: StoreMember<[pageIds: number[], policy?: Page
   };
 
 /** The pages among `fromIds` with a ranking link to a page in `toIds`. */
-export const pagesLinkingTo: StoreMember<[fromIds: number[], toIds: number[]], number[]> =
-  async (brain, fromIds, toIds) => {
+export const pagesLinkingTo: StoreMember<[fromIds: number[], toIds: number[], policy?: PageReadPolicy], number[]> =
+  async (brain, fromIds, toIds, policy) => {
+    if (policy && Object.values(policy).some(v => v !== undefined && v !== false)) {
+      refuseMember('pagesLinkingTo', 'PageReadPolicy');
+    }
     const from = pageIdsOnly(int32Ids('pagesLinkingTo', fromIds));
     const to = pageIdsOnly(int32Ids('pagesLinkingTo', toIds));
     const rows: number[] = await storeCall({ member: 'pagesLinkingTo' }, () => brain.pagesLinkingTo(from, to));

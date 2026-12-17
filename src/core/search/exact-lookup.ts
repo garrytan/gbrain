@@ -42,7 +42,7 @@
 import { pageLeadSource, projectedLead } from '../page-window/bounded-lead.ts';
 import { truncateUtf8 } from '../text-safe.ts';
 import { hasReadPolicy } from './read-policy-sql.ts';
-import { pageSatisfiesDateBounds } from './date-bounds.ts';
+import { pageSatisfiesDateBoundsExact } from './date-bounds.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { SearchResult, PageReadPolicy, DegradedStageEntry } from '../types.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -154,25 +154,27 @@ export async function structuralExactLookup(
         let page = scope != null
           ? await engine.getPage(q, { sourceId: scope, excludePrivate: opts.excludePrivate })
           : await engine.getPage(q, { excludePrivate: opts.excludePrivate }); // gbrain-allow-unscoped-getpage — read-only first-match; no paired write
-        if (page && await isPageHiddenByRederive(engine, page)) {
-          // A marked or archived first match must not shadow the same slug in another active source: probe remaining
-          // active sources even when the first match came from an archived source absent from listAllSources.
+        const isExcluded = async (candidate: NonNullable<Awaited<ReturnType<BrainEngine['getPage']>>>) =>
+          (await isPageHiddenByRederive(engine, candidate)) || !(await pageSatisfiesDateBoundsExact(engine, candidate, opts));
+        if (page && await isExcluded(page)) {
+          // A marked, archived, or out-of-bounds first match must not shadow the same slug in another active source:
+          // probe remaining active sources even when the first match came from an archived source absent from listAllSources.
           const activeSources = scope == null && typeof engine.listAllSources === 'function'
             ? (await engine.listAllSources()).map(s => s.id)
             : [];
           const tried = new Set<string>();
           let live: Awaited<ReturnType<BrainEngine['getPage']>> = null;
           while (!live && page) {
-            const markedIn = page.source_id ?? 'default';
-            if (tried.has(markedIn)) break;
-            tried.add(markedIn);
+            const skippedIn = page.source_id ?? 'default';
+            if (tried.has(skippedIn)) break;
+            tried.add(skippedIn);
             const others = activeSources.filter(id => !tried.has(id));
             page = others.length ? await engine.getPage(q, { sourceIds: others, excludePrivate: opts.excludePrivate }) : null;
-            if (page && !(await isPageHiddenByRederive(engine, page))) live = page;
+            if (page && !(await isExcluded(page))) live = page;
           }
           page = live;
         }
-        if (!page || !pageSatisfiesDateBounds(page, opts)) continue;
+        if (!page) continue;
         const beforeHits = hits.length;
         push({
           page_id: page.id,
@@ -189,7 +191,8 @@ export async function structuralExactLookup(
           exact_lookup: 'slug',
         } as SearchResult);
         if (hits.length > beforeHits) slugHits++;
-      } catch {
+      } catch (err) {
+        if (opts.beforeDate) rethrowCapabilityRefusal(err);
         // fail-open: slug probe error → no tier hit from this scope
       }
     }
@@ -229,7 +232,8 @@ export async function structuralExactLookup(
       for (const r of rows) {
         if (!r.keyword_relaxed && textContainsIdentifier(r.chunk_text, ident)) push({ ...r, keyword_hit: true, exact_lookup: 'identifier' });
       }
-    } catch {
+    } catch (err) {
+      if (opts.beforeDate) rethrowCapabilityRefusal(err);
       // fail-open: identifier probe error → no tier hit
     }
   }

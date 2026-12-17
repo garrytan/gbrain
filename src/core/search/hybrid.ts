@@ -15,6 +15,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { ResolveSearchModeInput } from './mode.ts';
 import type { SearchResult, PageReadPolicy, SearchOpts, HybridSearchMeta, DegradedStageEntry, RrfAttribution } from '../types.ts';
 import { affectsRecall } from '../types.ts';
+import { cutoffTimestampMs, filterRowsByDateBounds, withVectorCutoffGuard } from './date-bounds.ts';
 export { resolveDateBoundary, resolveSearchDateBounds } from './date-bounds.ts';
 import { hasReadPolicy } from './read-policy-sql.ts';
 import {
@@ -152,8 +153,8 @@ export async function stampContentFlags(engine: BrainEngine, results: SearchResu
       const f = flags.get(r.page_id);
       if (f) r.content_flag = f;
     }
-  } catch {
-    // best-effort: a flag-fetch failure must not break retrieval.
+  } catch (err) {
+    if (policy?.beforeDate) rethrowCapabilityRefusal(err); // best-effort: a flag-fetch failure must not break retrieval.
   }
 }
 
@@ -192,8 +193,8 @@ export async function stampUnverifiedExtractions(
       r.status = m.status;
       if (m.unverified) r.unverified = true;
     }
-  } catch {
-    // best-effort: never break retrieval.
+  } catch (err) {
+    if (policy?.beforeDate) rethrowCapabilityRefusal(err); // best-effort: never break retrieval.
   }
 }
 
@@ -610,8 +611,8 @@ export async function runPostFusionStages(
   if (backlinkCounts) {
     try {
       applyBacklinkBoost(results, await backlinkCounts, floorThreshold);
-    } catch {
-      // Non-fatal; preserves the existing pre-v0.29.1 contract.
+    } catch (err) {
+      if (opts.beforeDate) rethrowCapabilityRefusal(err); // Non-fatal; preserves the existing pre-v0.29.1 contract.
     }
   }
 
@@ -619,8 +620,8 @@ export async function runPostFusionStages(
   if (salienceScores && opts.salience !== 'off') {
     try {
       applySalienceBoost(results, await salienceScores, opts.salience, floorThreshold);
-    } catch {
-      // Non-fatal.
+    } catch (err) {
+      if (opts.beforeDate) rethrowCapabilityRefusal(err); // Non-fatal.
     }
   }
 
@@ -635,17 +636,19 @@ export async function runPostFusionStages(
       // hot hybridSearch path silently ignored operator overrides, leaving
       // non-default vault layouts on DEFAULT_FALLBACK regardless of tuning.
       const { resolveRecencyDecayMap, DEFAULT_FALLBACK } = await import('./recency-decay.ts');
+      const cutoffMs = cutoffTimestampMs(opts);
+      const referenceNowMs = cutoffMs !== undefined ? Math.min(Date.now(), cutoffMs) : Date.now();
       applyRecencyBoost(
         results,
         dates,
         opts.recency,
         opts.decayMap ?? resolveRecencyDecayMap(),
         opts.fallback ?? DEFAULT_FALLBACK,
-        Date.now(),
+        referenceNowMs,
         floorThreshold,
       );
-    } catch {
-      // Non-fatal.
+    } catch (err) {
+      if (opts.beforeDate) rethrowCapabilityRefusal(err); // Non-fatal.
     }
 
     // v0.42.x — Life Chronicle (#2390) E1: chronicle event/diary type boost.
@@ -684,8 +687,8 @@ export async function runPostFusionStages(
         onMeta: opts.onGraphMeta,
         onScoreDistribution: opts.onScoreDistribution,
       });
-    } catch {
-      // Non-fatal; preserves the per-stage contract.
+    } catch (err) {
+      if (opts.beforeDate) rethrowCapabilityRefusal(err); // Non-fatal; preserves the per-stage contract.
     }
   }
 
@@ -700,8 +703,7 @@ export async function runPostFusionStages(
     try {
       applyAliasResolvedBoost(results, await aliasCanonicals);
     } catch (err) {
-      rethrowCapabilityRefusal(err);
-      // Non-fatal; preserves the per-stage contract.
+      rethrowCapabilityRefusal(err); // Non-fatal; preserves the per-stage contract.
     }
   }
 
@@ -1125,6 +1127,7 @@ async function runHybridSearch(engine: BrainEngine, query: string, opts: HybridS
   // + pin -> identity tiers + return sizing -> main return. The vector side
   // runs alongside the lexical arms; joinVectorSide merges it in sequential order.
   const req = await timer.stage('setup', () => resolveHybridRequest(engine, query, opts, parsedOps));
+  if ((req.searchOpts.beforeDate || req.searchOpts.afterDate) && !req.resolvedMode.supersession_promote) req.resolvedMode = { ...req.resolvedMode, relationalRetrieval: false };
   const { resolvedMode, resolvedCol, cfgForColumn } = req;
   const earlyModality = await timer.stage('setup', () => resolveEarlyModality(req));
 
@@ -1160,14 +1163,17 @@ async function runHybridSearch(engine: BrainEngine, query: string, opts: HybridS
   const mmProbe = multimodalProviderProbe ?? cfgForColumn?.embedding_multimodal_model ?? 'voyage:voyage-multimodal-3';
   const preModality = !keywordOnly && resolvedMode.subquery_fusion === 'max_rrf' && resolvedMode.expansion && Boolean(opts?.expandFn) && earlyModality !== 'image'
     ? await resolveModalityAndQueries(req) : undefined;
-  const vectorSide = keywordOnly ? null : startVectorSide(req, mmProbe, preModality);
-  const { lexical, relationalList, temporalBase } = await runLexicalAndRelational(req, earlyModality, vectorSide, preModality?.queries);
-  const postFusionOpts = buildPostFusionOpts(req);
+  const vecGuard = withVectorCutoffGuard(engine, Boolean(req.searchOpts.beforeDate || req.searchOpts.afterDate));
+  const vectorSide = keywordOnly ? null : startVectorSide(req, mmProbe, preModality, vecGuard.engine === engine ? undefined : vecGuard.engine);
+  const { lexical, relationalList: rawRelationalList, temporalBase } = await runLexicalAndRelational(req, earlyModality, vectorSide, preModality?.queries);
+  const relationalList = await filterRowsByDateBounds(engine, rawRelationalList, req.searchOpts);
+  const postFusionOpts = { ...buildPostFusionOpts(req), ...(req.searchOpts.beforeDate ? { beforeDate: req.searchOpts.beforeDate, beforeDateInclusive: req.searchOpts.beforeDateInclusive } : {}) };
   if (!vectorSide) {
     return timer.stage('post_fusion', () => searchWithoutEmbeddings(req, lexical, relationalList, postFusionOpts, providerProbe, temporalBase));
   }
 
   const { effectiveModality, vectorArms, queryEmbedding, imageQueryEmbedding, unifiedDone } = await joinVectorSide(req, vectorSide);
+  vecGuard.rethrowFatal();
   if (queryEmbedding) opts?.onQueryEmbedding?.(queryEmbedding);
   if (vectorArms.length === 0) {
     return timer.stage('post_fusion', () => searchVectorFallback(req, lexical, relationalList, postFusionOpts, temporalBase));

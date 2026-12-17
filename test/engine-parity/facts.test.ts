@@ -371,6 +371,7 @@ describe('engine parity: facts', () => {
       const ent = 'people/hal-example';
       await remember(engine, ent, [
         { fact: 'h-open', valid_from: at('2026-01-01T00:00:00Z'), source_session: 'hs' },
+        // expiry-clock-ok: intentionally historical past date testing lapsed-fact filtering
         { fact: 'h-lapsed', valid_from: at('2026-01-02T00:00:00Z'), valid_until: at('2026-02-01T00:00:00Z'), source_session: 'hs' },
         { fact: 'h-future', valid_from: at('2026-01-03T00:00:00Z'), valid_until: at('2999-01-01T00:00:00Z'), source_session: 'hs' },
       ]);
@@ -674,6 +675,7 @@ describe('engine parity: facts', () => {
     { methods: ['insertFact', 'expireFact', 'consolidateFact', 'countUnconsolidatedFacts', 'addTakesBatch', 'putPage', 'listTakes'] },
     async (engine) => {
       const ent = 'people/rae-example';
+      // expiry-clock-ok: intentionally historical past date testing lapsed-fact exclusion
       const ids = await remember(engine, ent, [{ fact: 'r1' }, { fact: 'r2' }, { fact: 'r3' }, { fact: 'r4', valid_until: at('2026-01-01T00:00:00Z'), valid_from: at('2025-01-01T00:00:00Z') }]);
       await remember(engine, null, [{ fact: 'no-entity' }]);
       await remember(engine, ent, [{ fact: 'audit', source: 'cli:extract-conversation-facts:terminal:v2' }]);
@@ -703,6 +705,7 @@ describe('engine parity: facts', () => {
         { fact: 'c1 likes coffee', attributed_to: 'user' },
         { fact: 'c2 likes tea', attributed_to: 'assistant' },
         { fact: 'c3 likes water' },
+        // expiry-clock-ok: intentionally historical past date testing lapsed-fact exclusion
         { fact: 'c4 likes juice', valid_until: at('2026-01-01T00:00:00Z'), valid_from: at('2025-01-01T00:00:00Z') },
         { fact: 'c5 forgotten' },
         { fact: 'c6 audit', source: 'cli:extract-conversation-facts:terminal:v2' },

@@ -33,7 +33,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { literalPathspecs } from '../git-env.ts';
 import { git, gitOk, type GitRun } from './git-run.ts';
 export type { SkippedPath } from './skipped-paths.ts';
-import { assertNoUnmergedPaths, withoutUnmergedPaths, checkoutBehindStrayGitfile, directoryStatus, worktreeOfGitdir, flaggedChanges, stagedRemovals, STAGED_FOR_REMOVAL_WHY, unindexedFiles, unstagedPaths, type SkippedPath } from './skipped-paths.ts';
+import { assertNoUnmergedPaths, buildSparseSkippedError, withoutUnmergedPaths, checkoutBehindStrayGitfile, directoryStatus, expandSparseSpecs, isTrackedPathModifiedVsHead, worktreeOfGitdir, flaggedChanges, sparseExcludedPaths, SPARSE_OUT_OF_CONE_WHY, stagedRemovals, STAGED_FOR_REMOVAL_WHY, unindexedFiles, unstagedPaths, type SkippedPath } from './skipped-paths.ts';
 import { GIT_SSRF_SUBCOMMAND_FLAGS, ownRemoteTransportFlags as transportFlags } from '../git-transport.ts';
 import { canonicalFilesystemPath } from '../persistence/root-registry.ts';
 import { assertManagedFilesystemWrite, hasFilesystemPublication, managedFilesystemRootFor, type ManagedFilesystemRoot } from '../persistence/filesystem-guard.ts';
@@ -427,13 +427,7 @@ function restoreIndex(root: string, rel: string[], before: string[], flagged: st
  */
 export interface CommitScope { roots: string[]; lockPath: string; markHeld: boolean; owned?: true; bases?: ReadonlyMap<string, string>; untrack?: 'any' | { dbOnly: ManagedFilesystemRoot; pages?: UntrackPageVerdict } }
 
-/** A named path `git add -A` left out of the index while still exiting 0 (GST-2116). */
-
-/**
- * GST-2116: a run that left a named path uncommitted fails, after committing (and, on a classic checkout, pushing) the
- * rest, so a write is never reported as saved when it is not. In a managed canonical worktree a skipped page is the
- * owner's to save (`writer_coordinator_required`); anything else is `commit_paths_skipped`.
- */
+/** GST-2116: a run that left a named path uncommitted fails after committing the rest (`writer_coordinator_required` in a managed worktree, else `commit_paths_skipped`). */
 function skippedPathsError(root: string, skipped: SkippedPath[], result: CommitPushResult, managed?: ManagedFilesystemRoot, publish?: unknown, dryRun = false): OperationError {
   const list = `${skipped.slice(0, 20).map(s => `${s.path} (${s.reason}: ${s.why})`).join(', ')}${skipped.length > 20 ? ', ...' : ''}`;
   const pushed = !!result.committed && (result.outcome === 'pushed' || result.outcome === 'pushed_checkout_lagging');
@@ -485,6 +479,7 @@ function skippedPathsError(root: string, skipped: SkippedPath[], result: CommitP
         fix: { ...(chain(clears, put) ?? put), ask_user: true,
           user_message: `These page files were written straight into the managed checkout and git did not commit them: ${pages.slice(0, 10).map(s => s.path).join(', ')}.${clears.length ? ` Git hides their edits (${flagNote}); clear the flags first.` : ''} Save each one through gbrain (put_page), which replaces the stored page with the file's content?` } });
   }
+  if (skipped.some(s => s.reason === 'sparse_out_of_cone')) return buildSparseSkippedError(root, skipped, { list, rest, committed: result.committed, ...(pushed ? { pushed: result.sha ?? undefined } : {}), branch: result.branch, failed, dryRun, docs });
   return opError('commit_paths_skipped', `git did not commit ${skipped.length} named path(s) in ${root}: ${list}. ${rest}`,
     flagged.length
       ? `Git hides edits to the assume_unchanged and skip_worktree paths from commits. With the user's agreement clear the flags (${clearCommand}), then rerun the same commit-push.`
@@ -558,18 +553,22 @@ function flaggedEntries(root: string, rel: string[]): string[] {
  * refusal (missing, or only an ignored untracked file). `indexCopy` (#7752) stages into the index copy `env` names, with
  * no index-lock retry, so a dry run sees the rename pairs the real staging makes.
  */
-function stagePaths(root: string, rel: string[], before: string[], flagged: string[], env?: NodeJS.ProcessEnv, indexCopy = false): Set<string> {
+function stagePaths(root: string, rel: string[], before: string[], flagged: string[], env?: NodeJS.ProcessEnv, indexCopy = false, sparseOut: SkippedPath[] = []): Set<string> {
   const skipWorktree = new Set(flagged.filter(entry => /^[sS] /.test(entry)).map(entry => entry.slice(2)));
-  const sparse = new Set([...skipWorktree].filter(p => rel.includes(p) && existsSync(join(root, p))));
+  const allTracked = before.map(line => line.slice(line.indexOf('\t') + 1));
+  const sparseTracked = new Set(sparseExcludedPaths(root, allTracked));
+  for (const p of sparseTracked) if (isTrackedPathModifiedVsHead(root, p)) sparseOut.push({ path: p, reason: 'sparse_out_of_cone', why: SPARSE_OUT_OF_CONE_WHY });
+  const sparse = new Set([...[...skipWorktree].filter(p => rel.includes(p) && existsSync(join(root, p))), ...sparseTracked]);
   const live = rel.filter(p => !sparse.has(p));
   const listed = (args: string[]) => live.length ? git(root, [...args, '-z', '--', ...literalPathspecs(live)], { env }).stdout.split('\0').filter(Boolean) : [];
-  const tracked = before.map(line => line.slice(line.indexOf('\t') + 1)).filter(p => !skipWorktree.has(p));
+  const tracked = allTracked.filter(p => !skipWorktree.has(p) && !sparseTracked.has(p));
   const untracked = listed(['ls-files', '--others', '--exclude-standard']);
+  const excludedDir = new Set(sparseExcludedPaths(root, untracked.filter(p => !rel.includes(p))));
+  for (const p of excludedDir) { sparseOut.push({ path: p, reason: 'sparse_out_of_cone', why: SPARSE_OUT_OF_CONE_WHY }); sparse.add(p); }
   const deleted = listed(['diff', '--cached', '--no-renames', '--name-only', '--diff-filter=D']);
   const matching = (paths: string[]) => live.filter(spec => paths.some(p => covers(spec, p)));
-  const matched = new Set(matching([...tracked, ...untracked, ...deleted]));
-  const unmatched = live.filter(spec => !matched.has(spec));
-  for (const [mode, specs] of [['-u', matching(tracked)], ['-A', matching(untracked)], ['-A', unmatched]] as const) {
+  const matched = new Set(matching([...tracked, ...sparseTracked, ...untracked, ...deleted])), unmatched = live.filter(spec => !matched.has(spec));
+  for (const [mode, specs] of [['-u', expandSparseSpecs(matching(tracked), sparse, tracked, covers)], ['-A', expandSparseSpecs(matching(untracked), sparse, untracked, covers)], ['-A', unmatched]] as const) {
     if (!specs.length) continue;
     const args = ['add', mode, '--', ...literalPathspecs(specs)];
     const add = indexCopy ? git(root, args, { env }) : withIndexRetry(root, args, 'git add', env);
@@ -586,20 +585,20 @@ export function commitPaths(root: string, rel: string[], message: string, scope:
   if (!scope.owned) assertNotOwnedPaths(rel, 'Refusing to commit');
   admitPaths(root, rel, scope.roots, scope.bases);
   const dirtyBefore = directoryStatus(root, rel);
-  const before = indexEntries(root, rel);
-  const flagged = flaggedEntries(root, rel);
+  const before = indexEntries(root, rel), flagged = flaggedEntries(root, rel), sparseOut: SkippedPath[] = [];
   if (scope.untrack) return { sha: untrackPaths(root, rel, message, scope, before, flagged), skipped: [] };
   let landed: { committed: boolean; paths: string[]; listed: string[] };
   try {
-    const sparse = stagePaths(root, rel, before, flagged);
+    const sparse = stagePaths(root, rel, before, flagged, undefined, false, sparseOut);
     const paths = withRenamePartners(root, rel);
-    if (!scope.owned) assertNotOwnedPaths(gitOk(root, ['diff', '--cached', '--name-only', '--no-renames', '-z', '--', ...literalPathspecs(paths)], 'diff --cached').split('\0').filter(Boolean), 'Refusing to commit');
+    const cachedFiles = gitOk(root, ['diff', '--cached', '--name-only', '--no-renames', '-z', '--', ...literalPathspecs(paths)], 'diff --cached').split('\0').filter(Boolean);
+    if (!scope.owned) assertNotOwnedPaths(cachedFiles, 'Refusing to commit');
     const partners = paths.filter(p => !insideSourceRoots(p, scope.roots));
     if (partners.length) throw outsideRootError(root, scope.roots, partners, 'A staged rename would commit');
     // A file git did not index would fail `commit --only` for every path; it is left out here and reported as skipped.
     const listed = gitOk(root, ['ls-files', '-v', '-z', '--', ...literalPathspecs(paths)], 'ls-files -v').split('\0').filter(Boolean);
     const unindexed = new Set(unindexedFiles(root, paths, listed));
-    const staged = paths.filter(p => !unindexed.has(p) && !sparse.has(p));
+    const staged = expandSparseSpecs(paths.filter(p => !unindexed.has(p) && !sparse.has(p)), sparse, cachedFiles, covers);
     if (!staged.length || git(root, ['diff', '--cached', '--quiet', '--', ...literalPathspecs(staged)]).code === 0) {
       landed = { committed: false, paths, listed };
     } else {
@@ -621,7 +620,7 @@ export function commitPaths(root: string, rel: string[], message: string, scope:
   // GST-2116: after the try, so a failure from here on never restores the index under a commit that landed.
   const sha = landed.committed ? gitOk(root, ['rev-parse', 'HEAD'], 'rev-parse HEAD') : null;
   if (sha) recordCommit(root, { sha, writer: 'commit_push' });
-  return { sha, skipped: unstagedPaths(root, landed.paths, landed.listed, dirtyBefore, sha) };
+  return { sha, skipped: unstagedPaths(root, landed.paths, landed.listed, dirtyBefore, sha, sparseOut) };
 }
 
 /** The source roots a dry run checks paths against; a managed canonical worktree refuses --allow-outside-source-root as its real run does. */
@@ -649,11 +648,12 @@ export function previewPaths(root: string, rel: string[], opts: { allowOutsideSo
     const live = absGitPath(root, 'index');
     if (existsSync(live)) copyFileSync(live, index);
     const env = { GIT_INDEX_FILE: index };
-    stagePaths(root, rel, indexEntries(root, rel), flaggedEntries(root, rel), env, true);
+    const sparseOut: SkippedPath[] = [];
+    stagePaths(root, rel, indexEntries(root, rel), flaggedEntries(root, rel), env, true, sparseOut);
     const partners = withRenamePartners(root, rel, env).filter(p => !insideSourceRoots(p, roots));
     if (partners.length) throw outsideRootError(root, roots, partners, 'A staged rename would commit');
     const listed = gitOk(root, ['ls-files', '-v', '-z', '--', ...literalPathspecs(rel)], 'ls-files -v', { env }).split('\0').filter(Boolean);
-    const skipped = unstagedPaths(root, rel, listed, new Map(), null);
+    const skipped = unstagedPaths(root, rel, listed, new Map(), null, sparseOut);
     const branch = git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout.trim();
     if (skipped.length) throw skippedPathsError(root, skipped, { outcome: 'nothing_to_commit', sha: null, committed: null, branch, remote: '', paths: rel, integrated: 0, checkout: 'unchanged' }, managed ?? undefined, undefined, true);
   } finally {

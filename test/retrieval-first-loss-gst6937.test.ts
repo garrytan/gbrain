@@ -129,12 +129,14 @@ async function putSealedPage(
   body: string,
   opts: {
     sourceId?: string;
+    type?: string;
     date?: string;
     readableBy?: string[];
     embed?: boolean;
   } = {},
 ): Promise<number> {
   const sourceId = opts.sourceId ?? 'default';
+  const pageType = opts.type ?? 'note';
   if (sourceId !== 'default') {
     await engine.executeRaw(
       `INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING`,
@@ -142,7 +144,7 @@ async function putSealedPage(
     );
   }
   const frontmatter: Record<string, unknown> = {
-    type: 'note',
+    type: pageType,
     title,
     ...(opts.date ? { date: opts.date, created_at: opts.date } : {}),
     ...(opts.readableBy ? { readable_by: opts.readableBy } : {}),
@@ -150,7 +152,7 @@ async function putSealedPage(
   const page = await engine.putPage(
     slug,
     {
-      type: 'note',
+      type: pageType,
       title,
       compiled_truth: body,
       frontmatter,
@@ -576,8 +578,8 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
       'Post-cutoff future update: burst-quota-rps=900rps',
       { date: '2026-01-20T00:00:00Z' },
     );
-    await engine.addLink('ops/quota-v2', 'ops/quota-v1', 'supersedes v1', 'supersedes', 'manual', 'ops/quota-v2');
-    await engine.addLink('ops/quota-v3-future', 'ops/quota-v2', 'supersedes v2', 'supersedes', 'manual', 'ops/quota-v3-future');
+    await engine.addLink('ops/quota-v2', 'ops/quota-v1', 'supersedes v1', 'supersedes', 'frontmatter', 'ops/quota-v2');
+    await engine.addLink('ops/quota-v3-future', 'ops/quota-v2', 'supersedes v2', 'supersedes', 'frontmatter', 'ops/quota-v3-future');
 
     const q = 'edge-proxy burst-quota-rps ingress throttling anomaly';
     const until = '2026-01-10';
@@ -987,5 +989,58 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
     expect(unboundedAsOf[0]?.slug).toBe('ops/asof-v1');
     expect(unboundedAsOf[0]?.supersede_penalty).toBeUndefined();
     expect(unboundedAsOf.find((r) => r.slug === 'ops/asof-v3')?.supersession_promoted_from).toBeUndefined();
+  });
+
+  test('15. Integrated #12044 + #11870 relationalRetrieval under --until: default OFF stays fail-closed, opt-in ON lifts with strict cutoff isolation', async () => {
+    await putSealedPage(
+      'people/rel-alice-example',
+      'Rel Alice Example',
+      'Rel Alice Example leads engineering architecture.',
+      { type: 'person', date: '2026-01-05T00:00:00Z' },
+    );
+    await putSealedPage(
+      'companies/rel-acme-pre',
+      'Rel Acme Pre',
+      'Rel Acme Pre builds distributed consensus engines.',
+      { type: 'company', date: '2026-01-06T00:00:00Z' },
+    );
+    await putSealedPage(
+      'companies/rel-beta-post',
+      'Rel Beta Post',
+      'Rel Beta Post launched after the cutoff.',
+      { type: 'company', date: '2026-06-15T00:00:00Z' },
+    );
+    await engine.addLink('people/rel-alice-example', 'companies/rel-acme-pre', 'works at', 'works_at', 'markdown', 'people/rel-alice-example');
+    await engine.addLink('people/rel-alice-example', 'companies/rel-beta-post', 'joined later', 'works_at', 'markdown', 'companies/rel-beta-post');
+
+    await engine.executeRaw(`DELETE FROM config WHERE key = 'search.supersession_promote'`);
+    // Default OFF (supersession_promote = false): #12044 guard keeps relationalRetrieval disabled under --until
+    let metaOff: Record<string, unknown> | null = null;
+    await hybridSearch(engine, 'Where does Rel Alice Example work?', {
+      limit: 5,
+      until: '2026-03-01',
+      useCache: false,
+      relationalRetrieval: true,
+      relationalPlanner: true,
+      _embeddingOptedOut: true,
+      onRelationalMeta: (m) => { metaOff = m as unknown as Record<string, unknown>; },
+    });
+    expect(metaOff).toBeNull();
+
+    // Opt-in ON (supersession_promote = true): guard lifts and relationalRetrieval runs with strict --until isolation
+    let metaOn: Record<string, unknown> | null = null;
+    const rowsOn = await hybridSearch(engine, 'Where does Rel Alice Example work?', {
+      limit: 5,
+      until: '2026-03-01',
+      useCache: false,
+      supersessionPromote: true,
+      relationalRetrieval: true,
+      relationalPlanner: true,
+      _embeddingOptedOut: true,
+      onRelationalMeta: (m) => { metaOn = m as unknown as Record<string, unknown>; },
+    });
+    expect(metaOn).not.toBeNull();
+    expect(rowsOn.some((r) => r.slug === 'companies/rel-acme-pre')).toBe(true);
+    expect(rowsOn.some((r) => r.slug === 'companies/rel-beta-post')).toBe(false);
   });
 });

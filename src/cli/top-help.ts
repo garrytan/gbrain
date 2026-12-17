@@ -129,6 +129,7 @@ TOOLS
   feedback <status|reset>            retrieval feedback: learned page weights; rate answers with gbrain rate
   transcripts <ingest|status|recent> v0.46: import agent session logs + chat exports (local-only)
   onboarding <status|off> [--json]   First-session suggestion: why it shows or not; turn it off
+  notices <mute|unmute|list|week1>   Mute/unmute coaching notices; manage week-1 discovery tip
   propose [--days N] [--json]        Jobs your agent could take on, from what is already in the brain
   value [--json]                     What your brain holds and has done for you, as counts
   dream [--dry-run] [--json]         Run the overnight maintenance cycle once (cron-friendly).

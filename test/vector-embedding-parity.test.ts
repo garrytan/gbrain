@@ -12,7 +12,8 @@
  *   (native pgvector) round differently in the last float bits: a self match
  *   is 1 on one and 0.99999984 on the other. A score is checked against the
  *   float64 cosine of the stored float32 vectors within SCORE_TOLERANCE, and
- *   compared across engines rounded to 4 places. Rust must stay inside the
+ *   compared across engines numerically within CROSS_ENGINE_SCORE_TOLERANCE
+ *   (so half-way decimal rounding cliffs never cause false failures). Rust must stay inside the
  *   tolerance; it need not match either engine bit for bit. Rows whose scores
  *   differ by less than the tolerance may change places, so no case here puts
  *   two different vectors that close together.
@@ -101,6 +102,89 @@ const RUST_DIMS = 1536;
 const MODEL = 'openai:text-embedding-3-large';
 /** Largest score difference allowed from the float64 cosine of the stored float32 vectors. */
 const SCORE_TOLERANCE = 1e-6;
+/**
+ * Maximum numeric difference allowed when comparing floating-point scores across
+ * engines (WASM pgvector 0.8.1 in PGLite vs native pgvector in Postgres, plus
+ * wall-clock recency decay between runs). Tighter than .toFixed(4)'s 5e-5
+ * half-width while avoiding half-way rounding cliffs such as 0.86955.
+ */
+const CROSS_ENGINE_SCORE_TOLERANCE = 1e-5;
+
+type ApproxNumber = { readonly __approxNumber: true; readonly value: number };
+const approx = (value: number): ApproxNumber => ({ __approxNumber: true, value });
+const isApproxNumber = (x: unknown): x is ApproxNumber =>
+  typeof x === 'object' && x !== null && '__approxNumber' in x && (x as ApproxNumber).__approxNumber === true;
+
+/**
+ * Recursively asserts that two engine outputs match strictly on every non-score
+ * value (types, keys, array lengths/order, slugs, flags, refusals, integers,
+ * strings, NaN-ness) while comparing approx(n) float scores within tolerance.
+ */
+function assertEnginesAgree(
+  actual: unknown,
+  expected: unknown,
+  tolerance = CROSS_ENGINE_SCORE_TOLERANCE,
+  path = 'root',
+): void {
+  if (isApproxNumber(actual) && isApproxNumber(expected)) {
+    if (Number.isNaN(expected.value)) {
+      if (!Number.isNaN(actual.value)) {
+        throw new Error(`${path}: expected NaN, received ${actual.value}`);
+      }
+      return;
+    }
+    if (Number.isNaN(actual.value)) {
+      throw new Error(`${path}: expected ${expected.value}, received NaN`);
+    }
+    const diff = actual.value === expected.value ? 0 : Math.abs(actual.value - expected.value);
+    if (!(diff <= tolerance)) {
+      throw new Error(
+        `${path}: numeric score diverged by ${diff} (actual=${actual.value}, expected=${expected.value}, tolerance=${tolerance})`,
+      );
+    }
+    return;
+  }
+  if (isApproxNumber(actual) !== isApproxNumber(expected)) {
+    throw new Error(`${path}: approx-number shape mismatch`);
+  }
+  if (actual instanceof Date || expected instanceof Date) {
+    if (!(actual instanceof Date) || !(expected instanceof Date) || !Object.is(actual.getTime(), expected.getTime())) {
+      throw new Error(`${path}: Date mismatch`);
+    }
+    return;
+  }
+  if (Array.isArray(actual) || Array.isArray(expected)) {
+    if (!Array.isArray(actual) || !Array.isArray(expected)) {
+      throw new Error(`${path}: array mismatch`);
+    }
+    if (actual.length !== expected.length) {
+      throw new Error(`${path}: array length mismatch (actual=${actual.length}, expected=${expected.length})`);
+    }
+    for (let i = 0; i < actual.length; i++) {
+      assertEnginesAgree(actual[i], expected[i], tolerance, `${path}[${i}]`);
+    }
+    return;
+  }
+  if (actual !== null && expected !== null && typeof actual === 'object' && typeof expected === 'object') {
+    const actualKeys = Object.keys(actual as Record<string, unknown>).sort();
+    const expectedKeys = Object.keys(expected as Record<string, unknown>).sort();
+    if (actualKeys.length !== expectedKeys.length || actualKeys.some((k, i) => k !== expectedKeys[i])) {
+      throw new Error(`${path}: key mismatch (actual=[${actualKeys.join(',')}], expected=[${expectedKeys.join(',')}])`);
+    }
+    for (const k of expectedKeys) {
+      assertEnginesAgree(
+        (actual as Record<string, unknown>)[k],
+        (expected as Record<string, unknown>)[k],
+        tolerance,
+        `${path}.${k}`,
+      );
+    }
+    return;
+  }
+  if (!Object.is(actual, expected)) {
+    throw new Error(`${path}: expected ${JSON.stringify(expected)}, received ${JSON.stringify(actual)}`);
+  }
+}
 
 /** The expected rows of the ranking-stages case, as PGLite ranks them: `slug score flags`, the score to 4 places. */
 const HYBRID_PLAIN = [
@@ -260,18 +344,25 @@ for (const kind of arms) {
       else await installFixtureChunks(engine, slug, chunks as never, scope);
       vecs.forEach((e, i) => { if (e) stored.set(`${slug}#${i}`, e); });
     };
-    /** Rows as `slug#chunk score source`; the score rounded to 4 places (NaN kept). Checks each score against the expected cosine. */
-    const rows = (list: Array<Record<string, unknown>>, query: Float32Array) => list.map((r) => {
+    type VectorParityRow = { name: string; score: ApproxNumber; source_id: string };
+    /** Structured rows with raw numeric scores (NaN kept). Checks each score against the expected cosine. */
+    const rows = (list: Array<Record<string, unknown>>, query: Float32Array): VectorParityRow[] => list.map((r) => {
       const name = `${r.slug}#${r.chunk_index}`;
       const score = Number(r.score);
       const want = stored.has(name) ? cosine(stored.get(name)!, query) : Number.NaN;
       if (Number.isNaN(want)) expect(score).toBeNaN();
       else expect(Math.abs(score - want)).toBeLessThan(SCORE_TOLERANCE);
-      return `${name} ${Number.isNaN(score) ? 'NaN' : score.toFixed(4)} ${r.source_id}`;
+      return { name, score: approx(score), source_id: String(r.source_id) };
     });
+    const formatVectorRow = (r: VectorParityRow) =>
+      `${r.name} ${Number.isNaN(r.score.value) ? 'NaN' : r.score.value.toFixed(4)} ${r.source_id}`;
+    const displaySv = (res: unknown): unknown =>
+      res && typeof res === 'object' && 'ok' in res && Array.isArray((res as { ok: unknown }).ok)
+        ? { ok: ((res as { ok: VectorParityRow[] }).ok).map(formatVectorRow) }
+        : res;
     const sv = (query: Float32Array, opts?: unknown) =>
       outcome(async () => rows((await engine.searchVector(query, opts as never)) as never, query));
-    const ok = (x: unknown) => (x as { ok: unknown }).ok;
+    const ok = (x: unknown) => (displaySv(x) as { ok: unknown }).ok;
 
     beforeAll(async () => {
       if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!, 'instance', 1));
@@ -352,12 +443,12 @@ for (const kind of arms) {
         offsetNegative: await sv(q, { offset: -1 }),
         offsetFractional: await sv(q, { offset: 1.5 }),
       };
-      expect(cases.limit1).toEqual({ ok: ALL.slice(0, 1) });
-      for (const c of [cases.limit0, cases.limitNegative, cases.limitNaN, cases.limitInfinity, cases.offsetNaN]) expect(c).toEqual({ ok: ALL });
-      expect(cases.limitFractional).toEqual({ ok: ALL.slice(0, 2) });
-      expect(cases.offset2).toEqual({ ok: ALL.slice(2) });
-      expect(cases.offset2Limit2).toEqual({ ok: ALL.slice(2, 4) });
-      expect(cases.offsetPastEnd).toEqual({ ok: [] });
+      expect(displaySv(cases.limit1)).toEqual({ ok: ALL.slice(0, 1) });
+      for (const c of [cases.limit0, cases.limitNegative, cases.limitNaN, cases.limitInfinity, cases.offsetNaN]) expect(displaySv(c)).toEqual({ ok: ALL });
+      expect(displaySv(cases.limitFractional)).toEqual({ ok: ALL.slice(0, 2) });
+      expect(displaySv(cases.offset2)).toEqual({ ok: ALL.slice(2) });
+      expect(displaySv(cases.offset2Limit2)).toEqual({ ok: ALL.slice(2, 4) });
+      expect(displaySv(cases.offsetPastEnd)).toEqual({ ok: [] });
       expect(cases.offsetNegative).toEqual({ refused: badInput('2201X'), message: 'OFFSET must not be negative' });
       expect(cases.offsetFractional).toEqual({ refused: badInput('22P02'), message: 'invalid input syntax for type integer: "101.5"' });
       record(kind, 'limits', cases);
@@ -385,26 +476,26 @@ for (const kind of arms) {
         excludePrivateWithType: await sv(q, { excludePrivate: true, type: 'nonesuch' }),
         detailLow: await sv(q, { detail: 'low' }),
       };
-      expect(cases.typePerson).toEqual({ ok: ['e-person#0 -0.0213 default'] });
-      expect(cases.typesNote).toEqual({ ok: without('e-person') });
-      expect(cases.typesEmpty).toEqual({ ok: ALL });
-      expect(cases.sourceB).toEqual({ ok: ['f-srcb#0 0.0244 src-b'] });
-      expect(cases.sourceIds).toEqual({ ok: ALL });
-      expect(cases.sourceIdsWin).toEqual({ ok: ['f-srcb#0 0.0244 src-b'] });
-      expect(cases.sourceIdsEmpty).toEqual({ ok: ['f-srcb#0 0.0244 src-b'] });
-      expect(cases.archivedSource).toEqual({ ok: [] });
-      expect(cases.unknownSource).toEqual({ ok: [] });
-      expect(cases.excludeSlugs).toEqual({ ok: without('a-exact') });
-      expect(cases.excludePrefixes).toEqual({ ok: without('b-', 'c-') });
+      expect(displaySv(cases.typePerson)).toEqual({ ok: ['e-person#0 -0.0213 default'] });
+      expect(displaySv(cases.typesNote)).toEqual({ ok: without('e-person') });
+      expect(displaySv(cases.typesEmpty)).toEqual({ ok: ALL });
+      expect(displaySv(cases.sourceB)).toEqual({ ok: ['f-srcb#0 0.0244 src-b'] });
+      expect(displaySv(cases.sourceIds)).toEqual({ ok: ALL });
+      expect(displaySv(cases.sourceIdsWin)).toEqual({ ok: ['f-srcb#0 0.0244 src-b'] });
+      expect(displaySv(cases.sourceIdsEmpty)).toEqual({ ok: ['f-srcb#0 0.0244 src-b'] });
+      expect(displaySv(cases.archivedSource)).toEqual({ ok: [] });
+      expect(displaySv(cases.unknownSource)).toEqual({ ok: [] });
+      expect(displaySv(cases.excludeSlugs)).toEqual({ ok: without('a-exact') });
+      expect(displaySv(cases.excludePrefixes)).toEqual({ ok: without('b-', 'c-') });
       // include_slug_prefixes only lifts a default hard exclude; it is not an allow list.
-      expect(cases.includePrefixes).toEqual({ ok: ALL });
-      expect(cases.excludePrivate).toEqual({ ok: without('i-private') });
-      expect(cases.excludePrivateOff).toEqual({ ok: ALL });
-      expect(cases.excludePrivateScoped).toEqual({ ok: without('i-private', 'f-srcb') });
-      expect(cases.excludePrivateOnePage).toEqual({ ok: without('i-private').slice(0, 1) });
-      expect(cases.excludePrivateWithType).toEqual({ ok: [] });
+      expect(displaySv(cases.includePrefixes)).toEqual({ ok: ALL });
+      expect(displaySv(cases.excludePrivate)).toEqual({ ok: without('i-private') });
+      expect(displaySv(cases.excludePrivateOff)).toEqual({ ok: ALL });
+      expect(displaySv(cases.excludePrivateScoped)).toEqual({ ok: without('i-private', 'f-srcb') });
+      expect(displaySv(cases.excludePrivateOnePage)).toEqual({ ok: without('i-private').slice(0, 1) });
+      expect(displaySv(cases.excludePrivateWithType)).toEqual({ ok: [] });
       // detail low reads compiled_truth chunks only, so the page falls back to its next best chunk.
-      expect(cases.detailLow).toEqual({ ok: [...ALL.slice(0, 2), 'f-srcb#0 0.0244 src-b', 'i-private#0 0.0242 default', 'n-timeline#1 -0.0170 default', ...ALL.slice(5)] });
+      expect(displaySv(cases.detailLow)).toEqual({ ok: [...ALL.slice(0, 2), 'f-srcb#0 0.0244 src-b', 'i-private#0 0.0242 default', 'n-timeline#1 -0.0170 default', ...ALL.slice(5)] });
       if (rust) {
         // The store keeps no trust tiers and knows no other option: they still refuse beside excludePrivate, never answer without the filter.
         for (const extra of [{ minTrust: 0.5 }, { suppressFlagged: true }, { notAnOption: true }]) {
@@ -425,7 +516,7 @@ for (const kind of arms) {
         empty: await sv(new Float32Array(0)),
       };
       // A zero query has no direction: every visible page's first embedded chunk, NaN score, in page order.
-      expect(cases.zero).toEqual({ ok: ['a-exact#0 NaN default', 'b-tie1#0 NaN default', 'c-tie2#0 NaN default', 'd-multi#0 NaN default',
+      expect(displaySv(cases.zero)).toEqual({ ok: ['a-exact#0 NaN default', 'b-tie1#0 NaN default', 'c-tie2#0 NaN default', 'd-multi#0 NaN default',
         'e-person#0 NaN default', 'f-srcb#0 NaN src-b', 'i-private#0 NaN default', 'k-opposite#0 NaN default', 'n-timeline#0 NaN default'] });
       expect(cases.allNaN).toEqual({ refused: badInput('22000'), message: 'NaN not allowed in vector' });
       expect(cases.oneNaN).toEqual({ refused: badInput('22000'), message: 'NaN not allowed in vector' });
@@ -446,13 +537,13 @@ for (const kind of arms) {
       if (rust) {
         // The rest edits a chunk's model and text hash with SQL; the Rust engine has none (the store's unit tests
         // cover those rules). The store keeps one vector column, so a config naming another refuses.
-        expect(cases.configuredModel).toEqual({ ok: ALL });
-        expect(cases.otherModel).toEqual({ ok: [] });
+        expect(displaySv(cases.configuredModel)).toEqual({ ok: ALL });
+        expect(displaySv(cases.otherModel)).toEqual({ ok: [] });
         await engine.setConfig('search_embedding_column', 'embedding_image');
         const routed = await sv(q);
         await engine.unsetConfig('search_embedding_column');
         expect((routed as { refused: string }).refused).toBe('engine_capability_missing');
-        expect(await sv(q)).toEqual({ ok: ALL });
+        expect(displaySv(await sv(q))).toEqual({ ok: ALL });
         return;
       }
       await raw(`UPDATE content_chunks SET model = 'other:model' WHERE page_id = (SELECT id FROM pages WHERE slug = 'a-exact')`);
@@ -463,12 +554,12 @@ for (const kind of arms) {
       await raw(`UPDATE content_chunks SET embedded_text_hash = NULL WHERE page_id = (SELECT id FROM pages WHERE slug = 'a-exact')`);
       cases.nullHash = await sv(q, col('other:model'));
       await raw(`UPDATE content_chunks SET model = '${MODEL}', embedded_text_hash = md5(chunk_text) WHERE page_id = (SELECT id FROM pages WHERE slug = 'a-exact')`);
-      expect(cases.configuredModel).toEqual({ ok: ALL });
-      expect(cases.otherModel).toEqual({ ok: [] });
-      expect(cases.otherModelAfter).toEqual({ ok: ALL.slice(0, 1) });
-      expect(cases.driftedHash).toEqual({ ok: [] });
-      expect(cases.driftedHashNoModel).toEqual({ ok: ALL });
-      expect(cases.nullHash).toEqual({ ok: ALL.slice(0, 1) });
+      expect(displaySv(cases.configuredModel)).toEqual({ ok: ALL });
+      expect(displaySv(cases.otherModel)).toEqual({ ok: [] });
+      expect(displaySv(cases.otherModelAfter)).toEqual({ ok: ALL.slice(0, 1) });
+      expect(displaySv(cases.driftedHash)).toEqual({ ok: [] });
+      expect(displaySv(cases.driftedHashNoModel)).toEqual({ ok: ALL });
+      expect(displaySv(cases.nullHash)).toEqual({ ok: ALL.slice(0, 1) });
       record(kind, 'guard', cases);
     });
 
@@ -485,8 +576,11 @@ for (const kind of arms) {
         const found = await engine.cosinesByChunkIds(ids, 'embedding', query);
         return new Map([...found].map(([id, cos]) => [nameOf.get(id) ?? `unknown:${id}`, cos]));
       };
-      /** `name=cosine` rows, sorted, the cosine rounded to 4 places: what the engines are compared on. */
+      /** `name=cosine` rows, sorted, the cosine rounded to 4 places for local zero-vector checks. */
       const rowsOf = (found: Map<string, number>) => [...found].map(([name, cos]) => `${name}=${cos.toFixed(4)}`).sort();
+      /** Sorted raw numeric cosines compared across engines within CROSS_ENGINE_SCORE_TOLERANCE. */
+      const parityCosines = (found: Map<string, number>) =>
+        [...found].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([name, cos]) => ({ name, cosine: approx(cos) }));
       /** Each cosine within SCORE_TOLERANCE of the cosine of the stored vector and the query, and exactly these chunks. */
       const expectCosines = (found: Map<string, number>, names: string[], query: Float32Array) => {
         expect([...found.keys()].sort()).toEqual([...names].sort());
@@ -527,8 +621,8 @@ for (const kind of arms) {
         expect(otherColumn).toMatchObject({ refused: 'engine_capability_missing' });
       }
       record(kind, 'cosines', {
-        all: rowsOf(all), subset: rowsOf(subset), scaled: rowsOf(scaled), otherQuery: rowsOf(otherQuery),
-        shortQuery: rowsOf(shortQuery), zeroQuery: rowsOf(zeroQuery), badColumn,
+        all: parityCosines(all), subset: parityCosines(subset), scaled: parityCosines(scaled), otherQuery: parityCosines(otherQuery),
+        shortQuery: parityCosines(shortQuery), zeroQuery: parityCosines(zeroQuery), badColumn,
       });
     });
 
@@ -591,10 +685,30 @@ for (const kind of arms) {
       __setEmbedTransportForTests(async ({ values }) => ({ values, warnings: [], embeddings: values.map(() => Array.from(q)), usage: { tokens: 1 } }) as never);
       const FLAGS = ['superseded_by', 'provenance', 'generated_demotion', 'alias_resolved_boost', 'redirect_to', 'collapsed', 'backlink_count',
         'recency_boost', 'salience_boost', 'graph_boost', 'content_flag', 'status', 'unverified'];
-      const show = (list: unknown[]) => (list as Array<Record<string, unknown>>).map((x) => {
-        const flags = FLAGS.filter((k) => x[k] !== undefined).map((k) => `${k}=${JSON.stringify(x[k], (_k, val) => (typeof val === 'number' ? Number(val.toFixed(4)) : val))}`);
-        return `${x.slug} ${Number(x.score).toFixed(4)}${flags.length ? ' ' + flags.join(' ') : ''}`;
-      });
+      const FLOAT_FLAGS = new Set(['generated_demotion', 'alias_resolved_boost', 'recency_boost', 'salience_boost', 'graph_boost']);
+      type StageParityRow = { slug: string; score: ApproxNumber; flags: Record<string, unknown> };
+      const show = (list: unknown[]): StageParityRow[] => (list as Array<Record<string, unknown>>).map((x) => ({
+        slug: String(x.slug),
+        score: approx(Number(x.score)),
+        flags: Object.fromEntries(
+          FLAGS.filter((k) => x[k] !== undefined).map((k) => [
+            k,
+            FLOAT_FLAGS.has(k) && typeof x[k] === 'number' ? approx(x[k] as number) : x[k],
+          ]),
+        ),
+      }));
+      const formatStageRow = (r: StageParityRow): string => {
+        const flags = FLAGS.filter((k) => r.flags[k] !== undefined).map((k) => {
+          const rawVal = r.flags[k];
+          const val = isApproxNumber(rawVal) ? rawVal.value : rawVal;
+          return `${k}=${JSON.stringify(val, (_k, v) => (typeof v === 'number' ? Number(v.toFixed(4)) : v))}`;
+        });
+        return `${r.slug} ${r.score.value.toFixed(4)}${flags.length ? ' ' + flags.join(' ') : ''}`;
+      };
+      const showDisplay = (res: unknown): unknown =>
+        res && typeof res === 'object' && 'ok' in res && Array.isArray((res as { ok: unknown }).ok)
+          ? { ok: ((res as { ok: StageParityRow[] }).ok).map(formatStageRow) }
+          : res;
       /** The vector arm's rows, as the post-fusion stages take them. */
       const vectorRows = async () => (await engine.searchVector(q, { limit: 40 })) as unknown as SearchResult[];
       // hybridSearch hands the page marker reads its whole option bag, so the rows keep their content flags, statuses and
@@ -680,24 +794,25 @@ for (const kind of arms) {
       __setEmbedTransportForTests(null);
       resetGateway();
       // The date-dependent row (u-dated has a 2020 effective date, so its recency factor shrinks with the days) is
-      // checked on its own; every other row is fixed. The two engines are compared at the end of the file.
-      const dated = (cases.stages as { ok: string[] }).ok.find((r) => r.startsWith('u-dated '))!;
+      // checked on its own; every other row is fixed. The two engines are compared numerically at the end of the file.
+      const stagesRows = (showDisplay(cases.stages) as { ok: string[] }).ok;
+      const dated = stagesRows.find((r) => r.startsWith('u-dated '))!;
       expect(dated).toMatch(/^u-dated 0\.\d{4} recency_boost=1\.0\d*$/);
-      expect({ ok: (cases.stages as { ok: string[] }).ok.filter((r) => r !== dated) }).toEqual({ ok: STAGES_WITHOUT_DATED });
+      expect({ ok: stagesRows.filter((r) => r !== dated) }).toEqual({ ok: STAGES_WITHOUT_DATED });
       // With the page policy set the private page loses its effective-date boost (and keeps the rest), on both engines.
-      const privateStages = (cases.stagesPrivate as { ok: string[] }).ok;
+      const privateStages = (showDisplay(cases.stagesPrivate) as { ok: string[] }).ok;
       expect(privateStages.find((r) => r.startsWith('u-dated '))).toMatch(/^u-dated 0\.\d{4} recency_boost=1\.0\d*$/);
       expect({ ok: privateStages.filter((r) => !r.startsWith('u-dated ')) }).toEqual({
         ok: STAGES_WITHOUT_DATED.map((r) => (r.startsWith('i-private ') ? 'i-private 0.0242' : r)),
       });
-      const allStages = (cases.namedPrivateAllStages as { ok: string[] }).ok;
+      const allStages = (showDisplay(cases.namedPrivateAllStages) as { ok: string[] }).ok;
       expect(allStages.find((r) => r.startsWith('u-dated '))).toMatch(/^u-dated 0\.\d{4} recency_boost=1\.0\d*$/);
       expect({ ok: allStages.filter((r) => !r.startsWith('u-dated ')) }).toEqual({ ok: HYBRID_NAMED_PRIVATE_ALL_STAGES });
-      expect(cases.plain).toEqual({ ok: HYBRID_PLAIN });
-      expect(cases.named).toEqual({ ok: HYBRID_NAMED });
+      expect(showDisplay(cases.plain)).toEqual({ ok: HYBRID_PLAIN });
+      expect(showDisplay(cases.named)).toEqual({ ok: HYBRID_NAMED });
       // A caller that hides private pages gets the same rows on both engines: the keyword, title and vector arms all apply the page policy.
-      expect(cases.namedPrivate).toEqual({ ok: HYBRID_NAMED_PRIVATE });
-      expect(cases.markers).toEqual({ ok: MARKERS });
+      expect(showDisplay(cases.namedPrivate)).toEqual({ ok: HYBRID_NAMED_PRIVATE });
+      expect(showDisplay(cases.markers)).toEqual({ ok: MARKERS });
       expect(cases.bag).toEqual({
         ok: {
           flags: expect.arrayContaining(['t-flagged spam x']),
@@ -707,9 +822,9 @@ for (const kind of arms) {
       const everyone = { flags: ['h-hidden spam y', 't-flagged spam x'], marks: ['h-access draft false', 'h-hidden unverified true', 'h-public review false', 'r-target verified false', 't-auto unverified true'] };
       const hiding = { flags: ['t-flagged spam x'], marks: ['h-public review false', 'r-target verified false', 't-auto unverified true'] };
       expect(cases.privateBag).toEqual({ ok: { open: everyone, off: everyone, hiding, scoped: hiding } });
-      expect(cases.demotion).toEqual({ ok: DEMOTION });
-      expect(cases.demotionDefault).toEqual({ ok: DEMOTION });
-      expect(cases.demotionPrivate).toEqual({ ok: DEMOTION });
+      expect(showDisplay(cases.demotion)).toEqual({ ok: DEMOTION });
+      expect(showDisplay(cases.demotionDefault)).toEqual({ ok: DEMOTION });
+      expect(showDisplay(cases.demotionPrivate)).toEqual({ ok: DEMOTION });
       record(kind, 'hybrid-stages', cases);
       // Leave the shared fixture as the later cases expect it (the Rust arm runs none of the cases that count chunks).
       if (!rust) await raw(`DELETE FROM pages WHERE slug IN ('s-old', 's-new', 'r-target', 'r-stub', 't-auto', 't-flagged', 'u-dated', 'zorbit', 'z-gen', 'z-after', 'h-hidden', 'h-access', 'h-public')`);
@@ -837,7 +952,42 @@ for (const kind of arms) {
 
 describe('vectors and embeddings: engines agree', () => {
   test.skipIf(backends.length < 2)('every shared case gives one answer on both engines', () => {
-    expect(seen.get('postgres')).toEqual(seen.get('pglite'));
+    const postgres = seen.get('postgres');
+    const pglite = seen.get('pglite');
+    expect(postgres).toBeDefined();
+    expect(pglite).toBeDefined();
+    assertEnginesAgree(postgres, pglite);
   });
 
+  test('numeric score parity tolerates 4-decimal half-way rounding cliffs while catching real divergence', () => {
+    const pgliteRow = { slug: 'u-dated', score: approx(0.8695502695), flags: { recency_boost: approx(1.0103502), backlink_count: 1 } };
+    const postgresRow = { slug: 'u-dated', score: approx(0.86954992), flags: { recency_boost: approx(1.0103499), backlink_count: 1 } };
+    expect(pgliteRow.score.value.toFixed(4)).not.toBe(postgresRow.score.value.toFixed(4));
+    expect(() => assertEnginesAgree([postgresRow], [pgliteRow])).not.toThrow();
+
+    // NaN matches NaN only.
+    expect(() => assertEnginesAgree(approx(Number.NaN), approx(Number.NaN))).not.toThrow();
+    expect(() => assertEnginesAgree(approx(Number.NaN), approx(0.8695))).toThrow(/NaN/);
+
+    // Genuine score parity divergence (> CROSS_ENGINE_SCORE_TOLERANCE, including > 1e-4) fails.
+    expect(() => assertEnginesAgree(
+      [{ slug: 'u-dated', score: approx(0.86970), flags: { recency_boost: approx(1.0103) } }],
+      [{ slug: 'u-dated', score: approx(0.86955), flags: { recency_boost: approx(1.0103) } }],
+    )).toThrow(/numeric score diverged/);
+    expect(() => assertEnginesAgree(approx(0.86957), approx(0.86955))).toThrow(/numeric score diverged/);
+
+    // Wrong slug, wrong row order, or differing non-score fields fail strictly.
+    expect(() => assertEnginesAgree(
+      [{ slug: 'other-page', score: approx(0.86955), flags: {} }],
+      [{ slug: 'u-dated', score: approx(0.86955), flags: {} }],
+    )).toThrow(/other-page/);
+    expect(() => assertEnginesAgree(
+      [{ slug: 'a-exact', score: approx(0.86955), flags: {} }, { slug: 'u-dated', score: approx(0.86955), flags: {} }],
+      [{ slug: 'u-dated', score: approx(0.86955), flags: {} }, { slug: 'a-exact', score: approx(0.86955), flags: {} }],
+    )).toThrow(/root\[0\]\.slug/);
+    expect(() => assertEnginesAgree(
+      { slug: 'u-dated', score: approx(0.86955), flags: { backlink_count: 2 } },
+      { slug: 'u-dated', score: approx(0.86955), flags: { backlink_count: 1 } },
+    )).toThrow(/backlink_count/);
+  });
 });

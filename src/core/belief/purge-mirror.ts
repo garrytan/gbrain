@@ -31,6 +31,8 @@ import { COVERAGE_KEY, factKey, pageKey, slugRef } from './keys.ts';
 import { appendBeliefEvents, type BeliefEventDraft } from './append.ts';
 import { appendDerivedHidden, bumpPurgeEpoch, derivedBeliefTargets, pageLifetimesOf, pagePurgeClaims, redactCarryingFields, redactPurgedKeys, registerLiveCarriers } from './purge.ts';
 import { derivedRowsFrom, hideDerivedRows, type DerivationRef } from '../facts/derivation-inputs.ts';
+import { readDerivedPurgeClaims, readReferencedPageDerivationInputs, rebuildScrubbedDerivedPages, scrubDerivedPageFacts } from '../facts/derived-page-purge.ts';
+import { REDERIVE_READABLE_SQL } from '../eligibility/sql.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { pageChangeReasons } from '../facts/purge-reasons.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -46,7 +48,7 @@ let replayFault: PurgeReplayFault | null = null;
 /** Forced-probe seam (section 11): a deliberately broken replay the restore probes must catch. Null restores it. */
 export function __setPurgeReplayFaultForTests(fault: PurgeReplayFault | null): void { replayFault = fault; }
 
-export interface PurgeMirrorFact { fact_hash: string; visibility: string; subject: string }
+export interface PurgeMirrorFact { fact_hash: string; visibility: string; subject: string; partial?: true }
 export interface PurgeMirrorIntent {
   kind: 'intent'; request: string; request_id: string; source_id: string; source_incarnation: string; scope: 'fact' | 'page';
   recorded_at: string; purge_epoch: number; slug?: string; content_hashes?: string[]; facts: PurgeMirrorFact[]; takes: string[]; lifetimes: string[];
@@ -122,8 +124,13 @@ async function replayedPage(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: 
   return page ? { id: Number(page.id), slug: page.slug, source_path: page.source_path } : null;
 }
 
-/** What one replay run shares across its purges: the stores the restored archive has and the journal census of each page purge. */
-interface ReplayRun { present: ReadonlySet<string>; reasons: boolean; census: Map<string, { targets: IntentRedactionTarget[]; complete: boolean }> }
+/** What one replay run shares across its purges: the stores the restored archive has, the journal census, and scrubbed target pages needing post-commit projection rebuilds. */
+interface ReplayRun {
+  present: ReadonlySet<string>;
+  reasons: boolean;
+  census: Map<string, { targets: IntentRedactionTarget[]; complete: boolean }>;
+  rebuiltBySource: Map<string, { slugs: Set<string>; unsealed: Set<string> }>;
+}
 
 /**
  * #9469: one journal pass per source for the whole replay run, not one per replayed purge. Before anything is replayed,
@@ -132,17 +139,27 @@ interface ReplayRun { present: ReadonlySet<string>; reasons: boolean; census: Ma
  */
 async function replayRun(tx: BrainEngine, intents: readonly PurgeMirrorIntent[], ledger: boolean): Promise<ReplayRun> {
   const { PURGE_SWEEP_STORES, readPurgeClaims } = await import('../persistence/page-purge.ts');
-  const present = new Set((await tx.executeRaw<{ name: string }>('SELECT t AS name FROM unnest($1::text[]) AS t WHERE to_regclass(t) IS NOT NULL', [[...PURGE_SWEEP_STORES]])).map(r => r.name));
+  const present = new Set((await tx.executeRaw<{ name: string }>('SELECT t AS name FROM unnest($1::text[]) AS t WHERE to_regclass(t) IS NOT NULL', [[...PURGE_SWEEP_STORES, 'derivation_inputs']])).map(r => r.name));
   const [reasonColumn] = await tx.executeRaw<{ present: boolean }>(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'page_versions' AND column_name = 'change_reason') AS present`);
   const census = new Map<string, { targets: IntentRedactionTarget[]; complete: boolean }>();
-  if (!present.has('persistence_requests')) return { present, reasons: false, census };
+  const rebuiltBySource = new Map<string, { slugs: Set<string>; unsealed: Set<string> }>();
+  if (!present.has('persistence_requests')) return { present, reasons: false, census, rebuiltBySource };
   if (intents.some(intent => intent.scope === 'page') && (await tx.executeRaw<{ present: boolean }>("SELECT to_regclass('persistence_brain') IS NOT NULL AS present"))[0]?.present) await declarePersistenceProtocol(tx);
   const groups = new Map<string, Array<{ key: string; claims: string[] }>>();
+  const walkable = present.has('derivation_inputs');
   for (const intent of intents) {
     if (intent.scope !== 'page' || !intent.slug) continue;
     const page = await replayedPage(tx, intent, ledger);
     if (!page) continue;
-    const claims = (await readPurgeClaims(tx, intent.source_id, page.slug, page.id)).needles;
+    const read = await readPurgeClaims(tx, intent.source_id, page.slug, page.id);
+    const refInputs = walkable ? await readReferencedPageDerivationInputs(tx, intent.source_id, page.slug, page.id) : { inputs: [], truncated: false };
+    const derivedClaims = walkable
+      ? (await readDerivedPurgeClaims(tx, intent.source_id, [
+          { table: 'pages', id: page.id },
+          ...refInputs.inputs,
+        ], new Set([page.slug]), { uncapped: true })).claims
+      : [];
+    const claims = [...new Set([...read.needles, ...derivedClaims])];
     groups.set(intent.source_id, [...groups.get(intent.source_id) ?? [], { key: intent.request, claims }]);
   }
   for (const [sourceId, members] of groups) {
@@ -150,7 +167,7 @@ async function replayRun(tx: BrainEngine, intents: readonly PurgeMirrorIntent[],
       census.set(key, { targets: sweep.targets, complete: sweep.complete && replayFault !== 'incomplete_census' });
     }
   }
-  return { present, reasons: reasonColumn?.present === true, census };
+  return { present, reasons: reasonColumn?.present === true, census, rebuiltBySource };
 }
 
 /** A replayed page purge whose sweep could not cover every store: the restore stops and names it, never reporting a partial sweep as replayed. */
@@ -176,28 +193,46 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   if (intent.content_hashes?.length) {
     await tx.replayPagePurges({ source_id: src, content_hashes: intent.content_hashes, slug: intent.slug, request: intent.request });
   }
-  const fps = [...new Set([...intent.facts.map(f => f.fact_hash), ...intent.takes])];
+  const fps = [...new Set([...intent.facts.filter(f => !f.partial).map(f => f.fact_hash), ...intent.takes])];
   let claims: string[] = [];
+  let pageReplayNeedles: string[] = [];
+  let pageReplaySegmentClaims: string[] = [];
+  let pageReplayDerivedFactIds: number[] = [];
+  let pageReplayDerivedClaims: string[] = [];
+  let pageReplayDerivedHashes: string[] = [];
+  let restoredPage: { id: number; slug: string; source_path: string | null } | null = null;
   let lifetimes = intent.lifetimes;
   let inputs: DerivationRef[] = [];
+  let inputsTruncated = false;
   let removeRows = async () => {};
   if (intent.scope === 'page' && intent.slug) {
     const restored = await replayedPage(tx, intent, ledger);
+    restoredPage = restored;
     if (restored) {
       if (ledger) lifetimes = [...new Set([...lifetimes, ...await pageLifetimesOf(tx, src, restored.slug, restored.id)])];
-      claims = (await pagePurgeClaims(tx, { sourceId: src, slug: restored.slug, pageId: restored.id, lifetimes: ledger ? lifetimes : [] })).claims;
+      const pageClaims = await pagePurgeClaims(tx, { sourceId: src, slug: restored.slug, pageId: restored.id, lifetimes: ledger ? lifetimes : [] });
+      claims = pageClaims.claims;
+      for (const fp of pageClaims.fps) if (!fps.includes(fp)) fps.push(fp);
       const { deletePurgedPage, readPurgeClaims, readSegmentClaims, sweepPurgedPage } = await import('../persistence/page-purge.ts');
-      const { factRows, takeRows, needles } = await readPurgeClaims(tx, src, restored.slug, restored.id);
-      const segmentClaims = await readSegmentClaims(tx, src, restored.slug, restored.id);
+      const { factRows, takeRows, needles: pageNeedles } = await readPurgeClaims(tx, src, restored.slug, restored.id);
+      pageReplayNeedles = pageNeedles;
+      pageReplaySegmentClaims = await readSegmentClaims(tx, src, restored.slug, restored.id);
       const reasons = run.reasons && run.present.has('persistence_requests') ? await pageChangeReasons(tx, src, restored.slug, restored.id) : [];
       const factIds = factRows.map(f => Number(f.id)), takeIds = takeRows.map(t => Number(t.id));
-      inputs = [{ table: 'pages', id: restored.id }, ...factIds.map(id => ({ table: 'facts', id })), ...takeIds.map(id => ({ table: 'takes', id }))];
+      const refInputs = run.present.has('derivation_inputs')
+        ? await readReferencedPageDerivationInputs(tx, src, restored.slug, restored.id)
+        : { inputs: [], truncated: false };
+      inputsTruncated = refInputs.truncated;
+      inputs = [{ table: 'pages', id: restored.id }, ...refInputs.inputs];
       // #9469: the live purge's sweep and row removal, shared, so the replay leaves no more of the page than the purge did.
       removeRows = async () => {
-        const swept = await sweepPurgedPage(tx, { sourceId: src, slug: restored.slug, pageId: restored.id, requestId: intent.request, factIds, takeIds, needles, reasons,
-          census: async () => run.census.get(intent.request) ?? { targets: [], complete: !needles.length }, timelineCap: Number.MAX_SAFE_INTEGER, present: run.present });
+        const swept = await sweepPurgedPage(tx, { sourceId: src, slug: restored.slug, pageId: restored.id, requestId: intent.request, factIds, takeIds, needles: pageReplayNeedles, reasons,
+          derivedFactIds: pageReplayDerivedFactIds,
+          derivedTombstonedClaims: pageReplayDerivedClaims,
+          derivedTombstonedHashes: pageReplayDerivedHashes,
+          census: async () => run.census.get(intent.request) ?? { targets: [], complete: !pageReplayNeedles.length }, timelineCap: Number.MAX_SAFE_INTEGER, present: run.present });
         if (!swept.complete) throw replayIncomplete(intent);
-        await deletePurgedPage(tx, { sourceId: src, slug: restored.slug, pageId: restored.id, claims: segmentClaims, origin: restored, present: run.present });
+        await deletePurgedPage(tx, { sourceId: src, slug: restored.slug, pageId: restored.id, claims: pageReplaySegmentClaims, origin: restored, present: run.present });
       };
     }
   } else {
@@ -230,20 +265,68 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   }
   const walkable = (await tx.executeRaw<{ present: boolean }>("SELECT to_regclass('derivation_inputs') IS NOT NULL AS present"))[0]?.present === true;
   const purgedHere = new Set(inputs.map(r => `${r.table}:${r.id}`));
-  const walk = walkable && inputs.length ? await derivedRowsFrom(tx, inputs) : { rows: [], truncated: false };
+  const replayExcludeSlugs = restoredPage ? [restoredPage.slug] : (intent.slug ? [intent.slug] : []);
+  const excludeOwnOf = intent.scope === 'page' && restoredPage
+    ? { sourceId: src, slugs: replayExcludeSlugs, pageIds: [restoredPage.id] }
+    : undefined;
+  const walk = walkable && inputs.length
+    ? await derivedRowsFrom(tx, inputs, excludeOwnOf ? { excludeOwnOf } : {})
+    : { rows: [], truncated: false };
   const derivedRows = walk.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
   const targets = ledger && derivedRows.length ? await derivedBeliefTargets(tx, src, derivedRows, { allSources: true }) : [];
   await hideDerivedRows(tx, derivedRows, { sourceId: src, requestId: intent.request, reason: 'restore replay' });
+  if (intent.scope === 'page' && derivedRows.length) {
+    const scrub = await scrubDerivedPageFacts(tx, {
+      sourceId: src,
+      excludeSlugs: new Set(replayExcludeSlugs),
+      purgedInputs: inputs,
+      purgedPageIds: restoredPage ? [restoredPage.id] : [],
+      derivedRows,
+      requestId: intent.request,
+      actor,
+      reason: 'restore replay',
+      redactVersions: true,
+      recordDerivationSweep: false,
+      createVersion: true,
+      checkPendingPublication: false,
+      requireHeldPageKeys: false,
+    });
+    pageReplayDerivedFactIds = scrub.tombstonedFactIds;
+    pageReplayDerivedClaims = scrub.tombstonedClaims;
+    pageReplayDerivedHashes = scrub.tombstonedHashes;
+    if (scrub.rewrittenSlugs.length || scrub.unsealedSlugs.length) {
+      const entry = run.rebuiltBySource.get(src) ?? { slugs: new Set<string>(), unsealed: new Set<string>() };
+      for (const s of scrub.rewrittenSlugs) entry.slugs.add(s);
+      for (const s of scrub.unsealedSlugs) entry.unsealed.add(s);
+      run.rebuiltBySource.set(src, entry);
+    }
+    for (const claim of scrub.tombstonedClaims) {
+      if (!claims.includes(claim)) claims.push(claim);
+      const trimmed = claim.trim();
+      if (trimmed.length >= 8) {
+        if (!pageReplaySegmentClaims.includes(trimmed)) pageReplaySegmentClaims.push(trimmed);
+        if (!pageReplayNeedles.includes(trimmed)) pageReplayNeedles.push(trimmed);
+      }
+    }
+    if (scrub.survivingFactHashes.length) {
+      const survivingSet = new Set(scrub.survivingFactHashes);
+      for (let i = fps.length - 1; i >= 0; i--) {
+        if (survivingSet.has(fps[i]!)) fps.splice(i, 1);
+      }
+    }
+    for (const hash of scrub.tombstonedHashes) if (!fps.includes(hash)) fps.push(hash);
+  }
   if (derivedRows.length) await clearRebuildableCache(tx, 'query_cache');
   await removeRows();
-  const outcome: ReplayOutcome = (claims.length || replayFault === 'always_complete') && walkable && !walk.truncated ? 'complete' : 'partial';
+  const truncated = inputsTruncated || walk.truncated;
+  const outcome: ReplayOutcome = (claims.length || replayFault === 'always_complete') && walkable && !truncated ? 'complete' : 'partial';
   if (!ledger) return outcome;
   await redactPurgedKeys(tx, { sourceId: src, claimFps: fps, lifetimes });
   if (claims.length) {
     await redactCarryingFields(tx, { sourceId: src, request: intent.request, claims });
     await registerLiveCarriers(tx, { sourceId: src, request: intent.request, claims });
   }
-  await appendDerivedHidden(tx, { sourceId: src, request: intent.request, publicationId, op: 'restore_replay', targets, truncated: walk.truncated,
+  await appendDerivedHidden(tx, { sourceId: src, request: intent.request, publicationId, op: 'restore_replay', targets, truncated,
     cause: { cause: 'restore_replay' } });
   await appendBeliefEvents(tx, [await replayDraft(tx, intent, lifetimes, outcome)], { publicationId, origin: 'live', purgesPossible: true });
   return outcome;
@@ -276,7 +359,13 @@ export interface PurgeReplayResult { state: PurgeReplayState; replays: ReplayRec
  * the archive-time filter: the Postgres path reads a complete pre-restore database, where a purge that started
  * before the dump and committed after it has a `purged_at` below the archive time (review #10).
  */
-export async function replayPurgesInRestore(tx: BrainEngine, input: { lines: PurgeMirrorLine[] | null; archivedAt: string; restoreId: string; allTimes?: boolean }):
+export async function replayPurgesInRestore(tx: BrainEngine, input: {
+  lines: PurgeMirrorLine[] | null;
+  archivedAt: string;
+  restoreId: string;
+  allTimes?: boolean;
+  onRebuilt?: (rebuilt: Map<string, { slugs: Set<string>; unsealed: Set<string> }>) => void;
+}):
   Promise<PurgeReplayResult> {
   const ledger = (await tx.executeRaw<{ present: boolean }>("SELECT to_regclass('belief_events') IS NOT NULL AS present"))[0]?.present === true;
   const sources = await tx.executeRaw<{ id: string; incarnation: string }>('SELECT id, incarnation::text AS incarnation FROM sources ORDER BY id');
@@ -301,6 +390,7 @@ export async function replayPurgesInRestore(tx: BrainEngine, input: { lines: Pur
       const outcome = replay ? await replayOne(tx, intent, ledger, run) : 'unverified';
       replays.push({ request: intent.request, request_id: intent.request_id, scope: intent.scope, outcome });
     }
+    if (run.rebuiltBySource.size && input.onRebuilt) input.onRebuilt(run.rebuiltBySource);
   }
   const state: PurgeReplayState = input.lines ? replayState(replays) : 'unavailable';
   if (!ledger) return { state, replays, ledger: 'absent' };
@@ -336,8 +426,35 @@ export async function readRestorePurgeReplay(engine: Pick<BrainEngine, 'executeR
  * grouped by request, each with its committed line. The database is complete by construction, so `purged_at` bounds nothing.
  */
 export async function purgeLinesFromDatabase(preRestore: Pick<BrainEngine, 'executeRaw'>): Promise<PurgeMirrorLine[]> {
-  const facts = await preRestore.executeRaw<{ request: string; source_id: string; visibility: string; subject: string; fact_hash: string; at: string }>(`SELECT
-      request_id::text AS request, source_id, visibility, subject, fact_hash, purged_at::text AS at FROM fact_purges WHERE request_id IS NOT NULL`);
+  const facts = await preRestore.executeRaw<{ request: string; source_id: string; visibility: string; subject: string; fact_hash: string; at: string; has_surviving: boolean }>(`SELECT
+      fp.request_id::text AS request, fp.source_id, fp.visibility, fp.subject, fp.fact_hash, fp.purged_at::text AS at,
+      (${REDERIVE_READABLE_SQL} AND EXISTS (
+        SELECT 1 FROM facts f
+        LEFT JOIN pages op
+          ON f.source_markdown_slug IS NOT NULL
+         AND op.source_id = f.source_id
+         AND op.slug = f.source_markdown_slug
+         WHERE f.source_id = fp.source_id
+           AND gbrain_fact_fingerprint(f.fact) = fp.fact_hash
+           AND f.expired_at IS NULL
+           AND NOT ${outcomeMarkerSql('f')}
+           AND (f.source_markdown_slug IS NULL OR (
+             op.id IS NOT NULL AND op.deleted_at IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM needs_rederive nrp
+                WHERE nrp.derived_table = 'pages'
+                  AND nrp.derived_id = op.id::text
+                  AND nrp.reason <> 'input_lowered'
+             )
+           ))
+           AND NOT EXISTS (
+             SELECT 1 FROM needs_rederive nr
+              WHERE nr.derived_table = 'facts'
+                AND nr.derived_id = f.id::text
+                AND nr.reason <> 'input_lowered'
+           )
+      )) AS has_surviving
+    FROM fact_purges fp WHERE fp.request_id IS NOT NULL`);
   const takes = await preRestore.executeRaw<{ request: string; source_id: string; claim_hash: string; at: string }>(`SELECT request_id::text AS request, source_id, claim_hash,
       purged_at::text AS at FROM take_purges WHERE request_id IS NOT NULL`);
   const pages = await preRestore.executeRaw<{ request: string; source_id: string; slug: string; content_hash: string; at: string }>(`SELECT request_id::text AS request,
@@ -354,7 +471,7 @@ export async function purgeLinesFromDatabase(preRestore: Pick<BrainEngine, 'exec
     return created;
   };
   for (const p of pages) { const i = intentFor(p.request, p.source_id, p.at); i.scope = 'page'; i.slug = p.slug; i.content_hashes = [...(i.content_hashes ?? []), p.content_hash]; }
-  for (const f of facts) intentFor(f.request, f.source_id, f.at).facts.push({ fact_hash: f.fact_hash, visibility: f.visibility, subject: f.subject });
+  for (const f of facts) { const i = intentFor(f.request, f.source_id, f.at); i.facts.push({ fact_hash: f.fact_hash, visibility: f.visibility, subject: f.subject, ...(i.scope === 'page' && f.has_surviving ? { partial: true as const } : {}) }); }
   for (const t of takes) intentFor(t.request, t.source_id, t.at).takes.push(t.claim_hash);
   return [...intents.values()].sort((a, b) => a.recorded_at < b.recorded_at ? -1 : 1)
     .flatMap(i => [i, { kind: 'committed' as const, request: i.request, recorded_at: i.recorded_at }]);
@@ -369,12 +486,24 @@ export async function purgeLinesFromDatabase(preRestore: Pick<BrainEngine, 'exec
 export async function replayPurges(restored: BrainEngine, input: { lines: PurgeMirrorLine[] | null; archivedAt: string; apply: boolean }): Promise<PurgeReplayResult> {
   const preview = new Error('replay preview rolled back');
   let result: PurgeReplayResult | undefined;
+  let rebuilt: Map<string, { slugs: Set<string>; unsealed: Set<string> }> | undefined;
   try {
     await restored.transaction(async tx => {
-      result = await replayPurgesInRestore(tx, { lines: input.lines, archivedAt: new Date(input.archivedAt).toISOString(), restoreId: randomUUID(), allTimes: true });
+      result = await replayPurgesInRestore(tx, {
+        lines: input.lines,
+        archivedAt: new Date(input.archivedAt).toISOString(),
+        restoreId: randomUUID(),
+        allTimes: true,
+        onRebuilt: map => { rebuilt = map; },
+      });
       if (!input.apply) throw preview;
     });
   } catch (error) { if (error !== preview) throw error; }
+  if (input.apply && rebuilt) {
+    for (const [sourceId, entry] of rebuilt) {
+      await rebuildScrubbedDerivedPages(restored, sourceId, [...entry.slugs], [...entry.unsealed]);
+    }
+  }
   return result!;
 }
 
