@@ -30,6 +30,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readSync,
   renameSync,
   statSync,
   unlinkSync,
@@ -181,6 +182,64 @@ export function atomicWriteFileSync(filePath: string, content: string | Uint8Arr
       }
     } catch {
       /* best-effort cleanup */
+    }
+    throw err;
+  }
+}
+
+/**
+ * Atomic file copy: streams `srcPath` into a unique sibling staging file opened
+ * with `O_EXCL`, fsyncs it, renames over `destPath`, and flushes the parent
+ * directory. On `ENOSPC`/`EFBIG` or any mid-copy error, the staging file is
+ * removed and any existing file at `destPath` stays completely intact.
+ */
+export function atomicCopyFileSync(srcPath: string, destPath: string): void {
+  assertManagedFilesystemWrite(destPath);
+  const tmpPath = atomicStagingPath(destPath);
+  let created: ReturnType<typeof fstatSync> | undefined;
+
+  let mode: number | null = null;
+  try {
+    if (existsSync(destPath)) mode = statSync(destPath).mode & 0o7777;
+    else mode = statSync(srcPath).mode & 0o7777;
+  } catch { // silent-read-ok: stat raced a delete — fall through with default mode
+    mode = null;
+  }
+
+  try {
+    const srcFd = openSync(srcPath, 'r');
+    try {
+      const dstFd = openSync(tmpPath, 'wx', mode ?? 0o644);
+      try {
+        if (mode !== null) fchmodSync(dstFd, mode);
+        created = fstatSync(dstFd);
+        const chunk = Buffer.allocUnsafe(64 * 1024);
+        let bytesRead: number;
+        while ((bytesRead = readSync(srcFd, chunk, 0, chunk.length, null)) > 0) {
+          let off = 0;
+          while (off < bytesRead) {
+            const n = writeSync(dstFd, chunk, off, bytesRead - off);
+            if (n <= 0) throw new Error(`atomic-copy: short write at offset ${off}/${bytesRead}`);
+            off += n;
+          }
+        }
+        fsyncSync(dstFd);
+      } finally {
+        closeSync(dstFd);
+      }
+    } finally {
+      closeSync(srcFd);
+    }
+    renameSync(tmpPath, destPath);
+    flushDirectory(dirname(destPath), { bestEffort: true });
+  } catch (err) {
+    try {
+      const current = created ? lstatSync(tmpPath) : undefined;
+      if (created && current?.isFile() && current.dev === created.dev && current.ino === created.ino
+        && current.birthtimeMs === created.birthtimeMs) {
+        unlinkSync(tmpPath);
+      }
+    } catch { // silent-read-ok: best-effort staging cleanup; the primary copy error is rethrown below
     }
     throw err;
   }

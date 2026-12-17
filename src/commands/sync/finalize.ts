@@ -38,7 +38,7 @@ import type { SyncPlan, SyncRun } from './sync-run.ts';
 
 export async function finishWithoutChanges(
   engine: BrainEngine,
-  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'lastCommit' | 'pin' | 'pullFailed' | 'ckpt' | 'malformedSkipped' | 'totalChanges' | 'holds' | 'gitlinks' | 'metafilePages'>,
+  plan: Pick<SyncPlan, 'opts' | 'company' | 'gitContextRoot' | 'lastCommit' | 'pin' | 'pullFailed' | 'ckpt' | 'malformedSkipped' | 'totalChanges' | 'holds' | 'gitlinks' | 'metafilePages' | 'workingTreeUncheckable'>,
   swept: number,
 ): Promise<SyncResult | undefined> {
   const { opts, company, gitContextRoot, lastCommit, pin, pullFailed, ckpt, malformedSkipped, totalChanges, metafilePages } = plan;
@@ -64,6 +64,21 @@ export async function finishWithoutChanges(
         chunksCreated: 0,
         added: 0, modified: 0, deleted: swept, renamed: 0,
         reason: 'pull_failed',
+      });
+    }
+    if (plan.workingTreeUncheckable?.length) {
+      serr(
+        `[sync] ${plan.workingTreeUncheckable.length} working-tree path(s) could not be checked — reporting partial ` +
+        `(not up_to_date); sync anchor unchanged at ${lastCommit.slice(0, 8)}.`,
+      );
+      return buildPartialResult({
+        fromCommit: lastCommit,
+        toCommit: lastCommit,
+        filesImported: 0,
+        pagesAffected: [],
+        chunksCreated: 0,
+        added: 0, modified: 0, deleted: swept, renamed: 0,
+        reason: 'unreadable_paths',
       });
     }
     // Update sync state even with no syncable changes (git advanced). v0.42.x
@@ -135,6 +150,27 @@ export async function finalizeIncrementalSync(
   // whose file is gone or no longer synced. A failed delete keeps it.
   const failedPaths = new Set(run.failedFiles.map(f => f.path));
   await settleLegacyHolds(engine, plan.holds, [...filtered.deleted, ...filtered.renamed.map(r => r.from)].filter(p => !failedPaths.has(p)));
+
+  // #12104: do not advance working-tree sync state while unreadable paths
+  // prevented verifying the tree — restoring permissions reconciles cleanly.
+  if (plan.workingTreeUncheckable?.length) {
+    serr(
+      `[sync] ${plan.workingTreeUncheckable.length} working-tree path(s) could not be checked — reporting partial; ` +
+      `sync anchor unchanged at ${lastCommit.slice(0, 8)}.`,
+    );
+    return buildPartialResult({
+      fromCommit: lastCommit,
+      toCommit: lastCommit,
+      filesImported: run.filesImported,
+      pagesAffected,
+      chunksCreated: run.chunksCreated,
+      added: filtered.added.length,
+      modified: filtered.modified.length,
+      deleted: filtered.deleted.length + run.swept,
+      renamed: filtered.renamed.length,
+      reason: 'unreadable_paths',
+    });
+  }
 
   const elapsed = Date.now() - start;
 

@@ -27,7 +27,7 @@ export function shouldNudgeAfterSync(status: SyncResult['status']): boolean {
  */
 export function isFailedPartial(result: Pick<SyncResult, 'status' | 'reason'>): boolean {
   return result.status === 'partial'
-    && (result.reason === 'pull_failed' || result.reason === 'connector_item_failures' || result.reason === 'connector_partial');
+    && (result.reason === 'pull_failed' || result.reason === 'unreadable_paths' || result.reason === 'connector_item_failures' || result.reason === 'connector_partial');
 }
 
 /**
@@ -168,6 +168,14 @@ export function printSyncResult(result: SyncResult, sink: NodeJS.WriteStream = p
           `git pull failed — the local checkout may be behind its remote.`,
         );
         write(`  Fix the pull (see the warning above), then re-run 'gbrain sync' (last_commit unchanged; safe to retry).`);
+        break;
+      }
+      if (result.reason === 'unreadable_paths') {
+        write(
+          `Sync INCOMPLETE at ${result.fromCommit?.slice(0, 8) ?? '<initial>'}: ` +
+          `unreadable path(s) could not be checked on disk; kept live page(s).`,
+        );
+        write(`  Restore directory/file permissions (see the warning above), then re-run 'gbrain sync' (last_commit unchanged; safe to retry).`);
         break;
       }
       if (result.reason === 'connector_item_failures') {

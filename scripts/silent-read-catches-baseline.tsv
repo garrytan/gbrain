@@ -396,7 +396,6 @@ src/commands/hook.ts#stopPushDebounceMs	catch_empty	1
 src/commands/hook.ts#stopPushIfDue	catch_empty	2
 src/commands/import-calls.ts#callScopeStdio	catch_empty	1
 src/commands/import-calls.ts#listCallFiles>walk	catch_empty	1
-src/commands/import.ts#collectSyncableFiles>walk	catch_empty	1
 src/commands/import.ts#resealEmbeddingUsd	catch_empty	1
 src/commands/import.ts#runImport	catch_empty	4
 src/commands/import.ts#runImport	promise_catch_empty	1

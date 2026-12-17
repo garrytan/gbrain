@@ -43,6 +43,7 @@ import {
 import { buildPartialResult } from '../../core/sync-lock.ts';
 import { noteCommittedProgress } from '../../core/forward-progress.ts';
 import {
+  MASS_RECONCILE_MIN_PAGES,
   MASS_RECONCILE_RATIO,
   planReconcileDeletes,
   listEverCommittedPaths,
@@ -51,6 +52,7 @@ import {
   syncDeleteTrip,
   syncDeleteTripText,
 } from '../../core/sync-reconcile.ts';
+import { formatUncheckableWarning, probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { heldRenameOrigins, holdRefusedImport, moveHeldRenames, noteScreenedImport, settleFullSyncHolds, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
@@ -453,11 +455,13 @@ async function reconcileFullSyncDeletes(
     // --include-hidden full sync just imported would look "gone" on the
     // very next reconcile pass (its file was never in this collection) and
     // the mass-delete valve would remove it.
+    const unreadableFromWalk: UncheckablePath[] = [];
     const currentFiles = company ? company.plan.manifest.filter(entry => entry.disposition === 'included').map(entry => entry.path) : collectSyncableFiles(syncScopeRoot, {
       strategy: opts.strategy ?? 'markdown',
       includeGitignored: opts.includeGitignored,
       includeHidden: opts.includeHidden,
       metafilePages,
+      onUnreadable: (entry) => unreadableFromWalk.push(entry),
     })
       .map(abs => relative(rowRoot, abs));
     // #5988 (E13): the old page of a held rename keeps its origin until the
@@ -485,11 +489,38 @@ async function reconcileFullSyncDeletes(
       // from pre-gate releases survive reconcile (their file still exists —
       // deleting the row would be silent data loss; cross-model finding).
       (unsyncableReason(p, reconcileSyncOpts) === 'malformed-path' && isPoisonedPath(p));
-    const plan = planReconcileDeletes(
+    const rawPlan = planReconcileDeletes(
       rows,
       currentFiles,
       p => (scopePrefix === '' || p.startsWith(scopePrefix)) && reconcileEligible(p),
     );
+    const pathBySlugAll = new Map(rows.map(r => [r.slug, r.source_path]));
+    let staleSlugs = rawPlan.staleSlugs;
+    if (!company && staleSlugs.length > 0) {
+      // #12104: gate deletion strictly on confirmed absence (ENOENT/ENOTDIR).
+      // Unreadable directories (EACCES/EIO, including chmod 111 dirs caught by
+      // readdirSync) preserve live pages and emit a clear warning with errno + path.
+      const unreadableDirs = unreadableFromWalk
+        .filter(e => e.isDir)
+        .map(e => ({ ...e, path: scopePrefix ? (e.path ? `${scopePrefix}${e.path}` : scopePrefix.replace(/\/$/, '')) : e.path }));
+      const confirmed: string[] = [];
+      const uncheckable: UncheckablePath[] = [];
+      for (const slug of staleSlugs) {
+        const sp = pathBySlugAll.get(slug);
+        if (!sp) { confirmed.push(slug); continue; }
+        const poisonedMalformed = unsyncableReason(sp, reconcileSyncOpts) === 'malformed-path' && isPoisonedPath(sp);
+        const bad = probeUncheckablePath(rowRoot, sp, unreadableDirs, { preserveExistingFile: !poisonedMalformed });
+        if (bad) uncheckable.push(bad);
+        else confirmed.push(slug);
+      }
+      if (uncheckable.length > 0) serr(formatUncheckableWarning(uncheckable, 'full sync'));
+      staleSlugs = confirmed;
+    }
+    const plan = {
+      ...rawPlan,
+      staleSlugs,
+      massDelete: rawPlan.reconcilableCount > MASS_RECONCILE_MIN_PAGES && staleSlugs.length > rawPlan.reconcilableCount * MASS_RECONCILE_RATIO,
+    };
     if (plan.staleSlugs.length > 0 && plan.massDelete && !massReconcileAllowed()) {
       // #2828 mass-delete safety valve: a reconcile that would sweep more than
       // half of the pages this strategy manages, on a source with a non-trivial
