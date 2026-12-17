@@ -350,13 +350,17 @@ export class BrainRegistry {
    * Resolve a brain id to a connected handle. Returns the host brain for
    * `id === 'host'` (or undefined). Throws UnknownBrainError for unknown ids.
    */
-  private wrapReadOnlyHandle(handle: BrainHandle, opts?: { readOnly?: boolean; allowPreviewApprovalWrite?: boolean }): BrainHandle {
+  private wrapReadOnlyHandle(handle: BrainHandle, opts?: { readOnly?: boolean; allowPreviewApprovalWrite?: boolean; allowAuditLog?: boolean; ownedDisconnect?: boolean }): BrainHandle {
     if (opts?.readOnly !== true) return handle;
-    const roOpts = { noDisconnect: true, ...(opts.allowPreviewApprovalWrite ? { allowPreviewApprovalWrite: true } : {}) };
-    return { ...handle, engine: createReadOnlyEngine(handle.engine, 'registry:read_only', roOpts) };
+    const roOpts = {
+      ...(opts.ownedDisconnect ? {} : { noDisconnect: true }),
+      ...(opts.allowPreviewApprovalWrite ? { allowPreviewApprovalWrite: true } : {}),
+      ...(opts.allowAuditLog ? { allowAuditLog: true } : {}),
+    };
+    return { ...handle, engine: createReadOnlyEngine(handle.engine, 'registry:read_only', Object.keys(roOpts).length > 0 ? roOpts : undefined) };
   }
 
-  async getBrain(id: string | undefined | null, opts?: { closingWaitCapMs?: number; readOnly?: boolean; allowPreviewApprovalWrite?: boolean }): Promise<BrainHandle> {
+  async getBrain(id: string | undefined | null, opts?: { closingWaitCapMs?: number; readOnly?: boolean; allowPreviewApprovalWrite?: boolean; allowAuditLog?: boolean; ownedDisconnect?: boolean }): Promise<BrainHandle> {
     const resolved = id && id.length > 0 ? id : HOST_BRAIN_ID;
     if (resolved === HOST_BRAIN_ID) return this.getDefaultBrain(opts);
 
@@ -406,7 +410,7 @@ export class BrainRegistry {
    * Return the host brain handle (from ~/.gbrain/config.json). Lazy-
    * initialized so callers that only touch mounts don't require host config.
    */
-  async getDefaultBrain(opts?: { closingWaitCapMs?: number; readOnly?: boolean; allowPreviewApprovalWrite?: boolean }): Promise<BrainHandle> {
+  async getDefaultBrain(opts?: { closingWaitCapMs?: number; readOnly?: boolean; allowPreviewApprovalWrite?: boolean; allowAuditLog?: boolean; ownedDisconnect?: boolean }): Promise<BrainHandle> {
     if (opts?.readOnly === true) {
       if (this.hostHandle) return this.wrapReadOnlyHandle(this.hostHandle, opts);
       if (this.pendingHost) return this.wrapReadOnlyHandle(await this.pendingHost, opts);

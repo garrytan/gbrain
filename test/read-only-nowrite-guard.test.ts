@@ -1465,5 +1465,18 @@ describe.skipIf(SKIP_SUBPROCESS)('CLI behind-schema preview / dry-run no-migrati
       return Number((await e.executeRaw<{ n: string }>('SELECT COUNT(*)::text AS n FROM access_read_log'))[0]?.n ?? 0);
     });
     expect(auditServeCount).toBeGreaterThan(auditAfter);
+
+    // 8. Recovered createDegradedEngine forwards all READ_ONLY_* symbols (allowAuditLog, unwrap, rewrap/deadlineBoundEngine).
+    const { createDegradedEngine } = await import('../src/core/degraded-engine.ts');
+    const { deadlineBoundEngine } = await import('../src/core/statement-deadline.ts');
+    const innerBase = { kind: 'postgres', executeRaw: async () => [], disconnect: async () => {} } as unknown as BrainEngine;
+    const roLive = createReadOnlyEngine(innerBase, 'connect:read_only', { allowAuditLog: true });
+    const deg = createDegradedEngine({ initialError: new Error('boot'), reconnect: async () => roLive, kind: 'postgres' });
+    await deg.executeRaw('SELECT 1').catch(() => {});
+    expect(isReadOnlyEngine(deg)).toBe(true);
+    expect(allowsAuditLog(deg)).toBe(true);
+    expect(unwrapReadOnlyEngine(deg)).toBe(innerBase);
+    expect(allowsAuditLog(createReadOnlyEngine(deg, 'mcp:stdio:read-only', { allowAuditLog: true }))).toBe(true);
+    expect(isReadOnlyEngine(deadlineBoundEngine(deg))).toBe(true);
   }, 120_000);
 });

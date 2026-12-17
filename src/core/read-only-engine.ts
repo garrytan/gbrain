@@ -517,6 +517,30 @@ export function setReadOnlyAux<T>(engine: unknown, key: symbol, value: T): void 
   if (typeof fn === 'function') fn(key, value);
 }
 
+const FORWARDED_READ_ONLY_SYMBOLS: readonly symbol[] = [
+  READ_ONLY_UNWRAP,
+  READ_ONLY_REWRAP,
+  READ_ONLY_META,
+  READ_ONLY_ALLOW_PREVIEW_APPROVAL,
+  READ_ONLY_ALLOW_AUDIT_LOG,
+  READ_ONLY_SUPPRESSED,
+  READ_ONLY_SET_SUPPRESSED,
+  READ_ONLY_AUX_GET,
+  READ_ONLY_AUX_SET,
+];
+
+/** Delegates all read-only metadata/hook symbols on a wrapper (e.g. createDegradedEngine) to its live engine. */
+export function forwardReadOnlySymbols(target: object, getLive: () => BrainEngine | null): void {
+  Object.defineProperty(target, READ_ONLY_MARKER, {
+    get: () => { const live = getLive(); return live ? isReadOnlyEngine(live) : false; },
+  });
+  for (const sym of FORWARDED_READ_ONLY_SYMBOLS) {
+    Object.defineProperty(target, sym, {
+      get: () => { const live = getLive(); return live ? (live as unknown as Record<symbol, unknown>)[sym] : undefined; },
+    });
+  }
+}
+
 export function unwrapReadOnlyEngine(engine: BrainEngine): BrainEngine {
   return ((engine as unknown as Record<symbol, BrainEngine | undefined>)[READ_ONLY_UNWRAP]) ?? engine;
 }
