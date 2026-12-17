@@ -4079,7 +4079,7 @@
           "onAssistantTurn?: ((turnIdx: number, messageIdx: number, blocks: ChatBlock[], usage: ChatResult[\"usage\"], model: string) => Promise<void>) | undefined",
           "onHeartbeat?: ((event: string, data: Record<string, unknown>) => void) | undefined",
           "onToolCallComplete?: ((gbrainToolUseId: string, output: unknown) => Promise<void>) | undefined",
-          "onToolCallFailed?: ((gbrainToolUseId: string, error: string) => Promise<void>) | undefined",
+          "onToolCallFailed?: ((gbrainToolUseId: string, error: string) => Promise<void | { applied: boolean; status?: \"complete\" | \"failed\" | \"pending\"; output?: unknown; error?: string | null; }>) | undefined",
           "onToolCallStart?: ((turnIdx: number, messageIdx: number, ordinal: number, toolName: string, input: unknown, providerToolCallId: string) => Promise<{ gbrainToolUseId: string; }>) | undefined",
           "onToolResultTurn?: ((turnIdx: number, messageIdx: number, blocks: ChatBlock[], meta?: { doomStop?: Record<string, unknown>; }) => Promise<void>) | undefined",
           "purpose?: string | undefined",
