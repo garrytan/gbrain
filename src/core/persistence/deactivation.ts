@@ -41,7 +41,7 @@ import { assertWriterAdminUnlocked, readWriterAdminLock, WRITER_ADMIN_LOCKED_DOC
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots } from './filesystem-guard.ts';
 import { recordTopologyChange } from './topology-receipts.ts';
 import { lockTopologyPrincipal, topologyPrincipal } from './topology-locks.ts';
-import { canonicalFilesystemPath } from './root-registry.ts';
+import { canonicalFilesystemPath, recordRelocatedRootProvenance } from './root-registry.ts';
 import { carryHoldsToClassicState, holdCarryBlocked, planHoldCarry, type HoldCarry } from '../connectors/item-holds-store.ts';
 import { assertPhysicalRoot, assertPhysicalRootReservation, PHYSICAL_ROOT_MARKER, physicalRootReservationPath } from './physical-root-record.ts';
 import { preActivationClaims, releasePreActivationClaims, type PreActivationClaim } from './pre-activation-release.ts';
@@ -383,18 +383,23 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') registryListError = error as Error; }
   const hostId = existingHostIdFor(engine);
   const brainRead = readPersistenceBrain(engine);
-  const bindingsRead = allRegistryFiles.length && hostId
-    ? engine.listManagedRootBindings(hostId)
-    : Promise.resolve([] as Awaited<ReturnType<BrainEngine['listManagedRootBindings']>>);
-  const [brain, retired, managedBindings] = await Promise.all([brainRead, readRetired(engine, brainRead), bindingsRead]);
+  type ManagedBindings = Awaited<ReturnType<BrainEngine['listManagedRootBindings']>>;
+  const bindingsRead: Promise<{ rows: ManagedBindings; error: Error | null }> = allRegistryFiles.length && hostId
+    ? engine.listManagedRootBindings(hostId).then(
+      (rows) => ({ rows, error: null }),
+      (error) => ({ rows: [] as ManagedBindings, error: error instanceof Error ? error : new Error(String(error)) }), // silent-read-ok: transient binding read failure reports pending instead of failing deactivate/status
+    )
+    : Promise.resolve({ rows: [] as ManagedBindings, error: null });
+  const [brain, retired, { rows: managedBindings, error: bindingsReadError }] = await Promise.all([brainRead, readRetired(engine, brainRead), bindingsRead]);
   const current = Number(brain.mode_epoch ?? 1);
   const files = allRegistryFiles.filter(file => file.startsWith(`${brain.brain_id}.`));
   const hasRetired = retired.epochs.size > 0 || retired.worktrees.size > 0;
   const hostWorktreeRows = managedBindings.filter(row => typeof row.worktree_id === 'string' && row.local_path);
   const canRetireRelocated = brain.enabled && files.length > 0 && hostWorktreeRows.length > 0;
   if (!hasRetired && !canRetireRelocated) {
-    if (registryListError && brain.enabled) {
-      report.pending.push({ path: registry, reason: `unreadable: ${registryListError.message}` });
+    if (registryListError && brain.enabled) report.pending.push({ path: registry, reason: `unreadable: ${registryListError.message}` });
+    if (bindingsReadError && brain.enabled && files.length > 0) report.pending.push({ path: registry, reason: `bindings_unreadable: ${bindingsReadError.message}` });
+    if (report.pending.length) {
       report.state = 'pending';
       report.rerun = 'gbrain sources writer status (rerun on this host after fixing the named paths)';
     }
@@ -425,13 +430,14 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise
   // record so a failed child unlink keeps the parent record for the next rerun.
   const retireStaleRelocatedRegistryFiles = (recordReadErrors: boolean) => {
     if (!canRetireRelocated) return;
+    const pendingPaths = new Set(report.pending.map(item => item.path));
     const hostWorktreePaths = new Map(hostWorktreeRows.map(row => [row.worktree_id!, canonical(row.local_path)]));
     const activePaths = new Set(managedBindings.filter(row => row.local_path).map(row => canonical(row.local_path)));
-    const parentCandidates: Array<{ path: string; value: Record<string, unknown>; root: string }> = [];
+    const parentCandidates: Array<{ path: string; value: Record<string, unknown>; root: string; worktreeId: string; currentWorktreePath: string }> = [];
     const childCandidates: Array<{ path: string; value: Record<string, unknown>; root: string }> = [];
     for (const file of files) {
       const path = join(registry, file);
-      if (removedPaths.has(path)) continue;
+      if (removedPaths.has(path) || pendingPaths.has(path)) continue;
       let value: Record<string, unknown> | null;
       try { value = readJson(path); }
       catch (error) {
@@ -440,13 +446,15 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise
       }
       if (!value || !ours(value) || value.datastore === true || typeof value.root !== 'string') continue;
       const epoch = value.mode_epoch === undefined ? null : Number(value.mode_epoch);
-      if (epoch !== null && epoch > current) continue;
+      if (epoch !== null && (!Number.isFinite(epoch) || epoch > current)) continue;
       const normRoot = canonical(value.root);
       if (activePaths.has(normRoot) || !pathAbsentOnDisk(value.root)) continue;
       if (typeof value.worktree_id === 'string') {
         const currentWorktreePath = hostWorktreePaths.get(value.worktree_id);
-        if (currentWorktreePath && currentWorktreePath !== normRoot && pathAbsentOnDisk(physicalRootReservationPath(value.root))) {
-          parentCandidates.push({ path, value, root: normRoot });
+        const reservationAbsent = pathAbsentOnDisk(physicalRootReservationPath(value.root))
+          && (normRoot === value.root || pathAbsentOnDisk(physicalRootReservationPath(normRoot)));
+        if (currentWorktreePath && currentWorktreePath !== normRoot && reservationAbsent) {
+          parentCandidates.push({ path, value, root: normRoot, worktreeId: value.worktree_id, currentWorktreePath });
         }
       } else if (value.worktree_id == null) {
         childCandidates.push({ path, value, root: normRoot });
@@ -458,10 +466,14 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise
         if (!isStrictChildPath(parent.root, child.root) || removedPaths.has(child.path)) continue;
         if (!safeRemove(child.path, child.value)) allChildrenRemoved = false;
       }
-      if (allChildrenRemoved && !removedPaths.has(parent.path)) safeRemove(parent.path, parent.value);
+      if (allChildrenRemoved && !removedPaths.has(parent.path)) {
+        try { recordRelocatedRootProvenance(brain.brain_id, parent.currentWorktreePath, parent.worktreeId, parent.root); } catch { /* best-effort */ }
+        safeRemove(parent.path, parent.value);
+      }
     }
   };
   if (registryListError) report.pending.push({ path: registry, reason: `unreadable: ${registryListError.message}` });
+  if (bindingsReadError && brain.enabled && files.length > 0) report.pending.push({ path: registry, reason: `bindings_unreadable: ${bindingsReadError.message}` });
   if (!hasRetired) {
     retireStaleRelocatedRegistryFiles(true);
     if (report.removed.length) await refreshManagedFilesystemRoots(engine);

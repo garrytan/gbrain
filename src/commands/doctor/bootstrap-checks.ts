@@ -20,7 +20,7 @@ import { existingHostIdFor } from '../../core/persistence/identity.ts';
 import { readPersistenceBrain } from '../../core/persistence/managed-mode.ts';
 import { ownerActivity } from '../../core/persistence/owner-activity.ts';
 import { withoutPhysicalRootMetadata } from '../../core/persistence/root-metadata.ts';
-import { canonicalFilesystemPath, managedRootMarkerFor, registeredManagedRootRecords } from '../../core/persistence/root-registry.ts';
+import { canonicalAncestorPath, canonicalFilesystemPath, managedRootMarkerFor, readBrainManagedRootEntries, registeredManagedRootRecords, type BrainManagedRootEntry } from '../../core/persistence/root-registry.ts';
 import { agentFix } from './check-fix.ts';
 import type { PushStatusEntry } from '../../core/workspace-push.ts';
 import { VERSION as GBRAIN_BINARY_VERSION } from '../../version.ts';
@@ -124,9 +124,11 @@ function parseCoordinatorRefusalReason(reason: string | undefined): { refusedRoo
 
 interface RelocatedManagedContext {
   brainId: string;
+  modeEpoch: number;
   hostId: string;
   singleOwnerEngine: boolean;
   registeredRecords: ReturnType<typeof registeredManagedRootRecords>;
+  brainEntries: BrainManagedRootEntry[];
   allLocalSourceIds: string[];
   allLocalPaths: string[];
   allWorktreeIds: string[];
@@ -143,6 +145,7 @@ interface RelocatedManagedContext {
       running: number;
       recovering: number;
       recovering_effects: number;
+      oldest_request_at: string | Date | null;
     } | undefined;
   }>;
   blockedWorktreeIds: Set<string>;
@@ -182,6 +185,7 @@ async function loadRelocatedManagedContext(
         running: number;
         recovering: number;
         recovering_effects: number;
+        oldest_request_at: string | Date | null;
       }>).map((w) => [w.id, w]),
     );
     // Keep archived sources and bindings for overlap & ambiguity guards because
@@ -198,9 +202,11 @@ async function loadRelocatedManagedContext(
 
     return {
       brainId: brain.brain_id,
+      modeEpoch: Number(brain.mode_epoch ?? 1),
       hostId,
       singleOwnerEngine: hasCapability(engine, 'single_owner'),
       registeredRecords: registeredManagedRootRecords(true),
+      brainEntries: readBrainManagedRootEntries(brain.brain_id),
       allLocalSourceIds: localSources.map((s) => s.id),
       allLocalPaths: localSources.map((s) => s.local_path),
       allWorktreeIds: [...worktreeById.keys()],
@@ -222,12 +228,14 @@ async function loadRelocatedManagedContext(
  * #12084: true (with the active relocated canonical worktree roots) ONLY when
  * a recorded `writer_coordinator_required` refusal on `entry.repoRoot` is
  * provably superseded by a live healthy managed writer whose canonical worktree
- * moved away from `entry.repoRoot` and matches its origin branch. Preserves
- * #6083 by failing closed on any active/overlapping managed root, non-coordinator
- * failure, missing refusedRoot, prepared-claim reservation, archived overlap,
- * ambiguous multi-source marker-only refusal, offline/classic brain, non-owner
- * host, unhealthy/dead writer, open requests/git effects, foreign-brain fence,
- * or dirty/ahead relocated worktree.
+ * moved away from `entry.repoRoot` (verified by relocation provenance linking
+ * `refusedRoot` to this brain and target worktree) and matches its origin
+ * branch. Preserves #6083 by failing closed on any active/overlapping managed
+ * root, non-coordinator failure, missing refusedRoot, unverified cross-brain
+ * or un-relocated source, prepared-claim reservation, unretirable stale record,
+ * archived overlap, ambiguous multi-source marker-only refusal, offline/classic
+ * brain, non-owner host, unhealthy/dead writer, open/deferred requests or git
+ * effects, foreign-brain fence, or dirty/ahead relocated worktree.
  */
 async function supersededRelocatedManagedRefusal(
   git: GitProbe,
@@ -251,12 +259,6 @@ async function supersededRelocatedManagedRefusal(
   const ctx = await getContext();
   if (!ctx) return null;
 
-  for (const record of ctx.registeredRecords) {
-    if (!pathOverlaps(entry.repoRoot, record.root)) continue;
-    if (record.brain_id !== ctx.brainId) return null;
-    if (!pathEncloses(refusedRoot, record.root)) return null;
-  }
-
   for (const localPath of ctx.allLocalPaths) {
     if (pathOverlaps(entry.repoRoot, localPath)) return null;
   }
@@ -274,13 +276,59 @@ async function supersededRelocatedManagedRefusal(
     targets = ctx.activeBindings;
   }
   if (targets.length === 0) return null;
+  const targetWorktreeIds = new Set(targets.map((t) => t.worktree_id));
+  const normRefusedRoot = canonicalAncestorPath(refusedRoot);
+  const retirableEpoch = (epoch: number | undefined) => epoch === undefined || (Number.isFinite(epoch) && epoch <= ctx.modeEpoch);
+  const brainEntryByRoot = new Map(ctx.brainEntries.map((e) => [e.root, e]));
+
+  // Verify every overlapping registry record belongs to this brain AND is strictly retirable
+  // by cleanupRetiredManagedMarkers for one of the resolved target worktrees (preventing
+  // orphaned worktree_id:null, mismatched worktree_id, or future-epoch records from masking
+  // a live filesystem-guard refusal).
+  const overlappingRecords = ctx.registeredRecords.filter((record) => pathOverlaps(entry.repoRoot!, record.root));
+  const retirableParentRoots: string[] = [];
+  const childOverlaps: Array<{ root: string; entry: BrainManagedRootEntry | undefined }> = [];
+  for (const record of overlappingRecords) {
+    if (record.brain_id !== ctx.brainId) return null;
+    if (!pathEncloses(refusedRoot, record.root)) return null;
+    const normRecRoot = canonicalAncestorPath(record.root);
+    const detail = brainEntryByRoot.get(normRecRoot);
+    if (!detail || detail.datastore === true || !retirableEpoch(detail.mode_epoch)) return null;
+    if (typeof detail.worktree_id === 'string') {
+      if (!targetWorktreeIds.has(detail.worktree_id)) return null;
+      retirableParentRoots.push(normRecRoot);
+    } else {
+      childOverlaps.push({ root: normRecRoot, entry: detail });
+    }
+  }
+  for (const child of childOverlaps) {
+    if (!retirableParentRoots.some((parentRoot) => child.root !== parentRoot && pathEncloses(parentRoot, child.root))) return null;
+  }
+
   for (const t of targets) {
     if (!t.worktree || t.worktree.state !== 'active' || !t.worktree_path || !isAbsolute(t.worktree_path) || !existsSync(t.worktree_path)) return null;
     if (pathOverlaps(entry.repoRoot, t.worktree_path)) return null;
-    if (Number(t.worktree.queued) > 0 || Number(t.worktree.running) > 0 || Number(t.worktree.recovering) > 0 || Number(t.worktree.recovering_effects) > 0) return null;
+    if (Number(t.worktree.queued) > 0 || Number(t.worktree.running) > 0 || Number(t.worktree.recovering) > 0
+      || Number(t.worktree.recovering_effects) > 0 || t.worktree.oldest_request_at != null) return null;
+    // Require positive relocation provenance linking refusedRoot to this brain and target worktree:
+    // either recorded in relocated_from on the active target registry entry (written by relocateManagedRootRecords
+    // or cleanupRetiredManagedMarkers), or a surviving retirable pre-upgrade stale record at refusedRoot.
+    const normCurrent = canonicalAncestorPath(t.worktree_path);
+    const activeEntry = brainEntryByRoot.get(normCurrent);
+    const hasRecordedProvenance = Boolean(
+      activeEntry
+      && activeEntry.worktree_id === t.worktree_id
+      && activeEntry.relocated_from?.includes(normRefusedRoot),
+    );
+    const staleEntry = brainEntryByRoot.get(normRefusedRoot);
+    const hasPreUpgradeStaleProvenance = Boolean(
+      staleEntry
+      && staleEntry.datastore !== true
+      && staleEntry.worktree_id === t.worktree_id
+      && retirableEpoch(staleEntry.mode_epoch),
+    );
+    if (!hasRecordedProvenance && !hasPreUpgradeStaleProvenance) return null;
   }
-
-  const targetWorktreeIds = new Set(targets.map((t) => t.worktree_id));
   for (const wid of targetWorktreeIds) {
     if (ctx.blockedWorktreeIds.has(wid)) return null;
   }

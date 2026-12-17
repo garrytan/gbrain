@@ -318,15 +318,20 @@ for (const databaseUrl of backends) {
         const parentOriginBare = join(base, 'unmanaged-parent-origin.git');
         const otherOriginBare = join(base, 'other-origin.git');
 
+        const vanishedChild = join(parentRepo, 'brain');
         await initGitRepoWithOrigin(parentRepo, parentOriginBare, 'tool-state.md');
         writeFileSync(join(parentRepo, 'tool-dirty.txt'), 'dirty\n');
         await initGitRepoWithOrigin(otherRepo, otherOriginBare, 'other.md');
         writeFileSync(join(otherRepo, 'other-dirty.txt'), 'dirty\n');
-        await initGitRepoWithOrigin(relocatedRoot, originBare, 'alice-example.md');
-        await runManagedSourceLifecycle(engine, { operation: 'add', sourceId: 'workspace', path: relocatedRoot });
+        await initGitRepoWithOrigin(vanishedChild, originBare, 'alice-example.md');
+        await runManagedSourceLifecycle(engine, { operation: 'add', sourceId: 'workspace', path: vanishedChild });
+        renameSync(vanishedChild, relocatedRoot);
+        symlinkSync(relocatedRoot, vanishedChild);
+        await runManagedSourceLifecycle(engine, { operation: 'rebind', sourceId: 'workspace', path: relocatedRoot });
+        unlinkSync(vanishedChild);
         await refreshManagedFilesystemRoots(engine);
 
-        // Non-coordinator failure on dirty parent repo MUST warn even with healthy managed worktree elsewhere.
+        // Non-coordinator failure on dirty parent repo MUST warn even after managed worktree relocated cleanly.
         writeRefusalStatus(parentRepo, {
           reason: 'push_failed: remote rejected non-fast-forward',
         });
@@ -337,7 +342,6 @@ for (const databaseUrl of backends) {
         });
 
         // Superseded coordinator refusal on parentRepo PLUS a real live failure on otherRepo MUST still warn naming otherRepo.
-        const vanishedChild = join(parentRepo, 'brain');
         writeRefusalStatus(parentRepo, {
           code: 'writer_coordinator_required',
           reason: `writer_coordinator_required: ${vanishedChild} is the managed canonical worktree of source workspace; gbrain sources push is not its Git writer.`,
@@ -367,13 +371,31 @@ for (const databaseUrl of backends) {
 
         await initGitRepoWithOrigin(parentRepo, parentOrigin, 'tool.md');
         writeFileSync(join(parentRepo, 'tool-dirty.txt'), 'dirty\n');
-        await initGitRepoWithOrigin(relocatedRootA, originA, 'a.md');
+        await initGitRepoWithOrigin(oldChild, originA, 'a.md');
         await initGitRepoWithOrigin(relocatedRootB, originB, 'b.md');
         await initGitRepoWithOrigin(otherDirtyWs, otherOrigin, 'ws.md');
         writeFileSync(join(otherDirtyWs, 'unsynced.md'), 'unpushed\n');
 
-        await runManagedSourceLifecycle(engine, { operation: 'add', sourceId: 'workspace-a', path: relocatedRootA });
+        await runManagedSourceLifecycle(engine, { operation: 'add', sourceId: 'workspace-a', path: oldChild });
         await runManagedSourceLifecycle(engine, { operation: 'add', sourceId: 'workspace-b', path: relocatedRootB });
+        // Before relocating workspace-a from oldChild, verify that an unrelated source (workspace-b)
+        // or a vanished root with no relocation provenance NEVER clears a coordinator refusal (#12084 provenance guard).
+        const unrelatedVanished = join(parentRepo, 'never-belonged-to-workspace-b');
+        writeRefusalStatus(parentRepo, {
+          code: 'writer_coordinator_required',
+          reason: `writer_coordinator_required: ${unrelatedVanished} is the managed canonical worktree of source workspace-b; gbrain sources push is not its Git writer.`,
+        });
+        await withLiveOwner(engine, async () => {
+          const c = await checkPushHealth(engine);
+          expect(c?.status).toBe('warn');
+          expect(c?.message).toContain('writer_coordinator_required');
+        });
+
+        // Now genuinely relocate workspace-a from oldChild -> relocatedRootA.
+        renameSync(oldChild, relocatedRootA);
+        symlinkSync(relocatedRootA, oldChild);
+        await runManagedSourceLifecycle(engine, { operation: 'rebind', sourceId: 'workspace-a', path: relocatedRootA });
+        unlinkSync(oldChild);
         await refreshManagedFilesystemRoots(engine);
 
         // 1. Missing/unparseable refusedRoot MUST fail closed (never supersede without a verified enclosed vanished root).
@@ -443,7 +465,25 @@ for (const databaseUrl of backends) {
         });
         unlinkSync(reservationFile);
 
-        // 4. A superseded coordinator refusal MUST NOT mask a stale dirty non-failing workspace push status.
+        // 3b. An unretirable stale same-brain registry record (mismatched worktree_id or orphaned child) MUST fail closed.
+        const brain = await brainRow(engine);
+        const orphanFile = registryFileFor(brain.brain_id, join(oldChild, 'orphan-sub'));
+        writeFileSync(orphanFile, JSON.stringify({
+          version: 1,
+          brain_id: brain.brain_id,
+          root: join(oldChild, 'orphan-sub'),
+          local_path: join(oldChild, 'orphan-sub'),
+          source_id: 'orphan-sub',
+          mode_epoch: Number(brain.mode_epoch),
+        }), { mode: 0o600 });
+        await withLiveOwner(engine, async () => {
+          const c = await checkPushHealth(engine);
+          expect(c?.status).toBe('warn');
+          expect(c?.message).toContain('writer_coordinator_required');
+        });
+        unlinkSync(orphanFile);
+
+        // 4. A genuinely superseded coordinator refusal MUST NOT mask a stale dirty non-failing workspace push status.
         writeRefusalStatus(otherDirtyWs, {
           ok: true,
           reason: '',

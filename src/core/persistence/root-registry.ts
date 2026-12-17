@@ -312,6 +312,37 @@ export function canonicalManagedRoots(records: ManagedRootRecord[]): ManagedRoot
  * them. Per-root files prevent independent registration from dropping siblings.
  * Returns the canonical records it holds, one per root.
  */
+const MAX_RELOCATED_FROM_HISTORY = 32;
+function safeCanonical(path: string): string {
+  try { return canonicalFilesystemPath(path); } catch { return resolve(path); }
+}
+/** Canonicalizes existing ancestors without following a symlink on the final segment (e.g. a relocated symlink still pointing at target). */
+export function canonicalAncestorPath(path: string): string {
+  const abs = resolve(path);
+  const parent = dirname(abs);
+  if (parent === abs) return abs;
+  return join(safeCanonical(parent), basename(abs));
+}
+function parseRelocatedFrom(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item === 'string' && isAbsolute(item)) seen.add(canonicalAncestorPath(item));
+  }
+  return [...seen].slice(-MAX_RELOCATED_FROM_HISTORY);
+}
+function readExistingRelocatedFrom(file: string, brainId: string, worktreeId: string | undefined): string[] {
+  if (!worktreeId) return [];
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+    const rec = parsed as Record<string, unknown>;
+    if (rec.version !== 1 || rec.brain_id !== brainId || rec.worktree_id !== worktreeId) return [];
+    return parseRelocatedFrom(rec.relocated_from);
+  } catch { // silent-read-ok: missing or unreadable existing record contributes no prior relocated_from history (fail-closed)
+    return [];
+  }
+}
 export function recordManagedRoots(brainId: string, records: ManagedRootRecord[], modeEpoch?: number): ManagedRootRecord[] {
   if (!/^[a-f0-9-]{36}$/i.test(brainId)) {
     throw opError('storage_error', 'Invalid managed-root brain identity.',
@@ -325,9 +356,11 @@ export function recordManagedRoots(brainId: string, records: ManagedRootRecord[]
     const root = record.local_path;
     const key = createHash('sha256').update(root).digest('hex');
     const file = join(directory, `${brainId}.${key}.json`);
+    const relocatedFrom = readExistingRelocatedFrom(file, brainId, record.worktree_id);
     const value = JSON.stringify({ version: 1, brain_id: brainId, root, ...record, local_path: root,
       ...(record.topology_generation != null ? { topology_generation: String(record.topology_generation) } : {}),
-      ...(modeEpoch !== undefined ? { mode_epoch: modeEpoch } : {}) });
+      ...(modeEpoch !== undefined ? { mode_epoch: modeEpoch } : {}),
+      ...(relocatedFrom.length ? { relocated_from: relocatedFrom } : {}) });
     changed = writePrivateRecord(file, value) || changed;
     if (existsSync(root) && statSync(root).isDirectory()) {
       // #7338/#7988: a datastore, or a root no checkout tracks, is marked in its own directory, never in the metadata of a
@@ -355,17 +388,79 @@ function unlinkUnchangedRecord(file: string, expectedRaw: string): boolean {
   }
 }
 /**
+ * #12084: records `oldRoot` in `relocated_from` on the active target worktree
+ * registry record so doctor can verify relocation provenance even after stale
+ * pre-upgrade records are unlinked.
+ */
+export function recordRelocatedRootProvenance(brainId: string, currentRoot: string, worktreeId: string, oldRoot: string): void {
+  if (!isRootBrainId(brainId) || !isAbsolute(currentRoot) || !isAbsolute(oldRoot)) return;
+  const normCurrent = safeCanonical(currentRoot);
+  const normOld = canonicalAncestorPath(oldRoot);
+  if (normCurrent === normOld) return;
+  const directory = registryDirectory();
+  const key = createHash('sha256').update(normCurrent).digest('hex');
+  const file = join(directory, `${brainId}.${key}.json`);
+  let parsed: unknown;
+  try { parsed = JSON.parse(readFileSync(file, 'utf8')); } catch { // silent-read-ok: missing or unreadable target record skips best-effort provenance append (fail-closed)
+    return;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+  const rec = parsed as Record<string, unknown>;
+  if (rec.version !== 1 || rec.brain_id !== brainId || rec.worktree_id !== worktreeId) return;
+  const merged = [...new Set([...parseRelocatedFrom(rec.relocated_from), normOld])].slice(-MAX_RELOCATED_FROM_HISTORY);
+  if (writePrivateRecord(file, JSON.stringify({ ...rec, relocated_from: merged }))) {
+    try { flushDirectory(directory); } catch { /* best-effort */ }
+  }
+}
+export interface BrainManagedRootEntry {
+  root: string;
+  worktree_id?: string;
+  mode_epoch?: number;
+  relocated_from?: string[];
+  datastore?: boolean;
+}
+/** Reads validated v1 managed-root registry entries for `brainId` (fail-closed: skips invalid files). */
+export function readBrainManagedRootEntries(brainId: string): BrainManagedRootEntry[] {
+  if (!isRootBrainId(brainId)) return [];
+  const directory = registryDirectory();
+  let files: string[];
+  try { files = readdirSync(directory).filter(file => file.startsWith(`${brainId}.`) && file.endsWith('.json')); }
+  catch { // silent-read-ok: missing or unlistable registry returns no provenance entries so doctor fails closed
+    return [];
+  }
+  const entries: BrainManagedRootEntry[] = [];
+  for (const file of files) {
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(join(directory, file), 'utf8'));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      const rec = parsed as Record<string, unknown>;
+      if (rec.version !== 1 || rec.brain_id !== brainId || typeof rec.root !== 'string' || !isAbsolute(rec.root)) continue;
+      const epoch = rec.mode_epoch === undefined ? undefined : Number(rec.mode_epoch);
+      const relocatedFrom = parseRelocatedFrom(rec.relocated_from);
+      entries.push({
+        root: canonicalAncestorPath(rec.root),
+        ...(typeof rec.worktree_id === 'string' ? { worktree_id: rec.worktree_id } : {}),
+        ...(epoch !== undefined ? { mode_epoch: epoch } : {}),
+        ...(relocatedFrom.length ? { relocated_from: relocatedFrom } : {}),
+        ...(rec.datastore === true ? { datastore: true } : {}),
+      });
+    } catch { continue; }
+  }
+  return entries;
+}
+/**
  * #12084: moves managed-root registry records of a verified physical relocation
  * from `recorded` to `target`. Ensures the relocated target record exists on
  * disk before unlinking each obsolete `recorded` record (zero fencing gap),
- * matches only records of `brainId` and `worktreeId` (or child source records
- * inside `recorded` without a different worktree id), never touches datastore
- * or foreign-brain records, and leaves unreadable files intact so fail-closed
- * registry readers still surface corruption.
+ * preserves relocation provenance (`relocated_from`) on the target worktree
+ * record, matches only records of `brainId` and `worktreeId` (or child source
+ * records inside `recorded` without a different worktree id), never touches
+ * datastore or foreign-brain records, and leaves unreadable files intact so
+ * fail-closed registry readers still surface corruption.
  */
 export function relocateManagedRootRecords(brainId: string, recorded: string, target: string, worktreeId: string): string[] {
   if (!isRootBrainId(brainId)) return [];
-  const normRecorded = resolve(recorded), normTarget = resolve(target);
+  const normRecorded = canonicalAncestorPath(recorded), normTarget = safeCanonical(target);
   if (normRecorded === normTarget) return [];
   const directory = registryDirectory();
   let files: string[];
@@ -396,8 +491,8 @@ export function relocateManagedRootRecords(brainId: string, recorded: string, ta
     if (value.version !== 1 || value.brain_id !== brainId || value.datastore === true) continue;
     if (typeof value.root !== 'string' || !isAbsolute(value.root)) continue;
     if (value.worktree_id != null && value.worktree_id !== worktreeId) continue;
-    const normRoot = resolve(value.root);
-    if (!isSameOrUnder(normRecorded, normRoot) || isSameOrUnder(normTarget, normRoot)) continue;
+    const normRoot = canonicalAncestorPath(value.root);
+    if (!isSameOrUnder(normRecorded, normRoot) || (isSameOrUnder(normRecorded, normTarget) && isSameOrUnder(normTarget, normRoot))) continue;
     const rel = relative(normRecorded, normRoot);
     const nextRoot = rel === '' ? normTarget : join(normTarget, rel);
     if (nextRoot === normRoot) continue;
@@ -408,14 +503,17 @@ export function relocateManagedRootRecords(brainId: string, recorded: string, ta
   }
   const removed: string[] = [];
   let changed = false;
-  // Write all migrated target records first (zero fencing gap), isolating per-file errors.
+  // Write all migrated target records first (zero fencing gap), overwriting any stale/corrupt target record.
   const ready: RelocationCandidate[] = [];
   for (const item of candidates) {
     try {
-      if (!existsSync(item.nextFile)) {
-        const migrated = JSON.stringify({ ...item.value, root: item.nextRoot, local_path: item.nextRoot });
-        changed = writePrivateRecord(item.nextFile, migrated) || changed;
+      const migratedObj: Record<string, unknown> = { ...item.value, root: item.nextRoot, local_path: item.nextRoot };
+      if (item.isParentWorktree) {
+        const existingTarget = readExistingRelocatedFrom(item.nextFile, brainId, worktreeId);
+        const existingOld = parseRelocatedFrom(item.value.relocated_from);
+        migratedObj.relocated_from = [...new Set([...existingOld, ...existingTarget, item.normRoot])].slice(-MAX_RELOCATED_FROM_HISTORY);
       }
+      changed = writePrivateRecord(item.nextFile, JSON.stringify(migratedObj)) || changed;
       ready.push(item);
     } catch { continue; }
   }
