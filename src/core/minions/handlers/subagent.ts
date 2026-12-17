@@ -598,6 +598,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
             () => deps._chat!(opts), sdkInvocationUsage) : undefined,
         });
         if (outcome.kind === 'done') return outcome.result;
+        if ((await loadPriorTools(engine, ctx.id)).some(r => r.tool_use_id.startsWith('oneshot-'))) throw new Error(`concurrent oneshot plan already banked for job ${ctx.id}; reload and retry`);
         modeState.fallbackReason = outcome.reason;
         if (outcome.tokens) modeState.oneshotTokens = outcome.tokens;
         logSubagentHeartbeat({ job_id: ctx.id, event: 'oneshot_fallback', turn_idx: 0, reason: outcome.reason, mode: 'oneshot' });
@@ -1125,6 +1126,7 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
   // Load prior state (tools BEFORE messages, reversing D11 write order so a
   // concurrent worker's new tool row cannot land in priorTools without its turn).
   const priorTools = await loadPriorToolsV2(engine, ctx.id);
+  const priorToolsV1 = await loadPriorTools(engine, ctx.id);
   const priorMessages = await loadPriorMessages(engine, ctx.id);
   const priorToolsByStableKey = new Map<string, { status: 'pending' | 'complete' | 'failed'; output?: unknown; error?: string }>();
   for (const row of priorTools) {
@@ -1170,7 +1172,6 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
     ?? resolveDoomLoopConfig(await loadDoomLoopDbConfig(engine), data.doom_loop, isRemoteJob);
   const doomTracker = new DoomLoopTracker(doomLoopConfig, new Set(toolDefs.map(t => t.name)));
 
-  const priorToolsV1 = await loadPriorTools(engine, ctx.id);
   const { chatMessages: priorChatMessages, nextMessageIdx: reconciledNextIdx, terminalText, doomLoopStop: reconciledStop, assistantTurns: reconciledAssistantTurns } =
     await reconcileGatewayReplay({
       engine,
@@ -1321,7 +1322,7 @@ async function runSubagentViaGateway(args: GatewayRunArgs): Promise<SubagentResu
       );
       if (rows.length === 0) {
         const prior = (await loadPriorToolsV2(engine, ctx.id)).find(r => r.message_idx === messageIdx && r.ordinal === ordinal);
-        if (prior && prior.tool_name === toolName && priorToolsByStableKey.has(prior.stableKey) && !(prior.status === 'pending' && prior.stableKey.startsWith('legacy:'))) {
+        if (prior && !prior.stableKey.startsWith('legacy:') && prior.tool_name === toolName && priorToolsByStableKey.has(prior.stableKey)) {
           priorToolsByStableKey.set(prior.stableKey, { status: prior.status, output: prior.output, error: prior.error ?? undefined });
           return { gbrainToolUseId: prior.stableKey };
         }

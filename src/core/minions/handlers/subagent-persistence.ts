@@ -135,7 +135,7 @@ export async function loadPriorToolsV2(engine: BrainEngine, jobId: number): Prom
       ordinal: (r.ordinal as number | null) ?? null,
       tool_name: r.tool_name as string,
       status: r.status as 'pending' | 'complete' | 'failed',
-      output: r.output == null ? null : parseJsonbColumn(r.output),
+      output: r.output,
       error: (r.error as string | null) ?? null,
     };
   });

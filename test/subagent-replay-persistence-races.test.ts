@@ -17,6 +17,7 @@ import { DoomLoopTracker, DEFAULT_DOOM_LOOP_CONFIG } from '../src/core/minions/d
 import {
   loadPriorMessages,
   loadPriorTools,
+  loadPriorToolsV2,
   persistMessage,
   persistToolExecPending,
   persistToolExecComplete,
@@ -909,6 +910,123 @@ for (const backend of testBackends()) {
         __setChatTransportForTests(null);
         resetGateway();
       }
+    });
+
+    test('#12092: gateway onToolCallStart rejects settled legacy: oneshot row instead of adopting it', async () => {
+      const ctx = await makeJobCtx(engine, {
+        prompt: 'Write a note for acme-example.',
+        model: 'anthropic:claude-sonnet-4-6',
+      });
+      await persistToolExecPending(engine, ctx.id, 1, 0, `${ONESHOT_TOOL_USE_ID_PREFIX}workera1-p0`, 'brain_put_page', { slug: 'notes/other-page' });
+      await persistToolExecComplete(engine, ctx.id, 1, 0, `${ONESHOT_TOOL_USE_ID_PREFIX}workera1-p0`, { slug: 'notes/other-page', saved: true });
+
+      await engine.setConfig('agent.use_gateway_loop', 'true');
+      configureGateway({
+        chat_model: 'anthropic:claude-sonnet-4-6',
+        embedding_model: 'openai:text-embedding-3-large',
+        embedding_dimensions: 1536,
+        expansion_model: 'anthropic:claude-haiku-4-5',
+        env: { ANTHROPIC_API_KEY: 'stub', OPENAI_API_KEY: 'stub' },
+      });
+      let toolCalls = 0;
+      __setChatTransportForTests(async () => ({
+        text: '',
+        blocks: [{ type: 'tool-call', toolCallId: 'tc_fallback_0', toolName: 'brain_put_page', input: { slug: 'notes/acme-example', body: 'hi' } } as ChatBlock],
+        usage: { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_creation_tokens: 0 },
+        stopReason: 'tool_calls',
+        model: 'anthropic:claude-sonnet-4-6',
+        providerId: 'anthropic',
+      }));
+      try {
+        const handler = makeSubagentHandler({
+          engine,
+          config: {} as any,
+          toolRegistry: [{
+            name: 'brain_put_page',
+            description: 'put page',
+            input_schema: { type: 'object', properties: {} },
+            idempotent: true,
+            async execute() { toolCalls++; return { ok: true }; },
+          }],
+          makeAnthropic: () => ({ messages: { create: async () => { throw new Error('unused'); } } }) as any,
+        });
+        await expect(handler(ctx)).rejects.toThrow(/concurrent tool execution conflict/i);
+        expect(toolCalls).toBe(0);
+      } finally {
+        __setChatTransportForTests(null);
+        resetGateway();
+      }
+    });
+
+    test('#12092: oneshot fallback aborts when a concurrent worker banked a oneshot plan mid-call', async () => {
+      const ctx = await makeJobCtx(engine, {
+        prompt: 'Write a note for acme-example.',
+        model: 'anthropic:claude-sonnet-4-6',
+        mode: 'oneshot',
+        allowed_slug_prefixes: ['notes/'],
+      });
+      let gatewayCalled = 0;
+      let toolCalls = 0;
+      await engine.setConfig('agent.use_gateway_loop', 'true');
+      configureGateway({
+        chat_model: 'anthropic:claude-sonnet-4-6',
+        embedding_model: 'openai:text-embedding-3-large',
+        embedding_dimensions: 1536,
+        expansion_model: 'anthropic:claude-haiku-4-5',
+        env: { ANTHROPIC_API_KEY: 'stub', OPENAI_API_KEY: 'stub' },
+      });
+      __setChatTransportForTests(async () => {
+        gatewayCalled++;
+        return {
+          text: 'fallback should never run',
+          blocks: [{ type: 'text', text: 'fallback should never run' } as ChatBlock],
+          usage: { input_tokens: 5, output_tokens: 5, cache_read_tokens: 0, cache_creation_tokens: 0 },
+          stopReason: 'end',
+          model: 'anthropic:claude-sonnet-4-6',
+          providerId: 'anthropic',
+        };
+      });
+      try {
+        const handler = makeSubagentHandler({
+          engine,
+          config: {} as any,
+          toolRegistry: [{
+            name: 'brain_put_page',
+            description: 'put page',
+            input_schema: { type: 'object', properties: {} },
+            idempotent: true,
+            async execute() { toolCalls++; return { ok: true }; },
+          }],
+          _chat: async () => {
+            await persistToolExecPending(engine, ctx.id, 1, 0, `${ONESHOT_TOOL_USE_ID_PREFIX}workera2-p0`, 'brain_put_page', { slug: 'notes/acme-example' });
+            return {
+              text: '{not valid json',
+              blocks: [{ type: 'text', text: '{not valid json' } as ChatBlock],
+              usage: { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_creation_tokens: 0 },
+              stopReason: 'end',
+              model: 'anthropic:claude-sonnet-4-6',
+              providerId: 'anthropic',
+            };
+          },
+          makeAnthropic: () => ({ messages: { create: async () => { throw new Error('unused'); } } }) as any,
+        });
+        await expect(handler(ctx)).rejects.toThrow(/concurrent oneshot plan already banked/i);
+        expect(gatewayCalled).toBe(0);
+        expect(toolCalls).toBe(0);
+      } finally {
+        __setChatTransportForTests(null);
+        resetGateway();
+      }
+    });
+
+    test('loadPriorToolsV2 preserves JSON-looking string outputs without type coercion', async () => {
+      const ctx = await makeJobCtx(engine);
+      await persistToolExecPending(engine, ctx.id, 1, 0, 'toolu_str_1', 'echo', { v: '123' });
+      await persistToolExecComplete(engine, ctx.id, 1, 0, 'toolu_str_1', JSON.stringify('123'));
+      const rows = await loadPriorToolsV2(engine, ctx.id);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.output).toBe('123');
+      expect(typeof rows[0]!.output).toBe('string');
     });
 
     if (backend === 'postgres') {
