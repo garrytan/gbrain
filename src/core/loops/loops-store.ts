@@ -176,17 +176,20 @@ export async function closeThreadLoops(
   const includeMuteRecheck = opts?.includeMuteRecheck ?? true;
   const rewind = opts?.rewindActivityForReopen ?? false;
   const detectors = (opts?.detectors && opts.detectors.length > 0 ? opts.detectors : ['deterministic_thread']).join(',');
+  const statusPredicate = includeMuteRecheck
+    ? `(status = 'open' OR closed_by = '${MUTE_RECHECK}')`
+    : `status = 'open'`;
   return runThreadLoopUpdate(
     engine,
     `UPDATE open_loops
        SET status = $5,
            closed_at = now(),
            closed_by = $1,
-           last_activity_at = CASE WHEN $7::boolean THEN last_activity_at - interval '1 millisecond' ELSE last_activity_at END,
+           last_activity_at = CASE WHEN $6::boolean THEN last_activity_at - interval '1 millisecond' ELSE last_activity_at END,
            updated_at = now()
      WHERE source_id = $2 AND thread_id = $3
-       AND (status = 'open' OR ($6::boolean AND closed_by = '${MUTE_RECHECK}'))
-       AND detector = ANY(string_to_array($8, ','))
+       AND ${statusPredicate}
+       AND detector = ANY(string_to_array($7, ','))
        AND ($4::text IS NULL OR loop_type = ANY(string_to_array($4, ',')))
      RETURNING id`,
     [
@@ -195,7 +198,6 @@ export async function closeThreadLoops(
       threadId,
       only && only.length > 0 ? only.join(',') : null,
       status,
-      includeMuteRecheck,
       rewind,
       detectors,
     ],
@@ -211,6 +213,7 @@ export async function dropExcludedThreadLoops(
   engine: BrainEngine,
   sourceId: string,
   threadId: string,
+  opts?: { settleMuteRecheck?: boolean },
 ): Promise<number> {
   const dropped = await closeThreadLoops(engine, sourceId, threadId, 'excluded_thread', undefined, {
     status: 'dropped',
@@ -218,7 +221,9 @@ export async function dropExcludedThreadLoops(
     rewindActivityForReopen: true,
     detectors: ['deterministic_thread', 'llm_extract'],
   });
-  await settleMuteRecheck(engine, sourceId, threadId);
+  if (opts?.settleMuteRecheck ?? true) {
+    await settleMuteRecheck(engine, sourceId, threadId);
+  }
   return dropped;
 }
 

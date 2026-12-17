@@ -157,10 +157,11 @@ export async function applyLoopDetection(
   deps: GoogleSyncDeps,
   thread: GmailThreadData,
   pageSlug: string,
+  opts?: { allowReplyReopen?: boolean },
 ): Promise<ThreadLoopVerdict | null> {
   try {
     const { applyThreadLoopVerdict } = await import('./loop-detect.ts');
-    return await applyThreadLoopVerdict(deps.engine, deps.sourceId, thread, deps.myAddresses, pageSlug, new Date(), deps.exclusion);
+    return await applyThreadLoopVerdict(deps.engine, deps.sourceId, thread, deps.myAddresses, pageSlug, new Date(), deps.exclusion, opts);
   } catch (e) {
     // Detection must never fail a sync; it re-runs on the next touch.
     deps.log(`[google] loop detection failed for ${thread.threadId}: ${e instanceof Error ? e.message : String(e)}`);

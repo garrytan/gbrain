@@ -34,7 +34,7 @@ import type { BrainEngine } from '../engine.ts';
 import { sanitizeForJsonb } from '../batch-rows.ts';
 import { connectorStateKey } from '../persistence/connector-state.ts';
 import { LOOPS_EXTRACT_ENQUEUE_CEILING, LOOPS_EXTRACT_JOB, LOOPS_EXTRACT_WINDOW_DAYS, isLoopsExtractionEnabled, loopExtractionEligibility } from './loops-extract.ts';
-import { openDueGraceHold, type ThreadLoopVerdict } from './loop-detect.ts';
+import { invalidateSuppressionCache, openDueGraceHold, type ThreadLoopVerdict } from './loop-detect.ts';
 import { NO_EXCLUSION, type LoopsExclusionPolicy } from './loops-exclusion.ts';
 import { muteRecheckThreads } from '../loops/loops-store.ts';
 import { loopsSpendGate } from './loops-spend.ts';
@@ -120,6 +120,7 @@ export async function seedLoopRechecks(engine: BrainEngine, sourceId: string, st
     return n + 1;
   }, 0);
   const rechecks = seed(await muteRecheckThreads(engine, sourceId));
+  if (rechecks > 0) invalidateSuppressionCache(engine);
   let backfill = 0;
   if (!state.loop_automated_backfill_done) {
     backfill = seed(await engine.executeRaw<{ thread_id: string; page_slug: string | null }>(

@@ -318,6 +318,17 @@ export function invalidateSuppressionCache(engine: BrainEngine): void {
   suppressionCache.delete(engine);
 }
 
+/** Check cached `mute_recheck` membership for a thread without running a Seq Scan UPDATE. */
+export async function hasMuteRecheckThread(engine: BrainEngine, sourceId: string, threadId: string): Promise<boolean> {
+  const suppressions = await suppressionsFor(engine, sourceId);
+  return Boolean(suppressions.recheckThreads?.has(threadId));
+}
+
+/** Remove a settled thread from the in-process `mute_recheck` cache. */
+export function clearMuteRecheckCacheEntry(engine: BrainEngine, sourceId: string, threadId: string): void {
+  suppressionCache.get(engine)?.get(sourceId)?.set.recheckThreads?.delete(threadId);
+}
+
 /**
  * Apply the verdict: close thread loops that no longer hold, upsert the ones
  * that do (dedup key 'thread:<threadId>:<loop_type>' — reopen on conflict).
@@ -332,6 +343,7 @@ export async function applyThreadLoopVerdict(
   pageSlug: string | null,
   now: Date = new Date(),
   exclusion: LoopsExclusionPolicy = NO_EXCLUSION,
+  opts?: { allowReplyReopen?: boolean },
 ): Promise<ThreadLoopVerdict> {
   const suppressions = await suppressionsFor(engine, sourceId);
   const policy: LoopDetectPolicy = { ownerWroteTo: await ownerWroteToFor(engine, sourceId, myAddresses) };
@@ -342,6 +354,13 @@ export async function applyThreadLoopVerdict(
   const verdict = withLabelExclusion(detectThreadLoop(thread, myAddresses, now, suppressions, policy), exclusion,
     thread.messages.filter((m) => !isExcludedGmailMessage(m.labelIds)).flatMap((m) => m.labelIds));
 
+  const hasOmitted = thread.messages.some((m) => m.omitted);
+  const canReopenReplyClosed =
+    !hasOmitted &&
+    ((thread.excludedMessageCount ?? 0) > 0 ||
+      thread.messages.some((m) => isExcludedGmailMessage(m.labelIds)) ||
+      Boolean(opts?.allowReplyReopen));
+
   const desired = new Set(verdict.open.map((s) => s.loopType));
   const toClose = verdict.close.filter((t) => !desired.has(t));
   if (toClose.length > 0) {
@@ -349,10 +368,12 @@ export async function applyThreadLoopVerdict(
   }
 
   for (const spec of verdict.open) {
-    await rewindReplyClosedThreadLoop(engine, sourceId, thread.threadId, spec.loopType, new Date(spec.lastActivityMs).toISOString());
+    if (canReopenReplyClosed) {
+      await rewindReplyClosedThreadLoop(engine, sourceId, thread.threadId, spec.loopType, new Date(spec.lastActivityMs).toISOString());
+    }
     await upsertThreadLoop(engine, sourceId, thread.threadId, spec, pageSlug);
   }
-  if (verdict.held) {
+  if (canReopenReplyClosed && verdict.held) {
     await rewindReplyClosedThreadLoop(
       engine,
       sourceId,

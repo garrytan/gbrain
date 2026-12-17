@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import { GmailClient } from '../src/core/google/google-clients.ts';
 import { GbrainioGmailReader, gbrainioRunner, type GbrainioRun, type GbrainioRunResult } from '../src/core/google/gbrainio-gmail.ts';
 import { renderThreadPage } from '../src/core/google/google-render.ts';
-import { detectThreadLoop, applyThreadLoopVerdict, openDueGraceHold } from '../src/core/google/loop-detect.ts';
+import { detectThreadLoop, applyThreadLoopVerdict, invalidateSuppressionCache, openDueGraceHold } from '../src/core/google/loop-detect.ts';
 import { loopExtractionEligibility } from '../src/core/google/loops-extract.ts';
 import { classifyThreadTier } from '../src/core/google/ingest-tiers.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
@@ -636,6 +636,7 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
              VALUES ($1, $2, 'unanswered_outbound', $3, 'Muted outbound', '[]'::jsonb, $4, $5, 'dropped', 'deterministic_thread', $6)`,
           [f.id, `thread:${T_RETIER}:unanswered_outbound`, BOB, T_RETIER, liveBefore[0]!.slug, MUTE_RECHECK],
         );
+        invalidateSuppressionCache(engine);
 
         // Move thread wholly to TRASH and add BOB to private-senders.
         trashedAll = true;
@@ -1216,7 +1217,8 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
       expect(res2.deleted).toBeGreaterThanOrEqual(1);
       expect(await engine.getPage(beforePages[0]!.slug, { sourceId: f.id })).toBeNull();
 
-      // 2. Discarded draft (excludedMessageCount=0): reply_detected loop still reopens without touching manual closes.
+      // 2. Stale replay without excluded messages keeps reply_detected close (idempotent), omitted threads never reopen,
+      //    and explicit allowReplyReopen (when processThread detects vanished message_ids / pre-fix excluded labels) reopens.
       const T_DISC = '17ff900000000002';
       const tDiscAsk = NOW_MS - 3 * DAY;
       await upsertOpenLoop(engine, {
@@ -1236,20 +1238,38 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
         "UPDATE open_loops SET status = 'done', closed_by = 'reply_detected', closed_at = now() WHERE source_id = $1 AND thread_id = $2",
         [f.id, T_DISC],
       );
+      const discThread: GmailThreadData = {
+        threadId: T_DISC,
+        account: OWNER,
+        messages: [
+          metaMsg({ id: '18ff900000000021', threadId: T_DISC, fromAddress: ALICE, to: [OWNER], subject: 'Discarded draft reopen', bodyText: 'Can you confirm?', internalDateMs: tDiscAsk, labelIds: ['INBOX'] }),
+        ],
+      };
+      // Stale snapshot replay (no excluded messages, no allowReplyReopen) MUST preserve reply_detected close.
+      await applyThreadLoopVerdict(engine, f.id, discThread, new Set([OWNER]), null, new Date(NOW_MS));
+      expect(await engine.executeRaw<{ status: string; closed_by: string | null }>(
+        'SELECT status, closed_by FROM open_loops WHERE source_id = $1 AND thread_id = $2',
+        [f.id, T_DISC],
+      )).toEqual([{ status: 'done', closed_by: 'reply_detected' }]);
+
+      // Omitted/truncated thread MUST NOT reopen even with allowReplyReopen: true.
       await applyThreadLoopVerdict(
         engine,
         f.id,
-        {
-          threadId: T_DISC,
-          account: OWNER,
-          messages: [
-            metaMsg({ id: '18ff900000000021', threadId: T_DISC, fromAddress: ALICE, to: [OWNER], subject: 'Discarded draft reopen', bodyText: 'Can you confirm?', internalDateMs: tDiscAsk, labelIds: ['INBOX'] }),
-          ],
-        },
+        { ...discThread, messages: [{ ...discThread.messages[0]!, omitted: true }] },
         new Set([OWNER]),
         null,
         new Date(NOW_MS),
+        undefined,
+        { allowReplyReopen: true },
       );
+      expect(await engine.executeRaw<{ status: string; closed_by: string | null }>(
+        'SELECT status, closed_by FROM open_loops WHERE source_id = $1 AND thread_id = $2',
+        [f.id, T_DISC],
+      )).toEqual([{ status: 'done', closed_by: 'reply_detected' }]);
+
+      // Explicit allowReplyReopen: true on a complete thread reopens the reply_detected close cleanly.
+      await applyThreadLoopVerdict(engine, f.id, discThread, new Set([OWNER]), null, new Date(NOW_MS), undefined, { allowReplyReopen: true });
       const discAfter = await engine.executeRaw<{ status: string; closed_by: string | null }>(
         'SELECT status, closed_by FROM open_loops WHERE source_id = $1 AND thread_id = $2',
         [f.id, T_DISC],
