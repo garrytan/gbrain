@@ -3,6 +3,7 @@ import { spawnSync } from './spawn.ts';
 import { lstatSync, realpathSync } from 'fs';
 import { join, relative, resolve } from 'path';
 import { gitChildEnv } from './git-env.ts';
+import { relativeEscapesRoot } from './path-confine.ts';
 
 export interface GitLsFilesResult {
   stdout: string;
@@ -85,7 +86,7 @@ export function gitWorktreeRootAndPrefix(dir: string): { toplevel: string; prefi
   let normDir = resolve(dir);
   try { normTop = realpathSync(normTop); normDir = realpathSync(normDir); } catch { /* fall back to resolved paths */ }
   const rel = relative(normTop, normDir).replace(/\\/g, '/').replace(/\/+$/, '');
-  const prefix = rel && !rel.startsWith('..') && rel !== '.' ? rel : '';
+  const prefix = rel && !relativeEscapesRoot(rel) && rel !== '.' ? rel : '';
   return { toplevel, prefix };
 }
 
