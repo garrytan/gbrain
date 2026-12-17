@@ -4,7 +4,10 @@
  * AND; a key's values OR. A value matches a page whose top-level frontmatter
  * field equals it, or whose field is a list containing it. A string that reads
  * as a number or a boolean also matches that JSON value, since the CLI only
- * sends strings (`--where cycle=2024` matches `cycle: 2024`).
+ * sends strings (`--where cycle=2024` matches `cycle: 2024`), and a date or
+ * date-time that frontmatter YAML reads as a timestamp also matches the form it
+ * is stored in (`--where due=2026-11-02` matches `due: 2026-11-02`, stored as
+ * `2026-11-02T00:00:00.000Z`).
  *
  * SQL: one `p.frontmatter @> $n::text::jsonb` containment per accepted JSON form,
  * so the GIN index on pages.frontmatter (idx_pages_frontmatter, jsonb_ops)
@@ -15,6 +18,7 @@
  * predicate a caller already gets still applies.
  */
 import { joinFragments, sqlFragment, type SqlFragment } from '../engine-sql/fragment.ts';
+import { storedTimestampForm } from '../data-frontmatter.ts';
 
 export type FrontmatterValue = string | number | boolean;
 /** Normalized: every key maps to a non-empty value list. */
@@ -56,13 +60,19 @@ export function parseFrontmatterWhere(raw: unknown): FrontmatterWhere | undefine
   return entries.length > 0 ? out : undefined;
 }
 
-/** The JSON documents one value matches by containment: itself, as a list member, and a numeric/boolean reading of a string. */
+/** The other stored values a string also matches: its number or boolean reading, or the stored form of a YAML timestamp. */
+export function stringReadings(value: string): FrontmatterValue[] {
+  const out: FrontmatterValue[] = [];
+  if (/^-?(0|[1-9]\d*)(\.\d+)?$/.test(value)) out.push(Number(value));
+  if (value === 'true' || value === 'false') out.push(value === 'true');
+  const stamp = storedTimestampForm(value);
+  if (stamp !== null && stamp !== value) out.push(stamp);
+  return out;
+}
+
+/** The JSON documents one value matches by containment: itself, as a list member, and its stringReadings. */
 function containmentDocs(key: string, value: FrontmatterValue): string[] {
-  const forms = new Set<FrontmatterValue>([value]);
-  if (typeof value === 'string') {
-    if (/^-?(0|[1-9]\d*)(\.\d+)?$/.test(value)) forms.add(Number(value));
-    if (value === 'true' || value === 'false') forms.add(value === 'true');
-  }
+  const forms = new Set<FrontmatterValue>([value, ...(typeof value === 'string' ? stringReadings(value) : [])]);
   return [...forms].flatMap(v => [JSON.stringify({ [key]: v }), JSON.stringify({ [key]: [v] })]);
 }
 

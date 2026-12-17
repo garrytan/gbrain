@@ -29,6 +29,11 @@ const calendarTimestamp = new Type('tag:yaml.org,2002:timestamp', {
 });
 export const FRONTMATTER_SCHEMA = DEFAULT_SCHEMA.extend({ implicit: [calendarTimestamp] });
 
+/** How a scalar this schema reads as a timestamp is stored (`2026-11-02` -> `2026-11-02T00:00:00.000Z`); null for any other text. */
+export function storedTimestampForm(text: string): string | null {
+  return calendarTimestamp.resolve(text) ? (calendarTimestamp.construct(text) as Date).toISOString() : null;
+}
+
 /**
  * Most characters a YAML document's aliases may add once expanded. js-yaml
  * keeps an alias as a reference to its anchor, so a few hundred bytes of nested
