@@ -48,6 +48,8 @@ import { readDecideConfig } from '../src/core/ai/decide/config.ts';
 import { withEngineScope } from '../src/core/engine-scope.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { findCrossEntityDuplicates } from '../src/core/facts/cross-entity-duplicate.ts';
+import { readReplacementTarget as rustReadReplacementTarget } from '../src/core/rust-engine/store-members/facts-remember.ts';
+import type { StoreBrain } from '../src/core/rust-engine/store.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 import { testBackends, requirePostgresTestDatabase } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -2562,8 +2564,15 @@ for (const backend of testBackends()) {
         });
 
         // (2) storedMemberCallerAccess keeps hidePrivate=true when authority.excludePrivate=true even with excludePrivate=false,
-        //     and drops privateReadableSources when member identity resolves empty
-        const revokedAuth = {
+        //     and drops privateReadableSources for active private_pages='granted_sources' tokens when member is disabled or restrictedNamespace=true
+        await engine.executeRaw("INSERT INTO access_members (id, disabled_at) VALUES ('disabled-p15', now()) ON CONFLICT (id) DO UPDATE SET disabled_at = now()");
+        const [disabledTok] = await engine.executeRaw<{ id: string }>(
+          "INSERT INTO access_tokens (name, token_hash, scopes, private_pages, member_id, source_grant, source_id) VALUES ('p15-disabled-priv', 'hash-p15-disabled-priv', ARRAY['read','write']::text[], 'granted_sources', 'disabled-p15', 'scalar', 'default') RETURNING id::text AS id",
+        );
+        const [enabledTok] = await engine.executeRaw<{ id: string }>(
+          "INSERT INTO access_tokens (name, token_hash, scopes, private_pages, member_id, source_grant, source_id) VALUES ('p15-enabled-priv', 'hash-p15-enabled-priv', ARRAY['read','write']::text[], 'granted_sources', 'alice-example', 'scalar', 'default') RETURNING id::text AS id",
+        );
+        const disabledAuth = {
           version: 1 as const,
           remote: true,
           sourceId: 'default',
@@ -2571,12 +2580,18 @@ for (const backend of testBackends()) {
           scopes: ['read', 'write'],
           operations: null,
           slugPrefixes: null,
-          principal: { kind: 'legacy_token' as const, id: 'nonexistent-revoked-tok' },
+          principal: { kind: 'legacy_token' as const, id: disabledTok!.id },
           excludePrivate: true,
         };
-        const storedRevoked = await storedMemberCallerAccess(engine, revokedAuth, false);
-        expect(storedRevoked.hidePrivate).toBe(true);
-        expect(storedRevoked.privateReadableSources).toEqual([]);
+        const storedDisabled = await storedMemberCallerAccess(engine, disabledAuth, false);
+        expect(storedDisabled.hidePrivate).toBe(true);
+        expect(storedDisabled.privateReadableSources).toEqual([]);
+        const storedRestrictedNs = await storedMemberCallerAccess(engine, {
+          ...disabledAuth,
+          principal: { kind: 'legacy_token' as const, id: enabledTok!.id },
+          restrictedNamespace: true,
+        }, true);
+        expect(storedRestrictedNs.privateReadableSources).toEqual([]);
 
         // (3) Non-ownPage readForgetTarget & guardRemoteForget hide world fact on public page whose entity_slug is visibility:private
         const privEntWorld = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
@@ -2625,6 +2640,88 @@ for (const backend of testBackends()) {
           writer: 'agent_written',
         });
         expect(restatedBare.length).toBe(1);
+
+        // (5) Pass 15: GBRAIN_REMOTE_PRIVATE_PAGES=1 never relaxes strict callerless entity floor in readForgetTarget, guardRemoteForget, or decide egress
+        const prevRemotePriv = process.env.GBRAIN_REMOTE_PRIVATE_PAGES;
+        try {
+          process.env.GBRAIN_REMOTE_PRIVATE_PAGES = '1';
+          expect(await readForgetTarget(engine, Number(privEntWorld.id), 'default', true, true)).toBeNull();
+          await expect(guardRemoteForget(engine, {
+            sourceId: 'default',
+            factId: Number(privEntWorld.id),
+            principal: { kind: 'legacy_token', id: 'tok-p15' },
+            reason: 'probe',
+            excludePrivate: true,
+          })).resolves.toBeUndefined();
+          const decideCfg = readDecideConfig({ 'decide.egress.typesafe.facts': 'allow', 'decide.egress.private': 'deny' });
+          const egressVerdict = await checkEgress(
+            engine,
+            decideCfg,
+            'typesafe:jev-latest',
+            {},
+            [{
+              id: 'q-p15',
+              kind: 'noul',
+              instructions: 'Verify entity floor',
+              inputs: { f: { text: 'P14_WORLD_ON_PUBLIC_PRIVATE_ENTITY', class: 'facts', fact_id: Number(privEntWorld.id), source_id: 'default', visibility: 'world' } },
+            }],
+          );
+          expect(egressVerdict.refused['q-p15']).toBe('egress_private_denied');
+        } finally {
+          if (prevRemotePriv === undefined) delete process.env.GBRAIN_REMOTE_PRIVATE_PAGES;
+          else process.env.GBRAIN_REMOTE_PRIVATE_PAGES = prevRemotePriv;
+        }
+
+        // (6) Pass 15: guardRemoteForget with an owner-only source present and remotePolicy.schemaVersion files forget_requires_owner (never drops to closed ownerOnlyForm)
+        const pubCuratedWorld = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
+          tx.insertFact({
+            entity_slug: 'people/plain-p10',
+            fact: 'P15_TRUSTED_WORLD_ON_PUBLIC',
+            source: 'cli:remember',
+            visibility: 'world',
+          }, { source_id: 'default' })));
+        await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'people/plain-p10' WHERE id = $1", [Number(pubCuratedWorld.id)]);
+        await withCallerAccess({
+          identity: ['member:alice-example'],
+          hidePrivate: true,
+          restricted: true,
+          remotePolicy: { privacyRelaxed: false, restricted: true, ownerMember: null, ownerReadsRestricted: false, membersReadLineage: false, schemaVersion: 354 },
+        }, async () => {
+          await expect(guardRemoteForget(engine, {
+            sourceId: 'default',
+            factId: Number(pubCuratedWorld.id),
+            principal: { kind: 'legacy_token', id: 'tok-p15-oo' },
+            reason: 'probe',
+            excludePrivate: true,
+          })).rejects.toMatchObject({ canonical: 'forget_requires_owner' });
+        });
+
+        // (7) Pass 15: Rust readReplacementTarget preserves remotePolicy.schemaVersion without engine scope
+        let capturedReplacementArgs: Record<string, unknown> | null = null;
+        const mockBrain = {
+          storedSeedId: async () => null,
+          ownerOnlyMarkState: async () => ({ closed: false, rowSecurity: false, held: false, mirrorGap: null }),
+          readReplacementTarget: (args: Record<string, unknown>) => {
+            capturedReplacementArgs = args;
+            return null;
+          },
+        } as unknown as StoreBrain;
+        await withCallerAccess({
+          identity: ['member:alice-example'],
+          hidePrivate: true,
+          restricted: true,
+          remotePolicy: { privacyRelaxed: false, restricted: true, ownerMember: null, ownerReadsRestricted: false, membersReadLineage: false, schemaVersion: 354 },
+        }, async () => {
+          await rustReadReplacementTarget(mockBrain, {
+            targetId: Number(pubCuratedWorld.id),
+            sourceId: 'default',
+            excludePrivate: true,
+            ownPage: 'memory/members/alice-example',
+            lock: false,
+          });
+        });
+        expect((capturedReplacementArgs as { excludePrivate?: { ownerOnly?: string } } | null)?.excludePrivate?.ownerOnly).toBe('lineage');
+        expect((capturedReplacementArgs as { ownPagePolicy?: { ownerOnly?: string } } | null)?.ownPagePolicy?.ownerOnly).toBe('lineage');
       } finally {
         await close();
       }

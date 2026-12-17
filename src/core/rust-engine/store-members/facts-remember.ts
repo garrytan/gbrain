@@ -55,7 +55,8 @@ export const readReplacementTarget: Member<'readReplacementTarget'> = async (bra
   let excludePrivate: ReturnType<typeof storeFloorPolicy> | undefined;
   let ownPagePolicy: ReturnType<typeof storeFloorPolicy> | undefined;
   if (q.excludePrivate) {
-    if (callerAccessRecord() !== null) {
+    const access = callerAccessRecord();
+    if (access !== null) {
       const policy = await storePagePolicy(brain, 'readReplacementTarget', true, await callerTiers(brain, true, { callerReaders: true, callerRecord: true }));
       ownPagePolicy = policy;
       await refuseUnmodelledLineage(brain, 'readReplacementTarget', policy);
@@ -70,15 +71,21 @@ export const readReplacementTarget: Member<'readReplacementTarget'> = async (bra
         privateReadableSources: [],
         restricted: !policy?.open,
         labelledOnly: false,
+        ...(access.remotePolicy ? { remotePolicy: access.remotePolicy } : {}),
       }, () => remoteProvenanceFloorSql('facts'))));
       if (actualFloor !== canonicalFloor) {
         refuseMember('readReplacementTarget', 'the remote provenance floor for a caller whose policy the store does not model');
       }
-      excludePrivate = {
-        ...withoutCallerAccess(() => storeFloorPolicy('readReplacementTarget')),
-        ...(policy?.callerRecord ? { callerRecord: true, folderCoverage: policy.folderCoverage ?? [] } : {}),
-        ...(policy?.open ? { open: true } : {}),
-      };
+      excludePrivate = policy
+        ? {
+            honorAliases: policy.honorAliases,
+            entityPrivacy: false,
+            provenanceOnly: true,
+            ownerOnly: policy.ownerOnly,
+            ...(policy.callerRecord ? { callerRecord: true, folderCoverage: policy.folderCoverage ?? [] } : {}),
+            ...(policy.open ? { open: true } : {}),
+          }
+        : withoutCallerAccess(() => storeFloorPolicy('readReplacementTarget'));
       await refuseUnmodelledLineage(brain, 'readReplacementTarget', excludePrivate);
     } else {
       excludePrivate = storeFloorPolicy('readReplacementTarget');

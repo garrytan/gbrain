@@ -30,11 +30,11 @@ import { packShape } from './pack.ts';
 import { resolveSlotPolicy, type SlotPolicy } from './policy.ts';
 import { writeReceipts } from './receipts.ts';
 import { reviewWithdrawOn } from '../../facts/withdrawal.ts';
-import { withdrawalCoversFactSql } from '../../access/member-facts.ts';
+import { remoteEntityFloorSql, withdrawalCoversFactSql } from '../../access/member-facts.ts';
 import { projectionEligibleSql } from '../../eligibility/sql.ts';
 import { withEngineScope } from '../../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../../migrate-pending.ts';
-import { privateFactFilterForCaller, withoutCallerAccess } from '../../search/private-visibility.ts';
+import { remoteProvenanceFloorSql, withoutCallerAccess } from '../../search/private-visibility.ts';
 import { factFingerprintsLateralSql, isWithdrawnFactSql } from '../../facts/withdrawal-join-sql.ts';
 import { flushDecideWrites, hmacRef, listCalibrations, receiptSalt, recentResolvedModels } from './store.ts';
 import { DecideError, partialOf, type ChoiceAnswer, type DecideQuestion, type EvidenceItem } from './types.ts';
@@ -214,7 +214,7 @@ async function withdrawAnchor(engine: BrainEngine, row: QueueRow, cfg: DecideCon
             EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = f.source_id AND w.visibility = f.visibility
               AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact))
               AND ${withdrawalCoversFactSql('w', 'f')}) AS withdrawn,
-            (NOT ${privateFactFilterForCaller('f')}) AS is_private_origin
+            (NOT (${remoteProvenanceFloorSql('f')} AND ${remoteEntityFloorSql('f', false)})) AS is_private_origin
        FROM facts f WHERE f.id = $1 AND f.source_id = $2`, [anchorId, row.source_id])));
   if (!anchor || !anchor.withdrawn) return { skip: 'no_candidates' };
   if (!anchor.has_embedding) return { skip: 'no_embedding' };
@@ -228,7 +228,7 @@ async function withdrawAnchor(engine: BrainEngine, row: QueueRow, cfg: DecideCon
       WHERE n.id = $1 AND n.source_id = $2
         AND c.expired_at IS NULL AND (c.valid_until IS NULL OR c.valid_until > now())
         AND ${projectionEligibleSql('facts', 'c', undefined)}
-        ${cfg.egressPrivate !== 'allow' ? `AND ${privateFactFilterForCaller('c')}` : ''}
+        ${cfg.egressPrivate !== 'allow' ? `AND (${remoteProvenanceFloorSql('c')} AND ${remoteEntityFloorSql('c', false)})` : ''}
         AND c.embedding IS NOT NULL AND c.embedding_model = n.embedding_model
         AND gbrain_fact_fingerprint(c.fact) <> gbrain_fact_fingerprint(n.fact)
         AND (1 - (c.embedding <=> n.embedding)) >= $3

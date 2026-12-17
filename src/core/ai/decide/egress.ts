@@ -21,8 +21,9 @@
 import type { BrainEngine } from '../../engine.ts';
 import { withEngineScope } from '../../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../../migrate-pending.ts';
+import { remoteEntityFloorSql } from '../../access/member-facts.ts';
 import { deletedPageProjectionHiddenSql, quarantinedProjectionHiddenSql, rederiveHiddenSql, withdrawnFactHiddenSql } from '../../eligibility/sql.ts';
-import { privateFactFilterForCaller, privatePagesFilterFragment, withoutCallerAccess } from '../../search/private-visibility.ts';
+import { privatePagesFilterFragment, remoteProvenanceFloorSql, withoutCallerAccess } from '../../search/private-visibility.ts';
 import type { DecideConfig } from './config.ts';
 import { SLOT_SPECS } from './slots.ts';
 import type { DecideQuestion, DecideSlot, EvidenceItem } from './types.ts';
@@ -55,7 +56,7 @@ async function visibleItems(
   if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   return withEngineScope(engine, async () => {
     const pagePredicate = withoutCallerAccess(() => privatePagesFilterFragment('p'));
-    const factPredicate = withoutCallerAccess(() => privateFactFilterForCaller('f'));
+    const factPredicate = withoutCallerAccess(() => `(${remoteProvenanceFloorSql('f')} AND ${remoteEntityFloorSql('f', false)})`);
     const factOriginActive = `${deletedPageProjectionHiddenSql('facts', 'f')} AND ${quarantinedProjectionHiddenSql('facts', 'f')} AND ${rederiveHiddenSql('facts', 'f')} AND ${withdrawnFactHiddenSql('f')}`;
     const rows = await engine.executeRaw<{ kind: 'p' | 'f'; source_id: string; key: string }>(
       `SELECT 'p'::text AS kind, p.source_id, p.slug AS key FROM pages p

@@ -26,7 +26,7 @@ import { rebuildPendingPageProjections } from '../page-state/projections.ts';
 import { projectionEligibleSql, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
-import { callerAccessRecord, currentCallerAccess, ownerReadPolicyFragment, privateEntityFilterForCaller, privatePagesFilterForCaller, readPolicyFragment, remoteProvenanceFloorSql, resolveExcludePrivatePages, withCallerAccess, withoutCallerAccess } from '../search/private-visibility.ts';
+import { callerAccessRecord, currentCallerAccess, ownerReadPolicyFragment, privateEntityFilterForCaller, privatePagesFilterForCaller, readPolicyFragment, remoteProvenanceFloorSql, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
 import { folderAccessForAll, memberIdentityFor } from '../access/caller.ts';
 import { ACCESS_ID_RE } from '../access/principals.ts';
 import { remoteForgetRaced, supersessionGuarded } from '../trust/supersede-handlers.ts';
@@ -34,7 +34,7 @@ import { materializedPage } from './segmented-apply.ts';
 import { prepareFileTarget, snapshotLedger, unreadPageFile } from './page-prepare.ts';
 import { pageIdentityError } from './page-identity.ts';
 import { withTrustKeep } from './context.ts';
-import { callerMember, factOriginAllowedOnTargetSql, MEMBER_PAGE_PREFIX, onOwnedMemoryPageSql } from '../access/member-facts.ts';
+import { callerMember, factOriginAllowedOnTargetSql, MEMBER_PAGE_PREFIX, onOwnedMemoryPageSql, remoteEntityFloorSql } from '../access/member-facts.ts';
 import { factProvenanceOriginRuledSql, factProvenancePagesAllowedSql } from '../facts/provenance-slug-sql.ts';
 import { unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { storedMemberCallerAccess, storedOwnerSpeaksForItself } from './page-visibility.ts';
@@ -130,7 +130,7 @@ export async function readForgetTarget(engine: BrainEngine, id: number, sourceId
         AND ${privatePagesFilterForCaller('member_page')}
         AND ${factOriginAllowedOnTargetSql('facts', 'member_page')})
       AND ${privateEntityFilterForCaller('facts', true)}`
-    : `($3::boolean=false OR visibility='world')${requireEligible ? ` AND ${projectionEligibleSql('facts', 'facts', undefined)}` : ''}${excludePrivate ? ` AND ${remoteProvenanceFloorSql('facts')} AND ${withoutCallerAccess(() => privateEntityFilterForCaller('facts', true))}` : ''}`}${lock ? ' FOR UPDATE' : ''}`,
+    : `($3::boolean=false OR visibility='world')${requireEligible ? ` AND ${projectionEligibleSql('facts', 'facts', undefined)}` : ''}${excludePrivate ? ` AND ${remoteProvenanceFloorSql('facts')} AND ${remoteEntityFloorSql('facts', true)}` : ''}`}${lock ? ' FOR UPDATE' : ''}`,
   ownPage ? [id, sourceId, ownPage, `member:${ownPage.slice(MEMBER_PAGE_PREFIX.length)}`] : [id, sourceId, remote]);
   if (ownPage) {
     const memberId = ownPage.startsWith(MEMBER_PAGE_PREFIX) ? ownPage.slice(MEMBER_PAGE_PREFIX.length) : '';

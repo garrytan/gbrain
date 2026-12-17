@@ -12,7 +12,8 @@
  */
 import { createHash } from 'node:crypto';
 import type { OperationContext } from '../ops/contract.ts';
-import { callerAccessRecord, currentCallerAccess, currentOwnerOnlyForm, factWithinPageReadersSql, folderRestrictedSql, isDerivationPrivate, namesReadersSql, originAllowedSql, ownerReadPolicyFragment, pageReadsToReadersOfSql, privacyPartSql, privateEntityFilterForCaller, privateFactSources, privatePagesFilterForCaller, readPolicyFragment, remoteProvenanceFloorSql, withFolderRestricted } from '../search/private-visibility.ts';
+import { callerAccessRecord, currentCallerAccess, currentOwnerOnlyForm, factWithinPageReadersSql, folderRestrictedSql, isDerivationPrivate, namesReadersSql, originAllowedSql, ownerReadPolicyFragment, pageReadsToReadersOfSql, privacyPartSql, privateEntityFilterForCaller, privateFactSources, privatePagesFilterForCaller, readPolicyFragment, remoteProvenanceFloorSql, withCallerAccess, withFolderRestricted } from '../search/private-visibility.ts';
+import { holdingSlugSql } from '../facts-fence.ts';
 import { validQualifiedRuleId } from './folder-rules.ts';
 import { ownerOnlyFactSql } from './owner-only.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
@@ -465,4 +466,25 @@ export function sameAttestedActor(stored: unknown): boolean {
   if (!audience?.length) return stored === undefined || stored === null;
   const key = (list: readonly unknown[]) => [...new Set(list)].map(String).sort().join(',');
   return Array.isArray(stored) && key(stored) === key(audience);
+}
+
+/** Callerless strict entity-page floor (always enforces privacy + member-access + owner-only regardless of processPrivacyRelaxed(), preserving caller folderCoverage and remotePolicy.schemaVersion). */
+export function remoteEntityFloorSql(factAlias: string, perCandidate = true): string {
+  const access = callerAccessRecord();
+  const entityPolicy = access
+    ? withCallerAccess({
+        identity: [], audience: null, audienceIdentities: [], actor: null,
+        satisfiedRuleIds: [], folderCoverage: access.folderCoverage,
+        privateReadableSources: [], privateFactSources: [],
+        hidePrivate: true, owner: false, lineage: false, ownerReadsRestricted: false,
+        audienceKindMembers: [], labelledOnly: false, restricted: true,
+        remotePolicy: access.remotePolicy ? { ...access.remotePolicy, privacyRelaxed: false, restricted: true } : null,
+      }, () => readPolicyFragment('entity_pp', [], true))
+    : readPolicyFragment('entity_pp', [], true);
+  const held = `CASE WHEN ${factAlias}.entity_slug IS NOT NULL AND ${holdingSlugSql(`${factAlias}.source_markdown_slug`)} THEN ${factAlias}.source_markdown_slug END`;
+  const keyedSlugs = `ARRAY[${NAME_KEY_PAGE_DIRS.map(dir => `'${dir}/' || ${factAlias}.entity_slug`).join(', ')}]`;
+  const off = perCandidate ? ' OFFSET 0' : '';
+  const keyed = `CASE WHEN strpos(${factAlias}.entity_slug, '/') = 0 THEN NOT EXISTS (SELECT 1 FROM pages entity_pp WHERE entity_pp.source_id = ${factAlias}.source_id AND entity_pp.slug = ANY(${keyedSlugs}) AND NOT ${entityPolicy}${off}) ELSE TRUE END`;
+  const heldRuled = ` AND NOT (${factAlias}.entity_slug IS NOT NULL AND ${holdingSlugSql(`${factAlias}.source_markdown_slug`)} AND (NOT COALESCE(gbrain_access_folder_rules(${factAlias}.source_id, ${factAlias}.entity_slug) <@ ARRAY[]::text[], true) OR gbrain_access_pending_covers(${factAlias}.source_id, ${factAlias}.entity_slug)))`;
+  return `(NOT EXISTS (SELECT 1 FROM pages entity_pp WHERE entity_pp.source_id = ${factAlias}.source_id AND entity_pp.slug IN (${factAlias}.entity_slug, ${held}) AND NOT ${entityPolicy}${off}) AND ${keyed}${heldRuled})`;
 }
