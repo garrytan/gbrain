@@ -383,6 +383,7 @@ impl Store {
                     entity_page.as_ref(),
                     None,
                     crate::owner_only::OwnerOnlyForm::Fn,
+                    true,
                     &mut owner_only,
                 )?
             {

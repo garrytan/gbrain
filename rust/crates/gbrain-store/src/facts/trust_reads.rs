@@ -232,6 +232,7 @@ impl Store {
                     entity_page.as_ref(),
                     None,
                     owner_only_form,
+                    true,
                     &mut owner_only,
                 )?
             {

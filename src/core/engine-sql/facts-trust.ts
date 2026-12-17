@@ -390,7 +390,7 @@ export async function listRestatedPrivateCopies(raw: EngineRawRead,
          AND w.entity_slug IS NOT DISTINCT FROM ${opts.entity}::text
          AND (w.valid_until IS NULL OR w.valid_until > now())
          AND ${trustedSql(projectionEligibleSql('facts', 'w', undefined))}
-         AND ${trustedSql(factOriginAllowedOnSlugSql('w', 'w.entity_slug'))})
+         AND ${trustedSql(factOriginAllowedOnSlugSql('w', 'w.entity_slug', false, { requireTargetNonPrivate: true }))})
      ORDER BY f.id LIMIT 1`));
   return raw(text, params);
 }

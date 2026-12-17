@@ -662,6 +662,7 @@ pub(crate) fn fact_origin_allowed_on_target(
     read: &dyn KvRead,
     row: &FactRecord,
     target: &PageRecord,
+    require_target_non_private: bool,
     owner_only: &mut OwnerOnlyCache,
 ) -> Result<bool> {
     fact_origin_allowed_on_target_opt(
@@ -670,6 +671,7 @@ pub(crate) fn fact_origin_allowed_on_target(
         Some(target),
         None,
         crate::owner_only::OwnerOnlyForm::Fn,
+        require_target_non_private,
         owner_only,
     )
 }
@@ -677,22 +679,27 @@ pub(crate) fn fact_origin_allowed_on_target(
 /// Target-aware origin check mirroring SQL `factOriginAllowedOnTargetSql` / `factOriginAllowedOnSlugSql` /
 /// `factOriginAllowedInSourceSql`: when `target` is `None`, evaluates against a prospective page at
 /// `prospective_slug` (or a source-level target when `prospective_slug` is `None`), allowing owner-only
-/// lineage only when `form != Closed` and `row.source_id` itself is owner-only.
+/// lineage only on positive proof that the target is genuinely owner-only (never fail-closed modes).
 pub(crate) fn fact_origin_allowed_on_target_opt(
     read: &dyn KvRead,
     row: &FactRecord,
     target: Option<&PageRecord>,
     prospective_slug: Option<&str>,
     form: crate::owner_only::OwnerOnlyForm,
+    require_target_non_private: bool,
     owner_only: &mut OwnerOnlyCache,
 ) -> Result<bool> {
     let oo = owner_only.sources(read)?;
-    let target_owner_only = if form == crate::owner_only::OwnerOnlyForm::Closed {
-        false
-    } else if let Some(t) = target {
-        oo.page_hidden(read, t, form)?
-    } else {
-        crate::owner_only::source_owner_only(read, &row.source_id)?
+    if require_target_non_private
+        && let Some(t) = target
+        && (!privacy_allows(read, t, true)?
+            || origin_restricted_by(read, t, &|o| origin_closed(read, o))?)
+    {
+        return Ok(false);
+    }
+    let target_owner_only = match target {
+        Some(t) => oo.page_strict_owner_only(read, t, form)?,
+        None => form == crate::owner_only::OwnerOnlyForm::Fn && oo.holds(&row.source_id),
     };
     if oo.fact_hidden(read, form, row.id, &row.source_id)? && !target_owner_only {
         return Ok(false);
@@ -3566,5 +3573,258 @@ mod tests {
             .collect();
         assert!(cycle_texts.contains(&"RUST_PASS3_CONTROL_FACT"));
         assert!(!cycle_texts.contains(&"RUST_PASS3_WITHDRAWN_FACT"));
+    }
+
+    #[test]
+    fn fact_origin_allowed_on_target_opt_fails_closed_and_enforces_non_private_target() {
+        let store = crate::test_support::store();
+        let oo_src: crate::sources::SourceInput =
+            serde_json::from_value(json!({ "id": "secret-oo", "config": { "owner_only": true } }))
+                .unwrap();
+        store.upsert_source(&oo_src).unwrap();
+        let put_in = |source_id: &str, slug: &str, fm: Value| {
+            let input: PageInput = serde_json::from_value(json!({
+                "type": "person", "title": slug, "compiled_truth": "body", "timeline": "", "frontmatter": fm,
+            }))
+            .unwrap();
+            let options = PutPageOptions {
+                source_id: Some(source_id.to_string()),
+                ..Default::default()
+            };
+            store.put_page(slug, &input, &options).unwrap();
+        };
+        put_in("default", "people/plain-example", json!({}));
+        put_in("default", "people/private-example", json!({ "visibility": "private" }));
+        put_in("secret-oo", "people/oo-example", json!({}));
+        let (plain_target, priv_target, oo_target) = ((), (), ());
+        let oo_fact_id = store
+            .insert_fact(
+                &serde_json::from_value(json!({
+                    "sourceId": "secret-oo",
+                    "input": {
+                        "entity_slug": "people/oo-example",
+                        "source_markdown_slug": "people/oo-example",
+                        "fact": "OWNER_ONLY_SECRET_CLAIM",
+                        "source": "mcp:put_page",
+                        "visibility": "world",
+                    },
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let priv_self_fact_id = store
+            .insert_fact(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "input": {
+                        "entity_slug": "people/private-example",
+                        "source_markdown_slug": "people/private-example",
+                        "fact": "PRIVATE_SELF_WORLD_LEGACY_CLAIM",
+                        "source": "mcp:put_page",
+                        "visibility": "world",
+                    },
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let purged_member_fact = FactRecord {
+            id: 999_001,
+            source_id: "default".into(),
+            entity_slug: Some("memory/members/alice-example".into()),
+            source_markdown_slug: Some("memory/members/alice-example".into()),
+            visibility: "world".into(),
+            fact: "PURGED_MEMBER_FACT".into(),
+            ..Default::default()
+        };
+
+        let read = store.read().unwrap();
+        let plain_page = read_page(&*read, "default", "people/plain-example")
+            .unwrap()
+            .unwrap();
+        let priv_page = read_page(&*read, "default", "people/private-example")
+            .unwrap()
+            .unwrap();
+        let oo_page = read_page(&*read, "secret-oo", "people/oo-example")
+            .unwrap()
+            .unwrap();
+        let oo_fact = crate::facts::read_fact(&*read, oo_fact_id["id"].as_u64().unwrap())
+            .unwrap()
+            .unwrap();
+        let priv_self_fact = crate::facts::read_fact(&*read, priv_self_fact_id["id"].as_u64().unwrap())
+            .unwrap()
+            .unwrap();
+        let _ = (plain_target, priv_target, oo_target);
+        let mut oo_cache = OwnerOnlyCache::default();
+
+        // Owner-only fact allowed on same-source owner-only target in Fn mode, denied on plain target and in Closed mode.
+        assert!(
+            fact_origin_allowed_on_target_opt(
+                &*read,
+                &oo_fact,
+                Some(&oo_page),
+                None,
+                crate::owner_only::OwnerOnlyForm::Fn,
+                true,
+                &mut oo_cache,
+            )
+            .unwrap()
+        );
+        assert!(
+            !fact_origin_allowed_on_target_opt(
+                &*read,
+                &oo_fact,
+                Some(&plain_page),
+                None,
+                crate::owner_only::OwnerOnlyForm::Fn,
+                true,
+                &mut oo_cache,
+            )
+            .unwrap()
+        );
+        assert!(
+            !fact_origin_allowed_on_target_opt(
+                &*read,
+                &oo_fact,
+                Some(&plain_page),
+                None,
+                crate::owner_only::OwnerOnlyForm::Closed,
+                false,
+                &mut oo_cache,
+            )
+            .unwrap()
+        );
+        assert!(
+            !fact_origin_allowed_on_target_opt(
+                &*read,
+                &oo_fact,
+                Some(&oo_page),
+                None,
+                crate::owner_only::OwnerOnlyForm::Closed,
+                false,
+                &mut oo_cache,
+            )
+            .unwrap()
+        );
+
+        // Private self-origin world fact: allowed when require_target_non_private=false, blocked when true.
+        assert!(
+            fact_origin_allowed_on_target_opt(
+                &*read,
+                &priv_self_fact,
+                Some(&priv_page),
+                None,
+                crate::owner_only::OwnerOnlyForm::Fn,
+                false,
+                &mut oo_cache,
+            )
+            .unwrap()
+        );
+        assert!(
+            !fact_origin_allowed_on_target_opt(
+                &*read,
+                &priv_self_fact,
+                Some(&priv_page),
+                None,
+                crate::owner_only::OwnerOnlyForm::Fn,
+                true,
+                &mut oo_cache,
+            )
+            .unwrap()
+        );
+
+        // Purged member page stays closed on a source-level target (target=None, prospective_slug=None).
+        assert!(
+            !fact_origin_allowed_on_target_opt(
+                &*read,
+                &purged_member_fact,
+                None,
+                None,
+                crate::owner_only::OwnerOnlyForm::Fn,
+                true,
+                &mut oo_cache,
+            )
+            .unwrap()
+        );
+        drop(read);
+
+        // Global closure mark must NOT turn a plain target into an owner-only target.
+        store
+            .write(|tx| crate::owner_only_marks::seed_global_mark(tx, "shadow_closure"))
+            .unwrap();
+        let read2 = store.read().unwrap();
+        let mut oo_cache2 = OwnerOnlyCache::default();
+        assert!(
+            !fact_origin_allowed_on_target_opt(
+                &*read2,
+                &oo_fact,
+                Some(&plain_page),
+                None,
+                crate::owner_only::OwnerOnlyForm::Fn,
+                false,
+                &mut oo_cache2,
+            )
+            .unwrap()
+        );
+        drop(read2);
+
+        // read_remote_forget_tier & read_forget_target hide withdrawn facts for remote callers while local CLI still reads them.
+        let wd_fact = store
+            .insert_fact(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "input": {
+                        "entity_slug": "people/plain-example",
+                        "fact": "RUST_P10_WITHDRAWN_FORGET_TARGET",
+                        "source": "mcp:put_page",
+                        "visibility": "world",
+                    },
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let wd_id = wd_fact["id"].as_i64().unwrap();
+        store
+            .insert_fact_withdrawal(
+                "default",
+                "world",
+                "RUST_P10_WITHDRAWN_FORGET_TARGET",
+                "people/plain-example",
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .read_remote_forget_tier(&crate::memory_mutation_reads::RemoteForgetTierQuery {
+                    fact_id: wd_id,
+                    source_id: "default".into(),
+                    remote_floor: None,
+                })
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .read_forget_target(&crate::memory_mutation_reads::ForgetTargetQuery {
+                    id: wd_id,
+                    source_id: "default".into(),
+                    world_only: true,
+                    remote_floor: None,
+                    own_page: None,
+                })
+                .unwrap(),
+            None
+        );
+        assert!(
+            store
+                .read_forget_target(&crate::memory_mutation_reads::ForgetTargetQuery {
+                    id: wd_id,
+                    source_id: "default".into(),
+                    world_only: false,
+                    remote_floor: None,
+                    own_page: None,
+                })
+                .unwrap()
+                .is_some()
+        );
     }
 }

@@ -46,6 +46,7 @@ import { loadImportSanityConfig } from '../../import-screen.ts';
 import { decideTakeWrite, recordFlaggedRow, recordWriteGateHold, type GatedRowDecision } from '../../write-gate-store.ts';
 import type { TaintInput, WriteTrust } from '../../trust/tier.ts';
 import { factOriginAllowedOnSlugSql, factOriginAllowedOnTargetSql, readersSourcedFactSql } from '../../access/member-facts.ts';
+import { ownerOnlyForm, ownerOnlyPageSql } from '../../access/owner-only.ts';
 import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 import { projectionEligibleSql } from '../../eligibility/sql.ts';
 import { withEngineScope } from '../../engine-scope.ts';
@@ -182,7 +183,7 @@ async function withoutReadersSourced(engine: BrainEngine, facts: FactRow[]): Pro
   if (facts.length === 0) return [];
   if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
   const rows = await withoutCallerAccess(() => withEngineScope(engine, () =>
-    engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND (NOT ${projectionEligibleSql('facts', 'facts', undefined)} OR ${readersSourcedFactSql('facts')} OR NOT ${factOriginAllowedOnSlugSql('facts', 'facts.entity_slug')})`, [facts.map(f => f.id)])));
+    engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND (NOT ${projectionEligibleSql('facts', 'facts', undefined)} OR ${readersSourcedFactSql('facts')} OR NOT ${factOriginAllowedOnSlugSql('facts', 'facts.entity_slug', false, { requireTargetNonPrivate: true })})`, [facts.map(f => f.id)])));
   const restricted = new Set(rows.map(row => Number(row.id)));
   return facts.filter(f => !restricted.has(f.id));
 }
@@ -192,22 +193,25 @@ async function scanConsolidationBuckets(
   sourceId: string | null,
   managed: boolean,
   minPerBucket: number,
-): Promise<Array<{ source_id: string; entity_slug: string; count: number }>> {
+): Promise<Array<{ source_id: string; entity_slug: string; count: number; is_owner_only: boolean }>> {
   if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  const ooForm = ownerOnlyForm(schemaVersionSeen(engine));
   return withoutCallerAccess(() => withEngineScope(engine, () => engine.executeRaw<{
-    source_id: string; entity_slug: string; count: number;
+    source_id: string; entity_slug: string; count: number; is_owner_only: boolean;
   }>(`
-      SELECT source_id, entity_slug, COUNT(*)::int AS count
+      SELECT facts.source_id, facts.entity_slug, COUNT(*)::int AS count,
+        bool_or(${ownerOnlyPageSql('bucket_page', ooForm)}) AS is_owner_only
       FROM facts
-      WHERE consolidated_at IS NULL
-        AND expired_at IS NULL
-        AND (valid_until IS NULL OR valid_until > now())
-        AND entity_slug IS NOT NULL
-        AND EXISTS (SELECT 1 FROM pages bucket_page WHERE bucket_page.source_id = facts.source_id AND bucket_page.slug = facts.entity_slug AND bucket_page.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql('facts', 'bucket_page')})
-        AND (attributed_to IS NULL OR attributed_to = 'user')
-        AND ($2::boolean=false OR visibility='world')
-        AND ($1::text IS NULL OR source_id=$1) AND ${projectionEligibleSql('facts', 'facts', undefined)} AND NOT ${readersSourcedFactSql('facts')}
-      GROUP BY source_id, entity_slug
+      JOIN pages bucket_page ON bucket_page.source_id = facts.source_id AND bucket_page.slug = facts.entity_slug AND bucket_page.deleted_at IS NULL
+      WHERE facts.consolidated_at IS NULL
+        AND facts.expired_at IS NULL
+        AND (facts.valid_until IS NULL OR facts.valid_until > now())
+        AND facts.entity_slug IS NOT NULL
+        AND ${factOriginAllowedOnTargetSql('facts', 'bucket_page', { requireTargetNonPrivate: true })}
+        AND (facts.attributed_to IS NULL OR facts.attributed_to = 'user')
+        AND ($2::boolean=false OR facts.visibility='world')
+        AND ($1::text IS NULL OR facts.source_id=$1) AND ${projectionEligibleSql('facts', 'facts', undefined)} AND NOT ${readersSourcedFactSql('facts')}
+      GROUP BY facts.source_id, facts.entity_slug
       HAVING COUNT(*) >= $3
     `, [sourceId, managed, minPerBucket])));
 }
@@ -257,7 +261,7 @@ export async function runPhaseConsolidate(
 
   // Pull every (source_id, entity_slug) bucket of unconsolidated facts whose entity is a live page (a take needs one, and
   // GBRA-574: an unbacked name key has none, so its bucket is never read). Uses the partial idx_facts_unconsolidated index.
-  let buckets: Array<{ source_id: string; entity_slug: string; count: number }>;
+  let buckets: Array<{ source_id: string; entity_slug: string; count: number; is_owner_only: boolean }>;
   try {
     buckets = await scanConsolidationBuckets(engine, opts.sourceId ?? null, managed, minPerBucket);
   } catch (err) {
@@ -369,7 +373,7 @@ export async function runPhaseConsolidate(
           factsConsolidated += cluster.length;
           nextRowNum += 1;
           if (preview.length < DRY_RUN_CLUSTER_CAP) {
-            const text = (f: FactRow) => (showPrivate || f.visibility === 'world' ? f.fact : null);
+            const text = (f: FactRow) => (showPrivate || (!b.is_owner_only && f.visibility === 'world') ? f.fact : null);
             preview.push({ source_id: b.source_id, entity_slug: b.entity_slug, claim: text(best),
               members: cluster.map(f => ({ id: f.id, visibility: f.visibility, fact: text(f) })) });
           }

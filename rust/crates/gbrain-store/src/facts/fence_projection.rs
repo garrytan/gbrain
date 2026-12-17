@@ -508,6 +508,7 @@ impl Store {
                         target_page.as_ref(),
                         Some(slug),
                         owner_only_form,
+                        true,
                         &mut owner_only,
                     )?
                 {
@@ -531,6 +532,7 @@ impl Store {
                         target_page.as_ref(),
                         Some(slug),
                         owner_only_form,
+                        true,
                         &mut owner_only,
                     )?
                 {

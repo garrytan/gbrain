@@ -318,7 +318,17 @@ impl Store {
         let Some(row) = read_fact(&*read, id)? else {
             return Ok(None);
         };
-        if row.source_id != q.source_id || row.visibility != "world" {
+        if row.source_id != q.source_id
+            || row.visibility != "world"
+            || hidden_by_deleted_page(&*read, &row)?
+            || hidden_by_quarantine(&*read, &row)?
+            || crate::facts::hidden_by_rederive(&*read, &row)?
+            || hidden_by_withdrawal(
+                &*read,
+                &row,
+                &mut crate::trust::withdrawals::LedgerCache::default(),
+            )?
+        {
             return Ok(None);
         }
         if let Some(floor) = &q.remote_floor
@@ -363,6 +373,15 @@ impl Store {
             }
             None => {
                 (!q.world_only || row.visibility == "world")
+                    && (!(q.world_only || q.remote_floor.is_some())
+                        || (!hidden_by_deleted_page(&*read, &row)?
+                            && !hidden_by_quarantine(&*read, &row)?
+                            && !crate::facts::hidden_by_rederive(&*read, &row)?
+                            && !hidden_by_withdrawal(
+                                &*read,
+                                &row,
+                                &mut crate::trust::withdrawals::LedgerCache::default(),
+                            )?))
                     && match &q.remote_floor {
                         Some(floor) => !floor_hides(&*read, &row, floor)?,
                         None => true,

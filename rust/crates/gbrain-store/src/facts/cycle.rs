@@ -585,6 +585,7 @@ impl Store {
                     &*read,
                     row,
                     &entity_page,
+                    true,
                     &mut owner_only,
                 )?
             {

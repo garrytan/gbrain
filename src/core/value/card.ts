@@ -15,7 +15,8 @@ import { OperationError, opError, type OperationContext } from '../ops/contract.
 import { withdrawalCoversFactSql } from '../access/member-facts.ts';
 import { isWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
-import { deletedPageProjectionHiddenSql, quarantinedProjectionHiddenSql, rederiveHiddenSql, WITHDRAWALS_READABLE_SQL } from '../eligibility/sql.ts';
+import { deletedPageProjectionHiddenSql, quarantinedProjectionHiddenSql, REDERIVE_READABLE_SQL, rederiveHiddenSql, WITHDRAWALS_READABLE_SQL } from '../eligibility/sql.ts';
+import { DERIVATION_INPUTS_READABLE_SQL, RENAME_TABLES_READABLE_SQL } from '../facts/provenance-slug-sql.ts';
 import { EMPTY_RESULT_MODE, RECALL_TELEMETRY_MODE, RERANK_GATE_TELEMETRY_MODE, SEARCH_OUTCOME_TELEMETRY_MODE } from '../search/telemetry.ts';
 
 export const VALUE_SCHEMA = 'gbrain.value';
@@ -93,8 +94,9 @@ async function linksRow(r: Reader): Promise<Measure> {
 async function factsRow(r: Reader): Promise<Measure> {
   const withdrawnCheck = isWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' });
   const withdrawn = 'CASE WHEN NOT ' + WITHDRAWALS_READABLE_SQL + ' THEN true WHEN EXISTS (SELECT 1 FROM fact_withdrawals LIMIT 1) THEN EXISTS (SELECT 1 FROM (SELECT gbrain_fact_fingerprint(f.fact) AS fp, gbrain_fact_fingerprint_v1(f.fact) AS fp_v1 OFFSET 0) fp WHERE ' + withdrawnCheck + ') ELSE false END';
+  const guardsReadableSql = `(${WITHDRAWALS_READABLE_SQL} AND ${REDERIVE_READABLE_SQL} AND ${DERIVATION_INPUTS_READABLE_SQL} AND ${RENAME_TABLES_READABLE_SQL})`;
   const [row] = await r.ctx.engine.executeRaw<{ withdrawals_readable: boolean; active: number | string; superseded: number | string; withdrawn: number | string }>(
-    'SELECT (' + WITHDRAWALS_READABLE_SQL + ') AS withdrawals_readable,'
+    'SELECT ' + guardsReadableSql + ' AS withdrawals_readable,'
     + ' count(*) FILTER (WHERE NOT wd AND live AND superseded_by IS NULL AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()))::int AS active,'
     + ' count(*) FILTER (WHERE NOT wd AND superseded_by IS NOT NULL)::int AS superseded, count(*) FILTER (WHERE wd)::int AS withdrawn'
     + ' FROM (SELECT f.superseded_by, f.expired_at, f.valid_until, ' + withdrawn + ' AS wd, (' + deletedPageProjectionHiddenSql('facts', 'f') + ' AND ' + quarantinedProjectionHiddenSql('facts', 'f') + ') AS live FROM facts f WHERE NOT ' + outcomeMarkerSql('f') + ' AND ' + rederiveHiddenSql('facts', 'f') + ') x', undefined, { jitOff: true });

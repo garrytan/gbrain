@@ -364,6 +364,7 @@ impl Store {
                     None,
                     None,
                     crate::owner_only::OwnerOnlyForm::Fn,
+                    false,
                     &mut owner_only,
                 )?
             {
@@ -571,6 +572,7 @@ impl Store {
                                 &*read,
                                 &r,
                                 &target,
+                                false,
                                 &mut owner_only,
                             )?
                         }

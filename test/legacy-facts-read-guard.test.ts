@@ -14,7 +14,7 @@ import { setOwner, setOwnerReadsRestricted } from '../src/core/access/owner.ts';
 import { bindCredential } from '../src/core/access/members.ts';
 import { applyApproved, previewApply, proposeRevision } from '../src/core/access/policy.ts';
 import { listUnattributedFacts } from '../src/core/review-lists.ts';
-import { factReadsToReadersOfSql, readersSourcedFactSql } from '../src/core/access/member-facts.ts';
+import { factOriginAllowedOnTargetSql, factReadsToReadersOfSql, readersSourcedFactSql } from '../src/core/access/member-facts.ts';
 import { quarantinedProvenanceFilterFragment } from '../src/core/quarantine.ts';
 import { evaluateAnswer, FACT_HASH_SQL } from '../src/core/questions/freshness.ts';
 import { legacyFactsReadGuardCheck, countLegacyGuardedFacts } from '../src/commands/doctor/checks/legacy-facts-read-guard.ts';
@@ -40,7 +40,11 @@ import { withWriteTrust } from '../src/core/persistence/context.ts';
 import { DEFAULT_WRITE_GATE_CONFIG } from '../src/core/write-gate.ts';
 import { renderFactsTable, replaceOrInsertFactsFence } from '../src/core/facts-fence.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
-import { restatedPrivateCopy } from '../src/core/trust/supersede-handlers.ts';
+import { guardRemoteForget, restatedPrivateCopy } from '../src/core/trust/supersede-handlers.ts';
+import { readForgetTarget } from '../src/core/persistence/forget-prepare.ts';
+import { checkEgress } from '../src/core/ai/decide/egress.ts';
+import { readDecideConfig } from '../src/core/ai/decide/config.ts';
+import { withEngineScope } from '../src/core/engine-scope.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 import { testBackends, requirePostgresTestDatabase } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -1843,46 +1847,46 @@ for (const backend of testBackends()) {
         expect(ooRelink.rows.some(r => r.id === Number(ooLoose.id))).toBe(true);
 
         // Visibility-widening guards recognize legitimate active world copies on owner-only & folder-ruled pages
-        await withWriteTrust(engine, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, async () => {
-          const ooPriv = await engine.insertFact({
+        await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, async () => {
+          const ooPriv = await tx.insertFact({
             entity_slug: 'people/bob-example',
             fact: 'PASS9_SAME_CLAIM_OO',
             source: 'manual',
             visibility: 'private',
           }, { source_id: 'oo-src' });
-          const ooWorld = await engine.insertFact({
+          const ooWorld = await tx.insertFact({
             entity_slug: 'people/bob-example',
             fact: 'PASS9_SAME_CLAIM_OO',
             source: 'manual',
             visibility: 'world',
           }, { source_id: 'oo-src' });
-          await engine.executeRaw(`UPDATE facts SET source_markdown_slug = 'people/bob-example' WHERE id IN ($1, $2)`, [Number(ooPriv.id), Number(ooWorld.id)]);
-        });
+          await tx.executeRaw(`UPDATE facts SET source_markdown_slug = 'people/bob-example' WHERE id IN ($1, $2)`, [Number(ooPriv.id), Number(ooWorld.id)]);
+        }));
         const restatedOo = await restatedPrivateCopy(engine, 'oo-src', 'PASS9_SAME_CLAIM_OO', 'people/bob-example', 'agent_written');
         expect(restatedOo).toBeNull();
-        const trustedOo = await withWriteTrust(engine, { tier: 'agent_written', origin: { channel: 'mcp:put_page' } }, () =>
-          engine.listTrustedPrivateCopies('oo-src', 'people/bob-example', [{ row_num: 1, fact: 'PASS9_SAME_CLAIM_OO', entity: 'people/bob-example' }]));
+        const trustedOo = await engine.transaction(tx => withWriteTrust(tx, { tier: 'agent_written', origin: { channel: 'mcp:put_page' } }, () =>
+          tx.listTrustedPrivateCopies('oo-src', 'people/bob-example', [{ row_num: 1, fact: 'PASS9_SAME_CLAIM_OO', entity: 'people/bob-example' }])));
         expect(trustedOo).toEqual([]);
 
-        await withWriteTrust(engine, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, async () => {
-          const fPriv = await engine.insertFact({
+        await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, async () => {
+          const fPriv = await tx.insertFact({
             entity_slug: 'team-a/notes',
             fact: 'PASS9_SAME_CLAIM_FOLDER',
             source: 'manual',
             visibility: 'private',
           }, { source_id: 'default' });
-          const fWorld = await engine.insertFact({
+          const fWorld = await tx.insertFact({
             entity_slug: 'team-a/notes',
             fact: 'PASS9_SAME_CLAIM_FOLDER',
             source: 'manual',
             visibility: 'world',
           }, { source_id: 'default' });
-          await engine.executeRaw(`UPDATE facts SET source_markdown_slug = 'team-a/notes' WHERE id IN ($1, $2)`, [Number(fPriv.id), Number(fWorld.id)]);
-        });
+          await tx.executeRaw(`UPDATE facts SET source_markdown_slug = 'team-a/notes' WHERE id IN ($1, $2)`, [Number(fPriv.id), Number(fWorld.id)]);
+        }));
         const restatedFolder = await restatedPrivateCopy(engine, 'default', 'PASS9_SAME_CLAIM_FOLDER', 'team-a/notes', 'agent_written');
         expect(restatedFolder).toBeNull();
-        const trustedFolder = await withWriteTrust(engine, { tier: 'agent_written', origin: { channel: 'mcp:put_page' } }, () =>
-          engine.listTrustedPrivateCopies('default', 'team-a/notes', [{ row_num: 1, fact: 'PASS9_SAME_CLAIM_FOLDER', entity: 'team-a/notes' }]));
+        const trustedFolder = await engine.transaction(tx => withWriteTrust(tx, { tier: 'agent_written', origin: { channel: 'mcp:put_page' } }, () =>
+          tx.listTrustedPrivateCopies('default', 'team-a/notes', [{ row_num: 1, fact: 'PASS9_SAME_CLAIM_FOLDER', entity: 'team-a/notes' }])));
         expect(trustedFolder).toEqual([]);
 
         // Doctor restricted_origin_fanned does not overcount a public-origin private fact narrowed onto memory/members/
@@ -1913,6 +1917,193 @@ for (const backend of testBackends()) {
         expect(afterDoc.restricted_origin_fanned).toBe(beforeDoc.restricted_origin_fanned);
       } finally {
         rmSync(tmp, { recursive: true, force: true });
+        await close();
+      }
+    });
+
+    test('Pass 10 guards: ownerOnlyWithinSql fail-closed polarity, private self-origin consolidation/trust-fence, owner-only dry-run redaction, forget-target alignment, and egress withdrawal filter', async () => {
+      const { engine, close } = await openBackend(backend);
+      try {
+        await engine.executeRaw(
+          `INSERT INTO sources (id, name, config) VALUES ('oo-p10', 'OwnerOnlyP10', '{"owner_only":true}'::jsonb) ON CONFLICT (id) DO UPDATE SET config = EXCLUDED.config`,
+        );
+        await engine.putPage('people/plain-p10', {
+          title: 'Plain P10',
+          type: 'person',
+          compiled_truth: 'Plain target page.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId: 'default' });
+        await engine.putPage('people/priv-self-p10', {
+          title: 'Private Self P10',
+          type: 'person',
+          compiled_truth: 'Private self page.',
+          timeline: '',
+          frontmatter: { visibility: 'private' },
+        }, { sourceId: 'default' });
+        await engine.putPage('people/oo-p10-entity', {
+          title: 'OO P10 Entity',
+          type: 'person',
+          compiled_truth: 'Owner-only entity page.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId: 'oo-p10' });
+
+        // 1. ownerOnlyWithinSql polarity: global closure mark must NOT approve plain target for owner-only fact
+        const ooFact = await engine.insertFact({
+          entity_slug: 'people/oo-p10-entity',
+          fact: 'P10_OO_SECRET_CLAIM_ALPHA',
+          source: 'manual',
+          visibility: 'world',
+        }, { source_id: 'oo-p10' });
+        await engine.executeRaw(`UPDATE facts SET source_markdown_slug = 'people/oo-p10-entity' WHERE id = $1`, [Number(ooFact.id)]);
+
+        const plainAllowedBefore = await withEngineScope(engine, () => engine.executeRaw<{ ok: boolean }>(
+          `SELECT ${factOriginAllowedOnTargetSql('f', 't')} AS ok FROM facts f, pages t WHERE f.id = $1 AND t.source_id = 'default' AND t.slug = 'people/plain-p10'`,
+          [Number(ooFact.id)],
+        ));
+        expect(plainAllowedBefore[0]?.ok).toBe(false);
+
+        await engine.executeRaw(`INSERT INTO owner_only_marks (row_table, row_id) VALUES ('*', 'unguarded') ON CONFLICT DO NOTHING`);
+        try {
+          const plainAllowedUnderClosure = await withEngineScope(engine, () => engine.executeRaw<{ ok: boolean }>(
+            `SELECT ${factOriginAllowedOnTargetSql('f', 't')} AS ok FROM facts f, pages t WHERE f.id = $1 AND t.source_id = 'default' AND t.slug = 'people/plain-p10'`,
+            [Number(ooFact.id)],
+          ));
+          expect(plainAllowedUnderClosure[0]?.ok).toBe(false);
+        } finally {
+          await engine.executeRaw(`DELETE FROM owner_only_marks WHERE row_table = '*' AND row_id = 'unguarded'`);
+        }
+
+        // 2. Private self-origin legacy world facts must NOT consolidate or waive trust fence
+        const [{ dim: embDimRaw }] = await engine.executeRaw<{ dim: number }>(
+          `SELECT atttypmod::int AS dim FROM pg_attribute WHERE attrelid = 'facts'::regclass AND attname = 'embedding'`,
+        );
+        const embDim = Number(embDimRaw) > 0 ? Number(embDimRaw) : 1536;
+        const unitVec = '[' + Array.from({ length: embDim }, (_, k) => (k === 0 ? '1' : '0')).join(',') + ']';
+        const privSelfIds: number[] = [];
+        await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, async () => {
+          const privCopy = await tx.insertFact({
+            entity_slug: 'people/priv-self-p10',
+            fact: 'P10_PRIV_SELF_TRUSTED_CLAIM',
+            source: 'manual',
+            visibility: 'private',
+          }, { source_id: 'default' });
+          await tx.executeRaw(`UPDATE facts SET source_markdown_slug = 'people/priv-self-p10' WHERE id = $1`, [Number(privCopy.id)]);
+          for (let i = 0; i < 3; i++) {
+            const w = await tx.insertFact({
+              entity_slug: 'people/priv-self-p10',
+              fact: 'P10_PRIV_SELF_TRUSTED_CLAIM',
+              source: 'manual',
+              visibility: 'world',
+            }, { source_id: 'default' });
+            await tx.executeRaw(
+              `UPDATE facts SET source_markdown_slug = 'people/priv-self-p10', embedding = $2::halfvec, embedding_model = 'test-embed', embedded_text_hash = md5(fact), valid_from = now() - (($3::int) || ' days')::interval WHERE id = $1`,
+              [Number(w.id), unitVec, 5 - i],
+            );
+            privSelfIds.push(Number(w.id));
+          }
+        }));
+        type DryRunClusters = { clusters?: Array<{ entity_slug: string; claim: string | null; members: Array<{ id: number; fact: string | null }> }> };
+        const consPriv = await runPhaseConsolidate(engine, {
+          sourceId: 'default',
+          minFactsPerBucket: 2,
+          minOldestAgeMs: 0,
+          dryRun: true,
+          remote: false,
+        });
+        expect(((consPriv.details as DryRunClusters | undefined)?.clusters ?? []).some(c => c.entity_slug === 'people/priv-self-p10')).toBe(false);
+        const consTargetRead = await readFacts(engine, 'default', privSelfIds, false, 'consolidation_target', 'people/priv-self-p10');
+        expect(consTargetRead.some(f => privSelfIds.includes(Number(f.id)))).toBe(false);
+        const restatedPrivSelf = await restatedPrivateCopy(engine, 'default', 'P10_PRIV_SELF_TRUSTED_CLAIM', 'people/priv-self-p10', 'agent_written');
+        expect(restatedPrivSelf).not.toBeNull();
+        const trustedPrivSelf = await engine.transaction(tx => withWriteTrust(tx, { tier: 'agent_written', origin: { channel: 'mcp:put_page' } }, () =>
+          tx.listTrustedPrivateCopies('default', 'people/priv-self-p10', [{ row_num: 1, fact: 'P10_PRIV_SELF_TRUSTED_CLAIM', entity: 'people/priv-self-p10' }])));
+        expect(trustedPrivSelf.length).toBe(1);
+
+        // 3. Dry-run consolidation on owner-only source redacts claim & member facts when remote !== false
+        for (let i = 0; i < 3; i++) {
+          const f = await engine.insertFact({
+            entity_slug: 'people/oo-p10-entity',
+            fact: 'P10_OO_CONSOLIDATE_SECRET_CLAIM',
+            source: 'manual',
+            visibility: 'world',
+          }, { source_id: 'oo-p10' });
+          await engine.executeRaw(
+            `UPDATE facts SET source_markdown_slug = 'people/oo-p10-entity', embedding = $2::halfvec, embedding_model = 'test-embed', embedded_text_hash = md5(fact), valid_from = now() - (($3::int) || ' days')::interval WHERE id = $1`,
+            [Number(f.id), unitVec, 5 - i],
+          );
+        }
+        const consOoRedacted = await runPhaseConsolidate(engine, {
+          sourceId: 'oo-p10',
+          minFactsPerBucket: 2,
+          minOldestAgeMs: 0,
+          clusterThreshold: 0.5,
+          dryRun: true,
+          remote: true,
+        });
+        const redactedClusters = (consOoRedacted.details as DryRunClusters | undefined)?.clusters ?? [];
+        expect(redactedClusters.length).toBeGreaterThanOrEqual(1);
+        for (const c of redactedClusters) {
+          expect(c.claim).toBeNull();
+          for (const m of c.members) expect(m.fact).toBeNull();
+        }
+        const consOoShown = await runPhaseConsolidate(engine, {
+          sourceId: 'oo-p10',
+          minFactsPerBucket: 2,
+          minOldestAgeMs: 0,
+          clusterThreshold: 0.5,
+          dryRun: true,
+          remote: false,
+        });
+        const shownClusters = (consOoShown.details as DryRunClusters | undefined)?.clusters ?? [];
+        expect(shownClusters.some(c => typeof c.claim === 'string' && c.claim.includes('P10_OO_CONSOLIDATE_SECRET_CLAIM'))).toBe(true);
+
+        // 4. readForgetTarget aligns with guardRemoteForget on withdrawn operator_curated facts
+        let wdOwnerFactId = 0;
+        await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, async () => {
+          const f = await tx.insertFact({
+            entity_slug: 'people/plain-p10',
+            fact: 'P10_WITHDRAWN_OWNER_FACT',
+            source: 'manual',
+            visibility: 'world',
+          }, { source_id: 'default' });
+          wdOwnerFactId = Number(f.id);
+        }));
+        await engine.executeRaw(
+          `INSERT INTO fact_withdrawals (source_id, visibility, fact_hash, subject, withdrawn_at)
+           VALUES ('default', 'world', gbrain_fact_fingerprint('P10_WITHDRAWN_OWNER_FACT'), 'people/plain-p10', now())
+           ON CONFLICT DO NOTHING`,
+        );
+        // guardRemoteForget does not file a proposal for a withdrawn fact
+        await expect(guardRemoteForget(engine, {
+          sourceId: 'default',
+          factId: wdOwnerFactId,
+          principal: { kind: 'oauth_client', id: 'remote-test' },
+          reason: 'test',
+          excludePrivate: true,
+        })).resolves.toBeUndefined();
+        // Remote readForgetTarget also returns null (no mismatch / no hidden-fact mutation)
+        expect(await readForgetTarget(engine, wdOwnerFactId, 'default', true, true)).toBeNull();
+        expect(await readForgetTarget(engine, wdOwnerFactId, 'default', true, false)).toBeNull();
+        // Trusted local CLI readForgetTarget still sees the row for ledger cleanup
+        expect(await readForgetTarget(engine, wdOwnerFactId, 'default', false, false)).not.toBeNull();
+
+        // 5. Egress check refuses withdrawn legacy world fact
+        const decideCfg = readDecideConfig({ 'decide.egress.typesafe.facts': 'allow', 'decide.egress.private': 'deny' });
+        const egressVerdict = await checkEgress(
+          engine,
+          decideCfg,
+          'typesafe:jev-latest',
+          {},
+          [{
+            id: 'q1',
+            prompt: 'Verify fact',
+            inputs: { f: { class: 'facts', source_id: 'default', fact_id: wdOwnerFactId, visibility: 'world' } },
+          }],
+        );
+        expect(egressVerdict.refused['q1']).toBe('egress_private_denied');
+      } finally {
         await close();
       }
     });

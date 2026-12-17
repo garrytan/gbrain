@@ -34,7 +34,7 @@ import { ruleCoversSql, validPrefix, validQualifiedRuleId } from '../access/fold
 import { holdingSlugSql } from '../facts-fence.ts';
 import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
 import { atomMovedOriginPrivateSql, atomOriginSlugsSql } from '../persistence/atom-origin.ts';
-import { ownerOnlyFactSql, ownerOnlyForm, ownerOnlyPageSql, ownerOnlySourceSql, ownerOnlySourcesPresent, ownerOnlyTakeSql, ownerOnlyTimelineSql, type OwnerOnlyForm } from '../access/owner-only.ts';
+import { OWNER_ONLY_READ_MODE_FN, ownerOnlyFactSql, ownerOnlyForm, ownerOnlyPageSql, ownerOnlySourceSql, ownerOnlySourcesPresent, ownerOnlyTakeSql, ownerOnlyTimelineSql, type OwnerOnlyForm } from '../access/owner-only.ts';
 import { factProvenanceOriginRuledSql, factProvenancePagesAllowedSql, factProvenanceSlugSql } from '../facts/provenance-slug-sql.ts';
 import { readConfigRows, type ConfigReader } from '../config-values.ts';
 
@@ -210,7 +210,7 @@ function namesReadersSql(alias: string): string {
  * parts lead with column tests (page_readers IS NULL, type) so the planner's
  * row estimate follows column statistics instead of a default guess.
  */
-function originAllowedSql(p: string): string {
+export function originAllowedSql(p: string): string {
   return `((${p}.type NOT IN ('atom', 'question', 'concept', 'event') AND NOT (${p}.frontmatter ? 'derived_from'))
     OR NOT gbrain_access_origin_restricted(${p}.id, ${p}.source_id, ${p}.type, ${p}.frontmatter))`;
 }
@@ -1014,16 +1014,7 @@ export function folderRestrictedSql(alias: string): string {
   return `(${alias}.folder_rule_ids IS NOT NULL OR gbrain_access_pending_covers(${alias}.source_id, ${alias}.slug) OR (SELECT gbrain_access_state_unreadable()))`;
 }
 
-/**
- * GST-3815: page row `p` reads to everyone who reads page row `t`, as SQL, for a derivation that copies text from `p`
- * onto `t` (enrich filling a page from other pages' facts, links and chunks). `p` is `t` itself, or: no privacy rule
- * hides it (privacyPartSql: visibility, aliases, pinned questions, lineage), no origin of it names readers, every reader
- * `t` names is one of its readers, every folder rule over it also covers `t`, no pending folder prefix covers it, and
- * it is owner-only only when `t` is. A `t` that names readers or sits under a folder rule admits labelled-only members,
- * who read only pages labelled for them (labelledOnlySql), so `p` must then name readers too, or sit under a rule of
- * `t`'s. Anything it cannot tell (readers not yet derived, unreadable access tables, owner-only lineage on a read with
- * no schema version) fails closed.
- */
+/** GST-3815: page `p` reads to every reader of `t` (for copying text from `p` onto `t`). Fails closed on unknown state. */
 export function pageReadsToReadersOfSql(p: string, t: string, requireLabelledMatch = true, prospective = false): string {
   const unlabelled = (a: string) => `(${a}.page_readers IS NULL AND NOT ${namesReadersSql(a)} AND ${a}.folder_rule_ids IS NULL)`;
   const readersWithin = `(${p}.page_readers IS NOT NULL AND ${t}.page_readers IS NOT NULL AND ${t}.page_readers <@ ${p}.page_readers)`;
@@ -1039,8 +1030,12 @@ export function pageReadsToReadersOfSql(p: string, t: string, requireLabelledMat
 /** GST-3815: row `alias` is owner-only only when page row `t` is; with no schema version the lineage is unknown, so any owner-only data refuses it. */
 function ownerOnlyWithinSql(rowSql: (alias: string, form: OwnerOnlyForm) => string, alias: string, t: string, prospective = false): string {
   const form = ownerOnlyForm(readSchemaVersion());
-  const targetOwnerOnly = prospective ? `(${ownerOnlyPageSql(t, form)} OR (${t}.id = -1 AND ${ownerOnlySourceSql(`${t}.source_id`)}))` : ownerOnlyPageSql(t, form);
-  return form === 'closed' ? `NOT ${rowSql(alias, form)}` : `(NOT ${rowSql(alias, form)} OR ${targetOwnerOnly})`;
+  if (form === 'closed') return `NOT ${rowSql(alias, form)}`;
+  const liveGuard = prospective ? `${t}.id <> -1 AND ` : '';
+  const targetOwnerOnly = form === 'mode'
+    ? `(${ownerOnlySourceSql(`${t}.source_id`)} OR (${liveGuard}(SELECT ${OWNER_ONLY_READ_MODE_FN}()) = 'exact' AND gbrain_owner_only_lineage_strict('pages', ${t}.id)))`
+    : ownerOnlySourceSql(`${t}.source_id`);
+  return `(NOT ${rowSql(alias, form)} OR ${targetOwnerOnly})`;
 }
 
 /** GST-3815: page row `t` names readers or sits under a folder rule, so labelled-only members may read it, as SQL. */

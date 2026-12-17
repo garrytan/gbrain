@@ -12,7 +12,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { OperationContext } from '../ops/contract.ts';
-import { currentCallerAccess, factWithinPageReadersSql, folderRestrictedSql, isDerivationPrivate, pageReadsToReadersOfSql, privateFactSources, privatePagesFilterForCaller, withFolderRestricted } from '../search/private-visibility.ts';
+import { currentCallerAccess, factWithinPageReadersSql, folderRestrictedSql, isDerivationPrivate, originAllowedSql, pageReadsToReadersOfSql, privacyPartSql, privateFactSources, privatePagesFilterForCaller, withFolderRestricted } from '../search/private-visibility.ts';
 import { factPagesOpenSql, factProvenanceSlugSql, unpagedFactSql } from '../facts/private-fact-pages.ts';
 import { factDerivationInputGuardSql, factRenamedOriginPageArmsSql } from '../facts/provenance-slug-sql.ts';
 import { ownedMemoryPageRowSql, unbackedEntitySql, withdrawalCoversRowSql, withdrawalReachedRowSql } from '../facts/withdrawal-schema.ts';
@@ -309,7 +309,7 @@ export function factReadsToReadersOfSql(f: string, t: string): string {
  * target page `t`, while blocking any origin that is private, narrower in `page_readers`/`folder_rule_ids`, pending-covered,
  * owner-only when `t` is not, or purged under a covering member/folder/pending rule.
  */
-export function factOriginAllowedOnTargetSql(f: string, t: string, opts?: { prospective?: boolean }): string {
+export function factOriginAllowedOnTargetSql(f: string, t: string, opts?: { prospective?: boolean; requireTargetNonPrivate?: boolean }): string {
   const prospective = opts?.prospective === true;
   const prov = factProvenanceSlugSql(f);
   const purgedSlugClosed = (slugExpr: string) =>
@@ -317,13 +317,16 @@ export function factOriginAllowedOnTargetSql(f: string, t: string, opts?: { pros
     + ` AND ((starts_with(${slugExpr}, '${MEMBER_PAGE_PREFIX}') AND ${t}.slug IS DISTINCT FROM ${slugExpr})`
     + ` OR (EXISTS (SELECT 1 FROM access_rules LIMIT 1) AND NOT COALESCE(gbrain_access_lineage_rules(${f}.source_id, gbrain_access_folder_rules(${f}.source_id, ${slugExpr})) <@ COALESCE(${t}.folder_rule_ids, ARRAY[]::text[]), true))`
     + ` OR (EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) AND gbrain_access_pending_covers(${f}.source_id, ${slugExpr}))))`;
+  const targetNonPrivate = opts?.requireTargetNonPrivate === true
+    ? ` AND (${prospective ? `${t}.id = -1 OR ` : ''}(${privacyPartSql(t)} AND ${originAllowedSql(t)}))`
+    : '';
   const pageOk = (p: string) => pageReadsToReadersOfSql(p, t, false, prospective);
   const renamedPageArms = factRenamedOriginPageArmsSql(f, 'fact_page', `NOT ${pageOk('fact_page')}`, 'fo_rn');
   const renamedPurgedArms = [
     `SELECT 1 FROM slug_aliases fo_rna WHERE EXISTS (SELECT 1 FROM slug_aliases fo_rna_any LIMIT 1) AND fo_rna.source_id = ${f}.source_id AND fo_rna.alias_slug = ${prov} AND ${purgedSlugClosed('fo_rna.canonical_slug')}`,
     `SELECT 1 FROM slug_rename_history fo_rnh WHERE EXISTS (SELECT 1 FROM slug_rename_history fo_rnh_any LIMIT 1) AND fo_rnh.source_id = ${f}.source_id AND fo_rnh.old_slug = ${prov} AND ${purgedSlugClosed('fo_rnh.new_slug')}`,
   ];
-  return `(NOT (SELECT gbrain_access_state_unreadable()) AND ${factWithinPageReadersSql(f, t, false, prospective)} AND NOT EXISTS (SELECT 1 FROM pages fact_page
+  return `(NOT (SELECT gbrain_access_state_unreadable())${targetNonPrivate} AND ${factWithinPageReadersSql(f, t, false, prospective)} AND NOT EXISTS (SELECT 1 FROM pages fact_page
     WHERE fact_page.source_id = ${f}.source_id AND fact_page.slug IN (${f}.source_markdown_slug, ${prov})
       AND NOT ${pageOk('fact_page')})`
     + ` AND NOT EXISTS (${[...renamedPageArms, ...renamedPurgedArms].join(' UNION ALL ')})`
@@ -338,17 +341,23 @@ export function factOriginAllowedOnTargetSql(f: string, t: string, opts?: { pros
  * is itself an owner-only source.
  */
 export function factOriginAllowedInSourceSql(f: string): string {
-  return `EXISTS (SELECT 1 FROM (SELECT -1::integer AS id, ${f}.source_id, ''::text AS slug, NULL::text[] AS page_readers, '{}'::jsonb AS frontmatter, NULL::text[] AS folder_rule_ids) fo_src WHERE ${factOriginAllowedOnTargetSql(f, 'fo_src', { prospective: true })})`;
+  return `EXISTS (SELECT 1 FROM (SELECT -1::integer AS id, ${f}.source_id, ''::text AS slug, 'note'::text AS type, NULL::text[] AS page_readers, '{}'::jsonb AS frontmatter, NULL::text[] AS folder_rule_ids) fo_src WHERE ${factOriginAllowedOnTargetSql(f, 'fo_src', { prospective: true })})`;
 }
 
 /**
  * Fact `f`'s origin is allowed on the live page at `slugExpr` in `f.source_id`, or when no live page exists there
  * (or `slugExpr` is NULL), on a prospective page at `slugExpr` (inheriting folder rules when `inheritFolderRules` is true)
- * or at source level.
+ * or at source level (`slug = ''`, keeping purged member pages closed).
  */
-export function factOriginAllowedOnSlugSql(f: string, slugExpr: string, inheritFolderRules = false): string {
+export function factOriginAllowedOnSlugSql(
+  f: string,
+  slugExpr: string,
+  inheritFolderRules = false,
+  opts?: { requireTargetNonPrivate?: boolean },
+): string {
   const folderExpr = inheritFolderRules ? `gbrain_access_folder_rules(${f}.source_id, ${slugExpr})` : 'NULL::text[]';
-  return `EXISTS (SELECT 1 FROM (SELECT p.id, p.source_id, p.slug, p.page_readers, p.frontmatter, p.folder_rule_ids FROM pages p WHERE p.source_id = ${f}.source_id AND p.slug = ${slugExpr} AND p.deleted_at IS NULL UNION ALL SELECT -1::integer, ${f}.source_id, COALESCE(${slugExpr}, '')::text, NULL::text[], '{}'::jsonb, ${folderExpr} WHERE ${slugExpr} IS NULL OR NOT EXISTS (SELECT 1 FROM pages p2 WHERE p2.source_id = ${f}.source_id AND p2.slug = ${slugExpr} AND p2.deleted_at IS NULL)) fo_tp WHERE ${factOriginAllowedOnTargetSql(f, 'fo_tp', { prospective: true })})`;
+  const missingSlugExpr = inheritFolderRules ? `COALESCE(${slugExpr}, '')::text` : `''::text`;
+  return `EXISTS (SELECT 1 FROM (SELECT p.id, p.source_id, p.slug, p.type, p.page_readers, p.frontmatter, p.folder_rule_ids FROM pages p WHERE p.source_id = ${f}.source_id AND p.slug = ${slugExpr} AND p.deleted_at IS NULL UNION ALL SELECT -1::integer, ${f}.source_id, ${missingSlugExpr}, 'note'::text, NULL::text[], '{}'::jsonb, ${folderExpr} WHERE ${slugExpr} IS NULL OR NOT EXISTS (SELECT 1 FROM pages p2 WHERE p2.source_id = ${f}.source_id AND p2.slug = ${slugExpr} AND p2.deleted_at IS NULL)) fo_tp WHERE ${factOriginAllowedOnTargetSql(f, 'fo_tp', { prospective: true, requireTargetNonPrivate: opts?.requireTargetNonPrivate })})`;
 }
 
 /**
