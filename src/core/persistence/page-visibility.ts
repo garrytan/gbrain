@@ -1,6 +1,5 @@
 import { OperationError, opError } from '../ops/contract.ts';
 import { callerAccessAllowedSql, callerIdentities, currentCallerAccess, labelledOnlyForSql, OWNER_MEMBER_KEY, privacyPartSql, privatePagesFilterForCaller, readHonorAliases, readPolicyFragment, readRemotePolicyNow, resolveExcludePrivatePages, withCallerAccess, type CallerAccess } from '../search/private-visibility.ts';
-import { grantFromClient, grantFromRow, grantFromTokenRow, privatePagesSources } from '../grants/model.ts';
 import { anyLabelledOnlyMember, labelledOnlyFor } from '../access/labelled-only.ts';
 import { hostFix } from '../ops/op-fix.ts';
 import { parseMarkdown } from '../markdown.ts';
@@ -365,8 +364,8 @@ export async function storedOwnerWrite(engine: FenceEngine, authority: WriteAuth
 /**
  * Live CallerAccess re-resolved from a stored remote write's authority for own-member-page target checks
  * (forget preparation/validation and remember preparation/validation). Honors live member identity, groups,
- * folder rules, pending coverage, owner status, and private_pages grants while failing closed on revoked or
- * unreadable credentials.
+ * folder rules, pending coverage, and owner status while failing closed on revoked or unreadable credentials
+ * and keeping privateReadableSources empty (matching dispatch.ts mutating-op stripping).
  */
 export async function storedMemberCallerAccess(
   engine: BrainEngine,
@@ -377,24 +376,8 @@ export async function storedMemberCallerAccess(
     writerReadPolicy(engine, authority, true),
     storedOwnerSpeaksForItself(engine, authority),
   ]);
-  let privateReadableSources: string[] = [];
   const singleOrNoAudience = !authority.actingFor
     || (Array.isArray(authority.actingFor) && authority.actingFor.length === 1 && authority.actingFor[0]!.startsWith('member:'));
-  const liveSingleIdentity = policy.identities.length === 1 && policy.identities[0]!.length > 0;
-  if (!owner && singleOrNoAudience && liveSingleIdentity && !authority.restrictedNamespace) {
-    if (authority.principal.kind === 'legacy_token') {
-      const row = await engine.readAccessTokenWriteGrant(authority.principal.id);
-      if (row && row.revoked_at == null) {
-        const grant = grantFromTokenRow(row);
-        if (!grant.permissionsMalformed) privateReadableSources = privatePagesSources(grant);
-      }
-    } else if (authority.principal.kind === 'oauth_client') {
-      const row = await engine.readOauthClient(authority.principal.id);
-      if (row && row.deleted_at == null) {
-        privateReadableSources = privatePagesSources(grantFromClient(grantFromRow(row as unknown as Record<string, unknown>)));
-      }
-    }
-  }
   return {
     identity: policy.identities.length === 1 ? policy.identities[0]! : [],
     audienceIdentities: policy.identities.length > 1 ? policy.identities : [],
@@ -402,7 +385,7 @@ export async function storedMemberCallerAccess(
     folderCoverage: policy.folderCoverage,
     owner,
     hidePrivate: (excludePrivate || authority.excludePrivate === true || !singleOrNoAudience) && !owner,
-    privateReadableSources,
+    privateReadableSources: [],
     restricted: true,
     labelledOnly: policy.labelledOnly,
   };

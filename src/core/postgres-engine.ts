@@ -1,4 +1,6 @@
 import * as SegmentedWritesSql from './engine-sql/segmented-writes.ts';
+import { withEngineScope } from './engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from './migrate-pending.ts';
 import * as segmentedWritesImpl from './engine-sql/segmented-writes.ts';
 import * as catalogIdentityImpl from './engine-sql/shared-catalog-identity.ts';
 import * as originHoldDeleteImpl from './engine-sql/origin-hold-delete.ts';
@@ -610,8 +612,16 @@ export class PostgresEngine implements BrainEngine {
   private engineSqlRead<T>(fn: (exec: SqlExecutor) => Promise<T>): Promise<T> {
     return this._pageTransaction || (readDeadline() === undefined && !readDeadlineSignal()) ? fn(refuseWrites(refuseAborted(this.engineSql))) : this.preparationRead(fn);
   }
-  listHeldFenceCells(keys: readonly cliReadsOpsImpl.HeldFenceCellKey[]) { return cliReadsOpsImpl.listHeldFenceCells(this.executeRaw.bind(this), keys); }
-  readFenceOverlayRows(page: { sourceId: string; slug: string }, incoming: readonly cliReadsOpsImpl.FenceOverlayIncomingRow[], opts: { hideHeld: boolean }) { return this.ownRawRead(raw => cliReadsOpsImpl.readFenceOverlayRows(raw.executeRaw.bind(raw), page, incoming, opts)); } // a preparation's read: ends at its deadline (TYPED_PREPARATION_READS)
+  async listHeldFenceCells(keys: readonly cliReadsOpsImpl.HeldFenceCellKey[]) {
+    if (schemaVersionSeen(this) === undefined) await recordSchemaVersionIfKnown(this);
+    return withEngineScope(this, () => cliReadsOpsImpl.listHeldFenceCells(this.executeRaw.bind(this), keys));
+  }
+  async readFenceOverlayRows(page: { sourceId: string; slug: string }, incoming: readonly cliReadsOpsImpl.FenceOverlayIncomingRow[], opts: { hideHeld: boolean }) {
+    if (opts.hideHeld && schemaVersionSeen(this) === undefined) await recordSchemaVersionIfKnown(this);
+    return opts.hideHeld
+      ? withEngineScope(this, () => this.ownRawRead(raw => cliReadsOpsImpl.readFenceOverlayRows(raw.executeRaw.bind(raw), page, incoming, opts)))
+      : this.ownRawRead(raw => cliReadsOpsImpl.readFenceOverlayRows(raw.executeRaw.bind(raw), page, incoming, opts));
+  } // a preparation's read: ends at its deadline (TYPED_PREPARATION_READS)
   readLiveStoredBody(sourceId: string, slug: string, lock = false) { return lock ? factsCycleImpl.readLiveStoredBody(this.executeRaw.bind(this), sourceId, slug, lock) : this.ownRawRead(raw => factsCycleImpl.readLiveStoredBody(raw.executeRaw.bind(raw), sourceId, slug, lock)); } // a locking read keeps the caller's transaction; the plain read ends at a preparation's deadline
   countFactFingerprintLeftovers(sourceId: string, factHash: string, visibility: string, subject: string) { return factsPurgeImpl.countFactFingerprintLeftovers(this.executeRaw.bind(this), sourceId, factHash, visibility, subject); }
   loadPurgeTarget(id: number, sourceId: string) { return factsPurgeImpl.loadPurgeTarget(this.executeRaw.bind(this), id, sourceId); }

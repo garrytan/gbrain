@@ -569,6 +569,39 @@ pub(crate) fn fact_provenance_slugs(read: &dyn KvRead, row: &FactRecord) -> Resu
     }
 }
 
+/// `factPageReasons` derivation_inputs check: true when any recorded `pages` derivation input of
+/// `fact_id` is unparseable, missing (purged), soft-deleted, a member page, quarantined, or
+/// derivation-private (fail closed).
+pub(crate) fn derivation_inputs_keep_private(read: &dyn KvRead, fact_id: u64) -> Result<bool> {
+    for (table, input_id) in crate::generations::inputs_of(read, "facts", &fact_id.to_string())? {
+        if table != "pages" {
+            continue;
+        }
+        if input_id.is_empty()
+            || input_id.len() > 18
+            || !input_id.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Ok(true);
+        }
+        let Ok(page_id) = input_id.parse::<u64>() else {
+            return Ok(true);
+        };
+        match read_page_by_id(read, page_id)? {
+            None => return Ok(true),
+            Some(page)
+                if page.deleted_at_us.is_some()
+                    || page.slug.starts_with(super::MEMBER_PAGE_PREFIX)
+                    || page.frontmatter.contains_key(super::QUARANTINE_KEY)
+                    || super::repair::derivation_private(read, &page, false)? =>
+            {
+                return Ok(true);
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn fact_derivation_input_pages(
     read: &dyn KvRead,
     fact_id: u64,
@@ -4733,5 +4766,98 @@ mod tests {
             })).unwrap())
             .unwrap();
         assert_eq!(restated_bare.len(), 1);
+
+        // (10) Pass 18: held_cells does not release privacy hold when sibling world row has restricted/private origin
+        store
+            .insert_facts(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "rows": [
+                        {
+                            "entity_slug": "people/plain-p13",
+                            "source_markdown_slug": "people/plain-p13",
+                            "fact": "RUST_P18_HELD_CLAIM",
+                            "source": "manual",
+                            "visibility": "private",
+                            "row_num": 50,
+                        },
+                        {
+                            "entity_slug": "people/plain-p13",
+                            "source_markdown_slug": "people/plain-p13",
+                            "fact": "RUST_P18_HELD_CLAIM",
+                            "source": "mcp:put_page",
+                            "source_session": "put_page:people/private-p13",
+                            "visibility": "world",
+                            "row_num": 51,
+                        },
+                    ],
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let held_cells = store
+            .list_held_fence_cells(&serde_json::from_value(json!({
+                "keys": [{
+                    "sourceId": "default",
+                    "slug": "people/plain-p13",
+                    "rowNum": 51,
+                    "claim": "RUST_P18_HELD_CLAIM",
+                    "partial": false,
+                }],
+                "member": null,
+                "grantSources": [],
+            })).unwrap())
+            .unwrap();
+        assert_eq!(held_cells.len(), 1);
+
+        // (11) Pass 18: private fact whose private origin is recorded only in derivation_inputs stays held under private_facts grant
+        let priv_page_id = {
+            let r = store.read().unwrap();
+            crate::pages::read_page(&*r, "default", "people/private-p13")
+                .unwrap()
+                .unwrap()
+                .id
+        };
+        let di_priv_fact_id = store
+            .insert_facts(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "rows": [{
+                        "entity_slug": "people/plain-p13",
+                        "source_markdown_slug": "people/plain-p13",
+                        "fact": "RUST_P18_DI_ONLY_PRIVATE",
+                        "source": "manual",
+                        "visibility": "private",
+                        "row_num": 52,
+                    }],
+                }))
+                .unwrap(),
+            )
+            .unwrap()["ids"][0]
+            .as_i64()
+            .unwrap();
+        store
+            .record_derivation_inputs(
+                &serde_json::from_value(json!({
+                    "derived": { "table": "facts", "id": di_priv_fact_id.to_string() },
+                    "inputs": [{ "table": "pages", "id": priv_page_id.to_string() }],
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let held_di = store
+            .list_held_fence_cells(&serde_json::from_value(json!({
+                "keys": [{
+                    "sourceId": "default",
+                    "slug": "people/plain-p13",
+                    "rowNum": 52,
+                    "claim": "RUST_P18_DI_ONLY_PRIVATE",
+                    "partial": false,
+                }],
+                "member": null,
+                "grantSources": ["default"],
+            })).unwrap())
+            .unwrap();
+        assert_eq!(held_di.len(), 1);
     }
 }

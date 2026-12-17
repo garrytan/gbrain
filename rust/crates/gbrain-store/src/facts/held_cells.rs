@@ -167,7 +167,7 @@ fn grant_admits(read: &dyn KvRead, sources: &[String], row: &FactRecord) -> Resu
     {
         return Ok(false);
     }
-    Ok(true)
+    Ok(!super::privacy::derivation_inputs_keep_private(read, row.id)?)
 }
 
 /// `memberFactAdmitSql(row)`: a private fact on a page `member` admits whose origin passes on that page.
@@ -218,6 +218,7 @@ pub(super) fn live_rows(
     input: &HeldFenceCellsInput,
     source: &str,
     slug: &str,
+    now_us: i64,
 ) -> Result<Vec<LiveRow>> {
     let admitted_page = member_admitted_page(read, input.member.as_ref(), source, slug)?;
     let owner_only_form = input
@@ -227,6 +228,7 @@ pub(super) fn live_rows(
             m.policy.owner_only
         });
     let mut owner_only = super::privacy::OwnerOnlyCache::default();
+    let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
     let mut live = Vec::new();
     for row in page_rows(read, source, slug)? {
         if row.expired_at_us.is_some() {
@@ -246,15 +248,37 @@ pub(super) fn live_rows(
                 None => false,
             };
         let admitted = row.visibility != "world" && (member_ok || granted(read, input, &row)?);
-        live.push(LiveRow { row, admitted });
+        let world_eligible = row.visibility == "world"
+            && row.valid_until_us.is_none_or(|until| until > now_us)
+            && !super::hidden_by_deleted_page(read, &row)?
+            && !super::hidden_by_quarantine(read, &row)?
+            && !super::hidden_by_rederive(read, &row)?
+            && !super::hidden_by_withdrawal(read, &row, &mut withdrawals)?
+            && super::privacy::fact_origin_allowed_on_target_full(
+                read,
+                &row,
+                None,
+                None,
+                owner_only_form,
+                false,
+                true,
+                &mut owner_only,
+            )?;
+        live.push(LiveRow {
+            row,
+            admitted,
+            world_eligible,
+        });
     }
     Ok(live)
 }
 
-/// A live fact of the page as `heldRowSql` reads it: the row and whether the caller's reads admit it.
+/// A live fact of the page as `heldRowSql` reads it: the row, whether the caller's reads admit it,
+/// and (for world rows) whether the row is eligible and origin/entity-allowed to release a hold.
 pub(super) struct LiveRow {
     pub(super) row: FactRecord,
     pub(super) admitted: bool,
+    pub(super) world_eligible: bool,
 }
 
 /// `heldRowSql` over the page's live rows. The fence overlay (`fence_overlay.rs`) passes rows no caller admits.
@@ -269,7 +293,7 @@ pub(super) fn held(rows: &[LiveRow], key: &HeldFenceCellKey, row_num: i32) -> bo
             .any(|r| states(&r.row, key))
             && !rows
                 .iter()
-                .any(|r| r.row.visibility == "world" && states(&r.row, key)))
+                .any(|r| r.row.visibility == "world" && r.world_eligible && states(&r.row, key)))
 }
 
 impl Store {
@@ -304,9 +328,10 @@ impl Store {
         let mut out = Vec::new();
         for (key, row_num) in checked {
             let page = (key.source_id.as_str(), key.slug.as_str());
+            let now_us = self.env.now_micros();
             let live = match pages.entry(page) {
                 Entry::Occupied(e) => e.into_mut(),
-                Entry::Vacant(e) => e.insert(live_rows(&*read, input, page.0, page.1)?),
+                Entry::Vacant(e) => e.insert(live_rows(&*read, input, page.0, page.1, now_us)?),
             };
             if !held(live, key, row_num) {
                 continue;

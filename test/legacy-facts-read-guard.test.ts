@@ -2594,6 +2594,11 @@ for (const backend of testBackends()) {
           restrictedNamespace: true,
         }, true);
         expect(storedRestrictedNs.privateReadableSources).toEqual([]);
+        const storedEnabledWrite = await storedMemberCallerAccess(engine, {
+          ...disabledAuth,
+          principal: { kind: 'legacy_token' as const, id: enabledTok!.id },
+        }, true);
+        expect(storedEnabledWrite.privateReadableSources).toEqual([]);
 
         // (3) Non-ownPage readForgetTarget & guardRemoteForget hide world fact on public page whose entity_slug is visibility:private
         const privEntWorld = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
@@ -2779,6 +2784,70 @@ for (const backend of testBackends()) {
           }, { source_id: 'default' })));
         await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'people/plain-p10' WHERE id = $1", [Number(bareBobFact.id)]);
         expect(await ownerReachesFact(engine, Number(bareBobFact.id), 'default', { identity: ['member:owner-example'], satisfied: [] })).toBe(false);
+
+        // (10) Pass 18: heldRowSql / listHeldFenceCells / readFenceOverlayRows do not release hold on guarded world sibling
+        const heldPair = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, async () => {
+          const hc = await tx.insertFact({
+            entity_slug: 'people/plain-p10',
+            fact: 'P18_HELD_CELL_CLAIM',
+            source: 'manual',
+            visibility: 'private',
+          }, { source_id: 'default' });
+          const hw = await tx.insertFact({
+            entity_slug: 'people/plain-p10',
+            fact: 'P18_HELD_CELL_CLAIM',
+            source: 'mcp:put_page',
+            source_session: 'put_page:notes/p12-secret-entity',
+            visibility: 'world',
+          }, { source_id: 'default' });
+          return { hc: Number(hc.id), hw: Number(hw.id) };
+        }));
+        await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'people/plain-p10', row_num = 50 WHERE id = $1", [heldPair.hc]);
+        await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'people/plain-p10', row_num = 51 WHERE id = $1", [heldPair.hw]);
+        const heldCells = await engine.listHeldFenceCells([{
+          sourceId: 'default',
+          slug: 'people/plain-p10',
+          rowNum: 51,
+          claim: 'P18_HELD_CELL_CLAIM',
+          partial: false,
+        }]);
+        expect(heldCells.length).toBe(1);
+        const overlayRows = await engine.readFenceOverlayRows(
+          { sourceId: 'default', slug: 'people/plain-p10' },
+          [{ row_num: 51, claim: 'P18_HELD_CELL_CLAIM', visibility: 'world', fp: null }],
+          { hideHeld: true },
+        );
+        expect(overlayRows[0]?.narrower).toBe(true);
+
+        // (11) Pass 18: private fact whose private origin is recorded only in derivation_inputs stays held under private_facts grant
+        const [privOriginPage] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE source_id = 'default' AND slug = 'notes/p12-secret-entity'");
+        const diOnlyFact = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
+          tx.insertFact({
+            entity_slug: 'people/plain-p10',
+            fact: 'P18_DI_ONLY_PRIVATE_CLAIM',
+            source: 'manual',
+            visibility: 'private',
+          }, { source_id: 'default' })));
+        await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'people/plain-p10', row_num = 52 WHERE id = $1", [Number(diOnlyFact.id)]);
+        await engine.executeRaw(
+          "INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id) VALUES ('facts', $1, 'pages', $2)",
+          [String(Number(diOnlyFact.id)), String(Number(privOriginPage!.id))],
+        );
+        await withCallerAccess({
+          identity: ['member:alice-example'],
+          hidePrivate: true,
+          restricted: true,
+          privateFactSources: ['default'],
+        }, async () => {
+          const heldDi = await engine.listHeldFenceCells([{
+            sourceId: 'default',
+            slug: 'people/plain-p10',
+            rowNum: 52,
+            claim: 'P18_DI_ONLY_PRIVATE_CLAIM',
+            partial: false,
+          }]);
+          expect(heldDi.length).toBe(1);
+        });
       } finally {
         await close();
       }
