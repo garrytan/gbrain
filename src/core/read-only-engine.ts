@@ -96,6 +96,7 @@ const SAFE_LIFECYCLE_MEMBERS: ReadonlySet<string> = new Set([
   'batchRetry',
   'beginSnapshotRead',
   'setLocalStatementTimeout',
+  'setPurgeProbeTimeout',
   'keywordStatementTimeoutSetting',
   'vectorIterativeScanSupported',
   'explainVectorSearch',
@@ -470,6 +471,17 @@ export function createReadOnlyEngine(
             fail(prop, reason, opts, 'trigger installation is disallowed in read-only mode');
           }
           return Reflect.apply(fn, target, [triggerOpts]);
+        };
+      }
+
+      if (prop === 'purgeDeletedPages') {
+        const fn = Reflect.get(target, prop, target);
+        if (typeof fn !== 'function') return fn;
+        return (olderThanHours: number, purgeOpts?: { dryRun?: boolean; excludeIds?: number[]; onlyIds?: number[] }) => {
+          if (purgeOpts?.dryRun !== true) {
+            fail(prop, reason, opts, 'purgeDeletedPages requires dryRun: true in read-only mode');
+          }
+          return Reflect.apply(fn, target, [olderThanHours, purgeOpts]);
         };
       }
 

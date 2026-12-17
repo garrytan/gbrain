@@ -20,9 +20,14 @@ export const isBooleanLiteral = (tok: string | undefined): boolean =>
   tok === 'true' || tok === 'false';
 
 export function hasDryRunFlag(args: readonly string[]): boolean {
-  return args.some((arg, i) => {
-    const flag = /^--dry[-_]?run(?:=(.*))?$/is.exec(arg);
-    return flag !== null && (flag[1] ?? args[i + 1]) !== 'false';
+  const end = args.indexOf('--');
+  const scoped = end >= 0 ? args.slice(0, end) : args;
+  return scoped.some((arg, i) => {
+    const flag = /^--dry[-_]?run(?:=(.*))?$/i.exec(arg);
+    if (flag === null) return false;
+    const explicit = flag[1];
+    if (explicit !== undefined) return explicit.toLowerCase() !== 'false' && explicit !== '0';
+    return scoped[i + 1]?.toLowerCase() !== 'false';
   });
 }
 

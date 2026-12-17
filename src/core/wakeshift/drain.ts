@@ -38,6 +38,7 @@ import { CRON_FINISHED, JOB_FINISHED, WRITE_SETTLED, cronMarker, cronWake, jobMa
 import { operatorTerms, termsAccepted, type OperatorTerms } from './terms.ts';
 import { ingestCronSpool } from './spool.ts';
 import { managedFilesystemDatastorePath } from '../persistence/filesystem-guard.ts';
+import { isReadOnlyEngine } from '../read-only-engine.ts';
 
 export const WAKE_RETRY_SCHEDULE_S = [30, 120, 480, 1800] as const;
 export const WAKE_MAX_ATTEMPTS = 5;
@@ -329,6 +330,7 @@ async function drainForgets(engine: BrainEngine, api: WakeshiftApi, report: Drai
  */
 export async function drainWakes(engine: BrainEngine, opts: { ids?: number[]; runtime?: WakeshiftRuntime } = {}): Promise<DrainReport> {
   const report: DrainReport = { delivered: 0, retried: 0, dead: 0, ended: 0 };
+  if (isReadOnlyEngine(engine)) return { ...report, skipped: 'off' };
   const runtime = opts.runtime ?? wakeshiftRuntime();
   if (!runtime) return { ...report, skipped: 'off' };
   const { api } = runtime;
@@ -367,6 +369,7 @@ export async function drainWakesUntilIdle(engine: BrainEngine): Promise<DrainRep
 
 /** The 5 s drainer timer for a long-lived process (serve, worker). Never throws, never keeps the process alive; logs each distinct failure once to stderr. */
 export function startWakeDrain(engine: BrainEngine, opts: { intervalMs?: number; onError?: (e: unknown) => void } = {}): { stop(): void } {
+  if (isReadOnlyEngine(engine)) return { stop() {} };
   const logged = new Set<string>();
   const onError = opts.onError ?? ((e: unknown) => {
     const message = e instanceof Error ? e.message : String(e);

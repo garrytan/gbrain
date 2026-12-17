@@ -346,6 +346,10 @@ export class BrainRegistry {
     if (resolved === HOST_BRAIN_ID) return this.getDefaultBrain(opts);
 
     const ro = opts?.readOnly === true;
+    if (ro) {
+      const existingRw = this.handles.get(resolved);
+      if (existingRw) return this.wrapReadOnlyHandle(existingRw, opts);
+    }
     const cache = ro ? this.readOnlyHandles : this.handles;
     const inflightMap = ro ? this.pendingReadOnly : this.pending;
     const cached = cache.get(resolved);
@@ -376,6 +380,7 @@ export class BrainRegistry {
    */
   async getDefaultBrain(opts?: { closingWaitCapMs?: number; readOnly?: boolean; allowPreviewApprovalWrite?: boolean }): Promise<BrainHandle> {
     if (opts?.readOnly === true) {
+      if (this.hostHandle) return this.wrapReadOnlyHandle(this.hostHandle, opts);
       if (this.readOnlyHostHandle) return this.wrapReadOnlyHandle(this.readOnlyHostHandle, opts);
       if (this.pendingReadOnlyHost) return this.wrapReadOnlyHandle(await this.pendingReadOnlyHost, opts);
       this.pendingReadOnlyHost = this.initHostBrain(opts);

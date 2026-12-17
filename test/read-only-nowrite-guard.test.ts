@@ -43,6 +43,9 @@ import {
   wasPreviewApprovalSuppressed,
 } from '../src/core/read-only-engine.ts';
 import { hasCliPreviewOrDryRunFlag, isCliReadOnlyConnect, withCliReadOnlyConnectOpts } from '../src/core/cli-read-only.ts';
+import { hasDryRunFlag } from '../src/core/op-flag-tokens.ts';
+import { selectPurgeCandidates } from '../src/core/persistence/purge-deleted.ts';
+import { writeLastKnown } from '../src/commands/doctor/last-known.ts';
 import { WRITE_MEMBERS } from '../src/core/rust-engine/member-access.ts';
 import { runFenceCensus } from '../src/core/fence-repair/census.ts';
 import { clearCandidateParts, readCandidateRecords, upsertCandidatePart, withReadOnlyCensusScope } from '../src/core/fence-repair/census-store.ts';
@@ -96,7 +99,7 @@ function sampleParamsForOp(op: Operation): Record<string, unknown> {
     restore_page: { slug: 'notes/seed-sample' },
     purge_deleted_pages: {},
     capture: { slug: 'notes/capture-probe', content: 'Synthetic capture text.' },
-    edit_page: { slug: 'notes/seed-sample', expected_revision: 'rev-1', edits: [{ old_str: 'Seed', new_str: 'Edited' }] },
+    edit_page: { slug: 'notes/seed-sample', expected_revision: 'rev-1', edits: [{ old_text: 'Seed', new_text: 'Edited' }] },
     append_page: { slug: 'notes/seed-sample', text: 'Appended line.', request_id: '00000000-0000-0000-0000-000000000010' },
     put_pages: { request_id: '00000000-0000-0000-0000-000000000011', pages: [{ slug: 'notes/batch-probe', content: '# Batch\n\nBody' }] },
     begin_page_upload: { slug: 'notes/upload-probe', mode: 'create', total_bytes: 12, sha256: '0'.repeat(64), request_id: '00000000-0000-0000-0000-000000000012' },
@@ -208,7 +211,7 @@ describe('shared read-only engine member & SQL classification', () => {
     for (const member of Object.keys(WRITE_MAP)) {
       expect([member, classifyReadOnlyEngineMember(member)]).toEqual([member, 'blocked']);
     }
-    const safeTxReadHelpers = new Set(['beginSnapshotRead', 'setLocalStatementTimeout']);
+    const safeTxReadHelpers = new Set(['beginSnapshotRead', 'setLocalStatementTimeout', 'setPurgeProbeTimeout']);
     for (const member of UNMAPPED_WRITE_MEMBERS) {
       if (safeTxReadHelpers.has(member)) continue;
       expect([member, classifyReadOnlyEngineMember(member)]).toEqual([member, 'blocked']);
@@ -346,6 +349,10 @@ describe('shared read-only engine member & SQL classification', () => {
     expect(hasCliPreviewOrDryRunFlag(['--remediation-plan'])).toBe(true);
     expect(hasCliPreviewOrDryRunFlag(['--no-migrate'])).toBe(true);
     expect(hasCliPreviewOrDryRunFlag(['--', '--dry-run'])).toBe(false);
+    expect(hasDryRunFlag(['put', 'notes/a', '--', '--dry-run'])).toBe(false);
+    expect(hasDryRunFlag(['put', '--dry-run=0'])).toBe(false);
+    expect(hasDryRunFlag(['put', '--dry-run=FALSE'])).toBe(false);
+    expect(hasDryRunFlag(['put', '--dry-run'])).toBe(true);
 
     expect(isCliReadOnlyConnect('sync', ['--dry-run'])).toBe(true);
     expect(isCliReadOnlyConnect('embed', ['--stale', '--dry-run'])).toBe(true);
@@ -722,6 +729,10 @@ for (const kind of testBackends()) {
       expect(() => lockProbe.ownerOnlyMarkTriggers({ ensure: true })).toThrow(ReadOnlyEngineViolationError);
       expect(() => lockProbe.ownerOnlyMarkTriggers({ installing: true })).toThrow(ReadOnlyEngineViolationError);
       await expect(guarded.ownerOnlyMarkTriggers()).resolves.toBeDefined();
+      await expect(guarded.purgeDeletedPages(72, { dryRun: true })).resolves.toMatchObject({ count: expect.any(Number) });
+      await expect(selectPurgeCandidates(guarded, 72)).resolves.toMatchObject({ count: expect.any(Number) });
+      expect(() => lockProbe.purgeDeletedPages(72)).toThrow(ReadOnlyEngineViolationError);
+      expect(() => lockProbe.purgeDeletedPages(72, { dryRun: false })).toThrow(ReadOnlyEngineViolationError);
 
       // Fence census on a read-only engine keeps in-memory findings without mutating op_checkpoints
       const malformedSlug = 'notes/ro-broken-fence-probe';
@@ -805,6 +816,37 @@ for (const kind of testBackends()) {
         await engine.executeRaw("DELETE FROM sources WHERE id = 'guest-ro-probe'");
       }
 
+      // purge_fact { id, reason, dry_run: true } against a real seeded fact succeeds (including setPurgeProbeTimeout) with zero store writes
+      const insertedFact = await engine.insertFact(
+        { fact: 'Synthetic purge preview fact.', kind: 'fact', entity_slug: 'people/alice-example', visibility: 'private', source: 'test' },
+        { source_id: 'default' },
+      );
+      try {
+        const realPurgeDryRes = await dispatchToolCall(guarded, 'purge_fact', {
+          id: insertedFact.id,
+          reason: 'Synthetic dry-run probe',
+          dry_run: true,
+        }, { sourceId: 'default', remote: false });
+        expect(realPurgeDryRes.isError ?? false).toBe(false);
+        expect(JSON.parse(realPurgeDryRes.content[0]!.text)).toMatchObject({ dry_run: true, action: 'purge_fact' });
+      } finally {
+        await engine.executeRaw('DELETE FROM facts WHERE id = $1', [insertedFact.id]);
+      }
+
+      // edit_page dry_run with valid expected_revision + old_text/new_text reaches its dry_run preview return cleanly
+      const pageForEdit = JSON.parse((await dispatchToolCall(guarded, 'get_page', { slug: 'notes/seed-sample' }, { sourceId: 'default', remote: false })).content[0]!.text);
+      const editDryRes = await dispatchToolCall(guarded, 'edit_page', {
+        slug: 'notes/seed-sample',
+        expected_revision: pageForEdit.revision,
+        edits: [{ old_text: 'Seed content', new_text: 'Edited content' }],
+        dry_run: true,
+      }, { sourceId: 'default', remote: false });
+      expect(editDryRes.isError ?? false).toBe(false);
+      expect(JSON.parse(editDryRes.content[0]!.text)).toMatchObject({ dry_run: true });
+
+      // writeLastKnown skips DB writes on read-only engines with zero violation triggers
+      await writeLastKnown(guarded, [{ entry: { name: 'probe', emits: ['probe'] } as never, state: 'done', checks: [{ name: 'probe', status: 'ok', message: 'ok' }], elapsed_ms: 1 }]);
+
       // purge_fact { status: true, dry_run: true, continue: true } must not initialize local persistence or write credentials
       const purgeDryCtx = buildOperationContext(guarded, { dry_run: true }, { remote: false, sourceId: 'default' });
       const purgeStatusRes = await submitPurgeFactMutation(purgeDryCtx, {
@@ -831,6 +873,13 @@ for (const kind of testBackends()) {
           const handle = await reg.getBrain('ro-mount', { readOnly: true });
           expect(isReadOnlyEngine(handle.engine)).toBe(true);
           expect(() => handle.engine.putPage('notes/blocked-mount', { type: 'note', title: 'X', compiled_truth: 'x', timeline: '' })).toThrow(ReadOnlyEngineViolationError);
+          await reg.disconnectAll();
+          // Opening writable first and then requesting readOnly wraps the existing handle without lock contention
+          const rw = await reg.getBrain('ro-mount');
+          expect(isReadOnlyEngine(rw.engine)).toBe(false);
+          const roFromRw = await reg.getBrain('ro-mount', { readOnly: true });
+          expect(isReadOnlyEngine(roFromRw.engine)).toBe(true);
+          expect(() => roFromRw.engine.putPage('notes/blocked-mount-2', { type: 'note', title: 'X', compiled_truth: 'x', timeline: '' })).toThrow(ReadOnlyEngineViolationError);
         } finally {
           await reg.disconnectAll();
           rmSync(mountTmp, { recursive: true, force: true });
