@@ -53,6 +53,7 @@ import type { StoreBrain } from '../src/core/rust-engine/store.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 import { testBackends, requirePostgresTestDatabase } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const OWNER = 'owner-example';
 const ALICE = 'alice-example';
@@ -2642,9 +2643,7 @@ for (const backend of testBackends()) {
         expect(restatedBare.length).toBe(1);
 
         // (5) Pass 15: GBRAIN_REMOTE_PRIVATE_PAGES=1 never relaxes strict callerless entity floor in readForgetTarget, guardRemoteForget, or decide egress
-        const prevRemotePriv = process.env.GBRAIN_REMOTE_PRIVATE_PAGES;
-        try {
-          process.env.GBRAIN_REMOTE_PRIVATE_PAGES = '1';
+        await withEnv({ GBRAIN_REMOTE_PRIVATE_PAGES: '1' }, async () => {
           expect(await readForgetTarget(engine, Number(privEntWorld.id), 'default', true, true)).toBeNull();
           await expect(guardRemoteForget(engine, {
             sourceId: 'default',
@@ -2667,10 +2666,7 @@ for (const backend of testBackends()) {
             }],
           );
           expect(egressVerdict.refused['q-p15']).toBe('egress_private_denied');
-        } finally {
-          if (prevRemotePriv === undefined) delete process.env.GBRAIN_REMOTE_PRIVATE_PAGES;
-          else process.env.GBRAIN_REMOTE_PRIVATE_PAGES = prevRemotePriv;
-        }
+        });
 
         // (6) Pass 15: guardRemoteForget with an owner-only source present and remotePolicy.schemaVersion files forget_requires_owner (never drops to closed ownerOnlyForm)
         const pubCuratedWorld = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
