@@ -87,6 +87,26 @@ pub fn directory_tree_digest(root: &Path) -> Result<String, Error> {
     Ok(format!("{:x}", h.finalize()))
 }
 
+fn contains_pg_version(dir: &Path) -> Result<bool, Error> {
+    if !dir.is_dir() {
+        return Ok(false);
+    }
+    for ent in fs::read_dir(dir)? {
+        let ent = ent?;
+        let ft = ent.file_type()?;
+        if (ft.is_file() || ft.is_symlink())
+            && ent.file_name() == "PG_VERSION"
+            && ent.path().is_file()
+        {
+            return Ok(true);
+        }
+        if ft.is_dir() && contains_pg_version(&ent.path())? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn walk(root: &Path, cur: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<(), Error> {
     for ent in fs::read_dir(cur)? {
         let ent = ent?;
@@ -179,7 +199,7 @@ pub fn migrate_from_pglite(
             ));
         }
     }
-    if src_path.is_dir() && src_path.join("PG_VERSION").is_file() {
+    if contains_pg_version(src_path)? {
         let msg = "Export first ('gbrain export --dir <out>' then 'gbrain-next migrate --from-pglite <out>'); source untouched.";
         return Err(Error::capability_unsupported("raw_pglite_heap", msg));
     }
@@ -898,10 +918,6 @@ fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>, bool), Error> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
-    }
-    if path.is_dir() && path.join("PG_VERSION").is_file() {
-        let msg = "Export first ('gbrain export --dir <out>' then 'gbrain-next migrate --from-pglite <out>'); source untouched.";
-        return Err(Error::capability_unsupported("raw_pglite_heap", msg));
     }
     let bp = path.is_file().then(|| path.to_path_buf()).or_else(|| {
         path.join("export.json")

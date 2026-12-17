@@ -4009,3 +4009,123 @@ fn pass16_remember_private_tombstone_no_leak_sidecar_replay_derived_and_wikilink
         assert_eq!(r.entity_slug, "---");
     }
 }
+
+#[test]
+fn pass17_legacy_and_uppercase_withdrawn_tombstones_renumber_and_nested_wikilink_unlink() {
+    // 1. Soft-deleted private page with active private rows + raw legacy unhashed withdrawn row
+    //    + uppercase-hex tombstone: recreate via remember renumbers sequentially from 1,
+    //    lowercases uppercase hex, hides private counts/metadata, and fences both claims.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        let upper_fp = gbrain_next_domain::normalize_claim_fingerprint("Alice upper secret");
+        let upper_hex = format!(
+            "{:X}",
+            <sha2::Sha256 as sha2::Digest>::digest(upper_fp.as_bytes())
+        )[..16]
+            .to_owned();
+        let body = format!(
+            "# Alice
+
+## Facts
+
+<!-- gbrain:facts:begin -->
+| # | Claim | Kind | Confidence | Visibility | Notability | Valid From | Valid Until | Source | Context |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | Private active one | fact | high | private | notable |  |  | hr | ctx |
+| 2 | Private active two | fact | high | private | notable |  |  | hr | ctx |
+| 3 | ~~Alice raw secret~~ | fact | high | private | notable | 2025-01-01 | 2025-02-01 | hr-memo | forgotten: manual |
+| 4 | ~~[withdrawn:{upper_hex}]~~ | fact | high | private | notable |  |  |  | forgotten: manual |
+<!-- gbrain:facts:end -->
+"
+        );
+        let mut req = PutPageRequest::new(src("people"), slug("alice-p17"), "Alice", body);
+        req.mark_private = true;
+        local.put_page(req).unwrap();
+        local
+            .delete_page(&src("people"), &slug("alice-p17"), DeleteMode::Soft, None)
+            .unwrap();
+        local
+            .remember(
+                (&src("people"), &slug("alice-p17")),
+                "Alice public fact",
+                "fact",
+                "user_said",
+                "cli",
+                None,
+            )
+            .unwrap();
+        let doc = brain
+            .remote_anonymous()
+            .get_page(&src("people"), &slug("alice-p17"))
+            .unwrap();
+        assert!(!doc.body.contains("Alice raw secret"));
+        assert!(!doc.body.contains("Private active"));
+        assert!(!doc.body.contains("hr-memo"));
+        assert!(!doc.body.contains("2025-01-01"));
+        assert!(
+            doc.body.contains(&format!(
+                "| 2 | ~~[withdrawn:{}]~~",
+                upper_hex.to_ascii_lowercase()
+            )),
+            "expected lowercased sequential row 2 tombstone:
+{}",
+            doc.body
+        );
+        assert!(
+            doc.body.contains("| 3 | Alice public fact |"),
+            "expected sequential row 3 without private row-count leak:
+{}",
+            doc.body
+        );
+        for withdrawn in ["Alice raw secret", "Alice upper secret"] {
+            let err = local
+                .remember(
+                    (&src("people"), &slug("alice-p17")),
+                    withdrawn,
+                    "fact",
+                    "user_said",
+                    "cli",
+                    None,
+                )
+                .unwrap_err();
+            assert_eq!(err.code(), "fact_withdrawn", "failed fence for {withdrawn}");
+        }
+    }
+
+    // 2. Nested '[[' in a wikilink label cannot leave a live link behind after remove_link.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let local = brain.local();
+        local
+            .put_page(PutPageRequest::new(
+                src("notes"),
+                slug("nested-link"),
+                "Nested",
+                "# Nested
+
+See [[target|click [[target]]]] and [[target|[[other]]]].",
+            ))
+            .unwrap();
+        local
+            .remove_link(
+                &src("notes"),
+                &slug("nested-link"),
+                Some(&src("notes")),
+                &slug("target"),
+                "wiki_link",
+                None,
+            )
+            .unwrap();
+        let doc = local.get_page(&src("notes"), &slug("nested-link")).unwrap();
+        assert!(
+            doc.links.is_empty(),
+            "nested wikilink label must not create a residual link: {:?}
+body: {}",
+            doc.links,
+            doc.body
+        );
+    }
+}

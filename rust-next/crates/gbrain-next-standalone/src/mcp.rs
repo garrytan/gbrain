@@ -125,12 +125,68 @@ fn mcp_err(id: &Value, err: &Error) -> Value {
     )
 }
 fn rpc_err(id: &Value, code: i32, msg: &str) -> Value {
-    let clean: String = gbrain_next_domain::redact_secrets_and_urls(msg)
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(256)
-        .collect();
+    let clean: String =
+        gbrain_next_domain::inert_text(&gbrain_next_domain::redact_secrets_and_urls(msg))
+            .chars()
+            .take(256)
+            .collect();
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": clean } })
+}
+
+fn check_write_args(a: &Value, allowed: &[&str], tool_name: &str) -> Result<(), Error> {
+    let Some(obj) = a.as_object() else {
+        return Ok(());
+    };
+    let mut first_unknown: Option<&str> = None;
+    for (k, v) in obj {
+        if v.is_null() || allowed.contains(&k.as_str()) {
+            continue;
+        }
+        let kl = k.to_ascii_lowercase();
+        if matches!(
+            kl.as_str(),
+            "policy_key"
+                | "policy"
+                | "mark_private"
+                | "private"
+                | "is_private"
+                | "owner_only"
+                | "visibility"
+                | "share"
+                | "shared"
+                | "readable_by"
+                | "readable-by"
+                | "readableby"
+                | "readable by"
+                | "readers"
+                | "page_readers"
+                | "member_owner_id"
+                | "ignore_body_frontmatter"
+                | "nobody"
+                | "folder_rule_ids"
+                | "is_safe_chunk"
+                | "is_derived"
+                | "derived_from"
+                | "pinned_question"
+                | "access"
+                | "privacy"
+                | "confidentiality"
+        ) || kl.starts_with("derived_")
+            || kl.starts_with("readable")
+        {
+            return Err(Error::permission_denied(format!(
+                "remote callers cannot set ACL or privacy fields via MCP {tool_name}"
+            )));
+        }
+        first_unknown.get_or_insert(k.as_str());
+    }
+    if let Some(k) = first_unknown {
+        return Err(Error::invalid_argument(
+            k,
+            format!("unsupported {tool_name} argument"),
+        ));
+    }
+    Ok(())
 }
 
 /// Dispatches a single MCP JSON-RPC 2.0 request strictly through a fail-closed `RemoteHandle`.
@@ -260,61 +316,20 @@ pub fn dispatch_scoped<T: TrustBoundary>(
     let pt = || -> Result<Option<String>, Error> { Ok(opt_s(a, "page_type")?.map(str::to_owned)) };
     match name {
         "put_page" => {
-            if let Some(obj) = a.as_object() {
-                for (k, v) in obj {
-                    if v.is_null() {
-                        continue;
-                    }
-                    if matches!(
-                        k.as_str(),
-                        "source"
-                            | "slug"
-                            | "title"
-                            | "body"
-                            | "page_type"
-                            | "aliases"
-                            | "request_id"
-                            | "ceiling"
-                    ) {
-                        continue;
-                    }
-                    let kl = k.to_ascii_lowercase();
-                    if matches!(
-                        kl.as_str(),
-                        "policy_key"
-                            | "policy"
-                            | "mark_private"
-                            | "private"
-                            | "is_private"
-                            | "owner_only"
-                            | "visibility"
-                            | "readable_by"
-                            | "readable-by"
-                            | "readableby"
-                            | "readable by"
-                            | "readers"
-                            | "page_readers"
-                            | "member_owner_id"
-                            | "ignore_body_frontmatter"
-                            | "nobody"
-                            | "folder_rule_ids"
-                            | "is_safe_chunk"
-                            | "is_derived"
-                            | "derived_from"
-                            | "pinned_question"
-                            | "access"
-                            | "privacy"
-                            | "confidentiality"
-                    ) || kl.starts_with("derived_")
-                        || kl.starts_with("readable")
-                    {
-                        return Err(Error::permission_denied(
-                            "remote callers cannot set ACL or privacy fields via MCP put_page",
-                        ));
-                    }
-                    return Err(Error::invalid_argument(k, "unsupported put_page argument"));
-                }
-            }
+            check_write_args(
+                a,
+                &[
+                    "source",
+                    "slug",
+                    "title",
+                    "body",
+                    "page_type",
+                    "aliases",
+                    "request_id",
+                    "ceiling",
+                ],
+                "put_page",
+            )?;
             let mut r = PutPageRequest::new(
                 ns("notes")?,
                 sl("slug")?,
@@ -328,13 +343,27 @@ pub fn dispatch_scoped<T: TrustBoundary>(
             r.request_id = rid()?;
             to_v(h.put_page(r)?)
         }
-        "edit_page" => to_v(h.edit_page(
-            &ns("notes")?,
-            &sl("slug")?,
-            opt_s(a, "old_text")?,
-            req_s(a, "new_text")?,
-            rid()?,
-        )?),
+        "edit_page" => {
+            check_write_args(
+                a,
+                &[
+                    "source",
+                    "slug",
+                    "old_text",
+                    "new_text",
+                    "request_id",
+                    "ceiling",
+                ],
+                "edit_page",
+            )?;
+            to_v(h.edit_page(
+                &ns("notes")?,
+                &sl("slug")?,
+                opt_s(a, "old_text")?,
+                req_s(a, "new_text")?,
+                rid()?,
+            )?)
+        }
         "delete_page" => {
             let m = if fl("purge")? {
                 DeleteMode::Purge {
@@ -432,14 +461,30 @@ pub fn dispatch_scoped<T: TrustBoundary>(
             to_v(h.timeline(opt_ns()?.as_ref(), since, lim(50)?)?)
         }
         "resolve_alias" => to_v(h.resolve_alias(req_s(a, "alias")?)?),
-        "remember" => to_v(h.remember(
-            (&ns("people")?, &sl("entity_slug")?),
-            req_s(a, "fact")?,
-            opt_s(a, "kind")?.unwrap_or("fact"),
-            opt_s(a, "content_origin")?.unwrap_or("user_said"),
-            opt_s(a, "provenance")?.unwrap_or("mcp"),
-            rid()?,
-        )?),
+        "remember" => {
+            check_write_args(
+                a,
+                &[
+                    "source",
+                    "entity_slug",
+                    "fact",
+                    "kind",
+                    "content_origin",
+                    "provenance",
+                    "request_id",
+                    "ceiling",
+                ],
+                "remember",
+            )?;
+            to_v(h.remember(
+                (&ns("people")?, &sl("entity_slug")?),
+                req_s(a, "fact")?,
+                opt_s(a, "kind")?.unwrap_or("fact"),
+                opt_s(a, "content_origin")?.unwrap_or("user_said"),
+                opt_s(a, "provenance")?.unwrap_or("mcp"),
+                rid()?,
+            )?)
+        }
         "forget" => to_v(h.forget(
             &ns("people")?,
             &sl("entity_slug")?,

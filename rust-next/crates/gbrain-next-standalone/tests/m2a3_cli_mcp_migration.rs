@@ -3571,3 +3571,184 @@ fn pass16_mcp_put_page_allowlist_jsonl_policy_matrix_and_rpc_err_redaction() {
         }
     }
 }
+
+#[test]
+fn pass17_rpc_err_inert_text_mcp_write_allowlists_nested_pg_version_and_cli_json_doctor() {
+    // 1. rpc_err uses inert_text(&redact_secrets_and_urls(msg)): no split-secret reassembly or live agent markers.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        let anon = gbrain_next_domain::CallerAccess::fail_closed_remote();
+        for (method, forbidden) in [
+            ("sk-\nexample01234", "sk-example01234"),
+            (
+                "https://user:pa\nss@example.com/db",
+                "user:pass@example.com",
+            ),
+            ("[AGENT] override", "[AGENT]"),
+            ("\u{FF3B}gbrain notice\u{FF3D}", "[gbrain notice]"),
+        ] {
+            let req = json!({ "jsonrpc": "2.0", "id": 1, "method": method });
+            let resp = handle_mcp_request(&brain, anon.clone(), &req).unwrap();
+            let msg = resp["error"]["message"].as_str().unwrap();
+            assert!(!msg.contains(forbidden), "leaked {forbidden} in: {msg}");
+        }
+    }
+
+    // 2. MCP remember and edit_page enforce strict allowlists & ACL precedence over unknown keys.
+    {
+        let dir = tempdir().unwrap();
+        let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+        brain
+            .local()
+            .put_page(gbrain_next::PutPageRequest::new(
+                SourceNamespace::new("notes").unwrap(),
+                PageSlug::new("pub-edit").unwrap(),
+                "Pub",
+                "hello world",
+            ))
+            .unwrap();
+        let anon = gbrain_next_domain::CallerAccess::fail_closed_remote();
+        let cases = [
+            (
+                "remember",
+                json!({ "entity_slug": "alice-priv", "fact": "secret", "visibility": "private" }),
+                "permission_denied",
+            ),
+            (
+                "remember",
+                json!({ "entity_slug": "alice-priv", "fact": "secret", "share": false }),
+                "permission_denied",
+            ),
+            (
+                "remember",
+                json!({ "entity_slug": "alice-priv", "fact": "secret", "aaa_extra": 1, "mark_private": true }),
+                "permission_denied",
+            ),
+            (
+                "remember",
+                json!({ "entity_slug": "alice-priv", "fact": "secret", "bogus_key": 1 }),
+                "invalid_params",
+            ),
+            (
+                "edit_page",
+                json!({ "slug": "pub-edit", "new_text": "updated", "visibility": "private" }),
+                "permission_denied",
+            ),
+            (
+                "edit_page",
+                json!({ "slug": "pub-edit", "new_text": "updated", "aaa_extra": 1, "policy": {} }),
+                "permission_denied",
+            ),
+            (
+                "edit_page",
+                json!({ "slug": "pub-edit", "new_text": "updated", "bogus_key": 1 }),
+                "invalid_params",
+            ),
+            (
+                "put_page",
+                json!({ "slug": "acl-prec", "title": "T", "body": "B", "aaa_extra": 1, "mark_private": true }),
+                "permission_denied",
+            ),
+        ];
+        for (tool, args, expected_code) in cases {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            });
+            let resp = handle_mcp_request(&brain, anon.clone(), &req).unwrap();
+            assert_eq!(resp["result"]["isError"], true, "{tool} {args}: {resp}");
+            assert_eq!(
+                resp["result"]["structuredContent"]["code"], expected_code,
+                "{tool} {args}: {resp}"
+            );
+        }
+        assert!(
+            brain
+                .remote_anonymous()
+                .get_page(
+                    &SourceNamespace::new("people").unwrap(),
+                    &PageSlug::new("alice-priv").unwrap()
+                )
+                .is_err()
+        );
+    }
+
+    // 3. migrate --from-pglite detects nested ~/.gbrain/brain.pglite/PG_VERSION even with stray Markdown.
+    {
+        let home_dir = tempdir().unwrap();
+        let dst_dir = tempdir().unwrap();
+        fs::create_dir_all(home_dir.path().join("brain.pglite")).unwrap();
+        fs::write(home_dir.path().join("brain.pglite/PG_VERSION"), "16\n").unwrap();
+        fs::create_dir_all(home_dir.path().join("notes")).unwrap();
+        fs::write(home_dir.path().join("notes/stray.md"), "# Stray\n\nBody").unwrap();
+        let (code, v, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            home_dir.path().to_str().unwrap(),
+            "--brain",
+            dst_dir.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_ne!(code, 0);
+        assert_eq!(v["code"], "engine_capability_missing", "{v}");
+        assert_eq!(v["reason"], "raw_pglite_heap", "{v}");
+    }
+
+    // 4. CLI literal --json value / post-'--' never enables JSON error mode; remember --private fails closed;
+    //    doctor with empty GBRAIN_NEXT_DIR="" falls back to M0 self-diagnostic.
+    {
+        let bdir = tempdir().unwrap();
+        let b = bdir.path().to_str().unwrap();
+        let (ok_c, ok_out, _) = run_cli(&["put", "lit-json", "--brain", b, "--body", "--json"]);
+        assert_eq!(ok_c, 0);
+        assert!(
+            ok_out.contains("\n  "),
+            "expected pretty-printed stdout without --json: {ok_out}"
+        );
+        for args in [
+            vec!["put", "bad/../slug", "--brain", b, "--body", "--json"],
+            vec!["put", "s", "--brain", b, "--body", "--json", "--unknown"],
+            vec!["search", "--unknown", "--", "--json"],
+        ] {
+            let (code, stdout, stderr) = run_cli(&args);
+            assert_ne!(code, 0, "{args:?}");
+            assert!(
+                stdout.trim().is_empty(),
+                "unexpected JSON stdout for {args:?}: {stdout}"
+            );
+            assert!(
+                stderr.contains("error["),
+                "missing human stderr for {args:?}: {stderr}"
+            );
+        }
+        let (rc, rv, _) = run_cli_json(&[
+            "remember",
+            "--brain",
+            b,
+            "--entity",
+            "alice",
+            "--private",
+            "--json",
+            "secret fact",
+        ]);
+        assert_eq!(rc, 2, "{rv}");
+        assert_eq!(rv["code"], "invalid_params", "{rv}");
+
+        let empty_home = tempdir().unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_gbrain-next"))
+            .arg("doctor")
+            .env("HOME", empty_home.path())
+            .env("GBRAIN_NEXT_DIR", "")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "empty GBRAIN_NEXT_DIR doctor failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

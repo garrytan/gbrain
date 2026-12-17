@@ -18,8 +18,8 @@ use gbrain_next_domain::{
 };
 use gbrain_next_index::{
     CompactionReceipt, CorruptRecoveryPolicy, DEFAULT_TARGET_CHUNK_WORDS, IndexError, IndexStats,
-    IngestOptions, IngestReport, LexicalIndex, SearchRequest, SearchResponse, ingest_markdown_dir,
-    parse_document, parse_facts_fence,
+    IngestOptions, IngestReport, LexicalIndex, SearchRequest, SearchResponse, extract_wiki_links,
+    ingest_markdown_dir, parse_document, parse_facts_fence,
 };
 use gbrain_next_storage::{
     ALIASES, CHUNKS, ChunkWriteInput, CommitReceipt, DEFAULT_MAX_IDEMPOTENCY_KEYS,
@@ -1937,7 +1937,11 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                     Err(e) => return Err(e.into()),
                 };
                 let unchanged = match st.get_page_meta_by_slug(src, &slug, &sc) {
-                    Ok(m2) => m2.revision == meta.revision,
+                    Ok(m2) => {
+                        m2.page_id == meta.page_id
+                            && m2.revision == meta.revision
+                            && m2.acl_ref == meta.acl_ref
+                    }
                     Err(StorageError::NotFound) => false,
                     Err(e) => return Err(e.into()),
                 };
@@ -2328,9 +2332,11 @@ impl<T: TrustBoundary> ScopedBrain<T> {
         let mut kept_withdrawn = Vec::new();
         if let Some(d) = &cur {
             for row in parse_facts_fence(&d.body, slug) {
-                next_n = next_n.max(row.row_num.saturating_add(1));
+                if cur_live {
+                    next_n = next_n.max(row.row_num.saturating_add(1));
+                }
                 let rfp = normalize_claim_fingerprint(&row.claim);
-                if row.forgotten && (rfp == fp || row.claim == wtag) {
+                if row.forgotten && (rfp == fp || rfp == wtag) {
                     return Err(KernelError::FactWithdrawn {
                         message: "claim previously withdrawn".into(),
                     }
@@ -2352,18 +2358,23 @@ impl<T: TrustBoundary> ScopedBrain<T> {
                         .is_some_and(|hex| {
                             hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit())
                         }) {
-                        row.claim.clone()
+                        row.claim.to_ascii_lowercase()
                     } else {
                         format!(
                             "[withdrawn:{}]",
                             &format!("{:x}", Sha256::digest(rfp.as_bytes()))[..16]
                         )
                     };
+                    let idx = kept_withdrawn.len() + 1;
                     kept_withdrawn.push(format!(
-                        "| {} | ~~{tag}~~ | fact | high | private | notable |  |  |  | forgotten: redacted |",
-                        row.row_num
+                        "| {idx} | ~~{tag}~~ | fact | high | private | notable |  |  |  | forgotten: redacted |"
                     ));
                 }
+            }
+            if !cur_live {
+                next_n = u32::try_from(kept_withdrawn.len())
+                    .unwrap_or(u32::MAX)
+                    .saturating_add(1);
             }
         }
         let row = format!(
@@ -2903,21 +2914,21 @@ fn unlink_prose_segment(seg: &str, fsrc: &Ns, tsrc: &Ns, tslug: &Sl, out: &mut S
         };
         let inner = &after[..e];
         let (_, label) = inner.split_once('|').unwrap_or((inner, inner));
-        let parsed = parse_document(
-            "document.md",
+        let links = extract_wiki_links(
             &format!("[[{inner}]]"),
             fsrc,
-            &PolicyKey::public_world(fsrc.clone()),
-            DEFAULT_TARGET_CHUNK_WORDS,
-            now_ts(),
+            TimestampUs::new(1).expect("valid"),
         );
-        let matches_target = parsed.is_ok_and(|p| {
-            p.links
-                .iter()
-                .any(|l| l.to_source == *tsrc && l.to_slug == *tslug)
-        });
+        let matches_target = links
+            .iter()
+            .any(|l| l.to_source == *tsrc && l.to_slug == *tslug);
         if matches_target {
-            out.push_str(label.trim());
+            let clean_lbl = label.trim();
+            if clean_lbl.contains("[[") {
+                out.push_str(&clean_lbl.replace("[[", ""));
+            } else {
+                out.push_str(clean_lbl);
+            }
         } else {
             let _ = write!(out, "[[{inner}]]");
         }
