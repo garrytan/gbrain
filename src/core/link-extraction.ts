@@ -35,6 +35,7 @@ import { isIdentityEntity, isRetiredPageFrontmatter, sameEntityName } from './en
 // #3190: pack-aware link typing. link-inference imports only manifest-v1
 // (zod) + redos-guard (node:vm) — no cycle back into this module.
 import type { SchemaPackManifest } from './schema-pack/manifest-v1.ts';
+import { attendanceCandidates, foldSql, jbArr, loadAttendanceKeyIndex, type AttendanceKeyIndex } from './attendance-key-index.ts';
 import { inferLinkTypeFromPack, frontmatterLinkTypeFromPack, ownsAttendanceInference } from './schema-pack/link-inference.ts';
 import { PageRegexBudget } from './schema-pack/redos-guard.ts';
 import { UNIT_VERB_RULES, clauseBefore, typingUnitEnabled, unitOfRule, unitVerbVeto, type TypingUnit } from './link-typing-units.ts';
@@ -1763,6 +1764,8 @@ export function makeResolver(
   const basenameMatches = new Map<string, string[]>();
   const attendanceCache = new Map<string, string | null>();
   const attendanceCacheLimit = 256;
+  let attendanceScans = 0;
+  let attendanceKeys: AttendanceKeyIndex | undefined;
 
   // Issue #972: lazy-built basename → slug[] index for global-basename
   // resolution. Built on first call to `resolveBasenameMatches`; reused
@@ -1845,19 +1848,26 @@ export function makeResolver(
         [normalizeBasename(lookupName), slugifySegment(lookupName), foldedName.replace(/[^a-z0-9\s-]/g, '').trim().replace(/\s+/g, '-')]
           .filter(Boolean).map(form => `${hint}/${form}`)))];
       const firstPrefix = parsed.isSingleWord && foldedName ? `${escapeSqlLike(foldedName)} %` : '';
-      const foldSql = (expr: string) => `trim(regexp_replace(replace(replace(replace(replace(translate(regexp_replace(lower(normalize(${expr}, NFKD)), U&'[\\0300-\\036f]', '', 'g'),'đðøłħŧı','ddolhti'),'ß','ss'),'æ','ae'),'œ','oe'),'þ','th'), '[[:space:]]+', ' ', 'g'))`;
-      const jbArr = (f: string) => `CASE WHEN jsonb_typeof(frontmatter->'${f}')='array' THEN frontmatter->'${f}' WHEN jsonb_typeof(frontmatter->'${f}')='string' THEN jsonb_build_array(frontmatter->>'${f}') ELSE '[]'::jsonb END`;
       const emailMatchSql = `($4::text <> '' AND (EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('email')}) em WHERE lower(regexp_replace(trim(em),'^mailto:','','i'))=$4) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('emails')}) em WHERE lower(regexp_replace(trim(em),'^mailto:','','i'))=$4)))`;
       const exactSql = `(slug=ANY($2::text[]) OR ($3::text <> '' AND (${foldSql('title')}=$6 OR lower(title)=lower($3) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('aliases')}) al WHERE lower(al)=lower($3) OR ${foldSql('al')}=$6) OR ($6::text <> '' AND EXISTS (SELECT 1 FROM page_aliases pa WHERE pa.source_id=pages.source_id AND pa.slug=pages.slug AND pa.alias_norm=$6)))))`;
       const hasEmailSql = `(EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('email')}) em WHERE trim(em) LIKE '%@%') OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${jbArr('emails')}) em WHERE trim(em) LIKE '%@%'))`;
-      const matches = await engine.executeRaw<{ slug: string; by_email?: boolean; exact?: boolean; has_email?: boolean }>(`SELECT slug,
+      // After 8 scans in a batch run, narrow each lookup to the pages holding one of its keys.
+      if (opts.mode === 'batch' && attendanceScans >= 8 && !attendanceKeys) {
+        attendanceKeys = await loadAttendanceKeyIndex(engine, sourceId);
+      }
+      const narrowed = attendanceKeys
+        ? await attendanceCandidates(engine, attendanceKeys, { lookupName, foldedName, email }, slugs)
+        : null;
+      if (!attendanceKeys) attendanceScans++;
+      const matches = narrowed && narrowed.length === 0 ? [] : await engine.executeRaw<{ slug: string; by_email?: boolean; exact?: boolean; has_email?: boolean }>(`SELECT slug,
         ${emailMatchSql} AS by_email, ${exactSql} AS exact, ${hasEmailSql} AS has_email
         FROM pages
         WHERE source_id=$1 AND deleted_at IS NULL AND type='person'
           AND (${exactSql} OR ${emailMatchSql} OR ($5::text <> '' AND ${foldSql('title')} LIKE $5 ESCAPE '\\'))
+          ${narrowed ? 'AND slug=ANY($7::text[])' : ''}
         ORDER BY by_email DESC, exact DESC, slug ASC
         LIMIT 4`,
-      [sourceId, slugs, lookupName, email, firstPrefix, foldedName]);
+      narrowed ? [sourceId, slugs, lookupName, email, firstPrefix, foldedName, narrowed] : [sourceId, slugs, lookupName, email, firstPrefix, foldedName]);
       const emailHits = matches.filter(r => r.by_email === true);
       let resolved: string | null = null;
       if (emailHits.length === 1) resolved = emailHits[0].slug;
