@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use gbrain_next::{
     Brain, Error, OpenOptions, PutPageRequest, clamp_member_page_readers,
-    has_folder_access_rulebook,
+    has_folder_access_rulebook, split_frontmatter,
 };
 use gbrain_next_domain::{
     AclRef, MEMBER_PAGE_PREFIX, MIN_SAFE_I64, MemberId, PageId, PageReaders, PageSlug, Principal,
@@ -322,7 +322,7 @@ pub fn migrate_from_pglite(
         let links = parse_links(&source, &raw_links)?;
         links_source += links.len() as u64;
         let parsed_doc = parse_document(
-            &format!("{}.md", slug.as_str()),
+            "document.md",
             &body,
             &source,
             &policy,
@@ -674,22 +674,20 @@ fn build_policy(
 
 fn parse_md_fm_scalars(body: &str) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
-    let Some(rest) = body
-        .strip_prefix("---\n")
-        .or_else(|| body.strip_prefix("---\r\n"))
-    else {
+    let Some(raw_fm) = split_frontmatter(body).0 else {
         return map;
     };
-    for line in rest.lines() {
-        if line.starts_with([' ', '\t']) {
+    for line in raw_fm.lines() {
+        let rl = line.strip_suffix('\r').unwrap_or(line);
+        if rl.starts_with([' ', '\t']) {
             continue;
         }
-        let tr = line.trim();
-        if matches!(tr, "---" | "...") {
-            return map;
+        let tr = rl.trim();
+        if tr.is_empty() || tr.starts_with('#') || tr.starts_with('-') {
+            continue;
         }
         if let Some((k, v)) = tr.split_once(':') {
-            let key = k.trim().to_ascii_lowercase();
+            let key = k.trim().trim_matches(['"', '\'']).to_ascii_lowercase();
             let raw_v = v.trim();
             if raw_v.is_empty() || raw_v.starts_with('[') {
                 continue;
@@ -701,42 +699,44 @@ fn parse_md_fm_scalars(body: &str) -> BTreeMap<String, String> {
             }
         }
     }
-    BTreeMap::new()
+    map
 }
 
 fn parse_md_fm_links(body: &str) -> Result<Vec<Value>, Error> {
-    let Some(rest) = body
-        .strip_prefix("---\n")
-        .or_else(|| body.strip_prefix("---\r\n"))
-    else {
+    let Some(raw_fm) = split_frontmatter(body).0 else {
         return Ok(Vec::new());
     };
     let mut out = Vec::new();
     let mut in_links = false;
-    for line in rest.lines() {
-        if !line.starts_with([' ', '\t']) {
-            let tr = line.trim();
-            if matches!(tr, "---" | "...") {
-                return Ok(out);
-            }
-            in_links = tr
-                .split_once(':')
-                .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("gbrain_links"));
+    for line in raw_fm.lines() {
+        let rl = line.strip_suffix('\r').unwrap_or(line);
+        let tr = rl.trim();
+        if tr.is_empty() || tr.starts_with('#') {
             continue;
         }
-        if in_links {
-            let tr = line.trim();
-            if let Some(item) = tr.strip_prefix("- ") {
-                let raw_s: String = serde_json::from_str(item.trim())
-                    .unwrap_or_else(|_| item.trim().trim_matches(['"', '\'']).to_owned());
-                let val: Value = serde_json::from_str(&raw_s).map_err(|e| {
-                    Error::invalid_argument("gbrain_links", format!("invalid link entry: {e}"))
-                })?;
-                out.push(val);
-            }
+        let is_seq = rl.starts_with('-')
+            && rl
+                .as_bytes()
+                .get(1)
+                .is_none_or(|b| matches!(b, b' ' | b'\t'));
+        if !rl.starts_with([' ', '\t']) && !is_seq {
+            in_links = tr.split_once(':').is_some_and(|(k, _)| {
+                k.trim()
+                    .trim_matches(['"', '\''])
+                    .eq_ignore_ascii_case("gbrain_links")
+            });
+            continue;
+        }
+        if in_links && let Some(item) = tr.strip_prefix("- ").or_else(|| tr.strip_prefix("-\t")) {
+            let raw_s: String = serde_json::from_str(item.trim())
+                .unwrap_or_else(|_| item.trim().trim_matches(['"', '\'']).to_owned());
+            let val: Value = serde_json::from_str(&raw_s).map_err(|e| {
+                Error::invalid_argument("gbrain_links", format!("invalid link entry: {e}"))
+            })?;
+            out.push(val);
         }
     }
-    Ok(Vec::new())
+    Ok(out)
 }
 
 fn read_jsonl(p: &Path) -> Result<Vec<Value>, Error> {
@@ -753,6 +753,33 @@ fn read_jsonl(p: &Path) -> Result<Vec<Value>, Error> {
 }
 
 fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>, bool), Error> {
+    if path.is_dir() {
+        let status_path = path.join(".gbrain-export-status");
+        match fs::symlink_metadata(&status_path) {
+            Ok(m) => {
+                if m.file_type().is_symlink() || !m.file_type().is_file() {
+                    return Err(Error::invalid_argument(
+                        "from-pglite",
+                        ".gbrain-export-status must be a regular file",
+                    ));
+                }
+                let content = fs::read_to_string(&status_path)?;
+                let last = content
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .map(str::trim);
+                if last != Some("COMPLETE") {
+                    return Err(Error::invalid_argument(
+                        "from-pglite",
+                        "incomplete gbrain export (.gbrain-export-status is not COMPLETE)",
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
     let bp = path.is_file().then(|| path.to_path_buf()).or_else(|| {
         path.join("export.json")
             .is_file()

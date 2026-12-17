@@ -2704,3 +2704,184 @@ fn pass7_export_migrate_lossless_roundtrip_and_nested_yaml_guard() {
         .unwrap();
     assert_eq!(ndoc.meta.title.as_str(), "Real Title");
 }
+
+#[test]
+fn pass8_migrate_export_status_bom_yaml_and_member_id() {
+    use gbrain_next_domain::PageReaders;
+    // 1. Incomplete .gbrain-export-status refuses migration (p8/red-team#5).
+    let inc_src = tempdir().unwrap();
+    let inc_dst = tempdir().unwrap();
+    fs::write(
+        inc_src.path().join("note.md"),
+        "---
+source: notes
+slug: note
+title: Note
+---
+# Note
+",
+    )
+    .unwrap();
+    fs::write(
+        inc_src.path().join(".gbrain-export-status"),
+        "IN_PROGRESS
+",
+    )
+    .unwrap();
+    let (c, v, _) = run_cli_json(&[
+        "migrate",
+        "--from-pglite",
+        inc_src.path().to_str().unwrap(),
+        "--brain",
+        inc_dst.path().to_str().unwrap(),
+        "--json",
+    ]);
+    assert_ne!(c, 0, "incomplete export status must fail: {v}");
+    assert!(!inc_dst.path().join("store.redb").exists());
+
+    // 2. COMPLETE .gbrain-export-status + BOM/%YAML/---yaml frontmatter + member--id slug succeeds with exact ACL (p8/red-team#1, #5, #6).
+    let ok_src = tempdir().unwrap();
+    let ok_dst = tempdir().unwrap();
+    fs::write(
+        ok_src.path().join(".gbrain-export-status"),
+        "STARTED
+COMPLETE
+",
+    )
+    .unwrap();
+    fs::create_dir_all(ok_src.path().join("team/memory/members")).unwrap();
+    fs::write(
+        ok_src.path().join("team/memory/members/alice--example.md"),
+        "﻿
+%YAML 1.2
+---yaml
+source: team
+slug: memory/members/alice--example
+title: Alice Double
+...
+# Alice Double
+",
+    )
+    .unwrap();
+    let (c2, v2, _) = run_cli_json(&[
+        "migrate",
+        "--from-pglite",
+        ok_src.path().to_str().unwrap(),
+        "--brain",
+        ok_dst.path().to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(c2, 0, "v2={v2}");
+    let rb = Brain::open(ok_dst.path(), OpenOptions::read_only()).unwrap();
+    let pol = rb
+        .local()
+        .page_policy(
+            &SourceNamespace::new("team").unwrap(),
+            &PageSlug::new("memory/members/alice--example").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        pol.page_readers,
+        PageReaders::AllowList(vec![
+            Principal::parse_strict("member:alice--example").unwrap()
+        ])
+    );
+
+    // 3. Symlinked .gbrain-export-status must be refused (p8/red-team#5).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let sym_src = tempdir().unwrap();
+        let sym_dst = tempdir().unwrap();
+        let ext = tempdir().unwrap();
+        fs::write(
+            ext.path().join("ok"),
+            "COMPLETE
+",
+        )
+        .unwrap();
+        symlink(
+            ext.path().join("ok"),
+            sym_src.path().join(".gbrain-export-status"),
+        )
+        .unwrap();
+        fs::write(
+            sym_src.path().join("a.md"),
+            "# A
+",
+        )
+        .unwrap();
+        let (sc, sv, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            sym_src.path().to_str().unwrap(),
+            "--brain",
+            sym_dst.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_ne!(sc, 0, "symlink .gbrain-export-status must fail: {sv}");
+    }
+
+    // 4. UDS staging creates 0600 socket without mutating pre-existing brain dir mode and cleans staging subdir,
+    // and oversized frame aborts immediately with -32600 + closes stream (p8/specialist-batched#3, #4).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::os::unix::net::UnixStream;
+        let bdir = tempdir().unwrap();
+        let brain_dir = bdir.path().join("b");
+        fs::create_dir_all(&brain_dir).unwrap();
+        fs::set_permissions(&brain_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut srv = GuardedChild(Some(
+            Command::new(bin())
+                .args(["serve", "--brain", brain_dir.to_str().unwrap()])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn serve"),
+        ));
+        let sock = brain_dir.join(OWNER_SOCK_FILE);
+        for _ in 0..100 {
+            if sock.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(sock.exists(), "owner socket not created");
+        assert_eq!(
+            fs::symlink_metadata(&sock).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        // Staging subdir must be cleaned up.
+        let staging_left: Vec<_> = fs::read_dir(&brain_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".gbrain-s."))
+            .collect();
+        assert!(
+            staging_left.is_empty(),
+            "leftover staging dir: {staging_left:?}"
+        );
+
+        // Send oversized frame (>16 MiB) without trailing newline; server must abort immediately with -32600 and close.
+        let mut st = UnixStream::connect(&sock).unwrap();
+        st.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let chunk = vec![b'a'; 1024 * 1024];
+        for _ in 0..17 {
+            if st.write_all(&chunk).is_err() {
+                break;
+            }
+        }
+        let mut br = BufReader::new(st);
+        let mut resp = String::new();
+        br.read_line(&mut resp).unwrap();
+        let rv: Value = serde_json::from_str(resp.trim()).expect("oversize json error");
+        assert_eq!(rv["error"]["code"], -32600);
+        // Stream must close (EOF on next read, not hang waiting for a newline).
+        let mut next = String::new();
+        assert_eq!(br.read_line(&mut next).unwrap(), 0);
+        drop(srv.0.as_mut().unwrap().stdin.take());
+    }
+}

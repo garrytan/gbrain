@@ -26,7 +26,7 @@ mod types;
 
 pub use brain::{
     Brain, LocalHandle, LocalTrust, RemoteHandle, RemoteTrust, ScopedBrain, TrustBoundary,
-    clamp_member_page_readers, has_folder_access_rulebook,
+    clamp_member_page_readers, has_folder_access_rulebook, split_frontmatter,
 };
 pub use error::{
     AGENT_OPERATOR_CONTRACT_VERSION, AgentErrorEnvelope, ERROR_REGISTRY, Error, ErrorFix,

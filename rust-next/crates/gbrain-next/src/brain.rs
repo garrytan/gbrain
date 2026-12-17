@@ -97,6 +97,16 @@ impl IdemStore {
         }
     }
 }
+#[derive(Clone, Copy)]
+struct UpdateDocOpts {
+    fact_gate: bool,
+    preserve_existing_policy: bool,
+    skip_if_zero: bool,
+}
+enum UpdateDocOutcome {
+    Committed(PutPageReceipt, u32),
+    Noop { request_id: String, epoch: u64 },
+}
 struct PutCtx<'a> {
     sc: &'a AccessScope,
     rmt: bool,
@@ -205,13 +215,18 @@ impl Drop for RoPoisonPreDropGuard {
             && !self.st.is_poisoned()
         {
             let _ = self.st.verify_integrity();
-            if !self.st.is_poisoned() {
-                let _ = write_0600(
+            if !self.st.is_poisoned()
+                && write_0600(
                     &self.dir.join(POISON_MARKER_FILE_NAME),
                     b"ro_read_io_poison",
                     true,
                     self.durability,
-                );
+                )
+                .is_err()
+            {
+                // Under ENOSPC/EROFS/EIO when poison.marker fails to persist, run a 0-row Immediate write tx
+                // so Storage::with_write_tx triggers canonical poison persistence and preserves .dirty.marker on drop.
+                let _ = self.st.prune_index_log_up_to(0);
             }
         }
     }
@@ -417,16 +432,31 @@ pub fn has_folder_access_rulebook(dir: &Path) -> Res<bool> {
     for ent in fs::read_dir(dir)? {
         let ent = ent?;
         let (p, ft) = (ent.path(), ent.file_type()?);
-        if ent.file_name() == ".gbrain" && (ft.is_dir() || (ft.is_symlink() && p.is_dir())) {
-            for cand in [
-                "access",
-                "access.yml",
-                "access.yaml",
-                "access.json",
-                "access.approved",
-            ] {
-                if fs::symlink_metadata(p.join(cand)).is_ok() {
-                    return Ok(true);
+        if ent.file_name() == ".gbrain" {
+            let is_gbrain_dir = if ft.is_dir() {
+                true
+            } else if ft.is_symlink() {
+                match fs::metadata(&p) {
+                    Ok(m) => m.is_dir(),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                    Err(e) => return Err(e.into()),
+                }
+            } else {
+                false
+            };
+            if is_gbrain_dir {
+                for cand in [
+                    "access",
+                    "access.yml",
+                    "access.yaml",
+                    "access.json",
+                    "access.approved",
+                ] {
+                    match fs::symlink_metadata(p.join(cand)) {
+                        Ok(_) => return Ok(true),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(e.into()),
+                    }
                 }
             }
         }
@@ -683,13 +713,19 @@ impl BrainInner {
         // Probe Storage directly so any underlying store.redb read I/O fault poisons Storage in-process
         // under .gbrain-owner.lock (preserving .dirty.marker and alerting concurrent ReadOnly handles).
         let _ = self.st.verify_integrity();
-        if self.opts.mode == OpenMode::ReadWrite && !self.st.is_poisoned() {
-            let _ = write_0600(
+        if self.opts.mode == OpenMode::ReadWrite
+            && !self.st.is_poisoned()
+            && write_0600(
                 &self.dir.join(POISON_MARKER_FILE_NAME),
                 b"ro_read_io_poison",
                 true,
                 self.opts.durability,
-            );
+            )
+            .is_err()
+        {
+            // When poison.marker write fails (ENOSPC/EROFS/EIO), exercise a 0-row Immediate write tx
+            // so Storage::with_write_tx runs canonical poison persistence and keeps .dirty.marker intact.
+            let _ = self.st.prune_index_log_up_to(0);
         }
         Error::poisoned("gnx-ro-read-io", None, detail)
     }
@@ -1111,7 +1147,7 @@ impl BrainInner {
             expected_pol.page_readers = PageReaders::AllowList(vec![mp]);
         }
         let p = parse_document(
-            &format!("{}.md", req.slug.as_str()),
+            "document.md",
             &req.body,
             &req.source,
             &expected_pol,
@@ -1166,7 +1202,7 @@ impl BrainInner {
                 ubase
             } else {
                 parse_document(
-                    &format!("{}.md", req.slug.as_str()),
+                    "document.md",
                     &req.body,
                     &req.source,
                     &ubase,
@@ -1573,31 +1609,58 @@ impl<T: TrustBoundary> ScopedBrain<T> {
         &self,
         src: &Ns,
         slug: &Sl,
-        mut idem: IdemReq,
+        idem: IdemReq,
         fact_gate: bool,
         preserve_existing_policy: bool,
         f: impl FnOnce(&mut String, &mut Vec<String>, &mut Vec<LinkWriteInput>) -> Res<u32>,
     ) -> Res<(PutPageReceipt, u32)> {
+        match self.update_doc_locked_with(
+            src,
+            slug,
+            idem,
+            UpdateDocOpts {
+                fact_gate,
+                preserve_existing_policy,
+                skip_if_zero: false,
+            },
+            f,
+        )? {
+            UpdateDocOutcome::Committed(r, n) => Ok((r, n)),
+            UpdateDocOutcome::Noop { .. } => unreachable!("skip_if_zero is false"),
+        }
+    }
+
+    fn update_doc_locked_with(
+        &self,
+        src: &Ns,
+        slug: &Sl,
+        mut idem: IdemReq,
+        opts: UpdateDocOpts,
+        f: impl FnOnce(&mut String, &mut Vec<String>, &mut Vec<LinkWriteInput>) -> Res<u32>,
+    ) -> Res<UpdateDocOutcome> {
         let st = &self.inner.st;
         let _ = self.inner.check_healthy()?;
         self.inner.require_writable()?;
         let _g = self.inner.lock();
         let sc = self.scope();
-        if let Some(hit) =
+        if let Some((hit, n)) =
             self.inner
                 .replay_put(&idem, src, slug, &sc, self.trust.is_remote(), None)?
         {
-            return Ok(hit);
+            return Ok(UpdateDocOutcome::Committed(hit, n));
         }
         let doc = self.inner.get_inner(&sc, src, slug)?;
-        if fact_gate && self.trust.is_remote() && !st.allows_fact_for_page(doc.meta.page_id, &sc)? {
+        if opts.fact_gate
+            && self.trust.is_remote()
+            && !st.allows_fact_for_page(doc.meta.page_id, &sc)?
+        {
             return Err(Error::not_found(None));
         }
         let pol = self
             .inner
             .ro(|rx| BrainInner::policy_in_rx(rx, &doc.meta))?;
         let op = parse_document(
-            &format!("{}.md", doc.meta.slug.as_str()),
+            "document.md",
             &doc.body,
             &doc.meta.source_id,
             &pol,
@@ -1614,6 +1677,12 @@ impl<T: TrustBoundary> ScopedBrain<T> {
             .partition(|l| vis.contains(&lk_in(l)));
         let (mut body, mut aliases) = (doc.body, doc.aliases);
         idem.meta_n = f(&mut body, &mut aliases, &mut exp)?;
+        if opts.skip_if_zero && idem.meta_n == 0 {
+            return Ok(UpdateDocOutcome::Noop {
+                request_id: idem.orig.unwrap_or_else(|| "noop".into()),
+                epoch: self.inner.check_healthy()?.epoch,
+            });
+        }
         exp.extend(hid);
         let mn = idem.meta_n;
         let ck = self.trust.caller_key();
@@ -1622,8 +1691,8 @@ impl<T: TrustBoundary> ScopedBrain<T> {
             rmt: self.trust.is_remote(),
             caller_key: &ck,
             replace_explicit_links: true,
-            fact_gate,
-            preserve_existing_policy,
+            fact_gate: opts.fact_gate,
+            preserve_existing_policy: opts.preserve_existing_policy,
         };
         let mut req = doc_to_put(
             doc.meta,
@@ -1636,7 +1705,7 @@ impl<T: TrustBoundary> ScopedBrain<T> {
             req.member_owner_id = None;
         }
         let r = self.inner.put_locked(&ctx, req, idem)?;
-        Ok((r, mn))
+        Ok(UpdateDocOutcome::Committed(r, mn))
     }
 
     fn scan_ordered(
@@ -2351,51 +2420,36 @@ impl<T: TrustBoundary> ScopedBrain<T> {
         let idem = self.idem_req(rid, || {
             sha_hex(&["forget", src.as_str(), slug.as_str(), tgt, reason])
         })?;
-        let sc = self.scope();
-        {
-            let _g = self.inner.lock();
-            if let Some((r, withdrawn_count)) =
-                self.inner
-                    .replay_put(&idem, src, slug, &sc, self.trust.is_remote(), None)?
-            {
-                return Ok(ForgetReceipt {
-                    request_id: r.request_id,
-                    entity_slug: slug.as_str().into(),
-                    withdrawn_count,
-                    epoch: r.epoch,
-                    erasure_note: ERASURE_NOTE.into(),
-                });
-            }
-            let doc = self.inner.get_inner(&sc, src, slug)?;
-            if self.trust.is_remote()
-                && !self.inner.st.allows_fact_for_page(doc.meta.page_id, &sc)?
-            {
-                return Err(Error::not_found(None));
-            }
-            let (_, n) = strike_facts(&doc.body, tgt, reason)?;
-            if n == 0 {
-                return Ok(ForgetReceipt {
-                    request_id: idem.orig.unwrap_or_else(|| "noop".into()),
-                    entity_slug: slug.as_str().into(),
-                    withdrawn_count: 0,
-                    epoch: self.inner.check_healthy()?.epoch,
-                    erasure_note: ERASURE_NOTE.into(),
-                });
-            }
-        }
-        let (r, withdrawn_count) =
-            self.update_doc_locked(src, slug, idem, true, true, |body, _, _| {
+        match self.update_doc_locked_with(
+            src,
+            slug,
+            idem,
+            UpdateDocOpts {
+                fact_gate: true,
+                preserve_existing_policy: true,
+                skip_if_zero: true,
+            },
+            |body, _, _| {
                 let (nb, n) = strike_facts(body, tgt, reason)?;
                 *body = nb;
                 Ok(n)
-            })?;
-        Ok(ForgetReceipt {
-            request_id: r.request_id,
-            entity_slug: slug.as_str().into(),
-            withdrawn_count,
-            epoch: r.epoch,
-            erasure_note: ERASURE_NOTE.into(),
-        })
+            },
+        )? {
+            UpdateDocOutcome::Committed(r, withdrawn_count) => Ok(ForgetReceipt {
+                request_id: r.request_id,
+                entity_slug: slug.as_str().into(),
+                withdrawn_count,
+                epoch: r.epoch,
+                erasure_note: ERASURE_NOTE.into(),
+            }),
+            UpdateDocOutcome::Noop { request_id, epoch } => Ok(ForgetReceipt {
+                request_id,
+                entity_slug: slug.as_str().into(),
+                withdrawn_count: 0,
+                epoch,
+                erasure_note: ERASURE_NOTE.into(),
+            }),
+        }
     }
 
     /// `write_request`.
@@ -2550,6 +2604,7 @@ impl LocalHandle {
                 || pol.derived_from_other_member_memory
                 || !pol.is_safe_chunk
                 || !pol.derived_origin_labelled_for.is_empty()
+                || matches!(&pol.page_readers, PageReaders::AllowList(l) if l.len() > 256)
             {
                 return Err(Error::capability_unsupported(
                     "folder_acl_export",
@@ -2716,6 +2771,8 @@ fn append_fact(body: &str, row: &str) -> String {
     }
 }
 fn strike_facts(body: &str, target: &str, reason: &str) -> Res<(String, u32)> {
+    let target = sanitize_fact_cell(target);
+    let target = target.as_str();
     let tfp = normalize_claim_fingerprint(target);
     let why = if reason.trim().is_empty() {
         "user_requested".into()
@@ -2860,7 +2917,29 @@ fn unlink_wikilinks(body: &str, fsrc: &Ns, tsrc: &Ns, tslug: &Sl) -> String {
     }
     out
 }
+fn has_unrepresentable_yaml_char(s: &str) -> bool {
+    s.chars().any(|c| {
+        matches!(
+            c,
+            '\0'..='\x08' | '\x0b' | '\x0c' | '\x0e'..='\x1f' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+        )
+    })
+}
+fn has_bad_raw_yaml_line_char(s: &str) -> bool {
+    s.chars().any(|c| {
+        matches!(
+            c,
+            '\0'..='\x08' | '\x0a'..='\x1f' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+        )
+    })
+}
 fn ystr(s: &str) -> Res<String> {
+    if has_unrepresentable_yaml_char(s) {
+        return Err(Error::capability_unsupported(
+            "folder_acl_export",
+            "page metadata contains control or Unicode line-separator characters that cannot be exported losslessly to YAML frontmatter",
+        ));
+    }
     serde_json::to_string(s).map_err(|e| Error::io("yaml quote", e.to_string()))
 }
 fn fold_nfc_path(p: &Path) -> String {
@@ -2917,25 +2996,89 @@ const MANAGED_FM_KEYS: &[&str] = &[
     "readers",
     "<<",
 ];
-fn split_frontmatter(body: &str) -> (Option<&str>, &str) {
-    let Some(r) = body
-        .strip_prefix("---\n")
-        .or_else(|| body.strip_prefix("---\r\n"))
-    else {
-        return (None, body);
+fn strip_one_eol(line: &str) -> &str {
+    let s = line.strip_suffix('\n').unwrap_or(line);
+    s.strip_suffix('\r').unwrap_or(s)
+}
+fn trim_ascii_ws(s: &str) -> &str {
+    s.trim_matches(|c| matches!(c, ' ' | '\t'))
+}
+/// Splits optional leading YAML frontmatter from Markdown body using the same opener/closer
+/// grammar as `gbrain-next-index` (UTF-8 BOM, leading blanks, `%YAML`/`%TAG` directives,
+/// `---`/`---yaml`/`---yml` opener, and `---`/`...` closer).
+pub fn split_frontmatter(body: &str) -> (Option<&str>, &str) {
+    let clean = body.strip_prefix('\u{feff}').unwrap_or(body);
+    let mut it = clean.split_inclusive('\n');
+    let (mut off, mut saw_directive, mut saw_bad_leading) = (0_usize, false, false);
+    let first = loop {
+        let Some(line) = it.next() else {
+            return (None, clean);
+        };
+        off += line.len();
+        let raw_line = strip_one_eol(line);
+        let u_tr = raw_line.trim();
+        if u_tr.is_empty() {
+            if has_bad_raw_yaml_line_char(raw_line) || !trim_ascii_ws(raw_line).is_empty() {
+                saw_bad_leading = true;
+            }
+            continue;
+        }
+        let is_dir = (u_tr.starts_with("%YAML")
+            && u_tr
+                .as_bytes()
+                .get(5)
+                .is_none_or(|&b| b == b' ' || b == b'\t' || b == b'\r'))
+            || (u_tr.starts_with("%TAG")
+                && u_tr
+                    .as_bytes()
+                    .get(4)
+                    .is_none_or(|&b| b == b' ' || b == b'\t' || b == b'\r'));
+        if is_dir {
+            if saw_bad_leading
+                || raw_line.starts_with(char::is_whitespace)
+                || has_bad_raw_yaml_line_char(raw_line)
+            {
+                return (None, clean);
+            }
+            saw_directive = true;
+            continue;
+        }
+        break raw_line;
     };
-    let mut off = 0;
-    for line in r.split_inclusive('\n') {
-        let next_off = off + line.len();
-        if !line.starts_with([' ', '\t']) && matches!(line.trim(), "---" | "...") {
+    let ftr = trim_ascii_ws(first);
+    if !first.trim().starts_with("---")
+        || saw_bad_leading
+        || first.starts_with([' ', '\t'])
+        || !ftr.starts_with("---")
+        || has_bad_raw_yaml_line_char(first)
+    {
+        return (None, clean);
+    }
+    let after = &ftr[3..];
+    if after.starts_with('-') && !saw_directive {
+        return (None, clean);
+    }
+    let supported_opener =
+        after.is_empty() || after.eq_ignore_ascii_case("yaml") || after.eq_ignore_ascii_case("yml");
+    if !supported_opener {
+        return (None, clean);
+    }
+    let fm_start = off;
+    for line in it {
+        let line_start = off;
+        off += line.len();
+        let rl = strip_one_eol(line);
+        if !rl.starts_with([' ', '\t'])
+            && !has_bad_raw_yaml_line_char(rl)
+            && matches!(trim_ascii_ws(rl), "---" | "...")
+        {
             return (
-                Some(&r[..off]),
-                r[next_off..].trim_start_matches(['\r', '\n']),
+                Some(&clean[fm_start..line_start]),
+                clean[off..].trim_start_matches(['\r', '\n']),
             );
         }
-        off = next_off;
     }
-    (None, body)
+    (None, clean)
 }
 fn render_md(
     m: &PageMetaRow,
@@ -2981,7 +3124,7 @@ fn render_md(
         }
     }
     let body_wiki: HashSet<(String, String, String)> = parse_document(
-        &format!("{}.md", m.slug.as_str()),
+        "document.md",
         body,
         &m.source_id,
         pol,
@@ -3036,22 +3179,52 @@ fn render_md(
     if let Some(raw_fm) = orig_fm {
         let mut skip_block = false;
         for line in raw_fm.lines() {
-            if line.starts_with([' ', '\t']) {
+            let rl = line.strip_suffix('\r').unwrap_or(line);
+            let tr = rl.trim_start();
+            if tr.is_empty() {
+                continue;
+            }
+            let is_seq = rl.starts_with('-')
+                && rl
+                    .as_bytes()
+                    .get(1)
+                    .is_none_or(|b| matches!(b, b' ' | b'\t'));
+            if rl.starts_with([' ', '\t']) || tr.starts_with('#') || is_seq {
                 if !skip_block {
-                    let _ = writeln!(fm, "{line}");
+                    if has_bad_raw_yaml_line_char(rl) {
+                        return Err(Error::capability_unsupported(
+                            "folder_acl_export",
+                            "custom frontmatter contains control or Unicode line-separator characters that cannot be exported losslessly to YAML",
+                        ));
+                    }
+                    let _ = writeln!(fm, "{rl}");
                 }
                 continue;
             }
-            if let Some((k, _)) = line.split_once(':') {
+            let first = rl.as_bytes()[0];
+            let key_start = first.is_ascii_alphanumeric() || matches!(first, b'_' | b'"' | b'\'');
+            if key_start && let Some((k, _)) = rl.split_once(':') {
                 let key = k.trim().trim_matches(['"', '\'']).to_ascii_lowercase();
                 if MANAGED_FM_KEYS.contains(&key.as_str()) {
                     skip_block = true;
                     continue;
                 }
                 skip_block = false;
-                let _ = writeln!(fm, "{line}");
-            } else if !skip_block && !line.trim().is_empty() {
-                let _ = writeln!(fm, "{line}");
+                if has_bad_raw_yaml_line_char(rl) {
+                    return Err(Error::capability_unsupported(
+                        "folder_acl_export",
+                        "custom frontmatter contains control or Unicode line-separator characters that cannot be exported losslessly to YAML",
+                    ));
+                }
+                let _ = writeln!(fm, "{rl}");
+            } else if !skip_block {
+                if has_bad_raw_yaml_line_char(rl) {
+                    return Err(Error::capability_unsupported(
+                        "folder_acl_export",
+                        "custom frontmatter contains control or Unicode line-separator characters that cannot be exported losslessly to YAML",
+                    ));
+                }
+                let _ = writeln!(fm, "{rl}");
             }
         }
     }

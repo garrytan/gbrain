@@ -524,7 +524,6 @@ fn read_uds_line_shutdown<R: BufRead>(
     idle_limit: Duration,
 ) -> Result<LineRead, Error> {
     let mut raw = Vec::new();
-    let mut over = false;
     let mut idle_start = std::time::Instant::now();
     let mut shutdown_seen_at: Option<std::time::Instant> = None;
     loop {
@@ -546,11 +545,11 @@ fn read_uds_line_shutdown<R: BufRead>(
                     .iter()
                     .position(|&b| b == b'\n')
                     .map_or((buf.len(), false), |p| (p + 1, true));
-                if !over && raw.len().saturating_add(take) <= max_bytes {
-                    raw.extend_from_slice(&buf[..take]);
-                } else {
-                    over = true;
+                if raw.len().saturating_add(take) > max_bytes {
+                    r.consume(take);
+                    return Ok(LineRead::TooLarge);
                 }
+                raw.extend_from_slice(&buf[..take]);
                 r.consume(take);
                 if done {
                     break;
@@ -578,9 +577,6 @@ fn read_uds_line_shutdown<R: BufRead>(
             Err(e) => return Err(e.into()),
         }
     }
-    if over {
-        return Ok(LineRead::TooLarge);
-    }
     if raw.is_empty() {
         return Ok(LineRead::Eof);
     }
@@ -603,38 +599,63 @@ fn spawn_uds_listener(
     let dir = brain.dir();
     let sp = dir.join(OWNER_SOCK_FILE);
     check_sock(&sp)?;
-    let tmp = dir.join(format!(".gbrain-o.{}.s", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
-    let lis = UnixListener::bind(&tmp).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::InvalidInput {
-            Error::io(
-                "uds bind",
-                format!(
-                    "brain path too long for Unix domain socket sun_path ({} bytes): {}",
-                    tmp.as_os_str().len(),
-                    tmp.display()
-                ),
-            )
-        } else {
-            Error::io("uds bind", e.to_string())
+    // Stage socket bind inside a private 0700 subdir so no other local user can connect
+    // during the bind-to-chmod window even if the brain directory itself has wider permissions.
+    let tmp_dir = dir.join(format!(".gbrain-s.{}", std::process::id()));
+    if let Ok(m) = std::fs::symlink_metadata(&tmp_dir) {
+        if m.file_type().is_symlink() {
+            return Err(Error::permission_denied(
+                "refusing symlink socket staging directory",
+            ));
         }
-    })?;
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let mut db = std::fs::DirBuilder::new();
+        db.mode(0o700);
+        db.create(&tmp_dir)?;
+    }
+    if let Err(e) = std::fs::set_permissions(&tmp_dir, std::fs::Permissions::from_mode(0o700)) {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return Err(e.into());
+    }
+    let tmp = tmp_dir.join("s");
+    let lis = match UnixListener::bind(&tmp) {
+        Ok(l) => l,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            return Err(if e.kind() == std::io::ErrorKind::InvalidInput {
+                Error::io(
+                    "uds bind",
+                    format!(
+                        "brain path too long for Unix domain socket sun_path ({} bytes): {}",
+                        tmp.as_os_str().len(),
+                        tmp.display()
+                    ),
+                )
+            } else {
+                Error::io("uds bind", e.to_string())
+            });
+        }
+    };
     if let Err(e) = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)) {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
         return Err(e.into());
     }
     let tmp_meta = match std::fs::symlink_metadata(&tmp) {
         Ok(m) => m,
         Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::remove_dir_all(&tmp_dir);
             return Err(Error::io("uds metadata", e.to_string()));
         }
     };
     let sock_id = (tmp_meta.dev(), tmp_meta.ino());
     if let Err(e) = std::fs::rename(&tmp, &sp) {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
         return Err(Error::io("uds rename", e.to_string()));
     }
+    let _ = std::fs::remove_dir(&tmp_dir);
     if let Err(e) = lis.set_nonblocking(true) {
         unlink_if_owned(&sp, sock_id);
         return Err(e.into());
@@ -697,18 +718,15 @@ fn spawn_uds_listener(
                                         break;
                                     }
                                     Ok(LineRead::TooLarge) => {
-                                        if write_json(
+                                        let _ = write_json(
                                             &mut w,
                                             &rpc_err(
                                                 &Value::Null,
                                                 -32600,
                                                 "JSON-RPC frame exceeds size limit",
                                             ),
-                                        )
-                                        .is_err()
-                                        {
-                                            break;
-                                        }
+                                        );
+                                        break;
                                     }
                                     Ok(LineRead::InvalidUtf8) => {
                                         if write_json(

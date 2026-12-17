@@ -2968,3 +2968,178 @@ fn pass7_forget_ambiguity_noop_crlf_lossless_export_and_guards() {
         assert!(gbrain_next::has_folder_access_rulebook(broken_tree.path()).unwrap());
     }
 }
+
+#[test]
+fn pass8_export_yaml_member_id_frontmatter_and_forget_hardening() {
+    use gbrain_next_domain::PageReaders;
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+
+    // 1. Valid MemberIds containing '--' or trailing '-' must keep AllowList([member:...]), NOT Nobody (p8/red-team#1).
+    for mid in ["alice--example", "bob-"] {
+        let mslug = slug(&format!("memory/members/{mid}"));
+        local
+            .put_page(PutPageRequest::new(
+                src("team"),
+                mslug.clone(),
+                "Member Note",
+                "# Private note",
+            ))
+            .unwrap();
+        let pol = local.page_policy(&src("team"), &mslug).unwrap();
+        assert_eq!(
+            pol.page_readers,
+            PageReaders::AllowList(vec![
+                Principal::parse_strict(format!("member:{mid}")).unwrap()
+            ]),
+            "member slug {mid} must not fail closed to Nobody"
+        );
+    }
+
+    // 2. render_md must strip 0-indented block sequences & '#' comments under managed keys while preserving custom sequences & comments (p8/specialist-batched#1)
+    // and split_frontmatter must parse BOM + leading blanks + %YAML + ---yaml (p8/red-team#6).
+    let fm_body = "﻿
+%YAML 1.2
+---yaml
+readable_by:
+# comment under managed key
+- member:mallory-example
+custom_tags:
+# custom comment
+- keep-alpha
+...
+
+# Clean Body
+";
+    let (raw_fm, rest) = gbrain_next::split_frontmatter(fm_body);
+    assert!(raw_fm.is_some());
+    assert!(rest.starts_with("# Clean Body"));
+    let d2 = tempdir().unwrap();
+    let b2 = Brain::open(d2.path(), OpenOptions::default()).unwrap();
+    let l2 = b2.local();
+    l2.put_page(PutPageRequest::new(
+        src("notes"),
+        slug("fm-seq"),
+        "FM Seq",
+        fm_body,
+    ))
+    .unwrap();
+    let exp2 = tempdir().unwrap();
+    let dest2 = exp2.path().join("out");
+    l2.export_dir(&dest2, None).unwrap();
+    let exported = fs::read_to_string(dest2.join("notes/fm-seq.md")).unwrap();
+    assert!(!exported.contains("mallory-example"), "exported={exported}");
+    assert!(!exported.contains("comment under managed key"));
+    assert!(exported.contains("custom_tags:"));
+    assert!(exported.contains("- keep-alpha"));
+    assert!(exported.contains("# custom comment"));
+
+    // 3. export_dir preflight refuses unrepresentable YAML chars (U+2028 / U+0008) before creating dest (p8/red-team#2).
+    let d3 = tempdir().unwrap();
+    let b3 = Brain::open(d3.path(), OpenOptions::default()).unwrap();
+    let l3 = b3.local();
+    l3.put_page(PutPageRequest::new(
+        src("notes"),
+        slug("bad-yaml"),
+        "Title Sep",
+        "# Body",
+    ))
+    .unwrap();
+    let exp3 = tempdir().unwrap();
+    let dest3 = exp3.path().join("out");
+    assert_eq!(
+        l3.export_dir(&dest3, None).unwrap_err().code(),
+        "engine_capability_missing"
+    );
+    assert!(!dest3.exists());
+
+    // 4. export_dir preflight refuses AllowList.len() > 256 (p8/red-team#3).
+    let d4 = tempdir().unwrap();
+    let b4 = Brain::open(d4.path(), OpenOptions::default()).unwrap();
+    let l4 = b4.local();
+    let mut big_pol = PolicyKey::public_world(src("notes"));
+    big_pol.page_readers = PageReaders::AllowList(
+        (0..257)
+            .map(|i| Principal::parse_strict(format!("member:u-{i}")).unwrap())
+            .collect(),
+    );
+    let mut req4 = PutPageRequest::new(src("notes"), slug("big-acl"), "Big ACL", "# Body");
+    req4.policy_key = Some(big_pol);
+    l4.put_page(req4).unwrap();
+    let exp4 = tempdir().unwrap();
+    let dest4 = exp4.path().join("out");
+    assert_eq!(
+        l4.export_dir(&dest4, None).unwrap_err().code(),
+        "engine_capability_missing"
+    );
+    assert!(!dest4.exists());
+
+    // 5. forget matches pipe/newline claims via sanitize_fact_cell (p8/red-team#7) and 0-match forget does not advance epoch (p8/specialist-batched#5).
+    l2.put_page(PutPageRequest::new(
+        src("notes"),
+        slug("entity-a"),
+        "Entity A",
+        "# Entity A",
+    ))
+    .unwrap();
+    l2.remember(
+        (&src("notes"), &slug("entity-a")),
+        "prefers A | B
+options",
+        "preference",
+        "user_said",
+        "chat",
+        None,
+    )
+    .unwrap();
+    let ep_before = l2.doctor().unwrap().epoch;
+    let miss = l2
+        .forget(
+            &src("notes"),
+            &slug("entity-a"),
+            "nonexistent claim",
+            "test",
+            None,
+        )
+        .unwrap();
+    assert_eq!(miss.withdrawn_count, 0);
+    assert_eq!(l2.doctor().unwrap().epoch, ep_before);
+    let hit = l2
+        .forget(
+            &src("notes"),
+            &slug("entity-a"),
+            "prefers A | B
+options",
+            "test",
+            None,
+        )
+        .unwrap();
+    assert_eq!(hit.withdrawn_count, 1);
+
+    // 6. has_folder_access_rulebook propagates PermissionDenied on unreadable symlinked .gbrain (p8/specialist-batched#2).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        let target = tempdir().unwrap();
+        let locked = target.path().join("locked");
+        fs::create_dir_all(&locked).unwrap();
+        fs::write(
+            locked.join("access.yml"),
+            "rules: []
+",
+        )
+        .unwrap();
+        let sym_root = tempdir().unwrap();
+        symlink(&locked, sym_root.path().join(".gbrain")).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let res = gbrain_next::has_folder_access_rulebook(sym_root.path());
+        let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o700));
+        // Under non-root, symlink_metadata inside a 000 directory fails with PermissionDenied;
+        // under root, access.yml is readable and returns Ok(true). Either way it MUST NOT return Ok(false).
+        assert!(
+            !matches!(res, Ok(false)),
+            "unreadable symlinked .gbrain must never fail open to Ok(false): {res:?}"
+        );
+    }
+}
