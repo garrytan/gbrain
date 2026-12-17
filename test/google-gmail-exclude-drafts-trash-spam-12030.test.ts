@@ -539,14 +539,23 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
       );
       expect(loops).toEqual([{ thread_id: '17ff500000000001', loop_type: 'unanswered_inbound', status: 'open' }]);
 
-      // Second window-mode sweep must cache the unchanged draft-only thread in gmail_window_seen and skip thread show.
-      const secondShows: string[] = [];
-      gbrainioRunner.run = async (cmd, args, sig) => {
-        if (args[2] === 'thread' && args[3] === 'show') secondShows.push(args[4]!);
-        return runFake(cmd, args, sig);
-      };
+      // Second window-mode sweep: when the previously-draft reply transitions to 'sent' with the SAME
+      // message id, gmail_window_seen must NOT have cached the excluded draft id, so the sent reply lands
+      // and closes the open unanswered_inbound loop immediately.
+      mail[1]!.state = 'sent';
+      mail[1]!.body = 'Confirmed, looks great.';
       expect((await runGoogleSync(engine, f.id, cfg, options)).status).not.toBe('partial');
-      expect(secondShows).toEqual([]);
+      const pagesAfterSend = await engine.executeRaw<{ compiled_truth: string }>(
+        "SELECT compiled_truth FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND frontmatter->>'thread_id'='17ff500000000001'",
+        [f.id],
+      );
+      expect(pagesAfterSend).toHaveLength(1);
+      expect(pagesAfterSend[0]!.compiled_truth).toContain('Confirmed, looks great.');
+      const loopsAfterSend = await engine.executeRaw<{ status: string }>(
+        "SELECT status FROM open_loops WHERE source_id=$1 AND thread_id='17ff500000000001'",
+        [f.id],
+      );
+      expect(loopsAfterSend).toEqual([{ status: 'done' }]);
       await disposePersistenceConsumer(engine);
     }
   }), 120_000);
@@ -716,7 +725,7 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
             return json({
               id: T_EMPTY_UPSTREAM,
               messages: emptyUpstream ? [] : [
-                rawMsg({ id: '18ff600000000030', threadId: T_EMPTY_UPSTREAM, from: `Alice Example <${ALICE}>`, to: OWNER, subject: 'Empty upstream test', body: 'Hello.', ms: NOW_MS - 12 * HOUR, labelIds: ['INBOX'] }),
+                rawMsg({ id: '18ff600000000030', threadId: T_EMPTY_UPSTREAM, from: `Alice Example <${ALICE}>`, to: OWNER, subject: 'Empty upstream test', body: 'Please reply soon.', ms: NOW_MS - 48 * HOUR, labelIds: ['INBOX'] }),
               ],
             });
           }
@@ -738,6 +747,50 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
           [f.id, T_EMPTY_UPSTREAM],
         );
         expect(emptyAfter).toHaveLength(1);
+        const emptyLoopsAfter = await engine.executeRaw<{ status: string }>(
+          'SELECT status FROM open_loops WHERE source_id=$1 AND thread_id=$2',
+          [f.id, T_EMPTY_UPSTREAM],
+        );
+        expect(emptyLoopsAfter).toEqual([{ status: 'open' }]);
+
+        // Slug stability (#12030): trashing the first message of a thread and receiving a new reply must
+        // keep the exact same page slug (no duplicate page), while an earlier unsent DRAFT never leaks its subject.
+        const T_SLUG = '17ff600000000004';
+        const firstMs = Date.UTC(2026, 10, 1, 10, 0, 0);
+        const replyMs = Date.UTC(2026, 10, 21, 10, 0, 0);
+        const draftEarlyMs = Date.UTC(2026, 9, 25, 10, 0, 0);
+        const slugClientBefore = new GmailClient(fakeTokens, async () => json({
+          id: T_SLUG,
+          messages: [
+            rawMsg({ id: '18ff600000000040', threadId: T_SLUG, from: ALICE, to: OWNER, subject: 'Budget', body: 'Original budget.', ms: firstMs, labelIds: ['INBOX'] }),
+          ],
+        }));
+        const slugClientAfter = new GmailClient(fakeTokens, async () => json({
+          id: T_SLUG,
+          messages: [
+            rawMsg({ id: '18ff600000000039', threadId: T_SLUG, from: OWNER, to: ALICE, subject: 'Secret Unsent Draft Title', body: 'Unsent.', ms: draftEarlyMs, labelIds: ['DRAFT'] }),
+            rawMsg({ id: '18ff600000000040', threadId: T_SLUG, from: ALICE, to: OWNER, subject: 'Budget', body: 'Original budget.', ms: firstMs, labelIds: ['TRASH'] }),
+            rawMsg({ id: '18ff600000000041', threadId: T_SLUG, from: ALICE, to: OWNER, subject: 'Budget follow-up', body: 'Following up.', ms: replyMs, labelIds: ['INBOX'] }),
+          ],
+        }));
+        const renderedBefore = renderThreadPage(await slugClientBefore.getThread(T_SLUG, OWNER))!;
+        const renderedAfter = renderThreadPage(await slugClientAfter.getThread(T_SLUG, OWNER))!;
+        expect(renderedAfter.relPath).toBe(renderedBefore.relPath);
+        expect(renderedAfter.relPath).not.toContain('secret-unsent-draft');
+        expect(renderedAfter.markdown).toContain('Following up.');
+        expect(renderedAfter.markdown).not.toContain('Original budget.');
+
+        // Direct renderThreadPage call with unfiltered messages preserves the same stable slug too.
+        const directRendered = renderThreadPage({
+          threadId: T_SLUG,
+          account: OWNER,
+          messages: [
+            metaMsg({ id: '18ff600000000039', threadId: T_SLUG, fromAddress: OWNER, subject: 'Secret Unsent Draft Title', bodyText: 'Unsent.', internalDateMs: draftEarlyMs, dateIso: new Date(draftEarlyMs).toISOString(), labelIds: ['DRAFT'] }),
+            metaMsg({ id: '18ff600000000040', threadId: T_SLUG, fromAddress: ALICE, subject: 'Budget', bodyText: 'Original budget.', internalDateMs: firstMs, dateIso: new Date(firstMs).toISOString(), labelIds: ['TRASH'] }),
+            metaMsg({ id: '18ff600000000041', threadId: T_SLUG, fromAddress: ALICE, subject: 'Budget follow-up', bodyText: 'Following up.', internalDateMs: replyMs, dateIso: new Date(replyMs).toISOString(), labelIds: ['INBOX'] }),
+          ],
+        })!;
+        expect(directRendered.relPath).toBe(renderedBefore.relPath);
 
         await disposePersistenceConsumer(engine);
       }

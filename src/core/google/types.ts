@@ -374,6 +374,8 @@ export interface GmailThreadData {
   messages: GmailMessageMeta[];
   /** Number of unsent DRAFT / TRASH / SPAM messages stripped by the reader, when > 0. */
   excludedMessageCount?: number;
+  /** Earliest non-draft message date + subject so page slugs stay stable if earlier messages are trashed/spammed. */
+  pathAnchor?: { internalDateMs: number; subject: string };
 }
 
 export interface CalendarEventData {

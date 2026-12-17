@@ -312,12 +312,14 @@ async function processThread(
   seen.thread = thread;
   summary.threadsSeen++;
   if (thread.messages.length === 0) {
-    deps.processedThreads.add(thread.threadId);
-    delete deps.loopState?.loop_grace_holds?.[thread.threadId];
-    try {
-      await dropExcludedThreadLoops(deps.engine, deps.sourceId, thread.threadId);
-    } catch (e) {
-      deps.log(`[google] loop cleanup failed for excluded thread ${thread.threadId}: ${e instanceof Error ? e.message : String(e)}`);
+    if ((thread.excludedMessageCount ?? 0) > 0) {
+      deps.processedThreads.add(thread.threadId);
+      delete deps.loopState?.loop_grace_holds?.[thread.threadId];
+      try {
+        await dropExcludedThreadLoops(deps.engine, deps.sourceId, thread.threadId);
+      } catch (e) {
+        deps.log(`[google] loop cleanup failed for excluded thread ${thread.threadId}: ${e instanceof Error ? e.message : String(e)}`);
+      }
     }
     return thread;
   }
@@ -449,9 +451,12 @@ async function attemptThread(g: GmailSweep, tid: string, version: string | null,
     const last = thread?.messages[thread.messages.length - 1];
     const newestMs = last?.internalDateMs ?? 0;
     if (newestMs > (g.state.gmail_newest_ms ?? 0)) g.state.gmail_newest_ms = newestMs;
-    if (!g.gmail.supportsHistory && (last || (thread && version !== null))) {
-      (g.state.gmail_window_seen ??= {})[tid] = { v: version ?? last!.id, ms: last ? newestMs : Date.now() };
+    const versionVisible = version === null || Boolean(thread?.messages.some((m) => m.id === version));
+    if (!g.gmail.supportsHistory && thread) {
       g.walked.add(tid);
+      if (last && versionVisible) {
+        (g.state.gmail_window_seen ??= {})[tid] = { v: version ?? last.id, ms: newestMs };
+      }
     }
     g.deps.tick(`thread ${tid}`);
     const listedMs = version === null ? undefined : thread?.messages.find(m => m.id === version)?.internalDateMs;
@@ -594,8 +599,8 @@ async function walkGmailWindow(g: GmailSweep, floorKey: 'gmail_backfill_floor_ms
         if (outcome.kind === 'landed') {
           settled.add(tid);
           // Keyed on the listed message's time: a thread with a later reply still lists in this window by its older message.
-          const listedMs = outcome.listedMs ?? outcome.newestMs;
-          if (!carried && version !== null && listedMs > 0 && listedMs < floorMs) {
+          const listedMs = outcome.listedMs;
+          if (!carried && version !== null && listedMs !== undefined && listedMs > 0 && listedMs < floorMs) {
             if (Object.keys(carry).length < FLOOR_CARRY_MAX) {
               carry[tid] = { v: version, ms: listedMs };
               carryAdded++;
@@ -825,15 +830,15 @@ async function retierPrivatePages(g: GmailSweep): Promise<'aborted' | void> {
       continue;
     }
     if (typeof seen.slug !== 'string') {
-      if (seen.thread && seen.thread.messages.length === 0 && (seen.thread.excludedMessageCount ?? 0) > 0) {
+      if (seen.slug === undefined && seen.thread && (seen.thread.excludedMessageCount ?? 0) > 0) {
         const removed = await deleteEmailPages(deps, threadPages);
         g.summary.deleted += removed;
         if (removed < threadPages.length) {
           unsettled++;
-          deps.log(`[google] excluded-only thread ${tid} could not remove all page(s) while re-tiering; it is retried next sweep`);
+          deps.log(`[google] excluded thread ${tid} could not remove all page(s) while re-tiering; it is retried next sweep`);
           continue;
         }
-        deps.log(`[google] thread ${tid} holds only excluded messages (draft/trash/spam); removed ${removed} page(s) while re-tiering as private`);
+        deps.log(`[google] thread ${tid} no longer renders after excluding draft/trash/spam; removed ${removed} page(s) while re-tiering as private`);
         continue;
       }
       unsettled++;
@@ -882,7 +887,8 @@ async function settleGraceHolds(g: GmailSweep, cutoffMs: number): Promise<'abort
   const settled = await settleDueGraceHolds({ engine: deps.engine, sourceId: deps.sourceId, state, log: deps.log, signal: deps.opts.signal,
     exclusion: deps.exclusion, processed: deps.processedThreads, refetch: async (tid) => {
       try {
-        await processThread(deps, g.gmail, tid, g.activePack, g.summary, g.countedSlugs);
+        const thread = await processThread(deps, g.gmail, tid, g.activePack, g.summary, g.countedSlugs);
+        if (thread && thread.messages.length === 0 && (thread.excludedMessageCount ?? 0) === 0) return 'failed';
         return 'ok';
       } catch (e) {
         if (e instanceof GoogleCursorExpiredError && e.status === 404) return 'gone';

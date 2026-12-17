@@ -30,6 +30,7 @@ import { trimQuotedReply } from './google-render.ts';
 import {
   bareAddress,
   isExcludedGmailMessage,
+  isUnsentGmailDraft,
   splitAddressList,
   type GmailAttachmentInspection,
   type GmailAttachmentReceipt,
@@ -287,6 +288,8 @@ export class GbrainioGmailReader {
     const raw = answer.messages;
     const messages: GmailMessageMeta[] = [];
     let excludedMessageCount = 0;
+    let earliestNonDraftMs = Infinity;
+    let earliestNonDraftSubject = '';
     for (const m of raw) {
       const row = (m ?? {}) as Record<string, unknown>;
       this.requireAccount(row.account ?? answer.account);
@@ -309,8 +312,12 @@ export class GbrainioGmailReader {
         }
       }
       const labelIds = [...labelSet];
-      if (isExcludedGmailMessage(labelIds)) { excludedMessageCount++; continue; }
       const internalDateMs = Date.parse(str(row.received_at) || str(row.date)) || 0;
+      if (!isUnsentGmailDraft(labelIds) && internalDateMs < earliestNonDraftMs) {
+        earliestNonDraftMs = internalDateMs;
+        earliestNonDraftSubject = str(row.subject);
+      }
+      if (isExcludedGmailMessage(labelIds)) { excludedMessageCount++; continue; }
       const fromRaw = str(row.from);
       const rawBody = str(row.body);
       let bodyText = trimQuotedReply(truncateUtf8(rawBody, cap * 4));
@@ -344,7 +351,16 @@ export class GbrainioGmailReader {
       });
     }
     messages.sort((a, b) => a.internalDateMs - b.internalDateMs);
-    return { threadId, account, messages, ...(excludedMessageCount > 0 ? { excludedMessageCount } : {}) };
+    const pathAnchor = excludedMessageCount > 0 && messages.length > 0 && Number.isFinite(earliestNonDraftMs)
+      ? { internalDateMs: earliestNonDraftMs, subject: earliestNonDraftSubject }
+      : undefined;
+    return {
+      threadId,
+      account,
+      messages,
+      ...(excludedMessageCount > 0 ? { excludedMessageCount } : {}),
+      ...(pathAnchor ? { pathAnchor } : {}),
+    };
   }
 
   /** Whether gbrain.io named this message automated in a listing this run. */

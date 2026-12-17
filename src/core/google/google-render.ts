@@ -17,7 +17,7 @@ import { emailCitation } from '../output/scaffold.ts';
 import { neutralizeOutsideText } from '../outside-content.ts';
 import { speakerOwnerFromTurns, type SpeakerOwnerStamp } from '../identity/speaker-owner.ts';
 import { BUILTIN_PATTERNS, cleanSpeaker, EMAIL_THREAD_SPEAKER_CLEAN } from '../conversation-parser/builtins.ts';
-import { DEFAULT_CONTACTS_DIR, isExcludedGmailMessage, type CalendarEventData, type ContactData, type GmailMessageMeta, type GmailThreadData } from './types.ts';
+import { DEFAULT_CONTACTS_DIR, isExcludedGmailMessage, isUnsentGmailDraft, type CalendarEventData, type ContactData, type GmailMessageMeta, type GmailThreadData } from './types.ts';
 
 // ── Noise + signature rules (recipes/email-to-brain.md, now code) ───────────
 
@@ -255,12 +255,12 @@ function yamlList(v: string[]): string {
  * subject + sha8(threadId), so re-renders upsert the same page forever.
  */
 export function threadRelPath(thread: GmailThreadData): string {
-  const first = thread.messages[0];
-  const d = new Date(first?.internalDateMs ?? 0);
+  const anchor = thread.pathAnchor ?? thread.messages[0];
+  const d = new Date(anchor?.internalDateMs ?? 0);
   const yyyy = String(d.getUTCFullYear());
   const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
   const day = String(d.getUTCDate()).padStart(2, '0');
-  return `emails/${yyyy}/${mm}/${yyyy}-${mm}-${day}-${subjectSlug(first?.subject ?? '')}-${sha8(thread.threadId)}.md`;
+  return `emails/${yyyy}/${mm}/${yyyy}-${mm}-${day}-${subjectSlug(anchor?.subject ?? '')}-${sha8(thread.threadId)}.md`;
 }
 
 export interface RenderedPage {
@@ -286,7 +286,18 @@ export function renderThreadPage(thread: GmailThreadData, owner?: SpeakerOwnerSt
   if (visible.length === 0) return null;
   const nonNoise = visible.filter((m) => !isNoiseSender(m.fromAddress));
   if (nonNoise.length === 0) return null;
-  const visibleThread: GmailThreadData = visible.length === thread.messages.length ? thread : { ...thread, messages: visible };
+  let pathAnchor = thread.pathAnchor;
+  if (!pathAnchor && visible.length < thread.messages.length) {
+    let earliest: GmailMessageMeta | undefined;
+    for (const m of thread.messages) {
+      if (isUnsentGmailDraft(m.labelIds)) continue;
+      if (!earliest || m.internalDateMs < earliest.internalDateMs) earliest = m;
+    }
+    if (earliest) pathAnchor = { internalDateMs: earliest.internalDateMs, subject: earliest.subject };
+  }
+  const visibleThread: GmailThreadData = visible.length === thread.messages.length
+    ? thread
+    : { ...thread, messages: visible, ...(pathAnchor ? { pathAnchor } : {}) };
 
   const first = visible[0];
   const last = visible[visible.length - 1];
