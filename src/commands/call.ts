@@ -99,8 +99,10 @@ export async function runCall(
     throw error;
   }
   try {
+  const manifestOp = OPERATION_MANIFEST.find(op => op.name === tool);
+  const isDryRun = params.dry_run === true && manifestOp?.mutating === true;
   const connected = typeof engine === 'function'
-    ? await engine({ oneShotRead: OPERATION_MANIFEST.find(op => op.name === tool)?.scope === 'read' })
+    ? await engine({ oneShotRead: isDryRun || manifestOp?.scope === 'read', ...(isDryRun ? { readOnly: true } : {}) })
     : engine;
   // Resolve through the canonical 6-tier chain. resolveSourceWithTier()
   // throws if an explicit/env/dotfile id refers to a non-registered source.
@@ -114,7 +116,6 @@ export async function runCall(
   const enforced = process.env.GBRAIN_ENFORCED_MEMBER !== undefined;
   const localSourceImplicit = resolved.tier !== 'flag' && resolved.tier !== 'env' && resolved.tier !== 'dotfile';
   const localSourceFromCheckout = resolved.tier === 'local_path';
-  const manifestOp = OPERATION_MANIFEST.find(op => op.name === tool);
   if (!enforced && manifestOp?.mutating === true && localSourceImplicit && !localSourceFromCheckout && params.source_id === undefined) {
     const [{ assertCanonicalCheckoutForWrite }, { localWriterAllowedSourceIds }] = await Promise.all([
       import('../core/source-resolver.ts'), import('../core/persistence/unsourced-put-fork.ts')]);

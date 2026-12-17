@@ -18,6 +18,7 @@ import { OPERATION_LOADERS } from './operation-loaders.generated.ts';
 import { withNormalizedSlugParams } from './ops/slug-params.ts';
 import { POLICY_EFFECTS } from './policy/effects.ts';
 import { OP_DESTRUCTIVE } from './ops/destructive.ts';
+import { withDryRunGuard } from './ops/dry-run.ts';
 import { ownerWriteAgentMarker } from './interaction.ts';
 
 /** Enforcement at dispatch: an op with a policy verb asks the agent policy before its handler runs for an agent (a remote caller, or the CLI from an agent session). */
@@ -183,8 +184,8 @@ export function finalizeOperation(op: Operation): void {
   // reaches outside MCP dispatch (a subagent brain tool, a SkillOpt tool) is a remote caller too. The mark is sticky:
   // a nested call with `remote: false` under a remote caller stays remote.
   // Slug params are normalized outermost (ops/slug-params.ts), so every wrapper and the handler see the stored form.
-  const handler = withNormalizedSlugParams(op, withPolicyGuard(op,
-    withOutputRedaction({ handler: withPrivacyHoldReplies(op, withGuestMarks(op, op.handler)), outputRedaction: op.outputRedaction })));
+  const handler = withNormalizedSlugParams(op, withDryRunGuard(op, withPolicyGuard(op,
+    withOutputRedaction({ handler: withPrivacyHoldReplies(op, withGuestMarks(op, op.handler)), outputRedaction: op.outputRedaction }))));
   op.handler = (ctx, params) => withEngineScope(ctx.engine,
     () => withRemoteCaller(isRemoteCaller() || ctx.remote !== false, () => handler(ctx, params)));
 }

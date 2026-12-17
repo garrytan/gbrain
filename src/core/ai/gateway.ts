@@ -3900,7 +3900,7 @@ export interface ToolLoopOpts {
     providerToolCallId: string,
   ) => Promise<{ gbrainToolUseId: string }>;
   onToolCallComplete?: (gbrainToolUseId: string, output: unknown) => Promise<void>;
-  onToolCallFailed?: (gbrainToolUseId: string, error: string) => Promise<void>;
+  onToolCallFailed?: (gbrainToolUseId: string, error: string) => Promise<void | { applied: boolean; status?: 'pending' | 'complete' | 'failed'; output?: unknown; error?: string | null }>;
   /**
    * Persist the tool-result user turn that closes each tool round, BEFORE it is
    * appended to the in-memory history. Without this the loop only kept the
@@ -4166,8 +4166,9 @@ export async function toolLoop(opts: ToolLoopOpts): Promise<ToolLoopResult> {
         if (isAIInvocationPolicyError(err)) throw err;
         settledOutput = err instanceof Error ? err.message : String(err);
         settledIsError = true;
-        await opts.onToolCallFailed?.(gbrainToolUseId, settledOutput as string);
-        opts.onHeartbeat?.('tool_failed', { turn_idx: turnIdx, tool_name: call.toolName, error: settledOutput });
+        const failRes = await opts.onToolCallFailed?.(gbrainToolUseId, settledOutput as string);
+        if (failRes && !failRes.applied && failRes.status === 'complete') { settledOutput = failRes.output ?? null; settledIsError = false; }
+        opts.onHeartbeat?.(settledIsError ? 'tool_failed' : 'tool_replay_complete', { turn_idx: turnIdx, tool_name: call.toolName, ...(settledIsError ? { error: settledOutput } : {}) });
       }
       // Step 5: observe outside settlement error handling so tracker throws never overwrite status='complete'.
       roundDoomStop = recordToolLoopResult(toolResultBlocks, call, settledOutput, settledIsError, turnIdx, assistantMessageIdx, callIdx, opts.doomLoop);

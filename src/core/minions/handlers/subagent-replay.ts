@@ -21,6 +21,8 @@ import {
   persistToolExecFailed,
   type PersistedMessage,
   type PersistedToolExec,
+  type PersistToolExecFailedResult,
+  type PersistToolExecPendingResult,
 } from './subagent-persistence.ts';
 import {
   DOOM_LOOP_SKIP_MESSAGE,
@@ -225,6 +227,63 @@ export function adaptContentBlocksToChatBlocks(blocks: unknown): ChatBlock[] | s
   return out;
 }
 
+type PendingClaimResolution =
+  | { action: 'execute' }
+  | { action: 'adopt'; output: unknown; isError: boolean };
+
+function resolvePendingClaim(args: {
+  pending: PersistToolExecPendingResult;
+  prior: PersistedToolExec | undefined;
+  toolDef: ToolDef;
+  toolCallId: string;
+  toolName: string;
+  messageIdx: number;
+  ordinal: number;
+}): PendingClaimResolution {
+  const { pending, prior, toolDef, toolCallId, toolName, messageIdx, ordinal } = args;
+  if (pending.claimed) return { action: 'execute' };
+  const existing = pending.existing;
+  if (prior?.status === 'pending' && existing?.tool_use_id === toolCallId) {
+    if (existing.status === 'complete') {
+      return { action: 'adopt', output: existing.output ?? null, isError: false };
+    }
+    if (existing.status === 'failed') {
+      return { action: 'adopt', output: existing.error ?? 'tool failed', isError: true };
+    }
+    if (existing.status === 'pending' && toolDef.idempotent) {
+      return { action: 'execute' };
+    }
+  }
+  throw new Error(
+    `concurrent tool execution conflict for "${toolName}" at message ${messageIdx} ordinal ${ordinal} ` +
+    `(status=${existing?.status ?? 'unknown'}); reload and retry`,
+  );
+}
+
+function resolveFailedSettlement(args: {
+  failed: PersistToolExecFailedResult;
+  fallbackError: string;
+  toolCallId: string;
+  toolName: string;
+  messageIdx: number;
+  ordinal: number;
+}): { output: unknown; isError: boolean; applied: boolean } {
+  const { failed, fallbackError, toolCallId, toolName, messageIdx, ordinal } = args;
+  if (failed.applied) {
+    return { output: fallbackError, isError: true, applied: true };
+  }
+  if (failed.tool_use_id !== toolCallId) {
+    throw new Error(
+      `concurrent tool execution conflict for "${toolName}" at message ${messageIdx} ordinal ${ordinal} ` +
+      `(status=${failed.status}); reload and retry`,
+    );
+  }
+  if (failed.status === 'complete') {
+    return { output: failed.output ?? null, isError: false, applied: false };
+  }
+  return { output: failed.error ?? fallbackError, isError: true, applied: false };
+}
+
 // ── Gateway replay reconciliation (with DoomLoopTracker) ────
 
 export interface ReconcileGatewayArgs {
@@ -312,28 +371,58 @@ export async function reconcileGatewayReplay(args: ReconcileGatewayArgs): Promis
       } else {
         const toolDef = toolDefs.find(t => t.name === call.toolName);
         if (!toolDef) {
-          await persistToolExecFailed(
+          const failed = await persistToolExecFailed(
             engine, jobId, msg.message_idx, callIdx, call.toolCallId, call.toolName, call.input,
             `tool "${call.toolName}" is not in the registry for this subagent`,
           );
-          rawOutcome = `tool "${call.toolName}" is not available`;
-          isError = true;
+          const settled = resolveFailedSettlement({
+            failed,
+            fallbackError: `tool "${call.toolName}" is not available`,
+            toolCallId: call.toolCallId,
+            toolName: call.toolName,
+            messageIdx: msg.message_idx,
+            ordinal: callIdx,
+          });
+          rawOutcome = settled.output;
+          isError = settled.isError;
         } else {
           if (exec?.status === 'pending' && !toolDef.idempotent) {
             throw new Error(`non-idempotent tool "${call.toolName}" pending on resume; cannot safely re-run`);
           }
           retainToolWriteRequestId(call.input, jobId, msg.message_idx, callIdx, call.toolCallId, call.toolName);
-          await persistToolExecPending(engine, jobId, msg.message_idx, callIdx, call.toolCallId, call.toolName, call.input);
-          try {
-            rawOutcome = await awaitCommittedToolWrite({ deadlineAtMs: args.jobDeadlineAtMs, signal }, call.toolName,
-              () => toolDef.execute(call.input, { engine, jobId, remote: true, signal }));
-            await persistToolExecComplete(engine, jobId, msg.message_idx, callIdx, call.toolCallId, rawOutcome);
-          } catch (e) {
-            if (isPendingToolWrite(e)) throw e;
-            const errText = e instanceof Error ? (e.stack ?? e.message) : String(e);
-            await persistToolExecFailed(engine, jobId, msg.message_idx, callIdx, call.toolCallId, call.toolName, call.input, errText);
-            rawOutcome = errText;
-            isError = true;
+          const pending = await persistToolExecPending(engine, jobId, msg.message_idx, callIdx, call.toolCallId, call.toolName, call.input);
+          const claim = resolvePendingClaim({
+            pending,
+            prior: exec,
+            toolDef,
+            toolCallId: call.toolCallId,
+            toolName: call.toolName,
+            messageIdx: msg.message_idx,
+            ordinal: callIdx,
+          });
+          if (claim.action === 'adopt') {
+            rawOutcome = claim.output;
+            isError = claim.isError;
+          } else {
+            try {
+              rawOutcome = await awaitCommittedToolWrite({ deadlineAtMs: args.jobDeadlineAtMs, signal }, call.toolName,
+                () => toolDef.execute(call.input, { engine, jobId, remote: true, signal }));
+              await persistToolExecComplete(engine, jobId, msg.message_idx, callIdx, call.toolCallId, rawOutcome);
+            } catch (e) {
+              if (isPendingToolWrite(e)) throw e;
+              const errText = e instanceof Error ? (e.stack ?? e.message) : String(e);
+              const failed = await persistToolExecFailed(engine, jobId, msg.message_idx, callIdx, call.toolCallId, call.toolName, call.input, errText);
+              const settled = resolveFailedSettlement({
+                failed,
+                fallbackError: errText,
+                toolCallId: call.toolCallId,
+                toolName: call.toolName,
+                messageIdx: msg.message_idx,
+                ordinal: callIdx,
+              });
+              rawOutcome = settled.output;
+              isError = settled.isError;
+            }
           }
         }
       }
@@ -467,7 +556,7 @@ export async function dispatchDirectToolRound(args: DirectToolRoundArgs): Promis
     }
 
     let rawOutcome: unknown;
-    let renderedContent: string;
+    let renderedContent = '';
     let isError = false;
 
     if (prior?.status === 'complete') {
@@ -480,14 +569,22 @@ export async function dispatchDirectToolRound(args: DirectToolRoundArgs): Promis
     } else {
       const toolDef = toolDefs.find(t => t.name === use.name);
       if (!toolDef) {
-        await persistToolExecFailed(
+        const failed = await persistToolExecFailed(
           engine, ctx.id, assistantIdx, useOrdinal, use.id, use.name, use.input,
           `tool "${use.name}" is not in the registry for this subagent`,
         );
-        rawOutcome = `tool "${use.name}" is not available`;
-        renderedContent = `tool "${use.name}" is not available`;
-        isError = true;
-        if (emitToolHeartbeats) {
+        const settled = resolveFailedSettlement({
+          failed,
+          fallbackError: `tool "${use.name}" is not available`,
+          toolCallId: use.id,
+          toolName: use.name,
+          messageIdx: assistantIdx,
+          ordinal: useOrdinal,
+        });
+        rawOutcome = settled.output;
+        renderedContent = asStringIfNotObject(settled.output);
+        isError = settled.isError;
+        if (settled.applied && emitToolHeartbeats) {
           logSubagentHeartbeat({
             job_id: ctx.id,
             event: 'tool_failed',
@@ -501,45 +598,68 @@ export async function dispatchDirectToolRound(args: DirectToolRoundArgs): Promis
           throw new Error(`non-idempotent tool "${use.name}" pending on resume; cannot safely re-run`);
         }
         retainToolWriteRequestId(use.input, ctx.id, assistantIdx, useOrdinal, use.id, use.name);
-        await persistToolExecPending(engine, ctx.id, assistantIdx, useOrdinal, use.id, use.name, use.input);
-        if (emitToolHeartbeats) {
-          logSubagentHeartbeat({ job_id: ctx.id, event: 'tool_called', turn_idx: turnIdx, tool_name: use.name });
-        }
-        const toolStart = Date.now();
-        try {
-          rawOutcome = await awaitCommittedToolWrite(ctx, use.name, () => toolDef.execute(use.input, {
-            engine,
-            jobId: ctx.id,
-            remote: true,
-            signal: ctx.signal,
-          }));
-          await persistToolExecComplete(engine, ctx.id, assistantIdx, useOrdinal, use.id, rawOutcome);
-          renderedContent = asStringIfNotObject(rawOutcome);
+        const pending = await persistToolExecPending(engine, ctx.id, assistantIdx, useOrdinal, use.id, use.name, use.input);
+        const claim = resolvePendingClaim({
+          pending,
+          prior,
+          toolDef,
+          toolCallId: use.id,
+          toolName: use.name,
+          messageIdx: assistantIdx,
+          ordinal: useOrdinal,
+        });
+        if (claim.action === 'adopt') {
+          rawOutcome = claim.output;
+          renderedContent = asStringIfNotObject(claim.output);
+          isError = claim.isError;
+        } else {
           if (emitToolHeartbeats) {
-            logSubagentHeartbeat({
-              job_id: ctx.id,
-              event: 'tool_result',
-              turn_idx: turnIdx,
-              tool_name: use.name,
-              ms_elapsed: Date.now() - toolStart,
-            });
+            logSubagentHeartbeat({ job_id: ctx.id, event: 'tool_called', turn_idx: turnIdx, tool_name: use.name });
           }
-        } catch (e) {
-          if (isPendingToolWrite(e)) throw e;
-          const errText = e instanceof Error ? (e.stack ?? e.message) : String(e);
-          await persistToolExecFailed(engine, ctx.id, assistantIdx, useOrdinal, use.id, use.name, use.input, errText);
-          rawOutcome = errText;
-          renderedContent = errText;
-          isError = true;
-          if (emitToolHeartbeats) {
-            logSubagentHeartbeat({
-              job_id: ctx.id,
-              event: 'tool_failed',
-              turn_idx: turnIdx,
-              tool_name: use.name,
-              ms_elapsed: Date.now() - toolStart,
-              error: errText,
+          const toolStart = Date.now();
+          try {
+            rawOutcome = await awaitCommittedToolWrite(ctx, use.name, () => toolDef.execute(use.input, {
+              engine,
+              jobId: ctx.id,
+              remote: true,
+              signal: ctx.signal,
+            }));
+            await persistToolExecComplete(engine, ctx.id, assistantIdx, useOrdinal, use.id, rawOutcome);
+            renderedContent = asStringIfNotObject(rawOutcome);
+            if (emitToolHeartbeats) {
+              logSubagentHeartbeat({
+                job_id: ctx.id,
+                event: 'tool_result',
+                turn_idx: turnIdx,
+                tool_name: use.name,
+                ms_elapsed: Date.now() - toolStart,
+              });
+            }
+          } catch (e) {
+            if (isPendingToolWrite(e)) throw e;
+            const errText = e instanceof Error ? (e.stack ?? e.message) : String(e);
+            const failed = await persistToolExecFailed(engine, ctx.id, assistantIdx, useOrdinal, use.id, use.name, use.input, errText);
+            const settled = resolveFailedSettlement({
+              failed,
+              fallbackError: errText,
+              toolCallId: use.id,
+              toolName: use.name,
+              messageIdx: assistantIdx,
+              ordinal: useOrdinal,
             });
+            rawOutcome = settled.output;
+            renderedContent = asStringIfNotObject(settled.output);
+            isError = settled.isError;
+            if (settled.applied && emitToolHeartbeats) {
+              logSubagentHeartbeat({
+                job_id: ctx.id,
+                event: 'tool_failed',
+                turn_idx: turnIdx,
+                tool_name: use.name,
+                ms_elapsed: Date.now() - toolStart,
+                error: errText,
+              });
+            }
           }
         }
       }
