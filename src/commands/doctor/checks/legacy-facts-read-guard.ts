@@ -34,7 +34,7 @@ import {
   factRenamedOriginPageArmsSql,
   RENAME_TABLES_READABLE_SQL,
 } from '../../../core/facts/provenance-slug-sql.ts';
-import { derivationPrivateSql, folderRestrictedSql } from '../../../core/search/private-visibility.ts';
+import { folderRestrictedSql, privacyAliasSql, privateSnapshotFilterFragment } from '../../../core/search/private-visibility.ts';
 import { isEngineCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
 
 const STATEMENT_TIMEOUT_MS = 30_000;
@@ -97,13 +97,15 @@ export async function countLegacyGuardedFacts(
   const purgedAccessExpr = `(${slugAccessExpr(provSlug)} OR ${slugAccessExpr('f.source_markdown_slug')} OR EXISTS (${renamedPurgedAccessArms.join(' UNION ALL ')}))`;
   const pageMemberAccessExpr = (p: string) =>
     `(${p}.page_readers IS NOT NULL OR ${p}.frontmatter ? 'readable_by' OR (${folderRestrictedSql(p)} AND ((${p}.folder_rule_ids IS NOT NULL AND cardinality(COALESCE(gbrain_access_lineage_rules(${p}.source_id, ${p}.folder_rule_ids), ARRAY[]::text[])) > 0) OR (EXISTS (SELECT 1 FROM access_pending_coverage LIMIT 1) AND gbrain_access_pending_covers(${p}.source_id, ${p}.slug)))))`;
-  const renamedAnyPrivateArms = factRenamedOriginPageArmsSql('f', 'rp', derivationPrivateSql('rp'), 'drp_rn');
+  const pagePrivateForFactsExpr = (p: string) =>
+    `(NOT ${privateSnapshotFilterFragment(p)} OR ${privacyAliasSql(p)} OR ${pageMemberAccessExpr(p)})`;
+  const renamedAnyPrivateArms = factRenamedOriginPageArmsSql('f', 'rp', pagePrivateForFactsExpr('rp'), 'drp_rn');
   const renamedMemberAccessArms = factRenamedOriginPageArmsSql('f', 'rp', pageMemberAccessExpr('rp'), 'dma_rn');
   const originAnyPrivateExpr = `(`
-    + `EXISTS (SELECT 1 FROM pages rp WHERE rp.source_id = f.source_id AND rp.slug = f.source_markdown_slug AND ${derivationPrivateSql('rp')})`
-    + ` OR EXISTS (SELECT 1 FROM pages rp WHERE rp.source_id = f.source_id AND rp.slug = ${provSlug} AND ${derivationPrivateSql('rp')})`
+    + `EXISTS (SELECT 1 FROM pages rp WHERE rp.source_id = f.source_id AND rp.slug = f.source_markdown_slug AND ${pagePrivateForFactsExpr('rp')})`
+    + ` OR EXISTS (SELECT 1 FROM pages rp WHERE rp.source_id = f.source_id AND rp.slug = ${provSlug} AND ${pagePrivateForFactsExpr('rp')})`
     + ` OR EXISTS (${renamedAnyPrivateArms.join(' UNION ALL ')})`
-    + ` OR EXISTS (SELECT 1 ${factDerivationInputPageJoinSql('f', 'rdi', 'rp')} AND ${derivationPrivateSql('rp')})`
+    + ` OR EXISTS (SELECT 1 ${factDerivationInputPageJoinSql('f', 'rdi', 'rp')} AND ${pagePrivateForFactsExpr('rp')})`
     + ` OR ${purgedAccessExpr}`
     + `)`;
   const originMemberAccessExpr = `(`

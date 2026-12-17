@@ -848,7 +848,7 @@ async function fenceFilePage(engine: BrainEngine, sourceId: string, entitySlug: 
       }
       const current = await readFacts(tx, sourceId, fence.assignments.map(a => Number(a.id)), true, 'target', entitySlug);
       if (current.length !== fence.assignments.length || current.some(f => f.value.expired_at !== null || f.value.row_num !== null)) {
-        return false;
+        throw new FileChangedDuringFence();
       }
       // The parsed claim is what the fence projects; the row keeps its id,
       // vectors and provenance (the reconcile would retire a row whose text

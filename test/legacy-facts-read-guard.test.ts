@@ -31,7 +31,7 @@ import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { planUnfencedFacts } from '../src/core/facts/unfenced-facts.ts';
+import { fenceUnfencedFacts, planUnfencedFacts } from '../src/core/facts/unfenced-facts.ts';
 import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
 import { planHeldMoves } from '../src/core/facts/held-fact-move.ts';
 import { factsHomeRepair } from '../src/core/repair/facts-home.ts';
@@ -1682,6 +1682,83 @@ for (const backend of testBackends()) {
         expect(listedItems).toContain(`default:fact ${Number(cleanHomeable.id)}`);
         expect(listedItems).not.toContain(`default:fact ${Number(blockedHomeable.id)}`);
         expect(homePlan.warnings ?? []).toEqual([]);
+
+        // Pass 8 regressions:
+        // (a) fenceFilePage TOCTOU rollback: if a planned unfenced fact is withdrawn before commit, maintenanceTransaction rolls back pages.compiled_truth
+        const toctouFact = await engine.insertFact({
+          entity_slug: 'people/alice-example',
+          fact: 'PASS8_TOCTOU_WITHDRAWN_MUST_ROLLBACK',
+          source: 'mcp:remember',
+          visibility: 'world',
+        }, { source_id: 'default' });
+        const toctouPlan = await planUnfencedFacts(engine, { sourceId: 'default' });
+        expect([...toctouPlan.groups.values()].flat().map(r => Number(r.id))).toContain(Number(toctouFact.id));
+        await engine.executeRaw(
+          `INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash)
+           VALUES ('default', 'world', 'people/alice-example', gbrain_fact_fingerprint('PASS8_TOCTOU_WITHDRAWN_MUST_ROLLBACK'))`,
+        );
+        await fenceUnfencedFacts(engine, toctouPlan);
+        const [aliceAfterToctou] = await engine.executeRaw<{ compiled_truth: string }>(
+          `SELECT compiled_truth FROM pages WHERE source_id = 'default' AND slug = 'people/alice-example'`,
+        );
+        expect(aliceAfterToctou!.compiled_truth).not.toContain('PASS8_TOCTOU_WITHDRAWN_MUST_ROLLBACK');
+
+        // (b) planHeldMoves emits NO empty drop group when all held rows are origin-blocked and note === 'moved',
+        //     and blocks private-origin held rows from rehoming onto a folder holding page
+        await engine.putPage('memory/unattributed', {
+          title: 'Unattributed',
+          type: 'note',
+          compiled_truth: 'Holding.',
+          timeline: '',
+          frontmatter: { visibility: 'world' },
+        }, { sourceId: 'default' });
+        await engine.putPage('notes/target-restricted', {
+          title: 'Restricted Target',
+          type: 'note',
+          compiled_truth: 'Restricted target.',
+          timeline: '',
+          frontmatter: { visibility: 'world', readable_by: ['member:bob-example'] },
+        }, { sourceId: 'default' });
+        const blockedOnly = await engine.insertFact({
+          entity_slug: 'notes/target-restricted',
+          fact: 'PASS8_HELD_BLOCKED_ONLY_NO_DROP',
+          source: 'mcp:put_page',
+          source_session: 'put_page:notes/private-note',
+          visibility: 'world',
+        }, { source_id: 'default' });
+        await engine.executeRaw(
+          `UPDATE facts SET source_markdown_slug = 'memory/unattributed', row_num = 201 WHERE id = $1`,
+          [Number(blockedOnly.id)],
+        );
+        const blockedOnlyPlan = await planHeldMoves(engine, 'default');
+        expect(blockedOnlyPlan.groups.some(g => g.key === 'notes/target-restricted')).toBe(false);
+
+        await engine.executeRaw(`INSERT INTO access_policy_state (source_id) VALUES ('default') ON CONFLICT DO NOTHING`);
+        await engine.executeRaw(
+          `INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision, covers_derived)
+           VALUES ('default', 'team-a-rule', 'team-a/', ARRAY['member:bob-example']::text[], 1, true) ON CONFLICT DO NOTHING`,
+        );
+        const rehomeBlocked = await engine.insertFact({
+          entity_slug: 'team-a/new-entity',
+          fact: 'PASS8_REHOME_PRIVATE_BLOCKED',
+          source: 'mcp:put_page',
+          source_session: 'put_page:notes/private-note',
+          visibility: 'world',
+        }, { source_id: 'default' });
+        const rehomeClean = await engine.insertFact({
+          entity_slug: 'team-a/new-entity',
+          fact: 'PASS8_REHOME_CLEAN_ALLOWED',
+          source: 'mcp:remember',
+          visibility: 'world',
+        }, { source_id: 'default' });
+        await engine.executeRaw(
+          `UPDATE facts SET source_markdown_slug = 'memory/unattributed', row_num = CASE id WHEN $1 THEN 202 ELSE 203 END WHERE id IN ($1, $2)`,
+          [Number(rehomeBlocked.id), Number(rehomeClean.id)],
+        );
+        const rehomePlan = await planHeldMoves(engine, 'default');
+        const rehomeGroup = rehomePlan.groups.find(g => g.key === 'team-a/new-entity');
+        expect(rehomeGroup?.kind).toBe('rehome');
+        expect(rehomeGroup?.group.map(r => Number(r.id))).toEqual([Number(rehomeClean.id)]);
       } finally {
         rmSync(tmp, { recursive: true, force: true });
         await close();

@@ -447,7 +447,7 @@ function fenceCloseInstant(at: string): string {
 interface EvidencePage { slug: string; revision: string; id: number; }
 
 /** Whole fact rows as comparable snapshots; `lock` takes FOR UPDATE inside a transaction. */
-export type ReadFactsOriginMode = boolean | 'eligible_only' | 'target';
+export type ReadFactsOriginMode = boolean | 'target' | 'prospective_target';
 
 export async function readFacts(engine: BrainEngine, sourceId: string, ids: number[], lock = false, excludeBlockedOrigin: ReadFactsOriginMode = false, targetSlug?: string): Promise<FactSnapshot[]> {
   if (!ids.length) return [];
@@ -458,12 +458,12 @@ export async function readFacts(engine: BrainEngine, sourceId: string, ids: numb
     let originFilter = '';
     if (excludeBlockedOrigin === true) {
       originFilter = ` AND ${projectionEligibleSql('facts', 'f', undefined)} AND NOT ${readersSourcedFactSql('f')} AND ${privateProvenanceFilterFragment('f')}`;
-    } else if (excludeBlockedOrigin === 'eligible_only') {
-      originFilter = ` AND ${projectionEligibleSql('facts', 'f', undefined)}`;
-    } else if (excludeBlockedOrigin === 'target') {
-      if (!targetSlug) throw new Error('readFacts: target mode requires targetSlug');
+    } else if (excludeBlockedOrigin === 'target' || excludeBlockedOrigin === 'prospective_target') {
+      if (!targetSlug) throw new Error(`readFacts: ${excludeBlockedOrigin} mode requires targetSlug`);
       params.push(targetSlug);
-      originFilter = ` AND ${projectionEligibleSql('facts', 'f', undefined)} AND EXISTS (SELECT 1 FROM pages t WHERE t.source_id = f.source_id AND t.slug = $3 AND t.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql('f', 't')})`;
+      originFilter = excludeBlockedOrigin === 'target'
+        ? ` AND ${projectionEligibleSql('facts', 'f', undefined)} AND EXISTS (SELECT 1 FROM pages t WHERE t.source_id = f.source_id AND t.slug = $3 AND t.deleted_at IS NULL AND ${factOriginAllowedOnTargetSql('f', 't')})`
+        : ` AND ${projectionEligibleSql('facts', 'f', undefined)} AND EXISTS (SELECT 1 FROM (SELECT p.id, p.source_id, p.slug, p.page_readers, p.frontmatter, p.folder_rule_ids FROM pages p WHERE p.source_id = f.source_id AND p.slug = $3 AND p.deleted_at IS NULL UNION ALL SELECT -1::integer, f.source_id, $3::text, NULL::text[], '{}'::jsonb, gbrain_access_folder_rules(f.source_id, $3) WHERE NOT EXISTS (SELECT 1 FROM pages p2 WHERE p2.source_id = f.source_id AND p2.slug = $3 AND p2.deleted_at IS NULL)) t WHERE ${factOriginAllowedOnTargetSql('f', 't')})`;
     }
     return engine.executeRaw<FactSnapshot>(`SELECT f.id,jsonb_build_object(
       'source_id',f.source_id,'entity_slug',f.entity_slug,'source_markdown_slug',f.source_markdown_slug,'row_num',f.row_num,
@@ -667,10 +667,8 @@ async function prepareFactFenceAdoption(unbounded: BrainEngine, row: WriteReques
   // `lock` is the publication transaction's re-check: the claim's clock stamps only the preparation's reads.
   const check = async (db: BrainEngine, lock: boolean) => {
     if (!lock) enterClaimStep(clock, 'adoption_read_facts', undefined, 'db');
-    const originMode: ReadFactsOriginMode = !holdingAdoption
-      ? 'target'
-      : (!held || row.slug === UNATTRIBUTED_MEMORY_SLUG ? true : 'eligible_only');
-    const current = await readFacts(db, row.source_id, facts.map(f => f.id), lock, originMode, !holdingAdoption ? row.slug : undefined);
+    const originMode: ReadFactsOriginMode = !holdingAdoption || (held && row.slug !== UNATTRIBUTED_MEMORY_SLUG) ? 'target' : true;
+    const current = await readFacts(db, row.source_id, facts.map(f => f.id), lock, originMode, originMode === 'target' ? row.slug : undefined);
     for (const assignment of facts) {
       const fact = current.find(f => f.id === assignment.id);
       if (!fact || pinnedFactHash(fact.value) !== assignment.hash || !ownsRow(fact.value, assignment.row_num) || fact.value.expired_at !== null

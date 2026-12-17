@@ -671,7 +671,7 @@ pub(crate) fn fact_origin_allowed_on_target(
         return Ok(false);
     }
     let target_readers = access_readers(&target.frontmatter);
-    let target_rules: std::collections::BTreeSet<String> = folder_rules(read, &target.source_id, &target.slug)?
+    let target_rules: std::collections::BTreeSet<String> = stamped_rules(read, target)?
         .into_iter()
         .map(|r| format!("{}:{}", r.source_id, r.rule_id))
         .collect();
@@ -698,7 +698,7 @@ pub(crate) fn fact_origin_allowed_on_target(
                 return Ok(false);
             }
         }
-        let p_rules = folder_rules(read, &p.source_id, &p.slug)?;
+        let p_rules = stamped_rules(read, p)?;
         if !p_rules
             .iter()
             .all(|r| target_rules.contains(&format!("{}:{}", r.source_id, r.rule_id)))

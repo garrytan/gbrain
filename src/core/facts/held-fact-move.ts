@@ -191,8 +191,9 @@ export async function planHeldMoves(engine: BrainEngine, sourceId: string, opts:
       continue;
     }
     let movable = group;
-    if (movable.length && dest.kind === 'page') {
-      const allowed = new Set((await readFacts(engine, sourceId, movable.map(r => Number(r.id)), false, 'target', dest.slug)).map(f => f.id));
+    if (movable.length) {
+      const mode = dest.kind === 'page' ? 'target' : 'prospective_target';
+      const allowed = new Set((await readFacts(engine, sourceId, movable.map(r => Number(r.id)), false, mode, dest.slug)).map(f => f.id));
       movable = movable.filter(r => allowed.has(Number(r.id)));
     }
     // A fact moved into a page not every reader of the source can read, or off a folder's holding page, leaves the
@@ -201,7 +202,7 @@ export async function planHeldMoves(engine: BrainEngine, sourceId: string, opts:
       `SELECT ${privatePagesFilterFragment('p')} AS visible FROM pages p WHERE p.source_id=$1 AND p.slug=$2 AND p.deleted_at IS NULL`, [sourceId, dest.slug]) : [];
     const note = page?.visible === true ? `moved to ${dest.slug}` : 'moved';
     if (movable.length) plan.groups.push({ slug: dest.slug, kind: dest.kind, from, key, group: movable, note, struck: note === 'moved' ? withdrawn : [] });
-    else if (note === 'moved') plan.groups.push({ slug: from, kind: 'drop', from, key, group, note, struck: withdrawn });
+    else if (note === 'moved' && withdrawn.length) plan.groups.push({ slug: from, kind: 'drop', from, key, group: [], note, struck: withdrawn });
   }
   return plan;
 }
@@ -318,7 +319,10 @@ export async function moveHeldFacts(engine: BrainEngine, sourceId: string, bound
         if (kind !== 'rehome' && held && await pageHasFile(engine, sourceId, from, held) && !await pageHasFile(engine, sourceId, slug, page)) {
           unmovable(slug, group.map(r => r.id), 'entity_page_database_only'); continue;
         }
-        const plan = await planManagedPage(engine, authority, sourceId, slug, group, { note, ...(kind === 'rehome' || slug === key ? {} : { from_entity: key }),
+        const allowedIds = new Set((await readFacts(engine, sourceId, group.map(r => Number(r.id)), false, 'target', slug)).map(f => f.id));
+        const liveGroup = group.filter(r => allowedIds.has(Number(r.id)));
+        if (!liveGroup.length) continue;
+        const plan = await planManagedPage(engine, authority, sourceId, slug, liveGroup, { note, ...(kind === 'rehome' || slug === key ? {} : { from_entity: key }),
           ...(from === UNATTRIBUTED_MEMORY_SLUG ? {} : { from_slug: from }), ...(struck.length ? { drop: struck } : {}) });
         if (plan.kind === 'no_page') continue;
         if (plan.kind === 'warnings') { unmovable(slug, group.map(r => r.id), `entity_fence_malformed: ${plan.warnings.join('; ')}`); continue; }
