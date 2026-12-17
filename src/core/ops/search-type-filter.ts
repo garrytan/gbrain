@@ -47,7 +47,7 @@ export async function reconcileTypeFilter(ctx: OperationContext, scope: SourceSc
          ELSE ARRAY(SELECT DISTINCT p.type FROM pages p WHERE ${filter} LIMIT 500) END AS available
        FROM (SELECT ${probes.map(p => p.sql).join(', ')} OFFSET 0) probe`, params, { jitOff: true, prepare: false });
   } catch (err) {
-    rethrowCapabilityRefusal(err);
+    if (scope.beforeDate) rethrowCapabilityRefusal(err);
     return { types };
   }
   const keep: string[] = [];

@@ -348,7 +348,7 @@ export async function applyGraphSignals(
       ? await opts.adjacencyFn(uniquePageIds)
       : await engine.getAdjacencyBoosts(uniquePageIds, hasReadPolicy(opts) ? opts : undefined);
   } catch (err) {
-    rethrowCapabilityRefusal(err);
+    if (opts.beforeDate) rethrowCapabilityRefusal(err);
     const msg = err instanceof Error ? err.message : String(err);
     failureWriter.log({
       error_summary: truncateErrorSummary(msg),

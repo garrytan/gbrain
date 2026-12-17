@@ -109,7 +109,7 @@ export async function entitySavedFacts(engine: BrainEngine, entity: ResolvedEnti
     }
     return out;
   } catch (err) {
-    rethrowCapabilityRefusal(err);
+    if (opts.beforeDate) rethrowCapabilityRefusal(err);
     return [];
   }
 }

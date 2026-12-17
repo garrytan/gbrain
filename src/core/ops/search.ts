@@ -627,7 +627,7 @@ async function prepareExplainTarget(
   try {
     probe = await probeTarget(ctx.engine, slug,
       { ...scope, excludePrivate, requireSafeChunks: ctx.remote !== false }, await chunkManifestReads(ctx.engine));
-  } catch (err) { rethrowCapabilityRefusal(err); return { trace: new TargetTrace({ slug, sourceId }) }; }
+  } catch (err) { if (scope.beforeDate) rethrowCapabilityRefusal(err); return { trace: new TargetTrace({ slug, sourceId }) }; }
   const early = diagnoseProbe({ slug, sourceId }, probe, { requireSafeChunks: ctx.remote !== false, retry });
   if (early && (early.code === 'target_not_found_or_not_visible' || early.code === 'target_ambiguous')) return { early };
   const resolvedSource = sourceId ?? (probe.length === 1 ? probe[0].source_id : undefined);

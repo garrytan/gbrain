@@ -3013,6 +3013,51 @@ describe('date-bounds & Rust store-member temporal fail-closed contracts', () =>
     await expect(stampUnverifiedExtractions(rustStub, [{ ...stubRow }], { minTrust: 'operator_curated' })).resolves.toBeUndefined();
     await expect(runPostFusionStages(rustStub, [{ ...stubRow }], { applyBacklinks: true, salience: 'strong', recency: 'on', graphSignalsEnabled: true }))
       .resolves.toBeUndefined();
+
+    // 4. Remote PGLite owner-IPC client: hello.capabilities includes 'raw_sql' (lacksRawSql === false),
+    //    yet executeRaw and probeTargetRows refuse remote callers with engine_capability_missing.
+    //    Unfiltered calls must degrade cleanly while --until cutoff calls fail closed.
+    const ipcRemoteStub = {
+      capabilities: new Set(['raw_sql', 'pages', 'keyword_search', 'vector_search', 'links', 'graph', 'facts', 'salience']),
+      executeRaw: capErr,
+      probeTargetRows: capErr,
+      listAllSources: async () => [{ id: 'default' }],
+      getConfig: async () => null,
+      getAllConfig: async () => ({}),
+      resolveAliases: capErr,
+      resolveCaseSensitiveAliases: capErr,
+      findPagesByTitles: capErr,
+      readPageAliasRows: capErr,
+      getAdjacencyBoosts: capErr,
+      listPages: capErr,
+      probePageTypes: capErr,
+    } as unknown as BrainEngine;
+    await expect(collapseFactReads(ipcRemoteStub, unfpFacts)).resolves.toEqual(unfpFacts);
+    await expect(collapseFactReads(ipcRemoteStub, unfpFacts, { beforeDate: '2026-01-02T00:00:00.000Z' }))
+      .rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(collapseHotFacts(ipcRemoteStub, 'default', sharedFpFacts)).resolves.toBeInstanceOf(Array);
+    await expect(collapseHotFacts(ipcRemoteStub, 'default', sharedFpFacts, undefined, { beforeDate: '2026-01-02T00:00:00.000Z' }))
+      .rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(matchingSavedFacts(searchCtx(ipcRemoteStub, true), { sourceId: 'default' }, 'Alice telemetry'))
+      .resolves.toEqual({ facts: [], correctedBy: new Map() });
+    await expect(matchingSavedFacts(searchCtx(ipcRemoteStub, true), { sourceId: 'default', beforeDate: '2026-01-02T00:00:00.000Z' }, 'Alice telemetry'))
+      .rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(entitySavedFacts(ipcRemoteStub, { pages: [{ slug: 'people/alice', source_id: 'default' }], tokens: [0, 0] }, { remote: true, excludePrivate: true }))
+      .resolves.toEqual([]);
+    await expect(entitySavedFacts(ipcRemoteStub, { pages: [{ slug: 'people/alice', source_id: 'default' }], tokens: [0, 0] }, { remote: true, excludePrivate: true, beforeDate: '2026-01-02T00:00:00.000Z' }))
+      .rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(reconcileTypeFilter(searchCtx(ipcRemoteStub, true), { sourceId: 'default' }, true, ['person']))
+      .resolves.toEqual({ types: ['person'] });
+    await expect(reconcileTypeFilter(searchCtx(ipcRemoteStub, true), { sourceId: 'default', beforeDate: '2026-01-02T00:00:00.000Z' }, true, ['person']))
+      .rejects.toMatchObject({ code: 'engine_capability_missing' });
+    const { readIdentitySiblings } = await import('../../src/core/mentions/siblings.ts');
+    await expect(readIdentitySiblings(ipcRemoteStub, 'default', { slug: 'people/alice', title: 'Alice' }, { excludePrivate: true }))
+      .resolves.toEqual({ pages: [], capped: false });
+    await expect(readIdentitySiblings(ipcRemoteStub, 'default', { slug: 'people/alice', title: 'Alice' }, { excludePrivate: true, beforeDate: '2026-01-02T00:00:00.000Z' }))
+      .rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(lookupAliasHop(ipcRemoteStub, 'Alice', {})).resolves.toBeNull();
+    await expect(lookupAliasHop(ipcRemoteStub, 'Alice', { beforeDate: '2026-01-02T00:00:00.000Z' }))
+      .rejects.toMatchObject({ code: 'engine_capability_missing' });
   });
 });
 

@@ -327,7 +327,7 @@ export async function expandStructuralNeighbors(req: HybridRequest, fused: Searc
         maxPerPage: resolveWalkDedupCap(dedupOpts?.maxPerPage, capFromWalk),
       };
     } catch (err) {
-      rethrowCapabilityRefusal(err);
+      if (twoPassPolicy.beforeDate || twoPassPolicy.afterDate) rethrowCapabilityRefusal(err);
       // Expansion is best-effort — missing edge tables or a transient
       // DB error must not break base hybrid retrieval.
     }

@@ -192,7 +192,7 @@ export async function structuralExactLookup(
         } as SearchResult);
         if (hits.length > beforeHits) slugHits++;
       } catch (err) {
-        rethrowCapabilityRefusal(err);
+        if (opts.beforeDate) rethrowCapabilityRefusal(err);
         // fail-open: slug probe error → no tier hit from this scope
       }
     }
@@ -233,7 +233,7 @@ export async function structuralExactLookup(
         if (!r.keyword_relaxed && textContainsIdentifier(r.chunk_text, ident)) push({ ...r, keyword_hit: true, exact_lookup: 'identifier' });
       }
     } catch (err) {
-      rethrowCapabilityRefusal(err);
+      if (opts.beforeDate) rethrowCapabilityRefusal(err);
       // fail-open: identifier probe error → no tier hit
     }
   }

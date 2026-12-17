@@ -215,7 +215,7 @@ export async function entityNames(engine: BrainEngine, sourceId: string, slugs: 
       'SELECT slug,alias_norm FROM page_aliases WHERE source_id=$1 AND slug=ANY($2::text[])', [sourceId, pages.map(p => p.slug)]);
     for (const alias of aliases) add(alias.slug, alias.alias_norm);
   } catch (err) {
-    rethrowCapabilityRefusal(err);
+    if (scope?.beforeDate) rethrowCapabilityRefusal(err);
     /* pre-v110 brain: titles only */
   }
   return names;
@@ -441,7 +441,7 @@ export async function collapseFactReads<R extends FactReadRow>(engine: BrainEngi
     if (missing.length) computed = (await engine.executeRaw<{ fp: string }>(
       'SELECT gbrain_fact_fingerprint(c) AS fp FROM unnest($1::text[]) WITH ORDINALITY AS t(c, n) ORDER BY n', [missing.map(r => r.fact)])).map(r => r.fp);
   } catch (err) {
-    rethrowCapabilityRefusal(err);
+    if (scope?.beforeDate) rethrowCapabilityRefusal(err);
     return rows;
   }
   const fingerprints = new Map(missing.map((r, i) => [r.id, computed[i]]));

@@ -231,7 +231,7 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
     });
     return { facts, correctedBy };
   } catch (err) {
-    rethrowCapabilityRefusal(err);
+    if (scope.beforeDate) rethrowCapabilityRefusal(err);
     const code = (err as { code?: unknown } | null)?.code;
     console.warn(`[search] Saved-facts match failed (SQLSTATE ${typeof code === 'string' ? code : 'unknown'}); this reply carries no saved facts, which does not mean none match.`);
     return none;

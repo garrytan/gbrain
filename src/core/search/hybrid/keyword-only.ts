@@ -220,7 +220,7 @@ async function anyWordFill(req: HybridRequest, lexical: LexicalArms, postFusionO
     candidates = anyWord.filter(r => r.keyword_fill === true && !armPages.has(r.page_id)).slice(0, clampSearchLimit(searchOpts.limit, 20, searchLimitCap()) - keywordResults.length)
       .map(r => ({ ...r, score: floor * 0.5 * (top > 0 ? r.score / top : 1) })).filter(r => !heldPages.has(pagesOf(r)[0]!));
   } catch (err) {
-    rethrowCapabilityRefusal(err);
+    if (req.searchOpts?.beforeDate) rethrowCapabilityRefusal(err);
     pushDegraded(degraded, 'keyword_candidates_incomplete', isTimeoutError(err) || isKeywordSkippedAfterTimeout(err) ? 'timeout' : 'provider_error');
     return [];
   }
@@ -238,7 +238,7 @@ async function anyWordFill(req: HybridRequest, lexical: LexicalArms, postFusionO
     });
     judged = await gateFillRows(req.decide, query, marked, pool.length);
   } catch (err) {
-    rethrowCapabilityRefusal(err);
+    if (req.searchOpts?.beforeDate) rethrowCapabilityRefusal(err);
     judged = null;
   }
   if (judged === null) {

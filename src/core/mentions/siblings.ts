@@ -97,7 +97,7 @@ export async function readIdentitySiblings(engine: BrainEngine, sourceId: string
     if (verdict !== 'group') return { pages: [], capped: verdict === 'capped', verdict };
     return { pages: members.filter(r => r.slug !== page.slug).map(r => ({ slug: r.slug, title: r.title ?? r.slug, type: r.type })), capped: false };
   } catch (err) {
-    rethrowCapabilityRefusal(err);
+    if (opts.beforeDate) rethrowCapabilityRefusal(err);
     return { pages: [], capped: false };
   }
 }
@@ -148,7 +148,7 @@ export async function factEntitySlugs(engine: BrainEngine, sourceId: string, slu
     ? []
     : await engine.executeRaw<{ title: string | null }>(
       `SELECT title FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL${cutoffSql}`, pageParams).catch((err) => { // silent-read-ok: fallback to slug-only facts if title probe fails
-      rethrowCapabilityRefusal(err);
+      if (opts.beforeDate) rethrowCapabilityRefusal(err);
       return [] as Array<{ title: string | null }>;
     });
   const cutoff = opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : undefined;
@@ -183,7 +183,7 @@ async function unheldFoldedSlug(engine: BrainEngine, sourceId: string, slug: str
     }
     return null;
   } catch (err) { // silent-read-ok: a folded slug whose holder cannot be read is not offered, so another entity's facts never show
-    rethrowCapabilityRefusal(err);
+    if (cutoff?.beforeDate) rethrowCapabilityRefusal(err);
     return null;
   }
 }
@@ -205,7 +205,7 @@ async function unclaimedBasename(engine: BrainEngine, sourceId: string, slug: st
     : '';
   const rows = await engine.executeRaw<{ slug: string }>(
     `SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND slug = ANY($2::text[])${cutoffSql} LIMIT 1`, params).catch((err) => { // silent-read-ok: fail closed on basename claimant lookup so another entity's facts are not mixed
-    rethrowCapabilityRefusal(err);
+    if (cutoff?.beforeDate) rethrowCapabilityRefusal(err);
     return null;
   });
   return rows && rows.length === 0 ? basename : null;

@@ -157,7 +157,7 @@ export async function lookupAliasHop(
   try {
     return { qNorm, fullQuery, tokens, qualified, aliasMap: await engine.resolveAliases(probe, opts) };
   } catch (err) {
-    rethrowCapabilityRefusal(err);
+    if (opts.beforeDate) rethrowCapabilityRefusal(err);
     return null; // pre-v110 table-missing OR transient error -> fail-open
   }
 }

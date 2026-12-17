@@ -54,7 +54,7 @@ export async function filterHint(input: FilterHintInput): Promise<Notice | null>
   const cli = (args: string[]) => ['gbrain', input.op, input.query, ...args];
   if (!input.filtered.types) {
     for (const type of named) {
-      if (share(input.rows, type) >= 0.8 || !await input.hasPages(type).catch(err => { rethrowCapabilityRefusal(err); return false; })) continue;
+      if (share(input.rows, type) >= 0.8 || !await input.hasPages(type).catch(err => { if (input.activeDates?.until) rethrowCapabilityRefusal(err); return false; })) continue;
       const dateArgv = [
         ...(input.activeDates?.since ? ['--since', input.activeDates.since] : []),
         ...(input.activeDates?.until ? ['--until', input.activeDates.until] : []),
@@ -121,7 +121,7 @@ export async function searchFilterHint(ctx: { engine: BrainEngine; sourceId?: st
       ...(since || until ? { activeDates: { ...(since ? { since } : {}), ...(until ? { until } : {}) } } : {}),
     });
   } catch (err) {
-    rethrowCapabilityRefusal(err);
+    if (scope.beforeDate) rethrowCapabilityRefusal(err);
     return null;
   }
 }
