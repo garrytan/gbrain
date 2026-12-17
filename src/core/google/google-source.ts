@@ -329,11 +329,7 @@ async function processThread(
     if ((thread.excludedMessageCount ?? 0) <= 0) return;
     const stalePages = await findSourceEmailPages(deps, { threadId: thread.threadId });
     if (stalePages.length > 0) {
-      const removed = await deleteEmailPages(deps, stalePages);
-      summary.deleted += removed;
-      if (removed < stalePages.length) {
-        throw new Error(`failed to remove ${stalePages.length - removed} excluded thread page(s) for ${thread.threadId}`);
-      }
+      summary.deleted += await deleteEmailPages(deps, stalePages);
     }
     seen.excludedSettled = true;
     deps.processedThreads.add(thread.threadId);

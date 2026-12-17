@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import { GmailClient } from '../src/core/google/google-clients.ts';
 import { GbrainioGmailReader, gbrainioRunner, type GbrainioRun, type GbrainioRunResult } from '../src/core/google/gbrainio-gmail.ts';
 import { renderThreadPage } from '../src/core/google/google-render.ts';
-import { detectThreadLoop, applyThreadLoopVerdict } from '../src/core/google/loop-detect.ts';
+import { detectThreadLoop, applyThreadLoopVerdict, openDueGraceHold } from '../src/core/google/loop-detect.ts';
 import { loopExtractionEligibility } from '../src/core/google/loops-extract.ts';
 import { classifyThreadTier } from '../src/core/google/ingest-tiers.ts';
 import { parseGoogleSourceConfig, runGoogleSync } from '../src/core/google/google-source.ts';
@@ -1114,6 +1114,106 @@ describe('End-to-end Gmail sync (REST & gbrainio) and re-sync cleanup (#12030)',
       );
       expect(manualAfter).toHaveLength(1);
       expect(manualAfter[0]).toEqual({ status: 'done', closed_by: 'user' });
+
+      // 5. Grace-window (verdict.held) rewind: reply_detected close invalidated by excluded reply while inbound is <24h old reopens via openDueGraceHold.
+      const T_HELD = '17ff800000000009';
+      const tRecentAsk = NOW_MS - 6 * HOUR;
+      const tRecentReply = NOW_MS - 2 * HOUR;
+      await upsertOpenLoop(engine, {
+        sourceId: f.id,
+        dedupKey: `thread:${T_HELD}:unanswered_inbound`,
+        loopType: 'unanswered_inbound',
+        counterpartyEmail: ALICE,
+        summary: 'Reply owed',
+        evidence: [{ message_id: '18ff800000000091', quote: 'Can you confirm?' }],
+        threadId: T_HELD,
+        pageSlug: null,
+        detector: 'deterministic_thread',
+        lastActivityAt: new Date(tRecentAsk).toISOString(),
+        openedAt: new Date(tRecentAsk).toISOString(),
+      });
+      await engine.executeRaw(
+        "UPDATE open_loops SET status = 'done', closed_by = 'reply_detected', closed_at = now() WHERE source_id = $1 AND thread_id = $2",
+        [f.id, T_HELD],
+      );
+      const heldVerdict = await applyThreadLoopVerdict(
+        engine,
+        f.id,
+        {
+          threadId: T_HELD,
+          account: OWNER,
+          excludedMessageCount: 1,
+          messages: [
+            metaMsg({ id: '18ff800000000091', threadId: T_HELD, fromAddress: ALICE, to: [OWNER], subject: 'Quick check', bodyText: 'Can you confirm?', internalDateMs: tRecentAsk, labelIds: ['INBOX'] }),
+          ],
+        },
+        new Set([OWNER]),
+        null,
+        new Date(NOW_MS),
+      );
+      expect(heldVerdict.held).toBeTruthy();
+      expect(await openDueGraceHold(engine, f.id, T_HELD, heldVerdict.held!.spec, null)).toBe('opened');
+      const heldAfter = await engine.executeRaw<{ status: string; closed_by: string | null; last_activity_at: Date | string }>(
+        'SELECT status, closed_by, last_activity_at FROM open_loops WHERE source_id = $1 AND thread_id = $2',
+        [f.id, T_HELD],
+      );
+      expect(heldAfter).toHaveLength(1);
+      expect(heldAfter[0]!.status).toBe('open');
+      expect(heldAfter[0]!.closed_by).toBeNull();
+      expect(new Date(heldAfter[0]!.last_activity_at).getTime()).toBe(tRecentAsk);
+
+      await disposePersistenceConsumer(engine);
+    }
+  }), 120_000);
+
+  test('trashing owner reply on noise+SENT thread removes stale page via settleExcluded', async () => withEnv(env, async () => {
+    for (const engine of engines) {
+      const config = { ...googleConfig, g_account: OWNER, g_services: 'gmail', g_history_days: 30 };
+      const f = await source(engine, config);
+      const cfg = parseGoogleSourceConfig(config, f.dir);
+      const T_NOISE = '17ff900000000001';
+      let phase: 'with_reply' | 'reply_trashed' = 'with_reply';
+      let historyId = '2000';
+
+      const fetchImpl: typeof fetch = (async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/profile')) return json({ emailAddress: OWNER, historyId });
+        if (url.includes('/settings/sendAs')) return json({ sendAs: [{ sendAsEmail: OWNER, isPrimary: true }] });
+        if (url.includes('/labels')) return json({ labels: [{ id: 'INBOX', name: 'INBOX' }] });
+        if (url.includes('/history')) {
+          return json({
+            historyId,
+            history: phase === 'reply_trashed' ? [{ id: '2005', labelsAdded: [{ message: { id: '18ff900000000002', threadId: T_NOISE }, labelIds: ['TRASH'] }] }] : [],
+          });
+        }
+        if (url.includes('/messages?')) {
+          return json({ messages: [{ id: '18ff900000000001', threadId: T_NOISE }, { id: '18ff900000000002', threadId: T_NOISE }] });
+        }
+        if (url.includes(`/threads/${T_NOISE}`)) {
+          return json({
+            id: T_NOISE,
+            messages: [
+              rawMsg({ id: '18ff900000000001', threadId: T_NOISE, from: 'noreply@example.invalid', to: OWNER, subject: 'Automated notice', body: 'Automated status update.', ms: NOW_MS - 3 * DAY, labelIds: ['INBOX'] }),
+              rawMsg({ id: '18ff900000000002', threadId: T_NOISE, from: OWNER, to: ALICE, subject: 'Re: Automated notice', body: 'Can you look into this?', ms: NOW_MS - 2 * DAY, labelIds: phase === 'with_reply' ? ['SENT'] : ['SENT', 'TRASH'] }),
+            ],
+          });
+        }
+        return json({ error: { message: `unexpected: ${url}` } }, 404);
+      }) as typeof fetch;
+
+      await runGoogleSync(engine, f.id, cfg, options, withGoogleAccount(fetchImpl, OWNER));
+      const beforePages = await engine.executeRaw<{ slug: string }>(
+        "SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND frontmatter->>'thread_id' = $2",
+        [f.id, T_NOISE],
+      );
+      expect(beforePages).toHaveLength(1);
+
+      phase = 'reply_trashed';
+      historyId = '2010';
+      const res2 = await runGoogleSync(engine, f.id, cfg, options, withGoogleAccount(fetchImpl, OWNER));
+      expect(res2.status).not.toBe('partial');
+      expect(res2.deleted).toBeGreaterThanOrEqual(1);
+      expect(await engine.getPage(beforePages[0]!.slug, { sourceId: f.id })).toBeNull();
 
       await disposePersistenceConsumer(engine);
     }
