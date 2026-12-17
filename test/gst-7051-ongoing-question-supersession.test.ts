@@ -2102,4 +2102,163 @@ Attempting to supersede missing Orion Launch Plan v1.`,
       expect(hijacked.some(b => b.from_slug === 'notes/p61-typo-writer' && b.link_type === 'supersedes')).toBe(false);
     });
   });
+
+  test('P10-1: preserveOrder/ineligible keys do not collide on synthetic chunk_id 0, hop-cap overflow avoids promoting superseded intermediate, intermediate hop-1 unreadable caches strip for B, reconcileSourceLinks preserves aliased supersedes, and timestamp colons survive exactSlugCandidates', async () => {
+    const { promoteRecallSuperseders } = await import('../src/core/ops/recall-collapse.ts');
+    const { exactSlugCandidates } = await import('../src/core/exact-slug-candidates.ts');
+    const { reconcileSourceLinks } = await import('../src/core/link-reconciliation.ts');
+    const { loadResolvedPackByName } = await import('../src/core/schema-pack/load-active.ts');
+
+    // Case 1 (outside-voice #1): multiple synthetic chunk_id: 0 rows (exact_lookup + alias_hit) survive preserveOrder promotion
+    const canonPage = {
+      id: 9502,
+      slug: 'notes/p10-b',
+      title: 'P10 B',
+      type: 'note',
+      source_id: 'default',
+      frontmatter: { revision: 1 },
+      compiled_truth: 'Canonical B',
+      timeline: '',
+      chunker_version: 99,
+      trust_tier: 'canonical',
+      trust_flagged: false,
+    };
+    const fakeChunkZeroEngine = {
+      readPageSnapshot: async (slug: string) => slug === 'notes/p10-b' ? { page: canonPage, revision: 1, sourceIncarnation: 'inc' } : null,
+      supersedingPageSlugs: async () => new Map<number, string>(),
+      getChunkWindows: async () => [{ page_id: 9502, chunks: [{ id: 95200, chunk_index: 0, chunk_text: 'Canonical B body', chunk_source: 'compiled_truth' }] }],
+    } as unknown as PGLiteEngine;
+    const chunkZeroRows = [
+      { page_id: 9500, slug: 'notes/p10-x', title: 'X', type: 'note', chunk_id: 0, chunk_index: 0, chunk_text: 'X hit', score: 0.95, exact_lookup: true, source_id: 'default' },
+      { page_id: 9501, slug: 'notes/p10-a', title: 'A', type: 'note', chunk_id: 95100, chunk_index: 0, chunk_text: 'A old', score: 0.4, superseded: true, superseded_by: 'notes/p10-b', source_id: 'default' },
+      { page_id: 9503, slug: 'notes/p10-y', title: 'Y', type: 'note', chunk_id: 0, chunk_index: 0, chunk_text: 'Y alias', score: 0.3, alias_hit: true, source_id: 'default' },
+    ] as unknown as SearchResult[];
+    const chunkZeroOut = await promoteRecallSuperseders(
+      { engine: fakeChunkZeroEngine, remote: false } as unknown as OperationContext,
+      chunkZeroRows, 10, false, { sourceId: 'default' }, [],
+    );
+    expect(chunkZeroOut.map(r => r.slug)).toEqual(['notes/p10-x', 'notes/p10-b', 'notes/p10-a', 'notes/p10-y']);
+
+    // Case 1b (outside-voice #1): one synthetic chunk_id: 0 canonical row failing trust does not strip unrelated chunk_id: 0 rows
+    const flaggedCanon = { ...canonPage, id: 9505, slug: 'notes/p10-flagged-b', trust_tier: 'quarantined', trust_flagged: true };
+    const fakeTrustChunkZeroEngine = {
+      readPageSnapshot: async (slug: string) => slug === 'notes/p10-flagged-b'
+        ? { page: { ...flaggedCanon, trust_tier: 'user_confirmed', trust_flagged: false }, revision: 1, sourceIncarnation: 'inc' }
+        : null,
+      supersedingPageSlugs: async () => new Map<number, string>(),
+      getChunkWindows: async () => [],
+      getChunkPage: async () => null,
+      executeRaw: async () => [],
+    } as unknown as PGLiteEngine;
+    const trustZeroRows = [
+      { page_id: 9500, slug: 'notes/p10-x', title: 'X', type: 'note', chunk_id: 0, chunk_index: 0, chunk_text: 'X hit', score: 0.95, exact_lookup: true, source_id: 'default' },
+      { page_id: 9501, slug: 'notes/p10-a', title: 'A', type: 'note', chunk_id: 95100, chunk_index: 0, chunk_text: 'A old', score: 0.4, superseded: true, superseded_by: 'notes/p10-flagged-b', source_id: 'default' },
+      { page_id: 9505, slug: 'notes/p10-flagged-b', title: 'Flagged B', type: 'note', chunk_id: 0, chunk_index: 0, chunk_text: '<!-- gbrain:trust=untrusted --> body', score: 0.2, alias_hit: true, source_id: 'default' },
+    ] as unknown as SearchResult[];
+    const trustZeroOut = await promoteRecallSuperseders(
+      { engine: fakeTrustChunkZeroEngine, remote: true } as unknown as OperationContext,
+      trustZeroRows, 10, true, { sourceId: 'default', minTrust: 'user_confirmed' }, [],
+    );
+    expect(trustZeroOut.some(r => r.slug === 'notes/p10-x')).toBe(true);
+
+    // Case 2 (outside-voice #3): chain deeper than MAX_SUPERSEDE_HOPS (6 hops) must NOT fabricate hop-5 as an un-superseded canonical row
+    const makeChainPage = (n: number) => ({
+      id: 9600 + n,
+      slug: `notes/p10-chain-${n}`,
+      title: `Chain ${n}`,
+      type: 'note',
+      source_id: 'default',
+      frontmatter: { revision: 1 },
+      compiled_truth: `Chain ${n}`,
+      timeline: '',
+      chunker_version: 99,
+    });
+    const fakeChainEngine = {
+      readPageSnapshot: async (slug: string) => {
+        const m = /^notes\/p10-chain-(\d+)$/.exec(slug);
+        return m ? { page: makeChainPage(Number(m[1])), revision: 1, sourceIncarnation: 'inc' } : null;
+      },
+      supersedingPageSlugs: async (ids: number[]) => {
+        const out = new Map<number, string>();
+        for (const id of ids) {
+          const n = id - 9600;
+          if (n >= 1 && n < 7) out.set(id, `notes/p10-chain-${n + 1}`);
+        }
+        return out;
+      },
+      getChunkWindows: async (reqs: Array<{ page_id: number }>) => reqs.map(req => ({
+        page_id: req.page_id,
+        chunks: [{ id: req.page_id * 10, chunk_index: 0, chunk_text: `Body ${req.page_id}`, chunk_source: 'compiled_truth' }],
+      })),
+    } as unknown as PGLiteEngine;
+    const chainOut = await promoteRecallSuperseders(
+      { engine: fakeChainEngine, remote: false } as unknown as OperationContext,
+      [{ page_id: 9601, slug: 'notes/p10-chain-1', title: 'Chain 1', type: 'note', chunk_id: 96010, chunk_index: 0, chunk_text: 'Old 1', score: 0.4, superseded: true, superseded_by: 'notes/p10-chain-2', source_id: 'default' }] as unknown as SearchResult[],
+      10, false, { sourceId: 'default' }, [],
+    );
+    expect(chainOut.map(r => r.slug)).toEqual(['notes/p10-chain-1']);
+    expect(chainOut[0]?.superseded).toBe(true);
+
+    // Case 3 (adversarial-native #2): when C->B->A has unreadable A at hop 1, B caches strip so B promotes above C even after lookup cap
+    const pageB = { ...canonPage, id: 9702, slug: 'notes/p10-mid-b', title: 'Mid B' };
+    const fillerPages = new Map<string, typeof canonPage>();
+    for (let i = 0; i < 10; i++) {
+      fillerPages.set(`notes/p10-fill-t${i}`, { ...canonPage, id: 9800 + i, slug: `notes/p10-fill-t${i}` });
+    }
+    const fakeMidEngine = {
+      readPageSnapshot: async (slug: string) => {
+        if (slug === 'notes/p10-mid-b') return { page: pageB, revision: 1, sourceIncarnation: 'inc' };
+        if (slug === 'notes/p10-unreadable-a') return null;
+        const fp = fillerPages.get(slug);
+        return fp ? { page: fp, revision: 1, sourceIncarnation: 'inc' } : null;
+      },
+      supersedingPageSlugs: async (ids: number[]) => ids.includes(9702) ? new Map([[9702, 'notes/p10-unreadable-a']]) : new Map(),
+      getChunkWindows: async (reqs: Array<{ page_id: number }>) => reqs.map(req => ({
+        page_id: req.page_id,
+        chunks: [{ id: req.page_id * 10, chunk_index: 0, chunk_text: 'Safe body', chunk_source: 'compiled_truth' }],
+      })),
+    } as unknown as PGLiteEngine;
+    const midRows: SearchResult[] = [
+      { page_id: 9701, slug: 'notes/p10-mid-c', title: 'C', type: 'note', chunk_id: 97010, chunk_index: 0, chunk_text: 'C', score: 0.45, superseded: true, superseded_by: 'notes/p10-mid-b', source_id: 'default' } as unknown as SearchResult,
+      ...Array.from({ length: 10 }, (_, i) => ({
+        page_id: 9850 + i, slug: `notes/p10-fill-s${i}`, title: `S${i}`, type: 'note', chunk_id: 98500 + i, chunk_index: 0, chunk_text: 'S', score: 0.2, superseded: true, superseded_by: `notes/p10-fill-t${i}`, source_id: 'default',
+      } as unknown as SearchResult)),
+      { page_id: 9702, slug: 'notes/p10-mid-b', title: 'Mid B', type: 'note', chunk_id: 97020, chunk_index: 0, chunk_text: 'B', score: 0.4, superseded: true, superseded_by: 'notes/p10-unreadable-a', source_id: 'default' } as unknown as SearchResult,
+    ];
+    const midOut = await promoteRecallSuperseders(
+      { engine: fakeMidEngine, remote: true } as unknown as OperationContext,
+      midRows, 25, true, { sourceId: 'default' }, [],
+    );
+    const outB = midOut.find(r => r.slug === 'notes/p10-mid-b');
+    expect(outB?.superseded).toBeUndefined();
+    expect(midOut.findIndex(r => r.slug === 'notes/p10-mid-b')).toBeLessThan(midOut.findIndex(r => r.slug === 'notes/p10-mid-c'));
+
+    // Case 4 (adversarial-native #3): reconcileSourceLinks preserves aliased supersedes target via slug_aliases
+    await withEnv({ GBRAIN_HOME: sandboxHome, GBRAIN_SCHEMA_PACK: 'gbrain-base' }, async () => {
+      const putPage = operationsByName['put_page']!;
+      const ctx = makeCtx();
+      await putPage.handler(ctx, {
+        slug: 'notes/p10-v1-archived',
+        content: '---\ntype: note\ntitle: P10 V1 Archived\n---\nArchived v1 body.',
+      });
+      await engine.executeRaw(
+        `INSERT INTO slug_aliases (alias_slug, canonical_slug, source_id) VALUES ($1, $2, 'default') ON CONFLICT DO NOTHING`,
+        ['notes/p10-v1-legacy', 'notes/p10-v1-archived'],
+      );
+      await putPage.handler(ctx, {
+        slug: 'notes/p10-v2-current',
+        content: '---\ntype: note\ntitle: P10 V2 Current\nsupersedes:\n  - notes/p10-v1-legacy\n---\nCurrent v2 body.',
+      });
+      const pack = (await loadResolvedPackByName('gbrain-base')).manifest;
+      const rec = await reconcileSourceLinks(engine, 'default', { pack });
+      expect(rec.ok).toBe(true);
+      const backlinks = await engine.getBacklinks('notes/p10-v1-archived');
+      expect(backlinks.some(b => b.from_slug === 'notes/p10-v2-current' && b.link_type === 'supersedes')).toBe(true);
+    });
+
+    // Case 5 (outside-voice #5): exactSlugCandidates preserves path-shaped timestamp colons while still rejecting URLs and source prefixes
+    expect(exactSlugCandidates('meetings/2030-01-01 10:30 standup')).toContain('meetings/2030-01-01-1030-standup');
+    expect(exactSlugCandidates('https://example.com/docs/guide')).toEqual([]);
+    expect(exactSlugCandidates('other-source:notes/foo')).toEqual([]);
+  });
 });

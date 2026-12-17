@@ -17,8 +17,14 @@ export const EXACT_SLUG_SHAPE_RE = /^[a-z0-9][a-z0-9/_.-]*$/;
  * `sources/voice/2030-01-01-1200-call-with-mira`; strips `.md`). Values
  * without `/` get none: bare names go through the dir-hint and fuzzy steps.
  */
-const UNSAFE_RAW_INPUT_RE = /[:\\\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/;
+const UNSAFE_RAW_INPUT_RE = /[\\\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/;
+const SCHEME_OR_SOURCE_PREFIX_RE = /^[^/\s]+:/;
 const UNSAFE_NFC_CANDIDATE_RE = /[\s:\\\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/;
+
+function isUnsafeRawCandidate(value: string): boolean {
+  if (UNSAFE_RAW_INPUT_RE.test(value) || SCHEME_OR_SOURCE_PREFIX_RE.test(value) || value.includes('://')) return true;
+  return value.split('/').some(seg => seg === '..');
+}
 
 function isSafeNfcSlugCandidate(nfc: string): boolean {
   if (!nfc || nfc.startsWith('/') || nfc.endsWith('/') || !nfc.includes('/')) return false;
@@ -27,7 +33,7 @@ function isSafeNfcSlugCandidate(nfc: string): boolean {
 }
 
 export function exactSlugCandidates(value: string): string[] {
-  if (!value.includes('/') || UNSAFE_RAW_INPUT_RE.test(value)) return [];
+  if (!value.includes('/') || isUnsafeRawCandidate(value)) return [];
   const candidates = EXACT_SLUG_SHAPE_RE.test(value) && isSafeNfcSlugCandidate(value) ? [value] : [];
   const nfc = normalizeSlug(value.replace(/\.md$/i, ''));
   if (isSafeNfcSlugCandidate(nfc) && !candidates.includes(nfc)) candidates.push(nfc);
@@ -42,7 +48,7 @@ export type ExactSupersedesFn = (name: string) => Promise<string | null>;
 /** Exact slug candidates (including single-segment root slugs) for default supersedes resolution. */
 export function exactSupersedesCandidates(value: string): string[] {
   const trimmed = value.trim();
-  if (!trimmed || UNSAFE_RAW_INPUT_RE.test(trimmed)) return [];
+  if (!trimmed || isUnsafeRawCandidate(trimmed)) return [];
   if (trimmed.includes('/')) return exactSlugCandidates(trimmed);
   if (/\s/.test(trimmed) || trimmed === '.' || trimmed === '..') return [];
   const stripped = trimmed.replace(/\.md$/i, '');

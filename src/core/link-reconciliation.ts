@@ -60,7 +60,11 @@ export async function loadLinkPageMetadata(engine: Pick<BrainEngine, 'executeRaw
     WHERE p.deleted_at IS NULL${sourceId ? ' AND p.source_id=$1' : ''} ORDER BY p.source_id, p.slug`, sourceId ? [sourceId] : []);
 }
 
-export function makeIndexedLinkResolver(pages: readonly LinkPageMetadata[], sourceId: string): SlugResolver {
+export function makeIndexedLinkResolver(
+  pages: readonly LinkPageMetadata[],
+  sourceId: string,
+  aliases?: ReadonlyMap<string, string>,
+): SlugResolver {
   const inSource = pages.filter(page => page.source_id === sourceId);
   const index = buildSourceLocalReferenceIndex(inSource);
   const slugsBySource = new Map<string, Set<string>>();
@@ -114,7 +118,14 @@ export function makeIndexedLinkResolver(pages: readonly LinkPageMetadata[], sour
     async resolveBasenameMatches(name) { return index.basenameMatches(name); },
   };
   Object.defineProperty(resolver, RESOLVER_EXACT_SUPERSEDES, {
-    value: async (name: string): Promise<string | null> => exactSupersedesCandidates(name).find(c => inSourceSlugs.has(c)) ?? null,
+    value: async (name: string): Promise<string | null> => {
+      for (const c of exactSupersedesCandidates(name)) {
+        if (inSourceSlugs.has(c)) return c;
+        const aliased = aliases?.get(c);
+        if (aliased && inSourceSlugs.has(aliased)) return aliased;
+      }
+      return null;
+    },
     configurable: true,
   });
   return resolver;
@@ -157,7 +168,8 @@ export async function reconcileSourceLinks(
     const metadata = new Map(pages.map(page => [`${page.source_id}\0${page.slug}`, page]));
     const endpoints = indexLinkSources(pages);
     const policy = await loadLinkSourcePolicy(engine, sourceId);
-    const resolver = makeIndexedLinkResolver(pages, sourceId);
+    const aliases = await loadEffectiveSlugAliases(engine, sourceId);
+    const resolver = makeIndexedLinkResolver(pages, sourceId, aliases);
     const wantedEnabled = await isWantedPagesEnabled(engine);
     const grammar = await readLineGrammarSettings(engine);
     const lineGrammar = { enabled: grammar.enabled, allowUndeclaredTypes: grammar.allowUndeclaredTypes };
@@ -421,7 +433,8 @@ export async function fileLinkOwnership(engine: BrainEngine, sourceId: string, s
         FROM pages p ${PAGE_ALIASES_JOIN} WHERE p.deleted_at IS NULL AND p.source_id = $1 AND p.slug = ANY($2::text[]) ORDER BY p.slug`, [sourceId, [...scope.slugs]])
     : await loadLinkPageMetadata(engine);
   const metadata = new Map(pages.map(row => [`${row.source_id}\0${row.slug}`, row]));
-  const resolver = makeIndexedLinkResolver(pages, sourceId);
+  const aliases = await loadEffectiveSlugAliases(engine, sourceId);
+  const resolver = makeIndexedLinkResolver(pages, sourceId, aliases);
   const { allSlugs, slugToSources } = indexLinkSources(pages);
   const policy = await loadLinkSourcePolicy(engine, sourceId);
   const resolve = (slug: string, candidate: LinkCandidate) => resolveCandidateSources(candidate, slug, sourceId,

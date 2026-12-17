@@ -298,6 +298,10 @@ function stripUnpromotedCanonicals(
   return stripped;
 }
 
+function recallRowKey(r: Pick<SearchResult, 'chunk_id' | 'page_id' | 'slug' | 'source_id'>): string {
+  return r.chunk_id > 0 ? `c:${r.chunk_id}` : `p:${r.page_id || `${r.source_id ?? ''}\0${r.slug}`}`;
+}
+
 async function resolveCanonicalSuperseder(
   ctx: OperationContext,
   row: SearchResult,
@@ -310,14 +314,15 @@ async function resolveCanonicalSuperseder(
   verifyChunkPerHop: boolean,
   existingRowsByPageId: ReadonlyMap<number, SearchResult[]>,
   eligibleExistingById: Map<number, SearchResult>,
-  ineligibleChunkIds: Set<number>,
+  ineligibleRowKeys: Set<string>,
   stages: DegradedStageEntry[],
   chunkCache: Map<number, ChunkLoadResult>,
-): Promise<{ canonical: Page | null; hopZeroUnreadable: boolean }> {
+): Promise<{ canonical: Page | null; hopZeroUnreadable: boolean; unreadableHopTargets: string[] }> {
   let canonical: Page | null = null;
   let sawUnreadable = false;
   let sawCycle = false;
   let sawCapRefusal = false;
+  const unreadableHopTargets: string[] = [];
 
   for (const firstTarget of initialTargets) {
     const visitedIds = new Set<number>([row.page_id]);
@@ -352,7 +357,8 @@ async function resolveCanonicalSuperseder(
         if (!existingOk) {
           const existingRows = existingRowsByPageId.get(page.id) ?? [];
           for (const ex of existingRows) {
-            if (ineligibleChunkIds.has(ex.chunk_id)) continue;
+            const exKey = recallRowKey(ex);
+            if (ineligibleRowKeys.has(exKey)) continue;
             const checked = await selectTrustEligibleChunk(
               ctx,
               page,
@@ -365,13 +371,14 @@ async function resolveCanonicalSuperseder(
               existingOk = true;
               break;
             }
-            ineligibleChunkIds.add(ex.chunk_id);
+            ineligibleRowKeys.add(exKey);
           }
         }
         if (!existingOk) {
           const loaded = await loadPromotableChunk(ctx, page, trust.tier, excludePrivate, searchScope, stages, chunkCache);
           if (loaded.kind === 'capability_refused' && !searchScope.minTrust && !searchScope.suppressFlagged) {
             if (hop === 0) firstHopCapabilityRefused = true;
+            else candidateCanon = null;
             break;
           }
           if (loaded.kind !== 'chunk') unreadable = true;
@@ -379,6 +386,7 @@ async function resolveCanonicalSuperseder(
       }
       if (unreadable || !page) {
         if (hop === 0) firstHopFailed = true;
+        else unreadableHopTargets.push(targetSlug);
         break;
       }
       if (visitedIds.has(page.id)) {
@@ -392,10 +400,10 @@ async function resolveCanonicalSuperseder(
       let nextSlug = nextMap.get(page.id);
       if (nextSlug === page.slug) {
         const nextAlts = await recoverNonSelfSuperseders(ctx, page.slug, rowSource, excludePrivate, searchScope, hardExcludes);
-        nextSlug = nextAlts[0];
+        nextSlug = nextAlts.find(s => !visitedSlugs.has(s));
       }
       if (!nextSlug || nextSlug === page.slug) break;
-      if (visitedSlugs.has(nextSlug)) {
+      if (visitedSlugs.has(nextSlug) || hop + 1 >= MAX_SUPERSEDE_HOPS) {
         candidateCanon = null;
         break;
       }
@@ -417,7 +425,11 @@ async function resolveCanonicalSuperseder(
     }
   }
 
-  return { canonical, hopZeroUnreadable: !canonical && !sawCapRefusal && sawUnreadable && !sawCycle };
+  return {
+    canonical,
+    hopZeroUnreadable: !canonical && !sawCapRefusal && sawUnreadable && !sawCycle,
+    unreadableHopTargets,
+  };
 }
 
 async function fetchPromotedSupersederRows(
@@ -564,7 +576,7 @@ export async function promoteRecallSuperseders(
     else existingRowsByPageId.set(r.page_id, [r]);
   }
   const eligibleExistingById = new Map<number, SearchResult>();
-  const ineligibleChunkIds = new Set<number>();
+  const ineligibleRowKeys = new Set<string>();
   const chunkCache = new Map<number, ChunkLoadResult>();
   const verifyChunkPerHop = ctx.remote !== false || Boolean(searchScope.minTrust || searchScope.suppressFlagged);
   type RowOutcome = { kind: 'canon'; page: Page } | { kind: 'strip' } | { kind: 'omit_by' } | { kind: 'keep' };
@@ -635,11 +647,14 @@ export async function promoteRecallSuperseders(
         initialTargets = alts.slice(0, 3);
       }
 
-      const { canonical, hopZeroUnreadable } = await resolveCanonicalSuperseder(
+      const { canonical, hopZeroUnreadable, unreadableHopTargets } = await resolveCanonicalSuperseder(
         ctx, r, rowSource, initialTargets, excludePrivate, searchScope, readPolicy,
         hardExcludes, verifyChunkPerHop, existingRowsByPageId, eligibleExistingById,
-        ineligibleChunkIds, stages, chunkCache,
+        ineligibleRowKeys, stages, chunkCache,
       );
+      for (const badTarget of unreadableHopTargets) {
+        targetOutcome.set(`${rowSource}\u0000${badTarget}`, { kind: 'strip' });
+      }
       const outcome: RowOutcome = (hopZeroUnreadable || (isSelfEdge && !canonical))
         ? { kind: 'strip' }
         : canonical
@@ -660,8 +675,8 @@ export async function promoteRecallSuperseders(
     }
   }
 
-  const cleanWorkRows = ineligibleChunkIds.size > 0
-    ? workRows.filter(r => !ineligibleChunkIds.has(r.chunk_id))
+  const cleanWorkRows = ineligibleRowKeys.size > 0
+    ? workRows.filter(r => !ineligibleRowKeys.has(recallRowKey(r)))
     : workRows;
 
   if (resolvedCanon.size === 0) {
@@ -672,7 +687,7 @@ export async function promoteRecallSuperseders(
     const verified = eligibleExistingById.get(pageId);
     if (verified) return verified;
     if (verifyChunkPerHop) return undefined;
-    return existingRowsByPageId.get(pageId)?.find(r => !ineligibleChunkIds.has(r.chunk_id));
+    return existingRowsByPageId.get(pageId)?.find(r => !ineligibleRowKeys.has(recallRowKey(r)));
   };
 
   const missingPages: Page[] = [];
@@ -693,23 +708,25 @@ export async function promoteRecallSuperseders(
     const ordered: SearchResult[] = [];
     const placedRows = new Set<SearchResult>();
     const placedCanonIds = new Set<number>();
-    const placedChunkIds = new Set<number>();
+    const placedRowKeys = new Set<string>();
     for (const r of cleanWorkRows) {
       if (placedRows.has(r)) continue;
       const canonPage = resolvedCanon.get(r.page_id);
       if (canonPage && !placedCanonIds.has(canonPage.id)) {
         const canonRow = findExistingCanon(canonPage.id) ?? promotedById.get(canonPage.id);
-        if (canonRow && canonRow.superseded !== true && !placedRows.has(canonRow) && !placedChunkIds.has(canonRow.chunk_id)) {
+        const canonKey = canonRow ? recallRowKey(canonRow) : '';
+        if (canonRow && canonRow.superseded !== true && !placedRows.has(canonRow) && !placedRowKeys.has(canonKey)) {
           ordered.push(canonRow);
           placedRows.add(canonRow);
           placedCanonIds.add(canonPage.id);
-          placedChunkIds.add(canonRow.chunk_id);
+          placedRowKeys.add(canonKey);
         }
       }
-      if (!placedRows.has(r) && !placedChunkIds.has(r.chunk_id)) {
+      const rowKey = recallRowKey(r);
+      if (!placedRows.has(r) && !placedRowKeys.has(rowKey)) {
         ordered.push(r);
         placedRows.add(r);
-        placedChunkIds.add(r.chunk_id);
+        placedRowKeys.add(rowKey);
         if (r.superseded !== true) placedCanonIds.add(r.page_id);
       }
     }
@@ -717,7 +734,7 @@ export async function promoteRecallSuperseders(
   }
 
   const extraPromoted: SearchResult[] = [];
-  const existingChunkIds = new Set<number>(cleanWorkRows.map(r => r.chunk_id));
+  const existingRowKeys = new Set<string>(cleanWorkRows.map(recallRowKey));
   const handledCanon = new Set<number>();
   for (const canonPage of resolvedCanon.values()) {
     if (handledCanon.has(canonPage.id)) continue;
@@ -731,10 +748,13 @@ export async function promoteRecallSuperseders(
       continue;
     }
     const promoRow = promotedById.get(canonPage.id);
-    if (promoRow && !existingChunkIds.has(promoRow.chunk_id)) {
-      promoRow.score = Math.max(promoRow.score, anchor);
-      extraPromoted.push(promoRow);
-      existingChunkIds.add(promoRow.chunk_id);
+    if (promoRow) {
+      const promoKey = recallRowKey(promoRow);
+      if (!existingRowKeys.has(promoKey)) {
+        promoRow.score = Math.max(promoRow.score, anchor);
+        extraPromoted.push(promoRow);
+        existingRowKeys.add(promoKey);
+      }
     }
   }
 
