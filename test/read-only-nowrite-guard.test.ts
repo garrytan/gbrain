@@ -1476,7 +1476,7 @@ describe.skipIf(SKIP_SUBPROCESS)('CLI behind-schema preview / dry-run no-migrati
       const roFakePg = createReadOnlyEngine({ kind: 'postgres', sql: { options: { max: 8, prepare: false } } } as unknown as BrainEngine, 'test:meta');
       expect((roFakePg as unknown as { _pageTransaction?: boolean })._pageTransaction).toBeUndefined();
       expect(consumerConnectionRoute(roFakePg).pooler_mode).toBe('transaction');
-      expect(drainConcurrency(roFakePg)).toEqual({ default: 4, max: 6 });
+      expect(drainConcurrency(unwrapReadOnlyEngine(roFakePg))).toEqual({ default: 4, max: 6 });
       await withDb(async e => {
         const ro = createReadOnlyEngine(e, 'test:nested-tx');
         await ro.transaction(async tx => {
