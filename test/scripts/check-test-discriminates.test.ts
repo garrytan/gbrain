@@ -8,8 +8,16 @@ const helper = join(import.meta.dir, '../../scripts/check-test-discriminates.sh'
 const source = 'subject.ts';
 const regression = 'subject.test.ts';
 const patched = 'export const label = "fixed";\n';
+const defaultRegressionBody = `import { expect, test } from 'bun:test';
+import { label } from './subject';
+test('returns the expected label', () => expect(label).toBe('fixed'));
+`;
 
-function withRun(preFix: string | undefined, check: (result: { status: number | null; stdout: string; stderr: string }) => void) {
+function withRun(
+  preFix: string | undefined,
+  check: (result: { status: number | null; stdout: string; stderr: string }) => void,
+  regressionBody: string = defaultRegressionBody,
+) {
   const dir = mkdtempSync(join(tmpdir(), 'gbrain-discriminates-'));
   try {
     const env = {
@@ -34,10 +42,7 @@ function withRun(preFix: string | undefined, check: (result: { status: number | 
     mkdirSync(join(dir, 'scripts'));
     copyFileSync(helper, join(dir, 'scripts/check-test-discriminates.sh'));
     writeFileSync(join(dir, source), patched);
-    writeFileSync(join(dir, regression), `import { expect, test } from 'bun:test';
-import { label } from './subject';
-test('returns the expected label', () => expect(label).toBe('fixed'));
-`);
+    writeFileSync(join(dir, regression), regressionBody);
     git('add', '--', source);
 
     const result = spawnSync('bash', ['scripts/check-test-discriminates.sh', `./${regression}`, source], {
@@ -64,4 +69,36 @@ test('the helper accepts a real failing assertion with the fix reverted', () => 
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain('0 pass / 1 fail');
   });
+});
+
+test('the helper counts each failing test once when Bun prints a failed-tests recap', () => {
+  const longSuite = `import { describe, expect, test } from 'bun:test';
+import { label } from './subject';
+for (const group of ['first group', 'second group']) {
+  describe(group, () => {
+    for (let i = 0; i < 22; i++) {
+      test(\`\${group} \${i}\`, () => expect(i < 6 ? label : 'fixed').toBe('fixed'));
+    }
+  });
+}
+`;
+  withRun('export const label = "before";\n', result => {
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain('32 pass / 12 fail');
+    expect(result.stderr).toContain('pass=32 fail=12');
+  }, longSuite);
+});
+
+test('the helper does not double-count a single failure in a long suite recap', () => {
+  const longSingleFailSuite = `import { expect, test } from 'bun:test';
+import { label } from './subject';
+for (let i = 0; i < 44; i++) {
+  test(\`case \${i}\`, () => expect(i === 0 ? label : 'fixed').toBe('fixed'));
+}
+`;
+  withRun('export const label = "before";\n', result => {
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain('43 pass / 1 fail');
+    expect(result.stderr).toContain('pass=43 fail=1');
+  }, longSingleFailSuite);
 });

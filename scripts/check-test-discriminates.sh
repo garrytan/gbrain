@@ -100,7 +100,7 @@ TEST_EXIT=$?
 restore
 trap - EXIT INT TERM
 
-FAILS="$(awk '/^[(]fail[)] .+/ { count++ } END { print count+0 }' "$OUT")"
+FAILS="$(awk '{ sub(/\r$/, "") } /^[0-9]+ tests? failed:$/ { exit } /^[(]fail[)] .+/ { count++ } END { print count+0 }' "$OUT")"
 PASSES="$(grep -Eo '^[[:space:]]*[0-9]+ pass' "$OUT" | grep -Eo '[0-9]+' | tail -1)"
 PASSES="${PASSES:-0}"
 
