@@ -208,11 +208,6 @@ impl Store {
             .policy
             .as_ref()
             .map_or(crate::owner_only::OwnerOnlyForm::Fn, |p| p.owner_only);
-        let entity_page = match q.entity.as_deref() {
-            Some(entity) => crate::pages::read_page(&*read, &q.source_id, entity)?
-                .filter(|p| p.deleted_at_us.is_none()),
-            None => None,
-        };
         let mut eligible: Vec<&FactRecord> = Vec::new();
         for f in &rows {
             if active(f)
@@ -224,22 +219,16 @@ impl Store {
                 eligible.push(f);
             }
         }
-        let entity_unrestricted = super::privacy::entity_slug_unrestricted_for_world_restatement(
-            &*read,
-            &q.source_id,
-            q.entity.as_deref(),
-            entity_page.as_ref(),
-        )?;
         for f in &eligible {
             if f.visibility == "world"
-                && entity_unrestricted
-                && super::privacy::fact_origin_allowed_on_target_opt(
+                && super::privacy::fact_origin_allowed_on_target_full(
                     &*read,
                     f,
                     None,
                     None,
                     owner_only_form,
                     false,
+                    true,
                     &mut owner_only,
                 )?
             {

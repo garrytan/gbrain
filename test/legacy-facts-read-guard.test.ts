@@ -42,6 +42,7 @@ import { renderFactsTable, replaceOrInsertFactsFence } from '../src/core/facts-f
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { guardRemoteForget, restatedPrivateCopy } from '../src/core/trust/supersede-handlers.ts';
 import { ownerReachesFact, readForgetTarget, refuseForgetReachingOtherCopies } from '../src/core/persistence/forget-prepare.ts';
+import { storedMemberCallerAccess } from '../src/core/persistence/page-visibility.ts';
 import { checkEgress } from '../src/core/ai/decide/egress.ts';
 import { readDecideConfig } from '../src/core/ai/decide/config.ts';
 import { withEngineScope } from '../src/core/engine-scope.ts';
@@ -2531,6 +2532,95 @@ for (const backend of testBackends()) {
           visibility: 'world',
           page_slug: 'memory/members/alice-example',
         }, { excludePrivate: true, remote: true })).resolves.toBeUndefined();
+
+        // Pass 14 regressions:
+        // (1) Revoked / empty active CallerAccess fails closed (no synthetic member fallback) across readForgetTarget, decideReplacement, decideSingleFact
+        const ownAlicePrivate = await engine.insertFact({
+          entity_slug: 'people/plain-p10',
+          fact: 'P14_OWN_ALICE_PRIVATE_FACT',
+          source: 'mcp:remember',
+          visibility: 'private',
+        }, { source_id: 'default' });
+        await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'memory/members/alice-example' WHERE id = $1", [Number(ownAlicePrivate.id)]);
+        await withCallerAccess({ identity: [], audienceIdentities: [], satisfiedRuleIds: [], folderCoverage: [], owner: false, hidePrivate: true, privateReadableSources: [], restricted: true, labelledOnly: false }, async () => {
+          expect(await readForgetTarget(engine, Number(ownAlicePrivate.id), 'default', true, true, false, 'memory/members/alice-example')).toBeNull();
+          await expect(decideReplacement(engine, 'default', {
+            entity_slug: 'people/plain-p10',
+            fact: 'P14_OWN_ALICE_REPLACEMENT',
+            kind: 'fact',
+            visibility: 'private',
+            page_slug: 'memory/members/alice-example',
+          }, Number(ownAlicePrivate.id), { excludePrivate: true, remote: true })).rejects.toMatchObject({ code: 'not_found' });
+          const revokedDedup = await decideSingleFact(engine, 'default', {
+            entity_slug: 'people/plain-p10',
+            fact: 'P14_OWN_ALICE_PRIVATE_FACT',
+            kind: 'fact',
+            visibility: 'private',
+            page_slug: 'memory/members/alice-example',
+          }, null, undefined, undefined, { excludePrivate: true });
+          expect(revokedDedup.status).toBe('inserted');
+        });
+
+        // (2) storedMemberCallerAccess keeps hidePrivate=true when authority.excludePrivate=true even with excludePrivate=false,
+        //     and drops privateReadableSources when member identity resolves empty
+        const revokedAuth = {
+          remote: true,
+          sourceId: 'default',
+          scopes: ['read', 'write'],
+          principal: { kind: 'legacy_token' as const, id: 'nonexistent-revoked-tok', label: 'revoked' },
+          excludePrivate: true,
+        };
+        const storedRevoked = await storedMemberCallerAccess(engine, revokedAuth, false);
+        expect(storedRevoked.hidePrivate).toBe(true);
+        expect(storedRevoked.privateReadableSources).toEqual([]);
+
+        // (3) Non-ownPage readForgetTarget & guardRemoteForget hide world fact on public page whose entity_slug is visibility:private
+        const privEntWorld = await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, () =>
+          tx.insertFact({
+            entity_slug: 'notes/p12-secret-entity',
+            fact: 'P14_WORLD_ON_PUBLIC_PRIVATE_ENTITY',
+            source: 'mcp:remember',
+            visibility: 'world',
+          }, { source_id: 'default' })));
+        await engine.executeRaw("UPDATE facts SET source_markdown_slug = 'people/plain-p10' WHERE id = $1", [Number(privEntWorld.id)]);
+        expect(await readForgetTarget(engine, Number(privEntWorld.id), 'default', true, true)).toBeNull();
+        await expect(guardRemoteForget(engine, {
+          sourceId: 'default',
+          factId: Number(privEntWorld.id),
+          principal: { kind: 'legacy_token', id: 'tok-p14', label: 'p14' },
+          reason: 'probe',
+          excludePrivate: true,
+        })).resolves.toBeUndefined();
+
+        // (4) listRestatedPrivateCopies keeps guard when world copy targets bare name-key matching private people/<name>
+        await engine.putPage('people/bare-p14-secret', {
+          title: 'Bare Secret',
+          type: 'person',
+          compiled_truth: 'Private bare name-key entity.',
+          timeline: '',
+          frontmatter: { visibility: 'private' },
+        }, { sourceId: 'default' });
+        await engine.transaction(tx => withWriteTrust(tx, { tier: 'operator_curated', origin: { channel: 'cli:remember' } }, async () => {
+          await tx.insertFact({
+            entity_slug: 'bare-p14-secret',
+            fact: 'P14_BARE_NAMEKEY_CLAIM',
+            source: 'cli:remember',
+            visibility: 'private',
+          }, { source_id: 'default' });
+          await tx.insertFact({
+            entity_slug: 'bare-p14-secret',
+            fact: 'P14_BARE_NAMEKEY_CLAIM',
+            source: 'cli:remember',
+            visibility: 'world',
+          }, { source_id: 'default' });
+        }));
+        const restatedBare = await engine.listRestatedPrivateCopies({
+          sourceId: 'default',
+          claim: 'P14_BARE_NAMEKEY_CLAIM',
+          entity: 'bare-p14-secret',
+          writer: 'agent_written',
+        });
+        expect(restatedBare.length).toBe(1);
       } finally {
         await close();
       }

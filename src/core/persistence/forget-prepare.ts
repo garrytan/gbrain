@@ -26,7 +26,7 @@ import { rebuildPendingPageProjections } from '../page-state/projections.ts';
 import { projectionEligibleSql, withdrawnFactHiddenSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
-import { currentCallerAccess, ownerReadPolicyFragment, privateEntityFilterForCaller, privatePagesFilterForCaller, readPolicyFragment, remoteProvenanceFloorSql, resolveExcludePrivatePages, withCallerAccess } from '../search/private-visibility.ts';
+import { callerAccessRecord, currentCallerAccess, ownerReadPolicyFragment, privateEntityFilterForCaller, privatePagesFilterForCaller, readPolicyFragment, remoteProvenanceFloorSql, resolveExcludePrivatePages, withCallerAccess, withoutCallerAccess } from '../search/private-visibility.ts';
 import { folderAccessForAll, memberIdentityFor } from '../access/caller.ts';
 import { ACCESS_ID_RE } from '../access/principals.ts';
 import { remoteForgetRaced, supersessionGuarded } from '../trust/supersede-handlers.ts';
@@ -130,7 +130,7 @@ export async function readForgetTarget(engine: BrainEngine, id: number, sourceId
         AND ${privatePagesFilterForCaller('member_page')}
         AND ${factOriginAllowedOnTargetSql('facts', 'member_page')})
       AND ${privateEntityFilterForCaller('facts', true)}`
-    : `($3::boolean=false OR visibility='world')${requireEligible ? ` AND ${projectionEligibleSql('facts', 'facts', undefined)}` : ''}${excludePrivate ? ` AND ${remoteProvenanceFloorSql('facts')}` : ''}`}${lock ? ' FOR UPDATE' : ''}`,
+    : `($3::boolean=false OR visibility='world')${requireEligible ? ` AND ${projectionEligibleSql('facts', 'facts', undefined)}` : ''}${excludePrivate ? ` AND ${remoteProvenanceFloorSql('facts')} AND ${withoutCallerAccess(() => privateEntityFilterForCaller('facts', true))}` : ''}`}${lock ? ' FOR UPDATE' : ''}`,
   ownPage ? [id, sourceId, ownPage, `member:${ownPage.slice(MEMBER_PAGE_PREFIX.length)}`] : [id, sourceId, remote]);
   if (ownPage) {
     const memberId = ownPage.startsWith(MEMBER_PAGE_PREFIX) ? ownPage.slice(MEMBER_PAGE_PREFIX.length) : '';
@@ -140,7 +140,7 @@ export async function readForgetTarget(engine: BrainEngine, id: number, sourceId
       const [fact] = await withCallerAccess(access, () => withEngineScope(engine, run));
       return fact ?? null;
     }
-    if (callerMember() !== null) {
+    if (callerAccessRecord() !== null) {
       const access = currentCallerAccess();
       const [fact] = access.restricted
         ? await withEngineScope(engine, run)

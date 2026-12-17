@@ -571,7 +571,9 @@ impl Store {
                                 )? && !super::privacy::hidden_by_entity_policy_with(
                                     &*read,
                                     &f,
-                                    &floor_entity_policy,
+                                    args.own_page_policy
+                                        .as_ref()
+                                        .unwrap_or(&floor_entity_policy),
                                     &mut owner_only,
                                 )?
                             }

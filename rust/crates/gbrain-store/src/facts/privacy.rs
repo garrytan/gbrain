@@ -427,9 +427,6 @@ pub(crate) fn hidden_for_member_withdrawal(
         page_hidden_parts(read, page, policy, oo, None)
     };
     let slug_ruled = |slug: &str| -> Result<bool> {
-        if read_page(read, &row.source_id, slug)?.is_some() {
-            return Ok(false);
-        }
         if slug.starts_with(super::MEMBER_PAGE_PREFIX) && slug != member_page {
             return Ok(true);
         }
@@ -443,21 +440,23 @@ pub(crate) fn hidden_for_member_withdrawal(
         pending_covers(read, &row.source_id, slug)
     };
     if let Some(slug) = row.source_markdown_slug.as_deref() {
-        if let Some(page) = read_page(read, &row.source_id, slug)? {
-            if page_hides(&page)? {
-                return Ok(true);
-            }
-        } else if slug_ruled(slug)? {
+        if slug_ruled(slug)? {
+            return Ok(true);
+        }
+        if let Some(page) = read_page(read, &row.source_id, slug)?
+            && page_hides(&page)?
+        {
             return Ok(true);
         }
     }
     for prov in fact_provenance_slugs(read, row)? {
         if row.source_markdown_slug.as_deref() != Some(prov.as_str()) {
-            if let Some(page) = read_page(read, &row.source_id, &prov)? {
-                if page_hides(&page)? {
-                    return Ok(true);
-                }
-            } else if slug_ruled(&prov)? {
+            if slug_ruled(&prov)? {
+                return Ok(true);
+            }
+            if let Some(page) = read_page(read, &row.source_id, &prov)?
+                && page_hides(&page)?
+            {
                 return Ok(true);
             }
         }
@@ -778,40 +777,6 @@ pub(crate) fn fact_origin_allowed_on_target(
     )
 }
 
-/// Whether `page` passes `privacyPartSql(p) AND originAllowedSql(p)`.
-pub(crate) fn page_non_private(read: &dyn KvRead, page: &PageRecord) -> Result<bool> {
-    Ok(privacy_allows(read, page, true)?
-        && !origin_restricted_by(read, page, &|o| origin_closed(read, o))?)
-}
-
-/// Whether `entity_slug` (and any live page at `entity_page`) is unrestricted for world restatement
-/// (`factOriginAllowedInSourceSql(f, { requireUnrestrictedEntity: true })`): non-private, no
-/// `readable_by` / `page_readers`, no folder rules, no pending coverage, and not a member page.
-pub(crate) fn entity_slug_unrestricted_for_world_restatement(
-    read: &dyn KvRead,
-    source_id: &str,
-    entity_slug: Option<&str>,
-    entity_page: Option<&PageRecord>,
-) -> Result<bool> {
-    if let Some(ep) = entity_page
-        && (!page_non_private(read, ep)?
-            || access_readers(&ep.frontmatter).is_some()
-            || ep.frontmatter.contains_key("readable_by")
-            || !stamped_rules(read, ep)?.is_empty()
-            || pending_covers(read, &ep.source_id, &ep.slug)?)
-    {
-        return Ok(false);
-    }
-    if let Some(slug) = entity_slug
-        && (slug.starts_with(crate::facts::MEMBER_PAGE_PREFIX)
-            || !folder_rules(read, source_id, slug)?.is_empty()
-            || pending_covers(read, source_id, slug)?)
-    {
-        return Ok(false);
-    }
-    Ok(true)
-}
-
 /// Target-aware origin check mirroring SQL `factOriginAllowedOnTargetSql` / `factOriginAllowedOnSlugSql` /
 /// `factOriginAllowedInSourceSql`: when `target` is `None`, evaluates against a prospective page at
 /// `prospective_slug` (or a source-level target when `prospective_slug` is `None`), allowing owner-only
@@ -963,9 +928,7 @@ pub(crate) fn fact_origin_allowed_on_target_full(
     if require_entity_within_target
         && let Some(entity_slug) = row.entity_slug.as_deref()
     {
-        match read_page(read, &row.source_id, entity_slug)?
-            .filter(|p| p.deleted_at_us.is_none())
-        {
+        match read_page(read, &row.source_id, entity_slug)? {
             Some(ep) => {
                 if !origin_page_ok(&ep)? {
                     return Ok(false);
@@ -986,7 +949,6 @@ pub(crate) fn fact_origin_allowed_on_target_full(
         if !entity_slug.contains('/') {
             for dir in NAME_KEY_PAGE_DIRS {
                 if let Some(ep) = read_page(read, &row.source_id, &format!("{dir}/{entity_slug}"))?
-                    .filter(|p| p.deleted_at_us.is_none())
                     && !origin_page_ok(&ep)?
                 {
                     return Ok(false);
@@ -4637,5 +4599,139 @@ mod tests {
                 .unwrap(),
             None
         );
+
+        // (7) Pass 14: read_member_page_withdrawal hides live other-member origin even when readable_by names caller
+        put_in(
+            "default",
+            "memory/members/bob-p14",
+            json!({ "readable_by": ["member:bob-p14", "member:alice-example"] }),
+        );
+        let wd_live_other_mem = store
+            .insert_facts(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "rows": [{
+                        "entity_slug": "people/plain-p13",
+                        "source_markdown_slug": "memory/members/bob-p14",
+                        "fact": "RUST_P14_LIVE_OTHER_MEMBER_ORIGIN",
+                        "source": "manual",
+                        "visibility": "world",
+                    }],
+                }))
+                .unwrap(),
+            )
+            .unwrap()["ids"][0]
+            .as_i64()
+            .unwrap();
+        store
+            .expire_fact_superseded(
+                &serde_json::from_value(json!({ "factId": wd_live_other_mem, "validUntil": null }))
+                    .unwrap(),
+            )
+            .unwrap();
+        store
+            .insert_fact_withdrawal(
+                "default",
+                "world",
+                "RUST_P14_LIVE_OTHER_MEMBER_ORIGIN",
+                "people/plain-p13",
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .read_member_page_withdrawal(&serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "visibility": "world",
+                    "fact": "RUST_P14_LIVE_OTHER_MEMBER_ORIGIN",
+                    "entitySlug": "people/plain-p13",
+                    "page": "memory/members/alice-example",
+                    "owner": false,
+                    "policy": {
+                        "honorAliases": true,
+                        "entityPrivacy": true,
+                        "identity": ["member:alice-example"],
+                        "ownerOnly": "fn",
+                    },
+                    "denyOtherPages": false,
+                })).unwrap())
+                .unwrap(),
+            None
+        );
+
+        // (8) Pass 14: non-ownPage read_forget_target & read_remote_forget_tier hide world fact whose entity_slug is visibility:private
+        let world_priv_ent = store
+            .insert_facts(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "rows": [{
+                        "entity_slug": "people/private-p13",
+                        "source_markdown_slug": "people/plain-p13",
+                        "fact": "RUST_P14_WORLD_PRIVATE_ENTITY",
+                        "source": "manual",
+                        "visibility": "world",
+                    }],
+                }))
+                .unwrap(),
+            )
+            .unwrap()["ids"][0]
+            .as_i64()
+            .unwrap();
+        assert_eq!(
+            store
+                .read_forget_target(&serde_json::from_value(json!({
+                    "id": world_priv_ent,
+                    "sourceId": "default",
+                    "worldOnly": true,
+                    "remoteFloor": { "honorAliases": true, "restricted": true, "ownerOnly": "fn" },
+                })).unwrap())
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .read_remote_forget_tier(&serde_json::from_value(json!({
+                    "factId": world_priv_ent,
+                    "sourceId": "default",
+                    "remoteFloor": { "honorAliases": true, "restricted": true, "ownerOnly": "fn" },
+                })).unwrap())
+                .unwrap(),
+            None
+        );
+
+        // (9) Pass 14: list_restated_private_copies keeps guard when world copy targets bare name-key matching private people/<name>
+        store
+            .insert_facts(
+                &serde_json::from_value(json!({
+                    "sourceId": "default",
+                    "rows": [
+                        {
+                            "entity_slug": "private-p13",
+                            "source_markdown_slug": "people/plain-p13",
+                            "fact": "RUST_P14_BARE_NAMEKEY_CLAIM",
+                            "source": "manual",
+                            "visibility": "private",
+                        },
+                        {
+                            "entity_slug": "private-p13",
+                            "source_markdown_slug": "people/plain-p13",
+                            "fact": "RUST_P14_BARE_NAMEKEY_CLAIM",
+                            "source": "manual",
+                            "visibility": "world",
+                        },
+                    ],
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let restated_bare = store
+            .list_restated_private_copies(&serde_json::from_value(json!({
+                "sourceId": "default",
+                "claim": "RUST_P14_BARE_NAMEKEY_CLAIM",
+                "entity": "private-p13",
+                "writer": "agent_written",
+            })).unwrap())
+            .unwrap();
+        assert_eq!(restated_bare.len(), 1);
     }
 }

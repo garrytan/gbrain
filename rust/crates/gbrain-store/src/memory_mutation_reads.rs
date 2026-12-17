@@ -195,6 +195,26 @@ pub(crate) fn floor_hides(
     hidden_by_provenance_page(read, row, &policy, floor.restricted)
 }
 
+/// Floor provenance guard plus callerless entity-page guard (`withoutCallerAccess(() => privateEntityFilterForCaller('facts', true))`)
+/// for remote forget reads (`read_remote_forget_tier` and non-own-page `read_forget_target`).
+fn floor_hides_with_entity(
+    read: &dyn KvRead,
+    row: &FactRecord,
+    floor: &RemoteFloor,
+) -> Result<bool> {
+    if floor_hides(read, row, floor)? {
+        return Ok(true);
+    }
+    let entity_policy = PrivacyPolicy {
+        honor_aliases: floor.honor_aliases,
+        entity_privacy: true,
+        owner_only: floor.owner_only,
+        ..PrivacyPolicy::default()
+    };
+    let mut owner_only = crate::facts::privacy::OwnerOnlyCache::default();
+    crate::facts::privacy::hidden_by_entity_policy_with(read, row, &entity_policy, &mut owner_only)
+}
+
 /// Fact `id` when it belongs to `source_id`.
 pub(crate) fn source_fact(
     read: &dyn KvRead,
@@ -338,7 +358,7 @@ impl Store {
             return Ok(None);
         }
         if let Some(floor) = &q.remote_floor
-            && floor_hides(&*read, &row, floor)?
+            && floor_hides_with_entity(&*read, &row, floor)?
         {
             return Ok(None);
         }
@@ -424,7 +444,7 @@ impl Store {
                     && (!(q.require_eligible || q.world_only || q.remote_floor.is_some())
                         || eligible()?)
                     && match &q.remote_floor {
-                        Some(floor) => !floor_hides(&*read, &row, floor)?,
+                        Some(floor) => !floor_hides_with_entity(&*read, &row, floor)?,
                         None => true,
                     }
             }

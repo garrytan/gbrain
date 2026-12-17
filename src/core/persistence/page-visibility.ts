@@ -380,7 +380,8 @@ export async function storedMemberCallerAccess(
   let privateReadableSources: string[] = [];
   const singleOrNoAudience = !authority.actingFor
     || (Array.isArray(authority.actingFor) && authority.actingFor.length === 1 && authority.actingFor[0]!.startsWith('member:'));
-  if (!owner && singleOrNoAudience) {
+  const liveSingleIdentity = policy.identities.length === 1 && policy.identities[0]!.length > 0;
+  if (!owner && singleOrNoAudience && liveSingleIdentity && !authority.restrictedNamespace) {
     if (authority.principal.kind === 'legacy_token') {
       const row = await engine.readAccessTokenWriteGrant(authority.principal.id);
       if (row && row.revoked_at == null) {
@@ -400,7 +401,7 @@ export async function storedMemberCallerAccess(
     satisfiedRuleIds: policy.satisfiedRuleIds,
     folderCoverage: policy.folderCoverage,
     owner,
-    hidePrivate: excludePrivate && !owner,
+    hidePrivate: (excludePrivate || authority.excludePrivate === true || !singleOrNoAudience) && !owner,
     privateReadableSources,
     restricted: true,
     labelledOnly: policy.labelledOnly,

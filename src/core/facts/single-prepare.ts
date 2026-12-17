@@ -11,7 +11,7 @@ import { readSupersessionThreshold } from './supersession-threshold.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
-import { privateEntityFilterForCaller, privatePagesFilterForCaller, readPolicyFragment, remoteProvenanceFloorSql } from '../search/private-visibility.ts';
+import { callerAccessRecord, privateEntityFilterForCaller, privatePagesFilterForCaller, readPolicyFragment, remoteProvenanceFloorSql } from '../search/private-visibility.ts';
 import { folderAccessForAll } from '../access/caller.ts';
 import { memberIdentity } from '../access/members.ts';
 import { ownerMemberId } from '../access/owner.ts';
@@ -153,7 +153,7 @@ export function factDedupProvenanceSql(alias: string, pageSlug: string | undefin
   if (pageSlug?.startsWith(MEMBER_PAGE_PREFIX)) {
     const memberId = pageSlug.slice(MEMBER_PAGE_PREFIX.length);
     if (!ACCESS_ID_RE.test(memberId)) return ' AND FALSE';
-    const hasCaller = callerMember() !== null;
+    const hasCaller = callerAccessRecord() !== null;
     const pagePolicy = hasCaller ? privatePagesFilterForCaller('member_page') : readPolicyFragment('member_page', [`member:${memberId}`], true, []);
     const entityPolicy = hasCaller ? privateEntityFilterForCaller(alias, true) : memberEntityAllowedSql(alias, ep => readPolicyFragment(ep, [`member:${memberId}`], true, []));
     return ` AND EXISTS (SELECT 1 FROM pages member_page WHERE member_page.source_id = ${alias}.source_id AND member_page.slug = '${MEMBER_PAGE_PREFIX}${memberId}' AND member_page.deleted_at IS NULL AND member_page.page_readers && ARRAY['member:${memberId}']::text[] AND ${pagePolicy} AND ${factOriginAllowedOnTargetSql(alias, 'member_page')}) AND ${entityPolicy}`;
