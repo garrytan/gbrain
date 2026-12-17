@@ -250,7 +250,7 @@ export async function runPhaseEdgeContradictions(engine: BrainEngine, opts: Edge
   const declaredMode = await loadSingleValueMode(engine);
   if (config.mode === 'off' && declaredMode === 'off') return done('skipped', 'mode off (dream.edge_contradictions.mode, dream.single_value.mode)');
 
-  const reverted = await markRevertedProposals(engine);
+  const reverted = opts.dryRun ? 0 : await markRevertedProposals(engine);
   const allGroups = await findCandidateGroups(engine, config.maxSubjects);
   if (allGroups.length === 0) return done('complete', `no subjects with competing live relationships${reverted ? `; ${reverted} reverted by user` : ''}`, { subjects: 0, reverted });
   if (opts.dryRun) return done('skipped', `dry-run: ${allGroups.length} subject(s) would be judged`, { subjects: allGroups.length });

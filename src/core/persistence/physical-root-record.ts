@@ -7,7 +7,7 @@ import type { Action } from '../agent-output.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { digest, sha256 } from './digest.ts';
-import { canonicalFilesystemPath } from './root-registry.ts';
+import { canonicalFilesystemPath, relocateManagedRootRecords } from './root-registry.ts';
 import { OWNERSHIP_MARKER_GLOBS, PHYSICAL_ROOT_MARKER } from './root-metadata.ts';
 import { ownerMarkerMissingError, ownershipReservationMissingError } from './owner-marker.ts';
 
@@ -574,6 +574,9 @@ export function relocatePhysicalRoot(recorded: string, target: string, records: 
   assertPhysicalRootStamp(target, reservation);
   try { unlinkSync(physicalRootReservationPath(recorded)); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   flushDirectory(dirname(physicalRootReservationPath(recorded)));
+  try {
+    relocateManagedRootRecords(records.reservation.brainId, recorded, target, records.reservation.worktreeId);
+  } catch { /* silent-read-ok: best-effort — refreshManagedFilesystemRoots records target and cleanupRetiredManagedMarkers retries stale unlinks */ }
   excludeOwnershipMarkers([target, dirname(target)]);
   return reservation;
 }
