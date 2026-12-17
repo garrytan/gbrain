@@ -295,12 +295,15 @@ describe('Pre-landing review critical regression suite', () => {
         if (method === 'audit.activity.list') return { events: [] };
         if (method === 'sessions.list') {
           return {
-            sessions: Array.from({ length: 5 }, (_, i) => ({
-              key: `child-${i + 1}`,
-              parentSessionKey: 'root-key',
-              sessionId: `sid-${i + 1}`,
-              createdAt: `2026-01-01T00:0${i}:00Z`,
-            })),
+            sessions: Array.from({ length: 5 }, (_, i) => {
+              const childSessionKey = `child-${i + 1}`;
+              return {
+                key: childSessionKey,
+                parentSessionKey: 'root-key',
+                sessionId: `sid-${i + 1}`,
+                createdAt: `2026-01-01T00:0${i}:00Z`,
+              };
+            }),
             hasMore: false,
           };
         }
