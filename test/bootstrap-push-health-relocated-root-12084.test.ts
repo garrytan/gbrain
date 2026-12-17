@@ -387,7 +387,7 @@ for (const databaseUrl of backends) {
           expect(c?.message).toContain('writer_coordinator_required');
         });
 
-        // 2. Marker-only refusal omitting sourceId on a multi-source brain MUST fail closed.
+        // 2. Marker-only refusal omitting sourceId on a multi-source brain (including when another source is bound on a remote host) MUST fail closed.
         writeRefusalStatus(parentRepo, {
           code: 'writer_coordinator_required',
           reason: `writer_coordinator_required: This path belongs to the managed canonical worktree ${oldChild}.`,
@@ -396,6 +396,29 @@ for (const databaseUrl of backends) {
           const c = await checkPushHealth(engine);
           expect(c?.status).toBe('warn');
           expect(c?.message).toContain('writer_coordinator_required');
+        });
+        // Even if workspace-b's host binding moves to another host (so this host has only 1 binding),
+        // the marker-only refusal MUST still fail closed because other local sources/worktrees exist.
+        const remoteHostId = randomUUID();
+        const bBinding = (await getWorktreeBinding(engine, 'workspace-b', localHostId()))!;
+        await engine.transaction(async (tx) => {
+          await declarePersistenceProtocol(tx);
+          await tx.executeRaw(
+            'UPDATE persistence_host_bindings SET host_id = $1::uuid WHERE worktree_id = $2::uuid AND host_id = $3::uuid',
+            [remoteHostId, bBinding.worktree_id, localHostId()],
+          );
+        });
+        await withLiveOwner(engine, async () => {
+          const c = await checkPushHealth(engine);
+          expect(c?.status).toBe('warn');
+          expect(c?.message).toContain('writer_coordinator_required');
+        });
+        await engine.transaction(async (tx) => {
+          await declarePersistenceProtocol(tx);
+          await tx.executeRaw(
+            'UPDATE persistence_host_bindings SET host_id = $1::uuid WHERE worktree_id = $2::uuid AND host_id = $3::uuid',
+            [localHostId(), bBinding.worktree_id, remoteHostId],
+          );
         });
 
         // 3. A prepared-claim reservation beside the vanished refusedRoot MUST keep the refusal warn (fail-closed).

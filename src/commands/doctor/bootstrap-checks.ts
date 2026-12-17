@@ -127,7 +127,9 @@ interface RelocatedManagedContext {
   hostId: string;
   singleOwnerEngine: boolean;
   registeredRecords: ReturnType<typeof registeredManagedRootRecords>;
+  allLocalSourceIds: string[];
   allLocalPaths: string[];
+  allWorktreeIds: string[];
   allBindings: Array<{ source_id: string; worktree_id: string; worktree_path: string }>;
   activeBindings: Array<{
     source_id: string;
@@ -199,7 +201,9 @@ async function loadRelocatedManagedContext(
       hostId,
       singleOwnerEngine: hasCapability(engine, 'single_owner'),
       registeredRecords: registeredManagedRootRecords(true),
+      allLocalSourceIds: localSources.map((s) => s.id),
       allLocalPaths: localSources.map((s) => s.local_path),
+      allWorktreeIds: [...worktreeById.keys()],
       allBindings,
       activeBindings,
       blockedWorktreeIds: new Set(
@@ -264,8 +268,8 @@ async function supersededRelocatedManagedRefusal(
   if (sourceId) {
     targets = ctx.activeBindings.filter((b) => b.source_id === sourceId);
   } else {
-    const distinctSources = new Set(ctx.allBindings.map((b) => b.source_id));
-    const distinctWorktrees = new Set(ctx.allBindings.map((b) => b.worktree_id));
+    const distinctSources = new Set([...ctx.allBindings.map((b) => b.source_id), ...ctx.allLocalSourceIds]);
+    const distinctWorktrees = new Set([...ctx.allBindings.map((b) => b.worktree_id), ...ctx.allWorktreeIds]);
     if (distinctSources.size !== 1 || distinctWorktrees.size !== 1) return null;
     targets = ctx.activeBindings;
   }
