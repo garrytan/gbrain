@@ -393,9 +393,13 @@ export async function postprocessManagedSynthesis(
     }
     const revision = output?.request.outcome?.revision;
     if (!output || !transcript || typeof revision !== 'string') {
-      throw opError('recovery_required', 'The synthesis output has no retained transcript and committed revision.',
-        `Synthesis output ${ref.slug} in source ${ref.source_id} has no retained transcript or committed put_page revision${output ? ` (child request ${output.request.request_id})` : ''}, so it cannot be verified. Inspect the writer status before running synthesis again; do not republish the page by hand.`,
-        { fix: writerStatusFix(ref.source_id, `Shows source ${ref.source_id}'s committed and pending maintenance requests, read-only.`) });
+      // Item-scoped: a re-run child can record slugs no committed row matches. Report it once and let the phase finish.
+      const conflictId = output ? String(output.request.request_id) : `${ref.source_id}/${ref.slug}`;
+      if (output) settled.push(conflictId);
+      if (!reported.has(conflictId)) { reported.set(conflictId, ''); conflicts.push({ slug: ref.slug, source_id: ref.source_id, request_id: conflictId, code: 'recovery_required',
+        message: `Synthesis output ${ref.slug} in source ${ref.source_id} has no retained transcript or committed put_page revision${output ? ` (child request ${output.request.request_id})` : ''}, so postprocessing left it alone and did not verify or stamp it. Inspect the writer status; do not republish the page by hand. This output is not retried.`,
+        fix: writerStatusFix(ref.source_id, `Shows source ${ref.source_id}'s committed and pending maintenance requests, read-only.`) }); }
+      return;
     }
     const outputRequestId = String(output.request.request_id);
     const finalizedRef = { ...ref, raw_source: path };
