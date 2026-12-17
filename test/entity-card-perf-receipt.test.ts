@@ -252,4 +252,66 @@ test('nested wrapper clears inherited perf receipt dir', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test('run-slow-tests.sh forwards perf receipt dir without leaking GBRAIN_TEST_RECEIPT_DIR', () => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-slow-wrapper-'));
+    try {
+      mkdirSync(join(root, 'scripts/lib'), { recursive: true });
+      mkdirSync(join(root, 'test'), { recursive: true });
+      copyFileSync(join(REPO, 'scripts/run-slow-tests.sh'), join(root, 'scripts/run-slow-tests.sh'));
+      copyFileSync(join(REPO, 'scripts/lib/test-env.sh'), join(root, 'scripts/lib/test-env.sh'));
+
+      const helperPath = join(REPO, 'test/helpers/perf-receipt.ts');
+      writeFileSync(
+        join(root, 'test/slow-probe.test.ts'),
+        `import { expect, test } from 'bun:test';
+import { writeEntityCardPerfReceipt } from ${JSON.stringify(helperPath)};
+test('slow wrapper perf receipt probe', () => {
+  expect(process.env.GBRAIN_TEST_RECEIPT_DIR).toBeUndefined();
+  expect(process.env.GBRAIN_TEST_PERF_RECEIPT_DIR).toBeTruthy();
+  const written = writeEntityCardPerfReceipt({
+    entity_recall_ordinary: {
+      best_attempt: 1,
+      p50_cpu_ms: 4, p95_cpu_ms: 8, p99_cpu_ms: 11,
+      p50_wall_ms: 4.5, p95_wall_ms: 9, p99_wall_ms: 12,
+      samples: 200,
+      attempts: [{ attempt: 1, p50_cpu_ms: 4, p95_cpu_ms: 8, p99_cpu_ms: 11, p50_wall_ms: 4.5, p95_wall_ms: 9, p99_wall_ms: 12, samples: 200 }],
+      threshold_ms: 100, ratio: 0.11, passed: true,
+    },
+  });
+  expect(written).toBeTruthy();
+});`,
+      );
+
+      const receipts = join(root, 'receipts');
+      const run = spawnSync(
+        'bash',
+        ['scripts/run-slow-tests.sh', 'test/slow-probe.test.ts'],
+        { cwd: root, encoding: 'utf8', env: { ...process.env, GBRAIN_NO_SNAPSHOT: '1', GBRAIN_TEST_RECEIPT_DIR: receipts } },
+      );
+      expect(run.status, run.stdout + run.stderr).toBe(0);
+      expect(existsSync(join(receipts, ENTITY_CARD_PERF_RECEIPT_FILENAME))).toBe(true);
+
+      const nestedReceipts = join(root, 'nested-slow-should-not-exist');
+      writeFileSync(
+        join(root, 'test/nested-slow-probe.test.ts'),
+        `import { expect, test } from 'bun:test';
+test('nested slow wrapper clears inherited perf receipt dir', () => {
+  expect(process.env.GBRAIN_TEST_RECEIPT_DIR).toBeUndefined();
+  expect(process.env.GBRAIN_TEST_PERF_RECEIPT_DIR).toBeUndefined();
+});`,
+      );
+      const nestedEnv: NodeJS.ProcessEnv = { ...process.env, GBRAIN_NO_SNAPSHOT: '1', GBRAIN_TEST_PERF_RECEIPT_DIR: nestedReceipts };
+      delete nestedEnv.GBRAIN_TEST_RECEIPT_DIR;
+      const nested = spawnSync(
+        'bash',
+        ['scripts/run-slow-tests.sh', 'test/nested-slow-probe.test.ts'],
+        { cwd: root, encoding: 'utf8', env: nestedEnv },
+      );
+      expect(nested.status, nested.stdout + nested.stderr).toBe(0);
+      expect(existsSync(nestedReceipts)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
