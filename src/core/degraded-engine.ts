@@ -42,6 +42,7 @@ import { PostgresEngine } from './postgres-engine.ts';
 import type { BrainEngine } from './engine.ts';
 import { DEGRADED_LAST_ERROR, DEGRADED_ON_RECOVER, DEGRADED_STATE } from './degraded-marker.ts';
 import { ENGINE_ROOT } from './engine-root.ts';
+import { isReadOnlyEngine } from './read-only-engine.ts';
 
 export interface DegradedEngineOptions {
   /** The startup connect error — rethrown verbatim while dead so dispatch's
@@ -240,6 +241,9 @@ export function createDegradedEngine(opts: DegradedEngineOptions): BrainEngine {
   // Once recovered, per-engine caches read through this wrapper share the live engine's entry (`engineKey`).
   Object.defineProperty(target, ENGINE_ROOT, {
     get: () => (live ? (live as unknown as Record<symbol, unknown>)[ENGINE_ROOT] : undefined),
+  });
+  Object.defineProperty(target, Symbol.for('gbrain.readOnlyEngine'), {
+    get: () => (live ? isReadOnlyEngine(live) : false),
   });
   target[DEGRADED_STATE] = () => live === null;
   target[DEGRADED_ON_RECOVER] = (cb: () => void) => {

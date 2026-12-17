@@ -34,7 +34,6 @@ const READ_ONLY_PERSISTENCE_ADMIN_OPS: ReadonlySet<string> = new Set([
   'company_brain_preview',
   'writer_reconcile_preview',
   'writer_reconcile_audit',
-  'writer_reconcile_backups',
   'trust_read',
   'trust_preview',
 ]);
@@ -42,6 +41,7 @@ const READ_ONLY_PERSISTENCE_ADMIN_OPS: ReadonlySet<string> = new Set([
 /** True when a local persistence administration call is strictly read-only, preview, or dry-run. */
 export function isReadOnlyPersistenceAdmin(operation: string, params?: Record<string, unknown>): boolean {
   if (READ_ONLY_PERSISTENCE_ADMIN_OPS.has(operation)) return true;
+  if (operation === 'writer_reconcile_backups' && params?.action === 'list') return true;
   if (operation === 'writer_settle_effects' && params?.apply !== true) return true;
   if (params?.dry_run === true) return true;
   const nested = params?.options;

@@ -85,7 +85,7 @@ function fingerprint(command: PreviewApprovalCommand, hash: string): string {
 export async function saveApprovedSet<T>(engine: BrainEngine, key: Omit<ApprovedSetKey, 'previewCommand'>, items: readonly T[]): Promise<void> {
   if (isReadOnlyEngine(engine) && !allowsPreviewApprovalWrite(engine)) {
     notePreviewApprovalSuppressed(engine);
-    process.stderr.write(`[gbrain] --dry-run: approval set for ${key.command} (${key.hash.slice(0, 12)}) was not persisted; re-run without --dry-run before running --apply --expect\n`);
+    process.stderr.write(`[gbrain] read-only/dry-run: approval set for ${key.command} (${key.hash.slice(0, 12)}) was not persisted; re-run the preview writable before running --apply --expect\n`);
     return;
   }
   const target = isReadOnlyEngine(engine) ? unwrapReadOnlyEngine(engine) : engine;

@@ -356,6 +356,12 @@ describe('shared read-only engine member & SQL classification', () => {
       'unit',
       [['gbrain.topology_change'], ['on']],
     )).toThrow(ReadOnlyEngineViolationError);
+    expect(() => assertReadOnlySql(
+      'SELECT set_config(name, value, true) FROM arbitrary_table',
+      'executeRaw',
+      'unit',
+      [['statement_timeout'], ['5s']],
+    )).toThrow(ReadOnlyEngineViolationError);
 
     const allowed = [
       'SELECT 1',
@@ -426,6 +432,8 @@ describe('shared read-only engine member & SQL classification', () => {
     expect(isReadOnlyPersistenceAdmin('writer_embed_facts', { options: { dryRun: true } })).toBe(true);
     expect(isReadOnlyPersistenceAdmin('writer_activate', { dry_run: true })).toBe(true);
     expect(isReadOnlyPersistenceAdmin('writer_activate', {})).toBe(false);
+    expect(isReadOnlyPersistenceAdmin('writer_reconcile_backups', { action: 'list' })).toBe(true);
+    expect(isReadOnlyPersistenceAdmin('writer_reconcile_backups', { action: 'remove' })).toBe(false);
     expect(isCliReadOnlyConnect('trust', ['backfill', '--label-lowerings'])).toBe(true);
     expect(isCliReadOnlyConnect('serve', ['--access', 'read-only'], { engineKind: 'postgres' })).toBe(true);
     expect(isCliReadOnlyConnect('serve', ['--access', 'read-only'], { engineKind: 'pglite' })).toBe(false);
