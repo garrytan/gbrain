@@ -23,6 +23,7 @@ import { createHash } from 'node:crypto';
 import { isOwnerOnlySourceConfig } from '../access/owner-only.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import { DEFAULT_SOURCE_ID } from '../sync-failure-ledger.ts';
+import { isConnectorSourceKind } from '../persistence/connector-kinds.ts';
 import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { dump, JSON_SCHEMA } from 'js-yaml';
@@ -527,15 +528,18 @@ export async function identityDrift(engine: BrainEngine, read?: IdentityDecision
 }
 
 /**
- * The canonical member: the page in the brain's home source when one is, else the oldest page, else the first. Body
- * length never decides, so a longer imported copy never takes over the page the owner keeps.
+ * The canonical member: the page in the brain's home source when one is, else the oldest non-connector page, else the
+ * oldest page, else the first. Body length never decides, so a longer imported copy never takes over the page the owner keeps.
  */
 export async function canonicalOf(engine: BrainEngine, members: IdentityMemberRef[], homeSource: string | null): Promise<IdentityMemberRef> {
   const home = members.find(m => m.source_id === homeSource);
   if (home) return home;
-  let best = members[0]!;
+  const sources = new Map((await engine.listAllSources({ includeArchived: true })).map(s => [s.id, s]));
+  const nonConnector = members.filter(m => !isConnectorSourceKind(parseSourceConfig(sources.get(m.source_id)?.config).kind));
+  const pool = nonConnector.length ? nonConnector : members;
+  let best = pool[0]!;
   let oldest = Infinity;
-  for (const m of members) {
+  for (const m of pool) {
     const p = await engine.getPage(m.slug, { sourceId: m.source_id });
     const at = p?.created_at ? new Date(p.created_at).getTime() : Infinity;
     if (at < oldest) { best = m; oldest = at; }
