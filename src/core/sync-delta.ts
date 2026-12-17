@@ -37,7 +37,7 @@ import { buildSyncManifest, type SyncManifest } from './sync.ts';
 import { GIT_READ_ENV, gitChildEnv } from './git-env.ts';
 import { HARDENED_GIT_ARGS, NO_LAZY_FETCH_ENV } from './hardened-git.ts';
 import { classifyGitPathBytes, displayBytePath, type UnsupportedPathReason } from './sync-byte-paths.ts';
-import { filterUncheckableWorkingTreeManifest, type UncheckablePath } from '../commands/sync/uncheckable.ts';
+import { filterUncheckableWorkingTreeManifest, parseGitUnreadableDirs, type UncheckablePath } from '../commands/sync/uncheckable.ts';
 
 /** Runs a git subcommand in `repoPath` and returns trimmed stdout (throws on failure). */
 export type GitRunner = (repoPath: string, args: string[]) => string;
@@ -289,8 +289,21 @@ export async function computeLosslessSyncDelta(repoPath: string, fromCommit: str
 export async function buildLosslessWorkingTreeManifest(repoPath: string): Promise<LosslessDelta> {
   const run = _gitBytesRunner;
   const delta = parseRawDiffZ(await run(repoPath, ['diff', '--raw', '-z', '-M', 'HEAD']));
-  const { manifest: checked, uncheckable } = filterUncheckableWorkingTreeManifest(repoPath, delta.manifest);
-  for (const raw of splitNul(await run(repoPath, ['ls-files', '-z', '--others', '--exclude-standard']))) {
+  let othersOut: Buffer;
+  let unreadableDirs: UncheckablePath[] = [];
+  if (run === DEFAULT_GIT_BYTES_RUNNER) {
+    const r = await execFileBounded('git', ['-C', repoPath, 'ls-files', '-z', '--others', '--exclude-standard'], {
+      env: gitChildEnv({ ...GIT_READ_ENV, LC_ALL: 'C' }), timeout: 30_000, maxBuffer: 100 * 1024 * 1024, encoding: 'buffer',
+    });
+    if (r.error) throw r.error;
+    othersOut = r.stdout;
+    unreadableDirs = parseGitUnreadableDirs(repoPath, r.stderr.toString('utf8'));
+  } else {
+    othersOut = await run(repoPath, ['ls-files', '-z', '--others', '--exclude-standard']);
+  }
+  const { manifest: checked, uncheckable } = filterUncheckableWorkingTreeManifest(repoPath, delta.manifest, unreadableDirs);
+  const allUncheckable = unreadableDirs.length > 0 ? [...uncheckable, ...unreadableDirs] : uncheckable;
+  for (const raw of splitNul(othersOut)) {
     if (raw.length === 0) continue;
     const parsed = classifyGitPathBytes(raw);
     if ('path' in parsed) checked.added.push(parsed.path);
@@ -299,6 +312,6 @@ export async function buildLosslessWorkingTreeManifest(repoPath: string): Promis
   return {
     ...delta,
     manifest: { ...checked, added: unique(checked.added), modified: unique(checked.modified), deleted: unique(checked.deleted) },
-    ...(uncheckable.length > 0 ? { uncheckable } : {}),
+    ...(allUncheckable.length > 0 ? { uncheckable: allUncheckable } : {}),
   };
 }

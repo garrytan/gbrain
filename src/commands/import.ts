@@ -14,7 +14,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { OperationError } from '../core/ops/contract.ts';
 import { importFile, importImageFile, isImageFilePath, type ImportResult } from '../core/import-file.ts';
 import { gitFirstCommitDates } from '../core/git-first-commit.ts';
-import { gitLsFiles } from '../core/git-visible-files.ts';
+import { gitLsFiles, gitLsFilesWithStderr } from '../core/git-visible-files.ts';
 import { currentCompanyBrainSync, importCompanyBrainFile } from '../core/company-brain/profile.ts';
 import { loadConfig, gbrainPath } from '../core/config.ts';
 import { createProgress } from '../core/progress.ts';
@@ -59,7 +59,7 @@ import { readPageBodyPolicy } from '../core/page-body/limits.ts';
 import { importSourceRefusal } from './import-source-refusal.ts';
 import { extractImportLinks, importLinksJsonFields, importLinksResultFields, importLinksSummaryLines } from './import-links.ts';
 import { wrapShadowSibling } from '../shadow/state.ts';
-import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, type UncheckablePath } from './sync/uncheckable.ts';
+import { errnoCodeOf, errorMessageOf, isConfirmedMissingError, parseGitUnreadableDirs, type UncheckablePath } from './sync/uncheckable.ts';
 
 /** Return a refusal when an import target lies outside every admitted root. */
 export function configuredRootImportError(dir: string, configuredRoots: string[]): string | null {
@@ -1367,9 +1367,11 @@ function gitListSyncableFiles(
   onExcluded?: (relPath: string) => void, includeHidden?: string[],
   metafilePage?: (relPath: string) => boolean, onUnreadable?: (entry: UncheckablePath) => void,
 ): string[] | null {
-  const stdout = gitLsFiles(dir, ['--cached', '--others', '--exclude-standard', '-z']);
-  if (stdout === null) return null; // not a git work tree, or git not on PATH → FS-walk fallback
+  const listing = gitLsFilesWithStderr(dir, ['--cached', '--others', '--exclude-standard', '-z']);
+  if (listing === null) return null; // not a git work tree, or git not on PATH → FS-walk fallback
+  const { stdout, stderr } = listing;
   if (stdout === '' && gitIgnoresDir(dir)) return null;
+  if (onUnreadable && stderr) { for (const d of parseGitUnreadableDirs(dir, stderr)) onUnreadable(d); }
   const files: string[] = [];
   const throughSymlink = createSymlinkAncestorGuard(dir, onUnreadable);
   for (const rel of stdout.split('\0')) {

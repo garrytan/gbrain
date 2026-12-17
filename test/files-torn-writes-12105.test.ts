@@ -13,6 +13,7 @@ import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach } fr
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -23,6 +24,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { atomicCopyFileSync } from '../src/core/atomic-write.ts';
 import { join, resolve } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runFiles } from '../src/commands/files.ts';
@@ -225,6 +227,16 @@ describe('#12105: files upload-raw staged atomic copy under EFBIG', () => {
     });
     expect(sha256(readFileSync(bankedFile))).toBe(sha256(v2));
   }, 60_000);
+
+  testPosix('atomicCopyFileSync strips setuid/setgid/sticky special bits from source file mode', () => {
+    const src = join(workDir, 'special-bits.bin');
+    const dst = join(workDir, 'special-bits-copy.bin');
+    writeFileSync(src, Buffer.from('synthetic-payload'));
+    chmodSync(src, 0o2755);
+    atomicCopyFileSync(src, dst);
+    expect(statSync(dst).mode & 0o7000).toBe(0);
+    expect(readFileSync(dst, 'utf8')).toBe('synthetic-payload');
+  });
 });
 
 describe('#12105: page-lock safe cleanup on EFBIG / ENOSPC', () => {

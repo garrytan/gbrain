@@ -2,19 +2,19 @@
  * Fail-closed verification before sync deletes a page (#12104).
  *
  * Only `ENOENT` and `ENOTDIR` prove a backing file is genuinely gone from disk.
- * Any other `lstat` / `readdir` error (`EACCES`, `EIO`, `EPERM`, `ELOOP`, etc.)
- * means sync could not verify absence and must preserve the live page and emit
- * a clear warning naming the errno and path.
+ * Any other `lstat` / `readdir` / `access` error (`EACCES`, `EIO`, `EPERM`,
+ * `ELOOP`, etc.) means sync could not verify absence and must preserve the live
+ * page and emit a clear warning naming the errno and path.
  */
-import { lstatSync, type Stats } from 'node:fs';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { accessSync, constants, lstatSync, readdirSync, type Stats } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { relativeEscapesRoot } from '../../core/path-confine.ts';
-import type { SyncManifest } from '../../core/sync.ts';
+import { sanitizePathForDisplay, type SyncManifest } from '../../core/sync.ts';
 
 export interface UncheckablePath {
   /** Path relative to the caller's root (forward-slash normalized). */
   path: string;
-  /** POSIX errno code (e.g. 'EACCES', 'EIO', 'EPERM', or 'PRESENT' / 'UNKNOWN'). */
+  /** POSIX errno code (e.g. 'EACCES', 'EIO', 'EPERM', 'UNKNOWN'). */
   code: string;
   /** Underlying error message for diagnostics. */
   message: string;
@@ -84,14 +84,14 @@ export function matchUnreadableDir(
 
 /**
  * Verify whether a candidate deleted path is genuinely absent from disk.
- * Returns `null` when deletion is confirmed (`ENOENT`/`ENOTDIR`, or replaced by
- * a non-regular file), or an `UncheckablePath` when the page must be preserved.
+ * Returns `null` when deletion is confirmed (`ENOENT`/`ENOTDIR`, symlinked
+ * ancestor or file, or readable gitignored/untracked file), or an
+ * `UncheckablePath` when a permission/IO error prevented checking absence.
  */
 export function probeUncheckablePath(
   root: string,
   relPath: string,
   unreadableDirs?: ReadonlyArray<UncheckablePath>,
-  opts?: { preserveExistingFile?: boolean },
 ): UncheckablePath | null {
   const norm = normalizeSlash(relPath);
   const matchedDir = matchUnreadableDir(norm, unreadableDirs);
@@ -100,20 +100,81 @@ export function probeUncheckablePath(
   }
   const fullPath = lexicalPathUnderRoot(root, norm);
   if (!fullPath) return null;
+  const resolvedRoot = resolve(root);
+  const relParts = relative(resolvedRoot, fullPath).split(sep).filter(Boolean);
+  const ancestorDirs: string[] = [];
+
+  // Walk intermediate directory components first so symlinks are never followed out of root.
+  let cur = resolvedRoot;
+  for (let i = 0; i < relParts.length - 1; i++) {
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- components derived from relative(resolvedRoot, lexicalPathUnderRoot(root, norm))
+    cur = join(cur, relParts[i]!);
+    try {
+      const ancStat = _lstatProbe(cur);
+      if (ancStat.isSymbolicLink()) return null;
+      ancestorDirs.push(cur);
+    } catch (err) {
+      if (isConfirmedMissingError(err)) return null;
+      return { path: norm, code: errnoCodeOf(err), message: errorMessageOf(err) };
+    }
+  }
+
   try {
     const st = _lstatProbe(fullPath);
-    if (opts?.preserveExistingFile && st.isFile() && !st.isSymbolicLink()) {
-      return {
-        path: norm,
-        code: 'PRESENT',
-        message: 'file is still present on disk (unreadable ancestor directory or skipped during walk)',
-      };
+    if (st.isSymbolicLink() || !st.isFile()) return null;
+    // File exists on disk: only preserve as uncheckable if an ancestor directory is unreadable
+    // (e.g. chmod 111 execute-only dir where lstat succeeds but readdir fails). Readable
+    // gitignored or `git rm --cached` files in normal directories return null and reconcile cleanly.
+    for (const dir of ancestorDirs) {
+      try {
+        accessSync(dir, constants.R_OK);
+      } catch (err) {
+        if (!isConfirmedMissingError(err)) {
+          return { path: norm, code: errnoCodeOf(err), message: errorMessageOf(err) };
+        }
+      }
     }
     return null;
   } catch (err) {
     if (isConfirmedMissingError(err)) return null;
     return { path: norm, code: errnoCodeOf(err), message: errorMessageOf(err) };
   }
+}
+
+const GIT_UNREADABLE_DIR_RE = /^warning:\s+could not open directory '([^']+)':\s*(.*)$/i;
+
+/**
+ * Parse `git ls-files --others` stderr warnings (run with `LC_ALL=C`) for
+ * unreadable directories (e.g. `chmod 111` / `chmod 000` dirs containing
+ * untracked files where git exits 0 after printing a warning).
+ */
+export function parseGitUnreadableDirs(repoRoot: string, stderr: string): UncheckablePath[] {
+  if (!stderr) return [];
+  const seen = new Set<string>();
+  const out: UncheckablePath[] = [];
+  for (const rawLine of stderr.split(/\r?\n/)) {
+    const match = GIT_UNREADABLE_DIR_RE.exec(rawLine.trim());
+    if (!match) continue;
+    const norm = normalizeSlash(match[1]!);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    const fullDir = lexicalPathUnderRoot(repoRoot, norm);
+    let code = 'EACCES';
+    let message = match[2] || rawLine.trim();
+    if (fullDir) {
+      try {
+        readdirSync(fullDir);
+        // Directory became readable between git and probe — skip stale warning.
+        continue;
+      } catch (err) {
+        if (isConfirmedMissingError(err)) continue;
+        code = errnoCodeOf(err);
+        message = errorMessageOf(err);
+      }
+    }
+    out.push({ path: norm, code, message, isDir: true });
+  }
+  return out;
 }
 
 /**
@@ -124,11 +185,12 @@ export function probeUncheckablePath(
 export function filterUncheckableWorkingTreeManifest(
   repoPath: string,
   manifest: SyncManifest,
+  unreadableDirs?: ReadonlyArray<UncheckablePath>,
 ): { manifest: SyncManifest; uncheckable: UncheckablePath[] } {
   const uncheckable: UncheckablePath[] = [];
   const keptDeleted: string[] = [];
   for (const p of manifest.deleted) {
-    const bad = probeUncheckablePath(repoPath, p, undefined, { preserveExistingFile: true });
+    const bad = probeUncheckablePath(repoPath, p, unreadableDirs);
     if (bad) uncheckable.push(bad);
     else keptDeleted.push(p);
   }
@@ -136,7 +198,7 @@ export function filterUncheckableWorkingTreeManifest(
   const keptRenamed: SyncManifest['renamed'] = [];
   const extraAdded: string[] = [];
   for (const r of manifest.renamed) {
-    const bad = probeUncheckablePath(repoPath, r.from, undefined, { preserveExistingFile: true });
+    const bad = probeUncheckablePath(repoPath, r.from, unreadableDirs);
     if (bad) {
       uncheckable.push(bad);
       extraAdded.push(r.to);
@@ -165,7 +227,7 @@ export function formatUncheckableWarning(
 ): string {
   const sample = uncheckable
     .slice(0, 20)
-    .map(u => `${u.code}: ${u.path}`)
+    .map(u => `${u.code}: ${sanitizePathForDisplay(u.path)}`)
     .join(', ');
   const more = uncheckable.length > 20 ? `, ... (+${uncheckable.length - 20} more)` : '';
   return (

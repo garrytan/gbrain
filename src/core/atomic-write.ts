@@ -200,8 +200,8 @@ export function atomicCopyFileSync(srcPath: string, destPath: string): void {
 
   let mode: number | null = null;
   try {
-    if (existsSync(destPath)) mode = statSync(destPath).mode & 0o7777;
-    else mode = statSync(srcPath).mode & 0o7777;
+    if (existsSync(destPath)) mode = statSync(destPath).mode & 0o777;
+    else mode = statSync(srcPath).mode & 0o777;
   } catch { // silent-read-ok: stat raced a delete — fall through with default mode
     mode = null;
   }
@@ -211,8 +211,8 @@ export function atomicCopyFileSync(srcPath: string, destPath: string): void {
     try {
       const dstFd = openSync(tmpPath, 'wx', mode ?? 0o644);
       try {
-        if (mode !== null) fchmodSync(dstFd, mode);
         created = fstatSync(dstFd);
+        if (mode !== null) fchmodSync(dstFd, mode);
         const chunk = Buffer.allocUnsafe(64 * 1024);
         let bytesRead: number;
         while ((bytesRead = readSync(srcFd, chunk, 0, chunk.length, null)) > 0) {

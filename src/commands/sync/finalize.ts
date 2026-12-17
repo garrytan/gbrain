@@ -135,25 +135,16 @@ export async function finalizeIncrementalSync(
     return await partial(run, plan, 'timeout');
   }
 
-  // v0.42.x (#1794): bank the final completed set before the gate so a block /
-  // rewrite still persists everything drained this run (the next run resumes).
-  await flushCheckpoint(run);
-  // Past the final flush we're on a terminal path (blocked or success); both
-  // either leave the checkpoint in place (blocked) or clear it (success), so the
-  // SIGTERM one-shot flush has nothing left to add. Deregister so a SIGTERM
-  // during the success-path git/anchor writes doesn't fire a stale flush.
-  run.deregisterCheckpointCleanup();
-
-  const headVerificationSucceeded = await verifyPinnedHead(run, plan);
-
-  // #5988: a deleted or renamed-away held file clears its hold; so does one
-  // whose file is gone or no longer synced. A failed delete keeps it.
-  const failedPaths = new Set(run.failedFiles.map(f => f.path));
-  await settleLegacyHolds(engine, plan.holds, [...filtered.deleted, ...filtered.renamed.map(r => r.from)].filter(p => !failedPaths.has(p)));
-
-  // #12104: do not advance working-tree sync state while unreadable paths
-  // prevented verifying the tree — restoring permissions reconciles cleanly.
+  // #12104: do not advance working-tree sync state OR pin/retain a completed-paths
+  // checkpoint while unreadable paths prevented verifying the tree. Clearing the
+  // checkpoint ensures recovery re-checks modified working-tree files (content_hash
+  // short-circuits unchanged files) and runs extract/embed cleanly once restored.
   if (plan.workingTreeUncheckable?.length) {
+    run.deregisterCheckpointCleanup();
+    await clearOpCheckpoint(engine, plan.ckpt.paths);
+    if (!plan.company) await clearOpCheckpoint(engine, plan.ckpt.target);
+    const failedPaths = new Set(run.failedFiles.map(f => f.path));
+    await settleLegacyHolds(engine, plan.holds, [...filtered.deleted, ...filtered.renamed.map(r => r.from)].filter(p => !failedPaths.has(p)));
     serr(
       `[sync] ${plan.workingTreeUncheckable.length} working-tree path(s) could not be checked — reporting partial; ` +
       `sync anchor unchanged at ${lastCommit.slice(0, 8)}.`,
@@ -171,6 +162,22 @@ export async function finalizeIncrementalSync(
       reason: 'unreadable_paths',
     });
   }
+
+  // v0.42.x (#1794): bank the final completed set before the gate so a block /
+  // rewrite still persists everything drained this run (the next run resumes).
+  await flushCheckpoint(run);
+  // Past the final flush we're on a terminal path (blocked or success); both
+  // either leave the checkpoint in place (blocked) or clear it (success), so the
+  // SIGTERM one-shot flush has nothing left to add. Deregister so a SIGTERM
+  // during the success-path git/anchor writes doesn't fire a stale flush.
+  run.deregisterCheckpointCleanup();
+
+  const headVerificationSucceeded = await verifyPinnedHead(run, plan);
+
+  // #5988: a deleted or renamed-away held file clears its hold; so does one
+  // whose file is gone or no longer synced. A failed delete keeps it.
+  const failedPaths = new Set(run.failedFiles.map(f => f.path));
+  await settleLegacyHolds(engine, plan.holds, [...filtered.deleted, ...filtered.renamed.map(r => r.from)].filter(p => !failedPaths.has(p)));
 
   const elapsed = Date.now() - start;
 

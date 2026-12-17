@@ -113,7 +113,12 @@ export function bytePathRenameCommand(raw: Uint8Array, newName: string): string 
 export function bytePathHoldGone(root: string, key: string): boolean | null {
   const raw = decodeBytePathKey(key);
   if (!raw) return null;
-  return !lstatSync(Buffer.concat([Buffer.from(root.endsWith('/') ? root : root + '/'), raw]), { throwIfNoEntry: false });
+  try {
+    return !lstatSync(Buffer.concat([Buffer.from(root.endsWith('/') ? root : root + '/'), raw]), { throwIfNoEntry: false });
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null | undefined)?.code;
+    return code === 'ENOENT' || code === 'ENOTDIR';
+  }
 }
 
 /** The fix for an `unsupported_path` hold: the user renames the file (its argv is a read-only status; the name is never in it). */

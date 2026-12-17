@@ -17,7 +17,7 @@
 import { describe, test, expect, beforeAll, afterAll, spyOn } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -28,8 +28,14 @@ import { buildDetachedWorkingTreeManifest } from '../src/core/sync-delta.ts';
 import {
   _setUncheckableLstatForTests,
   filterUncheckableWorkingTreeManifest,
+  formatUncheckableWarning,
   lexicalPathUnderRoot,
+  probeUncheckablePath,
 } from '../src/commands/sync/uncheckable.ts';
+import { loadSyncFailures, recordFailures } from '../src/core/sync-failure-ledger.ts';
+import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
+import { collectSyncableFiles } from '../src/commands/import.ts';
+import { buildLosslessWorkingTreeManifest } from '../src/core/sync-delta.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const isNonRootPosix = process.platform !== 'win32' && (process.getuid?.() ?? 1) !== 0;
@@ -316,10 +322,19 @@ describe('#12104: unreadable directory does not soft-delete live pages', () => {
 
   test('filterUncheckableWorkingTreeManifest preserves unreadable rename source and lexicalPathUnderRoot blocks traversal', () => {
     const root = mkdtempSync(join(homeDir, 'unit-'));
+    mkdirSync(join(root, 'locked'), { recursive: true });
     expect(lexicalPathUnderRoot(root, '../etc/passwd')).toBeNull();
     expect(lexicalPathUnderRoot(root, '/etc/passwd')).toBeNull();
     expect(lexicalPathUnderRoot(root, 'nested/../../outside.md')).toBeNull();
     expect(lexicalPathUnderRoot(root, 'locked/note-0.md')).toBe(join(root, 'locked/note-0.md'));
+    // formatUncheckableWarning sanitizes ANSI/control characters in display paths
+    const sanitized = formatUncheckableWarning([{ path: 'bad\x1b[31m.md', code: 'EACCES', message: '' }], 'full sync');
+    expect(sanitized).not.toContain('\x1b');
+    // Intermediate symlink directory must NOT be followed outside root
+    const outsideDir = mkdtempSync(join(homeDir, 'outside-'));
+    writeFileSync(join(outsideDir, 'secret.md'), 'outside');
+    symlinkSync(outsideDir, join(root, 'linkdir'));
+    expect(probeUncheckablePath(root, 'linkdir/secret.md')).toBeNull();
 
     const realLstat = fs.lstatSync;
     _setUncheckableLstatForTests((p: string) => {
@@ -347,11 +362,11 @@ describe('#12104: unreadable directory does not soft-delete live pages', () => {
     }
   });
 
-  test('syncOutcome treats unreadable_paths as blocked and non-syncable/excluded unreadable dirs do not wedge working-tree sync', async () => {
+  test('syncOutcome treats unreadable_paths as blocked and excluded unreadable dirs / non-syncable files do not wedge working-tree sync', async () => {
     expect(syncOutcome({ status: 'partial', reason: 'unreadable_paths' })).toBe('blocked');
     if (!isNonRootPosix) return;
     const f = await createFixture();
-    // Add a tracked non-syncable binary/key file in a restricted dir and an excluded markdown dir.
+    // Add a tracked non-syncable file and an excluded markdown dir.
     const secretsDir = join(f.repoPath, 'bin-only');
     const excludedDir = join(f.repoPath, 'ignored-dir');
     mkdirSync(secretsDir, { recursive: true });
@@ -362,18 +377,33 @@ describe('#12104: unreadable directory does not soft-delete live pages', () => {
     await f.sync({ exclude: ['ignored-dir/**'] });
     expect((await f.sourceState()).last_commit).toBe(c2);
 
-    chmodSync(secretsDir, 0o000);
+    // Excluded unreadable dir must NOT wedge working-tree sync, and detached manifest builder drops unreadable tracked files from deleted.
     chmodSync(excludedDir, 0o000);
     try {
       const wtRes = await f.sync({ workingTree: true, exclude: ['ignored-dir/**'] });
       expect(wtRes.status).toBe('up_to_date');
       expect(wtRes.deleted).toBe(0);
-      // Detached/managed manifest builder also drops unreadable tracked files from deleted.
       const detached = buildDetachedWorkingTreeManifest(f.repoPath);
       expect(detached.deleted).not.toContain('ignored-dir/skip.md');
     } finally {
-      chmodSync(secretsDir, 0o755);
       chmodSync(excludedDir, 0o755);
+    }
+
+    // Tracked non-syncable file failing lstat with EIO does NOT wedge markdown working-tree sync.
+    const realLstat = fs.lstatSync;
+    _setUncheckableLstatForTests((p: string) => {
+      if (p.endsWith('app.key')) {
+        throw Object.assign(new Error(`EIO: i/o error, lstat '${p}'`), { code: 'EIO' });
+      }
+      return realLstat(p);
+    });
+    unlinkSync(join(secretsDir, 'app.key'));
+    try {
+      const wtNonSync = await f.sync({ workingTree: true, exclude: ['ignored-dir/**'] });
+      expect(wtNonSync.status).toBe('up_to_date');
+    } finally {
+      _setUncheckableLstatForTests(null);
+      git(f.repoPath, 'checkout', '--', 'bin-only/app.key');
     }
   }, 120_000);
 
@@ -399,5 +429,114 @@ describe('#12104: unreadable directory does not soft-delete live pages', () => {
     expect(reconciled.status).toBe('synced');
     expect((await f.sourceState()).last_commit).toBe(secondCommit);
     expect(await f.livePaths()).toContain('locked/note-new.md');
+  }, 120_000);
+
+  testChmod('gitignored / git rm --cached files still on disk do not wedge full or working-tree sync', async () => {
+    const f = await createFixture();
+    const draftsDir = join(f.repoPath, 'drafts');
+    mkdirSync(draftsDir, { recursive: true });
+    writeFileSync(join(draftsDir, 'scratch.md'), '---\ntype: note\ntitle: Scratch\n---\n\nDraft note.\n');
+    commitAll(f.repoPath, 'add draft');
+    await f.sync({});
+    expect(await f.livePaths()).toContain('drafts/scratch.md');
+
+    git(f.repoPath, 'rm', '--cached', 'drafts/scratch.md');
+    writeFileSync(join(f.repoPath, '.gitignore'), 'drafts/\n');
+    const wtStaged = await f.sync({ workingTree: true });
+    expect(wtStaged.status).not.toBe('partial');
+
+    const c3 = commitAll(f.repoPath, 'gitignore drafts');
+    const fullRes = await f.sync({ full: true });
+    expect(fullRes.status).toBe('first_sync');
+    expect((await f.sourceState()).last_commit).toBe(c3);
+    expect(await f.livePaths()).not.toContain('drafts/scratch.md');
+  }, 120_000);
+
+  testChmod('working-tree recovery imports V2 edit made after unreadable_paths partial (checkpoint cleared)', async () => {
+    const f = await createFixture();
+    const notePath = join(f.repoPath, 'people', 'note-0.md');
+    writeFileSync(notePath, '---\ntype: note\ntitle: People 0\n---\n\nVersion V1.\n');
+
+    chmodSync(f.lockedDir, 0o000);
+    try {
+      const part = await f.sync({ workingTree: true });
+      expect(part.status).toBe('partial');
+      expect(part.reason).toBe('unreadable_paths');
+    } finally {
+      chmodSync(f.lockedDir, 0o755);
+    }
+
+    writeFileSync(notePath, '---\ntype: note\ntitle: People 0\n---\n\nVersion V2.\n');
+    const recovered = await f.sync({ workingTree: true });
+    expect(recovered.status).not.toBe('partial');
+    const rows = await engine.executeRaw<{ compiled_truth: string }>(
+      `SELECT compiled_truth FROM pages WHERE source_id = $1 AND source_path = 'people/note-0.md' AND deleted_at IS NULL`,
+      [f.sourceId],
+    );
+    expect(rows[0]?.compiled_truth).toContain('Version V2.');
+  }, 120_000);
+
+  testChmod('sync --full with chmod 000 preserves failure ledger rows and active rename_from holds', async () => {
+    const f = await createFixture();
+    // Keep >80% identical content so git -M detects a rename (creating a rename_from hold on slug conflict).
+    const longBody = Array.from({ length: 12 }, (_, i) => `Line ${i}: shared durable body content for rename detection.`).join('\n');
+    writeFileSync(
+      join(f.repoPath, 'people', 'note-1.md'),
+      `---\ntype: note\ntitle: People 1\n---\n\n${longBody}\n`,
+    );
+    commitAll(f.repoPath, 'seed long body for rename detection');
+    await f.sync({});
+    writeFileSync(
+      join(f.repoPath, 'locked', 'conflict.md'),
+      `---\ntype: note\nslug: people/note-0\ntitle: People 1\n---\n\n${longBody}\n`,
+    );
+    unlinkSync(join(f.repoPath, 'people', 'note-1.md'));
+    commitAll(f.repoPath, 'rename people/note-1 -> locked/conflict with slug conflict');
+    await f.sync({});
+    const holdsBefore = await readGitSourceHolds(engine, { sourceIds: [f.sourceId] });
+    expect(holdsBefore[0]?.holds.some(h => h.path === 'locked/conflict.md')).toBe(true);
+    expect(await f.livePaths()).toContain('people/note-1.md');
+
+    await withEnv({ GBRAIN_HOME: homeDir }, async () => {
+      recordFailures(f.sourceId, [{ path: 'locked/note-0.md', error: 'bad yaml' }], 'deadbeef');
+    });
+
+    chmodSync(f.lockedDir, 0o000);
+    try {
+      const fullRes = await f.sync({ full: true, skipFailed: true });
+      expect(fullRes.status).toBe('partial');
+      expect(fullRes.reason).toBe('unreadable_paths');
+      expect(fullRes.deleted).toBe(0);
+      const holdsAfter = await readGitSourceHolds(engine, { sourceIds: [f.sourceId] });
+      expect(holdsAfter[0]?.holds.some(h => h.path === 'locked/conflict.md')).toBe(true);
+      expect(await f.livePaths()).toContain('people/note-1.md');
+      const failuresAfter = await withEnv({ GBRAIN_HOME: homeDir }, () => loadSyncFailures());
+      const lockedFail = failuresAfter.find(e => e.source_id === f.sourceId && e.path === 'locked/note-0.md');
+      expect(lockedFail).toBeDefined();
+      expect(lockedFail?.state).toBe('open');
+    } finally {
+      chmodSync(f.lockedDir, 0o755);
+    }
+  }, 120_000);
+
+  testChmod('git ls-files --others reports unreadable chmod 111 and chmod 000 untracked directories', async () => {
+    const f = await createFixture();
+    const untrackedDir = join(f.repoPath, 'untracked-locked');
+    mkdirSync(untrackedDir, { recursive: true });
+    writeFileSync(join(untrackedDir, 'hidden-note.md'), '---\ntype: note\ntitle: Untracked\n---\n\nBody.\n');
+
+    for (const mode of [0o111, 0o000]) {
+      chmodSync(untrackedDir, mode);
+      try {
+        const seen: Array<{ path: string; code: string; isDir?: boolean }> = [];
+        collectSyncableFiles(f.repoPath, { strategy: 'markdown', onUnreadable: (e) => seen.push(e) });
+        expect(seen.some(e => e.path === 'untracked-locked' && e.isDir && e.code === 'EACCES')).toBe(true);
+
+        const wt = await buildLosslessWorkingTreeManifest(f.repoPath);
+        expect(wt.uncheckable?.some(e => e.path === 'untracked-locked' && e.isDir && e.code === 'EACCES')).toBe(true);
+      } finally {
+        chmodSync(untrackedDir, 0o755);
+      }
+    }
   }, 120_000);
 });

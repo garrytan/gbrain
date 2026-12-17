@@ -52,7 +52,7 @@ import {
   syncDeleteTrip,
   syncDeleteTripText,
 } from '../../core/sync-reconcile.ts';
-import { formatUncheckableWarning, probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
+import { formatUncheckableWarning, matchUnreadableDir, probeUncheckablePath, type UncheckablePath } from './uncheckable.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
 import { heldRenameOrigins, holdRefusedImport, moveHeldRenames, noteScreenedImport, settleFullSyncHolds, wouldHoldFields, type LegacyHolds } from './holds.ts';
 import { sweepOrphanedRenameSentinels } from './rename-reconcile.ts';
@@ -186,20 +186,35 @@ export async function performFullSync(
   // failures still climb their attempts.
   const fullSourceId = opts.sourceId ?? DEFAULT_SOURCE_ID;
   const fullFailureSet = new Set(result.failures.map(f => f.path));
+  const holdScopePrefix = holdRoot !== syncScopeRoot ? relative(holdRoot, syncScopeRoot).replace(/\\/g, '/') : '';
+  const holdUnreadable: UncheckablePath[] = holdScopePrefix
+    ? importUnreadable.map(u => ({ ...u, path: `${holdScopePrefix}/${u.path}` }))
+    : importUnreadable;
   if (holds?.existing.size || holds?.retryPaths.size) {
     const walked = new Set(collectSyncableFiles(syncScopeRoot, { strategy: opts.strategy ?? 'markdown', includeGitignored: opts.includeGitignored,
       includeHidden: opts.includeHidden, metafilePages }).map(abs => relative(holdRoot, abs)));
-    await settleFullSyncHolds(engine, holds, { root: holdRoot, walked, failed: fullFailureSet });
+    await settleFullSyncHolds(engine, holds, { root: holdRoot, walked, failed: fullFailureSet, unreadableDirs: holdUnreadable });
   }
+  const importUnreadableSet = new Set(holdUnreadable.map(u => u.path));
+  const isUnreadableImportPath = (p: string): boolean =>
+    importUnreadableSet.has(p) || matchUnreadableDir(p, holdUnreadable) !== null;
   const fullSucceeded = loadSyncFailures()
-    .filter(e => e.source_id === fullSourceId && isSkippablePath(e.path) && !fullFailureSet.has(e.path))
+    .filter(e => e.source_id === fullSourceId && isSkippablePath(e.path) && !fullFailureSet.has(e.path) && !isUnreadableImportPath(e.path))
     .map(e => e.path);
+
+  class UnreadablePathsAbort extends Error {}
   let reconcileResult: { deleted: number; reexportFailures: ReexportFailure[]; uncheckable: UncheckablePath[] } | null = null;
   const advanceFull = async (): Promise<void> => {
     reconcileResult = await reconcileFullSyncDeletes(engine, opts, { company, gitContextRoot, syncScopeRoot, slugRoot, metafilePages, previousCommit });
-    // #12104: do not advance last_commit while unreadable paths prevented
-    // importing or verifying the tree — restoring permissions reconciles cleanly.
-    if (importUnreadable.length > 0 || reconcileResult.uncheckable.length > 0) return;
+    // #12104: abort before advancing last_commit (and before applySyncFailureGate
+    // acknowledges/auto-skips failures) when unreadable paths prevented checking
+    // live pages or non-ignored files. In --include-gitignored mode, unrelated
+    // ignored directories with zero live pages warn without wedging the anchor.
+    const holdAnchorForUnreadable = reconcileResult.uncheckable.length > 0
+      || importUnreadable.some(e => !e.isDir)
+      || (!opts.includeGitignored && importUnreadable.length > 0);
+    if (holdAnchorForUnreadable) throw new UnreadablePathsAbort();
+    if (importUnreadable.length > 0) serr(formatUncheckableWarning(importUnreadable, 'full sync'));
     // Persist sync state so the next sync is incremental. Routed through
     // writeSyncAnchor so --source pins the right sources row.
     await writeSyncAnchor(engine, opts.sourceId, 'last_commit', headCommit, newestCommitMs(gitContextRoot), gitContextRoot);
@@ -209,15 +224,40 @@ export async function performFullSync(
     await recordMetafilePagesApplied(engine, fullSourceId, metafilePages);
   };
 
-  const fullGate = await applySyncFailureGate({
-    sourceId: fullSourceId,
-    failedFiles: result.failures,
-    succeededPaths: fullSucceeded,
-    commit: headCommit,
-    skipFailed: !company && opts.skipFailed === true,
-    ...(company ? { threshold: 0 } : {}),
-    advance: advanceFull,
-  });
+  let fullGate: Awaited<ReturnType<typeof applySyncFailureGate>>;
+  try {
+    fullGate = await applySyncFailureGate({
+      sourceId: fullSourceId,
+      failedFiles: result.failures,
+      succeededPaths: fullSucceeded,
+      commit: headCommit,
+      skipFailed: !company && opts.skipFailed === true,
+      ...(company ? { threshold: 0 } : {}),
+      advance: advanceFull,
+    });
+  } catch (err) {
+    if (err instanceof UnreadablePathsAbort) {
+      const rr = reconcileResult ?? { deleted: 0, reexportFailures: [] as ReexportFailure[], uncheckable: [] as UncheckablePath[] };
+      if (rr.uncheckable.length === 0) serr(formatUncheckableWarning(importUnreadable, 'full sync'));
+      serr(
+        `[sync] full sync encountered unreadable path(s) — reporting partial; ` +
+        `sync anchor unchanged at ${previousCommit ? previousCommit.slice(0, 8) : '<initial>'}.`,
+      );
+      return withReasonNotices(buildPartialResult({
+        fromCommit: previousCommit,
+        toCommit: previousCommit ?? '',
+        filesImported: result.imported,
+        pagesAffected: [],
+        chunksCreated: result.chunksCreated,
+        added: result.imported,
+        modified: 0,
+        deleted: rr.deleted,
+        renamed: 0,
+        reason: 'unreadable_paths',
+      }), reasons, opts.sourceId);
+    }
+    throw err;
+  }
   // #3479 blocker 2 — the same orphaned-`<rename:…>`-sentinel self-heal the
   // incremental path applies (a full sync is often exactly the operator's
   // reset move after a wedge). AFTER and OUTSIDE the gate (#3583): a gate
@@ -225,28 +265,8 @@ export async function performFullSync(
   // clear-then-verify-restore semantics.
   await sweepOrphanedRenameSentinels(engine, fullSourceId, fullFailureSet);
   if (!fullGate.advanced) return withReasonNotices(await reportBlockedFullSync(engine, opts, anchorPath, headCommit, result, fullGate), reasons, opts.sourceId);
-
-  const { deleted: reconciledDeletes, reexportFailures, uncheckable: reconcileUncheckable } =
+  const { deleted: reconciledDeletes, reexportFailures } =
     reconcileResult ?? { deleted: 0, reexportFailures: [] as ReexportFailure[], uncheckable: [] as UncheckablePath[] };
-  if (importUnreadable.length > 0 || reconcileUncheckable.length > 0) {
-    if (reconcileUncheckable.length === 0) serr(formatUncheckableWarning(importUnreadable, 'full sync'));
-    serr(
-      `[sync] full sync encountered unreadable path(s) — reporting partial; ` +
-      `sync anchor unchanged at ${previousCommit ? previousCommit.slice(0, 8) : '<initial>'}.`,
-    );
-    return withReasonNotices(buildPartialResult({
-      fromCommit: previousCommit,
-      toCommit: previousCommit ?? '',
-      filesImported: result.imported,
-      pagesAffected: [],
-      chunksCreated: result.chunksCreated,
-      added: result.imported,
-      modified: 0,
-      deleted: reconciledDeletes,
-      renamed: 0,
-      reason: 'unreadable_paths',
-    }), reasons, opts.sourceId);
-  }
 
   // #10454: the source is now re-anchored at headCommit, so an open `<head>` (history rewrite) sentinel is resolved, as
   // the incremental path resolves it once pin ancestry verifies (#2734). Only after the advance: a blocked run keeps it.
@@ -541,8 +561,7 @@ async function reconcileFullSyncDeletes(
       for (const slug of staleSlugs) {
         const sp = pathBySlugAll.get(slug);
         if (!sp) { confirmed.push(slug); continue; }
-        const poisonedMalformed = unsyncableReason(sp, reconcileSyncOpts) === 'malformed-path' && isPoisonedPath(sp);
-        const bad = probeUncheckablePath(rowRoot, sp, unreadableDirs, { preserveExistingFile: !poisonedMalformed });
+        const bad = probeUncheckablePath(rowRoot, sp, unreadableDirs);
         if (bad) uncheckable.push(bad);
         else confirmed.push(slug);
       }

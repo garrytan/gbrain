@@ -153,7 +153,7 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
   // nothing else to do still re-screens them, and clears holds of gone files.
   const sourceRootMode = scoped && slugRootMode === 'source-root';
   if (holds) {
-    planHoldRescreen(holds, { root: sourceRootMode ? syncScopeRoot : gitContextRoot, gitRoot: gitContextRoot, touched: new Set(), selected: path => {
+    planHoldRescreen(holds, { root: sourceRootMode ? syncScopeRoot : gitContextRoot, gitRoot: gitContextRoot, touched: new Set(), unreadableDirs: workingTreeUncheckable, selected: path => {
       const gitPath = sourceRootMode ? `${syncScopeRelPath}/${path}` : path;
       return inScope(gitPath) ? !excluded(gitPath) && isSelectedForRun(gitPath, syncOpts) : null;
     } });
@@ -1003,9 +1003,11 @@ async function resolveWorkingTreeScope(
         workingTreeManifest.renamed.length > 0)
     : wtSyncableTotal > 0;
 
-  const workingTreeUncheckable = rawWorkingTreeUncheckable.filter(
-    u => inScope(u.path) && !excluded(u.path) && (isSelectedForRun(u.path, syncOpts) || unsyncableReason(u.path, syncOpts) === 'malformed-path'),
-  );
+  const workingTreeUncheckable = rawWorkingTreeUncheckable.filter(u => {
+    if (!inScope(u.path) || excluded(u.path)) return false;
+    if (u.isDir) return !excluded(`${u.path}/`);
+    return isSelectedForRun(u.path, syncOpts) || unsyncableReason(u.path, syncOpts) === 'malformed-path';
+  });
   if (importWorkingTree && workingTreeUncheckable.length > 0) {
     serr(formatUncheckableWarning(workingTreeUncheckable, 'working-tree sync'));
   }
