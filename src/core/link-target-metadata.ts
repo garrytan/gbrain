@@ -5,6 +5,22 @@ import { isAttendanceOriginPage, parseAttendanceEntry } from './attendance-extra
 import { followRetirement, isRetiredPageFrontmatter } from './entities/resolve.ts';
 import { exactSlugCandidates } from './exact-slug-candidates.ts';
 import { parseQualifiedFrontmatterTarget } from './qualified-link-target.ts';
+import {
+  getCode,
+  getMessage,
+  isConnectionLoss,
+  isConnectTimeoutError,
+  isFilesystemError,
+  isLockTimeoutError,
+  isNonConnectionSqlstate,
+  isRetryableConnError,
+  isServerRefusingConnections,
+  isStalePlanError,
+  isStatementTimeoutError,
+  isVanishedSocketError,
+  quotesPath,
+} from './retry-matcher.ts';
+import { isAbortedTransaction } from './rust-engine/store-errors.ts';
 import { slugifyPath, slugifySegment } from './sync.ts';
 import { isMissingSchemaObject, normalizeSlug } from './utils.ts';
 
@@ -28,10 +44,95 @@ function metadata({ slug, source_id, title, type, frontmatter }: LinkTargetPageM
   return { slug, source_id, title, type, frontmatter: normalizeFrontmatter(frontmatter) };
 }
 
-export function rethrowInterruptedLinkRead(error: unknown) {
-  const err = error as { code?: string; name?: string } | null;
-  if (err?.code === 'preparation_deadline' || err?.code === 'read_deadline' || err?.name === 'AbortError'
-    || err?.name === 'PreparationDeadlineError' || err?.name === 'ReadDeadlineError') throw error;
+const TRANSIENT_NETWORK_CODES: ReadonlySet<string> = new Set([
+  'EAI_AGAIN',
+  'ENOTFOUND',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'ECONNREFUSED',
+]);
+
+const TRANSIENT_NETWORK_RE = /\b(?:EAI_AGAIN|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|ECONNREFUSED)\b/i;
+
+function isInterruptedDbSqlstate(code: string | undefined): boolean {
+  if (!code) return false;
+  return code === '25P02'
+    || code === '40001'
+    || code === '40P01'
+    || /^(?:53|58|XX)[0-9A-Z]{3}$/.test(code);
+}
+
+function isInterruptedLinkReadError(candidate: unknown, includeStatementTimeout: boolean): boolean {
+  const err = candidate as { code?: unknown; name?: unknown } | null;
+  if (
+    err?.code === 'preparation_deadline'
+    || err?.code === 'read_deadline'
+    || err?.code === 'statement_deadline'
+    || err?.code === 'writer_pool_capacity'
+    || err?.code === 'owner_unavailable'
+    || err?.code === 'owner_busy'
+    || err?.code === 'timeout'
+    || err?.code === 'cancelled'
+    || err?.code === 'response_too_large'
+    || err?.code === 'owner_ipc_protocol'
+    || err?.code === 'owner_ipc_peer_refused'
+    || err?.code === 'engine_closed'
+    || err?.code === 'rust_store_locked'
+    || err?.code === 'rust_store_unreadable'
+    || err?.code === 'internal_error'
+    || err?.code === 'pglite_busy'
+    || err?.code === 'pglite_closing'
+    || err?.name === 'AbortError'
+    || err?.name === 'PreparationDeadlineError'
+    || err?.name === 'ReadDeadlineError'
+    || err?.name === 'StatementDeadlineError'
+    || err?.name === 'PgliteClosingError'
+  ) {
+    return true;
+  }
+  if (
+    isConnectionLoss(candidate)
+    || isRetryableConnError(candidate)
+    || isServerRefusingConnections(candidate)
+    || isVanishedSocketError(candidate)
+    || isConnectTimeoutError(candidate)
+    || isLockTimeoutError(candidate)
+    || isStalePlanError(candidate)
+    || isAbortedTransaction(candidate)
+    || (includeStatementTimeout && isStatementTimeoutError(candidate))
+  ) {
+    return true;
+  }
+  const code = getCode(candidate);
+  if (isInterruptedDbSqlstate(code)) return true;
+  if (code !== undefined && TRANSIENT_NETWORK_CODES.has(code)) return true;
+  if (!isFilesystemError(candidate) && !isNonConnectionSqlstate(code)) {
+    const msg = getMessage(candidate);
+    if (!quotesPath(msg) && (TRANSIENT_NETWORK_RE.test(msg) || /\b(?:PGlite is closed|PGLite not connected)\b/i.test(msg))) return true;
+  }
+  return false;
+}
+
+export function rethrowInterruptedLinkRead(error: unknown, opts?: { includeStatementTimeout?: boolean }) {
+  const includeStatementTimeout = opts?.includeStatementTimeout === true;
+  const queue: unknown[] = [error];
+  const seen = new Set<unknown>();
+  for (let visited = 0; queue.length > 0 && visited < 32; ) {
+    const current = queue.shift();
+    if (current == null || seen.has(current)) continue;
+    seen.add(current);
+    visited++;
+    if (isInterruptedLinkReadError(current, includeStatementTimeout)) throw error;
+    if (typeof current === 'object') {
+      const obj = current as { cause?: unknown; errors?: unknown };
+      if (obj.cause != null && !seen.has(obj.cause)) queue.push(obj.cause);
+      if (Array.isArray(obj.errors)) {
+        for (const inner of obj.errors) {
+          if (inner != null && !seen.has(inner)) queue.push(inner);
+        }
+      }
+    }
+  }
 }
 
 function isUnsupportedBatchMetadataError(error: unknown): boolean {
