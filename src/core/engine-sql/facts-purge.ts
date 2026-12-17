@@ -215,9 +215,10 @@ export async function findActiveSingleFact(raw: EngineRawRead, opts: { sourceId:
   const floor = trustedSql(opts.remoteFloor ? ` AND ${remoteProvenanceFloorSql('facts')}` : '');
   const page = opts.pageSlug ? sqlFragment`source_markdown_slug=${opts.pageSlug}`
     : sqlFragment`(${opts.pageSlug}::text IS NULL AND NOT ${trustedSql(onOwnedMemoryPageSql('facts'))})`;
+  const eligibility = trustedSql(` AND ${projectionEligibleSql('facts', 'facts', undefined)}`);
   const { text, params } = renderFragment(sqlFragment`SELECT * FROM facts WHERE source_id=${opts.sourceId}
     AND entity_slug IS NOT DISTINCT FROM ${opts.entitySlug}::text AND visibility=${opts.visibility} AND expired_at IS NULL
-    AND (valid_until IS NULL OR valid_until>now()) AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint(${opts.fact})
+    AND (valid_until IS NULL OR valid_until>now())${eligibility} AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint(${opts.fact})
     AND (${opts.attributedTo}::text IS NULL OR attributed_to IS NULL OR attributed_to=${opts.attributedTo}::text)${floor}
     AND ${page}
     ORDER BY id${trustedSql(opts.newest ? ' DESC' : '')} LIMIT 1`);
@@ -232,8 +233,9 @@ export interface SingleFactMetadataRow {
 
 /** decideSingleFact: the fence position, trust tier and claim slot of the candidate facts `ids`. */
 export async function listSingleFactMetadata(raw: EngineRawRead, opts: { sourceId: string; ids: number[]; remoteFloor: boolean }): Promise<SingleFactMetadataRow[]> {
+  const eligibility = trustedSql(` AND ${projectionEligibleSql('facts', 'facts', undefined)}`);
   const floor = trustedSql(opts.remoteFloor ? ` AND ${remoteProvenanceFloorSql('facts')}` : '');
-  const { text, params } = renderFragment(sqlFragment`SELECT id,source_markdown_slug,row_num,trust_tier,claim_metric,claim_unit,claim_period FROM facts WHERE source_id=${opts.sourceId} AND id=ANY(${opts.ids}::int[])${floor}`);
+  const { text, params } = renderFragment(sqlFragment`SELECT id,source_markdown_slug,row_num,trust_tier,claim_metric,claim_unit,claim_period FROM facts WHERE source_id=${opts.sourceId} AND id=ANY(${opts.ids}::int[])${eligibility}${floor}`);
   return raw<SingleFactMetadataRow>(text, params);
 }
 

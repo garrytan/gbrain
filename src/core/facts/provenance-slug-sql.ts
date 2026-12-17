@@ -23,6 +23,10 @@ export function tableReadableUnderRlsSql(table: string, aliasPrefix: string): st
 export const DERIVATION_INPUTS_READABLE_SQL = tableReadableUnderRlsSql('derivation_inputs', 'elig_di');
 /** Fail-closed RLS catalog guard for `slug_aliases`. */
 export const SLUG_ALIASES_READABLE_SQL = tableReadableUnderRlsSql('slug_aliases', 'elig_sa');
+/** Fail-closed RLS catalog guard for `slug_rename_history`. */
+export const SLUG_RENAME_HISTORY_READABLE_SQL = tableReadableUnderRlsSql('slug_rename_history', 'elig_srh');
+/** Fail-closed RLS catalog guard covering both slug-rename tables. */
+export const RENAME_TABLES_READABLE_SQL = `(${SLUG_ALIASES_READABLE_SQL} AND ${SLUG_RENAME_HISTORY_READABLE_SQL})`;
 
 /**
  * The page slug a fact records as its extraction origin (distinct from the
@@ -82,6 +86,7 @@ export function factRenamedOriginPageArmsSql(
   const prov = factProvenanceSlugSql(factAlias);
   const guard = extraGuardSql ? `${extraGuardSql} AND ` : '';
   return [
+    `SELECT 1 WHERE NOT ${RENAME_TABLES_READABLE_SQL}`,
     `SELECT 1 FROM slug_aliases ${prefix}a JOIN pages ${pageAlias} ON ${pageAlias}.source_id = ${prefix}a.source_id AND ${pageAlias}.slug = ${prefix}a.canonical_slug WHERE ${guard}EXISTS (SELECT 1 FROM slug_aliases ${prefix}a_any LIMIT 1) AND ${prefix}a.source_id = ${factAlias}.source_id AND ${prefix}a.alias_slug = ${prov} AND ${pageCond}`,
     `SELECT 1 FROM slug_rename_history ${prefix}h JOIN pages ${pageAlias} ON ${pageAlias}.source_id = ${prefix}h.source_id AND ${pageAlias}.slug = ${prefix}h.new_slug WHERE ${guard}EXISTS (SELECT 1 FROM slug_rename_history ${prefix}h_any LIMIT 1) AND ${prefix}h.source_id = ${factAlias}.source_id AND ${prefix}h.old_slug = ${prov} AND ${pageCond}`,
   ];
@@ -170,5 +175,5 @@ export function factProvenanceOriginRuledSql(factAlias: string, opts: Provenance
   const directHolding = slugOriginDeniedSql(factAlias, `${factAlias}.source_markdown_slug`, opts);
   const renamedAliasDenied = `SELECT 1 FROM slug_aliases pr_rna WHERE EXISTS (SELECT 1 FROM slug_aliases pr_rna_any LIMIT 1) AND pr_rna.source_id = ${factAlias}.source_id AND pr_rna.alias_slug = ${prov} AND ${slugOriginDeniedSql(factAlias, 'pr_rna.canonical_slug', opts)}`;
   const renamedHistDenied = `SELECT 1 FROM slug_rename_history pr_rnh WHERE EXISTS (SELECT 1 FROM slug_rename_history pr_rnh_any LIMIT 1) AND pr_rnh.source_id = ${factAlias}.source_id AND pr_rnh.old_slug = ${prov} AND ${slugOriginDeniedSql(factAlias, 'pr_rnh.new_slug', opts)}`;
-  return ` AND NOT (${directProv} OR ${directHolding} OR EXISTS (${renamedAliasDenied} UNION ALL ${renamedHistDenied}))`;
+  return ` AND NOT (NOT ${RENAME_TABLES_READABLE_SQL} OR ${directProv} OR ${directHolding} OR EXISTS (${renamedAliasDenied} UNION ALL ${renamedHistDenied}))`;
 }

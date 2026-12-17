@@ -32,7 +32,7 @@ import {
   factDerivationInputPageJoinSql,
   factProvenanceSlugSql,
   factRenamedOriginPageArmsSql,
-  SLUG_ALIASES_READABLE_SQL,
+  RENAME_TABLES_READABLE_SQL,
 } from '../../../core/facts/provenance-slug-sql.ts';
 import { derivationPrivateSql, folderRestrictedSql } from '../../../core/search/private-visibility.ts';
 import { isEngineCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
@@ -41,7 +41,7 @@ const STATEMENT_TIMEOUT_MS = 30_000;
 
 export class LegacyFactsReadGuardRlsError extends Error {
   constructor() {
-    super('One or more guard tables (fact_withdrawals, derivation_inputs, needs_rederive, or access_rules) are unreadable under row-level security for the current role');
+    super('One or more guard tables (fact_withdrawals, derivation_inputs, needs_rederive, slug_aliases, slug_rename_history, access_rules, or access_pending_coverage) are unreadable under row-level security for the current role');
     this.name = 'LegacyFactsReadGuardRlsError';
   }
 }
@@ -96,7 +96,7 @@ export async function countLegacyGuardedFacts(
   ];
   const purgedAccessExpr = `(${slugAccessExpr(provSlug)} OR ${slugAccessExpr('f.source_markdown_slug')} OR EXISTS (${renamedPurgedAccessArms.join(' UNION ALL ')}))`;
   const pageMemberAccessExpr = (p: string) =>
-    `(${p}.page_readers IS NOT NULL OR ${p}.frontmatter ? 'readable_by' OR (${folderRestrictedSql(p)} AND (cardinality(COALESCE(gbrain_access_lineage_rules(${p}.source_id, gbrain_access_folder_rules(${p}.source_id, ${p}.slug)), ARRAY[]::text[])) > 0 OR gbrain_access_pending_covers(${p}.source_id, ${p}.slug))))`;
+    `(${p}.page_readers IS NOT NULL OR ${p}.frontmatter ? 'readable_by' OR (${folderRestrictedSql(p)} AND (cardinality(COALESCE(gbrain_access_lineage_rules(${p}.source_id, ${p}.folder_rule_ids), ARRAY[]::text[])) > 0 OR gbrain_access_pending_covers(${p}.source_id, ${p}.slug))))`;
   const renamedAnyPrivateArms = factRenamedOriginPageArmsSql('f', 'rp', derivationPrivateSql('rp'), 'drp_rn');
   const renamedMemberAccessArms = factRenamedOriginPageArmsSql('f', 'rp', pageMemberAccessExpr('rp'), 'dma_rn');
   const originAnyPrivateExpr = `(`
@@ -126,7 +126,7 @@ export async function countLegacyGuardedFacts(
   const restrictedFannedExpr = `((${originAnyPrivateExpr} AND COALESCE(f.visibility, 'world') <> 'private') OR (${originMemberAccessExpr} AND ${fannedFromOriginExpr}))`;
   const suppressedOriginExpr = `(NOT ${deletedPageProjectionHiddenSql('facts', 'f')} OR NOT ${quarantinedProjectionHiddenSql('facts', 'f')} OR NOT ${rederiveHiddenSql('facts', 'f')})`;
 
-  const readableSql = `(${WITHDRAWALS_READABLE_SQL} AND ${DERIVATION_INPUTS_READABLE_SQL} AND ${REDERIVE_READABLE_SQL} AND ${SLUG_ALIASES_READABLE_SQL} AND NOT gbrain_access_state_unreadable())`;
+  const readableSql = `(${WITHDRAWALS_READABLE_SQL} AND ${DERIVATION_INPUTS_READABLE_SQL} AND ${REDERIVE_READABLE_SQL} AND ${RENAME_TABLES_READABLE_SQL} AND NOT gbrain_access_state_unreadable())`;
   const rows = await engine.executeRaw<CountRow>(
     `WITH rls_ok AS (
        SELECT ${readableSql} AS readable

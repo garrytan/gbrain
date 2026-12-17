@@ -23,6 +23,7 @@ import { listSimilarActiveFacts } from '../src/core/engine-sql/facts-purge.ts';
 import { listActiveFactsForEntity } from '../src/core/engine-sql/facts-cycle.ts';
 import { conflictNeighbours, factsAfter, factsByIds } from '../src/core/ai/decide/proposals-store.ts';
 import { buildTrustReview } from '../src/core/trust/review.ts';
+import { decideSingleFact } from '../src/core/facts/single-prepare.ts';
 import { testBackends, requirePostgresTestDatabase } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
@@ -1085,7 +1086,7 @@ for (const backend of testBackends()) {
           type: 'note',
           compiled_truth: 'Now restricted.',
           timeline: '',
-          frontmatter: { visibility: 'private', page_readers: ['member:alice-example'] },
+          frontmatter: { visibility: 'world', readable_by: ['member:alice-example'] },
         }, { sourceId });
         await engine.putPage('notes/renamed-quarantined', {
           title: 'Renamed Quarantined',
@@ -1107,8 +1108,14 @@ for (const backend of testBackends()) {
           type: 'note',
           compiled_truth: 'Restricted origin page.',
           timeline: '',
-          frontmatter: { visibility: 'private', page_readers: ['member:alice-example'] },
+          frontmatter: { visibility: 'private', readable_by: ['member:alice-example'] },
         }, { sourceId });
+        const prCheck = await engine.executeRaw<{ slug: string; pr: string[] | null }>(
+          `SELECT slug, page_readers AS pr FROM pages WHERE source_id = $1 AND slug IN ('notes/renamed-restricted', 'notes/restricted-own-origin') ORDER BY slug`,
+          [sourceId],
+        );
+        expect(prCheck.length).toBe(2);
+        for (const r of prCheck) expect(r.pr).toEqual(['member:alice-example']);
 
         // Record rename mappings: old-restricted via slug_rename_history, old-quarantined & old-deleted via slug_aliases
         await engine.executeRaw(
@@ -1298,6 +1305,19 @@ for (const backend of testBackends()) {
         const revRefs = review.items.map(i => i.ref);
         expect(revRefs).not.toContain(`f${Number(fWithdrawnActive.id)}`);
         expect(review.items.filter(i => i.kind === 'contradiction')).toHaveLength(0);
+
+        // Write-time dedup ignores suppressed-origin legacy rows (no silent drop on re-remember)
+        const dedupRes = await decideSingleFact(engine, sourceId, {
+          entity_slug: 'people/target-example',
+          fact: 'PASS3_RENAMED_QUARANTINED_ORIGIN',
+          visibility: 'world',
+          kind: 'fact',
+          page_slug: undefined,
+        }, null);
+        expect(dedupRes.status).toBe('inserted');
+        const dupCands = await engine.findCandidateDuplicates(sourceId, 'people/target-example', 'PASS3_RENAMED_QUARANTINED_ORIGIN', { k: 10 });
+        expect(dupCands.map(c => c.fact)).not.toContain('PASS3_RENAMED_QUARANTINED_ORIGIN');
+        expect(dupCands.map(c => c.fact)).not.toContain('PASS3_WITHDRAWN_ACTIVE_AND_HISTORICAL');
 
         // Doctor count catches renamed origins + purged holding slug + withdrawn active
         const counts = await countLegacyGuardedFacts(engine, [sourceId]);

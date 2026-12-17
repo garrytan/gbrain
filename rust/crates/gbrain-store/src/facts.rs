@@ -2212,21 +2212,27 @@ impl Store {
         let read = self.read()?;
         let now = self.env.now_micros();
         let filtered = q.keyword || cosine_query.is_some();
-        let rows: Vec<FactRecord> = entity_rows(&*read, &q.source_id, &q.entity_slug)?
-            .into_iter()
-            .filter(|r| {
-                r.active(now)
-                    && !(filtered && r.audit_row())
-                    && comparable.is_none_or(|(model, len)| r.comparable(model, len))
-                    && q.attributed_to
-                        .as_ref()
-                        .is_none_or(|who| r.attributed_to.as_ref().is_none_or(|a| a == who))
-                    && match &q.only_page {
-                        Some(page) => r.source_markdown_slug.as_ref() == Some(page),
-                        None => !(q.exclude_member_pages && r.on_owned_memory_page()),
-                    }
-            })
-            .collect();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
+        let mut rows: Vec<FactRecord> = Vec::new();
+        for r in entity_rows(&*read, &q.source_id, &q.entity_slug)? {
+            if r.active(now)
+                && !(filtered && r.audit_row())
+                && comparable.is_none_or(|(model, len)| r.comparable(model, len))
+                && q.attributed_to
+                    .as_ref()
+                    .is_none_or(|who| r.attributed_to.as_ref().is_none_or(|a| a == who))
+                && match &q.only_page {
+                    Some(page) => r.source_markdown_slug.as_ref() == Some(page),
+                    None => !(q.exclude_member_pages && r.on_owned_memory_page()),
+                }
+                && !hidden_by_deleted_page(&*read, &r)?
+                && !hidden_by_quarantine(&*read, &r)?
+                && !hidden_by_rederive(&*read, &r)?
+                && !hidden_by_withdrawal(&*read, &r, &mut withdrawals)?
+            {
+                rows.push(r);
+            }
+        }
         if let Some(target) = cosine_query {
             let mut ranked: Vec<(f64, FactRecord)> = rows
                 .into_iter()

@@ -439,8 +439,8 @@ export async function listFactsByEntity(
     // History readers pass activeOnly:false and stay unfiltered. Parity with
     // the pglite engine's _listFacts predicate.
     // GST-3170: a fact dated in the future ranks as of when it was written, and #10288 one with no event date as of when
-    // it was saved. Single scan on idx_facts_entity_active evaluates the read-eligibility predicate once instead of
-    // triplicating it across a 3-way UNION ALL.
+    // it was saved. Each branch keeps an index-ordered scan (idx_facts_entity_active), so the merge sorts at most
+    // 3 x (limit + offset) rows and evaluates the eligibility predicate only on the bounded top-K per branch.
     const where = sqlFragment`
       WHERE source_id = ${source_id}
         AND entity_slug = ${entitySlug}${opts?.sessionId ? sqlFragment` AND source_session = ${opts.sessionId}` : sqlFragment``}
@@ -451,7 +451,9 @@ export async function listFactsByEntity(
         ${excludeAuditRows ? sqlFragment`AND source != ALL(${AUDIT_ROW_SOURCES}::text[])` : sqlFragment``}
         ${grepPat ? sqlFragment`AND fact ILIKE ${grepPat} ESCAPE '\\'` : sqlFragment``}${eligibilityClause(opts, activeOnly)}`;
     const rows = (await exec.run<FactRowSqlShape>(sqlFragment`
-      SELECT * FROM facts ${where}
+      SELECT * FROM ((SELECT * FROM facts ${where} AND valid_from <= now() ORDER BY valid_from DESC, id DESC LIMIT ${limit + offset})
+        UNION ALL (SELECT * FROM facts ${where} AND valid_from > now() ORDER BY created_at DESC, id DESC LIMIT ${limit + offset})
+        UNION ALL (SELECT * FROM facts ${where} AND valid_from IS NULL ORDER BY created_at DESC, id DESC LIMIT ${limit + offset})) f
       ORDER BY (CASE WHEN valid_from IS NULL OR valid_from > now() THEN created_at ELSE valid_from END) DESC, id DESC
       LIMIT ${limit} OFFSET ${offset}
     `)).rows;
@@ -626,6 +628,7 @@ export async function findCandidateDuplicates(
           AND entity_slug = ${entitySlug}
           AND expired_at IS NULL
           AND (valid_until IS NULL OR valid_until > now())
+          AND ${trustedSql(projectionEligibleSql('facts', 'facts', undefined))}
           AND embedding IS NOT NULL
           AND embedding_model=${opts.embeddingModel} AND embedded_text_hash=md5(fact)
           AND vector_dims(embedding)=${opts.embedding.length}
@@ -642,6 +645,7 @@ export async function findCandidateDuplicates(
         AND entity_slug = ${entitySlug}
         AND expired_at IS NULL
         AND (valid_until IS NULL OR valid_until > now())
+        AND ${trustedSql(projectionEligibleSql('facts', 'facts', undefined))}
         ${speaker}${members}
       ORDER BY created_at DESC, id DESC
       LIMIT ${k}
@@ -679,6 +683,7 @@ async function findKeywordCandidates(
         AND f.entity_slug = ${entitySlug}
         AND f.expired_at IS NULL
         AND (f.valid_until IS NULL OR f.valid_until > now())
+        AND ${trustedSql(projectionEligibleSql('facts', 'f', undefined))}
         AND f.source != ALL(${AUDIT_ROW_SOURCES}::text[])
         ${comparable}
         ${speaker}${opts.onlyPage ? sqlFragment` AND f.source_markdown_slug = ${opts.onlyPage}` : opts.excludeMemberPages ? sqlFragment` AND NOT ${trustedSql(onOwnedMemoryPageSql('f'))}` : sqlFragment``}

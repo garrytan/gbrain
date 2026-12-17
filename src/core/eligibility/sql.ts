@@ -12,7 +12,7 @@
  */
 import { QUARANTINE_KEY } from '../quarantine.ts';
 import { rederiveRowIdSql } from '../facts/purge-schema.ts';
-import { DERIVATION_INPUTS_READABLE_SQL, factDerivationInputPagesExistSql, factProvenanceSlugSql, factRenamedOriginPageArmsSql, tableReadableUnderRlsSql } from '../facts/provenance-slug-sql.ts';
+import { DERIVATION_INPUTS_READABLE_SQL, factDerivationInputPagesExistSql, factProvenanceSlugSql, factRenamedOriginPageArmsSql, RENAME_TABLES_READABLE_SQL, tableReadableUnderRlsSql } from '../facts/provenance-slug-sql.ts';
 import { withdrawalCoversRowSplitSql } from '../facts/withdrawal-schema.ts';
 import { TrustFloorError } from '../engine-errors.ts';
 import { TRUST_TIER_RANK, isTrustTier, tiersAtOrAbove, trustRankSql, type TrustTier } from '../trust/tier.ts';
@@ -175,7 +175,7 @@ export function rederiveHiddenSql(table: EligibilityTable, alias: string): strin
   const direct = unmarked(table, `${alias}.id`);
   if (table === 'pages') return `(${REDERIVE_READABLE_SQL} AND ${direct})`;
   if (table === 'facts') {
-    return `NOT EXISTS (SELECT 1 WHERE NOT (${REDERIVE_READABLE_SQL} AND ${DERIVATION_INPUTS_READABLE_SQL}) UNION ALL ${factRederiveArmsSql(alias).join(' UNION ALL ')})`;
+    return `NOT EXISTS (SELECT 1 WHERE NOT (${REDERIVE_READABLE_SQL} AND ${DERIVATION_INPUTS_READABLE_SQL} AND ${RENAME_TABLES_READABLE_SQL}) UNION ALL ${factRederiveArmsSql(alias).join(' UNION ALL ')})`;
   }
   const ownPage = unmarked('pages', `${alias}.page_id`);
   return table === 'takes' ? `(${REDERIVE_READABLE_SQL} AND ${direct} AND ${ownPage})`

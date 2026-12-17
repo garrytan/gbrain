@@ -1,4 +1,6 @@
 import { realpathSync } from 'node:fs';
+import { readersSourcedFactSql } from '../access/member-facts.ts';
+import { privateProvenanceFilterFragment } from '../search/private-visibility.ts';
 import { enterClaimStep, type ClaimPhaseClock } from './claim-phase.ts';
 import { boundedReads } from './bounded-reads.ts';
 import { join } from 'node:path';
@@ -438,7 +440,8 @@ function fenceCloseInstant(at: string): string {
 interface EvidencePage { slug: string; revision: string; id: number; }
 
 /** Whole fact rows as comparable snapshots; `lock` takes FOR UPDATE inside a transaction. */
-export async function readFacts(engine: BrainEngine, sourceId: string, ids: number[], lock = false): Promise<FactSnapshot[]> {
+export async function readFacts(engine: BrainEngine, sourceId: string, ids: number[], lock = false, excludeBlockedOrigin = false): Promise<FactSnapshot[]> {
+  const originFilter = excludeBlockedOrigin ? ` AND NOT ${readersSourcedFactSql('f')} AND ${privateProvenanceFilterFragment('f')}` : '';
   const rows = await engine.executeRaw<FactSnapshot>(`SELECT f.id,jsonb_build_object(
       'source_id',f.source_id,'entity_slug',f.entity_slug,'source_markdown_slug',f.source_markdown_slug,'row_num',f.row_num,
       'fact',f.fact,'kind',f.kind,'visibility',f.visibility,'notability',f.notability,'context',f.context,
@@ -448,7 +451,7 @@ export async function readFacts(engine: BrainEngine, sourceId: string, ids: numb
       'claim_metric',f.claim_metric,'claim_value',f.claim_value,'claim_unit',f.claim_unit,'claim_period',f.claim_period,
       'event_type',f.event_type,'dimension',f.dimension,'value',f.value,'dim_status',f.dim_status,'attributed_to',f.attributed_to
     ) AS value,f.trust_tier,${activationSuppressedSql('facts', 'f')} AS flagged FROM facts f
-    WHERE f.source_id=$1 AND f.id=ANY($2::bigint[]) ORDER BY f.id${lock ? ' FOR UPDATE' : ''}`, [sourceId, ids]);
+    WHERE f.source_id=$1 AND f.id=ANY($2::bigint[])${originFilter} ORDER BY f.id${lock ? ' FOR UPDATE' : ''}`, [sourceId, ids]);
   return rows.map(row => ({ ...row, id: Number(row.id), flagged: row.flagged === true }));
 }
 
@@ -456,7 +459,7 @@ export async function submitMaintenanceConsolidation(engine: BrainEngine, author
   slug: string, cluster: FactRow[], take: { claim: string; weight: number; source: string; since: string },
   derivation?: DerivationDeclaration): Promise<Record<string, unknown>> {
   const sourceId = authority.writer.sourceId;
-  const facts = await readFacts(engine, sourceId, cluster.map(f => f.id));
+  const facts = await readFacts(engine, sourceId, cluster.map(f => f.id), false, true);
   if (facts.length !== cluster.length || facts.some(f => f.value.visibility !== 'world' || f.value.expired_at || f.value.consolidated_at)) {
     throw opError('revision_conflict', 'The consolidation facts are no longer eligible.',
       `Facts on ${slug} in '${sourceId}' were expired, consolidated or made private after clustering; nothing was submitted. The next consolidate run re-clusters the current facts.`);
@@ -885,7 +888,7 @@ async function prepareMaintenanceKind(engine: BrainEngine, row: WriteRequest, co
             { fix: receiptFix(row) });
         }
       }
-      const current = await readFacts(tx, row.source_id, facts.map(f => f.id), true);
+      const current = await readFacts(tx, row.source_id, facts.map(f => f.id), true, true);
       if (digest(current) !== digest(facts) || current.some(f => f.value.visibility !== 'world' || f.value.expired_at || f.value.consolidated_at ||
         f.value.valid_until && Date.parse(String(f.value.valid_until)) <= Date.now())) {
         throw opError('revision_conflict', 'The consolidation evidence changed.',

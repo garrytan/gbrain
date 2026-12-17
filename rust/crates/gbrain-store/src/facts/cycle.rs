@@ -563,6 +563,13 @@ impl Store {
                 && q.source_id.as_deref().is_none_or(|s| s == r.source_id)
         })?;
         let mut buckets: BTreeMap<(&str, &str), i64> = BTreeMap::new();
+        let mut owner_only = super::privacy::OwnerOnlyCache::default();
+        let prov_policy = super::privacy::PrivacyPolicy {
+            honor_aliases: true,
+            entity_privacy: true,
+            provenance_only: true,
+            ..Default::default()
+        };
         for row in &rows {
             let entity = row.entity_slug.as_deref().unwrap_or_default();
             if !read_page(&*read, &row.source_id, entity)?
@@ -570,9 +577,16 @@ impl Store {
             {
                 continue;
             }
-            // `readersSourcedFactSql`: any holding, provenance, or derivation-input page names
-            // readers or sits under a folder rule or pending prefix, or a purged provenance slug does.
-            if !is_readers_sourced_fact(&*read, row)? {
+            // `readersSourcedFactSql` + `privateProvenanceFilterFragment`: exclude facts sourced
+            // from reader-restricted or private origin pages so they never consolidate into open takes.
+            if !is_readers_sourced_fact(&*read, row)?
+                && !super::privacy::hidden_by_private_provenance_with(
+                    &*read,
+                    row,
+                    &prov_policy,
+                    &mut owner_only,
+                )?
+            {
                 *buckets.entry((&row.source_id, entity)).or_default() += 1;
             }
         }

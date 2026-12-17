@@ -46,6 +46,7 @@ import { loadImportSanityConfig } from '../../import-screen.ts';
 import { decideTakeWrite, recordFlaggedRow, recordWriteGateHold, type GatedRowDecision } from '../../write-gate-store.ts';
 import type { TaintInput, WriteTrust } from '../../trust/tier.ts';
 import { readersSourcedFactSql } from '../../access/member-facts.ts';
+import { privateProvenanceFilterFragment } from '../../search/private-visibility.ts';
 
 export interface ConsolidatePhaseOpts {
   dryRun?: boolean;
@@ -174,7 +175,8 @@ export function parseClusterThreshold(value: string): number {
 
 /** GST-359 C2: `facts` without those on a page that names readers (a member page): they never become a take on the entity page. */
 async function withoutReadersSourced(engine: BrainEngine, facts: FactRow[]): Promise<FactRow[]> {
-  const rows = await engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND ${readersSourcedFactSql('facts')}`, [facts.map(f => f.id)]);
+  if (facts.length === 0) return [];
+  const rows = await engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND (${readersSourcedFactSql('facts')} OR NOT ${privateProvenanceFilterFragment('facts')})`, [facts.map(f => f.id)]);
   const restricted = new Set(rows.map(row => Number(row.id)));
   return facts.filter(f => !restricted.has(f.id));
 }
@@ -238,7 +240,7 @@ export async function runPhaseConsolidate(
         AND EXISTS (SELECT 1 FROM pages bucket_page WHERE bucket_page.source_id = facts.source_id AND bucket_page.slug = facts.entity_slug AND bucket_page.deleted_at IS NULL)
         AND (attributed_to IS NULL OR attributed_to = 'user')
         AND ($2::boolean=false OR visibility='world')
-        AND ($1::text IS NULL OR source_id=$1) AND NOT ${readersSourcedFactSql('facts')}
+        AND ($1::text IS NULL OR source_id=$1) AND NOT ${readersSourcedFactSql('facts')} AND ${privateProvenanceFilterFragment('facts')}
       GROUP BY source_id, entity_slug
       HAVING COUNT(*) >= $3
     `, [opts.sourceId ?? null, managed, minPerBucket]);
