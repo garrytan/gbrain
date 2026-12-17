@@ -167,9 +167,8 @@ export type JudgmentOutcome =
  * rejected (the memo is consumed); on a provider failure it is transient.
  */
 export async function callJudgment(engine: BrainEngine, model: string, input: JudgmentInput, opts: JudgmentCallOptions): Promise<JudgmentOutcome> {
-  const now = opts.now ?? (() => new Date());
-  const ledger = opts.ledger ?? dailyLedger(engine, FENCE_REPAIR_LEDGER, { now });
-  const store = opts.store ?? attemptStore(engine, { now });
+  const ledger = opts.ledger ?? dailyLedger(engine, FENCE_REPAIR_LEDGER, { now: opts.now });
+  const store = opts.store ?? attemptStore(engine, { now: opts.now });
   const claimed = await store.claim(judgmentCandidate(opts.sourceId, opts.incarnation, opts.path), judgmentMemoKey({ ...opts.memo, model }));
   if (!claimed.ok) {
     if (claimed.reason === 'claimed_elsewhere') return { ok: false, reason: 'claimed_elsewhere', spentUsd: 0, message: 'Another repair run holds this candidate; it is left to that run.' };

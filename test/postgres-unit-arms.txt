@@ -80,6 +80,7 @@ test/belief-ledger-w5-time-model.test.ts
 test/belief-ledger-weekly-diff.test.ts
 test/belief-ledger-weekly-probes.test.ts
 test/belief-mention-disable-9548.test.ts
+test/budget-reservation-clock-skew.test.ts
 test/capacity-bounded-read-6803.test.ts
 test/capture-consent-admission.test.ts
 test/capture-dispatch-provenance-6524.test.ts
@@ -121,6 +122,7 @@ test/cycle-world-fence-rows.test.ts
 test/cycle/derived-write-through-commit.test.ts
 test/cycle/dream-reverse-write-commit.test.ts
 test/cycle/synthesize-concepts-merge.test.ts
+test/daily-ledger-clock-skew.test.ts
 test/db-lock-reconnect.test.ts
 test/db-only-labels-gst2519.test.ts
 test/db-only-reimport-takes-fence-11182.test.ts
@@ -493,6 +495,7 @@ test/fence-absent-append-keeps-rows.test.ts
 test/fence-fact-append.test.ts
 test/fence-first-generation-8819.test.ts
 test/fence-hold-clears-in-sync-10067.test.ts
+test/fence-repair-attempts-clock-skew.test.ts
 test/fence-repair-receipts.test.ts
 test/fenced-embed-reuse-6961.test.ts
 test/file-drift-ghost-retire-and-delete-holds-11057.test.ts

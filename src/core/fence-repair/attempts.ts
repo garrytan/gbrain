@@ -26,10 +26,11 @@
  * (`purgeStaleCheckpoints`) keeps it while its source incarnation lives.
  */
 import { randomUUID } from 'node:crypto';
+import { databaseNow } from '../budget/daily-ledger.ts';
 import type { BrainEngine } from '../engine.ts';
 import { sha256, stableJson } from '../persistence/digest.ts';
 
-type Exec = Pick<BrainEngine, 'executeRaw' | 'replaceOpCheckpointAtVersion'>;
+type Exec = Pick<BrainEngine, 'executeRaw' | 'readDatabaseClock' | 'replaceOpCheckpointAtVersion'>;
 
 export const FENCE_REPAIR_ATTEMPT_OP = 'fence-repair-attempt';
 /** One paid attempt plus at most one corrective re-ask. */
@@ -110,9 +111,12 @@ export function planClaim(current: AttemptRecord | null, memo: string, at: Date)
   return { take: true, crashes: current.crashes };
 }
 
-/** The attempt store; `now` and the lease are injectable so tests drive expiry. */
+/**
+ * The attempt store. A lease is stamped and compared on the database clock, so a host whose clock runs ahead cannot
+ * take over another host's live claim; `now` and the lease are injectable so tests drive expiry.
+ */
 export function attemptStore(engine: Exec, opts: { now?: () => Date; leaseMs?: number } = {}): AttemptStore {
-  const now = opts.now ?? (() => new Date());
+  const now = opts.now ? async () => opts.now!() : () => databaseNow(engine);
   const leaseMs = opts.leaseMs ?? DEFAULT_ATTEMPT_LEASE_MS;
 
   const readRecord = async (fingerprint: string): Promise<AttemptRecord | null> => {
@@ -136,8 +140,8 @@ export function attemptStore(engine: Exec, opts: { now?: () => Date; leaseMs?: n
 
   const claim = async (candidate: AttemptCandidate, memo: string): Promise<ClaimResult> => {
     const fingerprint = attemptFingerprint(candidate);
-    const at = now();
     try {
+      const at = await now();
       const current = await readRecord(fingerprint);
       const plan = planClaim(current, memo, at);
       if (!plan.take && plan.reason === 'crash_limit') {
@@ -160,8 +164,8 @@ export function attemptStore(engine: Exec, opts: { now?: () => Date; leaseMs?: n
 
   const transition = async (held: AttemptClaim, from: readonly AttemptState[], change: Partial<AttemptRecord> & { state: AttemptState }): Promise<TransitionResult> => {
     if (!from.includes(held.record.state)) throw new Error(`fence repair attempt cannot move from ${held.record.state} to ${change.state}`);
-    const record: AttemptRecord = { ...held.record, ...change, v: held.record.v + 1, ...stamp(now()) };
     try {
+      const record: AttemptRecord = { ...held.record, ...change, v: held.record.v + 1, ...stamp(await now()) };
       return await swap(held.fingerprint, held.record.v, record) ? { ok: true, claim: { fingerprint: held.fingerprint, record } } : { ok: false, reason: 'lost_claim' };
     } catch {
       return { ok: false, reason: 'store_unavailable' };
