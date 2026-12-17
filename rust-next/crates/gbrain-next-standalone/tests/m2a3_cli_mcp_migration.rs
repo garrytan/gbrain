@@ -3005,3 +3005,74 @@ fn pass9_migrate_custom_seq_roundtrip_strict_links_and_inline_comments() {
         .unwrap();
     assert_eq!(doc_b.meta.title.as_str(), "Quoted Title");
 }
+
+#[test]
+fn pass10_migrate_preflight_dot_slug_and_strict_gbrain_links_edges() {
+    // 1. Dot-prefixed slug fails preflight in --dry-run AND real migrate without creating target store (p10/specialist-batched#1).
+    let src_dir = tempdir().unwrap();
+    let dst_dir = tempdir().unwrap();
+    fs::write(
+        src_dir.path().join("export.json"),
+        serde_json::json!({
+            "pages": [
+                {"source": "notes", "slug": "ok-first", "title": "OK", "body": "# OK"},
+                {"source": "notes", "slug": ".hidden/bad", "title": "Bad", "body": "# Bad"}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (dc, dv, _) = run_cli_json(&[
+        "migrate",
+        "--from-pglite",
+        src_dir.path().to_str().unwrap(),
+        "--brain",
+        dst_dir.path().to_str().unwrap(),
+        "--dry-run",
+        "--json",
+    ]);
+    assert_ne!(dc, 0, "dry-run must reject dot-prefixed slug: {dv}");
+    let (rc, rv, _) = run_cli_json(&[
+        "migrate",
+        "--from-pglite",
+        src_dir.path().to_str().unwrap(),
+        "--brain",
+        dst_dir.path().to_str().unwrap(),
+        "--json",
+    ]);
+    assert_ne!(
+        rc, 0,
+        "migrate must reject dot-prefixed slug in preflight: {rv}"
+    );
+    assert!(
+        !dst_dir.path().join("store.redb").exists(),
+        "target store must not be created when preflight rejects dot-prefixed slug"
+    );
+
+    // 2. Space+tab indent, non-empty inline gbrain_links, and malformed indented items must all fail with invalid_params (p10/specialist-batched#2).
+    let link_json = r#"{\"link_type\":\"cites\",\"to_source\":\"notes\",\"to_slug\":\"target\",\"created_at_us\":1700000000000000}"#;
+    for bad_md in [
+        format!(
+            "---\nsource: notes\nslug: bad-sp-tab\ntitle: Bad\ngbrain_links:\n \t- \"{link_json}\"\n---\n# Body\n"
+        ),
+        format!(
+            "---\nsource: notes\nslug: bad-inline\ntitle: Bad\ngbrain_links: [\"{link_json}\"]\n---\n# Body\n"
+        ),
+        format!(
+            "---\nsource: notes\nslug: bad-item\ntitle: Bad\ngbrain_links:\n  -\t\"{link_json}\"\n---\n# Body\n"
+        ),
+    ] {
+        let sdir = tempdir().unwrap();
+        let ddir = tempdir().unwrap();
+        fs::write(sdir.path().join("bad.md"), bad_md).unwrap();
+        let (ec, ev, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            sdir.path().to_str().unwrap(),
+            "--brain",
+            ddir.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_ne!(ec, 0, "malformed gbrain_links must fail: {ev}");
+    }
+}

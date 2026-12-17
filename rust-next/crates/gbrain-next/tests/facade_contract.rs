@@ -3257,3 +3257,87 @@ fn pass9_dot_slug_guard_custom_fm_roundtrip_and_eloop_rulebook() {
         assert!(gbrain_next::has_folder_access_rulebook(&self_dir).is_err());
     }
 }
+
+#[test]
+fn pass10_derived_page_type_acl_private_nobody_custom_fm_and_merge_key() {
+    use gbrain_next_domain::PageReaders;
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    let local = brain.local();
+    let remote = brain.remote_anonymous();
+
+    // 1. Untrusted remote MCP caller cannot bypass ACL or brick export_dir via derived page_type (p10/red-team#1).
+    for pt in ["question", "atom", "concept", "event"] {
+        let mut r = PutPageRequest::new(src("notes"), slug(&format!("rmt-{pt}")), "T", "# Body");
+        r.page_type = pt.into();
+        assert_eq!(
+            remote.put_page(r).unwrap_err().code(),
+            "permission_denied",
+            "remote put_page with page_type={pt} must be refused"
+        );
+    }
+
+    // Local put_page with derived page_type enforces exact ingest.rs ACL and round-trips export_dir cleanly.
+    let mut loc_ev = PutPageRequest::new(src("notes"), slug("loc-event"), "Event", "# Event");
+    loc_ev.page_type = "event".into();
+    local.put_page(loc_ev).unwrap();
+    let ev_pol = local
+        .page_policy(&src("notes"), &slug("loc-event"))
+        .unwrap();
+    assert!(
+        ev_pol.is_private
+            && ev_pol.is_derived
+            && ev_pol.derived_origin_restricted
+            && !ev_pol.owner_only
+    );
+    assert!(remote.get_page(&src("notes"), &slug("loc-event")).is_err());
+
+    let mut loc_q = PutPageRequest::new(src("notes"), slug("loc-q"), "Question", "# Q");
+    loc_q.page_type = "question".into();
+    local.put_page(loc_q).unwrap();
+    let q_pol = local.page_policy(&src("notes"), &slug("loc-q")).unwrap();
+    assert!(
+        q_pol.is_private && q_pol.is_derived && q_pol.derived_origin_restricted && q_pol.owner_only
+    );
+
+    // 2. Unquoted YAML merge key (<<: *anchor) after a custom key is stripped cleanly so export_dir succeeds (p10/red-team#3).
+    let mut mk_req = PutPageRequest::new(
+        src("notes"),
+        slug("merge-key"),
+        "Merge Key",
+        "---\ncustom_tag: keep\n<<: *anchor\n  nested: drop\n---\n# Merge Key\n",
+    );
+    mk_req.ignore_body_frontmatter = true;
+    local.put_page(mk_req).unwrap();
+
+    let exp = tempdir().unwrap();
+    let dest = exp.path().join("out");
+    local.export_dir(&dest, None).unwrap();
+    let exported = fs::read_to_string(dest.join("notes/merge-key.md")).unwrap();
+    assert!(exported.contains("custom_tag: keep"));
+    assert!(!exported.contains("<<:"));
+
+    // 3. Malformed tab-indented custom frontmatter is refused in export_dir preflight even on is_private=true, PageReaders::Nobody pages (p10/specialist-batched#4).
+    let d_nb = tempdir().unwrap();
+    let b_nb = Brain::open(d_nb.path(), OpenOptions::default()).unwrap();
+    let l_nb = b_nb.local();
+    let mut nb_pol = PolicyKey::public_world(src("notes"));
+    nb_pol.is_private = true;
+    nb_pol.page_readers = PageReaders::Nobody;
+    let mut nb_req = PutPageRequest::new(
+        src("notes"),
+        slug("private-tab"),
+        "Private Tab",
+        "---\ncustom:\n\t- tab\n---\n# Private\n",
+    );
+    nb_req.policy_key = Some(nb_pol);
+    nb_req.ignore_body_frontmatter = true;
+    l_nb.put_page(nb_req).unwrap();
+    let exp_nb = tempdir().unwrap();
+    let dest_nb = exp_nb.path().join("out");
+    assert_eq!(
+        l_nb.export_dir(&dest_nb, None).unwrap_err().code(),
+        "engine_capability_missing"
+    );
+    assert!(!dest_nb.exists());
+}

@@ -2,7 +2,7 @@
 
 Clean-room, zero-Bun Rust embedded memory engine and standalone binary in an isolated Cargo workspace (`rust-next/`). See the [root README](../README.md) for the main GBrain product, [rust/README.md](../rust/README.md) for the existing Rust native helper crate, and [docs/research/2026-12-15-agent-native-rust-design.md](../docs/research/2026-12-15-agent-native-rust-design.md) for the architecture roadmap.
 
-Compiles in release mode to a **5.41 MiB** stripped libc-only native binary (target `<= 8 MiB`, hard cap `<= 25 MB`) with zero Bun/Node/Tokio/NAPI runtime overhead, completes cold first-use (`init -> put -> search -> exit`) in **15.54 ms p50 / 26.52 ms p95** (1k) and **11.42 ms p50 / 13.73 ms p95** (10k), searches 10,000 pages in **0.08 ms warm p95**, and uses **8.18 MiB Linux PSS** at 1k pages (**24.28 MiB** at 10k pages; macOS PSS not measured on Linux).
+Compiles in release mode to a **5.41 MiB** stripped libc-only native binary (target `<= 8 MiB`, hard cap `<= 25 MB`) with zero Bun/Node/Tokio/NAPI runtime overhead, completes cold first-use (`init -> put -> search -> exit`) in **26.17 ms p50 / 31.99 ms p95** (1k) and **16.81 ms p50 / 22.25 ms p95** (10k), searches 10,000 pages in **0.08 ms warm p95**, and uses **8.18 MiB Linux PSS** at 1k pages (**25.18 MiB** at 10k pages; macOS PSS not measured on Linux).
 
 ## Workspace Crates
 

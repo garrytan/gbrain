@@ -230,6 +230,12 @@ pub fn migrate_from_pglite(
         let slug = PageSlug::new(
             opt_str(p, "slug")?.ok_or_else(|| Error::invalid_argument("slug", "missing"))?,
         )?;
+        if slug.as_str().split('/').any(|s| s.starts_with('.')) {
+            return Err(Error::invalid_argument(
+                "slug",
+                "dot-prefixed slug segments (including '.gbrain') are reserved and not permitted",
+            ));
+        }
         let title = opt_str(p, "title")?.unwrap_or(slug.as_str()).to_owned();
         if title.trim().is_empty() {
             return Err(Error::invalid_argument("title", "must not be empty"));
@@ -771,25 +777,43 @@ fn parse_md_fm_links(body: &str) -> Result<Vec<Value>, Error> {
                 "0-indented gbrain_links items are not supported; indent with spaces",
             ));
         }
-        if in_links && rl.starts_with('\t') {
+        if in_links
+            && rl
+                .bytes()
+                .take_while(|b| matches!(b, b' ' | b'\t'))
+                .any(|b| b == b'\t')
+        {
             return Err(Error::invalid_argument(
                 "gbrain_links",
                 "tab-indented gbrain_links items are not supported; indent with spaces",
             ));
         }
         if !rl.starts_with([' ', '\t']) {
-            in_links = rl.split_once(':').is_some_and(|(k, v)| {
-                k.trim()
+            in_links = false;
+            if let Some((k, v)) = rl.split_once(':')
+                && k.trim()
                     .trim_matches(['"', '\''])
                     .eq_ignore_ascii_case("gbrain_links")
-                    && strip_unquoted_yaml_comment(v.trim()).is_empty()
-            });
+            {
+                let v_clean = strip_unquoted_yaml_comment(v.trim());
+                if v_clean.is_empty() {
+                    in_links = true;
+                } else if v_clean != "[]" {
+                    return Err(Error::invalid_argument(
+                        "gbrain_links",
+                        "inline non-empty gbrain_links values are not supported; use a space-indented block list or []",
+                    ));
+                }
+            }
             continue;
         }
-        if in_links
-            && rl.starts_with(' ')
-            && let Some(item) = tr.strip_prefix("- ")
-        {
+        if in_links {
+            let Some(item) = tr.strip_prefix("- ") else {
+                return Err(Error::invalid_argument(
+                    "gbrain_links",
+                    "malformed indented gbrain_links item; expected '- <json>'",
+                ));
+            };
             let raw_s = parse_yaml_scalar_value(item);
             let val: Value = serde_json::from_str(&raw_s).map_err(|e| {
                 Error::invalid_argument("gbrain_links", format!("invalid link entry: {e}"))
