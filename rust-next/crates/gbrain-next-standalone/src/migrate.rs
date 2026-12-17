@@ -4,14 +4,18 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use gbrain_next::{Brain, Error, OpenOptions, PutPageRequest, has_folder_access_rulebook};
+use gbrain_next::{
+    Brain, Error, OpenOptions, PutPageRequest, clamp_member_page_readers,
+    has_folder_access_rulebook,
+};
 use gbrain_next_domain::{
-    MEMBER_PAGE_PREFIX, MemberId, PageReaders, PageSlug, Principal, QualifiedRuleId, SafeText,
-    SourceNamespace, TimestampUs, normalize_alias,
+    AclRef, MEMBER_PAGE_PREFIX, MIN_SAFE_I64, MemberId, PageId, PageReaders, PageSlug, Principal,
+    QualifiedRuleId, SafeText, SourceNamespace, TimestampUs, normalize_alias,
 };
 use gbrain_next_index::{DEFAULT_TARGET_CHUNK_WORDS, parse_document};
 use gbrain_next_storage::{
-    DurabilityMode, LinkWriteInput, MAX_BATCH_BYTES, PolicyKey, STORE_FILE_NAME, now_utc_us,
+    DurabilityMode, LinkRow, LinkWriteInput, MAX_BATCH_BYTES, MAX_DECODE_STRING_BYTES, PageMetaRow,
+    PolicyKey, STORE_FILE_NAME, encode_body_blob, normalize_sections, now_utc_us,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -53,8 +57,14 @@ struct PreparedPage {
 const fn default_true() -> bool {
     true
 }
-fn gs<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
-    v.get(k).and_then(Value::as_str)
+fn opt_str<'a>(v: &'a Value, k: &str) -> Result<Option<&'a str>, Error> {
+    match v.get(k).filter(|x| !x.is_null()) {
+        None => Ok(None),
+        Some(x) => x
+            .as_str()
+            .map(Some)
+            .ok_or_else(|| Error::invalid_argument(k, "expected string")),
+    }
 }
 
 /// Computes a deterministic SHA-256 digest over all file paths and contents under `root`.
@@ -168,8 +178,14 @@ pub fn migrate_from_pglite(
     }
     let mut known = HashSet::with_capacity(raw_pages.len());
     for p in &raw_pages {
-        let ns = gs(p, "source").unwrap_or("migrated");
-        let sl = gs(p, "slug").ok_or_else(|| Error::invalid_argument("slug", "missing"))?;
+        if !p.is_object() {
+            return Err(Error::invalid_argument(
+                "pages",
+                "each page must be a JSON object",
+            ));
+        }
+        let ns = opt_str(p, "source")?.unwrap_or("migrated");
+        let sl = opt_str(p, "slug")?.ok_or_else(|| Error::invalid_argument("slug", "missing"))?;
         let src_v = SourceNamespace::new(ns)?;
         let sl_v = PageSlug::new(sl)?;
         if !known.insert((src_v.as_str().to_owned(), sl_v.as_str().to_owned())) {
@@ -181,9 +197,15 @@ pub fn migrate_from_pglite(
     }
     let mut by_page: BTreeMap<(String, String), Vec<Value>> = BTreeMap::new();
     for l in top_links {
-        let sl = gs(&l, "from_slug")
+        if !l.is_object() {
+            return Err(Error::invalid_argument(
+                "links",
+                "each link must be a JSON object",
+            ));
+        }
+        let sl = opt_str(&l, "from_slug")?
             .ok_or_else(|| Error::invalid_argument("links", "missing from_slug"))?;
-        let ns = SourceNamespace::new(gs(&l, "from_source").unwrap_or("migrated"))?;
+        let ns = SourceNamespace::new(opt_str(&l, "from_source")?.unwrap_or("migrated"))?;
         let sl_v = PageSlug::new(sl)?;
         let key = (ns.as_str().to_owned(), sl_v.as_str().to_owned());
         if !known.contains(&key) {
@@ -204,25 +226,27 @@ pub fn migrate_from_pglite(
     let mut prepared = Vec::with_capacity(raw_pages.len());
     let mut links_source = 0_u64;
     for p in &raw_pages {
-        let source = SourceNamespace::new(gs(p, "source").unwrap_or("migrated"))?;
+        let source = SourceNamespace::new(opt_str(p, "source")?.unwrap_or("migrated"))?;
         let slug = PageSlug::new(
-            gs(p, "slug").ok_or_else(|| Error::invalid_argument("slug", "missing"))?,
+            opt_str(p, "slug")?.ok_or_else(|| Error::invalid_argument("slug", "missing"))?,
         )?;
-        let title = gs(p, "title").unwrap_or(slug.as_str()).to_owned();
+        let title = opt_str(p, "title")?.unwrap_or(slug.as_str()).to_owned();
         if title.trim().is_empty() {
             return Err(Error::invalid_argument("title", "must not be empty"));
         }
-        let _ = SafeText::new(title.clone())?;
-        let raw_pt = gs(p, "page_type")
-            .or_else(|| gs(p, "type"))
-            .unwrap_or("note");
+        let title_safe = SafeText::new(title.clone())?;
+        let raw_pt = match opt_str(p, "page_type")? {
+            Some(s) => Some(s),
+            None => opt_str(p, "type")?,
+        }
+        .unwrap_or("note");
         let page_type = if raw_pt.trim().is_empty() {
             "note".to_owned()
         } else {
             raw_pt.to_owned()
         };
-        let _ = SafeText::new(page_type.clone())?;
-        let body = gs(p, "body").unwrap_or("").to_owned();
+        let page_type_safe = SafeText::new(page_type.clone())?;
+        let body = opt_str(p, "body")?.unwrap_or("").to_owned();
         if body.len() > MAX_BATCH_BYTES {
             return Err(Error::invalid_argument(
                 "body",
@@ -253,13 +277,28 @@ pub fn migrate_from_pglite(
                 ));
             }
         };
-        let (mut policy, raw_owner) = build_policy(&source, p.get("policy"))?;
-        let owner_s = gs(p, "member_owner_id").map(str::to_owned).or(raw_owner);
-        let derived_owner = derive_member_owner(&slug);
-        let member_owner_id = if slug.as_str().starts_with(MEMBER_PAGE_PREFIX) {
-            if let Some(id) = owner_s {
+        let (policy, raw_owner) = build_policy(&source, p.get("policy"))?;
+        let owner_s = opt_str(p, "member_owner_id")?
+            .map(str::to_owned)
+            .or(raw_owner);
+        let member_owner_id = if let Some(rest) = slug.as_str().strip_prefix(MEMBER_PAGE_PREFIX) {
+            let derived = derive_member_owner(&slug);
+            if !rest.is_empty() && !rest.contains('/') {
+                // Mirror Storage overlay::resolve_member_owner: single-segment memory/members/<id> requires valid MemberId.
+                let inferred = MemberId::new(rest)?;
+                if let Some(id) = owner_s {
+                    let parsed = MemberId::new(id)?;
+                    if parsed != inferred {
+                        return Err(Error::invalid_argument(
+                            "member_owner_id",
+                            "explicit member_owner_id conflicts with memory/members/<id> slug",
+                        ));
+                    }
+                }
+                Some(inferred)
+            } else if let Some(id) = owner_s {
                 let parsed = MemberId::new(id)?;
-                if derived_owner.as_ref() != Some(&parsed) {
+                if derived.as_ref() != Some(&parsed) {
                     return Err(Error::invalid_argument(
                         "member_owner_id",
                         "explicit member_owner_id conflicts with memory/members/<id> slug",
@@ -267,27 +306,11 @@ pub fn migrate_from_pglite(
                 }
                 Some(parsed)
             } else {
-                derived_owner.clone()
+                derived
             }
         } else {
             owner_s.map(MemberId::new).transpose()?
         };
-        if slug.as_str().starts_with(MEMBER_PAGE_PREFIX) {
-            let member_reader = derived_owner
-                .as_ref()
-                .and_then(|id| Principal::normalize(&format!("member:{}", id.as_str())));
-            policy.page_readers = match (member_reader, &policy.page_readers) {
-                (None, _) | (_, PageReaders::Nobody) => PageReaders::Nobody,
-                (Some(mp), PageReaders::Unrestricted) => PageReaders::AllowList(vec![mp]),
-                (Some(mp), PageReaders::AllowList(ps)) => {
-                    if ps.contains(&mp) {
-                        PageReaders::AllowList(vec![mp])
-                    } else {
-                        PageReaders::Nobody
-                    }
-                }
-            };
-        }
         let mut raw_links = match p.get("links") {
             None | Some(Value::Null) => Vec::new(),
             Some(Value::Array(arr)) => arr.clone(),
@@ -298,19 +321,85 @@ pub fn migrate_from_pglite(
         }
         let links = parse_links(&source, &raw_links)?;
         links_source += links.len() as u64;
-        let expected_policy = if from_markdown {
-            parse_document(
-                &format!("{}.md", slug.as_str()),
-                &body,
-                &source,
-                &policy,
-                DEFAULT_TARGET_CHUNK_WORDS,
-                effective_date_us,
-            )?
-            .policy
+        let parsed_doc = parse_document(
+            &format!("{}.md", slug.as_str()),
+            &body,
+            &source,
+            &policy,
+            DEFAULT_TARGET_CHUNK_WORDS,
+            effective_date_us,
+        )?;
+        let mut expected_policy = if from_markdown {
+            parsed_doc.policy.clone()
         } else {
             policy
         };
+        expected_policy.page_readers =
+            clamp_member_page_readers(&slug, &expected_policy.page_readers);
+        // Mirror storage WriteBatch::validate row & batch size caps in preflight before touching target.
+        let pol_bytes = expected_policy.encode();
+        if pol_bytes.len() > MAX_DECODE_STRING_BYTES {
+            return Err(Error::invalid_argument(
+                "policy",
+                format!("encoded policy exceeds {MAX_DECODE_STRING_BYTES} bytes"),
+            ));
+        }
+        let spans = normalize_sections(&body, &parsed_doc.sections)?;
+        let body_blob = encode_body_blob(&body, &spans)?;
+        let meta_probe = PageMetaRow {
+            dense_slot: u32::MAX,
+            page_id: PageId::new(1)?,
+            source_id: source.clone(),
+            slug: slug.clone(),
+            title: title_safe,
+            member_owner_id: member_owner_id.clone(),
+            page_type: page_type_safe,
+            acl_ref: AclRef(u32::MAX),
+            effective_date_us,
+            deleted_at_us: Some(TimestampUs::new(MIN_SAFE_I64)?),
+            revision: u64::MAX,
+            body_len: body.len() as u32,
+            chunk_count: parsed_doc.chunks.len() as u32,
+        }
+        .encode();
+        if meta_probe.len() > MAX_DECODE_STRING_BYTES {
+            return Err(Error::invalid_argument(
+                "page",
+                format!("encoded PAGE_META exceeds {MAX_DECODE_STRING_BYTES} bytes"),
+            ));
+        }
+        let mut all_links = parsed_doc.links;
+        all_links.extend(links.iter().cloned());
+        let mut links_bytes = 0_usize;
+        for lk in &all_links {
+            let lenc = LinkRow {
+                from_slot: u32::MAX,
+                link_type: lk.link_type.clone(),
+                to_source: lk.to_source.clone(),
+                to_slug: lk.to_slug.clone(),
+                created_at_us: lk.created_at_us,
+            }
+            .encode();
+            if lenc.len() > MAX_DECODE_STRING_BYTES {
+                return Err(Error::invalid_argument(
+                    "links",
+                    format!("encoded LinkRow exceeds {MAX_DECODE_STRING_BYTES} bytes"),
+                ));
+            }
+            links_bytes = links_bytes.saturating_add(lenc.len());
+        }
+        let est_batch = body_blob
+            .len()
+            .saturating_add(pol_bytes.len())
+            .saturating_add(meta_probe.len())
+            .saturating_add(links_bytes)
+            .saturating_add(parsed_doc.chunks.len().saturating_mul(24));
+        if est_batch > MAX_BATCH_BYTES {
+            return Err(Error::invalid_argument(
+                "page",
+                format!("page batch exceeds MAX_BATCH_BYTES ({MAX_BATCH_BYTES})"),
+            ));
+        }
         prepared.push(PreparedPage {
             source,
             slug,
@@ -350,6 +439,12 @@ pub fn migrate_from_pglite(
     }
 
     let brain = Brain::open(target, OpenOptions::default().with_durability(durability))?;
+    if brain.doctor()?.page_count > 0 {
+        return Err(Error::invalid_argument(
+            "brain",
+            "target brain must be empty before migration",
+        ));
+    }
     let local = brain.local();
     for pg in &prepared {
         let mut req = PutPageRequest::new(
@@ -453,12 +548,19 @@ pub fn migrate_from_pglite(
 fn parse_links(src: &SourceNamespace, raw: &[Value]) -> Result<Vec<LinkWriteInput>, Error> {
     let (mut out, mut seen) = (Vec::new(), HashSet::new());
     for l in raw {
-        let to_s =
-            gs(l, "to_slug").ok_or_else(|| Error::invalid_argument("links", "missing to_slug"))?;
-        let to_src = gs(l, "to_source").map_or_else(|| Ok(src.clone()), SourceNamespace::new)?;
+        if !l.is_object() {
+            return Err(Error::invalid_argument(
+                "links",
+                "each link must be a JSON object",
+            ));
+        }
+        let to_s = opt_str(l, "to_slug")?
+            .ok_or_else(|| Error::invalid_argument("links", "missing to_slug"))?;
+        let to_src =
+            opt_str(l, "to_source")?.map_or_else(|| Ok(src.clone()), SourceNamespace::new)?;
         let ts = parse_strict_ts(l.get("created_at_us"), "created_at_us", 1)?;
         let (lt, to_slug) = (
-            SafeText::new(gs(l, "link_type").unwrap_or("mentions"))?,
+            SafeText::new(opt_str(l, "link_type")?.unwrap_or("mentions"))?,
             PageSlug::new(to_s)?,
         );
         let key = (
@@ -584,11 +686,11 @@ fn load_source(path: &Path) -> Result<(Vec<Value>, Vec<Value>, bool), Error> {
             .and_then(Value::as_array)
             .cloned()
             .ok_or_else(|| Error::invalid_argument("from-pglite", "missing pages"))?;
-        let links = v
-            .get("links")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        let links = match v.get("links") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(arr)) => arr.clone(),
+            Some(_) => return Err(Error::invalid_argument("links", "expected array")),
+        };
         return Ok((pages, links, false));
     }
     if path.join("pages.jsonl").is_file() {

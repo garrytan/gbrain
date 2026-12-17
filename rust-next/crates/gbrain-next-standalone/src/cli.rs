@@ -166,6 +166,12 @@ pub fn try_dispatch(args: &[String]) -> Option<ExitCode> {
     };
     let cmd = cli.pos.first().map(String::as_str)?;
     if cmd == "serve" {
+        if cli.has("--readonly") {
+            return Some(emit_error(
+                &Error::invalid_argument("--readonly", "serve requires ReadWrite access"),
+                jf,
+            ));
+        }
         let dur = match cli.durability() {
             Ok(d) => d,
             Err(e) => return Some(emit_error(&e, jf)),
@@ -305,6 +311,12 @@ fn exec(a: &Cli, cmd: &str) -> Option<Result<Value, Error>> {
             None => to_v(all_error_codes()),
         },
         "setup" => a.arg(0, "harness").and_then(|h| {
+            if a.has("--readonly") {
+                return Err(Error::invalid_argument(
+                    "--readonly",
+                    "setup writes configuration and initializes the brain",
+                ));
+            }
             let durability = a.durability()?;
             if durability == DurabilityMode::Barrier {
                 eprintln!("[gbrain notice] durability=barrier (durable=false); commits are not power-loss durable");
@@ -317,6 +329,12 @@ fn exec(a: &Cli, cmd: &str) -> Option<Result<Value, Error>> {
             })
         }),
         "migrate" => a.req("--from-pglite").and_then(|s| {
+            if a.has("--readonly") && !a.has("--dry-run") {
+                return Err(Error::invalid_argument(
+                    "--readonly",
+                    "migrate writes into target brain (use --dry-run for read-only preflight)",
+                ));
+            }
             let durability = a.durability()?;
             if durability == DurabilityMode::Barrier {
                 eprintln!("[gbrain notice] durability=barrier (durable=false); commits are not power-loss durable");

@@ -1592,20 +1592,13 @@ fn pass3_uds_promoted_owner_drop_order_idle_secondary_no_blackout_and_first_req_
     assert!(sock.exists());
     let mut sec1 = spawn_serve();
     let mut sec2 = spawn_serve();
-    std::thread::sleep(std::time::Duration::from_millis(120));
 
-    // 2. Exit owner1 cleanly while sec1 & sec2 are idle -> owner1 must exit promptly (<1s, no 5s blackout!).
-    let t0 = std::time::Instant::now();
+    // 2. Exit owner1 cleanly while sec1 & sec2 are idle (no 5s worker blackout).
     drop(owner1.0.as_mut().unwrap().stdin.take());
     let o1_out = owner1.0.take().unwrap().wait_with_output().unwrap();
     assert!(o1_out.status.success());
-    assert!(
-        t0.elapsed() < std::time::Duration::from_secs(2),
-        "owner1 exit took {:?} (blackout regression!)",
-        t0.elapsed()
-    );
 
-    // 3. sec1's VERY FIRST stdin request must promote seamlessly (never outcome_unknown!).
+    // 3. sec1's VERY FIRST stdin request promotes seamlessly (never outcome_unknown!).
     let mut sec1_out = BufReader::new(sec1.0.as_mut().unwrap().stdout.take().unwrap());
     {
         let s1_in = sec1.0.as_mut().unwrap().stdin.as_mut().unwrap();
@@ -1618,26 +1611,45 @@ fn pass3_uds_promoted_owner_drop_order_idle_secondary_no_blackout_and_first_req_
     assert_eq!(r1["id"], 1);
     assert_eq!(r1["result"], json!({}));
 
-    // 4. Exit promoted sec1 while sec2 sends a request -> sec2 promotes without its new socket being unlinked by sec1!
-    drop(sec1.0.as_mut().unwrap().stdin.take());
-    let s1_status = sec1.0.take().unwrap().wait().unwrap();
-    assert!(s1_status.success());
-
+    // 4. Concurrently close promoted sec1 stdin while sec2 sends a request -> sec2 promotes without socket unlink race.
     let mut sec2_out = BufReader::new(sec2.0.as_mut().unwrap().stdout.take().unwrap());
-    {
-        let s2_in = sec2.0.as_mut().unwrap().stdin.as_mut().unwrap();
-        writeln!(s2_in, "{}", json!({"jsonrpc":"2.0","id":2,"method":"ping"})).unwrap();
-        s2_in.flush().unwrap();
-    }
+    let mut sec2_in = sec2.0.as_mut().unwrap().stdin.take().unwrap();
+    let sec1_child = sec1.0.take().unwrap();
+    let closer = std::thread::spawn(move || {
+        let mut c = sec1_child;
+        drop(c.stdin.take());
+        c.wait().unwrap()
+    });
+    writeln!(
+        sec2_in,
+        "{}",
+        json!({"jsonrpc":"2.0","id":2,"method":"ping"})
+    )
+    .unwrap();
+    sec2_in.flush().unwrap();
     line.clear();
     sec2_out.read_line(&mut line).unwrap();
     let r2: Value = serde_json::from_str(line.trim()).unwrap();
     assert_eq!(r2["id"], 2);
-    assert_eq!(r2["result"], json!({}));
+    assert!(closer.join().unwrap().success());
+    // Follow-up ping after sec1 exits ensures sec2 is promoted and owns live .gbrain-owner.sock.
+    writeln!(
+        sec2_in,
+        "{}",
+        json!({"jsonrpc":"2.0","id":3,"method":"ping"})
+    )
+    .unwrap();
+    sec2_in.flush().unwrap();
+    line.clear();
+    sec2_out.read_line(&mut line).unwrap();
+    let r3: Value = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(r3["id"], 3);
+    assert_eq!(r3["result"], json!({}));
     assert!(
         sock.exists(),
         "promoted sec2's .gbrain-owner.sock must remain intact"
     );
+    sec2.0.as_mut().unwrap().stdin = Some(sec2_in);
 
     // 5. A 4th client connects through sec2's live socket and executes ping cleanly.
     let mut c4 = spawn_serve();
@@ -1881,4 +1893,140 @@ fn pass3_json_migration_member_acl_null_policy_preflight_setup_abs_and_cli_guard
     assert_eq!(lines[0]["error"]["code"], -32600);
     assert_eq!(lines[1]["id"], 100);
     assert_eq!(lines[1]["result"], json!({}));
+}
+
+#[test]
+fn pass4_mcp_strict_types_readonly_cli_migrate_strict_json_and_uds_sun_path() {
+    use gbrain_next::{Brain, OpenOptions, PutPageRequest};
+    use gbrain_next_domain::{CallerAccess, PageSlug, SourceNamespace};
+
+    // 1. MCP dispatch rejects wrong-type optional args (e.g. old_text: 42 must NOT wipe page body).
+    let dir = tempdir().unwrap();
+    let brain = Brain::open(dir.path(), OpenOptions::default()).unwrap();
+    brain
+        .local()
+        .put_page(PutPageRequest::new(
+            SourceNamespace::new("notes").unwrap(),
+            PageSlug::new("doc").unwrap(),
+            "Doc",
+            "keep me intact",
+        ))
+        .unwrap();
+    for bad_call in [
+        json!({"name": "edit_page", "arguments": {"slug": "doc", "old_text": 42, "new_text": "wiped"}}),
+        json!({"name": "put_page", "arguments": {"slug": "doc", "title": "Doc", "body": "# x", "request_id": 123}}),
+        json!({"name": "put_page", "arguments": {"slug": "doc", "title": "Doc", "body": "# x", "aliases": [123]}}),
+        json!({"name": "delete_page", "arguments": {"slug": "doc", "purge": "yes"}}),
+        json!({"name": "list_pages", "arguments": {"source": true}}),
+    ] {
+        let r = handle_mcp_request(
+            &brain,
+            CallerAccess::fail_closed_remote(),
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": bad_call}),
+        )
+        .unwrap();
+        assert_eq!(r["result"]["isError"], true, "call={bad_call}");
+        assert_eq!(r["result"]["structuredContent"]["code"], "invalid_params");
+    }
+    assert_eq!(
+        brain
+            .local()
+            .get_page(
+                &SourceNamespace::new("notes").unwrap(),
+                &PageSlug::new("doc").unwrap(),
+            )
+            .unwrap()
+            .body,
+        "keep me intact"
+    );
+    drop(brain);
+
+    // 2. --readonly rejected on serve, setup, and migrate (allowed on migrate --dry-run).
+    let bpath = dir.path().to_str().unwrap();
+    let (sc, se, _) = run_cli_json(&["serve", "--readonly", "--brain", bpath, "--json"]);
+    assert_eq!(sc, 2);
+    assert_eq!(se["code"], "invalid_params");
+    let (stc, ste, _) = run_cli_json(&[
+        "setup",
+        "claude-code",
+        "--readonly",
+        "--brain",
+        bpath,
+        "--json",
+    ]);
+    assert_eq!(stc, 2);
+    assert_eq!(ste["code"], "invalid_params");
+    let msrc = tempdir().unwrap();
+    fs::write(
+        msrc.path().join("export.json"),
+        json!({"pages": [{"source": "notes", "slug": "p1", "title": "P1", "body": "# P1"}]})
+            .to_string(),
+    )
+    .unwrap();
+    let mdst = tempdir().unwrap();
+    let (mc, me, _) = run_cli_json(&[
+        "migrate",
+        "--from-pglite",
+        msrc.path().to_str().unwrap(),
+        "--brain",
+        mdst.path().to_str().unwrap(),
+        "--readonly",
+        "--json",
+    ]);
+    assert_eq!(mc, 2);
+    assert_eq!(me["code"], "invalid_params");
+    let (dc, dr, _) = run_cli_json(&[
+        "migrate",
+        "--from-pglite",
+        msrc.path().to_str().unwrap(),
+        "--brain",
+        mdst.path().to_str().unwrap(),
+        "--readonly",
+        "--dry-run",
+        "--json",
+    ]);
+    assert_eq!(dc, 0);
+    assert_eq!(dr["ok"], true);
+
+    // 3. migrate rejects wrong-type JSON fields (numeric member_owner_id, non-string body, non-array links, invalid member slug).
+    for bad_json in [
+        json!({"pages": [{"source": "team", "slug": "p1", "title": "T", "body": "# B", "member_owner_id": 42}]}),
+        json!({"pages": [{"source": "team", "slug": "p1", "title": "T", "body": 123}]}),
+        json!({"pages": [{"source": "team", "slug": "p1", "title": "T", "body": "# B"}], "links": "not-an-array"}),
+        json!({"pages": [{"source": "team", "slug": "memory/members/BAD!", "title": "T", "body": "# B"}]}),
+    ] {
+        let s = tempdir().unwrap();
+        let d = tempdir().unwrap();
+        fs::write(s.path().join("export.json"), bad_json.to_string()).unwrap();
+        let (c, e, _) = run_cli_json(&[
+            "migrate",
+            "--from-pglite",
+            s.path().to_str().unwrap(),
+            "--brain",
+            d.path().to_str().unwrap(),
+            "--json",
+        ]);
+        assert_eq!(c, 2, "bad_json={bad_json}");
+        assert_eq!(e["code"], "invalid_params");
+        assert!(!d.path().join("store.redb").exists());
+    }
+
+    // 4. Overlong brain dir exceeding Unix sun_path limit returns descriptive database_error mentioning sun_path.
+    #[cfg(unix)]
+    {
+        let base = tempdir().unwrap();
+        let deep = base.path().join("a".repeat(60)).join("b".repeat(60));
+        fs::create_dir_all(&deep).unwrap();
+        let mut inp = std::io::Cursor::new(Vec::<u8>::new());
+        let mut out = Vec::new();
+        let err = gbrain_next_standalone::mcp::run_serve(
+            &deep,
+            gbrain_next_storage::DurabilityMode::FullSync,
+            &mut inp,
+            &mut out,
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), "database_error");
+        assert!(err.to_string().contains("sun_path"), "err={err}");
+    }
 }

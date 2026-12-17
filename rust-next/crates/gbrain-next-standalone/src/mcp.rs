@@ -2,8 +2,8 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -26,7 +26,7 @@ pub const OWNER_SOCK_FILE: &str = ".gbrain-owner.sock";
 /// Pinned MCP contract protocol version.
 pub const MCP_PROTOCOL_VERSION: u32 = 1;
 const MAX_UDS_REQ_BYTES: usize = MAX_STDIO_LINE_BYTES + 4096;
-const MAX_UDS_RESP_BYTES: usize = 32 * 1024 * 1024;
+const MAX_UDS_RESP_BYTES: usize = 64 * 1024 * 1024;
 const MAX_UDS_WORKERS: usize = 32;
 const MAX_LIST_LIMIT: usize = 10_000;
 
@@ -127,7 +127,7 @@ fn rpc_err(id: &Value, code: i32, msg: &str) -> Value {
 /// Dispatches a single MCP JSON-RPC 2.0 request strictly through a fail-closed `RemoteHandle`.
 pub fn handle_mcp_request(brain: &Brain, caller: CallerAccess, req: &Value) -> Option<Value> {
     let id = req.get("id").cloned();
-    let m = gs(req, "method").unwrap_or("");
+    let m = req.get("method").and_then(Value::as_str).unwrap_or("");
     if m == "notifications/initialized" || (m.starts_with("notifications/") && id.is_none()) {
         return None;
     }
@@ -142,18 +142,22 @@ pub fn handle_mcp_request(brain: &Brain, caller: CallerAccess, req: &Value) -> O
         }
         "tools/call" => {
             let p = req.get("params").unwrap_or(&Value::Null);
-            let Some(name) = gs(p, "name") else {
+            let Some(name) = p.get("name").and_then(Value::as_str) else {
                 return Some(mcp_err(
                     &id_v,
                     &Error::invalid_argument("name", "missing tool name"),
                 ));
             };
             let args = p.get("arguments").unwrap_or(&Value::Null);
-            if gs(args, "ceiling").is_some_and(|c| c != "remote") {
-                return Some(mcp_err(
-                    &id_v,
-                    &Error::permission_denied("remote MCP cannot widen ceiling"),
-                ));
+            match opt_s(args, "ceiling") {
+                Ok(Some(c)) if c != "remote" => {
+                    return Some(mcp_err(
+                        &id_v,
+                        &Error::permission_denied("remote MCP cannot widen ceiling"),
+                    ));
+                }
+                Err(e) => return Some(mcp_err(&id_v, &e)),
+                Ok(_) => {}
             }
             match dispatch_scoped(&brain.remote(caller), name, args) {
                 Ok(v) => mcp_res(&id_v, false, &v),
@@ -165,11 +169,39 @@ pub fn handle_mcp_request(brain: &Brain, caller: CallerAccess, req: &Value) -> O
     Some(out)
 }
 
-fn gs<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
-    v.get(k).and_then(Value::as_str)
+fn opt_s<'a>(v: &'a Value, k: &str) -> Result<Option<&'a str>, Error> {
+    match v.get(k).filter(|x| !x.is_null()) {
+        None => Ok(None),
+        Some(x) => x
+            .as_str()
+            .map(Some)
+            .ok_or_else(|| Error::invalid_argument(k, "expected string")),
+    }
 }
 fn req_s<'a>(v: &'a Value, k: &str) -> Result<&'a str, Error> {
-    gs(v, k).ok_or_else(|| Error::invalid_argument(k, "missing required string"))
+    opt_s(v, k)?.ok_or_else(|| Error::invalid_argument(k, "missing required string"))
+}
+fn opt_bool(a: &Value, k: &str) -> Result<bool, Error> {
+    match a.get(k).filter(|v| !v.is_null()) {
+        None => Ok(false),
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| Error::invalid_argument(k, "expected boolean")),
+    }
+}
+fn opt_str_vec(a: &Value, k: &str) -> Result<Vec<String>, Error> {
+    match a.get(k).filter(|v| !v.is_null()) {
+        None => Ok(Vec::new()),
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| Error::invalid_argument(k, "expected array of strings"))
+            })
+            .collect(),
+        Some(_) => Err(Error::invalid_argument(k, "expected array of strings")),
+    }
 }
 fn to_v<T: Serialize>(r: T) -> Result<Value, Error> {
     serde_json::to_value(r).map_err(|e| Error::io("json", e.to_string()))
@@ -190,14 +222,21 @@ pub fn dispatch_scoped<T: TrustBoundary>(
     name: &str,
     a: &Value,
 ) -> Result<Value, Error> {
-    let ns = |d| SourceNamespace::new(gs(a, "source").unwrap_or(d));
-    let opt_ns = || gs(a, "source").map(SourceNamespace::new).transpose();
-    let rid = || gs(a, "request_id").map(RequestId::new).transpose();
+    let ns = |d| -> Result<SourceNamespace, Error> {
+        Ok(SourceNamespace::new(opt_s(a, "source")?.unwrap_or(d))?)
+    };
+    let opt_ns = || -> Result<Option<SourceNamespace>, Error> {
+        Ok(opt_s(a, "source")?.map(SourceNamespace::new).transpose()?)
+    };
+    let rid = || -> Result<Option<RequestId>, Error> {
+        Ok(opt_s(a, "request_id")?.map(RequestId::new).transpose()?)
+    };
     let sl = |k| -> Result<PageSlug, Error> { Ok(PageSlug::new(req_s(a, k)?)?) };
-    let fl = |k| a.get(k).and_then(Value::as_bool).unwrap_or(false);
-    let lim =
-        |d| (a.get("limit").and_then(Value::as_u64).unwrap_or(d) as usize).clamp(1, MAX_LIST_LIMIT);
-    let pt = || gs(a, "page_type").map(str::to_owned);
+    let fl = |k| opt_bool(a, k);
+    let lim = |d| -> Result<usize, Error> {
+        Ok((opt_u64(a, "limit")?.unwrap_or(d) as usize).clamp(1, MAX_LIST_LIMIT))
+    };
+    let pt = || -> Result<Option<String>, Error> { Ok(opt_s(a, "page_type")?.map(str::to_owned)) };
     match name {
         "put_page" => {
             let mut r = PutPageRequest::new(
@@ -206,27 +245,24 @@ pub fn dispatch_scoped<T: TrustBoundary>(
                 req_s(a, "title")?,
                 req_s(a, "body")?,
             );
-            if let Some(p) = gs(a, "page_type") {
+            if let Some(p) = opt_s(a, "page_type")? {
                 p.clone_into(&mut r.page_type);
             }
-            if let Some(xs) = a.get("aliases").and_then(Value::as_array) {
-                r.aliases
-                    .extend(xs.iter().filter_map(Value::as_str).map(str::to_owned));
-            }
+            r.aliases = opt_str_vec(a, "aliases")?;
             r.request_id = rid()?;
             to_v(h.put_page(r)?)
         }
         "edit_page" => to_v(h.edit_page(
             &ns("notes")?,
             &sl("slug")?,
-            gs(a, "old_text"),
+            opt_s(a, "old_text")?,
             req_s(a, "new_text")?,
             rid()?,
         )?),
         "delete_page" => {
-            let m = if fl("purge") {
+            let m = if fl("purge")? {
                 DeleteMode::Purge {
-                    confirm_purge: fl("confirm_purge"),
+                    confirm_purge: fl("confirm_purge")?,
                 }
             } else {
                 DeleteMode::Soft
@@ -258,28 +294,28 @@ pub fn dispatch_scoped<T: TrustBoundary>(
             }
         }
         "search" | "query" | "recall" => {
-            if gs(a, "match") == Some("vector") || fl("vector_only") {
+            if opt_s(a, "match")? == Some("vector") || fl("vector_only")? {
                 return Err(Error::capability_unsupported(
                     "dense_vectors_m2b",
                     "Dense vector search ships in M2b.",
                 ));
             }
-            let mut q = SearchRequest::new(req_s(a, "query")?, lim(10).clamp(1, 200));
+            let mut q = SearchRequest::new(req_s(a, "query")?, lim(10)?.clamp(1, 200));
             q.source_filter = opt_ns()?;
-            q.type_filter = pt().map(SafeText::new).transpose()?;
+            q.type_filter = pt()?.map(SafeText::new).transpose()?;
             Ok(json!({ "search_mode": "bm25_lexical_keyless", "response": h.search(&q)? }))
         }
         "list_pages" => to_v(h.list_pages(
             opt_ns()?.as_ref(),
-            pt().as_deref(),
-            fl("include_deleted"),
-            lim(50),
+            pt()?.as_deref(),
+            fl("include_deleted")?,
+            lim(50)?,
         )?),
         "find_pages" => to_v(h.find_pages(
             req_s(a, "pattern")?,
             opt_ns()?.as_ref(),
-            pt().as_deref(),
-            lim(50),
+            pt()?.as_deref(),
+            lim(50)?,
         )?),
         "entity" => {
             let (src, slug) = (ns("people")?, sl("slug")?);
@@ -290,7 +326,9 @@ pub fn dispatch_scoped<T: TrustBoundary>(
         "get_links" => to_v(h.links_from(&ns("notes")?, &sl("slug")?)?),
         "get_backlinks" => to_v(h.backlinks_to(&ns("notes")?, &sl("slug")?)?),
         "add_link" | "remove_link" => {
-            let to_src = gs(a, "to_source").map(SourceNamespace::new).transpose()?;
+            let to_src = opt_s(a, "to_source")?
+                .map(SourceNamespace::new)
+                .transpose()?;
             let (fs, fsl, tsl, k, r) = (
                 ns("notes")?,
                 sl("from_slug")?,
@@ -315,22 +353,22 @@ pub fn dispatch_scoped<T: TrustBoundary>(
                         .and_then(|n| Ok(TimestampUs::new(n)?))
                 })
                 .transpose()?;
-            to_v(h.timeline(opt_ns()?.as_ref(), since, lim(50))?)
+            to_v(h.timeline(opt_ns()?.as_ref(), since, lim(50)?)?)
         }
         "resolve_alias" => to_v(h.resolve_alias(req_s(a, "alias")?)?),
         "remember" => to_v(h.remember(
             (&ns("people")?, &sl("entity_slug")?),
             req_s(a, "fact")?,
-            gs(a, "kind").unwrap_or("fact"),
-            gs(a, "content_origin").unwrap_or("user_said"),
-            gs(a, "provenance").unwrap_or("mcp"),
+            opt_s(a, "kind")?.unwrap_or("fact"),
+            opt_s(a, "content_origin")?.unwrap_or("user_said"),
+            opt_s(a, "provenance")?.unwrap_or("mcp"),
             rid()?,
         )?),
         "forget" => to_v(h.forget(
             &ns("people")?,
             &sl("entity_slug")?,
             req_s(a, "claim")?,
-            gs(a, "reason").unwrap_or("user_requested"),
+            opt_s(a, "reason")?.unwrap_or("user_requested"),
             rid()?,
         )?),
         "get_write_request" => to_v(h.write_request(req_s(a, "request_id")?)?),
@@ -432,23 +470,28 @@ impl Drop for WorkerSlotGuard {
 struct UdsOwnerGuard {
     path: std::path::PathBuf,
     shutdown: Arc<AtomicBool>,
-    active: Arc<AtomicUsize>,
+    workers: Arc<Mutex<Vec<JoinHandle<()>>>>,
     handle: Option<JoinHandle<()>>,
 }
 #[cfg(unix)]
 impl Drop for UdsOwnerGuard {
     fn drop(&mut self) {
+        // Unlink .gbrain-owner.sock first so new clients fail fast with ENOENT instead of queuing into a dying socket.
+        let _ = std::fs::remove_file(&self.path);
         self.shutdown.store(true, Ordering::Release);
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
-        for _ in 0..200 {
-            if self.active.load(Ordering::Acquire) == 0 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
+        let handles: Vec<JoinHandle<()>> = {
+            let mut g = self
+                .workers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut *g)
+        };
+        for h in handles {
+            let _ = h.join();
         }
-        let _ = std::fs::remove_file(&self.path);
     }
 }
 #[cfg(unix)]
@@ -484,7 +527,11 @@ fn read_uds_line_shutdown<R: BufRead>(
                 if e.kind() == std::io::ErrorKind::WouldBlock
                     || e.kind() == std::io::ErrorKind::TimedOut =>
             {
-                if shutdown.load(Ordering::Acquire) || idle_start.elapsed() >= idle_limit {
+                let shutting_down = shutdown.load(Ordering::Acquire);
+                let elapsed = idle_start.elapsed();
+                if (shutting_down && (raw.is_empty() || elapsed >= Duration::from_secs(2)))
+                    || elapsed >= idle_limit
+                {
                     return Ok(LineRead::Eof);
                 }
             }
@@ -544,15 +591,24 @@ fn spawn_uds_listener(
     }
     lis.set_nonblocking(true)?;
     let (sh, active) = (Arc::clone(&shutdown), Arc::new(AtomicUsize::new(0)));
-    let act_guard = Arc::clone(&active);
+    let workers: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
+    let workers_guard = Arc::clone(&workers);
     let handle = std::thread::spawn(move || {
+        let reply_busy = |mut st: std::os::unix::net::UnixStream, msg: &str| {
+            let _ = st.set_nonblocking(false);
+            let _ = st.set_write_timeout(Some(Duration::from_millis(200)));
+            let _ = write_json(
+                &mut st,
+                &mcp_err(&Value::Null, &Error::owner_unavailable(msg, false)),
+            );
+        };
         while !sh.load(Ordering::Acquire) {
             match lis.accept() {
                 Ok((st, _)) => {
                     let prev = active.fetch_add(1, Ordering::AcqRel);
                     if prev >= MAX_UDS_WORKERS {
                         active.fetch_sub(1, Ordering::AcqRel);
-                        drop(st);
+                        reply_busy(st, "owner worker pool saturated");
                         continue;
                     }
                     let (b, sh_w, slot_guard) = (
@@ -562,11 +618,11 @@ fn spawn_uds_listener(
                             active: Arc::clone(&active),
                         },
                     );
-                    std::thread::spawn(move || {
+                    let jh = std::thread::spawn(move || {
                         let _guard = slot_guard;
                         let _ = st.set_nonblocking(false);
                         let _ = st.set_read_timeout(Some(Duration::from_millis(50)));
-                        let _ = st.set_write_timeout(Some(Duration::from_secs(30)));
+                        let _ = st.set_write_timeout(Some(Duration::from_secs(5)));
                         if let Ok(mut w) = st.try_clone() {
                             let mut br = BufReader::new(st);
                             loop {
@@ -628,6 +684,11 @@ fn spawn_uds_listener(
                             }
                         }
                     });
+                    let mut wg = workers
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    wg.retain(|h| !h.is_finished());
+                    wg.push(jh);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(15));
@@ -635,11 +696,15 @@ fn spawn_uds_listener(
                 Err(_) => break,
             }
         }
+        // Drain any already-queued socket connections cleanly with retryable not_sent before exiting.
+        while let Ok((st, _)) = lis.accept() {
+            reply_busy(st, "owner shutting down before request");
+        }
     });
     Ok(UdsOwnerGuard {
         path: sp,
         shutdown,
-        active: act_guard,
+        workers: workers_guard,
         handle: Some(handle),
     })
 }
@@ -707,22 +772,17 @@ fn wait_owner_or_promote(
     sp: &Path,
 ) -> Result<StartupOwner, Error> {
     use std::os::unix::fs::FileTypeExt as _;
-    check_sock(sp)?;
-    for attempt in 0..20 {
-        if let Ok(meta) = std::fs::symlink_metadata(sp) {
-            if meta.file_type().is_symlink() {
-                return Err(Error::permission_denied("refusing symlink socket"));
-            }
-            if meta.file_type().is_socket() {
-                return Ok(StartupOwner::SocketPresent);
-            }
-        }
-        if (attempt == 0 || attempt == 5 || attempt == 15)
-            && let Some(p) = promote_owner(dir, dur)?
+    for _ in 0..40 {
+        check_sock(sp)?;
+        if let Ok(meta) = std::fs::symlink_metadata(sp)
+            && meta.file_type().is_socket()
         {
+            return Ok(StartupOwner::SocketPresent);
+        }
+        if let Some(p) = promote_owner(dir, dur)? {
             return Ok(StartupOwner::Promoted(p));
         }
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(Duration::from_millis(50));
     }
     Ok(StartupOwner::Unavailable)
 }
@@ -733,17 +793,15 @@ fn connect_or_promote(
     sp: &Path,
 ) -> Result<ConnectOrPromote, Error> {
     use std::os::unix::net::UnixStream;
-    check_sock(sp)?;
-    for attempt in 0..20 {
+    for _ in 0..40 {
+        check_sock(sp)?;
         if let Ok(s) = UnixStream::connect(sp) {
             return Ok(ConnectOrPromote::Stream(s));
         }
-        if (attempt == 0 || attempt == 5 || attempt == 15)
-            && let Some(p) = promote_owner(dir, dur)?
-        {
+        if let Some(p) = promote_owner(dir, dur)? {
             return Ok(ConnectOrPromote::Promoted(p));
         }
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(Duration::from_millis(50));
     }
     Ok(ConnectOrPromote::Unavailable)
 }
@@ -820,8 +878,8 @@ fn serve_as_uds_client<R: BufRead, W: Write>(
             )?;
             return Ok(true);
         }
-        if let Ok(LineRead::Line(resp)) = read_line_capped(&mut sr, MAX_UDS_RESP_BYTES) {
-            match serde_json::from_str::<Value>(resp.trim()) {
+        match read_line_capped(&mut sr, MAX_UDS_RESP_BYTES) {
+            Ok(LineRead::Line(resp)) => match serde_json::from_str::<Value>(resp.trim()) {
                 Ok(Value::Null) => Ok(true),
                 Ok(v) => {
                     write_json(wr, &v)?;
@@ -837,16 +895,27 @@ fn serve_as_uds_client<R: BufRead, W: Write>(
                     )?;
                     Ok(true)
                 }
+            },
+            Ok(LineRead::TooLarge) => {
+                write_json(
+                    wr,
+                    &mcp_err(
+                        &id,
+                        &Error::io("uds response", "owner response exceeded frame limit"),
+                    ),
+                )?;
+                Ok(true)
             }
-        } else {
-            write_json(
-                wr,
-                &mcp_err(
-                    &id,
-                    &Error::owner_unavailable("owner socket disconnected mid-request", true),
-                ),
-            )?;
-            Ok(true)
+            _ => {
+                write_json(
+                    wr,
+                    &mcp_err(
+                        &id,
+                        &Error::owner_unavailable("owner socket disconnected mid-request", true),
+                    ),
+                )?;
+                Ok(true)
+            }
         }
     });
     if let Some(p) = &promoted {

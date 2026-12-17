@@ -1995,3 +1995,236 @@ fn pass3_atomic_export_poison_doctor_async_rebuild_and_negative_guards() {
         "invalid_params"
     );
 }
+
+#[test]
+fn pass4_zero_write_oracle_local_member_clamp_unmerged_verify_and_update_replay() {
+    use std::sync::Arc;
+
+    // 1. Zero-write private-page existence oracles eliminated in put_page & remember.
+    let dir = tempdir().unwrap();
+    let brain = Arc::new(Brain::open(dir.path(), OpenOptions::default()).unwrap());
+    let local = brain.local();
+    let mut priv_req = PutPageRequest::new(src("notes"), slug("secret"), "S", "# S");
+    priv_req.mark_private = true;
+    local.put_page(priv_req).unwrap();
+    let rmt = brain.remote_anonymous();
+    let mut committed = PutPageRequest::new(src("notes"), slug("pub"), "Pub", "# Pub");
+    committed.request_id = Some(RequestId::new("rmt-r1").unwrap());
+    rmt.put_page(committed).unwrap();
+
+    for (label, mk_req) in [
+        (
+            "fm_acl",
+            Box::new(|s: PageSlug| {
+                PutPageRequest::new(src("notes"), s, "P", "---\nprivate: true\n---\n# P")
+            }) as Box<dyn Fn(PageSlug) -> PutPageRequest>,
+        ),
+        (
+            "nul_title",
+            Box::new(|s: PageSlug| PutPageRequest::new(src("notes"), s, "Bad\0T", "# P")),
+        ),
+        (
+            "dup_rid",
+            Box::new(|s: PageSlug| {
+                let mut r = PutPageRequest::new(src("notes"), s, "P", "# P");
+                r.request_id = Some(RequestId::new("rmt-r1").unwrap());
+                r
+            }),
+        ),
+    ] {
+        let e_hit = rmt.put_page(mk_req(slug("secret"))).unwrap_err();
+        let e_miss = rmt.put_page(mk_req(slug("absent"))).unwrap_err();
+        assert_eq!(
+            e_hit.to_envelope(true).message,
+            e_miss.to_envelope(true).message,
+            "oracle mismatch for {label}"
+        );
+        assert_eq!(e_hit.code(), e_miss.code(), "code mismatch for {label}");
+    }
+    let er_hit = rmt
+        .remember(
+            (&src("notes"), &slug("secret")),
+            "Fact",
+            "fact",
+            "user_said",
+            "chat",
+            Some(RequestId::new("rmt-r1").unwrap()),
+        )
+        .unwrap_err();
+    let er_miss = rmt
+        .remember(
+            (&src("notes"), &slug("absent")),
+            "Fact",
+            "fact",
+            "user_said",
+            "chat",
+            Some(RequestId::new("rmt-r1").unwrap()),
+        )
+        .unwrap_err();
+    assert_eq!(er_hit.code(), "invalid_params");
+    assert_eq!(er_hit.reason(), Some("conflict"));
+    assert_eq!(er_miss.reason(), Some("conflict"));
+
+    // 2. Local put_page with ignore_body_frontmatter=true on memory/members/<id> still clamps readers.
+    let mut mem_req = PutPageRequest::new(
+        src("team"),
+        slug("memory/members/alice-example"),
+        "Alice",
+        "# Secret Alice",
+    );
+    mem_req.ignore_body_frontmatter = true;
+    local.put_page(mem_req).unwrap();
+    assert_eq!(
+        rmt.get_page(&src("team"), &slug("memory/members/alice-example"))
+            .unwrap_err()
+            .code(),
+        "not_found"
+    );
+    let alice = brain
+        .remote_from_wire(WireCallerAccess {
+            identity: vec![Principal::parse_strict("member:alice-example").unwrap()],
+            ..WireCallerAccess::default()
+        })
+        .unwrap();
+    assert!(
+        alice
+            .get_page(&src("team"), &slug("memory/members/alice-example"))
+            .is_ok()
+    );
+
+    // 3. update_doc_locked idempotency replay survives soft-delete and returns conflict on mismatch.
+    local
+        .put_page(PutPageRequest::new(
+            src("people"),
+            slug("ephemeral"),
+            "Eph",
+            "# Eph",
+        ))
+        .unwrap();
+    local
+        .remember(
+            (&src("people"), &slug("ephemeral")),
+            "Claim to forget",
+            "fact",
+            "user_said",
+            "chat",
+            None,
+        )
+        .unwrap();
+    let f1 = local
+        .forget(
+            &src("people"),
+            &slug("ephemeral"),
+            "Claim to forget",
+            "done",
+            Some(RequestId::new("fg-1").unwrap()),
+        )
+        .unwrap();
+    assert_eq!(f1.withdrawn_count, 1);
+    local
+        .delete_page(&src("people"), &slug("ephemeral"), DeleteMode::Soft, None)
+        .unwrap();
+    let f2 = local
+        .forget(
+            &src("people"),
+            &slug("ephemeral"),
+            "Claim to forget",
+            "done",
+            Some(RequestId::new("fg-1").unwrap()),
+        )
+        .unwrap();
+    assert_eq!(f2.withdrawn_count, 1);
+    assert_eq!(f2.epoch, f1.epoch);
+    assert_eq!(
+        local
+            .forget(
+                &src("people"),
+                &slug("ephemeral"),
+                "Different claim",
+                "done",
+                Some(RequestId::new("fg-1").unwrap()),
+            )
+            .unwrap_err()
+            .reason(),
+        Some("conflict")
+    );
+
+    // 4. Concurrent writes to unrelated pages do not livelock get_page on unmodified page.
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let bw = Arc::clone(&brain);
+    let sw = Arc::clone(&stop);
+    let writer = std::thread::spawn(move || {
+        let mut n = 0_u64;
+        while !sw.load(std::sync::atomic::Ordering::Acquire) {
+            n += 1;
+            let _ = bw.local().put_page(PutPageRequest::new(
+                src("notes"),
+                slug(&format!("churn-{}", n % 4)),
+                "Churn",
+                format!("# Churn {n}"),
+            ));
+        }
+    });
+    for _ in 0..32 {
+        assert_eq!(
+            local
+                .get_page(&src("notes"), &slug("pub"))
+                .unwrap()
+                .meta
+                .title
+                .as_str(),
+            "Pub"
+        );
+    }
+    stop.store(true, std::sync::atomic::Ordering::Release);
+    writer.join().unwrap();
+
+    // 5. export_dir rejects non-empty destination directory in preflight without writing.
+    let non_empty = tempdir().unwrap();
+    fs::write(non_empty.path().join("existing.txt"), "keep").unwrap();
+    assert_eq!(
+        brain.export_dir(non_empty.path(), None).unwrap_err().code(),
+        "invalid_params"
+    );
+    assert!(!non_empty.path().join("notes").exists());
+
+    // 6. has_folder_access_rulebook detects .gbrain/access.approved too.
+    let app_dir = tempdir().unwrap();
+    fs::create_dir_all(app_dir.path().join(".gbrain")).unwrap();
+    fs::write(app_dir.path().join(".gbrain/access.approved"), "v1\n").unwrap();
+    fs::write(app_dir.path().join("note.md"), "# Note\n").unwrap();
+    assert_eq!(
+        brain
+            .import_dir(
+                app_dir.path(),
+                &IngestOptions::new(src("notes"), SafeText::new("r-app").unwrap()),
+            )
+            .unwrap_err()
+            .reason(),
+        Some("folder_acl_migration")
+    );
+
+    // 7. Same-epoch sidecar loss rejects conflicting put_page dropping mark_private/aliases without poisoning sidecar.
+    let sdir = tempdir().unwrap();
+    {
+        let sb = Brain::open(sdir.path(), OpenOptions::default()).unwrap();
+        let mut r = PutPageRequest::new(src("notes"), slug("doc"), "Doc", "# Doc");
+        r.mark_private = true;
+        r.aliases = vec!["Secret".into()];
+        r.request_id = Some(RequestId::new("same-ep-1").unwrap());
+        sb.local().put_page(r).unwrap();
+    }
+    let _ = fs::remove_file(sdir.path().join(".gbrain-idem.jsonl"));
+    let reopened = Brain::open(sdir.path(), OpenOptions::default()).unwrap();
+    let mut diff = PutPageRequest::new(src("notes"), slug("doc"), "Doc", "# Doc");
+    diff.request_id = Some(RequestId::new("same-ep-1").unwrap());
+    assert_eq!(
+        reopened.local().put_page(diff).unwrap_err().reason(),
+        Some("conflict")
+    );
+    let mut exact = PutPageRequest::new(src("notes"), slug("doc"), "Doc", "# Doc");
+    exact.mark_private = true;
+    exact.aliases = vec!["Secret".into()];
+    exact.request_id = Some(RequestId::new("same-ep-1").unwrap());
+    assert!(reopened.local().put_page(exact).unwrap().idempotent_replay);
+}
