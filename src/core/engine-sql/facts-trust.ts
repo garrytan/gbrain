@@ -522,7 +522,7 @@ export async function listCaptureDuplicateCandidates(raw: EngineRawRead,
   opts: { sourceId: string; visibilities: string[]; fact: string; attributedTo: string | null; replacingPage: string | null; scanLimit: number }): Promise<CaptureDuplicateCandidateRow[]> {
   if (!Number.isFinite(opts.scanLimit)) throw new Error('listCaptureDuplicateCandidates: scanLimit must be a number');
   const limit = `${opts.scanLimit}`;
-  const { text } = renderFragment(sqlFragment`${trustedSql(CAPTURE_DUP_HEAD)}${trustedSql(onOwnedMemoryPageSql('facts'))}${trustedSql(CAPTURE_DUP_ORDER)}${trustedSql(limit)}`);
+  const { text } = renderFragment(sqlFragment`${trustedSql(CAPTURE_DUP_HEAD)}${trustedSql(onOwnedMemoryPageSql('facts'))} AND ${trustedSql(projectionEligibleSql('facts', 'facts', undefined))}${trustedSql(CAPTURE_DUP_ORDER)}${trustedSql(limit)}`);
   return raw<CaptureDuplicateCandidateRow>(text, [opts.sourceId, opts.visibilities, opts.fact, opts.attributedTo ?? null, opts.replacingPage ?? null]);
 }
 

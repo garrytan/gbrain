@@ -36,6 +36,7 @@ import { writeHeartbeat } from '../context/hook-heartbeat.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
 import { cosineSimilarity } from './classify.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
+import { projectionEligibleSql } from '../eligibility/sql.ts';
 import {
   evaluateDedupVeto, readDedupVetoMode,
   type DedupVetoContext, type DedupVetoMode, type DedupVetoResult,
@@ -234,6 +235,7 @@ export async function findCaptureDuplicate(scope: CaptureScope, candidate: Captu
       AND ($4::text IS NULL OR attributed_to IS NULL OR attributed_to=$4)
       AND ($5::text IS NULL OR source_markdown_slug IS DISTINCT FROM $5 OR source NOT LIKE 'cli:extract-conversation-facts%')
       AND NOT ${onOwnedMemoryPageSql('facts')}
+      AND ${projectionEligibleSql('facts', 'facts', undefined)}
       ORDER BY created_at DESC, id DESC LIMIT ${CAPTURE_DEDUP_SCAN_LIMIT}`,
     [scope.sourceId, visibilities, candidate.fact, candidate.attributedTo ?? null, scope.replacingPage ?? null]);
   const conversation = canonicalConversationKey(scope.sessionId);

@@ -12,8 +12,8 @@
 
 use super::privacy::PrivacyPolicy;
 use super::{
-    FactRecord, OwnerOnlyCache, ROW, count_arg, entity_rows, hidden_by_policy, read_fact,
-    rows_under, source_rows,
+    FactRecord, OwnerOnlyCache, ROW, count_arg, entity_rows, hidden_by_deleted_page,
+    hidden_by_policy, hidden_by_quarantine, read_fact, rows_under, source_rows,
 };
 use crate::Store;
 use crate::error::Result;
@@ -84,11 +84,16 @@ impl Store {
             .collect();
         let mut out = Vec::with_capacity(wanted.len());
         let mut owner_only = OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         for id in wanted {
             let Some(row) = read_fact(&*read, id)? else {
                 continue;
             };
             if row.source_id != q.source_id
+                || hidden_by_deleted_page(&*read, &row)?
+                || hidden_by_quarantine(&*read, &row)?
+                || super::hidden_by_rederive(&*read, &row)?
+                || super::hidden_by_withdrawal(&*read, &row, &mut withdrawals)?
                 || hidden_by_policy(&*read, &row, &q.remote_floor, &mut owner_only)?
             {
                 continue;

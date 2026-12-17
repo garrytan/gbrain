@@ -122,7 +122,8 @@ export async function countLegacyGuardedFacts(
     `${pageMemberAccessExpr('fp')} AND f.source_markdown_slug IS DISTINCT FROM fp.slug`,
     'dfn_rn',
   );
-  const fannedFromOriginExpr = `((${provSlug} IS NOT NULL AND f.source_markdown_slug IS DISTINCT FROM ${provSlug}) OR EXISTS (SELECT 1 ${factDerivationInputPageJoinSql('f', 'fdi', 'fp')} AND ${pageMemberAccessExpr('fp')} AND f.source_markdown_slug IS DISTINCT FROM fp.slug) OR EXISTS (${renamedFannedArms.join(' UNION ALL ')}))`;
+  const sameRenamedOriginExpr = `(EXISTS (SELECT 1 FROM slug_aliases dfn_sa WHERE dfn_sa.source_id = f.source_id AND dfn_sa.alias_slug = ${provSlug} AND dfn_sa.canonical_slug = f.source_markdown_slug) OR EXISTS (SELECT 1 FROM slug_rename_history dfn_sh WHERE dfn_sh.source_id = f.source_id AND dfn_sh.old_slug = ${provSlug} AND dfn_sh.new_slug = f.source_markdown_slug))`;
+  const fannedFromOriginExpr = `((${provSlug} IS NOT NULL AND f.source_markdown_slug IS DISTINCT FROM ${provSlug} AND NOT ${sameRenamedOriginExpr}) OR EXISTS (SELECT 1 ${factDerivationInputPageJoinSql('f', 'fdi', 'fp')} AND ${pageMemberAccessExpr('fp')} AND f.source_markdown_slug IS DISTINCT FROM fp.slug) OR EXISTS (${renamedFannedArms.join(' UNION ALL ')}))`;
   const restrictedFannedExpr = `((${originAnyPrivateExpr} AND COALESCE(f.visibility, 'world') <> 'private') OR (${originMemberAccessExpr} AND ${fannedFromOriginExpr}))`;
   const suppressedOriginExpr = `(NOT ${deletedPageProjectionHiddenSql('facts', 'f')} OR NOT ${quarantinedProjectionHiddenSql('facts', 'f')} OR NOT ${rederiveHiddenSql('facts', 'f')})`;
 

@@ -9,7 +9,8 @@
 use crate::env::{is_uuid, iso};
 use crate::error::{Result, StoreError};
 use crate::facts::{
-    FactRecord, PrivacyPolicy, is_readers_sourced_fact, page_hidden, read_fact, write_fact,
+    FactRecord, OwnerOnlyCache, PrivacyPolicy, is_readers_sourced_fact, page_hidden, read_fact,
+    write_fact,
 };
 use crate::journal::RequestRecord;
 use crate::kv::KvRead;
@@ -363,8 +364,23 @@ impl Store {
     pub fn list_readers_sourced_fact_ids(&self, ids: &[i64]) -> Result<Vec<Value>> {
         let read = self.read()?;
         let mut out = Vec::new();
+        let mut owner_only = OwnerOnlyCache::default();
+        let prov_policy = PrivacyPolicy {
+            honor_aliases: true,
+            entity_privacy: true,
+            provenance_only: true,
+            owner_only: crate::owner_only::OwnerOnlyForm::Fn,
+            ..Default::default()
+        };
         for fact in facts_of(&*read, ids)? {
-            if is_readers_sourced_fact(&*read, &fact)? {
+            if is_readers_sourced_fact(&*read, &fact)?
+                || crate::facts::privacy::hidden_by_private_provenance_with(
+                    &*read,
+                    &fact,
+                    &prov_policy,
+                    &mut owner_only,
+                )?
+            {
                 out.push(json!({ "id": fact.id }));
             }
         }

@@ -96,13 +96,35 @@ describe('egress gate', () => {
   });
 
   test('facts default private, conversation needs private=allow, provenance is required, consent is per class', async () => {
+    const worldFact = await engine.insertFact({
+      entity_slug: 'notes/world',
+      fact: 'Public world fact for egress check',
+      source: 'mcp:put_page',
+      source_session: 'put_page:notes/world',
+      visibility: 'world',
+    }, { source_id: 'default' });
+    const privateOriginWorldFact = await engine.insertFact({
+      entity_slug: 'notes/world',
+      fact: 'Legacy world fact fanned from private origin',
+      source: 'mcp:put_page',
+      source_session: 'put_page:notes/private-origin',
+      visibility: 'world',
+    }, { source_id: 'default' });
     const cfg = readDecideConfig(CONSENT);
-    const fact = (visibility?: 'world' | 'private'): EvidenceItem => ({ text: 'fact', class: 'facts', fact_id: 1, source_id: 'default', ...(visibility ? { visibility } : {}) });
+    const fact = (visibility?: 'world' | 'private', factId = Number(worldFact.id)): EvidenceItem => ({
+      text: 'fact', class: 'facts', fact_id: factId, source_id: 'default', ...(visibility ? { visibility } : {}),
+    });
     const v = await checkEgress(engine, cfg, 'typesafe:jev-1.13.0', STATE, [
-      q('f1', fact()), q('f2', fact('world')), q('c', { text: 'turn', class: 'conversation', transcript_ref: 't1' }),
+      q('f1', fact()), q('f2', fact('world')), q('f3', fact('world', Number(privateOriginWorldFact.id))),
+      q('c', { text: 'turn', class: 'conversation', transcript_ref: 't1' }),
       q('m', { text: 'no slug', class: 'candidates' }),
     ]);
-    expect(v.refused).toEqual({ f1: 'egress_private_denied', c: 'egress_private_denied', m: 'missing_provenance' });
+    expect(v.refused).toEqual({
+      f1: 'egress_private_denied',
+      f3: 'egress_private_denied',
+      c: 'egress_private_denied',
+      m: 'missing_provenance',
+    });
     const noConsent = await checkEgress(engine, readDecideConfig({ 'decide.provider': 'typesafe:jev-1.13.0' }), 'typesafe:jev-1.13.0', STATE, [q('w', cand('notes/world'))]);
     expect(noConsent.stateRefused).toBe('egress_class_denied');
   });

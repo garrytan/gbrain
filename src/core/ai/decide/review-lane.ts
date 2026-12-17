@@ -31,6 +31,7 @@ import { resolveSlotPolicy, type SlotPolicy } from './policy.ts';
 import { writeReceipts } from './receipts.ts';
 import { reviewWithdrawOn } from '../../facts/withdrawal.ts';
 import { withdrawalCoversFactSql } from '../../access/member-facts.ts';
+import { projectionEligibleSql } from '../../eligibility/sql.ts';
 import { factFingerprintsLateralSql, isWithdrawnFactSql } from '../../facts/withdrawal-join-sql.ts';
 import { flushDecideWrites, hmacRef, listCalibrations, receiptSalt, recentResolvedModels } from './store.ts';
 import { DecideError, partialOf, type ChoiceAnswer, type DecideQuestion, type EvidenceItem } from './types.ts';
@@ -220,6 +221,7 @@ async function withdrawAnchor(engine: BrainEngine, row: QueueRow, cfg: DecideCon
          ON c.source_id = n.source_id AND c.entity_slug IS NOT DISTINCT FROM n.entity_slug AND c.visibility = n.visibility AND c.id <> n.id
       WHERE n.id = $1 AND n.source_id = $2
         AND c.expired_at IS NULL AND (c.valid_until IS NULL OR c.valid_until > now())
+        AND ${projectionEligibleSql('facts', 'c', undefined)}
         AND c.embedding IS NOT NULL AND c.embedding_model = n.embedding_model
         AND gbrain_fact_fingerprint(c.fact) <> gbrain_fact_fingerprint(n.fact)
         AND (1 - (c.embedding <=> n.embedding)) >= $3

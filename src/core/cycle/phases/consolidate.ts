@@ -46,7 +46,10 @@ import { loadImportSanityConfig } from '../../import-screen.ts';
 import { decideTakeWrite, recordFlaggedRow, recordWriteGateHold, type GatedRowDecision } from '../../write-gate-store.ts';
 import type { TaintInput, WriteTrust } from '../../trust/tier.ts';
 import { readersSourcedFactSql } from '../../access/member-facts.ts';
-import { privateProvenanceFilterFragment } from '../../search/private-visibility.ts';
+import { projectionEligibleSql } from '../../eligibility/sql.ts';
+import { withEngineScope } from '../../engine-scope.ts';
+import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../../migrate-pending.ts';
+import { privateProvenanceFilterFragment, withoutCallerAccess } from '../../search/private-visibility.ts';
 
 export interface ConsolidatePhaseOpts {
   dryRun?: boolean;
@@ -176,9 +179,36 @@ export function parseClusterThreshold(value: string): number {
 /** GST-359 C2: `facts` without those on a page that names readers (a member page): they never become a take on the entity page. */
 async function withoutReadersSourced(engine: BrainEngine, facts: FactRow[]): Promise<FactRow[]> {
   if (facts.length === 0) return [];
-  const rows = await engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND (${readersSourcedFactSql('facts')} OR NOT ${privateProvenanceFilterFragment('facts')})`, [facts.map(f => f.id)]);
+  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  const rows = await withoutCallerAccess(() => withEngineScope(engine, () =>
+    engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND (NOT ${projectionEligibleSql('facts', 'facts', undefined)} OR ${readersSourcedFactSql('facts')} OR NOT ${privateProvenanceFilterFragment('facts')})`, [facts.map(f => f.id)])));
   const restricted = new Set(rows.map(row => Number(row.id)));
   return facts.filter(f => !restricted.has(f.id));
+}
+
+async function scanConsolidationBuckets(
+  engine: BrainEngine,
+  sourceId: string | null,
+  managed: boolean,
+  minPerBucket: number,
+): Promise<Array<{ source_id: string; entity_slug: string; count: number }>> {
+  if (schemaVersionSeen(engine) === undefined) await recordSchemaVersionIfKnown(engine);
+  return withoutCallerAccess(() => withEngineScope(engine, () => engine.executeRaw<{
+    source_id: string; entity_slug: string; count: number;
+  }>(`
+      SELECT source_id, entity_slug, COUNT(*)::int AS count
+      FROM facts
+      WHERE consolidated_at IS NULL
+        AND expired_at IS NULL
+        AND (valid_until IS NULL OR valid_until > now())
+        AND entity_slug IS NOT NULL
+        AND EXISTS (SELECT 1 FROM pages bucket_page WHERE bucket_page.source_id = facts.source_id AND bucket_page.slug = facts.entity_slug AND bucket_page.deleted_at IS NULL)
+        AND (attributed_to IS NULL OR attributed_to = 'user')
+        AND ($2::boolean=false OR visibility='world')
+        AND ($1::text IS NULL OR source_id=$1) AND ${projectionEligibleSql('facts', 'facts', undefined)} AND NOT ${readersSourcedFactSql('facts')} AND ${privateProvenanceFilterFragment('facts')}
+      GROUP BY source_id, entity_slug
+      HAVING COUNT(*) >= $3
+    `, [sourceId, managed, minPerBucket])));
 }
 
 async function createConsolidateVetoTracker(engine: BrainEngine) {
@@ -228,22 +258,7 @@ export async function runPhaseConsolidate(
   // GBRA-574: an unbacked name key has none, so its bucket is never read). Uses the partial idx_facts_unconsolidated index.
   let buckets: Array<{ source_id: string; entity_slug: string; count: number }>;
   try {
-    buckets = await engine.executeRaw<{
-      source_id: string; entity_slug: string; count: number;
-    }>(`
-      SELECT source_id, entity_slug, COUNT(*)::int AS count
-      FROM facts
-      WHERE consolidated_at IS NULL
-        AND expired_at IS NULL
-        AND (valid_until IS NULL OR valid_until > now())
-        AND entity_slug IS NOT NULL
-        AND EXISTS (SELECT 1 FROM pages bucket_page WHERE bucket_page.source_id = facts.source_id AND bucket_page.slug = facts.entity_slug AND bucket_page.deleted_at IS NULL)
-        AND (attributed_to IS NULL OR attributed_to = 'user')
-        AND ($2::boolean=false OR visibility='world')
-        AND ($1::text IS NULL OR source_id=$1) AND NOT ${readersSourcedFactSql('facts')} AND ${privateProvenanceFilterFragment('facts')}
-      GROUP BY source_id, entity_slug
-      HAVING COUNT(*) >= $3
-    `, [opts.sourceId ?? null, managed, minPerBucket]);
+    buckets = await scanConsolidationBuckets(engine, opts.sourceId ?? null, managed, minPerBucket);
   } catch (err) {
     return {
       phase: 'consolidate',

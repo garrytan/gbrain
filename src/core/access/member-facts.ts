@@ -260,14 +260,14 @@ export function readersSourcedFactSql(alias: string): string {
   const slugRestricted = (slugExpr: string) =>
     `(${slugExpr} IS NOT NULL AND (starts_with(${slugExpr}, '${MEMBER_PAGE_PREFIX}')`
     + ` OR cardinality(COALESCE(gbrain_access_lineage_rules(${alias}.source_id, gbrain_access_folder_rules(${alias}.source_id, ${slugExpr})), ARRAY[]::text[])) > 0`
-    + ` OR gbrain_access_pending_covers(${alias}.source_id, ${slugExpr})`
-    + ` OR (SELECT gbrain_access_state_unreadable())))`;
+    + ` OR gbrain_access_pending_covers(${alias}.source_id, ${slugExpr})))`;
   const renamedPageArms = factRenamedOriginPageArmsSql(alias, 'readers_page', pageRestricted, 'rs_rn');
   const renamedSlugArms = [
     `SELECT 1 FROM slug_aliases rs_rna WHERE EXISTS (SELECT 1 FROM slug_aliases rs_rna_any LIMIT 1) AND rs_rna.source_id = ${alias}.source_id AND rs_rna.alias_slug = ${prov} AND ${slugRestricted('rs_rna.canonical_slug')}`,
     `SELECT 1 FROM slug_rename_history rs_rnh WHERE EXISTS (SELECT 1 FROM slug_rename_history rs_rnh_any LIMIT 1) AND rs_rnh.source_id = ${alias}.source_id AND rs_rnh.old_slug = ${prov} AND ${slugRestricted('rs_rnh.new_slug')}`,
   ];
-  return `(EXISTS (SELECT 1 FROM pages readers_page WHERE readers_page.source_id = ${alias}.source_id AND readers_page.slug = ${alias}.source_markdown_slug AND ${pageRestricted})`
+  return `((SELECT gbrain_access_state_unreadable())`
+    + ` OR EXISTS (SELECT 1 FROM pages readers_page WHERE readers_page.source_id = ${alias}.source_id AND readers_page.slug = ${alias}.source_markdown_slug AND ${pageRestricted})`
     + ` OR (${prov} IS NOT NULL AND EXISTS (SELECT 1 FROM pages readers_page WHERE readers_page.source_id = ${alias}.source_id AND readers_page.slug = ${prov} AND ${pageRestricted}))`
     + ` OR EXISTS (${[...renamedPageArms, ...renamedSlugArms].join(' UNION ALL ')})`
     + ` OR NOT ${factDerivationInputGuardSql(alias, 'rs_di_any', 'rs_di', 'readers_page', pageRestricted)}`
@@ -288,14 +288,13 @@ export function factReadsToReadersOfSql(f: string, t: string): string {
     `(${slugExpr} IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pages fact_page WHERE fact_page.source_id = ${f}.source_id AND fact_page.slug = ${slugExpr})`
     + ` AND ((starts_with(${slugExpr}, '${MEMBER_PAGE_PREFIX}') AND ${t}.slug IS DISTINCT FROM ${slugExpr})`
     + ` OR cardinality(COALESCE(gbrain_access_lineage_rules(${f}.source_id, gbrain_access_folder_rules(${f}.source_id, ${slugExpr})), ARRAY[]::text[])) > 0`
-    + ` OR gbrain_access_pending_covers(${f}.source_id, ${slugExpr})`
-    + ` OR (SELECT gbrain_access_state_unreadable())))`;
+    + ` OR gbrain_access_pending_covers(${f}.source_id, ${slugExpr})))`;
   const renamedPageArms = factRenamedOriginPageArmsSql(f, 'fact_page', `NOT ${pageReadsToReadersOfSql('fact_page', t)}`, 'fr_rn');
   const renamedPurgedArms = [
     `SELECT 1 FROM slug_aliases fr_rna WHERE EXISTS (SELECT 1 FROM slug_aliases fr_rna_any LIMIT 1) AND fr_rna.source_id = ${f}.source_id AND fr_rna.alias_slug = ${prov} AND ${purgedSlugClosed('fr_rna.canonical_slug')}`,
     `SELECT 1 FROM slug_rename_history fr_rnh WHERE EXISTS (SELECT 1 FROM slug_rename_history fr_rnh_any LIMIT 1) AND fr_rnh.source_id = ${f}.source_id AND fr_rnh.old_slug = ${prov} AND ${purgedSlugClosed('fr_rnh.new_slug')}`,
   ];
-  return `(${f}.visibility = 'world' AND ${factWithinPageReadersSql(f, t)} AND NOT EXISTS (SELECT 1 FROM pages fact_page
+  return `(${f}.visibility = 'world' AND NOT (SELECT gbrain_access_state_unreadable()) AND ${factWithinPageReadersSql(f, t)} AND NOT EXISTS (SELECT 1 FROM pages fact_page
     WHERE fact_page.source_id = ${f}.source_id AND fact_page.slug IN (${f}.source_markdown_slug, ${prov})
       AND NOT ${pageReadsToReadersOfSql('fact_page', t)})`
     + ` AND NOT EXISTS (${[...renamedPageArms, ...renamedPurgedArms].join(' UNION ALL ')})`

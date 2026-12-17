@@ -564,10 +564,12 @@ impl Store {
         })?;
         let mut buckets: BTreeMap<(&str, &str), i64> = BTreeMap::new();
         let mut owner_only = super::privacy::OwnerOnlyCache::default();
+        let mut withdrawals = crate::trust::withdrawals::LedgerCache::default();
         let prov_policy = super::privacy::PrivacyPolicy {
             honor_aliases: true,
             entity_privacy: true,
             provenance_only: true,
+            owner_only: crate::owner_only::OwnerOnlyForm::Fn,
             ..Default::default()
         };
         for row in &rows {
@@ -577,9 +579,14 @@ impl Store {
             {
                 continue;
             }
-            // `readersSourcedFactSql` + `privateProvenanceFilterFragment`: exclude facts sourced
-            // from reader-restricted or private origin pages so they never consolidate into open takes.
-            if !is_readers_sourced_fact(&*read, row)?
+            // `projectionEligibleSql` + `readersSourcedFactSql` + `privateProvenanceFilterFragment`:
+            // exclude withdrawn, suppressed-origin, reader-restricted, or private-origin facts so
+            // they never consolidate into open takes.
+            if !hidden_by_deleted_page(&*read, row)?
+                && !hidden_by_quarantine(&*read, row)?
+                && !super::hidden_by_rederive(&*read, row)?
+                && !super::hidden_by_withdrawal(&*read, row, &mut withdrawals)?
+                && !is_readers_sourced_fact(&*read, row)?
                 && !super::privacy::hidden_by_private_provenance_with(
                     &*read,
                     row,

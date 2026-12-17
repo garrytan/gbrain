@@ -34,6 +34,23 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
         context: 'private-folder/purged-origin',
         visibility: 'world',
       }, { source_id: 'default' });
+      const cleanLinked = await engine.insertFact({
+        entity_slug: 'people/target-example',
+        fact: 'RLS_CONTROL_VISIBLE_9902',
+        source: 'mcp:put_page',
+        source_session: 'put_page:people/target-example',
+        visibility: 'world',
+      }, { source_id: 'default' });
+      await engine.executeRaw(
+        `UPDATE facts SET source_markdown_slug = 'people/target-example' WHERE id = $1`,
+        [Number(cleanLinked.id)],
+      );
+      const cleanUnlinked = await engine.insertFact({
+        entity_slug: null,
+        fact: 'RLS_CONTROL_UNLINKED_NULL_SLUG_9903',
+        source: 'mcp:remember',
+        visibility: 'world',
+      }, { source_id: 'default' });
       await engine.executeRaw(
         `INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash)
          VALUES ('default', 'world', 'people/target-example', gbrain_fact_fingerprint('RLS_CANARY_WITHDRAWN_OR_RULED_9901'))`,
@@ -94,8 +111,8 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
         expect((allHidden.docCheck.details as Record<string, unknown>).count).toBe('unknown');
         expect((allHidden.docCheck.details as Record<string, unknown>).reason).toBe('rls_unreadable');
 
-        // Second: grant permissive SELECT policies on ALL guard tables EXCEPT ONE at a time so no
-        // other hidden table can mask a fail-open bug on the isolated table under test!
+        // Second: grant permissive SELECT policies on ALL guard tables and verify the positive
+        // baseline first so we prove our control facts are visible before dropping one table at a time.
         const isolatedTargets = [
           'fact_withdrawals',
           'derivation_inputs',
@@ -103,12 +120,62 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
           'slug_aliases',
           'slug_rename_history',
           'access_rules',
+          'access_pending_coverage',
+          'access_policy_state',
         ] as const;
         for (const tbl of guardTables) {
           const pName = `${role}_${tbl}_open`;
           await engine.executeRaw(`CREATE POLICY ${pName} ON ${tbl} FOR SELECT TO ${role} USING (true)`);
           createdPolicies.push({ name: pName, table: tbl });
         }
+
+        const baseline = await engine.transaction(async (tx) => {
+          await tx.executeRaw(`SET LOCAL ROLE ${role}`);
+          const elig = await tx.executeRaw<{ id: number }>(
+            `SELECT id FROM facts WHERE source_id = 'default' AND ${projectionEligibleSql('facts', 'facts', undefined)}`,
+          );
+          const priv = await tx.executeRaw<{ id: number }>(
+            `SELECT id FROM facts WHERE source_id = 'default' AND ${privateProvenanceFilterUnderPolicy('facts')}`,
+          );
+          const pagesAllowed = await tx.executeRaw<{ id: number }>(
+            `SELECT id FROM facts WHERE source_id = 'default' AND ${factProvenancePagesAllowedSql('facts', 'TRUE')}`,
+          );
+          const originRuled = await tx.executeRaw<{ id: number }>(
+            `SELECT id FROM facts WHERE source_id = 'default'${factProvenanceOriginRuledSql('facts', { satisfiedArraySql: 'ARRAY[]::text[]' })}`,
+          );
+          const quar = await tx.executeRaw<{ id: number }>(
+            `SELECT id FROM facts WHERE source_id = 'default' AND ${quarantinedProvenanceFilterFragment('facts')}`,
+          );
+          const readersSrcControl = await tx.executeRaw<{ id: number }>(
+            `SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND ${readersSourcedFactSql('facts')}`,
+            [[Number(cleanLinked.id), Number(cleanUnlinked.id)]],
+          );
+          const enrichReads = await tx.executeRaw<{ id: number }>(
+            `SELECT facts.id FROM facts JOIN pages t ON t.source_id = facts.source_id AND t.slug = facts.entity_slug WHERE facts.source_id = 'default' AND ${factReadsToReadersOfSql('facts', 't')}`,
+          );
+          const docCheck = await legacyFactsReadGuardCheck(tx, ['default']);
+          return {
+            eligIds: elig.map(r => Number(r.id)),
+            privIds: priv.map(r => Number(r.id)),
+            pagesAllowedIds: pagesAllowed.map(r => Number(r.id)),
+            originRuledIds: originRuled.map(r => Number(r.id)),
+            quarIds: quar.map(r => Number(r.id)),
+            readersSrcControl: readersSrcControl.length,
+            enrichReadsIds: enrichReads.map(r => Number(r.id)),
+            docCheck,
+          };
+        });
+        expect(baseline.eligIds).toContain(Number(cleanLinked.id));
+        expect(baseline.eligIds).toContain(Number(cleanUnlinked.id));
+        expect(baseline.privIds).toContain(Number(cleanLinked.id));
+        expect(baseline.privIds).toContain(Number(cleanUnlinked.id));
+        expect(baseline.pagesAllowedIds).toContain(Number(cleanLinked.id));
+        expect(baseline.originRuledIds).toContain(Number(cleanLinked.id));
+        expect(baseline.originRuledIds).toContain(Number(cleanUnlinked.id));
+        expect(baseline.quarIds).toContain(Number(cleanLinked.id));
+        expect(baseline.readersSrcControl).toBe(0);
+        expect(baseline.enrichReadsIds).toContain(Number(cleanLinked.id));
+        expect((baseline.docCheck.details as Record<string, unknown>).health).not.toBe('unknown');
 
         for (const hidden of isolatedTargets) {
           const pName = `${role}_${hidden}_open`;
@@ -155,8 +222,9 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
             expect((iso.docCheck.details as Record<string, unknown>).health, `doctor health when only ${hidden} is hidden`).toBe('unknown');
             expect((iso.docCheck.details as Record<string, unknown>).reason, `doctor reason when only ${hidden} is hidden`).toBe('rls_unreadable');
 
+            const isAccessTable = hidden === 'access_rules' || hidden === 'access_pending_coverage' || hidden === 'access_policy_state';
             // projectionEligibleSql MUST fail closed for withdrawal, derivation_inputs, needs_rederive, and rename tables
-            if (hidden !== 'access_rules') {
+            if (!isAccessTable) {
               expect(iso.elig, `projectionEligibleSql when only ${hidden} is hidden`).toBe(0);
             }
             // Rename tables & derivation_inputs MUST fail closed across privacy, quarantine, and consolidation/enrich guards
@@ -165,20 +233,22 @@ describe.skipIf(!hasDatabase())('legacy facts read-guard RLS fail-closed (postgr
               expect(iso.pagesAllowed, `factProvenancePagesAllowedSql when only ${hidden} is hidden`).toBe(0);
               expect(iso.originRuled, `factProvenanceOriginRuledSql when only ${hidden} is hidden`).toBe(0);
               expect(iso.quar, `quarantinedProvenanceFilterFragment when only ${hidden} is hidden`).toBe(0);
-              expect(iso.readersSrc, `readersSourcedFactSql when only ${hidden} is hidden`).toBeGreaterThan(0);
+              expect(iso.readersSrc, `readersSourcedFactSql when only ${hidden} is hidden`).toBeGreaterThanOrEqual(3);
               expect(iso.enrichReads, `factReadsToReadersOfSql when only ${hidden} is hidden`).toBe(0);
             }
             if (hidden === 'derivation_inputs') {
               expect(iso.priv, `privateProvenanceFilterUnderPolicy when only derivation_inputs is hidden`).toBe(0);
               expect(iso.pagesAllowed, `factProvenancePagesAllowedSql when only derivation_inputs is hidden`).toBe(0);
               expect(iso.quar, `quarantinedProvenanceFilterFragment when only derivation_inputs is hidden`).toBe(0);
-              expect(iso.readersSrc, `readersSourcedFactSql when only derivation_inputs is hidden`).toBeGreaterThan(0);
+              expect(iso.readersSrc, `readersSourcedFactSql when only derivation_inputs is hidden`).toBeGreaterThanOrEqual(3);
               expect(iso.enrichReads, `factReadsToReadersOfSql when only derivation_inputs is hidden`).toBe(0);
             }
-            if (hidden === 'access_rules') {
-              expect(iso.priv, `privateProvenanceFilterUnderPolicy when only access_rules is hidden`).toBe(0);
-              expect(iso.originRuled, `factProvenanceOriginRuledSql when only access_rules is hidden`).toBe(0);
-              expect(iso.readersSrc, `readersSourcedFactSql when only access_rules is hidden`).toBeGreaterThan(0);
+            if (isAccessTable) {
+              // Top-level (SELECT gbrain_access_state_unreadable()) MUST fail closed even for NULL-slug unlinked facts!
+              expect(iso.priv, `privateProvenanceFilterUnderPolicy when only ${hidden} is hidden`).toBe(0);
+              expect(iso.originRuled, `factProvenanceOriginRuledSql when only ${hidden} is hidden`).toBe(0);
+              expect(iso.readersSrc, `readersSourcedFactSql when only ${hidden} is hidden`).toBeGreaterThanOrEqual(3);
+              expect(iso.enrichReads, `factReadsToReadersOfSql when only ${hidden} is hidden`).toBe(0);
             }
           } finally {
             await engine.executeRaw(`CREATE POLICY ${pName} ON ${hidden} FOR SELECT TO ${role} USING (true)`);

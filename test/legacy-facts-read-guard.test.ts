@@ -24,6 +24,11 @@ import { listActiveFactsForEntity } from '../src/core/engine-sql/facts-cycle.ts'
 import { conflictNeighbours, factsAfter, factsByIds } from '../src/core/ai/decide/proposals-store.ts';
 import { buildTrustReview } from '../src/core/trust/review.ts';
 import { decideSingleFact } from '../src/core/facts/single-prepare.ts';
+import { findCaptureDuplicate } from '../src/core/facts/capture-dedup.ts';
+import { loadRelinkCandidates } from '../src/core/facts/relink.ts';
+import { readFacts } from '../src/core/persistence/prepared-maintenance.ts';
+import { runPhaseConsolidate } from '../src/core/cycle/phases/consolidate.ts';
+import type { GBrainConfig } from '../src/core/config.ts';
 import { testBackends, requirePostgresTestDatabase } from './helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 
@@ -1325,6 +1330,81 @@ for (const backend of testBackends()) {
         expect(counts.restricted_origin_fanned).toBe(2); // fRenamedRestr + fPurgedHolding
         expect(counts.suppressed_origin_active).toBe(2); // fRenamedQuar + fRenamedDel
         expect(counts.total_guarded).toBe(5);
+
+        // Pass 5 regressions:
+        // (a) Capture dedup ignores suppressed-origin legacy rows
+        const capDup = await findCaptureDuplicate(
+          { engine, sourceId, lane: 'hook:writeback', sessionId: null, anchor: null },
+          { fact: 'PASS3_RENAMED_QUARANTINED_ORIGIN', visibility: 'world', entitySlug: 'people/target-example', attributedTo: null },
+        );
+        expect(capDup).toBeNull();
+
+        // (b) Relink candidates exclude withdrawn and private-origin unlinked legacy rows while keeping clean ones
+        const fUnlinkedClean = await engine.insertFact({
+          entity_slug: null,
+          fact: 'PASS5_UNLINKED_CLEAN_FACT',
+          source: 'mcp:remember',
+          visibility: 'world',
+        }, { source_id: sourceId });
+        const fUnlinkedWithdrawn = await engine.insertFact({
+          entity_slug: null,
+          fact: 'PASS5_UNLINKED_WITHDRAWN_FACT',
+          source: 'mcp:remember',
+          visibility: 'world',
+        }, { source_id: sourceId });
+        await engine.executeRaw(
+          `INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash)
+           VALUES ($1, 'world', '*', gbrain_fact_fingerprint('PASS5_UNLINKED_WITHDRAWN_FACT'))`,
+          [sourceId],
+        );
+        const fUnlinkedPrivateOrigin = await engine.insertFact({
+          entity_slug: null,
+          fact: 'PASS5_UNLINKED_PRIVATE_ORIGIN',
+          source: 'mcp:put_page',
+          source_session: 'put_page:notes/renamed-restricted',
+          visibility: 'world',
+        }, { source_id: sourceId });
+        const relinkCands = await loadRelinkCandidates(engine, {
+          sourceId,
+          config: {} as GBrainConfig,
+        });
+        const relinkIds = relinkCands.rows.map(r => r.id);
+        expect(relinkIds).toContain(Number(fUnlinkedClean.id));
+        expect(relinkIds).not.toContain(Number(fUnlinkedWithdrawn.id));
+        expect(relinkIds).not.toContain(Number(fUnlinkedPrivateOrigin.id));
+
+        // (c) readFacts(..., excludeBlockedOrigin = true) filters withdrawn/suppressed/restricted facts even alongside an owner_only source
+        await engine.executeRaw(
+          `INSERT INTO sources (id, name, config) VALUES ('pass5-owner-only', 'Pass5 OO', jsonb_build_object('owner_only', true)) ON CONFLICT (id) DO UPDATE SET config = jsonb_build_object('owner_only', true)`,
+        );
+        const readClean = await readFacts(engine, sourceId, [
+          Number(fControl.id),
+          Number(fWithdrawnActive.id),
+          Number(fRenamedRestr.id),
+          Number(fRenamedQuar.id),
+        ], false, true);
+        expect(readClean.map(r => r.id)).toEqual([Number(fControl.id)]);
+
+        // (d) runPhaseConsolidate still processes normal public buckets even when an owner_only source exists
+        const consRes = await runPhaseConsolidate(engine, { sourceId, dryRun: true, minFactsPerBucket: 1, minOldestAgeMs: 0 });
+        expect(consRes.status).not.toBe('fail');
+
+        // (e) Doctor check does NOT false-positive on a normal private fact held on its own renamed restricted page
+        const fOwnRenamed = await engine.insertFact({
+          entity_slug: 'notes/renamed-restricted',
+          fact: 'PASS5_PRIVATE_ON_OWN_RENAMED_PAGE',
+          source: 'mcp:put_page',
+          source_session: 'put_page:notes/old-restricted',
+          visibility: 'private',
+        }, { source_id: sourceId });
+        await engine.executeRaw(
+          `UPDATE facts SET source_markdown_slug = 'notes/renamed-restricted' WHERE id = $1`,
+          [Number(fOwnRenamed.id)],
+        );
+        const countsAfterOwnRenamed = await countLegacyGuardedFacts(engine, [sourceId]);
+        // Only fUnlinkedWithdrawn (+1 withdrawn) and fUnlinkedPrivateOrigin (+1 restricted_origin_fanned) were added above;
+        // PASS5_PRIVATE_ON_OWN_RENAMED_PAGE must NOT inflate restricted_origin_fanned.
+        expect(countsAfterOwnRenamed.restricted_origin_fanned).toBe(3);
       } finally {
         await close();
       }

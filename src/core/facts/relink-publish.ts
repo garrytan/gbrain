@@ -115,7 +115,7 @@ function isActiveUnlinked(v: Record<string, unknown>, now: number): boolean {
 }
 
 async function classify(db: BrainEngine, row: WriteRequest, intent: RelinkIntent, lock: boolean): Promise<Classified[]> {
-  const current = await readFacts(db, row.source_id, intent.facts.map(f => f.id), lock);
+  const current = await readFacts(db, row.source_id, intent.facts.map(f => f.id), lock, true);
   const now = Date.now();
   const seen = new Map<string, { id: number; visibility: string }>();
   const out: Classified[] = [];

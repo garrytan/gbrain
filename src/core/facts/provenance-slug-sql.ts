@@ -156,9 +156,9 @@ function slugOriginDeniedSql(factAlias: string, slugExpr: string, opts: Provenan
   } else if (opts.recordCoverageSql.length > 0) {
     pendingParts.push(`(${opts.recordCoverageSql})`);
   }
-  pendingParts.push('(SELECT gbrain_access_state_unreadable())');
 
-  return `(${slugExpr} IS NOT NULL AND (${folderDeny} OR ${pendingParts.join(' OR ')}))`;
+  const deniedExpr = pendingParts.length > 0 ? `${folderDeny} OR ${pendingParts.join(' OR ')}` : folderDeny;
+  return `(${slugExpr} IS NOT NULL AND (${deniedExpr}))`;
 }
 
 /**
@@ -166,8 +166,9 @@ function slugOriginDeniedSql(factAlias: string, slugExpr: string, opts: Provenan
  * slug (`factProvenanceSlugSql`), or renamed target (`slug_aliases` /
  * `slug_rename_history`) is another member's page or is covered by an applied
  * derived-covering folder/page rule or pending coverage even when the origin
- * page row is absent. Always fails closed when `gbrain_access_state_unreadable()`
- * is true (RLS hiding `access_rules` / `access_pending_coverage`).
+ * page row is absent. Always fails closed at the top level (even when both
+ * holding and provenance slugs are NULL) when `gbrain_access_state_unreadable()`
+ * is true (RLS hiding `access_rules` / `access_pending_coverage` / `access_policy_state`).
  */
 export function factProvenanceOriginRuledSql(factAlias: string, opts: ProvenanceOriginRuleOpts): string {
   const prov = factProvenanceSlugSql(factAlias);
@@ -175,5 +176,5 @@ export function factProvenanceOriginRuledSql(factAlias: string, opts: Provenance
   const directHolding = slugOriginDeniedSql(factAlias, `${factAlias}.source_markdown_slug`, opts);
   const renamedAliasDenied = `SELECT 1 FROM slug_aliases pr_rna WHERE EXISTS (SELECT 1 FROM slug_aliases pr_rna_any LIMIT 1) AND pr_rna.source_id = ${factAlias}.source_id AND pr_rna.alias_slug = ${prov} AND ${slugOriginDeniedSql(factAlias, 'pr_rna.canonical_slug', opts)}`;
   const renamedHistDenied = `SELECT 1 FROM slug_rename_history pr_rnh WHERE EXISTS (SELECT 1 FROM slug_rename_history pr_rnh_any LIMIT 1) AND pr_rnh.source_id = ${factAlias}.source_id AND pr_rnh.old_slug = ${prov} AND ${slugOriginDeniedSql(factAlias, 'pr_rnh.new_slug', opts)}`;
-  return ` AND NOT (NOT ${RENAME_TABLES_READABLE_SQL} OR ${directProv} OR ${directHolding} OR EXISTS (${renamedAliasDenied} UNION ALL ${renamedHistDenied}))`;
+  return ` AND NOT (NOT ${RENAME_TABLES_READABLE_SQL} OR (SELECT gbrain_access_state_unreadable()) OR ${directProv} OR ${directHolding} OR EXISTS (${renamedAliasDenied} UNION ALL ${renamedHistDenied}))`;
 }

@@ -7,9 +7,9 @@
 import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
 import { outcomeMarkerSql } from '../facts/audit-sources.ts';
 import { ownedMemorySubjectSql, unbackedEntitySql } from '../facts/withdrawal-schema.ts';
-import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
+import { onOwnedMemoryPageSql, readersSourcedFactSql } from '../access/member-facts.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
-import { privateProvenanceFilterUnderPolicy, privatePagesFilterFragment, remoteProvenanceFloorSql } from '../search/private-visibility.ts';
+import { privateProvenanceFilterFragment, privateProvenanceFilterUnderPolicy, privatePagesFilterFragment, remoteProvenanceFloorSql, withoutCallerAccess } from '../search/private-visibility.ts';
 import type { BrainEngine, FactAttribution, FactRow } from '../engine.ts';
 import type { FenceRowInput, UnfencedFactRow } from '../facts/unfenced-facts.ts';
 import { holdingSlugSql } from '../facts-fence.ts';
@@ -155,15 +155,16 @@ export interface RelinkCandidateRow { id: number | string; fact: string; visibil
 
 /** relink: the loose active facts of the source after `afterId` (and from `since` when set), in id order, at most `limit`. */
 export async function listRelinkCandidateRows(raw: EngineRawRead, opts: { sourceId: string; afterId: number; since: Date | null; limit: number }): Promise<RelinkCandidateRow[]> {
-  return raw<RelinkCandidateRow>(
-    `SELECT id, fact, visibility, context, source, attributed_to FROM facts
-      WHERE source_id = $1 AND entity_slug IS NULL AND expired_at IS NULL
+  const { text, params } = withoutCallerAccess(() => renderFragment(sqlFragment`SELECT id, fact, visibility, context, source, attributed_to FROM facts
+      WHERE source_id = ${opts.sourceId} AND entity_slug IS NULL AND expired_at IS NULL
         AND row_num IS NULL AND source_markdown_slug IS NULL
         AND (valid_until IS NULL OR valid_until > now())
-        AND id > $2 AND ($3::timestamptz IS NULL OR created_at >= $3::timestamptz)
-      ORDER BY id LIMIT $4`,
-    [opts.sourceId, opts.afterId, opts.since ? opts.since.toISOString() : null, opts.limit],
-  );
+        AND ${trustedSql(projectionEligibleSql('facts', 'facts', undefined))}
+        AND NOT ${trustedSql(readersSourcedFactSql('facts'))}
+        AND ${trustedSql(privateProvenanceFilterFragment('facts'))}
+        AND id > ${opts.afterId} AND (${opts.since ? opts.since.toISOString() : null}::timestamptz IS NULL OR created_at >= ${opts.since ? opts.since.toISOString() : null}::timestamptz)
+      ORDER BY id LIMIT ${opts.limit}`));
+  return raw<RelinkCandidateRow>(text, params);
 }
 
 /** relink: the entity-less active facts of the source a fence or page owns (relink never touches them). */
