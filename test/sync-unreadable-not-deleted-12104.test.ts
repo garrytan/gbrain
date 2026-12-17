@@ -23,6 +23,8 @@ import { join, sep } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { isFailedPartial } from '../src/commands/sync/report.ts';
+import { isSubtreeExcludedDir } from '../src/commands/sync/uncheckable.ts';
+import { matchesAnyGlob } from '../src/core/sync.ts';
 import { syncOutcome } from '../src/core/persistence/sync-drain.ts';
 import { buildDetachedWorkingTreeManifest } from '../src/core/sync-delta.ts';
 import {
@@ -663,13 +665,21 @@ describe('#12104: unreadable directory does not soft-delete live pages', () => {
       // Subtree-excluded (**) + pruned unreadable dirs must NOT throw file_unreadable in managed working-tree sync.
       const ok = await discoverManagedSync(engine, { workingTree: true, exclude: ['ignored-dir/**'] }, context as never);
       expect(ok).toBeDefined();
-      // Shallow glob (ignored-dir/*) leaves nested subdirs eligible, so it MUST fail closed.
-      await expect(
-        discoverManagedSync(engine, { workingTree: true, exclude: ['ignored-dir/*'] }, context as never),
-      ).rejects.toMatchObject({ code: 'file_unreadable' });
-      const wtShallow = await f.sync({ workingTree: true, exclude: ['ignored-dir/*'] });
-      expect(wtShallow.status).toBe('partial');
-      expect(wtShallow.reason).toBe('unreadable_paths');
+      // Shallow / partial-subtree globs leave eligible files inside ignored-dir, so all sync modes MUST fail closed.
+      for (const partialPat of [['ignored-dir/*'], ['ignored-dir/*/**'], ['ignored-dir/*/*']]) {
+        await expect(
+          discoverManagedSync(engine, { workingTree: true, exclude: partialPat }, context as never),
+        ).rejects.toMatchObject({ code: 'file_unreadable' });
+        const wtPartial = await f.sync({ workingTree: true, exclude: partialPat });
+        expect(wtPartial.status).toBe('partial');
+        expect(wtPartial.reason).toBe('unreadable_paths');
+        const fullPartial = await f.sync({ full: true, exclude: partialPat });
+        expect(fullPartial.status).toBe('partial');
+        expect(fullPartial.reason).toBe('unreadable_paths');
+      }
+      // True subtree exclusion (ignored-dir/**) allows sync --full to succeed cleanly.
+      const fullExcluded = await f.sync({ full: true, exclude: ['ignored-dir/**'] });
+      expect(fullExcluded.status).toBe('first_sync');
     } finally {
       chmodSync(ignoredDir, 0o755);
       chmodSync(prunedDir, 0o755);
@@ -684,4 +694,26 @@ describe('#12104: unreadable directory does not soft-delete live pages', () => {
       chmodSync(f.lockedDir, 0o755);
     }
   }, 120_000);
+
+  test('isSubtreeExcludedDir fails closed on partial-subtree globs and accepts full-subtree globs', () => {
+    for (const partial of [
+      ['dir/*'],
+      ['dir/*/**'],
+      ['dir/*/*'],
+      ['dir/?/?'],
+      ['*/*/*'],
+      ['dir/**/?'],
+      ['dir/**/??'],
+      ['dir/**/*.md'],
+      ['dir/*', 'dir/*/*'],
+      ['dir/*', 'dir/*/*/**'],
+    ]) {
+      expect(isSubtreeExcludedDir('dir', p => matchesAnyGlob(p, partial))).toBe(false);
+    }
+    for (const full of [['dir/**'], ['dir/**/*'], ['**/dir/**'], ['**'], ['**/*']]) {
+      expect(isSubtreeExcludedDir('dir', p => matchesAnyGlob(p, full))).toBe(true);
+    }
+    expect(isSubtreeExcludedDir('.', p => matchesAnyGlob(p, ['**']))).toBe(false);
+    expect(isSubtreeExcludedDir('', p => matchesAnyGlob(p, ['**']))).toBe(false);
+  });
 });

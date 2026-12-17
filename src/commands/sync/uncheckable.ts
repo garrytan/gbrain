@@ -79,12 +79,25 @@ export function isPrunedUnreadableDir(relDir: string, includeHidden?: string[]):
 }
 
 // True only when an exclude matcher excludes the entire subtree beneath `dir`
-// (e.g. `dir/**` or `dir/**/*`), keeping shallow/prefix globs like `dir/*` or
-// `*` fail-closed because nested subdirectories remain syncable.
+// at arbitrary depth and segment length (e.g. `dir/**`, `dir/**/*`, `**/dir/**`,
+// `**`), keeping shallow, fixed-depth, or partial-subtree globs (`dir/*`,
+// `dir/*/**`, `dir/*/*`, `*/*/*`, `dir/**/?`, `dir/**/??`, `dir/**/*.md`)
+// fail-closed because eligible files inside `dir` remain syncable.
 export function isSubtreeExcludedDir(dir: string, excluded: (path: string) => boolean): boolean {
   const norm = normalizeSlash(dir);
   if (!norm || norm === '.') return false;
-  return excluded(`${norm}/\u0000/\u0000`);
+  const a1 = '\u0000';
+  const a2 = '\u0000\u0000';
+  const b2 = '\u0001\u0001';
+  return (
+    excluded(`${norm}/${a1}`) &&
+    excluded(`${norm}/${a2}`) &&
+    excluded(`${norm}/${b2}`) &&
+    excluded(`${norm}/${a1}/${a1}`) &&
+    excluded(`${norm}/${a2}/${a2}`) &&
+    excluded(`${norm}/${a2}/${a2}/${a2}`) &&
+    excluded(`${norm}/${`${a2}/`.repeat(16)}${a2}`)
+  );
 }
 
 /** Match `relPath` against any directory whose listing failed during the walk (e.g. chmod 111). */
