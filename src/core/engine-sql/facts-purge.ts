@@ -127,15 +127,20 @@ export async function lockReconcileRevision(raw: EngineRawRead, sourceId: string
   return rows.length === 1 && (rows[0]!.knowledge_revision ?? null) === revision;
 }
 
-/** extract_facts: settles up to FACTLESS_SETTLE_LIMIT due fenceless pages of the source as complete, then returns up to `pageLimit` due retryable slugs, never-attempted first, then oldest attempt, then page id. Moved from facts/reconcile-watermark.ts selectFactsReconcileDrain; `sqlFragment` numbers the placeholders, the predicates are the same. */
+/**
+ * extract_facts: settles up to FACTLESS_SETTLE_LIMIT due fenceless pages of the source as complete, then returns up to
+ * `pageLimit` due retryable slugs, never-attempted first, then oldest attempt, then page id. The fence checks sit under
+ * `CASE WHEN due`: as plain conjuncts Postgres pushes the text match down to the scan of `pages`, ahead of the join that
+ * says which pages are due, and every cycle reads the text of every page.
+ */
 export async function selectFactsReconcileDrain(raw: EngineRawRead, sourceId: string, pageLimit: number): Promise<string[]> {
   const marker = `%${FACTS_FENCE_BEGIN}%`;
   const settle = renderFragment(sqlFragment`INSERT INTO page_facts_reconcile AS r (page_id, reconciled_revision, reconciled_at, outcome, attempted_revision, attempted_at)
      SELECT p.id, p.knowledge_revision, now(), 'complete', p.knowledge_revision, now()
        FROM pages p LEFT JOIN page_facts_reconcile r ON r.page_id = p.id
-      WHERE p.source_id = ${sourceId} AND p.deleted_at IS NULL AND ${trustedSql(DUE)}
-        AND p.compiled_truth NOT LIKE ${marker} AND p.timeline NOT LIKE ${marker}
-        AND NOT ${trustedSql(OWNS_FENCE_ROWS)}
+      WHERE p.source_id = ${sourceId} AND p.deleted_at IS NULL
+        AND CASE WHEN ${trustedSql(DUE)} THEN p.compiled_truth NOT LIKE ${marker} AND p.timeline NOT LIKE ${marker}
+          AND NOT ${trustedSql(OWNS_FENCE_ROWS)} ELSE false END
       ORDER BY p.id
       LIMIT ${FACTLESS_SETTLE_LIMIT}
      ON CONFLICT (page_id) DO UPDATE SET

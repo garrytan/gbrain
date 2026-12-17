@@ -404,6 +404,26 @@ export async function replaceFileLinks(engine: BrainEngine, slug: string, source
  * or null when the page row is missing. Links whose endpoints are not live
  * pages in the source are dropped, as the add-only path's failed inserts were.
  */
+/**
+ * Link ownership for one incremental pass: the rows of `slugs` and of the pages their links name (`linksOf`), and the
+ * whole source only when asked for (a page that resolves attendees). A page whose file cannot be read or parsed adds
+ * no endpoints here; the pass reports it when it reaches that page.
+ */
+export async function incrementalLinkOwnership(engine: BrainEngine, sourceId: string, slugs: readonly string[],
+  linksOf: (slug: string) => Promise<ReadonlyArray<Pick<LinkBatchInput, 'from_slug' | 'to_slug'>>>) {
+  const scope = new Set(slugs);
+  for (const slug of slugs) {
+    let links: ReadonlyArray<Pick<LinkBatchInput, 'from_slug' | 'to_slug'>>;
+    try { links = await linksOf(slug); } catch { continue; }
+    for (const link of links) scope.add(link.from_slug).add(link.to_slug);
+  }
+  const pages = await fileLinkOwnership(engine, sourceId, { slugs: [...scope] });
+  let whole: ReturnType<typeof fileLinkOwnership> | undefined;
+  const all = () => whole ??= fileLinkOwnership(engine, sourceId);
+  return { pages, all, forLinks: async (links: ReadonlyArray<Pick<LinkBatchInput, 'from_slug' | 'to_slug'>>) =>
+    links.every(link => scope.has(link.from_slug) && scope.has(link.to_slug)) ? pages : all() };
+}
+
 export async function replacePageFileLinks(engine: BrainEngine, slug: string, sourceId: string,
   links: LinkBatchInput[], includeFrontmatter: boolean,
   ownership: Awaited<ReturnType<typeof fileLinkOwnership>>): Promise<number | null> {
