@@ -1,5 +1,6 @@
 import type { SearchOpts } from '../types.ts';
 import type { VectorSearchStatement } from './vector-statement.ts';
+import { isTimeoutError } from './hybrid/degraded.ts';
 import {
   recordSearchArmAttempt,
   recordSearchArmStatus,
@@ -37,16 +38,27 @@ export interface VectorPoolAttempt {
  * attempt at 50k pages), so its escalations ran into the 8 s vector deadline.
  */
 export const INDEX_WALK_ESCALATIONS = 2;
+export const INDEX_WALK_ATTEMPT_BUDGET_MS = 2_000;
+export const INDEX_WALK_WIDEN_FACTOR = 4;
+
+/**
+ * Tuple scan budget for an index-walk or scope-scan attempt: covers the
+ * over-fetched window up to POOL_MAX_SCAN_TUPLES so escalated narrow-scope
+ * walks cannot scan unboundedly past pgvector's 20,000-tuple cap inside the
+ * 2,000 ms speculative budget.
+ */
+export function indexWalkMaxScanTuples(innerLimit: number, overfetch: number): number {
+  return Math.min(POOL_MAX_SCAN_TUPLES, Math.max(2_000, innerLimit * overfetch));
+}
 
 /**
  * Runs the statement's index walk, then its scope scan (each when present),
  * before the pool. Walk rows answer the search when its window is full and
  * they fill the limit; a full window whose fresh chunks could fill the limit
- * but whose pages fall short widens (INDEX_WALK_ESCALATIONS). Scope-scan rows
- * answer when they fill the limit or the scope ran out of eligible chunks (a
- * short window). Otherwise, or past an attempt's 2 s budget, this returns
- * null and the caller runs the pool. The walk may visit its whole
- * over-fetched window, so its tuple budget covers it.
+ * but whose pages fall short widens (INDEX_WALK_ESCALATIONS, up to
+ * POOL_MAX_SCAN_TUPLES). Scope-scan rows answer when they fill the limit or
+ * the scope ran out of eligible chunks (a short window). Otherwise, or past an
+ * attempt's 2 s budget, this returns null and the caller runs the pool.
  */
 export async function searchIndexWalk(
   stmt: Pick<VectorSearchStatement, 'indexWalkSql' | 'scopeScanSql' | 'innerLimit' | 'indexWalkOverfetch'>,
@@ -56,7 +68,13 @@ export async function searchIndexWalk(
   const attempt = async (kind: { indexWalk: true } | { scopeScan: true }, innerLimit = stmt.innerLimit) => {
     recordSearchArmAttempt('indexWalk' in kind ? 'vector_index_walk' : 'vector_scope_scan');
     try {
-      return await run({ innerLimit, maxScanTuples: Math.max(2_000, innerLimit * stmt.indexWalkOverfetch), remainingMs: 2_000, exact: false, ...kind });
+      return await run({
+        innerLimit,
+        maxScanTuples: indexWalkMaxScanTuples(innerLimit, stmt.indexWalkOverfetch),
+        remainingMs: INDEX_WALK_ATTEMPT_BUDGET_MS,
+        exact: false,
+        ...kind,
+      });
     } catch (error) {
       if ((error as { code?: string }).code === '57014') {
         recordSpeculativeVectorTimeout('indexWalk' in kind ? 'index_walk' : 'scope_scan');
@@ -66,14 +84,20 @@ export async function searchIndexWalk(
     }
   };
   if (stmt.indexWalkSql) {
-    for (let innerLimit = stmt.innerLimit, escalations = 0; ; innerLimit *= 4, escalations++) {
+    for (let innerLimit = stmt.innerLimit, escalations = 0; ; escalations++) {
       const batch = await attempt({ indexWalk: true }, innerLimit);
       if (!batch || batch.candidatePool < innerLimit) break;
       if (batch.rows.length >= limit) {
         recordSearchArmSuccess('vector');
         return batch.rows;
       }
-      if ((batch.eligiblePool ?? batch.candidatePool) < limit || escalations >= INDEX_WALK_ESCALATIONS) break;
+      const nextInnerLimit = Math.min(innerLimit * INDEX_WALK_WIDEN_FACTOR, POOL_MAX_SCAN_TUPLES);
+      if (
+        (batch.eligiblePool ?? batch.candidatePool) < limit ||
+        escalations >= INDEX_WALK_ESCALATIONS ||
+        nextInnerLimit <= innerLimit
+      ) break;
+      innerLimit = nextInnerLimit;
     }
   }
   if (stmt.scopeScanSql) {
@@ -172,7 +196,7 @@ export async function searchVectorPool(
     }
   } catch (error) {
     if (engine !== 'postgres' || (error as { code?: string }).code !== '57014') {
-      recordSearchArmStatus('vector', (error as { code?: string }).code === '57014' ? 'timeout' : 'error');
+      recordSearchArmStatus('vector', isTimeoutError(error) ? 'timeout' : 'error');
       throw error;
     }
     reason = 'deadline';

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { INDEX_WALK_ESCALATIONS, POOL_MAX_SCAN_TUPLES, readVectorPool, searchIndexWalk, searchVectorPool, type VectorPoolAttempt, type VectorPoolBatch } from '../../src/core/search/vector-pool.ts';
+import { INDEX_WALK_ATTEMPT_BUDGET_MS, INDEX_WALK_ESCALATIONS, indexWalkMaxScanTuples, POOL_MAX_SCAN_TUPLES, readVectorPool, searchIndexWalk, searchVectorPool, type VectorPoolAttempt, type VectorPoolBatch } from '../../src/core/search/vector-pool.ts';
 import { supportsHnswIterativeScan } from '../../src/core/vector-index.ts';
 import type { SearchOpts } from '../../src/core/types.ts';
 
@@ -241,5 +241,47 @@ describe('first attempts: index walk, then scope scan', () => {
     const timedOut = await run({ indexWalkSql: 'w', scopeScanSql: 's' }, { walk: timeout(), scan: timeout() });
     expect(timedOut).toMatchObject({ result: null, kinds: ['walk', 'scan'] });
     await expect(run({ scopeScanSql: 's' }, { scan: new Error('boom') })).rejects.toThrow('boom');
+  });
+
+  test('indexWalkMaxScanTuples caps escalated narrow-scope tuple budgets at POOL_MAX_SCAN_TUPLES (GST-7032)', async () => {
+    expect(indexWalkMaxScanTuples(100, 50)).toBe(5_000);
+    expect(indexWalkMaxScanTuples(250, 2)).toBe(2_000);
+    expect(indexWalkMaxScanTuples(1_000, 50)).toBe(POOL_MAX_SCAN_TUPLES);
+    expect(indexWalkMaxScanTuples(4_000, 50)).toBe(POOL_MAX_SCAN_TUPLES);
+    const seenMaxTuples: number[] = [];
+    const result = await searchIndexWalk({ indexWalkSql: 'w', innerLimit: 250, indexWalkOverfetch: 50 }, 50, async attempt => {
+      seenMaxTuples.push(attempt.maxScanTuples);
+      return { rows: rows(attempt.innerLimit === 4_000 ? 50 : 20), candidatePool: attempt.innerLimit, eligiblePool: attempt.innerLimit };
+    });
+    expect(result).toHaveLength(50);
+    expect(seenMaxTuples).toEqual([12_500, POOL_MAX_SCAN_TUPLES, POOL_MAX_SCAN_TUPLES]);
+
+    // Deep-offset walks clamp widened innerLimit at POOL_MAX_SCAN_TUPLES and stop once capped.
+    const deepWindows: number[] = [];
+    const deepRes = await searchIndexWalk({ indexWalkSql: 'w', innerLimit: 6_000, indexWalkOverfetch: 2 }, 50, async attempt => {
+      deepWindows.push(attempt.innerLimit);
+      return { rows: rows(20), candidatePool: attempt.innerLimit, eligiblePool: attempt.innerLimit };
+    });
+    expect(deepRes).toBeNull();
+    expect(deepWindows).toEqual([6_000, POOL_MAX_SCAN_TUPLES]);
+  });
+
+  test('under contention, a slow underfilled walk still widens within the 2 s budget instead of spilling early to the pool (GST-7032)', async () => {
+    expect(INDEX_WALK_ATTEMPT_BUDGET_MS).toBe(2_000);
+    const origNow = performance.now;
+    let fakeNow = 10_000;
+    performance.now = () => fakeNow;
+    try {
+      const windows: number[] = [];
+      const res = await searchIndexWalk({ indexWalkSql: 'w', innerLimit: 250, indexWalkOverfetch: 10 }, 50, async attempt => {
+        windows.push(attempt.innerLimit);
+        fakeNow += 600;
+        return { rows: rows(attempt.innerLimit >= 1_000 ? 50 : 42), candidatePool: attempt.innerLimit, eligiblePool: attempt.innerLimit };
+      });
+      expect(res).toHaveLength(50);
+      expect(windows).toEqual([250, 1_000]);
+    } finally {
+      performance.now = origNow;
+    }
   });
 });
