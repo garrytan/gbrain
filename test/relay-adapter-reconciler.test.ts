@@ -93,6 +93,7 @@ describe('readGHomeResolvedFile fail-closed safety', () => {
             decision: 'yes',
             resolved_at: '2026-12-07T20:00:00.000Z',
             decision_synced: false,
+            // expiry-clock-ok: pure resolved.json schema parser fixture, never compared to wall clock
             undoable_until: '2026-12-07T20:10:00.000Z',
           },
         },
