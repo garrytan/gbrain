@@ -1459,9 +1459,13 @@ describe.skipIf(SKIP_SUBPROCESS)('CLI behind-schema preview / dry-run no-migrati
 
       // Live read-only serve connects carry allowAuditLog:true (without oneShotRead), recordAccessRead writes through it, and strict read-only stays monotonic.
       expect(withCliReadOnlyConnectOpts(undefined, 'serve', ['--access', 'read-only'], false, 'postgres')).toEqual({ readOnly: true, probeOnly: true, allowAuditLog: true });
-      const strictRo = createReadOnlyEngine(fakeBase, 'test:strict');
-      expect(allowsAuditLog(strictRo)).toBe(false);
-      expect(allowsAuditLog(createReadOnlyEngine(strictRo, 'test:rewrap', { allowAuditLog: true }))).toBe(false);
+      const outerHits: string[] = [];
+      const strictRo = createReadOnlyEngine({ ...fakeBase, reconnect: async () => {}, closeRetainingLock: async () => null } as unknown as BrainEngine, 'test:strict', { noDisconnect: true, allowAuditLog: true, onViolation: e => outerHits.push(e.member) });
+      const narrowed = createReadOnlyEngine(strictRo, 'test:narrow');
+      expect([allowsAuditLog(narrowed), allowsAuditLog(createReadOnlyEngine(narrowed, 'test:rewrap', { allowAuditLog: true })), classifyReadOnlyEngineMember('closeRetainingLock')]).toEqual([false, false, 'blocked']);
+      expect(() => (narrowed as unknown as { reconnect(): unknown }).reconnect()).toThrow(ReadOnlyEngineViolationError);
+      expect(() => (narrowed as unknown as { closeRetainingLock(): unknown }).closeRetainingLock()).toThrow(ReadOnlyEngineViolationError);
+      expect(outerHits).toEqual(['reconnect', 'closeRetainingLock']);
       const auditServeCount = await withDb(async e => {
         const roServe = createReadOnlyEngine(e, 'mcp:stdio:read-only', { allowAuditLog: true });
         recordAccessRead(roServe, { member: 'alice-example', transport: 'stdio', operation: 'get_page', page_ids: [1], audience: null, result_code: 'ok' });

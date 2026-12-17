@@ -119,7 +119,6 @@ const SAFE_LIFECYCLE_MEMBERS: ReadonlySet<string> = new Set([
   'reconnect',
   'registerBeforeDisconnect',
   'onCheckout',
-  'closeRetainingLock',
   'holdsDatastoreLock',
   'batchRetry',
   'beginSnapshotRead',
@@ -643,9 +642,14 @@ export function createReadOnlyEngine(
     (existingMeta?.opts?.noDisconnect === true) === noDisconnect
   ) return engine;
   const base = unwrapReadOnlyEngine(engine);
-  const normalizedOpts: ReadOnlyEngineOptions | undefined = (opts?.onViolation || allowApproval || allowAudit || noDisconnect)
+  const outerOnViolation = existingMeta?.opts?.onViolation;
+  const innerOnViolation = opts?.onViolation;
+  const onViolation = outerOnViolation && innerOnViolation
+    ? (err: ReadOnlyEngineViolationError) => { outerOnViolation(err); innerOnViolation(err); }
+    : innerOnViolation ?? outerOnViolation;
+  const normalizedOpts: ReadOnlyEngineOptions | undefined = (onViolation || allowApproval || allowAudit || noDisconnect)
     ? {
-        ...(opts?.onViolation ? { onViolation: opts.onViolation } : {}),
+        ...(onViolation ? { onViolation } : {}),
         ...(allowApproval ? { allowPreviewApprovalWrite: true } : {}),
         ...(allowAudit ? { allowAuditLog: true } : {}),
         ...(noDisconnect ? { noDisconnect: true } : {}),
@@ -671,6 +675,7 @@ export function createReadOnlyEngine(
       if (prop === 'then') return undefined;
       if (typeof prop === 'symbol') return Reflect.get(target, prop, target);
       if (prop === 'disconnect' && noDisconnect) return async () => {};
+      if (prop === 'reconnect' && noDisconnect) return () => fail('reconnect', reason, normalizedOpts, 'reconnect is disallowed on a borrowed read-only engine');
 
       if (prop === 'connectionManager') {
         const cm = Reflect.get(target, prop, target);
