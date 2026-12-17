@@ -910,4 +910,82 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
     expect(gathered.graphSlugs).not.toContain('notes/old-2025');
     expect(gathered.graphSlugs).not.toContain('notes/future-2026');
   });
+
+  test('14. GBEV-3 smoke fix: governing-state "as of <date>" with --until promotes active-as-of-cutoff revision and demotes older predecessor while explicit prior-version and unbounded as-of stay preserved', async () => {
+    await putSealedPage(
+      'ops/asof-v1',
+      'As-Of Governing Rate V1',
+      'Unique token obsidian-asof-612 governing settlement rate is 4% effective January 2026.',
+      { date: '2026-01-05T00:00:00Z' },
+    );
+    await putSealedPage(
+      'ops/asof-v2',
+      'As-Of Governing Rate V2',
+      'Updated governing settlement rate is 7% effective February 2026.',
+      { date: '2026-02-10T00:00:00Z' },
+    );
+    await putSealedPage(
+      'ops/asof-v3',
+      'As-Of Governing Rate V3',
+      'Future governing settlement rate is 11% effective April 2026.',
+      { date: '2026-04-15T00:00:00Z' },
+    );
+    await engine.addLink('ops/asof-v2', 'ops/asof-v1', 'supersedes v1', 'supersedes', 'frontmatter', 'ops/asof-v2');
+    await engine.addLink('ops/asof-v3', 'ops/asof-v2', 'supersedes v2', 'supersedes', 'frontmatter', 'ops/asof-v3');
+
+    // Governing-state "as of March 2026" WITH --until 2026-03-31: promotes v2 to Rank #1, demotes v1, excludes v3
+    const asOfCut = await hybridSearch(engine, 'What was the obsidian-asof-612 governing settlement rate as of March 2026?', {
+      limit: 5,
+      until: '2026-03-31',
+      useCache: false,
+      supersessionPromote: true,
+      _embeddingOptedOut: true,
+    });
+    expect(asOfCut[0]?.slug).toBe('ops/asof-v2');
+    expect(asOfCut[0]?.supersession_promoted_from).toBe('ops/asof-v1');
+    expect(asOfCut[0]?.supersession_tag?.startsWith('[ACTIVE, supersedes ')).toBe(true);
+    expect(asOfCut.some((r) => r.slug === 'ops/asof-v3')).toBe(false);
+    const v1Cut = asOfCut.find((r) => r.slug === 'ops/asof-v1');
+    expect(v1Cut?.superseded).toBe(true);
+    expect(v1Cut?.superseded_by).toBe('ops/asof-v2');
+    expect(v1Cut?.supersede_penalty).toBeLessThan(1);
+
+    // Explicit prior-version query WITH --until STILL preserves predecessor without demotion
+    const priorCut = await hybridSearch(engine, 'What was the original policy for obsidian-asof-612 as of March 2026?', {
+      limit: 5,
+      until: '2026-03-31',
+      useCache: false,
+      supersessionPromote: true,
+      _embeddingOptedOut: true,
+    });
+    expect(priorCut[0]?.slug).toBe('ops/asof-v1');
+    expect(priorCut[0]?.supersede_penalty).toBeUndefined();
+
+    // Paired COO Ruling 259136465310277632 chronology query: "how did X change over time" retains historical sequence + sources without demoting predecessor
+    const changeOverTime = await hybridSearch(engine, 'How did the obsidian-asof-612 governing settlement rate change over time?', {
+      limit: 5,
+      until: '2026-03-31',
+      useCache: false,
+      supersessionPromote: true,
+      _embeddingOptedOut: true,
+    });
+    const histV1 = changeOverTime.find((r) => r.slug === 'ops/asof-v1');
+    const histV2 = changeOverTime.find((r) => r.slug === 'ops/asof-v2');
+    expect(histV1).toBeDefined();
+    expect(histV2).toBeDefined();
+    expect(histV1?.supersede_penalty).toBeUndefined();
+    expect(histV1?.superseded_by).toBe('ops/asof-v2');
+    expect(changeOverTime.some((r) => r.slug === 'ops/asof-v3')).toBe(false);
+
+    // Unbounded "as of March 2026" WITHOUT --until does NOT promote April v3 or demote v1
+    const unboundedAsOf = await hybridSearch(engine, 'What was the obsidian-asof-612 governing settlement rate as of March 2026?', {
+      limit: 5,
+      useCache: false,
+      supersessionPromote: true,
+      _embeddingOptedOut: true,
+    });
+    expect(unboundedAsOf[0]?.slug).toBe('ops/asof-v1');
+    expect(unboundedAsOf[0]?.supersede_penalty).toBeUndefined();
+    expect(unboundedAsOf.find((r) => r.slug === 'ops/asof-v3')?.supersession_promoted_from).toBeUndefined();
+  });
 });

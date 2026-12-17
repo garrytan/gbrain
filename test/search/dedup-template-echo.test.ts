@@ -103,4 +103,79 @@ describe('XMEMORY-283180 Arm 3: veto-guarded cross-page repeated-template echo c
     const out = collapseRepeatedTemplateEchoes([promoted, active, superseded]);
     expect(out.map((r) => r.slug)).toEqual(['notes/promoted', 'notes/active', 'notes/old']);
   });
+
+  test('GBEV-3 smoke fix: strips only generic leading log-envelope timestamps/sequence counters while preserving strict NC-2 body veto', () => {
+    const body = 'Routine heartbeat telemetry-collector scrape-window-ms ok status=200 for cluster-west.';
+    const bracketLogs = Array.from({ length: 10 }, (_, i) =>
+      mkRow(
+        i + 1,
+        `logs/cf22-${String(i + 1).padStart(2, '0')}`,
+        `[2026-01-${String(i + 1).padStart(2, '0')}T09:00:00Z] Log #${i + 1}: ${body}`,
+        0.95 - i * 0.01,
+      ),
+    );
+    const collapsedBracket = collapseRepeatedTemplateEchoes(bracketLogs);
+    expect(collapsedBracket.length).toBe(1);
+    expect(collapsedBracket[0]?.slug).toBe('logs/cf22-01');
+    expect(collapsedBracket[0]?.collapsed?.length).toBe(9);
+    expect(collapsedBracket[0]?.collapsed?.every((c) => c.reason === 'echo')).toBe(true);
+
+    // Markdown log-heading envelope + inline date/entry prefix variants also collapse cleanly
+    const headingLogs = [
+      mkRow(20, 'logs/h-1', '# Daily Sync Log 2026-01-02 #1\n\nQuarterly partner payout rate is 5% for enterprise accounts.', 0.9),
+      mkRow(21, 'logs/h-2', '# Daily Sync Log 2026-01-03 #2\n\nQuarterly partner payout rate is 5% for enterprise accounts.', 0.89),
+      mkRow(22, 'logs/h-3', '# Daily Sync Log (2026-01-04) — Run #3\n\nQuarterly partner payout rate is 5% for enterprise accounts.', 0.88),
+    ];
+    const collapsedHeading = collapseRepeatedTemplateEchoes(headingLogs);
+    expect(collapsedHeading.length).toBe(1);
+    expect(collapsedHeading[0]?.collapsed?.map((c) => c.slug)).toEqual(['logs/h-2', 'logs/h-3']);
+
+    const pipeLogs = [
+      mkRow(30, 'logs/p-1', '2026-01-02 | Entry #14 — Acme enterprise payout rate is 5% per quarter.', 0.9),
+      mkRow(31, 'logs/p-2', '2026-01-05 | Entry #15 — Acme enterprise payout rate is 5% per quarter.', 0.89),
+    ];
+    expect(collapseRepeatedTemplateEchoes(pipeLogs).length).toBe(1);
+
+    // Strict NC-2 controls: NEVER strip substantive body claims, prose-leading dates, or domain-named headings
+    const mustNotCollapse: Array<[string, string, string]> = [
+      [
+        'log-envelope-with-body-number-change',
+        '[2026-01-02T09:00:00Z] Log #1: Quarterly partner payout rate is 5% for enterprise accounts.',
+        '[2026-01-03T09:00:00Z] Log #2: Quarterly partner payout rate is 8% for enterprise accounts.',
+      ],
+      [
+        'log-envelope-with-body-date-change',
+        '[2026-01-02] Run #1: Contract renewal is scheduled for 2026-04-10 across regions.',
+        '[2026-01-03] Run #2: Contract renewal is scheduled for 2026-05-10 across regions.',
+      ],
+      [
+        'log-envelope-with-body-entity-change',
+        '[2026-01-02] Entry #1: Regional escalation owner is Marcus for enterprise onboarding.',
+        '[2026-01-03] Entry #2: Regional escalation owner is Nadia for enterprise onboarding.',
+      ],
+      [
+        'prose-leading-date-without-envelope-delimiter',
+        '2026-01-14 is the migration cutover date for primary cluster workers.',
+        '2026-02-14 is the migration cutover date for primary cluster workers.',
+      ],
+      [
+        'domain-policy-heading-numbers',
+        '# Policy #1\n\nQuarterly partner payout rate is 5% for enterprise accounts.',
+        '# Policy #2\n\nQuarterly partner payout rate is 5% for enterprise accounts.',
+      ],
+      [
+        'distinct-log-domain-headings',
+        '# Billing Log 2026-01-02 #1\n\nQuarterly partner payout rate is 5% for enterprise accounts.',
+        '# Security Log 2026-01-02 #1\n\nQuarterly partner payout rate is 5% for enterprise accounts.',
+      ],
+    ];
+    for (const [label, a, b] of mustNotCollapse) {
+      const out = collapseRepeatedTemplateEchoes([
+        mkRow(100, `notes/${label}-a`, a, 0.9),
+        mkRow(101, `notes/${label}-b`, b, 0.89),
+      ]);
+      expect(out.length, `NC-2 pair '${label}' must NOT collapse`).toBe(2);
+      expect(out[0]?.collapsed, `NC-2 pair '${label}' must have no collapsed ref`).toBeUndefined();
+    }
+  });
 });

@@ -128,10 +128,10 @@ const HYBRID_NAMED = [
   'z-after 0.5150 alias_resolved_boost=1.05',
   'n-timeline 0.5078',
   't-auto 0.4866 status="unverified" unverified=true',
-  's-new 0.4844',
   'u-dated 0.4828',
   't-flagged 0.4792 content_flag={"reason":"spam","detail":"x"}',
   'r-target 0.4649 collapsed=[{"slug":"r-stub","source_id":"default","reason":"redirect"}] status="verified"',
+  's-new 0.4715',
   'z-gen 0.2471 provenance="generated" generated_demotion=0.5',
   'e-person 0.1913',
 ];
@@ -147,9 +147,9 @@ const HYBRID_NAMED_PRIVATE_ALL_STAGES = [
   'z-after 0.6695 alias_resolved_boost=1.05 recency_boost=1.3',
   'n-timeline 0.6601 recency_boost=1.3',
   't-auto 0.6325 recency_boost=1.3 status="unverified" unverified=true',
-  's-new 0.6298 recency_boost=1.3',
   't-flagged 0.6229 recency_boost=1.3 content_flag={"reason":"spam","detail":"x"}',
   'r-target 0.6044 collapsed=[{"slug":"r-stub","source_id":"default","reason":"redirect"}] recency_boost=1.3 status="verified"',
+  's-new 0.6130 recency_boost=1.3',
   'e-person 0.2521 recency_boost=1.3',
 ];
 
@@ -161,10 +161,10 @@ const HYBRID_NAMED_PRIVATE = [
   'z-after 0.5150 alias_resolved_boost=1.05',
   'n-timeline 0.5078',
   't-auto 0.4866 status=\"unverified\" unverified=true',
-  's-new 0.4844',
   'u-dated 0.4828',
   't-flagged 0.4792 content_flag={\"reason\":\"spam\",\"detail\":\"x\"}',
   'r-target 0.4649 collapsed=[{\"slug\":\"r-stub\",\"source_id\":\"default\",\"reason\":\"redirect\"}] status=\"verified\"',
+  's-new 0.4715',
   'e-person 0.1939',
 ];
 const STAGES_WITHOUT_DATED = [
@@ -176,7 +176,7 @@ const STAGES_WITHOUT_DATED = [
   't-auto 1.1202 recency_boost=1.3',
   't-flagged 1.1177 recency_boost=1.3',
   'r-stub 1.1138 recency_boost=1.3',
-  's-new 1.1498 recency_boost=1.3',
+  's-new 1.1123 recency_boost=1.3',
   's-old 0.5749 superseded_by="s-new" backlink_count=1 recency_boost=1.3',
   'r-target 1.1098 recency_boost=1.3',
   'zorbit 1.1476 backlink_count=1 recency_boost=1.3',

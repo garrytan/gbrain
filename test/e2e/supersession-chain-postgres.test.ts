@@ -273,6 +273,55 @@ run('GST-6937 Track B (Postgres 16 E2E + EXPLAIN plan proof)', () => {
       expect(pgGather.graphSlugs).toContain('notes/pg-win-2026');
       expect(pgGather.graphSlugs).not.toContain('notes/pg-old-2025');
       expect(pgGather.graphSlugs).not.toContain('notes/pg-fut-2026');
+
+      // GBEV-3 smoke fix #1 on PG16: governing-state "as of <date>" with --until promotes active-as-of-cutoff revision & demotes predecessor
+      await importFromContent(engine, 'notes/pg-asof-v1', dated('2026-01-05', '# PG AsOf V1\n\nToken pgasof731 governing rate is 4%.'), { noEmbed: true });
+      await importFromContent(engine, 'notes/pg-asof-v2', dated('2026-02-10', '# PG AsOf V2\n\nUpdated governing rate is 7%.'), { noEmbed: true });
+      await importFromContent(engine, 'notes/pg-asof-v3', dated('2026-04-15', '# PG AsOf V3\n\nFuture governing rate is 11%.'), { noEmbed: true });
+      await engine.addLink('notes/pg-asof-v2', 'notes/pg-asof-v1', '', 'supersedes', 'frontmatter', 'notes/pg-asof-v2');
+      await engine.addLink('notes/pg-asof-v3', 'notes/pg-asof-v2', '', 'supersedes', 'frontmatter', 'notes/pg-asof-v3');
+      const pgAsOf = await hybridSearch(engine, 'What was the pgasof731 governing rate as of March 2026?', {
+        limit: 5,
+        until: '2026-03-31',
+        useCache: false,
+        supersessionPromote: true,
+        _embeddingOptedOut: true,
+      });
+      expect(pgAsOf[0]?.slug).toBe('notes/pg-asof-v2');
+      expect(pgAsOf[0]?.supersession_promoted_from).toBe('notes/pg-asof-v1');
+      expect(pgAsOf.some((r) => r.slug === 'notes/pg-asof-v3')).toBe(false);
+      expect(pgAsOf.find((r) => r.slug === 'notes/pg-asof-v1')?.supersede_penalty).toBeLessThan(1);
+
+      // Paired COO Ruling 259136465310277632 chronology query on PG16: "how did X change over time" retains both v1 & v2 without predecessor demotion
+      const pgAsOfHist = await hybridSearch(engine, 'How did the pgasof731 governing rate change over time?', {
+        limit: 5,
+        until: '2026-03-31',
+        useCache: false,
+        supersessionPromote: true,
+        _embeddingOptedOut: true,
+      });
+      expect(pgAsOfHist.find((r) => r.slug === 'notes/pg-asof-v1')).toBeDefined();
+      expect(pgAsOfHist.find((r) => r.slug === 'notes/pg-asof-v2')).toBeDefined();
+      expect(pgAsOfHist.find((r) => r.slug === 'notes/pg-asof-v1')?.supersede_penalty).toBeUndefined();
+      expect(pgAsOfHist.some((r) => r.slug === 'notes/pg-asof-v3')).toBe(false);
+
+      // GBEV-3 smoke fix #2 on PG16: recurring logs differing only in leading log-envelope timestamps/sequence counters collapse with citations preserved
+      const logBody = 'Routine telemetry pglogcf22 scrape-window-ms ok status=200 for cluster-west.';
+      for (let i = 1; i <= 6; i++) {
+        const day = String(i + 1).padStart(2, '0');
+        await importFromContent(engine, `notes/pg-cf22-${i}`, dated(`2026-01-${day}`, `[2026-01-${day}T09:00:00Z] Log #${i}: ${logBody}`), { noEmbed: true });
+      }
+      await importFromContent(engine, 'notes/pg-cf22-distinct', dated('2026-01-09', '[2026-01-09T09:00:00Z] Log #7: Routine telemetry pglogcf22 scrape-window-ms ok status=503 for cluster-west.'), { noEmbed: true });
+      const pgLogs = await hybridSearch(engine, 'pglogcf22 scrape-window-ms', {
+        limit: 10,
+        useCache: false,
+        supersessionPromote: true,
+        _embeddingOptedOut: true,
+      });
+      const logRep = pgLogs.find((r) => r.slug.startsWith('notes/pg-cf22-') && r.slug !== 'notes/pg-cf22-distinct');
+      expect(logRep).toBeDefined();
+      expect(logRep?.collapsed?.filter((c) => c.reason === 'echo').length).toBe(5);
+      expect(pgLogs.some((r) => r.slug === 'notes/pg-cf22-distinct')).toBe(true);
     } finally {
       await engine.setConfig('search.supersession_promote', 'false');
     }

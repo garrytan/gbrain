@@ -317,6 +317,67 @@ const MIN_ECHO_CONTENT_TOKENS = 4;
 const ECHO_TOKEN_RE = /[\p{L}\p{N}%$€£¥+._/-]+/gu;
 const EDGE_PUNCT_RE = /^[._/-]+|[._/-]+$/g;
 
+const LOG_ENVELOPE_ISO_CORE =
+  '\\d{4}-\\d{2}-\\d{2}(?:[T\\s]\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?(?:\\s*(?:Z|[+-]\\d{2}:?\\d{2}|UTC))?)?';
+const LOG_ENVELOPE_WORD =
+  '(?:seq|sequence|run|entry|log|sample|heartbeat|tick|check|digest|sync|snapshot|poll|probe|cycle|iter|iteration|event|msg|message|echo|note|report|record|day|week|session|turn)';
+const LEADING_ENVELOPE_PATTERNS: readonly RegExp[] = [
+  // Labeled metadata timestamp line/prefix: "Date: 2026-01-02...", "Timestamp: ..."
+  new RegExp(`^\\s*(?:date|timestamp|time|logged|recorded|at)\\s*:\\s*${LOG_ENVELOPE_ISO_CORE}(?:\\s*[-–—:|•,]\\s*|\\s*\\r?\\n\\s*|\\s+)`, 'i'),
+  // Bracketed or parenthesized ISO date/timestamp: "[2026-01-02T09:00:00Z]", "(2026-01-02)"
+  new RegExp(`^\\s*[\\[\\(]\\s*${LOG_ENVELOPE_ISO_CORE}\\s*[\\]\\)](?:\\s*[-–—:|•,]\\s*|\\s*\\r?\\n\\s*|\\s+)`, 'i'),
+  // Bare full ISO datetime with time component: "2026-01-02T09:00:00Z ..."
+  new RegExp(`^\\s*\\d{4}-\\d{2}-\\d{2}[T\\s]\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d+)?)?(?:\\s*(?:Z|[+-]\\d{2}:?\\d{2}|UTC))?(?:\\s*[-–—:|•,]\\s*|\\s*\\r?\\n\\s*|\\s+)`, 'i'),
+  // Bare ISO date ONLY when followed by an explicit log-envelope delimiter (never plain prose like "2026-01-14 is ...")
+  new RegExp(`^\\s*\\d{4}-\\d{2}-\\d{2}(?:\\s*[-–—:|•]\\s*|\\s*\\r?\\n\\s*)`),
+  // Bracketed/parenthesized or bare leading sequence counter: "[#12]", "Log #12:", "Run #3 —", "Entry 14 |"
+  new RegExp(`^\\s*(?:[\\[\\(]\\s*)?(?:#\\s*\\d+|${LOG_ENVELOPE_WORD}\\s*(?:#|[:=_-]\\s*|\\s+#?)\\d+)(?:\\s*[\\]\\)])?(?:\\s*[-–—:|•,]\\s*|\\s*\\r?\\n\\s*|\\s+)`, 'i'),
+];
+const HEADING_LINE_RE = /^(\s*#{1,3}\s+)([^\r\n]+)(\r?\n[\s\S]+)$/;
+const HEADING_ENVELOPE_WORD_RE = new RegExp(`\\b${LOG_ENVELOPE_WORD}\\b`, 'i');
+const HEADING_DATE_RE = new RegExp(`(?:\\s*[-–—:|•]\\s*)?[\\[\\(]?\\s*${LOG_ENVELOPE_ISO_CORE}\\s*[\\]\\)]?`, 'gi');
+const HEADING_DELIM_SEQ_RE = new RegExp(`(?:\\s*[-–—:|•]\\s*|[\\[\\(]\\s*)${LOG_ENVELOPE_WORD}(?:\\s*#?\\s*|\\s*[:=_-]\\s*)\\d+\\s*[\\]\\)]?`, 'gi');
+const HEADING_SEQ_RE = new RegExp(`(?:\\s*[-–—:|•]\\s*)?[\\[\\(]?\\s*(?:#\\s*\\d+|(${LOG_ENVELOPE_WORD})(?:\\s*#?\\s*|\\s*[:=_-]\\s*)\\d+)\\s*[\\]\\)]?`, 'gi');
+
+/**
+ * Strip ONLY generic leading log-envelope timestamp/sequence metadata before
+ * echo comparison, leaving all substantive body claims, dates, numbers,
+ * entities, and domain headings intact for strict `claimsDivergeWithVeto`.
+ */
+function stripLeadingLogEnvelope(text: string): string {
+  if (!text) return '';
+  let cur = text.normalize('NFKC');
+  const hMatch = HEADING_LINE_RE.exec(cur);
+  if (hMatch && HEADING_ENVELOPE_WORD_RE.test(hMatch[2]!)) {
+    const cleanedTitle = hMatch[2]!
+      .replace(HEADING_DATE_RE, ' ')
+      .replace(HEADING_DELIM_SEQ_RE, ' ')
+      .replace(HEADING_SEQ_RE, (_m, word?: string) => (word ? ` ${word} ` : ' '))
+      .replace(/[-–—:|•]+$/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    if (cleanedTitle) {
+      cur = `${hMatch[1]}${cleanedTitle}${hMatch[3]}`;
+    }
+  }
+  for (let i = 0; i < 6; i++) {
+    let matched = false;
+    for (const re of LEADING_ENVELOPE_PATTERNS) {
+      const next = cur.replace(re, '');
+      if (next !== cur) {
+        cur = next;
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) break;
+  }
+  const trimmed = cur.trim();
+  const remaining = trimmed.toLowerCase().match(ECHO_TOKEN_RE);
+  if (!remaining || remaining.length < MIN_ECHO_CONTENT_TOKENS) return text;
+  return trimmed;
+}
+
 /**
  * Canonical sorted set of lowercased substantive (non-stopword) tokens for a
  * chunk. Returns null when fewer than MIN_ECHO_CONTENT_TOKENS remain so tiny
@@ -363,8 +424,9 @@ function appendEchoRefs(rep: SearchResult, folded: SearchResult): void {
 
 /**
  * Safe cross-page repeated-template echo collapse (XMEMORY-283180 Arm 3):
- * collapses cross-page chunks ONLY when substantive content tokens match AND
- * `claimsDivergeWithVeto(..., { mode: 'on' })` confirms zero distinct claims
+ * strips only generic leading log-envelope timestamp/sequence metadata before
+ * matching substantive content tokens and running strict
+ * `claimsDivergeWithVeto(..., { mode: 'on' })` so zero distinct body claims
  * are lost (negation, number, date, symbol/operator, structural, proper noun).
  * Preserves every collapsed page citation on the representative's `collapsed`
  * array with `reason: 'echo'`.
@@ -372,13 +434,16 @@ function appendEchoRefs(rep: SearchResult, folded: SearchResult): void {
 export function collapseRepeatedTemplateEchoes(results: readonly SearchResult[]): SearchResult[] {
   if (results.length <= 1) return [...results];
   const kept: SearchResult[] = [];
+  const keptNormalized: string[] = [];
   const cloned = new Set<number>();
   const buckets = new Map<string, number[]>();
 
   for (const r of results) {
-    const fp = substantiveEchoFingerprint(r.chunk_text || '');
+    const normalized = stripLeadingLogEnvelope(r.chunk_text || '');
+    const fp = substantiveEchoFingerprint(normalized);
     if (!fp) {
       kept.push(r);
+      keptNormalized.push(normalized);
       continue;
     }
     const rKey = pageKey(r);
@@ -389,7 +454,7 @@ export function collapseRepeatedTemplateEchoes(results: readonly SearchResult[])
         const rep = kept[idx]!;
         if (pageKey(rep) === rKey) continue;
         if (!echoStatesCompatible(rep, r)) continue;
-        if (claimsDivergeWithVeto(rep.chunk_text, r.chunk_text, { mode: 'on' })) continue;
+        if (claimsDivergeWithVeto(keptNormalized[idx]!, normalized, { mode: 'on' })) continue;
         matchedIdx = idx;
         break;
       }
@@ -404,6 +469,7 @@ export function collapseRepeatedTemplateEchoes(results: readonly SearchResult[])
     }
     const idx = kept.length;
     kept.push(r);
+    keptNormalized.push(normalized);
     if (bucket) bucket.push(idx);
     else buckets.set(fp, [idx]);
   }

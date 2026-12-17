@@ -84,6 +84,18 @@ export function isChangeHistoryQuery(query: string | undefined): boolean {
 }
 
 /**
+ * Explicit prior/original-version predicate (excludes governing-state `as of`
+ * cutoffs, which stay eligible for bounded promotion/demotion whenever
+ * `beforeDate`/`--until` constrains the temporal horizon).
+ */
+function isExplicitPriorVersionQuery(query: string | undefined): boolean {
+  if (!query) return false;
+  const q = query.trim();
+  if (!q) return false;
+  return HISTORICAL_ARTIFACT_RE.test(q) || HISTORICAL_STATE_RE.test(q);
+}
+
+/**
  * Narrow historical-version-state predicate replacing broad `hasHistoryCue`.
  * Returns true ONLY when the query explicitly asks for an older/superseded
  * version or past point-in-time state — never on ordinary current queries
@@ -954,10 +966,17 @@ export async function readSupersessionForPostFusion(
   const useLegacy = usesLegacySupersedingSlugs(engine);
   const rollbackOff = opts.promoteEnabled !== true;
   const isChangeHistory = !rollbackOff && isChangeHistoryQuery(opts.query);
-  const isHistorical = !rollbackOff && !isChangeHistory && isHistoricalVersionQuery(opts.query);
+  const isExplicitPrior = !rollbackOff && !isChangeHistory && isExplicitPriorVersionQuery(opts.query);
+  const hasTemporalCutoff = Boolean(effectivePolicy?.beforeDate);
+  // Governing-state "as of <date>" queries with an active beforeDate/--until cutoff MUST keep
+  // bounded promotion and predecessor demotion active so the revision active at the cutoff
+  // outranks older superseded predecessors; only explicit prior-version, change-history, or
+  // unbounded as-of queries suppress promotion/demotion.
+  const isUnboundedAsOf = !rollbackOff && !isChangeHistory && !isExplicitPrior && !hasTemporalCutoff && HISTORICAL_AS_OF_RE.test(opts.query?.trim() ?? '');
+  const isHistorical = isExplicitPrior || isUnboundedAsOf;
   // Promote identically regardless of offset so slice(offset, offset + limit) stays pagination-consistent
   // (no skipped or duplicated rows between page 1 and page 2+); skip only on keyless anyWordFill held-row passes
-  // or explicit point-in-time old-version queries (change-history queries still hydrate the replacement so BOTH survive).
+  // or explicit prior-version / unbounded as-of queries (change-history queries still hydrate the replacement so BOTH survive).
   const promoteEligible =
     !useLegacy &&
     !rollbackOff &&
