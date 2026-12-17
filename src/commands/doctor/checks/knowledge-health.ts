@@ -597,23 +597,35 @@ async function persistentWriterContention(engine: ReturnType<typeof connectedEng
   if (sourceIds !== null && sourceIds.length === 0) return [];
   try {
     return await engine.executeRaw<{ source_id: string; n: number; oldest: string | Date }>(
-      `SELECT l.source_id, COUNT(*)::int AS n, MIN(l.created_at) AS oldest
-         FROM ingest_log l
-        WHERE l.source_type = 'facts:absorb'
-          AND l.created_at >= now() - INTERVAL '24 hours'
-          AND split_part(l.summary, ':', 1) = $1
-          ${sourceIds !== null ? 'AND l.source_id = ANY($2::text[])' : ''}
-          AND NOT EXISTS (
-            SELECT 1 FROM minion_jobs j
-             WHERE j.name = 'facts-absorb' AND j.status = 'completed' AND j.finished_at >= l.created_at
-               AND COALESCE(j.result->>'skipped', '') = ''
-               AND COALESCE(j.result->>'skipped_reason', '') = ''
-               AND CASE WHEN jsonb_typeof(j.result->'refused') = 'array' THEN jsonb_array_length(j.result->'refused') = 0 ELSE true END
-               AND CASE WHEN jsonb_typeof(j.result->'fence_refused') = 'number' THEN (j.result->>'fence_refused')::numeric = 0 ELSE true END
-               AND j.data->>'slug' = l.source_ref AND COALESCE(j.data->>'sourceId', 'default') = l.source_id)
-        GROUP BY l.source_id
-       HAVING COUNT(*) > 10 OR MIN(l.created_at) < now() - INTERVAL '1 hour'
-        ORDER BY l.source_id`,
+      // One pass and a window per (page, source), over the completed jobs that finished after the oldest deferral. As a
+      // NOT EXISTS this planned a nested loop (the completed rows are estimated at one) that re-read them per deferral.
+      `WITH deferred AS (
+         SELECT l.source_id, l.source_ref AS slug, l.created_at
+           FROM ingest_log l
+          WHERE l.source_type = 'facts:absorb'
+            AND l.created_at >= now() - INTERVAL '24 hours'
+            AND split_part(l.summary, ':', 1) = $1
+            ${sourceIds !== null ? 'AND l.source_id = ANY($2::text[])' : ''}),
+       keyed AS (
+         SELECT source_id, slug, created_at AS at, false AS completed FROM deferred
+         UNION ALL
+         SELECT COALESCE(j.data->>'sourceId', 'default'), j.data->>'slug', j.finished_at, true
+           FROM minion_jobs j
+          WHERE (SELECT min(created_at) FROM deferred) IS NOT NULL
+            AND j.name = 'facts-absorb' AND j.status = 'completed' AND j.finished_at >= (SELECT min(created_at) FROM deferred)
+            AND COALESCE(j.result->>'skipped', '') = ''
+            AND COALESCE(j.result->>'skipped_reason', '') = ''
+            AND CASE WHEN jsonb_typeof(j.result->'refused') = 'array' THEN jsonb_array_length(j.result->'refused') = 0 ELSE true END
+            AND CASE WHEN jsonb_typeof(j.result->'fence_refused') = 'number' THEN (j.result->>'fence_refused')::numeric = 0 ELSE true END),
+       latest AS (
+         SELECT source_id, at, completed, max(at) FILTER (WHERE completed) OVER (PARTITION BY slug COLLATE "C", source_id COLLATE "C") AS last_completed
+           FROM keyed)
+       SELECT source_id, COUNT(*)::int AS n, MIN(at) AS oldest
+         FROM latest
+        WHERE NOT completed AND (last_completed IS NULL OR last_completed < at)
+        GROUP BY source_id
+       HAVING COUNT(*) > 10 OR MIN(at) < now() - INTERVAL '1 hour'
+        ORDER BY source_id`,
       sourceIds !== null ? [reason, sourceIds] : [reason],
     );
   } catch (err) {
