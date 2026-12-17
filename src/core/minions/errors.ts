@@ -26,10 +26,23 @@ export class JobDeferredError extends Error {
  * error's rendered next step and `docs_cmd` explains the code offline; the suggestion prose is never kept, because job
  * rows are served to remote callers and a suggestion may name an account or a local path.
  */
+export interface JobRefusalDestination {
+  target_slug: string;
+  target_request_id: string;
+  error_code: string | null;
+  reason: string | null;
+}
+
 export interface JobRefusal {
   code: string;
   reason?: string;
+  detail?: string;
   message: string;
+  original_request_id?: string;
+  origin_slug?: string;
+  target_slug?: string;
+  target_request_id?: string;
+  destinations?: JobRefusalDestination[];
   fix?: unknown;
   docs_cmd: string[];
 }
