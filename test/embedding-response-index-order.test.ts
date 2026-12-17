@@ -612,7 +612,9 @@ describe('embedding response data[].index ordering (#12106)', () => {
       withBudgetTracker(tracker, () => embedMultimodal([{ kind: 'text', text: 'bad-index' }])),
     ).rejects.toBeInstanceOf(AIConfigError);
 
-    expect(tracker.snapshot().callsRecorded).toBe(1);
+    const snap = tracker.snapshot();
+    expect(snap.callsRecorded).toBe(1);
+    expect(snap.models[0]?.cost_basis).toBe('estimated');
     // 1_000_000 reported tokens on voyage-multimodal-3 ($0.12 / 1M tokens) — proves reported usage beats the 3-token estimate.
     expect(tracker.totalSpent).toBeGreaterThan(0.05);
   });
@@ -626,20 +628,31 @@ describe('embedding response data[].index ordering (#12106)', () => {
       base_urls: { voyage: baseUrl },
     });
 
-    const tracker = new BudgetTracker({ label: 'test-multimodal-guard', maxCostUsd: 10 });
+    // Tight cap fits only one image reservation (~$0.00343 at 28,572 token ceiling), proving release() frees capacity.
+    const tracker = new BudgetTracker({ label: 'test-multimodal-guard', maxCostUsd: 0.004 });
+    const img = { kind: 'image_base64' as const, data: 'AAAA', mime: 'image/png' };
     const guardRefusal = Object.assign(new Error('blocked by guard'), { code: 'ai_invocation_denied' });
     await expect(
       withBudgetTracker(tracker, () =>
-        withAIInvocationGuard(async () => { throw guardRefusal; }, () =>
-          embedMultimodal([{ kind: 'text', text: 'blocked' }])),
+        withAIInvocationGuard(async () => { throw guardRefusal; }, () => embedMultimodal([img])),
       ),
     ).rejects.toBe(guardRefusal);
 
     expect(tracker.snapshot().callsRecorded).toBe(0);
     expect(tracker.totalSpent).toBe(0);
+
+    // Subsequent unguarded image call must succeed under the same tight cap (proves outstanding reservation was released).
+    responder = () =>
+      new Response(JSON.stringify({
+        data: [{ index: 0, embedding: vecFor(7, 1024) }],
+        usage: { total_tokens: 100 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    const vecs = await withBudgetTracker(tracker, () => embedMultimodal([img]));
+    expect(vecs).toHaveLength(1);
+    expect(tracker.snapshot().callsRecorded).toBe(1);
   });
 
-  test('embedMultimodal (OpenAI-compat) charges BudgetTracker when post-HTTP orderEmbeddingRowsByIndex throws AIConfigError', async () => {
+  test('embedMultimodal (OpenAI-compat) charges BudgetTracker from prompt_tokens and handles partial usage across inputs', async () => {
     configureGateway({
       embedding_model: 'litellm:gpt-4o-multimodal',
       embedding_dimensions: 1024,
@@ -647,17 +660,32 @@ describe('embedding response data[].index ordering (#12106)', () => {
       base_urls: { litellm: baseUrl },
     });
 
-    responder = () =>
-      new Response(JSON.stringify({
-        data: [{ index: 5, embedding: vecFor(1, 1024) }],
-      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    let call = 0;
+    responder = () => {
+      call++;
+      return new Response(JSON.stringify(call === 1
+        ? { data: [{ index: 0, embedding: vecFor(1, 1024) }], usage: { prompt_tokens: 1_000_000 } }
+        : { data: [{ index: 5, embedding: vecFor(2, 1024) }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
 
-    const tracker = new BudgetTracker({ label: 'test-multimodal-compat-budget' });
+    const tracker = new BudgetTracker({
+      label: 'test-multimodal-compat-budget',
+      pricingOverrides: { 'litellm:gpt-4o-multimodal': { input: 0.1, output: 0 } },
+    });
     await expect(
-      withBudgetTracker(tracker, () => embedMultimodal([{ kind: 'text', text: 'bad-index' }])),
+      withBudgetTracker(tracker, () => embedMultimodal([
+        { kind: 'text', text: 'first-ok' },
+        { kind: 'text', text: 'second-bad-index' },
+      ])),
     ).rejects.toBeInstanceOf(AIConfigError);
 
-    expect(tracker.snapshot().callsRecorded).toBe(1);
+    const snap = tracker.snapshot();
+    expect(snap.callsRecorded).toBe(1);
+    expect(snap.models[0]?.cost_basis).toBe('estimated');
+    expect(tracker.totalSpent).toBeGreaterThan(0.05);
   });
 
   test('embedMultimodal releases BudgetTracker reservation when pre-flight AIConfigError occurs before fetch', async () => {

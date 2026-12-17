@@ -1922,7 +1922,7 @@ export async function embedMultimodal(
   } catch (err) {
     if (!usage.sent) tracker.release(reservation);
     else recordOnTracker(tracker, { modelId: mmModelId, reservation, requestedModelId: modelStr, kind: 'embed', label: 'gateway.multimodal.failed',
-      inputTokens: Math.max(usage.reportedTokens, estimatedInputTokens), outputTokens: 0, failed: true, estimated: !(usage.allReported && usage.reportedTokens > 0) });
+      inputTokens: Math.max(usage.reportedTokens, estimatedInputTokens), outputTokens: 0, failed: true, estimated: true });
     throw err;
   }
 }
