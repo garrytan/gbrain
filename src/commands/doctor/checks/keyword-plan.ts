@@ -39,6 +39,8 @@ import { isStatementTimeoutError } from '../../../core/retry-matcher.ts';
 import { searchSettingsStatement } from '../../../core/postgres-engine/search-settings.ts';
 import { KEYWORD_STATEMENT_SETTINGS } from '../../../core/search/keyword-chunk-match.ts';
 import { buildKeywordCountStatement } from '../../../core/search/keyword-statement.ts';
+import { resolveChunkFtsDialect } from '../../../core/postgres-engine/chunk-fts-readiness.ts';
+import { inspectChunkFtsStatus, type ChunkFtsStatus } from '../../../core/postgres-engine/chunk-fts-builder.ts';
 
 const name = 'keyword_plan';
 const DOCS = 'docs/guides/troubleshooting.md#keyword-search-times-out-on-a-large-postgres-brain';
@@ -58,19 +60,23 @@ export type KeywordPlanCount = { outcome: 'counted'; pages: number; ms: number }
 export interface KeywordPlanProbe {
   /** Planner row estimate for content_chunks (-1 when never analyzed). */
   chunkEstimate(): Promise<number>;
-  /** The commonest lexeme in content_chunks.search_vector and its estimated share of chunks, or null without statistics. */
+  /** The commonest lexeme in chunk_fts/content_chunks.search_vector and its estimated share of chunks, or null without statistics. */
   canary(): Promise<{ term: string; share: number } | null>;
-  /** Scan nodes over content_chunks in the plan of the strict page-count statement for the term. */
+  /** Scan nodes over chunk_fts/content_chunks in the plan of the strict page-count statement for the term. */
   explain(term: string): Promise<string[]>;
   /** The engine's bounded strict page count for the term, timed. */
   count(term: string, timeoutMs: number): Promise<KeywordPlanCount>;
+  /** Optional Postgres chunk_fts projection inspection (read-only). */
+  chunkFts?(): Promise<ChunkFtsStatus | null>;
 }
 
 interface PlanNode { 'Node Type'?: string; 'Index Name'?: string; 'Relation Name'?: string; Plans?: PlanNode[]; Plan?: PlanNode }
 
 function chunkScans(node: PlanNode | undefined, out: string[] = []): string[] {
   if (!node) return out;
-  if (node['Relation Name'] === 'content_chunks') out.push(node['Index Name'] ? `${node['Node Type']} using ${node['Index Name']}` : String(node['Node Type']));
+  if (node['Relation Name'] === 'content_chunks' || node['Relation Name'] === 'chunk_fts') {
+    out.push(node['Index Name'] ? `${node['Node Type']} using ${node['Index Name']}` : String(node['Node Type']));
+  }
   for (const child of node.Plans ?? []) chunkScans(child, out);
   return out;
 }
@@ -82,18 +88,26 @@ export function engineKeywordPlanProbe(engine: BrainEngine): KeywordPlanProbe {
       return Number(row?.reltuples ?? -1);
     },
     async canary() {
-      const [row] = await engine.executeRaw<{ term: string | null; share: number | null }>(
-        `SELECT e.term, f.share
-           FROM pg_stats s,
-                LATERAL unnest(s.most_common_elems::text::text[]) WITH ORDINALITY AS e(term, i),
-                LATERAL unnest(s.most_common_elem_freqs) WITH ORDINALITY AS f(share, j)
-          WHERE s.schemaname = 'public' AND s.tablename = 'content_chunks' AND s.attname = 'search_vector' AND e.i = f.j
-          ORDER BY f.share DESC
-          LIMIT 1`);
-      return row?.term ? { term: row.term, share: Number(row.share ?? 0) } : null;
+      const cf = await resolveChunkFtsDialect(engine);
+      const tables = cf ? ['chunk_fts', 'content_chunks'] : ['content_chunks'];
+      for (const tablename of tables) {
+        const [row] = await engine.executeRaw<{ term: string | null; share: number | null }>(
+          `SELECT e.term, f.share
+             FROM pg_stats s,
+                  LATERAL unnest(s.most_common_elems::text::text[]) WITH ORDINALITY AS e(term, i),
+                  LATERAL unnest(s.most_common_elem_freqs) WITH ORDINALITY AS f(share, j)
+            WHERE s.schemaname = current_schema() AND s.tablename = $1 AND s.attname = 'search_vector' AND e.i = f.j
+            ORDER BY f.share DESC
+            LIMIT 1`,
+          [tablename],
+        );
+        if (row?.term) return { term: row.term, share: Number(row.share ?? 0) };
+      }
+      return null;
     },
     async explain(term) {
-      const statement = buildKeywordCountStatement(term, undefined);
+      const cf = await resolveChunkFtsDialect(engine);
+      const statement = buildKeywordCountStatement(term, undefined, cf);
       if (!statement) return [];
       const settings = searchSettingsStatement({ ...KEYWORD_STATEMENT_SETTINGS, ...(statement.chunkDriven ? { enable_seqscan: 'off' } : {}) });
       const rows = await engine.transaction(async tx => {
@@ -103,6 +117,9 @@ export function engineKeywordPlanProbe(engine: BrainEngine): KeywordPlanProbe {
       const plan = rows[0] ? (Object.values(rows[0])[0] as PlanNode[] | string) : undefined;
       const parsed = typeof plan === 'string' ? (JSON.parse(plan) as PlanNode[]) : plan;
       return chunkScans(parsed?.[0]?.Plan);
+    },
+    async chunkFts() {
+      return inspectChunkFtsStatus(engine);
     },
     async count(term, timeoutMs) {
       const started = performance.now();
@@ -134,21 +151,59 @@ export async function keywordPlanCheck(engine: BrainEngine, probe: KeywordPlanPr
       ? ` Hybrid search's keyword arm hit this bound ${negativeCache.timeouts} time(s) (last ${negativeCache.last_timeout_at ?? 'unknown'}); ${negativeCache.skips} later search(es) skipped the timed-out statement (counted at each timeout write). `
         + (ttlSeconds > 0 ? `A serving process skips the exact statement that timed out for at most ${ttlSeconds} s (${KEYWORD_TIMEOUT_NEGATIVE_CACHE_KEY}; 0 turns it off), reporting keyword_arm_failed: skipped_after_timeout, and ends the skip once a background re-run of the statement answers.` : `The skip is off (${KEYWORD_TIMEOUT_NEGATIVE_CACHE_KEY} = 0).`)
       : '';
-    const base = { timeout_ms: timeoutMs, canary_timeout_ms: KEYWORD_PLAN_CANARY_TIMEOUT_MS, docs: DOCS, negative_cache: negativeCache };
+    const inspectCf = async () => {
+      let cfStatus: Awaited<ReturnType<NonNullable<KeywordPlanProbe['chunkFts']>>> = null;
+      let cfError: string | null = null;
+      const cfWarnings: string[] = [];
+      if (probe.chunkFts) {
+        try {
+          cfStatus = await probe.chunkFts();
+        } catch (error) {
+          cfError = error instanceof Error ? error.message : String(error);
+          cfWarnings.push(`chunk_fts status inspection failed (${cfError}); run \`gbrain repair chunk-fts\` to verify.`);
+        }
+      }
+      if (cfStatus?.tableExists && cfStatus.useChunkFts === 'on') {
+        if (!cfStatus.selectable || (cfStatus.rlsActive && !cfStatus.rlsReadable)) {
+          cfWarnings.push('chunk_fts is unreadable to this database role (missing GRANT SELECT or RLS policy); keyword search falls back to content_chunks.');
+        } else if (cfStatus.state === 'indexing' && !cfStatus.indexValid && !cfStatus.indexBuilding) {
+          cfWarnings.push('chunk_fts is waiting for idx_chunk_fts_l8b creation; run `gbrain repair chunk-fts --apply` to finish indexing.');
+        } else if (cfStatus.state === 'ready' && !cfStatus.indexValid) {
+          cfWarnings.push('chunk_fts index idx_chunk_fts_l8b is missing or invalid; run `gbrain repair chunk-fts --apply`.');
+        } else if (cfStatus.state === 'ready' && cfStatus.sampledDrift === null) {
+          cfWarnings.push('chunk_fts drift sampling did not complete; run `gbrain repair chunk-fts` to inspect.');
+        } else if (cfStatus.state === 'ready' && (cfStatus.sampledDrift?.total ?? 0) > 0) {
+          cfWarnings.push(`chunk_fts has ${cfStatus.sampledDrift!.total} drifted row(s) in the latest sample; run \`gbrain repair chunk-fts --apply\`.`);
+        } else if (cfStatus.state === 'ready' && cfStatus.indexMode === 'gin_only') {
+          cfWarnings.push(cfStatus.btreeGinInstalled
+            ? 'chunk_fts uses gin_only index while btree_gin is installed; run `gbrain repair chunk-fts --apply` to upgrade idx_chunk_fts_l8b.'
+            : 'chunk_fts uses gin_only fallback (btree_gin extension unavailable); install btree_gin then run `gbrain repair chunk-fts --apply` for composite source/type pruning.');
+        }
+      }
+      return { cfStatus, cfError, cfWarnings, cfNote: cfWarnings.length ? ` chunk_fts: ${cfWarnings.join(' ')}` : '' };
+    };
+    const baseMeta = { timeout_ms: timeoutMs, canary_timeout_ms: KEYWORD_PLAN_CANARY_TIMEOUT_MS, docs: DOCS, negative_cache: negativeCache };
     const chunks = await probe.chunkEstimate();
     if (chunks < KEYWORD_PLAN_MIN_CHUNKS) {
-      return { name, status: 'ok', message: `Skipped: fewer than ${KEYWORD_PLAN_MIN_CHUNKS} chunks by the planner's estimate; the keyword statements finish well inside ${knob}.${recorded}`,
-        details: { ...base, outcome: 'skipped', reason: 'small_brain' } };
+      const { cfStatus, cfError, cfWarnings, cfNote } = await inspectCf();
+      return {
+        name,
+        status: cfWarnings.length > 0 ? 'warn' : 'ok',
+        message: `Skipped: fewer than ${KEYWORD_PLAN_MIN_CHUNKS} chunks by the planner's estimate; the keyword statements finish well inside ${knob}.${recorded}${cfNote}`,
+        details: { ...baseMeta, ...(cfStatus?.tableExists ? { chunk_fts: cfStatus } : {}), ...(cfError ? { chunk_fts_error: cfError } : {}), outcome: cfWarnings.length > 0 ? 'chunk_fts_degraded' : 'skipped', reason: 'small_brain' },
+      };
     }
     const canary = await probe.canary();
     if (!canary) {
-      return { name, status: 'ok', message: `Skipped: the planner has no statistics for content_chunks.search_vector yet (autovacuum's analyze collects them; to do it now, run ANALYZE content_chunks(search_vector) on the brain host while no vacuum is running on the table: an ANALYZE that waits on an autovacuum cancels it); the keyword bound is ${knob}.${recorded}`,
-        details: { ...base, outcome: 'skipped', reason: 'no_statistics' } };
+      const { cfStatus, cfError, cfWarnings, cfNote } = await inspectCf();
+      return { name, status: cfWarnings.length > 0 ? 'warn' : 'ok', message: `Skipped: the planner has no statistics for content_chunks.search_vector yet (autovacuum's analyze collects them; to do it now, run ANALYZE content_chunks(search_vector) on the brain host while no vacuum is running on the table: an ANALYZE that waits on an autovacuum cancels it); the keyword bound is ${knob}.${recorded}${cfNote}`,
+        details: { ...baseMeta, ...(cfStatus?.tableExists ? { chunk_fts: cfStatus } : {}), ...(cfError ? { chunk_fts_error: cfError } : {}), outcome: cfWarnings.length > 0 ? 'chunk_fts_degraded' : 'skipped', reason: 'no_statistics' } };
     }
     const percent = `${(canary.share * 100).toFixed(1)}%`;
     const scans = await probe.explain(canary.term);
     const count = await probe.count(canary.term, Math.min(KEYWORD_PLAN_CANARY_TIMEOUT_MS, timeoutMs));
-    const details = { ...base, chunks_estimate: chunks, canary_term: canary.term, canary_share: canary.share, plan_scans: scans, count };
+    const { cfStatus, cfError, cfWarnings, cfNote } = await inspectCf();
+    const details = { ...baseMeta, ...(cfStatus?.tableExists ? { chunk_fts: cfStatus } : {}), ...(cfError ? { chunk_fts_error: cfError } : {}), chunks_estimate: chunks, canary_term: canary.term, canary_share: canary.share, plan_scans: scans, count };
     const coverage = `One canary term is not workload coverage: other common terms, source scopes and OR fallbacks are not measured here. See ${DOCS}.`;
     const contention = chunks < KEYWORD_PLAN_CACHE_CONTENTION_MAX_CHUNKS;
     const cacheHint = contention ? ` On a brain under ${KEYWORD_PLAN_CACHE_CONTENTION_MAX_CHUNKS.toLocaleString('en-US')} chunks a slow keyword statement is more often waiting on disk reads than ranking matches: other statements can push the search data out of the database cache. On the brain host, list pg_stat_statements by shared_blks_read to see which statements read the most; see ${CACHE_DOCS}.` : '';
@@ -162,8 +217,8 @@ export async function keywordPlanCheck(engine: BrainEngine, probe: KeywordPlanPr
         message: `Keyword search's commonest term "${canary.term}" (about ${percent} of chunks) took ${count.ms} ms for a strict page count, more than half of ${knob}; a slightly broader query or a busier host will hit the bound and fail open to the vector arm (keyword_arm_failed). `
           + `A timed-out count is never "no matches". Raising the knob (gbrain config set ${KEYWORD_STATEMENT_TIMEOUT_KEY} <ms>, then restart the serving process) buys time, not a cheaper statement (#6495); narrow queries to one source (gbrain search --source-id <id>, MCP source_id).${cacheHint} Plan: ${scans.join(', ') || 'unavailable'}. ${coverage}${recorded}` };
     }
-    return { name, status: 'ok', details: { ...details, outcome: 'ok' },
-      message: `Keyword search's commonest term "${canary.term}" (about ${percent} of chunks) counted ${count.pages} page(s) in ${count.ms} ms, inside half of ${knob}. Plan: ${scans.join(', ') || 'unavailable'}. ${coverage}${recorded}` };
+    return { name, status: cfWarnings.length > 0 ? 'warn' : 'ok', details: { ...details, outcome: cfWarnings.length > 0 ? 'chunk_fts_degraded' : 'ok' },
+      message: `Keyword search's commonest term "${canary.term}" (about ${percent} of chunks) counted ${count.pages} page(s) in ${count.ms} ms, inside half of ${knob}. Plan: ${scans.join(', ') || 'unavailable'}. ${coverage}${recorded}${cfNote}` };
   } catch (error) {
     return { name, status: 'warn', message: `Keyword plan could not be inspected: ${error instanceof Error ? error.message : String(error)}. Health is unknown.`,
       details: { health: 'unknown', docs: DOCS } };

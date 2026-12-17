@@ -67,14 +67,15 @@ export function rareTermScopeOf(opts?: RareTermScope): RareTermScope | undefined
   };
 }
 
-export function rareTermPagesSql(ftsLang: string, extraPagePredicate = ''): string {
+export function rareTermPagesSql(ftsLang: string, extraPagePredicate = '', useChunkFts = false): string {
+  const table = useChunkFts ? 'chunk_fts' : 'content_chunks';
   // chunk-visibility-ok: the LATERAL page probe applies deleted_at, rederiveHiddenSql and chunkVisibleFilter to every candidate chunk before LIMIT.
   return `SELECT u.term, m.chunks, COALESCE(m.page_ids, '{}') AS page_ids
     FROM unnest($1::text[]) WITH ORDINALITY AS u(term, ord)
     CROSS JOIN LATERAL (SELECT websearch_to_tsquery('${ftsLang}', u.term) AS q) t
     CROSS JOIN LATERAL (SELECT count(*)::int AS chunks, array_agg(DISTINCT x.page_id) AS page_ids FROM (
       SELECT cc.page_id FROM (
-        SELECT cc.page_id, cc.body_generation FROM content_chunks cc
+        SELECT cc.page_id, cc.body_generation FROM ${table} cc
         WHERE numnode(t.q) > 0 AND cc.search_vector @@ t.q AND cc.modality = 'text'
         OFFSET 0
       ) cc
@@ -93,6 +94,7 @@ export function buildRareTermPagesQuery(
   terms: string[],
   cap: number,
   scope?: RareTermScope,
+  useChunkFts = false,
 ): { sql: string; params: unknown[] } {
   const params: unknown[] = [terms, cap];
   const clauses: string[] = [];
@@ -115,7 +117,7 @@ export function buildRareTermPagesQuery(
     clauses.push(privatePagesFilterForCaller('p'));
   }
   const extra = clauses.length ? ` AND ${clauses.join(' AND ')}` : '';
-  return { sql: rareTermPagesSql(ftsLang, extra), params };
+  return { sql: rareTermPagesSql(ftsLang, extra, useChunkFts), params };
 }
 
 export interface RareTermPages { term: string; chunks: number | string; page_ids: unknown[] }

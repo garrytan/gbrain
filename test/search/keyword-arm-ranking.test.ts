@@ -187,7 +187,7 @@ for (const kind of testBackends()) {
 
     test('one keyword statement per search, two when the strict query matches nothing', async () => {
       let statements = 0;
-      const count = (sql: unknown) => { if (typeof sql === 'string' && sql.includes('ts_rank(cc.search_vector')) statements++; };
+      const count = (sql: unknown) => { if (typeof sql === 'string' && (sql.includes('ts_rank(cc.search_vector') || sql.includes('ts_rank(cf.search_vector'))) statements++; };
       const restore = spyKeywordStatements(engine, kind, count);
       try {
         const runs = async (q: string) => { statements = 0; await hybridSearch(engine, q, { limit: 10, expansion: false }); return statements; };

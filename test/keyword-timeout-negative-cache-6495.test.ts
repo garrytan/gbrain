@@ -79,6 +79,7 @@ function harness(opts: { ttl?: string | null } = {}): Harness {
     {
       unsafe: async (sql: string, params?: unknown[]) => {
         all.push(sql);
+        if (!sql.includes('WITH ranked_chunks AS')) return [];
         keywordStatements++;
         const relaxed = inRelaxed && typeof params?.[0] === 'string' && params[0].includes(' OR ');
         inRelaxed = false;
