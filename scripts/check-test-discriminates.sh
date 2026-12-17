@@ -100,7 +100,9 @@ TEST_EXIT=$?
 restore
 trap - EXIT INT TERM
 
-FAILS="$(awk '/^[(]fail[)] .+/ { count++ } END { print count+0 }' "$OUT")"
+# Bun lists each failing test a second time under its "N tests failed:" recap on
+# longer runs (#12115); stop counting there so every failure is counted once.
+FAILS="$(awk '/^[0-9]+ tests? failed:/ { recap = 1 } !recap && /^[(]fail[)] .+/ { count++ } END { print count+0 }' "$OUT")"
 PASSES="$(grep -Eo '^[[:space:]]*[0-9]+ pass' "$OUT" | grep -Eo '[0-9]+' | tail -1)"
 PASSES="${PASSES:-0}"
 
