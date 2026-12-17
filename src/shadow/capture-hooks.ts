@@ -37,6 +37,8 @@ export const CAPTURE_TABLES: readonly string[] = [CAPTURE_GAPS, CAPTURE_IMAGES, 
 /** Bumped (nextval, never rolled back) by a capture that could record neither an image nor a gap: the reader then breaks every window across the bump (pg-capture.ts windowBroken). */
 export const CAPTURE_LOST = 'engine_shadow_capture_lost';
 const CAPTURE_OBJECTS: readonly string[] = [...CAPTURE_TABLES, CAPTURE_LOST];
+/** Drop order for removal: state first (readers mark capture absent immediately), images before gaps (so purge sweeps never see images without gaps), sequence last. */
+const CAPTURE_DROP_ORDER: readonly string[] = [CAPTURE_STATE, CAPTURE_IMAGES, CAPTURE_GAPS, CAPTURE_LOST];
 export const CAPTURE_FUNCTION = 'gbrain_shadow_capture';
 /** The insert-only policy on the image and gap tables: any role with INSERT may record a capture there, and no role but the owner (or one that bypasses row-level security) reads a row back. */
 export const CAPTURE_POLICY = 'gbrain_shadow_capture_insert';
@@ -53,10 +55,11 @@ export const CAPTURE_TRIGGERS = { ins: 'gbrain_shadow_capture_ins', upd: 'gbrain
 
 /** How each captured relation keys its rows. `A` stands for the row alias. */
 interface RelationSpec { key: string; alt: string; old: string; n: string; join: string }
+/** Canonical parent-before-child lock order matching lockPageKeys (sources -> pages -> child tables). */
 const RELATIONS: Record<string, RelationSpec> = {
+  sources: { key: 'A.id::text', alt: 'ARRAY[]::text[]', old: 'to_jsonb(A)', n: `jsonb_build_object('id', A.id)`, join: 'x.id = o.id' },
   pages: { key: 'A.id::text', alt: `ARRAY[A.source_id::text || ${SEP} || A.slug::text]`, old: `to_jsonb(A) - 'search_vector'`, n: `jsonb_build_object('id', A.id, 'source_id', A.source_id, 'slug', A.slug, 'knowledge_revision', A.knowledge_revision, 'updated_at', A.updated_at)`, join: 'x.id = o.id' },
   links: { key: 'A.id::text', alt: 'ARRAY[A.from_page_id::text, A.to_page_id::text, A.origin_page_id::text]', old: 'to_jsonb(A)', n: `jsonb_build_object('id', A.id)`, join: 'x.id = o.id' },
-  sources: { key: 'A.id::text', alt: 'ARRAY[]::text[]', old: 'to_jsonb(A)', n: `jsonb_build_object('id', A.id)`, join: 'x.id = o.id' },
   page_projection_jobs: { key: `A.source_incarnation::text || ${SEP} || A.slug::text`, alt: 'ARRAY[A.slug::text]', old: 'to_jsonb(A)', n: 'NULL::jsonb', join: 'x.source_incarnation = o.source_incarnation AND x.slug = o.slug' },
   fact_withdrawals: { key: 'A.source_id::text', alt: 'ARRAY[A.subject::text]', old: 'NULL::jsonb', n: 'NULL::jsonb', join: 'x.source_id = o.source_id AND x.visibility = o.visibility AND x.subject = o.subject AND x.fact_hash = o.fact_hash' },
   fact_purges: { key: 'A.source_id::text', alt: 'ARRAY[A.subject::text]', old: 'NULL::jsonb', n: 'NULL::jsonb', join: 'x.source_id = o.source_id AND x.visibility = o.visibility AND x.subject = o.subject AND x.fact_hash = o.fact_hash' },
@@ -201,15 +204,19 @@ function quoted(name: string): string {
   return `"${name}"`;
 }
 
-const createTriggers = (rel: string): string[] => [
-  `CREATE TRIGGER ${CAPTURE_TRIGGERS.ins} AFTER INSERT ON ${quoted(rel)} REFERENCING NEW TABLE AS gbrain_new FOR EACH STATEMENT EXECUTE FUNCTION ${CAPTURE_FUNCTION}()`,
-  `CREATE TRIGGER ${CAPTURE_TRIGGERS.upd} AFTER UPDATE ON ${quoted(rel)} REFERENCING OLD TABLE AS gbrain_old NEW TABLE AS gbrain_new FOR EACH STATEMENT EXECUTE FUNCTION ${CAPTURE_FUNCTION}()`,
-  `CREATE TRIGGER ${CAPTURE_TRIGGERS.del} AFTER DELETE ON ${quoted(rel)} REFERENCING OLD TABLE AS gbrain_old FOR EACH STATEMENT EXECUTE FUNCTION ${CAPTURE_FUNCTION}()`,
-  `CREATE TRIGGER ${CAPTURE_TRIGGERS.trunc} AFTER TRUNCATE ON ${quoted(rel)} FOR EACH STATEMENT EXECUTE FUNCTION ${CAPTURE_FUNCTION}()`,
-  // ALWAYS: a session in replica mode (session_replication_role) is captured too.
-  ...Object.values(CAPTURE_TRIGGERS).map((t) => `ALTER TABLE ${quoted(rel)} ENABLE ALWAYS TRIGGER ${t}`),
-];
-const dropTriggers = (rel: string): string[] => Object.values(CAPTURE_TRIGGERS).map((t) => `DROP TRIGGER IF EXISTS ${t} ON ${quoted(rel)}`);
+const createTriggers = (rel: string, schema: string, replace = false): string[] => {
+  const head = replace ? 'CREATE OR REPLACE TRIGGER' : 'CREATE TRIGGER';
+  const target = `${schema}.${quoted(rel)}`;
+  const fn = `${schema}.${CAPTURE_FUNCTION}()`;
+  return [
+    `${head} ${CAPTURE_TRIGGERS.ins} AFTER INSERT ON ${target} REFERENCING NEW TABLE AS gbrain_new FOR EACH STATEMENT EXECUTE FUNCTION ${fn}`,
+    `${head} ${CAPTURE_TRIGGERS.upd} AFTER UPDATE ON ${target} REFERENCING OLD TABLE AS gbrain_old NEW TABLE AS gbrain_new FOR EACH STATEMENT EXECUTE FUNCTION ${fn}`,
+    `${head} ${CAPTURE_TRIGGERS.del} AFTER DELETE ON ${target} REFERENCING OLD TABLE AS gbrain_old FOR EACH STATEMENT EXECUTE FUNCTION ${fn}`,
+    `${head} ${CAPTURE_TRIGGERS.trunc} AFTER TRUNCATE ON ${target} FOR EACH STATEMENT EXECUTE FUNCTION ${fn}`,
+    // ALWAYS: a session in replica mode (session_replication_role) is captured too.
+    ...Object.values(CAPTURE_TRIGGERS).map((t) => `ALTER TABLE ${target} ENABLE ALWAYS TRIGGER ${t}`),
+  ];
+};
 
 /** The capture's own function in the brain's schema: its name, no arguments, and the capture's body (only it counts captures in gbrain.shadow_capture_n). */
 const OUR_FUNCTION_SQL = `SELECT p.oid FROM pg_proc p JOIN pg_namespace pn ON pn.oid = p.pronamespace
@@ -217,6 +224,19 @@ const OUR_FUNCTION_SQL = `SELECT p.oid FROM pg_proc p JOIN pg_namespace pn ON pn
 /** The capture triggers in the brain's schema that call the capture's own function. */
 const OUR_TRIGGERS_SQL = `SELECT c.relname::text AS rel, t.tgname::text AS name FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace ns ON ns.oid = c.relnamespace
   WHERE ns.nspname = current_schema() AND t.tgname = ANY($1::text[]) AND NOT t.tgisinternal AND t.tgfoid IN (${OUR_FUNCTION_SQL})`;
+/** Distinct relations in the brain's schema holding our capture triggers, in canonical lock order. */
+const OUR_TRIGGER_RELATIONS_SQL = `SELECT rel FROM (
+    SELECT DISTINCT c.relname::text AS rel FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace ns ON ns.oid = c.relnamespace
+    WHERE ns.nspname = current_schema() AND t.tgname = ANY($1::text[]) AND NOT t.tgisinternal AND t.tgfoid IN (${OUR_FUNCTION_SQL})
+  ) r ORDER BY coalesce(array_position($2::text[], r.rel), array_length($2::text[], 1) + 1), r.rel`;
+/** Our capture triggers on one relation in the brain's schema. */
+const OUR_REL_TRIGGERS_SQL = `SELECT t.tgname::text AS name FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace ns ON ns.oid = c.relnamespace
+  WHERE ns.nspname = current_schema() AND c.relname = $2 AND t.tgname = ANY($1::text[]) AND NOT t.tgisinternal AND t.tgfoid IN (${OUR_FUNCTION_SQL}) ORDER BY 1`;
+/** Our capture side tables and sequence present in the brain's schema (carrying CAPTURE_COMMENT), in drop order. */
+const OUR_OBJECTS_SQL = `SELECT u.t FROM unnest($1::text[]) WITH ORDINALITY AS u(t, ord)
+  WHERE to_regclass(format('%I.%I', current_schema(), u.t)) IS NOT NULL
+    AND coalesce(obj_description(to_regclass(format('%I.%I', current_schema(), u.t)), 'pg_class'), '') LIKE $2 || '%'
+  ORDER BY u.ord`;
 /** How many triggers and functions here carry a capture name and are not the capture's (an application's own): install refuses, and removal leaves them. */
 const foreignNamed = async (engine: Pick<BrainEngine, 'executeRaw'>): Promise<number> => Number((await engine.executeRaw<{ n: number }>(`SELECT
   (SELECT count(*)::int FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace ns ON ns.oid = c.relnamespace
@@ -224,8 +244,8 @@ const foreignNamed = async (engine: Pick<BrainEngine, 'executeRaw'>): Promise<nu
   + (SELECT count(*)::int FROM pg_proc p JOIN pg_namespace pn ON pn.oid = p.pronamespace
     WHERE pn.nspname = current_schema() AND p.proname = '${CAPTURE_FUNCTION}' AND p.pronargs = 0 AND p.oid NOT IN (${OUR_FUNCTION_SQL})) AS n`, [Object.values(CAPTURE_TRIGGERS)]))[0]?.n ?? 0);
 
-/** The captured relations this schema has. */
-const PRESENT_SQL = `SELECT r AS name FROM unnest($1::text[]) AS r WHERE to_regclass(format('%I.%I', current_schema(), r)) IS NOT NULL ORDER BY 1`;
+/** The captured relations this schema has, in canonical parent-before-child lock order. */
+const PRESENT_SQL = `SELECT u.r AS name FROM unnest($1::text[]) WITH ORDINALITY AS u(r, ord) WHERE to_regclass(format('%I.%I', current_schema(), u.r)) IS NOT NULL ORDER BY u.ord`;
 /** Per relation, how many of the four capture triggers are there, enabled ALWAYS and calling the capture function. */
 const WORKING_SQL = `SELECT c.relname::text AS name, count(*)::int AS n FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace ns ON ns.oid = c.relnamespace
   JOIN pg_proc p ON p.oid = t.tgfoid
@@ -325,27 +345,67 @@ async function closeCaptureTables(tx: BrainEngine): Promise<void> {
  * Installs the capture: tables, function and triggers in one transaction with a short lock timeout, under the hooks lock. A failure
  * (a role that may not create a trigger or a table, a busy table, an old server) rolls everything back and throws: nothing is left.
  */
-export async function installCaptureHooks(engine: BrainEngine, dir: string, o: { now?: () => Date } = {}): Promise<string[]> {
+const DEADLOCK_MAX_ATTEMPTS = 5;
+const isDeadlockError = (error: unknown): boolean => typeof error === 'object' && error !== null && (error as { code?: unknown }).code === '40P01';
+async function retryOnDeadlock<T>(run: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await run();
+    } catch (error) {
+      if (!isDeadlockError(error) || attempt >= DEADLOCK_MAX_ATTEMPTS) throw error;
+      await new Promise((r) => setTimeout(r, 25 * attempt + Math.floor(Math.random() * 25)));
+    }
+  }
+}
+
+const serverVersionNum = async (engine: Pick<BrainEngine, 'executeRaw'>): Promise<number> => {
   const [{ v }] = await engine.executeRaw<{ v: string }>(`SELECT current_setting('server_version_num') AS v`) as [{ v: string }];
-  if (Number(v) < CAPTURE_MIN_SERVER) throw new CaptureUnavailable(`server ${v} is older than PostgreSQL 13`);
+  return Number(v);
+};
+
+function withHooksLock<T>(engine: BrainEngine, run: (tx: BrainEngine) => Promise<T>): Promise<T> {
+  return engine.transaction(async (tx) => {
+    await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
+    await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
+    return run(tx);
+  });
+}
+
+/** Installs or replaces the four capture triggers on each relation in canonical lock order without ACCESS EXCLUSIVE locks on PG 14+. */
+async function installRelationTriggers(tx: BrainEngine, relations: readonly string[], schema: string, replaceOk: boolean): Promise<void> {
+  const existing = replaceOk
+    ? null
+    : new Set((await tx.executeRaw<{ rel: string; name: string }>(OUR_TRIGGERS_SQL, [Object.values(CAPTURE_TRIGGERS)])).map((t) => `${t.rel}.${t.name}`));
+  for (const rel of relations) {
+    const stmts = [
+      ...(existing ? Object.values(CAPTURE_TRIGGERS).filter((trig) => existing.has(`${rel}.${trig}`)).map((trig) => `DROP TRIGGER IF EXISTS ${quoted(trig)} ON ${schema}.${quoted(rel)}`) : []),
+      ...createTriggers(rel, schema, replaceOk),
+    ];
+    for (const sql of stmts) await tx.executeRaw(sql);
+  }
+}
+
+export async function installCaptureHooks(engine: BrainEngine, dir: string, o: { now?: () => Date } = {}): Promise<string[]> {
+  const serverVersion = await serverVersionNum(engine);
+  if (serverVersion < CAPTURE_MIN_SERVER) throw new CaptureUnavailable(`server ${serverVersion} is older than PostgreSQL 13`);
+  const replaceOk = serverVersion >= 140000;
   const relations = await presentRelations(engine);
   if (!relations.includes('pages')) throw new CaptureUnavailable('no pages table');
   const prior = readCaptureManifest(dir);
   writeManifest(dir, { version: 1, state: 'installing', at: (o.now?.() ?? new Date()).toISOString(), relations });
   let committed = false;
   try {
-    await engine.transaction(async (tx) => {
-      await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
-      await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
+    await retryOnDeadlock(() => withHooksLock(engine, async (tx) => {
       const foreign = await foreignTables(tx);
       if (foreign.length) throw new CaptureUnavailable(`a table named ${foreign.join(', ')} is here and is not the capture's own`);
       if (await foreignNamed(tx)) throw new CaptureUnavailable(`a trigger or function named like the capture's is here and is not the capture's own`);
       if (!(await tablesPresent(tx))) await tx.executeRaw(CAPTURE_TABLES_SQL); // present tables are left alone: CREATE INDEX and ENABLE ROW LEVEL SECURITY lock them against every writer
       await closeCaptureTables(tx); // also on present tables: a REVOKE takes no lock on the table
-      await tx.executeRaw(captureFunctionSql(await schemaOf(tx)));
-      for (const rel of relations) for (const sql of [...dropTriggers(rel), ...createTriggers(rel)]) await tx.executeRaw(sql);
+      const rawSchema = await schemaOf(tx);
+      await tx.executeRaw(captureFunctionSql(rawSchema));
+      await installRelationTriggers(tx, relations, quotedSchema(rawSchema), replaceOk);
       for (const sql of NEW_GENERATION) await tx.executeRaw(sql);
-    });
+    }));
     committed = true;
   } finally {
     if (!committed) { if (prior) writeManifest(dir, prior); else rmSync(captureManifestPath(dir), { force: true }); }
@@ -354,22 +414,47 @@ export async function installCaptureHooks(engine: BrainEngine, dir: string, o: {
   return relations;
 }
 
-/** Drops the capture's own triggers (whatever the manifest says) and function, and the three tables and the sequence (only those that carry the capture's own comment), all in the brain's schema, then the manifest. Idempotent. */
+/**
+ * Drops the capture's own triggers (whatever the manifest says) and function, and the three tables and the sequence (only those that carry the capture's own comment), all in the brain's schema, then the manifest. Idempotent.
+ * Drops triggers one relation per short transaction (canonical lock order) and each capture side object in its own short transaction so removal never holds ACCESS EXCLUSIVE on two relations at once and cannot deadlock with concurrent queries, lockPageKeys, or purge sweeps.
+ */
 export async function removeCaptureHooks(engine: BrainEngine, dir: string): Promise<number> {
   const prior = readCaptureManifest(dir);
   if (existsSync(captureManifestPath(dir))) writeManifest(dir, { version: 1, state: 'removing', at: new Date().toISOString(), relations: prior?.relations ?? [] });
-  const removed = await engine.transaction(async (tx) => {
-    await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
-    await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
-    // Only the brain schema's own capture objects, schema-qualified: another schema on the search path, and an application's trigger or function of the same name, stay.
-    const schema = quotedSchema(await schemaOf(tx));
-    const ours = await tx.executeRaw<{ rel: string; name: string }>(OUR_TRIGGERS_SQL, [Object.values(CAPTURE_TRIGGERS)]);
-    for (const t of ours) await tx.executeRaw(`DROP TRIGGER ${quoted(t.name)} ON ${schema}.${quoted(t.rel)}`);
-    if ((await tx.executeRaw(OUR_FUNCTION_SQL)).length) await tx.executeRaw(`DROP FUNCTION ${schema}.${CAPTURE_FUNCTION}()`);
-    const foreign = new Set(await foreignTables(tx)); // a table of the same name that is not the capture's own stays
-    for (const t of CAPTURE_OBJECTS) if (!foreign.has(t)) await tx.executeRaw(`DROP ${t === CAPTURE_LOST ? 'SEQUENCE' : 'TABLE'} IF EXISTS ${schema}.${quoted(t)}`);
-    return ours.length;
-  });
+  await schemaOf(engine);
+  const hasOwnFunction = async (e: Pick<BrainEngine, 'executeRaw'>): Promise<boolean> => (await e.executeRaw(OUR_FUNCTION_SQL)).length > 0;
+  let removed = 0;
+  let functionDropped = false;
+  for (let pass = 0; pass < 3 && !functionDropped; pass++) {
+    const rels = (await engine.executeRaw<{ rel: string }>(OUR_TRIGGER_RELATIONS_SQL, [Object.values(CAPTURE_TRIGGERS), [...CAPTURED_RELATIONS]])).map((r) => r.rel);
+    for (const rel of rels) {
+      removed += await withHooksLock(engine, async (tx) => {
+        // Only the brain schema's own capture objects, schema-qualified: another schema on the search path, and an application's trigger or function of the same name, stay.
+        const schema = quotedSchema(await schemaOf(tx));
+        const ours = await tx.executeRaw<{ name: string }>(OUR_REL_TRIGGERS_SQL, [Object.values(CAPTURE_TRIGGERS), rel]);
+        for (const t of ours) await tx.executeRaw(`DROP TRIGGER IF EXISTS ${quoted(t.name)} ON ${schema}.${quoted(rel)}`);
+        return ours.length;
+      });
+    }
+    if (!(await hasOwnFunction(engine))) { functionDropped = true; break; }
+    functionDropped = await withHooksLock(engine, async (tx) => {
+      const schema = quotedSchema(await schemaOf(tx));
+      const remaining = await tx.executeRaw<{ rel: string; name: string }>(OUR_TRIGGERS_SQL, [Object.values(CAPTURE_TRIGGERS)]);
+      if (remaining.length > 0) return false;
+      if (await hasOwnFunction(tx)) await tx.executeRaw(`DROP FUNCTION ${schema}.${CAPTURE_FUNCTION}()`);
+      return true;
+    });
+  }
+  if (!functionDropped) throw new CaptureUnavailable('capture triggers reappeared while removing capture hooks');
+  const ownObjects = new Set((await engine.executeRaw<{ t: string }>(OUR_OBJECTS_SQL, [[...CAPTURE_DROP_ORDER], CAPTURE_COMMENT])).map((r) => r.t));
+  for (const t of CAPTURE_DROP_ORDER) {
+    if (!ownObjects.has(t)) continue;
+    await withHooksLock(engine, async (tx) => {
+      const schema = quotedSchema(await schemaOf(tx));
+      const foreign = new Set(await foreignTables(tx)); // a table of the same name that is not the capture's own stays
+      if (!foreign.has(t)) await tx.executeRaw(`DROP ${t === CAPTURE_LOST ? 'SEQUENCE' : 'TABLE'} IF EXISTS ${schema}.${quoted(t)}`);
+    });
+  }
   rmSync(captureManifestPath(dir), { force: true });
   return removed;
 }
@@ -379,9 +464,7 @@ export async function removeCaptureHooks(engine: BrainEngine, dir: string): Prom
  * table): one short transaction under the hooks lock that touches no captured relation and no side-table lock but the marker insert. True when it renewed.
  */
 export async function renewCaptureMarker(engine: BrainEngine): Promise<boolean> {
-  return engine.transaction(async (tx) => {
-    await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
-    await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
+  return withHooksLock(engine, async (tx) => {
     if (!(await tablesPresent(tx)) || (await marked(tx)) || !(await triggersIntact(tx))) return false;
     for (const sql of NEW_GENERATION) await tx.executeRaw(sql);
     return true;
@@ -396,17 +479,17 @@ export async function renewCaptureMarker(engine: BrainEngine): Promise<boolean> 
 export async function ensureCaptureHooks(engine: BrainEngine, dir: string): Promise<boolean> {
   if (readCaptureManifest(dir)?.state !== 'installed') return false;
   if (await triggersIntact(engine)) return (await marked(engine)) ? false : renewCaptureMarker(engine);
-  return engine.transaction(async (tx) => {
-    await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
-    await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
+  const replaceOk = (await serverVersionNum(engine)) >= 140000;
+  return retryOnDeadlock(() => withHooksLock(engine, async (tx) => {
     if (readCaptureManifest(dir)?.state !== 'installed') return false;
     const relations = (await tx.executeRaw<{ name: string }>(PRESENT_SQL, [[...CAPTURED_RELATIONS]])).map((r) => r.name);
     if ((await foreignTables(tx)).length || (await foreignNamed(tx))) return false;
     if (!(await tablesPresent(tx))) await tx.executeRaw(CAPTURE_TABLES_SQL);
     await closeCaptureTables(tx);
-    await tx.executeRaw(captureFunctionSql(await schemaOf(tx)));
-    for (const rel of relations) for (const sql of [...dropTriggers(rel), ...createTriggers(rel)]) await tx.executeRaw(sql);
+    const rawSchema = await schemaOf(tx);
+    await tx.executeRaw(captureFunctionSql(rawSchema));
+    await installRelationTriggers(tx, relations, quotedSchema(rawSchema), replaceOk);
     for (const sql of NEW_GENERATION) await tx.executeRaw(sql);
     return true;
-  });
+  }));
 }

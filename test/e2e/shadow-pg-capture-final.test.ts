@@ -24,7 +24,7 @@ import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { newMirrorCounters } from '../../src/shadow/mirror.ts';
 import { wrapShadowEngine } from '../../src/shadow/wrapper.ts';
 import { createWriteSampler } from '../../src/shadow/write-capture.ts';
-import { CAPTURE_FUNCTION, CAPTURE_GAPS, CAPTURE_IMAGES, CAPTURE_LOST, CAPTURE_STATE, CAPTURE_TRIGGERS, captureIntact, installCaptureHooks, removeCaptureHooks, scrubCapturedPages } from '../../src/shadow/capture-hooks.ts';
+import { CAPTURE_FUNCTION, CAPTURE_GAPS, CAPTURE_IMAGES, CAPTURE_LOST, CAPTURE_STATE, CAPTURE_TRIGGERS, captureIntact, ensureCaptureHooks, installCaptureHooks, removeCaptureHooks, scrubCapturedPages } from '../../src/shadow/capture-hooks.ts';
 import { captureReader, closeCaptureReader, closeCaptureReaders, type CaptureJob, type CaptureReads } from '../../src/shadow/pg-capture.ts';
 import { runEngineShadow } from '../../src/commands/engine-shadow.ts';
 import { deleteSourceRow } from '../../src/core/source-delete.ts';
@@ -519,6 +519,151 @@ const TRIGGER_NAMES = Object.values(CAPTURE_TRIGGERS);
       await removeCaptureHooks(e, d);
       await e.executeRaw(`DROP OWNED BY ${role}`).catch(() => undefined);
       await e.executeRaw(`DROP ROLE IF EXISTS ${role}`).catch(() => undefined);
+    }
+  }, 120_000);
+
+  test('removeCaptureHooks never deadlocks with concurrent lockPageKeys (sources -> pages), reverse (pages -> sources), or capture side-table purge sweeps (#12076)', async () => {
+    const e = clone!.engine;
+    await closeCaptureReaders();
+    await e.putPage(SLUG, page('deadlock-guard'));
+    const d = dir();
+    const other = postgres(urlOf(e), { max: 1, onnotice: () => undefined });
+    const observer = postgres(urlOf(e), { max: 1, onnotice: () => undefined });
+    const waitForLock = async (pattern: string, ms = 3_000): Promise<boolean> => {
+      const deadline = Date.now() + ms;
+      while (Date.now() < deadline) {
+        const rows = await observer.unsafe(
+          'SELECT query FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = $1 AND query LIKE $2',
+          ['Lock', pattern],
+        );
+        if (rows.length > 0) return true;
+        await sleep(20);
+      }
+      return false;
+    };
+    const outcome = (p: Promise<unknown>): Promise<string> => p.then(() => 'ok', (err: unknown) => String((err as { code?: string })?.code ?? err));
+    try {
+      // Exact CI failure from run 49969432128: lockPageKeys holds RowShareLock(sources) then acquires RowShareLock(pages) while removeCaptureHooks drops triggers.
+      await installCaptureHooks(e, d);
+      let held = Promise.withResolvers<void>(); let proceed = Promise.withResolvers<void>();
+      let tx = other.begin(async (t) => {
+        await t.unsafe('SELECT incarnation FROM sources WHERE id = $1 FOR SHARE', ['default']);
+        held.resolve(); await proceed.promise;
+        await t.unsafe('SELECT id FROM pages WHERE source_id = $1 AND slug = $2 FOR UPDATE', ['default', SLUG]);
+      });
+      await held.promise;
+      let rem = removeCaptureHooks(e, d);
+      const blockedSources = await waitForLock('%DROP TRIGGER%sources%');
+      proceed.resolve();
+      const [fwdTx, fwdRem] = await Promise.all([outcome(tx), outcome(rem)]);
+      expect({ blockedSources, fwdTx, fwdRem, triggers: await triggerCount(e) }).toEqual({ blockedSources: true, fwdTx: 'ok', fwdRem: 'ok', triggers: 0 });
+
+      // Reverse relation lock order: pages -> sources must also be deadlock-free.
+      await installCaptureHooks(e, d);
+      held = Promise.withResolvers<void>(); proceed = Promise.withResolvers<void>();
+      tx = other.begin(async (t) => {
+        await t.unsafe('SELECT id FROM pages WHERE source_id = $1 AND slug = $2 FOR UPDATE', ['default', SLUG]);
+        held.resolve(); await proceed.promise;
+        await t.unsafe('SELECT incarnation FROM sources WHERE id = $1 FOR SHARE', ['default']);
+      });
+      await held.promise;
+      rem = removeCaptureHooks(e, d);
+      const blockedPages = await waitForLock('%DROP TRIGGER%pages%');
+      proceed.resolve();
+      const [revTx, revRem] = await Promise.all([outcome(tx), outcome(rem)]);
+      expect({ blockedPages, revTx, revRem, triggers: await triggerCount(e) }).toEqual({ blockedPages: true, revTx: 'ok', revRem: 'ok', triggers: 0 });
+
+      // Capture side-table purge sweep order (CAPTURE_IMAGES -> CAPTURE_GAPS) vs removeCaptureHooks side-table drops.
+      await installCaptureHooks(e, d);
+      held = Promise.withResolvers<void>(); proceed = Promise.withResolvers<void>();
+      tx = other.begin(async (t) => {
+        await t.unsafe(`DELETE FROM ${CAPTURE_IMAGES} WHERE key = $1`, ['__none__']);
+        held.resolve(); await proceed.promise;
+        await t.unsafe(`INSERT INTO ${CAPTURE_GAPS} (code) VALUES ($1)`, ['purged']);
+      });
+      await held.promise;
+      rem = removeCaptureHooks(e, d);
+      const blockedImages = await waitForLock(`%DROP TABLE%${CAPTURE_IMAGES}%`);
+      proceed.resolve();
+      const [scrubTx, scrubRem] = await Promise.all([outcome(tx), outcome(rem)]);
+      expect({ blockedImages, scrubTx, scrubRem, triggers: await triggerCount(e) }).toEqual({ blockedImages: true, scrubTx: 'ok', scrubRem: 'ok', triggers: 0 });
+    } finally {
+      await other.end({ timeout: 5 }).catch(() => undefined);
+      await observer.end({ timeout: 5 }).catch(() => undefined);
+      await removeCaptureHooks(e, d).catch(() => undefined);
+    }
+  }, 120_000);
+
+  test('installCaptureHooks and ensureCaptureHooks never deadlock with concurrent lockPageKeys or multi-table DML (#12076)', async () => {
+    const e = clone!.engine;
+    await closeCaptureReaders();
+    await e.putPage(SLUG, page('install-deadlock-guard'));
+    const d = dir();
+    const other = postgres(urlOf(e), { max: 1, onnotice: () => undefined });
+    const observer = postgres(urlOf(e), { max: 1, onnotice: () => undefined });
+    const waitForLock = async (pattern: string, ms = 3_000): Promise<boolean> => {
+      const deadline = Date.now() + ms;
+      while (Date.now() < deadline) {
+        const rows = await observer.unsafe(
+          'SELECT query FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = $1 AND query LIKE $2',
+          ['Lock', pattern],
+        );
+        if (rows.length > 0) return true;
+        await sleep(20);
+      }
+      return false;
+    };
+    const outcome = (p: Promise<unknown>): Promise<string> => p.then(() => 'ok', (err: unknown) => String((err as { code?: string })?.code ?? err));
+    try {
+      // Reinstall against concurrent lockPageKeys (sources -> pages): CREATE OR REPLACE TRIGGER takes ShareRowExclusiveLock (never blocks FOR SHARE / FOR UPDATE).
+      await installCaptureHooks(e, d);
+      let held = Promise.withResolvers<void>(); let proceed = Promise.withResolvers<void>();
+      let tx = other.begin(async (t) => {
+        await t.unsafe('SELECT incarnation FROM sources WHERE id = $1 FOR SHARE', ['default']);
+        held.resolve(); await proceed.promise;
+        await t.unsafe('SELECT id FROM pages WHERE source_id = $1 AND slug = $2 FOR UPDATE', ['default', SLUG]);
+      });
+      await held.promise;
+      const reinstall = installCaptureHooks(e, d);
+      await sleep(150);
+      proceed.resolve();
+      const [reinstallTx, reinstallOp] = await Promise.all([outcome(tx), outcome(reinstall)]);
+      expect({ reinstallTx, reinstallOp, intact: await captureIntact(e) }).toEqual({ reinstallTx: 'ok', reinstallOp: 'ok', intact: true });
+
+      // Fresh install against concurrent DML in canonical order (UPDATE sources -> UPDATE pages).
+      await removeCaptureHooks(e, d);
+      held = Promise.withResolvers<void>(); proceed = Promise.withResolvers<void>();
+      tx = other.begin(async (t) => {
+        await t.unsafe('UPDATE sources SET name = name WHERE id = $1', ['default']);
+        held.resolve(); await proceed.promise;
+        await t.unsafe('UPDATE pages SET title = title WHERE source_id = $1 AND slug = $2', ['default', SLUG]);
+      });
+      await held.promise;
+      const fresh = installCaptureHooks(e, d);
+      const blockedInstall = await waitForLock('%TRIGGER%sources%');
+      proceed.resolve();
+      const [freshTx, freshOp] = await Promise.all([outcome(tx), outcome(fresh)]);
+      expect({ blockedInstall, freshTx, freshOp, intact: await captureIntact(e) }).toEqual({ blockedInstall: true, freshTx: 'ok', freshOp: 'ok', intact: true });
+
+      // ensureCaptureHooks repair against concurrent DML (UPDATE sources -> UPDATE pages).
+      await e.executeRaw(`ALTER TABLE pages DISABLE TRIGGER ${CAPTURE_TRIGGERS.upd}`);
+      expect(await captureIntact(e)).toBe(false);
+      held = Promise.withResolvers<void>(); proceed = Promise.withResolvers<void>();
+      tx = other.begin(async (t) => {
+        await t.unsafe('UPDATE sources SET name = name WHERE id = $1', ['default']);
+        held.resolve(); await proceed.promise;
+        await t.unsafe('UPDATE pages SET title = title WHERE source_id = $1 AND slug = $2', ['default', SLUG]);
+      });
+      await held.promise;
+      const repair = ensureCaptureHooks(e, d);
+      const blockedRepair = await waitForLock('%TRIGGER%sources%');
+      proceed.resolve();
+      const [repairTx, repairOp] = await Promise.all([outcome(tx), outcome(repair)]);
+      expect({ blockedRepair, repairTx, repairOp, intact: await captureIntact(e) }).toEqual({ blockedRepair: true, repairTx: 'ok', repairOp: 'ok', intact: true });
+    } finally {
+      await other.end({ timeout: 5 }).catch(() => undefined);
+      await observer.end({ timeout: 5 }).catch(() => undefined);
+      await removeCaptureHooks(e, d).catch(() => undefined);
     }
   }, 120_000);
 });
