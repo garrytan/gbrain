@@ -419,27 +419,54 @@ pub(crate) fn hidden_by_provenance_page(
     )
 }
 
-/// [`hidden_by_provenance_page`] with the owner-only sources the caller already read.
-fn hidden_by_provenance_page_with(
+const PAGE_EXTRACTION_SOURCES: [&str; 6] = [
+    "mcp:put_page",
+    "sync:import",
+    "file_upload",
+    "code_import",
+    "hook:writeback",
+    "mcp:extract_facts",
+];
+
+/// Mirrors `factProvenanceSlugSql` (src/core/facts/provenance-slug-sql.ts): the origin page slug a
+/// fact records in `source_session` (`put_page:<slug>` / `sync:<slug>`) or, for page-extraction
+/// lanes, the leading whitespace-trimmed space token of `context`, with any trailing `.md` removed.
+fn fact_provenance_slug(row: &FactRecord) -> Option<String> {
+    let raw = row
+        .source_session
+        .as_deref()
+        .and_then(|s| s.strip_prefix("put_page:").or_else(|| s.strip_prefix("sync:")))
+        .or_else(|| {
+            if !PAGE_EXTRACTION_SOURCES.contains(&row.source.as_str()) {
+                return None;
+            }
+            let trimmed = row.context.as_deref().unwrap_or("").trim();
+            let first = trimmed.split(' ').next().unwrap_or("");
+            if first.is_empty() { None } else { Some(first) }
+        })?;
+    let stripped = raw.strip_suffix(".md").unwrap_or(raw);
+    if stripped.is_empty() {
+        None
+    } else {
+        Some(stripped.to_string())
+    }
+}
+
+fn provenance_page_fails(
     read: &dyn KvRead,
-    row: &FactRecord,
+    page: &PageRecord,
+    slug: &str,
     policy: &PrivacyPolicy,
     restricted: bool,
     owner_only: &OwnerOnlySources,
 ) -> Result<bool> {
-    let Some(slug) = &row.source_markdown_slug else {
-        return Ok(false);
-    };
-    let Some(page) = read_page(read, &row.source_id, slug)? else {
-        return Ok(false);
-    };
     let access = if restricted {
         // The owner lineage read judges every page that is not a member page as the owner, under the owner read rule;
         // any other page is judged by the provenance judge (the member lineage form), with the owner read rule off under
         // the owner lineage read. An audience never takes the lineage read (`lineageReads` needs a single identity).
         let lineage_page = policy.owner_lineage
             && policy.audience.is_empty()
-            && policy.member_page.as_deref() != Some(slug.as_str())
+            && policy.member_page.as_deref() != Some(slug)
             && !slug.starts_with(super::MEMBER_PAGE_PREFIX);
         let (identity, owner_read) = if lineage_page {
             (policy.identity.as_slice(), true)
@@ -447,14 +474,74 @@ fn hidden_by_provenance_page_with(
             let (identity, owner_read) = provenance_judge(policy, slug);
             (identity, owner_read && !policy.owner_lineage)
         };
-        member_access_allows_by(read, &page, identity, policy, true, owner_only, owner_read)?
+        member_access_allows_by(read, page, identity, policy, true, owner_only, owner_read)?
     } else {
-        !names_readers(&page)
-            && stamped_rules(read, &page)?.is_empty()
-            && !owner_only.page_hidden(read, &page, policy.owner_only)?
+        !names_readers(page)
+            && stamped_rules(read, page)?.is_empty()
+            && !owner_only.page_hidden(read, page, policy.owner_only)?
     };
     Ok(!(access
-        && (policy.provenance_privacy_off || privacy_allows(read, &page, policy.honor_aliases)?)))
+        && (policy.provenance_privacy_off || privacy_allows(read, page, policy.honor_aliases)?)))
+}
+
+/// [`hidden_by_provenance_page`] with the owner-only sources the caller already read.
+/// Checks the holding page (`source_markdown_slug`), the recorded extraction provenance slug
+/// (`fact_provenance_slug`, plus covering folder/pending rules even when the origin page is absent),
+/// and every page recorded in `derivation_inputs` for the fact.
+fn hidden_by_provenance_page_with(
+    read: &dyn KvRead,
+    row: &FactRecord,
+    policy: &PrivacyPolicy,
+    restricted: bool,
+    owner_only: &OwnerOnlySources,
+) -> Result<bool> {
+    if let Some(slug) = &row.source_markdown_slug
+        && let Some(page) = read_page(read, &row.source_id, slug)?
+        && provenance_page_fails(read, &page, slug, policy, restricted, owner_only)?
+    {
+        return Ok(true);
+    }
+    if let Some(prov) = fact_provenance_slug(row) {
+        if row.source_markdown_slug.as_deref() != Some(prov.as_str())
+            && let Some(page) = read_page(read, &row.source_id, &prov)?
+            && provenance_page_fails(read, &page, &prov, policy, restricted, owner_only)?
+        {
+            return Ok(true);
+        }
+        // Mirrors `provenanceOriginRuledSql`: guard provenance slugs under covering folder/pending
+        // rules even when the origin page row is absent.
+        if !policy.owner_read && (policy.provenance_only || !policy.open) {
+            let satisfied: &[String] =
+                if !policy.provenance_only && policy.provenance_lineage == Some(true) {
+                    &policy.satisfied_rule_ids
+                } else {
+                    &[]
+                };
+            let unsatisfied = folder_rules(read, &row.source_id, &prov)?
+                .iter()
+                .filter(|r| r.covers_derived)
+                .any(|r| !satisfied.contains(&format!("{}:{}", r.source_id, r.rule_id)));
+            if unsatisfied || pending_covers(read, &row.source_id, &prov)? {
+                return Ok(true);
+            }
+        }
+    }
+    for (table, input_id) in crate::generations::inputs_of(read, "facts", &row.id.to_string())? {
+        if table != "pages"
+            || input_id.is_empty()
+            || input_id.len() > 18
+            || !input_id.bytes().all(|b| b.is_ascii_digit())
+        {
+            continue;
+        }
+        if let Ok(page_id) = input_id.parse::<u64>()
+            && let Some(page) = read_page_by_id(read, page_id)?
+            && provenance_page_fails(read, &page, &page.slug, policy, restricted, owner_only)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The identity and origin test the provenance page at `slug` is judged by. Without lineage
@@ -2781,5 +2868,65 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn legacy_provenance_slug_folder_rule_and_derivation_inputs_hide_fanned_facts() {
+        let store = store();
+        put_fm(&store, "people/target-example", json!({}));
+        put_fm(&store, "notes/public-example", json!({}));
+        put_fm(&store, "notes/private-origin", json!({ "visibility": "private" }));
+        put_fm(&store, "notes/di-restricted", json!({ "visibility": "private" }));
+        let di_origin_id = read_page(&*store.read().unwrap(), "default", "notes/di-restricted")
+            .unwrap()
+            .unwrap()
+            .id;
+        store.put_access_policy_state("default").unwrap();
+        store
+            .put_access_rule(rule("restricted", "restricted/", true))
+            .unwrap();
+
+        let make_row = |id: u64, source: &str, session: Option<&str>, ctx: Option<&str>| FactRecord {
+            id,
+            source_id: "default".into(),
+            entity_slug: Some("people/target-example".into()),
+            source_markdown_slug: Some("people/target-example".into()),
+            visibility: "world".into(),
+            source: source.into(),
+            source_session: session.map(str::to_string),
+            context: ctx.map(str::to_string),
+            ..Default::default()
+        };
+
+        let control = make_row(1, "mcp:put_page", Some("put_page:notes/public-example"), Some("notes/public-example"));
+        let priv_session = make_row(2, "mcp:put_page", Some("put_page:notes/private-origin"), None);
+        let priv_context = make_row(3, "sync:import", None, Some("notes/private-origin.md extra"));
+        let ruled_missing = make_row(4, "mcp:put_page", Some("put_page:restricted/purged-origin"), None);
+        let di_row = make_row(5, "extraction", Some("sess-1"), None);
+        store
+            .record_derivation_inputs(&crate::generations::DerivationInputsArgs {
+                derived: crate::facts::purge::DerivationRef {
+                    table: "facts".into(),
+                    id: "5".into(),
+                },
+                source_id: Some("default".into()),
+                inputs: vec![crate::facts::purge::DerivationRef {
+                    table: "pages".into(),
+                    id: di_origin_id.to_string(),
+                }],
+            })
+            .unwrap();
+
+        let policy = PrivacyPolicy {
+            honor_aliases: true,
+            entity_privacy: true,
+            ..Default::default()
+        };
+        let read = store.read().unwrap();
+        assert!(!hidden_by_private_provenance(&*read, &control, &policy).unwrap());
+        assert!(hidden_by_private_provenance(&*read, &priv_session, &policy).unwrap());
+        assert!(hidden_by_private_provenance(&*read, &priv_context, &policy).unwrap());
+        assert!(hidden_by_private_provenance(&*read, &ruled_missing, &policy).unwrap());
+        assert!(hidden_by_private_provenance(&*read, &di_row, &policy).unwrap());
     }
 }
