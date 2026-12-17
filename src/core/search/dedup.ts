@@ -314,8 +314,17 @@ function guaranteeCompiledTruth(results: SearchResult[], preDedup: SearchResult[
  * key `(source_id, slug)`, leaving non-conversation pages untouched.
  */
 const MIN_ECHO_CONTENT_TOKENS = 4;
+const MAX_ECHO_BUCKET_SCAN = 8;
 const ECHO_TOKEN_RE = /[\p{L}\p{N}%$€£¥+._/-]+/gu;
-const EDGE_PUNCT_RE = /^[._/-]+|[._/-]+$/g;
+const EDGE_PUNCT_CHARS = '._/-';
+
+function trimEdgePunct(s: string): string {
+  let lo = 0;
+  let hi = s.length;
+  while (lo < hi && EDGE_PUNCT_CHARS.includes(s[lo]!)) lo++;
+  while (hi > lo && EDGE_PUNCT_CHARS.includes(s[hi - 1]!)) hi--;
+  return lo === 0 && hi === s.length ? s : s.slice(lo, hi);
+}
 
 const LOG_ENVELOPE_ISO_CORE =
   '\\d{4}-\\d{2}-\\d{2}(?:[T ]\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,9})?)?(?: {0,4}(?:Z|[+-]\\d{2}:?\\d{2}|UTC))?)?';
@@ -393,7 +402,7 @@ function substantiveEchoFingerprint(text: string): string | null {
   if (!raw || raw.length < MIN_ECHO_CONTENT_TOKENS) return null;
   const tokens = new Set<string>();
   for (const part of raw) {
-    const cleaned = part.replace(EDGE_PUNCT_RE, '');
+    const cleaned = trimEdgePunct(part);
     if (!cleaned || IDF_STOPWORDS.has(cleaned)) continue;
     tokens.add(cleaned);
   }
@@ -460,11 +469,14 @@ export function collapseRepeatedTemplateEchoes(results: readonly SearchResult[])
     const bucket = buckets.get(fp);
     let matchedIdx = -1;
     if (bucket) {
-      for (const idx of bucket) {
+      const scanLimit = Math.min(bucket.length, MAX_ECHO_BUCKET_SCAN);
+      for (let b = 0; b < scanLimit; b++) {
+        const idx = bucket[b]!;
         const rep = kept[idx]!;
         if (pageKey(rep) === rKey) continue;
         if (!echoStatesCompatible(rep, r)) continue;
-        if (claimsDivergeWithVeto(keptNormalized[idx]!, normalized, { mode: 'on' })) continue;
+        const repNorm = keptNormalized[idx]!;
+        if (repNorm !== normalized && claimsDivergeWithVeto(repNorm, normalized, { mode: 'on' })) continue;
         matchedIdx = idx;
         break;
       }

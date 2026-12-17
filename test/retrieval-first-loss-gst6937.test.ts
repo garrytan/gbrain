@@ -1586,7 +1586,7 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
     });
     expect(meta).toBeNull();
 
-    // Part D: valid ISO 24:00:00Z --until bound never throws TypeError with supersessionPromote=true
+    // Part D: valid ISO 24:00:00Z --until bound rolls over cleanly and out-of-range / invalid 24:* bounds fail uniformly
     const midnightRows = await hybridSearch(engine, 'refund policy', {
       limit: 5,
       until: '2026-01-15T24:00:00Z',
@@ -1595,5 +1595,17 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
       _embeddingOptedOut: true,
     });
     expect(Array.isArray(midnightRows)).toBe(true);
+    const { parseStrictUtcMicros, strictUtcCutoffDay } = await import('../src/core/link-validity.ts');
+    const { resolveDateBoundary } = await import('../src/core/search/date-bounds.ts');
+    expect(parseStrictUtcMicros('2026-01-15T24:00:00Z').iso).toBe('2026-01-16T00:00:00Z');
+    expect(parseStrictUtcMicros('2026-01-15T24:00:00.000000Z').iso).toBe('2026-01-16T00:00:00Z');
+    expect(parseStrictUtcMicros('2026-12-31T24:00:00Z').iso).toBe('2027-01-01T00:00:00Z');
+    expect(strictUtcCutoffDay('2026-01-15T24:00:00Z', false)).toBe('2026-01-15');
+    expect(strictUtcCutoffDay('2026-01-15T24:00:00Z', true)).toBe('2026-01-16');
+    for (const bad of ['2026-01-15T24:00:01Z', '2026-01-15T24:01:00Z', '2026-01-15T24:00:00.000001Z', '2026-01-15T25:00:00Z', '9999-12-31T24:00:00Z']) {
+      expect(() => parseStrictUtcMicros(bad)).toThrow(TypeError);
+    }
+    expect(() => resolveDateBoundary('9999-12-31T24:00:00Z', 'until')).toThrow(/invalid|range|ISO-8601/i);
+    expect(() => resolveDateBoundary('0001-01-01T00:00:00+05:00', 'since')).toThrow(/invalid|range|ISO-8601/i);
   });
 });

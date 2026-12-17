@@ -18,13 +18,7 @@ import { affectsRecall } from '../types.ts';
 import { cutoffTimestampMs, filterRowsByDateBounds, withVectorCutoffGuard } from './date-bounds.ts';
 export { resolveDateBoundary, resolveSearchDateBounds } from './date-bounds.ts';
 import { hasReadPolicy } from './read-policy-sql.ts';
-import {
-  applyPreparedSupersession,
-  fetchSupersedingEdgesFromEngine,
-  readSupersessionForPostFusion,
-  resolveSupersessionGraph,
-  usesLegacySupersedingSlugs,
-} from './supersession-chain.ts';
+import { applyPreparedSupersession, fetchSupersedingEdgesFromEngine, readSupersessionForPostFusion, resolveSupersessionGraph, usesLegacySupersedingSlugs } from './supersession-chain.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isTimeoutError, pushDegraded } from './hybrid/degraded.ts';

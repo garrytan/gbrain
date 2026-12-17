@@ -229,4 +229,28 @@ describe('XMEMORY-283180 Arm 3: veto-guarded cross-page repeated-template echo c
     }
     expect(performance.now() - t0).toBeLessThan(150);
   });
+
+  test('echo dedup + veto stay strictly linear on adversarial numeric, punctuation, angle-bracket, and bucket-fanout inputs', () => {
+    const t0 = performance.now();
+    // 1. Long digit run ending in letter (NUMBER_TOKENS)
+    const numLetter = '0'.repeat(5900) + 'x Production database backups run daily at 03:00 UTC with 30 day retention.';
+    expect(collapseRepeatedTemplateEchoes(Array.from({ length: 20 }, (_, i) => mkRow(400 + i, `notes/num-${i}`, numLetter, 0.9 - i * 0.001))).length).toBe(1);
+    // 2. Long internal dotted numeric token (trailing [.,]+$)
+    const dottedNum = `0${'.'.repeat(5900)}0 Production database backups run daily at 03:00 UTC with 30 day retention.`;
+    expect(collapseRepeatedTemplateEchoes(Array.from({ length: 20 }, (_, i) => mkRow(450 + i, `notes/dot-${i}`, `Run #${i + 1}: ${dottedNum}`, 0.9 - i * 0.001))).length).toBe(1);
+    // 3. Long internal dashed token (trimEdgePunct)
+    const dashRows = Array.from({ length: 20 }, (_, i) => mkRow(500 + i, `notes/dash-${i}`, `a${'-'.repeat(5900)}a unique${i} backup database retention daily`, 0.9 - i * 0.001));
+    expect(collapseRepeatedTemplateEchoes(dashRows).length).toBe(20);
+    // 4. Long wrapper-punctuation token + signed digit+alphanumeric + operator operand + angle brackets
+    const wrapRows = Array.from({ length: 20 }, (_, i) => mkRow(550 + i, `notes/wrap-${i}`, `a${')'.repeat(5900)}a -${'0'.repeat(5900)}a0 a${':'.repeat(5900)}a ${i % 2 === 0 ? '<' : '>'} limit ${'<'.repeat(1000)}${'>'.repeat(1000)} backup database retention daily`, 0.9 - i * 0.001));
+    expect(collapseRepeatedTemplateEchoes(wrapRows).length).toBeGreaterThanOrEqual(2);
+    // 5. Large non-collapsing camelCase bucket stays bounded (MAX_ECHO_BUCKET_SCAN)
+    const pad = 'production database backups retention schedule '.repeat(120);
+    const camelRows = Array.from({ length: 60 }, (_, i) => {
+      const tok = i < 26 ? `service${String.fromCharCode(65 + i)}node` : `service${String.fromCharCode(65 + (i % 26))}Node${i}`;
+      return mkRow(600 + i, `notes/camel-${i}`, `${pad} ${tok}`, 0.9 - i * 0.0001);
+    });
+    expect(collapseRepeatedTemplateEchoes(camelRows).length).toBe(60);
+    expect(performance.now() - t0).toBeLessThan(250);
+  });
 });

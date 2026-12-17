@@ -60,9 +60,16 @@ export const DEFAULT_MAX_DF = 2;
 export const DEFAULT_MIN_CORPUS_N = 50;
 
 const LEADING_WRAPPERS = /^[([{"'‘“«]+/;
-const TRAILING_WRAPPERS = /[.,;:!?()\]}"'’”»]+$/;
-const TRAILING_CLOSERS = /[)\]}"'’”»]+$/;
-const SENTENCE_END_CHAR = /[.!?:;—]$/;
+const TRAILING_WRAPPER_CHARS = '.,;:!?()\]}"\'’”»';
+const TRAILING_CLOSER_CHARS = ')\]}"\'’”»';
+const OPERAND_TRAILING_CHARS = '.,;:!?\]}"\'’”»';
+const SENTENCE_END_CHARS = '.!?:;—';
+
+function trimTrailingChars(s: string, chars: string): string {
+  let end = s.length;
+  while (end > 0 && chars.includes(s[end - 1]!)) end--;
+  return end === s.length ? s : s.slice(0, end);
+}
 
 const UPPER_ACRONYM_RE = /^[A-Z]{2,}[0-9]*$/;
 const IGNORED_UPPER_ACRONYMS = new Set(['OK', 'AM', 'PM']);
@@ -123,7 +130,10 @@ export const IDF_STOPWORDS: ReadonlySet<string> = new Set([
 
 const OPERATOR_RE = /(?<![!<>=])(?:<=|>=|===|!==|==|!=|<(?!-(?!\d))|(?<!-)>)(?![=<>])/g;
 const OPERAND_STOP_RE = /[\s;,!<>=]/;
-const SIGNED_NUMBER_TOKEN_RE = /(?:(?<![\p{L}\p{N}])[+-])?[$€£¥]?\d[\d,.:/-]*(?:[a-z]+|\s*%(?![\p{L}\p{N}])|\s+(?:k|m|bn|b|percent)\b)?(?![\p{L}\p{N}])/gu;
+const SIGNED_NUMBER_CORE_RE = /[+-]?[$€£¥]?\d[\d,.:/-]*/g;
+const SIGNED_UNIT_WORD_RE = /^(?:percent|bn|k|m|b)(?![\p{L}\p{N}])/u;
+const SIGNED_ALPHA_SUFFIX_RE = /^[a-z]+/;
+const UNI_WORD_CHAR_RE = /[\p{L}\p{N}]/u;
 const NEGATIVE_ZERO_RE = /^-[$€£¥]?0+(?:\.0+)?(?:[a-z]+|%)?$/i;
 
 /** Parse `facts.dedup_veto`: `on` (default) | `shadow` | `off`; unknown values fail safe to `on`. */
@@ -157,8 +167,9 @@ export function tokenizeForVeto(text: string): VetoToken[] {
   const tokens: VetoToken[] = [];
   let prevEndedSentence = true;
   for (const part of rawParts) {
-    const stripped = part.replace(LEADING_WRAPPERS, '').replace(TRAILING_WRAPPERS, '');
-    const endsSentence = SENTENCE_END_CHAR.test(part.replace(TRAILING_CLOSERS, ''));
+    const stripped = trimTrailingChars(part.replace(LEADING_WRAPPERS, ''), TRAILING_WRAPPER_CHARS);
+    const withoutClosers = trimTrailingChars(part, TRAILING_CLOSER_CHARS);
+    const endsSentence = withoutClosers.length > 0 && SENTENCE_END_CHARS.includes(withoutClosers[withoutClosers.length - 1]!);
     if (stripped.length > 0) {
       tokens.push({
         raw: stripped,
@@ -246,7 +257,7 @@ export function isTitleCaseSentence(tokens: readonly VetoToken[]): boolean {
 }
 
 function cleanOperand(raw: string): string {
-  const trimmed = raw.replace(/^[[{"'‘“«]+/, '').replace(/[.,;:!?\]}"'’”»]+$/, '');
+  const trimmed = trimTrailingChars(raw.replace(/^[[{"'‘“«]+/, ''), OPERAND_TRAILING_CHARS);
   const match = new Int32Array(trimmed.length).fill(-1);
   const stack: number[] = [];
   for (let i = 0; i < trimmed.length; i++) {
@@ -262,7 +273,7 @@ function cleanOperand(raw: string): string {
     while (hi >= lo && /\s/.test(trimmed[hi]!)) hi--;
   }
   const s = trimmed.slice(lo, hi + 1);
-  return s.replace(/^[[{"'‘“«]+/, '').replace(/[.,;:!?\]}"'’”»]+$/, '').toLowerCase();
+  return trimTrailingChars(s.replace(/^[[{"'‘“«]+/, ''), OPERAND_TRAILING_CHARS).toLowerCase();
 }
 
 function scanLeftOperand(text: string, opStart: number): string {
@@ -305,14 +316,31 @@ function scanRightOperand(text: string, opEnd: number): string {
   return cleanOperand(text.slice(start, end));
 }
 
+function hasAngleUrlScheme(text: string, from: number, to: number): boolean {
+  const head = text.slice(from, Math.min(to, from + 8)).toLowerCase();
+  if (head.startsWith('https://')) return to - from > 8;
+  if (head.startsWith('http://')) return to - from > 7;
+  if (head.startsWith('mailto:')) return to - from > 7;
+  return false;
+}
+
 function isAngleBracketWrapper(text: string, op: string, start: number, end: number): boolean {
   if (op === '<') {
-    const tail = text.slice(end);
-    if (/^(?:https?:\/\/|mailto:)[^\s>]+>/i.test(tail)) return true;
+    const close = text.indexOf('>', end);
+    if (close <= end || !hasAngleUrlScheme(text, end, close)) return false;
+    for (let i = end; i < close; i++) {
+      if (/\s/.test(text[i]!)) return false;
+    }
+    return true;
   }
   if (op === '>') {
-    const head = text.slice(0, start);
-    if (/<(?:https?:\/\/|mailto:)[^\s>]+$/i.test(head)) return true;
+    let i = start - 1;
+    while (i >= 0) {
+      const ch = text[i]!;
+      if (ch === '<') return hasAngleUrlScheme(text, i + 1, start);
+      if (ch === '>' || /\s/.test(ch)) return false;
+      i--;
+    }
   }
   return false;
 }
@@ -342,7 +370,7 @@ export function extractOperatorTriples(text: string): Set<string> {
 }
 
 function normalizeSignedNumber(raw: string): string {
-  const compact = raw.replace(/\s+/g, '').replace(/[.,]+$/, '');
+  const compact = trimTrailingChars(raw.replace(/\s+/g, ''), '.,');
   const noPlus = compact.startsWith('+') ? compact.slice(1) : compact;
   if (noPlus.startsWith('-') && NEGATIVE_ZERO_RE.test(noPlus)) return noPlus.slice(1);
   return noPlus;
@@ -351,9 +379,36 @@ function normalizeSignedNumber(raw: string): string {
 /** Count normalized negative numeric tokens preserving occurrence multiplicity (normalizing `+` and `-0` away). */
 export function countNegativeNumbers(text: string): Map<string, number> {
   const norm = text.normalize('NFKC').toLowerCase().replace(/\u2212/g, '-');
-  const matches = norm.match(SIGNED_NUMBER_TOKEN_RE) ?? [];
   const counts = new Map<string, number>();
-  for (const raw of matches) {
+  SIGNED_NUMBER_CORE_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = SIGNED_NUMBER_CORE_RE.exec(norm)) !== null) {
+    let raw = m[0];
+    const start = m.index;
+    if ((raw[0] === '+' || raw[0] === '-') && start > 0 && UNI_WORD_CHAR_RE.test(norm[start - 1]!)) {
+      raw = raw.slice(1);
+    }
+    let end = start + m[0].length;
+    const alpha = SIGNED_ALPHA_SUFFIX_RE.exec(norm.slice(end, end + 64));
+    if (alpha && (end + alpha[0].length >= norm.length || !UNI_WORD_CHAR_RE.test(norm[end + alpha[0].length]!))) {
+      raw += alpha[0];
+      end += alpha[0].length;
+    } else {
+      let wsEnd = end;
+      while (wsEnd < norm.length && /\s/.test(norm[wsEnd]!)) wsEnd++;
+      if (wsEnd < norm.length && norm[wsEnd] === '%' && (wsEnd + 1 >= norm.length || !UNI_WORD_CHAR_RE.test(norm[wsEnd + 1]!))) {
+        raw += '%';
+        end = wsEnd + 1;
+      } else if (wsEnd > end) {
+        const unit = SIGNED_UNIT_WORD_RE.exec(norm.slice(wsEnd, wsEnd + 9));
+        if (unit) {
+          raw += unit[0];
+          end = wsEnd + unit[0].length;
+        }
+      }
+    }
+    if (end < norm.length && UNI_WORD_CHAR_RE.test(norm[end]!)) continue;
+    if (!raw.startsWith('-')) continue;
     const token = normalizeSignedNumber(raw);
     if (!token.startsWith('-')) continue;
     counts.set(token, (counts.get(token) ?? 0) + 1);

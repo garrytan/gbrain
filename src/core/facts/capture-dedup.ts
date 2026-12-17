@@ -71,13 +71,42 @@ export function canonicalConversationKey(sessionId: string | null | undefined): 
 
 const NEGATION_TOKENS = /\b(?:no longer|not|no|never|stopped|isn't|doesn't|won't|isnt|doesnt|wont)\b/g;
 const DATE_WORDS = /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|today|tomorrow|yesterday)\b/g;
-const NUMBER_TOKENS = /[$€£¥]?\d[\d,.:/-]*\s?(?:k|m|bn|b|%|percent)?\b/g;
+const NUMBER_CORE_RE = /[$€£¥]?\d[\d,.:/-]*/g;
+const NUMBER_UNIT_PREFIX_RE = /^(?:\s?(?:percent|bn|k|m|b)\b|\s?%)/;
+const ASCII_WORD_CHAR_RE = /[A-Za-z0-9_]/;
 const NUMBER_WORDS = /\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|fifty|hundred|thousand|million|billion|dozen|half|twice|first|second|third|last)\b/g;
+
+function trimTrailingDotComma(s: string): string {
+  let end = s.length;
+  while (end > 0 && (s[end - 1] === '.' || s[end - 1] === ',')) end--;
+  return end === s.length ? s : s.slice(0, end);
+}
+
+function extractNumberTokens(t: string): string[] {
+  const out: string[] = [];
+  NUMBER_CORE_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = NUMBER_CORE_RE.exec(t)) !== null) {
+    const core = m[0];
+    const end = m.index + core.length;
+    const unit = NUMBER_UNIT_PREFIX_RE.exec(t.slice(end, end + 9));
+    if (unit) {
+      NUMBER_CORE_RE.lastIndex = end + unit[0].length;
+      out.push(trimTrailingDotComma((core + unit[0]).replace(/\s+/g, '')));
+      continue;
+    }
+    const lastChar = core[core.length - 1]!;
+    const nextChar = end < t.length ? t[end]! : '';
+    if (ASCII_WORD_CHAR_RE.test(lastChar) && nextChar && ASCII_WORD_CHAR_RE.test(nextChar)) continue;
+    out.push(trimTrailingDotComma(core));
+  }
+  return out;
+}
 
 function guardTokens(text: string): string {
   const t = text.normalize('NFKC').toLowerCase().replace(/[’‘]/g, "'");
-  const pick = (re: RegExp) => (t.match(re) ?? []).map(s => s.replace(/\s+/g, '').replace(/[.,]+$/, ''));
-  return JSON.stringify([pick(NEGATION_TOKENS).sort(), [...pick(NUMBER_TOKENS), ...pick(NUMBER_WORDS), ...pick(DATE_WORDS).map(d => d.replace(/days$/, 'day'))].sort()]);
+  const pick = (re: RegExp) => (t.match(re) ?? []).map(s => trimTrailingDotComma(s.replace(/\s+/g, '')));
+  return JSON.stringify([pick(NEGATION_TOKENS).sort(), [...extractNumberTokens(t), ...pick(NUMBER_WORDS), ...pick(DATE_WORDS).map(d => d.replace(/days$/, 'day'))].sort()]);
 }
 
 /** V1 guard: true when two claims differ in a negation, number, date or amount token. */

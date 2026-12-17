@@ -98,11 +98,12 @@ export function resolveDateBoundary(raw: string | undefined, boundary: 'since' |
   }
   const normTz = iso[4] ? normalizeTzOffset(iso[4]) : '';
   const normalized = `${date}T${iso[2]}${iso[3] ? `.${iso[3].slice(0, 3)}` : ''}${normTz || 'Z'}`;
-  if (!Number.isFinite(Date.parse(normalized))) {
+  const parsedMs = Date.parse(normalized);
+  if (!Number.isFinite(parsedMs) || parsedMs < MIN_POSTGRES_ISO_MS || parsedMs > MAX_POSTGRES_ISO_MS) {
     throw opError(
       'invalid_params',
-      `Invalid ${boundary} value "${s}" — expected ISO-8601 (YYYY-MM-DD or timestamp) or a relative duration like '7d', '2w', '1y'.`,
-      `Pass ${boundary} as an ISO-8601 date/timestamp or relative duration like '7d'.`,
+      `Invalid ${boundary} value "${s}" — expected ISO-8601 (YYYY-MM-DD or timestamp) within 0001-01-01..9999-12-31 or a relative duration like '7d', '2w', '1y'.`,
+      `Pass ${boundary} as an in-range ISO-8601 date/timestamp or relative duration like '7d'.`,
     );
   }
   return s;
