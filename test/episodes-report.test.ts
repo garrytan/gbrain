@@ -707,7 +707,7 @@ describe('buildEpisodeReport — privacy canaries, unmapped cases, bounds, verif
       verification: {
         target_id: 'id-00000000000000000000000000000001',
         applicability: 'single-node-pglite',
-        valid_until: '2026-03-01T00:00:00Z',
+        valid_until: '2026-03-01T00:00:00Z', // expiry-clock-ok: static JUnit verification fixture metadata
       },
       skill: {
         skill_id: 'skill-cache-tune',

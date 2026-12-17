@@ -423,7 +423,7 @@ describe('episode recurrence classification and ordering proofs', () => {
         before_commit: 'c1',
         after_commit: 'c2',
         applicability: 'linux-x64',
-        valid_until: '2026-02-01T00:00:00Z',
+        valid_until: '2026-02-01T00:00:00Z', // expiry-clock-ok: evaluated against injected fixed asOf clock
         worker_id: 'w-child',
         principal: 'alice-example',
         seq: 5,

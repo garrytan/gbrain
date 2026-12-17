@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -28,6 +28,7 @@ import { isCliSocketRequest, type CliSocketRequest } from '../src/core/cli-socke
 import { executeCliSocketRequest } from '../src/core/cli-socket/execute.ts';
 import { cliSocketIdentity } from '../src/core/cli-socket/identity.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
 
 interface QueryPayload {
   contract_version: number;
@@ -45,8 +46,10 @@ interface QueryPayload {
 }
 
 const dirs: string[] = [];
-const engines: PGLiteEngine[] = [];
 const bindings: PersistenceIpcBinding[] = [];
+let sharedHome: string;
+let sharedDbPath: string;
+let sharedEngine: PGLiteEngine;
 
 function tempDir(prefix = 'gb-ep-loop-'): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -54,16 +57,30 @@ function tempDir(prefix = 'gb-ep-loop-'): string {
   return dir;
 }
 
+beforeAll(async () => {
+  sharedHome = mkdtempSync(join(tmpdir(), 'gb-ep-loop-db-'));
+  sharedDbPath = join(sharedHome, '.gbrain', 'brain.pglite');
+  sharedEngine = new PGLiteEngine();
+  await sharedEngine.connect({ database_path: sharedDbPath });
+  await sharedEngine.initSchema();
+});
+
+beforeEach(async () => {
+  await resetPgliteState(sharedEngine);
+});
+
 afterEach(async () => {
   for (const b of bindings.splice(0)) {
     try { await b.close(); } catch { /* ignore */ }
   }
-  for (const e of engines.splice(0)) {
-    try { await e.disconnect(); } catch { /* ignore */ }
-  }
   for (const d of dirs.splice(0)) {
     rmSync(d, { force: true, recursive: true });
   }
+});
+
+afterAll(async () => {
+  await sharedEngine.disconnect();
+  rmSync(sharedHome, { force: true, recursive: true });
 });
 
 const SCOPE = { source_id: 'build', tenant: 'lab', project: 'demo', room: 'dev' } as const;
@@ -112,11 +129,8 @@ async function openFreshBrain(): Promise<{
   policy: EpisodePolicy;
 }> {
   const home = tempDir();
-  const dbPath = join(home, '.gbrain', 'brain.pglite');
-  const engine = new PGLiteEngine();
-  engines.push(engine);
-  await engine.connect({ database_path: dbPath });
-  await engine.initSchema();
+  const dbPath = sharedDbPath;
+  const engine = sharedEngine;
   await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('build', 'build') ON CONFLICT (id) DO NOTHING");
   await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('build-other', 'build-other') ON CONFLICT (id) DO NOTHING");
 

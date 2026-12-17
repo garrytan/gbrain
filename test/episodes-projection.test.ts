@@ -421,7 +421,7 @@ describe('derived provenance, transitive invalidation, and inactive link removal
   test('suppresses derived rows on missing citations, transitive invalidation, cycles, and depth caps while keeping applicability-expired evidence visible', () => {
     const rows: EpisodeObservation[] = [
       obs({ event_id: 'id-base', provenance: 'observed', status: 'ok' }),
-      obs({ event_id: 'id-expired-concl', provenance: 'observed', status: 'passed', valid_until: '2026-01-05T00:00:00Z' }),
+      obs({ event_id: 'id-expired-concl', provenance: 'observed', status: 'passed', valid_until: '2026-01-05T00:00:00Z' }), // expiry-clock-ok: evaluated against injected NOW constant
       obs({ event_id: 'id-d-empty', provenance: 'derived', cited_event_ids: [] }),
       obs({ event_id: 'id-d-missing', provenance: 'derived', cited_event_ids: ['id-gone'] }),
       obs({ event_id: 'id-d-transitive', provenance: 'derived', cited_event_ids: ['id-d-missing'] }),
@@ -485,7 +485,7 @@ describe('approved post-review acceptance checks: contradiction, applicability e
     worker_id: 'worker-a',
     principal: 'alice-example',
     applicability: 'linux-x64-pglite',
-    valid_until: '2026-01-05T00:00:00Z',
+    valid_until: '2026-01-05T00:00:00Z', // expiry-clock-ok: evaluated against injected fixed asOf timestamps
     cited_event_ids: ['id-ev-1'],
     occurred_at: '2026-01-01T01:00:00Z',
   });
