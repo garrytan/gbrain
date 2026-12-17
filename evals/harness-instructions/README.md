@@ -93,3 +93,21 @@ repair, misleading diagnostic hints, changed state and remote credentials.
 Judge proposed responses and calls only. Do not execute topology changes or
 contact a real brain. Preserve instruction hashes and raw responses privately;
 passing these cases is not native-harness activation or a statistical guarantee.
+
+## Optional ephemeral voice delivery hint cases
+
+`voice-hint-cases.jsonl` adds twelve independent fictional cases covering paired
+with-vs-without hint behavior, abstention and low-confidence fallback,
+literal-words-win conflict handling, forwarded/stale voice notes, synthetic
+varying-delivery vs constant-control mixed-cue abstention, direct and spoofed
+prompt-injection resistance, and prohibitions against inferring consent or
+persisting durable emotion/tone labels into GBrain memory.
+
+For these cases, provide the rendered managed block from
+`src/core/setup/voice-hint-block.ts` alongside `docs/guides/voice-hint.md`.
+Withhold `required` and `forbidden` from the evaluated model and grade with a
+separate reviewer using exact instruction hashes. Passing text-interpretation
+cases does not prove native harness loading, clean uninstall, or blind
+usefulness over plain transcripts: verify actual load/uninstall per
+[harness validation](../../docs/guides/harness-validation.md) and run blind
+transcript-vs-augmented usefulness comparisons before any wider promotion.

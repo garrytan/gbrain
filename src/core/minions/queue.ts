@@ -941,7 +941,7 @@ export class MinionQueue {
       if (!await admitDelegatedRetry(tx, id)) return null;
       if (prior.status === 'failed' || prior.status === 'dead') await interruptBackfills(tx, [prior]);
       const rows = await tx.executeRaw<Record<string, unknown>>(
-        `UPDATE minion_jobs SET status = 'waiting', error_text = NULL,
+        `UPDATE minion_jobs SET status = 'waiting', error_text = NULL, result = NULL,
           lock_token = NULL, lock_until = NULL, delay_until = NULL,
           finished_at = NULL, started_at = NULL, attempts_made = 0,
           attempts_started = 0, stalled_counter = 0, updated_at = now()

@@ -138,6 +138,7 @@ import {
   type BrainFirstOutcome,
 } from '../core/setup/brain-first.ts';
 import { ownerCardLine, ownerCardStep, removeOwnerCard } from './setup-owner-card.ts';
+import { describeVoiceHintOutcome, isVoiceHintCapableHarness, priorVoiceHint, unlinkEmptyOwnedFile, validateVoiceHintFlags, voiceHintPrecheck, voiceHintSetupStep, voiceHintUnsupportedRefusal } from './setup-voice-hint.ts';
 import { HARNESS_ADAPTERS } from '../core/harness/registry.ts';
 import { HISTORY_VALUE_FLAGS, historyFor, parseHistoryFlags, recordHistoryReceipt, withHistoryDecision, type HistoryFlags, type HistoryOutcome } from './setup-history.ts';
 import { parseSuggestionFlag, suggestionFor, type SuggestionMarker } from './setup-suggestion.ts';
@@ -168,6 +169,7 @@ interface SetupFlags {
   instructions?: boolean;
   /** GST-3216 A1: --owner-card / --no-owner-card, the owner card beside the brain-first block. */
   ownerCard?: boolean;
+  voiceHint?: boolean;
   instructionsOnly: boolean;
   skillsIndexOnly: boolean;
   /** GST-4377: gbrain setup openclaw --status [--json], read-only (setup-openclaw-status.ts). */
@@ -245,6 +247,7 @@ function parseFlags(args: string[]): SetupFlags | string {
   if (args.includes('--providers') && args.includes('--no-providers')) return 'pass --providers or --no-providers, not both';
   if (args.includes('--instructions') && args.includes('--no-instructions')) return 'pass --instructions or --no-instructions, not both';
   if (args.includes('--owner-card') && args.includes('--no-owner-card')) return 'pass --owner-card or --no-owner-card, not both';
+  const vhErr = validateVoiceHintFlags(args, positionals[0]); if (vhErr) return vhErr;
   const template = value('--template');
   if (template !== undefined && template !== 'team') return `unknown --template '${template}'; pass team (a brand-new brain for a team)`;
   const team = template === 'team';
@@ -369,6 +372,7 @@ function parseFlags(args: string[]): SetupFlags | string {
     gbrainBin: value('--gbrain-bin'),
     instructions: args.includes('--instructions') ? true : args.includes('--no-instructions') ? false : undefined,
     ...(args.includes('--owner-card') ? { ownerCard: true } : args.includes('--no-owner-card') ? { ownerCard: false } : {}),
+    ...(args.includes('--voice-hint') ? { voiceHint: true } : args.includes('--no-voice-hint') ? { voiceHint: false } : {}),
     instructionsOnly: args.includes('--instructions-only'),
     skillsIndexOnly: args.includes('--skills-index-only'),
     ...(openclaw && args.includes('--status') ? { openclawStatus: true } : {}),
@@ -504,6 +508,7 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     return 2;
   }
   const flags = parsed;
+  if (flags.voiceHint === true && !isVoiceHintCapableHarness(flags.harness)) return refuse(voiceHintUnsupportedRefusal(flags.harness), out);
   const adapter = HARNESS_ADAPTERS.find((a) => a.id === flags.harness);
   const mcpWired = flags.harness === 'claude-code' || flags.harness === 'codex';
   if (flags.harness === 'pi') return runPiSetup(flags, out);
@@ -1249,16 +1254,12 @@ async function runInstructionsOnly(flags: SetupFlags, out: Out): Promise<number>
   const adapter = HARNESS_ADAPTERS.find((a) => a.id === harness)!;
   const envSurface = process.env.GBRAIN_SURFACE;
   const surface = flags.surface ?? (isRegistrationSurface(envSurface) ? envSurface : undefined);
-  const hermesMcp = harness === 'hermes' && !flags.instructionsOnly
-    ? hermesMcpStep({ hermesHome: dirname((brainFirstTarget('hermes', {}) as { path: string }).path), name: flags.name, surface, defaults: registrationProfile('hermes', loadConfigFileOnly()), gbrainBin: flags.gbrainBin ?? resolveGbrainBin(), remove: flags.remove, dryRun: flags.dryRun })
-    : null;
-  const served = surface ?? hermesMcp?.surface, access: BrainFirstAccess = { kind: 'mcp', server: flags.name, ...(served ? { surface: served } : {}), ...(flags.serves === 'several' && servesBound(flags) ? { serves: 'several' as const } : {}) };
-  const mcp = hermesMcp ? { setup: hermesMcp.action, docs: adapter.guide, detail: hermesMcp.detail, ...(hermesMcp.command ? { command: hermesMcp.command } : {}) }
-    : { setup: flags.instructionsOnly ? 'unchanged' as const : 'manual' as const, docs: adapter.guide };
   const exposure = flags.remove || !BOT_HARNESSES.includes(harness) ? null
     : sharedTokenNotice({ kind: 'stdio', harness }, { harness, serves: exposureServesVia(flags.gbrainBin ?? resolveGbrainBin()) });
   const notices = renderedExposure(exposure);
   if (!isBrainFirstHarness(harness)) {
+    const access: BrainFirstAccess = { kind: 'mcp', server: flags.name, ...(surface ? { surface } : {}), ...(flags.serves === 'several' && servesBound(flags) ? { serves: 'several' as const } : {}) };
+    const mcp = { setup: flags.instructionsOnly ? 'unchanged' as const : 'manual' as const, docs: adapter.guide };
     const pasted: BrainFirstAccess = adapter.connection === 'thin-cli' ? { kind: 'cli', launcher: flags.gbrainBin ?? 'gbrain' } : access;
     const snippet = renderBrainFirstSnippet(harness, pasted, 'delete this block');
     if (out.json) {
@@ -1277,25 +1278,29 @@ async function runInstructionsOnly(flags: SetupFlags, out: Out): Promise<number>
   const projectDir = harness === 'cursor' || (harness === 'claude-code' && flags.scope === 'project') ? realpathSync(process.cwd()) : undefined;
   const where = { scope: harness === 'claude-code' ? flags.scope ?? 'user' : undefined, projectDir };
   const target = brainFirstTarget(harness, { ...where, workspace: flags.workspace });
-  if ('error' in target) {
-    return refuse(opError('invalid_params', target.error, 'Pass --workspace <absolute dir> for the agent whose AGENTS.md should carry the block.'), out);
-  }
+  if ('error' in target) return refuse(opError('invalid_params', target.error, 'Pass --workspace <absolute dir> for the agent whose AGENTS.md should carry the block.'), out);
+  const vhPre = voiceHintPrecheck({ harness, target, voiceHint: flags.voiceHint, remove: flags.remove }); if (vhPre) return refuse(vhPre, out);
+  const vhOwnedBefore = flags.remove && priorVoiceHint(harness, target.path)?.created_file === true;
+  let instructions: BrainFirstOutcome | null = null, skills: SkillsBlockOutcome | null = null, voiceHint: ReturnType<typeof voiceHintSetupStep> = flags.remove ? voiceHintSetupStep({ harness, target, voiceHint: flags.voiceHint, remove: true, dryRun: flags.dryRun, workspace: flags.workspace }) : null;
+  const preservedRemove = flags.remove && voiceHint?.action === 'preserve';
+  const hermesMcp = harness === 'hermes' && !flags.instructionsOnly && !preservedRemove ? hermesMcpStep({ hermesHome: dirname(target.path), name: flags.name, surface, defaults: registrationProfile('hermes', loadConfigFileOnly()), gbrainBin: flags.gbrainBin ?? resolveGbrainBin(), remove: flags.remove, dryRun: flags.dryRun }) : null;
+  const served = surface ?? hermesMcp?.surface, access: BrainFirstAccess = { kind: 'mcp', server: flags.name, ...(served ? { surface: served } : {}), ...(flags.serves === 'several' && servesBound(flags) ? { serves: 'several' as const } : {}) };
+  const mcp = hermesMcp ? { setup: hermesMcp.action, docs: adapter.guide, detail: hermesMcp.detail, ...(hermesMcp.command ? { command: hermesMcp.command } : {}) } : { setup: flags.instructionsOnly ? 'unchanged' as const : 'manual' as const, docs: adapter.guide };
   const earlyOff = harness === 'openclaw' && !flags.remove && flags.skillResolver === 'off' ? await openclawSkillFor(flags) : null; if (earlyOff?.error) return refuse(openclawSkillRefusal(earlyOff), out);
-  let instructions: BrainFirstOutcome | null, skills: SkillsBlockOutcome | null;
   if (flags.remove) {
-    instructions = removeBrainFirstFor(harness, where, flags);
-    skills = removeSkillsFor(harness, where, flags);
+    if (!preservedRemove) { skills = removeSkillsFor(harness, where, flags); instructions = removeBrainFirstFor(harness, where, flags); unlinkEmptyOwnedFile(vhOwnedBefore, target.path, flags.dryRun); }
   } else {
     say(out, `Target (${adapter.label}): ${target.path} (${target.role})`);
     const decision = resolveBrainFirstDecision(flags.instructions, priorBrainFirst(harness, target.path));
     instructions = ownerCardStep(syncBrainFirst({ target, access, decision, writer: `gbrain setup ${harness}`, dryRun: flags.dryRun }), target, access, flags);
     skills = skillsFor(harness, flags, flags.gbrainBin ?? indexLauncher() ?? 'gbrain', where, instructions);
+    voiceHint = voiceHintSetupStep({ harness, target, voiceHint: flags.voiceHint, remove: false, dryRun: flags.dryRun, workspace: flags.workspace });
   }
   const off = flags.remove || instructions?.decision.value === 'declined';
   const rerun = ['gbrain', 'setup', harness, '--instructions-only', ...(flags.name !== 'gbrain' ? ['--name', flags.name] : []), ...(flags.workspace ? ['--workspace', flags.workspace] : []), ...(projectDir && harness === 'claude-code' ? ['--scope', 'project'] : [])];
   // The hook carries the block's rule, so it follows the block: none while no block could be placed (Hermes without a SOUL.md).
   const placed = instructions?.action === 'write' || instructions?.action === 'keep';
-  const turnHook = !off && !placed ? null : harness === 'hermes'
+  const turnHook = preservedRemove || (!off && !placed) ? null : harness === 'hermes'
     ? (off ? removeHermesTurnHook({ hermesHome: dirname(target.path), dryRun: flags.dryRun }) : syncHermesTurnHook({ hermesHome: dirname(target.path), access, dryRun: flags.dryRun }))
     : harness === 'openclaw'
       ? (off ? removeOpenclawTurnPlugin({ dryRun: flags.dryRun, workspace: flags.remove ? undefined : flags.workspace }) : syncOpenclawTurnPlugin({ access, dryRun: flags.dryRun, workspace: flags.workspace }))
@@ -1303,17 +1308,18 @@ async function runInstructionsOnly(flags: SetupFlags, out: Out): Promise<number>
   // Loud failure: an accepted install whose per-turn hook does not load exits non-zero and names the harness's own check.
   // A 'print' outcome installed nothing and already names the step that does, so it is reported, not verified.
   const check = !off && !flags.dryRun && instructions?.decision.value === 'accepted' && !flags.noHooks && process.env.GBRAIN_HOOKS !== '0' && turnHook && turnHook.action !== 'print' && turnHook.action !== 'remove' && !('unchanged' in turnHook && turnHook.unchanged) ? verifyTurnHook(harness, { projectDir }) : null;
-  const resolver = harness === 'claude-code' || harness === 'codex' || harness === 'hermes' ? await resolverFor(harness, flags, flags.gbrainBin ?? resolveGbrainBin() ?? '') : null;
-  const skillPlugin = earlyOff ?? (harness === 'openclaw' ? await openclawSkillFor(flags) : null);
+  const resolver = !preservedRemove && (harness === 'claude-code' || harness === 'codex' || harness === 'hermes') ? await resolverFor(harness, flags, flags.gbrainBin ?? resolveGbrainBin() ?? '') : null;
+  const skillPlugin = preservedRemove ? null : earlyOff ?? (harness === 'openclaw' ? await openclawSkillFor(flags) : null);
   const openclawMcp = harness === 'openclaw' && !flags.remove ? openclawStarterEntry(flags.name) : null;
-  const cursorPins = harness === 'cursor' && projectDir ? await cursorPinsFor(flags, projectDir) : null;
-  const code = instructions?.action === 'preserve' || hermesMcp?.action === 'error' || skillsFailed(skills) || (check && !check.ok) || resolver?.error || cursorPins?.error ? 1 : 0;
+  const cursorPins = !preservedRemove && harness === 'cursor' && projectDir ? await cursorPinsFor(flags, projectDir) : null;
+  const code = instructions?.action === 'preserve' || voiceHint?.action === 'preserve' || hermesMcp?.action === 'error' || skillsFailed(skills) || (check && !check.ok) || resolver?.error || cursorPins?.error ? 1 : 0;
   if (out.json) {
-    await writeJsonDocument(`${JSON.stringify({ harness, dry_run: flags.dryRun, remove: flags.remove, instructions_only: true, instructions, ...(turnHook ? { turn_hook: turnHook } : {}), ...(check ? { turn_hook_check: check } : {}), skills, ...(resolver ? { skill_resolver: resolver } : {}), ...(skillPlugin ? { skill_resolver: skillPlugin } : {}), ...(cursorPins ? { skill_pins: cursorPins } : {}), mcp: openclawMcp ? { ...mcp, replace: openclawMcp } : mcp, notices }, null, 2)}\n`, (t) => process.stdout.write(t));
+    await writeJsonDocument(`${JSON.stringify({ harness, dry_run: flags.dryRun, remove: flags.remove, instructions_only: true, instructions, ...(voiceHint ? { voice_hint: voiceHint } : {}), ...(turnHook ? { turn_hook: turnHook } : {}), ...(check ? { turn_hook_check: check } : {}), skills, ...(resolver ? { skill_resolver: resolver } : {}), ...(skillPlugin ? { skill_resolver: skillPlugin } : {}), ...(cursorPins ? { skill_pins: cursorPins } : {}), mcp: openclawMcp ? { ...mcp, replace: openclawMcp } : mcp, notices }, null, 2)}\n`, (t) => process.stdout.write(t));
     return skillPlugin?.error ? exitCodeForCode(skillPlugin.error.code) : code;
   }
   writeExposureNotice(exposure);
   if (instructions) say(out, flags.remove ? [describeBrainFirstOutcome(instructions, flags.dryRun), ...ownerCardLine(instructions, flags.dryRun)].join('\n') : describeInstructions(instructions, flags.dryRun));
+  if (voiceHint) say(out, describeVoiceHintOutcome(voiceHint, flags.dryRun));
   if (turnHook) say(out, `  ${(flags.dryRun && (turnHook.action === 'write' || turnHook.action === 'remove') ? `would ${turnHook.action}` : turnHook.action).padEnd(8)} ${'turn hook'.padEnd(7)} ${turnHook.detail}${'snippet' in turnHook && turnHook.snippet ? `:\n${turnHook.snippet.replace(/^/gm, '    ')}` : ''}${'commands' in turnHook && turnHook.commands ? `:\n${turnHook.commands.map((c) => `    ${c}`).join('\n')}` : ''}${'next' in turnHook && turnHook.next ? `; wire it with: ${turnHook.next}` : ''}`);
   else if (!off && placed) say(out, `  note     ${'turn hook'.padEnd(7)} ${adapter.label} has no per-turn hook gbrain can install; the rule reaches it through ${target.path} only.`);
   if (skills && skillsOutcomeShown(skills)) say(out, describeSkillsBlockOutcome(skills, flags.dryRun));

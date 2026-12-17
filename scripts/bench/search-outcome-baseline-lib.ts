@@ -329,16 +329,23 @@ export function parsePgTimeoutLog(logText: string): PgCancellationCounts {
     if (app === 'gbrain_bench_worker') continue;
     let stmtBuf = '';
     let seenStatement = false;
-    for (let j = i + 1; j < Math.min(lines.length, i + 80); j++) {
+    let continuationLines = 0;
+    const scanLimit = Math.min(lines.length, i + (pid !== null ? 2_000 : 80));
+    for (let j = i + 1; j < scanLimit; j++) {
       const next = lines[j]!;
       const nextMeta = parsePrefix(next);
       if (seenStatement) {
-        if (nextMeta.pid !== null || /\b(ERROR|FATAL|PANIC|LOG|WARNING|DETAIL|HINT|NOTICE|STATEMENT):/.test(next)) break;
+        if (
+          nextMeta.pid !== null ||
+          /\b(ERROR|FATAL|PANIC|LOG|WARNING|DETAIL|HINT|NOTICE|STATEMENT):/.test(next) ||
+          continuationLines >= 200
+        ) break;
         stmtBuf += next + '\n';
+        continuationLines += 1;
         continue;
       }
-      if (pid !== null && nextMeta.pid !== null && nextMeta.pid !== pid) continue;
-      if (nextMeta.pid === pid && /\b(ERROR|FATAL|PANIC):/.test(next)) break;
+      if (pid !== null && nextMeta.pid !== pid) continue;
+      if (/\b(ERROR|FATAL|PANIC):/.test(next)) break;
       if (/\bSTATEMENT:/.test(next)) {
         seenStatement = true;
         stmtBuf += next + '\n';
@@ -347,7 +354,7 @@ export function parsePgTimeoutLog(logText: string): PgCancellationCounts {
     // Exclude non-search background write statements (INSERT/UPDATE/DELETE) if logged without worker app prefix.
     if (/STATEMENT:\s*(INSERT|UPDATE|DELETE)\b/i.test(stmtBuf) && !stmtBuf.includes('WITH ')) continue;
     counts.total_57014 += 1;
-    if (stmtBuf.includes('WITH ann AS MATERIALIZED')) {
+    if (/WITH ann AS (?:NOT )?MATERIALIZED/.test(stmtBuf)) {
       counts.ann_materialized += 1;
     } else if (stmtBuf.includes('WITH scope_scan AS MATERIALIZED')) {
       counts.scope_scan += 1;

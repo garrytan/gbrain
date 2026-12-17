@@ -50,6 +50,28 @@ export interface ManagedFactsResult {
   refused?: ManagedFactsRefusal[];
 }
 export interface ManagedFactsRefusal { slug: string; code: string; request_id: string }
+export interface ManagedFactsDestinationRefusal {
+  source_id: string;
+  origin_slug: string | null;
+  original_request_id: string | null;
+  target_slug: string;
+  target_request_id: string;
+  state: string;
+  error_code: string | null;
+  reason: string | null;
+  error_message: string | null;
+}
+export interface ManagedFactsRefusalAttribution {
+  source_id: string;
+  origin_slug: string | null;
+  original_request_id: string | null;
+  target_slug: string;
+  target_request_id: string;
+  error_code: string | null;
+  reason: string | null;
+  destinations: ManagedFactsDestinationRefusal[];
+}
+const FACTS_REFUSAL_ATTRIBUTION = Symbol.for('gbrain.factsRefusalAttribution');
 export interface ManagedFactOrigin { slug: string; pageId: number; revision: string; }
 export type FrozenExtractedFact = Omit<NewFact, 'embedding' | 'valid_from' | 'valid_until' | 'expired_at'> & {
   embedding: number[] | null; valid_from: string | null; valid_until: string | null;
@@ -345,9 +367,90 @@ const ENTITY_REFUSAL_CODES: ReadonlySet<string> = new Set(['revision_conflict', 
  * incomplete is not a failure of its own; any other terminal row, then a still-pending one, then a refusal with
  * nothing committed beside it, throws as its receipt.
  */
+export function destinationRefusalReason(row: WriteRequest, err?: OperationError): string | null {
+  const detail = row.error_detail as { origin?: unknown; reason?: unknown } | null | undefined;
+  if (typeof detail?.origin === 'string' && detail.origin) return detail.origin;
+  if (typeof detail?.reason === 'string' && detail.reason) return detail.reason;
+  if (row.error_code === 'source_changed') {
+    if (row.error_message === 'The canonical file was removed outside coordinated publication.') return 'canonical_file_missing';
+    if (row.error_message === 'The canonical file contains an uncoordinated local edit.') return 'file_database_drift';
+    if (row.error_message?.includes('preparation_stalled')) return 'sync_held';
+  }
+  if (typeof err?.reason === 'string' && err.reason) return err.reason;
+  if (typeof err?.detail === 'string' && /^[a-z0-9_:-]+$/i.test(err.detail)) return err.detail;
+  return row.error_code ?? null;
+}
+
+export function factsRefusalAttribution(err: unknown): ManagedFactsRefusalAttribution | null {
+  if (!err || typeof err !== 'object') return null;
+  const attached = (err as Record<symbol, unknown>)[FACTS_REFUSAL_ATTRIBUTION];
+  return attached && typeof attached === 'object' ? attached as ManagedFactsRefusalAttribution : null;
+}
+
+function toDestinationRefusal(
+  row: WriteRequest,
+  fallbackOrigin: string | null,
+  fallbackOriginalRequestId: string | null,
+  err?: OperationError,
+): ManagedFactsDestinationRefusal {
+  const intent = row.intent as ManagedFactIntent | null;
+  return {
+    source_id: row.source_id,
+    origin_slug: intent?.origin?.slug ?? fallbackOrigin,
+    original_request_id: intent?.originalRequestId ?? fallbackOriginalRequestId,
+    target_slug: row.slug,
+    target_request_id: row.request_id,
+    state: row.state,
+    error_code: row.error_code,
+    reason: destinationRefusalReason(row, err),
+    error_message: row.error_message,
+  };
+}
+
+function throwAttributedWriteResponse(
+  row: WriteRequest,
+  session: ManagedFactsSession,
+  uncommittedEntities: WriteRequest[],
+  markNonRetryable = false,
+): void {
+  try {
+    writeResponse(row);
+  } catch (error) {
+    if (error instanceof OperationError) {
+      if (markNonRetryable) error.retryable = false;
+      const primary = isEntityRequest(row) ? row : uncommittedEntities[0];
+      if (primary) {
+        const originSlug = session.origin?.slug ?? null;
+        const originalRequestId = session.originalRequestId ?? null;
+        const seen = new Set<string>();
+        const destinations: ManagedFactsDestinationRefusal[] = [];
+        for (const candidate of [primary, ...uncommittedEntities]) {
+          if (seen.has(candidate.request_id)) continue;
+          seen.add(candidate.request_id);
+          destinations.push(toDestinationRefusal(candidate, originSlug, originalRequestId, candidate === row ? error : undefined));
+        }
+        const first = destinations[0]!;
+        const attribution: ManagedFactsRefusalAttribution = {
+          source_id: primary.source_id,
+          origin_slug: first.origin_slug,
+          original_request_id: first.original_request_id,
+          target_slug: first.target_slug,
+          target_request_id: first.target_request_id,
+          error_code: first.error_code,
+          reason: first.reason,
+          destinations,
+        };
+        Object.defineProperty(error, FACTS_REFUSAL_ATTRIBUTION, { value: attribution, enumerable: false, configurable: true });
+      }
+    }
+    throw error;
+  }
+}
+
 async function collectManagedFacts(engine: BrainEngine, session: ManagedFactsSession, rows: WriteRequest[]): Promise<ManagedFactsResult> {
   const result: ManagedFactsResult = { inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], entity_slugs: [], write_requests: [] };
   const refused: WriteRequest[] = [];
+  const failedEntities: WriteRequest[] = [];
   let pending: WriteRequest | null = null;
   let failed: WriteRequest | null = null;
   let committed = 0;
@@ -361,7 +464,10 @@ async function collectManagedFacts(engine: BrainEngine, session: ManagedFactsSes
     if (finished.state !== 'committed') {
       if (!isTerminal(finished)) pending ??= finished;
       else if (isEntityRequest(finished) && ENTITY_REFUSAL_CODES.has(finished.error_code ?? '') && !withdrawalRefusal(finished)) refused.push(finished);
-      else if (isEntityRequest(finished) || !refused.length || finished.error_message !== FACTS_BATCH_INCOMPLETE_MESSAGE) failed ??= finished;
+      else {
+        if (isEntityRequest(finished)) failedEntities.push(finished);
+        if (isEntityRequest(finished) || !refused.length || finished.error_message !== FACTS_BATCH_INCOMPLETE_MESSAGE) failed ??= finished;
+      }
       continue;
     }
     if (isEntityRequest(row)) {
@@ -377,15 +483,11 @@ async function collectManagedFacts(engine: BrainEngine, session: ManagedFactsSes
       if (out.inserted && out.fenced && !result.entity_slugs.includes(row.slug)) result.entity_slugs.push(row.slug);
     }
   }
-  for (const row of [failed, pending]) if (row) writeResponse(row);
+  const uncommittedEntities = [...failedEntities, ...refused];
+  for (const row of [failed, pending]) if (row) throwAttributedWriteResponse(row, session, uncommittedEntities);
   // #7602: the refusal stands after every follow-up walk, so a retry replays the same stored receipt.
   if (refused.length && !(session.reportRefusals && committed)) {
-    try {
-      writeResponse(refused[0]);
-    } catch (error) {
-      if (error instanceof OperationError) error.retryable = false;
-      throw error;
-    }
+    throwAttributedWriteResponse(refused[0], session, refused, true);
   }
   if (refused.length) result.refused = refused.map(row => ({ slug: row.slug, code: row.error_code!, request_id: row.request_id }));
   return result;
@@ -411,25 +513,211 @@ export async function resumeManagedFacts(engine: BrainEngine, session: ManagedFa
  * `request_id OR batch key` read could use no index for the JSON arm and detoasted every extract_facts intent the
  * principal ever journaled (embeddings included), about 14 s a batch on a small instance.
  */
-async function storedBatch(engine: BrainEngine, session: ManagedFactsSession): Promise<WriteRequest[] | null> {
-  const journal = (where: string, params: unknown[]) => engine.executeRaw<WriteRequest>(`SELECT * FROM persistence_requests
+interface FactsJournalScope {
+  sourceId: string;
+  sourceIncarnation: string;
+  principal: WriteAuthority['principal'];
+}
+
+function queryFactsJournal(engine: BrainEngine, scope: FactsJournalScope, where: string, params: unknown[]): Promise<WriteRequest[]> {
+  return engine.executeRaw<WriteRequest>(`SELECT * FROM persistence_requests
     WHERE operation='extract_facts' AND source_id=$1 AND source_incarnation=$2::uuid AND principal_kind=$3 AND principal_id=$4 AND ${where}`,
-    [session.authority.sourceId, session.authority.sourceIncarnation, session.authority.principal.kind, session.authority.principal.id, ...params]);
-  const [completion] = await journal('request_id=$5::uuid', [session.completionRequestId]);
+    [scope.sourceId, scope.sourceIncarnation, scope.principal.kind, scope.principal.id, ...params]);
+}
+
+async function readBatchEntities(
+  engine: BrainEngine,
+  scope: FactsJournalScope,
+  completion: WriteRequest,
+  batchKey: string,
+): Promise<WriteRequest[]> {
+  const children = (completion.intent as ManagedFactIntent | null)?.children;
+  const count = Number(completion.outcome?.entity_requests);
+  return children
+    ? queryFactsJournal(engine, scope, 'id=ANY($5::uuid[])', [children])
+    : queryFactsJournal(
+        engine,
+        scope,
+        `sequence<$5 AND slug<>'__managed_facts_complete__' AND COALESCE(intent->>'batchKey',outcome->>'batch_key')=$6
+          ORDER BY sequence DESC LIMIT $7`,
+        [completion.sequence, batchKey, Number.isInteger(count) ? count : null],
+      );
+}
+
+async function storedBatch(engine: BrainEngine, session: ManagedFactsSession): Promise<WriteRequest[] | null> {
+  const scope: FactsJournalScope = {
+    sourceId: session.authority.sourceId,
+    sourceIncarnation: session.authority.sourceIncarnation,
+    principal: session.authority.principal,
+  };
+  const [completion] = await queryFactsJournal(engine, scope, 'request_id=$5::uuid', [session.completionRequestId]);
   if (!completion) {
-    const [orphan] = await journal(`slug='__managed_facts_complete__' AND COALESCE(intent->>'batchKey',outcome->>'batch_key')=$5 ORDER BY sequence LIMIT 1`, [session.batchKey]);
+    const [orphan] = await queryFactsJournal(engine, scope, `slug='__managed_facts_complete__' AND COALESCE(intent->>'batchKey',outcome->>'batch_key')=$5 ORDER BY sequence LIMIT 1`, [session.batchKey]);
     if (!orphan) return null;
     throw opError('storage_error', 'The accepted facts batch has no completion receipt.',
       `Facts batch requests were accepted in source ${session.authority.sourceId} but their completion request ${session.completionRequestId} was never journaled, so the outcome is unconfirmed. Inspect accepted request ${orphan.request_id} before resubmitting anything.`,
       { fix: receiptFix(orphan.request_id) });
   }
   await validateManagedFactsCompletion(engine, session, completion);
-  const children = (completion.intent as ManagedFactIntent | null)?.children;
-  const count = Number(completion.outcome?.entity_requests);
-  const entities = children ? await journal('id=ANY($5::uuid[])', [children])
-    : await journal(`sequence<$5 AND slug<>'__managed_facts_complete__' AND COALESCE(intent->>'batchKey',outcome->>'batch_key')=$6
-      ORDER BY sequence DESC LIMIT $7`, [completion.sequence, session.batchKey, Number.isInteger(count) ? count : null]);
+  const entities = await readBatchEntities(engine, scope, completion, session.batchKey);
   return [...entities, completion].sort((a, b) => Number(a.sequence) - Number(b.sequence));
+}
+
+const FOLLOW_UP_RETRY_LABELS = ['file-refusal-retry', 'embedding-retry', 'withdrawal-retry', 'entity-moved-retry'] as const;
+
+/**
+ * GST-6991: read-only, index-bound lookup from an origin page write's `persistence_request_id`
+ * to its managed-facts root batch and any admitted follow-up retry batches. Returns `null` when
+ * no managed-facts batch was admitted for that original write; otherwise returns whether every
+ * destination entity page has committed in its latest batch and the unresolved destinations.
+ */
+type BatchLabel = 'root' | typeof FOLLOW_UP_RETRY_LABELS[number];
+
+function partIndexOf(row: WriteRequest): number | null {
+  const p = (row.intent as ManagedFactIntent | null)?.part?.index
+    ?? (row.outcome as { part?: { index?: unknown } } | null)?.part?.index;
+  return typeof p === 'number' && Number.isInteger(p) && p > 0 ? p : null;
+}
+
+const isBatchEntityChild = (row: WriteRequest) => row.slug !== '__managed_facts_complete__';
+
+function applyBatchToUnresolved(
+  unresolvedBySlug: Map<string, WriteRequest[]>,
+  label: BatchLabel,
+  entities: WriteRequest[],
+): void {
+  const grouped = new Map<string, WriteRequest[]>();
+  for (const row of entities) {
+    if (!isBatchEntityChild(row)) continue;
+    const list = grouped.get(row.slug) ?? [];
+    list.push(row);
+    grouped.set(row.slug, list);
+  }
+  for (const [slug, rows] of grouped) {
+    rows.sort((a, b) => Number(a.sequence) - Number(b.sequence));
+    const nextUnresolved = rows.filter(r => r.state !== 'committed');
+    if (label !== 'entity-moved-retry') {
+      if (nextUnresolved.length > 0) unresolvedBySlug.set(slug, nextUnresolved);
+      else unresolvedBySlug.delete(slug);
+      continue;
+    }
+    const prev = unresolvedBySlug.get(slug) ?? [];
+    const carried = prev.filter(r => !isEntityMovedRefusal(r));
+    const followedPrev = prev.filter(r => isEntityMovedRefusal(r));
+    if (followedPrev.length > 1) {
+      const allHaveFacts = followedPrev.every(r => Array.isArray((r.intent as ManagedFactIntent | null)?.facts))
+        && rows.every(r => Array.isArray((r.intent as ManagedFactIntent | null)?.facts));
+      const nextFacts = allHaveFacts
+        ? rows.reduce((sum, r) => sum + ((r.intent as ManagedFactIntent).facts?.length ?? 0), 0)
+        : 0;
+      const prevFacts = allHaveFacts
+        ? followedPrev.reduce((sum, r) => sum + ((r.intent as ManagedFactIntent).facts?.length ?? 0), 0)
+        : 0;
+      const coveredAllByFacts = allHaveFacts && prevFacts > 0 && nextFacts >= prevFacts;
+      // readmitMovedFacts admits all uncompacted entity-moved rows for a slug together via regroupParts
+      // (which renumbers retry parts starting at 1), so a committed compacted retry covers all followedPrev rows.
+      const compactedCommittedCoverage = nextUnresolved.length === 0
+        && rows.some(r => r.compacted)
+        && followedPrev.every(r => !r.compacted
+          && r.page_id === rows[0]?.page_id
+          && ((r.intent as ManagedFactIntent | null)?.facts?.length ?? 0) > 0);
+      if (!coveredAllByFacts && !compactedCommittedCoverage) {
+        const coveredParts = new Set(rows.map(partIndexOf).filter((p): p is number => p !== null));
+        for (const oldRow of followedPrev) {
+          const oldPart = partIndexOf(oldRow);
+          if (!oldRow.intent || oldPart === null || !coveredParts.has(oldPart)) carried.push(oldRow);
+        }
+      }
+    }
+    const combined = [...carried, ...nextUnresolved];
+    if (combined.length > 0) unresolvedBySlug.set(slug, combined);
+    else unresolvedBySlug.delete(slug);
+  }
+}
+
+export async function inspectManagedFactsBatchRefusals(
+  engine: BrainEngine,
+  originalRequestId: string,
+): Promise<{ resolved: boolean; destinations: ManagedFactsDestinationRefusal[] } | null> {
+  const original = await getWriteRequestById(engine, originalRequestId);
+  if (!original) return null;
+  const principal = original.authority?.principal ?? { kind: original.principal_kind, id: original.principal_id };
+  const scope: FactsJournalScope = {
+    sourceId: original.source_id,
+    sourceIncarnation: original.source_incarnation,
+    principal,
+  };
+  const rootBatchKey = digest(['managed-facts-v1', principal, original.source_incarnation, original.id]);
+  const rootCompletionId = managedFactRequestId(rootBatchKey, '__managed_facts_complete__');
+  const candidates: Array<{ label: BatchLabel; batchKey: string; completionRequestId: string }> = [
+    { label: 'root', batchKey: rootBatchKey, completionRequestId: rootCompletionId },
+  ];
+  for (const label of FOLLOW_UP_RETRY_LABELS) {
+    for (let retry = 1; retry <= MAX_FILE_REFUSAL_RETRIES; retry++) {
+      const followUpKey = digest([rootBatchKey, label, retry]);
+      candidates.push({ label, batchKey: followUpKey, completionRequestId: managedFactRequestId(followUpKey, '__managed_facts_complete__') });
+    }
+  }
+  const completions = await queryFactsJournal(
+    engine,
+    scope,
+    'request_id=ANY($5::uuid[]) ORDER BY sequence ASC',
+    [candidates.map(c => c.completionRequestId)],
+  );
+  const byReqId = new Map(completions.map(c => [c.request_id, c]));
+  const rootCompletion = byReqId.get(rootCompletionId);
+  if (!rootCompletion) return null;
+
+  const metaByReqId = new Map(candidates.map(c => [c.completionRequestId, c]));
+  const orderedBatches = completions
+    .map(c => ({ completion: c, meta: metaByReqId.get(c.request_id)! }))
+    .filter(entry => entry.meta !== undefined);
+
+  const allChildIds: string[] = [];
+  for (const { completion } of orderedBatches) {
+    const children = (completion.intent as ManagedFactIntent | null)?.children;
+    if (Array.isArray(children) && children.length > 0) allChildIds.push(...children);
+  }
+  const childRows = allChildIds.length > 0
+    ? await queryFactsJournal(engine, scope, 'id=ANY($5::uuid[])', [[...new Set(allChildIds)]])
+    : [];
+  const childById = new Map(childRows.map(r => [r.id, r]));
+
+  const unresolvedBySlug = new Map<string, WriteRequest[]>();
+  let hasUninspectableUncommitted = false;
+  let sawAnyEntity = false;
+
+  for (const { completion, meta } of orderedBatches) {
+    const children = (completion.intent as ManagedFactIntent | null)?.children;
+    let entities: WriteRequest[] | null = null;
+    if (Array.isArray(children) && children.length > 0) {
+      entities = children.map(id => childById.get(id)).filter((r): r is WriteRequest => r !== undefined);
+      if (entities.length < children.length && completion.state !== 'committed') {
+        hasUninspectableUncommitted = true;
+      }
+    } else if (!completion.compacted || completion.state === 'committed') {
+      const count = Number(completion.outcome?.entity_requests);
+      if (Number.isInteger(count) && count > 0) {
+        entities = await readBatchEntities(engine, scope, completion, meta.batchKey);
+      }
+    }
+    if (!entities) {
+      if (completion.state !== 'committed') hasUninspectableUncommitted = true;
+      continue;
+    }
+    if (entities.some(isBatchEntityChild)) sawAnyEntity = true;
+    applyBatchToUnresolved(unresolvedBySlug, meta.label, entities);
+  }
+
+  const destinations: ManagedFactsDestinationRefusal[] = [];
+  for (const rows of unresolvedBySlug.values()) {
+    rows.sort((a, b) => Number(a.sequence) - Number(b.sequence));
+    destinations.push(toDestinationRefusal(rows[rows.length - 1]!, original.slug, original.id));
+  }
+  if (destinations.length === 0 && (hasUninspectableUncommitted || (!sawAnyEntity && rootCompletion.state !== 'committed'))) {
+    return null;
+  }
+  return { resolved: destinations.length === 0, destinations };
 }
 
 const isEntityRequest = (row: WriteRequest) => (row.intent?.kind ?? row.outcome?.kind) === 'managed_facts_entity';
