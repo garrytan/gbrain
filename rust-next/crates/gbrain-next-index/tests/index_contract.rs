@@ -4249,3 +4249,413 @@ fn t19_pass7_review_fixes() {
         let _ = fs::remove_dir_all(d);
     }
 }
+#[test]
+fn t20_pass8_review_fixes() {
+    let dir = temp_dir("t20-pass8");
+    let (st, idx) = open_pair(
+        &dir,
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            ..IndexOptions::default()
+        },
+    );
+
+    // 1. Padded quoted type:/visibility: MUST fail closed (Pass 7 regression)
+    for (doc, expect_owner) in [
+        ("---\ntype: \" question \"\n---\n# Q\npaddedqsecret", true),
+        ("---\ntype: ' atom '\n---\n# A\npaddedatomsecret", false),
+        (
+            "---\ntype: \"concept\t\"\n---\n# C\npaddedconceptsecret",
+            false,
+        ),
+        ("---\ntype: \"   \"\n---\n# Empty\npaddedemptysecret", true),
+        (
+            "---\nvisibility: \" owner \"\n---\n# O\npaddedownersecret",
+            true,
+        ),
+        (
+            "---\nvisibility: \" owner_only \"\n---\n# OO\npaddedo2secret",
+            true,
+        ),
+        (
+            "---\nvisibility: \" public \"\n---\n# P\npaddedpubsecret",
+            false,
+        ),
+    ] {
+        let p = gbrain_next_index::parse_document(
+            "pad.md",
+            doc,
+            &ns("p8"),
+            &pub_policy("p8"),
+            350,
+            ts(1),
+        )
+        .unwrap();
+        assert!(
+            p.policy.is_private,
+            "padded quoted type/visibility must stay private: {doc:?}"
+        );
+        if expect_owner {
+            assert!(
+                p.policy.owner_only,
+                "padded quoted question/owner/blank type must set owner_only: {doc:?}"
+            );
+        }
+    }
+
+    // 2. Every malformed/Nobody readable_by and readers: synonym MUST set is_private = true
+    for doc in [
+        "---\nreadable_by: [member:alice-example, 2024-1-5]\n---\nsecret1",
+        "---\nreadable_by: [member:alice-example, \u{00A0}member:bob-example]\n---\nsecret2",
+        "---\nreadable_by:\n  - { private: true }\n---\nsecret3",
+        "---\nreadable_by: []\n---\nsecret4",
+        "---\nreaders: [member:alice-example]\n---\nsecret5",
+    ] {
+        let p = gbrain_next_index::parse_document(
+            "r.md",
+            doc,
+            &ns("p8"),
+            &pub_policy("p8"),
+            350,
+            ts(1),
+        )
+        .unwrap();
+        assert!(
+            p.policy.is_private && p.policy.page_readers == PageReaders::Nobody,
+            "malformed/Nobody readable_by must set is_private=true and Nobody: {doc:?}"
+        );
+    }
+    let valid_r = gbrain_next_index::parse_document(
+        "vr.md",
+        "---\nreadable_by: [member:alice-example]\n---\nbody",
+        &ns("p8"),
+        &pub_policy("p8"),
+        350,
+        ts(1),
+    )
+    .unwrap();
+    assert!(!valid_r.policy.is_private);
+    assert!(matches!(valid_r.policy.page_readers, PageReaders::AllowList(ref v) if v.len() == 1));
+
+    // 3. Flow-list unquoted apostrophe with trailing # comment parses aliases cleanly
+    let apo_cmt = gbrain_next_index::parse_document(
+        "apo.md",
+        "---\naliases: [Bob's Place, Team Note] # inline note\n---\n# Apo\nbody",
+        &ns("p8"),
+        &pub_policy("p8"),
+        350,
+        ts(1),
+    )
+    .unwrap();
+    assert!(!apo_cmt.policy.is_private);
+    assert_eq!(apo_cmt.aliases.len(), 2);
+
+    // 4. End-to-end padded type: " question " + malformed readable_by hidden from remote & exclude_private
+    let sec_dir = temp_dir("t20-sec-src");
+    fs::write(
+        sec_dir.join("qpad.md"),
+        "---\ntype: \" question \"\n---\n# Padded Q\npaddedquestiontoken99",
+    )
+    .unwrap();
+    fs::write(
+        sec_dir.join("badread.md"),
+        "---\nreadable_by: [member:alice-example, 2024-1-5]\n---\n# BadR\nbadreadexcltoken99",
+    )
+    .unwrap();
+    ingest_markdown_dir(
+        &idx,
+        &sec_dir,
+        &IngestOptions::new(ns("p8sec"), txt("sec-run")),
+    )
+    .unwrap();
+    let carol = remote_scope(WireCallerAccess {
+        identity: vec![Principal::normalize("member:carol-example").unwrap()],
+        ..WireCallerAccess::default()
+    });
+    assert_eq!(
+        idx.search(&SearchRequest::new("paddedquestiontoken99", 5), &carol)
+            .unwrap()
+            .hits
+            .len(),
+        0,
+        "padded quoted type: question must not leak to unrelated remote caller"
+    );
+    let auth_excl = LocalAuthority::from_ceiling(HandleTrustCeiling::LocalFull).unwrap();
+    let local_excl =
+        AccessScope::trusted_local(&auth_excl, true, false, None, PolicyCaps::default());
+    assert_eq!(
+        idx.search(&SearchRequest::new("badreadexcltoken99", 5), &local_excl)
+            .unwrap()
+            .hits
+            .len(),
+        0,
+        "malformed readable_by must be hidden from TrustedLocal exclude_private=true"
+    );
+
+    // 5. Idempotent retry must succeed on unchanged files, CONFLICT on edited/added files, and resume partial multi-batch
+    let rdir = temp_dir("t20-retry");
+    fs::write(rdir.join("a.md"), "# A\npublicretryalpha").unwrap();
+    fs::write(rdir.join("b.md"), [0xff_u8, 0xfe_u8]).unwrap();
+    let ropts = IngestOptions::new(ns("p8r"), txt("nightly"));
+    let r1 = ingest_markdown_dir(&idx, &rdir, &ropts).unwrap();
+    assert_eq!(r1.expected_docs, 2);
+    assert_eq!(r1.extracted_docs, 1);
+    assert_eq!(r1.failed_docs, 1);
+    let r1_again = ingest_markdown_dir(&idx, &rdir, &ropts).unwrap();
+    assert_eq!(r1_again.final_epoch, r1.final_epoch);
+
+    // Modify a.md to add visibility: private -> same run_id MUST fail with Conflict, never silently skip
+    fs::write(
+        rdir.join("a.md"),
+        "---\nvisibility: private\n---\n# A\npublicretryalpha updatedsecret",
+    )
+    .unwrap();
+    let err_mod = ingest_markdown_dir(&idx, &rdir, &ropts)
+        .expect_err("reusing run_id with modified file must return Conflict");
+    assert!(
+        matches!(
+            err_mod,
+            IndexError::Storage(gbrain_next_storage::StorageError::Conflict { .. })
+        ),
+        "expected StorageError::Conflict, got {err_mod:?}"
+    );
+    // Restore a.md, add c.md (still 1 batch) -> same run_id MUST fail with Conflict
+    fs::write(rdir.join("a.md"), "# A\npublicretryalpha").unwrap();
+    fs::write(rdir.join("c.md"), "# C\naddedfilegamma").unwrap();
+    let err_add = ingest_markdown_dir(&idx, &rdir, &ropts)
+        .expect_err("reusing run_id with added file must return Conflict");
+    assert!(
+        matches!(
+            err_add,
+            IndexError::Storage(gbrain_next_storage::StorageError::Conflict { .. })
+        ),
+        "expected StorageError::Conflict on added file, got {err_add:?}"
+    );
+
+    // Partial multi-batch crash resume: 35 files = 2 batches (30 + 5); simulate crash after batch 0
+    let resume_dir = temp_dir("t20-resume");
+    for i in 0..35_usize {
+        fs::write(
+            resume_dir.join(format!("doc-{i:02}.md")),
+            format!("# Doc {i:02}\nresumetoken{i:02} sharedresumebatch"),
+        )
+        .unwrap();
+    }
+    let res_src = ns("p8res");
+    let res_run = txt("crash-1");
+    let fixed_ts = ts(8_000_000);
+    let mut b0_ops = Vec::new();
+    b0_ops.push(WriteOp::UpdateSourceManifest(
+        gbrain_next_storage::SourceManifestRow {
+            source_id: res_src.clone(),
+            expected_docs: 35,
+            updated_at_us: fixed_ts,
+        },
+    ));
+    let mut next_c = 500_u64;
+    for (p_idx, i) in (500_u64..).zip(0..30_usize) {
+        let rel = format!("doc-{i:02}.md");
+        let body = fs::read_to_string(resume_dir.join(&rel)).unwrap();
+        let parsed = gbrain_next_index::parse_document(
+            &rel,
+            &body,
+            &res_src,
+            &PolicyKey::public_world(res_src.clone()),
+            350,
+            fixed_ts,
+        )
+        .unwrap();
+        let pid = PageId::new(p_idx).unwrap();
+        let mut chunks = Vec::new();
+        for (section_id, byte_start, byte_end, doc_len) in parsed.chunks {
+            chunks.push(ChunkWriteInput {
+                chunk_id: ChunkId::new(next_c).unwrap(),
+                section_id,
+                byte_start,
+                byte_end,
+                doc_len,
+            });
+            next_c += 1;
+        }
+        b0_ops.push(WriteOp::UpsertPage(Box::new(PageWriteInput {
+            page_id: pid,
+            source_id: res_src.clone(),
+            member_owner_id: None,
+            slug: parsed.slug,
+            title: parsed.title,
+            page_type: parsed.page_type,
+            policy: parsed.policy,
+            effective_date_us: fixed_ts,
+            body,
+            sections: parsed.sections,
+            chunks,
+            links: parsed.links,
+            aliases: parsed.aliases,
+        })));
+        b0_ops.push(WriteOp::RecordExtractionStatus(
+            gbrain_next_storage::ExtractionLedgerRow {
+                source_id: res_src.clone(),
+                doc_id: txt(&rel),
+                status: gbrain_next_storage::ExtractionStatus::Extracted,
+                updated_at_us: fixed_ts,
+                detail: None,
+            },
+        ));
+    }
+    b0_ops.push(WriteOp::RecordBatchReceipt(
+        gbrain_next_storage::BatchReceipt {
+            source_id: res_src.clone(),
+            run_id: res_run.clone(),
+            batch_index: 0,
+            expected_batches: 2,
+            item_count: 30,
+            status: gbrain_next_storage::BatchReceiptStatus::Committed,
+            recorded_at_us: fixed_ts,
+        },
+    ));
+    idx.commit(&WriteBatch {
+        request_id: RequestId::new("ingest:p8res:crash-1:0").unwrap(),
+        ops: b0_ops,
+    })
+    .unwrap();
+    let pre_comp = st
+        .compute_completeness(std::slice::from_ref(&res_src))
+        .unwrap();
+    assert!(!pre_comp.is_complete(), "only batch 0 of 2 committed");
+    let mut resume_opts = IngestOptions::new(res_src.clone(), res_run);
+    resume_opts.timestamp_us = Some(fixed_ts);
+    let resumed = ingest_markdown_dir(&idx, &resume_dir, &resume_opts)
+        .expect("partial multi-batch crash resume must replay batch 0 and commit batch 1");
+    assert_eq!(resumed.extracted_docs, 35);
+    assert_eq!(resumed.failed_docs, 0);
+    let post_comp = st
+        .compute_completeness(std::slice::from_ref(&res_src))
+        .unwrap();
+    assert!(post_comp.is_complete(), "batch 1 committed -> W34 complete");
+    assert_eq!(
+        idx.search(&SearchRequest::new("resumetoken34", 5), &local_scope())
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
+
+    // 6. Turkish dotted-I, Greek uppercase sigma, Latin-next-to-CJK phrase, alias MatchMode::And, 17+ phrases And
+    commit_ops(
+        &idx,
+        "p8-unicode-1",
+        vec![
+            make_page_op(
+                901,
+                "p8u",
+                "tr-gr",
+                "İstanbul guide",
+                "Travel notes for İstanbul guide and ΟΔΟΣ.ΚΑΛΗ today plus Rustの検索 and BM25検索",
+                pub_policy("p8u"),
+                vec!["alice"],
+                None,
+            ),
+            make_page_op(
+                902,
+                "p8u",
+                "many-phrases",
+                "Sixteen terms",
+                "p01 p02 p03 p04 p05 p06 p07 p08 p09 p10 p11 p12 p13 p14 p15 p16",
+                pub_policy("p8u"),
+                vec![],
+                None,
+            ),
+        ],
+    );
+    for compact_phase in [false, true] {
+        if compact_phase {
+            idx.compact().unwrap();
+        }
+        for (q, mode) in [
+            ("\"İstanbul\"", MatchMode::Or),
+            ("\"İstanbul\"", MatchMode::And),
+            ("İstanbul guide", MatchMode::And),
+            ("\"ΟΔΟΣ.ΚΑΛΗ\"", MatchMode::Or),
+            ("ΟΔΟΣ.ΚΑΛΗ today", MatchMode::And),
+            ("\"Rust\"", MatchMode::Or),
+            ("\"BM25\"", MatchMode::Or),
+        ] {
+            let mut req = SearchRequest::new(q, 5);
+            req.match_mode = mode;
+            assert_eq!(
+                idx.search(&req, &local_scope()).unwrap().hits.len(),
+                1,
+                "query {q} ({mode:?}, compacted={compact_phase}) must hit"
+            );
+        }
+        let mut alias_and = SearchRequest::new("alice, nonexistent_p8_term", 5);
+        alias_and.match_mode = MatchMode::And;
+        assert_eq!(
+            idx.search(&alias_and, &local_scope()).unwrap().hits.len(),
+            0,
+            "MatchMode::And must not OR-match comma-split alias when second term is absent"
+        );
+        let q17 = (1..=17)
+            .map(|i| format!("\"p{i:02}\""))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut req17 = SearchRequest::new(q17, 5);
+        req17.match_mode = MatchMode::And;
+        assert_eq!(
+            idx.search(&req17, &local_scope()).unwrap().hits.len(),
+            0,
+            "17th quoted phrase absent from doc must fail MatchMode::And"
+        );
+    }
+
+    // 7. Guest audience can_ever_read_private == false, CURRENT segment_file "." -> Rebuilding, add_title(1<<31)
+    let guest_scope = remote_scope(WireCallerAccess {
+        audience: Some(vec![gbrain_next_domain::AudienceEntry::Guest]),
+        ..WireCallerAccess::default()
+    });
+    let snap = idx.snapshot();
+    let ro = Builder::new()
+        .set_concurrency_mode(ConcurrencyMode::SingleWriter)
+        .open_read_only(dir.join(gbrain_next_storage::STORE_FILE_NAME))
+        .unwrap();
+    let rx = ro.begin_read().unwrap();
+    let gflt = gbrain_next_index::QueryAclFilter::build(
+        &rx,
+        &guest_scope,
+        &snap.policy_sets,
+        &snap.live_page_acls,
+    )
+    .unwrap();
+    assert!(
+        !gflt.can_ever_read_private(),
+        "Guest audience must not report can_ever_read_private=true"
+    );
+    drop((rx, ro));
+
+    let dot_dir = temp_dir("t20-dot-cur");
+    fs::write(
+        current_manifest_path(&dot_dir),
+        r#"{"version":1,"epoch":1,"segment_file":".","file_len":1,"sha256":"00"}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        Bm25Segment::read_current_manifest(&dot_dir),
+        Err(IndexError::Rebuilding { .. })
+    ));
+
+    let slot_dir = temp_dir("t20-slot31");
+    let mut sb = gbrain_next_index::SegmentBuilder::new(
+        &slot_dir,
+        gbrain_next_index::SegmentBuildOptions::default(),
+    )
+    .unwrap();
+    assert!(matches!(
+        sb.add_title(1_u32 << 31, true, "overflow"),
+        Err(IndexError::InvalidArgument { .. })
+    ));
+
+    drop((idx, st));
+    for d in [&dir, &sec_dir, &rdir, &resume_dir, &dot_dir, &slot_dir] {
+        let _ = fs::remove_dir_all(d);
+    }
+}

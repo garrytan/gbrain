@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use gbrain_next_domain::{
     AccessScope, AclRef, CallerAccess, ChunkPolicyMeta, MEMBER_PAGE_PREFIX, MemberId, PageId,
@@ -75,6 +76,59 @@ pub fn is_policy_public_world(p: &PolicyKey) -> bool {
         && p.folder_rule_ids.is_empty()
 }
 
+const ACL_BUCKET_SHIFT: u32 = 8;
+
+/// Copy-on-write bucketed page ACL table (`256` slots per `Arc`-shared bucket).
+///
+/// Incremental commits clone only the compact outer bucket index (`P / 256` `Arc` bumps)
+/// plus touched `<= 256`-slot buckets (zero `String` heap allocations for untouched pages).
+#[derive(Debug, Clone, Default)]
+pub struct LivePageMap {
+    buckets: HashMap<u32, Arc<HashMap<u32, Arc<LivePageMeta>>>>,
+    len: usize,
+}
+
+impl LivePageMap {
+    /// Builds a bucketed `LivePageMap` from a flat slot map (used on full load / compaction).
+    pub fn from_flat(flat: HashMap<u32, LivePageMeta>) -> Self {
+        let len = flat.len();
+        let mut raw: HashMap<u32, HashMap<u32, Arc<LivePageMeta>>> = HashMap::new();
+        for (slot, meta) in flat {
+            raw.entry(slot >> ACL_BUCKET_SHIFT)
+                .or_default()
+                .insert(slot, Arc::new(meta));
+        }
+        let buckets = raw.into_iter().map(|(k, v)| (k, Arc::new(v))).collect();
+        Self { buckets, len }
+    }
+    /// Looks up live metadata for `dense_slot` in `O(1)`.
+    #[inline]
+    pub fn get(&self, slot: &u32) -> Option<&LivePageMeta> {
+        self.buckets
+            .get(&(slot >> ACL_BUCKET_SHIFT))?
+            .get(slot)
+            .map(Arc::as_ref)
+    }
+    /// Returns total tracked pages (including soft-deleted tombstones).
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+    /// Returns true if no pages are tracked.
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+    /// Iterates over all `(dense_slot, &LivePageMeta)` entries.
+    pub fn iter(&self) -> impl Iterator<Item = (&u32, &LivePageMeta)> {
+        self.buckets
+            .values()
+            .flat_map(|b| b.iter().map(|(k, v)| (k, v.as_ref())))
+    }
+    /// Iterates over all tracked `dense_slot` keys.
+    pub fn keys(&self) -> impl Iterator<Item = &u32> {
+        self.buckets.values().flat_map(|b| b.keys())
+    }
+}
+
 /// Precomputed fail-closed per-query authorization filter evaluated BEFORE scoring/aggregation.
 pub struct QueryAclFilter<'a> {
     scope: &'a AccessScope,
@@ -82,7 +136,7 @@ pub struct QueryAclFilter<'a> {
     remote_labelled_only: bool,
     excluded: HashSet<u32>,
     policies: &'a HashMap<AclRef, PolicyKey>,
-    live: &'a HashMap<u32, LivePageMeta>,
+    live: &'a LivePageMap,
     cache: RefCell<HashMap<u32, bool>>,
 }
 
@@ -92,7 +146,7 @@ impl<'a> QueryAclFilter<'a> {
         rx: &ReadTransaction,
         scope: &'a AccessScope,
         policies: &'a HashMap<AclRef, PolicyKey>,
-        live: &'a HashMap<u32, LivePageMeta>,
+        live: &'a LivePageMap,
     ) -> Result<Self, IndexError> {
         let (mut deny_all, mut excluded) = (false, HashSet::new());
         let remote_labelled_only =
@@ -164,7 +218,8 @@ impl<'a> QueryAclFilter<'a> {
                     || a.owner
                     || a.owner_reads_restricted
                     || a.lineage
-                    || a.audience.is_some()
+                    || (!a.audience_identities.is_empty()
+                        && a.audience_identities.iter().all(|id| !id.is_empty()))
             }
         }
     }
@@ -243,11 +298,11 @@ fn member_owner_guard(
         && (!acc.lineage || acc.owner)
         && caller != Some(owner.as_str()))
 }
-pub(crate) type LoadedAclTables = (HashMap<AclRef, PolicyKey>, HashMap<u32, LivePageMeta>);
+pub(crate) type LoadedAclTables = (HashMap<AclRef, PolicyKey>, LivePageMap);
 pub(crate) fn load_live_acls_and_policies(
     rx: &ReadTransaction,
 ) -> Result<LoadedAclTables, IndexError> {
-    let (mut policies, mut live) = (HashMap::new(), HashMap::new());
+    let (mut policies, mut flat) = (HashMap::new(), HashMap::new());
     for item in rx.open_table(POLICY_SETS)?.iter()? {
         let (k, v) = item?;
         policies.insert(AclRef(k.value()), PolicyKey::decode(v.value())?);
@@ -255,31 +310,65 @@ pub(crate) fn load_live_acls_and_policies(
     for item in rx.open_table(PAGE_META)?.iter()? {
         let row = PageMetaRow::decode(item?.1.value())?;
         let (slot, pol) = (row.dense_slot, policies.get(&row.acl_ref));
-        live.insert(slot, LivePageMeta::from_row(row, pol));
+        flat.insert(slot, LivePageMeta::from_row(row, pol));
     }
-    Ok((policies, live))
+    Ok((policies, LivePageMap::from_flat(flat)))
 }
 pub(crate) fn patch_live_acls_and_policies(
     rx: &ReadTransaction,
-    prev_pols: &HashMap<AclRef, PolicyKey>,
-    prev_live: &HashMap<u32, LivePageMeta>,
+    prev_pols: &Arc<HashMap<AclRef, PolicyKey>>,
+    prev_live: &LivePageMap,
     slots: &[u32],
-) -> Result<LoadedAclTables, IndexError> {
-    let (mut pols, mut live) = (prev_pols.clone(), prev_live.clone());
-    let (pm, ps) = (rx.open_table(PAGE_META)?, rx.open_table(POLICY_SETS)?);
+) -> Result<(Arc<HashMap<AclRef, PolicyKey>>, LivePageMap), IndexError> {
+    let mut by_bucket: HashMap<u32, Vec<u32>> = HashMap::new();
     for &slot in slots {
-        if let Some(g) = pm.get(slot)? {
-            let row = PageMetaRow::decode(g.value())?;
-            if !pols.contains_key(&row.acl_ref)
-                && let Some(pg) = ps.get(row.acl_ref.0)?
-            {
-                pols.insert(row.acl_ref, PolicyKey::decode(pg.value())?);
+        by_bucket
+            .entry(slot >> ACL_BUCKET_SHIFT)
+            .or_default()
+            .push(slot);
+    }
+    let mut pols_mut: Option<HashMap<AclRef, PolicyKey>> = None;
+    let mut buckets = prev_live.buckets.clone();
+    let mut len = prev_live.len;
+    let (pm, ps) = (rx.open_table(PAGE_META)?, rx.open_table(POLICY_SETS)?);
+    for (bid, bslots) in by_bucket {
+        let mut bmap = buckets.get(&bid).map(|b| (**b).clone()).unwrap_or_default();
+        for slot in bslots {
+            if let Some(g) = pm.get(slot)? {
+                let row = PageMetaRow::decode(g.value())?;
+                let pol = if let Some(ref mut pm_map) = pols_mut {
+                    if !pm_map.contains_key(&row.acl_ref)
+                        && let Some(pg) = ps.get(row.acl_ref.0)?
+                    {
+                        pm_map.insert(row.acl_ref, PolicyKey::decode(pg.value())?);
+                    }
+                    pm_map.get(&row.acl_ref)
+                } else if let Some(p) = prev_pols.get(&row.acl_ref) {
+                    Some(p)
+                } else if let Some(pg) = ps.get(row.acl_ref.0)? {
+                    let mut cloned = (**prev_pols).clone();
+                    cloned.insert(row.acl_ref, PolicyKey::decode(pg.value())?);
+                    pols_mut = Some(cloned);
+                    pols_mut.as_ref().and_then(|m| m.get(&row.acl_ref))
+                } else {
+                    None
+                };
+                if bmap
+                    .insert(slot, Arc::new(LivePageMeta::from_row(row, pol)))
+                    .is_none()
+                {
+                    len += 1;
+                }
+            } else if bmap.remove(&slot).is_some() {
+                len = len.saturating_sub(1);
             }
-            let pol = pols.get(&row.acl_ref);
-            live.insert(slot, LivePageMeta::from_row(row, pol));
+        }
+        if bmap.is_empty() {
+            buckets.remove(&bid);
         } else {
-            live.remove(&slot);
+            buckets.insert(bid, Arc::new(bmap));
         }
     }
-    Ok((pols, live))
+    let next_pols = pols_mut.map_or_else(|| Arc::clone(prev_pols), Arc::new);
+    Ok((next_pols, LivePageMap { buckets, len }))
 }

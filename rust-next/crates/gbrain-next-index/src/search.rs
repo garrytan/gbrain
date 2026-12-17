@@ -855,11 +855,8 @@ pub(crate) fn execute_pinned_search(inp: PinnedSearchInput<'_>) -> Res<SearchRes
     let is_and = inp.req.match_mode == MatchMode::And;
     let (mut seen_q, mut qterms, mut boosts) = (HashSet::new(), Vec::new(), Vec::new());
     for p in &phrases {
-        for tok in tokenize_text(&p.to_lowercase()) {
-            if !tok.chars().any(crate::tokenize::is_sep)
-                && qterms.len() < MAX_QUERY_TERMS
-                && seen_q.insert(tok.clone())
-            {
+        for tok in crate::tokenize::tokenize_atomic_required(p, false) {
+            if qterms.len() < MAX_QUERY_TERMS && seen_q.insert(tok.clone()) {
                 qterms.push(tok);
             }
         }
@@ -1041,11 +1038,18 @@ pub(crate) fn execute_pinned_search(inp: PinnedSearchInput<'_>) -> Res<SearchRes
 }
 fn lookup_aliases(inp: &PinnedSearchInput<'_>) -> Res<(Vec<u32>, bool)> {
     let raw = inp.req.query.as_str();
-    let mut cands: Vec<_> = std::iter::once(raw)
-        .chain(raw.split([',', ';', '\n', '"']))
-        .map(normalize_alias)
-        .filter(|s| !s.is_empty())
-        .collect();
+    let mut cands: Vec<String> = if inp.req.match_mode == MatchMode::And {
+        std::iter::once(raw)
+            .map(normalize_alias)
+            .filter(|s| !s.is_empty())
+            .collect()
+    } else {
+        std::iter::once(raw)
+            .chain(raw.split([',', ';', '\n', '"']))
+            .map(normalize_alias)
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
     cands.sort_unstable();
     cands.dedup();
     cands.truncate(MAX_QUERY_TERMS);

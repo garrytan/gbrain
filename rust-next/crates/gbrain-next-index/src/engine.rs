@@ -9,11 +9,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread::{self, JoinHandle};
 
-use gbrain_next_domain::{AccessScope, AclRef, PageId, SourceNamespace};
+use gbrain_next_domain::{AccessScope, AclRef, PageId, SourceNamespace, TimestampUs};
 use gbrain_next_storage::{
-    BATCH_RECEIPTS, BatchReceipt, BatchReceiptStatus, CHUNKS, ChunkRow, CommitReceipt, INDEX_LOG,
-    IndexLogEntry, IndexLogOpKind, META_SCHEMA, OpenMode, PAGE_BODIES, PAGE_META, POLICY_SETS,
-    PageMetaRow, PolicyKey, STORE_FILE_NAME, Storage, StorageError, WriteBatch, hydrate_body_range,
+    BATCH_RECEIPTS, BatchReceipt, BatchReceiptStatus, CHUNKS, ChunkRow, CommitReceipt,
+    IDEMPOTENCY_KEYS, INDEX_LOG, IndexLogEntry, IndexLogOpKind, META_SCHEMA, OpenMode, PAGE_BODIES,
+    PAGE_META, POLICY_SETS, PageMetaRow, PolicyKey, STORE_FILE_NAME, Storage, StorageError,
+    WriteBatch, hydrate_body_range, make_slug_key, prefix_upper_bound,
 };
 use redb::{
     Builder, ConcurrencyMode, ReadOnlyDatabase, ReadTransaction, ReadableDatabase, ReadableTable,
@@ -21,7 +22,7 @@ use redb::{
 use serde::{Deserialize, Serialize};
 
 use crate::acl::{
-    LivePageMeta, QueryAclFilter, is_policy_public_world, load_live_acls_and_policies,
+    LivePageMap, QueryAclFilter, is_policy_public_world, load_live_acls_and_policies,
     patch_live_acls_and_policies,
 };
 use crate::error::IndexError;
@@ -35,7 +36,13 @@ use crate::segment::{
     sweep_orphan_files,
 };
 
-pub(crate) type IngestInspectState = (u64, u64, HashMap<String, PageId>, HashMap<u32, u32>);
+pub(crate) struct IngestInspectState {
+    pub top_page: u64,
+    pub top_chunk: u64,
+    pub existing: HashMap<String, PageId>,
+    pub committed_batches: HashMap<u32, TimestampUs>,
+    pub existing_chunks: HashMap<PageId, Vec<u64>>,
+}
 /// Default automatic compaction trigger: 25,000 chunks in `INDEX_LOG` (Draft 3 `a12 F2`).
 pub const DEFAULT_COMPACT_CHUNK_THRESHOLD: u64 = 25_000;
 /// Default automatic compaction trigger: 64 MiB in `INDEX_LOG` (Draft 3 `a12 F2`).
@@ -125,8 +132,8 @@ pub struct SnapshotBundle {
     pub(crate) micro_segs: Vec<Arc<EpochMicroDelta>>,
     pub(crate) micro_overlay: Arc<MicroOverlay>,
     pub(crate) tombstones: Arc<BaseTombstoneStats>,
-    /// Compact per-page ACL & metadata table indexed by `dense_slot`.
-    pub live_page_acls: Arc<HashMap<u32, LivePageMeta>>,
+    /// Copy-on-write bucketed per-page ACL & metadata table indexed by `dense_slot`.
+    pub live_page_acls: Arc<LivePageMap>,
     /// Deduplicated ACL policy table indexed by `AclRef`.
     pub policy_sets: Arc<HashMap<AclRef, PolicyKey>>,
     /// Pending uncompacted `INDEX_LOG` chunk count.
@@ -509,8 +516,9 @@ impl LexicalIndex {
             .last()?
             .map_or(0, |(k, _)| k.value())
             .max(self.core.max_alloc_chunk.load(Ordering::Acquire));
-        let (mut top_page, mut own) = (
+        let (mut top_page, mut own, mut own_slots) = (
             self.core.max_alloc_page.load(Ordering::Acquire),
+            HashMap::new(),
             HashMap::new(),
         );
         for item in rx.open_table(PAGE_META)?.iter()? {
@@ -518,19 +526,49 @@ impl LexicalIndex {
             top_page = top_page.max(row.page_id.get());
             if row.source_id == *src {
                 own.insert(row.slug.as_str().to_owned(), row.page_id);
+                own_slots.insert(row.dense_slot, row.page_id);
             }
         }
-        let mut committed = HashMap::new();
-        for item in rx.open_table(BATCH_RECEIPTS)?.iter()? {
+        let mut run_pfx = make_slug_key(src.as_str(), run_id);
+        run_pfx.push(0);
+        let receipts_tbl = rx.open_table(BATCH_RECEIPTS)?;
+        let idem_tbl = rx.open_table(IDEMPOTENCY_KEYS)?;
+        let ub = prefix_upper_bound(&run_pfx);
+        let it = if let Some(ref end) = ub {
+            receipts_tbl.range(run_pfx.as_slice()..end.as_slice())?
+        } else {
+            receipts_tbl.range(run_pfx.as_slice()..)?
+        };
+        let mut committed_batches = HashMap::new();
+        for item in it {
             let r = BatchReceipt::decode(item?.1.value())?;
             if r.source_id == *src
                 && r.run_id.as_str() == run_id
                 && r.status == BatchReceiptStatus::Committed
             {
-                committed.insert(r.batch_index, r.expected_batches);
+                let req_key = format!("ingest:{}:{run_id}:{}", src.as_str(), r.batch_index);
+                if idem_tbl.get(req_key.as_str())?.is_some() {
+                    committed_batches.insert(r.batch_index, r.recorded_at_us);
+                }
             }
         }
-        Ok((top_page, top_chunk, own, committed))
+        let mut existing_chunks: HashMap<PageId, Vec<u64>> = HashMap::new();
+        if !committed_batches.is_empty() && !own_slots.is_empty() {
+            for item in rx.open_table(CHUNKS)?.iter()? {
+                let (k, v) = item?;
+                let cr = ChunkRow::decode(v.value())?;
+                if let Some(&pid) = own_slots.get(&cr.dense_slot) {
+                    existing_chunks.entry(pid).or_default().push(k.value());
+                }
+            }
+        }
+        Ok(IngestInspectState {
+            top_page,
+            top_chunk,
+            existing: own,
+            committed_batches,
+            existing_chunks,
+        })
     }
     /// Executes an authorized search on a pinned epoch-matched (`ReadTransaction`, `SnapshotBundle`).
     pub fn search(&self, req: &SearchRequest, scope: &AccessScope) -> Res<SearchResponse> {
@@ -773,7 +811,7 @@ impl EngineCore {
                 ov,
                 tombs,
                 Arc::new(acls),
-                Arc::new(pols),
+                pols,
             ))
         } else {
             let mut cur_rx = rx;
@@ -932,7 +970,7 @@ fn build_bundle(
     micro_segs: Vec<Arc<EpochMicroDelta>>,
     micro_overlay: Arc<MicroOverlay>,
     tombstones: Arc<BaseTombstoneStats>,
-    live_page_acls: Arc<HashMap<u32, LivePageMeta>>,
+    live_page_acls: Arc<LivePageMap>,
     policy_sets: Arc<HashMap<AclRef, PolicyKey>>,
 ) -> SnapshotBundle {
     let (base_manifest, base_seg) = base.map_or((None, None), |(m, s)| (Some(m), Some(s)));
@@ -954,7 +992,7 @@ fn assemble_bundle(
     epoch: u64,
     base: BasePair,
     micro: Vec<Arc<EpochMicroDelta>>,
-    acls: Arc<HashMap<u32, LivePageMeta>>,
+    acls: Arc<LivePageMap>,
     pols: Arc<HashMap<AclRef, PolicyKey>>,
 ) -> Res<SnapshotBundle> {
     let tomb: HashSet<u32> = micro
@@ -1000,7 +1038,7 @@ fn is_contiguous(entries: &[(IndexLogEntry, u64)], after_ep: u64, target_ep: u64
 fn hydrate_deltas(
     rx: &ReadTransaction,
     entries: Vec<(IndexLogEntry, u64)>,
-    live: &HashMap<u32, LivePageMeta>,
+    live: &LivePageMap,
 ) -> Res<Vec<EpochMicroDelta>> {
     let (ch_t, bod_t, mut out) = (
         rx.open_table(CHUNKS)?,
@@ -1063,7 +1101,7 @@ fn load_deltas(
     rx: &ReadTransaction,
     after_ep: u64,
     target_ep: u64,
-    live: &HashMap<u32, LivePageMeta>,
+    live: &LivePageMap,
 ) -> Res<(Vec<EpochMicroDelta>, bool)> {
     let raw = read_raw_deltas(rx, after_ep)?;
     let ok = is_contiguous(&raw, after_ep, target_ep);

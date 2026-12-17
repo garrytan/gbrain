@@ -381,10 +381,6 @@ pub fn ingest_markdown_dir(
             .duration_since(UNIX_EPOCH)
             .map_or(1, |d| d.as_micros() as i64)
     };
-    let ts = match opts.timestamp_us {
-        Some(t) => t,
-        None => TimestampUs::new(now())?,
-    };
     let exts: HashSet<String> = opts
         .extensions
         .iter()
@@ -394,6 +390,20 @@ pub fn ingest_markdown_dir(
     collect_files_sorted(root, root, &exts, &mut files)?;
     files.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
     let (expected_docs, src) = (files.len() as u64, opts.source_id.clone());
+    let _ingest_guard = index.lock_ingest();
+    let state = index.inspect_ingest_state(&src, opts.run_id.as_str())?;
+    let (mut existing, committed_batches, existing_chunks) = (
+        state.existing,
+        state.committed_batches,
+        state.existing_chunks,
+    );
+    let ts = match opts.timestamp_us {
+        Some(t) => t,
+        None => match committed_batches.values().copied().min() {
+            Some(prev_ts) => prev_ts,
+            None => TimestampUs::new(now())?,
+        },
+    };
     for (rel, _) in &files {
         let _ = SafeText::new(rel)?;
         if ledger_row_bytes(&src, rel, ts).is_none() {
@@ -452,12 +462,9 @@ pub fn ingest_markdown_dir(
     let hard_max_b = MAX_BATCH_BYTES.saturating_sub(overhead);
     let pack_b = ((MAX_BATCH_BYTES * 3) / 4).min(hard_max_b);
     let max_ops = MAX_BATCH_OPS - 2;
-    let _ingest_guard = index.lock_ingest();
-    let (top_page, top_chunk, mut existing, committed_batches) =
-        index.inspect_ingest_state(&src, opts.run_id.as_str())?;
     let (mut next_p, mut next_c) = (
-        opts.starting_page_id.max(top_page + 1),
-        opts.starting_chunk_id.max(top_chunk + 1).max(1),
+        opts.starting_page_id.max(state.top_page + 1),
+        opts.starting_chunk_id.max(state.top_chunk + 1).max(1),
     );
 
     // Pass 1 (O(1) body RAM): size each file and drop parsed bodies immediately to plan batch ranges.
@@ -511,27 +518,7 @@ pub fn ingest_markdown_dir(
     };
     for (bi, range) in batches.into_iter().enumerate() {
         let batch_slice = &files[range];
-        if committed_batches.get(&(bi as u32)) == Some(&expected_batches) {
-            for (rel, abs) in batch_slice {
-                let led_b = ledger_row_bytes(&src, rel, ts).unwrap_or(512);
-                match load_and_parse(rel, abs, &src, &base_pol, opts, ts) {
-                    Ok((body, p)) if seen.insert(p.slug.as_str().to_owned()) => {
-                        if check_and_size_page(&body, &p, &src, ts)
-                            .is_some_and(|pb| pb.saturating_add(led_b) <= hard_max_b)
-                        {
-                            total_chunks += p.chunks.len() as u64;
-                            total_links += p.links.len() as u64;
-                            extracted_docs += 1;
-                            prose_facts.extend(p.prose_facts);
-                        } else {
-                            failed_docs += 1;
-                        }
-                    }
-                    _ => failed_docs += 1,
-                }
-            }
-            continue;
-        }
+        let is_committed_batch = committed_batches.contains_key(&(bi as u32));
         let head_extra = usize::from(bi == 0);
         let max_batch_ops_here = max_ops.saturating_sub(head_extra);
         let led_costs: Vec<usize> = batch_slice
@@ -573,16 +560,28 @@ pub fn ingest_markdown_dir(
                             existing.insert(p.slug.as_str().to_owned(), id);
                             id
                         };
+                        let reuse_cids = is_committed_batch
+                            .then(|| existing_chunks.get(&page_id))
+                            .flatten()
+                            .filter(|cids| cids.len() == p.chunks.len());
                         let mut chunks = Vec::with_capacity(p.chunks.len());
-                        for (section_id, byte_start, byte_end, doc_len) in p.chunks {
+                        for (ci, (section_id, byte_start, byte_end, doc_len)) in
+                            p.chunks.into_iter().enumerate()
+                        {
+                            let raw_cid = if let Some(cids) = reuse_cids {
+                                cids[ci]
+                            } else {
+                                let c = next_c;
+                                next_c += 1;
+                                c
+                            };
                             chunks.push(ChunkWriteInput {
-                                chunk_id: ChunkId::new(next_c)?,
+                                chunk_id: ChunkId::new(raw_cid)?,
                                 section_id,
                                 byte_start,
                                 byte_end,
                                 doc_len,
                             });
-                            next_c += 1;
                         }
                         total_chunks += chunks.len() as u64;
                         total_links += p.links.len() as u64;
@@ -651,13 +650,14 @@ pub fn ingest_markdown_dir(
             src.as_str(),
             opts.run_id.as_str()
         ))?;
-        final_epoch = index
-            .commit(&WriteBatch {
-                request_id,
-                ops: batch_ops,
-            })?
-            .epoch;
-        index.record_allocated_ids(next_p.saturating_sub(1), next_c.saturating_sub(1));
+        let receipt = index.commit(&WriteBatch {
+            request_id,
+            ops: batch_ops,
+        })?;
+        final_epoch = receipt.epoch;
+        if !receipt.replayed {
+            index.record_allocated_ids(next_p.saturating_sub(1), next_c.saturating_sub(1));
+        }
     }
     Ok(IngestReport {
         source_id: src,
@@ -1264,21 +1264,41 @@ fn parse_readers(raw: &[String], malformed: bool) -> PageReaders {
 }
 fn strip_yaml_comment(s: &str) -> &str {
     let b = s.as_bytes();
-    let (mut in_s, mut in_d, mut esc) = (false, false, false);
-    for (i, &ch) in b.iter().enumerate() {
+    let (mut in_s, mut in_d, mut esc, mut at_start, mut i) = (false, false, false, true, 0_usize);
+    while i < b.len() {
+        let ch = b[i];
         if esc {
             esc = false;
+            i += 1;
             continue;
         }
         match ch {
             b'\\' if in_d => esc = true,
-            b'"' if !in_s => in_d = !in_d,
-            b'\'' if !in_d => in_s = !in_s,
+            b'"' if in_d => in_d = false,
+            b'"' if !in_s && at_start => {
+                in_d = true;
+                at_start = false;
+            }
+            b'\'' if in_s => {
+                if b.get(i + 1) == Some(&b'\'') {
+                    i += 1;
+                } else {
+                    in_s = false;
+                }
+            }
+            b'\'' if !in_d && at_start => {
+                in_s = true;
+                at_start = false;
+            }
             b'#' if !in_s && !in_d && (i == 0 || b[i - 1].is_ascii_whitespace()) => {
                 return trim_ascii_ws(&s[..i]);
             }
+            b'[' | b',' if !in_s && !in_d => at_start = true,
+            b' ' | b'\t' if !in_s && !in_d => {}
+            _ if !in_s && !in_d => at_start = false,
             _ => {}
         }
+        i += 1;
     }
     trim_ascii_ws(s)
 }
@@ -1419,6 +1439,9 @@ fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
         if !ind && !bad_char && (tr == "---" || tr == "...") {
             if saw_r {
                 let parsed_r = parse_readers(&raw_r, bad_r);
+                if bad_r || matches!(parsed_r, PageReaders::Nobody) {
+                    fm.is_private = true;
+                }
                 fm.readers = Some(match fm.readers.take() {
                     Some(prev) => intersect_readers(prev, parsed_r),
                     None => parsed_r,
@@ -1602,11 +1625,15 @@ fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
                 }
             }
             "type" => {
-                if special || matches!(low.as_str(), "atom" | "question" | "concept" | "event") {
+                let t_low = val.trim().to_ascii_lowercase();
+                if special
+                    || t_low.is_empty()
+                    || matches!(t_low.as_str(), "atom" | "question" | "concept" | "event")
+                {
                     fm.is_derived = true;
                     fm.derived_origin_restricted = true;
                     fm.is_private = true;
-                    fm.owner_only |= special || low == "question";
+                    fm.owner_only |= special || t_low.is_empty() || t_low == "question";
                 }
                 let t = trim_ascii_ws(&val);
                 if !t.is_empty() {
@@ -1617,7 +1644,9 @@ fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
             "owner_only" => (fm.owner_only |= nf, fm.is_private |= nf).0,
             "visibility" if !is_pub => {
                 fm.is_private = true;
-                fm.owner_only |= special || matches!(low.as_str(), "owner" | "owner_only");
+                let v_low = val.trim().to_ascii_lowercase();
+                fm.owner_only |=
+                    special || v_low.is_empty() || matches!(v_low.as_str(), "owner" | "owner_only");
             }
             "access" | "confidentiality" | "privacy" if !is_pub => fm.is_private = true,
             "derived_from" => {

@@ -408,6 +408,7 @@ impl Bm25Segment {
             .map_err(|e| IndexError::rebuilding(format!("corrupt CURRENT: {e}")))?;
         if m.version != SEGMENT_VERSION
             || m.segment_file.is_empty()
+            || m.segment_file == "."
             || m.segment_file.contains(['/', '\\'])
             || m.segment_file.contains("..")
         {

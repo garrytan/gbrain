@@ -13,7 +13,7 @@ pub mod search;
 pub mod segment;
 pub mod tokenize;
 
-pub use acl::{LivePageMeta, QueryAclFilter, is_policy_public_world};
+pub use acl::{LivePageMap, LivePageMeta, QueryAclFilter, is_policy_public_world};
 pub use crc32c::{crc32c, crc32c_update};
 pub use engine::{
     CompactionMode, CompactionReceipt, CorruptRecoveryPolicy, DEFAULT_COMPACT_BYTES_THRESHOLD,

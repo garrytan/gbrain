@@ -177,7 +177,7 @@ fn split_camel(seg: &str, out: &mut Vec<String>) {
         push_cap(out, to_lower(&chs[start..].iter().collect::<String>()));
     }
 }
-fn emit_span(span: &str, out: &mut Vec<String>) {
+fn emit_span(span: &str, split_camel_parts: bool, out: &mut Vec<String>) {
     let trimmed = span.trim_matches(|c: char| !c.is_alphanumeric());
     if trimmed.is_empty() {
         return;
@@ -196,7 +196,9 @@ fn emit_span(span: &str, out: &mut Vec<String>) {
         if sl != whole {
             push_cap(&mut buf, sl);
         }
-        split_camel(seg, &mut buf);
+        if split_camel_parts {
+            split_camel(seg, &mut buf);
+        }
     }
     let mut seen = HashSet::with_capacity(buf.len());
     for t in buf {
@@ -205,13 +207,13 @@ fn emit_span(span: &str, out: &mut Vec<String>) {
         }
     }
 }
-fn tokenize_internal(text: &str, is_query: bool) -> Vec<String> {
+fn tokenize_internal(text: &str, is_query: bool, split_camel_parts: bool) -> Vec<String> {
     let norm = normalize_nfc(text);
     let (mut out, mut cjk, mut span) = (Vec::with_capacity(32), Vec::new(), None::<usize>);
     for (i, ch) in norm.char_indices() {
         if is_cjk_char(ch) {
             if let Some(s) = span.take() {
-                emit_span(&norm[s..i], &mut out);
+                emit_span(&norm[s..i], split_camel_parts, &mut out);
             }
             cjk.push(ch);
         } else {
@@ -219,25 +221,32 @@ fn tokenize_internal(text: &str, is_query: bool) -> Vec<String> {
             if ch.is_alphanumeric() || is_sep(ch) {
                 span.get_or_insert(i);
             } else if let Some(s) = span.take() {
-                emit_span(&norm[s..i], &mut out);
+                emit_span(&norm[s..i], split_camel_parts, &mut out);
             }
         }
     }
     emit_cjk(&mut cjk, is_query, &mut out);
     if let Some(s) = span {
-        emit_span(&norm[s..], &mut out);
+        emit_span(&norm[s..], split_camel_parts, &mut out);
     }
     out
 }
 
 /// Tokenizes document text for indexing.
 pub fn tokenize_text(text: &str) -> Vec<String> {
-    tokenize_internal(text, false)
+    tokenize_internal(text, false, true)
 }
 
 /// Tokenizes a search query (including Korean postposition stripping).
 pub fn tokenize_query(query: &str) -> Vec<String> {
-    tokenize_internal(query, true)
+    tokenize_internal(query, true, true)
+}
+
+pub(crate) fn tokenize_atomic_required(text: &str, is_query: bool) -> Vec<String> {
+    tokenize_internal(text, is_query, false)
+        .into_iter()
+        .filter(|t| !t.chars().any(is_sep))
+        .collect()
 }
 
 /// Parses quoted exact phrases (`"..."`) and unquoted terms from a raw query string.
@@ -287,26 +296,30 @@ pub fn parse_query(raw: &str) -> ParsedQuery {
 }
 
 pub(crate) fn extract_unquoted_atomic_terms(raw: &str) -> Vec<String> {
-    let (mut buf, mut chars) = (String::with_capacity(raw.len()), raw.chars());
+    let (mut buf, mut chars, mut seen_p) = (
+        String::with_capacity(raw.len()),
+        raw.chars(),
+        HashSet::new(),
+    );
     while let Some(c) = chars.next() {
         if c == '"' && chars.as_str().contains('"') {
-            for pc in chars.by_ref() {
-                if pc == '"' {
-                    break;
-                }
+            let p: String = chars.by_ref().take_while(|&pc| pc != '"').collect();
+            let tr = p.trim();
+            if tr.is_empty()
+                || seen_p.contains(tr)
+                || (seen_p.len() < 16 && seen_p.insert(tr.to_owned()))
+            {
+                buf.push(' ');
+            } else {
+                buf.extend([" ", tr, " "]);
             }
-            buf.push(' ');
         } else if c == '"' {
             buf.push(' ');
         } else {
             buf.push(c);
         }
     }
-    let low = to_lower(&buf);
-    tokenize_query(&low)
-        .into_iter()
-        .filter(|t| !t.chars().any(is_sep))
-        .collect()
+    tokenize_atomic_required(&buf, true)
 }
 
 fn split_phrase_words(s: &str) -> Vec<String> {
@@ -331,7 +344,8 @@ fn match_one_phrase(
     if !np.is_empty() {
         let (fc, lc) = (np.chars().next(), np.chars().last());
         let ok = |edge: Option<char>, adj: Option<char>| {
-            edge.is_some_and(is_cjk_char) || adj.is_none_or(|c| !c.is_alphanumeric())
+            edge.is_some_and(is_cjk_char)
+                || adj.is_none_or(|c| !c.is_alphanumeric() || is_cjk_char(c))
         };
         let (step, mut from) = (fc.map_or(1, char::len_utf8), 0_usize);
         while let Some(pos) = nt[from..].find(&np) {
