@@ -48,6 +48,7 @@ import { getWorktreeBinding } from './ownership.ts';
 import { assertEmbeddingEffectEnabled, readEmbeddingEffectProjection, selectedEffectPage } from './effects.ts';
 import { targetedWithdrawalEffect } from './effect-targets.ts';
 import type { PersistenceEffect } from './effect-model.ts';
+import { createReadOnlyEngine, isReadOnlyEngine } from '../read-only-engine.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 
 export type EmbeddingSettlementOutcome = 'reconciled' | 'superseded' | 'retry_queued' | 'blocked' | 'changed_since_preview';
@@ -108,10 +109,12 @@ export async function settleEmbeddingEffect(engine: BrainEngine, candidate: Pick
 
 function settleInTransaction(engine: BrainEngine, candidate: Pick<EmbeddingCandidate, 'effect_id' | 'state' | 'attempts'>,
   opts: { dryRun: boolean; config: GBrainConfig | null; hostId: string; runId?: string }, settled: (requestId: string) => void): Promise<EmbeddingSettlement> {
-  return engine.transaction(async tx => {
-    await declarePersistenceProtocol(tx);
+  const readOnly = opts.dryRun || isReadOnlyEngine(engine);
+  const runEngine = opts.dryRun && !isReadOnlyEngine(engine) ? createReadOnlyEngine(engine, 'repair:embedding-effects:dry-run') : engine;
+  return runEngine.transaction(async tx => {
+    if (!readOnly) await declarePersistenceProtocol(tx);
     let [effect] = await tx.executeRaw<PersistenceEffect & { request_state: string }>(`SELECT e.*, r.state AS request_state
-      FROM persistence_effects e JOIN persistence_requests r ON r.id = e.request_id WHERE e.id = $1 FOR UPDATE OF e`, [candidate.effect_id]);
+      FROM persistence_effects e JOIN persistence_requests r ON r.id = e.request_id WHERE e.id = $1${readOnly ? '' : ' FOR UPDATE OF e'}`, [candidate.effect_id]);
     if (!effect || effect.kind !== 'embedding' || effect.request_state !== 'committed' || effect.state !== candidate.state
       || Number(effect.attempts) !== candidate.attempts || effect.execution_token !== null || effect.recovery) {
       return { outcome: 'changed_since_preview' };
@@ -128,11 +131,11 @@ function settleInTransaction(engine: BrainEngine, candidate: Pick<EmbeddingCandi
       return rows.length > 0;
     };
     // The obligation of a removed (or replaced) source incarnation is moot: nothing can read those vectors.
-    const [source] = await tx.executeRaw<{ incarnation: string }>('SELECT incarnation FROM sources WHERE id=$1 FOR SHARE', [effect.source_id]);
+    const [source] = await tx.executeRaw<{ incarnation: string }>(`SELECT incarnation FROM sources WHERE id=$1${readOnly ? '' : ' FOR SHARE'}`, [effect.source_id]);
     if (!source || source.incarnation !== effect.source_incarnation) {
       return await commit({ embedding: 'superseded', reason: 'source_removed' }) ? { outcome: 'superseded', reason: 'source_removed' } : { outcome: 'changed_since_preview' };
     }
-    try { await guardEffectSource(tx, effect, opts.hostId); }
+    try { await guardEffectSource(tx, effect, opts.hostId, readOnly); }
     catch (error) {
       if (!(error instanceof OperationError && ['owner_unavailable', 'source_changed'].includes(error.code))) throw error;
       // #10434: an effect recorded under a worktree that deactivate or a transfer replaced can never run there again. When this
@@ -145,7 +148,7 @@ function settleInTransaction(engine: BrainEngine, candidate: Pick<EmbeddingCandi
       }
       formerWorktreeId = effect.worktree_id;
       effect = { ...effect, worktree_id: current.worktree_id };
-      try { await guardEffectSource(tx, effect, opts.hostId); }
+      try { await guardEffectSource(tx, effect, opts.hostId, readOnly); }
       catch (retry) {
         if (retry instanceof OperationError && ['owner_unavailable', 'source_changed'].includes(retry.code)) return { outcome: 'blocked', reason: 'owner_unavailable' };
         throw retry;
@@ -200,7 +203,7 @@ function settleInTransaction(engine: BrainEngine, candidate: Pick<EmbeddingCandi
       pendingChunks = pending.length;
     }
     if (formerWorktreeId) return { outcome: 'blocked', reason: 'owner_unavailable' };
-    await tx.executeRaw("SELECT key FROM config WHERE key='embedding_disabled' FOR SHARE");
+    if (!readOnly) await tx.executeRaw("SELECT key FROM config WHERE key='embedding_disabled' FOR SHARE");
     try { await assertEmbeddingEffectEnabled(tx, opts.config); }
     catch (error) {
       if (error instanceof EmbeddingDisabledError) return { outcome: 'blocked', reason: 'embedding_disabled' };

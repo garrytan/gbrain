@@ -86,6 +86,18 @@ describe.skipIf(!hasDatabase())('shared read-only / preview / dry-run no-write g
           await tx.setConfig('version', '1');
         }),
       ).rejects.toThrow(ReadOnlyEngineViolationError);
+
+      // Nested readProjectionSnapshot inside an enclosing read-only tx (after SELECT 1) must not trigger PG 25001,
+      // and dry-run settleEmbeddingEffect must not run declarePersistenceProtocol or FOR UPDATE/FOR SHARE.
+      const { readProjectionSnapshot } = await import('../../src/core/page-state/projections.ts');
+      const { settleEmbeddingEffect } = await import('../../src/core/persistence/embedding-settlement.ts');
+      await guarded.transaction(async tx => {
+        await tx.executeRaw('SELECT 1');
+        const snap = await readProjectionSnapshot(tx, 'notes/pg-guard', 'default');
+        expect(snap?.snapshot.page.slug).toBe('notes/pg-guard');
+      });
+      const settled = await settleEmbeddingEffect(guarded, { effect_id: '999999', state: 'failed', attempts: 1 }, { dryRun: true, config: null, hostId: 'host-example' });
+      expect(settled).toEqual({ outcome: 'changed_since_preview' });
     });
   }, 120_000);
 

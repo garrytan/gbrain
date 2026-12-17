@@ -137,9 +137,10 @@ async function indexingContext(engine: BrainEngine, snapshot: PageSnapshot, maxC
  */
 export async function readProjectionSnapshot(engine: BrainEngine, slug: string, sourceId: string,
   opts: { allowUnsealed?: boolean; maxChunkTokens?: number; requireLiveSource?: boolean } = {}): Promise<ProjectionSnapshot | null> {
+  const inTx = (engine as { _pageTransaction?: boolean })._pageTransaction === true;
   return engine.transaction(tx => withStoredSlug(slug, async () => {
     if (isReadOnlyEngine(tx)) {
-      if (tx.kind !== 'rust') await tx.beginSnapshotRead({ readOnly: true });
+      if (!inTx && tx.kind !== 'rust') await tx.beginSnapshotRead({ readOnly: true });
     } else {
       await tx.lockPageKeys([{ sourceId, slug }]);
     }

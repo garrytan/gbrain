@@ -1406,91 +1406,86 @@ describe.skipIf(SKIP_SUBPROCESS)('CLI behind-schema preview / dry-run no-migrati
     expect(withCliReadOnlyConnectOpts({ oneShotRead: true, readOnly: false }, 'get', ['notes/seed', '--dry-run'], true, 'pglite')).toEqual({ oneShotRead: true, readOnly: false });
     expect(withCliReadOnlyConnectOpts({ oneShotRead: false, readOnly: false }, 'put', ['notes/x', '--content', '--preview'], false, 'pglite')).toEqual({ oneShotRead: false, readOnly: false });
 
-    // 4. Live CLI: GBRAIN_ENFORCED_MEMBER=alice-example gbrain get notes/seed --dry-run still writes access_read_log.
+    // 4-9. Isolated PGLite home so this test never mutates the behind-schema test's DB (order-independent).
+    const isoHome = makeDoctorHome('shared-nowrite-cli-enforced');
+    const isoDataDir = join(isoHome.home, '.gbrain', 'pglite');
+    mkdirSync(dirname(isoDataDir), { recursive: true });
+    writeFileSync(join(isoHome.home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: isoDataDir, embedding_disabled: true, ...LEGACY_EMBEDDING_CONFIG }), { mode: 0o600 });
     const { createEngine } = await import('../src/core/engine-factory.ts');
     const { addMember } = await import('../src/core/access/members.ts');
     const { setOwner } = await import('../src/core/access/owner.ts');
-    const withDb = <T>(fn: (e: BrainEngine) => Promise<T>) => withEnv({ HOME: home.home, GBRAIN_HOME: home.home, ...env }, async () => {
-      const e = await createEngine({ engine: 'pglite', database_path: dataDir });
-      try {
-        await e.connect({ database_path: dataDir });
-        return await fn(e);
-      } finally {
-        await e.disconnect();
-      }
-    });
-    const auditBefore = await withDb(async e => {
-      await e.initSchema();
-      await addMember(e, 'owner-example');
-      await addMember(e, 'alice-example');
-      await setOwner(e, 'owner-example');
-      const beforeRows = await e.executeRaw<{ n: string }>('SELECT COUNT(*)::text AS n FROM access_read_log');
-      return Number(beforeRows[0]?.n ?? 0);
-    });
-    const enforcedRun = await runGbrain(home, ['get', 'notes/seed', '--dry-run', '--json'], { ...env, GBRAIN_ENFORCED_MEMBER: 'alice-example' });
-    expect({ exitCode: enforcedRun.exitCode, stderr: enforcedRun.stderr.slice(0, 300) }).toEqual({ exitCode: 0, stderr: enforcedRun.stderr.slice(0, 300) });
-    const auditAfter = await withDb(async e => {
-      const afterRows = await e.executeRaw<{ n: string }>('SELECT COUNT(*)::text AS n FROM access_read_log');
-      return Number(afterRows[0]?.n ?? 0);
-    });
-    expect(auditAfter).toBeGreaterThan(auditBefore);
-
-    // 5. Live CLI: literal '--preview' value in a mutating shared op is not misclassified as read-only.
-    const literalRun = await runGbrain(home, ['put', 'notes/literal-preview-flag', '--content', '--preview', '--json'], env);
-    expect({ exitCode: literalRun.exitCode, stderr: literalRun.stderr.slice(0, 300) }).toEqual({ exitCode: 0, stderr: literalRun.stderr.slice(0, 300) });
-    const written = await withDb(e => e.getPage('notes/literal-preview-flag'));
-    expect(written?.compiled_truth).toContain('--preview');
-
-    // 6. runCall passes readOnly:false for non-mutating get_page even with dry_run:true, and readOnly:true for mutating put_page.
     const { runCall } = await import('../src/commands/call.ts');
-    const seenCallOpts: Array<Record<string, unknown> | undefined> = [];
-    await withDb(async e => {
-      await runCall(async opts => { seenCallOpts.push(opts as Record<string, unknown>); return e; }, ['get_page', JSON.stringify({ slug: 'notes/seed', dry_run: true })], async () => {});
-      await runCall(async opts => { seenCallOpts.push(opts as Record<string, unknown>); return createReadOnlyEngine(e, 'test:call'); }, ['put_page', JSON.stringify({ slug: 'notes/nope', content: 'x', dry_run: true })], async () => {});
-    });
-    expect(seenCallOpts[0]).toEqual({ oneShotRead: true, readOnly: false });
-    expect(seenCallOpts[1]).toEqual({ oneShotRead: true, readOnly: true });
-
-    // 7. Live read-only serve connects carry allowAuditLog:true (without oneShotRead), recordAccessRead writes through allowAuditLog:true, and strict read-only stays monotonic.
     const { allowsAuditLog } = await import('../src/core/read-only-engine.ts');
     const { recordAccessRead, flushAccessReadLog } = await import('../src/core/access/read-log.ts');
-    expect(withCliReadOnlyConnectOpts(undefined, 'serve', ['--access', 'read-only'], false, 'postgres')).toEqual({ readOnly: true, probeOnly: true, allowAuditLog: true });
-    const strictRo = createReadOnlyEngine(fakeBase, 'test:strict');
-    expect(allowsAuditLog(strictRo)).toBe(false);
-    expect(allowsAuditLog(createReadOnlyEngine(strictRo, 'test:rewrap', { allowAuditLog: true }))).toBe(false);
-    const auditServeCount = await withDb(async e => {
-      const roServe = createReadOnlyEngine(e, 'mcp:stdio:read-only', { allowAuditLog: true });
-      recordAccessRead(roServe, { member: 'alice-example', transport: 'stdio', operation: 'get_page', page_ids: [1], audience: null, result_code: 'ok' });
-      await flushAccessReadLog();
-      return Number((await e.executeRaw<{ n: string }>('SELECT COUNT(*)::text AS n FROM access_read_log'))[0]?.n ?? 0);
-    });
-    expect(auditServeCount).toBeGreaterThan(auditAfter);
-
-    // 8. Recovered createDegradedEngine forwards all READ_ONLY_* symbols (allowAuditLog, unwrap, rewrap/deadlineBoundEngine).
     const { createDegradedEngine } = await import('../src/core/degraded-engine.ts');
     const { deadlineBoundEngine } = await import('../src/core/statement-deadline.ts');
-    const innerBase = { kind: 'postgres', executeRaw: async () => [], disconnect: async () => {} } as unknown as BrainEngine;
-    const roLive = createReadOnlyEngine(innerBase, 'connect:read_only', { allowAuditLog: true });
-    const deg = createDegradedEngine({ initialError: new Error('boot'), reconnect: async () => roLive, kind: 'postgres' });
-    await deg.executeRaw('SELECT 1').catch(() => {});
-    expect(isReadOnlyEngine(deg)).toBe(true);
-    expect(allowsAuditLog(deg)).toBe(true);
-    expect(unwrapReadOnlyEngine(deg)).toBe(innerBase);
-    expect(allowsAuditLog(createReadOnlyEngine(deg, 'mcp:stdio:read-only', { allowAuditLog: true }))).toBe(true);
-    expect(isReadOnlyEngine(deadlineBoundEngine(deg))).toBe(true);
-
-    // 9. _pageTransaction, consumerConnectionRoute, and drainConcurrency work on read-only wrappers.
     const { consumerConnectionRoute } = await import('../src/core/persistence/consumer-lane.ts');
     const { drainConcurrency } = await import('../src/core/page-state/rebuild-estimate.ts');
-    const fakePg = { kind: 'postgres', sql: { options: { max: 8, prepare: false } } } as unknown as BrainEngine;
-    const roFakePg = createReadOnlyEngine(fakePg, 'test:meta');
-    expect((roFakePg as unknown as { _pageTransaction?: boolean })._pageTransaction).toBeUndefined();
-    expect(consumerConnectionRoute(roFakePg).pooler_mode).toBe('transaction');
-    expect(drainConcurrency(roFakePg)).toEqual({ default: 4, max: 6 });
-    await withDb(async e => {
-      await createReadOnlyEngine(e, 'test:tx-flag').transaction(async tx => {
-        expect((tx as unknown as { _pageTransaction?: boolean })._pageTransaction).toBe(true);
-      });
+    const { readProjectionSnapshot } = await import('../src/core/page-state/projections.ts');
+    const { settleEmbeddingEffect } = await import('../src/core/persistence/embedding-settlement.ts');
+    const withDb = <T>(fn: (e: BrainEngine) => Promise<T>) => withEnv({ HOME: isoHome.home, GBRAIN_HOME: isoHome.home, ...env }, async () => {
+      const e = await createEngine({ engine: 'pglite', database_path: isoDataDir });
+      try { await e.connect({ database_path: isoDataDir }); return await fn(e); } finally { await e.disconnect(); }
     });
+    try {
+      const auditBefore = await withDb(async e => {
+        await e.initSchema();
+        await e.putPage('notes/seed', { type: 'note', title: 'Seed Note', compiled_truth: 'Synthetic note body.', timeline: '' });
+        await addMember(e, 'owner-example');
+        await addMember(e, 'alice-example');
+        await setOwner(e, 'owner-example');
+        return Number((await e.executeRaw<{ n: string }>('SELECT COUNT(*)::text AS n FROM access_read_log'))[0]?.n ?? 0);
+      });
+      const enforcedRun = await runGbrain(isoHome, ['get', 'notes/seed', '--dry-run', '--json'], { ...env, GBRAIN_ENFORCED_MEMBER: 'alice-example' });
+      expect({ exitCode: enforcedRun.exitCode, stderr: enforcedRun.stderr.slice(0, 300) }).toEqual({ exitCode: 0, stderr: enforcedRun.stderr.slice(0, 300) });
+      const auditAfter = await withDb(async e => Number((await e.executeRaw<{ n: string }>('SELECT COUNT(*)::text AS n FROM access_read_log'))[0]?.n ?? 0));
+      expect(auditAfter).toBeGreaterThan(auditBefore);
+
+      // Literal '--preview' value in a mutating shared op is not misclassified as read-only.
+      const literalRun = await runGbrain(isoHome, ['put', 'notes/literal-preview-flag', '--content', '--preview', '--json'], env);
+      expect({ exitCode: literalRun.exitCode, stderr: literalRun.stderr.slice(0, 300) }).toEqual({ exitCode: 0, stderr: literalRun.stderr.slice(0, 300) });
+      expect((await withDb(e => e.getPage('notes/literal-preview-flag')))?.compiled_truth).toContain('--preview');
+
+      // runCall passes readOnly:false for non-mutating get_page even with dry_run:true, and readOnly:true for mutating put_page.
+      const seenCallOpts: Array<Record<string, unknown> | undefined> = [];
+      await withDb(async e => {
+        await runCall(async opts => { seenCallOpts.push(opts as Record<string, unknown>); return e; }, ['get_page', JSON.stringify({ slug: 'notes/seed', dry_run: true })], async () => {});
+        await runCall(async opts => { seenCallOpts.push(opts as Record<string, unknown>); return createReadOnlyEngine(e, 'test:call'); }, ['put_page', JSON.stringify({ slug: 'notes/nope', content: 'x', dry_run: true })], async () => {});
+      });
+      expect(seenCallOpts[0]).toEqual({ oneShotRead: true, readOnly: false });
+      expect(seenCallOpts[1]).toEqual({ oneShotRead: true, readOnly: true });
+
+      // Live read-only serve connects carry allowAuditLog:true (without oneShotRead), recordAccessRead writes through it, and strict read-only stays monotonic.
+      expect(withCliReadOnlyConnectOpts(undefined, 'serve', ['--access', 'read-only'], false, 'postgres')).toEqual({ readOnly: true, probeOnly: true, allowAuditLog: true });
+      const strictRo = createReadOnlyEngine(fakeBase, 'test:strict');
+      expect(allowsAuditLog(strictRo)).toBe(false);
+      expect(allowsAuditLog(createReadOnlyEngine(strictRo, 'test:rewrap', { allowAuditLog: true }))).toBe(false);
+      const auditServeCount = await withDb(async e => {
+        const roServe = createReadOnlyEngine(e, 'mcp:stdio:read-only', { allowAuditLog: true });
+        recordAccessRead(roServe, { member: 'alice-example', transport: 'stdio', operation: 'get_page', page_ids: [1], audience: null, result_code: 'ok' });
+        await flushAccessReadLog();
+        return Number((await e.executeRaw<{ n: string }>('SELECT COUNT(*)::text AS n FROM access_read_log'))[0]?.n ?? 0);
+      });
+      expect(auditServeCount).toBeGreaterThan(auditAfter);
+
+      // Recovered createDegradedEngine forwards all READ_ONLY_* symbols; metadata helpers, nested readProjectionSnapshot, and dryRun settleEmbeddingEffect work on read-only wrappers.
+      const innerBase = { kind: 'postgres', executeRaw: async () => [], disconnect: async () => {} } as unknown as BrainEngine;
+      const deg = createDegradedEngine({ initialError: new Error('boot'), reconnect: async () => createReadOnlyEngine(innerBase, 'connect:read_only', { allowAuditLog: true }), kind: 'postgres' });
+      await deg.executeRaw('SELECT 1').catch(() => {});
+      expect([isReadOnlyEngine(deg), allowsAuditLog(deg), unwrapReadOnlyEngine(deg) === innerBase, allowsAuditLog(createReadOnlyEngine(deg, 'mcp:stdio:read-only', { allowAuditLog: true })), isReadOnlyEngine(deadlineBoundEngine(deg))]).toEqual([true, true, true, true, true]);
+      const roFakePg = createReadOnlyEngine({ kind: 'postgres', sql: { options: { max: 8, prepare: false } } } as unknown as BrainEngine, 'test:meta');
+      expect((roFakePg as unknown as { _pageTransaction?: boolean })._pageTransaction).toBeUndefined();
+      expect(consumerConnectionRoute(roFakePg).pooler_mode).toBe('transaction');
+      expect(drainConcurrency(roFakePg)).toEqual({ default: 4, max: 6 });
+      await withDb(async e => {
+        const ro = createReadOnlyEngine(e, 'test:nested-tx');
+        await ro.transaction(async tx => {
+          expect((tx as unknown as { _pageTransaction?: boolean })._pageTransaction).toBe(true);
+          await tx.executeRaw('SELECT 1');
+          expect((await readProjectionSnapshot(tx, 'notes/seed', 'default'))?.snapshot.page.slug).toBe('notes/seed');
+        });
+        expect(await settleEmbeddingEffect(ro, { effect_id: '999999', state: 'failed', attempts: 1 }, { dryRun: true, config: null, hostId: 'host-example' })).toEqual({ outcome: 'changed_since_preview' });
+      });
+    } finally { isoHome.cleanup(); }
   }, 120_000);
 });
