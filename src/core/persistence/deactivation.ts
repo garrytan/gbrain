@@ -28,7 +28,7 @@ import { randomUUID } from 'node:crypto';
 import { DATABASE_ONLY_SOURCES_KEY } from './unbound-source.ts';
 import { NOT_PAGE_EMBEDDING_LEASE } from '../page-embedding-lease.ts';
 import { existsSync, lstatSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { configDir } from '../config.ts';
 import { opError, OperationError } from '../ops/contract.ts';
@@ -348,12 +348,27 @@ function readJson(path: string): Record<string, unknown> | null {
   return value && typeof value === 'object' ? value as Record<string, unknown> : {};
 }
 
+function pathAbsentOnDisk(path: string): boolean {
+  try { lstatSync(path); return false; }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' || code === 'ENOTDIR';
+  }
+}
+
+function isStrictChildPath(base: string, candidate: string): boolean {
+  const rel = relative(base, candidate);
+  return rel !== '' && !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`);
+}
+
 /**
  * Remove this host's managed markers and registry records of retired epochs of
- * the connected brain. Runs on connect before any filesystem guard check, after
- * deactivate on the deactivating host, and on a rerun of deactivate. Each file
- * is re-read before unlinking; other brains' files and a newer prepared claim
- * are never touched; a filesystem error keeps the file and reports it pending.
+ * the connected brain, plus stale pre-relocation managed-root registry records
+ * whose worktree is now actively bound at a different path on this host (#12084).
+ * Runs on connect before any filesystem guard check, after deactivate on the
+ * deactivating host, and on a rerun of deactivate. Each file is re-read before
+ * unlinking; other brains' files and a newer prepared claim are never touched;
+ * a filesystem error keeps the file and reports it pending.
  */
 export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise<LocalMarkerReport> {
   const report: LocalMarkerReport = { state: 'cleared', removed: [], pending: [] };
@@ -361,12 +376,71 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise
   if (lacksRawSql(engine)) return report;
   const [present] = await engine.executeRaw<{ present: boolean }>("SELECT to_regclass('persistence_topology_changes') IS NOT NULL AS present");
   if (!present?.present) return report;
+  const registry = join(configDir(), 'persistence', 'managed-roots');
+  let allRegistryFiles: string[] = [];
+  let registryListError: Error | null = null;
+  try { allRegistryFiles = readdirSync(registry).filter(file => file.endsWith('.json')); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') registryListError = error as Error; }
+  const hostId = existingHostIdFor(engine);
   const brainRead = readPersistenceBrain(engine);
-  const [brain, retired] = await Promise.all([brainRead, readRetired(engine, brainRead)]);
+  const bindingsRead = allRegistryFiles.length && hostId
+    ? engine.listManagedRootBindings(hostId)
+    : Promise.resolve([] as Awaited<ReturnType<BrainEngine['listManagedRootBindings']>>);
+  const [brain, retired, managedBindings] = await Promise.all([brainRead, readRetired(engine, brainRead), bindingsRead]);
   const current = Number(brain.mode_epoch ?? 1);
-  if (!retired.epochs.size && !retired.worktrees.size) return report;
+  const files = allRegistryFiles.filter(file => file.startsWith(`${brain.brain_id}.`));
+  const hasRetired = retired.epochs.size > 0 || retired.worktrees.size > 0;
+  const hostWorktreeRows = managedBindings.filter(row => typeof row.worktree_id === 'string' && row.local_path);
+  if (!hasRetired && (!brain.enabled || !files.length || !hostWorktreeRows.length)) return report;
+  const canonical = (path: string) => { try { return canonicalFilesystemPath(path); } catch { return resolve(path); } };
+  const remove = (path: string, value: Record<string, unknown>): boolean => {
+    const again = readJson(path);
+    if (!again || JSON.stringify(again) !== JSON.stringify(value)) { report.pending.push({ path, reason: 'changed_while_cleaning' }); return false; }
+    unlinkSync(path);
+    report.removed.push(path);
+    return true;
+  };
+  const ours = (value: Record<string, unknown>) => value.brain_id === brain.brain_id || value.brainId === brain.brain_id;
+  if (!hasRetired) {
+    // #12084: retire stale pre-relocation managed-root registry files left by an older build
+    // when this exact worktree is now actively bound elsewhere on this host and the old root
+    // and its reservation are gone.
+    const hostWorktreePaths = new Map(hostWorktreeRows.map(row => [row.worktree_id!, canonical(row.local_path)]));
+    const activePaths = new Set(managedBindings.filter(row => row.local_path).map(row => canonical(row.local_path)));
+    const relocatedOldRoots: string[] = [];
+    const childCandidates: Array<{ path: string; value: Record<string, unknown>; root: string }> = [];
+    for (const file of files) {
+      const path = join(registry, file);
+      let value: Record<string, unknown> | null;
+      try { value = readJson(path); } catch { continue; }
+      if (!value || !ours(value) || value.datastore === true || typeof value.root !== 'string') continue;
+      const epoch = value.mode_epoch === undefined ? null : Number(value.mode_epoch);
+      if (epoch !== null && epoch > current) continue;
+      const normRoot = canonical(value.root);
+      if (activePaths.has(normRoot) || !pathAbsentOnDisk(value.root)) continue;
+      if (typeof value.worktree_id === 'string') {
+        const currentWorktreePath = hostWorktreePaths.get(value.worktree_id);
+        if (currentWorktreePath && currentWorktreePath !== normRoot && pathAbsentOnDisk(physicalRootReservationPath(value.root))) {
+          if (remove(path, value)) relocatedOldRoots.push(normRoot);
+        }
+      } else if (value.worktree_id == null) {
+        childCandidates.push({ path, value, root: normRoot });
+      }
+    }
+    if (relocatedOldRoots.length) {
+      for (const candidate of childCandidates) {
+        if (relocatedOldRoots.some(oldRoot => isStrictChildPath(oldRoot, candidate.root))) remove(candidate.path, candidate.value);
+      }
+    }
+    if (report.removed.length) await refreshManagedFilesystemRoots(engine);
+    if (report.pending.length) {
+      report.state = 'pending';
+      report.rerun = 'gbrain sources writer status (rerun on this host after fixing the named paths)';
+    }
+    return report;
+  }
   const activeRoots = new Set(brain.enabled ? (await engine.executeRaw<{ local_path: string }>('SELECT local_path FROM persistence_host_bindings'))
-    .map(row => { try { return canonicalFilesystemPath(row.local_path); } catch { return row.local_path; } }) : []);
+    .map(row => canonical(row.local_path)) : []);
   const known = retired.epochs.size > 0;
   /** removable, keep (normal), or a pending reason. */
   const judge = (value: Record<string, unknown>, root: string | null): 'remove' | 'keep' | string => {
@@ -382,12 +456,6 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise
     if (root !== null && retired.roots.has(root) && !activeRoots.has(root)) return 'remove';
     return brain.enabled || !known ? 'keep' : 'unrecorded_pre_epoch_marker';
   };
-  const remove = (path: string, value: Record<string, unknown>) => {
-    const again = readJson(path);
-    if (!again || JSON.stringify(again) !== JSON.stringify(value)) { report.pending.push({ path, reason: 'changed_while_cleaning' }); return; }
-    unlinkSync(path);
-    report.removed.push(path);
-  };
   const visit = (path: string, root: string | null, owns: (value: Record<string, unknown>) => boolean) => {
     try {
       const value = readJson(path);
@@ -399,12 +467,8 @@ export async function cleanupRetiredManagedMarkers(engine: BrainEngine): Promise
       report.pending.push({ path, reason: `unreadable: ${error instanceof Error ? error.message : String(error)}` });
     }
   };
-  const ours = (value: Record<string, unknown>) => value.brain_id === brain.brain_id || value.brainId === brain.brain_id;
   const roots = new Set(retired.roots);
-  const registry = join(configDir(), 'persistence', 'managed-roots');
-  let files: string[] = [];
-  try { files = readdirSync(registry).filter(file => file.startsWith(`${brain.brain_id}.`) && file.endsWith('.json')); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') report.pending.push({ path: registry, reason: `unreadable: ${(error as Error).message}` }); }
+  if (registryListError) report.pending.push({ path: registry, reason: `unreadable: ${registryListError.message}` });
   for (const file of files) {
     const path = join(registry, file);
     try {

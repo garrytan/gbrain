@@ -3,8 +3,8 @@
  * (containment sprint). No behavior change; doctor.ts re-exports the symbol
  * and buildChecks consumes it.
  */
-import { join } from 'path';
-import { existsSync } from 'fs';
+import { isAbsolute, join, relative, resolve, sep } from 'path';
+import { existsSync, lstatSync } from 'fs';
 import { localProbe } from './local-probe.ts';
 import type { BrainEngine } from '../../core/engine.ts';
 import { LATEST_VERSION } from '../../core/migrate.ts';
@@ -13,8 +13,15 @@ import { readHarnessReceiptState, readReceipt, type HarnessReceipt } from '../..
 import { probeLivePgliteHolder, resolveBrainDataDir } from '../../core/bootstrap/uninstall.ts';
 import { readRunbookStamp, hooksInstalled, listVerifyRuns } from '../../core/bootstrap/status.ts';
 import { resolveGbrainHome } from '../../core/gbrain-home.ts';
+import { hasCapability, lacksRawSql } from '../../core/engine-capabilities.ts';
+import { rethrowCapabilityRefusal } from '../../core/engine-capability-refusal.ts';
+import { readWriterDiagnostics } from '../../core/persistence/diagnostics.ts';
 import { isManagedFilesystemPath } from '../../core/persistence/filesystem-guard.ts';
+import { existingHostIdFor } from '../../core/persistence/identity.ts';
+import { readPersistenceBrain } from '../../core/persistence/managed-mode.ts';
+import { ownerActivity } from '../../core/persistence/owner-activity.ts';
 import { withoutPhysicalRootMetadata } from '../../core/persistence/root-metadata.ts';
+import { canonicalFilesystemPath, managedRootMarkerFor, registeredManagedRootRecords } from '../../core/persistence/root-registry.ts';
 import { agentFix } from './check-fix.ts';
 import type { PushStatusEntry } from '../../core/workspace-push.ts';
 import { VERSION as GBRAIN_BINARY_VERSION } from '../../version.ts';
@@ -84,23 +91,199 @@ async function treeMatchesOrigin(git: GitProbe, root: string): Promise<boolean> 
   return (await git(root, 'rev-list', '--count', `origin/${branch}..HEAD`))?.trim() === '0';
 }
 
+function safeCanonicalPath(path: string): string {
+  try { return canonicalFilesystemPath(path); } catch { return resolve(path); }
+}
+
+function pathEncloses(root: string, candidate: string): boolean {
+  const rel = relative(safeCanonicalPath(root), safeCanonicalPath(candidate));
+  return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`);
+}
+
+function pathOverlaps(a: string, b: string): boolean {
+  return pathEncloses(a, b) || pathEncloses(b, a);
+}
+
+/** True unless lstat affirmatively answers ENOENT/ENOTDIR (permission errors fail closed). */
+function pathExistsOnDisk(path: string): boolean {
+  try { lstatSync(path); return true; }
+  catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return code !== 'ENOENT' && code !== 'ENOTDIR';
+  }
+}
+
+/** Extract the refused managed worktree path and optional source id from a coordinator refusal reason. */
+function parseCoordinatorRefusalReason(reason: string | undefined): { refusedRoot?: string; sourceId?: string } {
+  if (!reason) return {};
+  const modern = /^writer_coordinator_required:\s+(.+?)\s+is the managed canonical worktree(?: of source ([^;.\s]+))?[;.]/.exec(reason);
+  if (modern && isAbsolute(modern[1]!)) return { refusedRoot: modern[1], sourceId: modern[2] };
+  const legacy = /^writer_coordinator_required:\s+This path belongs to the managed canonical worktree\s+(.+?)(?:\s+\(source ([^)\s]+)\))?\.$/.exec(reason);
+  if (legacy && isAbsolute(legacy[1]!)) return { refusedRoot: legacy[1], sourceId: legacy[2] };
+  return {};
+}
+
 /**
- * #6083: the recorded push failure finding. A failure whose tree now matches
- * its origin is superseded (nothing is unpushed, and on a managed worktree
- * nothing ever clears a refusal record); the first live failure decides.
+ * #12084: true (with the active relocated canonical worktree roots) ONLY when
+ * a recorded `writer_coordinator_required` refusal on `entry.repoRoot` is
+ * provably superseded by a live healthy managed writer whose canonical worktree
+ * moved away from `entry.repoRoot` and matches its origin branch. Preserves
+ * #6083 by failing closed on any active/overlapping managed root, non-coordinator
+ * failure, offline/classic brain, unhealthy/dead writer, open requests/git effects,
+ * foreign-brain fence, or dirty/ahead relocated worktree.
  */
-async function recordedPushFailureCheck(git: GitProbe, failing: PushStatusEntry[], ws: string | null): Promise<Check> {
+async function supersededRelocatedManagedRefusal(
+  git: GitProbe,
+  entry: PushStatusEntry,
+  engine: BrainEngine | null,
+  entryDeadlineAt?: number,
+): Promise<{ currentRoots: string[] } | null> {
+  const isCoordinatorRefusal =
+    entry.code === 'writer_coordinator_required' || Boolean(entry.reason?.startsWith('writer_coordinator_required:'));
+  if (!isCoordinatorRefusal || !entry.repoRoot || !isAbsolute(entry.repoRoot)) return null;
+  if (entryDeadlineAt !== undefined && Date.now() >= entryDeadlineAt) return null;
+  if (!engine || lacksRawSql(engine) || typeof engine.hasPersistenceTable !== 'function'
+    || typeof engine.listManagedRootBindings !== 'function' || typeof engine.listLocalPathSources !== 'function') return null;
+
+  try {
+    if (!(await engine.hasPersistenceTable('persistence_brain'))) return null;
+    const brain = await readPersistenceBrain(engine);
+    if (!brain.enabled) return null;
+    const hostId = existingHostIdFor(engine);
+    if (!hostId) return null;
+
+    const { refusedRoot, sourceId } = parseCoordinatorRefusalReason(entry.reason);
+    if (refusedRoot) {
+      if (pathExistsOnDisk(refusedRoot)) return null;
+      if (!pathEncloses(entry.repoRoot, refusedRoot)) return null;
+    }
+    if (managedRootMarkerFor(entry.repoRoot) !== null) return null;
+
+    for (const record of registeredManagedRootRecords(true)) {
+      if (!pathOverlaps(entry.repoRoot, record.root)) continue;
+      if (record.brain_id !== brain.brain_id) return null;
+      if (!refusedRoot || !pathEncloses(refusedRoot, record.root)) return null;
+    }
+
+    const [managedBindings, localSources, diagnostics] = await Promise.all([
+      engine.listManagedRootBindings(hostId),
+      engine.listLocalPathSources(),
+      readWriterDiagnostics(engine),
+    ]);
+    if (!diagnostics.enabled) return null;
+
+    const activeSourceIds = new Set(localSources.filter((s) => !s.archived).map((s) => s.id));
+    for (const row of localSources) {
+      if (!row.archived && pathOverlaps(entry.repoRoot, row.local_path)) return null;
+    }
+
+    const worktreeById = new Map(
+      (diagnostics.worktrees as unknown as Array<{
+        id: string;
+        state: string;
+        owner_host_id: string | null;
+        queued: number;
+        running: number;
+        recovering: number;
+        recovering_effects: number;
+      }>).map((w) => [w.id, w]),
+    );
+    const activeBindings = managedBindings
+      .filter((b): b is typeof b & { source_id: string; worktree_id: string } =>
+        typeof b.source_id === 'string' && typeof b.worktree_id === 'string' && activeSourceIds.has(b.source_id))
+      .map((b) => ({ source_id: b.source_id, worktree_id: b.worktree_id, worktree_path: b.local_path, worktree: worktreeById.get(b.worktree_id) }));
+
+    for (const row of activeBindings) {
+      if (row.worktree_path && pathOverlaps(entry.repoRoot, row.worktree_path)) return null;
+    }
+
+    const targets = sourceId ? activeBindings.filter((b) => b.source_id === sourceId) : activeBindings;
+    if (targets.length === 0) return null;
+    for (const t of targets) {
+      if (!t.worktree || t.worktree.state !== 'active' || !t.worktree_path || !isAbsolute(t.worktree_path) || !existsSync(t.worktree_path)) return null;
+      if (pathOverlaps(entry.repoRoot, t.worktree_path)) return null;
+      if (Number(t.worktree.queued) > 0 || Number(t.worktree.running) > 0 || Number(t.worktree.recovering) > 0 || Number(t.worktree.recovering_effects) > 0) return null;
+    }
+
+    const targetWorktreeIds = new Set(targets.map((t) => t.worktree_id));
+    if (diagnostics.blockers.some((b) => b.worktree_id !== null && targetWorktreeIds.has(b.worktree_id))) return null;
+    if (diagnostics.effects.some((e) => e.kind === 'git' && Number(e.count) > 0)) return null;
+
+    const owners = await ownerActivity(engine, [...targetWorktreeIds]);
+    const singleOwnerEngine = hasCapability(engine, 'single_owner');
+    for (const wid of targetWorktreeIds) {
+      const owner = owners.get(wid);
+      if (!owner || owner.stale || owner.foreign_file_holder) return null;
+      if (singleOwnerEngine) {
+        if (owner.owner_host_id !== hostId) return null;
+      } else if (!owner.live) {
+        return null;
+      }
+    }
+
+    const currentRoots = [...new Set(targets.map((t) => t.worktree_path))];
+    for (const currentRoot of currentRoots) {
+      if (!(await treeMatchesOrigin(git, currentRoot))) return null;
+    }
+    return { currentRoots };
+  } catch (err) { // silent-read-ok: fail-closed — an unreadable persistence or registry probe keeps the refusal warning
+    rethrowCapabilityRefusal(err);
+    return null;
+  }
+}
+
+/**
+ * #6083/#12084: the recorded push failure finding. A failure whose tree now
+ * matches its origin is superseded (#6083), and a historical coordinator
+ * refusal on a repo whose managed canonical worktree moved away is superseded
+ * once the relocated worktree's writer is live, idle, and matches origin (#12084);
+ * the first live failure decides.
+ */
+async function recordedPushFailureCheck(
+  git: GitProbe,
+  failing: PushStatusEntry[],
+  ws: string | null,
+  engine: BrainEngine | null,
+  entryDeadlineAt?: number,
+): Promise<{ check: Check; superseded: boolean }> {
   const live: PushStatusEntry[] = [];
-  for (const s of failing) if (!s.repoRoot || !(await treeMatchesOrigin(git, s.repoRoot))) live.push(s);
+  const supersededByRelocated: Array<{ entry: PushStatusEntry; currentRoots: string[] }> = [];
+  for (const s of failing) {
+    if (s.repoRoot && (await treeMatchesOrigin(git, s.repoRoot))) continue;
+    const relocated = await supersededRelocatedManagedRefusal(git, s, engine, entryDeadlineAt);
+    if (relocated) {
+      supersededByRelocated.push({ entry: s, currentRoots: relocated.currentRoots });
+      continue;
+    }
+    live.push(s);
+  }
   if (live.length === 0) {
-    return { name: 'bootstrap_push_health', status: 'ok',
-      message: `last recorded push failed for ${failing.map((s) => s.repoRoot).join(', ')} (${failing[0]!.ts ?? 'unknown'}), but the tree matches its origin branch with nothing uncommitted; nothing to push` };
+    if (supersededByRelocated.length === 0) {
+      return {
+        superseded: true,
+        check: {
+          name: 'bootstrap_push_health', status: 'ok',
+          message: `last recorded push failed for ${failing.map((s) => s.repoRoot).join(', ')} (${failing[0]!.ts ?? 'unknown'}), but the tree matches its origin branch with nothing uncommitted; nothing to push`,
+        },
+      };
+    }
+    const currentRoots = [...new Set(supersededByRelocated.flatMap((x) => x.currentRoots))];
+    return {
+      superseded: true,
+      check: {
+        name: 'bootstrap_push_health', status: 'ok',
+        message: `last recorded coordinator refusal for ${failing.map((s) => s.repoRoot).join(', ')} (${failing[0]!.ts ?? 'unknown'}) is superseded: the managed canonical worktree moved to ${currentRoots.join(', ')}, where the writer is live and healthy and the tree matches its origin branch; nothing to push`,
+      },
+    };
   }
   const s = live[0]!;
   const target = s.repoRoot ?? ws ?? undefined;
   const rest = live.length > 1 ? ` [+${live.length - 1} more workspace(s)]` : '';
-  return pushHealthCheck(target, 'warn', `last workspace push FAILED${target ? ` for ${target}` : ''} (${s.ts ?? 'unknown'}): ${s.reason ?? 'unknown'}${rest}`,
-    ` — run \`gbrain sources push${target ? ` --path ${target}` : ''}\``);
+  return {
+    superseded: false,
+    check: pushHealthCheck(target, 'warn', `last workspace push FAILED${target ? ` for ${target}` : ''} (${s.ts ?? 'unknown'}): ${s.reason ?? 'unknown'}${rest}`,
+      ` — run \`gbrain sources push${target ? ` --path ${target}` : ''}\``),
+  };
 }
 
 export async function bootstrapDoctorChecks(engine: BrainEngine | null, entryDeadlineAt?: number): Promise<Check[]> {
@@ -297,10 +480,13 @@ export async function bootstrapDoctorChecks(engine: BrainEngine | null, entryDea
     if (pushStatuses.length > 0) {
       const { PUSH_STALE_MS } = await import('../hook.ts'); // hook.ts owns the threshold (single source)
       const failing = pushStatuses.filter((s) => s.ok === false);
-      if (failing.length > 0) {
-        checks.push(await recordedPushFailureCheck(git, failing, ws));
+      const nonFailing = pushStatuses.filter((s) => s.ok !== false);
+      const failureResult = failing.length > 0 ? await recordedPushFailureCheck(git, failing, ws, engine, entryDeadlineAt) : null;
+      if (failureResult && (!failureResult.superseded || nonFailing.length === 0)) {
+        checks.push(failureResult.check);
       } else {
-        const stamps = pushStatuses.map((s) => Date.parse(s.ts ?? '')).filter((t) => Number.isFinite(t));
+        const activeStatuses = nonFailing.length > 0 ? nonFailing : pushStatuses;
+        const stamps = activeStatuses.map((s) => Date.parse(s.ts ?? '')).filter((t) => Number.isFinite(t));
         const stalest = stamps.length > 0 ? Math.min(...stamps) : NaN;
         const staleIso = Number.isFinite(stalest) ? new Date(stalest).toISOString() : 'unknown';
         const stale = Number.isFinite(stalest) && Date.now() - stalest > PUSH_STALE_MS;
@@ -313,7 +499,7 @@ export async function bootstrapDoctorChecks(engine: BrainEngine | null, entryDea
         // decides, so an ambiguous multi-root stale must never be
         // downgraded to ok on the strength of a different root's clean tree.
         const targetMatchesWs =
-          pushStatuses.length === 1 && (pushStatuses[0]!.repoRoot === undefined || pushStatuses[0]!.repoRoot === ws);
+          activeStatuses.length === 1 && (activeStatuses[0]!.repoRoot === undefined || activeStatuses[0]!.repoRoot === ws);
         // `dirty` also covers commits ahead of origin (a clean working tree
         // with committed-but-unpushed commits is still unpushed work) — the
         // same two-dimensional definition `treeNeedsPush` uses for the
@@ -363,8 +549,8 @@ export async function bootstrapDoctorChecks(engine: BrainEngine | null, entryDea
             }
           }
         }
-        if (dirty && ws && Date.now() - Date.parse(pushStatusForWorkspace(pushStatuses, ws)?.ts ?? '') > PUSH_STALE_MS) { // #5432: this root's own receipt
-          checks.push(pushHealthCheck(ws, 'fail', `last successful push ${pushStatusForWorkspace(pushStatuses, ws)?.ts} (>48h) with a DIRTY workspace tree — recent agent memory is unpushed [B4]`,
+        if (dirty && ws && Date.now() - Date.parse(pushStatusForWorkspace(activeStatuses, ws)?.ts ?? '') > PUSH_STALE_MS) { // #5432: this root's own receipt
+          checks.push(pushHealthCheck(ws, 'fail', `last successful push ${pushStatusForWorkspace(activeStatuses, ws)?.ts} (>48h) with a DIRTY workspace tree — recent agent memory is unpushed [B4]`,
             `. Run \`gbrain sources push --path ${ws}\`.`));
         } else if (stale && !targetMatchesWs) {
           // Multiple tracked push targets (or the one target names a
@@ -375,7 +561,7 @@ export async function bootstrapDoctorChecks(engine: BrainEngine | null, entryDea
           checks.push({
             name: 'bootstrap_push_health',
             status: 'warn',
-            message: `last successful push ${staleIso} (>48h ago) across ${pushStatuses.length} tracked workspace(s) — can't attribute the stale entry to a single tree; check each with \`gbrain sources status\``,
+            message: `last successful push ${staleIso} (>48h ago) across ${activeStatuses.length} tracked workspace(s) — can't attribute the stale entry to a single tree; check each with \`gbrain sources status\``,
           });
         } else if (stale && known) {
           // Stale push + VERIFIED clean tree (no local changes, not ahead of

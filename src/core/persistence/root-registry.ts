@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { configDir } from '../config.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { gitChildEnv } from '../git-env.ts';
@@ -339,6 +339,74 @@ export function recordManagedRoots(brainId: string, records: ManagedRootRecord[]
   }
   if (changed) flushDirectory(directory);
   return canonical;
+}
+function isSameOrUnder(base: string, candidate: string): boolean {
+  const rel = relative(base, candidate);
+  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`));
+}
+function unlinkUnchangedRecord(file: string, expectedRaw: string): boolean {
+  try {
+    if (readFileSync(file, 'utf8') !== expectedRaw) return false;
+    unlinkSync(file);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+/**
+ * #12084: moves managed-root registry records of a verified physical relocation
+ * from `recorded` to `target`. Ensures the relocated target record exists on
+ * disk before unlinking each obsolete `recorded` record (zero fencing gap),
+ * matches only records of `brainId` and `worktreeId` (or child source records
+ * inside `recorded` without a different worktree id), never touches datastore
+ * or foreign-brain records, and leaves unreadable files intact so fail-closed
+ * registry readers still surface corruption.
+ */
+export function relocateManagedRootRecords(brainId: string, recorded: string, target: string, worktreeId: string): string[] {
+  if (!isRootBrainId(brainId)) return [];
+  const normRecorded = resolve(recorded), normTarget = resolve(target);
+  if (normRecorded === normTarget) return [];
+  const directory = registryDirectory();
+  let files: string[];
+  try { files = readdirSync(directory).filter(file => file.startsWith(`${brainId}.`) && file.endsWith('.json')); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  const removed: string[] = [];
+  let changed = false;
+  for (const file of files) {
+    const oldFile = join(directory, file);
+    let raw: string, value: Record<string, unknown>;
+    try {
+      raw = readFileSync(oldFile, 'utf8');
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      value = parsed as Record<string, unknown>;
+    } catch { continue; }
+    if (value.version !== 1 || value.brain_id !== brainId || value.datastore === true) continue;
+    if (typeof value.root !== 'string' || !isAbsolute(value.root)) continue;
+    if (value.worktree_id != null && value.worktree_id !== worktreeId) continue;
+    const normRoot = resolve(value.root);
+    if (!isSameOrUnder(normRecorded, normRoot) || isSameOrUnder(normTarget, normRoot)) continue;
+    const rel = relative(normRecorded, normRoot);
+    const nextRoot = rel === '' ? normTarget : join(normTarget, rel);
+    if (nextRoot === normRoot) continue;
+    const nextKey = createHash('sha256').update(nextRoot).digest('hex');
+    const nextFile = join(directory, `${brainId}.${nextKey}.json`);
+    if (nextFile === oldFile) continue;
+    if (!existsSync(nextFile)) {
+      const migrated = JSON.stringify({ ...value, root: nextRoot, local_path: nextRoot });
+      changed = writePrivateRecord(nextFile, migrated) || changed;
+    }
+    if (unlinkUnchangedRecord(oldFile, raw)) {
+      removed.push(oldFile);
+      changed = true;
+    }
+  }
+  if (changed) flushDirectory(directory);
+  return removed;
 }
 /** Available before connect, including while another process owns local PGLite. */
 export function registeredManagedRoots(): string[] {
