@@ -141,6 +141,7 @@ export async function supersedingPageEdges(
        JOIN pages pf ON pf.id = l.from_page_id
        JOIN pages pt ON pt.id = l.to_page_id
       WHERE l.link_type = 'supersedes'
+        AND l.from_page_id <> l.to_page_id
         AND pf.deleted_at IS NULL
         AND pf.source_id = pt.source_id
         AND l.to_page_id = ANY(${pageIds}::bigint[])

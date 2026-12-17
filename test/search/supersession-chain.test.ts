@@ -38,6 +38,7 @@ import {
   MAX_VISITED_NODES,
   RELAXED_TITLE_RRF_WEIGHT,
   formatSupersessionHeader,
+  isChangeHistoryQuery,
   isHistoricalVersionQuery,
   isPromotableEdge,
   resolveSupersessionGraph,
@@ -263,7 +264,9 @@ describe('GST-6937 Track B: pure BFS adversarial graph stress suite (5/5)', () =
     expect(isHistoricalVersionQuery('What was the previous version of the pricing policy?')).toBe(true);
     expect(isHistoricalVersionQuery('Show the original policy as of 2024')).toBe(true);
     expect(isHistoricalVersionQuery('What did the retention limit used to be?')).toBe(true);
-    expect(isHistoricalVersionQuery('Show the version history of the billing spec')).toBe(true);
+    expect(isChangeHistoryQuery('Show the version history of the billing spec')).toBe(true);
+    expect(isChangeHistoryQuery('How did the payout rate change?')).toBe(true);
+    expect(isChangeHistoryQuery('What is the current billing policy after the Q3 pricing changes?')).toBe(false);
   });
 
   test('A2 rerank header format & 6/6 downstream consumer invariants (zero lineage_score)', async () => {
@@ -277,7 +280,7 @@ describe('GST-6937 Track B: pure BFS adversarial graph stress suite (5/5)', () =
     });
     const header = formatSupersessionHeader(promoted);
     expect(header).not.toBeNull();
-    expect(header!.startsWith('[supersedes: ')).toBe(true);
+    expect(header!.startsWith('[ACTIVE, supersedes ')).toBe(true);
     expect(header!.length).toBeLessThanOrEqual(160);
     expect(header).toContain('zebra-cascade-99');
 
@@ -307,7 +310,7 @@ describe('GST-6937 Track B: pure BFS adversarial graph stress suite (5/5)', () =
         }));
       },
     });
-    expect(seenDocs[0]).toContain('[supersedes: ');
+    expect(seenDocs[0]).toContain('[ACTIVE, supersedes ');
     expect(seenDocs[0]).toContain('zebra-cascade-99');
     expect('lineage_score' in reranked[0]!).toBe(false);
 
@@ -380,6 +383,7 @@ describe('GST-6937 Track B: PGLite E2E (B1_iso, B2<=0.05, --until, remote=true, 
     const rows = await hybridSearch(engine, 'quartzflume7731 billing quota', {
       limit: 20,
       useCache: false,
+      supersessionPromote: true,
       explainTarget: trace,
     });
     expect(rows[0]?.slug).toBe('notes/ev-cf-v3');
@@ -404,6 +408,7 @@ describe('GST-6937 Track B: PGLite E2E (B1_iso, B2<=0.05, --until, remote=true, 
     const rows = await hybridSearch(engine, 'nebulacutoff881', {
       limit: 5,
       useCache: false,
+      supersessionPromote: true,
       until: '2026-01-10',
     });
     expect(rows[0]?.slug).toBe('notes/t-v2');
@@ -447,6 +452,7 @@ describe('GST-6937 Track B: PGLite E2E (B1_iso, B2<=0.05, --until, remote=true, 
     const rows = await hybridSearch(engine, 'zirconiso441', {
       limit: 5,
       useCache: false,
+      supersessionPromote: true,
       sourceIds: ['src_a', 'src_b'],
       excludePrivate: true,
       requireSafeChunks: true,
@@ -495,26 +501,28 @@ describe('GST-6937 Track B: PGLite E2E (B1_iso, B2<=0.05, --until, remote=true, 
     await importFromContent(engine, 'notes/flt-v2', '---\ndate: 2026-02-01\ntier: silver\n---\n# Excluded Canonical\n\nCanonical contains forbiddenword999.', { noEmbed: true });
     await engine.addLink('notes/flt-v2', 'notes/flt-v1', '', 'supersedes', 'frontmatter', 'notes/flt-v2');
 
-    // exclude_slugs blocks promotion of flt-v2
-    const excluded = await hybridSearch(engine, 'topazflt301', { limit: 5, useCache: false, exclude_slugs: ['notes/flt-v2'] });
+    // exclude_slugs blocks promotion of flt-v2 (and neither demotes nor leaks flt-v2)
+    const excluded = await hybridSearch(engine, 'topazflt301', { limit: 5, useCache: false, supersessionPromote: true, exclude_slugs: ['notes/flt-v2'] });
     expect(excluded.some((r) => r.slug === 'notes/flt-v2')).toBe(false);
+    expect(excluded[0]?.superseded).toBeUndefined();
 
     // where frontmatter filter blocks promotion of flt-v2 (tier=silver != gold) while keeping flt-v1 (tier=gold)
     const whereBlocked = await hybridSearch(engine, 'topazflt301', {
       limit: 5,
       useCache: false,
+      supersessionPromote: true,
       where: { tier: ['gold'] },
     });
     expect(whereBlocked.map((r) => r.slug)).toEqual(['notes/flt-v1']);
     expect(whereBlocked[0]?.superseded).toBe(true);
 
     // negative query operator blocks promotion of flt-v2 containing forbiddenword999
-    const negBlocked = await hybridSearch(engine, 'topazflt301 -forbiddenword999', { limit: 5, useCache: false });
+    const negBlocked = await hybridSearch(engine, 'topazflt301 -forbiddenword999', { limit: 5, useCache: false, supersessionPromote: true });
     expect(negBlocked.some((r) => r.slug === 'notes/flt-v2')).toBe(false);
 
     // Unfiltered: flt-v2 is rank #1, flt-v1 is rank #2; offset: 1 yields flt-v1 without duplicating flt-v2
-    const page1 = await hybridSearch(engine, 'topazflt301', { limit: 1, offset: 0, useCache: false });
-    const page2 = await hybridSearch(engine, 'topazflt301', { limit: 1, offset: 1, useCache: false });
+    const page1 = await hybridSearch(engine, 'topazflt301', { limit: 1, offset: 0, useCache: false, supersessionPromote: true });
+    const page2 = await hybridSearch(engine, 'topazflt301', { limit: 1, offset: 1, useCache: false, supersessionPromote: true });
     expect(page1.map((r) => r.slug)).toEqual(['notes/flt-v2']);
     expect(page2.map((r) => r.slug)).toEqual(['notes/flt-v1']);
   });
@@ -531,6 +539,7 @@ describe('GST-6937 Track B: PGLite E2E (B1_iso, B2<=0.05, --until, remote=true, 
     await hybridSearch(engine, 'obsidianhop991', {
       limit: 5,
       useCache: false,
+      supersessionPromote: true,
       onMeta: (m) => { capturedMeta = m; },
     });
     expect(capturedMeta?.degraded?.some((d) => d.stage === 'supersede_chain_truncated' && d.reason === 'bounds_exceeded')).toBe(true);
@@ -545,14 +554,14 @@ describe('GST-6937 Track B: PGLite E2E (B1_iso, B2<=0.05, --until, remote=true, 
     const orig = engine.resolveFrozenHits.bind(engine);
     try {
       engine.resolveFrozenHits = async () => { throw new Error('transient read error'); };
-      const failOpen = await hybridSearch(engine, 'jasperhyd701', { limit: 5, useCache: false });
+      const failOpen = await hybridSearch(engine, 'jasperhyd701', { limit: 5, useCache: false, supersessionPromote: true });
       expect(failOpen.map((r) => r.slug)).toEqual(['notes/hyd-v1']);
       expect(failOpen[0]?.superseded).toBe(true);
 
       const capErr = Object.assign(new Error('resolveFrozenHits unsupported'), { code: 'engine_capability_missing' });
       expect(isEngineCapabilityRefusal(capErr)).toBe(true);
       engine.resolveFrozenHits = async () => { throw capErr; };
-      await expect(hybridSearch(engine, 'jasperhyd701', { limit: 5, useCache: false })).rejects.toThrow('resolveFrozenHits unsupported');
+      await expect(hybridSearch(engine, 'jasperhyd701', { limit: 5, useCache: false, supersessionPromote: true })).rejects.toThrow('resolveFrozenHits unsupported');
     } finally {
       engine.resolveFrozenHits = orig;
     }

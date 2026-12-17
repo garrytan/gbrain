@@ -1,0 +1,106 @@
+import { describe, expect, test } from 'bun:test';
+import { collapseRepeatedTemplateEchoes, dedupResults } from '../../src/core/search/dedup.ts';
+import type { SearchResult } from '../../src/core/types.ts';
+
+function mkRow(
+  pageId: number,
+  slug: string,
+  chunkText: string,
+  score: number,
+  extra: Partial<SearchResult> = {},
+): SearchResult {
+  return {
+    slug,
+    page_id: pageId,
+    title: slug,
+    type: 'note',
+    chunk_text: chunkText,
+    chunk_source: 'compiled_truth',
+    chunk_id: pageId * 10,
+    chunk_index: 0,
+    score,
+    stale: false,
+    source_id: 'default',
+    ...extra,
+  };
+}
+
+describe('XMEMORY-283180 Arm 3: veto-guarded cross-page repeated-template echo collapse', () => {
+  test('default OFF (collapseTemplateEchoes omitted/false): preserves 100% baseline cross-page behavior', () => {
+    const body = 'Weekly status sync confirms Acme enterprise payout rate remains five percent quarterly.';
+    const rows = Array.from({ length: 10 }, (_, i) => mkRow(i + 1, `logs/echo-${i + 1}`, body, 1 - i * 0.01));
+    const defaultOut = dedupResults(rows);
+    expect(defaultOut.length).toBe(10);
+    expect(defaultOut[0]?.collapsed).toBeUndefined();
+
+    const explicitOff = dedupResults(rows, { collapseTemplateEchoes: false });
+    expect(explicitOff.length).toBe(10);
+    expect(explicitOff[0]?.collapsed).toBeUndefined();
+  });
+
+  test('S1 opt-in ON: collapses 10 repeated-template stale echoes to 1 row and preserves all 9 collapsed source citations', () => {
+    const rows = [
+      mkRow(1, 'logs/echo-01', 'Weekly status sync: Acme enterprise payout rate is 5% per quarter.', 0.95),
+      ...Array.from({ length: 9 }, (_, i) =>
+        mkRow(
+          i + 2,
+          `logs/echo-0${i + 2}`,
+          i % 2 === 0
+            ? 'Weekly status sync — the Acme enterprise payout rate is 5% per quarter'
+            : 'Weekly status sync: Acme enterprise payout rate is 5% per quarter.',
+          0.94 - i * 0.01,
+        ),
+      ),
+      mkRow(11, 'policy/payout-override', 'Updated payout schedule is now 8% quarterly per CFO memo.', 0.80),
+    ];
+
+    const out = dedupResults(rows, { collapseTemplateEchoes: true });
+    expect(out.length).toBe(2);
+    expect(out[0]?.slug).toBe('logs/echo-01');
+    expect(out[0]?.collapsed?.length).toBe(9);
+    expect(out[0]?.collapsed?.every((c) => c.reason === 'echo')).toBe(true);
+    const collapsedSlugs = new Set(out[0]?.collapsed?.map((c) => c.slug));
+    for (let i = 2; i <= 10; i++) {
+      expect(collapsedSlugs.has(`logs/echo-0${i}`)).toBe(true);
+    }
+    expect(out[1]?.slug).toBe('policy/payout-override');
+    // Original input object is not mutated in place.
+    expect(rows[0]?.collapsed).toBeUndefined();
+  });
+
+  test('NC-2 zero distinct collapses: preserves 100% of near-identical diverging claims across all divergence families', () => {
+    const distinctPairs: Array<[string, string, string]> = [
+      ['negation', 'Acme enterprise support includes weekend on-call coverage for production.', 'Acme enterprise support does not include weekend on-call coverage for production.'],
+      ['number', 'Acme quarterly payout rate is 5% for enterprise accounts.', 'Acme quarterly payout rate is 8% for enterprise accounts.'],
+      ['currency', 'Annual infrastructure retainer is $12,000 for primary cluster.', 'Annual infrastructure retainer is $15,000 for primary cluster.'],
+      ['date', 'Migration cutover window is scheduled for January 14 across clusters.', 'Migration cutover window is scheduled for February 14 across clusters.'],
+      ['operator', 'Alert threshold triggers when error rate >= 2.5% across workers.', 'Alert threshold triggers when error rate <= 2.5% across workers.'],
+      ['sign', 'Budget variance for Q3 closed at +15% against forecast.', 'Budget variance for Q3 closed at -15% against forecast.'],
+      ['version', 'Production gateway runs protocol v2.4 on primary ingress.', 'Production gateway runs protocol v3.4 on primary ingress.'],
+      ['proper-noun', 'Regional account lead is Marcus for enterprise onboarding.', 'Regional account lead is Nadia for enterprise onboarding.'],
+      ['slot-label', 'Backup failover routes traffic to zone A during maintenance.', 'Backup failover routes traffic to zone B during maintenance.'],
+      ['identifier', 'Incident escalation routes through queue srv-alpha-01 automatically.', 'Incident escalation routes through queue srv-beta-02 automatically.'],
+      ['lowercase-content-word', 'Primary customer notification channel prefers email for invoice alerts.', 'Primary customer notification channel prefers phone for invoice alerts.'],
+      ['environment-word', 'Automated schema verification deploys to staging before release signoff.', 'Automated schema verification deploys to production before release signoff.'],
+    ];
+
+    for (const [label, a, b] of distinctPairs) {
+      const out = collapseRepeatedTemplateEchoes([
+        mkRow(1, `notes/${label}-a`, a, 0.9),
+        mkRow(2, `notes/${label}-b`, b, 0.89),
+      ]);
+      expect(out.length, `distinct pair '${label}' must NOT collapse`).toBe(2);
+      expect(out[0]?.collapsed, `distinct pair '${label}' must carry no collapsed echo`).toBeUndefined();
+    }
+  });
+
+  test('supersession-state isolation: never collapses a superseded page into an active or promoted page', () => {
+    const body = 'Shared compliance checklist covers quarterly audit verification steps.';
+    const active = mkRow(1, 'notes/active', body, 0.9);
+    const superseded = mkRow(2, 'notes/old', body, 0.85, { superseded: true, superseded_by: 'notes/new' });
+    const promoted = mkRow(3, 'notes/promoted', body, 0.95, { supersession_promoted_from: 'notes/old' });
+
+    const out = collapseRepeatedTemplateEchoes([promoted, active, superseded]);
+    expect(out.map((r) => r.slug)).toEqual(['notes/promoted', 'notes/active', 'notes/old']);
+  });
+});

@@ -18,7 +18,9 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import postgres from '#postgres';
 import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
-import { hybridSearch, SUPERSEDE_EDGE_PROBE_SQL, _resetSupersedeProbeForTests } from '../../src/core/search/hybrid.ts';
+import { hybridSearch, hybridSearchCached, SUPERSEDE_EDGE_PROBE_SQL, _resetSupersedeProbeForTests } from '../../src/core/search/hybrid.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+import { runGather } from '../../src/core/think/gather.ts';
 import { structuralExactLookup } from '../../src/core/search/exact-lookup.ts';
 import { stampKeywordSupersession } from '../../src/core/search/supersession-chain.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
@@ -63,7 +65,13 @@ run('GST-6937 Track B (Postgres 16 E2E + EXPLAIN plan proof)', () => {
     await engine.addLink('notes/pg-v2', 'notes/pg-v1', '', 'supersedes', 'frontmatter', 'notes/pg-v2');
     await engine.addLink('notes/pg-v3', 'notes/pg-v2', '', 'supersedes', 'frontmatter', 'notes/pg-v3');
 
-    const rows = await hybridSearch(engine, 'pgflume7731 billing limit', { limit: 20, useCache: false });
+    // Default OFF (unset config): zero promotion
+    const defaultOff = await hybridSearch(engine, 'pgflume7731', { limit: 20, useCache: false });
+    expect(defaultOff.some((r) => r.slug === 'notes/pg-v3')).toBe(false);
+
+    // Opt-in ON: promotes pg-v3 to Rank #1 with conditional [ACTIVE, supersedes ...] tag
+    const rows = await hybridSearch(engine, 'pgflume7731 billing limit', { limit: 20, useCache: false, supersessionPromote: true });
+    expect(rows[0]?.supersession_tag?.startsWith('[ACTIVE, supersedes ')).toBe(true);
     expect(rows[0]?.slug).toBe('notes/pg-v3');
     expect(rows[0]?.supersession_promoted_from).toBe('notes/pg-v1');
     const v1 = rows.find((r) => r.slug === 'notes/pg-v1');
@@ -80,7 +88,7 @@ run('GST-6937 Track B (Postgres 16 E2E + EXPLAIN plan proof)', () => {
     await engine.addLink('notes/pg-t2', 'notes/pg-t1', '', 'supersedes', 'frontmatter', 'notes/pg-t2');
     await engine.addLink('notes/pg-t3', 'notes/pg-t2', '', 'supersedes', 'frontmatter', 'notes/pg-t3');
 
-    const cutoffRows = await hybridSearch(engine, 'pgcutoff881', { limit: 5, useCache: false, until: '2026-01-10' });
+    const cutoffRows = await hybridSearch(engine, 'pgcutoff881', { limit: 5, useCache: false, supersessionPromote: true, until: '2026-01-10' });
     expect(cutoffRows[0]?.slug).toBe('notes/pg-t2');
     expect(cutoffRows.some((r) => r.slug === 'notes/pg-t3')).toBe(false);
     expect(cutoffRows.find((r) => r.slug === 'notes/pg-t1')?.superseded_by).toBe('notes/pg-t2');
@@ -107,14 +115,10 @@ run('GST-6937 Track B (Postgres 16 E2E + EXPLAIN plan proof)', () => {
     expect(baseline.find((r) => r.slug === 'notes/pg-t1')?.superseded_by).toBe('notes/pg-t2');
 
     await engine.setConfig('search.supersession_promote', 'false');
-    try {
-      const rolledBack = await hybridSearch(engine, 'pgcutoff881', { limit: 5, useCache: false });
-      expect(rolledBack.map((r) => ({ slug: r.slug, superseded: r.superseded, superseded_by: r.superseded_by }))).toEqual(
-        baseline.map((r) => ({ slug: r.slug, superseded: r.superseded, superseded_by: r.superseded_by })),
-      );
-    } finally {
-      await engine.setConfig('search.supersession_promote', 'true');
-    }
+    const rolledBack = await hybridSearch(engine, 'pgcutoff881', { limit: 5, useCache: false });
+    expect(rolledBack.map((r) => ({ slug: r.slug, superseded: r.superseded, superseded_by: r.superseded_by }))).toEqual(
+      baseline.map((r) => ({ slug: r.slug, superseded: r.superseded, superseded_by: r.superseded_by })),
+    );
   });
 
   test('remote=true isolation blocks cross-source and unsealed superseders on real Postgres 16', async () => {
@@ -130,6 +134,7 @@ run('GST-6937 Track B (Postgres 16 E2E + EXPLAIN plan proof)', () => {
     const rows = await hybridSearch(engine, 'pgzircon441', {
       limit: 5,
       useCache: false,
+      supersessionPromote: true,
       sourceIds: ['pg_src_a', 'pg_src_b'],
       excludePrivate: true,
       requireSafeChunks: true,
@@ -173,6 +178,103 @@ run('GST-6937 Track B (Postgres 16 E2E + EXPLAIN plan proof)', () => {
       expect(edgeNodes.some((node) => node['Node Type'] === 'Seq Scan' && node['Relation Name'] === 'links')).toBe(false);
     } finally {
       await sql.end();
+    }
+  });
+
+  test('PG16 COO Rulings 259117000258445312 & 259119598612996096: cache isolation (OFF->ON->OFF config+env), 10-echo reversal, chronology retention, inaccessible non-leak, and since+--anchor', async () => {
+    _resetSupersedeProbeForTests();
+    const prevEnv = process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE;
+    delete process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE;
+    try {
+      // Cache isolation on real PG16 across OFF -> ON -> OFF (both config and env)
+      const qCache = 'pgflume7731';
+      await engine.setConfig('search.supersession_promote', 'false');
+      const pgOff1 = await hybridSearchCached(engine, qCache, { limit: 10, useCache: true, _embeddingOptedOut: true });
+      expect(pgOff1.some((r) => r.slug === 'notes/pg-v3')).toBe(false);
+
+      await engine.setConfig('search.supersession_promote', 'true');
+      const pgOnCfg = await hybridSearchCached(engine, qCache, { limit: 10, useCache: true, _embeddingOptedOut: true });
+      expect(pgOnCfg[0]?.slug).toBe('notes/pg-v3');
+
+      process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE = '0';
+      const pgOffEnv = await hybridSearchCached(engine, qCache, { limit: 10, useCache: true, _embeddingOptedOut: true });
+      expect(pgOffEnv.some((r) => r.slug === 'notes/pg-v3')).toBe(false);
+
+      await engine.setConfig('search.supersession_promote', 'false');
+      process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE = '1';
+      const pgOnEnv = await hybridSearchCached(engine, qCache, { limit: 10, useCache: true, _embeddingOptedOut: true });
+      expect(pgOnEnv[0]?.slug).toBe('notes/pg-v3');
+      delete process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE;
+
+      // 10 stale echoes + 1 reversal: before / after / change-history
+      const stale = 'Quarterly pg-partner-88 rebate rate is 5% for enterprise accounts.';
+      await importFromContent(engine, 'notes/pg-pay-v1', dated('2026-01-01', `# PG Payout V1\n\n${stale}`), { noEmbed: true });
+      for (let i = 1; i <= 10; i++) {
+        await importFromContent(engine, `notes/pg-pay-echo-${i}`, dated(`2026-01-${String(i + 1).padStart(2, '0')}`, `# Echo ${i}\n\n${stale}`), { noEmbed: true });
+      }
+      await importFromContent(engine, 'notes/pg-pay-v2', dated('2026-02-01', '# PG Payout V2\n\nUpdated rebate rate is 8% effective February.'), { noEmbed: true });
+      await engine.addLink('notes/pg-pay-v2', 'notes/pg-pay-v1', '', 'supersedes', 'frontmatter', 'notes/pg-pay-v2');
+
+      const pgBefore = await hybridSearch(engine, 'pg-partner-88 rebate rate', { limit: 6, until: '2026-01-15', useCache: false, supersessionPromote: true, _embeddingOptedOut: true });
+      expect(pgBefore.some((r) => r.slug === 'notes/pg-pay-v2')).toBe(false);
+      expect(pgBefore[0]?.chunk_text).toContain('5%');
+
+      const pgAfter = await hybridSearch(engine, 'pg-partner-88 rebate rate', { limit: 6, useCache: false, supersessionPromote: true, _embeddingOptedOut: true });
+      expect(pgAfter[0]?.slug).toBe('notes/pg-pay-v2');
+      expect(pgAfter[0]?.supersession_tag?.startsWith('[ACTIVE, supersedes ')).toBe(true);
+
+      const pgChange = await hybridSearch(engine, 'How did the pg-partner-88 rebate rate change?', { limit: 6, useCache: false, supersessionPromote: true, _embeddingOptedOut: true });
+      const chV1 = pgChange.find((r) => r.slug === 'notes/pg-pay-v1');
+      const chV2 = pgChange.find((r) => r.slug === 'notes/pg-pay-v2');
+      expect(chV1).toBeDefined();
+      expect(chV2).toBeDefined();
+      expect(chV1?.supersede_penalty).toBeUndefined();
+
+      // Inaccessible private correction bit-for-bit non-leak on PG16
+      await importFromContent(engine, 'notes/pg-acl-orig', dated('2026-01-01', '# Public PG Rule\n\nToken pgacl909 timeout is 15s.'), { noEmbed: true });
+      const pgPrePriv = await withCallerAccess({ identity: ['member:bob'] }, () =>
+        hybridSearch(engine, 'pgacl909 timeout', { limit: 5, excludePrivate: true, requireSafeChunks: true, useCache: false, supersessionPromote: true, _embeddingOptedOut: true }),
+      );
+      await importFromContent(engine, 'notes/pg-acl-priv', '---\ndate: 2026-01-10\nvisibility: private\nreadable_by: [member:alice]\n---\n# Secret PG Override\n\nTimeout is 999s.', { noEmbed: true });
+      await engine.addLink('notes/pg-acl-priv', 'notes/pg-acl-orig', '', 'supersedes', 'frontmatter', 'notes/pg-acl-priv');
+      _resetSupersedeProbeForTests();
+      const pgPostPriv = await withCallerAccess({ identity: ['member:bob'] }, () =>
+        hybridSearch(engine, 'pgacl909 timeout', { limit: 5, excludePrivate: true, requireSafeChunks: true, useCache: false, supersessionPromote: true, _embeddingOptedOut: true }),
+      );
+      expect(pgPostPriv).toEqual(pgPrePriv);
+      expect(JSON.stringify(pgPostPriv)).not.toContain('pg-acl-priv');
+
+      const pgAlicePriv = await withCallerAccess({ identity: ['member:alice'] }, () =>
+        hybridSearch(engine, 'pgacl909 timeout', { limit: 5, excludePrivate: true, requireSafeChunks: true, useCache: false, supersessionPromote: true, _embeddingOptedOut: true }),
+      );
+      expect(pgAlicePriv[0]?.slug).toBe('notes/pg-acl-priv');
+
+      // Opus 5.5 since + --anchor lower-bound fix on PG16
+      await importFromContent(engine, 'people/pg-anchor-lead', dated('2025-01-10', '# PG Lead\n\nCreated in 2025.'), { noEmbed: true });
+      await importFromContent(engine, 'notes/pg-old-2025', dated('2025-02-01', '# Old 2025\n\nOld note.'), { noEmbed: true });
+      await importFromContent(engine, 'notes/pg-win-2026', dated('2026-06-15', '# June 2026\n\nIn-window update.'), { noEmbed: true });
+      await importFromContent(engine, 'notes/pg-fut-2026', dated('2026-08-20', '# Aug 2026\n\nPost-cutoff future update.'), { noEmbed: true });
+      await engine.addLink('people/pg-anchor-lead', 'notes/pg-old-2025', '', 'related', 'markdown', 'notes/pg-old-2025');
+      await engine.addLink('people/pg-anchor-lead', 'notes/pg-win-2026', '', 'related', 'markdown', 'notes/pg-win-2026');
+      await engine.addLink('people/pg-anchor-lead', 'notes/pg-fut-2026', '', 'related', 'markdown', 'notes/pg-fut-2026');
+
+      const pgGather = await runGather(engine, {
+        question: 'PG Lead updates',
+        anchor: 'people/pg-anchor-lead',
+        since: '2026-06-01',
+        until: '2026-06-30',
+        windowSource: 'caller',
+        remote: false,
+      });
+      expect(pgGather.warnings).not.toContain('ANCHOR_PAGE_NOT_FOUND');
+      expect(pgGather.graphSlugs).toContain('people/pg-anchor-lead');
+      expect(pgGather.graphSlugs).toContain('notes/pg-win-2026');
+      expect(pgGather.graphSlugs).not.toContain('notes/pg-old-2025');
+      expect(pgGather.graphSlugs).not.toContain('notes/pg-fut-2026');
+    } finally {
+      if (prevEnv === undefined) delete process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE;
+      else process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE = prevEnv;
+      await engine.setConfig('search.supersession_promote', 'false');
     }
   });
 });

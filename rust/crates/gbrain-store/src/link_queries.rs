@@ -1471,7 +1471,7 @@ impl Store {
                 continue;
             };
             for link in in_links(&*read, to.id)? {
-                if link.link_type != SUPERSEDES || link.touches_marked_page(&*read)? {
+                if link.link_type != SUPERSEDES || link.from_page_id == link.to_page_id || link.touches_marked_page(&*read)? {
                     continue;
                 }
                 let Some(from) = pages.readable(link.from_page_id, scope, live)? else {

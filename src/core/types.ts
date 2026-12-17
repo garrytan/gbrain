@@ -1144,6 +1144,8 @@ export interface SearchResult {
   supersession_fork?: true;
   /** Superseded ancestor slug from which this canonical page was promoted (GST-6937). */
   supersession_promoted_from?: string;
+  /** Conditional active-supersession marker (`[ACTIVE, supersedes ...]`) stamped ONLY on pages with a true resolved `supersedes` edge (XMEMORY-283180). Absent on clean control pages. */
+  supersession_tag?: string;
   /** Internal transient ancestor title used for the A2 reranker/S3 header (stripped from lean wire rows). */
   supersession_ancestor_title?: string;
   /** Internal transient ancestor lead snippet used for the A2 reranker/S3 header (stripped from lean wire rows). */

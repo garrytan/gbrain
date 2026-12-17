@@ -63,9 +63,25 @@ export const AUTHORED_SUPERSESSION_SOURCES: ReadonlySet<string> = new Set([
 const HISTORICAL_ARTIFACT_RE =
   /\b(?:old|older|original|initial|former|previous|prior|superseded|deprecated|obsolete|outdated|archived|historical|earlier)\s+(?:version|revision|edition|draft|policy|runbook|spec|specification|config|configuration|value|setting|rule|decision|pricing|rate|limit|tier|contract|plan|doc|document|note|record|state)\b/i;
 const HISTORICAL_STATE_RE =
-  /\b(?:used\s+to\s+(?:be|have|use)|(?:originally|formerly|previously)\s+(?:was|were|had|used|set\s+to)|version\s+history|revision\s+history|full\s+history|historical\s+(?:record|state|values?|timeline))\b/i;
+  /\b(?:used\s+to\s+(?:be|have|use)|(?:originally|formerly|previously)\s+(?:was|were|had|used|set\s+to)|historical\s+(?:record|state|values?))\b/i;
 const HISTORICAL_AS_OF_RE =
   /\b(?:as\s+of|prior\s+to|before|back\s+in)\s+(?:(?:19|20)\d{2}\b|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s+(?:19|20)\d{2}\b|q[1-4]\s+(?:19|20)\d{2}\b)/i;
+
+const CHANGE_HISTORY_RE =
+  /\b(?:(?:how|when|why)\s+(?:did|was|were)\b[^?]{0,80}\b(?:chang(?:e|ed)|updat(?:e|ed)|revers(?:e|ed)|replac(?:e|ed)|supersed(?:e|ed)|switch(?:ed)?|mov(?:e|ed)|modif(?:y|ied)|overrid(?:e|den))|what\s+changed\b|did\b[^?]{0,60}\b(?:change|reverse|update|switch)\b|(?:version|revision|full|change|update)\s+history\b|history\s+of\b|chronology\b|timeline\s+of\b|evolution\s+of\b|changed\s+from\b[^?]{0,60}\bto\b|before\s+and\s+after\b|compare\s+(?:the\s+)?(?:old|original|previous)\s+(?:and|vs\.?|with)\s+(?:the\s+)?(?:new|current|updated))/i;
+
+/**
+ * Chronology/change-history predicate (COO Ruling 259117000258445312):
+ * returns true when the query asks about the change, reversal, timeline, or
+ * history itself so BOTH the superseded predecessor and the active replacement
+ * are retained with their chronology and supporting sources.
+ */
+export function isChangeHistoryQuery(query: string | undefined): boolean {
+  if (!query) return false;
+  const q = query.trim();
+  if (!q) return false;
+  return CHANGE_HISTORY_RE.test(q);
+}
 
 /**
  * Narrow historical-version-state predicate replacing broad `hasHistoryCue`.
@@ -141,6 +157,7 @@ export interface PromotedCanonicalTarget {
 
 export interface SupersessionGraphResolution {
   supersededBy: Map<number, string>;
+  supersededByTargetId?: Map<number, number>;
   promotions: PromotedCanonicalTarget[];
   truncated: boolean;
   hops: number;
@@ -249,6 +266,7 @@ export async function resolveSupersessionGraph(
   const multiHop = input.multiHop !== false;
 
   const supersededBy = new Map<number, string>();
+  const supersededByTargetId = new Map<number, number>();
   const promotions: PromotedCanonicalTarget[] = [];
 
   // Deduplicate page IDs in result rank order, preserving the strongest row per page_id.
@@ -275,12 +293,25 @@ export async function resolveSupersessionGraph(
   const anchorIds: number[] = [];
   const anchorIdSet = new Set<number>();
   if (multiHop) {
-    for (const id of orderedIds.slice(0, maxAnchors)) {
+    // Distinct-template anchor budget: identical repeated-template echoes share
+    // one template slot so 10+ stale echoes cannot starve a superseded anchor.
+    const seenTemplates = new Set<string>();
+    let uniqueTemplates = 0;
+    for (const id of orderedIds) {
+      if (uniqueTemplates >= maxAnchors) break;
+      const row = rowByPageId.get(id);
+      const norm = row?.chunk_text ? row.chunk_text.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim() : '';
+      const isEchoDup = norm.length >= 20 && seenTemplates.has(norm);
+      if (!isEchoDup) {
+        if (norm.length >= 20) seenTemplates.add(norm);
+        uniqueTemplates++;
+      }
       anchorIds.push(id);
       anchorIdSet.add(id);
     }
     let kwExtra = 0;
-    for (const id of orderedIds.slice(maxAnchors)) {
+    for (const id of orderedIds) {
+      if (anchorIdSet.has(id)) continue;
       if (kwExtra >= maxKeywordAnchors) break;
       const row = rowByPageId.get(id);
       if (row?.keyword_hit === true && row.keyword_relaxed !== true) {
@@ -326,10 +357,14 @@ export async function resolveSupersessionGraph(
   if (!multiHop) {
     for (const id of orderedIds) {
       const edges = allAdj.get(id);
-      if (edges && edges.length > 0) supersededBy.set(id, edges[0]!.by_slug);
+      if (edges && edges.length > 0) {
+        supersededBy.set(id, edges[0]!.by_slug);
+        if (edges[0]!.from_page_id > 0) supersededByTargetId.set(id, edges[0]!.from_page_id);
+      }
     }
     return {
       supersededBy,
+      supersededByTargetId,
       promotions,
       truncated: false,
       hops: hop1Edges.length > 0 ? 1 : 0,
@@ -443,10 +478,14 @@ export async function resolveSupersessionGraph(
     const demLeaves = collectTerminalLeaves(anchorId, allAdj, cycleNodes);
     if (demLeaves.length > 0) {
       supersededBy.set(anchorId, demLeaves[0]!.by_slug);
+      if (demLeaves[0]!.from_page_id > 0) supersededByTargetId.set(anchorId, demLeaves[0]!.from_page_id);
     } else {
       // Path led into a cycle or synthetic slug; fall back to hop-1 non-cycle superseder if any.
       const fallback = anchorEdges.find((e) => !cycleNodes.has(e.from_page_id));
-      if (fallback) supersededBy.set(anchorId, fallback.by_slug);
+      if (fallback) {
+        supersededBy.set(anchorId, fallback.by_slug);
+        if (fallback.from_page_id > 0) supersededByTargetId.set(anchorId, fallback.from_page_id);
+      }
     }
 
     if (input.promoteEnabled && !truncated && promotions.length < maxPromotions) {
@@ -480,11 +519,13 @@ export async function resolveSupersessionGraph(
     const first = [...edges].sort(compareEdgesByRecencyDesc)[0];
     if (first && !cycleNodes.has(first.from_page_id)) {
       supersededBy.set(tailId, first.by_slug);
+      if (first.from_page_id > 0) supersededByTargetId.set(tailId, first.from_page_id);
     }
   }
 
   return {
     supersededBy,
+    supersededByTargetId,
     promotions,
     truncated,
     hops,
@@ -544,16 +585,17 @@ function cleanSingleLine(text: string): string {
 }
 
 /**
- * R2-2 (A2): 1-line ancestor-lead header injected into reranker and S3 evidence
- * inputs for promoted canonical pages, capped <= 160 chars. Never emits a 4th
- * `lineage_score` field; raw `rerank_score` stays native and calibrated.
+ * Conditional active-supersession marker (Arm 3 / A2): emitted ONLY on pages
+ * with a true resolved `supersedes` edge (`supersession_promoted_from` set),
+ * capped <= 160 chars. Returns null on clean non-superseded control pages
+ * (zero token overhead). Never emits a 4th `lineage_score` field.
  */
 export function formatSupersessionHeader(row: SearchResult): string | null {
   if (!row.supersession_promoted_from) return null;
   const title = cleanSingleLine(row.supersession_ancestor_title || row.supersession_promoted_from);
   if (!title) return null;
   const lead = cleanSingleLine(row.supersession_ancestor_lead || '');
-  const full = lead ? `[supersedes: ${title} — ${lead}]` : `[supersedes: ${title}]`;
+  const full = lead ? `[ACTIVE, supersedes ${title} — ${lead}]` : `[ACTIVE, supersedes ${title}]`;
   if (full.length <= MAX_RERANK_HEADER_CHARS) return full;
   const innerMax = MAX_RERANK_HEADER_CHARS - 2; // '[' + ']'
   const inner = truncateUtf8(full.slice(1, -1), innerMax).trimEnd();
@@ -627,6 +669,8 @@ export interface HydratePromotionsOpts {
   policy?: PageReadPolicy;
   degraded?: DegradedStageEntry[];
   stampUnverified?: (engine: BrainEngine, rows: SearchResult[], policy?: PageReadPolicy) => Promise<void>;
+  /** Called when resolveFrozenHits rejects a target under caller ACL/visibility/safe-chunk policy. */
+  onInaccessibleTarget?: (pageId: number) => void;
 }
 
 /**
@@ -677,6 +721,8 @@ export async function hydrateAndInsertPromotions(
           row.supersession_ancestor_title = target.anchorRow.title;
           row.supersession_ancestor_lead = target.anchorRow.chunk_text;
         }
+        const tag = formatSupersessionHeader(row);
+        if (tag) row.supersession_tag = tag;
         if (target.fork) row.supersession_fork = true;
         if (Number.isFinite(boostScore) && row.score < boostScore) {
           row.score = boostScore;
@@ -753,7 +799,12 @@ export async function hydrateAndInsertPromotions(
   let built: SearchResult[] = [];
   for (const item of toHydrate) {
     const row = byOrd.get(item.ord);
-    if (!row || row.chunk_id == null || !row.chunk_text || row.chunk_text.trim().length === 0) continue;
+    if (!row || row.chunk_id == null || !row.chunk_text || row.chunk_text.trim().length === 0) {
+      if (!row && item.target.edge.from_page_id > 0) {
+        opts.onInaccessibleTarget?.(item.target.edge.from_page_id);
+      }
+      continue;
+    }
     if (!typeAllowedByOpts(row.type, searchOpts)) continue;
     if (searchOpts?.detail?.trim().toLowerCase() === 'low' && row.chunk_source !== 'compiled_truth') continue;
 
@@ -784,6 +835,8 @@ export async function hydrateAndInsertPromotions(
       supersession_ancestor_lead: item.target.anchorRow.chunk_text,
       ...(item.target.fork ? { supersession_fork: true as const } : {}),
     };
+    const tag = formatSupersessionHeader(builtRow);
+    if (tag) builtRow.supersession_tag = tag;
     built.push(builtRow);
   }
 
@@ -882,6 +935,8 @@ export interface RunSupersessionStageOpts {
 export interface PreparedSupersessionRead {
   resolved: SupersessionGraphResolution | null;
   promoteEligible: boolean;
+  /** True on chronology/history or historical-version queries under opt-in Arm 3: retain predecessor without score demotion. */
+  preservePredecessor?: boolean;
   effectivePolicy: PageReadPolicy | undefined;
 }
 
@@ -893,33 +948,54 @@ export interface PreparedSupersessionRead {
 export async function readSupersessionForPostFusion(
   engine: BrainEngine,
   results: readonly SearchResult[],
-  opts: Pick<RunSupersessionStageOpts, 'policy' | 'promoteEnabled' | 'offset' | 'heldCount' | 'query' | 'hasAnyEdges'>,
+  opts: Pick<RunSupersessionStageOpts, 'policy' | 'promoteEnabled' | 'offset' | 'heldCount' | 'query' | 'searchOpts' | 'hasAnyEdges'>,
 ): Promise<PreparedSupersessionRead> {
   const effectivePolicy = hasReadPolicy(opts.policy) ? opts.policy : undefined;
   const useLegacy = usesLegacySupersedingSlugs(engine);
-  const rollbackOff = opts.promoteEnabled === false;
+  const rollbackOff = opts.promoteEnabled !== true;
+  const isChangeHistory = !rollbackOff && isChangeHistoryQuery(opts.query);
+  const isHistorical = !rollbackOff && !isChangeHistory && isHistoricalVersionQuery(opts.query);
   // Promote identically regardless of offset so slice(offset, offset + limit) stays pagination-consistent
-  // (no skipped or duplicated rows between page 1 and page 2+); skip only on keyless anyWordFill held-row passes.
+  // (no skipped or duplicated rows between page 1 and page 2+); skip only on keyless anyWordFill held-row passes
+  // or explicit point-in-time old-version queries (change-history queries still hydrate the replacement so BOTH survive).
   const promoteEligible =
     !useLegacy &&
     !rollbackOff &&
     (opts.heldCount ?? 0) === 0 &&
-    !isHistoricalVersionQuery(opts.query);
+    !isHistorical;
+  const preservePredecessor = isChangeHistory || isHistorical;
   if (results.length === 0 || !(await opts.hasAnyEdges(engine))) {
-    return { resolved: null, promoteEligible, effectivePolicy };
+    return { resolved: null, promoteEligible, preservePredecessor, effectivePolicy };
   }
+  const upperCutoff: DateBounds | undefined = effectivePolicy?.beforeDate
+    ? { beforeDate: effectivePolicy.beforeDate, beforeDateInclusive: effectivePolicy.beforeDateInclusive }
+    : undefined;
   try {
     const resolved = await resolveSupersessionGraph({
       results,
       promoteEnabled: promoteEligible,
       multiHop: !useLegacy && !rollbackOff,
-      fetchEdges: async (ids) => (await fetchSupersedingEdgesFromEngine(engine, ids, effectivePolicy)).edges,
+      fetchEdges: async (ids) => {
+        const { edges } = await fetchSupersedingEdgesFromEngine(engine, ids, effectivePolicy);
+        if (rollbackOff) return edges;
+        // Enforce caller slug exclusions and upper temporal cutoff BEFORE graph traversal
+        // so inaccessible/excluded corrections never promote, demote, or emit annotations.
+        return edges.filter((e) => {
+          if (slugExcludedByOpts(e.by_slug, opts.searchOpts)) return false;
+          if (upperCutoff && (e.effective_date || e.updated_at || e.created_at)) {
+            if (!pageSatisfiesDateBounds({ effective_date: e.effective_date, updated_at: e.updated_at, created_at: e.created_at }, upperCutoff)) {
+              return false;
+            }
+          }
+          return true;
+        });
+      },
     });
-    return { resolved, promoteEligible, effectivePolicy };
+    return { resolved, promoteEligible, preservePredecessor, effectivePolicy };
   } catch (err) {
     rethrowCapabilityRefusal(err);
     if (isMissingSchemaObject(err, 'table', 'links')) {
-      return { resolved: null, promoteEligible, effectivePolicy };
+      return { resolved: null, promoteEligible, preservePredecessor, effectivePolicy };
     }
     throw err;
   }
@@ -936,13 +1012,14 @@ export async function applyPreparedSupersession(
   prepared: PreparedSupersessionRead,
   opts: Pick<RunSupersessionStageOpts, 'query' | 'searchOpts' | 'operators' | 'trace' | 'degraded' | 'stampUnverified' | 'penalty'>,
 ): Promise<void> {
-  const { resolved, promoteEligible, effectivePolicy } = prepared;
+  const { resolved, promoteEligible, preservePredecessor, effectivePolicy } = prepared;
   if (!resolved) return;
 
   if (resolved.truncated && opts.degraded) {
     pushDegraded(opts.degraded, 'supersede_chain_truncated', 'bounds_exceeded');
   }
 
+  const inaccessibleTargets = new Set<number>();
   if (promoteEligible && resolved.promotions.length > 0) {
     // Refresh each promotion's pre-penalty score from the anchor's post-boost score.
     const refreshed = resolved.promotions.map((p) => ({
@@ -956,16 +1033,23 @@ export async function applyPreparedSupersession(
       policy: effectivePolicy,
       degraded: opts.degraded,
       stampUnverified: opts.stampUnverified,
+      onInaccessibleTarget: (pageId) => { inaccessibleTargets.add(pageId); },
     });
   }
 
   for (const r of results) {
     const by = resolved.supersededBy.get(r.page_id);
     if (by !== undefined) {
-      r.score *= opts.penalty;
+      const targetId = resolved.supersededByTargetId?.get(r.page_id);
+      // Hard inaccessible-correction non-leak invariant (COO Ruling 259117000258445312):
+      // if caller ACL/visibility blocked the target, do not demote or annotate the visible row.
+      if (targetId !== undefined && inaccessibleTargets.has(targetId)) continue;
+      if (!preservePredecessor) {
+        r.score *= opts.penalty;
+        r.supersede_penalty = opts.penalty;
+      }
       r.superseded = true;
       r.superseded_by = by;
-      r.supersede_penalty = opts.penalty;
     }
   }
 

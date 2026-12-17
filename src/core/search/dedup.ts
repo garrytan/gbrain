@@ -27,6 +27,9 @@
 
 import type { BrainEngine } from '../engine.ts';
 import type { SearchResult } from '../types.ts';
+import type { CollapsedRef } from './collapse.ts';
+import { claimsDivergeWithVeto } from '../facts/capture-dedup.ts';
+import { IDF_STOPWORDS } from '../facts/idf-veto.ts';
 
 const COSINE_DEDUP_THRESHOLD = 0.85;
 const MAX_TYPE_RATIO = 0.6;
@@ -104,6 +107,8 @@ export function dedupResults(
     maxPerPage?: number;
     /** Segmented pages: chunk id -> stored byte of its occurrence (segmentRegions). */
     regions?: ReadonlyMap<number, number>;
+    /** XMEMORY-283180 opt-in: collapse cross-page repeated-template echoes guarded by claimsDivergeWithVeto. */
+    collapseTemplateEchoes?: boolean;
   },
 ): SearchResult[] {
   const threshold = opts?.cosineThreshold ?? COSINE_DEDUP_THRESHOLD;
@@ -122,6 +127,11 @@ export function dedupResults(
 
   // Layer 2: Text similarity dedup (Jaccard on word sets)
   deduped = dedupByTextSimilarity(deduped, threshold);
+
+  // Layer 2.5 (opt-in): Veto-guarded cross-page repeated-template echo collapse
+  if (opts?.collapseTemplateEchoes) {
+    deduped = collapseRepeatedTemplateEchoes(deduped);
+  }
 
   // Layer 3: Type diversity (no page type exceeds 60%)
   deduped = enforceTypeDiversity(deduped, maxRatio);
@@ -303,6 +313,103 @@ function guaranteeCompiledTruth(results: SearchResult[], preDedup: SearchResult[
  * (highest-reranked) chunk for each `type === 'conversation'` composite page
  * key `(source_id, slug)`, leaving non-conversation pages untouched.
  */
+const MIN_ECHO_CONTENT_TOKENS = 4;
+const ECHO_TOKEN_RE = /[\p{L}\p{N}%$€£¥+._/-]+/gu;
+const EDGE_PUNCT_RE = /^[._/-]+|[._/-]+$/g;
+
+/**
+ * Canonical sorted set of lowercased substantive (non-stopword) tokens for a
+ * chunk. Returns null when fewer than MIN_ECHO_CONTENT_TOKENS remain so tiny
+ * fragments never collapse across distinct pages.
+ */
+function substantiveEchoFingerprint(text: string): string | null {
+  const raw = text.normalize('NFKC').toLowerCase().match(ECHO_TOKEN_RE);
+  if (!raw || raw.length < MIN_ECHO_CONTENT_TOKENS) return null;
+  const tokens = new Set<string>();
+  for (const part of raw) {
+    const cleaned = part.replace(EDGE_PUNCT_RE, '');
+    if (!cleaned || IDF_STOPWORDS.has(cleaned)) continue;
+    tokens.add(cleaned);
+  }
+  if (tokens.size < MIN_ECHO_CONTENT_TOKENS) return null;
+  return [...tokens].sort().join('\0');
+}
+
+function echoStatesCompatible(a: SearchResult, b: SearchResult): boolean {
+  return (
+    Boolean(a.superseded) === Boolean(b.superseded) &&
+    (a.superseded_by ?? null) === (b.superseded_by ?? null) &&
+    (a.supersession_promoted_from ?? null) === (b.supersession_promoted_from ?? null) &&
+    Boolean(a.fact_row) === Boolean(b.fact_row)
+  );
+}
+
+function appendEchoRefs(rep: SearchResult, folded: SearchResult): void {
+  const repKey = pageKey(rep);
+  const existing = rep.collapsed ? [...rep.collapsed] : [];
+  const seen = new Set<string>([repKey, ...existing.map((c) => `${c.source_id ?? 'default'}:${c.slug}`)]);
+  const incoming: CollapsedRef[] = [
+    { slug: folded.slug, ...(folded.source_id ? { source_id: folded.source_id } : {}), reason: 'echo' },
+    ...(folded.collapsed ?? []),
+  ];
+  for (const ref of incoming) {
+    const k = `${ref.source_id ?? 'default'}:${ref.slug}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    existing.push(ref);
+  }
+  rep.collapsed = existing;
+}
+
+/**
+ * Safe cross-page repeated-template echo collapse (XMEMORY-283180 Arm 3):
+ * collapses cross-page chunks ONLY when substantive content tokens match AND
+ * `claimsDivergeWithVeto(..., { mode: 'on' })` confirms zero distinct claims
+ * are lost (negation, number, date, symbol/operator, structural, proper noun).
+ * Preserves every collapsed page citation on the representative's `collapsed`
+ * array with `reason: 'echo'`.
+ */
+export function collapseRepeatedTemplateEchoes(results: readonly SearchResult[]): SearchResult[] {
+  if (results.length <= 1) return [...results];
+  const kept: SearchResult[] = [];
+  const cloned = new Set<number>();
+  const buckets = new Map<string, number[]>();
+
+  for (const r of results) {
+    const fp = substantiveEchoFingerprint(r.chunk_text || '');
+    if (!fp) {
+      kept.push(r);
+      continue;
+    }
+    const rKey = pageKey(r);
+    const bucket = buckets.get(fp);
+    let matchedIdx = -1;
+    if (bucket) {
+      for (const idx of bucket) {
+        const rep = kept[idx]!;
+        if (pageKey(rep) === rKey) continue;
+        if (!echoStatesCompatible(rep, r)) continue;
+        if (claimsDivergeWithVeto(rep.chunk_text, r.chunk_text, { mode: 'on' })) continue;
+        matchedIdx = idx;
+        break;
+      }
+    }
+    if (matchedIdx >= 0) {
+      if (!cloned.has(matchedIdx)) {
+        kept[matchedIdx] = { ...kept[matchedIdx]! };
+        cloned.add(matchedIdx);
+      }
+      appendEchoRefs(kept[matchedIdx]!, r);
+      continue;
+    }
+    const idx = kept.length;
+    kept.push(r);
+    if (bucket) bucket.push(idx);
+    else buckets.set(fp, [idx]);
+  }
+  return kept;
+}
+
 export function dedupConversationChunks(results: readonly SearchResult[]): SearchResult[] {
   const seenConversations = new Set<string>();
   const kept: SearchResult[] = [];

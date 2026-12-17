@@ -104,7 +104,7 @@ describe('SEARCH_MODES + MODE_BUNDLES canonical shape', () => {
       keyword_arm_confidence_floor: null,
       // ranker wave (Phase E3) — metadata boost gate `lexical` in every bundle since the Cat 13 held-out receipt (`always` = pre-wave pipeline).
       metadata_boost_gate: 'lexical',
-      supersession_promote: true,
+      supersession_promote: false,
     });
   });
 
@@ -160,7 +160,7 @@ describe('SEARCH_MODES + MODE_BUNDLES canonical shape', () => {
       keyword_arm_confidence_floor: null,
       // ranker wave (Phase E3) — metadata boost gate `lexical` in every bundle since the Cat 13 held-out receipt (`always` = pre-wave pipeline).
       metadata_boost_gate: 'lexical',
-      supersession_promote: true,
+      supersession_promote: false,
     });
   });
 
@@ -215,8 +215,27 @@ describe('SEARCH_MODES + MODE_BUNDLES canonical shape', () => {
       keyword_arm_confidence_floor: null,
       // ranker wave (Phase E3) — metadata boost gate `lexical` in every bundle since the Cat 13 held-out receipt (`always` = pre-wave pipeline).
       metadata_boost_gate: 'lexical',
-      supersession_promote: true,
+      supersession_promote: false,
     });
+  });
+
+  test('supersession_promote defaults to false and honors perCall > GBRAIN_SEARCH_SUPERSESSION_PROMOTE > config > default', () => {
+    const prev = process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE;
+    try {
+      delete process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE;
+      for (const m of SEARCH_MODES) {
+        expect(resolveSearchMode({ mode: m }).supersession_promote).toBe(false);
+      }
+      expect(resolveSearchMode({ mode: 'balanced', overrides: { supersession_promote: true } }).supersession_promote).toBe(true);
+      process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE = '1';
+      expect(resolveSearchMode({ mode: 'balanced', overrides: { supersession_promote: false } }).supersession_promote).toBe(true);
+      process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE = '0';
+      expect(resolveSearchMode({ mode: 'balanced', overrides: { supersession_promote: true } }).supersession_promote).toBe(false);
+      expect(resolveSearchMode({ mode: 'balanced', overrides: { supersession_promote: false }, perCall: { supersession_promote: true } }).supersession_promote).toBe(true);
+    } finally {
+      if (prev === undefined) delete process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE;
+      else process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE = prev;
+    }
   });
 
   test('cache_enabled is true in every mode (free win)', () => {

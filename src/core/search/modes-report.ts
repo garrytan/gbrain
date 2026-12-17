@@ -79,7 +79,7 @@ export const KNOB_DESCRIPTIONS: Record<keyof ModeBundle, string> = {
   // Ranker wave (Phase E3) metadata boost gate
   metadata_boost_gate: 'Post-fusion metadata boosts (backlink/salience/recency/graph/alias): always, or lexical = only when a keyword/title/relational row fused',
   // GST-6937: bounded multi-hop supersession traversal + keyless relaxed-title split
-  supersession_promote: 'Multi-hop supersession traversal, active-canonical promotion, and keyless relaxed-title 0.05x split (rollback kill switch: false)',
+  supersession_promote: 'Opt-in Arm 3: veto-guarded template echo collapse, pre-ranking supersession promotion, conditional active tags, and keyless relaxed-title split (default: false; env: GBRAIN_SEARCH_SUPERSESSION_PROMOTE)',
 };
 
 /**

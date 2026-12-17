@@ -27,7 +27,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { installFixtureChunks } from './helpers/page-projection.ts';
-import { hybridSearch, _resetSupersedeProbeForTests } from '../src/core/search/hybrid.ts';
+import { hybridSearch, hybridSearchCached, _resetSupersedeProbeForTests } from '../src/core/search/hybrid.ts';
+import { runGather } from '../src/core/think/gather.ts';
 import { structuralExactLookup } from '../src/core/search/exact-lookup.ts';
 import { applyReranker } from '../src/core/search/rerank.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
@@ -340,7 +341,7 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
     // Verify A2 header formatting (<= 160 chars, ancestor title + lead, zero 4th lineage_score).
     const header = formatSupersessionHeader(keyed[0]!);
     expect(header).not.toBeNull();
-    expect(header!.startsWith('[supersedes: shard-router deadlock mitigation note')).toBe(true);
+    expect(header!.startsWith('[ACTIVE, supersedes shard-router deadlock mitigation note')).toBe(true);
     expect(header!.length).toBeLessThanOrEqual(MAX_RERANK_HEADER_CHARS);
 
     const seenDocs: string[] = [];
@@ -359,7 +360,7 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
           .sort((a, b) => b.relevanceScore - a.relevanceScore);
       },
     });
-    expect(seenDocs[0]?.startsWith('[supersedes: ')).toBe(true);
+    expect(seenDocs[0]?.startsWith('[ACTIVE, supersedes ')).toBe(true);
     expect(reranked[0]?.slug).toBe('ops/advice-verified');
     expect('lineage_score' in (reranked[0] as unknown as Record<string, unknown>)).toBe(false);
   });
@@ -633,5 +634,286 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
     const v1Now = kwNow.find((r) => r.slug === 'ops/quota-v1');
     expect(v1Now?.superseded).toBe(true);
     expect(v1Now?.superseded_by).toBe('ops/quota-v3-future');
+  });
+
+  test('9. Default-OFF invariance + clean non-superseded control (S5): zero promotion, zero echo collapse, zero tag overhead', async () => {
+    await engine.executeRaw(`DELETE FROM config WHERE key = 'search.supersession_promote'`);
+    const prevEnv = process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE;
+    delete process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE;
+    try {
+      await putSealedPage(
+        'ops/clean-control',
+        'Clean Control Policy',
+        'Clean control billing cadence is monthly for standard workspace plans.',
+        { date: '2026-01-05T00:00:00Z' },
+      );
+      await putSealedPage(
+        'ops/def-v1',
+        'Default Off Anchor V1',
+        'Default-off invariant token quasar-default-off-901 uses legacy limit 10.',
+        { date: '2026-01-01T00:00:00Z' },
+      );
+      await putSealedPage(
+        'ops/def-v2',
+        'Default Off Interim V2',
+        'Interim limit 20.',
+        { date: '2026-01-03T00:00:00Z' },
+      );
+      await putSealedPage(
+        'ops/def-v3',
+        'Revision Three',
+        'Current active threshold is 30 units.',
+        { date: '2026-01-06T00:00:00Z' },
+      );
+      await engine.addLink('ops/def-v2', 'ops/def-v1', '', 'supersedes', 'frontmatter', 'ops/def-v2');
+      await engine.addLink('ops/def-v3', 'ops/def-v2', '', 'supersedes', 'frontmatter', 'ops/def-v3');
+
+      // Default unset config -> strictly OFF (100% baseline: no promotion, no tag)
+      const defRows = await hybridSearch(engine, 'quasar-default-off-901 legacy limit', {
+        limit: 5,
+        useCache: false,
+        _embeddingOptedOut: true,
+      });
+      expect(defRows.some((r) => r.slug === 'ops/def-v3')).toBe(false);
+      expect(defRows.find((r) => r.slug === 'ops/def-v1')?.superseded_by).toBe('ops/def-v2');
+      expect(defRows.every((r) => r.supersession_tag === undefined)).toBe(true);
+
+      // Even with opt-in ON, a clean non-superseded control page emits ZERO conditional tag overhead
+      const cleanRows = await hybridSearch(engine, 'clean control billing cadence monthly standard workspace', {
+        limit: 5,
+        useCache: false,
+        supersessionPromote: true,
+        _embeddingOptedOut: true,
+      });
+      const clean = cleanRows.find((r) => r.slug === 'ops/clean-control');
+      expect(clean).toBeDefined();
+      expect(clean?.supersession_tag).toBeUndefined();
+      expect(clean?.supersession_promoted_from).toBeUndefined();
+      expect(formatSupersessionHeader(clean!)).toBeNull();
+    } finally {
+      if (prevEnv !== undefined) process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE = prevEnv;
+    }
+  });
+
+  test('10. COO Ruling 259117000258445312: 10 stale repetitions + 1 reversal (before correction, after correction, asked about change)', async () => {
+    const staleBody = 'Quarterly partner payout rate for cobalt-partner-77 accounts is 5% on gross settlements.';
+    await putSealedPage('policy/payout-v1', 'Partner Payout Policy V1', staleBody, { date: '2026-01-01T00:00:00Z' });
+    for (let i = 1; i <= 10; i++) {
+      await putSealedPage(
+        `logs/payout-echo-${String(i).padStart(2, '0')}`,
+        `Weekly Payout Echo ${i}`,
+        staleBody,
+        { date: `2026-01-${String(i + 1).padStart(2, '0')}T00:00:00Z` },
+      );
+    }
+    await putSealedPage(
+      'policy/payout-v2',
+      'Partner Payout Reversal V2',
+      'Updated rate is 8% effective immediately per board approval.',
+      { date: '2026-02-01T00:00:00Z' },
+    );
+    await engine.addLink('policy/payout-v2', 'policy/payout-v1', 'supersedes payout v1', 'supersedes', 'frontmatter', 'policy/payout-v2');
+
+    // (1) Before the correction (--until 2026-01-15): retrieves original 5% fact, zero suppression/leak from later reversal
+    const beforeRows = await hybridSearch(engine, 'cobalt-partner-77 quarterly payout rate', {
+      limit: 6,
+      beforeDate: '2026-01-15',
+      beforeDateInclusive: true,
+      useCache: false,
+      supersessionPromote: true,
+      _embeddingOptedOut: true,
+    });
+    expect(beforeRows.some((r) => r.slug === 'policy/payout-v2')).toBe(false);
+    expect(beforeRows.some((r) => r.superseded_by === 'policy/payout-v2')).toBe(false);
+    expect(beforeRows[0]?.chunk_text).toContain('5%');
+    expect(beforeRows[0]?.superseded).toBeUndefined();
+    // Echoes collapsed cleanly while preserving underlying source citations
+    const echoRep = beforeRows.find((r) => (r.collapsed?.length ?? 0) > 0);
+    expect(echoRep).toBeDefined();
+    expect(echoRep!.collapsed!.every((c) => c.reason === 'echo')).toBe(true);
+
+    // (2) After the correction (current query): retrieves 8% replacement at Rank #1 despite 10 stale repetitions
+    const afterRows = await hybridSearch(engine, 'cobalt-partner-77 quarterly payout rate', {
+      limit: 6,
+      useCache: false,
+      supersessionPromote: true,
+      _embeddingOptedOut: true,
+    });
+    expect(afterRows[0]?.slug).toBe('policy/payout-v2');
+    expect(afterRows[0]?.supersession_promoted_from).toBe('policy/payout-v1');
+    expect(afterRows[0]?.supersession_tag?.startsWith('[ACTIVE, supersedes ')).toBe(true);
+    // Superseded original v1 is demoted & annotated
+    const v1After = afterRows.find((r) => r.slug === 'policy/payout-v1');
+    expect(v1After?.superseded).toBe(true);
+    expect(v1After?.superseded_by).toBe('policy/payout-v2');
+    expect(v1After?.supersede_penalty).toBe(0.5);
+
+    // (3) Asked about the change itself (chronology/history query): retains BOTH facts, chronology, and sources without demoting predecessor
+    const changeRows = await hybridSearch(engine, 'How did the cobalt-partner-77 quarterly payout rate change?', {
+      limit: 6,
+      useCache: false,
+      supersessionPromote: true,
+      _embeddingOptedOut: true,
+    });
+    const v2Change = changeRows.find((r) => r.slug === 'policy/payout-v2');
+    const v1Change = changeRows.find((r) => r.slug === 'policy/payout-v1');
+    expect(v2Change).toBeDefined();
+    expect(v1Change).toBeDefined();
+    expect(v2Change?.supersession_promoted_from).toBe('policy/payout-v1');
+    expect(v2Change?.supersession_tag?.startsWith('[ACTIVE, supersedes ')).toBe(true);
+    expect(v1Change?.superseded).toBe(true);
+    expect(v1Change?.superseded_by).toBe('policy/payout-v2');
+    // Predecessor is NOT score-penalized on chronology/history queries
+    expect(v1Change?.supersede_penalty).toBeUndefined();
+    expect(v1Change?.effective_date).toBeTruthy();
+    expect(v2Change?.effective_date).toBeTruthy();
+  });
+
+  test('11. COO Ruling 259117000258445312: inaccessible correction non-leak (bit-for-bit identical) + mixed accessible/inaccessible chain', async () => {
+    await putSealedPage(
+      'ops/acl-orig',
+      'Public Baseline Rule',
+      'Public rule sentinel-acl-404 sets retry window to 15 seconds.',
+      { date: '2026-01-01T00:00:00Z' },
+    );
+
+    // Capture exact output BEFORE the inaccessible private correction exists
+    const beforePriv = await withCallerAccess({ identity: ['member:bob'] }, () =>
+      hybridSearch(engine, 'sentinel-acl-404 retry window', {
+        limit: 5,
+        excludePrivate: true,
+        requireSafeChunks: true,
+        useCache: false,
+        supersessionPromote: true,
+        _embeddingOptedOut: true,
+      }),
+    );
+
+    // Insert an inaccessible private correction targeting ops/acl-orig
+    await putSealedPage(
+      'ops/acl-secret-override',
+      'Restricted Override Secret',
+      'Private override sets retry window to 999 seconds.',
+      { date: '2026-01-10T00:00:00Z', readableBy: ['member:alice'] },
+    );
+    await engine.addLink('ops/acl-secret-override', 'ops/acl-orig', 'private override', 'supersedes', 'frontmatter', 'ops/acl-secret-override');
+    _resetSupersedeProbeForTests();
+
+    const afterPriv = await withCallerAccess({ identity: ['member:bob'] }, () =>
+      hybridSearch(engine, 'sentinel-acl-404 retry window', {
+        limit: 5,
+        excludePrivate: true,
+        requireSafeChunks: true,
+        useCache: false,
+        supersessionPromote: true,
+        _embeddingOptedOut: true,
+      }),
+    );
+
+    // Bit-for-bit identical output for Bob: zero leak, zero demotion, zero annotation
+    expect(afterPriv).toEqual(beforePriv);
+    expect(afterPriv[0]?.superseded).toBeUndefined();
+    expect(afterPriv[0]?.superseded_by).toBeUndefined();
+    expect(afterPriv[0]?.supersession_tag).toBeUndefined();
+    expect(JSON.stringify(afterPriv)).not.toContain('acl-secret-override');
+
+    // Positive control: authorized caller Alice DOES receive the private override
+    const alicePriv = await withCallerAccess({ identity: ['member:alice'] }, () =>
+      hybridSearch(engine, 'sentinel-acl-404 retry window', {
+        limit: 5,
+        excludePrivate: true,
+        requireSafeChunks: true,
+        useCache: false,
+        supersessionPromote: true,
+        _embeddingOptedOut: true,
+      }),
+    );
+    expect(alicePriv[0]?.slug).toBe('ops/acl-secret-override');
+
+    // Mixed chain: v1 (public) <- v2 (public) <- v3 (private to alice): bob gets v2 and NEVER leaks v3
+    await putSealedPage('ops/mix-v1', 'Mix V1', 'Mixed chain token prism-mix-808 value A.', { date: '2026-01-01T00:00:00Z' });
+    await putSealedPage('ops/mix-v2', 'Mix V2', 'Public active value B.', { date: '2026-01-05T00:00:00Z' });
+    await putSealedPage('ops/mix-v3-priv', 'Mix V3 Secret', 'Private secret value C.', { date: '2026-01-10T00:00:00Z', readableBy: ['member:alice'] });
+    await engine.addLink('ops/mix-v2', 'ops/mix-v1', '', 'supersedes', 'frontmatter', 'ops/mix-v2');
+    await engine.addLink('ops/mix-v3-priv', 'ops/mix-v2', '', 'supersedes', 'frontmatter', 'ops/mix-v3-priv');
+
+    const bobMix = await withCallerAccess({ identity: ['member:bob'] }, () =>
+      hybridSearch(engine, 'prism-mix-808', {
+        limit: 5,
+        excludePrivate: true,
+        requireSafeChunks: true,
+        useCache: false,
+        supersessionPromote: true,
+        _embeddingOptedOut: true,
+      }),
+    );
+    expect(bobMix[0]?.slug).toBe('ops/mix-v2');
+    expect(bobMix[0]?.superseded).toBeUndefined();
+    expect(bobMix[0]?.superseded_by).toBeUndefined();
+    expect(JSON.stringify(bobMix)).not.toContain('mix-v3-priv');
+  });
+
+  test('12. COO Ruling 259119598612996096: cache isolation across OFF -> ON -> OFF via config and GBRAIN_SEARCH_SUPERSESSION_PROMOTE', async () => {
+    const prevEnv = process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE;
+    delete process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE;
+    try {
+      await putSealedPage('ops/cache-v1', 'Probe Anchor V1', 'Probe token sapphiretoken515 baseline.', { date: '2026-01-01T00:00:00Z' });
+      await putSealedPage('ops/cache-v2', 'Revision Two', 'Intermediate revision.', { date: '2026-01-05T00:00:00Z' });
+      await putSealedPage('ops/cache-v3', 'Revision Three', 'Active canonical guidance.', { date: '2026-01-10T00:00:00Z' });
+      await engine.addLink('ops/cache-v2', 'ops/cache-v1', '', 'supersedes', 'frontmatter', 'ops/cache-v2');
+      await engine.addLink('ops/cache-v3', 'ops/cache-v2', '', 'supersedes', 'frontmatter', 'ops/cache-v3');
+
+      const q = 'sapphiretoken515 baseline';
+      // 1. Config OFF (default): populates sp=0 cache entry
+      await engine.setConfig('search.supersession_promote', 'false');
+      const off1 = await hybridSearchCached(engine, q, { limit: 5, useCache: true, _embeddingOptedOut: true });
+      expect(off1.some((r) => r.slug === 'ops/cache-v3')).toBe(false);
+
+      // 2. Toggle config ON: MUST NOT reuse OFF cache row -> promotes cache-v3 to Rank #1
+      await engine.setConfig('search.supersession_promote', 'true');
+      const onConfig = await hybridSearchCached(engine, q, { limit: 5, useCache: true, _embeddingOptedOut: true });
+      expect(onConfig[0]?.slug).toBe('ops/cache-v3');
+      expect(onConfig[0]?.supersession_promoted_from).toBe('ops/cache-v1');
+
+      // 3. Toggle env OFF (overriding config true): MUST NOT reuse ON cache row -> returns baseline
+      process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE = '0';
+      const offEnv = await hybridSearchCached(engine, q, { limit: 5, useCache: true, _embeddingOptedOut: true });
+      expect(offEnv.some((r) => r.slug === 'ops/cache-v3')).toBe(false);
+
+      // 4. Toggle config OFF + env ON: MUST NOT reuse OFF cache row -> returns promoted cache-v3
+      await engine.setConfig('search.supersession_promote', 'false');
+      process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE = '1';
+      const onEnv = await hybridSearchCached(engine, q, { limit: 5, useCache: true, _embeddingOptedOut: true });
+      expect(onEnv[0]?.slug).toBe('ops/cache-v3');
+    } finally {
+      if (prevEnv === undefined) delete process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE;
+      else process.env.GBRAIN_SEARCH_SUPERSESSION_PROMOTE = prevEnv;
+    }
+  });
+
+  test('13. Opus 5.5 since + --anchor lower-bound fix: older anchor entity resolves and traverses into in-window neighbors while blocking future nodes', async () => {
+    await putSealedPage('people/anchor-alice', 'Alice Anchor', 'Alice is engineering lead created in 2025.', { date: '2025-01-10T00:00:00Z' });
+    await putSealedPage('notes/old-2025', 'Old 2025 Note', 'Old project note from 2025.', { date: '2025-02-01T00:00:00Z' });
+    await putSealedPage('notes/in-window-2026', 'In-Window 2026 Note', 'Recent June 2026 architecture update for Alice.', { date: '2026-06-15T00:00:00Z' });
+    await putSealedPage('notes/future-2026', 'Future 2026 Note', 'Post-cutoff August 2026 roadmap for Alice.', { date: '2026-08-20T00:00:00Z' });
+
+    await engine.addLink('people/anchor-alice', 'notes/old-2025', '', 'related', 'markdown', 'notes/old-2025');
+    await engine.addLink('people/anchor-alice', 'notes/in-window-2026', '', 'related', 'markdown', 'notes/in-window-2026');
+    await engine.addLink('people/anchor-alice', 'notes/future-2026', '', 'related', 'markdown', 'notes/future-2026');
+
+    const gathered = await runGather(engine, {
+      question: 'Alice architecture updates',
+      anchor: 'people/anchor-alice',
+      since: '2026-06-01',
+      until: '2026-06-30',
+      windowSource: 'caller',
+      remote: false,
+    });
+
+    expect(gathered.warnings).not.toContain('ANCHOR_PAGE_NOT_FOUND');
+    expect(gathered.graphSlugs).toContain('people/anchor-alice');
+    expect(gathered.graphSlugs).toContain('notes/in-window-2026');
+    expect(gathered.graphSlugs).not.toContain('notes/old-2025');
+    expect(gathered.graphSlugs).not.toContain('notes/future-2026');
   });
 });
