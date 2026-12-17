@@ -624,11 +624,12 @@ export async function assembleWholePagePublication(opts: {
           .map((r, i) => hydrateStagedFactRow(r, slug, i, factVisibility))
       : [];
     const rows = [...stagedRows, ...loop.pendingRows].map((r, i) => ({ ...r, row_num: i }));
+    const needsStagedClear = fullyProcessed && (loop.gateBlocked || !loop.startedFresh || loop.hasFlushedInRun || loop.persistedStagedOrdinals.size > 0);
     return {
       rows,
       segments: undefined,
       partialProgressOut: null,
-      managedProgress: fullyProcessed
+      managedProgress: needsStagedClear
         ? { action: 'clear', ...(loop.gateBlocked ? { prior_gate_blocked: true } : {}) }
         : undefined,
       priorGateBlocked: loop.gateBlocked,
@@ -645,7 +646,7 @@ export async function assembleWholePagePublication(opts: {
     : null;
   const managedProgress: ManagedWholePageProgress | undefined = partialProgressOut
     ? { action: 'upsert', segment_sha256_hex: progressCtx.segmentSha256Hex, context_hash_hex: progressCtx.contextHashHex, output: partialProgressOut, ...(clearExistingStaged ? { clear_existing_staged: true } : {}) }
-    : fullyProcessed ? { action: 'clear' } : undefined;
+    : undefined;
   return {
     rows: loop.pendingRows,
     segments: segmentsPub,

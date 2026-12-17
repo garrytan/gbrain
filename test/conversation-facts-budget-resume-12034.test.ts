@@ -2813,26 +2813,30 @@ for (const backend of testBackends()) {
       });
     }, 60_000);
 
-    test('managed batches with segments/progress emit protocol 2 while plain entries keep protocol 1, and negative window_ordinal is rejected (p12/outside-voice#1)', async () => {
-      // Negative window_ordinal must be refused by validateManagedSegmentsPublication
+    test('managed batches with segments/progress emit protocol 2 while single-shot complete entries keep protocol 1, and negative window_ordinal is rejected (p12/outside-voice#1 + p13/specialist-batched#1,#2)', async () => {
+      // Negative window_ordinal with valid SourceWindow keys must hit the window_ordinal < 0 guard specifically
+      const validSha = 'a'.repeat(64);
       expect(validateManagedSegmentsPublication({
-        windows: [{ occurrence_id: 0, window_ordinal: -1, span_start: 0, span_end: 10 }],
+        windows: [{ occurrence_id: 0, window_ordinal: -1, window_text_sha: validSha }],
         replace: [],
         live: null,
         moves: [],
-      }, 1)).not.toBeNull();
+      }, 1)).toMatch(/malformed fact source_window anchor/);
       expect(validateManagedSegmentsPublication({
         windows: [null],
         replace: [],
         live: null,
-        moves: [{ from: '0:0', to: { occurrence_id: 0, window_ordinal: -1, span_start: 0, span_end: 10 } }],
-      }, 1)).not.toBeNull();
+        moves: [{ from: `0:0:${validSha}`, to: { occurrence_id: 0, window_ordinal: -1, window_text_sha: validSha } }],
+      }, 1)).toMatch(/malformed segment move destination/);
 
       await managedBrain(async (brain) => {
         const { engine } = brain;
         await seedConfig(engine);
         const slug = 'conversations/p12-proto-v2';
         await putManagedPage(brain, slug, multiSegmentConversation(4, { prefix: 'PRV', includeFrontmatter: true, title: 'Protocol V2 Check' }));
+        const singleSlug = 'conversations/p13-single-shot-v1';
+        await putManagedPage(brain, singleSlug, multiSegmentConversation(2, { prefix: 'SSV', includeFrontmatter: true, title: 'Single Shot Protocol V1' }));
+
         // 1) Budget-cut page carries segments + progress -> persisted with protocol === 2
         const stub1 = makeStubState({ outputTokens: 32_000 });
         installChatStub(stub1);
@@ -2841,15 +2845,28 @@ for (const backend of testBackends()) {
         });
         expect(cutRes.pages_partial).toBe(1);
 
-        // 2) Single-shot complete page with zero segments/progress fields -> persisted with protocol === 1
+        // 2) Ordinary single-shot complete page carries neither segments nor progress -> persisted with protocol === 1
+        const stub2 = makeStubState({ outputTokens: 1_000 });
+        installChatStub(stub2);
+        const singleRes = await runExtractConversationFactsCore(engine, {
+          sourceId: 'default', slug: singleSlug, sleepMs: 0, maxCostUsd: 5.0, noEmbed: true,
+        });
+        expect(singleRes.pages_processed).toBe(1);
+
         const reqs = await engine.executeRaw<{ intent: Record<string, unknown> | string }>(
           `SELECT intent FROM persistence_requests WHERE source_id = 'default' AND slug = $1 ORDER BY created_at ASC`,
           [ANCHOR_SLUG],
         );
         const intents = reqs.map((r) => (typeof r.intent === 'string' ? JSON.parse(r.intent) : r.intent) as { protocol: number; pages: Array<Record<string, unknown>> });
         const segIntent = intents.find((i) => i.pages.some((pg) => pg.slug === slug));
+        const singleIntent = intents.find((i) => i.pages.some((pg) => pg.slug === singleSlug));
         expect(segIntent).toBeDefined();
         expect(segIntent!.protocol).toBe(2);
+        expect(singleIntent).toBeDefined();
+        expect(singleIntent!.protocol).toBe(CONVERSATION_FACTS_PROTOCOL);
+        const singlePageEntry = singleIntent!.pages.find((pg) => pg.slug === singleSlug)!;
+        expect(singlePageEntry.progress).toBeUndefined();
+        expect(singlePageEntry.segments).toBeUndefined();
 
         // 3) Legacy protocol 1 intent without segments/progress passes validateIntent (protocol check)
         const plainEntry = { ...segIntent!.pages[0] };
