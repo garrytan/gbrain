@@ -197,7 +197,7 @@ async function drainAll(engine: PGLiteEngine, sourceId: string, project: string,
   return { inserted, duplicate };
 }
 
-describe('LOOP-279335 Option 1 contract, post-ship revert, cf-del-02, and dual-socket parity', () => {
+describe('Engineering episodes Option 1 contract, post-ship revert, abstention, retention, historical cutoff, and dual-socket parity', () => {
   test('positive verified ship capture-once idempotency + compact <=1000-token pre-/autoplan retrieval + full drill-down', async () => {
     const { home, engine, authorFile, verifierFile, policy } = await openFreshBrain();
     await withEnv({ GBRAIN_HOME: home }, async () => {
@@ -600,7 +600,7 @@ describe('LOOP-279335 Option 1 contract, post-ship revert, cf-del-02, and dual-s
     });
   });
 
-  test('cf-del-02 regression: deleted temp-queue-drain abstains without leaking unrelated region-failover-route distractor', async () => {
+  test('deleted-subject abstention: deleted temp-queue-drain abstains without leaking unrelated region-failover-route distractor', async () => {
     const { home, engine, authorFile, verifierFile, policy } = await openFreshBrain();
     await withEnv({ GBRAIN_HOME: home }, async () => {
       await enrollAndFence(engine, policy);
@@ -933,7 +933,7 @@ describe('LOOP-279335 Option 1 contract, post-ship revert, cf-del-02, and dual-s
     });
   });
 
-  test('GBREAL-279732 M1 #1 (Retention vs Completeness): exceeding retained_events surfaces explicit incompleteness signal and supports configurable >50k cap', async () => {
+  test('retention vs completeness: exceeding retained_events surfaces explicit incompleteness signal and supports configurable >50k cap', async () => {
     const { home, engine, authorFile, policy } = await openFreshBrain();
     await withEnv({ GBRAIN_HOME: home }, async () => {
       // Configure a tight retained_events cap (3) to test boundary cleanly without slow 50k inserts
@@ -1005,7 +1005,7 @@ describe('LOOP-279335 Option 1 contract, post-ship revert, cf-del-02, and dual-s
     });
   });
 
-  test('GBREAL-279732 M1 #2 (Historical Correctness): before/after reversal invariance at until=T1 across valid_until boundaries and present-day reversal', async () => {
+  test('historical correctness: before/after reversal invariance at until=T1 across valid_until boundaries and present-day reversal', async () => {
     const { home, engine, authorFile, verifierFile, verifier2File, policy } = await openFreshBrain();
     await withEnv({ GBRAIN_HOME: home }, async () => {
       await enrollAndFence(engine, policy);
