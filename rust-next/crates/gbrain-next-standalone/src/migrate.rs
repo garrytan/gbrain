@@ -368,10 +368,31 @@ pub fn migrate_from_pglite(
                 format!("encoded PAGE_META exceeds {MAX_DECODE_STRING_BYTES} bytes"),
             ));
         }
+        let mut all_aliases = aliases.clone();
+        if from_markdown {
+            all_aliases.extend(parsed_doc.aliases.iter().map(|a| a.as_str().to_owned()));
+        }
+        let mut alias_bytes = 0_usize;
+        for al in &all_aliases {
+            if al.len() > MAX_DECODE_STRING_BYTES {
+                return Err(Error::invalid_argument(
+                    "aliases",
+                    format!("alias exceeds {MAX_DECODE_STRING_BYTES} bytes"),
+                ));
+            }
+            alias_bytes = alias_bytes.saturating_add(al.len().saturating_add(8));
+        }
         let mut all_links = parsed_doc.links;
         all_links.extend(links.iter().cloned());
         let mut links_bytes = 0_usize;
         for lk in &all_links {
+            let raw_lb = lk
+                .link_type
+                .as_str()
+                .len()
+                .saturating_add(lk.to_source.as_str().len())
+                .saturating_add(lk.to_slug.as_str().len())
+                .saturating_add(32);
             let lenc = LinkRow {
                 from_slot: u32::MAX,
                 link_type: lk.link_type.clone(),
@@ -380,20 +401,24 @@ pub fn migrate_from_pglite(
                 created_at_us: lk.created_at_us,
             }
             .encode();
-            if lenc.len() > MAX_DECODE_STRING_BYTES {
+            if raw_lb > MAX_DECODE_STRING_BYTES || lenc.len() > MAX_DECODE_STRING_BYTES {
                 return Err(Error::invalid_argument(
                     "links",
-                    format!("encoded LinkRow exceeds {MAX_DECODE_STRING_BYTES} bytes"),
+                    format!("LinkRow exceeds {MAX_DECODE_STRING_BYTES} bytes"),
                 ));
             }
-            links_bytes = links_bytes.saturating_add(lenc.len());
+            links_bytes = links_bytes.saturating_add(raw_lb.max(lenc.len()));
         }
-        let est_batch = body_blob
+        let est_batch = body
             .len()
+            .max(body_blob.len())
             .saturating_add(pol_bytes.len())
             .saturating_add(meta_probe.len())
+            .saturating_add(alias_bytes)
             .saturating_add(links_bytes)
-            .saturating_add(parsed_doc.chunks.len().saturating_mul(24));
+            .saturating_add(parsed_doc.chunks.len().saturating_mul(24))
+            .saturating_add(spans.len().saturating_mul(32))
+            .saturating_add(256);
         if est_batch > MAX_BATCH_BYTES {
             return Err(Error::invalid_argument(
                 "page",

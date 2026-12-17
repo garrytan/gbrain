@@ -246,21 +246,44 @@ fn stdin_s() -> Result<String, Error> {
 
 fn exec(a: &Cli, cmd: &str) -> Option<Result<Value, Error>> {
     let dir = a.brain_dir();
-    let ro = || Brain::open(&dir, OpenOptions::read_only());
+    let ro_storage = || Brain::open(&dir, OpenOptions::read_only().with_degraded_index(true));
+    let ro_search = || Brain::open(&dir, OpenOptions::read_only());
     let rw = |c| Brain::open(&dir, a.open_opts(c)?);
-    let rd = |op, ex: &[(&str, Value)]| dispatch_scoped(&ro()?.local(), op, &a.params(ex)?);
+    let rd = |op, ex: &[(&str, Value)]| dispatch_scoped(&ro_storage()?.local(), op, &a.params(ex)?);
     let wr = |c, op, ex: &[(&str, Value)]| dispatch_scoped(&rw(c)?.local(), op, &a.params(ex)?);
     let tail = || a.pos[1..].join(" ");
+    let has_store_or_markers = dir.join(STORE_FILE_NAME).exists()
+        || dir
+            .join(gbrain_next_storage::POISON_MARKER_FILE_NAME)
+            .exists()
+        || dir
+            .join(gbrain_next_storage::DIRTY_MARKER_FILE_NAME)
+            .exists();
     Some(match cmd {
         "init" => rw(true).and_then(|b| {
             let doc = b.doctor()?;
             Ok(json!({ "ok": doc.ok, "brain_dir": dir.display().to_string(), "durable": doc.durable, "durability_mode": doc.durability_mode, "schema_fingerprint_fnv1a": EXPECTED_SCHEMA_FINGERPRINT_FNV1A, "search_mode": "bm25_lexical_keyless" }))
         }),
-        "doctor" if a.get("--brain").is_none() && !dir.join(STORE_FILE_NAME).exists() => return None,
+        "doctor"
+            if a.get("--brain").is_none()
+                && std::env::var_os("GBRAIN_NEXT_DIR").is_none()
+                && !has_store_or_markers =>
+        {
+            return None;
+        }
         "doctor" => (|| {
-            if !dir.join(STORE_FILE_NAME).exists() { return to_v(rw(false)?.doctor()?); }
-            let mut v = to_v(ro()?.doctor()?)?;
-            let ig = ro()?.verify_integrity()?; if let Some(o) = v.as_object_mut() { o.insert("integrity".into(), json!({ "epoch": ig.epoch, "page_count": ig.page_count, "chunk_count": ig.chunk_count, "policy_count": ig.policy_count })); }
+            let b = ro_storage()?;
+            let doc = b.doctor()?;
+            let mut v = to_v(&doc)?;
+            if !doc.poisoned {
+                let ig = b.verify_integrity()?;
+                if let Some(o) = v.as_object_mut() {
+                    o.insert(
+                        "integrity".into(),
+                        json!({ "epoch": ig.epoch, "page_count": ig.page_count, "chunk_count": ig.chunk_count, "policy_count": ig.policy_count }),
+                    );
+                }
+            }
             Ok(v)
         })(),
         "import" => (|| {
@@ -286,10 +309,10 @@ fn exec(a: &Cli, cmd: &str) -> Option<Result<Value, Error>> {
         })(),
         "get" => a.arg(0, "slug").and_then(|s| rd("get_page", &[("slug", json!(s))])),
         "delete" => a.arg(0, "slug").and_then(|s| wr(false, "delete_page", &[("slug", json!(s)), ("purge", json!(a.has("--purge"))), ("confirm_purge", json!(a.has("--confirm-purge")))])),
-        "search" | "query" => {
+        "search" | "query" => (|| {
             if a.get("--match") == Some("hybrid") { eprintln!("[gbrain notice] keyless mode active: serving BM25 lexical search"); }
-            rd(cmd, &[("query", json!(tail()))])
-        }
+            dispatch_scoped(&ro_search()?.local(), cmd, &a.params(&[("query", json!(tail()))])?)
+        })(),
         "list" => rd("list_pages", &[("include_deleted", json!(a.has("--include-deleted")))]),
         "find" => a.arg(0, "pattern").and_then(|p| rd("find_pages", &[("pattern", json!(p))])),
         "links" | "backlinks" => a.arg(0, "slug").and_then(|s| rd(if cmd == "links" { "get_links" } else { "get_backlinks" }, &[("slug", json!(s))])),
@@ -305,7 +328,7 @@ fn exec(a: &Cli, cmd: &str) -> Option<Result<Value, Error>> {
         "forget" => a.req("--entity").and_then(|e| wr(false, "forget", &[("entity_slug", json!(e)), ("claim", json!(tail()))])),
         "index" => a.arg(0, "subcommand").and_then(|s| if s == "compact" { to_v(rw(false)?.compact()?) } else { Err(Error::invalid_argument("index", "supported: index compact")) }),
         "write-request" => a.arg(0, "request_id").and_then(|id| rd("get_write_request", &[("request_id", json!(id))])),
-        "export" => (|| to_v(ro()?.export_dir(Path::new(a.req("--dir")?), a.get("--source").map(SourceNamespace::new).transpose()?.as_ref())?))(),
+        "export" => (|| to_v(ro_storage()?.export_dir(Path::new(a.req("--dir")?), a.get("--source").map(SourceNamespace::new).transpose()?.as_ref())?))(),
         "errors" => match a.pos.get(1).map(String::as_str) {
             Some(c) => lookup_error_code(c).ok_or_else(|| Error::not_found(Some(format!("unknown error '{c}'")))).and_then(to_v),
             None => to_v(all_error_codes()),

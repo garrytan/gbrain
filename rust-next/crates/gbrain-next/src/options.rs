@@ -26,6 +26,8 @@ pub struct OpenOptions {
     pub corrupt_recovery: CorruptRecoveryPolicy,
     /// `sync_on_open`.
     pub sync_on_open: bool,
+    /// Allow opening in `ReadOnly` mode even when the derived BM25 index is missing or corrupt (for `doctor`, `export`, and storage reads).
+    pub allow_degraded_index: bool,
 }
 
 impl Default for OpenOptions {
@@ -39,6 +41,7 @@ impl Default for OpenOptions {
             auto_compact_bytes_threshold: DEFAULT_COMPACT_BYTES_THRESHOLD,
             corrupt_recovery: CorruptRecoveryPolicy::RebuildSynchronouslyOnOpen,
             sync_on_open: true,
+            allow_degraded_index: false,
         }
     }
 }
@@ -61,6 +64,11 @@ impl OpenOptions {
     pub const fn with_auto_compact(mut self, chunks: u64, bytes: u64) -> Self {
         self.auto_compact_chunk_threshold = chunks;
         self.auto_compact_bytes_threshold = bytes;
+        self
+    }
+    /// `with_degraded_index`.
+    pub const fn with_degraded_index(mut self, allow: bool) -> Self {
+        self.allow_degraded_index = allow;
         self
     }
     pub(crate) fn to_storage_options(&self) -> StorageOpenOptions {

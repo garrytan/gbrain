@@ -30,11 +30,17 @@ const MAX_UDS_RESP_BYTES: usize = 64 * 1024 * 1024;
 const MAX_UDS_WORKERS: usize = 32;
 const MAX_LIST_LIMIT: usize = 10_000;
 
+fn default_full_sync() -> String {
+    "full_sync".into()
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UdsForwardRequest {
     binary_version: String,
     ceiling: String,
+    #[serde(default = "default_full_sync")]
+    durability: String,
     rpc: Value,
 }
 
@@ -92,10 +98,10 @@ fn serve_as_owner<R: BufRead, W: Write>(
     reader: &mut R,
     writer: &mut W,
 ) -> Result<(), Error> {
-    let (brain, shutdown) = (Arc::new(brain), Arc::new(AtomicBool::new(false)));
+    let brain = Arc::new(brain);
     #[cfg(unix)]
-    let _uds = spawn_uds_listener(Arc::clone(&brain), Arc::clone(&shutdown))?;
-    let res = feed_lines_recover(reader, MAX_STDIO_LINE_BYTES, writer, |line, w| {
+    let _uds = spawn_uds_listener(Arc::clone(&brain), Arc::new(AtomicBool::new(false)))?;
+    feed_lines_recover(reader, MAX_STDIO_LINE_BYTES, writer, |line, w| {
         let resp = serde_json::from_str::<Value>(line).map_or_else(
             |e| Some(rpc_err(&Value::Null, -32700, &format!("parse error: {e}"))),
             |r| handle_mcp_request(&brain, CallerAccess::fail_closed_remote(), &r),
@@ -104,9 +110,7 @@ fn serve_as_owner<R: BufRead, W: Write>(
             write_json(w, &v)?;
         }
         Ok(true)
-    });
-    shutdown.store(true, Ordering::Release);
-    res
+    })
 }
 
 fn mcp_res(id: &Value, err: bool, p: &Value) -> Value {
@@ -392,6 +396,8 @@ pub fn dispatch_scoped<T: TrustBoundary>(
 
 enum LineRead {
     Eof,
+    #[cfg(unix)]
+    ShutdownBeforeRequest,
     Line(String),
     TooLarge,
     InvalidUtf8,
@@ -436,6 +442,8 @@ fn feed_lines_recover<R: BufRead, W: Write>(
     loop {
         match read_line_capped(r, cap)? {
             LineRead::Eof => break,
+            #[cfg(unix)]
+            LineRead::ShutdownBeforeRequest => break,
             LineRead::TooLarge => write_json(
                 w,
                 &rpc_err(&Value::Null, -32600, "JSON-RPC frame exceeds size limit"),
@@ -529,9 +537,10 @@ fn read_uds_line_shutdown<R: BufRead>(
             {
                 let shutting_down = shutdown.load(Ordering::Acquire);
                 let elapsed = idle_start.elapsed();
-                if (shutting_down && (raw.is_empty() || elapsed >= Duration::from_secs(2)))
-                    || elapsed >= idle_limit
-                {
+                if shutting_down && raw.is_empty() {
+                    return Ok(LineRead::ShutdownBeforeRequest);
+                }
+                if (shutting_down && elapsed >= Duration::from_secs(2)) || elapsed >= idle_limit {
                     return Ok(LineRead::Eof);
                 }
             }
@@ -633,6 +642,19 @@ fn spawn_uds_listener(
                                     Duration::from_secs(30),
                                 ) {
                                     Ok(LineRead::Eof) | Err(_) => break,
+                                    Ok(LineRead::ShutdownBeforeRequest) => {
+                                        let _ = write_json(
+                                            &mut w,
+                                            &mcp_err(
+                                                &Value::Null,
+                                                &Error::owner_unavailable(
+                                                    "owner shutting down before request",
+                                                    false,
+                                                ),
+                                            ),
+                                        );
+                                        break;
+                                    }
                                     Ok(LineRead::TooLarge) => {
                                         if write_json(
                                             &mut w,
@@ -693,6 +715,22 @@ fn spawn_uds_listener(
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     std::thread::sleep(Duration::from_millis(15));
                 }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::Interrupted
+                            | std::io::ErrorKind::ConnectionAborted
+                            | std::io::ErrorKind::ConnectionReset
+                    ) => {}
+                Err(e)
+                    if matches!(
+                        e.raw_os_error(),
+                        Some(libc_or_transient)
+                            if matches!(libc_or_transient, 24 | 23 | 105 | 12)
+                    ) || e.kind() == std::io::ErrorKind::OutOfMemory =>
+                {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
                 Err(_) => break,
             }
         }
@@ -728,6 +766,15 @@ fn handle_uds_frame(brain: &Brain, fwd: &UdsForwardRequest) -> Option<Value> {
             &Error::permission_denied("UDS forwarding is downgrade-only: ceiling must be 'remote'"),
         ));
     }
+    if fwd.durability != "barrier" && !brain.is_durable() {
+        return Some(mcp_err(
+            &id,
+            &Error::contract_mismatch(
+                "durability_mismatch",
+                "UDS owner runs durability=barrier (durable=false); refusing full_sync client without consent",
+            ),
+        ));
+    }
     handle_mcp_request(brain, CallerAccess::fail_closed_remote(), &fwd.rpc)
 }
 #[cfg(unix)]
@@ -735,7 +782,6 @@ struct PromotedOwner {
     // Field order guarantees _uds drains workers and unlinks .gbrain-owner.sock before brain drops .gbrain-owner.lock.
     _uds: UdsOwnerGuard,
     brain: Arc<Brain>,
-    shutdown: Arc<AtomicBool>,
 }
 #[cfg(unix)]
 enum ConnectOrPromote {
@@ -753,12 +799,11 @@ enum StartupOwner {
 fn promote_owner(dir: &Path, dur: DurabilityMode) -> Result<Option<PromotedOwner>, Error> {
     match Brain::open(dir, OpenOptions::default().with_durability(dur)) {
         Ok(brain) => {
-            let (b, sh) = (Arc::new(brain), Arc::new(AtomicBool::new(false)));
-            let guard = spawn_uds_listener(Arc::clone(&b), Arc::clone(&sh))?;
+            let b = Arc::new(brain);
+            let guard = spawn_uds_listener(Arc::clone(&b), Arc::new(AtomicBool::new(false)))?;
             Ok(Some(PromotedOwner {
                 _uds: guard,
                 brain: b,
-                shutdown: sh,
             }))
         }
         Err(e) if e.code() == "rust_store_locked" => Ok(None),
@@ -825,12 +870,26 @@ fn serve_as_uds_client<R: BufRead, W: Write>(
             ));
         }
     }
-    let res = feed_lines_recover(reader, MAX_STDIO_LINE_BYTES, writer, |line, wr| {
+    feed_lines_recover(reader, MAX_STDIO_LINE_BYTES, writer, |line, wr| {
         let Ok(rpc) = serde_json::from_str::<Value>(line) else {
             write_json(wr, &rpc_err(&Value::Null, -32700, "invalid JSON-RPC"))?;
             return Ok(true);
         };
+        let is_notif = rpc.get("id").is_none();
         let id = rpc.get("id").cloned().unwrap_or(Value::Null);
+        let emit_reply = |wr: &mut W, mut v: Value| -> Result<bool, Error> {
+            if is_notif {
+                return Ok(true);
+            }
+            if let Some(obj) = v.as_object_mut()
+                && obj.get("id").is_none_or(Value::is_null)
+                && !id.is_null()
+            {
+                obj.insert("id".into(), id.clone());
+            }
+            write_json(wr, &v)?;
+            Ok(true)
+        };
         if let Some(p) = &promoted {
             if let Some(v) = handle_mcp_request(&p.brain, CallerAccess::fail_closed_remote(), &rpc)
             {
@@ -850,14 +909,13 @@ fn serve_as_uds_client<R: BufRead, W: Write>(
                 return Ok(true);
             }
             ConnectOrPromote::Unavailable => {
-                write_json(
+                return emit_reply(
                     wr,
-                    &mcp_err(
+                    mcp_err(
                         &id,
                         &Error::owner_unavailable("owner socket unreachable before send", false),
                     ),
-                )?;
-                return Ok(true);
+                );
             }
         };
         let _ = sw.set_read_timeout(Some(Duration::from_secs(30)));
@@ -866,60 +924,55 @@ fn serve_as_uds_client<R: BufRead, W: Write>(
         let fwd = UdsForwardRequest {
             binary_version: env!("CARGO_PKG_VERSION").into(),
             ceiling: "remote".into(),
+            durability: if dur == DurabilityMode::Barrier {
+                "barrier".into()
+            } else {
+                "full_sync".into()
+            },
             rpc,
         };
         if write_json(&mut sw, &serde_json::to_value(fwd).unwrap_or(Value::Null)).is_err() {
-            write_json(
+            // Owner may have written a pre-sent retryable not_sent frame (reply_busy) before closing.
+            if let Ok(LineRead::Line(resp)) = read_line_capped(&mut sr, MAX_UDS_RESP_BYTES)
+                && let Ok(v) = serde_json::from_str::<Value>(resp.trim())
+                && !v.is_null()
+            {
+                return emit_reply(wr, v);
+            }
+            return emit_reply(
                 wr,
-                &mcp_err(
+                mcp_err(
                     &id,
                     &Error::owner_unavailable("owner socket write failed", true),
                 ),
-            )?;
-            return Ok(true);
+            );
         }
         match read_line_capped(&mut sr, MAX_UDS_RESP_BYTES) {
             Ok(LineRead::Line(resp)) => match serde_json::from_str::<Value>(resp.trim()) {
                 Ok(Value::Null) => Ok(true),
-                Ok(v) => {
-                    write_json(wr, &v)?;
-                    Ok(true)
-                }
-                Err(_) => {
-                    write_json(
-                        wr,
-                        &mcp_err(
-                            &id,
-                            &Error::owner_unavailable("corrupt owner socket response", true),
-                        ),
-                    )?;
-                    Ok(true)
-                }
+                Ok(v) => emit_reply(wr, v),
+                Err(_) => emit_reply(
+                    wr,
+                    mcp_err(
+                        &id,
+                        &Error::owner_unavailable("corrupt owner socket response", true),
+                    ),
+                ),
             },
-            Ok(LineRead::TooLarge) => {
-                write_json(
-                    wr,
-                    &mcp_err(
-                        &id,
-                        &Error::io("uds response", "owner response exceeded frame limit"),
-                    ),
-                )?;
-                Ok(true)
-            }
-            _ => {
-                write_json(
-                    wr,
-                    &mcp_err(
-                        &id,
-                        &Error::owner_unavailable("owner socket disconnected mid-request", true),
-                    ),
-                )?;
-                Ok(true)
-            }
+            Ok(LineRead::TooLarge) => emit_reply(
+                wr,
+                mcp_err(
+                    &id,
+                    &Error::io("uds response", "owner response exceeded frame limit"),
+                ),
+            ),
+            _ => emit_reply(
+                wr,
+                mcp_err(
+                    &id,
+                    &Error::owner_unavailable("owner socket disconnected mid-request", true),
+                ),
+            ),
         }
-    });
-    if let Some(p) = &promoted {
-        p.shutdown.store(true, Ordering::Release);
-    }
-    res
+    })
 }

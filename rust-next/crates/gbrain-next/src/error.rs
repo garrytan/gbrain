@@ -136,7 +136,7 @@ pub const ERROR_REGISTRY: &[ErrorRegistryEntry] = entries! {
     "rust_index_rebuilding" Unavailable 1 DEFAULT_REBUILD_MAX_RETRIES false "wait" [] => "Derived BM25 lexical index is rebuilding from store.redb." | "Wait retry_after_ms and retry the same query.";
     "rust_next_index_corrupt" HostOnly 1 0 false "report" [] => "Derived BM25 index failed verification and could not rebuild." | "Run gbrain-next doctor --json and inspect store integrity.";
     "rust_next_kernel_poisoned" HostOnly 1 0 false "report" [] => "Brain handle was poisoned after CommitError, fsync EIO, or panic." | "Close and reopen handle so the d33 recovery barrier runs.";
-    "rust_next_contract_mismatch" Unavailable 1 0 false "tell_user_to_run" ["binary_version_mismatch"] => "Schema digest or UDS owner binary_version mismatched caller." | "Restart the running gbrain-next serve owner process.";
+    "rust_next_contract_mismatch" Unavailable 1 0 false "tell_user_to_run" ["binary_version_mismatch", "durability_mismatch"] => "Schema digest or UDS owner binary_version/durability mismatched caller." | "Restart the running gbrain-next serve owner process.";
 };
 
 /// `lookup_error_code`.
