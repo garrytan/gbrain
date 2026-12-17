@@ -5,6 +5,18 @@ import { isAttendanceOriginPage, parseAttendanceEntry } from './attendance-extra
 import { followRetirement, isRetiredPageFrontmatter } from './entities/resolve.ts';
 import { exactSlugCandidates } from './exact-slug-candidates.ts';
 import { parseQualifiedFrontmatterTarget } from './qualified-link-target.ts';
+import {
+  getCode,
+  getMessage,
+  isConnectionLoss,
+  isConnectTimeoutError,
+  isFilesystemError,
+  isNonConnectionSqlstate,
+  isRetryableConnError,
+  isServerRefusingConnections,
+  isVanishedSocketError,
+  quotesPath,
+} from './retry-matcher.ts';
 import { slugifyPath, slugifySegment } from './sync.ts';
 import { isMissingSchemaObject, normalizeSlug } from './utils.ts';
 
@@ -28,10 +40,43 @@ function metadata({ slug, source_id, title, type, frontmatter }: LinkTargetPageM
   return { slug, source_id, title, type, frontmatter: normalizeFrontmatter(frontmatter) };
 }
 
+function isInterruptedLinkReadError(candidate: unknown): boolean {
+  const err = candidate as { code?: unknown; name?: unknown } | null;
+  if (
+    err?.code === 'preparation_deadline'
+    || err?.code === 'read_deadline'
+    || err?.name === 'AbortError'
+    || err?.name === 'PreparationDeadlineError'
+    || err?.name === 'ReadDeadlineError'
+  ) {
+    return true;
+  }
+  if (
+    isConnectionLoss(candidate)
+    || isRetryableConnError(candidate)
+    || isServerRefusingConnections(candidate)
+    || isVanishedSocketError(candidate)
+    || isConnectTimeoutError(candidate)
+  ) {
+    return true;
+  }
+  const code = getCode(candidate);
+  if (code === 'EAI_AGAIN') return true;
+  if (!isFilesystemError(candidate) && !isNonConnectionSqlstate(code)) {
+    const msg = getMessage(candidate);
+    if (!quotesPath(msg) && /\bEAI_AGAIN\b/i.test(msg)) return true;
+  }
+  return false;
+}
+
 export function rethrowInterruptedLinkRead(error: unknown) {
-  const err = error as { code?: string; name?: string } | null;
-  if (err?.code === 'preparation_deadline' || err?.code === 'read_deadline' || err?.name === 'AbortError'
-    || err?.name === 'PreparationDeadlineError' || err?.name === 'ReadDeadlineError') throw error;
+  let current: unknown = error;
+  const seen = new Set<unknown>();
+  for (let depth = 0; depth < 5 && current != null && !seen.has(current); depth++) {
+    seen.add(current);
+    if (isInterruptedLinkReadError(current)) throw error;
+    current = typeof current === 'object' ? (current as { cause?: unknown }).cause : undefined;
+  }
 }
 
 function isUnsupportedBatchMetadataError(error: unknown): boolean {

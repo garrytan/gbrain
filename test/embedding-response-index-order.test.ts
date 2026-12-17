@@ -1,0 +1,444 @@
+/**
+ * #12106: Embedding responses carrying data[].index must be reordered into input
+ * order per provider request before dimension checks and storage, across native
+ * OpenAI, OpenAI-compatible (including base64 Voyage/Perplexity shims), Voyage
+ * multimodal, and OpenAI-compatible multimodal paths. Malformed, out-of-range,
+ * non-integer, missing-slot, or duplicate numeric index values must fail loudly.
+ * Positional fallback applies ONLY when index is genuinely omitted.
+ */
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import {
+  configureGateway,
+  embed,
+  embedMultimodal,
+  resetGateway,
+  __setEmbedTransportForTests,
+} from '../src/core/ai/gateway.ts';
+import { AIConfigError } from '../src/core/ai/errors.ts';
+
+type Responder = (req: Request, body: any) => Response | Promise<Response>;
+
+function vecFor(tag: number, dims: number): number[] {
+  const out = new Array<number>(dims).fill(0);
+  out[0] = 1;
+  out[1] = tag;
+  return out;
+}
+
+function encodeFloat32Base64(nums: number[]): string {
+  const arr = new Float32Array(nums);
+  return Buffer.from(arr.buffer, arr.byteOffset, arr.byteLength).toString('base64');
+}
+
+function encodeInt8Base64(nums: number[]): string {
+  const arr = new Int8Array(nums);
+  return Buffer.from(arr.buffer, arr.byteOffset, arr.byteLength).toString('base64');
+}
+
+describe('embedding response data[].index ordering (#12106)', () => {
+  let server: ReturnType<typeof Bun.serve>;
+  let baseUrl: string;
+  let responder: Responder | null = null;
+  let requestCount = 0;
+
+  beforeAll(() => {
+    server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(req) {
+        requestCount++;
+        const body = await req.json().catch(() => null);
+        if (!responder) return new Response('no responder', { status: 500 });
+        return responder(req, body);
+      },
+    });
+    baseUrl = `http://127.0.0.1:${server.port}/v1`;
+  });
+
+  afterAll(() => {
+    server.stop(true);
+    resetGateway();
+    __setEmbedTransportForTests(null);
+  });
+
+  beforeEach(() => {
+    responder = null;
+    requestCount = 0;
+    resetGateway();
+    __setEmbedTransportForTests(null);
+  });
+
+  afterEach(() => {
+    resetGateway();
+  });
+
+  test('native OpenAI: out-of-order data[].index is reordered into input order', async () => {
+    const dims = 4;
+    configureGateway({
+      embedding_model: 'openai:text-embedding-3-small',
+      embedding_dimensions: dims,
+      env: { OPENAI_API_KEY: 'test-openai-key', OPENAI_BASE_URL: baseUrl },
+      base_urls: { openai: baseUrl },
+    });
+
+    const inputs = ['alpha-chunk', 'beta-chunk', 'gamma-chunk', 'delta-chunk'];
+    responder = (_req, body) => {
+      expect(body.input).toEqual(inputs);
+      // Return rows in shuffled order: 2, 0, 3, 1
+      const order = [2, 0, 3, 1];
+      return new Response(JSON.stringify({
+        object: 'list',
+        model: body.model,
+        data: order.map(idx => ({ object: 'embedding', index: idx, embedding: vecFor(idx + 1, dims) })),
+        usage: { prompt_tokens: 12, total_tokens: 12 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+
+    const vectors = await embed(inputs, { maxRetries: 0 });
+    expect(vectors).toHaveLength(inputs.length);
+    for (let i = 0; i < inputs.length; i++) {
+      expect(vectors[i]![1]).toBeCloseTo(i + 1, 5);
+    }
+  });
+
+  test('OpenAI-compatible (litellm): reverse-order data[].index is reordered accurately', async () => {
+    const dims = 4;
+    configureGateway({
+      embedding_model: 'litellm:text-embedding-3-small',
+      embedding_dimensions: dims,
+      env: { LITELLM_API_KEY: 'test-litellm-key', LITELLM_BASE_URL: baseUrl },
+      base_urls: { litellm: baseUrl },
+    });
+
+    const inputs = ['chunk-0', 'chunk-1', 'chunk-2'];
+    responder = (_req, body) => {
+      const order = [2, 1, 0];
+      return new Response(JSON.stringify({
+        object: 'list',
+        model: body.model,
+        data: order.map(idx => ({ object: 'embedding', index: idx, embedding: vecFor((idx + 1) * 10, dims) })),
+        usage: { prompt_tokens: 9, total_tokens: 9 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+
+    const vectors = await embed(inputs, { maxRetries: 0 });
+    expect(vectors.map(v => Math.round(v[1]!))).toEqual([10, 20, 30]);
+  });
+
+  test('OpenAI-compatible (voyage base64 float32): decodes AND reorders out-of-order data[].index', async () => {
+    const dims = 1024;
+    configureGateway({
+      embedding_model: 'voyage:voyage-4',
+      embedding_dimensions: dims,
+      env: { VOYAGE_API_KEY: 'test-voyage-key' },
+      base_urls: { voyage: baseUrl },
+    });
+
+    const inputs = ['doc-a', 'doc-b', 'doc-c'];
+    responder = (_req, body) => {
+      expect(body.encoding_format).toBe('base64');
+      const order = [1, 2, 0];
+      return new Response(JSON.stringify({
+        object: 'list',
+        model: body.model,
+        data: order.map(idx => ({
+          object: 'embedding',
+          index: idx,
+          embedding: encodeFloat32Base64(vecFor((idx + 1) * 7, dims)),
+        })),
+        usage: { total_tokens: 15 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+
+    const vectors = await embed(inputs, { maxRetries: 0 });
+    expect(vectors.map(v => Math.round(v[1]!))).toEqual([7, 14, 21]);
+  });
+
+  test('OpenAI-compatible (perplexity base64 int8): decodes AND reorders out-of-order data[].index', async () => {
+    const dims = 1024;
+    configureGateway({
+      embedding_model: 'perplexity:pplx-embed-v1-0.6b',
+      embedding_dimensions: dims,
+      env: { PERPLEXITY_API_KEY: 'test-pplx-key' },
+      base_urls: { perplexity: baseUrl },
+    });
+
+    const inputs = ['p-0', 'p-1', 'p-2'];
+    responder = (_req, body) => {
+      expect(body.encoding_format).toBe('base64_int8');
+      const order = [2, 0, 1];
+      return new Response(JSON.stringify({
+        object: 'list',
+        model: body.model,
+        data: order.map(idx => ({
+          object: 'embedding',
+          index: idx,
+          embedding: encodeInt8Base64(vecFor((idx + 1) * 5, dims)),
+        })),
+        usage: { total_tokens: 15 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+
+    const vectors = await embed(inputs, { maxRetries: 0 });
+    expect(vectors.map(v => Math.round(v[1]!))).toEqual([5, 10, 15]);
+  });
+
+  test('omitted data[].index preserves positional fallback on OpenAI and OpenAI-compatible', async () => {
+    const dims = 4;
+    const configs: Array<{ embedding_model: string; embedding_dimensions: number; env: Record<string, string>; base_urls: Record<string, string> }> = [
+      {
+        embedding_model: 'openai:text-embedding-3-small',
+        embedding_dimensions: dims,
+        env: { OPENAI_API_KEY: 'test-openai-key', OPENAI_BASE_URL: baseUrl },
+        base_urls: { openai: baseUrl },
+      },
+      {
+        embedding_model: 'litellm:text-embedding-3-small',
+        embedding_dimensions: dims,
+        env: { LITELLM_API_KEY: 'test-litellm-key', LITELLM_BASE_URL: baseUrl },
+        base_urls: { litellm: baseUrl },
+      },
+    ];
+    for (const cfg of configs) {
+      resetGateway();
+      configureGateway(cfg);
+      responder = (_req, body) =>
+        new Response(JSON.stringify({
+          object: 'list',
+          model: body.model,
+          data: [
+            { object: 'embedding', embedding: vecFor(11, dims) },
+            { object: 'embedding', embedding: vecFor(22, dims) },
+          ],
+          usage: { prompt_tokens: 6, total_tokens: 6 },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+      const vectors = await embed(['first', 'second'], { maxRetries: 0 });
+      expect(vectors.map(v => Math.round(v[1]!))).toEqual([11, 22]);
+    }
+  });
+
+  const MALFORMED_CASES: Array<[string, (dims: number) => unknown[]]> = [
+    ['duplicate numeric index', dims => [
+      { index: 0, embedding: vecFor(1, dims) },
+      { index: 0, embedding: vecFor(2, dims) },
+    ]],
+    ['out-of-range positive index', dims => [
+      { index: 0, embedding: vecFor(1, dims) },
+      { index: 2, embedding: vecFor(2, dims) },
+    ]],
+    ['out-of-range negative index', dims => [
+      { index: -1, embedding: vecFor(1, dims) },
+      { index: 0, embedding: vecFor(2, dims) },
+    ]],
+    ['non-integer float index', dims => [
+      { index: 0.5, embedding: vecFor(1, dims) },
+      { index: 1, embedding: vecFor(2, dims) },
+    ]],
+    ['string index', dims => [
+      { index: '0', embedding: vecFor(1, dims) },
+      { index: '1', embedding: vecFor(2, dims) },
+    ]],
+    ['null index (malformed, not omitted)', dims => [
+      { index: null, embedding: vecFor(1, dims) },
+      { index: null, embedding: vecFor(2, dims) },
+    ]],
+    ['partial/missing index slot', dims => [
+      { index: 1, embedding: vecFor(2, dims) },
+      { embedding: vecFor(1, dims) },
+    ]],
+  ];
+
+  for (const [label, makeData] of MALFORMED_CASES) {
+    test(`native OpenAI fails loudly on ${label}`, async () => {
+      const dims = 4;
+      configureGateway({
+        embedding_model: 'openai:text-embedding-3-small',
+        embedding_dimensions: dims,
+        env: { OPENAI_API_KEY: 'test-openai-key', OPENAI_BASE_URL: baseUrl },
+        base_urls: { openai: baseUrl },
+      });
+      responder = (_req, body) =>
+        new Response(JSON.stringify({
+          object: 'list',
+          model: body.model,
+          data: makeData(dims),
+          usage: { prompt_tokens: 6, total_tokens: 6 },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+      let caught: unknown;
+      try {
+        await embed(['a', 'b'], { maxRetries: 2 });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(AIConfigError);
+      // Must fail immediately without burning retries on malformed index.
+      expect(requestCount).toBe(1);
+    });
+
+    test(`OpenAI-compatible fails loudly on ${label}`, async () => {
+      const dims = 4;
+      configureGateway({
+        embedding_model: 'litellm:text-embedding-3-small',
+        embedding_dimensions: dims,
+        env: { LITELLM_API_KEY: 'test-litellm-key', LITELLM_BASE_URL: baseUrl },
+        base_urls: { litellm: baseUrl },
+      });
+      responder = (_req, body) =>
+        new Response(JSON.stringify({
+          object: 'list',
+          model: body.model,
+          data: makeData(dims),
+          usage: { prompt_tokens: 6, total_tokens: 6 },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+      let caught: unknown;
+      try {
+        await embed(['a', 'b'], { maxRetries: 2 });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(AIConfigError);
+      expect(requestCount).toBe(1);
+    });
+  }
+
+  test('Voyage multimodal: out-of-order data[].index is reordered per batch', async () => {
+    configureGateway({
+      embedding_model: 'voyage:voyage-multimodal-3',
+      embedding_dimensions: 1024,
+      env: { VOYAGE_API_KEY: 'test-voyage-key' },
+      base_urls: { voyage: baseUrl },
+    });
+
+    const inputs = [
+      { kind: 'text' as const, text: 'item-0' },
+      { kind: 'text' as const, text: 'item-1' },
+      { kind: 'text' as const, text: 'item-2' },
+    ];
+    responder = (req, body) => {
+      expect(req.url).toContain('/multimodalembeddings');
+      expect(body.inputs).toHaveLength(3);
+      const order = [2, 0, 1];
+      return new Response(JSON.stringify({
+        model: 'voyage-multimodal-3',
+        data: order.map(idx => ({ index: idx, embedding: vecFor((idx + 1) * 3, 1024) })),
+        usage: { total_tokens: 30 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+
+    const vectors = await embedMultimodal(inputs);
+    expect(vectors.map(v => Math.round(v[1]!))).toEqual([3, 6, 9]);
+  });
+
+  test('Voyage multimodal: omitted data[].index preserves positional fallback', async () => {
+    configureGateway({
+      embedding_model: 'voyage:voyage-multimodal-3',
+      embedding_dimensions: 1024,
+      env: { VOYAGE_API_KEY: 'test-voyage-key' },
+      base_urls: { voyage: baseUrl },
+    });
+
+    responder = () =>
+      new Response(JSON.stringify({
+        model: 'voyage-multimodal-3',
+        data: [
+          { embedding: vecFor(4, 1024) },
+          { embedding: vecFor(8, 1024) },
+        ],
+        usage: { total_tokens: 20 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+    const vectors = await embedMultimodal([
+      { kind: 'text', text: 'first' },
+      { kind: 'text', text: 'second' },
+    ]);
+    expect(vectors.map(v => Math.round(v[1]!))).toEqual([4, 8]);
+  });
+
+  for (const [label, makeData] of MALFORMED_CASES) {
+    test(`Voyage multimodal fails loudly on ${label}`, async () => {
+      configureGateway({
+        embedding_model: 'voyage:voyage-multimodal-3',
+        embedding_dimensions: 1024,
+        env: { VOYAGE_API_KEY: 'test-voyage-key' },
+        base_urls: { voyage: baseUrl },
+      });
+
+      responder = () =>
+        new Response(JSON.stringify({
+          model: 'voyage-multimodal-3',
+          data: makeData(1024),
+          usage: { total_tokens: 20 },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+      let caught: unknown;
+      try {
+        await embedMultimodal([
+          { kind: 'text', text: 'a' },
+          { kind: 'text', text: 'b' },
+        ]);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(AIConfigError);
+    });
+  }
+
+  test('Voyage multimodal across multiple batches (>32 inputs): reorders each batch independently by data[].index', async () => {
+    configureGateway({
+      embedding_model: 'voyage:voyage-multimodal-3',
+      embedding_dimensions: 1024,
+      env: { VOYAGE_API_KEY: 'test-voyage-key' },
+      base_urls: { voyage: baseUrl },
+    });
+
+    const inputs = Array.from({ length: 35 }, (_, i) => ({ kind: 'text' as const, text: `item-${i}` }));
+    let offset = 0;
+    responder = (_req, body) => {
+      const batchLen = body.inputs.length;
+      const batchBase = offset;
+      offset += batchLen;
+      // Return every batch in reverse order with local 0..batchLen-1 indices.
+      const data = Array.from({ length: batchLen }, (_, pos) => {
+        const idx = batchLen - 1 - pos;
+        return { index: idx, embedding: vecFor(batchBase + idx + 1, 1024) };
+      });
+      return new Response(JSON.stringify({
+        model: 'voyage-multimodal-3',
+        data,
+        usage: { total_tokens: batchLen * 5 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+
+    const vectors = await embedMultimodal(inputs);
+    expect(requestCount).toBe(2);
+    expect(vectors).toHaveLength(35);
+    for (let i = 0; i < 35; i++) {
+      expect(Math.round(vectors[i]![1]!)).toBe(i + 1);
+    }
+  });
+
+  test('OpenAI-compatible multimodal fails loudly on out-of-range index', async () => {
+    configureGateway({
+      embedding_model: 'litellm:gpt-4o-multimodal',
+      embedding_dimensions: 1024,
+      env: { LITELLM_API_KEY: 'test-litellm-key', LITELLM_BASE_URL: baseUrl },
+      base_urls: { litellm: baseUrl },
+    });
+
+    responder = () =>
+      new Response(JSON.stringify({
+        data: [{ index: 1, embedding: vecFor(1, 1024) }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+    let caught: unknown;
+    try {
+      await embedMultimodal([{ kind: 'text', text: 'only-one' }]);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(AIConfigError);
+  });
+});

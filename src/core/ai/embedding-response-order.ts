@@ -1,0 +1,106 @@
+import { AIConfigError } from './errors.ts';
+
+/**
+ * Reorder OpenAI-shaped embedding response rows by `data[].index` into input
+ * order per provider request (#12106). Fails loudly on malformed, out-of-range,
+ * non-integer, missing-slot, or duplicate numeric `index` values; preserves
+ * positional fallback only when `index` is genuinely omitted across all rows.
+ */
+export function orderEmbeddingRowsByIndex<T>(
+  rows: readonly T[],
+  expectedCount: number,
+  context: string,
+): { rows: T[]; reordered: boolean } {
+  if (rows.length !== expectedCount) {
+    throw new AIConfigError(
+      `${context} returned ${rows.length} embedding(s) for ${expectedCount} input(s).`,
+      `Retry the import after checking provider health; partial embedding responses are not safe to index.`,
+    );
+  }
+  let indexedCount = 0;
+  for (const row of rows) {
+    if (row !== null && typeof row === 'object' && 'index' in row && (row as { index?: unknown }).index !== undefined) {
+      indexedCount++;
+    }
+  }
+  if (indexedCount === 0) {
+    return { rows: [...rows], reordered: false };
+  }
+  if (indexedCount !== rows.length) {
+    throw new AIConfigError(
+      `${context} returned embedding rows with mixed/missing data[].index values (${indexedCount}/${rows.length} indexed).`,
+      `Check provider or proxy health; refusing to guess embedding alignment when data[].index is incomplete.`,
+    );
+  }
+  const ordered: Array<T | undefined> = new Array(expectedCount);
+  let reordered = false;
+  for (let pos = 0; pos < rows.length; pos++) {
+    const row = rows[pos]!;
+    const rawIndex = (row as { index?: unknown }).index;
+    if (typeof rawIndex !== 'number' || !Number.isInteger(rawIndex) || rawIndex < 0 || rawIndex >= expectedCount) {
+      throw new AIConfigError(
+        `${context} returned invalid data[${pos}].index (${String(rawIndex)}) for ${expectedCount} input(s).`,
+        `Check provider or proxy health; refusing to align embeddings with malformed or out-of-range data[].index.`,
+      );
+    }
+    if (ordered[rawIndex] !== undefined) {
+      throw new AIConfigError(
+        `${context} returned duplicate data[].index ${rawIndex} for ${expectedCount} input(s).`,
+        `Check provider or proxy health; refusing to align embeddings with duplicate data[].index.`,
+      );
+    }
+    if (rawIndex !== pos) reordered = true;
+    ordered[rawIndex] = row;
+  }
+  if (ordered.some(row => row === undefined)) {
+    throw new AIConfigError(
+      `${context} returned incomplete data[].index slots for ${expectedCount} input(s).`,
+      `Check provider or proxy health; refusing to align embeddings with missing data[].index slots.`,
+    );
+  }
+  return { rows: ordered as T[], reordered };
+}
+
+export function wrapEmbeddingResponseOrderFetch(baseFetch?: typeof fetch): typeof fetch {
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    let expectedCount: number | undefined;
+    if (typeof init?.body === 'string') {
+      try {
+        const reqBody = JSON.parse(init.body);
+        if (reqBody && typeof reqBody === 'object') {
+          if (Array.isArray(reqBody.input)) expectedCount = reqBody.input.length;
+          else if (typeof reqBody.input === 'string') expectedCount = 1;
+        }
+      } catch {
+        // Non-JSON request body; validate index bounds against returned data length.
+      }
+    }
+
+    const resp = await (baseFetch ? baseFetch(input as any, init as any) : fetch(input as any, init as any));
+    if (!resp.ok) return resp;
+
+    let json: unknown;
+    try {
+      json = await resp.clone().json();
+    } catch {
+      return resp;
+    }
+    if (!json || typeof json !== 'object' || !Array.isArray((json as { data?: unknown }).data)) {
+      return resp;
+    }
+
+    const data = (json as { data: unknown[] }).data;
+    const targetCount = expectedCount ?? data.length;
+    const { rows: ordered, reordered } = orderEmbeddingRowsByIndex(data, targetCount, 'Embedding provider');
+    if (!reordered) return resp;
+
+    const headers = new Headers(resp.headers);
+    headers.delete('content-length');
+    headers.delete('content-encoding');
+    return new Response(JSON.stringify({ ...(json as Record<string, unknown>), data: ordered }), {
+      status: resp.status,
+      statusText: resp.statusText,
+      headers,
+    });
+  }) as unknown as typeof fetch;
+}

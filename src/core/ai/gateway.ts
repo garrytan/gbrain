@@ -81,6 +81,7 @@ import type { GBrainConfig } from '../config.ts';
 import { mergedProviderEnv } from './provider-env.ts';
 import { redactProviderKeys } from './key-redact.ts';
 import { applyVoyageOutputDimension, embeddingDimMismatchError } from './voyage-gateway.ts';
+import { orderEmbeddingRowsByIndex, wrapEmbeddingResponseOrderFetch } from './embedding-response-order.ts';
 import { reportEmbeddingAuthFailure } from './key-warnings.ts';
 import { buildGatewayConfig, foldNativeBaseUrlsFromFilePlane } from './build-gateway-config.ts';
 import { invokeAI, sdkInvocationUsage, responseInvocationUsage, hasAIInvocationGuard, isAIInvocationPolicyError } from './invocation-guard.ts';
@@ -1492,7 +1493,7 @@ function instantiateEmbedding(recipe: Recipe, modelId: string, cfg: AIGatewayCon
         `OpenAI embedding requires OPENAI_API_KEY.`,
         recipe.setup_hint,
       );
-      const client = createOpenAI({ apiKey, ...(baseURL ? { baseURL } : {}) });
+      const client = createOpenAI({ apiKey, ...(baseURL ? { baseURL } : {}), fetch: wrapEmbeddingResponseOrderFetch() });
       // AI SDK v6: use .textEmbeddingModel() for embeddings
       return (client as any).textEmbeddingModel
         ? (client as any).textEmbeddingModel(modelId)
@@ -1533,22 +1534,8 @@ function instantiateEmbedding(recipe: Recipe, modelId: string, cfg: AIGatewayCon
       // asymmetric models there too (#1400) — a strict pass-through when no
       // input_type was threaded, so symmetric deployments see zero wire
       // change.
-      const fetchWrapper =
-        compat.fetch ??
-        (recipe.id === 'voyage'
-          ? voyageCompatFetch
-
-          : recipe.id === 'nvidia'
-          ? nvidiaCompatFetch
-          : recipe.id === 'perplexity'
-          ? perplexityCompatFetch
-          : openAICompatAsymmetricFetch);
-      const client = createOpenAICompatible({
-        name: recipe.id,
-        baseURL: compat.baseURL,
-        ...(fetchWrapper ? { fetch: fetchWrapper } : {}),
-        ...auth,
-      });
+      const fetchWrapper = wrapEmbeddingResponseOrderFetch(compat.fetch ?? (recipe.id === 'voyage' ? voyageCompatFetch : recipe.id === 'nvidia' ? nvidiaCompatFetch : recipe.id === 'perplexity' ? perplexityCompatFetch : openAICompatAsymmetricFetch));
+      const client = createOpenAICompatible({ name: recipe.id, baseURL: compat.baseURL, fetch: fetchWrapper, ...auth });
       return client.textEmbeddingModel(modelId);
     }
     default:
@@ -2071,9 +2058,9 @@ async function embedMultimodalUnmetered(
       );
     }
 
-    let parsedBody: { data?: Array<{ embedding: number[] }>; usage?: { total_tokens?: unknown } };
+    let parsedBody: { data?: Array<{ embedding: number[]; index?: unknown }>; usage?: { total_tokens?: unknown } };
     try {
-      parsedBody = (await res.json()) as { data?: Array<{ embedding: number[] }>; usage?: { total_tokens?: unknown } };
+      parsedBody = (await res.json()) as { data?: Array<{ embedding: number[]; index?: unknown }>; usage?: { total_tokens?: unknown } };
     } catch (err) {
       throw new AITransientError(
         `Voyage multimodal returned malformed JSON: ${err instanceof Error ? err.message : String(err)}.`,
@@ -2085,10 +2072,10 @@ async function embedMultimodalUnmetered(
       );
     }
 
-    for (const row of parsedBody.data) {
-      if (!Array.isArray(row.embedding) || row.embedding.length !== targetDims) {
+    for (const row of orderEmbeddingRowsByIndex(parsedBody.data, batch.length, 'Voyage multimodal').rows) {
+      if (!row || !Array.isArray(row.embedding) || row.embedding.length !== targetDims) {
         throw new AIConfigError(
-          `Voyage multimodal returned ${row.embedding?.length ?? 0}-dim vector; expected ${targetDims}.`,
+          `Voyage multimodal returned ${row?.embedding?.length ?? 0}-dim vector; expected ${targetDims}.`,
           `Voyage multimodal-3 is fixed at 1024 dims. Brain primary embedding dim is ${expected} ` +
           `(used by the text path). Image vectors land in content_chunks.embedding_image (1024).`,
         );
@@ -2225,22 +2212,21 @@ async function embedMultimodalOpenAICompat(
       );
     }
 
-    let parsedBody: { data?: Array<{ embedding: number[] }> };
+    let parsedBody: { data?: Array<{ embedding: number[]; index?: unknown }> };
     try {
-      parsedBody = (await res.json()) as { data?: Array<{ embedding: number[] }> };
+      parsedBody = (await res.json()) as { data?: Array<{ embedding: number[]; index?: unknown }> };
     } catch (err) {
       throw new AITransientError(
         `${recipe.name} multimodal returned malformed JSON: ${err instanceof Error ? err.message : String(err)}.`,
       );
     }
-    if (!parsedBody.data || !Array.isArray(parsedBody.data) || parsedBody.data.length < 1) {
-      throw new AITransientError(
-        `${recipe.name} multimodal returned no embeddings (expected 1).`,
-      );
+    if (!parsedBody.data || !Array.isArray(parsedBody.data) || parsedBody.data.length !== 1) {
+      const msg = Array.isArray(parsedBody.data) && parsedBody.data.length > 1 ? `returned ${parsedBody.data.length} embeddings (expected 1).` : 'returned no embeddings (expected 1).';
+      throw new AITransientError(`${recipe.name} multimodal ${msg}`);
     }
 
-    const row = parsedBody.data[0];
-    if (!Array.isArray(row.embedding)) {
+    const [row] = orderEmbeddingRowsByIndex(parsedBody.data, 1, `${recipe.name} multimodal`).rows;
+    if (!row || !Array.isArray(row.embedding)) {
       throw new AITransientError(
         `${recipe.name} multimodal returned non-array embedding payload.`,
       );
