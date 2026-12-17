@@ -14,9 +14,11 @@ import type { BrainEngine } from '../engine.ts';
 import type { Action } from '../agent-output.ts';
 import { embeddingsDisabled } from '../embedding-disabled.ts';
 import { embeddingStateFix, DELETED_PAGE_PURGE_WINDOW_HOURS, type EmbeddingState, type EmbeddingStateRow } from '../embedding-state.ts';
+import { redactConnectionInfo } from '../audit/redact-connection-info.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { ReadDeadlineError } from '../read-deadline.ts';
-import { deadlineFailure } from '../statement-deadline.ts';
+import { requestSignal } from '../request-signal.ts';
+import { StatementDeadlineError, currentStatementDeadline } from '../statement-deadline.ts';
+import { redactUrlsInText } from '../url-redact.ts';
 import { readFreshnessTarget } from './sync-freshness.ts';
 
 export const LANDING_WINDOW_HOURS = 24;
@@ -72,8 +74,9 @@ export async function readLandingGaps(engine: BrainEngine, sourceId: string, opt
     rows = live.size ? await engine.listEmbeddingStateRows({ sourceIds: [sourceId], slugs: [...live], states, limit: live.size * states.length, purgeWindowHours: DELETED_PAGE_PURGE_WINDOW_HOURS }) : [];
   } catch (error) {
     rethrowCapabilityRefusal(error);
-    if (deadlineFailure(error) || error instanceof ReadDeadlineError) throw error;
-    return { status: 'unknown', reason: `landing measurement could not be read: ${error instanceof Error ? error.message.slice(0, 120) : String(error)}` };
+    if (error instanceof StatementDeadlineError || currentStatementDeadline()?.expired || requestSignal()?.aborted) throw error;
+    const detail = redactConnectionInfo(redactUrlsInText(error instanceof Error ? error.message : String(error))).slice(0, 120);
+    return { status: 'unknown', reason: `landing measurement could not be read: ${detail}` };
   }
   const worst = new Map<string, EmbeddingState>();
   for (const row of rows) { const prior = worst.get(row.slug); if (!prior || ORDER.indexOf(row.state) < ORDER.indexOf(prior)) worst.set(row.slug, row.state); }

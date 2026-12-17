@@ -98,6 +98,7 @@ test('doctor retains the passing connection verdict and reports sync_landing_gap
 
   await engine.setConfig('sync.freshness_target_seconds', '0.001');
   const realList = engine.listEmbeddingStateRows.bind(engine);
+  const realExec = engine.executeRaw.bind(engine);
   try {
     engine.listEmbeddingStateRows = async () => { throw new Error('permission denied for table embedding_budget'); };
     const refused = await runOnly();
@@ -105,8 +106,25 @@ test('doctor retains the passing connection verdict and reports sync_landing_gap
     const unknown = refused.find((c) => c.name === 'sync_landing_gaps');
     expect(unknown).toMatchObject({ name: 'sync_landing_gaps', status: 'ok', severity: 'info', readiness_state: 'unknown' });
     expect(unknown?.message).toContain('permission denied for table embedding_budget');
+
+    engine.listEmbeddingStateRows = async () => { throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }); };
+    const timedOut = await runOnly();
+    expect(timedOut.find((c) => c.name === 'connection')).toMatchObject({ name: 'connection', status: 'ok' });
+    expect(timedOut.find((c) => c.name === 'sync_landing_gaps')).toMatchObject({ name: 'sync_landing_gaps', status: 'ok', severity: 'info', readiness_state: 'unknown' });
+
+    engine.listEmbeddingStateRows = realList;
+    engine.executeRaw = ((sql: string, params?: unknown[], opts?: unknown) => {
+      if (sql.includes('FROM sources s WHERE s.archived')) return Promise.reject(new Error('permission denied for table persistence_source_bindings'));
+      return realExec(sql, params, opts as never);
+    }) as typeof engine.executeRaw;
+    const sourcesDenied = await runOnly();
+    expect(sourcesDenied.find((c) => c.name === 'connection')).toMatchObject({ name: 'connection', status: 'ok' });
+    const deniedCheck = sourcesDenied.find((c) => c.name === 'sync_landing_gaps');
+    expect(deniedCheck).toMatchObject({ name: 'sync_landing_gaps', status: 'warn', details: { health: 'unknown' }, fix: { argv: ['gbrain', 'db-repair'] } });
+    expect(deniedCheck?.message).toContain('permission denied for table persistence_source_bindings');
   } finally {
     engine.listEmbeddingStateRows = realList;
+    engine.executeRaw = realExec;
   }
 
   const restored = await runOnly();
