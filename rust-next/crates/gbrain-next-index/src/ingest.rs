@@ -20,6 +20,8 @@ use gbrain_next_storage::{
     PolicyKey, SectionSpan, SourceManifestRow, WriteBatch, WriteOp, normalize_sections,
 };
 
+use sha2::{Digest, Sha256};
+
 use crate::engine::LexicalIndex;
 use crate::error::IndexError;
 use crate::tokenize::{count_cjk_aware_words, normalize_nfc, tokenize_text};
@@ -205,23 +207,8 @@ pub fn ingest_markdown_dir(
         .default_policy
         .clone()
         .unwrap_or_else(|| PolicyKey::public_world(src.clone()));
-    let (max_f, max_b) = (((MAX_BATCH_OPS - 4) / 2).max(1), (MAX_BATCH_BYTES * 3) / 4);
-    let (mut batches, mut cur, mut cur_b) = (Vec::new(), Vec::new(), 0_usize);
-    for (rel, abs) in files {
-        let est = fs::metadata(&abs).map_or(1024, |m| {
-            (m.len() as usize).min(opts.max_file_bytes) * 2 + 2048
-        });
-        if !cur.is_empty() && (cur.len() >= max_f || cur_b + est >= max_b) {
-            batches.push(std::mem::take(&mut cur));
-            cur_b = 0;
-        }
-        cur_b += est;
-        cur.push((rel, abs));
-    }
-    if !cur.is_empty() || batches.is_empty() {
-        batches.push(cur);
-    }
-    let expected_batches = batches.len() as u32;
+    let _ = RequestId::new(format!("ingest-{}-{}", opts.run_id.as_str(), files.len()))?;
+    let (max_ops, max_b) = (MAX_BATCH_OPS - 2, (MAX_BATCH_BYTES * 3) / 4);
     let _ingest_guard = index.lock_ingest();
     let (top_page, top_chunk, mut existing) = index.inspect_ingest_state(&src)?;
     let (mut seen, mut next_p, mut next_c) = (
@@ -241,83 +228,126 @@ pub fn ingest_markdown_dir(
             detail,
         }))
     };
-    for (bi, bfiles) in batches.into_iter().enumerate() {
-        let (mut batch_ops, item_count) = (
-            Vec::with_capacity(bfiles.len() * 2 + 2),
-            bfiles.len() as u32,
-        );
-        if bi == 0 {
-            batch_ops.push(WriteOp::UpdateSourceManifest(SourceManifestRow {
-                source_id: src.clone(),
-                expected_docs,
-                updated_at_us: ts,
-            }));
-        }
-        for (rel, abs) in bfiles {
-            let doc_id = SafeText::new(&rel)?;
-            let parsed = load_and_parse(&rel, &abs, &src, &base_pol, opts, ts);
-            let (body, p) = match parsed {
-                Ok(v) if seen.insert(v.1.slug.as_str().to_owned()) => v,
-                Ok(_) => {
+    let mut packed: Vec<(Vec<WriteOp>, u32)> = Vec::new();
+    let (mut cur_ops, mut cur_items, mut cur_b) = (Vec::new(), 0_u32, 0_usize);
+    for (rel, abs) in files {
+        let doc_id = SafeText::new(&rel)?;
+        let parsed = load_and_parse(&rel, &abs, &src, &base_pol, opts, ts);
+        let (op_pair, est_b) = match parsed {
+            Ok((body, p)) if seen.insert(p.slug.as_str().to_owned()) => {
+                let est = body.len()
+                    + p.links.len().saturating_mul(256)
+                    + p.chunks.len().saturating_mul(128)
+                    + p.aliases.len().saturating_mul(128)
+                    + p.sections.len().saturating_mul(128)
+                    + 2048;
+                if est >= max_b {
                     failed_docs += 1;
-                    batch_ops.push(mk_led(
+                    (
+                        vec![mk_led(
+                            doc_id,
+                            ExtractionStatus::Failed,
+                            Some("exceeds_batch_bytes"),
+                        )?],
+                        512,
+                    )
+                } else {
+                    let page_id = if let Some(&id) = existing.get(p.slug.as_str()) {
+                        id
+                    } else {
+                        let id = PageId::new(next_p)?;
+                        next_p += 1;
+                        existing.insert(p.slug.as_str().to_owned(), id);
+                        id
+                    };
+                    let mut chunks = Vec::with_capacity(p.chunks.len());
+                    for (section_id, byte_start, byte_end, doc_len) in p.chunks {
+                        chunks.push(ChunkWriteInput {
+                            chunk_id: ChunkId::new(next_c)?,
+                            section_id,
+                            byte_start,
+                            byte_end,
+                            doc_len,
+                        });
+                        next_c += 1;
+                    }
+                    total_chunks += chunks.len() as u64;
+                    total_links += p.links.len() as u64;
+                    extracted_docs += 1;
+                    prose_facts.extend(p.prose_facts);
+                    let member_owner_id = p
+                        .slug
+                        .as_str()
+                        .strip_prefix(MEMBER_PAGE_PREFIX)
+                        .and_then(|rest| rest.split('/').next())
+                        .and_then(|id| MemberId::new(id).ok());
+                    (
+                        vec![
+                            WriteOp::UpsertPage(Box::new(PageWriteInput {
+                                page_id,
+                                source_id: src.clone(),
+                                member_owner_id,
+                                slug: p.slug,
+                                title: p.title,
+                                page_type: p.page_type,
+                                policy: p.policy,
+                                effective_date_us: ts,
+                                body,
+                                sections: p.sections,
+                                chunks,
+                                links: p.links,
+                                aliases: p.aliases,
+                            })),
+                            mk_led(doc_id, ExtractionStatus::Extracted, None)?,
+                        ],
+                        est,
+                    )
+                }
+            }
+            Ok(_) => {
+                failed_docs += 1;
+                (
+                    vec![mk_led(
                         doc_id,
                         ExtractionStatus::Failed,
                         Some("duplicate_slug"),
-                    )?);
-                    continue;
-                }
-                Err(why) => {
-                    failed_docs += 1;
-                    batch_ops.push(mk_led(doc_id, ExtractionStatus::Failed, Some(why))?);
-                    continue;
-                }
-            };
-            let page_id = if let Some(&id) = existing.get(p.slug.as_str()) {
-                id
-            } else {
-                let id = PageId::new(next_p)?;
-                next_p += 1;
-                existing.insert(p.slug.as_str().to_owned(), id);
-                id
-            };
-            let mut chunks = Vec::with_capacity(p.chunks.len());
-            for (section_id, byte_start, byte_end, doc_len) in p.chunks {
-                chunks.push(ChunkWriteInput {
-                    chunk_id: ChunkId::new(next_c)?,
-                    section_id,
-                    byte_start,
-                    byte_end,
-                    doc_len,
-                });
-                next_c += 1;
+                    )?],
+                    512,
+                )
             }
-            total_chunks += chunks.len() as u64;
-            total_links += p.links.len() as u64;
-            extracted_docs += 1;
-            prose_facts.extend(p.prose_facts);
-            let member_owner_id = p
-                .slug
-                .as_str()
-                .strip_prefix(MEMBER_PAGE_PREFIX)
-                .and_then(|rest| rest.split('/').next())
-                .and_then(|id| MemberId::new(id).ok());
-            batch_ops.push(WriteOp::UpsertPage(Box::new(PageWriteInput {
-                page_id,
-                source_id: src.clone(),
-                member_owner_id,
-                slug: p.slug,
-                title: p.title,
-                page_type: p.page_type,
-                policy: p.policy,
-                effective_date_us: ts,
-                body,
-                sections: p.sections,
-                chunks,
-                links: p.links,
-                aliases: p.aliases,
-            })));
-            batch_ops.push(mk_led(doc_id, ExtractionStatus::Extracted, None)?);
+            Err(why) => {
+                failed_docs += 1;
+                (
+                    vec![mk_led(doc_id, ExtractionStatus::Failed, Some(why))?],
+                    512,
+                )
+            }
+        };
+        let head_extra = usize::from(packed.is_empty());
+        if !cur_ops.is_empty()
+            && (cur_ops.len() + op_pair.len() + head_extra > max_ops || cur_b + est_b >= max_b)
+        {
+            packed.push((std::mem::take(&mut cur_ops), cur_items));
+            (cur_items, cur_b) = (0, 0);
+        }
+        cur_ops.extend(op_pair);
+        cur_items += 1;
+        cur_b += est_b;
+    }
+    if !cur_ops.is_empty() || packed.is_empty() {
+        packed.push((cur_ops, cur_items));
+    }
+    let expected_batches = packed.len() as u32;
+    for (bi, (mut batch_ops, item_count)) in packed.into_iter().enumerate() {
+        if bi == 0 {
+            batch_ops.insert(
+                0,
+                WriteOp::UpdateSourceManifest(SourceManifestRow {
+                    source_id: src.clone(),
+                    expected_docs,
+                    updated_at_us: ts,
+                }),
+            );
         }
         batch_ops.push(WriteOp::RecordBatchReceipt(BatchReceipt {
             source_id: src.clone(),
@@ -396,7 +426,9 @@ pub fn parse_document(
     }
     if let Some(mem) = slug.as_str().strip_prefix(MEMBER_PAGE_PREFIX) {
         let mem_id = mem.split('/').next().unwrap_or(mem);
-        let mem_r = Principal::normalize(&format!("member:{mem_id}"))
+        let mem_r = raw_member_seg(rel_path)
+            .filter(|raw| raw == mem_id && MemberId::new(raw).is_ok())
+            .and_then(|id| Principal::normalize(&format!("member:{id}")))
             .map_or(PageReaders::Nobody, |p| PageReaders::AllowList(vec![p]));
         policy.page_readers = intersect_readers(policy.page_readers, mem_r);
     }
@@ -675,6 +707,11 @@ fn load_and_parse(
         return Err("exceeds max_file_bytes");
     }
     let u = String::from_utf8(buf).map_err(|_| "invalid_utf8")?;
+    if let Some(raw_mem) = raw_member_seg(rel)
+        && MemberId::new(&raw_mem).is_err()
+    {
+        return Err("invalid_member_slug");
+    }
     let body = normalize_nfc(&u).into_owned();
     let p = parse_document(rel, &body, src, pol, opts.target_chunk_words, ts)
         .map_err(|_| "parse_failed")?;
@@ -722,13 +759,55 @@ fn parse_readers(raw: &[String], malformed: bool) -> PageReaders {
     out.dedup();
     PageReaders::AllowList(out)
 }
+fn strip_yaml_comment(s: &str) -> &str {
+    let b = s.as_bytes();
+    let (mut in_s, mut in_d, mut esc) = (false, false, false);
+    for (i, &ch) in b.iter().enumerate() {
+        if esc {
+            esc = false;
+            continue;
+        }
+        match ch {
+            b'\\' if in_d => esc = true,
+            b'"' if !in_s => in_d = !in_d,
+            b'\'' if !in_d => in_s = !in_s,
+            b'#' if !in_s && !in_d && (i == 0 || b[i - 1].is_ascii_whitespace()) => {
+                return s[..i].trim();
+            }
+            _ => {}
+        }
+    }
+    s.trim()
+}
 fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
     let body = body.strip_prefix('\u{feff}').unwrap_or(body);
     let mut it = body.split_inclusive('\n');
-    let Some(first) = it.next().filter(|l| l.trim() == "---") else {
+    let Some(first) = it.next() else {
         return (None, body);
     };
-    let (mut off, mut fm, mut list) = (first.len(), Frontmatter::default(), 0_u8);
+    let ftr = first.trim();
+    if ftr.starts_with("---") && ftr != "---" && ftr[3..].starts_with([' ', '\t']) {
+        let mut off = first.len();
+        for line in it {
+            off += line.len();
+            if !line.starts_with([' ', '\t']) && matches!(line.trim(), "---" | "...") {
+                break;
+            }
+        }
+        return (
+            Some(Frontmatter {
+                is_private: true,
+                readers: Some(PageReaders::Nobody),
+                ..Default::default()
+            }),
+            &body[off..],
+        );
+    }
+    if ftr != "---" {
+        return (None, body);
+    }
+    let (mut off, mut fm, mut list, mut saw_key) =
+        (first.len(), Frontmatter::default(), 0_u8, false);
     let (mut saw_r, mut bad_r, mut raw_r) = (false, false, Vec::new());
     for line in it {
         off += line.len();
@@ -764,36 +843,51 @@ fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
             list = 0;
         }
         if ind {
+            if !saw_key {
+                fm.is_private = true;
+                fm.readers = Some(PageReaders::Nobody);
+            }
             continue;
         }
-        if tr.starts_with('{') || tr.starts_with("<<:") {
+        if tr.starts_with(['{', '?', '&', '*', '!', ':']) {
             fm.is_private = true;
             fm.readers = Some(PageReaders::Nobody);
             continue;
         }
         let Some((rk, v)) = tr.split_once(':') else {
+            fm.is_private = true;
+            fm.readers = Some(PageReaders::Nobody);
             continue;
         };
+        saw_key = true;
         let (key, val) = (yaml_scalar(rk).to_ascii_lowercase(), yaml_scalar(v));
+        let v_clean = strip_yaml_comment(v.trim());
+        let special = val.is_empty() || v_clean.starts_with(['|', '>', '&', '*', '!', '[', '{']);
         let low = val.to_ascii_lowercase();
         let nf = !matches!(low.as_str(), "false" | "no" | "0" | "off");
-        let is_pub = matches!(low.as_str(), "public" | "world");
+        let is_pub = !special && matches!(low.as_str(), "public" | "world");
         match key.as_str() {
+            "<<" => {
+                fm.is_private = true;
+                fm.readers = Some(PageReaders::Nobody);
+            }
             "title" if !val.is_empty() => fm.title = Some(val),
-            "type" if !val.is_empty() => {
-                if matches!(low.as_str(), "atom" | "question" | "concept" | "event") {
+            "type" => {
+                if special || matches!(low.as_str(), "atom" | "question" | "concept" | "event") {
                     fm.is_derived = true;
                     fm.derived_origin_restricted = true;
                     fm.is_private = true;
-                    fm.owner_only |= low == "question";
+                    fm.owner_only |= special || low == "question";
                 }
-                fm.page_type = Some(val);
+                if !val.is_empty() {
+                    fm.page_type = Some(val);
+                }
             }
             "private" => fm.is_private |= nf,
             "owner_only" => (fm.owner_only |= nf, fm.is_private |= nf).0,
             "visibility" if !is_pub => {
                 fm.is_private = true;
-                fm.owner_only |= matches!(low.as_str(), "owner" | "owner_only");
+                fm.owner_only |= special || matches!(low.as_str(), "owner" | "owner_only");
             }
             "access" | "confidentiality" | "privacy" if !is_pub => fm.is_private = true,
             "derived_from" => {
@@ -807,15 +901,20 @@ fn split_frontmatter(body: &str) -> (Option<Frontmatter>, &str) {
                 fm.is_private = true;
                 fm.owner_only = true;
             }
+            "readable-by" | "readableby" | "readable by" | "readers" => {
+                saw_r = true;
+                bad_r = true;
+            }
             "readable_by" => {
                 if saw_r {
                     bad_r = true;
                 }
                 saw_r = true;
-                let tv = v.trim();
                 if val.is_empty() {
                     list = 2;
-                } else if let Some(inner) = tv.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                } else if let Some(inner) =
+                    v_clean.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+                {
                     let inner = inner.trim();
                     if inner.is_empty() {
                         bad_r = true;
@@ -877,6 +976,15 @@ fn is_atx_heading(tr: &str) -> bool {
             .get(h)
             .is_some_and(|&b| b == b' ' || b == b'\t')
 }
+fn raw_member_seg(raw: &str) -> Option<String> {
+    let norm = raw.replace('\\', "/").to_ascii_lowercase();
+    let base = norm
+        .strip_suffix(".md")
+        .or_else(|| norm.strip_suffix(".markdown"))
+        .unwrap_or(&norm);
+    base.strip_prefix(MEMBER_PAGE_PREFIX)
+        .map(|rest| rest.split('/').next().unwrap_or(rest).to_owned())
+}
 fn strip_md_ext(raw: &str) -> String {
     let low = raw.replace('\\', "/").to_ascii_lowercase();
     let base = low
@@ -886,14 +994,26 @@ fn strip_md_ext(raw: &str) -> String {
     let ok = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '.' | '-');
     let segs: Vec<String> = base
         .split('/')
+        .filter(|s| !s.is_empty())
         .map(|s| {
-            s.chars()
+            let folded = s
+                .chars()
                 .map(|c| if ok(c) { c } else { '-' })
                 .collect::<String>()
                 .trim_matches(['-', '.'])
-                .to_owned()
+                .to_owned();
+            if folded.is_empty() {
+                let dig = Sha256::digest(s.as_bytes());
+                let mut h = String::from("u-");
+                for b in &dig[..6] {
+                    use std::fmt::Write as _;
+                    let _ = write!(&mut h, "{b:02x}");
+                }
+                h
+            } else {
+                folded
+            }
         })
-        .filter(|s| !s.is_empty())
         .collect();
     segs.join("/")
 }

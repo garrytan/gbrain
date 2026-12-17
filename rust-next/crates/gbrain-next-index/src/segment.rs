@@ -41,11 +41,30 @@ const PUBLIC_BIT: u32 = 1 << 31;
 const LEN_MASK: u32 = !PUBLIC_BIT;
 const CACHE_SLOTS: usize = 16;
 const MAX_LZ4_DECODE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_CURRENT_BYTES: u64 = 64 * 1024;
 const MAX_MERGE_FANIN: usize = 64;
 const REG_DOCS: usize = 0;
 static BUILD_SEQ: AtomicU64 = AtomicU64::new(1);
 fn create_dir_0700(p: &Path) -> io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(p)
+}
+fn open_readonly_nofollow(p: &Path) -> io::Result<File> {
+    let mut oo = OpenOptions::new();
+    oo.read(true);
+    #[cfg(unix)]
+    oo.custom_flags(
+        (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK)
+            .bits()
+            .cast_signed(),
+    );
+    let f = oo.open(p)?;
+    if !f.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    Ok(f)
 }
 fn create_file_0600(p: &Path) -> io::Result<File> {
     OpenOptions::new()
@@ -367,10 +386,20 @@ impl Bm25Segment {
     /// Reads and validates the `CURRENT` manifest inside `dir`.
     pub fn read_current_manifest(dir: &Path) -> Res<Option<CurrentManifest>> {
         let path = dir.join(CURRENT_MANIFEST_FILE);
-        if !path.exists() {
-            return Ok(None);
+        let f = match open_readonly_nofollow(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        if f.metadata()?.len() > MAX_CURRENT_BYTES {
+            return Err(IndexError::rebuilding("CURRENT exceeds size cap"));
         }
-        let m: CurrentManifest = serde_json::from_slice(&fs::read(&path)?)
+        let mut raw = Vec::new();
+        f.take(MAX_CURRENT_BYTES + 1).read_to_end(&mut raw)?;
+        if raw.len() as u64 > MAX_CURRENT_BYTES {
+            return Err(IndexError::rebuilding("CURRENT exceeds size cap"));
+        }
+        let m: CurrentManifest = serde_json::from_slice(&raw)
             .map_err(|e| IndexError::rebuilding(format!("corrupt CURRENT: {e}")))?;
         if m.version != SEGMENT_VERSION
             || m.segment_file.is_empty()
@@ -383,7 +412,7 @@ impl Bm25Segment {
     }
     /// Fast cold open reading ONLY the footer and fence table (no upfront full-file SHA-256).
     pub fn open(path: &Path, expected_epoch: Option<u64>) -> Res<Self> {
-        let file = File::open(path).map_err(|e| {
+        let file = open_readonly_nofollow(path).map_err(|e| {
             if e.kind() == io::ErrorKind::NotFound {
                 IndexError::rebuilding("missing seg")
             } else {

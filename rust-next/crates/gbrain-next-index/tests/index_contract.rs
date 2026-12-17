@@ -2689,30 +2689,23 @@ fn t14_ship_r2_recovery_acl_concurrency_and_wand_fixes() {
             ..IndexOptions::default()
         },
     );
+    let shared_op_1 = make_page_op(
+        1,
+        "ops",
+        "d1",
+        "DupTitle",
+        "alpha onlyalpha",
+        pub_policy("ops"),
+        vec![],
+        None,
+    );
+    let shared_op_2 = shared_op_1.clone();
     commit_ops(
         &idx_d,
         "dup-1",
         vec![
-            make_page_op(
-                1,
-                "ops",
-                "d1",
-                "DupTitle",
-                "alpha onlyalpha",
-                pub_policy("ops"),
-                vec![],
-                None,
-            ),
-            make_page_op(
-                1,
-                "ops",
-                "d1",
-                "DupTitle",
-                "alpha onlyalpha",
-                pub_policy("ops"),
-                vec![],
-                None,
-            ),
+            shared_op_1,
+            shared_op_2,
             make_page_op(
                 2,
                 "ops",
@@ -2730,7 +2723,14 @@ fn t14_ship_r2_recovery_acl_concurrency_and_wand_fixes() {
     assert_eq!(
         idx_d.search(&and_req, &local_scope()).unwrap().hits.len(),
         0,
-        "duplicate same-epoch UpsertPage must not cause MatchMode::And false positives"
+        "duplicate same-epoch UpsertPage with reused ChunkId must not cause MatchMode::And false positives"
+    );
+    let mut title_and = SearchRequest::new("DupTitle beta", 5);
+    title_and.match_mode = MatchMode::And;
+    assert_eq!(
+        idx_d.search(&title_and, &local_scope()).unwrap().hits.len(),
+        0,
+        "duplicate same-epoch UpsertPage must not cause KeylessHybrid title MatchMode::And false positives"
     );
 
     // 6. Mixed exact-phrase + unquoted OR query preserves MatchMode::Or semantics
@@ -2745,28 +2745,40 @@ fn t14_ship_r2_recovery_acl_concurrency_and_wand_fixes() {
     commit_ops(
         &idx_m,
         "mix-1",
-        vec![make_page_op(
-            1,
-            "ops",
-            "m1",
-            "Mix",
-            "streaming redb storage engine",
-            pub_policy("ops"),
-            vec![],
-            None,
-        )],
+        vec![
+            make_page_op(
+                1,
+                "ops",
+                "m1",
+                "Mix",
+                "streaming redb storage engine",
+                pub_policy("ops"),
+                vec![],
+                None,
+            ),
+            make_page_op(
+                2,
+                "ops",
+                "m2",
+                "Mix2",
+                "optionalboostword present here",
+                pub_policy("ops"),
+                vec![],
+                None,
+            ),
+        ],
     );
     idx_m.compact().unwrap();
     let mix_res = idx_m
         .search(
-            &SearchRequest::new("\"redb storage\" unrelatedoptionalword", 5),
+            &SearchRequest::new("\"redb storage\" optionalboostword", 5),
             &local_scope(),
         )
         .unwrap();
     assert_eq!(
         mix_res.hits.len(),
         1,
-        "mixed exact phrase + unquoted OR terms must not reject docs missing optional unquoted words"
+        "mixed exact phrase + present optional OR term must return the phrase-matching doc"
     );
 
     // 7. ReadOnly cold-build refusal + pin_snapshot corrupt REG_SLOTS self-heal/Corrupt
@@ -2886,6 +2898,381 @@ fn t14_ship_r2_recovery_acl_concurrency_and_wand_fixes() {
         &dir_cold,
         &dir_slotc,
     ] {
+        let _ = fs::remove_dir_all(d);
+    }
+}
+
+#[test]
+fn t15_ship_r3_deadlocks_readonly_race_yaml_unicode_and_multiblock_fixes() {
+    use gbrain_next_storage::{OpenMode, OpenOptions};
+    let ingest_opts =
+        |source: &str, run: &str| IngestOptions::new(ns(source), SafeText::new(run).unwrap());
+
+    // 1. Non-ASCII / symbol filenames under memory/members/ and notes/ must never collapse or leak
+    let dir_u = temp_dir("t15-unicode");
+    let src_u = temp_dir("t15-unicode-src");
+    fs::create_dir_all(src_u.join("memory/members")).unwrap();
+    fs::create_dir_all(src_u.join("notes")).unwrap();
+    fs::write(
+        src_u.join("memory/members/田中.md"),
+        "sharedunipub tanakamembersecret",
+    )
+    .unwrap();
+    fs::write(
+        src_u.join("memory/members/---.md"),
+        "sharedunipub dashmembersecret",
+    )
+    .unwrap();
+    fs::write(
+        src_u.join("memory/members/_draft.md"),
+        "sharedunipub draftmembersecret",
+    )
+    .unwrap();
+    fs::write(src_u.join("notes/会議.md"), "sharedunipub jpnoteunique").unwrap();
+    fs::write(src_u.join("notes/개발.md"), "sharedunipub krnoteunique").unwrap();
+    fs::write(src_u.join("notes.md"), "sharedunipub parentnoteunique").unwrap();
+    fs::write(
+        src_u.join("yaml_indent.md"),
+        "---\n  visibility: private\n---\nsharedunipub indentprivsecret",
+    )
+    .unwrap();
+    fs::write(
+        src_u.join("yaml_type_ml.md"),
+        "---\ntype:\n  atom\n---\nsharedunipub mltypeatomsecret",
+    )
+    .unwrap();
+    fs::write(
+        src_u.join("yaml_type_blk.md"),
+        "---\ntype: |\n  question\n---\nsharedunipub blktypeqsecret",
+    )
+    .unwrap();
+    fs::write(
+        src_u.join("yaml_merge.md"),
+        "---\n<< : *priv\n---\nsharedunipub mergekeysecret",
+    )
+    .unwrap();
+    fs::write(
+        src_u.join("yaml_expl.md"),
+        "---\n? visibility\n: private\n---\nsharedunipub explicitkeysecret",
+    )
+    .unwrap();
+    fs::write(
+        src_u.join("yaml_inline_flow.md"),
+        "--- {private: true}\n---\nsharedunipub inlineflowsecret",
+    )
+    .unwrap();
+    fs::write(
+        src_u.join("yaml_readable_dash.md"),
+        "---\nreadable-by: [member:alice]\n---\nsharedunipub readabledashsecret",
+    )
+    .unwrap();
+    fs::write(
+        src_u.join("yaml_readable_cmt.md"),
+        "---\nreadable_by: [member:alice] # note\n---\nsharedunipub readablecmtsecret",
+    )
+    .unwrap();
+    let (st_u, idx_u) = open_pair(
+        &dir_u,
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            ..IndexOptions::default()
+        },
+    );
+    let rep_u = ingest_markdown_dir(&idx_u, &src_u, &ingest_opts("uni", "uni-1")).unwrap();
+    assert_eq!(
+        rep_u.failed_docs, 3,
+        "3 invalid memory/members/* filenames must record Failed without aborting batch"
+    );
+    idx_u.compact().unwrap();
+    let unauth = remote_scope(WireCallerAccess::default());
+    let pub_hits = idx_u
+        .search(&SearchRequest::bm25("sharedunipub", 50), &unauth)
+        .unwrap();
+    let mut pub_slugs: Vec<String> = pub_hits
+        .hits
+        .iter()
+        .map(|h| h.slug.as_str().to_owned())
+        .collect();
+    pub_slugs.sort();
+    assert_eq!(
+        pub_slugs.len(),
+        3,
+        "only notes.md, notes/会議.md, notes/개발.md may be public; got {pub_slugs:?}"
+    );
+    for tok in ["jpnoteunique", "krnoteunique", "parentnoteunique"] {
+        assert_eq!(
+            idx_u
+                .search(&SearchRequest::bm25(tok, 5), &unauth)
+                .unwrap()
+                .hits
+                .len(),
+            1,
+            "non-ASCII note {tok} must stay distinct from parent notes.md"
+        );
+    }
+    let alice = remote_scope(WireCallerAccess {
+        identity: vec![Principal::normalize("member:alice").unwrap()],
+        ..WireCallerAccess::default()
+    });
+    assert_eq!(
+        idx_u
+            .search(&SearchRequest::bm25("readablecmtsecret", 5), &alice)
+            .unwrap()
+            .hits
+            .len(),
+        1,
+        "readable_by flow list with trailing # comment must grant member:alice"
+    );
+
+    // 2. compact_with_hook re-entrant commit under OpportunisticInline must not self-deadlock
+    let dir_hook = temp_dir("t15-hook-reentrant");
+    let (st_h, idx_h) = open_pair(
+        &dir_hook,
+        IndexOptions {
+            compaction_mode: CompactionMode::OpportunisticInline,
+            compact_chunk_threshold: 1,
+            ..IndexOptions::default()
+        },
+    );
+    let idx_h = Arc::new(idx_h);
+    commit_ops(
+        &idx_h,
+        "hk-1",
+        vec![make_page_op(
+            1,
+            "ops",
+            "h1",
+            "H1",
+            "hookone",
+            pub_policy("ops"),
+            vec![],
+            None,
+        )],
+    );
+    let idx_h2 = idx_h.clone();
+    idx_h
+        .compact_with_hook(move |_| {
+            commit_ops(
+                &idx_h2,
+                "hk-2",
+                vec![make_page_op(
+                    2,
+                    "ops",
+                    "h2",
+                    "H2",
+                    "hooktwo",
+                    pub_policy("ops"),
+                    vec![],
+                    None,
+                )],
+            );
+        })
+        .unwrap();
+    assert_eq!(
+        idx_h
+            .search(&SearchRequest::bm25("hooktwo", 5), &local_scope())
+            .unwrap()
+            .hits
+            .len(),
+        1
+    );
+
+    // 3. sync_from_storage respects FatalCorrupt and drops locks before spawn_rebuild
+    let dir_sf = temp_dir("t15-sync-fatal");
+    let (st_sf, idx_sf) = open_pair(
+        &dir_sf,
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            ..IndexOptions::default()
+        },
+    );
+    commit_ops(
+        &idx_sf,
+        "sf-1",
+        vec![make_page_op(
+            1,
+            "ops",
+            "sf1",
+            "SF1",
+            "syncfatalold",
+            pub_policy("ops"),
+            vec![],
+            None,
+        )],
+    );
+    let sf_rec = idx_sf.compact().unwrap();
+    let sf_seg = dir_sf.join(&sf_rec.build.manifest.segment_file);
+    let mut sf_b = fs::read(&sf_seg).unwrap();
+    sf_b[21] ^= 0xff;
+    fs::write(&sf_seg, &sf_b).unwrap();
+    idx_sf.evict_segment_page_cache().unwrap();
+    idx_sf.set_inject_rebuild_failure(true);
+    st_sf
+        .commit(&WriteBatch {
+            request_id: RequestId::new("sf-direct-2").unwrap(),
+            ops: vec![make_page_op(
+                1,
+                "ops",
+                "sf1",
+                "SF1",
+                "syncfatalnew",
+                pub_policy("ops"),
+                vec![],
+                None,
+            )],
+        })
+        .unwrap();
+    let e_reb = idx_sf.sync_from_storage().unwrap_err();
+    assert!(
+        matches!(e_reb, IndexError::Rebuilding { .. }),
+        "got {e_reb:?}"
+    );
+    idx_sf.wait_for_rebuild();
+    let e_fat = idx_sf.sync_from_storage().unwrap_err();
+    assert!(
+        matches!(e_fat, IndexError::Corrupt { .. }),
+        "sync_from_storage must return Corrupt when FatalCorrupt, got {e_fat:?}"
+    );
+
+    // 4. Multi-block (>260 chunks = 3 postings blocks) count_tomb_df parity against clean rebuild
+    let dir_mb = temp_dir("t15-multiblock");
+    let (st_mb, idx_mb) = open_pair(
+        &dir_mb,
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            ..IndexOptions::default()
+        },
+    );
+    for batch in 0..6_u64 {
+        let ops: Vec<_> = (0..50_u64)
+            .map(|j| {
+                let id = batch * 50 + j + 1;
+                make_page_op(
+                    id,
+                    "ops",
+                    &format!("mb-{id:03}"),
+                    &format!("Title commonword t{id}"),
+                    &format!("commonword bodyterm blockdoc{id}"),
+                    pub_policy("ops"),
+                    vec![],
+                    None,
+                )
+            })
+            .collect();
+        commit_ops(&idx_mb, &format!("mb-init-{batch}"), ops);
+    }
+    idx_mb.compact().unwrap();
+    commit_ops(
+        &idx_mb,
+        "mb-tomb",
+        vec![
+            WriteOp::SoftDeletePage {
+                page_id: pid(5),
+                deleted_at_us: ts(5000),
+            },
+            WriteOp::SoftDeletePage {
+                page_id: pid(295),
+                deleted_at_us: ts(5000),
+            },
+        ],
+    );
+    let pre_mb = idx_mb
+        .search(
+            &SearchRequest::bm25("commonword bodyterm", 10),
+            &local_scope(),
+        )
+        .unwrap();
+    idx_mb.compact().unwrap();
+    let post_mb = idx_mb
+        .search(
+            &SearchRequest::bm25("commonword bodyterm", 10),
+            &local_scope(),
+        )
+        .unwrap();
+    assert_eq!(pre_mb.hits.len(), post_mb.hits.len());
+    for (a, b) in pre_mb.hits.iter().zip(post_mb.hits.iter()) {
+        assert_eq!(a.slug, b.slug);
+        assert!(
+            (a.score - b.score).abs() < 1e-9,
+            "multi-block tombstone BM25 drift: {} vs {}",
+            a.score,
+            b.score
+        );
+    }
+
+    // 5. Concurrent writer compaction + ReadOnly search loop must never return spurious Corrupt
+    let dir_race = temp_dir("t15-ro-race");
+    let (st_rw, idx_rw) = open_pair(
+        &dir_race,
+        IndexOptions {
+            compaction_mode: CompactionMode::Manual,
+            ..IndexOptions::default()
+        },
+    );
+    commit_ops(
+        &idx_rw,
+        "race-0",
+        vec![make_page_op(
+            1,
+            "ops",
+            "r0",
+            "R0",
+            "racetoken0",
+            pub_policy("ops"),
+            vec![],
+            None,
+        )],
+    );
+    idx_rw.compact().unwrap();
+    let st_rro = Arc::new(
+        Storage::open(
+            &dir_race,
+            OpenOptions {
+                mode: OpenMode::ReadOnly,
+                ..OpenOptions::default()
+            },
+        )
+        .unwrap(),
+    );
+    let idx_rro =
+        Arc::new(LexicalIndex::open(&dir_race, st_rro.clone(), IndexOptions::default()).unwrap());
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (r_idx, r_done) = (idx_rro.clone(), done.clone());
+    let reader = thread::spawn(move || {
+        let mut reads = 0_u32;
+        while !r_done.load(std::sync::atomic::Ordering::Acquire) || reads < 20 {
+            let res = r_idx.search(&SearchRequest::bm25("racetoken0", 5), &local_scope());
+            assert!(
+                res.is_ok(),
+                "ReadOnly search raced with compaction and failed: {res:?}"
+            );
+            reads += 1;
+        }
+    });
+    for k in 1..=12_u64 {
+        commit_ops(
+            &idx_rw,
+            &format!("race-{k}"),
+            vec![make_page_op(
+                k + 1,
+                "ops",
+                &format!("r{k}"),
+                "R",
+                &format!("racetoken{k} racetoken0"),
+                pub_policy("ops"),
+                vec![],
+                None,
+            )],
+        );
+        idx_rw.compact().unwrap();
+    }
+    done.store(true, std::sync::atomic::Ordering::Release);
+    reader.join().unwrap();
+
+    drop((
+        idx_rro, st_rro, idx_rw, st_rw, idx_u, st_u, idx_h, st_h, idx_sf, st_sf, idx_mb, st_mb,
+    ));
+    for d in [&dir_u, &src_u, &dir_hook, &dir_sf, &dir_mb, &dir_race] {
         let _ = fs::remove_dir_all(d);
     }
 }
