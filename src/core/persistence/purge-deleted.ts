@@ -13,7 +13,7 @@ import { withBeliefBatch } from '../belief/ledger.ts';
 import { markBeliefCommits } from '../belief/append.ts';
 import { linkStreamSlugs, redactExpiredPageJournal } from './page-purge.ts';
 import { derivedRowsFrom, hideDerivedRows, type DerivationRef, type DerivedRow } from '../facts/derivation-inputs.ts';
-import { listDerivedFactTargetSlugs, listDerivedFactTargetSlugsFromRows, mirrorScrubbedDerivedPagesToDisk, readReferencedPageDerivationInputs, rebuildScrubbedDerivedPages, scrubDerivedPageFacts, type RewrittenDerivedPage, type ScrubbedFactMarker } from '../facts/derived-page-purge.ts';
+import { filterSameSourceDerivedFactRows, listDerivedFactTargetSlugs, listDerivedFactTargetSlugsFromRows, mirrorScrubbedDerivedPagesToDisk, readReferencedPageDerivationInputs, rebuildScrubbedDerivedPages, scrubDerivedPageFacts, type RewrittenDerivedPage, type ScrubbedFactMarker } from '../facts/derived-page-purge.ts';
 import { identityDowngradePurgeHold } from '../engine-sql/identity-downgrade-purge-hold.ts';
 import { atomRetirementPurgeHold } from './atom-retirement-hold.ts';
 import { derivedRetirementPurgeHold } from './derived-retirement-hold.ts';
@@ -353,14 +353,15 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
               );
             }
             const derivedRows = walk.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
-            if (derivedRows.length) {
-              await hideDerivedRows(tx, derivedRows, { sourceId: row.source_id, requestId: null, reason: 'retention purge' });
+            const sameSourceFacts = await filterSameSourceDerivedFactRows(tx, row.source_id, derivedRows);
+            if (sameSourceFacts.length) {
+              await hideDerivedRows(tx, sameSourceFacts, { sourceId: row.source_id, requestId: null, reason: 'retention purge' });
               const scrub = await scrubDerivedPageFacts(tx, {
                 sourceId: row.source_id,
                 excludeSlugs: new Set([row.slug]),
                 purgedInputs,
                 purgedPageIds: [row.id],
-                derivedRows,
+                derivedRows: sameSourceFacts,
                 requestId: null,
                 actor: 'system:retention_purge',
                 reason: 'retention purge',
@@ -760,10 +761,11 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
       const filteredPre = deleteOnly ? preCandidates.filter(p => deleteOnly(p)) : preCandidates;
       const lockedKeys = new Map<string, { sourceId: string; slug: string }>();
       for (const p of filteredPre) {
-        lockedKeys.set(`${p.source_id}\u0000${p.slug}`, { sourceId: p.source_id, slug: p.slug });
         const pRefInputs = await readReferencedPageDerivationInputs(tx, p.source_id, p.slug, Number(p.id), { includeUnfencedAbout: true });
         const pInputs: DerivationRef[] = [{ table: 'pages', id: Number(p.id) }, ...pRefInputs.inputs];
         const tSlugs = await listDerivedFactTargetSlugs(tx, p.source_id, pInputs, new Set([p.slug]), { includeUnfencedAbout: true });
+        if (!tSlugs.length) continue;
+        lockedKeys.set(`${p.source_id}\u0000${p.slug}`, { sourceId: p.source_id, slug: p.slug });
         for (const t of tSlugs) lockedKeys.set(`${p.source_id}\u0000${t}`, { sourceId: p.source_id, slug: t });
       }
       if (lockedKeys.size) {
@@ -859,14 +861,16 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
         const allDerivedRows = [...new Map(
           candidates.flatMap(item => item.derivedRows).map(r => [`${r.table}:${r.id}`, r] as const),
         ).values()];
-        if (allDerivedRows.length) {
-          await hideDerivedRows(tx, allDerivedRows, { sourceId, requestId: null, reason: 'retention purge' });
+        const allPurgedFactIds = new Set(allPurgedInputs.filter(i => i.table === 'facts').map(i => String(i.id)));
+        const sameSourceFacts = await filterSameSourceDerivedFactRows(tx, sourceId, allDerivedRows, allPurgedFactIds);
+        if (sameSourceFacts.length) {
+          await hideDerivedRows(tx, sameSourceFacts, { sourceId, requestId: null, reason: 'retention purge' });
           const scrub = await scrubDerivedPageFacts(tx, {
             sourceId,
             excludeSlugs: activeSlugs,
             purgedInputs: allPurgedInputs,
             purgedPageIds,
-            derivedRows: allDerivedRows,
+            derivedRows: sameSourceFacts,
             requestId: null,
             actor: 'system:retention_purge',
             reason: 'retention purge',

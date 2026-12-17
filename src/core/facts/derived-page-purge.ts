@@ -180,13 +180,13 @@ async function readDerivedFactSummariesFromRows(
   sourceId: string,
   derivedRows: readonly DerivedRow[],
   purgedFactIds: ReadonlySet<string> = new Set(),
-): Promise<Array<{ slug: string | null; fact: string; has_page: boolean }>> {
+): Promise<Array<{ id: string; slug: string | null; fact: string; has_page: boolean }>> {
   const factIds = derivedRows
     .filter(r => r.table === 'facts' && !purgedFactIds.has(r.id) && /^\d+$/.test(r.id))
     .map(r => Number(r.id));
   if (!factIds.length) return [];
-  return engine.executeRaw<{ slug: string | null; fact: string; has_page: boolean }>(
-    `SELECT DISTINCT f.source_markdown_slug AS slug, f.fact, p.id IS NOT NULL AS has_page
+  return engine.executeRaw<{ id: string; slug: string | null; fact: string; has_page: boolean }>(
+    `SELECT f.id::text AS id, f.source_markdown_slug AS slug, f.fact, p.id IS NOT NULL AS has_page
        FROM facts f
        LEFT JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug
       WHERE f.source_id = $1
@@ -194,6 +194,23 @@ async function readDerivedFactSummariesFromRows(
         AND NOT ${outcomeMarkerSql('f')}`,
     [sourceId, factIds],
   );
+}
+
+/**
+ * Filter a derivation walk down to non-outcome `facts` rows belonging to
+ * `sourceId`. Unmanaged retention purges scrub only same-source derived facts
+ * so cross-source and page-level owner-only lineage stays readable by the owner.
+ */
+export async function filterSameSourceDerivedFactRows(
+  engine: BrainEngine,
+  sourceId: string,
+  derivedRows: readonly DerivedRow[],
+  purgedFactIds: ReadonlySet<string> = new Set(),
+): Promise<DerivedRow[]> {
+  const rows = await readDerivedFactSummariesFromRows(engine, sourceId, derivedRows, purgedFactIds);
+  if (!rows.length) return [];
+  const keep = new Set(rows.map(r => r.id));
+  return derivedRows.filter(r => r.table === 'facts' && keep.has(r.id));
 }
 
 /**

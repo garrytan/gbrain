@@ -3759,6 +3759,101 @@ for (const backend of testBackends()) {
         }
       }, 120_000);
     }
+
+    test('unmanaged retention purge scrubs same-source derived facts without hiding cross-source lineage or locking keys when no target exists', async () => {
+      const { engine, close } = await isolatedSharedSkillsEngine(dbOpts.databaseUrl);
+      try {
+        const OTHER_SRC = 'open-other-example';
+        const CROSS_PAGE = 'notes/cross-derived-example';
+        const CROSS_FACT = 'Cross-source derived fact that stays readable to owner after unmanaged retention purge.';
+        const NO_DERIVED_PAGE = 'meetings/no-derived-targets-example';
+        await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING`, [OTHER_SRC]);
+
+        await engine.putPage(SOURCE_A, {
+          type: 'meeting',
+          title: 'Q4 Review',
+          compiled_truth: '# Q4 Review\n\nRetention target.',
+          timeline: '',
+          frontmatter: {},
+        }, { sourceId: 'default' });
+        await engine.putPage(TARGET_B, {
+          type: 'company',
+          title: 'Acme Example',
+          compiled_truth: pageWithFacts('Acme Example', 'company', 'Overview.', [
+            fenceRow(1, DERIVED_CLAIM, { context: SOURCE_A }),
+            fenceRow(2, DIRECT_CLAIM, { context: 'owner note' }),
+          ]),
+          timeline: '',
+          frontmatter: {},
+        }, { sourceId: 'default' });
+        await engine.putPage(CROSS_PAGE, {
+          type: 'note',
+          title: 'Cross Derived',
+          compiled_truth: '# Cross Derived\n\nSynthesized across sources.',
+          timeline: '',
+          frontmatter: {},
+        }, { sourceId: OTHER_SRC });
+        await runExtractFacts(engine, { sourceId: 'default', slugs: [TARGET_B], deferEmbedding: true });
+
+        const sourceAId = await pageId(engine, SOURCE_A, 'default');
+        const crossPageId = await pageId(engine, CROSS_PAGE, OTHER_SRC);
+        const [fSame] = await factByClaim(engine, TARGET_B, DERIVED_CLAIM, 'default');
+        const [fCross] = await engine.executeRaw<{ id: number }>(
+          `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source) VALUES ($1, $2, $3, 'fact', 'world', 'fixture') RETURNING id`,
+          [OTHER_SRC, CROSS_PAGE, CROSS_FACT],
+        );
+        await recordDerivationInputs(engine, { table: 'facts', id: Number(fSame!.id), sourceId: 'default' }, [{ table: 'pages', id: sourceAId }]);
+        await engine.executeRaw(
+          `INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('pages', $1, 'pages', $2, $3), ('facts', $4, 'pages', $2, $3)`,
+          [String(crossPageId), String(sourceAId), OTHER_SRC, String(fCross!.id)],
+        );
+
+        await engine.softDeletePage(SOURCE_A, { sourceId: 'default' });
+        const purged = await purgeDeletedPagesCoordinated(engine, 0, { automatic: true });
+        expect(purged.slugs).toContain(SOURCE_A);
+
+        // Same-source derived fact is stripped and tombstoned; cross-source page & fact stay untouched (not in needs_rederive).
+        const pageB = await engine.getPage(TARGET_B, { sourceId: 'default' });
+        expect(pageB!.compiled_truth).not.toContain(DERIVED_CLAIM);
+        expect(pageB!.compiled_truth).toContain(DIRECT_CLAIM);
+        const crossMarks = await engine.executeRaw<{ derived_table: string; derived_id: string }>(
+          `SELECT derived_table, derived_id FROM needs_rederive WHERE source_id = $1`,
+          [OTHER_SRC],
+        );
+        expect(crossMarks).toEqual([]);
+        const crossPageAfter = await engine.getPage(CROSS_PAGE, { sourceId: OTHER_SRC });
+        expect(crossPageAfter).not.toBeNull();
+        expect(crossPageAfter!.deleted_at ?? null).toBeNull();
+        const crossFactAfter = await engine.executeRaw<{ expired_at: string | null }>(
+          `SELECT expired_at::text AS expired_at FROM facts WHERE id = $1`,
+          [fCross!.id],
+        );
+        expect(crossFactAfter[0]!.expired_at).toBeNull();
+
+        // Expiring a page with zero same-source derived target pages never invokes lockPageKeys.
+        await engine.putPage(NO_DERIVED_PAGE, {
+          type: 'meeting',
+          title: 'No Derived Targets',
+          compiled_truth: '# No Derived Targets\n\nStandalone note.',
+          timeline: '',
+          frontmatter: {},
+        }, { sourceId: 'default' });
+        await engine.softDeletePage(NO_DERIVED_PAGE, { sourceId: 'default' });
+        let lockCalls = 0;
+        const origTx = engine.transaction.bind(engine);
+        const spyEngine = Object.create(engine) as BrainEngine;
+        spyEngine.transaction = (fn) => origTx((tx) => {
+          const origLock = tx.lockPageKeys.bind(tx);
+          tx.lockPageKeys = (keys) => { lockCalls++; return origLock(keys); };
+          return fn(tx);
+        });
+        const purgedStandalone = await purgeDeletedPagesCoordinated(spyEngine, 0, { automatic: true });
+        expect(purgedStandalone.slugs).toContain(NO_DERIVED_PAGE);
+        expect(lockCalls).toBe(0);
+      } finally {
+        await close();
+      }
+    }, 180_000);
   });
 }
 
