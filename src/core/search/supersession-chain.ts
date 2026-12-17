@@ -32,6 +32,7 @@ import type {
   SupersedingEdgeRow,
 } from '../types.ts';
 import { isMissingSchemaObject, warnOncePerProcess } from '../utils.ts';
+import { keywordTier } from './cjk-keyword-sql.ts';
 import { pageSatisfiesDateBounds, toEpochMicros, type DateBounds } from './date-bounds.ts';
 import { isQuotedPageType, neutralizeToolCalls, quotesTier } from './transcript-quote.ts';
 import type { TargetTrace } from './explain-target.ts';
@@ -803,8 +804,14 @@ export async function hydrateAndInsertPromotions(
           if (tag) row.supersession_tag = tag;
         }
         if (target.fork) row.supersession_fork = true;
-        if (Number.isFinite(boostScore) && row.score < boostScore) {
-          row.score = boostScore;
+        if (Number.isFinite(boostScore)) {
+          const anchorTier = keywordTier(target.anchorRow);
+          const rowTier = keywordTier(row);
+          if (anchorTier !== undefined && rowTier !== undefined && rowTier !== anchorTier) {
+            if (rowTier < anchorTier) row.score = boostScore;
+          } else if (row.score < boostScore) {
+            row.score = boostScore;
+          }
         }
         promotedRows.push(row);
       }

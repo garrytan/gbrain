@@ -1424,4 +1424,99 @@ describe('GST-6937 Arm 2 general first-loss regression suite', () => {
     });
     expect(usesLegacySupersedingSlugs(restoredProto)).toBe(false);
   });
+
+  test('23. CJK tiered promotion preserves stronger peers in both tier directions and fails closed on getContentFlagsByPageIds errors', async () => {
+    // Part A (rowTier < anchorTier): high-TF tier-1 canonical promoted by weaker tier-3 anchor beats anchor without leapfrogging stronger tier-3 peer
+    await putSealedPage('ops/cjk-strong-peer', 'Strong Peer', '東京 サーバー設定 障害対応 東京 サーバー設定 障害対応 東京 サーバー設定 障害対応', { date: '2026-01-03T00:00:00Z' });
+    await putSealedPage('ops/cjk-weak-old', 'Weak Old', '東京 サーバー設定 障害対応', { date: '2026-01-01T00:00:00Z' });
+    await putSealedPage('ops/cjk-high-tf-t1', 'High TF T1', '東京 東京 東京 東京 東京 東京 東京 東京 東京 東京', { date: '2026-01-05T00:00:00Z' });
+    await engine.addLink('ops/cjk-high-tf-t1', 'ops/cjk-weak-old', '', 'supersedes', 'frontmatter', 'ops/cjk-high-tf-t1');
+    const rowsA = await hybridSearch(engine, '東京 サーバー設定 障害対応', {
+      limit: 10,
+      useCache: false,
+      supersessionPromote: true,
+      _embeddingOptedOut: true,
+    });
+    expect(rowsA.map((r) => r.slug).slice(0, 3)).toEqual(['ops/cjk-strong-peer', 'ops/cjk-high-tf-t1', 'ops/cjk-weak-old']);
+
+    // Part B (rowTier > anchorTier): weaker tier-3 canonical superseding high-TF tier-1 anchor never inherits tier-1 TF to leapfrog stronger tier-3 peer
+    await resetPgliteState(engine);
+    _resetSupersedeProbeForTests();
+    await engine.setConfig('search.cache.enabled', 'false');
+    await engine.setConfig('search.supersession_promote', 'true');
+    await putSealedPage('ops/cjk-peer-b', 'Peer B', '東京 サーバー設定 障害対応 東京 サーバー設定 障害対応 東京 サーバー設定 障害対応', { date: '2026-01-03T00:00:00Z' });
+    await putSealedPage('ops/cjk-canon-b', 'Canon B', '東京 サーバー設定 障害対応', { date: '2026-01-05T00:00:00Z' });
+    await putSealedPage('ops/cjk-old-t1-b', 'Old T1 B', '東京 東京 東京 東京 東京 東京 東京 東京 東京 東京 東京 東京 東京 東京 東京', { date: '2026-01-01T00:00:00Z' });
+    await engine.addLink('ops/cjk-canon-b', 'ops/cjk-old-t1-b', '', 'supersedes', 'frontmatter', 'ops/cjk-canon-b');
+    const rowsB = await hybridSearch(engine, '東京 サーバー設定 障害対応', {
+      limit: 10,
+      useCache: false,
+      supersessionPromote: true,
+      _embeddingOptedOut: true,
+    });
+    expect(rowsB.map((r) => r.slug).slice(0, 3)).toEqual(['ops/cjk-peer-b', 'ops/cjk-canon-b', 'ops/cjk-old-t1-b']);
+
+    // Part C: getContentFlagsByPageIds generic DB error fails closed to slug-only supersession_tag; EngineCapabilityRefusal rethrows
+    const { hydrateAndInsertPromotions } = await import('../src/core/search/supersession-chain.ts');
+    const { opError } = await import('../src/core/ops/contract.ts');
+    const anchorRow: SearchResult = {
+      page_id: 601,
+      slug: 'notes/err-anchor',
+      title: 'Sensitive Anchor Title',
+      type: 'note',
+      source_id: 'default',
+      chunk_id: 6010,
+      chunk_index: 0,
+      chunk_text: 'Sensitive anchor body snippet.',
+      chunk_source: 'compiled_truth',
+      score: 1.0,
+      stale: false,
+    };
+    const mkCanon = (): SearchResult => ({
+      page_id: 602,
+      slug: 'notes/err-canon',
+      title: 'Canon',
+      type: 'note',
+      source_id: 'default',
+      chunk_id: 6020,
+      chunk_index: 0,
+      chunk_text: 'Canon body.',
+      chunk_source: 'compiled_truth',
+      score: 0.2,
+      stale: false,
+    });
+    const promotions = [{
+      anchorRow,
+      anchorTrustTier: 'operator_curated',
+      prePenaltyScore: 1.0,
+      edge: {
+        to_page_id: 601,
+        from_page_id: 602,
+        by_slug: 'notes/err-canon',
+        source_id: 'default',
+        link_source: 'frontmatter',
+        origin_page_id: 602,
+        effective_date: '2026-01-05T00:00:00Z',
+        updated_at: '2026-01-05T00:00:00Z',
+        created_at: '2026-01-05T00:00:00Z',
+        from_trust_tier: 'operator_curated',
+        to_trust_tier: 'operator_curated',
+      },
+      fork: false,
+    }];
+    const canonFail = mkCanon();
+    const dbFailEngine = Object.assign(Object.create(engine), {
+      getContentFlagsByPageIds: async () => { throw new Error('db timeout'); },
+    });
+    await hydrateAndInsertPromotions(dbFailEngine, [anchorRow, canonFail], promotions, {});
+    expect(canonFail.supersession_tag).toBe('[ACTIVE, supersedes notes/err-anchor]');
+
+    const canonCap = mkCanon();
+    const capRefusalEngine = Object.assign(Object.create(engine), {
+      getContentFlagsByPageIds: async () => { throw opError('engine_capability_missing', 'missing', 'missing'); },
+    });
+    await expect(hydrateAndInsertPromotions(capRefusalEngine, [anchorRow, canonCap], promotions, {})).rejects.toMatchObject({
+      code: 'engine_capability_missing',
+    });
+  });
 });
