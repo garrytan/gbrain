@@ -1,6 +1,11 @@
 //! `gbrain-next-standalone`: zero-Bun, zero-Node, zero-Tokio standalone Rust
 //! library, native CLI, and stdio JSON-RPC MCP server for Direction B (M0).
 
+pub mod bench;
+pub mod cli;
+pub mod mcp;
+pub mod migrate;
+pub mod setup;
 pub mod stdio_rpc;
 
 use std::any::Any;

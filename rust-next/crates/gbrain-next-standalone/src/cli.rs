@@ -1,0 +1,313 @@
+//! Standalone `gbrain-next` CLI command router wired end-to-end onto `gbrain_next::Brain`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use gbrain_next::{Brain, Error, OpenOptions, PutPageRequest, all_error_codes, lookup_error_code};
+use gbrain_next_domain::{
+    EXPECTED_SCHEMA_FINGERPRINT_FNV1A, PageSlug, RequestId, SafeText, SourceNamespace,
+};
+use gbrain_next_index::IngestOptions;
+use gbrain_next_storage::{DurabilityMode, OpenMode, PolicyKey, STORE_FILE_NAME};
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+
+use crate::bench::run_ledger;
+use crate::mcp::{dispatch_scoped, run_serve};
+use crate::migrate::migrate_from_pglite;
+use crate::setup::{SetupOptions, run_setup};
+
+const BOOLS: &[&str] = &[
+    "--json",
+    "--readonly",
+    "--stdin",
+    "--private",
+    "--purge",
+    "--confirm-purge",
+    "--include-deleted",
+    "--takeover",
+    "--confirm-takeover",
+    "--skip-smoke",
+    "--dry-run",
+];
+const STR_MAP: &[(&str, &str)] = &[
+    ("--source", "source"),
+    ("--type", "page_type"),
+    ("--kind", "kind"),
+    ("--match", "match"),
+    ("--old", "old_text"),
+    ("--to-source", "to_source"),
+    ("--reason", "reason"),
+    ("--content-origin", "content_origin"),
+    ("--provenance", "provenance"),
+    ("--request-id", "request_id"),
+];
+
+struct Cli {
+    pos: Vec<String>,
+    kv: BTreeMap<String, Vec<String>>,
+    flags: BTreeSet<String>,
+}
+
+impl Cli {
+    fn parse(args: &[String]) -> Result<Self, Error> {
+        let (mut pos, mut kv, mut flags, mut i) = (
+            Vec::new(),
+            BTreeMap::<String, Vec<String>>::new(),
+            BTreeSet::new(),
+            0,
+        );
+        while i < args.len() {
+            let t = args[i].as_str();
+            if BOOLS.contains(&t) {
+                flags.insert(t.into());
+                i += 1;
+            } else if t.starts_with("--") {
+                let v = args
+                    .get(i + 1)
+                    .ok_or_else(|| Error::invalid_argument(t, "missing value"))?;
+                kv.entry(t.into()).or_default().push(v.clone());
+                i += 2;
+            } else if t.starts_with('-') {
+                return Err(Error::invalid_argument(
+                    "flag",
+                    format!("unknown flag '{t}'"),
+                ));
+            } else {
+                pos.push(t.into());
+                i += 1;
+            }
+        }
+        Ok(Self { pos, kv, flags })
+    }
+    fn get(&self, k: &str) -> Option<&str> {
+        self.kv.get(k).and_then(|v| v.last()).map(String::as_str)
+    }
+    fn req(&self, k: &str) -> Result<&str, Error> {
+        self.get(k)
+            .ok_or_else(|| Error::invalid_argument(k, format!("missing {k}")))
+    }
+    fn has(&self, k: &str) -> bool {
+        self.flags.contains(k)
+    }
+    fn arg(&self, i: usize, n: &str) -> Result<&str, Error> {
+        self.pos
+            .get(i + 1)
+            .map(String::as_str)
+            .ok_or_else(|| Error::invalid_argument(n, format!("missing {n}")))
+    }
+    fn brain_dir(&self) -> PathBuf {
+        if let Some(p) = self.get("--brain") {
+            return PathBuf::from(p);
+        }
+        if let Ok(p) = std::env::var("GBRAIN_NEXT_DIR")
+            && !p.trim().is_empty()
+        {
+            return PathBuf::from(p);
+        }
+        std::env::var("HOME")
+            .map_or_else(|_| PathBuf::from("."), PathBuf::from)
+            .join(".gbrain-next")
+    }
+    fn durability(&self) -> Result<DurabilityMode, Error> {
+        match self.get("--durability").unwrap_or("full-sync") {
+            "full-sync" | "full_sync" => Ok(DurabilityMode::FullSync),
+            "barrier" => Ok(DurabilityMode::Barrier),
+            o => Err(Error::invalid_argument(
+                "--durability",
+                format!("expected full-sync|barrier, got '{o}'"),
+            )),
+        }
+    }
+    fn open_opts(&self, create: bool) -> Result<OpenOptions, Error> {
+        let dur = self.durability()?;
+        if dur == DurabilityMode::Barrier {
+            eprintln!(
+                "[gbrain notice] durability=barrier (durable=false); commits are not power-loss durable"
+            );
+        }
+        let ro = self.has("--readonly");
+        let mut o = OpenOptions::default().with_durability(dur);
+        o.mode = if ro {
+            OpenMode::ReadOnly
+        } else {
+            OpenMode::ReadWrite
+        };
+        o.create_if_missing = create && !ro;
+        Ok(o)
+    }
+    fn params(&self, extra: &[(&str, Value)]) -> Result<Value, Error> {
+        let mut m = Map::new();
+        for &(fl, key) in STR_MAP {
+            if let Some(v) = self.get(fl) {
+                m.insert(key.into(), Value::String(v.into()));
+            }
+        }
+        for &(fl, key) in &[("--limit", "limit"), ("--section", "section_id")] {
+            if let Some(v) = self.get(fl) {
+                m.insert(
+                    key.into(),
+                    json!(
+                        v.parse::<u64>()
+                            .map_err(|_| Error::invalid_argument(fl, "invalid integer"))?
+                    ),
+                );
+            }
+        }
+        for (k, v) in extra {
+            if !v.is_null() {
+                m.insert((*k).into(), v.clone());
+            }
+        }
+        Ok(Value::Object(m))
+    }
+}
+
+/// Dispatches M2a-3 CLI subcommands. Returns `None` when `main.rs` handles M0 commands.
+pub fn try_dispatch(args: &[String]) -> Option<ExitCode> {
+    let first = args.first().map(String::as_str)?;
+    if matches!(
+        first,
+        "-h" | "--help" | "-V" | "--version" | "abi-info" | "serve-stdio" | "execute"
+    ) {
+        return None;
+    }
+    let json_flag = args.iter().any(|a| a == "--json");
+    let cli = match Cli::parse(args) {
+        Ok(c) => c,
+        Err(e) => return Some(emit_error(&e, json_flag)),
+    };
+    let cmd = cli.pos.first().map(String::as_str)?;
+    if cmd == "serve" {
+        let dur = match cli.durability() {
+            Ok(d) => d,
+            Err(e) => return Some(emit_error(&e, json_flag)),
+        };
+        if cli.pos.len() > 1 {
+            return Some(emit_error(
+                &Error::invalid_argument("serve", format!("unexpected '{}'", cli.pos[1])),
+                json_flag,
+            ));
+        }
+        if dur == DurabilityMode::Barrier {
+            eprintln!("[gbrain notice] durability=barrier (durable=false)");
+        }
+        let (si, so) = (io::stdin(), io::stdout());
+        return Some(
+            run_serve(&cli.brain_dir(), dur, si.lock(), so.lock())
+                .map_or_else(|e| emit_error(&e, json_flag), |()| ExitCode::SUCCESS),
+        );
+    }
+    exec(&cli, cmd).map(|res| match res {
+        Ok(v) => {
+            println!(
+                "{}",
+                if json_flag {
+                    serde_json::to_string(&v)
+                } else {
+                    serde_json::to_string_pretty(&v)
+                }
+                .unwrap_or_default()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => emit_error(&e, json_flag),
+    })
+}
+
+/// Formats and prints an `AGENT_OPERATOR_v1` error and returns its coarse exit code.
+pub fn emit_error(err: &Error, json_mode: bool) -> ExitCode {
+    let env = err.to_envelope(false);
+    if json_mode {
+        println!("{}", serde_json::to_string(&env).unwrap_or_default());
+    } else {
+        eprintln!("error[{}]: {}", env.code, env.message);
+        if let Some(c) = &env.fix.command {
+            eprintln!("  fix: {c}");
+        }
+        if let Some(u) = &env.fix.user_message {
+            eprintln!("  confirm: {u}");
+        }
+    }
+    ExitCode::from(env.exit_code)
+}
+
+fn to_v<T: Serialize>(v: T) -> Result<Value, Error> {
+    serde_json::to_value(v).map_err(|e| Error::io("json", e.to_string()))
+}
+fn stdin_s() -> Result<String, Error> {
+    let mut s = String::new();
+    io::stdin().read_to_string(&mut s)?;
+    Ok(s)
+}
+
+fn exec(a: &Cli, cmd: &str) -> Option<Result<Value, Error>> {
+    let ro = || Brain::open(a.brain_dir(), OpenOptions::read_only());
+    let rw = |c| Brain::open(a.brain_dir(), a.open_opts(c)?);
+    let rd = |t, kv: &[(&str, Value)]| dispatch_scoped(&ro()?.local(), t, &a.params(kv)?);
+    let wr = |c, t, kv: &[(&str, Value)]| dispatch_scoped(&rw(c)?.local(), t, &a.params(kv)?);
+    let tail = || a.pos[1..].join(" ");
+    Some(match cmd {
+        "doctor" if a.get("--brain").is_some() || a.brain_dir().join(STORE_FILE_NAME).is_file() => ro().and_then(|b| to_v(b.doctor()?)),
+        "init" => rw(true).and_then(|b| {
+            let d = b.doctor()?;
+            Ok(json!({ "ok": true, "brain_dir": a.brain_dir().display().to_string(), "durable": d.durable, "durability_mode": d.durability_mode, "epoch": d.epoch, "schema_fingerprint_fnv1a": EXPECTED_SCHEMA_FINGERPRINT_FNV1A }))
+        }),
+        "import" => (|| {
+            let id = a.get("--request-id").map_or_else(|| format!("imp-{}", gbrain_next_storage::now_utc_us()), str::to_owned);
+            let r = rw(true)?.import_dir(Path::new(a.arg(0, "dir")?), &IngestOptions::new(SourceNamespace::new(a.get("--source").unwrap_or("notes"))?, SafeText::new(id)?))?;
+            Ok(json!({ "source_id": r.source_id.as_str(), "expected_docs": r.expected_docs, "extracted_docs": r.extracted_docs, "failed_docs": r.failed_docs, "total_chunks": r.total_chunks }))
+        })(),
+        "put" => (|| {
+            let sl = a.arg(0, "slug")?;
+            let body = if let Some(b) = a.get("--body") { b.into() } else if let Some(p) = a.get("--file") { fs::read_to_string(p)? } else if a.has("--stdin") { stdin_s()? } else { return Err(Error::invalid_argument("body", "pass --body, --file, or --stdin")); };
+            let src = SourceNamespace::new(a.get("--source").unwrap_or("notes"))?;
+            let mut req = PutPageRequest::new(src.clone(), PageSlug::new(sl)?, a.get("--title").unwrap_or(sl), body);
+            a.get("--type").unwrap_or("note").clone_into(&mut req.page_type);
+            req.aliases = a.kv.get("--alias").cloned().unwrap_or_default();
+            req.request_id = a.get("--request-id").map(RequestId::new).transpose()?;
+            if a.has("--private") { let mut p = PolicyKey::public_world(src); p.is_private = true; req.policy_key = Some(p); }
+            to_v(rw(true)?.local().put_page(req)?)
+        })(),
+        "edit" => (|| {
+            let nt = if let Some(n) = a.get("--new") { n.into() } else if a.has("--stdin") { stdin_s()? } else { return Err(Error::invalid_argument("new", "pass --new or --stdin")); };
+            wr(false, "edit_page", &[("slug", json!(a.arg(0, "slug")?)), ("new_text", json!(nt))])
+        })(),
+        "get" => a.arg(0, "slug").and_then(|s| rd("get_page", &[("slug", json!(s))])),
+        "delete" => a.arg(0, "slug").and_then(|s| wr(false, "delete_page", &[("slug", json!(s)), ("purge", json!(a.has("--purge"))), ("confirm_purge", json!(a.has("--confirm-purge")))])),
+        "search" | "query" => {
+            if a.get("--match") == Some("hybrid") { eprintln!("[gbrain notice] keyless mode active: serving BM25 lexical search"); }
+            rd(cmd, &[("query", json!(tail()))])
+        }
+        "list" => rd("list_pages", &[("include_deleted", json!(a.has("--include-deleted")))]),
+        "find" => a.arg(0, "pattern").and_then(|p| rd("find_pages", &[("pattern", json!(p))])),
+        "links" | "backlinks" => a.arg(0, "slug").and_then(|s| rd(if cmd == "links" { "get_links" } else { "get_backlinks" }, &[("slug", json!(s))])),
+        "add-link" | "remove-link" => (|| wr(false, if cmd == "add-link" { "add_link" } else { "remove_link" }, &[("from_slug", json!(a.arg(0, "from_slug")?)), ("to_slug", json!(a.arg(1, "to_slug")?)), ("kind", json!(a.get("--kind").unwrap_or("mentions")))]))(),
+        "timeline" => rd("get_timeline", &[]),
+        "alias" => (|| {
+            if a.arg(0, "subcommand")? != "add" { return Err(Error::invalid_argument("alias", "supported: alias add <slug> <alias>")); }
+            to_v(rw(false)?.local().add_alias(&SourceNamespace::new(a.get("--source").unwrap_or("notes"))?, &PageSlug::new(a.arg(1, "slug")?)?, a.arg(2, "alias")?, a.get("--request-id").map(RequestId::new).transpose()?)?)
+        })(),
+        "resolve-alias" => rd("resolve_alias", &[("alias", json!(tail()))]),
+        "remember" => a.req("--entity").and_then(|e| wr(true, "remember", &[("entity_slug", json!(e)), ("fact", json!(tail()))])),
+        "forget" => a.req("--entity").and_then(|e| wr(false, "forget", &[("entity_slug", json!(e)), ("claim", json!(tail()))])),
+        "index" => a.arg(0, "subcommand").and_then(|s| if s == "compact" { to_v(rw(false)?.compact()?) } else { Err(Error::invalid_argument("index", "supported: index compact")) }),
+        "write-request" => a.arg(0, "request_id").and_then(|id| rd("get_write_request", &[("request_id", json!(id))])),
+        "export" => (|| to_v(ro()?.export_dir(Path::new(a.req("--dir")?), a.get("--source").map(SourceNamespace::new).transpose()?.as_ref())?))(),
+        "errors" => match a.pos.get(1).map(String::as_str) {
+            Some(c) => lookup_error_code(c).ok_or_else(|| Error::not_found(Some(format!("unknown error code '{c}'")))).and_then(to_v),
+            None => to_v(all_error_codes()),
+        },
+        "setup" => a.arg(0, "harness").and_then(|h| run_setup(&SetupOptions {
+            harness: h.into(), brain_dir: a.brain_dir(), server_name: a.get("--name").unwrap_or("gbrain-next").into(),
+            takeover: a.has("--takeover"), confirm_takeover: a.has("--confirm-takeover"),
+            config_dir: a.get("--config-dir").map(PathBuf::from), skip_smoke: a.has("--skip-smoke"),
+        })),
+        "migrate" => a.req("--from-pglite").and_then(|s| migrate_from_pglite(Path::new(s), &a.brain_dir(), a.has("--dry-run"))),
+        "bench" => a.arg(0, "subcommand").and_then(|s| if s == "ledger" { run_ledger(a.get("--tier").unwrap_or("1k")) } else { Err(Error::invalid_argument("bench", "supported: bench ledger --tier 1k|10k|200k")) }),
+        _ => return None,
+    })
+}

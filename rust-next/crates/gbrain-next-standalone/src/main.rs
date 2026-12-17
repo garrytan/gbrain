@@ -8,14 +8,16 @@ use gbrain_next_standalone::StandaloneKernel;
 use gbrain_next_standalone::stdio_rpc::{MAX_STDIO_LINE_BYTES, StdioRpcServer};
 
 const USAGE: &str = concat!(
-    "gbrain-next (Direction B Standalone Zero-Bun M0)\n\n",
+    "gbrain-next (Direction B Standalone Zero-Bun Embedded Memory)\n\n",
     "USAGE:\n",
-    "  gbrain-next abi-info [--json]\n",
-    "  gbrain-next doctor [--json]\n",
-    "  gbrain-next serve-stdio\n",
-    "  gbrain-next execute [--remote] (--json <COMMAND_JSON> | --stdin)\n",
-    "  gbrain-next --version\n",
-    "  gbrain-next --help\n"
+    "  gbrain-next init | import | put | edit | get | delete | search | query\n",
+    "  gbrain-next list | find | links | backlinks | add-link | remove-link | timeline\n",
+    "  gbrain-next alias | resolve-alias | remember | forget | index compact\n",
+    "  gbrain-next write-request | export --dir <D> | doctor | errors [CODE]\n",
+    "  gbrain-next setup claude-code|codex | migrate --from-pglite <P> | serve | bench ledger\n",
+    "  gbrain-next abi-info [--json] | serve-stdio | execute [--remote] (--json <J> | --stdin)\n",
+    "  gbrain-next --version | --help\n",
+    "GLOBAL FLAGS: --brain <DIR> --json --request-id <ID> --durability full|barrier --readonly\n"
 );
 
 fn main() -> ExitCode {
@@ -23,6 +25,9 @@ fn main() -> ExitCode {
     if args.is_empty() {
         eprint!("{USAGE}");
         return ExitCode::from(2);
+    }
+    if let Some(code) = gbrain_next_standalone::cli::try_dispatch(&args) {
+        return code;
     }
 
     match args[0].as_str() {
